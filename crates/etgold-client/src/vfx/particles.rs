@@ -21,7 +21,8 @@ mod tick;
 mod water;
 
 pub use pools::{
-    MAX_GIB_CHUNKS, MAX_SHELL_CASINGS, MAX_TRACERS, TransientVfxRings, VfxEntityRing, VfxSpawnState,
+    MAX_GIB_BLOOD_TRAILS, MAX_GIB_CHUNKS, MAX_SHELL_CASINGS, MAX_TRACERS, TransientVfxRings,
+    VfxEntityRing, VfxSpawnState,
 };
 pub use presets::init_vfx_presets;
 pub use spawn::handle_spawn_vfx_events;
@@ -303,6 +304,9 @@ pub struct PlayerGibChunk {
     pub lifetime_sec: f32,
     /// Uniform model scale (`1.0` for the `CG_GibPlayer` chunks, smaller for shredded scraps).
     pub scale: f32,
+    /// `true` for primary body-tag chunks (eligible for a capped [`GibBloodTrail`] / fire GPU
+    /// emitter), `false` for shredded scraps.
+    pub is_main_chunk: bool,
 }
 
 /// Buffered Bevy message requesting a transient or persistent combat VFX in Bevy Y-up space.

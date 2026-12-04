@@ -9,6 +9,7 @@
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy::light::NotShadowCaster;
@@ -23,7 +24,8 @@ use etgold_vfs::Vfs;
 use super::decals::{DecalKind, SpawnDecalEvent};
 use super::gore::GoreSettings;
 use super::particles::{
-    BrassModel, EphemeralVfx, PlayerGibChunk, ShellCasingPhysics, SpawnVfxEvent, WorldBounce,
+    BrassModel, EphemeralVfx, GibChunk, PlayerGibChunk, ShellCasingPhysics, SpawnVfxEvent,
+    VfxEntityRing, WorldBounce,
 };
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
@@ -53,8 +55,18 @@ pub const GORE_CHUNK_SCALE: f32 = 1.5;
 pub const GORE_SCRAP_SCALE: (f32, f32) = (0.75, 1.15);
 /// ETGold gore: scale of junction blood clouds along each torn limb.
 pub const GORE_JUNCTION_CLOUD_SCALE: f32 = 1.6;
-/// ETGold gore: extra splatter rays traced around the body after the `GIB_BLOOD_DOTS`.
-pub const GORE_SPLATTER_RAYS: usize = 14;
+/// ETGold gore: extra directional splatter rays traced around the body after the close
+/// `GIB_BLOOD_DOTS` rays (kept compact so multi-kill gibs cannot flood BSP traces/decals, #124).
+pub const GORE_SPLATTER_RAYS: usize = 4;
+/// Maximum total BSP splatter box traces per gibbed player (#124).
+pub const MAX_GIB_SPLATTER_TRACES_PER_GIB: usize = 6;
+/// Maximum total blood splatter decals projected per gibbed player (#124).
+pub const MAX_GIB_SPLATTER_DECALS_PER_GIB: usize = 5;
+/// Global per-frame budget for blood splatter decals across all players gibbed on the same frame
+/// (guards multi-kill airstrikes/artillery from spiking hundreds of BSP decal projections, #124).
+pub const MAX_GIB_SPLATTER_DECALS_PER_FRAME: usize = 12;
+/// Concurrent flying helmet cap (`CG_LoseHat` from `EV_LOSE_HAT` / `CG_GibPlayer`, #124).
+pub const MAX_LOST_HATS: usize = 16;
 /// ETGold gore: reach of the extra splatter rays (units).
 pub const GORE_SPLATTER_REACH: f32 = 180.0;
 /// ETGold gore: minimum speed (units/s) every gib carries along the kill direction, so bodies
@@ -136,6 +148,123 @@ impl BrassModelCache {
     #[must_use]
     pub fn parts(&self, model: BrassModel) -> Option<&ModelParts> {
         self.parts[model.index()].as_ref()
+    }
+}
+
+/// Cached frame-0 mesh/material parts for gib models ([`STOCK_GIB_MODELS`] plus any custom
+/// character `.gibs` paths cached on first resolution), synced once per mounted VFS so gib chunks
+/// spawn directly with their final render components instead of spawning placeholder
+/// `(Mesh3d, MeshMaterial3d)` and migrating archetypes in [`attach_fragment_models_system`]
+/// (#124).
+#[derive(Resource, Default, Clone)]
+pub struct GibModelCache {
+    vfs_id: usize,
+    parts: HashMap<String, Option<ModelParts>>,
+}
+
+impl GibModelCache {
+    /// Mounted VFS identity that populated this cache (`0` when unpopulated).
+    #[must_use]
+    pub const fn vfs_id(&self) -> usize {
+        self.vfs_id
+    }
+
+    /// Returns `true` when `vfs` differs from the VFS that populated this cache.
+    #[must_use]
+    pub fn needs_sync(&self, vfs: &Arc<Vfs>) -> bool {
+        Arc::as_ptr(vfs) as usize != self.vfs_id
+    }
+
+    /// Clears all cached gib model parts (e.g. when the VFS unmounts).
+    pub fn clear(&mut self) {
+        self.vfs_id = 0;
+        self.parts.clear();
+    }
+
+    /// Loads and caches frame-0 [`ModelParts`] for every unique path in [`STOCK_GIB_MODELS`].
+    pub fn sync(
+        &mut self,
+        vfs: &Arc<Vfs>,
+        cache: &mut WeaponAssetCache,
+        ctx: &mut Q3ModelAssetCtx<'_>,
+    ) {
+        self.vfs_id = Arc::as_ptr(vfs) as usize;
+        self.parts.clear();
+        for path in STOCK_GIB_MODELS {
+            let key = path.to_ascii_lowercase();
+            self.parts
+                .entry(key)
+                .or_insert_with(|| cache.static_parts(path, None, ctx));
+        }
+    }
+
+    /// Records a resolved (or confirmed-missing) gib model entry under `path`.
+    pub fn insert(&mut self, path: &str, parts: Option<ModelParts>) {
+        self.parts.insert(path.to_ascii_lowercase(), parts);
+    }
+
+    /// Looks up `path` in the cache:
+    /// - `Some(Some(parts))` when the model is cached and available,
+    /// - `Some(None)` when the model was already probed for this VFS and found missing,
+    /// - `None` when `path` has not been cached yet.
+    #[must_use]
+    pub fn lookup(&self, path: &str) -> Option<Option<&ModelParts>> {
+        if let Some(entry) = self.parts.get(path) {
+            return Some(entry.as_ref());
+        }
+        if path.bytes().any(|b| b.is_ascii_uppercase()) {
+            return self.parts.get(&path.to_ascii_lowercase()).map(Option::as_ref);
+        }
+        None
+    }
+
+    /// Returns the cached frame-0 [`ModelParts`] for `path`, or `None` when uncached or missing.
+    #[must_use]
+    pub fn parts(&self, path: &str) -> Option<&ModelParts> {
+        self.lookup(path).flatten()
+    }
+}
+
+/// Fixed-cap FIFO ring bounding live flying helmets (`CG_LoseHat`) spawned by
+/// [`spawn_lost_hats_system`] and [`spawn_player_gibs_system`] (#124).
+#[derive(Resource, Debug, Clone)]
+pub struct LostHatRing {
+    pub ring: VfxEntityRing,
+    last_reset_epoch: Option<u64>,
+}
+
+impl Default for LostHatRing {
+    fn default() -> Self {
+        Self {
+            ring: VfxEntityRing::new(MAX_LOST_HATS),
+            last_reset_epoch: None,
+        }
+    }
+}
+
+impl LostHatRing {
+    /// Tracks `entity` and returns the evicted oldest helmet entity when the ring is full.
+    pub fn push(&mut self, entity: Entity) -> Option<Entity> {
+        self.ring.push(entity)
+    }
+
+    /// Drops references to helmets that already expired on their own.
+    pub fn retain_alive(&mut self, alive: impl FnMut(Entity) -> bool) {
+        self.ring.retain_alive(alive);
+    }
+
+    /// Removes and returns all tracked helmets.
+    pub fn drain(&mut self) -> Vec<Entity> {
+        self.ring.drain()
+    }
+
+    /// Drains all tracked helmets at most once per presentation clock `epoch`.
+    pub fn drain_on_epoch(&mut self, epoch: u64) -> Vec<Entity> {
+        if self.last_reset_epoch == Some(epoch) {
+            return Vec::new();
+        }
+        self.last_reset_epoch = Some(epoch);
+        self.ring.drain()
     }
 }
 
@@ -580,55 +709,146 @@ pub fn lost_hat_model(rig: &CharacterRig) -> Option<FragmentModel> {
     hat_model(&rig.character)
 }
 
-/// Spawns a flying helmet (`CG_LoseHat`) at `origin_et` along `dir_et`.
+/// Projects bounded blood splatter decals around a gibbed body (`body_origin_et`), enforcing
+/// [`MAX_GIB_SPLATTER_TRACES_PER_GIB`], [`MAX_GIB_SPLATTER_DECALS_PER_GIB`], and the shared
+/// per-frame [`MAX_GIB_SPLATTER_DECALS_PER_FRAME`] budget (`frame_decals`) (#124).
+///
+/// Traces up to 2 close `GIB_BLOOD_DOTS` rays (ray 0 straight down onto the floor plus 1
+/// diagonal) followed by [`GORE_SPLATTER_RAYS`] directional wide-splatter rays, returning
+/// `(traces_performed, decals_emitted)` for this gib.
+pub fn project_gib_blood_splatters(
+    clip: &etgold_physics::ClipMap,
+    body_origin_et: glam::Vec3,
+    push: Option<glam::Vec3>,
+    frame_decals: &mut usize,
+    mut rand: impl FnMut() -> f32,
+    mut emit_decal: impl FnMut(SpawnDecalEvent),
+) -> (usize, usize) {
+    if *frame_decals >= MAX_GIB_SPLATTER_DECALS_PER_FRAME {
+        return (0, 0);
+    }
+    let mut gib_traces = 0usize;
+    let mut gib_decals = 0usize;
+    let mut trace_and_splat = |end_et: glam::Vec3, radius: &mut dyn FnMut(f32) -> f32| -> bool {
+        if gib_traces >= MAX_GIB_SPLATTER_TRACES_PER_GIB
+            || gib_decals >= MAX_GIB_SPLATTER_DECALS_PER_GIB
+            || *frame_decals >= MAX_GIB_SPLATTER_DECALS_PER_FRAME
+        {
+            return false;
+        }
+        gib_traces += 1;
+        let tr = clip.box_trace(
+            body_origin_et,
+            end_et,
+            glam::Vec3::ZERO,
+            glam::Vec3::ZERO,
+            0,
+            etgold_physics::CONTENTS_SOLID,
+        );
+        if tr.fraction < 1.0 && !tr.start_solid {
+            gib_decals += 1;
+            *frame_decals += 1;
+            emit_decal(SpawnDecalEvent {
+                pos: et_to_bevy_pos(body_origin_et.lerp(end_et, tr.fraction)),
+                normal: et_to_bevy_pos(tr.plane_normal).normalize_or(Vec3::Y),
+                radius: radius(tr.fraction),
+                kind: DecalKind::Blood,
+                rotation: None,
+            });
+        }
+        true
+    };
+
+    // Close blood dots: down ray onto the floor directly under the body plus one diagonal ray.
+    let dot_endpoints = gib_blood_dot_endpoints(body_origin_et, &mut rand);
+    for &end_et in dot_endpoints.iter().take(2) {
+        if !trace_and_splat(end_et, &mut |_| GIB_BLOOD_DOT_RADIUS) {
+            break;
+        }
+    }
+
+    // Wide directional splatter painted over nearby floors, walls and ceilings.
+    let splatter_endpoints = gore_splatter_endpoints(body_origin_et, push, &mut rand);
+    for end_et in splatter_endpoints {
+        if !trace_and_splat(end_et, &mut |fraction| {
+            GIB_BLOOD_DOT_RADIUS * (0.8 + 1.4 * (1.0 - fraction)) * (0.8 + 0.5 * rand())
+        }) {
+            break;
+        }
+    }
+    (gib_traces, gib_decals)
+}
+
+/// Spawns a flying helmet (`CG_LoseHat`) at `origin_et` along `dir_et`, bounded by `lost_hats`.
 fn spawn_lost_hat(
     commands: &mut Commands,
+    lost_hats: Option<&mut LostHatRing>,
     model: FragmentModel,
     origin_et: glam::Vec3,
     dir_et: glam::Vec3,
     rng: &mut u32,
-) {
+) -> Entity {
     let vel = lose_hat_velocity(dir_et, || next_rand(rng));
     // `angles.trDelta = (0, (100 + (rand() & 500)) - 300, 400)` deg/s (yaw spin, one flip).
     let yaw_rate = (100 + (next_u32(rng) & 500) as i32 - 300) as f32;
     let life = gib_lifetime_secs_rand(|| next_rand(rng));
-    commands.spawn((
-        Name::new("LostHat"),
-        Transform::from_translation(et_to_bevy_pos(origin_et)),
-        Visibility::Visible,
-        ShellCasingPhysics {
-            velocity: et_to_bevy_pos(vel),
-            angular_velocity: Vec3::new(400f32.to_radians(), yaw_rate.to_radians(), 0.0),
-        },
-        WorldBounce {
-            bounces_remaining: 4,
-            bounce_factor: HAT_BOUNCE_FACTOR,
-        },
-        EphemeralVfx {
-            remaining_sec: life,
-        },
-        FragmentFade::new(FRAGMENT_FADE_SECS),
-        model,
-    ));
+    let entity = commands
+        .spawn((
+            Name::new("LostHat"),
+            Transform::from_translation(et_to_bevy_pos(origin_et)),
+            Visibility::Visible,
+            ShellCasingPhysics {
+                velocity: et_to_bevy_pos(vel),
+                angular_velocity: Vec3::new(400f32.to_radians(), yaw_rate.to_radians(), 0.0),
+            },
+            WorldBounce {
+                bounces_remaining: 4,
+                bounce_factor: HAT_BOUNCE_FACTOR,
+            },
+            EphemeralVfx {
+                remaining_sec: life,
+            },
+            FragmentFade::new(FRAGMENT_FADE_SECS),
+            model,
+        ))
+        .id();
+    if let Some(ring) = lost_hats
+        && let Some(oldest) = ring.push(entity)
+    {
+        commands.entity(oldest).try_despawn();
+    }
+    entity
 }
 
 /// `PostUpdate`: `EV_LOSE_HAT` launches the character's helmet (`CG_LoseHat`): it flies from
 /// the posed `tag_mouth` along the knock-off direction, spins once and bounces for 15-25 s.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_lost_hats_system(
     mut commands: Commands,
     frame: Option<Res<LiveFrame>>,
     session: Option<Res<ClientGameSession>>,
     clock: Option<Res<crate::render::PresentationClock>>,
     rigs: Query<(&CharacterAnimState, &CharacterRig, &Transform)>,
+    (mut lost_hats, alive_hats): (Option<ResMut<LostHatRing>>, Query<(), With<EphemeralVfx>>),
     mut previous: Local<ClientEventHistory>,
     (mut rng, mut last_clock_epoch): (Local<u32>, Local<u64>),
 ) {
-    if crate::render::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch)
-        && let Some(s) = clock
+    let epoch_reset =
+        crate::render::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch);
+    if epoch_reset {
+        if let Some(s) = clock
             .as_deref()
             .and_then(|c| c.derive_seed_u32("lost_hats", 0))
-    {
-        *rng = s;
+        {
+            *rng = s;
+        }
+        if let Some(c) = clock.as_deref()
+            && let Some(ring) = lost_hats.as_deref_mut()
+        {
+            for entity in ring.drain_on_epoch(c.epoch()) {
+                commands.entity(entity).try_despawn();
+            }
+        }
     } else if *rng == 0
         && let Some(s) = clock
             .as_deref()
@@ -641,7 +861,15 @@ pub fn spawn_lost_hats_system(
     };
     if !frame.active {
         previous.0.fill(None);
+        if let Some(ring) = lost_hats.as_deref_mut() {
+            for entity in ring.drain() {
+                commands.entity(entity).try_despawn();
+            }
+        }
         return;
+    }
+    if let Some(ring) = lost_hats.as_deref_mut() {
+        ring.retain_alive(|e| alive_hats.contains(e));
     }
     // `G_AddEvent(targ, EV_LOSE_HAT, ...)` lands on the headshot client's own entity.
     let rng = &mut *rng;
@@ -665,7 +893,7 @@ pub fn spawn_lost_hats_system(
             let origin = rig
                 .world_mouth_origin(bevy_to_et_pos(tf.translation))
                 .unwrap_or_else(|| ent.origin + glam::Vec3::Z * mouth_height(ent.e_flags));
-            spawn_lost_hat(&mut commands, model, origin, dir, rng);
+            spawn_lost_hat(&mut commands, lost_hats.as_deref_mut(), model, origin, dir, rng);
         },
     );
 }
@@ -675,7 +903,7 @@ pub fn spawn_lost_hats_system(
 /// [`CharacterRig`] is still alive in the ECS before `ET_INVISIBLE` despawns it.
 ///
 /// Samples posed skeletal `gibTags[]`, spawns junction blood clouds (`CG_ParticleBloodCloud`),
-/// projects `GIB_BLOOD_DOTS` floor/wall splatters, launches gib chunks with `CG_LaunchGib`
+/// projects bounded floor/wall blood splatters, launches gib chunks with `CG_LaunchGib`
 /// orientation/spin/lifetime, and knocks off the helmet (`CG_LoseHat`) if not already lost.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_player_gibs_system(
@@ -687,17 +915,29 @@ pub fn spawn_player_gibs_system(
         Option<Res<crate::render::PresentationClock>>,
     ),
     rigs: Query<(&CharacterAnimState, &CharacterRig, &Transform)>,
+    (mut lost_hats, alive_hats): (Option<ResMut<LostHatRing>>, Query<(), With<EphemeralVfx>>),
     mut vfx: MessageWriter<SpawnVfxEvent>,
     mut decals: MessageWriter<SpawnDecalEvent>,
     (mut rng, mut last_clock_epoch): (Local<u32>, Local<u64>),
     mut blasts: Local<Vec<(glam::Vec3, i32)>>,
 ) {
-    if crate::render::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch)
-        && let Some(s) = clock
+    let epoch_reset =
+        crate::render::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch);
+    if epoch_reset {
+        if let Some(s) = clock
             .as_deref()
             .and_then(|c| c.derive_seed_u32("player_gibs", 0))
-    {
-        *rng = s;
+        {
+            *rng = s;
+        }
+        blasts.clear();
+        if let Some(c) = clock.as_deref()
+            && let Some(ring) = lost_hats.as_deref_mut()
+        {
+            for entity in ring.drain_on_epoch(c.epoch()) {
+                commands.entity(entity).try_despawn();
+            }
+        }
     } else if *rng == 0
         && let Some(s) = clock
             .as_deref()
@@ -710,6 +950,11 @@ pub fn spawn_player_gibs_system(
     };
     if !frame.active {
         blasts.clear();
+        if let Some(ring) = lost_hats.as_deref_mut() {
+            for entity in ring.drain() {
+                commands.entity(entity).try_despawn();
+            }
+        }
         return;
     }
     // Remember recent explosions so a body blown apart by one flies away from the blast rather
@@ -733,6 +978,9 @@ pub fn spawn_player_gibs_system(
     if frame.output.gibs.is_empty() {
         return;
     }
+    if let Some(ring) = lost_hats.as_deref_mut() {
+        ring.retain_alive(|e| alive_hats.contains(e));
+    }
     let gore = gore.map(|g| *g).unwrap_or_default();
     let clip = session.link.clipmap.as_deref();
     let legacy = session.cgame.events.profile() != ProtocolProfile::Et260b;
@@ -740,6 +988,7 @@ pub fn spawn_player_gibs_system(
     let rng = &mut *rng;
 
     let stock_models: Vec<String> = STOCK_GIB_MODELS.iter().map(|p| (*p).to_owned()).collect();
+    let mut frame_splatter_decals = 0usize;
 
     for gib in &frame.output.gibs {
         let matched_rig = (gib.body_entity_num >= 0).then(|| {
@@ -789,51 +1038,20 @@ pub fn spawn_player_gibs_system(
                 }
             }
 
-            // `GIB_BLOOD_DOTS`: trace up to 6 rays around `playerOrigin`, stopping after 4 hits.
+            // Bounded floor/wall blood splatters (per-gib + per-frame global decal cap, #124).
             if gore.blood_time_secs > 0
                 && let Some(clip) = clip
             {
-                // Blood decal where the ray `body_origin_et -> end_et` meets solid geometry;
-                // returns the trace fraction of the hit.
-                let mut splat = |end_et: glam::Vec3, radius: &mut dyn FnMut(f32) -> f32| {
-                    let tr = clip.box_trace(
-                        body_origin_et,
-                        end_et,
-                        glam::Vec3::ZERO,
-                        glam::Vec3::ZERO,
-                        0,
-                        etgold_physics::CONTENTS_SOLID,
-                    );
-                    (tr.fraction < 1.0 && !tr.start_solid).then(|| {
-                        decals.write(SpawnDecalEvent {
-                            pos: et_to_bevy_pos(body_origin_et.lerp(end_et, tr.fraction)),
-                            normal: et_to_bevy_pos(tr.plane_normal).normalize_or(Vec3::Y),
-                            radius: radius(tr.fraction),
-                            kind: DecalKind::Blood,
-                            rotation: None,
-                        });
-                    })
-                };
-                let endpoints = gib_blood_dot_endpoints(body_origin_et, || next_rand(rng));
-                let mut count = 0usize;
-                for end_et in endpoints {
-                    if splat(end_et, &mut |_| GIB_BLOOD_DOT_RADIUS).is_some() {
-                        count += 1;
-                        if count > GIB_BLOOD_DOTS {
-                            break;
-                        }
-                    }
-                }
-
-                // Wide splatter painted over nearby floors, walls and ceilings.
-                for end_et in gore_splatter_endpoints(body_origin_et, push, || next_rand(rng)) {
-                    // Closer surfaces catch bigger, heavier splashes.
-                    splat(end_et, &mut |fraction| {
-                        GIB_BLOOD_DOT_RADIUS
-                            * (0.8 + 1.4 * (1.0 - fraction))
-                            * (0.8 + 0.5 * next_rand(rng))
-                    });
-                }
+                project_gib_blood_splatters(
+                    clip,
+                    body_origin_et,
+                    push,
+                    &mut frame_splatter_decals,
+                    || next_rand(rng),
+                    |event| {
+                        decals.write(event);
+                    },
+                );
             }
         }
 
@@ -865,7 +1083,7 @@ pub fn spawn_player_gibs_system(
                     None => vel_et * GORE_LAUNCH_SCALE,
                 };
                 // Shredded scraps: smaller copies of the same body part torn off in a wider,
-                // faster spray around the main chunk (a cone along the kill direction).
+                // faster spray around the main chunk (no GPU blood-trail emitter attached).
                 for _ in 0..GORE_SCRAPS_PER_CHUNK {
                     let jitter = glam::Vec3::new(
                         next_rand(rng) * 2.0 - 1.0,
@@ -889,6 +1107,7 @@ pub fn spawn_player_gibs_system(
                         lifetime_sec: gib_lifetime_secs_rand(|| next_rand(rng)),
                         scale: GORE_SCRAP_SCALE.0
                             + (GORE_SCRAP_SCALE.1 - GORE_SCRAP_SCALE.0) * next_rand(rng),
+                        is_main_chunk: false,
                     });
                 }
                 chunks.push(PlayerGibChunk {
@@ -899,6 +1118,7 @@ pub fn spawn_player_gibs_system(
                     angular_velocity: gib_angular_velocity_bevy(|| next_u32(rng)) * 1.5,
                     lifetime_sec: gib_lifetime_secs_rand(|| next_rand(rng)),
                     scale: GORE_CHUNK_SCALE,
+                    is_main_chunk: true,
                 });
             }
             let on_fire = body_ent.is_some_and(|e| {
@@ -921,7 +1141,7 @@ pub fn spawn_player_gibs_system(
                 .unwrap_or_else(|| body_origin_et + glam::Vec3::Z * mouth_height(e_flags));
             // Knocked off upward, leaning the way the body was blown apart.
             let hat_dir = push.map_or(glam::Vec3::Z, |p| (p * 2.0 + glam::Vec3::Z).normalize());
-            spawn_lost_hat(&mut commands, model, mouth, hat_dir, rng);
+            spawn_lost_hat(&mut commands, lost_hats.as_deref_mut(), model, mouth, hat_dir, rng);
         }
     }
 }
@@ -942,16 +1162,16 @@ pub fn tick_fragment_fade_system(
     }
 }
 
-/// `PostUpdate`: syncs [`BrassModelCache`] once per mounted VFS and replaces each new
-/// [`FragmentModel`]'s placeholder mesh with the model's frame-0 surfaces (kept as is when the
-/// model is missing).
+/// `PostUpdate`: syncs [`BrassModelCache`] and [`GibModelCache`] once per mounted VFS and
+/// replaces each new [`FragmentModel`]'s placeholder mesh with the model's frame-0 surfaces (kept
+/// as is when the model is missing).
 pub fn attach_fragment_models_system(
     mut commands: Commands,
-    pending: Query<(Entity, &FragmentModel), Without<FragmentModelResolved>>,
+    pending: Query<(Entity, &FragmentModel, Has<GibChunk>), Without<FragmentModelResolved>>,
     vfs: Option<Res<MapVfsResource>>,
     cache: Option<ResMut<WeaponAssetCache>>,
     assets: Option<HeldWeaponAssetParams>,
-    mut brass: Option<ResMut<BrassModelCache>>,
+    (mut brass, mut gibs): (Option<ResMut<BrassModelCache>>, Option<ResMut<GibModelCache>>),
 ) {
     let Some(vfs) = vfs else {
         if brass.as_deref().is_some_and(|b| b.vfs_id() != 0)
@@ -959,10 +1179,16 @@ pub fn attach_fragment_models_system(
         {
             brass.clear();
         }
+        if gibs.as_deref().is_some_and(|g| g.vfs_id() != 0)
+            && let Some(gibs) = gibs.as_deref_mut()
+        {
+            gibs.clear();
+        }
         return;
     };
     let need_brass_sync = brass.as_deref().is_some_and(|b| b.needs_sync(&vfs.vfs));
-    if pending.is_empty() && !need_brass_sync {
+    let need_gib_sync = gibs.as_deref().is_some_and(|g| g.needs_sync(&vfs.vfs));
+    if pending.is_empty() && !need_brass_sync && !need_gib_sync {
         return;
     }
     let (Some(mut cache), Some(mut assets)) = (cache, assets) else {
@@ -973,10 +1199,19 @@ pub fn attach_fragment_models_system(
     if need_brass_sync && let Some(brass) = brass.as_deref_mut() {
         brass.sync(&vfs.vfs, &mut cache, &mut ctx);
     }
-    for (entity, fragment) in &pending {
+    if need_gib_sync && let Some(gibs) = gibs.as_deref_mut() {
+        gibs.sync(&vfs.vfs, &mut cache, &mut ctx);
+    }
+    for (entity, fragment, is_gib) in &pending {
         commands.entity(entity).insert(FragmentModelResolved);
-        let Some(parts) = cache.static_parts(&fragment.path, fragment.skin.as_deref(), &mut ctx)
-        else {
+        let parts = cache.static_parts(&fragment.path, fragment.skin.as_deref(), &mut ctx);
+        if is_gib
+            && fragment.skin.is_none()
+            && let Some(gibs) = gibs.as_deref_mut()
+        {
+            gibs.insert(&fragment.path, parts.clone());
+        }
+        let Some(parts) = parts else {
             continue;
         };
         commands

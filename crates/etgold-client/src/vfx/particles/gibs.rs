@@ -9,9 +9,10 @@ use super::pools::{BurstArchetype, BurstEmitter, TransientVfxRings, track_capped
 use super::presets::{GIB_BURST_CAPACITY, GIB_BURST_COUNT, GIB_DROPLET_COUNT};
 use super::*;
 use crate::render::coords::bevy_to_et_pos;
+use crate::render::models::ModelMaterial;
 use crate::vfx::fragments::{
-    FRAGMENT_FADE_SECS, FragmentFade, FragmentModel, GORE_CHUNK_SCALE, STOCK_GIB_MODELS,
-    gib_angular_velocity_bevy, launch_character_gibs,
+    FRAGMENT_FADE_SECS, FragmentFade, FragmentModel, GORE_CHUNK_SCALE, GibModelCache,
+    STOCK_GIB_MODELS, gib_angular_velocity_bevy, launch_character_gibs,
 };
 use crate::vfx::particle_lighting::{LitParticleEmitter, LitParticleKind, PARTICLE_LIGHT_PROP};
 use crate::vfx::routing::next_roll;
@@ -46,22 +47,25 @@ pub(super) fn emit_gore_spray(
 
 /// Spawns one ballistic gib chunk (`CG_LaunchGib`) tracked by `rings.gib_chunks`.
 ///
-/// `bleeds = false` (a mod `on gib { suppress blood }` binding) drops the chunk's blood trail
-/// and its blood mark on landing.
+/// Pre-cached gib models from `gib_cache` attach directly with zero placeholder mesh or
+/// next-frame [`FragmentModel`] archetype migration (#124). Only primary body-tag chunks
+/// (`chunk.is_main_chunk`) attach [`GibBloodTrail`] GPU emitters, which are globally bounded by
+/// `rings.gib_blood_trails`. `bleeds = false` (a mod `on gib { suppress blood }` binding) drops
+/// the chunk's blood trail and its blood mark on landing.
 pub(super) fn spawn_gib_chunk(
     commands: &mut Commands,
     presets: &VfxEffectPresets,
     rings: &mut TransientVfxRings,
+    gib_cache: Option<&GibModelCache>,
     chunk: &PlayerGibChunk,
     on_fire: bool,
     bleeds: bool,
 ) {
-    let mut ec = commands.spawn((
-        Mesh3d(presets.gib_chunk_mesh.clone()),
-        MeshMaterial3d(presets.gib_chunk_material.clone()),
+    let base = (
         Transform::from_translation(chunk.pos)
             .with_rotation(chunk.rotation)
             .with_scale(Vec3::splat(chunk.scale.clamp(0.1, 4.0))),
+        Visibility::Inherited,
         NotShadowCaster,
         ShellCasingPhysics {
             velocity: chunk.velocity,
@@ -79,28 +83,67 @@ pub(super) fn spawn_gib_chunk(
             remaining_sec: chunk.lifetime_sec,
         },
         FragmentFade::new(FRAGMENT_FADE_SECS),
-        FragmentModel {
-            path: chunk.model.clone(),
-            skin: None,
+    );
+    let entity = match gib_cache.and_then(|cache| cache.lookup(&chunk.model)) {
+        Some(Some(parts)) if !parts.is_empty() => match parts.as_slice() {
+            [(mesh, ModelMaterial::Standard(mat))] => commands
+                .spawn((base, Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone())))
+                .id(),
+            [(mesh, ModelMaterial::Enhanced(mat))] => commands
+                .spawn((base, Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone())))
+                .id(),
+            parts => {
+                let root = commands.spawn(base).id();
+                for (mesh, material) in parts {
+                    material
+                        .spawn_mesh(commands, mesh.clone(), Transform::IDENTITY, root)
+                        .insert(NotShadowCaster);
+                }
+                root
+            }
         },
-    ));
-    ec.with_children(|child| {
-        if bleeds {
-            child.spawn((
-                GibBloodTrail,
-                ParticleEffect::new(presets.fx.blood_trail.clone()),
-                EffectMaterial {
-                    images: vec![presets.sprites.blood_splat.clone()],
+        Some(_) => commands
+            .spawn((
+                base,
+                Mesh3d(presets.gib_chunk_mesh.clone()),
+                MeshMaterial3d(presets.gib_chunk_material.clone()),
+            ))
+            .id(),
+        None => commands
+            .spawn((
+                base,
+                Mesh3d(presets.gib_chunk_mesh.clone()),
+                MeshMaterial3d(presets.gib_chunk_material.clone()),
+                FragmentModel {
+                    path: chunk.model.clone(),
+                    skin: None,
                 },
-                EffectSpawner::new(&SpawnerSettings::rate(64.0.into())),
-                EffectProperties::default()
-                    .with_properties([(PARTICLE_LIGHT_PROP.to_owned(), Vec4::ONE.into())]),
-                LitParticleEmitter::new(LitParticleKind::DustOrDebris),
-                Transform::default(),
-            ));
+            ))
+            .id(),
+    };
+
+    if chunk.is_main_chunk {
+        if bleeds {
+            let trail = commands
+                .spawn((
+                    ChildOf(entity),
+                    GibBloodTrail,
+                    ParticleEffect::new(presets.fx.blood_trail.clone()),
+                    EffectMaterial {
+                        images: vec![presets.sprites.blood_splat.clone()],
+                    },
+                    EffectSpawner::new(&SpawnerSettings::rate(64.0.into())),
+                    EffectProperties::default()
+                        .with_properties([(PARTICLE_LIGHT_PROP.to_owned(), Vec4::ONE.into())]),
+                    LitParticleEmitter::new(LitParticleKind::DustOrDebris),
+                    Transform::default(),
+                ))
+                .id();
+            track_capped(commands, &mut rings.gib_blood_trails, trail);
         }
         if on_fire {
-            child.spawn((
+            commands.spawn((
+                ChildOf(entity),
                 ParticleEffect::new(presets.fx.fire.clone()),
                 EffectMaterial {
                     images: vec![presets.sprites.flame_fire.clone()],
@@ -113,8 +156,7 @@ pub(super) fn spawn_gib_chunk(
                 Transform::default(),
             ));
         }
-    });
-    let entity = ec.id();
+    }
     track_capped(commands, &mut rings.gib_chunks, entity);
 }
 
@@ -172,6 +214,7 @@ pub(super) fn launch_gib_burst_chunks(
         }),
         lifetime_sec: gib_lifetime_secs(i),
         scale: GORE_CHUNK_SCALE,
+        is_main_chunk: true,
     })
     .collect()
 }
