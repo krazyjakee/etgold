@@ -780,12 +780,11 @@ impl StaticScatterBatchBuilder {
             Some(bevy::mesh::VertexAttributeValues::Float32x4(c)) if c.len() == vcount => Some(c),
             _ => None,
         };
-        let src_sway = match src_mesh
-            .attribute(crate::render::visual_lab::ATTRIBUTE_FOLIAGE_SWAY_WEIGHT)
-        {
-            Some(bevy::mesh::VertexAttributeValues::Float32(w)) if w.len() == vcount => Some(w),
-            _ => None,
-        };
+        let src_sway =
+            match src_mesh.attribute(crate::render::visual_lab::ATTRIBUTE_FOLIAGE_SWAY_WEIGHT) {
+                Some(bevy::mesh::VertexAttributeValues::Float32(w)) if w.len() == vcount => Some(w),
+                _ => None,
+            };
 
         // Backfill optional attributes if an earlier mesh in this chunk lacked them.
         let prev_verts = self.positions.len();
@@ -826,13 +825,13 @@ impl StaticScatterBatchBuilder {
             }
             self.positions.push(wp.to_array());
 
-            let wn = src_normals
-                .map_or(Vec3::Y, |ns| (rot * Vec3::from_array(ns[i])).normalize_or(Vec3::Y));
+            let wn = src_normals.map_or(Vec3::Y, |ns| {
+                (rot * Vec3::from_array(ns[i])).normalize_or(Vec3::Y)
+            });
             self.normals.push(wn.to_array());
 
             if self.has_uvs {
-                self.uvs
-                    .push(src_uvs.map_or([0.0, 0.0], |uvs| uvs[i]));
+                self.uvs.push(src_uvs.map_or([0.0, 0.0], |uvs| uvs[i]));
             }
             if self.has_tangents {
                 let wt = src_tangents.map_or([1.0, 0.0, 0.0, 1.0], |ts| {
@@ -884,7 +883,10 @@ impl StaticScatterBatchBuilder {
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::RENDER_WORLD,
         );
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, std::mem::take(&mut self.positions));
+        mesh.insert_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            std::mem::take(&mut self.positions),
+        );
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, std::mem::take(&mut self.normals));
         if self.has_uvs {
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, std::mem::take(&mut self.uvs));
@@ -1135,7 +1137,10 @@ mod tests {
             vec![[0.0, 0.0, 0.0], [32.0, 0.0, 0.0], [16.0, 64.0, 0.0]],
         );
         src.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 3]);
-        src.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]]);
+        src.insert_attribute(
+            Mesh::ATTRIBUTE_UV_0,
+            vec![[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]],
+        );
         src.insert_indices(Indices::U16(vec![0, 1, 2]));
 
         let mut builder = StaticScatterBatchBuilder::default();

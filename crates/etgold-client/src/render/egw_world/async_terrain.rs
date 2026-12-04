@@ -277,8 +277,8 @@ pub fn build_async_terrain_tile_mesh_styled(
     let step_x = tile.tile_size / ((nx - 1).max(1) as f32);
     let step_y = tile.tile_size / ((ny - 1).max(1) as f32);
     let mut tangents = compute_analytic_heightfield_tangents(&heights, nx, ny, step_x, step_y);
-    let mut colors = include_vertex_colors
-        .then(|| compute_terrain_vertex_colors_slice(&positions, &normals));
+    let mut colors =
+        include_vertex_colors.then(|| compute_terrain_vertex_colors_slice(&positions, &normals));
 
     let quad_cutout = |r: usize, c: usize| -> bool {
         cutout_mask.is_some_and(|m| {
@@ -313,7 +313,10 @@ pub fn build_async_terrain_tile_mesh_styled(
 
     if cutout_mask.is_some() && skirt_depth > 0.0 {
         let south_skip: Vec<bool> = (0..(nx - 1)).map(|c| quad_cutout(0, c)).collect();
-        let north_skip: Vec<bool> = (0..(nx - 1)).rev().map(|c| quad_cutout(ny - 2, c)).collect();
+        let north_skip: Vec<bool> = (0..(nx - 1))
+            .rev()
+            .map(|c| quad_cutout(ny - 2, c))
+            .collect();
         let west_skip: Vec<bool> = (0..(ny - 1)).rev().map(|r| quad_cutout(r, 0)).collect();
         let east_skip: Vec<bool> = (0..(ny - 1)).map(|r| quad_cutout(r, nx - 2)).collect();
         append_outward_terrain_skirts_masked(

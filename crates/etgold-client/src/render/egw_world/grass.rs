@@ -401,8 +401,12 @@ impl ChunkMeshAccum {
         self.max_y = self.max_y.max(p2.y).max(p3.y);
 
         let n = normal_soft.to_array();
-        self.positions
-            .extend_from_slice(&[p0.to_array(), p1.to_array(), p2.to_array(), p3.to_array()]);
+        self.positions.extend_from_slice(&[
+            p0.to_array(),
+            p1.to_array(),
+            p2.to_array(),
+            p3.to_array(),
+        ]);
         self.normals.extend_from_slice(&[n, n, n, n]);
         self.uvs
             .extend_from_slice(&[[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
@@ -972,7 +976,9 @@ pub fn update_egw_grass_system(
                 Transform::from_translation(origin_bevy),
                 Visibility::default(),
                 EgwWorldEntity,
-                EgwGrassChunkEntity { chunk_key: (cx, cy) },
+                EgwGrassChunkEntity {
+                    chunk_key: (cx, cy),
+                },
                 crate::render::lighting::MapEntity,
             ))
             .with_children(|parent| {

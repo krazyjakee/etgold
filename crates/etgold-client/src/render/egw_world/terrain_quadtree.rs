@@ -724,7 +724,10 @@ mod tests {
         let budget = EgwRenderBudget::for_tier(crate::hardware_profile::HardwareTier::High);
         let mut active = Vec::new();
         qt.select_visible(Vec3::new(128.0, 128.0, 64.0), None, &budget, &mut active);
-        assert!(!active[children[0]], "fully cutout quadrant must stay hidden");
+        assert!(
+            !active[children[0]],
+            "fully cutout quadrant must stay hidden"
+        );
         assert!(active[children[1]]);
     }
 }

@@ -458,7 +458,10 @@ impl Plugin for FireteamPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<FireteamUiState>()
             .init_resource::<FireteamTable>()
-            .add_systems(Startup, (register_fireteam_system, spawn_fireteam_hud_system))
+            .add_systems(
+                Startup,
+                (register_fireteam_system, spawn_fireteam_hud_system),
+            )
             .add_systems(
                 Update,
                 (

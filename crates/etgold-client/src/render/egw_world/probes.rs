@@ -394,8 +394,11 @@ pub fn update_egw_camera_interior_probe_system(
         .map_or(probe_state.outdoor_ambient_brightness, |s| {
             s.profile().ambient_brightness
         });
-    let (color, brightness) =
-        compute_interior_ambient(sample, probe_state.outdoor_ambient_color, outdoor_brightness);
+    let (color, brightness) = compute_interior_ambient(
+        sample,
+        probe_state.outdoor_ambient_color,
+        outdoor_brightness,
+    );
     if let Some(amb) = ambient.as_deref_mut()
         && (amb.color != color || (amb.brightness - brightness).abs() > 0.05)
     {
@@ -414,12 +417,8 @@ type ProbeTargetData = (
 );
 
 /// All dynamic (`LightgridLit`) and sheltered static (`EgwProbeLit`) probe-lit roots.
-type ProbeAllRootsQuery<'w, 's> = Query<
-    'w,
-    's,
-    (Entity, &'static GlobalTransform),
-    Or<(With<LightgridLit>, With<EgwProbeLit>)>,
->;
+type ProbeAllRootsQuery<'w, 's> =
+    Query<'w, 's, (Entity, &'static GlobalTransform), Or<(With<LightgridLit>, With<EgwProbeLit>)>>;
 
 /// Moved or newly spawned probe-lit roots (skips stationary static props on steady frames).
 type ProbeChangedRootsQuery<'w, 's> = Query<
@@ -530,10 +529,14 @@ fn apply_probe_to_root(
 
     let flat_key = LightgridVariantKey::Flat(flat_q);
     let q3_key = LightgridVariantKey::directional(ambient_lin, directed_lin, dir_bevy);
-    let instanced_slot =
-        assets
-            .cache
-            .upsert_lightgrid_slot(root, ambient_lin, directed_lin, dir_bevy, Vec3::ZERO, 0.0);
+    let instanced_slot = assets.cache.upsert_lightgrid_slot(
+        root,
+        ambient_lin,
+        directed_lin,
+        dir_bevy,
+        Vec3::ZERO,
+        0.0,
+    );
 
     if let Ok((Some(template), std_mat, q3_mat, mesh_tag)) = targets.get_mut(root) {
         let template = template.0.clone();
@@ -727,12 +730,18 @@ mod tests {
         let inside = sample_probe_grid_et(&grid, Vec3::new(32.0, 64.0, 64.0));
         assert!(inside.sky_visibility < 0.05);
         assert!(inside.irradiance[0] > 0.30);
-        assert!(is_position_sheltered_or_lit(&grid, Vec3::new(32.0, 64.0, 64.0)));
+        assert!(is_position_sheltered_or_lit(
+            &grid,
+            Vec3::new(32.0, 64.0, 64.0)
+        ));
 
         let outside_cell = sample_probe_grid_et(&grid, Vec3::new(224.0, 64.0, 64.0));
         assert!(outside_cell.sky_visibility > 0.95);
         assert!(outside_cell.irradiance[0] < 0.02);
-        assert!(!is_position_sheltered_or_lit(&grid, Vec3::new(224.0, 64.0, 64.0)));
+        assert!(!is_position_sheltered_or_lit(
+            &grid,
+            Vec3::new(224.0, 64.0, 64.0)
+        ));
 
         // Far outside localized bunker probe volume returns cleanly to open outdoor sky.
         let far_out = sample_probe_grid_et(&grid, Vec3::new(-4096.0, 0.0, 64.0));

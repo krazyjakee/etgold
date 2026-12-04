@@ -391,11 +391,8 @@ mod tests {
         let disabled = pack_terrain_pbr_flags([true; 4], [true; 4], false);
         assert_eq!(disabled, 0.0);
 
-        let mixed = pack_terrain_pbr_flags(
-            [true, false, true, false],
-            [false, true, false, true],
-            true,
-        );
+        let mixed =
+            pack_terrain_pbr_flags([true, false, true, false], [false, true, false, true], true);
         // Normal bits 0 and 2 (1 + 4 = 5) plus ORM bits 1 and 3 (32 + 128 = 160) => 165.
         assert_eq!(mixed as u32, 0b1010_0101);
     }

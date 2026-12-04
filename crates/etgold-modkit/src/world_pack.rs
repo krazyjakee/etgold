@@ -795,8 +795,11 @@ pub(crate) fn assemble_world_pack(
         Vec::new()
     };
 
-    let grass_layers: Vec<etgold_bsp::EgwGrassLayer> =
-        world.grass.iter().map(WorldGrassSpec::to_egw_layer).collect();
+    let grass_layers: Vec<etgold_bsp::EgwGrassLayer> = world
+        .grass
+        .iter()
+        .map(WorldGrassSpec::to_egw_layer)
+        .collect();
 
     let input = WorldCompileInput {
         name: world.map.clone(),
@@ -1155,10 +1158,7 @@ fn package_pack_cutouts(
                 )
             }
             .map_err(|e| {
-                ModkitError::Content(format!(
-                    "tile {idx} cutout_mask '{}': {e}",
-                    rel.display()
-                ))
+                ModkitError::Content(format!("tile {idx} cutout_mask '{}': {e}", rel.display()))
             })?;
             mask.union_with(&tile_mask)
                 .map_err(|e| ModkitError::Content(format!("tile {idx} cutout union: {e}")))?;
@@ -2252,9 +2252,8 @@ cutout_mask = "terrain/tile_0_cutout.png"
         assert!(indoor.irradiance[0] > 0.3, "indoor light={indoor:?}");
 
         // #154 ECM1 cutout mask combines TrenchBroom brush cutout + tile PNG cutout.
-        let cutout =
-            EgwHeightfieldCutoutMask::decode_ecm1(&files["maps/bunker_fjord/tile_0.ecm1"])
-                .expect("decode ECM1");
+        let cutout = EgwHeightfieldCutoutMask::decode_ecm1(&files["maps/bunker_fjord/tile_0.ecm1"])
+            .expect("decode ECM1");
         // Tile [-1024..1024]^2 with 8x8 cells -> 256u/cell:
         // TrenchBroom cutout [-256..0]^2 stamps cell (3, 3); PNG stamps cell (7, 7).
         assert!(cutout.is_cell_cutout(3, 3));

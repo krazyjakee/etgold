@@ -699,14 +699,12 @@ impl BotRuntime {
                     && let Some(brain) = self.brains.get_mut(&slot)
                     && brain.fireteam.fireteam_id == Some(ft.id)
                 {
-                    let duration = if matches!(
-                        order,
-                        FireteamOrder::FollowMe | FireteamOrder::Release
-                    ) {
-                        0
-                    } else {
-                        DEFAULT_FIRETEAM_ORDER_DURATION_MS
-                    };
+                    let duration =
+                        if matches!(order, FireteamOrder::FollowMe | FireteamOrder::Release) {
+                            0
+                        } else {
+                            DEFAULT_FIRETEAM_ORDER_DURATION_MS
+                        };
                     brain.fireteam.issue_order(order, level_time_ms, duration);
                 }
             }
@@ -835,13 +833,9 @@ impl BotRuntime {
                 continue;
             };
             let obs = &ctx.players[p_idx];
-            if let Some(mut action) = self.step_single_bot(
-                slot,
-                obs,
-                ctx,
-                &player_by_slot,
-                engine_ref,
-            ) {
+            if let Some(mut action) =
+                self.step_single_bot(slot, obs, ctx, &player_by_slot, engine_ref)
+            {
                 if let Some(cmds) = extra_commands.remove(&slot) {
                     action.client_commands.extend(cmds);
                 }
@@ -968,11 +962,12 @@ impl BotRuntime {
         let mut changed = false;
         for (&slot, brain) in &mut self.brains {
             if brain.fireteam.fireteam_id.is_some() {
-                let status = brain.fireteam.sync_membership(
-                    &mut engine.fireteams,
-                    slot as i32,
-                    |cid| connected_humans.contains(&cid),
-                );
+                let status =
+                    brain
+                        .fireteam
+                        .sync_membership(&mut engine.fireteams, slot as i32, |cid| {
+                            connected_humans.contains(&cid)
+                        });
                 if !matches!(
                     status,
                     super::squad::FireteamSyncStatus::NotInFireteam
@@ -1436,7 +1431,8 @@ impl BotRuntime {
                         agent.locomotion.set_path(path);
                     }
                 } else if let Some(gid) = res.goal_id {
-                    self.blackboard.set_delay(res.client_num, gid, 5_000, now_u64);
+                    self.blackboard
+                        .set_delay(res.client_num, gid, 5_000, now_u64);
                 }
             }
         }
@@ -1502,7 +1498,10 @@ impl BotRuntime {
         let hazard_avoid = evaluate_hazard_avoidance(obs.origin, ctx.hazards);
 
         // 3. Class behavior brain (#158).
-        let best_target = self.brains.get(&slot).and_then(|b| b.perception.best_target());
+        let best_target = self
+            .brains
+            .get(&slot)
+            .and_then(|b| b.perception.best_target());
         let class_action = if obs.alive {
             self.evaluate_class_brain(
                 slot,
@@ -1565,7 +1564,10 @@ impl BotRuntime {
             let pos = directive_target_pos(&assign.directive);
             territory_goal = Some(pos);
             let dist = obs.origin.distance(pos);
-            let can_cmd = ctx.level_time_ms.saturating_sub(brain.last_territory_cmd_ms) >= 1_000;
+            let can_cmd = ctx
+                .level_time_ms
+                .saturating_sub(brain.last_territory_cmd_ms)
+                >= 1_000;
             if can_cmd {
                 match assign.directive {
                     ObjectiveDirectiveKind::BuildOrRepairForwardSpawn { .. } if dist <= 220.0 => {
@@ -1723,8 +1725,8 @@ impl BotRuntime {
         } else {
             None
         };
-        let reinforce_remaining_ms = 15_000_u32
-            .saturating_sub((ctx.level_time_ms.max(0) as u32) % 15_000);
+        let reinforce_remaining_ms =
+            15_000_u32.saturating_sub((ctx.level_time_ms.max(0) as u32) % 15_000);
 
         let loco_obs = BotLocomotionObservation {
             server_time_ms: ctx.level_time_ms,
@@ -1817,8 +1819,7 @@ impl BotRuntime {
         }
 
         // 7. Static MG42 emplacement controller (#162) when mounted.
-        if EntityFlags::from_bits_truncate(obs.ps.e_flags as u32)
-            .contains(EntityFlags::MG42_ACTIVE)
+        if EntityFlags::from_bits_truncate(obs.ps.e_flags as u32).contains(EntityFlags::MG42_ACTIVE)
         {
             let visible_enemies: Vec<Vec3> = self
                 .brains
@@ -1886,9 +1887,7 @@ impl BotRuntime {
             if class_attack {
                 tick_out.cmd.buttons |= buttons::BUTTON_ATTACK;
             }
-        } else if !hold_fire_stealth
-            && let Some(mut target) = best_target
-        {
+        } else if !hold_fire_stealth && let Some(mut target) = best_target {
             // Anti-armor discipline against enemy vehicles (#160).
             let mut engage_target = true;
             if target.is_vehicle
@@ -2105,10 +2104,7 @@ impl BotRuntime {
                     .players
                     .iter()
                     .filter(|p| {
-                        p.slot_idx != slot
-                            && p.alive
-                            && p.team == obs.team
-                            && p.seat.is_none()
+                        p.slot_idx != slot && p.alive && p.team == obs.team && p.seat.is_none()
                     })
                     .map(|p| p.origin)
                     .collect();
@@ -2423,9 +2419,10 @@ impl BotRuntime {
                 self.brains.entry(slot).or_default().soldier.step(&input)
             }
             BotClass::CovertOps => {
-                let took_damage_recently = self.brains.get(&slot).is_some_and(|b| {
-                    ctx.level_time_ms.saturating_sub(b.last_damage_ms) <= 1_500
-                });
+                let took_damage_recently = self
+                    .brains
+                    .get(&slot)
+                    .is_some_and(|b| ctx.level_time_ms.saturating_sub(b.last_damage_ms) <= 1_500);
                 let satchel_target_pos = self
                     .brains
                     .get(&slot)
@@ -2510,15 +2507,12 @@ impl BotRuntime {
             BotTeam::Allies => self.manager.team_counts().1,
             BotTeam::Spectator => 0,
         };
-        if !self
-            .voice_throttle
-            .try_emit(team, slot, team_bots, now_u64)
-        {
+        if !self.voice_throttle.try_emit(team, slot, team_bots, now_u64) {
             return;
         }
-        if let Some(cmd) = self
-            .voice_limiter
-            .try_emit(slot, team, active_bots, macro_kind, now_ms, urgent)
+        if let Some(cmd) =
+            self.voice_limiter
+                .try_emit(slot, team, active_bots, macro_kind, now_ms, urgent)
         {
             out.entry(slot).or_default().push(cmd.to_owned());
         }
@@ -2541,7 +2535,10 @@ pub fn load_navmesh_from_vfs(vfs: &Vfs, map_name: &str) -> Option<EgwNavMesh> {
             }
         }
     }
-    for path in [EgwNavMesh::vfs_path(map_name), format!("maps/{map_name}.enav")] {
+    for path in [
+        EgwNavMesh::vfs_path(map_name),
+        format!("maps/{map_name}.enav"),
+    ] {
         if let Ok(bytes) = vfs
             .read_bytes(&path)
             .or_else(|_| vfs.read_discoverable_bytes(&path))
@@ -2641,11 +2638,7 @@ fn build_enemy_clusters(
         .collect()
 }
 
-fn find_squad_anchor(
-    slot: usize,
-    team: BotTeam,
-    players: &[BotPlayerObservation],
-) -> Option<Vec3> {
+fn find_squad_anchor(slot: usize, team: BotTeam, players: &[BotPlayerObservation]) -> Option<Vec3> {
     players
         .iter()
         .filter(|p| p.slot_idx != slot && p.alive && p.team == team)
@@ -2689,17 +2682,13 @@ fn sample_water_level(world: &dyn CollisionWorld, origin: Vec3, posture: BotPost
     if !origin.is_finite() {
         return 0;
     }
-    let feet = world.point_contents_world_and_entities(
-        origin + Vec3::new(0.0, 0.0, -20.0),
-        ENTITYNUM_NONE,
-    );
+    let feet = world
+        .point_contents_world_and_entities(origin + Vec3::new(0.0, 0.0, -20.0), ENTITYNUM_NONE);
     if (feet & MASK_WATER) == 0 {
         return 0;
     }
-    let waist = world.point_contents_world_and_entities(
-        origin + Vec3::new(0.0, 0.0, 4.0),
-        ENTITYNUM_NONE,
-    );
+    let waist =
+        world.point_contents_world_and_entities(origin + Vec3::new(0.0, 0.0, 4.0), ENTITYNUM_NONE);
     if (waist & MASK_WATER) == 0 {
         return 1;
     }

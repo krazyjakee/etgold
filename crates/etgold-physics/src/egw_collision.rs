@@ -3631,9 +3631,7 @@ mod tests {
     };
     use glam::Vec3;
 
-    use super::{
-        EgwBspPrefabCollider, EgwCollisionWorld, EgwHeightfieldData, EgwTileSplatLayers,
-    };
+    use super::{EgwBspPrefabCollider, EgwCollisionWorld, EgwHeightfieldData, EgwTileSplatLayers};
     use crate::clipmap::TraceResult;
     use crate::collision_world::{CollisionWorld, IbspCollisionWorld, LinkedEntity};
     use crate::contents::{
@@ -4745,8 +4743,8 @@ mod tests {
                 rgba.extend_from_slice(&px);
             }
         }
-        let down = EgwTileSplatLayers::from_rgba_downsampled(4, 4, &rgba, 4, 2)
-            .expect("valid downsample");
+        let down =
+            EgwTileSplatLayers::from_rgba_downsampled(4, 4, &rgba, 4, 2).expect("valid downsample");
         assert_eq!((down.width, down.height), (2, 2));
         assert_eq!(down.dominant_layer, vec![0, 1, 2, 3]);
 

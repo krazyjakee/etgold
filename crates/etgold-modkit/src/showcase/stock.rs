@@ -32,8 +32,7 @@ const fn tex(shader: &'static str, avg: [f32; 3]) -> StockTex {
 // --- Terrain layers (temperate set aligned with Iron Valley concept art) ---------------------
 
 /// Ploughed fields, earthy riverbanks and worn road shoulders.
-pub(super) const TERRAIN_DIRT: StockTex =
-    tex("textures/temperate_sd/dirt3", [0.159, 0.121, 0.083]);
+pub(super) const TERRAIN_DIRT: StockTex = tex("textures/temperate_sd/dirt3", [0.159, 0.121, 0.083]);
 /// Meadows, pastures and forest floor.
 pub(super) const TERRAIN_GRASS: StockTex =
     tex("textures/temperate_sd/grass_dense1", [0.123, 0.133, 0.045]);
@@ -41,8 +40,10 @@ pub(super) const TERRAIN_GRASS: StockTex =
 pub(super) const TERRAIN_ROCK: StockTex =
     tex("textures/temperate_sd/rock_grayvar", [0.322, 0.259, 0.203]);
 /// Pale grey-tan gravel for roads, town squares, HQ / depot yards and river shingle.
-pub(super) const TERRAIN_GRAVEL: StockTex =
-    tex("textures/temperate_sd/rock_graynoise", [0.333, 0.274, 0.209]);
+pub(super) const TERRAIN_GRAVEL: StockTex = tex(
+    "textures/temperate_sd/rock_graynoise",
+    [0.333, 0.274, 0.209],
+);
 
 // --- Sky & Water ------------------------------------------------------------------------------
 

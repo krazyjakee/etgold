@@ -311,9 +311,7 @@ fn procedural_triangle_image(size: u32, a: Vec2, b: Vec2, c: Vec2, outline_px: f
                 data.extend_from_slice(&[0, 0, 0, 0]);
                 continue;
             }
-            let shade = ((fill_cov * 255.0) / total_a)
-                .clamp(0.0, 255.0)
-                .round() as u8;
+            let shade = ((fill_cov * 255.0) / total_a).clamp(0.0, 255.0).round() as u8;
             let alpha = (total_a * 255.0).clamp(0.0, 255.0).round() as u8;
             data.extend_from_slice(&[shade, shade, shade, alpha]);
         }
