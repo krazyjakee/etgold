@@ -277,10 +277,16 @@ fn gib_blood_splatter_enforces_per_gib_and_per_frame_caps() {
     // Single gib: bounded by per-gib trace and decal caps.
     let mut frame_decals = 0usize;
     let mut emitted = Vec::new();
-    let (traces, decals) =
-        project_gib_blood_splatters(&clip, origin, push, &mut frame_decals, || 0.5, |ev| {
+    let (traces, decals) = project_gib_blood_splatters(
+        &clip,
+        origin,
+        push,
+        &mut frame_decals,
+        || 0.5,
+        |ev| {
             emitted.push(ev);
-        });
+        },
+    );
     assert!(traces <= MAX_GIB_SPLATTER_TRACES_PER_GIB);
     assert!(decals <= MAX_GIB_SPLATTER_DECALS_PER_GIB);
     assert_eq!(decals, emitted.len());
@@ -291,9 +297,16 @@ fn gib_blood_splatter_enforces_per_gib_and_per_frame_caps() {
     let mut total_emitted = 0usize;
     for i in 0..10 {
         let p = glam::Vec3::new((i as f32 - 5.0) * 16.0, 0.0, 10.0);
-        let (t, d) = project_gib_blood_splatters(&clip, p, push, &mut frame_decals, || 0.5, |_| {
-            total_emitted += 1;
-        });
+        let (t, d) = project_gib_blood_splatters(
+            &clip,
+            p,
+            push,
+            &mut frame_decals,
+            || 0.5,
+            |_| {
+                total_emitted += 1;
+            },
+        );
         assert!(t <= MAX_GIB_SPLATTER_TRACES_PER_GIB);
         assert!(d <= MAX_GIB_SPLATTER_DECALS_PER_GIB);
     }
@@ -301,10 +314,16 @@ fn gib_blood_splatter_enforces_per_gib_and_per_frame_caps() {
     assert_eq!(total_emitted, MAX_GIB_SPLATTER_DECALS_PER_FRAME);
 
     // Further gibs in the same frame perform zero extra traces once budget is exhausted.
-    let (extra_traces, extra_decals) =
-        project_gib_blood_splatters(&clip, origin, push, &mut frame_decals, || 0.5, |_| {
+    let (extra_traces, extra_decals) = project_gib_blood_splatters(
+        &clip,
+        origin,
+        push,
+        &mut frame_decals,
+        || 0.5,
+        |_| {
             panic!("must not emit decals past per-frame cap");
-        });
+        },
+    );
     assert_eq!((extra_traces, extra_decals), (0, 0));
 }
 

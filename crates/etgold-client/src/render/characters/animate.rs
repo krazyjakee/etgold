@@ -389,12 +389,12 @@ pub fn animate_characters_system(
                 let Some(root) = root_transform else {
                     continue;
                 };
-                let (center, radius) = rig
-                    .character
-                    .frame_bounds(&state.legs)
-                    .map_or((root.translation(), 48.0), |(local_origin, radius)| {
+                let (center, radius) = rig.character.frame_bounds(&state.legs).map_or(
+                    (root.translation(), 48.0),
+                    |(local_origin, radius)| {
                         (root.translation() + et_to_bevy_pos(local_origin), radius)
-                    });
+                    },
+                );
                 let d2 = (center - cam.position).length_squared();
                 if d2 > ragdoll_max_dist_sq || !cam.in_frustum(center, radius) {
                     continue;

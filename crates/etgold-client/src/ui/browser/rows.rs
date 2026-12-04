@@ -97,8 +97,7 @@ impl BrowserRowCache {
         structural_generation: u64,
         servers_len: usize,
     ) -> bool {
-        if structural_generation != self.structural_generation
-            || servers_len < self.min_servers_len
+        if structural_generation != self.structural_generation || servers_len < self.min_servers_len
         {
             return true;
         }

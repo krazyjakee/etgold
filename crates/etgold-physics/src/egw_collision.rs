@@ -1434,7 +1434,8 @@ impl EgwBspPrefabCollider {
             return TraceResult::clear(end);
         }
         let query = PrefabSweepQuery::new(start, end, mins, maxs, content_mask, capsule);
-        self.trace_with_query(&query).unwrap_or_else(|| TraceResult::clear(end))
+        self.trace_with_query(&query)
+            .unwrap_or_else(|| TraceResult::clear(end))
     }
 
     fn trace_with_query(&self, query: &PrefabSweepQuery) -> Option<TraceResult> {
@@ -2051,7 +2052,8 @@ impl EgwCollisionWorld {
                 }
             } else if self.grid.cols > 0 && self.grid.rows > 0 {
                 let dda_half_ext = prefab_query.as_ref().map_or(tw.half_ext, |pq| {
-                    tw.half_ext.max(pq.dda_half_ext(self.grid.has_rotated_prefabs))
+                    tw.half_ext
+                        .max(pq.dda_half_ext(self.grid.has_rotated_prefabs))
                 });
                 EGW_CHECK_COUNTS.with_borrow_mut(|checks| {
                     let cc = checks.begin_trace(
@@ -2059,40 +2061,20 @@ impl EgwCollisionWorld {
                         self.heightfields.len(),
                         self.bsp_prefabs.len(),
                     );
-                    self.grid.dda_traverse(&tw, dda_half_ext, trace.fraction, |cell_idx| {
-                        for &raw_b in &self.grid.brush_cells[cell_idx] {
-                            let b_idx = raw_b as usize;
-                            let Some(brush) = self.brushes.get(b_idx) else {
-                                continue;
-                            };
-                            if (brush.contents & tw.brush_mask) == 0
-                                || !checks.mark_brush(b_idx, cc)
-                            {
-                                continue;
-                            }
-                            let old_frac = trace.fraction;
-                            trace_through_brush(brush, &tw, &mut trace);
-                            if trace.fraction == 0.0 {
-                                return -1.0;
-                            }
-                            if trace.fraction < old_frac
-                                && let Some(pq) = &mut prefab_query
-                            {
-                                pq.tighten(trace.fraction);
-                            }
-                        }
-
-                        if (CONTENTS_SOLID & tw.brush_mask) != 0 {
-                            for &raw_t in &self.grid.tile_cells[cell_idx] {
-                                let t_idx = raw_t as usize;
-                                let Some(tile) = self.heightfields.get(t_idx) else {
+                    self.grid
+                        .dda_traverse(&tw, dda_half_ext, trace.fraction, |cell_idx| {
+                            for &raw_b in &self.grid.brush_cells[cell_idx] {
+                                let b_idx = raw_b as usize;
+                                let Some(brush) = self.brushes.get(b_idx) else {
                                     continue;
                                 };
-                                if !checks.mark_tile(t_idx, cc) {
+                                if (brush.contents & tw.brush_mask) == 0
+                                    || !checks.mark_brush(b_idx, cc)
+                                {
                                     continue;
                                 }
                                 let old_frac = trace.fraction;
-                                tile.trace(&tw, &mut trace);
+                                trace_through_brush(brush, &tw, &mut trace);
                                 if trace.fraction == 0.0 {
                                     return -1.0;
                                 }
@@ -2102,27 +2084,48 @@ impl EgwCollisionWorld {
                                     pq.tighten(trace.fraction);
                                 }
                             }
-                        }
 
-                        if let Some(pq) = &mut prefab_query {
-                            for &raw_p in &self.grid.prefab_cells[cell_idx] {
-                                let p_idx = raw_p as usize;
-                                let Some(prefab) = self.bsp_prefabs.get(p_idx) else {
-                                    continue;
-                                };
-                                if !checks.mark_prefab(p_idx, cc) {
-                                    continue;
-                                }
-                                if let Some(candidate) = prefab.trace_with_query(pq)
-                                    && merge_prefab_candidate(candidate, &mut trace, pq)
-                                {
-                                    return -1.0;
+                            if (CONTENTS_SOLID & tw.brush_mask) != 0 {
+                                for &raw_t in &self.grid.tile_cells[cell_idx] {
+                                    let t_idx = raw_t as usize;
+                                    let Some(tile) = self.heightfields.get(t_idx) else {
+                                        continue;
+                                    };
+                                    if !checks.mark_tile(t_idx, cc) {
+                                        continue;
+                                    }
+                                    let old_frac = trace.fraction;
+                                    tile.trace(&tw, &mut trace);
+                                    if trace.fraction == 0.0 {
+                                        return -1.0;
+                                    }
+                                    if trace.fraction < old_frac
+                                        && let Some(pq) = &mut prefab_query
+                                    {
+                                        pq.tighten(trace.fraction);
+                                    }
                                 }
                             }
-                        }
 
-                        trace.fraction
-                    });
+                            if let Some(pq) = &mut prefab_query {
+                                for &raw_p in &self.grid.prefab_cells[cell_idx] {
+                                    let p_idx = raw_p as usize;
+                                    let Some(prefab) = self.bsp_prefabs.get(p_idx) else {
+                                        continue;
+                                    };
+                                    if !checks.mark_prefab(p_idx, cc) {
+                                        continue;
+                                    }
+                                    if let Some(candidate) = prefab.trace_with_query(pq)
+                                        && merge_prefab_candidate(candidate, &mut trace, pq)
+                                    {
+                                        return -1.0;
+                                    }
+                                }
+                            }
+
+                            trace.fraction
+                        });
                 });
             }
 

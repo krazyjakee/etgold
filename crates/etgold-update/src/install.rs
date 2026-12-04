@@ -620,7 +620,11 @@ fn refresh_portable_extracted(
     entries: &[&(&str, &StagedEntry)],
 ) -> Result<(), String> {
     for (path, entry) in entries {
-        replace_file_from(&staging_root.join(&entry.path), &folder.join(path), entry.mode)?;
+        replace_file_from(
+            &staging_root.join(&entry.path),
+            &folder.join(path),
+            entry.mode,
+        )?;
     }
     Ok(())
 }

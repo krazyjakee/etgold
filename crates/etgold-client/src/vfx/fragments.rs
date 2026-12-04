@@ -213,7 +213,10 @@ impl GibModelCache {
             return Some(entry.as_ref());
         }
         if path.bytes().any(|b| b.is_ascii_uppercase()) {
-            return self.parts.get(&path.to_ascii_lowercase()).map(Option::as_ref);
+            return self
+                .parts
+                .get(&path.to_ascii_lowercase())
+                .map(Option::as_ref);
         }
         None
     }
@@ -893,7 +896,14 @@ pub fn spawn_lost_hats_system(
             let origin = rig
                 .world_mouth_origin(bevy_to_et_pos(tf.translation))
                 .unwrap_or_else(|| ent.origin + glam::Vec3::Z * mouth_height(ent.e_flags));
-            spawn_lost_hat(&mut commands, lost_hats.as_deref_mut(), model, origin, dir, rng);
+            spawn_lost_hat(
+                &mut commands,
+                lost_hats.as_deref_mut(),
+                model,
+                origin,
+                dir,
+                rng,
+            );
         },
     );
 }
@@ -1141,7 +1151,14 @@ pub fn spawn_player_gibs_system(
                 .unwrap_or_else(|| body_origin_et + glam::Vec3::Z * mouth_height(e_flags));
             // Knocked off upward, leaning the way the body was blown apart.
             let hat_dir = push.map_or(glam::Vec3::Z, |p| (p * 2.0 + glam::Vec3::Z).normalize());
-            spawn_lost_hat(&mut commands, lost_hats.as_deref_mut(), model, mouth, hat_dir, rng);
+            spawn_lost_hat(
+                &mut commands,
+                lost_hats.as_deref_mut(),
+                model,
+                mouth,
+                hat_dir,
+                rng,
+            );
         }
     }
 }
@@ -1171,7 +1188,10 @@ pub fn attach_fragment_models_system(
     vfs: Option<Res<MapVfsResource>>,
     cache: Option<ResMut<WeaponAssetCache>>,
     assets: Option<HeldWeaponAssetParams>,
-    (mut brass, mut gibs): (Option<ResMut<BrassModelCache>>, Option<ResMut<GibModelCache>>),
+    (mut brass, mut gibs): (
+        Option<ResMut<BrassModelCache>>,
+        Option<ResMut<GibModelCache>>,
+    ),
 ) {
     let Some(vfs) = vfs else {
         if brass.as_deref().is_some_and(|b| b.vfs_id() != 0)

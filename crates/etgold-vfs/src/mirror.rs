@@ -598,9 +598,8 @@ impl<R: Read + Seek> Seek for HashingSeekReader<R> {
                         self.pos = self.hashed_up_to;
                     }
                     while self.hashed_up_to < hash_target {
-                        let want =
-                            (hash_target - self.hashed_up_to).min(self.scratch.len() as u64)
-                                as usize;
+                        let want = (hash_target - self.hashed_up_to).min(self.scratch.len() as u64)
+                            as usize;
                         let n = match self.inner.read(&mut self.scratch[..want]) {
                             Ok(0) => break,
                             Ok(n) => n,

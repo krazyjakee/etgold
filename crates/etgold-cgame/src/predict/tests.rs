@@ -868,7 +868,12 @@ fn etmain_incremental_prediction_replays_only_new_cmds_between_snapshots() {
     // etmain always replays from the new snapshot (4 remaining commands), never masking it.
     let mut server_pm = player_state_to_pmove(&snap0);
     for tick in 1..=3 {
-        pmove(&mut server_pm, &usercmd_to_pmove_input(&move_cmd(tick)), &cm, &cfg);
+        pmove(
+            &mut server_pm,
+            &usercmd_to_pmove_input(&move_cmd(tick)),
+            &cm,
+            &cfg,
+        );
     }
     let mut snap1 = snap0;
     apply_pmove_to_player_state(&server_pm, &mut snap1);

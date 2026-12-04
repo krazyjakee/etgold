@@ -147,9 +147,7 @@ impl EntrySink for MemorySink {
         tar: &mut LimitedTarReader<R>,
         buf: &mut [u8],
     ) -> Result<(), String> {
-        let cap = usize::try_from(size)
-            .unwrap_or(0)
-            .min(4 * 1024 * 1024);
+        let cap = usize::try_from(size).unwrap_or(0).min(4 * 1024 * 1024);
         let mut data = Vec::with_capacity(cap);
         tar.copy_exact(size, &mut data, buf, |error| {
             format!("Could not buffer update entry: {error}")
@@ -166,9 +164,7 @@ impl EntrySink for MemorySink {
         reader: &mut R,
         buf: &mut [u8],
     ) -> Result<(), String> {
-        let cap = usize::try_from(size)
-            .unwrap_or(0)
-            .min(4 * 1024 * 1024);
+        let cap = usize::try_from(size).unwrap_or(0).min(4 * 1024 * 1024);
         let mut data = Vec::with_capacity(cap);
         copy_zip_exact(reader, size, &mut data, buf, |error| {
             format!("Could not buffer update entry: {error}")
@@ -511,8 +507,8 @@ fn stream_zip<R: Read + Seek, S: EntrySink>(
     limits: &Limits,
     sink: &mut S,
 ) -> Result<(), String> {
-    let mut archive = zip::ZipArchive::new(reader)
-        .map_err(|error| malformed(&format!("not a zip ({error})")))?;
+    let mut archive =
+        zip::ZipArchive::new(reader).map_err(|error| malformed(&format!("not a zip ({error})")))?;
     if archive.len() > limits.max_entries {
         return Err(malformed("too many files"));
     }

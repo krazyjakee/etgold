@@ -16,8 +16,8 @@ mod pk3;
 mod read;
 mod scope;
 
-pub use pk3::{MAX_PK3_ENTRY_BYTES, pk3_file_checksum};
 use pk3::{ArchivePool, MAX_OPEN_PK3_HANDLES, Pk3Layer, index_pk3};
+pub use pk3::{MAX_PK3_ENTRY_BYTES, pk3_file_checksum};
 pub use read::LayerPriority;
 
 /// Configuration for mounting a Wolfenstein: Enemy Territory virtual filesystem.

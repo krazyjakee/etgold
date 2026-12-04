@@ -505,9 +505,9 @@ fn normalize_map_bsp_path(map_name: &str) -> Option<String> {
 /// Merged path -> `(pk3_idx, zip_index)` index over `order`, the first (highest-precedence)
 /// archive shipping a path winning.
 fn overlay_index(layers: &[Pk3Layer], order: &[usize]) -> HashMap<Arc<str>, (usize, usize)> {
-    let total_entries = order
-        .iter()
-        .fold(0usize, |acc, &idx| acc.saturating_add(layers[idx].entries.len()));
+    let total_entries = order.iter().fold(0usize, |acc, &idx| {
+        acc.saturating_add(layers[idx].entries.len())
+    });
     let mut index = HashMap::with_capacity(total_entries);
     for &pk3_idx in order {
         for (path, &zip_index) in &layers[pk3_idx].entries {

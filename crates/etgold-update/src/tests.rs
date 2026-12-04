@@ -677,15 +677,16 @@ fn streaming_extract_to_dir_and_install_enforce_limits_and_preserve_files() {
     // Stream-extract a .tgz to disk and install into a portable directory.
     let tar_bytes = tar_gz(&[
         ("etgold-linux-x86_64/etgold", 0o755, b"streamed-bin"),
-        ("etgold-linux-x86_64/docs/readme.txt", 0o644, b"streamed-doc"),
+        (
+            "etgold-linux-x86_64/docs/readme.txt",
+            0o644,
+            b"streamed-doc",
+        ),
     ]);
     let stage_tar = temp("stream-tar-stage");
-    let staged = archive::extract_tar_gz_to_dir(
-        std::io::Cursor::new(&tar_bytes),
-        &stage_tar,
-        &limits,
-    )
-    .unwrap();
+    let staged =
+        archive::extract_tar_gz_to_dir(std::io::Cursor::new(&tar_bytes), &stage_tar, &limits)
+            .unwrap();
     assert_eq!(staged.len(), 2);
 
     let portable = temp("stream-portable");
@@ -704,12 +705,8 @@ fn streaming_extract_to_dir_and_install_enforce_limits_and_preserve_files() {
         ("ETGold.app/Contents/MacOS/etgold", 0o755, b"mac-new"),
     ]);
     let stage_zip = temp("stream-zip-stage");
-    let zip_staged = archive::extract_zip_to_dir(
-        std::io::Cursor::new(&zip_bytes),
-        &stage_zip,
-        &limits,
-    )
-    .unwrap();
+    let zip_staged =
+        archive::extract_zip_to_dir(std::io::Cursor::new(&zip_bytes), &stage_zip, &limits).unwrap();
     assert_eq!(zip_staged.len(), 2);
 
     let bundle_dir = temp("stream-bundle");
@@ -754,9 +751,7 @@ fn streaming_extract_to_dir_and_install_enforce_limits_and_preserve_files() {
         archive::extract_tar_gz_to_dir(std::io::Cursor::new(&big_tar), &bad_dir, &tiny).is_err()
     );
     let big_zip = zip_of(&[("etgold.exe", 0o644, &big)]);
-    assert!(
-        archive::extract_zip_to_dir(std::io::Cursor::new(&big_zip), &bad_dir, &tiny).is_err()
-    );
+    assert!(archive::extract_zip_to_dir(std::io::Cursor::new(&big_zip), &bad_dir, &tiny).is_err());
 
     let _ = std::fs::remove_dir_all(stage_tar);
     let _ = std::fs::remove_dir_all(portable);

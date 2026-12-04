@@ -322,10 +322,7 @@ fn read_chunk(reader: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
 /// `min_saving_percent`, returns `Ok(false)` without running full compression. Otherwise,
 /// samples up to 256 KiB of `Stored` entry payloads through fast level-1 gzip and returns
 /// `Ok(false)` when even an optimistic projection falls well below `min_saving_percent`.
-pub fn probe_pk3_compressibility(
-    source: &Path,
-    min_saving_percent: u64,
-) -> Result<bool, VfsError> {
+pub fn probe_pk3_compressibility(source: &Path, min_saving_percent: u64) -> Result<bool, VfsError> {
     if min_saving_percent == 0 {
         return Ok(true);
     }

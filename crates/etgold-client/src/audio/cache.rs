@@ -409,10 +409,8 @@ mod tests {
     use etgold_vfs::VfsConfig;
 
     fn temp_cache_vfs(label: &str) -> (PathBuf, Vfs) {
-        let dir = std::env::temp_dir().join(format!(
-            "etgold-audio-cache-{label}-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("etgold-audio-cache-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let base = dir.join("base");
         let home = dir.join("home");
