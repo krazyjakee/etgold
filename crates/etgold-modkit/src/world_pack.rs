@@ -584,16 +584,16 @@ pub(crate) fn assemble_world_pack(
     }
     for proxy_rel in world.collision_proxies.values() {
         let full = clean_pack_path(pack_dir, proxy_rel);
-        let used_as_runtime = src_vfs_lower(&full, &src_root)
-            .is_some_and(|vfs| referenced_models.contains(&vfs));
+        let used_as_runtime =
+            src_vfs_lower(&full, &src_root).is_some_and(|vfs| referenced_models.contains(&vfs));
         if !used_as_runtime {
             compile_only_paths.insert(full);
         }
     }
     for model in &manifest.model {
         let full = clean_pack_path(pack_dir, &model.src);
-        let used_as_runtime = src_vfs_lower(&full, &src_root)
-            .is_some_and(|vfs| referenced_models.contains(&vfs));
+        let used_as_runtime =
+            src_vfs_lower(&full, &src_root).is_some_and(|vfs| referenced_models.contains(&vfs));
         if !used_as_runtime {
             compile_only_paths.insert(full);
         }
@@ -732,7 +732,10 @@ pub(crate) fn assemble_world_pack(
             name: t.name.trim().to_owned(),
             mins: t.mins,
             maxs: t.maxs,
-            is_hq_team: t.is_hq_team.as_deref().map(|s| s.trim().to_ascii_lowercase()),
+            is_hq_team: t
+                .is_hq_team
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase()),
         })
         .collect();
     let extra_links: Vec<(String, String)> = world

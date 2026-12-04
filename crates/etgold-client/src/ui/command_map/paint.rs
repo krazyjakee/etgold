@@ -1856,7 +1856,9 @@ mod clip_tests {
         let mut overlay = iron_valley_overlay();
         // Add a region above `MAX_TERRITORY_INDEX_SLOTS` and link to it to verify the safe
         // fallback path never panics or OOMs on untrusted / sparse indices.
-        overlay.regions.push(region(500, Vec2::new(0.0, 0.0), 1500.0));
+        overlay
+            .regions
+            .push(region(500, Vec2::new(0.0, 0.0), 1500.0));
         overlay.links.push(link(12, 500));
 
         let ctx = egui::Context::default();
