@@ -11,6 +11,12 @@ use etgold_vfs::{Vfs, normalize_vfs_path};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
+mod binary;
+
+pub use binary::{
+    EGWBIN_MAGIC, EGWBIN_VERSION, EgwBinarySidecar, MAX_EGWBIN_BYTES, MAX_EGWBIN_STRING_BYTES,
+};
+
 /// Supported ETGold World (`.egw`) manifest schema version.
 pub const EGW_FORMAT_VERSION: u32 = 1;
 
@@ -20,8 +26,10 @@ pub const EGW_HARD_COORD_BOUND: f32 = 65_536.0;
 /// Recommended absolute coordinate bound (`±40_000.0` Quake units) for optimal `f32` precision.
 pub const EGW_RECOMMENDED_COORD_BOUND: f32 = 40_000.0;
 
-/// Maximum accepted `.egw` manifest size in bytes (32 MiB): room for large worlds whose prop
-/// `col_*` collision compiles to thousands of brushes (Iron Valley exceeds 16 MiB).
+/// Maximum accepted `.egw` manifest size in bytes (32 MiB): room for hand-written or community
+/// manifests that keep their brushes inline. ETGold's pack writers move instances and collision
+/// brushes into the binary `.egwbin` sidecar ([`EgwBinarySidecar`], [`MAX_EGWBIN_BYTES`]), so their
+/// TOML stays small.
 pub const MAX_EGW_MANIFEST_BYTES: usize = 32 * 1024 * 1024;
 
 /// Maximum number of terrain heightfield tiles per `.egw` world.
@@ -1683,6 +1691,10 @@ impl EgwManifest {
     ///
     /// Accepts either a bare map name (`"open_valley"` -> `"maps/open_valley.egw"`) or an
     /// explicit VFS path (`"maps/open_valley.egw"` or `"maps/open_valley"`).
+    ///
+    /// When the binary sidecar [`Self::sidecar_vfs_path`] (`maps/<name>.egwbin`) exists, its
+    /// instances and collision brushes are merged in ahead of any TOML-inline entries (see
+    /// [`Self::parse_with_sidecar`]).
     pub fn load_from_vfs(vfs: &Vfs, map_name: &str) -> Result<Self, EgwError> {
         let vfs_path = resolve_egw_vfs_path(map_name);
         let bytes = vfs
@@ -1694,7 +1706,15 @@ impl EgwManifest {
         let text = std::str::from_utf8(&bytes).map_err(|err| {
             EgwError::Parse(format!("manifest '{vfs_path}' is not valid UTF-8: {err}"))
         })?;
-        Self::parse(text)
+        let sidecar_path = Self::sidecar_vfs_path(&vfs_path);
+        let sidecar = if vfs.exists(&sidecar_path) {
+            Some(vfs.read_bytes(&sidecar_path).map_err(|err| {
+                EgwError::Parse(format!("failed to read '{sidecar_path}': {err}"))
+            })?)
+        } else {
+            None
+        };
+        Self::parse_with_sidecar(text, sidecar.as_deref())
     }
 
     /// Returns `true` if world bounds or placed world geometry exceed

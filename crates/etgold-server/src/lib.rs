@@ -26,6 +26,7 @@ pub mod game_abi;
 pub mod interest;
 pub mod map_load_cache;
 pub mod master;
+pub mod objectives;
 pub mod pure;
 mod quicdl;
 pub mod server;

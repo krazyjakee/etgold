@@ -156,7 +156,8 @@ pub use transport::{
     SERVER_SEND_BUFFER_SIZE, UdpTransport, UdpTransportConfig,
 };
 pub use vehicle::{
-    EF_VEHICLE_SEATED, ET_VEHICLE, PlayerVehicleSeat, SEAT_EMPTY_OCCUPANT,
+    EF_VEHICLE_SEATED, ET_VEHICLE, NATIVE_ORIENTED_BOX_DENSITY, PlayerVehicleSeat,
+    SEAT_EMPTY_OCCUPANT,
     VEHICLE_FLAG_CANNON_FIRING, VEHICLE_FLAG_DESTROYED, VEHICLE_FLAG_MG_FIRING,
     VEHICLE_FLAG_MG_OVERHEATED, VIEWLOCK_VEHICLE_BASE, VehicleNetState, WIRE_MAX_VEHICLE_SEATS,
     decode_entity_vehicle_seat, decode_player_vehicle_seat, encode_entity_vehicle_seat,

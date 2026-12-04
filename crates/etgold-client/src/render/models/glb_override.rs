@@ -377,6 +377,26 @@ pub fn load_static_model_parts(
     ctx: &mut Q3ModelAssetCtx<'_>,
 ) -> Option<ResolvedStaticModel> {
     let vfs = ctx.vfs?;
+    // A `.glb` / `.gltf` path itself (Native `.egw` objective models networked through
+    // `CS_MODELS`): load it directly, `col_*` collision nodes stripped.
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".glb") || lower.ends_with(".gltf") {
+        let scene = crate::render::egw_world::read_glb_scene(vfs, path)?;
+        // Route Q3-named materials (`textures/...`, `models/...`) through the stock shader
+        // pipeline exactly like `.egw` world instances do; otherwise they draw untextured.
+        let stock_skin = if skin.is_none() {
+            crate::render::egw_world::stock::q3_material_skin(&scene)
+        } else {
+            None
+        };
+        let parts = glb_parts_q3(&scene, skin.or(stock_skin.as_ref()), custom_shader, ctx);
+        return Some(ResolvedStaticModel {
+            lods: vec![parts],
+            md3_set: None,
+            fallback_bounds: scene.bounds(),
+            used_glb_override: true,
+        });
+    }
     let md3_res = match prefetched_md3 {
         Some(set) => Ok(set),
         None => Md3LodSet::load_from_vfs(vfs, path).map(Arc::new),

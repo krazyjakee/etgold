@@ -61,6 +61,9 @@ pub mod map_entity_type {
     pub const TANK_DEAD: i32 = 9;
     /// `ME_COMMANDMAP_MARKER`.
     pub const COMMANDMAP_MARKER: i32 = 10;
+    /// ETGold Native only: an enemy player revealed by a `radar_intel` map objective
+    /// (`kind x y yaw client`, listed in the enemy team's block). Stock servers never send it.
+    pub const NATIVE_RADAR_CONTACT: i32 = 64;
 }
 
 /// Command map entity from `entnfo` (`CG_ParseMapEntity`).

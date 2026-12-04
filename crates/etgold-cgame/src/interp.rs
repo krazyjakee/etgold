@@ -98,6 +98,35 @@ pub fn vehicle_hull_collider_with_registry(
     })
 }
 
+/// Oriented solid box of a Native `.egw` objective collider: `ET_GENERAL` + `EF_FAKEBMODEL`
+/// marked with [`etgold_net::NATIVE_ORIENTED_BOX_DENSITY`], box `origin2..angles2` rotated by
+/// the entity yaw — exactly the box the server links.
+#[must_use]
+pub fn native_oriented_box_collider(ent: &InterpolatedEntity) -> Option<DynamicEntityCollider> {
+    let s = &ent.state;
+    if s.e_type != 0
+        || s.e_flags & EF_FAKEBMODEL == 0
+        || s.density != etgold_net::NATIVE_ORIENTED_BOX_DENSITY
+        || s.solid == 0
+    {
+        return None;
+    }
+    let (mins, maxs) = (s.origin2, s.angles2);
+    if !(ent.origin.is_finite() && ent.angles.is_finite() && mins.is_finite() && maxs.is_finite())
+        || mins.cmpgt(maxs).any()
+    {
+        return None;
+    }
+    Some(DynamicEntityCollider::OrientedBox {
+        entity_num: ent.number,
+        origin: ent.origin,
+        angles_deg: Vec3::new(0.0, ent.angles.y, 0.0),
+        mins,
+        maxs,
+        contents: CONTENTS_SOLID,
+    })
+}
+
 /// Highest regular entity number (`ENTITYNUM_MAX_NORMAL = MAX_GENTITIES - 2`).
 pub const ENTITYNUM_MAX_NORMAL: i32 = 1022;
 
@@ -733,6 +762,8 @@ impl SnapshotInterpolator {
                     origin: ent.origin,
                     angles_deg: ent.angles,
                 });
+            } else if let Some(obb) = native_oriented_box_collider(ent) {
+                out.push(obb);
             } else if let Some((mut mins, mut maxs)) = decode_packed_solid_bounds(ent.state.solid) {
                 if (ent.state.e_flags & EF_FAKEBMODEL) != 0 {
                     mins = ent.state.origin2;

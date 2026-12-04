@@ -189,6 +189,7 @@ pub fn prepare_egw_stock_assets_system(
 
     let mut seen: HashSet<&str> = HashSet::new();
     let mut stock_models = 0usize;
+    let mut texture_averages = Q3TextureAverageCache::default();
     for inst in &manifest.instances {
         let paths = std::iter::once(inst.model_path.as_str())
             .chain(inst.lod_models.iter().map(|l| l.model_path.as_str()));
@@ -196,7 +197,7 @@ pub fn prepare_egw_stock_assets_system(
             if !seen.insert(path) {
                 continue;
             }
-            if let Some(model) = load_stock_model(&mut ctx, path) {
+            if let Some(model) = load_stock_model(&mut ctx, path, &mut texture_averages) {
                 stock_models += 1;
                 stock.models.insert(path.to_owned(), model);
             }
@@ -233,7 +234,11 @@ pub fn prepare_egw_stock_assets_system(
 /// Prepare `path` when it is a stock `.md3` / `.mdc`, or a `.glb` (Q3-named materials render
 /// through their shaders; other glTF materials render with their embedded PBR textures and
 /// factors). `None` when it is neither or fails to load (logged by the loaders).
-fn load_stock_model(ctx: &mut Q3ModelAssetCtx<'_>, path: &str) -> Option<EgwPropModel> {
+fn load_stock_model(
+    ctx: &mut Q3ModelAssetCtx<'_>,
+    path: &str,
+    texture_averages: &mut Q3TextureAverageCache,
+) -> Option<EgwPropModel> {
     if is_q3_model_path(path) {
         let resolved = load_static_model_parts(path, None, None, None, false, ctx)?;
         let info = resolved
@@ -256,13 +261,13 @@ fn load_stock_model(ctx: &mut Q3ModelAssetCtx<'_>, path: &str) -> Option<EgwProp
     }
     let vfs = ctx.vfs?;
     let scene = super::read_glb_scene(vfs, path)?;
-    Some(build_stock_glb_model(ctx, scene))
+    Some(build_stock_glb_model(ctx, scene, texture_averages))
 }
 
 /// Build a [`SkinMapping`] routing any Q3-named glTF material (`textures/...`, `models/...`)
 /// in `scene` through the Q3 shader pipeline, or `None` when the scene uses only standard glTF
 /// PBR materials.
-fn q3_material_skin(scene: &GlbScene) -> Option<SkinMapping> {
+pub(crate) fn q3_material_skin(scene: &GlbScene) -> Option<SkinMapping> {
     let skin_text: String = scene
         .materials
         .iter()
@@ -294,6 +299,12 @@ fn embedded_image_hint(mime_type: &str) -> &'static str {
 /// decoding fails or every pixel is fully transparent).
 fn average_embedded_image_linear_rgb(image: &GlbImage) -> Option<Vec3> {
     let rgba = decode_rgba(&image.bytes, embedded_image_hint(&image.mime_type))?;
+    average_rgba_linear_rgb(&rgba)
+}
+
+/// Alpha-weighted average linear RGB of a decoded sRGB RGBA8 image (`None` when every pixel is
+/// fully transparent).
+fn average_rgba_linear_rgb(rgba: &image::RgbaImage) -> Option<Vec3> {
     let srgb_to_linear: [f64; 256] = std::array::from_fn(|i| {
         let lin = Color::srgb(i as f32 / 255.0, 0.0, 0.0).to_linear();
         f64::from(lin.red)
@@ -368,13 +379,73 @@ pub fn bake_embedded_base_color_averages(scene: &mut GlbScene) {
     }
 }
 
+/// Average linear RGB of resolved Q3 diffuse textures, keyed by VFS texture path (`None`: the
+/// texture is missing or undecodable), shared by every model prepared for one world.
+pub type Q3TextureAverageCache = HashMap<String, Option<Vec3>>;
+
+/// Bake each Q3-named glTF material's (`textures/...` / `models/...`, drawn through the Q3 shader
+/// pipeline) resolved diffuse-texture average into `base_color_factor`, sRGB-encoded like
+/// [`bake_embedded_base_color_averages`].
+///
+/// Far representations ([`EgwPropModelInfo::from_scene`], [`super::props::HlodProxyBuilder`])
+/// colour a model from its factors, but authoring tools store the stock texture's *linear*
+/// average there as a glTF fallback (or leave it white), so without this bake HLOD cluster proxies
+/// of stock-textured buildings read that small linear value as sRGB and draw almost black. The
+/// shader pipeline ignores the factor of Q3 materials, so near rendering is unchanged. Materials
+/// whose texture cannot be resolved (no VFS, missing file) keep their factor.
+pub fn bake_q3_texture_base_color_averages(
+    scene: &mut GlbScene,
+    vfs: Option<&etgold_vfs::Vfs>,
+    shaders: Option<&ShaderLibrary>,
+    cache: &mut Q3TextureAverageCache,
+) {
+    let Some(vfs) = vfs else {
+        return;
+    };
+    for mat in &mut scene.materials {
+        if mat.base_color_texture.is_some() {
+            continue;
+        }
+        let Some(name) = mat
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| is_q3_material_name(n))
+        else {
+            continue;
+        };
+        let tex_path = shaders
+            .and_then(|lib| shader_image_path(lib, name))
+            .unwrap_or_else(|| name.to_owned());
+        let avg_lin = *cache.entry(tex_path).or_insert_with_key(|path| {
+            super::load_egw_rgba_image(vfs, path).and_then(|rgba| average_rgba_linear_rgb(&rgba))
+        });
+        let Some(lin) = avg_lin else {
+            continue;
+        };
+        let srgb = Color::linear_rgb(lin.x, lin.y, lin.z).to_srgba();
+        let rgb = Vec3::new(srgb.red, srgb.green, srgb.blue);
+        if rgb.is_finite() {
+            let clamped = rgb.clamp(Vec3::ZERO, Vec3::ONE);
+            mat.base_color_factor[0] = clamped.x;
+            mat.base_color_factor[1] = clamped.y;
+            mat.base_color_factor[2] = clamped.z;
+        }
+    }
+}
+
 /// Build drawable parts and far-representation metadata for a parsed id Tech 3 Z-up `.glb`
 /// scene: materials matching Q3 shader names resolve through the Q3 shader pipeline, while
 /// ordinary glTF PBR materials render with their embedded textures.
-fn build_stock_glb_model(ctx: &mut Q3ModelAssetCtx<'_>, mut scene: GlbScene) -> EgwPropModel {
+fn build_stock_glb_model(
+    ctx: &mut Q3ModelAssetCtx<'_>,
+    mut scene: GlbScene,
+    texture_averages: &mut Q3TextureAverageCache,
+) -> EgwPropModel {
     let skin = q3_material_skin(&scene);
     let parts = glb_parts_q3(&scene, skin.as_ref(), None, ctx);
     bake_embedded_base_color_averages(&mut scene);
+    bake_q3_texture_base_color_averages(&mut scene, ctx.vfs, ctx.shaders, texture_averages);
     let info = EgwPropModelInfo::from_scene(&scene);
     scene.images = Vec::new();
     EgwPropModel {
@@ -753,7 +824,7 @@ mod tests {
             material_cache: None,
         };
 
-        let model = build_stock_glb_model(&mut ctx, scene);
+        let model = build_stock_glb_model(&mut ctx, scene, &mut Q3TextureAverageCache::default());
         assert_eq!(model.parts.len(), 1);
         let ModelMaterial::Enhanced(mat_h) = &model.parts[0].1 else {
             panic!("expected Q3EnhancedMaterial wrapping embedded PBR StandardMaterial");
@@ -833,7 +904,7 @@ mod tests {
             material_cache: None,
         };
 
-        let model = build_stock_glb_model(&mut ctx, scene);
+        let model = build_stock_glb_model(&mut ctx, scene, &mut Q3TextureAverageCache::default());
         assert_eq!(model.parts.len(), 2);
         let ModelMaterial::Enhanced(q3_h) = &model.parts[0].1 else {
             panic!("expected Q3 shader material");

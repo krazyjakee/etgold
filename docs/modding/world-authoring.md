@@ -86,9 +86,33 @@ All gameplay, physics (`bg_pmove` / `vmove`), BSP/EGW collision, and TrenchBroom
 | Convex collision brushes | `65,536` | Worldspawn + compiled `col_*` prop hulls + inline brushes (`MAX_EGW_BRUSHES`) |
 | Inline brush submodels (`*N`) | `1,024` | `func_*`, `trigger_*` brush entities (`MAX_EGW_INLINE_MODELS`) |
 | Territory regions | `128` | `MAX_EGW_TERRITORIES` |
-| `.egw` manifest size | `16 MiB` | `MAX_EGW_MANIFEST_BYTES` |
+| `.egw` manifest size | `32 MiB` | TOML text (`MAX_EGW_MANIFEST_BYTES`) |
+| `.egwbin` sidecar size | `256 MiB` | Binary instances + collision brushes (`MAX_EGWBIN_BYTES`) |
 
 Run `etgold-modkit validate <pack_dir>` at any time to print your current utilization against every cap.
+
+### Compiled Manifest Layout (`.egw` + `.egwbin` Sidecar)
+
+`etgold-modkit build` (with or without `--loose`) writes a world's manifest as two files:
+
+- `maps/<map>.egw`: the TOML manifest (entities, tiles, materials, grass, territories, sun,
+  inline models and so on), with `instances` and `collision_brushes` left empty.
+- `maps/<map>.egwbin`: a compact little-endian binary sidecar (`EGWB` magic, version `1`) that
+  holds every prop instance and world collision brush. It has a model-path string table, then
+  fixed-size instance records (48 bytes + 8 per LOD), then brush records (32 bytes + 20 per
+  plane). A box brush costs about 150 bytes instead of about 1.35 KB of TOML. The authoritative
+  layout is documented in `crates/etgold-bsp/src/egw/binary.rs`.
+
+The client and server load both through the same loader (`EgwManifest::load_from_vfs`), so every
+system sees the full arrays. The sidecar is untrusted input: every count is checked against the
+caps above and against the bytes left in the file, and malformed sidecars are rejected without
+panicking.
+
+Hand-written and older community packs that keep `instances` / `collision_brushes` inline in the
+TOML still load unchanged. If a map ships both, the loader **merges** them: sidecar entries come
+first and TOML-inline entries are appended after them, so `.egwsurf` brush indices compiled
+against the sidecar stay valid. The merged totals must still fit `MAX_EGW_INSTANCES` /
+`MAX_EGW_BRUSHES`. Always ship the `.egw` and its `.egwbin` together in the same `.pk3`.
 
 ---
 
@@ -158,6 +182,7 @@ Model in Blender using id Tech 3 axes (`+X` forward, `+Y` left, `+Z` up, `1` Ble
 ### Materials: Embedded PBR vs Stock Q3 Shaders
 
 - **Embedded PBR textures:** Author standard Principled BSDF materials (albedo, metallic/roughness, normal) and embed textures in the `.glb`.
+- **Stock W:ET textures on `.glb` meshes:** Name a material after a stock VFS texture or shader (extensionless, e.g. `textures/town_wall/town_c38a`). It renders through that Q3 shader (or the HD pack when enabled) without embedding copyrighted pixels. Distant HLOD cluster proxies and impostors take their colour from the resolved texture's average, so the material's `baseColorFactor` only matters as a fallback when `pak0.pk3` is missing.
 - **Stock W:ET `.md3` / `.mdc` models:** Enable `allow_stock_models = true` (or add explicit prefixes to `allow_stock_paths`) under `[world]` to reference stock `pak0.pk3` assets without copying copyrighted files. Register compile-time collision hulls via `[world.collision_proxies]`:
 
 ```toml
@@ -479,6 +504,300 @@ destruction = "effects/vehicles/jeep_boom.etgfx"
 ### `sv_pure` & Client/Server Physics Parity
 
 In `EtGoldNative` matches, the server advertises each registered vehicle definition across reserved configstrings `CS_VEHICLE_DEFS_BASE..CS_VEHICLE_DEFS_END` (`48..64`) as `id -> (name, vfs_path, content_hash)` alongside the `sv_pure` PK3 checksum set. Clients verify the local `.vehicle.toml` content hash matches before running `bg_vmove` prediction so handling, suspension, and hull collision remain bit-identical with server authority. Snapshots carry the stable definition ID in `EntityState::modelindex` (`1 = tank`, `2 = transport_truck`, `3+ = custom`).
+
+---
+
+## 9b. Territory-Owned Vehicle Pads & Small-Population Layout
+
+These keys are general: any `.egw` map with `territory_region` volumes can use them. Iron Valley
+is the reference map.
+
+### `vehicle_spawn` gating keys
+
+| Key | Value | Effect |
+|---|---|---|
+| `team` | `"owner"` (plus `axis` / `allies` / `neutral` as before) | The pad belongs to whoever owns `region_id`. A neutral region spawns nothing. When the region changes hands, an **unoccupied** vehicle from the pad is removed at once and the pad respawns for the new owner after `respawn_time`. A vehicle that was crewed at the moment of the flip stays with its crew. Once it is left empty for 30 s it is removed so the pad can respawn. |
+| `region_id` | territory region id | Required with `team "owner"`. With any team, a region disabled by the small-population layout (below) disables the pad for the round. |
+| `objective_id` | `egw_objective` id | The pad only (re)spawns while that objective is operational (built/intact; unknown ids count as operational). Typically a `vehicle_depot` objective. Vehicles already on the field are not removed when the objective goes down. |
+| `respawn_time` | seconds | Unchanged: respawn delay after destruction. It also sets the delay before a pad respawns after an ownership change. |
+
+Gated pads start empty and spawn on the first server frame their conditions allow. Ownership comes
+from the territory configstrings. On maps whose gametype runs no territory engine, `team "owner"`
+pads fall back to a neutral vehicle after 3 s. A pad with `team "owner"` and no `region_id`
+never spawns (a warning is logged). Missing or invalid values log a warning and fall back to the
+classic behaviour.
+
+```text
+{
+"classname" "vehicle_spawn"
+"vehicle_type" "light_car"
+"team" "owner"
+"region_id" "millford"
+"objective_id" "millford_motor_pool"
+"respawn_time" "20"
+"origin" "1024 -512 96"
+"angle" "90"
+}
+```
+
+### Small-population layout (`min_players`)
+
+`min_players "<N>"` is accepted on `territory_region`, `territory_link` and
+`territory_capture_point`. It is evaluated **once per round, when the match starts** (when the
+first player joins a team). It counts every connected client, humans and bots, including players
+still loading after a map change. The lattice never changes mid-round. If the count is below `N`:
+
+- **`territory_region`:** the region is *inactive*. It stays neutral, cannot be captured, is
+  dropped from the lattice (all its links go too) and its spawns are unusable. Bots never target
+  it, and it does not count towards dominance or time-limit region totals. HQ regions ignore
+  `min_players` (a warning is logged).
+- **`territory_link`:** the link is removed. When several link entities describe the same edge,
+  the highest `min_players` wins.
+- **`territory_capture_point`:** the point is removed from its region. A non-HQ region left with
+  no capture points becomes inactive.
+
+Clients see inactive regions without links or capture points. The region record in
+`CS_TERRITORY_REGIONS_BASE` also carries an optional 16th field, `ext_flags`, where bit 0
+(`REGION_EXT_FLAG_INACTIVE`) marks the region as inactive. Older decoders ignore the extra field.
+
+Iron Valley sets `min_players "40"` on `radar_hill` and `rail_depot` and on their links, so small
+servers fight over the 7-region core.
+
+### Iron Valley `light_car`
+
+`maps/iron_valley/vehicles/light_car.vehicle.toml` is a fast, lightly armoured, open-top field car
+with four seats: driver, front passenger, a rear passenger who can fire their own weapon, and a
+second rear passenger. Its top speed is 672 u/s (1.6× the truck), with quick acceleration and
+220 HP. Damage multipliers are bullet ×0.2, explosive ×0.5 and anti-tank ×1.0, so one Panzerfaust
+or 2–3 grenades destroy it. `etgold-modkit build maps/iron_valley` packages the TOML (it prefers
+the map directory copy over the embedded one) and the procedural `models/vehicles/
+light_car_lod0.glb` and `light_car_lod1.glb` from `crates/etgold-modkit/src/vehicles.rs`.
+
+---
+
+## 9c. Mountable MG42 Emplacements (`misc_mg42`)
+
+`.egw` maps get the stock ET fixed MG42. The Native game host spawns every `misc_mg42` point
+entity with the same rules as ET:Legacy `g_misc.c`. There is nothing to package: the gun
+(`models/multiplayer/mg42/mg42.md3`) and the tripod (`models/mapobjects/weapons/mg42b.md3`) are
+pak0 models that the server registers in `CS_MODELS`.
+
+```
+{
+"classname" "misc_mg42"
+"origin" "1024 -512 88"   // 24 units above the floor the gunner stands on
+"angle" "90"              // centre of the fire arc (or "angles" "pitch yaw roll")
+"harc" "57.5"             // optional: half horizontal arc, degrees left and right
+"varc" "45"               // optional: degrees up from the centre (half of it down)
+"health" "350"            // optional
+"team" "axis"             // optional: only this team can mount / repair it
+"spawnflags" "0"          // optional: 1 = HIGH muzzle (+16), 2 = no tripod
+}
+```
+
+| Key | Default | Notes |
+|---|---|---|
+| `origin` | required | Like the ET editor box `(-16 -16 -24) (16 16 24)`: put the origin 24 units above the floor. The gun sits 24 units above the origin and the solid tripod 24 units below it. A player can mount only when the gun is 0–40 units above the player origin, so a floating or buried origin makes the gun unusable. |
+| `angle` / `angles` | `0` | The arc centre. Players mount from behind or beside the gun, never in front of the muzzle. |
+| `harc` | `57.5` | `0` or no key gives the default. Explicit values are clamped to `45..180`. |
+| `varc` | `45` | The view can rise `varc` degrees above the centre pitch and drop `varc / 2` below it. |
+| `health` | `350` | `MG42_MULTIPLAYER_HEALTH`. Bad values log a warning and use the default. |
+| `team` | anyone | `axis` / `allies`. A team-locked gun ignores damage from its own team. A neutral gun takes damage from everyone, as in ET. |
+| `spawnflags` | `0` | `1` (`HIGH`) raises the muzzle 16 units so it fires over a parapet. `2` (`NOTRIPOD`) leaves out the solid tripod: bullets cannot hit the gun and only explosions damage it. |
+
+In game:
+
+- **Mount / dismount:** look at the gun from within 96 units and press `+activate` (the hand
+  shows the MG42 hint). You cannot mount while crouched or prone, while cooking a grenade, or
+  with a scoped or set weapon. The gunner stays 36 units behind the gun. Movement is locked, and
+  the view turns at most 300°/s inside `harc` / `varc`. This clamp runs in the shared
+  `bg_pmove` port, so client prediction matches the server.
+- **Firing:** `WP_DUMMY_MG42`: one round every 66 ms, 20 damage (50 on a head shot), spread 100
+  with no range fall-off. Rounds are lag-compensated like infantry bullets.
+- **Overheat:** heat builds per shot up to 1500, then the gun locks out for 2 s
+  (`EV_WEAP_OVERHEAT`). The gun keeps its heat and lockout when the gunner leaves, and an unmanned
+  gun cools at 330/s.
+- **Damage and repair:** bullets hit the tripod and explosions hit the gun and tripod. At 0
+  health the gun is wrecked: it smokes, shows frame 2, can't be mounted and throws off its gunner.
+  An engineer aiming the pliers at it from within 64 units sees the `HINT_BUILD` bar fill. Each
+  hit adds 3 of 255 and costs 150 ms of the engineer charge bar. When the bar fills, the gun is
+  back at full health (`EV_MG42_FIXED`, "You have repaired the MG 42").
+- **Other players** see the gunner behind the gun, and the barrel follows the gunner's view.
+
+Budget: up to 48 emplacements per map. They use entity slots `416..512`, two per gun. Extra
+guns are skipped with a warning.
+
+## 9d. Map Objectives & Supply Cabinets (`egw_objective`, `misc_cabinet_*`)
+
+`.egw` maps declare constructible and destructible objectives as point entities. The Native game
+host runs them. There are no scripts: each objective carries its rules, models and collision in
+its own keys.
+
+```
+{
+"classname" "egw_objective"
+"objective_id" "radar_dish"            // unique, required (no spaces or ':')
+"objective_name" "Radar Hill dish"     // used in announcements
+"origin" "8192 -4096 512"
+"angle" "90"                           // yaw of the models and solid boxes
+"kind" "destructible"                  // or "constructible" (starts unbuilt)
+"team" "owner"                         // "axis" | "allies" | "owner" (owner of region_id)
+"region_id" "radar_hill"
+"rebuildable" "1"
+"satchel" "0"
+"radius" "160"
+"build_time_ms" "15000"
+"model_built" "models/iron_valley/radar_dish_large.glb"
+"model_unbuilt" ""
+"model_destroyed" "models/iron_valley/radar_dish_large_destroyed.glb"
+"solid_boxes" "-96 -96 0 96 96 256;-32 -32 256 32 32 384"
+"effect" "radar_intel"
+}
+```
+
+| Key | Default | Notes |
+|---|---|---|
+| `objective_id` | required | Unique. `vehicle_spawn` pads refer to it with their own `objective_id` key. |
+| `objective_name` | the id | Display name. Quotes, `\`, `;` and `%` are stripped. |
+| `kind` | `destructible` | `destructible` starts intact. `constructible` starts unbuilt. |
+| `team` | `owner` | The team whose engineers build and repair the objective. The other team destroys it. `owner` follows the territory owner of `region_id`. In a neutral region nobody can build, and either team can destroy. |
+| `rebuildable` | `1` | Destructible: engineers can rebuild it after it is destroyed. Constructible: once built, the enemy can destroy it (`0` makes it permanent). |
+| `satchel` | `0` | `1`: covert ops satchels destroy it as well as dynamite. |
+| `radius` | `160` | Interaction reach. It is measured to the origin or to the nearest solid box, so long structures (bridges) can be worked on along their whole length. Accepted range `16..4096`. |
+| `build_time_ms` | `15000` | Build time for one engineer. Several engineers add their work together. Accepted range `250..600000`. |
+| `model_built` / `model_unbuilt` / `model_destroyed` | empty | VFS paths to `.glb` / `.gltf` / `.md3` / `.mdc` models. An empty key draws nothing in that state. "Unbuilt" covers both never-built and destroyed constructibles. `col_*` nodes in a `.glb` are not drawn. Stock pak0 models can be referenced by path. |
+| `solid_boxes` | none | `x0 y0 z0 x1 y1 z1;...` local-space boxes rotated by `angle`, up to 16 per objective. They block players, vehicles and bullets only while the objective is built or intact. The server and client prediction collide with the same oriented boxes. |
+| `effect` | `none` | See below. |
+
+**Playing them.** An engineer holding the pliers inside `radius` sees the build cursor hint
+with a progress bar and builds by holding `+attack`. Partial work stays in place. The blueprint
+(the built model with the construction shader) shows how far construction has got. A
+construction cannot finish while a player stands inside its solid boxes, and the builder is told
+to clear the area. To destroy an objective, an enemy engineer arms dynamite within `radius`. You
+cannot arm dynamite near a standing objective of your own team. Planting and defusing are
+announced to both teams, and the explosion destroys the objective. Holding dynamite (or a
+satchel, where `satchel "1"`) near a target shows the dynamite hint. Both teams hear about every
+state change (centerprint and console). Bridges also get a banner print.
+
+**Effects**
+
+- `radar_intel`: while the objective stands and its region has an owner, that team sees enemy
+  players in the regions adjacent to its own regions on the command map. The contacts are sent as
+  Native-only `entnfo` radar entries (map entity type `64`) every 2 s, at 128-unit precision.
+  Players who are visible in the snapshot are drawn at their exact position.
+- `command_post`: the `info_player_deathmatch` forward spawns inside `region_id` can be used by
+  the region owner only while this objective is built **for the current owner**. When the region
+  changes hands, a command post built by the old owner is abandoned (reset to unbuilt and
+  announced). Team spawns (`team_CTF_*spawn`) and regions without a command post keep their
+  normal behaviour.
+- `vehicle_depot`: `vehicle_spawn` pads with a matching `objective_id` only spawn or respawn
+  vehicles while the depot stands (see 9b).
+- `bridge`: no extra rule, because the solid boxes do the work. Announced loudly.
+
+```
+{
+"classname" "misc_cabinet_health"    // or misc_cabinet_supply
+"origin" "1024 2048 64"
+"radius" "96"
+"team" "owner"                       // axis | allies | owner | any (default any)
+"region_id" "millford"               // needed for "owner"
+}
+```
+
+Cabinets are logic only, so place the model separately (stock
+`models/mapobjects/supplystands/stand_health.md3` / `stand_ammo.md3`). Living players of the
+allowed team within `radius` gain 10 health per second (up to their maximum), or one ammo pack
+(`BG_AddMagicAmmo`) every 2 s. Like the territory supply rule, cabinets in a region cut off from
+HQ do not work.
+
+Budgets: up to 64 objectives and 128 cabinets per map. Each objective uses `2 + boxes` entity
+slots in `128..416` (288 in total), and an objective that does not fit becomes logic-only, with a warning. Each
+distinct model path takes one `CS_MODELS` slot. Bad or missing keys log a warning and fall back to
+their defaults. An objective without a valid `objective_id` or `origin` is skipped.
+
+### Destructible bridges and assault footbridges (Iron Valley example)
+
+Iron Valley's generator (`crates/etgold-modkit/src/showcase/river.rs`) shows two bridge
+patterns that any map can copy:
+
+- **Destructible road span.** Keep the abutment ends and the pier as world brushes and make the
+  middle span an `egw_objective` (`kind "destructible"`, `team "owner"`, `effect "bridge"`).
+  Its `solid_boxes` repeat the deck slab and both parapets in local space (origin on the deck-top
+  centre line, `+X` along the bridge, `angle` = the bridge yaw with decimals so the boxes meet
+  the permanent stubs exactly). `model_built` / `model_destroyed` are `.glb` models of the intact
+  span and of the wreck (drooping ends, slabs on the river bed). The generator builds them in
+  code from the bridge size, using stock shader names as glTF material names. While the span is
+  down, vehicles must find another way across and infantry can still swim.
+- **Engineer assault footbridge.** On a two-sided beach exit, a `kind "constructible"`
+  objective places a 600-unit timber span (`models/iron_valley/assault_footbridge.glb`, walking
+  surface 72 units above its origin). Permanent stone jetties (world brushes) carry the path from
+  each beach out to the ends of the span, so the objective only has to cover the deepest water.
+
+---
+
+## 9e. Field Boundaries and Cover Rooms (Iron Valley example)
+
+Open meadows between objectives give 10 to 20 s of exposure and very long sightlines. Iron
+Valley (`showcase/fieldcraft.rs`) breaks the valley floor into rooms of 1,500 to 3,000 units:
+
+- A jittered, slightly rotated parcel lattice (about 1,850 units). Each parcel is either a wood,
+  filled edge to edge with trees so it has a crisp straight edge and a bush skirt, or a field
+  room. Shared field edges become `hedgerow` props (with `col_*` hulls that block movement and
+  sight), waist-high dry-stone walls (40-unit world brushes that can be vaulted) or tree belts.
+- Every barrier run is at most about 1,000 units long and is followed by a 300 to 400-unit gap,
+  so tanks and cars can still cross country. Roads keep their carriageway clear. Lanes get
+  hedges set back 250 units from the verge, with small roadside cover (ruined wall stubs, log
+  piles, boulders) between the hedge and the road.
+- Rooms get 2 to 4 interior cover features (copses, haystacks, ruined walls, log piles, boulders,
+  a field tree).
+- Nothing is placed near roads, the river and its crossings, bridges, site compounds,
+  strongpoints or building plots.
+
+The target, measured along the straight line between linked capture points, is a median
+distance to hard cover of 300 units or less and no stretch longer than 2,000 units without cover
+within 400 units.
+
+---
+
+## 9f. Capture-Site Compounds and Furnished Interiors (Iron Valley example)
+
+In Iron Valley (`showcase/compounds.rs`), every capture point sits inside a compound rather
+than on an open road:
+
+- **Inner ring:** a walled churchyard, a manor courtyard, a mill, customs or depot yard, a
+  market square, or the radar revetments. The capture point is the centre of this ring. On road
+  sites the compound frame turns towards the side of the site road with the fewest roads and no
+  river, so the capture circle only touches the carriageway at its edge.
+- **Outer ring:** building backs, garden or estate walls (world brushes), timber palisades and
+  hedgerows. Wherever a road crosses the ring, a vehicle gate opens automatically with gate
+  pillars, and each ring also has footpath gates. Barrier chunks that land on a road, the river,
+  a bridge or a building are dropped, so the building closes the line instead.
+- **Cover:** at least a dozen hard-cover objects within 600 units of the capture point (low
+  walls, carts, wells, troughs, tombs, market stalls, crates, sandbags, rubble with collision).
+  Hand-placed cover is topped up automatically.
+- **Slots:** `compound_slots()` returns sheltered spots for a command post, MG42 nests (inside
+  vehicle gates, with standing room behind), cabinets, and forward spawn groups 800 to 1,200
+  units out.
+
+Walls and pieces are pushed into `Terrain::obstacles`, so scatter, dressing and spawns avoid
+them. Every building and piece is validated and nudged, then skipped if it still doesn't fit,
+so moving a site or a road never forces geometry onto a road.
+
+**Interiors** are furnished from each building `.glb`'s own `col_*` hulls, which works for any
+enterable model without hand-written layout tables:
+
+- `col_*floor*` hulls become rooms.
+- Full-height hulls are walls. Partitions inside a room are valid backs for furniture.
+- Gaps at floor level in the perimeter walls are doors, and nothing is placed within 64 units
+  of them.
+- Stair hulls keep a 72-unit landing clear.
+- Known lanes stay clear: the barn drive-through and the mill's door lane, shaft and pit wheel.
+
+Furniture comes from generated `models/iron_valley/cmp_*.glb` models (tables, beds, wardrobes,
+dressers, bookshelves, stoves, benches, pews, altar, workbenches and racks). They are built from
+boxes textured with stock W:ET shaders referenced by name, with `col_*` hulls. Stock pak0 chairs,
+lamps, vases, baskets and books are referenced by path; their bounds are hard-coded in
+`showcase/stock.rs` (`COMPOUND_MODELS`).
 
 ---
 
