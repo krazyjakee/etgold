@@ -1,0 +1,77 @@
+# ETGold vehicle sub-asset manifest (prop pipeline layout) for the Opel Blitz cab interior.
+# Shared by every map: the built-in transport truck renders the stock pak0 `blitzbody.md3` shell
+# and the client embeds this interior (`render/vehicles/blitz_cab.rs`); a pack may override it at
+# `models/vehicles/blitz_cab_interior.glb`.
+
+[prop]
+map = "all"
+name = "blitz_cab_interior"
+category = "vehicle_interior"
+solid = false                  # cosmetic; vehicle collision comes from the vehicle definition
+has_lod1 = false               # only ever seen from inside / right next to the cab
+wind_sway = false
+# Bounds in id Tech 3 units, truck centered hull space (origin on the ground at the footprint
+# centre, +X forward); the cab sits at x 28..86, z 48..108.
+dimensions_et = [57.4, 98.0, 59.1]
+forward_axis = "+X"
+description = "WWII Opel Blitz cab interior: painted-steel liner, dashboard with gauges, raked steering column and wheel, pedals, gear and handbrake levers, door furniture and a buttoned leather bench seat."
+
+[reference]
+backend = "codex"
+file = "reference.png"
+
+[[material]]
+slot = "paint"
+source = "vfs"
+vfs_path = "textures/metals_sd/wall_b"
+fallback_srgb = [0.14, 0.14, 0.12]
+roughness = 0.78
+metallic = 0.25
+
+[[material]]
+slot = "trim"
+source = "vfs"
+vfs_path = "textures/metals_sd/duct_a2"
+fallback_srgb = [0.13, 0.12, 0.10]
+roughness = 0.7
+metallic = 0.4
+
+[[material]]
+slot = "floor"
+source = "vfs"
+vfs_path = "textures/metal_misc/diamond_m03"
+fallback_srgb = [0.17, 0.12, 0.08]
+roughness = 0.75
+metallic = 0.5
+
+[[material]]
+slot = "gauges"
+source = "vfs"
+vfs_path = "textures/props/controlpanel_c02"
+fallback_srgb = [0.2, 0.2, 0.18]
+roughness = 0.4
+metallic = 0.0
+
+[[material]]
+slot = "leather"
+name = "blitz_cab_leather"
+source = "original"
+albedo = "textures/leather_albedo.png"
+normal = "textures/leather_n.png"
+orm = "textures/leather_orm.png"
+license = "Original / ETGold (gen_textures.py)"
+
+[[material]]
+slot = "bakelite"
+name = "blitz_cab_bakelite"
+source = "original"            # factor-only (no texture)
+
+[[material]]
+slot = "steel"
+name = "blitz_cab_steel"
+source = "original"            # factor-only (no texture)
+
+[[material]]
+slot = "bright_metal"
+name = "blitz_cab_bright_metal"
+source = "original"            # factor-only (no texture)
