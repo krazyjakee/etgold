@@ -21,7 +21,8 @@ use bevy::render::render_resource::{
     AsBindGroup, Extent3d, ShaderType, TextureDimension, TextureFormat,
 };
 use bevy::shader::ShaderRef;
-use etgold_models::{GlbPrimitive, GlbScene};
+use etgold_models::{GlbAlphaMode, GlbPrimitive, GlbScene};
+use etgold_shader::{AlphaFunc, ShaderLibrary, SurfaceParms};
 
 use super::props::EgwPropModelInfo;
 use crate::hardware_profile::HardwareTier;
@@ -43,8 +44,8 @@ pub const EGW_OCTAHEDRAL_IMPOSTORS_ENV: &str = "ETGOLD_EGW_OCTAHEDRAL_IMPOSTORS"
 /// Number of hemi-octahedral view cells along each atlas axis (`6 × 6 = 36` viewing directions).
 pub const IMPOSTOR_ATLAS_GRID: u32 = 6;
 
-/// Pixel resolution per view cell (`6 × 48 = 288 × 288` atlas, ~330 KiB per texture).
-pub const IMPOSTOR_CELL_PIXELS: u32 = 48;
+/// Pixel resolution per view cell (`6 × 64 = 384 × 384` atlas, ~590 KiB per texture).
+pub const IMPOSTOR_CELL_PIXELS: u32 = 64;
 
 /// Alpha cutoff for impostor silhouette masking.
 pub const IMPOSTOR_ALPHA_CUTOFF: f32 = 0.45;
@@ -55,7 +56,7 @@ pub const IMPOSTOR_CHUNK_SIZE: f32 = 4096.0;
 
 /// Distance cross-fade half-width (Quake units) for smooth fog-free `LOD1 <-> Impostor` and
 /// `Impostor <-> Culled` dithered transitions.
-pub const IMPOSTOR_FADE_HALF_WIDTH: f32 = 384.0;
+pub const IMPOSTOR_FADE_HALF_WIDTH: f32 = 512.0;
 
 /// Impostor PBR material extended with GPU hemi-octahedral billboarding and dithered cross-fade.
 pub type EgwImpostorMaterial = ExtendedMaterial<StandardMaterial, EgwImpostorExtension>;
@@ -220,10 +221,185 @@ fn srgb_for_primitive(scene: &GlbScene, prim: &GlbPrimitive) -> Vec3 {
     }
 }
 
+/// Resolved sRGB RGBA8 texture and alpha-cutout policy for one glTF material during
+/// hemi-octahedral impostor baking (#139).
+#[derive(Debug, Clone)]
+pub struct ImpostorBakeTexture {
+    /// Decoded sRGB RGBA8 diffuse texture image.
+    pub rgba: image::RgbaImage,
+    /// Alpha test threshold (`0..=255`; `None` for opaque materials).
+    pub alpha_cutoff: Option<u8>,
+    /// `true` when `alphaFunc LT128` (keep pixels strictly below `alpha_cutoff`).
+    pub invert_alpha: bool,
+    /// `true` when sourced from a Q3 shader (texture already carries full sRGB diffuse color,
+    /// ignoring glTF `base_color_factor`).
+    pub q3_shader_source: bool,
+}
+
+fn glb_mime_hint(mime_type: &str) -> &'static str {
+    let lower = mime_type.trim();
+    if lower.eq_ignore_ascii_case("image/png") {
+        "embedded.png"
+    } else if lower.eq_ignore_ascii_case("image/jpeg") || lower.eq_ignore_ascii_case("image/jpg") {
+        "embedded.jpg"
+    } else if lower.eq_ignore_ascii_case("image/webp") {
+        "embedded.webp"
+    } else {
+        "embedded"
+    }
+}
+
+fn looks_like_foliage_material(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("leaves")
+        || lower.contains("leaf")
+        || lower.contains("foliage")
+        || lower.contains("branch")
+        || lower.contains("needle")
+        || lower.contains("fern")
+        || lower.contains("bush")
+        || lower.contains("hedge")
+        || lower.contains("vine")
+        || lower.contains("ivy")
+}
+
+/// Resolve diffuse textures and alpha-cutout rules for every material in `scene` from either Q3
+/// stock shaders (`vfs` + `shaders`) or embedded glTF images (#139).
+///
+/// Returns `None` if the scene relies on an alpha-cutout stock Q3 shader (or masked glTF
+/// texture) whose image cannot be resolved, so callers skip octahedral baking instead of
+/// producing opaque black squares on leaf cards.
+#[must_use]
+pub fn resolve_impostor_bake_textures(
+    scene: &GlbScene,
+    vfs: Option<&etgold_vfs::Vfs>,
+    shaders: Option<&ShaderLibrary>,
+) -> Option<Vec<Option<ImpostorBakeTexture>>> {
+    let mut out = Vec::with_capacity(scene.materials.len());
+    for mat in &scene.materials {
+        if let Some(name) = mat.name.as_deref().map(str::trim)
+            && super::stock::is_q3_material_name(name)
+        {
+            let def = shaders.and_then(|lib| lib.get(name));
+            let mut alpha_cutoff: Option<u8> = None;
+            let mut invert_alpha = false;
+            if let Some(def) = def {
+                for stage in &def.stages {
+                    match stage.alpha_func {
+                        Some(AlphaFunc::Ge128) => {
+                            alpha_cutoff = Some(128);
+                            invert_alpha = false;
+                            break;
+                        }
+                        Some(AlphaFunc::Gt0) => {
+                            alpha_cutoff = Some(1);
+                            invert_alpha = false;
+                            break;
+                        }
+                        Some(AlphaFunc::Lt128) => {
+                            alpha_cutoff = Some(128);
+                            invert_alpha = true;
+                            break;
+                        }
+                        None => {}
+                    }
+                }
+                if alpha_cutoff.is_none()
+                    && def
+                        .surface_parms
+                        .intersects(SurfaceParms::ALPHASHADOW | SurfaceParms::TRANSLUCENT)
+                {
+                    alpha_cutoff = Some(128);
+                }
+            }
+            let foliage_hint = looks_like_foliage_material(name);
+            let tex_path = def
+                .and_then(|d| d.primary_diffuse_texture())
+                .unwrap_or(name);
+            let decoded = vfs.and_then(|v| super::load_egw_rgba_image(v, tex_path));
+            if let Some(rgba) = decoded {
+                let effective_cutoff = alpha_cutoff.or_else(|| {
+                    (foliage_hint || rgba.pixels().any(|p| p[3] < 240)).then_some(128)
+                });
+                out.push(Some(ImpostorBakeTexture {
+                    rgba,
+                    alpha_cutoff: effective_cutoff,
+                    invert_alpha,
+                    q3_shader_source: true,
+                }));
+                continue;
+            }
+            if alpha_cutoff.is_some() || foliage_hint {
+                // Missing alpha-tested stock foliage texture: abort baking rather than painting
+                // solid opaque squares over leaf cards (#139).
+                return None;
+            }
+            out.push(None);
+            continue;
+        }
+
+        if let Some(tex_ref) = mat.base_color_texture {
+            let alpha_cutoff = match mat.alpha_mode {
+                GlbAlphaMode::Opaque => None,
+                GlbAlphaMode::Mask => {
+                    Some((mat.alpha_cutoff.clamp(0.0, 1.0) * 255.0).round() as u8)
+                }
+                GlbAlphaMode::Blend => Some(128),
+            };
+            if let Some(img) = scene.images.get(tex_ref.image)
+                && let Some(rgba) = crate::render::bsp_loader::decode_rgba(
+                    &img.bytes,
+                    glb_mime_hint(&img.mime_type),
+                )
+            {
+                out.push(Some(ImpostorBakeTexture {
+                    rgba,
+                    alpha_cutoff,
+                    invert_alpha: false,
+                    q3_shader_source: false,
+                }));
+                continue;
+            }
+            if alpha_cutoff.is_some() {
+                return None;
+            }
+        }
+        out.push(None);
+    }
+    Some(out)
+}
+
+fn sample_bake_texture(img: &image::RgbaImage, u: f32, v: f32) -> [u8; 4] {
+    let w = img.width().max(1);
+    let h = img.height().max(1);
+    let su = if u.is_finite() { u.rem_euclid(1.0) } else { 0.0 };
+    let sv = if v.is_finite() { v.rem_euclid(1.0) } else { 0.0 };
+    let tx = ((su * w as f32).floor() as u32).min(w - 1);
+    let ty = ((sv * h as f32).floor() as u32).min(h - 1);
+    img.get_pixel(tx, ty).0
+}
+
+fn factor_tint_for_primitive(scene: &GlbScene, prim: &GlbPrimitive) -> Vec3 {
+    let factor = prim
+        .material
+        .and_then(|i| scene.materials.get(i))
+        .map_or([1.0; 4], |m| m.base_color_factor);
+    let c = Vec3::new(factor[0], factor[1], factor[2]);
+    if c.is_finite() {
+        c.clamp(Vec3::ZERO, Vec3::ONE)
+    } else {
+        Vec3::ONE
+    }
+}
+
 /// Software-bake a `grid × grid` hemi-octahedral albedo + normal atlas for `scene` (whose
 /// geometry is in id Tech 3 Z-up model space, converted to Bevy Y-up inside the baker).
 ///
-/// Returns `None` if `scene` contains no finite drawable triangles.
+/// Honors embedded glTF `AlphaMode::Mask` cutouts; use [`bake_hemi_octahedral_atlas_from_vfs`]
+/// when `scene` may reference Q3 stock-shader foliage materials (#139).
+///
+/// Returns `None` if `scene` contains no finite drawable triangles or references an unresolvable
+/// alpha-cutout material.
 #[must_use]
 pub fn bake_hemi_octahedral_atlas(
     scene: &GlbScene,
@@ -231,15 +407,49 @@ pub fn bake_hemi_octahedral_atlas(
     grid: u32,
     cell_px: u32,
 ) -> Option<BakedImpostorAtlas> {
+    bake_hemi_octahedral_atlas_from_vfs(scene, info, grid, cell_px, None)
+}
+
+/// Like [`bake_hemi_octahedral_atlas`], resolving Q3 stock-shader foliage textures and
+/// `alphaFunc` cutouts (`GE128` / `GT0` / `LT128`) from `vfs_shaders` so leaf cards bake with
+/// crisp alpha silhouettes instead of opaque black squares (#139).
+#[must_use]
+pub fn bake_hemi_octahedral_atlas_from_vfs(
+    scene: &GlbScene,
+    info: Option<&EgwPropModelInfo>,
+    grid: u32,
+    cell_px: u32,
+    vfs_shaders: Option<(&etgold_vfs::Vfs, &ShaderLibrary)>,
+) -> Option<BakedImpostorAtlas> {
+    let (vfs, shaders) = match vfs_shaders {
+        Some((v, s)) => (Some(v), Some(s)),
+        None => (None, None),
+    };
+    let textures = resolve_impostor_bake_textures(scene, vfs, shaders)?;
+    bake_hemi_octahedral_atlas_with_textures(scene, info, grid, cell_px, &textures)
+}
+
+/// Software-bake a hemi-octahedral atlas using pre-resolved per-material diffuse/alpha textures.
+#[must_use]
+pub fn bake_hemi_octahedral_atlas_with_textures(
+    scene: &GlbScene,
+    info: Option<&EgwPropModelInfo>,
+    grid: u32,
+    cell_px: u32,
+    textures: &[Option<ImpostorBakeTexture>],
+) -> Option<BakedImpostorAtlas> {
     let grid = grid.clamp(2, 12);
     let cell_px = cell_px.clamp(8, 128);
     let atlas_dim = grid * cell_px;
 
-    // Collect Bevy Y-up triangles `(p0, p1, p2, normal, srgb)` once.
+    // Collect Bevy Y-up triangles `(p, n, uv, srgb, factor_tint, mat_idx)` once.
     struct Tri {
         p: [Vec3; 3],
         n: [Vec3; 3],
+        uv: [Vec2; 3],
         srgb: Vec3,
+        factor_tint: Vec3,
+        mat_idx: Option<usize>,
     }
     let mut tris = Vec::new();
     let mut lo = Vec3::splat(f32::INFINITY);
@@ -247,6 +457,8 @@ pub fn bake_hemi_octahedral_atlas(
 
     for prim in &scene.primitives {
         let srgb = srgb_for_primitive(scene, prim);
+        let factor_tint = factor_tint_for_primitive(scene, prim);
+        let mat_idx = prim.material;
         let count = prim.positions.len();
         for idx in prim.indices.as_chunks::<3>().0 {
             let [i0, i1, i2] = [idx[0] as usize, idx[1] as usize, idx[2] as usize];
@@ -268,6 +480,13 @@ pub fn bake_hemi_octahedral_atlas(
                     .map(et_to_bevy_normal)
                     .unwrap_or(face_n)
             };
+            let vert_uv = |i: usize| {
+                prim.uvs
+                    .get(i)
+                    .copied()
+                    .filter(|uv| uv.is_finite())
+                    .unwrap_or(Vec2::ZERO)
+            };
             let n0 = vert_n(i0);
             let n1 = vert_n(i1);
             let n2 = vert_n(i2);
@@ -278,7 +497,10 @@ pub fn bake_hemi_octahedral_atlas(
             tris.push(Tri {
                 p: [p0, p1, p2],
                 n: [n0, n1, n2],
+                uv: [vert_uv(i0), vert_uv(i1), vert_uv(i2)],
                 srgb,
+                factor_tint,
+                mat_idx,
             });
         }
     }
@@ -328,6 +550,10 @@ pub fn bake_hemi_octahedral_atlas(
             let oy_base = (cy * cell_px) as usize;
 
             for tri in &tris {
+                let mat_tex = tri
+                    .mat_idx
+                    .and_then(|i| textures.get(i))
+                    .and_then(Option::as_ref);
                 let mut sx = [0.0_f32; 3];
                 let mut sy = [0.0_f32; 3];
                 let mut sz = [0.0_f32; 3];
@@ -370,13 +596,43 @@ pub fn bake_hemi_octahedral_atlas(
                         if z <= depth[local_idx] {
                             continue;
                         }
+
+                        // Evaluate diffuse texture + alpha cutout before committing depth so
+                        // transparent leaf-card margins never occlude interior branches (#139).
+                        let base_srgb = if let Some(tex) = mat_tex {
+                            let uv = tri.uv[0] * w0 + tri.uv[1] * w1 + tri.uv[2] * w2;
+                            let px_rgba = sample_bake_texture(&tex.rgba, uv.x, uv.y);
+                            if let Some(cutoff) = tex.alpha_cutoff {
+                                let discarded = if tex.invert_alpha {
+                                    px_rgba[3] >= cutoff
+                                } else {
+                                    px_rgba[3] < cutoff
+                                };
+                                if discarded {
+                                    continue;
+                                }
+                            }
+                            let sample_rgb = Vec3::new(
+                                f32::from(px_rgba[0]) / 255.0,
+                                f32::from(px_rgba[1]) / 255.0,
+                                f32::from(px_rgba[2]) / 255.0,
+                            );
+                            if tex.q3_shader_source {
+                                sample_rgb
+                            } else {
+                                sample_rgb * tri.factor_tint
+                            }
+                        } else {
+                            tri.srgb
+                        };
+
                         depth[local_idx] = z;
 
                         // Subtle base-to-top AO (0.82..1.0) so canopies and buildings read with
                         // grounded depth at 20–50k units.
                         let h_frac = w0 * vy[0] + w1 * vy[1] + w2 * vy[2];
                         let ao = 0.82 + 0.18 * h_frac;
-                        let rgb = (tri.srgb * ao).clamp(Vec3::ZERO, Vec3::ONE);
+                        let rgb = (base_srgb * ao).clamp(Vec3::ZERO, Vec3::ONE);
                         let mut n =
                             (tri.n[0] * w0 + tri.n[1] * w1 + tri.n[2] * w2).normalize_or(Vec3::Y);
                         if n.dot(dir) < 0.0 {
@@ -763,5 +1019,162 @@ mod tests {
         assert!(EGW_IMPOSTOR_SHADER_SOURCE.contains("fn vertex("));
         assert!(EGW_IMPOSTOR_SHADER_SOURCE.contains("fn fragment("));
         assert!(EGW_IMPOSTOR_SHADER_SOURCE.contains("hemi_oct_encode"));
+    }
+
+    #[test]
+    fn bake_hemi_octahedral_atlas_honors_q3_shader_alpha_cutout_and_skips_missing() {
+        // Build a 16x16 foliage texture: green opaque circle in center, transparent corners.
+        let mut leaf_img = image::RgbaImage::new(16, 16);
+        for y in 0..16 {
+            for x in 0..16 {
+                let dx = x as f32 - 7.5;
+                let dy = y as f32 - 7.5;
+                let px = if dx * dx + dy * dy <= 16.0 {
+                    image::Rgba([45, 165, 50, 255])
+                } else {
+                    image::Rgba([0, 0, 0, 0])
+                };
+                leaf_img.put_pixel(x, y, px);
+            }
+        }
+        let mut png_bytes = Vec::new();
+        leaf_img
+            .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .expect("encode leaf png");
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root = std::env::temp_dir().join(format!(
+            "etgold_impostor_alpha_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let tex_dir = root.join("etmain/models/mapobjects/tree_temperate_sd");
+        std::fs::create_dir_all(&tex_dir).expect("create tex dir");
+        std::fs::write(tex_dir.join("leaves_temperate1.png"), &png_bytes).expect("write png");
+        let vfs = etgold_vfs::Vfs::mount(etgold_vfs::VfsConfig::new(&root, &root, "etmain"))
+            .expect("mount vfs");
+
+        let mut shaders = ShaderLibrary::new();
+        shaders.add_script(
+            r#"
+            models/mapobjects/tree_temperate_sd/leaves_temperate1
+            {
+                surfaceparm alphashadow
+                cull none
+                {
+                    map models/mapobjects/tree_temperate_sd/leaves_temperate1.png
+                    alphaFunc GE128
+                }
+            }
+            "#,
+        );
+
+        // Single upright leaf card quad in id Tech 3 Z-up space with dark/zero base_color_factor.
+        let scene = GlbScene {
+            primitives: vec![GlbPrimitive {
+                node_name: Some("leaf_card".to_owned()),
+                mesh_name: None,
+                material: Some(0),
+                positions: vec![
+                    Vec3::new(-64.0, 0.0, 0.0),
+                    Vec3::new(64.0, 0.0, 0.0),
+                    Vec3::new(64.0, 0.0, 128.0),
+                    Vec3::new(-64.0, 0.0, 128.0),
+                ],
+                normals: vec![Vec3::Y; 4],
+                uvs: vec![
+                    Vec2::new(0.0, 1.0),
+                    Vec2::new(1.0, 1.0),
+                    Vec2::new(1.0, 0.0),
+                    Vec2::new(0.0, 0.0),
+                ],
+                colors: None,
+                indices: vec![0, 1, 2, 0, 2, 3],
+            }],
+            materials: vec![GlbMaterial {
+                name: Some("models/mapobjects/tree_temperate_sd/leaves_temperate1".to_owned()),
+                base_color_factor: [0.0, 0.0, 0.0, 1.0],
+                ..GlbMaterial::default()
+            }],
+            ..GlbScene::default()
+        };
+
+        // Without VFS/texture, alpha-tested stock foliage skips baking rather than emitting black
+        // opaque squares (#139 comment #2).
+        assert!(bake_hemi_octahedral_atlas(&scene, None, 2, 16).is_none());
+
+        // With VFS + shader library, leaf card bakes green silhouette with transparent corners.
+        let atlas =
+            bake_hemi_octahedral_atlas_from_vfs(&scene, None, 3, 24, Some((&vfs, &shaders)))
+                .expect("alpha-cutout foliage atlas");
+        let opaque_pixels: Vec<&[u8; 4]> = atlas
+            .albedo_rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] == 255)
+            .collect();
+        assert!(!opaque_pixels.is_empty(), "leaf silhouette must be rasterized");
+        let transparent_pixels = atlas
+            .albedo_rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] == 0)
+            .count();
+        let opaque_count = opaque_pixels.len();
+        assert!(
+            transparent_pixels > opaque_count,
+            "transparent leaf corners must stay cut out ({transparent_pixels} vs {opaque_count})",
+        );
+        for px in opaque_pixels {
+            assert!(
+                px[1] > px[0] && px[1] > px[2],
+                "baked leaf pixels should be green, not black squares: {px:?}"
+            );
+        }
+
+        // Embedded glTF AlphaMode::Mask texture also cuts out transparent corners automatically.
+        let embedded_scene = GlbScene {
+            primitives: scene.primitives,
+            materials: vec![GlbMaterial {
+                name: Some("PbrLeaves".to_owned()),
+                base_color_factor: [1.0, 1.0, 1.0, 1.0],
+                base_color_texture: Some(etgold_models::GlbTextureRef {
+                    image: 0,
+                    tex_coord: 0,
+                }),
+                alpha_mode: GlbAlphaMode::Mask,
+                alpha_cutoff: 0.5,
+                ..GlbMaterial::default()
+            }],
+            images: vec![etgold_models::GlbImage {
+                name: Some("leaf".to_owned()),
+                mime_type: "image/png".to_owned(),
+                bytes: png_bytes,
+            }],
+            ..GlbScene::default()
+        };
+        let embedded_atlas =
+            bake_hemi_octahedral_atlas(&embedded_scene, None, 3, 24).expect("embedded mask atlas");
+        let emb_opaque = embedded_atlas
+            .albedo_rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] == 255)
+            .count();
+        let emb_trans = embedded_atlas
+            .albedo_rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] == 0)
+            .count();
+        assert!(emb_opaque > 0 && emb_trans > emb_opaque);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
