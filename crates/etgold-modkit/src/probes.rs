@@ -286,12 +286,12 @@ pub fn sample_probe_grid(grid: &ProbeGrid, world_pos_et: Vec3) -> ProbeCell {
     let ny = grid.dims[1].max(1);
     let nz = grid.dims[2].max(1);
 
-    let fx = ((world_pos_et.x - grid.mins[0]) / grid.cell_size[0] - 0.5)
-        .clamp(0.0, (nx - 1) as f32);
-    let fy = ((world_pos_et.y - grid.mins[1]) / grid.cell_size[1] - 0.5)
-        .clamp(0.0, (ny - 1) as f32);
-    let fz = ((world_pos_et.z - grid.mins[2]) / grid.cell_size[2] - 0.5)
-        .clamp(0.0, (nz - 1) as f32);
+    let fx =
+        ((world_pos_et.x - grid.mins[0]) / grid.cell_size[0] - 0.5).clamp(0.0, (nx - 1) as f32);
+    let fy =
+        ((world_pos_et.y - grid.mins[1]) / grid.cell_size[1] - 0.5).clamp(0.0, (ny - 1) as f32);
+    let fz =
+        ((world_pos_et.z - grid.mins[2]) / grid.cell_size[2] - 0.5).clamp(0.0, (nz - 1) as f32);
 
     let x0 = fx.floor() as u32;
     let y0 = fy.floor() as u32;
@@ -493,7 +493,12 @@ pub fn bake_probe_grid(
         .filter(|b| is_light_occluding_brush(b))
         .collect();
     for inline in &manifest.inline_models {
-        occluders.extend(inline.brushes.iter().filter(|b| is_light_occluding_brush(b)));
+        occluders.extend(
+            inline
+                .brushes
+                .iter()
+                .filter(|b| is_light_occluding_brush(b)),
+        );
     }
 
     let lights = extract_point_lights(entities);
@@ -674,7 +679,7 @@ pub fn extract_portal_areas_and_prefabs(
                 let angles_deg = ent
                     .angles()
                     .filter(|a| a.is_finite())
-                    .map_or([0.0, 0.0, 0.0], Vec3::to_array);
+                    .map_or([0.0, 0.0, 0.0], |a| a.to_array());
                 let portal_area = ent
                     .get("portal_area")
                     .and_then(|s| s.trim().parse::<i32>().ok())

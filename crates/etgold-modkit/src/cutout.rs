@@ -112,7 +112,9 @@ impl HeightfieldCutoutMask {
             .into_luma8();
         let (img_w, img_h) = gray.dimensions();
         if img_w == 0 || img_h == 0 {
-            return Err(CutoutError::InvalidImage("cutout image is empty".to_owned()));
+            return Err(CutoutError::InvalidImage(
+                "cutout image is empty".to_owned(),
+            ));
         }
 
         for cy in 0..cells_y {
@@ -493,8 +495,8 @@ mod tests {
             ]),
         ];
 
-        let mask = HeightfieldCutoutMask::from_trenchbroom_entities(&tile, &entities)
-            .expect("cutout");
+        let mask =
+            HeightfieldCutoutMask::from_trenchbroom_entities(&tile, &entities).expect("cutout");
         assert_eq!(mask.cutout_cell_count(), 4);
         for cy in 1..3 {
             for cx in 2..4 {
