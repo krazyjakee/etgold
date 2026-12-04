@@ -14,7 +14,9 @@ use etgold_bsp::{
 };
 use glam::Vec3;
 
-use crate::clipmap::{ClipMap, ClipPlane, RADIUS_EPSILON, TraceResult, TraceSphere, angle_vectors};
+use crate::clipmap::{
+    ClipMap, ClipPlane, ModelWorldBounds, RADIUS_EPSILON, TraceResult, TraceSphere, angle_vectors,
+};
 use crate::collision_world::{
     CollisionWorld, IbspCollisionWorld, LinkedEntity, LinkedEntityIndex, MAX_AREA_PORTALS,
     MAX_MAP_AREA_BYTES, dda_traverse_2d,
@@ -323,6 +325,13 @@ struct EgwHeightfieldCollider {
     cell_dy: f32,
     inv_cell_dx: f32,
     inv_cell_dy: f32,
+    /// Unit outward XY diagonal normal for Triangle A `(v00, v10, v11)` (`(-cell_dy, cell_dx, 0)`).
+    /// Triangle B `(v00, v11, v01)` uses `-diag_a_normal`.
+    diag_a_normal: Vec3,
+    /// Precomputed [`ClipPlane::signbits`] for `diag_a_normal`.
+    diag_a_signbits: u8,
+    /// Precomputed [`ClipPlane::signbits`] for `-diag_a_normal`.
+    diag_b_signbits: u8,
     width: usize,
     height: usize,
     surface_flags: u32,
@@ -357,6 +366,20 @@ impl EgwHeightfieldCollider {
         let max_z = entry.data.max_z.max(entry.tile.max_z);
         let cell_dx = entry.tile.tile_size / (width - 1) as f32;
         let cell_dy = entry.tile.tile_size / (height - 1) as f32;
+        let diag_len = f64::from(cell_dx).hypot(f64::from(cell_dy));
+        if !diag_len.is_finite() || diag_len <= 0.0 {
+            return None;
+        }
+        let diag_a_normal = Vec3::new(
+            (-f64::from(cell_dy) / diag_len) as f32,
+            (f64::from(cell_dx) / diag_len) as f32,
+            0.0,
+        );
+        if !diag_a_normal.is_finite() || diag_a_normal == Vec3::ZERO {
+            return None;
+        }
+        let diag_a_signbits = ClipPlane::new(diag_a_normal, 0.0).signbits;
+        let diag_b_signbits = ClipPlane::new(-diag_a_normal, 0.0).signbits;
         let mip_levels = build_max_z_pyramid(width, height, &entry.data);
 
         Some(Self {
@@ -370,12 +393,65 @@ impl EgwHeightfieldCollider {
             cell_dy,
             inv_cell_dx: 1.0 / cell_dx,
             inv_cell_dy: 1.0 / cell_dy,
+            diag_a_normal,
+            diag_a_signbits,
+            diag_b_signbits,
             width,
             height,
             surface_flags: entry.tile.surface_flags,
             mip_levels,
             data: entry.data,
         })
+    }
+
+    /// Build the 5 unique XY domain/bevel planes for Triangle A `(v00, v10, v11)`:
+    /// the 4 axial quad bounds (`-X`, `+X`, `-Y`, `+Y`) plus the precomputed diagonal plane.
+    #[inline]
+    fn quad_xy_planes_a(&self, v00: Vec3, v11: Vec3) -> [ClipPlane; 5] {
+        let diag_dist = self.diag_a_normal.x * v00.x + self.diag_a_normal.y * v00.y;
+        [
+            ClipPlane {
+                normal: Vec3::NEG_X,
+                dist: -v00.x,
+                plane_type: 3,
+                signbits: 1,
+            },
+            ClipPlane {
+                normal: Vec3::X,
+                dist: v11.x,
+                plane_type: 0,
+                signbits: 0,
+            },
+            ClipPlane {
+                normal: Vec3::NEG_Y,
+                dist: -v00.y,
+                plane_type: 3,
+                signbits: 2,
+            },
+            ClipPlane {
+                normal: Vec3::Y,
+                dist: v11.y,
+                plane_type: 1,
+                signbits: 0,
+            },
+            ClipPlane {
+                normal: self.diag_a_normal,
+                dist: diag_dist,
+                plane_type: 3,
+                signbits: self.diag_a_signbits,
+            },
+        ]
+    }
+
+    /// Outward XY diagonal plane for Triangle B `(v00, v11, v01)` (negation of Triangle A's).
+    #[inline]
+    fn diag_b_plane(&self, diag_a_dist: f32) -> ClipPlane {
+        ClipPlane {
+            normal: -self.diag_a_normal,
+            dist: -diag_a_dist,
+            plane_type: 3,
+            signbits: self.diag_b_signbits,
+        }
     }
 
     #[inline]
@@ -612,24 +688,28 @@ impl EgwHeightfieldCollider {
                     return trace.fraction;
                 }
 
+                let mut xy_planes = self.quad_xy_planes_a(v00, v11);
                 trace_through_heightfield_triangle(
                     v00,
                     v10,
                     v11,
                     self.bottom_z,
                     self.surface_flags,
+                    &xy_planes,
                     tw,
                     trace,
                 );
                 if trace.fraction == 0.0 {
                     return -1.0;
                 }
+                xy_planes[4] = self.diag_b_plane(xy_planes[4].dist);
                 trace_through_heightfield_triangle(
                     v00,
                     v11,
                     v01,
                     self.bottom_z,
                     self.surface_flags,
+                    &xy_planes,
                     tw,
                     trace,
                 );
@@ -665,24 +745,28 @@ impl EgwHeightfieldCollider {
                     continue;
                 }
 
+                let mut xy_planes = self.quad_xy_planes_a(v00, v11);
                 trace_through_heightfield_triangle(
                     v00,
                     v10,
                     v11,
                     self.bottom_z,
                     self.surface_flags,
+                    &xy_planes,
                     tw,
                     trace,
                 );
                 if trace.fraction == 0.0 {
                     return;
                 }
+                xy_planes[4] = self.diag_b_plane(xy_planes[4].dist);
                 trace_through_heightfield_triangle(
                     v00,
                     v11,
                     v01,
                     self.bottom_z,
                     self.surface_flags,
+                    &xy_planes,
                     tw,
                     trace,
                 );
@@ -715,11 +799,29 @@ impl EgwHeightfieldCollider {
                     continue;
                 }
 
-                position_test_heightfield_triangle(v00, v10, v11, self.bottom_z, tw, trace);
+                let mut xy_planes = self.quad_xy_planes_a(v00, v11);
+                position_test_heightfield_triangle(
+                    v00,
+                    v10,
+                    v11,
+                    self.bottom_z,
+                    &xy_planes,
+                    tw,
+                    trace,
+                );
                 if trace.all_solid {
                     return;
                 }
-                position_test_heightfield_triangle(v00, v11, v01, self.bottom_z, tw, trace);
+                xy_planes[4] = self.diag_b_plane(xy_planes[4].dist);
+                position_test_heightfield_triangle(
+                    v00,
+                    v11,
+                    v01,
+                    self.bottom_z,
+                    &xy_planes,
+                    tw,
+                    trace,
+                );
                 if trace.all_solid {
                     return;
                 }
@@ -728,7 +830,8 @@ impl EgwHeightfieldCollider {
     }
 }
 
-/// Uniform 2D XY spatial grid broadphase over static world brushes and heightfield tiles.
+/// Uniform 2D XY spatial grid broadphase over static world brushes, heightfield tiles, and
+/// embedded IBSP interior prefabs.
 #[derive(Debug, Clone, Default)]
 struct SpatialGrid2D {
     origin_x: f32,
@@ -740,6 +843,9 @@ struct SpatialGrid2D {
     rows: usize,
     brush_cells: Vec<Vec<u32>>,
     tile_cells: Vec<Vec<u16>>,
+    prefab_cells: Vec<Vec<u32>>,
+    unbounded_prefabs: Vec<u32>,
+    has_rotated_prefabs: bool,
 }
 
 impl SpatialGrid2D {
@@ -748,15 +854,32 @@ impl SpatialGrid2D {
         world_maxs: Vec3,
         brushes: &[EgwBrush],
         tiles: &[EgwHeightfieldCollider],
+        prefabs: &[EgwBspPrefabCollider],
     ) -> Self {
-        if brushes.is_empty() && tiles.is_empty() {
+        if brushes.is_empty() && tiles.is_empty() && prefabs.is_empty() {
             return Self::default();
         }
 
-        let mut min_x = world_mins.x;
-        let mut min_y = world_mins.y;
-        let mut max_x = world_maxs.x;
-        let mut max_y = world_maxs.y;
+        let mut min_x = if world_mins.x.is_finite() {
+            world_mins.x
+        } else {
+            f32::INFINITY
+        };
+        let mut min_y = if world_mins.y.is_finite() {
+            world_mins.y
+        } else {
+            f32::INFINITY
+        };
+        let mut max_x = if world_maxs.x.is_finite() {
+            world_maxs.x
+        } else {
+            f32::NEG_INFINITY
+        };
+        let mut max_y = if world_maxs.y.is_finite() {
+            world_maxs.y
+        } else {
+            f32::NEG_INFINITY
+        };
 
         for brush in brushes {
             min_x = min_x.min(brush.mins.x);
@@ -769,6 +892,28 @@ impl SpatialGrid2D {
             min_y = min_y.min(tile.min_y);
             max_x = max_x.max(tile.max_x);
             max_y = max_y.max(tile.max_y);
+        }
+        for prefab in prefabs {
+            if prefab.has_bounds {
+                min_x = min_x.min(prefab.world_mins.x);
+                min_y = min_y.min(prefab.world_mins.y);
+                max_x = max_x.max(prefab.world_maxs.x);
+                max_y = max_y.max(prefab.world_maxs.y);
+            }
+        }
+
+        if !(min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite()) {
+            let mut grid = Self::default();
+            for (idx, prefab) in prefabs.iter().enumerate() {
+                let Ok(idx_u32) = u32::try_from(idx) else {
+                    break;
+                };
+                if prefab.is_rotated {
+                    grid.has_rotated_prefabs = true;
+                }
+                grid.unbounded_prefabs.push(idx_u32);
+            }
+            return grid;
         }
 
         let span_x = (max_x - min_x).max(MIN_GRID_CELL_SIZE);
@@ -789,6 +934,9 @@ impl SpatialGrid2D {
             rows,
             brush_cells: vec![Vec::new(); cell_count],
             tile_cells: vec![Vec::new(); cell_count],
+            prefab_cells: vec![Vec::new(); cell_count],
+            unbounded_prefabs: Vec::new(),
+            has_rotated_prefabs: false,
         };
 
         for (idx, brush) in brushes.iter().enumerate() {
@@ -823,7 +971,50 @@ impl SpatialGrid2D {
             }
         }
 
+        for (idx, prefab) in prefabs.iter().enumerate() {
+            let Ok(idx_u32) = u32::try_from(idx) else {
+                break;
+            };
+            grid.insert_prefab(idx_u32, prefab);
+        }
+
         grid
+    }
+
+    fn insert_prefab(&mut self, idx: u32, prefab: &EgwBspPrefabCollider) {
+        if prefab.is_rotated {
+            self.has_rotated_prefabs = true;
+        }
+        if !prefab.has_bounds {
+            self.unbounded_prefabs.push(idx);
+            return;
+        }
+        if let Some((c0, c1, r0, r1)) = self.cell_range(
+            prefab.world_mins.x,
+            prefab.world_mins.y,
+            prefab.world_maxs.x,
+            prefab.world_maxs.y,
+        ) {
+            for r in r0..=r1 {
+                let row_base = r * self.cols;
+                for c in c0..=c1 {
+                    self.prefab_cells[row_base + c].push(idx);
+                }
+            }
+        } else {
+            self.unbounded_prefabs.push(idx);
+        }
+    }
+
+    #[inline]
+    fn contains_prefab_bounds(&self, prefab: &EgwBspPrefabCollider) -> bool {
+        !prefab.has_bounds
+            || (self.cols > 0
+                && self.rows > 0
+                && prefab.world_mins.x >= self.origin_x
+                && prefab.world_mins.y >= self.origin_y
+                && prefab.world_maxs.x <= self.max_x
+                && prefab.world_maxs.y <= self.max_y)
     }
 
     fn cell_range(
@@ -873,6 +1064,7 @@ impl SpatialGrid2D {
     fn dda_traverse(
         &self,
         tw: &EgwTraceWork,
+        half_ext: Vec3,
         best_frac: f32,
         mut visit_cell: impl FnMut(usize) -> f32,
     ) {
@@ -891,8 +1083,8 @@ impl SpatialGrid2D {
             tw.start.y,
             tw.end.x,
             tw.end.y,
-            tw.half_ext.x,
-            tw.half_ext.y,
+            half_ext.x,
+            half_ext.y,
             best_frac,
             |c, r| visit_cell(r * cols + c),
         );
@@ -998,6 +1190,7 @@ impl EgwTraceWork {
 struct EgwCheckCounts {
     brush_marks: Vec<u32>,
     tile_marks: Vec<u32>,
+    prefab_marks: Vec<u32>,
     checkcount: u32,
 }
 
@@ -1006,16 +1199,18 @@ impl EgwCheckCounts {
         Self {
             brush_marks: Vec::new(),
             tile_marks: Vec::new(),
+            prefab_marks: Vec::new(),
             checkcount: 0,
         }
     }
 
     #[inline]
-    fn begin_trace(&mut self, num_brushes: usize, num_tiles: usize) -> u32 {
+    fn begin_trace(&mut self, num_brushes: usize, num_tiles: usize, num_prefabs: usize) -> u32 {
         self.checkcount = self.checkcount.wrapping_add(1);
         if self.checkcount == 0 {
             self.brush_marks.fill(0);
             self.tile_marks.fill(0);
+            self.prefab_marks.fill(0);
             self.checkcount = 1;
         }
         if self.brush_marks.len() < num_brushes {
@@ -1023,6 +1218,9 @@ impl EgwCheckCounts {
         }
         if self.tile_marks.len() < num_tiles {
             self.tile_marks.resize(num_tiles, 0);
+        }
+        if self.prefab_marks.len() < num_prefabs {
+            self.prefab_marks.resize(num_prefabs, 0);
         }
         self.checkcount
     }
@@ -1046,11 +1244,116 @@ impl EgwCheckCounts {
         *slot = checkcount;
         true
     }
+
+    #[inline]
+    fn mark_prefab(&mut self, idx: usize, checkcount: u32) -> bool {
+        let slot = &mut self.prefab_marks[idx];
+        if *slot == checkcount {
+            return false;
+        }
+        *slot = checkcount;
+        true
+    }
 }
 
 thread_local! {
     static EGW_CHECK_COUNTS: RefCell<EgwCheckCounts> =
         const { RefCell::new(EgwCheckCounts::new()) };
+}
+
+/// Loop-invariant sweep parameters hoisted outside prefab broadphase and trace loops.
+struct PrefabSweepQuery {
+    start: Vec3,
+    end: Vec3,
+    delta: Vec3,
+    mins: Vec3,
+    maxs: Vec3,
+    start_c: Vec3,
+    axial_ext: Vec3,
+    rotated_ext: Vec3,
+    content_mask: u32,
+    capsule: bool,
+    cur_frac: f32,
+    cur_end: Vec3,
+    axial_mins: Vec3,
+    axial_maxs: Vec3,
+    rotated_mins: Vec3,
+    rotated_maxs: Vec3,
+}
+
+impl PrefabSweepQuery {
+    fn new(
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        content_mask: u32,
+        capsule: bool,
+    ) -> Self {
+        let offset = (mins + maxs) * 0.5;
+        let sym_mins = mins - offset;
+        let sym_maxs = maxs - offset;
+        let abs_ext = sym_mins.abs().max(sym_maxs.abs());
+        let mut axial_ext = abs_ext;
+        let mut rotated_ext = Vec3::splat(abs_ext.length());
+        if capsule {
+            let s = TraceSphere::from_symmetric_size(sym_maxs);
+            let cap_ext = Vec3::new(s.radius, s.radius, s.half_height);
+            axial_ext = axial_ext.max(cap_ext);
+            rotated_ext = rotated_ext.max(cap_ext);
+        }
+        let pad = Vec3::splat(1.0 + RADIUS_EPSILON);
+        axial_ext += pad;
+        rotated_ext += pad;
+
+        let start_c = start + offset;
+        let end_c = end + offset;
+        let seg_min = start_c.min(end_c);
+        let seg_max = start_c.max(end_c);
+        Self {
+            start,
+            end,
+            delta: end - start,
+            mins,
+            maxs,
+            start_c,
+            axial_ext,
+            rotated_ext,
+            content_mask,
+            capsule,
+            cur_frac: 1.0,
+            cur_end: end,
+            axial_mins: seg_min - axial_ext,
+            axial_maxs: seg_max + axial_ext,
+            rotated_mins: seg_min - rotated_ext,
+            rotated_maxs: seg_max + rotated_ext,
+        }
+    }
+
+    #[inline]
+    fn tighten(&mut self, frac: f32) {
+        if frac >= self.cur_frac {
+            return;
+        }
+        self.cur_frac = frac;
+        self.cur_end = self.start + self.delta * frac;
+        let end_c = self.start_c + self.delta * frac;
+        let seg_min = self.start_c.min(end_c);
+        let seg_max = self.start_c.max(end_c);
+        self.axial_mins = seg_min - self.axial_ext;
+        self.axial_maxs = seg_max + self.axial_ext;
+        self.rotated_mins = seg_min - self.rotated_ext;
+        self.rotated_maxs = seg_max + self.rotated_ext;
+    }
+
+    #[inline]
+    fn dda_half_ext(&self, has_rotated: bool) -> Vec3 {
+        if has_rotated {
+            self.rotated_ext
+        } else {
+            self.axial_ext
+        }
+    }
 }
 
 /// Embedded IBSP v47 interior prefab placed inside an [`EgwCollisionWorld`] (#52).
@@ -1071,6 +1374,7 @@ pub struct EgwBspPrefabCollider {
     world_mins: Vec3,
     world_maxs: Vec3,
     has_bounds: bool,
+    is_rotated: bool,
 }
 
 impl EgwBspPrefabCollider {
@@ -1093,6 +1397,7 @@ impl EgwBspPrefabCollider {
             world_mins,
             world_maxs,
             has_bounds,
+            is_rotated: angles_deg != Vec3::ZERO,
         }
     }
 
@@ -1128,24 +1433,17 @@ impl EgwBspPrefabCollider {
         if content_mask == 0 {
             return TraceResult::clear(end);
         }
+        let query = PrefabSweepQuery::new(start, end, mins, maxs, content_mask, capsule);
+        self.trace_with_query(&query).unwrap_or_else(|| TraceResult::clear(end))
+    }
+
+    fn trace_with_query(&self, query: &PrefabSweepQuery) -> Option<TraceResult> {
         if self.has_bounds {
-            let offset = (mins + maxs) * 0.5;
-            let sym_mins = mins - offset;
-            let sym_maxs = maxs - offset;
-            let mut ext = if self.angles_deg != Vec3::ZERO {
-                Vec3::splat(sym_mins.abs().max(sym_maxs.abs()).length())
+            let (trace_mins, trace_maxs) = if self.is_rotated {
+                (query.rotated_mins, query.rotated_maxs)
             } else {
-                sym_mins.abs().max(sym_maxs.abs())
+                (query.axial_mins, query.axial_maxs)
             };
-            if capsule {
-                let s = TraceSphere::from_symmetric_size(sym_maxs);
-                ext = ext.max(Vec3::new(s.radius, s.radius, s.half_height));
-            }
-            let pad = Vec3::splat(1.0 + RADIUS_EPSILON);
-            let start_c = start + offset;
-            let end_c = end + offset;
-            let trace_mins = start_c.min(end_c) - (ext + pad);
-            let trace_maxs = start_c.max(end_c) + (ext + pad);
             if trace_maxs.x < self.world_mins.x
                 || trace_mins.x > self.world_maxs.x
                 || trace_maxs.y < self.world_mins.y
@@ -1153,9 +1451,46 @@ impl EgwBspPrefabCollider {
                 || trace_maxs.z < self.world_mins.z
                 || trace_mins.z > self.world_maxs.z
             {
-                return TraceResult::clear(end);
+                return None;
             }
         }
+        let mut candidate = self.trace_world_segment(
+            query.start,
+            query.cur_end,
+            query.mins,
+            query.maxs,
+            query.content_mask,
+            query.capsule,
+        );
+        if query.cur_frac < 1.0 {
+            if candidate.all_solid {
+                // Verify against the full segment in case the mover started inside this prefab
+                // and would have exited between `cur_frac` and `1.0`.
+                candidate = self.trace_world_segment(
+                    query.start,
+                    query.end,
+                    query.mins,
+                    query.maxs,
+                    query.content_mask,
+                    query.capsule,
+                );
+            } else if candidate.fraction < 1.0 {
+                candidate.fraction *= query.cur_frac;
+            }
+        }
+        Some(candidate)
+    }
+
+    #[inline]
+    fn trace_world_segment(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        content_mask: u32,
+        capsule: bool,
+    ) -> TraceResult {
         if capsule {
             self.world.transformed_capsule_trace(
                 start,
@@ -1235,6 +1570,36 @@ fn compute_prefab_world_bounds(
     (wmin, wmax, true)
 }
 
+/// Merge a prefab candidate trace into `trace` and tighten `query`.
+/// Returns `true` when tracing can abort immediately (`all_solid` or `fraction == 0.0`).
+#[inline]
+fn merge_prefab_candidate(
+    mut candidate: TraceResult,
+    trace: &mut TraceResult,
+    query: &mut PrefabSweepQuery,
+) -> bool {
+    if candidate.all_solid {
+        candidate.start_solid = true;
+        candidate.entity_num = ENTITYNUM_WORLD;
+        *trace = candidate;
+        return true;
+    }
+    if candidate.start_solid {
+        trace.start_solid = true;
+    }
+    if candidate.fraction < trace.fraction {
+        let old_start_solid = trace.start_solid;
+        candidate.entity_num = ENTITYNUM_WORLD;
+        *trace = candidate;
+        trace.start_solid |= old_start_solid;
+        if trace.fraction == 0.0 {
+            return true;
+        }
+        query.tighten(trace.fraction);
+    }
+    false
+}
+
 /// Concrete ETGold World (`.egw`) [`CollisionWorld`] and [`PmoveWorld`] implementation.
 ///
 /// Combines convex world collision brushes, Z-up heightfield terrain tiles, a uniform 2D XY
@@ -1242,6 +1607,8 @@ fn compute_prefab_world_bounds(
 /// flood fill, and linked dynamic entities.
 #[derive(Debug, Clone)]
 pub struct EgwCollisionWorld {
+    world_mins: Vec3,
+    world_maxs: Vec3,
     brushes: Vec<EgwBrush>,
     heightfields: Vec<EgwHeightfieldCollider>,
     bsp_prefabs: Vec<EgwBspPrefabCollider>,
@@ -1260,6 +1627,8 @@ impl EgwCollisionWorld {
     #[must_use]
     pub fn empty() -> Self {
         Self {
+            world_mins: Vec3::splat(f32::INFINITY),
+            world_maxs: Vec3::splat(f32::NEG_INFINITY),
             brushes: Vec::new(),
             heightfields: Vec::new(),
             bsp_prefabs: Vec::new(),
@@ -1292,7 +1661,7 @@ impl EgwCollisionWorld {
             .filter_map(EgwHeightfieldCollider::from_entry)
             .collect();
 
-        let grid = SpatialGrid2D::build(world_mins, world_maxs, &brushes, &heightfields);
+        let grid = SpatialGrid2D::build(world_mins, world_maxs, &brushes, &heightfields, &[]);
 
         let mut models = Vec::with_capacity(1 + manifest.inline_models.len());
         models.push(EgwClipModel::new(world_mins, world_maxs, Vec::new()));
@@ -1346,6 +1715,8 @@ impl EgwCollisionWorld {
         }
 
         let mut world = Self {
+            world_mins,
+            world_maxs,
             brushes,
             heightfields,
             bsp_prefabs: Vec::new(),
@@ -1364,7 +1735,22 @@ impl EgwCollisionWorld {
 
     /// Attach a placed IBSP interior prefab collider to this world (#52).
     pub fn add_bsp_prefab(&mut self, prefab: EgwBspPrefabCollider) {
+        let idx = self.bsp_prefabs.len();
+        let fits_existing = self.grid.contains_prefab_bounds(&prefab);
         self.bsp_prefabs.push(prefab);
+        if fits_existing {
+            if let Ok(idx_u32) = u32::try_from(idx) {
+                self.grid.insert_prefab(idx_u32, &self.bsp_prefabs[idx]);
+            }
+        } else {
+            self.grid = SpatialGrid2D::build(
+                self.world_mins,
+                self.world_maxs,
+                &self.brushes,
+                &self.heightfields,
+                &self.bsp_prefabs,
+            );
+        }
     }
 
     /// Attach placed IBSP interior prefab colliders to this world (#52).
@@ -1373,8 +1759,106 @@ impl EgwCollisionWorld {
         mut self,
         prefabs: impl IntoIterator<Item = EgwBspPrefabCollider>,
     ) -> Self {
+        let start_idx = self.bsp_prefabs.len();
         self.bsp_prefabs.extend(prefabs);
+        if start_idx == self.bsp_prefabs.len() {
+            return self;
+        }
+        let all_fit = self.bsp_prefabs[start_idx..]
+            .iter()
+            .all(|prefab| self.grid.contains_prefab_bounds(prefab));
+        if all_fit {
+            for (offset, prefab) in self.bsp_prefabs[start_idx..].iter().enumerate() {
+                if let Ok(idx_u32) = u32::try_from(start_idx + offset) {
+                    self.grid.insert_prefab(idx_u32, prefab);
+                }
+            }
+        } else {
+            self.grid = SpatialGrid2D::build(
+                self.world_mins,
+                self.world_maxs,
+                &self.brushes,
+                &self.heightfields,
+                &self.bsp_prefabs,
+            );
+        }
         self
+    }
+
+    /// Conservative world-space broadphase AABB status for `model_idx` placed at `origin` with
+    /// Euler angles `angles_deg`, using precomputed model bounds/radius with no per-query `sqrt`.
+    #[inline]
+    #[must_use]
+    pub(crate) fn model_conservative_world_bounds(
+        &self,
+        model_idx: usize,
+        origin: Vec3,
+        angles_deg: Vec3,
+    ) -> ModelWorldBounds {
+        match self.models.get(model_idx) {
+            Some(model) if model_idx > 0 && model.brushes.is_empty() => ModelWorldBounds::Missing,
+            Some(model) if model.bounds_valid => {
+                let (wmin, wmax) = model.conservative_world_bounds(origin, angles_deg);
+                ModelWorldBounds::Bounds(wmin, wmax)
+            }
+            Some(_) => ModelWorldBounds::Unbounded,
+            None if model_idx > 0 => ModelWorldBounds::Missing,
+            None => ModelWorldBounds::Unbounded,
+        }
+    }
+
+    /// Transformed box/capsule trace with caller-controlled broadphase check (used by
+    /// [`ClipMap::transformed_trace_unchecked_bounds`]).
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    #[must_use]
+    pub(crate) fn transformed_trace_with_broadphase(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        model_idx: usize,
+        content_mask: u32,
+        origin: Vec3,
+        angles_deg: Vec3,
+        capsule: bool,
+        check_broadphase: bool,
+    ) -> TraceResult {
+        self.transformed_trace_internal(
+            start,
+            end,
+            mins,
+            maxs,
+            model_idx,
+            content_mask,
+            origin,
+            angles_deg,
+            capsule,
+            check_broadphase,
+        )
+    }
+
+    /// Transformed `point_contents` when the caller has already verified the model's broadphase
+    /// AABB via [`Self::model_conservative_world_bounds`].
+    #[inline]
+    #[must_use]
+    pub(crate) fn transformed_point_contents_unchecked_bounds(
+        &self,
+        point: Vec3,
+        model_idx: usize,
+        origin: Vec3,
+        angles_deg: Vec3,
+    ) -> u32 {
+        let rel = point - origin;
+        let local = if angles_deg != Vec3::ZERO {
+            let (fwd, right, up) = angle_vectors(angles_deg);
+            let left = -right;
+            Vec3::new(rel.dot(fwd), rel.dot(left), rel.dot(up))
+        } else {
+            rel
+        };
+        self.point_contents_internal(local, model_idx)
     }
 
     /// Number of embedded IBSP interior prefab colliders attached to this world.
@@ -1479,115 +1963,184 @@ impl EgwCollisionWorld {
                     }
                 }
             }
-        } else if is_position_test {
-            if let Some((c0, c1, r0, r1)) = self.grid.cell_range(
-                tw.bounds_mins.x,
-                tw.bounds_mins.y,
-                tw.bounds_maxs.x,
-                tw.bounds_maxs.y,
-            ) {
-                EGW_CHECK_COUNTS.with_borrow_mut(|checks| {
-                    let cc = checks.begin_trace(self.brushes.len(), self.heightfields.len());
-                    'cells: for r in r0..=r1 {
-                        let row_base = r * self.grid.cols;
-                        for c in c0..=c1 {
-                            let cell_idx = row_base + c;
-                            for &raw_b in &self.grid.brush_cells[cell_idx] {
-                                let b_idx = raw_b as usize;
-                                let Some(brush) = self.brushes.get(b_idx) else {
-                                    continue;
-                                };
-                                if (brush.contents & tw.brush_mask) == 0
-                                    || !checks.mark_brush(b_idx, cc)
-                                {
-                                    continue;
-                                }
-                                test_box_in_brush(brush, &tw, &mut trace);
-                                if trace.all_solid {
-                                    break 'cells;
-                                }
-                            }
+        } else {
+            let mut prefab_query = (!self.bsp_prefabs.is_empty()).then(|| {
+                let capsule = !matches!(sphere_mode, SphereMode::Box);
+                PrefabSweepQuery::new(start, end, mins, maxs, content_mask, capsule)
+            });
 
-                            if (CONTENTS_SOLID & tw.brush_mask) != 0 {
-                                for &raw_t in &self.grid.tile_cells[cell_idx] {
-                                    let t_idx = raw_t as usize;
-                                    let Some(tile) = self.heightfields.get(t_idx) else {
+            if is_position_test {
+                let (qmin, qmax) = if let Some(pq) = &prefab_query {
+                    if self.grid.has_rotated_prefabs {
+                        (
+                            tw.bounds_mins.min(pq.rotated_mins),
+                            tw.bounds_maxs.max(pq.rotated_maxs),
+                        )
+                    } else {
+                        (
+                            tw.bounds_mins.min(pq.axial_mins),
+                            tw.bounds_maxs.max(pq.axial_maxs),
+                        )
+                    }
+                } else {
+                    (tw.bounds_mins, tw.bounds_maxs)
+                };
+                if let Some((c0, c1, r0, r1)) = self.grid.cell_range(qmin.x, qmin.y, qmax.x, qmax.y)
+                {
+                    EGW_CHECK_COUNTS.with_borrow_mut(|checks| {
+                        let cc = checks.begin_trace(
+                            self.brushes.len(),
+                            self.heightfields.len(),
+                            self.bsp_prefabs.len(),
+                        );
+                        'cells: for r in r0..=r1 {
+                            let row_base = r * self.grid.cols;
+                            for c in c0..=c1 {
+                                let cell_idx = row_base + c;
+                                for &raw_b in &self.grid.brush_cells[cell_idx] {
+                                    let b_idx = raw_b as usize;
+                                    let Some(brush) = self.brushes.get(b_idx) else {
                                         continue;
                                     };
-                                    if !checks.mark_tile(t_idx, cc) {
+                                    if (brush.contents & tw.brush_mask) == 0
+                                        || !checks.mark_brush(b_idx, cc)
+                                    {
                                         continue;
                                     }
-                                    tile.position_test(&tw, &mut trace);
+                                    test_box_in_brush(brush, &tw, &mut trace);
                                     if trace.all_solid {
                                         break 'cells;
                                     }
                                 }
+
+                                if (CONTENTS_SOLID & tw.brush_mask) != 0 {
+                                    for &raw_t in &self.grid.tile_cells[cell_idx] {
+                                        let t_idx = raw_t as usize;
+                                        let Some(tile) = self.heightfields.get(t_idx) else {
+                                            continue;
+                                        };
+                                        if !checks.mark_tile(t_idx, cc) {
+                                            continue;
+                                        }
+                                        tile.position_test(&tw, &mut trace);
+                                        if trace.all_solid {
+                                            break 'cells;
+                                        }
+                                    }
+                                }
+
+                                if let Some(pq) = &mut prefab_query {
+                                    for &raw_p in &self.grid.prefab_cells[cell_idx] {
+                                        let p_idx = raw_p as usize;
+                                        let Some(prefab) = self.bsp_prefabs.get(p_idx) else {
+                                            continue;
+                                        };
+                                        if !checks.mark_prefab(p_idx, cc) {
+                                            continue;
+                                        }
+                                        if let Some(candidate) = prefab.trace_with_query(pq)
+                                            && merge_prefab_candidate(candidate, &mut trace, pq)
+                                        {
+                                            break 'cells;
+                                        }
+                                    }
+                                }
                             }
                         }
-                    }
+                    });
+                }
+            } else if self.grid.cols > 0 && self.grid.rows > 0 {
+                let dda_half_ext = prefab_query.as_ref().map_or(tw.half_ext, |pq| {
+                    tw.half_ext.max(pq.dda_half_ext(self.grid.has_rotated_prefabs))
                 });
-            }
-        } else if self.grid.cols > 0 && self.grid.rows > 0 {
-            EGW_CHECK_COUNTS.with_borrow_mut(|checks| {
-                let cc = checks.begin_trace(self.brushes.len(), self.heightfields.len());
-                self.grid.dda_traverse(&tw, trace.fraction, |cell_idx| {
-                    for &raw_b in &self.grid.brush_cells[cell_idx] {
-                        let b_idx = raw_b as usize;
-                        let Some(brush) = self.brushes.get(b_idx) else {
-                            continue;
-                        };
-                        if (brush.contents & tw.brush_mask) == 0 || !checks.mark_brush(b_idx, cc) {
-                            continue;
-                        }
-                        trace_through_brush(brush, &tw, &mut trace);
-                        if trace.fraction == 0.0 {
-                            return -1.0;
-                        }
-                    }
-
-                    if (CONTENTS_SOLID & tw.brush_mask) != 0 {
-                        for &raw_t in &self.grid.tile_cells[cell_idx] {
-                            let t_idx = raw_t as usize;
-                            let Some(tile) = self.heightfields.get(t_idx) else {
+                EGW_CHECK_COUNTS.with_borrow_mut(|checks| {
+                    let cc = checks.begin_trace(
+                        self.brushes.len(),
+                        self.heightfields.len(),
+                        self.bsp_prefabs.len(),
+                    );
+                    self.grid.dda_traverse(&tw, dda_half_ext, trace.fraction, |cell_idx| {
+                        for &raw_b in &self.grid.brush_cells[cell_idx] {
+                            let b_idx = raw_b as usize;
+                            let Some(brush) = self.brushes.get(b_idx) else {
                                 continue;
                             };
-                            if !checks.mark_tile(t_idx, cc) {
+                            if (brush.contents & tw.brush_mask) == 0
+                                || !checks.mark_brush(b_idx, cc)
+                            {
                                 continue;
                             }
-                            tile.trace(&tw, &mut trace);
+                            let old_frac = trace.fraction;
+                            trace_through_brush(brush, &tw, &mut trace);
                             if trace.fraction == 0.0 {
                                 return -1.0;
                             }
+                            if trace.fraction < old_frac
+                                && let Some(pq) = &mut prefab_query
+                            {
+                                pq.tighten(trace.fraction);
+                            }
                         }
-                    }
 
-                    trace.fraction
+                        if (CONTENTS_SOLID & tw.brush_mask) != 0 {
+                            for &raw_t in &self.grid.tile_cells[cell_idx] {
+                                let t_idx = raw_t as usize;
+                                let Some(tile) = self.heightfields.get(t_idx) else {
+                                    continue;
+                                };
+                                if !checks.mark_tile(t_idx, cc) {
+                                    continue;
+                                }
+                                let old_frac = trace.fraction;
+                                tile.trace(&tw, &mut trace);
+                                if trace.fraction == 0.0 {
+                                    return -1.0;
+                                }
+                                if trace.fraction < old_frac
+                                    && let Some(pq) = &mut prefab_query
+                                {
+                                    pq.tighten(trace.fraction);
+                                }
+                            }
+                        }
+
+                        if let Some(pq) = &mut prefab_query {
+                            for &raw_p in &self.grid.prefab_cells[cell_idx] {
+                                let p_idx = raw_p as usize;
+                                let Some(prefab) = self.bsp_prefabs.get(p_idx) else {
+                                    continue;
+                                };
+                                if !checks.mark_prefab(p_idx, cc) {
+                                    continue;
+                                }
+                                if let Some(candidate) = prefab.trace_with_query(pq)
+                                    && merge_prefab_candidate(candidate, &mut trace, pq)
+                                {
+                                    return -1.0;
+                                }
+                            }
+                        }
+
+                        trace.fraction
+                    });
                 });
-            });
-        }
+            }
 
-        if model_idx == 0
-            && !self.bsp_prefabs.is_empty()
-            && !trace.all_solid
-            && trace.fraction > 0.0
-        {
-            let capsule = !matches!(sphere_mode, SphereMode::Box);
-            for prefab in &self.bsp_prefabs {
-                let mut candidate = prefab.trace(start, end, mins, maxs, content_mask, capsule);
-                if candidate.all_solid {
-                    candidate.start_solid = true;
-                    candidate.entity_num = ENTITYNUM_WORLD;
-                    trace = candidate;
-                    break;
-                }
-                if candidate.start_solid {
-                    trace.start_solid = true;
-                }
-                if candidate.fraction < trace.fraction {
-                    let old_start_solid = trace.start_solid;
-                    candidate.entity_num = ENTITYNUM_WORLD;
-                    trace = candidate;
-                    trace.start_solid |= old_start_solid;
+            if !self.grid.unbounded_prefabs.is_empty()
+                && !trace.all_solid
+                && trace.fraction > 0.0
+                && let Some(pq) = &mut prefab_query
+            {
+                pq.tighten(trace.fraction);
+                for &raw_p in &self.grid.unbounded_prefabs {
+                    let Some(prefab) = self.bsp_prefabs.get(raw_p as usize) else {
+                        continue;
+                    };
+                    if let Some(candidate) = prefab.trace_with_query(pq)
+                        && merge_prefab_candidate(candidate, &mut trace, pq)
+                    {
+                        break;
+                    }
                 }
             }
         }
@@ -1614,6 +2167,7 @@ impl EgwCollisionWorld {
         origin: Vec3,
         angles_deg: Vec3,
         capsule: bool,
+        check_broadphase: bool,
     ) -> TraceResult {
         if content_mask == 0 {
             return TraceResult::clear(end);
@@ -1624,7 +2178,7 @@ impl EgwCollisionWorld {
         let sym_maxs = maxs - offset;
         let rotated = angles_deg != Vec3::ZERO;
 
-        if model_idx > 0 {
+        if check_broadphase && model_idx > 0 {
             let Some(model) = self.models.get(model_idx) else {
                 return TraceResult::clear(end);
             };
@@ -1752,9 +2306,16 @@ impl EgwCollisionWorld {
                     contents |= tile.point_contents(point);
                 }
             }
+            for &raw_p in &self.grid.prefab_cells[cell_idx] {
+                if let Some(prefab) = self.bsp_prefabs.get(raw_p as usize) {
+                    contents |= prefab.point_contents(point);
+                }
+            }
         }
-        for prefab in &self.bsp_prefabs {
-            contents |= prefab.point_contents(point);
+        for &raw_p in &self.grid.unbounded_prefabs {
+            if let Some(prefab) = self.bsp_prefabs.get(raw_p as usize) {
+                contents |= prefab.point_contents(point);
+            }
         }
         contents
     }
@@ -1872,40 +2433,13 @@ enum TriHitKind {
     Edge,
 }
 
-/// Build the 3 vertical XY triangle edge planes plus 4 axial XY bevel planes
-/// (`CM_AddFacetBevels`) so swept boxes cannot intersect acute triangle corners outside the
-/// quad's XY footprint.
-#[inline]
-fn heightfield_xy_domain_planes(a: Vec3, b: Vec3, c: Vec3) -> Option<[ClipPlane; 7]> {
-    let tri_min_x = a.x.min(b.x).min(c.x);
-    let tri_max_x = a.x.max(b.x).max(c.x);
-    let tri_min_y = a.y.min(b.y).min(c.y);
-    let tri_max_y = a.y.max(b.y).max(c.y);
-    let mut planes = [
-        ClipPlane::new(Vec3::NEG_X, -tri_min_x),
-        ClipPlane::new(Vec3::X, tri_max_x),
-        ClipPlane::new(Vec3::NEG_Y, -tri_min_y),
-        ClipPlane::new(Vec3::Y, tri_max_y),
-        ClipPlane::new(Vec3::ZERO, 0.0),
-        ClipPlane::new(Vec3::ZERO, 0.0),
-        ClipPlane::new(Vec3::ZERO, 0.0),
-    ];
-    for (slot, (p0, p1)) in planes[4..].iter_mut().zip([(a, b), (b, c), (c, a)]) {
-        let edge_n = Vec3::new(p1.y - p0.y, -(p1.x - p0.x), 0.0).normalize_or_zero();
-        if edge_n == Vec3::ZERO {
-            return None;
-        }
-        *slot = ClipPlane::new(edge_n, edge_n.dot(p0));
-    }
-    Some(planes)
-}
-
 /// Position test (`start == end`) for an axial box or capsule inside a heightfield triangle prism.
 fn position_test_heightfield_triangle(
     a: Vec3,
     b: Vec3,
     c: Vec3,
     bottom_z: f32,
+    xy_planes: &[ClipPlane; 5],
     tw: &EgwTraceWork,
     trace: &mut TraceResult,
 ) {
@@ -1922,24 +2456,31 @@ fn position_test_heightfield_triangle(
 
     if n_top.z < 0.9999 {
         let tri_max_z = a.z.max(b.z).max(c.z);
-        let bevel_plane = ClipPlane::new(Vec3::Z, tri_max_z);
+        let bevel_plane = ClipPlane {
+            normal: Vec3::Z,
+            dist: tri_max_z,
+            plane_type: 2,
+            signbits: 0,
+        };
         let (b_dist, b_start, _) = tw.clip_plane(&bevel_plane);
         if b_start.z - b_dist > 0.0 {
             return;
         }
     }
 
-    let bottom_plane = ClipPlane::new(Vec3::NEG_Z, -bottom_z);
+    let bottom_plane = ClipPlane {
+        normal: Vec3::NEG_Z,
+        dist: -bottom_z,
+        plane_type: 3,
+        signbits: 4,
+    };
     let (bot_dist, bot_start, _) = tw.clip_plane(&bottom_plane);
     if -bot_start.z - bot_dist > 0.0 {
         return;
     }
 
-    let Some(xy_planes) = heightfield_xy_domain_planes(a, b, c) else {
-        return;
-    };
     for edge_plane in xy_planes {
-        let (e_dist, e_start, _) = tw.clip_plane(&edge_plane);
+        let (e_dist, e_start, _) = tw.clip_plane(edge_plane);
         if e_start.dot(edge_plane.normal) - e_dist > 0.0 {
             return;
         }
@@ -1954,15 +2495,18 @@ fn position_test_heightfield_triangle(
 /// Swept box/capsule/ray trace against one upward-facing Z-up heightfield triangle `(a, b, c)`.
 ///
 /// Uses the triangle's upward surface plane, an axial `+Z` ridge-crest bevel (`tri_max_z`), a
-/// solid bottom bound (`bottom_z`), and three vertical XY domain-clipping edge planes. Vertical
-/// seam edges clip the triangle's XY footprint without emitting phantom wall normals during
-/// smooth horizontal or uphill movement across adjacent triangles and tiles.
+/// solid bottom bound (`bottom_z`), and the 5 unique vertical XY domain/bevel planes (`-X`, `+X`,
+/// `-Y`, `+Y`, and the precomputed quad diagonal). Vertical seam edges clip the triangle's XY
+/// footprint without emitting phantom wall normals during smooth horizontal or uphill movement
+/// across adjacent triangles and tiles.
+#[allow(clippy::too_many_arguments)]
 fn trace_through_heightfield_triangle(
     a: Vec3,
     b: Vec3,
     c: Vec3,
     bottom_z: f32,
     surface_flags: u32,
+    xy_planes: &[ClipPlane; 5],
     tw: &EgwTraceWork,
     trace: &mut TraceResult,
 ) {
@@ -2005,7 +2549,12 @@ fn trace_through_heightfield_triangle(
     // Axial `+Z` top bevel eliminates phantom spikes over convex hilltops/ridges.
     if n_top.z < 0.9999 {
         let tri_max_z = a.z.max(b.z).max(c.z);
-        let bevel_plane = ClipPlane::new(Vec3::Z, tri_max_z);
+        let bevel_plane = ClipPlane {
+            normal: Vec3::Z,
+            dist: tri_max_z,
+            plane_type: 2,
+            signbits: 0,
+        };
         let (b_dist, b_start, b_end) = tw.clip_plane(&bevel_plane);
         let d1 = b_start.z - b_dist;
         let d2 = b_end.z - b_dist;
@@ -2038,7 +2587,12 @@ fn trace_through_heightfield_triangle(
     }
 
     // Bottom plane bounds solid ground depth below the tile.
-    let bottom_plane = ClipPlane::new(Vec3::NEG_Z, -bottom_z);
+    let bottom_plane = ClipPlane {
+        normal: Vec3::NEG_Z,
+        dist: -bottom_z,
+        plane_type: 3,
+        signbits: 4,
+    };
     let (bot_dist, bot_start, bot_end) = tw.clip_plane(&bottom_plane);
     let d1_bot = -bot_start.z - bot_dist;
     let d2_bot = -bot_end.z - bot_dist;
@@ -2063,12 +2617,9 @@ fn trace_through_heightfield_triangle(
         leave_frac = leave_frac.min(f);
     }
 
-    // Three vertical XY domain-clipping planes plus axial XY bevel planes (`CM_AddFacetBevels`).
-    let Some(xy_planes) = heightfield_xy_domain_planes(a, b, c) else {
-        return;
-    };
+    // Five unique vertical XY domain/bevel planes (`-X`, `+X`, `-Y`, `+Y`, and quad diagonal).
     for edge_plane in xy_planes {
-        let (e_dist, e_start, e_end) = tw.clip_plane(&edge_plane);
+        let (e_dist, e_start, e_end) = tw.clip_plane(edge_plane);
         let d1 = e_start.dot(edge_plane.normal) - e_dist;
         let d2 = e_end.dot(edge_plane.normal) - e_dist;
 
@@ -2192,6 +2743,7 @@ impl CollisionWorld for EgwCollisionWorld {
             origin,
             angles_deg,
             false,
+            true,
         )
     }
 
@@ -2217,6 +2769,7 @@ impl CollisionWorld for EgwCollisionWorld {
             origin,
             angles_deg,
             true,
+            true,
         )
     }
 
@@ -2231,23 +2784,24 @@ impl CollisionWorld for EgwCollisionWorld {
         origin: Vec3,
         angles_deg: Vec3,
     ) -> u32 {
-        if model_idx > 0
-            && self
-                .models
-                .get(model_idx)
-                .is_none_or(|m| m.brushes.is_empty())
-        {
-            return 0;
+        if model_idx > 0 {
+            let Some(model) = self.models.get(model_idx) else {
+                return 0;
+            };
+            if model.brushes.is_empty() {
+                return 0;
+            }
+            if model.bounds_valid {
+                let (wmin, wmax) = model.conservative_world_bounds(origin, angles_deg);
+                if !(wmin.x - 1.0..=wmax.x + 1.0).contains(&point.x)
+                    || !(wmin.y - 1.0..=wmax.y + 1.0).contains(&point.y)
+                    || !(wmin.z - 1.0..=wmax.z + 1.0).contains(&point.z)
+                {
+                    return 0;
+                }
+            }
         }
-        let rel = point - origin;
-        let local = if angles_deg != Vec3::ZERO {
-            let (fwd, right, up) = angle_vectors(angles_deg);
-            let left = -right;
-            Vec3::new(rel.dot(fwd), rel.dot(left), rel.dot(up))
-        } else {
-            rel
-        };
-        self.point_contents_internal(local, model_idx)
+        self.transformed_point_contents_unchecked_bounds(point, model_idx, origin, angles_deg)
     }
 
     fn num_inline_models(&self) -> usize {

@@ -15,6 +15,8 @@
 // Index loops mirror the reference C over several parallel arrays.
 #![allow(clippy::needless_range_loop)]
 
+use std::cell::RefCell;
+
 use glam::Vec3;
 
 use crate::clipmap::{TraceResult, TraceWork};
@@ -334,72 +336,146 @@ impl PatchCollide {
 
     /// `CM_TracePointThroughPatchCollide` (point traces; patch planes have no volume).
     ///
-    /// The per-plane `frontFacing` / `intersection` tables are evaluated lazily; each entry is a
-    /// pure function of the plane so the result is identical. `tw->offsets` are all zero for
-    /// point traces, so the `+ offset` term is omitted.
+    /// Uses a thread-local generation-stamped per-plane cache so shared surface, border, and bevel
+    /// planes are evaluated at most once per trace, matching reference
+    /// `CM_TracePointThroughPatchCollide` without evaluating untouched planes. `tw->offsets` are
+    /// all zero for point traces, so the `+ offset` term is omitted.
     fn trace_point(&self, tw: &TraceWork, trace: &mut TraceResult) {
+        if self.facets.is_empty() {
+            return;
+        }
         let start = tw.start;
         let end = tw.end;
 
-        let relation = |idx: usize| -> (bool, f32) {
-            let p = &self.planes[idx].plane;
-            let d1 = dot_v(start, p) - p[3];
-            let d2 = dot_v(end, p) - p[3];
-            // `if (d1 <= 0) frontFacing = qfalse; else qtrue;` (NaN counts as front facing)
-            #[allow(clippy::neg_cmp_op_on_partial_ord)]
-            let front = !(d1 <= 0.0);
-            let intersection = if d1 == d2 {
-                99999.0
-            } else {
-                let x = d1 / (d1 - d2);
-                if x <= 0.0 { 99999.0 } else { x }
-            };
-            (front, intersection)
-        };
+        PATCH_POINT_PLANE_CACHE.with_borrow_mut(|cache| {
+            let stamp = cache.begin(self.planes.len());
 
-        for facet in &self.facets {
-            let sp_idx = usize::from(facet.surface_plane);
-            let (front, intersect) = relation(sp_idx);
-            if !front {
-                continue;
-            }
-            if intersect < 0.0 {
-                continue; // surface is behind the starting point
-            }
-            if intersect > trace.fraction {
-                continue; // already hit something closer
-            }
+            for facet in &self.facets {
+                let sp_idx = usize::from(facet.surface_plane);
+                let (front, intersect) = cache.eval(&self.planes, sp_idx, stamp, start, end);
+                if !front {
+                    continue;
+                }
+                if intersect < 0.0 {
+                    continue; // surface is behind the starting point
+                }
+                if intersect > trace.fraction {
+                    continue; // already hit something closer
+                }
 
-            let num_borders = usize::from(facet.num_borders);
-            let mut j = 0;
-            while j < num_borders {
-                let k = usize::from(facet.border_planes[j]);
-                let (front_k, inter_k) = relation(k);
-                if front_k ^ facet.border_inward(j) {
-                    if inter_k > intersect {
+                let num_borders = usize::from(facet.num_borders);
+                let mut j = 0;
+                while j < num_borders {
+                    let k = usize::from(facet.border_planes[j]);
+                    let (front_k, inter_k) = cache.eval(&self.planes, k, stamp, start, end);
+                    if front_k ^ facet.border_inward(j) {
+                        if inter_k > intersect {
+                            break;
+                        }
+                    } else if inter_k < intersect {
                         break;
                     }
-                } else if inter_k < intersect {
-                    break;
+                    j += 1;
                 }
-                j += 1;
-            }
 
-            if j == num_borders {
-                // we hit this facet; calculate intersection with a slight pushoff
-                let p = &self.planes[sp_idx].plane;
-                let d1 = dot_v(start, p) - p[3];
-                let d2 = dot_v(end, p) - p[3];
-                let mut fraction = (d1 - SURFACE_CLIP_EPSILON) / (d1 - d2);
-                if fraction < 0.0 {
-                    fraction = 0.0;
+                if j == num_borders {
+                    // we hit this facet; calculate intersection with a slight pushoff
+                    let p = &self.planes[sp_idx].plane;
+                    let d1 = dot_v(start, p) - p[3];
+                    let d2 = dot_v(end, p) - p[3];
+                    let mut fraction = (d1 - SURFACE_CLIP_EPSILON) / (d1 - d2);
+                    if fraction < 0.0 {
+                        fraction = 0.0;
+                    }
+                    trace.fraction = fraction;
+                    trace.plane_normal = Vec3::new(p[0], p[1], p[2]);
+                    trace.plane_dist = p[3];
                 }
-                trace.fraction = fraction;
-                trace.plane_normal = Vec3::new(p[0], p[1], p[2]);
-                trace.plane_dist = p[3];
             }
+        });
+    }
+}
+
+/// Cached per-plane evaluation for [`PatchCollide::trace_point`].
+#[derive(Clone, Copy)]
+struct PatchPlaneCacheEntry {
+    stamp: u32,
+    front: bool,
+    intersection: f32,
+}
+
+/// Thread-local generation-stamped per-plane cache avoiding redundant dot products and divisions
+/// across facets sharing border/bevel planes in [`PatchCollide::trace_point`].
+struct PatchPointPlaneCache {
+    entries: Vec<PatchPlaneCacheEntry>,
+    stamp: u32,
+}
+
+impl PatchPointPlaneCache {
+    const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            stamp: 0,
         }
     }
+
+    #[inline]
+    fn begin(&mut self, num_planes: usize) -> u32 {
+        self.stamp = self.stamp.wrapping_add(1);
+        if self.stamp == 0 {
+            for entry in &mut self.entries {
+                entry.stamp = 0;
+            }
+            self.stamp = 1;
+        }
+        if self.entries.len() < num_planes {
+            self.entries.resize(
+                num_planes,
+                PatchPlaneCacheEntry {
+                    stamp: 0,
+                    front: false,
+                    intersection: 0.0,
+                },
+            );
+        }
+        self.stamp
+    }
+
+    #[inline]
+    fn eval(
+        &mut self,
+        planes: &[PatchPlane],
+        idx: usize,
+        stamp: u32,
+        start: Vec3,
+        end: Vec3,
+    ) -> (bool, f32) {
+        let entry = &mut self.entries[idx];
+        if entry.stamp == stamp {
+            return (entry.front, entry.intersection);
+        }
+        let p = &planes[idx].plane;
+        let d1 = dot_v(start, p) - p[3];
+        let d2 = dot_v(end, p) - p[3];
+        // `if (d1 <= 0) frontFacing = qfalse; else qtrue;` (NaN counts as front facing)
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
+        let front = !(d1 <= 0.0);
+        let intersection = if d1 == d2 {
+            99999.0
+        } else {
+            let x = d1 / (d1 - d2);
+            if x <= 0.0 { 99999.0 } else { x }
+        };
+        entry.stamp = stamp;
+        entry.front = front;
+        entry.intersection = intersection;
+        (front, intersection)
+    }
+}
+
+thread_local! {
+    static PATCH_POINT_PLANE_CACHE: RefCell<PatchPointPlaneCache> =
+        const { RefCell::new(PatchPointPlaneCache::new()) };
 }
 
 /// Border plane as used by the trace code: negated when `borderInward` is set.

@@ -7,7 +7,7 @@
 
 use glam::Vec3;
 
-use super::oriented_box::{OrientedBox, trace_oriented_box};
+use super::oriented_box::OrientedBox;
 use super::{VehicleMoveState, vehicle_local_to_world, vehicle_seat_world_transform};
 use crate::clipmap::{TraceResult, angle_vectors};
 use crate::collision_world::CollisionWorld;
@@ -104,7 +104,7 @@ pub fn find_clear_exit_origin(
 
     // Candidate heights follow the hull's (tilted) wheel plane, which approximates the slope the
     // vehicle stands on.
-    let (_, _, hull_up) = angle_vectors(state.hull_angles);
+    let hull_up = hull.obb.axes[2];
     let up_z = hull_up.z.max(0.2);
     for (x, y) in candidates {
         let ground = state.origin + yaw_fwd * x + yaw_left * y;
@@ -169,10 +169,6 @@ fn roof_point(state: &VehicleMoveState, x: f32) -> Vec3 {
 /// The vehicle's own hull as seen by exit validation.
 struct ExitHull {
     obb: OrientedBox,
-    origin: Vec3,
-    angles: Vec3,
-    mins: Vec3,
-    maxs: Vec3,
 }
 
 impl ExitHull {
@@ -181,28 +177,11 @@ impl ExitHull {
         let mins = spec.hull_mins - Vec3::splat(HULL_EXIT_MARGIN);
         let maxs = spec.hull_maxs + Vec3::splat(HULL_EXIT_MARGIN);
         let obb = OrientedBox::new(state.origin, state.hull_angles, mins, maxs)?;
-        Some(Self {
-            obb,
-            origin: state.origin,
-            angles: state.hull_angles,
-            mins,
-            maxs,
-        })
+        Some(Self { obb })
     }
 
     fn trace(&self, start: Vec3, end: Vec3) -> TraceResult {
-        trace_oriented_box(
-            start,
-            end,
-            STAND_MINS,
-            STAND_MAXS,
-            self.origin,
-            self.angles,
-            self.mins,
-            self.maxs,
-            CONTENTS_SOLID,
-            false,
-        )
+        self.obb.trace(start, end, STAND_MINS, STAND_MAXS, CONTENTS_SOLID, false)
     }
 }
 

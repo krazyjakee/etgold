@@ -256,6 +256,7 @@ impl ClipMap {
             patches,
             models,
             egw: None,
+            cache_id: super::next_clipmap_cache_id(),
         }
     }
 }
