@@ -88,16 +88,25 @@ pub struct CharacterCache {
     static_md3_meshes: HashMap<usize, Vec<(usize, Handle<Mesh>)>>,
     /// Address of the VFS the cached characters were loaded from (`0` = none yet).
     vfs_id: usize,
+    /// Active-pak content signature of the synced VFS (`0` = none yet).
+    vfs_sig: u64,
 }
 
 impl CharacterCache {
-    /// Drops everything when the mounted VFS changes (mod switch, downloaded paks).
+    /// Drops cached characters when the mounted VFS's active pak set changes (mod switch,
+    /// downloaded paks, custom map pak), while preserving them across VFS rebuilds with the same
+    /// active paks.
     pub fn sync_vfs(&mut self, vfs: &Arc<Vfs>) {
         let id = Arc::as_ptr(vfs) as usize;
-        if id != self.vfs_id {
-            self.clear();
-            self.vfs_id = id;
+        if id == self.vfs_id {
+            return;
         }
+        let sig = super::bsp_loader::vfs_content_signature(vfs);
+        if self.vfs_sig != 0 && self.vfs_sig != sig {
+            self.clear();
+        }
+        self.vfs_id = id;
+        self.vfs_sig = sig;
     }
 
     /// CPU-only copy (characters + skeletons, no GPU meshes) for a background map load.
@@ -108,6 +117,7 @@ impl CharacterCache {
             skeletons: self.skeletons.clone(),
             static_md3_meshes: HashMap::new(),
             vfs_id: self.vfs_id,
+            vfs_sig: self.vfs_sig,
         }
     }
 
@@ -160,7 +170,7 @@ impl CharacterCache {
 
     /// Adopts the characters a background map load pre-warmed in its [`Self::staging_copy`].
     pub fn absorb_staged(&mut self, staged: Self) {
-        if staged.vfs_id != self.vfs_id {
+        if staged.vfs_id != self.vfs_id && (self.vfs_sig == 0 || staged.vfs_sig != self.vfs_sig) {
             return;
         }
         for (key, character) in staged.characters {

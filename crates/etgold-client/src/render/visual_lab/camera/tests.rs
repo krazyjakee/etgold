@@ -320,7 +320,7 @@ fn aa_modes_swap_cleanly_and_classic_forces_its_own_aa() {
         }
         assert_eq!(
             w.get::<DepthPrepass>(cam).is_some(),
-            enhanced.ssao_quality.is_some()
+            enhanced.ssao_quality.is_some() || enhanced.water_quality >= 0.9
         );
         assert_eq!(*w.get::<Msaa>(cam).unwrap(), enhanced.msaa);
         assert_eq!(w.get::<Fxaa>(cam).is_some(), enhanced.fxaa_enabled);

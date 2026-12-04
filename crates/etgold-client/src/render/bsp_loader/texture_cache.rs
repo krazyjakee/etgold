@@ -2,6 +2,7 @@
 //! pass-through and HD mip streaming, #18, #64, #204).
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
@@ -30,6 +31,30 @@ mod pbr;
 /// Frames between a map switch / unload and the [`TextureCache`] sweep (#204): long enough for
 /// the despawned map's materials to be dropped and release their image handles.
 pub(super) const TEXTURE_EVICTION_DELAY_FRAMES: u8 = 3;
+
+/// Stable content signature for a mounted [`Vfs`] based on its paths, `fs_game`, `sv_pure` mode,
+/// and active `.pk3` list `(path, checksum)`.
+///
+/// Using this alongside the `Arc::as_ptr` fast path lets [`TextureCache`], [`CharacterCache`], and
+/// [`WeaponAssetCache`] survive VFS rebuilds whose active pak set is unchanged (e.g. reconnects,
+/// server map changes with identical paks, or returning to stock maps), while still invalidating
+/// immediately whenever a mod, `sv_pure` manifest, or custom map `.pk3` changes.
+#[must_use]
+pub(crate) fn vfs_content_signature(vfs: &Vfs) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let cfg = vfs.config();
+    cfg.base_path.hash(&mut hasher);
+    cfg.home_path.hash(&mut hasher);
+    cfg.fs_game.hash(&mut hasher);
+    vfs.is_pure().hash(&mut hasher);
+    for (pak, active) in vfs.pak_statuses() {
+        if active {
+            pak.path.hash(&mut hasher);
+            pak.checksum.hash(&mut hasher);
+        }
+    }
+    hasher.finish() | 1
+}
 
 /// `true` when the cache's own clone is the last strong reference to `handle`.
 pub(super) fn only_cache_holds(handle: &Handle<Image>) -> bool {
@@ -145,6 +170,8 @@ pub struct TextureCache {
     generation: u32,
     /// Pointer identity of the [`Vfs`] whose textures are currently cached (0 until first sync).
     vfs_id: usize,
+    /// Active-pak content signature of the synced [`Vfs`] (`0` until first sync).
+    vfs_sig: u64,
     /// Bumped by [`Self::clear`] so holders of cached handles can rebuild.
     epoch: u32,
     /// Frames left until the scheduled eviction sweep.
@@ -164,17 +191,20 @@ impl TextureCache {
         self.epoch = self.epoch.wrapping_add(1);
     }
 
-    /// Clears cached handles whenever a different [`Vfs`] mount becomes active (mod switch,
-    /// `sv_pure` manifest change, or per-map VFS scoping) so textures from one server or custom
-    /// map cannot leak into another map.
+    /// Clears cached handles whenever the mounted [`Vfs`]'s active pak set changes (mod switch,
+    /// `sv_pure` manifest change, or a custom map `.pk3` activating/deactivating), while preserving
+    /// decoded textures across VFS rebuilds with identical active paks.
     pub fn sync_vfs(&mut self, vfs: &Arc<Vfs>) {
         let id = Arc::as_ptr(vfs) as usize;
-        if self.vfs_id != id {
-            if self.vfs_id != 0 {
-                self.clear();
-            }
-            self.vfs_id = id;
+        if self.vfs_id == id {
+            return;
         }
+        let sig = vfs_content_signature(vfs);
+        if self.vfs_sig != 0 && self.vfs_sig != sig {
+            self.clear();
+        }
+        self.vfs_id = id;
+        self.vfs_sig = sig;
     }
 
     /// Number of cached diffuse / normal / roughness / height / occlusion entries.
@@ -268,7 +298,7 @@ impl TextureCache {
     /// Adopts the entries a map-load worker decoded into its [`Self::staging_copy`] (their
     /// images must have been committed to `Assets<Image>` by [`StagedImages::commit`]).
     pub fn absorb_staged(&mut self, staged: Self) {
-        if staged.vfs_id != self.vfs_id {
+        if staged.vfs_id != self.vfs_id && (self.vfs_sig == 0 || staged.vfs_sig != self.vfs_sig) {
             return;
         }
         fn merge<K: std::hash::Hash + Eq, V>(

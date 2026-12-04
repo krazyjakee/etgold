@@ -34,7 +34,7 @@ use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::shader::ShaderCacheError;
 
 /// All 16 WGSL/WESL shader files under `crates/etgold-client/assets/shaders/`.
-pub const ALL_CLIENT_SHADER_FILES: [&str; 16] = [
+pub const ALL_CLIENT_SHADER_FILES: [&str; 17] = [
     "contact_shadows.wgsl",
     "crosshair.wgsl",
     "crt_monitor.wgsl",
@@ -45,6 +45,7 @@ pub const ALL_CLIENT_SHADER_FILES: [&str; 16] = [
     "night_lighting.wgsl",
     "q3_enhanced.wgsl",
     "q3_foliage_sway.wgsl",
+    "q3_prepass.wgsl",
     "q3_sky.wgsl",
     "scope_reticle.wgsl",
     "soft_particle_depth.wgsl",
@@ -849,7 +850,7 @@ mod tests {
         expected.sort();
 
         assert_eq!(disk_files, expected);
-        assert_eq!(disk_files.len(), 16);
+        assert_eq!(disk_files.len(), 17);
     }
 
     #[test]
@@ -874,6 +875,7 @@ mod tests {
         let shaders = app.world().resource::<Assets<Shader>>();
         let wesl_handles = [
             &crate::render::material::Q3_ENHANCED_SHADER_HANDLE,
+            &crate::render::material::Q3_PREPASS_SHADER_HANDLE,
             &crate::render::visual_lab::Q3_FOLIAGE_SWAY_SHADER_HANDLE,
             &crate::render::sky::Q3_SKY_SHADER_HANDLE,
             &crate::render::light_beams::LIGHT_BEAM_SHADER_HANDLE,
@@ -904,12 +906,16 @@ mod tests {
             assert!(!shader.source.as_str().trim().is_empty());
         }
 
-        // Verify q3_foliage_sway.wgsl has spliced Q3Enhanced material structs and no raw marker.
-        let sway = shaders
-            .get(&crate::render::visual_lab::Q3_FOLIAGE_SWAY_SHADER_HANDLE)
-            .expect("foliage sway shader registered");
-        assert!(sway.source.as_str().contains("struct Q3EnhancedUniform {"));
-        assert!(!sway.source.as_str().contains("//#Q3_MATERIAL_STRUCTS"));
+        // Verify q3_foliage_sway.wgsl and q3_prepass.wgsl have spliced Q3Enhanced material structs
+        // and no raw marker.
+        for handle in [
+            &crate::render::visual_lab::Q3_FOLIAGE_SWAY_SHADER_HANDLE,
+            &crate::render::material::Q3_PREPASS_SHADER_HANDLE,
+        ] {
+            let shader = shaders.get(handle).expect("composed shader registered");
+            assert!(shader.source.as_str().contains("struct Q3EnhancedUniform {"));
+            assert!(!shader.source.as_str().contains("//#Q3_MATERIAL_STRUCTS"));
+        }
 
         #[cfg(feature = "dev-hot-reload")]
         {

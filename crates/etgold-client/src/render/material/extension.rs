@@ -26,6 +26,15 @@ pub const Q3_ENHANCED_SHADER_HANDLE: Handle<Shader> =
 pub const Q3_ENHANCED_SHADER_SOURCE: &str =
     include_str!("../../../assets/shaders/q3_enhanced.wgsl");
 
+/// Stable UUID handle for the dedicated minimal `q3_prepass.wgsl` prepass fragment shader.
+pub const Q3_PREPASS_SHADER_HANDLE: Handle<Shader> =
+    uuid_handle!("e7601d00-93a1-4b22-8f64-000000001105");
+
+/// Embedded body of the dedicated prepass fragment shader (splices material structs from
+/// [`Q3_ENHANCED_SHADER_SOURCE`] via `foliage_sway_shader_source_with_body`).
+pub(crate) const Q3_PREPASS_SHADER_BODY: &str =
+    include_str!("../../../assets/shaders/q3_prepass.wgsl");
+
 /// Uniform flag: surface is reflective animated water (`surfaceparm water`).
 pub const Q3_FLAG_IS_WATER: u32 = 1 << 0;
 /// Uniform flag: surface is reflective glass (`surfaceparm glass`).
@@ -649,11 +658,11 @@ impl MaterialExtension for Q3EnhancedExtension {
         Q3_ENHANCED_SHADER_HANDLE.into()
     }
 
-    /// Depth / normal prepass and shadow passes run `q3_enhanced.wgsl`'s prepass entry, so
-    /// alpha-tested surfaces cut out with the main pass's base `tcMod`, `alphaGen` and
-    /// `alphaFunc LT128` instead of Bevy's plain base-texture test (#278).
+    /// Depth / normal prepass and shadow passes run the dedicated minimal `q3_prepass.wgsl`
+    /// shader so alpha-tested surfaces cut out with the main pass's base `tcMod`, `alphaGen`,
+    /// and `alphaFunc LT128` without compiling the full 4k-line `q3_enhanced.wgsl` (#278).
     fn prepass_fragment_shader() -> ShaderRef {
-        Q3_ENHANCED_SHADER_HANDLE.into()
+        Q3_PREPASS_SHADER_HANDLE.into()
     }
 
     fn specialize(
@@ -695,7 +704,7 @@ impl MaterialExtension for Q3EnhancedExtension {
             && key.contains(Q3EnhancedKey::DISTANCE_CULL)
         {
             descriptor.fragment = Some(FragmentState {
-                shader: Q3_ENHANCED_SHADER_HANDLE,
+                shader: Q3_PREPASS_SHADER_HANDLE,
                 shader_defs: descriptor.vertex.shader_defs.clone(),
                 targets: Vec::new(),
                 ..default()
@@ -703,7 +712,8 @@ impl MaterialExtension for Q3EnhancedExtension {
         }
         let mut main_pass = !is_prepass;
         if let Some(fragment) = descriptor.fragment.as_mut()
-            && fragment.shader == Q3_ENHANCED_SHADER_HANDLE
+            && (fragment.shader == Q3_ENHANCED_SHADER_HANDLE
+                || fragment.shader == Q3_PREPASS_SHADER_HANDLE)
         {
             // Main forward pass or the deferred G-buffer pass (the full material shader).
             main_pass = !has_def(&fragment.shader_defs, "PREPASS_PIPELINE")

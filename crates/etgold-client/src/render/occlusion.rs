@@ -154,9 +154,9 @@ impl OcclusionInputs<'_> {
         )
     }
 
-    /// Keeps the primary 3D camera active beneath the opaque UI overlay while a map load or
-    /// pipeline warmup is in progress so Bevy extracts and compiles shader pipelines before
-    /// entering gameplay (#348).
+    /// Keeps the primary 3D camera active beneath the opaque UI overlay while startup warmup,
+    /// a map load, or Phase-2 map pipeline warmup is in progress so Bevy extracts and compiles
+    /// shader pipelines before entering gameplay (#348).
     fn keep_primary_camera_for_warmup(&self) -> bool {
         if self.cinematic_playing() {
             return false;
@@ -173,8 +173,25 @@ impl OcclusionInputs<'_> {
         let pending = self
             .warmup
             .as_deref()
-            .is_some_and(|w| w.is_map_warmup_pending(bsp_ptr));
+            .is_some_and(|w| w.needs_primary_camera(bsp_ptr));
         loading || pending
+    }
+
+    /// Keeps the map's [`SkyPortalCamera`](super::sky::SkyPortalCamera) active behind the loading
+    /// screen during Phase-2 map pipeline warmup so sky-portal shader pipelines compile during
+    /// `WarmingPipelines` instead of stalling `Finalizing`.
+    fn keep_portal_camera_for_warmup(&self) -> bool {
+        if self.cinematic_playing() {
+            return false;
+        }
+        let bsp_ptr = self
+            .loaded_map
+            .as_deref()
+            .and_then(|m| m.bsp.as_ref())
+            .map(|b| Arc::as_ptr(b) as usize);
+        self.warmup
+            .as_deref()
+            .is_some_and(|w| w.needs_sky_portal_camera(bsp_ptr))
     }
 }
 
@@ -201,12 +218,14 @@ pub fn update_world_view_occlusion_system(
 ) {
     let occluded = inputs.occluded();
     let keep_primary_for_warmup = occluded && inputs.keep_primary_camera_for_warmup();
+    let keep_portal_for_warmup = occluded && inputs.keep_portal_camera_for_warmup();
     if occluded {
-        if keep_primary_for_warmup && !occlusion.suspended.is_empty() {
+        if (keep_primary_for_warmup || keep_portal_for_warmup) && !occlusion.suspended.is_empty() {
             occlusion.suspended.retain(|&entity| {
                 if let Ok((_, mut camera, is_portal, is_multiview)) = cameras.get_mut(entity)
-                    && !is_portal
                     && !is_multiview
+                    && ((!is_portal && keep_primary_for_warmup)
+                        || (is_portal && keep_portal_for_warmup))
                 {
                     if !camera.is_active {
                         camera.is_active = true;
@@ -217,7 +236,10 @@ pub fn update_world_view_occlusion_system(
             });
         }
         for (entity, mut camera, is_portal, is_multiview) in &mut cameras {
-            if keep_primary_for_warmup && !is_portal && !is_multiview {
+            if !is_multiview
+                && ((!is_portal && keep_primary_for_warmup)
+                    || (is_portal && keep_portal_for_warmup))
+            {
                 continue;
             }
             if camera.is_active {
@@ -721,5 +743,19 @@ mod tests {
         app.update();
         assert!(!active(&app, cams.main));
         assert!(!active(&app, cams.portal));
+
+        // Front-end startup warmup wakes only the primary camera behind MainMenu, then suspends it.
+        set_screen(&mut app, UiScreen::MainMenu);
+        app.world_mut()
+            .resource_mut::<PipelineWarmupState>()
+            .set_startup_active_for_test(true);
+        app.update();
+        assert!(active(&app, cams.main));
+        assert!(!active(&app, cams.portal));
+        app.world_mut()
+            .resource_mut::<PipelineWarmupState>()
+            .set_startup_active_for_test(false);
+        app.update();
+        assert!(!active(&app, cams.main));
     }
 }

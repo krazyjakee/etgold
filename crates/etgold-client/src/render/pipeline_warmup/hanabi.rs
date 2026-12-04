@@ -49,31 +49,41 @@ fn resolve_hanabi_slot_image(
         .map(|kind| sprites.handle(kind).clone())
 }
 
+/// Key identifying the active combat VFX pipeline configuration `(VfxQuality, soft_depth_active)`.
+pub(super) fn hanabi_combat_key(hanabi: &HanabiWarmupAssets<'_, '_>) -> (VfxQuality, bool) {
+    let quality = hanabi.vfx_quality.as_deref().copied().unwrap_or_default();
+    let soft_depth_active = hanabi
+        .soft_depth
+        .as_deref()
+        .is_some_and(|d| d.image.is_some());
+    (quality, soft_depth_active)
+}
+
 /// Spawns dormant `bevy_hanabi` warmup proxies (`spawn_count = 0`, `active = false`) for active
-/// combat & weather [`EffectAsset`]s so their compute + render pipelines compile during the
-/// loading screen instead of stalling mid-combat (#348).
+/// combat and/or weather [`EffectAsset`]s so their compute + render pipelines compile during
+/// startup / loading instead of stalling mid-combat (#348).
 ///
 /// Only effects whose texture slots all resolve to real persistent [`Handle<Image>`]s are warmed,
 /// ensuring we never populate `bevy_hanabi`'s `PropertyBindGroups` cache with throwaway textures.
 pub(super) fn spawn_hanabi_warmup_proxies(
     commands: &mut Commands,
     hanabi: &HanabiWarmupAssets<'_, '_>,
+    include_combat: bool,
+    include_weather: bool,
 ) -> usize {
     let Some(effect_assets) = hanabi.effect_assets.as_deref() else {
         return 0;
     };
-    let quality = hanabi.vfx_quality.as_deref().copied().unwrap_or_default();
-    let soft_depth_active = hanabi
-        .soft_depth
-        .as_deref()
-        .is_some_and(|d| d.image.is_some());
+    let (quality, soft_depth_active) = hanabi_combat_key(hanabi);
     let weather_ceiling = hanabi
         .weather_emitters
         .iter()
         .find_map(|m| m.images.first());
 
     let mut handles: Vec<Handle<EffectAsset>> = Vec::new();
-    if let Some(presets) = hanabi.vfx_presets.as_deref() {
+    if include_combat
+        && let Some(presets) = hanabi.vfx_presets.as_deref()
+    {
         let fx = &presets.fx;
         handles.extend([
             presets.explosion_embers.clone(),
@@ -114,7 +124,9 @@ pub(super) fn spawn_hanabi_warmup_proxies(
             ]);
         }
     }
-    if let Some(weather) = hanabi.weather_assets.as_deref() {
+    if include_weather
+        && let Some(weather) = hanabi.weather_assets.as_deref()
+    {
         match hanabi
             .weather_config
             .as_deref()

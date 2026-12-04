@@ -4,7 +4,6 @@
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
 
 use bevy::camera::primitives::Aabb;
 use bevy::prelude::*;
@@ -126,7 +125,6 @@ pub(super) struct MapLoadJob {
     pub(super) images: StagedImages,
     pub(super) characters: Option<CharacterCache>,
     pub(super) weapons: Option<WeaponAssetCache>,
-    pub(super) fog_hint: Arc<AtomicU8>,
 }
 
 /// One worldspawn batch built off the main thread.
@@ -344,7 +342,6 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         mut images,
         mut characters,
         mut weapons,
-        fog_hint,
     } = job;
 
     // An ETGold World (`maps/<name>.egw`) takes precedence like on the Native server: it loads
@@ -362,16 +359,6 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             }
         }
     };
-
-    // Publish global distance-fog presence immediately (~15 ms in) so canonical pipeline warmup
-    // compiles with the exact `DISTANCE_FOG` state this map needs (e.g. off on `fueldump`, on on
-    // `oasis` / `radar` / `goldrush` / `battery`). Maps with liquids count as fogged: their
-    // camera keeps an inert fog so diving underwater never recompiles the world's pipelines.
-    let has_global_fog = crate::render::fog::map_fog_sources(&bsp, &shaders)
-        .0
-        .is_some();
-    let needs_fog_pipeline = has_global_fog || crate::render::fog::map_has_liquid(&bsp);
-    fog_hint.store(if needs_fog_pipeline { 2 } else { 1 }, Ordering::Release);
 
     // Map weather (`worldspawn` "atmosphere", e.g. radar `T=RAIN,...`) and the roof-clipping
     // ceiling map used by the rain / snow particles in `vfx::weather`.
@@ -437,21 +424,64 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
     } else {
         1.0
     };
-    let world = prepare_world(&ctx, &face_clusters, foliage_scale, water_tessellation_tier);
-    let mut material_keys = world.material_keys;
-    let inline_parts = prepare_inline_models(&ctx, &mut material_keys);
-
-    let script_initial_state = Arc::new(crate::render::map_script::evaluate_map_initial_state(
-        &bsp,
-        &map_name,
-        Some(&vfs),
-    ));
+    // Overlap BSP mesh/inline-model batching, map-script initial state evaluation, and
+    // character/weapon/gamemodel prefetching across `ComputeTaskPool` so model parsing runs in
+    // parallel with world geometry generation.
+    let (
+        world,
+        material_keys,
+        inline_parts,
+        script_initial_state,
+        (model_shader_names, prefetched_gamemodels),
+    ) = if let Some(pool) = ComputeTaskPool::try_get().filter(|p| p.thread_num() > 1) {
+            let mut world_out = None;
+            let mut script_out = None;
+            let mut models_out = None;
+            pool.scope(|scope| {
+                scope.spawn(async {
+                    let world =
+                        prepare_world(&ctx, &face_clusters, foliage_scale, water_tessellation_tier);
+                    let mut material_keys = world.material_keys;
+                    let inline_parts = prepare_inline_models(&ctx, &mut material_keys);
+                    world_out = Some((world, material_keys, inline_parts));
+                });
+                scope.spawn(async {
+                    script_out = Some(Arc::new(
+                        crate::render::map_script::evaluate_map_initial_state(
+                            &bsp,
+                            &map_name,
+                            Some(&vfs),
+                        ),
+                    ));
+                });
+                scope.spawn(async {
+                    models_out = Some(prefetch_models(
+                        &bsp,
+                        &vfs,
+                        characters.as_mut(),
+                        weapons.as_mut(),
+                    ));
+                });
+            });
+            let (world, material_keys, inline_parts) = world_out.expect("world task");
+            let script_initial_state = script_out.expect("script task");
+            let models = models_out.expect("models task");
+            (world, material_keys, inline_parts, script_initial_state, models)
+        } else {
+            let world =
+                prepare_world(&ctx, &face_clusters, foliage_scale, water_tessellation_tier);
+            let mut material_keys = world.material_keys;
+            let inline_parts = prepare_inline_models(&ctx, &mut material_keys);
+            let script_initial_state =
+                Arc::new(crate::render::map_script::evaluate_map_initial_state(
+                    &bsp,
+                    &map_name,
+                    Some(&vfs),
+                ));
+            let models = prefetch_models(&bsp, &vfs, characters.as_mut(), weapons.as_mut());
+            (world, material_keys, inline_parts, script_initial_state, models)
+        };
     let placements = inline_placements(&bsp, &script_initial_state, &inline_parts);
-
-    let t_meshes = t_start.elapsed().as_millis();
-    let (model_shader_names, prefetched_gamemodels) =
-        prefetch_models(&bsp, &vfs, characters.as_mut(), weapons.as_mut());
-
     let t_models = t_start.elapsed().as_millis();
     let sky_farbox = decode_map_textures(
         &MapTextureSources {
@@ -479,8 +509,7 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
     tracing::debug!(
         map = %map_name,
         preprocess_ms = t_pre,
-        meshes_ms = t_meshes.saturating_sub(t_pre),
-        models_ms = t_models.saturating_sub(t_meshes),
+        meshes_and_models_ms = t_models.saturating_sub(t_pre),
         textures_ms = t_start.elapsed().as_millis().saturating_sub(t_models),
         total_ms = t_start.elapsed().as_millis(),
         "prepared IBSP map off-thread"

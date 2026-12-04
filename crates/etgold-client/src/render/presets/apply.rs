@@ -23,9 +23,7 @@ use crate::render::sky::SkyPortalCamera;
 use crate::render::visual_lab::mood::{
     apply_mood_to_sun_color, compose_color_grading, compose_etgold_hdr_color_grading, mood_params,
 };
-use crate::render::visual_lab::{
-    VisualLabConfig, VisualLabMoodPreset, VisualLabRuntimeAssets, VisualLabTonemap,
-};
+use crate::render::visual_lab::{VisualLabConfig, VisualLabMoodPreset, VisualLabTonemap};
 
 /// Map sun [`CascadeShadowConfig`] for `profile` (cascade count and far bound), tuned for
 /// Quake-unit world scale.
@@ -201,7 +199,6 @@ pub fn apply_render_settings_system(
     settings: Res<RenderSettings>,
     cvars: Option<Res<RenderCvarState>>,
     visual_lab: Option<Res<VisualLabConfig>>,
-    visual_lab_runtime: Option<Res<VisualLabRuntimeAssets>>,
     loaded_map: Option<Res<LoadedMapAssets>>,
     mut ambient: ResMut<GlobalAmbientLight>,
     mut shadow_map: ResMut<DirectionalLightShadowMap>,
@@ -222,13 +219,7 @@ pub fn apply_render_settings_system(
     night: Option<Res<NightLighting>>,
     mut applied: Local<AppliedRenderSettings>,
 ) {
-    let has_water = visual_lab_runtime
-        .as_deref()
-        .is_none_or(|rt| rt.water_surface_batches > 0);
     let mut profile = settings.profile();
-    let water_depth_changed = applied
-        .camera
-        .is_some_and(|c| c.water_depth_prepass != (profile.water_quality >= 0.9 && has_water));
     let settings_changed = settings.is_changed();
     let brightness_changed = cvars.as_ref().is_some_and(|c| c.is_changed());
     let mood_inputs_changed = visual_lab.as_ref().is_some_and(|v| v.is_changed())
@@ -246,7 +237,6 @@ pub fn apply_render_settings_system(
         && !brightness_changed
         && !mood_inputs_changed
         && !has_new_sun
-        && !water_depth_changed
         && !night_changed
     {
         return;
@@ -279,8 +269,7 @@ pub fn apply_render_settings_system(
                 .map_or(night_bloom, |user| user.max(night_bloom)),
         );
     }
-    let mut camera_key = CameraPresetKey::from_profile(&profile);
-    camera_key.water_depth_prepass = profile.water_quality >= 0.9 && has_water;
+    let camera_key = CameraPresetKey::from_profile(&profile);
     let preset_dirty = applied.camera != Some(camera_key);
     let brightness_dirty = applied.brightness != Some(brightness);
     let mood_dirty = applied.mood != Some(mood);
@@ -324,10 +313,6 @@ pub fn apply_render_settings_system(
         let mut ec = commands.entity(cam_entity);
         if is_new || preset_dirty || tonemap_dirty || ao_dirty {
             apply_preset_to_camera(&mut ec, &profile);
-            // Dry maps do not need `DepthPrepass` for water refraction/depth when SSAO is off.
-            if !has_water && profile.ssao_quality.is_none() {
-                ec.remove::<DepthPrepass>();
-            }
             if eff_vl.lightmap_ao > 0.001
                 && let Some(quality_level) = profile.ssao_quality
             {

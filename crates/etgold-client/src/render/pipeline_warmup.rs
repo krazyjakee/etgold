@@ -38,19 +38,21 @@ use bevy::render::render_resource::{
 use bevy::render::{Render, RenderApp, RenderSystems};
 
 use super::bsp_loader::{LoadedMapAssets, MapLoadState};
-use super::fog::{GlobalFogState, inert_distance_fog};
+use super::fog::inert_distance_fog;
+use super::light_beams::LightBeamMaterial;
 use super::lighting::SUN_SHADOW_CASTER_LAYER;
 use super::material::{Q3EnhancedExtension, Q3EnhancedKey, Q3EnhancedMaterial, Q3EnhancedUniform};
 use super::occlusion::WorldViewOcclusion;
-use super::presets::RenderSettings;
+use super::presets::{RenderSettings, VisualPreset};
 use super::sky::{SKY_MAIN_LAYER, SkyMaterial, SkyPortalCamera};
 use super::visual_lab::underwater::UnderwaterLensRipple;
 use super::visual_lab::{ATTRIBUTE_FOLIAGE_SWAY_WEIGHT, IBL_CUBEMAP_FACE_SIZE, VisualLabConfig};
-use crate::vfx::MapFogSettings;
+use crate::roq::CinematicPlayerState;
+use crate::vfx::particles::VfxQuality;
 
 mod hanabi;
 
-use hanabi::{HanabiWarmupAssets, spawn_hanabi_warmup_proxies};
+use hanabi::{HanabiWarmupAssets, hanabi_combat_key, spawn_hanabi_warmup_proxies};
 
 /// Safety cap (in frames) before warmup proxies are despawned even if the pipeline cache stays
 /// busy (e.g. an unrelated dynamic effect keeps queueing pipelines).
@@ -153,6 +155,20 @@ pub struct PipelineWarmupState {
     shadow_mesh: Option<Handle<Mesh>>,
     /// Whether Phase-1 canonical proxies are currently active for the in-flight map load.
     canonical_active: bool,
+    /// Preset for which front-end startup warmup already completed (runs once per preset).
+    startup_done_preset: Option<VisualPreset>,
+    /// `true` during the 1-frame GPU upload wait for placeholder IBL cubemaps on startup warmup.
+    startup_waiting_ibl: bool,
+    /// `true` while front-end startup warmup proxies are alive behind the menu.
+    startup_active: bool,
+    /// Completed render frames observed while startup warmup had an active primary `Camera3d`.
+    startup_active_3d_frames: u32,
+    /// Last `RenderPipelinesReady::frames_rendered()` observed during startup warmup.
+    startup_last_counted_render_frame: u64,
+    /// Main-world frame counter since startup warmup proxies spawned.
+    startup_age_frames: u32,
+    /// Last `(VfxQuality, soft_depth_active)` for which combat `bevy_hanabi` effects were warmed.
+    hanabi_combat_warmed: Option<(VfxQuality, bool)>,
     /// Last `Arc::as_ptr` of `LoadedMapAssets::bsp` for which Phase-2 proxies were spawned.
     last_bsp_ptr: Option<usize>,
     /// Whether Phase-2 map-wide proxies are currently alive.
@@ -166,6 +182,13 @@ pub struct PipelineWarmupState {
 }
 
 impl PipelineWarmupState {
+    /// `true` while front-end startup warmup (on menus before any map loads) needs the primary
+    /// `Camera3d` active beneath the opaque UI overlay.
+    #[must_use]
+    pub const fn is_startup_warming(&self) -> bool {
+        self.startup_active || self.startup_waiting_ibl
+    }
+
     /// `true` while Phase-2 map-wide pipeline warmup proxies are compiling, or when a newly
     /// committed BSP has not yet spawned its Phase-2 proxies (#320).
     #[must_use]
@@ -173,9 +196,28 @@ impl PipelineWarmupState {
         self.map_proxies_active || (loaded_bsp_ptr.is_some() && loaded_bsp_ptr != self.last_bsp_ptr)
     }
 
+    /// `true` when either startup warmup or Phase-2 map warmup needs the primary `Camera3d`
+    /// active beneath an opaque screen.
+    #[must_use]
+    pub fn needs_primary_camera(&self, loaded_bsp_ptr: Option<usize>) -> bool {
+        self.is_startup_warming() || self.is_map_warmup_pending(loaded_bsp_ptr)
+    }
+
+    /// `true` when Phase-2 warmup for a committed map needs the map's [`SkyPortalCamera`] active
+    /// behind the loading screen so portal pipelines compile before `InGame`.
+    #[must_use]
+    pub fn needs_sky_portal_camera(&self, loaded_bsp_ptr: Option<usize>) -> bool {
+        loaded_bsp_ptr.is_some() && self.is_map_warmup_pending(loaded_bsp_ptr)
+    }
+
     #[cfg(test)]
     pub(crate) fn set_map_proxies_active_for_test(&mut self, active: bool) {
         self.map_proxies_active = active;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_startup_active_for_test(&mut self, active: bool) {
+        self.startup_active = active;
     }
 
     /// Matches `bevy_pbr::light_probe::generate::generate_environment_map_light` for `64×64` HDR
@@ -359,28 +401,51 @@ fn alpha_mode_discriminant(mode: AlphaMode) -> u8 {
     }
 }
 
-/// Phase 1 (`Update`, after map-load start & camera setup): while a background map load is
-/// running, spawn tiny zero-area canonical proxies so Bevy compiles the core `Q3EnhancedMaterial`,
-/// `SkyMaterial`, and shadow-caster pipelines in parallel with CPU BSP/texture loading.
+/// Asset storages used by [`prepare_canonical_pipeline_warmup_system`].
+#[derive(SystemParam)]
+pub struct CanonicalWarmupAssets<'w> {
+    meshes: ResMut<'w, Assets<Mesh>>,
+    images: ResMut<'w, Assets<Image>>,
+    q3_materials: ResMut<'w, Assets<Q3EnhancedMaterial>>,
+    std_materials: ResMut<'w, Assets<StandardMaterial>>,
+    sky_materials: ResMut<'w, Assets<SkyMaterial>>,
+    beam_materials: Option<ResMut<'w, Assets<LightBeamMaterial>>>,
+}
+
+/// Front-end / map-load context read by [`prepare_canonical_pipeline_warmup_system`].
+#[derive(SystemParam)]
+pub struct CanonicalWarmupContext<'w> {
+    map_load: Res<'w, MapLoadState>,
+    loaded_map: Option<Res<'w, LoadedMapAssets>>,
+    settings: Res<'w, RenderSettings>,
+    visual_lab: Option<Res<'w, VisualLabConfig>>,
+    cinematic: Option<Res<'w, CinematicPlayerState>>,
+    occlusion: Option<Res<'w, WorldViewOcclusion>>,
+    pipelines_ready: Res<'w, RenderPipelinesReady>,
+}
+
+/// Phase 1 (`Update`, after map-load start & camera setup): warms core `Q3EnhancedMaterial`,
+/// `SkyMaterial`, shadow-caster, `LightBeamMaterial`, and combat `bevy_hanabi` pipelines both:
+///
+/// - **At startup on front-end menus** (once per [`VisualPreset`], whenever a real render world is
+///   running and no RoQ cinematic is playing), compiling the bulk of shaders while the player is
+///   in the menu / server browser / downloads.
+/// - **During a background map load** ([`MapLoadState::is_loading`]), filling in any remaining
+///   canonical permutations in parallel with CPU BSP/texture loading.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn prepare_canonical_pipeline_warmup_system(
     mut commands: Commands,
-    map_load: Res<MapLoadState>,
-    settings: Res<RenderSettings>,
-    visual_lab: Option<Res<VisualLabConfig>>,
-    pipelines_ready: Res<RenderPipelinesReady>,
+    ctx: CanonicalWarmupContext,
     mut state: ResMut<PipelineWarmupState>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut images: ResMut<Assets<Image>>,
-    mut q3_materials: ResMut<Assets<Q3EnhancedMaterial>>,
-    mut std_materials: ResMut<Assets<StandardMaterial>>,
-    mut sky_materials: ResMut<Assets<SkyMaterial>>,
+    mut assets: CanonicalWarmupAssets,
+    hanabi: HanabiWarmupAssets,
     cameras: Query<
         (
             Entity,
             Has<EnvironmentMapLight>,
             Has<GeneratedEnvironmentMapLight>,
             Has<DistanceFog>,
+            Has<UnderwaterLensRipple>,
         ),
         (
             With<Camera3d>,
@@ -389,21 +454,38 @@ pub fn prepare_canonical_pipeline_warmup_system(
         ),
     >,
 ) {
-    if !map_load.is_loading() {
+    let map_loading = ctx.map_load.is_loading();
+    let has_loaded_map = ctx
+        .loaded_map
+        .as_deref()
+        .is_some_and(|m| m.bsp.is_some());
+    let cinematic_playing = ctx
+        .cinematic
+        .as_deref()
+        .is_some_and(CinematicPlayerState::is_playing);
+    let startup_trigger = !map_loading
+        && !has_loaded_map
+        && !cinematic_playing
+        && ctx.pipelines_ready.frames_rendered() > 0
+        && state.startup_done_preset != Some(ctx.settings.preset);
+
+    if !map_loading && !startup_trigger {
         return;
     }
 
-    // Ensure `ENVIRONMENT_MAP` and `DISTANCE_FOG` match the target map's camera state before
-    // spawning Phase-1 warmup proxies so every compiled shader is a 100% cache hit on map commit.
-    let eff = visual_lab
+    // Ensure `ENVIRONMENT_MAP` and invariant `DISTANCE_FOG` match the target preset's camera state
+    // before spawning canonical warmup proxies so every compiled shader is a 100% cache hit on map
+    // commit (no need to wait for a per-map `fog_hint` since `DistanceFog` is invariant across
+    // maps).
+    let eff = ctx
+        .visual_lab
         .as_deref()
-        .map(|cfg| cfg.effective(settings.preset, map_load.loading_map()))
+        .map(|cfg| cfg.effective(ctx.settings.preset, ctx.map_load.loading_map()))
         .unwrap_or_default();
-    let fog_hint = map_load.loading_map_has_fog();
     let mut just_attached_ibl = false;
-    for (cam_entity, has_env, has_gen_env, has_fog) in &cameras {
+    for (cam_entity, has_env, has_gen_env, has_fog, _has_ripple) in &cameras {
         if eff.ibl && !has_env && !has_gen_env {
-            let (diffuse_map, specular_map) = state.ensure_ibl_targets(&mut images);
+            let (diffuse_map, specular_map) = state.ensure_ibl_targets(&mut assets.images);
             commands.entity(cam_entity).insert((
                 WarmupPlaceholderIbl,
                 EnvironmentMapLight {
@@ -416,66 +498,78 @@ pub fn prepare_canonical_pipeline_warmup_system(
             ));
             just_attached_ibl = true;
         }
-        if fog_hint == Some(true) && !has_fog {
-            commands
-                .entity(cam_entity)
-                .insert((WarmupPlaceholderFog, inert_distance_fog()));
-        } else if fog_hint == Some(false) && has_fog {
-            commands
-                .entity(cam_entity)
-                .remove::<(WarmupPlaceholderFog, DistanceFog)>();
+        if !has_fog {
+            commands.entity(cam_entity).insert(inert_distance_fog());
         }
     }
     if just_attached_ibl {
         // Wait 1 render frame so `RenderAssetPlugin<GpuImage>` uploads the cubemap targets into
-        // `RenderAssets<GpuImage>` before Phase-1 proxies specialize; otherwise Frame 1 would
+        // `RenderAssets<GpuImage>` before canonical proxies specialize; otherwise Frame 1 would
         // compile without `ENVIRONMENT_MAP` and Frame 2 would recompile with it.
-        state.ibl_ready_render_frame = pipelines_ready.frames_rendered() + 1;
-        return;
-    }
-    // Wait for both the IBL GPU targets (~1 frame) and the BSP fog hint (~15 ms) before queuing
-    // canonical shaders so fogless maps (like `fueldump`) never compile wasted `DISTANCE_FOG`
-    // permutations.
-    if fog_hint.is_none() {
+        state.ibl_ready_render_frame = ctx.pipelines_ready.frames_rendered() + 1;
+        if startup_trigger {
+            state.startup_waiting_ibl = true;
+        }
         return;
     }
     if eff.ibl
         && state.ibl_ready_render_frame > 0
-        && pipelines_ready.frames_rendered() < state.ibl_ready_render_frame
+        && ctx.pipelines_ready.frames_rendered() < state.ibl_ready_render_frame
     {
+        if startup_trigger {
+            state.startup_waiting_ibl = true;
+        }
         return;
     }
+    state.startup_waiting_ibl = false;
 
-    if state.canonical_active {
-        return;
+    if map_loading {
+        if state.canonical_active {
+            return;
+        }
+        // If startup warmup proxies are still alive when a map load starts, promote them directly
+        // into Phase-1 canonical proxies instead of spawning duplicates.
+        if state.startup_active {
+            state.startup_active = false;
+            state.canonical_active = true;
+            return;
+        }
+        state.canonical_active = true;
+    } else {
+        if state.startup_active {
+            return;
+        }
+        state.startup_active = true;
+        state.startup_active_3d_frames = 0;
+        state.startup_age_frames = 0;
+        state.startup_last_counted_render_frame = ctx.pipelines_ready.frames_rendered();
     }
-    state.canonical_active = true;
 
     let white = cached_pixel_image(
         &mut state.white_srgb,
-        &mut images,
+        &mut assets.images,
         [255; 4],
         TextureFormat::Rgba8UnormSrgb,
     );
     let normal = cached_pixel_image(
         &mut state.flat_normal,
-        &mut images,
+        &mut assets.images,
         [128, 128, 255, 255],
         TextureFormat::Rgba8Unorm,
     );
     let roughness = cached_pixel_image(
         &mut state.flat_roughness,
-        &mut images,
+        &mut assets.images,
         [0, 200, 0, 255],
         TextureFormat::Rgba8Unorm,
     );
     let height = cached_pixel_image(
         &mut state.flat_height,
-        &mut images,
+        &mut assets.images,
         [128, 128, 128, 255],
         TextureFormat::Rgba8Unorm,
     );
-    let want_pbr = settings.profile().procedural_normals;
+    let want_pbr = ctx.settings.profile().procedural_normals;
 
     let make_q3 = |alpha_mode: AlphaMode,
                    cull_mode: Option<Face>,
@@ -490,7 +584,9 @@ pub fn prepare_canonical_pipeline_warmup_system(
                 cull_mode,
                 double_sided,
                 alpha_mode,
-                fog_enabled: true,
+                // Matches real `Q3EnhancedMaterial`s (`material/build.rs`), which route global fog
+                // through `Q3_FLAG_GLOBAL_FOG` in `q3_enhanced.wgsl`.
+                fog_enabled: false,
                 unlit,
                 ..default()
             },
@@ -506,18 +602,22 @@ pub fn prepare_canonical_pipeline_warmup_system(
         }
     };
 
-    // Core world permutations present in nearly every ET map (every world batch & `.md3` model
-    // now shares `VERTEX_COLORS`, collapsing all non-vertex-color duplicates):
-    // 1. Opaque lightmapped wall (UV_1 + COLOR + PBR tangents on Enhanced/Ultra)
-    // 2. Opaque vertex-lit / unlit / MD3 props (COLOR)
-    // 3. Alpha-masked double-sided grates / foliage (MAY_DISCARD + COLOR, casts shadows so both
-    //    forward AND depth/shadow prepasses compile in parallel with `prepare_map`)
-    // 4. Alpha-blended decals / water / glass (Blend + COLOR)
+    // Core world & model permutations present in nearly every ET map (every world batch & `.md3`
+    // model shares `VERTEX_COLORS`, collapsing all non-vertex-color duplicates):
+    // 1. Opaque lightmapped wall (UV_1 + COLOR + PBR tangents on ET Gold)
+    // 2. Opaque unlit / vertex-lit / MD3 props (COLOR)
+    // 3. Opaque PBR-lit dynamic model / character / weapon (COLOR + tangents on ET Gold)
+    // 4. Alpha-masked double-sided grates / foliage (MAY_DISCARD + COLOR, casts shadows so both
+    //    forward AND prepass/shadow shaders compile upfront)
+    // 5. Alpha-masked swaying foliage (MAY_DISCARD + COLOR + sway, warms `q3_foliage_sway.wgsl`)
+    // 6. Alpha-blended decals / water / glass (Blend + COLOR)
+    // 7. Additive glow / coronas / light shafts (Add + COLOR)
     let specs = [
         (
             true,
             true,
             want_pbr,
+            false,
             true,
             false,
             make_q3(AlphaMode::Opaque, Some(Face::Back), false, false, want_pbr),
@@ -528,11 +628,22 @@ pub fn prepare_canonical_pipeline_warmup_system(
             false,
             false,
             false,
+            false,
             make_q3(AlphaMode::Opaque, Some(Face::Back), false, true, false),
         ),
         (
             false,
             true,
+            want_pbr,
+            false,
+            false,
+            true,
+            make_q3(AlphaMode::Opaque, Some(Face::Back), false, false, want_pbr),
+        ),
+        (
+            false,
+            true,
+            false,
             false,
             false,
             true,
@@ -542,15 +653,35 @@ pub fn prepare_canonical_pipeline_warmup_system(
             false,
             true,
             false,
+            eff.foliage,
+            false,
+            true,
+            make_q3(AlphaMode::Mask(0.5), None, true, false, false),
+        ),
+        (
+            false,
+            true,
+            false,
+            false,
             false,
             false,
             make_q3(AlphaMode::Blend, Some(Face::Back), false, true, false),
         ),
+        (
+            false,
+            true,
+            false,
+            false,
+            false,
+            false,
+            make_q3(AlphaMode::Add, None, true, true, false),
+        ),
     ];
 
-    for (has_uv1, has_color, has_tangent, has_lm, casts_shadows, mat) in specs {
-        let mesh = state.degenerate_mesh(&mut meshes, has_uv1, has_color, has_tangent, false);
-        let material = q3_materials.add(mat);
+    for (has_uv1, has_color, has_tangent, has_sway, has_lm, casts_shadows, mat) in specs {
+        let mesh =
+            state.degenerate_mesh(&mut assets.meshes, has_uv1, has_color, has_tangent, has_sway);
+        let material = assets.q3_materials.add(mat);
         let mut ec = commands.spawn((
             Name::new("PipelineWarmupCanonical"),
             PipelineWarmupProxy,
@@ -573,12 +704,12 @@ pub fn prepare_canonical_pipeline_warmup_system(
     }
 
     // Sky shader warmup proxy.
-    let sky_mesh = state.sky_mesh(&mut meshes);
-    let sky_mat = sky_materials.add(SkyMaterial::default());
+    let sky_mesh = state.sky_mesh(&mut assets.meshes);
+    let sky_mat = assets.sky_materials.add(SkyMaterial::default());
     commands.spawn((
         Name::new("PipelineWarmupSky"),
         PipelineWarmupProxy,
-        Mesh3d(sky_mesh),
+        Mesh3d(sky_mesh.clone()),
         MeshMaterial3d(sky_mat),
         Transform::IDENTITY,
         Visibility::Inherited,
@@ -588,9 +719,28 @@ pub fn prepare_canonical_pipeline_warmup_system(
         RenderLayers::layer(SKY_MAIN_LAYER),
     ));
 
+    // Volumetric light beam warmup proxy (ET Gold preset).
+    if ctx.settings.preset == VisualPreset::EtGold
+        && let Some(beam_materials) = assets.beam_materials.as_deref_mut()
+    {
+        let beam_mat = beam_materials.add(LightBeamMaterial::default());
+        commands.spawn((
+            Name::new("PipelineWarmupLightBeam"),
+            PipelineWarmupProxy,
+            Mesh3d(sky_mesh),
+            MeshMaterial3d(beam_mat),
+            Transform::IDENTITY,
+            Visibility::Inherited,
+            NoFrustumCulling,
+            NotShadowCaster,
+            NotShadowReceiver,
+            RenderLayers::layer(0),
+        ));
+    }
+
     // Merged depth-only sun shadow caster warmup proxy (matches two-sided `SunShadowCasterBatch`).
-    let shadow_mesh = state.shadow_mesh(&mut meshes);
-    let shadow_mat = std_materials.add(StandardMaterial {
+    let shadow_mesh = state.shadow_mesh(&mut assets.meshes);
+    let shadow_mat = assets.std_materials.add(StandardMaterial {
         cull_mode: None,
         double_sided: true,
         unlit: true,
@@ -606,6 +756,32 @@ pub fn prepare_canonical_pipeline_warmup_system(
         NoFrustumCulling,
         RenderLayers::layer(SUN_SHADOW_CASTER_LAYER),
     ));
+
+    // Warm dormant `bevy_hanabi` combat VFX effects upfront (during startup on the Main Menu or
+    // Phase-1 map load) so Phase 2 doesn't compile ~25 effect shaders after the map commits.
+    let combat_key = hanabi_combat_key(&hanabi);
+    if state.hanabi_combat_warmed != Some(combat_key) {
+        let vfx_spawned = spawn_hanabi_warmup_proxies(&mut commands, &hanabi, true, false);
+        if vfx_spawned > 0 {
+            state.hanabi_combat_warmed = Some(combat_key);
+        }
+    }
+
+    // Warm the underwater lens-ripple post-process pass while occluded behind the menu/loading
+    // screen so it doesn't stall on the first map commit.
+    let occluded = ctx
+        .occlusion
+        .as_deref()
+        .is_some_and(WorldViewOcclusion::is_occluded);
+    if occluded && ctx.settings.water_quality() > 0.0 {
+        for (cam_entity, _, _, _, has_ripple) in &cameras {
+            if !has_ripple {
+                commands
+                    .entity(cam_entity)
+                    .insert(UnderwaterLensRipple::warmup_noop());
+            }
+        }
+    }
 }
 
 /// Camera queries used by [`spawn_map_pipeline_warmup_system`].
@@ -626,24 +802,23 @@ pub struct MapWarmupCameras<'w, 's> {
     >,
 }
 
-/// Optional render-settings / occlusion / fog resources for post-process warmup (#348).
+/// Optional render-settings / occlusion resources for post-process warmup (#348).
 #[derive(SystemParam)]
 pub struct PostPassWarmupInputs<'w> {
     settings: Option<Res<'w, RenderSettings>>,
     occlusion: Option<Res<'w, WorldViewOcclusion>>,
-    fog_state: Option<Res<'w, GlobalFogState>>,
 }
 
 /// Phase 2 (`PostUpdate`, before visibility propagation): on the frame a new BSP commits, spawn
 /// one zero-area degenerate proxy per unique [`MapPipelineSignature`] across the entire map plus
-/// dormant `bevy_hanabi` VFX proxies so out-of-frustum / combat pipelines compile during the
-/// loading screen instead of popping in or hitching mid-combat (#320, #348).
+/// any un-warmed `bevy_hanabi` VFX proxies so out-of-frustum / combat pipelines compile during the
+/// loading screen instead of popping in or hitching mid-combat (#320, #348). Also retires startup
+/// front-end warmup proxies once the render world reports idle.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn spawn_map_pipeline_warmup_system(
     mut commands: Commands,
     loaded_map: Res<LoadedMapAssets>,
     map_load: Res<MapLoadState>,
-    map_fog: Option<Res<MapFogSettings>>,
     pipelines_ready: Res<RenderPipelinesReady>,
     mut state: ResMut<PipelineWarmupState>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -664,13 +839,56 @@ pub fn spawn_map_pipeline_warmup_system(
 ) {
     let bsp_ptr = loaded_map.bsp.as_ref().map(|b| Arc::as_ptr(b) as usize);
 
-    // If the world was unloaded or a map load aborted, drop any leftover warmup proxies,
-    // placeholder fog, and placeholder IBL (#348).
+    // No map loaded and no background load in flight: either finish front-end startup warmup once
+    // pipelines settle, or clean up after an aborted load / return to menu (#348).
     if bsp_ptr.is_none() && !map_load.is_loading() {
+        if state.startup_active {
+            let has_active_3d_camera = cameras.primary.iter().any(|(_, cam, _)| cam.is_active);
+            let render_frame = pipelines_ready.frames_rendered();
+            if has_active_3d_camera {
+                state.startup_age_frames = state.startup_age_frames.saturating_add(1);
+                if render_frame > state.startup_last_counted_render_frame {
+                    let delta = (render_frame - state.startup_last_counted_render_frame)
+                        .min(u64::from(u32::MAX)) as u32;
+                    state.startup_active_3d_frames =
+                        state.startup_active_3d_frames.saturating_add(delta);
+                    state.startup_last_counted_render_frame = render_frame;
+                }
+            } else {
+                state.startup_last_counted_render_frame = render_frame;
+            }
+            let ready = has_active_3d_camera
+                && u64::from(state.startup_active_3d_frames) >= MIN_RENDER_FRAMES_BEFORE_CLEANUP
+                && pipelines_ready.is_ready();
+            if ready || state.startup_age_frames >= MAX_WARMUP_PROXY_FRAMES {
+                for entity in &existing_proxies {
+                    commands.entity(entity).try_despawn();
+                }
+                for cam in &cameras.placeholder_ibl {
+                    commands
+                        .entity(cam)
+                        .remove::<(WarmupPlaceholderIbl, EnvironmentMapLight)>();
+                }
+                state.startup_active = false;
+                state.startup_waiting_ibl = false;
+                state.canonical_active = false;
+                state.startup_done_preset = post_pass
+                    .settings
+                    .as_deref()
+                    .map(|s| s.preset)
+                    .or(Some(VisualPreset::EtGold));
+                tracing::debug!(
+                    frames = state.startup_active_3d_frames,
+                    "completed front-end startup shader pipeline warmup"
+                );
+            }
+            return;
+        }
+        if state.startup_waiting_ibl {
+            return;
+        }
         for cam in &cameras.placeholder_fog {
-            commands
-                .entity(cam)
-                .remove::<(WarmupPlaceholderFog, DistanceFog)>();
+            commands.entity(cam).remove::<WarmupPlaceholderFog>();
         }
         for cam in &cameras.placeholder_ibl {
             commands
@@ -690,22 +908,17 @@ pub fn spawn_map_pipeline_warmup_system(
         return;
     }
 
-    // New map committed: replace Phase-1 canonical proxies with Phase-2 exact map-wide proxies.
+    // New map committed: replace Phase-1 / startup proxies with Phase-2 exact map-wide proxies.
     if bsp_ptr.is_some() && bsp_ptr != state.last_bsp_ptr {
         state.last_bsp_ptr = bsp_ptr;
         state.canonical_active = false;
-        // Maps with liquids keep the placeholder as their inert fog (`inert_distance_fog`) so
-        // diving underwater never recompiles the world without / with `DISTANCE_FOG`.
-        let map_has_fog = map_fog.as_deref().is_some_and(|f| f.fog.is_some())
-            || post_pass.fog_state.as_deref().is_some_and(|f| f.has_liquid);
+        state.startup_active = false;
+        state.startup_waiting_ibl = false;
+        if let Some(settings) = post_pass.settings.as_deref() {
+            state.startup_done_preset = Some(settings.preset);
+        }
         for cam in &cameras.placeholder_fog {
-            if map_has_fog {
-                commands.entity(cam).remove::<WarmupPlaceholderFog>();
-            } else {
-                commands
-                    .entity(cam)
-                    .remove::<(WarmupPlaceholderFog, DistanceFog)>();
-            }
+            commands.entity(cam).remove::<WarmupPlaceholderFog>();
         }
         for entity in &existing_proxies {
             commands.entity(entity).try_despawn();
@@ -763,7 +976,12 @@ pub fn spawn_map_pipeline_warmup_system(
             spawned += 1;
         }
 
-        let vfx_spawned = spawn_hanabi_warmup_proxies(&mut commands, &hanabi);
+        let combat_key = hanabi_combat_key(&hanabi);
+        let need_combat = state.hanabi_combat_warmed != Some(combat_key);
+        let vfx_spawned = spawn_hanabi_warmup_proxies(&mut commands, &hanabi, need_combat, true);
+        if need_combat && vfx_spawned > 0 {
+            state.hanabi_combat_warmed = Some(combat_key);
+        }
 
         // Warm the underwater lens-ripple post-process shader on the commit frame with a
         // zero-strength visual no-op while the opaque loading screen covers the view (#348).

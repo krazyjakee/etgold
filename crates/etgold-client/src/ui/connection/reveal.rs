@@ -3,12 +3,12 @@
 use super::*;
 
 /// Seconds the reveal curtain takes to fade from the loading screen into the live world.
-pub(super) const REVEAL_FADE_SECS: f64 = 0.7;
+pub(super) const REVEAL_FADE_SECS: f64 = 0.3;
 /// Consecutive idle render frames before the world counts as settled: filters the one-frame idle
-/// gaps between pipeline batches queued by newly activated cameras, HUD and models.
-pub(super) const REVEAL_SETTLE_FRAMES: u32 = 12;
+/// gaps between pipeline batches queued by newly activated HUD and models.
+pub(super) const REVEAL_SETTLE_FRAMES: u32 = 4;
 /// Minimum wall time the pipeline cache must stay idle before the curtain lifts.
-pub(super) const REVEAL_SETTLE_SECS: f64 = 0.3;
+pub(super) const REVEAL_SETTLE_SECS: f64 = 0.1;
 /// Hard cap on holding the curtain so a material that keeps queueing pipelines cannot trap the
 /// player behind the loading screen.
 pub(super) const REVEAL_MAX_HOLD_SECS: f64 = 15.0;
