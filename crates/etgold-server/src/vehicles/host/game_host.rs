@@ -502,14 +502,12 @@ impl GameHost for NativeVehicleGameHost {
         let anchor_z = (vehicle.spec.hull_maxs.z * 0.5).clamp(8.0, VEHICLE_CHASE_CAM_UP_OFFSET);
         let pivot_anchor = hull_origin + Vec3::new(0.0, 0.0, anchor_z);
         let pivot_tr = world.box_trace(pivot_anchor, desired_pivot, -half, half, 0, MASK_SOLID);
-        let clamped_pivot = if pivot_tr.start_solid
-            || pivot_tr.all_solid
-            || !pivot_tr.fraction.is_finite()
-        {
-            primary_eye
-        } else {
-            pivot_anchor.lerp(desired_pivot, pivot_tr.fraction.clamp(0.0, 1.0))
-        };
+        let clamped_pivot =
+            if pivot_tr.start_solid || pivot_tr.all_solid || !pivot_tr.fraction.is_finite() {
+                primary_eye
+            } else {
+                pivot_anchor.lerp(desired_pivot, pivot_tr.fraction.clamp(0.0, 1.0))
+            };
 
         let (pitch_min, pitch_max) = if seat.role == SeatRole::DriverGunner {
             (seat.pitch_min_deg, seat.pitch_max_deg)
