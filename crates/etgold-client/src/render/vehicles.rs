@@ -2428,7 +2428,7 @@ pub fn etgfx_effect_name_candidates(path: &str) -> (&str, &str) {
 #[allow(clippy::too_many_arguments)]
 fn spawn_vehicle_etgfx_hook(
     commands: &mut Commands,
-    mod_fx: Option<&crate::vfx::ModFx>,
+    mod_fx: Option<&crate::vfx::modfx::ModFx>,
     path: Option<&str>,
     pos_bevy: Vec3,
     dir_bevy: Vec3,
@@ -2487,7 +2487,7 @@ pub fn vehicle_weapon_fx_system(
     client_defs: Option<Res<ClientVehicleDefs>>,
     cvars: Option<Res<crate::ui::CvarStore>>,
     vfs: Option<Res<crate::render::bsp_loader::MapVfsResource>>,
-    mod_fx: Option<Res<crate::vfx::ModFx>>,
+    mod_fx: Option<Res<crate::vfx::modfx::ModFx>>,
     vfx_quality: Option<Res<crate::vfx::VfxQuality>>,
     mut weapons: Option<ResMut<crate::render::weapons::WeaponAssetCache>>,
     mut material_cache: Option<ResMut<crate::render::material::ModelMaterialCache>>,

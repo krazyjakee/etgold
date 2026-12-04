@@ -1991,14 +1991,15 @@ mod tests {
     fn ground_contact_seed_and_smoothstep_error_decay() {
         let clip = flat_egw_clip();
         let world = clip.egw_world().expect("egw world");
+        let tank_spec = DynamicVehicleSpec::from_static(vehicle_spec(VehicleType::Tank));
         let mut resting = VehicleMoveState::spawn(VehicleType::Tank, Vec3::ZERO, 0.0, 0);
-        seed_ground_contact(&mut resting, world, 512);
+        seed_ground_contact_with_spec(&mut resting, &tank_spec, world, 512);
         assert!(resting.grounded);
         assert!(resting.ground_normal.z > 0.99);
         let mut hanging =
             VehicleMoveState::spawn(VehicleType::Tank, Vec3::new(0.0, 0.0, 24.0), 0.0, 0);
         hanging.grounded = true;
-        seed_ground_contact(&mut hanging, world, 512);
+        seed_ground_contact_with_spec(&mut hanging, &tank_spec, world, 512);
         assert!(
             !hanging.grounded,
             "a hull 24 units up is falling, as on the server"
