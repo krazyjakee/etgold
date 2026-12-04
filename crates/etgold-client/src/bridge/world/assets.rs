@@ -821,8 +821,7 @@ mod glb_availability_tests {
         );
         write_pk3("custom_map.pk3", &[("maps/custom.bsp", b"custom")]);
 
-        let base =
-            etgold_vfs::Vfs::mount(etgold_vfs::VfsConfig::new(&root, "", "etmain")).unwrap();
+        let base = etgold_vfs::Vfs::mount(etgold_vfs::VfsConfig::new(&root, "", "etmain")).unwrap();
         let mut oasis = base.rescoped();
         oasis.set_local_map_scope(Some("oasis"));
         let vfs_oasis = Arc::new(oasis);

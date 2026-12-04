@@ -104,9 +104,7 @@ impl BotVehicleSnapshot {
     /// Returns `true` if any seat in this vehicle is currently occupied by a human player.
     #[must_use]
     pub fn has_human_crew(&self) -> bool {
-        self.seats
-            .iter()
-            .any(|s| s.is_some_and(|occ| occ.is_human))
+        self.seats.iter().any(|s| s.is_some_and(|occ| occ.is_human))
     }
 
     /// Returns `true` if seat `seat_idx` is occupied by a human player.
@@ -589,8 +587,10 @@ pub fn compute_tank_cannon_aim(
     difficulty: BotDifficulty,
 ) -> VehicleAimSolution {
     let spec = vehicle_spec(vehicle.vehicle_type);
-    let muzzle = tank_cannon_muzzle(&vehicle.move_state)
-        .map_or(vehicle.move_state.origin + Vec3::new(0.0, 0.0, 74.0), |(m, _)| m);
+    let muzzle = tank_cannon_muzzle(&vehicle.move_state).map_or(
+        vehicle.move_state.origin + Vec3::new(0.0, 0.0, 74.0),
+        |(m, _)| m,
+    );
     let dist = muzzle.distance(target_pos).max(1.0);
     let speed = spec.main_cannon_speed.max(100.0);
     let lead_scale = match difficulty {
@@ -612,10 +612,8 @@ pub fn compute_tank_cannon_aim(
     let yaw_err = shortest_deg_delta(vehicle.move_state.turret_yaw, yaw).abs();
     let pitch_err = (vehicle.move_state.turret_pitch - clamped_pitch).abs();
     let fire_tol = if target_is_vehicle { 6.5 } else { 9.0 };
-    let should_fire = vehicle.main_cannon_ready
-        && !out_of_arc
-        && yaw_err <= fire_tol
-        && pitch_err <= fire_tol;
+    let should_fire =
+        vehicle.main_cannon_ready && !out_of_arc && yaw_err <= fire_tol && pitch_err <= fire_tol;
 
     VehicleAimSolution {
         aim_angles_deg: Vec3::new(clamped_pitch, yaw, 0.0),
@@ -634,8 +632,10 @@ pub fn compute_tank_top_mg_aim(
     cooling_down: &mut bool,
 ) -> VehicleAimSolution {
     let spec = vehicle_spec(vehicle.vehicle_type);
-    let muzzle = tank_top_mg_muzzle(&vehicle.move_state)
-        .map_or(vehicle.move_state.origin + Vec3::new(0.0, 0.0, 96.0), |(m, _)| m);
+    let muzzle = tank_top_mg_muzzle(&vehicle.move_state).map_or(
+        vehicle.move_state.origin + Vec3::new(0.0, 0.0, 96.0),
+        |(m, _)| m,
+    );
     let lead_point = target_pos + target_vel * 0.05;
     let (raw_pitch, yaw) = look_angles_to(muzzle, lead_point);
     let seat1 = spec.seats.get(1).copied().unwrap_or(spec.seats[0]);
@@ -942,7 +942,14 @@ mod tests {
 
     #[test]
     fn boarding_prioritizes_human_co_crewing_and_never_hijacks_human_seats() {
-        let mut tank = mk_vehicle(512, VehicleType::Tank, EntityTeam::Axis, Vec3::ZERO, 0.0, 600);
+        let mut tank = mk_vehicle(
+            512,
+            VehicleType::Tank,
+            EntityTeam::Axis,
+            Vec3::ZERO,
+            0.0,
+            600,
+        );
         // Human drives seat 0; Top MG seat 1 is open.
         tank.seats[0] = Some(VehicleSeatOccupant {
             client_num: 1,
@@ -1051,7 +1058,10 @@ mod tests {
                 break;
             }
         }
-        assert!(unstuck_seen, "stalled vehicle must trigger reverse-turn unstuck");
+        assert!(
+            unstuck_seen,
+            "stalled vehicle must trigger reverse-turn unstuck"
+        );
 
         // 4. Truck reaching frontline standoff brakes and signals passenger dismount.
         let drop = step_vehicle_driver(
@@ -1072,7 +1082,14 @@ mod tests {
 
     #[test]
     fn tank_cannon_lead_arc_clamping_and_top_mg_heat_discipline() {
-        let mut tank = mk_vehicle(512, VehicleType::Tank, EntityTeam::Axis, Vec3::ZERO, 0.0, 600);
+        let mut tank = mk_vehicle(
+            512,
+            VehicleType::Tank,
+            EntityTeam::Axis,
+            Vec3::ZERO,
+            0.0,
+            600,
+        );
         // Moving enemy vehicle at +1200 X traveling +200 Y -> lead point shifts +Y.
         let aim = compute_tank_cannon_aim(
             &tank,
@@ -1113,8 +1130,14 @@ mod tests {
 
     #[test]
     fn infantry_anti_armor_bias_targets_exposed_gunners_or_uses_ordnance() {
-        let mut enemy_tank =
-            mk_vehicle(512, VehicleType::Tank, EntityTeam::Allies, Vec3::ZERO, 0.0, 600);
+        let mut enemy_tank = mk_vehicle(
+            512,
+            VehicleType::Tank,
+            EntityTeam::Allies,
+            Vec3::ZERO,
+            0.0,
+            600,
+        );
 
         // SMG-only Medic against buttoned-up Tank avoids wasting small arms on armored hull.
         let avoid = evaluate_infantry_vs_vehicle(
@@ -1174,8 +1197,14 @@ mod tests {
 
     #[test]
     fn engineer_hull_perimeter_repair_and_vehicle_bailout_conditions() {
-        let mut friendly_tank =
-            mk_vehicle(512, VehicleType::Tank, EntityTeam::Axis, Vec3::ZERO, 0.0, 320);
+        let mut friendly_tank = mk_vehicle(
+            512,
+            VehicleType::Tank,
+            EntityTeam::Axis,
+            Vec3::ZERO,
+            0.0,
+            320,
+        );
         friendly_tank.seats[0] = Some(VehicleSeatOccupant {
             client_num: 3,
             is_human: true,
@@ -1193,7 +1222,10 @@ mod tests {
         .expect("engineer repair directive");
         assert!(rep.crouch);
         assert!(rep.in_repair_reach);
-        assert!(rep.stand_pos.x < -100.0, "must shelter behind rear hull away from +X threat");
+        assert!(
+            rep.stand_pos.x < -100.0,
+            "must shelter behind rear hull away from +X threat"
+        );
 
         // Bailout checks: healthy -> None, critical HP -> CriticalDamage, incoming airstrike ->
         // IncomingOrdnance, flipped -> ImmobilizedOrFlipped.
@@ -1201,14 +1233,23 @@ mod tests {
 
         let mut crit = friendly_tank.clone();
         crit.health = 60;
-        assert_eq!(should_bail_out(&crit, 0), Some(BailoutReason::CriticalDamage));
+        assert_eq!(
+            should_bail_out(&crit, 0),
+            Some(BailoutReason::CriticalDamage)
+        );
 
         let mut strike = friendly_tank.clone();
         strike.incoming_hazard = true;
-        assert_eq!(should_bail_out(&strike, 0), Some(BailoutReason::IncomingOrdnance));
+        assert_eq!(
+            should_bail_out(&strike, 0),
+            Some(BailoutReason::IncomingOrdnance)
+        );
 
         let mut flipped = friendly_tank;
         flipped.move_state.hull_angles.z = 75.0;
-        assert_eq!(should_bail_out(&flipped, 0), Some(BailoutReason::ImmobilizedOrFlipped));
+        assert_eq!(
+            should_bail_out(&flipped, 0),
+            Some(BailoutReason::ImmobilizedOrFlipped)
+        );
     }
 }

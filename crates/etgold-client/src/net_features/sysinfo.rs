@@ -183,7 +183,13 @@ fn remount_vfs(
     gamestate: &etgold_net::Gamestate,
     force_rebuild: bool,
 ) -> Result<bool, String> {
-    remount_vfs_slot(commands, &mut session.vfs, fs_game, gamestate, force_rebuild)
+    remount_vfs_slot(
+        commands,
+        &mut session.vfs,
+        fs_game,
+        gamestate,
+        force_rebuild,
+    )
 }
 
 fn remount_vfs_slot(

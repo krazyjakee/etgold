@@ -947,10 +947,7 @@ fn file_meta_stamp(path: &Path) -> Option<(u64, u128)> {
     Some((meta.len(), mtime))
 }
 
-fn hash_loose_shader_files(
-    dir: &DirLayer,
-    hasher: &mut std::collections::hash_map::DefaultHasher,
-) {
+fn hash_loose_shader_files(dir: &DirLayer, hasher: &mut std::collections::hash_map::DefaultHasher) {
     if !dir.tier.is_home_dir() {
         if dir.shader_files.is_empty() {
             return;
