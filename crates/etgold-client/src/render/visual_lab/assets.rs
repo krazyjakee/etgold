@@ -21,7 +21,9 @@ use crate::render::lighting::{
     DEFAULT_LIGHTMAP_OVERBRIGHT, find_map_sun_light, sun_base_illuminance_from_intensity,
 };
 use crate::render::presets::RenderSettings;
-use crate::render::sky::{PrefetchedSkyFarbox, SkyPortalState, select_sky_shader};
+use crate::render::sky::{
+    PrefetchedSkyFarbox, SkyPortalState, egw_worldspawn_sky_shader, select_sky_shader,
+};
 use crate::vfx::weather::build_weather_ceiling_texture;
 use crate::vfx::{HanabiTextureBindGeneration, SkyCeilingMap, WeatherConfig, WeatherKind};
 
@@ -341,6 +343,63 @@ pub struct MapAssetsRefreshState {
     cached_map_stem: String,
 }
 
+/// Resolves Visual Lab sun parameters `(has_sun, sun_intensity, sun_dir_et, sun_dir_bevy,
+/// sun_color_linear)` for an `.egw` world's [`etgold_bsp::EgwSunLight`] (matching
+/// `egw_world::apply_egw_sun_light`, with optional fallback to the sky shader's `q3map_sun`
+/// direction if the manifest direction is degenerate).
+fn resolve_egw_sun_params(
+    egw_sun: &etgold_bsp::EgwSunLight,
+    sky_sun: Option<etgold_shader::SunLightDef>,
+) -> (bool, f32, Vec3, Vec3, Vec3) {
+    let defaults = etgold_bsp::EgwSunLight::default();
+    let intensity = if egw_sun.intensity.is_finite() && egw_sun.intensity >= 0.0 {
+        egw_sun.intensity
+    } else {
+        defaults.intensity
+    };
+    if intensity <= 0.0 {
+        return (
+            false,
+            0.0,
+            Vec3::new(0.45, 0.35, 0.82).normalize(),
+            Vec3::new(0.4, 0.85, 0.35).normalize(),
+            Vec3::new(0.95, 0.92, 0.85),
+        );
+    }
+    let incoming_raw = glam::Vec3::from_array(egw_sun.direction);
+    let dir_et = if incoming_raw.is_finite() && incoming_raw.length_squared() > 1e-12 {
+        -incoming_raw.normalize()
+    } else if let Some(sun) = sky_sun {
+        sun.sun_direction_zup()
+    } else {
+        -glam::Vec3::from_array(defaults.direction).normalize()
+    };
+    let dir_bevy = et_to_bevy_normal(dir_et).normalize_or(Vec3::Y);
+    let mut color = std::array::from_fn(|i| {
+        let v = egw_sun.color[i];
+        if v.is_finite() {
+            v.max(0.0)
+        } else {
+            defaults.color[i]
+        }
+    });
+    let max_c = color[0].max(color[1]).max(color[2]);
+    if max_c > 1.0 {
+        color[0] /= max_c;
+        color[1] /= max_c;
+        color[2] /= max_c;
+    }
+    // `EgwSunLight::intensity = 1.0` produces 1_600 lux in `apply_egw_sun_light`, matching Q3's
+    // `REFERENCE_SUN_INTENSITY = 150.0` (1_650 lux in `sun_base_illuminance_from_intensity`).
+    (
+        true,
+        intensity * 150.0,
+        Vec3::new(dir_et.x, dir_et.y, dir_et.z),
+        dir_bevy,
+        Vec3::from_array(color),
+    )
+}
+
 /// Refreshes Visual Lab map-derived GPU resources (sky IBL cubemap, `SkyCeilingMap` GPU texture,
 /// sun/horizon hints, and custom-map diagnostics) whenever a new BSP or weather ceiling loads.
 ///
@@ -456,9 +515,15 @@ pub fn refresh_visual_lab_map_assets_system(
             .unwrap_or_default();
     }
 
-    let sky_def = vfs_res
-        .as_ref()
-        .and_then(|res| select_sky_shader(bsp, &res.shaders));
+    let sky_def = vfs_res.as_ref().and_then(|res| {
+        select_sky_shader(bsp, &res.shaders).or_else(|| {
+            loaded_map
+                .egw
+                .is_some()
+                .then(|| egw_worldspawn_sky_shader(bsp, &res.shaders))
+                .flatten()
+        })
+    });
 
     if bsp_changed {
         // Compute world bounds in Bevy Y-up space for volumetric FogVolume sizing.
@@ -473,12 +538,16 @@ pub fn refresh_visual_lab_map_assets_system(
 
         let sun_def = vfs_res
             .as_ref()
-            .and_then(|res| find_map_sun_light(bsp, &res.shaders));
+            .and_then(|res| find_map_sun_light(bsp, &res.shaders))
+            .or_else(|| sky_def.as_ref().and_then(|def| def.sun_light));
         let sun_shader_name = vfs_res
             .as_ref()
-            .and_then(|res| crate::render::lighting::find_map_sun_shader(bsp, &res.shaders));
+            .and_then(|res| crate::render::lighting::find_map_sun_shader(bsp, &res.shaders))
+            .or_else(|| sky_def.as_ref().and_then(|def| def.sun_shader.as_deref()));
         let (has_sun, sun_intensity, sun_dir_et, sun_dir_bevy, sun_color_linear) =
-            if let Some(sun) = sun_def {
+            if let Some(egw) = loaded_map.egw.as_deref() {
+                resolve_egw_sun_params(&egw.manifest.sun, sun_def)
+            } else if let Some(sun) = sun_def {
                 let dir_et = sun.sun_direction_zup();
                 let dir_bevy = et_to_bevy_normal(dir_et).normalize_or(Vec3::Y);
                 let max_c = sun.color.x.max(sun.color.y).max(sun.color.z).max(1e-4);

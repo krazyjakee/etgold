@@ -319,7 +319,8 @@ pub fn prefetch_sky_farbox(
     textures: &mut TextureCache,
     images: &mut StagedImages,
 ) -> Option<PrefetchedSkyFarbox> {
-    let def = select_sky_shader(bsp, shaders)?;
+    let def = select_sky_shader(bsp, shaders)
+        .or_else(|| super::egw_worldspawn_sky_shader(bsp, shaders))?;
     let flags = TextureLoadFlags {
         allow_picmip: !def.no_picmip,
         mipmaps: !def.no_mipmaps,
