@@ -30,8 +30,9 @@ use std::io;
 
 use etgold_vfs::VfsError;
 
-pub use client::{QuicDlOffer, download_pk3};
+pub use client::{QuicDlOffer, QuicDlSession, download_pk3};
 pub use server::{QuicDlPolicy, QuicDlServer};
+pub use socket::PooledDatagram;
 pub use wire::{MAX_NAME_LEN, Request, ResponseStatus};
 
 /// Prefix of every QuicDL datagram on the shared game port.

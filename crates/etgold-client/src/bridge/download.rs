@@ -37,7 +37,7 @@ use std::time::Duration;
 
 use etgold_cvar::InfoString;
 use etgold_net::{DL_FLAG_DISCON, DL_FLAG_URL, DownloadMessage};
-use etgold_quicdl::QuicDlOffer;
+use etgold_quicdl::{QuicDlOffer, QuicDlSession};
 use etgold_vfs::{
     DEFAULT_MAX_DOWNLOAD_BYTES, DLCACHE_DIR, DownloadProgress, HttpDownloadConfig, HttpDownloader,
     Pk3DownloadTarget, UdpBlockStatus, UdpDownloadSession, VfsError, is_public_ip,
@@ -328,6 +328,8 @@ struct HttpJob {
 /// Everything the QuicDL worker thread needs for one file.
 struct QuicJob {
     offer: QuicDlOffer,
+    session: Arc<Mutex<Option<QuicDlSession>>>,
+    keep_session: bool,
     remote: String,
     local: String,
     expected_checksum: i32,
@@ -403,6 +405,8 @@ pub struct DownloadDriver {
     mirror_failed: HashSet<String>,
     /// The server's QuicDL offer for this connection ([`Self::set_quic_offer`]).
     quic: Option<QuicDlOffer>,
+    /// Reusable QuicDL session shared across sequential `.pk3` downloads for `quic`.
+    quic_session: Arc<Mutex<Option<QuicDlSession>>>,
     /// A QuicDL transfer failed on this connection: the rest of the batch uses UDP.
     quic_failed: bool,
     /// Every queued file finished: remount the VFS and send `donedl` (or reconnect).
@@ -467,6 +471,9 @@ impl DownloadDriver {
 
     /// Uses ETGold QuicDL for the next batch when `offer` is set (call before [`Self::start`]).
     pub fn set_quic_offer(&mut self, offer: Option<QuicDlOffer>) {
+        if self.quic != offer {
+            self.quic_session = Arc::new(Mutex::new(None));
+        }
         self.quic = offer;
     }
 
@@ -512,8 +519,11 @@ impl DownloadDriver {
             Some(file) => {
                 if let Some(offer) = self.quic.filter(|_| !self.quic_failed) {
                     info!(file = %file.remote, "Client downloading over QUIC");
+                    let keep_session = !self.queue.is_empty();
                     let transfer = spawn_quic(QuicJob {
                         offer,
+                        session: Arc::clone(&self.quic_session),
+                        keep_session,
                         remote: file.remote.clone(),
                         local: file.local.clone(),
                         expected_checksum: file.checksum,
@@ -885,6 +895,7 @@ impl DownloadDriver {
         {
             http.cancel.store(true, Ordering::Relaxed);
         }
+        self.quic_session = Arc::new(Mutex::new(None));
         self.queue.clear();
         self.complete = false;
     }
@@ -953,19 +964,40 @@ fn spawn_quic(job: QuicJob) -> HttpTransfer {
             expected_size: None,
             expected_checksum: Some(job.expected_checksum),
         };
-        etgold_quicdl::download_pk3(
-            &job.offer,
-            &target,
-            &job.home,
-            DEFAULT_MAX_DOWNLOAD_BYTES,
-            cancel,
-            progress,
-        )
-        .map(|_| ())
-        .map_err(|err| HttpFailure {
-            checksum: err.is_checksum_mismatch(),
-            message: format!("Download of {} failed: {err}", job.remote),
-        })
+        let cached = job
+            .session
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+            .filter(|session| session.offer() == job.offer);
+        let mut session = match cached {
+            Some(session) => session,
+            None => QuicDlSession::new(job.offer).map_err(|err| HttpFailure {
+                checksum: err.is_checksum_mismatch(),
+                message: format!("Download of {} failed: {err}", job.remote),
+            })?,
+        };
+        let result = session
+            .download_pk3(
+                &target,
+                &job.home,
+                DEFAULT_MAX_DOWNLOAD_BYTES,
+                cancel,
+                progress,
+            )
+            .map(|_| ())
+            .map_err(|err| HttpFailure {
+                checksum: err.is_checksum_mismatch(),
+                message: format!("Download of {} failed: {err}", job.remote),
+            });
+        if result.is_ok()
+            && job.keep_session
+            && !cancel.load(Ordering::Relaxed)
+            && let Ok(mut slot) = job.session.lock()
+        {
+            *slot = Some(session);
+        }
+        result
     })
 }
 
