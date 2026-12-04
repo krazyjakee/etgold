@@ -526,4 +526,13 @@ fn limbo_territory_node_and_pip_hit_testing_rejects_cutoff_and_formats_tooltip()
         format_territory_target_tooltip(overlay.as_overlay_ref(), cut_sector, CgTeam::Axis);
     assert!(cut_tip.contains("Supply: CUT OFF"));
     assert!(cut_tip.contains("Unavailable: Cut off from HQ supply"));
+
+    // Clicking anywhere inside an active sector's footprint selects that sector.
+    let off_center = super::textures::pos(proj.world_to_screen(Vec2::new(-1350.0, 320.0)));
+    let area_hit =
+        super::limbo::hit_territory_footprint(overlay.as_overlay_ref(), &proj, off_center)
+            .expect("off-center click inside millford footprint");
+    assert_eq!(area_hit.region_index, 0);
+    assert_eq!(area_hit.kind, TerritoryMapHitKind::Sector);
+    assert_eq!(area_hit.spawn_id, 1);
 }

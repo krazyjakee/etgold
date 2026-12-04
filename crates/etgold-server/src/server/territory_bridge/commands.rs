@@ -9,6 +9,11 @@ use crate::server::{DedicatedServer, FORWARD_SPAWN_COMMAND_STEP_PCT, FORWARD_SPA
 use crate::territory::{SpawnOptionKind, TerritorySpawnChoice};
 use crate::vehicles::PC_ENGINEER;
 
+/// Spawn ID offset reserved for territory forward spawns (`65..=128`, matching client Limbo).
+const TERRITORY_FORWARD_SPAWN_ID_BASE: usize = 65;
+/// Spawn ID offset reserved for territory squad rally points (`129..=192`, matching client Limbo).
+const TERRITORY_RALLY_SPAWN_ID_BASE: usize = 129;
+
 impl DedicatedServer {
     pub(in crate::server) fn handle_territory_setspawnpt(
         &mut self,
@@ -38,10 +43,23 @@ impl DedicatedServer {
         let available = engine.available_spawns_for_player(cid, team, level_time_ms);
 
         enum SpawnDecision {
-            Selected(TerritorySpawnChoice, String),
+            Selected(TerritorySpawnChoice, u8, String),
             ClearAuto,
             Rejected(String),
         }
+
+        let region_spawn_id = |r_idx: usize| -> u8 { (r_idx + 1).min(64) as u8 };
+        let forward_spawn_id_wire =
+            |r_idx: usize| -> u8 { (TERRITORY_FORWARD_SPAWN_ID_BASE + r_idx).min(128) as u8 };
+        let rally_spawn_id_wire = |ft_id: u16| -> u8 {
+            engine
+                .rally_points()
+                .get(&ft_id)
+                .and_then(|r| r.region_idx)
+                .map_or(TERRITORY_RALLY_SPAWN_ID_BASE, |idx| {
+                    (TERRITORY_RALLY_SPAWN_ID_BASE + idx).min(192)
+                }) as u8
+        };
 
         let decision = if target == "0"
             || target.eq_ignore_ascii_case("auto")
@@ -52,12 +70,13 @@ impl DedicatedServer {
             || target.eq_ignore_ascii_case("r")
             || target.eq_ignore_ascii_case("squad")
         {
-            if available
-                .iter()
-                .any(|opt| matches!(opt.kind, SpawnOptionKind::SquadRally { .. }))
-            {
+            if let Some(fireteam_id) = available.iter().find_map(|opt| match opt.kind {
+                SpawnOptionKind::SquadRally { fireteam_id } => Some(fireteam_id),
+                _ => None,
+            }) {
                 SpawnDecision::Selected(
                     TerritorySpawnChoice::SquadRally,
+                    rally_spawn_id_wire(fireteam_id),
                     "Spawn point set to Squad Rally.".to_owned(),
                 )
             } else {
@@ -78,12 +97,14 @@ impl DedicatedServer {
             || target.eq_ignore_ascii_case("fs")
         {
             if let Some(SpawnOptionKind::ForwardSpawn {
-                forward_spawn_id, ..
+                forward_spawn_id,
+                region_idx,
             }) = available.iter().find_map(|opt| {
                 matches!(opt.kind, SpawnOptionKind::ForwardSpawn { .. }).then_some(opt.kind)
             }) {
                 SpawnDecision::Selected(
                     TerritorySpawnChoice::ForwardSpawn(forward_spawn_id),
+                    forward_spawn_id_wire(region_idx),
                     "Spawn point set to Forward Spawn.".to_owned(),
                 )
             } else {
@@ -119,6 +140,7 @@ impl DedicatedServer {
             }) {
                 SpawnDecision::Selected(
                     TerritorySpawnChoice::ForwardSpawn(fs_id),
+                    forward_spawn_id_wire(r_idx),
                     format!("Spawn point set to {r_name} forward spawn."),
                 )
             } else if available.iter().any(|opt| {
@@ -129,6 +151,7 @@ impl DedicatedServer {
             }) {
                 SpawnDecision::Selected(
                     TerritorySpawnChoice::Region(r_idx),
+                    region_spawn_id(r_idx),
                     format!("Spawn point set to {r_name}."),
                 )
             } else {
@@ -143,6 +166,7 @@ impl DedicatedServer {
                         let r_name = sanitize_territory_text(&engine.regions()[region_idx].name);
                         SpawnDecision::Selected(
                             TerritorySpawnChoice::Region(region_idx),
+                            region_spawn_id(region_idx),
                             format!("Spawn point set to {r_name}."),
                         )
                     }
@@ -153,11 +177,13 @@ impl DedicatedServer {
                         let r_name = sanitize_territory_text(&engine.regions()[region_idx].name);
                         SpawnDecision::Selected(
                             TerritorySpawnChoice::ForwardSpawn(forward_spawn_id),
+                            forward_spawn_id_wire(region_idx),
                             format!("Spawn point set to {r_name} forward spawn."),
                         )
                     }
-                    SpawnOptionKind::SquadRally { .. } => SpawnDecision::Selected(
+                    SpawnOptionKind::SquadRally { fireteam_id } => SpawnDecision::Selected(
                         TerritorySpawnChoice::SquadRally,
+                        rally_spawn_id_wire(fireteam_id),
                         "Spawn point set to Squad Rally.".to_owned(),
                     ),
                 }
@@ -185,15 +211,18 @@ impl DedicatedServer {
         };
 
         match decision {
-            SpawnDecision::Selected(choice, msg) => {
+            SpawnDecision::Selected(choice, spawn_id, msg) => {
                 self.territory_selected_spawns.insert(slot_idx, choice);
                 self.sync_territory_clients_state();
+                self.state
+                    .send_server_command(cid, &format!("getspawnpt {spawn_id} 0 0"));
                 self.state
                     .send_server_command(cid, &format!("cpm \"{msg}\""));
             }
             SpawnDecision::ClearAuto => {
                 self.territory_selected_spawns.remove(&slot_idx);
                 self.sync_territory_clients_state();
+                self.state.send_server_command(cid, "getspawnpt 0 0 0");
                 self.state
                     .send_server_command(cid, "cpm \"Spawn point set to auto.\"");
             }

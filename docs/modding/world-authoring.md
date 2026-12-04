@@ -583,7 +583,7 @@ The ETGold client draws inactive regions hatched and labelled "(inactive)" on th
 leaves them out of links, deploy targets, spawn chips, the next-objective hint and the sector counts
 on the HUD, scoreboard and debriefing.
 
-Iron Valley sets `min_players "40"` on `radar_hill` and `rail_depot` and on their links, so small
+Iron Valley sets `min_players "20"` on `radar_hill` and `rail_depot` and on their links, so small
 servers fight over the 7-region core.
 
 ### Iron Valley `light_car`

@@ -14,6 +14,7 @@ use crate::ui::limbo_preview::LIMBO_PREVIEW_SIZE;
 use crate::ui::state::{LimboActionEvent, LimboViewModel, MapMarkerKind, PlayerClass, Team};
 use crate::ui::theme::{egui_colors, et_led_lamp, wire_ui_button_audio};
 
+use super::map::{TERRITORY_FORWARD_SPAWN_ID_BASE, TERRITORY_RALLY_SPAWN_ID_BASE};
 use super::selection::{
     LimboAvailability, cg_class, cg_team, class_fallback_badge, class_index, fit_image_size,
     limit_badge, select_class, select_team, selected_team_fill, weapon_limit,
@@ -86,7 +87,7 @@ pub(super) fn build_territory_dossier_sitrep(
         }
         if r.inactive {
             sector_lines.push(TerritorySitrepLine {
-                text: format!("{} — (inactive this round)", r.name.trim()),
+                text: format!("{} — (inactive this round — low player count)", r.name.trim()),
                 urgent: false,
             });
             continue;
@@ -479,7 +480,20 @@ pub(super) fn render_class_selector(
     }
 }
 
-/// Primary weapon selector buttons displaying stock `icons/iconw_*_1_select` silhouettes.
+/// Maximum primary-weapon cards per row (Soldier's 5 weapons lay out as 2 rows of 3 + 2).
+const MAX_WEAPON_COLS: usize = 3;
+
+/// Column count used to size primary-weapon cards so every class fits cleanly within the Limbo
+/// right-hand panel without ever expanding it.
+pub(super) const fn weapon_grid_columns(count: usize) -> usize {
+    match count {
+        2 => 2,
+        _ => MAX_WEAPON_COLS,
+    }
+}
+
+/// Primary weapon selector grid (at most 3 columns per row, 2 rows for Soldier) displaying stock
+/// `icons/iconw_*_1_select` silhouettes above each label.
 pub(super) fn render_weapon_selector(
     ui: &mut egui::Ui,
     limbo: &mut LimboViewModel,
@@ -488,78 +502,107 @@ pub(super) fn render_weapon_selector(
     actions: &mut MessageWriter<LimboActionEvent>,
 ) {
     let weapons = limbo.primary_weapons();
-    ui.horizontal_wrapped(|ui| {
-        for &weapon in weapons {
-            let selected = limbo.selected_weapon == weapon;
-            let limit = state.and_then(|s| weapon_limit(s, limbo, weapon));
-            let disabled = !selected && limit.is_some_and(|l| l.disabled);
-            let badge = limit.as_ref().map(limit_badge).unwrap_or_default();
-            let fill = if selected {
-                egui_colors::ET_HEADER_OLIVE
-            } else {
-                egui_colors::ET_BUTTON_BG
-            };
-            let stroke = if selected {
-                egui::Stroke::new(1.5, egui_colors::ET_BORDER_HOVER)
-            } else {
-                egui::Stroke::new(1.0, egui_colors::ET_LIMBO_BEVEL_DARK)
-            };
+    let avail_w = ui.available_width();
+    let gap_x = 4.0;
+    let gap_y = 4.0;
+    let cols = weapon_grid_columns(weapons.len());
+    let cell_w = ((avail_w - gap_x * (cols.saturating_sub(1) as f32)) / cols as f32)
+        .floor()
+        .max(64.0);
+    // Inner content width inside `Frame` (`inner_margin.x = 5` each side + up to `1.5` stroke).
+    let inner_w = (cell_w - 13.0).max(48.0);
+    let row_count = weapons.len().div_ceil(MAX_WEAPON_COLS);
 
-            let frame = egui::Frame::new()
-                .fill(fill)
-                .stroke(stroke)
-                .corner_radius(egui::CornerRadius::ZERO)
-                .inner_margin(egui::Margin::symmetric(6, 4));
-
-            let resp = frame
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        if let Some((tex, nat)) = icons.weapon_icon(weapon) {
-                            let sz = fit_image_size(nat, egui::vec2(44.0, 18.0));
-                            ui.add(egui::Image::new(egui::load::SizedTexture::new(tex, sz)));
-                        }
-                        let text = if badge.is_empty() {
-                            weapon.to_owned()
-                        } else {
-                            format!("{weapon} {badge}")
-                        };
-                        ui.label(
-                            egui::RichText::new(text)
-                                .monospace()
-                                .size(11.0)
-                                .strong()
-                                .color(if disabled {
-                                    egui_colors::TEXT_MUTED
-                                } else if selected {
-                                    egui_colors::ET_TEXT_HOVER
-                                } else {
-                                    egui_colors::ET_TEXT_BUTTON
-                                }),
-                        );
-                    });
-                })
-                .response
-                .interact(if disabled {
-                    egui::Sense::hover()
+    for (row_idx, row) in weapons.chunks(MAX_WEAPON_COLS).enumerate() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap_x;
+            for &weapon in row {
+                let selected = limbo.selected_weapon == weapon;
+                let limit = state.and_then(|s| weapon_limit(s, limbo, weapon));
+                let disabled = !selected && limit.is_some_and(|l| l.disabled);
+                let badge = limit.as_ref().map(limit_badge).unwrap_or_default();
+                let fill = if selected {
+                    egui_colors::ET_HEADER_OLIVE
                 } else {
-                    egui::Sense::click()
-                });
-            if !selected && !disabled && resp.hovered() {
-                ui.painter().rect_stroke(
-                    resp.rect,
-                    egui::CornerRadius::ZERO,
-                    egui::Stroke::new(1.0, egui_colors::ET_BORDER_HOVER),
-                    egui::StrokeKind::Inside,
-                );
-            }
-            wire_ui_button_audio(ui, &resp, UiAudioCue::Select);
+                    egui_colors::ET_BUTTON_BG
+                };
+                let stroke = if selected {
+                    egui::Stroke::new(1.5, egui_colors::ET_BORDER_HOVER)
+                } else {
+                    egui::Stroke::new(1.0, egui_colors::ET_LIMBO_BEVEL_DARK)
+                };
 
-            if resp.clicked() {
-                limbo.selected_weapon = weapon.to_owned();
-                actions.write(LimboActionEvent::SelectWeapon(weapon.to_owned()));
+                let frame = egui::Frame::new()
+                    .fill(fill)
+                    .stroke(stroke)
+                    .corner_radius(egui::CornerRadius::ZERO)
+                    .inner_margin(egui::Margin::symmetric(5, 4));
+
+                let text = if badge.is_empty() {
+                    weapon.to_owned()
+                } else {
+                    format!("{weapon} {badge}")
+                };
+
+                let resp = frame
+                    .show(ui, |ui| {
+                        ui.set_width(inner_w);
+                        ui.set_max_width(inner_w);
+                        ui.vertical_centered(|ui| {
+                            if let Some((tex, nat)) = icons.weapon_icon(weapon) {
+                                let max_sz = egui::vec2((inner_w - 4.0).min(48.0), 18.0);
+                                let sz = fit_image_size(nat, max_sz);
+                                ui.add(egui::Image::new(egui::load::SizedTexture::new(tex, sz)));
+                            }
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&text)
+                                        .monospace()
+                                        .size(10.5)
+                                        .strong()
+                                        .color(if disabled {
+                                            egui_colors::TEXT_MUTED
+                                        } else if selected {
+                                            egui_colors::ET_TEXT_HOVER
+                                        } else {
+                                            egui_colors::ET_TEXT_BUTTON
+                                        }),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    })
+                    .response
+                    .interact(if disabled {
+                        egui::Sense::hover()
+                    } else {
+                        egui::Sense::click()
+                    });
+                if !selected && !disabled && resp.hovered() {
+                    ui.painter().rect_stroke(
+                        resp.rect,
+                        egui::CornerRadius::ZERO,
+                        egui::Stroke::new(1.0, egui_colors::ET_BORDER_HOVER),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                wire_ui_button_audio(ui, &resp, UiAudioCue::Select);
+
+                if resp.clicked() {
+                    limbo.selected_weapon = weapon.to_owned();
+                    actions.write(LimboActionEvent::SelectWeapon(weapon.to_owned()));
+                }
+                if disabled {
+                    resp.on_hover_text(format!("{text} — class weapon limit reached"));
+                } else {
+                    resp.on_hover_text(&text);
+                }
             }
+        });
+        if row_idx + 1 < row_count {
+            ui.add_space(gap_y);
         }
-    });
+    }
 }
 
 /// Secondary weapon row (`cgs.ccSelectedSecondaryWeapon`): the class pistol, akimbo pistols at
@@ -735,16 +778,65 @@ pub(super) fn render_deployment_summary(
         egui::RichText::new(format!("Spawn Point: {spawn_label}"))
             .monospace()
             .size(10.5)
-            .color(egui_colors::ET_PARCHMENT_MUTED),
+            .strong()
+            .color(egui_colors::ET_PARCHMENT_TEXT),
     );
+}
+
+/// Resolves a territory spawn ID (`1..=64` region, `65..=128` forward spawn, `129..=192` squad
+/// rally) against the active territory regions.
+pub(super) fn resolve_territory_spawn_label(
+    regions: &[etgold_cgame::TerritoryRegionView],
+    id: u32,
+) -> Option<String> {
+    if id == 0 {
+        return None;
+    }
+    let clean = |r: &etgold_cgame::TerritoryRegionView| {
+        let s = etgold_cvar::strip_colors(&r.name);
+        if s.trim().is_empty() {
+            format!("Sector {}", r.index + 1)
+        } else {
+            s.trim().to_owned()
+        }
+    };
+    if id >= TERRITORY_RALLY_SPAWN_ID_BASE {
+        let idx = (id - TERRITORY_RALLY_SPAWN_ID_BASE) as usize;
+        return Some(regions.iter().find(|r| r.index == idx).map_or_else(
+            || "Squad Rally [RALLY]".to_owned(),
+            |r| format!("{} [RALLY]", clean(r)),
+        ));
+    }
+    if id >= TERRITORY_FORWARD_SPAWN_ID_BASE {
+        let idx = (id - TERRITORY_FORWARD_SPAWN_ID_BASE) as usize;
+        return Some(regions.iter().find(|r| r.index == idx).map_or_else(
+            || "Forward Spawn [FWD]".to_owned(),
+            |r| format!("{} [FWD]", clean(r)),
+        ));
+    }
+    let idx = (id - 1) as usize;
+    regions.iter().find(|r| r.index == idx).map(|r| {
+        let name = clean(r);
+        if r.is_hq_team.is_some() {
+            format!("#{id} {name} [HQ]")
+        } else {
+            format!("#{id} {name}")
+        }
+    })
 }
 
 #[must_use]
 pub(super) fn active_spawn_label(live_map: Option<&LiveMap<'_>>, limbo: &LimboViewModel) -> String {
+    let id = limbo.selected_spawn_id;
+    if id == 0 {
+        return "Auto (0)".to_owned();
+    }
     if let Some(live) = live_map {
-        let id = u32::from(live.state.limbo.selected_spawn_point);
-        if id == 0 {
-            return "Auto (0)".to_owned();
+        if live.state.territory.is_active()
+            && let Some(label) =
+                resolve_territory_spawn_label(live.state.territory.regions(), id)
+        {
+            return label;
         }
         if let Some(s) = live
             .state
@@ -756,17 +848,10 @@ pub(super) fn active_spawn_label(live_map: Option<&LiveMap<'_>>, limbo: &LimboVi
         }
         return format!("#{id}");
     }
-    if limbo.selected_spawn_id == 0 {
-        return "Auto (0)".to_owned();
-    }
-    if let Some(pin) = limbo
-        .spawn_points
-        .iter()
-        .find(|p| p.id == limbo.selected_spawn_id)
-    {
+    if let Some(pin) = limbo.spawn_points.iter().find(|p| p.id == id) {
         format!("#{} {}", pin.id, pin.name)
     } else {
-        format!("#{}", limbo.selected_spawn_id)
+        format!("#{id}")
     }
 }
 
@@ -907,5 +992,84 @@ mod tests {
             build_territory_dossier_sitrep(overlay.as_overlay_ref(), CgTeam::Spectator, Vec2::ZERO);
         assert_eq!(spec.cutoff_warnings.len(), 1);
         assert!(spec.directive.as_ref().unwrap().urgent);
+    }
+
+    #[test]
+    fn weapon_grid_wraps_soldier_into_two_rows() {
+        let soldier = PlayerClass::Soldier.primary_weapons(Team::Axis);
+        assert_eq!(soldier.len(), 5);
+        assert_eq!(weapon_grid_columns(soldier.len()), 3);
+        let rows: Vec<usize> = soldier.chunks(MAX_WEAPON_COLS).map(<[_]>::len).collect();
+        assert_eq!(rows, vec![3, 2]);
+
+        assert_eq!(weapon_grid_columns(1), 3);
+        assert_eq!(weapon_grid_columns(2), 2);
+        assert_eq!(weapon_grid_columns(3), 3);
+    }
+
+    #[test]
+    fn resolve_territory_spawn_label_covers_hq_region_forward_and_rally() {
+        let regions = vec![
+            TerritoryRegionView {
+                index: 0,
+                id: "axis_hq".to_owned(),
+                name: "Axis Headquarters".to_owned(),
+                owner: CgTeam::Axis,
+                capturing_team: CgTeam::Axis,
+                progress_pct: 100,
+                is_hq_team: Some(CgTeam::Axis),
+                cut_off: false,
+                contested: false,
+                has_forward_spawn: false,
+                has_rally_point: false,
+                attackable_by_axis: false,
+                attackable_by_allies: false,
+                center: Vec3::ZERO,
+                half_extents_xy: [500.0, 500.0],
+                points_axis: 1,
+                points_allies: 0,
+                points_total: 1,
+                inactive: false,
+            },
+            TerritoryRegionView {
+                index: 1,
+                id: "westbrook".to_owned(),
+                name: "Westbrook Village".to_owned(),
+                owner: CgTeam::Axis,
+                capturing_team: CgTeam::Axis,
+                progress_pct: 100,
+                is_hq_team: None,
+                cut_off: false,
+                contested: false,
+                has_forward_spawn: true,
+                has_rally_point: true,
+                attackable_by_axis: false,
+                attackable_by_allies: true,
+                center: Vec3::ZERO,
+                half_extents_xy: [500.0, 500.0],
+                points_axis: 1,
+                points_allies: 0,
+                points_total: 1,
+                inactive: false,
+            },
+        ];
+
+        assert_eq!(resolve_territory_spawn_label(&regions, 0), None);
+        assert_eq!(
+            resolve_territory_spawn_label(&regions, 1).as_deref(),
+            Some("#1 Axis Headquarters [HQ]")
+        );
+        assert_eq!(
+            resolve_territory_spawn_label(&regions, 2).as_deref(),
+            Some("#2 Westbrook Village")
+        );
+        assert_eq!(
+            resolve_territory_spawn_label(&regions, TERRITORY_FORWARD_SPAWN_ID_BASE + 1).as_deref(),
+            Some("Westbrook Village [FWD]")
+        );
+        assert_eq!(
+            resolve_territory_spawn_label(&regions, TERRITORY_RALLY_SPAWN_ID_BASE + 1).as_deref(),
+            Some("Westbrook Village [RALLY]")
+        );
     }
 }
