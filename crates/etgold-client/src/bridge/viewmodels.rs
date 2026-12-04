@@ -35,10 +35,10 @@ use crate::ui::{
 pub use self::ammo::{player_ammo_value, player_ammo_value_for};
 use self::crosshair::{CROSSHAIR_SCAN_INTERVAL_MS, crosshair_target};
 pub use self::crosshair::{CrosshairView, crosshair_view_from_render};
-pub use self::feeds::{apply_cgame_feeds, apply_cgame_feeds_checked};
 use self::feeds::{
     FeedContext, HudFeedOutput, apply_cgame_hud_feeds, apply_hit_and_damage, detect_level_ups,
 };
+pub use self::feeds::{apply_cgame_feeds, apply_cgame_feeds_checked};
 use self::hud::{apply_feedback_state, apply_match_state, apply_player_state_with_context};
 use self::panels::{apply_limbo, build_fireteam, build_scoreboard};
 

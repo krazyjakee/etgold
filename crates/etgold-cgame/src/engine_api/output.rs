@@ -844,7 +844,8 @@ mod tests {
         let retained_cap = dst.client_commands.capacity();
 
         let mut src = CGameOutput::new();
-        src.render.push(CGameRenderEvent::ScreenFade { alpha: 0.25 });
+        src.render
+            .push(CGameRenderEvent::ScreenFade { alpha: 0.25 });
         src.render.push(CGameRenderEvent::ScreenFade { alpha: 0.5 });
         let src_ptr = src.render.as_ptr();
 
@@ -857,7 +858,8 @@ mod tests {
 
         // Non-empty dst + non-empty src appends in order.
         let mut more = CGameOutput::new();
-        more.render.push(CGameRenderEvent::ScreenFade { alpha: 0.75 });
+        more.render
+            .push(CGameRenderEvent::ScreenFade { alpha: 0.75 });
         dst.extend(more);
         assert_eq!(dst.render.len(), 3);
         assert_eq!(dst.render[2], CGameRenderEvent::ScreenFade { alpha: 0.75 });

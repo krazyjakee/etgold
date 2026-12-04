@@ -4371,13 +4371,7 @@ mod tests {
 
         // Forward spawn construction flushes immediately (< 250 ms).
         let fs_id = engine
-            .start_forward_spawn(
-                EntityTeam::Axis,
-                2,
-                Vec3::new(1000.0, 0.0, 32.0),
-                0.0,
-                true,
-            )
+            .start_forward_spawn(EntityTeam::Axis, 2, Vec3::new(1000.0, 0.0, 32.0), 0.0, true)
             .expect("start fs");
         assert!(
             engine
@@ -4459,7 +4453,10 @@ mod tests {
 
         assert!(engine.team_base_spawns(EntityTeam::Neutral).is_empty());
         let expected0 = engine.available_spawns_for_player(0, EntityTeam::Axis, 1000);
-        assert_eq!(engine.team_base_spawns(EntityTeam::Axis), expected0.as_slice());
+        assert_eq!(
+            engine.team_base_spawns(EntityTeam::Axis),
+            expected0.as_slice()
+        );
 
         // Construct forward spawn -> revision bumps -> cache invalidates and matches live query.
         let rev_before = engine.revision();
@@ -4479,7 +4476,10 @@ mod tests {
         );
         assert!(engine.revision() > rev_before);
         let expected1 = engine.available_spawns_for_player(0, EntityTeam::Axis, 1100);
-        assert_eq!(engine.team_base_spawns(EntityTeam::Axis), expected1.as_slice());
+        assert_eq!(
+            engine.team_base_spawns(EntityTeam::Axis),
+            expected1.as_slice()
+        );
         assert_eq!(expected1.len(), 4);
 
         // Cut off outpost by flipping bridge -> cache drops bridge, outpost, and forward spawn.
@@ -4487,7 +4487,10 @@ mod tests {
             .set_region_owner(1, EntityTeam::Allies)
             .expect("flip bridge");
         let expected2 = engine.available_spawns_for_player(0, EntityTeam::Axis, 1200);
-        assert_eq!(engine.team_base_spawns(EntityTeam::Axis), expected2.as_slice());
+        assert_eq!(
+            engine.team_base_spawns(EntityTeam::Axis),
+            expected2.as_slice()
+        );
         assert_eq!(expected2.len(), 1);
     }
 
@@ -4601,13 +4604,8 @@ mod tests {
             Some((Vec3::new(-3000.0, -256.0, 32.0), 0.0, false))
         );
 
-        let spec_sync = engine.resolve_client_sync_cached(
-            1,
-            EntityTeam::Neutral,
-            Vec3::ZERO,
-            1100,
-            None,
-        );
+        let spec_sync =
+            engine.resolve_client_sync_cached(1, EntityTeam::Neutral, Vec3::ZERO, 1100, None);
         assert!(!spec_sync.supplied);
         assert_eq!(spec_sync.preferred_spawn, None);
     }
