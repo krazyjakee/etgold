@@ -140,6 +140,9 @@ struct PreparedGrassLayer {
     spec: EgwGrassLayer,
     material: Handle<EgwGrassMaterial>,
     effective_max_dist: f32,
+    /// Per loaded tile (`EgwWorldAssets::tiles` order): affinity of each splat channel, resolved
+    /// from `spec.material_weights` by terrain material name.
+    tile_weights: Vec<[f32; 4]>,
 }
 
 /// Cached world grass resources and active chunk entities.
@@ -150,7 +153,10 @@ pub struct EgwGrassState {
     initial_warmed: bool,
     layers: Vec<PreparedGrassLayer>,
     grass_mask: Option<image::RgbaImage>,
+    /// Splat maps per loaded tile (`EgwWorldAssets::tiles` order, which skips failed tiles).
     tile_splats: Vec<Option<image::RgbaImage>>,
+    /// Splat channels the terrain renderer blends per loaded tile (`1..=4`).
+    tile_channels: Vec<usize>,
     chunks: HashMap<(i32, i32), (Entity, u64)>,
     frame_counter: u64,
     last_sway: Vec2,
@@ -164,6 +170,7 @@ impl EgwGrassState {
         self.layers.clear();
         self.grass_mask = None;
         self.tile_splats.clear();
+        self.tile_channels.clear();
         self.world_key = None;
         self.initial_warmed = false;
     }
@@ -262,12 +269,33 @@ fn sample_rgba_bilinear(img: &image::RgbaImage, u: f32, v: f32) -> [f32; 4] {
     })
 }
 
+/// Normalize raw splat weights the way `egw_terrain.wgsl` blends them: channels at or beyond
+/// `channels` carry no weight, and an all-zero (or missing) splat shows the first layer.
+fn normalize_splat(raw: [f32; 4], channels: usize) -> [f32; 4] {
+    let w: [f32; 4] = std::array::from_fn(|i| if i < channels { raw[i].max(0.0) } else { 0.0 });
+    let sum: f32 = w.iter().sum();
+    if sum > 1e-4 {
+        w.map(|c| c / sum)
+    } else {
+        [1.0, 0.0, 0.0, 0.0]
+    }
+}
+
+/// Verge signal for a layer without a world grass mask: high where terrain materials the layer
+/// grows on blend into materials it does not (`4c(1 - c)` of the covered fraction `c`).
+fn splat_edge_signal(splat: [f32; 4], weights: [f32; 4]) -> f32 {
+    let covered: f32 = (0..4).filter(|&i| weights[i] > 0.0).map(|i| splat[i]).sum();
+    (4.0 * covered * (1.0 - covered)).clamp(0.0, 1.0)
+}
+
+/// Loaded-tile index and normalized splat weights at world `(x, y)`; `None` off the terrain.
 fn sample_splat_at_xy(
     tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
     tile_splats: &[Option<image::RgbaImage>],
+    tile_channels: &[usize],
     x: f32,
     y: f32,
-) -> [f32; 4] {
+) -> Option<(usize, [f32; 4])> {
     for (idx, (tile, _)) in tiles.iter().enumerate() {
         let size = tile.tile_size;
         if !size.is_finite() || size <= 0.0 {
@@ -276,13 +304,15 @@ fn sample_splat_at_xy(
         let u = (x - tile.origin_xy[0]) / size;
         let v = (y - tile.origin_xy[1]) / size;
         if (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) {
-            if let Some(Some(splat)) = tile_splats.get(idx) {
-                return sample_rgba_bilinear(splat, u, v);
-            }
-            return [0.0, 1.0, 0.0, 0.0];
+            let raw = match tile_splats.get(idx) {
+                Some(Some(splat)) => sample_rgba_bilinear(splat, u, v),
+                _ => [1.0, 0.0, 0.0, 0.0],
+            };
+            let channels = tile_channels.get(idx).copied().unwrap_or(1);
+            return Some((idx, normalize_splat(raw, channels)));
         }
     }
-    [0.0, 1.0, 0.0, 0.0]
+    None
 }
 
 fn sample_normal_fast(
@@ -300,19 +330,14 @@ fn sample_normal_fast(
     Some((h, n))
 }
 
-fn load_grass_layer_image(
-    vfs_res: Option<&crate::render::MapVfsResource>,
-    path: &str,
-) -> Image {
-    let loaded = vfs_res.and_then(|res| {
-        let vfs = res.vfs.as_ref();
-        let shader_img = stock::shader_image_path(&res.shaders, path);
-        load_egw_rgba_image(vfs, path).or_else(|| {
-            let p = shader_img.as_deref()?;
-            load_egw_rgba_image(vfs, p)
-        })
-    });
-    let rgba = loaded.unwrap_or_else(build_fallback_grass_rgba);
+/// Load a grass layer's card texture (file path or Q3 shader name); `None` when it resolves to
+/// nothing, in which case the layer is skipped rather than drawn with a stand-in texture.
+fn load_grass_layer_image(res: &crate::render::MapVfsResource, path: &str) -> Option<Image> {
+    let vfs = res.vfs.as_ref();
+    let rgba = load_egw_rgba_image(vfs, path).or_else(|| {
+        let shader_img = stock::shader_image_path(&res.shaders, path)?;
+        load_egw_rgba_image(vfs, &shader_img)
+    })?;
     let mut img = build_texture_image_from_raw(
         rgba.width(),
         rgba.height(),
@@ -326,39 +351,7 @@ fn load_grass_layer_image(
         address_mode_v: ImageAddressMode::ClampToEdge,
         ..ImageSamplerDescriptor::linear()
     });
-    img
-}
-
-/// Simple procedural grass-blade cluster fallback when `pak0.pk3` / pack texture is absent.
-fn build_fallback_grass_rgba() -> image::RgbaImage {
-    let mut img = image::RgbaImage::new(64, 64);
-    for y in 0..64u32 {
-        let v = y as f32 / 63.0;
-        for x in 0..64u32 {
-            let u = x as f32 / 63.0;
-            let mut cov = 0.0_f32;
-            for &(bx, lean, w) in &[
-                (0.20_f32, -0.10_f32, 0.055_f32),
-                (0.38, -0.04, 0.06),
-                (0.52, 0.03, 0.065),
-                (0.68, 0.09, 0.06),
-                (0.82, 0.14, 0.05),
-            ] {
-                let cx = bx + lean * (1.0 - v) * (1.0 - v);
-                let half_w = w * (0.2 + 0.8 * v);
-                let top = 0.08 + ((bx * 37.0).sin().abs()) * 0.22;
-                if v >= top && (u - cx).abs() <= half_w {
-                    cov = 1.0;
-                }
-            }
-            let alpha = if cov > 0.5 { 255 } else { 0 };
-            let g = (115.0 + (1.0 - v) * 55.0) as u8;
-            let r = (76.0 + (1.0 - v) * 38.0) as u8;
-            let b = (38.0 + (1.0 - v) * 14.0) as u8;
-            img.put_pixel(x, y, image::Rgba([r, g, b, alpha]));
-        }
-    }
-    img
+    Some(img)
 }
 
 struct ChunkMeshAccum {
@@ -470,8 +463,13 @@ struct SubcellSample {
     normal_z: f32,
     soft_normal: Vec3,
     growth: f32,
-    edge: f32,
+    /// Edge/verge signal from the world grass mask `G` channel; `None` without a mask (each layer
+    /// then derives verges from its own terrain-material transitions).
+    mask_edge: Option<f32>,
     moisture: f32,
+    /// Index into `EgwWorldAssets::tiles` of the tile under this sample.
+    tile_idx: usize,
+    /// Normalized splat weights (see [`normalize_splat`]).
     splat: [f32; 4],
 }
 
@@ -483,6 +481,7 @@ fn sample_chunk_subcells(
     egw: &EgwWorldAssets,
     grass_mask: Option<&image::RgbaImage>,
     tile_splats: &[Option<image::RgbaImage>],
+    tile_channels: &[usize],
 ) -> Vec<Option<SubcellSample>> {
     let chunk_origin_et = Vec2::new(cx as f32 * GRASS_CHUNK_SIZE, cy as f32 * GRASS_CHUNK_SIZE);
     let world_span_x = (manifest.world_maxs[0] - manifest.world_mins[0]).max(1.0);
@@ -521,11 +520,11 @@ fn sample_chunk_subcells(
                 samples.push(None);
                 continue;
             }
-            let splat = sample_splat_at_xy(&egw.tiles, tile_splats, x, y);
-            let edge_sig = if grass_mask.is_some() {
-                edge
-            } else {
-                (4.0 * splat[1] * (splat[0] + splat[2])).clamp(0.0, 1.0)
+            let Some((tile_idx, splat)) =
+                sample_splat_at_xy(&egw.tiles, tile_splats, tile_channels, x, y)
+            else {
+                samples.push(None);
+                continue;
             };
             let base_normal_bevy = et_to_bevy_normal(n);
             let soft_normal = base_normal_bevy.lerp(Vec3::Y, 0.55).normalize_or(Vec3::Y);
@@ -536,8 +535,9 @@ fn sample_chunk_subcells(
                 normal_z: n.z,
                 soft_normal,
                 growth,
-                edge: edge_sig,
+                mask_edge: grass_mask.is_some().then_some(edge),
                 moisture,
+                tile_idx,
                 splat,
             }));
         }
@@ -549,7 +549,7 @@ fn sample_chunk_subcells(
 fn build_chunk_layer_mesh(
     cx: i32,
     cy: i32,
-    layer: &EgwGrassLayer,
+    prepared: &PreparedGrassLayer,
     density_scale: f32,
     subcells: &[Option<SubcellSample>],
     manifest: &EgwManifest,
@@ -562,8 +562,12 @@ fn build_chunk_layer_mesh(
     let world_span_y = (manifest.world_maxs[1] - manifest.world_mins[1]).max(1.0);
     let sub_per_axis = (GRASS_CHUNK_SIZE / GRASS_SUBCELL_SIZE).round() as i32;
 
+    let layer = &prepared.spec;
     let mut accum = ChunkMeshAccum::new();
     let patch_scale = layer.patch_scale.max(32.0);
+    let cards = layer.cards.clamp(1, etgold_bsp::egw::MAX_EGW_GRASS_CARDS);
+    // Cards are double-sided planes, so spreading them over half a turn covers all directions.
+    let card_step = std::f32::consts::PI / cards as f32;
 
     for sy in 0..sub_per_axis {
         for sx in 0..sub_per_axis {
@@ -577,13 +581,21 @@ fn build_chunk_layer_mesh(
             {
                 continue;
             }
-            let splat_aff = sub.splat[0] * layer.splat_weights[0]
-                + sub.splat[1] * layer.splat_weights[1]
-                + sub.splat[2] * layer.splat_weights[2]
-                + sub.splat[3] * layer.splat_weights[3];
+            let weights = prepared
+                .tile_weights
+                .get(sub.tile_idx)
+                .copied()
+                .unwrap_or([0.0; 4]);
+            let splat_aff = sub.splat[0] * weights[0]
+                + sub.splat[1] * weights[1]
+                + sub.splat[2] * weights[2]
+                + sub.splat[3] * weights[3];
             if splat_aff <= 0.02 {
                 continue;
             }
+            let edge = sub
+                .mask_edge
+                .unwrap_or_else(|| splat_edge_signal(sub.splat, weights));
 
             let patch_n = fbm_2d(
                 sub.x / patch_scale,
@@ -599,7 +611,7 @@ fn build_chunk_layer_mesh(
                 continue;
             }
 
-            let edge_mult = (1.0 + layer.edge_bias * sub.edge).clamp(0.0, 3.0);
+            let edge_mult = (1.0 + layer.edge_bias * edge).clamp(0.0, 3.0);
             let moist_mult =
                 (1.0 + layer.moisture_bias * (sub.moisture * 2.0 - 1.0)).clamp(0.0, 2.5);
             let expected = layer.density
@@ -671,7 +683,7 @@ fn build_chunk_layer_mesh(
                 let root_local = root_world_bevy - chunk_origin_bevy;
 
                 let shade_var = 0.86 + 0.28 * c_u;
-                let base_ao = 0.62;
+                let base_ao = layer.base_shade;
                 let base_col = [
                     layer.tint_base[0] * base_ao * shade_var * dry_shift,
                     layer.tint_base[1] * base_ao * shade_var * moist_shift,
@@ -684,9 +696,10 @@ fn build_chunk_layer_mesh(
                 ];
 
                 let half_w = width * 0.5;
-                let angle_step = std::f32::consts::TAU / 3.0;
-                for (plane_i, &h_mult) in [1.0_f32, 0.94, 0.88].iter().enumerate() {
-                    let a = yaw + angle_step * plane_i as f32;
+                for plane_i in 0..cards {
+                    // Successive cards are slightly shorter so the clump reads as layered.
+                    let h_mult = 1.0 - 0.06 * plane_i as f32;
+                    let a = yaw + card_step * plane_i as f32;
                     let dir = Vec3::new(a.cos(), 0.0, a.sin());
                     let plane_phase = phase + (plane_i as f32) * 1.05;
                     accum.push_quad(
@@ -755,56 +768,78 @@ pub fn update_egw_grass_system(
 
     if grass.world_key != Some(key) || grass.tier != tier {
         grass.clear_entities(&mut commands);
+        // Textures, splats and the mask all come from the map's VFS: wait for it (retried next
+        // frame because `world_key` stays unset) instead of building layers without them.
+        let Some(map_vfs) = vfs_res.as_deref() else {
+            return;
+        };
         grass.world_key = Some(key);
         grass.tier = tier;
         grass.last_sway = sway;
 
-        let vfs = vfs_res.as_deref().map(|r| r.vfs.as_ref());
-        grass.grass_mask = vfs.and_then(|v| {
-            egw.manifest
-                .grass_mask_path
-                .as_deref()
-                .and_then(|p| load_egw_rgba_image(v, p))
-        });
-        grass.tile_splats = egw
+        let vfs = map_vfs.vfs.as_ref();
+        grass.grass_mask = egw
             .manifest
+            .grass_mask_path
+            .as_deref()
+            .and_then(|p| load_egw_rgba_image(vfs, p));
+        // Indexed like `egw.tiles` (loaded tiles only) so sampling never mixes up tiles when a
+        // manifest tile failed to load.
+        grass.tile_splats = egw
             .tiles
             .iter()
-            .map(|tile| {
-                vfs.and_then(|v| {
-                    tile.splat_path
-                        .as_deref()
-                        .and_then(|p| load_egw_rgba_image(v, p))
-                })
+            .map(|(tile, _)| {
+                tile.splat_path
+                    .as_deref()
+                    .and_then(|p| load_egw_rgba_image(vfs, p))
             })
+            .collect();
+        grass.tile_channels = egw
+            .tiles
+            .iter()
+            .map(|(tile, _)| egw.manifest.tile_splat_channel_count(tile))
             .collect();
 
         for layer in &egw.manifest.grass_layers {
+            let Some(texture) = load_grass_layer_image(map_vfs, &layer.texture_path) else {
+                tracing::warn!(
+                    layer = %layer.name,
+                    texture = %layer.texture_path,
+                    "grass layer texture not found in the map's VFS; skipping layer"
+                );
+                continue;
+            };
             let eff_max = (layer.max_distance * dist_scale).max(512.0);
-            let fade_start = eff_max * 0.62;
-            let tex_handle = images.add(load_grass_layer_image(vfs_res.as_deref(), &layer.texture_path));
+            let fade_start = eff_max * layer.fade_start;
+            let alpha_cutoff = layer.alpha_cutoff;
             let mat = grass_materials.add(EgwGrassMaterial {
                 base: StandardMaterial {
                     base_color: Color::WHITE,
-                    perceptual_roughness: 0.90,
+                    perceptual_roughness: layer.roughness,
                     reflectance: 0.08,
                     double_sided: true,
                     cull_mode: None,
-                    alpha_mode: AlphaMode::Mask(0.32),
+                    alpha_mode: AlphaMode::Mask(alpha_cutoff),
                     ..default()
                 },
                 extension: EgwGrassExtension {
                     params: EgwGrassUniform {
                         wind_params: Vec4::new(sway.x, sway.y, layer.wind_strength, 0.0),
-                        fade_params: Vec4::new(fade_start, eff_max, 0.32, 0.0),
+                        fade_params: Vec4::new(fade_start, eff_max, alpha_cutoff, 0.0),
                     },
-                    texture: Some(tex_handle),
+                    texture: Some(images.add(texture)),
                 },
             });
+            let tile_weights = egw
+                .tiles
+                .iter()
+                .map(|(tile, _)| egw.manifest.grass_channel_weights(layer, tile))
+                .collect();
             grass.layers.push(PreparedGrassLayer {
                 spec: layer.clone(),
                 material: mat,
                 effective_max_dist: eff_max,
+                tile_weights,
             });
         }
     } else if grass.last_sway != sway {
@@ -916,12 +951,13 @@ pub fn update_egw_grass_system(
             egw,
             grass.grass_mask.as_ref(),
             &grass.tile_splats,
+            &grass.tile_channels,
         );
         for layer in &grass.layers {
             if let Some((mesh, aabb)) = build_chunk_layer_mesh(
                 cx,
                 cy,
-                &layer.spec,
+                layer,
                 density_scale,
                 &subcells,
                 &egw.manifest,
@@ -966,6 +1002,26 @@ mod tests {
         assert!(!grass_enabled(Some(HardwareTier::Software), None));
         assert!(!grass_enabled(Some(HardwareTier::High), Some("0")));
         assert!(!grass_enabled(None, Some("off")));
+    }
+
+    #[test]
+    fn splat_normalizes_like_the_terrain_shader() {
+        // Channels past the tile's material count are ignored, the rest sum to one.
+        assert_eq!(
+            normalize_splat([0.5, 0.5, 1.0, 1.0], 2),
+            [0.5, 0.5, 0.0, 0.0]
+        );
+        // An empty splat shows the first terrain layer, exactly as the terrain renders it.
+        assert_eq!(normalize_splat([0.0; 4], 4), [1.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn splat_edge_signal_peaks_at_material_transitions() {
+        // Layer grows on channel B only (wherever that material sits in the splat).
+        let weights = [0.0, 0.0, 1.0, 0.0];
+        assert_eq!(splat_edge_signal([0.0, 0.0, 1.0, 0.0], weights), 0.0);
+        assert_eq!(splat_edge_signal([1.0, 0.0, 0.0, 0.0], weights), 0.0);
+        assert!((splat_edge_signal([0.5, 0.0, 0.5, 0.0], weights) - 1.0).abs() < 1e-6);
     }
 
     #[test]

@@ -160,6 +160,8 @@ description = "Starter ETGold World created with etgold-modkit init-world."
 trenchbroom_map = "maps/{map_name}.map"
 command_map = "auto"
 allow_stock_models = true
+# Stock pak0 paths referenced without packaging them (every ETGold client mounts pak0.pk3).
+allow_stock_paths = ["models/foliage/"]
 
 [world.sun]
 direction = [-0.45, -0.35, -0.82]
@@ -188,6 +190,21 @@ fallback_path = "textures/temperate_sd/grass_path1"
 [[world.materials]]
 name = "terrain/rock"
 fallback_path = "textures/temperate_sd/rock_gray"
+
+# GPU ground grass. `material_weights` picks terrain materials by name, so splat channel order
+# never matters. See docs/modding/world-authoring.md for every [[world.grass]] key.
+[[world.grass]]
+name = "meadow"
+texture = "models/foliage/grassfoliage1"
+material_weights = {{ "terrain/grass" = 1.0, "terrain/dirt" = 0.25 }}
+density = 5.0
+max_normal_z = 1.0
+min_normal_z = 0.8
+height_range = [16.0, 28.0]
+tint_base = [0.38, 0.43, 0.28]
+tint_tip = [0.58, 0.64, 0.38]
+edge_bias = 0.6
+seed = 1
 "#
     )
 }
@@ -419,6 +436,16 @@ mod tests {
         assert_eq!(egw.instances.len(), 1);
         // 1 worldspawn cover wall brush + 1 col_wood_crate brush from starter_crate.glb.
         assert_eq!(egw.collision_brushes.len(), 2);
+        // [[world.grass]] compiles to a name-keyed layer the client resolves per tile.
+        assert_eq!(egw.grass_layers.len(), 1);
+        assert_eq!(
+            egw.grass_layers[0].material_weights.get("terrain/grass"),
+            Some(&1.0)
+        );
+        assert_eq!(
+            egw.grass_channel_weights(&egw.grass_layers[0], &egw.tiles[0]),
+            [0.25, 1.0, 0.0, 0.0]
+        );
 
         let preview = scratch.0.join("preview.glb");
         build_terrain_preview_for_pack(&pack_dir, &preview, Some(17)).expect("preview glb");
