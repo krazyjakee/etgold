@@ -4,6 +4,8 @@
 
 Stock BSP maps run the real ET:Legacy `qagame` through `game_abi/native_host`, so they get the original rules for free. `.egw` worlds run the Rust host instead, where every rule has to be ported by hand. This audit lists, behaviour by behaviour, what the Rust host matches, changes or is missing.
 
+The player-facing side (HUD, menus, audio, input, spectating) is audited separately in [`native-client.md`](native-client.md) (#186).
+
 The audit was done by reading code only. Row numbers in the workstreams refer to the area sections below (A#, B#, …).
 
 ## Method and legend
