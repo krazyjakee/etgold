@@ -41,6 +41,7 @@ pub(crate) enum Edge {
     /// Hard-edged quads.
     Hard,
     /// Fully rounded discs (`RoundModifier`).
+    #[allow(dead_code)]
     Round,
     /// Feathered `smokePuff`-like falloff starting at the given inner radius fraction.
     SoftPuff(f32),

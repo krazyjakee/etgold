@@ -854,7 +854,7 @@ mod tests {
         app.update();
 
         // Camera inside bunker: ambient shifted warmer (red > blue) than outdoor sky ambient.
-        let amb_in = *app.world().resource::<GlobalAmbientLight>();
+        let amb_in = app.world().resource::<GlobalAmbientLight>().clone();
         let amb_in_lin = amb_in.color.to_linear();
         assert!(amb_in_lin.red > amb_in_lin.blue);
 
@@ -888,7 +888,7 @@ mod tests {
             .unwrap()
             .translation = et_to_bevy_pos(Vec3::new(224.0, 64.0, 64.0));
         app.update();
-        let amb_out = *app.world().resource::<GlobalAmbientLight>();
+        let amb_out = app.world().resource::<GlobalAmbientLight>().clone();
         assert_eq!(amb_out.brightness, 940.0);
     }
 }

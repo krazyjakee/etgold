@@ -222,6 +222,7 @@ impl CompassMapUniform {
     }
 
     /// Evaluates the levelshot UV at normalized quad coordinate `quad_uv` in `[0, 1]^2`.
+    #[cfg(test)]
     #[must_use]
     pub fn sample_map_uv(&self, quad_uv: Vec2) -> Vec2 {
         let centered = quad_uv - Vec2::splat(0.5);

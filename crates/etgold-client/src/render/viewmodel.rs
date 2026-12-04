@@ -573,7 +573,7 @@ pub fn sync_viewmodel_system(
         || (tank_firing
             && fired_ms.is_none_or(|t| {
                 let dt = now_ms.wrapping_sub(t);
-                dt < 0 || dt >= MUZZLE_FLASH_TIME_MS * 2
+                !(0..MUZZLE_FLASH_TIME_MS * 2).contains(&dt)
             }))
     {
         *fired_ms = Some(now_ms);

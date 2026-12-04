@@ -6419,13 +6419,16 @@ mod tests {
 
         // 2. All 4 cover brushes in chunk (0, 0) merged into 1 `RENDER_WORLD` cover chunk entity.
         let mut cover_q = app.world_mut().query::<(&Name, &Mesh3d)>();
-        let cover_entities: Vec<_> = cover_q
+        let cover_mesh_handles: Vec<Handle<Mesh>> = cover_q
             .iter(app.world())
             .filter(|(n, _)| n.as_str().starts_with("egw_cover_chunk_"))
+            .map(|(_, m)| m.0.clone())
             .collect();
-        assert_eq!(cover_entities.len(), 1);
-        let cover_mesh = meshes
-            .get(&cover_entities[0].1.0)
+        assert_eq!(cover_mesh_handles.len(), 1);
+        let cover_mesh = app
+            .world()
+            .resource::<Assets<Mesh>>()
+            .get(&cover_mesh_handles[0])
             .expect("cover chunk mesh");
         assert_eq!(cover_mesh.asset_usage, RenderAssetUsages::RENDER_WORLD);
         assert_eq!(triangles(cover_mesh).len(), 4 * 12);
