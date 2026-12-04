@@ -21,7 +21,9 @@ use etgold_models::{AccessoryKind, CharacterAccessory, LoadedCharacter, Md3Model
 
 use crate::bridge::world::player_character;
 use crate::render::characters::rank_badge_shader;
-use crate::render::models::{md3_parts_q3_custom, update_bevy_mesh_in_place};
+use crate::render::models::{
+    md3_parts_q3_animated, md3_parts_q3_custom, update_bevy_mesh_in_place,
+};
 use crate::render::multiview::MultiviewCamera;
 use crate::render::{
     CharacterCache, MapVfsResource, ModelMaterial, ModelMaterialCache, Q3EnhancedMaterial,
@@ -558,7 +560,9 @@ pub fn sync_hud_head_system(
         };
 
         let layer = hud_head_layers();
-        let head_parts = md3_parts_q3_custom(
+        // The head is re-posed every frame by `update_bevy_mesh_in_place`, so its meshes must
+        // keep a `MAIN_WORLD` copy (Bevy panics on `attribute_mut` of an extracted GPU-only mesh).
+        let head_parts = md3_parts_q3_animated(
             head_model,
             initial_frame,
             head_skin.as_ref(),
