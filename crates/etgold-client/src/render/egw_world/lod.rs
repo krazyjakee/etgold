@@ -10,9 +10,9 @@
 use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
-use etgold_bsp::EgwInstance;
+use etgold_bsp::{EgwHeightfieldTile, EgwInstance};
 
-use super::{EgwFrustumPlanes, EgwRenderBudget};
+use super::{EgwFrustumPlanes, EgwRenderBudget, MAX_CDLOD_LEVEL, select_cdlod_level};
 
 /// Bounding radius (Quake units, before instance scale) assumed for props whose model bounds are
 /// unknown (no VFS, missing model).
@@ -21,6 +21,169 @@ pub const DEFAULT_PROP_BOUND_RADIUS: f32 = 128.0;
 /// Deadband fraction (`±8%`) applied around LOD / HLOD / impostor switch distances so camera
 /// jitter near a boundary never flickers on fog-free worlds (#139).
 pub const LOD_HYSTERESIS_FRACTION: f32 = 0.08;
+
+/// Deadband fraction (`±12.5%`) applied around CDLOD terrain ring switch distances so strafing
+/// across a ring boundary never triggers repeated mesh rebuilds (#118).
+pub const CDLOD_HYSTERESIS_FACTOR: f32 = 0.125;
+
+/// Default camera translation threshold (Quake units) before re-running terrain/prop streaming
+/// scans (#118, #119).
+pub const DEFAULT_STREAMING_MOVE_THRESHOLD: f32 = 64.0;
+
+/// Default cosine similarity threshold (~5 degrees of look rotation) before re-running frustum
+/// streaming scans (#118, #119).
+pub const DEFAULT_STREAMING_ROT_COS_THRESHOLD: f32 = 0.996;
+
+/// Select the CDLOD terrain detail level (`min_cdlod_level..=MAX_CDLOD_LEVEL`) at `distance` with
+/// a [`CDLOD_HYSTERESIS_FACTOR`] (`±12.5%`) deadband around ring transitions (#118).
+///
+/// When `prev_level` is `None`, matches [`select_cdlod_level`] exactly. When `prev_level` is
+/// `Some(prev)`, coarsening requires crossing `upper_ring * (1 + CDLOD_HYSTERESIS_FACTOR)` and
+/// refining requires crossing `lower_ring * (1 - CDLOD_HYSTERESIS_FACTOR)`.
+#[must_use]
+pub fn select_cdlod_level_with_hysteresis(
+    distance: f32,
+    prev_level: Option<u32>,
+    budget: &EgwRenderBudget,
+) -> u32 {
+    let raw = select_cdlod_level(distance, budget);
+    let Some(prev_raw) = prev_level else {
+        return raw;
+    };
+    let min_lvl = budget.min_cdlod_level.min(MAX_CDLOD_LEVEL);
+    let prev = prev_raw.clamp(min_lvl, MAX_CDLOD_LEVEL);
+    if !distance.is_finite() || raw == prev {
+        return raw;
+    }
+    let base = budget.cdlod_base_distance.max(1.0);
+    if raw > prev {
+        // Coarsening: require stepping beyond the upper ring boundary + hysteresis deadband.
+        let upper_boundary = base * (1u32 << (prev + 1).min(16)) as f32;
+        if distance <= upper_boundary * (1.0 + CDLOD_HYSTERESIS_FACTOR) {
+            return prev;
+        }
+    } else if prev > min_lvl {
+        // Refining: require stepping well inside the lower ring boundary - hysteresis deadband.
+        let lower_boundary = base * (1u32 << prev.min(16)) as f32;
+        if distance >= lower_boundary * (1.0 - CDLOD_HYSTERESIS_FACTOR) {
+            return prev;
+        }
+    }
+    raw
+}
+
+/// Camera-movement gate preventing stationary cameras from running redundant per-frame terrain
+/// tile streaming and prop LOD rescans (or mutating `ResMut<EgwWorldRenderState>`, #118, #119).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraStreamingGate {
+    last_camera_et: Option<Vec3>,
+    last_forward: Option<Vec3>,
+    last_tile: Option<(i32, i32)>,
+    min_move_distance: f32,
+    min_rot_cos: f32,
+    tile_size: f32,
+    dirty: bool,
+}
+
+impl Default for CameraStreamingGate {
+    fn default() -> Self {
+        Self::new(
+            DEFAULT_STREAMING_MOVE_THRESHOLD,
+            DEFAULT_STREAMING_ROT_COS_THRESHOLD,
+            2048.0,
+        )
+    }
+}
+
+impl CameraStreamingGate {
+    /// Create a streaming gate with explicit movement, rotation cosine, and tile-size thresholds.
+    #[must_use]
+    pub fn new(min_move_distance: f32, min_rot_cos: f32, tile_size: f32) -> Self {
+        Self {
+            last_camera_et: None,
+            last_forward: None,
+            last_tile: None,
+            min_move_distance: min_move_distance.max(0.0),
+            min_rot_cos: min_rot_cos.clamp(-1.0, 1.0),
+            tile_size: if tile_size.is_finite() && tile_size >= 64.0 {
+                tile_size
+            } else {
+                2048.0
+            },
+            dirty: true,
+        }
+    }
+
+    /// Force the next [`Self::should_update`] call to return `true` (e.g. after budget or portal
+    /// state changes).
+    pub fn invalidate(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Returns `true` when camera translation, look direction, or tile cell changed enough to
+    /// warrant a streaming/LOD rescan, updating cached camera state when returning `true`.
+    pub fn should_update(&mut self, camera_et: Vec3, camera_forward: Vec3) -> bool {
+        if !camera_et.is_finite() {
+            return false;
+        }
+        let fwd = camera_forward.normalize_or(Vec3::X);
+        let tile = (
+            (camera_et.x / self.tile_size).floor() as i32,
+            (camera_et.y / self.tile_size).floor() as i32,
+        );
+
+        let needs_update = self.dirty
+            || self.last_camera_et.is_none_or(|prev| {
+                prev.distance_squared(camera_et)
+                    >= self.min_move_distance * self.min_move_distance
+            })
+            || self
+                .last_forward
+                .is_none_or(|prev_fwd| prev_fwd.dot(fwd) < self.min_rot_cos)
+            || self.last_tile != Some(tile);
+
+        if needs_update {
+            self.last_camera_et = Some(camera_et);
+            self.last_forward = Some(fwd);
+            self.last_tile = Some(tile);
+            self.dirty = false;
+        }
+        needs_update
+    }
+}
+
+/// Select up to `max_resident_tiles` initial terrain tile indices sorted nearest-first around
+/// `spawn_et` so map load strictly honours [`EgwRenderBudget::max_resident_tiles`] (#118).
+#[must_use]
+pub fn select_initial_resident_tiles(
+    tiles: &[EgwHeightfieldTile],
+    spawn_et: Vec3,
+    max_resident_tiles: usize,
+) -> Vec<usize> {
+    if tiles.is_empty() || max_resident_tiles == 0 {
+        return Vec::new();
+    }
+    let anchor_xy = if spawn_et.is_finite() {
+        Vec2::new(spawn_et.x, spawn_et.y)
+    } else {
+        Vec2::ZERO
+    };
+    let mut ranked: Vec<(usize, f32)> = tiles
+        .iter()
+        .enumerate()
+        .map(|(idx, tile)| {
+            let half = tile.tile_size * 0.5;
+            let center = Vec2::new(tile.origin_xy[0] + half, tile.origin_xy[1] + half);
+            (idx, center.distance_squared(anchor_xy))
+        })
+        .collect();
+    ranked.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    ranked
+        .into_iter()
+        .take(max_resident_tiles)
+        .map(|(idx, _)| idx)
+        .collect()
+}
 
 /// Compact per-instance representation chosen by [`EgwInstanceLodTable::evaluate`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -604,5 +767,84 @@ mod tests {
         assert!(!table.is_cluster_active(&frame, 3));
         assert_eq!(frame.stats.hlod_clusters, 1);
         assert_eq!(frame.stats.hlod_instances, 2);
+    }
+
+    #[test]
+    fn cdlod_hysteresis_prevents_oscillation_across_ring_boundaries() {
+        let b = EgwRenderBudget {
+            min_cdlod_level: 0,
+            cdlod_base_distance: 2048.0,
+            ..Default::default()
+        };
+        // Ring 0 -> 1 boundary is 4096.0 (2048 * 2^1); ±12.5% deadband is [3584..4608].
+        assert_eq!(select_cdlod_level_with_hysteresis(3000.0, None, &b), 0);
+        // Stepping slightly past 4096 stays at level 0 inside the deadband.
+        assert_eq!(select_cdlod_level_with_hysteresis(4300.0, Some(0), &b), 0);
+        // Stepping well past 4608 coarsens to level 1.
+        assert_eq!(select_cdlod_level_with_hysteresis(4700.0, Some(0), &b), 1);
+        // Strafing slightly back below 4096 stays at level 1 inside the deadband.
+        assert_eq!(select_cdlod_level_with_hysteresis(3800.0, Some(1), &b), 1);
+        // Moving inside 3584 refines cleanly back to level 0.
+        assert_eq!(select_cdlod_level_with_hysteresis(3400.0, Some(1), &b), 0);
+    }
+
+    #[test]
+    fn camera_streaming_gate_skips_stationary_frames_and_triggers_on_movement_or_turn() {
+        let mut gate = CameraStreamingGate::new(64.0, 0.996, 2048.0);
+        let pos = Vec3::new(500.0, 500.0, 64.0);
+        let fwd = Vec3::X;
+        // First frame always updates.
+        assert!(gate.should_update(pos, fwd));
+        // Stationary / sub-threshold jitter skips redundant scans.
+        assert!(!gate.should_update(pos + Vec3::new(10.0, -5.0, 0.0), fwd));
+        // Moving >= 64 units triggers an update.
+        let moved = pos + Vec3::new(80.0, 0.0, 0.0);
+        assert!(gate.should_update(moved, fwd));
+        assert!(!gate.should_update(moved, fwd));
+        // Turning > ~5 degrees triggers an update even while standing still.
+        assert!(gate.should_update(moved, Vec3::new(0.95, 0.31, 0.0).normalize()));
+        // Explicit invalidation forces next update.
+        gate.invalidate();
+        assert!(gate.should_update(moved, Vec3::new(0.95, 0.31, 0.0).normalize()));
+    }
+
+    #[test]
+    fn select_initial_resident_tiles_caps_to_budget_nearest_spawn() {
+        let mut tiles = Vec::new();
+        for ty in 0..8 {
+            for tx in 0..8 {
+                tiles.push(EgwHeightfieldTile {
+                    origin_xy: [(tx as f32) * 1024.0, (ty as f32) * 1024.0],
+                    tile_size: 1024.0,
+                    resolution: 65,
+                    min_z: 0.0,
+                    max_z: 256.0,
+                    height_path: format!("maps/test/t_{tx}_{ty}.ehf"),
+                    splat_path: None,
+                    surface_flags: 0,
+                    material_layers: Vec::new(),
+                    layer_surface_flags: Vec::new(),
+                });
+            }
+        }
+        // 64-tile map on Low tier (`max_resident_tiles = 16`): only 16 nearest tiles built.
+        let spawn = Vec3::new(4096.0, 4096.0, 64.0);
+        let selected = select_initial_resident_tiles(&tiles, spawn, 16);
+        assert_eq!(selected.len(), 16);
+        // Closest tile centers around (4096, 4096) are at (3..=4, 3..=4).
+        let first = &tiles[selected[0]];
+        let first_center = Vec2::new(
+            first.origin_xy[0] + first.tile_size * 0.5,
+            first.origin_xy[1] + first.tile_size * 0.5,
+        );
+        let last = &tiles[selected[15]];
+        let last_center = Vec2::new(
+            last.origin_xy[0] + last.tile_size * 0.5,
+            last.origin_xy[1] + last.tile_size * 0.5,
+        );
+        assert!(
+            first_center.distance(Vec2::new(spawn.x, spawn.y))
+                <= last_center.distance(Vec2::new(spawn.x, spawn.y))
+        );
     }
 }
