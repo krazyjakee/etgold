@@ -25,8 +25,8 @@ pub enum SubmersionMedium {
 }
 
 impl SubmersionMedium {
-    /// Shader code written to `Q3EnhancedUniform::fog_info.z` (`0` = air, `1` = water,
-    /// `2` = slime, `3` = lava).
+    /// Shader code written to the shared scene-global texture (`Q3SharedUniforms`, #96;
+    /// `0` = air, `1` = water, `2` = slime, `3` = lava).
     #[must_use]
     pub const fn shader_code(self) -> u32 {
         match self {
@@ -150,10 +150,10 @@ pub fn update_underwater_system(
     } else {
         None
     };
-    // Hysteresis prevents per-frame material uniform churn while swimming inside one pool.
+    // Small hysteresis avoids sub-unit float churn when writing the shared scene texture (#96).
     let surface_y_changed = match (fog.water_surface_y, next_surface_y) {
         (None, None) => false,
-        (Some(prev), Some(next)) => (next - prev).abs() > 4.0,
+        (Some(prev), Some(next)) => (next - prev).abs() > 1.0,
         _ => true,
     };
     if fog.underwater != underwater || fog.submersion_medium != medium || surface_y_changed {

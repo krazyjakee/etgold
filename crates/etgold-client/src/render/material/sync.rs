@@ -1,22 +1,88 @@
-//! Per-frame material updates: shared map / cvar uniforms, preset changes and CPU animations.
+//! Per-frame material updates: shared scene-global texture, preset changes and CPU animations.
 
-use bevy::asset::AssetId;
+use bevy::asset::{AssetId, RenderAssetUsages};
 use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 
 use super::*;
 use crate::render::fog::GlobalFogState;
 use crate::render::image_quality::RenderCvarState;
+use crate::render::lighting::f32_to_f16_bits;
 use crate::render::night::NightLighting;
 use crate::render::presets::RenderSettings;
 
-/// Map- / cvar-wide uniforms every [`Q3EnhancedMaterial`] carries: the localized fog volumes
-/// (#279), the `r_overBrightBits` display gain (#285), and the camera's active liquid medium.
-#[derive(Debug, Default, Clone, PartialEq)]
+/// Byte stride of one `Rgba16Float` pixel (`4 × 2` bytes).
+const SCENE_TEX_BYTES_PER_PIXEL: usize = 8;
+
+/// Decode an IEEE 754 binary16 (`f16`) bit pattern back into `f32`.
+#[must_use]
+pub(super) fn f16_bits_to_f32(bits: u16) -> f32 {
+    let sign = u32::from(bits & 0x8000) << 16;
+    let exp = u32::from((bits >> 10) & 0x1F);
+    let mant = u32::from(bits & 0x03FF);
+    let f32_bits = if exp == 0 {
+        if mant == 0 {
+            sign
+        } else {
+            let mut m = mant;
+            let mut e: i32 = -14;
+            while (m & 0x0400) == 0 {
+                m <<= 1;
+                e -= 1;
+            }
+            m &= 0x03FF;
+            sign | (((e + 127) as u32) << 23) | (m << 13)
+        }
+    } else if exp == 31 {
+        sign | 0x7F80_0000 | (mant << 13)
+    } else {
+        sign | ((exp + 112) << 23) | (mant << 13)
+    };
+    f32::from_bits(f32_bits)
+}
+
+/// Split a finite `f32` in `[-65504, 65504]` into a double-`f16` `(hi, lo)` pair whose sum
+/// reconstructs `value` to ~21 bits of mantissa precision on the GPU.
+#[must_use]
+fn f32_to_f16_pair(value: f32) -> (u16, u16) {
+    let clamped = if value.is_finite() {
+        value.clamp(-65_504.0, 65_504.0)
+    } else {
+        0.0
+    };
+    let hi_bits = f32_to_f16_bits(clamped);
+    let hi = f16_bits_to_f32(hi_bits);
+    let lo_bits = f32_to_f16_bits(clamped - hi);
+    (hi_bits, lo_bits)
+}
+
+#[inline]
+fn write_f16_rgba(dst: &mut [u8], col: usize, channels: [u16; 4]) {
+    let off = col * SCENE_TEX_BYTES_PER_PIXEL;
+    for (i, bits) in channels.into_iter().enumerate() {
+        let le = bits.to_le_bytes();
+        dst[off + i * 2] = le[0];
+        dst[off + i * 2 + 1] = le[1];
+    }
+}
+
+#[inline]
+fn sanitize_f16(value: f32) -> u16 {
+    if value.is_finite() {
+        f32_to_f16_bits(value.clamp(-65_504.0, 65_504.0))
+    } else {
+        0
+    }
+}
+
+/// Map- / view-global state shared by every [`Q3EnhancedMaterial`] via the single `64×1`
+/// `Rgba16Float` texture at [`Q3_GLOBAL_SCENE_TEXTURE_HANDLE`] (#96): localized BSP fog volumes
+/// (#279), `r_overBrightBits` display gain (#285), camera submersion medium and water surface
+/// elevation, night lighting amount, and global rain wetness scaling.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Q3SharedUniforms {
-    /// Packed fog volumes.
+    /// Packed localized fog volumes (`<= Q3_MAX_FOG_VOLUMES`).
     pub fog_volumes: Vec<Q3FogVolumeUniform>,
-    /// Generation of [`Self::fog_volumes`] (bumped on every change).
-    pub fog_generation: u32,
     /// `tr.overbrightBits` (`r_overBrightBits`, `0..=2`).
     pub overbright_bits: f32,
     /// Camera submersion medium shader code (`0` = air, `1` = water, `2` = slime, `3` = lava).
@@ -25,71 +91,136 @@ pub struct Q3SharedUniforms {
     pub water_surface_y: f32,
     /// Non-zero when [`Self::water_surface_y`] is valid.
     pub water_surface_valid: u32,
-    /// Night lighting amount ([`Q3EnhancedUniform::night_q`] fixed point).
+    /// Night lighting amount (`0..=65535` fixed point).
     pub night_q: u32,
+    /// Global rain wetness scalar (`1.0` = nominal).
+    pub wetness_scale: f32,
+}
+
+impl Default for Q3SharedUniforms {
+    fn default() -> Self {
+        Self {
+            fog_volumes: Vec::new(),
+            overbright_bits: 0.0,
+            underwater_medium: 0,
+            water_surface_y: 0.0,
+            water_surface_valid: 0,
+            night_q: 0,
+            wetness_scale: 1.0,
+        }
+    }
 }
 
 impl Q3SharedUniforms {
-    /// Whether any value differs from the stock defaults (no fog volumes, no overbright, air).
+    /// Whether any localized BSP fog volumes are currently active.
     #[must_use]
-    pub fn is_default(&self) -> bool {
-        self.fog_volumes.is_empty()
-            && self.overbright_bits == 0.0
-            && self.underwater_medium == 0
-            && self.water_surface_valid == 0
-            && self.night_q == 0
+    pub fn has_fog_volumes(&self) -> bool {
+        !self.fog_volumes.is_empty()
     }
 
-    /// `fog_info` a material with `flags` should carry.
+    /// Value of [`Q3EnhancedUniform::fog_volumes_active`] for a material with `flags`.
     #[must_use]
-    pub fn fog_info_for(&self, flags: u32) -> UVec4 {
-        if (flags & Q3_FLAG_FOG_PASS) != 0 && !self.fog_volumes.is_empty() {
-            UVec4::new(
-                self.fog_volumes.len() as u32,
-                self.fog_generation,
-                self.underwater_medium,
-                0,
-            )
-        } else {
-            UVec4::new(0, 0, self.underwater_medium, 0)
-        }
+    pub fn fog_volumes_active_for(&self, flags: u32) -> u32 {
+        u32::from((flags & Q3_FLAG_FOG_PASS) != 0 && self.has_fog_volumes())
     }
 
-    /// Whether `params` is out of date.
+    /// Packs the shared scene-global state into `64 × 1` `Rgba16Float` little-endian texel bytes
+    /// matching `q3_scene_header0`, `q3_scene_header1`, and `q3_scene_fog_volume` in
+    /// `q3_enhanced.wgsl`:
+    ///
+    /// - Col 0: `(night, overbright_bits, underwater_medium, fog_volume_count)`
+    /// - Col 1: `(water_surface_y_hi, water_surface_y_lo, water_surface_valid, wetness_scale)`
+    /// - Cols `2 + i*6 .. 2 + (i+1)*6` for `i < fog_volume_count`:
+    ///   - `+0`: `(mins.x_hi, mins.y_hi, mins.z_hi, tc_scale_hi)`
+    ///   - `+1`: `(mins.x_lo, mins.y_lo, mins.z_lo, tc_scale_lo)`
+    ///   - `+2`: `(maxs.x_hi, maxs.y_hi, maxs.z_hi, has_surface)`
+    ///   - `+3`: `(maxs.x_lo, maxs.y_lo, maxs.z_lo, surface.w_lo)`
+    ///   - `+4`: `(surface.x, surface.y, surface.z, surface.w_hi)`
+    ///   - `+5`: `(color.r, color.g, color.b, 1.0)`
     #[must_use]
-    pub fn needs_update(&self, params: &Q3EnhancedUniform) -> bool {
-        params.fog_info.truncate() != self.fog_info_for(params.flags).truncate()
-            || params.light_params.z != self.overbright_bits
-            || params.water_surface_valid != self.water_surface_valid
-            || (self.water_surface_valid != 0
-                && params.water_surface_y.to_bits() != self.water_surface_y.to_bits())
-            || params.night_q != self.night_q
-    }
-
-    /// Writes the shared values into `params`, preserving any per-material water diagnostic mode
-    /// in `fog_info.w`.
-    pub fn apply(&self, params: &mut Q3EnhancedUniform) {
-        let target_fog_info = self
-            .fog_info_for(params.flags)
-            .truncate()
-            .extend(params.fog_info.w);
-        if params.fog_info != target_fog_info {
-            let volumes_changed =
-                params.fog_info.x != target_fog_info.x || params.fog_info.y != target_fog_info.y;
-            params.fog_info = target_fog_info;
-            if volumes_changed {
-                params.fog_volumes = [Q3FogVolumeUniform::default(); Q3_MAX_FOG_VOLUMES];
-                if params.fog_info.x > 0 {
-                    for (slot, volume) in params.fog_volumes.iter_mut().zip(&self.fog_volumes) {
-                        *slot = *volume;
-                    }
-                }
+    pub fn encode_scene_texture_bytes(&self) -> Vec<u8> {
+        let width = Q3_GLOBAL_SCENE_TEX_WIDTH as usize;
+        let mut bytes = vec![0u8; width * SCENE_TEX_BYTES_PER_PIXEL];
+        let count = self.fog_volumes.len().min(Q3_MAX_FOG_VOLUMES);
+        let night = (self.night_q as f32 / 65_535.0).clamp(0.0, 1.0);
+        let row0 = [
+            sanitize_f16(night),
+            sanitize_f16(self.overbright_bits),
+            sanitize_f16(self.underwater_medium as f32),
+            sanitize_f16(count as f32),
+        ];
+        write_f16_rgba(&mut bytes, 0, row0);
+        let (wy_hi, wy_lo) = f32_to_f16_pair(self.water_surface_y);
+        let wy_valid = f32::from(self.water_surface_valid != 0);
+        let row1 = [
+            wy_hi,
+            wy_lo,
+            sanitize_f16(wy_valid),
+            sanitize_f16(self.wetness_scale),
+        ];
+        write_f16_rgba(&mut bytes, 1, row1);
+        for (i, v) in self.fog_volumes.iter().take(count).enumerate() {
+            let base = 2 + i * 6;
+            let (min_x_hi, min_x_lo) = f32_to_f16_pair(v.mins.x);
+            let (min_y_hi, min_y_lo) = f32_to_f16_pair(v.mins.y);
+            let (min_z_hi, min_z_lo) = f32_to_f16_pair(v.mins.z);
+            let (tc_hi, tc_lo) = f32_to_f16_pair(v.mins.w);
+            let (max_x_hi, max_x_lo) = f32_to_f16_pair(v.maxs.x);
+            let (max_y_hi, max_y_lo) = f32_to_f16_pair(v.maxs.y);
+            let (max_z_hi, max_z_lo) = f32_to_f16_pair(v.maxs.z);
+            let (sw_hi, sw_lo) = f32_to_f16_pair(v.surface.w);
+            let rows = [
+                [min_x_hi, min_y_hi, min_z_hi, tc_hi],
+                [min_x_lo, min_y_lo, min_z_lo, tc_lo],
+                [max_x_hi, max_y_hi, max_z_hi, sanitize_f16(v.maxs.w)],
+                [max_x_lo, max_y_lo, max_z_lo, sw_lo],
+                [
+                    sanitize_f16(v.surface.x),
+                    sanitize_f16(v.surface.y),
+                    sanitize_f16(v.surface.z),
+                    sw_hi,
+                ],
+                [
+                    sanitize_f16(v.color.x),
+                    sanitize_f16(v.color.y),
+                    sanitize_f16(v.color.z),
+                    sanitize_f16(v.color.w),
+                ],
+            ];
+            for (offset, row) in rows.into_iter().enumerate() {
+                write_f16_rgba(&mut bytes, base + offset, row);
             }
         }
-        params.light_params.z = self.overbright_bits;
-        params.water_surface_y = self.water_surface_y;
-        params.water_surface_valid = self.water_surface_valid;
-        params.night_q = self.night_q;
+        bytes
+    }
+}
+
+/// Builds the `64×1` `Rgba16Float` GPU [`Image`] backing [`Q3_GLOBAL_SCENE_TEXTURE_HANDLE`].
+#[must_use]
+pub fn build_q3_global_scene_image(shared: &Q3SharedUniforms) -> Image {
+    let mut image = Image::new(
+        Extent3d {
+            width: Q3_GLOBAL_SCENE_TEX_WIDTH,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        shared.encode_scene_texture_bytes(),
+        TextureFormat::Rgba16Float,
+        RenderAssetUsages::all(),
+    );
+    image.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
+    image
+}
+
+/// Registers the initial shared scene-global texture under [`Q3_GLOBAL_SCENE_TEXTURE_HANDLE`] so
+/// every [`Q3EnhancedMaterial`] binds a valid `64×1` `Rgba16Float` image from frame 0 (#96).
+pub fn register_q3_global_scene_texture(app: &mut App) {
+    if let Some(mut images) = app.world_mut().get_resource_mut::<Assets<Image>>() {
+        let _ = images.insert(
+            &Q3_GLOBAL_SCENE_TEXTURE_HANDLE,
+            build_q3_global_scene_image(&Q3SharedUniforms::default()),
+        );
     }
 }
 
@@ -100,17 +231,25 @@ pub struct Q3SharedUniformSync {
     /// Set when [`Q3SharedUniforms::night_q`] changed since the last [`sync_shared_uniforms`].
     night_dirty: bool,
     initialized: bool,
+    /// Whether `Q3_FLAG_FOG_PASS` materials currently carry `fog_volumes_active = 1`.
+    has_fog_volumes_synced: bool,
     scratch: Vec<AssetId<Q3EnhancedMaterial>>,
 }
 
-/// Refreshes the shared uniforms from the fog / render cvar / night state and brings every
-/// material up to date with them. Materials added on later frames are patched individually by
-/// [`update_q3_materials_system`].
+/// Refreshes the single shared scene-global texture ([`Q3_GLOBAL_SCENE_TEXTURE_HANDLE`]) from
+/// fog / render cvar / night state (#96).
+///
+/// Water transitions, swimming depth updates, night fades, overbright adjustments, and wetness
+/// updates write only the 512-byte shared `Rgba16Float` texture in-place (zero material `get_mut`
+/// calls and zero bind group rebuilds). Per-material `fog_volumes_active` is touched only when a
+/// map transitions between zero and non-zero localized fog volumes so
+/// [`Q3EnhancedKey::FOG_VOLUMES`] keeps non-fog-volume maps on the lean shader permutation.
 pub(super) fn sync_shared_uniforms(
     sync: &mut Q3SharedUniformSync,
     fog: Option<&GlobalFogState>,
     render_cvars: Option<&RenderCvarState>,
     materials: &mut Assets<Q3EnhancedMaterial>,
+    images: Option<&mut Assets<Image>>,
 ) {
     let mut changed = std::mem::take(&mut sync.night_dirty);
     // `r_wolffog 0` skips `RB_FogPass`.
@@ -129,7 +268,6 @@ pub(super) fn sync_shared_uniforms(
             );
         }
         sync.shared.fog_volumes = volumes;
-        sync.shared.fog_generation = sync.shared.fog_generation.wrapping_add(1);
         changed = true;
     }
     let bits = render_cvars.map_or(0.0, |c| c.brightness.clamped().overbright_bits as f32);
@@ -158,28 +296,49 @@ pub(super) fn sync_shared_uniforms(
         sync.shared.water_surface_valid = water_surface_valid;
         changed = true;
     }
-    if sync.initialized && !changed && sync.shared.is_default() {
-        return;
-    }
+
+    let first_init = !sync.initialized;
     sync.initialized = true;
-    sync.scratch.clear();
-    sync.scratch.extend(
-        materials
-            .iter()
-            .filter(|(_, m)| sync.shared.needs_update(&m.extension.params))
-            .map(|(id, _)| id),
-    );
-    if !sync.scratch.is_empty() {
-        tracing::debug!(
-            materials = sync.scratch.len(),
-            fog_volumes = sync.shared.fog_volumes.len(),
-            overbright_bits = sync.shared.overbright_bits,
-            "synced shared material uniforms"
-        );
+
+    if (changed || first_init)
+        && let Some(images) = images
+    {
+        let bytes = sync.shared.encode_scene_texture_bytes();
+        if let Some(image) = images.get_mut(&Q3_GLOBAL_SCENE_TEXTURE_HANDLE) {
+            image.data = Some(bytes);
+        } else {
+            let _ = images.insert(
+                &Q3_GLOBAL_SCENE_TEXTURE_HANDLE,
+                build_q3_global_scene_image(&sync.shared),
+            );
+        }
     }
-    for id in sync.scratch.drain(..) {
-        if let Some(mut material) = materials.get_mut(id) {
-            sync.shared.apply(&mut material.extension.params);
+
+    let has_volumes = sync.shared.has_fog_volumes();
+    if has_volumes != sync.has_fog_volumes_synced || (first_init && has_volumes) {
+        sync.has_fog_volumes_synced = has_volumes;
+        sync.scratch.clear();
+        sync.scratch.extend(
+            materials
+                .iter()
+                .filter(|(_, m)| {
+                    m.extension.params.fog_volumes_active
+                        != sync.shared.fog_volumes_active_for(m.extension.params.flags)
+                })
+                .map(|(id, _)| id),
+        );
+        if !sync.scratch.is_empty() {
+            tracing::debug!(
+                materials = sync.scratch.len(),
+                fog_volumes = sync.shared.fog_volumes.len(),
+                "updated material fog-volume specialization flags"
+            );
+        }
+        for id in sync.scratch.drain(..) {
+            if let Some(mut material) = materials.get_mut(id) {
+                let target = sync.shared.fog_volumes_active_for(material.extension.params.flags);
+                material.extension.params.fog_volumes_active = target;
+            }
         }
     }
 }
@@ -188,7 +347,7 @@ pub(super) fn sync_shared_uniforms(
 /// switches and `noise` waves) and synchronizing preset exposure/water-quality/grading changes
 /// live. GPU-animated materials (`tcMod`, water, `sin`/`triangle`/`square`/`sawtooth` waves)
 /// read `globals.time` directly in `q3_enhanced.wgsl` and require zero CPU mutations per frame.
-/// Also keeps the shared fog-volume / overbright uniforms ([`Q3SharedUniforms`]) in sync.
+/// Also keeps the shared scene-global texture ([`Q3_GLOBAL_SCENE_TEXTURE_HANDLE`]) in sync (#96).
 #[allow(clippy::too_many_arguments)]
 pub fn update_q3_materials_system(
     (time, clock): (Res<Time>, Option<Res<crate::render::PresentationClock>>),
@@ -196,6 +355,7 @@ pub fn update_q3_materials_system(
     fog: Option<Res<GlobalFogState>>,
     render_cvars: Option<Res<RenderCvarState>>,
     mut materials: ResMut<Assets<Q3EnhancedMaterial>>,
+    mut images: Option<ResMut<Assets<Image>>>,
     mut material_events: MessageReader<AssetEvent<Q3EnhancedMaterial>>,
     mut animations: ResMut<Q3MaterialAnimations>,
     mut scratch_ids: Local<Vec<AssetId<Q3EnhancedMaterial>>>,
@@ -225,15 +385,19 @@ pub fn update_q3_materials_system(
             fog.as_deref(),
             render_cvars.as_deref(),
             &mut materials,
+            images.as_deref_mut(),
         );
-    } else if !shared.shared.is_default() && !scratch_ids.is_empty() {
-        // O(delta): only newly added materials need the current shared fog / overbright uniforms.
+    }
+    if shared.shared.has_fog_volumes() && !scratch_ids.is_empty() {
+        // O(delta): newly added `Q3_FLAG_FOG_PASS` materials pick up `Q3EnhancedKey::FOG_VOLUMES`.
         for id in scratch_ids.drain(..) {
             if let Some(m) = materials.get(id)
-                && shared.shared.needs_update(&m.extension.params)
+                && m.extension.params.fog_volumes_active
+                    != shared.shared.fog_volumes_active_for(m.extension.params.flags)
                 && let Some(mut mat) = materials.get_mut(id)
             {
-                shared.shared.apply(&mut mat.extension.params);
+                let target = shared.shared.fog_volumes_active_for(mat.extension.params.flags);
+                mat.extension.params.fog_volumes_active = target;
             }
         }
     }

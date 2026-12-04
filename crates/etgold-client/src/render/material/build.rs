@@ -813,6 +813,7 @@ pub fn build_q3_enhanced_material_with_pbr(
         ceiling_texture: None,
         deluxemap_texture: None,
         height_texture: inputs.height_texture,
+        global_scene_texture: Some(Q3_GLOBAL_SCENE_TEXTURE_HANDLE),
     };
 
     ExtendedMaterial { base, extension }

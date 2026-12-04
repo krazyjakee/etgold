@@ -598,6 +598,7 @@ pub fn prepare_canonical_pipeline_warmup_system(
                 ceiling_texture: None,
                 deluxemap_texture: None,
                 height_texture: with_pbr.then(|| height.clone()),
+                global_scene_texture: Some(super::material::Q3_GLOBAL_SCENE_TEXTURE_HANDLE),
             },
         }
     };

@@ -85,15 +85,16 @@ struct Q3EnhancedUniform {
     // x = time_sec, y = lightmap_scale, z = water_quality (0..1), w = emissive_boost
     runtime: vec4<f32>,
     flags: u32,
-    // Night lighting amount, 0..=65535 fixed point (`r_expNightLighting`, shared by all materials).
-    night_q: u32,
-    // Bevy-space Y elevation of the liquid surface above a submerged camera (valid when
-    // `fog_info.z > 0u && water_surface_valid != 0u`).
-    water_surface_y: f32,
-    water_surface_valid: u32,
+    // Non-zero when the map has localized BSP fog volumes (`LUMP_FOGS`) and this material receives
+    // `RB_FogPass` (`Q3_FLAG_FOG_PASS`); drives `Q3EnhancedKey::FOG_VOLUMES` (#96).
+    fog_volumes_active: u32,
+    // Water diagnostic view mode (0 = off, 1 = body, 2 = reflection, 3 = depth, 4 = foam).
+    water_debug: u32,
+    _pad0: u32,
     // CPU-evaluated base stage rgbGen (rgb) / alphaGen (a) multiplier
     base_color_mod: vec4<f32>,
-    // x = ET unit light scale (lightmap exposure), y = active layer count
+    // x = ET unit light scale (lightmap exposure), y = active layer count, z = reserved,
+    // w = stage clock offset (`remapShader` `timeOffset`)
     light_params: vec4<f32>,
     // distanceCull: x = outer, y = 1 / (outer - inner), z = alpha threshold
     fade_params: vec4<f32>,
@@ -136,10 +137,6 @@ struct Q3EnhancedUniform {
     base_tc_offset: vec4<f32>,
     // Stage extensions: [0] = base stage, [1..3] = layers 0..2
     stage_ext: array<Q3StageExt, 4>,
-    // x = active fog volume count, y = volume set generation, z = underwater medium (0..3),
-    // w = water diagnostic view mode (0 = off, 1 = body, 2 = reflection, 3 = depth, 4 = foam)
-    fog_info: vec4<u32>,
-    fog_volumes: array<Q3FogVolume, 8>,
 };
 
 // Localized BSP fog volume (id Tech 3 Z-up world space, `Q3FogVolumeUniform`).
@@ -292,16 +289,17 @@ const TAU: f32 = 6.28318530718;
 
 @if(BINDLESS) {
 struct Q3EnhancedBindings {
-    params: u32,            // 100
-    layer0_texture: u32,    // 101
-    layer0_sampler: u32,    // 102
-    layer1_texture: u32,    // 103
-    layer1_sampler: u32,    // 104
-    layer2_texture: u32,    // 105
-    layer2_sampler: u32,    // 106
-    ceiling_texture: u32,   // 107
-    deluxemap_texture: u32, // 108
-    height_texture: u32,    // 109
+    params: u32,               // 100
+    layer0_texture: u32,       // 101
+    layer0_sampler: u32,       // 102
+    layer1_texture: u32,       // 103
+    layer1_sampler: u32,       // 104
+    layer2_texture: u32,       // 105
+    layer2_sampler: u32,       // 106
+    ceiling_texture: u32,      // 107
+    deluxemap_texture: u32,    // 108
+    height_texture: u32,       // 109
+    global_scene_texture: u32, // 110
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
@@ -333,6 +331,57 @@ var q3_ceiling_texture: texture_2d<f32>;
 var q3_deluxemap_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(109)
 var q3_height_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(110)
+var q3_global_scene_texture: texture_2d<f32>;
+}
+
+// Shared `64x1` `Rgba16Float` scene-global texture readers (#96). Return safe defaults if only
+// Bevy's 1x1 white fallback texture is bound (e.g. before initial upload).
+// Col 0: (night, overbright_bits, underwater_medium, fog_volume_count).
+fn q3_scene_header0() -> vec4<f32> {
+@if(BINDLESS)
+    let scene_tex = bindless_textures_2d[q3_indices[q3_slot].global_scene_texture];
+@else
+    let scene_tex = q3_global_scene_texture;
+    if textureDimensions(scene_tex).x < 64u {
+        return vec4<f32>(0.0);
+    }
+    return textureLoad(scene_tex, vec2<i32>(0, 0), 0);
+}
+
+// Col 1: (water_surface_y_hi, water_surface_y_lo, water_surface_valid, wetness_scale).
+fn q3_scene_header1() -> vec4<f32> {
+@if(BINDLESS)
+    let scene_tex = bindless_textures_2d[q3_indices[q3_slot].global_scene_texture];
+@else
+    let scene_tex = q3_global_scene_texture;
+    if textureDimensions(scene_tex).x < 64u {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    return textureLoad(scene_tex, vec2<i32>(1, 0), 0);
+}
+
+// Unpacks localized BSP fog volume `index` from cols `2 + index * 6 .. +5` (double-f16 world
+// coordinates for 21-bit mantissa precision across +-65504 Quake units).
+@if(Q3_FOG_VOLUMES)
+fn q3_scene_fog_volume(index: u32) -> Q3FogVolume {
+@if(BINDLESS)
+    let scene_tex = bindless_textures_2d[q3_indices[q3_slot].global_scene_texture];
+@else
+    let scene_tex = q3_global_scene_texture;
+    let base = 2 + i32(index) * 6;
+    let t0 = textureLoad(scene_tex, vec2<i32>(base, 0), 0);
+    let t1 = textureLoad(scene_tex, vec2<i32>(base + 1, 0), 0);
+    let t2 = textureLoad(scene_tex, vec2<i32>(base + 2, 0), 0);
+    let t3 = textureLoad(scene_tex, vec2<i32>(base + 3, 0), 0);
+    let t4 = textureLoad(scene_tex, vec2<i32>(base + 4, 0), 0);
+    let t5 = textureLoad(scene_tex, vec2<i32>(base + 5, 0), 0);
+    return Q3FogVolume(
+        t0 + t1,
+        vec4<f32>(t2.xyz + t3.xyz, t2.w),
+        vec4<f32>(t4.xyz, t4.w + t3.w),
+        t5,
+    );
 }
 
 // Prepass / deferred view layout: globals live at binding 1 (`prepass_view_layout_*`), not at
@@ -405,14 +454,15 @@ fn q3_fog_image(st: vec2<f32>) -> f32 {
 // rgb = fog colour, a = blend alpha (0 outside every volume, or while the viewer is inside the
 // volume: the camera fog of `render/fog.rs` covers that case). CPU mirror: `brush_fog`.
 @if(Q3_FOG_VOLUMES)
-fn q3_brush_fog(pos_et: vec3<f32>, eye_et: vec3<f32>, forward_et: vec3<f32>) -> vec4<f32> {
-@if(BINDLESS)
-    let q3 = &q3_array[q3_data_idx];
-@else
-    let q3 = &q3_uniform;
-    let count = min((*q3).fog_info.x, 8u);
-    for (var i = 0u; i < count; i++) {
-        let v = (*q3).fog_volumes[i];
+fn q3_brush_fog(
+    count: u32,
+    pos_et: vec3<f32>,
+    eye_et: vec3<f32>,
+    forward_et: vec3<f32>,
+) -> vec4<f32> {
+    let n = min(count, 8u);
+    for (var i = 0u; i < n; i++) {
+        let v = q3_scene_fog_volume(i);
         if any(pos_et < v.mins.xyz - vec3<f32>(1.0)) || any(pos_et > v.maxs.xyz + vec3<f32>(1.0)) {
             continue;
         }
@@ -1528,10 +1578,6 @@ fn q3_noise2_grad(p: vec2<f32>) -> vec3<f32> {
 // Night lighting (`r_expNightLighting`): HDR glow gain at full night (1 + boost).
 const Q3_NIGHT_GLOW_BOOST: f32 = 1.6;
 
-fn q3_night_amount(q: u32) -> f32 {
-    return clamp(f32(q) / 65535.0, 0.0, 1.0);
-}
-
 // Per-window brightness / warmth of static lit windows on night maps: constant across one window
 // (base texture tile + facade plane), varying between windows and facades. ~10% of windows are
 // dimmed (curtains / lamp off) and a rare few flicker slowly (radio dial, failing bulb).
@@ -2454,7 +2500,11 @@ fn fragment(
     let q3 = &q3_uniform;
     let time_sec = q3_stage_time();
     let exp_flags = (*q3).exp_info.x;
-    let uw_medium = (*q3).fog_info.z;
+    let scene_h0 = q3_scene_header0();
+    let scene_night = clamp(scene_h0.x, 0.0, 1.0);
+    let scene_overbright = scene_h0.y;
+    let uw_medium = u32(max(scene_h0.z, 0.0) + 0.5);
+    let scene_fog_count = min(u32(max(scene_h0.w, 0.0) + 0.5), 8u);
     let uw_caustics_on = Q3_CAUSTICS_ENABLED
         && (*q3).runtime.z > 0.05
         && ((*q3).flags & Q3_FLAG_IS_WATER) == 0u
@@ -2754,7 +2804,7 @@ fn fragment(
     // signs) and emissive surfaces into HDR (> 1.0) so the night-only, high-threshold bloom picks
     // them up, with per-window variation on static vertical glow surfaces. Environment-mapped
     // "shine" layers are excluded (a daytime env reflection must not glow at night).
-    let night = q3_night_amount((*q3).night_q);
+    let night = scene_night;
     if night > 0.0
         && ((*q3).flags & (Q3_FLAG_ET_GAMMA_LIGHT | Q3_FLAG_NEEDS_ENV_UV | Q3_FLAG_IS_WATER)) == 0u
     {
@@ -2934,7 +2984,8 @@ fn fragment(
                     );
                 }
                 if exposed_f > 0.01 {
-                    let w_amt = up_mask * exposed_f * clamp((*q3).exp_params.z, 0.0, 1.0);
+                    let wetness_scale = clamp(q3_scene_header1().w, 0.0, 2.0);
+                    let w_amt = up_mask * exposed_f * clamp((*q3).exp_params.z * wetness_scale, 0.0, 1.0);
                     // Darken wet stone/dirt up to 16%; lower roughness to wet sheen and add
                     // ripple normals on PBR-lit surfaces only (#347).
                     pbr_input.material.base_color = vec4<f32>(
@@ -3100,7 +3151,7 @@ fn fragment(
     }
 
     // World-space underwater caustics on submerged floors, walls & props (active in Enhanced/Ultra
-    // whenever submerged via `fog_info.z`, boosted further by Visual Lab `r_expUnderwaterFx`).
+    // whenever submerged via `scene_h0.z`, boosted further by Visual Lab `r_expUnderwaterFx`).
     if uw_caustics_on && cam_dist < 896.0 {
         let water_q = (*q3).runtime.z;
         let vl_caust = select(1.0, 1.32, (exp_flags & Q3_EXP_UNDERWATER_CAUSTICS) != 0u);
@@ -3575,8 +3626,8 @@ fn fragment(
     // instead of 1. Non-baked surfaces (`identityLighting` = `1 / 2^bits`) are unchanged.
     var overbright_gain = 1.0;
     var overbright_lin = 1.0;
-    if (*q3).light_params.z != 0.0 {
-        overbright_gain = exp2((*q3).light_params.z);
+    if scene_overbright != 0.0 {
+        overbright_gain = exp2(scene_overbright);
         overbright_lin = pow(overbright_gain, 2.2);
     }
     if et_gamma_light {
@@ -3597,7 +3648,7 @@ fn fragment(
             albedo_g = q3_srgb_encode(albedo_g);
         }
         var lit_g = albedo_g * light_g;
-        if (*q3).light_params.z > 0.0 {
+        if scene_overbright > 0.0 {
             lit_g = min(lit_g, vec3<f32>(1.0)) * overbright_gain;
         }
 @if(Q3_MULTI_LAYER) {
@@ -4045,8 +4096,8 @@ fn fragment(
             }
         }
 
-        // Optional water diagnostic view (`fog_info.w`: 1 = body, 2 = reflection, 3 = depth, 4 = foam).
-        let water_debug = (*q3).fog_info.w;
+        // Optional water diagnostic view (`water_debug`: 1 = body, 2 = reflection, 3 = depth, 4 = foam).
+        let water_debug = (*q3).water_debug;
         if water_debug == 1u {
             col = water_body;
         } else if water_debug == 2u {
@@ -4141,15 +4192,21 @@ fn fragment(
         & (~pbr_types::STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT);
 @if(Q3_WATER)
     let skip_water_fog = ((*q3).flags & Q3_FLAG_IS_WATER) != 0u
-        && ((*q3).fog_info.w != 0u || (water_hq_active && water_from_below));
+        && ((*q3).water_debug != 0u || (water_hq_active && water_from_below));
 @if(!Q3_WATER)
     let skip_water_fog = false;
-    let clip_uw_fog = uw_medium > 0u && (*q3).water_surface_valid != 0u;
+    var water_surface_y = 0.0;
+    var clip_uw_fog = false;
+    if uw_medium > 0u {
+        let scene_h1 = q3_scene_header1();
+        water_surface_y = scene_h1.x + scene_h1.y;
+        clip_uw_fog = scene_h1.z > 0.5;
+    }
     if fog.mode != 0u && !skip_water_fog {
         if ((*q3).flags & Q3_FLAG_ADDITIVE_FOG) != 0u {
             let fog_alpha = q3_global_fog_alpha(
                 in.world_position.xyz,
-                (*q3).water_surface_y,
+                water_surface_y,
                 clip_uw_fog,
             );
             if any(fog_alpha > vec3<f32>(0.0)) {
@@ -4173,7 +4230,7 @@ fn fragment(
         } else if wants_global_fog {
             let fog_alpha = q3_global_fog_alpha(
                 in.world_position.xyz,
-                (*q3).water_surface_y,
+                water_surface_y,
                 clip_uw_fog,
             );
             if any(fog_alpha > vec3<f32>(0.0)) {
@@ -4194,10 +4251,10 @@ fn fragment(
 @if(!PREPASS_PIPELINE) {
 @if(Q3_FOG_VOLUMES) {
     // `RB_FogPass`: blend the volume's fog colour over the finished surface in display space.
-    if ((*q3).flags & Q3_FLAG_FOG_PASS) != 0u && (*q3).fog_info.x > 0u {
+    if ((*q3).flags & Q3_FLAG_FOG_PASS) != 0u && scene_fog_count > 0u {
         let eye_et = q3_bevy_to_et(view.world_position);
         let forward_et = q3_bevy_to_et(-q3_safe_normalize(view.world_from_view[2].xyz, vec3<f32>(0.0, 0.0, -1.0)));
-        let brush_fog = q3_brush_fog(pos_et, eye_et, forward_et);
+        let brush_fog = q3_brush_fog(scene_fog_count, pos_et, eye_et, forward_et);
         if ((*q3).flags & Q3_FLAG_FOG_ONLY) != 0u {
             // Stageless fog shader surface: nothing but the fog pass.
             out.color = vec4<f32>(q3_srgb_decode_fast(brush_fog.rgb), brush_fog.a);
