@@ -702,8 +702,64 @@ fn chassis_shape_from_frames(
     shape
 }
 
+/// For a chassis box whose sweep is `all_solid`, distinguish driving deeper into a blocking face
+/// from escaping out of it (or sliding parallel to a wall / resting on flat ground).
+///
+/// Returns a zero-fraction hit with the blocking plane normal when horizontal motion along `disp`
+/// stays embedded while the opposite direction clears into free space and `disp` pushes into that
+/// face.
+fn embedded_hit(
+    start: Vec3,
+    half: Vec3,
+    disp: Vec3,
+    world: &dyn CollisionWorld,
+    pass_entity_num: i32,
+) -> Option<ChassisHit> {
+    let horiz = Vec3::new(disp.x, disp.y, 0.0);
+    let horiz_len_sq = horiz.length_squared();
+    if horiz_len_sq <= 1e-8 {
+        return None;
+    }
+    let hdir = horiz / horiz_len_sq.sqrt();
+    let probe = half.x.max(half.y);
+    let fwd = world.trace_world_and_entities(
+        start,
+        start + hdir * probe,
+        -half,
+        half,
+        pass_entity_num,
+        MASK_PLAYERSOLID,
+        false,
+    );
+    if !fwd.all_solid {
+        return None;
+    }
+    let back_in = world.trace_world_and_entities(
+        start - hdir * probe,
+        start,
+        -half,
+        half,
+        pass_entity_num,
+        MASK_PLAYERSOLID,
+        false,
+    );
+    if back_in.start_solid || back_in.fraction >= 1.0 {
+        return None;
+    }
+    let normal = back_in.plane_normal;
+    let dot = disp.dot(normal);
+    if !dot.is_finite() || dot >= 0.0 {
+        return None;
+    }
+    Some(ChassisHit {
+        fraction: 0.0,
+        normal,
+    })
+}
+
 /// Sweep every chassis box (shifted by `offset`) by `disp`; returns the nearest blocking hit.
-/// Boxes already fully embedded (`all_solid`) are ignored so a wedged hull can drive out.
+/// Boxes already fully embedded (`all_solid`) allow escaping motion so a wedged hull can drive
+/// out, while still blocking motion that drives deeper into a solid face.
 fn sweep_chassis(
     shape: &ChassisShape,
     offset: Vec3,
@@ -725,7 +781,13 @@ fn sweep_chassis(
             MASK_PLAYERSOLID,
             false,
         );
-        if tr.all_solid || tr.fraction >= 1.0 {
+        if tr.all_solid {
+            if let Some(hit) = embedded_hit(start, b.half, disp, world, pass_entity_num) {
+                return Some(hit);
+            }
+            continue;
+        }
+        if tr.fraction >= 1.0 {
             continue;
         }
         let full_frac = tr.fraction * best_frac;
