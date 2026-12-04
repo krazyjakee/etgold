@@ -946,3 +946,26 @@ fn custom_jeep_definition_predicts_with_vmove_with_spec_and_populates_hud_and_se
         .expect("jeep passenger pose");
     assert!((pose.origin.y - (-14.0)).abs() < 1e-3, "{pose:?}");
 }
+
+#[test]
+fn seat_can_aim_follows_seat_weapons_not_vehicle_names() {
+    use super::predictor::seat_can_aim;
+    let reg = builtin_vehicle_registry();
+    let (_, tank) = reg.get_spec_by_name("tank").expect("tank");
+    assert!(seat_can_aim(tank, 0), "tank driver aims the main cannon");
+    assert!(seat_can_aim(tank, 1), "tank top MG gunner aims");
+    let (_, truck) = reg.get_spec_by_name("transport_truck").expect("truck");
+    assert!(!seat_can_aim(truck, 0), "truck driver has nothing to fire");
+    for (idx, seat) in truck.seats.iter().enumerate().skip(1) {
+        let idx = u8::try_from(idx).expect("seat index");
+        assert_eq!(seat_can_aim(truck, idx), seat.can_fire_personal_weapon);
+    }
+    assert!(!seat_can_aim(truck, 200), "missing seat");
+
+    let mut custom = truck.clone();
+    custom.seats[1].can_fire_personal_weapon = false;
+    assert!(!seat_can_aim(&custom, 1), "enclosed passenger");
+    custom.seats[1].role = SeatRole::Gunner;
+    custom.seats[1].weapon_slot = Some("top_mg".to_owned());
+    assert!(seat_can_aim(&custom, 1), "mounted weapon slot");
+}

@@ -402,6 +402,14 @@ fn sync_hud(
         hud.yaw_deg = predicted.viewangles.y.rem_euclid(360.0);
         hud.spread_px = cgame.viewmodel.crosshair_spread_radius;
         apply_feedback_state(hud, &snap.player_state, predicted, &cgame.state, t);
+        // Vehicle seats with nothing to aim (drivers, enclosed passengers) draw no crosshair.
+        if cgame
+            .prediction
+            .seated_vehicle()
+            .is_some_and(|s| !s.seat_can_aim())
+        {
+            hud.feedback.crosshair_suppressed = true;
+        }
         let latest = cgame.interpolator.next_snap().unwrap_or(snap);
         hud.feedback.snapshot_time_ms = latest.server_time;
         hud.feedback.lag_frame_offset_ms = Some(t - latest.server_time);
