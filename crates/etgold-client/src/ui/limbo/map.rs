@@ -83,6 +83,10 @@ pub(super) fn collect_territory_spawn_chips(
     let spectator = matches!(team, CgTeam::Spectator | CgTeam::Free);
     let mut chips = Vec::new();
     for region in regions {
+        // Regions disabled by the small-population layout never offer spawns.
+        if region.inactive {
+            continue;
+        }
         let owned_active = matches!(region.owner, CgTeam::Axis | CgTeam::Allies);
         let matches_team = if spectator {
             owned_active
@@ -588,7 +592,23 @@ mod tests {
             points_axis: 0,
             points_allies: 0,
             points_total: 1,
+            inactive: false,
         }
+    }
+
+    #[test]
+    fn territory_spawn_chips_skip_inactive_regions() {
+        let mut hq = sample_region(0, "Allied Base", CgTeam::Allies);
+        hq.is_hq_team = Some(CgTeam::Allies);
+        let mut radar = sample_region(1, "Radar Hill", CgTeam::Allies);
+        radar.inactive = true;
+        radar.has_forward_spawn = true;
+        radar.has_rally_point = true;
+
+        let chips = collect_territory_spawn_chips(&[hq, radar.clone()], CgTeam::Allies);
+        assert_eq!(chips.len(), 1);
+        assert_eq!(chips[0].kind, TerritorySpawnKind::Hq);
+        assert!(collect_territory_spawn_chips(&[radar], CgTeam::Spectator).is_empty());
     }
 
     #[test]

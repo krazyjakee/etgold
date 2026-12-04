@@ -84,6 +84,13 @@ pub(super) fn build_territory_dossier_sitrep(
         if r.is_hq_team.is_some() {
             continue;
         }
+        if r.inactive {
+            sector_lines.push(TerritorySitrepLine {
+                text: format!("{} — (inactive this round)", r.name.trim()),
+                urgent: false,
+            });
+            continue;
+        }
         let is_friendly = active_team && r.owner == viewer_team;
         if r.cut_off && (is_friendly || (!active_team && r.owner != CgTeam::Free)) {
             cutoff_warnings.push(format!(
@@ -796,6 +803,7 @@ mod tests {
                     points_axis: 1,
                     points_allies: 0,
                     points_total: 1,
+                    inactive: false,
                 },
                 TerritoryRegionView {
                     index: 1,
@@ -816,6 +824,7 @@ mod tests {
                     points_axis: 1,
                     points_allies: 0,
                     points_total: 1,
+                    inactive: false,
                 },
                 TerritoryRegionView {
                     index: 2,
@@ -836,6 +845,7 @@ mod tests {
                     points_axis: 1,
                     points_allies: 1,
                     points_total: 2,
+                    inactive: false,
                 },
             ],
             capture_points: vec![
