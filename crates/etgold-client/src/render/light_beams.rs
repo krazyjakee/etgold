@@ -14,7 +14,7 @@
 
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::light::NotShadowCaster;
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::mesh::{Indices, MeshTag, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
@@ -344,18 +344,41 @@ fn beam_hull_mesh(cone: &BeamCone) -> Mesh {
 /// GPU parameters of [`LightBeamMaterial`] (mirrors `LightBeamUniform` in `light_beam.wgsl`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect, ShaderType)]
 pub struct LightBeamUniform {
-    /// `xyz` = world-space centre of the lamp end, `w` = length.
+    /// `xyz` = mesh-local centre of the lamp end, `w` = length.
     pub origin: Vec4,
-    /// `xyz` = unit world-space direction of the light.
+    /// `xyz` = unit mesh-local direction of the light.
     pub axis: Vec4,
     /// `x` = lamp-end radius, `y` = radius slope, `z` = strength, `w` = peak radiance.
     pub shape: Vec4,
     /// `rgb` = linear lamp tint.
     pub color: Vec4,
-    /// `x` = global fog opacity at the lamp end, `y` = at the tip.
+    /// Fallback global fog opacity (`x` = lamp end, `y` = tip) when [`MeshTag`] is unavailable.
     pub fog: Vec4,
     /// `rgb` = display-space global fog colour.
     pub fog_color: Vec4,
+}
+
+/// Packs `(lamp, tip)` global fog opacities `[0, 1]` into a per-instance [`MeshTag`] (low 16 bits
+/// = lamp end, high 16 bits = tip end, 16-bit unorm) so moving the camera or spinning a searchlight
+/// never mutates `Assets<LightBeamMaterial>` (#97).
+#[must_use]
+pub fn pack_beam_fog_tag(lamp_alpha: f32, tip_alpha: f32) -> MeshTag {
+    let q = |a: f32| {
+        if a.is_finite() {
+            (a.clamp(0.0, 1.0) * 65_535.0).round() as u32
+        } else {
+            0
+        }
+    };
+    MeshTag::new(q(lamp_alpha) | (q(tip_alpha) << 16))
+}
+
+/// Unpacks `(lamp, tip)` global fog opacities from a [`MeshTag`] created by [`pack_beam_fog_tag`].
+#[must_use]
+pub fn unpack_beam_fog_tag(tag: MeshTag) -> (f32, f32) {
+    let lo = (tag.0 & 0xFFFF) as f32 / 65_535.0;
+    let hi = ((tag.0 >> 16) & 0xFFFF) as f32 / 65_535.0;
+    (lo, hi)
 }
 
 /// Additive material drawing one volumetric beam (see module docs).
@@ -384,13 +407,12 @@ impl Material for LightBeamMaterial {
     }
 }
 
-/// World-space uniform of `cone` placed by `transform`, without fog.
-fn beam_uniform(cone: &BeamCone, transform: &Transform) -> LightBeamUniform {
-    let origin = transform.transform_point(cone.origin);
-    let axis = (transform.rotation * cone.axis).normalize_or(Vec3::X);
+/// Mesh-local uniform of `cone` (world pose comes from `world_from_local` and fog alpha from
+/// per-instance [`MeshTag`] in `light_beam.wgsl`, #97).
+fn beam_uniform(cone: &BeamCone) -> LightBeamUniform {
     LightBeamUniform {
-        origin: origin.extend(cone.length),
-        axis: axis.extend(0.0),
+        origin: cone.origin.extend(cone.length),
+        axis: cone.axis.normalize_or(Vec3::X).extend(0.0),
         shape: Vec4::new(cone.radius, cone.slope, BEAM_STRENGTH, BEAM_PEAK),
         color: BEAM_COLOR.extend(1.0),
         fog: Vec4::ZERO,
@@ -402,7 +424,7 @@ fn beam_uniform(cone: &BeamCone, transform: &Transform) -> LightBeamUniform {
 /// fitted as `stock` (mesh-local space), to be spawned at the mover's `transform`.
 pub fn light_beam_bundle(
     stock: BeamCone,
-    transform: &Transform,
+    _transform: &Transform,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<LightBeamMaterial>,
 ) -> impl Bundle {
@@ -410,16 +432,21 @@ pub fn light_beam_bundle(
     (
         Mesh3d(meshes.add(beam_hull_mesh(&cone))),
         MeshMaterial3d(materials.add(LightBeamMaterial {
-            params: beam_uniform(&cone, transform),
+            params: beam_uniform(&cone),
         })),
+        MeshTag::new(0),
         LightBeam { cone },
         NotShadowCaster,
     )
 }
 
-/// `PostUpdate` (after the brush movers are posed): refreshes every beam's world-space cone
-/// and the global fog opacity at its two ends for the main camera.
+/// `PostUpdate` (after the brush movers are posed): packs each beam's global fog opacity at its
+/// two ends into per-instance [`MeshTag`] for the main camera, leaving [`LightBeamMaterial`]
+/// untouched as the camera moves or the beam spins (#97). Only global fog colour changes touch the
+/// material uniform.
+#[allow(clippy::type_complexity)]
 pub fn update_light_beams_system(
+    mut commands: Commands,
     fog: Res<GlobalFogState>,
     cameras: Query<
         &GlobalTransform,
@@ -429,7 +456,13 @@ pub fn update_light_beams_system(
             Without<MultiviewCamera>,
         ),
     >,
-    beams: Query<(&LightBeam, &Transform, &MeshMaterial3d<LightBeamMaterial>)>,
+    mut beams: Query<(
+        Entity,
+        &LightBeam,
+        &Transform,
+        &MeshMaterial3d<LightBeamMaterial>,
+        Option<&mut MeshTag>,
+    )>,
     mut materials: ResMut<Assets<LightBeamMaterial>>,
 ) {
     if beams.is_empty() {
@@ -437,30 +470,46 @@ pub fn update_light_beams_system(
     }
     let fog_spec = fog.effective();
     let camera = cameras.iter().next();
-    for (beam, transform, handle) in &beams {
-        let mut params = beam_uniform(&beam.cone, transform);
-        if let (Some(spec), Some(camera)) = (fog_spec.as_ref(), camera) {
-            let eye = camera.translation();
-            let forward = camera.forward().as_vec3();
-            let lamp = params.origin.truncate();
-            let tip = lamp + params.axis.truncate() * beam.cone.length;
-            let alpha = |p: Vec3| global_fog_alpha(spec, (p - eye).dot(forward));
-            params.fog = Vec4::new(alpha(lamp), alpha(tip), 0.0, 0.0);
+    let target_fog_color = match (fog_spec.as_ref(), camera) {
+        (Some(spec), Some(_)) => {
             let color = if spec.color.is_finite() {
                 spec.color.clamp(Vec3::ZERO, Vec3::ONE)
             } else {
                 Vec3::ZERO
             };
-            params.fog_color = color.extend(1.0);
+            color.extend(1.0)
         }
-        if !params.origin.is_finite() || !params.axis.is_finite() {
-            continue;
+        _ => Vec4::ZERO,
+    };
+
+    for (entity, beam, transform, handle, mesh_tag) in &mut beams {
+        let fog_tag = if let (Some(spec), Some(camera)) = (fog_spec.as_ref(), camera) {
+            let eye = camera.translation();
+            let forward = camera.forward().as_vec3();
+            let lamp = transform.transform_point(beam.cone.origin);
+            let axis = (transform.rotation * beam.cone.axis).normalize_or(Vec3::X);
+            let tip = lamp + axis * beam.cone.length;
+            if lamp.is_finite() && tip.is_finite() {
+                let alpha = |p: Vec3| global_fog_alpha(spec, (p - eye).dot(forward));
+                pack_beam_fog_tag(alpha(lamp), alpha(tip))
+            } else {
+                MeshTag::new(0)
+            }
+        } else {
+            MeshTag::new(0)
+        };
+        if let Some(mut tag) = mesh_tag {
+            tag.set_if_neq(fog_tag);
+        } else if fog_tag.0 != 0 {
+            commands.entity(entity).insert(fog_tag);
         }
-        if materials.get(&handle.0).is_some_and(|m| m.params == params) {
-            continue;
-        }
-        if let Some(mut material) = materials.get_mut(&handle.0) {
-            material.params = params;
+
+        if materials
+            .get(&handle.0)
+            .is_some_and(|m| m.params.fog_color != target_fog_color)
+            && let Some(mut material) = materials.get_mut(&handle.0)
+        {
+            material.params.fog_color = target_fog_color;
         }
     }
 }
@@ -591,5 +640,102 @@ mod tests {
         assert!(!is_light_beam_shader(
             lib.get("textures/sfx/beam_wall").unwrap()
         ));
+    }
+
+    #[test]
+    fn beam_fog_tag_round_trips_and_clamps_endpoints() {
+        let tag = pack_beam_fog_tag(0.25, 0.75);
+        let (lamp, tip) = unpack_beam_fog_tag(tag);
+        assert!((lamp - 0.25).abs() < 1e-4, "lamp={lamp}");
+        assert!((tip - 0.75).abs() < 1e-4, "tip={tip}");
+
+        assert_eq!(unpack_beam_fog_tag(pack_beam_fog_tag(-1.0, 2.5)), (0.0, 1.0));
+        assert_eq!(
+            unpack_beam_fog_tag(pack_beam_fog_tag(f32::NAN, f32::INFINITY)),
+            (0.0, 0.0)
+        );
+        assert!(LIGHT_BEAM_SHADER_SOURCE.contains("mesh_functions::get_tag(in.instance_index)"));
+        assert!(
+            LIGHT_BEAM_SHADER_SOURCE
+                .contains("mesh_functions::get_world_from_local(in.instance_index)")
+        );
+    }
+
+    #[test]
+    fn camera_movement_and_beam_rotation_update_mesh_tag_without_mutating_material() {
+        use super::super::fog::FogSpec;
+
+        #[derive(Resource, Default)]
+        struct MaterialMutated(bool);
+
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<LightBeamMaterial>>()
+            .init_resource::<MaterialMutated>()
+            .insert_resource(GlobalFogState {
+                map: FogSpec::from_fog_parms(&etgold_shader::FogParms {
+                    color: Vec3::new(0.2, 0.3, 0.4),
+                    depth_for_opaque: 2000.0,
+                }),
+                ..default()
+            })
+            .add_systems(
+                Update,
+                (
+                    update_light_beams_system,
+                    |mats: Res<Assets<LightBeamMaterial>>, mut flag: ResMut<MaterialMutated>| {
+                        flag.0 = mats.is_changed();
+                    },
+                )
+                    .chain(),
+            );
+
+        let cam = app
+            .world_mut()
+            .spawn((
+                Camera3d::default(),
+                GlobalTransform::from(Transform::from_xyz(0.0, 0.0, 500.0)),
+            ))
+            .id();
+
+        let cone = BeamCone {
+            origin: Vec3::new(0.0, 0.0, 0.0),
+            axis: Vec3::NEG_Z,
+            length: 400.0,
+            radius: 12.0,
+            slope: 0.03,
+        };
+        let bundle = {
+            let world = app.world_mut();
+            let mut meshes = Assets::<Mesh>::default();
+            let mut mats = world.resource_mut::<Assets<LightBeamMaterial>>();
+            light_beam_bundle(cone, &Transform::IDENTITY, &mut meshes, &mut mats)
+        };
+        let beam = app.world_mut().spawn((bundle, Transform::IDENTITY)).id();
+
+        // Frame 1 initializes fog_color on the material and packs fog alpha into MeshTag.
+        app.update();
+        let initial_tag = *app.world().get::<MeshTag>(beam).expect("MeshTag");
+        let (lamp0, tip0) = unpack_beam_fog_tag(initial_tag);
+        assert!(lamp0 > 0.0 && tip0 > lamp0, "lamp0={lamp0}, tip0={tip0}");
+
+        // Frame 2: moving the camera and spinning the beam updates MeshTag with zero material mutation.
+        app.world_mut()
+            .entity_mut(cam)
+            .insert(GlobalTransform::from(Transform::from_xyz(0.0, 0.0, 1100.0)));
+        app.world_mut()
+            .entity_mut(beam)
+            .insert(Transform::from_rotation(Quat::from_rotation_y(0.6)));
+        app.update();
+
+        assert!(
+            !app.world().resource::<MaterialMutated>().0,
+            "moving camera and rotating beam must never call Assets<LightBeamMaterial>::get_mut"
+        );
+        let moved_tag = *app.world().get::<MeshTag>(beam).expect("MeshTag");
+        assert_ne!(
+            moved_tag, initial_tag,
+            "per-instance MeshTag must reflect the new camera depth"
+        );
     }
 }

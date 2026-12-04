@@ -3,11 +3,12 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use bevy::asset::AssetId;
+use bevy::asset::{AssetId, RenderAssetUsages, uuid_handle};
 use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 
 use super::*;
-use crate::render::lighting::{multiply_srgb_colors, quantize_lightgrid_color};
+use crate::render::lighting::{f32_to_f16_bits, multiply_srgb_colors, quantize_lightgrid_color};
 
 /// Returns `true` if a [`Q3EnhancedMaterial`] receives per-instance BSP lightgrid lighting (not
 /// unlit, additive, fullbright or emissive). Mirrors `ModelMaterial::receives_lightgrid`.
@@ -16,6 +17,50 @@ pub fn q3_receives_lightgrid(material: &Q3EnhancedMaterial) -> bool {
     !material.base.unlit
         && material.base.alpha_mode != AlphaMode::Add
         && (material.extension.params.flags & (Q3_FLAG_FULLBRIGHT | Q3_FLAG_IS_EMISSIVE)) == 0
+}
+
+/// Returns `true` if a [`Q3EnhancedMaterial`] can receive per-instance directional lightgrid data
+/// via `MeshTag` -> [`ModelMaterialCache::LIGHTGRID_TABLE_TEXTURE_HANDLE`] (bound at
+/// `deluxemap_texture`, `@binding(108)`, #97). Excludes unlit/fullbright/emissive materials,
+/// lightmapped/deluxemapped world surfaces, and shaders that use `MeshTag` for `rgbGen`/`alphaGen
+/// entity`.
+#[must_use]
+pub fn q3_supports_instanced_lightgrid(material: &Q3EnhancedMaterial) -> bool {
+    let params = &material.extension.params;
+    let entity_mask = Q3_EXT_RGB_ENTITY
+        | Q3_EXT_RGB_ONE_MINUS_ENTITY
+        | Q3_EXT_ALPHA_ENTITY
+        | Q3_EXT_ALPHA_ONE_MINUS_ENTITY;
+    let uses_entity_tag = (params.stage_ext[0].modes.x
+        | params.stage_ext[1].modes.x
+        | params.stage_ext[2].modes.x
+        | params.stage_ext[3].modes.x)
+        & entity_mask
+        != 0;
+    q3_receives_lightgrid(material)
+        && !uses_entity_tag
+        && (params.flags & Q3_FLAG_HAS_LIGHTMAP) == 0
+        && (params.exp_info.w & Q3_DELUXE_ACTIVE) == 0
+        && material.extension.deluxemap_texture.is_none()
+}
+
+#[inline]
+fn sanitize_lg_f16(v: f32) -> u16 {
+    if v.is_finite() {
+        f32_to_f16_bits(v.clamp(-65_504.0, 65_504.0))
+    } else {
+        0
+    }
+}
+
+#[inline]
+fn write_lg_texel(bytes: &mut [u8], texel_idx: usize, rgba: [f32; 4]) {
+    let off = texel_idx * 8;
+    for (i, v) in rgba.into_iter().enumerate() {
+        let le = sanitize_lg_f16(v).to_le_bytes();
+        bytes[off + i * 2] = le[0];
+        bytes[off + i * 2 + 1] = le[1];
+    }
 }
 
 /// Returns `true` if a [`StandardMaterial`] receives per-instance BSP lightgrid lighting.
@@ -225,12 +270,16 @@ pub struct ModelMaterialCache {
     standard_templates: HashMap<String, Handle<StandardMaterial>>,
     q3_variants:
         HashMap<(AssetId<Q3EnhancedMaterial>, LightgridVariantKey), Handle<Q3EnhancedMaterial>>,
+    /// Single shared per-instance directional lightgrid variant per template (#97): cloned at
+    /// most once per shader template so moving `LightgridLit` entities share one immutable
+    /// material handle and fetch per-instance irradiance via `MeshTag`.
+    q3_instanced_variants: HashMap<AssetId<Q3EnhancedMaterial>, Handle<Q3EnhancedMaterial>>,
     standard_variants:
         HashMap<(AssetId<StandardMaterial>, LightgridVariantKey), Handle<StandardMaterial>>,
     placeholder: Option<(Handle<Mesh>, Handle<StandardMaterial>)>,
-    /// Reverse index of [`Self::q3_templates`] / [`Self::q3_variants`]: the template key
-    /// (shader name) and, for variants, the lightgrid key of every cached material (#286
-    /// `remapShader` on model surfaces).
+    /// Reverse index of [`Self::q3_templates`] / [`Self::q3_variants`] /
+    /// [`Self::q3_instanced_variants`]: the template key (shader name) and, for keyed variants,
+    /// the lightgrid key of every cached material (#286 `remapShader` on model surfaces).
     q3_sources: HashMap<AssetId<Q3EnhancedMaterial>, (String, Option<LightgridVariantKey>)>,
     /// Standalone [`Q3EnhancedMaterial`] templates (e.g. `.glb` PBR overrides, #36) registered
     /// for `remapShader` tracking without colliding with `.md3` shader names in
@@ -241,11 +290,38 @@ pub struct ModelMaterialCache {
     /// during long matches while avoiding repeated scans when active variants genuinely exceed
     /// the soft limit.
     prune_threshold: usize,
+    /// Root entity -> 1-based slot index (`1..1024`) in [`Self::LIGHTGRID_TABLE_TEXTURE_HANDLE`].
+    lightgrid_entity_slots: HashMap<Entity, u16>,
+    /// Reverse slot ownership table (`slot -> owning root entity`).
+    lightgrid_slot_owners: Vec<Option<Entity>>,
+    /// Reclaimed free 1-based slot indices ready for immediate reuse.
+    lightgrid_free_slots: Vec<u16>,
+    /// Next never-used 1-based slot index (`0` = uninitialized; first allocated slot is `1`).
+    lightgrid_next_slot: u16,
+    /// CPU shadow bytes (`64 × 64 × 8` bytes) backing [`Self::LIGHTGRID_TABLE_TEXTURE_HANDLE`].
+    lightgrid_table_bytes: Vec<u8>,
+    /// Set when [`Self::lightgrid_table_bytes`] has unuploaded edits for `Assets<Image>`.
+    lightgrid_table_dirty: bool,
 }
 
 impl ModelMaterialCache {
     /// Soft ceiling on cached lightgrid variants before an immediate prune is triggered (#344).
     pub const VARIANT_SOFT_LIMIT: usize = 512;
+    /// Stable UUID handle of the shared `64×64` `Rgba16Float` per-instance lightgrid table
+    /// texture (#97). Bound at `Q3EnhancedExtension::deluxemap_texture` (`@binding(108)`) on
+    /// [`Self::q3_instanced_variant`] materials and indexed by each mesh's `MeshTag` slot.
+    pub const LIGHTGRID_TABLE_TEXTURE_HANDLE: Handle<Image> =
+        uuid_handle!("e7601d00-93a1-4b22-8f64-000000001107");
+    /// Width (in `Rgba16Float` texels) of [`Self::LIGHTGRID_TABLE_TEXTURE_HANDLE`] (`16` slots/row).
+    pub const LIGHTGRID_TABLE_WIDTH: u32 = 64;
+    /// Height (in rows) of [`Self::LIGHTGRID_TABLE_TEXTURE_HANDLE`].
+    pub const LIGHTGRID_TABLE_HEIGHT: u32 = 64;
+    /// Total slots in [`Self::LIGHTGRID_TABLE_TEXTURE_HANDLE`] (slot `0` = untagged fallback;
+    /// slots `1..1024` = active dynamic `LightgridLit` roots).
+    pub const LIGHTGRID_TABLE_MAX_SLOTS: usize = 1024;
+    /// Total byte length of [`Self::LIGHTGRID_TABLE_TEXTURE_HANDLE`] (`64 × 64 × 8`).
+    const LIGHTGRID_TABLE_BYTES_LEN: usize =
+        (Self::LIGHTGRID_TABLE_WIDTH as usize) * (Self::LIGHTGRID_TABLE_HEIGHT as usize) * 8;
 
     fn effective_prune_threshold(&self) -> usize {
         self.prune_threshold.max(Self::VARIANT_SOFT_LIMIT)
@@ -352,6 +428,181 @@ impl ModelMaterialCache {
         handle
     }
 
+    /// Single shared per-instance directional lightgrid material for `template` (#97).
+    ///
+    /// Clones `template` at most once per shader template (never per entity or per lightgrid
+    /// bucket): enables `Q3_EXP_DIR_LIGHTGRID`, binds [`Self::LIGHTGRID_TABLE_TEXTURE_HANDLE`]
+    /// at `deluxemap_texture` (`@binding(108)`), and sets `exp_lg_dir.w = 1.0` so
+    /// `q3_enhanced.wgsl` loads per-instance `(ambient, directed, dir, grad)` indexed by
+    /// `MeshTag`. Returns `None` when `template` cannot use instanced lightgrid (e.g. unlit,
+    /// fullbright, lightmapped, or uses `MeshTag` for `rgbGen`/`alphaGen entity`), letting
+    /// callers fall back to [`Self::q3_variant`].
+    pub fn q3_instanced_variant(
+        &mut self,
+        template: &Handle<Q3EnhancedMaterial>,
+        materials: &mut Assets<Q3EnhancedMaterial>,
+        animations: &mut Q3MaterialAnimations,
+    ) -> Option<Handle<Q3EnhancedMaterial>> {
+        if let Some(handle) = self.q3_instanced_variants.get(&template.id()) {
+            return Some(handle.clone());
+        }
+        let source = materials.get(template)?;
+        if !q3_supports_instanced_lightgrid(source) {
+            return None;
+        }
+        let mut variant = source.clone();
+        let params = &mut variant.extension.params;
+        params.exp_info.x |= Q3_EXP_DIR_LIGHTGRID;
+        params.exp_lg_ambient = Vec4::new(0.25, 0.25, 0.25, 1.0);
+        params.exp_lg_directed = Vec4::new(0.25, 0.25, 0.25, params.exp_lg_directed.w);
+        params.exp_lg_dir = Vec4::new(0.0, 1.0, 0.0, 1.0);
+        params.exp_lg_grad = Vec4::ZERO;
+        variant.extension.deluxemap_texture = Some(Self::LIGHTGRID_TABLE_TEXTURE_HANDLE);
+        let handle = materials.add(variant);
+        animations.clone_entry(template, &handle);
+        if let Some((name, _)) = self.q3_sources.get(&template.id()) {
+            let name = name.clone();
+            self.q3_sources.insert(handle.id(), (name, None));
+        }
+        self.q3_instanced_variants.insert(template.id(), handle.clone());
+        Some(handle)
+    }
+
+    /// Returns the 1-based per-instance lightgrid table slot currently assigned to `root`, if any.
+    #[must_use]
+    pub fn lightgrid_slot_for(&self, root: Entity) -> Option<u16> {
+        self.lightgrid_entity_slots.get(&root).copied()
+    }
+
+    /// Number of dynamic roots currently holding a slot in [`Self::LIGHTGRID_TABLE_TEXTURE_HANDLE`].
+    #[must_use]
+    pub fn active_lightgrid_slot_count(&self) -> usize {
+        self.lightgrid_entity_slots.len()
+    }
+
+    /// Number of cached single-per-template instanced lightgrid materials (#97).
+    #[must_use]
+    pub fn instanced_variant_count(&self) -> usize {
+        self.q3_instanced_variants.len()
+    }
+
+    /// Allocates (or returns the existing) 1-based slot index (`1..1024`) for `root`, or `None`
+    /// if all 1,023 slots are currently occupied.
+    fn allocate_lightgrid_slot(&mut self, root: Entity) -> Option<u16> {
+        if let Some(&slot) = self.lightgrid_entity_slots.get(&root) {
+            return Some(slot);
+        }
+        let slot = if let Some(reused) = self.lightgrid_free_slots.pop() {
+            reused
+        } else {
+            let next = self.lightgrid_next_slot.max(1);
+            if usize::from(next) >= Self::LIGHTGRID_TABLE_MAX_SLOTS {
+                return None;
+            }
+            self.lightgrid_next_slot = next + 1;
+            next
+        };
+        let idx = usize::from(slot);
+        if self.lightgrid_slot_owners.len() <= idx {
+            self.lightgrid_slot_owners.resize(idx + 1, None);
+        }
+        self.lightgrid_slot_owners[idx] = Some(root);
+        self.lightgrid_entity_slots.insert(root, slot);
+        Some(slot)
+    }
+
+    /// Writes `root`'s directional lightgrid irradiance into its slot in the shared `64×64`
+    /// `Rgba16Float` instance table, allocating a slot on first use (#97). Returns `None` only if
+    /// all 1,023 slots are simultaneously live.
+    pub fn upsert_lightgrid_slot(
+        &mut self,
+        root: Entity,
+        ambient: Vec3,
+        directed: Vec3,
+        dir_bevy: Vec3,
+        grad_bevy: Vec3,
+        hull_radius: f32,
+    ) -> Option<u16> {
+        let slot = self.allocate_lightgrid_slot(root)?;
+        if self.lightgrid_table_bytes.len() != Self::LIGHTGRID_TABLE_BYTES_LEN {
+            self.lightgrid_table_bytes.resize(Self::LIGHTGRID_TABLE_BYTES_LEN, 0);
+        }
+        let base_texel = usize::from(slot) * 4;
+        let dir = dir_bevy.normalize_or(Vec3::Y);
+        write_lg_texel(
+            &mut self.lightgrid_table_bytes,
+            base_texel,
+            [ambient.x, ambient.y, ambient.z, 1.0],
+        );
+        write_lg_texel(
+            &mut self.lightgrid_table_bytes,
+            base_texel + 1,
+            [directed.x, directed.y, directed.z, 0.0],
+        );
+        write_lg_texel(
+            &mut self.lightgrid_table_bytes,
+            base_texel + 2,
+            [dir.x, dir.y, dir.z, 0.0],
+        );
+        write_lg_texel(
+            &mut self.lightgrid_table_bytes,
+            base_texel + 3,
+            [grad_bevy.x, grad_bevy.y, grad_bevy.z, hull_radius],
+        );
+        self.lightgrid_table_dirty = true;
+        Some(slot)
+    }
+
+    /// Returns slots owned by despawned entities back to the free list so long matches never
+    /// exhaust the 1,023-slot instance table.
+    pub fn reclaim_dead_lightgrid_slots(&mut self, mut is_alive: impl FnMut(Entity) -> bool) {
+        for (idx, owner_slot) in self.lightgrid_slot_owners.iter_mut().enumerate().skip(1) {
+            if let Some(entity) = *owner_slot
+                && !is_alive(entity)
+            {
+                *owner_slot = None;
+                self.lightgrid_entity_slots.remove(&entity);
+                self.lightgrid_free_slots.push(idx as u16);
+            }
+        }
+    }
+
+    /// Uploads dirty per-instance lightgrid table edits into `Assets<Image>` at
+    /// [`Self::LIGHTGRID_TABLE_TEXTURE_HANDLE`] (in-place copy without reallocating the image
+    /// buffer once created, #97).
+    pub fn flush_lightgrid_table_image(&mut self, images: Option<&mut Assets<Image>>) {
+        if !self.lightgrid_table_dirty
+            || self.lightgrid_table_bytes.len() != Self::LIGHTGRID_TABLE_BYTES_LEN
+        {
+            return;
+        }
+        let Some(images) = images else {
+            return;
+        };
+        self.lightgrid_table_dirty = false;
+        if let Some(image) = images.get_mut(&Self::LIGHTGRID_TABLE_TEXTURE_HANDLE)
+            && let Some(data) = image.data.as_mut()
+            && data.len() == Self::LIGHTGRID_TABLE_BYTES_LEN
+        {
+            data.copy_from_slice(&self.lightgrid_table_bytes);
+        } else {
+            let mut image = Image::new(
+                Extent3d {
+                    width: Self::LIGHTGRID_TABLE_WIDTH,
+                    height: Self::LIGHTGRID_TABLE_HEIGHT,
+                    depth_or_array_layers: 1,
+                },
+                TextureDimension::D2,
+                self.lightgrid_table_bytes.clone(),
+                TextureFormat::Rgba16Float,
+                RenderAssetUsages::all(),
+            );
+            image.texture_descriptor.usage =
+                TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
+            let _ = images.insert(&Self::LIGHTGRID_TABLE_TEXTURE_HANDLE, image);
+        }
+    }
+
     /// Shared lightgrid variant of a [`StandardMaterial`] `template` for `key`.
     pub fn standard_variant(
         &mut self,
@@ -416,12 +667,14 @@ impl ModelMaterialCache {
             }
         }
         self.q3_variants.retain(|_, h| in_use(h));
+        self.q3_instanced_variants.retain(|_, h| in_use(h));
         self.standard_variants.retain(|_, h| in_use(h));
         self.remap_templates.retain(in_use);
         let live: HashSet<AssetId<Q3EnhancedMaterial>> = self
             .q3_templates
             .values()
             .chain(self.q3_variants.values())
+            .chain(self.q3_instanced_variants.values())
             .chain(self.remap_templates.iter())
             .map(Handle::id)
             .collect();
@@ -433,5 +686,133 @@ impl ModelMaterialCache {
     /// Drops every cached handle (map change / disconnect).
     pub fn clear(&mut self) {
         *self = Self::default();
+    }
+}
+
+#[cfg(test)]
+mod instanced_tests {
+    use super::*;
+
+    fn decode_slot(image: &Image, slot: u16) -> [Vec4; 4] {
+        let data = image.data.as_ref().expect("lightgrid table bytes");
+        let base_texel = usize::from(slot) * 4;
+        std::array::from_fn(|t| {
+            let off = (base_texel + t) * 8;
+            let ch = |i: usize| {
+                let bits = u16::from_le_bytes([data[off + i * 2], data[off + i * 2 + 1]]);
+                super::super::sync::f16_bits_to_f32(bits)
+            };
+            Vec4::new(ch(0), ch(1), ch(2), ch(3))
+        })
+    }
+
+    #[test]
+    fn instanced_lightgrid_variant_shares_one_material_and_round_trips_table_slots() {
+        let mut q3 = Assets::<Q3EnhancedMaterial>::default();
+        let mut images = Assets::<Image>::default();
+        let mut anims = Q3MaterialAnimations::default();
+        let mut cache = ModelMaterialCache::default();
+
+        let template = q3.add(Q3EnhancedMaterial::default());
+        cache.insert_q3_template("models/players/soldier/body", template.clone());
+
+        let inst_a = cache
+            .q3_instanced_variant(&template, &mut q3, &mut anims)
+            .expect("lit Q3 template supports instanced lightgrid");
+        let inst_b = cache
+            .q3_instanced_variant(&template, &mut q3, &mut anims)
+            .expect("second lookup reuses same instanced handle");
+        assert_eq!(inst_a, inst_b);
+        assert_ne!(inst_a, template);
+        assert_eq!(cache.variant_count(), 0);
+        assert_eq!(cache.instanced_variant_count(), 1);
+        assert_eq!(
+            cache.q3_source(inst_a.id()),
+            Some(("models/players/soldier/body", None))
+        );
+
+        let mat = q3.get(&inst_a).expect("instanced material");
+        assert_ne!(mat.extension.params.exp_info.x & Q3_EXP_DIR_LIGHTGRID, 0);
+        assert_eq!(mat.extension.params.exp_lg_dir.w, 1.0);
+        assert_eq!(
+            mat.extension.deluxemap_texture,
+            Some(ModelMaterialCache::LIGHTGRID_TABLE_TEXTURE_HANDLE)
+        );
+
+        // Entity-colour shaders keep MeshTag for shaderRGBA and fall back cleanly.
+        let mut ent_mat = Q3EnhancedMaterial::default();
+        ent_mat.extension.params.stage_ext[0].modes.x = Q3_EXT_RGB_ENTITY;
+        let ent_template = q3.add(ent_mat);
+        assert!(
+            cache
+                .q3_instanced_variant(&ent_template, &mut q3, &mut anims)
+                .is_none()
+        );
+
+        // Allocate slots, flush into the shared Rgba16Float table, and reclaim dead entities.
+        let mut world = World::new();
+        let e1 = world.spawn_empty().id();
+        let e2 = world.spawn_empty().id();
+        let e3 = world.spawn_empty().id();
+
+        let s1 = cache
+            .upsert_lightgrid_slot(
+                e1,
+                Vec3::new(0.2, 0.25, 0.3),
+                Vec3::new(0.8, 0.7, 0.5),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::ZERO,
+                0.0,
+            )
+            .expect("slot 1");
+        let s2 = cache
+            .upsert_lightgrid_slot(
+                e2,
+                Vec3::new(0.05, 0.06, 0.07),
+                Vec3::new(0.1, 0.12, 0.14),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.002, 0.0, -0.001),
+                128.0,
+            )
+            .expect("slot 2");
+        assert_ne!(s1, s2);
+        assert!(s1 > 0 && s2 > 0);
+
+        cache.flush_lightgrid_table_image(Some(&mut images));
+        let img = images
+            .get(&ModelMaterialCache::LIGHTGRID_TABLE_TEXTURE_HANDLE)
+            .expect("table image");
+        assert_eq!(
+            img.texture_descriptor.size.width,
+            ModelMaterialCache::LIGHTGRID_TABLE_WIDTH
+        );
+        assert_eq!(
+            img.texture_descriptor.size.height,
+            ModelMaterialCache::LIGHTGRID_TABLE_HEIGHT
+        );
+        let d1 = decode_slot(img, s1);
+        assert!((d1[0].truncate() - Vec3::new(0.2, 0.25, 0.3)).length() < 2e-3);
+        assert_eq!(d1[0].w, 1.0);
+        assert!((d1[1].truncate() - Vec3::new(0.8, 0.7, 0.5)).length() < 2e-3);
+        assert!((d1[2].truncate() - Vec3::Y).length() < 2e-3);
+
+        let d2 = decode_slot(img, s2);
+        assert!((d2[3].w - 128.0).abs() < 1e-2);
+
+        // Reclaiming despawned entity e1 recycles its slot for e3.
+        cache.reclaim_dead_lightgrid_slots(|e| e != e1);
+        assert_eq!(cache.lightgrid_slot_for(e1), None);
+        let s3 = cache
+            .upsert_lightgrid_slot(
+                e3,
+                Vec3::splat(0.4),
+                Vec3::splat(0.5),
+                Vec3::Y,
+                Vec3::ZERO,
+                0.0,
+            )
+            .expect("reused slot");
+        assert_eq!(s3, s1);
+        assert!(Q3_ENHANCED_SHADER_SOURCE.contains("fn q3_load_lightgrid("));
     }
 }

@@ -424,6 +424,50 @@ fn q3_entity_color(instance_index: u32) -> vec4<f32> {
     return c;
 }
 
+struct Q3LightgridSample {
+    ambient: vec4<f32>,
+    directed: vec4<f32>,
+    dir: vec4<f32>,
+    grad: vec4<f32>,
+};
+
+// Loads per-instance directional lightgrid irradiance from the shared `64x64` `Rgba16Float` table
+// bound at `deluxemap_texture` (`@binding(108)`) when `exp_lg_dir.w > 0.5` and the mesh carries a
+// non-zero `MeshTag` slot (`1..1024`), falling back to the material's uniform fields (#97).
+fn q3_load_lightgrid(instance_index: u32) -> Q3LightgridSample {
+@if(BINDLESS)
+    let q3 = &q3_array[q3_data_idx];
+@else
+    let q3 = &q3_uniform;
+    var sample = Q3LightgridSample(
+        (*q3).exp_lg_ambient,
+        (*q3).exp_lg_directed,
+        (*q3).exp_lg_dir,
+        (*q3).exp_lg_grad,
+    );
+@if(VERTEX_OUTPUT_INSTANCE_INDEX) {
+    if (*q3).exp_lg_dir.w > 0.5 && ((*q3).exp_info.w & Q3_DELUXE_ACTIVE) == 0u {
+        let slot = mesh_functions::get_tag(instance_index);
+        if slot > 0u && slot < 1024u {
+@if(BINDLESS)
+            let lg_tex = bindless_textures_2d[q3_indices[q3_slot].deluxemap_texture];
+@else
+            let lg_tex = q3_deluxemap_texture;
+            let dims = textureDimensions(lg_tex);
+            if dims.x >= 64u && dims.y >= 64u {
+                let col = i32((slot & 15u) * 4u);
+                let row = i32(slot >> 4u);
+                sample.ambient = textureLoad(lg_tex, vec2<i32>(col, row), 0);
+                sample.directed = textureLoad(lg_tex, vec2<i32>(col + 1, row), 0);
+                sample.dir = textureLoad(lg_tex, vec2<i32>(col + 2, row), 0);
+                sample.grad = textureLoad(lg_tex, vec2<i32>(col + 3, row), 0);
+            }
+        }
+    }
+}
+    return sample;
+}
+
 // ET `R_CreateFogImage` texel (16x16; S = distance, T = depth), as an alpha in [0, 1].
 fn q3_fog_texel(x: i32, y: i32) -> f32 {
     if x <= 0 {
@@ -3480,67 +3524,73 @@ fn fragment(
         // irradiance gradients across large hulls so vehicles and dishes transition smoothly
         // across sunlight/shadow boundaries.
         var lg_lum = -1.0;
-        if (exp_flags & Q3_EXP_DIR_LIGHTGRID) != 0u && (*q3).exp_lg_ambient.a > 0.5 {
-            let lg_dir = q3_safe_normalize((*q3).exp_lg_dir.xyz, vec3<f32>(0.0, 1.0, 0.0));
-            // Per-fragment 3D hull irradiance gradient relative to the mesh instance origin (#12).
-            var lg_spatial_scale = 1.0;
-            let hull_radius = (*q3).exp_lg_grad.w;
-            if hull_radius > 0.5 {
+        if (exp_flags & Q3_EXP_DIR_LIGHTGRID) != 0u {
+            var lg_inst = 0u;
+@if(VERTEX_OUTPUT_INSTANCE_INDEX)
+            lg_inst = in.instance_index;
+            let lg = q3_load_lightgrid(lg_inst);
+            if lg.ambient.a > 0.5 {
+                let lg_dir = q3_safe_normalize(lg.dir.xyz, vec3<f32>(0.0, 1.0, 0.0));
+                // Per-fragment 3D hull irradiance gradient relative to the mesh instance origin (#12).
+                var lg_spatial_scale = 1.0;
+                let hull_radius = lg.grad.w;
+                if hull_radius > 0.5 {
 @if(VERTEX_OUTPUT_INSTANCE_INDEX) {
-                let mesh_origin = mesh_functions::get_world_from_local(in.instance_index)[3].xyz;
-                let delta = clamp(
-                    in.world_position.xyz - mesh_origin,
-                    vec3<f32>(-hull_radius),
-                    vec3<f32>(hull_radius),
-                );
-                lg_spatial_scale = clamp(1.0 + dot((*q3).exp_lg_grad.xyz, delta), 0.35, 1.85);
+                    let mesh_origin = mesh_functions::get_world_from_local(in.instance_index)[3].xyz;
+                    let delta = clamp(
+                        in.world_position.xyz - mesh_origin,
+                        vec3<f32>(-hull_radius),
+                        vec3<f32>(hull_radius),
+                    );
+                    lg_spatial_scale = clamp(1.0 + dot(lg.grad.xyz, delta), 0.35, 1.85);
 }
-            }
-            // Enforce readable minimum combat silhouette floor (`0.038` linear ~= `0.22` sRGB)
-            // even on the shadowed side of a spatial gradient.
-            let lg_amb = max((*q3).exp_lg_ambient.rgb * lg_spatial_scale, vec3<f32>(0.038));
-            let lg_dir_col = (*q3).exp_lg_directed.rgb * lg_spatial_scale;
-            // Clamped Lambert (`RB_CalcDiffuseColor`) so shadow faces stay deep and saturated
-            // instead of washing out under a half-Lambert floor.
-            let ndl = clamp(dot(pbr_input.N, lg_dir), 0.0, 1.0);
-            let lg_is_unlit = (pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u
-                || et_gamma_light;
-            if lg_is_unlit {
-                // Viewmodels (`unlit = true`) and Classic gamma-lit paths modulate albedo directly.
-                let lg_diffuse = clamp(
-                    lg_amb + lg_dir_col * ndl,
-                    vec3<f32>(0.045),
-                    vec3<f32>(1.0),
-                );
-                pbr_input.material.base_color = vec4<f32>(
-                    pbr_input.material.base_color.rgb * lg_diffuse,
-                    pbr_input.material.base_color.a,
-                );
-            } else {
-                // Lit PBR dynamic models (characters, vehicles, crates, props): feed the BSP
-                // lightgrid irradiance volume as diffuse GI in the exact same exposure space as
-                // baked BSP wall lightmaps, and suppress Bevy's flat `GlobalAmbientLight`
-                // (matching `ambient.affects_lightmapped_meshes = false` on lightmapped walls)
-                // so dark uniform/vehicle paint colors never wash out in bunkers.
-                use_lg_irradiance = true;
-                pbr_input.diffuse_occlusion = vec3<f32>(0.0);
-                lg_local_baked = lg_amb + lg_dir_col * 0.5;
-                lg_lum = dot(lg_local_baked, vec3<f32>(0.2126, 0.7152, 0.0722));
-                // Subtle hemisphere bounce preserves 3D upper/lower form in shadow without lifting
-                // shadows into a flat ambient veil.
-                let hemi_bounce = mix(0.88, 1.08, clamp(pbr_input.N.y * 0.5 + 0.5, 0.0, 1.0));
-                // Couple lightgrid directed light with real-time CSM sun (#12): when `lg_dir`
-                // aligns with `q3map_sun` outdoors, weight `lg_directed` conservatively to avoid
-                // double-counting direct sunlight; for indoor lamps perpendicular/opposed to the
-                // sun, preserve fuller baked directionality. Classic SDR relies on baked directed.
-                var dir_weight = 0.52;
-                if ((*q3).flags & Q3_FLAG_SDR_GRADING) != 0u {
-                    dir_weight = 0.82;
-                } else if (*q3).exp_sun_dir.w > 0.5 {
-                    let sun_align = clamp(dot(lg_dir, (*q3).exp_sun_dir.xyz), 0.0, 1.0);
-                    dir_weight = mix(0.72, 0.36, sun_align);
                 }
-                lg_irradiance = lg_amb * hemi_bounce + lg_dir_col * (dir_weight * ndl);
+                // Enforce readable minimum combat silhouette floor (`0.038` linear ~= `0.22` sRGB)
+                // even on the shadowed side of a spatial gradient.
+                let lg_amb = max(lg.ambient.rgb * lg_spatial_scale, vec3<f32>(0.038));
+                let lg_dir_col = lg.directed.rgb * lg_spatial_scale;
+                // Clamped Lambert (`RB_CalcDiffuseColor`) so shadow faces stay deep and saturated
+                // instead of washing out under a half-Lambert floor.
+                let ndl = clamp(dot(pbr_input.N, lg_dir), 0.0, 1.0);
+                let lg_is_unlit = (pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u
+                    || et_gamma_light;
+                if lg_is_unlit {
+                    // Viewmodels (`unlit = true`) and Classic gamma-lit paths modulate albedo directly.
+                    let lg_diffuse = clamp(
+                        lg_amb + lg_dir_col * ndl,
+                        vec3<f32>(0.045),
+                        vec3<f32>(1.0),
+                    );
+                    pbr_input.material.base_color = vec4<f32>(
+                        pbr_input.material.base_color.rgb * lg_diffuse,
+                        pbr_input.material.base_color.a,
+                    );
+                } else {
+                    // Lit PBR dynamic models (characters, vehicles, crates, props): feed the BSP
+                    // lightgrid irradiance volume as diffuse GI in the exact same exposure space as
+                    // baked BSP wall lightmaps, and suppress Bevy's flat `GlobalAmbientLight`
+                    // (matching `ambient.affects_lightmapped_meshes = false` on lightmapped walls)
+                    // so dark uniform/vehicle paint colors never wash out in bunkers.
+                    use_lg_irradiance = true;
+                    pbr_input.diffuse_occlusion = vec3<f32>(0.0);
+                    lg_local_baked = lg_amb + lg_dir_col * 0.5;
+                    lg_lum = dot(lg_local_baked, vec3<f32>(0.2126, 0.7152, 0.0722));
+                    // Subtle hemisphere bounce preserves 3D upper/lower form in shadow without lifting
+                    // shadows into a flat ambient veil.
+                    let hemi_bounce = mix(0.88, 1.08, clamp(pbr_input.N.y * 0.5 + 0.5, 0.0, 1.0));
+                    // Couple lightgrid directed light with real-time CSM sun (#12): when `lg_dir`
+                    // aligns with `q3map_sun` outdoors, weight `lg_directed` conservatively to avoid
+                    // double-counting direct sunlight; for indoor lamps perpendicular/opposed to the
+                    // sun, preserve fuller baked directionality. Classic SDR relies on baked directed.
+                    var dir_weight = 0.52;
+                    if ((*q3).flags & Q3_FLAG_SDR_GRADING) != 0u {
+                        dir_weight = 0.82;
+                    } else if (*q3).exp_sun_dir.w > 0.5 {
+                        let sun_align = clamp(dot(lg_dir, (*q3).exp_sun_dir.xyz), 0.0, 1.0);
+                        dir_weight = mix(0.72, 0.36, sun_align);
+                    }
+                    lg_irradiance = lg_amb * hemi_bounce + lg_dir_col * (dir_weight * ndl);
+                }
             }
         }
 
