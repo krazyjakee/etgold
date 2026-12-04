@@ -7,11 +7,11 @@ concrete plinth sunk to Z = -24u so sloped hilltop terrain never gaps).
 
 Footprint & openings match `crates/etgold-modkit/src/showcase/props.rs` exactly:
 - Main bunker body: X = -192..+192 (384u), Y = -160..+160 (320u), wall thickness 40u
-- Interior cavity:  X = -152..+152 (304u), Y = -120..+120 (240u), floor Z = 0, ceiling Z = 112
+- Interior cavity:  X = -152..+152 (304u), Y = -120..+120 (240u), floor Z = 4, ceiling Z = 112
 - Overhanging roof: X = -208..+208 (416u), Y = -176..+176 (352u), Z = 112..128 (bevelled)
 - Front (-Y) twin firing slits: x = -150..-30 and x = +30..+150 (120w), Z = 56..84
 - Side (+/-X) firing slits:     y = -48..+48 (96w), Z = 56..84
-- Rear (+Y) entrance doorway:   x = -140..-60 (80w), Z = 0..104
+- Rear (+Y) entrance doorway:   x = -140..-60 (80w), Z = 4..104 (100u clear height)
 - Rear L-shaped blast wall:
     * Back shield:      X = -192..-8,   Y = 232..264, Z = -24..112
     * West return wing: X = -192..-160, Y = 160..232, Z = -24..112
@@ -60,12 +60,13 @@ ROOF_X = HALF_X + OVERHANG  # 208.0 -> 416u total X
 ROOF_Y = HALF_Y + OVERHANG  # 176.0
 
 SINK_Z = -24.0          # Sunk plinth underside
-FLOOR_Z = 0.0           # Interior & blast vestibule floor level
+FLOOR_Z = 4.0           # Interior & blast vestibule floor level (raised 4u above Z=0 terrain)
 SLIT_Z0 = 56.0          # Firing slit bottom sill
 SLIT_Z1 = 84.0          # Firing slit top lintel (28u clear height)
-DOOR_Z1 = 104.0         # Rear doorway clear height
+DOOR_Z1 = 104.0         # Rear doorway clear height (100u clear above FLOOR_Z)
 WALL_TOP_Z = 112.0      # Wall & blast wall top / interior ceiling
 ROOF_TOP_Z = 128.0      # Bevelled overhanging roof slab top
+RAMP_LEN = 12.0         # Concrete threshold ramp at open +X vestibule entrance (-8..+4)
 
 CORNER_CH = 20.0        # 45-deg vertical chamfer on outer bunker corners
 ROOF_CH = 26.0          # 45-deg chamfer on overhanging roof slab corners
@@ -297,6 +298,41 @@ class MaterialMeshAccumulator:
         tmp.faces.new([v0, v3, v4, v1])
         tmp.faces.new([v1, v4, v5, v2])
         tmp.faces.new([v0, v2, v5, v3])
+        self._merge_temp(tmp, units_per_tile=units_per_tile)
+
+    def add_ramp_x(
+        self,
+        x_high: float,
+        x_low: float,
+        y0: float,
+        y1: float,
+        z_bot: float,
+        z_high: float,
+        z_low: float,
+        *,
+        units_per_tile: float = 96.0,
+    ) -> None:
+        """Closed 6-face concrete ramp prism sloping along X from (x_high, z_high) to (x_low, z_low)."""
+        xa, xb = min(x_high, x_low), max(x_high, x_low)
+        za = z_high if x_high < x_low else z_low
+        zb = z_low if x_high < x_low else z_high
+        tmp = bmesh.new()
+        v = [
+            tmp.verts.new((xa, y0, z_bot)),
+            tmp.verts.new((xb, y0, z_bot)),
+            tmp.verts.new((xb, y1, z_bot)),
+            tmp.verts.new((xa, y1, z_bot)),
+            tmp.verts.new((xa, y0, za)),
+            tmp.verts.new((xb, y0, zb)),
+            tmp.verts.new((xb, y1, zb)),
+            tmp.verts.new((xa, y1, za)),
+        ]
+        tmp.faces.new([v[0], v[3], v[2], v[1]])  # bottom
+        tmp.faces.new([v[4], v[5], v[6], v[7]])  # sloped top
+        tmp.faces.new([v[0], v[1], v[5], v[4]])  # -Y
+        tmp.faces.new([v[2], v[3], v[7], v[6]])  # +Y
+        tmp.faces.new([v[0], v[4], v[7], v[3]])  # -X
+        tmp.faces.new([v[1], v[2], v[6], v[5]])  # +X
         self._merge_temp(tmp, units_per_tile=units_per_tile)
 
     def build_object(self) -> bpy.types.Object | None:
@@ -572,8 +608,8 @@ def build_roof_assembly(
         # Instead, place the corbel at Z = 108..112 as exterior drip bands outside +/-192 and +/-160:
         # Front (-Y) corbel strip
         trim.add_box(-HALF_X + CORNER_CH, HALF_X - CORNER_CH, -HALF_Y - 7.0, -HALF_Y, 108.0, WALL_TOP_Z, bevel_width=1.0)
-        # Rear (+Y) corbel strip (stops at x = -160 where west blast wing joins)
-        trim.add_box(BLAST_WING_X1, HALF_X - CORNER_CH, HALF_Y, HALF_Y + 7.0, 108.0, WALL_TOP_Z, bevel_width=1.0)
+        # Rear (+Y) corbel strip (starts clear of west blast wing coping cap at x = -158.5)
+        trim.add_box(BLAST_WING_X1 + 1.5, HALF_X - CORNER_CH, HALF_Y, HALF_Y + 7.0, 108.0, WALL_TOP_Z, bevel_width=1.0)
         # East (+X) corbel strip
         trim.add_box(HALF_X, HALF_X + 7.0, -HALF_Y + CORNER_CH, HALF_Y - CORNER_CH, 108.0, WALL_TOP_Z, bevel_width=1.0)
         # West (-X) corbel strip
@@ -716,21 +752,37 @@ def build_blast_wall(
             cap_z0, WALL_TOP_Z, bevel_width=1.2, units_per_tile=96.0,
         )
 
-        # Exterior plinth skirt along the outer faces of the L-shaped blast wall
-        # Outer west face (x = -197..-192, y = 160..264) & outer rear face (x = -192..-4, y = 264..269)
-        plinth_blast_bot = chamfered_rect(
-            BLAST_X0 - 5.0, BLAST_X1 + 4.0, BLAST_SHIELD_Y0, BLAST_Y1 + 5.0,
-            0.0, 2.0, 4.0, BLAST_CH + 2.0,
+        # Exterior plinth skirt strictly OUTSIDE the outer faces of the L-shaped blast wall
+        # (zero overlap at Y = 232 or Z = -24 with the blast shield!)
+        pl_z_mid = 3.0
+        pl_z_top = 6.5
+        # West outer strip (X = -197..-192, Y = 160..252)
+        wall.add_box(BLAST_X0 - 5.0, BLAST_X0, BLAST_Y0, BLAST_Y1 - BLAST_CH, SINK_Z, pl_z_mid, units_per_tile=128.0)
+        trim.add_box(
+            BLAST_X0 - 5.0, BLAST_X0, BLAST_Y0, BLAST_Y1 - BLAST_CH,
+            pl_z_mid, pl_z_top, bevel_width=1.0, units_per_tile=96.0,
         )
-        plinth_blast_top = chamfered_rect(
-            BLAST_X0 - 2.0, BLAST_X1 + 1.5, BLAST_SHIELD_Y0, BLAST_Y1 + 2.0,
-            0.0, 1.5, 3.0, BLAST_CH + 0.8,
+        # Rear-West chamfered corner plinth wedge (strictly outside the 45-deg corner chamfer)
+        blast_corner_bot = [
+            (BLAST_X0 - 5.0, BLAST_Y1 - BLAST_CH),
+            (BLAST_X0, BLAST_Y1 - BLAST_CH),
+            (BLAST_X0 + BLAST_CH, BLAST_Y1),
+            (BLAST_X0 + BLAST_CH, BLAST_Y1 + 5.0),
+        ]
+        blast_corner_top = [
+            (BLAST_X0 - 3.5, BLAST_Y1 - BLAST_CH),
+            (BLAST_X0, BLAST_Y1 - BLAST_CH),
+            (BLAST_X0 + BLAST_CH, BLAST_Y1),
+            (BLAST_X0 + BLAST_CH, BLAST_Y1 + 3.5),
+        ]
+        wall.add_poly_extrude(blast_corner_bot, SINK_Z, pl_z_mid, units_per_tile=128.0)
+        trim.add_frustum_poly(blast_corner_bot, blast_corner_top, pl_z_mid, pl_z_top, units_per_tile=96.0)
+        # Rear (+Y) outer strip (X = -180..-11, Y = 264..269)
+        wall.add_box(BLAST_X0 + BLAST_CH, BLAST_X1 - 3.0, BLAST_Y1, BLAST_Y1 + 5.0, SINK_Z, pl_z_mid, units_per_tile=128.0)
+        trim.add_box(
+            BLAST_X0 + BLAST_CH, BLAST_X1 - 3.0, BLAST_Y1, BLAST_Y1 + 5.0,
+            pl_z_mid, pl_z_top, bevel_width=1.0, units_per_tile=96.0,
         )
-        wall.add_poly_extrude(plinth_blast_bot, SINK_Z, 2.0, units_per_tile=128.0)
-        trim.add_frustum_poly(plinth_blast_bot, plinth_blast_top, 2.0, 5.0, units_per_tile=96.0)
-
-        wall.add_box(BLAST_X0 - 5.0, BLAST_X0, BLAST_Y0, BLAST_SHIELD_Y0, SINK_Z, 2.0, units_per_tile=128.0)
-        trim.add_box(BLAST_X0 - 5.0, BLAST_X0, BLAST_Y0, BLAST_SHIELD_Y0, 2.0, 5.0, bevel_width=1.0, units_per_tile=96.0)
 
         # Form-tie dimples on the blast wall
         for bx in (-152.0, -104.0, -56.0, -24.0):
@@ -741,8 +793,14 @@ def build_blast_wall(
             for bz in (28.0, 68.0, 96.0):
                 add_form_tie_dimple(trim, metal, (BLAST_X0, by, bz), "-X")
 
-    # Blast vestibule paved stone floor (Z = -24..0) for smooth walk-in entry
+    # Blast vestibule paved stone floor (Z = -24..FLOOR_Z) + smooth concrete entry ramp on +X (-8..+4)
     floor.add_box(BLAST_WING_X1, BLAST_X1, BLAST_Y0, BLAST_SHIELD_Y0, SINK_Z, FLOOR_Z, units_per_tile=96.0)
+    trim.add_ramp_x(
+        BLAST_X1, BLAST_X1 + RAMP_LEN,
+        BLAST_Y0, BLAST_SHIELD_Y0,
+        SINK_Z, FLOOR_Z, 0.5,
+        units_per_tile=96.0,
+    )
 
 
 def build_lod0(preview_manifest: dict[str, dict]) -> None:
@@ -842,15 +900,15 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
     add_embrasure_trim_y(trim, sy0, sy1, SLIT_Z0, SLIT_Z1, HALF_X, INNER_X, +1.0)
 
     # -----------------------------------------------------------------------
-    # 4. Rear wall (+Y, Y = +120..+160) with doorway at x = -140..-60, Z = 0..104
+    # 4. Rear wall (+Y, Y = +120..+160) with doorway at x = -140..-60, Z = FLOOR_Z..104
     # -----------------------------------------------------------------------
+    # Split cleanly around doorway WITHOUT duplicating the below-door threshold box (owned by `floor`)!
     dx0, dx1 = DOOR_X
-    add_wall_layer_x(
-        wall, -INNER_X, INNER_X, INNER_Y, HALF_Y, SINK_Z, WALL_TOP_Z,
-        [(dx0, dx1, FLOOR_Z, DOOR_Z1)],
-    )
-    # Stepped concrete doorway frame surround (proud on exterior +Y face)
-    trim.add_box(dx0 - 6.0, dx1 + 6.0, HALF_Y, HALF_Y + 3.0, DOOR_Z1, WALL_TOP_Z - 1.5, units_per_tile=96.0)
+    wall.add_box(-INNER_X, dx0, INNER_Y, HALF_Y, SINK_Z, WALL_TOP_Z, units_per_tile=128.0)
+    wall.add_box(dx0, dx1, INNER_Y, HALF_Y, DOOR_Z1, WALL_TOP_Z, units_per_tile=128.0)
+    wall.add_box(dx1, INNER_X, INNER_Y, HALF_Y, SINK_Z, WALL_TOP_Z, units_per_tile=128.0)
+    # Stepped concrete doorway frame surround (proud on exterior +Y face, stops cleanly under Z=108 corbel)
+    trim.add_box(dx0 - 6.0, dx1 + 6.0, HALF_Y, HALF_Y + 3.0, DOOR_Z1, 108.0, units_per_tile=96.0)
     trim.add_box(dx0 - 6.0, dx0, HALF_Y, HALF_Y + 2.5, FLOOR_Z, DOOR_Z1, units_per_tile=96.0)
     trim.add_box(dx1, dx1 + 6.0, HALF_Y, HALF_Y + 2.5, FLOOR_Z, DOOR_Z1, units_per_tile=96.0)
     # Heavy steel armored door jamb plate & blast-door hinge pintles
@@ -862,12 +920,12 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
         metal.add_cylinder((dx0 - 3.0, HALF_Y + 4.5, hz), 1.6, 1.6, 8.5, segments=8, units_per_tile=32.0)
 
     # -----------------------------------------------------------------------
-    # 5. Grounded concrete plinth footing around exterior perimeter (Z = -24..+5)
+    # 5. Grounded concrete plinth footing around exterior perimeter (Z = -24..+6.5)
     # -----------------------------------------------------------------------
     # Built as exterior skirting bands so interior floor & doorway stay 100% open
     pl_out = 6.0
-    pl_z_mid = 2.0
-    pl_z_top = 5.5
+    pl_z_mid = 3.0
+    pl_z_top = 6.5
     # Front plinth skirt (including chamfered corners)
     front_pl_bot = [
         (-HALF_X - pl_out, -HALF_Y + CORNER_CH),
@@ -889,9 +947,10 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
     # East straight plinth
     wall.add_box(HALF_X, HALF_X + pl_out, -HALF_Y + CORNER_CH, HALF_Y - CORNER_CH, SINK_Z, pl_z_mid)
     trim.add_box(HALF_X - 0.5, HALF_X + pl_out, -HALF_Y + CORNER_CH, HALF_Y - CORNER_CH, pl_z_mid, pl_z_top, bevel_width=1.2, units_per_tile=96.0)
-    # Rear straight plinth (only east of doorway: x = -54..+172 so doorway stays completely flush!)
-    wall.add_box(dx1 + 6.0, HALF_X - CORNER_CH, HALF_Y, HALF_Y + pl_out, SINK_Z, pl_z_mid)
-    trim.add_box(dx1 + 6.0, HALF_X - CORNER_CH, HALF_Y - 0.5, HALF_Y + pl_out, pl_z_mid, pl_z_top, bevel_width=1.2, units_per_tile=96.0)
+    # Rear straight plinth (starts east of vestibule ramp at x = +4..+172 so vestibule & ramp stay 100% clear!)
+    rear_pl_x0 = BLAST_X1 + RAMP_LEN
+    wall.add_box(rear_pl_x0, HALF_X - CORNER_CH, HALF_Y, HALF_Y + pl_out, SINK_Z, pl_z_mid)
+    trim.add_box(rear_pl_x0, HALF_X - CORNER_CH, HALF_Y - 0.5, HALF_Y + pl_out, pl_z_mid, pl_z_top, bevel_width=1.2, units_per_tile=96.0)
     # Chamfered corner plinth wedges (FW, FE, RE)
     c_diag = pl_out * 0.7071
     for corner_bot, corner_top in [
@@ -957,10 +1016,10 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
     trim.add_box(-INNER_X + 2.0, INNER_X - 2.0, shelf_y0, shelf_y1, 42.0, 46.0, units_per_tile=96.0)
     for cx in (-132.0, -66.0, 0.0, 66.0, 132.0):
         trim.add_corbel_y(cx - 4.0, cx + 4.0, shelf_y0, shelf_y1 - 1.5, 30.0, 42.0, units_per_tile=96.0)
-    # Dark steel edge wear rail & twin MG rest plates centered under the front firing slits
-    metal.add_box(-INNER_X + 3.0, INNER_X - 3.0, shelf_y1 - 1.2, shelf_y1 + 0.4, 44.2, 46.2, units_per_tile=48.0)
+    # Dark steel edge wear rail & twin MG rest plates cleanly proud of shelf top (Z = 46.0)
+    metal.add_box(-INNER_X + 3.0, INNER_X - 3.0, shelf_y1 - 1.2, shelf_y1 + 0.4, 44.2, 46.6, units_per_tile=48.0)
     for mx in (-90.0, 90.0):
-        metal.add_box(mx - 12.0, mx + 12.0, shelf_y0 + 1.5, shelf_y1 - 1.5, 45.9, 46.7, units_per_tile=32.0)
+        metal.add_box(mx - 12.0, mx + 12.0, shelf_y0 + 1.5, shelf_y1 - 1.5, 46.0, 47.0, units_per_tile=32.0)
 
     # -----------------------------------------------------------------------
     # 7. Exterior formwork tie-rod dimples (authentic Regelbau concrete detail)
@@ -1010,10 +1069,22 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
         pts = [(x, y, z0) for x, y in poly_xy] + [(x, y, z1) for x, y in poly_xy]
         prop_lib.add_col_hull(label, pts, surface="")
 
-    # Floor slabs (Z = -24..0)
+    # Floor slabs (Z = -24..FLOOR_Z) + smooth walk-in vestibule threshold ramp
     col_box_bounds("floor_interior", -INNER_X, INNER_X, -INNER_Y, INNER_Y, SINK_Z, FLOOR_Z)
     col_box_bounds("floor_threshold", dx0, dx1, INNER_Y, HALF_Y, SINK_Z, FLOOR_Z)
     col_box_bounds("floor_vestibule", BLAST_WING_X1, BLAST_X1, BLAST_Y0, BLAST_SHIELD_Y0, SINK_Z, FLOOR_Z)
+    ramp_x0, ramp_x1 = BLAST_X1, BLAST_X1 + RAMP_LEN
+    ramp_pts = [
+        (ramp_x0, BLAST_Y0, SINK_Z),
+        (ramp_x1, BLAST_Y0, SINK_Z),
+        (ramp_x1, BLAST_SHIELD_Y0, SINK_Z),
+        (ramp_x0, BLAST_SHIELD_Y0, SINK_Z),
+        (ramp_x0, BLAST_Y0, FLOOR_Z),
+        (ramp_x1, BLAST_Y0, 0.5),
+        (ramp_x1, BLAST_SHIELD_Y0, 0.5),
+        (ramp_x0, BLAST_SHIELD_Y0, FLOOR_Z),
+    ]
+    prop_lib.add_col_hull("floor_vestibule_ramp", ramp_pts, surface="")
 
     # Front wall (Y = -160..-120, Z = -24..112) split cleanly around twin slits (-150..-30, +30..+150, Z = 56..84)
     col_poly_prism(
@@ -1083,18 +1154,18 @@ def build_lod1(preview_manifest: dict[str, dict]) -> None:
     floor = MaterialMeshAccumulator("bunker_lod1_floor", mats["floor"])
     metal = MaterialMeshAccumulator("bunker_lod1_metal", mats["metal"])
 
-    # Closed chamfered main bunker body (Z = -24..112)
-    body_poly = chamfered_rect(-HALF_X, HALF_X, -HALF_Y, HALF_Y, CORNER_CH, CORNER_CH, CORNER_CH, 0.0)
-    wall.add_poly_extrude(body_poly, SINK_Z, WALL_TOP_Z, units_per_tile=128.0)
-
-    # Simplified plinth band (Z = -24..+5)
+    # Simplified plinth band (Z = -24..+6.5) + closed chamfered main bunker body resting cleanly on top (Z = 6.5..112)
+    pl_top = 6.5
     plinth_poly = chamfered_rect(-HALF_X - 5.0, HALF_X + 5.0, -HALF_Y - 5.0, HALF_Y + 5.0, CORNER_CH + 1.5, CORNER_CH + 1.5, CORNER_CH + 1.5, 0.0)
-    trim.add_poly_extrude(plinth_poly, SINK_Z, 5.0, units_per_tile=128.0)
+    trim.add_poly_extrude(plinth_poly, SINK_Z, pl_top, units_per_tile=128.0)
+
+    body_poly = chamfered_rect(-HALF_X, HALF_X, -HALF_Y, HALF_Y, CORNER_CH, CORNER_CH, CORNER_CH, 0.0)
+    wall.add_poly_extrude(body_poly, pl_top, WALL_TOP_Z, units_per_tile=128.0)
 
     # Simplified firing slit frames + dark slit cards so silhouette reads identically at distance
     for sx0, sx1 in FRONT_SLITS:
         trim.add_box(sx0 - 12.0, sx1 + 12.0, -HALF_Y - 2.5, -HALF_Y, SLIT_Z0 - 12.0, SLIT_Z1 + 12.0, units_per_tile=96.0)
-        metal.add_box(sx0, sx1, -HALF_Y - 3.2, -HALF_Y - 2.2, SLIT_Z0, SLIT_Z1, units_per_tile=64.0)
+        metal.add_box(sx0, sx1, -HALF_Y - 3.2, -HALF_Y - 2.5, SLIT_Z0, SLIT_Z1, units_per_tile=64.0)
     sy0, sy1 = SIDE_SLIT
     for sign in (-1.0, 1.0):
         x_a = sign * HALF_X
@@ -1102,10 +1173,10 @@ def build_lod1(preview_manifest: dict[str, dict]) -> None:
         trim.add_box(min(x_a, x_b), max(x_a, x_b), sy0 - 12.0, sy1 + 12.0, SLIT_Z0 - 12.0, SLIT_Z1 + 12.0, units_per_tile=96.0)
         x_c = sign * (HALF_X + 3.2)
         metal.add_box(min(x_b, x_c), max(x_b, x_c), sy0, sy1, SLIT_Z0, SLIT_Z1, units_per_tile=64.0)
-    # Rear doorway dark recess marker
+    # Rear doorway dark recess marker (sits cleanly above plinth top with zero coplanar overlap)
     dx0, dx1 = DOOR_X
-    trim.add_box(dx0 - 6.0, dx1 + 6.0, HALF_Y, HALF_Y + 2.5, FLOOR_Z, DOOR_Z1 + 6.0, units_per_tile=96.0)
-    metal.add_box(dx0, dx1, HALF_Y + 2.2, HALF_Y + 3.2, FLOOR_Z, DOOR_Z1, units_per_tile=64.0)
+    trim.add_box(dx0 - 6.0, dx1 + 6.0, HALF_Y, HALF_Y + 2.5, pl_top, DOOR_Z1 + 6.0, units_per_tile=96.0)
+    metal.add_box(dx0, dx1, HALF_Y + 2.5, HALF_Y + 3.2, pl_top + 0.5, DOOR_Z1, units_per_tile=64.0)
 
     # Roof & blast wall (simplified LOD1 variants)
     build_roof_assembly(wall, trim, metal, lod1=True)

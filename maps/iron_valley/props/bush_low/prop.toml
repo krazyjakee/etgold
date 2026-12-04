@@ -20,8 +20,8 @@ file = "reference.png"
 [[material]]
 slot = "grass_tufts"
 source = "vfs"
-vfs_path = "models/mapobjects/plants_sd/grass_green1"
-fallback_srgb = [0.28, 0.33, 0.10]
+vfs_path = "models/foliage/grassfoliage1"
+fallback_srgb = [0.127, 0.133, 0.066]
 roughness = 0.90
 metallic = 0.0
 alpha_mode = "MASK"

@@ -3,7 +3,7 @@
 
 Woodland & shaded-slope fern / bracken clump (~96x96x48u, Z=0 grounded, non-solid
 with GPU wind sway). Uses 100% stock/HD VFS-referenced textures (`grassfoliage2`
-and `grass_green1`) with zero copyrighted pixels embedded.
+and `grassfoliage3`) with zero copyrighted pixels embedded.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ import blender_prop_lib as prop_lib  # noqa: E402
 PROP_NAME = PROP_DIR.name
 
 VFS_FROND = "models/foliage/grassfoliage2"
-VFS_SHOOT = "models/mapobjects/plants_sd/grass_green1"
+VFS_SHOOT = "models/foliage/grassfoliage3"
 VFS_ALPHA_SET = {VFS_FROND, VFS_SHOOT}
 
 
@@ -55,7 +55,10 @@ def _add_arched_card(
     lean_out: float,
     droop: float,
     cup: float,
-    v_top: float = 0.96,
+    u_min: float = 0.08,
+    u_max: float = 0.985,
+    v_min: float = 0.00,
+    v_top: float = 0.98,
     flip_u: bool = False,
 ) -> None:
     """Append a 2x3-quad arched foliage card grounded at Z=0."""
@@ -79,14 +82,13 @@ def _add_arched_card(
             row_verts.append(bm.verts.new(p))
         grid.append(row_verts)
 
+    u_lo, u_hi = (u_max, u_min) if flip_u else (u_min, u_max)
     for j in range(len(rows) - 1):
-        v0 = 0.02 + (v_top - 0.02) * rows[j]
-        v1 = 0.02 + (v_top - 0.02) * rows[j + 1]
+        v0 = v_min + (v_top - v_min) * rows[j]
+        v1 = v_min + (v_top - v_min) * rows[j + 1]
         for i in range(len(cols) - 1):
-            u0 = 0.04 + 0.92 * (cols[i] + 0.5)
-            u1 = 0.04 + 0.92 * (cols[i + 1] + 0.5)
-            if flip_u:
-                u0, u1 = 1.0 - u0, 1.0 - u1
+            u0 = u_lo + (u_hi - u_lo) * (cols[i] + 0.5)
+            u1 = u_lo + (u_hi - u_lo) * (cols[i + 1] + 0.5)
             f = bm.faces.new((grid[j][i], grid[j][i + 1], grid[j + 1][i + 1], grid[j + 1][i]))
             f.smooth = True
             uvs = [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
@@ -117,7 +119,7 @@ def _make_materials(preview_manifest: dict[str, dict]) -> tuple[bpy.types.Materi
     )
     m_shoot = prop_lib.make_vfs_material(
         VFS_SHOOT,
-        fallback_srgb=(0.0931, 0.1102, 0.0289),
+        fallback_srgb=(0.149, 0.156, 0.082),
         roughness=0.86,
         metallic=0.0,
         alpha_mode="MASK",
@@ -146,7 +148,10 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
             lean_out=26.0,
             droop=9.0,
             cup=5.0,
-            v_top=0.95,
+            u_min=0.08,
+            u_max=0.985,
+            v_min=0.00,
+            v_top=0.98,
             flip_u=(k % 2 == 1),
         )
     outer_obj = _finalize("fern_fronds", bm_outer, m_frond)
@@ -154,7 +159,7 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
 
     bm_inner = bmesh.new()
     uv_inner = bm_inner.loops.layers.uv.verify()
-    # 5 upright inner shoots for dense crown silhouette
+    # 5 upright inner shoots for dense crown silhouette (`grassfoliage3`: U=[0.20..0.97], V=[0.01..0.97])
     for k in range(5):
         az = k * 72.0 + 22.0
         _add_arched_card(
@@ -162,12 +167,15 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
             uv_inner,
             azimuth_deg=az,
             radius_offset=2.0,
-            width=44.0,
+            width=58.0,
             height=48.0 - (k % 2) * 5.0,
-            lean_out=12.0,
+            lean_out=11.0,
             droop=4.0,
             cup=4.0,
-            v_top=0.94,
+            u_min=0.18,
+            u_max=0.985,
+            v_min=0.008,
+            v_top=0.985,
             flip_u=(k % 2 == 0),
         )
     inner_obj = _finalize("fern_shoots", bm_inner, m_shoot)
@@ -190,7 +198,10 @@ def build_lod1(preview_manifest: dict[str, dict]) -> None:
             lean_out=22.0,
             droop=7.0,
             cup=4.0,
-            v_top=0.95,
+            u_min=0.08,
+            u_max=0.985,
+            v_min=0.00,
+            v_top=0.98,
             flip_u=(k % 2 == 1),
         )
     _finalize("fern_clump_lod1", bm, m_frond)
@@ -243,6 +254,7 @@ def main() -> None:
     preview_manifest = prop_lib.load_preview_manifest(args.preview_manifest)
     build_lod0(preview_manifest)
     if not args.skip_preview:
+        bpy.context.scene.cycles.transparent_max_bounces = 32
         prop_lib.render_preview_sheet(
             PROP_DIR / "preview.png",
             panel_size=384,

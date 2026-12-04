@@ -25,15 +25,15 @@ patch_threshold = -0.25
 edge_bias = 0.45
 moisture_bias = 0.45
 max_distance = 4000.0
-tint_base = [0.38, 0.43, 0.28]
-tint_tip = [0.58, 0.64, 0.38]
+tint_base = [0.28, 0.32, 0.20]
+tint_tip = [0.44, 0.48, 0.28]
 wind_strength = 1.0
 seed = 1001
 
 # 2. Tall green blades and verges along roadsides, field fences and boulder skirts.
 [[world.grass]]
 name = "verge_tall_grass"
-texture = "models/mapobjects/plants_sd/grass_green1"
+texture = "models/foliage/grassfoliage3"
 material_weights = { "iron_valley/dirt" = 0.22, "iron_valley/grass" = 1.0, "iron_valley/rock" = 0.08 }
 density = 6.5
 min_z = 74.0
@@ -46,8 +46,8 @@ patch_threshold = -0.14
 edge_bias = 1.35
 moisture_bias = 0.55
 max_distance = 3600.0
-tint_base = [0.34, 0.40, 0.25]
-tint_tip = [0.52, 0.58, 0.35]
+tint_base = [0.26, 0.30, 0.18]
+tint_tip = [0.40, 0.44, 0.25]
 wind_strength = 1.2
 seed = 2002
 
@@ -67,8 +67,8 @@ patch_threshold = -0.22
 edge_bias = 0.90
 moisture_bias = -0.65
 max_distance = 4200.0
-tint_base = [0.38, 0.35, 0.20]
-tint_tip = [0.62, 0.54, 0.28]
+tint_base = [0.30, 0.28, 0.17]
+tint_tip = [0.46, 0.41, 0.23]
 wind_strength = 0.95
 seed = 3003
 
@@ -88,8 +88,8 @@ patch_threshold = -0.10
 edge_bias = 0.70
 moisture_bias = 0.85
 max_distance = 3500.0
-tint_base = [0.24, 0.30, 0.18]
-tint_tip = [0.38, 0.45, 0.25]
+tint_base = [0.22, 0.26, 0.16]
+tint_tip = [0.34, 0.39, 0.22]
 wind_strength = 0.85
 seed = 4004
 
@@ -109,7 +109,7 @@ patch_threshold = -0.25
 edge_bias = 0.55
 moisture_bias = 1.35
 max_distance = 3400.0
-tint_base = [0.36, 0.42, 0.25]
-tint_tip = [0.54, 0.58, 0.33]
+tint_base = [0.25, 0.29, 0.17]
+tint_tip = [0.39, 0.43, 0.24]
 wind_strength = 1.25
 seed = 5005

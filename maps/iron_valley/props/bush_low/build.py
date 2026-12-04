@@ -3,12 +3,12 @@
 
 Low temperate European meadow grass-tuft / scrub fern bush (96x96x56u, Z=0 grounded):
 - NON-SOLID (`solid = false`), ZERO `col_*` collision nodes in both LOD0 and LOD1.
-- Uses ONLY stock/HD VFS-referenced material `models/mapobjects/plants_sd/grass_green1`
+- Uses ONLY stock/HD VFS-referenced material `models/foliage/grassfoliage1`
   (`alpha_mode="MASK"`, `double_sided=True`), zero embedded images in exported GLBs.
-- Verified UV orientation on both stock (`pak0.pk3`) and HD (`z_etgold_hd_v1.pk3`) textures:
-  stems anchor at Blender `V = 0.0` (bottom), blade tips reach `V ≈ 0.87` across `U ≈ 0.11..0.76`.
-  Cards map `U ∈ [0.06, 0.84]` (flipped on alternating cards) and `V ∈ [0.0, 0.91]` so every
-  card tightly frames the visible blades with safe transparent margins and zero clipping.
+- Verified UV orientation on both stock (`pak0.pk3`, 256x128) and HD (`z_etgold_hd_v1.pk3`, 1024x512):
+  stems anchor at Blender `V = 0.0` (bottom), blade tips reach `V ≈ 0.92` across `U ≈ 0.15..0.99`.
+  Cards map `U ∈ [0.12, 0.998]` (flipped on alternating cards) and `V ∈ [0.0, 0.95]` with wider
+  card proportions matching the 2:1 texture aspect so every card frames the blades without clipping.
 - LOD0: 18 gracefully curved & cupped outward-splayed grass/fern cards arranged in 4 overlapping
   layers (2 inner cross base-fill cards, 4 tall crown cards, 5 mid-ring splayed cards, 7 low
   wide-splayed outer skirt cards) merged into 1 render primitive (216 tris).
@@ -45,12 +45,12 @@ import blender_prop_lib as prop_lib  # noqa: E402
 
 PROP_NAME = PROP_DIR.name
 
-# Safe UV bounds tightly framing `models/mapobjects/plants_sd/grass_green1`
-# (opaque pixels on both stock & HD sit in U=[0.113..0.756], Blender V=[0.001..0.867])
-UV_U_MIN = 0.06
-UV_U_MAX = 0.84
+# Safe UV bounds tightly framing `models/foliage/grassfoliage1` (2:1 aspect)
+# (opaque pixels on both stock & HD sit in U=[0.152..0.992], Blender V=[0.000..0.922])
+UV_U_MIN = 0.12
+UV_U_MAX = 0.998
 UV_V_MIN = 0.00
-UV_V_MAX = 0.91
+UV_V_MAX = 0.95
 
 
 def parse_args() -> argparse.Namespace:
@@ -187,33 +187,33 @@ def _build_lod0_cards(bm: bmesh.BMesh) -> None:
     # Layer 1: 2 dense inner cross-core cards right through the root crown (eliminates top-down center gap)
     inner_cross_specs = [
         # (az_deg, r_base, yaw_off, width, height, tilt_deg, arch_out, cup, flip_u)
-        (32.0, 1.0, 0.0, 54.0, 56.5, 12.0, 6.5, 4.5, False),
-        (122.0, 1.0, 0.0, 54.0, 55.5, 13.0, 6.5, 4.5, True),
+        (32.0, 1.0, 0.0, 78.0, 56.5, 11.0, 6.0, 4.5, False),
+        (122.0, 1.0, 0.0, 78.0, 55.5, 12.0, 6.0, 4.5, True),
     ]
     # Layer 2: 4 tall crown clump cards (upright fountain arch reaching Z ≈ 56u)
     crown_specs = [
-        (68.0, 4.5, 15.0, 49.0, 60.8, 14.0, 8.5, 4.8, False),
-        (158.0, 5.0, -16.0, 50.0, 59.2, 15.0, 9.0, 4.8, True),
-        (248.0, 4.4, 17.0, 48.0, 58.6, 14.0, 8.5, 4.6, False),
-        (338.0, 5.2, -14.0, 49.0, 60.2, 15.0, 9.0, 4.8, True),
+        (68.0, 4.2, 15.0, 72.0, 60.0, 13.0, 7.5, 4.8, False),
+        (158.0, 4.6, -16.0, 74.0, 58.6, 14.0, 8.0, 4.8, True),
+        (248.0, 4.2, 17.0, 72.0, 58.0, 13.0, 7.5, 4.6, False),
+        (338.0, 4.8, -14.0, 73.0, 59.5, 14.0, 8.0, 4.8, True),
     ]
     # Layer 3: 5 mid-ring lush splayed clumps (thick bushy body & oblique fill)
     mid_specs = [
-        (12.0, 9.2, -22.0, 53.0, 50.0, 31.0, 11.0, 5.8, True),
-        (84.0, 9.8, 20.0, 54.0, 48.5, 33.0, 11.5, 6.0, False),
-        (156.0, 9.4, -19.0, 52.0, 50.5, 30.0, 11.0, 5.6, True),
-        (228.0, 9.6, 23.0, 54.0, 49.0, 34.0, 11.5, 6.0, False),
-        (300.0, 9.0, -21.0, 53.0, 49.5, 32.0, 11.2, 5.8, True),
+        (12.0, 7.6, -22.0, 70.0, 48.0, 29.0, 9.5, 5.8, True),
+        (84.0, 8.0, 20.0, 72.0, 47.0, 31.0, 10.0, 6.0, False),
+        (156.0, 7.8, -19.0, 70.0, 48.5, 28.0, 9.5, 5.6, True),
+        (228.0, 8.0, 23.0, 72.0, 47.5, 32.0, 10.0, 6.0, False),
+        (300.0, 7.5, -21.0, 71.0, 48.0, 30.0, 9.8, 5.8, True),
     ]
     # Layer 4: 7 outer sprawling skirt tufts (broader multi-tuft base & low splay hitting ~96x96u bounds)
     outer_specs = [
-        (38.0, 13.0, 12.0, 52.0, 37.5, 49.0, 9.5, 6.5, False),
-        (89.0, 13.6, -14.0, 53.0, 36.8, 51.0, 9.8, 6.6, True),
-        (141.0, 12.8, 15.0, 52.0, 38.0, 48.0, 9.2, 6.4, False),
-        (192.0, 13.4, -13.0, 53.0, 36.5, 52.0, 9.8, 6.6, True),
-        (244.0, 13.0, 14.0, 52.0, 37.5, 50.0, 9.5, 6.5, False),
-        (295.0, 13.5, -12.0, 52.0, 37.0, 51.0, 9.6, 6.5, True),
-        (347.0, 12.8, 13.0, 53.0, 37.2, 49.0, 9.4, 6.5, False),
+        (38.0, 8.6, 12.0, 63.0, 37.0, 45.0, 7.8, 6.5, False),
+        (89.0, 9.0, -14.0, 64.0, 36.2, 47.0, 8.0, 6.6, True),
+        (141.0, 8.5, 15.0, 63.0, 37.5, 44.0, 7.5, 6.4, False),
+        (192.0, 9.0, -13.0, 64.0, 36.0, 47.0, 8.0, 6.6, True),
+        (244.0, 8.6, 14.0, 63.0, 37.0, 46.0, 7.8, 6.5, False),
+        (295.0, 9.0, -12.0, 63.0, 36.5, 46.0, 7.8, 6.5, True),
+        (347.0, 8.5, 13.0, 64.0, 36.8, 45.0, 7.6, 6.5, False),
     ]
 
     for az, r_base, yaw, w, h, tilt, arch, cup, flip in (
@@ -240,12 +240,12 @@ def _build_lod1_cards(bm: bmesh.BMesh) -> None:
     """Build 5 simplified crossed/splayed tuft cards (~27.8% of LOD0 tris, zero col_*)."""
     lod1_specs = [
         # 2 tall crossed core cards preserving crown height (~56u)
-        (28.0, 0.5, 0.0, 58.0, 59.2, 12.0, 7.0, 4.8, False),
-        (118.0, 0.5, 0.0, 58.0, 58.2, 12.0, 7.0, 4.8, True),
+        (28.0, 0.5, 0.0, 78.0, 59.0, 11.0, 6.5, 4.8, False),
+        (118.0, 0.5, 0.0, 78.0, 58.0, 11.0, 6.5, 4.8, True),
         # 3 wide-splayed outer skirt cards at 120° intervals preserving full ~96x96u footprint
-        (64.0, 12.0, 0.0, 55.0, 38.0, 50.0, 9.8, 6.5, False),
-        (184.0, 12.0, 0.0, 55.0, 38.0, 50.0, 9.8, 6.5, True),
-        (304.0, 12.0, 0.0, 55.0, 38.0, 50.0, 9.8, 6.5, False),
+        (64.0, 8.5, 0.0, 65.0, 37.5, 45.0, 8.0, 6.5, False),
+        (184.0, 8.5, 0.0, 65.0, 37.5, 45.0, 8.0, 6.5, True),
+        (304.0, 8.5, 0.0, 65.0, 37.5, 45.0, 8.0, 6.5, False),
     ]
     for az, r_base, yaw, w, h, tilt, arch, cup, flip in lod1_specs:
         rad = math.radians(az)
@@ -302,8 +302,8 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
 
     # Stock/HD VFS-referenced alpha-masked double-sided foliage material
     m_grass = prop_lib.make_vfs_material(
-        "models/mapobjects/plants_sd/grass_green1",
-        fallback_srgb=(0.28, 0.33, 0.10),
+        "models/foliage/grassfoliage1",
+        fallback_srgb=(0.127, 0.133, 0.066),
         roughness=0.90,
         metallic=0.0,
         alpha_mode="MASK",

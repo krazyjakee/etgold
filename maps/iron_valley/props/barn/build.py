@@ -58,7 +58,7 @@ ROOF_HALF_X = HALF_X + OVERHANG  # 344.0 -> 688u total X
 ROOF_HALF_Y = HALF_Y + OVERHANG  # 248.0 -> 496u total Y
 
 SINK_Z = -24.0             # Sunk stone foundation underside
-FLOOR_Z = 0.0              # Interior plank floor surface
+FLOOR_Z = 4.0              # Interior plank floor surface (raised 4u above ground to prevent terrain Z-fighting)
 PLINTH_TOP_Z = 48.0        # Top of dark stone foundation plinth
 WALL_TOP_Z = 232.0         # Wall eave plate top
 
@@ -73,12 +73,12 @@ EAVE_Z = WALL_TOP_Z - OVERHANG * TAN_P       # ~211.862u
 RIDGE_CAP_TOP_Z = 421.0                      # Exact 421 - (-24) = 445.0u total Z
 ROOF_THICK = 10.0
 
-# Exact openings (matching props.rs)
+# Exact openings (matching props.rs, preserving full clear heights above raised FLOOR_Z = 4.0)
 BAY_HALF_W = 96.0          # 192w drive-through bay on -X and +X (y in [-96, +96])
-BAY_H = 208.0              # 208h clear opening
+BAY_H = FLOOR_Z + 208.0    # 212.0 (exact 208h clear opening above FLOOR_Z)
 
 DOOR_X0, DOOR_X1 = -220.0, -140.0  # -Y personnel door at x = -180 (80w x 112h)
-DOOR_H = 112.0
+DOOR_H = FLOOR_Z + 112.0           # 116.0 (exact 112h clear opening above FLOOR_Z)
 
 WIN_Z0, WIN_Z1 = 150.0, 200.0
 FRONT_WIN = (28.0, 92.0)           # -Y hayloft window at x = +60 (64w)
@@ -352,6 +352,32 @@ class MaterialMeshAccumulator:
         bmesh.ops.recalc_face_normals(self.bm, faces=new_faces)
         self._apply_box_uv(new_faces, tile_u=tile_u, tile_v=tile_v, z_origin=z_origin)
 
+    def add_prism_y(
+        self,
+        y0: float,
+        y1: float,
+        profile_xz: Sequence[tuple[float, float]],
+        *,
+        tile_u: float = 96.0,
+        tile_v: float = 96.0,
+        z_origin: float = 0.0,
+    ) -> None:
+        """Extrude a 2D (x, z) polygon prism along Y from y0 to y1 (great for bay approach ramps)."""
+        n = len(profile_xz)
+        if n < 3 or abs(y1 - y0) <= 1e-4:
+            return
+        ya, yb = (y0, y1) if y0 < y1 else (y1, y0)
+        front = [self.bm.verts.new((float(x), ya, float(z))) for x, z in profile_xz]
+        back = [self.bm.verts.new((float(x), yb, float(z))) for x, z in profile_xz]
+        new_faces: list[bmesh.types.BMFace] = []
+        new_faces.append(self.bm.faces.new(list(reversed(front))))
+        new_faces.append(self.bm.faces.new(back))
+        for i in range(n):
+            j = (i + 1) % n
+            new_faces.append(self.bm.faces.new([front[i], front[j], back[j], back[i]]))
+        bmesh.ops.recalc_face_normals(self.bm, faces=new_faces)
+        self._apply_box_uv(new_faces, tile_u=tile_u, tile_v=tile_v, z_origin=z_origin)
+
     def add_roof_slope(
         self,
         side: float,
@@ -365,7 +391,7 @@ class MaterialMeshAccumulator:
         tile_u: float = 128.0,
         tile_v: float = 128.0,
     ) -> None:
-        """Add one sloped roof deck slab with exact roof-plane shingle UVs (courses parallel to X)."""
+        """Add one sloped roof deck slab cleanly mitered at Y = 0 with exact roof-plane shingle UVs."""
         # side = -1.0 (-Y slope) or +1.0 (+Y slope)
         eave_pt = Vector((0.0, side * y_eave, z_eave))
         ridge_pt = Vector((0.0, 0.0, z_ridge))
@@ -373,36 +399,46 @@ class MaterialMeshAccumulator:
         slope_len = (ridge_pt - eave_pt).length
         normal = Vector((0.0, side * SIN_P, COS_P)).normalized()
 
-        # Local axes: X along ridge (+X), Y up-slope (eave -> ridge), Z outward roof normal
         if side < 0.0:
             x_axis = Vector((1.0, 0.0, 0.0))
         else:
             x_axis = Vector((-1.0, 0.0, 0.0))
-        # Ensure right-handed basis (x_axis x up_slope == normal)
         if x_axis.cross(up_slope).dot(normal) < 0.0:
             x_axis = -x_axis
 
-        center = 0.5 * (eave_pt + ridge_pt) - normal * (0.5 * thickness)
-        center.x = 0.5 * (x0 + x1)
-        length_x = abs(x1 - x0)
+        # Clean mitered 4-point cross-section in (y, z) meeting vertically at y = 0 so slopes never overlap
+        z_ridge_bot = z_ridge - thickness / COS_P
+        y_eave_out = side * y_eave
+        y_eave_bot = side * (y_eave - thickness * SIN_P)
+        z_eave_bot = z_eave - thickness * COS_P
+        profile_yz = [
+            (0.0, z_ridge),
+            (y_eave_out, z_eave),
+            (y_eave_bot, z_eave_bot),
+            (0.0, z_ridge_bot),
+        ]
 
-        res = bmesh.ops.create_cube(self.bm, size=1.0)
-        verts = res["verts"]
-        vert_set = set(verts)
-        bmesh.ops.transform(
-            self.bm,
-            matrix=Matrix.Diagonal((length_x, slope_len, thickness, 1.0)),
-            verts=verts,
-        )
+        xa, xb = (x0, x1) if x0 < x1 else (x1, x0)
+        front = [self.bm.verts.new((xa, py, pz)) for py, pz in profile_yz]
+        back = [self.bm.verts.new((xb, py, pz)) for py, pz in profile_yz]
+        new_faces: list[bmesh.types.BMFace] = [
+            self.bm.faces.new(list(reversed(front))),
+            self.bm.faces.new(back),
+        ]
+        for i in range(4):
+            j = (i + 1) % 4
+            new_faces.append(self.bm.faces.new([front[i], front[j], back[j], back[i]]))
+        bmesh.ops.recalc_face_normals(self.bm, faces=new_faces)
+
+        center = 0.5 * (eave_pt + ridge_pt) - normal * (0.5 * thickness)
+        center.x = 0.5 * (xa + xb)
+        length_x = abs(xb - xa)
         basis = Matrix((
             (x_axis.x, up_slope.x, normal.x, center.x),
             (x_axis.y, up_slope.y, normal.y, center.y),
             (x_axis.z, up_slope.z, normal.z, center.z),
             (0.0, 0.0, 0.0, 1.0),
         ))
-        bmesh.ops.transform(self.bm, matrix=basis, verts=verts)
-
-        new_faces = [f for f in self.bm.faces if all(v in vert_set for v in f.verts)]
         inv_basis = basis.inverted()
         inv_u = 1.0 / tile_u
         inv_v = 1.0 / tile_v
@@ -410,7 +446,6 @@ class MaterialMeshAccumulator:
             face.normal_update()
             for loop in face.loops:
                 lco = inv_basis @ loop.vert.co
-                # lco.x runs along ridge, lco.y runs from eave (-slope_len/2) to ridge (+slope_len/2)
                 u = (lco.x + 0.5 * length_x) * inv_u
                 v = (lco.y + 0.5 * slope_len) * inv_v
                 loop[self.uv_layer].uv = (u, v)
@@ -581,32 +616,21 @@ def add_z_braced_door_leaf(
             local_uv=True,
         )
 
-    # Plank backing board (vertical planks using wood_m02 rotated 90 deg!)
-    pt = thickness * 0.55
-    emit_local_box(
-        acc_panel,
-        1.5,
-        width - 1.5,
-        -pt * 0.5,
-        pt * 0.5,
-        1.5,
-        height - 1.5,
-        bevel=0.0,
-        tile_u=128.0,
-        tile_v=256.0,
-        rot90=True,
-    )
-
-    # Perimeter stiles & horizontal rails proud on BOTH faces of the door
+    # Layered thickness hierarchy (all >= 0.7u separation -> ZERO coplanar faces!):
+    #   plank backing: +/- 0.22 * thickness
+    #   Z-braces:      +/- 0.36 * thickness (trimmed strictly inside rail/stile bounds)
+    #   stiles/rails:  +/- 0.50 * thickness (rails strictly between stiles)
+    #   strap hinges:  +/- (0.50 * thickness + 0.9)
     stile_w = 7.5 if width >= 80.0 else 6.0
     rail_h = 8.0 if height >= 160.0 else 6.5
     ht = thickness * 0.5
+    pt_half = thickness * 0.22
 
     # Vertical stiles (hinge side & latch side)
     emit_local_box(acc_trim, 0.0, stile_w, -ht, ht, 0.0, height, bevel=0.0, rot90=True)
     emit_local_box(acc_trim, width - stile_w, width, -ht, ht, 0.0, height, bevel=0.0, rot90=True)
 
-    # Horizontal rails (bottom, top, and middle rail if double Z-brace)
+    # Horizontal rails strictly between vertical stiles (bottom, top, and middle rail if double Z-brace)
     emit_local_box(acc_trim, stile_w, width - stile_w, -ht, ht, 0.0, rail_h, bevel=0.0)
     emit_local_box(acc_trim, stile_w, width - stile_w, -ht, ht, height - rail_h, height, bevel=0.0)
 
@@ -618,22 +642,43 @@ def add_z_braced_door_leaf(
     else:
         brace_spans = [(rail_h, height - rail_h)]
 
-    # Diagonal Z-braces on outer/visible face (and subtle interior face)
+    # Plank backing board split cleanly into each panel span between rails (ZERO coplanar overlap with middle rail!)
     for bz0, bz1 in brace_spans:
-        p0 = base_m @ Vector((stile_w + 1.0, 0.0, bz0 + 1.0))
-        p1 = base_m @ Vector((width - stile_w - 1.0, 0.0, bz1 - 1.0))
-        acc_trim.add_beam(p0, p1, width=thickness * 0.92, depth=6.5, up_hint=(0.0, 0.0, 1.0), bevel=0.0)
+        emit_local_box(
+            acc_panel,
+            stile_w,
+            width - stile_w,
+            -pt_half,
+            pt_half,
+            bz0,
+            bz1,
+            bevel=0.0,
+            tile_u=128.0,
+            tile_v=256.0,
+            rot90=True,
+        )
 
-    # Heavy strap hinges near hinge edge (2 or 3 depending on door height)
+    # Diagonal Z-braces staggered strictly between plank backing (+/-0.22t) and stile faces (+/-0.50t)
+    brace_y_thick = thickness * 0.72
+    for bz0, bz1 in brace_spans:
+        lp0 = Vector((stile_w, 0.0, bz0))
+        lp1 = Vector((width - stile_w, 0.0, bz1))
+        ldir = (lp1 - lp0).normalized()
+        # Trim ends inward so beam corners stay strictly inside the inner rectangle of stiles & rails
+        p0 = base_m @ (lp0 + ldir * 4.5)
+        p1 = base_m @ (lp1 - ldir * 4.5)
+        acc_trim.add_beam(p0, p1, width=brace_y_thick, depth=6.0, up_hint=(0.0, 0.0, 1.0), bevel=0.0)
+
+    # Heavy strap hinges proud of stiles/rails by 0.9u on both faces
     hinge_zs = [height * 0.16, height * 0.50, height * 0.84] if height >= 160.0 else [height * 0.22, height * 0.78]
     strap_len = min(width * 0.55, 44.0)
     for hz_rel in hinge_zs:
         emit_local_box(
             acc_trim,
-            -2.0,
+            -1.5,
             strap_len,
-            -ht - 1.2,
-            ht + 1.2,
+            -ht - 0.9,
+            ht + 0.9,
             hz_rel - 2.2,
             hz_rel + 2.2,
             bevel=0.0,
@@ -650,22 +695,32 @@ def build_lod0(mats: dict[str, bpy.types.Material]) -> None:
     plinth = MaterialMeshAccumulator("barn_stone_plinth", mats["plinth"])
     roof = MaterialMeshAccumulator("barn_roof_shingle", mats["roof"])
 
-    # Openings lists per wall
+    # Render openings lists per wall: widened around wrapping timber jambs/headers/sills
+    # so trim frames line the exact nominal clear openings with ZERO coplanar wall overlap!
+    door_jamb_w = 9.0
+    door_hdr_h = 11.0
+    bay_jamb_w = 13.0
+    bay_hdr_h = 12.0
+    win_jamb_w = 7.0
+    win_sill_h = 7.0
+    win_hdr_h = 8.0
+
     front_openings = [
-        (DOOR_X0, DOOR_X1, 0.0, DOOR_H),
-        (FRONT_WIN[0], FRONT_WIN[1], WIN_Z0, WIN_Z1),
+        (DOOR_X0 - door_jamb_w, DOOR_X1 + door_jamb_w, FLOOR_Z, DOOR_H + door_hdr_h),
+        (FRONT_WIN[0] - win_jamb_w, FRONT_WIN[1] + win_jamb_w, WIN_Z0 - win_sill_h, WIN_Z1 + win_hdr_h),
     ]
     back_openings = [
-        (BACK_WINS[0][0], BACK_WINS[0][1], WIN_Z0, WIN_Z1),
-        (BACK_WINS[1][0], BACK_WINS[1][1], WIN_Z0, WIN_Z1),
+        (BACK_WINS[0][0] - win_jamb_w, BACK_WINS[0][1] + win_jamb_w, WIN_Z0 - win_sill_h, WIN_Z1 + win_hdr_h),
+        (BACK_WINS[1][0] - win_jamb_w, BACK_WINS[1][1] + win_jamb_w, WIN_Z0 - win_sill_h, WIN_Z1 + win_hdr_h),
     ]
-    gable_openings = [(-BAY_HALF_W, BAY_HALF_W, 0.0, BAY_H)]
+    gable_openings = [(-BAY_HALF_W - bay_jamb_w, BAY_HALF_W + bay_jamb_w, FLOOR_Z, BAY_H + bay_hdr_h)]
 
     # -----------------------------------------------------------------------
-    # 1. Stone foundation plinth (Z = -24 .. +48u, proud 2u on exterior)
+    # 1. Stone foundation plinth (Z = -24 .. +48u, proud 2.5u on exterior)
+    #    Strictly outside floor thresholds & jamb columns so ZERO coplanar faces!
     # -----------------------------------------------------------------------
     plinth_proud = 2.5
-    # -Y front plinth (split around personnel door x=-220..-140)
+    # -Y front plinth (open all the way to SINK_Z in [DOOR_X0, DOOR_X1]; stepped down to FLOOR_Z under jambs)
     build_split_wall_panels(
         plinth,
         along_x=True,
@@ -675,17 +730,21 @@ def build_lod0(mats: dict[str, bpy.types.Material]) -> None:
         t1=-INNER_Y,
         z0=SINK_Z,
         z1=PLINTH_TOP_Z,
-        openings=[(DOOR_X0, DOOR_X1, FLOOR_Z, PLINTH_TOP_Z + 1.0)],
+        openings=[
+            (DOOR_X0, DOOR_X1, SINK_Z - 1.0, PLINTH_TOP_Z + 1.0),
+            (DOOR_X0 - door_jamb_w, DOOR_X0, FLOOR_Z, PLINTH_TOP_Z + 1.0),
+            (DOOR_X1, DOOR_X1 + door_jamb_w, FLOOR_Z, PLINTH_TOP_Z + 1.0),
+        ],
         tile_u=96.0,
         tile_v=96.0,
         z_origin=0.0,
-        bevel=1.2,
-    )
-    # Stone doorstep slab under personnel door (flush at Z = 0, slight exterior step)
-    plinth.add_bounds_box(
-        (DOOR_X0 - 4.0, -HALF_Y - 10.0, SINK_Z),
-        (DOOR_X1 + 4.0, -HALF_Y, FLOOR_Z),
         bevel=1.0,
+    )
+    # Clean personnel doorstep at -Y (Z = -24 .. FLOOR_Z = 4.0, strictly outside wall & between plinth piers)
+    plinth.add_bounds_box(
+        (DOOR_X0, -HALF_Y - 14.0, SINK_Z),
+        (DOOR_X1, -HALF_Y, FLOOR_Z),
+        bevel=0.8,
         tile_u=96.0,
         tile_v=96.0,
     )
@@ -693,11 +752,11 @@ def build_lod0(mats: dict[str, bpy.types.Material]) -> None:
     plinth.add_bounds_box(
         (-HALF_X - plinth_proud, INNER_Y, SINK_Z),
         (HALF_X + plinth_proud, HALF_Y + plinth_proud, PLINTH_TOP_Z),
-        bevel=1.2,
+        bevel=1.0,
         tile_u=96.0,
         tile_v=96.0,
     )
-    # -X and +X gable plinths (split cleanly around 192u wide drive-through bay!)
+    # -X and +X gable plinths (strictly outside [-BAY_HALF_W, BAY_HALF_W]; stepped to FLOOR_Z under jambs)
     for x0, x1 in (
         (-HALF_X - plinth_proud, -INNER_X),
         (INNER_X, HALF_X + plinth_proud),
@@ -711,23 +770,37 @@ def build_lod0(mats: dict[str, bpy.types.Material]) -> None:
             t1=x1,
             z0=SINK_Z,
             z1=PLINTH_TOP_Z,
-            openings=[(-BAY_HALF_W, BAY_HALF_W, FLOOR_Z, PLINTH_TOP_Z + 1.0)],
+            openings=[
+                (-BAY_HALF_W, BAY_HALF_W, SINK_Z - 1.0, PLINTH_TOP_Z + 1.0),
+                (-BAY_HALF_W - bay_jamb_w, -BAY_HALF_W, FLOOR_Z, PLINTH_TOP_Z + 1.0),
+                (BAY_HALF_W, BAY_HALF_W + bay_jamb_w, FLOOR_Z, PLINTH_TOP_Z + 1.0),
+            ],
             tile_u=96.0,
             tile_v=96.0,
             z_origin=0.0,
-            bevel=1.2,
-        )
-        # Flush stone curb threshold strip outside bay opening (Z = -24 .. 0)
-        plinth.add_bounds_box(
-            (x0, -BAY_HALF_W - 6.0, SINK_Z),
-            (x1, BAY_HALF_W + 6.0, FLOOR_Z),
-            bevel=0.5,
-            tile_u=96.0,
-            tile_v=96.0,
+            bevel=1.0,
         )
 
+    # Clean sloped stone approach ramps at -X and +X drive-through bays (Z = 0.5 outside -> 4.0 at ±HALF_X)
+    # Strictly inside ±ROOF_HALF_X (±344) and cleanly abutting floor threshold & plinth sides
+    ramp_out = ROOF_HALF_X - 4.0  # 340.0 (20u gentle drive-up ramp)
+    plinth.add_prism_y(
+        -BAY_HALF_W,
+        BAY_HALF_W,
+        [(-ramp_out, SINK_Z), (-HALF_X, SINK_Z), (-HALF_X, FLOOR_Z), (-ramp_out, 0.5)],
+        tile_u=96.0,
+        tile_v=96.0,
+    )
+    plinth.add_prism_y(
+        -BAY_HALF_W,
+        BAY_HALF_W,
+        [(HALF_X, SINK_Z), (ramp_out, SINK_Z), (ramp_out, 0.5), (HALF_X, FLOOR_Z)],
+        tile_u=96.0,
+        tile_v=96.0,
+    )
+
     # -----------------------------------------------------------------------
-    # 2. Interior plank floor (Z = -24 .. 0u, seamless through all thresholds)
+    # 2. Interior plank floor (Z = -24 .. +4u, seamless through all thresholds)
     # -----------------------------------------------------------------------
     floor.add_bounds_box(
         (-INNER_X, -INNER_Y, SINK_Z),
@@ -735,17 +808,17 @@ def build_lod0(mats: dict[str, bpy.types.Material]) -> None:
         tile_u=256.0,
         tile_v=128.0,
     )
-    # Threshold plank strips through the -X and +X drive-through bays
+    # Threshold plank strips through the -X and +X drive-through bays (cleanly abutting plinth & ramps)
     for x0, x1 in ((-HALF_X, -INNER_X), (INNER_X, HALF_X)):
         floor.add_bounds_box(
-            (x0, -BAY_HALF_W, SINK_Z + 4.0),
+            (x0, -BAY_HALF_W, SINK_Z),
             (x1, BAY_HALF_W, FLOOR_Z),
             tile_u=256.0,
             tile_v=128.0,
         )
-    # Threshold plank strip through the -Y personnel door
+    # Threshold plank strip through the -Y personnel door (cleanly abutting plinth & doorstep)
     floor.add_bounds_box(
-        (DOOR_X0, -HALF_Y, SINK_Z + 4.0),
+        (DOOR_X0, -HALF_Y, SINK_Z),
         (DOOR_X1, -INNER_Y, FLOOR_Z),
         tile_u=256.0,
         tile_v=128.0,
@@ -800,9 +873,8 @@ def build_lod0(mats: dict[str, bpy.types.Material]) -> None:
             tile_v=256.0,
             z_origin=PLINTH_TOP_Z,
         )
-        # Gable triangle wall (Z = WALL_TOP_Z - 4 .. RIDGE_Z - 6, tucked cleanly under roof deck)
-        # Offset z_origin below z_base so gable samples upper weathered timber (avoiding splash band)
-        z_base = WALL_TOP_Z - 2.0
+        # Gable triangle wall (starts cleanly at WALL_TOP_Z with ZERO overlap with lower walls!)
+        z_base = WALL_TOP_Z
         z_peak = RIDGE_Z - 6.0
         wall.add_prism_x(
             x0,
@@ -815,172 +887,189 @@ def build_lod0(mats: dict[str, bpy.types.Material]) -> None:
 
     # -----------------------------------------------------------------------
     # 4. Bold dark exterior timber framing (posts, sill/eave beams, knee braces)
+    #    Every member cleanly abuts or staggers by >= 0.6u -> ZERO coplanar faces!
     # -----------------------------------------------------------------------
-    # Horizontal sill beam capping stone plinth at Z = 46..56u
-    sill_z0, sill_z1 = PLINTH_TOP_Z - 2.0, PLINTH_TOP_Z + 8.0
-    # -Y front sill (split around door)
-    trim.add_bounds_box((-HALF_X - 4.0, -HALF_Y - 4.0, sill_z0), (DOOR_X0, -HALF_Y + 2.0, sill_z1), bevel=0.7)
-    trim.add_bounds_box((DOOR_X1, -HALF_Y - 4.0, sill_z0), (HALF_X + 4.0, -HALF_Y + 2.0, sill_z1), bevel=0.7)
-    # +Y back sill
-    trim.add_bounds_box((-HALF_X - 4.0, HALF_Y - 2.0, sill_z0), (HALF_X + 4.0, HALF_Y + 4.0, sill_z1), bevel=0.7)
-    # -X and +X gable sills (flanking the drive-through bay)
-    for sx in (-1.0, 1.0):
-        tx0 = sx * HALF_X - (4.0 if sx < 0 else 2.0)
-        tx1 = sx * HALF_X + (2.0 if sx < 0 else 4.0)
-        trim.add_bounds_box((tx0, -HALF_Y - 4.0, sill_z0), (tx1, -BAY_HALF_W, sill_z1), bevel=0.7)
-        trim.add_bounds_box((tx0, BAY_HALF_W, sill_z0), (tx1, HALF_Y + 4.0, sill_z1), bevel=0.7)
-
-    # 4 massive corner posts (proud 4u on exterior, spanning Z = 46 .. 232)
+    # 4 massive corner posts (proud 4u on exterior, spanning Z = 46.0 .. 231.4)
+    # Bottom at 46.0 avoids wall bottom 48.0; top at 231.4 avoids wall top 232.0
+    corner_z0 = PLINTH_TOP_Z - 2.0
+    corner_z1 = WALL_TOP_Z - 0.6
+    corner_in_x = HALF_X - 12.0   # 308.0
+    corner_in_y = HALF_Y - 12.0   # 212.0
     for sx in (-1.0, 1.0):
         for sy in (-1.0, 1.0):
             cx = sx * (HALF_X - 4.0)
             cy = sy * (HALF_Y - 4.0)
             trim.add_box(
-                (cx, cy, 0.5 * (sill_z0 + WALL_TOP_Z)),
-                (16.0, 16.0, WALL_TOP_Z - sill_z0),
-                bevel=1.0,
+                (cx, cy, 0.5 * (corner_z0 + corner_z1)),
+                (16.0, 16.0, corner_z1 - corner_z0),
+                bevel=0.9,
                 rot90=True,
                 local_uv=True,
             )
 
-    # Continuous exterior eave plate beams along -Y and +Y (Z = 220 .. 232)
-    eave_z0, eave_z1 = WALL_TOP_Z - 12.0, WALL_TOP_Z
+    # Horizontal sill beams capping stone plinth at Z = 46.6 .. 56.0 (flush outside walls, strictly between corner posts & jambs!)
+    sill_z0, sill_z1 = PLINTH_TOP_Z - 1.4, PLINTH_TOP_Z + 8.0
+    # -Y front sill (split cleanly around personnel door jambs)
+    trim.add_bounds_box((-corner_in_x, -HALF_Y - 4.0, sill_z0), (DOOR_X0 - door_jamb_w, -HALF_Y, sill_z1), bevel=0.6)
+    trim.add_bounds_box((DOOR_X1 + door_jamb_w, -HALF_Y - 4.0, sill_z0), (corner_in_x, -HALF_Y, sill_z1), bevel=0.6)
+    # +Y back sill
+    trim.add_bounds_box((-corner_in_x, HALF_Y, sill_z0), (corner_in_x, HALF_Y + 4.0, sill_z1), bevel=0.6)
+    # -X and +X gable sills (proud 3.0u, strictly clear of open barn doors & between corner posts and bay jambs)
+    for sx in (-1.0, 1.0):
+        tx0 = -HALF_X - 3.0 if sx < 0 else HALF_X
+        tx1 = -HALF_X if sx < 0 else HALF_X + 3.0
+        trim.add_bounds_box((tx0, -corner_in_y, sill_z0), (tx1, -BAY_HALF_W - bay_jamb_w, sill_z1), bevel=0.5)
+        trim.add_bounds_box((tx0, BAY_HALF_W + bay_jamb_w, sill_z0), (tx1, corner_in_y, sill_z1), bevel=0.5)
+
+    # Continuous exterior eave plate beams along -Y and +Y (Z = 220.0 .. 230.6, strictly between corner posts)
+    eave_z0, eave_z1 = WALL_TOP_Z - 12.0, WALL_TOP_Z - 1.4
     for sy in (-1.0, 1.0):
-        ty0 = sy * HALF_Y - (4.5 if sy < 0 else 2.0)
-        ty1 = sy * HALF_Y + (2.0 if sy < 0 else 4.5)
-        trim.add_bounds_box((-HALF_X - 4.0, ty0, eave_z0), (HALF_X + 4.0, ty1, eave_z1), bevel=0.7)
+        ty0 = -HALF_Y - 4.5 if sy < 0 else HALF_Y
+        ty1 = -HALF_Y if sy < 0 else HALF_Y + 4.5
+        trim.add_bounds_box((-corner_in_x, ty0, eave_z0), (corner_in_x, ty1, eave_z1), bevel=0.6)
 
     # Intermediate structural posts & 45-deg knee braces on -Y and +Y long walls
     for sy in (-1.0, 1.0):
-        y_face = sy * (HALF_Y + 2.0)
-        # Intermediate vertical posts at x = -112, +112
+        ty0 = -HALF_Y - 4.0 if sy < 0 else HALF_Y
+        ty1 = -HALF_Y if sy < 0 else HALF_Y + 4.0
+        y_brace = sy * (HALF_Y + 0.8)  # depth 2.8 -> sy*(223.4..226.2), >=0.6u clear of wall (224), jambs (227), posts (228)
+        # Intermediate vertical posts at x = -112, +112 (strictly between sill top and eave bottom)
         for px in BAY_POST_XS:
-            trim.add_box(
-                (px, y_face, 0.5 * (sill_z1 + eave_z0)),
-                (13.0, 6.0, eave_z0 - sill_z1),
-                bevel=0.6,
+            trim.add_bounds_box(
+                (px - 6.5, ty0, sill_z1),
+                (px + 6.5, ty1, eave_z0),
+                bevel=0.5,
                 rot90=True,
                 local_uv=True,
             )
-            # Symmetric knee braces from post (Z=190) up to eave plate (Z=222, +/-34u)
+            # Symmetric knee braces from post edge (Z=192) up to eave plate underside (Z=220)
             for dx in (-1.0, 1.0):
                 trim.add_beam(
-                    (px, y_face, 190.0),
-                    (px + dx * 34.0, y_face, eave_z0 + 2.0),
-                    width=6.5,
-                    depth=9.5,
+                    (px + dx * 6.5, y_brace, 192.0),
+                    (px + dx * 32.0, y_brace, eave_z0),
+                    width=8.0,
+                    depth=2.8,
                     up_hint=(0.0, sy, 0.0),
                     bevel=0.0,
                 )
         # Corner post knee braces inward along X
         for sx in (-1.0, 1.0):
-            cx = sx * (HALF_X - 4.0)
+            cx_edge = sx * corner_in_x
             trim.add_beam(
-                (cx, y_face, 190.0),
-                (cx - sx * 34.0, y_face, eave_z0 + 2.0),
-                width=6.5,
-                depth=9.5,
+                (cx_edge, y_brace, 192.0),
+                (cx_edge - sx * 28.0, y_brace, eave_z0),
+                width=8.0,
+                depth=2.8,
                 up_hint=(0.0, sy, 0.0),
                 bevel=0.0,
             )
 
-    # Gable exterior framing on BOTH -X and +X ends (matching reference.png!)
+    # Gable exterior framing on BOTH -X and +X ends
     for sx in (-1.0, 1.0):
-        x_ext = sx * (HALF_X + 2.5)
-        x_in = sx * INNER_X
-        x_out = sx * HALF_X
+        x_ext_a = -HALF_X - 4.5 if sx < 0 else HALF_X
+        x_ext_b = -HALF_X if sx < 0 else HALF_X + 4.5
+        x_brace = sx * (HALF_X + 1.5)  # depth 3.8 -> sx*(319.6..323.4), staggered from wall & jambs
 
-        # Full-width horizontal gable tie beam (girt) at Z = 220..234
-        trim.add_box(
-            (x_ext, 0.0, 227.0),
-            (7.0, 2.0 * HALF_Y + 8.0, 14.0),
-            bevel=0.8,
+        # Horizontal gable tie beam (girt) at Z = 224.0..235.0 (cleanly above bay header 212..224 & between corner posts!)
+        girt_z0, girt_z1 = BAY_H + bay_hdr_h, WALL_TOP_Z + 3.0  # 224.0 .. 235.0
+        trim.add_bounds_box(
+            (x_ext_a, -corner_in_y, girt_z0),
+            (x_ext_b, corner_in_y, girt_z1),
+            bevel=0.6,
             local_uv=True,
         )
 
-        # Heavy drive-through bay jamb posts (wrap wall thickness, Z = 0..222)
+        # Heavy drive-through bay jamb posts (wrap wall thickness, Z = FLOOR_Z .. BAY_H = 4..212, proud 3.0u outside)
         for sy in (-1.0, 1.0):
-            jy = sy * (BAY_HALF_W + 6.5)
-            trim.add_box(
-                (sx * (HALF_X - WALL_T * 0.5), jy, 111.0),
-                (WALL_T + 7.0, 13.0, 222.0),
-                bevel=0.9,
+            jy0 = sy * BAY_HALF_W
+            jy1 = sy * (BAY_HALF_W + bay_jamb_w)
+            jya, jyb = min(jy0, jy1), max(jy0, jy1)
+            jxa = -HALF_X - 3.0 if sx < 0 else INNER_X - 3.0
+            jxb = -INNER_X + 3.0 if sx < 0 else HALF_X + 3.0
+            trim.add_bounds_box(
+                (jxa, jya, FLOOR_Z),
+                (jxb, jyb, BAY_H),
+                bevel=0.7,
                 rot90=True,
                 local_uv=True,
             )
-            # Exterior knee brace from corner post inward to gable tie beam
+            # Exterior knee brace from corner post inward to gable tie beam underside
             trim.add_beam(
-                (x_ext, sy * (HALF_Y - 4.0), 184.0),
-                (x_ext, sy * (HALF_Y - 44.0), 222.0),
-                width=6.5,
-                depth=9.5,
+                (x_brace, sy * corner_in_y, 186.0),
+                (x_brace, sy * (corner_in_y - 36.0), girt_z0),
+                width=8.5,
+                depth=3.8,
                 up_hint=(sx, 0.0, 0.0),
                 bevel=0.0,
             )
-            # Exterior knee brace from bay jamb post outward to gable tie beam
+            # Exterior knee brace from bay jamb post outward to gable tie beam underside
             trim.add_beam(
-                (x_ext, sy * (BAY_HALF_W + 6.5), 184.0),
-                (x_ext, sy * (BAY_HALF_W + 46.0), 222.0),
-                width=6.5,
-                depth=9.5,
+                (x_brace, sy * (BAY_HALF_W + bay_jamb_w), 186.0),
+                (x_brace, sy * (BAY_HALF_W + bay_jamb_w + 36.0), girt_z0),
+                width=8.5,
+                depth=3.8,
                 up_hint=(sx, 0.0, 0.0),
                 bevel=0.0,
             )
-            # Subtle decorative top-corner chamfer braces inside bay portal (visual only, top 18u)
+            # Subtle decorative top-corner chamfer braces inside bay portal (recessed cleanly inside wall thickness)
             trim.add_beam(
-                (sx * (HALF_X - WALL_T * 0.5), sy * (BAY_HALF_W + 1.0), BAY_H - 18.0),
-                (sx * (HALF_X - WALL_T * 0.5), sy * (BAY_HALF_W - 18.0), BAY_H + 1.0),
-                width=WALL_T + 2.0,
-                depth=7.5,
+                (sx * (HALF_X - WALL_T * 0.5), sy * (BAY_HALF_W - 1.5), BAY_H - 18.0),
+                (sx * (HALF_X - WALL_T * 0.5), sy * (BAY_HALF_W - 18.0), BAY_H - 1.5),
+                width=7.0,
+                depth=WALL_T - 2.0,
                 up_hint=(sx, 0.0, 0.0),
                 bevel=0.0,
             )
 
-        # Heavy projecting drive-through bay header lintel beam (Z = 208..221)
-        trim.add_box(
-            (sx * (HALF_X - WALL_T * 0.5), 0.0, BAY_H + 6.5),
-            (WALL_T + 8.0, 2.0 * BAY_HALF_W + 28.0, 13.0),
-            bevel=0.8,
+        # Heavy projecting drive-through bay header lintel beam (Z = BAY_H .. BAY_H + 12 = 212..224)
+        hxa = -HALF_X - 3.5 if sx < 0 else INNER_X - 3.5
+        hxb = -INNER_X + 3.5 if sx < 0 else HALF_X + 3.5
+        trim.add_bounds_box(
+            (hxa, -BAY_HALF_W - bay_jamb_w, BAY_H),
+            (hxb, BAY_HALF_W + bay_jamb_w, BAY_H + bay_hdr_h),
+            bevel=0.7,
             local_uv=True,
         )
 
-        # Upper gable timber trusswork (king posts, collar beam, apex V-struts, hayloft hatch)
-        collar_z = 336.0
-        collar_half_y = (RIDGE_Z - 6.0 - collar_z) / TAN_P  # ~93u
+        # Upper gable timber trusswork (collar beam, queen posts, apex king post, V-struts, hayloft hatch)
+        collar_z0, collar_z1 = 331.0, 341.0
+        collar_half_y = (RIDGE_Z - 8.0 - collar_z1) / TAN_P  # ~87u
+        x_truss_a = -HALF_X - 5.0 if sx < 0 else HALF_X
+        x_truss_b = -HALF_X if sx < 0 else HALF_X + 5.0
         # Horizontal collar beam
-        trim.add_box(
-            (x_ext, 0.0, collar_z),
-            (6.0, 2.0 * collar_half_y + 4.0, 10.0),
+        trim.add_bounds_box(
+            (x_truss_a, -collar_half_y, collar_z0),
+            (x_truss_b, collar_half_y, collar_z1),
             bevel=0.0,
             local_uv=True,
         )
-        # Twin vertical queen posts framing the gable center bay (y = +/-96 up to roof slope)
+        # Twin vertical queen posts framing the gable center bay (y = +/-102.5, cleanly outside collar beam!)
         for sy in (-1.0, 1.0):
             qy = sy * (BAY_HALF_W + 6.5)
-            qz_top = RIDGE_Z - 8.0 - abs(qy) * TAN_P
-            if qz_top > 234.0:
-                trim.add_box(
-                    (x_ext, qy, 0.5 * (234.0 + qz_top)),
-                    (6.0, 10.0, qz_top - 234.0),
+            qz_top = RIDGE_Z - 10.0 - abs(qy) * TAN_P
+            if qz_top > girt_z1:
+                trim.add_bounds_box(
+                    (x_truss_a, qy - 5.0, girt_z1),
+                    (x_truss_b, qy + 5.0, qz_top),
                     bevel=0.0,
                     rot90=True,
                     local_uv=True,
                 )
-        # Upper apex king post (collar beam to peak)
-        trim.add_box(
-            (x_ext, 0.0, 0.5 * (collar_z + RIDGE_Z - 8.0)),
-            (6.5, 11.0, (RIDGE_Z - 8.0) - collar_z),
+        # Upper apex king post (starts cleanly ON TOP of collar beam z = 341.0)
+        trim.add_bounds_box(
+            (x_truss_a, -5.5, collar_z1),
+            (x_truss_b, 5.5, RIDGE_Z - 10.0),
             bevel=0.0,
             rot90=True,
             local_uv=True,
         )
-        # Apex V-struts (from collar beam center out to sloped rafters)
+        # Apex V-struts (staggered in X: 319.4..324.2 -> >=0.6u clear of wall 320 and collar 325!)
         for sy in (-1.0, 1.0):
             trim.add_beam(
-                (x_ext, 0.0, collar_z + 2.0),
-                (x_ext, sy * 48.0, RIDGE_Z - 10.0 - 48.0 * TAN_P),
-                width=5.5,
-                depth=8.0,
+                (sx * (HALF_X + 1.8), sy * 5.5, collar_z1 + 1.0),
+                (sx * (HALF_X + 1.8), sy * 48.0, RIDGE_Z - 12.0 - 48.0 * TAN_P),
+                width=7.5,
+                depth=4.8,
                 up_hint=(sx, 0.0, 0.0),
                 bevel=0.0,
             )
@@ -988,159 +1077,164 @@ def build_lod0(mats: dict[str, bpy.types.Material]) -> None:
         # Decorative closed gable hayloft shutter hatch (y in [-32, +32], z in [256, 320])
         hatch_z0, hatch_z1 = 256.0, 320.0
         hatch_hw = 32.0
-        # Recessed timber plank shutters (2 vertical leaves)
-        floor.add_box(
-            (sx * (HALF_X + 1.8), 0.0, 0.5 * (hatch_z0 + hatch_z1)),
-            (3.6, 2.0 * hatch_hw - 6.0, (hatch_z1 - hatch_z0) - 6.0),
+        # Recessed timber plank shutters (x = 320.0 .. 322.6)
+        x_sh_a = -HALF_X - 2.6 if sx < 0 else HALF_X
+        x_sh_b = -HALF_X if sx < 0 else HALF_X + 2.6
+        floor.add_bounds_box(
+            (x_sh_a, -hatch_hw, hatch_z0),
+            (x_sh_b, hatch_hw, hatch_z1),
             bevel=0.0,
             tile_u=128.0,
             tile_v=256.0,
             rot90=True,
             local_uv=True,
         )
-        # Hatch surround frame (sill, lintel, side jambs, center stile & crossbars)
-        trim.add_box((sx * (HALF_X + 3.5), 0.0, hatch_z0 - 3.0), (7.0, 2.0 * hatch_hw + 12.0, 6.0), bevel=0.0)
-        trim.add_box((sx * (HALF_X + 3.5), 0.0, hatch_z1 + 3.5), (7.0, 2.0 * hatch_hw + 14.0, 7.0), bevel=0.0)
+        # Hatch surround frame (sill, lintel, side jambs strictly between sill & lintel!)
+        x_hf_a = -HALF_X - 6.0 if sx < 0 else HALF_X
+        x_hf_b = -HALF_X if sx < 0 else HALF_X + 6.0
+        trim.add_bounds_box((x_hf_a, -hatch_hw - 6.0, hatch_z0 - 6.0), (x_hf_b, hatch_hw + 6.0, hatch_z0), bevel=0.0)
+        trim.add_bounds_box((x_hf_a, -hatch_hw - 7.0, hatch_z1), (x_hf_b, hatch_hw + 7.0, hatch_z1 + 7.0), bevel=0.0)
+        x_hj_a = -HALF_X - 5.2 if sx < 0 else HALF_X
+        x_hj_b = -HALF_X if sx < 0 else HALF_X + 5.2
         for sy in (-1.0, 1.0):
-            trim.add_box(
-                (sx * (HALF_X + 3.0), sy * (hatch_hw + 2.5), 0.5 * (hatch_z0 + hatch_z1)),
-                (6.0, 6.0, hatch_z1 - hatch_z0),
+            jya, jyb = sorted((sy * hatch_hw, sy * (hatch_hw + 6.0)))
+            trim.add_bounds_box(
+                (x_hj_a, jya, hatch_z0),
+                (x_hj_b, jyb, hatch_z1),
                 bevel=0.0,
                 rot90=True,
                 local_uv=True,
             )
-        # Center vertical seam strip + two horizontal shutter battens
-        trim.add_box(
-            (sx * (HALF_X + 3.2), 0.0, 0.5 * (hatch_z0 + hatch_z1)),
-            (4.0, 4.0, hatch_z1 - hatch_z0 - 4.0),
+        # Center vertical seam strip + split horizontal shutter battens sitting cleanly ON TOP of shutter plank
+        x_hb_a = -HALF_X - 4.4 if sx < 0 else HALF_X + 2.6
+        x_hb_b = -HALF_X - 2.6 if sx < 0 else HALF_X + 4.4
+        trim.add_bounds_box(
+            (x_hb_a, -2.0, hatch_z0),
+            (x_hb_b, 2.0, hatch_z1),
             bevel=0.0,
             rot90=True,
             local_uv=True,
         )
         for bz in (hatch_z0 + 14.0, hatch_z1 - 14.0):
-            trim.add_box(
-                (sx * (HALF_X + 3.4), 0.0, bz),
-                (3.5, 2.0 * hatch_hw - 4.0, 4.5),
-                bevel=0.0,
-            )
+            trim.add_bounds_box((x_hb_a, -hatch_hw, bz - 2.25), (x_hb_b, -2.0, bz + 2.25), bevel=0.0)
+            trim.add_bounds_box((x_hb_a, 2.0, bz - 2.25), (x_hb_b, hatch_hw, bz + 2.25), bevel=0.0)
 
         # -------------------------------------------------------------------
         # Hinged OPEN double timber barn doors folded back against the walls!
-        # Hinged at y = +/-99, folded back at ~172 deg (only ~8 deg ajar ->
-        # protruding to x = +/-336, strictly inside +/-344 roof overhang and
-        # 100% clear of the 192w x 208h drive-through opening!).
+        # Hinged at x = ±327.5, y = ±102.5, z = 6.0, 6 deg ajar -> strictly clear
+        # of gable sill beams (±323), jambs (±323), corner posts (±212), and
+        # strictly inside ±344 roof overhang!
         # -------------------------------------------------------------------
-        door_w = 90.0
+        door_w = 88.0
         door_h = 202.0
         door_t = 6.0
         if sx < 0.0:
-            # -X west gable:
-            # South leaf (-Y): hinge at (-323, -101, 4), swings toward -Y and slightly -X (yaw = -98 deg)
             add_z_braced_door_leaf(
                 floor,
                 trim,
-                hinge_pos=(-HALF_X - 3.5, -BAY_HALF_W - 5.0, 4.0),
+                hinge_pos=(-HALF_X - 7.5, -BAY_HALF_W - 6.5, FLOOR_Z + 2.0),
                 width=door_w,
                 height=door_h,
                 thickness=door_t,
-                yaw_deg=-98.0,
+                yaw_deg=-96.0,
                 z_braces=2,
             )
-            # North leaf (+Y): hinge at (-323, +101, 4), swings toward +Y and slightly -X (yaw = +98 deg)
             add_z_braced_door_leaf(
                 floor,
                 trim,
-                hinge_pos=(-HALF_X - 3.5, BAY_HALF_W + 5.0, 4.0),
+                hinge_pos=(-HALF_X - 7.5, BAY_HALF_W + 6.5, FLOOR_Z + 2.0),
                 width=door_w,
                 height=door_h,
                 thickness=door_t,
-                yaw_deg=98.0,
+                yaw_deg=96.0,
                 z_braces=2,
             )
         else:
-            # +X east gable:
-            # South leaf (-Y): hinge at (+323, -101, 4), swings toward -Y and slightly +X (yaw = -82 deg)
             add_z_braced_door_leaf(
                 floor,
                 trim,
-                hinge_pos=(HALF_X + 3.5, -BAY_HALF_W - 5.0, 4.0),
+                hinge_pos=(HALF_X + 7.5, -BAY_HALF_W - 6.5, FLOOR_Z + 2.0),
                 width=door_w,
                 height=door_h,
                 thickness=door_t,
-                yaw_deg=-82.0,
+                yaw_deg=-84.0,
                 z_braces=2,
             )
-            # North leaf (+Y): hinge at (+323, +101, 4), swings toward +Y and slightly +X (yaw = +82 deg)
             add_z_braced_door_leaf(
                 floor,
                 trim,
-                hinge_pos=(HALF_X + 3.5, BAY_HALF_W + 5.0, 4.0),
+                hinge_pos=(HALF_X + 7.5, BAY_HALF_W + 6.5, FLOOR_Z + 2.0),
                 width=door_w,
                 height=door_h,
                 thickness=door_t,
-                yaw_deg=82.0,
+                yaw_deg=84.0,
                 z_braces=2,
             )
 
     # -----------------------------------------------------------------------
     # 5. Personnel door trim & folded-open door leaf (-Y at x = -180, 80w x 112h)
     # -----------------------------------------------------------------------
-    door_cx = 0.5 * (DOOR_X0 + DOOR_X1)
-    # Side jambs (wrapping wall thickness)
-    for jx in (DOOR_X0 - 4.5, DOOR_X1 + 4.5):
-        trim.add_box(
-            (jx, -HALF_Y + WALL_T * 0.5, DOOR_H * 0.5),
-            (9.0, WALL_T + 7.0, DOOR_H),
-            bevel=0.7,
+    # Side jambs (wrapping wall thickness, Z = FLOOR_Z .. DOOR_H = 4..116)
+    for jxa, jxb in ((DOOR_X0 - door_jamb_w, DOOR_X0), (DOOR_X1, DOOR_X1 + door_jamb_w)):
+        trim.add_bounds_box(
+            (jxa, -HALF_Y - 3.5, FLOOR_Z),
+            (jxb, -INNER_Y + 3.5, DOOR_H),
+            bevel=0.6,
             rot90=True,
             local_uv=True,
         )
-    # Heavy projecting door lintel
-    trim.add_box(
-        (door_cx, -HALF_Y + WALL_T * 0.5, DOOR_H + 5.5),
-        ((DOOR_X1 - DOOR_X0) + 22.0, WALL_T + 8.0, 11.0),
-        bevel=0.8,
+    # Heavy projecting door lintel (Z = DOOR_H .. DOOR_H + 11 = 116..127, cleanly on top of jambs)
+    trim.add_bounds_box(
+        (DOOR_X0 - door_jamb_w, -HALF_Y - 4.0, DOOR_H),
+        (DOOR_X1 + door_jamb_w, -INNER_Y + 4.0, DOOR_H + door_hdr_h),
+        bevel=0.7,
         local_uv=True,
     )
-    # Hinged open personnel door folded back against -Y exterior wall to the right (x = -134..-62)
+    # Hinged open personnel door hinged on LEFT side (-224.5, -231.5, 6.0), swinging toward -X (yaw = -172 deg)
+    # Reaches x ≈ -296, 100% clear of the -308 corner post, -112 bay post, and -228 sill beam!
     add_z_braced_door_leaf(
         floor,
         trim,
-        hinge_pos=(DOOR_X1 + 4.0, -HALF_Y - 4.0, 3.0),
+        hinge_pos=(DOOR_X0 - 4.5, -HALF_Y - 7.5, FLOOR_Z + 2.0),
         width=72.0,
         height=106.0,
         thickness=5.0,
-        yaw_deg=-8.0,
+        yaw_deg=-172.0,
         z_braces=1,
     )
 
     # -----------------------------------------------------------------------
-    # 6. High hayloft window surrounds (open & clear for gameplay!)
+    # 6. High hayloft window surrounds (open & clear for gameplay, zero overlap!)
     # -----------------------------------------------------------------------
     def add_window_frame(wx0: float, wx1: float, side_y: float) -> None:
-        wcx = 0.5 * (wx0 + wx1)
-        ww = wx1 - wx0
-        wy = side_y * (HALF_Y - WALL_T * 0.5)
-        # Projecting sill
-        trim.add_box(
-            (wcx, wy + side_y * 1.5, WIN_Z0 - 3.5),
-            (ww + 14.0, WALL_T + 9.0, 7.0),
-            bevel=0.6,
+        ya_in = -INNER_Y if side_y < 0 else INNER_Y
+        ya_out = -HALF_Y if side_y < 0 else HALF_Y
+        # Projecting sill (Z = WIN_Z0 - 7 .. WIN_Z0)
+        sy0 = ya_out - 5.0 if side_y < 0 else ya_in - 3.5
+        sy1 = ya_in + 3.5 if side_y < 0 else ya_out + 5.0
+        trim.add_bounds_box(
+            (wx0 - win_jamb_w, sy0, WIN_Z0 - win_sill_h),
+            (wx1 + win_jamb_w, sy1, WIN_Z0),
+            bevel=0.5,
             local_uv=True,
         )
-        # Projecting lintel
-        trim.add_box(
-            (wcx, wy + side_y * 1.0, WIN_Z1 + 4.0),
-            (ww + 16.0, WALL_T + 8.0, 8.0),
-            bevel=0.6,
+        # Projecting lintel (Z = WIN_Z1 .. WIN_Z1 + 8)
+        ly0 = ya_out - 4.5 if side_y < 0 else ya_in - 3.5
+        ly1 = ya_in + 3.5 if side_y < 0 else ya_out + 4.5
+        trim.add_bounds_box(
+            (wx0 - win_jamb_w, ly0, WIN_Z1),
+            (wx1 + win_jamb_w, ly1, WIN_Z1 + win_hdr_h),
+            bevel=0.5,
             local_uv=True,
         )
-        # Side jambs
-        for jx in (wx0 - 3.5, wx1 + 3.5):
-            trim.add_box(
-                (jx, wy, 0.5 * (WIN_Z0 + WIN_Z1)),
-                (7.0, WALL_T + 6.0, WIN_Z1 - WIN_Z0),
-                bevel=0.5,
+        # Side jambs (strictly between sill top WIN_Z0 and lintel bottom WIN_Z1)
+        jy0 = ya_out - 3.0 if side_y < 0 else ya_in - 3.0
+        jy1 = ya_in + 3.0 if side_y < 0 else ya_out + 3.0
+        for jxa, jxb in ((wx0 - win_jamb_w, wx0), (wx1, wx1 + win_jamb_w)):
+            trim.add_bounds_box(
+                (jxa, jy0, WIN_Z0),
+                (jxb, jy1, WIN_Z1),
+                bevel=0.4,
                 rot90=True,
                 local_uv=True,
             )
@@ -1154,16 +1248,26 @@ def build_lod0(mats: dict[str, bpy.types.Material]) -> None:
     # -----------------------------------------------------------------------
     truss_tie_z = 228.0
     for tx in TRUSS_XS:
-        # Horizontal tie beam across full interior span (Z = 224..234, clear of 208u bays)
+        # Horizontal tie beam across full interior span (Z = 223..233, clear of 212u bays)
         trim.add_box(
             (tx, 0.0, truss_tie_z),
             (10.0, 2.0 * INNER_Y, 10.0),
             bevel=0.0,
             local_uv=True,
         )
-        # Interior vertical wall posts + knee braces supporting each truss
+        # Central king post from tie beam top (233) up to ridge purlin bottom (RIDGE_Z - 21)
+        king_z0 = truss_tie_z + 5.0
+        king_z1 = RIDGE_Z - 21.0
+        trim.add_box(
+            (tx, 0.0, 0.5 * (king_z0 + king_z1)),
+            (9.5, 9.5, king_z1 - king_z0),
+            bevel=0.0,
+            rot90=True,
+            local_uv=True,
+        )
+        # Interior vertical wall posts + knee braces + principal rafters + struts
         for sy in (-1.0, 1.0):
-            # Post along inner wall face (Z = 48..224)
+            # Post along inner wall face (Z = 48..223, cleanly below tie beam bottom 223)
             trim.add_box(
                 (tx, sy * (INNER_Y - 4.0), 0.5 * (PLINTH_TOP_Z + truss_tie_z - 5.0)),
                 (10.0, 8.0, (truss_tie_z - 5.0) - PLINTH_TOP_Z),
@@ -1171,56 +1275,50 @@ def build_lod0(mats: dict[str, bpy.types.Material]) -> None:
                 rot90=True,
                 local_uv=True,
             )
-            # Interior diagonal knee brace from wall post up to tie beam
+            # Interior diagonal knee brace (depth 7.6 < 10.0 so zero coplanar faces with post/tie)
             trim.add_beam(
-                (tx, sy * (INNER_Y - 4.0), 186.0),
-                (tx, sy * (INNER_Y - 44.0), truss_tie_z - 3.0),
+                (tx, sy * (INNER_Y - 8.0), 188.0),
+                (tx, sy * (INNER_Y - 44.0), truss_tie_z - 5.0),
                 width=8.0,
-                depth=8.0,
+                depth=7.6,
                 up_hint=(1.0, 0.0, 0.0),
                 bevel=0.0,
             )
-            # Sloped principal rafter from wall top up to ridge
+            # Sloped principal rafter stopping cleanly against king post at y = ±4.75
             rafter_z_eave = WALL_TOP_Z - 6.0
             rafter_z_peak = RIDGE_Z - 14.0
+            y_r_top = sy * 4.75
+            z_r_top = rafter_z_peak - 4.75 * TAN_P
             trim.add_beam(
-                (tx, sy * INNER_Y, rafter_z_eave),
-                (tx, 0.0, rafter_z_peak),
+                (tx, sy * (INNER_Y - 1.0), rafter_z_eave),
+                (tx, y_r_top, z_r_top),
                 width=9.0,
-                depth=10.0,
+                depth=7.8,
                 up_hint=(1.0, 0.0, 0.0),
                 bevel=0.0,
             )
-            # Diagonal strut from tie beam center up to mid-rafter
+            # Diagonal strut from king post base up to mid-rafter (depth 6.4 < 7.8)
             mid_y = sy * (INNER_Y * 0.48)
-            mid_z = rafter_z_peak - abs(mid_y) * TAN_P - 2.0
+            mid_z = rafter_z_peak - abs(mid_y) * TAN_P - 4.0
             trim.add_beam(
-                (tx, 0.0, truss_tie_z + 3.0),
+                (tx, sy * 4.75, king_z0 + 2.0),
                 (tx, mid_y, mid_z),
                 width=7.5,
-                depth=7.5,
+                depth=6.4,
                 up_hint=(1.0, 0.0, 0.0),
                 bevel=0.0,
             )
-        # Central king post from tie beam up to ridge
-        trim.add_box(
-            (tx, 0.0, 0.5 * (truss_tie_z + 5.0 + RIDGE_Z - 14.0)),
-            (9.5, 9.5, (RIDGE_Z - 14.0) - (truss_tie_z + 5.0)),
-            bevel=0.0,
-            rot90=True,
-            local_uv=True,
-        )
 
     # Longitudinal interior purlins tying the roof trusses together
-    # Ridge purlin
+    # Ridge purlin (Z = RIDGE_Z - 21 .. RIDGE_Z - 11, sits cleanly on top of king posts)
     trim.add_box((0.0, 0.0, RIDGE_Z - 16.0), (2.0 * INNER_X, 10.0, 10.0), bevel=0.0, local_uv=True)
-    # Mid-slope purlins on both sides
+    # Mid-slope purlins tucked cleanly on top of principal rafters (offset upward toward roof underside)
     purlin_y = 112.0
-    purlin_z = RIDGE_Z - 16.0 - purlin_y * TAN_P
+    purlin_z = RIDGE_Z - 14.0 - purlin_y * TAN_P
     for sy in (-1.0, 1.0):
         trim.add_box(
-            (0.0, sy * purlin_y, purlin_z),
-            (2.0 * INNER_X, 9.0, 9.0),
+            (0.0, sy * purlin_y, purlin_z - 7.0),
+            (2.0 * INNER_X, 8.5, 8.5),
             rotation_deg=(sy * PITCH_DEG, 0.0, 0.0),
             bevel=0.0,
             local_uv=True,
@@ -1229,11 +1327,12 @@ def build_lod0(mats: dict[str, bpy.types.Material]) -> None:
     # -----------------------------------------------------------------------
     # 8. 40-deg pitched shingle roof, ridge cap, bargeboards, fascia & rafters
     # -----------------------------------------------------------------------
+    # Mitered roof slopes pulled 0.6u inside ±ROOF_HALF_X so ridge cap ends at ±344 never overlap!
     for sy in (-1.0, 1.0):
         roof.add_roof_slope(
             side=sy,
-            x0=-ROOF_HALF_X,
-            x1=ROOF_HALF_X,
+            x0=-ROOF_HALF_X + 0.6,
+            x1=ROOF_HALF_X - 0.6,
             y_eave=ROOF_HALF_Y,
             z_eave=EAVE_Z,
             z_ridge=RIDGE_Z,
@@ -1242,7 +1341,7 @@ def build_lod0(mats: dict[str, bpy.types.Material]) -> None:
             tile_v=128.0,
         )
 
-    # Beveled shingle ridge cap peaking cleanly at Z = 421.0u (exact 445u total height!)
+    # Beveled shingle ridge cap peaking cleanly at Z = 421.0u (exact 445u total height & ±344u X!)
     roof.add_prism_x(
         -ROOF_HALF_X,
         ROOF_HALF_X,
@@ -1257,33 +1356,34 @@ def build_lod0(mats: dict[str, bpy.types.Material]) -> None:
         tile_v=128.0,
     )
 
-    # Dark timber gable bargeboards along -X and +X roof overhangs (tucked strictly inside +/-248u Y!)
-    barge_depth = 12.0
-    # Pull lower endpoint inward along slope by half_depth * sin(40) so outer corner stays <= 248.0u
-    barge_y_end = ROOF_HALF_Y - (0.5 * barge_depth) * SIN_P - 0.2
-    barge_z_end = RIDGE_Z - 6.0 - barge_y_end * TAN_P
+    # Dark timber gable bargeboards tucked strictly UNDER roof underside and inside ±342.6 X (ZERO overlap!)
+    barge_depth = 10.0
+    barge_y_end = ROOF_HALF_Y - 12.0
+    barge_y_top = 16.5
     for sx in (-1.0, 1.0):
-        bx = sx * (ROOF_HALF_X - 3.5)
+        bx = sx * (ROOF_HALF_X - 4.4)  # width 6.0 -> 336.6..342.6 (0.8u inside roof end 343.4!)
         for sy in (-1.0, 1.0):
-            p_eave = (bx, sy * barge_y_end, barge_z_end)
-            p_peak = (bx, 0.0, RIDGE_Z - 6.0)
-            trim.add_beam(p_eave, p_peak, width=7.0, depth=barge_depth, up_hint=(0.0, 0.0, 1.0), bevel=0.0)
+            normal = Vector((0.0, sy * SIN_P, COS_P)).normalized()
+            # Centerline sits ROOF_THICK + 0.5*barge_depth = 15.0u below outer roof plane (top abuts roof underside!)
+            p_eave = Vector((bx, sy * barge_y_end, RIDGE_Z - barge_y_end * TAN_P)) - normal * (ROOF_THICK + 0.5 * barge_depth)
+            p_peak = Vector((bx, sy * barge_y_top, RIDGE_Z - barge_y_top * TAN_P)) - normal * (ROOF_THICK + 0.5 * barge_depth)
+            trim.add_beam(p_eave, p_peak, width=6.0, depth=barge_depth, up_hint=(0.0, 0.0, 1.0), bevel=0.0)
 
-    # Eave fascia boards along -Y and +Y roof edges (outer face exact at y = +/-248.0u)
+    # Eave fascia boards along -Y and +Y roof edges (X inside ±342.6, outer Y exact at ±248.0u)
     for sy in (-1.0, 1.0):
         trim.add_box(
-            (0.0, sy * (ROOF_HALF_Y - 2.0), EAVE_Z - 5.5),
-            (2.0 * ROOF_HALF_X, 4.0, 11.0),
+            (0.0, sy * (ROOF_HALF_Y - 2.0), EAVE_Z - 8.5),
+            (2.0 * (ROOF_HALF_X - 1.4), 4.0, 10.0),
             bevel=0.0,
             local_uv=True,
         )
 
-    # Exposed timber rafter tails under the 24u eaves (11 evenly spaced pairs)
-    for i in range(11):
-        rx = -310.0 + i * 62.0
+    # Exposed timber rafter tails under the 24u eaves (10 evenly spaced pairs, cleanly outside wall face)
+    for i in range(10):
+        rx = -306.0 + i * 68.0
         for sy in (-1.0, 1.0):
-            p0 = (rx, sy * (HALF_Y - 2.0), WALL_TOP_Z - 8.0)
-            p1 = (rx, sy * (ROOF_HALF_Y - 6.0), EAVE_Z - 6.0)
+            p0 = (rx, sy * (HALF_Y + 3.0), WALL_TOP_Z - 14.5)
+            p1 = (rx, sy * (ROOF_HALF_Y - 5.0), EAVE_Z - 11.0)
             trim.add_beam(p0, p1, width=6.5, depth=7.5, up_hint=(0.0, 0.0, 1.0), bevel=0.0)
 
     # Finalize the 5 single-material render meshes
@@ -1335,7 +1435,31 @@ def build_lod0(mats: dict[str, bpy.types.Material]) -> None:
     col_bounds("east_n", "wood", (INNER_X, BAY_HALF_W, FLOOR_Z), (HALF_X, INNER_Y, WALL_TOP_Z))
     col_bounds("east_hdr", "wood", (INNER_X, -BAY_HALF_W, BAY_H), (HALF_X, BAY_HALF_W, WALL_TOP_Z))
 
-    # Roof & attic triangular prism (6 unique vertices, base at Z = 224u -> 16u clear above 208u bay!)
+    # Convex stone approach ramp collision hulls at -X and +X drive-through bays (8 verts each)
+    west_ramp_pts = [
+        (-ramp_out, -BAY_HALF_W, SINK_Z),
+        (-HALF_X, -BAY_HALF_W, SINK_Z),
+        (-HALF_X, -BAY_HALF_W, FLOOR_Z),
+        (-ramp_out, -BAY_HALF_W, 0.5),
+        (-ramp_out, BAY_HALF_W, SINK_Z),
+        (-HALF_X, BAY_HALF_W, SINK_Z),
+        (-HALF_X, BAY_HALF_W, FLOOR_Z),
+        (-ramp_out, BAY_HALF_W, 0.5),
+    ]
+    prop_lib.add_col_hull("ramp_west", west_ramp_pts, surface="")
+    east_ramp_pts = [
+        (HALF_X, -BAY_HALF_W, SINK_Z),
+        (ramp_out, -BAY_HALF_W, SINK_Z),
+        (ramp_out, -BAY_HALF_W, 0.5),
+        (HALF_X, -BAY_HALF_W, FLOOR_Z),
+        (HALF_X, BAY_HALF_W, SINK_Z),
+        (ramp_out, BAY_HALF_W, SINK_Z),
+        (ramp_out, BAY_HALF_W, 0.5),
+        (HALF_X, BAY_HALF_W, FLOOR_Z),
+    ]
+    prop_lib.add_col_hull("ramp_east", east_ramp_pts, surface="")
+
+    # Roof & attic triangular prism (6 unique vertices, base at Z = 224u -> 12u clear above 212u bay!)
     attic_base_z = WALL_TOP_Z - 8.0
     attic_half_y = ROOF_HALF_Y - max(0.0, attic_base_z - EAVE_Z) / TAN_P
     attic_pts = [
@@ -1375,103 +1499,110 @@ def build_lod1(mats: dict[str, bpy.types.Material]) -> None:
         z_origin=PLINTH_TOP_Z,
     )
 
-    # Gable triangular attic prism
+    # Gable triangular attic prism (starts cleanly at Z = WALL_TOP_Z with ZERO overlap!)
     wall.add_prism_x(
         -HALF_X,
         HALF_X,
-        [(-HALF_Y, WALL_TOP_Z - 2.0), (HALF_Y, WALL_TOP_Z - 2.0), (0.0, RIDGE_Z - 6.0)],
+        [(-HALF_Y, WALL_TOP_Z), (HALF_Y, WALL_TOP_Z), (0.0, RIDGE_Z - 6.0)],
         tile_u=128.0,
         tile_v=256.0,
         z_origin=WALL_TOP_Z - 64.0,
     )
 
-    # Primary exterior timber framing so distant silhouette matches LOD0 seamlessly
-    # Horizontal sill beams along long walls
-    for sy in (-1.0, 1.0):
-        trim.add_box(
-            (0.0, sy * (HALF_Y + 1.5), PLINTH_TOP_Z + 3.0),
-            (2.0 * HALF_X + 6.0, 5.0, 9.0),
-            local_uv=True,
-        )
-        # Eave beams
-        trim.add_box(
-            (0.0, sy * (HALF_Y + 1.5), WALL_TOP_Z - 6.0),
-            (2.0 * HALF_X + 6.0, 5.0, 12.0),
-            local_uv=True,
-        )
-        # Intermediate bay posts & knee braces
-        for px in BAY_POST_XS:
-            trim.add_box(
-                (px, sy * (HALF_Y + 1.5), 0.5 * (PLINTH_TOP_Z + WALL_TOP_Z)),
-                (12.0, 5.0, WALL_TOP_Z - PLINTH_TOP_Z),
-                rot90=True,
-                local_uv=True,
-            )
-            for dx in (-1.0, 1.0):
-                trim.add_beam(
-                    (px, sy * (HALF_Y + 1.5), 190.0),
-                    (px + dx * 34.0, sy * (HALF_Y + 1.5), WALL_TOP_Z - 10.0),
-                    width=5.5,
-                    depth=8.5,
-                    up_hint=(0.0, sy, 0.0),
-                    bevel=0.0,
-                )
+    # Primary exterior timber framing matching LOD0 cleanly with zero coplanar overlaps
+    corner_in_x = HALF_X - 12.0
+    corner_in_y = HALF_Y - 12.0
+    corner_z0 = PLINTH_TOP_Z - 2.0
+    corner_z1 = WALL_TOP_Z - 0.6
+    sill_z0, sill_z1 = PLINTH_TOP_Z - 1.4, PLINTH_TOP_Z + 8.0
+    eave_z0, eave_z1 = WALL_TOP_Z - 12.0, WALL_TOP_Z - 1.4
 
     # 4 corner posts
     for sx in (-1.0, 1.0):
         for sy in (-1.0, 1.0):
             trim.add_box(
-                (sx * (HALF_X - 4.0), sy * (HALF_Y - 4.0), 0.5 * (PLINTH_TOP_Z + WALL_TOP_Z)),
-                (15.0, 15.0, WALL_TOP_Z - PLINTH_TOP_Z),
+                (sx * (HALF_X - 4.0), sy * (HALF_Y - 4.0), 0.5 * (corner_z0 + corner_z1)),
+                (16.0, 16.0, corner_z1 - corner_z0),
                 rot90=True,
                 local_uv=True,
             )
 
+    # Sill beams, eave beams, intermediate bay posts & knee braces along -Y and +Y
+    for sy in (-1.0, 1.0):
+        ty0 = -HALF_Y - 4.0 if sy < 0 else HALF_Y
+        ty1 = -HALF_Y if sy < 0 else HALF_Y + 4.0
+        if sy < 0:
+            # Split -Y sill cleanly around visual personnel door patch
+            trim.add_bounds_box((-corner_in_x, ty0, sill_z0), (DOOR_X0, ty1, sill_z1), local_uv=True)
+            trim.add_bounds_box((DOOR_X1, ty0, sill_z0), (corner_in_x, ty1, sill_z1), local_uv=True)
+        else:
+            trim.add_bounds_box((-corner_in_x, ty0, sill_z0), (corner_in_x, ty1, sill_z1), local_uv=True)
+        # Eave beam
+        trim.add_bounds_box((-corner_in_x, ty0, eave_z0), (corner_in_x, ty1, eave_z1), local_uv=True)
+        # Intermediate bay posts & knee braces
+        y_brace = sy * (HALF_Y + 1.3)  # depth 3.8 -> sy*(223.4..227.2), >=0.6u clear of wall/posts/windows
+        for px in BAY_POST_XS:
+            trim.add_bounds_box((px - 6.0, ty0, sill_z1), (px + 6.0, ty1, eave_z0), rot90=True, local_uv=True)
+            for dx in (-1.0, 1.0):
+                trim.add_beam(
+                    (px + dx * 6.0, y_brace, 188.0),
+                    (px + dx * 32.0, y_brace, eave_z0),
+                    width=8.0,
+                    depth=3.8,
+                    up_hint=(0.0, sy, 0.0),
+                    bevel=0.0,
+                )
+
     # Gable tie beams, bay jambs, closed bay shadows, simplified open barn doors & upper gable framing
-    collar_z = 336.0
-    collar_half_y = (RIDGE_Z - 6.0 - collar_z) / TAN_P
+    collar_z0, collar_z1 = 331.0, 341.0
+    collar_half_y = (RIDGE_Z - 8.0 - collar_z1) / TAN_P
+    girt_z0, girt_z1 = BAY_H + 12.0, WALL_TOP_Z + 3.0
     for sx in (-1.0, 1.0):
-        x_ext = sx * (HALF_X + 2.0)
-        trim.add_box((x_ext, 0.0, 227.0), (6.0, 2.0 * HALF_Y + 6.0, 13.0), local_uv=True)
-        # Closed bay visual recess block (dark timber shadow read from distance)
-        trim.add_box((sx * (HALF_X + 1.0), 0.0, BAY_H * 0.5), (4.0, 2.0 * BAY_HALF_W, BAY_H), local_uv=True)
-        # Header lintel & jambs
-        trim.add_box((x_ext, 0.0, BAY_H + 6.0), (7.0, 2.0 * BAY_HALF_W + 24.0, 12.0), local_uv=True)
+        x_ext_a = -HALF_X - 4.5 if sx < 0 else HALF_X
+        x_ext_b = -HALF_X if sx < 0 else HALF_X + 4.5
+        trim.add_bounds_box((x_ext_a, -corner_in_y, girt_z0), (x_ext_b, corner_in_y, girt_z1), local_uv=True)
+        # Closed bay visual recess block (strictly proud of plinth ±322, inside jambs ±96 and below header 212)
+        x_sh_a = -HALF_X - 2.6 if sx < 0 else HALF_X + 2.0
+        x_sh_b = -HALF_X - 2.0 if sx < 0 else HALF_X + 2.6
+        trim.add_bounds_box((x_sh_a, -BAY_HALF_W, FLOOR_Z), (x_sh_b, BAY_HALF_W, BAY_H), local_uv=True)
+        # Header lintel & jambs cleanly abutting each other
+        x_hdr_a = -HALF_X - 4.0 if sx < 0 else HALF_X
+        x_hdr_b = -HALF_X if sx < 0 else HALF_X + 4.0
+        trim.add_bounds_box((x_hdr_a, -BAY_HALF_W - 12.0, BAY_H), (x_hdr_b, BAY_HALF_W + 12.0, girt_z0), local_uv=True)
         for sy in (-1.0, 1.0):
-            trim.add_box((x_ext, sy * (BAY_HALF_W + 6.0), 111.0), (7.0, 12.0, 222.0), rot90=True, local_uv=True)
-            # Simplified folded-open barn door panels
-            trim.add_box((sx * (HALF_X + 6.0), sy * (BAY_HALF_W + 48.0), 104.0), (6.0, 88.0, 200.0), local_uv=True)
-        # Collar beam, apex king post, V-struts & hayloft hatch silhouette
-        trim.add_box((x_ext, 0.0, collar_z), (5.5, 2.0 * collar_half_y + 4.0, 9.5), local_uv=True)
-        trim.add_box(
-            (x_ext, 0.0, 0.5 * (collar_z + RIDGE_Z - 8.0)),
-            (5.5, 10.0, (RIDGE_Z - 8.0) - collar_z),
-            rot90=True,
-            local_uv=True,
-        )
+            jya, jyb = sorted((sy * BAY_HALF_W, sy * (BAY_HALF_W + 12.0)))
+            trim.add_bounds_box((x_hdr_a, jya, FLOOR_Z), (x_hdr_b, jyb, BAY_H), rot90=True, local_uv=True)
+            # Simplified folded-open barn door panels (clear of gable wall & jambs)
+            dya, dyb = sorted((sy * (BAY_HALF_W + 14.0), sy * (BAY_HALF_W + 102.0)))
+            dxa = -HALF_X - 12.0 if sx < 0 else HALF_X + 6.0
+            dxb = -HALF_X - 6.0 if sx < 0 else HALF_X + 12.0
+            trim.add_bounds_box((dxa, dya, FLOOR_Z + 2.0), (dxb, dyb, BAY_H - 4.0), local_uv=True)
+        # Collar beam, apex king post (above collar), V-struts (staggered in X) & hayloft hatch silhouette
+        trim.add_bounds_box((x_ext_a, -collar_half_y, collar_z0), (x_ext_b, collar_half_y, collar_z1), local_uv=True)
+        trim.add_bounds_box((x_ext_a, -5.0, collar_z1), (x_ext_b, 5.0, RIDGE_Z - 10.0), rot90=True, local_uv=True)
         for sy in (-1.0, 1.0):
             trim.add_beam(
-                (x_ext, 0.0, collar_z + 2.0),
-                (x_ext, sy * 48.0, RIDGE_Z - 10.0 - 48.0 * TAN_P),
-                width=5.0,
-                depth=7.5,
+                (sx * (HALF_X + 1.5), sy * 5.0, collar_z1 + 1.0),
+                (sx * (HALF_X + 1.5), sy * 48.0, RIDGE_Z - 12.0 - 48.0 * TAN_P),
+                width=7.0,
+                depth=4.2,
                 up_hint=(sx, 0.0, 0.0),
                 bevel=0.0,
             )
-        trim.add_box((x_ext, 0.0, 288.0), (6.0, 68.0, 68.0), local_uv=True)
+        trim.add_bounds_box((x_ext_a, -34.0, 254.0), (x_ext_b, 34.0, 322.0), local_uv=True)
 
-    # Visual door & window shadow patches on -Y / +Y so distant facade matches LOD0
-    trim.add_box((0.5 * (DOOR_X0 + DOOR_X1), -HALF_Y - 1.5, DOOR_H * 0.5), (DOOR_X1 - DOOR_X0, 4.0, DOOR_H), local_uv=True)
-    trim.add_box((0.5 * (FRONT_WIN[0] + FRONT_WIN[1]), -HALF_Y - 1.5, 0.5 * (WIN_Z0 + WIN_Z1)), (FRONT_WIN[1] - FRONT_WIN[0] + 8.0, 5.0, WIN_Z1 - WIN_Z0 + 8.0), local_uv=True)
+    # Visual door & window shadow patches on -Y / +Y so distant facade matches LOD0 cleanly
+    trim.add_bounds_box((DOOR_X0, -HALF_Y - 3.0, FLOOR_Z), (DOOR_X1, -HALF_Y - 2.0, DOOR_H), local_uv=True)
+    trim.add_bounds_box((FRONT_WIN[0] - 4.0, -HALF_Y - 1.8, WIN_Z0 - 4.0), (FRONT_WIN[1] + 4.0, -HALF_Y, WIN_Z1 + 4.0), local_uv=True)
     for wx0, wx1 in BACK_WINS:
-        trim.add_box((0.5 * (wx0 + wx1), HALF_Y + 1.5, 0.5 * (WIN_Z0 + WIN_Z1)), (wx1 - wx0 + 8.0, 5.0, WIN_Z1 - WIN_Z0 + 8.0), local_uv=True)
+        trim.add_bounds_box((wx0 - 4.0, HALF_Y, WIN_Z0 - 4.0), (wx1 + 4.0, HALF_Y + 1.8, WIN_Z1 + 4.0), local_uv=True)
 
-    # Sloped shingle roof slabs
+    # Sloped shingle roof slabs (mitered at Y = 0, pulled 0.6u inside ridge cap X = ±344)
     for sy in (-1.0, 1.0):
         roof.add_roof_slope(
             side=sy,
-            x0=-ROOF_HALF_X,
-            x1=ROOF_HALF_X,
+            x0=-ROOF_HALF_X + 0.6,
+            x1=ROOF_HALF_X - 0.6,
             y_eave=ROOF_HALF_Y,
             z_eave=EAVE_Z,
             z_ridge=RIDGE_Z,
@@ -1480,25 +1611,25 @@ def build_lod1(mats: dict[str, bpy.types.Material]) -> None:
             tile_v=128.0,
         )
 
-    # Bargeboards & eave fascia (matching exact +/-248u Y envelope)
-    barge_depth = 11.0
-    barge_y_end = ROOF_HALF_Y - (0.5 * barge_depth) * SIN_P - 0.2
-    barge_z_end = RIDGE_Z - 6.0 - barge_y_end * TAN_P
+    # Bargeboards tucked cleanly UNDER roof underside and inside ±342.6 X (ZERO overlap!)
+    barge_depth = 10.0
+    barge_y_end = ROOF_HALF_Y - 12.0
+    barge_y_top = 16.5
     for sx in (-1.0, 1.0):
-        bx = sx * (ROOF_HALF_X - 3.5)
+        bx = sx * (ROOF_HALF_X - 4.4)
         for sy in (-1.0, 1.0):
-            trim.add_beam(
-                (bx, sy * barge_y_end, barge_z_end),
-                (bx, 0.0, RIDGE_Z - 6.0),
-                width=7.0,
-                depth=barge_depth,
-                up_hint=(0.0, 0.0, 1.0),
-                bevel=0.0,
-            )
+            normal = Vector((0.0, sy * SIN_P, COS_P)).normalized()
+            p_eave = Vector((bx, sy * barge_y_end, RIDGE_Z - barge_y_end * TAN_P)) - normal * (ROOF_THICK + 0.5 * barge_depth)
+            p_peak = Vector((bx, sy * barge_y_top, RIDGE_Z - barge_y_top * TAN_P)) - normal * (ROOF_THICK + 0.5 * barge_depth)
+            trim.add_beam(p_eave, p_peak, width=6.0, depth=barge_depth, up_hint=(0.0, 0.0, 1.0), bevel=0.0)
     for sy in (-1.0, 1.0):
-        trim.add_box((0.0, sy * (ROOF_HALF_Y - 2.0), EAVE_Z - 5.5), (2.0 * ROOF_HALF_X, 4.0, 11.0), local_uv=True)
+        trim.add_box(
+            (0.0, sy * (ROOF_HALF_Y - 2.0), EAVE_Z - 8.5),
+            (2.0 * (ROOF_HALF_X - 1.4), 4.0, 10.0),
+            local_uv=True,
+        )
 
-    # Simple ridge cap (exact Z = 421.0 peak)
+    # Simple ridge cap (exact Z = 421.0 peak & ±344.0 X)
     roof.add_prism_x(
         -ROOF_HALF_X,
         ROOF_HALF_X,

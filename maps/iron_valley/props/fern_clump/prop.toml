@@ -24,8 +24,8 @@ double_sided = true
 [[material]]
 slot = "frond_inner"
 source = "vfs"
-vfs_path = "models/mapobjects/plants_sd/grass_green1"
-fallback_srgb = [0.0931, 0.1102, 0.0289]
+vfs_path = "models/foliage/grassfoliage3"
+fallback_srgb = [0.149, 0.156, 0.082]
 roughness = 0.86
 metallic = 0.0
 alpha_mode = "MASK"

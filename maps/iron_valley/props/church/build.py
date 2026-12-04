@@ -43,7 +43,7 @@ PROP_NAME = PROP_DIR.name
 # Master architectural constants (matching crates/etgold-modkit/src/showcase/props.rs)
 # ---------------------------------------------------------------------------
 PLINTH_Z0 = -24.0
-FLOOR_Z = 0.0
+FLOOR_Z = 4.0  # Raised 4u above Z=0 to prevent ground/terrain Z-fighting
 
 # Nave outer walls: X = -320..+320 (640u), Y = -192..+192 (384u), thickness 24u, top Z = 312u
 NAVE_X0 = -320.0
@@ -80,7 +80,7 @@ DOOR_W = 80.0
 DOOR_HALF_W = 40.0
 DOOR_X0 = DOOR_X - DOOR_HALF_W  # 180.0
 DOOR_X1 = DOOR_X + DOOR_HALF_W  # 260.0
-DOOR_H = 112.0
+DOOR_H = FLOOR_Z + 112.0        # 116.0 (exact 112u clear doorway height)
 
 SOUTH_WIN_XS = (-200.0, -60.0, 80.0)
 NORTH_WIN_XS = (-200.0, -60.0, 80.0, 220.0)
@@ -489,12 +489,14 @@ def add_stepped_buttress_y(
     *,
     width: float = 24.0,
 ) -> None:
-    """3-tier stepped stone buttress projecting outward along `sign` (+1 or -1) from y_wall."""
+    """3-tier stepped stone buttress projecting outward along `sign` (+1 or -1) from y_wall.
+    Each tier rises cleanly from the top of the weather-cap below it (zero coplanar overlap).
+    """
     hw = 0.5 * width
     tiers = [
-        (PLINTH_Z0, 34.0, 15.0, 8.0),
-        (34.0, 152.0, 12.0, 9.0),
-        (152.0, 266.0, 8.5, 12.0),
+        (PLINTH_Z0 + 1.0, 34.0, 15.0, 8.0),
+        (42.0, 152.0, 12.0, 9.0),
+        (161.0, 266.0, 8.5, 12.0),
     ]
     for idx, (z0, z1, proj, cap_h) in enumerate(tiers):
         y_a = y_wall
@@ -528,12 +530,15 @@ def add_stepped_buttress_x(
     max_z: float = 266.0,
     max_proj: float = 14.0,
 ) -> None:
-    """3-tier stepped stone buttress projecting outward along `sign` (+1 or -1) from x_wall."""
+    """3-tier stepped stone buttress projecting outward along `sign` (+1 or -1) from x_wall.
+    Each tier rises cleanly from the top of the weather-cap below it (zero coplanar overlap).
+    """
     hw = 0.5 * width
+    mid_z = max_z * 0.56
     tiers = [
-        (PLINTH_Z0, 34.0, max_proj, 8.0),
-        (34.0, max_z * 0.56, max_proj * 0.78, 9.0),
-        (max_z * 0.56, max_z, max_proj * 0.52, 12.0),
+        (PLINTH_Z0 + 1.0, 34.0, max_proj, 8.0),
+        (42.0, mid_z, max_proj * 0.78, 9.0),
+        (mid_z + 9.0, max_z, max_proj * 0.52, 12.0),
     ]
     for idx, (z0, z1, proj, cap_h) in enumerate(tiers):
         x_a = x_wall
@@ -575,9 +580,16 @@ def add_lancet_window_y(
     y_sill = y_outer + sign * 7.0
     y_mid = 0.5 * (y_outer + y_inner)
 
+    # Split stone sill into exterior projecting sill + inner reveal sill (zero interior wall coplanar overlap)
     trim.add_box(
         cx - half_w - 6.0, cx + half_w + 6.0,
-        min(y_inner, y_sill), max(y_inner, y_sill),
+        min(y_outer, y_sill), max(y_outer, y_sill),
+        z0 - 8.0, z0,
+        units_per_tile=96.0,
+    )
+    trim.add_box(
+        cx - half_w, cx + half_w,
+        y_min, y_max,
         z0 - 8.0, z0,
         units_per_tile=96.0,
     )
@@ -587,7 +599,7 @@ def add_lancet_window_y(
         jx1 = cx + sx * (half_w + 6.0)
         trim.add_box(
             min(jx0, jx1), max(jx0, jx1),
-            min(y_outer - sign * 2.0, y_ext), max(y_outer - sign * 2.0, y_ext),
+            min(y_outer, y_ext), max(y_outer, y_ext),
             z0, z1 + 4.0,
             units_per_tile=96.0,
         )
@@ -607,10 +619,17 @@ def add_lancet_window_y(
             prof = list(reversed(prof))
         trim.add_prism_extrude_y(y_min, y_max, prof, units_per_tile=96.0)
 
+    # Pointed hood-mould dripstone framing arch (beams stop short of centerline + carved apex keystone)
     for sx in (-1.0, 1.0):
-        p0 = (cx + sx * (half_w + 8.0), y_outer + sign * 3.5, arch_z - 2.0)
-        p1 = (cx, y_outer + sign * 3.5, z1 + 10.0)
+        p0 = (cx + sx * (half_w + 8.0), y_outer + sign * 4.1, arch_z - 2.0)
+        p1 = (cx + sx * 3.0, y_outer + sign * 4.1, z1 + 7.0)
         trim.add_beam(p0, p1, 7.0, 6.0, units_per_tile=96.0)
+    trim.add_box(
+        cx - 3.5, cx + 3.5,
+        min(y_outer, y_outer + sign * 8.2), max(y_outer, y_outer + sign * 8.2),
+        z1 + 3.5, z1 + 12.5,
+        units_per_tile=96.0,
+    )
 
     wood.add_box(cx - 2.0, cx + 2.0, y_mid - 2.5, y_mid + 2.5, z0, z1 - 4.0, units_per_tile=64.0)
     for tz in (z0 + 52.0, z0 + 106.0):
@@ -636,8 +655,14 @@ def add_lancet_window_x(
     x_mid = 0.5 * (x_outer + x_inner)
 
     trim.add_box(
-        min(x_inner, x_sill), max(x_inner, x_sill),
+        min(x_outer, x_sill), max(x_outer, x_sill),
         cy - half_w - 6.0, cy + half_w + 6.0,
+        z0 - 8.0, z0,
+        units_per_tile=96.0,
+    )
+    trim.add_box(
+        x_min, x_max,
+        cy - half_w, cy + half_w,
         z0 - 8.0, z0,
         units_per_tile=96.0,
     )
@@ -645,7 +670,7 @@ def add_lancet_window_x(
         jy0 = cy + sy * half_w
         jy1 = cy + sy * (half_w + 6.0)
         trim.add_box(
-            min(x_outer - sign * 2.0, x_ext), max(x_outer - sign * 2.0, x_ext),
+            min(x_outer, x_ext), max(x_outer, x_ext),
             min(jy0, jy1), max(jy0, jy1),
             z0, z1 + 4.0,
             units_per_tile=96.0,
@@ -667,9 +692,15 @@ def add_lancet_window_x(
         trim.add_prism_extrude_x(x_min, x_max, prof, units_per_tile=96.0)
 
     for sy in (-1.0, 1.0):
-        p0 = (x_outer + sign * 3.5, cy + sy * (half_w + 8.0), arch_z - 2.0)
-        p1 = (x_outer + sign * 3.5, cy, z1 + 12.0)
+        p0 = (x_outer + sign * 4.1, cy + sy * (half_w + 8.0), arch_z - 2.0)
+        p1 = (x_outer + sign * 4.1, cy + sy * 3.0, z1 + 9.0)
         trim.add_beam(p0, p1, 7.0, 6.0, units_per_tile=96.0)
+    trim.add_box(
+        min(x_outer, x_outer + sign * 8.2), max(x_outer, x_outer + sign * 8.2),
+        cy - 3.5, cy + 3.5,
+        z1 + 5.5, z1 + 14.5,
+        units_per_tile=96.0,
+    )
 
     for my in (-11.0, 11.0):
         wood.add_box(x_mid - 2.5, x_mid + 2.5, cy + my - 1.8, cy + my + 1.8, z0, z1 - 12.0, units_per_tile=64.0)
@@ -683,32 +714,36 @@ def add_south_entry_portal(
     dark: MaterialMeshAccumulator,
 ) -> None:
     """Enterable -Y nave entry portal at x=+220 (keeps full 80w x 112h clearance unobstructed)."""
-    trim.add_box(DOOR_X0 - 10.0, DOOR_X1 + 10.0, NAVE_Y0 - 16.0, NAVE_Y0, PLINTH_Z0, FLOOR_Z, units_per_tile=96.0)
+    # Stepped exterior entry stoop (upper landing top=4.0, lower lip top=2.6 within Y=-208)
+    trim.add_box(DOOR_X0 - 10.0, DOOR_X1 + 10.0, NAVE_Y0 - 11.0, NAVE_Y0, PLINTH_Z0 + 0.5, FLOOR_Z, units_per_tile=96.0)
+    trim.add_box(DOOR_X0 - 13.0, DOOR_X1 + 13.0, NAVE_Y0 - 16.0, NAVE_Y0 - 11.0, PLINTH_Z0 + 0.5, 2.6, units_per_tile=96.0)
 
     for sx in (-1.0, 1.0):
         px0 = DOOR_X + sx * DOOR_HALF_W
         px1 = DOOR_X + sx * (DOOR_HALF_W + 10.0)
-        trim.add_box(min(px0, px1), max(px0, px1), NAVE_Y0 - 10.0, NAVE_Y0 + 2.0, PLINTH_Z0, DOOR_H + 14.0, units_per_tile=96.0)
+        trim.add_box(min(px0, px1), max(px0, px1), NAVE_Y0 - 10.0, NAVE_Y0, FLOOR_Z, DOOR_H, units_per_tile=96.0)
         px2 = DOOR_X + sx * (DOOR_HALF_W + 10.0)
-        px3 = DOOR_X + sx * (DOOR_HALF_W + 16.0)
-        trim.add_box(min(px2, px3), max(px2, px3), NAVE_Y0 - 6.0, NAVE_Y0 + 1.0, PLINTH_Z0, DOOR_H + 6.0, units_per_tile=96.0)
+        px3 = DOOR_X + sx * (DOOR_HALF_W + 15.5)
+        trim.add_box(min(px2, px3), max(px2, px3), NAVE_Y0 - 6.0, NAVE_Y0, 26.0, DOOR_H, units_per_tile=96.0)
 
-    # Cut-stone portal lintel & pointed stone gablet above DOOR_H (Z = 112..158)
-    trim.add_box(DOOR_X0 - 14.0, DOOR_X1 + 14.0, NAVE_Y0 - 11.0, NAVE_Y0 + 2.0, DOOR_H, DOOR_H + 14.0, bevel_width=1.2, units_per_tile=96.0)
+    # Cut-stone portal lintel & pointed stone gablet above DOOR_H (strictly proud of NAVE_Y0)
+    trim.add_box(DOOR_X0 - 14.0, DOOR_X1 + 14.0, NAVE_Y0 - 11.0, NAVE_Y0, DOOR_H, DOOR_H + 14.0, bevel_width=1.2, units_per_tile=96.0)
     gable_prof = [
         (DOOR_X0 - 10.0, DOOR_H + 14.0),
         (DOOR_X1 + 10.0, DOOR_H + 14.0),
         (DOOR_X, DOOR_H + 46.0),
     ]
-    trim.add_prism_extrude_y(NAVE_Y0 - 7.0, NAVE_Y0 + 1.0, gable_prof, units_per_tile=96.0)
+    trim.add_prism_extrude_y(NAVE_Y0 - 7.0, NAVE_Y0, gable_prof, units_per_tile=96.0)
     for sx in (-1.0, 1.0):
         trim.add_beam(
             (DOOR_X + sx * (DOOR_HALF_W + 15.0), NAVE_Y0 - 9.0, DOOR_H + 12.0),
-            (DOOR_X, NAVE_Y0 - 9.0, DOOR_H + 50.0),
+            (DOOR_X + sx * 3.0, NAVE_Y0 - 9.0, DOOR_H + 47.0),
             7.0, 6.0, units_per_tile=96.0,
         )
+    trim.add_box(DOOR_X - 3.5, DOOR_X + 3.5, NAVE_Y0 - 13.0, NAVE_Y0 - 5.0, DOOR_H + 44.0, DOOR_H + 53.0, units_per_tile=96.0)
 
-    wood.add_box(DOOR_X0 - 2.0, DOOR_X1 + 2.0, NAVE_Y0 - 1.0, NAVE_IY0 + 2.0, DOOR_H, DOOR_H + 6.0, units_per_tile=64.0)
+    # Interior doorway timber lintel beam (fits cleanly inside doorway opening; masonry header starts at DOOR_H+6)
+    wood.add_box(DOOR_X0, DOOR_X1, NAVE_Y0, NAVE_IY0 + 2.0, DOOR_H, DOOR_H + 6.0, units_per_tile=64.0)
 
     # Recessed blind lancet niche above the portal (Z = 174..234) for facade rhythm
     trim.add_box(DOOR_X - 20.0, DOOR_X + 20.0, NAVE_Y0 - 5.0, NAVE_Y0, 174.0, 180.0, units_per_tile=96.0)
@@ -720,13 +755,14 @@ def add_south_entry_portal(
             180.0, 224.0,
             units_per_tile=96.0,
         )
-    dark.add_box(DOOR_X - 14.0, DOOR_X + 14.0, NAVE_Y0 - 1.5, NAVE_Y0 + 0.5, 180.0, 222.0, units_per_tile=64.0)
+    dark.add_box(DOOR_X - 14.0, DOOR_X + 14.0, NAVE_Y0 - 1.5, NAVE_Y0, 180.0, 222.0, units_per_tile=64.0)
     for sx in (-1.0, 1.0):
         trim.add_beam(
-            (DOOR_X + sx * 21.0, NAVE_Y0 - 3.0, 218.0),
-            (DOOR_X, NAVE_Y0 - 3.0, 236.0),
+            (DOOR_X + sx * 21.0, NAVE_Y0 - 3.6, 218.0),
+            (DOOR_X + sx * 2.5, NAVE_Y0 - 3.6, 234.0),
             6.0, 5.0, units_per_tile=96.0,
         )
+    trim.add_box(DOOR_X - 3.0, DOOR_X + 3.0, NAVE_Y0 - 7.0, NAVE_Y0, 231.0, 238.5, units_per_tile=96.0)
 
 
 def add_nave_interior_trusses(
@@ -739,28 +775,33 @@ def add_nave_interior_trusses(
         y_p = y_in - sy * 5.0
         trim.add_box(NAVE_IX0, NAVE_IX1, min(y_in, y_p), max(y_in, y_p), 302.0, WALL_TOP_Z, units_per_tile=96.0)
 
+    # Interior wall pilasters stop cleanly under the wall-plate cornice at Z = 302
     for bx in (-130.0, 10.0, 150.0):
         for sy in (-1.0, 1.0):
             y_in = NAVE_IY1 if sy > 0 else NAVE_IY0
             y_p = y_in - sy * 4.0
-            trim.add_box(bx - 9.0, bx + 9.0, min(y_in, y_p), max(y_in, y_p), FLOOR_Z, WALL_TOP_Z, units_per_tile=96.0)
+            trim.add_box(bx - 9.0, bx + 9.0, min(y_in, y_p), max(y_in, y_p), FLOOR_Z, 302.0, units_per_tile=96.0)
 
+    # Timber roof trusses resting cleanly on top of WALL_TOP_Z (312.0), staggered X widths -> zero coplanar overlap!
     for tx in (-268.0, -130.0, 10.0, 150.0, 268.0):
-        wood.add_box(tx - 6.0, tx + 6.0, NAVE_IY0, NAVE_IY1, 304.0, 318.0, units_per_tile=96.0)
+        wood.add_box(tx - 6.0, tx + 6.0, NAVE_IY0, NAVE_IY1, WALL_TOP_Z, WALL_TOP_Z + 12.0, units_per_tile=96.0)
         wood.add_box(tx - 5.0, tx + 5.0, -96.0, 96.0, 396.0, 408.0, units_per_tile=96.0)
-        wood.add_box(tx - 5.0, tx + 5.0, -5.0, 5.0, 318.0, 496.0, units_per_tile=96.0)
+        wood.add_box(tx - 4.0, tx + 4.0, -5.0, 5.0, WALL_TOP_Z + 12.0, 496.0, units_per_tile=96.0)
         for sy in (-1.0, 1.0):
-            wood.add_beam((tx, sy * NAVE_IY1, 318.0), (tx, 0.0, 494.0), 10.0, 10.0, units_per_tile=96.0)
-            wood.add_beam((tx, sy * 8.0, 326.0), (tx, sy * 88.0, 404.0), 8.0, 8.0, units_per_tile=96.0)
-            wood.add_beam((tx, sy * NAVE_IY1, 272.0), (tx, sy * (NAVE_IY1 - 36.0), 308.0), 8.0, 8.0, units_per_tile=96.0)
+            wood.add_beam((tx, sy * NAVE_IY1, WALL_TOP_Z + 12.0), (tx, sy * 5.0, 489.0), 9.0, 10.0, units_per_tile=96.0)
+            wood.add_beam((tx, sy * 8.0, 326.0), (tx, sy * 88.0, 404.0), 7.0, 8.0, units_per_tile=96.0)
+            wood.add_beam((tx, sy * (NAVE_IY1 - 5.0), 272.0), (tx, sy * (NAVE_IY1 - 36.0), 308.0), 7.0, 8.0, units_per_tile=96.0)
 
-    wood.add_box(NAVE_IX0, NAVE_IX1, -6.0, 6.0, 488.0, 502.0, units_per_tile=96.0)
+    # Ridge & mid-slope purlins inset 0.5u from interior gable faces (±296) to avoid coplanar overlap with ceiling planks
+    wood.add_box(NAVE_IX0 + 0.5, NAVE_IX1 - 0.5, -6.0, 6.0, 488.0, 502.0, units_per_tile=96.0)
     for sy in (-1.0, 1.0):
-        wood.add_box(NAVE_IX0, NAVE_IX1, sy * 92.0 - 5.0, sy * 92.0 + 5.0, 404.0, 414.0, units_per_tile=96.0)
+        wood.add_box(NAVE_IX0 + 0.5, NAVE_IX1 - 0.5, sy * 92.0 - 5.0, sy * 92.0 + 5.0, 404.0, 414.0, units_per_tile=96.0)
 
-    # Decorative blind oak vestry door set into interior west nave wall (x = -296)
-    trim.add_box(NAVE_IX0, NAVE_IX0 + 4.0, -40.0, 40.0, FLOOR_Z, 120.0, units_per_tile=96.0)
-    wood.add_box(NAVE_IX0 + 1.0, NAVE_IX0 + 5.0, -32.0, 32.0, FLOOR_Z, 112.0, units_per_tile=64.0)
+    # Decorative blind oak vestry door set into interior west nave wall (x = -296, framed cleanly)
+    trim.add_box(NAVE_IX0, NAVE_IX0 + 4.0, -40.0, -32.0, FLOOR_Z, 112.0, units_per_tile=96.0)
+    trim.add_box(NAVE_IX0, NAVE_IX0 + 4.0, 32.0, 40.0, FLOOR_Z, 112.0, units_per_tile=96.0)
+    trim.add_box(NAVE_IX0, NAVE_IX0 + 4.0, -40.0, 40.0, 112.0, 120.0, units_per_tile=96.0)
+    wood.add_box(NAVE_IX0, NAVE_IX0 + 2.5, -32.0, 32.0, FLOOR_Z, 112.0, units_per_tile=64.0)
 
 
 def add_nave_roof(
@@ -801,7 +842,8 @@ def add_nave_roof(
     roof.add_prism_extrude_x(ROOF_X0, ROOF_X1, south_prof, custom_uv_fn=_roof_uv)
     roof.add_prism_extrude_x(ROOF_X0, ROOF_X1, north_prof, custom_uv_fn=_roof_uv)
 
-    trim.add_box(ROOF_X0, ROOF_X1, -5.0, 5.0, ridge_z_top - 2.0, ridge_z_top + 5.0, bevel_width=1.0 if not lod1 else 0.0, units_per_tile=96.0)
+    # Inset ridge cap 0.6u from roof verge ends to eliminate coplanar end-face overlap
+    trim.add_box(ROOF_X0 + 0.6, ROOF_X1 - 0.6, -5.0, 5.0, ridge_z_top - 2.0, ridge_z_top + 5.0, bevel_width=1.0 if not lod1 else 0.0, units_per_tile=96.0)
 
     gable_tri = [
         (NAVE_Y0, WALL_TOP_Z),
@@ -830,29 +872,31 @@ def add_nave_roof(
     wood.add_prism_extrude_x(NAVE_IX0, NAVE_IX1, ceil_s, units_per_tile=96.0)
     wood.add_prism_extrude_x(NAVE_IX0, NAVE_IX1, ceil_n, units_per_tile=96.0)
 
+    # Eave fascia tucked 1.5u inside slate eave edge & below roof soffit (zero coplanar Y=±208 overlap!)
     for sy in (-1.0, 1.0):
-        ey = ROOF_Y1 if sy > 0 else ROOF_Y0
-        wood.add_box(ROOF_X0, ROOF_X1, ey - sy * 3.0, ey, eave_z_bot - 1.0, eave_z_top, units_per_tile=64.0)
+        ey = sy * (ROOF_Y1 - 1.5)
+        wood.add_box(ROOF_X0 + 1.5, ROOF_X1 - 1.5, min(ey, ey - sy * 3.0), max(ey, ey - sy * 3.0), eave_z_bot - 5.0, eave_z_bot + 1.0, units_per_tile=64.0)
         wy = NAVE_Y1 if sy > 0 else NAVE_Y0
         trim.add_box(NAVE_X0 - 2.0, NAVE_X1 + 2.0, min(wy, wy + sy * 6.0), max(wy, wy + sy * 6.0), 302.0, 314.0, units_per_tile=96.0)
 
-    # Stone rake verge coping tucked cleanly within Y = +-208u and X = -332..+336
+    # Stone rake verge coping tucked cleanly within Y = +-208u and abutting ridge cap at y = +-5.0
     for sy in (-1.0, 1.0):
         trim.add_beam(
-            (ROOF_X1 - 4.0, sy * (ROOF_Y1 - 4.0), eave_z_top + 4.0),
-            (ROOF_X1 - 4.0, 0.0, ridge_z_top + 3.0),
+            (ROOF_X1 - 4.6, sy * (ROOF_Y1 - 4.0), eave_z_top + 4.0),
+            (ROOF_X1 - 4.6, sy * 5.0, ridge_z_top - 2.0),
             7.0, 7.0, units_per_tile=96.0,
         )
         trim.add_beam(
-            (ROOF_X0 + 4.0, sy * (ROOF_Y1 - 4.0), eave_z_top + 4.0),
-            (ROOF_X0 + 4.0, 0.0, ridge_z_top + 3.0),
+            (ROOF_X0 + 4.6, sy * (ROOF_Y1 - 4.0), eave_z_top + 4.0),
+            (ROOF_X0 + 4.6, sy * 5.0, ridge_z_top - 2.0),
             7.0, 7.0, units_per_tile=96.0,
         )
 
-    # East gable circular oculus with dark backing and cross tracery (Z = 392)
+    # East gable circular oculus with dark backing and cross tracery (Z = 392, horizontal bar split around vertical)
     trim.add_ring_x(NAVE_X1 - 1.0, NAVE_X1 + 4.0, 0.0, 392.0, 14.0, 21.0, segments=12, units_per_tile=96.0)
     dark.add_cylinder((NAVE_X1 + 1.0, 0.0, 392.0), 14.5, 2.0, segments=12, rotation_deg=(0.0, 90.0, 0.0), units_per_tile=64.0)
-    trim.add_box(NAVE_X1 + 1.0, NAVE_X1 + 3.5, -14.0, 14.0, 390.5, 393.5, units_per_tile=64.0)
+    trim.add_box(NAVE_X1 + 1.0, NAVE_X1 + 3.5, -14.0, -1.5, 390.5, 393.5, units_per_tile=64.0)
+    trim.add_box(NAVE_X1 + 1.0, NAVE_X1 + 3.5, 1.5, 14.0, 390.5, 393.5, units_per_tile=64.0)
     trim.add_box(NAVE_X1 + 1.0, NAVE_X1 + 3.5, -1.5, 1.5, 378.0, 406.0, units_per_tile=64.0)
 
 
@@ -869,10 +913,22 @@ def add_bell_tower_and_spire(
     floor = accs["floor"]
     wood = accs["wood"]
 
-    wall.add_box(TOWER_X0, TOWER_X1, TOWER_Y0, TOWER_Y1, PLINTH_Z0, TOWER_TOP_Z, units_per_tile=128.0)
+    # Main tower shaft starts cleanly on top of plinth (30.0) and stops cleanly under cornice (622.0)
+    # -> zero coplanar overlap at Z = -24 or Z = 640!
+    wall.add_box(TOWER_X0, TOWER_X1, TOWER_Y0, TOWER_Y1, 30.0, 622.0, units_per_tile=128.0)
 
     # Plinth base belt around exposed tower faces (Z = -24..30)
-    trim.add_box(TOWER_X0 - 6.0, TOWER_X1 + 2.0, TOWER_Y0 - 6.0, TOWER_Y1 + 6.0, PLINTH_Z0, 30.0, units_per_tile=96.0)
+    if lod1:
+        trim.add_box(TOWER_X0 - 6.0, TOWER_X1 - 4.0, TOWER_Y0 - 6.0, TOWER_Y1 + 6.0, PLINTH_Z0, 30.0, units_per_tile=96.0)
+        trim.add_box(TOWER_X1 - 4.0, TOWER_X1, TOWER_Y0 - 6.0, TOWER_Y1 + 6.0, 26.0, 30.0, units_per_tile=96.0)
+    else:
+        # Solid core under tower (Z = -24..30)
+        wall.add_box(TOWER_X0, TOWER_X1, TOWER_Y0, TOWER_Y1, PLINTH_Z0, 30.0, units_per_tile=128.0)
+        # Exterior plinth skirt bands embedded 1u into nave west wall (TOWER_X1+1) & raised 0.5u at Z=30.5 -> zero overlap!
+        trim.add_box(TOWER_X0 - 6.0, TOWER_X1 + 1.0, TOWER_Y0 - 6.0, TOWER_Y0 + 1.0, PLINTH_Z0 + 0.5, 30.5, units_per_tile=96.0)
+        trim.add_box(TOWER_X0 - 6.0, TOWER_X1 + 1.0, TOWER_Y1 - 1.0, TOWER_Y1 + 6.0, PLINTH_Z0 + 0.5, 30.5, units_per_tile=96.0)
+        trim.add_box(TOWER_X0 - 6.0, TOWER_X0 + 1.0, TOWER_Y0 + 1.0, -44.0, PLINTH_Z0 + 0.5, 30.5, units_per_tile=96.0)
+        trim.add_box(TOWER_X0 - 6.0, TOWER_X0 + 1.0, 44.0, TOWER_Y1 - 1.0, PLINTH_Z0 + 0.5, 30.5, units_per_tile=96.0)
 
     # Overhanging stone cornice below spire eaves (Z = 622..640)
     trim.add_box(
@@ -891,41 +947,48 @@ def add_bell_tower_and_spire(
     )
 
     if lod1:
-        # Clean LOD1 silhouette matching LOD0 (~25% tris overall)
-        for sz0, sz1, proj in ((312.0, 324.0, 5.5), (490.0, 504.0, 6.5)):
-            trim.add_box(TOWER_X0 - proj, TOWER_X1 + proj, TOWER_Y0 - proj, TOWER_Y1 + proj, sz0, sz1, units_per_tile=96.0)
+        # Clean LOD1 silhouette matching LOD0 (~25% tris overall, zero coplanar overlaps!)
+        trim.add_box(TOWER_X0 - 5.5, TOWER_X1 + 5.5, TOWER_Y0 - 5.5, TOWER_Y1 + 5.5, 313.0, 325.0, units_per_tile=96.0)
+        trim.add_box(TOWER_X0 - 6.5, TOWER_X1 + 6.5, TOWER_Y0 - 6.5, TOWER_Y1 + 6.5, 490.0, 504.0, units_per_tile=96.0)
         for sy in (-1.0, 1.0):
-            # 2-tier corner buttresses on west corners
-            trim.add_box(TOWER_X0 - 9.0, TOWER_X0 + 18.0, sy * 72.0 - 14.0, sy * 72.0 + 14.0, PLINTH_Z0, 260.0, units_per_tile=96.0)
-            trim.add_box(TOWER_X0 - 6.0, TOWER_X0 + 14.0, sy * 74.0 - 12.0, sy * 74.0 + 12.0, 260.0, 464.0, units_per_tile=96.0)
-            trim.add_box(TOWER_X0 + 2.0, TOWER_X0 + 30.0, min(sy * 88.0, sy * 100.0), max(sy * 88.0, sy * 100.0), PLINTH_Z0, 266.0, units_per_tile=96.0)
-            trim.add_box(TOWER_X1 - 20.0, TOWER_X1 + 4.0, min(sy * 70.0, sy * 92.0), max(sy * 70.0, sy * 92.0), 312.0, 622.0, units_per_tile=96.0)
-        # West portal & clock silhouette blocks
-        trim.add_box(TOWER_X0 - 9.0, TOWER_X0 + 1.0, -44.0, 44.0, PLINTH_Z0, 128.0, units_per_tile=96.0)
-        wood.add_box(TOWER_X0 - 10.0, TOWER_X0 - 8.0, -26.0, 26.0, 4.0, 112.0, units_per_tile=64.0)
+            # 2-tier corner buttresses on west corners (start at Z=30 cleanly on top of plinth)
+            trim.add_box(TOWER_X0 - 9.0, TOWER_X0, sy * 72.0 - 14.0, sy * 72.0 + 14.0, 30.0, 260.0, units_per_tile=96.0)
+            trim.add_box(TOWER_X0 - 6.0, TOWER_X0, sy * 74.0 - 12.0, sy * 74.0 + 12.0, 260.0, 464.0, units_per_tile=96.0)
+            trim.add_box(TOWER_X0 + 2.0, TOWER_X0 + 30.0, min(sy * 88.0, sy * 100.0), max(sy * 88.0, sy * 100.0), 30.0, 266.0, units_per_tile=96.0)
+            # East corner pilasters sit on 325.0, proud +2u at TOWER_X1+2, tuck +0.5u into cornice at 622.5 -> zero overlap!
+            trim.add_box(TOWER_X1 - 20.0, TOWER_X1 + 2.0, min(sy * 70.0, sy * 92.0), max(sy * 70.0, sy * 92.0), 325.0, 622.5, units_per_tile=96.0)
+        # West portal & clock silhouette blocks (strictly abutting, zero overlap)
+        trim.add_box(TOWER_X0 - 9.0, TOWER_X0, -44.0, 44.0, 30.0, 128.0, units_per_tile=96.0)
+        trim.add_box(TOWER_X0 - 9.0, TOWER_X0 - 6.0, -44.0, 44.0, PLINTH_Z0 + 0.5, 30.0, units_per_tile=96.0)
+        wood.add_box(TOWER_X0 - 10.5, TOWER_X0 - 9.0, -26.0, 26.0, FLOOR_Z, 116.0, units_per_tile=64.0)
         trim.add_cylinder((TOWER_X0 - 3.0, 0.0, 412.0), 34.0, 6.0, segments=12, rotation_deg=(0.0, 90.0, 0.0), units_per_tile=96.0)
-        floor.add_cylinder((TOWER_X0 - 6.5, 0.0, 412.0), 25.0, 2.0, segments=12, rotation_deg=(0.0, 90.0, 0.0), units_per_tile=96.0)
-        # 3 dark belfry recessed openings with stone frame + central mullion
-        trim.add_box(TOWER_X0 - 5.0, TOWER_X0 + 1.0, -39.0, 39.0, BELFRY_Z0 - 5.0, BELFRY_Z1 + 6.0, units_per_tile=96.0)
-        dark.add_box(TOWER_X0 - 6.0, TOWER_X0 - 4.0, -33.0, -4.0, BELFRY_Z0, BELFRY_Z1, units_per_tile=64.0)
-        dark.add_box(TOWER_X0 - 6.0, TOWER_X0 - 4.0, 4.0, 33.0, BELFRY_Z0, BELFRY_Z1, units_per_tile=64.0)
+        floor.add_cylinder((TOWER_X0 - 7.0, 0.0, 412.0), 25.0, 2.0, segments=12, rotation_deg=(0.0, 90.0, 0.0), units_per_tile=96.0)
+        # 3 dark belfry recessed openings with stone frame + central mullion (strictly outside tower faces)
+        trim.add_box(TOWER_X0 - 5.0, TOWER_X0, -39.0, 39.0, BELFRY_Z0 - 5.0, BELFRY_Z1 + 6.0, units_per_tile=96.0)
+        dark.add_box(TOWER_X0 - 6.5, TOWER_X0 - 5.0, -33.0, -4.0, BELFRY_Z0, BELFRY_Z1, units_per_tile=64.0)
+        dark.add_box(TOWER_X0 - 6.5, TOWER_X0 - 5.0, 4.0, 33.0, BELFRY_Z0, BELFRY_Z1, units_per_tile=64.0)
         for sy in (-1.0, 1.0):
             y_a = TOWER_Y1 if sy > 0 else TOWER_Y0
-            trim.add_box(TOWER_CX - 39.0, TOWER_CX + 39.0, min(y_a - sy, y_a + sy * 5.0), max(y_a - sy, y_a + sy * 5.0), BELFRY_Z0 - 5.0, BELFRY_Z1 + 6.0, units_per_tile=96.0)
-            dark.add_box(TOWER_CX - 33.0, TOWER_CX - 4.0, min(y_a + sy * 4.0, y_a + sy * 6.0), max(y_a + sy * 4.0, y_a + sy * 6.0), BELFRY_Z0, BELFRY_Z1, units_per_tile=64.0)
-            dark.add_box(TOWER_CX + 4.0, TOWER_CX + 33.0, min(y_a + sy * 4.0, y_a + sy * 6.0), max(y_a + sy * 4.0, y_a + sy * 6.0), BELFRY_Z0, BELFRY_Z1, units_per_tile=64.0)
+            trim.add_box(TOWER_CX - 39.0, TOWER_CX + 39.0, min(y_a, y_a + sy * 5.0), max(y_a, y_a + sy * 5.0), BELFRY_Z0 - 5.0, BELFRY_Z1 + 6.0, units_per_tile=96.0)
+            dark.add_box(TOWER_CX - 33.0, TOWER_CX - 4.0, min(y_a + sy * 5.0, y_a + sy * 6.5), max(y_a + sy * 5.0, y_a + sy * 6.5), BELFRY_Z0, BELFRY_Z1, units_per_tile=64.0)
+            dark.add_box(TOWER_CX + 4.0, TOWER_CX + 33.0, min(y_a + sy * 5.0, y_a + sy * 6.5), max(y_a + sy * 5.0, y_a + sy * 6.5), BELFRY_Z0, BELFRY_Z1, units_per_tile=64.0)
         # Bell-cast pyramidal spire (matches LOD0 silhouette cleanly!)
         roof.add_quad_frustum(TOWER_CX, 0.0, TOWER_TOP_Z, SPIRE_BASE_HALF, SPIRE_KNEE_Z, SPIRE_KNEE_HALF, cap_bottom=True, cap_top=False, units_per_tile=128.0)
         roof.add_quad_frustum(TOWER_CX, 0.0, SPIRE_KNEE_Z, SPIRE_KNEE_HALF, SPIRE_TOP_Z, 0.0, cap_bottom=False, cap_top=False, units_per_tile=128.0)
-        # Simple iron finial cross
+        # Simple iron finial cross (crossbar arms cleanly abutted to vertical shaft -> zero overlap!)
         dark.add_box(TOWER_CX - 2.2, TOWER_CX + 2.2, -2.2, 2.2, SPIRE_TOP_Z - 4.0, FINIAL_TOP_Z, units_per_tile=64.0)
-        dark.add_box(TOWER_CX - 2.2, TOWER_CX + 2.2, -13.0, 13.0, FINIAL_TOP_Z - 14.0, FINIAL_TOP_Z - 9.5, units_per_tile=64.0)
+        dark.add_box(TOWER_CX - 2.2, TOWER_CX + 2.2, -13.0, -2.2, FINIAL_TOP_Z - 14.0, FINIAL_TOP_Z - 9.5, units_per_tile=64.0)
+        dark.add_box(TOWER_CX - 2.2, TOWER_CX + 2.2, 2.2, 13.0, FINIAL_TOP_Z - 14.0, FINIAL_TOP_Z - 9.5, units_per_tile=64.0)
         return
 
     # --- LOD0 Rich Bell Tower Details ---
 
-    # Horizontal stone string-course bands wrapping the tower
-    for sz0, sz1, proj in ((184.0, 194.0, 5.0), (312.0, 324.0, 6.0), (490.0, 504.0, 7.0)):
+    # Horizontal stone string-course bands wrapping the tower (middle band at 313..325 avoids WALL_TOP_Z=312)
+    for sz0, sz1, proj in (
+        (184.0, 194.0, 5.0),
+        (313.0, 325.0, 6.0),
+        (490.0, 504.0, 7.0),
+    ):
         trim.add_box(
             TOWER_X0 - proj, TOWER_X1 + proj,
             TOWER_Y0 - proj, TOWER_Y1 + proj,
@@ -938,15 +1001,16 @@ def add_bell_tower_and_spire(
     for sy in (-1.0, 1.0):
         add_stepped_buttress_x(trim, sy * 72.0, TOWER_X0, -1.0, width=28.0, max_z=464.0, max_proj=10.0)
         add_stepped_buttress_y(trim, TOWER_X0 + 16.0, sy * 88.0, sy, width=28.0)
+        # East corner pilasters sit on 325.0, proud +2u at TOWER_X1+2, tuck +0.5u into cornice at 622.5 -> zero overlap!
         trim.add_box(
-            TOWER_X1 - 20.0, TOWER_X1 + 4.0,
+            TOWER_X1 - 20.0, TOWER_X1 + 2.0,
             min(sy * 70.0, sy * 92.0), max(sy * 70.0, sy * 92.0),
-            312.0, 622.0,
+            325.0, 622.5,
             units_per_tile=96.0,
         )
 
-    # Rhythmic stone corbel blocks tucked under the top cornice (Z = 612..622)
-    for k in range(-3, 4):
+    # Rhythmic stone corbel blocks tucked under the top cornice (Z = 612..622, clear of corner pilasters!)
+    for k in range(-2, 3):
         off = k * 24.0
         trim.add_box(TOWER_X0 - 6.0, TOWER_X0, off - 4.0, off + 4.0, 612.0, 622.0, units_per_tile=64.0)
         trim.add_box(TOWER_X1, TOWER_X1 + 6.0, off - 4.0, off + 4.0, 612.0, 622.0, units_per_tile=64.0)
@@ -967,47 +1031,47 @@ def add_bell_tower_and_spire(
             )
         dark.add_box(TOWER_CX - 6.0, TOWER_CX + 6.0, min(y_f, y_f + sy * 1.5), max(y_f, y_f + sy * 1.5), 376.0, 436.0, units_per_tile=64.0)
 
-    # Decorative Recessed West Portal (-X face at x = -496, y = -44..+44, Z = 0..158)
-    trim.add_box(TOWER_X0 - 11.0, TOWER_X0, -48.0, 48.0, PLINTH_Z0, 4.0, units_per_tile=96.0)
+    # Decorative Recessed West Portal (-X face at x = -496, y = -44..+44, Z = FLOOR_Z..158)
+    trim.add_box(TOWER_X0 - 11.0, TOWER_X0, -44.0, 44.0, PLINTH_Z0 + 0.5, FLOOR_Z, units_per_tile=96.0)
     for sy in (-1.0, 1.0):
-        trim.add_box(TOWER_X0 - 10.0, TOWER_X0 + 1.0, min(sy * 32.0, sy * 44.0), max(sy * 32.0, sy * 44.0), 0.0, 118.0, units_per_tile=96.0)
-        trim.add_box(TOWER_X0 - 6.0, TOWER_X0 + 1.0, min(sy * 26.0, sy * 32.0), max(sy * 26.0, sy * 32.0), 0.0, 108.0, units_per_tile=96.0)
-    trim.add_box(TOWER_X0 - 10.0, TOWER_X0 + 1.0, -46.0, 46.0, 116.0, 128.0, bevel_width=1.0, units_per_tile=96.0)
+        trim.add_box(TOWER_X0 - 10.0, TOWER_X0, min(sy * 32.0, sy * 44.0), max(sy * 32.0, sy * 44.0), FLOOR_Z, 116.0, units_per_tile=96.0)
+        trim.add_box(TOWER_X0 - 6.0, TOWER_X0, min(sy * 26.0, sy * 32.0), max(sy * 26.0, sy * 32.0), FLOOR_Z, 116.0, units_per_tile=96.0)
+    trim.add_box(TOWER_X0 - 10.0, TOWER_X0, -46.0, 46.0, 116.0, 128.0, bevel_width=1.0, units_per_tile=96.0)
     for sy in (-1.0, 1.0):
         trim.add_beam(
             (TOWER_X0 - 8.0, sy * 46.0, 126.0),
-            (TOWER_X0 - 8.0, 0.0, 158.0),
+            (TOWER_X0 - 8.0, sy * 3.0, 155.0),
             7.0, 6.0, units_per_tile=96.0,
         )
-    wood.add_box(TOWER_X0 - 3.0, TOWER_X0 + 1.0, -26.0, 26.0, 4.0, 112.0, units_per_tile=64.0)
-    dark.add_box(TOWER_X0 - 4.5, TOWER_X0 - 2.5, -2.0, 2.0, 4.0, 112.0, units_per_tile=64.0)
+    trim.add_box(TOWER_X0 - 12.0, TOWER_X0 - 4.0, -3.5, 3.5, 152.0, 161.0, units_per_tile=96.0)
+    wood.add_box(TOWER_X0 - 3.0, TOWER_X0, -26.0, 26.0, FLOOR_Z, 116.0, units_per_tile=64.0)
+    dark.add_box(TOWER_X0 - 4.5, TOWER_X0 - 3.0, -2.0, 2.0, FLOOR_Z, 116.0, units_per_tile=64.0)
     for hz in (26.0, 64.0, 96.0):
-        dark.add_box(TOWER_X0 - 4.2, TOWER_X0 - 2.8, -25.0, -6.0, hz - 2.0, hz + 2.0, units_per_tile=64.0)
-        dark.add_box(TOWER_X0 - 4.2, TOWER_X0 - 2.8, 6.0, 25.0, hz - 2.0, hz + 2.0, units_per_tile=64.0)
+        dark.add_box(TOWER_X0 - 4.2, TOWER_X0 - 3.0, -25.0, -6.0, hz - 2.0, hz + 2.0, units_per_tile=64.0)
+        dark.add_box(TOWER_X0 - 4.2, TOWER_X0 - 3.0, 6.0, 25.0, hz - 2.0, hz + 2.0, units_per_tile=64.0)
 
     # Decorative Round Stone Clock Face (-X face, centered at y=0, Z=412)
     clock_z = 412.0
-    trim.add_ring_x(TOWER_X0 - 7.0, TOWER_X0 + 1.0, 0.0, clock_z, 26.0, 34.0, segments=16, units_per_tile=96.0)
-    floor.add_cylinder((TOWER_X0 - 2.0, 0.0, clock_z), 26.5, 4.0, segments=16, rotation_deg=(0.0, 90.0, 0.0), units_per_tile=96.0)
+    trim.add_ring_x(TOWER_X0 - 7.0, TOWER_X0, 0.0, clock_z, 26.0, 34.0, segments=16, units_per_tile=96.0)
+    floor.add_cylinder((TOWER_X0 - 2.0, 0.0, clock_z), 26.0, 4.0, segments=16, rotation_deg=(0.0, 90.0, 0.0), units_per_tile=96.0)
     for h_idx in range(12):
         ang = 2.0 * math.pi * h_idx / 12.0
         r0, r1 = (18.0 if h_idx % 3 == 0 else 20.5), 24.5
-        p0 = (TOWER_X0 - 4.5, r0 * math.cos(ang), clock_z + r0 * math.sin(ang))
-        p1 = (TOWER_X0 - 4.5, r1 * math.cos(ang), clock_z + r1 * math.sin(ang))
-        dark.add_beam(p0, p1, 2.2 if h_idx % 3 == 0 else 1.4, 2.0, units_per_tile=64.0)
-    dark.add_beam((TOWER_X0 - 5.2, 0.0, clock_z), (TOWER_X0 - 5.2, -12.0, clock_z + 10.0), 2.4, 2.0, units_per_tile=64.0)
-    dark.add_beam((TOWER_X0 - 5.2, 0.0, clock_z), (TOWER_X0 - 5.2, 16.0, clock_z + 12.0), 2.0, 2.0, units_per_tile=64.0)
-    dark.add_box(TOWER_X0 - 6.5, TOWER_X0 - 3.5, -2.5, 2.5, clock_z - 2.5, clock_z + 2.5, units_per_tile=64.0)
+        p0 = (TOWER_X0 - 4.8, r0 * math.cos(ang), clock_z + r0 * math.sin(ang))
+        p1 = (TOWER_X0 - 4.8, r1 * math.cos(ang), clock_z + r1 * math.sin(ang))
+        dark.add_beam(p0, p1, 2.2 if h_idx % 3 == 0 else 1.4, 1.6, units_per_tile=64.0)
+    dark.add_beam((TOWER_X0 - 5.2, -2.8, clock_z + 2.3), (TOWER_X0 - 5.2, -12.0, clock_z + 10.0), 1.6, 2.4, units_per_tile=64.0)
+    dark.add_beam((TOWER_X0 - 5.2, 2.8, clock_z + 2.1), (TOWER_X0 - 5.2, 16.0, clock_z + 12.0), 1.6, 2.0, units_per_tile=64.0)
+    dark.add_box(TOWER_X0 - 6.8, TOWER_X0 - 4.0, -2.5, 2.5, clock_z - 2.5, clock_z + 2.5, units_per_tile=64.0)
 
-    # Small recessed slit lancet between west portal and clock (Z = 224..288)
-    trim.add_box(TOWER_X0 - 5.0, TOWER_X0 + 1.0, -14.0, 14.0, 218.0, 224.0, units_per_tile=96.0)
+    # Small recessed slit lancet between west portal and clock (Z = 224..288, strictly outside TOWER_X0)
+    trim.add_box(TOWER_X0 - 5.0, TOWER_X0, -14.0, 14.0, 218.0, 224.0, units_per_tile=96.0)
     for sy in (-1.0, 1.0):
-        trim.add_box(TOWER_X0 - 4.0, TOWER_X0 + 1.0, min(sy * 8.0, sy * 13.0), max(sy * 8.0, sy * 13.0), 224.0, 286.0, units_per_tile=96.0)
-    dark.add_box(TOWER_X0 - 1.5, TOWER_X0 + 1.0, -8.0, 8.0, 224.0, 286.0, units_per_tile=64.0)
-    trim.add_box(TOWER_X0 - 5.0, TOWER_X0 + 1.0, -14.0, 14.0, 286.0, 293.0, units_per_tile=96.0)
+        trim.add_box(TOWER_X0 - 4.0, TOWER_X0, min(sy * 8.0, sy * 13.0), max(sy * 8.0, sy * 13.0), 224.0, 286.0, units_per_tile=96.0)
+    dark.add_box(TOWER_X0 - 1.5, TOWER_X0, -8.0, 8.0, 224.0, 286.0, units_per_tile=64.0)
+    trim.add_box(TOWER_X0 - 5.0, TOWER_X0, -14.0, 14.0, 286.0, 293.0, units_per_tile=96.0)
 
-    # 3 Recessed Dark Belfry Louver Openings (Z = 520..600 on -X, -Y, +Y)
-    # Paired twin pointed-arch belfry openings with stone surround, mullion, arch spandrels, and louvers
+    # 3 Recessed Dark Belfry Louver Openings (Z = 520..600 on -X, -Y, +Y, zero coplanar overlaps!)
     def _add_belfry_face(axis: str, face_coord: float, sign: float) -> None:
         sill_z0, sill_z1 = BELFRY_Z0 - 6.0, BELFRY_Z0
         head_z0, head_z1 = BELFRY_Z1, BELFRY_Z1 + 7.0
@@ -1017,24 +1081,25 @@ def add_bell_tower_and_spire(
         bays = [(-half_span, -mullion_hw), (mullion_hw, half_span)]
 
         if axis == "X":
-            trim.add_box(face_coord - 6.0, face_coord + 1.0, -half_span - 5.0, half_span + 5.0, sill_z0, sill_z1, units_per_tile=96.0)
-            trim.add_box(face_coord - 6.0, face_coord + 1.0, -half_span - 5.0, half_span + 5.0, head_z0, head_z1, units_per_tile=96.0)
+            trim.add_box(face_coord - 6.0, face_coord, -half_span - 5.0, half_span + 5.0, sill_z0, sill_z1, units_per_tile=96.0)
+            trim.add_box(face_coord - 6.0, face_coord, -half_span - 5.0, half_span + 5.0, head_z0, head_z1, units_per_tile=96.0)
             for sy in (-1.0, 1.0):
-                trim.add_box(face_coord - 5.0, face_coord + 1.0, min(sy * half_span, sy * (half_span + 5.0)), max(sy * half_span, sy * (half_span + 5.0)), BELFRY_Z0, BELFRY_Z1, units_per_tile=96.0)
-            trim.add_box(face_coord - 5.0, face_coord + 1.0, -mullion_hw, mullion_hw, BELFRY_Z0, BELFRY_Z1, units_per_tile=96.0)
-            dark.add_box(face_coord - 1.5, face_coord + 1.0, -half_span, half_span, BELFRY_Z0, BELFRY_Z1, units_per_tile=64.0)
-            # Pointed arch spandrels in each twin bay
+                trim.add_box(face_coord - 5.0, face_coord, min(sy * half_span, sy * (half_span + 5.0)), max(sy * half_span, sy * (half_span + 5.0)), BELFRY_Z0, BELFRY_Z1, units_per_tile=96.0)
+            trim.add_box(face_coord - 5.0, face_coord, -mullion_hw, mullion_hw, BELFRY_Z0, BELFRY_Z1, units_per_tile=96.0)
+            for b0, b1 in bays:
+                dark.add_box(face_coord - 1.5, face_coord, b0, b1, BELFRY_Z0, BELFRY_Z1, units_per_tile=64.0)
+            # Pointed arch spandrels cleanly abutting dark recess at face_coord - 1.5
             for b0, b1 in bays:
                 bm = 0.5 * (b0 + b1)
                 for edge in (b0, b1):
                     prof = [(edge, arch_z), (edge, BELFRY_Z1), (bm, BELFRY_Z1)]
                     if edge < bm:
                         prof = list(reversed(prof))
-                    trim.add_prism_extrude_x(face_coord - 4.8, face_coord - 1.2, prof, units_per_tile=96.0)
+                    trim.add_prism_extrude_x(face_coord - 4.8, face_coord - 1.5, prof, units_per_tile=96.0)
             for lz in range(int(BELFRY_Z0 + 10), int(BELFRY_Z1 - 14), 12):
                 for b0, b1 in bays:
                     wood.add_box(
-                        face_coord - 4.2, face_coord - 1.2,
+                        face_coord - 4.5, face_coord - 1.8,
                         b0 + 0.6, b1 - 0.6,
                         lz - 2.0, lz + 2.0,
                         rotation_deg=(0.0, 28.0, 0.0),
@@ -1043,19 +1108,19 @@ def add_bell_tower_and_spire(
         else:
             y_ext6 = face_coord + sign * 6.0
             y_ext5 = face_coord + sign * 5.0
-            y_in1 = face_coord - sign * 1.0
-            trim.add_box(TOWER_CX - half_span - 5.0, TOWER_CX + half_span + 5.0, min(y_in1, y_ext6), max(y_in1, y_ext6), sill_z0, sill_z1, units_per_tile=96.0)
-            trim.add_box(TOWER_CX - half_span - 5.0, TOWER_CX + half_span + 5.0, min(y_in1, y_ext6), max(y_in1, y_ext6), head_z0, head_z1, units_per_tile=96.0)
+            trim.add_box(TOWER_CX - half_span - 5.0, TOWER_CX + half_span + 5.0, min(face_coord, y_ext6), max(face_coord, y_ext6), sill_z0, sill_z1, units_per_tile=96.0)
+            trim.add_box(TOWER_CX - half_span - 5.0, TOWER_CX + half_span + 5.0, min(face_coord, y_ext6), max(face_coord, y_ext6), head_z0, head_z1, units_per_tile=96.0)
             for sx in (-1.0, 1.0):
                 trim.add_box(
                     min(TOWER_CX + sx * half_span, TOWER_CX + sx * (half_span + 5.0)),
                     max(TOWER_CX + sx * half_span, TOWER_CX + sx * (half_span + 5.0)),
-                    min(y_in1, y_ext5), max(y_in1, y_ext5),
+                    min(face_coord, y_ext5), max(face_coord, y_ext5),
                     BELFRY_Z0, BELFRY_Z1, units_per_tile=96.0,
                 )
-            trim.add_box(TOWER_CX - mullion_hw, TOWER_CX + mullion_hw, min(y_in1, y_ext5), max(y_in1, y_ext5), BELFRY_Z0, BELFRY_Z1, units_per_tile=96.0)
-            dark.add_box(TOWER_CX - half_span, TOWER_CX + half_span, min(y_in1, face_coord + sign * 1.5), max(y_in1, face_coord + sign * 1.5), BELFRY_Z0, BELFRY_Z1, units_per_tile=64.0)
-            y_sp0, y_sp1 = min(face_coord + sign * 1.2, face_coord + sign * 4.8), max(face_coord + sign * 1.2, face_coord + sign * 4.8)
+            trim.add_box(TOWER_CX - mullion_hw, TOWER_CX + mullion_hw, min(face_coord, y_ext5), max(face_coord, y_ext5), BELFRY_Z0, BELFRY_Z1, units_per_tile=96.0)
+            for b0, b1 in bays:
+                dark.add_box(TOWER_CX + b0, TOWER_CX + b1, min(face_coord, face_coord + sign * 1.5), max(face_coord, face_coord + sign * 1.5), BELFRY_Z0, BELFRY_Z1, units_per_tile=64.0)
+            y_sp0, y_sp1 = min(face_coord + sign * 1.5, face_coord + sign * 4.8), max(face_coord + sign * 1.5, face_coord + sign * 4.8)
             for b0, b1 in bays:
                 x0, x1 = TOWER_CX + b0, TOWER_CX + b1
                 xm = 0.5 * (x0 + x1)
@@ -1065,7 +1130,7 @@ def add_bell_tower_and_spire(
                         prof = list(reversed(prof))
                     trim.add_prism_extrude_y(y_sp0, y_sp1, prof, units_per_tile=96.0)
             for lz in range(int(BELFRY_Z0 + 10), int(BELFRY_Z1 - 14), 12):
-                y_l0, y_l1 = face_coord + sign * 1.2, face_coord + sign * 4.2
+                y_l0, y_l1 = face_coord + sign * 1.8, face_coord + sign * 4.5
                 for b0, b1 in bays:
                     wood.add_box(
                         TOWER_CX + b0 + 0.6, TOWER_CX + b1 - 0.6,
@@ -1099,11 +1164,12 @@ def add_bell_tower_and_spire(
         cap_bottom=False, cap_top=False, units_per_tile=128.0,
     )
 
-    # Iron finial collar, orb, and cross (Z = 932..968)
+    # Iron finial collar, orb, and cross (crossbar arms cleanly abutted -> zero overlap!)
     dark.add_cylinder((TOWER_CX, 0.0, 938.0), 6.0, 12.0, segments=8, radius_top=2.8, units_per_tile=64.0)
     dark.add_cylinder((TOWER_CX, 0.0, 946.0), 4.5, 6.5, segments=8, radius_top=4.5, units_per_tile=64.0)
     dark.add_box(TOWER_CX - 2.2, TOWER_CX + 2.2, -2.2, 2.2, 940.0, FINIAL_TOP_Z, units_per_tile=64.0)
-    dark.add_box(TOWER_CX - 2.2, TOWER_CX + 2.2, -13.0, 13.0, FINIAL_TOP_Z - 14.0, FINIAL_TOP_Z - 9.6, units_per_tile=64.0)
+    dark.add_box(TOWER_CX - 2.2, TOWER_CX + 2.2, -13.0, -2.2, FINIAL_TOP_Z - 14.0, FINIAL_TOP_Z - 9.6, units_per_tile=64.0)
+    dark.add_box(TOWER_CX - 2.2, TOWER_CX + 2.2, 2.2, 13.0, FINIAL_TOP_Z - 14.0, FINIAL_TOP_Z - 9.6, units_per_tile=64.0)
 
 
 # ---------------------------------------------------------------------------
@@ -1116,18 +1182,19 @@ def add_nave_lod0(accs: dict[str, MaterialMeshAccumulator]) -> None:
     wood = accs["wood"]
     dark = accs["dark"]
 
-    # Stone floor & sunk plinth slab (top flush at Z=0)
+    # Stone floor & sunk plinth slab (top at FLOOR_Z = 4.0 -> zero terrain Z=0 z-fighting!)
     floor.add_box(NAVE_X0, NAVE_X1, NAVE_Y0, NAVE_Y1, PLINTH_Z0, FLOOR_Z, units_per_tile=128.0)
 
-    # Exterior stone plinth / water-table wrap around nave walls (Z = -24..26, cut at -Y entry door)
-    trim.add_box(NAVE_X0 - 5.0, DOOR_X0, NAVE_Y0 - 5.0, NAVE_Y0 + 1.0, PLINTH_Z0, 26.0, units_per_tile=96.0)
-    trim.add_box(DOOR_X1, NAVE_X1 + 5.0, NAVE_Y0 - 5.0, NAVE_Y0 + 1.0, PLINTH_Z0, 26.0, units_per_tile=96.0)
-    trim.add_box(NAVE_X0 - 5.0, NAVE_X1 + 5.0, NAVE_Y1 - 1.0, NAVE_Y1 + 5.0, PLINTH_Z0, 26.0, units_per_tile=96.0)
-    trim.add_box(NAVE_X1 - 1.0, NAVE_X1 + 5.0, NAVE_Y0 - 5.0, NAVE_Y1 + 5.0, PLINTH_Z0, 26.0, units_per_tile=96.0)
-    trim.add_box(NAVE_X0 - 5.0, NAVE_X0 + 1.0, NAVE_Y0 - 5.0, TOWER_Y0, PLINTH_Z0, 26.0, units_per_tile=96.0)
-    trim.add_box(NAVE_X0 - 5.0, NAVE_X0 + 1.0, TOWER_Y1, NAVE_Y1 + 5.0, PLINTH_Z0, 26.0, units_per_tile=96.0)
+    # Exterior stone plinth / water-table wrap around nave walls (Z = -23.5..26, cleanly abutted corners,
+    # inner faces embedded 1u into 24u wall so zero coplanar overlap with buttresses!)
+    trim.add_box(NAVE_X0 - 5.0, DOOR_X0 - 10.0, NAVE_Y0 - 5.0, NAVE_Y0 + 1.0, PLINTH_Z0 + 0.5, 26.0, units_per_tile=96.0)
+    trim.add_box(DOOR_X1 + 10.0, NAVE_X1 + 5.0, NAVE_Y0 - 5.0, NAVE_Y0 + 1.0, PLINTH_Z0 + 0.5, 26.0, units_per_tile=96.0)
+    trim.add_box(NAVE_X0 - 5.0, NAVE_X1 + 5.0, NAVE_Y1 - 1.0, NAVE_Y1 + 5.0, PLINTH_Z0 + 0.5, 26.0, units_per_tile=96.0)
+    trim.add_box(NAVE_X1 - 1.0, NAVE_X1 + 5.0, NAVE_Y0 + 1.0, NAVE_Y1 - 1.0, PLINTH_Z0 + 0.5, 26.0, units_per_tile=96.0)
+    trim.add_box(NAVE_X0 - 5.0, NAVE_X0 + 1.0, NAVE_Y0 + 1.0, TOWER_Y0 - 6.0, PLINTH_Z0 + 0.5, 26.0, units_per_tile=96.0)
+    trim.add_box(NAVE_X0 - 5.0, NAVE_X0 + 1.0, TOWER_Y1 + 6.0, NAVE_Y1 - 1.0, PLINTH_Z0 + 0.5, 26.0, units_per_tile=96.0)
 
-    # South (-Y) Nave Wall (y = -192..-168, z = 0..312)
+    # South (-Y) Nave Wall (y = -192..-168, z = FLOOR_Z..312; sills recessed 2u & door header raised 2u)
     for x0, x1 in (
         (NAVE_X0, -224.0),
         (-176.0, -84.0),
@@ -1137,13 +1204,13 @@ def add_nave_lod0(accs: dict[str, MaterialMeshAccumulator]) -> None:
     ):
         wall.add_box(x0, x1, NAVE_Y0, NAVE_IY0, FLOOR_Z, WALL_TOP_Z, units_per_tile=128.0)
     for wx in SOUTH_WIN_XS:
-        wall.add_box(wx - WIN_HALF_W, wx + WIN_HALF_W, NAVE_Y0, NAVE_IY0, FLOOR_Z, WIN_Z0, units_per_tile=128.0)
+        wall.add_box(wx - WIN_HALF_W, wx + WIN_HALF_W, NAVE_Y0, NAVE_IY0, FLOOR_Z, WIN_Z0 - 8.0, units_per_tile=128.0)
         wall.add_box(wx - WIN_HALF_W, wx + WIN_HALF_W, NAVE_Y0, NAVE_IY0, WIN_Z1, WALL_TOP_Z, units_per_tile=128.0)
         add_lancet_window_y(trim, wood, wx, NAVE_Y0, NAVE_IY0, -1.0)
-    wall.add_box(DOOR_X0, DOOR_X1, NAVE_Y0, NAVE_IY0, DOOR_H, WALL_TOP_Z, units_per_tile=128.0)
+    wall.add_box(DOOR_X0, DOOR_X1, NAVE_Y0, NAVE_IY0, DOOR_H + 6.0, WALL_TOP_Z, units_per_tile=128.0)
     add_south_entry_portal(trim, wood, dark)
 
-    # North (+Y) Nave Wall (y = +168..+192, z = 0..312)
+    # North (+Y) Nave Wall (y = +168..+192, z = FLOOR_Z..312)
     for x0, x1 in (
         (NAVE_X0, -224.0),
         (-176.0, -84.0),
@@ -1153,14 +1220,14 @@ def add_nave_lod0(accs: dict[str, MaterialMeshAccumulator]) -> None:
     ):
         wall.add_box(x0, x1, NAVE_IY1, NAVE_Y1, FLOOR_Z, WALL_TOP_Z, units_per_tile=128.0)
     for wx in NORTH_WIN_XS:
-        wall.add_box(wx - WIN_HALF_W, wx + WIN_HALF_W, NAVE_IY1, NAVE_Y1, FLOOR_Z, WIN_Z0, units_per_tile=128.0)
+        wall.add_box(wx - WIN_HALF_W, wx + WIN_HALF_W, NAVE_IY1, NAVE_Y1, FLOOR_Z, WIN_Z0 - 8.0, units_per_tile=128.0)
         wall.add_box(wx - WIN_HALF_W, wx + WIN_HALF_W, NAVE_IY1, NAVE_Y1, WIN_Z1, WALL_TOP_Z, units_per_tile=128.0)
         add_lancet_window_y(trim, wood, wx, NAVE_Y1, NAVE_IY1, 1.0)
 
-    # East (+X) Chancel Wall (x = +296..+320, y = -168..+168, z = 0..312)
+    # East (+X) Chancel Wall (x = +296..+320, y = -168..+168, z = FLOOR_Z..312)
     wall.add_box(NAVE_IX1, NAVE_X1, NAVE_IY0, -EAST_WIN_HALF_W, FLOOR_Z, WALL_TOP_Z, units_per_tile=128.0)
     wall.add_box(NAVE_IX1, NAVE_X1, EAST_WIN_HALF_W, NAVE_IY1, FLOOR_Z, WALL_TOP_Z, units_per_tile=128.0)
-    wall.add_box(NAVE_IX1, NAVE_X1, -EAST_WIN_HALF_W, EAST_WIN_HALF_W, FLOOR_Z, WIN_Z0, units_per_tile=128.0)
+    wall.add_box(NAVE_IX1, NAVE_X1, -EAST_WIN_HALF_W, EAST_WIN_HALF_W, FLOOR_Z, WIN_Z0 - 8.0, units_per_tile=128.0)
     wall.add_box(NAVE_IX1, NAVE_X1, -EAST_WIN_HALF_W, EAST_WIN_HALF_W, WIN_Z1, WALL_TOP_Z, units_per_tile=128.0)
     add_lancet_window_x(trim, wood, 0.0, NAVE_X1, NAVE_IX1, 1.0)
 
@@ -1171,7 +1238,7 @@ def add_nave_lod0(accs: dict[str, MaterialMeshAccumulator]) -> None:
     for bx in BUTTRESS_XS:
         add_stepped_buttress_y(trim, bx, NAVE_Y0, -1.0)
         add_stepped_buttress_y(trim, bx, NAVE_Y1, 1.0)
-    for by in (-180.0, -76.0, 76.0, 180.0):
+    for by in (-176.0, -76.0, 76.0, 176.0):
         add_stepped_buttress_x(trim, by, NAVE_X1, 1.0, width=22.0, max_z=266.0, max_proj=14.0)
 
     add_nave_interior_trusses(wood, trim)
@@ -1179,35 +1246,37 @@ def add_nave_lod0(accs: dict[str, MaterialMeshAccumulator]) -> None:
 
 
 def add_nave_lod1(accs: dict[str, MaterialMeshAccumulator]) -> None:
-    """Closed exterior nave shell for LOD1 (~25% of LOD0 tris, zero interior clutter)."""
+    """Closed exterior nave shell for LOD1 (~25% of LOD0 tris, zero interior clutter, zero coplanar overlaps)."""
     wall = accs["wall"]
     trim = accs["trim"]
     dark = accs["dark"]
     roof = accs["roof"]
     wood = accs["wood"]
 
-    wall.add_box(NAVE_X0, NAVE_X1, NAVE_Y0, NAVE_Y1, PLINTH_Z0, WALL_TOP_Z, units_per_tile=128.0)
+    # Main nave shell rests cleanly on top of solid stone plinth box (Z = -24..26) -> zero bottom/plinth overlap!
     trim.add_box(NAVE_X0 - 4.0, NAVE_X1 + 4.0, NAVE_Y0 - 4.0, NAVE_Y1 + 4.0, PLINTH_Z0, 26.0, units_per_tile=96.0)
-    # 2-tier stepped buttresses along +-Y and +X corners
+    wall.add_box(NAVE_X0, NAVE_X1, NAVE_Y0, NAVE_Y1, 26.0, WALL_TOP_Z, units_per_tile=128.0)
+    # 2-tier stepped buttresses starting cleanly on top of plinth (Z = 26)
     for bx in BUTTRESS_XS:
         for sy in (-1.0, 1.0):
             wy = NAVE_Y1 if sy > 0 else NAVE_Y0
-            trim.add_box(bx - 12.0, bx + 12.0, min(wy, wy + sy * 14.0), max(wy, wy + sy * 14.0), PLINTH_Z0, 152.0, units_per_tile=96.0)
+            trim.add_box(bx - 12.0, bx + 12.0, min(wy, wy + sy * 14.0), max(wy, wy + sy * 14.0), 26.0, 152.0, units_per_tile=96.0)
             trim.add_box(bx - 11.0, bx + 11.0, min(wy, wy + sy * 9.0), max(wy, wy + sy * 9.0), 152.0, 268.0, units_per_tile=96.0)
     for by in (-180.0, -76.0, 76.0, 180.0):
-        trim.add_box(NAVE_X1, NAVE_X1 + 12.0, by - 11.0, by + 11.0, PLINTH_Z0, 266.0, units_per_tile=96.0)
+        trim.add_box(NAVE_X1, NAVE_X1 + 12.0, by - 11.0, by + 11.0, 26.0, 266.0, units_per_tile=96.0)
 
-    # Dark recessed window & door openings + stone sills/portal frame for clean silhouette match
+    # Dark recessed window & door openings + stone sills/portal frame strictly proud of outer wall faces
     for wx in SOUTH_WIN_XS:
         trim.add_box(wx - WIN_HALF_W - 5.0, wx + WIN_HALF_W + 5.0, NAVE_Y0 - 6.0, NAVE_Y0, WIN_Z0 - 7.0, WIN_Z0, units_per_tile=96.0)
-        dark.add_box(wx - WIN_HALF_W, wx + WIN_HALF_W, NAVE_Y0 - 2.0, NAVE_Y0 + 0.5, WIN_Z0, WIN_Z1, units_per_tile=64.0)
-    trim.add_box(DOOR_X0 - 12.0, DOOR_X1 + 12.0, NAVE_Y0 - 10.0, NAVE_Y0, PLINTH_Z0, DOOR_H + 16.0, units_per_tile=96.0)
-    dark.add_box(DOOR_X0, DOOR_X1, NAVE_Y0 - 11.0, NAVE_Y0 - 8.5, FLOOR_Z, DOOR_H, units_per_tile=64.0)
+        dark.add_box(wx - WIN_HALF_W, wx + WIN_HALF_W, NAVE_Y0 - 2.0, NAVE_Y0, WIN_Z0, WIN_Z1, units_per_tile=64.0)
+    trim.add_box(DOOR_X0 - 12.0, DOOR_X1 + 12.0, NAVE_Y0 - 10.0, NAVE_Y0, 26.0, DOOR_H + 16.0, units_per_tile=96.0)
+    trim.add_box(DOOR_X0 - 12.0, DOOR_X1 + 12.0, NAVE_Y0 - 10.0, NAVE_Y0 - 4.0, PLINTH_Z0 + 0.5, 26.0, units_per_tile=96.0)
+    dark.add_box(DOOR_X0, DOOR_X1, NAVE_Y0 - 11.5, NAVE_Y0 - 10.0, FLOOR_Z, DOOR_H, units_per_tile=64.0)
     for wx in NORTH_WIN_XS:
         trim.add_box(wx - WIN_HALF_W - 5.0, wx + WIN_HALF_W + 5.0, NAVE_Y1, NAVE_Y1 + 6.0, WIN_Z0 - 7.0, WIN_Z0, units_per_tile=96.0)
-        dark.add_box(wx - WIN_HALF_W, wx + WIN_HALF_W, NAVE_Y1 - 0.5, NAVE_Y1 + 2.0, WIN_Z0, WIN_Z1, units_per_tile=64.0)
+        dark.add_box(wx - WIN_HALF_W, wx + WIN_HALF_W, NAVE_Y1, NAVE_Y1 + 2.0, WIN_Z0, WIN_Z1, units_per_tile=64.0)
     trim.add_box(NAVE_X1, NAVE_X1 + 6.0, -EAST_WIN_HALF_W - 5.0, EAST_WIN_HALF_W + 5.0, WIN_Z0 - 7.0, WIN_Z0, units_per_tile=96.0)
-    dark.add_box(NAVE_X1 - 0.5, NAVE_X1 + 2.0, -EAST_WIN_HALF_W, EAST_WIN_HALF_W, WIN_Z0, WIN_Z1, units_per_tile=64.0)
+    dark.add_box(NAVE_X1, NAVE_X1 + 2.0, -EAST_WIN_HALF_W, EAST_WIN_HALF_W, WIN_Z0, WIN_Z1, units_per_tile=64.0)
 
     add_nave_roof(roof, wall, trim, wood, dark, lod1=True)
 
@@ -1226,8 +1295,9 @@ def add_col_slab(label: str, x0: float, x1: float, y0: float, y1: float, z0: flo
 
 def build_collision() -> None:
     """Author clean, non-overlapping convex col_* hulls for LOD0."""
-    # 1. Nave floor & sunk plinth slab
+    # 1. Nave floor & sunk plinth slab + exterior entry stoop step (top at FLOOR_Z = 4.0)
     add_col_slab("floor_nave", NAVE_X0, NAVE_X1, NAVE_Y0, NAVE_Y1, PLINTH_Z0, FLOOR_Z)
+    add_col_slab("step_entry", DOOR_X0 - 10.0, DOOR_X1 + 10.0, NAVE_Y0 - 16.0, NAVE_Y0, PLINTH_Z0, FLOOR_Z)
 
     # 2. South (-Y) wall split cleanly around 3 windows and entry door (x=180..260, z=0..112)
     south_piers = [

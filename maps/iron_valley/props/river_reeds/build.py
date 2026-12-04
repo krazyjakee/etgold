@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic Blender Python build script for Iron Valley prop `river_reeds`.
 
-Cluster of riverbank cattails (`catail1`) and tall arching sedge grass (`grass_green1`),
+Cluster of riverbank cattails (`catail1`) and tall arching sedge grass (`grassfoliage3`),
 ~80x80x88u, Z=0 grounded, non-solid with GPU wind sway.
 """
 
@@ -31,7 +31,7 @@ import blender_prop_lib as prop_lib  # noqa: E402
 PROP_NAME = PROP_DIR.name
 
 VFS_CATTAIL = "models/mapobjects/plants_sd/catail1"
-VFS_SEDGE = "models/mapobjects/plants_sd/grass_green1"
+VFS_SEDGE = "models/foliage/grassfoliage3"
 VFS_ALPHA_SET = {VFS_CATTAIL, VFS_SEDGE}
 
 
@@ -53,6 +53,9 @@ def _add_reed_card(
     height: float,
     lean: float,
     v_top: float,
+    u_min: float = 0.02,
+    u_max: float = 0.98,
+    v_min: float = 0.01,
     flip_u: bool = False,
 ) -> None:
     ang = math.radians(yaw_deg)
@@ -73,9 +76,9 @@ def _add_reed_card(
         grid.append(row_verts)
 
     for j in range(len(rows) - 1):
-        v0 = 0.01 + (v_top - 0.01) * rows[j]
-        v1 = 0.01 + (v_top - 0.01) * rows[j + 1]
-        u0, u1 = (0.98, 0.02) if flip_u else (0.02, 0.98)
+        v0 = v_min + (v_top - v_min) * rows[j]
+        v1 = v_min + (v_top - v_min) * rows[j + 1]
+        u0, u1 = (u_max, u_min) if flip_u else (u_min, u_max)
         f = bm.faces.new((grid[j][0], grid[j][1], grid[j + 1][1], grid[j + 1][0]))
         f.smooth = True
         for loop, uv in zip(f.loops, [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]):
@@ -105,7 +108,7 @@ def _make_materials(preview_manifest: dict[str, dict]) -> tuple[bpy.types.Materi
     )
     m_sedge = prop_lib.make_vfs_material(
         VFS_SEDGE,
-        fallback_srgb=(0.0931, 0.1102, 0.0289),
+        fallback_srgb=(0.149, 0.156, 0.082),
         roughness=0.85,
         metallic=0.0,
         alpha_mode="MASK",
@@ -144,25 +147,28 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
     cat_obj = _finalize("cattail_stalks", bm_cat, m_cat)
     prop_lib.apply_foliage_sway_weights(cat_obj, z_min=4.0, z_max=88.0, power=1.6, max_weight=0.85)
 
-    # Dense lower/mid sedge grass collar around the cattail stems
+    # Dense lower/mid sedge grass collar around the cattail stems (`grassfoliage3`: U=[0.20..0.97], V=[0.01..0.97])
     bm_sedge = bmesh.new()
     uv_sedge = bm_sedge.loops.layers.uv.verify()
     for k in range(8):
         ang = math.radians(k * 45.0 + 11.0)
-        r = 6.0 if k % 2 == 0 else 13.0
+        r = 5.0 if k % 2 == 0 else 11.0
         _add_reed_card(
             bm_sedge,
             uv_sedge,
             center_xy=(r * math.cos(ang), r * math.sin(ang)),
             yaw_deg=k * 45.0 + 90.0,
-            width=46.0 if k % 2 == 0 else 40.0,
-            height=64.0 if k % 2 == 0 else 54.0,
-            lean=14.0 if k % 2 == 0 else 18.0,
-            v_top=0.95,
+            width=56.0 if k % 2 == 0 else 50.0,
+            height=58.0 if k % 2 == 0 else 50.0,
+            lean=12.0 if k % 2 == 0 else 15.0,
+            v_top=0.985,
+            u_min=0.18,
+            u_max=0.985,
+            v_min=0.008,
             flip_u=(k % 2 == 1),
         )
     sedge_obj = _finalize("sedge_blades", bm_sedge, m_sedge)
-    prop_lib.apply_foliage_sway_weights(sedge_obj, z_min=3.0, z_max=66.0, power=1.5, max_weight=0.82)
+    prop_lib.apply_foliage_sway_weights(sedge_obj, z_min=3.0, z_max=60.0, power=1.5, max_weight=0.82)
 
 
 def build_lod1(preview_manifest: dict[str, dict]) -> None:
@@ -193,10 +199,13 @@ def build_lod1(preview_manifest: dict[str, dict]) -> None:
             uv_sedge,
             center_xy=(0.0, 0.0),
             yaw_deg=k * 60.0,
-            width=54.0,
-            height=62.0,
+            width=62.0,
+            height=56.0,
             lean=8.0,
-            v_top=0.95,
+            v_top=0.985,
+            u_min=0.18,
+            u_max=0.985,
+            v_min=0.008,
             flip_u=(k % 2 == 1),
         )
     _finalize("sedge_lod1", bm_sedge, m_sedge)
@@ -249,6 +258,7 @@ def main() -> None:
     preview_manifest = prop_lib.load_preview_manifest(args.preview_manifest)
     build_lod0(preview_manifest)
     if not args.skip_preview:
+        bpy.context.scene.cycles.transparent_max_bounces = 32
         prop_lib.render_preview_sheet(
             PROP_DIR / "preview.png",
             panel_size=384,
