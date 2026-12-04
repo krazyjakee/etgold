@@ -435,8 +435,7 @@ pub fn sync_live_entities_system(
                 let stock =
                     state.map_or(0, |s| cabinet_stock_count(s.on_fire_start, s.on_fire_end)) as u8;
                 // Native `.egw` cabinets whose stand is baked into the static world draw packs only.
-                let stand =
-                    state.is_none_or(|s| s.density != NATIVE_CABINET_STATIC_STAND_DENSITY);
+                let stand = state.is_none_or(|s| s.density != NATIVE_CABINET_STATIC_STAND_DENSITY);
                 Some((
                     LiveVisualRef::Cabinet {
                         health,
