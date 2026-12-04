@@ -43,8 +43,8 @@ use glam::{Vec2, Vec3};
 use self::props::PropKind;
 use self::scatter::Scattered;
 use self::terrain::{
-    GRID_N, HQ_X, Obb, RIVER_BED_Z, RIVER_CLEARANCE, RIVER_WATER_Z, Terrain, river_carve_weight,
-    river_x, site,
+    FLOODPLAIN_Z, GRID_N, HQ_X, Obb, RIVER_BED_Z, RIVER_CLEARANCE, RIVER_END_Y, RIVER_WATER_END_Y,
+    RIVER_WATER_Z, Terrain, river_carve_weight, river_x, site,
 };
 use crate::ModkitError;
 use crate::vehicles::build_all_vehicle_glbs;
@@ -578,11 +578,13 @@ fn push_spawn(out: &mut String, classname: &str, p: Vec2, z_off: f32, angle: f32
 /// faces so consecutive segments meet seamlessly along `y = y_i` with zero Z-fighting.
 fn push_river_water_brushes(out: &mut String) {
     const SEGMENTS: usize = 48;
-    const HALF_W: f32 = 540.0;
+    // Wide enough to reach cleanly underneath every gentle beach shoreline (`d <= ~560u`) while
+    // staying buried well below the surrounding floodplain (`FLOODPLAIN_Z = 196`).
+    const HALF_W: f32 = 740.0;
     let z_top = RIVER_WATER_Z;
     let z_bot = RIVER_BED_Z - 64.0;
-    let y_min = -IRON_VALLEY_HALF_EXTENT;
-    let dy = (2.0 * IRON_VALLEY_HALF_EXTENT) / SEGMENTS as f32;
+    let y_min = -RIVER_WATER_END_Y;
+    let dy = (2.0 * RIVER_WATER_END_Y) / SEGMENTS as f32;
     let nodraw = "common/nodraw";
     let water = stock::WATER_SHADER;
     let plane_line = |out: &mut String,
@@ -690,6 +692,87 @@ fn push_river_water_brushes(out: &mut String) {
             1.0,
         );
         out.push_str("}\n");
+    }
+}
+
+/// Emit solid fortifications and invisible `common/clip` barriers sealing both north and south
+/// ends of the valley river (`y = ±RIVER_END_Y`) so players cannot swim off the map or see into
+/// the border void:
+/// - Bank-to-bank invisible `common/clip` wall along the waterline barbed wire boom.
+/// - Concrete river-boom bank abutments and in-water pylons anchoring the wire fence.
+/// - Stepped stone dam / spillway headwall with buttresses closing the river gorge behind it.
+fn push_river_end_barriers(out: &mut String) {
+    const CLIP: (&str, &str) = ("common/clip", "common/clip");
+    for sign in [-1.0_f32, 1.0] {
+        let y_bar = sign * RIVER_END_Y;
+        let rx = river_x(y_bar);
+        let dx_dy = (river_x(y_bar + 128.0) - river_x(y_bar - 128.0)) / 256.0;
+        let out_dir = Vec2::new(sign * dx_dy, sign).normalize();
+        let across = out_dir.perp();
+        let base = Vec2::new(rx, y_bar);
+        let yaw_across = across.y.atan2(across.x);
+
+        // 1. Invisible solid clip barrier right along the barbed-wire line, embedded deeply into
+        //    both flanking gorge cliffs and stretching well above the surface.
+        let clip_bot = RIVER_BED_Z - 64.0;
+        let clip_top = RIVER_WATER_Z + 1_280.0;
+        push_obb_brush(
+            out,
+            (base + out_dir * 24.0).extend((clip_bot + clip_top) * 0.5),
+            Vec3::new(1_500.0, 28.0, (clip_top - clip_bot) * 0.5),
+            yaw_across,
+            CLIP,
+        );
+
+        // 2. Heavy concrete bank abutments anchoring both sides of the river boom.
+        let abut_bot = RIVER_BED_Z - 64.0;
+        let abut_top = FLOODPLAIN_Z + 112.0;
+        for side in [-1.0_f32, 1.0] {
+            push_obb_brush(
+                out,
+                (base + across * (side * 470.0)).extend((abut_bot + abut_top) * 0.5),
+                Vec3::new(92.0, 72.0, (abut_top - abut_bot) * 0.5),
+                yaw_across,
+                BRIDGE_STONE,
+            );
+        }
+
+        // 3. In-water concrete boom pylons supporting the barbed wire across the channel.
+        let pylon_bot = RIVER_BED_Z - 48.0;
+        let pylon_top = RIVER_WATER_Z + 76.0;
+        for side in [-1.0_f32, 1.0] {
+            push_obb_brush(
+                out,
+                (base + across * (side * 165.0) + out_dir * 12.0)
+                    .extend((pylon_bot + pylon_top) * 0.5),
+                Vec3::new(24.0, 24.0, (pylon_top - pylon_bot) * 0.5),
+                yaw_across,
+                BRIDGE_STONE,
+            );
+        }
+
+        // 4. Stepped stone Alpine dam / weir headwall with valley-facing buttresses tucked into
+        //    the closing canyon walls behind the water volume termination.
+        let dam_center = base + out_dir * 860.0;
+        let dam_bot = RIVER_BED_Z - 64.0;
+        let dam_top = RIVER_WATER_Z + 440.0;
+        push_obb_brush(
+            out,
+            dam_center.extend((dam_bot + dam_top) * 0.5),
+            Vec3::new(1_150.0, 96.0, (dam_top - dam_bot) * 0.5),
+            yaw_across,
+            BRIDGE_STONE,
+        );
+        let but_top = dam_top - 36.0;
+        for &u in &[-340.0_f32, -110.0, 110.0, 340.0] {
+            push_obb_brush(
+                out,
+                (dam_center + across * u - out_dir * 110.0).extend((dam_bot + but_top) * 0.5),
+                Vec3::new(36.0, 56.0, (but_top - dam_bot) * 0.5),
+                yaw_across,
+                REVETMENT,
+            );
+        }
     }
 }
 
@@ -917,8 +1000,10 @@ fn build_map_source(t: &Terrain, layout: &mut Layout) {
         push_ground_wall(t, out, &ramp, 20.0, PLATFORM);
     }
 
-    // River water surface volume (CONTENTS_WATER, animated `textures/liquids_sd/siwa_water`).
+    // River water surface volume (CONTENTS_WATER, animated `textures/liquids_sd/siwa_water`) and
+    // north/south fortified river-end barriers sealing the map edges.
     push_river_water_brushes(out);
+    push_river_end_barriers(out);
 
     // Waist-high cover walls flanking each contested square.
     for (_, site_id, road_name, _, _) in CAPTURE_SITES {
@@ -1759,5 +1844,45 @@ mod tests {
         let inside = to_world(Vec3::new(60.0, -60.0, 60.0));
         assert_ne!(world.point_contents(in_wall, 0) & CONTENTS_SOLID, 0);
         assert_eq!(world.point_contents(inside, 0) & CONTENTS_SOLID, 0);
+
+        // River beaches: every designated beach off-ramp crosses the waterline with a walkable
+        // normal (`normal.z >= 0.78`, comfortably above `MIN_WALK_NORMAL = 0.70`).
+        for &(yc, side, _) in &terrain::RIVER_BEACHES {
+            let rx = river_x(yc);
+            let mut found_walkable_shore = false;
+            for step in 0..32 {
+                let x = rx + side * (220.0 + step as f32 * 22.0);
+                let h = t.height.sample(x, yc);
+                let nz = t.height.normal(x, yc).z;
+                if (RIVER_WATER_Z - 12.0..=RIVER_WATER_Z + 80.0).contains(&h) && nz >= 0.78 {
+                    found_walkable_shore = true;
+                    break;
+                }
+            }
+            assert!(
+                found_walkable_shore,
+                "river beach at y={yc} side={side} should have a walkable shoreline ramp"
+            );
+        }
+
+        // North & south river ends: solid clip barrier blocks swimming past `±RIVER_END_Y` and
+        // towering mountain terrain encloses the valley behind the dam headwall.
+        for sign in [-1.0_f32, 1.0] {
+            let y_bar = sign * RIVER_END_Y;
+            let dx_dy = (river_x(y_bar + 128.0) - river_x(y_bar - 128.0)) / 256.0;
+            let out_dir = Vec2::new(sign * dx_dy, sign).normalize();
+            let bar_pt = (Vec2::new(river_x(y_bar), y_bar) + out_dir * 24.0)
+                .extend(RIVER_WATER_Z + 16.0);
+            assert_ne!(
+                world.point_contents(bar_pt, 0) & CONTENTS_SOLID,
+                0,
+                "river end clip barrier at sign={sign} must be solid"
+            );
+            let y_rim = sign * (RIVER_WATER_END_Y + 1_600.0);
+            assert!(
+                t.height.sample(river_x(y_rim), y_rim) > RIVER_WATER_Z + 600.0,
+                "closing mountain rim behind river end sign={sign} must block the map border"
+            );
+        }
     }
 }

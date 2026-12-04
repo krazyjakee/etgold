@@ -10,7 +10,8 @@ use glam::Vec3;
 
 use super::super::combat::DamageCause;
 use super::super::ordnance::{
-    self, ET_EVENTS, ET_ITEM, ET_MISSILE, EV_MISSILE_MISS, EV_OBITUARY, EV_PLAYER_REVIVE,
+    self, ET_AIRSTRIKE_PLANE, ET_EVENTS, ET_ITEM, ET_MISSILE, EV_AIRSTRIKEMESSAGE, EV_ARTYMESSAGE,
+    EV_GENERAL_SOUND, EV_MISSILE_FALLING, EV_MISSILE_MISS, EV_OBITUARY, EV_PLAYER_REVIVE,
     ITEM_HEALTH, MISSILE_PRESTEP_TIME_MS, PW_INVULNERABLE, TEMP_EVENT_LIFETIME_MS,
     means_of_death as mods, ordnance_spec,
 };
@@ -550,7 +551,8 @@ fn satchel_detonator_dynamite_arming_and_fire_support() {
             .any(|o| o.spec.weapon == WP_DYNAMITE)
     );
 
-    // Field ops artillery: needs a full bar, marks the target and drops seven shells.
+    // Field ops artillery: needs a full bar, plays HQ confirm, whistles in a spotter round that
+    // plants team-colored spotter smoke, and arcs in seven falling `WP_ARTY` shells.
     host.set_player_class(2, PC_FIELDOPS);
     assert!(host.player_health(2).is_some_and(|h| h > 0));
     aim(&mut host, 2, Vec3::new(4.0, 0.0, 0.0));
@@ -558,6 +560,7 @@ fn satchel_detonator_dynamite_arming_and_fire_support() {
     host.call_artillery(2, now, bridge.collision_world());
     assert_eq!(host.ordnance.strikes.len(), 8);
     assert_eq!(host.client_player_state(2).class_weapon_time, now);
+    assert!(has_event(&host, EV_ARTYMESSAGE, 0));
     host.call_artillery(2, now + 100, bridge.collision_world());
     assert_eq!(
         host.ordnance.strikes.len(),
@@ -565,6 +568,7 @@ fn satchel_detonator_dynamite_arming_and_fire_support() {
         "no charge for a second mission"
     );
     let mut spotter_seen = false;
+    let mut falling_seen = false;
     let mut shell_seen = false;
     let mut t = now;
     while t < now + 12_500 {
@@ -575,15 +579,33 @@ fn satchel_detonator_dynamite_arming_and_fire_support() {
             .live
             .iter()
             .any(|o| o.spec.weapon == WP_SMOKE_MARKER && !o.path.is_moving());
+        falling_seen |= host.snapshot_entities().iter().any(|e| {
+            e.e_type == ET_MISSILE
+                && e.weapon == ordnance::WP_ARTY
+                && e.events.contains(&EV_MISSILE_FALLING)
+        });
         shell_seen |= has_event(&host, EV_MISSILE_MISS, ordnance::WP_ARTY);
     }
-    assert!(spotter_seen && shell_seen && host.ordnance.strikes.is_empty());
+    assert!(spotter_seen, "spotter round should plant stationary smoke");
+    assert!(falling_seen, "barrage shells should fall with EV_MISSILE_FALLING");
+    assert!(shell_seen && host.ordnance.strikes.is_empty());
 
-    // A thrown smoke marker calls a ten-bomb airstrike 2.5 s later.
+    // A thrown smoke marker confirms at 1.5 s, plays HQ + jet sound, spawns an ET_AIRSTRIKE_PLANE
+    // overhead, and queues ten bombs perpendicular to the thrower -> marker line.
     let marker = ordnance_spec(WP_SMOKE_MARKER).expect("marker");
     host.launch_ordnance(2, marker, 0, t, bridge.collision_world());
-    frames(&mut host, &mut bridge, t, t + 2_600);
+    frames(&mut host, &mut bridge, t, t + 1_650);
     assert_eq!(host.ordnance.strikes.len(), 10);
+    assert_eq!(host.ordnance.planes.len(), 1);
+    assert!(has_event(&host, EV_AIRSTRIKEMESSAGE, 0));
+    assert!(has_event(&host, EV_GENERAL_SOUND, 0));
+    frames(&mut host, &mut bridge, t + 1_650, t + 2_650);
+    assert!(
+        host.snapshot_entities()
+            .iter()
+            .any(|e| e.e_type == ET_AIRSTRIKE_PLANE),
+        "airstrike plane should appear in snapshots during approach"
+    );
 }
 
 #[test]

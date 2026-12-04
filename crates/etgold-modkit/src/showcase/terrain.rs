@@ -82,6 +82,48 @@ pub(super) const RIVER_BED_Z: f32 = -44.0;
 pub(super) const FLOODPLAIN_Z: f32 = 196.0;
 /// Elevated plateau height of Axis HQ and Allies HQ overlooking the valley.
 pub(super) const HQ_PLATEAU_Z: f32 = 580.0;
+/// Absolute world `|y|` where fortified barbed-wire & river-boom barriers seal both river ends.
+pub(super) const RIVER_END_Y: f32 = 20_400.0;
+/// Absolute world `|y|` where the river water volume terminates inside the gorge dam headwalls.
+pub(super) const RIVER_WATER_END_Y: f32 = 21_450.0;
+
+/// Walkable pebble beach / off-ramp carved into one bank of the river: `(y_center, side, half_len)`
+/// where `side` is `-1.0` (west bank) or `+1.0` (east bank). Spaced regularly along the entire
+/// playable river (clear of the three bridge crossings at `y = 0, ±12_500`, Millford, and Rail Depot)
+/// so swimmers can always walk back onto land within a few seconds.
+pub(super) const RIVER_BEACHES: [(f32, f32, f32); 26] = [
+    // South approach near the south river blockade
+    (-19_000.0, -1.0, 560.0),
+    (-18_400.0, 1.0, 560.0),
+    // South sector (east bank opposite Rail Depot, plus flanking South Bridge)
+    (-16_400.0, 1.0, 580.0),
+    (-14_200.0, -1.0, 540.0),
+    (-14_000.0, 1.0, 540.0),
+    // South-central valley (between South Bridge and Millford)
+    (-10_800.0, -1.0, 580.0),
+    (-10_400.0, 1.0, 560.0),
+    (-8_400.0, 1.0, 600.0),
+    (-7_600.0, -1.0, 580.0),
+    (-5_400.0, -1.0, 600.0),
+    (-4_800.0, 1.0, 580.0),
+    (-2_400.0, -1.0, 560.0),
+    (-2_100.0, 1.0, 560.0),
+    // North-central valley (between Millford and North Bridge)
+    (2_100.0, -1.0, 560.0),
+    (2_400.0, 1.0, 560.0),
+    (4_800.0, -1.0, 580.0),
+    (5_400.0, 1.0, 600.0),
+    (7_600.0, 1.0, 580.0),
+    (8_400.0, -1.0, 600.0),
+    (10_400.0, -1.0, 560.0),
+    (10_800.0, 1.0, 580.0),
+    // North sector (flanking North Bridge & north approach to north river blockade)
+    (14_000.0, -1.0, 540.0),
+    (14_200.0, 1.0, 540.0),
+    (16_600.0, -1.0, 580.0),
+    (18_400.0, -1.0, 560.0),
+    (19_000.0, 1.0, 560.0),
+];
 
 /// Meandering river centre line `x(y)` (flows south through the middle of the valley).
 pub(super) fn river_x(y: f32) -> f32 {
@@ -97,11 +139,54 @@ pub(super) fn river_bed_half_width(y: f32) -> f32 {
     240.0 + 45.0 * (y / 1_700.0).sin()
 }
 
+/// Beach / off-ramp weight in `[0, 1]` at world `(x, y)` on the side of the river containing `x`.
+pub(super) fn river_beach_weight(x: f32, y: f32) -> f32 {
+    let dx = x - river_x(y);
+    let side = if dx >= 0.0 { 1.0 } else { -1.0 };
+    // Smoothly damp across the centre line so opposite banks blend seamlessly in the deep channel.
+    let side_blend = smoothstep(0.0, 140.0, dx.abs());
+    let mut best = 0.0_f32;
+    for &(yc, b_side, half_len) in &RIVER_BEACHES {
+        if (b_side - side).abs() > 0.5 {
+            continue;
+        }
+        let dy = (y - yc).abs();
+        if dy < half_len {
+            let w = 1.0 - smoothstep(half_len * 0.35, half_len, dy);
+            best = best.max(w);
+        }
+    }
+    best * side_blend
+}
+
 /// River carve weight (`1` on the riverbed floor, smoothly falling to `0` at the top of the bank).
+///
+/// Banks vary organically in width (breaking up the canal/trench silhouette), widen smoothly into
+/// gentle walkable pebble beaches (`normal.z >= 0.88`) at every [`RIVER_BEACHES`] off-ramp, keep
+/// crisp bridge spans at `y = 0, ±12_500`, and terminate cleanly inside the closing mountain walls
+/// beyond [`RIVER_WATER_END_Y`].
 pub(super) fn river_carve_weight(x: f32, y: f32) -> f32 {
-    let d = (x - river_x(y)).abs();
-    let bed = river_bed_half_width(y);
-    1.0 - smoothstep(bed, bed + 260.0, d)
+    let end_fade = 1.0 - smoothstep(RIVER_END_Y + 600.0, RIVER_WATER_END_Y + 450.0, y.abs());
+    if end_fade <= 0.0 {
+        return 0.0;
+    }
+    let dx = x - river_x(y);
+    let d = dx.abs();
+    let side = if dx >= 0.0 { 1.0 } else { -1.0 };
+    let beach = river_beach_weight(x, y);
+    // Keep bridge abutments tight and uniform at the three crossings (`y = 0, ±12_500`).
+    let near_bridge = [0.0_f32, 12_500.0, -12_500.0]
+        .into_iter()
+        .map(|by| 1.0 - smoothstep(420.0, 960.0, (y - by).abs()))
+        .fold(0.0_f32, f32::max);
+    let organic = (70.0 * (y / 1_350.0 + side * 1.4).sin()
+        + 40.0 * (y / 620.0 - side * 0.8).cos())
+        * (1.0 - near_bridge);
+    let base_bank = (310.0 + organic).clamp(245.0, 410.0);
+    // Beaches pull the inner shelf slightly closer and widen the outer ramp to 680u (`normal.z >= 0.88`).
+    let bed = river_bed_half_width(y) - 40.0 * beach;
+    let bank_w = base_bank + (680.0 - base_bank) * beach;
+    (1.0 - smoothstep(bed, bed + bank_w, d)) * end_fade
 }
 
 /// Depth of the river channel below the surrounding valley floodplain at `(x, y)`.
@@ -292,9 +377,13 @@ pub(super) fn natural_height(x: f32, y: f32) -> f32 {
     let e_w = (HALF - r) + 1_500.0 * fbm(x / 4_800.0, y / 4_800.0, 4, 0.5, 16);
     let m = smoothstep(5_400.0, 400.0, e_w);
     if m > 0.0 {
-        // Carve a mountain valley pass along the river at the north and south rims.
+        // Carve a scenic flanking canyon along the river approaches up to `RIVER_END_Y`, then
+        // close the Alpine mountain rim completely across both ends so players never see or swim
+        // into the map edge abyss.
         let river_gorge = if y.abs() > 17_500.0 {
-            smoothstep(700.0, 4_200.0, d_r)
+            let pass = smoothstep(700.0, 4_200.0, d_r);
+            let end_close = smoothstep(RIVER_END_Y + 150.0, RIVER_WATER_END_Y + 950.0, y.abs());
+            pass.max(end_close)
         } else {
             1.0
         };

@@ -12,13 +12,15 @@ use glam::{Vec2, Vec3};
 use super::IRON_VALLEY_HALF_EXTENT as HALF;
 use super::props::PropKind;
 use super::terrain::{
-    RIVER_WATER_Z, Terrain, channel_depth, gully_weight, river_carve_weight, river_x,
+    RIVER_END_Y, RIVER_WATER_Z, Terrain, channel_depth, gully_weight, river_beach_weight,
+    river_carve_weight, river_x,
 };
 use crate::noise::{SplitMix64, fbm, hash_u32, hash2_unit, smoothstep};
 
 /// Target maximum counts.
 pub(super) const MAX_TREES: usize = 2_600;
 pub(super) const MAX_ROCKS: usize = 850;
+pub(super) const MAX_RIVER_ROCKS: usize = 360;
 pub(super) const MAX_BUSHES: usize = 1_400;
 pub(super) const MAX_FERNS: usize = 1_500;
 pub(super) const MAX_REEDS: usize = 850;
@@ -115,6 +117,41 @@ impl Ctx<'_> {
         if self.t.bridges.iter().any(|b| {
             let mid = (b.a + b.b) * 0.5;
             (p - mid).length() < (b.b - b.a).length() * 0.5 + 220.0
+        }) {
+            return false;
+        }
+        !self
+            .keep_out
+            .iter()
+            .any(|&(c, rad)| (p - c).length() < rad + r)
+    }
+
+    /// Whether a riverbank boulder of radius `r` fits along the shoreline or lower bank without
+    /// obstructing roads, bridges, building plots, spawns, or the walkable centre of a beach.
+    fn clear_river_rock(&self, p: Vec2, r: f32) -> bool {
+        let lim = HALF - 600.0;
+        if p.x.abs() > lim || p.y.abs() > lim {
+            return false;
+        }
+        if self.t.road_clear.sample(p.x, p.y) < 72.0 + r || self.t.pad.sample(p.x, p.y) > 0.25 {
+            return false;
+        }
+        // Keep the open walkable lane of every beach off-ramp clear; rocks only frame beach flanks.
+        if river_beach_weight(p.x, p.y) > 0.42 {
+            return false;
+        }
+        let z = self.t.height.sample(p.x, p.y);
+        if !(RIVER_WATER_Z - 26.0..=RIVER_WATER_Z + 170.0).contains(&z) {
+            return false;
+        }
+        if self.t.plots.iter().any(|pl| pl.obb().contains(p, r + 56.0))
+            || self.t.obstacles.iter().any(|o| o.contains(p, r + 40.0))
+        {
+            return false;
+        }
+        if self.t.bridges.iter().any(|b| {
+            let mid = (b.a + b.b) * 0.5;
+            (p - mid).length() < (b.b - b.a).length() * 0.5 + 280.0
         }) {
             return false;
         }
@@ -378,6 +415,148 @@ pub(super) fn scatter(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<Scattered> {
     }
     thin(&mut rocks, MAX_ROCKS);
 
+    // Riverbank boulders, mossy rocks framing beach coves, and dense gorge rockfall + conifers
+    // sealing both north and south ends of the river behind the barbed-wire barriers.
+    let mut river_rocks = Vec::new();
+    let push_river_rock =
+        |out: &mut Vec<Scattered>, p: Vec2, h: u32, scale: f32, force_gorge: bool| {
+            let kind = match hash_u32(h ^ 0x7171) % 3 {
+                0 => PropKind::RockMossy,
+                1 => PropKind::RockBoulder,
+                _ => PropKind::RockSlab,
+            };
+            let half = kind.half_footprint() * scale;
+            let r = half.length();
+            if !force_gorge && !ctx.clear_river_rock(p, r * 0.75) {
+                return;
+            }
+            let yaw_deg = (unit(hash_u32(h ^ 0x5151)) * 360.0).round();
+            let pitch_deg = ((unit(hash_u32(h ^ 0x9999)) - 0.5) * 14.0).round();
+            let roll_deg = ((unit(hash_u32(h ^ 0x3131)) - 0.5) * 14.0).round();
+            let z = ctx.ground(p, r * 0.65) - 10.0 * scale;
+            out.push(Scattered {
+                kind,
+                pos: p.extend(z),
+                angles: [pitch_deg, yaw_deg, roll_deg],
+                scale: (scale * 100.0).round() / 100.0,
+                priority: hash_u32(h ^ 0x4242),
+            });
+        };
+
+    let mut y_rk = -RIVER_END_Y + 350.0;
+    let mut rk_idx = 0u32;
+    while y_rk <= RIVER_END_Y - 350.0 {
+        let rx = river_x(y_rk);
+        for side in [-1.0_f32, 1.0] {
+            let h = hash_u32(
+                rk_idx.wrapping_mul(0x9e37_79b9) ^ if side > 0.0 { 0x301 } else { 0x602 },
+            );
+            // Probe outward from the river channel to find the water's edge and lower bank.
+            let mut shore_off = None;
+            for step in 0..16 {
+                let probe = 190.0 + step as f32 * 28.0;
+                let pz = t.height.sample(rx + side * probe, y_rk);
+                if (RIVER_WATER_Z - 14.0..=RIVER_WATER_Z + 85.0).contains(&pz) {
+                    shore_off = Some(probe);
+                    break;
+                }
+            }
+            let Some(off) = shore_off else {
+                continue;
+            };
+            let base_p = Vec2::new(
+                rx + side * (off + (unit(h ^ 0x19) - 0.35) * 90.0),
+                y_rk + (unit(h ^ 0x2a) - 0.5) * 120.0,
+            );
+            let bw = river_beach_weight(base_p.x, base_p.y);
+            // Favour rocky outcrops framing beach flanks (`0.05..=0.42`) and varied shoreline banks.
+            let prob = if (0.05..=0.42).contains(&bw) {
+                0.78
+            } else {
+                0.48
+            };
+            if unit(h) < prob {
+                let scale = 0.55 + 0.72 * unit(hash_u32(h ^ 0x3b));
+                push_river_rock(&mut river_rocks, base_p, h, scale, false);
+                if unit(hash_u32(h ^ 0x4c)) < 0.45 {
+                    let h2 = hash_u32(h ^ 0x5d5d);
+                    let ang = unit(h2) * std::f32::consts::TAU;
+                    let sat = base_p
+                        + Vec2::new(ang.cos(), ang.sin()) * (65.0 + 65.0 * unit(h2 ^ 7));
+                    let s_scale = (0.45 + 0.35 * unit(h2 ^ 13)) * scale;
+                    push_river_rock(&mut river_rocks, sat, h2, s_scale, false);
+                }
+            }
+        }
+        y_rk += 220.0;
+        rk_idx += 1;
+    }
+    thin(&mut river_rocks, MAX_RIVER_ROCKS);
+
+    // Massive gorge boulders & dense conifers sealing both north and south river ends behind the
+    // barbed-wire barriers so sightlines never reach the map border.
+    let mut gorge_rocks = Vec::new();
+    let mut gorge_trees = Vec::new();
+    for (ei, sign) in [-1.0_f32, 1.0].into_iter().enumerate() {
+        for row in 0..7u32 {
+            let y = sign * (RIVER_END_Y + 260.0 + row as f32 * 310.0);
+            let rx = river_x(y);
+            for col in -5..=5i32 {
+                let h = hash_u32(
+                    ((ei as u32) * 1_009)
+                        ^ (row * 97)
+                        ^ (((col + 16) as u32) * 31)
+                        ^ 0x6046_e001,
+                );
+                let x = rx + col as f32 * 220.0 + (unit(h) - 0.5) * 110.0;
+                let p = Vec2::new(x, y + (unit(h ^ 0x17) - 0.5) * 120.0);
+                if p.x.abs() > HALF - 400.0 || p.y.abs() > HALF - 400.0 {
+                    continue;
+                }
+                let scale = 1.65 + 1.65 * unit(hash_u32(h ^ 0x28));
+                push_river_rock(&mut gorge_rocks, p, h, scale, true);
+            }
+        }
+        for row in 0..8u32 {
+            let y = sign * (RIVER_END_Y + 350.0 + row as f32 * 360.0);
+            let rx = river_x(y);
+            for col in -6..=6i32 {
+                let h = hash_u32(
+                    ((ei as u32) * 2_017)
+                        ^ (row * 131)
+                        ^ (((col + 20) as u32) * 43)
+                        ^ 0x71ee_6046,
+                );
+                let x = rx + col as f32 * 340.0 + (unit(h) - 0.5) * 150.0;
+                let p = Vec2::new(x, y + (unit(h ^ 0x39) - 0.5) * 150.0);
+                if p.x.abs() > HALF - 450.0 || p.y.abs() > HALF - 450.0 {
+                    continue;
+                }
+                let z = t.height.sample(p.x, p.y);
+                if !(RIVER_WATER_Z + 95.0..=2_300.0).contains(&z) || unit(h ^ 0x55) > 0.72 {
+                    continue;
+                }
+                let kind = if h & 1 == 0 {
+                    PropKind::TreeTall
+                } else {
+                    PropKind::TreeWide
+                };
+                let scale = 0.95 + 0.55 * unit(hash_u32(h ^ 0x66));
+                let gz = ctx.ground(p, 24.0 * scale) - 8.0;
+                gorge_trees.push(Scattered {
+                    kind,
+                    pos: p.extend(gz),
+                    angles: [0.0, (h % 4) as f32 * 90.0, 0.0],
+                    scale: (scale * 100.0).round() / 100.0,
+                    priority: hash_u32(h ^ 0x77),
+                });
+            }
+        }
+    }
+    rocks.extend(river_rocks);
+    rocks.extend(gorge_rocks);
+    trees.extend(gorge_trees);
+
     // Bushes: forest edges, road verges, around buildings.
     let mut bushes = Vec::new();
     let push_bush = |out: &mut Vec<Scattered>, p: Vec2, h: u32| {
@@ -508,18 +687,19 @@ pub(super) fn scatter(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<Scattered> {
     }
     thin(&mut ferns, MAX_FERNS);
 
-    // Riverbank cattails & sedge reeds along the meandering shoreline shelves and banks.
+    // Riverbank cattails & sedge reeds along the meandering shoreline shelves and banks (kept
+    // inside the playable river and framing rather than blocking the pebble beaches).
     let mut reeds = Vec::new();
-    let mut y_r = -HALF + 800.0;
+    let mut y_r = -RIVER_END_Y + 200.0;
     let mut r_idx = 0u32;
-    while y_r <= HALF - 800.0 {
+    while y_r <= RIVER_END_Y - 200.0 {
         let rx = river_x(y_r);
         for side in [-1.0_f32, 1.0] {
             let h =
                 hash_u32(r_idx.wrapping_mul(0x9e37_79b9) ^ if side > 0.0 { 0x11 } else { 0x22 });
             if unit(h) < 0.78 {
                 let mut found_bank = None;
-                for step in 0..9 {
+                for step in 0..16 {
                     let probe_off = 185.0 + step as f32 * 26.0;
                     let pz = t.height.sample(rx + side * probe_off, y_r);
                     if (RIVER_WATER_Z - 2.0..=RIVER_WATER_Z + 48.0).contains(&pz) {
@@ -531,10 +711,10 @@ pub(super) fn scatter(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<Scattered> {
                 let base_p = Vec2::new(rx + side * bank_off, y_r + (unit(h ^ 0x44) - 0.5) * 80.0);
                 let clump_n = 3 + (h % 3) as usize;
                 for k in 0..clump_n {
-                    let hk = hash_u32(h ^ (k as u32).wrapping_mul(0x045d_9f3b));
+                    let hk = hash_u32(h ^ (k as u32).wrapping_mul(0x45d9_f3b));
                     let q =
                         base_p + Vec2::new((unit(hk) - 0.5) * 75.0, (unit(hk ^ 9) - 0.5) * 100.0);
-                    if ctx.clear_bank(q, 20.0) {
+                    if river_beach_weight(q.x, q.y) <= 0.50 && ctx.clear_bank(q, 20.0) {
                         let scale = 0.85 + 0.55 * unit(hk ^ 0x55);
                         let z = ctx.ground(q, 14.0 * scale) - 8.0;
                         reeds.push(Scattered {
