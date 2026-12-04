@@ -623,7 +623,6 @@ impl GlbRigLods {
 struct SpawnedVehicleRig {
     root: Entity,
     def_id: VehicleDefId,
-    vehicle_type: VehicleType,
     /// `true` when spawned from `.md3` assets (wreck/team changes respawn the rig so broken hull
     /// models and team camo swap cleanly).
     is_stock_md3: bool,
@@ -2524,7 +2523,7 @@ pub fn vehicle_weapon_fx_system(
     let quality = vfx_quality
         .as_deref()
         .copied()
-        .unwrap_or(crate::vfx::VfxQuality::Medium);
+        .unwrap_or(crate::vfx::VfxQuality::Enhanced);
     let clip = session.link.clipmap.as_deref();
     let seated = session.cgame.prediction.seated_vehicle();
     let allow_vehicle_flash = cvars
@@ -3048,7 +3047,6 @@ fn spawn_stock_md3_vehicle_rig(
     SpawnedVehicleRig {
         root,
         def_id,
-        vehicle_type: vtype,
         is_stock_md3: true,
         respawn_on_damage,
         respawn_on_team,
@@ -3220,7 +3218,6 @@ fn spawn_glb_vehicle_rig(
     SpawnedVehicleRig {
         root,
         def_id,
-        vehicle_type: vtype,
         is_stock_md3: false,
         respawn_on_damage,
         respawn_on_team,
@@ -3334,7 +3331,6 @@ fn spawn_vehicle_rig(
             SpawnedVehicleRig {
                 root,
                 def_id,
-                vehicle_type: vtype,
                 is_stock_md3: false,
                 respawn_on_damage: false,
                 respawn_on_team: false,
@@ -3409,7 +3405,6 @@ fn spawn_vehicle_rig(
             SpawnedVehicleRig {
                 root,
                 def_id,
-                vehicle_type: vtype,
                 is_stock_md3: false,
                 respawn_on_damage: false,
                 respawn_on_team: false,
@@ -3550,7 +3545,6 @@ fn spawn_custom_vehicle_rig(
     SpawnedVehicleRig {
         root,
         def_id,
-        vehicle_type: vtype,
         is_stock_md3: false,
         respawn_on_damage: false,
         respawn_on_team: false,
@@ -3874,7 +3868,6 @@ mod tests {
         let make_rig = |root: Entity| SpawnedVehicleRig {
             root,
             def_id: VehicleDefId::TANK,
-            vehicle_type: VehicleType::Tank,
             is_stock_md3: false,
             respawn_on_damage: false,
             respawn_on_team: false,
