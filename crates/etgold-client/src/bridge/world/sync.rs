@@ -434,6 +434,11 @@ pub fn sync_live_entities_system(
     let preset = model_assets.assets.settings.preset;
     weapons.sync_gpu_state(map_ptr, texture_epoch, preset);
     world.assets.sync_map(map_bsp);
+    if let Some(loaded) = model_assets.loaded_map.as_deref() {
+        world
+            .assets
+            .sync_prefetched_gamemodels(&loaded.prefetched_gamemodels);
+    }
     world.assets.sync_texture_epoch(texture_epoch);
     let pool_ctx = PoolContext {
         map_ptr,
