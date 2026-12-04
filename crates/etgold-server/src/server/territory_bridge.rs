@@ -714,21 +714,20 @@ impl super::DedicatedServer {
                                     .total_cmp(&b.origin.distance_squared(ps.origin))
                             })
                             .map(|fs| fs.id)
-                    {
-                        if let Ok(true) = engine.contribute_forward_spawn_build(
+                        && let Ok(true) = engine.contribute_forward_spawn_build(
                             fs_id,
                             team,
                             true,
                             dt_secs * FORWARD_SPAWN_BUILD_PCT_PER_SEC,
-                        ) {
-                            self.hosts.active_mut().award_xp(
-                                cid,
-                                1,
-                                5.0,
-                                "building a forward spawn",
-                                &mut self.state,
-                            );
-                        }
+                        )
+                    {
+                        self.hosts.active_mut().award_xp(
+                            cid,
+                            1,
+                            5.0,
+                            "building a forward spawn",
+                            &mut self.state,
+                        );
                     }
                 }
             } else if let Some(rest) = raw.strip_prefix("spawn_gate:") {
