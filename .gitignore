@@ -41,3 +41,7 @@ Thumbs.db
 /AGENTS.md
 /CLAUDE.md
 /GEMINI.md
+
+# Python bytecode from Blender/asset pipeline scripts
+__pycache__/
+*.pyc
