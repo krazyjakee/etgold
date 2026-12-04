@@ -52,9 +52,16 @@ impl BotRuntime {
                 brain.prev_vehicle_pos = Some(veh_pos);
             }
             let target = brain.perception.best_target();
+            // A gunner in a human-driven tank stays on the mounted gun when the human stops to
+            // shell a position, while still bailing on critical damage, flip, or incoming ordnance.
+            let immob_ms = if role == Some(SeatRole::Gunner) && vehicle.is_human_in_seat(0) {
+                0
+            } else {
+                brain.immobilized_ms
+            };
             // A driver that made no progress for several windows (orbiting, unreachable goal)
             // gives up on the vehicle and continues on foot (#179).
-            let mut bail = should_bail_out(vehicle, brain.immobilized_ms);
+            let mut bail = should_bail_out(vehicle, immob_ms);
             if bail.is_none() && brain.vehicle_driver.abandon_requested() {
                 bail = Some(BailoutReason::ImmobilizedOrFlipped);
             }

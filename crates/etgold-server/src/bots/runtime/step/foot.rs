@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use etgold_net::buttons;
-use etgold_physics::EntityFlags;
+use etgold_physics::{EntityFlags, SeatRole};
 use etgold_physics::bg_classes::WP_MEDIC_ADRENALINE;
 use etgold_physics::weapon::WP_SATCHEL_DET;
 use glam::Vec3;
@@ -27,7 +27,8 @@ use crate::bots::runtime::{
 use crate::bots::scheduler::PathQueryRequest;
 use crate::bots::squad::{SustainNeed, VoiceMacro, select_sustain_pickup};
 use crate::bots::vehicles::{
-    AntiArmorDecision, evaluate_infantry_vs_vehicle, select_vehicle_to_board, select_waiting_ride,
+    AntiArmorDecision, evaluate_infantry_vs_vehicle, find_vehicle_repair_directive,
+    select_vehicle_to_board, select_waiting_ride,
 };
 use crate::territory::TerritoryEngine;
 
@@ -109,12 +110,20 @@ impl BotRuntime {
                 .or_else(|| b.classic_decision.map(|d| d.target_pos))
         });
         let goal_far = travel_goal.is_some_and(|g| g.distance(obs.origin) >= BOARD_MIN_GOAL_DIST);
+        let bailed_vehicle = self.brains.get(&slot).and_then(|b| {
+            b.bailed_vehicle
+                .filter(|&(_, until)| ctx.level_time_ms < until)
+                .map(|(ent, _)| ent)
+        });
         let board_decision = if obs.alive
-            && goal_far
             && !ctx.vehicles.is_empty()
             && self.mg42.job_gun(slot).is_none()
         {
             select_vehicle_to_board(obs.origin, agent_team, agent_class, ctx.vehicles, 900.0)
+                .filter(|b| {
+                    bailed_vehicle != Some(b.vehicle_entity)
+                        && (goal_far || b.role == SeatRole::Gunner)
+                })
         } else {
             None
         };
@@ -127,12 +136,7 @@ impl BotRuntime {
             && self.mg42.job_gun(slot).is_none()
             && let Some(goal) = travel_goal
         {
-            let bailed = self.brains.get(&slot).and_then(|b| {
-                b.bailed_vehicle
-                    .filter(|&(_, until)| ctx.level_time_ms < until)
-                    .map(|(ent, _)| ent)
-            });
-            select_waiting_ride(obs.origin, agent_team, goal, ctx.vehicles, bailed)
+            select_waiting_ride(obs.origin, agent_team, goal, ctx.vehicles, bailed_vehicle)
         } else {
             None
         };
@@ -249,6 +253,12 @@ impl BotRuntime {
             }
         }
 
+        // Pulse `+activate` on a 200 ms cadence because the host enters/exits vehicles on a rising
+        // edge (`activate_down && !prev_activate`): holding the button down permanently misses
+        // every tick after the first if LOS or reach wasn't satisfied on tick 0.
+        let activate_pulse = ((ctx.level_time_ms / 100) & 1) == 0;
+        let mut target_vehicle_ent: Option<i32> = None;
+
         if goal_override.is_none() {
             if let Some(pos) = assist_goal {
                 goal_override = Some(pos);
@@ -256,15 +266,23 @@ impl BotRuntime {
                 urgent = true;
             } else if let Some(board) = board_decision {
                 goal_override = Some(board.approach_pos);
-                if board.in_enter_reach {
+                target_vehicle_ent = Some(board.vehicle_entity);
+                urgent = true;
+                let close = obs.origin.distance(board.approach_pos) <= 320.0;
+                if close || board.role == SeatRole::Gunner {
+                    foot_owned_goal = true;
+                    direct_goal = close;
+                }
+                if board.in_enter_reach && activate_pulse {
                     class_activate = true;
                 }
             } else if let Some(ride) = waiting_ride {
                 goal_override = Some(ride.approach_pos);
+                target_vehicle_ent = Some(ride.vehicle_entity);
                 foot_owned_goal = true;
                 direct_goal = true;
                 urgent = true;
-                if ride.in_enter_reach {
+                if ride.in_enter_reach && activate_pulse {
                     class_activate = true;
                 }
             } else if let Some(pk) = pickup_sel {
@@ -349,9 +367,30 @@ impl BotRuntime {
             }
         }
 
+        // Stationary close-range class work (constructing / repairing with pliers, arming or
+        // defusing dynamite, reviving): hold position so the bot does not keep walking into the
+        // constructible or trigger stuck-recovery jump/strafe and `/kill` during a 15-30s build.
+        let stationary_work = class_attack && class_aim_override.is_some();
+        let ignore_vehicle = target_vehicle_ent.or_else(|| {
+            if agent_class != BotClass::Engineer {
+                return None;
+            }
+            find_vehicle_repair_directive(
+                obs.origin,
+                agent_team,
+                agent_class,
+                best_target.map(|t| t.last_known_pos),
+                ctx.vehicles,
+                1_200.0,
+            )
+            .map(|rep| rep.vehicle_entity)
+        });
+
         // Vehicles are invisible to the static navmesh: steer round a hull ahead before walking
-        // into it rather than waiting for stuck detection.
-        self.try_vehicle_detour(slot, obs, ctx, true);
+        // into it rather than waiting for stuck detection (skip the hull we intend to board/repair).
+        if !stationary_work {
+            self.try_vehicle_detour(slot, obs, ctx, true, ignore_vehicle);
+        }
 
         let obstacles = self.collect_local_obstacles(slot, obs, player_by_slot, ctx.players);
 
@@ -389,8 +428,8 @@ impl BotRuntime {
             ammo_in_clip: obs.ammo_in_clip,
             ammo_reserve: obs.ammo_reserve,
             in_combat: best_target.is_some_and(|t| t.currently_visible),
-            urgent,
-            post_revive_grace_ms: 0,
+            urgent: urgent && !stationary_work,
+            post_revive_grace_ms: if stationary_work { 1_000 } else { 0 },
             match_active: self.manager.match_phase() == BotMatchPhase::Active,
         };
         let vital_input = BotVitalInput {
@@ -420,17 +459,17 @@ impl BotRuntime {
         tick_out.client_commands.extend(extra_cmds);
 
         match tick_out.stuck_action {
-            StuckRecoveryAction::JumpAndStrafe { .. } => {
+            StuckRecoveryAction::JumpAndStrafe { .. } if !stationary_work => {
                 self.scheduler
                     .record_stuck_event(ctx.tick, now_u64, slot, obs.origin, 1);
                 // Jump-strafing nudges the bot past the progress epsilon, which restarts stall
                 // detection before the repath tier: a bot pushing into a wall never escalates.
-                self.try_wall_detour(slot, obs, ctx);
+                self.try_wall_detour(slot, obs, ctx, ignore_vehicle);
             }
-            StuckRecoveryAction::Repath => {
+            StuckRecoveryAction::Repath if !stationary_work => {
                 self.scheduler
                     .record_stuck_event(ctx.tick, now_u64, slot, obs.origin, 2);
-                if self.try_wall_detour(slot, obs, ctx) {
+                if self.try_wall_detour(slot, obs, ctx, ignore_vehicle) {
                     // Walking around the obstacle; a re-run of A* would return the same path.
                 } else if ctx.navmesh.is_some()
                     && let Some(goal) = goal_override.or_else(|| self.manager.agent(slot)?.goal)
@@ -445,11 +484,11 @@ impl BotRuntime {
                     });
                 }
             }
-            StuckRecoveryAction::KillFallback => {
+            StuckRecoveryAction::KillFallback if !stationary_work => {
                 self.scheduler
                     .record_stuck_event(ctx.tick, now_u64, slot, obs.origin, 3);
             }
-            StuckRecoveryAction::None => {}
+            _ => {}
         }
 
         if !obs.alive
@@ -601,6 +640,9 @@ impl BotRuntime {
             );
             if class_attack {
                 tick_out.cmd.buttons |= buttons::BUTTON_ATTACK;
+                tick_out.cmd.forward_move = 0;
+                tick_out.cmd.right_move = 0;
+                tick_out.cmd.buttons &= !buttons::BUTTON_SPRINT;
             }
         } else if !hold_fire_stealth && let Some(mut target) = best_target {
             let mut engage_target = true;
@@ -755,8 +797,9 @@ impl BotRuntime {
         slot: usize,
         obs: &BotPlayerObservation,
         ctx: &BotWorldContext<'_>,
+        ignore_vehicle: Option<i32>,
     ) -> bool {
-        if self.try_vehicle_detour(slot, obs, ctx, false) {
+        if self.try_vehicle_detour(slot, obs, ctx, false, ignore_vehicle) {
             return true;
         }
         let Some(brain) = self.brains.get_mut(&slot) else {
@@ -791,6 +834,7 @@ impl BotRuntime {
         obs: &BotPlayerObservation,
         ctx: &BotWorldContext<'_>,
         proactive: bool,
+        ignore_vehicle: Option<i32>,
     ) -> bool {
         /// Hulls whose centre is farther than this from the bot are ignored.
         const SEARCH_RADIUS: f32 = 640.0;
@@ -809,11 +853,12 @@ impl BotRuntime {
             .vehicles
             .iter()
             .filter(|v| {
-                v.move_state
-                    .origin
-                    .truncate()
-                    .distance(obs.origin.truncate())
-                    <= radius
+                ignore_vehicle != Some(v.entity_num)
+                    && v.move_state
+                        .origin
+                        .truncate()
+                        .distance(obs.origin.truncate())
+                        <= radius
             })
             .filter_map(|v| {
                 HullFootprint::new(

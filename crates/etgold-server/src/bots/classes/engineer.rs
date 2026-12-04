@@ -28,16 +28,23 @@ pub struct EnemyDynamiteInfo {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlantObjectiveInfo {
     pub pos: Vec3,
+    /// `true` when the bot is already within server plant/blast reach of the objective.
+    pub in_reach: bool,
     /// Unarmed dynamite already lying at objective awaiting pliers arming.
     pub unarmed_charge_pos: Option<Vec3>,
     /// Armed friendly dynamite position (`XPLO_ARMED`).
     pub armed_charge_pos: Option<Vec3>,
 }
 
-/// Repair target (friendly damaged vehicle hull perimeter, constructible, or static MG42).
+/// Repair / construction target (damaged vehicle hull perimeter, constructible, or forward spawn).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RepairTargetInfo {
+    /// Walk destination (closest reachable edge / stand point).
     pub pos: Vec3,
+    /// World point to look at once in work reach.
+    pub aim_pos: Vec3,
+    /// `true` when the bot is already within server pliers work reach.
+    pub in_reach: bool,
     /// `true` when repairing an oriented vehicle hull perimeter (crouch for cover).
     pub is_vehicle_hull: bool,
 }
@@ -97,7 +104,7 @@ impl EngineerBrain {
                     prone: false,
                     attack: dist <= 72.0,
                     activate: false,
-                    aim_override: Some(dyno.pos),
+                    aim_override: (dist <= 96.0).then_some(dyno.pos),
                     disable_rifle_nade: true,
                 };
             }
@@ -125,12 +132,12 @@ impl EngineerBrain {
                     prone: false,
                     attack: dist <= 72.0,
                     activate: false,
-                    aim_override: Some(unarmed_pos),
+                    aim_override: (dist <= 96.0).then_some(unarmed_pos),
                     disable_rifle_nade: true,
                 };
             }
             let dist = obj.pos.distance(input.origin);
-            if dist <= 84.0 && input.charge_ready {
+            if (obj.in_reach || dist <= 84.0) && input.charge_ready {
                 self.dynamite_phase = DynamitePhase::ThrowingCharge;
                 return ClassAction::MoveAndUse {
                     target_pos: obj.pos,
@@ -159,14 +166,15 @@ impl EngineerBrain {
 
         if let Some(rep) = input.repair_target {
             let dist = rep.pos.distance(input.origin);
+            let in_reach = rep.in_reach || dist <= 80.0;
             return ClassAction::MoveAndUse {
                 target_pos: rep.pos,
                 weapon_id: WP_PLIERS as u8,
-                crouch: rep.is_vehicle_hull || dist <= 96.0,
+                crouch: in_reach || (rep.is_vehicle_hull && dist <= 96.0),
                 prone: false,
-                attack: dist <= 80.0,
+                attack: in_reach,
                 activate: false,
-                aim_override: Some(rep.pos),
+                aim_override: in_reach.then_some(rep.aim_pos),
                 disable_rifle_nade: false,
             };
         }
@@ -181,7 +189,7 @@ impl EngineerBrain {
                     prone: false,
                     attack: dist <= 72.0,
                     activate: false,
-                    aim_override: Some(mine.pos),
+                    aim_override: (dist <= 96.0).then_some(mine.pos),
                     disable_rifle_nade: true,
                 };
             }
@@ -196,7 +204,7 @@ impl EngineerBrain {
                     prone: false,
                     attack: dist <= 64.0,
                     activate: false,
-                    aim_override: Some(mine.pos),
+                    aim_override: (dist <= 96.0).then_some(mine.pos),
                     disable_rifle_nade: true,
                 };
             }

@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 
 use etgold_physics::bg_classes::{WP_MORTAR, WP_MORTAR2};
 use etgold_physics::weapon::{WP_DYNAMITE, WP_SATCHEL};
-use etgold_physics::{CollisionWorld, WeaponState};
+use etgold_physics::{CollisionWorld, SeatRole, WeaponState};
 use glam::Vec3;
 
 use super::observation::{BotPlayerObservation, BotWorldContext};
@@ -578,14 +578,14 @@ impl BotRuntime {
                     ) {
                         desired_goal = Some((rep.stand_pos, Some(gid)));
                     }
-                } else if goal_far
-                    && let Some(board) = select_vehicle_to_board(
-                        obs.origin,
-                        agent_team,
-                        agent_class,
-                        ctx.vehicles,
-                        900.0,
-                    )
+                } else if let Some(board) = select_vehicle_to_board(
+                    obs.origin,
+                    agent_team,
+                    agent_class,
+                    ctx.vehicles,
+                    900.0,
+                )
+                .filter(|b| goal_far || b.role == SeatRole::Gunner)
                     && !self.brains.get(&slot).is_some_and(|b| {
                         b.bailed_vehicle.is_some_and(|(ent, until)| {
                             ent == board.vehicle_entity && ctx.level_time_ms < until

@@ -232,7 +232,7 @@ impl TerritoryEngine {
             cached_base_spawns: [Vec::new(), Vec::new()],
             cached_base_spawns_rev: [0, 0],
         };
-        let _ = engine.recompute_supply(false);
+        let _ = engine.recompute_supply(false, &[]);
         Ok(engine)
     }
 
@@ -532,7 +532,7 @@ impl TerritoryEngine {
         for &idx in &inactive {
             self.destroy_forward_spawns_in_region_not_owned_by(idx, EntityTeam::Neutral);
         }
-        let _ = self.recompute_supply(false);
+        let _ = self.recompute_supply(false, &[]);
         if changed {
             self.mark_discrete_dirty();
         }

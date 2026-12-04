@@ -7,10 +7,15 @@ use crate::territory::types::TerritoryEvent;
 
 impl TerritoryEngine {
     /// Recompute `supplied` on every region using BFS rooted at each team's HQ region(s).
-    pub(super) fn recompute_supply(&mut self, emit_events: bool) -> bool {
-        let prev_supplied: Vec<(EntityTeam, bool)> =
-            self.regions.iter().map(|r| (r.owner, r.supplied)).collect();
-
+    ///
+    /// Regions listed in `owner_changed_regions` flipped owner in the transition that triggered
+    /// this recomputation, so they do not emit `RegionCutOff` / `RegionReconnected` events for
+    /// their own capture.
+    pub(super) fn recompute_supply(
+        &mut self,
+        emit_events: bool,
+        owner_changed_regions: &[usize],
+    ) -> bool {
         if self.mode == TerritoryMode::Conquest {
             let mut any_changed = false;
             for region in &mut self.regions {
@@ -22,6 +27,8 @@ impl TerritoryEngine {
             }
             return any_changed;
         }
+
+        let prev_supplied: Vec<bool> = self.regions.iter().map(|r| r.supplied).collect();
 
         let mut supplied = vec![false; self.regions.len()];
         for team in [EntityTeam::Axis, EntityTeam::Allies] {
@@ -49,20 +56,21 @@ impl TerritoryEngine {
                 any_changed = true;
             }
             region.supplied = new_sup;
-            if emit_events {
-                let (prev_owner, prev_sup) = prev_supplied[idx];
-                if region.owner != EntityTeam::Neutral && prev_owner == region.owner {
-                    if prev_sup && !new_sup {
-                        self.events.push(TerritoryEvent::RegionCutOff {
-                            region_idx: idx,
-                            team: region.owner,
-                        });
-                    } else if !prev_sup && new_sup {
-                        self.events.push(TerritoryEvent::RegionReconnected {
-                            region_idx: idx,
-                            team: region.owner,
-                        });
-                    }
+            if emit_events
+                && region.owner != EntityTeam::Neutral
+                && !owner_changed_regions.contains(&idx)
+            {
+                let prev_sup = prev_supplied[idx];
+                if prev_sup && !new_sup {
+                    self.events.push(TerritoryEvent::RegionCutOff {
+                        region_idx: idx,
+                        team: region.owner,
+                    });
+                } else if !prev_sup && new_sup {
+                    self.events.push(TerritoryEvent::RegionReconnected {
+                        region_idx: idx,
+                        team: region.owner,
+                    });
                 }
             }
         }

@@ -370,6 +370,19 @@ impl super::DedicatedServer {
             return;
         };
         for event in &events {
+            // Suppress redundant capture-point popups when the region itself flipped in the same
+            // tick; the `RegionOwnerChanged` notification already announces the capture.
+            if let TerritoryEvent::CapturePointFlipped { region_idx, .. } = *event
+                && events.iter().any(|e| {
+                    matches!(
+                        e,
+                        TerritoryEvent::RegionOwnerChanged { region_idx: r, .. }
+                            if *r == region_idx
+                    )
+                })
+            {
+                continue;
+            }
             self.broadcast_territory_event(event);
         }
         if let Some(encoded) = encoded {
@@ -402,14 +415,28 @@ impl super::DedicatedServer {
                 ..
             } => {
                 let r_name = region_name(region_idx);
-                let pt_name = self
+                let (is_single_point, pt_name) = self
                     .territory_engine
                     .as_ref()
                     .and_then(|e| e.region(region_idx))
-                    .and_then(|r| r.capture_points.get(point_idx))
-                    .map_or_else(|| "Point".to_owned(), |p| sanitize_territory_text(&p.name));
+                    .map_or_else(
+                        || (false, "Point".to_owned()),
+                        |r| {
+                            let name = r.capture_points.get(point_idx).map_or_else(
+                                || "Point".to_owned(),
+                                |p| sanitize_territory_text(&p.name),
+                            );
+                            (r.capture_points.len() <= 1, name)
+                        },
+                    );
                 let msg = if new_owner == EntityTeam::Neutral {
-                    format!("{r_name} ({pt_name}) was neutralized!")
+                    if is_single_point {
+                        format!("{r_name} was neutralized!")
+                    } else {
+                        format!("{r_name} ({pt_name}) was neutralized!")
+                    }
+                } else if is_single_point {
+                    format!("{} secured {r_name}!", territory_team_label(new_owner))
                 } else {
                     format!(
                         "{} captured {pt_name} in {r_name}!",
@@ -444,8 +471,6 @@ impl super::DedicatedServer {
                         .send_server_command(-1, &format!("cpm \"{cpm_msg}\""));
                     self.state
                         .send_server_command(-1, &format!("cp \"{new_lbl} captured {r_name}!\""));
-                    self.state
-                        .send_server_command(-1, &format!("print \"{cpm_msg}\\n\""));
                 }
             }
             TerritoryEvent::RegionCutOff { region_idx, team } => {

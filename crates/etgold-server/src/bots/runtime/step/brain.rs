@@ -19,10 +19,10 @@ use crate::bots::vehicles::find_vehicle_repair_directive;
 /// `team_maxLandmines` default limit per team.
 const TEAM_MAX_LANDMINES: usize = 10;
 
-/// Engineer bots take on `.egw` map objectives within this squared distance (S2). Sized for large
-/// open maps (Iron Valley is ~49k units across): objectives are reached over the navmesh, so a
-/// short radius meant engineers spawning a sector away never went for them.
-const BOT_OBJECTIVE_RANGE_SQ: f32 = 6_000.0 * 6_000.0;
+/// Engineer bots take on `.egw` map objectives within this distance (S2). Sized for large open
+/// maps (Iron Valley is ~49k units across): objectives are reached over the navmesh, so a short
+/// radius meant engineers spawning a sector away never went for them.
+const BOT_OBJECTIVE_RANGE: f32 = 6_000.0;
 
 impl BotRuntime {
     pub(super) fn evaluate_class_brain(
@@ -122,6 +122,8 @@ impl BotRuntime {
                 )
                 .map(|rep| RepairTargetInfo {
                     pos: rep.stand_pos,
+                    aim_pos: rep.aim_point,
+                    in_reach: rep.in_repair_reach,
                     is_vehicle_hull: true,
                 })
                 .or_else(|| {
@@ -133,6 +135,8 @@ impl BotRuntime {
                                 position, ..
                             } => Some(RepairTargetInfo {
                                 pos: position,
+                                aim_pos: position,
+                                in_reach: position.distance(obs.origin) <= 180.0,
                                 is_vehicle_hull: false,
                             }),
                             _ => None,
@@ -144,15 +148,19 @@ impl BotRuntime {
                     ctx.map_objectives
                         .iter()
                         .filter(|o| o.buildable_by == my_team)
-                        .map(|o| o.pos)
-                        .filter(|p| p.distance_squared(obs.origin) <= BOT_OBJECTIVE_RANGE_SQ)
-                        .min_by(|a, b| {
-                            a.distance_squared(obs.origin)
-                                .total_cmp(&b.distance_squared(obs.origin))
-                        })
-                        .map(|pos| RepairTargetInfo {
-                            pos,
-                            is_vehicle_hull: false,
+                        .map(|o| (o, o.distance_to(obs.origin)))
+                        .filter(|&(_, d)| d <= BOT_OBJECTIVE_RANGE)
+                        .min_by(|a, b| a.1.total_cmp(&b.1))
+                        .map(|(o, dist)| {
+                            let work_pos = o.closest_point(obs.origin);
+                            let in_reach =
+                                o.in_reach(obs.origin) && dist <= (o.radius - 12.0).max(64.0);
+                            RepairTargetInfo {
+                                pos: work_pos,
+                                aim_pos: work_pos,
+                                in_reach,
+                                is_vehicle_hull: false,
+                            }
                         })
                 });
                 let plant_objective = self
@@ -163,6 +171,7 @@ impl BotRuntime {
                         ObjectiveDirectiveKind::DestroyHostileSpawn { position, .. } => {
                             Some(PlantObjectiveInfo {
                                 pos: position,
+                                in_reach: position.distance(obs.origin) <= 84.0,
                                 unarmed_charge_pos: None,
                                 armed_charge_pos: None,
                             })
@@ -179,16 +188,19 @@ impl BotRuntime {
                         ctx.map_objectives
                             .iter()
                             .filter(|o| o.destroyable_by[slot_idx])
-                            .map(|o| o.pos)
-                            .filter(|p| p.distance_squared(obs.origin) <= BOT_OBJECTIVE_RANGE_SQ)
-                            .min_by(|a, b| {
-                                a.distance_squared(obs.origin)
-                                    .total_cmp(&b.distance_squared(obs.origin))
-                            })
-                            .map(|pos| PlantObjectiveInfo {
-                                pos,
-                                unarmed_charge_pos: None,
-                                armed_charge_pos: None,
+                            .map(|o| (o, o.distance_to(obs.origin)))
+                            .filter(|&(_, d)| d <= BOT_OBJECTIVE_RANGE)
+                            .min_by(|a, b| a.1.total_cmp(&b.1))
+                            .map(|(o, dist)| {
+                                let work_pos = o.closest_point(obs.origin);
+                                let in_reach =
+                                    o.in_reach(obs.origin) && dist <= (o.radius - 12.0).max(64.0);
+                                PlantObjectiveInfo {
+                                    pos: work_pos,
+                                    in_reach,
+                                    unarmed_charge_pos: None,
+                                    armed_charge_pos: None,
+                                }
                             })
                     });
                 let team_active_mines = match team {

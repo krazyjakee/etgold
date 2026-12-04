@@ -23,11 +23,11 @@ use etgold_cgame::bg_public::{ET_PLAYER, PW_INVULNERABLE, PW_OPS_DISGUISED};
 use etgold_cgame::items::{PW_BLUEFLAG, PW_REDFLAG};
 use etgold_cgame::{CGameModule, PlayerClass, Team};
 use etgold_cvar::{CvarFlags, CvarRegistry};
-use etgold_net::PlayerState;
+use etgold_net::{PlayerState, decode_entity_vehicle_seat};
 use etgold_physics::{EntityFlags, MASK_SOLID, PERS_TEAM, STAT_HEALTH, STAT_PLAYER_CLASS};
 
 use super::characters::EF_DEAD;
-use super::coords::et_to_bevy_pos;
+use super::coords::{bevy_to_et_pos, et_to_bevy_pos};
 use super::fog::MapCollision;
 use super::image_quality::TextureLoadFlags;
 use super::sky::SkyPortalCamera;
@@ -37,6 +37,7 @@ use crate::audio::voice::resolve_voice_chat;
 use crate::audio::{VoiceChatEvent, VoiceChatLists};
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
+use crate::bridge::world::LiveEntity;
 use crate::ui::CvarStore;
 use crate::vfx::smoke::{ActiveSmokePlume, smoke_occludes_sightline};
 
@@ -637,6 +638,7 @@ struct OverheadPlayerSnapshot {
     e_flags: i32,
     powerups: i32,
     anim_movetype: i32,
+    seated: bool,
 }
 
 /// Reusable per-frame scratch buffers and cached cvar state for [`update_overhead_sprites_system`].
@@ -644,6 +646,7 @@ struct OverheadPlayerSnapshot {
 struct OverheadSpriteScratch {
     plumes: Vec<ActiveSmokePlume>,
     players: Vec<OverheadPlayerSnapshot>,
+    seated_origins: HashMap<i32, glam::Vec3>,
     icons: Vec<OverheadIconSlot>,
     wanted: HashMap<(i32, usize), (Transform, Handle<StandardMaterial>)>,
     last_cvar_gen: Option<u64>,
@@ -689,6 +692,7 @@ fn update_overhead_sprites_system(
         &mut Visibility,
         &mut OverheadSpriteBillboard,
     )>,
+    live_entities: Query<(&LiveEntity, &Transform), Without<OverheadSpriteBillboard>>,
     smoke_plumes: Query<&ActiveSmokePlume>,
     mut scratch: Local<OverheadSpriteScratch>,
 ) {
@@ -739,24 +743,50 @@ fn update_overhead_sprites_system(
     } else {
         DynamicIconCvars::default()
     };
-    let eye = super::coords::bevy_to_et_pos(camera.translation);
+    let eye = bevy_to_et_pos(camera.translation);
     let right = *camera.right();
     scratch.plumes.clear();
     scratch.plumes.extend(smoke_plumes.iter().copied());
     scratch.players.clear();
+    let mut any_seated = false;
     scratch.players.extend(
         cg.interpolated_entities()
             .iter()
             .filter(|e| e.e_type == ET_PLAYER && e.number == e.client_num)
-            .map(|e| OverheadPlayerSnapshot {
-                number: e.number,
-                client_num: e.client_num,
-                origin: e.origin,
-                e_flags: e.e_flags,
-                powerups: e.state.powerups,
-                anim_movetype: e.state.anim_movetype,
+            .map(|e| {
+                let seated = decode_entity_vehicle_seat(&e.state).is_some();
+                if seated {
+                    any_seated = true;
+                }
+                OverheadPlayerSnapshot {
+                    number: e.number,
+                    client_num: e.client_num,
+                    origin: e.origin,
+                    e_flags: e.e_flags,
+                    powerups: e.state.powerups,
+                    anim_movetype: e.state.anim_movetype,
+                    seated,
+                }
             }),
     );
+    // Seated riders are re-anchored onto the drawn (smoothed / sprung) vehicle hull by
+    // `sync_vehicle_entities_system`; pull their live Transform so overhead sprites ride rigidly
+    // with the character instead of jittering at raw snapshot origin.
+    scratch.seated_origins.clear();
+    if any_seated {
+        for (live, tf) in &live_entities {
+            scratch
+                .seated_origins
+                .insert(live.entity_num, bevy_to_et_pos(tf.translation));
+        }
+        for p in &mut scratch.players {
+            if p.seated
+                && let Some(&drawn_origin) = scratch.seated_origins.get(&p.number)
+            {
+                p.origin = drawn_origin;
+            }
+        }
+    }
 
     // Pre-count medics per team once per frame (O(P) instead of O(P^2)).
     let mut axis_medics = 0usize;
@@ -964,6 +994,7 @@ impl Plugin for OverheadSpritesPlugin {
                 (record_voice_sprites_system, update_overhead_sprites_system)
                     .chain()
                     .after(crate::bridge::world::sync_live_camera_system)
+                    .after(crate::render::vehicles::sync_vehicle_entities_system)
                     .before(TransformSystems::Propagate),
             );
     }

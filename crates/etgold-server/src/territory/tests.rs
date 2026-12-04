@@ -172,6 +172,12 @@ fn territory_lattice_adjacency_and_hq_cutoff_bfs() {
             team: EntityTeam::Axis
         }
     )));
+    assert!(
+        !reconnect_events
+            .iter()
+            .any(|e| matches!(e, TerritoryEvent::RegionReconnected { region_idx: 1, .. })),
+        "newly captured region must not emit a spurious RegionReconnected for itself"
+    );
 }
 
 #[test]

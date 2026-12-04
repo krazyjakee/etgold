@@ -2583,8 +2583,16 @@ fn territory_events_match_won_commands_fireteams_and_native_vehicle_spawn_supply
         .expect("tick");
     let c0_cmds = client_queued_commands(server.state.clients[0].as_ref().unwrap());
     assert!(
-        c0_cmds.iter().any(|c| c.contains("reconnected to HQ")),
-        "expected RegionReconnected broadcast, got {c0_cmds:?}"
+        c0_cmds
+            .iter()
+            .any(|c| c.contains("East Ridge reconnected to HQ")),
+        "expected RegionReconnected broadcast for East Ridge, got {c0_cmds:?}"
+    );
+    assert!(
+        !c0_cmds
+            .iter()
+            .any(|c| c.contains("Central Bridge reconnected to HQ")),
+        "newly captured Central Bridge must not broadcast RegionReconnected, got {c0_cmds:?}"
     );
 
     // 3. `rally` in cut-off vs supplied region + `setspawnpt rally`.

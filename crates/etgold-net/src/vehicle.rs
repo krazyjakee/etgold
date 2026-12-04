@@ -52,9 +52,11 @@ pub const WIRE_MAX_VEHICLE_SEATS: usize = 8;
 /// Sentinel occupant byte meaning a seat is unoccupied.
 pub const SEAT_EMPTY_OCCUPANT: u8 = 0xFF;
 
-/// Entity flag bit (`EF_MOUNTEDTANK` / `EF_TAGCONNECT` = `0x0000_0200`) set on seated players'
-/// [`EntityState`] records alongside `other_entity_num` / `other_entity_num2`.
-pub const EF_VEHICLE_SEATED: i32 = 0x0000_0200;
+/// Native-only entity flag bit (bit 23 of the 24-bit `eFlags` wire field, unused by any
+/// `ET_PLAYER` flag) set on seated players' [`EntityState`] records alongside `other_entity_num` /
+/// `other_entity_num2`. Must not collide with `EF_TALK` (`0x0000_0200`) or `EF_MOUNTEDTANK`
+/// (`0x0000_8000`).
+pub const EF_VEHICLE_SEATED: i32 = 0x0080_0000;
 
 /// Packed `dmg_flags` bit: vehicle is currently a destroyed wreck awaiting respawn.
 pub const VEHICLE_FLAG_DESTROYED: u32 = 1 << 16;
