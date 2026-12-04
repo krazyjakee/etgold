@@ -788,7 +788,8 @@ pub fn prepare_canonical_pipeline_warmup_system(
     // Phase-1 map load) so Phase 2 doesn't compile ~25 effect shaders after the map commits.
     let combat_key = hanabi_combat_key(&hanabi);
     if state.hanabi_combat_warmed != Some(combat_key) {
-        let vfx_spawned = spawn_hanabi_warmup_proxies(&mut commands, &hanabi, true, false);
+        let imgs = Some(&*assets.images);
+        let vfx_spawned = spawn_hanabi_warmup_proxies(&mut commands, &hanabi, imgs, true, false);
         if vfx_spawned > 0 {
             state.hanabi_combat_warmed = Some(combat_key);
         }
@@ -1180,7 +1181,13 @@ pub fn spawn_map_pipeline_warmup_system(
 
         let combat_key = hanabi_combat_key(&hanabi);
         let need_combat = state.hanabi_combat_warmed != Some(combat_key);
-        let vfx_spawned = spawn_hanabi_warmup_proxies(&mut commands, &hanabi, need_combat, true);
+        let vfx_spawned = spawn_hanabi_warmup_proxies(
+            &mut commands,
+            &hanabi,
+            remap_inputs.images.as_deref(),
+            need_combat,
+            true,
+        );
         if need_combat && vfx_spawned > 0 {
             state.hanabi_combat_warmed = Some(combat_key);
         }

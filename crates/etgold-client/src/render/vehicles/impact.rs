@@ -415,11 +415,12 @@ mod tests {
         assert_eq!(kind, ShotHitKind::Vehicle);
         assert!(impact.x > 500.0 && impact.x < 800.0, "{impact:?}");
 
-        // Shooter 11 firing from the origin strikes vehicle 10's hull (at 0) / crew (at 200).
+        // Shooter 11 firing just outside vehicle 10's inflated hull (`max x = 150`) strikes its
+        // crew at `x = 200`.
         let (_, kind_other) = vehicle_shot_impact_from_frame(
             None,
             11,
-            Vec3::new(150.0, 0.0, 30.0),
+            Vec3::new(160.0, 0.0, 30.0),
             Vec3::X,
             5000.0,
             &targets,

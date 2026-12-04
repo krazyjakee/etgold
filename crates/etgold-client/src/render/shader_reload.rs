@@ -33,8 +33,8 @@ use bevy::render::{Render, RenderApp, RenderSystems};
 #[cfg(feature = "dev-hot-reload")]
 use bevy::shader::ShaderCacheError;
 
-/// All 16 WGSL/WESL shader files under `crates/etgold-client/assets/shaders/`.
-pub const ALL_CLIENT_SHADER_FILES: [&str; 17] = [
+/// All 18 WGSL/WESL shader files under `crates/etgold-client/assets/shaders/`.
+pub const ALL_CLIENT_SHADER_FILES: [&str; 18] = [
     "contact_shadows.wgsl",
     "crosshair.wgsl",
     "crt_monitor.wgsl",
@@ -42,6 +42,7 @@ pub const ALL_CLIENT_SHADER_FILES: [&str; 17] = [
     "egw_terrain.wgsl",
     "et_clouds.wgsl",
     "light_beam.wgsl",
+    "mdm_skinned.wgsl",
     "night_lighting.wgsl",
     "q3_enhanced.wgsl",
     "q3_foliage_sway.wgsl",
@@ -850,7 +851,7 @@ mod tests {
         expected.sort();
 
         assert_eq!(disk_files, expected);
-        assert_eq!(disk_files.len(), 17);
+        assert_eq!(disk_files.len(), 18);
     }
 
     #[test]
@@ -859,6 +860,7 @@ mod tests {
         app.init_resource::<Assets<Shader>>();
 
         crate::render::register_core_render_shaders(&mut app);
+        crate::render::characters::register_mdm_skinned_shader(&mut app);
         crate::render::egw_world::terrain_material::register_egw_terrain_shader(&mut app);
         crate::render::egw_world::impostor::register_egw_impostor_shader(&mut app);
         crate::render::sun_effects::register_sun_effects_shader(&mut app);
@@ -879,6 +881,7 @@ mod tests {
             &crate::render::visual_lab::Q3_FOLIAGE_SWAY_SHADER_HANDLE,
             &crate::render::sky::Q3_SKY_SHADER_HANDLE,
             &crate::render::light_beams::LIGHT_BEAM_SHADER_HANDLE,
+            &crate::render::characters::MDM_SKINNED_SHADER_HANDLE,
             &crate::render::egw_world::terrain_material::EGW_TERRAIN_SHADER_HANDLE,
             &crate::render::egw_world::impostor::EGW_IMPOSTOR_SHADER_HANDLE,
             &crate::render::sun_effects::SUN_EFFECTS_SHADER_HANDLE,

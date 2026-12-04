@@ -389,7 +389,7 @@ impl FlareFadePalette {
         texture: Option<&Handle<Image>>,
         color: Vec3,
         intensity: f32,
-        materials: &mut Assets<StandardMaterial>,
+        materials: &mut ResMut<Assets<StandardMaterial>>,
     ) -> (Handle<StandardMaterial>, f32) {
         let color_key = quantize_flare_color_key(color);
         let step = quantize_flare_intensity_step(intensity);
@@ -714,7 +714,7 @@ fn step_flare(
     anchor: Option<&FlareFixtureAnchor>,
     commands: &mut Commands,
     parents: &Query<&GlobalTransform, (Without<FlareBillboard>, Without<Camera3d>)>,
-    materials: &mut Assets<StandardMaterial>,
+    materials: &mut ResMut<Assets<StandardMaterial>>,
     material_gain: &mut HashMap<AssetId<StandardMaterial>, u32>,
     fade_palette: &mut FlareFadePalette,
     traces_used: &mut usize,
@@ -1013,7 +1013,9 @@ pub fn update_flares_system(
     if material_gain.len() > 4096 {
         material_gain.clear();
     }
-    fade_palette.sync_night_gain(gain_bits, &mut materials);
+    if fade_palette.last_gain_bits != gain_bits {
+        fade_palette.sync_night_gain(gain_bits, &mut materials);
+    }
     let Some((cam, projection)) = cameras.iter().next() else {
         // Still reap orphaned dynamic coronas even while no main camera is active.
         for (entity, _, _, _, _, _, _, follows, _) in &flares {

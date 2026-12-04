@@ -696,7 +696,8 @@ impl ImageMaterialIndex {
                 }
             }
             for &mat_id in &self.dirty_q3 {
-                if q3_mats.get_mut(mat_id).is_some() {
+                if let Some(mat) = q3_mats.get_mut(mat_id) {
+                    let _ = mat.into_inner();
                     rebound += 1;
                 }
             }
@@ -714,7 +715,8 @@ impl ImageMaterialIndex {
                 }
             }
             for &mat_id in &self.dirty_std {
-                if std_mats.get_mut(mat_id).is_some() {
+                if let Some(mat) = std_mats.get_mut(mat_id) {
+                    let _ = mat.into_inner();
                     rebound += 1;
                 }
             }
