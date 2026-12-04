@@ -831,6 +831,19 @@ pub fn sync_mdm_skinned_lightgrid_system(
     }
 }
 
+/// Registers the embedded `mdm_skinned.wgsl` WESL shader in `Assets<Shader>` (and in
+/// `ShaderReloadRegistry` when `--features dev-hot-reload` is enabled).
+pub fn register_mdm_skinned_shader(app: &mut App) {
+    register_embedded_shader(
+        app,
+        &MDM_SKINNED_SHADER_HANDLE,
+        "mdm_skinned.wgsl",
+        "embedded://etgold_client/mdm_skinned.wesl",
+        ShaderKind::Wesl,
+        MDM_SKINNED_SHADER_SOURCE,
+    );
+}
+
 /// Registers the embedded `mdm_skinned.wgsl` shader, [`MdmSkinnedMaterial`] render pipeline,
 /// shared [`MdmBonePaletteAtlas`] texture, and per-rig lightgrid sync system (#91, #121).
 #[derive(Debug, Default)]
@@ -838,14 +851,7 @@ pub struct MdmGpuSkinningPlugin;
 
 impl Plugin for MdmGpuSkinningPlugin {
     fn build(&self, app: &mut App) {
-        register_embedded_shader(
-            app,
-            &MDM_SKINNED_SHADER_HANDLE,
-            "mdm_skinned.wgsl",
-            "embedded://etgold_client/mdm_skinned.wesl",
-            ShaderKind::Wesl,
-            MDM_SKINNED_SHADER_SOURCE,
-        );
+        register_mdm_skinned_shader(app);
         let mut initial_atlas = MdmBonePaletteAtlas::default();
         initial_atlas.ensure_cpu_bytes();
         if let Some(mut images) = app.world_mut().get_resource_mut::<Assets<Image>>() {

@@ -1572,11 +1572,10 @@ pub fn build_sorted_smoke_meshes_system(
     >,
     mut vis_query: Query<&mut Visibility>,
 ) {
-    let (Some(meshes), Some(buffers), Some(materials)) = (
-        meshes.as_deref_mut(),
-        buffers.as_deref_mut(),
-        materials.as_deref_mut(),
-    ) else {
+    if meshes.is_none() || materials.is_none() {
+        return;
+    }
+    let Some(buffers) = buffers.as_deref_mut() else {
         return;
     };
 
@@ -1612,10 +1611,17 @@ pub fn build_sorted_smoke_meshes_system(
 
         // Keep material soft-depth binding synced even when toggling Visual Lab live without
         // marking the material asset mutated on steady frames.
-        let needs_mat_update = materials.get(&bucket.material).is_some_and(|mat| {
-            mat.scene_depth != depth_img || (mat.params.soft.x - soft_enabled).abs() > 0.5
-        });
-        if needs_mat_update && let Some(mut mat) = materials.get_mut(&bucket.material) {
+        let needs_mat_update = materials
+            .as_deref()
+            .and_then(|mats| mats.get(&bucket.material))
+            .is_some_and(|mat| {
+                mat.scene_depth != depth_img || (mat.params.soft.x - soft_enabled).abs() > 0.5
+            });
+        if needs_mat_update
+            && let Some(mut mat) = materials
+                .as_deref_mut()
+                .and_then(|mats| mats.get_mut(&bucket.material))
+        {
             mat.scene_depth = depth_img.clone();
             mat.params.soft.x = soft_enabled;
         }
@@ -1678,7 +1684,9 @@ pub fn build_sorted_smoke_meshes_system(
         if active_count > bucket.quad_capacity {
             bucket.quad_capacity = next_smoke_quad_capacity(bucket.quad_capacity, active_count);
             bucket.gpu_capacity_bytes = smoke_buffer_capacity_bytes(bucket.quad_capacity);
-            let _ = meshes.insert(&bucket.mesh, build_static_quad_mesh(bucket.quad_capacity));
+            if let Some(meshes) = meshes.as_deref_mut() {
+                let _ = meshes.insert(&bucket.mesh, build_static_quad_mesh(bucket.quad_capacity));
+            }
         }
 
         if let Some(mut buf) = buffers.get_mut(&bucket.buffer) {

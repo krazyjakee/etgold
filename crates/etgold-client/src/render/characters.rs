@@ -40,7 +40,7 @@ pub use gpu_skin::{
     MDM_BONE_PALETTE_TEXTURE_HANDLE, MDM_GPU_SKIN_ENV, MDM_SKINNED_SHADER_HANDLE,
     MDM_SKINNED_SHADER_SOURCE, MdmBonePaletteAtlas, MdmGpuSkinningPlugin, MdmSkinnedMaterial,
     MdmSkinningExtension, et_bone_mat4_to_bevy_3x4, mdm_gpu_skinning_enabled,
-    pack_mdm_bone_indices, sync_mdm_skinned_lightgrid_system,
+    pack_mdm_bone_indices, register_mdm_skinned_shader, sync_mdm_skinned_lightgrid_system,
 };
 use gpu_skin::{GpuBodySurfaceSet, PendingGpuSurfaceMaterial, build_gpu_body_surface_set};
 pub use spawn::{

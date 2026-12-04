@@ -372,6 +372,20 @@ fn remaps_to_nodraw_hide_and_time_offsets_restart_the_stage_clock() {
         time_offset: 1234.5,
     });
     app.update();
+    // If another test initialized the process-global `AsyncComputeTaskPool`, `door_on` decodes
+    // asynchronously on a background worker: poll until pending async remaps complete.
+    for _ in 0..400 {
+        if app
+            .world()
+            .resource::<ShaderRemapState>()
+            .pending_async
+            .is_empty()
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        app.update();
+    }
 
     // `nodraw` hides the surface by stashing/removing `Mesh3d` (no `Q3_FLAG_NODRAW` material)
     // and suspends the affected `SunShadowCasterBatch` while its sibling casts directly (#359).

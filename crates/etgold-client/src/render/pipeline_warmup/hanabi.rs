@@ -26,7 +26,6 @@ pub struct HanabiWarmupAssets<'w, 's> {
     vfx_quality: Option<Res<'w, VfxQuality>>,
     soft_depth: Option<Res<'w, SoftParticleDepth>>,
     effect_assets: Option<Res<'w, Assets<EffectAsset>>>,
-    images: Option<Res<'w, Assets<Image>>>,
     weather_emitters: Query<'w, 's, &'static EffectMaterial, With<WeatherEmitter>>,
 }
 
@@ -68,6 +67,7 @@ pub(super) fn hanabi_combat_key(hanabi: &HanabiWarmupAssets<'_, '_>) -> (VfxQual
 pub(super) fn spawn_hanabi_warmup_proxies(
     commands: &mut Commands,
     hanabi: &HanabiWarmupAssets<'_, '_>,
+    images: Option<&Assets<Image>>,
     include_combat: bool,
     include_weather: bool,
 ) -> usize {
@@ -157,7 +157,7 @@ pub(super) fn spawn_hanabi_warmup_proxies(
                 all_slots_resolved = false;
                 break;
             };
-            if let Some(images) = hanabi.images.as_deref()
+            if let Some(images) = images
                 && !images.contains(&img)
             {
                 all_slots_resolved = false;

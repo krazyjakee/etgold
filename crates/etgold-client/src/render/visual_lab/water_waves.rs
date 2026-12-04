@@ -61,14 +61,9 @@ const WATER_WAVE_OCTAVES: [(f32, f32, f32, f32, f32, f32); 4] = [
     (-0.93, -0.37, 0.078, 3.15, 0.55, 0.14),
 ];
 
-/// GPU wave octave speeds in cycles per second, rounded to whole cycle counts per 3600-second
-/// `globals.time` wrap so the hourly clock wrap never pops displaced water (#95).
-const WATER_WAVE_GPU_CYCLES: [f32; 4] = [
-    831.0 / 3600.0,
-    1117.0 / 3600.0,
-    1461.0 / 3600.0,
-    1805.0 / 3600.0,
-];
+/// GPU wave octave cycle counts per 3600-second `globals.time` wrap so the hourly clock wrap
+/// lands on an exact integer cycle with zero `f32` `fract()` discontinuity (#95).
+const WATER_WAVE_GPU_CYCLES_PER_HOUR: [f32; 4] = [831.0, 1117.0, 1461.0, 1805.0];
 
 /// Embedded WESL vertex stage for GPU-animated Visual Lab water waves (`Q3EnhancedMaterial` meshes
 /// carrying [`ATTRIBUTE_WATER_WAVE_DAMPING`], #95). Mirrors `q3_foliage_sway.wgsl`: splices
@@ -150,12 +145,8 @@ fn q3_water_wave_eval(
         vec2<f32>(-0.93, -0.37),
     );
     let freqs = array<f32, 4>(0.019, 0.029, 0.049, 0.078);
-    let cycles = array<f32, 4>(
-        831.0 / 3600.0,
-        1117.0 / 3600.0,
-        1461.0 / 3600.0,
-        1805.0 / 3600.0,
-    );
+    let cycles_per_hour = array<f32, 4>(831.0, 1117.0, 1461.0, 1805.0);
+    let hour_frac = fract(time_sec / 3600.0);
     let amps = array<f32, 4>(1.55, 1.15, 0.85, 0.55);
     let chops = array<f32, 4>(0.28, 0.24, 0.18, 0.14);
 
@@ -169,7 +160,7 @@ fn q3_water_wave_eval(
         let dir = dirs[i];
         let kx = dir.x * freqs[i];
         let kz = dir.y * freqs[i];
-        let time_phase = fract(time_sec * cycles[i]) * WATER_WAVE_TAU;
+        let time_phase = fract(hour_frac * cycles_per_hour[i]) * WATER_WAVE_TAU;
         let phase = kx * x + kz * z + time_phase;
         let s = sin(phase);
         let c = cos(phase);
@@ -959,8 +950,10 @@ pub fn evaluate_water_wave_gpu_reference(
     rest_normal: Vec3,
 ) -> (Vec3, Vec3) {
     let t = if time_sec.is_finite() { time_sec } else { 0.0 };
+    let hour_frac = (t / 3600.0).fract();
+    let tau = std::f32::consts::TAU;
     let phases: [f32; 4] =
-        std::array::from_fn(|i| (t * WATER_WAVE_GPU_CYCLES[i]).fract() * std::f32::consts::TAU);
+        std::array::from_fn(|i| (hour_frac * WATER_WAVE_GPU_CYCLES_PER_HOUR[i]).fract() * tau);
     evaluate_water_wave_with_phases(x, z, &phases, damping, rest_normal)
 }
 
