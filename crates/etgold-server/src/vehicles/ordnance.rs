@@ -212,12 +212,13 @@ pub(super) enum OrdnanceKind {
     SpotterShell,
     /// Incoming falling artillery barrage shell (`WP_ARTY`, explodes on impact).
     ArtilleryShell,
-    /// Tank main cannon high-velocity ballistic shell (`TR_GRAVITY`, explodes on impact).
+    /// Tank main cannon high-velocity flat-trajectory shell (`TR_LINEAR`, explodes on impact) so
+    /// it lands where the gunner's crosshair points.
     TankShell,
 }
 
-/// Muzzle speed (Quake units/sec) of a Native Tank main cannon projectile (`~100 m/s`).
-pub(super) const TANK_SHELL_SPEED: f32 = 3_200.0;
+/// Muzzle speed (Quake units/sec) of a Native Tank main cannon projectile (`~190 m/s`).
+pub(super) const TANK_SHELL_SPEED: f32 = 6_000.0;
 
 impl OrdnanceKind {
     /// Bounce / settling profile for bouncing bodies, `None` for impact-fused projectiles.

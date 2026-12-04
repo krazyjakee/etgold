@@ -11,7 +11,7 @@
 //! - Field-dossier crew roster with alternating `ET_ROW_DARK`/`ET_ROW_ALT` rows,
 //!   `ET_SCOREBOARD_SELF_ROW` highlight, recessed LED status lamps, and crimson `EXPOSED` pills
 //! - Compact icon-oriented keybind hints (`crate::ui::input_hints`) resolved from `KeyBindTable`
-//! - On-foot proximity boarding prompt (`[F] Board Battle Tank`) and 1P Tank gunner stadia reticle
+//! - On-foot proximity boarding prompt (`[F] Board Battle Tank`) and 1P Tank gunner reload caption
 //! - Scales with `VirtualScreen` (`cg_hudScale`), avoids overlapping the stock bottom-right weapon
 //!   cluster, and hides cleanly under Limbo, Scoreboard, Console, Settings, In-Game Menu,
 //!   Debriefing, and `cg_draw2D 0`.
@@ -514,7 +514,8 @@ fn render_crew_seat_row(ui: &mut egui::Ui, seat: &VehicleHudSeat, row_idx: usize
         });
 }
 
-/// Subtle etched brass stadia reticle drawn in First-Person Tank Gunner Optic mode.
+/// First-Person Tank Gunner Optic overlay: just the cannon reload caption under the standard
+/// crosshair (no stadia lines, so the circle crosshair alone marks the shell's flat trajectory).
 fn render_tank_optic_reticle(ctx: &egui::Context, state: &VehicleHudState, ts: f32) {
     let rect = ctx.content_rect();
     let center = rect.center();
@@ -522,52 +523,9 @@ fn render_tank_optic_reticle(ctx: &egui::Context, state: &VehicleHudState, ts: f
         egui::Order::Background,
         egui::Id::new("etgold_tank_optic_reticle"),
     ));
-    let brass = egui::Color32::from_rgba_unmultiplied(0xd8, 0xae, 0x48, 178);
-    let dim = egui::Color32::from_rgba_unmultiplied(0x13, 0x17, 0x12, 160);
     let span = 92.0 * ts;
-    let gap = 14.0 * ts;
 
-    // Horizontal stadia lines with dark outline + brass core.
-    for (stroke_w, col) in [(2.6, dim), (1.2, brass)] {
-        let s = egui::Stroke::new(stroke_w, col);
-        painter.line_segment(
-            [
-                egui::pos2(center.x - span, center.y),
-                egui::pos2(center.x - gap, center.y),
-            ],
-            s,
-        );
-        painter.line_segment(
-            [
-                egui::pos2(center.x + gap, center.y),
-                egui::pos2(center.x + span, center.y),
-            ],
-            s,
-        );
-        // Bottom vertical drop-range line.
-        painter.line_segment(
-            [
-                egui::pos2(center.x, center.y + gap),
-                egui::pos2(center.x, center.y + span * 0.72),
-            ],
-            s,
-        );
-    }
-
-    // Mil range ticks along the lower vertical stadia line.
-    let tick_s = egui::Stroke::new(1.1, brass);
-    for (i, half_w) in [14.0, 10.0, 6.0].into_iter().enumerate() {
-        let y = center.y + gap + (i as f32 + 1.0) * 16.0 * ts;
-        painter.line_segment(
-            [
-                egui::pos2(center.x - half_w * ts, y),
-                egui::pos2(center.x + half_w * ts, y),
-            ],
-            tick_s,
-        );
-    }
-
-    // Center chevron pip & compact reload caption.
+    // Compact reload caption.
     let status = if state.cannon_ready {
         "READY".to_owned()
     } else {
@@ -664,7 +622,7 @@ pub fn render_vehicle_hud_system(
         return;
     };
 
-    // 2. First-person Tank gunner optic stadia overlay.
+    // 2. First-person Tank gunner optic reload caption.
     if state.local_seat_role == SeatRole::DriverGunner
         && hud.camera_mode == VehicleCameraMode::FirstPerson
         && !state.destroyed
