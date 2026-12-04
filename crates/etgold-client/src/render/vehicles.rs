@@ -1834,30 +1834,13 @@ pub fn vehicle_weapon_fx_system(
         if net.cannon_ready_time > prev.cannon_ready_time
             && let Some((muzzle, dir)) = etgold_physics::tank_cannon_muzzle(muzzle_state)
         {
-            let (impact, _) = shot_impact(net.entity_num, muzzle, dir, &mut scratch.shot_targets);
-            tracing::debug!(
-                vehicle = net.entity_num,
-                ?muzzle,
-                ?impact,
-                "vehicle cannon fired"
-            );
+            tracing::debug!(vehicle = net.entity_num, ?muzzle, "vehicle cannon fired");
             let muzzle_bevy = et_to_bevy_pos(muzzle);
-            let impact_bevy = et_to_bevy_pos(impact);
             vfx.write(SpawnVfxEvent::MuzzleFlash {
                 pos: muzzle_bevy,
                 dir: et_to_bevy_pos(dir),
                 weapon_id: CANNON_FLASH_WEAPON,
                 follow_local_muzzle: false,
-            });
-            vfx.write(SpawnVfxEvent::Tracer {
-                start: muzzle_bevy,
-                end: impact_bevy,
-                color: Color::srgb(1.0, 0.82, 0.45),
-            });
-            vfx.write(SpawnVfxEvent::Explosion {
-                pos: impact_bevy,
-                radius: 260.0,
-                kind: crate::vfx::particles::ExplosionKind::Panzerfaust,
             });
             if let Some(sounds) = sound_writer.as_deref_mut() {
                 sounds.write(PlaySoundEvent::Spatial {
@@ -1865,13 +1848,6 @@ pub fn vehicle_weapon_fx_system(
                     pos: muzzle_bevy,
                     volume: 1.0,
                     max_distance: 3200.0,
-                    bus: AudioBus::Effects,
-                });
-                sounds.write(PlaySoundEvent::Spatial {
-                    path: SOUND_VEHICLE_EXPLODE.to_owned(),
-                    pos: impact_bevy,
-                    volume: 0.9,
-                    max_distance: 2800.0,
                     bus: AudioBus::Effects,
                 });
             }

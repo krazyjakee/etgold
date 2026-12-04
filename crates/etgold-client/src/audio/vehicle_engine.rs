@@ -43,7 +43,8 @@ pub use model::{
 
 use crate::audio::buses::{EffectsSpatialPool, linear_to_seedling_volume, spatial_sample_priority};
 use crate::audio::channels::{
-    NO_MUFFLE_CUTOFF_HZ, audible_cutoff_distance, effective_range, et_vehicle_distance_attenuation,
+    NO_MUFFLE_CUTOFF_HZ, audible_cutoff_distance, effective_range,
+    et_local_vehicle_distance_attenuation, et_vehicle_distance_attenuation,
     et_vehicle_spatial_node,
 };
 use crate::audio::playback::{EmitterMuffleCutoff, SoundLoader, despawn_sound};
@@ -302,6 +303,7 @@ fn spawn_vehicle_loop_emitter(
     speed: f64,
     start_offset_secs: f64,
     priority: SamplePriority,
+    is_local_vehicle: bool,
 ) -> Entity {
     let player = SamplePlayer::new(handle)
         .with_volume(SeedlingVolume::UNITY_GAIN)
@@ -313,7 +315,7 @@ fn spawn_vehicle_loop_emitter(
     let transform = Transform::from_translation(pos);
     // Spawn at volume 0.0 so Firewheel smoothly ramps up from silence with zero start click.
     let effects = sample_effects![(
-        et_vehicle_spatial_node(range, 0.0, panning_threshold, cutoff_hz),
+        et_vehicle_spatial_node(range, 0.0, panning_threshold, cutoff_hz, is_local_vehicle),
         SpatialScale(Vec3::ONE),
     )];
     commands
@@ -341,8 +343,11 @@ fn spawn_vehicle_oneshot(
     cutoff_hz: f32,
     speed: f64,
     listener_et: Option<glam::Vec3>,
+    is_local_vehicle: bool,
 ) {
-    if let Some(l_et) = listener_et {
+    if !is_local_vehicle
+        && let Some(l_et) = listener_et
+    {
         let cutoff = audible_cutoff_distance(range);
         if !pos.is_finite() || l_et.distance(bevy_to_et_pos(pos)) > cutoff {
             return;
@@ -351,15 +356,19 @@ fn spawn_vehicle_oneshot(
     let Some(handle) = loader.load(path) else {
         return;
     };
-    let priority = listener_et
-        .filter(|_| pos.is_finite())
-        .map(|l_et| spatial_sample_priority(l_et.distance(bevy_to_et_pos(pos)), range, volume))
-        .unwrap_or_default();
+    let priority = if is_local_vehicle {
+        SamplePriority(100)
+    } else {
+        listener_et
+            .filter(|_| pos.is_finite())
+            .map(|l_et| spatial_sample_priority(l_et.distance(bevy_to_et_pos(pos)), range, volume))
+            .unwrap_or_default()
+    };
     let player = SamplePlayer::new(handle).with_volume(SeedlingVolume::UNITY_GAIN);
     let settings = PlaybackSettings::default().with_speed(speed);
     let transform = Transform::from_translation(pos);
     let effects = sample_effects![(
-        et_vehicle_spatial_node(range, volume, panning_threshold, cutoff_hz),
+        et_vehicle_spatial_node(range, volume, panning_threshold, cutoff_hz, is_local_vehicle),
         SpatialScale(Vec3::ONE),
     )];
     commands.spawn((
@@ -393,6 +402,7 @@ fn update_emitter_params(
     range: f32,
     panning_threshold: f32,
     cutoff_hz: f32,
+    is_local_vehicle: bool,
     emitters: &mut Query<
         (
             &mut Transform,
@@ -425,11 +435,19 @@ fn update_emitter_params(
         {
             node.volume = target_vol;
         }
-        let target_pan = panning_threshold.clamp(0.0, 1.0);
+        let target_pan = if is_local_vehicle {
+            panning_threshold.min(0.25).clamp(0.0, 1.0)
+        } else {
+            panning_threshold.clamp(0.0, 1.0)
+        };
         if (node.panning_threshold - target_pan).abs() > 1e-3 {
             node.panning_threshold = target_pan;
         }
-        let target_att = et_vehicle_distance_attenuation(range);
+        let target_att = if is_local_vehicle {
+            et_local_vehicle_distance_attenuation()
+        } else {
+            et_vehicle_distance_attenuation(range)
+        };
         if node.distance_attenuation != target_att {
             node.distance_attenuation = target_att;
         }
@@ -790,6 +808,7 @@ pub fn update_vehicle_engine_audio(
             sample.range,
             mix,
             listener_et,
+            sample.is_local_vehicle,
             &mut loader,
             &mut rng,
             &mut emitters,
@@ -797,6 +816,11 @@ pub fn update_vehicle_engine_audio(
         );
 
         // Native transition one-shots (`revup` / `revdown`).
+        let rev_pan = if sample.is_local_vehicle {
+            mix.panning_threshold.min(0.25)
+        } else {
+            mix.panning_threshold
+        };
         if mix.trigger_revup
             && let Some(path) = entry.spec.revup_path
         {
@@ -805,16 +829,13 @@ pub fn update_vehicle_engine_audio(
                 &mut loader,
                 path,
                 pos_bevy,
-                0.78 * if sample.enclosed_first_person {
-                    0.8
-                } else {
-                    1.0
-                },
+                if sample.is_local_vehicle { 0.95 } else { 0.85 },
                 sample.range,
-                mix.panning_threshold,
-                mix.muffle_cutoff_hz,
+                rev_pan,
+                mix.muffle_cutoff_hz.max(8_000.0),
                 1.0,
                 listener_et,
+                sample.is_local_vehicle,
             );
         } else if mix.trigger_revdown
             && let Some(path) = entry.spec.revdown_path
@@ -824,16 +845,13 @@ pub fn update_vehicle_engine_audio(
                 &mut loader,
                 path,
                 pos_bevy,
-                0.75 * if sample.enclosed_first_person {
-                    0.8
-                } else {
-                    1.0
-                },
+                if sample.is_local_vehicle { 0.90 } else { 0.80 },
                 sample.range,
-                mix.panning_threshold,
-                mix.muffle_cutoff_hz,
+                rev_pan,
+                mix.muffle_cutoff_hz.max(6_500.0),
                 1.0,
                 listener_et,
+                sample.is_local_vehicle,
             );
         }
 
@@ -850,13 +868,14 @@ pub fn update_vehicle_engine_audio(
                 entry,
                 pos_bevy + Vec3::new(0.0, 64.0, 0.0),
                 turret_out,
-                mix.panning_threshold,
+                rev_pan,
                 if sample.enclosed_first_person {
-                    4_200.0
+                    5_500.0
                 } else {
                     NO_MUFFLE_CUTOFF_HZ
                 },
                 listener_et,
+                sample.is_local_vehicle,
                 &mut loader,
                 &mut rng,
                 &mut emitters,
@@ -878,10 +897,11 @@ pub fn update_vehicle_engine_audio(
                 pos_bevy,
                 thump_gain,
                 SUSPENSION_THUMP_RANGE,
-                mix.panning_threshold,
-                1_600.0,
+                rev_pan,
+                2_200.0,
                 thump_speed,
                 listener_et,
+                sample.is_local_vehicle,
             );
         }
 
@@ -930,6 +950,7 @@ pub fn update_vehicle_engine_audio(
             entry.last_range,
             mix,
             listener_et,
+            false,
             &mut loader,
             &mut rng,
             &mut emitters,
@@ -946,6 +967,7 @@ pub fn update_vehicle_engine_audio(
                 1.0,
                 NO_MUFFLE_CUTOFF_HZ,
                 listener_et,
+                false,
                 &mut loader,
                 &mut rng,
                 &mut emitters,
@@ -972,6 +994,7 @@ fn sync_engine_emitters(
     range: f32,
     mix: EngineMixOutput,
     listener_et: Option<glam::Vec3>,
+    is_local_vehicle: bool,
     loader: &mut SoundLoader<'_>,
     rng: &mut AudioRng,
     emitters: &mut Query<
@@ -993,19 +1016,29 @@ fn sync_engine_emitters(
     // Distance culling with hysteresis so distant vehicles do not consume spatial pool voices.
     let dist_et = listener_et.map(|l_et| l_et.distance(bevy_to_et_pos(pos_bevy)));
     let cutoff = audible_cutoff_distance(range);
-    let in_range = match (dist_et, entry.handles.has_engine_emitters()) {
-        (Some(d), true) => d.is_finite() && d <= cutoff * VEHICLE_STOP_HYSTERESIS,
-        (Some(d), false) => d.is_finite() && d <= cutoff,
-        (None, _) => true,
-    };
+    let in_range = is_local_vehicle
+        || match (dist_et, entry.handles.has_engine_emitters()) {
+            (Some(d), true) => d.is_finite() && d <= cutoff * VEHICLE_STOP_HYSTERESIS,
+            (Some(d), false) => d.is_finite() && d <= cutoff,
+            (None, _) => true,
+        };
     if !in_range {
         entry.handles.despawn_engine(commands);
         return;
     }
 
-    let priority = dist_et
-        .map(|d| spatial_sample_priority(d, range, mix.idle_gain.max(mix.move_gain)))
-        .unwrap_or_default();
+    let priority = if is_local_vehicle {
+        SamplePriority(100)
+    } else {
+        dist_et
+            .map(|d| spatial_sample_priority(d, range, mix.idle_gain.max(mix.move_gain)))
+            .unwrap_or_default()
+    };
+    let effective_pan = if is_local_vehicle {
+        mix.panning_threshold.min(0.25)
+    } else {
+        mix.panning_threshold
+    };
 
     // Ensure idle (primary) loop emitter is alive.
     let idle_single_layer = entry.spec.move_path.is_none() || entry.handles.move_missing;
@@ -1026,8 +1059,9 @@ fn sync_engine_emitters(
             gain,
             speed,
             range,
-            mix.panning_threshold,
+            effective_pan,
             mix.muffle_cutoff_hz,
+            is_local_vehicle,
             emitters,
             spatial_nodes,
         ) {
@@ -1042,7 +1076,7 @@ fn sync_engine_emitters(
                 handle,
                 pos_bevy,
                 range,
-                mix.panning_threshold,
+                effective_pan,
                 mix.muffle_cutoff_hz,
                 if idle_single_layer {
                     mix.move_speed
@@ -1051,6 +1085,7 @@ fn sync_engine_emitters(
                 },
                 phase,
                 priority,
+                is_local_vehicle,
             );
             entry.handles.idle = Some(ent);
         } else {
@@ -1074,8 +1109,9 @@ fn sync_engine_emitters(
                 move_gain,
                 mix.move_speed,
                 range,
-                mix.panning_threshold,
+                effective_pan,
                 mix.muffle_cutoff_hz,
+                is_local_vehicle,
                 emitters,
                 spatial_nodes,
             )
@@ -1090,11 +1126,12 @@ fn sync_engine_emitters(
                     handle,
                     pos_bevy,
                     range,
-                    mix.panning_threshold,
+                    effective_pan,
                     mix.muffle_cutoff_hz,
                     mix.move_speed,
                     phase,
                     priority,
+                    is_local_vehicle,
                 );
                 entry.handles.move_layer = Some(ent);
             } else {
@@ -1114,6 +1151,7 @@ fn sync_turret_emitters(
     panning_threshold: f32,
     cutoff_hz: f32,
     listener_et: Option<glam::Vec3>,
+    is_local_vehicle: bool,
     loader: &mut SoundLoader<'_>,
     rng: &mut AudioRng,
     emitters: &mut Query<
@@ -1127,20 +1165,7 @@ fn sync_turret_emitters(
     >,
     spatial_nodes: &mut Query<&mut SpatialBasicNode>,
 ) {
-    if turret_out.trigger_start {
-        spawn_vehicle_oneshot(
-            commands,
-            loader,
-            SOUND_TANK_TURRET_START,
-            pos_bevy,
-            0.35,
-            TURRET_AUDIO_RANGE,
-            panning_threshold,
-            cutoff_hz,
-            1.0,
-            listener_et,
-        );
-    } else if turret_out.trigger_stop {
+    if turret_out.trigger_stop {
         spawn_vehicle_oneshot(
             commands,
             loader,
@@ -1152,6 +1177,7 @@ fn sync_turret_emitters(
             cutoff_hz,
             1.0,
             listener_et,
+            is_local_vehicle,
         );
     }
 
@@ -1162,11 +1188,12 @@ fn sync_turret_emitters(
 
     let dist_et = listener_et.map(|l_et| l_et.distance(bevy_to_et_pos(pos_bevy)));
     let cutoff = audible_cutoff_distance(TURRET_AUDIO_RANGE);
-    let in_range = match (dist_et, entry.handles.turret_spin.is_some()) {
-        (Some(d), true) => d.is_finite() && d <= cutoff * VEHICLE_STOP_HYSTERESIS,
-        (Some(d), false) => d.is_finite() && d <= cutoff,
-        (None, _) => true,
-    };
+    let in_range = is_local_vehicle
+        || match (dist_et, entry.handles.turret_spin.is_some()) {
+            (Some(d), true) => d.is_finite() && d <= cutoff * VEHICLE_STOP_HYSTERESIS,
+            (Some(d), false) => d.is_finite() && d <= cutoff,
+            (None, _) => true,
+        };
     if !in_range {
         entry.handles.despawn_turret(commands);
         return;
@@ -1181,6 +1208,7 @@ fn sync_turret_emitters(
             TURRET_AUDIO_RANGE,
             panning_threshold,
             cutoff_hz,
+            is_local_vehicle,
             emitters,
             spatial_nodes,
         )
@@ -1190,9 +1218,13 @@ fn sync_turret_emitters(
     if entry.handles.turret_spin.is_none() && !entry.handles.turret_missing {
         if let Some(handle) = loader.load(SOUND_TANK_TURRET_SPIN) {
             let phase = random_loop_phase_secs(loader, rng, SOUND_TANK_TURRET_SPIN);
-            let priority = dist_et
-                .map(|d| spatial_sample_priority(d, TURRET_AUDIO_RANGE, turret_out.spin_gain))
-                .unwrap_or_default();
+            let priority = if is_local_vehicle {
+                SamplePriority(95)
+            } else {
+                dist_et
+                    .map(|d| spatial_sample_priority(d, TURRET_AUDIO_RANGE, turret_out.spin_gain))
+                    .unwrap_or_default()
+            };
             let ent = spawn_vehicle_loop_emitter(
                 commands,
                 handle,
@@ -1203,6 +1235,7 @@ fn sync_turret_emitters(
                 turret_out.spin_speed,
                 phase,
                 priority,
+                is_local_vehicle,
             );
             entry.handles.turret_spin = Some(ent);
         } else {

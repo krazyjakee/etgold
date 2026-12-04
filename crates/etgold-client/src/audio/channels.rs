@@ -328,27 +328,55 @@ pub fn et_spatial_node(range: f32, volume: f32) -> SpatialBasicNode {
 /// tanks and trucks roll off high-frequency buzz into a deeper low-end rumble.
 pub const VEHICLE_DISTANCE_MUFFLE_FACTOR: f32 = 0.35;
 
-/// Firewheel distance attenuation for vehicle engines: matches ET linear falloff while gently
-/// low-passing distant engines.
+/// Minimum lowpass cutoff (Hz) reached at full audible range for distant vehicle engines.
+/// Keeps far engines audible as a warm diesel rumble instead of Firewheel's 20 Hz default.
+pub const VEHICLE_MAX_DISTANCE_MUFFLE_CUTOFF_HZ: f32 = 1_400.0;
+
+/// Firewheel distance attenuation for exterior vehicle engines: matches ET linear falloff while
+/// gently low-passing distant engines across the full audible range (`max_muffle_distance`).
 #[must_use]
 pub fn et_vehicle_distance_attenuation(range: f32) -> DistanceAttenuation {
+    let base = et_distance_attenuation(range);
     DistanceAttenuation {
         distance_muffle_factor: VEHICLE_DISTANCE_MUFFLE_FACTOR,
-        ..et_distance_attenuation(range)
+        max_muffle_distance: base.max_distance,
+        max_distance_muffle_cutoff_hz: VEHICLE_MAX_DISTANCE_MUFFLE_CUTOFF_HZ,
+        ..base
+    }
+}
+
+/// Firewheel distance attenuation for the vehicle the local listener is currently seated in:
+/// full presence with zero distance rolloff or air-absorption muffling even in third-person
+/// chase camera behind the hull.
+#[must_use]
+pub fn et_local_vehicle_distance_attenuation() -> DistanceAttenuation {
+    DistanceAttenuation {
+        distance_model: DistanceModel::Linear,
+        distance_gain_factor: 0.0,
+        reference_distance: SOUND_RANGE_DEFAULT,
+        max_distance: SOUND_RANGE_DEFAULT * 2.0,
+        distance_muffle_factor: 0.0,
+        max_muffle_distance: SOUND_RANGE_DEFAULT * 2.0,
+        max_distance_muffle_cutoff_hz: NO_MUFFLE_CUTOFF_HZ,
     }
 }
 
 /// Spatial node configured for continuous vehicle engine/mechanical emitters with custom
-/// `panning_threshold` (narrowed for enclosed interior seats) and distance air-absorption.
+/// `panning_threshold` (narrowed for local/interior seats) and distance air-absorption.
 #[must_use]
 pub fn et_vehicle_spatial_node(
     range: f32,
     volume: f32,
     panning_threshold: f32,
     cutoff_hz: f32,
+    is_local_vehicle: bool,
 ) -> SpatialBasicNode {
     let mut node = SpatialBasicNode {
-        distance_attenuation: et_vehicle_distance_attenuation(range),
+        distance_attenuation: if is_local_vehicle {
+            et_local_vehicle_distance_attenuation()
+        } else {
+            et_vehicle_distance_attenuation(range)
+        },
         panning_threshold: if panning_threshold.is_finite() {
             panning_threshold.clamp(0.0, 1.0)
         } else {

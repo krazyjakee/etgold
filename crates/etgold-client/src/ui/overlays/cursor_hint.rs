@@ -4,16 +4,18 @@
 use bevy::prelude::*;
 use etgold_cgame::bg_public::ET_PLAYER;
 use etgold_cgame::cursor_hints::{
-    HINT_BUILD, HINT_FORCENONE, HINT_KNIFE, HINT_LADDER, HINT_NONE, HINT_RESTRICTED, HINT_WATER,
+    HINT_ACTIVATE, HINT_BUILD, HINT_FORCENONE, HINT_KNIFE, HINT_LADDER, HINT_NONE,
+    HINT_RESTRICTED, HINT_WATER,
 };
 use etgold_cgame::territory::TerritoryHudState;
 use etgold_cgame::{InterpolatedEntity, MAX_CLIENTS, Team as CgTeam, WeaponId};
-use etgold_net::NATIVE_MAX_CLIENTS;
+use etgold_net::{ET_VEHICLE, NATIVE_MAX_CLIENTS, VehicleNetState};
 use etgold_physics::contents::{CONTENTS_WATER, MASK_PLAYERSOLID, SURF_LADDER};
 use etgold_physics::pmove::TEAM_SPECTATOR;
 use etgold_physics::weapon::WEAPON_TYPE_MELEE;
 use etgold_physics::{
-    ClipMap, CompositeWorld, DynamicEntityCollider, ENTITYNUM_WORLD, angle_vectors, weapon_entry,
+    ClipMap, CompositeWorld, DynamicEntityCollider, ENTITYNUM_WORLD, VehicleType, angle_vectors,
+    vehicle_spec, weapon_entry,
 };
 
 use crate::bridge::viewmodels::CrosshairView;
@@ -141,6 +143,69 @@ pub const fn cursor_hint_scan_due(last_scan_ms: Option<i32>, now_ms: i32) -> boo
         None => true,
         Some(last) => now_ms < last || now_ms - last >= CURSOR_HINT_SCAN_INTERVAL_MS,
     }
+}
+
+/// Maximum eye-to-hull ray distance (Quake units) for the local interactable vehicle hand hint.
+const CH_VEHICLE_DIST: f32 = 180.0;
+
+/// Local first-person cursor hint fallback when aiming at an interactable Native drivable vehicle
+/// (`ET_VEHICLE`) while on foot: shows the classic W:ET hand indicator (`HINT_ACTIVATE`).
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_local_vehicle_cursor_hint(
+    view: CrosshairView,
+    player_origin: glam::Vec3,
+    player_team: i32,
+    cvar_fade_ms: i32,
+    clipmap: Option<&ClipMap>,
+    entities: &[InterpolatedEntity],
+    colliders: &[DynamicEntityCollider],
+) -> Option<(i32, i32)> {
+    if view.third_person {
+        return None;
+    }
+    let (forward, _, _) = angle_vectors(view.angles_deg);
+    let start = view.origin;
+    let end = start + forward * CH_VEHICLE_DIST;
+    let empty = ClipMap::empty();
+    let clip = clipmap.unwrap_or(&empty);
+    let world = CompositeWorld {
+        clipmap: clip,
+        entities: colliders,
+    };
+    let tr = world.box_trace(
+        start,
+        end,
+        glam::Vec3::ZERO,
+        glam::Vec3::ZERO,
+        MASK_PLAYERSOLID,
+    );
+    if tr.fraction >= 1.0 || tr.entity_num == ENTITYNUM_WORLD {
+        return None;
+    }
+    let ent = entities.iter().find(|e| e.number == tr.entity_num)?;
+    if ent.e_type != ET_VEHICLE {
+        return None;
+    }
+    let net = VehicleNetState::from_entity_state(&ent.state)?;
+    if net.destroyed {
+        return None;
+    }
+    if net.team_num != 0 && player_team != 0 && net.team_num != player_team {
+        return None;
+    }
+    let vtype = VehicleType::from_wire_u8(net.vehicle_type_id)?;
+    let seat_count = vehicle_spec(vtype).seats.len();
+    if net.occupied_count() >= seat_count {
+        return None;
+    }
+    // Confirm the player is within boarding reach (hull contact point <= 96u or center <= 220u).
+    let contact_dist = tr.end_pos.distance(player_origin);
+    let center_dist = ent.origin.distance(player_origin);
+    if contact_dist <= 112.0 || center_dist <= 220.0 {
+        return Some((HINT_ACTIVATE, cvar_fade_ms));
+    }
+    None
 }
 
 /// Local first-person cursor hint fallback (`CG_CheckForCursorHints` in `cg_draw.c`):

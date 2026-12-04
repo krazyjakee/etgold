@@ -18,10 +18,10 @@ use etgold_physics::{
 use glam::Vec3;
 
 use super::ordnance::{
-    self, ARMORED_HULL_EXPLOSIVE_SCALE, EV_GRENADE_BOUNCE, EV_MISSILE_MISS, EV_OBITUARY,
-    LiveOrdnance, MAX_LANDMINES_PER_TEAM, MAX_ORDNANCE_PER_CLIENT, Motion, OrdnanceKind,
-    OrdnanceSpec, PW_INVULNERABLE, Path, PlayerBody, dir_to_byte, means_of_death as mod_,
-    temp_event_state,
+    self, ARMORED_HULL_EXPLOSIVE_SCALE, EV_GRENADE_BOUNCE, EV_MISSILE_MISS, EV_MISSILE_MISS_SMALL,
+    EV_OBITUARY, LiveOrdnance, MAX_LANDMINES_PER_TEAM, MAX_ORDNANCE_PER_CLIENT, Motion,
+    OrdnanceKind, OrdnanceSpec, PW_INVULNERABLE, Path, PlayerBody, StrikeKind, dir_to_byte,
+    means_of_death as mod_, temp_event_state,
 };
 use super::{NativeVehicleGameHost, clamp_i16, hull_closest_point, team_to_wire, weapon_slot};
 use crate::game_abi::HostCombatEvent;
@@ -102,6 +102,13 @@ const DYNAMITE_FUSE_MS: i32 = 30_000;
 /// A stepped-on landmine explodes this long after it was triggered.
 const LANDMINE_TRIGGER_DELAY_MS: i32 = 300;
 
+/// Minimum normal impact speed (units/sec) required to emit `EV_GRENADE_BOUNCE` so settling
+/// rolls and tiny contacts stay silent instead of spamming bounce audio.
+const MIN_BOUNCE_SOUND_SPEED: f32 = 80.0;
+
+/// Minimum interval (ms) between consecutive `EV_GRENADE_BOUNCE` events on the same projectile.
+const BOUNCE_SOUND_COOLDOWN_MS: i32 = 160;
+
 /// One explosion's splash (`G_RadiusDamage`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Blast {
@@ -115,8 +122,10 @@ pub(super) struct Blast {
     pub damage: f32,
     /// Radius of the linear falloff.
     pub radius: f32,
-    /// Kill-feed cause.
-    pub cause: DamageCause,
+    /// Direct-impact vehicle entity (receives full unscaled damage and is skipped by splash).
+    pub direct_vehicle: Option<i32>,
+    /// Multiplier applied to splash damage against armoured Tank hulls.
+    pub tank_splash_scale: f32,
 }
 
 /// One `EV_FIRE_WEAPON*` raised by pmove, resolved by
@@ -327,6 +336,13 @@ impl NativeVehicleGameHost {
             if v.is_destroyed() || self.is_friendly_vehicle(idx, blast.attacker_team) {
                 continue;
             }
+            if blast.direct_vehicle == Some(v.entity_num) {
+                let dmg = blast.damage.round() as i32;
+                if dmg > 0 {
+                    vehicle_hits.push((v.entity_num, dmg));
+                }
+                continue;
+            }
             let Some(closest) = hull_closest_point(v, blast.origin) else {
                 continue;
             };
@@ -350,7 +366,7 @@ impl NativeVehicleGameHost {
                 }
             }
             let scale = if v.move_state.vehicle_type == VehicleType::Tank {
-                ARMORED_HULL_EXPLOSIVE_SCALE
+                blast.tank_splash_scale
             } else {
                 1.0
             };
@@ -416,6 +432,32 @@ impl NativeVehicleGameHost {
         level_time: i32,
         world: &dyn CollisionWorld,
     ) {
+        self.detonate_with_hit(
+            spec,
+            owner,
+            team,
+            pos,
+            normal,
+            ENTITYNUM_WORLD,
+            level_time,
+            world,
+        );
+    }
+
+    /// `G_ExplodeMissile` with the directly struck entity (`hit_entity`) for direct-impact bonus
+    /// damage (e.g., Tank main cannon shells hitting an armoured hull directly).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn detonate_with_hit(
+        &mut self,
+        spec: OrdnanceSpec,
+        owner: i32,
+        team: EntityTeam,
+        pos: Vec3,
+        normal: Vec3,
+        hit_entity: i32,
+        level_time: i32,
+        world: &dyn CollisionWorld,
+    ) {
         if !pos.is_finite() {
             return;
         }
@@ -438,6 +480,9 @@ impl NativeVehicleGameHost {
             "explosion:{owner}:{:.2}:{:.2}:{:.2}:{:.1}:{}",
             origin.x, origin.y, origin.z, spec.splash_radius, spec.splash_damage
         ));
+        let is_tank_shell = spec.kind == OrdnanceKind::TankShell;
+        let direct_vehicle = (is_tank_shell && self.vehicle_index(hit_entity).is_some())
+            .then_some(hit_entity);
         self.radius_damage(
             Blast {
                 origin,
@@ -446,6 +491,12 @@ impl NativeVehicleGameHost {
                 damage: spec.splash_damage as f32,
                 radius: spec.splash_radius,
                 cause: DamageCause::new(spec.means_of_death, spec.weapon),
+                direct_vehicle,
+                tank_splash_scale: if is_tank_shell {
+                    1.0
+                } else {
+                    ARMORED_HULL_EXPLOSIVE_SCALE
+                },
             },
             level_time,
             world,
@@ -522,10 +573,14 @@ impl NativeVehicleGameHost {
             OrdnanceKind::Dynamite => (None, 60_000),
             OrdnanceKind::Landmine => (None, 120_000),
             OrdnanceKind::Satchel => (None, 300_000),
-            // The marker calls its strike after 2.5 s and keeps smoking while the bombs fall.
-            OrdnanceKind::SmokeMarker => (Some(2_500), 9_000),
+            // The marker confirms sky and calls the bomber at 1.5 s, keeping its smoke column
+            // burning until the bombing run finishes (~4 s warning + 1 s run + tail).
+            OrdnanceKind::SmokeMarker => (Some(1_500), 10_000),
             OrdnanceKind::SmokeBomb => (None, 30_000),
-            OrdnanceKind::Spotter => (None, 6_000),
+            OrdnanceKind::Spotter
+            | OrdnanceKind::SpotterShell
+            | OrdnanceKind::ArtilleryShell
+            | OrdnanceKind::TankShell => (None, 6_000),
         };
         o.fuse_at_ms = fuse.map(|f| level_time.saturating_add(f));
         o.expire_at_ms = level_time.saturating_add(expire);
@@ -586,6 +641,7 @@ impl NativeVehicleGameHost {
     pub(super) fn run_ordnance(&mut self, level_time: i32, world: &dyn CollisionWorld) {
         if self.ordnance.live.is_empty()
             && self.ordnance.packs.is_empty()
+            && self.ordnance.planes.is_empty()
             && self.ordnance.temp_events.is_empty()
             && self.ordnance.strikes.is_empty()
         {
@@ -600,11 +656,19 @@ impl NativeVehicleGameHost {
                 }
                 keep
             });
+            self.ordnance.planes.retain(|p| {
+                let keep = p.expire_at_ms > level_time;
+                if !keep {
+                    pool.free(p.entity_num, level_time);
+                }
+                keep
+            });
         }
 
         let bodies = self.player_bodies();
-        let mut detonations: Vec<(OrdnanceSpec, i32, EntityTeam, Vec3, Vec3)> = Vec::new();
-        let mut markers: Vec<(i32, EntityTeam, Vec3, Vec3)> = Vec::new();
+        let mut detonations: Vec<(OrdnanceSpec, i32, EntityTeam, Vec3, Vec3, i32)> = Vec::new();
+        let mut spotter_impacts: Vec<(i32, EntityTeam, Vec3, Vec3, i32)> = Vec::new();
+        let mut markers: Vec<(i32, i32, EntityTeam, Vec3, Vec3)> = Vec::new();
         let mut lost_satchels: Vec<i32> = Vec::new();
         let live = std::mem::take(&mut self.ordnance.live);
         let mut kept = Vec::with_capacity(live.len());
@@ -621,20 +685,45 @@ impl NativeVehicleGameHost {
                 world,
                 &bodies,
                 o.owner,
+                o.pass_entity,
             );
             match motion {
-                Motion::Impact { pos, normal } => {
-                    detonations.push((o.spec, o.owner, o.team, pos, normal));
+                Motion::Impact {
+                    pos,
+                    normal,
+                    hit_entity,
+                } => {
+                    if kind == OrdnanceKind::SpotterShell {
+                        spotter_impacts.push((
+                            o.owner,
+                            o.team,
+                            pos,
+                            normal,
+                            o.spotter_expire_at_ms,
+                        ));
+                    } else {
+                        detonations.push((o.spec, o.owner, o.team, pos, normal, hit_entity));
+                    }
                     remove = true;
                 }
                 Motion::Lost => remove = true,
-                Motion::Bounced { surface_flags } => {
-                    if level_time.saturating_sub(o.last_bounce_event_ms) >= 100 {
+                Motion::Bounced {
+                    surface_flags,
+                    impact_speed,
+                }
+                | Motion::Stopped {
+                    surface_flags,
+                    impact_speed,
+                } => {
+                    if impact_speed >= MIN_BOUNCE_SOUND_SPEED
+                        && level_time.saturating_sub(o.last_bounce_event_ms)
+                            >= BOUNCE_SOUND_COOLDOWN_MS
+                    {
                         o.push_event(EV_GRENADE_BOUNCE, footstep_for_surface(surface_flags));
                         o.last_bounce_event_ms = level_time;
                     }
                 }
-                Motion::Stopped | Motion::Moving => {}
+                Motion::Moving => {}
             }
             if !remove
                 && !o.path.is_moving()
@@ -650,7 +739,13 @@ impl NativeVehicleGameHost {
                     OrdnanceKind::SmokeMarker => {
                         if fuse_due && !o.strike_called {
                             o.strike_called = true;
-                            markers.push((o.owner, o.team, o.origin, o.thrower_origin));
+                            markers.push((
+                                o.entity_num,
+                                o.owner,
+                                o.team,
+                                o.origin,
+                                o.thrower_origin,
+                            ));
                         }
                     }
                     OrdnanceKind::SmokeBomb => {
@@ -668,14 +763,40 @@ impl NativeVehicleGameHost {
                             o.fuse_at_ms =
                                 Some(level_time.saturating_add(LANDMINE_TRIGGER_DELAY_MS));
                         } else if fuse_due {
-                            detonations.push((o.spec, o.owner, o.team, o.origin, Vec3::Z));
+                            detonations.push((
+                                o.spec,
+                                o.owner,
+                                o.team,
+                                o.origin,
+                                Vec3::Z,
+                                ENTITYNUM_WORLD,
+                            ));
                             remove = true;
                         }
                     }
                     OrdnanceKind::Spotter | OrdnanceKind::Satchel => {}
+                    OrdnanceKind::SpotterShell => {
+                        if fuse_due {
+                            spotter_impacts.push((
+                                o.owner,
+                                o.team,
+                                o.origin,
+                                Vec3::Z,
+                                o.spotter_expire_at_ms,
+                            ));
+                            remove = true;
+                        }
+                    }
                     _ => {
                         if fuse_due {
-                            detonations.push((o.spec, o.owner, o.team, o.origin, Vec3::Z));
+                            detonations.push((
+                                o.spec,
+                                o.owner,
+                                o.team,
+                                o.origin,
+                                Vec3::Z,
+                                ENTITYNUM_WORLD,
+                            ));
                             remove = true;
                         }
                     }
@@ -698,14 +819,40 @@ impl NativeVehicleGameHost {
         kept.append(&mut self.ordnance.live);
         self.ordnance.live = kept;
 
-        for (spec, owner, team, pos, normal) in detonations {
-            self.detonate(spec, owner, team, pos, normal, level_time, world);
+        for (spec, owner, team, pos, normal, hit_entity) in detonations {
+            self.detonate_with_hit(
+                spec, owner, team, pos, normal, hit_entity, level_time, world,
+            );
+        }
+        for (owner, team, pos, normal, spotter_expire_at_ms) in spotter_impacts {
+            let n = if normal.is_finite() && normal.length_squared() > 1e-6 {
+                normal.normalize()
+            } else {
+                Vec3::Z
+            };
+            let hit = pos + n * 2.0;
+            let mut puff = temp_event_state(0, hit, EV_MISSILE_MISS_SMALL, dir_to_byte(n));
+            puff.weapon = ordnance::WP_ARTY;
+            puff.client_num = owner;
+            let _ = self.ordnance.spawn_temp_event(puff, level_time);
+            self.spawn_artillery_spotter_smoke(owner, team, hit, spotter_expire_at_ms, level_time);
         }
         for owner in lost_satchels {
             self.reset_satchel_detonator(owner);
         }
-        for (owner, team, marker, thrower) in markers {
-            self.call_airstrike(owner, team, marker, thrower, level_time, world);
+        for (marker_ent, owner, team, marker, thrower) in markers {
+            let called = self.call_airstrike(owner, team, marker, thrower, level_time, world);
+            if let Some(m) = self
+                .ordnance
+                .live
+                .iter_mut()
+                .find(|o| o.entity_num == marker_ent)
+            {
+                m.expire_at_ms = match called {
+                    Some(last_bomb_ms) => last_bomb_ms.saturating_add(1_500),
+                    None => level_time.saturating_add(400),
+                };
+            }
         }
         self.run_packs(level_time, world);
 
@@ -714,15 +861,43 @@ impl NativeVehicleGameHost {
             .partition(|s| level_time >= s.at_ms);
         self.ordnance.strikes = waiting;
         for strike in due {
-            self.detonate(
-                strike.spec,
-                strike.owner,
-                strike.team,
-                strike.origin,
-                Vec3::Z,
-                level_time,
-                world,
-            );
+            match strike.kind {
+                StrikeKind::AirstrikeBomb => {
+                    self.detonate(
+                        strike.spec,
+                        strike.owner,
+                        strike.team,
+                        strike.origin,
+                        Vec3::Z,
+                        level_time,
+                        world,
+                    );
+                }
+                StrikeKind::ArtillerySpotter {
+                    spotter_expire_at_ms,
+                } => {
+                    self.spawn_falling_arty_shell(
+                        strike.spec,
+                        strike.owner,
+                        strike.team,
+                        strike.origin,
+                        spotter_expire_at_ms,
+                        level_time,
+                        world,
+                    );
+                }
+                StrikeKind::ArtilleryShell => {
+                    self.spawn_falling_arty_shell(
+                        strike.spec,
+                        strike.owner,
+                        strike.team,
+                        strike.origin,
+                        0,
+                        level_time,
+                        world,
+                    );
+                }
+            }
         }
     }
 
@@ -870,25 +1045,37 @@ impl NativeVehicleGameHost {
         }
     }
 
-    /// Networked states of every ordnance, pack and temp event entity with the team they belong
-    /// to (snapshots and interest tracking).
-    pub(super) fn ordnance_entities(&self) -> Vec<(EntityState, EntityTeam)> {
+    /// Networked states of every ordnance, pack, airstrike plane and temp event entity with the
+    /// team they belong to and optional `SVF_SINGLECLIENT` recipient.
+    pub(super) fn ordnance_entities(&self) -> Vec<(EntityState, EntityTeam, Option<i32>)> {
         let now = self.last_frame_time;
         let mut out = Vec::with_capacity(
-            self.ordnance.live.len() + self.ordnance.packs.len() + self.ordnance.temp_events.len(),
+            self.ordnance.live.len()
+                + self.ordnance.packs.len()
+                + self.ordnance.planes.len()
+                + self.ordnance.temp_events.len(),
         );
         for o in &self.ordnance.live {
-            out.push((o.entity_state(team_to_wire(o.team), now), o.team));
+            out.push((o.entity_state(team_to_wire(o.team), now), o.team, None));
         }
         for pack in &self.ordnance.packs {
             let team = self
                 .players
                 .get(&pack.owner)
                 .map_or(EntityTeam::Neutral, |p| p.team);
-            out.push((pack.entity_state(), team));
+            out.push((pack.entity_state(), team, None));
+        }
+        for plane in &self.ordnance.planes {
+            if now >= plane.spawn_ms {
+                out.push((
+                    plane.entity_state(team_to_wire(plane.team), now),
+                    plane.team,
+                    None,
+                ));
+            }
         }
         for t in &self.ordnance.temp_events {
-            out.push((t.state, EntityTeam::Neutral));
+            out.push((t.state, EntityTeam::Neutral, t.single_client));
         }
         out
     }

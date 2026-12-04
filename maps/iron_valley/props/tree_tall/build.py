@@ -475,76 +475,86 @@ def build_foliage_lod0(material: bpy.types.Material) -> bpy.types.Object:
 
 
 def build_foliage_lod1(material: bpy.types.Material) -> bpy.types.Object:
-    """Build simplified LOD1 foliage: 3 layered drooping cone-tier skirts + 3 crossed spire cards (~20-25% LOD0 tris)."""
+    """Build simplified LOD1 foliage using the same shingled conifer bough tiers as LOD0.
+
+    Matches LOD0's exact 6-tier spruce silhouette, bough droop, and foliage UV layout with
+    1-segment bough cards (~18% of LOD0 tris) so LOD0 -> LOD1 transitions never snap to
+    smooth geometric cones.
+    """
     bm = bmesh.new()
     uv_layer = bm.loops.layers.uv.verify()
 
-    # 3 simplified drooping conical tiers (2 rings each for natural spruce droop curve)
-    # Tuple: (z_top, r_top, z_mid, r_mid, z_bot, r_bot, sides, az_offset_deg)
-    cone_tiers = [
-        (242.0, 9.0, 154.0, 63.0, 86.0, 105.0, 9, 0.0),
-        (340.0, 7.0, 260.0, 49.0, 196.0, 79.0, 9, 20.0),
-        (422.0, 4.5, 356.0, 31.0, 304.0, 49.0, 8, 12.0),
+    # Same 6 tier heights and outer envelope as LOD0, slightly wider boughs to fill gaps cleanly
+    # Tuple: (z_attach, n_boughs, length, max_width, droop_z, arch_z, tip_curl, az_offset_deg)
+    lod1_tiers = [
+        (158.0, 5, 102.0, 102.0, 74.0, 14.0, 6.0, 10.0),
+        (210.0, 5, 89.0, 92.0, 70.0, 13.0, 5.0, 44.0),
+        (260.0, 5, 75.0, 82.0, 62.0, 12.0, 4.0, 18.0),
+        (308.0, 4, 62.0, 72.0, 54.0, 11.0, 3.0, 52.0),
+        (352.0, 4, 49.0, 60.0, 46.0, 9.5, 2.5, 22.0),
+        (392.0, 4, 36.0, 46.0, 38.0, 8.0, 1.5, 58.0),
     ]
 
-    v_mid = LEAF_V_MIN + (LEAF_V_MAX - LEAF_V_MIN) * 0.55
+    seed = 211
+    for t_idx, (z_att, count, length, width, droop, arch, curl, az_off) in enumerate(lod1_tiers):
+        cx, cy = _trunk_center_offset(z_att)
+        r_trunk = _trunk_radius_at_z(z_att)
+        for i in range(count):
+            seed += 17
+            az = math.radians(az_off) + (2.0 * math.pi * i) / count + _deterministic_jitter(seed) * 0.06
+            start_r = max(1.0, r_trunk * 0.30)
+            origin = Vector((
+                cx + start_r * math.cos(az),
+                cy + start_r * math.sin(az),
+                z_att + _deterministic_jitter(seed + 1) * 3.0,
+            ))
+            eff_len = min(length, 104.5 - start_r) if t_idx == 0 else length
+            _add_bough_card(
+                bm,
+                uv_layer,
+                origin=origin,
+                azimuth=az,
+                length=eff_len,
+                max_width=width,
+                droop_z=droop,
+                arch_z=arch,
+                roll_rad=_deterministic_jitter(seed + 2) * math.radians(8.0),
+                tip_curl_z=curl,
+                segments_len=1,
+            )
 
-    for z_t, r_t, z_m, r_m, z_b, r_b, sides, az_off in cone_tiers:
-        cx_t, cy_t = _trunk_center_offset(z_t)
-        cx_m, cy_m = _trunk_center_offset(z_m)
-        cx_b, cy_b = _trunk_center_offset(z_b)
-        for s in range(sides):
-            a0 = math.radians(az_off) + (2.0 * math.pi * s) / sides
-            a1 = math.radians(az_off) + (2.0 * math.pi * (s + 1)) / sides
+    # Upper crown collar bridging Tier 6 into the pointed spire tip
+    cx_c, cy_c = _trunk_center_offset(422.0)
+    for i in range(4):
+        az = math.radians(24.0) + (2.0 * math.pi * i) / 4
+        origin = Vector((cx_c + 0.6 * math.cos(az), cy_c + 0.6 * math.sin(az), 422.0))
+        _add_bough_card(
+            bm,
+            uv_layer,
+            origin=origin,
+            azimuth=az,
+            length=19.0,
+            max_width=24.0,
+            droop_z=24.0,
+            arch_z=5.0,
+            roll_rad=0.0,
+            tip_curl_z=0.0,
+            segments_len=1,
+        )
 
-            vt0 = bm.verts.new((cx_t + r_t * math.cos(a0), cy_t + r_t * math.sin(a0), z_t))
-            vt1 = bm.verts.new((cx_t + r_t * math.cos(a1), cy_t + r_t * math.sin(a1), z_t))
-            vm0 = bm.verts.new((cx_m + r_m * math.cos(a0), cy_m + r_m * math.sin(a0), z_m))
-            vm1 = bm.verts.new((cx_m + r_m * math.cos(a1), cy_m + r_m * math.sin(a1), z_m))
-            vb0 = bm.verts.new((cx_b + r_b * math.cos(a0), cy_b + r_b * math.sin(a0), z_b))
-            vb1 = bm.verts.new((cx_b + r_b * math.cos(a1), cy_b + r_b * math.sin(a1), z_b))
-
-            f_upper = bm.faces.new((vt0, vt1, vm1, vm0))
-            for loop, uv in zip(
-                f_upper.loops,
-                [(LEAF_U_MIN, LEAF_V_MIN), (LEAF_U_MAX, LEAF_V_MIN), (LEAF_U_MAX, v_mid), (LEAF_U_MIN, v_mid)],
-            ):
-                loop[uv_layer].uv = uv
-
-            f_lower = bm.faces.new((vm0, vm1, vb1, vb0))
-            for loop, uv in zip(
-                f_lower.loops,
-                [(LEAF_U_MIN, v_mid), (LEAF_U_MAX, v_mid), (LEAF_U_MAX, LEAF_V_MAX), (LEAF_U_MIN, LEAF_V_MAX)],
-            ):
-                loop[uv_layer].uv = uv
-
-    # 3 crossed vertical crown spire cards (Z=388..460u) + 3 crossed full-canopy spine cards
+    # Exact same 3 vertical crown spire cards (Z=394..460u) as LOD0
     cx_top, cy_top = _trunk_center_offset(410.0)
     for i in range(3):
-        az = math.radians(i * 60.0 + 15.0)
+        az = math.radians(15.0 + i * 60.0)
         _add_crown_spire_card(
             bm,
             uv_layer,
             center_xy=(cx_top, cy_top),
-            z_bot=388.0,
+            z_bot=394.0,
             z_top=460.0,
-            width_bot=36.0,
-            width_mid=18.0,
+            width_bot=32.0,
+            width_mid=17.0,
             width_top=2.5,
-            azimuth=az,
-            bow_offset=0.0,
-        )
-    for i in range(3):
-        az = math.radians(i * 60.0 + 45.0)
-        _add_crown_spire_card(
-            bm,
-            uv_layer,
-            center_xy=(0.0, 0.0),
-            z_bot=92.0,
-            z_top=410.0,
-            width_bot=168.0,
-            width_mid=114.0,
-            width_top=24.0,
             azimuth=az,
             bow_offset=0.0,
         )

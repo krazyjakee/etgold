@@ -25,6 +25,7 @@ use super::cursor_hint::{
     CursorHintInput, CursorHintResolver, ResolvedCursorHint, apply_engineer_forward_spawn_hint,
     cursor_hint_needs_dynamic_colliders, cursor_hint_pulse, cursor_hint_scan_due,
     resolve_engineer_forward_spawn_hint, resolve_local_cursor_hint,
+    resolve_local_vehicle_cursor_hint,
 };
 use super::scope_material::ScopeReticleMaterial;
 use super::{
@@ -321,17 +322,23 @@ pub(super) fn resolve_cursor_hint_system(
                         scan_cache.last_scan_ms = Some(frame.cg_time_ms);
                         scan_cache.last_client_num = Some(ps.client_num);
                         scan_cache.last_weapon = Some(ps.weapon);
-                        // Ladder and water hints only trace static world geometry; skip rebuilding
-                        // dynamic entity colliders unless holding a melee weapon.
+                        // Ladder and water hints only trace static world geometry; rebuild dynamic
+                        // entity colliders when holding a melee weapon or when drivable vehicles
+                        // exist in the snapshot so looking at a tank shows the hand hint.
+                        let entities_all = session.cgame.interpolated_entities();
+                        let has_vehicles = session.cgame.prediction.seated_vehicle().is_none()
+                            && health > 0
+                            && entities_all
+                                .iter()
+                                .any(|e| e.e_type == etgold_net::ET_VEHICLE);
                         let (entities, active_colliders) =
-                            if cursor_hint_needs_dynamic_colliders(ps.weapon) {
-                                let entities = session.cgame.interpolated_entities();
+                            if cursor_hint_needs_dynamic_colliders(ps.weapon) || has_vehicles {
                                 session.cgame.interpolator.build_dynamic_colliders_into(
-                                    entities,
+                                    entities_all,
                                     ps.client_num,
                                     &mut colliders,
                                 );
-                                (entities, colliders.as_slice())
+                                (entities_all, colliders.as_slice())
                             } else {
                                 (&[][..], &[][..])
                             };
@@ -344,7 +351,22 @@ pub(super) fn resolve_cursor_hint_system(
                             session.link.clipmap.as_deref(),
                             entities,
                             active_colliders,
-                        );
+                        )
+                        .or_else(|| {
+                            has_vehicles
+                                .then(|| {
+                                    resolve_local_vehicle_cursor_hint(
+                                        view,
+                                        pred.origin,
+                                        team,
+                                        fade_ms,
+                                        session.link.clipmap.as_deref(),
+                                        entities,
+                                        active_colliders,
+                                    )
+                                })
+                                .flatten()
+                        });
                     }
                     scan_cache.last_fallback
                 }
