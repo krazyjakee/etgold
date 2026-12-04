@@ -741,7 +741,9 @@ fn hitscan_hits_exposed_truck_bed_passenger_past_solid_hull_and_unseated_infantr
             server_time: 50,
             buttons: buttons::BUTTON_ATTACK,
             weapon: WP_MP40 as u8,
-            angles: [0, 0, 0],
+            // Aim slightly upward into the raised Opel Blitz truck bed (`local_offset.z = 74`)
+            // while still passing through the solid truck hull (`z <= 122`).
+            angles: [angle2short(-15.0) as i32, 0, 0],
             ..Default::default()
         },
     );
