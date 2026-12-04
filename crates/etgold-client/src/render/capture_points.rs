@@ -576,10 +576,11 @@ pub fn sync_capture_point_flags_system(
                                             &mut cache.normals_scratch,
                                         )
                                         .is_ok()
-                                        && let Some(mesh) = model_assets.meshes.get_mut(mesh_handle)
+                                        && let Some(mut mesh) =
+                                            model_assets.meshes.get_mut(mesh_handle)
                                     {
                                         update_bevy_mesh_positions_normals_in_place(
-                                            mesh,
+                                            &mut mesh,
                                             &cache.positions_scratch,
                                             &cache.normals_scratch,
                                         );

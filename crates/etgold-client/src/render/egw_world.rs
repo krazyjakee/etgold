@@ -3406,7 +3406,7 @@ pub fn spawn_egw_world_system(
                     } else {
                         None
                     };
-                    let bake_scene = reloaded_scene.as_deref().unwrap_or(scene.as_ref());
+                    let bake_scene = reloaded_scene.as_ref().unwrap_or(scene.as_ref());
                     let vfs_shaders = vfs_res
                         .as_deref()
                         .map(|v| (v.vfs.as_ref(), v.shaders.as_ref()));
@@ -3732,7 +3732,7 @@ pub fn spawn_egw_world_system(
             let (cx, cy) = key.chunk;
             let marker = gpu_culling::EgwScatterChunkEntity {
                 chunk: key.chunk,
-                lod_level: key.lod_level,
+                lod_level: u16::from(key.lod_level),
                 instance_count: chunk.instance_count,
             };
             let mut ec = match &accum.material {
