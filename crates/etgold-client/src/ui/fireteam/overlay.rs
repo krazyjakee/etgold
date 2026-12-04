@@ -5,7 +5,10 @@ use std::hash::{Hash, Hasher};
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
-use etgold_cgame::{CGameModule, CGameState, FireteamInfo, PlayerClass as CgClass};
+use etgold_cgame::territory::FireteamRallyStatus;
+use etgold_cgame::{
+    CGameModule, CGameState, FireteamInfo, PlayerClass as CgClass, Team as CgTeam,
+};
 use glam::Vec3;
 
 use crate::bridge::ClientGameSession;
@@ -449,6 +452,17 @@ pub fn render_fireteam_system(
         let header_text = cache.header_text.as_str();
         let class_tex = &cache.class_tex;
         let ft_tex = cache.ft_tex;
+        let rally_row = (frame.active && state.territory.is_active()).then(|| {
+            let viewer_team = state.local_player().map_or(CgTeam::Spectator, |p| p.team);
+            let team_has_rally = matches!(viewer_team, CgTeam::Axis | CgTeam::Allies)
+                && state
+                    .territory
+                    .regions()
+                    .iter()
+                    .any(|r| r.owner == viewer_team && !r.cut_off && r.has_rally_point);
+            format_rally_status_row(state.territory.rally_status(), team_has_rally)
+        });
+        let rally_row = rally_row.flatten();
         egui::Area::new(egui::Id::new("etgold_fireteam_overlay"))
             .fixed_pos(egui::pos2(content.min.x + r.x, content.min.y + r.y))
             .order(egui::Order::Middle)
@@ -486,6 +500,16 @@ pub fn render_fireteam_system(
                         }
                         for (row, formatted) in rows.iter().zip(formatted_rows) {
                             fireteam_row(ui, row, formatted, style, ts, class_tex);
+                        }
+                        if let Some((ref rally_text, rally_color)) = rally_row {
+                            ui.add_space(1.0);
+                            ui.label(
+                                egui::RichText::new(rally_text)
+                                    .monospace()
+                                    .size(9.5 * ts)
+                                    .strong()
+                                    .color(rally_color),
+                            );
                         }
                     });
             });
@@ -665,6 +689,48 @@ pub fn render_fireteam_system(
             }
         }
     }
+}
+
+/// Formats the compact monospace squad-rally status row appended inside the fireteam overlay
+/// box on Territory / Frontline / Conquest maps (#167):
+/// - Active & clear: `"RALLY: 9/12 · 1:24"` (compatible green)
+/// - Enemy-blocked: `"RALLY BLOCKED"` (amber gold)
+/// - Cooldown: `"RALLY CD 0:32"` (muted olive-grey)
+/// - Fallback when a friendly supplied region advertises `has_rally_point` without `rl=` detail:
+///   `"RALLY: ACTIVE"` (compatible green)
+#[must_use]
+pub fn format_rally_status_row(
+    status: Option<FireteamRallyStatus>,
+    team_has_rally_region: bool,
+) -> Option<(String, egui::Color32)> {
+    if let Some(s) = status {
+        if s.active && s.enemy_blocked {
+            return Some(("RALLY BLOCKED".to_owned(), egui_colors::ACCENT_GOLD));
+        }
+        if s.active {
+            let mins = s.time_left_secs / 60;
+            let secs = s.time_left_secs % 60;
+            let text = if s.max_spawns > 0 {
+                format!(
+                    "RALLY: {}/{} · {mins}:{secs:02}",
+                    s.remaining_spawns, s.max_spawns
+                )
+            } else {
+                format!("RALLY: {} · {mins}:{secs:02}", s.remaining_spawns)
+            };
+            return Some((text, egui_colors::ACCENT_COMPATIBLE));
+        }
+        if s.cooldown_secs > 0 {
+            let mins = s.cooldown_secs / 60;
+            let secs = s.cooldown_secs % 60;
+            return Some((format!("RALLY CD {mins}:{secs:02}"), egui_colors::TEXT_MUTED));
+        }
+        return None;
+    }
+    if team_has_rally_region {
+        return Some(("RALLY: ACTIVE".to_owned(), egui_colors::ACCENT_COMPATIBLE));
+    }
+    None
 }
 
 /// Converts a Bevy logical viewport coordinate (`Camera::world_to_viewport`) into `egui` points,

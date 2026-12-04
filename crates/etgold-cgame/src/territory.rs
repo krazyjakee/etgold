@@ -314,6 +314,23 @@ pub enum TerritoryAnnouncementKind {
     },
 }
 
+/// Client-side status of the local fireteam's squad rally point (#167).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FireteamRallyStatus {
+    /// `true` when an active squad rally point is deployed for the local fireteam.
+    pub active: bool,
+    /// Remaining squad respawns available before depletion.
+    pub remaining_spawns: u16,
+    /// Maximum squad respawns per deployment (`0` if unspecified).
+    pub max_spawns: u16,
+    /// Remaining lifetime in seconds (when active).
+    pub time_left_secs: u32,
+    /// Remaining re-deploy cooldown in seconds (when inactive and on cooldown).
+    pub cooldown_secs: u32,
+    /// `true` when nearby enemies are blocking squad spawns on the rally point.
+    pub enemy_blocked: bool,
+}
+
 /// Formatted HUD announcement event emitted when replicated territory state changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerritoryAnnouncement {
@@ -438,6 +455,7 @@ pub struct TerritoryHudState {
     winner: Option<Team>,
     hold_team: Option<Team>,
     hold_progress_pct: u8,
+    rally_status: Option<FireteamRallyStatus>,
     region_slots: [Vec<TerritoryRegionView>; MAX_TERRITORY_REGION_SLOTS],
     link_slots: [Vec<TerritoryLinkView>; MAX_TERRITORY_LINK_SLOTS],
     cappoint_slots: [Vec<CapturePointView>; MAX_TERRITORY_CAPPOINT_SLOTS],
@@ -472,6 +490,7 @@ impl TerritoryHudState {
             winner: None,
             hold_team: None,
             hold_progress_pct: 0,
+            rally_status: None,
             region_slots: std::array::from_fn(|_| Vec::new()),
             link_slots: std::array::from_fn(|_| Vec::new()),
             cappoint_slots: std::array::from_fn(|_| Vec::new()),
@@ -533,6 +552,41 @@ impl TerritoryHudState {
     #[must_use]
     pub fn capture_points(&self) -> &[CapturePointView] {
         &self.capture_points
+    }
+
+    /// Current fireteam rally point status, if reported for the local squad (#167).
+    #[must_use]
+    pub const fn rally_status(&self) -> Option<FireteamRallyStatus> {
+        self.rally_status
+    }
+
+    /// Updates the cached fireteam rally status (#167).
+    pub const fn set_rally_status(&mut self, status: Option<FireteamRallyStatus>) {
+        self.rally_status = status;
+    }
+
+    /// Finds the territory region whose XY half-extents contain Z-up `origin` (breaking overlaps
+    /// by closest region center).
+    #[must_use]
+    pub fn region_containing_xy(&self, origin: Vec3) -> Option<&TerritoryRegionView> {
+        if !self.active || !origin.is_finite() {
+            return None;
+        }
+        self.regions
+            .iter()
+            .filter(|r| {
+                let rx = r.half_extents_xy[0];
+                let ry = r.half_extents_xy[1];
+                rx > 0.0
+                    && ry > 0.0
+                    && (origin.x - r.center.x).abs() <= rx
+                    && (origin.y - r.center.y).abs() <= ry
+            })
+            .min_by(|a, b| {
+                let da = (origin.x - a.center.x).powi(2) + (origin.y - a.center.y).powi(2);
+                let db = (origin.x - b.center.x).powi(2) + (origin.y - b.center.y).powi(2);
+                da.total_cmp(&db)
+            })
     }
 
     /// Apply a single Protocol 84 / `EtGoldNative` configstring update (`index`, `value`).
@@ -676,6 +730,7 @@ impl TerritoryHudState {
         let mut winner = None;
         let mut hold_team = None;
         let mut hold_pct = 0u8;
+        let mut rally_status = self.rally_status;
 
         for pair in value.split(';') {
             let Some((k, v)) = pair.split_once('=') else {
@@ -706,6 +761,9 @@ impl TerritoryHudState {
                         hold_pct = p_str.parse::<u8>().unwrap_or(0).min(100);
                     }
                 }
+                "rl" => {
+                    rally_status = parse_rally_status_token(v);
+                }
                 _ => {}
             }
         }
@@ -730,6 +788,7 @@ impl TerritoryHudState {
         self.winner = winner;
         self.hold_team = hold_team;
         self.hold_progress_pct = hold_pct;
+        self.rally_status = rally_status;
 
         if prev_winner.is_none()
             && let Some(win_team) = winner
@@ -882,6 +941,31 @@ const fn wire_to_active_team(code: u8) -> Option<Team> {
         2 => Some(Team::Allies),
         _ => None,
     }
+}
+
+/// Parses optional `rl=<rem>/<max>:<ttl_secs>:<cd_secs>:<blocked>` rally telemetry token.
+fn parse_rally_status_token(raw: &str) -> Option<FireteamRallyStatus> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "0" || trimmed == "none" {
+        return None;
+    }
+    let mut parts = trimmed.split(':');
+    let spawns = parts.next()?;
+    let (rem_str, max_str) = spawns.split_once('/')?;
+    let remaining_spawns: u16 = rem_str.parse().ok()?;
+    let max_spawns: u16 = max_str.parse().ok()?;
+    let time_left_secs: u32 = parts.next()?.parse().ok()?;
+    let cooldown_secs: u32 = parts.next()?.parse().ok()?;
+    let blocked_flag: u8 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let active = remaining_spawns > 0 && time_left_secs > 0;
+    Some(FireteamRallyStatus {
+        active,
+        remaining_spawns,
+        max_spawns,
+        time_left_secs,
+        cooldown_secs,
+        enemy_blocked: blocked_flag != 0,
+    })
 }
 
 fn parse_region_chunk(raw: &str) -> Vec<TerritoryRegionView> {
@@ -1267,5 +1351,33 @@ mod tests {
         assert_eq!(borrowed, owned.as_overlay_ref());
         assert_eq!(borrowed, TerritoryMapOverlayRef::from(&owned));
         assert_eq!(borrowed, TerritoryMapOverlayRef::from(&hud));
+    }
+
+    #[test]
+    fn decodes_optional_rally_status_and_finds_region_containing_xy() {
+        let mut hud = TerritoryHudState::new();
+        let meta = "v=1;m=0;rc=1;lc=0;at=0;lt=0;as=0;ls=0;af=-1;w=0;wh=0:0;rl=9/12:84:0:0";
+        assert!(hud.apply_configstring(CS_TERRITORY_META, meta, 1000));
+        assert_eq!(
+            hud.rally_status(),
+            Some(FireteamRallyStatus {
+                active: true,
+                remaining_spawns: 9,
+                max_spawns: 12,
+                time_left_secs: 84,
+                cooldown_secs: 0,
+                enemy_blocked: false,
+            })
+        );
+        assert!(hud.apply_configstring(
+            CS_TERRITORY_REGIONS_BASE,
+            "0,millford,Millford,1,1,100,0,500,-200,64,400,300,1,0,1",
+            1000,
+        ));
+        let found = hud
+            .region_containing_xy(Vec3::new(650.0, -100.0, 200.0))
+            .expect("point inside XY bounds");
+        assert_eq!(found.index, 0);
+        assert!(hud.region_containing_xy(Vec3::new(2000.0, 0.0, 0.0)).is_none());
     }
 }

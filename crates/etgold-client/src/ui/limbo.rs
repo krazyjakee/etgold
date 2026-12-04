@@ -43,7 +43,9 @@ mod map;
 mod panels;
 mod selection;
 
-use map::{render_live_command_map, render_offline_command_map};
+use map::{
+    format_territory_setspawnpt_command, render_live_command_map, render_offline_command_map,
+};
 use panels::{
     PREVIEW_CARD_WIDTH, active_spawn_label, render_character_preview, render_class_selector,
     render_deployment_summary, render_objectives_briefing, render_secondary_selector,
@@ -573,7 +575,14 @@ pub fn render_limbo_menu_system(
     if let Some(id) = spawn_cmd {
         limbo.selected_spawn_id = id;
         actions.write(LimboActionEvent::SelectSpawn(id));
-        console_cmds.write(ConsoleCommandEvent(format!("setspawnpt {id}")));
+        let cmd = if let Some(state) = live_state
+            && state.territory.is_active()
+        {
+            format_territory_setspawnpt_command(state.territory.regions(), id)
+        } else {
+            format!("setspawnpt {id}")
+        };
+        console_cmds.write(ConsoleCommandEvent(cmd));
     }
 
     if close_limbo {

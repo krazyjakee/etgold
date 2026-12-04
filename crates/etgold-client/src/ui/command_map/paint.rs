@@ -185,6 +185,9 @@ pub struct MapPaintScratch {
     territory_outline_run: Vec<egui::Pos2>,
     /// Spawn flag screen positions of the last [`paint_map_icons`] call.
     pub flags: Vec<(u8, Vec2)>,
+    /// Interactive territory sector nodes, `[FWD]` pips, and `[RALLY]` pips from the last
+    /// [`paint_territory_overlay`] call (#167).
+    pub territory_targets: Vec<TerritoryMapTarget>,
     #[cfg(test)]
     bg_outline_rebuilds: u64,
     #[cfg(test)]
@@ -1059,6 +1062,182 @@ pub fn paint_territory_overlay(
     scratch.paint_territory_overlay(painter, shape, proj, overlay, now_secs, show_labels)
 }
 
+/// Spawn ID base for territory forward spawns (`65..=128`, matches `limbo/map.rs`).
+pub const TERRITORY_FORWARD_SPAWN_ID_BASE: u8 = 65;
+/// Spawn ID base for territory squad rally points (`129..=192`, matches `limbo/map.rs`).
+pub const TERRITORY_RALLY_SPAWN_ID_BASE: u8 = 129;
+
+/// Kind of interactive territory hit target recorded during [`paint_territory_overlay`] (#167).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerritoryMapHitKind {
+    /// Sector center node (HQ or captured sector).
+    Sector,
+    /// Engineer-constructed forward spawn pip (`[FWD]`).
+    ForwardSpawn,
+    /// Active fireteam squad rally point pip (`[RALLY]`).
+    RallyPoint,
+}
+
+/// One interactive territory hit target in screen space (#167).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TerritoryMapTarget {
+    /// Region index in [`TerritoryMapOverlayRef::regions`].
+    pub region_index: usize,
+    /// Target kind (sector node, `[FWD]` pip, or `[RALLY]` pip).
+    pub kind: TerritoryMapHitKind,
+    /// Screen-space center position.
+    pub pos: Vec2,
+    /// Hit radius in screen pixels.
+    pub radius: f32,
+    /// `setspawnpt` numeric ID (`1..=64` sector, `65..=128` forward spawn, `129..=192` rally).
+    pub spawn_id: u8,
+    /// `true` when the region is cut off from HQ supply.
+    pub cut_off: bool,
+    /// Current owning team of the region.
+    pub owner: CgTeam,
+    /// Permanent HQ team, if this is an HQ sector.
+    pub is_hq_team: Option<CgTeam>,
+}
+
+/// Hit-tests `cursor` against recorded territory map targets, prioritizing smaller `[FWD]` /
+/// `[RALLY]` pips over parent sector nodes (#167).
+#[must_use]
+pub fn hit_territory_target(
+    targets: &[TerritoryMapTarget],
+    cursor: Vec2,
+) -> Option<TerritoryMapTarget> {
+    let pick = |is_pip: bool| {
+        targets
+            .iter()
+            .filter(|t| (t.kind != TerritoryMapHitKind::Sector) == is_pip)
+            .filter_map(|t| {
+                let d2 = t.pos.distance_squared(cursor);
+                (d2 <= t.radius * t.radius).then_some((*t, d2))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(t, _)| t)
+    };
+    pick(true).or_else(|| pick(false))
+}
+
+/// Returns `Ok(spawn_id)` when `target` is a valid, supplied spawn target for `viewer_team`, or
+/// `Err(reason)` when deploying there is rejected (cut off from HQ supply or enemy/neutral)
+/// (#167).
+pub fn territory_target_deployable(
+    target: TerritoryMapTarget,
+    viewer_team: CgTeam,
+) -> Result<u8, &'static str> {
+    let active_team = matches!(viewer_team, CgTeam::Axis | CgTeam::Allies);
+    let is_hq = target.is_hq_team == Some(target.owner)
+        || (active_team && target.is_hq_team == Some(viewer_team));
+    if active_team {
+        if target.owner != viewer_team && target.is_hq_team != Some(viewer_team) {
+            return Err("Sector not controlled by your team");
+        }
+    } else if !matches!(target.owner, CgTeam::Axis | CgTeam::Allies) {
+        return Err("Neutral sector — no team spawn available");
+    }
+    if !is_hq && target.cut_off {
+        return Err("Cut off from HQ supply — spawning & resupply disabled");
+    }
+    Ok(target.spawn_id)
+}
+
+/// Formats a W:ET field-dossier hover tooltip for a Limbo map territory node, `[FWD]` pip, or
+/// `[RALLY]` pip (#167).
+#[must_use]
+pub fn format_territory_target_tooltip(
+    overlay: TerritoryMapOverlayRef<'_>,
+    target: TerritoryMapTarget,
+    viewer_team: CgTeam,
+) -> String {
+    let Some(region) = overlay
+        .regions
+        .iter()
+        .find(|r| r.index == target.region_index)
+    else {
+        return String::new();
+    };
+    let clean_name = etgold_cvar::strip_colors(&region.name);
+    let name = if clean_name.trim().is_empty() {
+        format!("Sector {}", region.index + 1)
+    } else {
+        clean_name.trim().to_owned()
+    };
+    let kind_badge = match target.kind {
+        TerritoryMapHitKind::ForwardSpawn => " [FWD SPAWN]",
+        TerritoryMapHitKind::RallyPoint => " [SQUAD RALLY]",
+        TerritoryMapHitKind::Sector if region.is_hq_team.is_some() => " [HQ]",
+        TerritoryMapHitKind::Sector => "",
+    };
+    let owner_word = match region.owner {
+        CgTeam::Axis => "Axis",
+        CgTeam::Allies => "Allies",
+        CgTeam::Free | CgTeam::Spectator => "Neutral",
+    };
+    let supply = if region.is_hq_team.is_some() {
+        "HQ SUPPLIED"
+    } else if region.cut_off {
+        "CUT OFF"
+    } else if matches!(region.owner, CgTeam::Axis | CgTeam::Allies) {
+        "SUPPLIED"
+    } else {
+        "UNOWNED"
+    };
+
+    let mut lines = vec![
+        format!("{name}{kind_badge}"),
+        format!("Owner: {owner_word}  |  Supply: {supply}"),
+    ];
+    if region.points_total > 1 {
+        let pts: Vec<String> = overlay
+            .capture_points
+            .iter()
+            .filter(|pt| pt.region_index == region.index)
+            .map(|pt| {
+                let pt_owner = match pt.owner {
+                    CgTeam::Axis => "Axis",
+                    CgTeam::Allies => "Allies",
+                    CgTeam::Free | CgTeam::Spectator => "Neutral",
+                };
+                format!("{}: {pt_owner}", pt.name.trim())
+            })
+            .collect();
+        if !pts.is_empty() {
+            lines.push(format!("Points: {}", pts.join(", ")));
+        } else {
+            lines.push(format!(
+                "Points: Axis {} / Allies {} (of {})",
+                region.points_axis, region.points_allies, region.points_total
+            ));
+        }
+    }
+    if region.has_forward_spawn || region.has_rally_point {
+        let mut tags = Vec::new();
+        if region.has_forward_spawn {
+            tags.push("[FWD]");
+        }
+        if region.has_rally_point {
+            tags.push("[RALLY]");
+        }
+        lines.push(format!("Deploy points: {}", tags.join(" ")));
+    }
+    match territory_target_deployable(target, viewer_team) {
+        Ok(_) => {
+            let cta = match target.kind {
+                TerritoryMapHitKind::ForwardSpawn => "Click to deploy at Forward Spawn",
+                TerritoryMapHitKind::RallyPoint => "Click to deploy at Squad Rally",
+                TerritoryMapHitKind::Sector => "Click to deploy here",
+            };
+            lines.push(cta.to_owned());
+        }
+        Err(reason) => {
+            lines.push(format!("Unavailable: {reason}"));
+        }
+    }
+    lines.join("\n")
+}
+
 fn paint_territory_overlay_into(
     painter: &egui::Painter,
     shape: MapShape,
@@ -1069,6 +1248,7 @@ fn paint_territory_overlay_into(
     scratch: &mut MapPaintScratch,
 ) -> TerritoryOverlayPaintStats {
     let mut stats = TerritoryOverlayPaintStats::default();
+    scratch.territory_targets.clear();
     if overlay.regions.is_empty() {
         return stats;
     }
@@ -1269,11 +1449,33 @@ fn paint_territory_overlay_into(
             paint_fitted_node_text(painter, shape, p, text, egui::FontId::monospace(7.0));
         }
 
+        scratch.territory_targets.push(TerritoryMapTarget {
+            region_index: region.index,
+            kind: TerritoryMapHitKind::Sector,
+            pos: vec(p),
+            radius: node_r + 3.0,
+            spawn_id: (region.index as u32 + 1).min(64) as u8,
+            cut_off: region.cut_off,
+            owner: region.owner,
+            is_hq_team: region.is_hq_team,
+        });
+
         if region.has_forward_spawn {
             let pip = p + egui::vec2(-(node_r + 2.0), -node_r * 0.55);
             if fits(pip, 3.0) {
                 painter.circle_filled(pip, 2.6, egui_colors::ACCENT_GOLD);
                 painter.circle_stroke(pip, 2.6, egui::Stroke::new(0.8, egui::Color32::BLACK));
+                scratch.territory_targets.push(TerritoryMapTarget {
+                    region_index: region.index,
+                    kind: TerritoryMapHitKind::ForwardSpawn,
+                    pos: vec(pip),
+                    radius: 6.5,
+                    spawn_id: (u32::from(TERRITORY_FORWARD_SPAWN_ID_BASE) + region.index as u32)
+                        .min(128) as u8,
+                    cut_off: region.cut_off,
+                    owner: region.owner,
+                    is_hq_team: region.is_hq_team,
+                });
             }
         }
         if region.has_rally_point {
@@ -1281,6 +1483,17 @@ fn paint_territory_overlay_into(
             if fits(pip, 3.0) {
                 painter.circle_filled(pip, 2.6, egui_colors::ACCENT_COMPATIBLE);
                 painter.circle_stroke(pip, 2.6, egui::Stroke::new(0.8, egui::Color32::BLACK));
+                scratch.territory_targets.push(TerritoryMapTarget {
+                    region_index: region.index,
+                    kind: TerritoryMapHitKind::RallyPoint,
+                    pos: vec(pip),
+                    radius: 6.5,
+                    spawn_id: (u32::from(TERRITORY_RALLY_SPAWN_ID_BASE) + region.index as u32)
+                        .min(192) as u8,
+                    cut_off: region.cut_off,
+                    owner: region.owner,
+                    is_hq_team: region.is_hq_team,
+                });
             }
         }
 
@@ -1723,7 +1936,11 @@ pub fn limbo_command_map_with_territory(
         paint_active_capture_zone_bar(&painter, bar_rect, zone, now_secs);
     }
     let half = FLAGSIZE_NORMAL * 0.5 * (rect.width() / 352.0).max(0.5);
-    let mut hover_tip: Option<String> = None;
+    let viewer_team = icons
+        .iter()
+        .find(|ic| ic.kind == MapIconKind::LocalPlayer)
+        .map_or(CgTeam::Spectator, |ic| ic.team);
+    let mut hover_tip: Option<(String, bool)> = None;
     if let Some(hp) = response.hover_pos() {
         if let Some(spawn_id) = hit_spawn(&scratch.flags, vec(hp), half)
             && let Some((_, flag_pos)) = scratch.flags.iter().find(|(id, _)| *id == spawn_id)
@@ -1735,10 +1952,46 @@ pub fn limbo_command_map_with_territory(
             );
             if let Some(flag_icon) = icons.iter().find(|ic| ic.spawn_id == Some(spawn_id)) {
                 let clean = etgold_cvar::strip_colors(&flag_icon.label);
-                hover_tip = Some(format!(
-                    "Spawn #{spawn_id}: {}\nClick to deploy here",
-                    clean.trim()
+                hover_tip = Some((
+                    format!("Spawn #{spawn_id}: {}\nClick to deploy here", clean.trim()),
+                    false,
                 ));
+            }
+        } else if let Some(overlay) = territory
+            && let Some(target) = hit_territory_target(&scratch.territory_targets, vec(hp))
+        {
+            let deployable = territory_target_deployable(target, viewer_team).is_ok();
+            let center = pos(target.pos);
+            let ring_r = target.radius.max(7.0);
+            if deployable {
+                let ring_col = match target.kind {
+                    TerritoryMapHitKind::ForwardSpawn => egui_colors::ACCENT_GOLD,
+                    TerritoryMapHitKind::RallyPoint => egui_colors::ACCENT_COMPATIBLE,
+                    TerritoryMapHitKind::Sector => egui_colors::TEXT_PARCHMENT,
+                };
+                painter.circle_stroke(center, ring_r, egui::Stroke::new(1.6, ring_col));
+            } else if target.cut_off {
+                let warn = egui::Color32::from_rgb(0xe8, 0x5c, 0x3f);
+                painter.circle_stroke(center, ring_r, egui::Stroke::new(1.6, warn));
+                let d = ring_r * 0.55;
+                painter.line_segment(
+                    [center + egui::vec2(-d, -d), center + egui::vec2(d, d)],
+                    egui::Stroke::new(1.4, warn),
+                );
+                painter.line_segment(
+                    [center + egui::vec2(-d, d), center + egui::vec2(d, -d)],
+                    egui::Stroke::new(1.4, warn),
+                );
+            } else {
+                painter.circle_stroke(
+                    center,
+                    ring_r,
+                    egui::Stroke::new(1.2, egui_colors::ET_BORDER),
+                );
+            }
+            let tip = format_territory_target_tooltip(overlay, target, viewer_team);
+            if !tip.is_empty() {
+                hover_tip = Some((tip, target.cut_off && !deployable));
             }
         } else if let Some(obj) = icons
             .iter()
@@ -1762,7 +2015,7 @@ pub fn limbo_command_map_with_territory(
                 MapIconPriority::Primary => "[PRIMARY OBJECTIVE] ",
                 MapIconPriority::Normal => "",
             };
-            hover_tip = Some(format!("{prefix}{}", clean.trim()));
+            hover_tip = Some((format!("{prefix}{}", clean.trim()), false));
         }
     }
     painter.rect_stroke(
@@ -1775,10 +2028,38 @@ pub fn limbo_command_map_with_territory(
         .clicked()
         .then(|| response.interact_pointer_pos())
         .flatten();
-    if let Some(tip) = hover_tip {
-        let _ = response.on_hover_text(tip);
+    if let Some((tip, cut_off_warn)) = hover_tip {
+        let border = if cut_off_warn {
+            egui::Color32::from_rgb(0xe8, 0x5c, 0x3f)
+        } else {
+            egui_colors::ET_BORDER
+        };
+        let _ = response.on_hover_ui(|ui| {
+            egui::Frame::new()
+                .fill(egui_colors::ET_WINDOW_INGAME_BG)
+                .stroke(egui::Stroke::new(1.0, border))
+                .corner_radius(egui::CornerRadius::ZERO)
+                .inner_margin(egui::Margin::symmetric(6, 4))
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(&tip)
+                            .monospace()
+                            .size(10.5)
+                            .color(egui_colors::TEXT_PARCHMENT),
+                    );
+                });
+        });
     }
-    hit_spawn(&scratch.flags, vec(click?), half)
+    let click_pos = vec(click?);
+    if let Some(id) = hit_spawn(&scratch.flags, click_pos, half) {
+        return Some(id);
+    }
+    if territory.is_some()
+        && let Some(target) = hit_territory_target(&scratch.territory_targets, click_pos)
+    {
+        return territory_target_deployable(target, viewer_team).ok();
+    }
+    None
 }
 
 #[cfg(test)]
@@ -2106,5 +2387,155 @@ mod clip_tests {
         assert_eq!(paint(&proj1, bigger), 2);
         assert_eq!(scratch.bg_outline_rebuilds, 2);
         assert_eq!(scratch.bg_tex_mesh_rebuilds, 3);
+    }
+
+    #[test]
+    fn limbo_territory_node_and_pip_hit_testing_rejects_cutoff_and_formats_tooltip() {
+        use etgold_cgame::CapturePointView;
+        use glam::Vec3;
+
+        let overlay = TerritoryMapOverlay {
+            mode: TerritoryPreset::Territory,
+            regions: vec![
+                TerritoryRegionView {
+                    index: 0,
+                    id: "millford".to_owned(),
+                    name: "Millford Crossing".to_owned(),
+                    owner: CgTeam::Axis,
+                    capturing_team: CgTeam::Axis,
+                    progress_pct: 100,
+                    is_hq_team: None,
+                    cut_off: false,
+                    contested: false,
+                    has_forward_spawn: true,
+                    has_rally_point: true,
+                    attackable_by_axis: false,
+                    attackable_by_allies: true,
+                    center: Vec3::new(-1000.0, 0.0, 0.0),
+                    half_extents_xy: [500.0, 500.0],
+                    points_axis: 1,
+                    points_allies: 1,
+                    points_total: 2,
+                },
+                TerritoryRegionView {
+                    index: 1,
+                    id: "outpost".to_owned(),
+                    name: "Isolated Outpost".to_owned(),
+                    owner: CgTeam::Axis,
+                    capturing_team: CgTeam::Axis,
+                    progress_pct: 100,
+                    is_hq_team: None,
+                    cut_off: true,
+                    contested: false,
+                    has_forward_spawn: true,
+                    has_rally_point: false,
+                    attackable_by_axis: false,
+                    attackable_by_allies: true,
+                    center: Vec3::new(1000.0, 0.0, 0.0),
+                    half_extents_xy: [500.0, 500.0],
+                    points_axis: 1,
+                    points_allies: 0,
+                    points_total: 1,
+                },
+            ],
+            capture_points: vec![
+                CapturePointView {
+                    region_index: 0,
+                    point_index: 0,
+                    name: "A".to_owned(),
+                    owner: CgTeam::Axis,
+                    capturing_team: CgTeam::Axis,
+                    base_progress_pct: 100.0,
+                    rate_pct_per_sec: 0.0,
+                    stamp_ms: 0,
+                    origin: Vec3::new(-1100.0, 0.0, 0.0),
+                    radius: 256.0,
+                },
+                CapturePointView {
+                    region_index: 0,
+                    point_index: 1,
+                    name: "B".to_owned(),
+                    owner: CgTeam::Allies,
+                    capturing_team: CgTeam::Allies,
+                    base_progress_pct: 100.0,
+                    rate_pct_per_sec: 0.0,
+                    stamp_ms: 0,
+                    origin: Vec3::new(-900.0, 0.0, 0.0),
+                    radius: 256.0,
+                },
+            ],
+            ..Default::default()
+        };
+
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(352.0, 352.0));
+        let coords = MapCoords::from_worldspawn(Some("-4096 4096"), Some("4096 -4096")).unwrap();
+        let proj = MapProjection::full_map(&coords, Vec2::ZERO, Vec2::splat(352.0));
+        let mut scratch = MapPaintScratch::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.ctx().layer_painter(egui::LayerId::background());
+            let _ = scratch.paint_territory_overlay(
+                &painter,
+                MapShape::Rect(rect),
+                &proj,
+                overlay.as_overlay_ref(),
+                0.5,
+                true,
+            );
+        });
+        output.textures_delta.clear();
+
+        // Expect 2 sectors + 2 forward spawns + 1 rally point = 5 interactive targets.
+        assert_eq!(scratch.territory_targets.len(), 5);
+
+        let fwd = scratch
+            .territory_targets
+            .iter()
+            .copied()
+            .find(|t| t.region_index == 0 && t.kind == TerritoryMapHitKind::ForwardSpawn)
+            .expect("millford fwd pip");
+        let rally = scratch
+            .territory_targets
+            .iter()
+            .copied()
+            .find(|t| t.region_index == 0 && t.kind == TerritoryMapHitKind::RallyPoint)
+            .expect("millford rally pip");
+        let cut_sector = scratch
+            .territory_targets
+            .iter()
+            .copied()
+            .find(|t| t.region_index == 1 && t.kind == TerritoryMapHitKind::Sector)
+            .expect("outpost cut-off sector");
+
+        // Hit-testing prioritizes [FWD] and [RALLY] pips over the parent sector center.
+        assert_eq!(
+            hit_territory_target(&scratch.territory_targets, fwd.pos),
+            Some(fwd)
+        );
+        assert_eq!(
+            hit_territory_target(&scratch.territory_targets, rally.pos),
+            Some(rally)
+        );
+        assert_eq!(
+            territory_target_deployable(fwd, CgTeam::Axis),
+            Ok(TERRITORY_FORWARD_SPAWN_ID_BASE)
+        );
+        assert_eq!(
+            territory_target_deployable(rally, CgTeam::Axis),
+            Ok(TERRITORY_RALLY_SPAWN_ID_BASE)
+        );
+        // Cut-off sector is rejected for deployment with an explanatory tooltip.
+        assert!(territory_target_deployable(cut_sector, CgTeam::Axis).is_err());
+
+        let fwd_tip = format_territory_target_tooltip(overlay.as_overlay_ref(), fwd, CgTeam::Axis);
+        assert!(fwd_tip.contains("Millford Crossing [FWD SPAWN]"));
+        assert!(fwd_tip.contains("Supply: SUPPLIED"));
+        assert!(fwd_tip.contains("Points: A: Axis, B: Allies"));
+        assert!(fwd_tip.contains("Click to deploy at Forward Spawn"));
+
+        let cut_tip =
+            format_territory_target_tooltip(overlay.as_overlay_ref(), cut_sector, CgTeam::Axis);
+        assert!(cut_tip.contains("Supply: CUT OFF"));
+        assert!(cut_tip.contains("Unavailable: Cut off from HQ supply"));
     }
 }

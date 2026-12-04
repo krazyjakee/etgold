@@ -422,3 +422,68 @@ fn rows_signature_tracks_visible_inputs() {
     );
     assert_ne!(base, rows_signature(&s, &fts, 3, 0, &none, Some(55)));
 }
+
+#[test]
+fn fireteam_rally_status_formatting_and_leader_deploy_action() {
+    use etgold_cgame::territory::{CS_TERRITORY_META, FireteamRallyStatus};
+
+    let active = FireteamRallyStatus {
+        active: true,
+        remaining_spawns: 9,
+        max_spawns: 12,
+        time_left_secs: 84,
+        cooldown_secs: 0,
+        enemy_blocked: false,
+    };
+    assert_eq!(
+        format_rally_status_row(Some(active), false),
+        Some(("RALLY: 9/12 · 1:24".to_owned(), egui_colors::ACCENT_COMPATIBLE))
+    );
+
+    let blocked = FireteamRallyStatus {
+        enemy_blocked: true,
+        ..active
+    };
+    assert_eq!(
+        format_rally_status_row(Some(blocked), false),
+        Some(("RALLY BLOCKED".to_owned(), egui_colors::ACCENT_GOLD))
+    );
+
+    let cooldown = FireteamRallyStatus {
+        active: false,
+        remaining_spawns: 0,
+        max_spawns: 12,
+        time_left_secs: 0,
+        cooldown_secs: 32,
+        enemy_blocked: false,
+    };
+    assert_eq!(
+        format_rally_status_row(Some(cooldown), false),
+        Some(("RALLY CD 0:32".to_owned(), egui_colors::TEXT_MUTED))
+    );
+    assert_eq!(
+        format_rally_status_row(None, true),
+        Some(("RALLY: ACTIVE".to_owned(), egui_colors::ACCENT_COMPATIBLE))
+    );
+    assert_eq!(format_rally_status_row(None, false), None);
+
+    // Leader sees `R. Deploy rally point` in `mp_fireteamadmin` when Territory is active.
+    let (mut s, table) = state_with_fireteam();
+    s.local_client_num = 7;
+    let ter = &mut s.territory;
+    assert!(ter.apply_configstring(
+        CS_TERRITORY_META,
+        "v=1;m=0;rc=1;lc=0;at=0;lt=0;as=0;ls=0;af=-1;w=0;wh=0:0",
+        1000,
+    ));
+    let fts = table.fireteams(&s).into_owned();
+    let menus = fireteam_admin_menus(&s, &fts, false).unwrap();
+    let admin = menus.iter().find(|m| m.name == FT_ADMIN_MENU).unwrap();
+    let rally_item = admin
+        .items
+        .iter()
+        .find(|i| i.key == "r")
+        .expect("leader rally deploy item");
+    assert_eq!(rally_item.text, "R. Deploy rally point");
+    assert_eq!(rally_item.actions[0], QmAction::Exec("rally".into()));
+}

@@ -4,10 +4,12 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy::ui_render::prelude::MaterialNode;
-use etgold_cgame::CGameModule;
 use etgold_cgame::cursor_hints::HINT_NONE;
+use etgold_cgame::{CGameModule, Team as CgTeam};
 use etgold_physics::DynamicEntityCollider;
-use etgold_physics::pmove::{HOLDBREATHTIME, PERS_TEAM, STAT_AIRLEFT, STAT_HEALTH, TEAM_SPECTATOR};
+use etgold_physics::pmove::{
+    HOLDBREATHTIME, PERS_TEAM, STAT_AIRLEFT, STAT_HEALTH, STAT_PLAYER_CLASS, TEAM_SPECTATOR,
+};
 
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
@@ -20,8 +22,9 @@ use crate::ui::theme::{HUD_BG, HUD_BORDER};
 use crate::ui::vfs_assets::{UiVfsImages, ensure_ui_image};
 
 use super::cursor_hint::{
-    CursorHintInput, CursorHintResolver, ResolvedCursorHint, cursor_hint_needs_dynamic_colliders,
-    cursor_hint_pulse, cursor_hint_scan_due, resolve_local_cursor_hint,
+    CursorHintInput, CursorHintResolver, ResolvedCursorHint, apply_engineer_forward_spawn_hint,
+    cursor_hint_needs_dynamic_colliders, cursor_hint_pulse, cursor_hint_scan_due,
+    resolve_engineer_forward_spawn_hint, resolve_local_cursor_hint,
 };
 use super::scope_material::ScopeReticleMaterial;
 use super::{
@@ -349,7 +352,7 @@ pub(super) fn resolve_cursor_hint_system(
                 scan_cache.reset_scan();
                 None
             };
-        resolver.update(&CursorHintInput {
+        let mut next = resolver.update(&CursorHintInput {
             active: true,
             now_ms: f64::from(frame.cg_time_ms),
             hints_enabled,
@@ -361,7 +364,30 @@ pub(super) fn resolve_cursor_hint_system(
             server_hint: ps.server_cursor_hint,
             server_hint_val: ps.server_cursor_hint_val,
             local_fallback,
-        })
+        });
+        if !next.visible && hints_enabled && ps.server_cursor_hint == HINT_NONE {
+            let player_class = ps
+                .stats
+                .get(STAT_PLAYER_CLASS)
+                .copied()
+                .map_or(0, i32::from);
+            let player_team = match team {
+                1 => CgTeam::Axis,
+                2 => CgTeam::Allies,
+                _ => CgTeam::Spectator,
+            };
+            if let Some(hint) = resolve_engineer_forward_spawn_hint(
+                &session.cgame.state.territory,
+                pred.origin,
+                player_team,
+                player_class,
+                ps.weapon,
+                None,
+            ) {
+                apply_engineer_forward_spawn_hint(&mut next, hint, hint_alpha);
+            }
+        }
+        next
     } else {
         scan_cache.reset_scan();
         resolver.update(&CursorHintInput {
