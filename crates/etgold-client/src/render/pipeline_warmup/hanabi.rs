@@ -81,9 +81,7 @@ pub(super) fn spawn_hanabi_warmup_proxies(
         .find_map(|m| m.images.first());
 
     let mut handles: Vec<Handle<EffectAsset>> = Vec::new();
-    if include_combat
-        && let Some(presets) = hanabi.vfx_presets.as_deref()
-    {
+    if include_combat && let Some(presets) = hanabi.vfx_presets.as_deref() {
         let fx = &presets.fx;
         handles.extend([
             presets.explosion_embers.clone(),
@@ -124,9 +122,7 @@ pub(super) fn spawn_hanabi_warmup_proxies(
             ]);
         }
     }
-    if include_weather
-        && let Some(weather) = hanabi.weather_assets.as_deref()
-    {
+    if include_weather && let Some(weather) = hanabi.weather_assets.as_deref() {
         match hanabi
             .weather_config
             .as_deref()

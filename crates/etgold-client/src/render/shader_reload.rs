@@ -913,7 +913,12 @@ mod tests {
             &crate::render::material::Q3_PREPASS_SHADER_HANDLE,
         ] {
             let shader = shaders.get(handle).expect("composed shader registered");
-            assert!(shader.source.as_str().contains("struct Q3EnhancedUniform {"));
+            assert!(
+                shader
+                    .source
+                    .as_str()
+                    .contains("struct Q3EnhancedUniform {")
+            );
             assert!(!shader.source.as_str().contains("//#Q3_MATERIAL_STRUCTS"));
         }
 

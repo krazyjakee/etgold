@@ -59,8 +59,8 @@ pub use shader_material::{
     build_model_shader_material, build_shader_material, load_shader_textures,
 };
 pub use texture_cache::TextureCache;
-pub(crate) use texture_cache::vfs_content_signature;
 use texture_cache::only_cache_holds;
+pub(crate) use texture_cache::vfs_content_signature;
 
 use super::deluxemap::MapDeluxemaps;
 use super::image_quality::RenderCvarState;
