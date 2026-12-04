@@ -78,7 +78,9 @@ pub(super) fn compute_tile_grid(
     // Split large inherited heightfield tiles evenly (keeping terrain tile boundaries aligned)
     // so the per-axis cell cap still yields fine cells on huge terrain worlds.
     let auto_tile_size = if default_tile_size.is_finite() && default_tile_size > 0.0 {
-        let splits = (default_tile_size / config.max_auto_tile_size).ceil().max(1.0);
+        let splits = (default_tile_size / config.max_auto_tile_size)
+            .ceil()
+            .max(1.0);
         default_tile_size / splits
     } else {
         default_tile_size
