@@ -433,64 +433,64 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         inline_parts,
         script_initial_state,
         (model_shader_names, prefetched_gamemodels),
-    ) =
-        if let Some(pool) = ComputeTaskPool::try_get().filter(|p| p.thread_num() > 1) {
-            let mut world_out = None;
-            let mut script_out = None;
-            let mut models_out = None;
-            pool.scope(|scope| {
-                scope.spawn(async {
-                    let mut world =
-                        prepare_world(&ctx, &face_clusters, foliage_scale, water_tessellation_tier);
-                    let mut material_keys = std::mem::take(&mut world.material_keys);
-                    let inline_parts = prepare_inline_models(&ctx, &mut material_keys);
-                    world_out = Some((world, material_keys, inline_parts));
-                });
-                scope.spawn(async {
-                    script_out = Some(Arc::new(
-                        crate::render::map_script::evaluate_map_initial_state(
-                            &bsp,
-                            &map_name,
-                            Some(&vfs),
-                        ),
-                    ));
-                });
-                scope.spawn(async {
-                    models_out = Some(prefetch_models(
-                        &bsp,
-                        &vfs,
-                        characters.as_mut(),
-                        weapons.as_mut(),
-                    ));
-                });
+    ) = if let Some(pool) = ComputeTaskPool::try_get().filter(|p| p.thread_num() > 1) {
+        let mut world_out = None;
+        let mut script_out = None;
+        let mut models_out = None;
+        pool.scope(|scope| {
+            scope.spawn(async {
+                let mut world =
+                    prepare_world(&ctx, &face_clusters, foliage_scale, water_tessellation_tier);
+                let mut material_keys = std::mem::take(&mut world.material_keys);
+                let inline_parts = prepare_inline_models(&ctx, &mut material_keys);
+                world_out = Some((world, material_keys, inline_parts));
             });
-            let (world, material_keys, inline_parts) = world_out.expect("world task");
-            let script_initial_state = script_out.expect("script task");
-            let models = models_out.expect("models task");
-            (
-                world,
-                material_keys,
-                inline_parts,
-                script_initial_state,
-                models,
-            )
-        } else {
-            let mut world =
-                prepare_world(&ctx, &face_clusters, foliage_scale, water_tessellation_tier);
-            let mut material_keys = std::mem::take(&mut world.material_keys);
-            let inline_parts = prepare_inline_models(&ctx, &mut material_keys);
-            let script_initial_state = Arc::new(
-                crate::render::map_script::evaluate_map_initial_state(&bsp, &map_name, Some(&vfs)),
-            );
-            let models = prefetch_models(&bsp, &vfs, characters.as_mut(), weapons.as_mut());
-            (
-                world,
-                material_keys,
-                inline_parts,
-                script_initial_state,
-                models,
-            )
-        };
+            scope.spawn(async {
+                script_out = Some(Arc::new(
+                    crate::render::map_script::evaluate_map_initial_state(
+                        &bsp,
+                        &map_name,
+                        Some(&vfs),
+                    ),
+                ));
+            });
+            scope.spawn(async {
+                models_out = Some(prefetch_models(
+                    &bsp,
+                    &vfs,
+                    characters.as_mut(),
+                    weapons.as_mut(),
+                ));
+            });
+        });
+        let (world, material_keys, inline_parts) = world_out.expect("world task");
+        let script_initial_state = script_out.expect("script task");
+        let models = models_out.expect("models task");
+        (
+            world,
+            material_keys,
+            inline_parts,
+            script_initial_state,
+            models,
+        )
+    } else {
+        let mut world = prepare_world(&ctx, &face_clusters, foliage_scale, water_tessellation_tier);
+        let mut material_keys = std::mem::take(&mut world.material_keys);
+        let inline_parts = prepare_inline_models(&ctx, &mut material_keys);
+        let script_initial_state = Arc::new(crate::render::map_script::evaluate_map_initial_state(
+            &bsp,
+            &map_name,
+            Some(&vfs),
+        ));
+        let models = prefetch_models(&bsp, &vfs, characters.as_mut(), weapons.as_mut());
+        (
+            world,
+            material_keys,
+            inline_parts,
+            script_initial_state,
+            models,
+        )
+    };
     let placements = inline_placements(&bsp, &script_initial_state, &inline_parts);
     let t_models = t_start.elapsed().as_millis();
     let sky_farbox = decode_map_textures(

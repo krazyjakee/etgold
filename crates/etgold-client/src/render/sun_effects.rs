@@ -657,7 +657,12 @@ fn prepare_sun_effects_textures(
     mut commands: Commands,
     mut texture_cache: ResMut<TextureCache>,
     render_device: Res<RenderDevice>,
-    views: Query<(Entity, &ViewTarget, &SunEffectsPost, Has<ViewSunEffectsTextures>)>,
+    views: Query<(
+        Entity,
+        &ViewTarget,
+        &SunEffectsPost,
+        Has<ViewSunEffectsTextures>,
+    )>,
 ) {
     for (entity, view_target, sun_post, has_textures) in &views {
         if !sun_effects_is_active(sun_post) {
