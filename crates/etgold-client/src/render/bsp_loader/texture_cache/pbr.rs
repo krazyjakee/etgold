@@ -14,9 +14,7 @@ use image::RgbaImage;
 use sha2::{Digest, Sha256};
 
 use super::{CachedImage, CachedOptionalImage, CachedRoughness, TextureCache, image_vram_bytes};
-use crate::render::bsp_loader::{
-    ImageSink, create_missing_texture_image, decode_rgba, read_vfs_texture_bytes,
-};
+use crate::render::bsp_loader::{ImageSink, create_missing_texture_image, decode_rgba};
 use crate::render::image_quality::{
     CACHED_TEX_FLAG_COMPRESSED_DDS, CACHED_TEX_FLAG_COSMETIC_SIDECAR,
     CACHED_TEX_FLAG_HAS_AUTHORED_METALLIC, CACHED_TEX_FLAG_ORM_OCCLUSION, CachedTextureKind,
@@ -816,11 +814,11 @@ impl TextureCache {
         // cosmetic PBR `.pk3` packs, #202, #14), then VFS drop-in override `<path>_n.<ext>`,
         // then class-tuned multi-scale procedural.
         let override_base = format!("{base_key}_n");
-        let uploaded = if let Some(sidecar_n) =
+        let vfs_or_sidecar = if let Some(sidecar_n) =
             self.resolve_sidecar_with_source(&base_key, "_n", SidecarMapKind::Normal)
         {
             self.sidecar_hits += 1;
-            self.upload_resolved_sidecar(
+            Some(self.upload_resolved_sidecar(
                 images,
                 sidecar_n,
                 SidecarMapKind::Normal,
@@ -829,40 +827,49 @@ impl TextureCache {
                 None,
                 normal_cache_key.as_ref(),
                 0,
-            )?
-        } else if self.supports_bc_compression
-            && let Some((resolved, bytes)) = read_vfs_texture_bytes(vfs, &override_base)
-            && resolved.to_ascii_lowercase().ends_with(".dds")
-            && let Some(dds) = parse_compressed_dds(&bytes, false, MAX_TEXTURE_DIM)
-            && let Some(up) = self.upload_compressed_pbr_dds(
-                images,
-                &dds,
-                &base_key,
-                &override_base,
-                StreamReloadSource::VfsPbr {
-                    vfs_path: override_base.clone(),
-                    kind: SidecarMapKind::Normal,
-                },
-                normal_cache_key.as_ref(),
-                0,
-            )
-        {
+            )?)
+        } else if let Some((resolved, bytes)) = self.read_vfs_bytes_cached(vfs, &override_base) {
+            if self.supports_bc_compression
+                && resolved.to_ascii_lowercase().ends_with(".dds")
+                && let Some(dds) = parse_compressed_dds(&bytes, false, MAX_TEXTURE_DIM)
+                && let Some(up) = self.upload_compressed_pbr_dds(
+                    images,
+                    &dds,
+                    &base_key,
+                    &override_base,
+                    StreamReloadSource::VfsPbr {
+                        vfs_path: override_base.clone(),
+                        kind: SidecarMapKind::Normal,
+                    },
+                    normal_cache_key.as_ref(),
+                    0,
+                )
+            {
+                Some(up)
+            } else {
+                self.decode_read_vfs_bytes(vfs, &override_base, &resolved, &bytes)
+                    .map(|override_rgba| {
+                        self.upload_streamable_pbr_rgba(
+                            images,
+                            override_rgba,
+                            SidecarMapKind::Normal,
+                            &base_key,
+                            &override_base,
+                            StreamReloadSource::VfsPbr {
+                                vfs_path: override_base.clone(),
+                                kind: SidecarMapKind::Normal,
+                            },
+                            None,
+                            normal_cache_key.as_ref(),
+                            0,
+                        )
+                    })
+            }
+        } else {
+            None
+        };
+        let uploaded = if let Some(up) = vfs_or_sidecar {
             up
-        } else if let Some(override_rgba) = self.decode_vfs(vfs, &override_base) {
-            self.upload_streamable_pbr_rgba(
-                images,
-                override_rgba,
-                SidecarMapKind::Normal,
-                &base_key,
-                &override_base,
-                StreamReloadSource::VfsPbr {
-                    vfs_path: override_base,
-                    kind: SidecarMapKind::Normal,
-                },
-                None,
-                normal_cache_key.as_ref(),
-                0,
-            )
         } else {
             let max_dim = self.procedural_pbr_max_dim();
             let owned_pyramid;
@@ -1189,44 +1196,55 @@ impl TextureCache {
             }
             (None, None, None) => {
                 let override_base = format!("{base_key}_r");
-                if self.supports_bc_compression
-                    && let Some((resolved, bytes)) = read_vfs_texture_bytes(vfs, &override_base)
-                    && resolved.to_ascii_lowercase().ends_with(".dds")
-                    && let Some(dds) = parse_compressed_dds(&bytes, false, MAX_TEXTURE_DIM)
-                    && dds.format != TextureFormat::Bc5RgUnorm
-                    && let Some(up) = self.upload_compressed_pbr_dds(
-                        images,
-                        &dds,
-                        &base_key,
-                        &override_base,
-                        StreamReloadSource::VfsPbr {
-                            vfs_path: override_base.clone(),
-                            kind: SidecarMapKind::Orm,
-                        },
-                        orm_cache_key.as_ref(),
-                        0,
-                    )
+                let vfs_override = if let Some((resolved, bytes)) =
+                    self.read_vfs_bytes_cached(vfs, &override_base)
                 {
-                    (up.handle, up.vram_bytes, up.stream_reg)
-                } else if let Some(mut vfs_r) = self.decode_vfs(vfs, &override_base) {
-                    for px in vfs_r.pixels_mut() {
-                        px[3] = 255;
+                    if self.supports_bc_compression
+                        && resolved.to_ascii_lowercase().ends_with(".dds")
+                        && let Some(dds) = parse_compressed_dds(&bytes, false, MAX_TEXTURE_DIM)
+                        && dds.format != TextureFormat::Bc5RgUnorm
+                        && let Some(up) = self.upload_compressed_pbr_dds(
+                            images,
+                            &dds,
+                            &base_key,
+                            &override_base,
+                            StreamReloadSource::VfsPbr {
+                                vfs_path: override_base.clone(),
+                                kind: SidecarMapKind::Orm,
+                            },
+                            orm_cache_key.as_ref(),
+                            0,
+                        )
+                    {
+                        Some((up.handle, up.vram_bytes, up.stream_reg))
+                    } else {
+                        self.decode_read_vfs_bytes(vfs, &override_base, &resolved, &bytes)
+                            .map(|mut vfs_r| {
+                                for px in vfs_r.pixels_mut() {
+                                    px[3] = 255;
+                                }
+                                let up = self.upload_streamable_pbr_rgba(
+                                    images,
+                                    vfs_r,
+                                    SidecarMapKind::Orm,
+                                    &base_key,
+                                    &override_base,
+                                    StreamReloadSource::VfsPbr {
+                                        vfs_path: override_base.clone(),
+                                        kind: SidecarMapKind::Orm,
+                                    },
+                                    normal_lengths.as_ref(),
+                                    orm_cache_key.as_ref(),
+                                    0,
+                                );
+                                (up.handle, up.vram_bytes, up.stream_reg)
+                            })
                     }
-                    let up = self.upload_streamable_pbr_rgba(
-                        images,
-                        vfs_r,
-                        SidecarMapKind::Orm,
-                        &base_key,
-                        &override_base,
-                        StreamReloadSource::VfsPbr {
-                            vfs_path: override_base,
-                            kind: SidecarMapKind::Orm,
-                        },
-                        normal_lengths.as_ref(),
-                        orm_cache_key.as_ref(),
-                        0,
-                    );
-                    (up.handle, up.vram_bytes, up.stream_reg)
+                } else {
+                    None
+                };
+                if let Some(uploaded) = vfs_override {
+                    uploaded
                 } else {
                     // Skip procedural ORM synthesis on matte dielectric surfaces: scalar roughness
                     // & metallic on StandardMaterial avoid allocating an extra texture per wall.

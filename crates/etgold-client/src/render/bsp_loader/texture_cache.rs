@@ -14,7 +14,8 @@ use etgold_vfs::Vfs;
 use image::RgbaImage;
 
 use super::{
-    ImageSink, create_missing_texture_image, decode_rgba_from_vfs, read_vfs_texture_bytes,
+    ImageSink, create_missing_texture_image, decode_rgba, decode_rgba_from_vfs,
+    read_vfs_texture_bytes,
 };
 use crate::render::image_quality::{
     CACHED_TEX_FLAG_COMPRESSED_DDS, CACHED_TEX_FLAG_HAS_ALPHA, CachedTextureKind, MAX_TEXTURE_DIM,
@@ -217,6 +218,10 @@ pub struct TextureCache {
     /// Cumulative in-memory cold-tail bytes allocated for streamed textures (bounded by
     /// [`STREAMING_COLD_TAIL_BUDGET_BYTES`] so workers never allocate throwaway clones, #112).
     pub(super) cold_tail_bytes: usize,
+    /// Counts actual VFS texture reads/probes in unit tests so single-read and negative-cache
+    /// guarantees can be verified directly (#110).
+    #[cfg(test)]
+    pub(super) vfs_texture_reads: usize,
 }
 
 impl TextureCache {
@@ -791,11 +796,76 @@ impl TextureCache {
         images.add(image)
     }
 
-    /// Decodes `path` from the VFS, remembering absent paths (#211).
-    fn decode_vfs(&mut self, vfs: &Vfs, path: &str) -> Option<RgbaImage> {
-        let key = path.trim().replace('\\', "/").to_ascii_lowercase();
+    /// Canonical negative-cache key for [`Self::missing_paths`]: strips standard image extensions
+    /// (`.tga`, `.jpg`, `.jpeg`, `.png`, `.dds`) because VFS texture lookup always probes all of
+    /// them together, so a miss on `foo.tga` proves `foo` and `foo.png` are also absent (#110).
+    #[inline]
+    pub(super) fn missing_path_key(path: &str) -> String {
+        let lower = path.trim().replace('\\', "/").to_ascii_lowercase();
+        for ext in [".tga", ".jpg", ".jpeg", ".png", ".dds"] {
+            if let Some(stem) = lower.strip_suffix(ext) {
+                return stem.to_owned();
+            }
+        }
+        lower
+    }
+
+    /// Resolves and reads raw bytes for `path` from `vfs` at most once, checking and updating
+    /// [`Self::missing_paths`] before touching the VFS so absent textures are never re-probed
+    /// across layers and extensions (#110).
+    pub(super) fn read_vfs_bytes_cached(
+        &mut self,
+        vfs: &Vfs,
+        path: &str,
+    ) -> Option<(String, Vec<u8>)> {
+        let key = Self::missing_path_key(path);
         if self.missing_paths.contains(&key) {
             return None;
+        }
+        #[cfg(test)]
+        {
+            self.vfs_texture_reads += 1;
+        }
+        let found = read_vfs_texture_bytes(vfs, path);
+        if found.is_none() {
+            self.missing_paths.insert(key);
+        }
+        found
+    }
+
+    /// Decodes RGBA8 pixels directly from already-read `(resolved, bytes)` without re-reading the
+    /// winning VFS entry (#110). Only falls back to [`decode_rgba_from_vfs`] if the winning entry
+    /// itself was malformed so another extension can recover gracefully.
+    pub(super) fn decode_read_vfs_bytes(
+        &mut self,
+        vfs: &Vfs,
+        path: &str,
+        resolved: &str,
+        bytes: &[u8],
+    ) -> Option<RgbaImage> {
+        if let Some(rgba) = decode_rgba(bytes, resolved) {
+            return Some(rgba);
+        }
+        #[cfg(test)]
+        {
+            self.vfs_texture_reads += 1;
+        }
+        let decoded = decode_rgba_from_vfs(vfs, path);
+        if decoded.is_none() {
+            self.missing_paths.insert(Self::missing_path_key(path));
+        }
+        decoded
+    }
+
+    /// Decodes `path` from the VFS, remembering absent paths (#211).
+    fn decode_vfs(&mut self, vfs: &Vfs, path: &str) -> Option<RgbaImage> {
+        let key = Self::missing_path_key(path);
+        if self.missing_paths.contains(&key) {
+            return None;
+        }
+        #[cfg(test)]
+        {
+            self.vfs_texture_reads += 1;
         }
         let decoded = decode_rgba_from_vfs(vfs, path);
         if decoded.is_none() {
@@ -956,12 +1026,14 @@ impl TextureCache {
             return (handle, None);
         }
 
-        // Fast GPU block-compressed `.dds` (BC7 / BC3 / BC1 / BC5) pass-through (~4× lower VRAM,
-        // #18) when supported by the active device. Falls back transparently to RGBA8 decode.
+        // Single VFS read (#110): check `missing_paths` first, resolve & read bytes once, take the
+        // fast GPU BCn `.dds` pass-through (~4x lower VRAM, #18) when applicable, else decode the
+        // exact same bytes to RGBA8 without re-reading / re-inflating from `.pk3`.
+        let raw_vfs = self.read_vfs_bytes_cached(vfs, texture_path);
         if self.supports_bc_compression
-            && let Some((resolved, bytes)) = read_vfs_texture_bytes(vfs, texture_path)
+            && let Some((ref resolved, ref bytes)) = raw_vfs
             && resolved.to_ascii_lowercase().ends_with(".dds")
-            && let Some(dds) = parse_compressed_dds(&bytes, true, MAX_TEXTURE_DIM)
+            && let Some(dds) = parse_compressed_dds(bytes, true, MAX_TEXTURE_DIM)
             && (flags.mipmaps || dds.mip_level_count == 1)
         {
             let picmip = flags.picmip_levels(&self.quality);
@@ -1029,7 +1101,10 @@ impl TextureCache {
             }
         }
 
-        let (entry, transient_rgba) = match self.decode_vfs(vfs, texture_path) {
+        let decoded_rgba = raw_vfs.and_then(|(resolved, bytes)| {
+            self.decode_read_vfs_bytes(vfs, texture_path, &resolved, &bytes)
+        });
+        let (entry, transient_rgba) = match decoded_rgba {
             Some(rgba) => {
                 let dims = Some(rgba.dimensions());
                 let has_alpha = rgba_has_alpha(&rgba);
@@ -1637,6 +1712,96 @@ mod tests {
             tail0.shared_bytes().expect("shared0"),
             tail1.shared_bytes().expect("shared1"),
         ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn non_dds_textures_read_vfs_once_and_missing_paths_short_circuit_before_probing() {
+        let dir = temp_dir("single_read_non_dds");
+        let brick = RgbaImage::from_pixel(16, 16, Rgba([180, 90, 70, 255]));
+        let brick_n = RgbaImage::from_pixel(16, 16, Rgba([128, 128, 255, 255]));
+        write_png(&dir.join("etmain/textures/test/brick.png"), &brick);
+        write_png(&dir.join("etmain/textures/test/brick_n.png"), &brick_n);
+        std::fs::write(
+            dir.join("etmain/textures/test/bc_wall.dds"),
+            make_bc_dds(64, 64, 3, 99),
+        )
+        .expect("write bc7 dds");
+
+        let vfs = empty_vfs(&dir);
+        let mut images = Assets::<Image>::default();
+        let mut cache = TextureCache::default();
+        cache.set_disk_cache_dir(None);
+        // Enable BC compression so the `.dds` check is active for every load.
+        cache.configure_mip_and_streaming(MipFilterMode::LinearHighQuality, false, 256, true);
+
+        // 1. Non-DDS diffuse texture reads VFS exactly once (no probe + re-read).
+        let (brick_handle, transient) =
+            cache.load_diffuse(&vfs, &mut images, "textures/test/brick", false);
+        assert!(transient.is_some());
+        let brick_img = images.get(&brick_handle).unwrap();
+        assert_eq!(brick_img.texture_descriptor.size.width, 16);
+        assert_eq!(cache.vfs_texture_reads, 1);
+
+        // 2. Non-DDS VFS `_n` normal override also reads VFS exactly once.
+        let normal_handle = cache.load_or_generate_normal(
+            &vfs,
+            &mut images,
+            "textures/test/brick",
+            None,
+            MaterialClass::RoughStone,
+            false,
+        );
+        assert!(normal_handle.is_some());
+        assert_eq!(cache.vfs_texture_reads, 2);
+
+        // 3. Missing texture probes VFS once and records canonical key in `missing_paths`.
+        let (miss1, _) = cache.load_diffuse(&vfs, &mut images, "textures/test/absent.tga", false);
+        assert_eq!(Some(&miss1), cache.missing_fallback.as_ref());
+        assert!(cache.missing_paths.contains("textures/test/absent"));
+        assert_eq!(cache.vfs_texture_reads, 3);
+
+        // 4. Subsequent misses with distinct `(clamped, flags)` keys (so `self.diffuse` misses)
+        // and varied extension/casing hit `missing_paths` BEFORE probing VFS (0 extra VFS reads).
+        let (miss2, _) = cache.load_diffuse(&vfs, &mut images, "textures/test/absent.tga", true);
+        let no_picmip = TextureLoadFlags {
+            allow_picmip: false,
+            mipmaps: true,
+        };
+        let (miss3, _) = cache.load_diffuse_with_streaming(
+            &vfs,
+            &mut images,
+            "TEXTURES\\TEST\\ABSENT.PNG",
+            true,
+            no_picmip,
+            true,
+        );
+        let no_mips = TextureLoadFlags {
+            allow_picmip: true,
+            mipmaps: false,
+        };
+        let miss4 = cache.load_diffuse_if_present(
+            &vfs,
+            &mut images,
+            "textures/test/absent",
+            false,
+            no_mips,
+        );
+        assert_eq!(Some(&miss2), cache.missing_fallback.as_ref());
+        assert_eq!(Some(&miss3), cache.missing_fallback.as_ref());
+        assert!(miss4.is_none());
+        assert_eq!(cache.vfs_texture_reads, 3);
+
+        // 5. BC7 `.dds` still takes the compressed pass-through in one VFS read.
+        let (dds_handle, dds_transient) =
+            cache.load_diffuse(&vfs, &mut images, "textures/test/bc_wall", false);
+        assert!(dds_transient.is_none());
+        assert_eq!(
+            images.get(&dds_handle).unwrap().texture_descriptor.format,
+            TextureFormat::Bc7RgbaUnormSrgb
+        );
+        assert_eq!(cache.vfs_texture_reads, 4);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

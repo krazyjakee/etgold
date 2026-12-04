@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -31,9 +31,129 @@ const PK3_ENTRY_INITIAL_CAPACITY: u64 = 1024 * 1024;
 /// archives (or large manual pak collections) never exhaust process file descriptors.
 pub(super) const MAX_OPEN_PK3_HANDLES: usize = 64;
 
+/// Read-ahead buffer size for [`PositionalFileReader`] (8 KiB per active reader clone; idle
+/// pooled templates hold zero buffer bytes).
+const POSITIONAL_READ_BUF_SIZE: usize = 8 * 1024;
+
 static NEXT_PK3_ID: AtomicU64 = AtomicU64::new(1);
 
-pub(super) type Pk3ZipArchive = ZipArchive<BufReader<File>>;
+#[cfg(unix)]
+fn file_read_at(file: &File, offset: u64, dst: &mut [u8]) -> std::io::Result<usize> {
+    use std::os::unix::fs::FileExt;
+    loop {
+        match file.read_at(dst, offset) {
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            res => return res,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn file_read_at(file: &File, offset: u64, dst: &mut [u8]) -> std::io::Result<usize> {
+    use std::os::windows::fs::FileExt;
+    file.seek_read(dst, offset)
+}
+
+/// Cloneable, independent-cursor reader over a shared OS [`File`] (`Arc<File>`) using positional
+/// reads (`pread` via `FileExt::read_at` on Unix, `FileExt::seek_read` on Windows).
+///
+/// Cloning shares the single underlying OS file descriptor (zero extra FDs) and resets the
+/// read-ahead buffer to empty so pooled templates retain zero idle buffer memory while every
+/// concurrent `.pk3` entry read gets its own cursor and 8 KiB buffer without locking (#110).
+#[derive(Debug)]
+pub(super) struct PositionalFileReader {
+    file: Arc<File>,
+    len: u64,
+    pos: u64,
+    buf_start: u64,
+    buf_valid: usize,
+    buf: Vec<u8>,
+}
+
+impl PositionalFileReader {
+    pub(super) fn open(path: &Path) -> std::io::Result<Self> {
+        let file = File::open(path)?;
+        let len = file.metadata()?.len();
+        Ok(Self {
+            file: Arc::new(file),
+            len,
+            pos: 0,
+            buf_start: 0,
+            buf_valid: 0,
+            buf: Vec::new(),
+        })
+    }
+}
+
+impl Clone for PositionalFileReader {
+    fn clone(&self) -> Self {
+        Self {
+            file: Arc::clone(&self.file),
+            len: self.len,
+            pos: 0,
+            buf_start: 0,
+            buf_valid: 0,
+            buf: Vec::new(),
+        }
+    }
+}
+
+impl Read for PositionalFileReader {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if out.is_empty() || self.pos >= self.len {
+            return Ok(0);
+        }
+        if self.buf_valid > 0 {
+            let buf_end = self.buf_start.saturating_add(self.buf_valid as u64);
+            if self.pos >= self.buf_start && self.pos < buf_end {
+                let start = (self.pos - self.buf_start) as usize;
+                let avail = self.buf_valid - start;
+                let n = avail.min(out.len());
+                out[..n].copy_from_slice(&self.buf[start..start + n]);
+                self.pos = self.pos.saturating_add(n as u64);
+                return Ok(n);
+            }
+        }
+        if out.len() >= POSITIONAL_READ_BUF_SIZE {
+            let n = file_read_at(&self.file, self.pos, out)?;
+            self.pos = self.pos.saturating_add(n as u64);
+            return Ok(n);
+        }
+        if self.buf.len() != POSITIONAL_READ_BUF_SIZE {
+            self.buf.resize(POSITIONAL_READ_BUF_SIZE, 0);
+        }
+        let n = file_read_at(&self.file, self.pos, &mut self.buf)?;
+        self.buf_start = self.pos;
+        self.buf_valid = n;
+        if n == 0 {
+            return Ok(0);
+        }
+        let take = n.min(out.len());
+        out[..take].copy_from_slice(&self.buf[..take]);
+        self.pos = self.pos.saturating_add(take as u64);
+        Ok(take)
+    }
+}
+
+impl Seek for PositionalFileReader {
+    fn seek(&mut self, style: SeekFrom) -> std::io::Result<u64> {
+        let next = match style {
+            SeekFrom::Start(offset) => Some(offset),
+            SeekFrom::End(delta) => self.len.checked_add_signed(delta),
+            SeekFrom::Current(delta) => self.pos.checked_add_signed(delta),
+        };
+        let Some(pos) = next else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid seek to a negative or overflowing position",
+            ));
+        };
+        self.pos = pos;
+        Ok(pos)
+    }
+}
+
+pub(super) type Pk3ZipArchive = ZipArchive<PositionalFileReader>;
 
 pub(super) struct Pk3Layer {
     /// Unique monotonic identifier used as key in [`ArchivePool`] (stable across layer sorts).
@@ -148,7 +268,7 @@ fn is_overlay_image_entry(normalized_entry: &str) -> bool {
 }
 
 struct OpenArchive {
-    archive: Arc<Mutex<Pk3ZipArchive>>,
+    archive: Pk3ZipArchive,
     last_used: u64,
 }
 
@@ -206,7 +326,9 @@ impl ArchivePool {
         inner.entries.insert(
             id,
             OpenArchive {
-                archive: Arc::new(Mutex::new(archive)),
+                // Cloning clears the transient read-ahead buffer so idle pooled handles retain
+                // zero buffer memory while sharing the parsed central directory and OS FD (#110).
+                archive: archive.clone(),
                 last_used,
             },
         );
@@ -224,12 +346,10 @@ impl ArchivePool {
         drop(removed);
     }
 
-    /// Returns an open archive handle for `pk3`, reopening from disk on a miss and evicting the
-    /// least-recently-used handle if the pool is at capacity.
-    pub(super) fn get_or_open(
-        &self,
-        pk3: &Pk3Layer,
-    ) -> Result<Arc<Mutex<Pk3ZipArchive>>, VfsError> {
+    /// Returns a lock-free cloned [`Pk3ZipArchive`] cursor sharing the archive's parsed central
+    /// directory (`Arc`) and single OS file descriptor (`Arc<File>`), reopening lazily on a miss
+    /// and evicting the least-recently-used handle if the pool is at capacity (#110).
+    pub(super) fn get_or_open(&self, pk3: &Pk3Layer) -> Result<Pk3ZipArchive, VfsError> {
         {
             let mut inner = self
                 .inner
@@ -239,18 +359,20 @@ impl ArchivePool {
             if let Some(entry) = inner.entries.get_mut(&pk3.id) {
                 inner.tick = inner.tick.wrapping_add(1);
                 entry.last_used = inner.tick;
-                return Ok(Arc::clone(&entry.archive));
+                return Ok(entry.archive.clone());
             }
         }
 
         // Open and parse the central directory outside the pool lock so concurrent reads on other
         // archives never block on disk I/O.
-        let file = File::open(&pk3.info.path)?;
-        let archive = ZipArchive::new(BufReader::new(file)).map_err(|source| VfsError::Zip {
+        let reader = PositionalFileReader::open(&pk3.info.path)?;
+        let opened = ZipArchive::new(reader).map_err(|source| VfsError::Zip {
             path: pk3.info.path.clone(),
             source,
         })?;
-        let opened = Arc::new(Mutex::new(archive));
+        // Store a clean zero-buffer clone in the pool while returning an independent clone to
+        // this caller.
+        let pooled = opened.clone();
 
         let mut evicted: Option<OpenArchive> = None;
         let chosen = {
@@ -262,7 +384,7 @@ impl ArchivePool {
             if let Some(existing) = inner.entries.get_mut(&pk3.id) {
                 inner.tick = inner.tick.wrapping_add(1);
                 existing.last_used = inner.tick;
-                Arc::clone(&existing.archive)
+                existing.archive.clone()
             } else {
                 if inner.entries.len() >= inner.capacity
                     && let Some(lru_id) = inner
@@ -278,7 +400,7 @@ impl ArchivePool {
                 inner.entries.insert(
                     pk3.id,
                     OpenArchive {
-                        archive: Arc::clone(&opened),
+                        archive: pooled,
                         last_used,
                     },
                 );
@@ -322,15 +444,15 @@ pub(super) fn index_pk3(
     is_client_managed: bool,
     existing_paths: &HashSet<Arc<str>>,
 ) -> Result<(Pk3Layer, Option<Pk3ZipArchive>), VfsError> {
-    let file = File::open(path)?;
-    let archive = ZipArchive::new(BufReader::new(file)).map_err(|source| VfsError::Zip {
+    let reader = PositionalFileReader::open(path)?;
+    let archive = ZipArchive::new(reader).map_err(|source| VfsError::Zip {
         path: path.to_path_buf(),
         source,
     })?;
 
     let has_duplicate_names = archive.has_duplicate_names();
     let mut crc_bytes = if has_duplicate_names {
-        let mut cd_reader = BufReader::new(File::open(path)?);
+        let mut cd_reader = archive.clone().into_inner();
         collect_central_dir_crc_bytes(&mut cd_reader, archive.central_directory_start())?
     } else {
         Vec::with_capacity(archive.len() * 4)
@@ -450,10 +572,7 @@ pub(super) fn read_pk3_entry(
     pk3: &Pk3Layer,
     zip_index: usize,
 ) -> Result<Vec<u8>, VfsError> {
-    let handle = pool.get_or_open(pk3)?;
-    let mut archive = handle
-        .lock()
-        .map_err(|_| VfsError::DownloadProtocol("PK3 archive lock poisoned".into()))?;
+    let mut archive = pool.get_or_open(pk3)?;
     let mut file = archive
         .by_index(zip_index)
         .map_err(|source| VfsError::Zip {
@@ -599,8 +718,8 @@ pub fn pk3_file_checksum(path: &Path) -> Result<i32, VfsError> {
         path: path.to_path_buf(),
         source,
     };
-    let file = File::open(path)?;
-    let archive = ZipArchive::new(BufReader::new(file)).map_err(zip_err)?;
+    let reader = PositionalFileReader::open(path)?;
+    let archive = ZipArchive::new(reader).map_err(zip_err)?;
     let crc_bytes = if archive.has_duplicate_names() {
         let cd_start = archive.central_directory_start();
         let mut reader = archive.into_inner();
