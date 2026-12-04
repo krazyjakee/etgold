@@ -375,7 +375,7 @@ fn audio_output_energy_reaches_all_four_buses() {
 
     // (c) Weapon fire, voice chat, and UI click -> Effects, Voice, and Ui buses.
     let weapon_ev = play_sound_from_cgame(&CGameAudioEvent::Spatial {
-        sound_path: "sound/weapons/mp40/mp40_fire.wav".to_owned(),
+        sound_path: "sound/weapons/mp40/mp40_fire.wav".into(),
         origin: glam::Vec3::new(10.0, 20.0, 30.0),
         entity_num: Some(1),
         volume: 1.0,

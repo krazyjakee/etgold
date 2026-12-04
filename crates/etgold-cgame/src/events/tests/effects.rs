@@ -23,9 +23,9 @@ fn ev_effect_routes_target_effect_spawnflags_and_cs_targeteffect_debris() {
     };
     let kinds = |out: &CGameOutput| out.vfx.iter().map(|v| v.kind).collect::<Vec<_>>();
     let sound = |out: &CGameOutput, path: &str| {
-        out.audio
-            .iter()
-            .any(|a| matches!(a, CGameAudioEvent::Spatial { sound_path, .. } if sound_path == path))
+        out.audio.iter().any(|a| {
+            matches!(a, CGameAudioEvent::Spatial { sound_path, .. } if sound_path.as_ref() == path)
+        })
     };
 
     // Fire: the dynamite explosion and nothing else, even with other flags set.

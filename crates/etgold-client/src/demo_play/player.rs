@@ -901,12 +901,23 @@ pub fn demo_frame_system(
         base_fov_deg: cvars.0.get_f32("cg_fov").unwrap_or(90.0),
         ..CGameFrameInput::default()
     };
-    let mut out = std::mem::take(&mut demo.pending_output);
-    match session.cgame.tick_frame(&clipmap, input) {
-        Ok(frame_out) => out.extend(frame_out),
-        Err(err) => debug!(%err, "demo: cgame frame failed"),
+    if demo.pending_output.is_empty() {
+        let out = &mut frame.output;
+        if let Err(err) = session.cgame.tick_frame_into(&clipmap, input, out) {
+            out.clear();
+            debug!(%err, "demo: cgame frame failed");
+        }
+    } else {
+        let mut out = std::mem::take(&mut demo.pending_output);
+        let mut tmp = std::mem::take(&mut frame.output);
+        match session.cgame.tick_frame_into(&clipmap, input, &mut tmp) {
+            Ok(()) => out.extend(tmp),
+            Err(err) => debug!(%err, "demo: cgame frame failed"),
+        }
+        frame.output = out;
     }
     // Nothing is sent during playback.
+    let out = &mut frame.output;
     out.client_commands.clear();
     if demo.freecam {
         out.render
@@ -917,7 +928,6 @@ pub fn demo_frame_system(
     frame.cg_time_sub_ms = sub_ms;
     frame.local_client_num = session.cgame.state.local_client_num;
     frame.interrupted = false;
-    frame.output = out;
 }
 
 /// `PostUpdate` (after the live camera sync): hands the camera to the [`FreeCamController`]

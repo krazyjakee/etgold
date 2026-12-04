@@ -1028,7 +1028,7 @@ pub fn build_synthetic_scene(entities: &[SceneEntity]) -> SyntheticSceneBundle {
                     origin: m.pos,
                     angles_deg: m.angles,
                     inline_model: None,
-                    model_path: Some(m.model.clone()),
+                    model_path: Some(m.model.as_str().into()),
                     weapon: None,
                     e_type: ET_GAMEMODEL,
                 };
@@ -1578,7 +1578,7 @@ mod tests {
                 origin: Vec3::new(10.0, 20.0, 30.0),
                 angles_deg: Vec3::new(0.0, 90.0, 0.0),
                 inline_model: None,
-                model_path: Some("models/mapobjects/crate.md3".to_owned()),
+                model_path: Some("models/mapobjects/crate.md3".into()),
                 weapon: None,
                 e_type: ET_GAMEMODEL,
             }

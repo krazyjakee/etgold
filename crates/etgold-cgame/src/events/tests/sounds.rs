@@ -23,7 +23,8 @@ fn ev_fire_weapon_39_routes_to_weapon_fire_sound() {
     assert!(!expected.is_empty());
     assert!(out.audio.iter().any(|a| matches!(
         a,
-        CGameAudioEvent::Spatial { sound_path, entity_num: Some(7), .. } if sound_path == expected
+        CGameAudioEvent::Spatial { sound_path, entity_num: Some(7), .. }
+            if sound_path.as_ref() == expected
     )));
     assert!(out.vfx.iter().any(|v| v.kind == VfxKind::MuzzleFlash));
 }
@@ -47,7 +48,7 @@ fn overheat_medic_call_fx_sound_and_rumble_choose_expected_assets_and_shakes() {
     assert!(out.audio.iter().any(|a| matches!(
         a,
         CGameAudioEvent::ChannelSound { sound_path, channel: CHAN_AUTO, .. }
-            if sound_path == "sound/weapons/sten/sten_heat.wav"
+            if sound_path.as_ref() == "sound/weapons/sten/sten_heat.wav"
     )));
     assert!(out.vfx.iter().any(|v| v.kind == VfxKind::SmokePlume));
 
@@ -71,12 +72,12 @@ fn overheat_medic_call_fx_sound_and_rumble_choose_expected_assets_and_shakes() {
     assert!(out_axis.audio.iter().any(|a| matches!(
         a,
         CGameAudioEvent::ChannelSound { sound_path, .. }
-            if sound_path == "sound/chat/axis/medic.wav"
+            if sound_path.as_ref() == "sound/chat/axis/medic.wav"
     )));
     assert!(out_allies.audio.iter().any(|a| matches!(
         a,
         CGameAudioEvent::ChannelSound { sound_path, .. }
-            if sound_path == "sound/chat/allies/medic.wav"
+            if sound_path.as_ref() == "sound/chat/allies/medic.wav"
     )));
 
     // FxSound uses the `fxSounds[FXTYPE_*]` table on `CHAN_VOICE`; out-of-range types are
@@ -104,7 +105,7 @@ fn overheat_medic_call_fx_sound_and_rumble_choose_expected_assets_and_shakes() {
     assert!(out_fx.audio.iter().any(|a| matches!(
         a,
         CGameAudioEvent::ChannelSound { sound_path, .. }
-            if sound_path == "sound/world/boardbreak.wav"
+            if sound_path.as_ref() == "sound/world/boardbreak.wav"
     )));
 
     // RumbleEfx feeds shake_log with a derived radius.
@@ -253,14 +254,15 @@ fn arty_and_airstrike_messages_play_the_callers_hq_voice_over() {
     assert!(matches!(
         &out.audio[..],
         [CGameAudioEvent::ChannelSound { sound_path, entity_num: -1, origin: None, .. }]
-            if sound_path == "axis_hq_ffe"
+            if sound_path.as_ref() == "axis_hq_ffe"
     ));
     let mut air = temp_event(121, EntityEvent::AirstrikeMessage, 0);
     air.density = 1;
     let out = fire(&mut dispatcher, &ctx, &air);
     assert!(matches!(
         &out.audio[..],
-        [CGameAudioEvent::Global { sound_path, .. }] if sound_path == "axis_hq_airstrike_abort"
+        [CGameAudioEvent::Global { sound_path, .. }]
+            if sound_path.as_ref() == "axis_hq_airstrike_abort"
     ));
 }
 
@@ -361,7 +363,7 @@ fn movement_sounds_take_cg_event_channels_variants_and_surfaces() {
     assert!(matches!(
         &out.audio[..],
         [CGameAudioEvent::Spatial { sound_path, entity_num: None, .. }]
-            if sound_path == "sound/player/gib.wav"
+            if sound_path.as_ref() == "sound/player/gib.wav"
     ));
     // Pain is silent in ET (`CG_PainEvent`).
     let out = fire(
@@ -463,7 +465,7 @@ fn weapon_sounds_follow_weap_scripts_skills_and_cut_rules() {
     assert!(matches!(
         &reload.audio[..],
         [CGameAudioEvent::ChannelSound { sound_path, channel: CHAN_WEAPON, flags: SND_PAUSABLE, .. }]
-            if sound_path == "sound/weapons/mp40/mp40_reload_fast.wav"
+            if sound_path.as_ref() == "sound/weapons/mp40/mp40_reload_fast.wav"
     ));
     let slow = fire(
         &mut dispatcher,

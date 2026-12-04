@@ -184,7 +184,7 @@ impl EventDispatcher {
         };
         if let Some(fire) = fire {
             out.audio.push(CGameAudioEvent::Spatial {
-                sound_path: fire,
+                sound_path: fire.into(),
                 origin,
                 entity_num: Some(ent.number),
                 volume: 1.0,
@@ -503,7 +503,7 @@ pub(super) fn fire_aa_gun(ent: &EntityState, origin: Vec3, out: &mut CGameOutput
         mounted: true,
     });
     out.audio.push(CGameAudioEvent::Spatial {
-        sound_path: "sound/vehicles/misc/20mm_fire.wav".to_owned(),
+        sound_path: "sound/vehicles/misc/20mm_fire.wav".into(),
         origin,
         entity_num: Some(ent.number),
         volume: 1.0,

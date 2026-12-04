@@ -20,8 +20,8 @@
 use std::sync::Arc;
 
 use etgold_net::{
-    CMD_BACKUP, CMD_MASK, EntityState, MAX_PS_EVENTS, PlayerState, UserCmd, angle2short,
-    short2angle,
+    CMD_BACKUP, CMD_MASK, EntityState, MAX_PS_EVENTS, NATIVE_MAX_GENTITIES, PlayerState, UserCmd,
+    angle2short, short2angle,
 };
 use etgold_physics::{
     Buttons, ClipMap, CompositeWorld, DynamicEntityCollider, EntityFlags, ForcedWeaponSelect,
@@ -224,7 +224,7 @@ pub struct PredictionState {
     // Reusable scratch buffer and per-snapshot cache for `SOLID_BMODEL` mover colliders.
     mover_colliders_scratch: Vec<DynamicEntityCollider>,
     cached_movers: Vec<DynamicEntityCollider>,
-    cached_mover_mask: [u64; 16],
+    cached_mover_mask: [u64; NATIVE_MAX_GENTITIES / 64],
     cached_mover_has_extra: bool,
     cached_movers_key: Option<(i32, i32, usize, usize, usize)>,
     /// Map spline paths for `TR_SPLINE` / `TR_LINEAR_PATH` movers (collision, rider carry and
@@ -304,7 +304,7 @@ impl PredictionState {
             valid: false,
             mover_colliders_scratch: Vec::new(),
             cached_movers: Vec::new(),
-            cached_mover_mask: [0; 16],
+            cached_mover_mask: [0; NATIVE_MAX_GENTITIES / 64],
             cached_mover_has_extra: false,
             cached_movers_key: None,
             splines: Arc::default(),

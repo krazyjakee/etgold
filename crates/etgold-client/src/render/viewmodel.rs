@@ -343,7 +343,7 @@ pub fn sync_viewmodel_system(
             offset,
             angles_deg,
             ..
-        }) => Some((*weapon as i32, model_path.as_str(), *offset, *angles_deg)),
+        }) => Some((*weapon as i32, model_path.as_ref(), *offset, *angles_deg)),
         _ => None,
     };
     let has_snap = session.cgame.interpolator.snap().is_some();

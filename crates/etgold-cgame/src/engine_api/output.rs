@@ -1,6 +1,46 @@
 //! [`CGameOutput`]: render, audio, VFX, HUD and chat events the cgame emits each frame.
 
+use std::sync::Arc;
+
 use super::*;
+
+mod arc_str_serde {
+    use std::sync::Arc;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(val: &Arc<str>, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(val)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<str>, D::Error> {
+        let s = String::deserialize(d)?;
+        Ok(Arc::from(s))
+    }
+}
+
+mod opt_arc_str_serde {
+    use std::sync::Arc;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        val: &Option<Arc<str>>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        match val {
+            Some(v) => s.serialize_some(v.as_ref()),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<Arc<str>>, D::Error> {
+        let s = Option::<String>::deserialize(d)?;
+        Ok(s.map(Arc::from))
+    }
+}
 
 /// High-level render command emitted by `cgame` for the engine renderer (native Z-up space).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42,7 +82,8 @@ pub enum CGameRenderEvent {
         /// Inline BSP brush model index (`*1`, `*2`, ...) if this entity is a brush mover.
         inline_model: Option<usize>,
         /// Resolved model path from `CS_MODELS`, if any.
-        model_path: Option<String>,
+        #[serde(default, with = "opt_arc_str_serde")]
+        model_path: Option<Arc<str>>,
         /// Active weapon ID on this entity, if applicable.
         weapon: Option<WeaponId>,
         /// Entity type (`entityType_t`).
@@ -53,7 +94,8 @@ pub enum CGameRenderEvent {
         /// Active weapon (`WeaponId::None` when unarmed).
         weapon: WeaponId,
         /// Model path for the active weapon viewmodel (empty when unarmed).
-        model_path: String,
+        #[serde(with = "arc_str_serde")]
+        model_path: Arc<str>,
         /// Local position offset (bob + recoil) in view space.
         offset: Vec3,
         /// Local angular offset `[pitch, yaw, roll]` (sway + recoil) in degrees.
@@ -134,7 +176,8 @@ pub enum CGameAudioEvent {
     /// Positional 3D sound effect emitted in world space.
     Spatial {
         /// Sound asset path (e.g. `"sound/weapons/mp40/mp40_fire.wav"`).
-        sound_path: String,
+        #[serde(with = "arc_str_serde")]
+        sound_path: Arc<str>,
         /// Source world origin (Z-up).
         origin: Vec3,
         /// Associated entity index, if attached to a moving entity.
@@ -147,7 +190,8 @@ pub enum CGameAudioEvent {
     /// Non-positional 2D sound (announcer, UI click, global pickup, global team alert).
     Global {
         /// Sound asset path.
-        sound_path: String,
+        #[serde(with = "arc_str_serde")]
+        sound_path: Arc<str>,
         /// Normalized volume (`0.0..=1.0`).
         volume: f32,
     },
@@ -164,7 +208,8 @@ pub enum CGameAudioEvent {
         /// `SND_*` flags ([`SND_OKTOCUT`] ...).
         flags: u8,
         /// Sound asset path or `.sounds` script name.
-        sound_path: String,
+        #[serde(with = "arc_str_serde")]
+        sound_path: Arc<str>,
         /// World origin (Z-up); `None` plays it locally (`S_StartLocalSound`).
         origin: Option<Vec3>,
         /// Normalized volume (`0.0..=1.0`, `trap_S_StartSoundVControl` volume / 255).
@@ -177,7 +222,8 @@ pub enum CGameAudioEvent {
         /// Source entity index.
         entity_num: i32,
         /// Sound asset path.
-        sound_path: String,
+        #[serde(with = "arc_str_serde")]
+        sound_path: Arc<str>,
         /// Source world origin (Z-up).
         origin: Vec3,
         /// Linear loop volume: `onFireStart / 255` for speakers, movers and brush models,
@@ -737,5 +783,41 @@ impl CGameOutput {
         self.xp_gains.append(&mut other.xp_gains);
         self.prompts.append(&mut other.prompts);
         self.console_commands.append(&mut other.console_commands);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arc_str_serde_helpers_round_trip_and_preserve_serde_bounds() {
+        fn assert_serde<T: Serialize + for<'de> Deserialize<'de>>() {}
+        assert_serde::<CGameOutput>();
+        assert_serde::<CGameRenderEvent>();
+        assert_serde::<CGameAudioEvent>();
+
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        struct Probe {
+            #[serde(with = "arc_str_serde")]
+            path: Arc<str>,
+            #[serde(default, with = "opt_arc_str_serde")]
+            opt_path: Option<Arc<str>>,
+        }
+
+        let with_opt: Probe = toml::from_str(
+            "path = \"sound/world/hum.wav\"\nopt_path = \"models/mapobjects/crate.md3\"\n",
+        )
+        .expect("deserialize with opt");
+        assert_eq!(with_opt.path.as_ref(), "sound/world/hum.wav");
+        assert_eq!(
+            with_opt.opt_path.as_deref(),
+            Some("models/mapobjects/crate.md3")
+        );
+
+        let without_opt: Probe =
+            toml::from_str("path = \"sound/world/hum.wav\"\n").expect("deserialize without opt");
+        assert_eq!(without_opt.path.as_ref(), "sound/world/hum.wav");
+        assert_eq!(without_opt.opt_path, None);
     }
 }

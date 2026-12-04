@@ -82,14 +82,14 @@ fn entity_loop_sound_emits_looping_tracks_motion_and_stops_when_cleared_or_gone(
 
     assert!(out1.audio.contains(&CGameAudioEvent::Looping {
         entity_num: 20,
-        sound_path: "sound/vehicles/tank/tank_move.wav".to_owned(),
+        sound_path: "sound/vehicles/tank/tank_move.wav".into(),
         origin: Vec3::new(100.0, 0.0, 0.0),
         volume: 1.0,
         range: 1250.0,
     }));
     assert!(out1.audio.contains(&CGameAudioEvent::Looping {
         entity_num: 21,
-        sound_path: "sound/weapons/dynamite/dynamite_timer.wav".to_owned(),
+        sound_path: "sound/weapons/dynamite/dynamite_timer.wav".into(),
         origin: Vec3::new(200.0, 50.0, 10.0),
         volume: 1.0,
         range: 1250.0,
@@ -137,7 +137,7 @@ fn entity_loop_sound_emits_looping_tracks_motion_and_stops_when_cleared_or_gone(
         .expect("frame 2");
     assert!(out2.audio.contains(&CGameAudioEvent::Looping {
         entity_num: 20,
-        sound_path: "sound/vehicles/tank/tank_move.wav".to_owned(),
+        sound_path: "sound/vehicles/tank/tank_move.wav".into(),
         origin: Vec3::new(140.0, 0.0, 0.0),
         volume: 1.0,
         range: 1250.0,
@@ -464,7 +464,7 @@ fn weap_ready_firing_and_missile_loops_emit_and_transition() {
                     entity_num,
                     sound_path,
                     ..
-                } if *entity_num == ent => Some(sound_path.as_str()),
+                } if *entity_num == ent => Some(sound_path.as_ref()),
                 _ => None,
             })
             .collect()
@@ -872,4 +872,247 @@ fn local_tick_interp_stair_and_uphill_steps_never_plunge_or_overshoot() {
         (eye - 10.0).abs() < 1e-4,
         "uphill 2.2u seam must stay at 10.0 without dipping, got {eye}"
     );
+}
+
+#[test]
+fn tick_frame_into_reuses_buffers_and_shares_arc_paths_across_frames() {
+    let mut rt = CGameRuntime::default();
+    let mut gs = Gamestate {
+        client_num: 1,
+        ..Gamestate::default()
+    };
+    gs.configstrings
+        .insert(CS_MODELS + 1, "models/mapobjects/crate.md3".to_owned());
+    gs.configstrings
+        .insert(CS_SOUNDS + 2, "sound/world/hum.wav".to_owned());
+    rt.on_gamestate(&gs).expect("gamestate applied");
+
+    let prop = EntityState {
+        number: 30,
+        e_type: 0,
+        modelindex: 1,
+        loop_sound: 16, // ET:Legacy offset: 14 cached + CS_SOUNDS[2]
+        pos: Trajectory {
+            tr_type: TrajectoryType::Stationary,
+            tr_base: Vec3::new(100.0, 20.0, 0.0),
+            ..Trajectory::default()
+        },
+        ..EntityState::default()
+    };
+    let mut ps = PlayerState {
+        client_num: 1,
+        command_time: 1000,
+        weapon: WeaponId::Mp40.as_i32(),
+        ..PlayerState::default()
+    };
+    ps.stats[0] = 100;
+    rt.on_snapshot(Snapshot {
+        server_time: 1000,
+        message_num: 1,
+        valid: true,
+        player_state: ps,
+        entities: vec![prop],
+        ..Snapshot::default()
+    })
+    .expect("snap");
+
+    let clipmap = ClipMap::empty();
+    let mut out = CGameOutput::new();
+    let extract_arcs = |out: &CGameOutput| {
+        let entity_model = out.render.iter().find_map(|ev| match ev {
+            CGameRenderEvent::EntitySync {
+                entity_num: 30,
+                model_path: Some(p),
+                ..
+            } => Some(Arc::clone(p)),
+            _ => None,
+        });
+        let vm_model = out.render.iter().find_map(|ev| match ev {
+            CGameRenderEvent::ViewModelUpdate { model_path, .. } => Some(Arc::clone(model_path)),
+            _ => None,
+        });
+        let loop_sound = out.audio.iter().find_map(|ev| match ev {
+            CGameAudioEvent::Looping {
+                entity_num: 30,
+                sound_path,
+                ..
+            } => Some(Arc::clone(sound_path)),
+            _ => None,
+        });
+        (
+            entity_model.expect("entity model"),
+            vm_model.expect("viewmodel"),
+            loop_sound.expect("loop sound"),
+        )
+    };
+
+    rt.tick_frame_into(
+        &clipmap,
+        CGameFrameInput {
+            cg_time_ms: 1000,
+            ..CGameFrameInput::default()
+        },
+        &mut out,
+    )
+    .expect("frame 1");
+    let render_ptr = out.render.as_ptr();
+    let render_cap = out.render.capacity();
+    let audio_cap = out.audio.capacity();
+    let (m1, vm1, s1) = extract_arcs(&out);
+    assert_eq!(m1.as_ref(), "models/mapobjects/crate.md3");
+    assert_eq!(vm1.as_ref(), WeaponId::Mp40.def().viewmodel_path);
+    assert_eq!(s1.as_ref(), "sound/world/hum.wav");
+
+    // Second frame reuses `out`'s existing Vec capacities and shares the exact `Arc<str>` handles.
+    rt.tick_frame_into(
+        &clipmap,
+        CGameFrameInput {
+            cg_time_ms: 1016,
+            ..CGameFrameInput::default()
+        },
+        &mut out,
+    )
+    .expect("frame 2");
+    assert_eq!(out.render.capacity(), render_cap);
+    assert_eq!(out.render.as_ptr(), render_ptr);
+    assert_eq!(out.audio.capacity(), audio_cap);
+    let (m2, vm2, s2) = extract_arcs(&out);
+    assert!(Arc::ptr_eq(&m1, &m2));
+    assert!(Arc::ptr_eq(&vm1, &vm2));
+    assert!(Arc::ptr_eq(&s1, &s2));
+}
+
+#[test]
+fn frame_entity_lookups_handle_sorted_and_unsorted_slices_and_multi_crew_vehicles() {
+    use etgold_net::{
+        PlayerVehicleSeat, VehicleNetState, WIRE_MAX_VEHICLE_SEATS, encode_entity_vehicle_seat,
+    };
+    use etgold_physics::{VehicleMoveState, VehicleType};
+
+    use crate::state::frame::{find_entity_by_num, find_interpolated_by_num};
+
+    let make_es = |number: i32| EntityState {
+        number,
+        ..EntityState::default()
+    };
+    let make_interp = |number: i32| InterpolatedEntity {
+        number,
+        e_type: 0,
+        e_flags: 0,
+        origin: Vec3::ZERO,
+        angles: Vec3::ZERO,
+        velocity: Vec3::ZERO,
+        inline_model_index: None,
+        model_index: 0,
+        weapon: 0,
+        client_num: 0,
+        team_num: 0,
+        teleported: false,
+        state: make_es(number),
+    };
+
+    let sorted_es = [make_es(2), make_es(15), make_es(512), make_es(2048)];
+    let unsorted_es = [make_es(2048), make_es(512), make_es(2)];
+    assert_eq!(
+        find_entity_by_num(&sorted_es, 512).map(|e| e.number),
+        Some(512)
+    );
+    assert_eq!(
+        find_entity_by_num(&unsorted_es, 512).map(|e| e.number),
+        Some(512)
+    );
+    assert!(find_entity_by_num(&sorted_es, 99).is_none());
+
+    let sorted_it = [make_interp(2), make_interp(15), make_interp(512)];
+    let unsorted_it = [make_interp(512), make_interp(2), make_interp(15)];
+    assert_eq!(
+        find_interpolated_by_num(&sorted_it, 512).map(|e| e.number),
+        Some(512)
+    );
+    assert_eq!(
+        find_interpolated_by_num(&unsorted_it, 15).map(|e| e.number),
+        Some(15)
+    );
+    assert!(find_interpolated_by_num(&sorted_it, 99).is_none());
+
+    // Multi-crew vehicle in `tick_frame_into`: interior driver (seat 0) is hidden while exposed
+    // top gunner (seat 1) snaps onto the turret roof, decoding the vehicle pose once per frame.
+    let mut occupants = [None; WIRE_MAX_VEHICLE_SEATS];
+    occupants[0] = Some(3);
+    occupants[1] = Some(4);
+    let tank_state =
+        VehicleMoveState::spawn(VehicleType::Tank, Vec3::new(100.0, 0.0, 10.0), 0.0, 1000);
+    let tank_es = VehicleNetState {
+        entity_num: 512,
+        vehicle_type_id: VehicleType::Tank.to_wire_u8(),
+        team_num: 1,
+        origin: tank_state.origin,
+        hull_angles: tank_state.hull_angles,
+        seat_count: 2,
+        occupants,
+        ..Default::default()
+    }
+    .to_entity_state(1000, 0);
+    let crew = |number: i32, seat_index: u8| {
+        let mut es = EntityState {
+            number,
+            e_type: ET_PLAYER,
+            ..EntityState::default()
+        };
+        encode_entity_vehicle_seat(
+            &mut es,
+            Some(PlayerVehicleSeat {
+                vehicle_entity_num: 512,
+                seat_index,
+            }),
+        );
+        es
+    };
+
+    let mut rt = CGameRuntime::default();
+    let mut ps = PlayerState {
+        client_num: 0,
+        command_time: 1000,
+        ..PlayerState::default()
+    };
+    ps.stats[0] = 100;
+    rt.on_snapshot(Snapshot {
+        server_time: 1000,
+        message_num: 1,
+        valid: true,
+        player_state: ps,
+        entities: vec![crew(3, 0), crew(4, 1), tank_es],
+        ..Snapshot::default()
+    })
+    .expect("snap");
+
+    let mut out = CGameOutput::new();
+    rt.tick_frame_into(
+        &ClipMap::empty(),
+        CGameFrameInput {
+            cg_time_ms: 1000,
+            ..CGameFrameInput::default()
+        },
+        &mut out,
+    )
+    .expect("frame");
+    assert!(
+        !out.render
+            .iter()
+            .any(|ev| matches!(ev, CGameRenderEvent::EntitySync { entity_num: 3, .. })),
+        "interior tank driver must stay hidden"
+    );
+    let gunner_origin = out
+        .render
+        .iter()
+        .find_map(|ev| match ev {
+            CGameRenderEvent::EntitySync {
+                entity_num: 4,
+                origin,
+                ..
+            } => Some(*origin),
+            _ => None,
+        })
+        .expect("exposed gunner synced");
+    assert!(gunner_origin.z > tank_state.origin.z + 60.0);
 }

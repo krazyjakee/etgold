@@ -574,7 +574,7 @@ fn hidden_viewmodel_visibility_is_not_rewritten_every_frame() {
     });
     frame.output.render.push(CGameRenderEvent::ViewModelUpdate {
         weapon: WeaponId::Mp40,
-        model_path: String::new(),
+        model_path: Arc::from(""),
         offset: glam::Vec3::ZERO,
         angles_deg: glam::Vec3::ZERO,
         crosshair_spread: 0.0,

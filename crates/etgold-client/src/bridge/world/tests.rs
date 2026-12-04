@@ -616,7 +616,7 @@ fn build_inspected_entities_populates_live_entities_sorted_by_num() {
         origin: glam::Vec3::new(10.0, 20.0, 30.0),
         angles_deg: glam::Vec3::ZERO,
         inline_model: None,
-        model_path: Some("models/weapons2/mp40/mp40.md3".to_owned()),
+        model_path: Some("models/weapons2/mp40/mp40.md3".into()),
         weapon: None,
         e_type: ET_PLAYER,
     });

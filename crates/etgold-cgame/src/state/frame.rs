@@ -24,6 +24,63 @@ fn live_render_view_angles(live_deg: [f32; 3], delta_angles: [i32; 3]) -> Vec3 {
     )
 }
 
+/// Look up an entity by `number` using `binary_search_by_key` on snapshot-sorted slices, with a
+/// linear fallback if a synthetic caller passed an unsorted slice.
+#[inline]
+pub(super) fn find_entity_by_num(
+    entities: &[etgold_net::EntityState],
+    number: i32,
+) -> Option<&etgold_net::EntityState> {
+    match entities.binary_search_by_key(&number, |e| e.number) {
+        Ok(idx) => Some(&entities[idx]),
+        Err(_) => entities.iter().find(|e| e.number == number),
+    }
+}
+
+/// Look up an interpolated entity by `number` using `binary_search_by_key` on snapshot-sorted
+/// slices, with a linear fallback if a synthetic caller passed an unsorted slice.
+#[inline]
+pub(super) fn find_interpolated_by_num(
+    entities: &[InterpolatedEntity],
+    number: i32,
+) -> Option<&InterpolatedEntity> {
+    match entities.binary_search_by_key(&number, |e| e.number) {
+        Ok(idx) => Some(&entities[idx]),
+        Err(_) => entities.iter().find(|e| e.number == number),
+    }
+}
+
+/// Intern `path` into `cache`, returning a cloned `Arc<str>` with zero heap allocation on hits.
+#[inline]
+fn intern_arc_str(cache: &mut HashSet<Arc<str>>, path: &str) -> Arc<str> {
+    if let Some(existing) = cache.get(path) {
+        Arc::clone(existing)
+    } else {
+        let arc: Arc<str> = Arc::from(path);
+        cache.insert(Arc::clone(&arc));
+        arc
+    }
+}
+
+/// Look up and cache the decoded [`etgold_physics::VehicleMoveState`] for `vehicle_num` so
+/// multi-crew vehicles decode `VehicleNetState` at most once per frame.
+fn lookup_vehicle_move<'a>(
+    cache: &'a mut Vec<(i32, Option<etgold_physics::VehicleMoveState>)>,
+    rendered: &[InterpolatedEntity],
+    vehicle_num: i32,
+) -> Option<&'a etgold_physics::VehicleMoveState> {
+    let idx = match cache.binary_search_by_key(&vehicle_num, |&(num, _)| num) {
+        Ok(idx) => idx,
+        Err(insert_at) => {
+            let mv = find_interpolated_by_num(rendered, vehicle_num)
+                .and_then(crate::vehicles::interpolated_vehicle_move);
+            cache.insert(insert_at, (vehicle_num, mv));
+            insert_at
+        }
+    };
+    cache[idx].1.as_ref()
+}
+
 /// Walk `CS_TAGCONNECTS` parents from `client_num` to find the root `ET_MOVER` (tank hull)
 /// carrying a mounted tank gunner (`EF_MOUNTEDTANK`), falling back to the direct `tagParent`.
 fn resolve_tag_mover(
@@ -34,10 +91,7 @@ fn resolve_tag_mover(
     let mut cur = state.tag_parents.get(&client_num).copied()?;
     let mut best = cur;
     for _ in 0..8 {
-        if entities
-            .iter()
-            .any(|e| e.number == cur && e.e_type == ET_MOVER)
-        {
+        if find_entity_by_num(entities, cur).is_some_and(|e| e.e_type == ET_MOVER) {
             best = cur;
         }
         let Some(&next) = state.tag_parents.get(&cur) else {
@@ -169,13 +223,26 @@ fn objective_near_print(
 impl CGameRuntime {
     /// Execute a single `cgame` frame directly against a [`ClipMap`] without needing a trait
     /// object wrapper (ergonomic helper for `etgold-client` ECS systems and tests).
-    #[allow(clippy::too_many_lines)]
     pub fn tick_frame(
         &mut self,
         clipmap: &ClipMap,
         input: CGameFrameInput,
     ) -> Result<CGameOutput, CGameError> {
         let mut out = CGameOutput::new();
+        self.tick_frame_into(clipmap, input, &mut out)?;
+        Ok(out)
+    }
+
+    /// Execute a single `cgame` frame directly into an existing [`CGameOutput`] buffer, clearing
+    /// it first so callers can reuse its `Vec` capacities across frames with zero heap churn.
+    #[allow(clippy::too_many_lines)]
+    pub fn tick_frame_into(
+        &mut self,
+        clipmap: &ClipMap,
+        input: CGameFrameInput,
+        out: &mut CGameOutput,
+    ) -> Result<(), CGameError> {
+        out.clear();
         let time = input.cg_time_ms;
 
         self.interpolator.advance_time_sub_ms(time, input.sub_ms);
@@ -325,7 +392,7 @@ impl CGameRuntime {
                     };
                     if let Some(path) = sound {
                         out.audio.push(CGameAudioEvent::Global {
-                            sound_path: path.to_owned(),
+                            sound_path: intern_arc_str(&mut self.frame_path_interner, path),
                             volume: 1.0,
                         });
                     }
@@ -373,25 +440,19 @@ impl CGameRuntime {
         // `WP_PLIERS` (50 ms `EV_FIRE_WEAPON`) cannot evict `EV_GENERAL_SOUND(GAMESOUND_WORLD_BUILD)`
         // or `EV_MG42_FIXED` from the 4-slot ring buffer before dispatch.
         for skipped in &skipped_snaps {
-            self.events.dispatch_authoritative_player_events(
-                &skipped.player_state,
-                &ev_ctx,
-                &mut out,
-            );
+            self.events
+                .dispatch_authoritative_player_events(&skipped.player_state, &ev_ctx, out);
         }
         if let Some(snap) = self.interpolator.snap() {
             self.events
-                .dispatch_authoritative_player_events(&snap.player_state, &ev_ctx, &mut out);
+                .dispatch_authoritative_player_events(&snap.player_state, &ev_ctx, out);
         }
         if predict_from_next_snap && let Some(next_snap) = self.interpolator.next_snap() {
-            self.events.dispatch_authoritative_player_events(
-                &next_snap.player_state,
-                &ev_ctx,
-                &mut out,
-            );
+            self.events
+                .dispatch_authoritative_player_events(&next_snap.player_state, &ev_ctx, out);
         }
         self.events
-            .dispatch_player_events(predicted_ps, &ev_ctx, &mut out);
+            .dispatch_player_events(predicted_ps, &ev_ctx, out);
         // Dispatch events from any intermediate snapshots skipped during a multi-snapshot advance
         // so single-snapshot `freeAfterEvent` entities (e.g. grenade/mine explosions) are never
         // missed across frame hitches.
@@ -405,18 +466,18 @@ impl CGameRuntime {
                         ent.pos.tr_base
                     };
                 self.events
-                    .dispatch_entity_events(ent, origin, &ev_ctx, &mut out);
+                    .dispatch_entity_events(ent, origin, &ev_ctx, out);
             }
             self.events.end_entity_frame();
         }
         let et_events = et_events_base(self.events.profile());
         // Tank hulls named by mounted-MG `script_mover`s (`density & 4` -> `effect3Time`).
-        let tank_hulls: Vec<i32> = interpolated
-            .iter()
-            .filter(|e| e.e_type == ET_MOVER && e.state.density & 4 != 0)
-            .map(|e| e.state.effect3_time)
-            .filter(|&n| n > 0)
-            .collect();
+        self.tank_hulls_scratch.clear();
+        for e in &interpolated {
+            if e.e_type == ET_MOVER && e.state.density & 4 != 0 && e.state.effect3_time > 0 {
+                self.tank_hulls_scratch.push(e.state.effect3_time);
+            }
+        }
         self.frame_looping.clear();
         self.frame_triggered_mines.clear();
         self.state.satchel_charge_origin = None;
@@ -424,7 +485,7 @@ impl CGameRuntime {
             .begin_entity_frame(self.interpolator.snap().map_or(time, |s| s.server_time));
         for ent in &interpolated {
             self.events
-                .dispatch_entity_events(&ent.state, ent.origin, &ev_ctx, &mut out);
+                .dispatch_entity_events(&ent.state, ent.origin, &ev_ctx, out);
 
             // `CG_Missile` (`cg_ents.c:1248-1254`): track the viewed player's planted satchel
             // via `s1->clientNum == cg.snap->ps.clientNum` so the detonator works both locally
@@ -448,7 +509,10 @@ impl CGameRuntime {
                         entity_num: ent.number,
                         channel: CHAN_WEAPON,
                         flags: 0,
-                        sound_path: "sound/weapons/landmine/mine_on.wav".to_owned(),
+                        sound_path: intern_arc_str(
+                            &mut self.frame_path_interner,
+                            "sound/weapons/landmine/mine_on.wav",
+                        ),
                         origin: Some(ent.origin),
                         volume: 1.0,
                         max_distance: crate::engine_api::SOUND_RANGE_DEFAULT,
@@ -460,27 +524,30 @@ impl CGameRuntime {
             // (temp-event entities reuse `loopSound` as event metadata, e.g. headshot).
             let (volume, range) = loop_sound_volume_range(ent);
             let server_loop = (ent.e_type < et_events && ent.state.loop_sound > 0)
-                .then(|| self.state.game_sound(ent.state.loop_sound))
+                .then(|| self.state.game_sound_arc(ent.state.loop_sound))
                 .flatten();
             // A moving tank plays its engine loop even before the map script starts it.
             let tank_loop = (ent.e_type == ET_MOVER)
                 .then(|| {
                     self.tank_engine.observe(
                         ent.number,
-                        tank_hulls.contains(&ent.number),
+                        self.tank_hulls_scratch.contains(&ent.number),
                         ent.origin,
-                        server_loop.map(|p| (p, volume)),
+                        server_loop.as_deref().map(|p| (p, volume)),
                         time,
                     )
                 })
                 .flatten();
-            if let Some((sound_path, volume)) =
-                tank_loop.or_else(|| server_loop.map(|p| (p, volume)))
-            {
+            let loop_entry = if let Some((tank_path, vol)) = tank_loop {
+                Some((intern_arc_str(&mut self.frame_path_interner, tank_path), vol))
+            } else {
+                server_loop.map(|p| (p, volume))
+            };
+            if let Some((sound_path, volume)) = loop_entry {
                 push_unique_entity(&mut self.frame_looping, ent.number);
                 out.audio.push(CGameAudioEvent::Looping {
                     entity_num: ent.number,
-                    sound_path: sound_path.to_owned(),
+                    sound_path,
                     origin: ent.origin,
                     volume,
                     range,
@@ -495,7 +562,7 @@ impl CGameRuntime {
                 push_unique_entity(&mut self.frame_looping, ent.number);
                 out.audio.push(CGameAudioEvent::Looping {
                     entity_num: ent.number,
-                    sound_path: sound_path.to_owned(),
+                    sound_path: intern_arc_str(&mut self.frame_path_interner, sound_path),
                     origin: ent.origin,
                     volume: 1.0,
                     range: SOUND_RANGE_DEFAULT,
@@ -507,7 +574,7 @@ impl CGameRuntime {
                 push_unique_entity(&mut self.frame_looping, ent.number);
                 out.audio.push(CGameAudioEvent::Looping {
                     entity_num: ent.number,
-                    sound_path: sound_path.to_owned(),
+                    sound_path: intern_arc_str(&mut self.frame_path_interner, sound_path),
                     origin: ent.origin,
                     volume,
                     range: SOUND_RANGE_DEFAULT,
@@ -524,7 +591,7 @@ impl CGameRuntime {
                 push_unique_entity(&mut self.frame_looping, ent.number);
                 out.audio.push(CGameAudioEvent::Looping {
                     entity_num: ent.number,
-                    sound_path: sound_path.to_owned(),
+                    sound_path: intern_arc_str(&mut self.frame_path_interner, sound_path),
                     origin: ent.origin,
                     volume: 1.0,
                     range: SOUND_RANGE_DEFAULT,
@@ -539,12 +606,12 @@ impl CGameRuntime {
                     .and_then(|i| self.speaker_next_ms.get(i).copied().flatten())
                     .is_none_or(|next| time >= next);
                 if due {
-                    if let Some(sound_path) = self.state.game_sound(ent.state.event_parm) {
+                    if let Some(sound_path) = self.state.game_sound_arc(ent.state.event_parm) {
                         out.audio.push(CGameAudioEvent::ChannelSound {
                             entity_num: ent.number,
                             channel: CHAN_ITEM,
                             flags: 0,
-                            sound_path: sound_path.to_owned(),
+                            sound_path,
                             origin: Some(ent.origin),
                             volume: 1.0,
                             max_distance: crate::engine_api::SOUND_RANGE_DEFAULT,
@@ -567,9 +634,8 @@ impl CGameRuntime {
         // `CG_AddSoundWeapon` for the local or followed player (`cg.predictedPlayerEntity` is
         // omitted from the snapshot's entity list).
         if predicted_entity_visible(predicted_ps, self.state.game_profile)
-            && !interpolated
-                .iter()
-                .any(|e| e.number == predicted_ps.client_num && e.e_type == ET_PLAYER)
+            && !find_interpolated_by_num(&interpolated, predicted_ps.client_num)
+                .is_some_and(|e| e.e_type == ET_PLAYER)
             && let Some(sound_path) = held_weapon_loop_sound(
                 &self.weapon_assets,
                 predicted_ps.weapon,
@@ -579,7 +645,7 @@ impl CGameRuntime {
             push_unique_entity(&mut self.frame_looping, predicted_ps.client_num);
             out.audio.push(CGameAudioEvent::Looping {
                 entity_num: predicted_ps.client_num,
-                sound_path: sound_path.to_owned(),
+                sound_path: intern_arc_str(&mut self.frame_path_interner, sound_path),
                 origin: predicted_ps.origin,
                 volume: 1.0,
                 range: SOUND_RANGE_DEFAULT,
@@ -724,9 +790,7 @@ impl CGameRuntime {
         // `CG_CalcViewValues`: camera pose, FOV, zoom and mouse sensitivity.
         let viewlock_target = (predicted_ps.viewlocked != 0)
             .then(|| {
-                interpolated
-                    .iter()
-                    .find(|e| e.number == predicted_ps.viewlocked_ent_num)
+                find_interpolated_by_num(&interpolated, predicted_ps.viewlocked_ent_num)
                     .map(|e| e.origin)
             })
             .flatten();
@@ -850,7 +914,10 @@ impl CGameRuntime {
         if view.underwater {
             out.audio.push(CGameAudioEvent::Looping {
                 entity_num: UNDERWATER_LOOP_ENTITY,
-                sound_path: "sound/player/underwater.wav".to_owned(),
+                sound_path: intern_arc_str(
+                    &mut self.frame_path_interner,
+                    "sound/player/underwater.wav",
+                ),
                 origin: view.origin,
                 volume: 1.0,
                 range: crate::engine_api::SOUND_RANGE_DEFAULT,
@@ -904,11 +971,12 @@ impl CGameRuntime {
             } else {
                 WeaponId::from_i32(predicted_ps.weapon).unwrap_or(WeaponId::None)
             };
-            let model_path = if emitted_weapon == WeaponId::None {
-                String::new()
+            let path = if emitted_weapon == WeaponId::None {
+                ""
             } else {
-                emitted_weapon.def().viewmodel_path.to_owned()
+                emitted_weapon.def().viewmodel_path
             };
+            let model_path = intern_arc_str(&mut self.frame_path_interner, path);
             out.render.push(CGameRenderEvent::ViewModelUpdate {
                 weapon: emitted_weapon,
                 model_path,
@@ -931,21 +999,32 @@ impl CGameRuntime {
                 e_type: ET_PLAYER,
             });
         }
+        self.frame_vehicle_moves_scratch.clear();
         for ent in &interpolated {
             let model_path = if ent.model_index > 0 {
-                self.state
-                    .model_path(ent.model_index as usize)
-                    .map(str::to_owned)
+                self.state.model_path_arc(ent.model_index as usize)
             } else {
                 None
             };
             // Seated vehicle crew (#58) ride the interpolated hull's seat; crew inside an
-            // armoured hull are hidden.
+            // armoured hull are hidden. Decoded vehicle poses are cached per entity for the
+            // frame so a full truck decodes `VehicleNetState` once instead of once per passenger.
             let mut origin = ent.origin;
             if ent.e_type == ET_PLAYER
-                && let Some(seat) = crate::vehicles::seated_crew_pose(ent, &interpolated)
+                && let Some(binding) = etgold_net::decode_entity_vehicle_seat(&ent.state)
+                && let Some(vehicle) = lookup_vehicle_move(
+                    &mut self.frame_vehicle_moves_scratch,
+                    &interpolated,
+                    binding.vehicle_entity_num,
+                )
+                && let Some(seat) = etgold_physics::vehicle_spec(vehicle.vehicle_type)
+                    .seats
+                    .get(usize::from(binding.seat_index))
             {
-                match seat {
+                if !seat.exposed {
+                    continue;
+                }
+                match etgold_physics::vehicle_seat_world_transform(vehicle, binding.seat_index) {
                     Some(pose) => origin = pose.origin,
                     None => continue,
                 }
@@ -981,9 +1060,9 @@ impl CGameRuntime {
                 intensity: light.intensity,
                 radius: DLIGHT_STYLE_RADIUS,
             });
-            if let Some(sound_path) = light.sound.and_then(|i| self.state.game_sound(i)) {
+            if let Some(sound_path) = light.sound.and_then(|i| self.state.game_sound_arc(i)) {
                 out.audio.push(CGameAudioEvent::Spatial {
-                    sound_path: sound_path.to_owned(),
+                    sound_path,
                     origin: ent.origin,
                     entity_num: Some(ent.number),
                     volume: 1.0,
@@ -1001,9 +1080,9 @@ impl CGameRuntime {
             self.state.record_kill_feed(&out.kill_feed);
         }
 
-        self.update_territory_after_frame(&mut out);
+        self.update_territory_after_frame(out);
         self.latest_entities = interpolated;
-        Ok(out)
+        Ok(())
     }
 }
 

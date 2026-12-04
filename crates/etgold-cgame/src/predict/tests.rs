@@ -1224,6 +1224,57 @@ fn mover_carry_uses_rendered_pose_across_spline_node_transition() {
     assert!(((step.1.0 - step.0.0) - Vec3::new(1.0, 0.0, 0.0)).length() < 1e-3);
 }
 
+#[test]
+fn cached_mover_mask_tracks_native_bmodel_entities_at_or_above_1024() {
+    let cm = ClipMap::empty();
+    let bmodel = |number: i32| EntityState {
+        number,
+        e_type: ET_MOVER,
+        solid: SOLID_BMODEL,
+        modelindex: 2,
+        ..EntityState::default()
+    };
+    let entities = [bmodel(1024), bmodel(4095), bmodel(8191)];
+    let mut predictor = PredictionState::default();
+    assert!(predictor.update_mover_cache(&entities, 1000, 0));
+    assert!(!predictor.cached_mover_has_extra);
+    for num in [1024_usize, 4095, 8191] {
+        assert_ne!(
+            predictor.cached_mover_mask[num >> 6] & (1u64 << (num & 63)),
+            0,
+            "mover {num} must be indexed directly in cached_mover_mask"
+        );
+    }
+
+    // Running prediction with overlapping dynamic colliders >= 1024 shadows them via the bitmask.
+    let ps = standing_player_state(Vec3::new(0.0, 0.0, 24.0), 1000);
+    predictor.record_usercmd(idle_cmd(1008));
+    let frame = PredictionFrame {
+        physics_time: 1000,
+        cg_time: 1008,
+        entities: &entities,
+    };
+    let dynamic = [
+        DynamicEntityCollider::TempBox {
+            entity_num: 4095,
+            mins: Vec3::splat(-16.0),
+            maxs: Vec3::splat(16.0),
+            contents: 1,
+        },
+        DynamicEntityCollider::TempBox {
+            entity_num: 4096,
+            mins: Vec3::splat(-16.0),
+            maxs: Vec3::splat(16.0),
+            contents: 1,
+        },
+    ];
+    let _ = predictor.predict(&ps, &frame, &cm, &dynamic);
+    // Out-of-range entity numbers still fall back safely to `cached_mover_has_extra`.
+    let extra_entities = [bmodel(NATIVE_MAX_GENTITIES as i32)];
+    assert!(predictor.update_mover_cache(&extra_entities, 1050, 0));
+    assert!(predictor.cached_mover_has_extra);
+}
+
 /// Replace / add colliders for solid brush-model entities (`SOLID_BMODEL`, any `eType`)
 /// positioned at `time`: `CG_ClipMoveToEntities` evaluates their `currentState` trajectories at
 /// `cg.physicsTime`, while boxes keep their interpolated origin. Entities `CG_BuildSolidList`

@@ -112,7 +112,7 @@ fn cgame_events_map_to_channel_sounds() {
         entity_num: 3,
         channel: etgold_cgame::CHAN_WEAPON,
         flags: etgold_cgame::SND_CUTOFF_ALL,
-        sound_path: String::new(),
+        sound_path: "".into(),
         origin: None,
         volume: 1.0,
         max_distance: 900.0,

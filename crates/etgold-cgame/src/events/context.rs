@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::{Arc, LazyLock};
 
 use etgold_physics::{ClipMap, GameProfile};
 use glam::Vec3;
@@ -112,6 +113,14 @@ const CACHED_GAME_SOUNDS: [&str; GAMESOUND_MAX as usize] = [
     "sound/world/mg_constructed.wav",
 ];
 
+static CACHED_GAME_SOUND_ARCS: LazyLock<[Option<Arc<str>>; GAMESOUND_MAX as usize]> =
+    LazyLock::new(|| {
+        std::array::from_fn(|i| {
+            let s = CACHED_GAME_SOUNDS[i];
+            (!s.is_empty()).then(|| Arc::from(s))
+        })
+    });
+
 /// `CG_GetGameSound(index)`: the sound (file or `.sounds` script name) of a game sound index.
 /// ET:Legacy servers number the `GAMESOUND_MAX` cached sounds first (`G_SoundIndex` adds
 /// it); vanilla 2.60b indexes `CS_SOUNDS` directly.
@@ -131,6 +140,36 @@ pub fn game_sound(sounds: &[Option<String>], legacy: bool, index: i32) -> Option
         .and_then(|i| sounds.get(i))
         .and_then(Option::as_deref)
         .filter(|s| !s.is_empty())
+}
+
+/// Zero-allocation [`game_sound`] variant returning a cached `Arc<str>` from `sound_arcs` (or the
+/// static `GAMESOUND_*` cache), falling back to `Arc::from` if `sounds` was mutated directly.
+#[must_use]
+pub(crate) fn game_sound_arc(
+    sounds: &[Option<String>],
+    sound_arcs: &[Option<Arc<str>>],
+    legacy: bool,
+    index: i32,
+) -> Option<Arc<str>> {
+    let slot = if legacy {
+        if (0..GAMESOUND_MAX).contains(&index) {
+            return CACHED_GAME_SOUND_ARCS[index as usize].clone();
+        }
+        index - GAMESOUND_MAX
+    } else {
+        index
+    };
+    let idx = usize::try_from(slot).ok()?;
+    let expected = sounds
+        .get(idx)
+        .and_then(Option::as_deref)
+        .filter(|s| !s.is_empty())?;
+    if let Some(cached) = sound_arcs.get(idx).and_then(Option::as_ref)
+        && cached.as_ref() == expected
+    {
+        return Some(Arc::clone(cached));
+    }
+    Some(Arc::from(expected))
 }
 
 impl EventContext<'_> {
@@ -169,9 +208,12 @@ impl EventContext<'_> {
         }
         (i32::from(MAX_CLIENTS)..i32::from(MAX_CLIENTS_NATIVE)).contains(&entity_num)
             && (self.players.contains_key(&entity_num)
-                || self
-                    .entities
-                    .iter()
-                    .any(|e| e.number == entity_num && e.e_type == ET_PLAYER))
+                || match self.entities.binary_search_by_key(&entity_num, |e| e.number) {
+                    Ok(idx) => self.entities[idx].e_type == ET_PLAYER,
+                    Err(_) => self
+                        .entities
+                        .iter()
+                        .any(|e| e.number == entity_num && e.e_type == ET_PLAYER),
+                })
     }
 }

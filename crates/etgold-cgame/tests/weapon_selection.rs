@@ -558,7 +558,7 @@ fn assert_single_local_no_ammo_cue(audio: &[CGameAudioEvent], client_num: i32) {
             assert_eq!(*entity_num, client_num);
             assert_eq!(*channel, CHAN_WEAPON);
             assert_eq!(*origin, None, "selection cue must be local/non-spatial");
-            assert_eq!(sound_path, DEFAULT_NO_AMMO_SOUND);
+            assert_eq!(sound_path.as_ref(), DEFAULT_NO_AMMO_SOUND);
         }
         other => panic!("expected local ChannelSound cue, got {other:?}"),
     }
@@ -732,7 +732,7 @@ fn automatic_probes_stay_silent_and_actual_dry_fire_remains_audible() {
                 channel: CHAN_AUTO,
                 sound_path,
                 ..
-            } if sound_path == DEFAULT_NO_AMMO_SOUND
+            } if sound_path.as_ref() == DEFAULT_NO_AMMO_SOUND
         )),
         "actual EV_NOAMMO dry-fire sound must remain audible when cg_weapSwitchNoAmmoSounds=0, \
          got {:?}",
