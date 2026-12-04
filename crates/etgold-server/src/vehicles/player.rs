@@ -55,6 +55,16 @@ pub(in crate::vehicles) const PASSENGER_WEAPON_INTERVAL_MS: i32 = 50;
 /// wave (`host/reinforce.rs`).
 pub(in crate::vehicles) const DEATH_RESPAWN_LOCK_MS: i32 = 800;
 
+/// Horizontal distance (units) a freshly spawned player may drift from the spawn point (landing,
+/// spawn nudges) before they count as having moved off it, closing the provisional re-equip
+/// window ([`NativePlayer::can_reequip_in_place`]).
+pub(in crate::vehicles) const REEQUIP_SPAWN_RADIUS: f32 = 16.0;
+
+/// `g_voiceChatsAllowed` default: voice chats allowed per 30 s (`G_Voice` squelch).
+pub(in crate::vehicles) const DEFAULT_VOICE_CHATS_ALLOWED: i32 = 4;
+/// `G_Voice` squelch ceiling (ms): at or above it further voice chats are ignored.
+pub(in crate::vehicles) const VOICE_CHAT_SQUELCH_MS: i32 = 30_000;
+
 pub(in crate::vehicles) fn parse_player_class(raw: &str) -> Option<i32> {
     let c = raw.trim();
     if c.eq_ignore_ascii_case("soldier") || c.eq_ignore_ascii_case("s") || c == "0" {
@@ -355,6 +365,13 @@ pub(in crate::vehicles) struct NativePlayer {
     pub primary_weapon: i32,
     pub secondary_weapon: i32,
     pub fired_since_spawn: bool,
+    /// Where the current life spawned (`ClientSpawn` origin).
+    pub spawn_origin: Vec3,
+    /// The player walked more than [`REEQUIP_SPAWN_RADIUS`] off [`Self::spawn_origin`] this life.
+    pub moved_since_spawn: bool,
+    /// `ent->voiceChatSquelch` / `voiceChatPreviousTime` (`G_Voice` spam protection).
+    pub voice_squelch_ms: i32,
+    pub voice_prev_ms: i32,
     pub es_event_sequence: i32,
     pub es_events: [i32; MAX_PS_EVENTS],
     pub es_event_parms: [i32; MAX_PS_EVENTS],
@@ -382,6 +399,7 @@ impl NativePlayer {
         now: i32,
         aim: Vec3,
     ) -> Self {
+        let spawn_origin = pm_ps.origin;
         Self {
             pm_ps,
             wire_ps,
@@ -403,6 +421,10 @@ impl NativePlayer {
             primary_weapon: 0,
             secondary_weapon: 0,
             fired_since_spawn: false,
+            spawn_origin,
+            moved_since_spawn: false,
+            voice_squelch_ms: 0,
+            voice_prev_ms: now,
             es_event_sequence: 0,
             es_events: [0; MAX_PS_EVENTS],
             es_event_parms: [0; MAX_PS_EVENTS],
@@ -424,16 +446,27 @@ impl NativePlayer {
         }
     }
 
-    /// Only the provisional auto-assigned loadout from `client_begin` may be swapped in place
-    /// (the join flow's first pick, standing in for ET's spectator -> team spawn). Once the
-    /// player has picked a team/class or fired, `Cmd_Team_f` semantics apply: the class and
-    /// weapons only latch (`sess.latchPlayerType`) and take effect at the next spawn.
+    /// ET:Legacy `Cmd_Team_f` never re-equips a living player: the class and weapons only latch
+    /// (`sess.latchPlayerType`) and take effect at the next spawn. The one ETGold exception is the
+    /// provisional auto-assigned loadout `client_begin` gives clients that skip the spectator
+    /// start (bots, map changes): its first pick may swap in place, but only while the player is
+    /// still standing on the spawn point having neither moved off it nor fired.
     pub(in crate::vehicles) const fn can_reequip_in_place(&self) -> bool {
         !self.spectator
             && self.health > 0
             && self.seat.is_none()
             && !self.has_chosen_team
             && !self.fired_since_spawn
+            && !self.moved_since_spawn
+    }
+
+    /// Close the re-equip window once the player has walked off the spawn point (horizontal
+    /// distance, so landing on the floor after the spawn drop does not count).
+    pub(in crate::vehicles) fn note_spawn_movement(&mut self) {
+        let drift = (self.pm_ps.origin - self.spawn_origin).truncate().length();
+        if drift > REEQUIP_SPAWN_RADIUS {
+            self.moved_since_spawn = true;
+        }
     }
 
     pub(in crate::vehicles) fn push_entity_event(&mut self, event: i32, parm: i32) {
@@ -499,6 +532,8 @@ impl NativePlayer {
         self.health = 100;
         self.respawn_at_ms = 0;
         self.seat = None;
+        self.spawn_origin = origin;
+        self.moved_since_spawn = false;
         self.pm_ps.pm_type = PmType::Normal;
         self.pm_ps.pm_flags = PmFlags::empty();
         self.pm_ps.pm_time = 0;

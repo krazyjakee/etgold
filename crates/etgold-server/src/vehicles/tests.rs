@@ -39,6 +39,7 @@ use crate::interest::{
 
 mod anim_flow;
 mod engineer_flow;
+mod join_chat_flow;
 mod ordnance_flow;
 mod reinforce_flow;
 mod world_effects;
@@ -1008,7 +1009,7 @@ fn enter_repair_los_engineer_ceiling_exit_wreck_lethality_pad_chat_and_team_swit
         bridge
             .server_commands
             .iter()
-            .any(|(dst, line)| *dst == -1 && line.contains("chat \"Player0: hello arena\""))
+            .any(|(dst, line)| *dst == -1 && line == "chat \"^7Player0^7: ^2hello arena\" 0")
     );
 
     bridge.server_commands.clear();
@@ -1018,7 +1019,7 @@ fn enter_repair_los_engineer_ceiling_exit_wreck_lethality_pad_chat_and_team_swit
         bridge
             .server_commands
             .iter()
-            .any(|(dst, line)| *dst == 2 && line.contains("tchat \"Player0: push east\""))
+            .any(|(dst, line)| *dst == 2 && line.starts_with("tchat \"^5push east\" 0 "))
     );
     assert!(
         !bridge.server_commands.iter().any(|(dst, _)| *dst == 1),

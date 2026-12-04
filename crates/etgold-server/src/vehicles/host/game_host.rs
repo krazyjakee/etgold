@@ -117,11 +117,19 @@ impl GameHost for NativeVehicleGameHost {
     fn client_connect(
         &mut self,
         client_num: i32,
-        _first_time: bool,
+        first_time: bool,
         is_bot: bool,
         _engine: &mut dyn GameEngineBridge,
     ) -> Result<Option<String>, ServerError> {
         self.votes.set_bot_client(client_num, is_bot);
+        // `G_InitSessionData`: a fresh human connection starts as a spectator. Bots join their
+        // team straight away (`team <t> <class>` right after `client_begin`), and a reconnect /
+        // map change keeps the provisional team assignment.
+        if is_bot {
+            self.spectator_joins.remove(&client_num);
+        } else if first_time {
+            self.spectator_joins.insert(client_num);
+        }
         Ok(None)
     }
 
@@ -164,6 +172,15 @@ impl GameHost for NativeVehicleGameHost {
         wire_ps.persistant[7] = -1;
 
         let mut player = NativePlayer::new(pm_ps, wire_ps, team, now, target_angles);
+        if self.spectator_joins.remove(&client_num) {
+            // g_client.c:ClientBegin for `TEAM_SPECTATOR`: a free-flying spectator, published
+            // as team 3 so cgame opens the limbo / team menu (the client's join flow) for the
+            // first `team` pick, which then waits in limbo for that team's reinforcement wave.
+            player.become_spectator();
+            publish_player_info(engine, client_num, &player);
+            self.players.insert(client_num, player);
+            return Ok(());
+        }
         player.spawn_at(spawn_origin, target_angles, delta_wire, delta_deg);
         publish_player_info(engine, client_num, &player);
         self.players.insert(client_num, player);
@@ -190,6 +207,7 @@ impl GameHost for NativeVehicleGameHost {
         let world = engine.collision_world();
         self.exit_vehicle(client_num, world);
         self.players.remove(&client_num);
+        self.spectator_joins.remove(&client_num);
         // `ClientDisconnect`: only landmines and satchels fade; planted dynamite, grenades,
         // fire-support strikes and packs outlive their owner.
         self.ordnance.remove_owned(client_num, self.last_frame_time);
