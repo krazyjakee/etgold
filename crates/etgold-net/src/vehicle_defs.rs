@@ -143,7 +143,8 @@ pub const fn vehicle_def_id_to_wire_u8(def_id: u16) -> Option<u8> {
 #[must_use]
 pub const fn vehicle_def_id_from_wire_u8(wire_id: u8) -> Option<u16> {
     if wire_id >= 1 && (wire_id as usize) <= MAX_WIRE_VEHICLE_DEFS {
-        Some(u16::from(wire_id - 1))
+        // `u16::from` is not callable in a `const fn`; widening `u8 -> u16` is lossless.
+        Some((wire_id - 1) as u16)
     } else {
         None
     }
