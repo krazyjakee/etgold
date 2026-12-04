@@ -3139,7 +3139,10 @@ fallback_path = "textures/terrain/grass.tga"
         for bad in [0.0, 31.0, 4097.0, f32::NAN, f32::INFINITY, -256.0] {
             let mut m = sample_manifest();
             m.materials[0].uv_world_size = Some(bad);
-            assert!(matches!(m.validate(), Err(EgwError::OutOfBounds(_))), "{bad}");
+            assert!(
+                matches!(m.validate(), Err(EgwError::OutOfBounds(_))),
+                "{bad}"
+            );
         }
 
         let toml = "name = \"grass\"\nfallback_path = \"textures/terrain/grass.tga\"\n";

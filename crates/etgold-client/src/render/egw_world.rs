@@ -1544,7 +1544,10 @@ fn material_uv_world_size(mat_ref: &EgwMaterialRef) -> Option<f32> {
         );
         return None;
     }
-    let clamped = size.clamp(MIN_EGW_MATERIAL_UV_WORLD_SIZE, MAX_EGW_MATERIAL_UV_WORLD_SIZE);
+    let clamped = size.clamp(
+        MIN_EGW_MATERIAL_UV_WORLD_SIZE,
+        MAX_EGW_MATERIAL_UV_WORLD_SIZE,
+    );
     if clamped != size {
         tracing::warn!(
             material = %mat_ref.name,
@@ -2128,7 +2131,10 @@ fn resolve_tile_material(
         });
         let primary_index = channel_layers.iter().position(Option::is_some).unwrap_or(0);
         let style = TerrainTileStyle {
-            uv_repeat: layer_repeats.get(primary_index).copied().unwrap_or(default_repeat),
+            uv_repeat: layer_repeats
+                .get(primary_index)
+                .copied()
+                .unwrap_or(default_repeat),
             tangents: has_normal,
             biome_tint: primary.diffuse_tex.is_none(),
         };
