@@ -281,7 +281,7 @@ fn custom_test_world(entity_string: &str, brushes: Vec<EgwCollisionBrush>) -> Eg
         resolution: res,
         min_z: -64.0,
         max_z: 64.0,
-        height_path: "maps/tank_arena/tile_0.ehf".to_owned(),
+        height_path: "maps/vehicle_test/tile_0.ehf".to_owned(),
         splat_path: None,
         surface_flags: 0,
         material_layers: Vec::new(),
@@ -296,7 +296,7 @@ fn custom_test_world(entity_string: &str, brushes: Vec<EgwCollisionBrush>) -> Eg
     };
     let manifest = EgwManifest {
         version: EGW_FORMAT_VERSION,
-        name: "tank_arena".to_owned(),
+        name: "vehicle_test".to_owned(),
         world_mins: [-4096.0, -4096.0, -64.0],
         world_maxs: [4096.0, 4096.0, 1024.0],
         navmesh_path: None,
@@ -320,7 +320,7 @@ fn custom_test_world(entity_string: &str, brushes: Vec<EgwCollisionBrush>) -> Eg
     EgwCollisionWorld::from_manifest(&manifest, vec![EgwHeightfieldData::new(tile, data)])
 }
 
-fn tank_arena_test_world() -> EgwCollisionWorld {
+fn vehicle_test_world() -> EgwCollisionWorld {
     let entity_string = r#"
 {
 "classname" "team_CTF_redspawn"
@@ -354,7 +354,7 @@ fn tank_arena_test_world() -> EgwCollisionWorld {
 
 #[test]
 fn multi_crew_tank_truck_combat_repair_wreck_and_los_exposed_occupants() {
-    let mut bridge = TestBridge::new(tank_arena_test_world());
+    let mut bridge = TestBridge::new(vehicle_test_world());
     let mut host = test_host();
     host.init(0, 42, false, &mut bridge).expect("init");
     assert_eq!(host.vehicles().len(), 2);
@@ -476,7 +476,7 @@ fn multi_crew_tank_truck_combat_repair_wreck_and_los_exposed_occupants() {
 
 #[test]
 fn client_begin_seeds_clocks_from_level_time_not_process_uptime() {
-    let mut bridge = TestBridge::new(tank_arena_test_world());
+    let mut bridge = TestBridge::new(vehicle_test_world());
     bridge.now_ms = 600_000;
 
     let mut host = test_host();
@@ -763,7 +763,7 @@ fn hitscan_hits_exposed_truck_bed_passenger_past_solid_hull_and_unseated_infantr
 
 #[test]
 fn top_mg_steps_without_driver_packets_clock_reconciles_and_cooldowns_use_server_time() {
-    let mut bridge = TestBridge::new(tank_arena_test_world());
+    let mut bridge = TestBridge::new(vehicle_test_world());
     let mut host = test_host();
     host.init(0, 1, false, &mut bridge).expect("init");
     for cid in [0, 2, 4] {
@@ -1040,7 +1040,7 @@ fn enter_repair_los_engineer_ceiling_exit_wreck_lethality_pad_chat_and_team_cool
 
 #[test]
 fn o1_lookup_sleep_gate_cs_players_ext_and_gamehost_trait_hooks() {
-    let mut bridge = TestBridge::new(tank_arena_test_world());
+    let mut bridge = TestBridge::new(vehicle_test_world());
     let mut host = test_host();
     host.init(0, 1, false, &mut bridge).expect("init");
 
@@ -1100,7 +1100,7 @@ fn o1_lookup_sleep_gate_cs_players_ext_and_gamehost_trait_hooks() {
 
 #[test]
 fn territory_preferred_spawn_rally_consumption_and_cutoff_resupply_blocking() {
-    let mut bridge = TestBridge::new(tank_arena_test_world());
+    let mut bridge = TestBridge::new(vehicle_test_world());
     let mut host = test_host();
     host.init(0, 1, false, &mut bridge).expect("init");
     host.client_begin(0, &mut bridge).expect("client 0");

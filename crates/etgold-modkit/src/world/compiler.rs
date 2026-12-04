@@ -18,7 +18,6 @@ use super::entities::{
     parse_territory_capture_point_entity, parse_territory_link_entity,
     parse_territory_region_entity, parse_worldspawn_metadata,
 };
-use super::tank_arena::compile_tank_arena;
 use crate::trenchbroom::{
     DEFAULT_PREVIEW_RESOLUTION, MapBrush, TerrainPreviewTile, build_multi_tile_terrain_preview_glb,
     parse_trenchbroom_map,
@@ -134,7 +133,7 @@ impl HeightfieldTileInput {
 /// Complete compilation inputs for [`compile_world`].
 #[derive(Debug, Clone)]
 pub struct WorldCompileInput {
-    /// Map stem (e.g. `"tank_arena"`).
+    /// Map stem (e.g. `"iron_valley"`).
     pub name: String,
     /// Optional TrenchBroom `.map` source text (for `col_*` hulls, inline `*N` models, entities).
     pub trenchbroom_map: Option<String>,
@@ -787,8 +786,8 @@ pub fn write_compiled_world_pk3(
 }
 
 /// Built-in procedurally generated ETGold Worlds that `etgold-modkit build` compiles from a
-/// map directory without a `pack.toml` (e.g. `maps/tank_arena`).
-pub const BUILTIN_WORLDS: &[&str] = &["tank_arena", "iron_valley"];
+/// map directory without a `pack.toml` (e.g. `maps/iron_valley`).
+pub const BUILTIN_WORLDS: &[&str] = &["iron_valley"];
 
 /// Compile the built-in world named by `pack_dir`'s last path component into
 /// `<out_dir>/<name>.pk3`; `None` when `pack_dir` does not name a built-in world.
@@ -801,7 +800,6 @@ pub fn build_builtin_world(
         return None;
     }
     let compiled = match name {
-        "tank_arena" => compile_tank_arena(),
         "iron_valley" => crate::showcase::compile_iron_valley_from(Some(pack_dir)),
         _ => return None,
     };

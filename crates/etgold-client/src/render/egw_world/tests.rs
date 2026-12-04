@@ -90,8 +90,8 @@ fn cover_brush_hulls_are_closed_with_outward_faces() {
         assert!(normal.dot(face_center - center) > 0.0, "face points inward");
     }
 
-    // Brushes far from the world origin (Iron Valley bastions / blast walls, Tank Arena
-    // walls) must keep every face (#83): closed, outward, and spanning their whole bounds.
+    // Brushes far from the world origin (e.g. Iron Valley bastions / blast walls) must keep
+    // every face (#83): closed, outward, and spanning their whole bounds.
     let assert_closed_hull = |brush: &etgold_bsp::EgwCollisionBrush, faces: usize| {
         let mesh = brush_mesh(brush).expect("off-origin hull");
         let tris = triangles(&mesh);

@@ -494,13 +494,13 @@ mod tests {
             map_names_from_paths(&[
                 "maps/oasis.bsp",
                 "maps/Goldrush.bsp",
-                "maps/tank_arena.egw",
+                "maps/iron_valley.egw",
                 "maps/oasis.bsp"
             ]),
             vec![
                 "goldrush".to_owned(),
-                "oasis".to_owned(),
-                "tank_arena".to_owned()
+                "iron_valley".to_owned(),
+                "oasis".to_owned()
             ]
         );
         let script = "{\n name \"North Africa\"\n shortname \"cmpgn_northafrica\"\n maps \"oasis;battery\"\n}\n";
