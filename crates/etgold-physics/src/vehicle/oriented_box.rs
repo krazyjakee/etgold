@@ -134,6 +134,113 @@ impl OrientedBox {
         }
         (out, count)
     }
+
+    /// Sweep the axial box `[mins, maxs]` (or upright capsule when `capsule` is `true`) from
+    /// `start` to `end` against this precomputed oriented box.
+    ///
+    /// Identical to [`trace_oriented_box`] without recomputing the box axes from Euler angles.
+    #[must_use]
+    pub fn trace(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        contents: u32,
+        capsule: bool,
+    ) -> TraceResult {
+        let mut trace = TraceResult::clear(end);
+        let finite_mover =
+            start.is_finite() && end.is_finite() && mins.is_finite() && maxs.is_finite();
+        if contents == 0 || !finite_mover {
+            return trace;
+        }
+
+        // Sweep the mover's centre point against the Minkowski sum expressed as plane offsets.
+        let offset = (mins + maxs) * 0.5;
+        let half = ((maxs - mins) * 0.5).abs();
+        let sphere = capsule.then(|| TraceSphere::from_symmetric_size(half));
+        let mover_radius = |n: Vec3| -> f32 {
+            sphere.map_or_else(
+                || half.x * n.x.abs() + half.y * n.y.abs() + half.z * n.z.abs(),
+                |s| s.radius + s.offset.z.abs() * n.z.abs(),
+            )
+        };
+        let start_c = start + offset;
+        let end_c = end + offset;
+
+        let (axes, axis_count) = self.separating_axes();
+        let mut enter_frac = -1.0_f32;
+        let mut leave_frac = 1.0_f32;
+        let mut clip: Option<(Vec3, f32)> = None;
+        let mut getout = false;
+        let mut startout = false;
+        // Signed distance to the nearest face (negative = penetration depth) at start / end.
+        let mut start_depth = f32::NEG_INFINITY;
+        let mut end_depth = f32::NEG_INFINITY;
+
+        for &axis in &axes[..axis_count] {
+            for normal in [axis, -axis] {
+                let hull_dist = self.support(normal);
+                let dist = hull_dist + mover_radius(normal);
+                let d1 = start_c.dot(normal) - dist;
+                let d2 = end_c.dot(normal) - dist;
+                start_depth = start_depth.max(d1);
+                end_depth = end_depth.max(d2);
+
+                if d2 > 0.0 {
+                    getout = true;
+                }
+                if d1 > 0.0 {
+                    startout = true;
+                }
+                if d1 > 0.0 && (d2 >= SURFACE_CLIP_EPSILON || d2 >= d1) {
+                    return trace;
+                }
+                if d1 <= 0.0 && d2 <= 0.0 {
+                    continue;
+                }
+                if d1 > d2 {
+                    let f = ((d1 - SURFACE_CLIP_EPSILON) / (d1 - d2)).max(0.0);
+                    if f > enter_frac {
+                        enter_frac = f;
+                        clip = Some((normal, hull_dist));
+                    }
+                } else {
+                    let f = ((d1 + SURFACE_CLIP_EPSILON) / (d1 - d2)).min(1.0);
+                    if f < leave_frac {
+                        leave_frac = f;
+                    }
+                }
+            }
+        }
+
+        if !startout {
+            trace.start_solid = true;
+            // A mover that starts inside the hull (a vehicle drove into a standing player, a hull
+            // bobbing on its suspension under a rider, or two hulls respawned overlapping) may
+            // move along or out of it but never deeper, so nobody stays stuck inside a vehicle
+            // (#87). Position tests (`start == end`) stay solid.
+            if !getout && (start == end || end_depth < start_depth - INSIDE_DEPTH_EPSILON) {
+                trace.all_solid = true;
+                trace.fraction = 0.0;
+                trace.contents = contents;
+            }
+            trace.end_pos = start + (end - start) * trace.fraction;
+            return trace;
+        }
+
+        if enter_frac < leave_frac && enter_frac > -1.0 && enter_frac < trace.fraction {
+            trace.fraction = enter_frac.max(0.0);
+            if let Some((normal, dist)) = clip {
+                trace.plane_normal = normal;
+                trace.plane_dist = dist;
+            }
+            trace.contents = contents;
+            trace.end_pos = start + (end - start) * trace.fraction;
+        }
+        trace
+    }
 }
 
 /// Tight world-space AABB `(mins, maxs)` of local bounds `[mins, maxs]` placed at `origin` and
@@ -188,99 +295,13 @@ pub fn trace_oriented_box(
     contents: u32,
     capsule: bool,
 ) -> TraceResult {
-    let mut trace = TraceResult::clear(end);
-    let finite_mover = start.is_finite() && end.is_finite() && mins.is_finite() && maxs.is_finite();
-    if contents == 0 || !finite_mover {
-        return trace;
+    if contents == 0 {
+        return TraceResult::clear(end);
     }
     let Some(obb) = OrientedBox::new(box_origin, box_angles_deg, box_mins, box_maxs) else {
-        return trace;
+        return TraceResult::clear(end);
     };
-
-    // Sweep the mover's centre point against the Minkowski sum expressed as plane offsets.
-    let offset = (mins + maxs) * 0.5;
-    let half = ((maxs - mins) * 0.5).abs();
-    let sphere = capsule.then(|| TraceSphere::from_symmetric_size(half));
-    let mover_radius = |n: Vec3| -> f32 {
-        sphere.map_or_else(
-            || half.x * n.x.abs() + half.y * n.y.abs() + half.z * n.z.abs(),
-            |s| s.radius + s.offset.z.abs() * n.z.abs(),
-        )
-    };
-    let start_c = start + offset;
-    let end_c = end + offset;
-
-    let (axes, axis_count) = obb.separating_axes();
-    let mut enter_frac = -1.0_f32;
-    let mut leave_frac = 1.0_f32;
-    let mut clip: Option<(Vec3, f32)> = None;
-    let mut getout = false;
-    let mut startout = false;
-    // Signed distance to the nearest face (negative = penetration depth) at start / end.
-    let mut start_depth = f32::NEG_INFINITY;
-    let mut end_depth = f32::NEG_INFINITY;
-
-    for &axis in &axes[..axis_count] {
-        for normal in [axis, -axis] {
-            let hull_dist = obb.support(normal);
-            let dist = hull_dist + mover_radius(normal);
-            let d1 = start_c.dot(normal) - dist;
-            let d2 = end_c.dot(normal) - dist;
-            start_depth = start_depth.max(d1);
-            end_depth = end_depth.max(d2);
-
-            if d2 > 0.0 {
-                getout = true;
-            }
-            if d1 > 0.0 {
-                startout = true;
-            }
-            if d1 > 0.0 && (d2 >= SURFACE_CLIP_EPSILON || d2 >= d1) {
-                return trace;
-            }
-            if d1 <= 0.0 && d2 <= 0.0 {
-                continue;
-            }
-            if d1 > d2 {
-                let f = ((d1 - SURFACE_CLIP_EPSILON) / (d1 - d2)).max(0.0);
-                if f > enter_frac {
-                    enter_frac = f;
-                    clip = Some((normal, hull_dist));
-                }
-            } else {
-                let f = ((d1 + SURFACE_CLIP_EPSILON) / (d1 - d2)).min(1.0);
-                if f < leave_frac {
-                    leave_frac = f;
-                }
-            }
-        }
-    }
-
-    if !startout {
-        trace.start_solid = true;
-        // A mover that starts inside the hull (a vehicle drove into a standing player, a hull
-        // bobbing on its suspension under a rider, or two hulls respawned overlapping) may
-        // move along or out of it but never deeper, so nobody stays stuck inside a vehicle
-        // (#87). Position tests (`start == end`) stay solid.
-        if !getout && (start == end || end_depth < start_depth - INSIDE_DEPTH_EPSILON) {
-            trace.all_solid = true;
-            trace.fraction = 0.0;
-            trace.contents = contents;
-        }
-        trace.end_pos = start + (end - start) * trace.fraction;
-        return trace;
-    }
-
-    if enter_frac < leave_frac && enter_frac > -1.0 && enter_frac < trace.fraction {
-        trace.fraction = enter_frac.max(0.0);
-        if let Some((normal, dist)) = clip {
-            trace.plane_normal = normal;
-            trace.plane_dist = dist;
-        }
-        trace.contents = contents;
-        trace.end_pos = start + (end - start) * trace.fraction;
-    }
-    trace
+    obb.trace(start, end, mins, maxs, contents, capsule)
 }
 
 /// Mark a non-inline [`LinkedEntity`] as an oriented hull: collision worlds that understand the

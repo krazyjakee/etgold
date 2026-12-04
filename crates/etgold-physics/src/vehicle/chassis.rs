@@ -116,6 +116,17 @@ impl HullFrame {
             up,
         }
     }
+
+    fn from_yaw(yaw_deg: f32) -> Self {
+        const K: f32 = std::f32::consts::TAU / 360.0;
+        let angle = f64::from(yaw_deg * K);
+        let (sy, cy) = (angle.sin() as f32, angle.cos() as f32);
+        Self {
+            fwd: Vec3::new(cy, sy, 0.0),
+            left: Vec3::new(-sy, cy, 0.0),
+            up: Vec3::Z,
+        }
+    }
 }
 
 /// Result of one suspension probe pass.
@@ -159,6 +170,14 @@ struct ChassisShape {
     count: usize,
 }
 
+impl ChassisShape {
+    fn translate_z(&mut self, dz: f32) {
+        for b in &mut self.boxes[..self.count] {
+            b.center.z += dz;
+        }
+    }
+}
+
 /// Nearest blocking hit of a compound chassis sweep.
 #[derive(Debug, Clone, Copy)]
 struct ChassisHit {
@@ -200,15 +219,26 @@ pub(super) fn vmove_single(
     let handbrake = !driving || input.up_move != 0;
 
     // 1. Suspension probes at the current pose.
-    let sample = sample_suspension(spec, state, gravity, world, pass_entity_num);
+    let frame = HullFrame::new(state.hull_angles);
+    let yaw_frame = HullFrame::from_yaw(state.hull_angles.y);
+    let sample = sample_suspension(
+        spec,
+        state,
+        &frame,
+        &yaw_frame,
+        gravity,
+        world,
+        pass_entity_num,
+    );
     state.grounded = sample.contacts > 0;
     state.ground_normal = sample.ground_normal;
     let traction = sample.traction();
 
     // 2. Bump stop / un-embed: lift the chassis out and absorb downward motion.
+    let mut old_shape: Option<ChassisShape> = None;
     if sample.lift > 0.0 {
         let lift = sample.lift.min(MAX_LIFT_PER_STEP);
-        let shape = chassis_shape(spec, state.origin, state.hull_angles);
+        let mut shape = chassis_shape_from_frames(spec, state.origin, &frame, &yaw_frame);
         let hit = sweep_chassis(
             &shape,
             Vec3::ZERO,
@@ -216,16 +246,17 @@ pub(super) fn vmove_single(
             world,
             pass_entity_num,
         );
-        state.origin.z += lift * hit.map_or(1.0, |h| h.fraction);
-        let up = HullFrame::new(state.hull_angles).up;
-        let into_ground = state.velocity.dot(up);
+        let applied_lift = lift * hit.map_or(1.0, |h| h.fraction);
+        state.origin.z += applied_lift;
+        shape.translate_z(applied_lift);
+        old_shape = Some(shape);
+        let into_ground = state.velocity.dot(frame.up);
         if into_ground < 0.0 {
-            state.velocity -= up * into_ground;
+            state.velocity -= frame.up * into_ground;
         }
     }
 
     // 3. Gravity and spring forces.
-    let frame = HullFrame::new(state.hull_angles);
     let v_fwd_before = state.velocity.dot(frame.fwd);
     state.velocity.z -= gravity * dt;
     state.velocity += frame.up * (sample.accel * dt);
@@ -259,17 +290,23 @@ pub(super) fn vmove_single(
     // 7. Rotate (yaw sweep-checked against the chassis boxes) and carry velocity with the hull.
     let old_angles = state.hull_angles;
     let mut new_angles = Vec3::new(pitch, normalize_deg_360(old_angles.y + yaw_delta), roll);
-    if yaw_delta != 0.0
-        && !rotation_clear(
-            spec,
-            state.origin,
-            old_angles,
-            new_angles,
-            world,
-            pass_entity_num,
-        )
-    {
-        new_angles.y = old_angles.y;
+    let mut move_shape: Option<ChassisShape> = None;
+    if yaw_delta != 0.0 {
+        let from = old_shape
+            .unwrap_or_else(|| chassis_shape_from_frames(spec, state.origin, &frame, &yaw_frame));
+        let new_frame = HullFrame::new(new_angles);
+        let new_yaw_frame = HullFrame::from_yaw(new_angles.y);
+        let to = chassis_shape_from_frames(spec, state.origin, &new_frame, &new_yaw_frame);
+        if shapes_rotation_clear(&from, &to, world, pass_entity_num) {
+            move_shape = Some(to);
+        } else {
+            new_angles.y = old_angles.y;
+            if new_angles == old_angles {
+                move_shape = Some(from);
+            }
+        }
+    } else if new_angles == old_angles {
+        move_shape = old_shape;
     }
     let applied_yaw = shortest_deg_delta(old_angles.y, new_angles.y);
     if applied_yaw != 0.0 {
@@ -291,7 +328,28 @@ pub(super) fn vmove_single(
     if resting {
         state.velocity = Vec3::ZERO;
     } else {
-        move_chassis(spec, state, dt, sample.contacts > 0, world, pass_entity_num);
+        let shape = move_shape.unwrap_or_else(|| {
+            let move_frame = if new_angles == old_angles {
+                frame
+            } else {
+                HullFrame::new(new_angles)
+            };
+            let move_yaw_frame = if new_angles.y == old_angles.y {
+                yaw_frame
+            } else {
+                HullFrame::from_yaw(new_angles.y)
+            };
+            chassis_shape_from_frames(spec, state.origin, &move_frame, &move_yaw_frame)
+        });
+        move_chassis(
+            spec,
+            &shape,
+            state,
+            dt,
+            sample.contacts > 0,
+            world,
+            pass_entity_num,
+        );
     }
 
     // 9. Wheel spin and turret / top-MG slewing.
@@ -335,6 +393,8 @@ fn sanitize_state(state: &mut VehicleMoveState) {
 fn sample_suspension(
     spec: &VehicleSpec,
     state: &VehicleMoveState,
+    frame: &HullFrame,
+    yaw_frame: &HullFrame,
     gravity: f32,
     world: &dyn CollisionWorld,
     pass_entity_num: i32,
@@ -352,8 +412,6 @@ fn sample_suspension(
         return sample;
     }
 
-    let frame = HullFrame::new(state.hull_angles);
-    let yaw_frame = HullFrame::new(Vec3::new(0.0, state.hull_angles.y, 0.0));
     let sag = spec.suspension_sag.max(1.0);
     let travel = spec.suspension_travel.max(0.0);
     let droop = spec.suspension_droop.max(0.0);
@@ -589,14 +647,18 @@ fn update_tilt(
 /// Build the compound chassis volume: two columns of world-axial squares along the hull
 /// footprint (placed by hull yaw), spanning from the tilted clearance plane to the deck (or the
 /// superstructure top over the turret).
-fn chassis_shape(spec: &VehicleSpec, origin: Vec3, angles: Vec3) -> ChassisShape {
+fn chassis_shape_from_frames(
+    spec: &VehicleSpec,
+    origin: Vec3,
+    frame: &HullFrame,
+    yaw_frame: &HullFrame,
+) -> ChassisShape {
     let mut shape = ChassisShape {
         boxes: [ChassisBox::default(); MAX_CHASSIS_BOXES],
         count: 0,
     };
-    let up = HullFrame::new(angles).up;
+    let up = frame.up;
     let up_z = up.z.max(0.2);
-    let yaw_frame = HullFrame::new(Vec3::new(0.0, angles.y, 0.0));
 
     let length = (spec.hull_maxs.x - spec.hull_mins.x).max(16.0);
     let width = (spec.hull_maxs.y - spec.hull_mins.y).max(16.0);
@@ -650,11 +712,13 @@ fn sweep_chassis(
     pass_entity_num: i32,
 ) -> Option<ChassisHit> {
     let mut best: Option<ChassisHit> = None;
+    let mut best_frac = 1.0_f32;
+    let mut active_disp = disp;
     for b in &shape.boxes[..shape.count] {
         let start = b.center + offset;
         let tr = world.trace_world_and_entities(
             start,
-            start + disp,
+            start + active_disp,
             -b.half,
             b.half,
             pass_entity_num,
@@ -664,28 +728,30 @@ fn sweep_chassis(
         if tr.all_solid || tr.fraction >= 1.0 {
             continue;
         }
-        if best.is_none_or(|hit| tr.fraction < hit.fraction) {
+        let full_frac = tr.fraction * best_frac;
+        if full_frac < best_frac {
+            best_frac = full_frac;
             best = Some(ChassisHit {
-                fraction: tr.fraction,
+                fraction: full_frac,
                 normal: tr.plane_normal,
             });
+            if best_frac == 0.0 {
+                break;
+            }
+            active_disp = disp * best_frac;
         }
     }
     best
 }
 
-/// `true` when rotating the chassis from `old_angles` to `new_angles` does not sweep any box
-/// into a wall it was clear of.
-fn rotation_clear(
-    spec: &VehicleSpec,
-    origin: Vec3,
-    old_angles: Vec3,
-    new_angles: Vec3,
+/// `true` when rotating the chassis from `from` to `to` does not sweep any box into a wall it
+/// was clear of.
+fn shapes_rotation_clear(
+    from: &ChassisShape,
+    to: &ChassisShape,
     world: &dyn CollisionWorld,
     pass_entity_num: i32,
 ) -> bool {
-    let from = chassis_shape(spec, origin, old_angles);
-    let to = chassis_shape(spec, origin, new_angles);
     from.boxes[..from.count]
         .iter()
         .zip(&to.boxes[..to.count])
@@ -755,19 +821,19 @@ fn slide_chassis(
 /// Move the chassis by `velocity * dt`, stepping up small ledges when a wall blocks it.
 fn move_chassis(
     spec: &VehicleSpec,
+    shape: &ChassisShape,
     state: &mut VehicleMoveState,
     dt: f32,
     grounded: bool,
     world: &dyn CollisionWorld,
     pass_entity_num: i32,
 ) {
-    let shape = chassis_shape(spec, state.origin, state.hull_angles);
     let base = state.origin;
     let start_velocity = state.velocity;
     let mut origin = base;
     let mut velocity = start_velocity;
     let block = slide_chassis(
-        &shape,
+        shape,
         base,
         &mut origin,
         &mut velocity,
@@ -780,13 +846,13 @@ fn move_chassis(
     if hit_wall && grounded && spec.step_height > 0.0 {
         let up = Vec3::new(0.0, 0.0, spec.step_height);
         let lift = spec.step_height
-            * sweep_chassis(&shape, Vec3::ZERO, up, world, pass_entity_num)
+            * sweep_chassis(shape, Vec3::ZERO, up, world, pass_entity_num)
                 .map_or(1.0, |h| h.fraction);
         if lift > 0.5 {
             let mut stepped = base + Vec3::new(0.0, 0.0, lift);
             let mut stepped_velocity = start_velocity;
             slide_chassis(
-                &shape,
+                shape,
                 base,
                 &mut stepped,
                 &mut stepped_velocity,
@@ -798,7 +864,7 @@ fn move_chassis(
             // Only flat-topped ledges count: stepping onto a steep face would let the hull
             // "stair-climb" slopes it cannot drive up.
             let down = Vec3::new(0.0, 0.0, -lift);
-            let settle = sweep_chassis(&shape, stepped - base, down, world, pass_entity_num);
+            let settle = sweep_chassis(shape, stepped - base, down, world, pass_entity_num);
             let walkable = settle.is_none_or(|h| h.normal.z >= WALL_NORMAL_Z);
             stepped += down * settle.map_or(1.0, |h| h.fraction);
             let flat_progress = (origin - base).truncate().length_squared();
@@ -862,7 +928,9 @@ fn update_articulation(state: &mut VehicleMoveState, input: &VehicleMoveInput, d
 #[cfg(test)]
 #[must_use]
 pub(super) fn chassis_boxes(state: &VehicleMoveState) -> Vec<(Vec3, Vec3)> {
-    let shape = chassis_shape(state.spec(), state.origin, state.hull_angles);
+    let frame = HullFrame::new(state.hull_angles);
+    let yaw_frame = HullFrame::from_yaw(state.hull_angles.y);
+    let shape = chassis_shape_from_frames(state.spec(), state.origin, &frame, &yaw_frame);
     shape.boxes[..shape.count]
         .iter()
         .map(|b| (b.center, b.half))

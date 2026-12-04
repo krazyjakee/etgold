@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use etgold_bsp::BspMap;
 use glam::Vec3;
@@ -431,6 +432,13 @@ thread_local! {
     static TRACE_CHECK_COUNTS: RefCell<TraceCheckCounts> = const { RefCell::new(TraceCheckCounts::new()) };
 }
 
+static NEXT_CLIPMAP_CACHE_ID: AtomicU64 = AtomicU64::new(1);
+
+#[inline]
+pub(super) fn next_clipmap_cache_id() -> u64 {
+    NEXT_CLIPMAP_CACHE_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 /// Native Z-up BSP collision map built from an [`etgold_bsp::BspMap`].
 ///
 /// A clip map built with [`ClipMap::from_egw`] instead answers every world query from an ETGold
@@ -451,6 +459,8 @@ pub struct ClipMap {
     models: Vec<ClipModel>,
     /// ETGold World backend; when set it answers all world / inline-model queries.
     egw: Option<Arc<EgwCollisionWorld>>,
+    /// Monotonic identity token used to validate thread-local broadphase caches.
+    cache_id: u64,
 }
 
 impl ClipMap {
@@ -468,7 +478,13 @@ impl ClipMap {
             patches: Vec::new(),
             models: Vec::new(),
             egw: None,
+            cache_id: next_clipmap_cache_id(),
         }
+    }
+
+    #[inline]
+    pub(crate) const fn cache_id(&self) -> u64 {
+        self.cache_id
     }
 
     /// Clip map whose world and inline-model queries are answered by an ETGold World collision
@@ -537,11 +553,7 @@ impl ClipMap {
         angles_deg: Vec3,
     ) -> ModelWorldBounds {
         if let Some(egw) = &self.egw {
-            return if model_idx < egw.num_inline_models() {
-                ModelWorldBounds::Unbounded
-            } else {
-                ModelWorldBounds::Missing
-            };
+            return egw.model_conservative_world_bounds(model_idx, origin, angles_deg);
         }
         match self.models.get(model_idx) {
             Some(model)
@@ -797,15 +809,18 @@ impl ClipMap {
             return TraceResult::clear(end);
         }
         if let Some(egw) = &self.egw {
-            return if capsule {
-                egw.transformed_capsule_trace(
-                    start, end, mins, maxs, model_idx, brush_mask, origin, angles_deg,
-                )
-            } else {
-                egw.transformed_box_trace(
-                    start, end, mins, maxs, model_idx, brush_mask, origin, angles_deg,
-                )
-            };
+            return egw.transformed_trace_with_broadphase(
+                start,
+                end,
+                mins,
+                maxs,
+                model_idx,
+                brush_mask,
+                origin,
+                angles_deg,
+                capsule,
+                check_broadphase,
+            );
         }
 
         // Shift into symmetric box space around the model's world origin.
@@ -985,7 +1000,9 @@ impl ClipMap {
         angles_deg: Vec3,
     ) -> u32 {
         if let Some(egw) = &self.egw {
-            return egw.transformed_point_contents(point, model_idx, origin, angles_deg);
+            return egw.transformed_point_contents_unchecked_bounds(
+                point, model_idx, origin, angles_deg,
+            );
         }
         let rel = point - origin;
         let local = if angles_deg != Vec3::ZERO {
