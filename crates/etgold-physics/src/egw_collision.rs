@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use etgold_bsp::egw::EgwHeightfieldCutoutMask;
 use etgold_bsp::{
     EgwBspPrefab, EgwCollisionBrush, EgwHeightfieldTile, EgwHeightfieldTileData, EgwManifest,
 };
@@ -259,6 +260,8 @@ pub struct EgwHeightfieldData {
     pub data: EgwHeightfieldTileData,
     /// Optional compact per-cell dominant splat-layer grid for per-layer `SURF_*` queries (#153).
     pub splat_layers: Option<EgwTileSplatLayers>,
+    /// Optional bit-packed per-cell cutout mask (`ECM1`) punching bunker/tunnel holes (#154).
+    pub cutout_mask: Option<EgwHeightfieldCutoutMask>,
 }
 
 impl EgwHeightfieldData {
@@ -269,6 +272,7 @@ impl EgwHeightfieldData {
             tile,
             data,
             splat_layers: None,
+            cutout_mask: None,
         }
     }
 
@@ -292,6 +296,25 @@ impl EgwHeightfieldData {
         active_layers: usize,
     ) -> Self {
         self.splat_layers = EgwTileSplatLayers::from_rgba(width, height, rgba, active_layers);
+        self
+    }
+
+    /// Attach a bit-packed per-cell heightfield cutout mask (`ECM1`) so traces and
+    /// `point_contents` cleanly skip punched bunker/tunnel entrance cells (#154).
+    #[must_use]
+    pub fn with_cutout_mask(mut self, cutout_mask: EgwHeightfieldCutoutMask) -> Self {
+        self.cutout_mask = (!cutout_mask.is_empty()).then_some(cutout_mask);
+        self
+    }
+
+    /// Decode and attach a binary `ECM1` cutout mask payload (#154).
+    ///
+    /// Invalid, truncated, or all-solid payloads degrade cleanly to `None` without panicking.
+    #[must_use]
+    pub fn with_ecm1_cutout(mut self, bytes: &[u8]) -> Self {
+        self.cutout_mask = EgwHeightfieldCutoutMask::decode_ecm1(bytes)
+            .ok()
+            .filter(|m| !m.is_empty());
         self
     }
 }
@@ -413,11 +436,34 @@ struct MaxZMipLevel {
     max_z: Vec<f32>,
 }
 
+/// Check whether quad `(cx, cy)` of a `(quad_w × quad_h)` tile is punched out in `mask`.
+#[inline]
+fn cell_is_cutout_in_mask(
+    mask: &EgwHeightfieldCutoutMask,
+    quad_w: usize,
+    quad_h: usize,
+    cx: usize,
+    cy: usize,
+) -> bool {
+    let mx_dim = mask.cells_x() as usize;
+    let my_dim = mask.cells_y() as usize;
+    if mx_dim == quad_w && my_dim == quad_h {
+        mask.is_cell_cutout(cx as u32, cy as u32)
+    } else if quad_w == 0 || quad_h == 0 {
+        false
+    } else {
+        let mx = ((cx as u64 * mx_dim as u64) / quad_w as u64) as u32;
+        let my = ((cy as u64 * my_dim as u64) / quad_h as u64) as u32;
+        mask.is_cell_cutout(mx, my)
+    }
+}
+
 /// Build a hierarchical `4×4` `max_z` mip-pyramid over `(width - 1) × (height - 1)` quads.
 fn build_max_z_pyramid(
     width: usize,
     height: usize,
     data: &EgwHeightfieldTileData,
+    cutout_mask: Option<&EgwHeightfieldCutoutMask>,
 ) -> Vec<MaxZMipLevel> {
     let quad_w = width - 1;
     let quad_h = height - 1;
@@ -427,7 +473,7 @@ fn build_max_z_pyramid(
 
     let mut levels = Vec::new();
 
-    // Level 0: 4×4 quad blocks directly from decoded height samples.
+    // Level 0: 4×4 quad blocks directly from decoded height samples (skipping cutout holes).
     let cols0 = quad_w.div_ceil(HF_MIP_FACTOR);
     let rows0 = quad_h.div_ceil(HF_MIP_FACTOR);
     let mut max_z0 = Vec::with_capacity(cols0 * rows0);
@@ -438,9 +484,24 @@ fn build_max_z_pyramid(
             let gx0 = bc * HF_MIP_FACTOR;
             let gx1 = (gx0 + HF_MIP_FACTOR).min(quad_w);
             let mut m = f32::NEG_INFINITY;
-            for gy in gy0..=gy1 {
-                for gx in gx0..=gx1 {
-                    m = m.max(data.grid_height(gx, gy));
+            if let Some(mask) = cutout_mask {
+                for gy in gy0..gy1 {
+                    for gx in gx0..gx1 {
+                        if cell_is_cutout_in_mask(mask, quad_w, quad_h, gx, gy) {
+                            continue;
+                        }
+                        m = m
+                            .max(data.grid_height(gx, gy))
+                            .max(data.grid_height(gx + 1, gy))
+                            .max(data.grid_height(gx, gy + 1))
+                            .max(data.grid_height(gx + 1, gy + 1));
+                    }
+                }
+            } else {
+                for gy in gy0..=gy1 {
+                    for gx in gx0..=gx1 {
+                        m = m.max(data.grid_height(gx, gy));
+                    }
                 }
             }
             max_z0.push(m);
@@ -576,6 +637,7 @@ struct EgwHeightfieldCollider {
     surface_flags: u32,
     layer_surface_flags: Vec<u32>,
     splat_layers: Option<EgwTileSplatLayers>,
+    cutout_mask: Option<EgwHeightfieldCutoutMask>,
     mip_levels: Vec<MaxZMipLevel>,
     data: EgwHeightfieldTileData,
 }
@@ -630,7 +692,8 @@ impl EgwHeightfieldCollider {
         }
         let diag_a_signbits = ClipPlane::new(diag_a_normal, 0.0).signbits;
         let diag_b_signbits = ClipPlane::new(-diag_a_normal, 0.0).signbits;
-        let mip_levels = build_max_z_pyramid(width, height, &entry.data);
+        let cutout_mask = entry.cutout_mask.filter(|m| !m.is_empty());
+        let mip_levels = build_max_z_pyramid(width, height, &entry.data, cutout_mask.as_ref());
 
         Some(Self {
             min_x,
@@ -652,9 +715,31 @@ impl EgwHeightfieldCollider {
             surface_flags: entry.tile.surface_flags,
             layer_surface_flags,
             splat_layers: entry.splat_layers,
+            cutout_mask,
             mip_levels,
             data: entry.data,
         })
+    }
+
+    #[inline]
+    fn is_cell_cutout(&self, cx: usize, cy: usize) -> bool {
+        self.cutout_mask.as_ref().is_some_and(|mask| {
+            cell_is_cutout_in_mask(mask, self.width - 1, self.height - 1, cx, cy)
+        })
+    }
+
+    #[inline]
+    fn is_xy_cutout(&self, px: f32, py: f32) -> bool {
+        if self.cutout_mask.is_none() {
+            return false;
+        }
+        let max_cx = self.width - 2;
+        let max_cy = self.height - 2;
+        let gx_f = ((px - self.min_x) * self.inv_cell_dx).clamp(0.0, (self.width - 1) as f32);
+        let gy_f = ((py - self.min_y) * self.inv_cell_dy).clamp(0.0, (self.height - 1) as f32);
+        let cx = (gx_f.floor() as usize).min(max_cx);
+        let cy = (gy_f.floor() as usize).min(max_cy);
+        self.is_cell_cutout(cx, cy)
     }
 
     #[inline]
@@ -749,6 +834,9 @@ impl EgwHeightfieldCollider {
 
         let cx = (gx_f.floor() as usize).min(max_cx);
         let cy = (gy_f.floor() as usize).min(max_cy);
+        if self.is_cell_cutout(cx, cy) {
+            return None;
+        }
         let fx = (gx_f - cx as f32).clamp(0.0, 1.0);
         let fy = (gy_f - cy as f32).clamp(0.0, 1.0);
 
@@ -958,6 +1046,9 @@ impl EgwHeightfieldCollider {
             |lc, lr| {
                 let cx = qc0 + lc;
                 let cy = qr0 + lr;
+                if self.is_cell_cutout(cx, cy) {
+                    return trace.fraction;
+                }
                 let v00 = self.vertex(cx, cy);
                 let v10 = self.vertex(cx + 1, cy);
                 let v01 = self.vertex(cx, cy + 1);
@@ -1016,6 +1107,9 @@ impl EgwHeightfieldCollider {
         let prev_frac = trace.fraction;
         for cy in cy0..=cy1 {
             for cx in cx0..=cx1 {
+                if self.is_cell_cutout(cx, cy) {
+                    continue;
+                }
                 let v00 = self.vertex(cx, cy);
                 let v10 = self.vertex(cx + 1, cy);
                 let v01 = self.vertex(cx, cy + 1);
@@ -1078,6 +1172,9 @@ impl EgwHeightfieldCollider {
 
         for cy in cy0..=cy1 {
             for cx in cx0..=cx1 {
+                if self.is_cell_cutout(cx, cy) {
+                    continue;
+                }
                 let v00 = self.vertex(cx, cy);
                 let v10 = self.vertex(cx + 1, cy);
                 let v01 = self.vertex(cx, cy + 1);
@@ -2040,9 +2137,30 @@ impl EgwCollisionWorld {
         true
     }
 
+    /// Attach or replace the per-cell heightfield cutout mask (`ECM1`) on heightfield tile
+    /// `tile_index`, rebuilding its coarse `max_z` mip-pyramid (#154). Returns `false` if
+    /// `tile_index` is out of range.
+    pub fn set_tile_cutout_mask(
+        &mut self,
+        tile_index: usize,
+        cutout_mask: Option<EgwHeightfieldCutoutMask>,
+    ) -> bool {
+        let Some(tile) = self.heightfields.get_mut(tile_index) else {
+            return false;
+        };
+        tile.cutout_mask = cutout_mask.filter(|m| !m.is_empty());
+        tile.mip_levels = build_max_z_pyramid(
+            tile.width,
+            tile.height,
+            &tile.data,
+            tile.cutout_mask.as_ref(),
+        );
+        true
+    }
+
     /// O(1) lookup of terrain `SURF_*` flags at Z-up world coordinates `(px, py)` (#153).
     ///
-    /// Returns `None` if `(px, py)` does not lie within any heightfield tile.
+    /// Returns `None` if `(px, py)` does not lie within any solid (non-cutout) heightfield tile.
     #[must_use]
     pub fn terrain_surface_flags_at(&self, px: f32, py: f32) -> Option<u32> {
         let cell_idx = self.grid.point_cell(px, py)?;
@@ -2050,6 +2168,7 @@ impl EgwCollisionWorld {
             if let Some(tile) = self.heightfields.get(raw_t as usize)
                 && (tile.min_x..=tile.max_x).contains(&px)
                 && (tile.min_y..=tile.max_y).contains(&py)
+                && !tile.is_xy_cutout(px, py)
             {
                 return Some(tile.surface_flags_at_xy(px, py));
             }
@@ -3504,6 +3623,7 @@ impl PmoveWorld for EgwCollisionWorld {
 
 #[cfg(test)]
 mod tests {
+    use etgold_bsp::egw::EgwHeightfieldCutoutMask;
     use etgold_bsp::{
         EGW_FORMAT_VERSION, EgwBrushPlane, EgwCollisionBrush, EgwHeightfieldTile,
         EgwHeightfieldTileData, EgwInlineModel, EgwManifest, EgwMaterialRef, EgwPortalArea,
@@ -3514,6 +3634,7 @@ mod tests {
     use super::{
         EgwBspPrefabCollider, EgwCollisionWorld, EgwHeightfieldData, EgwTileSplatLayers,
     };
+    use crate::clipmap::TraceResult;
     use crate::collision_world::{CollisionWorld, IbspCollisionWorld, LinkedEntity};
     use crate::contents::{
         CONTENTS_SOLID, ENTITYNUM_NONE, ENTITYNUM_WORLD, MASK_PLAYERSOLID, MASK_SOLID, SURF_GRASS,
@@ -4643,5 +4764,149 @@ mod tests {
         assert!(bad_rgba.is_none());
         let bad_dims = EgwTileSplatLayers::from_dominant_layers(0, 4, Vec::new());
         assert!(bad_dims.is_none());
+    }
+
+    #[test]
+    fn heightfield_cutout_mask_lets_traces_pass_through_hole_while_neighbors_stay_solid() {
+        // 17x17 flat tile (16x16 quads, exercises mip-pyramid traversal) over [0..1024]^2 at z=64.
+        // Each quad is 64x64 Quake units.
+        let res = 17_u32;
+        let tile = EgwHeightfieldTile {
+            origin_xy: [0.0, 0.0],
+            tile_size: 1024.0,
+            resolution: res,
+            min_z: 0.0,
+            max_z: 128.0,
+            height_path: "maps/bunker/tile_0.ehf".to_owned(),
+            splat_path: None,
+            surface_flags: SURF_GRASS,
+            material_layers: Vec::new(),
+            layer_surface_flags: Vec::new(),
+        };
+        let data = EgwHeightfieldTileData {
+            width: res,
+            height: res,
+            min_z: 0.0,
+            max_z: 128.0,
+            // Midpoint ~32768 -> flat ground at z ~= 64.0.
+            samples: vec![32768; (res * res) as usize],
+        };
+
+        // Punch a 4x4 bunker entrance hole at quads cx=6..10, cy=6..10 (world x,y in [384..640]).
+        let mut mask = EgwHeightfieldCutoutMask::new(res - 1, res - 1).expect("mask");
+        for cy in 6..10 {
+            for cx in 6..10 {
+                mask.set_cell_cutout(cx, cy, true);
+            }
+        }
+        let ecm1 = mask.encode_ecm1();
+
+        let mut manifest = base_manifest();
+        manifest.world_mins = [0.0, 0.0, -128.0];
+        manifest.world_maxs = [1024.0, 1024.0, 256.0];
+        manifest.tiles = vec![tile.clone()];
+
+        let hf = EgwHeightfieldData::new(tile.clone(), data.clone()).with_ecm1_cutout(&ecm1);
+        let world = EgwCollisionWorld::from_manifest(&manifest, vec![hf]);
+
+        // 1. Ray, infantry standing box, capsule, and zero-length position test pass straight
+        //    through the center of the cutout hole (512, 512) without colliding.
+        let hole_ray = world.box_trace(
+            Vec3::new(512.0, 512.0, 160.0),
+            Vec3::new(512.0, 512.0, -32.0),
+            Vec3::ZERO,
+            Vec3::ZERO,
+            0,
+            MASK_SOLID,
+        );
+        assert_eq!(hole_ray.fraction, 1.0);
+        assert!(!hole_ray.start_solid && !hole_ray.all_solid);
+
+        let hole_box = world.box_trace(
+            Vec3::new(512.0, 512.0, 160.0),
+            Vec3::new(512.0, 512.0, -32.0),
+            Vec3::new(-18.0, -18.0, -24.0),
+            Vec3::new(18.0, 18.0, 48.0),
+            0,
+            MASK_SOLID,
+        );
+        assert_eq!(hole_box.fraction, 1.0);
+        assert!(!hole_box.start_solid && !hole_box.all_solid);
+
+        let hole_capsule = world.capsule_trace(
+            Vec3::new(512.0, 512.0, 160.0),
+            Vec3::new(512.0, 512.0, -32.0),
+            Vec3::new(-18.0, -18.0, -24.0),
+            Vec3::new(18.0, 18.0, 48.0),
+            0,
+            MASK_SOLID,
+        );
+        assert_eq!(hole_capsule.fraction, 1.0);
+
+        let hole_pos_test = world.box_trace(
+            Vec3::new(512.0, 512.0, 32.0),
+            Vec3::new(512.0, 512.0, 32.0),
+            Vec3::new(-18.0, -18.0, -24.0),
+            Vec3::new(18.0, 18.0, 48.0),
+            0,
+            MASK_SOLID,
+        );
+        assert!(!hole_pos_test.start_solid && !hole_pos_test.all_solid);
+
+        // point_contents and terrain_surface_flags_at treat the cutout hole as empty air.
+        assert_eq!(
+            world.point_contents(Vec3::new(512.0, 512.0, 32.0), 0) & CONTENTS_SOLID,
+            0
+        );
+        assert_eq!(world.terrain_surface_flags_at(512.0, 512.0), None);
+
+        // 2. Solid neighboring cells outside the hole still collide accurately and report solid.
+        let solid_hit = world.box_trace(
+            Vec3::new(160.0, 160.0, 160.0),
+            Vec3::new(160.0, 160.0, -32.0),
+            Vec3::ZERO,
+            Vec3::ZERO,
+            0,
+            MASK_SOLID,
+        );
+        assert!(solid_hit.fraction < 1.0);
+        assert!((solid_hit.end_pos.z - 64.0).abs() < 0.25);
+        assert_eq!(solid_hit.surface_flags, SURF_GRASS);
+        assert_ne!(
+            world.point_contents(Vec3::new(160.0, 160.0, 32.0), 0) & CONTENTS_SOLID,
+            0
+        );
+        assert_eq!(
+            world.terrain_surface_flags_at(160.0, 160.0),
+            Some(SURF_GRASS)
+        );
+
+        // 3. Mip-pyramid trace and brute-force trace match identically across the hole boundary.
+        let collider = super::EgwHeightfieldCollider::from_entry(
+            EgwHeightfieldData::new(tile.clone(), data.clone()).with_cutout_mask(mask),
+        )
+        .expect("collider");
+        let tw = super::EgwTraceWork::with_sphere(
+            Vec3::new(320.0, 512.0, 128.0),
+            Vec3::new(704.0, 512.0, 0.0),
+            Vec3::ZERO,
+            Vec3::ZERO,
+            MASK_SOLID,
+            None,
+        );
+        let mut fast = TraceResult::clear(tw.end);
+        let mut brute = TraceResult::clear(tw.end);
+        collider.trace(&tw, &mut fast);
+        collider.trace_brute_force(&tw, &mut brute);
+        assert!((fast.fraction - brute.fraction).abs() < 1e-5);
+
+        // 4. Malformed ECM1 bytes degrade gracefully to solid terrain without panicking.
+        let bad_hf = EgwHeightfieldData::new(tile, data).with_ecm1_cutout(b"BAD!");
+        assert!(bad_hf.cutout_mask.is_none());
+        let solid_world = EgwCollisionWorld::from_manifest(&manifest, vec![bad_hf]);
+        assert_ne!(
+            solid_world.point_contents(Vec3::new(512.0, 512.0, 32.0), 0) & CONTENTS_SOLID,
+            0
+        );
     }
 }

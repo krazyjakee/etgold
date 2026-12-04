@@ -11,8 +11,10 @@ use std::fs;
 use std::io::Cursor;
 use std::path::{Component, Path, PathBuf};
 
+use etgold_bsp::egw::{EgwHeightfieldCutoutMask, EgwProbeGrid, EgwSkybox3d};
 use etgold_bsp::{
-    EgwCommandMap, EgwHeightfieldTileData, EgwInstance, EgwLodEntry, EgwMaterialRef, EgwSunLight,
+    BspEntity, EGW_HARD_COORD_BOUND, EGW_SURFACE_FORMAT_VERSION, EgwCommandMap, EgwHeightfieldTile,
+    EgwHeightfieldTileData, EgwInstance, EgwLodEntry, EgwMaterialRef, EgwSunLight, EgwSurfaceTable,
     EgwTerritoryRegion, MAX_EGW_INSTANCES,
 };
 use image::{ImageReader, RgbaImage};
@@ -30,7 +32,7 @@ use crate::trenchbroom::{
     build_multi_tile_terrain_preview_glb,
 };
 use crate::world::{
-    HeightfieldTileInput, MapInspection, WorldCompileInput, WorldspawnMetadata,
+    CompiledWorld, HeightfieldTileInput, MapInspection, WorldCompileInput, WorldspawnMetadata,
     compile_world_with_territories, inspect_trenchbroom_map,
 };
 use crate::{
@@ -545,6 +547,9 @@ pub(crate) fn assemble_world_pack(
     if let Some(levelshot_rel) = &world.levelshot {
         compile_only_paths.insert(clean_pack_path(pack_dir, levelshot_rel));
     }
+    if let Some(cutout_rel) = &world.cutout_mask {
+        compile_only_paths.insert(clean_pack_path(pack_dir, cutout_rel));
+    }
     if let Some(hm) = &world.heightmap {
         compile_only_paths.insert(clean_pack_path(pack_dir, &hm.image));
         if let Some(splat_rel) = &hm.splat_image {
@@ -557,6 +562,9 @@ pub(crate) fn assemble_world_pack(
         }
         if let Some(hm_rel) = &tile.heightmap {
             compile_only_paths.insert(clean_pack_path(pack_dir, hm_rel));
+        }
+        if let Some(cutout_rel) = &tile.cutout_mask {
+            compile_only_paths.insert(clean_pack_path(pack_dir, cutout_rel));
         }
     }
     for rule in &world.scatter {
@@ -809,16 +817,55 @@ pub(crate) fn assemble_world_pack(
         compile_world_with_territories(&input, &extra_territories, &extra_links, false)
             .map_err(ModkitError::Content)?;
 
+    for (idx, prefab) in compiled.manifest.bsp_prefabs.iter().enumerate() {
+        let label = format!("bsp_prefab #{}", idx + 1);
+        let stock_ok = is_allowed_stock_path(&prefab.bsp_path, &world.allow_stock_paths);
+        check_packaged_or_stock(pack_dir, &label, &prefab.bsp_path, &contents, stock_ok)?;
+    }
+
+    let mut manifest_dirty = apply_pack_water_volumes(world, &input.heightfields, &mut compiled)?;
+
+    let parsed_entities =
+        etgold_bsp::parse_entities(&compiled.manifest.entity_string).unwrap_or_default();
+
+    if bake_pack_probes(world, &parsed_entities, &mut compiled, &mut contents)? {
+        manifest_dirty = true;
+    }
+
+    if let Some(bounds_cfg) = &world.bounds {
+        crate::bounds::apply_world_bounds(&mut compiled.manifest, bounds_cfg)
+            .map_err(ModkitError::Content)?;
+        manifest_dirty = true;
+    }
+
+    package_pack_cutouts(
+        pack_dir,
+        world,
+        &parsed_entities,
+        &compiled.manifest.tiles,
+        &mut contents,
+    )?;
+
+    package_pack_skybox_3d(pack_dir, world, &parsed_entities, &mut contents)?;
+
     if !compiled.manifest.tiles.is_empty() || !compiled.manifest.collision_brushes.is_empty() {
         let (nav_path, nav_bytes) = crate::navmesh::bake_nav_for_compiled_world(
             &mut compiled.manifest,
             &compiled.heightfield_files,
             &crate::navmesh::NavBakeConfig::default(),
         )?;
-        compiled.manifest_toml = compiled.manifest.to_manifest_string().map_err(|e| {
-            ModkitError::Content(format!("re-serialize manifest with navmesh_path: {e}"))
-        })?;
+        manifest_dirty = true;
         contents.add(nav_path, nav_bytes, "baked navmesh")?;
+    }
+
+    if manifest_dirty {
+        compiled
+            .manifest
+            .validate()
+            .map_err(|e| ModkitError::Content(format!("compiled .egw manifest invalid: {e}")))?;
+        compiled.manifest_toml = compiled.manifest.to_manifest_string().map_err(|e| {
+            ModkitError::Content(format!("re-serialize compiled .egw manifest: {e}"))
+        })?;
     }
 
     if let CommandMapMode::Auto {
@@ -860,6 +907,274 @@ pub(crate) fn assemble_world_pack(
     }
 
     Ok(contents)
+}
+
+/// Compiles `[[world.water]]` planes/volumes into `CONTENTS_WATER` collision brushes, `.egwsurf`
+/// top-surface faces, and `worldspawn.waterfogvars` (#152).
+fn apply_pack_water_volumes(
+    world: &WorldSpec,
+    heightfields: &[HeightfieldTileInput],
+    compiled: &mut CompiledWorld,
+) -> Result<bool, ModkitError> {
+    if world.water.is_empty() {
+        return Ok(false);
+    }
+
+    let world_bounds_xy = heightfield_bounds_xy(heightfields).unwrap_or((
+        [
+            compiled.manifest.world_mins[0],
+            compiled.manifest.world_mins[1],
+        ],
+        [
+            compiled.manifest.world_maxs[0],
+            compiled.manifest.world_maxs[1],
+        ],
+    ));
+    let water_out = crate::water::compile_water_volumes(&world.water, world_bounds_xy)
+        .map_err(ModkitError::Content)?;
+
+    let surf_path = EgwSurfaceTable::vfs_path(&world.map);
+    let existing_idx = compiled
+        .extra_files
+        .iter()
+        .position(|(path, _)| path.eq_ignore_ascii_case(&surf_path));
+    let mut surface_table = if let Some(idx) = existing_idx {
+        let text = std::str::from_utf8(&compiled.extra_files[idx].1)
+            .map_err(|e| ModkitError::Content(format!("invalid UTF-8 in '{surf_path}': {e}")))?;
+        EgwSurfaceTable::parse(text)
+            .map_err(|e| ModkitError::Content(format!("invalid '{surf_path}': {e}")))?
+    } else {
+        EgwSurfaceTable {
+            version: EGW_SURFACE_FORMAT_VERSION,
+            faces: Vec::new(),
+        }
+    };
+
+    water_out
+        .append_to_manifest_and_surfaces(
+            &mut compiled.manifest.collision_brushes,
+            &mut surface_table.faces,
+        )
+        .map_err(ModkitError::Content)?;
+
+    for brush in &water_out.collision_brushes {
+        for axis in 0..3 {
+            compiled.manifest.world_mins[axis] = compiled.manifest.world_mins[axis]
+                .min(brush.mins[axis])
+                .max(-EGW_HARD_COORD_BOUND);
+            compiled.manifest.world_maxs[axis] = compiled.manifest.world_maxs[axis]
+                .max(brush.maxs[axis])
+                .min(EGW_HARD_COORD_BOUND);
+        }
+    }
+
+    if let Some(fog_vars) = water_out.worldspawn_waterfogvars() {
+        compiled.manifest.entity_string = crate::water::inject_worldspawn_waterfogvars(
+            &compiled.manifest.entity_string,
+            &fog_vars,
+        );
+    }
+
+    if !surface_table.faces.is_empty() {
+        let text = surface_table
+            .to_toml_string()
+            .map_err(|e| ModkitError::Content(format!("serialize '{surf_path}': {e}")))?;
+        EgwSurfaceTable::parse(&text)
+            .map_err(|e| ModkitError::Content(format!("validate '{surf_path}': {e}")))?;
+        if let Some(idx) = existing_idx {
+            compiled.extra_files[idx].1 = text.into_bytes();
+        } else {
+            compiled.extra_files.push((surf_path, text.into_bytes()));
+        }
+    }
+
+    Ok(true)
+}
+
+/// Validates and packages `[world.skybox_3d]` (merged with any TrenchBroom `sky_camera` entity)
+/// as a visual-only `.glb` asset plus a validated `maps/<map>.egwsky` companion (#147).
+fn package_pack_skybox_3d(
+    pack_dir: &Path,
+    world: &WorldSpec,
+    parsed_entities: &[BspEntity],
+    contents: &mut Contents,
+) -> Result<(), ModkitError> {
+    let manifest_path = pack_dir.join(MANIFEST_FILE);
+    let Some(skybox) = crate::skybox_3d::merge_skybox_3d_with_entity(
+        world.skybox_3d.as_ref(),
+        parsed_entities,
+        &manifest_path,
+    )?
+    else {
+        return Ok(());
+    };
+
+    if !skybox.model.trim().is_empty() {
+        let pkg = crate::skybox_3d::validate_vista_glb_package(pack_dir, &skybox)?;
+        if !contents.contains_ci(&pkg.vfs_model_path) {
+            contents.add_file(pkg.vfs_model_path, pkg.source_path, "3D skybox vista model")?;
+        }
+    }
+
+    let companion = skybox.to_bsp_companion();
+    companion
+        .validate()
+        .map_err(|e| ModkitError::Content(format!("invalid 3D skybox companion: {e}")))?;
+    let toml_text = companion
+        .to_toml_string()
+        .map_err(|e| ModkitError::Content(format!("serialize 3D skybox companion: {e}")))?;
+    EgwSkybox3d::parse(&toml_text)
+        .map_err(|e| ModkitError::Content(format!("validate 3D skybox companion: {e}")))?;
+    contents.add(
+        EgwSkybox3d::vfs_path(&world.map),
+        toml_text.into_bytes(),
+        "3D skybox vista companion",
+    )?;
+    Ok(())
+}
+
+/// Bakes an `EPV1` volumetric interior lighting probe grid (`maps/<map>/probes.epv1`) and wires
+/// `manifest.probe_volume.probe_data_path` (#154).
+fn bake_pack_probes(
+    world: &WorldSpec,
+    parsed_entities: &[BspEntity],
+    compiled: &mut CompiledWorld,
+    contents: &mut Contents,
+) -> Result<bool, ModkitError> {
+    let has_interior_markers =
+        crate::probes::extract_interior_probe_bounds(parsed_entities).is_some();
+    let has_lights = !crate::probes::extract_point_lights(parsed_entities).is_empty();
+    let brush_count = compiled.manifest.collision_brushes.len()
+        + compiled
+            .manifest
+            .inline_models
+            .iter()
+            .map(|m| m.brushes.len())
+            .sum::<usize>();
+    if !has_interior_markers && !has_lights && brush_count == 0 {
+        return Ok(false);
+    }
+
+    // Keep explicit interior probe volumes / point-lit maps high-res (leaving rounding headroom
+    // below MAX_EGW_PROBE_CELLS), while keeping large outdoor-only packs fast at compile time.
+    let max_cells = if has_interior_markers || has_lights {
+        48_000
+    } else if brush_count > 256 {
+        2_048
+    } else {
+        4_096
+    };
+    let probe_path = EgwProbeGrid::vfs_path(&world.map);
+    let config = crate::probes::ProbeBakeConfig {
+        max_cells,
+        probe_data_path: Some(probe_path.clone()),
+        ..crate::probes::ProbeBakeConfig::default()
+    };
+
+    let (grid, volume) =
+        crate::probes::bake_probe_grid(&compiled.manifest, parsed_entities, &config)
+            .map_err(|e| ModkitError::Content(format!("bake interior lighting probes: {e}")))?;
+    let epv_bytes = grid
+        .encode_epv1()
+        .map_err(|e| ModkitError::Content(format!("encode EPV1 probes: {e}")))?;
+    EgwProbeGrid::decode_epv1(&epv_bytes)
+        .map_err(|e| ModkitError::Content(format!("validate EPV1 probes: {e}")))?;
+    compiled.manifest.probe_volume = Some(volume);
+    contents.add(probe_path, epv_bytes, "baked EPV1 interior lighting probes")?;
+    Ok(true)
+}
+
+/// Builds and packages per-tile `ECM1` heightfield cutout masks (`maps/<map>/tile_<i>.ecm1`)
+/// from TrenchBroom `func_terrain_cutout` / `trigger_terrain_cutout` volumes, an optional
+/// world-level cutout PNG, and optional per-tile PNG / `.ecm1` masks (#154).
+fn package_pack_cutouts(
+    pack_dir: &Path,
+    world: &WorldSpec,
+    parsed_entities: &[BspEntity],
+    tiles: &[EgwHeightfieldTile],
+    contents: &mut Contents,
+) -> Result<(), ModkitError> {
+    if tiles.is_empty() {
+        return Ok(());
+    }
+    let tb_cutouts = crate::cutout::extract_cutout_volumes(parsed_entities);
+    let has_tile_cutouts = world.tiles.iter().any(|t| t.cutout_mask.is_some());
+    if tb_cutouts.is_empty() && world.cutout_mask.is_none() && !has_tile_cutouts {
+        return Ok(());
+    }
+
+    let world_gray = if let Some(rel) = &world.cutout_mask {
+        let full = pack_dir.join(rel);
+        let bytes = read_bounded_file(&full, MAX_WORLD_SOURCE_BYTES)?;
+        let rgba = decode_bounded_image(&bytes, &full)?;
+        let gray = image::DynamicImage::ImageRgba8(rgba).into_luma8();
+        let mut mins_xy = [f32::INFINITY; 2];
+        let mut maxs_xy = [f32::NEG_INFINITY; 2];
+        for tile in tiles {
+            mins_xy[0] = mins_xy[0].min(tile.origin_xy[0]);
+            mins_xy[1] = mins_xy[1].min(tile.origin_xy[1]);
+            maxs_xy[0] = maxs_xy[0].max(tile.origin_xy[0] + tile.tile_size);
+            maxs_xy[1] = maxs_xy[1].max(tile.origin_xy[1] + tile.tile_size);
+        }
+        Some((gray, mins_xy, maxs_xy))
+    } else {
+        None
+    };
+
+    for (idx, tile) in tiles.iter().enumerate() {
+        let mut mask = crate::cutout::HeightfieldCutoutMask::for_tile(tile)
+            .map_err(|e| ModkitError::Content(format!("tile {idx} cutout mask: {e}")))?;
+
+        for vol in &tb_cutouts {
+            mask.stamp_world_aabb(tile, vol.mins, vol.maxs);
+        }
+
+        if let Some((gray, mins_xy, maxs_xy)) = &world_gray {
+            let world_mask = crate::cutout::HeightfieldCutoutMask::from_world_luma8_region(
+                gray, tile, *mins_xy, *maxs_xy,
+            )
+            .map_err(|e| ModkitError::Content(format!("tile {idx} world cutout mask: {e}")))?;
+            mask.union_with(&world_mask)
+                .map_err(|e| ModkitError::Content(format!("tile {idx} cutout union: {e}")))?;
+        }
+
+        if let Some(rel) = world.tiles.get(idx).and_then(|t| t.cutout_mask.as_ref()) {
+            let full = pack_dir.join(rel);
+            let bytes = read_bounded_file(&full, MAX_WORLD_SOURCE_BYTES)?;
+            let is_ecm1 = rel
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("ecm1"));
+            let tile_mask = if is_ecm1 {
+                crate::cutout::HeightfieldCutoutMask::decode_ecm1(&bytes)
+            } else {
+                crate::cutout::HeightfieldCutoutMask::from_png_bytes(
+                    &bytes,
+                    tile.resolution - 1,
+                    tile.resolution - 1,
+                )
+            }
+            .map_err(|e| {
+                ModkitError::Content(format!(
+                    "tile {idx} cutout_mask '{}': {e}",
+                    rel.display()
+                ))
+            })?;
+            mask.union_with(&tile_mask)
+                .map_err(|e| ModkitError::Content(format!("tile {idx} cutout union: {e}")))?;
+        }
+
+        if !mask.is_empty() {
+            let ecm_bytes = mask.encode_ecm1();
+            EgwHeightfieldCutoutMask::decode_ecm1(&ecm_bytes).map_err(|e| {
+                ModkitError::Content(format!("validate tile {idx} ECM1 cutout: {e}"))
+            })?;
+            let vfs_path = EgwHeightfieldCutoutMask::vfs_path_for_tile(&tile.height_path);
+            contents.add(vfs_path, ecm_bytes, "heightfield ECM1 cutout mask")?;
+        }
+    }
+
+    Ok(())
 }
 
 /// Builds a combined TrenchBroom terrain preview `.glb` covering all heightfield tiles of a
@@ -1663,5 +1978,343 @@ weight = 1.0
         assert!((lo.y + 2048.0).abs() < 1e-2);
         assert!((hi.x - 2048.0).abs() < 1e-2);
         assert!((hi.y - 2048.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn builds_world_pack_with_bounds_water_skybox_3d_probes_and_cutouts() {
+        use etgold_bsp::egw::{EgwHeightfieldCutoutMask, EgwProbeGrid, EgwSkybox3d};
+        use etgold_bsp::parse_entities;
+        use etgold_physics::{
+            CONTENTS_WATER, EgwHeightfieldData, MASK_PLAYERSOLID, MASK_SOLID, STAND_MAXS,
+            STAND_MINS,
+        };
+        use image::{GrayImage, ImageFormat, Luma};
+
+        let scratch = Scratch::new("shared-features");
+        let pack_dir = scratch.0.join("bunker_fjord");
+        let out_dir = scratch.0.join("dist");
+
+        // TrenchBroom map with:
+        // - Enclosed bunker (roof + 4 walls) at [-192..192, -192..192, 0..160]
+        // - Interior point light inside the bunker at (0, 0, 80)
+        // - func_interior_probe bounding box around the bunker and outdoor neighbor
+        // - func_portal_area for interior visibility partitioning
+        // - func_terrain_cutout brush punching cells [2..4, 2..4] in tile [0..1024]^2 (128u/cell)
+        // - sky_camera entity providing fallback portal_origin for [world.skybox_3d]
+        let map_text = r#"
+{
+"classname" "worldspawn"
+"message" "Bunker Fjord"
+{
+( -192 -192 128 ) ( -192 192 128 ) ( -192 -192 160 ) textures/town_wall/town_c38a 0 0 0 1 1
+( 192 -192 128 ) ( 192 -192 160 ) ( 192 192 128 ) textures/town_wall/town_c38a 0 0 0 1 1
+( -192 -192 128 ) ( -192 -192 160 ) ( 192 -192 128 ) textures/town_wall/town_c38a 0 0 0 1 1
+( -192 192 128 ) ( 192 192 128 ) ( -192 192 160 ) textures/town_wall/town_c38a 0 0 0 1 1
+( -192 -192 128 ) ( 192 -192 128 ) ( -192 192 128 ) textures/town_wall/town_c38a 0 0 0 1 1
+( -192 -192 160 ) ( -192 192 160 ) ( 192 -192 160 ) textures/town_roof/roof_c02 0 0 0 1 1
+}
+{
+( -192 -192 0 ) ( -192 192 0 ) ( -192 -192 128 ) textures/town_wall/town_c38a 0 0 0 1 1
+( -160 -192 0 ) ( -160 -192 128 ) ( -160 192 0 ) textures/town_wall/town_c38a 0 0 0 1 1
+( -192 -192 0 ) ( -192 -192 128 ) ( -160 -192 0 ) textures/town_wall/town_c38a 0 0 0 1 1
+( -192 192 0 ) ( -160 192 0 ) ( -192 192 128 ) textures/town_wall/town_c38a 0 0 0 1 1
+( -192 -192 0 ) ( -160 -192 0 ) ( -192 192 0 ) textures/common/caulk 0 0 0 1 1
+( -192 -192 128 ) ( -192 192 128 ) ( -160 -192 128 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( 160 -192 0 ) ( 160 192 0 ) ( 160 -192 128 ) textures/town_wall/town_c38a 0 0 0 1 1
+( 192 -192 0 ) ( 192 -192 128 ) ( 192 192 0 ) textures/town_wall/town_c38a 0 0 0 1 1
+( 160 -192 0 ) ( 160 -192 128 ) ( 192 -192 0 ) textures/town_wall/town_c38a 0 0 0 1 1
+( 160 192 0 ) ( 192 192 0 ) ( 160 192 128 ) textures/town_wall/town_c38a 0 0 0 1 1
+( 160 -192 0 ) ( 192 -192 0 ) ( 160 192 0 ) textures/common/caulk 0 0 0 1 1
+( 160 -192 128 ) ( 160 192 128 ) ( 192 -192 128 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -160 -192 0 ) ( -160 -160 0 ) ( -160 -192 128 ) textures/town_wall/town_c38a 0 0 0 1 1
+( 160 -192 0 ) ( 160 -192 128 ) ( 160 -160 0 ) textures/town_wall/town_c38a 0 0 0 1 1
+( -160 -192 0 ) ( -160 -192 128 ) ( 160 -192 0 ) textures/town_wall/town_c38a 0 0 0 1 1
+( -160 -160 0 ) ( 160 -160 0 ) ( -160 -160 128 ) textures/town_wall/town_c38a 0 0 0 1 1
+( -160 -192 0 ) ( 160 -192 0 ) ( -160 -160 0 ) textures/common/caulk 0 0 0 1 1
+( -160 -192 128 ) ( -160 -160 128 ) ( 160 -192 128 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -160 160 0 ) ( -160 192 0 ) ( -160 160 128 ) textures/town_wall/town_c38a 0 0 0 1 1
+( 160 160 0 ) ( 160 160 128 ) ( 160 192 0 ) textures/town_wall/town_c38a 0 0 0 1 1
+( -160 160 0 ) ( -160 160 128 ) ( 160 160 0 ) textures/town_wall/town_c38a 0 0 0 1 1
+( -160 192 0 ) ( 160 192 0 ) ( -160 192 128 ) textures/town_wall/town_c38a 0 0 0 1 1
+( -160 160 0 ) ( 160 160 0 ) ( -160 192 0 ) textures/common/caulk 0 0 0 1 1
+( -160 160 128 ) ( -160 192 128 ) ( 160 160 128 ) textures/common/caulk 0 0 0 1 1
+}
+}
+{
+"classname" "light"
+"origin" "0 0 80"
+"light" "300"
+"_color" "1.0 0.8 0.4"
+}
+{
+"classname" "func_interior_probe"
+{
+( -512 -512 0 ) ( -512 512 0 ) ( -512 -512 256 ) textures/common/trigger 0 0 0 1 1
+( 512 -512 0 ) ( 512 -512 256 ) ( 512 512 0 ) textures/common/trigger 0 0 0 1 1
+( -512 -512 0 ) ( -512 -512 256 ) ( 512 -512 0 ) textures/common/trigger 0 0 0 1 1
+( -512 512 0 ) ( 512 512 0 ) ( -512 512 256 ) textures/common/trigger 0 0 0 1 1
+( -512 -512 0 ) ( 512 -512 0 ) ( -512 512 0 ) textures/common/trigger 0 0 0 1 1
+( -512 -512 256 ) ( -512 512 256 ) ( 512 -512 256 ) textures/common/trigger 0 0 0 1 1
+}
+}
+{
+"classname" "func_portal_area"
+"area_id" "0"
+{
+( -192 -192 0 ) ( -192 192 0 ) ( -192 -192 160 ) textures/common/trigger 0 0 0 1 1
+( 192 -192 0 ) ( 192 -192 160 ) ( 192 192 0 ) textures/common/trigger 0 0 0 1 1
+( -192 -192 0 ) ( -192 -192 160 ) ( 192 -192 0 ) textures/common/trigger 0 0 0 1 1
+( -192 192 0 ) ( 192 192 0 ) ( -192 192 160 ) textures/common/trigger 0 0 0 1 1
+( -192 -192 0 ) ( 192 -192 0 ) ( -192 192 0 ) textures/common/trigger 0 0 0 1 1
+( -192 -192 160 ) ( -192 192 160 ) ( 192 -192 160 ) textures/common/trigger 0 0 0 1 1
+}
+}
+{
+"classname" "func_terrain_cutout"
+{
+( -256 -256 -32 ) ( -256 0 -32 ) ( -256 -256 64 ) textures/common/trigger 0 0 0 1 1
+( 0 -256 -32 ) ( 0 -256 64 ) ( 0 0 -32 ) textures/common/trigger 0 0 0 1 1
+( -256 -256 -32 ) ( -256 -256 64 ) ( 0 -256 -32 ) textures/common/trigger 0 0 0 1 1
+( -256 0 -32 ) ( 0 0 -32 ) ( -256 0 64 ) textures/common/trigger 0 0 0 1 1
+( -256 -256 -32 ) ( 0 -256 -32 ) ( -256 0 -32 ) textures/common/trigger 0 0 0 1 1
+( -256 -256 64 ) ( -256 0 64 ) ( 0 -256 64 ) textures/common/trigger 0 0 0 1 1
+}
+}
+{
+"classname" "sky_camera"
+"origin" "64 -32 16"
+"scale" "16"
+}
+{
+"classname" "info_player_deathmatch"
+"origin" "384 384 32"
+}
+"#;
+
+        // 8x8 tile cutout PNG punching cell (7, 7) (world [768..1024] x [768..1024]).
+        let mut cutout_png = Vec::new();
+        let mut cutout_img = GrayImage::from_pixel(8, 8, Luma([255u8]));
+        cutout_img.put_pixel(7, 7, Luma([0u8]));
+        cutout_img
+            .write_to(&mut std::io::Cursor::new(&mut cutout_png), ImageFormat::Png)
+            .expect("encode cutout png");
+
+        let manifest = r#"
+[pack]
+name = "bunker_fjord"
+version = 1
+
+[world]
+map = "bunker_fjord"
+trenchbroom_map = "maps/bunker_fjord.map"
+
+[world.bounds]
+mode = "clip_wall"
+inset = 128.0
+
+[world.skybox_3d]
+model = "models/bunker_fjord/vista.glb"
+scale = 0.0625
+clip_near = 1.0
+clip_far = 12000.0
+
+[world.skybox_3d.fog]
+color = [0.5, 0.6, 0.7]
+near = 300.0
+far = 4000.0
+
+[[world.water]]
+name = "fjord_bay"
+mins_xy = [256.0, -512.0]
+maxs_xy = [896.0, 256.0]
+water_z = 32.0
+bottom_z = -64.0
+shader = "textures/liquids_sd/siwa_water"
+fog_color = [0.05, 0.22, 0.28]
+fog_density = 0.003
+
+[[world.tiles]]
+origin_xy = [-1024.0, -1024.0]
+tile_size = 2048.0
+flat_height = 0.0
+resolution = 9
+min_z = -64.0
+max_z = 256.0
+cutout_mask = "terrain/tile_0_cutout.png"
+"#;
+
+        write_file(&pack_dir.join("pack.toml"), manifest.as_bytes());
+        write_file(&pack_dir.join("maps/bunker_fjord.map"), map_text.as_bytes());
+        write_file(&pack_dir.join("terrain/tile_0_cutout.png"), &cutout_png);
+        // Vista GLB even includes a col_* node to verify it is packaged visual-only (0 brushes).
+        write_file(
+            &pack_dir.join("src/models/bunker_fjord/vista.glb"),
+            &test_prop_with_col_glb("col_vista_ignored"),
+        );
+
+        validate_pack(&pack_dir).expect("validate pack");
+        let report = build_pack(&pack_dir, &out_dir).expect("build pack");
+        let files = read_pk3(&report.pk3);
+
+        for required in [
+            "maps/bunker_fjord.egw",
+            "maps/bunker_fjord.egwsurf",
+            "maps/bunker_fjord.egwsky",
+            "maps/bunker_fjord/probes.epv1",
+            "maps/bunker_fjord/tile_0.ehf",
+            "maps/bunker_fjord/tile_0.ecm1",
+            "models/bunker_fjord/vista.glb",
+        ] {
+            assert!(files.contains_key(required), "missing entry {required}");
+        }
+        assert!(!files.contains_key("terrain/tile_0_cutout.png"));
+
+        let egw = EgwManifest::parse(
+            std::str::from_utf8(&files["maps/bunker_fjord.egw"]).expect("utf8 egw"),
+        )
+        .expect("parse egw");
+
+        // 5 bunker brushes + 1 water volume brush + 4 bounds clip walls = 10 brushes;
+        // vista.glb col_* contributed 0 brushes, volume marker entities created 0 inline models.
+        assert_eq!(egw.collision_brushes.len(), 10);
+        assert!(egw.inline_models.is_empty());
+        assert_eq!(egw.portal_areas.len(), 1);
+        assert_eq!(egw.portal_areas[0].area_id, 0);
+
+        // #150 worldspawn bounds keys + #152 waterfogvars present.
+        let ents = parse_entities(&egw.entity_string).expect("parse entities");
+        let ws = ents
+            .iter()
+            .find(|e| e.classname() == Some("worldspawn"))
+            .expect("worldspawn");
+        assert_eq!(
+            ws.get(crate::bounds::WORLDSPAWN_BOUNDS_MODE_KEY),
+            Some("clip_wall")
+        );
+        assert_eq!(
+            ws.get(crate::bounds::WORLDSPAWN_BOUNDS_MINS_KEY),
+            Some("-896 -896")
+        );
+        assert_eq!(
+            ws.get(crate::bounds::WORLDSPAWN_BOUNDS_MAXS_KEY),
+            Some("896 896")
+        );
+        assert!(
+            ws.get("waterfogvars")
+                .is_some_and(|v| v.starts_with("0.003000 0.0500 0.2200 0.2800"))
+        );
+
+        // #152 water face present in .egwsurf and points to the CONTENTS_WATER brush.
+        let surf = EgwSurfaceTable::parse(
+            std::str::from_utf8(&files["maps/bunker_fjord.egwsurf"]).expect("utf8 egwsurf"),
+        )
+        .expect("parse egwsurf");
+        let water_face = surf
+            .faces
+            .iter()
+            .find(|f| f.shader == "textures/liquids_sd/siwa_water")
+            .expect("water face in egwsurf");
+        assert_ne!(
+            egw.collision_brushes[water_face.brush as usize].contents & CONTENTS_WATER,
+            0
+        );
+
+        // #147 .egwsky companion merged sky_camera portal_origin + pack.toml settings.
+        let sky = EgwSkybox3d::parse(
+            std::str::from_utf8(&files["maps/bunker_fjord.egwsky"]).expect("utf8 egwsky"),
+        )
+        .expect("parse egwsky");
+        assert_eq!(sky.model, "models/bunker_fjord/vista.glb");
+        assert!((sky.scale - 0.0625).abs() < 1e-6);
+        assert_eq!(sky.portal_origin, [64.0, -32.0, 16.0]);
+        assert_eq!(sky.clip_near, Some(1.0));
+        assert_eq!(sky.clip_far, Some(12_000.0));
+        assert!(sky.fog.is_some());
+
+        // #154 EPV1 probe grid referenced by manifest.probe_volume distinguishes indoor/outdoor.
+        let pv = egw.probe_volume.as_ref().expect("probe_volume");
+        assert_eq!(
+            pv.probe_data_path.as_deref(),
+            Some("maps/bunker_fjord/probes.epv1")
+        );
+        let probes = EgwProbeGrid::decode_epv1(&files["maps/bunker_fjord/probes.epv1"])
+            .expect("decode EPV1");
+        let indoor = probes.sample(Vec3::new(0.0, 0.0, 48.0));
+        let outdoor = probes.sample(Vec3::new(400.0, 400.0, 48.0));
+        assert!(indoor.sky_visibility < 0.2, "indoor={indoor:?}");
+        assert!(outdoor.sky_visibility > 0.8, "outdoor={outdoor:?}");
+        assert!(indoor.irradiance[0] > 0.3, "indoor light={indoor:?}");
+
+        // #154 ECM1 cutout mask combines TrenchBroom brush cutout + tile PNG cutout.
+        let cutout =
+            EgwHeightfieldCutoutMask::decode_ecm1(&files["maps/bunker_fjord/tile_0.ecm1"])
+                .expect("decode ECM1");
+        // Tile [-1024..1024]^2 with 8x8 cells -> 256u/cell:
+        // TrenchBroom cutout [-256..0]^2 stamps cell (3, 3); PNG stamps cell (7, 7).
+        assert!(cutout.is_cell_cutout(3, 3));
+        assert!(cutout.is_cell_cutout(7, 7));
+        assert!(!cutout.is_cell_cutout(0, 0));
+
+        // Full physics check: bounds block exit, water reports CONTENTS_WATER, cutout lets traces
+        // pass cleanly through cell (3, 3) while solid cell (0, 0) stops vertical traces.
+        let tile_data = EgwHeightfieldTileData::decode_ehf(&files["maps/bunker_fjord/tile_0.ehf"])
+            .expect("decode EHF1");
+        let hf = EgwHeightfieldData::new(egw.tiles[0].clone(), tile_data)
+            .with_ecm1_cutout(&files["maps/bunker_fjord/tile_0.ecm1"]);
+        let world = EgwCollisionWorld::from_manifest(&egw, vec![hf]);
+
+        // Bounds clip wall blocks player trying to walk past +896.
+        let exit_trace = world.box_trace(
+            Vec3::new(700.0, 0.0, 128.0),
+            Vec3::new(1000.0, 0.0, 128.0),
+            STAND_MINS,
+            STAND_MAXS,
+            0,
+            MASK_PLAYERSOLID,
+        );
+        assert!(exit_trace.fraction < 1.0);
+
+        // Water volume reports CONTENTS_WATER below water_z=32 and dry above.
+        assert_ne!(
+            world.point_contents(Vec3::new(500.0, 0.0, 16.0), 0) & CONTENTS_WATER,
+            0
+        );
+        assert_eq!(
+            world.point_contents(Vec3::new(500.0, 0.0, 64.0), 0) & CONTENTS_WATER,
+            0
+        );
+
+        // Cutout cell (3, 3) centered at (-128, -128) allows vertical trace straight through z=0.
+        let cutout_trace = world.box_trace(
+            Vec3::new(-128.0, -128.0, 64.0),
+            Vec3::new(-128.0, -128.0, -48.0),
+            Vec3::ZERO,
+            Vec3::ZERO,
+            0,
+            MASK_SOLID,
+        );
+        assert_eq!(cutout_trace.fraction, 1.0);
+
+        // Solid cell (0, 0) at (-800, -800) (well inside clip walls) stops vertical trace at z=0.
+        let solid_trace = world.box_trace(
+            Vec3::new(-800.0, -800.0, 64.0),
+            Vec3::new(-800.0, -800.0, -48.0),
+            Vec3::ZERO,
+            Vec3::ZERO,
+            0,
+            MASK_SOLID,
+        );
+        assert!(solid_trace.fraction > 0.4 && solid_trace.fraction < 0.7);
+
+        // Deterministic rebuild produces byte-identical .pk3.
+        let first_pk3 = std::fs::read(&report.pk3).expect("read pk3");
+        build_pack(&pack_dir, &out_dir).expect("rebuild pk3");
+        assert_eq!(std::fs::read(&report.pk3).expect("reread pk3"), first_pk3);
     }
 }
