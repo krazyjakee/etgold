@@ -706,11 +706,19 @@ mod tests {
 
         let covered = atlas
             .albedo_rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|px| px[3] == 255)
             .count();
-        assert!(covered > 200, "expected covered silhouette pixels, got {covered}");
-        assert!(covered < 96 * 96, "expected transparent background around silhouette");
+        assert!(
+            covered > 200,
+            "expected covered silhouette pixels, got {covered}"
+        );
+        assert!(
+            covered < 96 * 96,
+            "expected transparent background around silhouette"
+        );
     }
 
     #[test]

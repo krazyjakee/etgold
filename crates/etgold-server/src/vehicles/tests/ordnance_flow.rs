@@ -21,9 +21,7 @@ use super::{
 };
 use crate::game_abi::{GameEngineBridge, GameHost};
 use crate::interest::EntityTeam;
-use crate::vehicles::{
-    CS_CHARGETIMES, PLAYER_RESPAWN_DELAY_MS, VEHICLE_ENTER_RADIUS, weapon_slot,
-};
+use crate::vehicles::{CS_CHARGETIMES, PLAYER_RESPAWN_DELAY_MS, VEHICLE_ENTER_RADIUS, weapon_slot};
 
 fn place(host: &mut NativeVehicleGameHost, cid: i32, origin: Vec3) {
     if let Some(p) = host.players.get_mut(&cid) {
@@ -67,7 +65,9 @@ fn grenade_splash_hurts_enemies_and_self_not_teammates_with_obituary_and_feedbac
     let mut host = test_host();
     host.init(0, 1, false, &mut bridge).expect("init");
     assert!(
-        bridge.get_configstring(CS_CHARGETIMES).contains("\\x1\\45000"),
+        bridge
+            .get_configstring(CS_CHARGETIMES)
+            .contains("\\x1\\45000"),
         "charge times are published for client prediction"
     );
     for cid in [0, 1, 2] {
@@ -103,7 +103,11 @@ fn grenade_splash_hurts_enemies_and_self_not_teammates_with_obituary_and_feedbac
         .find(|e| e.e_type == ET_EVENTS + EV_OBITUARY)
         .expect("obituary temp event");
     assert_eq!(
-        (obituary.other_entity_num, obituary.other_entity_num2, obituary.event_parm),
+        (
+            obituary.other_entity_num,
+            obituary.other_entity_num2,
+            obituary.event_parm
+        ),
         (1, 0, mods::MOD_GRENADE_LAUNCHER)
     );
     assert!(
@@ -159,7 +163,11 @@ fn rocket_is_a_linear_et_missile_that_hits_the_enemy_and_grenades_arc_bounce_and
     assert_eq!(rocket.pos.tr_type, TrajectoryType::Linear);
     assert_eq!(rocket.pos.tr_type_raw, TrajectoryType::Linear.as_i32());
     assert_eq!(rocket.pos.tr_time, 1_000 - MISSILE_PRESTEP_TIME_MS);
-    assert!((rocket.pos.tr_delta.x - 2500.0).abs() < 1.0, "{:?}", rocket.pos);
+    assert!(
+        (rocket.pos.tr_delta.x - 2500.0).abs() < 1.0,
+        "{:?}",
+        rocket.pos
+    );
     assert!(
         host.tracked_entities(1_000)
             .iter()
@@ -168,8 +176,17 @@ fn rocket_is_a_linear_et_missile_that_hits_the_enemy_and_grenades_arc_bounce_and
 
     frames(&mut host, &mut bridge, 1_000, 1_500);
     assert_eq!(host.player_health(1), Some(0), "direct rocket hit");
-    assert!(!host.snapshot_entities().iter().any(|e| e.e_type == ET_MISSILE));
-    assert_eq!(host.player_health(0), Some(100), "shooter outside the blast");
+    assert!(
+        !host
+            .snapshot_entities()
+            .iter()
+            .any(|e| e.e_type == ET_MISSILE)
+    );
+    assert_eq!(
+        host.player_health(0),
+        Some(100),
+        "shooter outside the blast"
+    );
 
     // A hand grenade is tossed on an arc, bounces, lands and explodes on its cooked fuse.
     host.respawn_player(1, 1_500);
@@ -191,7 +208,12 @@ fn rocket_is_a_linear_et_missile_that_hits_the_enemy_and_grenades_arc_bounce_and
     assert!(landed.event_sequence > 0, "bounced off the ground");
     assert!(landed.origin.z < 60.0, "came down: {:?}", landed.origin);
     frames(&mut host, &mut bridge, 2_950, 3_050);
-    assert!(!host.snapshot_entities().iter().any(|e| e.e_type == ET_MISSILE));
+    assert!(
+        !host
+            .snapshot_entities()
+            .iter()
+            .any(|e| e.e_type == ET_MISSILE)
+    );
     assert!(has_event(&host, EV_MISSILE_MISS, WP_GRENADE_LAUNCHER));
 }
 
@@ -223,7 +245,15 @@ fn explosive_splash_reaches_vehicle_hulls_respecting_teams_and_armour() {
 
     // The Axis tank shrugs off Axis explosives, and takes half from Allied ones.
     let near_tank = Vec3::new(tank.x, 170.0, tank.z);
-    host.detonate(grenade, 0, EntityTeam::Axis, near_tank, Vec3::Z, 200, bridge.collision_world());
+    host.detonate(
+        grenade,
+        0,
+        EntityTeam::Axis,
+        near_tank,
+        Vec3::Z,
+        200,
+        bridge.collision_world(),
+    );
     assert_eq!(host.vehicles[0].health, tank_hp);
     host.detonate(
         grenade,
@@ -235,7 +265,10 @@ fn explosive_splash_reaches_vehicle_hulls_respecting_teams_and_armour() {
         bridge.collision_world(),
     );
     let tank_loss = tank_hp - host.vehicles[0].health;
-    assert!((70..=75).contains(&tank_loss), "armour halves splash: {tank_loss}");
+    assert!(
+        (70..=75).contains(&tank_loss),
+        "armour halves splash: {tank_loss}"
+    );
 }
 
 #[test]
@@ -254,7 +287,12 @@ fn medic_packs_revive_regen_and_team_max_health_with_tap_out() {
 
     // A health pack is tossed ahead, lands, and heals the teammate who walks over it.
     host.last_frame_time = 1_000;
-    host.throw_pack(0, super::super::ordnance::PackKind::Health, 1_000, bridge.collision_world());
+    host.throw_pack(
+        0,
+        super::super::ordnance::PackKind::Health,
+        1_000,
+        bridge.collision_world(),
+    );
     frames(&mut host, &mut bridge, 1_000, 3_500);
     let pack = host
         .snapshot_entities()
@@ -268,7 +306,11 @@ fn medic_packs_revive_regen_and_team_max_health_with_tap_out() {
     host.run_frame(3_550, &mut bridge).expect("pickup");
     assert_eq!(host.player_health(2), Some(70));
     assert!(!host.snapshot_entities().iter().any(|e| e.e_type == ET_ITEM));
-    assert!(host.client_player_state(2).events.contains(&ordnance::EV_ITEM_PICKUP));
+    assert!(
+        host.client_player_state(2)
+            .events
+            .contains(&ordnance::EV_ITEM_PICKUP)
+    );
 
     // Medics regenerate 3 HP a second.
     health_set(&mut host, 0, 50);
@@ -298,14 +340,21 @@ fn medic_packs_revive_regen_and_team_max_health_with_tap_out() {
     assert_eq!(host.player_health(1), Some(0));
     host.kill_player(2, 5_700, bridge.collision_world());
     host.tap_out(2, 5_900);
-    assert_eq!(host.players[&2].respawn_at_ms, 5_700 + PLAYER_RESPAWN_DELAY_MS);
+    assert_eq!(
+        host.players[&2].respawn_at_ms,
+        5_700 + PLAYER_RESPAWN_DELAY_MS
+    );
     host.tap_out(2, 6_800);
     assert_eq!(host.players[&2].respawn_at_ms, 5_700 + TAPOUT_RESPAWN_MS);
     host.syringe_revive(0, 6_850, bridge.collision_world());
     assert_eq!(host.player_health(2), Some(0), "tapped out: no revive");
     host.run_frame(5_700 + TAPOUT_RESPAWN_MS, &mut bridge)
         .expect("respawn");
-    assert_eq!(host.player_health(2), Some(110), "respawns at team max health");
+    assert_eq!(
+        host.player_health(2),
+        Some(110),
+        "respawns at team max health"
+    );
 }
 
 #[test]
@@ -333,7 +382,10 @@ fn ammo_pack_refills_and_spawn_protection_blocks_damage_until_fired_or_expired()
     assert_eq!(host.damage_player(1, 0, 30, cause, from, 3_050, world), 30);
     let ps = host.client_player_state(1);
     assert_eq!(ps.stats[0], 70);
-    assert_eq!((ps.damage_event, ps.damage_count, ps.damage_yaw), (1, 30, 128));
+    assert_eq!(
+        (ps.damage_event, ps.damage_count, ps.damage_yaw),
+        (1, 30, 128)
+    );
     assert_eq!(ps.powerups[PW_INVULNERABLE], 0);
 
     // Firing breaks a fresh spawn shield.
@@ -358,7 +410,12 @@ fn ammo_pack_refills_and_spawn_protection_blocks_damage_until_fired_or_expired()
     if let Some(p0) = host.players.get_mut(&0) {
         p0.pm_ps.ammo[reserve] = 0;
     }
-    host.throw_pack(2, super::super::ordnance::PackKind::Ammo, 3_100, bridge.collision_world());
+    host.throw_pack(
+        2,
+        super::super::ordnance::PackKind::Ammo,
+        3_100,
+        bridge.collision_world(),
+    );
     frames(&mut host, &mut bridge, 3_100, 6_000);
     let pack = host
         .snapshot_entities()
@@ -368,7 +425,10 @@ fn ammo_pack_refills_and_spawn_protection_blocks_damage_until_fired_or_expired()
     place(&mut host, 0, pack.pos.tr_base + Vec3::new(0.0, 0.0, 24.0));
     host.run_frame(6_050, &mut bridge).expect("pickup");
     let mp40 = weapon_entry(WP_MP40);
-    assert_eq!(host.client_player_state(0).ammo[reserve], mp40.max_clip as i16);
+    assert_eq!(
+        host.client_player_state(0).ammo[reserve],
+        mp40.max_clip as i16
+    );
 }
 
 #[test]
@@ -463,7 +523,11 @@ fn satchel_detonator_dynamite_arming_and_fire_support() {
     let eye = stand + Vec3::new(0.0, 0.0, host.players[&2].pm_ps.view_height as f32);
     let to = charge.0 + Vec3::new(0.0, 0.0, 4.0) - eye;
     let pitch = -to.z.atan2(to.x.hypot(to.y)).to_degrees();
-    aim(&mut host, 2, Vec3::new(pitch, to.y.atan2(to.x).to_degrees(), 0.0));
+    aim(
+        &mut host,
+        2,
+        Vec3::new(pitch, to.y.atan2(to.x).to_degrees(), 0.0),
+    );
     for _ in 0..36 {
         host.pliers_charge_work(2, 6_000);
     }
@@ -478,7 +542,13 @@ fn satchel_detonator_dynamite_arming_and_fire_support() {
     place(&mut host, 2, Vec3::new(-1_500.0, 0.0, 24.0));
     frames(&mut host, &mut bridge, 6_000, 36_050);
     assert!(has_event(&host, EV_MISSILE_MISS, WP_DYNAMITE));
-    assert!(!host.ordnance.live.iter().any(|o| o.spec.weapon == WP_DYNAMITE));
+    assert!(
+        !host
+            .ordnance
+            .live
+            .iter()
+            .any(|o| o.spec.weapon == WP_DYNAMITE)
+    );
 
     // Field ops artillery: needs a full bar, marks the target and drops seven shells.
     host.set_player_class(2, PC_FIELDOPS);
@@ -495,7 +565,11 @@ fn satchel_detonator_dynamite_arming_and_fire_support() {
             .any(|o| o.spec.weapon == WP_SMOKE_MARKER && !o.path.is_moving())
     );
     host.call_artillery(2, now + 100, bridge.collision_world());
-    assert_eq!(host.ordnance.strikes.len(), 7, "no charge for a second mission");
+    assert_eq!(
+        host.ordnance.strikes.len(),
+        7,
+        "no charge for a second mission"
+    );
     let mut shell_seen = false;
     let mut t = now;
     while t < now + 10_000 {
@@ -548,7 +622,11 @@ fn seated_truck_passenger_fires_their_own_weapon() {
     place(&mut host, 0, eye + Vec3::new(0.0, 300.0, -24.0));
     let world = bridge.collision_world();
     host.fire_passenger_weapon(3, truck, eye, Vec3::new(0.0, 90.0, 0.0), 100, world);
-    assert_eq!(host.player_health(0), Some(100 - 34), "carbine damage, not a fixed 18");
+    assert_eq!(
+        host.player_health(0),
+        Some(100 - 34),
+        "carbine damage, not a fixed 18"
+    );
     assert_eq!(host.client_player_state(3).ammoclip[clip], 0);
     // The empty clip reloads from reserve instead of firing.
     host.fire_passenger_weapon(3, truck, eye, Vec3::new(0.0, 90.0, 0.0), 5_000, world);
