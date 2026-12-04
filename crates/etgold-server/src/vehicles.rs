@@ -33,12 +33,16 @@ mod combat;
 mod ordnance;
 mod support;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::sync::Arc;
 
 use etgold_net::{
-    EF_VEHICLE_SEATED, EntityState, MAX_PS_EVENTS, MAX_WEAPONS, NATIVE_MAX_CLIENTS, PlayerState,
-    PlayerVehicleSeat, VehicleNetState, WIRE_MAX_VEHICLE_SEATS, angle2short, buttons,
-    encode_entity_vehicle_seat, encode_player_vehicle_seat, player_configstring_index, short2angle,
+    CS_VEHICLE_DEFS_BASE, CS_VEHICLE_DEFS_END, EF_VEHICLE_SEATED, EntityState, MAX_PS_EVENTS,
+    MAX_WEAPONS, NATIVE_MAX_CLIENTS, PlayerState, PlayerVehicleSeat, VehicleDefWireEntry,
+    VehicleNetState, WIRE_MAX_VEHICLE_SEATS, angle2short, buttons,
+    decode_vehicle_def_configstrings, encode_entity_vehicle_def_id, encode_entity_vehicle_seat,
+    encode_player_vehicle_seat, encode_vehicle_def_configstrings, player_configstring_index,
+    short2angle, vehicle_def_id_to_wire_u8,
 };
 use etgold_physics::bg_classes::{
     self, PC_COVERTOPS, PC_FIELDOPS, PC_MEDIC, SK_NUM_SKILLS, TEAM_ALLIES, TEAM_AXIS,
@@ -49,16 +53,20 @@ use etgold_physics::bg_classes::{
     WP_SATCHEL_DET, WP_SILENCED_COLT, WP_SILENCER, WP_STEN, WP_THOMPSON,
 };
 use etgold_physics::{
-    Buttons, CONTENTS_SOLID, ChargeTimes, CollisionWorld, ENTITYNUM_NONE, ENTITYNUM_WORLD,
-    EV_FIRE_WEAPON, EV_FIRE_WEAPON_LASTSHOT, EV_FIRE_WEAPONB, EntityFlags, LinkedEntity,
-    MASK_PLAYERSOLID, MASK_SHOT, MASK_SOLID, OrientedBox, PERS_TEAM, PmFlags, PmType, PmoveConfig,
-    PmoveInput, PmovePlayerState, PmoveWorld, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT,
-    STAT_HEALTH, SeatRole, TEAM_SPECTATOR, TraceResult, VehicleMoveInput, VehicleMoveState,
-    VehicleType, VmoveConfig, WButtons, WP_NUM_WEAPONS, WeaponState, angle_vectors,
-    approach_angle_deg, find_clear_exit_origin, pmove, shortest_deg_delta, snap_vector,
-    tank_cannon_muzzle, tank_top_mg_muzzle, vehicle_seat_world_transform, vehicle_spec,
-    vehicle_world_bounds, vmove, weapon_entry,
+    Buttons, CONTENTS_SOLID, ChargeTimes, CollisionWorld, DynamicVehicleSpec, ENTITYNUM_NONE,
+    ENTITYNUM_WORLD, EV_FIRE_WEAPON, EV_FIRE_WEAPON_LASTSHOT, EV_FIRE_WEAPONB, EntityFlags,
+    LinkedEntity, MASK_PLAYERSOLID, MASK_SHOT, MASK_SOLID, MAX_VEHICLE_DEF_BYTES, OrientedBox,
+    PERS_TEAM, PmFlags, PmType, PmoveConfig, PmoveInput, PmovePlayerState, PmoveWorld, STAND_MAXS,
+    STAND_MINS, STAND_VIEWHEIGHT, STAT_HEALTH, SeatRole, TEAM_SPECTATOR, TraceResult, VehicleDefId,
+    VehicleDefRegistry, VehicleDefinition, VehicleMoveInput, VehicleMoveState, VehicleType,
+    VmoveConfig, WButtons, WP_NUM_WEAPONS, WeaponState, angle_vectors, approach_angle_deg,
+    canonical_vehicle_def_hash, find_clear_exit_origin_with_spec, normalize_deg_360,
+    normalize_vehicle_name, pmove, shortest_deg_delta, snap_vector,
+    vehicle_cannon_muzzle_with_spec, vehicle_roof_exit_origin_with_spec,
+    vehicle_seat_world_transform_with_spec, vehicle_spec, vehicle_top_mg_muzzle_with_spec,
+    vehicle_world_bounds_with_spec, vmove_with_spec, weapon_entry,
 };
+use etgold_vfs::Vfs;
 use glam::Vec3;
 
 use self::combat::{DamageCause, FiredShot, bullet_means_of_death};
@@ -163,11 +171,389 @@ const MAX_PENDING_COMBAT_EVENTS: usize = 1024;
 /// Maximum entries retained in each vehicle's antilag rewind ring (~500 ms at 20 Hz + margin).
 const MAX_ANTILAG_SAMPLES: usize = 32;
 
+/// Loaded map vehicle definitions (`vehicles/*.vehicle.toml`) pairing a [`VehicleDefRegistry`]
+/// with shared [`DynamicVehicleSpec`] handles and source VFS paths (#168).
+#[derive(Debug, Clone)]
+pub struct LoadedVehicleDefs {
+    /// Registry containing built-ins (`tank = 0`, `transport_truck = 1`) plus valid custom defs.
+    pub registry: VehicleDefRegistry,
+    specs: HashMap<VehicleDefId, Arc<DynamicVehicleSpec>>,
+    vfs_paths: HashMap<VehicleDefId, String>,
+}
+
+impl Default for LoadedVehicleDefs {
+    fn default() -> Self {
+        Self::with_builtins()
+    }
+}
+
+impl LoadedVehicleDefs {
+    /// Construct a definition set pre-populated with built-in `tank` (`0`) and
+    /// `transport_truck` (`1`).
+    #[must_use]
+    pub fn with_builtins() -> Self {
+        let registry = VehicleDefRegistry::with_builtins();
+        let mut specs = HashMap::new();
+        let mut vfs_paths = HashMap::new();
+        for (id, def, spec) in registry.iter() {
+            specs.insert(id, Arc::new(spec.clone()));
+            vfs_paths.insert(id, format!("vehicles/{}.vehicle.toml", def.name));
+        }
+        Self {
+            registry,
+            specs,
+            vfs_paths,
+        }
+    }
+
+    /// Discover and load all `vehicles/*.vehicle.toml` files from `vfs` on top of built-ins,
+    /// validating bounds and skipping malformed or duplicate files with warnings without panicking.
+    ///
+    /// Reading `.vehicle.toml` files via [`Vfs::read_bytes`] automatically marks any `.pk3` that
+    /// supplied a definition as referenced for `sv_pure`.
+    #[must_use]
+    pub fn load_from_vfs(vfs: &Vfs) -> Self {
+        let mut loaded = Self::with_builtins();
+        let paths = vfs
+            .list_files("vehicles", Some(".vehicle.toml"))
+            .unwrap_or_default();
+        for path in paths {
+            let bytes = match vfs.read_bytes(&path) {
+                Ok(b) => b,
+                Err(err) => {
+                    tracing::warn!(
+                        path = %path,
+                        error = %err,
+                        "failed to read vehicle definition from VFS; skipping"
+                    );
+                    continue;
+                }
+            };
+            if bytes.len() > MAX_VEHICLE_DEF_BYTES {
+                tracing::warn!(
+                    path = %path,
+                    bytes = bytes.len(),
+                    max = MAX_VEHICLE_DEF_BYTES,
+                    "skipping oversized vehicle definition"
+                );
+                continue;
+            }
+            let text = match std::str::from_utf8(&bytes) {
+                Ok(s) => s,
+                Err(err) => {
+                    tracing::warn!(
+                        path = %path,
+                        error = %err,
+                        "skipping non-UTF-8 vehicle definition"
+                    );
+                    continue;
+                }
+            };
+            let _ = loaded.try_register_toml(&path, text);
+        }
+        loaded
+    }
+
+    /// Load definitions either from server-published `CS_VEHICLE_DEFS_BASE..CS_VEHICLE_DEFS_END`
+    /// configstrings (preserving exact server-assigned IDs) or directly from VFS via `engine`.
+    ///
+    /// Returns `(loaded, came_from_configstrings)`.
+    pub(crate) fn load_from_bridge(engine: &mut dyn GameEngineBridge) -> (Self, bool) {
+        let mut raw_slots: Vec<(u16, String)> = Vec::new();
+        for idx in CS_VEHICLE_DEFS_BASE..CS_VEHICLE_DEFS_END {
+            let val = engine.get_configstring(idx);
+            if !val.is_empty() {
+                raw_slots.push((idx, val));
+            }
+        }
+        if !raw_slots.is_empty() {
+            let mut loaded = Self::with_builtins();
+            let slot_refs: Vec<(u16, &str)> =
+                raw_slots.iter().map(|(i, s)| (*i, s.as_str())).collect();
+            match decode_vehicle_def_configstrings(slot_refs) {
+                Ok(entries) => {
+                    for entry in entries {
+                        if entry.id < VehicleDefId::FIRST_CUSTOM_ID {
+                            continue;
+                        }
+                        let Some(text) = read_bridge_vfs_text(engine, &entry.vfs_path) else {
+                            tracing::warn!(
+                                id = entry.id,
+                                name = %entry.name,
+                                path = %entry.vfs_path,
+                                "failed to read vehicle definition referenced by configstring"
+                            );
+                            continue;
+                        };
+                        let def = match VehicleDefinition::parse_toml(&text) {
+                            Ok(d) => d,
+                            Err(err) => {
+                                tracing::warn!(
+                                    id = entry.id,
+                                    path = %entry.vfs_path,
+                                    error = %err,
+                                    "skipping invalid vehicle definition referenced by configstring"
+                                );
+                                continue;
+                            }
+                        };
+                        let hash = canonical_vehicle_def_hash(&text);
+                        let hash_hex = format!("{hash:016x}");
+                        if hash_hex != entry.content_hash {
+                            tracing::warn!(
+                                id = entry.id,
+                                path = %entry.vfs_path,
+                                expected = %entry.content_hash,
+                                actual = %hash_hex,
+                                "vehicle definition hash mismatch against configstring"
+                            );
+                        }
+                        let def_id = VehicleDefId(entry.id);
+                        if let Err(err) = loaded.registry.register_with_id(def_id, def, hash) {
+                            tracing::warn!(
+                                id = entry.id,
+                                path = %entry.vfs_path,
+                                error = %err,
+                                "failed to register vehicle definition from configstring"
+                            );
+                            continue;
+                        }
+                        if let Some(spec) = loaded.registry.get_spec(def_id) {
+                            loaded.specs.insert(def_id, Arc::new(spec.clone()));
+                        }
+                        loaded.vfs_paths.insert(def_id, entry.vfs_path);
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "malformed CS_VEHICLE_DEFS configstrings; falling back to built-ins"
+                    );
+                }
+            }
+            return (loaded, true);
+        }
+
+        let mut loaded = Self::with_builtins();
+        let mut files = engine.fs_get_file_list("vehicles", ".vehicle.toml");
+        files.sort();
+        files.dedup();
+        for file in files {
+            let path = if file.starts_with("vehicles/") {
+                file
+            } else {
+                format!("vehicles/{file}")
+            };
+            let Some(text) = read_bridge_vfs_text(engine, &path) else {
+                continue;
+            };
+            let _ = loaded.try_register_toml(&path, &text);
+        }
+        (loaded, false)
+    }
+
+    /// Parse, validate, and register one `.vehicle.toml` payload, logging a warning and returning
+    /// `None` on invalid syntax, out-of-range fields, or duplicate names.
+    pub fn try_register_toml(&mut self, vfs_path: &str, toml_str: &str) -> Option<VehicleDefId> {
+        let def = match VehicleDefinition::parse_toml(toml_str) {
+            Ok(d) => d,
+            Err(err) => {
+                tracing::warn!(
+                    path = %vfs_path,
+                    error = %err,
+                    "skipping malformed or invalid vehicle definition"
+                );
+                return None;
+            }
+        };
+        let hash = canonical_vehicle_def_hash(toml_str);
+        if let Some((existing_id, existing_def)) = self.registry.get_by_name(&def.name)
+            && existing_def.name == def.name
+        {
+            if existing_id.0 < VehicleDefId::FIRST_CUSTOM_ID {
+                if self.registry.content_hash(existing_id) == Some(hash) {
+                    tracing::debug!(
+                        path = %vfs_path,
+                        name = %def.name,
+                        "VFS vehicle definition matches built-in definition"
+                    );
+                } else {
+                    tracing::warn!(
+                        path = %vfs_path,
+                        name = %def.name,
+                        "ignoring VFS override for built-in vehicle definition"
+                    );
+                }
+            } else {
+                tracing::warn!(
+                    path = %vfs_path,
+                    name = %def.name,
+                    "skipping duplicate custom vehicle definition"
+                );
+            }
+            return None;
+        }
+        match self.registry.register_from_toml(toml_str) {
+            Ok(id) => {
+                if let Some(spec) = self.registry.get_spec(id) {
+                    self.specs.insert(id, Arc::new(spec.clone()));
+                }
+                self.vfs_paths.insert(id, vfs_path.to_owned());
+                Some(id)
+            }
+            Err(err) => {
+                tracing::warn!(
+                    path = %vfs_path,
+                    error = %err,
+                    "failed to register vehicle definition"
+                );
+                None
+            }
+        }
+    }
+
+    /// Return the shared runtime [`DynamicVehicleSpec`] for `id`, if registered.
+    #[must_use]
+    pub fn spec_arc(&self, id: VehicleDefId) -> Option<Arc<DynamicVehicleSpec>> {
+        self.specs.get(&id).map(Arc::clone)
+    }
+
+    /// Build sorted wire directory entries for all active map vehicle definitions (all loaded
+    /// custom definitions plus any built-ins referenced by `vehicle_spawn` entities in
+    /// `entity_string`).
+    #[must_use]
+    pub fn build_wire_entries(&self, entity_string: &str) -> Vec<VehicleDefWireEntry> {
+        let mut active_ids = BTreeSet::new();
+        for (id, _, _) in self.registry.iter() {
+            if id.0 >= VehicleDefId::FIRST_CUSTOM_ID {
+                active_ids.insert(id);
+            }
+        }
+        for id in referenced_vehicle_def_ids(entity_string, &self.registry) {
+            active_ids.insert(id);
+        }
+        let mut entries = Vec::with_capacity(active_ids.len());
+        for id in active_ids {
+            let Some(def) = self.registry.get(id) else {
+                continue;
+            };
+            let Some(hash) = self.registry.content_hash(id) else {
+                continue;
+            };
+            let vfs_path = self
+                .vfs_paths
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| format!("vehicles/{}.vehicle.toml", def.name));
+            entries.push(VehicleDefWireEntry {
+                id: id.0,
+                name: def.name.clone(),
+                vfs_path,
+                content_hash: format!("{hash:016x}"),
+            });
+        }
+        entries
+    }
+
+    /// Encode active map vehicle definitions into `CS_VEHICLE_DEFS_BASE..CS_VEHICLE_DEFS_END`,
+    /// clearing any unused slots first.
+    pub fn publish_configstrings(&self, entity_string: &str, mut set_cs: impl FnMut(u16, &str)) {
+        for idx in CS_VEHICLE_DEFS_BASE..CS_VEHICLE_DEFS_END {
+            set_cs(idx, "");
+        }
+        let entries = self.build_wire_entries(entity_string);
+        if entries.is_empty() {
+            return;
+        }
+        match encode_vehicle_def_configstrings(&entries) {
+            Ok(chunks) => {
+                for (idx, payload) in chunks {
+                    set_cs(idx, &payload);
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    count = entries.len(),
+                    "failed to encode vehicle definition configstrings"
+                );
+            }
+        }
+    }
+}
+
+fn read_bridge_vfs_text(engine: &mut dyn GameEngineBridge, path: &str) -> Option<String> {
+    let (handle, len) = engine.fs_open_read(path)?;
+    if len < 0 || (len as usize) > MAX_VEHICLE_DEF_BYTES {
+        engine.fs_close(handle);
+        tracing::warn!(
+            path = %path,
+            bytes = len,
+            max = MAX_VEHICLE_DEF_BYTES,
+            "skipping oversized or unreadable vehicle definition"
+        );
+        return None;
+    }
+    let bytes = engine.fs_read(handle, len as usize);
+    engine.fs_close(handle);
+    match String::from_utf8(bytes) {
+        Ok(text) => Some(text),
+        Err(err) => {
+            tracing::warn!(
+                path = %path,
+                error = %err,
+                "skipping non-UTF-8 vehicle definition"
+            );
+            None
+        }
+    }
+}
+
+fn legacy_vehicle_type_for_spec(spec: &DynamicVehicleSpec) -> VehicleType {
+    spec.legacy_vehicle_type
+        .unwrap_or(if spec.class.is_tracked() {
+            VehicleType::Tank
+        } else {
+            VehicleType::TransportTruck
+        })
+}
+
+/// Quietly collect all registered [`VehicleDefId`]s referenced by `vehicle_spawn` entities in
+/// `entity_string` (used for configstring publication without duplicating unknown-type warnings).
+fn referenced_vehicle_def_ids(
+    entity_string: &str,
+    registry: &VehicleDefRegistry,
+) -> Vec<VehicleDefId> {
+    let mut out = Vec::new();
+    for props in parse_entity_blocks(entity_string) {
+        let Some(classname) = props.get("classname") else {
+            continue;
+        };
+        if !classname.eq_ignore_ascii_case("vehicle_spawn") {
+            continue;
+        }
+        let raw_name = props
+            .get("vehicle_type")
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("tank");
+        if let Some(id) = registry.id_by_name(raw_name) {
+            out.push(id);
+        }
+    }
+    out
+}
+
 /// Parsed `vehicle_spawn` map entity definition.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VehicleSpawnDef {
-    /// Vehicle archetype (`Tank` or `TransportTruck`).
+    /// Legacy built-in archetype (`Tank` or `TransportTruck`; class fallback for custom vehicles).
     pub vehicle_type: VehicleType,
+    /// Stable registry vehicle definition ID (`0 = tank`, `1 = transport_truck`, `2+ = custom`).
+    pub def_id: VehicleDefId,
+    /// Normalized lowercase vehicle definition name (e.g. `"tank"`, `"transport_truck"`, `"jeep"`).
+    pub vehicle_type_name: String,
     /// Initial team ownership (`Neutral`, `Axis`, or `Allies`).
     pub team: EntityTeam,
     /// Spawn origin in native Z-up Quake units.
@@ -259,6 +645,10 @@ impl VehicleAntilagSample {
 pub struct ServerVehicle {
     /// Networked entity slot (`VEHICLE_ENTITY_BASE + index`).
     pub entity_num: i32,
+    /// Stable data-driven vehicle definition ID (`0 = tank`, `1 = transport_truck`, `2+ = custom`).
+    pub def_id: VehicleDefId,
+    /// Authoritative runtime specification loaded from [`VehicleDefRegistry`].
+    pub spec: Arc<DynamicVehicleSpec>,
     /// Original spawn pad parameters used for respawning after destruction.
     pub spawn: VehicleSpawnDef,
     /// Active team affiliation (inherited from `spawn.team`, or neutral until captured/entered).
@@ -269,9 +659,9 @@ pub struct ServerVehicle {
     pub health: i32,
     /// Occupant client slot per seat (`0..seats.len()`).
     pub occupants: [Option<i32>; WIRE_MAX_VEHICLE_SEATS],
-    /// Server timestamp when the Tank main cannon is next ready to fire.
+    /// Server timestamp when the main cannon is next ready to fire.
     pub cannon_ready_time: i32,
-    /// Server timestamp when the Tank top MG can next fire.
+    /// Server timestamp when the top MG can next fire.
     pub top_mg_next_fire_time: i32,
     /// Accumulated top MG heat (`0.0..=255.0`).
     pub top_mg_heat: f32,
@@ -292,12 +682,36 @@ pub struct ServerVehicle {
 }
 
 impl ServerVehicle {
-    /// Spawn an intact [`ServerVehicle`] from `spawn` at `level_time`.
+    /// Spawn an intact [`ServerVehicle`] from a built-in `spawn` at `level_time`.
     #[must_use]
     pub fn from_spawn(entity_num: i32, spawn: VehicleSpawnDef, level_time: i32) -> Self {
-        let spec = vehicle_spec(spawn.vehicle_type);
+        let builtins = LoadedVehicleDefs::with_builtins();
+        let fallback_id = VehicleDefId::from_vehicle_type(spawn.vehicle_type);
+        let spec = builtins
+            .spec_arc(spawn.def_id)
+            .or_else(|| builtins.spec_arc(fallback_id))
+            .unwrap_or_else(|| {
+                Arc::new(DynamicVehicleSpec::from_static(vehicle_spec(
+                    spawn.vehicle_type,
+                )))
+            });
+        Self::from_spawn_with_spec(entity_num, spawn, spec, level_time)
+    }
+
+    /// Spawn an intact [`ServerVehicle`] from `spawn` and its resolved [`DynamicVehicleSpec`].
+    #[must_use]
+    pub fn from_spawn_with_spec(
+        entity_num: i32,
+        spawn: VehicleSpawnDef,
+        spec: Arc<DynamicVehicleSpec>,
+        level_time: i32,
+    ) -> Self {
+        let def_id = spawn.def_id;
+        let max_health = spec.max_health;
         Self {
             entity_num,
+            def_id,
+            spec,
             team: spawn.team,
             move_state: VehicleMoveState::spawn(
                 spawn.vehicle_type,
@@ -305,7 +719,7 @@ impl ServerVehicle {
                 spawn.yaw_deg,
                 level_time,
             ),
-            health: spec.max_health,
+            health: max_health,
             occupants: [None; WIRE_MAX_VEHICLE_SEATS],
             cannon_ready_time: level_time,
             top_mg_next_fire_time: level_time,
@@ -323,8 +737,8 @@ impl ServerVehicle {
 
     /// Number of valid seats on this vehicle.
     #[must_use]
-    pub const fn seat_count(&self) -> usize {
-        vehicle_spec(self.move_state.vehicle_type).seats.len()
+    pub fn seat_count(&self) -> usize {
+        self.spec.seats.len()
     }
 
     /// Returns `true` when at least one seat is currently occupied.
@@ -332,6 +746,14 @@ impl ServerVehicle {
     pub fn has_any_occupant(&self) -> bool {
         let count = self.seat_count().min(WIRE_MAX_VEHICLE_SEATS);
         self.occupants[..count].iter().any(Option::is_some)
+    }
+
+    /// Returns `true` when any dedicated `SeatRole::Gunner` seat is currently occupied.
+    #[must_use]
+    fn has_occupied_gunner_seat(&self) -> bool {
+        self.spec.seats.iter().enumerate().any(|(idx, seat)| {
+            seat.role == SeatRole::Gunner && self.occupants.get(idx).copied().flatten().is_some()
+        })
     }
 
     /// Returns `true` when this vehicle is stationary, grounded, unoccupied by a driver, and has
@@ -344,15 +766,18 @@ impl ServerVehicle {
         if self.move_state.velocity.length_squared() >= 1.0 {
             return false;
         }
-        let spec = vehicle_spec(self.move_state.vehicle_type);
-        if !spec.tracked && self.move_state.steer_angle_deg.abs() >= 0.1 {
+        if !self.spec.tracked && self.move_state.steer_angle_deg.abs() >= 0.1 {
             return false;
         }
-        let has_top_gunner = self.occupants.get(1).copied().flatten().is_some();
+        let has_top_gunner = self.has_occupied_gunner_seat();
+        let mg_base_yaw = if self.spec.turret_slew_deg_per_sec > 0.0 {
+            self.move_state.turret_yaw
+        } else {
+            self.move_state.hull_angles.y
+        };
         !(!has_top_gunner
-            && spec.turret_slew_deg_per_sec > 0.0
-            && (shortest_deg_delta(self.move_state.top_mg_yaw, self.move_state.turret_yaw).abs()
-                >= 0.1
+            && self.spec.top_mg_damage > 0
+            && (shortest_deg_delta(self.move_state.top_mg_yaw, mg_base_yaw).abs() >= 0.1
                 || self.move_state.top_mg_pitch.abs() >= 0.1))
     }
 
@@ -399,12 +824,11 @@ impl ServerVehicle {
         EntityTeam::Neutral
     }
 
-    /// List client numbers of currently exposed occupants (Tank top MG gunner, Truck passengers).
+    /// List client numbers of currently exposed occupants (mounted gunners, open passengers).
     #[must_use]
     pub fn exposed_occupants(&self) -> Vec<i32> {
-        let spec = vehicle_spec(self.move_state.vehicle_type);
         let mut out = Vec::new();
-        for (idx, seat) in spec.seats.iter().enumerate() {
+        for (idx, seat) in self.spec.seats.iter().enumerate() {
             if seat.exposed
                 && let Some(client_num) = self.occupants.get(idx).copied().flatten()
             {
@@ -416,14 +840,14 @@ impl ServerVehicle {
 
     /// Record the current hull and exposed-occupant positions into the antilag rewind ring.
     pub fn record_antilag_sample(&mut self, server_time_ms: i32) {
-        let spec = vehicle_spec(self.move_state.vehicle_type);
         let mut exposed = [(ENTITYNUM_NONE, 0u8, Vec3::ZERO); WIRE_MAX_VEHICLE_SEATS];
         let mut count = 0usize;
-        for (idx, seat) in spec.seats.iter().enumerate() {
+        for (idx, seat) in self.spec.seats.iter().enumerate() {
             if seat.exposed
                 && count < WIRE_MAX_VEHICLE_SEATS
                 && let Some(client_num) = self.occupants.get(idx).copied().flatten()
-                && let Some(pose) = vehicle_seat_world_transform(&self.move_state, idx as u8)
+                && let Some(pose) =
+                    vehicle_seat_world_transform_with_spec(&self.move_state, &self.spec, idx as u8)
             {
                 exposed[count] = (client_num, idx as u8, pose.origin);
                 count += 1;
@@ -435,7 +859,7 @@ impl ServerVehicle {
         self.antilag_history.push_back(VehicleAntilagSample {
             server_time_ms,
             hull_origin: self.move_state.origin,
-            hull_bounds: vehicle_world_bounds(&self.move_state),
+            hull_bounds: vehicle_world_bounds_with_spec(&self.move_state, &self.spec),
             exposed_occupants: exposed,
             exposed_occupant_count: count as u8,
         });
@@ -459,7 +883,7 @@ impl ServerVehicle {
     /// Encode this vehicle into a [`VehicleNetState`] for snapshot replication.
     #[must_use]
     pub fn to_net_state(&self, level_time: i32) -> VehicleNetState {
-        let spec = vehicle_spec(self.move_state.vehicle_type);
+        let spec = &self.spec;
         let mut occ_bytes = [None; WIRE_MAX_VEHICLE_SEATS];
         for (idx, slot) in self.occupants.iter().enumerate().take(spec.seats.len()) {
             if let Some(c) = slot
@@ -479,9 +903,12 @@ impl ServerVehicle {
                 (frac * 255.0).round().clamp(0.0, 255.0) as u8
             };
 
+        let wire_type_id = vehicle_def_id_to_wire_u8(self.def_id.0)
+            .unwrap_or_else(|| self.move_state.vehicle_type.to_wire_u8());
+
         VehicleNetState {
             entity_num: self.entity_num,
-            vehicle_type_id: self.move_state.vehicle_type.to_wire_u8(),
+            vehicle_type_id: wire_type_id,
             team_num: team_to_wire(self.team),
             origin: self.move_state.origin,
             velocity: self.move_state.velocity,
@@ -511,10 +938,12 @@ impl ServerVehicle {
     /// Encode this vehicle into a networked [`EntityState`].
     #[must_use]
     pub fn to_entity_state(&self, level_time: i32) -> EntityState {
-        let spec = vehicle_spec(self.move_state.vehicle_type);
-        let solid = encode_box_solid(spec.hull_mins, spec.hull_maxs);
-        self.to_net_state(level_time)
-            .to_entity_state(level_time, solid)
+        let solid = encode_box_solid(self.spec.hull_mins, self.spec.hull_maxs);
+        let mut es = self
+            .to_net_state(level_time)
+            .to_entity_state(level_time, solid);
+        let _ = encode_entity_vehicle_def_id(&mut es, self.def_id.0);
+        es
     }
 
     /// Build a [`LinkedEntity`] collider representing this vehicle hull in [`CollisionWorld`].
@@ -524,14 +953,13 @@ impl ServerVehicle {
     /// prediction's [`etgold_physics::DynamicEntityCollider::OrientedBox`] (#86, #87).
     #[must_use]
     pub fn to_linked_entity(&self) -> LinkedEntity {
-        let spec = vehicle_spec(self.move_state.vehicle_type);
-        let (abs_mins, abs_maxs) = vehicle_world_bounds(&self.move_state);
+        let (abs_mins, abs_maxs) = vehicle_world_bounds_with_spec(&self.move_state, &self.spec);
         let mut linked = LinkedEntity {
             entity_num: self.entity_num,
             origin: self.move_state.origin,
             angles_deg: self.move_state.hull_angles,
-            mins: spec.hull_mins,
-            maxs: spec.hull_maxs,
+            mins: self.spec.hull_mins,
+            maxs: self.spec.hull_maxs,
             // `SV_LinkEntity` pads `absmin` / `absmax` by one unit for epsilon-clipped traces.
             abs_mins: abs_mins - Vec3::ONE,
             abs_maxs: abs_maxs + Vec3::ONE,
@@ -546,7 +974,6 @@ impl ServerVehicle {
 
     /// Reset this vehicle back to intact state at its original [`VehicleSpawnDef`].
     pub fn respawn(&mut self, level_time: i32) {
-        let spec = vehicle_spec(self.spawn.vehicle_type);
         self.team = self.spawn.team;
         self.move_state = VehicleMoveState::spawn(
             self.spawn.vehicle_type,
@@ -554,7 +981,7 @@ impl ServerVehicle {
             self.spawn.yaw_deg,
             level_time,
         );
-        self.health = spec.max_health;
+        self.health = self.spec.max_health;
         self.occupants = [None; WIRE_MAX_VEHICLE_SEATS];
         self.cannon_ready_time = level_time;
         self.top_mg_next_fire_time = level_time;
@@ -569,7 +996,9 @@ impl ServerVehicle {
     }
 }
 
-/// Parse all `vehicle_spawn` entities from an id Tech 3 / `.egw` entity lump string.
+/// Parse all `vehicle_spawn` entities from an id Tech 3 / `.egw` entity lump string without a
+/// custom [`VehicleDefRegistry`] (used for map-mode auto-detection before VFS vehicle defs are
+/// loaded).
 #[must_use]
 pub fn parse_vehicle_spawns(entity_string: &str) -> Vec<VehicleSpawnDef> {
     let mut spawns = Vec::new();
@@ -580,10 +1009,18 @@ pub fn parse_vehicle_spawns(entity_string: &str) -> Vec<VehicleSpawnDef> {
         if !classname.eq_ignore_ascii_case("vehicle_spawn") {
             continue;
         }
-        let vtype = props
+        let raw_name = props
             .get("vehicle_type")
-            .and_then(|s| VehicleType::parse(s))
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let vtype = raw_name
+            .and_then(VehicleType::parse)
             .unwrap_or(VehicleType::Tank);
+        let def_id = VehicleDefId::from_vehicle_type(vtype);
+        let vehicle_type_name = raw_name
+            .map(normalize_vehicle_name)
+            .unwrap_or_else(|| vtype.as_str().to_owned());
         let team = props
             .get("team")
             .map(|s| parse_team(s))
@@ -607,6 +1044,72 @@ pub fn parse_vehicle_spawns(entity_string: &str) -> Vec<VehicleSpawnDef> {
 
         spawns.push(VehicleSpawnDef {
             vehicle_type: vtype,
+            def_id,
+            vehicle_type_name,
+            team,
+            origin,
+            yaw_deg,
+            respawn_ms,
+        });
+    }
+    spawns
+}
+
+/// Parse `vehicle_spawn` entities against `registry`, accepting any registered vehicle name
+/// (built-in or custom) and skipping unknown `vehicle_type` values with a warning (#168).
+#[must_use]
+pub fn parse_vehicle_spawns_with_registry(
+    entity_string: &str,
+    registry: &VehicleDefRegistry,
+) -> Vec<VehicleSpawnDef> {
+    let mut spawns = Vec::new();
+    for props in parse_entity_blocks(entity_string) {
+        let Some(classname) = props.get("classname") else {
+            continue;
+        };
+        if !classname.eq_ignore_ascii_case("vehicle_spawn") {
+            continue;
+        }
+        let origin = props
+            .get("origin")
+            .and_then(|s| parse_vec3(s))
+            .unwrap_or(Vec3::ZERO);
+        let raw_name = props
+            .get("vehicle_type")
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("tank");
+        let Some((def_id, spec)) = registry.get_spec_by_name(raw_name) else {
+            tracing::warn!(
+                vehicle_type = %raw_name,
+                ?origin,
+                "skipping vehicle_spawn with unknown vehicle_type"
+            );
+            continue;
+        };
+        let vtype = legacy_vehicle_type_for_spec(spec);
+        let team = props
+            .get("team")
+            .map(|s| parse_team(s))
+            .unwrap_or(EntityTeam::Neutral);
+        let yaw_deg = props
+            .get("angle")
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0);
+        let respawn_ms = props
+            .get("respawn_time")
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map_or(spec.default_respawn_ms, |secs| {
+                (secs * 1000.0).round() as i32
+            });
+
+        spawns.push(VehicleSpawnDef {
+            vehicle_type: vtype,
+            def_id,
+            vehicle_type_name: spec.name.clone(),
             team,
             origin,
             yaw_deg,
@@ -880,12 +1383,11 @@ fn hull_closest_point(vehicle: &ServerVehicle, point: Vec3) -> Option<Vec3> {
     if !point.is_finite() {
         return None;
     }
-    let spec = vehicle_spec(vehicle.move_state.vehicle_type);
     let obb = OrientedBox::new(
         vehicle.move_state.origin,
         vehicle.move_state.hull_angles,
-        spec.hull_mins,
-        spec.hull_maxs,
+        vehicle.spec.hull_mins,
+        vehicle.spec.hull_maxs,
     )?;
     let rel = point - obb.center;
     let mut closest = obb.center;
@@ -1319,31 +1821,60 @@ fn ray_aabb_distance(
     Some(tmin)
 }
 
-/// Independently slew a Tank's top-mounted MG turret toward `target_aim` so seat 1 never freezes
-/// when seat 0 (Driver) is occupied, idle, or lagging (#73).
-fn step_top_mg_aim(vehicle: &mut ServerVehicle, target_aim: Vec3, dt_secs: f32) {
-    if vehicle.is_destroyed() || dt_secs <= 0.0 {
+fn clamp_relative_yaw_deg(
+    base_yaw: f32,
+    world_yaw: f32,
+    yaw_min: Option<f32>,
+    yaw_max: Option<f32>,
+) -> f32 {
+    if yaw_min.is_none() && yaw_max.is_none() {
+        return world_yaw;
+    }
+    let rel = shortest_deg_delta(base_yaw, world_yaw);
+    let min = yaw_min.unwrap_or(-180.0);
+    let max = yaw_max.unwrap_or(180.0);
+    normalize_deg_360(base_yaw + rel.clamp(min, max))
+}
+
+/// Independently slew a vehicle's mounted top MG toward `target_aim` so the gunner seat never
+/// freezes when seat 0 (Driver) is occupied, idle, or lagging (#73, #168).
+fn step_top_mg_aim(vehicle: &mut ServerVehicle, seat_index: u8, target_aim: Vec3, dt_secs: f32) {
+    if vehicle.is_destroyed() || dt_secs <= 0.0 || vehicle.spec.top_mg_damage <= 0 {
         return;
     }
-    let spec = vehicle_spec(vehicle.move_state.vehicle_type);
-    if spec.turret_slew_deg_per_sec <= 0.0 {
-        return;
-    }
-    let max_mg_slew = 180.0 * dt_secs;
+    let max_mg_slew = vehicle.spec.top_mg_slew_deg_per_sec * dt_secs;
+    let mg_base_yaw = if vehicle.spec.turret_slew_deg_per_sec > 0.0 {
+        vehicle.move_state.turret_yaw
+    } else {
+        vehicle.move_state.hull_angles.y
+    };
+    let seat = vehicle.spec.seats.get(usize::from(seat_index)).or_else(|| {
+        vehicle
+            .spec
+            .seats
+            .iter()
+            .find(|s| s.role == SeatRole::Gunner)
+    });
     vehicle.move_state.top_mg_yaw =
         approach_angle_deg(vehicle.move_state.top_mg_yaw, target_aim.y, max_mg_slew);
-    if let Some(seat1) = spec.seats.get(1) {
-        let target_pitch = target_aim.x.clamp(seat1.pitch_min_deg, seat1.pitch_max_deg);
+    if let Some(seat) = seat {
+        vehicle.move_state.top_mg_yaw = clamp_relative_yaw_deg(
+            mg_base_yaw,
+            vehicle.move_state.top_mg_yaw,
+            seat.yaw_min_deg,
+            seat.yaw_max_deg,
+        );
+        let target_pitch = target_aim.x.clamp(seat.pitch_min_deg, seat.pitch_max_deg);
         let delta =
             (target_pitch - vehicle.move_state.top_mg_pitch).clamp(-max_mg_slew, max_mg_slew);
-        vehicle.move_state.top_mg_pitch = (vehicle.move_state.top_mg_pitch + delta)
-            .clamp(seat1.pitch_min_deg, seat1.pitch_max_deg);
+        vehicle.move_state.top_mg_pitch =
+            (vehicle.move_state.top_mg_pitch + delta).clamp(seat.pitch_min_deg, seat.pitch_max_deg);
     }
 }
 
-/// Last-resort exit position when `find_clear_exit_origin` found no validated side, ring or roof
-/// spot (#73, #87): stand on the hull roof above the seat, which is always outside the vehicle's
-/// oriented hull (a `+96 Z` spot above the origin is inside the turret / truck body).
+/// Last-resort exit position when `find_clear_exit_origin_with_spec` found no validated side, ring
+/// or roof spot (#73, #87): stand on the hull roof above the seat, which is always outside the
+/// vehicle's oriented hull (a `+96 Z` spot above the origin is inside the turret / truck body).
 ///
 /// Only when a ceiling also blocks the roof does the player stay at the seat: oriented hull
 /// traces let a player inside a hull slide out of it (never deeper), whereas a player embedded
@@ -1365,13 +1896,14 @@ fn ceiling_checked_exit_fallback(
         );
         !tr.start_solid && !tr.all_solid
     };
-    let roof = etgold_physics::vehicle_roof_exit_origin(&vehicle.move_state, seat_index);
+    let roof = vehicle_roof_exit_origin_with_spec(&vehicle.move_state, &vehicle.spec, seat_index);
     if world_clear(roof) {
         return roof;
     }
-    let seat = vehicle_seat_world_transform(&vehicle.move_state, seat_index)
-        .map(|pose| pose.origin)
-        .filter(|origin| origin.is_finite() && world_clear(*origin));
+    let seat =
+        vehicle_seat_world_transform_with_spec(&vehicle.move_state, &vehicle.spec, seat_index)
+            .map(|pose| pose.origin)
+            .filter(|origin| origin.is_finite() && world_clear(*origin));
     tracing::warn!(
         vehicle = vehicle.entity_num,
         seat = seat_index,
@@ -1384,14 +1916,13 @@ fn ceiling_checked_exit_fallback(
 /// Settle a freshly spawned or respawned vehicle down onto solid ground so it does not hover
 /// above its spawn pad.
 fn settle_vehicle_on_ground(vehicle: &mut ServerVehicle, world: &dyn CollisionWorld) {
-    let spec = vehicle_spec(vehicle.move_state.vehicle_type);
     let start = vehicle.move_state.origin + Vec3::new(0.0, 0.0, 16.0);
     let end = vehicle.move_state.origin - Vec3::new(0.0, 0.0, 256.0);
     let tr = world.trace_world_and_entities(
         start,
         end,
-        spec.hull_mins,
-        spec.hull_maxs,
+        vehicle.spec.hull_mins,
+        vehicle.spec.hull_maxs,
         vehicle.entity_num,
         MASK_PLAYERSOLID,
         false,
@@ -1456,6 +1987,7 @@ impl PmoveWorld for CollisionWorldPmoveAdapter<'_> {
 pub struct NativeVehicleGameHost {
     players: HashMap<i32, NativePlayer>,
     vehicles: Vec<ServerVehicle>,
+    vehicle_defs: LoadedVehicleDefs,
     player_spawns: Vec<PlayerSpawnDef>,
     preferred_spawns: HashMap<i32, (Vec3, f32, bool)>,
     supplied_clients: HashMap<i32, bool>,
@@ -1526,6 +2058,7 @@ impl NativeVehicleGameHost {
         Self {
             players: HashMap::new(),
             vehicles: Vec::new(),
+            vehicle_defs: LoadedVehicleDefs::with_builtins(),
             player_spawns: Vec::new(),
             preferred_spawns: HashMap::new(),
             supplied_clients: HashMap::new(),
@@ -1562,6 +2095,12 @@ impl NativeVehicleGameHost {
     #[must_use]
     pub fn vehicles(&self) -> &[ServerVehicle] {
         &self.vehicles
+    }
+
+    /// Borrow the active [`VehicleDefRegistry`] loaded for the current map (#168).
+    #[must_use]
+    pub fn vehicle_defs(&self) -> &VehicleDefRegistry {
+        &self.vehicle_defs.registry
     }
 
     /// Resolve a vehicle slot index in `O(1)` time from `entity_num - VEHICLE_ENTITY_BASE` (#79).
@@ -1849,7 +2388,7 @@ impl NativeVehicleGameHost {
             v.spawn.yaw_deg,
             level_time,
         );
-        let (raw_mins, raw_maxs) = vehicle_world_bounds(&prospective);
+        let (raw_mins, raw_maxs) = vehicle_world_bounds_with_spec(&prospective, &v.spec);
         let pad_mins = raw_mins - Vec3::new(4.0, 4.0, 24.0);
         let pad_maxs = raw_maxs + Vec3::new(4.0, 4.0, 4.0);
 
@@ -1868,7 +2407,7 @@ impl NativeVehicleGameHost {
             if other_idx == vehicle_idx {
                 continue;
             }
-            let (o_mins, o_maxs) = vehicle_world_bounds(&other.move_state);
+            let (o_mins, o_maxs) = vehicle_world_bounds_with_spec(&other.move_state, &other.spec);
             if aabb_overlaps(pad_mins, pad_maxs, o_mins, o_maxs) {
                 return false;
             }
@@ -1906,10 +2445,15 @@ impl NativeVehicleGameHost {
 
         for vehicle in &self.vehicles {
             let es = vehicle.to_entity_state(level_time);
-            let spec = vehicle_spec(vehicle.move_state.vehicle_type);
             let team = vehicle.effective_team(&player_teams);
-            let tracked = TrackedEntity::new(es, team, false, spec.hull_mins, spec.hull_maxs)
-                .with_vehicle(vehicle.exposed_occupants());
+            let tracked = TrackedEntity::new(
+                es,
+                team,
+                false,
+                vehicle.spec.hull_mins,
+                vehicle.spec.hull_maxs,
+            )
+            .with_vehicle(vehicle.exposed_occupants());
             out.push(tracked);
         }
 
@@ -1993,9 +2537,10 @@ impl NativeVehicleGameHost {
             vehicle_entity_num: vehicle.entity_num,
             seat_index: seat_idx,
         };
-        let pose = vehicle_seat_world_transform(&vehicle.move_state, seat_idx);
-        let spec = vehicle_spec(vehicle.move_state.vehicle_type);
-        let is_gunner = spec
+        let pose =
+            vehicle_seat_world_transform_with_spec(&vehicle.move_state, &vehicle.spec, seat_idx);
+        let is_gunner = vehicle
+            .spec
             .seats
             .get(usize::from(seat_idx))
             .is_some_and(|s| s.role == SeatRole::Gunner);
@@ -2037,8 +2582,9 @@ impl NativeVehicleGameHost {
 
         let last_frame_time = self.last_frame_time;
         let vehicle = &mut self.vehicles[v_idx];
-        let exit_pos = find_clear_exit_origin(
+        let exit_pos = find_clear_exit_origin_with_spec(
             &vehicle.move_state,
+            &vehicle.spec,
             binding.seat_index,
             world,
             vehicle.entity_num,
@@ -2105,9 +2651,10 @@ impl NativeVehicleGameHost {
             vehicle_entity_num: vehicle.entity_num,
             seat_index: target_seat,
         };
-        let pose = vehicle_seat_world_transform(&vehicle.move_state, target_seat);
-        let spec = vehicle_spec(vehicle.move_state.vehicle_type);
-        let is_gunner = spec
+        let pose =
+            vehicle_seat_world_transform_with_spec(&vehicle.move_state, &vehicle.spec, target_seat);
+        let is_gunner = vehicle
+            .spec
             .seats
             .get(usize::from(target_seat))
             .is_some_and(|s| s.role == SeatRole::Gunner);
@@ -2237,8 +2784,7 @@ impl NativeVehicleGameHost {
             if v.is_destroyed() || !v.can_team_enter(team) {
                 continue;
             }
-            let spec = vehicle_spec(v.move_state.vehicle_type);
-            if v.health >= spec.max_health {
+            if v.health >= v.spec.max_health {
                 continue;
             }
             let Some(surface) = hull_closest_point(v, origin) else {
@@ -2258,7 +2804,7 @@ impl NativeVehicleGameHost {
 
         let idx = best_idx?;
         let v = &mut self.vehicles[idx];
-        let max_hp = vehicle_spec(v.move_state.vehicle_type).max_health;
+        let max_hp = v.spec.max_health;
         v.repair_remainder += VEHICLE_REPAIR_HP_PER_SEC * dt_secs;
         let whole = v.repair_remainder.floor() as i32;
         if whole > 0 {
@@ -2334,12 +2880,14 @@ impl NativeVehicleGameHost {
         level_time: i32,
         world: &dyn CollisionWorld,
     ) {
-        let spec = vehicle_spec(self.vehicles[vehicle_idx].move_state.vehicle_type);
+        let spec = Arc::clone(&self.vehicles[vehicle_idx].spec);
         if spec.main_cannon_damage <= 0 || level_time < self.vehicles[vehicle_idx].cannon_ready_time
         {
             return;
         }
-        let Some((muzzle, dir)) = tank_cannon_muzzle(&self.vehicles[vehicle_idx].move_state) else {
+        let Some((muzzle, dir)) =
+            vehicle_cannon_muzzle_with_spec(&self.vehicles[vehicle_idx].move_state, &spec)
+        else {
             return;
         };
         let dir = dir.normalize_or_zero();
@@ -2408,7 +2956,14 @@ impl NativeVehicleGameHost {
             );
             return;
         };
-        let mut delta = dir * TANK_SHELL_SPEED;
+        let shell_speed = if self.vehicles[vehicle_idx].def_id == VehicleDefId::TANK {
+            TANK_SHELL_SPEED
+        } else if spec.main_cannon_speed > 0.0 {
+            spec.main_cannon_speed
+        } else {
+            TANK_SHELL_SPEED
+        };
+        let mut delta = dir * shell_speed;
         snap_vector(&mut delta);
         let launch = Launch {
             start: muzzle,
@@ -2469,7 +3024,6 @@ impl NativeVehicleGameHost {
                 && let Some(v_idx) = self.vehicle_index(tr.entity_num)
             {
                 let v = &self.vehicles[v_idx];
-                let spec = vehicle_spec(v.move_state.vehicle_type);
                 let hull_dist =
                     hull_closest_point(v, origin).map_or(f32::INFINITY, |p| p.distance(origin));
                 let center_dist = origin.distance(v.move_state.origin);
@@ -2481,12 +3035,12 @@ impl NativeVehicleGameHost {
                 if player_class == PC_ENGINEER
                     && weapon == WP_PLIERS
                     && !v.is_destroyed()
-                    && v.health < spec.max_health
+                    && v.health < v.spec.max_health
                     && v.can_team_enter(team)
                     && within_repair
                 {
                     hint = HINT_BUILD;
-                    hint_val = ((v.health as f32 / spec.max_health.max(1) as f32) * 255.0)
+                    hint_val = ((v.health as f32 / v.spec.max_health.max(1) as f32) * 255.0)
                         .round()
                         .clamp(1.0, 255.0) as i32;
                 } else if !v.is_destroyed()
@@ -2512,14 +3066,16 @@ impl NativeVehicleGameHost {
         level_time: i32,
         world: &dyn CollisionWorld,
     ) {
-        let spec = vehicle_spec(self.vehicles[vehicle_idx].move_state.vehicle_type);
+        let spec = Arc::clone(&self.vehicles[vehicle_idx].spec);
         if spec.top_mg_damage <= 0
             || self.vehicles[vehicle_idx].top_mg_overheated
             || level_time < self.vehicles[vehicle_idx].top_mg_next_fire_time
         {
             return;
         }
-        let Some((muzzle, dir)) = tank_top_mg_muzzle(&self.vehicles[vehicle_idx].move_state) else {
+        let Some((muzzle, dir)) =
+            vehicle_top_mg_muzzle_with_spec(&self.vehicles[vehicle_idx].move_state, &spec)
+        else {
             return;
         };
         let vehicle_ent = self.vehicles[vehicle_idx].entity_num;
@@ -2677,9 +3233,10 @@ impl NativeVehicleGameHost {
                 if v.entity_num == pass_ent {
                     continue;
                 }
-                let (bmin, bmax) = v
-                    .sample_antilag_at(level_time, antilag_time)
-                    .map_or_else(|| vehicle_world_bounds(&v.move_state), |s| s.hull_bounds);
+                let (bmin, bmax) = v.sample_antilag_at(level_time, antilag_time).map_or_else(
+                    || vehicle_world_bounds_with_spec(&v.move_state, &v.spec),
+                    |s| s.hull_bounds,
+                );
                 if let Some(t) = ray_aabb_distance(origin, dir, bmin, bmax, world_max_t)
                     && closest_veh_hit.is_none_or(|(_, _, best)| t < best)
                 {
@@ -2716,17 +3273,15 @@ impl NativeVehicleGameHost {
             if let Some(seat) = player.seat
                 && let Some(v) = self.vehicle_by_entity(seat.vehicle_entity_num)
             {
-                let exposed = vehicle_spec(v.move_state.vehicle_type)
-                    .seats
-                    .get(usize::from(seat.seat_index))
-                    .is_some_and(|s| s.exposed);
+                let seat_spec = v.spec.seats.get(usize::from(seat.seat_index));
+                let exposed = seat_spec.is_some_and(|s| s.exposed);
                 if !exposed {
-                    // Enclosed seat (Tank driver) is protected from small-arms fire.
+                    // Enclosed seat (e.g. Tank driver) is protected from small-arms fire.
                     continue;
                 }
-                if v.move_state.vehicle_type == VehicleType::TransportTruck {
-                    // Exposed bed passengers sit inside the truck AABB and remain hittable past
-                    // the truck's own solid hull (#73).
+                if !v.spec.tracked || seat_spec.is_some_and(|s| s.can_fire_personal_weapon) {
+                    // Open-top / open-bed occupants sit inside the hull AABB and remain hittable
+                    // past the vehicle's own solid hull (#73, #168).
                     allow_past_own_truck_hull = Some(seat.vehicle_entity_num);
                 }
                 if rewind_ms > 0
@@ -2800,12 +3355,25 @@ impl NativeVehicleGameHost {
             time_ms: level_time,
         });
 
-        // Light weapons can still damage enemy soft-skinned vehicles (e.g. Transport Truck).
+        // Light weapons can still damage enemy soft-skinned vehicles (`bullet > 0.0`), while
+        // built-in Transport Truck keeps its exact `damage / 2` formula.
         if let Some((hit_idx, hit_ent, _)) = closest_veh_hit
-            && self.vehicles[hit_idx].move_state.vehicle_type == VehicleType::TransportTruck
             && !self.is_friendly_vehicle(hit_idx, shooter_team)
         {
-            self.damage_vehicle_by(shooter_client, hit_ent, damage / 2, level_time, world);
+            let v = &self.vehicles[hit_idx];
+            let hull_dmg = if v.def_id == VehicleDefId::TRANSPORT_TRUCK {
+                damage / 2
+            } else {
+                let mult = v.spec.damage_multipliers.bullet;
+                if mult > 0.0 {
+                    ((damage as f32) * mult).round() as i32
+                } else {
+                    0
+                }
+            };
+            if hull_dmg > 0 {
+                self.damage_vehicle_by(shooter_client, hit_ent, hull_dmg, level_time, world);
+            }
         }
     }
 
@@ -3110,16 +3678,18 @@ impl NativeVehicleGameHost {
         let Some(vehicle) = self.vehicles.get(vehicle_idx) else {
             return;
         };
-        let spec = vehicle_spec(vehicle.move_state.vehicle_type);
-        let seat_count = spec.seats.len().min(WIRE_MAX_VEHICLE_SEATS);
+        let seat_count = vehicle.spec.seats.len().min(WIRE_MAX_VEHICLE_SEATS);
         let velocity = vehicle.move_state.velocity;
         let top_mg_heat = vehicle.top_mg_heat.round() as i32;
-        for (seat_idx, seat_spec) in spec.seats.iter().enumerate().take(seat_count) {
+        for (seat_idx, seat_spec) in vehicle.spec.seats.iter().enumerate().take(seat_count) {
             let Some(cid) = vehicle.occupants[seat_idx] else {
                 continue;
             };
-            if let Some(pose) = vehicle_seat_world_transform(&vehicle.move_state, seat_idx as u8)
-                && let Some(player) = self.players.get_mut(&cid)
+            if let Some(pose) = vehicle_seat_world_transform_with_spec(
+                &vehicle.move_state,
+                &vehicle.spec,
+                seat_idx as u8,
+            ) && let Some(player) = self.players.get_mut(&cid)
             {
                 player.pm_ps.origin = pose.origin;
                 player.pm_ps.velocity = velocity;
@@ -3160,11 +3730,27 @@ impl GameHost for NativeVehicleGameHost {
 
         let ent_str = engine.collision_world().entity_string().to_owned();
         self.player_spawns = parse_player_spawns(&ent_str);
-        let vehicle_spawns = parse_vehicle_spawns(&ent_str);
+        let (loaded_defs, from_cs) = LoadedVehicleDefs::load_from_bridge(engine);
+        if !from_cs {
+            loaded_defs.publish_configstrings(&ent_str, |idx, val| {
+                engine.set_configstring(idx, val);
+            });
+        }
+        self.vehicle_defs = loaded_defs;
+        let vehicle_spawns =
+            parse_vehicle_spawns_with_registry(&ent_str, &self.vehicle_defs.registry);
 
         for (idx, spawn) in vehicle_spawns.into_iter().enumerate() {
+            let Some(spec) = self.vehicle_defs.spec_arc(spawn.def_id) else {
+                tracing::warn!(
+                    def_id = spawn.def_id.0,
+                    vehicle_type = %spawn.vehicle_type_name,
+                    "missing runtime spec for registered vehicle_spawn; skipping"
+                );
+                continue;
+            };
             let ent_num = VEHICLE_ENTITY_BASE + idx as i32;
-            let mut vehicle = ServerVehicle::from_spawn(ent_num, spawn, level_time);
+            let mut vehicle = ServerVehicle::from_spawn_with_spec(ent_num, spawn, spec, level_time);
             settle_vehicle_on_ground(&mut vehicle, engine.collision_world());
             let linked = vehicle.to_linked_entity();
             self.vehicles.push(vehicle);
@@ -3534,11 +4120,9 @@ impl GameHost for NativeVehicleGameHost {
             let Some(v_idx) = self.vehicle_index(binding.vehicle_entity_num) else {
                 return Ok(());
             };
-            let spec = vehicle_spec(self.vehicles[v_idx].move_state.vehicle_type);
-            let role = spec
-                .seats
-                .get(usize::from(binding.seat_index))
-                .map(|s| s.role);
+            let spec = Arc::clone(&self.vehicles[v_idx].spec);
+            let seat_spec = spec.seats.get(usize::from(binding.seat_index));
+            let role = seat_spec.map(|s| s.role);
 
             match role {
                 Some(SeatRole::Driver | SeatRole::DriverGunner) => {
@@ -3549,14 +4133,9 @@ impl GameHost for NativeVehicleGameHost {
                             cmd.server_time.saturating_sub(dt_ms);
                         self.vehicles[v_idx].last_driver = Some(client_num);
                     }
-                    // When seat 1 (Top MG Gunner) is occupied, preserve its independently stepped
-                    // aim angles instead of letting `vmove` park or double-slew the roof MG (#73).
-                    let has_top_gunner = self.vehicles[v_idx]
-                        .occupants
-                        .get(1)
-                        .copied()
-                        .flatten()
-                        .is_some();
+                    // When a gunner seat is occupied, preserve its independently stepped aim angles
+                    // instead of letting `vmove_with_spec` park or double-slew the roof MG (#73).
+                    let has_top_gunner = self.vehicles[v_idx].has_occupied_gunner_seat();
                     let preserved_mg_aim = has_top_gunner.then_some(Vec3::new(
                         self.vehicles[v_idx].move_state.top_mg_pitch,
                         self.vehicles[v_idx].move_state.top_mg_yaw,
@@ -3572,9 +4151,10 @@ impl GameHost for NativeVehicleGameHost {
                         top_gunner_aim_angles: preserved_mg_aim,
                     };
                     let ent_num = self.vehicles[v_idx].entity_num;
-                    vmove(
+                    vmove_with_spec(
                         &mut self.vehicles[v_idx].move_state,
                         &v_input,
+                        &spec,
                         engine.collision_world(),
                         ent_num,
                         &self.vmove_config,
@@ -3592,6 +4172,7 @@ impl GameHost for NativeVehicleGameHost {
                     // driver packet arrival (#73).
                     step_top_mg_aim(
                         &mut self.vehicles[v_idx],
+                        binding.seat_index,
                         aim_angles,
                         (dt_ms as f32) * 0.001,
                     );
@@ -3601,9 +4182,12 @@ impl GameHost for NativeVehicleGameHost {
                     }
                     self.sync_vehicle_occupants(v_idx);
                 }
-                Some(SeatRole::Passenger) if attack_down => {
-                    if let Some(pose) = vehicle_seat_world_transform(
+                Some(SeatRole::Passenger)
+                    if attack_down && seat_spec.is_some_and(|s| s.can_fire_personal_weapon) =>
+                {
+                    if let Some(pose) = vehicle_seat_world_transform_with_spec(
                         &self.vehicles[v_idx].move_state,
+                        &spec,
                         binding.seat_index,
                     ) {
                         let vehicle_ent = self.vehicles[v_idx].entity_num;
@@ -3797,7 +4381,7 @@ impl GameHost for NativeVehicleGameHost {
             }
 
             // Cool down top-mounted MG heat and clear overheat lockout once cooled below 50%.
-            let spec = vehicle_spec(self.vehicles[idx].move_state.vehicle_type);
+            let spec = Arc::clone(&self.vehicles[idx].spec);
             if spec.top_mg_cool_per_sec > 0.0 && self.vehicles[idx].top_mg_heat > 0.0 {
                 self.vehicles[idx].top_mg_heat =
                     (self.vehicles[idx].top_mg_heat - spec.top_mg_cool_per_sec * dt_secs).max(0.0);
@@ -3807,19 +4391,14 @@ impl GameHost for NativeVehicleGameHost {
             }
 
             // Advance unoccupied vehicles so they brake/coast cleanly onto terrain, skipping
-            // `vmove` + `link_entity` when already stationary and grounded (#79).
+            // `vmove_with_spec` + `link_entity` when already stationary and grounded (#79).
             if self.vehicles[idx].occupants[0].is_none()
                 && level_time > self.vehicles[idx].move_state.command_time
             {
                 if self.vehicles[idx].can_sleep() {
                     self.vehicles[idx].move_state.command_time = level_time;
                 } else {
-                    let has_top_gunner = self.vehicles[idx]
-                        .occupants
-                        .get(1)
-                        .copied()
-                        .flatten()
-                        .is_some();
+                    let has_top_gunner = self.vehicles[idx].has_occupied_gunner_seat();
                     let preserved_mg_aim = has_top_gunner.then_some(Vec3::new(
                         self.vehicles[idx].move_state.top_mg_pitch,
                         self.vehicles[idx].move_state.top_mg_yaw,
@@ -3835,9 +4414,10 @@ impl GameHost for NativeVehicleGameHost {
                         top_gunner_aim_angles: preserved_mg_aim,
                     };
                     let ent_num = self.vehicles[idx].entity_num;
-                    vmove(
+                    vmove_with_spec(
                         &mut self.vehicles[idx].move_state,
                         &idle_input,
+                        &spec,
                         engine.collision_world(),
                         ent_num,
                         &self.vmove_config,
@@ -3982,11 +4562,10 @@ impl GameHost for NativeVehicleGameHost {
         self.vehicles
             .iter()
             .map(|v| {
-                let spec = vehicle_spec(v.move_state.vehicle_type);
                 let seats = v
                     .occupants
                     .iter()
-                    .take(spec.seats.len())
+                    .take(v.spec.seats.len())
                     .map(|occ| {
                         occ.map(|client_num| crate::bots::VehicleSeatOccupant {
                             client_num,
@@ -4007,10 +4586,12 @@ impl GameHost for NativeVehicleGameHost {
                 crate::bots::BotVehicleSnapshot {
                     entity_num: v.entity_num,
                     vehicle_type: v.move_state.vehicle_type,
+                    def_id: v.def_id,
+                    spec: Arc::clone(&v.spec),
                     team: v.effective_team(&player_teams),
                     move_state: v.move_state.clone(),
                     health: v.health,
-                    max_health: spec.max_health,
+                    max_health: v.spec.max_health,
                     seats,
                     main_cannon_ready: now >= v.cannon_ready_time,
                     top_mg_heat: v.top_mg_heat.round().clamp(0.0, 255.0) as u8,
@@ -4117,20 +4698,23 @@ impl GameHost for NativeVehicleGameHost {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use etgold_bsp::{
         EGW_FORMAT_VERSION, EgwBrushPlane, EgwCollisionBrush, EgwHeightfieldTile,
         EgwHeightfieldTileData, EgwManifest, EgwSunLight,
     };
     use etgold_net::{
-        CS_PLAYERS_EXT, UserCmd, angle2short, decode_entity_vehicle_seat,
-        decode_player_vehicle_seat,
+        CS_PLAYERS_EXT, UserCmd, angle2short, decode_entity_vehicle_def_id,
+        decode_entity_vehicle_seat, decode_player_vehicle_seat,
     };
     use etgold_physics::bg_classes::{
         WP_DYNAMITE, WP_GRENADE_LAUNCHER, WP_GRENADE_PINEAPPLE, WP_K43_SCOPE as BG_WP_K43_SCOPE,
         WP_M7, WP_MEDIC_SYRINGE, WP_PANZERFAUST, WP_SATCHEL,
     };
     use etgold_physics::{
-        ENTITYNUM_WORLD, EgwCollisionWorld, EgwHeightfieldData, STAT_PLAYER_CLASS, owns_weapon,
+        ENTITYNUM_WORLD, EgwCollisionWorld, EgwHeightfieldData, STAT_PLAYER_CLASS,
+        format_vehicle_def_hash, owns_weapon,
     };
 
     use super::*;
@@ -4152,6 +4736,9 @@ mod tests {
         territory_sync: HashMap<i32, String>,
         territory_events: Vec<String>,
         link_entity_calls: usize,
+        vfs_files: BTreeMap<String, Vec<u8>>,
+        open_files: HashMap<i32, (Vec<u8>, usize)>,
+        next_file_handle: i32,
     }
 
     impl TestBridge {
@@ -4166,7 +4753,14 @@ mod tests {
                 territory_sync: HashMap::new(),
                 territory_events: Vec::new(),
                 link_entity_calls: 0,
+                vfs_files: BTreeMap::new(),
+                open_files: HashMap::new(),
+                next_file_handle: 1,
             }
+        }
+
+        fn add_vfs_file(&mut self, path: &str, contents: &[u8]) {
+            self.vfs_files.insert(path.to_owned(), contents.to_vec());
         }
 
         fn set_argv(&mut self, args: &[&str]) {
@@ -4254,16 +4848,47 @@ mod tests {
         fn next_entity_token(&mut self) -> Option<String> {
             None
         }
-        fn fs_get_file_list(&self, _dir: &str, _ext: &str) -> Vec<String> {
-            Vec::new()
+        fn fs_get_file_list(&self, dir: &str, ext: &str) -> Vec<String> {
+            let prefix = if dir.is_empty() {
+                String::new()
+            } else {
+                format!("{}/", dir.trim_matches('/'))
+            };
+            let ext_lower = ext.trim().to_ascii_lowercase();
+            self.vfs_files
+                .keys()
+                .filter_map(|path| {
+                    let rest = path.strip_prefix(&prefix)?;
+                    if rest.contains('/') {
+                        return None;
+                    }
+                    if !ext_lower.is_empty() && !rest.to_ascii_lowercase().ends_with(&ext_lower) {
+                        return None;
+                    }
+                    Some(rest.to_owned())
+                })
+                .collect()
         }
-        fn fs_open_read(&mut self, _path: &str) -> Option<(i32, i32)> {
-            None
+        fn fs_open_read(&mut self, path: &str) -> Option<(i32, i32)> {
+            let data = self.vfs_files.get(path)?.clone();
+            let len = i32::try_from(data.len()).ok()?;
+            let handle = self.next_file_handle;
+            self.next_file_handle += 1;
+            self.open_files.insert(handle, (data, 0));
+            Some((handle, len))
         }
-        fn fs_read(&mut self, _handle: i32, _len: usize) -> Vec<u8> {
-            Vec::new()
+        fn fs_read(&mut self, handle: i32, len: usize) -> Vec<u8> {
+            let Some((data, cursor)) = self.open_files.get_mut(&handle) else {
+                return Vec::new();
+            };
+            let take = data.len().saturating_sub(*cursor).min(len);
+            let start = *cursor;
+            *cursor += take;
+            data[start..start + take].to_vec()
         }
-        fn fs_close(&mut self, _handle: i32) {}
+        fn fs_close(&mut self, handle: i32) {
+            self.open_files.remove(&handle);
+        }
         fn link_entity(&mut self, entity: LinkedEntity) {
             self.link_entity_calls += 1;
             self.world.link_entity(entity);
@@ -5564,5 +6189,240 @@ mod tests {
             ..shot
         };
         assert_eq!(hitscan_player_damage(rifle, 4000.0, true), 100);
+    }
+
+    const CUSTOM_JEEP_TOML: &str = r#"
+schema_version = 1
+name = "jeep"
+display_name = "Recon Jeep"
+class = "wheeled"
+
+[hull]
+mins = [-76.0, -38.0, 0.0]
+maxs = [76.0, 38.0, 68.0]
+mass_kg = 1100.0
+ground_clearance = 14.0
+deck_height = 56.0
+superstructure_half_length = 0.0
+
+[handling]
+max_forward_speed = 520.0
+max_reverse_speed = 160.0
+acceleration = 360.0
+brake_decel = 480.0
+rolling_drag = 1.2
+lateral_grip = 8.5
+turn_rate_deg_per_sec = 82.0
+max_steer_angle_deg = 36.0
+wheel_radius = 16.0
+step_height = 20.0
+max_climb_deg = 32.0
+
+[suspension]
+probes = [
+    [52.0, 30.0],
+    [52.0, -30.0],
+    [-52.0, 30.0],
+    [-52.0, -30.0],
+]
+sag = 6.0
+travel = 12.0
+droop = 10.0
+damping = 0.4
+tilt_rate = 11.0
+body_pitch_per_g = 5.0
+body_roll_per_g = 6.0
+
+[health]
+max_health = 180
+default_respawn_ms = 20000
+
+[health.damage_multipliers]
+bullet = 0.5
+explosive = 1.0
+anti_tank = 1.5
+satchel = 1.5
+landmine = 1.5
+airstrike = 1.0
+artillery = 1.0
+flamethrower = 0.8
+
+[[seats]]
+label = "Driver"
+role = "driver"
+attach_tag = "tag_seat_driver"
+local_offset = [10.0, 14.0, 28.0]
+eye_offset = [0.0, 0.0, 24.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = false
+pitch_min_deg = -35.0
+pitch_max_deg = 35.0
+exit_local_offset = [10.0, 68.0, 0.0]
+
+[[seats]]
+label = "Rear MG"
+role = "gunner"
+attach_tag = "tag_seat_mg"
+local_offset = [-36.0, 0.0, 36.0]
+eye_offset = [0.0, 0.0, 28.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = false
+weapon_slot = "top_mg"
+pitch_min_deg = -45.0
+pitch_max_deg = 15.0
+exit_local_offset = [-104.0, 0.0, 0.0]
+
+[[seats]]
+label = "Shotgun"
+role = "passenger"
+attach_tag = "tag_seat_pass_1"
+local_offset = [10.0, -14.0, 28.0]
+eye_offset = [0.0, 0.0, 24.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = true
+pitch_min_deg = -70.0
+pitch_max_deg = 55.0
+exit_local_offset = [10.0, -68.0, 0.0]
+
+[weapons.top_mg]
+weapon_ref = "mg42"
+pivot_offset = [-36.0, 0.0, 56.0]
+muzzle_tag = "tag_muzzle_top_mg"
+fire_interval_ms = 90
+damage = 18
+heat_per_shot = 10
+cool_per_sec = 70.0
+slew_deg_per_sec = 210.0
+
+[render]
+model_lod0 = "models/vehicles/jeep_lod0.glb"
+model_lod1 = "models/vehicles/jeep_lod1.glb"
+hull_node = "hull"
+top_mg_node = "top_mg_mount"
+wheel_nodes = ["wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"]
+steerable_wheel_nodes = ["wheel_fl", "wheel_fr"]
+"#;
+
+    #[test]
+    fn custom_vehicle_toml_spawns_drives_guns_exits_and_skips_unknown_types() {
+        let ents = r#"
+{ "classname" "team_CTF_redspawn" "origin" "-140 0 32" "angle" "0" }
+{ "classname" "team_CTF_bluespawn" "origin" "420 0 32" "angle" "180" }
+{ "classname" "vehicle_spawn" "vehicle_type" "jeep" "team" "axis" "origin" "0 0 16" "angle" "0" }
+{ "classname" "vehicle_spawn" "vehicle_type" "hovercraft" "team" "allies" "origin" "260 0 16" }
+"#;
+        let mut bridge = TestBridge::new(custom_test_world(ents, Vec::new()));
+        bridge.add_vfs_file("vehicles/jeep.vehicle.toml", CUSTOM_JEEP_TOML.as_bytes());
+        bridge.add_vfs_file("vehicles/broken.vehicle.toml", b"not valid toml {{{");
+
+        let mut host = test_host();
+        host.init(0, 1, false, &mut bridge).expect("init");
+
+        // Unknown `hovercraft` spawn was skipped cleanly without panicking; only `jeep` spawned.
+        assert_eq!(host.vehicles().len(), 1);
+        let jeep = &host.vehicles()[0];
+        assert_eq!(jeep.def_id, VehicleDefId(VehicleDefId::FIRST_CUSTOM_ID));
+        assert_eq!(jeep.spawn.vehicle_type_name, "jeep");
+        assert_eq!(jeep.health, 180);
+        assert_eq!(jeep.seat_count(), 3);
+
+        // Configstring publication contains custom `jeep` with exact VFS path & canonical hash.
+        let cs_slots: Vec<(u16, String)> = (CS_VEHICLE_DEFS_BASE..CS_VEHICLE_DEFS_END)
+            .map(|i| (i, bridge.get_configstring(i)))
+            .collect();
+        let decoded =
+            decode_vehicle_def_configstrings(cs_slots.iter().map(|(i, s)| (*i, s.as_str())))
+                .expect("decode vehicle def configstrings");
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(decoded[0].id, VehicleDefId::FIRST_CUSTOM_ID);
+        assert_eq!(decoded[0].name, "jeep");
+        assert_eq!(decoded[0].vfs_path, "vehicles/jeep.vehicle.toml");
+        assert_eq!(
+            decoded[0].content_hash,
+            format_vehicle_def_hash(CUSTOM_JEEP_TOML)
+        );
+
+        // Wire EntityState encodes custom `def_id` (`2` -> `modelindex = 3`).
+        let jeep_es = jeep.to_entity_state(0);
+        assert_eq!(
+            decode_entity_vehicle_def_id(&jeep_es),
+            Some(VehicleDefId::FIRST_CUSTOM_ID)
+        );
+        assert_eq!(jeep_es.modelindex, 3);
+
+        // Board, drive forward through `vmove_with_spec`, fire rear MG, and exit safely.
+        host.client_begin(0, &mut bridge).expect("axis driver");
+        host.client_begin(2, &mut bridge).expect("axis gunner");
+        if let Some(p0) = host.players.get_mut(&0) {
+            p0.pm_ps.origin = Vec3::new(0.0, 70.0, 24.0);
+            p0.wire_ps.origin = p0.pm_ps.origin;
+        }
+        if let Some(p2) = host.players.get_mut(&2) {
+            p2.pm_ps.origin = Vec3::new(-40.0, 70.0, 24.0);
+            p2.wire_ps.origin = p2.pm_ps.origin;
+        }
+        let s0 = host
+            .try_enter_nearest_vehicle(0, bridge.collision_world())
+            .expect("driver boards jeep");
+        let s2 = host
+            .try_enter_nearest_vehicle(2, bridge.collision_world())
+            .expect("gunner boards jeep");
+        assert_eq!(s0.seat_index, 0);
+        assert_eq!(s2.seat_index, 1);
+
+        let start_x = host.vehicles()[0].move_state.origin.x;
+        for step in 1..=12 {
+            let t = step * 40;
+            host.last_frame_time = t;
+            let cmd = UserCmd {
+                server_time: t,
+                forward_move: 127,
+                ..UserCmd::default()
+            };
+            think(&mut host, &mut bridge, 0, cmd);
+        }
+        assert!(
+            host.vehicles()[0].move_state.origin.x > start_x + 25.0,
+            "custom jeep must accelerate forward via vmove_with_spec"
+        );
+
+        // Rear MG gunner fires and builds heat according to custom `[weapons.top_mg]`.
+        let gunner_cmd = UserCmd {
+            server_time: 520,
+            buttons: buttons::BUTTON_ATTACK,
+            ..UserCmd::default()
+        };
+        host.last_frame_time = 520;
+        think(&mut host, &mut bridge, 2, gunner_cmd);
+        assert!(host.vehicles()[0].top_mg_heat >= 10.0);
+
+        // Custom `damage_multipliers.bullet = 0.5` scales enemy small-arms hits on the jeep hood.
+        host.client_begin(1, &mut bridge).expect("allies shooter");
+        let hp_before = host.vehicles()[0].health;
+        let jeep_pos = host.vehicles()[0].move_state.origin;
+        host.apply_hitscan_ray(
+            1,
+            1,
+            Vec3::new(jeep_pos.x + 56.0, jeep_pos.y + 180.0, jeep_pos.z + 24.0),
+            -Vec3::Y,
+            40,
+            560,
+            bridge.collision_world(),
+        );
+        assert_eq!(host.vehicles()[0].health, hp_before - 20);
+
+        // Driver exits cleanly outside the custom hull.
+        assert!(host.exit_vehicle(0, bridge.collision_world()));
+        assert!(host.player_seat(0).is_none());
+
+        // Bot vehicle snapshot exposes custom `def_id` and `spec`.
+        let snaps = host.bot_vehicle_snapshots(&|_| false);
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0].def_id, VehicleDefId(VehicleDefId::FIRST_CUSTOM_ID));
+        assert_eq!(snaps[0].spec.name, "jeep");
+        assert_eq!(snaps[0].seats.len(), 3);
     }
 }
