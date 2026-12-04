@@ -98,8 +98,12 @@ impl BotRuntime {
                         && matches!(p.kind, PickupKind::Medpack | PickupKind::HealthCabinet)
                         && p.origin.distance_squared(obs.origin) <= 220.0 * 220.0
                 });
-                let pack_charge_ready =
-                    class_charge_ready(obs.ps.class_weapon_time, ctx.level_time_ms, MEDIC_CHARGE_MS, 0.25);
+                let pack_charge_ready = class_charge_ready(
+                    obs.ps.class_weapon_time,
+                    ctx.level_time_ms,
+                    MEDIC_CHARGE_MS,
+                    0.25,
+                );
                 let input = MedicTickInput {
                     origin: obs.origin,
                     health: if nearby_medpack {

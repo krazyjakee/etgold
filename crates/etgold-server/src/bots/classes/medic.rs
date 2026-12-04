@@ -155,7 +155,9 @@ impl MedicBrain {
             }
         }
 
-        if input.pack_charge_ready && input.health > 0 && input.health < (input.max_health * 60) / 100
+        if input.pack_charge_ready
+            && input.health > 0
+            && input.health < (input.max_health * 60) / 100
         {
             return ClassAction::MoveAndUse {
                 target_pos: input.origin,

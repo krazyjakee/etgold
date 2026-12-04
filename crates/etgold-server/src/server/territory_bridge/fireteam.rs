@@ -336,16 +336,18 @@ impl DedicatedServer {
             .get(&slot_idx)
             .copied()
             .is_some_and(|choice| {
-                self.territory_engine.as_ref().is_none_or(|engine| match choice {
-                    crate::territory::TerritorySpawnChoice::Region(idx) => {
-                        engine.region(idx).is_none_or(|r| r.owner != new_team)
-                    }
-                    crate::territory::TerritorySpawnChoice::ForwardSpawn(fs_id) => engine
-                        .forward_spawns()
-                        .get(&fs_id)
-                        .is_none_or(|fs| fs.team != new_team),
-                    crate::territory::TerritorySpawnChoice::SquadRally => left_fireteam,
-                })
+                self.territory_engine
+                    .as_ref()
+                    .is_none_or(|engine| match choice {
+                        crate::territory::TerritorySpawnChoice::Region(idx) => {
+                            engine.region(idx).is_none_or(|r| r.owner != new_team)
+                        }
+                        crate::territory::TerritorySpawnChoice::ForwardSpawn(fs_id) => engine
+                            .forward_spawns()
+                            .get(&fs_id)
+                            .is_none_or(|fs| fs.team != new_team),
+                        crate::territory::TerritorySpawnChoice::SquadRally => left_fireteam,
+                    })
             });
         if left_fireteam || spawn_invalid {
             self.territory_selected_spawns.remove(&slot_idx);

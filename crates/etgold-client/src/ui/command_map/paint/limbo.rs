@@ -216,7 +216,10 @@ pub fn limbo_command_map_interactive(
                 } else {
                     "Click to deploy here"
                 };
-                hover_tip = Some((format!("Spawn #{spawn_id}: {}\n{status}", clean.trim()), false));
+                hover_tip = Some((
+                    format!("Spawn #{spawn_id}: {}\n{status}", clean.trim()),
+                    false,
+                ));
             }
         } else if let Some(overlay) = territory
             && let Some(target) = hit_territory_target(&scratch.territory_targets, hp_v)
@@ -660,7 +663,15 @@ fn paint_selected_spawn_indicator(
             TerritoryMapHitKind::Sector => target.radius.max(10.0),
             TerritoryMapHitKind::ForwardSpawn | TerritoryMapHitKind::RallyPoint => 7.5,
         };
-        paint_spawn_reticle(painter, map_rect, pos(target.pos), base_r, accent, breathe, badge);
+        paint_spawn_reticle(
+            painter,
+            map_rect,
+            pos(target.pos),
+            base_r,
+            accent,
+            breathe,
+            badge,
+        );
         return;
     }
 
@@ -711,16 +722,19 @@ pub(crate) fn paint_spawn_reticle(
         egui::Stroke::new(1.6, color_with_alpha(egui_colors::TEXT_PARCHMENT, 0.92));
     for (sx, sy) in [(-1.0_f32, -1.0_f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
         let corner = center + egui::vec2(sx * br, sy * br);
-        painter.line_segment([corner, corner + egui::vec2(-sx * arm, 0.0)], bracket_stroke);
-        painter.line_segment([corner, corner + egui::vec2(0.0, -sy * arm)], bracket_stroke);
+        painter.line_segment(
+            [corner, corner + egui::vec2(-sx * arm, 0.0)],
+            bracket_stroke,
+        );
+        painter.line_segment(
+            [corner, corner + egui::vec2(0.0, -sy * arm)],
+            bracket_stroke,
+        );
     }
 
     // Compact "SPAWN" tag pill anchored above the reticle, clamped inside the map rect.
-    let galley = painter.layout_no_wrap(
-        badge_text.to_owned(),
-        egui::FontId::monospace(8.5),
-        accent,
-    );
+    let galley =
+        painter.layout_no_wrap(badge_text.to_owned(), egui::FontId::monospace(8.5), accent);
     let pad = egui::vec2(4.0, 1.5);
     let sz = galley.size() + pad * 2.0;
     let desired_y = center.y - br - sz.y * 0.5 - 2.0;
@@ -800,8 +814,14 @@ pub(crate) fn paint_click_ripple_at(
         );
         let d = 6.5;
         let x_stroke = egui::Stroke::new(2.0, color_with_alpha(warn, alpha));
-        painter.line_segment([center + egui::vec2(-d, -d), center + egui::vec2(d, d)], x_stroke);
-        painter.line_segment([center + egui::vec2(-d, d), center + egui::vec2(d, -d)], x_stroke);
+        painter.line_segment(
+            [center + egui::vec2(-d, -d), center + egui::vec2(d, d)],
+            x_stroke,
+        );
+        painter.line_segment(
+            [center + egui::vec2(-d, d), center + egui::vec2(d, -d)],
+            x_stroke,
+        );
     } else {
         painter.circle_stroke(
             center,
@@ -878,10 +898,12 @@ pub(crate) fn paint_spawn_status_banner(
         egui::StrokeKind::Inside,
     );
     // Left accent bar inside the banner for immediate visual punch.
-    let bar = egui::Rect::from_min_max(
-        banner.min,
-        egui::pos2(banner.left() + 3.0, banner.bottom()),
+    let bar =
+        egui::Rect::from_min_max(banner.min, egui::pos2(banner.left() + 3.0, banner.bottom()));
+    painter.rect_filled(
+        bar,
+        egui::CornerRadius::ZERO,
+        color_with_alpha(accent, alpha),
     );
-    painter.rect_filled(bar, egui::CornerRadius::ZERO, color_with_alpha(accent, alpha));
     painter.galley(banner.min + pad, galley, fg);
 }
