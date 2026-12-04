@@ -365,18 +365,18 @@ pub fn sync_vehicle_entities_system(
                     destroyed: net.destroyed,
                 };
                 assets.glb.entry(key).or_insert_with(|| {
-                    let model = vfs_res.as_deref().and_then(|v| {
-                        VehicleGlbModel::load_for_def(
-                            &v.vfs,
-                            path,
-                            def,
-                            spec,
-                            lod,
-                            &mut model_assets.meshes,
-                            &mut model_assets.materials,
-                        )
-                    });
-                    model.map(Arc::new)
+                    let v = vfs_res.as_deref()?;
+                    let mut ctx = model_assets.ctx(Some(v), None);
+                    VehicleGlbModel::load_for_def(
+                        &v.vfs,
+                        path,
+                        def,
+                        spec,
+                        lod,
+                        net.destroyed,
+                        &mut ctx,
+                    )
+                    .map(Arc::new)
                 });
             }
         }
@@ -668,7 +668,7 @@ pub fn sync_vehicle_entities_system(
                     vtype,
                     spec,
                     chosen_lod,
-                    render_paths.distinct_damaged_model,
+                    render_paths.distinct_damaged_model || glb.respawn_on_damage,
                     render_paths.distinct_team_models,
                 )
             } else if spec.legacy_vehicle_type.is_some() {

@@ -1,6 +1,7 @@
 # Iron Valley light car: a fast, lightly armoured open-top 4-seat field car (driver + 3).
-# Shipped in iron_valley.pk3 as vehicles/light_car.vehicle.toml; the procedural LOD0/LOD1 .glb
-# models come from crates/etgold-modkit/src/vehicles.rs (`build_light_car_glbs`).
+# Shipped in iron_valley.pk3 as vehicles/light_car.vehicle.toml. The LOD0/LOD1 .glb models are
+# authored in Blender (maps/iron_valley/vehicles/light_car/build.py -> light_car.glb /
+# light_car_lod1.glb) and packed as models/vehicles/light_car_lod0.glb / _lod1.glb.
 #
 # Tuning: ~1.6x the transport truck's top speed (420 -> 672 u/s) with quick acceleration. 220 HP
 # with explosive x0.5 means 2-3 nearby grenades (250 splash) finish it; a direct Panzerfaust hit
@@ -60,14 +61,17 @@ airstrike = 1.0
 artillery = 1.0
 flamethrower = 0.75
 
-# Seated riders use the crouched idle pose: the player origin sits ~30u above the bench top
-# (front bench 28, rear bench 30; matches the transport truck), eyes 18u above the origin.
+# Seated riders use the crouched idle pose (hips a few units below the player origin), so each
+# anchor sits ~6.5u above its cushion in the authored model (front buckets z 30.5, rear bench
+# z 32.5; floor z 18), like the transport truck's driver (cab bench 61.5, anchor 69). Eyes sit
+# 19.5u above the anchor (front z 56.5, rear z 58.5), below the windscreen top (z 63.5). The
+# model's tag_seat_* empties mirror these offsets.
 [[seats]]
 label = "Driver"
 role = "driver"
 attach_tag = "tag_seat_driver"
-local_offset = [6.0, 15.0, 58.0]
-eye_offset = [0.0, 0.0, 18.0]
+local_offset = [6.0, 15.0, 37.0]
+eye_offset = [3.5, 0.0, 19.5]
 exposed = true
 attached_to_turret = false
 can_fire_personal_weapon = false
@@ -79,8 +83,8 @@ exit_local_offset = [6.0, 76.0, 0.0]
 label = "Front Passenger"
 role = "passenger"
 attach_tag = "tag_seat_pass_1"
-local_offset = [6.0, -15.0, 58.0]
-eye_offset = [0.0, 0.0, 18.0]
+local_offset = [6.0, -15.0, 37.0]
+eye_offset = [3.5, 0.0, 19.5]
 exposed = true
 attached_to_turret = false
 can_fire_personal_weapon = false
@@ -92,8 +96,8 @@ exit_local_offset = [6.0, -76.0, 0.0]
 label = "Rear Gunner"
 role = "passenger"
 attach_tag = "tag_seat_pass_2"
-local_offset = [-36.0, 15.0, 60.0]
-eye_offset = [0.0, 0.0, 18.0]
+local_offset = [-36.0, 15.0, 39.0]
+eye_offset = [3.5, 0.0, 19.5]
 exposed = true
 attached_to_turret = false
 can_fire_personal_weapon = true
@@ -105,8 +109,8 @@ exit_local_offset = [-36.0, 76.0, 0.0]
 label = "Rear Passenger"
 role = "passenger"
 attach_tag = "tag_seat_pass_3"
-local_offset = [-36.0, -15.0, 60.0]
-eye_offset = [0.0, 0.0, 18.0]
+local_offset = [-36.0, -15.0, 39.0]
+eye_offset = [3.5, 0.0, 19.5]
 exposed = true
 attached_to_turret = false
 can_fire_personal_weapon = false

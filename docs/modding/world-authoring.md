@@ -590,8 +590,20 @@ with four seats: driver, front passenger, a rear passenger who can fire their ow
 second rear passenger. Its top speed is 672 u/s (1.6× the truck), with quick acceleration and
 220 HP. Damage multipliers are bullet ×0.2, explosive ×0.5 and anti-tank ×1.0, so one Panzerfaust
 or 2–3 grenades destroy it. `etgold-modkit build maps/iron_valley` packages the TOML (it prefers
-the map directory copy over the embedded one) and the procedural `models/vehicles/
-light_car_lod0.glb` and `light_car_lod1.glb` from `crates/etgold-modkit/src/vehicles.rs`.
+the map directory copy over the embedded one) and the Blender-authored model as
+`models/vehicles/light_car_lod0.glb` / `light_car_lod1.glb`, read from
+`maps/iron_valley/vehicles/light_car/light_car.glb` / `light_car_lod1.glb`.
+
+The model follows the prop pipeline (`.agents/skills/etgold-prop-pipeline`): `reference.png`
+concept art, `build.py` (run with `blender --background --python
+maps/iron_valley/vehicles/light_car/build.py -- --preview-manifest <textures.json>`), and
+`make_textures.py` for its three original textures (camouflage paint, seat leatherette, olive kit
+paint). Other materials reference stock W:ET textures by VFS path. Vehicle `.glb` rules: one
+`hull` node; each `wheel_*` node carries only its wheel, with every primitive's bounding box
+centred on the hub (the client's spin and steer pivot); `tag_seat_*` empties mirror the seats'
+`local_offset`s. Materials named with a stock texture path (`textures/...`, `models/...`) or
+carrying embedded textures render with that texture times a linear `baseColorFactor` tint, and
+are scorched at load time on wrecks.
 
 ---
 
