@@ -52,7 +52,7 @@ impl NativeVehicleGameHost {
         let vehicle_ent = self.vehicles[vehicle_idx].entity_num;
         self.vehicles[vehicle_idx].cannon_ready_time =
             level_time.saturating_add(spec.main_cannon_reload_ms);
-        self.vehicles[vehicle_idx].cannon_fired_this_tick = true;
+        self.vehicles[vehicle_idx].cannon_fire_pending = true;
         self.sound_events.push(VehicleSoundEvent {
             vehicle_entity_num: vehicle_ent,
             kind: VehicleSoundKind::MainCannonFire,
@@ -167,7 +167,7 @@ impl NativeVehicleGameHost {
         if self.vehicles[vehicle_idx].top_mg_heat >= 255.0 {
             self.vehicles[vehicle_idx].top_mg_overheated = true;
         }
-        self.vehicles[vehicle_idx].mg_fired_this_tick = true;
+        self.vehicles[vehicle_idx].mg_fire_pending = true;
         self.sound_events.push(VehicleSoundEvent {
             vehicle_entity_num: vehicle_ent,
             kind: VehicleSoundKind::TopMgFire,

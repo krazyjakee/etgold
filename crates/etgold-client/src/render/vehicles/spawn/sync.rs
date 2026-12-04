@@ -2,14 +2,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use etgold_cgame::CGameModule;
+use etgold_cgame::{CGameModule, CGameRenderEvent};
 use etgold_cgame::bg_public::ET_PLAYER;
 use etgold_cgame::vehicles::{
     SuspensionOffset, decode_vehicle_def_id, fallback_vehicle_type_for_spec,
     net_state_to_vehicle_move_with_spec, suspension_tuning_for_spec,
 };
 use etgold_net::{ET_VEHICLE, VehicleNetState, decode_entity_vehicle_seat};
-use etgold_physics::{VehicleDefId, VehicleType, shortest_deg_delta};
+use etgold_physics::{SeatRole, VehicleDefId, VehicleType, shortest_deg_delta};
 
 use super::super::articulation::{
     TrackMotion, VehicleGlbLod, apply_model_material, apply_move_state, chassis_in_body_space,
@@ -248,6 +248,20 @@ pub fn sync_vehicle_entities_system(
     let lod1_switch_dist = vehicle_lod1_distance_for_tier(tier);
     let cam_pos = cameras.iter().next().map(GlobalTransform::translation);
     let seated = session.cgame.prediction.seated_vehicle();
+    // `CG_AttachBitsToTank` hides the MG nest and gun from the first-person tank gunner (the
+    // first-person mounted MG replaces them): the same for a Native mounted MG seat.
+    let camera_third_person = live_frame
+        .as_deref()
+        .and_then(|f| {
+            f.output.render.iter().rev().find_map(|ev| match ev {
+                CGameRenderEvent::CameraUpdate { third_person, .. } => Some(*third_person),
+                _ => None,
+            })
+        })
+        .unwrap_or(true);
+    let first_person_gunner_vehicle = seated
+        .filter(|s| s.role == SeatRole::Gunner && !camera_third_person)
+        .map(|s| s.vehicle_entity_num);
     // Advance smoothing on the cgame clock (what interpolation and the camera use), falling
     // back to frame time while no cgame frame runs.
     let dt = match (now_ms, assets.last_render_time_ms) {
@@ -571,6 +585,15 @@ pub fn sync_vehicle_entities_system(
                     ..*tf
                 };
                 set_transform_if_changed(tf, next);
+            }
+            if let Some(top_mg) = top_mg
+                && let Ok(mut vis) = visibilities.get_mut(top_mg)
+            {
+                vis.set_if_neq(if first_person_gunner_vehicle == Some(net.entity_num) {
+                    Visibility::Hidden
+                } else {
+                    Visibility::Inherited
+                });
             }
             for wheel in wheels {
                 if let Ok(tf) = transforms.get_mut(wheel.entity) {

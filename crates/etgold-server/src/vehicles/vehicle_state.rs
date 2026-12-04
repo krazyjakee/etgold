@@ -102,8 +102,19 @@ pub struct ServerVehicle {
     pub top_mg_next_fire_time: i32,
     pub top_mg_heat: f32,
     pub top_mg_overheated: bool,
+    /// Networked `VEHICLE_FLAG_CANNON_FIRING` for this frame's snapshot (published from
+    /// [`Self::cannon_fire_pending`] at the start of `run_frame`).
     pub cannon_fired_this_tick: bool,
+    /// Networked `VEHICLE_FLAG_MG_FIRING` for this frame's snapshot (published from
+    /// [`Self::mg_fire_pending`] at the start of `run_frame`).
     pub mg_fired_this_tick: bool,
+    /// Cannon fired during client think since the last `run_frame`. Client think runs before
+    /// `run_frame` in a server tick, so firing must not write the per-frame flag directly or
+    /// `run_frame`'s reset would wipe it before the snapshot is built.
+    pub cannon_fire_pending: bool,
+    /// Top MG fired during client think since the last `run_frame` (see
+    /// [`Self::cannon_fire_pending`]).
+    pub mg_fire_pending: bool,
     pub respawn_at_ms: i32,
     pub repair_remainder: f32,
     pub antilag_history: VecDeque<VehicleAntilagSample>,
@@ -164,6 +175,8 @@ impl ServerVehicle {
             top_mg_overheated: false,
             cannon_fired_this_tick: false,
             mg_fired_this_tick: false,
+            cannon_fire_pending: false,
+            mg_fire_pending: false,
             respawn_at_ms: 0,
             repair_remainder: 0.0,
             antilag_history: VecDeque::with_capacity(MAX_ANTILAG_SAMPLES),
@@ -437,6 +450,8 @@ impl ServerVehicle {
         self.top_mg_overheated = false;
         self.cannon_fired_this_tick = false;
         self.mg_fired_this_tick = false;
+        self.cannon_fire_pending = false;
+        self.mg_fire_pending = false;
         self.respawn_at_ms = 0;
         self.repair_remainder = 0.0;
         self.antilag_history.clear();

@@ -157,6 +157,22 @@ pub fn sync_viewmodel_system(
         _ => None,
     };
     let has_snap = session.cgame.interpolator.snap().is_some();
+    // Native vehicle mounted MG seat (`SeatRole::Gunner`): W:ET's first-person tank MG. The
+    // seated vehicle's snapshot state carries the firing bit and the team that picks MG42 /
+    // Browning (seated players run no `bg_pmove`, so `EF_FIRING` is not maintained).
+    let native_gunner_vehicle = session
+        .cgame
+        .prediction
+        .seated_vehicle()
+        .filter(|s| s.role == etgold_physics::SeatRole::Gunner)
+        .map(|s| {
+            session
+                .cgame
+                .interpolator
+                .snap()
+                .and_then(|snap| snap.entities.iter().find(|es| es.number == s.vehicle_entity_num))
+                .and_then(etgold_net::VehicleNetState::from_entity_state)
+        });
     let effective_weapon = if has_snap {
         ps.weapon
     } else {
@@ -174,8 +190,10 @@ pub fn sync_viewmodel_system(
         hweapon_use: ps.persistant[PERS_HWEAPON_USE] != 0,
         draw_gun,
         weapon: effective_weapon,
+        native_gunner: native_gunner_vehicle.is_some(),
     };
     let mounted_tank = mounted_tank_viewmodel_visible(&hide_input);
+    let native_gunner_vehicle = native_gunner_vehicle.flatten();
     // Clear stale weapon rigs and anchors when unarmed (preserving explicit mounted-tank).
     let unarmed = !mounted_tank && (effective_weapon <= 0 || vm.is_some_and(|v| v.0 <= 0));
     if unarmed {
@@ -223,7 +241,10 @@ pub fn sync_viewmodel_system(
                     .find(|e| e.number == parent)
             })
             .map(|e| e.state.density);
-        let browning = mounted_tank_uses_browning(tank_density, viewed_team);
+        let browning = match &native_gunner_vehicle {
+            Some(net) => mounted_tank_uses_browning(None, net.team_num),
+            None => mounted_tank_uses_browning(tank_density, viewed_team),
+        };
         if browning {
             (MOUNTED_TANK_BROWNING_KEY, TEAM_ALLIES, 0)
         } else {
@@ -349,7 +370,8 @@ pub fn sync_viewmodel_system(
     } else {
         entity_fired_this_frame(&frame.output, ps.client_num)
     };
-    let tank_firing = mounted_tank && (ps.e_flags & EF_FIRING != 0);
+    let native_mg_firing = native_gunner_vehicle.as_ref().is_some_and(|n| n.mg_firing);
+    let tank_firing = mounted_tank && (ps.e_flags & EF_FIRING != 0 || native_mg_firing);
     if fired_event
         || (tank_firing
             && fired_ms.is_none_or(|t| {
@@ -482,12 +504,8 @@ pub fn sync_viewmodel_system(
     let effective_fov = scratch.cg_fov.unwrap_or(session.cgame.view.settings.fov);
     let fov_z = gun_fov_z_offset(effective_fov, scratch.gun_fov_offset);
     let hand = if mounted_tank {
-        let (mg_offset, mg_sway, _) = mounted_tank_mg_motion(
-            now_ms,
-            *fired_ms,
-            ps.e_flags & EF_FIRING != 0,
-            ps.cur_weap_heat,
-        );
+        let (mg_offset, mg_sway, _) =
+            mounted_tank_mg_motion(now_ms, *fired_ms, tank_firing, ps.cur_weap_heat);
         TagPose {
             origin: *eye
                 + view_axis * (mg_offset + scratch.gun_offset + glam::Vec3::new(0.0, 0.0, fov_z)),

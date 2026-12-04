@@ -6,7 +6,7 @@ use etgold_cgame::CGameModule;
 use etgold_cgame::vehicles::{decode_vehicle_def_id, net_state_to_vehicle_move_with_spec};
 use etgold_net::{ET_VEHICLE, VehicleNetState};
 use etgold_physics::{
-    angle_vectors, vehicle_cannon_muzzle_with_spec, vehicle_local_to_world,
+    SeatRole, angle_vectors, vehicle_cannon_muzzle_with_spec, vehicle_local_to_world,
     vehicle_top_mg_muzzle_with_spec,
 };
 
@@ -205,6 +205,11 @@ pub fn vehicle_weapon_fx_system(
         .unwrap_or(crate::vfx::VfxQuality::Enhanced);
     let clip = session.link.clipmap.as_deref();
     let seated = session.cgame.prediction.seated_vehicle();
+    // A first-person mounted MG gunner sees the muzzle flash on the first-person MG
+    // (`CG_AddViewWeapon`); `CG_AddPlayerWeapon` skips the world flash for them.
+    let first_person_gunner_vehicle = seated
+        .filter(|s| s.role == SeatRole::Gunner && session.cgame.view.settings.third_person == 0)
+        .map(|s| s.vehicle_entity_num);
     let allow_vehicle_flash = cvars
         .as_deref()
         .and_then(|c| c.0.get_i32("cg_muzzleFlash"))
@@ -453,7 +458,9 @@ pub fn vehicle_weapon_fx_system(
                 quality,
                 &mut scratch.etgfx_seed,
             );
+            let own_first_person_mg = first_person_gunner_vehicle == Some(net.entity_num);
             if allow_vehicle_flash
+                && !own_first_person_mg
                 && let (Some(weapons), Some(ctx)) = (weapons.as_deref_mut(), flash_ctx.as_mut())
             {
                 let roll = muzzle_flash_roll_deg(snap.server_time, net.entity_num.wrapping_add(1));
@@ -468,12 +475,14 @@ pub fn vehicle_weapon_fx_system(
                     roll,
                 );
             }
-            vfx.write(SpawnVfxEvent::MuzzleFlash {
-                pos: muzzle_bevy,
-                dir: dir_bevy,
-                weapon_id: TOP_MG_FLASH_WEAPON,
-                follow_local_muzzle: false,
-            });
+            if !own_first_person_mg {
+                vfx.write(SpawnVfxEvent::MuzzleFlash {
+                    pos: muzzle_bevy,
+                    dir: dir_bevy,
+                    weapon_id: TOP_MG_FLASH_WEAPON,
+                    follow_local_muzzle: false,
+                });
+            }
             vfx.write(SpawnVfxEvent::Tracer {
                 start: muzzle_bevy,
                 end: et_to_bevy_pos(impact),
