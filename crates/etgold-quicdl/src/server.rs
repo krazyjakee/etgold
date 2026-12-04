@@ -12,7 +12,9 @@ use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
-use crate::socket::{Datagram, ServerSocket, is_transient};
+use crate::socket::{
+    Datagram, DatagramPool, POOLED_DATAGRAM_CAPACITY, PooledDatagram, ServerSocket, is_transient,
+};
 use crate::wire::{MAX_REQUEST_LEN, Request, ResponseStatus, encode_response};
 use crate::{QUICDL_MAGIC, QuicDlError, format_offer, tls};
 
@@ -20,6 +22,10 @@ use crate::{QUICDL_MAGIC, QuicDlError, format_offer, tls};
 const GAME_QUEUE: usize = 16_384;
 /// QUIC datagrams queued for the endpoint.
 const QUIC_QUEUE: usize = 4_096;
+/// Maximum pooled datagram slabs retained for routed game packets.
+const GAME_POOL_CAP: usize = 2_048;
+/// Maximum pooled datagram slabs retained for incoming QUIC packets.
+const QUIC_POOL_CAP: usize = 1_024;
 /// Time a client gets to send its request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// File read / stream write size.
@@ -41,16 +47,21 @@ pub trait QuicDlPolicy: Send + Sync + 'static {
 
 /// QuicDL endpoint sharing the game server's UDP socket.
 ///
-/// Until the first QuicDL datagram arrives, the game loop keeps reading the socket and passes
-/// every datagram to [`Self::intercept`]. The first QuicDL datagram starts a router task that
-/// reads the socket from then on: QUIC goes to the endpoint immediately, and game datagrams wait
-/// in order for [`Self::recv_game`].
+/// Two demux modes are supported:
+/// - **Direct demux (recommended for batched `recvmmsg` loops):** pass each received datagram to
+///   [`Self::feed_quic_datagram`]. QuicDL packets are queued using pooled slabs without handing
+///   off socket reads.
+/// - **Router hand-off:** pass datagrams to [`Self::intercept`]. The first QuicDL datagram starts
+///   a background router task that reads the socket using pooled datagram slabs: QUIC goes to the
+///   endpoint immediately, and game datagrams wait in order for [`Self::recv_game`].
 pub struct QuicDlServer {
     runtime: Option<tokio::runtime::Runtime>,
     endpoint: quinn::Endpoint,
     socket: Arc<UdpSocket>,
     quic_tx: mpsc::Sender<Datagram>,
+    quic_pool: Arc<DatagramPool>,
     game_rx: Option<Receiver<Datagram>>,
+    game_pool: Arc<DatagramPool>,
     fingerprint: [u8; 32],
 }
 
@@ -79,6 +90,8 @@ impl QuicDlServer {
             .build()?;
         let clone = game_socket.try_clone()?;
         let (quic_tx, quic_rx) = mpsc::channel(QUIC_QUEUE);
+        let quic_pool = DatagramPool::new(QUIC_POOL_CAP, POOLED_DATAGRAM_CAPACITY);
+        let game_pool = DatagramPool::new(GAME_POOL_CAP, POOLED_DATAGRAM_CAPACITY);
         // Registering the socket and spawning the endpoint driver need the runtime context.
         let (socket, endpoint) = {
             let _context = runtime.enter();
@@ -86,7 +99,11 @@ impl QuicDlServer {
             let endpoint = quinn::Endpoint::new_with_abstract_socket(
                 quinn::EndpointConfig::default(),
                 Some(server_config),
-                Arc::new(ServerSocket::new(Arc::clone(&socket), quic_rx)),
+                Arc::new(ServerSocket::new(
+                    Arc::clone(&socket),
+                    quic_rx,
+                    Arc::clone(&quic_pool),
+                )),
                 Arc::new(quinn::TokioRuntime),
             )?;
             (socket, endpoint)
@@ -102,7 +119,9 @@ impl QuicDlServer {
             endpoint,
             socket,
             quic_tx,
+            quic_pool,
             game_rx: None,
+            game_pool,
             fingerprint: identity.fingerprint,
         })
     }
@@ -125,13 +144,28 @@ impl QuicDlServer {
         self.game_rx.is_some()
     }
 
-    /// For datagrams the game loop read itself: returns `true` (and takes the datagram) when it
-    /// belongs to QuicDL. The first one hands socket reads over to the router.
-    pub fn intercept(&mut self, datagram: &[u8], from: SocketAddr) -> bool {
+    /// Feeds a raw UDP datagram to the QUIC endpoint without starting the background router task
+    /// or taking ownership of the game UDP socket.
+    ///
+    /// Returns `true` when `datagram` starts with [`QUICDL_MAGIC`] (its payload was queued for
+    /// QUIC using the internal datagram slab pool) and `false` for ordinary game traffic. Callers
+    /// with a batched receive loop (e.g. `recvmmsg`) can use this to demux QuicDL packets in place
+    /// without permanently handing off socket reads.
+    #[must_use]
+    pub fn feed_quic_datagram(&self, datagram: &[u8], from: SocketAddr) -> bool {
         let Some(quic) = datagram.strip_prefix(&QUICDL_MAGIC) else {
             return false;
         };
-        let _ = self.quic_tx.try_send((quic.to_vec(), from));
+        send_quic_datagram(&self.quic_tx, &self.quic_pool, quic, from);
+        true
+    }
+
+    /// For datagrams the game loop read itself: returns `true` (and takes the datagram) when it
+    /// belongs to QuicDL. The first one hands socket reads over to the router.
+    pub fn intercept(&mut self, datagram: &[u8], from: SocketAddr) -> bool {
+        if !self.feed_quic_datagram(datagram, from) {
+            return false;
+        }
         if self.game_rx.is_none()
             && let Some(runtime) = self.runtime.as_ref()
         {
@@ -139,7 +173,9 @@ impl QuicDlServer {
             runtime.spawn(route(
                 Arc::clone(&self.socket),
                 game_tx,
+                Arc::clone(&self.game_pool),
                 self.quic_tx.clone(),
+                Arc::clone(&self.quic_pool),
             ));
             self.game_rx = Some(game_rx);
             debug!("QuicDL router now reads the game socket");
@@ -148,8 +184,12 @@ impl QuicDlServer {
     }
 
     /// Next game datagram the router queued, in arrival order.
-    pub fn recv_game(&self) -> Option<Datagram> {
-        self.game_rx.as_ref()?.try_recv().ok()
+    ///
+    /// The returned [`PooledDatagram`] dereferences to `[u8]` and automatically returns its buffer
+    /// to the router's slab pool when dropped.
+    pub fn recv_game(&self) -> Option<(PooledDatagram, SocketAddr)> {
+        let (buf, from) = self.game_rx.as_ref()?.try_recv().ok()?;
+        Some((PooledDatagram::new(buf, Arc::clone(&self.game_pool)), from))
     }
 }
 
@@ -163,11 +203,28 @@ impl Drop for QuicDlServer {
     }
 }
 
+fn send_quic_datagram(
+    quic_tx: &mpsc::Sender<Datagram>,
+    quic_pool: &DatagramPool,
+    payload: &[u8],
+    from: SocketAddr,
+) {
+    let slab = quic_pool.acquire_copy(payload);
+    if let Err(err) = quic_tx.try_send((slab, from)) {
+        let (slab, _) = match err {
+            mpsc::error::TrySendError::Full(d) | mpsc::error::TrySendError::Closed(d) => d,
+        };
+        quic_pool.release(slab);
+    }
+}
+
 /// Reads the shared socket: QuicDL datagrams to QUIC, everything else to the game loop.
 async fn route(
     socket: Arc<UdpSocket>,
     game_tx: SyncSender<Datagram>,
+    game_pool: Arc<DatagramPool>,
     quic_tx: mpsc::Sender<Datagram>,
+    quic_pool: Arc<DatagramPool>,
 ) {
     let mut buf = vec![0u8; 65_536];
     let mut dropped = 0u64;
@@ -183,18 +240,23 @@ async fn route(
         };
         let datagram = &buf[..len];
         if let Some(quic) = datagram.strip_prefix(&QUICDL_MAGIC) {
-            let _ = quic_tx.try_send((quic.to_vec(), from));
+            send_quic_datagram(&quic_tx, &quic_pool, quic, from);
             continue;
         }
-        match game_tx.try_send((datagram.to_vec(), from)) {
+        let slab = game_pool.acquire_copy(datagram);
+        match game_tx.try_send((slab, from)) {
             Ok(()) => {}
-            Err(TrySendError::Full(_)) => {
+            Err(TrySendError::Full((slab, _))) => {
+                game_pool.release(slab);
                 dropped += 1;
                 if dropped.is_power_of_two() {
                     warn!(dropped, "game packet queue full; dropping datagrams");
                 }
             }
-            Err(TrySendError::Disconnected(_)) => return,
+            Err(TrySendError::Disconnected((slab, _))) => {
+                game_pool.release(slab);
+                return;
+            }
         }
     }
 }

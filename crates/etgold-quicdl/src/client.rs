@@ -1,4 +1,4 @@
-//! Client side: fetch one `.pk3` from the game server over QUIC.
+//! Client side: fetch `.pk3` archives from the game server over QUIC.
 
 use std::future::Future;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -25,6 +25,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
 /// How often a blocked wait checks the cancel flag.
 const CANCEL_POLL: Duration = Duration::from_millis(200);
+/// Brief cap when flushing `CONNECTION_CLOSE` on session teardown.
+const CLOSE_WAIT_TIMEOUT: Duration = Duration::from_millis(50);
 /// Read buffer per chunk.
 const CHUNK: usize = 256 * 1024;
 /// Requested OS receive buffer for the client socket (best effort).
@@ -46,11 +48,206 @@ pub struct QuicDlOffer {
     pub challenge: i32,
 }
 
+/// Reusable QuicDL client session bound to one server [`QuicDlOffer`].
+///
+/// Owns a single-threaded Tokio runtime, UDP socket, QUIC endpoint, and lazily established QUIC
+/// connection so downloading multiple `.pk3` files from the same server reuses the runtime and
+/// QUIC/TLS handshake instead of tearing down and reconnecting per file.
+pub struct QuicDlSession {
+    offer: QuicDlOffer,
+    runtime: tokio::runtime::Runtime,
+    endpoint: quinn::Endpoint,
+    connection: Option<quinn::Connection>,
+}
+
+impl std::fmt::Debug for QuicDlSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QuicDlSession")
+            .field("server", &self.offer.server)
+            .field("connected", &self.is_connected())
+            .finish_non_exhaustive()
+    }
+}
+
+impl QuicDlSession {
+    /// Creates a new session bound to `offer`. The QUIC connection is opened on the first
+    /// [`Self::download_pk3`] call and reused for subsequent files.
+    pub fn new(offer: QuicDlOffer) -> Result<Self, QuicDlError> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()?;
+        let endpoint = {
+            let _context = runtime.enter();
+            client_endpoint(&offer)?
+        };
+        Ok(Self {
+            offer,
+            runtime,
+            endpoint,
+            connection: None,
+        })
+    }
+
+    /// The [`QuicDlOffer`] this session is bound to.
+    #[must_use]
+    pub fn offer(&self) -> QuicDlOffer {
+        self.offer
+    }
+
+    /// Whether this session currently holds an open QUIC connection.
+    #[must_use]
+    pub fn is_connected(&self) -> bool {
+        self.connection
+            .as_ref()
+            .is_some_and(|conn| conn.close_reason().is_none())
+    }
+
+    /// Stable identifier of the active QUIC connection, if connected.
+    #[must_use]
+    pub fn connection_id(&self) -> Option<usize> {
+        self.connection
+            .as_ref()
+            .filter(|conn| conn.close_reason().is_none())
+            .map(quinn::Connection::stable_id)
+    }
+
+    /// Downloads `target.remote` into `<home>/<target.local>` over this session's QUIC connection
+    /// and verifies it like any other pak download (announced size, ZIP structure,
+    /// `target.expected_checksum`).
+    ///
+    /// Blocks the calling thread; `on_progress` is called after every chunk. Reuses the existing
+    /// QUIC connection when alive, reconnecting transparently if it went stale or dropped
+    /// mid-transfer (resuming from the last byte received up to [`ATTEMPTS`] times).
+    pub fn download_pk3(
+        &mut self,
+        target: &Pk3DownloadTarget<'_>,
+        home: &Path,
+        max_bytes: u64,
+        cancel: &AtomicBool,
+        on_progress: &mut dyn FnMut(&DownloadProgress),
+    ) -> Result<PathBuf, QuicDlError> {
+        let mut sink = Pk3DownloadSink::create(home, target, max_bytes)?;
+        let started = Instant::now();
+        let offer = self.offer;
+        let endpoint = &self.endpoint;
+        let connection = &mut self.connection;
+        self.runtime.block_on(async {
+            let mut result = Ok(());
+            let mut attempts_left = ATTEMPTS;
+            let mut attempt = 0usize;
+            while attempts_left > 0 {
+                attempt += 1;
+                attempts_left -= 1;
+                let before = sink.bytes_written();
+                if connection
+                    .as_ref()
+                    .is_some_and(|conn| conn.close_reason().is_some())
+                {
+                    *connection = None;
+                }
+                let reused = connection.is_some();
+                let conn = match connection.as_ref() {
+                    Some(conn) => conn.clone(),
+                    None => match connect(endpoint, &offer, cancel).await {
+                        Ok(conn) => {
+                            *connection = Some(conn.clone());
+                            conn
+                        }
+                        Err(err) => {
+                            result = Err(err);
+                            break;
+                        }
+                    },
+                };
+                result = transfer(
+                    &conn,
+                    &offer,
+                    target.remote,
+                    &mut sink,
+                    cancel,
+                    on_progress,
+                )
+                .await;
+                match &result {
+                    Ok(()) => break,
+                    Err(QuicDlError::Cancelled) => {
+                        conn.close(CLOSE_DONE, b"cancelled");
+                        *connection = None;
+                        break;
+                    }
+                    Err(QuicDlError::Refused { .. } | QuicDlError::Vfs(_)) => break,
+                    Err(
+                        err @ (QuicDlError::Connection(_)
+                        | QuicDlError::Protocol(_)
+                        | QuicDlError::Io(_)),
+                    ) => {
+                        conn.close(CLOSE_DONE, b"error");
+                        *connection = None;
+                        let made_progress = sink.bytes_written() > before;
+                        let retry_stale = reused && !made_progress;
+                        let can_retry =
+                            (made_progress || retry_stale) && !cancel.load(Ordering::Relaxed);
+                        if retry_stale {
+                            // A silently dropped idle connection does not spend the fresh-connect
+                            // attempt budget.
+                            attempts_left = attempts_left.max(1);
+                        }
+                        if can_retry && attempts_left > 0 {
+                            debug!(
+                                file = target.remote,
+                                attempt,
+                                offset = sink.bytes_written(),
+                                reused,
+                                %err,
+                                "QuicDL transfer interrupted; resuming"
+                            );
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+            result
+        })?;
+        let bytes = sink.bytes_written();
+        let path = sink.commit()?;
+        let secs = started.elapsed().as_secs_f64().max(0.001);
+        info!(
+            file = target.remote,
+            bytes,
+            kib_per_sec = (bytes as f64 / 1024.0 / secs).round(),
+            "QuicDL download complete"
+        );
+        Ok(path)
+    }
+}
+
+impl Drop for QuicDlSession {
+    fn drop(&mut self) {
+        if let Some(conn) = self.connection.take() {
+            conn.close(CLOSE_DONE, b"done");
+        }
+        self.endpoint.close(CLOSE_DONE, b"done");
+        if tokio::runtime::Handle::try_current().is_err() {
+            let _ = self.runtime.block_on(async {
+                // Yield once so Quinn's endpoint driver flushes CONNECTION_CLOSE on the UDP
+                // socket, then drain briefly without stalling callers for a full second.
+                tokio::task::yield_now().await;
+                tokio::time::timeout(CLOSE_WAIT_TIMEOUT, self.endpoint.wait_idle()).await
+            });
+        }
+    }
+}
+
 /// Downloads `target.remote` into `<home>/<target.local>` and verifies it like any other pak
 /// download (announced size, ZIP structure, `target.expected_checksum`).
 ///
 /// Blocks the calling thread (it runs its own single-threaded runtime); `on_progress` is called
 /// after every chunk. A dropped connection is resumed up to [`ATTEMPTS`] times.
+///
+/// For downloading multiple `.pk3` files from the same server, prefer [`QuicDlSession`] so the
+/// Tokio runtime and QUIC/TLS connection are reused across files.
 pub fn download_pk3(
     offer: &QuicDlOffer,
     target: &Pk3DownloadTarget<'_>,
@@ -59,60 +256,8 @@ pub fn download_pk3(
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(&DownloadProgress),
 ) -> Result<PathBuf, QuicDlError> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_io()
-        .enable_time()
-        .build()?;
-    let mut sink = Pk3DownloadSink::create(home, target, max_bytes)?;
-    let started = Instant::now();
-    runtime.block_on(async {
-        let endpoint = client_endpoint(offer)?;
-        let mut result = Ok(());
-        for attempt in 1..=ATTEMPTS {
-            let before = sink.bytes_written();
-            result = fetch(
-                &endpoint,
-                offer,
-                target.remote,
-                &mut sink,
-                cancel,
-                on_progress,
-            )
-            .await;
-            let resumable = attempt < ATTEMPTS
-                && sink.bytes_written() > before
-                && !cancel.load(Ordering::Relaxed);
-            match &result {
-                Err(
-                    err @ (QuicDlError::Connection(_)
-                    | QuicDlError::Protocol(_)
-                    | QuicDlError::Io(_)),
-                ) if resumable => {
-                    debug!(
-                        file = target.remote,
-                        attempt,
-                        offset = sink.bytes_written(),
-                        %err,
-                        "QuicDL transfer interrupted; resuming"
-                    );
-                }
-                _ => break,
-            }
-        }
-        endpoint.close(CLOSE_DONE, b"done");
-        let _ = tokio::time::timeout(Duration::from_secs(1), endpoint.wait_idle()).await;
-        result
-    })?;
-    let bytes = sink.bytes_written();
-    let path = sink.commit()?;
-    let secs = started.elapsed().as_secs_f64().max(0.001);
-    info!(
-        file = target.remote,
-        bytes,
-        kib_per_sec = (bytes as f64 / 1024.0 / secs).round(),
-        "QuicDL download complete"
-    );
-    Ok(path)
+    let mut session = QuicDlSession::new(*offer)?;
+    session.download_pk3(target, home, max_bytes, cancel, on_progress)
 }
 
 fn connection_error(err: impl std::fmt::Display) -> QuicDlError {
@@ -163,24 +308,18 @@ async fn bounded<F: Future>(
     }
 }
 
-/// One request on a fresh connection, appending from `sink.bytes_written()`.
-async fn fetch(
+/// Opens a fresh QUIC connection to `offer.server`.
+async fn connect(
     endpoint: &quinn::Endpoint,
     offer: &QuicDlOffer,
-    remote: &str,
-    sink: &mut Pk3DownloadSink,
     cancel: &AtomicBool,
-    on_progress: &mut dyn FnMut(&DownloadProgress),
-) -> Result<(), QuicDlError> {
+) -> Result<quinn::Connection, QuicDlError> {
     let connecting = endpoint
         .connect(offer.server, tls::SERVER_NAME)
         .map_err(connection_error)?;
-    let connection = bounded(cancel, CONNECT_TIMEOUT, connecting)
+    bounded(cancel, CONNECT_TIMEOUT, connecting)
         .await?
-        .map_err(connection_error)?;
-    let result = transfer(&connection, offer, remote, sink, cancel, on_progress).await;
-    connection.close(CLOSE_DONE, b"done");
-    result
+        .map_err(connection_error)
 }
 
 async fn transfer(
