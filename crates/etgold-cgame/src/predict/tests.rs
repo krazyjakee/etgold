@@ -1342,3 +1342,42 @@ fn fill_colliders_with_movers_at(
     }
     true
 }
+
+#[test]
+fn seated_view_pitch_clamps_and_rebases_instead_of_wrapping() {
+    use super::convert::seated_view_angles;
+
+    // Inside the limit: plain `cmd + delta`, delta untouched (yaw wraps as an `i16`).
+    let mut delta = [0, i32::from(angle2short(90.0) as u16), 0];
+    let angles = seated_view_angles([i32::from(angle2short(10.0)), 0, 0], &mut delta);
+    assert!((angles.x - 10.0).abs() < 0.01, "{angles:?}");
+    assert!((angles.y - 90.0).abs() < 0.01, "{angles:?}");
+    assert_eq!(delta, [0, i32::from(angle2short(90.0) as u16), 0]);
+
+    // Mouse pitch accumulated to 179 degrees: held at the `PM_UpdateViewAngles` limit, with
+    // `delta[PITCH]` rebased so `cmd + delta` sits on it.
+    let mut delta = [0; 3];
+    let cmd = [i32::from(angle2short(179.0) as u16), 0, 0];
+    let angles = seated_view_angles(cmd, &mut delta);
+    assert!((angles.x - short2angle(16000)).abs() < 1e-4, "{angles:?}");
+    assert_eq!((cmd[0] + delta[0]) as i16, 16000);
+    assert!((0..=0xffff).contains(&delta[0]), "unsigned wire value");
+
+    // Pulling down further (past the old `±180°` wrap point) stays clamped downwards instead
+    // of flipping to looking straight up.
+    for pitch in [181.0f32, 200.0, 270.0] {
+        let cmd = [i32::from(angle2short(pitch) as u16), 0, 0];
+        let angles = seated_view_angles(cmd, &mut delta);
+        assert!((angles.x - short2angle(16000)).abs() < 1e-4, "{pitch}: {angles:?}");
+    }
+
+    // Moving the mouse back up from the rebased delta leaves the limit right away.
+    let up = [i32::from(angle2short(260.0) as u16), 0, 0];
+    let angles = seated_view_angles(up, &mut delta);
+    assert!((angles.x - (short2angle(16000) - 10.0)).abs() < 0.01, "{angles:?}");
+
+    // Looking up past the top limit rebases the other way.
+    let mut delta = [0; 3];
+    let angles = seated_view_angles([i32::from(angle2short(-120.0) as u16), 0, 0], &mut delta);
+    assert!((angles.x - short2angle(-16000)).abs() < 1e-4, "{angles:?}");
+}

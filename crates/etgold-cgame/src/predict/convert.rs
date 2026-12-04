@@ -215,6 +215,31 @@ pub(super) fn delta_angle_to_wire(angle: f32) -> i32 {
     i32::from(angle2short(angle) as u16)
 }
 
+/// `PM_UpdateViewAngles`' pitch limit in `ANGLE2SHORT` units (just under 88 degrees).
+const PITCH_LIMIT_SHORT: i32 = 16000;
+
+/// View angles of a seated Native vehicle occupant from usercmd `cmd_angles` and
+/// `delta_angles` (unsigned 16-bit wire values), applying `PM_UpdateViewAngles`' `±16000` pitch
+/// clamp, which seated occupants otherwise skip because they do not run `bg_pmove`.
+///
+/// Like the reference, a clamped pitch rebases `delta_angles[PITCH]` so that `cmd + delta` sits
+/// on the limit. Without the rebase, mouse pitch keeps adding up past the limit until
+/// `cmd + delta` wraps through `±180°` as an `i16`, and the view flips between looking straight
+/// down and straight up.
+pub(super) fn seated_view_angles(cmd_angles: [i32; 3], delta_angles: &mut [i32; 3]) -> Vec3 {
+    let mut out = [0.0f32; 3];
+    for (axis, angle) in out.iter_mut().enumerate() {
+        let cmd = i32::from(cmd_angles[axis] as i16);
+        let mut short = i32::from(cmd.wrapping_add(delta_angles[axis]) as i16);
+        if axis == 0 && !(-PITCH_LIMIT_SHORT..=PITCH_LIMIT_SHORT).contains(&short) {
+            short = short.clamp(-PITCH_LIMIT_SHORT, PITCH_LIMIT_SHORT);
+            delta_angles[axis] = i32::from(short.wrapping_sub(cmd) as i16 as u16);
+        }
+        *angle = short2angle(short as i16);
+    }
+    Vec3::from_array(out)
+}
+
 #[inline]
 fn clamp_i16(v: i32) -> i16 {
     v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16

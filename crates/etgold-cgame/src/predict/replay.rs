@@ -232,10 +232,10 @@ impl PredictionState {
                 }
                 if let Some(cmd) = unacked.last() {
                     ps.command_time = cmd.server_time;
-                    for axis in 0..3 {
-                        let short = i32::from(cmd.angles[axis] as i16) + ps.delta_angles[axis];
-                        ps.viewangles[axis] = short2angle(short as i16);
-                    }
+                    // Also rebases `ps.delta_angles[PITCH]`, which the live render angles
+                    // (`live_render_view_angles`) are built on.
+                    ps.viewangles =
+                        super::convert::seated_view_angles(cmd.angles, &mut ps.delta_angles);
                 }
                 let simulated = self.vehicle_predictor.last_vmove_steps;
                 if seated.predicted {
