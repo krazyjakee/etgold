@@ -25,6 +25,7 @@ use glam::Vec3;
 use crate::config::CLASSIC_MAX_CLIENTS;
 use crate::error::ServerError;
 use crate::interest::{EntityTeam, TrackedEntity};
+use crate::territory::TerritoryClientSync;
 use crate::vehicles::VehicleSoundEvent;
 use crate::vote::CallVoteManager;
 use crate::world::tokenize_entity_string;
@@ -936,6 +937,21 @@ pub trait GameEngineBridge {
             "trap_FS_Tell" => Some(game_import::TRAP_FS_TELL.to_string()),
             _ => None,
         }
+    }
+    /// Direct typed lookup of a client's current [`TerritoryClientSync`] state, avoiding
+    /// string-encoded `vm_ext_get_value` round-trips across the in-process Rust bridge (#132).
+    fn territory_client_sync(&self, _client_num: i32) -> Option<TerritoryClientSync> {
+        None
+    }
+    /// Drain dirty `(client_num, TerritoryClientSync)` updates into `out` when supported by the
+    /// bridge implementation (#132). Returns `true` if dirty tracking is supported (even when
+    /// `out` is empty because nothing changed this tick), or `false` if the caller should fall
+    /// back to per-client polling via [`Self::territory_client_sync`].
+    fn take_dirty_territory_client_syncs(
+        &mut self,
+        _out: &mut Vec<(i32, TerritoryClientSync)>,
+    ) -> bool {
+        false
     }
     /// Direct immutable access to the active [`CollisionWorld`] for pure-Rust hosts.
     fn collision_world(&self) -> &dyn CollisionWorld;
