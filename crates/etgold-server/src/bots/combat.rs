@@ -360,10 +360,7 @@ pub struct WeaponSelectContext {
 /// `PW_INVULNERABLE` spawn-shield explosive conservation, Engineer charge conservation, and
 /// mid-duel empty-clip sidearm/knife switches.
 #[must_use]
-pub fn select_best_weapon(
-    inventory: &[OwnedWeaponAmmo],
-    ctx: &WeaponSelectContext,
-) -> Option<u8> {
+pub fn select_best_weapon(inventory: &[OwnedWeaponAmmo], ctx: &WeaponSelectContext) -> Option<u8> {
     let mut best: Option<(f32, u8)> = None;
     let dist = ctx.target_distance.max(0.0);
 
@@ -474,10 +471,7 @@ pub fn select_best_weapon(
         }
 
         // Mid-duel clip-empty fallback: strongly prefer loaded sidearm/knife over empty primary.
-        if ctx.in_mid_duel
-            && !matches!(spec.category, WeaponCategory::Melee)
-            && item.clip <= 0
-        {
+        if ctx.in_mid_duel && !matches!(spec.category, WeaponCategory::Melee) && item.clip <= 0 {
             score *= 0.25;
         }
 
@@ -764,7 +758,10 @@ impl BotAimController {
                 }
             } else {
                 // Burst/recoil control at medium-long range.
-                let cycle = profile.burst_fire_ms.saturating_add(profile.burst_pause_ms).max(1);
+                let cycle = profile
+                    .burst_fire_ms
+                    .saturating_add(profile.burst_pause_ms)
+                    .max(1);
                 let burst_pos = self.burst_elapsed_ms % cycle;
                 self.burst_elapsed_ms = self.burst_elapsed_ms.wrapping_add(dt_ms);
                 want_attack = target.distance < 400.0 || burst_pos < profile.burst_fire_ms;

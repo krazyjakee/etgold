@@ -488,7 +488,9 @@ pub fn disguise_detection_probability(
         BotDifficulty::Insane => 0.95,
     };
     // Crowded large-scale matches make blending into a crowd more effective.
-    let crowd_damp = (16.0 / (total_players.max(16) as f32)).sqrt().clamp(0.35, 1.0);
+    let crowd_damp = (16.0 / (total_players.max(16) as f32))
+        .sqrt()
+        .clamp(0.35, 1.0);
     (dist_factor * dist_factor * diff_scale * crowd_damp).clamp(0.0, 1.0)
 }
 
@@ -543,8 +545,7 @@ impl BotPerception {
         let cos_half_fov = (observer.fov_deg() * 0.5).to_radians().cos();
 
         // Decay stale blown-disguise flags and mark existing targets not-currently-visible.
-        self.blown_disguises
-            .retain(|_, &mut expiry| now <= expiry);
+        self.blown_disguises.retain(|_, &mut expiry| now <= expiry);
         for target in self.targets.values_mut() {
             target.currently_visible = false;
         }
@@ -672,15 +673,12 @@ impl BotPerception {
     /// Return the highest-threat tracked target (preferring currently visible targets).
     #[must_use]
     pub fn best_target(&self) -> Option<PerceivedTarget> {
-        self.targets
-            .values()
-            .copied()
-            .max_by(|a, b| {
-                a.currently_visible
-                    .cmp(&b.currently_visible)
-                    .then_with(|| a.threat_score.total_cmp(&b.threat_score))
-                    .then_with(|| b.entity_id.cmp(&a.entity_id))
-            })
+        self.targets.values().copied().max_by(|a, b| {
+            a.currently_visible
+                .cmp(&b.currently_visible)
+                .then_with(|| a.threat_score.total_cmp(&b.threat_score))
+                .then_with(|| b.entity_id.cmp(&a.entity_id))
+        })
     }
 
     /// Returns `true` if `entity_id`'s Covert Ops disguise has been blown to this bot.
@@ -761,7 +759,9 @@ mod tests {
             &[enemy(1, 400.0)],
             &[],
             &[],
-            &WallLos { wall_x: Some(200.0) },
+            &WallLos {
+                wall_x: Some(200.0),
+            },
             0.5,
         );
         assert!(blocked.is_none());
@@ -792,7 +792,14 @@ mod tests {
             ..obs
         };
         let seen_zoomed = perc
-            .update(&zoomed_obs, &[far_enemy], &[], &[], &WallLos { wall_x: None }, 0.5)
+            .update(
+                &zoomed_obs,
+                &[far_enemy],
+                &[],
+                &[],
+                &WallLos { wall_x: None },
+                0.5,
+            )
             .expect("zoomed sniper should spot distant target");
         assert_eq!(seen_zoomed.entity_id, 2);
     }
@@ -806,7 +813,10 @@ mod tests {
         // Far calm disguised Covert Ops beyond DISGUISE_MAX_DETECT_DIST is never omnisciently seen.
         let mut covert = enemy(7, 1_400.0);
         covert.disguised_as_friendly = true;
-        assert!(perc.update(&obs, &[covert], &[], &[], &clear, 0.0).is_none());
+        assert!(
+            perc.update(&obs, &[covert], &[], &[], &clear, 0.0)
+                .is_none()
+        );
 
         // Disguised Covert Ops near primary objective is automatically detected.
         covert.near_primary_objective = true;
@@ -830,7 +840,10 @@ mod tests {
             server_time_ms: obs.server_time_ms + TARGET_MEMORY_MS + 100,
             ..obs
         };
-        assert!(perc.update(&expired_obs, &[], &[], &[], &clear, 0.5).is_none());
+        assert!(
+            perc.update(&expired_obs, &[], &[], &[], &clear, 0.5)
+                .is_none()
+        );
 
         // Spawn/revive shield (`PW_INVULNERABLE`) is flagged until first shot.
         let mut shielded = enemy(9, 300.0);
@@ -865,7 +878,10 @@ mod tests {
         let avoid = evaluate_hazard_avoidance(Vec3::ZERO, &hazards).expect("must evade grenade");
         assert!(avoid.should_sprint);
         assert!(avoid.should_crouch, "imminent grenade fuse triggers crouch");
-        assert!(avoid.escape_dir.x < -0.5, "escape vector points away from +X grenade");
+        assert!(
+            avoid.escape_dir.x < -0.5,
+            "escape vector points away from +X grenade"
+        );
         assert!(avoid.safe_point.distance(hazards[0].origin) > hazards[0].radius);
 
         // Far outside all hazard radii -> no evasion needed.

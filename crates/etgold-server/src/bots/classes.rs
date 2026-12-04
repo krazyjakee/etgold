@@ -6,11 +6,11 @@
 use etgold_physics::bg_classes::{
     WP_AKIMBO_COLT, WP_AKIMBO_LUGER, WP_AKIMBO_SILENCEDCOLT, WP_AKIMBO_SILENCEDLUGER, WP_AMMO,
     WP_BAZOOKA, WP_BINOCULARS, WP_CARBINE, WP_COLT, WP_DYNAMITE, WP_FG42, WP_FLAMETHROWER,
-    WP_GARAND, WP_K43, WP_KAR98, WP_KNIFE, WP_KNIFE_KABAR, WP_LANDMINE, WP_LUGER,
-    WP_MEDIC_SYRINGE, WP_MEDKIT, WP_MOBILE_BROWNING, WP_MOBILE_BROWNING_SET, WP_MOBILE_MG42,
-    WP_MOBILE_MG42_SET, WP_MORTAR, WP_MORTAR_SET, WP_MORTAR2, WP_MORTAR2_SET, WP_MP34, WP_MP40,
-    WP_PANZERFAUST, WP_PLIERS, WP_SATCHEL, WP_SATCHEL_DET, WP_SILENCED_COLT, WP_SILENCER,
-    WP_SMOKE_BOMB, WP_SMOKE_MARKER, WP_STEN, WP_THOMPSON,
+    WP_GARAND, WP_K43, WP_KAR98, WP_KNIFE, WP_KNIFE_KABAR, WP_LANDMINE, WP_LUGER, WP_MEDIC_SYRINGE,
+    WP_MEDKIT, WP_MOBILE_BROWNING, WP_MOBILE_BROWNING_SET, WP_MOBILE_MG42, WP_MOBILE_MG42_SET,
+    WP_MORTAR, WP_MORTAR_SET, WP_MORTAR2, WP_MORTAR2_SET, WP_MP34, WP_MP40, WP_PANZERFAUST,
+    WP_PLIERS, WP_SATCHEL, WP_SATCHEL_DET, WP_SILENCED_COLT, WP_SILENCER, WP_SMOKE_BOMB,
+    WP_SMOKE_MARKER, WP_STEN, WP_THOMPSON,
 };
 use etgold_physics::shortest_deg_delta;
 use glam::Vec3;
@@ -113,9 +113,21 @@ impl TeamWeaponLimits {
         Self {
             max_panzer_bazooka: base,
             max_mobile_mg: base,
-            max_mortar: if team_size < 6 { 1 } else { (team_size / 8).max(1) },
-            max_flamethrower: if team_size < 8 { 1 } else { (team_size / 8).max(1) },
-            max_scoped_sniper: if team_size < 6 { 1 } else { (team_size / 6).max(1) },
+            max_mortar: if team_size < 6 {
+                1
+            } else {
+                (team_size / 8).max(1)
+            },
+            max_flamethrower: if team_size < 8 {
+                1
+            } else {
+                (team_size / 8).max(1)
+            },
+            max_scoped_sniper: if team_size < 6 {
+                1
+            } else {
+                (team_size / 6).max(1)
+            },
         }
     }
 }
@@ -347,9 +359,7 @@ impl MedicBrain {
     /// Evaluate Medic priorities for one tick.
     pub fn step(&mut self, input: &MedicTickInput<'_>) -> ClassAction {
         // 1. Adrenaline boost when unlocked during heavy fire or objective push.
-        if input.has_adrenaline_unlock
-            && !input.adrenaline_active
-            && input.under_heavy_fire_or_push
+        if input.has_adrenaline_unlock && !input.adrenaline_active && input.under_heavy_fire_or_push
         {
             return ClassAction::ActivateAdrenaline;
         }
@@ -559,13 +569,11 @@ impl FieldOpsBrain {
             .iter()
             .filter(|a| (a.requested_ammo || a.needs_ammo) && a.pos.distance(input.origin) <= 384.0)
             .min_by(|a, b| {
-                b.requested_ammo
-                    .cmp(&a.requested_ammo)
-                    .then_with(|| {
-                        a.pos
-                            .distance_squared(input.origin)
-                            .total_cmp(&b.pos.distance_squared(input.origin))
-                    })
+                b.requested_ammo.cmp(&a.requested_ammo).then_with(|| {
+                    a.pos
+                        .distance_squared(input.origin)
+                        .total_cmp(&b.pos.distance_squared(input.origin))
+                })
             });
         if let Some(ally) = needy {
             return ClassAction::MoveAndUse {
@@ -896,8 +904,8 @@ impl SoldierBrain {
     pub fn apply_mortar_impact_feedback(&mut self, impact_pos: Vec3, intended_target: Vec3) {
         if impact_pos.is_finite() && intended_target.is_finite() {
             let err = intended_target - impact_pos;
-            self.mortar_correction = (self.mortar_correction + err * 0.5)
-                .clamp(Vec3::splat(-400.0), Vec3::splat(400.0));
+            self.mortar_correction =
+                (self.mortar_correction + err * 0.5).clamp(Vec3::splat(-400.0), Vec3::splat(400.0));
         }
     }
 
@@ -1279,8 +1287,14 @@ mod tests {
             true,
             false,
         );
-        assert_eq!(sold.primary_weapon, WP_MP40 as u8, "capped heavy falls back to SMG");
-        assert_eq!(sold.secondary_weapon, WP_MP40 as u8, "Lv4 Heavy Weapons grants SMG secondary");
+        assert_eq!(
+            sold.primary_weapon, WP_MP40 as u8,
+            "capped heavy falls back to SMG"
+        );
+        assert_eq!(
+            sold.secondary_weapon, WP_MP40 as u8,
+            "Lv4 Heavy Weapons grants SMG secondary"
+        );
 
         let cov = select_bot_loadout(
             BotTeam::Allies,

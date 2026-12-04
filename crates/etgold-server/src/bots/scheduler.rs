@@ -105,7 +105,10 @@ impl BotDebugConfig {
             return Ok(Self::from_mask(mask));
         }
         let mut mask = 0u32;
-        for token in trimmed.split(['|', ',', '+', ' ']).filter(|t| !t.is_empty()) {
+        for token in trimmed
+            .split(['|', ',', '+', ' '])
+            .filter(|t| !t.is_empty())
+        {
             match token.to_ascii_lowercase().as_str() {
                 "0" | "off" | "none" => return Ok(Self::from_mask(Self::NONE)),
                 "all" | "on" => mask |= Self::ALL,
@@ -761,9 +764,7 @@ impl BotScheduler {
 
         // Order active requesters by least-recently-served sequence (ties broken by slot index) so
         // staggered perception subsets can never phase-lock and starve any bot.
-        let mut order: Vec<usize> = (0..requests.len())
-            .filter(|&i| requests[i].1 > 0)
-            .collect();
+        let mut order: Vec<usize> = (0..requests.len()).filter(|&i| requests[i].1 > 0).collect();
         order.sort_by_key(|&i| {
             let slot = requests[i].0;
             let last_seq = self.last_los_service.get(slot).copied().unwrap_or(0);
