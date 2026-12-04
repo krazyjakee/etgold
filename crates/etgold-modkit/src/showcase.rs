@@ -1871,8 +1871,8 @@ mod tests {
             let y_bar = sign * RIVER_END_Y;
             let dx_dy = (river_x(y_bar + 128.0) - river_x(y_bar - 128.0)) / 256.0;
             let out_dir = Vec2::new(sign * dx_dy, sign).normalize();
-            let bar_pt = (Vec2::new(river_x(y_bar), y_bar) + out_dir * 24.0)
-                .extend(RIVER_WATER_Z + 16.0);
+            let bar_pt =
+                (Vec2::new(river_x(y_bar), y_bar) + out_dir * 24.0).extend(RIVER_WATER_Z + 16.0);
             assert_ne!(
                 world.point_contents(bar_pt, 0) & CONTENTS_SOLID,
                 0,

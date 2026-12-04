@@ -179,8 +179,7 @@ pub(super) fn river_carve_weight(x: f32, y: f32) -> f32 {
         .into_iter()
         .map(|by| 1.0 - smoothstep(420.0, 960.0, (y - by).abs()))
         .fold(0.0_f32, f32::max);
-    let organic = (70.0 * (y / 1_350.0 + side * 1.4).sin()
-        + 40.0 * (y / 620.0 - side * 0.8).cos())
+    let organic = (70.0 * (y / 1_350.0 + side * 1.4).sin() + 40.0 * (y / 620.0 - side * 0.8).cos())
         * (1.0 - near_bridge);
     let base_bank = (310.0 + organic).clamp(245.0, 410.0);
     // Beaches pull the inner shelf slightly closer and widen the outer ramp to 680u (`normal.z >= 0.88`).

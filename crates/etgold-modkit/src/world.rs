@@ -1014,14 +1014,16 @@ fn is_nodraw_brush_shader(shader: &str) -> bool {
     if lower.starts_with("common/") || lower.starts_with("textures/common/") {
         return !is_water_shader(&lower);
     }
-    ["caulk", "nodraw", "clip", "trigger", "hint", "skip", "origin"]
-        .iter()
-        .any(|k| {
-            lower
-                .rsplit('/')
-                .next()
-                .is_some_and(|leaf| leaf.contains(k))
-        })
+    [
+        "caulk", "nodraw", "clip", "trigger", "hint", "skip", "origin",
+    ]
+    .iter()
+    .any(|k| {
+        lower
+            .rsplit('/')
+            .next()
+            .is_some_and(|leaf| leaf.contains(k))
+    })
 }
 
 fn map_brush_to_egw(brush: &MapBrush) -> EgwCollisionBrush {

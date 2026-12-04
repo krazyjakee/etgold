@@ -61,9 +61,7 @@ use pose::{
     satchel_det_indicator, set_weapon_gun_pose, set_weapon_part_pose, viewmodel_hidden,
     viewmodel_skin_team,
 };
-pub use pose::{
-    flash_scale, flash_scale_with_old, is_set_mortar, mounted_tank_uses_browning,
-};
+pub use pose::{flash_scale, flash_scale_with_old, is_set_mortar, mounted_tank_uses_browning};
 use rig::spawn_viewmodel_root;
 
 /// Uniform scale toward the eye applied to the viewmodel (depth compression).

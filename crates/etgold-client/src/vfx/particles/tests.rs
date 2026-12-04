@@ -1158,9 +1158,18 @@ fn pliers_and_tools_emit_no_muzzle_light_while_firearms_do() {
     );
     assert!(barrel_smoke_puff_spec(10, true).is_some(), "Sten 1P smoke");
     assert!(barrel_smoke_puff_spec(54, false).is_some(), "MP34 3P smoke");
-    assert!(barrel_smoke_puff_spec(43, true).is_some(), "MortarSet smoke");
-    assert!(barrel_smoke_puff_spec(5, true).is_some(), "Panzerfaust smoke");
-    assert!(barrel_smoke_puff_spec(3, true).is_none(), "MP40 has no barrel smoke");
+    assert!(
+        barrel_smoke_puff_spec(43, true).is_some(),
+        "MortarSet smoke"
+    );
+    assert!(
+        barrel_smoke_puff_spec(5, true).is_some(),
+        "Panzerfaust smoke"
+    );
+    assert!(
+        barrel_smoke_puff_spec(3, true).is_none(),
+        "MP40 has no barrel smoke"
+    );
 }
 
 #[test]

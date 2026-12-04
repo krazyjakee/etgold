@@ -20,9 +20,9 @@ pub const EGW_HARD_COORD_BOUND: f32 = 65_536.0;
 /// Recommended absolute coordinate bound (`±40_000.0` Quake units) for optimal `f32` precision.
 pub const EGW_RECOMMENDED_COORD_BOUND: f32 = 40_000.0;
 
-/// Maximum accepted `.egw` manifest size in bytes (16 MiB): room for large worlds whose prop
-/// `col_*` collision compiles to thousands of brushes (Iron Valley is ~8 MiB).
-pub const MAX_EGW_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum accepted `.egw` manifest size in bytes (32 MiB): room for large worlds whose prop
+/// `col_*` collision compiles to thousands of brushes (Iron Valley exceeds 16 MiB).
+pub const MAX_EGW_MANIFEST_BYTES: usize = 32 * 1024 * 1024;
 
 /// Maximum number of terrain heightfield tiles per `.egw` world.
 pub const MAX_EGW_TILES: usize = 256;
