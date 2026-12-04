@@ -1020,11 +1020,11 @@ fn extreme_trajectory_timestamps_do_not_overflow() {
 
 #[test]
 fn vehicles_predict_as_oriented_hulls_not_packed_squares() {
-    let spec = etgold_physics::vehicle_spec(VehicleType::TransportTruck);
+    let spec = etgold_physics::vehicle_spec(etgold_physics::VehicleType::TransportTruck);
     let state = EntityState {
         number: 520,
         e_type: ET_VEHICLE,
-        modelindex: i32::from(VehicleType::TransportTruck.to_wire_u8()),
+        modelindex: i32::from(etgold_physics::VehicleType::TransportTruck.to_wire_u8()),
         // The packed square only flags the hull as solid.
         solid: encode_packed_solid_bounds(spec.hull_mins, spec.hull_maxs),
         ..Default::default()

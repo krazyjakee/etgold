@@ -571,9 +571,27 @@ track_or_tyre_loop = "sound/vehicles/halftrack/tracks_clatter.wav"
     // EngineAudioModel with custom tuning produces silent surface_roll when parked and active
     // surface_roll gain/speed when driving or neutral-steer pivoting.
     let mut model = EngineAudioModel::with_tuning(ht_loop.archetype, ht_tuning, false, 100);
-    let parked = tick_n(&mut model, 20, 0.05, true, 0.0, 0.0);
+    let base_in = EngineTickInput {
+        dt: 0.05,
+        active_demand: true,
+        destroyed: false,
+        speed_qu: 0.0,
+        yaw_rate_deg_per_sec: 0.0,
+        server_move_hint: None,
+        volume_scale: 1.0,
+        enclosed_first_person: false,
+        doppler_factor: 1.0,
+    };
+    let parked = tick_steps(&mut model, 20, base_in);
     assert!(parked.surface_roll_gain < 0.01);
-    let moving = tick_n(&mut model, 30, 0.05, true, 240.0, 0.0);
+    let moving = tick_steps(
+        &mut model,
+        30,
+        EngineTickInput {
+            speed_qu: 240.0,
+            ..base_in
+        },
+    );
     assert!(moving.surface_roll_gain > 0.25);
     assert!(moving.surface_roll_speed > 1.0);
 }
