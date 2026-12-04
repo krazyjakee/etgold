@@ -1010,7 +1010,7 @@ pub(super) fn emit_entities(t: &Terrain, plan: &GameplayPlan, out: &mut String) 
         );
     }
     for o in &plan.objectives {
-        let mut props = vec![
+        let props = vec![
             ("classname", "egw_objective".to_owned()),
             ("objective_id", o.id.clone()),
             ("objective_name", o.name.clone()),
