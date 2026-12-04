@@ -9,6 +9,7 @@
 //!
 //! See `mods/README.md` for the manifest reference.
 
+pub mod command_map;
 pub mod convert;
 pub(crate) mod glb;
 pub mod manifest;

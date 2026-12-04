@@ -150,21 +150,10 @@ pub struct ModelEntry {
     pub skin_shaders: Vec<String>,
 }
 
-fn default_sun_direction() -> [f32; 3] {
-    EgwSunLight::default().direction
-}
-
-fn default_sun_color() -> [f32; 3] {
-    EgwSunLight::default().color
-}
-
-fn default_sun_intensity() -> f32 {
-    EgwSunLight::default().intensity
-}
-
-fn default_sun_ambient() -> [f32; 3] {
-    EgwSunLight::default().ambient
-}
+/// Maximum length of `[world]` `title` (`longname` in `.arena`).
+const MAX_WORLD_TITLE_LEN: usize = 128;
+/// Maximum length of `[world]` `description` (`briefing` in `.arena`).
+const MAX_WORLD_DESCRIPTION_LEN: usize = 2048;
 
 fn default_instance_scale() -> f32 {
     1.0
@@ -183,10 +172,34 @@ pub struct WorldSpec {
     /// Optional TrenchBroom `.map` source path relative to the pack directory.
     #[serde(default)]
     pub trenchbroom_map: Option<PathBuf>,
-    /// Directional sun and ambient lighting settings.
+    /// Human-readable display title (`longname` in `scripts/<map>.arena`).
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Map briefing / description (`briefing` in `scripts/<map>.arena`).
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Supported gametypes (`type` in `scripts/<map>.arena`, defaults to `wolfmp wolfsw wolflms`).
+    #[serde(default)]
+    pub gametypes: Vec<String>,
+    /// Axis respawn wave time in seconds (`axisRespawnTime` in `.arena`).
+    #[serde(default)]
+    pub axis_respawntime: Option<u32>,
+    /// Allies respawn wave time in seconds (`alliedRespawnTime` in `.arena`).
+    #[serde(default)]
+    pub allied_respawntime: Option<u32>,
+    /// Match timelimit in minutes (`timelimit` in `.arena`).
+    #[serde(default)]
+    pub timelimit: Option<u32>,
+    /// Optional loading screen image path (`.tga`, `.jpg`, `.jpeg`, or `.png`) relative to the
+    /// pack root; converted/packaged as `levelshots/<map>.tga`.
+    #[serde(default)]
+    pub levelshot: Option<PathBuf>,
+    /// Directional sun and ambient lighting overrides (unspecified fields fall back to
+    /// `worldspawn` keys, then [`EgwSunLight::default`]).
     #[serde(default)]
     pub sun: WorldSunSpec,
-    /// Optional VFS path to the command map texture (e.g. `levelshots/my_valley_cc.tga`).
+    /// Optional VFS path to the command map texture (e.g. `levelshots/my_valley_cc.tga`) or
+    /// `"auto"` to synthesize a hill-shaded command map from heightfield tiles.
     #[serde(default)]
     pub command_map: Option<String>,
     /// World-space XY minimum corner (`[min_x, min_y]`) mapped to command map UV `(0, 0)`.
@@ -229,46 +242,40 @@ pub struct WorldSpec {
     pub territory_links: Vec<[String; 2]>,
 }
 
-/// `[world.sun]` directional sunlight and ambient fill settings (Z-up direction).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+/// `[world.sun]` directional sunlight and ambient fill overrides (Z-up direction).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorldSunSpec {
     /// Incoming sunlight direction vector in Z-up space.
-    #[serde(default = "default_sun_direction")]
-    pub direction: [f32; 3],
+    #[serde(default)]
+    pub direction: Option<[f32; 3]>,
     /// Linear RGB sun light color.
-    #[serde(default = "default_sun_color")]
-    pub color: [f32; 3],
+    #[serde(default)]
+    pub color: Option<[f32; 3]>,
     /// Non-negative sunlight intensity multiplier.
-    #[serde(default = "default_sun_intensity")]
-    pub intensity: f32,
+    #[serde(default)]
+    pub intensity: Option<f32>,
     /// Linear RGB ambient fill color.
-    #[serde(default = "default_sun_ambient")]
-    pub ambient: [f32; 3],
-}
-
-impl Default for WorldSunSpec {
-    fn default() -> Self {
-        let d = EgwSunLight::default();
-        Self {
-            direction: d.direction,
-            color: d.color,
-            intensity: d.intensity,
-            ambient: d.ambient,
-        }
-    }
+    #[serde(default)]
+    pub ambient: Option<[f32; 3]>,
 }
 
 impl WorldSunSpec {
-    /// Converts into [`EgwSunLight`].
+    /// Resolves lighting by overriding `base` with any fields explicitly specified in `pack.toml`.
+    #[must_use]
+    pub fn resolve(&self, base: &EgwSunLight) -> EgwSunLight {
+        EgwSunLight {
+            direction: self.direction.unwrap_or(base.direction),
+            color: self.color.unwrap_or(base.color),
+            intensity: self.intensity.unwrap_or(base.intensity),
+            ambient: self.ambient.unwrap_or(base.ambient),
+        }
+    }
+
+    /// Converts into [`EgwSunLight`], filling unspecified fields from [`EgwSunLight::default`].
     #[must_use]
     pub fn to_egw(&self) -> EgwSunLight {
-        EgwSunLight {
-            direction: self.direction,
-            color: self.color,
-            intensity: self.intensity,
-            ambient: self.ambient,
-        }
+        self.resolve(&EgwSunLight::default())
     }
 }
 
@@ -576,6 +583,7 @@ fn validate_world(world: &WorldSpec) -> Result<(), String> {
         }
     }
 
+    validate_world_metadata(world)?;
     validate_world_sun(&world.sun)?;
     validate_world_command_map(world)?;
 
@@ -616,24 +624,91 @@ fn validate_world(world: &WorldSpec) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_world_sun(sun: &WorldSunSpec) -> Result<(), String> {
-    if !sun.direction.iter().all(|v| v.is_finite())
-        || !sun.color.iter().all(|v| v.is_finite())
-        || !sun.ambient.iter().all(|v| v.is_finite())
-    {
-        return Err("[world.sun] direction, color and ambient must be finite".to_owned());
+fn validate_world_metadata(world: &WorldSpec) -> Result<(), String> {
+    if let Some(title) = &world.title {
+        let trimmed = title.trim();
+        if trimmed.is_empty() || trimmed.len() > MAX_WORLD_TITLE_LEN || trimmed.contains('\0') {
+            return Err(format!(
+                "[world] title must be 1-{MAX_WORLD_TITLE_LEN} non-NUL characters"
+            ));
+        }
     }
-    if !sun.intensity.is_finite() || sun.intensity < 0.0 {
+    if let Some(desc) = &world.description
+        && (desc.len() > MAX_WORLD_DESCRIPTION_LEN || desc.contains('\0'))
+    {
         return Err(format!(
-            "[world.sun] intensity must be finite and non-negative, got {}",
-            sun.intensity
+            "[world] description must be at most {MAX_WORLD_DESCRIPTION_LEN} non-NUL characters"
         ));
     }
-    let len_sq = sun.direction[0] * sun.direction[0]
-        + sun.direction[1] * sun.direction[1]
-        + sun.direction[2] * sun.direction[2];
-    if len_sq <= 1e-12 {
-        return Err("[world.sun] direction must be non-zero".to_owned());
+    for (i, gt) in world.gametypes.iter().enumerate() {
+        if gt.is_empty()
+            || !gt
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return Err(format!(
+                "[world] gametypes[{}] '{gt}' must be non-empty ASCII letters, digits, '_' or '-'",
+                i + 1
+            ));
+        }
+    }
+    for (field, value) in [
+        ("axis_respawntime", world.axis_respawntime),
+        ("allied_respawntime", world.allied_respawntime),
+        ("timelimit", world.timelimit),
+    ] {
+        if value == Some(0) {
+            return Err(format!("[world] {field} must be greater than 0"));
+        }
+    }
+    if let Some(path) = &world.levelshot {
+        if !is_relative_inside(path) {
+            return Err(format!(
+                "[world] levelshot '{}' must be a relative path inside the pack",
+                path.display()
+            ));
+        }
+        let valid_ext = ["tga", "jpg", "jpeg", "png"]
+            .iter()
+            .any(|ext| has_extension_ci(path, ext));
+        if !valid_ext {
+            return Err(format!(
+                "[world] levelshot '{}' must end in .tga, .jpg, .jpeg, or .png",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_world_sun(sun: &WorldSunSpec) -> Result<(), String> {
+    if let Some(direction) = sun.direction {
+        if !direction.iter().all(|v| v.is_finite()) {
+            return Err("[world.sun] direction must be finite".to_owned());
+        }
+        let len_sq = direction[0] * direction[0]
+            + direction[1] * direction[1]
+            + direction[2] * direction[2];
+        if len_sq <= 1e-12 {
+            return Err("[world.sun] direction must be non-zero".to_owned());
+        }
+    }
+    if let Some(color) = sun.color
+        && !color.iter().all(|v| v.is_finite())
+    {
+        return Err("[world.sun] color must be finite".to_owned());
+    }
+    if let Some(ambient) = sun.ambient
+        && !ambient.iter().all(|v| v.is_finite())
+    {
+        return Err("[world.sun] ambient must be finite".to_owned());
+    }
+    if let Some(intensity) = sun.intensity
+        && (!intensity.is_finite() || intensity < 0.0)
+    {
+        return Err(format!(
+            "[world.sun] intensity must be finite and non-negative, got {intensity}"
+        ));
     }
     Ok(())
 }
@@ -644,6 +719,15 @@ fn validate_world_command_map(world: &WorldSpec) -> Result<(), String> {
         world.command_map_mins,
         world.command_map_maxs,
     ) {
+        (Some(path), mins, maxs) if path.eq_ignore_ascii_case("auto") => match (mins, maxs) {
+            (Some(lo), Some(hi)) => check_bounds2("[world] command_map", lo, hi)?,
+            (None, None) => {}
+            _ => {
+                return Err(
+                    "[world] command_map_mins and command_map_maxs must both be set".to_owned(),
+                );
+            }
+        },
         (Some(path), Some(mins), Some(maxs)) => {
             check_pk3_path(path).map_err(|m| format!("[world] command_map: {m}"))?;
             check_bounds2("[world] command_map", mins, maxs)?;
@@ -1261,5 +1345,56 @@ is_hq_team = "allies"
              \"models/a.md3\" = \"col/a.glb\"\n\"Models/A.md3\" = \"col/b.glb\"",
             "case-insensitive",
         );
+
+        // Arena metadata & levelshot validation (#148) and auto command map partial bounds (#145)
+        check_err(
+            "[world]\nmap = \"ok\"\ncommand_map = \"auto\"\ncommand_map_mins = [-10.0, -10.0]",
+            "command_map_mins and command_map_maxs",
+        );
+        check_err("[world]\nmap = \"ok\"\ntitle = \"   \"", "title");
+        check_err(
+            "[world]\nmap = \"ok\"\ngametypes = [\"wolfmp bad\"]",
+            "gametypes",
+        );
+        check_err("[world]\nmap = \"ok\"\ntimelimit = 0", "timelimit");
+        check_err(
+            "[world]\nmap = \"ok\"\nlevelshot = \"../bad.tga\"",
+            "relative path inside the pack",
+        );
+        check_err(
+            "[world]\nmap = \"ok\"\nlevelshot = \"levelshots/ok.bmp\"",
+            ".tga, .jpg, .jpeg, or .png",
+        );
+    }
+
+    #[test]
+    fn parses_auto_command_map_and_arena_metadata_fields() {
+        let text = r#"
+[pack]
+name = "alpine_pass"
+version = 1
+
+[world]
+map = "alpine_pass"
+title = "Alpine Pass"
+description = "Fight across the ridge."
+gametypes = ["wolfmp", "wolfsw"]
+axis_respawntime = 20
+allied_respawntime = 18
+timelimit = 30
+levelshot = "assets/alpine_pass.png"
+command_map = "auto"
+
+[world.sun]
+intensity = 2.5
+"#;
+        let m = Manifest::parse(text, Path::new("pack.toml")).expect("parse");
+        let w = m.world.as_ref().expect("world");
+        assert_eq!(w.title.as_deref(), Some("Alpine Pass"));
+        assert_eq!(w.gametypes, vec!["wolfmp", "wolfsw"]);
+        assert_eq!(w.timelimit, Some(30));
+        assert_eq!(w.command_map.as_deref(), Some("auto"));
+        assert_eq!(w.sun.intensity, Some(2.5));
+        assert_eq!(w.sun.direction, None);
     }
 }
