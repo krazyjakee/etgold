@@ -52,7 +52,12 @@ pub use material::{
     sky_cloud_stages,
 };
 pub use portal::{
-    SkyPortal, SkyPortalCamera, SkyPortalFog, SkyPortalState, update_sky_portal_camera_system,
+    DEFAULT_SKYBOX_3D_CLIP_FAR, DEFAULT_SKYBOX_3D_CLIP_NEAR, EgwSkybox3dVista,
+    SKY_PORTAL_VISTA_TARGET_MAX, SkyPortal, SkyPortalCamera, SkyPortalFog, SkyPortalState,
+    SkyPortalSunLight, SkyPortalVistaMesh, Skybox3dVistaState, apply_portal_clip_overrides,
+    compute_portal_camera_pos_et, compute_portal_camera_transform, portal_target_size_scaled,
+    sanitize_portal_scale, sky_portal_target_scale, spawn_or_sync_sky_portal_sun,
+    spawn_sky_portal_vista_mesh, update_sky_portal_camera_system,
 };
 
 /// Stable handle of the embedded `q3_sky.wgsl` shader.
