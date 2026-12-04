@@ -105,6 +105,29 @@ pub(super) fn dress_stock_props(d: &mut Dresser<'_>, rng: &mut SplitMix64) {
             }
         }
     }
+    // Place any remaining PaK 75 anti-tank guns flanking flat valley strongpoints (well clear of
+    // the 260u strongpoint keep-out and roads).
+    for sp in &t.strongpoints {
+        if guns >= 4 {
+            break;
+        }
+        let fwd = Vec2::from_angle(sp.yaw);
+        let side = fwd.perp();
+        let yaw_deg = sp.yaw.to_degrees() - 90.0;
+        let spots: Vec<Vec2> = [
+            sp.center + side * 660.0,
+            sp.center - side * 660.0,
+            sp.center + side * 780.0 - fwd * 140.0,
+            sp.center - side * 780.0 - fwd * 140.0,
+            sp.center - fwd * 680.0,
+        ]
+        .into_iter()
+        .filter(|p| t.height.normal(p.x, p.y).z >= 0.94)
+        .collect();
+        if d.place_any(stock::PAK75, &spots, yaw_deg, 1.0, 60.0) {
+            guns += 1;
+        }
+    }
 
     // Bridgehead defenses: dragon's teeth + sandbags flanking all three bridges on flat
     // road shoulders off the carriageway.
