@@ -57,7 +57,8 @@ pub use extension::{
     Q3_EXP_UNDERWATER_CAUSTICS, Q3_EXP_WATER_DEPTH, Q3_EXP_WATER_SSR, Q3_EXP_WATER_WAVES,
     Q3_EXP_WEATHER_RAIN, Q3_EXP_WEATHER_SNOW, Q3_FLAG_BAKED_LIGHT, Q3_FLAG_ET_GAMMA_LIGHT,
     Q3_FLAG_FULLBRIGHT, Q3_FLAG_IS_EMISSIVE, Q3_FLAG_IS_GLASS, Q3_FLAG_IS_WATER,
-    Q3_FLAG_POLYGON_OFFSET, Q3_FLAG_VERTEX_LIGHT, Q3_LAYER_ACTIVE, Q3_MAX_STAGE_LAYERS,
+    Q3_FLAG_POLYGON_OFFSET, Q3_FLAG_VERTEX_LIGHT, Q3_GLOBAL_SCENE_TEX_WIDTH,
+    Q3_GLOBAL_SCENE_TEXTURE_HANDLE, Q3_LAYER_ACTIVE, Q3_MAX_STAGE_LAYERS,
     Q3_META_ALLOW_FOLIAGE_BACKLIGHT, Q3_META_ALLOW_FOLIAGE_SWAY, Q3_META_ALLOW_MICRO_DETAIL,
     Q3_META_ALLOW_POM, Q3_META_BAKED_METAL, Q3_META_IS_DYNAMIC_MODEL, Q3_PREPASS_SHADER_HANDLE,
     Q3_WAVE_SAWTOOTH, Q3_WAVE_SIN, Q3EnhancedExtension, Q3EnhancedKey, Q3EnhancedMaterial,
@@ -78,7 +79,10 @@ pub use stages::{
     map_alpha_mode, plan_stage_layers, primary_diffuse_stage, shader_uses_lightmap,
     stage_color_mod, stage_gpu_waves, stage_texture_frames,
 };
-pub use sync::update_q3_materials_system;
+pub use sync::{
+    Q3SharedUniforms, build_q3_global_scene_image, register_q3_global_scene_texture,
+    update_q3_materials_system,
+};
 pub(crate) use textures::MultiscaleLuma;
 pub use textures::{
     compose_metallic_roughness_sidecars, generate_multiscale_normal_and_height_map,

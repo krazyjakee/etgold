@@ -35,6 +35,19 @@ pub const Q3_PREPASS_SHADER_HANDLE: Handle<Shader> =
 pub(crate) const Q3_PREPASS_SHADER_BODY: &str =
     include_str!("../../../assets/shaders/q3_prepass.wgsl");
 
+/// Stable UUID handle for the shared `64×1` `Rgba16Float` scene-global uniform texture (#96).
+///
+/// Holds view-global state (`night`, `r_overBrightBits`, `underwater_medium`, `water_surface_y` /
+/// `valid`, global wetness scalar, and localized BSP `fog_volumes`) updated in-place via
+/// `render_queue.write_texture` so water transitions, night fades, overbright changes, and fog
+/// volume updates never mutate per-material [`Q3EnhancedMaterial`] assets or rebuild bind groups.
+pub const Q3_GLOBAL_SCENE_TEXTURE_HANDLE: Handle<Image> =
+    uuid_handle!("e7601d00-93a1-4b22-8f64-000000001106");
+
+/// Width (in `Rgba16Float` texels) of the shared scene-global texture (`64 × 8 = 512` bytes,
+/// power-of-two and 256-byte row aligned).
+pub const Q3_GLOBAL_SCENE_TEX_WIDTH: u32 = 64;
+
 /// Uniform flag: surface is reflective animated water (`surfaceparm water`).
 pub const Q3_FLAG_IS_WATER: u32 = 1 << 0;
 /// Uniform flag: surface is reflective glass (`surfaceparm glass`).
@@ -89,7 +102,7 @@ pub const Q3_FLAG_DEPTH_WRITE_OFF: u32 = 1 << 21;
 pub const Q3_FLAG_DEPTH_EQUAL: u32 = 1 << 22;
 /// Uniform flag: the surface receives ET's brush fog pass (`RB_FogPass`: `fogPass` set, i.e.
 /// sort `<= seeThrough` or `surfaceparm fog`, and no `nofog`) inside localized fog volumes
-/// (#279). Volumes are synced into [`Q3EnhancedUniform::fog_volumes`].
+/// (#279). Volumes live in the shared scene texture ([`Q3_GLOBAL_SCENE_TEXTURE_HANDLE`], #96).
 pub const Q3_FLAG_FOG_PASS: u32 = 1 << 23;
 /// Uniform flag (pipeline key): draw nothing (`remapShader` to a `surfaceparm nodraw` shader,
 /// #286): every pass fails the depth test and writes no colour.
@@ -368,20 +381,21 @@ pub struct Q3EnhancedUniform {
     pub runtime: Vec4,
     /// Feature bitmask (`Q3_FLAG_*`).
     pub flags: u32,
-    /// Night lighting amount in `0..=65535` fixed point (`render::night::NightLighting`,
-    /// shared by every material): HDR glow boost, lit-window variation and damp night ground.
-    pub night_q: u32,
-    /// Bevy-space Y elevation of the liquid surface above a submerged camera (valid when
-    /// `fog_info.z > 0` and [`Self::water_surface_valid`] != 0).
-    pub water_surface_y: f32,
-    /// Non-zero when [`Self::water_surface_y`] holds a valid liquid surface elevation.
-    pub water_surface_valid: u32,
+    /// Non-zero when the active map has localized BSP fog volumes (`LUMP_FOGS`) and this material
+    /// receives `RB_FogPass` ([`Q3_FLAG_FOG_PASS`]). Drives [`Q3EnhancedKey::FOG_VOLUMES`] without
+    /// duplicating volume data per material (#96).
+    pub fog_volumes_active: u32,
+    /// Water diagnostic view mode (`0` = off, `1` = body, `2` = reflection, `3` = depth,
+    /// `4` = foam; read by `q3_enhanced.wgsl`).
+    pub water_debug: u32,
+    /// Alignment padding completing the 16-byte scalar row with `flags`.
+    pub _pad0: u32,
     /// CPU-evaluated base stage `rgbGen` (`rgb`) / `alphaGen` (`a`) multiplier.
     pub base_color_mod: Vec4,
     /// `x`: "ET unit light" scale (preset lightmap exposure) for baked vertex lighting and
-    /// additive post-light layers, `y`: active layer count, `z`: `r_overBrightBits` display
-    /// gain exponent (`tr.overbrightBits`, #285), `w`: stage clock offset in seconds
-    /// (`remapShader` `timeOffset`, #286).
+    /// additive post-light layers, `y`: active layer count, `z`: reserved (`r_overBrightBits`
+    /// lives in the shared scene texture, #96), `w`: stage clock offset in seconds (`remapShader`
+    /// `timeOffset`, #286).
     pub light_params: Vec4,
     /// `distanceCull` fade: `x` = outer distance, `y` = `1 / (outer - inner)`, `z` = alpha
     /// threshold, `w` reserved.
@@ -433,13 +447,6 @@ pub struct Q3EnhancedUniform {
     pub base_tc_offset: Vec4,
     /// Stage extensions: `[0]` = base stage, `[1..=3]` = composited layers 0..2.
     pub stage_ext: [Q3StageExtUniform; Q3_MAX_STAGE_LAYERS + 1],
-    /// `x`: active [`Self::fog_volumes`] count, `y`: volume set generation,
-    /// `z`: camera submersion medium (`0` = air, `1` = water, `2` = slime, `3` = lava),
-    /// `w`: water diagnostic view mode (`0` = off, `1` = body, `2` = reflection, `3` = depth,
-    /// `4` = foam; read by `q3_enhanced.wgsl`).
-    pub fog_info: UVec4,
-    /// Localized fog volumes of the map (only read under [`Q3_FLAG_FOG_PASS`]).
-    pub fog_volumes: [Q3FogVolumeUniform; Q3_MAX_FOG_VOLUMES],
 }
 
 impl Default for Q3EnhancedUniform {
@@ -450,9 +457,9 @@ impl Default for Q3EnhancedUniform {
             water_tint: Vec4::new(0.42, 0.66, 0.78, 0.90),
             runtime: Vec4::new(-1.0, 1.1, 0.55, 1.0),
             flags: 0,
-            night_q: 0,
-            water_surface_y: 0.0,
-            water_surface_valid: 0,
+            fog_volumes_active: 0,
+            water_debug: 0,
+            _pad0: 0,
             base_color_mod: Vec4::ONE,
             light_params: Vec4::new(1.0, 0.0, 0.0, 0.0),
             fade_params: Vec4::ZERO,
@@ -475,8 +482,6 @@ impl Default for Q3EnhancedUniform {
             base_tc_matrix: Vec4::new(1.0, 0.0, 0.0, 1.0),
             base_tc_offset: Vec4::ZERO,
             stage_ext: [Q3StageExtUniform::default(); Q3_MAX_STAGE_LAYERS + 1],
-            fog_info: UVec4::ZERO,
-            fog_volumes: [Q3FogVolumeUniform::default(); Q3_MAX_FOG_VOLUMES],
         }
     }
 }
@@ -530,8 +535,8 @@ impl Q3EnhancedKey {
     /// Parallax Occlusion Mapping ([`Q3_EXP_POM`]): enables height-map raymarch UV offset
     /// (`Q3_POM`).
     pub const POM: u32 = 1 << 3;
-    /// Localized BSP brush fog volumes ([`Q3_FLAG_FOG_PASS`] with `fog_info.x > 0`): enables
-    /// `q3_brush_fog` volume projection (`Q3_FOG_VOLUMES`).
+    /// Localized BSP brush fog volumes ([`Q3_FLAG_FOG_PASS`] with `fog_volumes_active != 0`):
+    /// enables `q3_brush_fog` volume projection (`Q3_FOG_VOLUMES`).
     pub const FOG_VOLUMES: u32 = 1 << 4;
     /// Pipeline state (no shader def): force depth writes on a translucent surface.
     pub const DEPTH_WRITE_ON: u32 = 1 << 8;
@@ -572,7 +577,7 @@ impl Q3EnhancedKey {
         if (p.exp_info.x & Q3_EXP_POM) != 0 {
             bits |= Self::POM;
         }
-        if (p.flags & Q3_FLAG_FOG_PASS) != 0 && p.fog_info.x > 0 {
+        if (p.flags & Q3_FLAG_FOG_PASS) != 0 && p.fog_volumes_active != 0 {
             bits |= Self::FOG_VOLUMES;
         }
         if (p.flags & Q3_FLAG_DEPTH_WRITE_ON) != 0 {
@@ -618,12 +623,12 @@ impl From<&Q3EnhancedExtension> for Q3EnhancedKey {
 ///
 /// Uses Bevy's bindless `#[data(...)]` + `#[bindless(index_table(...))]` layout so all
 /// `Q3EnhancedMaterial` meshes share bindless slabs and merge via multi-draw-indirect on Vulkan,
-/// DX12, and Metal, while falling back transparently to per-material `@binding(100..=109)` bind
+/// DX12, and Metal, while falling back transparently to per-material `@binding(100..=110)` bind
 /// groups on non-bindless GPUs.
-#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[bind_group_data(Q3EnhancedKey)]
 #[data(100, Q3EnhancedUniform, binding_array(101))]
-#[bindless(index_table(range(100..110), binding(100)))]
+#[bindless(index_table(range(100..111), binding(100)))]
 pub struct Q3EnhancedExtension {
     /// Uniform parameters controlling `tcMod`, waves, lightmap balance, and reflective water.
     pub params: Q3EnhancedUniform,
@@ -656,6 +661,27 @@ pub struct Q3EnhancedExtension {
     /// (`#343`).
     #[texture(109)]
     pub height_texture: Option<Handle<Image>>,
+    /// Shared `64×1` `Rgba16Float` scene-global uniform texture (#96) holding view-global state
+    /// (`night`, `r_overBrightBits`, `underwater_medium`, `water_surface_y/valid`, wetness scalar,
+    /// and localized BSP `fog_volumes`). Read via `textureLoad` at mip 0 (no sampler slot,
+    /// in-place `write_texture` updates without mutating per-material assets).
+    #[texture(110)]
+    pub global_scene_texture: Option<Handle<Image>>,
+}
+
+impl Default for Q3EnhancedExtension {
+    fn default() -> Self {
+        Self {
+            params: Q3EnhancedUniform::default(),
+            layer0_texture: None,
+            layer1_texture: None,
+            layer2_texture: None,
+            ceiling_texture: None,
+            deluxemap_texture: None,
+            height_texture: None,
+            global_scene_texture: Some(Q3_GLOBAL_SCENE_TEXTURE_HANDLE),
+        }
+    }
 }
 
 impl bevy::render::render_resource::AsBindGroupShaderType<Q3EnhancedUniform>

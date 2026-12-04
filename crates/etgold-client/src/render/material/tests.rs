@@ -1680,7 +1680,7 @@ fn fog_pass_and_per_stage_fog_follow_et_shader_rules() {
     let settings = RenderSettings::with_preset(VisualPreset::Classic);
     let wall = build_test_material(get("textures/test/wall"), true, &settings);
     assert_ne!(wall.extension.params.flags & Q3_FLAG_FOG_PASS, 0);
-    assert_eq!(wall.extension.params.fog_info.x, 0);
+    assert_eq!(wall.extension.params.fog_volumes_active, 0);
     assert_eq!(key_of(&wall), Q3EnhancedKey::default());
 
     // Global (distance) fog: `nofog` shaders are fogged only through `fog on` stages,
@@ -1703,11 +1703,12 @@ fn fog_pass_and_per_stage_fog_follow_et_shader_rules() {
 
 #[test]
 fn shared_uniforms_sync_fog_volumes_and_overbright_into_materials() {
-    use super::super::fog::GlobalFogState;
+    use super::super::fog::{GlobalFogState, SubmersionMedium};
     use super::super::image_quality::RenderCvarState;
     let lib = library(FOG_SCRIPT);
     let settings = RenderSettings::with_preset(VisualPreset::Classic);
     let mut materials = Assets::<Q3EnhancedMaterial>::default();
+    let mut images = Assets::<Image>::default();
     let wall = materials.add(build_test_material(
         lib.get("textures/test/wall").unwrap(),
         true,
@@ -1722,12 +1723,31 @@ fn shared_uniforms_sync_fog_volumes_and_overbright_into_materials() {
     let mut fog = GlobalFogState::default();
     let mut cvars = RenderCvarState::default();
 
+    let decode_col = |images: &Assets<Image>, col: usize| -> Vec4 {
+        let img = images
+            .get(&Q3_GLOBAL_SCENE_TEXTURE_HANDLE)
+            .expect("shared scene texture");
+        let data = img.data.as_ref().expect("scene texture bytes");
+        let off = col * 8;
+        let ch = |i: usize| {
+            let bits = u16::from_le_bytes([data[off + i * 2], data[off + i * 2 + 1]]);
+            f16_bits_to_f32(bits)
+        };
+        Vec4::new(ch(0), ch(1), ch(2), ch(3))
+    };
+
     // Stock: nothing to project, no overbright.
-    sync_shared_uniforms(&mut sync, Some(&fog), Some(&cvars), &mut materials);
+    sync_shared_uniforms(
+        &mut sync,
+        Some(&fog),
+        Some(&cvars),
+        &mut materials,
+        Some(&mut images),
+    );
+    assert_eq!(decode_col(&images, 0), Vec4::ZERO);
     for id in [wall.id(), glow.id()] {
         let p = &materials.get(id).unwrap().extension.params;
-        assert_eq!(p.fog_info, UVec4::ZERO);
-        assert_eq!(p.light_params.z, 0.0);
+        assert_eq!(p.fog_volumes_active, 0);
     }
 
     let vol = canal_volume();
@@ -1746,11 +1766,18 @@ fn shared_uniforms_sync_fog_volumes_and_overbright_into_materials() {
         surface: Some(vol.surface),
     }];
     cvars.brightness.overbright_bits = 1;
-    sync_shared_uniforms(&mut sync, Some(&fog), Some(&cvars), &mut materials);
+    sync_shared_uniforms(
+        &mut sync,
+        Some(&fog),
+        Some(&cvars),
+        &mut materials,
+        Some(&mut images),
+    );
+    let h0 = decode_col(&images, 0);
+    assert_eq!(h0.y, 1.0);
+    assert_eq!(h0.w, 1.0);
     let w = materials.get(wall.id()).unwrap();
-    assert_eq!(w.extension.params.fog_info.x, 1);
-    assert_eq!(w.extension.params.fog_volumes[0], vol);
-    assert_eq!(w.extension.params.light_params.z, 1.0);
+    assert_eq!(w.extension.params.fog_volumes_active, 1);
     assert_eq!(
         key_of(w),
         Q3EnhancedKey {
@@ -1759,46 +1786,68 @@ fn shared_uniforms_sync_fog_volumes_and_overbright_into_materials() {
     );
     let g = materials.get(glow.id()).unwrap();
     assert_eq!(
-        g.extension.params.fog_info,
-        UVec4::ZERO,
+        g.extension.params.fog_volumes_active,
+        0,
         "additive: no fog pass"
     );
     assert_eq!(key_of(g), Q3EnhancedKey::default());
 
-    // Materials created later (models, remap targets) pick the shared values up.
-    let late = materials.add(build_test_material(
-        lib.get("textures/test/wall").unwrap(),
-        false,
-        &settings,
-    ));
-    sync_shared_uniforms(&mut sync, Some(&fog), Some(&cvars), &mut materials);
+    // View-global transitions (underwater, water plane, overbright) update ONLY the shared
+    // texture without mutating per-material `Q3EnhancedMaterial` assets (#96).
+    fog.underwater = true;
+    fog.submersion_medium = SubmersionMedium::Water;
+    fog.water_surface_y = Some(192.25);
+    cvars.brightness.overbright_bits = 2;
+    sync_shared_uniforms(
+        &mut sync,
+        Some(&fog),
+        Some(&cvars),
+        &mut materials,
+        Some(&mut images),
+    );
+    let h0 = decode_col(&images, 0);
+    let h1 = decode_col(&images, 1);
+    assert_eq!(h0.y, 2.0);
+    assert_eq!(h0.z, 1.0);
+    assert!(((h1.x + h1.y) - 192.25).abs() < 1e-3);
+    assert_eq!(h1.z, 1.0);
     assert_eq!(
-        materials
-            .get(late.id())
-            .unwrap()
-            .extension
-            .params
-            .fog_info
-            .x,
+        materials.get(wall.id()).unwrap().extension.params.fog_volumes_active,
         1
     );
 
     // `r_wolffog 0` drops the projection (`RB_FogPass`).
     cvars.wolf_fog = false;
-    sync_shared_uniforms(&mut sync, Some(&fog), Some(&cvars), &mut materials);
+    sync_shared_uniforms(
+        &mut sync,
+        Some(&fog),
+        Some(&cvars),
+        &mut materials,
+        Some(&mut images),
+    );
+    assert_eq!(decode_col(&images, 0).w, 0.0);
     assert_eq!(
-        materials.get(wall.id()).unwrap().extension.params.fog_info,
-        UVec4::ZERO
+        materials.get(wall.id()).unwrap().extension.params.fog_volumes_active,
+        0
     );
     cvars.wolf_fog = true;
 
     // Back to a map without fog volumes.
     fog.volumes.clear();
+    fog.underwater = false;
+    fog.submersion_medium = SubmersionMedium::None;
+    fog.water_surface_y = None;
     cvars.brightness.overbright_bits = 0;
-    sync_shared_uniforms(&mut sync, Some(&fog), Some(&cvars), &mut materials);
+    sync_shared_uniforms(
+        &mut sync,
+        Some(&fog),
+        Some(&cvars),
+        &mut materials,
+        Some(&mut images),
+    );
+    assert_eq!(decode_col(&images, 0), Vec4::ZERO);
     let w = materials.get(wall.id()).unwrap();
-    assert_eq!(w.extension.params.fog_info, UVec4::ZERO);
-    assert_eq!(w.extension.params.light_params.z, 0.0);
+    assert_eq!(w.extension.params.fog_volumes_active, 0);
     assert_eq!(key_of(w), Q3EnhancedKey::default());
 }
 
@@ -1895,17 +1944,15 @@ fn wgsl_mirrors_new_flags_and_uniform_tail() {
         let decl = format!("const {name}: u32 = 1u << {}u;", value.trailing_zeros());
         assert!(Q3_ENHANCED_SHADER_SOURCE.contains(&decl), "{decl}");
     }
-    assert!(Q3_ENHANCED_SHADER_SOURCE.contains(&format!(
-        "fog_volumes: array<Q3FogVolume, {Q3_MAX_FOG_VOLUMES}>,"
-    )));
-    // The uniform tail order matches `Q3EnhancedUniform`.
-    let ext = Q3_ENHANCED_SHADER_SOURCE
-        .find("stage_ext: array<Q3StageExt, 4>,")
-        .expect("stage_ext");
-    let info = Q3_ENHANCED_SHADER_SOURCE
-        .find("fog_info: vec4<u32>,")
-        .expect("fog_info");
-    assert!(ext < info);
+    assert!(Q3_ENHANCED_SHADER_SOURCE.contains("struct Q3FogVolume {"));
+    assert!(Q3_ENHANCED_SHADER_SOURCE.contains("stage_ext: array<Q3StageExt, 4>,"));
+    assert!(Q3_ENHANCED_SHADER_SOURCE.contains("global_scene_texture: u32,"));
+    assert!(Q3_ENHANCED_SHADER_SOURCE.contains("@binding(110)"));
+    assert!(Q3_ENHANCED_SHADER_SOURCE.contains("fn q3_scene_header0()"));
+    assert!(Q3_ENHANCED_SHADER_SOURCE.contains("fn q3_scene_fog_volume("));
+    // View-global fog volumes no longer bloat per-material `Q3EnhancedUniform` (#96).
+    assert!(!Q3_ENHANCED_SHADER_SOURCE.contains("fog_volumes: array<Q3FogVolume"));
+    assert!(!Q3_ENHANCED_SHADER_SOURCE.contains("fog_info: vec4<u32>"));
     // The material uses its dedicated minimal prepass shader (LT128 / tcMod cutouts in depth and
     // shadows without recompiling the full 4k-line `q3_enhanced.wgsl`).
     assert!(matches!(
@@ -2334,19 +2381,14 @@ fn water_waves_stay_isotropic_and_organic_at_mid_range_and_keep_oasis_and_fueldu
     assert!(fueldump.body.z >= fueldump.body.x);
     assert_eq!(fueldump.foam_amount, 0.0);
 
-    // Water diagnostic mode (`fog_info.w`, `4` = foam) is preserved across
-    // `Q3SharedUniforms::apply` and wired in `q3_enhanced.wgsl`.
-    let shared = Q3SharedUniforms {
-        underwater_medium: 1,
+    // Water diagnostic mode (`water_debug`, `4` = foam) lives per-material and is wired in
+    // `q3_enhanced.wgsl` (#96).
+    let params = Q3EnhancedUniform {
+        water_debug: 4,
         ..Default::default()
     };
-    let mut params = Q3EnhancedUniform::default();
-    params.fog_info.w = 4;
-    shared.apply(&mut params);
-    assert_eq!(params.fog_info.z, 1);
-    assert_eq!(params.fog_info.w, 4);
-    assert!(!shared.needs_update(&params));
-    assert!(Q3_ENHANCED_SHADER_SOURCE.contains("let water_debug = (*q3).fog_info.w;"));
+    assert_eq!(params.water_debug, 4);
+    assert!(Q3_ENHANCED_SHADER_SOURCE.contains("let water_debug = (*q3).water_debug;"));
     assert!(Q3_ENHANCED_SHADER_SOURCE.contains("fn q3_global_fog_alpha("));
     assert!(!Q3_ENHANCED_SHADER_SOURCE.contains("sin(shore_depth * 0.55"));
 }
@@ -2697,7 +2739,7 @@ fn specialization_key_derives_feature_bits_and_shader_defs() {
         Q3EnhancedKey::default()
     );
     let fog_count_only = Q3EnhancedUniform {
-        fog_info: UVec4::new(2, 1, 0, 0),
+        fog_volumes_active: 1,
         ..default()
     };
     assert_eq!(
@@ -2706,7 +2748,7 @@ fn specialization_key_derives_feature_bits_and_shader_defs() {
     );
     let fog_active = Q3EnhancedUniform {
         flags: Q3_FLAG_FOG_PASS,
-        fog_info: UVec4::new(2, 1, 0, 0),
+        fog_volumes_active: 1,
         ..default()
     };
     let fog_key = Q3EnhancedKey::from_params(&fog_active);
@@ -2719,9 +2761,9 @@ fn specialization_key_derives_feature_bits_and_shader_defs() {
     // Combined feature bits emit all matching shader defs in canonical table order.
     let combined = Q3EnhancedUniform {
         flags: Q3_FLAG_DISTANCE_CULL | Q3_FLAG_IS_WATER | Q3_FLAG_FOG_PASS,
+        fog_volumes_active: 1,
         light_params: Vec4::new(1.0, 2.0, 0.0, 0.0),
         exp_info: UVec4::new(Q3_EXP_POM, 0, 0, 0),
-        fog_info: UVec4::new(1, 1, 0, 0),
         ..default()
     };
     let key = Q3EnhancedKey::from_params(&combined);
@@ -2750,4 +2792,78 @@ fn specialization_key_derives_feature_bits_and_shader_defs() {
     assert!(Q3_ENHANCED_SHADER_SOURCE.contains("fn q3_srgb_encode_fast("));
     assert!(Q3_ENHANCED_SHADER_SOURCE.contains("fn q3_srgb_decode_fast("));
     assert!(Q3_ENHANCED_SHADER_SOURCE.contains("let clip_origin = view.clip_from_world"));
+}
+
+#[test]
+fn shared_scene_texture_round_trips_view_global_state_and_fog_volumes() {
+    // Removing view-global fog volumes & fields cuts >500 bytes from `Q3EnhancedUniform` (#96).
+    assert!(
+        std::mem::size_of::<Q3EnhancedUniform>() <= 1088,
+        "Q3EnhancedUniform should stay lean after moving view-global state out, got {}",
+        std::mem::size_of::<Q3EnhancedUniform>()
+    );
+    assert_eq!(
+        Q3EnhancedExtension::default().global_scene_texture,
+        Some(Q3_GLOBAL_SCENE_TEXTURE_HANDLE)
+    );
+
+    let vol = Q3FogVolumeUniform {
+        mins: Vec4::new(-12_345.625, -4_096.125, 128.375, 1.0 / 512.0),
+        maxs: Vec4::new(16_383.875, 8_192.25, 256.5, 1.0),
+        surface: Vec4::new(0.0, 0.0, 1.0, -24_576.75),
+        color: Vec4::new(0.2, 0.3, 0.4, 1.0),
+    };
+    let shared = Q3SharedUniforms {
+        fog_volumes: vec![vol],
+        overbright_bits: 2.0,
+        underwater_medium: 3,
+        water_surface_y: -3_456.875,
+        water_surface_valid: 1,
+        night_q: 32_768,
+        wetness_scale: 0.75,
+    };
+    let img = build_q3_global_scene_image(&shared);
+    assert_eq!(img.texture_descriptor.size.width, Q3_GLOBAL_SCENE_TEX_WIDTH);
+    assert_eq!(img.texture_descriptor.size.height, 1);
+    assert_eq!(img.texture_descriptor.format, TextureFormat::Rgba16Float);
+    let data = img.data.as_ref().expect("encoded bytes");
+    assert_eq!(data.len(), Q3_GLOBAL_SCENE_TEX_WIDTH as usize * 8);
+
+    let col = |c: usize| -> Vec4 {
+        let off = c * 8;
+        let ch = |i: usize| {
+            let bits = u16::from_le_bytes([data[off + i * 2], data[off + i * 2 + 1]]);
+            f16_bits_to_f32(bits)
+        };
+        Vec4::new(ch(0), ch(1), ch(2), ch(3))
+    };
+
+    let h0 = col(0);
+    assert!((h0.x - 0.5).abs() < 1e-3);
+    assert_eq!(h0.y, 2.0);
+    assert_eq!(h0.z, 3.0);
+    assert_eq!(h0.w, 1.0);
+
+    let h1 = col(1);
+    assert!(((h1.x + h1.y) - (-3_456.875)).abs() < 1e-2);
+    assert_eq!(h1.z, 1.0);
+    assert!((h1.w - 0.75).abs() < 1e-3);
+
+    // Double-f16 fog volume unpacks matching `q3_scene_fog_volume` in `q3_enhanced.wgsl`.
+    let t0 = col(2);
+    let t1 = col(3);
+    let t2 = col(4);
+    let t3 = col(5);
+    let t4 = col(6);
+    let t5 = col(7);
+    let mins = t0 + t1;
+    let maxs = (t2.truncate() + t3.truncate()).extend(t2.w);
+    let surface = t4.truncate().extend(t4.w + t3.w);
+    assert!((mins.truncate() - vol.mins.truncate()).length() < 0.02);
+    assert!((mins.w - vol.mins.w).abs() < 1e-5);
+    assert!((maxs.truncate() - vol.maxs.truncate()).length() < 0.02);
+    assert_eq!(maxs.w, 1.0);
+    assert!((surface.truncate() - vol.surface.truncate()).length() < 1e-3);
+    assert!((surface.w - vol.surface.w).abs() < 0.02);
+    assert!((t5 - vol.color).length() < 1e-3);
 }
