@@ -6249,6 +6249,18 @@ impl DedicatedServer {
         }
         if !self.territory_match_started {
             self.territory_match_started = true;
+            // Small-population layout (`min_players`): evaluated once per round, counting every
+            // connected human and bot (players still loading after a map change included).
+            let population = self
+                .state
+                .clients
+                .iter()
+                .flatten()
+                .filter(|c| ServerState::is_live_client_state(c.state))
+                .count();
+            if let Some(engine) = self.territory_engine.as_mut() {
+                engine.apply_min_players(population);
+            }
             self.state
                 .set_configstring(CS_LEVEL_START_TIME, &level_time_ms.to_string());
             self.state.set_configstring(CS_WOLFINFO, r"\gamestate\0");
