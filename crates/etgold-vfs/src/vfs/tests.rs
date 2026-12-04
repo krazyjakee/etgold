@@ -664,3 +664,145 @@ fn dlcache_paks_stay_closed_at_mount_and_respect_lru_fd_cap() {
     vfs.clear_pure_server();
     assert!(!vfs.archive_pool.contains(dl0_id));
 }
+
+#[test]
+fn positional_file_reader_supports_independent_concurrent_clones() {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let dir = TempVfsDir::new("positional-reader");
+    let path = dir.0.join("payload.bin");
+    // 40 KiB (> POSITIONAL_READ_BUF_SIZE) with deterministic byte pattern.
+    let payload: Vec<u8> = (0..40_960usize)
+        .map(|i| ((i.wrapping_mul(31) ^ (i >> 5)) & 0xff) as u8)
+        .collect();
+    fs::write(&path, &payload).unwrap();
+
+    let base_reader = pk3::PositionalFileReader::open(&path).unwrap();
+
+    // Negative / underflow seeks fail cleanly with InvalidInput.
+    let mut err_reader = base_reader.clone();
+    assert_eq!(
+        err_reader.seek(SeekFrom::Current(-1)).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        err_reader
+            .seek(SeekFrom::End(-(payload.len() as i64) - 1))
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+
+    // 8 independent clones share one OS FD while seeking and reading small + large ranges.
+    let expected = &payload;
+    let template = &base_reader;
+    std::thread::scope(|scope| {
+        for worker in 0..8usize {
+            scope.spawn(move || {
+                let mut r = template.clone();
+                // Large unbuffered read (>= 8 KiB) from worker-dependent offset.
+                let large_off = worker * 1337;
+                let large_len = 10_000;
+                let pos = r.seek(SeekFrom::Start(large_off as u64)).unwrap();
+                assert_eq!(pos, large_off as u64);
+                let mut large_buf = vec![0u8; large_len];
+                r.read_exact(&mut large_buf).unwrap();
+                assert_eq!(large_buf, expected[large_off..large_off + large_len]);
+
+                // Backwards seek from End + small buffered reads (< 8 KiB).
+                let tail_len = 257 + worker * 19;
+                let tail_off = expected.len() - tail_len;
+                let pos = r.seek(SeekFrom::End(-(tail_len as i64))).unwrap();
+                assert_eq!(pos, tail_off as u64);
+                let mut tail_buf = vec![0u8; tail_len];
+                r.read_exact(&mut tail_buf).unwrap();
+                assert_eq!(tail_buf, expected[tail_off..]);
+
+                // Small forward + backward relative seeks inside the 8 KiB read-ahead window.
+                r.seek(SeekFrom::Start(128)).unwrap();
+                let mut a = [0u8; 64];
+                r.read_exact(&mut a).unwrap();
+                assert_eq!(a, expected[128..192]);
+                r.seek(SeekFrom::Current(-32)).unwrap();
+                let mut b = [0u8; 64];
+                r.read_exact(&mut b).unwrap();
+                assert_eq!(b, expected[160..224]);
+            });
+        }
+    });
+}
+
+#[test]
+fn parallel_pk3_reads_share_single_fd_without_serializing_and_preserve_dlcache_cap() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    let dir = TempVfsDir::new("parallel-pk3");
+    let base = dir.0.join("base");
+    let home = dir.0.join("home");
+    let pk3_path = base.join("etmain/pak0.pk3");
+    fs::create_dir_all(pk3_path.parent().unwrap()).unwrap();
+    fs::create_dir_all(home.join("etmain/dlcache")).unwrap();
+
+    // Build a deflated `.pk3` with 24 entries of varying sizes (both < and > 8 KiB).
+    let entry_count = 24usize;
+    let mut expected: Vec<(String, Vec<u8>)> = Vec::with_capacity(entry_count);
+    {
+        let file = fs::File::create(&pk3_path).unwrap();
+        let mut writer = ZipWriter::new(file);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        for i in 0..entry_count {
+            let name = format!("textures/test/entry_{i:02}.bin");
+            let size = 1024 + i * 768;
+            let data: Vec<u8> = (0..size)
+                .map(|j| ((i * 53 + j * 17) & 0xff) as u8)
+                .collect();
+            writer.start_file(&name, opts).unwrap();
+            writer.write_all(&data).unwrap();
+            expected.push((name, data));
+        }
+        writer.finish().unwrap();
+    }
+    // Also place a quarantined dlcache pak to verify lazy open remains closed at mount.
+    dir.write_pk3(
+        "home/etmain/dlcache/lazy_parallel.pk3",
+        &[("maps/lazy_parallel.bsp", b"lazy-bsp-payload")],
+    );
+
+    let vfs = Arc::new(Vfs::mount(VfsConfig::new(&base, &home, "etmain")).unwrap());
+    assert_eq!(vfs.archive_pool.open_count(), 1);
+
+    // 8 threads concurrently inflate all 24 entries in staggered orders from the same `.pk3`.
+    let expected_ref = &expected;
+    std::thread::scope(|scope| {
+        for worker in 0..8usize {
+            let vfs = Arc::clone(&vfs);
+            scope.spawn(move || {
+                for round in 0..3usize {
+                    for step in 0..entry_count {
+                        let idx = (step * 5 + worker * 3 + round) % entry_count;
+                        let (name, want) = &expected_ref[idx];
+                        let got = vfs.read_bytes(name).unwrap();
+                        assert_eq!(&got, want);
+                    }
+                }
+            });
+        }
+    });
+
+    // All concurrent readers shared the single pooled OS FD for `pak0.pk3`.
+    assert_eq!(vfs.archive_pool.open_count(), 1);
+
+    // Concurrent lazy reads of the quarantined dlcache pak succeed and open at most 1 extra FD.
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            let vfs = Arc::clone(&vfs);
+            scope.spawn(move || {
+                let got = vfs.read_discoverable_bytes("maps/lazy_parallel.bsp");
+                assert_eq!(got.unwrap(), b"lazy-bsp-payload");
+            });
+        }
+    });
+    assert_eq!(vfs.archive_pool.open_count(), 2);
+}
