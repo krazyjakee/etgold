@@ -3098,9 +3098,10 @@ impl NativeVehicleGameHost {
         };
         let mut delta = dir * shell_speed;
         snap_vector(&mut delta);
+        // Flat `TR_LINEAR` flight: a dropping arc made the crosshair useless beyond close range.
         let launch = Launch {
             start: muzzle,
-            path: Path::gravity(muzzle, delta, level_time),
+            path: Path::linear(muzzle, delta, level_time),
         };
         let mut shell = LiveOrdnance::new(
             entity_num,
@@ -5474,8 +5475,8 @@ mod tests {
         );
         assert_eq!(host.player_health(3), Some(80));
 
-        // Tank 0 cannon fires a ballistic projectile (`ET_MISSILE`) that flies to Allies Tank at
-        // (0, 0, 0) and deals full direct main_cannon_damage on impact.
+        // Tank 0 cannon fires a flat-trajectory projectile (`ET_MISSILE`) that flies to Allies Tank
+        // at (0, 0, 0) and deals full direct main_cannon_damage on impact.
         host.vehicles[1].move_state.origin = Vec3::new(0.0, 0.0, 0.0);
         bridge.link_entity(host.vehicles[1].to_linked_entity());
         host.vehicles[0].move_state.turret_pitch = 4.0;
