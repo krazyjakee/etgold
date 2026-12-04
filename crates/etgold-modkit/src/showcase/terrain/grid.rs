@@ -676,11 +676,13 @@ fn radar_hill_relief(x: f32, y: f32, d_r: f32) -> f32 {
     let (sd, st) = seg_dist(p, RADAR_SPUR.0, RADAR_SPUR.1);
     let spur = RADAR_RISE * (0.9 - 0.56 * st) * bump(sd / 1_500.0);
     h = h.max(spur);
-    // Craggy flanks (never on the plateau, softer on the walkable south face).
-    let flank = smoothstep(r0 - 40.0, r0 + 260.0, d) * smoothstep(0.0, 0.2, base);
-    let crag = ridged(x / 900.0, y / 900.0, 4, 29) - 0.45
-        + 0.6 * (ridged(x / 380.0, y / 380.0, 3, 30) - 0.45);
-    h += crag * flank * (90.0 + 230.0 * (cliff + terr).min(1.0)) * smoothstep(0.03, 0.2, base);
+    // Craggy flanks (never on the plateau, softer on the walkable south face). Keep ridged
+    // wavelengths well above the 64u heightfield Nyquist limit so the flanks form multi-cell rock
+    // ribs instead of single-vertex triangular spikes.
+    let flank = smoothstep(r0 + 40.0, r0 + 360.0, d) * smoothstep(0.0, 0.2, base);
+    let crag = ridged(x / 1_100.0, y / 1_100.0, 3, 29) - 0.45
+        + 0.35 * (ridged(x / 680.0, y / 680.0, 2, 30) - 0.45);
+    h += crag * flank * (70.0 + 170.0 * (cliff + terr).min(1.0)) * smoothstep(0.03, 0.2, base);
     // Keep the river corridor carved cleanly below the west terraces.
     h * smoothstep(560.0, 1_050.0, d_r)
 }
