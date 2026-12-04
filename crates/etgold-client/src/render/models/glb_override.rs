@@ -42,7 +42,8 @@ use super::{
 };
 use crate::render::bsp_loader::decode_rgba;
 use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
-use crate::render::material::plain_q3_material;
+use crate::render::material::{Q3_META_ALLOW_FOLIAGE_SWAY, plain_q3_material};
+use crate::render::visual_lab::ATTRIBUTE_FOLIAGE_SWAY_WEIGHT;
 
 /// Resolved static prop parts (either an `.md3`/`.mdc` LOD chain or a single-LOD `.glb`
 /// presentation override).
@@ -68,6 +69,33 @@ impl ResolvedStaticModel {
         self.fallback_bounds
             .map_or(0.0, |(lo, hi)| radius_from_bounds(lo * scale, hi * scale))
     }
+}
+
+/// Minimum per-vertex `COLOR_0.r` sway weight that opts a `.glb` primitive into GPU wind sway
+/// (matches `FOLIAGE_SWAY_MIN_WEIGHT` in `q3_foliage_sway.wgsl`).
+const GLB_SWAY_MIN_WEIGHT: f32 = 1e-4;
+
+/// Extracts per-vertex GPU wind-sway weights from `prim.colors` (`COLOR_0.r`), returning `None`
+/// when absent, mismatched, or fully anchored (`<= GLB_SWAY_MIN_WEIGHT`).
+fn glb_primitive_sway_weights(prim: &GlbPrimitive) -> Option<Vec<f32>> {
+    let cols = prim.colors.as_ref()?;
+    if cols.len() != prim.positions.len() || cols.is_empty() {
+        return None;
+    }
+    let weights: Vec<f32> = cols
+        .iter()
+        .map(|c| {
+            if c[0].is_finite() {
+                c[0].clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    weights
+        .iter()
+        .any(|&w| w > GLB_SWAY_MIN_WEIGHT)
+        .then_some(weights)
 }
 
 /// Converts a single id Tech 3 Z-up [`GlbPrimitive`] (already transformed by
@@ -99,8 +127,12 @@ pub fn glb_primitive_to_bevy_mesh(prim: &GlbPrimitive) -> Mesh {
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    // Unified `VERTEX_COLORS` attribute shares `q3_enhanced.wgsl` pipelines with world batches.
+    // Unified `VERTEX_COLORS` attribute shares `q3_enhanced.wgsl` pipelines with world batches;
+    // keep it white so `COLOR_0` wind-sway masks never tint albedo shading.
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    if let Some(weights) = glb_primitive_sway_weights(prim) {
+        mesh.insert_attribute(ATTRIBUTE_FOLIAGE_SWAY_WEIGHT, weights);
+    }
     mesh.insert_indices(Indices::U32(prim.indices.clone()));
     ensure_valid_mesh_tangents(&mut mesh);
     mesh
@@ -275,12 +307,13 @@ pub fn glb_parts_q3(
     let default_mat = GlbMaterial::default();
     let mut decoded_images: HashMap<(usize, GlbTextureRole), Option<Handle<Image>>> =
         HashMap::new();
-    let mut built_materials: HashMap<Option<usize>, ModelMaterial> = HashMap::new();
+    let mut built_materials: HashMap<(Option<usize>, bool), ModelMaterial> = HashMap::new();
     let mut parts = Vec::with_capacity(scene.primitives.len());
 
     for prim in &scene.primitives {
         let glb_mat = prim.material.and_then(|idx| scene.materials.get(idx));
         let skin_override = skin.and_then(|s| resolve_glb_skin_shader(prim, glb_mat, s));
+        let has_sway = glb_primitive_sway_weights(prim).is_some();
 
         let material = if let Some(override_shader) = skin_override {
             // Honour `nodraw` skin entries even when a custom shader is active.
@@ -290,14 +323,21 @@ pub fn glb_parts_q3(
             custom_mat.clone().unwrap_or(skin_mat)
         } else if let Some(ref custom) = custom_mat {
             custom.clone()
-        } else if let Some(existing) = built_materials.get(&prim.material) {
+        } else if let Some(existing) = built_materials.get(&(prim.material, has_sway)) {
             existing.clone()
         } else {
             let mat = glb_mat.unwrap_or(&default_mat);
             let built = build_glb_pbr_material(scene, mat, &mut decoded_images, ctx);
-            built_materials.insert(prim.material, built.clone());
+            built_materials.insert((prim.material, has_sway), built.clone());
             built
         };
+
+        if has_sway
+            && let ModelMaterial::Enhanced(ref handle) = material
+            && let Some(q3_mat) = ctx.q3_materials.get_mut(handle)
+        {
+            q3_mat.extension.params.exp_info.z |= Q3_META_ALLOW_FOLIAGE_SWAY;
+        }
 
         let mesh = ctx.meshes.add(glb_primitive_to_bevy_mesh(prim));
         parts.push((mesh, material));

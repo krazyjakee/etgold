@@ -689,6 +689,7 @@ mod tests {
                 ],
                 normals: vec![Vec3::Z; 5],
                 uvs: vec![Vec2::ZERO; 5],
+                colors: None,
                 indices: vec![0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4, 0, 2, 1, 0, 3, 2],
             }],
             materials: vec![GlbMaterial {

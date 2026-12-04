@@ -2415,6 +2415,7 @@ pub fn spawn_egw_world_system(
                 let primary_root = spawn_lod_group(
                     parent,
                     &primary.parts,
+                    &meshes,
                     Visibility::Inherited,
                     primary_casts_shadows,
                     lod0_range.as_ref(),
@@ -2436,6 +2437,7 @@ pub fn spawn_egw_world_system(
                         let e = spawn_lod_group(
                             parent,
                             &model.parts,
+                            &meshes,
                             vis,
                             lod_casts_shadows,
                             lod1_range.as_ref(),
@@ -3047,10 +3049,13 @@ pub fn update_egw_world_instance_lod_system(
 fn spawn_lod_group(
     parent: &mut ChildSpawnerCommands,
     parts: &[(Handle<Mesh>, crate::render::models::ModelMaterial)],
+    meshes: &Assets<Mesh>,
     visibility: Visibility,
     cast_shadows: bool,
     visibility_range: Option<&bevy::camera::visibility::VisibilityRange>,
 ) -> Entity {
+    use crate::render::visual_lab::VisualLabFoliageSway;
+
     if let [(mesh, mat)] = parts {
         let mut ec = match mat {
             crate::render::models::ModelMaterial::Standard(h) => parent.spawn((
@@ -3074,13 +3079,24 @@ fn spawn_lod_group(
         if let Some(range) = visibility_range {
             ec.insert(range.clone());
         }
+        if let Some(sway) = meshes.get(mesh).and_then(VisualLabFoliageSway::from_mesh) {
+            ec.insert((sway.padded_aabb(), bevy::camera::visibility::NoAutoAabb, sway));
+        }
         return ec.id();
     }
     parent
         .spawn((Transform::IDENTITY, visibility, EgwLodMeshPart))
         .with_children(|group| {
             for (mesh, mat) in parts {
-                stock::spawn_part_with_options(group, mesh, mat, cast_shadows, visibility_range);
+                let sway = meshes.get(mesh).and_then(VisualLabFoliageSway::from_mesh);
+                stock::spawn_part_with_options(
+                    group,
+                    mesh,
+                    mat,
+                    cast_shadows,
+                    visibility_range,
+                    sway,
+                );
             }
         })
         .id()
