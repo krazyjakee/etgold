@@ -264,13 +264,13 @@ impl TerritoryEngine {
             discrete_changed = true;
         }
 
-        let (any_region_flipped, enemy_hq_winner, step_discrete, step_smooth) =
+        let (flipped_regions, enemy_hq_winner, step_discrete, step_smooth) =
             self.step_regions(server_time_ms, dt_sec, players);
         discrete_changed |= step_discrete;
         smooth_changed |= step_smooth;
 
-        if any_region_flipped {
-            let _ = self.recompute_supply(true);
+        if !flipped_regions.is_empty() {
+            let _ = self.recompute_supply(true, &flipped_regions);
             discrete_changed = true;
         }
 

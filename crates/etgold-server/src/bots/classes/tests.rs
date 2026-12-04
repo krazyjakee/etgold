@@ -304,6 +304,7 @@ fn engineer_full_dynamite_cycle_defuse_interrupt_and_landmine_cap() {
         enemy_dynamite: None,
         plant_objective: Some(PlantObjectiveInfo {
             pos: Vec3::new(50.0, 0.0, 0.0),
+            in_reach: false,
             unarmed_charge_pos: None,
             armed_charge_pos: None,
         }),
@@ -328,6 +329,7 @@ fn engineer_full_dynamite_cycle_defuse_interrupt_and_landmine_cap() {
         enemy_dynamite: None,
         plant_objective: Some(PlantObjectiveInfo {
             pos: Vec3::new(50.0, 0.0, 0.0),
+            in_reach: false,
             unarmed_charge_pos: Some(Vec3::new(50.0, 0.0, 0.0)),
             armed_charge_pos: None,
         }),
@@ -353,6 +355,7 @@ fn engineer_full_dynamite_cycle_defuse_interrupt_and_landmine_cap() {
         enemy_dynamite: None,
         plant_objective: Some(PlantObjectiveInfo {
             pos: Vec3::new(50.0, 0.0, 0.0),
+            in_reach: false,
             unarmed_charge_pos: None,
             armed_charge_pos: Some(Vec3::new(50.0, 0.0, 0.0)),
         }),

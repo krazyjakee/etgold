@@ -1511,14 +1511,64 @@ impl MapObjectives {
 }
 
 /// Map objective work available to engineer bots.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BotMapObjective {
-    /// Objective origin (where to work / plant).
+    /// Objective origin (center / reference point).
     pub pos: Vec3,
+    /// Interaction radius (matches [`ObjectiveDef::radius`]).
+    pub radius: f32,
+    /// Yaw angle in degrees (matches [`ObjectiveDef::yaw_deg`]).
+    pub yaw_deg: f32,
+    /// Local-space solid boxes used by [`ObjectiveDef::distance_to`] / [`ObjectiveDef::in_reach`].
+    pub solid_boxes: Vec<(Vec3, Vec3)>,
     /// Team whose engineers can build / rebuild it right now (`Neutral` = nobody).
     pub buildable_by: EntityTeam,
     /// `[Axis, Allies]`: the team can destroy it with dynamite right now.
     pub destroyable_by: [bool; 2],
+}
+
+impl BotMapObjective {
+    /// Distance from `pos` to this objective's origin or closest solid-box surface (matches
+    /// [`ObjectiveDef::distance_to`]).
+    #[must_use]
+    pub fn distance_to(&self, pos: Vec3) -> f32 {
+        self.closest_point(pos).distance(pos)
+    }
+
+    /// `true` when `pos` is within the server's interaction radius for this objective.
+    #[must_use]
+    pub fn in_reach(&self, pos: Vec3) -> bool {
+        pos.is_finite() && self.distance_to(pos) <= self.radius
+    }
+
+    /// Closest point on this objective (origin or rotated solid box surface) to `pos`, in world
+    /// space. Used so engineers approach the nearest abutment/edge of wide objectives (bridges,
+    /// command posts) instead of walking into the middle of a river or solid stack.
+    #[must_use]
+    pub fn closest_point(&self, pos: Vec3) -> Vec3 {
+        let mut best_pt = self.pos;
+        let mut best_dist_sq = pos.distance_squared(self.pos);
+        if self.solid_boxes.is_empty() {
+            return best_pt;
+        }
+        let (s, c) = self.yaw_deg.to_radians().sin_cos();
+        let rel = pos - self.pos;
+        let local = Vec3::new(rel.x * c + rel.y * s, -rel.x * s + rel.y * c, rel.z);
+        for &(mins, maxs) in &self.solid_boxes {
+            let closest_local = local.clamp(mins, maxs);
+            let dist_sq = closest_local.distance_squared(local);
+            if dist_sq < best_dist_sq {
+                best_dist_sq = dist_sq;
+                best_pt = self.pos
+                    + Vec3::new(
+                        closest_local.x * c - closest_local.y * s,
+                        closest_local.x * s + closest_local.y * c,
+                        closest_local.z,
+                    );
+            }
+        }
+        best_pt
+    }
 }
 
 impl MapObjectives {
@@ -1538,8 +1588,12 @@ impl MapObjectives {
                     self.can_destroy(i, EntityTeam::Allies, false),
                 ];
                 (buildable_by != EntityTeam::Neutral || destroyable_by.contains(&true)).then(|| {
+                    let def = &self.objectives[i].def;
                     BotMapObjective {
-                        pos: self.objectives[i].def.origin,
+                        pos: def.origin,
+                        radius: def.radius,
+                        yaw_deg: def.yaw_deg,
+                        solid_boxes: def.solid_boxes.clone(),
                         buildable_by,
                         destroyable_by,
                     }

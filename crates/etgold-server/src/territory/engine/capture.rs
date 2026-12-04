@@ -48,7 +48,12 @@ impl TerritoryEngine {
         if old_owner != owner {
             self.destroy_forward_spawns_in_region_not_owned_by(region_idx, owner);
         }
-        let supply_changed = self.recompute_supply(true);
+        let owner_changed: &[usize] = if old_owner != owner {
+            &[region_idx]
+        } else {
+            &[]
+        };
+        let supply_changed = self.recompute_supply(true, owner_changed);
         if old_owner != owner || pt_changed || supply_changed {
             self.mark_discrete_dirty();
         }
@@ -94,9 +99,9 @@ impl TerritoryEngine {
         server_time_ms: i32,
         dt_sec: f32,
         players: &[PlayerPresence],
-    ) -> (bool, Option<EntityTeam>, bool, bool) {
+    ) -> (Vec<usize>, Option<EntityTeam>, bool, bool) {
         let region_count = self.regions.len();
-        let mut any_region_flipped = false;
+        let mut flipped_regions = Vec::new();
         let mut enemy_hq_winner: Option<EntityTeam> = None;
         let mut discrete_changed = false;
         let mut smooth_changed = false;
@@ -188,7 +193,7 @@ impl TerritoryEngine {
             ) && new_owner != current_region_owner
             {
                 self.regions[r_idx].owner = new_owner;
-                any_region_flipped = true;
+                flipped_regions.push(r_idx);
                 discrete_changed = true;
                 self.destroy_forward_spawns_in_region_not_owned_by(r_idx, new_owner);
                 self.events.push(TerritoryEvent::RegionOwnerChanged {
@@ -212,7 +217,7 @@ impl TerritoryEngine {
         }
 
         (
-            any_region_flipped,
+            flipped_regions,
             enemy_hq_winner,
             discrete_changed,
             smooth_changed,
