@@ -797,8 +797,7 @@ fn read_primitive(
         || vec![Vec2::ZERO; count],
         |t| t.into_f32().map(Vec2::from).collect(),
     );
-    let colors: Option<Vec<[f32; 4]>> =
-        reader.read_colors(0).map(|c| c.into_rgba_f32().collect());
+    let colors: Option<Vec<[f32; 4]>> = reader.read_colors(0).map(|c| c.into_rgba_f32().collect());
     let mut indices: Vec<u32> = match reader.read_indices() {
         Some(it) => it.into_u32().collect(),
         None => (0..count as u32).collect(),

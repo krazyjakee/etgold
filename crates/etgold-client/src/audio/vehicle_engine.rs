@@ -33,21 +33,18 @@ use etgold_physics::{VehicleType, shortest_deg_delta, vehicle_spec};
 
 pub use model::{
     EngineAudioModel, EngineMixOutput, EngineTickInput, EngineTuning, NATIVE_VEHICLE_ENGINE_RANGE,
-    SOUND_TANK_IDLE, SOUND_TANK_MOVE, SOUND_TANK_REVDOWN, SOUND_TANK_REVUP,
-    SOUND_TANK_TURRET_SPIN, SOUND_TANK_TURRET_START, SOUND_TANK_TURRET_STOP, SOUND_TRUCK_IDLE,
-    SOUND_TRUCK_MOVE, SOUND_TRUCK_REVDOWN, SOUND_TRUCK_REVUP, SOUND_VEHICLE_SUSPENSION_THUMP,
-    SUSPENSION_THUMP_RANGE, SuspensionThumpModel, TURRET_AUDIO_RANGE, TurretAudioModel,
-    TurretAudioOutput, VehicleAudioArchetype, VehicleLoopSpec, VehicleRevCue,
-    classify_vehicle_engine_loop, classify_vehicle_rev_cue, doppler_pitch_factor,
-    is_vehicle_engine_loop_path,
+    SOUND_TANK_IDLE, SOUND_TANK_MOVE, SOUND_TANK_REVDOWN, SOUND_TANK_REVUP, SOUND_TANK_TURRET_SPIN,
+    SOUND_TANK_TURRET_START, SOUND_TANK_TURRET_STOP, SOUND_TRUCK_IDLE, SOUND_TRUCK_MOVE,
+    SOUND_TRUCK_REVDOWN, SOUND_TRUCK_REVUP, SOUND_VEHICLE_SUSPENSION_THUMP, SUSPENSION_THUMP_RANGE,
+    SuspensionThumpModel, TURRET_AUDIO_RANGE, TurretAudioModel, TurretAudioOutput,
+    VehicleAudioArchetype, VehicleLoopSpec, VehicleRevCue, classify_vehicle_engine_loop,
+    classify_vehicle_rev_cue, doppler_pitch_factor, is_vehicle_engine_loop_path,
 };
 
-use crate::audio::buses::{
-    EffectsSpatialPool, linear_to_seedling_volume, spatial_sample_priority,
-};
+use crate::audio::buses::{EffectsSpatialPool, linear_to_seedling_volume, spatial_sample_priority};
 use crate::audio::channels::{
-    NO_MUFFLE_CUTOFF_HZ, audible_cutoff_distance, effective_range,
-    et_vehicle_distance_attenuation, et_vehicle_spatial_node,
+    NO_MUFFLE_CUTOFF_HZ, audible_cutoff_distance, effective_range, et_vehicle_distance_attenuation,
+    et_vehicle_spatial_node,
 };
 use crate::audio::playback::{EmitterMuffleCutoff, SoundLoader, despawn_sound};
 use crate::audio::scripts::AudioRng;
@@ -650,9 +647,7 @@ pub fn update_vehicle_engine_audio(
             .map(|e| e.origin)
             .filter(|o| o.is_finite())
             .unwrap_or(obs.origin_et);
-        let hull_yaw = interp
-            .map(|e| e.angles.y)
-            .filter(|y| y.is_finite());
+        let hull_yaw = interp.map(|e| e.angles.y).filter(|y| y.is_finite());
 
         samples.push(FrameVehicleSample {
             key: VehicleAudioKey::Classic(ent_num),
@@ -812,7 +807,11 @@ pub fn update_vehicle_engine_audio(
                 &mut loader,
                 path,
                 pos_bevy,
-                0.78 * if sample.enclosed_first_person { 0.8 } else { 1.0 },
+                0.78 * if sample.enclosed_first_person {
+                    0.8
+                } else {
+                    1.0
+                },
                 sample.range,
                 mix.panning_threshold,
                 mix.muffle_cutoff_hz,
@@ -827,7 +826,11 @@ pub fn update_vehicle_engine_audio(
                 &mut loader,
                 path,
                 pos_bevy,
-                0.75 * if sample.enclosed_first_person { 0.8 } else { 1.0 },
+                0.75 * if sample.enclosed_first_person {
+                    0.8
+                } else {
+                    1.0
+                },
                 sample.range,
                 mix.panning_threshold,
                 mix.muffle_cutoff_hz,
@@ -866,7 +869,9 @@ pub fn update_vehicle_engine_audio(
         // Suspension landing/bump thump (Native vehicles).
         if let Some(vel_z) = sample.vel_z
             && let Some((thump_gain, thump_speed)) =
-                entry.thump.tick(dt, vel_z, !sample.destroyed && !teleported)
+                entry
+                    .thump
+                    .tick(dt, vel_z, !sample.destroyed && !teleported)
         {
             spawn_vehicle_oneshot(
                 &mut commands,
@@ -1207,4 +1212,3 @@ fn sync_turret_emitters(
         }
     }
 }
-

@@ -686,9 +686,8 @@ fn validate_world_sun(sun: &WorldSunSpec) -> Result<(), String> {
         if !direction.iter().all(|v| v.is_finite()) {
             return Err("[world.sun] direction must be finite".to_owned());
         }
-        let len_sq = direction[0] * direction[0]
-            + direction[1] * direction[1]
-            + direction[2] * direction[2];
+        let len_sq =
+            direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2];
         if len_sq <= 1e-12 {
             return Err("[world.sun] direction must be non-zero".to_owned());
         }

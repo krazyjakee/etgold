@@ -3080,7 +3080,11 @@ fn spawn_lod_group(
             ec.insert(range.clone());
         }
         if let Some(sway) = meshes.get(mesh).and_then(VisualLabFoliageSway::from_mesh) {
-            ec.insert((sway.padded_aabb(), bevy::camera::visibility::NoAutoAabb, sway));
+            ec.insert((
+                sway.padded_aabb(),
+                bevy::camera::visibility::NoAutoAabb,
+                sway,
+            ));
         }
         return ec.id();
     }

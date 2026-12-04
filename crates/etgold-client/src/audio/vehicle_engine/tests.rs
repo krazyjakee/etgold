@@ -2,7 +2,11 @@ use super::*;
 use crate::audio::cache::SoundCache;
 use crate::audio::channels::SOUND_RANGE_DEFAULT;
 
-fn tick_steps(model: &mut EngineAudioModel, steps: usize, input: EngineTickInput) -> EngineMixOutput {
+fn tick_steps(
+    model: &mut EngineAudioModel,
+    steps: usize,
+    input: EngineTickInput,
+) -> EngineMixOutput {
     let mut out = model.tick(input);
     for _ in 1..steps {
         out = model.tick(input);
@@ -12,8 +16,8 @@ fn tick_steps(model: &mut EngineAudioModel, steps: usize, input: EngineTickInput
 
 #[test]
 fn classifies_stock_and_custom_vehicle_engine_loops_and_ignores_non_engine_cues() {
-    let tank_idle = classify_vehicle_engine_loop("sound/vehicles/tank/tank_idle.wav")
-        .expect("stock tank idle");
+    let tank_idle =
+        classify_vehicle_engine_loop("sound/vehicles/tank/tank_idle.wav").expect("stock tank idle");
     assert_eq!(tank_idle.archetype, VehicleAudioArchetype::Tank);
     assert_eq!(tank_idle.idle_path, SOUND_TANK_IDLE);
     assert_eq!(tank_idle.move_path.as_deref(), Some(SOUND_TANK_MOVE));
@@ -191,7 +195,10 @@ fn crossfades_idle_to_move_responds_to_tank_pivot_and_shifts_truck_gears() {
         });
         max_gear = max_gear.max(truck.gear());
     }
-    assert_eq!(max_gear, 3, "truck should shift through all 4 gears (0..=3)");
+    assert_eq!(
+        max_gear, 3,
+        "truck should shift through all 4 gears (0..=3)"
+    );
 }
 
 #[test]
