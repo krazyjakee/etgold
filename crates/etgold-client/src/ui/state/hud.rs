@@ -259,6 +259,8 @@ pub struct HudFeedback {
     pub playing: bool,
     /// Warmup (`GS_WARMUP` / `GS_WAITING_FOR_PLAYERS`) or countdown (`GS_WARMUP_COUNTDOWN`).
     pub warmup: bool,
+    /// `gamestate == GS_WAITING_FOR_PLAYERS`.
+    pub waiting_for_players: bool,
     /// Seconds left in the warmup countdown (`CS_WARMUP`), if running.
     pub warmup_countdown_secs: Option<u32>,
     /// `cg.time - cgs.levelStartTime` in ms.

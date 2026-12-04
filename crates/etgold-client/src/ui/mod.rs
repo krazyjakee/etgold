@@ -565,10 +565,12 @@ fn dispatch_ui_console_commands_system(
     screen: Res<State<UiScreen>>,
     mut next_screen: ResMut<NextState<UiScreen>>,
     mut overlays: ResMut<UiOverlays>,
+    debriefing: Option<Res<debriefing::DebriefingState>>,
     mut console: ResMut<ConsoleState>,
     mut hud: ResMut<HudViewModel>,
     mut app_exit: MessageWriter<AppExit>,
 ) {
+    let in_intermission = debriefing.as_deref().is_some_and(|d| d.intermission);
     for ev in cmd_reader.read() {
         let in_game = *screen.get() == UiScreen::InGame;
         match ev.name().as_str() {
@@ -579,7 +581,7 @@ fn dispatch_ui_console_commands_system(
                 }
             }
             "openlimbomenu" => {
-                if in_game {
+                if in_game && !in_intermission {
                     overlays.show_limbo = !overlays.show_limbo;
                     if overlays.show_limbo {
                         overlays.show_join_flow = false;
@@ -587,7 +589,7 @@ fn dispatch_ui_console_commands_system(
                 }
             }
             "+scores" => {
-                if in_game {
+                if in_game && !in_intermission {
                     overlays.show_scoreboard = true;
                 }
             }

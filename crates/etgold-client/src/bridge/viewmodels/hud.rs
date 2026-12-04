@@ -158,6 +158,7 @@ pub fn apply_feedback_state(
         info.game_state,
         GameStateKind::Warmup | GameStateKind::WarmupCountdown | GameStateKind::WaitingForPlayers
     );
+    fb.waiting_for_players = info.game_state == GameStateKind::WaitingForPlayers;
     fb.warmup_countdown_secs = (info.game_state == GameStateKind::WarmupCountdown
         && info.warmup_end_time_ms > server_time_ms)
         .then(|| ceil_secs(info.warmup_end_time_ms - server_time_ms));

@@ -1,28 +1,66 @@
-//! Diegetic 3D Territory / Frontline / Conquest capture-point flagpoles, animated cloth banners,
-//! and weathered perimeter boundary stakes (#164).
+//! Diegetic 3D Territory / Frontline / Conquest capture-point flagpoles, animated stock W:ET
+//! cloth flags, and weathered perimeter boundary stakes (#164).
+//!
+//! Reuses the original W:ET multiplayer flagpole model
+//! (`models/multiplayer/flagpole/flagpole.md3`) and its scripted team flag shaders
+//! (`american` / `german` / `flagpole`) from the mounted VFS, falling back gracefully to a
+//! simple procedural pole when stock game assets are unavailable.
 //!
 //! All [`etgold_cgame::CapturePointView`] origins arrive in native id Tech 3 right-handed **Z-up**
 //! Quake units (`glam::Vec3`) and are converted to Bevy **Y-up** strictly through
 //! [`crate::render::coords::et_to_bevy_pos`].
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use bevy::asset::RenderAssetUsages;
+use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::NoAutoAabb;
 use bevy::prelude::*;
 use etgold_cgame::Team as CgTeam;
+use etgold_models::Md3Model;
+use etgold_physics::{ClipMap, MASK_SOLID};
 
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
+use crate::render::bsp_loader::MapVfsResource;
 use crate::render::coords::et_to_bevy_pos;
+use crate::render::material::{ModelMaterialCache, Q3EnhancedMaterial};
+use crate::render::models::{
+    ModelMaterial, Q3ModelAssetCtx, Q3ModelAssetParams, evaluated_mesh_to_bevy_mesh_with_options,
+    md3_parts_q3_custom, update_bevy_mesh_positions_normals_in_place,
+};
 
-/// Total flagpole height in Quake units (~3.65 m, grounded at capture-point origin).
+/// Original W:ET capture-and-hold flagpole model (`pak0.pk3`).
+pub const STOCK_FLAGPOLE_MODEL: &str = "models/multiplayer/flagpole/flagpole.md3";
+
+/// Stock `flagpole.md3` animation frame ranges (matching `CG_Trap` `multi_flagpoleAnims`).
+const AXIS_RISE_FIRST: usize = 1;
+const AXIS_RISE_LAST: usize = 15;
+const AXIS_WAVE_FIRST: usize = 20;
+const AXIS_WAVE_COUNT: usize = 211;
+const ALLIES_RISE_FIRST: usize = 491;
+const ALLIES_RISE_LAST: usize = 505;
+const ALLIES_WAVE_FIRST: usize = 255;
+const ALLIES_WAVE_COUNT: usize = 211;
+/// Stock `multi_flagpoleAnims` playback rate (15 fps).
+const FLAG_WAVE_FPS: f32 = 15.0;
+/// Quantization buckets for `backlerp` vertex re-uploads (matches `VertexModelInstance`).
+const FLAG_BACKLERP_STEPS: f32 = 6.0;
+/// Capture percentage threshold below which the flagpole displays bare metal (no flag raised).
+const FLAG_VISIBLE_MIN_PCT: f32 = 0.5;
+/// Capture percentage threshold at or above which the flag plays its full waving loop at the top.
+const FLAG_FULL_PCT: f32 = 99.5;
+
+/// Total fallback flagpole height in Quake units (~3.65 m, grounded at capture-point origin).
 pub const POLE_HEIGHT: f32 = 144.0;
-/// Banner vertical height (local Bevy +Y) at `0%` capture progress.
+/// Fallback banner vertical height (local Bevy +Y) at `0%` capture progress.
 pub const BANNER_MIN_Y: f32 = 28.0;
-/// Banner vertical height (local Bevy +Y) at `100%` capture progress.
+/// Fallback banner vertical height (local Bevy +Y) at `100%` capture progress.
 pub const BANNER_MAX_Y: f32 = 122.0;
-/// Horizontal cloth banner length extending from the pole (Quake units).
+/// Fallback horizontal cloth banner length extending from the pole (Quake units).
 const BANNER_LENGTH: f32 = 46.0;
-/// Cloth banner height (Quake units).
+/// Fallback cloth banner height (Quake units).
 const BANNER_HEIGHT: f32 = 26.0;
 /// Height of low-profile weathered perimeter stakes marking the capture radius.
 const STAKE_HEIGHT: f32 = 22.0;
@@ -54,7 +92,7 @@ pub fn capture_point_world_pos(origin_et: glam::Vec3) -> Vec3 {
     et_to_bevy_pos(origin_et)
 }
 
-/// Computes the local Bevy `+Y` height of the cloth banner along the flagpole for a
+/// Computes the local Bevy `+Y` height of the fallback cloth banner along the flagpole for a
 /// time-interpolated capture percentage (`0.0..=100.0`).
 #[must_use]
 pub fn banner_height_for_progress(progress_pct: f32) -> f32 {
@@ -66,8 +104,7 @@ pub fn banner_height_for_progress(progress_pct: f32) -> f32 {
     BANNER_MIN_Y + (BANNER_MAX_Y - BANNER_MIN_Y) * frac
 }
 
-/// Resolves which faction cloth color the flagpole banner should display (`Axis` crimson, `Allies`
-/// tactical blue, or `Free` weathered neutral khaki).
+/// Resolves which faction cloth banner the flagpole should display (`Axis`, `Allies`, or `Free`).
 #[must_use]
 pub const fn capture_point_banner_team(
     owner: CgTeam,
@@ -80,6 +117,91 @@ pub const fn capture_point_banner_team(
         owner
     } else {
         CgTeam::Free
+    }
+}
+
+/// Resolves `(old_frame, frame, backlerp)` for the stock `flagpole.md3` model given the active
+/// banner team, capture progress (`0.0..=100.0`), elapsed clock `now_secs`, and per-flag phase.
+///
+/// - `progress_pct <= 0.5` or neutral team: idle bare-pole frame `(0, 0, 0.0)`.
+/// - `0.5 < progress_pct < 99.5`: smoothly interpolates across the stock rising frames
+///   (`1..=15` Axis, `491..=505` Allies) so the flag climbs and lowers directly with capture
+///   progress.
+/// - `progress_pct >= 99.5`: loops smoothly across the stock raised waving frames
+///   (`20..=230` Axis, `255..=465` Allies) at 15 fps.
+#[must_use]
+pub fn flagpole_frame_for_state(
+    team: CgTeam,
+    progress_pct: f32,
+    now_secs: f32,
+    phase: f32,
+) -> (usize, usize, f32) {
+    let pct = if progress_pct.is_finite() {
+        progress_pct.clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    if pct <= FLAG_VISIBLE_MIN_PCT || !matches!(team, CgTeam::Axis | CgTeam::Allies) {
+        return (0, 0, 0.0);
+    }
+
+    let (rise_first, rise_last, wave_first, wave_count) = match team {
+        CgTeam::Axis => (
+            AXIS_RISE_FIRST,
+            AXIS_RISE_LAST,
+            AXIS_WAVE_FIRST,
+            AXIS_WAVE_COUNT,
+        ),
+        CgTeam::Allies => (
+            ALLIES_RISE_FIRST,
+            ALLIES_RISE_LAST,
+            ALLIES_WAVE_FIRST,
+            ALLIES_WAVE_COUNT,
+        ),
+        _ => return (0, 0, 0.0),
+    };
+
+    if pct >= FLAG_FULL_PCT {
+        let t = (now_secs.max(0.0) * FLAG_WAVE_FPS + phase * 17.0).rem_euclid(wave_count as f32);
+        let idx = (t.floor() as usize) % wave_count;
+        let next = (idx + 1) % wave_count;
+        let backlerp = (1.0 - t.fract()).clamp(0.0, 1.0);
+        return (wave_first + idx, wave_first + next, backlerp);
+    }
+
+    let span = (rise_last - rise_first) as f32;
+    let pos = (pct / 100.0) * span;
+    let offset = (pos.floor() as usize).min(rise_last - rise_first);
+    let f0 = rise_first + offset;
+    let f1 = (f0 + 1).min(rise_last);
+    let backlerp = if f0 == f1 {
+        0.0
+    } else {
+        (1.0 - pos.fract()).clamp(0.0, 1.0)
+    };
+    (f0, f1, backlerp)
+}
+
+/// Trace straight down in ET Z-up space to find the ground elevation near `(x, y, ref_z)`.
+/// Returns `ref_z` unchanged if no clipmap is loaded or no solid surface is within range.
+fn ground_z_at(clip: Option<&ClipMap>, x: f32, y: f32, ref_z: f32) -> f32 {
+    let Some(clip) = clip else {
+        return ref_z;
+    };
+    let start = glam::Vec3::new(x, y, ref_z + 192.0);
+    let end = glam::Vec3::new(x, y, ref_z - 512.0);
+    let tr = clip.box_trace(
+        start,
+        end,
+        glam::Vec3::ZERO,
+        glam::Vec3::ZERO,
+        0,
+        MASK_SOLID,
+    );
+    if !tr.start_solid && tr.fraction < 1.0 && tr.end_pos.z.is_finite() {
+        tr.end_pos.z
+    } else {
+        ref_z
     }
 }
 
@@ -99,7 +221,111 @@ pub fn perimeter_stake_offsets(radius: f32) -> [Vec3; PERIMETER_STAKE_COUNT] {
     })
 }
 
-pub struct CapturePointVisualAssets {
+/// Grounded local Bevy Y-up offsets for each perimeter stake around `root_origin_et`, snapping
+/// each stake individually to the clipmap/terrain surface and sinking its base slightly so stakes
+/// never float on sloped ground.
+fn grounded_perimeter_stake_offsets(
+    clip: Option<&ClipMap>,
+    root_origin_et: glam::Vec3,
+    radius: f32,
+) -> [Vec3; PERIMETER_STAKE_COUNT] {
+    let base = perimeter_stake_offsets(radius);
+    if clip.is_none() {
+        return base;
+    }
+    std::array::from_fn(|i| {
+        let off = base[i];
+        // Bevy `(x, y, z)` <-> ET `(x, -z, y)`.
+        let stake_et_x = root_origin_et.x + off.x;
+        let stake_et_y = root_origin_et.y - off.z;
+        let ground_z = ground_z_at(clip, stake_et_x, stake_et_y, root_origin_et.z);
+        // Sink stake 3u into the ground so its bottom never hovers on terrain slopes.
+        let local_y = (ground_z - root_origin_et.z) + STAKE_HEIGHT * 0.5 - 3.0;
+        Vec3::new(off.x, local_y, off.z)
+    })
+}
+
+/// Cached stock W:ET `flagpole.md3` surfaces and resolved Q3 materials.
+struct StockFlagpoleAssets {
+    model: Arc<Md3Model>,
+    /// Static metal pole surfaces shared across all capture points.
+    pole_parts: Vec<(Handle<Mesh>, ModelMaterial)>,
+    /// Axis flag surface index and shared Q3 material template.
+    axis_flag: Option<(usize, ModelMaterial)>,
+    /// Allies flag surface index and shared Q3 material template.
+    allies_flag: Option<(usize, ModelMaterial)>,
+}
+
+impl StockFlagpoleAssets {
+    fn try_load(vfs: &MapVfsResource, ctx: &mut Q3ModelAssetCtx<'_>) -> Option<Self> {
+        let model = Md3Model::load_from_vfs(&vfs.vfs, STOCK_FLAGPOLE_MODEL).ok()?;
+        let parts = md3_parts_q3_custom(&model, 0, None, None, ctx);
+        if parts.is_empty() {
+            return None;
+        }
+        let mut pole_parts = Vec::new();
+        let mut axis_flag = None;
+        let mut allies_flag = None;
+
+        for (surf_idx, mesh, material) in parts {
+            let sname = model
+                .surfaces
+                .get(surf_idx)
+                .map_or("", |s| s.name.as_str())
+                .to_ascii_lowercase();
+            let shader = model
+                .resolve_shader(surf_idx, None)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if sname.contains("american") || shader.contains("american") {
+                allies_flag = Some((surf_idx, material));
+            } else if sname.contains("nazi")
+                || sname.contains("german")
+                || shader.contains("german")
+            {
+                axis_flag = Some((surf_idx, material));
+            } else {
+                pole_parts.push((mesh, material));
+            }
+        }
+
+        if pole_parts.is_empty() && axis_flag.is_none() && allies_flag.is_none() {
+            return None;
+        }
+        Some(Self {
+            model: Arc::new(model),
+            pole_parts,
+            axis_flag,
+            allies_flag,
+        })
+    }
+
+    fn build_flag_mesh(
+        &self,
+        surf_idx: usize,
+        initial_frame: usize,
+        material: &ModelMaterial,
+        meshes: &mut Assets<Mesh>,
+        std_mats: &Assets<StandardMaterial>,
+        q3_mats: &Assets<Q3EnhancedMaterial>,
+    ) -> Option<Handle<Mesh>> {
+        let surface = self.model.surfaces.get(surf_idx)?;
+        let f = initial_frame.min(surface.num_frames.saturating_sub(1));
+        let eval = self.model.evaluate_surface(surf_idx, f, f, 0.0).ok()?;
+        let needs_tangents = material.needs_tangents(std_mats, q3_mats);
+        let mesh = evaluated_mesh_to_bevy_mesh_with_options(
+            &eval,
+            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+            true,
+            needs_tangents,
+        );
+        Some(meshes.add(mesh))
+    }
+}
+
+/// Procedural fallback assets used only when `pak0.pk3` / `flagpole.md3` is unavailable, plus the
+/// shared perimeter boundary stake geometry.
+pub struct CapturePointFallbackAssets {
     pole_mesh: Handle<Mesh>,
     finial_mesh: Handle<Mesh>,
     base_mesh: Handle<Mesh>,
@@ -113,7 +339,7 @@ pub struct CapturePointVisualAssets {
     neutral_mat: Handle<StandardMaterial>,
 }
 
-impl CapturePointVisualAssets {
+impl CapturePointFallbackAssets {
     fn create(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) -> Self {
         let cloth_mat = |color: Color| StandardMaterial {
             base_color: color,
@@ -162,27 +388,58 @@ impl CapturePointVisualAssets {
     }
 }
 
-pub struct SpawnedCapturePoint {
-    root: Entity,
-    banner: Entity,
-    origin_et: glam::Vec3,
-    radius: f32,
-    banner_team: CgTeam,
+/// Local asset cache owned by [`sync_capture_point_flags_system`].
+#[derive(Default)]
+pub struct CapturePointAssetCache {
+    fallback: Option<CapturePointFallbackAssets>,
+    stock_vfs_key: Option<usize>,
+    stock: Option<StockFlagpoleAssets>,
+    positions_scratch: Vec<glam::Vec3>,
+    normals_scratch: Vec<glam::Vec3>,
 }
 
-/// Spawns, reconciles, and animates diegetic 3D capture-point flagpoles and weathered perimeter
-/// stakes from `CGameState::territory.capture_points()`.
+enum SpawnedFlagVisual {
+    Stock {
+        axis_entity: Option<(Entity, usize, Handle<Mesh>)>,
+        allies_entity: Option<(Entity, usize, Handle<Mesh>)>,
+        last_key: Option<(CgTeam, usize, usize, u16)>,
+    },
+    Fallback {
+        banner: Entity,
+        banner_team: CgTeam,
+    },
+}
+
+pub struct SpawnedCapturePoint {
+    root: Entity,
+    origin_et: glam::Vec3,
+    radius: f32,
+    using_stock: bool,
+    grounded: bool,
+    visual: SpawnedFlagVisual,
+}
+
+/// Generous local AABB (Bevy Y-up) covering every raised/waving pose of `flagpole.md3`.
+fn stock_flag_aabb() -> Aabb {
+    Aabb::from_min_max(Vec3::new(-72.0, -48.0, -72.0), Vec3::new(72.0, 156.0, 72.0))
+}
+
+/// Spawns, reconciles, and animates diegetic 3D capture-point flagpoles (reusing the stock W:ET
+/// `models/multiplayer/flagpole/flagpole.md3` when VFS assets are available) and weathered
+/// perimeter stakes from `CGameState::territory.capture_points()`.
 #[allow(clippy::too_many_arguments)]
 pub fn sync_capture_point_flags_system(
     mut commands: Commands,
     session: Option<Res<ClientGameSession>>,
     frame: Option<Res<LiveFrame>>,
     time: Option<Res<Time<Real>>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut assets: Local<Option<CapturePointVisualAssets>>,
+    vfs: Option<Res<MapVfsResource>>,
+    mut model_assets: Q3ModelAssetParams,
+    mut mat_cache: Option<ResMut<ModelMaterialCache>>,
+    mut cache: Local<CapturePointAssetCache>,
     mut spawned: Local<HashMap<(usize, usize), SpawnedCapturePoint>>,
     mut transforms: Query<&mut Transform>,
+    mut visibilities: Query<&mut Visibility>,
     mut mat_handles: Query<&mut MeshMaterial3d<StandardMaterial>>,
 ) {
     let active_frame = frame.as_deref().filter(|f| f.active);
@@ -210,17 +467,35 @@ pub fn sync_capture_point_flags_system(
         return;
     }
 
-    let vis =
-        assets.get_or_insert_with(|| CapturePointVisualAssets::create(&mut meshes, &mut materials));
-
-    // Despawn capture points that disappeared or moved/resized (e.g. map change).
-    spawned.retain(|&(r_idx, p_idx), entry| {
-        let still_matches = points.iter().any(|pt| {
-            pt.region_index == r_idx
-                && pt.point_index == p_idx
-                && pt.origin.distance_squared(entry.origin_et) < 1.0
-                && (pt.radius - entry.radius).abs() < 1.0
+    // Load or refresh stock `flagpole.md3` whenever `MapVfsResource` becomes available or changes.
+    let vfs_key = vfs.as_deref().map(|v| Arc::as_ptr(&v.vfs) as usize);
+    if cache.stock_vfs_key != vfs_key {
+        cache.stock_vfs_key = vfs_key;
+        cache.stock = vfs.as_deref().and_then(|v| {
+            let mut ctx = model_assets.ctx(Some(v), mat_cache.as_deref_mut());
+            StockFlagpoleAssets::try_load(v, &mut ctx)
         });
+    }
+    let has_stock = cache.stock.is_some();
+
+    let fallback = cache.fallback.get_or_insert_with(|| {
+        CapturePointFallbackAssets::create(&mut model_assets.meshes, &mut model_assets.materials)
+    });
+
+    let clip = session.as_deref().and_then(|s| s.link.clipmap.as_deref());
+    let has_clip = clip.is_some();
+
+    // Despawn capture points that disappeared, moved/resized, can upgrade to the stock model,
+    // or can now snap cleanly to terrain once collision loads.
+    spawned.retain(|&(r_idx, p_idx), entry| {
+        let still_matches = entry.using_stock == has_stock
+            && (!has_clip || entry.grounded)
+            && points.iter().any(|pt| {
+                pt.region_index == r_idx
+                    && pt.point_index == p_idx
+                    && pt.origin.distance_squared(entry.origin_et) < 1.0
+                    && (pt.radius - entry.radius).abs() < 1.0
+            });
         if !still_matches {
             commands.entity(entry.root).try_despawn();
         }
@@ -235,31 +510,123 @@ pub fn sync_capture_point_flags_system(
         }
         let key = (pt.region_index, pt.point_index);
         let pct = pt.predicted_progress_pct(live_frame.cg_time_ms);
-        let banner_y = banner_height_for_progress(pct);
         let banner_team = capture_point_banner_team(pt.owner, pt.capturing_team, pct);
         let phase = (pt.region_index as f32 * 1.37) + (pt.point_index as f32 * 0.83);
-        let flutter_yaw = (now_secs * 2.4 + phase).sin() * 0.085;
 
         if let Some(entry) = spawned.get_mut(&key) {
-            if let Ok(mut tf) = transforms.get_mut(entry.banner) {
-                let half_len = BANNER_LENGTH * 0.5 + 2.2;
-                tf.translation = Vec3::new(
-                    half_len * flutter_yaw.cos(),
-                    banner_y,
-                    -half_len * flutter_yaw.sin(),
-                );
-                tf.rotation = Quat::from_rotation_y(flutter_yaw);
-            }
-            if entry.banner_team != banner_team {
-                entry.banner_team = banner_team;
-                if let Ok(mut mat) = mat_handles.get_mut(entry.banner) {
-                    mat.0 = vis.banner_material(banner_team);
+            match &mut entry.visual {
+                SpawnedFlagVisual::Stock {
+                    axis_entity,
+                    allies_entity,
+                    last_key,
+                } => {
+                    if let Some(stock) = cache.stock.as_ref() {
+                        let show_axis = banner_team == CgTeam::Axis && pct > FLAG_VISIBLE_MIN_PCT;
+                        let show_allies =
+                            banner_team == CgTeam::Allies && pct > FLAG_VISIBLE_MIN_PCT;
+                        if let Some((ent, _, _)) = axis_entity
+                            && let Ok(mut vis) = visibilities.get_mut(*ent)
+                        {
+                            *vis = if show_axis {
+                                Visibility::Inherited
+                            } else {
+                                Visibility::Hidden
+                            };
+                        }
+                        if let Some((ent, _, _)) = allies_entity
+                            && let Ok(mut vis) = visibilities.get_mut(*ent)
+                        {
+                            *vis = if show_allies {
+                                Visibility::Inherited
+                            } else {
+                                Visibility::Hidden
+                            };
+                        }
+
+                        let active_surf = if show_axis {
+                            axis_entity.as_ref().map(|(_, idx, h)| (*idx, h))
+                        } else if show_allies {
+                            allies_entity.as_ref().map(|(_, idx, h)| (*idx, h))
+                        } else {
+                            None
+                        };
+                        if let Some((surf_idx, mesh_handle)) = active_surf {
+                            let (f0, f1, backlerp) =
+                                flagpole_frame_for_state(banner_team, pct, now_secs, phase);
+                            let q = (backlerp * FLAG_BACKLERP_STEPS).round() as u16;
+                            let anim_key = if f0 == f1 || q == 0 {
+                                (banner_team, f1, f1, 0)
+                            } else {
+                                (banner_team, f0, f1, q)
+                            };
+                            if *last_key != Some(anim_key) {
+                                *last_key = Some(anim_key);
+                                let back = f32::from(anim_key.3) / FLAG_BACKLERP_STEPS;
+                                if let Some(surface) = stock.model.surfaces.get(surf_idx) {
+                                    let max_f = surface.num_frames.saturating_sub(1);
+                                    if stock
+                                        .model
+                                        .evaluate_surface_into(
+                                            surf_idx,
+                                            anim_key.1.min(max_f),
+                                            anim_key.2.min(max_f),
+                                            back,
+                                            &mut cache.positions_scratch,
+                                            &mut cache.normals_scratch,
+                                        )
+                                        .is_ok()
+                                        && let Some(mesh) = model_assets.meshes.get_mut(mesh_handle)
+                                    {
+                                        update_bevy_mesh_positions_normals_in_place(
+                                            mesh,
+                                            &cache.positions_scratch,
+                                            &cache.normals_scratch,
+                                        );
+                                    }
+                                }
+                            }
+                        } else {
+                            *last_key = None;
+                        }
+                    }
+                }
+                SpawnedFlagVisual::Fallback {
+                    banner,
+                    banner_team: prev_team,
+                } => {
+                    let banner_y = banner_height_for_progress(pct);
+                    let flutter_yaw = (now_secs * 2.4 + phase).sin() * 0.085;
+                    if let Ok(mut tf) = transforms.get_mut(*banner) {
+                        let half_len = BANNER_LENGTH * 0.5 + 2.2;
+                        tf.translation = Vec3::new(
+                            half_len * flutter_yaw.cos(),
+                            banner_y,
+                            -half_len * flutter_yaw.sin(),
+                        );
+                        tf.rotation = Quat::from_rotation_y(flutter_yaw);
+                    }
+                    if *prev_team != banner_team {
+                        *prev_team = banner_team;
+                        if let Ok(mut mat) = mat_handles.get_mut(*banner) {
+                            mat.0 = fallback.banner_material(banner_team);
+                        }
+                    }
                 }
             }
             continue;
         }
 
-        let world_pos = capture_point_world_pos(pt.origin);
+        let grounded_z = ground_z_at(clip, pt.origin.x, pt.origin.y, pt.origin.z);
+        let grounded_origin_et = glam::Vec3::new(
+            pt.origin.x,
+            pt.origin.y,
+            if has_clip {
+                grounded_z - 1.5
+            } else {
+                pt.origin.z
+            },
+        );
+        let world_pos = capture_point_world_pos(grounded_origin_et);
         let root = commands
             .spawn((
                 CapturePointFlagRoot {
@@ -271,46 +638,127 @@ pub fn sync_capture_point_flags_system(
             ))
             .id();
 
-        // Grounded base plinth.
-        commands.spawn((
-            Mesh3d(vis.base_mesh.clone()),
-            MeshMaterial3d(vis.pole_mat.clone()),
-            Transform::from_xyz(0.0, 3.0, 0.0),
-            ChildOf(root),
-        ));
-        // Vertical military flagpole.
-        commands.spawn((
-            Mesh3d(vis.pole_mesh.clone()),
-            MeshMaterial3d(vis.pole_mat.clone()),
-            Transform::from_xyz(0.0, POLE_HEIGHT * 0.5, 0.0),
-            ChildOf(root),
-        ));
-        // Brass top finial.
-        commands.spawn((
-            Mesh3d(vis.finial_mesh.clone()),
-            MeshMaterial3d(vis.finial_mat.clone()),
-            Transform::from_xyz(0.0, POLE_HEIGHT + 2.0, 0.0),
-            ChildOf(root),
-        ));
-        // Animated cloth banner raising/lowering with capture progress.
-        let banner = commands
-            .spawn((
-                CapturePointBanner {
-                    region_index: pt.region_index,
-                    point_index: pt.point_index,
-                },
-                Mesh3d(vis.banner_mesh.clone()),
-                MeshMaterial3d(vis.banner_material(banner_team)),
-                Transform::from_xyz(BANNER_LENGTH * 0.5 + 2.2, banner_y, 0.0),
-                ChildOf(root),
-            ))
-            .id();
+        let visual = if let Some(stock) = cache.stock.as_ref() {
+            // Original W:ET `models/multiplayer/flagpole/flagpole.md3`:
+            // shared static pole + per-point animated Axis/Allies cloth surfaces.
+            for (pole_mesh, pole_mat) in &stock.pole_parts {
+                pole_mat.spawn_mesh(&mut commands, pole_mesh.clone(), Transform::IDENTITY, root);
+            }
 
-        // Subtle low-profile weathered perimeter stakes around the capture radius.
-        for offset in perimeter_stake_offsets(pt.radius) {
+            let show_axis = banner_team == CgTeam::Axis && pct > FLAG_VISIBLE_MIN_PCT;
+            let show_allies = banner_team == CgTeam::Allies && pct > FLAG_VISIBLE_MIN_PCT;
+            let (_, init_frame, _) = flagpole_frame_for_state(banner_team, pct, now_secs, phase);
+
+            let axis_entity = stock.axis_flag.as_ref().and_then(|(surf_idx, mat)| {
+                let mesh = stock.build_flag_mesh(
+                    *surf_idx,
+                    if show_axis {
+                        init_frame
+                    } else {
+                        AXIS_WAVE_FIRST
+                    },
+                    mat,
+                    &mut model_assets.meshes,
+                    &model_assets.materials,
+                    &model_assets.q3_materials,
+                )?;
+                let mut ec = mat.spawn_mesh(&mut commands, mesh.clone(), Transform::IDENTITY, root);
+                ec.insert((
+                    CapturePointBanner {
+                        region_index: pt.region_index,
+                        point_index: pt.point_index,
+                    },
+                    stock_flag_aabb(),
+                    NoAutoAabb,
+                    if show_axis {
+                        Visibility::Inherited
+                    } else {
+                        Visibility::Hidden
+                    },
+                ));
+                Some((ec.id(), *surf_idx, mesh))
+            });
+
+            let allies_entity = stock.allies_flag.as_ref().and_then(|(surf_idx, mat)| {
+                let mesh = stock.build_flag_mesh(
+                    *surf_idx,
+                    if show_allies {
+                        init_frame
+                    } else {
+                        ALLIES_WAVE_FIRST
+                    },
+                    mat,
+                    &mut model_assets.meshes,
+                    &model_assets.materials,
+                    &model_assets.q3_materials,
+                )?;
+                let mut ec = mat.spawn_mesh(&mut commands, mesh.clone(), Transform::IDENTITY, root);
+                ec.insert((
+                    CapturePointBanner {
+                        region_index: pt.region_index,
+                        point_index: pt.point_index,
+                    },
+                    stock_flag_aabb(),
+                    NoAutoAabb,
+                    if show_allies {
+                        Visibility::Inherited
+                    } else {
+                        Visibility::Hidden
+                    },
+                ));
+                Some((ec.id(), *surf_idx, mesh))
+            });
+
+            SpawnedFlagVisual::Stock {
+                axis_entity,
+                allies_entity,
+                last_key: None,
+            }
+        } else {
+            // Graceful procedural fallback when stock `pak0.pk3` is absent.
+            let banner_y = banner_height_for_progress(pct);
             commands.spawn((
-                Mesh3d(vis.stake_mesh.clone()),
-                MeshMaterial3d(vis.stake_mat.clone()),
+                Mesh3d(fallback.base_mesh.clone()),
+                MeshMaterial3d(fallback.pole_mat.clone()),
+                Transform::from_xyz(0.0, 3.0, 0.0),
+                ChildOf(root),
+            ));
+            commands.spawn((
+                Mesh3d(fallback.pole_mesh.clone()),
+                MeshMaterial3d(fallback.pole_mat.clone()),
+                Transform::from_xyz(0.0, POLE_HEIGHT * 0.5, 0.0),
+                ChildOf(root),
+            ));
+            commands.spawn((
+                Mesh3d(fallback.finial_mesh.clone()),
+                MeshMaterial3d(fallback.finial_mat.clone()),
+                Transform::from_xyz(0.0, POLE_HEIGHT + 2.0, 0.0),
+                ChildOf(root),
+            ));
+            let banner = commands
+                .spawn((
+                    CapturePointBanner {
+                        region_index: pt.region_index,
+                        point_index: pt.point_index,
+                    },
+                    Mesh3d(fallback.banner_mesh.clone()),
+                    MeshMaterial3d(fallback.banner_material(banner_team)),
+                    Transform::from_xyz(BANNER_LENGTH * 0.5 + 2.2, banner_y, 0.0),
+                    ChildOf(root),
+                ))
+                .id();
+            SpawnedFlagVisual::Fallback {
+                banner,
+                banner_team,
+            }
+        };
+
+        // Subtle low-profile weathered perimeter stakes around the capture radius, each
+        // individually snapped to terrain elevation so none float on slopes.
+        for offset in grounded_perimeter_stake_offsets(clip, grounded_origin_et, pt.radius) {
+            commands.spawn((
+                Mesh3d(fallback.stake_mesh.clone()),
+                MeshMaterial3d(fallback.stake_mat.clone()),
                 Transform::from_translation(offset),
                 ChildOf(root),
             ));
@@ -320,10 +768,11 @@ pub fn sync_capture_point_flags_system(
             key,
             SpawnedCapturePoint {
                 root,
-                banner,
                 origin_et: pt.origin,
                 radius: pt.radius,
-                banner_team,
+                using_stock: has_stock,
+                grounded: has_clip,
+                visual,
             },
         );
     }
@@ -351,6 +800,37 @@ mod tests {
         assert!((banner_height_for_progress(-25.0) - BANNER_MIN_Y).abs() < 1e-4);
         assert!((banner_height_for_progress(150.0) - BANNER_MAX_Y).abs() < 1e-4);
         assert!((banner_height_for_progress(f32::NAN) - BANNER_MIN_Y).abs() < 1e-4);
+    }
+
+    #[test]
+    fn stock_flagpole_frames_cover_idle_rising_and_waving_loops() {
+        assert_eq!(
+            flagpole_frame_for_state(CgTeam::Free, 0.0, 0.0, 0.0),
+            (0, 0, 0.0)
+        );
+        assert_eq!(
+            flagpole_frame_for_state(CgTeam::Axis, 0.0, 1.0, 0.0),
+            (0, 0, 0.0)
+        );
+
+        // Axis partial capture interpolates across rising frames 1..=15.
+        let (a0, a1, _) = flagpole_frame_for_state(CgTeam::Axis, 50.0, 0.0, 0.0);
+        assert!((AXIS_RISE_FIRST..=AXIS_RISE_LAST).contains(&a0));
+        assert!((AXIS_RISE_FIRST..=AXIS_RISE_LAST).contains(&a1));
+
+        // Allies partial capture interpolates across rising frames 491..=505.
+        let (l0, l1, _) = flagpole_frame_for_state(CgTeam::Allies, 50.0, 0.0, 0.0);
+        assert!((ALLIES_RISE_FIRST..=ALLIES_RISE_LAST).contains(&l0));
+        assert!((ALLIES_RISE_FIRST..=ALLIES_RISE_LAST).contains(&l1));
+
+        // Fully captured flags loop inside the waving ranges.
+        let (aw0, aw1, _) = flagpole_frame_for_state(CgTeam::Axis, 100.0, 3.25, 0.5);
+        assert!((AXIS_WAVE_FIRST..(AXIS_WAVE_FIRST + AXIS_WAVE_COUNT)).contains(&aw0));
+        assert!((AXIS_WAVE_FIRST..(AXIS_WAVE_FIRST + AXIS_WAVE_COUNT)).contains(&aw1));
+
+        let (lw0, lw1, _) = flagpole_frame_for_state(CgTeam::Allies, 100.0, 3.25, 0.5);
+        assert!((ALLIES_WAVE_FIRST..(ALLIES_WAVE_FIRST + ALLIES_WAVE_COUNT)).contains(&lw0));
+        assert!((ALLIES_WAVE_FIRST..(ALLIES_WAVE_FIRST + ALLIES_WAVE_COUNT)).contains(&lw1));
     }
 
     #[test]

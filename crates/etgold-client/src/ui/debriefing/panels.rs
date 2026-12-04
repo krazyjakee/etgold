@@ -2,8 +2,29 @@
 
 use super::*;
 
+/// Formats a concise banner explaining why the match is in intermission (outcome + reason +
+/// countdown) for [`render_reopen_hint`].
+pub(super) fn intermission_banner_text(state: &CGameState) -> String {
+    let outcome = if state.territory.is_active() {
+        territory_debrief_summary(state.territory.map_overlay_ref(), state.match_info.winner)
+            .headline
+    } else {
+        match state.match_info.winner {
+            Some(CgTeam::Axis) => "AXIS WIN".to_owned(),
+            Some(CgTeam::Allies) => "ALLIES WIN".to_owned(),
+            _ => "MATCH OVER".to_owned(),
+        }
+    };
+    match intermission_time_left_secs(state) {
+        Some(secs) if secs > 0 => format!("INTERMISSION · {outcome} · Next round in {secs}s"),
+        Some(_) => format!("INTERMISSION · {outcome} · Restarting..."),
+        None => format!("INTERMISSION · {outcome}"),
+    }
+}
+
 /// Compact icon-oriented reopen hint while a closed debriefing can be reopened.
-pub(super) fn render_reopen_hint(ctx: &egui::Context) {
+pub(super) fn render_reopen_hint(ctx: &egui::Context, state: &CGameState) {
+    let banner = intermission_banner_text(state);
     egui::Area::new(egui::Id::new("etgold_debriefing_reopen"))
         .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 48.0))
         .interactable(false)
@@ -16,7 +37,7 @@ pub(super) fn render_reopen_hint(ctx: &egui::Context) {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new("INTERMISSION")
+                        egui::RichText::new(&banner)
                             .size(12.0)
                             .strong()
                             .color(egui_colors::ACCENT_GOLD),
@@ -24,7 +45,7 @@ pub(super) fn render_reopen_hint(ctx: &egui::Context) {
                     ui.separator();
                     crate::ui::input_hints::render_input_hint_row(
                         ui,
-                        &[("TAB", "Debriefing"), ("L", "Limbo")],
+                        &[("TAB", "Debriefing")],
                         12.0,
                     );
                 });
