@@ -18,7 +18,7 @@ use crate::bots::mg42::Mg42Control;
 use crate::bots::objectives::ObjectiveDirectiveKind;
 use crate::bots::path::PathFilter;
 use crate::bots::perception::{BotPosture, evaluate_hazard_avoidance};
-use crate::bots::runtime::BotRuntime;
+use crate::bots::runtime::{BotRuntime, FOOT_DIRECT_PATH_DIST};
 use crate::bots::runtime::observation::{BotPlayerObservation, BotStepAction, BotWorldContext};
 use crate::bots::runtime::vfs_load::{direct_fallback_path, directive_target_pos};
 use crate::bots::scheduler::PathQueryRequest;
@@ -142,6 +142,12 @@ impl BotRuntime {
             .and_then(|b| b.pending_human_assist.map(|(p, _)| p));
 
         let mut goal_override: Option<Vec3> = None;
+        // `true` when `goal_override` is a foot-level destination the tactical pass doesn't plan
+        // (hazard escape, class job, human assist, pickup, fireteam follow): the foot step must
+        // route it itself. Territory / classic goals and vehicle boarding are tactical-owned.
+        let mut foot_owned_goal = false;
+        // Hazard escapes are short and urgent: never wait on the A* queue.
+        let mut direct_goal = false;
         let mut urgent = false;
         let mut class_weapon_override: Option<u8> = None;
         let mut class_crouch = false;
@@ -154,6 +160,8 @@ impl BotRuntime {
 
         if let Some(avoid) = hazard_avoid {
             goal_override = Some(avoid.safe_point);
+            foot_owned_goal = true;
+            direct_goal = true;
             urgent = avoid.should_sprint;
             class_crouch = avoid.should_crouch;
         } else {
@@ -169,6 +177,7 @@ impl BotRuntime {
                     disable_rifle_nade: drn,
                 } => {
                     goal_override = Some(target_pos);
+                    foot_owned_goal = true;
                     class_weapon_override = Some(weapon_id);
                     class_crouch = crouch;
                     class_prone = prone;
@@ -184,6 +193,7 @@ impl BotRuntime {
                     disable_rifle_nade: drn,
                 } => {
                     goal_override = Some(safe_pos);
+                    foot_owned_goal = true;
                     class_aim_override = Some(watch_pos);
                     disable_rifle_nade = drn;
                     urgent = true;
@@ -210,6 +220,7 @@ impl BotRuntime {
         if goal_override.is_none() {
             if let Some(pos) = assist_goal {
                 goal_override = Some(pos);
+                foot_owned_goal = true;
                 urgent = true;
             } else if let Some(board) = board_decision {
                 goal_override = Some(board.approach_pos);
@@ -218,8 +229,10 @@ impl BotRuntime {
                 }
             } else if let Some(pk) = pickup_sel {
                 goal_override = Some(pk.target_pos);
+                foot_owned_goal = true;
             } else if let Some(ft_dir) = fireteam_dir {
                 goal_override = Some(ft_dir.target_pos);
+                foot_owned_goal = true;
                 urgent = ft_dir.urgent_sprint;
             } else if let Some(t_goal) = territory_goal {
                 goal_override = Some(t_goal);
@@ -251,6 +264,45 @@ impl BotRuntime {
                 agent
                     .locomotion
                     .set_path(direct_fallback_path(obs.origin, goal, dyn_gen));
+            }
+        }
+
+        // With a navmesh, foot-owned destinations route through the budgeted A* queue (short hops
+        // and hazard escapes walk a direct path at once); without this only the tactical goal
+        // ever got a path, so medics never reached the wounded and engineers never reached
+        // their build / plant / repair spots.
+        if ctx.navmesh.is_some()
+            && obs.alive
+            && foot_owned_goal
+            && let Some(goal) = goal_override
+        {
+            if let Some(brain) = self.brains.get_mut(&slot) {
+                brain.foot_goal_ms = ctx.level_time_ms;
+            }
+            if let Some(agent) = self.manager.agent_mut(slot) {
+                let goal_moved = agent
+                    .goal
+                    .is_none_or(|g| g.distance_squared(goal) > 32.0 * 32.0);
+                let path_stale = agent
+                    .locomotion
+                    .path()
+                    .is_none_or(|p| p.nav_generation != dyn_gen);
+                if goal_moved || path_stale {
+                    agent.goal = Some(goal);
+                    if direct_goal || obs.origin.distance(goal) <= FOOT_DIRECT_PATH_DIST {
+                        agent
+                            .locomotion
+                            .set_path(direct_fallback_path(obs.origin, goal, dyn_gen));
+                    } else {
+                        self.scheduler.enqueue_path_query(PathQueryRequest {
+                            client_num: slot,
+                            start: obs.origin,
+                            goal,
+                            filter: PathFilter::infantry(agent_team, obs.disguised_covert),
+                            goal_id: None,
+                        });
+                    }
+                }
             }
         }
 
