@@ -575,6 +575,10 @@ impl GameHost for NativeVehicleGameHost {
         self.objectives.bot_targets()
     }
 
+    fn bot_mg42_emplacements(&self) -> Vec<crate::bots::mg42::BotMg42Emplacement> {
+        self.mg42_bot_emplacements()
+    }
+
     fn bot_armed_dynamite(&self) -> Vec<crate::bots::ArmedDynamite> {
         let now = self.last_frame_time;
         self.ordnance

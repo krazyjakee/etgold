@@ -138,13 +138,23 @@ impl BotRuntime {
             };
             let enemy_clusters = build_enemy_clusters(engine, enemy_team, ctx.players);
             let defense_assets: [SectorDefenseAsset; 0] = [];
-            let assignments = self.territory_director.plan_team(
+            let mut assignments = self.territory_director.plan_team(
                 engine,
                 team,
                 ctx.level_time_ms,
                 &profiles,
                 &defense_assets,
                 &enemy_clusters,
+            );
+            // Native MG42 gunner jobs for idle defenders (R4); rewrites gunners' assignments.
+            self.mg42.plan_team(
+                engine,
+                team,
+                ctx.level_time_ms,
+                &profiles,
+                ctx.players,
+                ctx.mg42_emplacements,
+                &mut assignments,
             );
             for assignment in assignments {
                 if let Ok(slot) = usize::try_from(assignment.client_num) {
@@ -542,7 +552,11 @@ impl BotRuntime {
                 desired_goal = Some((pos, Some(gid)));
             }
 
-            if obs.seat.is_none() && !ctx.vehicles.is_empty() {
+            // MG42 gunners (R4) do not get pulled away to vehicles.
+            if obs.seat.is_none()
+                && !ctx.vehicles.is_empty()
+                && self.mg42.job_gun(slot).is_none()
+            {
                 if let Some(rep) = find_vehicle_repair_directive(
                     obs.origin,
                     agent_team,

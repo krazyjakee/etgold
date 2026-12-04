@@ -31,6 +31,7 @@ use super::classic_modes::{
 use super::combat::BotAimController;
 use super::lifecycle::{BotClass, BotConfig};
 use super::locomotion::BotDifficulty;
+use super::mg42::BotMg42Director;
 use super::objectives::{BotObjectiveAssignment, TerritoryStrategicDirector};
 use super::path::BotTeam;
 use super::perception::{BotPerception, SensoryEvent};
@@ -127,6 +128,8 @@ pub struct BotRuntime {
     pub classic_goals: Option<ClassicMapGoals>,
     pub classic_mode: ClassicGameMode,
     pub fill_mode: BotFillMode,
+    /// Native MG42 gunner jobs (R4).
+    pub mg42: BotMg42Director,
     brains: HashMap<usize, BotBrainState>,
     sensory_events: Vec<SensoryEvent>,
     pending_human_requests: Vec<(BotTeam, HumanSquadRequest)>,
@@ -158,6 +161,7 @@ impl BotRuntime {
             classic_goals: None,
             classic_mode: ClassicGameMode::Objective,
             fill_mode: BotFillMode::MinPlayers,
+            mg42: BotMg42Director::default(),
             brains: HashMap::new(),
             sensory_events: Vec::new(),
             pending_human_requests: Vec::new(),
@@ -231,6 +235,7 @@ impl BotRuntime {
         self.voice_throttle.clear();
         self.sensory_events.clear();
         self.pending_human_requests.clear();
+        self.mg42.clear();
         self.offmesh_index = None;
         for brain in self.brains.values_mut() {
             *brain = BotBrainState::default();
@@ -260,6 +265,7 @@ impl BotRuntime {
         self.voice_throttle.clear();
         self.sensory_events.clear();
         self.pending_human_requests.clear();
+        self.mg42.clear();
         self.offmesh_index = None;
         for brain in self.brains.values_mut() {
             *brain = BotBrainState::default();
@@ -281,6 +287,7 @@ impl BotRuntime {
         self.blackboard.release_all_for_bot(slot_idx);
         self.voice_limiter.forget_bot(slot_idx);
         self.brains.remove(&slot_idx);
+        self.mg42.forget_bot(slot_idx);
     }
 
     /// Record a sensory event (gunfire, explosion, footstep, incoming damage) for perception.

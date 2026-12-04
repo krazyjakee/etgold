@@ -19,6 +19,7 @@ use glam::Vec3;
 use crate::bots::classic_modes::ArmedDynamite;
 use crate::bots::combat::OwnedWeaponAmmo;
 use crate::bots::lifecycle::BotClass;
+use crate::bots::mg42::BotMg42Emplacement;
 use crate::bots::path::BotTeam;
 use crate::bots::perception::{BotPosture, SmokeCloud, WorldHazard};
 use crate::bots::squad::WorldPickup;
@@ -318,6 +319,8 @@ pub struct BotWorldContext<'a> {
     pub team_landmines: (usize, usize),
     /// `.egw` map objectives engineers can build or destroy (S2).
     pub map_objectives: &'a [crate::objectives::BotMapObjective],
+    /// Native `misc_mg42` emplacements bots can man (R4).
+    pub mg42_emplacements: &'a [BotMg42Emplacement],
 }
 
 /// Per-bot action emitted by [`super::BotRuntime::step_tick`] for [`crate::DedicatedServer`] to

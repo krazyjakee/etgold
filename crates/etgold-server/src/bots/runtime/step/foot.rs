@@ -14,6 +14,7 @@ use crate::bots::combat::{
 };
 use crate::bots::lifecycle::{BotClass, BotMatchPhase, BotVitalInput, BotVitalState};
 use crate::bots::locomotion::{BotLocomotionObservation, StuckRecoveryAction, look_angles_to};
+use crate::bots::mg42::Mg42Control;
 use crate::bots::objectives::ObjectiveDirectiveKind;
 use crate::bots::path::PathFilter;
 use crate::bots::perception::{BotPosture, evaluate_hazard_avoidance};
@@ -97,7 +98,10 @@ impl BotRuntime {
             None
         };
 
-        let board_decision = if obs.alive && !ctx.vehicles.is_empty() {
+        let board_decision = if obs.alive
+            && !ctx.vehicles.is_empty()
+            && self.mg42.job_gun(slot).is_none()
+        {
             select_vehicle_to_board(obs.origin, agent_team, agent_class, ctx.vehicles, 900.0)
         } else {
             None
@@ -359,8 +363,60 @@ impl BotRuntime {
             });
         }
 
-        if EntityFlags::from_bits_truncate(obs.ps.e_flags as u32).contains(EntityFlags::MG42_ACTIVE)
+        let mg42_mounted = EntityFlags::from_bits_truncate(obs.ps.e_flags as u32)
+            .contains(EntityFlags::MG42_ACTIVE);
+
+        // 6b. Native MG42 gunner job (R4): straight final approach to the mount spot, then aim
+        //     at the gun and tap `+activate`.
+        if !mg42_mounted
+            && let Some(control) = self.mg42.step_unmounted(
+                slot,
+                obs,
+                best_target.as_ref(),
+                ctx.mg42_emplacements,
+                ctx.level_time_ms,
+            )
         {
+            let eye = obs.origin + Vec3::new(0.0, 0.0, obs.posture.eye_height());
+            let cmd = &mut tick_out.cmd;
+            cmd.buttons &= !(buttons::BUTTON_ATTACK | buttons::BUTTON_ACTIVATE);
+            cmd.wbuttons &= !buttons::WBUTTON_PRONE;
+            cmd.up_move = 0;
+            cmd.right_move = 0;
+            match control {
+                Mg42Control::Approach { target } => {
+                    let (_, yaw) = look_angles_to(eye, target);
+                    cmd.set_view_angles(
+                        -obs.delta_angles.x,
+                        yaw - obs.delta_angles.y,
+                        -obs.delta_angles.z,
+                    );
+                    let dist = Vec3::new(target.x - obs.origin.x, target.y - obs.origin.y, 0.0)
+                        .length();
+                    cmd.forward_move = if dist > 96.0 { 127 } else { 64 };
+                }
+                Mg42Control::Mount { aim, press } => {
+                    let (pitch, yaw) = look_angles_to(eye, aim);
+                    cmd.set_view_angles(
+                        pitch - obs.delta_angles.x,
+                        yaw - obs.delta_angles.y,
+                        -obs.delta_angles.z,
+                    );
+                    cmd.forward_move = 0;
+                    if press {
+                        cmd.buttons |= buttons::BUTTON_ACTIVATE;
+                    }
+                }
+            }
+            return Some(BotStepAction {
+                slot_idx: slot,
+                cmd: tick_out.cmd,
+                client_commands: tick_out.client_commands,
+            });
+        }
+
+        // 7. Static MG42 emplacement controller (#162) when mounted.
+        if mg42_mounted {
             let visible_enemies: Vec<Vec3> = self
                 .brains
                 .get(&slot)
@@ -373,16 +429,29 @@ impl BotRuntime {
                         .collect()
                 })
                 .unwrap_or_default();
+            // Native guns (R4): real arc, damage state, and idle / overheat / reassignment
+            // dismounts.
+            let native = self.mg42.step_mounted(
+                slot,
+                obs,
+                agent_team,
+                !visible_enemies.is_empty(),
+                ctx.mg42_emplacements,
+                ctx.level_time_ms,
+            );
             let emp_in = EmplacementStepInput {
                 gunner_pos: obs.origin + Vec3::new(0.0, 0.0, obs.posture.eye_height()),
                 dt_ms: ctx.dt_ms,
                 barrel_heat: obs.weapon_heat_frac,
-                intact: true,
+                intact: native.intact,
                 health_fraction: (obs.health as f32 / obs.max_health.max(1) as f32).clamp(0.0, 1.0),
                 visible_enemies: &visible_enemies,
                 incoming_damage_dir: None,
             };
             let brain = self.brains.entry(slot).or_default();
+            if let Some(arc) = native.arc {
+                brain.emplacement.arc = arc;
+            }
             let emp_out = brain.emplacement.step(&emp_in);
             tick_out.cmd.set_view_angles(
                 emp_out.aim_angles_deg[0] - obs.delta_angles.x,
@@ -393,6 +462,11 @@ impl BotRuntime {
                 tick_out.cmd.buttons |= buttons::BUTTON_ATTACK;
             }
             if emp_out.dismount {
+                self.mg42.note_controller_dismount(slot);
+                tick_out.cmd.buttons |= buttons::BUTTON_ACTIVATE;
+            }
+            if native.press_dismount {
+                tick_out.cmd.buttons &= !buttons::BUTTON_ATTACK;
                 tick_out.cmd.buttons |= buttons::BUTTON_ACTIVATE;
             }
             return Some(BotStepAction {

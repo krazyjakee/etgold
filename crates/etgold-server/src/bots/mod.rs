@@ -17,6 +17,7 @@ pub mod classic_modes;
 pub mod combat;
 pub mod lifecycle;
 pub mod locomotion;
+pub mod mg42;
 pub mod objectives;
 pub mod path;
 pub mod perception;
