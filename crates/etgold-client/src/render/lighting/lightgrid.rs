@@ -432,7 +432,9 @@ impl LightgridMaterialAssets<'_> {
     ) {
         match (template, std_mat, q3_mat) {
             (ModelMaterial::Standard(h), Some(mut mat), _) => {
-                let handle = self.cache.standard_variant(h, flat_key, &mut self.std_materials);
+                let handle = self
+                    .cache
+                    .standard_variant(h, flat_key, &mut self.std_materials);
                 if mat.0 != handle {
                     mat.0 = handle;
                 }
@@ -456,12 +458,9 @@ impl LightgridMaterialAssets<'_> {
                     }
                     return;
                 }
-                let handle = self.cache.q3_variant(
-                    h,
-                    q3_key,
-                    &mut self.q3_materials,
-                    &mut self.animations,
-                );
+                let handle =
+                    self.cache
+                        .q3_variant(h, q3_key, &mut self.q3_materials, &mut self.animations);
                 if mat.0 != handle {
                     mat.0 = handle;
                 }
@@ -542,10 +541,10 @@ fn apply_lightgrid_to_root(
     else {
         return;
     };
-    let instanced_slot = if use_directional
-        && let Some((ambient, directed, dir_bevy)) = dir_opt
-    {
-        assets.cache.upsert_lightgrid_slot(root, ambient, directed, dir_bevy, Vec3::ZERO, 0.0)
+    let instanced_slot = if use_directional && let Some((ambient, directed, dir_bevy)) = dir_opt {
+        assets
+            .cache
+            .upsert_lightgrid_slot(root, ambient, directed, dir_bevy, Vec3::ZERO, 0.0)
     } else {
         None
     };
@@ -646,7 +645,9 @@ pub fn update_dynamic_lightgrid_system(
             >= ModelMaterialCache::LIGHTGRID_TABLE_MAX_SLOTS - 32
     {
         let all_roots = root_sets.p0();
-        assets.cache.reclaim_dead_lightgrid_slots(|e| all_roots.get(e).is_ok());
+        assets
+            .cache
+            .reclaim_dead_lightgrid_slots(|e| all_roots.get(e).is_ok());
     }
     let Some(bsp) = loaded_map.bsp.as_deref() else {
         return;
@@ -724,7 +725,9 @@ pub fn update_dynamic_lightgrid_system(
         }
     }
 
-    assets.cache.flush_lightgrid_table_image(assets.images.as_deref_mut());
+    assets
+        .cache
+        .flush_lightgrid_table_image(assets.images.as_deref_mut());
 }
 
 /// `Update` (after the map loader, before map-scoped model spawners): drops every
@@ -864,7 +867,12 @@ mod instanced_tests {
             0,
             "zero keyed Q3 material variants should be cloned"
         );
-        assert_eq!(app.world().resource::<ModelMaterialCache>().instanced_variant_count(), 1);
+        assert_eq!(
+            app.world()
+                .resource::<ModelMaterialCache>()
+                .instanced_variant_count(),
+            1
+        );
         assert_eq!(
             app.world().resource::<Assets<Q3EnhancedMaterial>>().len(),
             2,
@@ -904,8 +912,14 @@ mod instanced_tests {
             );
             assert_eq!(*app.world().get::<MeshTag>(child_a).unwrap(), tag_a);
         }
-        assert_eq!(app.world().resource::<Assets<Q3EnhancedMaterial>>().len(), 2);
-        assert_eq!(app.world().resource::<ModelMaterialCache>().variant_count(), 0);
+        assert_eq!(
+            app.world().resource::<Assets<Q3EnhancedMaterial>>().len(),
+            2
+        );
+        assert_eq!(
+            app.world().resource::<ModelMaterialCache>().variant_count(),
+            0
+        );
         assert_ne!(
             slot_slice(&app, tag_a.0),
             bytes_cell0,

@@ -649,7 +649,10 @@ mod tests {
         assert!((lamp - 0.25).abs() < 1e-4, "lamp={lamp}");
         assert!((tip - 0.75).abs() < 1e-4, "tip={tip}");
 
-        assert_eq!(unpack_beam_fog_tag(pack_beam_fog_tag(-1.0, 2.5)), (0.0, 1.0));
+        assert_eq!(
+            unpack_beam_fog_tag(pack_beam_fog_tag(-1.0, 2.5)),
+            (0.0, 1.0)
+        );
         assert_eq!(
             unpack_beam_fog_tag(pack_beam_fog_tag(f32::NAN, f32::INFINITY)),
             (0.0, 0.0)
