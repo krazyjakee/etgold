@@ -7729,9 +7729,8 @@ mod tests {
     use etgold_net::{
         ClientEvent, ConnectionState, ETGOLD_USERINFO_KEY, EntityState, MAX_RELIABLE_COMMANDS,
         NetClient, NetClientConfig, OobPacket, PlayerState, ServerPrint, build_connect_packet,
-        build_getchallenge, build_getinfo, build_getstatus, build_rcon, client_etgold_userinfo,
-        format_etgold_userinfo, parse_challenge_response, parse_info_response, parse_oob_packet,
-        parse_status_response,
+        build_getchallenge, build_getinfo, build_getstatus, build_rcon, format_etgold_userinfo,
+        parse_challenge_response, parse_info_response, parse_oob_packet, parse_status_response,
     };
 
     use super::*;
@@ -7929,7 +7928,10 @@ mod tests {
             .set("challenge", &nocap_challenge.to_string())
             .unwrap();
         nocap_info
-            .set(ETGOLD_USERINFO_KEY, &client_etgold_userinfo())
+            .set(
+                ETGOLD_USERINFO_KEY,
+                &format_etgold_userinfo(ETGOLD_CLIENT_VERSION, EtGoldCapabilities::ETGFX),
+            )
             .unwrap();
         raw_client
             .send_to(&build_connect_packet(&nocap_info).unwrap(), server_addr)
