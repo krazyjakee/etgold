@@ -6,9 +6,7 @@ use std::hash::{Hash, Hasher};
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 use etgold_cgame::territory::FireteamRallyStatus;
-use etgold_cgame::{
-    CGameModule, CGameState, FireteamInfo, PlayerClass as CgClass, Team as CgTeam,
-};
+use etgold_cgame::{CGameModule, CGameState, FireteamInfo, PlayerClass as CgClass, Team as CgTeam};
 use glam::Vec3;
 
 use crate::bridge::ClientGameSession;
@@ -723,7 +721,10 @@ pub fn format_rally_status_row(
         if s.cooldown_secs > 0 {
             let mins = s.cooldown_secs / 60;
             let secs = s.cooldown_secs % 60;
-            return Some((format!("RALLY CD {mins}:{secs:02}"), egui_colors::TEXT_MUTED));
+            return Some((
+                format!("RALLY CD {mins}:{secs:02}"),
+                egui_colors::TEXT_MUTED,
+            ));
         }
         return None;
     }

@@ -980,8 +980,16 @@ mod depth_prepass_tests {
         assert!(early_z(VisualPreset::EtGold, Some(HardwareTier::Mid), 0));
 
         // Low / Software tiers intentionally skip early-Z on dry maps (2012 iGPU budget).
-        assert!(!early_z(VisualPreset::EtGold, Some(HardwareTier::Low), 1024));
-        assert!(!early_z(VisualPreset::EtGold, Some(HardwareTier::Software), 1024));
+        assert!(!early_z(
+            VisualPreset::EtGold,
+            Some(HardwareTier::Low),
+            1024
+        ));
+        assert!(!early_z(
+            VisualPreset::EtGold,
+            Some(HardwareTier::Software),
+            1024
+        ));
 
         // Unprobed hardware falls back to the interior-heavy BSP cluster threshold.
         assert!(!early_z(VisualPreset::EtGold, None, below));

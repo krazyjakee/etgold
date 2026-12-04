@@ -1378,6 +1378,9 @@ mod tests {
             .region_containing_xy(Vec3::new(650.0, -100.0, 200.0))
             .expect("point inside XY bounds");
         assert_eq!(found.index, 0);
-        assert!(hud.region_containing_xy(Vec3::new(2000.0, 0.0, 0.0)).is_none());
+        assert!(
+            hud.region_containing_xy(Vec3::new(2000.0, 0.0, 0.0))
+                .is_none()
+        );
     }
 }

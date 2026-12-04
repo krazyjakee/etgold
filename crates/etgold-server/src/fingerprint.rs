@@ -768,7 +768,10 @@ impl PrecomputedCandidateHmac {
         );
         let handshake_hash =
             keyed_bucket_hash(shared_secret, "handshake", &candidate.handshake.ja3_hash);
-        let clock_skew_hashes = candidate.clock_skew.filter(|c| c.confidence >= 0.4).map(|c| {
+        let clock_skew_hashes = candidate
+            .clock_skew
+            .filter(|c| c.confidence >= 0.4)
+            .map(|c| {
                 let [b0, b1] = c.quantised_buckets();
                 [
                     keyed_bucket_hash(shared_secret, "clock_ppm_a", &b0.to_string()),
@@ -1598,10 +1601,8 @@ fn persist_worker_loop(shared: Arc<(Mutex<PersistQueueState>, Condvar)>) {
                 .cmp(&b.1.last_touch)
                 .then_with(|| a.0.cmp(b.0))
         });
-        let payload = serialize_records_payload(
-            records.iter().map(|(k, v)| (k.as_str(), v)),
-            records.len(),
-        );
+        let payload =
+            serialize_records_payload(records.iter().map(|(k, v)| (k.as_str(), v)), records.len());
         if let Err(err) = write_payload_atomic(&path, &payload) {
             tracing::warn!(
                 path = %path.display(),
@@ -2332,8 +2333,8 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
         let path = FingerprintStore::default_store_path(&base);
         store.save_to_path(&path).expect("save store");
-        let reloaded = FingerprintStore::load_from_path(&path, DEFAULT_RETENTION_DAYS, 4)
-            .expect("load store");
+        let reloaded =
+            FingerprintStore::load_from_path(&path, DEFAULT_RETENTION_DAYS, 4).expect("load store");
         assert_eq!(reloaded.banned_index_len(), 1);
         assert_eq!(reloaded.active_bans(now + 100).len(), 1);
         assert!(
@@ -2505,14 +2506,9 @@ mod tests {
         assert_eq!(conf, MatchConfidence::Possible);
 
         // When a High entry follows a Possible entry, batch scan upgrades to High.
-        let list_high = [
-            expired_high,
-            active_unrelated,
-            active_possible,
-            active_high,
-        ];
-        let (matched, conf) = find_best_shared_ban_match(&list_high, &banned, secret, now)
-            .expect("high match");
+        let list_high = [expired_high, active_unrelated, active_possible, active_high];
+        let (matched, conf) =
+            find_best_shared_ban_match(&list_high, &banned, secret, now).expect("high match");
         assert_eq!(matched.reason, "high");
         assert_eq!(conf, MatchConfidence::High);
 
