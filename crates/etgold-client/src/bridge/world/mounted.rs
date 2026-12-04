@@ -269,12 +269,17 @@ impl TankBitsTags {
         }
     }
 
-    /// Loads the nest / gun tags from the VFS, keeping [`Self::fallback`] for missing ones.
+    /// Loads the nest / gun tags from the VFS (cached per `browning` in [`LiveAssets`] until map
+    /// or VFS change), keeping [`Self::fallback`] for missing ones (#123).
     fn load(vfs: Option<&etgold_vfs::Vfs>, assets: &mut LiveAssets, browning: bool) -> Self {
-        let mut tags = Self::fallback(browning);
         let Some(vfs) = vfs else {
-            return tags;
+            return Self::fallback(browning);
         };
+        let slot = usize::from(browning);
+        if let Some(cached) = assets.tank_bits_tags[slot] {
+            return cached;
+        }
+        let mut tags = Self::fallback(browning);
         let frame = (0, 0, 0.0);
         if let Some(t) = assets.tag_pose(vfs, MOUNTED_MG42_BASE_MODEL, frame, "tag_mg42nest") {
             tags.nest = t;
@@ -289,6 +294,7 @@ impl TankBitsTags {
         {
             tags.flash = t;
         }
+        assets.tank_bits_tags[slot] = Some(tags);
         tags
     }
 }
@@ -927,6 +933,18 @@ mod tests {
         );
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].gunner, Some(75));
+        assert!(assets.tank_bits_tags[0].is_some());
+        assert!(assets.tank_bits_tags[1].is_none());
+
+        // Cached entries serve repeated lookups without re-querying, and clear on map change.
+        let cached_mg42 = TankBitsTags::load(Some(&vfs), &mut assets, false);
+        assert_eq!(Some(cached_mg42), assets.tank_bits_tags[0]);
+        let cached_browning = TankBitsTags::load(Some(&vfs), &mut assets, true);
+        assert_eq!(Some(cached_browning), assets.tank_bits_tags[1]);
+        assert_ne!(cached_mg42.flash, cached_browning.flash);
+        assets.map_id = 1;
+        assets.sync_map(None);
+        assert_eq!(assets.tank_bits_tags, [None, None]);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -25,6 +25,7 @@ use etgold_models::{CharacterAnimations, LerpFrame, LerpPart, MdxBoneInfo};
 use etgold_physics::{CONTENTS_SOLID, ClipMap};
 use glam::{Mat3, Mat4, Quat, Vec3};
 
+use crate::hardware_profile::HardwareTier;
 use crate::ui::CvarStore;
 
 /// `cg_ragdoll`: `1` = wounded bodies thrown through the air ragdoll until they land.
@@ -52,12 +53,19 @@ const CONTACT_SKIN: f32 = 0.125;
 const CONTACT_FRICTION: f32 = 0.35;
 /// Target substep length (seconds).
 const SUBSTEP_SECS: f32 = 1.0 / 120.0;
-/// Most substeps per frame.
-const MAX_SUBSTEPS: usize = 4;
-/// Longest frame (seconds) simulated in one go; slower frames run in slow motion.
-const MAX_FRAME_SECS: f32 = 0.05;
-/// Constraint iterations per substep.
+/// Most substeps per frame for near-field airborne ragdolls (#94, #123).
+const MAX_SUBSTEPS: usize = 2;
+/// Longest frame (seconds) simulated in one go (`1/30 s`); slower frames run in slow motion.
+const MAX_FRAME_SECS: f32 = 1.0 / 30.0;
+/// Constraint iterations per substep at full detail.
 const ITERATIONS: usize = 4;
+/// Constraint iterations per substep for distant / settling ragdolls.
+const COARSE_ITERATIONS: usize = 2;
+/// Minimum elapsed time (ms) between simulation + re-skin ticks for distant / settling ragdolls
+/// (~30 Hz, aligned so 60 Hz steps cleanly every other frame).
+const COARSE_STEP_INTERVAL_MS: f32 = 32.0;
+/// Camera distance (Quake units) within which an airborne ragdoll simulates at full detail.
+pub const RAGDOLL_FULL_DETAIL_DIST: f32 = 768.0;
 /// Exponential air drag (1/s).
 const AIR_DRAG: f32 = 0.6;
 /// Fastest a particle may move (units/s); keeps a bad frame from exploding the solver.
@@ -97,10 +105,73 @@ pub fn register_ragdoll_cvars_system(cvars: Option<ResMut<CvarStore>>) {
     }
 }
 
+/// Simulation and collision detail level for an active ragdoll (#94, #123).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RagdollQuality {
+    /// Near-field airborne ragdoll: up to [`MAX_SUBSTEPS`] substeps, swept box traces with slide,
+    /// and per-frame skinning.
+    #[default]
+    Full,
+    /// Distant or settling ragdoll: 1 substep, point traces without slide, and ~30 Hz simulation /
+    /// re-skin cadence.
+    Coarse,
+}
+
+/// Maximum concurrent active ragdolls calibrated per [`HardwareTier`] (#94, #123).
+#[must_use]
+pub const fn max_active_ragdolls_for_tier(tier: HardwareTier) -> usize {
+    match tier {
+        HardwareTier::High => 6,
+        HardwareTier::Mid => 3,
+        HardwareTier::Low => 1,
+        HardwareTier::Software => 0,
+    }
+}
+
+/// Maximum camera distance (Quake units) at which ragdolls may spawn or stay active (#94, #123).
+#[must_use]
+pub const fn ragdoll_max_distance_for_tier(tier: HardwareTier) -> f32 {
+    match tier {
+        HardwareTier::High => 2048.0,
+        HardwareTier::Mid => 1536.0,
+        HardwareTier::Low => 1024.0,
+        HardwareTier::Software => 0.0,
+    }
+}
+
+/// Choose [`RagdollQuality`] from camera distance (`distance_qu`). Non-finite or negative
+/// distances degrade safely to [`RagdollQuality::Coarse`].
+#[must_use]
+pub fn ragdoll_quality_for_distance(distance_qu: f32) -> RagdollQuality {
+    if distance_qu.is_finite() && (0.0..=RAGDOLL_FULL_DETAIL_DIST).contains(&distance_qu) {
+        RagdollQuality::Full
+    } else {
+        RagdollQuality::Coarse
+    }
+}
+
+/// Select up to `max_count` nearest visible ragdoll candidates `(id, distance_sq)` within
+/// `max_dist` (Quake units), writing winners into `out_selected` without steady-frame allocations.
+pub fn select_ragdoll_budget<T: Copy + Ord>(
+    candidates: &mut Vec<(T, f32)>,
+    max_dist: f32,
+    max_count: usize,
+    out_selected: &mut Vec<T>,
+) {
+    out_selected.clear();
+    if max_count == 0 || !max_dist.is_finite() || max_dist <= 0.0 {
+        return;
+    }
+    let max_dist_sq = max_dist * max_dist;
+    candidates.retain(|&(_, d2)| d2.is_finite() && d2 <= max_dist_sq);
+    candidates.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    out_selected.extend(candidates.iter().take(max_count).map(|&(id, _)| id));
+}
+
 /// Per-frame inputs deciding whether a body ragdolls.
 #[derive(Debug, Clone, Copy)]
 pub struct RagdollFrame {
-    /// `cg_ragdoll` on and the body eligible (a live player's body, not a corpse or preview).
+    /// `cg_ragdoll` on and the body eligible (within tier cap/distance/frustum, not a corpse).
     pub enabled: bool,
     /// `EF_DEAD` (wounded or dead).
     pub dead: bool,
@@ -114,6 +185,8 @@ pub struct RagdollFrame {
     pub now_ms: i32,
     /// `cg.frametime` (ms).
     pub frametime_ms: f32,
+    /// Distance-scaled simulation/skinning quality for this frame.
+    pub quality: RagdollQuality,
 }
 
 /// What the caller has to do with the body's animation this frame.
@@ -137,6 +210,8 @@ pub struct RagdollPose<'a> {
     pub seed: u32,
     /// World collision; `None` simulates without it.
     pub clip: Option<&'a ClipMap>,
+    /// Distance-scaled simulation/collision quality for this step.
+    pub quality: RagdollQuality,
 }
 
 /// Ragdoll state of one character (inside its `CharacterAnimState`).
@@ -162,10 +237,33 @@ impl Default for RagdollSlot {
 }
 
 impl RagdollSlot {
-    /// Whether the ragdoll drives the pose this frame (the rig must re-skin every frame).
+    /// Whether the ragdoll currently owns the character's pose (either simulating or launching).
     #[must_use]
     pub fn owns_pose(&self) -> bool {
         self.active.is_some() || self.launch.is_some()
+    }
+
+    /// Whether the ragdoll requires a pose evaluation and CPU skinning pass on this frame.
+    ///
+    /// Returns `false` for distant or settling ragdolls between ~30 Hz ticks so they do not force
+    /// full GPU mesh re-uploads on every high-FPS render frame (#94, #123).
+    #[must_use]
+    pub fn needs_reskin(&self) -> bool {
+        self.launch.is_some() || self.active.as_deref().is_some_and(|rd| rd.step_due)
+    }
+
+    /// Whether this body is currently ragdolling or eligible to launch a ragdoll this frame (used
+    /// by the distance-prioritized concurrent ragdoll budget selector).
+    #[must_use]
+    pub fn eligible_for_budget(&self, dead: bool, on_ground: Option<bool>, velocity: Vec3) -> bool {
+        if !dead {
+            return false;
+        }
+        self.active.is_some()
+            || (self.armed
+                && on_ground == Some(false)
+                && velocity.is_finite()
+                && velocity.length_squared() >= LAUNCH_SPEED * LAUNCH_SPEED)
     }
 
     /// Drops any ragdoll; the animation takes over immediately.
@@ -193,6 +291,7 @@ impl RagdollSlot {
             rd.last_origin = f.origin;
             let dt = sanitize_ms(f.frametime_ms);
             rd.phase_ms += dt;
+            rd.pending_ms = (rd.pending_ms + dt).min(MAX_FRAME_SECS * 1000.0);
             match rd.phase {
                 Phase::Flight => {
                     if f.velocity.length_squared() < SLOW_SPEED * SLOW_SPEED {
@@ -215,8 +314,18 @@ impl RagdollSlot {
                         plan.hand_back = true;
                     }
                 }
-                Phase::Blend => {}
+                Phase::Blend => {
+                    if rd.phase_ms >= BLEND_MS {
+                        self.active = None;
+                        return plan;
+                    }
+                }
             }
+            let coarse = f.quality == RagdollQuality::Coarse || rd.phase != Phase::Flight;
+            rd.step_due = !coarse
+                || !rd.has_posed
+                || plan.hand_back
+                || rd.pending_ms >= COARSE_STEP_INTERVAL_MS;
             return plan;
         }
         if f.enabled
@@ -273,14 +382,32 @@ impl RagdollSlot {
         }
         match rd.phase {
             Phase::Flight | Phase::Settle => {
-                if !rd.step(ctx) {
-                    self.active = None;
-                    return false;
+                if rd.step_due {
+                    let step_ms = if rd.pending_ms > 0.0 {
+                        rd.pending_ms
+                    } else {
+                        ctx.frametime_ms
+                    };
+                    rd.pending_ms = 0.0;
+                    rd.step_due = false;
+                    rd.has_posed = true;
+                    let step_quality = if rd.phase == Phase::Settle {
+                        RagdollQuality::Coarse
+                    } else {
+                        ctx.quality
+                    };
+                    if !rd.step(ctx, step_ms, step_quality) {
+                        self.active = None;
+                        return false;
+                    }
                 }
                 rd.write_pose(ctx.origin, ctx.axis, matrices);
                 true
             }
             Phase::Blend => {
+                rd.pending_ms = 0.0;
+                rd.step_due = false;
+                rd.has_posed = true;
                 if rd.frozen.len() != matrices.len() {
                     let mut frozen = vec![Mat4::IDENTITY; matrices.len()];
                     rd.write_pose(ctx.origin, ctx.axis, &mut frozen);
@@ -378,9 +505,17 @@ struct Ragdoll {
     start: Vec<Vec3>,
     /// Scratch: contact normal per particle this substep.
     contacts: Vec<Option<Vec3>>,
+    /// Scratch: pinned particle lerp targets `(particle_idx, from, to)` reused across steps.
+    pin_targets: Vec<(usize, Vec3, Vec3)>,
     phase: Phase,
     phase_ms: f32,
     slow_ms: f32,
+    /// Accumulated frametime (ms) waiting for the next coarse simulation tick.
+    pending_ms: f32,
+    /// Whether the ragdoll should step and re-skin on the current frame.
+    step_due: bool,
+    /// Whether the ragdoll has produced at least one skinned pose since launch.
+    has_posed: bool,
     /// Ragdoll pose captured when the blend back starts.
     frozen: Vec<Mat4>,
     /// Non-looping (legs, torso) animation being held until hand-back.
@@ -540,9 +675,13 @@ impl Ragdoll {
             seg_rot: vec![Quat::IDENTITY; m],
             start: vec![Vec3::ZERO; m],
             contacts: vec![None; m],
+            pin_targets: Vec::with_capacity(1),
             phase: Phase::Flight,
             phase_ms: 0.0,
             slow_ms: 0.0,
+            pending_ms: 0.0,
+            step_due: true,
+            has_posed: false,
             frozen: Vec::new(),
             held: [None; 2],
             last_ms: now_ms,
@@ -551,22 +690,29 @@ impl Ragdoll {
     }
 
     /// Simulates one frame. Returns `false` if the solver blew up (the ragdoll is dropped).
-    fn step(&mut self, ctx: &RagdollPose<'_>) -> bool {
-        let dt = (sanitize_ms(ctx.frametime_ms) / 1000.0).min(MAX_FRAME_SECS);
+    fn step(&mut self, ctx: &RagdollPose<'_>, step_ms: f32, quality: RagdollQuality) -> bool {
+        let dt = (sanitize_ms(step_ms) / 1000.0).min(MAX_FRAME_SECS);
         if dt <= 0.0 {
             return true;
         }
-        let steps = ((dt / SUBSTEP_SECS).ceil() as usize).clamp(1, MAX_SUBSTEPS);
+        let max_steps = match quality {
+            RagdollQuality::Full => MAX_SUBSTEPS,
+            RagdollQuality::Coarse => 1,
+        };
+        let steps = ((dt / SUBSTEP_SECS).ceil() as usize).clamp(1, max_steps);
+        let iterations = match quality {
+            RagdollQuality::Full => ITERATIONS,
+            RagdollQuality::Coarse => COARSE_ITERATIONS,
+        };
         let h = dt / steps as f32;
         let drag = (-AIR_DRAG * h).exp();
         let gravity = Vec3::new(0.0, 0.0, -GRAVITY);
-        let pin_targets: Vec<(usize, Vec3, Vec3)> = self
-            .particles
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.pinned)
-            .map(|(i, p)| (i, p.pos, ctx.origin + ctx.axis * p.pin_model))
-            .collect();
+        self.pin_targets.clear();
+        for (i, p) in self.particles.iter().enumerate() {
+            if p.pinned {
+                self.pin_targets.push((i, p.pos, ctx.origin + ctx.axis * p.pin_model));
+            }
+        }
 
         for s in 1..=steps {
             let t = s as f32 / steps as f32;
@@ -578,15 +724,15 @@ impl Ragdoll {
                     p.pos += p.vel * h;
                 }
             }
-            for &(i, from, to) in &pin_targets {
+            for &(i, from, to) in &self.pin_targets {
                 self.particles[i].pos = from.lerp(to, t);
             }
-            for _ in 0..ITERATIONS {
+            for _ in 0..iterations {
                 self.solve_distances();
                 self.match_trunk();
                 self.update_frames(true);
             }
-            self.collide(ctx.clip);
+            self.collide(ctx.clip, quality);
             for (i, p) in self.particles.iter_mut().enumerate() {
                 let mut v = (p.pos - self.start[i]) / h;
                 if let Some(n) = self.contacts[i] {
@@ -690,12 +836,18 @@ impl Ragdoll {
         }
     }
 
-    /// Sweeps every free particle from its substep start through the world, sliding once.
-    fn collide(&mut self, clip: Option<&ClipMap>) {
+    /// Sweeps every free particle from its substep start through the world, sliding once at full
+    /// detail and using a single point trace at [`RagdollQuality::Coarse`].
+    fn collide(&mut self, clip: Option<&ClipMap>, quality: RagdollQuality) {
         let Some(clip) = clip else {
             return;
         };
-        let ext = Vec3::splat(PARTICLE_RADIUS);
+        let point_trace = quality == RagdollQuality::Coarse;
+        let ext = if point_trace {
+            Vec3::ZERO
+        } else {
+            Vec3::splat(PARTICLE_RADIUS)
+        };
         for (i, p) in self.particles.iter_mut().enumerate() {
             if p.pinned {
                 continue;
@@ -712,13 +864,17 @@ impl Ragdoll {
             }
             let n = tr.plane_normal.normalize_or(Vec3::Z);
             let hit = tr.end_pos + n * CONTACT_SKIN;
-            let remaining = to - tr.end_pos;
-            let slide = remaining - n * remaining.dot(n);
-            let tr2 = clip.box_trace(hit, hit + slide, -ext, ext, 0, CONTENTS_SOLID);
-            p.pos = if tr2.start_solid || tr2.all_solid {
+            p.pos = if point_trace {
                 hit
             } else {
-                tr2.end_pos
+                let remaining = to - tr.end_pos;
+                let slide = remaining - n * remaining.dot(n);
+                let tr2 = clip.box_trace(hit, hit + slide, -ext, ext, 0, CONTENTS_SOLID);
+                if tr2.start_solid || tr2.all_solid {
+                    hit
+                } else {
+                    tr2.end_pos
+                }
             };
             self.contacts[i] = Some(n);
         }
@@ -859,6 +1015,7 @@ mod tests {
             frametime_ms: 16.0,
             seed: 7,
             clip: None,
+            quality: RagdollQuality::Full,
         }
     }
 
@@ -877,6 +1034,7 @@ mod tests {
             origin,
             now_ms,
             frametime_ms: 16.0,
+            quality: RagdollQuality::Full,
         }
     }
 
@@ -996,5 +1154,86 @@ mod tests {
         }
         let got = extract_rotation(&a, Quat::IDENTITY);
         assert!(got.angle_between(rot) < 1e-2);
+    }
+
+    #[test]
+    fn tier_caps_distance_and_budget_select_nearest_visible() {
+        assert!(
+            max_active_ragdolls_for_tier(HardwareTier::High)
+                > max_active_ragdolls_for_tier(HardwareTier::Mid)
+        );
+        assert!(
+            max_active_ragdolls_for_tier(HardwareTier::Mid)
+                > max_active_ragdolls_for_tier(HardwareTier::Low)
+        );
+        assert_eq!(max_active_ragdolls_for_tier(HardwareTier::Software), 0);
+        assert!(
+            ragdoll_max_distance_for_tier(HardwareTier::High)
+                > ragdoll_max_distance_for_tier(HardwareTier::Low)
+        );
+        assert_eq!(
+            ragdoll_quality_for_distance(RAGDOLL_FULL_DETAIL_DIST),
+            RagdollQuality::Full
+        );
+        assert_eq!(
+            ragdoll_quality_for_distance(RAGDOLL_FULL_DETAIL_DIST + 1.0),
+            RagdollQuality::Coarse
+        );
+        assert_eq!(
+            ragdoll_quality_for_distance(f32::NAN),
+            RagdollQuality::Coarse
+        );
+
+        let mut candidates = vec![
+            (1u32, 900.0 * 900.0),
+            (2u32, 300.0 * 300.0),
+            (3u32, 2500.0 * 2500.0),
+            (4u32, 500.0 * 500.0),
+            (5u32, 100.0 * 100.0),
+        ];
+        let mut selected = Vec::new();
+        select_ragdoll_budget(&mut candidates, 2048.0, 3, &mut selected);
+        assert_eq!(selected, vec![5, 2, 4]);
+    }
+
+    #[test]
+    fn coarse_and_settling_ragdolls_throttle_reskins_and_reuse_pin_targets() {
+        let (bones, pose) = test_skeleton();
+        let mut slot = RagdollSlot::default();
+        let origin = Vec3::ZERO;
+        let velocity = Vec3::new(400.0, 0.0, 200.0);
+        assert!(slot.eligible_for_budget(true, Some(false), velocity));
+        assert!(!slot.eligible_for_budget(false, Some(false), velocity));
+
+        let mut f = frame(true, false, velocity, origin, 0);
+        f.quality = RagdollQuality::Coarse;
+        f.frametime_ms = 8.0;
+        slot.begin_frame(&f);
+        assert!(slot.needs_reskin());
+        assert!(slot.apply(&ctx(&bones, origin), &mut pose.clone()));
+
+        // First post-launch frame poses once, then 8 ms frames wait until the ~30 Hz interval.
+        f.now_ms = 8;
+        slot.begin_frame(&f);
+        assert!(slot.needs_reskin());
+        let mut coarse_ctx = ctx(&bones, origin);
+        coarse_ctx.quality = RagdollQuality::Coarse;
+        coarse_ctx.frametime_ms = 8.0;
+        assert!(slot.apply(&coarse_ctx, &mut pose.clone()));
+
+        f.now_ms = 16;
+        slot.begin_frame(&f);
+        assert!(!slot.needs_reskin());
+        f.now_ms = 24;
+        slot.begin_frame(&f);
+        assert!(!slot.needs_reskin());
+        f.now_ms = 32;
+        slot.begin_frame(&f);
+        assert!(!slot.needs_reskin());
+        f.now_ms = 40;
+        slot.begin_frame(&f);
+        assert!(slot.needs_reskin());
+        assert!(slot.apply(&coarse_ctx, &mut pose.clone()));
+        assert_eq!(slot.active.as_deref().unwrap().pin_targets.len(), 1);
     }
 }

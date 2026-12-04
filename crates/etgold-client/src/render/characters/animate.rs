@@ -24,7 +24,11 @@ use crate::render::models::{
 };
 use crate::render::multiview::MultiviewCamera;
 use crate::render::presets::{NativeTierSettings, RenderSettings};
-use crate::render::ragdoll::{RAGDOLL_CVAR, RagdollFrame, RagdollPose, hand_back};
+use crate::render::ragdoll::{
+    RAGDOLL_CVAR, RagdollFrame, RagdollPose, RagdollQuality, hand_back,
+    max_active_ragdolls_for_tier, ragdoll_max_distance_for_tier, ragdoll_quality_for_distance,
+    select_ragdoll_budget,
+};
 use crate::render::sky::SkyPortalCamera;
 use crate::ui::CvarStore;
 use etgold_cgame::bg_public::{EF_CROUCHING, EF_MOUNTEDTANK, EF_PRONE, EF_ZOOMING};
@@ -131,6 +135,10 @@ pub struct CharacterSkinScratch {
     smooth_candidates: Vec<(Entity, f32)>,
     /// Winning closest visible near-field rig entities (at most [`MAX_SMOOTH_ANIM_CHARACTERS`]).
     smooth_selected: Vec<Entity>,
+    /// Reusable visible ragdoll candidate buffer `(entity, distance_sq)` (#94, #123).
+    ragdoll_candidates: Vec<(Entity, f32)>,
+    /// Winning nearest visible ragdoll entities within the active tier cap (#94, #123).
+    ragdoll_selected: Vec<Entity>,
     /// Shared upright billboard quad mesh for distant `Low`-tier player impostors (#54).
     impostor_quad_mesh: Option<Handle<Mesh>>,
     /// Shared Axis silhouette material for distant player impostors.
@@ -156,6 +164,8 @@ impl Default for CharacterSkinScratch {
             last_cg_time: None,
             smooth_candidates: Vec::new(),
             smooth_selected: Vec::new(),
+            ragdoll_candidates: Vec::new(),
+            ragdoll_selected: Vec::new(),
             impostor_quad_mesh: None,
             impostor_mat_axis: None,
             impostor_mat_allies: None,
@@ -347,6 +357,62 @@ pub fn animate_characters_system(
         );
     }
 
+    // Distance- and frustum-gated concurrent ragdoll cap scaled per hardware tier (#94, #123):
+    // at most `ragdoll_max_count` nearest visible bodies may launch or stay active; distant or
+    // excess deaths fall back cleanly to animated death without bypassing
+    // `CharacterAnimLod::Frozen`.
+    let ragdoll_max_count = max_active_ragdolls_for_tier(native_tier.tier);
+    let ragdoll_max_dist =
+        ragdoll_max_distance_for_tier(native_tier.tier).min(anim_budget.freeze_distance);
+    scratch.ragdoll_selected.clear();
+    if ragdoll_enabled && ragdoll_max_count > 0 && ragdoll_max_dist > 0.0 {
+        scratch.ragdoll_candidates.clear();
+        let ragdoll_max_dist_sq = ragdoll_max_dist * ragdoll_max_dist;
+        for (entity, state, rig, inh_vis, root_transform, root_local, preview) in rigs.iter() {
+            if preview
+                || state.corpse
+                || root_local.is_none()
+                || inh_vis.is_some_and(|v| !v.get())
+                || scratch.impostor_active.contains(&entity)
+                || rig.unseen(&view_vis)
+            {
+                continue;
+            }
+            let dead = state.e_flags & EF_DEAD != 0;
+            if !state
+                .ragdoll
+                .eligible_for_budget(dead, state.on_ground, state.velocity)
+            {
+                continue;
+            }
+            let dist_sq = if let Some(cam) = &camera {
+                let Some(root) = root_transform else {
+                    continue;
+                };
+                let (center, radius) = rig
+                    .character
+                    .frame_bounds(&state.legs)
+                    .map_or((root.translation(), 48.0), |(local_origin, radius)| {
+                        (root.translation() + et_to_bevy_pos(local_origin), radius)
+                    });
+                let d2 = (center - cam.position).length_squared();
+                if d2 > ragdoll_max_dist_sq || !cam.in_frustum(center, radius) {
+                    continue;
+                }
+                d2
+            } else {
+                0.0
+            };
+            scratch.ragdoll_candidates.push((entity, dist_sq));
+        }
+        select_ragdoll_budget(
+            &mut scratch.ragdoll_candidates,
+            ragdoll_max_dist,
+            ragdoll_max_count,
+            &mut scratch.ragdoll_selected,
+        );
+    }
+
     for (entity, mut state, mut rig, inh_vis, root_transform, root_local, preview) in &mut rigs {
         if inh_vis.is_some_and(|v| !v.get()) {
             continue;
@@ -358,13 +424,23 @@ pub fn animate_characters_system(
         // skeletal evaluation — and on `HardwareTier::Low` / `Software`, swap the heavy skeletal
         // child hierarchy for a lightweight team-colored upright billboard quad at the exact
         // networked player origin (never culled for fairness).
+        let cam_dist = match (&camera, root_transform) {
+            (Some(cam), Some(root)) => Some((root.translation() - cam.position).length()),
+            _ => None,
+        };
         let anim_lod = if preview || smooth_animations {
             CharacterAnimLod::Full
-        } else if let (Some(cam), Some(root)) = (&camera, root_transform) {
-            anim_budget.classify_distance((root.translation() - cam.position).length())
+        } else if let Some(dist) = cam_dist {
+            anim_budget.classify_distance(dist)
         } else {
             CharacterAnimLod::Full
         };
+        let ragdoll_allowed = ragdoll_enabled
+            && anim_lod != CharacterAnimLod::Frozen
+            && scratch.ragdoll_selected.contains(&entity);
+        if anim_lod == CharacterAnimLod::Frozen && state.ragdoll.owns_pose() {
+            state.ragdoll.cancel();
+        }
         let use_impostor = should_use_player_impostor(
             anim_lod,
             anim_budget.impostor_silhouette,
@@ -376,6 +452,9 @@ pub fn animate_characters_system(
         // Skip characters no view (main camera or shadow cascade) sees after their initial pose
         // has been evaluated at least once (never skip active impostors whose `pivot` is hidden).
         if !is_impostor_active && !use_impostor && !preview && rig.unseen(&view_vis) {
+            if !ragdoll_allowed && state.ragdoll.owns_pose() {
+                state.ragdoll.cancel();
+            }
             continue;
         }
 
@@ -485,14 +564,20 @@ pub fn animate_characters_system(
         }
         // The live-entity root carries exactly the entity origin (ET Z-up once converted back).
         let body_origin = root_local.map(|t| bevy_to_et_pos(t.translation));
+        let ragdoll_quality = if anim_lod == CharacterAnimLod::Throttled {
+            RagdollQuality::Coarse
+        } else {
+            cam_dist.map_or(RagdollQuality::Full, ragdoll_quality_for_distance)
+        };
         let ragdoll_plan = state.ragdoll.begin_frame(&RagdollFrame {
-            enabled: ragdoll_enabled && !preview && !state.corpse && body_origin.is_some(),
+            enabled: ragdoll_allowed && !preview && !state.corpse && body_origin.is_some(),
             dead,
             on_ground: state.on_ground,
             velocity: state.velocity,
             origin: body_origin.unwrap_or(glam::Vec3::ZERO),
             now_ms,
             frametime_ms,
+            quality: ragdoll_quality,
         });
         let mut view_angles = state.view_angles;
         if state.corpse {
@@ -683,9 +768,11 @@ pub fn animate_characters_system(
             rig.last_legs_angles_q = Some(legs_angles_q);
         }
 
-        // A ragdoll moves the bones every frame, outside the pose key.
+        // A ragdoll moves the bones outside the pose key, throttled to ~30 Hz when distant or
+        // settling so it does not force full GPU mesh re-skins every high-FPS frame (#94, #123).
         let ragdoll_owns = state.ragdoll.owns_pose();
-        let pose_changed = ragdoll_owns || rig.last_pose != Some(pose_key);
+        let ragdoll_dirty = state.ragdoll.needs_reskin();
+        let pose_changed = ragdoll_dirty || (!ragdoll_owns && rig.last_pose != Some(pose_key));
         if pose_changed {
             if ch
                 .evaluate_pose_into(
@@ -713,6 +800,7 @@ pub fn animate_characters_system(
                                     (state.client_num as u32).wrapping_mul(31) ^ now_ms as u32
                                 }),
                             clip,
+                            quality: ragdoll_quality,
                         },
                         &mut scratch.pose.bone_matrices,
                     ),

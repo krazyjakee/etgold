@@ -34,6 +34,14 @@ use crate::render::models::{
 };
 use crate::ui::hud_extras::skill_available;
 
+/// Cached visibility state of third-person muzzle flash nodes to skip redundant ECS lookups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FlashVisState {
+    Off,
+    OnAll,
+    OnHand(bool),
+}
+
 /// Third-person held weapon state on a character root.
 #[derive(Component, Debug, Clone, Default)]
 pub struct HeldWeapon {
@@ -54,6 +62,19 @@ pub struct HeldWeapon {
     /// `.weap` brass ejection of the held weapon.
     brass: Option<ThirdPersonBrass>,
     fired_ms: Option<i32>,
+    /// Last synced holder visibility (`None` until applied to spawned entities).
+    last_hidden: Option<bool>,
+    /// Last synced socketed-grenade visibility (`None` until applied to spawned entities).
+    last_grenade_on: Option<bool>,
+    /// Last synced muzzle-flash visibility state (`None` until applied to spawned entities).
+    last_flash_vis: Option<FlashVisState>,
+}
+
+/// Returns `true` for weapons whose third-person custom shader can change dynamically while held
+/// (`WP_AMMO` Signals Lv1, `WP_MEDIC_SYRINGE` recovery / First Aid Lv4) (#123).
+#[must_use]
+pub(super) const fn weapon_has_dynamic_custom_shader(weapon: i32) -> bool {
+    weapon == WeaponId::AmmoPack.as_i32() || weapon == WeaponId::MedicSyringe.as_i32()
 }
 
 /// Whether a third-person weapon is hidden (`CG_AddPlayerWeapon` early returns): binoculars
@@ -484,6 +505,7 @@ pub fn update_held_weapons_system(
         Entity,
         &CharacterAnimState,
         &CharacterRig,
+        Option<&InheritedVisibility>,
         Option<&mut HeldWeapon>,
     )>,
     mut visibility: Query<&mut Visibility>,
@@ -507,6 +529,9 @@ pub fn update_held_weapons_system(
     if let Some(anchors) = anchors.as_deref_mut() {
         anchors.third_person_brass.clear();
     }
+    if rigs.is_empty() {
+        return;
+    }
     let mut ctx = asset_params.ctx(&vfs);
     let scratch = &mut *scratch;
     let active_frame = frame.as_deref().filter(|f| f.active);
@@ -529,8 +554,23 @@ pub fn update_held_weapons_system(
         }
         0
     };
+    let any_shooters = if use_recorded_shooters {
+        anchors
+            .as_deref()
+            .is_some_and(|a| !a.frame_shooters.is_empty())
+    } else {
+        !scratch.shooters.is_empty()
+    };
+    let viewed_client = session.as_deref().map(|s| {
+        s.cgame
+            .interpolator
+            .snap()
+            .map_or(s.cgame.state.local_client_num, |snap| {
+                snap.player_state.client_num
+            })
+    });
 
-    for (root, state, rig, held) in &mut rigs {
+    for (root, state, rig, inh_vis, held) in &mut rigs {
         let mut fresh = HeldWeapon {
             weapon: -1,
             ..HeldWeapon::default()
@@ -541,123 +581,132 @@ pub fn update_held_weapons_system(
             Some(h) => h,
             None => &mut fresh,
         };
-        let assets_opt = (state.weapon > 0).then(|| cache.weapon(&vfs.vfs, state.weapon));
-        let want_shader = assets_opt.as_deref().and_then(|assets| {
-            session.as_deref().and_then(|s| {
-                let gs = &s.cgame.state;
-                let skills = gs
-                    .players
-                    .get(&state.client_num)
-                    .map_or([0; 7], |p| p.skill_levels);
-                let viewed_client = s
-                    .cgame
-                    .interpolator
-                    .snap()
-                    .map_or(gs.local_client_num, |snap| snap.player_state.client_num);
-                let last_revive_ms = (state.client_num == viewed_client)
-                    .then_some(gs.last_revive_time_ms)
-                    .flatten();
-                third_person_weapon_custom_shader(
-                    state.weapon,
-                    &assets.file,
-                    last_revive_ms,
-                    now_ms,
-                    &skills,
-                    gs.skill_levels.as_ref(),
-                )
-            })
-        });
-        if held.weapon != state.weapon
-            || held.team != state.team
-            || held.custom_shader.as_deref() != want_shader
-        {
-            let weapon_or_team_changed = held.weapon != state.weapon || held.team != state.team;
-            for entity in held.holders.drain(..) {
-                commands.entity(entity).despawn();
-            }
-            held.flashes.clear();
-            held.socketed_grenades.clear();
-            if weapon_or_team_changed {
-                held.fired_ms = None;
-            }
-            held.weapon = state.weapon;
-            held.team = state.team;
-            held.custom_shader = want_shader.map(str::to_owned);
-            held.akimbo = false;
-            held.brass = None;
-            if let Some(assets) = assets_opt.as_deref() {
-                let tp = &assets.file.third_person;
-                held.brass =
-                    EjectBrassFunc::parse(assets.file.eject_brass_func.as_deref()).map(|func| {
-                        ThirdPersonBrass {
+        let rig_visible = inh_vis.is_none_or(InheritedVisibility::get);
+        let weapon_or_team_changed = held.weapon != state.weapon || held.team != state.team;
+        let dynamic_shader = weapon_has_dynamic_custom_shader(state.weapon);
+
+        // Fast path (#123): skip weapon-cache lookups, player skill queries, and holder respawns
+        // whenever `!is_new` and `weapon` / `team` are unchanged (except `WP_AMMO` and
+        // `WP_MEDIC_SYRINGE`, whose custom shader can change dynamically while held).
+        if is_new || weapon_or_team_changed || (rig_visible && dynamic_shader) {
+            let assets_opt = (state.weapon > 0).then(|| cache.weapon(&vfs.vfs, state.weapon));
+            let want_shader = if dynamic_shader {
+                assets_opt.as_deref().and_then(|assets| {
+                    session.as_deref().and_then(|s| {
+                        let gs = &s.cgame.state;
+                        let skills = gs
+                            .players
+                            .get(&state.client_num)
+                            .map_or([0; 7], |p| p.skill_levels);
+                        let last_revive_ms = (viewed_client == Some(state.client_num))
+                            .then_some(gs.last_revive_time_ms)
+                            .flatten();
+                        third_person_weapon_custom_shader(
+                            state.weapon,
+                            &assets.file,
+                            last_revive_ms,
+                            now_ms,
+                            &skills,
+                            gs.skill_levels.as_ref(),
+                        )
+                    })
+                })
+            } else {
+                None
+            };
+            if weapon_or_team_changed || held.custom_shader.as_deref() != want_shader {
+                for entity in held.holders.drain(..) {
+                    commands.entity(entity).despawn();
+                }
+                held.flashes.clear();
+                held.socketed_grenades.clear();
+                if weapon_or_team_changed {
+                    held.fired_ms = None;
+                }
+                held.weapon = state.weapon;
+                held.team = state.team;
+                held.custom_shader = want_shader.map(str::to_owned);
+                held.akimbo = false;
+                held.brass = None;
+                held.last_hidden = None;
+                held.last_grenade_on = None;
+                held.last_flash_vis = None;
+                if let Some(assets) = assets_opt.as_deref() {
+                    let tp = &assets.file.third_person;
+                    held.brass = EjectBrassFunc::parse(assets.file.eject_brass_func.as_deref())
+                        .map(|func| ThirdPersonBrass {
                             func,
                             weapon: state.weapon,
                             offset: tp
                                 .eject_brass_offset
                                 .map_or(glam::Vec3::ZERO, glam::Vec3::from),
-                        }
-                    });
-                let flash_path = weapon_draws_muzzle_flash_model(state.weapon)
-                    .then(|| tp.flash_model.clone())
-                    .flatten();
-                // `CG_AddPlayerWeapon`: team gun skins of the (disguise-flipped) uniform team.
-                let skin = third_person_skin(state.team, tp).map(str::to_owned);
-                let flash_scale = crate::render::viewmodel::flash_scale(tp.flash_scale);
-                let local_tf = third_person_weapon_local_transform(state.weapon);
-                if let Some(model) = assets.third_person_model().map(str::to_owned) {
-                    let (right, left) = held_weapon_sockets(state.weapon);
-                    held.akimbo = right && left;
-                    let sockets = [
-                        (right, rig.weapon_slot, false),
-                        (left, rig.weapon_slot2, held.akimbo),
-                    ];
-                    for (_, slot, left_hand) in sockets.into_iter().filter(|(used, ..)| *used) {
-                        if let Some((holder, flash)) = spawn_weapon_model(
-                            &mut commands,
-                            &mut cache,
-                            &mut ctx,
-                            slot,
-                            &model,
-                            skin.as_deref(),
-                            want_shader,
-                            flash_path.as_deref(),
-                            flash_scale,
-                            Some((state.client_num, left_hand)),
-                        ) {
-                            if local_tf != Transform::IDENTITY {
-                                commands.entity(holder).insert(local_tf);
-                            }
-                            if let Some(grenade) = spawn_third_person_weapon_mods(
+                        });
+                    let flash_path = weapon_draws_muzzle_flash_model(state.weapon)
+                        .then(|| tp.flash_model.clone())
+                        .flatten();
+                    // `CG_AddPlayerWeapon`: team gun skins of the (disguise-flipped) uniform team.
+                    let skin = third_person_skin(state.team, tp).map(str::to_owned);
+                    let flash_scale = crate::render::viewmodel::flash_scale(tp.flash_scale);
+                    let local_tf = third_person_weapon_local_transform(state.weapon);
+                    if let Some(model) = assets.third_person_model().map(str::to_owned) {
+                        let (right, left) = held_weapon_sockets(state.weapon);
+                        held.akimbo = right && left;
+                        let sockets = [
+                            (right, rig.weapon_slot, false),
+                            (left, rig.weapon_slot2, held.akimbo),
+                        ];
+                        for (_, slot, left_hand) in sockets.into_iter().filter(|(used, ..)| *used) {
+                            if let Some((holder, flash)) = spawn_weapon_model(
                                 &mut commands,
                                 &mut cache,
                                 &mut ctx,
-                                &vfs.vfs,
-                                holder,
+                                slot,
                                 &model,
-                                state.weapon,
-                                &assets.file,
+                                skin.as_deref(),
+                                want_shader,
+                                flash_path.as_deref(),
+                                flash_scale,
+                                Some((state.client_num, left_hand)),
                             ) {
-                                held.socketed_grenades.push(grenade);
+                                if local_tf != Transform::IDENTITY {
+                                    commands.entity(holder).insert(local_tf);
+                                }
+                                if let Some(grenade) = spawn_third_person_weapon_mods(
+                                    &mut commands,
+                                    &mut cache,
+                                    &mut ctx,
+                                    &vfs.vfs,
+                                    holder,
+                                    &model,
+                                    state.weapon,
+                                    &assets.file,
+                                ) {
+                                    held.socketed_grenades.push(grenade);
+                                }
+                                held.holders.push(holder);
+                                held.flashes.extend(flash.map(|f| (f, left_hand)));
                             }
-                            held.holders.push(holder);
-                            held.flashes.extend(flash.map(|f| (f, left_hand)));
                         }
                     }
                 }
             }
         }
-        let fired = if use_recorded_shooters {
-            anchors
-                .as_deref()
-                .is_some_and(|a| a.frame_shooters.contains(&state.client_num))
-        } else {
-            scratch.shooters.contains(&state.client_num)
-        };
+        let fired = any_shooters
+            && if use_recorded_shooters {
+                anchors
+                    .as_deref()
+                    .is_some_and(|a| a.frame_shooters.contains(&state.client_num))
+            } else {
+                scratch.shooters.contains(&state.client_num)
+            };
         if fired {
             held.fired_ms = Some(now_ms);
         }
         if let (Some(anchors), Some(brass)) = (anchors.as_deref_mut(), held.brass) {
             anchors.third_person_brass.insert(state.client_num, brass);
+        }
+        if !rig_visible && !is_new {
+            continue;
         }
         // Akimbos flash only the firing hand: `EV_FIRE_WEAPONB` the left (`tag_weapon2`) gun.
         let fire_left = anchors
@@ -665,24 +714,41 @@ pub fn update_held_weapons_system(
             .is_some_and(|a| a.akimbo_fire(state.client_num));
         let hidden = held_weapon_hidden(state.weapon, state.e_flags)
             || post_throw_hidden(state.weapon, held.fired_ms, now_ms);
-        for &holder in &held.holders {
-            if let Ok(mut vis) = visibility.get_mut(holder) {
-                let want = if hidden {
-                    Visibility::Hidden
+        if held.last_hidden != Some(hidden) {
+            let want = if hidden {
+                Visibility::Hidden
+            } else {
+                Visibility::Inherited
+            };
+            let mut all_ok = true;
+            for &holder in &held.holders {
+                if let Ok(mut vis) = visibility.get_mut(holder) {
+                    vis.set_if_neq(want);
                 } else {
-                    Visibility::Inherited
-                };
-                vis.set_if_neq(want);
+                    all_ok = false;
+                }
+            }
+            if all_ok {
+                held.last_hidden = Some(hidden);
             }
         }
         let grenade_on = !hidden && held.fired_ms.is_none();
-        for &grenade in &held.socketed_grenades {
-            if let Ok(mut vis) = visibility.get_mut(grenade) {
-                vis.set_if_neq(if grenade_on {
-                    Visibility::Inherited
+        if !held.socketed_grenades.is_empty() && held.last_grenade_on != Some(grenade_on) {
+            let want = if grenade_on {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            let mut all_ok = true;
+            for &grenade in &held.socketed_grenades {
+                if let Ok(mut vis) = visibility.get_mut(grenade) {
+                    vis.set_if_neq(want);
                 } else {
-                    Visibility::Hidden
-                });
+                    all_ok = false;
+                }
+            }
+            if all_ok {
+                held.last_grenade_on = Some(grenade_on);
             }
         }
         let flash_on = !hidden
@@ -690,14 +756,33 @@ pub fn update_held_weapons_system(
             && held.fired_ms.is_some_and(|t| {
                 now_ms.wrapping_sub(t) < MUZZLE_FLASH_TIME_MS.max(1) || t == now_ms
             });
-        for &(flash, left_hand) in &held.flashes {
-            let this_hand = !held.akimbo || left_hand == fire_left;
-            if let Ok(mut vis) = visibility.get_mut(flash) {
-                vis.set_if_neq(if flash_on && this_hand {
-                    Visibility::Inherited
+        let flash_vis = if !flash_on {
+            FlashVisState::Off
+        } else if held.akimbo {
+            FlashVisState::OnHand(fire_left)
+        } else {
+            FlashVisState::OnAll
+        };
+        if !held.flashes.is_empty() && held.last_flash_vis != Some(flash_vis) {
+            let mut all_ok = true;
+            for &(flash, left_hand) in &held.flashes {
+                let this_hand = match flash_vis {
+                    FlashVisState::Off => false,
+                    FlashVisState::OnAll => true,
+                    FlashVisState::OnHand(left) => left_hand == left,
+                };
+                if let Ok(mut vis) = visibility.get_mut(flash) {
+                    vis.set_if_neq(if this_hand {
+                        Visibility::Inherited
+                    } else {
+                        Visibility::Hidden
+                    });
                 } else {
-                    Visibility::Hidden
-                });
+                    all_ok = false;
+                }
+            }
+            if all_ok {
+                held.last_flash_vis = Some(flash_vis);
             }
         }
         if is_new {
