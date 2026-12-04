@@ -174,7 +174,6 @@ pub struct ActiveVehicleEngine {
     pub thump: SuspensionThumpModel,
     handles: VehicleEmitterHandles,
     last_origin_et: glam::Vec3,
-    last_vel_et: glam::Vec3,
     last_hull_yaw: Option<f32>,
     last_turret_yaw: Option<f32>,
     last_range: f32,
@@ -199,7 +198,6 @@ impl ActiveVehicleEngine {
             thump: SuspensionThumpModel::default(),
             handles: VehicleEmitterHandles::default(),
             last_origin_et: origin_et,
-            last_vel_et: glam::Vec3::ZERO,
             last_hull_yaw: None,
             last_turret_yaw: None,
             last_range: effective_range(range),
@@ -750,7 +748,6 @@ pub fn update_vehicle_engine_audio(
         };
 
         entry.last_origin_et = sample.origin_et;
-        entry.last_vel_et = vel_et;
         entry.last_hull_yaw = sample.hull_yaw;
         entry.last_turret_yaw = sample.turret_yaw;
 

@@ -634,7 +634,7 @@ pub fn build_builtin_world(
     }
     let compiled = match name {
         "tank_arena" => compile_tank_arena(),
-        "iron_valley" => crate::showcase::compile_iron_valley_from(Some(pack_dir)),
+        "iron_valley" => crate::showcase::compile_iron_valley(),
         _ => return None,
     };
     Some(
