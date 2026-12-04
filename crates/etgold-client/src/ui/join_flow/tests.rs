@@ -91,10 +91,7 @@ fn fresh_live_connection_auto_opens_once_and_skips_respawns_and_map_transitions(
     assert_eq!(flow.handled_connection, Some(c1));
 
     flow.sync_lifecycle(&ready, &mut limbo, None);
-    assert!(
-        !flow.open,
-        "same round transition must not re-open"
-    );
+    assert!(!flow.open, "same round transition must not re-open");
 
     // New round via `map_restart` or post-intermission re-opens onboarding when unassigned,
     // while keeping it closed if the server preserved a playable team.
