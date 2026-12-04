@@ -174,9 +174,9 @@ mod tests {
 
     #[test]
     fn e_type_fits_the_wire_and_is_beyond_every_stock_event() {
-        assert!(FAR_NOISE_E_TYPE < 256);
+        const { assert!(FAR_NOISE_E_TYPE < 256) };
         // ET:Legacy `EV_MAX_EVENTS` is 134; 2.60b's is 130.
-        assert!(EV_ETGOLD_FAR_NOISE >= 134);
+        const { assert!(EV_ETGOLD_FAR_NOISE >= 134) };
     }
 
     #[test]
