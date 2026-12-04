@@ -88,6 +88,11 @@ pub(super) struct VehicleEmitterHandles {
     pub(super) track_or_tyre_missing: bool,
     pub(super) turret_spin: Option<Entity>,
     pub(super) turret_missing: bool,
+    /// Engine loop emitters spawned over this vehicle's lifetime (debug diagnostics).
+    pub(super) loop_spawns: u32,
+    /// Engine loop emitters that disappeared under us (despawned by the pool) and had to be
+    /// respawned (debug diagnostics).
+    pub(super) loop_vanished: u32,
 }
 
 impl VehicleEmitterHandles {
@@ -133,6 +138,10 @@ pub struct ActiveVehicleEngine {
     pub(super) last_range: f32,
     pub(super) last_volume_scale: f32,
     pub(super) last_mix: Option<EngineMixOutput>,
+    /// Last frame's local-seat / occupancy / speed inputs (debug diagnostics).
+    pub(super) diag_local: bool,
+    pub(super) diag_occupied: usize,
+    pub(super) diag_speed: f32,
 }
 
 impl ActiveVehicleEngine {
@@ -158,6 +167,9 @@ impl ActiveVehicleEngine {
             last_range: effective_range(range),
             last_volume_scale: volume_scale,
             last_mix: None,
+            diag_local: false,
+            diag_occupied: 0,
+            diag_speed: 0.0,
         }
     }
 

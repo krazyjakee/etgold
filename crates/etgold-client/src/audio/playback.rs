@@ -13,8 +13,8 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 use bevy_seedling::prelude::{
-    EffectOf, EffectsQuery, SampleEffects, SamplePlayer, SamplePriority, SpatialBasicNode,
-    SpatialListener3D, VolumeNode,
+    EffectOf, SampleEffects, SamplePlayer, SamplePriority, SpatialBasicNode, SpatialListener3D,
+    VolumeNode,
 };
 use etgold_cgame::{CGameAudioEvent, CGameRenderEvent};
 
@@ -255,6 +255,25 @@ impl Default for EmitterMuffleCutoff {
     fn default() -> Self {
         Self(NO_MUFFLE_CUTOFF_HZ)
     }
+}
+
+/// A sample's own effect node of type `T`, or `None` if it has none.
+///
+/// Use this instead of seedling's `EffectsQuery::get_effect(_mut)`: bevy_seedling 0.9 counts every
+/// entity in the sample's [`SampleEffects`] (matching or not) before matching, so it reports
+/// `MatchedMultiple` for any sample with more than one effect. Every pooled spatial voice has
+/// more than one, because seedling pads a sample's effects to its pool's full chain (reverb
+/// send, spatial, ITD); the strict lookup therefore always failed and silently froze per-frame
+/// volume updates at the spawn gain.
+pub(crate) fn sample_effect_mut<'a, T>(
+    nodes: &'a mut Query<&mut T>,
+    effects: &SampleEffects,
+) -> Option<Mut<'a, T>>
+where
+    T: Component<Mutability = bevy::ecs::component::Mutable>,
+{
+    let entity = effects.iter().find(|&e| nodes.contains(e))?;
+    nodes.get_mut(entity).ok()
 }
 
 /// Cheap front/back cue: lowpasses spatial emitters behind the listener (head shadow), combining
@@ -838,13 +857,14 @@ pub fn handle_play_sound_events(
                             if (prev_volume != *volume || prev_range != *range)
                                 && let Some(effects) = effects
                             {
-                                if let Ok(mut spatial_node) = spatial_nodes.get_effect_mut(effects)
+                                if let Some(mut spatial_node) =
+                                    sample_effect_mut(&mut spatial_nodes, effects)
                                 {
                                     spatial_node.volume = linear_to_seedling_volume(*volume);
                                     spatial_node.distance_attenuation =
                                         et_distance_attenuation(*range);
-                                } else if let Ok(mut vol_node) =
-                                    volume_nodes.get_effect_mut(effects)
+                                } else if let Some(mut vol_node) =
+                                    sample_effect_mut(&mut volume_nodes, effects)
                                 {
                                     vol_node.volume = linear_to_seedling_volume(*volume);
                                 }

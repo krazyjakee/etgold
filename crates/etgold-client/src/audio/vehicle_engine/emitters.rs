@@ -3,8 +3,8 @@
 use bevy::prelude::*;
 use bevy_seedling::firewheel::nodes::sampler::PlayFrom;
 use bevy_seedling::prelude::{
-    AudioSample, EffectsQuery, PlaybackSettings, SampleEffects, SamplePlayer, SamplePriority,
-    SpatialBasicNode, SpatialScale, Volume as SeedlingVolume,
+    AudioSample, PlaybackSettings, SampleEffects, SamplePlayer, SamplePriority, SpatialBasicNode,
+    SpatialScale, Volume as SeedlingVolume,
 };
 use bevy_seedling::sample_effects;
 
@@ -18,7 +18,7 @@ use crate::audio::channels::{
     audible_cutoff_distance, et_local_vehicle_distance_attenuation,
     et_vehicle_distance_attenuation, et_vehicle_spatial_node,
 };
-use crate::audio::playback::{EmitterMuffleCutoff, SoundLoader};
+use crate::audio::playback::{EmitterMuffleCutoff, SoundLoader, sample_effect_mut};
 use crate::audio::scripts::AudioRng;
 use crate::render::coords::bevy_to_et_pos;
 
@@ -217,7 +217,7 @@ fn update_emitter_params(
         muffle.0 = cutoff_hz;
     }
     if let Some(effects) = effects
-        && let Ok(mut node) = spatial_nodes.get_effect_mut(effects)
+        && let Some(mut node) = sample_effect_mut(spatial_nodes, effects)
     {
         let target_vol = linear_to_seedling_volume(gain);
         if (node.volume.linear() - target_vol.linear()).abs() > GAIN_UPDATE_EPS
@@ -313,6 +313,7 @@ pub(super) fn sync_engine_emitters(
             spatial_nodes,
         ) {
             entry.handles.idle = None;
+            entry.handles.loop_vanished += 1;
         }
     }
     if entry.handles.idle.is_none() && !entry.handles.idle_missing {
@@ -341,6 +342,7 @@ pub(super) fn sync_engine_emitters(
                 is_local_vehicle,
             );
             entry.handles.idle = Some(ent);
+            entry.handles.loop_spawns += 1;
         } else {
             entry.handles.idle_missing = true;
         }
@@ -372,6 +374,7 @@ pub(super) fn sync_engine_emitters(
             )
         {
             entry.handles.move_layer = None;
+            entry.handles.loop_vanished += 1;
         }
         if entry.handles.move_layer.is_none() {
             if let Some(handle) = loader.load(move_path) {
@@ -390,6 +393,7 @@ pub(super) fn sync_engine_emitters(
                     is_local_vehicle,
                 );
                 entry.handles.move_layer = Some(ent);
+                entry.handles.loop_spawns += 1;
             } else {
                 // Paired move WAV absent in VFS: fall back gracefully to single-layer modulation.
                 entry.handles.move_missing = true;
