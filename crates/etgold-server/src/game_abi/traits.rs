@@ -114,6 +114,14 @@ pub trait GameEngineBridge {
     }
     /// `G_GET_USERCMD`: read the most recent `usercmd_t` for `client_num`.
     fn get_usercmd(&self, client_num: i32) -> UserCmd;
+    /// `G_BOT_ALLOCATE_CLIENT`: allocate a server client slot for a game-module-managed bot
+    /// (e.g. Omni-Bot on Classic maps). Values `<= 0` request any free slot; values `> 0`
+    /// request that specific slot. Returns the allocated slot index, or `-1` if unavailable.
+    fn bot_allocate_client(&mut self, _client_num: i32) -> i32 {
+        -1
+    }
+    /// `G_BOT_FREE_CLIENT`: release a previously allocated game-module bot client slot.
+    fn bot_free_client(&mut self, _client_num: i32) {}
     /// `G_GET_ENTITY_TOKEN`: read the next token from the map's entity lump string.
     fn next_entity_token(&mut self) -> Option<String>;
     /// `G_FS_GETFILELIST`: list files in a VFS directory.

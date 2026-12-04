@@ -18,7 +18,8 @@ use crate::server::{
 impl DedicatedServer {
     pub(in crate::server) fn drain_and_evaluate_combat_events(&mut self) {
         let events = self.hosts.active_mut().drain_combat_events();
-        let track_bot_senses = self.bot_runtime.manager.bot_count() > 0;
+        let track_bot_senses =
+            self.native_bots_enabled() && self.bot_runtime.manager.bot_count() > 0;
         for event in events {
             if track_bot_senses {
                 let attacker_ps = self.hosts.active().client_player_state(event.attacker);

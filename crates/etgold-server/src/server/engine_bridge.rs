@@ -581,6 +581,7 @@ impl GameEngineBridge for ServerState {
         {
             client.userinfo = InfoString::parse(value);
             client.etgold_info = parse_userinfo_etgold(&client.userinfo);
+            self.invalidate_oob_cache();
         }
     }
 
@@ -646,6 +647,56 @@ impl GameEngineBridge for ServerState {
             .and_then(|slot| slot.as_ref())
             .map(|c| c.last_usercmd)
             .unwrap_or_default()
+    }
+
+    fn bot_allocate_client(&mut self, client_num: i32) -> i32 {
+        let max_clients = self.effective_max_clients().min(self.clients.len());
+        if max_clients == 0 {
+            return -1;
+        }
+        let is_free = |slot: &Option<ServerClient>| {
+            slot.as_ref()
+                .is_none_or(|c| c.state == ClientSlotState::Free)
+        };
+        // Match ET:Legacy `SV_BotAllocateClient(int clientNum)`:
+        // - `clientNum > 0`: allocate that specific slot if in bounds and free.
+        // - `clientNum <= 0`: allocate the first free non-private slot (skipping slot 0 on
+        //   listen servers where `dedicated == 0`, matching Wolfenstein's host-slot reservation).
+        let slot_idx = if client_num > 0 {
+            let Ok(idx) = usize::try_from(client_num) else {
+                return -1;
+            };
+            if idx >= max_clients || !is_free(&self.clients[idx]) {
+                return -1;
+            }
+            idx
+        } else {
+            let base_slot = usize::from(self.config.dedicated == 0);
+            let min_slot = base_slot.max(self.config.sv_private_clients.min(max_clients));
+            let Some(idx) = (min_slot..max_clients).find(|&i| is_free(&self.clients[i])) else {
+                return -1;
+            };
+            idx
+        };
+        let mut client = ServerClient::new_bot(slot_idx, InfoString::new(), Instant::now());
+        client.update_profile_for_mode(self.mode);
+        client.timing_guard.reset_for_active(self.level_time_ms);
+        self.set_client_slot(slot_idx, client);
+        slot_idx as i32
+    }
+
+    fn bot_free_client(&mut self, client_num: i32) {
+        let Ok(slot_idx) = usize::try_from(client_num) else {
+            return;
+        };
+        if self
+            .clients
+            .get(slot_idx)
+            .and_then(Option::as_ref)
+            .is_some_and(|c| c.is_bot)
+        {
+            self.remove_client_slot(slot_idx);
+        }
     }
 
     fn next_entity_token(&mut self) -> Option<String> {

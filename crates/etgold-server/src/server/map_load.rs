@@ -204,6 +204,22 @@ impl super::DedicatedServer {
             self.state.fs_close(handle);
         }
 
+        // Classic maps rely on `qagame`'s Omni-Bot while Native maps run ETGold's native
+        // `BotRuntime`. Never carry bot slots across a Classic <-> Native mode boundary.
+        if prev_mode != next_mode {
+            let bot_slots: Vec<usize> = self
+                .state
+                .clients
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, slot)| slot.as_ref().is_some_and(|c| c.is_bot).then_some(idx))
+                .collect();
+            for slot_idx in bot_slots {
+                self.bot_runtime.on_bot_removed(slot_idx);
+                self.state.remove_client_slot(slot_idx);
+            }
+        }
+
         // Prevent cross-map evidence clip contamination, clear any active vote, and
         // reset any active territory mode engine.
         self.demo_buffer.clear();
@@ -393,26 +409,31 @@ impl super::DedicatedServer {
             .refresh_referenced_from_vfs(&self.state.vfs);
         self.state.sync_info_configstrings();
         self.init_territory_engine_if_applicable(egw_manifest, &descriptor.name);
-        let navmesh = load_navmesh_from_vfs(&self.state.vfs, &descriptor.name);
-        if let Some(ref nav) = navmesh {
-            tracing::info!(
-                map = %descriptor.name,
-                polys = nav.total_polys(),
-                offmesh = nav.offmesh_links.len(),
-                "loaded ENAV1 navmesh for native bot AI"
+        if next_mode == EtGoldServerMode::Native {
+            let navmesh = load_navmesh_from_vfs(&self.state.vfs, &descriptor.name);
+            if let Some(ref nav) = navmesh {
+                tracing::info!(
+                    map = %descriptor.name,
+                    polys = nav.total_polys(),
+                    offmesh = nav.offmesh_links.len(),
+                    "loaded ENAV1 navmesh for native bot AI"
+                );
+            }
+            self.state.world.set_navmesh(navmesh);
+            let bot_entity_string = egw_manifest
+                .map(|m| m.entity_string.as_str())
+                .unwrap_or_else(|| self.state.world.collision().entity_string());
+            self.bot_runtime.on_map_change(
+                &descriptor.name,
+                bot_entity_string,
+                descriptor.gametype,
+                self.territory_engine.is_some(),
+                &self.state.vfs,
             );
+        } else {
+            self.state.world.set_navmesh(None);
+            self.bot_runtime.reset_for_classic_map();
         }
-        self.state.world.set_navmesh(navmesh);
-        let bot_entity_string = egw_manifest
-            .map(|m| m.entity_string.as_str())
-            .unwrap_or_else(|| self.state.world.collision().entity_string());
-        self.bot_runtime.on_map_change(
-            &descriptor.name,
-            bot_entity_string,
-            descriptor.gametype,
-            self.territory_engine.is_some(),
-            &self.state.vfs,
-        );
 
         // Re-register surviving clients with the newly initialized game host (matching
         // `SV_SpawnServer` `GAME_CLIENT_CONNECT(..., firstTime = false)`), calibrate their timing
@@ -435,7 +456,9 @@ impl super::DedicatedServer {
                             .hosts
                             .active_mut()
                             .client_begin(slot_idx as i32, &mut self.state);
-                        self.sync_bot_team_and_class(slot_idx, now);
+                        if next_mode == EtGoldServerMode::Native {
+                            self.sync_bot_team_and_class(slot_idx, now);
+                        }
                     } else {
                         self.send_gamestate_to_client(slot_idx, now);
                     }
@@ -558,7 +581,9 @@ impl super::DedicatedServer {
             self.territory_engine = None;
             self.init_territory_engine_if_applicable(Some(&manifest), &map_name);
         }
-        self.bot_runtime.on_map_restart();
+        if self.native_bots_enabled() {
+            self.bot_runtime.on_map_restart();
+        }
 
         self.state.send_server_command(-1, "map_restart");
 
@@ -594,7 +619,7 @@ impl super::DedicatedServer {
                             .hosts
                             .active_mut()
                             .client_begin(slot_idx as i32, &mut self.state);
-                        if is_bot {
+                        if is_bot && self.native_bots_enabled() {
                             self.sync_bot_team_and_class(slot_idx, now);
                         }
                     }

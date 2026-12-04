@@ -404,7 +404,7 @@ impl DedicatedServer {
                             .is_none_or(|c| c.state == ClientSlotState::Free)
                             .then_some(idx)
                     });
-                let slot_or_yielded = if found.is_some() {
+                let slot_or_yielded = if found.is_some() || !self.native_bots_enabled() {
                     found
                 } else {
                     let preferred_team = {
@@ -491,7 +491,9 @@ impl DedicatedServer {
                     );
                 }
                 let _ = self.transport.send_to(&build_connect_response(), from);
-                self.bot_runtime.quota_dirty = true;
+                if self.native_bots_enabled() {
+                    self.bot_runtime.quota_dirty = true;
+                }
                 tracing::info!(client_num = slot_idx, %from, "client connected");
             }
             Ok(Some(reject_reason)) => {
