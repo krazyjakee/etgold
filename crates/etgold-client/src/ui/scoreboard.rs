@@ -15,7 +15,10 @@ use std::hash::{Hash, Hasher};
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
-use etgold_cgame::{CGameState, FireteamInfo, Team as CgTeam, map_bias_percent, rank_title};
+use etgold_cgame::territory::TerritoryMapOverlayRef;
+use etgold_cgame::{
+    CGameState, FireteamInfo, Team as CgTeam, TerritoryPreset, map_bias_percent, rank_title,
+};
 
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
@@ -316,7 +319,7 @@ pub(crate) struct ScoreboardCache {
     spectator_indices: Vec<usize>,
     axis_avg_ping: i32,
     allies_avg_ping: i32,
-    header_key: Option<(i32, CgTeam, String)>,
+    header_key: Option<(i32, CgTeam, Option<TerritoryPreset>, String)>,
     header: (String, String),
     awards_key: Option<(String, u64)>,
     awards: Vec<(String, String, String)>,
@@ -390,13 +393,13 @@ impl ScoreboardCache {
     fn refresh_live_header(&mut self, state: &CGameState, serverinfo: &str) {
         let gametype = state.match_info.gametype;
         let defender = state.match_info.defender_team;
-        let valid = self
-            .header_key
-            .as_ref()
-            .is_some_and(|(g, d, s)| *g == gametype && *d == defender && s == serverinfo);
+        let territory_mode = state.territory.is_active().then(|| state.territory.mode());
+        let valid = self.header_key.as_ref().is_some_and(|(g, d, tm, s)| {
+            *g == gametype && *d == defender && *tm == territory_mode && s == serverinfo
+        });
         if !valid {
             self.header = live_header(state, serverinfo);
-            self.header_key = Some((gametype, defender, serverinfo.to_owned()));
+            self.header_key = Some((gametype, defender, territory_mode, serverinfo.to_owned()));
         }
     }
 
@@ -541,7 +544,13 @@ pub fn render_scoreboard_and_fireteam_system(
     } else {
         &[]
     };
-    let (axis_score, allies_score) = if frame.active {
+    let territory_info = (frame.active && state.territory.is_active()).then(|| {
+        let viewer_team = state.local_player().map_or(CgTeam::Spectator, |p| p.team);
+        scoreboard_territory_info(state.territory.map_overlay_ref(), viewer_team)
+    });
+    let (axis_score, allies_score) = if let Some(ref t) = territory_info {
+        (t.axis_score as i32, t.allies_score as i32)
+    } else if frame.active {
         (state.team_scores[0], state.team_scores[1])
     } else {
         (scoreboard.axis_score, scoreboard.allies_score)
@@ -570,6 +579,7 @@ pub fn render_scoreboard_and_fireteam_system(
         local_client,
         (axis_score, allies_score),
         rating_info,
+        territory_info.as_ref(),
         awards,
         &icons,
     );
@@ -642,10 +652,14 @@ pub fn live_header(state: &CGameState, serverinfo: &str) -> (String, String) {
     } else {
         String::new()
     };
-    let name = usize::try_from(gametype)
-        .ok()
-        .and_then(|g| crate::ui::browser::GAMETYPES.get(g))
-        .map_or("", |(name, _)| *name);
+    let name = if state.territory.is_active() {
+        state.territory.mode().display_name()
+    } else {
+        usize::try_from(gametype)
+            .ok()
+            .and_then(|g| crate::ui::browser::GAMETYPES.get(g))
+            .map_or("", |(name, _)| *name)
+    };
     let mut label = name.to_owned();
     if gametype == GT_WOLF_STOPWATCH {
         let round = int("g_currentRound").unwrap_or(0).clamp(0, 1) + 1;
@@ -663,6 +677,122 @@ pub fn live_header(state: &CGameState, serverinfo: &str) -> (String, String) {
     (campaign, label)
 }
 
+/// Territory / Frontline / Conquest match metrics surfaced on the Tab scoreboard (#166).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScoreboardTerritoryInfo {
+    /// Active territory mode preset (`Territory`, `Frontline`, `Conquest`).
+    pub mode: TerritoryPreset,
+    /// Non-HQ sectors controlled by Axis.
+    pub axis_sectors: usize,
+    /// Non-HQ sectors controlled by Allies.
+    pub allies_sectors: usize,
+    /// Total non-HQ sectors (falls back to all regions if every region is an HQ).
+    pub total_sectors: usize,
+    /// Remaining Axis Conquest tickets (`0` outside Conquest).
+    pub axis_tickets: u32,
+    /// Remaining Allies Conquest tickets (`0` outside Conquest).
+    pub allies_tickets: u32,
+    /// Axis territory score.
+    pub axis_score: u32,
+    /// Allies territory score.
+    pub allies_score: u32,
+    /// Subtle cut-off note for isolated friendly sectors (or any team when spectating).
+    pub cut_off_note: Option<String>,
+}
+
+/// Extracts Territory / Frontline / Conquest scoreboard metrics from `overlay` for `viewer_team`
+/// (#166).
+#[must_use]
+pub fn scoreboard_territory_info(
+    overlay: TerritoryMapOverlayRef<'_>,
+    viewer_team: CgTeam,
+) -> ScoreboardTerritoryInfo {
+    let has_non_hq = overlay.regions.iter().any(|r| r.is_hq_team.is_none());
+    let active_team = matches!(viewer_team, CgTeam::Axis | CgTeam::Allies);
+    let mut axis_sectors = 0usize;
+    let mut allies_sectors = 0usize;
+    let mut total_sectors = 0usize;
+    let mut cut_off_names: Vec<&str> = Vec::new();
+
+    for r in overlay.regions {
+        if has_non_hq && r.is_hq_team.is_some() {
+            continue;
+        }
+        total_sectors += 1;
+        match r.owner {
+            CgTeam::Axis => axis_sectors += 1,
+            CgTeam::Allies => allies_sectors += 1,
+            CgTeam::Free | CgTeam::Spectator => {}
+        }
+        let relevant = if active_team {
+            r.owner == viewer_team
+        } else {
+            matches!(r.owner, CgTeam::Axis | CgTeam::Allies)
+        };
+        if r.cut_off && relevant {
+            cut_off_names.push(r.name.trim());
+        }
+    }
+
+    let cut_off_note = match cut_off_names.as_slice() {
+        [] => None,
+        [only] => Some(format!("CUT OFF: {only}")),
+        many => Some(format!("CUT OFF ({}): {}", many.len(), many.join(", "))),
+    };
+
+    ScoreboardTerritoryInfo {
+        mode: overlay.mode,
+        axis_sectors,
+        allies_sectors,
+        total_sectors,
+        axis_tickets: overlay.axis_tickets,
+        allies_tickets: overlay.allies_tickets,
+        axis_score: overlay.axis_score,
+        allies_score: overlay.allies_score,
+        cut_off_note,
+    }
+}
+
+/// Compact territory metrics string for the top olive scoreboard banner (#166).
+#[must_use]
+pub fn format_scoreboard_banner_territory(info: &ScoreboardTerritoryInfo) -> String {
+    if info.mode == TerritoryPreset::Conquest {
+        format!(
+            "SECTORS: {}–{} / {}  •  TICKETS: {}–{}",
+            info.axis_sectors,
+            info.allies_sectors,
+            info.total_sectors,
+            info.axis_tickets,
+            info.allies_tickets,
+        )
+    } else {
+        format!(
+            "SECTORS: {}–{} / {}",
+            info.axis_sectors, info.allies_sectors, info.total_sectors,
+        )
+    }
+}
+
+/// Compact per-team territory metrics string for the Axis / Allies scoreboard header strip (#166).
+#[must_use]
+pub fn format_scoreboard_team_territory(info: &ScoreboardTerritoryInfo, team: CgTeam) -> String {
+    let owned = match team {
+        CgTeam::Axis => info.axis_sectors,
+        CgTeam::Allies => info.allies_sectors,
+        CgTeam::Spectator | CgTeam::Free => 0,
+    };
+    if info.mode == TerritoryPreset::Conquest {
+        let tickets = if team == CgTeam::Axis {
+            info.axis_tickets
+        } else {
+            info.allies_tickets
+        };
+        format!("SECTORS: {owned}/{}  •  TKT: {tickets}", info.total_sectors)
+    } else {
+        format!("SECTORS: {owned}/{}", info.total_sectors)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_scoreboard_window(
     ctx: &egui::Context,
@@ -672,6 +802,7 @@ fn render_scoreboard_window(
     local_client: Option<i32>,
     scores: (i32, i32),
     rating_info: Option<ScoreboardRating>,
+    territory_info: Option<&ScoreboardTerritoryInfo>,
     awards: &[(String, String, String)],
     icons: &SbIcons,
 ) {
@@ -725,6 +856,17 @@ fn render_scoreboard_window(
                                     .color(egui_colors::ET_TEXT_BUTTON),
                             );
                         }
+                        if let Some(t) = territory_info {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "  •  {}",
+                                    format_scoreboard_banner_territory(t)
+                                ))
+                                .monospace()
+                                .size(11.0)
+                                .color(egui_colors::TEXT_PARCHMENT),
+                            );
+                        }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if !map_upper.is_empty() {
                                 ui.label(
@@ -736,13 +878,31 @@ fn render_scoreboard_window(
                             }
                         });
                     });
-                    if !sb.server_name.trim().is_empty() {
+                    let cut_off = territory_info.and_then(|t| t.cut_off_note.as_deref());
+                    if !sb.server_name.trim().is_empty() || cut_off.is_some() {
                         ui.add_space(2.0);
-                        ui.label(quake_colored_layout_job(
-                            sb.server_name.trim(),
-                            egui::FontId::monospace(11.0),
-                            egui_colors::ET_TEXT_BUTTON,
-                        ));
+                        ui.horizontal(|ui| {
+                            if !sb.server_name.trim().is_empty() {
+                                ui.label(quake_colored_layout_job(
+                                    sb.server_name.trim(),
+                                    egui::FontId::monospace(11.0),
+                                    egui_colors::ET_TEXT_BUTTON,
+                                ));
+                            }
+                            if let Some(note) = cut_off {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            egui::RichText::new(note)
+                                                .monospace()
+                                                .size(10.5)
+                                                .color(egui::Color32::from_rgb(0xe8, 0x5c, 0x3f)),
+                                        );
+                                    },
+                                );
+                            }
+                        });
                     }
                 });
             ui.add_space(6.0);
@@ -775,6 +935,7 @@ fn render_scoreboard_window(
                         score,
                         avg_ping,
                         rating_info,
+                        territory_info,
                         local_client,
                         &cache.rows,
                         indices,
@@ -849,6 +1010,7 @@ fn render_team_column(
     score: i32,
     avg_ping: i32,
     rating_info: Option<ScoreboardRating>,
+    territory_info: Option<&ScoreboardTerritoryInfo>,
     local_client: Option<i32>,
     all_rows: &[ScoreRow],
     row_indices: &[usize],
@@ -884,6 +1046,15 @@ fn render_team_column(
                             .size(10.5)
                             .color(egui_colors::ET_TEXT_BUTTON),
                     );
+                    if let Some(t) = territory_info {
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new(format_scoreboard_team_territory(t, team))
+                                .monospace()
+                                .size(10.5)
+                                .color(egui_colors::TEXT_PARCHMENT),
+                        );
+                    }
                     if let Some(sr) = rating_info {
                         if let Some(map_prob) = sr.map_prob {
                             let (bias_text, bias_color) =
@@ -1405,11 +1576,111 @@ mod tests {
                 None,
                 (10, 12),
                 None,
+                None,
                 &[],
                 &icons,
             );
         });
         output.textures_delta.clear();
         assert!(!output.shapes.is_empty());
+    }
+
+    #[test]
+    fn scoreboard_territory_formatting_covers_all_presets_and_cutoffs() {
+        use etgold_cgame::{TerritoryMapOverlay, TerritoryRegionView};
+        use glam::Vec3;
+
+        let mk_region = |index: usize, name: &str, owner: CgTeam, hq: Option<CgTeam>, cut: bool| {
+            TerritoryRegionView {
+                index,
+                id: format!("r{index}"),
+                name: name.to_owned(),
+                owner,
+                capturing_team: owner,
+                progress_pct: 100,
+                is_hq_team: hq,
+                cut_off: cut,
+                contested: false,
+                has_forward_spawn: false,
+                has_rally_point: false,
+                attackable_by_axis: false,
+                attackable_by_allies: false,
+                center: Vec3::ZERO,
+                half_extents_xy: [400.0, 400.0],
+                points_axis: u8::from(owner == CgTeam::Axis),
+                points_allies: u8::from(owner == CgTeam::Allies),
+                points_total: 1,
+            }
+        };
+
+        let base_regions = vec![
+            mk_region(0, "Axis HQ", CgTeam::Axis, Some(CgTeam::Axis), false),
+            mk_region(1, "Depot", CgTeam::Axis, None, true),
+            mk_region(2, "Bridge", CgTeam::Axis, None, false),
+            mk_region(3, "Town", CgTeam::Allies, None, false),
+            mk_region(4, "Allies HQ", CgTeam::Allies, Some(CgTeam::Allies), false),
+        ];
+
+        // Territory preset
+        let ter = TerritoryMapOverlay {
+            mode: TerritoryPreset::Territory,
+            regions: base_regions.clone(),
+            axis_score: 45,
+            allies_score: 20,
+            ..Default::default()
+        };
+        let ter_info = scoreboard_territory_info(ter.as_overlay_ref(), CgTeam::Axis);
+        assert_eq!(ter_info.axis_sectors, 2);
+        assert_eq!(ter_info.allies_sectors, 1);
+        assert_eq!(ter_info.total_sectors, 3);
+        assert_eq!(ter_info.cut_off_note.as_deref(), Some("CUT OFF: Depot"));
+        assert_eq!(
+            format_scoreboard_banner_territory(&ter_info),
+            "SECTORS: 2–1 / 3"
+        );
+        assert_eq!(
+            format_scoreboard_team_territory(&ter_info, CgTeam::Axis),
+            "SECTORS: 2/3"
+        );
+
+        // Allies viewer does not see Axis cut-off note.
+        let allies_info = scoreboard_territory_info(ter.as_overlay_ref(), CgTeam::Allies);
+        assert_eq!(allies_info.cut_off_note, None);
+
+        // Frontline preset
+        let fl = TerritoryMapOverlay {
+            mode: TerritoryPreset::Frontline,
+            regions: base_regions.clone(),
+            axis_score: 60,
+            allies_score: 30,
+            ..Default::default()
+        };
+        let fl_info = scoreboard_territory_info(fl.as_overlay_ref(), CgTeam::Spectator);
+        assert_eq!(fl_info.mode, TerritoryPreset::Frontline);
+        assert_eq!(fl_info.cut_off_note.as_deref(), Some("CUT OFF: Depot"));
+        assert_eq!(
+            format_scoreboard_banner_territory(&fl_info),
+            "SECTORS: 2–1 / 3"
+        );
+
+        // Conquest preset
+        let conq = TerritoryMapOverlay {
+            mode: TerritoryPreset::Conquest,
+            regions: base_regions,
+            axis_tickets: 310,
+            allies_tickets: 245,
+            axis_score: 120,
+            allies_score: 95,
+            ..Default::default()
+        };
+        let conq_info = scoreboard_territory_info(conq.as_overlay_ref(), CgTeam::Axis);
+        assert_eq!(
+            format_scoreboard_banner_territory(&conq_info),
+            "SECTORS: 2–1 / 3  •  TICKETS: 310–245"
+        );
+        assert_eq!(
+            format_scoreboard_team_territory(&conq_info, CgTeam::Allies),
+            "SECTORS: 1/3  •  TKT: 245"
+        );
     }
 }

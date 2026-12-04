@@ -13,7 +13,7 @@ use crate::bridge::ClientGameSession;
 
 use super::objectives::{
     nearest_live_indicator, oid_display_name, oid_origin, primary_objective_oids,
-    resolve_map_entity_oid,
+    resolve_map_entity_oid, resolve_territory_objective,
 };
 use super::{
     ET_CONSTRUCTIBLE_INDICATOR, ET_EXPLOSIVE_INDICATOR, ET_MISSILE, ET_PLAYER, ET_TANK_INDICATOR,
@@ -152,6 +152,9 @@ pub struct MapIcon {
     pub selected: bool,
     /// Visual priority for objective highlighting and subtle animations.
     pub priority: MapIconPriority,
+    /// Optional explicit action tag for [`super::objectives::primary_objective_summary`] (e.g.
+    /// `"DEFEND"`, `"CUT OFF"`, `"CAPTURE"` for territory objectives).
+    pub tag_override: Option<&'static str>,
 }
 
 impl MapIcon {
@@ -178,6 +181,7 @@ impl MapIcon {
             spawn_id: None,
             selected: false,
             priority: MapIconPriority::Normal,
+            tag_override: None,
         }
     }
 }
@@ -297,6 +301,7 @@ fn next_icon<'a>(
         icon.spawn_id = None;
         icon.selected = false;
         icon.priority = MapIconPriority::Normal;
+        icon.tag_override = None;
     } else {
         out.push(MapIcon::new(world, kind, team));
     }
@@ -460,6 +465,32 @@ pub fn collect_map_icons_into(
             icon.priority = MapIconPriority::Urgent;
             icon.label.push_str("Dynamite");
         }
+    }
+
+    // In Territory / Frontline / Conquest modes without an overriding classic primary objective,
+    // emit the prioritized territory objective so compass captions, expanded automap headers,
+    // Limbo dossier, and rim-clamped directional indicators track the active sector (#165).
+    let has_classic_primary = out[..n]
+        .iter()
+        .any(|icon| icon.priority >= MapIconPriority::Primary);
+    if state.territory.is_active()
+        && !has_classic_primary
+        && let Some(target) = resolve_territory_objective(
+            state.territory.map_overlay_ref(),
+            live.team,
+            live.origin.truncate(),
+        )
+    {
+        let icon = next_icon(
+            out,
+            &mut n,
+            target.world,
+            MapIconKind::Objective,
+            target.team,
+        );
+        icon.label.push_str(&target.label);
+        icon.priority = target.priority;
+        icon.tag_override = Some(target.directive.tag());
     }
 
     let me = next_icon(

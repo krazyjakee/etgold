@@ -2,10 +2,14 @@
 
 use bevy::prelude::*;
 use bevy_egui::egui;
-use etgold_cgame::{CGameState, WeaponId};
+use etgold_cgame::territory::TerritoryMapOverlayRef;
+use etgold_cgame::{CGameState, Team as CgTeam, WeaponId};
+use glam::Vec2;
 
 use crate::audio::UiAudioCue;
-use crate::ui::command_map::PrimaryObjectiveSummary;
+use crate::ui::command_map::{
+    MapIconPriority, PrimaryObjectiveSummary, resolve_territory_objective,
+};
 use crate::ui::limbo_preview::LIMBO_PREVIEW_SIZE;
 use crate::ui::state::{LimboActionEvent, LimboViewModel, MapMarkerKind, PlayerClass, Team};
 use crate::ui::theme::{egui_colors, et_led_lamp, wire_ui_button_audio};
@@ -29,40 +33,220 @@ pub(super) fn spawn_chip_button(ui: &mut egui::Ui, label: &str, selected: bool) 
     resp.clicked()
 }
 
+/// Crimson typewriter ink for urgent dossier lines on aged parchment (`#b2a492`).
+const PARCHMENT_URGENT_INK: egui::Color32 = egui::Color32::from_rgb(0x6b, 0x20, 0x16);
+
+/// One formatted line inside the Limbo parchment territory sitrep (#165).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TerritorySitrepLine {
+    pub text: String,
+    pub urgent: bool,
+}
+
+/// Concise territory intelligence sitrep rendered on the Limbo aged-parchment dossier (#165).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct TerritoryDossierSitrep {
+    pub directive: Option<TerritorySitrepLine>,
+    pub cutoff_warnings: Vec<String>,
+    pub sector_lines: Vec<TerritorySitrepLine>,
+}
+
+const fn territory_owner_word(team: CgTeam) -> &'static str {
+    match team {
+        CgTeam::Axis => "Axis",
+        CgTeam::Allies => "Allies",
+        CgTeam::Free | CgTeam::Spectator => "Neutral",
+    }
+}
+
+/// Builds a concise typewriter-ink territory sitrep for the Limbo aged-parchment dossier (#165).
+#[must_use]
+pub(super) fn build_territory_dossier_sitrep(
+    overlay: TerritoryMapOverlayRef<'_>,
+    viewer_team: CgTeam,
+    viewer_pos: Vec2,
+) -> TerritoryDossierSitrep {
+    let active_team = matches!(viewer_team, CgTeam::Axis | CgTeam::Allies);
+    let directive = resolve_territory_objective(overlay, viewer_team, viewer_pos).map(|target| {
+        TerritorySitrepLine {
+            text: format!(
+                "NEXT OBJECTIVE [{}]: {}",
+                target.directive.dossier_verb(),
+                target.label
+            ),
+            urgent: target.priority == MapIconPriority::Urgent,
+        }
+    });
+
+    let mut cutoff_warnings = Vec::new();
+    let mut sector_lines = Vec::new();
+    for r in overlay.regions {
+        if r.is_hq_team.is_some() {
+            continue;
+        }
+        let is_friendly = active_team && r.owner == viewer_team;
+        if r.cut_off && (is_friendly || (!active_team && r.owner != CgTeam::Free)) {
+            cutoff_warnings.push(format!(
+                "SUPPLY CUT OFF: {} (spawns & resupply disabled)",
+                r.name.trim()
+            ));
+        }
+
+        let attackable = match viewer_team {
+            CgTeam::Axis => r.owner != CgTeam::Axis && r.attackable_by_axis,
+            CgTeam::Allies => r.owner != CgTeam::Allies && r.attackable_by_allies,
+            CgTeam::Spectator | CgTeam::Free => r.attackable_by_axis || r.attackable_by_allies,
+        };
+        if !r.contested && !attackable {
+            continue;
+        }
+        if r.points_total > 1 {
+            let mut split_parts = Vec::new();
+            for pt in overlay
+                .capture_points
+                .iter()
+                .filter(|pt| pt.region_index == r.index)
+            {
+                split_parts.push(format!(
+                    "{}: {}",
+                    pt.name.trim(),
+                    territory_owner_word(pt.owner)
+                ));
+            }
+            let detail = if !split_parts.is_empty() {
+                split_parts.join(", ")
+            } else {
+                format!(
+                    "Axis {}/Allies {} of {}",
+                    r.points_axis, r.points_allies, r.points_total
+                )
+            };
+            let suffix = if r.contested { " [CONTESTED]" } else { "" };
+            sector_lines.push(TerritorySitrepLine {
+                text: format!("{} — {detail}{suffix}", r.name.trim()),
+                urgent: r.contested && (is_friendly || !active_team),
+            });
+        } else if r.contested {
+            sector_lines.push(TerritorySitrepLine {
+                text: format!(
+                    "{} — CONTESTED ({}%)",
+                    r.name.trim(),
+                    r.progress_pct.min(100)
+                ),
+                urgent: is_friendly || !active_team,
+            });
+        } else {
+            sector_lines.push(TerritorySitrepLine {
+                text: format!(
+                    "{} — {} (attackable)",
+                    r.name.trim(),
+                    territory_owner_word(r.owner)
+                ),
+                urgent: false,
+            });
+        }
+    }
+
+    TerritoryDossierSitrep {
+        directive,
+        cutoff_warnings,
+        sector_lines,
+    }
+}
+
 /// Scrollable mission briefing and objective summary on aged dossier parchment (`#b2a492`).
 pub(super) fn render_objectives_briefing(
     ui: &mut egui::Ui,
     limbo: &LimboViewModel,
     primary_obj: Option<&PrimaryObjectiveSummary>,
+    territory_sitrep: Option<&TerritoryDossierSitrep>,
 ) {
     egui::ScrollArea::vertical()
         .id_salt("limbo_briefing_scroll")
         .min_scrolled_height(78.0)
         .max_height(92.0)
         .show(ui, |ui| {
-            if let Some(obj) = primary_obj {
+            let classic_override =
+                primary_obj.filter(|obj| !matches!(obj.tag, "DEFEND" | "CUT OFF" | "CAPTURE"));
+            if let Some(obj) = classic_override {
                 ui.label(
                     egui::RichText::new(format!("NEXT OBJECTIVE [{}]: {}", obj.tag, obj.name))
                         .monospace()
                         .size(11.0)
                         .strong()
-                        .color(egui::Color32::from_rgb(0x6b, 0x20, 0x16)),
+                        .color(PARCHMENT_URGENT_INK),
+                );
+                ui.add_space(3.0);
+            } else if let Some(sitrep) = territory_sitrep
+                && let Some(dir) = sitrep.directive.as_ref()
+            {
+                ui.label(
+                    egui::RichText::new(&dir.text)
+                        .monospace()
+                        .size(11.0)
+                        .strong()
+                        .color(if dir.urgent {
+                            PARCHMENT_URGENT_INK
+                        } else {
+                            egui_colors::ET_PARCHMENT_TEXT
+                        }),
+                );
+                ui.add_space(2.0);
+            } else if let Some(obj) = primary_obj {
+                ui.label(
+                    egui::RichText::new(format!("NEXT OBJECTIVE [{}]: {}", obj.tag, obj.name))
+                        .monospace()
+                        .size(11.0)
+                        .strong()
+                        .color(PARCHMENT_URGENT_INK),
                 );
                 ui.add_space(3.0);
             }
-            if limbo.map_briefing.trim().is_empty() {
-                ui.label(
-                    egui::RichText::new("No mission briefing available for this operation.")
-                        .monospace()
-                        .size(11.0)
-                        .color(egui_colors::ET_PARCHMENT_MUTED),
-                );
-            } else {
+
+            if let Some(sitrep) = territory_sitrep {
+                for warning in &sitrep.cutoff_warnings {
+                    ui.label(
+                        egui::RichText::new(warning)
+                            .monospace()
+                            .size(10.5)
+                            .strong()
+                            .color(PARCHMENT_URGENT_INK),
+                    );
+                }
+                if !sitrep.sector_lines.is_empty() {
+                    ui.add_space(2.0);
+                    for line in &sitrep.sector_lines {
+                        ui.label(
+                            egui::RichText::new(format!("• {}", line.text))
+                                .monospace()
+                                .size(10.5)
+                                .strong()
+                                .color(if line.urgent {
+                                    PARCHMENT_URGENT_INK
+                                } else {
+                                    egui_colors::ET_PARCHMENT_TEXT
+                                }),
+                        );
+                    }
+                }
+                if !limbo.map_briefing.trim().is_empty() {
+                    ui.add_space(4.0);
+                }
+            }
+
+            if !limbo.map_briefing.trim().is_empty() {
                 ui.label(
                     egui::RichText::new(&limbo.map_briefing)
                         .monospace()
                         .size(11.0)
                         .color(egui_colors::ET_PARCHMENT_TEXT),
+                );
+            } else if territory_sitrep.is_none() {
+                ui.label(
+                    egui::RichText::new("No mission briefing available for this operation.")
+                        .monospace()
+                        .size(11.0)
+                        .color(egui_colors::ET_PARCHMENT_MUTED),
                 );
             }
 
@@ -576,5 +760,145 @@ pub(super) fn active_spawn_label(live_map: Option<&LiveMap<'_>>, limbo: &LimboVi
         format!("#{} {}", pin.id, pin.name)
     } else {
         format!("#{}", limbo.selected_spawn_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use etgold_cgame::{
+        CapturePointView, TerritoryMapOverlay, TerritoryPreset, TerritoryRegionView,
+    };
+    use glam::Vec3;
+
+    use super::*;
+
+    #[test]
+    fn limbo_dossier_formats_territory_sitrep_multipoint_split_and_cutoff() {
+        let overlay = TerritoryMapOverlay {
+            mode: TerritoryPreset::Territory,
+            regions: vec![
+                TerritoryRegionView {
+                    index: 0,
+                    id: "hq_axis".to_owned(),
+                    name: "Axis HQ".to_owned(),
+                    owner: CgTeam::Axis,
+                    capturing_team: CgTeam::Axis,
+                    progress_pct: 100,
+                    is_hq_team: Some(CgTeam::Axis),
+                    cut_off: false,
+                    contested: false,
+                    has_forward_spawn: false,
+                    has_rally_point: false,
+                    attackable_by_axis: false,
+                    attackable_by_allies: false,
+                    center: Vec3::new(-3000.0, 0.0, 0.0),
+                    half_extents_xy: [500.0, 500.0],
+                    points_axis: 1,
+                    points_allies: 0,
+                    points_total: 1,
+                },
+                TerritoryRegionView {
+                    index: 1,
+                    id: "depot".to_owned(),
+                    name: "Supply Depot".to_owned(),
+                    owner: CgTeam::Axis,
+                    capturing_team: CgTeam::Axis,
+                    progress_pct: 100,
+                    is_hq_team: None,
+                    cut_off: true,
+                    contested: false,
+                    has_forward_spawn: false,
+                    has_rally_point: false,
+                    attackable_by_axis: false,
+                    attackable_by_allies: true,
+                    center: Vec3::new(-1000.0, 0.0, 0.0),
+                    half_extents_xy: [500.0, 500.0],
+                    points_axis: 1,
+                    points_allies: 0,
+                    points_total: 1,
+                },
+                TerritoryRegionView {
+                    index: 2,
+                    id: "millford".to_owned(),
+                    name: "Millford Crossing".to_owned(),
+                    owner: CgTeam::Free,
+                    capturing_team: CgTeam::Axis,
+                    progress_pct: 50,
+                    is_hq_team: None,
+                    cut_off: false,
+                    contested: true,
+                    has_forward_spawn: false,
+                    has_rally_point: false,
+                    attackable_by_axis: true,
+                    attackable_by_allies: true,
+                    center: Vec3::new(0.0, 0.0, 0.0),
+                    half_extents_xy: [700.0, 700.0],
+                    points_axis: 1,
+                    points_allies: 1,
+                    points_total: 2,
+                },
+            ],
+            capture_points: vec![
+                CapturePointView {
+                    region_index: 2,
+                    point_index: 0,
+                    name: "A".to_owned(),
+                    owner: CgTeam::Axis,
+                    capturing_team: CgTeam::Axis,
+                    base_progress_pct: 100.0,
+                    rate_pct_per_sec: 0.0,
+                    stamp_ms: 0,
+                    origin: Vec3::new(-200.0, 0.0, 0.0),
+                    radius: 256.0,
+                },
+                CapturePointView {
+                    region_index: 2,
+                    point_index: 1,
+                    name: "B".to_owned(),
+                    owner: CgTeam::Allies,
+                    capturing_team: CgTeam::Allies,
+                    base_progress_pct: 100.0,
+                    rate_pct_per_sec: 0.0,
+                    stamp_ms: 0,
+                    origin: Vec3::new(200.0, 0.0, 0.0),
+                    radius: 256.0,
+                },
+            ],
+            ..Default::default()
+        };
+
+        // Axis sees RECONNECT SUPPLY urgent directive + cut-off warning + Millford A/B split.
+        let axis =
+            build_territory_dossier_sitrep(overlay.as_overlay_ref(), CgTeam::Axis, Vec2::ZERO);
+        let dir = axis.directive.as_ref().expect("axis directive");
+        assert!(dir.urgent);
+        assert_eq!(dir.text, "NEXT OBJECTIVE [RECONNECT SUPPLY]: Supply Depot");
+        assert_eq!(
+            axis.cutoff_warnings,
+            vec!["SUPPLY CUT OFF: Supply Depot (spawns & resupply disabled)"]
+        );
+        assert!(
+            axis.sector_lines
+                .iter()
+                .any(|l| l.text == "Millford Crossing — A: Axis, B: Allies [CONTESTED]")
+        );
+
+        // Allies has no friendly cut-off warning and targets unowned Millford Crossing [A].
+        let allies =
+            build_territory_dossier_sitrep(overlay.as_overlay_ref(), CgTeam::Allies, Vec2::ZERO);
+        assert!(allies.cutoff_warnings.is_empty());
+        assert_eq!(
+            allies.directive.as_ref().unwrap().text,
+            "NEXT OBJECTIVE [CAPTURE]: Millford Crossing [A]"
+        );
+
+        // Spectator sees contested sector + cut-off warning.
+        let spec = build_territory_dossier_sitrep(
+            overlay.as_overlay_ref(),
+            CgTeam::Spectator,
+            Vec2::ZERO,
+        );
+        assert_eq!(spec.cutoff_warnings.len(), 1);
+        assert!(spec.directive.as_ref().unwrap().urgent);
     }
 }

@@ -24,7 +24,163 @@ pub fn gametype_label(gametype: i32) -> &'static str {
         GT_WOLF_CAMPAIGN => "CAMPAIGN",
         GT_WOLF_LMS => "LAST MAN STANDING",
         GT_WOLF_MAPVOTE => "MAP VOTING",
+        GT_WOLF_TERRITORY => "TERRITORY",
+        GT_WOLF_FRONTLINE => "FRONTLINE",
+        GT_WOLF_CONQUEST => "CONQUEST",
         _ => "MATCH",
+    }
+}
+
+/// Inferred territory match win condition for post-match debriefing display (#166).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerritoryWinReason {
+    /// Opposing HQ region was captured (Territory / Frontline).
+    EnemyHqCaptured,
+    /// Dominance threshold held for the full hold duration.
+    DominanceHold,
+    /// Opposing team exhausted all Conquest tickets.
+    TicketsExhausted,
+    /// Match time limit elapsed; resolved by score / sectors / tickets or draw.
+    TimeLimit,
+}
+
+impl TerritoryWinReason {
+    /// Uppercase military-dossier reason label for the debriefing banner and mission summary.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::EnemyHqCaptured => "ENEMY HQ CAPTURED",
+            Self::DominanceHold => "DOMINANCE HOLD",
+            Self::TicketsExhausted => "TICKETS EXHAUSTED",
+            Self::TimeLimit => "TIME LIMIT",
+        }
+    }
+}
+
+/// Post-match Territory / Frontline / Conquest outcome summary for debriefing screens (#166).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerritoryDebriefSummary {
+    /// Active territory preset.
+    pub mode: TerritoryPreset,
+    /// Uppercase mode label (`"TERRITORY"`, `"FRONTLINE"`, `"CONQUEST"`).
+    pub mode_label: &'static str,
+    /// Winning team (`None` for draw).
+    pub winner: Option<CgTeam>,
+    /// Inferred win reason.
+    pub reason: TerritoryWinReason,
+    /// Formatted outcome headline (e.g. `"AXIS VICTORY — ENEMY HQ CAPTURED"`).
+    pub headline: String,
+    /// Non-HQ sectors controlled by Axis at match end.
+    pub axis_sectors: usize,
+    /// Non-HQ sectors controlled by Allies at match end.
+    pub allies_sectors: usize,
+    /// Total non-HQ sectors (or all regions if every region is an HQ).
+    pub total_sectors: usize,
+    /// Remaining Axis Conquest tickets (`0` outside Conquest).
+    pub axis_tickets: u32,
+    /// Remaining Allies Conquest tickets (`0` outside Conquest).
+    pub allies_tickets: u32,
+    /// Final Axis territory score.
+    pub axis_score: u32,
+    /// Final Allies territory score.
+    pub allies_score: u32,
+}
+
+/// Infers the triggering [`TerritoryWinReason`] from the decoded end-of-match territory state
+/// and winning team (#166).
+#[must_use]
+pub fn infer_territory_win_reason(
+    overlay: TerritoryMapOverlayRef<'_>,
+    winner: Option<CgTeam>,
+) -> TerritoryWinReason {
+    match winner {
+        Some(win_team @ (CgTeam::Axis | CgTeam::Allies)) => {
+            let loser = if win_team == CgTeam::Axis {
+                CgTeam::Allies
+            } else {
+                CgTeam::Axis
+            };
+            if overlay
+                .regions
+                .iter()
+                .any(|r| r.is_hq_team == Some(loser) && r.owner == win_team)
+            {
+                TerritoryWinReason::EnemyHqCaptured
+            } else if overlay.hold_team == Some(win_team) && overlay.hold_progress_pct >= 100 {
+                TerritoryWinReason::DominanceHold
+            } else if overlay.mode == TerritoryPreset::Conquest
+                && ((loser == CgTeam::Axis && overlay.axis_tickets == 0)
+                    || (loser == CgTeam::Allies && overlay.allies_tickets == 0))
+            {
+                TerritoryWinReason::TicketsExhausted
+            } else {
+                TerritoryWinReason::TimeLimit
+            }
+        }
+        _ => {
+            if overlay.mode == TerritoryPreset::Conquest
+                && overlay.axis_tickets == 0
+                && overlay.allies_tickets == 0
+            {
+                TerritoryWinReason::TicketsExhausted
+            } else {
+                TerritoryWinReason::TimeLimit
+            }
+        }
+    }
+}
+
+/// Builds the complete post-match [`TerritoryDebriefSummary`] from decoded territory state and
+/// `winner_override` (falling back to `overlay.winner`) (#166).
+#[must_use]
+pub fn territory_debrief_summary(
+    overlay: TerritoryMapOverlayRef<'_>,
+    winner_override: Option<CgTeam>,
+) -> TerritoryDebriefSummary {
+    let winner = winner_override
+        .filter(|t| matches!(t, CgTeam::Axis | CgTeam::Allies))
+        .or(overlay.winner);
+    let reason = infer_territory_win_reason(overlay, winner);
+    let mode_label = match overlay.mode {
+        TerritoryPreset::Territory => "TERRITORY",
+        TerritoryPreset::Frontline => "FRONTLINE",
+        TerritoryPreset::Conquest => "CONQUEST",
+    };
+    let headline = match winner {
+        Some(CgTeam::Axis) => format!("AXIS VICTORY — {}", reason.label()),
+        Some(CgTeam::Allies) => format!("ALLIES VICTORY — {}", reason.label()),
+        _ => format!("DRAW — {}", reason.label()),
+    };
+
+    let has_non_hq = overlay.regions.iter().any(|r| r.is_hq_team.is_none());
+    let mut axis_sectors = 0usize;
+    let mut allies_sectors = 0usize;
+    let mut total_sectors = 0usize;
+    for r in overlay.regions {
+        if has_non_hq && r.is_hq_team.is_some() {
+            continue;
+        }
+        total_sectors += 1;
+        match r.owner {
+            CgTeam::Axis => axis_sectors += 1,
+            CgTeam::Allies => allies_sectors += 1,
+            CgTeam::Free | CgTeam::Spectator => {}
+        }
+    }
+
+    TerritoryDebriefSummary {
+        mode: overlay.mode,
+        mode_label,
+        winner,
+        reason,
+        headline,
+        axis_sectors,
+        allies_sectors,
+        total_sectors,
+        axis_tickets: overlay.axis_tickets,
+        allies_tickets: overlay.allies_tickets,
+        axis_score: overlay.axis_score,
+        allies_score: overlay.allies_score,
     }
 }
 
@@ -348,25 +504,35 @@ pub(super) fn render_title_bar(
     voted: bool,
     close: &mut bool,
 ) {
-    let winner = state.match_info.winner;
+    let territory_summary = state.territory.is_active().then(|| {
+        territory_debrief_summary(state.territory.map_overlay_ref(), state.match_info.winner)
+    });
+    let winner = territory_summary
+        .as_ref()
+        .map_or(state.match_info.winner, |t| t.winner);
     let accent = winner
         .filter(|t| matches!(t, CgTeam::Axis | CgTeam::Allies))
         .map_or(egui_colors::ACCENT_GOLD, |t| team_label(t).1);
     let local_team = state.local_player().map(|p| p.team);
-    let headline = match winner {
-        Some(t @ (CgTeam::Axis | CgTeam::Allies)) => {
-            format!("{} WIN!", t.display_name().to_ascii_uppercase())
+    let headline = if let Some(ref t) = territory_summary {
+        t.headline.clone()
+    } else {
+        match winner {
+            Some(t @ (CgTeam::Axis | CgTeam::Allies)) => {
+                format!("{} WIN!", t.display_name().to_ascii_uppercase())
+            }
+            _ => "IT'S A TIE!".to_owned(),
         }
-        _ => "IT'S A TIE!".to_owned(),
     };
+    let mode_text = territory_summary.as_ref().map_or_else(
+        || gametype_label(state.match_info.gametype),
+        |t| t.mode_label,
+    );
     let map_upper = state.match_info.map_name.trim().to_ascii_uppercase();
     let meta = if map_upper.is_empty() {
-        gametype_label(state.match_info.gametype).to_owned()
+        mode_text.to_owned()
     } else {
-        format!(
-            "{map_upper}  •  {}",
-            gametype_label(state.match_info.gametype)
-        )
+        format!("{map_upper}  •  {mode_text}")
     };
 
     ui.allocate_ui_with_layout(

@@ -36,7 +36,10 @@ mod paint;
 mod projection;
 
 pub use icons::{LiveMapView, MapIcon, MapIconKind, MapIconPriority, collect_map_icons_into};
-pub use objectives::{PrimaryObjectiveSummary, format_map_distance, primary_objective_summary};
+pub use objectives::{
+    PrimaryObjectiveSummary, TerritoryDirective, TerritoryObjectiveTarget, format_map_distance,
+    primary_objective_summary, resolve_territory_objective,
+};
 pub use paint::{
     MapPaintOptions, MapPaintScratch, MapShape, MapTextures, TerritoryLinkStyle,
     TerritoryOverlayPaintStats, classify_territory_link, limbo_command_map,

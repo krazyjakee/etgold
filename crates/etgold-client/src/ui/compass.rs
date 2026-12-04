@@ -296,7 +296,12 @@ fn paint_compass_objective_caption(
     let name_x = dot_center.x + 6.0;
     let avail_name_w = (rect.right() - pad_r - dist_w - 6.0 - name_x).max(20.0);
     let approx_chars = ((avail_name_w / (font_px * 0.56)).floor() as usize).clamp(6, 26);
-    let label = truncate_caption(&obj.name, approx_chars);
+    let display_name = if matches!(obj.tag, "DEFEND" | "CUT OFF" | "CAPTURE") {
+        format!("{}: {}", obj.tag, obj.name)
+    } else {
+        obj.name.clone()
+    };
+    let label = truncate_caption(&display_name, approx_chars);
     let name_color = if urgent {
         accent
     } else {
@@ -349,6 +354,31 @@ pub fn active_capture_zone_bar_rect(content: egui::Rect, vs: &VirtualScreen) -> 
         egui::pos2(content.center().x, content.top() + vs.px(52.0)),
         egui::vec2(bar_w, bar_h),
     )
+}
+
+/// Screen-space rectangle for the active capture-zone bar stacked cleanly beneath the top-of-HUD
+/// `"territory_status"` strip (`territory_status_rect`) with zero overlap at any `cg_hudScale` or
+/// aspect ratio (#163).
+#[must_use]
+pub fn active_capture_zone_bar_rect_stacked(
+    content: egui::Rect,
+    vs: &VirtualScreen,
+    territory_status_rect: Option<egui::Rect>,
+) -> egui::Rect {
+    let base = active_capture_zone_bar_rect(content, vs);
+    let Some(status) = territory_status_rect else {
+        return base;
+    };
+    let horiz_overlap = base.left() < status.right() && base.right() > status.left();
+    if !horiz_overlap || status.top() >= content.center().y {
+        return base;
+    }
+    let min_top = status.bottom() + vs.px(4.0).max(4.0);
+    if base.top() >= min_top {
+        base
+    } else {
+        egui::Rect::from_min_size(egui::pos2(base.left(), min_top), base.size())
+    }
 }
 
 /// Draws the compass minimap and, while `+mapexpand` is held, the expanded automap.
@@ -420,7 +450,12 @@ pub fn render_compass_system(
     // Paint the independent active territory capture-zone HUD bar before checking whether the
     // compass/automap is hidden, so players who hide the compass still see capture progress (#53).
     if draw_capture_bar && let Some(zone) = state.active_capture_zone.as_ref() {
-        let bar_rect = active_capture_zone_bar_rect(content, &vs);
+        let status_rect = state.territory.is_active().then(|| {
+            let ov = state.territory.map_overlay_ref();
+            let has_dom = ov.hold_team.is_some() && ov.hold_progress_pct > 0;
+            crate::ui::territory_hud::territory_status_occupied_rect(content, &vs, &layout, has_dom)
+        });
+        let bar_rect = active_capture_zone_bar_rect_stacked(content, &vs, status_rect.flatten());
         paint_active_capture_zone_bar(&painter, bar_rect, zone, now_secs);
     }
     if !draw_compass && !draw_expanded {

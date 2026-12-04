@@ -694,3 +694,100 @@ fn territory_overlay_paints_links_team_nodes_cutoff_contested_and_capture_bar() 
         "expected progress bar and capture zone rects"
     );
 }
+
+#[test]
+fn territory_objective_priority_resolves_axis_allies_spectator_and_multipoint() {
+    use etgold_cgame::territory::{
+        CS_TERRITORY_CAPPOINTS_BASE, CS_TERRITORY_META, CS_TERRITORY_REGIONS_BASE,
+        REGION_FLAG_ATTACKABLE_ALLIES, REGION_FLAG_ATTACKABLE_AXIS, REGION_FLAG_CONTESTED,
+        REGION_FLAG_CUT_OFF, REGION_FLAG_HQ_ALLIES, REGION_FLAG_HQ_AXIS,
+    };
+
+    let mut state = CGameState::new();
+    let meta = "v=1;m=0;rc=4;lc=0;at=0;lt=0;as=20;ls=10;af=-1;w=0;wh=0:0";
+    let f_hq_a = REGION_FLAG_HQ_AXIS;
+    let f_depot = REGION_FLAG_CUT_OFF | REGION_FLAG_ATTACKABLE_ALLIES;
+    let f_mill = REGION_FLAG_ATTACKABLE_AXIS | REGION_FLAG_ATTACKABLE_ALLIES;
+    let f_bridge = REGION_FLAG_CONTESTED | REGION_FLAG_ATTACKABLE_AXIS;
+    let f_hq_l = REGION_FLAG_HQ_ALLIES;
+    let regions = format!(
+        "0,hq_a,Axis HQ,1,1,100,{f_hq_a},-3000,0,0,400,400,1,0,1|\
+         1,depot,Supply Depot,1,1,100,{f_depot},-1200,0,0,400,400,1,0,1|\
+         2,millford,Millford Crossing,0,0,0,{f_mill},0,0,0,600,600,1,1,2|\
+         3,bridge,River Bridge,2,1,45,{f_bridge},1600,0,0,500,500,0,1,1|\
+         4,hq_l,Allies HQ,2,2,100,{f_hq_l},3000,0,0,400,400,0,1,1"
+    );
+    // Multi-point Millford Crossing: A owned by Axis (-200,0), B owned by Allies (400,0).
+    let caps = "2,0,A,1,1,100,0,1000,-200,0,0,256|2,1,B,2,2,100,0,1000,400,0,0,256";
+    let ter = &mut state.territory;
+    assert!(ter.apply_configstring(CS_TERRITORY_META, meta, 1000));
+    assert!(ter.apply_configstring(CS_TERRITORY_REGIONS_BASE, &regions, 1000));
+    assert!(ter.apply_configstring(CS_TERRITORY_CAPPOINTS_BASE, caps, 1000));
+
+    // Axis has Supply Depot cut off -> Urgent CUT OFF takes precedence over attackable Millford.
+    let mut live = LiveMapView {
+        team: CgTeam::Axis,
+        origin: Vec3::new(-500.0, 0.0, 0.0),
+        ..Default::default()
+    };
+    let icons = collect_map_icons(&state, &live, &[], false, false);
+    let axis_summary = primary_objective_summary(&icons, live.origin.truncate()).unwrap();
+    assert_eq!(axis_summary.priority, MapIconPriority::Urgent);
+    assert_eq!(axis_summary.tag, "CUT OFF");
+    assert_eq!(axis_summary.name, "Supply Depot");
+
+    // Allies has River Bridge contested -> Urgent DEFEND takes precedence over attackable sectors.
+    live.team = CgTeam::Allies;
+    let icons = collect_map_icons(&state, &live, &[], false, false);
+    let allies_summary = primary_objective_summary(&icons, live.origin.truncate()).unwrap();
+    assert_eq!(allies_summary.priority, MapIconPriority::Urgent);
+    assert_eq!(allies_summary.tag, "DEFEND");
+    assert_eq!(allies_summary.name, "River Bridge");
+
+    // Spectator sees contested River Bridge as Urgent.
+    live.team = CgTeam::Spectator;
+    let icons = collect_map_icons(&state, &live, &[], false, false);
+    let spec_summary = primary_objective_summary(&icons, live.origin.truncate()).unwrap();
+    assert_eq!(spec_summary.priority, MapIconPriority::Urgent);
+    assert_eq!(spec_summary.name, "River Bridge");
+
+    // Once Depot is reconnected, Axis targets unowned point [B] inside multi-point Millford.
+    let reconn = format!(
+        "0,hq_a,Axis HQ,1,1,100,{f_hq_a},-3000,0,0,400,400,1,0,1|\
+         1,depot,Supply Depot,1,1,100,{REGION_FLAG_ATTACKABLE_ALLIES},-1200,0,0,400,400,1,0,1|\
+         2,millford,Millford Crossing,0,0,0,{f_mill},0,0,0,600,600,1,1,2|\
+         3,bridge,River Bridge,2,2,100,{REGION_FLAG_ATTACKABLE_AXIS},1600,0,0,500,500,0,1,1|\
+         4,hq_l,Allies HQ,2,2,100,{f_hq_l},3000,0,0,400,400,0,1,1"
+    );
+    let ter = &mut state.territory;
+    assert!(ter.apply_configstring(CS_TERRITORY_REGIONS_BASE, &reconn, 2000));
+    live.team = CgTeam::Axis;
+    live.origin = Vec3::new(-300.0, 0.0, 0.0);
+    let icons = collect_map_icons(&state, &live, &[], false, false);
+    let cap_summary = primary_objective_summary(&icons, live.origin.truncate()).unwrap();
+    assert_eq!(cap_summary.priority, MapIconPriority::Primary);
+    assert_eq!(cap_summary.tag, "CAPTURE");
+    assert_eq!(cap_summary.name, "Millford Crossing [B]");
+    assert_eq!(cap_summary.world, Vec2::new(400.0, 0.0));
+
+    // Emitted territory objective icon clamps to the compass rim when off-disc.
+    let obj_icon = icons
+        .iter()
+        .find(|i| i.kind == MapIconKind::Objective)
+        .expect("territory objective icon emitted");
+    assert!(obj_icon.kind.clamps_to_edge());
+
+    // Frontline mode prefers active_front_index even when another sector is closer.
+    let fl_meta = "v=1;m=1;rc=5;lc=0;at=0;lt=0;as=20;ls=10;af=3;w=0;wh=0:0";
+    let ter = &mut state.territory;
+    assert!(ter.apply_configstring(CS_TERRITORY_META, fl_meta, 3000));
+    let fl_target = resolve_territory_objective(
+        state.territory.map_overlay_ref(),
+        CgTeam::Axis,
+        Vec2::new(-100.0, 0.0),
+    )
+    .expect("frontline target");
+    assert_eq!(fl_target.region_index, 3);
+    assert_eq!(fl_target.directive, TerritoryDirective::Capture);
+    assert_eq!(fl_target.label, "River Bridge");
+}
