@@ -54,7 +54,10 @@ pub use loose::{
     LooseBuildReport, ValidationReport, WorldBudgetReport, build_pack_loose, validate_pack_report,
     watch_packs_loose,
 };
-pub use manifest::{Manifest, PackManifest, WorldBoundsConfig, WorldBoundsMode, WorldSpec};
+pub use manifest::{
+    MAX_WORLD_VEHICLES, Manifest, PackManifest, WorldBoundsConfig, WorldBoundsMode, WorldSpec,
+    WorldVehicleSpec,
+};
 pub use navmesh::{NavBakeConfig, NavBakeReport, bake_nav_for_pack, bake_navmesh};
 pub use probes::{
     ProbeBakeConfig, ProbeGrid, bake_probe_grid, extract_portal_areas_and_prefabs,

@@ -8,7 +8,10 @@
 use glam::Vec3;
 
 use super::oriented_box::OrientedBox;
-use super::{VehicleMoveState, vehicle_local_to_world, vehicle_seat_world_transform};
+use super::{
+    DynamicVehicleSpec, VehicleMoveState, vehicle_local_to_world, vehicle_seat_world_transform,
+    vehicle_seat_world_transform_with_spec,
+};
 use crate::clipmap::{TraceResult, angle_vectors};
 use crate::collision_world::CollisionWorld;
 use crate::contents::{CONTENTS_SOLID, MASK_PLAYERSOLID};
@@ -51,27 +54,76 @@ pub fn find_clear_exit_origin(
 ) -> Option<Vec3> {
     let spec = state.spec();
     let seat = spec.seats.get(usize::from(seat_index))?;
+    let seat_origin = vehicle_seat_world_transform(state, seat_index)
+        .map(|pose| pose.origin)
+        .filter(|p| p.is_finite());
+    find_clear_exit_origin_inner(
+        state,
+        spec.hull_mins,
+        spec.hull_maxs,
+        seat.local_offset,
+        seat.exit_local_offset,
+        seat_origin,
+        world,
+        pass_entity_num,
+    )
+}
+
+/// Find a safe, non-solid Z-up standing origin when a player exits `seat_index` on any
+/// data-driven [`DynamicVehicleSpec`].
+#[must_use]
+pub fn find_clear_exit_origin_with_spec(
+    state: &VehicleMoveState,
+    spec: &DynamicVehicleSpec,
+    seat_index: u8,
+    world: &dyn CollisionWorld,
+    pass_entity_num: i32,
+) -> Option<Vec3> {
+    let seat = spec.seats.get(usize::from(seat_index))?;
+    let seat_origin = vehicle_seat_world_transform_with_spec(state, spec, seat_index)
+        .map(|pose| pose.origin)
+        .filter(|p| p.is_finite());
+    find_clear_exit_origin_inner(
+        state,
+        spec.hull_mins,
+        spec.hull_maxs,
+        seat.local_offset,
+        seat.exit_local_offset,
+        seat_origin,
+        world,
+        pass_entity_num,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn find_clear_exit_origin_inner(
+    state: &VehicleMoveState,
+    hull_mins: Vec3,
+    hull_maxs: Vec3,
+    seat_local_offset: Vec3,
+    seat_exit_local_offset: Vec3,
+    seat_world_origin: Option<Vec3>,
+    world: &dyn CollisionWorld,
+    pass_entity_num: i32,
+) -> Option<Vec3> {
     if !(state.origin.is_finite() && state.hull_angles.is_finite()) {
         return None;
     }
-    let hull = ExitHull::new(state)?;
-    let seat_origin = vehicle_seat_world_transform(state, seat_index)
-        .map(|pose| pose.origin)
-        .filter(|p| p.is_finite())
-        .unwrap_or(hull.obb.center);
+    let hull = ExitHull::new(state, hull_mins, hull_maxs)?;
+    let seat_origin = seat_world_origin.unwrap_or(hull.obb.center);
 
     let (yaw_fwd, yaw_right, _) = angle_vectors(Vec3::new(0.0, state.hull_angles.y, 0.0));
     let yaw_left = -yaw_right;
-    let side_sign = if seat.exit_local_offset.y < 0.0 {
+    let side_sign = if seat_exit_local_offset.y < 0.0 {
         -1.0
     } else {
         1.0
     };
-    let half_width = spec.hull_mins.y.abs().max(spec.hull_maxs.y.abs());
+    let half_width = hull_mins.y.abs().max(hull_maxs.y.abs());
     let player_half = STAND_MAXS.x.max(STAND_MAXS.y);
     let preferred = [
-        (seat.exit_local_offset.x, seat.exit_local_offset.y),
-        (seat.exit_local_offset.x, -seat.exit_local_offset.y),
+        (seat_exit_local_offset.x, seat_exit_local_offset.y),
+        (seat_exit_local_offset.x, -seat_exit_local_offset.y),
     ];
 
     let mut candidates: Vec<(f32, f32)> = Vec::with_capacity(2 + EXIT_RINGS * 14);
@@ -79,10 +131,10 @@ pub fn find_clear_exit_origin(
     for ring in 0..EXIT_RINGS {
         let out = player_half + EXIT_GAP + EXIT_RING_STEP * ring as f32;
         let side = half_width + out;
-        let front = spec.hull_maxs.x + out;
-        let rear = spec.hull_mins.x - out;
-        let fwd_x = spec.hull_maxs.x * 0.6;
-        let back_x = spec.hull_mins.x * 0.6;
+        let front = hull_maxs.x + out;
+        let rear = hull_mins.x - out;
+        let fwd_x = hull_maxs.x * 0.6;
+        let back_x = hull_mins.x * 0.6;
         for sign in [side_sign, -side_sign] {
             candidates.extend([
                 (0.0, sign * side),
@@ -120,12 +172,11 @@ pub fn find_clear_exit_origin(
     }
 
     // Last validated resort: stand on the hull roof.
-    let seat_x = seat
-        .local_offset
+    let seat_x = seat_local_offset
         .x
-        .clamp(spec.hull_mins.x * 0.6, spec.hull_maxs.x * 0.6);
-    for x in [seat_x, 0.0, spec.hull_mins.x * 0.6, spec.hull_maxs.x * 0.6] {
-        let roof = roof_point(state, x);
+        .clamp(hull_mins.x * 0.6, hull_maxs.x * 0.6);
+    for x in [seat_x, 0.0, hull_mins.x * 0.6, hull_maxs.x * 0.6] {
+        let roof = roof_point(state, hull_maxs.z, x);
         if let Some(spot) = try_exit_spot(roof, seat_origin, &hull, world, pass_entity_num) {
             return Some(spot);
         }
@@ -141,25 +192,47 @@ pub fn vehicle_roof_exit_origin(state: &VehicleMoveState, seat_index: u8) -> Vec
     let seat_x = spec
         .seats
         .get(usize::from(seat_index))
-        .map_or(0.0, |seat| seat.local_offset.x)
-        .clamp(spec.hull_mins.x * 0.6, spec.hull_maxs.x * 0.6);
-    let roof = roof_point(state, seat_x);
+        .map_or(0.0, |seat| seat.local_offset.x);
+    roof_exit_origin_inner(state, spec.hull_mins, spec.hull_maxs, seat_x)
+}
+
+/// Unvalidated last-resort roof exit origin for any data-driven [`DynamicVehicleSpec`].
+#[must_use]
+pub fn vehicle_roof_exit_origin_with_spec(
+    state: &VehicleMoveState,
+    spec: &DynamicVehicleSpec,
+    seat_index: u8,
+) -> Vec3 {
+    let seat_x = spec
+        .seats
+        .get(usize::from(seat_index))
+        .map_or(0.0, |seat| seat.local_offset.x);
+    roof_exit_origin_inner(state, spec.hull_mins, spec.hull_maxs, seat_x)
+}
+
+fn roof_exit_origin_inner(
+    state: &VehicleMoveState,
+    hull_mins: Vec3,
+    hull_maxs: Vec3,
+    seat_local_x: f32,
+) -> Vec3 {
+    let seat_x = seat_local_x.clamp(hull_mins.x * 0.6, hull_maxs.x * 0.6);
+    let roof = roof_point(state, hull_maxs.z, seat_x);
     if roof.is_finite() {
         roof
     } else {
-        state.origin + Vec3::new(0.0, 0.0, spec.hull_maxs.z - STAND_MINS.z + ROOF_GAP)
+        state.origin + Vec3::new(0.0, 0.0, hull_maxs.z - STAND_MINS.z + ROOF_GAP)
     }
 }
 
 /// Standing origin just above the (possibly tilted) hull roof at local `x`.
-fn roof_point(state: &VehicleMoveState, x: f32) -> Vec3 {
-    let spec = state.spec();
+fn roof_point(state: &VehicleMoveState, hull_max_z: f32, x: f32) -> Vec3 {
     let (_, _, up) = angle_vectors(state.hull_angles);
     let up_z = up.z.max(0.2);
     let top = vehicle_local_to_world(
         state.origin,
         state.hull_angles,
-        Vec3::new(x, 0.0, spec.hull_maxs.z),
+        Vec3::new(x, 0.0, hull_max_z),
     );
     // The axial player box must clear the tilted roof across its whole footprint.
     let tilt_rise = STAND_MAXS.x * (up.x.abs() + up.y.abs()) / up_z;
@@ -172,10 +245,9 @@ struct ExitHull {
 }
 
 impl ExitHull {
-    fn new(state: &VehicleMoveState) -> Option<Self> {
-        let spec = state.spec();
-        let mins = spec.hull_mins - Vec3::splat(HULL_EXIT_MARGIN);
-        let maxs = spec.hull_maxs + Vec3::splat(HULL_EXIT_MARGIN);
+    fn new(state: &VehicleMoveState, hull_mins: Vec3, hull_maxs: Vec3) -> Option<Self> {
+        let mins = hull_mins - Vec3::splat(HULL_EXIT_MARGIN);
+        let maxs = hull_maxs + Vec3::splat(HULL_EXIT_MARGIN);
         let obb = OrientedBox::new(state.origin, state.hull_angles, mins, maxs)?;
         Some(Self { obb })
     }

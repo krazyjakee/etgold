@@ -10,10 +10,440 @@
 //! emission to glTF 2.0 `+Y` up via `(x, y, z) -> (x, z, -y)` so [`etgold_models::GlbScene`]
 //! round-trips every vertex and tag back to exact id Tech 3 axes.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+use etgold_models::{GlbLimits, GlbScene};
+use etgold_physics::vehicle::{
+    BUILTIN_TANK_VEHICLE_TOML, BUILTIN_TRANSPORT_TRUCK_VEHICLE_TOML, MAX_VEHICLE_DEF_BYTES,
+    VehicleDefinition,
+};
 use etgold_physics::{TANK_SPEC, TRANSPORT_TRUCK_SPEC, VehicleType};
 use glam::Vec3;
 
 use crate::glb::{GeoAccum, GlbBuilder};
+use crate::manifest::{MAX_WORLD_VEHICLES, WorldVehicleSpec};
+use crate::{ModkitError, SOURCE_DIR, collect_files, io_err};
+
+/// File suffix for data-driven vehicle definitions (`vehicles/<name>.vehicle.toml`).
+pub const VEHICLE_DEF_SUFFIX: &str = ".vehicle.toml";
+
+/// Directory name holding vehicle definitions at the pack root or under `src/`.
+pub const VEHICLE_DEFS_DIR: &str = "vehicles";
+
+/// Standard stock W:ET model prefixes allowed when `allow_stock_models = true`.
+const STOCK_VEHICLE_MODEL_PREFIXES: &[&str] = &[
+    "models/mapobjects/",
+    "models/multiplayer/",
+    "models/props/",
+    "models/weapons2/",
+];
+
+/// Validated custom vehicle definition ready to package at `vehicles/<name>.vehicle.toml`.
+#[derive(Debug, Clone)]
+pub struct PackagedVehicleDef {
+    /// Canonical `.pk3` VFS path (`vehicles/<name>.vehicle.toml`).
+    pub vfs_path: String,
+    /// Parsed and bounds-validated vehicle definition.
+    pub definition: VehicleDefinition,
+    /// Original UTF-8 TOML bytes to embed in the `.pk3`.
+    pub raw_bytes: Vec<u8>,
+    /// Source file path on disk (normalized relative to `pack_dir`).
+    pub source_path: PathBuf,
+}
+
+/// Canonical built-in vehicle definition TOML entries (`tank` and `transport_truck`).
+#[must_use]
+pub fn builtin_vehicle_def_files() -> [(&'static str, &'static [u8]); 2] {
+    [
+        (
+            "vehicles/tank.vehicle.toml",
+            BUILTIN_TANK_VEHICLE_TOML.as_bytes(),
+        ),
+        (
+            "vehicles/transport_truck.vehicle.toml",
+            BUILTIN_TRANSPORT_TRUCK_VEHICLE_TOML.as_bytes(),
+        ),
+    ]
+}
+
+/// Returns `true` when `path` is a `<name>.vehicle.toml` filename.
+#[must_use]
+pub fn is_vehicle_def_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|name| {
+            name.len() > VEHICLE_DEF_SUFFIX.len()
+                && name.to_ascii_lowercase().ends_with(VEHICLE_DEF_SUFFIX)
+        })
+}
+
+fn clean_rel_path(pack_dir: &Path, rel: &Path) -> PathBuf {
+    let mut out = pack_dir.to_path_buf();
+    for c in rel.components() {
+        if let Component::Normal(part) = c {
+            out.push(part);
+        }
+    }
+    out
+}
+
+fn normalize_disk_key(path: &Path) -> String {
+    path.components()
+        .filter_map(|c| match c {
+            Component::Normal(part) => part.to_str(),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+        .to_ascii_lowercase()
+}
+
+/// Discover all custom `.vehicle.toml` source files from `[[world.vehicles]]`,
+/// `<pack_dir>/vehicles/`, and `<pack_dir>/src/vehicles/`, deduplicated and sorted.
+///
+/// # Errors
+/// Returns [`ModkitError`] if a directory cannot be read.
+pub fn discover_vehicle_def_sources(
+    pack_dir: &Path,
+    explicit: &[WorldVehicleSpec],
+) -> Result<Vec<PathBuf>, ModkitError> {
+    let mut by_key: BTreeMap<String, PathBuf> = BTreeMap::new();
+
+    for entry in explicit {
+        let full = clean_rel_path(pack_dir, &entry.definition);
+        by_key.entry(normalize_disk_key(&full)).or_insert(full);
+    }
+
+    for dir in [
+        pack_dir.join(VEHICLE_DEFS_DIR),
+        pack_dir.join(SOURCE_DIR).join(VEHICLE_DEFS_DIR),
+    ] {
+        if !dir.is_dir() {
+            continue;
+        }
+        let mut files = Vec::new();
+        collect_files(&dir, &mut files)?;
+        files.sort();
+        for path in files {
+            if is_vehicle_def_file(&path) {
+                let norm = clean_rel_path(pack_dir, path.strip_prefix(pack_dir).unwrap_or(&path));
+                by_key.entry(normalize_disk_key(&norm)).or_insert(norm);
+            }
+        }
+    }
+
+    let mut out: Vec<PathBuf> = by_key.into_values().collect();
+    out.sort();
+    Ok(out)
+}
+
+/// Load, parse, and validate every custom `.vehicle.toml` definition in `pack_dir`.
+///
+/// Enforces file size, schema/bounds validation, seat count caps, filename-stem parity, duplicate
+/// name rejection, collision-box envelope checks, and suspension-probe bounds.
+///
+/// # Errors
+/// Returns [`ModkitError`] on I/O failure or any validation error.
+pub fn load_and_validate_vehicle_defs(
+    pack_dir: &Path,
+    explicit: &[WorldVehicleSpec],
+) -> Result<Vec<PackagedVehicleDef>, ModkitError> {
+    let sources = discover_vehicle_def_sources(pack_dir, explicit)?;
+    if sources.len() > MAX_WORLD_VEHICLES {
+        return Err(ModkitError::Content(format!(
+            "pack defines {} custom vehicles, exceeding limit ({MAX_WORLD_VEHICLES})",
+            sources.len()
+        )));
+    }
+
+    let mut seen_names = BTreeSet::new();
+    let mut out = Vec::with_capacity(sources.len());
+
+    for source_path in sources {
+        let meta = fs::metadata(&source_path).map_err(io_err(&source_path))?;
+        if !meta.is_file() {
+            return Err(ModkitError::Content(format!(
+                "vehicle definition '{}' is not a regular file",
+                source_path.display()
+            )));
+        }
+        if meta.len() > MAX_VEHICLE_DEF_BYTES as u64 {
+            return Err(ModkitError::Content(format!(
+                "vehicle definition '{}' is {} bytes, over the {MAX_VEHICLE_DEF_BYTES}-byte limit",
+                source_path.display(),
+                meta.len()
+            )));
+        }
+        let raw_bytes = fs::read(&source_path).map_err(io_err(&source_path))?;
+        let text = String::from_utf8(raw_bytes.clone()).map_err(|e| {
+            ModkitError::Content(format!(
+                "vehicle definition '{}' is not valid UTF-8: {e}",
+                source_path.display()
+            ))
+        })?;
+        let definition = VehicleDefinition::parse_toml(&text).map_err(|e| {
+            ModkitError::Content(format!(
+                "vehicle definition '{}': {e}",
+                source_path.display()
+            ))
+        })?;
+
+        let file_name = source_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        let stem = file_name
+            .get(..file_name.len().saturating_sub(VEHICLE_DEF_SUFFIX.len()))
+            .unwrap_or("");
+        if !stem.eq_ignore_ascii_case(&definition.name) {
+            return Err(ModkitError::Content(format!(
+                "vehicle definition '{}' declares name '{}', which must match filename stem \
+                 '{stem}'",
+                source_path.display(),
+                definition.name
+            )));
+        }
+
+        if !seen_names.insert(definition.name.clone()) {
+            return Err(ModkitError::Content(format!(
+                "duplicate vehicle definition name '{}' (at '{}')",
+                definition.name,
+                source_path.display()
+            )));
+        }
+
+        validate_vehicle_collision_and_probes(&definition, &source_path)?;
+
+        let vfs_path = format!("{VEHICLE_DEFS_DIR}/{}{VEHICLE_DEF_SUFFIX}", definition.name);
+        out.push(PackagedVehicleDef {
+            vfs_path,
+            definition,
+            raw_bytes,
+            source_path,
+        });
+    }
+
+    out.sort_by(|a, b| a.vfs_path.cmp(&b.vfs_path));
+    Ok(out)
+}
+
+/// Authoring-time geometric checks: collision sub-boxes stay inside the hull envelope and
+/// suspension probes sit within a sensible margin of the hull footprint.
+fn validate_vehicle_collision_and_probes(
+    def: &VehicleDefinition,
+    source_path: &Path,
+) -> Result<(), ModkitError> {
+    const BOX_MARGIN: f32 = 32.0;
+    const PROBE_MARGIN: f32 = 64.0;
+
+    for (idx, bx) in def.hull.collision_boxes.iter().enumerate() {
+        for axis in 0..3 {
+            if bx.mins[axis] < def.hull.mins[axis] - BOX_MARGIN
+                || bx.maxs[axis] > def.hull.maxs[axis] + BOX_MARGIN
+            {
+                return Err(ModkitError::Content(format!(
+                    "vehicle '{}' ({}): hull.collision_boxes[{idx}] axis {axis} \
+                     [{}, {}] exceeds hull envelope [{}, {}] ± {BOX_MARGIN}",
+                    def.name,
+                    source_path.display(),
+                    bx.mins[axis],
+                    bx.maxs[axis],
+                    def.hull.mins[axis],
+                    def.hull.maxs[axis]
+                )));
+            }
+        }
+    }
+
+    for (idx, &[px, py]) in def.suspension.probes.iter().enumerate() {
+        if px < def.hull.mins[0] - PROBE_MARGIN
+            || px > def.hull.maxs[0] + PROBE_MARGIN
+            || py < def.hull.mins[1] - PROBE_MARGIN
+            || py > def.hull.maxs[1] + PROBE_MARGIN
+        {
+            return Err(ModkitError::Content(format!(
+                "vehicle '{}' ({}): suspension.probes[{idx}] [{px}, {py}] lies far outside hull \
+                 XY bounds [{}, {}]..[{}, {}]",
+                def.name,
+                source_path.display(),
+                def.hull.mins[0],
+                def.hull.mins[1],
+                def.hull.maxs[0],
+                def.hull.maxs[1]
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+fn is_allowed_stock_vfs(vfs_path: &str, allow_stock_paths: &[String]) -> bool {
+    let lower = vfs_path.to_ascii_lowercase();
+    allow_stock_paths.iter().any(|allowed| {
+        let allowed_lower = allowed.to_ascii_lowercase();
+        if allowed_lower.ends_with('/') {
+            lower.starts_with(&allowed_lower)
+        } else {
+            lower == allowed_lower
+        }
+    })
+}
+
+fn is_allowed_vehicle_stock_model(
+    vfs_path: &str,
+    allow_stock_models: bool,
+    allow_stock_paths: &[String],
+) -> bool {
+    if is_allowed_stock_vfs(vfs_path, allow_stock_paths) {
+        return true;
+    }
+    if !allow_stock_models {
+        return false;
+    }
+    let lower = vfs_path.to_ascii_lowercase();
+    lower.ends_with(".md3")
+        && STOCK_VEHICLE_MODEL_PREFIXES
+            .iter()
+            .any(|prefix| lower.starts_with(prefix))
+}
+
+/// Validate that all model, audio, and `.etgfx` asset paths referenced by `def` are either
+/// packaged in the world pack or permitted as stock W:ET VFS assets.
+///
+/// # Errors
+/// Returns [`ModkitError::Content`] describing the first missing asset reference.
+pub fn validate_vehicle_def_assets(
+    pack_dir: &Path,
+    def: &VehicleDefinition,
+    allow_stock_models: bool,
+    allow_stock_paths: &[String],
+    has_packaged_file: impl Fn(&str) -> bool,
+) -> Result<(), ModkitError> {
+    let check_model = |field: &str, path: &str| -> Result<(), ModkitError> {
+        if has_packaged_file(path)
+            || is_allowed_vehicle_stock_model(path, allow_stock_models, allow_stock_paths)
+        {
+            return Ok(());
+        }
+        let expected = pack_dir.join(SOURCE_DIR).join(path);
+        Err(ModkitError::Content(format!(
+            "vehicle '{}' {field} references missing model '{path}' (expected at '{}'); \
+             add it under src/ or permit stock paths in [world]",
+            def.name,
+            expected.display()
+        )))
+    };
+
+    check_model("render.model_lod0", &def.render.model_lod0)?;
+    for (field, opt) in [
+        ("render.model_lod1", &def.render.model_lod1),
+        ("render.damaged_model", &def.render.damaged_model),
+        ("render.stock_hull_allies", &def.render.stock_hull_allies),
+        ("render.stock_hull_axis", &def.render.stock_hull_axis),
+        (
+            "render.stock_turret_allies",
+            &def.render.stock_turret_allies,
+        ),
+        ("render.stock_turret_axis", &def.render.stock_turret_axis),
+        ("render.stock_damaged_axis", &def.render.stock_damaged_axis),
+    ] {
+        if let Some(path) = opt {
+            check_model(field, path)?;
+        }
+    }
+
+    for (field, opt) in [
+        ("audio.idle_loop", &def.audio.idle_loop),
+        ("audio.move_loop", &def.audio.move_loop),
+        ("audio.rev_up", &def.audio.rev_up),
+        ("audio.rev_down", &def.audio.rev_down),
+        ("audio.track_or_tyre_loop", &def.audio.track_or_tyre_loop),
+        ("audio.turret_start", &def.audio.turret_start),
+        ("audio.turret_spin", &def.audio.turret_spin),
+        ("audio.turret_stop", &def.audio.turret_stop),
+        ("audio.main_weapon_fire", &def.audio.main_weapon_fire),
+        ("audio.mg_fire", &def.audio.mg_fire),
+        ("audio.mg_overheat", &def.audio.mg_overheat),
+        ("audio.destruction", &def.audio.destruction),
+        ("audio.suspension_thump", &def.audio.suspension_thump),
+    ] {
+        if let Some(path) = opt {
+            let stock_audio = allow_stock_models && path.to_ascii_lowercase().starts_with("sound/");
+            if !has_packaged_file(path)
+                && !stock_audio
+                && !is_allowed_stock_vfs(path, allow_stock_paths)
+            {
+                let expected = pack_dir.join(SOURCE_DIR).join(path);
+                return Err(ModkitError::Content(format!(
+                    "vehicle '{}' {field} references missing sound '{path}' (expected at '{}')",
+                    def.name,
+                    expected.display()
+                )));
+            }
+        }
+    }
+
+    for (field, opt) in [
+        ("effects.exhaust", &def.effects.exhaust),
+        ("effects.damaged_smoke", &def.effects.damaged_smoke),
+        ("effects.critical_fire", &def.effects.critical_fire),
+        ("effects.destruction", &def.effects.destruction),
+        ("effects.main_muzzle", &def.effects.main_muzzle),
+        ("effects.mg_muzzle", &def.effects.mg_muzzle),
+    ] {
+        if let Some(path) = opt
+            && !has_packaged_file(path)
+            && !is_allowed_stock_vfs(path, allow_stock_paths)
+        {
+            let expected = pack_dir.join(SOURCE_DIR).join(path);
+            return Err(ModkitError::Content(format!(
+                "vehicle '{}' {field} references missing effect '{path}' (expected at '{}')",
+                def.name,
+                expected.display()
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+/// Validate a packaged `.glb` vehicle model parses cleanly within [`GlbLimits::runtime_prop`].
+///
+/// Logs an authoring warning if declared seat `attach_tag` nodes are absent from the GLB.
+///
+/// # Errors
+/// Returns [`ModkitError::Content`] if the `.glb` is corrupt or empty.
+pub fn validate_packaged_vehicle_glb(
+    vfs_path: &str,
+    bytes: &[u8],
+    def: &VehicleDefinition,
+) -> Result<(), ModkitError> {
+    let scene = GlbScene::from_bytes(bytes, &GlbLimits::runtime_prop()).map_err(|e| {
+        ModkitError::Content(format!(
+            "vehicle '{}' model '{vfs_path}' is not a valid runtime GLB: {e}",
+            def.name
+        ))
+    })?;
+    if scene.primitives.is_empty() {
+        return Err(ModkitError::Content(format!(
+            "vehicle '{}' model '{vfs_path}' contains no renderable mesh primitives",
+            def.name
+        )));
+    }
+    for seat in &def.seats {
+        if !scene.tags.iter().any(|t| t.name == seat.attach_tag) {
+            tracing::warn!(
+                vehicle = def.name,
+                model = vfs_path,
+                tag = seat.attach_tag,
+                "vehicle GLB is missing seat attachment tag (falling back to seat.local_offset)"
+            );
+        }
+    }
+    Ok(())
+}
 
 /// Generated vehicle `.glb` asset bundle `(vfs_path, glb_bytes)` for both LOD levels.
 #[derive(Debug, Clone)]
@@ -271,8 +701,6 @@ pub fn build_truck_glb(lod1: bool) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
-    use etgold_models::{GlbLimits, GlbScene};
-
     use super::*;
 
     #[test]

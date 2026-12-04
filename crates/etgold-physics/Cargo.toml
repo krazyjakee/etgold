@@ -16,4 +16,5 @@ bitflags.workspace = true
 etgold-bsp.workspace = true
 glam.workspace = true
 serde.workspace = true
+toml.workspace = true
 tracing.workspace = true
