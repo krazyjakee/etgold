@@ -1623,3 +1623,54 @@ fn throttled_entity_carries_latest_sent_state_instead_of_older_acked_base() {
     assert_eq!(third.updated_count, 0);
     assert_eq!(third.carried_forward_count, 1);
 }
+
+#[test]
+fn far_noise_cues_reach_native_clients_past_view_distance_only() {
+    use etgold_net::far_noise::{FarNoise, FarNoiseKind};
+
+    let world = IbspCollisionWorld::empty();
+    let baselines = BTreeMap::new();
+    let observer = ObserverView {
+        client_num: 0,
+        eye_origin: Vec3::ZERO,
+        velocity: Vec3::ZERO,
+        team: EntityTeam::Allies,
+        view_distance: 2048.0,
+        byte_budget: DEFAULT_SNAPSHOT_MTU_BUDGET,
+    };
+    let cue = |number: i32, source: i32| {
+        let state = FarNoise {
+            kind: FarNoiseKind::Gunfire,
+            origin: Vec3::new(9000.0, 0.0, 0.0),
+            intensity: 3,
+            source: Some(source),
+            weapon: 3,
+            vehicle_def_wire_id: 0,
+        }
+        .to_entity_state(number);
+        TrackedEntity::new(state, EntityTeam::Axis, false, Vec3::ZERO, Vec3::ZERO).with_broadcast()
+    };
+    // A distant enemy's burst, and a burst the observer fired itself.
+    let entities = vec![cue(700, 5), cue(701, 0)];
+    let mut grid = SpatialGrid::default();
+    grid.rebuild(&entities);
+
+    let select = |profile: ProtocolProfile| {
+        let budget = DynamicMtuBudget {
+            old_snap: None,
+            baselines: &baselines,
+            profile,
+            remaining_bytes: 1000,
+            max_entities: 256,
+        };
+        let mut state = ClientInterestState::new();
+        select_entities_with_dynamic_mtu(&world, &grid, &entities, &observer, &mut state, &budget)
+            .entities
+            .iter()
+            .map(|e| e.number)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(select(ProtocolProfile::EtGoldNative), vec![700]);
+    assert!(select(ProtocolProfile::EtLegacy).is_empty());
+    assert!(select(ProtocolProfile::Et260b).is_empty());
+}

@@ -2,6 +2,8 @@
 
 mod combat;
 mod defs;
+/// Far-field gunfire / explosion / engine noise cues for native clients (#171).
+mod far_noise;
 /// Player hit volumes, hit regions and infantry antilag for hitscan.
 mod hitbox;
 mod host;

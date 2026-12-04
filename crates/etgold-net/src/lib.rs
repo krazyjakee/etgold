@@ -17,6 +17,7 @@ pub mod demo_reader;
 mod entropy;
 pub mod error;
 pub mod etkey;
+pub mod far_noise;
 pub mod huffman;
 pub mod md5;
 pub mod msg;

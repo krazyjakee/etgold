@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use etgold_net::far_noise::{is_far_noise_entity, profile_accepts_far_noise};
 use etgold_net::{EntityState, MsgWriter, Snapshot};
 use etgold_physics::CollisionWorld;
 use glam::Vec3;
@@ -524,7 +525,9 @@ fn evaluate_relevancy_and_priority(
             } else {
                 origin
             };
-            if !points_in_pvs(world, observer.eye_origin, origin)
+            // Far noise cues are heard over hills and through walls: they skip the PVS test.
+            if !is_far_noise_entity(&entity.state)
+                && !points_in_pvs(world, observer.eye_origin, origin)
                 && !points_in_pvs(world, observer.eye_origin, center)
             {
                 continue;
@@ -548,8 +551,12 @@ fn evaluate_relevancy_and_priority(
         if scratch.relevant_marks.mark(idx) {
             scratch.relevant_nums.push(entity.state.number);
         }
-        let inc =
+        let mut inc =
             entity_priority_increment(dist, entity.is_player || entity.is_vehicle, is_enemy_target);
+        if is_far_noise_entity(&entity.state) {
+            // A 400 ms far noise cue must go out at once, not on a distant throttled cadence.
+            inc = inc.max(PRIORITY_SEND_THRESHOLD);
+        }
         let acc = interest_state
             .priority_accumulator
             .entry(entity.state.number)
@@ -747,6 +754,14 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
         }
         let entity = &entities[idx];
         let num = entity.state.number;
+        // Native far noise cues (#171): never to stock profiles (a stock cgame errors on unknown
+        // events), nor back to the client that made the noise.
+        if is_far_noise_entity(&entity.state)
+            && (!profile_accepts_far_noise(budget.profile)
+                || entity.state.other_entity_num == observer.client_num)
+        {
+            continue;
+        }
 
         let old_state = old_ents_opt.and_then(|ents| {
             if old_is_sorted {

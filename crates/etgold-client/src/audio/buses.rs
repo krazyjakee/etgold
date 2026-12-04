@@ -36,6 +36,13 @@ pub const VEHICLE_SPATIAL_POOL_MIN_VOICES: usize = 8;
 /// start, stop, rev and suspension one-shots of every vehicle within earshot).
 pub const VEHICLE_SPATIAL_POOL_MAX_VOICES: usize = 32;
 
+/// Minimum pre-allocated voices for [`DistantSpatialPool`].
+pub const DISTANT_SPATIAL_POOL_MIN_VOICES: usize = 4;
+
+/// Maximum simultaneous voices for [`DistantSpatialPool`] (far gunfire, explosions and far
+/// engine loops of native servers).
+pub const DISTANT_SPATIAL_POOL_MAX_VOICES: usize = 24;
+
 /// Maximum new spatial combat/entity sound spawns accepted in a single frame before more distant
 /// spawns are dropped so 64–128 player firefights cannot saturate [`EffectsSpatialPool`] and evict
 /// close combat audio.
@@ -203,6 +210,12 @@ pub struct EffectsSpatialPool;
 #[derive(PoolLabel, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct VehicleSpatialPool;
 
+/// Dedicated 3D spatialized sampler pool routed to [`EffectsBusNode`] for the far-field battle
+/// layer (`audio/distant`): distant gunfire, explosions and engine loops can never steal a voice
+/// from close combat or a nearby engine.
+#[derive(PoolLabel, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DistantSpatialPool;
+
 /// Dedicated 3D spatialized sampler pool routed to [`EffectsBusNode`] for map `.sps` ambient
 /// looping speakers so ambient loops can never starve spatial combat SFX voices.
 #[derive(PoolLabel, Debug, Clone, PartialEq, Eq, Hash)]
@@ -309,6 +322,14 @@ pub fn setup_audio_buses(mut commands: Commands, volumes: Res<AudioBusVolumes>) 
                 SpatialBasicNode::default(),
                 ItdNode::default()
             ],
+        ))
+        .connect(EffectsBusNode);
+
+    commands
+        .spawn((
+            SamplerPool(DistantSpatialPool),
+            PoolSize(DISTANT_SPATIAL_POOL_MIN_VOICES..=DISTANT_SPATIAL_POOL_MAX_VOICES),
+            sample_effects![reverb_send(), SpatialBasicNode::default()],
         ))
         .connect(EffectsBusNode);
 

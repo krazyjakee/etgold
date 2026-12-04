@@ -378,6 +378,8 @@ impl GameHost for NativeVehicleGameHost {
 
         // Objectives: ownership, announcements, colliders, cabinets, spawn gates, radar (S2).
         self.objectives_frame(level_time, engine);
+        // Far-field gunfire / explosion / engine cues for native clients (#171).
+        self.far_noise_frame(level_time);
 
         let voters = self.voting_clients();
         self.votes.tick(level_time, voters, engine);

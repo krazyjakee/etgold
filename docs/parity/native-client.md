@@ -70,7 +70,7 @@ The native client-command set is small. `vehicles/host/infantry.rs:281-352` hand
 | A5 | Impact, blood, ricochet SFX | `EV_BULLET` (`hitbox.rs:19`), `EV_MISSILE_HIT/MISS` | `events/effects` | Match | - | Fixes E#43. Explosion shake (`EV_SHAKE`), dust, debris are still missing (E#50): Missing, S, size S. |
 | A6 | Pain, death, gib, medic-call SFX | `EV_PAIN`, `EV_GIB_PLAYER`, `EV_MEDIC_CALL` (`damage.rs:43-48`) | `events` | Match | - | |
 | A7 | Vehicle engine, turret and MG SFX | `vehicle_state.rs` flags | `audio/vehicle_engine.rs`, `ui/vehicle_hud.rs` | Match | - | ETGold-native. |
-| A8 | Distant combat | n/a | n/a | In progress (#171) | - | |
+| A8 | Distant combat and far engines | Broadcast far noise cues (`vehicles/far_noise.rs`, `etgold_net::far_noise`): gunfire bursts, explosions, cannon, running engines; native profiles only | `audio/distant/`: delayed, lowpassed stock `*_far.wav` one-shots and far engine loops | Match | - | #171. Fills in past the stock echo / far-explosion distances and for LOS-culled sources; cues are snapped to a 256u grid. |
 | A9 | Ambient speakers (`target_speaker`, `ET_SPEAKER`) | Not supported: no `ET_SPEAKER` in `etgold-server/src`; `etgold-modkit/src/init_world.rs` writes the entity but the host ignores it (E#62, `native-host.md` tier 1) | `audio/speakers.rs` handles BSP and `ET_SPEAKER` entities | Missing | S | Native maps are silent apart from music. |
 | A10 | Cabinet / pack pickup sounds | `EV_ITEM_PICKUP` (E#48) | `events/effects/items.rs` | In progress (#174) | - | |
 | A11 | Footsteps, land, fall | pmove events plus fall damage (`world_effects.rs`) | `events` | Match | - | Fall damage landed in batch 2. |
@@ -113,7 +113,7 @@ Default binds come from `input/binds.rs` (stock W:ET layout plus the Modern/Clas
 |---|---|---|---|---|---|
 | 1 HUD | 21 | 10 | 5 | 3 | 3 |
 | 2 Menus | 12 | 4 | 3 | 4 | 1 |
-| 3 Audio | 11 | 7 | 1 | 1 | 2 (+1 Partial) |
+| 3 Audio | 11 | 8 | 1 | 1 | 1 (+1 Partial) |
 | 4 Input | 13 | 6 | 2 | 4 | 1 |
 | 5 Spectating | 7 | 3 | 0 | 4 | 0 |
 

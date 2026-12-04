@@ -116,6 +116,8 @@ pub struct NativeVehicleGameHost {
     /// `G_InitSessionData` they begin as spectators with the limbo / team menu open instead of
     /// on a provisional team.
     pub(in crate::vehicles) spectator_joins: HashSet<i32>,
+    /// Far-field noise cue bursts and engine cadence (`vehicles/far_noise.rs`, #171).
+    pub(in crate::vehicles) far_noise: super::far_noise::FarNoiseState,
 }
 
 impl Default for NativeVehicleGameHost {
@@ -158,6 +160,7 @@ impl NativeVehicleGameHost {
             player_anims: None,
             reinforce: reinforce::ReinforceState::default(),
             spectator_joins: HashSet::new(),
+            far_noise: super::far_noise::FarNoiseState::default(),
         }
     }
 
