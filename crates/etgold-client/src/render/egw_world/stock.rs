@@ -8,10 +8,12 @@
 //!   ([`load_static_model_parts`] + Q3 shader materials: alpha-tested foliage, two-sided
 //!   `cull none`, `tcMod`, …). Each path's full-detail mesh is one EGW LOD level; list `_1.md3`
 //!   style files in `lod_models` for distance switching.
-//! - **Q3-shaded `.glb` props:** glTF materials whose *name* is a Q3 shader or texture path
-//!   (`textures/town_wall/town_c38a`, `models/mapobjects/tree_temperate_sd/leaves_temperate1`)
-//!   render with that shader / stock texture (UVs from the glTF), so original geometry can wear
-//!   the stock art. Other materials keep their glTF PBR factors.
+//! - **`.glb` props (Q3-shaded and embedded PBR):** glTF materials whose *name* is a Q3 shader
+//!   or texture path (`textures/town_wall/town_c38a`,
+//!   `models/mapobjects/tree_temperate_sd/leaves_temperate1`) render with that shader / stock
+//!   texture (UVs from the glTF), so original geometry can wear the stock art. Ordinary glTF PBR
+//!   materials render with their embedded `baseColor`, `normal`, `metallicRoughness`, `occlusion`,
+//!   and `emissive` textures and factors.
 //! - **Textured brushes:** faces listed in the `maps/<name>.egwsurf` companion
 //!   ([`EgwSurfaceTable`]) draw with their Q3 shader and `.map` texture projection, merged per
 //!   shader and 4096-unit cell.
@@ -29,12 +31,12 @@ use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use etgold_bsp::{EgwBrushFace, EgwCollisionBrush, EgwManifest, EgwSurfaceTable};
-use etgold_models::SkinMapping;
+use etgold_models::{GlbImage, GlbScene, SkinMapping};
 use etgold_shader::ShaderLibrary;
 
 use super::EgwWorldEntity;
 use super::props::{EgwPropModel, EgwPropModelInfo};
-use crate::render::bsp_loader::read_vfs_texture_bytes;
+use crate::render::bsp_loader::{decode_rgba, read_vfs_texture_bytes};
 use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
 use crate::render::lighting::MapEntity;
 use crate::render::material::ModelMaterialCache;
@@ -220,8 +222,8 @@ pub fn prepare_egw_stock_assets_system(
 }
 
 /// Prepare `path` when it is a stock `.md3` / `.mdc`, or a `.glb` (Q3-named materials render
-/// through their shaders; other `.glb`s keep plain PBR factors). `None` when it is neither or
-/// fails to load (logged by the loaders).
+/// through their shaders; other glTF materials render with their embedded PBR textures and
+/// factors). `None` when it is neither or fails to load (logged by the loaders).
 fn load_stock_model(ctx: &mut Q3ModelAssetCtx<'_>, path: &str) -> Option<EgwPropModel> {
     if is_q3_model_path(path) {
         let resolved = load_static_model_parts(path, None, None, None, false, ctx)?;
@@ -244,7 +246,14 @@ fn load_stock_model(ctx: &mut Q3ModelAssetCtx<'_>, path: &str) -> Option<EgwProp
         });
     }
     let vfs = ctx.vfs?;
-    let mut scene = super::read_glb_scene(vfs, path)?;
+    let scene = super::read_glb_scene(vfs, path)?;
+    Some(build_stock_glb_model(ctx, scene))
+}
+
+/// Build a [`SkinMapping`] routing any Q3-named glTF material (`textures/...`, `models/...`)
+/// in `scene` through the Q3 shader pipeline, or `None` when the scene uses only standard glTF
+/// PBR materials.
+fn q3_material_skin(scene: &GlbScene) -> Option<SkinMapping> {
     let skin_text: String = scene
         .materials
         .iter()
@@ -252,22 +261,118 @@ fn load_stock_model(ctx: &mut Q3ModelAssetCtx<'_>, path: &str) -> Option<EgwProp
         .filter(|n| is_q3_material_name(n))
         .map(|n| format!("{n},{n}\n"))
         .collect();
-    let parts = if skin_text.is_empty() {
-        super::glb_scene_parts(&scene, ctx.meshes, ctx.materials)
-            .into_iter()
-            .map(|(mesh, mat)| (mesh, ModelMaterial::Standard(mat)))
-            .collect()
+    if skin_text.is_empty() {
+        None
     } else {
-        let skin = SkinMapping::parse(&skin_text).ok()?;
-        glb_parts_q3(&scene, Some(&skin), None, ctx)
-    };
+        SkinMapping::parse(&skin_text).ok()
+    }
+}
+
+fn embedded_image_hint(mime_type: &str) -> &'static str {
+    let lower = mime_type.trim();
+    if lower.eq_ignore_ascii_case("image/png") {
+        "embedded.png"
+    } else if lower.eq_ignore_ascii_case("image/jpeg") || lower.eq_ignore_ascii_case("image/jpg") {
+        "embedded.jpg"
+    } else if lower.eq_ignore_ascii_case("image/webp") {
+        "embedded.webp"
+    } else {
+        "embedded"
+    }
+}
+
+/// Alpha-weighted average linear RGB of an sRGB-encoded embedded base-color image (`None` when
+/// decoding fails or every pixel is fully transparent).
+fn average_embedded_image_linear_rgb(image: &GlbImage) -> Option<Vec3> {
+    let rgba = decode_rgba(&image.bytes, embedded_image_hint(&image.mime_type))?;
+    let srgb_to_linear: [f64; 256] = std::array::from_fn(|i| {
+        let lin = Color::srgb(i as f32 / 255.0, 0.0, 0.0).to_linear();
+        f64::from(lin.red)
+    });
+    let mut r_sum = 0.0_f64;
+    let mut g_sum = 0.0_f64;
+    let mut b_sum = 0.0_f64;
+    let mut weight_sum = 0.0_f64;
+    for pixel in rgba.pixels() {
+        let alpha = f64::from(pixel[3]) / 255.0;
+        if alpha <= 0.0 {
+            continue;
+        }
+        r_sum += srgb_to_linear[usize::from(pixel[0])] * alpha;
+        g_sum += srgb_to_linear[usize::from(pixel[1])] * alpha;
+        b_sum += srgb_to_linear[usize::from(pixel[2])] * alpha;
+        weight_sum += alpha;
+    }
+    if weight_sum <= 0.0 {
+        return None;
+    }
+    let avg = Vec3::new(
+        (r_sum / weight_sum) as f32,
+        (g_sum / weight_sum) as f32,
+        (b_sum / weight_sum) as f32,
+    );
+    avg.is_finite().then(|| avg.clamp(Vec3::ZERO, Vec3::ONE))
+}
+
+/// Bake each textured glTF material's embedded base-color image average into `base_color_factor`
+/// (sRGB-encoded, matching [`EgwPropModelInfo::from_scene`], [`super::props::HlodProxyBuilder`],
+/// and [`super::impostor::bake_hemi_octahedral_atlas`]) before `scene.images` is cleared.
+///
+/// Must run *after* [`glb_parts_q3`] has uploaded the full-resolution textures and original
+/// linear factors to GPU materials. Materials without a `base_color_texture`, or whose embedded
+/// image is missing, malformed, or fully transparent, keep their existing factor unchanged.
+pub fn bake_embedded_base_color_averages(scene: &mut GlbScene) {
+    if scene.images.is_empty() {
+        return;
+    }
+    let mut image_averages: HashMap<usize, Option<Vec3>> = HashMap::new();
+    for mat in &mut scene.materials {
+        let Some(tex) = mat.base_color_texture else {
+            continue;
+        };
+        let avg_lin = *image_averages.entry(tex.image).or_insert_with(|| {
+            scene
+                .images
+                .get(tex.image)
+                .and_then(average_embedded_image_linear_rgb)
+        });
+        let Some(avg_lin) = avg_lin else {
+            continue;
+        };
+        let [fr, fg, fb, _] = mat.base_color_factor;
+        let factor = Vec3::new(fr, fg, fb);
+        let factor = if factor.is_finite() {
+            factor.clamp(Vec3::ZERO, Vec3::ONE)
+        } else {
+            Vec3::ONE
+        };
+        let lin = avg_lin * factor;
+        let srgb = Color::linear_rgb(lin.x, lin.y, lin.z).to_srgba();
+        let rgb = Vec3::new(srgb.red, srgb.green, srgb.blue);
+        if rgb.is_finite() {
+            let clamped = rgb.clamp(Vec3::ZERO, Vec3::ONE);
+            mat.base_color_factor[0] = clamped.x;
+            mat.base_color_factor[1] = clamped.y;
+            mat.base_color_factor[2] = clamped.z;
+            mat.base_color_texture = None;
+        }
+    }
+}
+
+/// Build drawable parts and far-representation metadata for a parsed id Tech 3 Z-up `.glb`
+/// scene: materials matching Q3 shader names resolve through the Q3 shader pipeline, while
+/// ordinary glTF PBR materials render with their embedded textures.
+fn build_stock_glb_model(ctx: &mut Q3ModelAssetCtx<'_>, mut scene: GlbScene) -> EgwPropModel {
+    let skin = q3_material_skin(&scene);
+    let parts = glb_parts_q3(&scene, skin.as_ref(), None, ctx);
+    bake_embedded_base_color_averages(&mut scene);
     let info = EgwPropModelInfo::from_scene(&scene);
     scene.images = Vec::new();
-    Some(EgwPropModel {
+    EgwPropModel {
         parts,
         info,
         scene: Some(Arc::new(scene)),
-    })
+    }
 }
 
 /// Triangle batch of textured brush faces sharing one shader and cell.
@@ -499,7 +604,52 @@ fn spawn_textured_brushes(
 
 #[cfg(test)]
 mod tests {
+    use etgold_models::{GlbMaterial, GlbPrimitive, GlbTextureRef};
+
     use super::*;
+    use crate::render::bsp_loader::TextureCache;
+    use crate::render::material::{Q3EnhancedMaterial, Q3MaterialAnimations};
+    use crate::render::presets::RenderSettings;
+
+    fn encode_png(rgba: &image::RgbaImage) -> Vec<u8> {
+        let mut png = Vec::new();
+        rgba.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("encode test png");
+        png
+    }
+
+    fn solid_png(pixel: [u8; 4]) -> Vec<u8> {
+        encode_png(&image::RgbaImage::from_pixel(2, 2, image::Rgba(pixel)))
+    }
+
+    fn tex_ref(image: usize) -> Option<GlbTextureRef> {
+        Some(GlbTextureRef {
+            image,
+            tex_coord: 0,
+        })
+    }
+
+    fn unit_quad_prim(material: Option<usize>) -> GlbPrimitive {
+        GlbPrimitive {
+            node_name: Some("prop_mesh".to_owned()),
+            mesh_name: Some("prop_mesh".to_owned()),
+            material,
+            positions: vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(32.0, 0.0, 0.0),
+                Vec3::new(32.0, 32.0, 0.0),
+                Vec3::new(0.0, 32.0, 0.0),
+            ],
+            normals: vec![Vec3::Z; 4],
+            uvs: vec![
+                Vec2::new(0.0, 0.0),
+                Vec2::new(1.0, 0.0),
+                Vec2::new(1.0, 1.0),
+                Vec2::new(0.0, 1.0),
+            ],
+            indices: vec![0, 1, 2, 0, 2, 3],
+        }
+    }
 
     #[test]
     fn q3_model_and_material_names_are_recognised() {
@@ -537,5 +687,218 @@ mod tests {
             assert!((p.x - 1064.0).abs() < 0.01);
             assert!(p.y >= -16.01 && p.y <= 16.01 && p.z >= -0.01 && p.z <= 128.01);
         }
+    }
+
+    #[test]
+    fn custom_glb_prop_renders_embedded_pbr_textures_and_averages_base_color() {
+        let scene = GlbScene {
+            primitives: vec![unit_quad_prim(Some(0))],
+            materials: vec![GlbMaterial {
+                name: Some("Wood_Planks".to_owned()),
+                base_color_factor: [1.0, 1.0, 1.0, 1.0],
+                base_color_texture: tex_ref(0),
+                metallic_factor: 0.25,
+                roughness_factor: 0.7,
+                metallic_roughness_texture: tex_ref(1),
+                normal_texture: tex_ref(2),
+                ..GlbMaterial::default()
+            }],
+            images: vec![
+                GlbImage {
+                    name: Some("albedo".to_owned()),
+                    mime_type: "image/png".to_owned(),
+                    bytes: solid_png([64, 128, 32, 255]),
+                },
+                GlbImage {
+                    name: Some("orm".to_owned()),
+                    mime_type: "image/png".to_owned(),
+                    bytes: solid_png([255, 180, 50, 255]),
+                },
+                GlbImage {
+                    name: Some("normal".to_owned()),
+                    mime_type: "image/png".to_owned(),
+                    bytes: solid_png([128, 128, 255, 255]),
+                },
+            ],
+            ..GlbScene::default()
+        };
+
+        let mut meshes = Assets::<Mesh>::default();
+        let mut std_mats = Assets::<StandardMaterial>::default();
+        let mut q3_mats = Assets::<Q3EnhancedMaterial>::default();
+        let mut anims = Q3MaterialAnimations::default();
+        let mut images = Assets::<Image>::default();
+        let mut textures = TextureCache::default();
+        let settings = RenderSettings::default();
+        let mut ctx = Q3ModelAssetCtx {
+            meshes: &mut meshes,
+            materials: &mut std_mats,
+            q3_materials: &mut q3_mats,
+            material_animations: &mut anims,
+            images: &mut images,
+            textures: &mut textures,
+            vfs: None,
+            shaders: None,
+            settings: &settings,
+            material_cache: None,
+        };
+
+        let model = build_stock_glb_model(&mut ctx, scene);
+        assert_eq!(model.parts.len(), 1);
+        let ModelMaterial::Enhanced(mat_h) = &model.parts[0].1 else {
+            panic!("expected Q3EnhancedMaterial wrapping embedded PBR StandardMaterial");
+        };
+        let mat = ctx.q3_materials.get(mat_h).expect("enhanced material");
+        assert!(mat.base.base_color_texture.is_some());
+        assert!(mat.base.metallic_roughness_texture.is_some());
+        assert!(mat.base.normal_map_texture.is_some());
+        assert!((mat.base.metallic - 0.25).abs() < 1e-5);
+        assert!((mat.base.perceptual_roughness - 0.7).abs() < 1e-5);
+
+        let info = model.info.expect("prop model info");
+        let expected = Vec3::new(64.0 / 255.0, 128.0 / 255.0, 32.0 / 255.0);
+        assert!(
+            (info.average_srgb - expected).length() < 0.01,
+            "expected average_srgb near {expected:?}, got {:?}",
+            info.average_srgb
+        );
+        let baked_scene = model.scene.expect("retained scene");
+        assert!(baked_scene.images.is_empty());
+        let [br, bg, bb, _] = baked_scene.materials[0].base_color_factor;
+        assert!((Vec3::new(br, bg, bb) - expected).length() < 0.01);
+    }
+
+    #[test]
+    fn q3_named_glb_material_still_routes_through_q3_shader_pipeline() {
+        let mut lib = ShaderLibrary::new();
+        lib.add_script(
+            r#"
+            textures/custom/glow
+            {
+                {
+                    map textures/custom/glow.tga
+                    blendFunc GL_ONE GL_ONE
+                }
+            }
+            "#,
+        );
+        let scene = GlbScene {
+            primitives: vec![unit_quad_prim(Some(0)), unit_quad_prim(Some(1))],
+            materials: vec![
+                GlbMaterial {
+                    name: Some("textures/custom/glow".to_owned()),
+                    ..GlbMaterial::default()
+                },
+                GlbMaterial {
+                    name: Some("Custom_Bark".to_owned()),
+                    base_color_texture: tex_ref(0),
+                    ..GlbMaterial::default()
+                },
+            ],
+            images: vec![GlbImage {
+                name: Some("bark".to_owned()),
+                mime_type: "image/png".to_owned(),
+                bytes: solid_png([120, 80, 40, 255]),
+            }],
+            ..GlbScene::default()
+        };
+
+        let mut meshes = Assets::<Mesh>::default();
+        let mut std_mats = Assets::<StandardMaterial>::default();
+        let mut q3_mats = Assets::<Q3EnhancedMaterial>::default();
+        let mut anims = Q3MaterialAnimations::default();
+        let mut images = Assets::<Image>::default();
+        let mut textures = TextureCache::default();
+        let settings = RenderSettings::default();
+        let mut ctx = Q3ModelAssetCtx {
+            meshes: &mut meshes,
+            materials: &mut std_mats,
+            q3_materials: &mut q3_mats,
+            material_animations: &mut anims,
+            images: &mut images,
+            textures: &mut textures,
+            vfs: None,
+            shaders: Some(&lib),
+            settings: &settings,
+            material_cache: None,
+        };
+
+        let model = build_stock_glb_model(&mut ctx, scene);
+        assert_eq!(model.parts.len(), 2);
+        let ModelMaterial::Enhanced(q3_h) = &model.parts[0].1 else {
+            panic!("expected Q3 shader material");
+        };
+        let q3_mat = ctx.q3_materials.get(q3_h).expect("q3 mat");
+        assert_eq!(q3_mat.base.alpha_mode, AlphaMode::Add);
+        let ModelMaterial::Enhanced(pbr_h) = &model.parts[1].1 else {
+            panic!("expected embedded PBR material");
+        };
+        let pbr_mat = ctx.q3_materials.get(pbr_h).expect("pbr mat");
+        assert!(pbr_mat.base.base_color_texture.is_some());
+        assert_eq!(pbr_mat.base.alpha_mode, AlphaMode::Opaque);
+    }
+
+    #[test]
+    fn bake_embedded_base_color_averages_weights_alpha_and_handles_invalid_images() {
+        let mut foliage = image::RgbaImage::new(2, 2);
+        foliage.put_pixel(0, 0, image::Rgba([51, 153, 51, 255]));
+        foliage.put_pixel(1, 0, image::Rgba([51, 153, 51, 255]));
+        foliage.put_pixel(0, 1, image::Rgba([0, 0, 0, 0]));
+        foliage.put_pixel(1, 1, image::Rgba([0, 0, 0, 0]));
+
+        let mut scene = GlbScene {
+            primitives: vec![
+                unit_quad_prim(Some(0)),
+                unit_quad_prim(Some(1)),
+                unit_quad_prim(Some(2)),
+            ],
+            materials: vec![
+                GlbMaterial {
+                    name: Some("Leaves".to_owned()),
+                    base_color_factor: [1.0; 4],
+                    base_color_texture: tex_ref(0),
+                    ..GlbMaterial::default()
+                },
+                GlbMaterial {
+                    name: Some("Corrupt".to_owned()),
+                    base_color_factor: [0.4, 0.3, 0.2, 1.0],
+                    base_color_texture: tex_ref(1),
+                    ..GlbMaterial::default()
+                },
+                GlbMaterial {
+                    name: Some("MissingIdx".to_owned()),
+                    base_color_factor: [0.5, 0.5, 0.5, 1.0],
+                    base_color_texture: tex_ref(99),
+                    ..GlbMaterial::default()
+                },
+            ],
+            images: vec![
+                GlbImage {
+                    name: Some("leaves".to_owned()),
+                    mime_type: "image/png".to_owned(),
+                    bytes: encode_png(&foliage),
+                },
+                GlbImage {
+                    name: Some("corrupt".to_owned()),
+                    mime_type: "image/png".to_owned(),
+                    bytes: b"not-a-valid-png".to_vec(),
+                },
+            ],
+            ..GlbScene::default()
+        };
+
+        bake_embedded_base_color_averages(&mut scene);
+
+        // Opaque green pixels win over transparent black background pixels.
+        let [r, g, b, _] = scene.materials[0].base_color_factor;
+        assert!((Vec3::new(r, g, b) - Vec3::new(0.2, 0.6, 0.2)).length() < 0.01);
+        assert!(scene.materials[0].base_color_texture.is_none());
+        // Corrupt and out-of-bounds image references fall back cleanly without panicking.
+        assert_eq!(scene.materials[1].base_color_factor, [0.4, 0.3, 0.2, 1.0]);
+        assert_eq!(scene.materials[2].base_color_factor, [0.5, 0.5, 0.5, 1.0]);
+
+        let info = EgwPropModelInfo::from_scene(&scene).expect("prop model info");
+        let expected_avg = Vec3::new(1.1 / 3.0, 1.4 / 3.0, 0.9 / 3.0);
+        assert!((info.average_srgb - expected_avg).length() < 0.01);
     }
 }

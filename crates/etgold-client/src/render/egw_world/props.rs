@@ -155,6 +155,7 @@ pub fn load_prop_model(
         .into_iter()
         .map(|(mesh, mat)| (mesh, ModelMaterial::Standard(mat)))
         .collect();
+    super::stock::bake_embedded_base_color_averages(&mut scene);
     let info = EgwPropModelInfo::from_scene(&scene);
     // Only geometry + material factors are needed past this point.
     scene.images = Vec::new();
