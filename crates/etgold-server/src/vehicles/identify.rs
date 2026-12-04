@@ -77,10 +77,19 @@ mod tests {
     #[test]
     fn teammates_report_health_enemies_do_not() {
         let viewer = player(EntityTeam::Allies, 100);
-        assert_eq!(identified_health(&viewer, &player(EntityTeam::Allies, 63)), Some(63));
-        assert_eq!(identified_health(&viewer, &player(EntityTeam::Axis, 63)), None);
+        assert_eq!(
+            identified_health(&viewer, &player(EntityTeam::Allies, 63)),
+            Some(63)
+        );
+        assert_eq!(
+            identified_health(&viewer, &player(EntityTeam::Axis, 63)),
+            None
+        );
         // Wounded teammates read 0, never a wrapped 8-bit value.
-        assert_eq!(identified_health(&viewer, &player(EntityTeam::Allies, -40)), Some(0));
+        assert_eq!(
+            identified_health(&viewer, &player(EntityTeam::Allies, -40)),
+            Some(0)
+        );
     }
 
     #[test]

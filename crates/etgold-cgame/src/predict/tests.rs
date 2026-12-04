@@ -1368,13 +1368,19 @@ fn seated_view_pitch_clamps_and_rebases_instead_of_wrapping() {
     for pitch in [181.0f32, 200.0, 270.0] {
         let cmd = [i32::from(angle2short(pitch) as u16), 0, 0];
         let angles = seated_view_angles(cmd, &mut delta);
-        assert!((angles.x - short2angle(16000)).abs() < 1e-4, "{pitch}: {angles:?}");
+        assert!(
+            (angles.x - short2angle(16000)).abs() < 1e-4,
+            "{pitch}: {angles:?}"
+        );
     }
 
     // Moving the mouse back up from the rebased delta leaves the limit right away.
     let up = [i32::from(angle2short(260.0) as u16), 0, 0];
     let angles = seated_view_angles(up, &mut delta);
-    assert!((angles.x - (short2angle(16000) - 10.0)).abs() < 0.01, "{angles:?}");
+    assert!(
+        (angles.x - (short2angle(16000) - 10.0)).abs() < 0.01,
+        "{angles:?}"
+    );
 
     // Looking up past the top limit rebases the other way.
     let mut delta = [0; 3];

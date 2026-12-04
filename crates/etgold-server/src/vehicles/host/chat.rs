@@ -230,14 +230,7 @@ impl NativeVehicleGameHost {
             None
         };
         self.voice(
-            client_num,
-            mode,
-            &id,
-            &custom,
-            voice_only,
-            vsay_num,
-            targets,
-            engine,
+            client_num, mode, &id, &custom, voice_only, vsay_num, targets, engine,
         );
     }
 
