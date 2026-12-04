@@ -446,7 +446,7 @@ pub(super) fn scatter(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<Scattered> {
     // sealing both north and south ends of the river behind the barbed-wire barriers.
     let mut river_rocks = Vec::new();
     let push_river_rock =
-        |out: &mut Vec<Scattered>, p: Vec2, h: u32, scale: f32, force_gorge: bool| {
+        |out: &mut Vec<Scattered>, mut p: Vec2, h: u32, scale: f32, force_gorge: bool| {
             let kind = match hash_u32(h ^ 0x7171) % 3 {
                 0 => PropKind::RockMossy,
                 1 => PropKind::RockBoulder,
@@ -454,7 +454,22 @@ pub(super) fn scatter(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<Scattered> {
             };
             let half = kind.half_footprint() * scale;
             let r = half.length();
-            if !force_gorge && !ctx.clear_river_rock(p, r * 0.75) {
+            if force_gorge {
+                // Keep gorge rockfall hulls strictly behind the river-end `common/clip` barrier.
+                let sign = p.y.signum();
+                let y_bar = sign * RIVER_END_Y;
+                let dx_dy = (river_x(y_bar + 128.0) - river_x(y_bar - 128.0)) / 256.0;
+                let out_dir = Vec2::new(sign * dx_dy, sign).normalize();
+                let bar_base = Vec2::new(river_x(y_bar), y_bar);
+                let min_along = 120.0 + r;
+                let along = (p - bar_base).dot(out_dir);
+                if along < min_along {
+                    p += out_dir * (min_along - along);
+                }
+                if p.x.abs() > HALF - 400.0 || p.y.abs() > HALF - 400.0 {
+                    return;
+                }
+            } else if !ctx.clear_river_rock(p, r * 0.75) {
                 return;
             }
             let yaw_deg = (unit(hash_u32(h ^ 0x5151)) * 360.0).round();

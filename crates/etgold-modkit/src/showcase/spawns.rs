@@ -197,7 +197,7 @@ pub(super) fn build_map_source(t: &Terrain, layout: &mut Layout) {
         push_entity(out, &props);
     }
     for (a, b) in TERRITORY_LINKS {
-        let props = vec![
+        let props = [
             ("classname", "territory_link".to_owned()),
             ("from_region", a.to_owned()),
             ("to_region", b.to_owned()),
@@ -208,7 +208,7 @@ pub(super) fn build_map_source(t: &Terrain, layout: &mut Layout) {
         // Capture zones sit in their compound's inner ring (churchyard, courtyard, yard).
         let c = compounds::capture_point(t, site_id);
         let z = t.height.sample(c.x, c.y);
-        let props = vec![
+        let props = [
             ("classname", "territory_capture_point".to_owned()),
             ("region_id", region.to_owned()),
             ("point_name", point.to_owned()),
