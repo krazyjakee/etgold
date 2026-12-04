@@ -9457,10 +9457,10 @@ mod tests {
             .unwrap();
         let t0 = Instant::now();
         let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40003);
-        let mut client = ServerClient::new_connected(0, addr, 2225, 1237, InfoString::new(), t0);
-        client.state = ClientSlotState::Primed;
-        client.mark_gamestate_sent(1, t0);
-        server.state.clients[0] = Some(client);
+        let mut c = ServerClient::new_connected(0, addr, 2225, 1237, InfoString::new(), t0);
+        c.state = ClientSlotState::Primed;
+        c.mark_gamestate_sent(1, t0);
+        server.state.clients[0] = Some(c);
         fn client(server: &DedicatedServer) -> &ServerClient {
             server.state.clients[0].as_ref().unwrap()
         }
