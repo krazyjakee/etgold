@@ -311,6 +311,8 @@ bitflags! {
         const FIRING = 0x0000_0080;
         /// Player is typing (`EF_TALK = 0x200`).
         const TALK = 0x0000_0200;
+        /// Head shot since the last spawn: helmet is gone (`EF_HEADSHOT = 0x1000`).
+        const HEADSHOT = 0x0000_1000;
         /// Player is mounted on a tank MG (`EF_MOUNTEDTANK = EF_TAGCONNECT = 0x8000`).
         const MOUNTEDTANK = 0x0000_8000;
         /// Player is zoomed with binoculars (`EF_ZOOMING = 0x40000`).

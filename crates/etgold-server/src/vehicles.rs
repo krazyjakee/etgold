@@ -2,6 +2,8 @@
 
 mod combat;
 mod defs;
+/// Player hit volumes, hit regions and infantry antilag for hitscan.
+mod hitbox;
 mod host;
 /// Mountable `misc_mg42` emplacements (S3); lives in `src/mg42.rs`.
 #[path = "mg42.rs"]

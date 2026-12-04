@@ -25,10 +25,12 @@ const HINT_CONSTRUCTIBLE: i32 = 42;
 
 /// Cabinet tick period.
 const CABINET_TICK_MS: i32 = 1_000;
-/// Health a health cabinet restores per tick.
-const CABINET_HEALTH_PER_TICK: i32 = 10;
-/// Ammo cabinets hand out one `BG_AddMagicAmmo` every this many ticks.
-const CABINET_AMMO_EVERY_TICKS: u32 = 2;
+/// Health a health cabinet restores per tick (g_trigger.c:SP_trigger_heal `healrate` default
+/// 20 per second, capped at `STAT_MAX_HEALTH` in `heal_touch`).
+const CABINET_HEALTH_PER_TICK: i32 = 20;
+/// Ammo cabinets hand out one `BG_AddMagicAmmo` every this many ticks (g_trigger.c:
+/// SP_trigger_ammo `ammorate` default 1 clip per second in `ammo_touch`).
+const CABINET_AMMO_EVERY_TICKS: u32 = 1;
 /// Command-post spawn gates are re-sent this often (the territory engine may be re-created).
 const SPAWN_GATE_RESEND_MS: i32 = 5_000;
 /// `radar_intel` command-map refresh period.

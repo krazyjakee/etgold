@@ -8,7 +8,9 @@ use etgold_physics::bg_classes::{
 use etgold_physics::{PmType, weapon_entry};
 use glam::Vec3;
 
-use super::super::combat::DamageCause;
+use super::super::combat::{
+    DamageCause, EV_GIB_PLAYER, EV_MEDIC_CALL, EV_PAIN, GIB_HEALTH, MOD_SUICIDE,
+};
 use super::super::ordnance::{
     self, ET_AIRSTRIKE_PLANE, ET_EVENTS, ET_ITEM, ET_MISSILE, EV_AIRSTRIKEMESSAGE, EV_ARTYMESSAGE,
     EV_GENERAL_SOUND, EV_MISSILE_FALLING, EV_MISSILE_MISS, EV_OBITUARY, EV_PLAYER_REVIVE,
@@ -89,7 +91,19 @@ fn grenade_splash_hurts_enemies_and_self_not_teammates_with_obituary_and_feedbac
         1_000,
         world,
     );
-    assert_eq!(host.player_health(1), Some(0), "point-blank grenade kills");
+    // 226 points at 24 units: a take above 190 gibs outright (`G_DamageExt`).
+    assert_eq!(
+        host.player_health(1),
+        Some(GIB_HEALTH - 1),
+        "point-blank grenade gibs"
+    );
+    assert!(
+        host.players[&1]
+            .pm_ps
+            .pm_flags
+            .contains(etgold_physics::PmFlags::LIMBO),
+        "a gibbed body cannot be revived"
+    );
     assert_eq!(host.player_health(2), Some(100), "friendly fire stays off");
     assert_eq!(host.player_health(0), Some(100), "thrower out of range");
 
@@ -116,10 +130,25 @@ fn grenade_splash_hurts_enemies_and_self_not_teammates_with_obituary_and_feedbac
             .iter()
             .any(|e| e.starts_with("explosion:0:"))
     );
+    // The kill feed reaches every client (`SVF_BROADCAST`).
+    assert!(
+        host.tracked_entities(1_000)
+            .iter()
+            .any(|t| t.state.number == obituary.number && t.broadcast)
+    );
+    let gib = ents
+        .iter()
+        .find(|e| e.e_type == ET_EVENTS + EV_GIB_PLAYER)
+        .expect("gib temp event");
+    assert_eq!(gib.other_entity_num, 1);
+    assert!(
+        !ents.iter().any(|e| e.number == 1),
+        "the gibbed body leaves the snapshot"
+    );
     let events = host.drain_combat_events();
     assert!(events.iter().any(|e| e.victim == 1 && e.hit && e.indirect));
-    let victim_ps = host.client_player_state(1);
-    assert!(victim_ps.damage_count > 0 && victim_ps.damage_event == 1);
+    // `P_DamageFeedback` skips the killing blow (`PM_DEAD`).
+    assert_eq!(host.client_player_state(1).damage_event, 0);
 
     // Your own explosives still hurt you: ~200 units away from a 250 / 250 blast.
     host.detonate(
@@ -133,6 +162,14 @@ fn grenade_splash_hurts_enemies_and_self_not_teammates_with_obituary_and_feedbac
     );
     let own = host.player_health(0).expect("thrower");
     assert!((45..=56).contains(&own), "self splash {own}");
+    let thrower_ps = host.client_player_state(0);
+    assert!(thrower_ps.damage_count > 0 && thrower_ps.damage_event == 1);
+    let thrower = host
+        .snapshot_entities()
+        .into_iter()
+        .find(|e| e.number == 0)
+        .expect("thrower entity");
+    assert!(thrower.events.contains(&EV_PAIN), "pain event");
 
     // Temp entities go away after their event window.
     host.run_frame(1_000 + TEMP_EVENT_LIFETIME_MS + 50, &mut bridge)
@@ -176,7 +213,10 @@ fn rocket_is_a_linear_et_missile_that_hits_the_enemy_and_grenades_arc_bounce_and
     );
 
     frames(&mut host, &mut bridge, 1_000, 1_500);
-    assert_eq!(host.player_health(1), Some(0), "direct rocket hit");
+    assert!(
+        host.player_health(1).is_some_and(|h| h <= 0),
+        "direct rocket hit"
+    );
     assert!(
         !host
             .snapshot_entities()
@@ -383,14 +423,28 @@ fn ammo_pack_refills_and_spawn_protection_blocks_damage_until_fired_or_expired()
     assert_eq!(host.damage_player(1, 0, 30, cause, from, 3_050, world), 30);
     let ps = host.client_player_state(1);
     assert_eq!(ps.stats[0], 70);
+    // `damage_from` is the attack direction (attacker at -X -> victim): yaw 0, which cgame
+    // negates so the indicator points back at the attacker.
     assert_eq!(
         (ps.damage_event, ps.damage_count, ps.damage_yaw),
-        (1, 30, 128)
+        (1, 30, 0)
     );
     assert_eq!(ps.powerups[PW_INVULNERABLE], 0);
 
     // Firing breaks a fresh spawn shield.
     host.client_begin(2, &mut bridge).expect("axis 2");
+    assert!(host.client_player_state(2).powerups[PW_INVULNERABLE] > 3_050);
+    // `PMF_RESPAWNED`: attack must come up once after spawning before the weapon fires.
+    think(
+        &mut host,
+        &mut bridge,
+        2,
+        UserCmd {
+            server_time: 3_075,
+            weapon: WP_MP40 as u8,
+            ..Default::default()
+        },
+    );
     assert!(host.client_player_state(2).powerups[PW_INVULNERABLE] > 3_050);
     think(
         &mut host,
@@ -500,7 +554,10 @@ fn satchel_detonator_dynamite_arming_and_fire_support() {
     assert_eq!(resting.pos.tr_type, TrajectoryType::Stationary);
     place(&mut host, 1, resting.origin + Vec3::new(40.0, 0.0, 24.0));
     host.detonate_satchels(0, 3_000, bridge.collision_world());
-    assert_eq!(host.player_health(1), Some(0), "satchel blast");
+    assert!(
+        host.player_health(1).is_some_and(|h| h <= 0),
+        "satchel blast"
+    );
     assert!(has_event(&host, EV_MISSILE_MISS, WP_SATCHEL));
     let ps0 = host.client_player_state(0);
     assert_eq!((ps0.ammoclip[det], ps0.ammoclip[sat]), (0, 1));
@@ -659,4 +716,114 @@ fn seated_truck_passenger_fires_their_own_weapon() {
     host.fire_passenger_weapon(3, truck, eye, Vec3::new(0.0, 90.0, 0.0), 5_000, world);
     assert_eq!(host.player_health(0), Some(66));
     assert!(host.client_player_state(3).ammoclip[clip] > 0);
+}
+
+#[test]
+fn wounded_bodies_take_damage_until_limbo_or_gib_and_kill_goes_to_limbo() {
+    let mut bridge = TestBridge::new(duel_test_world());
+    let mut host = test_host();
+    host.init(0, 1, false, &mut bridge).expect("init");
+    for cid in [0, 1, 2] {
+        host.client_begin(cid, &mut bridge).expect("begin");
+    }
+    host.last_frame_time = 1_000;
+    let in_limbo = |host: &NativeVehicleGameHost, cid: i32| {
+        host.players[&cid]
+            .pm_ps
+            .pm_flags
+            .contains(etgold_physics::PmFlags::LIMBO)
+    };
+    let pains = |host: &NativeVehicleGameHost, cid: i32| {
+        host.players[&cid]
+            .es_events
+            .iter()
+            .filter(|&&e| e == EV_PAIN)
+            .count()
+    };
+    let bullet = DamageCause::new(mods::MOD_MP40, WP_MP40);
+    let from = Some(Vec3::new(-200.0, 0.0, 64.0));
+    let world = bridge.collision_world();
+
+    // Survivable hits grunt at most every 700 ms; the killing hit leaves a revivable body at
+    // negative health that yells for a medic.
+    assert_eq!(host.damage_player(1, 0, 30, bullet, from, 1_000, world), 30);
+    assert_eq!(pains(&host, 1), 1);
+    assert_eq!(host.damage_player(1, 0, 30, bullet, from, 1_100, world), 30);
+    assert_eq!(pains(&host, 1), 1, "pain debounce");
+    assert_eq!(host.damage_player(1, 0, 60, bullet, from, 1_200, world), 60);
+    assert_eq!(host.player_health(1), Some(-20));
+    assert!(!in_limbo(&host, 1), "wounded, still revivable");
+    assert!(host.players[&1].es_events.contains(&EV_MEDIC_CALL));
+
+    // The wounded body keeps taking bullets: below -113 it is forced into limbo, and bullets
+    // never take it past GIB_HEALTH + 1.
+    assert_eq!(
+        host.damage_player(1, 0, 100, bullet, from, 1_300, world),
+        100
+    );
+    assert_eq!(host.player_health(1), Some(-120));
+    assert!(in_limbo(&host, 1), "FORCE_LIMBO_HEALTH");
+    assert_eq!(
+        host.damage_player(1, 0, 100, bullet, from, 1_400, world),
+        100
+    );
+    assert_eq!(host.player_health(1), Some(GIB_HEALTH + 1));
+
+    // Splash finishes it: EV_GIB_PLAYER, and the body leaves the snapshot for good.
+    place(&mut host, 1, Vec3::new(200.0, 0.0, 24.0));
+    let grenade = ordnance_spec(WP_GRENADE_LAUNCHER).expect("grenade");
+    host.detonate(
+        grenade,
+        0,
+        EntityTeam::Axis,
+        Vec3::new(200.0, 150.0, 0.0),
+        Vec3::Z,
+        1_500,
+        world,
+    );
+    assert!(host.player_health(1).is_some_and(|h| h <= GIB_HEALTH));
+    let ents = host.snapshot_entities();
+    assert!(
+        ents.iter()
+            .any(|e| e.e_type == ET_EVENTS + EV_GIB_PLAYER && e.other_entity_num == 1)
+    );
+    assert!(!ents.iter().any(|e| e.number == 1), "gibbed body hidden");
+    assert_eq!(
+        host.damage_player(1, 0, 500, bullet, from, 1_600, world),
+        0,
+        "gibbed bodies take no damage"
+    );
+
+    // `/kill` while alive: MOD_SUICIDE obituary and straight to limbo.
+    host.cmd_kill(2, 2_000, world);
+    assert!(in_limbo(&host, 2));
+    let suicide = host
+        .snapshot_entities()
+        .into_iter()
+        .find(|e| e.e_type == ET_EVENTS + EV_OBITUARY && e.other_entity_num == 2)
+        .expect("suicide obituary");
+    assert_eq!(
+        (suicide.other_entity_num2, suicide.event_parm),
+        (2, MOD_SUICIDE)
+    );
+    assert_eq!(host.players[&2].respawn_at_ms, 2_000 + TAPOUT_RESPAWN_MS);
+
+    // `/kill` while wounded only taps out: no second death, timer reset or obituary.
+    assert_eq!(
+        host.damage_player(0, 1, 120, bullet, from, 2_100, world),
+        120
+    );
+    assert!(!in_limbo(&host, 0));
+    let obituaries = |host: &NativeVehicleGameHost| {
+        host.snapshot_entities()
+            .iter()
+            .filter(|e| e.e_type == ET_EVENTS + EV_OBITUARY)
+            .count()
+    };
+    let before = obituaries(&host);
+    host.cmd_kill(0, 2_200, world);
+    assert!(in_limbo(&host, 0));
+    assert_eq!(host.players[&0].died_at_ms, 2_100);
+    assert_eq!(host.players[&0].respawn_at_ms, 2_100 + TAPOUT_RESPAWN_MS);
+    assert_eq!(obituaries(&host), before);
 }

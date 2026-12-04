@@ -1,10 +1,13 @@
+mod anim;
 mod game_host;
 mod infantry;
 mod interaction;
 mod weapons;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use etgold_models::animscript::PlayerAnimSet;
 use etgold_net::{
     EF_VEHICLE_SEATED, EntityState, PlayerVehicleSeat, TrajectoryType, WIRE_MAX_VEHICLE_SEATS,
     encode_entity_vehicle_seat,
@@ -17,6 +20,7 @@ use etgold_physics::{
 };
 use glam::Vec3;
 
+use super::combat::GIB_HEALTH;
 use super::defs::LoadedVehicleDefs;
 use super::mg42;
 use super::objective_hooks;
@@ -80,6 +84,8 @@ pub struct NativeVehicleGameHost {
     votes: CallVoteManager,
     rng_state: u32,
     pub(in crate::vehicles) bullet_spread: bool,
+    /// `g_antilag` (default on): rewind foot players for hitscan and the knife.
+    pub(in crate::vehicles) infantry_antilag: bool,
     pub(in crate::vehicles) ordnance: OrdnanceState,
     pub(in crate::vehicles) spawn_shield_ms: i32,
     pub(in crate::vehicles) next_regen_ms: i32,
@@ -91,6 +97,9 @@ pub struct NativeVehicleGameHost {
     pub(in crate::vehicles) vehicle_pads: VehiclePadSync,
     /// `misc_mg42` emplacements (S3).
     pub(in crate::vehicles) mg42: mg42::Mg42State,
+    /// Player animation group + script (`animModelInfo`); `None` when unavailable, in which case
+    /// `legsAnim` / `torsoAnim` stay 0 and clients animate players themselves.
+    pub(in crate::vehicles) player_anims: Option<Arc<PlayerAnimSet>>,
 }
 
 impl Default for NativeVehicleGameHost {
@@ -122,6 +131,7 @@ impl NativeVehicleGameHost {
             votes: CallVoteManager::default(),
             rng_state: 0x9e37_79b9,
             bullet_spread: true,
+            infantry_antilag: true,
             ordnance: OrdnanceState::default(),
             spawn_shield_ms: SPAWN_SHIELD_MS,
             next_regen_ms: 0,
@@ -129,6 +139,7 @@ impl NativeVehicleGameHost {
             objective_host: objective_hooks::ObjectiveHostState::default(),
             vehicle_pads: VehiclePadSync::default(),
             mg42: mg42::Mg42State::default(),
+            player_anims: None,
         }
     }
 
@@ -441,7 +452,8 @@ impl NativeVehicleGameHost {
         let mut out = Vec::with_capacity(self.players.len() + self.vehicles.len());
 
         for (&client_num, player) in &self.players {
-            if player.spectator {
+            // Gibbed bodies are gone (`GibEntity`: `ET_INVISIBLE`, then unlinked by `limbo`).
+            if player.spectator || player.health <= GIB_HEALTH {
                 continue;
             }
             let es = self.player_entity_state(client_num, player);
@@ -469,7 +481,7 @@ impl NativeVehicleGameHost {
         }
 
         // Ordnance and temp events bypass LOS culling and remain distance/single-client filtered.
-        for (es, team, single_client) in self.ordnance_entities() {
+        for (es, team, single_client, broadcast) in self.ordnance_entities() {
             let mut tracked = TrackedEntity::new(
                 es,
                 team,
@@ -479,6 +491,9 @@ impl NativeVehicleGameHost {
             );
             if let Some(recipient) = single_client {
                 tracked = tracked.with_single_client(recipient);
+            }
+            if broadcast {
+                tracked = tracked.with_broadcast();
             }
             out.push(tracked);
         }
@@ -535,6 +550,8 @@ impl NativeVehicleGameHost {
         es.event_sequence = player.es_event_sequence;
         es.events = player.es_events;
         es.event_parms = player.es_event_parms;
+        // `legsAnim` / `torsoAnim`, `angles2[YAW] = movementDir`, lean flags in `constantLight`.
+        anim::write_player_anim_state(&mut es, player);
         encode_entity_vehicle_seat(&mut es, player.seat);
         es
     }

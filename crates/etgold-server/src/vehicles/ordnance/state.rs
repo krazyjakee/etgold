@@ -28,6 +28,8 @@ pub(in crate::vehicles) struct TempEvent {
     pub state: EntityState,
     pub expire_at_ms: i32,
     pub single_client: Option<i32>,
+    /// Sent to every client regardless of view distance (`SVF_BROADCAST`).
+    pub broadcast: bool,
 }
 
 /// `G_TempEntity` state for `event` at `origin` in slot `number`.
@@ -81,6 +83,14 @@ impl EntityPool {
             }
         }
         None
+    }
+
+    /// Slots [`Self::alloc`] could hand out at `now`.
+    pub(in crate::vehicles) fn available(&self, now: i32) -> usize {
+        self.freed_at
+            .iter()
+            .filter(|s| s.is_some_and(|since| now.saturating_sub(since) >= SLOT_REUSE_DELAY_MS))
+            .count()
     }
 
     pub(in crate::vehicles) fn free(&mut self, entity_num: i32, now: i32) {
@@ -143,6 +153,24 @@ impl OrdnanceState {
             state,
             expire_at_ms: now.saturating_add(TEMP_EVENT_LIFETIME_MS),
             single_client: None,
+            broadcast: false,
+        });
+        Some(number)
+    }
+
+    /// `G_TempEntityNotLinked` + `SVF_BROADCAST`: a temp event every client receives.
+    pub(in crate::vehicles) fn spawn_broadcast_event(
+        &mut self,
+        mut state: EntityState,
+        now: i32,
+    ) -> Option<i32> {
+        let number = self.pool.alloc(now)?;
+        state.number = number;
+        self.temp_events.push(TempEvent {
+            state,
+            expire_at_ms: now.saturating_add(TEMP_EVENT_LIFETIME_MS),
+            single_client: None,
+            broadcast: true,
         });
         Some(number)
     }
@@ -159,6 +187,7 @@ impl OrdnanceState {
             state,
             expire_at_ms: now.saturating_add(TEMP_EVENT_LIFETIME_MS),
             single_client: Some(recipient),
+            broadcast: false,
         });
         Some(number)
     }

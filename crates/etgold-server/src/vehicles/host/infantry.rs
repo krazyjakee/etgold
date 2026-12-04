@@ -9,7 +9,7 @@ use etgold_physics::{
 };
 use glam::Vec3;
 
-use super::NativeVehicleGameHost;
+use super::{NativeVehicleGameHost, anim};
 use crate::error::ServerError;
 use crate::game_abi::{GameEngineBridge, sanitized_player_name};
 use crate::interest::EntityTeam;
@@ -56,8 +56,11 @@ impl NativeVehicleGameHost {
     ) {
         self.exit_vehicle(client_num, world);
         if let Some(p) = self.players.get_mut(&client_num) {
-            p.health = 0;
-            p.wire_ps.stats[STAT_HEALTH] = 0;
+            // `G_DamageExt` leaves the (possibly negative) health of the killing blow; a
+            // scripted kill of a living player lands at 0.
+            p.health = p.health.min(0);
+            p.pm_ps.stats[STAT_HEALTH] = p.health;
+            p.wire_ps.stats[STAT_HEALTH] = crate::vehicles::clamp_i16(p.health);
             p.pm_ps.pm_type = PmType::Dead;
             p.wire_ps.pm_type = PmType::Dead as i32;
             p.pm_ps.velocity = Vec3::ZERO;
@@ -75,6 +78,8 @@ impl NativeVehicleGameHost {
             p.wire_ps.powerups[PW_INVULNERABLE] = 0;
             p.died_at_ms = level_time;
             p.respawn_at_ms = level_time.saturating_add(PLAYER_RESPAWN_DELAY_MS);
+            // `player_die`: `ANIM_ET_DEATH`.
+            anim::animate_death(self.player_anims.as_deref(), p);
             self.pending_territory_events
                 .push(format!("player_died:{client_num}"));
         }
@@ -237,17 +242,39 @@ impl NativeVehicleGameHost {
         self.finish_spawn(client_num, now);
     }
 
+    /// ET's `numVotingClients` (g_main.c:CalculateRanks): connected, non-spectator, non-bot
+    /// players.
+    pub(super) fn voting_clients(&self) -> usize {
+        self.players
+            .iter()
+            .filter(|&(&cid, p)| !p.spectator && !self.votes.is_bot_client(cid))
+            .count()
+    }
+
     pub(super) fn handle_client_command(
         &mut self,
         client_num: i32,
         engine: &mut dyn GameEngineBridge,
     ) -> Result<(), ServerError> {
-        if self.votes.handle_client_command(
-            client_num,
-            self.players.len(),
-            self.last_frame_time,
-            engine,
-        ) {
+        let cmd0 = engine.argv(0);
+        let is_callvote = cmd0.eq_ignore_ascii_case("callvote") || cmd0.eq_ignore_ascii_case("cv");
+        if (is_callvote || cmd0.eq_ignore_ascii_case("vote"))
+            && self.players.get(&client_num).is_some_and(|p| p.spectator)
+        {
+            // g_cmds.c:Cmd_CallVote_f / G_VoteCast: spectators can neither call nor cast votes.
+            let msg = if is_callvote {
+                "cp \"You cannot call a vote as a spectator.\""
+            } else {
+                "print \"Not allowed to vote as spectator.\n\""
+            };
+            engine.send_server_command(client_num, msg);
+            return Ok(());
+        }
+        let voters = self.voting_clients();
+        if self
+            .votes
+            .handle_client_command(client_num, voters, self.last_frame_time, engine)
+        {
             return Ok(());
         }
         let cmd = engine.argv(0);
@@ -279,7 +306,7 @@ impl NativeVehicleGameHost {
             self.tap_out(client_num, self.last_frame_time);
         } else if cmd.eq_ignore_ascii_case("kill") {
             let world = engine.collision_world();
-            self.kill_player(client_num, self.last_frame_time, world);
+            self.cmd_kill(client_num, self.last_frame_time, world);
         } else if cmd.eq_ignore_ascii_case("vsay_team") && engine.argc() >= 2 {
             let macro_id: String = engine
                 .argv(1)
@@ -427,6 +454,8 @@ impl NativeVehicleGameHost {
                 p.pm_ps.command_time = cmd.server_time;
                 p.wire_ps.command_time = cmd.server_time;
                 p.last_cmd_time = cmd.server_time;
+                let msec = (cmd.server_time - prev_cmd_time).clamp(0, 200);
+                anim::animate_dead(self.player_anims.as_deref(), p, client_num, msec);
             }
             if cmd.up_move > 0 || activate_pressed {
                 self.tap_out(client_num, self.last_frame_time);
@@ -593,6 +622,7 @@ impl NativeVehicleGameHost {
             };
             let old_event_sequence = player.pm_ps.event_sequence;
             let old_delta_angles = player.pm_ps.delta_angles;
+            let pre_anim = anim::PreMoveAnim::capture(&player.pm_ps);
             let world_adapter =
                 CollisionWorldPmoveAdapter::new(engine.collision_world(), ENTITYNUM_NONE);
             pmove(
@@ -625,6 +655,15 @@ impl NativeVehicleGameHost {
                 }
             }
             sync_pmove_weapon_state(&player.pm_ps, &mut player.wire_ps, player.health);
+            anim::animate_after_pmove(
+                self.player_anims.as_deref(),
+                player,
+                client_num,
+                &pre_anim,
+                &input,
+                dt_ms,
+                &world_adapter,
+            );
 
             let new_events = player
                 .pm_ps

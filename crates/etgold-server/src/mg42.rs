@@ -978,7 +978,10 @@ impl NativeVehicleGameHost {
             damage,
             range: MG42_RANGE,
             falloff: false,
-            headshot_bonus: true,
+            // `modTable[MOD_MACHINEGUN].isHeadshot` is false, and `Fire_Lead_Ext` skips
+            // `G_HistoricalTrace`.
+            headshot_bonus: false,
+            antilag: false,
             cause: DamageCause::new(mods::MOD_MACHINEGUN, WP_DUMMY_MG42),
         };
         self.apply_hitscan_shot(client_num, pass, muzzle, dir, shot, level_time, world);

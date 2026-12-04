@@ -1,3 +1,4 @@
+use etgold_models::animscript::PlayerAnimator;
 use etgold_net::{
     MAX_PS_EVENTS, MAX_WEAPONS, PlayerState, PlayerVehicleSeat, angle2short,
     encode_player_vehicle_seat, player_configstring_index, short2angle,
@@ -10,8 +11,9 @@ use etgold_physics::bg_classes::{
     WP_MOBILE_MG42_SET, WP_MP34, WP_MP40, WP_SILENCED_COLT, WP_SILENCER, WP_STEN, WP_THOMPSON,
 };
 use etgold_physics::{
-    EV_FIRE_WEAPON, EV_FIRE_WEAPON_LASTSHOT, EV_FIRE_WEAPONB, EntityFlags, PERS_TEAM, PmFlags,
-    PmType, PmovePlayerState, STAT_HEALTH, TEAM_SPECTATOR, WP_NUM_WEAPONS,
+    EV_FIRE_WEAPON, EV_FIRE_WEAPON_LASTSHOT, EV_FIRE_WEAPONB, EntityFlags, HOLDBREATHTIME,
+    MAX_SPRINT_TIME, PERS_TEAM, PmFlags, PmType, PmovePlayerState, STAT_AIRLEFT, STAT_HEALTH,
+    STAT_SPRINTTIME, TEAM_SPECTATOR, WP_NUM_WEAPONS,
 };
 use glam::Vec3;
 
@@ -268,38 +270,61 @@ pub(in crate::vehicles) struct HitscanShot {
     pub damage: i32,
     pub range: f32,
     pub falloff: bool,
+    /// Hits can be head shots (`modTable[mod].isHeadshot`).
     pub headshot_bonus: bool,
+    /// Rewind foot players to the shooter's view (`G_HistoricalTraceBegin`); the emplaced MG42
+    /// (`Fire_Lead_Ext`) fires without it.
+    pub antilag: bool,
     pub cause: DamageCause,
 }
 
 impl HitscanShot {
     pub(in crate::vehicles) const fn for_bullet_weapon(weapon: i32, bw: BulletWeapon) -> Self {
+        let mod_id = bullet_means_of_death(weapon);
         Self {
             damage: bw.damage,
             range: bw.range,
             falloff: bw.falloff,
-            headshot_bonus: true,
-            cause: DamageCause::new(bullet_means_of_death(weapon), weapon),
+            headshot_bonus: super::hitbox::mod_is_headshot(mod_id),
+            antilag: true,
+            cause: DamageCause::new(mod_id, weapon),
         }
     }
 }
 
+/// `G_DamageFalloff`: full damage to 1500 u, linear down to `1 - coeff` at 2500 u.
+pub(in crate::vehicles) fn damage_falloff(distance: f32, coeff: f32) -> f32 {
+    let scale = 1.0 - (distance - 1500.0) / (2500.0 - 1500.0) * coeff;
+    scale.clamp(1.0 - coeff, 1.0)
+}
+
+/// `G_DamageExt` hitscan damage to a client: `DAMAGE_DISTANCEFALLOFF` (0.5), then for a head shot
+/// `max(50, 2 * take)`, the head falloff (0.8) and, on the first head shot (`!EF_HEADSHOT`), the
+/// helmet's x0.8 unless it is a scoped K43 / Garand round. `distance` is muzzle to impact point.
 pub(in crate::vehicles) fn hitscan_player_damage(
     shot: HitscanShot,
     distance: f32,
     headshot: bool,
+    first_headshot: bool,
 ) -> i32 {
-    let mut damage = shot.damage;
+    use super::ordnance::means_of_death::{MOD_GARAND_SCOPE, MOD_K43_SCOPE};
+    let mut take = shot.damage.max(0);
     if shot.falloff {
-        let d2 = distance * distance;
-        let scale = (1.0 - (d2 - 1500.0 * 1500.0) / (2500.0 * 2500.0 - 1500.0 * 1500.0) * 0.5)
-            .clamp(0.5, 1.0);
-        damage = (damage as f32 * scale) as i32;
+        take = (take as f32 * damage_falloff(distance, 0.5)) as i32;
     }
     if headshot && shot.headshot_bonus {
-        damage = if damage * 2 < 50 { 50 } else { damage * 2 };
+        take = (take * 2).max(50);
+        if shot.falloff {
+            take = (take as f32 * damage_falloff(distance, 0.8)) as i32;
+        }
+        if first_headshot
+            && shot.cause.mod_id != MOD_K43_SCOPE
+            && shot.cause.mod_id != MOD_GARAND_SCOPE
+        {
+            take = (take as f32 * 0.8) as i32;
+        }
     }
-    damage
+    take
 }
 
 /// Per-player server state tracked by [`super::host::NativeVehicleGameHost`].
@@ -333,6 +358,12 @@ pub(in crate::vehicles) struct NativePlayer {
     pub max_health: i32,
     /// Level time of the last death (`0` while alive), for the tap-out window.
     pub died_at_ms: i32,
+    /// Server-side `legsAnim` / `torsoAnim` state (`bg_animation.c`), see `host/anim.rs`.
+    pub anim: PlayerAnimator,
+    /// `pain_debounce_time`: no `EV_PAIN` before this level time.
+    pub pain_debounce_ms: i32,
+    /// `clientMarkers` for hitscan antilag (`G_StoreClientPosition`).
+    pub antilag: super::hitbox::PlayerAntilag,
 }
 
 impl NativePlayer {
@@ -369,6 +400,9 @@ impl NativePlayer {
             es_event_parms: [0; MAX_PS_EVENTS],
             max_health: 100,
             died_at_ms: 0,
+            anim: PlayerAnimator::default(),
+            pain_debounce_ms: 0,
+            antilag: super::hitbox::PlayerAntilag::default(),
         }
     }
 
@@ -397,6 +431,20 @@ impl NativePlayer {
         self.es_events[slot] = event;
         self.es_event_parms[slot] = parm;
         self.es_event_sequence = (self.es_event_sequence + 1) & 0xff;
+    }
+
+    /// `G_AddEvent` on a client: append to the predictable `ps.events` ring (the client's own
+    /// cgame only sees its playerstate; its entity is never in its snapshot) and mirror it on the
+    /// player entity for everyone else.
+    pub(in crate::vehicles) fn add_client_event(&mut self, event: i32, parm: i32) {
+        let slot = (self.pm_ps.event_sequence as u32 as usize) & (MAX_PS_EVENTS - 1);
+        self.pm_ps.events[slot] = event;
+        self.pm_ps.event_parms[slot] = parm;
+        self.pm_ps.event_sequence = self.pm_ps.event_sequence.wrapping_add(1);
+        self.wire_ps.event_sequence = self.pm_ps.event_sequence;
+        self.wire_ps.events[slot] = event;
+        self.wire_ps.event_parms[slot] = parm;
+        self.push_entity_event(event, parm);
     }
 
     /// `SetWolfSpawnWeapons` with the latched class/weapons and bump `PERS_SPAWN_COUNT`.
@@ -444,7 +492,8 @@ impl NativePlayer {
         self.pm_ps.pm_type = PmType::Normal;
         self.pm_ps.pm_flags = PmFlags::empty();
         self.pm_ps.pm_time = 0;
-        self.pm_ps.eflags = EntityFlags::empty();
+        // `ClientSpawn`: only `EF_TELEPORT_BIT` survives the eFlags reset (toggled below).
+        self.pm_ps.eflags &= EntityFlags::TELEPORT_BIT;
         self.pm_ps.origin = origin;
         self.pm_ps.velocity = Vec3::ZERO;
         self.pm_ps.view_angles = angles;
@@ -452,7 +501,7 @@ impl NativePlayer {
         self.wire_ps.pm_type = PmType::Normal as i32;
         self.wire_ps.pm_flags = 0;
         self.wire_ps.pm_time = 0;
-        self.wire_ps.e_flags = 0;
+        self.wire_ps.e_flags = self.pm_ps.eflags.bits() as i32;
         self.wire_ps.origin = origin;
         self.wire_ps.velocity = Vec3::ZERO;
         self.wire_ps.viewangles = angles;
@@ -461,7 +510,27 @@ impl NativePlayer {
         self.wire_ps.persistant[PERS_TEAM] = i16::from(self.team.wire_id());
         self.last_aim_angles = angles;
         encode_player_vehicle_seat(&mut self.wire_ps, None);
+        self.reset_spawn_vitals();
         self.apply_spawn_loadout();
+    }
+
+    /// Per-life resets g_client.c:ClientSpawn applies on every respawn **and** revive: toggle
+    /// `EF_TELEPORT_BIT` so clients snap instead of lerping from the death spot, set
+    /// `PMF_RESPAWNED` (no firing / jumping until attack and jump come up), refill stamina
+    /// (`STAT_SPRINTTIME = SPRINTTIME`, `sprintExertTime = 0`) and breath
+    /// (`STAT_AIRLEFT = HOLDBREATHTIME`).
+    pub(in crate::vehicles) fn reset_spawn_vitals(&mut self) {
+        self.pm_ps.eflags ^= EntityFlags::TELEPORT_BIT;
+        self.wire_ps.e_flags ^= EntityFlags::TELEPORT_BIT.bits() as i32;
+        self.pm_ps.pm_flags.insert(PmFlags::RESPAWNED);
+        self.wire_ps.pm_flags |= PmFlags::RESPAWNED.bits() as i32;
+        self.pm_ps.set_sprint_time(MAX_SPRINT_TIME);
+        self.pm_ps.ext.sprint_time = MAX_SPRINT_TIME as f32;
+        self.pm_ps.sprint_exert_time = 0;
+        self.pm_ps.stats[STAT_AIRLEFT] = HOLDBREATHTIME;
+        self.pm_ps.ext.air_left = HOLDBREATHTIME;
+        self.wire_ps.stats[STAT_SPRINTTIME] = clamp_i16(MAX_SPRINT_TIME);
+        self.wire_ps.stats[STAT_AIRLEFT] = clamp_i16(HOLDBREATHTIME);
     }
 
     /// Become a free-flying spectator; caller must have already vacated any vehicle seat.

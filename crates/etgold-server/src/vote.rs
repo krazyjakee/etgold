@@ -6,7 +6,7 @@
 //! and players can vote with `F1` (`vote yes`) / `F2` (`vote no`) or call map/kick votes while on
 //! an ETGold World (`.egw`) map or without an external `qagame` module.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use etgold_cvar::InfoString;
 
@@ -24,6 +24,13 @@ pub const CS_VOTE_NO: u16 = 9;
 
 /// Standard W:ET callvote duration (30 seconds).
 pub const VOTE_DURATION_MS: i32 = 30_000;
+
+/// ET:Legacy `vote_limit` default (`g_cvars.c`): votes a client may call per map. `<= 0` disables
+/// the limit.
+pub const VOTE_LIMIT_DEFAULT: i32 = 5;
+
+/// ET:Legacy `vote_percent` default: a standard vote passes once `yes > vote_percent% × voters`.
+const VOTE_PERCENT: usize = 50;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum VoteKind {
@@ -51,6 +58,10 @@ struct ActiveCallVote {
 pub struct CallVoteManager {
     active: Option<ActiveCallVote>,
     last_level_time_ms: i32,
+    /// Client slots connected as bots (`SVF_BOT`); they never vote nor count as voters.
+    bot_clients: HashSet<i32>,
+    /// Votes called per client this map (`pers.voteCount`), checked against `vote_limit`.
+    votes_called: HashMap<i32, i32>,
 }
 
 impl CallVoteManager {
@@ -89,18 +100,39 @@ impl CallVoteManager {
         })
     }
 
-    /// Reset any active vote (e.g. on map init or shutdown).
+    /// Reset any active vote (e.g. on map init or shutdown). Per-map `vote_limit` counters reset
+    /// too (ET keeps them in `client->pers`, cleared on every level load).
     pub fn reset(&mut self, engine: &mut dyn GameEngineBridge) {
         if self.active.take().is_some() {
             clear_vote_configstrings(engine);
         }
         self.last_level_time_ms = 0;
+        self.votes_called.clear();
     }
 
     /// Clear vote state without touching engine configstrings (used during shutdown).
     pub fn clear_local(&mut self) {
         self.active = None;
         self.last_level_time_ms = 0;
+        self.votes_called.clear();
+        self.bot_clients.clear();
+    }
+
+    /// Record whether `client_num` connected as a bot (`GAME_CLIENT_CONNECT` `isBot`). Bots are
+    /// excluded from the electorate like ET's `numVotingClients` (`CalculateRanks` skips
+    /// `SVF_BOT`) and their ballots are ignored.
+    pub fn set_bot_client(&mut self, client_num: i32, is_bot: bool) {
+        if is_bot {
+            self.bot_clients.insert(client_num);
+        } else {
+            self.bot_clients.remove(&client_num);
+        }
+    }
+
+    /// Returns `true` if `client_num` was registered as a bot via [`Self::set_bot_client`].
+    #[must_use]
+    pub fn is_bot_client(&self, client_num: i32) -> bool {
+        self.bot_clients.contains(&client_num)
     }
 
     /// Remove a disconnecting player's ballot and refresh tallies. If the disconnecting player was
@@ -112,6 +144,8 @@ impl CallVoteManager {
         active_players: usize,
         engine: &mut dyn GameEngineBridge,
     ) {
+        self.bot_clients.remove(&client_num);
+        self.votes_called.remove(&client_num);
         if self.active_kick_target() == Some(client_num) {
             self.active = None;
             clear_vote_configstrings(engine);
@@ -232,8 +266,20 @@ impl CallVoteManager {
         level_time_ms: i32,
         engine: &mut dyn GameEngineBridge,
     ) {
+        if self.bot_clients.contains(&client_num) {
+            return;
+        }
         if self.active.is_some() {
             engine.send_server_command(client_num, "cpm \"A vote is already in progress.\"");
+            return;
+        }
+        // g_cmds.c:Cmd_CallVote_f: `vote_limit` votes per client per map (default 5).
+        let limit = vote_limit(engine);
+        if limit > 0 && self.votes_called.get(&client_num).copied().unwrap_or(0) >= limit {
+            engine.send_server_command(
+                client_num,
+                &format!("cp \"You have already called the maximum number of votes ({limit}).\""),
+            );
             return;
         }
         if engine.argc() < 2 {
@@ -266,7 +312,7 @@ impl CallVoteManager {
             }
             let parsed = InfoString::parse(&userinfo);
             let name = parsed.get("name").unwrap_or("player");
-            let _ = self.start_kick_vote(
+            if self.start_kick_vote(
                 client_num,
                 target_slot,
                 name,
@@ -275,7 +321,9 @@ impl CallVoteManager {
                 active_players,
                 level_time_ms,
                 engine,
-            );
+            ) {
+                *self.votes_called.entry(client_num).or_insert(0) += 1;
+            }
             return;
         }
 
@@ -329,6 +377,7 @@ impl CallVoteManager {
         sync_vote_counts(&vote, engine);
         engine.send_server_command(-1, &format!("cpm \"Vote called: {}\"", vote.prompt));
         self.active = Some(vote);
+        *self.votes_called.entry(client_num).or_insert(0) += 1;
         self.evaluate(level_time_ms, active_players, engine);
     }
 
@@ -339,6 +388,9 @@ impl CallVoteManager {
         level_time_ms: i32,
         engine: &mut dyn GameEngineBridge,
     ) {
+        if self.bot_clients.contains(&client_num) {
+            return;
+        }
         let Some(vote) = self.active.as_mut() else {
             engine.send_server_command(client_num, "cpm \"No vote in progress.\"");
             return;
@@ -379,9 +431,13 @@ impl CallVoteManager {
         let timed_out = level_time_ms.saturating_sub(vote.start_time_ms) >= VOTE_DURATION_MS;
 
         let (passed, failed) = match vote.kind {
+            // g_main.c:G_CheckVoteInfo: pass on `yes > vote_percent% × numVotingClients`; fail
+            // early on `no > 1 && no >= threshold`; a vote still short of a majority when
+            // `VOTE_TIME` runs out FAILS ("Not enough voters to pass vote").
             VoteKind::Standard => {
-                let passed = yes * 2 > voters || (timed_out && yes > no);
-                let failed = !passed && (no * 2 >= voters || timed_out);
+                let threshold = VOTE_PERCENT * voters / 100;
+                let passed = yes > threshold;
+                let failed = !passed && ((no > 1 && no >= threshold) || timed_out);
                 (passed, failed)
             }
             VoteKind::Kick {
@@ -413,10 +469,24 @@ impl CallVoteManager {
         if passed {
             engine.send_server_command(-1, "cpm \"^5Vote passed.\"");
             engine.send_console_command(0, &finished.action_cmd);
+        } else if timed_out {
+            engine.send_server_command(
+                -1,
+                "cpm \"^1Vote TIMEOUT! Not enough voters to pass vote.\"",
+            );
         } else {
             engine.send_server_command(-1, "cpm \"^1Vote failed.\"");
         }
     }
+}
+
+/// Current `vote_limit` (ET:Legacy default [`VOTE_LIMIT_DEFAULT`] when unset or unparsable).
+fn vote_limit(engine: &dyn GameEngineBridge) -> i32 {
+    engine
+        .cvar_string("vote_limit")
+        .trim()
+        .parse::<i32>()
+        .unwrap_or(VOTE_LIMIT_DEFAULT)
 }
 
 fn tally(vote: &ActiveCallVote) -> (usize, usize) {
@@ -742,5 +812,89 @@ mod tests {
         assert!(!mgr.is_active());
         assert!(bridge.console_cmds.is_empty());
         assert!(!bridge.configstrings.contains_key(&CS_VOTE_TIME));
+    }
+
+    #[test]
+    fn unopposed_vote_fails_on_timeout_like_g_check_vote_info() {
+        let mut mgr = CallVoteManager::default();
+        let mut bridge = MockBridge::new(&["maps/oasis.bsp"]);
+
+        // 3 voters: the caller's automatic yes (1) is not > threshold (3 * 50 / 100 = 1).
+        bridge.set_cmd(&["callvote", "maprestart"]);
+        assert!(mgr.handle_client_command(0, 3, 1000, &mut bridge));
+        assert!(mgr.is_active());
+
+        // Still unresolved just before the 30 s limit.
+        mgr.tick(1000 + VOTE_DURATION_MS - 1, 3, &mut bridge);
+        assert!(mgr.is_active());
+
+        // Timing out with 1 yes / 0 no FAILS (old behaviour passed `yes > no`).
+        mgr.tick(1000 + VOTE_DURATION_MS, 3, &mut bridge);
+        assert!(!mgr.is_active());
+        assert!(bridge.console_cmds.is_empty());
+        assert!(!bridge.configstrings.contains_key(&CS_VOTE_TIME));
+    }
+
+    #[test]
+    fn single_no_does_not_fail_early_but_two_no_votes_do() {
+        let mut mgr = CallVoteManager::default();
+        let mut bridge = MockBridge::new(&[]);
+
+        // 4 voters, threshold 2: a single no keeps the vote open (`voteNo > 1` rule).
+        bridge.set_cmd(&["callvote", "nextmap"]);
+        assert!(mgr.handle_client_command(0, 4, 1000, &mut bridge));
+        bridge.set_cmd(&["vote", "no"]);
+        assert!(mgr.handle_client_command(1, 4, 1200, &mut bridge));
+        assert!(mgr.is_active());
+        assert!(mgr.handle_client_command(2, 4, 1300, &mut bridge));
+        assert!(!mgr.is_active());
+        assert!(bridge.console_cmds.is_empty());
+    }
+
+    #[test]
+    fn bots_are_ignored_as_voters_and_vote_limit_caps_calls_per_map() {
+        let mut mgr = CallVoteManager::default();
+        let mut bridge = MockBridge::new(&[]);
+        mgr.set_bot_client(7, true);
+        assert!(mgr.is_bot_client(7));
+
+        // Bot callvote / vote commands are consumed but ignored.
+        bridge.set_cmd(&["callvote", "maprestart"]);
+        assert!(mgr.handle_client_command(7, 2, 1000, &mut bridge));
+        assert!(!mgr.is_active());
+        assert!(mgr.handle_client_command(0, 2, 1000, &mut bridge));
+        bridge.set_cmd(&["vote", "yes"]);
+        assert!(mgr.handle_client_command(7, 2, 1100, &mut bridge));
+        assert!(mgr.is_active());
+        assert!(bridge.console_cmds.is_empty());
+
+        // Human second voter passes it; this was client 0's first called vote.
+        assert!(mgr.handle_client_command(1, 2, 1200, &mut bridge));
+        assert_eq!(bridge.console_cmds, vec!["map_restart 0".to_owned()]);
+
+        // Calls 2..=5 are allowed (each times out), the 6th is refused (`vote_limit` 5).
+        for n in 1..VOTE_LIMIT_DEFAULT {
+            let start = 10_000 * (n + 1);
+            bridge.set_cmd(&["callvote", "maprestart"]);
+            assert!(mgr.handle_client_command(0, 2, start, &mut bridge));
+            assert!(mgr.is_active());
+            mgr.tick(start + VOTE_DURATION_MS, 2, &mut bridge);
+            assert!(!mgr.is_active());
+        }
+        bridge.set_cmd(&["callvote", "maprestart"]);
+        assert!(mgr.handle_client_command(0, 2, 200_000, &mut bridge));
+        assert!(!mgr.is_active());
+
+        // Another client still has its own budget; a new map resets everyone's.
+        assert!(mgr.handle_client_command(1, 2, 200_000, &mut bridge));
+        assert!(mgr.is_active());
+        mgr.reset(&mut bridge);
+        bridge.set_cmd(&["callvote", "maprestart"]);
+        assert!(mgr.handle_client_command(0, 2, 1000, &mut bridge));
+        assert!(mgr.is_active());
+
+        // Disconnect forgets the bot flag.
+        mgr.client_disconnected(7, 2, &mut bridge);
+        assert!(!mgr.is_bot_client(7));
     }
 }

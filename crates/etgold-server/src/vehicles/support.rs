@@ -50,6 +50,10 @@ const REVIVE_SHIELD_MS: i32 = 3_000;
 /// Medic self-regeneration per second (`ClientTimerActions`).
 const MEDIC_REGEN_PER_SEC: i32 = 3;
 
+/// `stats[STAT_MAX_HEALTH]` (ET:Legacy `statIndex_t` slot 3, the internal numbering the Native
+/// host speaks on the wire). The cgame HUD health bar and low-health warning read it.
+pub(super) const STAT_MAX_HEALTH: usize = 3;
+
 /// A wounded player cannot tap out during the first second after dying.
 pub(super) const TAPOUT_GRACE_MS: i32 = 1_000;
 
@@ -154,7 +158,7 @@ pub(super) fn add_magic_ammo(ps: &mut PmovePlayerState, team: EntityTeam, class:
 
 impl NativeVehicleGameHost {
     /// `CG_GetPlayerMaxHealth` / `AddMedicTeamBonus`: 100 + 10 per medic on the team (at most
-    /// 125), medics themselves x1.12.
+    /// 125), medics themselves x1.12, published in `ps.stats[STAT_MAX_HEALTH]`.
     pub(super) fn refresh_max_health(&mut self) {
         let (mut axis, mut allies) = (0i32, 0i32);
         for p in self.players.values() {
@@ -175,21 +179,30 @@ impl NativeVehicleGameHost {
             };
             let mut max = (100 + 10 * medics).min(125);
             if p.player_class == PC_MEDIC {
-                max = (max as f32 * 1.12) as i32;
+                // `pers.maxHealth *= 1.12` (int *= double, truncating).
+                max = (f64::from(max) * 1.12) as i32;
             }
             p.max_health = max;
+            p.pm_ps.stats[STAT_MAX_HEALTH] = max;
+            p.wire_ps.stats[STAT_MAX_HEALTH] = clamp_i16(max);
         }
     }
 
-    /// `ClientSpawn` tail shared by every (re)spawn: full class / team max health and spawn
-    /// protection (`ps.powerups[PW_INVULNERABLE]`, broken by firing).
+    /// `ClientSpawn` tail shared by every (re)spawn: class / team max health and spawn
+    /// protection (`ps.powerups[PW_INVULNERABLE]`, broken by firing). Medics spawn at
+    /// `STAT_MAX_HEALTH / 1.12` (`stats[STAT_HEALTH] /= 1.12`), e.g. 109 of 123.
     pub(super) fn finish_spawn(&mut self, client: i32, now: i32) {
         self.refresh_max_health();
         let shield = self.spawn_shield_ms;
         if let Some(p) = self.players.get_mut(&client)
             && !p.spectator
         {
-            p.health = p.max_health;
+            p.health = if p.player_class == PC_MEDIC {
+                // int /= double, truncating, exactly as g_client.c:ClientSpawn.
+                (f64::from(p.max_health) / 1.12) as i32
+            } else {
+                p.max_health
+            };
             p.pm_ps.stats[STAT_HEALTH] = p.health;
             p.wire_ps.stats[STAT_HEALTH] = clamp_i16(p.health);
             p.wire_ps.powerups[PW_INVULNERABLE] = if shield > 0 {
@@ -504,6 +517,9 @@ impl NativeVehicleGameHost {
         p.wire_ps.e_flags &= !(EntityFlags::DEAD.bits() as i32);
         p.pm_ps.pm_flags.remove(PmFlags::LIMBO);
         p.wire_ps.pm_flags &= !(PmFlags::LIMBO.bits() as i32);
+        // `ReviveEntity` -> `ClientSpawn(revived, toggleTeleport)`: teleport bit, PMF_RESPAWNED,
+        // fresh stamina and breath.
+        p.reset_spawn_vitals();
         p.pm_ps.velocity = Vec3::ZERO;
         p.wire_ps.velocity = Vec3::ZERO;
         p.respawn_at_ms = 0;
@@ -519,6 +535,8 @@ impl NativeVehicleGameHost {
         if self.ordnance.spawn_temp_event(es, now).is_none() {
             tracing::debug!(target, medic, "no free entity slot for a revive event");
         }
+        // `ANIM_ET_REVIVE` (stand-up animation).
+        self.animate_revive(target);
     }
 
     /// Send a `SVF_SINGLECLIENT` HQ fire-support voice-over event (`EV_AIRSTRIKEMESSAGE` /
