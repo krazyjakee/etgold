@@ -797,7 +797,11 @@ fn step_flare(
     } else {
         flare.fade
     };
-    let mut last_trace = if ctx.epoch_reset { None } else { flare.last_trace };
+    let mut last_trace = if ctx.epoch_reset {
+        None
+    } else {
+        flare.last_trace
+    };
     if !trace_all && (cone_weight <= 0.0 || dist_weight <= 0.0) {
         // Smoothly fade out across view-cone and far-distance edges instead of popping.
         if fade.intensity > 0.0 || fade.visible {

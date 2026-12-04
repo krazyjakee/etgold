@@ -464,7 +464,8 @@ impl ModelMaterialCache {
             let name = name.clone();
             self.q3_sources.insert(handle.id(), (name, None));
         }
-        self.q3_instanced_variants.insert(template.id(), handle.clone());
+        self.q3_instanced_variants
+            .insert(template.id(), handle.clone());
         Some(handle)
     }
 
@@ -525,7 +526,8 @@ impl ModelMaterialCache {
     ) -> Option<u16> {
         let slot = self.allocate_lightgrid_slot(root)?;
         if self.lightgrid_table_bytes.len() != Self::LIGHTGRID_TABLE_BYTES_LEN {
-            self.lightgrid_table_bytes.resize(Self::LIGHTGRID_TABLE_BYTES_LEN, 0);
+            self.lightgrid_table_bytes
+                .resize(Self::LIGHTGRID_TABLE_BYTES_LEN, 0);
         }
         let base_texel = usize::from(slot) * 4;
         let dir = dir_bevy.normalize_or(Vec3::Y);
