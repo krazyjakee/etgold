@@ -5,27 +5,35 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-etgold-modkit - build ETGold mod packs into .pk3 files
+etgold-modkit - build and validate ETGold mod packs and world packs
 
 USAGE:
     etgold-modkit build [OPTIONS] --out <DIR> <PACK_DIR>...
+    etgold-modkit validate <PACK_DIR>...
 
 ARGS:
-    <PACK_DIR>...       Pack directories, each holding a pack.toml and a src/ tree, or a
-                        built-in ETGold World map directory (maps/tank_arena, maps/iron_valley)
+    <PACK_DIR>...       Pack directories, each holding a pack.toml and a src/ tree (classic
+                        [[model]] or [world] packs), or a built-in ETGold World directory
+                        (maps/tank_arena, maps/iron_valley)
 
 OPTIONS:
     -o, --out <DIR>     Output directory; each pack becomes <DIR>/<name>_v<version>.pk3
     -h, --help          Print this help
     -V, --version       Print the version
 
-Diagnostics go to stderr (RUST_LOG controls verbosity); the written pk3 paths go to stdout.
+Diagnostics go to stderr (RUST_LOG controls verbosity); written pk3 / validated paths go to stdout.
 See mods/README.md for the pack.toml reference.";
 
-/// Parsed `build` command.
-struct BuildArgs {
-    packs: Vec<PathBuf>,
-    out: PathBuf,
+/// Parsed CLI command.
+#[derive(Debug, PartialEq, Eq)]
+enum Command {
+    Build {
+        packs: Vec<PathBuf>,
+        out: PathBuf,
+    },
+    Validate {
+        packs: Vec<PathBuf>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -37,8 +45,8 @@ fn main() -> ExitCode {
         )
         .init();
 
-    let args = match parse_args(std::env::args_os().skip(1).collect()) {
-        Ok(Some(args)) => args,
+    let cmd = match parse_args(std::env::args_os().skip(1).collect()) {
+        Ok(Some(cmd)) => cmd,
         Ok(None) => return ExitCode::SUCCESS,
         Err(message) => {
             tracing::error!("{message}");
@@ -46,17 +54,40 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    for pack in &args.packs {
-        let built = if pack.join(etgold_modkit::MANIFEST_FILE).exists() {
-            None
-        } else {
-            etgold_modkit::world::build_builtin_world(pack, &args.out)
-        };
-        match built.unwrap_or_else(|| etgold_modkit::build_pack(pack, &args.out)) {
-            Ok(report) => println!("{}", report.pk3.display()),
-            Err(err) => {
-                tracing::error!(pack = %pack.display(), "{err}");
-                return ExitCode::FAILURE;
+    match cmd {
+        Command::Build { packs, out } => {
+            for pack in &packs {
+                let built = if pack.join(etgold_modkit::MANIFEST_FILE).exists() {
+                    None
+                } else {
+                    etgold_modkit::world::build_builtin_world(pack, &out)
+                };
+                match built.unwrap_or_else(|| etgold_modkit::build_pack(pack, &out)) {
+                    Ok(report) => println!("{}", report.pk3.display()),
+                    Err(err) => {
+                        tracing::error!(pack = %pack.display(), "{err}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+        }
+        Command::Validate { packs } => {
+            for pack in &packs {
+                match etgold_modkit::validate_pack(pack) {
+                    Ok(manifest) => {
+                        tracing::info!(
+                            pack = manifest.pack.name,
+                            version = manifest.pack.version,
+                            world = manifest.world.is_some(),
+                            "manifest and assets valid"
+                        );
+                        println!("{}", pack.display());
+                    }
+                    Err(err) => {
+                        tracing::error!(pack = %pack.display(), "{err}");
+                        return ExitCode::FAILURE;
+                    }
+                }
             }
         }
     }
@@ -64,11 +95,14 @@ fn main() -> ExitCode {
 }
 
 /// Parses the command line; `Ok(None)` means help or version was printed.
-fn parse_args(args: Vec<OsString>) -> Result<Option<BuildArgs>, String> {
+fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
     let mut args = args.into_iter();
-    let command = args.next().ok_or("missing command (expected 'build')")?;
-    match command.to_string_lossy().as_ref() {
-        "build" => {}
+    let command = args
+        .next()
+        .ok_or("missing command (expected 'build' or 'validate')")?;
+    let is_validate = match command.to_string_lossy().as_ref() {
+        "build" => false,
+        "validate" => true,
         "-h" | "--help" | "help" => {
             println!("{USAGE}");
             return Ok(None);
@@ -77,8 +111,12 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<BuildArgs>, String> {
             println!("etgold-modkit {}", env!("CARGO_PKG_VERSION"));
             return Ok(None);
         }
-        other => return Err(format!("unknown command '{other}' (expected 'build')")),
-    }
+        other => {
+            return Err(format!(
+                "unknown command '{other}' (expected 'build' or 'validate')"
+            ));
+        }
+    };
     let mut packs = Vec::new();
     let mut out = None;
     let mut only_packs = false;
@@ -89,10 +127,10 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<BuildArgs>, String> {
             continue;
         }
         match text.split_once('=') {
-            Some(("--out", value)) => out = Some(PathBuf::from(value)),
+            Some(("--out", value)) if !is_validate => out = Some(PathBuf::from(value)),
             _ => match text.as_str() {
                 "--" => only_packs = true,
-                "-o" | "--out" => {
+                "-o" | "--out" if !is_validate => {
                     out = Some(PathBuf::from(args.next().ok_or("--out needs a value")?));
                 }
                 "-h" | "--help" => {
@@ -103,9 +141,42 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<BuildArgs>, String> {
             },
         }
     }
-    let out = out.ok_or("missing --out <DIR>")?;
     if packs.is_empty() {
         return Err("no pack directory given".to_owned());
     }
-    Ok(Some(BuildArgs { packs, out }))
+    if is_validate {
+        Ok(Some(Command::Validate { packs }))
+    } else {
+        let out = out.ok_or("missing --out <DIR>")?;
+        Ok(Some(Command::Build { packs, out }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn os_args(items: &[&str]) -> Vec<OsString> {
+        items.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn parses_build_and_validate_commands() {
+        assert_eq!(
+            parse_args(os_args(&["build", "maps/my_world", "--out", "dist"])).expect("build"),
+            Some(Command::Build {
+                packs: vec![PathBuf::from("maps/my_world")],
+                out: PathBuf::from("dist"),
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["validate", "a", "b"])).expect("validate"),
+            Some(Command::Validate {
+                packs: vec![PathBuf::from("a"), PathBuf::from("b")],
+            })
+        );
+        assert!(parse_args(os_args(&["validate", "--out", "dist", "maps/my_world"])).is_err());
+        assert!(parse_args(os_args(&["validate"])).is_err());
+        assert!(parse_args(os_args(&["build", "maps/my_world"])).is_err());
+    }
 }
