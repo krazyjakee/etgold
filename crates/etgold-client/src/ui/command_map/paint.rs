@@ -98,7 +98,11 @@ static UNIT_CIRCLE: LazyLock<[(f32, f32); CIRCLE_SEGMENTS]> = LazyLock::new(|| {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MapShapeKey {
-    Circle { cx: u32, cy: u32, r: u32 },
+    Circle {
+        cx: u32,
+        cy: u32,
+        r: u32,
+    },
     Rect {
         min_x: u32,
         min_y: u32,

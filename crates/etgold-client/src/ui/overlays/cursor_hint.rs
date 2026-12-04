@@ -444,9 +444,15 @@ mod tests {
 
     #[test]
     fn cursor_hint_melee_gating_and_30hz_throttle() {
-        assert!(cursor_hint_needs_dynamic_colliders(WeaponId::Knife.as_i32()));
-        assert!(!cursor_hint_needs_dynamic_colliders(WeaponId::Mp40.as_i32()));
-        assert!(!cursor_hint_needs_dynamic_colliders(WeaponId::Thompson.as_i32()));
+        assert!(cursor_hint_needs_dynamic_colliders(
+            WeaponId::Knife.as_i32()
+        ));
+        assert!(!cursor_hint_needs_dynamic_colliders(
+            WeaponId::Mp40.as_i32()
+        ));
+        assert!(!cursor_hint_needs_dynamic_colliders(
+            WeaponId::Thompson.as_i32()
+        ));
 
         assert!(cursor_hint_scan_due(None, 1000));
         assert!(!cursor_hint_scan_due(Some(1000), 1000));

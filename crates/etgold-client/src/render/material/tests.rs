@@ -1786,8 +1786,7 @@ fn shared_uniforms_sync_fog_volumes_and_overbright_into_materials() {
     );
     let g = materials.get(glow.id()).unwrap();
     assert_eq!(
-        g.extension.params.fog_volumes_active,
-        0,
+        g.extension.params.fog_volumes_active, 0,
         "additive: no fog pass"
     );
     assert_eq!(key_of(g), Q3EnhancedKey::default());
@@ -1812,7 +1811,12 @@ fn shared_uniforms_sync_fog_volumes_and_overbright_into_materials() {
     assert!(((h1.x + h1.y) - 192.25).abs() < 1e-3);
     assert_eq!(h1.z, 1.0);
     assert_eq!(
-        materials.get(wall.id()).unwrap().extension.params.fog_volumes_active,
+        materials
+            .get(wall.id())
+            .unwrap()
+            .extension
+            .params
+            .fog_volumes_active,
         1
     );
 
@@ -1827,7 +1831,12 @@ fn shared_uniforms_sync_fog_volumes_and_overbright_into_materials() {
     );
     assert_eq!(decode_col(&images, 0).w, 0.0);
     assert_eq!(
-        materials.get(wall.id()).unwrap().extension.params.fog_volumes_active,
+        materials
+            .get(wall.id())
+            .unwrap()
+            .extension
+            .params
+            .fog_volumes_active,
         0
     );
     cvars.wolf_fog = true;
