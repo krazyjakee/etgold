@@ -14,7 +14,9 @@
 
 pub mod lifecycle;
 pub mod locomotion;
+pub mod objectives;
 pub mod path;
+pub mod vehicles;
 
 #[cfg(test)]
 mod tests;
@@ -40,11 +42,29 @@ pub use locomotion::{
     STUCK_TIER3_KILL_MS, StuckRecoveryAction, WATER_SURFACE_AIR_THRESHOLD_MS,
     WAYPOINT_REACH_RADIUS, look_angles_to, weapon_can_fire_underwater,
 };
+pub use objectives::{
+    BotObjectiveAssignment, BotStrategicProfile, DefenseAssetKind, EnemyClusterHint,
+    FIRE_SUPPORT_MIN_CLUSTER, HostileSpawnKind, ObjectiveDirectiveKind, SectorDefenseAsset,
+    SectorPriority, SpawnSelection, SupplyChokeInfo, TacticalRole, TerritoryStrategicDirector,
+    compute_capture_spread_slot, compute_offense_ratio, detect_supply_choke_sectors,
+    detect_supply_reconnection_targets, score_team_sectors, select_optimal_spawn,
+};
 pub use path::{
     AreaCostWeights, BotTeam, DEFAULT_INFANTRY_CLEARANCE, DEFAULT_MAX_PATH_EXPANSIONS,
     DEFAULT_NAV_SNAP_DISTANCE, DEFAULT_VEHICLE_CLEARANCE, DynamicGateKind, DynamicNavState,
     NavPath, NavWaypoint, PathFilter, find_nearest_passable_poly, find_path,
     find_path_allowing_partial,
+};
+pub use vehicles::{
+    AntiArmorDecision, BailoutReason, BotVehicleSnapshot, TANK_NAV_CLEARANCE, TANK_STANDOFF_MAX,
+    TANK_STANDOFF_MIN, TOP_MG_HEAT_RESUME, TOP_MG_HEAT_STOP, TRUCK_DISMOUNT_DIST,
+    TRUCK_NAV_CLEARANCE, TRUCK_PICKUP_PAUSE_MS, TRUCK_PICKUP_RADIUS, VEHICLE_CRITICAL_HEALTH_PCT,
+    VEHICLE_IMMOBILIZED_BAILOUT_MS, VEHICLE_REVERSE_MANEUVER_MS, VEHICLE_STUCK_TRIGGER_MS,
+    VehicleAimSolution, VehicleBoardDecision, VehicleDriveOutput, VehicleDriverState,
+    VehicleRepairDirective, VehicleSeatOccupant, compute_tank_cannon_aim, compute_tank_top_mg_aim,
+    evaluate_infantry_vs_vehicle, find_vehicle_repair_directive, oriented_hull_surface_distance,
+    select_vehicle_to_board, should_bail_out, should_truck_pause_for_allies, step_vehicle_driver,
+    vehicle_path_filter,
 };
 
 /// Active runtime state of one server-hosted bot occupying client slot `client_num`.
