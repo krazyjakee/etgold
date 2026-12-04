@@ -4,11 +4,9 @@
 use bevy::prelude::*;
 use etgold_cgame::bg_public::ET_PLAYER;
 use etgold_cgame::cursor_hints::{
-    HINT_ACTIVATE, HINT_BUILD, HINT_FORCENONE, HINT_KNIFE, HINT_LADDER, HINT_NONE, HINT_RESTRICTED,
-    HINT_WATER,
+    HINT_ACTIVATE, HINT_FORCENONE, HINT_KNIFE, HINT_LADDER, HINT_NONE, HINT_WATER,
 };
-use etgold_cgame::territory::TerritoryHudState;
-use etgold_cgame::{InterpolatedEntity, MAX_CLIENTS, Team as CgTeam, WeaponId};
+use etgold_cgame::{InterpolatedEntity, MAX_CLIENTS};
 use etgold_net::{ET_VEHICLE, NATIVE_MAX_CLIENTS, VehicleNetState, decode_entity_vehicle_def_id};
 use etgold_physics::contents::{CONTENTS_WATER, MASK_PLAYERSOLID, SURF_LADDER};
 use etgold_physics::pmove::TEAM_SPECTATOR;
@@ -340,103 +338,6 @@ pub struct CursorHintInput {
     pub local_fallback: Option<(i32, i32)>,
 }
 
-/// `PC_ENGINEER` player class index (`bg_public.h`).
-const PC_ENGINEER: i32 = 2;
-
-/// Resolved Engineer forward-spawn cursor hint inside a territory sector (#167).
-#[derive(Debug, Clone, PartialEq)]
-pub struct EngineerForwardSpawnHint {
-    /// `HINT_BUILD` when buildable, `HINT_RESTRICTED` when the sector is cut off from HQ supply.
-    pub hint_type: i32,
-    /// Candidate VFS icon paths (`gfx/2d/buildHint` or `gfx/2d/friendlycross`).
-    pub icon_paths: &'static [&'static str],
-    /// Normalized build progress (`0.0..=1.0`) while actively constructing.
-    pub progress: Option<f32>,
-    /// Concise status / cut-off warning text for `cursorhintstext`.
-    pub text: String,
-    /// `true` when blocked because the region lacks HQ supply.
-    pub cut_off_warning: bool,
-}
-
-/// Resolves an Engineer forward-spawn cursor hint when holding Pliers inside a friendly non-HQ
-/// territory region (#167).
-#[must_use]
-pub fn resolve_engineer_forward_spawn_hint(
-    territory: &TerritoryHudState,
-    player_origin: glam::Vec3,
-    player_team: CgTeam,
-    player_class: i32,
-    ps_weapon: i32,
-    build_progress_pct: Option<u8>,
-) -> Option<EngineerForwardSpawnHint> {
-    if !territory.is_active()
-        || player_class != PC_ENGINEER
-        || ps_weapon != WeaponId::Pliers.as_i32()
-        || !matches!(player_team, CgTeam::Axis | CgTeam::Allies)
-    {
-        return None;
-    }
-    let region = territory.region_containing_xy(player_origin)?;
-    if region.owner != player_team || region.is_hq_team.is_some() {
-        return None;
-    }
-    if region.cut_off {
-        let icon_paths = match cursor_hint_icon(HINT_RESTRICTED) {
-            HintIcon::Paths(p) => p,
-            _ => &["gfx/2d/friendlycross"],
-        };
-        return Some(EngineerForwardSpawnHint {
-            hint_type: HINT_RESTRICTED,
-            icon_paths,
-            progress: None,
-            text: "CUT OFF — NO HQ SUPPLY".to_owned(),
-            cut_off_warning: true,
-        });
-    }
-    if region.has_forward_spawn && build_progress_pct.is_none_or(|p| p >= 100) {
-        return None;
-    }
-    let icon_paths = match cursor_hint_icon(HINT_BUILD) {
-        HintIcon::Paths(p) => p,
-        _ => &["gfx/2d/buildHint"],
-    };
-    let (progress, text) = match build_progress_pct.filter(|&p| p > 0) {
-        Some(pct) => {
-            let clamped = pct.min(100);
-            (
-                Some((f32::from(clamped) / 100.0).clamp(0.0, 1.0)),
-                format!("BUILD FWD SPAWN {clamped}%"),
-            )
-        }
-        None => (None, "BUILD FWD SPAWN".to_owned()),
-    };
-    Some(EngineerForwardSpawnHint {
-        hint_type: HINT_BUILD,
-        icon_paths,
-        progress,
-        text,
-        cut_off_warning: false,
-    })
-}
-
-/// Applies an [`EngineerForwardSpawnHint`] onto [`ResolvedCursorHint`] when no higher-priority
-/// server hint is currently displayed (#167).
-pub fn apply_engineer_forward_spawn_hint(
-    resolved: &mut ResolvedCursorHint,
-    hint: EngineerForwardSpawnHint,
-    hint_alpha: f32,
-) {
-    let alpha = hint_alpha.clamp(0.0, 1.0);
-    if alpha <= 0.0 {
-        return;
-    }
-    resolved.visible = true;
-    resolved.icon_paths = Some(hint.icon_paths);
-    resolved.progress = hint.progress;
-    resolved.text = hint.text;
-    resolved.alpha = alpha;
-}
-
 /// Resolved cursor hint shared by `cursorhints`, `cursorhintsbar`, and `cursorhintstext`.
 #[derive(Resource, Debug, Clone, Default, PartialEq)]
 pub struct ResolvedCursorHint {
@@ -564,6 +465,7 @@ impl CursorHintResolver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use etgold_cgame::WeaponId;
     use etgold_net::EntityState;
 
     #[test]
@@ -659,116 +561,6 @@ mod tests {
         assert_eq!(
             resolve_local_cursor_hint(view, WeaponId::Mp40.as_i32(), 0, 0.0, 50, None, &[], &[]),
             None
-        );
-    }
-
-    #[test]
-    fn engineer_forward_spawn_cursor_hint_handles_supplied_progress_and_cutoff() {
-        use etgold_cgame::territory::{
-            CS_TERRITORY_META, CS_TERRITORY_REGIONS_BASE, REGION_FLAG_CUT_OFF,
-            REGION_FLAG_FORWARD_SPAWN, REGION_FLAG_HQ_AXIS,
-        };
-
-        let mut ter = TerritoryHudState::new();
-        assert!(ter.apply_configstring(
-            CS_TERRITORY_META,
-            "v=1;m=0;rc=3;lc=0;at=0;lt=0;as=0;ls=0;af=-1;w=0;wh=0:0",
-            1000,
-        ));
-        let regions = format!(
-            "0,hq,Axis HQ,1,1,100,{REGION_FLAG_HQ_AXIS},-2000,0,0,400,400,1,0,1|\
-             1,mid,Bridge,1,1,100,0,0,0,0,500,500,1,0,1|\
-             2,cut,Outpost,1,1,100,{REGION_FLAG_CUT_OFF},2000,0,0,500,500,1,0,1"
-        );
-        assert!(ter.apply_configstring(CS_TERRITORY_REGIONS_BASE, &regions, 1000));
-
-        let pliers = WeaponId::Pliers.as_i32();
-        // Non-engineer or non-pliers gets no hint.
-        assert!(
-            resolve_engineer_forward_spawn_hint(
-                &ter,
-                glam::Vec3::ZERO,
-                CgTeam::Axis,
-                0,
-                pliers,
-                None,
-            )
-            .is_none()
-        );
-        assert!(
-            resolve_engineer_forward_spawn_hint(
-                &ter,
-                glam::Vec3::ZERO,
-                CgTeam::Axis,
-                PC_ENGINEER,
-                WeaponId::Mp40.as_i32(),
-                None,
-            )
-            .is_none()
-        );
-        // Permanent HQ gets no forward spawn hint.
-        assert!(
-            resolve_engineer_forward_spawn_hint(
-                &ter,
-                glam::Vec3::new(-2000.0, 0.0, 0.0),
-                CgTeam::Axis,
-                PC_ENGINEER,
-                pliers,
-                None,
-            )
-            .is_none()
-        );
-
-        // Supplied friendly sector: shows gfx/2d/buildHint + optional build progress.
-        let build = resolve_engineer_forward_spawn_hint(
-            &ter,
-            glam::Vec3::ZERO,
-            CgTeam::Axis,
-            PC_ENGINEER,
-            pliers,
-            Some(45),
-        )
-        .expect("buildable forward spawn hint");
-        assert_eq!(build.hint_type, HINT_BUILD);
-        assert_eq!(build.icon_paths, &["gfx/2d/buildHint"]);
-        assert!(!build.cut_off_warning);
-        assert_eq!(build.text, "BUILD FWD SPAWN 45%");
-        assert!((build.progress.unwrap() - 0.45).abs() < 1e-4);
-
-        let mut resolved = ResolvedCursorHint::default();
-        apply_engineer_forward_spawn_hint(&mut resolved, build, 0.9);
-        assert!(resolved.visible);
-        assert_eq!(resolved.icon_paths, Some(&["gfx/2d/buildHint"][..]));
-        assert_eq!(resolved.text, "BUILD FWD SPAWN 45%");
-
-        // Cut-off friendly sector: shows warning instead of build hint.
-        let cut = resolve_engineer_forward_spawn_hint(
-            &ter,
-            glam::Vec3::new(2000.0, 0.0, 0.0),
-            CgTeam::Axis,
-            PC_ENGINEER,
-            pliers,
-            None,
-        )
-        .expect("cut-off warning hint");
-        assert!(cut.cut_off_warning);
-        assert_eq!(cut.hint_type, HINT_RESTRICTED);
-        assert_eq!(cut.text, "CUT OFF — NO HQ SUPPLY");
-
-        // Completed forward spawn clears build prompt.
-        let built_regions =
-            format!("1,mid,Bridge,1,1,100,{REGION_FLAG_FORWARD_SPAWN},0,0,0,500,500,1,0,1");
-        assert!(ter.apply_configstring(CS_TERRITORY_REGIONS_BASE, &built_regions, 2000));
-        assert!(
-            resolve_engineer_forward_spawn_hint(
-                &ter,
-                glam::Vec3::ZERO,
-                CgTeam::Axis,
-                PC_ENGINEER,
-                pliers,
-                None,
-            )
-            .is_none()
         );
     }
 }
