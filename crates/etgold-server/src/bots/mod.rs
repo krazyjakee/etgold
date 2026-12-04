@@ -609,8 +609,13 @@ impl BotManager {
             && (agent.locomotion.path().is_none() || goal_changed || nav_stale);
         if needs_plan && let (Some(nav), Some(goal)) = (nav, agent.goal) {
             let filter = PathFilter::infantry(agent.team, agent.disguised_covert);
-            let planned =
-                find_path(nav, input.locomotion.origin, goal, &filter, &self.dynamic_nav);
+            let planned = find_path(
+                nav,
+                input.locomotion.origin,
+                goal,
+                &filter,
+                &self.dynamic_nav,
+            );
             if let Some(path) = planned {
                 agent.locomotion.set_path(path);
             } else {
