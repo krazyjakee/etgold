@@ -228,6 +228,10 @@ pub(super) fn collect_step_and_drop_offmesh_links(
     out: &mut Vec<NavOffMeshLink>,
 ) {
     if out.len() >= MAX_NAV_OFFMESH_LINKS {
+        tracing::warn!(
+            cap = MAX_NAV_OFFMESH_LINKS,
+            "navmesh off-mesh link cap reached by ladders; no step/drop links baked"
+        );
         return;
     }
     let mut emitted_pairs: BTreeSet<(NavPolyRef, NavPolyRef)> = BTreeSet::new();
@@ -301,6 +305,14 @@ pub(super) fn collect_step_and_drop_offmesh_links(
                             end_poly: Some(dst_poly),
                         });
                         if out.len() >= MAX_NAV_OFFMESH_LINKS {
+                            // The sweep is row-major: everything north of this row is lost.
+                            tracing::warn!(
+                                cap = MAX_NAV_OFFMESH_LINKS,
+                                row = gy,
+                                rows = global_rows,
+                                "navmesh off-mesh link cap reached; remaining step/drop links \
+                                 dropped"
+                            );
                             return;
                         }
                     }

@@ -27,7 +27,7 @@ pub const MAX_NAV_VERTS_PER_POLY: usize = 8;
 pub const MAX_NAV_LINKS_PER_TILE: usize = 65_536;
 
 /// Maximum number of off-mesh traversal links accepted in a single [`EgwNavMesh`].
-pub const MAX_NAV_OFFMESH_LINKS: usize = 16_384;
+pub const MAX_NAV_OFFMESH_LINKS: usize = 65_536;
 
 /// Standard walkable ground/floor polygon.
 pub const NAV_AREA_WALKABLE: u32 = 1 << 0;
