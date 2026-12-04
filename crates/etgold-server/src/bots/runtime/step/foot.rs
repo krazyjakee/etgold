@@ -19,11 +19,11 @@ use crate::bots::mg42::Mg42Control;
 use crate::bots::objectives::ObjectiveDirectiveKind;
 use crate::bots::path::PathFilter;
 use crate::bots::perception::{BotPosture, evaluate_hazard_avoidance};
+use crate::bots::runtime::observation::{BotPlayerObservation, BotStepAction, BotWorldContext};
+use crate::bots::runtime::vfs_load::{direct_fallback_path, directive_target_pos};
 use crate::bots::runtime::{
     BOARD_MIN_GOAL_DIST, BotRuntime, FOOT_DIRECT_PATH_DIST, WALL_DETOUR_INTERVAL_MS,
 };
-use crate::bots::runtime::observation::{BotPlayerObservation, BotStepAction, BotWorldContext};
-use crate::bots::runtime::vfs_load::{direct_fallback_path, directive_target_pos};
 use crate::bots::scheduler::PathQueryRequest;
 use crate::bots::squad::{SustainNeed, VoiceMacro, select_sustain_pickup};
 use crate::bots::vehicles::{
