@@ -1,26 +1,29 @@
 use etgold_net::decode_entity_vehicle_seat;
-use etgold_physics::{VehicleMoveState, vehicle_seat_world_transform, vehicle_spec};
+use etgold_physics::{
+    VehicleDefId, VehicleDefRegistry, VehicleMoveState, vehicle_seat_world_transform_with_spec,
+};
 
 use crate::bg_public::ET_PLAYER;
 use crate::engine_api::{CGameAudioEvent, CGameFrameInput, CGameOutput, CGameRenderEvent};
 use crate::interp::{InterpolatedEntity, find_interpolated_by_num};
 use crate::lightstyles::DLIGHT_STYLE_RADIUS;
 use crate::state::CGameRuntime;
-use crate::vehicles::interpolated_vehicle_move;
+use crate::vehicles::interpolated_vehicle_move_with_registry;
 use crate::weapons::WeaponId;
 
-/// Look up and cache the decoded [`VehicleMoveState`] for `vehicle_num` so multi-crew vehicles
-/// decode `VehicleNetState` at most once per frame.
+/// Look up and cache the decoded `(VehicleDefId, VehicleMoveState)` for `vehicle_num` so
+/// multi-crew vehicles decode `VehicleNetState` at most once per frame.
 fn lookup_vehicle_move<'a>(
-    cache: &'a mut Vec<(i32, Option<VehicleMoveState>)>,
+    cache: &'a mut Vec<(i32, Option<(VehicleDefId, VehicleMoveState)>)>,
     rendered: &[InterpolatedEntity],
+    registry: &VehicleDefRegistry,
     vehicle_num: i32,
-) -> Option<&'a VehicleMoveState> {
+) -> Option<&'a (VehicleDefId, VehicleMoveState)> {
     let idx = match cache.binary_search_by_key(&vehicle_num, |&(num, _)| num) {
         Ok(idx) => idx,
         Err(insert_at) => {
-            let mv =
-                find_interpolated_by_num(rendered, vehicle_num).and_then(interpolated_vehicle_move);
+            let mv = find_interpolated_by_num(rendered, vehicle_num)
+                .and_then(|ent| interpolated_vehicle_move_with_registry(ent, registry));
             cache.insert(insert_at, (vehicle_num, mv));
             insert_at
         }
@@ -52,19 +55,19 @@ impl CGameRuntime {
             let mut origin = ent.origin;
             if ent.e_type == ET_PLAYER
                 && let Some(binding) = decode_entity_vehicle_seat(&ent.state)
-                && let Some(vehicle) = lookup_vehicle_move(
+                && let Some((def_id, vehicle)) = lookup_vehicle_move(
                     &mut self.frame_vehicle_moves_scratch,
                     &interpolated,
+                    &self.state.vehicle_defs,
                     binding.vehicle_entity_num,
                 )
-                && let Some(seat) = vehicle_spec(vehicle.vehicle_type)
-                    .seats
-                    .get(usize::from(binding.seat_index))
+                && let Some(spec) = self.state.vehicle_defs.get_spec(*def_id)
+                && let Some(seat) = spec.seats.get(usize::from(binding.seat_index))
             {
                 if !seat.exposed {
                     continue;
                 }
-                match vehicle_seat_world_transform(vehicle, binding.seat_index) {
+                match vehicle_seat_world_transform_with_spec(vehicle, spec, binding.seat_index) {
                     Some(pose) => origin = pose.origin,
                     None => continue,
                 }

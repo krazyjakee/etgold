@@ -21,8 +21,9 @@ pub use types::{
     WinReason,
 };
 pub use wire::{
-    DEFAULT_TERRITORY_SMOOTH_CONFIGSTRING_INTERVAL_MS, TerritoryWireMeta,
-    parse_territory_meta_wire, region_def_from_egw, team_from_wire, team_to_wire,
+    DEFAULT_TERRITORY_SMOOTH_CONFIGSTRING_INTERVAL_MS, REGION_EXT_FLAG_INACTIVE, TerritoryWireMeta,
+    TerritoryWireRegion, decode_wire_regions, parse_territory_meta_wire, region_def_from_egw,
+    team_from_wire, team_to_wire,
 };
 
 use crate::config::CLASSIC_MAX_GAMETYPE;

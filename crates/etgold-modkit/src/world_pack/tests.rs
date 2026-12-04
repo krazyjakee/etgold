@@ -206,7 +206,8 @@ origin = [512.0, 0.0, 0.0]
     assert!(!files.contains_key("maps/test_valley.map"));
 
     let egw_text = std::str::from_utf8(&files["maps/test_valley.egw"]).expect("utf8");
-    let egw = EgwManifest::parse(egw_text).expect("valid egw");
+    let bin = files.get("maps/test_valley.egwbin").map(Vec::as_slice);
+    let egw = EgwManifest::parse_with_sidecar(egw_text, bin).expect("valid egw");
     assert_eq!(egw.name, "test_valley");
     assert_eq!(egw.tiles.len(), 2);
     assert_eq!(egw.instances.len(), 2);
@@ -461,7 +462,8 @@ samples = [0, 16384, 32768, 8192, 32768, 49152, 16384, 49152, 65535]
     assert!(arena.contains("alliedRespawnTime\t18"), "{arena}");
 
     let egw_text = std::str::from_utf8(&files["maps/ridge_watch.egw"]).expect("utf8 egw");
-    let egw = EgwManifest::parse(egw_text).expect("valid egw");
+    let bin = files.get("maps/ridge_watch.egwbin").map(Vec::as_slice);
+    let egw = EgwManifest::parse_with_sidecar(egw_text, bin).expect("valid egw");
     assert_eq!(egw.instances.len(), 2);
     assert!(!egw.entity_string.contains("misc_gltf_prop"));
     assert_eq!(egw.collision_brushes.len(), 2);
@@ -634,7 +636,8 @@ weight = 1.0
     }
 
     let egw_text = std::str::from_utf8(&files["maps/pine_valley.egw"]).expect("utf8 egw");
-    let egw = EgwManifest::parse(egw_text).expect("valid egw");
+    let bin = files.get("maps/pine_valley.egwbin").map(Vec::as_slice);
+    let egw = EgwManifest::parse_with_sidecar(egw_text, bin).expect("valid egw");
     assert_eq!(egw.tiles.len(), 4);
     assert!(
         !egw.instances.is_empty(),
@@ -863,9 +866,11 @@ cutout_mask = "terrain/tile_0_cutout.png"
     }
     assert!(!files.contains_key("terrain/tile_0_cutout.png"));
 
-    let egw =
-        EgwManifest::parse(std::str::from_utf8(&files["maps/bunker_fjord.egw"]).expect("utf8 egw"))
-            .expect("parse egw");
+    let egw = EgwManifest::parse_with_sidecar(
+        std::str::from_utf8(&files["maps/bunker_fjord.egw"]).expect("utf8 egw"),
+        files.get("maps/bunker_fjord.egwbin").map(Vec::as_slice),
+    )
+    .expect("parse egw");
 
     assert_eq!(egw.collision_brushes.len(), 10);
     assert!(egw.inline_models.is_empty());
@@ -986,4 +991,173 @@ cutout_mask = "terrain/tile_0_cutout.png"
     let first_pk3 = std::fs::read(&report.pk3).expect("read pk3");
     build_pack(&pack_dir, &out_dir).expect("rebuild pk3");
     assert_eq!(std::fs::read(&report.pk3).expect("reread pk3"), first_pk3);
+}
+
+#[test]
+fn custom_vehicle_definitions_are_discovered_validated_and_packaged_deterministically() {
+    let scratch = Scratch::new("custom_vehicles");
+    let pack_dir = scratch.0.join("pack");
+    let out_dir = scratch.0.join("dist");
+
+    let jeep_toml = r#"
+schema_version = 1
+name = "willys_jeep"
+display_name = "Willys MB Jeep"
+class = "wheeled"
+
+[hull]
+mins = [-68.0, -34.0, 0.0]
+maxs = [68.0, 34.0, 56.0]
+mass_kg = 1100.0
+ground_clearance = 14.0
+deck_height = 56.0
+collision_boxes = [
+    { mins = [-64.0, -32.0, 14.0], maxs = [64.0, 32.0, 52.0] },
+]
+
+[handling]
+max_forward_speed = 540.0
+max_reverse_speed = 180.0
+acceleration = 380.0
+brake_decel = 520.0
+rolling_drag = 1.1
+lateral_grip = 9.5
+turn_rate_deg_per_sec = 92.0
+max_steer_angle_deg = 38.0
+wheel_radius = 14.0
+step_height = 20.0
+max_climb_deg = 34.0
+
+[suspension]
+probes = [[48.0, 28.0], [48.0, -28.0], [-48.0, 28.0], [-48.0, -28.0]]
+sag = 6.0
+travel = 10.0
+droop = 10.0
+damping = 0.4
+tilt_rate = 12.0
+
+[health]
+max_health = 180
+default_respawn_ms = 20000
+
+[[seats]]
+label = "Driver"
+role = "driver"
+attach_tag = "tag_seat_driver"
+local_offset = [6.0, 14.0, 24.0]
+eye_offset = [0.0, 0.0, 24.0]
+exposed = true
+pitch_min_deg = -45.0
+pitch_max_deg = 35.0
+exit_local_offset = [10.0, 58.0, 0.0]
+
+[render]
+model_lod0 = "models/vehicles/willys_jeep_lod0.glb"
+model_lod1 = "models/vehicles/willys_jeep_lod1.glb"
+hull_node = "hull"
+wheel_nodes = ["wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"]
+steerable_wheel_nodes = ["wheel_fl", "wheel_fr"]
+"#;
+
+    let map_text = r#"{
+"classname" "worldspawn"
+"message" "Jeep Valley"
+}
+{
+"classname" "vehicle_spawn"
+"origin" "128 0 16"
+"vehicle_type" "willys_jeep"
+"team" "allies"
+}
+{
+"classname" "info_player_deathmatch"
+"origin" "0 0 32"
+}
+"#;
+
+    let manifest = r#"
+[pack]
+name = "jeep_valley"
+version = 1
+
+[world]
+map = "jeep_valley"
+trenchbroom_map = "maps/jeep_valley.map"
+include_vehicles = true
+
+[[world.vehicles]]
+definition = "vehicles/willys_jeep.vehicle.toml"
+
+[[world.tiles]]
+origin_xy = [-1024.0, -1024.0]
+tile_size = 2048.0
+flat_height = 0.0
+resolution = 3
+"#;
+
+    let jeep_glb = crate::vehicles::build_truck_glb(false).expect("build jeep proxy glb");
+    let jeep_lod1_glb = crate::vehicles::build_truck_glb(true).expect("build jeep lod1 glb");
+
+    write_file(&pack_dir.join("pack.toml"), manifest.as_bytes());
+    write_file(&pack_dir.join("maps/jeep_valley.map"), map_text.as_bytes());
+    write_file(
+        &pack_dir.join("vehicles/willys_jeep.vehicle.toml"),
+        jeep_toml.as_bytes(),
+    );
+    write_file(
+        &pack_dir.join("src/models/vehicles/willys_jeep_lod0.glb"),
+        &jeep_glb,
+    );
+    write_file(
+        &pack_dir.join("src/models/vehicles/willys_jeep_lod1.glb"),
+        &jeep_lod1_glb,
+    );
+
+    validate_pack(&pack_dir).expect("validate pack with custom vehicle");
+    let report = build_pack(&pack_dir, &out_dir).expect("build pack with custom vehicle");
+    let files = read_pk3(&report.pk3);
+
+    for required in [
+        "vehicles/willys_jeep.vehicle.toml",
+        "vehicles/tank.vehicle.toml",
+        "vehicles/transport_truck.vehicle.toml",
+        "models/vehicles/willys_jeep_lod0.glb",
+        "models/vehicles/willys_jeep_lod1.glb",
+    ] {
+        assert!(files.contains_key(required), "missing entry {required}");
+    }
+
+    let packaged_toml =
+        std::str::from_utf8(&files["vehicles/willys_jeep.vehicle.toml"]).expect("utf8 toml");
+    let parsed = etgold_physics::vehicle::VehicleDefinition::parse_toml(packaged_toml)
+        .expect("packaged custom vehicle parses cleanly");
+    assert_eq!(parsed.name, "willys_jeep");
+
+    // Missing LOD0 model must fail validation.
+    std::fs::remove_file(pack_dir.join("src/models/vehicles/willys_jeep_lod0.glb"))
+        .expect("remove lod0");
+    let err = validate_pack(&pack_dir).expect_err("missing vehicle model must fail");
+    assert!(
+        err.to_string().contains("willys_jeep_lod0.glb"),
+        "unexpected error: {err}"
+    );
+
+    // Restore LOD0, then break collision_boxes out of hull envelope -> must fail validation.
+    write_file(
+        &pack_dir.join("src/models/vehicles/willys_jeep_lod0.glb"),
+        &jeep_glb,
+    );
+    let bad_box_toml = jeep_toml.replace(
+        "mins = [-64.0, -32.0, 14.0], maxs = [64.0, 32.0, 52.0]",
+        "mins = [-400.0, -32.0, 14.0], maxs = [64.0, 32.0, 52.0]",
+    );
+    write_file(
+        &pack_dir.join("vehicles/willys_jeep.vehicle.toml"),
+        bad_box_toml.as_bytes(),
+    );
+    let box_err = validate_pack(&pack_dir).expect_err("oob collision box must fail");
+    assert!(
+        box_err.to_string().contains("collision_boxes"),
+        "unexpected error: {box_err}"
+    );
 }

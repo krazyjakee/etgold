@@ -38,6 +38,9 @@ pub(super) enum PropKind {
     RockSlab,
     RockMossy,
     FallenLog,
+    // Field hedges (bocage segments, 512 u along local X)
+    Hedgerow,
+    HedgerowGap,
     // Enterable buildings & fortifications (plots)
     House,
     Cottage,
@@ -48,6 +51,7 @@ pub(super) enum PropKind {
     Bunker,
     Watchtower,
     HqGarage,
+    Watermill,
     RadarDishLarge,
     RadioMast,
     CamoNetCanopy,
@@ -67,12 +71,20 @@ pub(super) enum PropKind {
     WoodenFence,
     Haystack,
     StoneWallRuined,
+    // Map objectives (egw_objective models: built/intact + unbuilt/destroyed states)
+    RadarDishLargeDestroyed,
+    CommandPost,
+    CommandPostUnbuilt,
+    AssaultFootbridge,
+    AssaultFootbridgeUnbuilt,
+    DepotFuelPumps,
+    DepotFuelPumpsDestroyed,
     // Stock pak0 sandbag wall plot
     Sandbags,
 }
 
 impl PropKind {
-    pub(super) const ALL: [Self; 40] = [
+    pub(super) const ALL: [Self; 50] = [
         Self::TreeTall,
         Self::TreeWide,
         Self::TreeRound,
@@ -86,6 +98,8 @@ impl PropKind {
         Self::RockSlab,
         Self::RockMossy,
         Self::FallenLog,
+        Self::Hedgerow,
+        Self::HedgerowGap,
         Self::House,
         Self::Cottage,
         Self::Farmhouse,
@@ -95,6 +109,7 @@ impl PropKind {
         Self::Bunker,
         Self::Watchtower,
         Self::HqGarage,
+        Self::Watermill,
         Self::RadarDishLarge,
         Self::RadioMast,
         Self::CamoNetCanopy,
@@ -112,6 +127,13 @@ impl PropKind {
         Self::WoodenFence,
         Self::Haystack,
         Self::StoneWallRuined,
+        Self::RadarDishLargeDestroyed,
+        Self::CommandPost,
+        Self::CommandPostUnbuilt,
+        Self::AssaultFootbridge,
+        Self::AssaultFootbridgeUnbuilt,
+        Self::DepotFuelPumps,
+        Self::DepotFuelPumpsDestroyed,
         Self::Sandbags,
     ];
 
@@ -130,6 +152,8 @@ impl PropKind {
             Self::RockSlab => "rock_slab",
             Self::RockMossy => "rock_mossy",
             Self::FallenLog => "fallen_log",
+            Self::Hedgerow => "hedgerow",
+            Self::HedgerowGap => "hedgerow_gap",
             Self::House => "house",
             Self::Cottage => "cottage",
             Self::Farmhouse => "farmhouse",
@@ -139,6 +163,7 @@ impl PropKind {
             Self::Bunker => "bunker",
             Self::Watchtower => "watchtower",
             Self::HqGarage => "hq_garage",
+            Self::Watermill => "watermill",
             Self::RadarDishLarge => "radar_dish_large",
             Self::RadioMast => "radio_mast",
             Self::CamoNetCanopy => "camo_net_canopy",
@@ -156,6 +181,13 @@ impl PropKind {
             Self::WoodenFence => "wooden_fence",
             Self::Haystack => "haystack",
             Self::StoneWallRuined => "stone_wall_ruined",
+            Self::RadarDishLargeDestroyed => "radar_dish_large_destroyed",
+            Self::CommandPost => "command_post",
+            Self::CommandPostUnbuilt => "command_post_unbuilt",
+            Self::AssaultFootbridge => "assault_footbridge",
+            Self::AssaultFootbridgeUnbuilt => "assault_footbridge_unbuilt",
+            Self::DepotFuelPumps => "depot_fuel_pumps",
+            Self::DepotFuelPumpsDestroyed => "depot_fuel_pumps_destroyed",
             Self::Sandbags => "sandbags",
         }
     }
@@ -202,6 +234,7 @@ impl PropKind {
                 | Self::Church
                 | Self::Bunker
                 | Self::HqGarage
+                | Self::Watermill
         )
     }
 
@@ -219,6 +252,8 @@ impl PropKind {
             Self::Bunker => Vec2::new(212.0, 272.0),
             Self::Watchtower => Vec2::new(100.0, 100.0),
             Self::HqGarage => Vec2::new(256.0, 144.0),
+            // Eaves reach x = -328; the mill race and wheel pier reach x = +300, y = ±240.
+            Self::Watermill => Vec2::new(328.0, 240.0),
             Self::RadarDishLarge => Vec2::new(120.0, 120.0),
             Self::RadioMast => Vec2::new(56.0, 56.0),
             Self::CamoNetCanopy => Vec2::new(96.0, 72.0),
@@ -235,11 +270,19 @@ impl PropKind {
             Self::WoodenFence => Vec2::new(96.0, 8.0),
             Self::Haystack => Vec2::new(72.0, 72.0),
             Self::StoneWallRuined => Vec2::new(112.0, 18.0),
+            // Objective models (origin at the footprint centre; the fallen radar head lies on +X).
+            Self::RadarDishLargeDestroyed => Vec2::new(300.0, 130.0),
+            Self::CommandPost | Self::CommandPostUnbuilt => Vec2::new(136.0, 120.0),
+            Self::AssaultFootbridge | Self::AssaultFootbridgeUnbuilt => Vec2::new(300.0, 62.0),
+            Self::DepotFuelPumps | Self::DepotFuelPumpsDestroyed => Vec2::new(140.0, 100.0),
             Self::Sandbags => Vec2::new(136.0, 32.0),
             Self::RockBoulder => Vec2::new(96.0, 80.0),
             Self::RockSlab => Vec2::new(150.0, 96.0),
             Self::RockMossy => Vec2::new(112.0, 104.0),
             Self::FallenLog => Vec2::new(110.0, 32.0),
+            // Hedge segments tile every 512 u; the gap variant's open gate swings to y = -145.
+            Self::Hedgerow => Vec2::new(256.0, 48.0),
+            Self::HedgerowGap => Vec2::new(256.0, 148.0),
             Self::FernClump => Vec2::splat(48.0),
             Self::RiverReeds => Vec2::splat(40.0),
             _ => Vec2::splat(64.0),

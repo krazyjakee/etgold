@@ -17,9 +17,8 @@
 //!   - Original **Opel Blitz** (`models/mapobjects/blitz_sd/blitzbody.md3` +
 //!     `blitzbody_damaged.MD3` + `blitzwheelsf.md3` + `blitzwheelsb.md3`) with front wheels split
 //!     into independent steerable left/right hubs and spinning rear wheels.
-//!
-//! When `pak0.pk3` is not mounted (e.g. standalone `.egw` tests), gracefully falls back to bundled
-//! glTF models (`models/vehicles/<name>_lod0.glb`) and then to primitive cuboids.
+//! - **Data-driven custom vehicles:** resolved from the active [`ClientVehicleDefs`] registry
+//!   (`.md3`, `.glb` LOD0/LOD1/wreck, or proportional cuboid fallback) with `.etgfx` hooks.
 //!
 //! All coordinates arrive in native id Tech 3 Z-up (`glam::Vec3`) and are converted to Bevy Y-up
 //! strictly at this boundary via [`crate::render::coords`].
@@ -41,12 +40,15 @@ mod tests;
 use bevy::prelude::*;
 
 pub use articulation::{
-    VEHICLE_LOD1_HYSTERESIS, VehicleArticulationTransforms, VehicleGlbLod,
-    et_model_angles_to_bevy_quat, select_vehicle_glb_lod, vehicle_glb_path,
-    vehicle_lod1_distance_for_tier, vehicle_part_transforms,
+    ResolvedVehicleRenderPaths, VEHICLE_LOD1_HYSTERESIS, VehicleArticulationTransforms,
+    VehicleGlbLod, et_model_angles_to_bevy_quat, resolve_vehicle_render_paths,
+    select_vehicle_glb_lod, vehicle_glb_path, vehicle_glb_path_for_def,
+    vehicle_lod1_distance_for_tier, vehicle_part_transforms, vehicle_part_transforms_for_spec,
 };
-pub use assets::VehicleVisualAssets;
-pub use fx::{VehicleFxScratch, VehicleFxState, vehicle_weapon_fx_system};
+pub use assets::{ClientVehicleDefs, VehicleVisualAssets};
+pub use fx::{
+    VehicleFxScratch, VehicleFxState, etgfx_effect_name_candidates, vehicle_weapon_fx_system,
+};
 pub use spawn::{VehicleSyncScratch, VehicleVisualRoot, sync_vehicle_entities_system};
 
 /// Bevy plugin wiring Native drivable vehicle rendering into `EtRenderPlugin`.
@@ -55,7 +57,8 @@ pub struct VehicleRenderPlugin;
 
 impl Plugin for VehicleRenderPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<VehicleVisualAssets>()
+        app.init_resource::<ClientVehicleDefs>()
+            .init_resource::<VehicleVisualAssets>()
             .add_systems(Update, vehicle_weapon_fx_system)
             // Pose hulls from this frame's prediction (the cgame frame and the camera run in
             // `PostUpdate`), after live entities so seated crew can be re-anchored, and before

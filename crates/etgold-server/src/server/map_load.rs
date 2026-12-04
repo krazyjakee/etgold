@@ -16,7 +16,7 @@ use crate::error::ServerError;
 use crate::game_abi::GameEngineBridge;
 use crate::map_load_cache::{PreloadedMapPayload, load_map_payload_once};
 use crate::pure::PureManifest;
-use crate::vehicles::parse_vehicle_spawns;
+use crate::vehicles::{LoadedVehicleDefs, parse_vehicle_spawns};
 use crate::world_bounds::WorldBoundsPolicy;
 
 impl super::DedicatedServer {
@@ -337,6 +337,28 @@ impl super::DedicatedServer {
             }
         }
 
+        // Discover and publish active data-driven vehicle definitions from VFS for Native maps
+        // before `GAME_INIT` so `NativeVehicleGameHost` and clients receive identical IDs, paths,
+        // hashes, and `sv_pure` referenced paks.
+        if next_mode == EtGoldServerMode::Native {
+            let loaded_defs = LoadedVehicleDefs::load_from_vfs(&self.state.vfs);
+            let mut cs_updates = Vec::new();
+            {
+                let vehicle_ent_str = egw_manifest
+                    .map(|m| m.entity_string.as_str())
+                    .unwrap_or_else(|| self.state.world.collision().entity_string());
+                loaded_defs.publish_configstrings(vehicle_ent_str, |idx, val| {
+                    cs_updates.push((idx, val.to_owned()));
+                });
+            }
+            for (idx, val) in cs_updates {
+                self.state.world.set_configstring(idx, &val);
+            }
+            self.state.vehicle_defs = loaded_defs;
+        } else {
+            self.state.vehicle_defs = LoadedVehicleDefs::with_builtins();
+        }
+
         self.state.info_broadcast_coalescer.begin_batch();
         let init_res = self.hosts.active_mut().init(
             self.state.level_time_ms,
@@ -468,6 +490,30 @@ impl super::DedicatedServer {
         // Clear any linked entity colliders left over from before `map_restart` (`SV_ClearWorld`).
         for ent_num in 0..self.state.config.max_entities as i32 {
             self.state.world.collision_mut().unlink_entity(ent_num);
+        }
+
+        // Discover and publish active data-driven vehicle definitions from VFS for Native maps
+        // before `GAME_INIT` so `NativeVehicleGameHost` and clients receive identical IDs, paths,
+        // hashes, and `sv_pure` referenced paks.
+        if self.state.mode == EtGoldServerMode::Native {
+            let loaded_defs = LoadedVehicleDefs::load_from_vfs(&self.state.vfs);
+            let mut cs_updates = Vec::new();
+            {
+                let vehicle_ent_str = self
+                    .territory_manifest
+                    .as_ref()
+                    .map(|m| m.entity_string.as_str())
+                    .unwrap_or_else(|| self.state.world.collision().entity_string());
+                loaded_defs.publish_configstrings(vehicle_ent_str, |idx, val| {
+                    cs_updates.push((idx, val.to_owned()));
+                });
+            }
+            for (idx, val) in cs_updates {
+                self.state.world.set_configstring(idx, &val);
+            }
+            self.state.vehicle_defs = loaded_defs;
+        } else {
+            self.state.vehicle_defs = LoadedVehicleDefs::with_builtins();
         }
 
         self.state.info_broadcast_coalescer.begin_batch();

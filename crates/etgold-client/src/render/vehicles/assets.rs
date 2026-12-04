@@ -2,11 +2,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use etgold_cgame::vehicles::{VehiclePoseSmoother, VehicleSuspensionFx};
+use etgold_cgame::vehicles::{VehiclePoseSmoother, VehicleSuspensionFx, builtin_vehicle_registry};
 use etgold_models::{EvaluatedMesh, Md3Model};
-use etgold_physics::{TANK_SPEC, TRANSPORT_TRUCK_SPEC, VehicleType};
+use etgold_physics::{
+    DynamicVehicleSpec, TRANSPORT_TRUCK_SPEC, VehicleDefId, VehicleDefRegistry, VehicleDefinition,
+    VehicleRenderDef, VehicleType,
+};
 
-use super::articulation::{AnimatedTrackSurface, VehicleGlbLod, vehicle_glb_path};
+use super::articulation::{AnimatedTrackSurface, ResolvedVehicleRenderPaths, VehicleGlbLod};
 use crate::render::coords::et_to_bevy_pos;
 use crate::render::egw_world::{glb_standard_material, read_glb_scene};
 use crate::render::models::{
@@ -54,20 +57,93 @@ const BLITZ_CENTER_OFFSET_ET: glam::Vec3 = glam::Vec3::new(-140.0, 0.0, 0.0);
 const BLITZ_TAG_WFRONT_FALLBACK: glam::Vec3 = glam::Vec3::new(239.5, 0.8, 20.62);
 const BLITZ_TAG_WBACK_FALLBACK: glam::Vec3 = glam::Vec3::new(68.66, 0.81, 20.62);
 
-/// Articulated child subtree for one fallback `.glb` vehicle LOD level under
-/// [`SpawnedVehicleRig::root`], toggled via [`Visibility`] instead of despawning/respawning.
+/// Client-side active [`VehicleDefRegistry`] synchronized from server configstrings
+/// (`CS_VEHICLE_DEFS_BASE..CS_VEHICLE_DEFS_END`) and verified against the `sv_pure`-enforced
+/// [`etgold_vfs::Vfs`].
+#[derive(Resource, Debug, Clone)]
+pub struct ClientVehicleDefs {
+    /// Active validated vehicle definition registry (`0 = tank`, `1 = transport_truck`,
+    /// `2+ = custom`).
+    pub registry: Arc<VehicleDefRegistry>,
+    /// Monotonic revision bumped whenever [`Self::registry`] is updated.
+    pub revision: u64,
+    /// Last `(cgame_vehicle_defs_revision, vfs_ptr)` synchronized from `CGameRuntime`.
+    synced_key: Option<(u64, usize)>,
+}
+
+impl Default for ClientVehicleDefs {
+    fn default() -> Self {
+        Self {
+            registry: Arc::clone(builtin_vehicle_registry()),
+            revision: 0,
+            synced_key: None,
+        }
+    }
+}
+
+impl ClientVehicleDefs {
+    /// Reset back to built-in `tank` and `transport_truck` definitions (e.g. on disconnect).
+    pub fn reset_to_builtins(&mut self) {
+        self.registry = Arc::clone(builtin_vehicle_registry());
+        self.revision = self.revision.wrapping_add(1);
+        self.synced_key = None;
+    }
+
+    /// Synchronize vehicle definitions from `cgame` and `vfs` whenever the server's
+    /// `CS_VEHICLE_DEFS_*` table or mounted VFS changes.
+    ///
+    /// Reads each referenced `vehicles/<name>.vehicle.toml` through the active `sv_pure`-enforced
+    /// `vfs`, verifying its `canonical_vehicle_def_hash` against the server configstring entry.
+    /// Returns `true` when the active registry changed.
+    pub fn sync_from_cgame(
+        &mut self,
+        cgame: &mut etgold_cgame::CGameRuntime,
+        vfs: Option<&etgold_vfs::Vfs>,
+    ) -> bool {
+        let vfs_ptr = vfs.map_or(0, |v| std::ptr::from_ref(v) as usize);
+        let key = (cgame.state.vehicle_defs_revision, vfs_ptr);
+        if self.synced_key == Some(key) {
+            return false;
+        }
+        if !cgame.state.vehicle_def_wire_entries.is_empty()
+            && let Some(vfs) = vfs
+        {
+            let report = cgame.load_vehicle_defs(true, |path| vfs.read_text(path).ok());
+            tracing::info!(
+                loaded = report.loaded,
+                skipped = report.skipped,
+                total = cgame.state.vehicle_defs.len(),
+                "synchronized data-driven vehicle definitions from VFS"
+            );
+        }
+        self.registry = Arc::clone(&cgame.state.vehicle_defs);
+        self.revision = self.revision.wrapping_add(1);
+        self.synced_key = Some((cgame.state.vehicle_defs_revision, vfs_ptr));
+        true
+    }
+}
+
+/// One spawned wheel node on a vehicle rig (supporting arbitrary axle counts and steering).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SpawnedWheelNode {
+    pub(super) entity: Entity,
+    pub(super) pivot_bevy: Vec3,
+    pub(super) steerable: bool,
+}
+
+/// Articulated child subtree for one `.glb` vehicle LOD level under [`SpawnedVehicleRig::root`],
+/// toggled via [`Visibility`] instead of despawning/respawning.
 #[derive(Debug, Clone)]
 pub(super) struct GlbLodBranch {
     pub(super) container: Entity,
     pub(super) turret: Option<Entity>,
     pub(super) barrel: Option<Entity>,
     pub(super) top_mg: Option<Entity>,
-    pub(super) wheels: [Option<Entity>; 4],
-    pub(super) wheel_pivots: [Vec3; 4],
+    pub(super) wheels: Vec<SpawnedWheelNode>,
     pub(super) hull_mesh_entities: Vec<Entity>,
 }
 
-/// Lazily attached LOD0 / LOD1 fallback `.glb` subtrees for one vehicle rig.
+/// Lazily attached LOD0 / LOD1 `.glb` subtrees for one vehicle rig.
 #[derive(Debug, Clone)]
 pub(super) struct GlbRigLods {
     pub(super) active: VehicleGlbLod,
@@ -91,24 +167,25 @@ impl GlbRigLods {
 #[derive(Debug, Clone)]
 pub(super) struct SpawnedVehicleRig {
     pub(super) root: Entity,
-    pub(super) vehicle_type: VehicleType,
-    /// `true` when spawned from original W:ET `.md3` assets (wreck/team changes respawn the rig
-    /// so broken hull models and team camo swap cleanly).
+    pub(super) def_id: VehicleDefId,
+    /// `true` when spawned from `.md3` assets (wreck/team changes respawn the rig so broken hull
+    /// models and team camo swap cleanly).
     pub(super) is_stock_md3: bool,
-    /// Fallback `.glb` LOD branches toggled via [`Visibility`] (`None` for stock `.md3` or cuboid).
+    /// `true` when intact vs destroyed swaps model files (e.g. `damaged_model`).
+    pub(super) respawn_on_damage: bool,
+    /// `true` when team changes swap model files.
+    pub(super) respawn_on_team: bool,
+    /// `.glb` LOD branches toggled via [`Visibility`] (`None` for `.md3` or cuboid).
     pub(super) glb_lods: Option<GlbRigLods>,
     pub(super) turret: Option<Entity>,
     /// Pivot offset of the turret in Bevy Y-up hull space (stock Churchill vs GLB/primitive).
     pub(super) turret_pivot_bevy: Vec3,
     pub(super) barrel: Option<Entity>,
-    /// Top-MG rotating yaw node (nested under turret).
+    /// Top-MG rotating yaw node (nested under turret, or directly under hull when turretless).
     pub(super) top_mg: Option<Entity>,
     /// Optional separate pitch node for the stock MG42 / Browning gun mounted on `mg42nest`.
     pub(super) top_mg_gun: Option<Entity>,
-    pub(super) wheels: [Option<Entity>; 4],
-    /// Hub positions of [`Self::wheels`] in Bevy Y-up hull space (kept planted on the unsprung
-    /// chassis while the body bounces).
-    pub(super) wheel_pivots: [Vec3; 4],
+    pub(super) wheels: Vec<SpawnedWheelNode>,
     pub(super) hull_mesh_entities: Vec<Entity>,
     pub(super) track_surfaces: Vec<AnimatedTrackSurface>,
     pub(super) last_hull_yaw: f32,
@@ -157,15 +234,34 @@ pub(super) struct StockWheelPart {
     pub(super) surfaces: Vec<(Handle<Mesh>, ModelMaterial)>,
 }
 
-/// Cache key for original W:ET `.md3` vehicle models.
+/// Cache key for `.md3` vehicle models (built-in Churchill / Opel Blitz or custom `.md3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct StockModelKey {
-    pub(super) vehicle_type: VehicleType,
+    pub(super) def_id: VehicleDefId,
     pub(super) is_axis: bool,
     pub(super) destroyed: bool,
 }
 
-/// Cached vehicle visuals (original W:ET `.md3`, fallback `.glb`, and fallback primitive cuboids).
+/// Cache key for `.glb` vehicle models per definition, LOD, and intact/wreck state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct GlbModelKey {
+    pub(super) def_id: VehicleDefId,
+    pub(super) lod: VehicleGlbLod,
+    pub(super) destroyed: bool,
+}
+
+/// Proportional fallback cuboid meshes generated lazily from a custom [`DynamicVehicleSpec`]'s
+/// hull bounds when its declared `.glb`/`.md3` asset is absent from the VFS.
+#[derive(Debug, Clone)]
+pub(super) struct CustomCuboidMeshes {
+    pub(super) hull: Handle<Mesh>,
+    pub(super) hull_center_bevy: Vec3,
+    pub(super) wheel: Handle<Mesh>,
+    pub(super) turret: Option<Handle<Mesh>>,
+    pub(super) barrel: Option<Handle<Mesh>>,
+}
+
+/// Cached vehicle visuals (original W:ET `.md3`, custom `.md3`/`.glb`, and fallback cuboids).
 #[derive(Resource, Default)]
 pub struct VehicleVisualAssets {
     initialized: bool,
@@ -183,15 +279,16 @@ pub struct VehicleVisualAssets {
     pub(super) truck_cab_mesh: Handle<Mesh>,
     pub(super) truck_bed_mesh: Handle<Mesh>,
     pub(super) truck_wheel_mesh: Handle<Mesh>,
+    custom_cuboids: HashMap<VehicleDefId, CustomCuboidMeshes>,
     pub(super) spawned: HashMap<i32, SpawnedVehicleRig>,
-    /// Original W:ET `.md3` vehicle rigs from `pak0.pk3`, keyed by archetype / team / wreck state.
+    /// Stock or custom `.md3` vehicle rigs from VFS, keyed by `(def_id, is_axis, destroyed)`.
     pub(super) stock_md3: HashMap<StockModelKey, Option<Arc<StockMd3VehicleModel>>>,
-    /// Fallback glTF vehicle models (`*_lod0.glb` / `*_lod1.glb`) per archetype & LOD, read
-    /// from the VFS of [`Self::gpu_state`] when `pak0.pk3` is absent.
-    pub(super) glb: HashMap<(VehicleType, VehicleGlbLod), Option<Arc<VehicleGlbModel>>>,
-    /// `(vfs_key, map_ptr, texture_epoch, preset)` that cached GPU vehicle materials/meshes were
-    /// built against; any change clears caches and respawns active rigs.
-    gpu_state: Option<(usize, usize, u64, VisualPreset)>,
+    /// glTF vehicle models (`*_lod0.glb` / `*_lod1.glb` / `damaged_model`) per `(def_id, lod,
+    /// destroyed)`, read from the VFS of [`Self::gpu_state`].
+    pub(super) glb: HashMap<GlbModelKey, Option<Arc<VehicleGlbModel>>>,
+    /// `(vfs_key, map_ptr, texture_epoch, preset, defs_ptr)` that cached GPU vehicle
+    /// materials/meshes were built against; any change clears caches and respawns active rigs.
+    gpu_state: Option<(usize, usize, u64, VisualPreset, usize)>,
     /// Presentation motion per networked vehicle (survives rig respawns / LOD swaps).
     pub(super) motion: HashMap<i32, RenderedVehicleMotion>,
     /// cgame render time (ms, with sub-ms fraction) of the previous synced frame.
@@ -209,7 +306,20 @@ impl VehicleVisualAssets {
         texture_epoch: u64,
         preset: VisualPreset,
     ) -> Vec<Entity> {
-        let next = (vfs_key, map_ptr, texture_epoch, preset);
+        self.sync_gpu_state_with_defs(vfs_key, map_ptr, texture_epoch, preset, 0)
+    }
+
+    /// [`Self::sync_gpu_state`] additionally keyed on the active [`VehicleDefRegistry`] pointer so
+    /// newly loaded server vehicle definitions cleanly rebuild vehicle rigs.
+    pub fn sync_gpu_state_with_defs(
+        &mut self,
+        vfs_key: usize,
+        map_ptr: usize,
+        texture_epoch: u64,
+        preset: VisualPreset,
+        defs_ptr: usize,
+    ) -> Vec<Entity> {
+        let next = (vfs_key, map_ptr, texture_epoch, preset, defs_ptr);
         let Some(prev) = self.gpu_state else {
             self.gpu_state = Some(next);
             return Vec::new();
@@ -220,6 +330,7 @@ impl VehicleVisualAssets {
         self.gpu_state = Some(next);
         self.stock_md3.clear();
         self.glb.clear();
+        self.custom_cuboids.clear();
         if prev.0 != vfs_key || prev.1 != map_ptr {
             self.motion.clear();
             self.last_render_time_ms = None;
@@ -297,6 +408,49 @@ impl VehicleVisualAssets {
             }
         }
     }
+
+    pub(super) fn custom_cuboid_meshes(
+        &mut self,
+        def_id: VehicleDefId,
+        spec: &DynamicVehicleSpec,
+        meshes: &mut Assets<Mesh>,
+    ) -> CustomCuboidMeshes {
+        self.custom_cuboids
+            .entry(def_id)
+            .or_insert_with(|| {
+                let ext = (spec.hull_maxs - spec.hull_mins).max(glam::Vec3::splat(16.0));
+                let hull_h = (spec.deck_height - spec.ground_clearance)
+                    .clamp(14.0, ext.z)
+                    .max(14.0);
+                let hull_center_et = glam::Vec3::new(
+                    (spec.hull_mins.x + spec.hull_maxs.x) * 0.5,
+                    (spec.hull_mins.y + spec.hull_maxs.y) * 0.5,
+                    spec.ground_clearance + hull_h * 0.5,
+                );
+                // Bevy Y-up: +X length, +Y height, +Z width.
+                let hull = meshes.add(Cuboid::new(ext.x, hull_h, ext.y));
+                let r = spec.wheel_radius.clamp(6.0, 48.0);
+                let wheel = meshes.add(Cuboid::new(r * 2.0, r * 2.0, (r * 0.75).clamp(6.0, 20.0)));
+                let turret = (spec.turret_slew_deg_per_sec > 0.0).then(|| {
+                    let t_len = (spec.superstructure_half_length * 1.4).clamp(32.0, ext.x * 0.6);
+                    let t_w = (ext.y * 0.55).clamp(24.0, ext.y);
+                    let t_h = (spec.hull_maxs.z - spec.deck_height).clamp(16.0, 48.0);
+                    meshes.add(Cuboid::new(t_len, t_h, t_w))
+                });
+                let barrel = (spec.main_cannon_damage > 0).then(|| {
+                    let b_len = spec.cannon_muzzle_offset.x.abs().clamp(36.0, 140.0);
+                    meshes.add(Cuboid::new(b_len, 8.0, 8.0))
+                });
+                CustomCuboidMeshes {
+                    hull,
+                    hull_center_bevy: et_to_bevy_pos(hull_center_et),
+                    wheel,
+                    turret,
+                    barrel,
+                }
+            })
+            .clone()
+    }
 }
 
 /// Articulation group a glTF vehicle primitive belongs to (by its node name).
@@ -306,7 +460,81 @@ pub(super) enum RigGroup {
     Turret,
     Barrel,
     TopMg,
-    Wheel(usize),
+    TrackLeft,
+    TrackRight,
+    Wheel { index: usize, steerable: bool },
+}
+
+/// Classify a glTF node name against a [`VehicleRenderDef`]'s declared articulation node names
+/// (falling back to canonical `"turret"`, `"barrel"`, `"top_mg_mount"`, `"wheel_fl/fr/rl/rr"`).
+pub(super) fn classify_glb_node(node_name: &str, render: &VehicleRenderDef) -> RigGroup {
+    let turret_name = render.turret_node.as_deref().unwrap_or("turret");
+    if node_name.eq_ignore_ascii_case(turret_name) {
+        return RigGroup::Turret;
+    }
+    let barrel_name = render.barrel_node.as_deref().unwrap_or("barrel");
+    if node_name.eq_ignore_ascii_case(barrel_name) {
+        return RigGroup::Barrel;
+    }
+    let top_mg_name = render.top_mg_node.as_deref().unwrap_or("top_mg_mount");
+    if node_name.eq_ignore_ascii_case(top_mg_name) {
+        return RigGroup::TopMg;
+    }
+    if !render.wheel_nodes.is_empty() {
+        if let Some(index) = render
+            .wheel_nodes
+            .iter()
+            .position(|w| w.eq_ignore_ascii_case(node_name))
+        {
+            let steerable = render
+                .steerable_wheel_nodes
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(node_name));
+            return RigGroup::Wheel { index, steerable };
+        }
+    } else {
+        match node_name.to_ascii_lowercase().as_str() {
+            "wheel_fl" => {
+                return RigGroup::Wheel {
+                    index: 0,
+                    steerable: true,
+                };
+            }
+            "wheel_fr" => {
+                return RigGroup::Wheel {
+                    index: 1,
+                    steerable: true,
+                };
+            }
+            "wheel_rl" => {
+                return RigGroup::Wheel {
+                    index: 2,
+                    steerable: false,
+                };
+            }
+            "wheel_rr" => {
+                return RigGroup::Wheel {
+                    index: 3,
+                    steerable: false,
+                };
+            }
+            _ => {}
+        }
+    }
+    if render
+        .track_nodes
+        .iter()
+        .any(|t| t.eq_ignore_ascii_case(node_name))
+    {
+        let lower = node_name.to_ascii_lowercase();
+        let left_side = lower.contains("left") || lower.ends_with("_l") || lower.ends_with("-l");
+        return if left_side {
+            RigGroup::TrackLeft
+        } else {
+            RigGroup::TrackRight
+        };
+    }
+    RigGroup::Hull
 }
 
 /// One mesh of a glTF vehicle model, re-centred on its articulation pivot.
@@ -319,21 +547,104 @@ pub(super) struct GlbRigPart {
     pub(super) body: bool,
 }
 
+/// One articulated wheel hub extracted from a glTF vehicle model.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct GlbWheelPivot {
+    pub(super) pivot_bevy: Option<Vec3>,
+    pub(super) steerable: bool,
+}
+
 /// A glTF vehicle model split into articulated parts.
 #[derive(Debug, Clone, Default)]
 pub(super) struct VehicleGlbModel {
     pub(super) parts: Vec<GlbRigPart>,
-    /// Wheel pivots (Bevy Y-up, model space) for `wheel_fl, wheel_fr, wheel_rl, wheel_rr`.
-    pub(super) wheel_pivots: [Option<Vec3>; 4],
+    /// Wheel pivots (Bevy Y-up, model space) indexed by `RigGroup::Wheel { index, .. }`.
+    pub(super) wheel_pivots: Vec<GlbWheelPivot>,
 }
 
 impl StockMd3VehicleModel {
-    pub(super) fn load(key: StockModelKey, ctx: &mut Q3ModelAssetCtx<'_>) -> Option<Self> {
+    pub(super) fn load_for_paths(
+        paths: &ResolvedVehicleRenderPaths,
+        spec: &DynamicVehicleSpec,
+        is_axis: bool,
+        destroyed: bool,
+        ctx: &mut Q3ModelAssetCtx<'_>,
+    ) -> Option<Self> {
         let vfs = ctx.vfs?;
-        match key.vehicle_type {
-            VehicleType::Tank => Self::load_churchill(vfs, key.is_axis, key.destroyed, ctx),
-            VehicleType::TransportTruck => Self::load_blitz(vfs, key.destroyed, ctx),
+        if let Some(legacy) = paths.legacy_stock_type {
+            return match legacy {
+                VehicleType::Tank => Self::load_churchill(vfs, is_axis, destroyed, ctx),
+                VehicleType::TransportTruck => Self::load_blitz(vfs, destroyed, ctx),
+            };
         }
+        let hull_path = paths.custom_md3_hull.as_deref()?;
+        Self::load_custom_md3(
+            vfs,
+            hull_path,
+            paths.custom_md3_turret.as_deref(),
+            spec,
+            destroyed,
+            ctx,
+        )
+    }
+
+    fn load_custom_md3(
+        vfs: &etgold_vfs::Vfs,
+        hull_path: &str,
+        turret_path: Option<&str>,
+        spec: &DynamicVehicleSpec,
+        destroyed: bool,
+        ctx: &mut Q3ModelAssetCtx<'_>,
+    ) -> Option<Self> {
+        let hull_md3 = Md3Model::load_from_vfs(vfs, hull_path).ok()?;
+        let hull_parts: Vec<StockSurfacePart> = md3_parts_q3_custom(&hull_md3, 0, None, None, ctx)
+            .into_iter()
+            .map(|(_, mesh, material)| StockSurfacePart {
+                mesh,
+                material,
+                track_anim: None,
+                casts_shadow: true,
+            })
+            .collect();
+        if hull_parts.is_empty() {
+            return None;
+        }
+        let tag_turret = hull_md3
+            .tag("tag_turret", 0)
+            .map_or(spec.turret_pivot_local, |t| t.origin);
+        let turret_pivot_bevy = et_to_bevy_pos(tag_turret);
+        let turret_parts: Vec<(Handle<Mesh>, ModelMaterial)> = if !destroyed {
+            turret_path
+                .and_then(|tp| Md3Model::load_from_vfs(vfs, tp).ok())
+                .map(|m| {
+                    md3_parts_q3_custom(&m, 0, None, None, ctx)
+                        .into_iter()
+                        .map(|(_, mesh, mat)| (mesh, mat))
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        tracing::info!(
+            %hull_path,
+            hull_surfs = hull_parts.len(),
+            turret_surfs = turret_parts.len(),
+            "loaded custom .md3 vehicle model"
+        );
+        Some(Self {
+            hull_parts,
+            hull_offset_bevy: Vec3::ZERO,
+            turret_parts,
+            turret_pivot_bevy,
+            mg_base_parts: Vec::new(),
+            mg_base_offset_bevy: Vec3::ZERO,
+            mg_nest_parts: Vec::new(),
+            mg_nest_pivot_bevy: Vec3::ZERO,
+            mg_gun_parts: Vec::new(),
+            mg_gun_pivot_bevy: Vec3::ZERO,
+            wheels: [None, None, None, None],
+        })
     }
 
     fn load_churchill(
@@ -707,14 +1018,15 @@ fn split_evaluated_mesh_by_y(eval: &EvaluatedMesh) -> (EvaluatedMesh, EvaluatedM
 }
 
 impl VehicleGlbModel {
-    pub(super) fn load(
+    pub(super) fn load_for_def(
         vfs: &etgold_vfs::Vfs,
-        vtype: VehicleType,
+        path: &str,
+        def: &VehicleDefinition,
+        spec: &DynamicVehicleSpec,
         lod: VehicleGlbLod,
         meshes: &mut Assets<Mesh>,
         materials: &mut Assets<StandardMaterial>,
     ) -> Option<Self> {
-        let path = vehicle_glb_path(vtype, lod);
         let scene = read_glb_scene(vfs, path)?;
         let mats: Vec<(Handle<StandardMaterial>, bool, bool)> = scene
             .materials
@@ -729,31 +1041,39 @@ impl VehicleGlbModel {
             })
             .collect();
         let default_mat = materials.add(StandardMaterial::default());
-        let turret_pivot = TANK_SPEC.turret_pivot_local;
-        let mg_pivot = turret_pivot + TANK_SPEC.top_mg_pivot_offset;
+        let has_turret = spec.turret_slew_deg_per_sec > 0.0;
+        let turret_pivot = spec.turret_pivot_local;
+        let mg_pivot = if has_turret {
+            turret_pivot + spec.top_mg_pivot_offset
+        } else {
+            spec.top_mg_pivot_offset
+        };
         let mut model = Self::default();
         for prim in &scene.primitives {
-            let group = match prim.node_name.as_deref().unwrap_or("") {
-                "turret" => RigGroup::Turret,
-                "barrel" => RigGroup::Barrel,
-                "top_mg_mount" => RigGroup::TopMg,
-                "wheel_fl" => RigGroup::Wheel(0),
-                "wheel_fr" => RigGroup::Wheel(1),
-                "wheel_rl" => RigGroup::Wheel(2),
-                "wheel_rr" => RigGroup::Wheel(3),
-                _ => RigGroup::Hull,
-            };
+            let group = classify_glb_node(prim.node_name.as_deref().unwrap_or(""), &def.render);
             let pivot = match group {
-                RigGroup::Hull => glam::Vec3::ZERO,
+                RigGroup::Hull | RigGroup::TrackLeft | RigGroup::TrackRight => glam::Vec3::ZERO,
                 RigGroup::Turret | RigGroup::Barrel => turret_pivot,
                 RigGroup::TopMg => mg_pivot,
-                RigGroup::Wheel(i) => {
+                RigGroup::Wheel { index, steerable } => {
                     let (lo, hi) = prim.positions.iter().fold(
                         (glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN)),
                         |(lo, hi), p| (lo.min(*p), hi.max(*p)),
                     );
-                    let center = (lo + hi) * 0.5;
-                    model.wheel_pivots[i] = Some(et_to_bevy_pos(center));
+                    let center = if lo.is_finite() && hi.is_finite() {
+                        (lo + hi) * 0.5
+                    } else {
+                        glam::Vec3::ZERO
+                    };
+                    if model.wheel_pivots.len() <= index {
+                        model
+                            .wheel_pivots
+                            .resize(index + 1, GlbWheelPivot::default());
+                    }
+                    model.wheel_pivots[index] = GlbWheelPivot {
+                        pivot_bevy: Some(et_to_bevy_pos(center)),
+                        steerable,
+                    };
                     center
                 }
             };
@@ -775,9 +1095,11 @@ impl VehicleGlbModel {
         }
         tracing::info!(
             %path,
+            vehicle = %def.name,
             ?lod,
             parts = model.parts.len(),
-            "loaded fallback glTF vehicle model"
+            wheels = model.wheel_pivots.len(),
+            "loaded glTF vehicle model"
         );
         (!model.parts.is_empty()).then_some(model)
     }

@@ -9,21 +9,23 @@ has_lod1 = true
 # Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
 dimensions_et = [944.0, 560.0, 375.0]
 forward_axis = "-Y"
-description = "WWII European industrial brick Rail Depot freight warehouse (896x512u outer walls, 944x560u overhanging 16-deg pitched rusted corrugated metal roof, ridge along X, sunk stone foundation plinth to Z=-24u). Features weathered brick walls with vertical exterior pilasters, concrete lintels/sills/coping, interior flagstone floor, open interior timber-and-steel roof trusses, wide front -Y freight loading bay flanked by heavy timber sliding barn doors on an overhead iron track rail, three personnel doors, side -X freight bay, and high industrial steel-mullioned clerestory windows."
+description = "WWII European industrial red-brick Rail Depot freight warehouse (896x512u outer walls, 944x560u overhanging 16-deg pitched rusted corrugated metal roof, ridge along X, sunk stone foundation plinth to Z=-24u). Features weathered brick walls with vertical exterior pilasters, concrete lintels/sills/coping, interior flagstone floor, a rear-west office mezzanine (deck Z=136u over a ground-floor office with an 80x112u doorway) reached by an 8-step stair with 16u risers, timber balustrades, crate stacks and a low concrete loading divider, open interior timber-and-steel roof trusses, wide front -Y freight loading bay flanked by heavy timber sliding barn doors on an overhead iron track rail, three personnel doors, side -X freight bay, and high industrial steel-mullioned clerestory windows."
 
 [reference]
 backend = "image-generator"
 file = "reference.png"
 
-# Material slots: all stock/HD VFS-referenced (zero embedded images).
-# Note: textures/egypt_walls_sd/roughbrick01 is used for weathered running-bond brick walls
-# instead of textures/miltary_wall/brick_l_01 (which is a red/grey chevron gate texture in pak0/HD).
+# Material slots: stock/HD VFS references, except the red brick: pak0 ships none, so the walls use
+# the shared 100% original procedural brick (`../_shared/gen_textures.py`, embedded as JPEG; LOD1
+# embeds the albedo only).
 [[material]]
 slot = "brick_wall"
-source = "vfs"
-vfs_path = "textures/egypt_walls_sd/roughbrick01"
-fallback_srgb = [0.4203, 0.3403, 0.2444]
-roughness = 0.90
+source = "original"
+name = "iv_brick_red"
+albedo = "../_shared/textures/brick_red_albedo.jpg"
+normal = "../_shared/textures/brick_red_n.jpg"
+license = "CC0-1.0"
+roughness = 0.88
 metallic = 0.0
 
 [[material]]
@@ -42,13 +44,7 @@ fallback_srgb = [0.1141, 0.1036, 0.1043]
 roughness = 0.68
 metallic = 0.45
 
-[[material]]
-slot = "plinth_stone"
-source = "vfs"
-vfs_path = "textures/town_wall/town_c91"
-fallback_srgb = [0.1686, 0.1636, 0.1542]
-roughness = 0.92
-metallic = 0.0
+# The concrete plinth / water-table coping reuses the concrete_trim material above.
 
 [[material]]
 slot = "floor_stone"
@@ -73,3 +69,11 @@ vfs_path = "textures/metals_sd/detail_b"
 fallback_srgb = [0.1316, 0.1345, 0.1054]
 roughness = 0.50
 metallic = 0.82
+
+[[material]]
+slot = "crates"
+source = "vfs"
+vfs_path = "textures/props/box_m04a"
+fallback_srgb = [0.2678, 0.2144, 0.1548]
+roughness = 0.85
+metallic = 0.0

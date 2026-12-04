@@ -44,7 +44,7 @@ pub use self::output::{
 };
 pub use self::receive::{
     NetAudioParams, finish_loading_system, load_cgame_map_entities, loaded_map_is_current,
-    music_command_for_server_command, net_receive_system,
+    music_command_for_server_command, net_receive_system, sync_cgame_vehicle_defs,
 };
 
 /// Seconds allowed for the renderer to load the server's map before giving up.

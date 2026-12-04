@@ -33,20 +33,37 @@ pub(super) fn dress_stock_props(d: &mut Dresser<'_>, rng: &mut SplitMix64) {
         d.taken.push((plot.center, 140.0));
     }
 
-    // HQs: supply stands beside the spawn field, dragon's teeth across the approaches.
+    // HQs: dragon's teeth across the approaches (supply stands come from the HQ cabinets), and
+    // a supply dump behind each sandbagged spawn line.
     for sign in [-1.0f32, 1.0] {
         let cx = sign * HQ_X;
         let face = -sign;
         let facing = if face > 0.0 { 0.0 } else { 180.0 };
-        for (i, side) in [-1.0f32, 1.0].into_iter().enumerate() {
-            for k in 0..3 {
-                let m = if (k + i).is_multiple_of(2) {
-                    stock::STAND_AMMO
-                } else {
-                    stock::STAND_HEALTH
-                };
-                let p = Vec2::new(cx + face * (-1_060.0 + k as f32 * 140.0), side * 540.0);
-                d.place(m, p, facing + 90.0 * side, 1.0, 40.0);
+        for s in [-1.0f32, 1.0] {
+            let at = |x: f32, y: f32| Vec2::new(cx + face * x, s * y);
+            d.place_authored(PropKind::TarpCargoStack, at(-960.0, 560.0), 90.0, 1.0, 24.0);
+            for (x, y, yaw) in [(-960.0f32, 700.0f32, 4.0f32), (-1_010.0, 760.0, 92.0)] {
+                if d.place_authored(PropKind::SupplyCrate, at(x, y), yaw, 1.0, 24.0) {
+                    let p = at(x, y);
+                    let z = d.ground_min(p, 24.0) + 36.0;
+                    d.push_authored_exact(
+                        PropKind::SupplyCrate,
+                        p,
+                        z,
+                        yaw + 7.0,
+                        1.0,
+                        None,
+                        false,
+                        None,
+                    );
+                }
+            }
+            for k in 0..4 {
+                let p = at(
+                    -930.0 + (k % 2) as f32 * 30.0,
+                    840.0 + (k / 2) as f32 * 30.0,
+                );
+                d.place_authored(PropKind::FuelDrum, p, rng.range(0.0, 360.0), 1.0, 24.0);
             }
         }
         let mut slot = 0;

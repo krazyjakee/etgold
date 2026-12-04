@@ -31,6 +31,14 @@ pub(crate) struct GeoAccum {
 }
 
 impl GeoAccum {
+    /// Accumulator whose UVs are box-projected at `units` Quake units per texture repeat.
+    pub(crate) fn with_uv_scale(units: Vec2) -> Self {
+        Self {
+            uv_scale: Some(units.max(Vec2::splat(1.0))),
+            ..Self::default()
+        }
+    }
+
     /// UV of id Tech 3 point `p` on a surface with normal `n`: box projection along the
     /// dominant normal axis when [`Self::uv_scale`] is set (walls: `u` horizontal, `v` down;
     /// floors / roofs: `u` along X, `v` along Y), else the legacy planar mapping.
@@ -113,6 +121,40 @@ impl GeoAccum {
             self.indices
                 .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         }
+    }
+
+    /// Append flat-shaded triangles (`tris` index `verts`, counter-clockwise seen from outside in
+    /// id Tech 3 space). Every triangle gets its own vertices and face normal.
+    pub(crate) fn push_flat(&mut self, verts_et: &[Vec3], tris: &[[u32; 3]]) {
+        for tri in tris {
+            let (Some(&a), Some(&b), Some(&c)) = (
+                verts_et.get(tri[0] as usize),
+                verts_et.get(tri[1] as usize),
+                verts_et.get(tri[2] as usize),
+            ) else {
+                continue;
+            };
+            let n = (b - a).cross(c - a);
+            if n.length_squared() <= 1e-12 {
+                continue;
+            }
+            let n_et = n.normalize();
+            let n = et_to_gltf(n_et);
+            let base = self.positions.len() as u32;
+            for p in [a, b, c] {
+                self.positions.push(et_to_gltf(p));
+                self.normals.push(n);
+                self.uvs.push(self.uv_at(p, n_et));
+            }
+            self.indices.extend_from_slice(&[base, base + 1, base + 2]);
+        }
+    }
+
+    /// Append an oriented box: `center` plus `half.x * axes[0]`, `half.y * axes[1]`,
+    /// `half.z * axes[2]` (a right-handed orthonormal basis).
+    pub(crate) fn push_oriented_box(&mut self, center: Vec3, axes: [Vec3; 3], half: Vec3) {
+        let (verts, tris) = oriented_box_mesh(center, axes, half);
+        self.push_flat(&verts, &tris);
     }
 }
 

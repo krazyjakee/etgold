@@ -622,6 +622,10 @@ impl EgwManifest {
     ///
     /// Accepts either a bare map name (`"open_valley"` -> `"maps/open_valley.egw"`) or an
     /// explicit VFS path (`"maps/open_valley.egw"` or `"maps/open_valley"`).
+    ///
+    /// When the binary sidecar [`Self::sidecar_vfs_path`] (`maps/<name>.egwbin`) exists, its
+    /// instances and collision brushes are merged in ahead of any TOML-inline entries (see
+    /// [`Self::parse_with_sidecar`]).
     pub fn load_from_vfs(vfs: &Vfs, map_name: &str) -> Result<Self, EgwError> {
         let vfs_path = resolve_egw_vfs_path(map_name);
         let bytes = vfs
@@ -633,7 +637,15 @@ impl EgwManifest {
         let text = std::str::from_utf8(&bytes).map_err(|err| {
             EgwError::Parse(format!("manifest '{vfs_path}' is not valid UTF-8: {err}"))
         })?;
-        Self::parse(text)
+        let sidecar_path = Self::sidecar_vfs_path(&vfs_path);
+        let sidecar = if vfs.exists(&sidecar_path) {
+            Some(vfs.read_bytes(&sidecar_path).map_err(|err| {
+                EgwError::Parse(format!("failed to read '{sidecar_path}': {err}"))
+            })?)
+        } else {
+            None
+        };
+        Self::parse_with_sidecar(text, sidecar.as_deref())
     }
 
     /// Returns `true` if world bounds or placed world geometry exceed

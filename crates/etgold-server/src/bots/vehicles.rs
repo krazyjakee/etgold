@@ -1,9 +1,11 @@
-//! Multi-crew vehicle AI for native `etgold-server` bots: Tank & Transport Truck
+//! Multi-crew vehicle AI for native `etgold-server` bots (#160): Tank & Transport Truck
 //! discovery, boarding, human co-crewing, `bg_vmove` driving with road-preferred pathing and
 //! reverse-turn unstuck, main cannon / top MG gunning, infantry anti-armor weapon bias, oriented
 //! hull-perimeter Engineer repair, and survival bailout.
 //!
 //! Pure Rust (Bevy-free), native id Tech 3 right-handed **Z-up** (`glam::Vec3`).
+
+use std::sync::Arc;
 
 use etgold_net::{UserCmd, buttons};
 use etgold_physics::bg_classes::{
@@ -11,8 +13,9 @@ use etgold_physics::bg_classes::{
     WP_SATCHEL, WP_SMOKE_MARKER,
 };
 use etgold_physics::{
-    OrientedBox, SeatRole, VehicleMoveInput, VehicleMoveState, VehicleType, shortest_deg_delta,
-    tank_cannon_muzzle, tank_top_mg_muzzle, vehicle_seat_world_transform, vehicle_spec,
+    DynamicVehicleSpec, OrientedBox, SeatRole, VehicleClass, VehicleDefId, VehicleMoveInput,
+    VehicleMoveState, VehicleType, shortest_deg_delta, vehicle_cannon_muzzle_with_spec,
+    vehicle_seat_world_transform_with_spec, vehicle_spec, vehicle_top_mg_muzzle_with_spec,
 };
 use glam::{Vec2, Vec3};
 
@@ -78,8 +81,12 @@ pub struct VehicleSeatOccupant {
 pub struct BotVehicleSnapshot {
     /// Server entity number (`VEHICLE_ENTITY_BASE..`).
     pub entity_num: i32,
-    /// Archetype (`Tank` or `TransportTruck`).
+    /// Legacy archetype (`Tank` or `TransportTruck`; class fallback for custom vehicles).
     pub vehicle_type: VehicleType,
+    /// Stable data-driven vehicle definition ID (`0 = tank`, `1 = transport_truck`, `2+ = custom`).
+    pub def_id: VehicleDefId,
+    /// Runtime specification driving hull bounds, seats, weapons, and tracked/wheeled AI.
+    pub spec: Arc<DynamicVehicleSpec>,
     /// Current team ownership (`Neutral`, `Axis`, or `Allies`).
     pub team: EntityTeam,
     /// Deterministic `bg_vmove` kinematic state in Z-up Quake units.
@@ -88,19 +95,49 @@ pub struct BotVehicleSnapshot {
     pub health: i32,
     /// Maximum hull HP.
     pub max_health: i32,
-    /// Seat occupancy table aligned with `vehicle_spec(vehicle_type).seats`.
+    /// Seat occupancy table aligned with `spec.seats`.
     pub seats: Vec<Option<VehicleSeatOccupant>>,
-    /// `true` when Tank main cannon reload cooldown has elapsed.
+    /// `true` when main cannon reload cooldown has elapsed.
     pub main_cannon_ready: bool,
-    /// Current Tank top-MG heat (`0..=255`).
+    /// Current mounted top-MG heat (`0..=255`).
     pub top_mg_heat: u8,
-    /// `true` while the Tank top MG is in overheat lockout.
+    /// `true` while the mounted top MG is in overheat lockout.
     pub top_mg_overheated: bool,
     /// `true` when an incoming airstrike, artillery barrage, or satchel charge threatens the hull.
     pub incoming_hazard: bool,
 }
 
 impl BotVehicleSnapshot {
+    /// Drivetrain mobility class (`Tracked` or `Wheeled`).
+    #[must_use]
+    pub fn vehicle_class(&self) -> VehicleClass {
+        self.spec.class
+    }
+
+    /// Returns `true` for tracked neutral-steer vehicles.
+    #[must_use]
+    pub fn is_tracked(&self) -> bool {
+        self.spec.class.is_tracked()
+    }
+
+    /// Returns `true` when this vehicle carries a main cannon weapon.
+    #[must_use]
+    pub fn has_main_cannon(&self) -> bool {
+        self.spec.main_cannon_damage > 0
+    }
+
+    /// Returns `true` when this vehicle carries a mounted top MG weapon.
+    #[must_use]
+    pub fn has_top_mg(&self) -> bool {
+        self.spec.top_mg_damage > 0
+    }
+
+    /// Returns `true` when small-arms bullet damage cannot harm this hull.
+    #[must_use]
+    pub fn is_armored_against_small_arms(&self) -> bool {
+        self.spec.damage_multipliers.bullet <= 0.0
+    }
+
     /// Returns `true` if any seat in this vehicle is currently occupied by a human player.
     #[must_use]
     pub fn has_human_crew(&self) -> bool {
@@ -116,10 +153,31 @@ impl BotVehicleSnapshot {
             .is_some_and(|occ| occ.is_human)
     }
 
-    /// Returns `true` if at least one passenger seat (`1..`) is currently open.
+    /// Returns `true` if any dedicated `SeatRole::Gunner` seat is currently occupied by a human.
+    #[must_use]
+    pub fn has_human_gunner(&self) -> bool {
+        self.spec
+            .seats
+            .iter()
+            .enumerate()
+            .any(|(idx, s)| s.role == SeatRole::Gunner && self.is_human_in_seat(idx))
+    }
+
+    /// Returns `true` if this vehicle defines at least one `SeatRole::Passenger` seat.
+    #[must_use]
+    pub fn has_passenger_seats(&self) -> bool {
+        self.spec
+            .seats
+            .iter()
+            .any(|s| s.role == SeatRole::Passenger)
+    }
+
+    /// Returns `true` if at least one passenger seat is currently open.
     #[must_use]
     pub fn has_open_passenger_seat(&self) -> bool {
-        self.seats.iter().skip(1).any(Option::is_none)
+        self.spec.seats.iter().enumerate().any(|(idx, s)| {
+            s.role == SeatRole::Passenger && self.seats.get(idx).copied().flatten().is_none()
+        })
     }
 
     /// Hull health fraction in `0.0..=1.0`.
@@ -133,7 +191,7 @@ impl BotVehicleSnapshot {
 }
 
 /// Computes the shortest distance from `point` to a vehicle's oriented collision hull surface
-/// and the closest point on that hull surface, both in native Z-up Quake units.
+/// (`#137`) and the closest point on that hull surface, both in native Z-up Quake units.
 #[must_use]
 pub fn oriented_hull_surface_distance(
     point: Vec3,
@@ -142,12 +200,41 @@ pub fn oriented_hull_surface_distance(
     vehicle_type: VehicleType,
 ) -> (f32, Vec3) {
     let spec = vehicle_spec(vehicle_type);
-    let Some(obb) = OrientedBox::new(
+    oriented_hull_surface_distance_for_bounds(
+        point,
         vehicle_origin,
         hull_angles_deg,
         spec.hull_mins,
         spec.hull_maxs,
-    ) else {
+    )
+}
+
+/// Computes the shortest distance from `point` to any data-driven vehicle's oriented collision
+/// hull surface and the closest point on that hull surface in native Z-up Quake units.
+#[must_use]
+pub fn oriented_hull_surface_distance_with_spec(
+    point: Vec3,
+    vehicle_origin: Vec3,
+    hull_angles_deg: Vec3,
+    spec: &DynamicVehicleSpec,
+) -> (f32, Vec3) {
+    oriented_hull_surface_distance_for_bounds(
+        point,
+        vehicle_origin,
+        hull_angles_deg,
+        spec.hull_mins,
+        spec.hull_maxs,
+    )
+}
+
+fn oriented_hull_surface_distance_for_bounds(
+    point: Vec3,
+    vehicle_origin: Vec3,
+    hull_angles_deg: Vec3,
+    hull_mins: Vec3,
+    hull_maxs: Vec3,
+) -> (f32, Vec3) {
+    let Some(obb) = OrientedBox::new(vehicle_origin, hull_angles_deg, hull_mins, hull_maxs) else {
         return (point.distance(vehicle_origin), vehicle_origin);
     };
     let rel = point - obb.center;
@@ -183,7 +270,7 @@ pub struct VehicleBoardDecision {
 
 /// Evaluates idle or partially-crewed friendly/neutral vehicles within `max_search_dist` and
 /// picks the best open seat for a bot, strongly prioritizing co-crewing with human drivers or
-/// gunners and never hijacking occupied human seats.
+/// gunners and never hijacking occupied human seats (#160).
 #[must_use]
 pub fn select_vehicle_to_board(
     bot_origin: Vec3,
@@ -209,12 +296,13 @@ pub fn select_vehicle_to_board(
         if v.team != EntityTeam::Neutral && v.team != my_team {
             continue;
         }
-        let spec = vehicle_spec(v.vehicle_type);
-        let (surface_dist, closest_hull) = oriented_hull_surface_distance(
+        let spec = &v.spec;
+        let (surface_dist, closest_hull) = oriented_hull_surface_distance_for_bounds(
             bot_origin,
             v.move_state.origin,
             v.move_state.hull_angles,
-            v.vehicle_type,
+            spec.hull_mins,
+            spec.hull_maxs,
         );
         let center_dist = bot_origin.distance(v.move_state.origin);
         if surface_dist > max_search_dist {
@@ -263,14 +351,14 @@ fn seat_utility(
     bot_class: BotClass,
 ) -> f32 {
     let human_driver = v.is_human_in_seat(0);
-    let human_gunner = v.vehicle_type == VehicleType::Tank && v.is_human_in_seat(1);
+    let human_gunner = v.has_human_gunner();
     let any_driver = v.seats.first().and_then(|s| *s).is_some();
 
-    match (v.vehicle_type, role) {
-        (VehicleType::Tank, SeatRole::DriverGunner) => {
-            let mut u = 115.0;
+    match role {
+        SeatRole::DriverGunner => {
+            let mut u = if v.is_tracked() { 115.0 } else { 105.0 };
             if human_gunner {
-                // Human on Top MG waiting for a driver: high co-crew priority.
+                // Human on mounted gunner seat waiting for a driver: high co-crew priority.
                 u += 55.0;
             }
             if bot_class == BotClass::Engineer {
@@ -278,14 +366,17 @@ fn seat_utility(
             }
             u
         }
-        (VehicleType::Tank, SeatRole::Gunner) => {
+        SeatRole::Gunner => {
+            if !v.has_top_mg() && !v.has_main_cannon() {
+                return 0.0;
+            }
             let mut u = if human_driver {
-                // Human driving a tank: eagerly hop on Top MG to cover infantry.
+                // Human driving an armed vehicle: eagerly hop on the mounted gun to cover.
                 160.0
             } else if any_driver {
                 95.0
             } else {
-                // Don't sit alone in the exposed Top MG seat of an unmanned tank.
+                // Don't sit alone in an exposed gunner seat of an unmanned vehicle.
                 0.0
             };
             if bot_class == BotClass::Soldier {
@@ -293,33 +384,33 @@ fn seat_utility(
             }
             u
         }
-        (VehicleType::TransportTruck, SeatRole::Driver) => {
-            let occupied_passengers = v.seats.iter().skip(1).flatten().count();
-            let mut u = 85.0 + occupied_passengers as f32 * 18.0;
+        SeatRole::Driver => {
+            let occupied_others = v.seats.iter().skip(1).flatten().count();
+            let base = if v.is_tracked() { 95.0 } else { 85.0 };
+            let mut u = base + occupied_others as f32 * 18.0;
             if v.has_human_crew() {
                 u += 45.0;
             }
             u
         }
-        (VehicleType::TransportTruck, SeatRole::Passenger) => {
+        SeatRole::Passenger => {
             if !any_driver || seat_idx == 0 {
                 return 0.0;
             }
             if human_driver { 130.0 } else { 75.0 }
         }
-        _ => 0.0,
     }
 }
 
-/// Returns `true` if a bot-driven Transport Truck should briefly hold position to let nearby
-/// unseated allies climb into open rear-bed seats.
+/// Returns `true` if a bot-driven troop transport should briefly hold position to let nearby
+/// unseated allies climb into open passenger seats (#160).
 #[must_use]
 pub fn should_truck_pause_for_allies(
     vehicle: &BotVehicleSnapshot,
     nearby_ally_origins: &[Vec3],
     elapsed_pause_ms: u32,
 ) -> bool {
-    if vehicle.vehicle_type != VehicleType::TransportTruck
+    if vehicle.has_main_cannon()
         || !vehicle.has_open_passenger_seat()
         || elapsed_pause_ms >= TRUCK_PICKUP_PAUSE_MS
         || vehicle.incoming_hazard
@@ -327,11 +418,12 @@ pub fn should_truck_pause_for_allies(
         return false;
     }
     nearby_ally_origins.iter().any(|&ally| {
-        let (surf, _) = oriented_hull_surface_distance(
+        let (surf, _) = oriented_hull_surface_distance_for_bounds(
             ally,
             vehicle.move_state.origin,
             vehicle.move_state.hull_angles,
-            vehicle.vehicle_type,
+            vehicle.spec.hull_mins,
+            vehicle.spec.hull_maxs,
         );
         surf <= TRUCK_PICKUP_RADIUS
     })
@@ -345,6 +437,30 @@ pub fn vehicle_path_filter(team: BotTeam, vehicle_type: VehicleType) -> PathFilt
         VehicleType::Tank => TANK_NAV_CLEARANCE,
         VehicleType::TransportTruck => TRUCK_NAV_CLEARANCE,
     };
+    vehicle_path_filter_with_clearance(team, clearance)
+}
+
+/// Road-preferred [`PathFilter`] derived from any data-driven [`DynamicVehicleSpec`]'s hull width
+/// and tracked/wheeled class (#168).
+#[must_use]
+pub fn vehicle_path_filter_for_spec(team: BotTeam, spec: &DynamicVehicleSpec) -> PathFilter {
+    let clearance = match spec.legacy_vehicle_type {
+        Some(VehicleType::Tank) => TANK_NAV_CLEARANCE,
+        Some(VehicleType::TransportTruck) => TRUCK_NAV_CLEARANCE,
+        None => {
+            let half_width = spec.hull_mins.y.abs().max(spec.hull_maxs.y.abs());
+            let class_floor = if spec.class.is_tracked() {
+                TANK_NAV_CLEARANCE
+            } else {
+                TRUCK_NAV_CLEARANCE
+            };
+            (half_width + 18.0).clamp(48.0, class_floor.max(half_width + 18.0))
+        }
+    };
+    vehicle_path_filter_with_clearance(team, clearance)
+}
+
+fn vehicle_path_filter_with_clearance(team: BotTeam, clearance: f32) -> PathFilter {
     let mut filter = PathFilter::vehicle(team, clearance);
     filter.costs = AreaCostWeights {
         road_vehicle: 0.65,
@@ -415,7 +531,7 @@ pub struct VehicleDriveOutput {
 }
 
 /// Synthesizes physics-true `bg_vmove` throttle, steering, braking, slope-aware climb control,
-/// Tank standoff holding, Transport Truck ferry/dismount, and reverse-turn unstuck inputs.
+/// Tank standoff holding, Transport Truck ferry/dismount, and reverse-turn unstuck inputs (#160).
 #[allow(clippy::too_many_arguments)]
 pub fn step_vehicle_driver(
     state: &mut VehicleDriverState,
@@ -429,7 +545,7 @@ pub fn step_vehicle_driver(
     desired_aim_angles: Vec3,
     fire_main_cannon: bool,
 ) -> VehicleDriveOutput {
-    let spec = vehicle_spec(vehicle.vehicle_type);
+    let spec = &vehicle.spec;
     let origin = vehicle.move_state.origin;
     let hull_yaw = vehicle.move_state.hull_angles.y;
     let dist_to_goal = Vec2::new(final_goal.x - origin.x, final_goal.y - origin.y).length();
@@ -441,27 +557,28 @@ pub fn step_vehicle_driver(
     let mut dismount_passengers = false;
     let mut reversing_unstuck = false;
 
-    // 1. Transport Truck brief pickup pause for nearby unseated allies.
+    // 1. Troop transport brief pickup pause for nearby unseated allies.
     if should_truck_pause_for_allies(vehicle, nearby_ally_origins, state.pickup_pause_ms) {
         state.pickup_pause_ms = state.pickup_pause_ms.saturating_add(dt_ms);
         up_move = -127;
         holding_position = true;
-    } else if vehicle.vehicle_type == VehicleType::TransportTruck
+    } else if !vehicle.has_main_cannon()
+        && vehicle.has_passenger_seats()
         && dist_to_goal <= TRUCK_DISMOUNT_DIST
     {
         // Frontline cover drop-off: brake smoothly and dismount squad passengers.
         up_move = -127;
         holding_position = true;
         dismount_passengers = true;
-    } else if vehicle.vehicle_type == VehicleType::Tank
+    } else if (vehicle.has_main_cannon() || (vehicle.is_tracked() && vehicle.has_top_mg()))
         && enemy_visible
         && (TANK_STANDOFF_MIN..=TANK_STANDOFF_MAX).contains(&dist_to_goal)
     {
-        // Tank hull-down standoff: hold range and present frontal armor toward the objective.
+        // Combat armor hull-down standoff: hold range and present frontal armor (tracked only).
         let to_goal = Vec2::new(final_goal.x - origin.x, final_goal.y - origin.y);
         let goal_yaw = to_goal.y.atan2(to_goal.x).to_degrees();
         let yaw_err = shortest_deg_delta(hull_yaw, goal_yaw);
-        if yaw_err.abs() > 14.0 {
+        if spec.tracked && yaw_err.abs() > 14.0 {
             right_move = if yaw_err > 0.0 { -127 } else { 127 };
         } else {
             up_move = -127;
@@ -576,8 +693,8 @@ pub struct VehicleAimSolution {
     pub lead_point: Vec3,
 }
 
-/// Computes Tank main-cannon turret aim angles with projectile lead (`main_cannon_speed`),
-/// elevation arc clamping (`seats[0].pitch_min_deg..=pitch_max_deg`), and fire alignment.
+/// Computes main-cannon turret aim angles with projectile lead (`main_cannon_speed`),
+/// elevation arc clamping (`seats[0].pitch_min_deg..=pitch_max_deg`), and fire alignment (#160).
 #[must_use]
 pub fn compute_tank_cannon_aim(
     vehicle: &BotVehicleSnapshot,
@@ -586,8 +703,8 @@ pub fn compute_tank_cannon_aim(
     target_is_vehicle: bool,
     difficulty: BotDifficulty,
 ) -> VehicleAimSolution {
-    let spec = vehicle_spec(vehicle.vehicle_type);
-    let muzzle = tank_cannon_muzzle(&vehicle.move_state).map_or(
+    let spec = &vehicle.spec;
+    let muzzle = vehicle_cannon_muzzle_with_spec(&vehicle.move_state, spec).map_or(
         vehicle.move_state.origin + Vec3::new(0.0, 0.0, 74.0),
         |(m, _)| m,
     );
@@ -605,15 +722,29 @@ pub fn compute_tank_cannon_aim(
     let lead_point =
         target_pos + target_vel * (flight_t * lead_scale) + Vec3::new(0.0, 0.0, z_bias);
     let (raw_pitch, yaw) = look_angles_to(muzzle, lead_point);
-    let seat0 = spec.seats[0];
-    let clamped_pitch = raw_pitch.clamp(seat0.pitch_min_deg, seat0.pitch_max_deg);
-    let out_of_arc = (raw_pitch - clamped_pitch).abs() > 4.0;
+    let (pitch_min, pitch_max, yaw_min, yaw_max) =
+        spec.seats.first().map_or((-22.0, 12.0, None, None), |s| {
+            (
+                s.pitch_min_deg,
+                s.pitch_max_deg,
+                s.yaw_min_deg,
+                s.yaw_max_deg,
+            )
+        });
+    let clamped_pitch = raw_pitch.clamp(pitch_min, pitch_max);
+    let rel_yaw = shortest_deg_delta(vehicle.move_state.hull_angles.y, yaw);
+    let yaw_out_of_arc = yaw_min.is_some_and(|min| rel_yaw < min - 4.0)
+        || yaw_max.is_some_and(|max| rel_yaw > max + 4.0);
+    let out_of_arc = (raw_pitch - clamped_pitch).abs() > 4.0 || yaw_out_of_arc;
 
     let yaw_err = shortest_deg_delta(vehicle.move_state.turret_yaw, yaw).abs();
     let pitch_err = (vehicle.move_state.turret_pitch - clamped_pitch).abs();
     let fire_tol = if target_is_vehicle { 6.5 } else { 9.0 };
-    let should_fire =
-        vehicle.main_cannon_ready && !out_of_arc && yaw_err <= fire_tol && pitch_err <= fire_tol;
+    let should_fire = vehicle.has_main_cannon()
+        && vehicle.main_cannon_ready
+        && !out_of_arc
+        && yaw_err <= fire_tol
+        && pitch_err <= fire_tol;
 
     VehicleAimSolution {
         aim_angles_deg: Vec3::new(clamped_pitch, yaw, 0.0),
@@ -622,8 +753,8 @@ pub fn compute_tank_cannon_aim(
     }
 }
 
-/// Computes Tank top-MG gunner aim angles with elevation clamping and heat discipline so bots
-/// burst-fire instead of locking out the MG.
+/// Computes mounted top-MG gunner aim angles with elevation clamping and heat discipline so bots
+/// burst-fire instead of locking out the MG (#160).
 #[must_use]
 pub fn compute_tank_top_mg_aim(
     vehicle: &BotVehicleSnapshot,
@@ -631,16 +762,38 @@ pub fn compute_tank_top_mg_aim(
     target_vel: Vec3,
     cooling_down: &mut bool,
 ) -> VehicleAimSolution {
-    let spec = vehicle_spec(vehicle.vehicle_type);
-    let muzzle = tank_top_mg_muzzle(&vehicle.move_state).map_or(
+    let spec = &vehicle.spec;
+    let muzzle = vehicle_top_mg_muzzle_with_spec(&vehicle.move_state, spec).map_or(
         vehicle.move_state.origin + Vec3::new(0.0, 0.0, 96.0),
         |(m, _)| m,
     );
     let lead_point = target_pos + target_vel * 0.05;
     let (raw_pitch, yaw) = look_angles_to(muzzle, lead_point);
-    let seat1 = spec.seats.get(1).copied().unwrap_or(spec.seats[0]);
-    let clamped_pitch = raw_pitch.clamp(seat1.pitch_min_deg, seat1.pitch_max_deg);
-    let out_of_arc = (raw_pitch - clamped_pitch).abs() > 5.0;
+    let gunner_seat = spec
+        .seats
+        .iter()
+        .find(|s| s.role == SeatRole::Gunner)
+        .or_else(|| spec.seats.get(1))
+        .or_else(|| spec.seats.first());
+    let (pitch_min, pitch_max, yaw_min, yaw_max) =
+        gunner_seat.map_or((-55.0, 18.0, None, None), |s| {
+            (
+                s.pitch_min_deg,
+                s.pitch_max_deg,
+                s.yaw_min_deg,
+                s.yaw_max_deg,
+            )
+        });
+    let clamped_pitch = raw_pitch.clamp(pitch_min, pitch_max);
+    let mg_base_yaw = if spec.turret_slew_deg_per_sec > 0.0 {
+        vehicle.move_state.turret_yaw
+    } else {
+        vehicle.move_state.hull_angles.y
+    };
+    let rel_yaw = shortest_deg_delta(mg_base_yaw, yaw);
+    let yaw_out_of_arc = yaw_min.is_some_and(|min| rel_yaw < min - 5.0)
+        || yaw_max.is_some_and(|max| rel_yaw > max + 5.0);
+    let out_of_arc = (raw_pitch - clamped_pitch).abs() > 5.0 || yaw_out_of_arc;
 
     if vehicle.top_mg_overheated || vehicle.top_mg_heat >= TOP_MG_HEAT_STOP {
         *cooling_down = true;
@@ -650,7 +803,8 @@ pub fn compute_tank_top_mg_aim(
 
     let yaw_err = shortest_deg_delta(vehicle.move_state.top_mg_yaw, yaw).abs();
     let pitch_err = (vehicle.move_state.top_mg_pitch - clamped_pitch).abs();
-    let should_fire = !*cooling_down && !out_of_arc && yaw_err <= 8.0 && pitch_err <= 8.0;
+    let should_fire =
+        vehicle.has_top_mg() && !*cooling_down && !out_of_arc && yaw_err <= 8.0 && pitch_err <= 8.0;
 
     VehicleAimSolution {
         aim_angles_deg: Vec3::new(clamped_pitch, yaw, 0.0),
@@ -670,7 +824,7 @@ pub enum AntiArmorDecision {
     AvoidArmoredHull,
 }
 
-/// Evaluates anti-armor weapon bias for an infantry bot facing `enemy_vehicle`:
+/// Evaluates anti-armor weapon bias for an infantry bot facing `enemy_vehicle` (#160):
 /// - Soldiers (`Panzerfaust`/`Bazooka`), Engineers (`M7`/`GPG40`/dynamite/landmines), Field Ops
 ///   (airstrike/artillery), and Covert Ops (satchel) engage armored hulls with anti-vehicle arms.
 /// - Infantry holding only small arms never waste SMG ammo on armored Tank hulls; they target
@@ -682,12 +836,15 @@ pub fn evaluate_infantry_vs_vehicle(
     owned_weapons: &[i32],
     enemy_vehicle: &BotVehicleSnapshot,
 ) -> AntiArmorDecision {
-    let hull_center = enemy_vehicle.move_state.origin + Vec3::new(0.0, 0.0, 48.0);
-    let (surf_dist, _) = oriented_hull_surface_distance(
+    let spec = &enemy_vehicle.spec;
+    let hull_mid_z = (spec.hull_maxs.z * 0.5).clamp(24.0, 48.0);
+    let hull_center = enemy_vehicle.move_state.origin + Vec3::new(0.0, 0.0, hull_mid_z);
+    let (surf_dist, _) = oriented_hull_surface_distance_for_bounds(
         bot_origin,
         enemy_vehicle.move_state.origin,
         enemy_vehicle.move_state.hull_angles,
-        enemy_vehicle.vehicle_type,
+        spec.hull_mins,
+        spec.hull_maxs,
     );
     let has = |wp: i32| owned_weapons.contains(&wp);
 
@@ -735,14 +892,14 @@ pub fn evaluate_infantry_vs_vehicle(
         };
     }
 
-    // 2. Small-arms priority: target any occupied exposed seat (Tank Top MG or Truck passengers).
-    let spec = vehicle_spec(enemy_vehicle.vehicle_type);
+    // 2. Small-arms priority: target any occupied exposed seat (mounted gunner or open passengers).
     for (idx, seat) in spec.seats.iter().enumerate() {
         if !seat.exposed {
             continue;
         }
         if enemy_vehicle.seats.get(idx).and_then(|s| *s).is_some()
-            && let Some(pose) = vehicle_seat_world_transform(&enemy_vehicle.move_state, seat.index)
+            && let Some(pose) =
+                vehicle_seat_world_transform_with_spec(&enemy_vehicle.move_state, spec, seat.index)
         {
             return AntiArmorDecision::TargetExposedOccupant {
                 seat_index: seat.index,
@@ -751,8 +908,8 @@ pub fn evaluate_infantry_vs_vehicle(
         }
     }
 
-    // 3. Soft-skinned Transport Trucks can still be damaged by small arms; armored Tanks cannot.
-    if enemy_vehicle.vehicle_type == VehicleType::TransportTruck {
+    // 3. Soft-skinned vehicles can still be damaged by small arms; armored hulls cannot.
+    if !enemy_vehicle.is_armored_against_small_arms() {
         let fallback_wp = owned_weapons.first().copied().unwrap_or(0);
         if fallback_wp > 0 {
             return AntiArmorDecision::EngageHull {
@@ -765,7 +922,7 @@ pub fn evaluate_infantry_vs_vehicle(
     AntiArmorDecision::AvoidArmoredHull
 }
 
-/// Engineer hull-perimeter crouched repair directive for a damaged friendly vehicle.
+/// Engineer hull-perimeter crouched repair directive for a damaged friendly vehicle (#160).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VehicleRepairDirective {
     /// Target damaged friendly vehicle entity number.
@@ -783,7 +940,7 @@ pub struct VehicleRepairDirective {
 }
 
 /// Finds the highest-priority damaged friendly vehicle for a nearby bot Engineer to repair from
-/// a crouched cover position on the oriented hull perimeter.
+/// a crouched cover position on the oriented hull perimeter (#160).
 #[must_use]
 pub fn find_vehicle_repair_directive(
     bot_origin: Vec3,
@@ -811,11 +968,13 @@ pub fn find_vehicle_repair_directive(
         {
             continue;
         }
-        let (surf_dist, closest_hull) = oriented_hull_surface_distance(
+        let spec = &v.spec;
+        let (surf_dist, closest_hull) = oriented_hull_surface_distance_for_bounds(
             bot_origin,
             v.move_state.origin,
             v.move_state.hull_angles,
-            v.vehicle_type,
+            spec.hull_mins,
+            spec.hull_maxs,
         );
         if surf_dist > max_search_dist {
             continue;
@@ -825,13 +984,12 @@ pub fn find_vehicle_repair_directive(
         if v.has_human_crew() {
             priority += 45.0;
         }
-        if v.vehicle_type == VehicleType::Tank {
+        if v.is_tracked() || v.has_main_cannon() {
             priority += 15.0;
         }
 
         // Compute a crouched repair stand spot along the oriented hull perimeter opposite
         // `threat_origin` (or behind the hull tail when no threat direction is known).
-        let spec = vehicle_spec(v.vehicle_type);
         let stand_pos = if let Some(obb) = OrientedBox::new(
             v.move_state.origin,
             v.move_state.hull_angles,
@@ -889,7 +1047,7 @@ pub enum BailoutReason {
     IncomingOrdnance,
 }
 
-/// Determines whether a seated bot should bail out of `vehicle` to fight on foot or escape.
+/// Determines whether a seated bot should bail out of `vehicle` to fight on foot or escape (#160).
 #[must_use]
 pub fn should_bail_out(vehicle: &BotVehicleSnapshot, immobilized_ms: u32) -> Option<BailoutReason> {
     if vehicle.incoming_hazard {

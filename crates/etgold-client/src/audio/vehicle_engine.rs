@@ -11,8 +11,8 @@
 //!   Doppler shift via live `PlaybackSettings::speed`
 //! - Dynamic load-driven lowpass tone filtering, enclosed 1P cabin perspective warmth/narrowing,
 //!   and mild distance air-absorption via `SpatialBasicNode` + `EmitterMuffleCutoff`
-//! - Native transition one-shots (`revup`/`revdown`), tank turret hydraulic traverse audio, and
-//!   suspension landing thumps.
+//! - Native transition one-shots (`revup`/`revdown`), turret hydraulic traverse audio, optional
+//!   track/tyre surface roll loops, and suspension landing thumps.
 
 mod emitters;
 mod model;

@@ -1,9 +1,11 @@
+use std::sync::Arc;
+
 use etgold_net::{EF_VEHICLE_SEATED, MAX_PS_EVENTS, angle2short, buttons, short2angle};
 use etgold_physics::bg_classes;
 use etgold_physics::{
     Buttons, CollisionWorld, CollisionWorldPmoveAdapter, ENTITYNUM_NONE, EntityFlags, PmFlags,
     PmType, PmoveInput, STAT_HEALTH, SeatRole, TEAM_SPECTATOR, VehicleMoveInput, WButtons,
-    WeaponState, pmove, vehicle_seat_world_transform, vehicle_spec, vmove,
+    WeaponState, pmove, vehicle_seat_world_transform_with_spec, vmove_with_spec,
 };
 use glam::Vec3;
 
@@ -433,7 +435,9 @@ impl NativeVehicleGameHost {
 
         if activate_pressed {
             let world = engine.collision_world();
-            if self.player_seat(client_num).is_some() {
+            if self.mg42_activate(client_num, world) {
+                // Mounted or dismounted a `misc_mg42` (S3).
+            } else if self.player_seat(client_num).is_some() {
                 self.exit_vehicle(client_num, world);
             } else {
                 let _ = self.try_enter_nearest_vehicle(client_num, world);
@@ -466,11 +470,9 @@ impl NativeVehicleGameHost {
             let Some(v_idx) = self.vehicle_index(binding.vehicle_entity_num) else {
                 return Ok(());
             };
-            let spec = vehicle_spec(self.vehicles[v_idx].move_state.vehicle_type);
-            let role = spec
-                .seats
-                .get(usize::from(binding.seat_index))
-                .map(|s| s.role);
+            let spec = Arc::clone(&self.vehicles[v_idx].spec);
+            let seat_spec = spec.seats.get(usize::from(binding.seat_index));
+            let role = seat_spec.map(|s| s.role);
 
             match role {
                 Some(SeatRole::Driver | SeatRole::DriverGunner) => {
@@ -479,13 +481,9 @@ impl NativeVehicleGameHost {
                             cmd.server_time.saturating_sub(dt_ms);
                         self.vehicles[v_idx].last_driver = Some(client_num);
                     }
-                    // Preserve seat 1's independent aim instead of letting `vmove` overwrite it.
-                    let has_top_gunner = self.vehicles[v_idx]
-                        .occupants
-                        .get(1)
-                        .copied()
-                        .flatten()
-                        .is_some();
+                    // When a gunner seat is occupied, preserve its independently stepped aim angles
+                    // instead of letting `vmove_with_spec` park or double-slew the roof MG.
+                    let has_top_gunner = self.vehicles[v_idx].has_occupied_gunner_seat();
                     let preserved_mg_aim = has_top_gunner.then_some(Vec3::new(
                         self.vehicles[v_idx].move_state.top_mg_pitch,
                         self.vehicles[v_idx].move_state.top_mg_yaw,
@@ -501,9 +499,10 @@ impl NativeVehicleGameHost {
                         top_gunner_aim_angles: preserved_mg_aim,
                     };
                     let ent_num = self.vehicles[v_idx].entity_num;
-                    vmove(
+                    vmove_with_spec(
                         &mut self.vehicles[v_idx].move_state,
                         &v_input,
+                        &spec,
                         engine.collision_world(),
                         ent_num,
                         &self.vmove_config,
@@ -519,6 +518,7 @@ impl NativeVehicleGameHost {
                 Some(SeatRole::Gunner) => {
                     step_top_mg_aim(
                         &mut self.vehicles[v_idx],
+                        binding.seat_index,
                         aim_angles,
                         (dt_ms as f32) * 0.001,
                     );
@@ -528,9 +528,12 @@ impl NativeVehicleGameHost {
                     }
                     self.sync_vehicle_occupants(v_idx);
                 }
-                Some(SeatRole::Passenger) if attack_down => {
-                    if let Some(pose) = vehicle_seat_world_transform(
+                Some(SeatRole::Passenger)
+                    if attack_down && seat_spec.is_some_and(|s| s.can_fire_personal_weapon) =>
+                {
+                    if let Some(pose) = vehicle_seat_world_transform_with_spec(
                         &self.vehicles[v_idx].move_state,
+                        &spec,
                         binding.seat_index,
                     ) {
                         let vehicle_ent = self.vehicles[v_idx].entity_num;
@@ -557,6 +560,8 @@ impl NativeVehicleGameHost {
 
         let mut shots: Vec<FiredShot> = Vec::new();
         let mut pliers_active = false;
+        // Mounted `misc_mg42` gunners: gun arcs into `pmext` before pmove (S3).
+        self.mg42_prepare_pmove(client_num, engine.collision_world());
         if let Some(player) = self.players.get_mut(&client_num) {
             player.last_aim_angles = aim_angles;
             player.last_cmd_time = cmd.server_time;
@@ -645,11 +650,15 @@ impl NativeVehicleGameHost {
                 && (weaponstate == WeaponState::Ready as i32
                     || weaponstate == WeaponState::Firing as i32);
         }
+        // Mounted `misc_mg42`: stay behind the gun and fire its rounds (S3).
+        self.mg42_after_pmove(client_num, server_time, engine.collision_world());
 
         if pliers_active && dt_ms > 0 {
             let dt_secs = (dt_ms as f32) * 0.001;
             let world = engine.collision_world();
             let _ = self.repair_nearest_vehicle(client_num, dt_secs, server_time, world);
+            // Construct / rebuild map objectives (S2).
+            self.objectives_pliers(client_num, dt_ms, server_time);
             if self
                 .players
                 .get(&client_num)
@@ -667,6 +676,8 @@ impl NativeVehicleGameHost {
         {
             let world = engine.collision_world();
             self.update_player_cursor_hint(client_num, world);
+            self.apply_objective_cursor_hint(client_num);
+            self.mg42_cursor_hint(client_num, world);
         }
         self.flush_territory_events(engine);
 

@@ -36,6 +36,12 @@ use crate::protocol::{EntityState, NATIVE_MAX_CLIENTS, PlayerState, TrajectoryTy
 /// Native-only `entityType_t` value for drivable multi-crew vehicles (above stock W:ET's `58`).
 pub const ET_VEHICLE: i32 = 60;
 
+/// Native-only `entityState_t.density` marker on an `ET_GENERAL` + `EF_FAKEBMODEL` collider
+/// entity: its `origin2..angles2` box is rotated by the entity's yaw (an oriented box, like a
+/// vehicle hull) instead of being axis-aligned. Used by `.egw` `egw_objective` solid boxes so
+/// client prediction collides with exactly the boxes the server links.
+pub const NATIVE_ORIENTED_BOX_DENSITY: i32 = 0x2B5;
+
 /// Base `PlayerState::viewlocked` value indicating the player occupies a vehicle seat
 /// (`viewlocked = VIEWLOCK_VEHICLE_BASE + seat_index`, reserving `16..=31`).
 pub const VIEWLOCK_VEHICLE_BASE: i32 = 16;

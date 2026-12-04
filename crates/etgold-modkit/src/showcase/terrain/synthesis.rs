@@ -1,18 +1,22 @@
 use glam::Vec2;
 
-use super::super::props::PropKind;
-use super::super::{IRON_VALLEY_HALF_EXTENT as HALF, IRON_VALLEY_MAX_Z, IRON_VALLEY_MIN_Z};
+use super::super::{IRON_VALLEY_MAX_Z, IRON_VALLEY_MIN_Z};
 use super::grid::{
-    FLOODPLAIN_Z, GRID_N, Grid, HQ_PLATEAU_Z, Obb, Pad, RIVER_BED_Z, RIVER_CLEARANCE, apply_pad,
-    grid_coord, mean_height_in, natural_height, river_carve_weight, river_x,
+    Crossing, FLOODPLAIN_Z, GRID_N, Grid, HQ_PLATEAU_Z, Obb, Pad, apply_pad, build_crossings,
+    grid_coord, mean_height_in, natural_height, rim_wall_mask, river_shape, watermill_site,
 };
 use super::roads::{Bridge, Road, rasterize_roads, synthesize_roads_and_bridges};
 use super::settlements::{
-    Crater, Field, Plot, SiteKind, apply_micro_terrain, place_all_plots, place_fields, sites,
+    Crater, Field, Plot, STRONGPOINT_HALF, SiteKind, Strongpoint, apply_micro_terrain,
+    place_all_plots, place_fields, place_strongpoints, sites,
 };
 
 /// Fully synthesised Iron Valley terrain and layout.
 pub(in crate::showcase) struct Terrain {
+    /// Minor fortified positions on the long hops (4–6).
+    pub(in crate::showcase) strongpoints: Vec<Strongpoint>,
+    /// Every non-bridge river crossing / bank exit.
+    pub(in crate::showcase) crossings: Vec<Crossing>,
     pub(in crate::showcase) height: Grid,
     /// Road surface influence (`1` on the carriageway, fading over the shoulder).
     pub(in crate::showcase) road: Grid,
@@ -28,6 +32,8 @@ pub(in crate::showcase) struct Terrain {
     pub(in crate::showcase) obstacles: Vec<Obb>,
     pub(in crate::showcase) fields: Vec<Field>,
     pub(in crate::showcase) craters: Vec<Crater>,
+    /// Capture-site compounds (walls, cover pieces, slots; see `showcase/compounds.rs`).
+    pub(in crate::showcase) compounds: Vec<super::super::compounds::Compound>,
 }
 
 /// Build the complete terrain, roads, bridges, and building plots.
@@ -48,6 +54,8 @@ pub(in crate::showcase) fn build_terrain() -> Terrain {
         .map(|s| {
             let target = match s.kind {
                 SiteKind::AxisHq | SiteKind::AlliesHq => HQ_PLATEAU_Z,
+                // Radar Hill's summit plateau is already flat; keep its natural crest height.
+                SiteKind::Hill => height.sample(s.center.x, s.center.y),
                 _ => mean_height_in(&height, s.center, s.half, 0.0).max(FLOODPLAIN_Z + 4.0),
             };
             Pad {
@@ -64,23 +72,76 @@ pub(in crate::showcase) fn build_terrain() -> Terrain {
         apply_pad(&mut height, &mut pad_w, pad, None);
     }
 
-    let (roads, bridges) = synthesize_roads_and_bridges(&height);
-    let (road_w, road_core, road_clear) = rasterize_roads(&roads, &mut height);
+    let (roads, bridges, shoulders) = synthesize_roads_and_bridges(&height);
+    let (road_w, road_core, road_clear) = rasterize_roads(&roads, &shoulders, &mut height);
 
     // Re-assert HQ / objective pads over road ends (roads were graded from them).
     for pad in &big_pads {
         apply_pad(&mut height, &mut pad_w, pad, Some(&road_core));
     }
 
-    // Carve the river channel down to RIVER_BED_Z (left open under bridges for the water volume).
+    // Restore the mountain wall's cliff band where pad falloffs (HQ plateaus) softened it.
     for (i, h) in height.data.iter_mut().enumerate() {
-        let t = river_carve_weight(grid_coord(i % GRID_N), grid_coord(i / GRID_N));
+        let (x, y) = (grid_coord(i % GRID_N), grid_coord(i / GRID_N));
+        let m = rim_wall_mask(x, y);
+        if m > 0.0 {
+            *h += (natural_height(x, y).max(*h) - *h) * m;
+        }
+    }
+
+    // Minor strongpoints on the longest hops, each on its own flat pad.
+    let strongpoints = place_strongpoints(&height, &road_clear);
+    for sp in &strongpoints {
+        let target = mean_height_in(&height, sp.center, STRONGPOINT_HALF, sp.yaw);
+        tracing::debug!(
+            id = sp.id,
+            name = sp.name,
+            region = sp.region_id,
+            x = sp.center.x,
+            y = sp.center.y,
+            z = target,
+            "iron_valley strongpoint pad"
+        );
+        let pad = Pad {
+            center: sp.center,
+            half: STRONGPOINT_HALF,
+            yaw: sp.yaw,
+            corner: 80.0,
+            falloff: 380.0,
+            target,
+        };
+        apply_pad(&mut height, &mut pad_w, &pad, Some(&road_core));
+    }
+
+    // Flat pad for the Millford watermill body behind its quay.
+    {
+        let (c, yaw) = watermill_site();
+        let half = Vec2::new(300.0, 300.0);
+        let body = c - Vec2::new(yaw.cos(), yaw.sin()) * 60.0;
+        let target = mean_height_in(&height, body, half, yaw).max(FLOODPLAIN_Z + 8.0);
+        let pad = Pad {
+            center: body,
+            half,
+            yaw,
+            corner: 60.0,
+            falloff: 320.0,
+            target,
+        };
+        apply_pad(&mut height, &mut pad_w, &pad, Some(&road_core));
+    }
+
+    // River channel carved down to the bed (raised under fords, shelved under bridges and at
+    // footbridge landings; left open under bridges for the water volume).
+    for (i, h) in height.data.iter_mut().enumerate() {
+        let (t, target) = river_shape(grid_coord(i % GRID_N), grid_coord(i / GRID_N));
         if t > 0.0 {
-            *h += (RIVER_BED_Z - *h) * t;
+            *h += (target - *h) * t;
         }
     }
 
     let mut terrain = Terrain {
+        strongpoints,
+        crossings: build_crossings(),
         height,
         road: road_w,
         road_core,
@@ -92,6 +153,7 @@ pub(in crate::showcase) fn build_terrain() -> Terrain {
         obstacles: Vec::new(),
         fields: Vec::new(),
         craters: Vec::new(),
+        compounds: Vec::new(),
     };
 
     // Place roadside plots and flatten in two passes so neighboring plots never tilt each other.
@@ -188,7 +250,11 @@ impl Terrain {
                     (*p - mid).length() <= (b.b - b.a).length() * 0.5 + 64.0
                 });
                 if !on_bridge {
-                    worst = worst.min(self.height.normal(p.x, p.y).z);
+                    let nz = self.height.normal(p.x, p.y).z;
+                    if nz < worst {
+                        worst = nz;
+                        tracing::debug!(road = road.name, x = p.x, y = p.y, nz, "steepest road");
+                    }
                 }
             }
         }
@@ -200,67 +266,5 @@ impl Terrain {
             .iter()
             .find(|r| r.name == name)
             .unwrap_or(&self.roads[0])
-    }
-
-    fn footprint_ok(&self, obb: &Obb, road_margin: f32, check_slope: bool) -> bool {
-        let lim = HALF - 3_500.0;
-        let mut lo = f32::INFINITY;
-        let mut hi = f32::NEG_INFINITY;
-        for p in obb.samples() {
-            if p.x.abs() > lim || p.y.abs() > lim {
-                return false;
-            }
-            if self.road_clear.sample(p.x, p.y) < road_margin {
-                return false;
-            }
-            if (p.x - river_x(p.y)).abs() < RIVER_CLEARANCE + 120.0 {
-                return false;
-            }
-            let h = self.height.sample(p.x, p.y);
-            lo = lo.min(h);
-            hi = hi.max(h);
-        }
-        if check_slope && hi - lo > 220.0 {
-            return false;
-        }
-        if self.bridges.iter().any(|b| {
-            let mid = (b.a + b.b) * 0.5;
-            (obb.c - mid).length() < (b.b - b.a).length() * 0.5 + obb.half.length() + 160.0
-        }) {
-            return false;
-        }
-        !self.plots.iter().any(|p| p.obb().overlaps(obb, 96.0))
-            && !self.obstacles.iter().any(|o| o.overlaps(obb, 64.0))
-    }
-
-    /// Place `kind` beside `road` at sample `idx` on `side` (+1 left, -1 right).
-    pub(super) fn try_roadside(
-        &mut self,
-        road: &Road,
-        idx: usize,
-        side: f32,
-        kind: PropKind,
-        setback: f32,
-        cluster: u32,
-    ) -> bool {
-        let p = road.points[idx];
-        let t = road.tangent(idx);
-        let left = t.perp();
-        let half = kind.half_footprint();
-        let center = p + left * side * (road.half_width + setback + half.y);
-        let to_road = -left * side;
-        let yaw = to_road.x.atan2(-to_road.y);
-        let obb = Obb::new(center, half, yaw);
-        if !self.footprint_ok(&obb, 40.0, true) {
-            return false;
-        }
-        self.plots.push(Plot {
-            kind,
-            center,
-            yaw_deg: yaw.to_degrees(),
-            z: 0.0,
-            cluster,
-        });
-        true
     }
 }

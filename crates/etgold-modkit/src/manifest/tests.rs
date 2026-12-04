@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use etgold_bsp::MAX_EGW_LODS_PER_INSTANCE;
 
@@ -511,4 +511,62 @@ maxs_xy = [8192.0, 8192.0]
          wall_height_max = 500.0",
         "strictly less than wall_height_max",
     );
+}
+
+#[test]
+fn parses_and_validates_world_vehicles() {
+    let ok = r#"
+[pack]
+name = "jeep_valley"
+version = 1
+
+[world]
+map = "jeep_valley"
+
+[[world.vehicles]]
+definition = "vehicles/willys_jeep.vehicle.toml"
+
+[[world.vehicles]]
+file = "src/vehicles/halftrack.vehicle.toml"
+"#;
+    let m = Manifest::parse(ok, Path::new("pack.toml")).expect("parse world vehicles");
+    let vehicles = &m.world.as_ref().expect("world").vehicles;
+    assert_eq!(vehicles.len(), 2);
+    assert_eq!(
+        vehicles[0].definition,
+        PathBuf::from("vehicles/willys_jeep.vehicle.toml")
+    );
+    assert_eq!(
+        vehicles[1].definition,
+        PathBuf::from("src/vehicles/halftrack.vehicle.toml")
+    );
+
+    for bad in [
+        "definition = \"../escape.vehicle.toml\"",
+        "definition = \"vehicles/jeep.toml\"",
+        "definition = \"vehicles/.vehicle.toml\"",
+    ] {
+        let text = format!(
+            "[pack]\nname = \"p\"\nversion = 1\n[world]\nmap = \"m\"\n\
+             [[world.vehicles]]\n{bad}\n"
+        );
+        assert!(
+            Manifest::parse(&text, Path::new("pack.toml")).is_err(),
+            "should reject: {bad}"
+        );
+    }
+
+    // Duplicate entries rejected.
+    let dup = r#"
+[pack]
+name = "p"
+version = 1
+[world]
+map = "m"
+[[world.vehicles]]
+definition = "vehicles/jeep.vehicle.toml"
+[[world.vehicles]]
+definition = "./vehicles/JEEP.vehicle.toml"
+"#;
+    assert!(Manifest::parse(dup, Path::new("pack.toml")).is_err());
 }

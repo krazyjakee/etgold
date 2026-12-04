@@ -8,7 +8,7 @@ Wolfenstein: Enemy Territory map (#138).
 **Assets.** ETGold clients always mount the stock `pak0.pk3`, so Iron Valley *references* stock
 W:ET textures, shaders, models and the sky by VFS path and ships **only original data**:
 terrain heightfields, splat maps, the command map, entity / brush layout, collision, and
-34 authored Blender static prop `.glb` pairs (LOD0 + LOD1) under
+authored Blender static prop `.glb` pairs (LOD0 + LOD1) under
 [`maps/iron_valley/props/`](./props/README.md) whose stock materials reference W:ET shaders by
 VFS name (with 100% original embedded PBR textures only where needed, such as `camo_net_canopy`,
 `tarp_cargo_stack`, and `tree_slim`). No `pak0.pk3` file (image, model or shader) is copied into
@@ -19,72 +19,138 @@ deterministically by `etgold_modkit::showcase`.
 ## Layout Overview
 
 - **World footprint:** `49,152 × 49,152` id units (`±24,576` on X and Y, ~1.5 × 1.5 km at
-  32 id units/m), inside the `±40,000` recommended ETGold World precision band.
+  32 id units/m), inside the `±40,000` recommended ETGold World precision band. Play happens
+  inside the mountain rim (see **Play-area bounds**).
 - **4×4 tiled terrain & river water:** sixteen `12,288 × 12,288` 16-bit `EHF1` tiles
   (`maps/iron_valley/tile_0.ehf` … `tile_15.ehf`, row-major from the south-west corner) at
   `193 × 193` samples (64-unit spacing, elevation `-512..+3,584`), cut from one global grid so
   borders are seamless. Domain-warped fBm rolling hills, ridged-multifractal crests, elevated HQ
-  plateaus (`Z = +580`), a steep craggy Radar Hill bastion (`Z ≈ +1,060`), Hill 214 behind the
-  Rail Depot, rocky village bluffs, a perimeter Alpine mountain rim with north/south river gorges,
-  and a meandering water-filled river (`Z = +64`, 48 seamless `CONTENTS_WATER` brushes textured
-  with `textures/liquids_sd/siwa_water`) flowing north–south through the middle.
+  plateaus (`Z = +580`), a steep craggy Radar Hill bastion, Hill 214 behind the Rail Depot,
+  rocky village bluffs, a perimeter Alpine mountain rim with north/south river gorges, and a
+  meandering water-filled river (`Z = +64`, `CONTENTS_WATER` brushes textured with
+  `textures/liquids_sd/siwa_water`) flowing north–south through the middle.
 - **Roads:** a central highway linking both HQs through Millford, north and south roads through
-  the villages and farms, four village lanes, a curving switchback track up Radar Hill, and a
-  spur into the Rail Depot. Road profiles are smoothed and grade-limited (`<= 15%`; terrain
-  normal `z >= 0.98` along every centre line) with flat carriageways blended into the terrain.
-  Three concrete bridges (deck, parapets, centre pier plunging into the river) span the water.
-- **9 territories / 16 links:**
+  the villages and farms, village lanes, a switchback track up Radar Hill and a spur into the
+  Rail Depot. Road profiles are smoothed and grade-limited (`<= 15%`) with flat carriageways.
+- **River crossings** (`showcase/river.rs`): three concrete road bridges (the Millford span is a
+  destructible objective), two permanent timber footbridges, a walkable weir crest, three
+  wadeable fords on gravel bars, a wrecked rail bridge below the Rail Depot, graded pebble
+  beaches as bank exits, towpath ledges under the road bridges, and engineer-built assault
+  footbridges.
+- **Fieldcraft** (`showcase/fieldcraft.rs`): the open valley floor is broken into
+  `1,500–3,000`-unit "rooms" by a jittered parcel lattice. Each parcel is a wood with crisp
+  edges and a bush skirt or a field room bounded by hedgerows (`hedgerow` / `hedgerow_gap`,
+  sight-blocking), dry-stone walls or tree belts, every run followed by a vehicle-sized gap.
+  Field rooms get copses, haystacks, ruined walls, log piles and boulders as cover.
+- **9 territories / 12 links.** Millford is reached only through the villages and farms;
+  Radar Hill and the Rail Depot are optional outer flank chains:
 
-  | Territory | Centre (x, y) | Contents |
-  |-----------|---------------|----------|
-  | `axis_hq` (Axis HQ) | `(-19,456, 0)` | elevated plateau, 4 concrete `hq_garage` motor shelters, radio mast, camo canopies, rear timber palisade, bunkers, watchtowers, 64 `team_CTF_redspawn`, 3 tank + 3 truck pads |
-  | `westbrook` | `(-11,200, 8,600)` | church + 8 village buildings around square, capture point A (`r=440`), 12 forward spawns |
-  | `kesselfeld` | `(-11,400, -8,400)` | farmhouse, barns, orchard, fenced plowed fields, capture point A (`r=420`), 12 forward spawns |
-  | `radar_hill` | `(2,800, 15,400)` | craggy summit bunkers, watchtowers, giant `radar_dish_large` + `radio_mast`, camo canopies, capture point A (`r=460`), 12 forward spawns |
-  | `millford` | `(-960, 200)` / `(1,489, -200)` | two-bank bridgehead town, square crates/signposts, points A & B (`r=420`), 24 forward spawns |
-  | `rail_depot` | `(-4,000, -15,400)` | gravel yard beside south bend, warehouses, freight-loaded platform, twin `rail_track` sidings with buffer stops, boxcars, gondolas & flatcar, timber palisade, bunker, towers, radio mast, capture point A (`r=480`), 11 forward spawns |
-  | `hollow_farm` | `(11,400, 8,400)` | farmhouse, barns, orchard, fenced plowed fields, capture point A (`r=420`), 12 forward spawns |
-  | `eastvale` | `(11,200, -8,600)` | church + 8 village buildings around square, capture point A (`r=440`), 12 forward spawns |
-  | `allies_hq` (Allies HQ) | `(19,456, 0)` | elevated plateau, 4 concrete `hq_garage` motor shelters, radio mast, camo canopies, rear timber palisade, bunkers, watchtowers, 64 `team_CTF_bluespawn`, 3 tank + 3 truck pads |
+  | Territory | Capture point(s) | Compound |
+  |-----------|------------------|----------|
+  | `axis_hq` (Axis HQ) | – | elevated plateau: 4 `hq_garage` motor pools, 2 front bunkers, watchtowers, radio mast, camo canopies, rear palisade, revetted vehicle lanes, dragon's-teeth line |
+  | `westbrook` (Westbrook Village) | A, `r=440` | walled churchyard, village houses, garden walls and alleys |
+  | `kesselfeld` (Kesselfeld Farm) | A, `r=420` | manor-farm courtyard, farmhouse, barns, orchard, fenced fields |
+  | `radar_hill` (Radar Hill) | A, `r=460` | summit bunker complex: concrete revetments around the radar dish, outer parapet ring, three bunkers, watchtowers, radio mast |
+  | `millford` (Millford Crossing) | A (west bank) and B (east bank), `r=420` | two-bank river town: the watermill yard west, customs yard east, the destructible highway bridge between them |
+  | `rail_depot` (Rail Depot) | A, `r=480` | depot yard: warehouses, loading platform, twin sidings with rolling stock, palisade, fuel pumps |
+  | `hollow_farm` (Hollow Farm) | A, `r=420` | manor-farm courtyard, farmhouse, barns, orchard |
+  | `eastvale` (Eastvale Village) | A, `r=440` | walled churchyard, village houses, garden walls |
+  | `allies_hq` (Allied HQ) | – | mirror of the Axis HQ |
 
-  Links: each HQ ↔ its village, farm and `millford`; every village / farm ↔ `millford`;
-  `radar_hill` ↔ `westbrook`, `hollow_farm`, `millford`; `rail_depot` ↔ `kesselfeld`,
-  `eastvale`, `millford`.
-- **Spawns:** 64 per team on each HQ plateau, 11–12 tactical off-road covered
-  `info_player_deathmatch` forward spawns flanking every capture site (95 total across the 7
-  contested sectors, all clear of roads, buildings and water and strictly inside their owning
-  territory AABBs), plus an intermission camera overlooking Millford Crossing.
-- **Props:** All 34 authored Blender prop archetypes under [`maps/iron_valley/props/`](./props/README.md)
-  (LOD0 + LOD1) are bundled and placed across the valley: ~2,600 trees (`tree_tall`, `tree_wide`,
-  `tree_round`, `tree_large`, `tree_slim`), ~600 boulders (`rock_boulder`, `rock_slab`, `rock_mossy`),
-  ~600 bushes (`bush_round`, `bush_low`), enterable buildings (`house`, `cottage`, `farmhouse`,
-  `barn`, `warehouse`, `church`, `hq_garage`), fortifications (`bunker`, `watchtower`,
-  `radar_dish_large`, `radio_mast`, `camo_net_canopy`, `timber_palisade`), Rail Depot rolling stock
-  and tracks (`rail_track`, `rail_buffer_stop`, `rail_boxcar`, `rail_gondola`, `rail_flatcar`), and
-  military/rural dressing (`tarp_cargo_stack`, `supply_crate`, `fuel_drum`, `road_signpost`,
-  `timber_log_pile`, `wooden_fence`). Every authored prop references its `_lod1.glb` via
-  `lod_models`; buildings and boxcars are HLOD-clustered per site and marked `gameplay_occluder`.
-- **Set dressing (stock models):** `miltary_trim/sandbag1_45.md3` sandbag walls,
-  `dragon_teeth_wils.md3` lines, `supplystands/stand_ammo` / `stand_health`, and portable
-  `portable_radar_sd` field stations at both HQs, `barbwire.mdc` and `pak75_sd/pak75.md3` at the
-  bunkers, `debris/rubble*` / `brick6` against village walls, `furniture/barrel/barrel_a.mdc`,
-  `spool_sd/spool.md3` and burnt-out `blitz_sd/blitzbody_damaged` lorries in farm and depot yards.
-- **Terrain textures:** stock temperate set aligned with the Iron Valley concept art, by name:
-  `temperate_sd/dirt3` (plowed soil, road shoulders, earthy riverbanks), `grass_dense1` (meadows
-  and pastures), `rock_grayvar` (craggy cliffs on Radar Hill, HQ bluffs, Westbrook ridge and the
-  mountain rim) and `rock_graynoise` (pale gravel roads, village squares, HQ / Rail Depot yards
-  and pebbly river shingle), blended by original per-tile RGBA splat maps
-  (`maps/iron_valley/splat_N.tga`, channels in `material_layers` order: dirt, grass, rock,
-  gravel). A `1024²` hill-shaded command map (`levelshots/iron_valley_cc.tga`, north up, aligned
-  to the world bounds) is generated in the same palette.
+  Links: `axis_hq`–`westbrook`, `axis_hq`–`kesselfeld`, `westbrook`–`radar_hill`,
+  `westbrook`–`millford`, `kesselfeld`–`rail_depot`, `kesselfeld`–`millford`,
+  `radar_hill`–`hollow_farm`, `rail_depot`–`eastvale`, `millford`–`hollow_farm`,
+  `millford`–`eastvale`, `hollow_farm`–`allies_hq`, `eastvale`–`allies_hq`.
+
+  Each compound (`showcase/compounds.rs`) has an inner ring (churchyard, courtyard, mill yard,
+  customs yard, depot yard or radar revetments) around a capture point set off the carriageway,
+  an outer ring of building backs, garden walls and palisades with vehicle and footpath gates,
+  a dozen or more pieces of hard cover around the capture point, and furnished interiors.
+- **Small-population layout:** `radar_hill` and `rail_depot`, their four links and their capture
+  points carry `min_players "40"`. Below 40 players at match start they drop out of the lattice,
+  so small servers fight over the 7-region core (HQ – village/farm – Millford).
+- **Strongpoints:** six minor fortified positions on the long hops (Lindenhöhe Outpost,
+  Feldkreuz Strongpoint, Hohlweg Bunker, Eastvale Knoll, North Bridgehead, Rail Cutting), each on
+  a flat pad facing its threat axis, with a sandbag arc and wings, an MG42 behind the bags and a
+  health + supply cabinet pair at the rear (owned by the region's holder).
+- **Props:** the authored Blender prop archetypes under [`maps/iron_valley/props/`](./props/README.md)
+  (LOD0 + LOD1) are placed across the valley: thousands of trees, bushes, ferns, reeds, rocks
+  and fallen logs, enterable buildings (`house`, `cottage`, `farmhouse`, `barn`, `warehouse`,
+  `church`, `hq_garage`, `watermill`), fortifications (`bunker`, `watchtower`, `radio_mast`,
+  `camo_net_canopy`, `timber_palisade`), hedgerows, Rail Depot rolling stock and tracks, and
+  military / rural dressing (`tarp_cargo_stack`, `supply_crate`, `fuel_drum`, `road_signpost`,
+  `timber_log_pile`, `wooden_fence`, `haystack`, `stone_wall_ruined`). Buildings and boxcars
+  are HLOD-clustered per site and marked `gameplay_occluder`.
+- **Set dressing (stock models):** `sandbag1_45.md3` walls, `dragon_teeth_wils.md3` lines,
+  `supplystands/stand_ammo` / `stand_health` at every cabinet, `portable_radar_sd` field stations
+  at both HQs, `barbwire.mdc` and `pak75_sd/pak75.md3` at bunkers, `debris/rubble*` / `brick6`,
+  `barrel_a.mdc`, `spool_sd/spool.md3` and burnt-out `blitz_sd/blitzbody_damaged` lorries, plus
+  stock furniture in the compound interiors.
+- **Terrain textures:** stock temperate layers by name (`temperate_sd/dirt3`,
+  `temperate_sd/grass_dense1`, the `rocks_sd/rock_temperate2_big` alpine rock and
+  `temperate_sd/rock_graynoise` gravel), blended by original per-tile RGBA splat maps
+  (`maps/iron_valley/splat_N.tga`). A `1024²` hill-shaded command map
+  (`levelshots/iron_valley_cc.tga`, north up) is generated in the same palette.
 - **Ground grass:** five GPU grass layers (meadow, verge, dry tussock, woodland undergrowth,
-  riverbank sedge) on stock `models/foliage/grassfoliage*` cards,
-  authored as data in [`grass.toml`](grass.toml) using the public `[[world.grass]]` schema
-  (terrain materials picked by name) plus a generated world grass mask
-  (`maps/iron_valley/grass_map.tga`: growth, verge, moisture).
-- **Sky and sun:** worldspawn `"sky" "textures/skies/sd_batterysky"` (Battery's cloud dome over
-  the Würzburg farbox), drawn by the client's Q3 sky renderer; an afternoon sun from the
-  north-west in the sky's `q3map_sun` colour.
+  riverbank sedge) on stock `models/foliage/grassfoliage*` cards, authored as data in
+  [`grass.toml`](grass.toml) (`[[world.grass]]` schema) plus a generated grass mask
+  (`maps/iron_valley/grass_map.tga`).
+
+## Gameplay entities
+
+Everything below is laid out by `showcase/objectives.rs` from the terrain and the compound
+slots, never from fixed world coordinates (keys: `docs/modding/world-authoring.md` §9).
+
+- **HQ spawns (64 per team):** `team_CTF_redspawn` / `team_CTF_bluespawn` in three kinds of
+  cover: two rows of three inside each of the four motor-pool garage bays (24), eight behind
+  each front bunker's blast shield (16) and two sandbagged spawn lines either side of the
+  highway (24), each line with a stacked sandbag wall in front, a side wall, a supply dump and
+  a health + supply cabinet pair (`team` = the HQ's team) on its highway side.
+- **HQ guns and vehicles:** two team-locked `misc_mg42`s behind the front sandbag nests flanking
+  the highway gate; 3 tanks and 3 transport trucks on the revetted vehicle lanes and 3
+  `light_car` pads per team.
+- **Forward spawns:** `info_player_deathmatch` in 2–3 groups of 4–6 per capture point,
+  800–1,200u from it (never inside the capture radius), inside the owning region, off roads and
+  out of buildings. Every group is sheltered by terrain or a building towards the capture point,
+  or gets a stacked sandbag wall in front of it. They belong to whoever owns the region; in
+  villages, farms and Millford they also need that region's command post to be built.
+- **Objectives (`egw_objective`, all `team "owner"`, rebuildable):**
+  - `radar_dish`: the Radar Hill dish (`radar_dish_large.glb`, wrecked
+    `radar_dish_large_destroyed.glb`), destructible, effect `radar_intel` (the holder sees
+    enemies in regions next to its own on the command map while the dish stands).
+  - `depot_fuel`: the Rail Depot fuel pumps (`depot_fuel_pumps.glb` / `_destroyed`), effect
+    `vehicle_depot`. They gate the depot's region-owned tank and light car pads
+    (`objective_id "depot_fuel"`).
+  - `cp_<site>`: a constructible `command_post` (`command_post.glb`, unbuilt
+    `command_post_unbuilt.glb`) in Westbrook, Kesselfeld, Hollow Farm, Eastvale and on both
+    Millford banks.
+  - `millford_bridge`: the central highway bridge span, effect `bridge` (see `river.rs`).
+  Radar Hill and Rail Depot objectives carry the flank sectors' `min_players "40"`.
+- **MG42s:** 1–2 per compound at the compound's MG nests, one per strongpoint, two per HQ
+  (21 in total, under the 48-gun cap).
+- **Cabinets:** `misc_cabinet_health` / `misc_cabinet_supply` pairs at the HQs, strongpoints,
+  Millford, the Rail Depot and the compound cabinet slots; each has its stock supply stand.
+- **Region-owned vehicles:** a `light_car` pad (`team "owner"` + `region_id`) on the road verge
+  of every non-HQ sector (one per Millford bank); the Rail Depot's pads are the fuel-gated tank
+  and light car. Trucks stay at the HQs.
+- **Intermission camera** overlooking Millford Crossing.
+
+## Play-area bounds, sky and atmosphere
+
+- **Bounds:** worldspawn `egw_bounds_mode "both"` with `egw_bounds_mins` / `egw_bounds_maxs` set
+  to the playable rectangle inside the mountain rim (widened to keep both HQ plateaus inside)
+  and `egw_bounds_return_secs "10"`: leave it and you have 10 s to return. Invisible
+  `CONTENTS_PLAYERCLIP` walls stand 1,024u further out, so nobody walks the rim crest to the
+  world edge.
+- **Sky:** worldspawn `"sky" "textures/fueldump/fueldumpsky"`, Fuel Dump's broken grey-white
+  cloud dome from pak0, drawn by the client's Q3 sky renderer. The sun matches the shader's
+  `q3map_sun 1 .95 .9 200 210 28` (south-south-west, 28° up) with a cool sky ambient. (Battery's
+  `sd_batterysky`, used before, is a flat grey overcast by design: an 8×8 grey farbox under a
+  uniformly grey cloud layer with a 0.4 grey zenith mask and an 8° sun, so it could not match a
+  lit afternoon.)
+- **Haze:** no `egw_no_fog`, so the client's aerial-perspective haze
+  (`render/egw_world/atmosphere.rs`) fades distant ridges to blue-grey and the valley's scale
+  reads; a server `sv_fogDist` still overrides it.
 
 ## Buildings and `col_*` collision
 
@@ -124,8 +190,8 @@ non-solid.
 procedurally generated world (`etgold_modkit::showcase::compile_iron_valley`) and writes
 `iron_valley.pk3` containing `maps/iron_valley.egw`, `maps/iron_valley.egwsurf`, the 16
 `tile_*.ehf` heightfields and `splat_*.tga` maps, the command map,
-`scripts/iron_valley.arena`, vehicle `.glb` models and all generated prop `.glb` models
-(~8 MB, ~3 s). The client needs the stock `pak0.pk3` mounted to draw it:
+`scripts/iron_valley.arena`, vehicle `.glb` models and definitions
+(`vehicles/light_car.vehicle.toml`) and all prop `.glb` models (~21 MB, a few seconds). The client needs the stock `pak0.pk3` mounted to draw it:
 
 ```bash
 cargo run -p etgold-modkit -- build maps/iron_valley --out dist/mods
@@ -152,6 +218,6 @@ scripts/build_mod_packs.sh dist/mods
 3. Connect with `etgold-client` (`connect 127.0.0.1`). Legacy W:ET / ET:Legacy clients attempting
    to join a Native 128-player server receive the configured `etgold_required_message` directing
    them to `https://etgold.app`.
-4. In game, press `+activate` (default `F`) near a tank or transport truck to board, keys `1`–`7`
-   (or `seat <N>`) to switch seats, `RMB` (`weapalt`) to toggle gunner optic / cab view, and
+4. In game, press `+activate` (default `F`) near a tank, transport truck or light car to board,
+   keys `1`–`7` (or `seat <N>`) to switch seats, `RMB` (`weapalt`) to toggle gunner optic / cab view, and
    `Space` / `C` for handbrake.

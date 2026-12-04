@@ -3,10 +3,9 @@ use glam::Vec2;
 use super::super::IRON_VALLEY_HALF_EXTENT as HALF;
 use super::super::props::PropKind;
 use super::grid::{
-    CELL, GRID_N, Obb, RADAR_HILL_CENTER, RIVER_WATER_Z, for_each_cell_in, grid_coord,
-    gully_weight, river_carve_weight, river_x,
+    CELL, GRID_N, Grid, Obb, PLAYABLE_HALF, RADAR_HILL_CENTER, RIVER_WATER_Z, for_each_cell_in,
+    grid_coord, gully_weight, river_carve_weight, river_x,
 };
-use super::roads::ROAD_STEP;
 use super::synthesis::Terrain;
 use crate::noise::{SplitMix64, smoothstep};
 
@@ -61,14 +60,14 @@ pub(in crate::showcase) fn sites() -> Vec<Site> {
         site(
             "westbrook",
             SiteKind::Village,
-            Vec2::new(-11_200.0, 8_600.0),
+            Vec2::new(-10_400.0, 9_000.0),
             Vec2::new(680.0, 560.0),
             720.0,
         ),
         site(
             "kesselfeld",
             SiteKind::Farm,
-            Vec2::new(-11_400.0, -8_400.0),
+            Vec2::new(-13_000.0, -5_400.0),
             Vec2::new(600.0, 500.0),
             700.0,
         ),
@@ -89,14 +88,14 @@ pub(in crate::showcase) fn sites() -> Vec<Site> {
         site(
             "hollow_farm",
             SiteKind::Farm,
-            Vec2::new(11_400.0, 8_400.0),
+            Vec2::new(12_800.0, 8_000.0),
             Vec2::new(600.0, 500.0),
             700.0,
         ),
         site(
             "eastvale",
             SiteKind::Village,
-            Vec2::new(11_200.0, -8_600.0),
+            Vec2::new(10_600.0, -7_000.0),
             Vec2::new(680.0, 560.0),
             720.0,
         ),
@@ -104,13 +103,13 @@ pub(in crate::showcase) fn sites() -> Vec<Site> {
             "radar_hill",
             SiteKind::Hill,
             RADAR_HILL_CENTER,
-            Vec2::new(820.0, 820.0),
-            720.0,
+            Vec2::new(900.0, 860.0),
+            200.0,
         ),
         site(
             "rail_depot",
             SiteKind::Depot,
-            Vec2::new(-4_000.0, -15_400.0),
+            Vec2::new(-4_000.0, -15_000.0),
             Vec2::new(1_550.0, 1_100.0),
             850.0,
         ),
@@ -159,62 +158,169 @@ pub(in crate::showcase) struct Crater {
     pub(in crate::showcase) depth: f32,
 }
 
-type VillageProgramme = (&'static str, &'static str, PropKind, Vec<PropKind>, u32);
+/// Minor fortified position on a long hop between capture sites (flat pad, dressed by M5).
+#[derive(Debug, Clone)]
+pub(in crate::showcase) struct Strongpoint {
+    pub(in crate::showcase) id: &'static str,
+    pub(in crate::showcase) name: &'static str,
+    pub(in crate::showcase) center: Vec2,
+    /// Facing (radians, world XY) towards the expected threat axis.
+    pub(in crate::showcase) yaw: f32,
+    pub(in crate::showcase) region_id: &'static str,
+}
 
-fn village_programmes() -> Vec<VillageProgramme> {
-    use PropKind::{Barn, Church, Cottage, Farmhouse, House, Warehouse};
-    vec![
-        (
-            "westbrook",
-            "north_road",
-            Church,
-            vec![
-                House, Cottage, House, Farmhouse, Barn, Cottage, House, Cottage,
-            ],
-            2,
-        ),
-        (
-            "eastvale",
-            "south_road",
-            Church,
-            vec![
-                House, Cottage, House, Farmhouse, Barn, Cottage, House, Cottage,
-            ],
-            7,
-        ),
-        (
-            "kesselfeld",
-            "south_road",
-            Farmhouse,
-            vec![Barn, Barn, Cottage, Warehouse, Cottage],
-            3,
-        ),
-        (
-            "hollow_farm",
-            "north_road",
-            Farmhouse,
-            vec![Barn, Barn, Cottage, Warehouse, Cottage],
-            6,
-        ),
-        (
-            "millford_w",
-            "highway",
-            Church,
-            vec![House, House, Cottage, House, Farmhouse, House, Cottage],
-            4,
-        ),
-        (
-            "millford_e",
-            "highway",
-            Warehouse,
-            vec![House, Cottage, House, House, Barn, Cottage],
-            5,
-        ),
-    ]
+/// Designed minor strongpoints on the longest hops between capture sites:
+/// `(id, name, link site a, link site b, fraction along a -> b)`. Each is pushed off the road and
+/// the river onto the nearest flat ground and gets its own flattened pad.
+const STRONGPOINT_SPECS: [(&str, &str, &str, &str, f32); 6] = [
+    (
+        "sp_lindenhoehe",
+        "Lindenhöhe Outpost",
+        "westbrook",
+        "millford_w",
+        0.5,
+    ),
+    (
+        "sp_feldkreuz",
+        "Feldkreuz Strongpoint",
+        "kesselfeld",
+        "millford_w",
+        0.5,
+    ),
+    (
+        "sp_hohlweg",
+        "Hohlweg Bunker",
+        "hollow_farm",
+        "millford_e",
+        0.5,
+    ),
+    (
+        "sp_eastvale_knoll",
+        "Eastvale Knoll",
+        "eastvale",
+        "millford_e",
+        0.5,
+    ),
+    (
+        "sp_north_bridgehead",
+        "North Bridgehead",
+        "westbrook",
+        "radar_hill",
+        0.53,
+    ),
+    (
+        "sp_rail_cutting",
+        "Rail Cutting",
+        "rail_depot",
+        "eastvale",
+        0.48,
+    ),
+];
+/// Half extents of a strongpoint's flat pad (local X along its facing).
+pub(in crate::showcase) const STRONGPOINT_HALF: Vec2 = Vec2::new(380.0, 300.0);
+
+/// Territory region that owns a site (`millford_w` / `millford_e` belong to `millford`).
+fn site_region(site_id: &str) -> &'static str {
+    match site_id {
+        "millford_w" | "millford_e" => "millford",
+        id => super::super::TERRITORIES
+            .iter()
+            .find(|(rid, ..)| *rid == id)
+            .map_or("millford", |(rid, ..)| *rid),
+    }
+}
+
+/// Territory region whose AABB contains `p`.
+fn region_at(p: Vec2) -> Option<&'static str> {
+    super::super::TERRITORIES
+        .iter()
+        .find(|(_, _, lo, hi, _)| p.x >= lo[0] && p.x <= hi[0] && p.y >= lo[1] && p.y <= hi[1])
+        .map(|(id, ..)| *id)
+}
+
+pub(super) fn place_strongpoints(height: &Grid, road_clear: &Grid) -> Vec<Strongpoint> {
+    let all_sites = sites();
+    let mut out: Vec<Strongpoint> = Vec::new();
+    for (id, name, a, b, frac) in STRONGPOINT_SPECS {
+        let (pa, pb) = (site(a).center, site(b).center);
+        let nominal = pa + (pb - pa) * frac;
+        let link_yaw = {
+            let d = (pb - pa).normalize_or(Vec2::X);
+            d.y.atan2(d.x)
+        };
+        let lim = PLAYABLE_HALF - 1_400.0;
+        let mut best: Option<(f32, Vec2)> = None;
+        for ring in 0..10usize {
+            let count = (ring * 6).max(1);
+            for k in 0..count {
+                let ang = k as f32 / count as f32 * std::f32::consts::TAU + ring as f32 * 0.37;
+                let c = nominal + Vec2::new(ang.cos(), ang.sin()) * (ring as f32 * 180.0);
+                let obb = Obb::new(c, STRONGPOINT_HALF + Vec2::splat(90.0), link_yaw);
+                let samples = obb.samples();
+                if samples.iter().any(|p| {
+                    p.x.abs() > lim
+                        || p.y.abs() > lim
+                        || road_clear.sample(p.x, p.y) < 240.0
+                        || (p.x - river_x(p.y)).abs() < 1_500.0
+                }) {
+                    continue;
+                }
+                if all_sites
+                    .iter()
+                    .any(|s| (s.center - c).length() < s.half.length() + s.falloff + 700.0)
+                    || out.iter().any(|o| (o.center - c).length() < 2_000.0)
+                {
+                    continue;
+                }
+                let (lo, hi) = samples.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| {
+                    let h = height.sample(p.x, p.y);
+                    (lo.min(h), hi.max(h))
+                });
+                if hi - lo > 220.0 {
+                    continue;
+                }
+                let score = ring as f32 * 180.0 + (hi - lo) * 5.0;
+                if best.is_none_or(|(s, _)| score < s) {
+                    best = Some((score, c));
+                }
+            }
+        }
+        let Some((_, center)) = best else {
+            tracing::warn!(
+                strongpoint = id,
+                "iron_valley: no flat ground for strongpoint"
+            );
+            continue;
+        };
+        let region_id = region_at(center).unwrap_or_else(|| {
+            if (center - pa).length() <= (center - pb).length() {
+                site_region(a)
+            } else {
+                site_region(b)
+            }
+        });
+        // Face the link end held by the other side of this region (the expected threat axis).
+        let threat = if site_region(a) == region_id { pb } else { pa };
+        let to = (threat - center).normalize_or(Vec2::X);
+        tracing::debug!(
+            strongpoint = id,
+            x = center.x,
+            y = center.y,
+            region = region_id,
+            "iron_valley strongpoint"
+        );
+        out.push(Strongpoint {
+            id,
+            name,
+            center,
+            yaw: to.y.atan2(to.x),
+            region_id,
+        });
+    }
+    out
 }
 
 pub(super) fn place_all_plots(t: &mut Terrain) {
-    let mut rng = SplitMix64::new(0x1ab5_0f1e);
     for (team_sign, cluster) in [(-1.0f32, 0u32), (1.0, 8)] {
         let cx = team_sign * HQ_X;
         let face = -team_sign;
@@ -256,115 +362,12 @@ pub(super) fn place_all_plots(t: &mut Terrain) {
     }
     t.obstacles.extend(hq_revetments());
 
-    let radar = site("radar_hill").center;
-    for (dx, dy, kind, yaw) in [
-        (-420.0, -180.0, PropKind::Bunker, 15.0),
-        (420.0, -210.0, PropKind::Bunker, -20.0),
-        (-680.0, 220.0, PropKind::Watchtower, 0.0),
-        (680.0, 200.0, PropKind::Watchtower, 0.0),
-        (0.0, 220.0, PropKind::RadarDishLarge, 245.0),
-        (250.0, 250.0, PropKind::RadioMast, 0.0),
-        (-520.0, 420.0, PropKind::CamoNetCanopy, -35.0),
-        (590.0, -20.0, PropKind::CamoNetCanopy, 180.0),
-        (-160.0, -640.0, PropKind::Sandbags, 0.0),
-        (160.0, -640.0, PropKind::Sandbags, 0.0),
-        (-660.0, -260.0, PropKind::Sandbags, 90.0),
-        (660.0, -260.0, PropKind::Sandbags, 90.0),
-    ] {
-        t.plots.push(Plot {
-            kind,
-            center: radar + Vec2::new(dx, dy),
-            yaw_deg: yaw,
-            z: 0.0,
-            cluster: 1,
-        });
-    }
-
-    let depot = site("rail_depot").center;
-    for (dx, dy, kind, yaw) in [
-        (-860.0, -520.0, PropKind::Warehouse, 90.0),
-        (-860.0, 460.0, PropKind::Warehouse, 90.0),
-        (-80.0, 820.0, PropKind::Warehouse, 0.0),
-        (-1_260.0, -30.0, PropKind::Bunker, 90.0),
-        (-1_360.0, -860.0, PropKind::Watchtower, 0.0),
-        (1_160.0, 840.0, PropKind::Watchtower, 0.0),
-        (-1_340.0, 380.0, PropKind::RadioMast, 0.0),
-        (-240.0, -960.0, PropKind::CamoNetCanopy, 90.0),
-        (-960.0, -20.0, PropKind::Sandbags, 90.0),
-    ] {
-        t.plots.push(Plot {
-            kind,
-            center: depot + Vec2::new(dx, dy),
-            yaw_deg: yaw,
-            z: 0.0,
-            cluster: 9,
-        });
-    }
     t.obstacles.push(depot_platform());
     t.obstacles.extend(depot_rail_tracks());
 
-    for (site_id, road_name, landmark, others, cluster) in village_programmes() {
-        let before = t.plots.len();
-        let wanted = others.len() + 1;
-        let road = t.road(road_name).clone();
-        let s = site(site_id);
-        let k0 = road.closest(s.center);
-        let n = road.points.len();
-        let step = |k: usize, dir: i64, by: f32| -> usize {
-            let delta = (by / ROAD_STEP).round() as i64 * dir;
-            (k as i64 + delta).clamp(0, n as i64 - 1) as usize
-        };
-        let land_side = match site_id {
-            "millford_w" | "westbrook" | "hollow_farm" => 1.0,
-            "millford_e" | "eastvale" | "kesselfeld" => -1.0,
-            _ => {
-                if rng.next_f32() < 0.5 {
-                    1.0
-                } else {
-                    -1.0
-                }
-            }
-        };
-        let mut placed = false;
-        for tries in 0..8 {
-            let k = step(k0, if tries % 2 == 0 { 1 } else { -1 }, tries as f32 * 96.0);
-            if t.try_roadside(&road, k, land_side, landmark, 160.0, cluster) {
-                placed = true;
-                break;
-            }
-        }
-        if !placed {
-            let _ = t.try_roadside(&road, k0, -land_side, landmark, 160.0, cluster);
-        }
-        let start = (s.half.x * 0.55).max(260.0);
-        let max_along = 2_800.0;
-        let mut cursors = [[start; 2]; 2];
-        'kinds: for (bi, &kind) in others.iter().enumerate() {
-            let width = kind.half_footprint().x;
-            for attempt in 0..4 {
-                let slot = (bi + attempt) % 4;
-                let (side_idx, dir_idx) = (slot % 2, slot / 2);
-                let side = if side_idx == 0 { 1.0 } else { -1.0 };
-                let dir = if dir_idx == 0 { 1 } else { -1 };
-                while cursors[side_idx][dir_idx] + 2.0 * width < max_along {
-                    let along = cursors[side_idx][dir_idx] + width;
-                    let k = step(k0, dir, along);
-                    let setback = rng.range(95.0, 210.0);
-                    if t.try_roadside(&road, k, side, kind, setback, cluster) {
-                        cursors[side_idx][dir_idx] = along + width + rng.range(110.0, 240.0);
-                        continue 'kinds;
-                    }
-                    cursors[side_idx][dir_idx] += 140.0;
-                }
-            }
-        }
-        tracing::debug!(
-            site = site_id,
-            placed = t.plots.len() - before,
-            wanted,
-            "iron_valley village plots"
-        );
-    }
+    // Capture-site compounds: Radar Hill bunker ring, Rail Depot yard, villages, farms and
+    // Millford (buildings, walls and cover; see `showcase/compounds.rs`).
+    super::super::compounds::place_compounds(t);
 }
 
 /// Concrete revetment walls behind each HQ's tank and truck pads (world brushes).

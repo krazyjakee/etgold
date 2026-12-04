@@ -34,6 +34,7 @@ pub mod systeminfo;
 pub mod territory;
 pub mod transport;
 pub mod vehicle;
+pub mod vehicle_defs;
 
 pub use address::{AddressFamily, PORT_SERVER, ServerTarget, resolve_server_address};
 pub use agent::{PRODUCT_LABEL, UserAgent};
@@ -166,9 +167,18 @@ pub use transport::{
     SERVER_SEND_BUFFER_SIZE, UdpTransport, UdpTransportConfig,
 };
 pub use vehicle::{
-    EF_VEHICLE_SEATED, ET_VEHICLE, PlayerVehicleSeat, SEAT_EMPTY_OCCUPANT,
-    VEHICLE_FLAG_CANNON_FIRING, VEHICLE_FLAG_DESTROYED, VEHICLE_FLAG_MG_FIRING,
-    VEHICLE_FLAG_MG_OVERHEATED, VIEWLOCK_VEHICLE_BASE, VehicleNetState, WIRE_MAX_VEHICLE_SEATS,
-    decode_entity_vehicle_seat, decode_player_vehicle_seat, encode_entity_vehicle_seat,
-    encode_player_vehicle_seat,
+    EF_VEHICLE_SEATED, ET_VEHICLE, NATIVE_ORIENTED_BOX_DENSITY, PlayerVehicleSeat,
+    SEAT_EMPTY_OCCUPANT, VEHICLE_FLAG_CANNON_FIRING, VEHICLE_FLAG_DESTROYED,
+    VEHICLE_FLAG_MG_FIRING, VEHICLE_FLAG_MG_OVERHEATED, VIEWLOCK_VEHICLE_BASE, VehicleNetState,
+    WIRE_MAX_VEHICLE_SEATS, decode_entity_vehicle_seat, decode_player_vehicle_seat,
+    encode_entity_vehicle_seat, encode_player_vehicle_seat,
+};
+pub use vehicle_defs::{
+    CS_VEHICLE_DEFS_BASE, CS_VEHICLE_DEFS_END, MAX_VEHICLE_DEF_CONFIGSTRING_BYTES,
+    MAX_VEHICLE_DEF_CS_SLOTS, MAX_WIRE_VEHICLE_DEFS, VEHICLE_DEF_WIRE_PREFIX, VehicleDefWireEntry,
+    VehicleDefWireError, WIRE_VEHICLE_DEF_TANK, WIRE_VEHICLE_DEF_TRANSPORT_TRUCK,
+    decode_entity_vehicle_def_id, decode_vehicle_def_configstrings, encode_entity_vehicle_def_id,
+    encode_vehicle_def_configstrings, is_vehicle_def_configstring, parse_vehicle_def_configstring,
+    vehicle_def_id_from_modelindex, vehicle_def_id_from_wire_u8, vehicle_def_id_to_modelindex,
+    vehicle_def_id_to_wire_u8,
 };

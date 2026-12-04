@@ -316,6 +316,8 @@ pub struct BotWorldContext<'a> {
     pub pickups: &'a [WorldPickup],
     pub armed_dynamite: &'a [ArmedDynamite],
     pub team_landmines: (usize, usize),
+    /// `.egw` map objectives engineers can build or destroy (S2).
+    pub map_objectives: &'a [crate::objectives::BotMapObjective],
 }
 
 /// Per-bot action emitted by [`super::BotRuntime::step_tick`] for [`crate::DedicatedServer`] to

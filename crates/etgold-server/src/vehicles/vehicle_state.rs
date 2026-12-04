@@ -1,13 +1,20 @@
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
-use etgold_net::{EntityState, NATIVE_MAX_CLIENTS, VehicleNetState, WIRE_MAX_VEHICLE_SEATS};
+use etgold_net::{
+    EntityState, NATIVE_MAX_CLIENTS, VehicleNetState, WIRE_MAX_VEHICLE_SEATS,
+    encode_entity_vehicle_def_id, vehicle_def_id_to_wire_u8,
+};
 use etgold_physics::{
-    CONTENTS_SOLID, CollisionWorld, ENTITYNUM_NONE, LinkedEntity, MASK_PLAYERSOLID, MASK_SOLID,
-    OrientedBox, STAND_MAXS, STAND_MINS, VehicleMoveState, approach_angle_deg, shortest_deg_delta,
-    vehicle_seat_world_transform, vehicle_spec, vehicle_world_bounds,
+    CONTENTS_SOLID, CollisionWorld, DynamicVehicleSpec, ENTITYNUM_NONE, LinkedEntity,
+    MASK_PLAYERSOLID, MASK_SOLID, OrientedBox, STAND_MAXS, STAND_MINS, SeatRole, VehicleDefId,
+    VehicleMoveState, approach_angle_deg, normalize_deg_360, shortest_deg_delta,
+    vehicle_roof_exit_origin_with_spec, vehicle_seat_world_transform_with_spec, vehicle_spec,
+    vehicle_world_bounds_with_spec,
 };
 use glam::Vec3;
 
+use super::defs::LoadedVehicleDefs;
 use super::spawns::VehicleSpawnDef;
 use crate::interest::EntityTeam;
 use crate::timing::MAX_ANTILAG_REWIND_MS;
@@ -82,6 +89,10 @@ impl VehicleAntilagSample {
 #[derive(Debug, Clone)]
 pub struct ServerVehicle {
     pub entity_num: i32,
+    /// Stable data-driven vehicle definition ID (`0 = tank`, `1 = transport_truck`, `2+ = custom`).
+    pub def_id: VehicleDefId,
+    /// Authoritative runtime specification loaded from [`etgold_physics::VehicleDefRegistry`].
+    pub spec: Arc<DynamicVehicleSpec>,
     pub spawn: VehicleSpawnDef,
     pub team: EntityTeam,
     pub move_state: VehicleMoveState,
@@ -98,15 +109,46 @@ pub struct ServerVehicle {
     pub antilag_history: VecDeque<VehicleAntilagSample>,
     /// Client slot whose command clock last drove `move_state.command_time` (`None` if empty).
     pub(in crate::vehicles) last_driver: Option<i32>,
+    /// `true` while a gated pad (`team "owner"`, `region_id`, `objective_id`) holds no vehicle:
+    /// the slot is unlinked, absent from snapshots and treated as destroyed.
+    pub dormant: bool,
+    /// Last region owner seen by the pad sync for `team "owner"` pads (`None` until known).
+    pub(in crate::vehicles) pad_owner: Option<EntityTeam>,
+    /// Server time of the last frame with any occupant (orphaned-vehicle abandonment).
+    pub(in crate::vehicles) last_occupied_ms: i32,
 }
 
 impl ServerVehicle {
-    /// Spawn an intact [`ServerVehicle`] from `spawn` at `level_time`.
+    /// Spawn an intact [`ServerVehicle`] from a built-in `spawn` at `level_time`.
     #[must_use]
     pub fn from_spawn(entity_num: i32, spawn: VehicleSpawnDef, level_time: i32) -> Self {
-        let spec = vehicle_spec(spawn.vehicle_type);
+        let builtins = LoadedVehicleDefs::with_builtins();
+        let fallback_id = VehicleDefId::from_vehicle_type(spawn.vehicle_type);
+        let spec = builtins
+            .spec_arc(spawn.def_id)
+            .or_else(|| builtins.spec_arc(fallback_id))
+            .unwrap_or_else(|| {
+                Arc::new(DynamicVehicleSpec::from_static(vehicle_spec(
+                    spawn.vehicle_type,
+                )))
+            });
+        Self::from_spawn_with_spec(entity_num, spawn, spec, level_time)
+    }
+
+    /// Spawn an intact [`ServerVehicle`] from `spawn` and its resolved [`DynamicVehicleSpec`].
+    #[must_use]
+    pub fn from_spawn_with_spec(
+        entity_num: i32,
+        spawn: VehicleSpawnDef,
+        spec: Arc<DynamicVehicleSpec>,
+        level_time: i32,
+    ) -> Self {
+        let def_id = spawn.def_id;
+        let max_health = spec.max_health;
         Self {
             entity_num,
+            def_id,
+            spec,
             team: spawn.team,
             move_state: VehicleMoveState::spawn(
                 spawn.vehicle_type,
@@ -114,7 +156,7 @@ impl ServerVehicle {
                 spawn.yaw_deg,
                 level_time,
             ),
-            health: spec.max_health,
+            health: max_health,
             occupants: [None; WIRE_MAX_VEHICLE_SEATS],
             cannon_ready_time: level_time,
             top_mg_next_fire_time: level_time,
@@ -126,19 +168,49 @@ impl ServerVehicle {
             repair_remainder: 0.0,
             antilag_history: VecDeque::with_capacity(MAX_ANTILAG_SAMPLES),
             last_driver: None,
+            dormant: false,
+            pad_owner: None,
+            last_occupied_ms: level_time,
             spawn,
         }
     }
 
+    /// `true` when the vehicle exists in the world (intact or wreck), i.e. not a dormant pad.
     #[must_use]
-    pub const fn seat_count(&self) -> usize {
-        vehicle_spec(self.move_state.vehicle_type).seats.len()
+    pub const fn is_present(&self) -> bool {
+        !self.dormant
+    }
+
+    /// Remove the vehicle from the world, leaving its pad dormant until `respawn_at_ms`. The
+    /// caller unlinks the entity. Occupants must already have been ejected.
+    pub(in crate::vehicles) fn make_dormant(&mut self, respawn_at_ms: i32) {
+        self.dormant = true;
+        self.health = 0;
+        self.move_state.destroyed = true;
+        self.move_state.velocity = Vec3::ZERO;
+        self.occupants = [None; WIRE_MAX_VEHICLE_SEATS];
+        self.last_driver = None;
+        self.respawn_at_ms = respawn_at_ms.max(1);
+        self.antilag_history.clear();
+    }
+
+    #[must_use]
+    pub fn seat_count(&self) -> usize {
+        self.spec.seats.len()
     }
 
     #[must_use]
     pub fn has_any_occupant(&self) -> bool {
         let count = self.seat_count().min(WIRE_MAX_VEHICLE_SEATS);
         self.occupants[..count].iter().any(Option::is_some)
+    }
+
+    /// Returns `true` when any dedicated `SeatRole::Gunner` seat is currently occupied.
+    #[must_use]
+    pub(in crate::vehicles) fn has_occupied_gunner_seat(&self) -> bool {
+        self.spec.seats.iter().enumerate().any(|(idx, seat)| {
+            seat.role == SeatRole::Gunner && self.occupants.get(idx).copied().flatten().is_some()
+        })
     }
 
     /// Returns `true` when stationary, grounded, driverless, and settled so `run_frame` can skip
@@ -151,15 +223,18 @@ impl ServerVehicle {
         if self.move_state.velocity.length_squared() >= 1.0 {
             return false;
         }
-        let spec = vehicle_spec(self.move_state.vehicle_type);
-        if !spec.tracked && self.move_state.steer_angle_deg.abs() >= 0.1 {
+        if !self.spec.tracked && self.move_state.steer_angle_deg.abs() >= 0.1 {
             return false;
         }
-        let has_top_gunner = self.occupants.get(1).copied().flatten().is_some();
+        let has_top_gunner = self.has_occupied_gunner_seat();
+        let mg_base_yaw = if self.spec.turret_slew_deg_per_sec > 0.0 {
+            self.move_state.turret_yaw
+        } else {
+            self.move_state.hull_angles.y
+        };
         !(!has_top_gunner
-            && spec.turret_slew_deg_per_sec > 0.0
-            && (shortest_deg_delta(self.move_state.top_mg_yaw, self.move_state.turret_yaw).abs()
-                >= 0.1
+            && self.spec.top_mg_damage > 0
+            && (shortest_deg_delta(self.move_state.top_mg_yaw, mg_base_yaw).abs() >= 0.1
                 || self.move_state.top_mg_pitch.abs() >= 0.1))
     }
 
@@ -203,12 +278,11 @@ impl ServerVehicle {
         EntityTeam::Neutral
     }
 
-    /// Client numbers of currently exposed occupants (Tank top MG gunner, Truck passengers).
+    /// Client numbers of currently exposed occupants (mounted gunners, open passengers).
     #[must_use]
     pub fn exposed_occupants(&self) -> Vec<i32> {
-        let spec = vehicle_spec(self.move_state.vehicle_type);
         let mut out = Vec::new();
-        for (idx, seat) in spec.seats.iter().enumerate() {
+        for (idx, seat) in self.spec.seats.iter().enumerate() {
             if seat.exposed
                 && let Some(client_num) = self.occupants.get(idx).copied().flatten()
             {
@@ -220,14 +294,14 @@ impl ServerVehicle {
 
     /// Record the current hull and exposed-occupant positions into the antilag rewind ring.
     pub fn record_antilag_sample(&mut self, server_time_ms: i32) {
-        let spec = vehicle_spec(self.move_state.vehicle_type);
         let mut exposed = [(ENTITYNUM_NONE, 0u8, Vec3::ZERO); WIRE_MAX_VEHICLE_SEATS];
         let mut count = 0usize;
-        for (idx, seat) in spec.seats.iter().enumerate() {
+        for (idx, seat) in self.spec.seats.iter().enumerate() {
             if seat.exposed
                 && count < WIRE_MAX_VEHICLE_SEATS
                 && let Some(client_num) = self.occupants.get(idx).copied().flatten()
-                && let Some(pose) = vehicle_seat_world_transform(&self.move_state, idx as u8)
+                && let Some(pose) =
+                    vehicle_seat_world_transform_with_spec(&self.move_state, &self.spec, idx as u8)
             {
                 exposed[count] = (client_num, idx as u8, pose.origin);
                 count += 1;
@@ -239,7 +313,7 @@ impl ServerVehicle {
         self.antilag_history.push_back(VehicleAntilagSample {
             server_time_ms,
             hull_origin: self.move_state.origin,
-            hull_bounds: vehicle_world_bounds(&self.move_state),
+            hull_bounds: vehicle_world_bounds_with_spec(&self.move_state, &self.spec),
             exposed_occupants: exposed,
             exposed_occupant_count: count as u8,
         });
@@ -262,7 +336,7 @@ impl ServerVehicle {
 
     #[must_use]
     pub fn to_net_state(&self, level_time: i32) -> VehicleNetState {
-        let spec = vehicle_spec(self.move_state.vehicle_type);
+        let spec = &self.spec;
         let mut occ_bytes = [None; WIRE_MAX_VEHICLE_SEATS];
         for (idx, slot) in self.occupants.iter().enumerate().take(spec.seats.len()) {
             if let Some(c) = slot
@@ -282,9 +356,12 @@ impl ServerVehicle {
                 (frac * 255.0).round().clamp(0.0, 255.0) as u8
             };
 
+        let wire_type_id = vehicle_def_id_to_wire_u8(self.def_id.0)
+            .unwrap_or_else(|| self.move_state.vehicle_type.to_wire_u8());
+
         VehicleNetState {
             entity_num: self.entity_num,
-            vehicle_type_id: self.move_state.vehicle_type.to_wire_u8(),
+            vehicle_type_id: wire_type_id,
             team_num: i32::from(self.team.wire_id()),
             origin: self.move_state.origin,
             velocity: self.move_state.velocity,
@@ -313,24 +390,25 @@ impl ServerVehicle {
 
     #[must_use]
     pub fn to_entity_state(&self, level_time: i32) -> EntityState {
-        let spec = vehicle_spec(self.move_state.vehicle_type);
-        let solid = encode_box_solid(spec.hull_mins, spec.hull_maxs);
-        self.to_net_state(level_time)
-            .to_entity_state(level_time, solid)
+        let solid = encode_box_solid(self.spec.hull_mins, self.spec.hull_maxs);
+        let mut es = self
+            .to_net_state(level_time)
+            .to_entity_state(level_time, solid);
+        let _ = encode_entity_vehicle_def_id(&mut es, self.def_id.0);
+        es
     }
 
     /// Build a [`LinkedEntity`] oriented-box collider representing this vehicle hull in
     /// [`CollisionWorld`].
     #[must_use]
     pub fn to_linked_entity(&self) -> LinkedEntity {
-        let spec = vehicle_spec(self.move_state.vehicle_type);
-        let (abs_mins, abs_maxs) = vehicle_world_bounds(&self.move_state);
+        let (abs_mins, abs_maxs) = vehicle_world_bounds_with_spec(&self.move_state, &self.spec);
         let mut linked = LinkedEntity {
             entity_num: self.entity_num,
             origin: self.move_state.origin,
             angles_deg: self.move_state.hull_angles,
-            mins: spec.hull_mins,
-            maxs: spec.hull_maxs,
+            mins: self.spec.hull_mins,
+            maxs: self.spec.hull_maxs,
             // `SV_LinkEntity` pads `absmin` / `absmax` by one unit for epsilon-clipped traces.
             abs_mins: abs_mins - Vec3::ONE,
             abs_maxs: abs_maxs + Vec3::ONE,
@@ -344,7 +422,6 @@ impl ServerVehicle {
     }
 
     pub fn respawn(&mut self, level_time: i32) {
-        let spec = vehicle_spec(self.spawn.vehicle_type);
         self.team = self.spawn.team;
         self.move_state = VehicleMoveState::spawn(
             self.spawn.vehicle_type,
@@ -352,7 +429,7 @@ impl ServerVehicle {
             self.spawn.yaw_deg,
             level_time,
         );
-        self.health = spec.max_health;
+        self.health = self.spec.max_health;
         self.occupants = [None; WIRE_MAX_VEHICLE_SEATS];
         self.cannon_ready_time = level_time;
         self.top_mg_next_fire_time = level_time;
@@ -364,6 +441,14 @@ impl ServerVehicle {
         self.repair_remainder = 0.0;
         self.antilag_history.clear();
         self.last_driver = None;
+        self.dormant = false;
+        self.last_occupied_ms = level_time;
+    }
+
+    /// [`Self::respawn`] as `team` (the pad's current owner for `team "owner"` pads).
+    pub fn respawn_as(&mut self, level_time: i32, team: EntityTeam) {
+        self.respawn(level_time);
+        self.team = team;
     }
 }
 
@@ -439,12 +524,11 @@ pub(in crate::vehicles) fn hull_closest_point(
     if !point.is_finite() {
         return None;
     }
-    let spec = vehicle_spec(vehicle.move_state.vehicle_type);
     let obb = OrientedBox::new(
         vehicle.move_state.origin,
         vehicle.move_state.hull_angles,
-        spec.hull_mins,
-        spec.hull_maxs,
+        vehicle.spec.hull_mins,
+        vehicle.spec.hull_maxs,
     )?;
     let rel = point - obb.center;
     let mut closest = obb.center;
@@ -475,33 +559,64 @@ pub(in crate::vehicles) fn hull_point_visible(
     !tr.start_solid && !tr.all_solid && tr.fraction >= 1.0
 }
 
-/// Independently slew a Tank's top-mounted MG turret toward `target_aim` so seat 1 never freezes
-/// when seat 0 (Driver) is occupied, idle, or lagging.
+fn clamp_relative_yaw_deg(
+    base_yaw: f32,
+    world_yaw: f32,
+    yaw_min: Option<f32>,
+    yaw_max: Option<f32>,
+) -> f32 {
+    if yaw_min.is_none() && yaw_max.is_none() {
+        return world_yaw;
+    }
+    let rel = shortest_deg_delta(base_yaw, world_yaw);
+    let min = yaw_min.unwrap_or(-180.0);
+    let max = yaw_max.unwrap_or(180.0);
+    normalize_deg_360(base_yaw + rel.clamp(min, max))
+}
+
+/// Independently slew a vehicle's mounted top MG toward `target_aim` so the gunner seat never
+/// freezes when seat 0 (Driver) is occupied, idle, or lagging.
 pub(in crate::vehicles) fn step_top_mg_aim(
     vehicle: &mut ServerVehicle,
+    seat_index: u8,
     target_aim: Vec3,
     dt_secs: f32,
 ) {
-    if vehicle.is_destroyed() || dt_secs <= 0.0 {
+    if vehicle.is_destroyed() || dt_secs <= 0.0 || vehicle.spec.top_mg_damage <= 0 {
         return;
     }
-    let spec = vehicle_spec(vehicle.move_state.vehicle_type);
-    if spec.turret_slew_deg_per_sec <= 0.0 {
-        return;
-    }
-    let max_mg_slew = 180.0 * dt_secs;
+    let max_mg_slew = vehicle.spec.top_mg_slew_deg_per_sec * dt_secs;
+    let mg_base_yaw = if vehicle.spec.turret_slew_deg_per_sec > 0.0 {
+        vehicle.move_state.turret_yaw
+    } else {
+        vehicle.move_state.hull_angles.y
+    };
+    let seat = vehicle.spec.seats.get(usize::from(seat_index)).or_else(|| {
+        vehicle
+            .spec
+            .seats
+            .iter()
+            .find(|s| s.role == SeatRole::Gunner)
+    });
     vehicle.move_state.top_mg_yaw =
         approach_angle_deg(vehicle.move_state.top_mg_yaw, target_aim.y, max_mg_slew);
-    if let Some(seat1) = spec.seats.get(1) {
-        let target_pitch = target_aim.x.clamp(seat1.pitch_min_deg, seat1.pitch_max_deg);
+    if let Some(seat) = seat {
+        vehicle.move_state.top_mg_yaw = clamp_relative_yaw_deg(
+            mg_base_yaw,
+            vehicle.move_state.top_mg_yaw,
+            seat.yaw_min_deg,
+            seat.yaw_max_deg,
+        );
+        let target_pitch = target_aim.x.clamp(seat.pitch_min_deg, seat.pitch_max_deg);
         let delta =
             (target_pitch - vehicle.move_state.top_mg_pitch).clamp(-max_mg_slew, max_mg_slew);
-        vehicle.move_state.top_mg_pitch = (vehicle.move_state.top_mg_pitch + delta)
-            .clamp(seat1.pitch_min_deg, seat1.pitch_max_deg);
+        vehicle.move_state.top_mg_pitch =
+            (vehicle.move_state.top_mg_pitch + delta).clamp(seat.pitch_min_deg, seat.pitch_max_deg);
     }
 }
 
-/// Last-resort exit position when `find_clear_exit_origin` finds no clear side, ring, or roof spot.
+/// Last-resort exit position when `find_clear_exit_origin_with_spec` finds no clear side, ring,
+/// or roof spot.
 ///
 /// Only when a ceiling also blocks the roof does the player stay at the seat, where oriented hull
 /// traces allow sliding out rather than embedding permanently in world geometry.
@@ -522,13 +637,14 @@ pub(in crate::vehicles) fn ceiling_checked_exit_fallback(
         );
         !tr.start_solid && !tr.all_solid
     };
-    let roof = etgold_physics::vehicle_roof_exit_origin(&vehicle.move_state, seat_index);
+    let roof = vehicle_roof_exit_origin_with_spec(&vehicle.move_state, &vehicle.spec, seat_index);
     if world_clear(roof) {
         return roof;
     }
-    let seat = vehicle_seat_world_transform(&vehicle.move_state, seat_index)
-        .map(|pose| pose.origin)
-        .filter(|origin| origin.is_finite() && world_clear(*origin));
+    let seat =
+        vehicle_seat_world_transform_with_spec(&vehicle.move_state, &vehicle.spec, seat_index)
+            .map(|pose| pose.origin)
+            .filter(|origin| origin.is_finite() && world_clear(*origin));
     tracing::warn!(
         vehicle = vehicle.entity_num,
         seat = seat_index,
@@ -542,14 +658,13 @@ pub(in crate::vehicles) fn settle_vehicle_on_ground(
     vehicle: &mut ServerVehicle,
     world: &dyn CollisionWorld,
 ) {
-    let spec = vehicle_spec(vehicle.move_state.vehicle_type);
     let start = vehicle.move_state.origin + Vec3::new(0.0, 0.0, 16.0);
     let end = vehicle.move_state.origin - Vec3::new(0.0, 0.0, 256.0);
     let tr = world.trace_world_and_entities(
         start,
         end,
-        spec.hull_mins,
-        spec.hull_maxs,
+        vehicle.spec.hull_mins,
+        vehicle.spec.hull_maxs,
         vehicle.entity_num,
         MASK_PLAYERSOLID,
         false,

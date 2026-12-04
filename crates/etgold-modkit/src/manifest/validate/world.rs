@@ -7,6 +7,7 @@ use etgold_bsp::EGW_HARD_COORD_BOUND;
 
 use super::entities::{
     validate_world_instances, validate_world_scatter, validate_world_territories,
+    validate_world_vehicles,
 };
 use super::terrain::{
     validate_world_grass, validate_world_heightmap, validate_world_materials, validate_world_tiles,
@@ -132,6 +133,7 @@ pub(super) fn validate_world(world: &WorldSpec) -> Result<(), String> {
     validate_world_scatter(&world.scatter)?;
     validate_world_grass(world)?;
     validate_world_territories(world)?;
+    validate_world_vehicles(&world.vehicles)?;
     Ok(())
 }
 

@@ -567,7 +567,14 @@ pub fn is_mds_model_path(path: &str) -> bool {
 /// Whether a server model path is a supported `.md3`, `.mdc`, or `.mds` model.
 #[must_use]
 pub fn is_renderable_model_path(path: &str) -> bool {
-    is_vertex_model_path(path) || is_mds_model_path(path)
+    is_vertex_model_path(path) || is_mds_model_path(path) || is_glb_model_path(path)
+}
+
+/// Whether a server model path is a glTF binary model (`.glb` / `.gltf`), as Native `.egw`
+/// objectives network through `CS_MODELS`.
+#[must_use]
+pub fn is_glb_model_path(path: &str) -> bool {
+    ends_with_ignore_ascii_case(path, ".glb") || ends_with_ignore_ascii_case(path, ".gltf")
 }
 
 /// Whether a server model path is a W:ET `.tag` file (`churchhill.tag`, `blitzbody.tag`, ...).
@@ -694,6 +701,8 @@ pub(super) fn external_model_available(
             .model(vfs, path)
             .is_some_and(|m| !m.surfaces.is_empty())
             || (assets.model_overrides_enabled() && glb_override_available_in_vfs(vfs, path))
+    } else if is_glb_model_path(path) {
+        vfs.priority(path).is_some()
     } else {
         false
     };

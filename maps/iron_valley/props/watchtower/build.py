@@ -12,7 +12,7 @@ Authentic WWII wooden military guard watchtower (Radar Hill, Rail Depot, and HQs
   carriage bolts (`textures/metals_sd/detail_b`)
 - Elevated overhanging planked guard deck at Z = 244..256u (`textures/wood/wood_m02`, ±88u)
   supported on under-deck joists and corbel brackets
-- Waist-high horizontal timber plank parapet walls (Z = 256..300u) with corner posts,
+- Waist-high horizontal timber plank parapet walls (Z = 256..304u, 48u: hides a crouched player) with corner posts,
   mid-wall vertical studs, overhanging chamfered top ledge rails, and a 60u-wide entry
   opening (x = -30..+30) on the -Y side at the top of the exterior ladder
 - Climbable exterior vertical timber ladder mounted outside the -Y face
@@ -487,7 +487,7 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
     z_girder = 238.0     # Under-deck ledger center (Z = 232..244)
     z_deck_bot = 244.0
     z_deck_top = 256.0
-    z_parapet_top = 300.0
+    z_parapet_top = 304.0  # 48u parapet: crouched player (48u bbox) fully covered, standing eye (64u) clears it
     z_plate_bot = 366.0
     z_roof_base = 376.0
     z_roof_apex = 446.0
@@ -872,7 +872,7 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
             _apply_plank_uv_horiz(bm_planks, pf, units_u=192.0, units_v=96.0)
 
     # =========================================================================
-    # 4. WAIST-HIGH TIMBER PLANK PARAPET WALLS (Z = 256..300u) + TOP RAIL LEDGE
+    # 4. WAIST-HIGH TIMBER PLANK PARAPET WALLS (Z = 256..304u) + TOP RAIL LEDGE
     # =========================================================================
     # Spans cleanly between the 4 vertical upper corner posts (±72 ± 7.25 -> ±64.75..±79.25)
     # Recessed nicely at ±74.5..±79.5 so corner posts project proudly on corners (like reference.png)
@@ -880,7 +880,7 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
     parapet_mid_r = 77.0  # Wall centerline radius
     parapet_thick = 5.0   # ±74.5 .. ±79.5
     parapet_z0 = z_deck_top
-    parapet_z1 = z_parapet_top - 4.5  # Top ledge cap sits at Z = 295.5..300.0
+    parapet_z1 = z_parapet_top - 4.5  # Top ledge cap sits at Z = 299.5..304.0
 
     parapet_sides = [
         # (axis_is_x, sign_offset, spans) — front (-Y) has a 60u-wide doorway at x = -30..+30
@@ -968,7 +968,7 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
                 pf = _append_box(bm_planks, center=pc, size=ps, bevel_width=0.0)
                 _apply_plank_uv_horiz(bm_planks, pf, units_u=192.0, units_v=96.0)
 
-            # 4b. Overhanging chamfered top parapet ledge rail (Z = 295.5..300.0, wood_m06a)
+            # 4b. Overhanging chamfered top parapet ledge rail (Z = 299.5..304.0, wood_m06a)
             rail_h = 4.5
             rail_w = 10.5  # Overhangs both inside & outside cleanly (±72.0 .. ±82.5)
             rail_r = 77.25
@@ -1364,13 +1364,13 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
             surface="wood",
         )
 
-        # 8d. 5 `col_wood_parapet_*` boxes (Z=256..300u, with 60u-wide -Y ladder doorway at x=-30..+30)
+        # 8d. 5 `col_wood_parapet_*` boxes (Z=256..304u, with 60u-wide -Y ladder doorway at x=-30..+30)
         parapet_col_specs = [
-            ("parapet_front_l", (-47.5, -77.5, 278.0), (35.0, 7.0, 44.0)),
-            ("parapet_front_r", (47.5, -77.5, 278.0), (35.0, 7.0, 44.0)),
-            ("parapet_back", (0.0, 77.5, 278.0), (130.0, 7.0, 44.0)),
-            ("parapet_left", (-77.5, 0.0, 278.0), (7.0, 130.0, 44.0)),
-            ("parapet_right", (77.5, 0.0, 278.0), (7.0, 130.0, 44.0)),
+            ("parapet_front_l", (-47.5, -77.5, 280.0), (35.0, 7.0, 48.0)),
+            ("parapet_front_r", (47.5, -77.5, 280.0), (35.0, 7.0, 48.0)),
+            ("parapet_back", (0.0, 77.5, 280.0), (130.0, 7.0, 48.0)),
+            ("parapet_left", (-77.5, 0.0, 280.0), (7.0, 130.0, 48.0)),
+            ("parapet_right", (77.5, 0.0, 280.0), (7.0, 130.0, 48.0)),
         ]
         for label, c, s in parapet_col_specs:
             prop_lib.add_col_box(label, center=c, size=s, surface="wood")

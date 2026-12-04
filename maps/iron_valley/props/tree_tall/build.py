@@ -487,12 +487,12 @@ def build_foliage_lod1(material: bpy.types.Material) -> bpy.types.Object:
     # Same 6 tier heights and outer envelope as LOD0, slightly wider boughs to fill gaps cleanly
     # Tuple: (z_attach, n_boughs, length, max_width, droop_z, arch_z, tip_curl, az_offset_deg)
     lod1_tiers = [
-        (158.0, 5, 102.0, 102.0, 74.0, 14.0, 6.0, 10.0),
-        (210.0, 5, 89.0, 92.0, 70.0, 13.0, 5.0, 44.0),
-        (260.0, 5, 75.0, 82.0, 62.0, 12.0, 4.0, 18.0),
-        (308.0, 4, 62.0, 72.0, 54.0, 11.0, 3.0, 52.0),
-        (352.0, 4, 49.0, 60.0, 46.0, 9.5, 2.5, 22.0),
-        (392.0, 4, 36.0, 46.0, 38.0, 8.0, 1.5, 58.0),
+        (158.0, 7, 102.0, 102.0, 74.0, 14.0, 6.0, 10.0),
+        (210.0, 7, 89.0, 92.0, 70.0, 13.0, 5.0, 44.0),
+        (260.0, 6, 75.0, 82.0, 62.0, 12.0, 4.0, 18.0),
+        (308.0, 6, 62.0, 72.0, 54.0, 11.0, 3.0, 52.0),
+        (352.0, 5, 49.0, 60.0, 46.0, 9.5, 2.5, 22.0),
+        (392.0, 5, 36.0, 46.0, 38.0, 8.0, 1.5, 58.0),
     ]
 
     seed = 211
@@ -616,6 +616,19 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
         build_collision()
 
 
+def _add_lod1_core() -> None:
+    """Dense far silhouette: an opaque dark conifer core cone inside the LOD1 bough tiers, so
+    distant spruces read as solid tapered crowns instead of sparse flat whorls."""
+    import blender_mesh_kit as kit
+
+    mat = prop_lib.make_vfs_material(
+        "textures/temperate_sd/grass_dense1", fallback_srgb=(0.123, 0.133, 0.045), roughness=0.95
+    )
+    core = kit.Acc("tree_tall_core_lod1", mat, units_per_tile=96.0)
+    core.cyl((0.0, 0.0, 150.0), (0.0, 0.0, 430.0), 46.0, 6.0, seg=7)
+    core.link()
+
+
 def main() -> None:
     args = parse_args()
     preview_manifest = prop_lib.load_preview_manifest(args.preview_manifest)
@@ -629,6 +642,7 @@ def main() -> None:
 
     # Build and export LOD1 (zero collision nodes)
     build_geometry(preview_manifest, lod1=True)
+    _add_lod1_core()
     lod1_path = prop_lib.export_glb(PROP_DIR / f"{PROP_NAME}_lod1.glb", include_collision=False)
     _ensure_glb_alpha_mask(lod1_path, VFS_LEAVES, cutoff=0.5)
 

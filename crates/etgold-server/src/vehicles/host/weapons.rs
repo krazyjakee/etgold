@@ -1,11 +1,13 @@
+use std::sync::Arc;
+
 use etgold_physics::bg_classes::{
     WP_AMMO, WP_MEDIC_SYRINGE, WP_MEDKIT, WP_MOBILE_BROWNING, WP_MOBILE_MG42, WP_PANZERFAUST,
     WP_SATCHEL_DET,
 };
 use etgold_physics::{
-    CollisionWorld, ENTITYNUM_NONE, EV_FIRE_WEAPON, EntityFlags, MASK_SHOT, PmFlags, VehicleType,
-    angle_vectors, snap_vector, tank_cannon_muzzle, tank_top_mg_muzzle, vehicle_spec,
-    vehicle_world_bounds, weapon_entry,
+    CollisionWorld, ENTITYNUM_NONE, EV_FIRE_WEAPON, EntityFlags, MASK_SHOT, PmFlags, VehicleDefId,
+    angle_vectors, snap_vector, vehicle_cannon_muzzle_with_spec, vehicle_top_mg_muzzle_with_spec,
+    vehicle_world_bounds_with_spec, weapon_entry,
 };
 use glam::Vec3;
 
@@ -33,12 +35,14 @@ impl NativeVehicleGameHost {
         level_time: i32,
         world: &dyn CollisionWorld,
     ) {
-        let spec = vehicle_spec(self.vehicles[vehicle_idx].move_state.vehicle_type);
+        let spec = Arc::clone(&self.vehicles[vehicle_idx].spec);
         if spec.main_cannon_damage <= 0 || level_time < self.vehicles[vehicle_idx].cannon_ready_time
         {
             return;
         }
-        let Some((muzzle, dir)) = tank_cannon_muzzle(&self.vehicles[vehicle_idx].move_state) else {
+        let Some((muzzle, dir)) =
+            vehicle_cannon_muzzle_with_spec(&self.vehicles[vehicle_idx].move_state, &spec)
+        else {
             return;
         };
         let dir = dir.normalize_or_zero();
@@ -106,7 +110,14 @@ impl NativeVehicleGameHost {
             );
             return;
         };
-        let mut delta = dir * TANK_SHELL_SPEED;
+        let shell_speed = if self.vehicles[vehicle_idx].def_id == VehicleDefId::TANK {
+            TANK_SHELL_SPEED
+        } else if spec.main_cannon_speed > 0.0 {
+            spec.main_cannon_speed
+        } else {
+            TANK_SHELL_SPEED
+        };
+        let mut delta = dir * shell_speed;
         snap_vector(&mut delta);
         let launch = Launch {
             start: muzzle,
@@ -133,14 +144,16 @@ impl NativeVehicleGameHost {
         level_time: i32,
         world: &dyn CollisionWorld,
     ) {
-        let spec = vehicle_spec(self.vehicles[vehicle_idx].move_state.vehicle_type);
+        let spec = Arc::clone(&self.vehicles[vehicle_idx].spec);
         if spec.top_mg_damage <= 0
             || self.vehicles[vehicle_idx].top_mg_overheated
             || level_time < self.vehicles[vehicle_idx].top_mg_next_fire_time
         {
             return;
         }
-        let Some((muzzle, dir)) = tank_top_mg_muzzle(&self.vehicles[vehicle_idx].move_state) else {
+        let Some((muzzle, dir)) =
+            vehicle_top_mg_muzzle_with_spec(&self.vehicles[vehicle_idx].move_state, &spec)
+        else {
             return;
         };
         let vehicle_ent = self.vehicles[vehicle_idx].entity_num;
@@ -255,7 +268,7 @@ impl NativeVehicleGameHost {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn apply_hitscan_shot(
+    pub(in crate::vehicles) fn apply_hitscan_shot(
         &mut self,
         shooter_client: i32,
         pass_ent: i32,
@@ -287,12 +300,13 @@ impl NativeVehicleGameHost {
         let mut closest_veh_hit: Option<(usize, i32, f32)> = None;
         if rewind_ms > 0 {
             for (idx, v) in self.vehicles.iter().enumerate() {
-                if v.entity_num == pass_ent {
+                if v.entity_num == pass_ent || v.dormant {
                     continue;
                 }
-                let (bmin, bmax) = v
-                    .sample_antilag_at(level_time, antilag_time)
-                    .map_or_else(|| vehicle_world_bounds(&v.move_state), |s| s.hull_bounds);
+                let (bmin, bmax) = v.sample_antilag_at(level_time, antilag_time).map_or_else(
+                    || vehicle_world_bounds_with_spec(&v.move_state, &v.spec),
+                    |s| s.hull_bounds,
+                );
                 if let Some(t) = ray_aabb_distance(origin, dir, bmin, bmax, world_max_t)
                     && closest_veh_hit.is_none_or(|(_, _, best)| t < best)
                 {
@@ -328,15 +342,15 @@ impl NativeVehicleGameHost {
             if let Some(seat) = player.seat
                 && let Some(v) = self.vehicle_by_entity(seat.vehicle_entity_num)
             {
-                let exposed = vehicle_spec(v.move_state.vehicle_type)
-                    .seats
-                    .get(usize::from(seat.seat_index))
-                    .is_some_and(|s| s.exposed);
+                let seat_spec = v.spec.seats.get(usize::from(seat.seat_index));
+                let exposed = seat_spec.is_some_and(|s| s.exposed);
                 if !exposed {
+                    // Enclosed seat (e.g. Tank driver) is protected from small-arms fire.
                     continue;
                 }
-                if v.move_state.vehicle_type == VehicleType::TransportTruck {
-                    // Exposed bed passengers sit inside the truck AABB and stay hittable past it.
+                if !v.spec.tracked || seat_spec.is_some_and(|s| s.can_fire_personal_weapon) {
+                    // Open-top / open-bed occupants sit inside the hull AABB and remain hittable
+                    // past the vehicle's own solid hull.
                     allow_past_own_truck_hull = Some(seat.vehicle_entity_num);
                 }
                 if rewind_ms > 0
@@ -409,12 +423,28 @@ impl NativeVehicleGameHost {
             damage: 0,
             time_ms: level_time,
         });
+        // A `misc_mg42` tripod stopped the round (S3).
+        self.mg42_bullet_hit(full_tr.entity_num, shooter_client, damage, world);
 
+        // Light weapons can still damage enemy soft-skinned vehicles (`bullet > 0.0`), while
+        // built-in Transport Truck keeps its exact `damage / 2` formula.
         if let Some((hit_idx, hit_ent, _)) = closest_veh_hit
-            && self.vehicles[hit_idx].move_state.vehicle_type == VehicleType::TransportTruck
             && !self.is_friendly_vehicle(hit_idx, shooter_team)
         {
-            self.damage_vehicle_by(shooter_client, hit_ent, damage / 2, level_time, world);
+            let v = &self.vehicles[hit_idx];
+            let hull_dmg = if v.def_id == VehicleDefId::TRANSPORT_TRUCK {
+                damage / 2
+            } else {
+                let mult = v.spec.damage_multipliers.bullet;
+                if mult > 0.0 {
+                    ((damage as f32) * mult).round() as i32
+                } else {
+                    0
+                }
+            };
+            if hull_dmg > 0 {
+                self.damage_vehicle_by(shooter_client, hit_ent, hull_dmg, level_time, world);
+            }
         }
     }
 
@@ -490,6 +520,8 @@ impl NativeVehicleGameHost {
             WP_AMMO => return self.throw_pack(client_num, PackKind::Ammo, level_time, world),
             WP_MEDIC_SYRINGE => return self.syringe_revive(client_num, level_time, world),
             WP_SATCHEL_DET => return self.detonate_satchels(client_num, level_time, world),
+            // Emplaced guns first, like `Weapon_Engineer` (S3).
+            WP_PLIERS if self.mg42_try_repair(client_num, level_time, world) => return,
             WP_PLIERS => return self.pliers_charge_work(client_num, level_time),
             WP_BINOCULARS => return,
             _ => {}

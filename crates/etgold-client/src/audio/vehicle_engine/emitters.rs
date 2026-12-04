@@ -349,6 +349,49 @@ pub(super) fn sync_engine_emitters(
             }
         }
     }
+
+    // Ensure optional continuous track-clatter / tyre-roll loop emitter is alive when declared in
+    // `[audio] track_or_tyre_loop`.
+    if let Some(roll_path) = entry.spec.track_or_tyre_path.as_deref()
+        && !entry.handles.track_or_tyre_missing
+    {
+        if let Some(roll_ent) = entry.handles.track_or_tyre
+            && !update_emitter_params(
+                roll_ent,
+                pos_bevy,
+                mix.surface_roll_gain,
+                mix.surface_roll_speed,
+                range,
+                effective_pan,
+                mix.muffle_cutoff_hz,
+                is_local_vehicle,
+                emitters,
+                spatial_nodes,
+            )
+        {
+            entry.handles.track_or_tyre = None;
+        }
+        if entry.handles.track_or_tyre.is_none() && mix.surface_roll_gain > GAIN_UPDATE_EPS {
+            if let Some(handle) = loader.load(roll_path) {
+                let phase = random_loop_phase_secs(loader, rng, roll_path);
+                let ent = spawn_vehicle_loop_emitter(
+                    commands,
+                    handle,
+                    pos_bevy,
+                    range,
+                    effective_pan,
+                    mix.muffle_cutoff_hz,
+                    mix.surface_roll_speed,
+                    phase,
+                    priority,
+                    is_local_vehicle,
+                );
+                entry.handles.track_or_tyre = Some(ent);
+            } else {
+                entry.handles.track_or_tyre_missing = true;
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -375,10 +418,15 @@ pub(super) fn sync_turret_emitters(
     spatial_nodes: &mut Query<&mut SpatialBasicNode>,
 ) {
     if turret_out.trigger_stop {
+        let stop_path = entry
+            .spec
+            .turret_stop_path
+            .as_deref()
+            .unwrap_or(SOUND_TANK_TURRET_STOP);
         spawn_vehicle_oneshot(
             commands,
             loader,
-            SOUND_TANK_TURRET_STOP,
+            stop_path,
             pos_bevy,
             0.35,
             TURRET_AUDIO_RANGE,
@@ -425,8 +473,13 @@ pub(super) fn sync_turret_emitters(
         entry.handles.turret_spin = None;
     }
     if entry.handles.turret_spin.is_none() && !entry.handles.turret_missing {
-        if let Some(handle) = loader.load(SOUND_TANK_TURRET_SPIN) {
-            let phase = random_loop_phase_secs(loader, rng, SOUND_TANK_TURRET_SPIN);
+        let spin_path = entry
+            .spec
+            .turret_spin_path
+            .as_deref()
+            .unwrap_or(SOUND_TANK_TURRET_SPIN);
+        if let Some(handle) = loader.load(spin_path) {
+            let phase = random_loop_phase_secs(loader, rng, spin_path);
             let priority = if is_local_vehicle {
                 SamplePriority(95)
             } else {

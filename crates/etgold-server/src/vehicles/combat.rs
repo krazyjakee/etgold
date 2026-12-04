@@ -4,6 +4,7 @@ mod damage;
 mod splash;
 
 pub(in crate::vehicles) use damage::{DamageCause, FiredShot, bullet_means_of_death};
+pub(in crate::vehicles) use splash::Blast;
 
 #[cfg(test)]
 mod tests {

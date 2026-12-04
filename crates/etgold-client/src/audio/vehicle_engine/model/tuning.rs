@@ -1,6 +1,8 @@
 //! Static engine tuning curves and frame-rate-independent smoothing helpers.
 
-use etgold_physics::{TANK_SPEC, TRANSPORT_TRUCK_SPEC};
+use etgold_physics::{
+    DynamicVehicleSpec, TANK_SPEC, TRANSPORT_TRUCK_SPEC, VehicleAudioProfile, VehicleDefinition,
+};
 
 use super::classify::VehicleAudioArchetype;
 
@@ -103,6 +105,32 @@ pub const GENERIC_ENGINE_TUNING: EngineTuning = EngineTuning {
     base_gain: 0.85,
     has_gears: false,
 };
+
+impl EngineTuning {
+    /// Derive engine synthesis tuning from any data-driven [`VehicleDefinition`] +
+    /// [`DynamicVehicleSpec`]. Built-in `tank` and `transport_truck` match [`TANK_ENGINE_TUNING`]
+    /// and [`TRUCK_ENGINE_TUNING`] exactly; custom definitions calibrate RPM/speed reference,
+    /// tracked neutral-steer load, and simulated gearbox from their handling & `[audio]` fields.
+    #[must_use]
+    pub fn for_definition(def: &VehicleDefinition, spec: &DynamicVehicleSpec) -> Self {
+        let profile = def.effective_audio_profile();
+        let mut tuning = VehicleAudioArchetype::from_audio_profile(profile).tuning();
+        if spec.max_forward_speed.is_finite() && spec.max_forward_speed > 0.0 {
+            tuning.native_ref_speed = spec.max_forward_speed;
+        }
+        tuning.pivot_yaw_ref_deg_per_sec = if spec.tracked {
+            spec.turn_rate_deg_per_sec.max(1.0)
+        } else {
+            0.0
+        };
+        tuning.has_gears = def.audio.has_gears.unwrap_or(match profile {
+            VehicleAudioProfile::Truck => true,
+            VehicleAudioProfile::Tank => false,
+            VehicleAudioProfile::Generic => !spec.tracked,
+        });
+        tuning
+    }
+}
 
 /// Exponential smoothing helper (`1 - exp(-rate * dt)`), frame-rate independent.
 #[inline]

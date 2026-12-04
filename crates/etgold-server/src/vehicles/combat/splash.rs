@@ -2,16 +2,17 @@ use etgold_net::EntityState;
 use etgold_physics::bg_classes::{WP_SATCHEL, WP_SATCHEL_DET};
 use etgold_physics::{
     CollisionWorld, ENTITYNUM_NONE, ENTITYNUM_WORLD, MASK_SOLID, STAND_MAXS, STAND_MINS,
-    VehicleType, angle_vectors, footstep_for_surface, vehicle_spec, weapon_entry,
+    VehicleDefId, angle_vectors, footstep_for_surface, weapon_entry,
 };
 use glam::Vec3;
 
 use super::super::ordnance::{
     self, ARMORED_HULL_EXPLOSIVE_SCALE, EV_GRENADE_BOUNCE, EV_MISSILE_MISS, EV_MISSILE_MISS_SMALL,
     LiveOrdnance, MAX_LANDMINES_PER_TEAM, MAX_ORDNANCE_PER_CLIENT, Motion, OrdnanceKind,
-    OrdnanceSpec, Path, PlayerBody, StrikeKind, dir_to_byte, temp_event_state,
+    OrdnanceSpec, Path, PlayerBody, StrikeKind, dir_to_byte, means_of_death as mod_,
+    temp_event_state,
 };
-use super::super::{NativeVehicleGameHost, hull_closest_point, weapon_slot};
+use super::super::{NativeVehicleGameHost, ServerVehicle, hull_closest_point, weapon_slot};
 use super::damage::DamageCause;
 use crate::game_abi::HostCombatEvent;
 use crate::interest::EntityTeam;
@@ -75,6 +76,35 @@ pub(super) fn segment_distance(a: Vec3, b: Vec3, point: Vec3) -> (f32, f32) {
     (t, (a + ab * t).distance(point))
 }
 
+/// Damage scaling applied to explosive blasts against `v`, keeping built-in `tank` and
+/// `transport_truck` bit-identical while applying `[health.damage_multipliers]` to custom
+/// data-driven vehicles (#168).
+fn vehicle_explosive_damage_scale(v: &ServerVehicle, blast: &Blast, is_direct: bool) -> f32 {
+    if v.def_id == VehicleDefId::TANK {
+        return if is_direct {
+            1.0
+        } else {
+            blast.tank_splash_scale
+        };
+    }
+    if v.def_id == VehicleDefId::TRANSPORT_TRUCK {
+        return 1.0;
+    }
+    let m = &v.spec.damage_multipliers;
+    if is_direct {
+        return m.anti_tank.max(0.0);
+    }
+    let mult = match blast.cause.mod_id {
+        mod_::MOD_PANZERFAUST | mod_::MOD_BAZOOKA => m.anti_tank,
+        mod_::MOD_SATCHEL => m.satchel,
+        mod_::MOD_LANDMINE => m.landmine,
+        mod_::MOD_AIRSTRIKE => m.airstrike,
+        mod_::MOD_ARTY => m.artillery,
+        _ => m.explosive,
+    };
+    mult.max(0.0)
+}
+
 impl NativeVehicleGameHost {
     /// `G_RadiusDamage`: linear-falloff splash against exposed/nearby players and enemy vehicles.
     pub(in crate::vehicles) fn radius_damage(
@@ -107,7 +137,8 @@ impl NativeVehicleGameHost {
             if let Some(seat) = p.seat
                 && let Some(v) = self.vehicle_by_entity(seat.vehicle_entity_num)
             {
-                let exposed = vehicle_spec(v.move_state.vehicle_type)
+                let exposed = v
+                    .spec
                     .seats
                     .get(usize::from(seat.seat_index))
                     .is_some_and(|s| s.exposed);
@@ -136,7 +167,8 @@ impl NativeVehicleGameHost {
                 continue;
             }
             if blast.direct_vehicle == Some(v.entity_num) {
-                let dmg = blast.damage.round() as i32;
+                let scale = vehicle_explosive_damage_scale(v, &blast, true);
+                let dmg = (blast.damage * scale).round() as i32;
                 if dmg > 0 {
                     vehicle_hits.push((v.entity_num, dmg));
                 }
@@ -164,11 +196,7 @@ impl NativeVehicleGameHost {
                     continue;
                 }
             }
-            let scale = if v.move_state.vehicle_type == VehicleType::Tank {
-                blast.tank_splash_scale
-            } else {
-                1.0
-            };
+            let scale = vehicle_explosive_damage_scale(v, &blast, false);
             let dmg = (blast.damage * (1.0 - dist / radius) * scale) as i32;
             if dmg > 0 {
                 vehicle_hits.push((v.entity_num, dmg));
@@ -216,6 +244,8 @@ impl NativeVehicleGameHost {
         for (entity_num, dmg) in vehicle_hits {
             self.damage_vehicle_by(blast.attacker, entity_num, dmg, level_time, world);
         }
+        // `misc_mg42` guns and tripods (S3).
+        self.mg42_radius_damage(&blast, world);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -276,6 +306,8 @@ impl NativeVehicleGameHost {
             "explosion:{owner}:{:.2}:{:.2}:{:.2}:{:.1}:{}",
             origin.x, origin.y, origin.z, spec.splash_radius, spec.splash_damage
         ));
+        // Dynamite (and satchels where allowed) destroy enemy map objectives in reach (S2).
+        self.objectives_blast(spec.kind, team, origin);
         let is_tank_shell = spec.kind == OrdnanceKind::TankShell;
         let direct_vehicle =
             (is_tank_shell && self.vehicle_index(hit_entity).is_some()).then_some(hit_entity);
@@ -777,6 +809,33 @@ impl NativeVehicleGameHost {
         let Some(idx) = target else {
             return;
         };
+        // Map objectives (S2): no dynamite at friendly objectives; announce planted / defused.
+        let (charge_pos, charge_kind, charge_armed, charge_team) = {
+            let o = &self.ordnance.live[idx];
+            (o.origin, o.spec.kind, o.armed, o.team)
+        };
+        let mut objective_note: Option<String> = None;
+        if charge_kind == OrdnanceKind::Dynamite {
+            if !charge_armed && charge_team == team {
+                match self.objectives_arm_check(team, charge_pos) {
+                    Err(msg) => {
+                        self.ordnance.notify(engineer, msg);
+                        return;
+                    }
+                    Ok(Some(name)) => {
+                        objective_note = Some(format!(
+                            "cp \"{} dynamite planted at the {name}!\"",
+                            crate::objectives::team_label(team)
+                        ));
+                    }
+                    Ok(None) => {}
+                }
+            } else if charge_armed && charge_team != team {
+                objective_note = self
+                    .objective_name_near(charge_pos)
+                    .map(|name| format!("cp \"Dynamite defused at the {name}!\""));
+            }
+        }
         let o = &mut self.ordnance.live[idx];
         let name = if o.spec.kind == OrdnanceKind::Dynamite {
             "Dynamite"
@@ -803,6 +862,9 @@ impl NativeVehicleGameHost {
             }
             self.ordnance
                 .notify(engineer, format!("cp \"{name} armed!\""));
+            if let Some(note) = objective_note.take() {
+                self.ordnance.notify(-1, note);
+            }
             if name == "Dynamite" {
                 let msg = "cpm \"Dynamite planted: 30 seconds to detonation!\"".to_owned();
                 let mates: Vec<i32> = self
@@ -824,6 +886,9 @@ impl NativeVehicleGameHost {
             self.ordnance.pool.free(removed.entity_num, level_time);
             self.ordnance
                 .notify(engineer, format!("cp \"{name} defused!\""));
+            if let Some(note) = objective_note.take() {
+                self.ordnance.notify(-1, note);
+            }
         }
     }
 

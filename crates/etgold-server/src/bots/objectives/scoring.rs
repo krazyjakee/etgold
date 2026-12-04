@@ -356,7 +356,7 @@ pub fn compute_offense_ratio(
         .count();
     let total_non_hq = regions
         .iter()
-        .filter(|r| r.hq_team.is_none())
+        .filter(|r| r.hq_team.is_none() && r.active)
         .count()
         .max(1);
 

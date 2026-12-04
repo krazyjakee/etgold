@@ -28,7 +28,7 @@ pub(super) const PLATFORM: (&str, &str) = (
     "textures/miltary_wall/concrete_c05",
 );
 
-fn fmt_f(v: f32) -> String {
+pub(super) fn fmt_f(v: f32) -> String {
     let r = (v * 100.0).round() / 100.0;
     if r == 0.0 {
         "0".to_owned()
@@ -37,7 +37,7 @@ fn fmt_f(v: f32) -> String {
     }
 }
 
-fn fmt_axis(v: f32) -> String {
+pub(super) fn fmt_axis(v: f32) -> String {
     let r = (v * 10_000.0).round() / 10_000.0;
     if r == 0.0 {
         "0".to_owned()

@@ -47,6 +47,12 @@ pub struct TerritoryEngine {
     pub(super) smooth_dirty: bool,
     cached_base_spawns: [Vec<SpawnOption>; 2],
     cached_base_spawns_rev: [u64; 2],
+    /// Every authored adjacency edge `(a, b)` (`a < b`) before small-population filtering.
+    all_links: Vec<(usize, usize)>,
+    /// Per-edge `min_players` thresholds from `territory_link` entities (absent = `0`).
+    link_min_players: BTreeMap<(usize, usize), u16>,
+    /// Active player count the small-population layout was evaluated with this round.
+    population_applied: Option<usize>,
 }
 
 impl TerritoryEngine {
@@ -66,6 +72,20 @@ impl TerritoryEngine {
     #[must_use]
     pub fn regions(&self) -> &[TerritoryRegionState] {
         &self.regions
+    }
+
+    /// Open or close the neutral (`info_player_deathmatch`) forward spawns of region `id`
+    /// (`command_post` objectives, S2). Returns `false` for an unknown region.
+    pub fn set_region_spawn_gate(&mut self, id: &str, open: bool) -> bool {
+        let Some(&idx) = self.region_index_by_id.get(id) else {
+            return false;
+        };
+        let region = &mut self.regions[idx];
+        if region.forward_spawns_open != open {
+            region.forward_spawns_open = open;
+            self.mark_discrete_dirty();
+        }
+        true
     }
 
     /// Look up a region index by its string ID.
@@ -351,7 +371,7 @@ impl TerritoryEngine {
         let mut allies = 0usize;
         let mut total = 0usize;
         for region in &self.regions {
-            if region.hq_team.is_some() {
+            if region.hq_team.is_some() || !region.active {
                 continue;
             }
             total += 1;

@@ -85,7 +85,7 @@ fn iron_valley_compiles_validates_and_has_required_showcase_elements() {
     }
 
     assert_eq!(compiled.manifest.territories.len(), 9);
-    assert_eq!(compiled.manifest.territory_links.len(), 16);
+    assert_eq!(compiled.manifest.territory_links.len(), 12);
     let territory_ids: HashSet<&str> = compiled
         .manifest
         .territories
@@ -104,9 +104,13 @@ fn iron_valley_compiles_validates_and_has_required_showcase_elements() {
     assert!(count("\"team_CTF_bluespawn\"") >= 64);
     assert!(count("\"info_player_deathmatch\"") >= 32);
     assert_eq!(count("\"territory_capture_point\""), 8);
-    assert_eq!(count("\"vehicle_spawn\""), 12);
-    assert_eq!(count("\"tank\""), 6);
+    // HQs: 3 tanks + 3 trucks + 3 light cars each; the depot's fuel-gated tank + light car;
+    // a region-owned light car in every other sector (one per Millford bank).
+    assert_eq!(count("\"tank\""), 7);
     assert_eq!(count("\"transport_truck\""), 6);
+    assert!(count("\"light_car\"") >= 6 + 7);
+    assert!(count("\"egw_objective\"") >= 8);
+    assert!(count("\"misc_mg42\"") >= 4 && count("\"misc_mg42\"") <= 48);
 
     assert!(compiled.manifest.collision_brushes.len() > 3_000);
     let instances = &compiled.manifest.instances;
@@ -122,7 +126,11 @@ fn iron_valley_compiles_validates_and_has_required_showcase_elements() {
             .any(|i| i.model_path.ends_with("church.glb"))
     );
 
-    let stock_paths: HashSet<&str> = stock::MODELS.iter().map(|m| m.path).collect();
+    let stock_paths: HashSet<&str> = stock::MODELS
+        .iter()
+        .chain(stock::COMPOUND_MODELS.iter())
+        .map(|m| m.path)
+        .collect();
     for m in stock::MODELS {
         if m.path != stock::RADAR_TOP.path {
             assert!(
@@ -147,24 +155,29 @@ fn iron_valley_compiles_validates_and_has_required_showcase_elements() {
         surfaces.faces.len()
     );
 
+    // Bundled GLBs: 4 vehicle + 2 light_car + 49 authored props (LOD0 + LOD1) + 18 compound
+    // generated + 2 Millford bridge spans; sandbag walls use the stock model.
     let glbs: Vec<_> = compiled
         .extra_files
         .iter()
         .filter(|(p, _)| p.ends_with(".glb"))
         .collect();
-    assert_eq!(glbs.len(), 4 + 39 + 39);
+    assert_eq!(glbs.len(), 4 + 2 + 49 * 2 + 18 + 2);
     for (path, bytes) in glbs {
         let scene = GlbScene::from_bytes(bytes, &GlbLimits::runtime_prop())
             .unwrap_or_else(|e| panic!("invalid bundled GLB {path}: {e}"));
         assert!(!scene.primitives.is_empty());
     }
+    // Every authored Iron Valley prop must be placed at least once on the map (objective
+    // models are drawn through their `egw_objective` entity instead).
     for kind in PropKind::ALL
         .into_iter()
         .filter(|k| k.stock_model().is_none())
     {
         let expected = kind.path();
         assert!(
-            instances.iter().any(|i| i.model_path == expected),
+            instances.iter().any(|i| i.model_path == expected)
+                || compiled.manifest.entity_string.contains(&expected),
             "authored prop not placed: {expected}"
         );
     }
@@ -191,7 +204,8 @@ fn iron_valley_compiles_validates_and_has_required_showcase_elements() {
     }
     for mat in &compiled.manifest.materials {
         assert!(
-            mat.fallback_path.starts_with("textures/temperate_sd/"),
+            mat.fallback_path.starts_with("textures/temperate_sd/")
+                || mat.fallback_path.starts_with("models/mapobjects/rocks_sd/"),
             "{}",
             mat.fallback_path
         );
@@ -252,7 +266,7 @@ fn iron_valley_builds_valid_pk3_archive_in_temp_dir() {
     let egw_text = std::str::from_utf8(&entries["maps/iron_valley.egw"]).expect("utf8 egw");
     let parsed = EgwManifest::parse(egw_text).expect("valid egw inside pk3");
     assert_eq!(parsed.territories.len(), 9);
-    assert_eq!(parsed.territory_links.len(), 16);
+    assert_eq!(parsed.territory_links.len(), 12);
     assert_eq!(parsed.tiles.len(), 16);
 
     let _ = fs::remove_dir_all(&out_dir);

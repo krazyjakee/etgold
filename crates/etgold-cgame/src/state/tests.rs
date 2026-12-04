@@ -1018,3 +1018,144 @@ fn gamestate_and_configstrings_populate_territory_overlay_capture_zone_and_annou
     assert!(!runtime.state.territory.is_active());
     assert!(runtime.state.active_capture_zone.is_none());
 }
+
+#[test]
+fn vehicle_def_configstrings_decode_verify_hash_and_degrade_gracefully() {
+    use etgold_net::{VehicleDefWireEntry, encode_vehicle_def_configstrings};
+    use etgold_physics::{
+        BUILTIN_TANK_VEHICLE_TOML, BUILTIN_TRANSPORT_TRUCK_VEHICLE_TOML, VehicleDefId,
+        format_vehicle_def_hash,
+    };
+
+    const JEEP_TOML: &str = r#"
+schema_version = 1
+name = "jeep"
+display_name = "Scout Jeep"
+class = "wheeled"
+
+[hull]
+mins = [-72.0, -32.0, 0.0]
+maxs = [72.0, 32.0, 60.0]
+ground_clearance = 14.0
+
+[handling]
+max_forward_speed = 500.0
+max_reverse_speed = 150.0
+acceleration = 340.0
+brake_decel = 440.0
+rolling_drag = 1.2
+lateral_grip = 9.0
+turn_rate_deg_per_sec = 88.0
+max_steer_angle_deg = 34.0
+wheel_radius = 15.0
+step_height = 20.0
+max_climb_deg = 32.0
+
+[suspension]
+probes = [[50.0, 24.0], [50.0, -24.0], [-50.0, 24.0], [-50.0, -24.0]]
+sag = 6.0
+travel = 10.0
+droop = 10.0
+damping = 0.4
+tilt_rate = 11.0
+
+[health]
+max_health = 160
+
+[[seats]]
+label = "Driver"
+role = "driver"
+attach_tag = "tag_seat_driver"
+local_offset = [6.0, 12.0, 28.0]
+eye_offset = [0.0, 0.0, 24.0]
+pitch_min_deg = -35.0
+pitch_max_deg = 35.0
+exit_local_offset = [10.0, 64.0, 0.0]
+
+[render]
+model_lod0 = "models/vehicles/jeep_lod0.glb"
+"#;
+
+    let jeep_hash = format_vehicle_def_hash(JEEP_TOML);
+    let entries = vec![
+        VehicleDefWireEntry {
+            id: 0,
+            name: "tank".to_owned(),
+            vfs_path: "vehicles/tank.vehicle.toml".to_owned(),
+            content_hash: format_vehicle_def_hash(BUILTIN_TANK_VEHICLE_TOML),
+        },
+        VehicleDefWireEntry {
+            id: 1,
+            name: "transport_truck".to_owned(),
+            vfs_path: "vehicles/transport_truck.vehicle.toml".to_owned(),
+            content_hash: format_vehicle_def_hash(BUILTIN_TRANSPORT_TRUCK_VEHICLE_TOML),
+        },
+        VehicleDefWireEntry {
+            id: 2,
+            name: "jeep".to_owned(),
+            vfs_path: "vehicles/jeep.vehicle.toml".to_owned(),
+            content_hash: jeep_hash.clone(),
+        },
+        VehicleDefWireEntry {
+            id: 3,
+            name: "missing_halftrack".to_owned(),
+            vfs_path: "vehicles/missing_halftrack.vehicle.toml".to_owned(),
+            content_hash: "0123456789abcdef".to_owned(),
+        },
+    ];
+    let chunks = encode_vehicle_def_configstrings(&entries).expect("encode vehicle defs");
+
+    let mut gs = Gamestate::default();
+    for (idx, payload) in chunks {
+        gs.configstrings.insert(idx, payload);
+    }
+
+    let mut rt = CGameRuntime::default();
+    rt.on_gamestate(&gs).expect("apply gamestate");
+    assert_eq!(rt.state.vehicle_def_wire_entries, entries);
+
+    // Matching hash loads built-ins + jeep, while missing file degrades gracefully.
+    let report = rt.load_vehicle_defs(true, |path| match path {
+        "vehicles/jeep.vehicle.toml" => Some(JEEP_TOML.to_owned()),
+        _ => None,
+    });
+    assert_eq!(report.loaded, 3);
+    assert_eq!(report.skipped, 1);
+    assert_eq!(
+        rt.state
+            .vehicle_defs
+            .get(VehicleDefId(2))
+            .map(|d| d.display_name.as_str()),
+        Some("Scout Jeep")
+    );
+    assert!(rt.state.vehicle_defs.get(VehicleDefId(3)).is_none());
+
+    // Tampered TOML with mismatched hash is rejected under hash verification.
+    let tampered = JEEP_TOML.replace("max_forward_speed = 500.0", "max_forward_speed = 999.0");
+    let bad_report = rt.load_vehicle_defs(true, |path| match path {
+        "vehicles/jeep.vehicle.toml" => Some(tampered.clone()),
+        _ => None,
+    });
+    assert_eq!(bad_report.loaded, 2);
+    assert_eq!(bad_report.skipped, 2);
+    assert!(rt.state.vehicle_defs.get(VehicleDefId(2)).is_none());
+    assert!(rt.state.vehicle_defs.get(VehicleDefId::TANK).is_some());
+    assert!(
+        rt.state
+            .vehicle_defs
+            .get(VehicleDefId::TRANSPORT_TRUCK)
+            .is_some()
+    );
+
+    // Direct register helper enforces expected_hash cleanly.
+    assert!(
+        rt.state
+            .register_vehicle_def_toml(VehicleDefId(2), &tampered, Some(&jeep_hash))
+            .is_err()
+    );
+    assert!(
+        rt.state
+            .register_vehicle_def_toml(VehicleDefId(2), JEEP_TOML, Some(&jeep_hash))
+            .is_ok()
+    );
+}

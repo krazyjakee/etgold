@@ -421,6 +421,10 @@ pub trait GameHost {
     fn bot_armed_dynamite(&self) -> Vec<crate::bots::ArmedDynamite> {
         Vec::new()
     }
+    /// Export `.egw` map objectives engineers can build or destroy now (S2).
+    fn bot_map_objectives(&self) -> Vec<crate::objectives::BotMapObjective> {
+        Vec::new()
+    }
 }
 
 /// Platform filename for the native ET / ET:Legacy `qagame` shared library.

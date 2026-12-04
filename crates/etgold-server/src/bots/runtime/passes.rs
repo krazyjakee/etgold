@@ -26,7 +26,7 @@ use crate::bots::squad::{
     FireteamSyncStatus, HumanRequestAction, VoiceMacro, evaluate_human_request_response,
 };
 use crate::bots::vehicles::{
-    find_vehicle_repair_directive, select_vehicle_to_board, vehicle_path_filter,
+    find_vehicle_repair_directive, select_vehicle_to_board, vehicle_path_filter_for_spec,
 };
 use crate::territory::TerritoryEngine;
 
@@ -599,7 +599,7 @@ impl BotRuntime {
                                 .iter()
                                 .find(|v| v.entity_num == seat.vehicle_entity_num)
                         {
-                            vehicle_path_filter(agent_team, veh.vehicle_type)
+                            vehicle_path_filter_for_spec(agent_team, &veh.spec)
                         } else {
                             PathFilter::infantry(agent_team, disguised)
                         };

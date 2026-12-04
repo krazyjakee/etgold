@@ -50,6 +50,7 @@ fn make_entity(
         is_vehicle: false,
         vehicle_exposed_occupants: Vec::new(),
         single_client: None,
+        broadcast: false,
     }
 }
 

@@ -1,10 +1,14 @@
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use etgold_net::VehicleNetState;
-use etgold_physics::{TANK_SPEC, TRANSPORT_TRUCK_SPEC, VehicleType};
+use etgold_physics::{
+    TANK_SPEC, TRANSPORT_TRUCK_SPEC, VehicleDefId, VehicleDefRegistry, VehicleDefinition,
+    VehicleType,
+};
 
 use super::articulation::*;
 use super::assets::*;
+use super::fx::etgfx_effect_name_candidates;
 use super::spawn::*;
 use crate::bridge::world::LiveEntity;
 use crate::hardware_profile::HardwareTier;
@@ -289,16 +293,17 @@ fn vehicle_visual_assets_invalidates_on_map_epoch_and_preset_change() {
 
     let make_rig = |root: Entity| SpawnedVehicleRig {
         root,
-        vehicle_type: VehicleType::Tank,
+        def_id: VehicleDefId::TANK,
         is_stock_md3: false,
+        respawn_on_damage: false,
+        respawn_on_team: false,
         glb_lods: None,
         turret: None,
         turret_pivot_bevy: Vec3::ZERO,
         barrel: None,
         top_mg: None,
         top_mg_gun: None,
-        wheels: [None; 4],
-        wheel_pivots: [Vec3::ZERO; 4],
+        wheels: Vec::new(),
         hull_mesh_entities: Vec::new(),
         track_surfaces: Vec::new(),
         last_hull_yaw: 0.0,
@@ -313,11 +318,15 @@ fn vehicle_visual_assets_invalidates_on_map_epoch_and_preset_change() {
             .is_empty()
     );
     let stock_key = StockModelKey {
-        vehicle_type: VehicleType::Tank,
+        def_id: VehicleDefId::TANK,
         is_axis: true,
         destroyed: false,
     };
-    let glb_key = (VehicleType::Tank, VehicleGlbLod::Lod0);
+    let glb_key = GlbModelKey {
+        def_id: VehicleDefId::TANK,
+        lod: VehicleGlbLod::Lod0,
+        destroyed: false,
+    };
     assets.stock_md3.insert(stock_key, None);
     assets.glb.insert(glb_key, None);
     assets.spawned.insert(10, make_rig(r1));
@@ -439,8 +448,16 @@ fn small_vehicle_subparts_carry_not_shadow_caster() {
     };
     let mut queue = CommandQueue::default();
     let mut commands = Commands::new(&mut queue, &world);
-    let md3_rig =
-        spawn_stock_md3_vehicle_rig(&mut commands, &stock, &net, VehicleType::Tank, &xforms);
+    let md3_rig = spawn_stock_md3_vehicle_rig(
+        &mut commands,
+        &stock,
+        &net,
+        VehicleDefId::TANK,
+        VehicleType::Tank,
+        &xforms,
+        true,
+        true,
+    );
     queue.apply(&mut world);
     let mg_nest = md3_rig.top_mg.expect("mg nest");
     let mg_gun = md3_rig.top_mg_gun.expect("mg gun");
@@ -470,4 +487,180 @@ fn small_vehicle_subparts_carry_not_shadow_caster() {
         .filter(|&&e| world.get::<NotShadowCaster>(e).is_some())
         .count();
     assert_eq!(non_casters, 1);
+}
+
+#[test]
+fn custom_vehicle_render_paths_nodes_and_etgfx_hooks_resolve_data_driven() {
+    const CUSTOM_ARMORED_CAR_TOML: &str = r#"
+schema_version = 1
+name = "sdkfz_222"
+display_name = "Sd.Kfz. 222"
+class = "wheeled"
+
+[hull]
+mins = [-84.0, -38.0, 0.0]
+maxs = [84.0, 38.0, 74.0]
+ground_clearance = 16.0
+
+[handling]
+max_forward_speed = 460.0
+max_reverse_speed = 140.0
+acceleration = 300.0
+brake_decel = 420.0
+rolling_drag = 1.25
+lateral_grip = 8.5
+turn_rate_deg_per_sec = 76.0
+max_steer_angle_deg = 32.0
+wheel_radius = 18.0
+step_height = 22.0
+max_climb_deg = 30.0
+
+[suspension]
+probes = [[60.0, 30.0], [60.0, -30.0], [-60.0, 30.0], [-60.0, -30.0]]
+sag = 7.0
+travel = 11.0
+droop = 10.0
+damping = 0.42
+tilt_rate = 10.0
+
+[health]
+max_health = 240
+
+[[seats]]
+label = "Driver"
+role = "driver"
+attach_tag = "tag_seat_driver"
+local_offset = [18.0, 0.0, 34.0]
+eye_offset = [0.0, 0.0, 22.0]
+exposed = false
+pitch_min_deg = -25.0
+pitch_max_deg = 25.0
+exit_local_offset = [18.0, 68.0, 0.0]
+
+[[seats]]
+label = "Pedestal MG"
+role = "gunner"
+attach_tag = "tag_seat_top_mg"
+local_offset = [-12.0, 0.0, 56.0]
+eye_offset = [0.0, 0.0, 20.0]
+exposed = true
+weapon_slot = "top_mg"
+pitch_min_deg = -55.0
+pitch_max_deg = 15.0
+exit_local_offset = [-12.0, -68.0, 0.0]
+
+[weapons.top_mg]
+pivot_offset = [-8.0, 0.0, 66.0]
+fire_interval_ms = 85
+damage = 22
+heat_per_shot = 10
+cool_per_sec = 65.0
+
+[render]
+model_lod0 = "models/vehicles/sdkfz_222_lod0.glb"
+model_lod1 = "models/vehicles/sdkfz_222_lod1.glb"
+damaged_model = "models/vehicles/sdkfz_222_wreck.glb"
+hull_node = "car_hull"
+turret_node = "car_turret"
+barrel_node = "car_20mm"
+top_mg_node = "car_mg_mount"
+track_nodes = ["side_track_left", "side_track_right"]
+wheel_nodes = ["hub_fl", "hub_fr", "hub_ml", "hub_mr", "hub_rl", "hub_rr"]
+steerable_wheel_nodes = ["hub_fl", "hub_fr"]
+
+[effects]
+exhaust = "effects/sdkfz_exhaust.etgfx"
+damaged_smoke = "effects/sdkfz_smoke.etgfx"
+destruction = "effects/sdkfz_boom.etgfx"
+"#;
+
+    let def = VehicleDefinition::parse_toml(CUSTOM_ARMORED_CAR_TOML).expect("valid custom def");
+    let spec = def.to_vehicle_spec();
+
+    let intact = resolve_vehicle_render_paths(&def, 1, false);
+    assert_eq!(intact.legacy_stock_type, None);
+    assert_eq!(intact.custom_md3_hull, None);
+    assert_eq!(
+        intact.glb_lod0.as_deref(),
+        Some("models/vehicles/sdkfz_222_lod0.glb")
+    );
+    assert_eq!(
+        intact.glb_lod1.as_deref(),
+        Some("models/vehicles/sdkfz_222_lod1.glb")
+    );
+    assert!(intact.distinct_damaged_model);
+
+    let wreck = resolve_vehicle_render_paths(&def, 1, true);
+    assert_eq!(
+        wreck.glb_lod0.as_deref(),
+        Some("models/vehicles/sdkfz_222_wreck.glb")
+    );
+    assert_eq!(wreck.glb_lod1, None);
+    assert_eq!(
+        vehicle_glb_path_for_def(&def, VehicleGlbLod::Lod1, false),
+        Some("models/vehicles/sdkfz_222_lod1.glb")
+    );
+    assert_eq!(
+        vehicle_glb_path_for_def(&def, VehicleGlbLod::Lod0, true),
+        Some("models/vehicles/sdkfz_222_wreck.glb")
+    );
+
+    // Custom glTF node classification supports custom turret/barrel/MG, 6 wheels, and tracks.
+    assert_eq!(
+        classify_glb_node("car_turret", &def.render),
+        RigGroup::Turret
+    );
+    assert_eq!(classify_glb_node("car_20mm", &def.render), RigGroup::Barrel);
+    assert_eq!(
+        classify_glb_node("car_mg_mount", &def.render),
+        RigGroup::TopMg
+    );
+    assert_eq!(
+        classify_glb_node("hub_fl", &def.render),
+        RigGroup::Wheel {
+            index: 0,
+            steerable: true
+        }
+    );
+    assert_eq!(
+        classify_glb_node("hub_rr", &def.render),
+        RigGroup::Wheel {
+            index: 5,
+            steerable: false
+        }
+    );
+    assert_eq!(
+        classify_glb_node("side_track_left", &def.render),
+        RigGroup::TrackLeft
+    );
+    assert_eq!(
+        classify_glb_node("side_track_right", &def.render),
+        RigGroup::TrackRight
+    );
+
+    // Turretless pedestal MG uses hull yaw as base and the spec's `top_mg_pivot_offset`.
+    let net = VehicleNetState {
+        entity_num: 900,
+        vehicle_type_id: 3,
+        hull_angles: glam::Vec3::new(0.0, 90.0, 0.0),
+        top_mg_yaw: 180.0,
+        top_mg_pitch: -10.0,
+        ..Default::default()
+    };
+    let xforms = vehicle_part_transforms_for_spec(&net, &spec);
+    assert_eq!(
+        xforms.top_mg_local.translation,
+        et_to_bevy_pos(spec.top_mg_pivot_offset)
+    );
+    // Built-in Tank keeps legacy Churchill stock MD3 path selection untouched.
+    let reg = VehicleDefRegistry::with_builtins();
+    let tank_def = reg.get(VehicleDefId::TANK).expect("tank def");
+    let tank_paths = resolve_vehicle_render_paths(tank_def, 2, false);
+    assert_eq!(tank_paths.legacy_stock_type, Some(VehicleType::Tank));
+
+    // `.etgfx` effect path stem extraction works cleanly.
+    assert_eq!(
+        etgfx_effect_name_candidates("effects/sdkfz_exhaust.etgfx"),
+        ("sdkfz_exhaust", "effects/sdkfz_exhaust.etgfx")
+    );
 }

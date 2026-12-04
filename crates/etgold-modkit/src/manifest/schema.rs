@@ -10,6 +10,8 @@ pub const DEFAULT_WORLD_LOD1_DISTANCE: f32 = 4096.0;
 pub const DEFAULT_WORLD_BOUNDS_RETURN_TIMEOUT_SECS: f32 = 10.0;
 /// Upper bound on `[world.bounds]` `return_timeout_secs` (seconds).
 pub const MAX_WORLD_BOUNDS_RETURN_TIMEOUT_SECS: f32 = 120.0;
+/// Maximum custom data-driven vehicle definitions per `[world]` pack (`[[world.vehicles]]`).
+pub const MAX_WORLD_VEHICLES: usize = 64;
 
 /// Parsed `pack.toml`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -214,6 +216,12 @@ pub struct WorldSpec {
     /// Bundle ETGold's built-in drivable vehicle `.glb` models (`models/vehicles/*.glb`).
     #[serde(default)]
     pub include_vehicles: bool,
+    /// Custom data-driven vehicle definitions (`[[world.vehicles]]`).
+    ///
+    /// `.vehicle.toml` files placed under `vehicles/` or `src/vehicles/` are also discovered
+    /// automatically.
+    #[serde(default)]
+    pub vehicles: Vec<WorldVehicleSpec>,
     /// Emit a TrenchBroom terrain preview `.glb` covering all heightfield tiles.
     #[serde(default)]
     pub generate_preview_glb: bool,
@@ -266,6 +274,16 @@ pub struct WorldSpec {
     /// Optional undirected strategic territory links (`[["axis_hq", "bridge"], ...]`).
     #[serde(default)]
     pub territory_links: Vec<[String; 2]>,
+}
+
+/// `[[world.vehicles]]` custom data-driven vehicle definition reference.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorldVehicleSpec {
+    /// Relative path inside the pack to a `.vehicle.toml` definition file
+    /// (e.g. `vehicles/willys_jeep.vehicle.toml`).
+    #[serde(alias = "file", alias = "path", alias = "src")]
+    pub definition: PathBuf,
 }
 
 /// Enforcement strategy for `[world.bounds]` playable-area boundaries.

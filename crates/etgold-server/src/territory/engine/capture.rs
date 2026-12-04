@@ -65,7 +65,7 @@ impl TerritoryEngine {
         let Some(region) = self.regions.get(region_idx) else {
             return false;
         };
-        if region.hq_team == Some(team) {
+        if region.hq_team == Some(team) || !region.active {
             return false;
         }
 

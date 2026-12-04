@@ -11,6 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use etgold_bsp::MAX_EGWBIN_BYTES;
 use etgold_bsp::{
     EgwManifest, MAX_EGW_BRUSHES, MAX_EGW_INLINE_MODELS, MAX_EGW_INSTANCES, MAX_EGW_MANIFEST_BYTES,
     MAX_EGW_TERRITORIES, MAX_EGW_TILES,
@@ -57,6 +58,8 @@ pub struct WorldBudgetReport {
     pub territories: usize,
     /// Serialized `maps/<map>.egw` manifest size in bytes (`<= MAX_EGW_MANIFEST_BYTES`).
     pub manifest_bytes: usize,
+    /// Binary `maps/<map>.egwbin` sidecar size in bytes (`<= MAX_EGWBIN_BYTES`, `0` if absent).
+    pub sidecar_bytes: usize,
     /// Number of distinct `.glb` prop models referenced by instances.
     pub unique_glb_models: usize,
     /// Total byte size of packaged `.glb` models.
@@ -113,6 +116,13 @@ impl fmt::Display for WorldBudgetReport {
             mib(self.manifest_bytes as u64),
             mib(MAX_EGW_MANIFEST_BYTES as u64),
             pct(self.manifest_bytes, MAX_EGW_MANIFEST_BYTES)
+        )?;
+        writeln!(
+            f,
+            "  Binary sidecar    : {:.2} MiB / {:.2} MiB ({:.1}%)",
+            mib(self.sidecar_bytes as u64),
+            mib(MAX_EGWBIN_BYTES as u64),
+            pct(self.sidecar_bytes, MAX_EGWBIN_BYTES)
         )?;
         writeln!(
             f,
@@ -208,6 +218,17 @@ pub fn build_pack_loose(pack_dir: &Path, out_dir: &Path) -> Result<LooseBuildRep
     fs::create_dir_all(out_dir).map_err(io_err(out_dir))?;
     let mut written = 0usize;
     let mut skipped = 0usize;
+
+    // An `.egwbin` sidecar left by an earlier build would be merged into a manifest that no
+    // longer ships one.
+    if let Some(name) = map_name.as_deref() {
+        let sidecar = EgwManifest::sidecar_vfs_path(name);
+        let stale = out_dir.join(&sidecar);
+        if !contents.files.contains_key(&sidecar) && stale.is_file() {
+            fs::remove_file(&stale).map_err(io_err(&stale))?;
+            written += 1;
+        }
+    }
     let mut entries = Vec::with_capacity(contents.files.len());
 
     for (rel, source) in &contents.files {
@@ -355,8 +376,14 @@ pub(crate) fn analyze_world_budget(
     let manifest_bytes = egw_bytes.len();
     let egw_text = std::str::from_utf8(&egw_bytes)
         .map_err(|e| ModkitError::Content(format!("'{egw_path}' is not valid UTF-8: {e}")))?;
-    let manifest = EgwManifest::parse(egw_text)
-        .map_err(|e| ModkitError::Content(format!("invalid '{egw_path}': {e}")))?;
+    let sidecar_path = EgwManifest::sidecar_vfs_path(map_name);
+    let sidecar = match contents.files.get(&sidecar_path) {
+        Some(source) => Some(read_entry_bytes(source, MAX_EGWBIN_BYTES as u64)?),
+        None => None,
+    };
+    let sidecar_bytes = sidecar.as_ref().map_or(0, Vec::len);
+    let manifest = EgwManifest::parse_with_sidecar(egw_text, sidecar.as_deref())
+        .map_err(|e| ModkitError::Content(format!("invalid '{egw_path}' (+ sidecar): {e}")))?;
 
     let mut total_glb_bytes = 0u64;
     let mut texture_bytes = 0u64;
@@ -418,6 +445,12 @@ pub(crate) fn analyze_world_budget(
         "manifest bytes",
         manifest_bytes,
         MAX_EGW_MANIFEST_BYTES,
+    );
+    check_budget_warn(
+        &mut warnings,
+        "binary sidecar bytes",
+        sidecar_bytes,
+        MAX_EGWBIN_BYTES,
     );
 
     let runtime_limits = GlbLimits::runtime_prop();
@@ -495,6 +528,7 @@ pub(crate) fn analyze_world_budget(
         inline_models: manifest.inline_models.len(),
         territories: manifest.territories.len(),
         manifest_bytes,
+        sidecar_bytes,
         unique_glb_models: referenced_glbs.len(),
         total_glb_bytes,
         texture_bytes,
@@ -597,11 +631,9 @@ fn compile_builtin_world_if_matching(pack_dir: &Path) -> Option<Result<CompiledW
 
 fn compiled_world_to_contents(compiled: CompiledWorld) -> Result<Contents, ModkitError> {
     let mut contents = Contents::default();
-    contents.add(
-        format!("maps/{}.egw", compiled.manifest.name),
-        compiled.manifest_toml.into_bytes(),
-        "compiled .egw manifest",
-    )?;
+    for (path, bytes) in compiled.manifest_files().map_err(ModkitError::Content)? {
+        contents.add(path, bytes, "compiled .egw manifest")?;
+    }
     for (path, bytes) in compiled.heightfield_files {
         contents.add(path, bytes, "compiled heightfield tile")?;
     }

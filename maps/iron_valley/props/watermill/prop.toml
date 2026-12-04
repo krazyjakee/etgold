@@ -1,0 +1,95 @@
+# ETGold prop manifest for Iron Valley: watermill (Millford hero building)
+
+[prop]
+map = "iron_valley"
+name = "watermill"
+category = "building"
+solid = true
+has_lod1 = true
+# Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
+dimensions_et = [628.0, 480.0, 498.0]
+forward_axis = "-Y"
+description = "Enterable two-storey Central European watermill: rubble-stone meal floor with ashlar quoins, cream-plaster Fachwerk stone floor, steep red clay-tile roof, an overshot water wheel (R 136u) on the local +X river side turning in a stone mill race fed by a timber flume on trestles, interior stair, upper partition, pit-wheel casing, upright shaft, grain bins and two millstone tuns with hoppers as cover. Place with local +X toward the river."
+
+[reference]
+backend = "concept_art"
+file = "../../concept_art/09_ingame_wet_millford_crossing.jpg"
+
+[[material]]
+slot = "stone"
+source = "vfs"
+vfs_path = "textures/town_wall/town_c38a"
+roughness = 0.90
+metallic = 0.0
+
+[[material]]
+slot = "quoin"
+source = "vfs"
+vfs_path = "textures/castle_wall/castle_c17"
+roughness = 0.90
+metallic = 0.0
+
+[[material]]
+slot = "plaster"
+source = "vfs"
+vfs_path = "textures/egypt_walls_sd/stucco02"
+roughness = 0.93
+metallic = 0.0
+
+[[material]]
+slot = "timber"
+source = "vfs"
+vfs_path = "textures/town_wood/wood_c01"
+roughness = 0.88
+metallic = 0.0
+
+[[material]]
+slot = "darkwood"
+source = "vfs"
+vfs_path = "textures/wood/wood_m06a"
+roughness = 0.86
+metallic = 0.0
+
+[[material]]
+slot = "planks"
+source = "vfs"
+vfs_path = "textures/wood/wood_m02"
+roughness = 0.86
+metallic = 0.0
+
+[[material]]
+slot = "flags"
+source = "vfs"
+vfs_path = "textures/town_floor/floor_d01"
+roughness = 0.90
+metallic = 0.0
+
+[[material]]
+slot = "iron"
+source = "vfs"
+vfs_path = "textures/metals_sd/detail_b"
+roughness = 0.60
+metallic = 0.0
+
+[[material]]
+slot = "shutter"
+source = "vfs"
+vfs_path = "textures/town_window/shudder_c04"
+roughness = 0.85
+metallic = 0.0
+
+[[material]]
+slot = "water"
+source = "vfs"
+vfs_path = "textures/liquids_sd/siwa_water"
+roughness = 0.20
+metallic = 0.0
+
+[[material]]
+slot = "roof"
+source = "original"
+albedo = "../_shared/textures/clay_roof_albedo.jpg"
+normal = "../_shared/textures/clay_roof_n.jpg"
+license = "CC0-1.0"
+roughness = 0.82
+metallic = 0.0

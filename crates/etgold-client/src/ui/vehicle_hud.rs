@@ -18,9 +18,11 @@
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
-use etgold_cgame::{VehicleCameraMode, VehicleHudSeat, VehicleHudState, build_vehicle_hud};
-use etgold_net::{ET_VEHICLE, VehicleNetState};
-use etgold_physics::{PERS_TEAM, STAT_HEALTH, SeatRole, VehicleType, vehicle_spec};
+use etgold_cgame::{
+    VehicleCameraMode, VehicleHudSeat, VehicleHudState, build_vehicle_hud_with_registry,
+};
+use etgold_net::{ET_VEHICLE, VehicleNetState, decode_entity_vehicle_def_id};
+use etgold_physics::{PERS_TEAM, STAT_HEALTH, SeatRole, VehicleDefId};
 
 use crate::bridge::ClientGameSession;
 use crate::input::KeyBindTable;
@@ -40,8 +42,8 @@ const VEHICLE_HUD_BG: egui::Color32 = egui::Color32::from_rgba_premultiplied(28,
 /// Nearest boardable vehicle detected while the local player is on foot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NearbyBoardableVehicle {
-    /// Display name (`"Battle Tank"`, `"Transport Truck"`).
-    pub display_name: &'static str,
+    /// Display name (`"Battle Tank"`, `"Transport Truck"`, or custom definition display name).
+    pub display_name: String,
     /// Team affiliation (`0 = Neutral`, `1 = Axis`, `2 = Allies`).
     pub team_num: i32,
     /// Number of free seats available.
@@ -76,7 +78,12 @@ pub fn sync_vehicle_hud_system(
         hud.nearby = None;
         return;
     };
-    hud.state = build_vehicle_hud(&snap.player_state, &snap.entities, snap.server_time);
+    hud.state = build_vehicle_hud_with_registry(
+        &snap.player_state,
+        &snap.entities,
+        snap.server_time,
+        &session.cgame.state.vehicle_defs,
+    );
     let seated = session.cgame.prediction.seated_vehicle();
     let chase = match seated {
         Some(s) if s.role.is_driver() => {
@@ -129,10 +136,17 @@ pub fn sync_vehicle_hud_system(
         if net.team_num != 0 && player_team != 0 && net.team_num != player_team {
             continue;
         }
-        let Some(vtype) = VehicleType::from_wire_u8(net.vehicle_type_id) else {
+        let Some(def_id) = decode_entity_vehicle_def_id(es) else {
             continue;
         };
-        let spec = vehicle_spec(vtype);
+        let Some(spec) = session
+            .cgame
+            .state
+            .vehicle_defs
+            .get_spec(VehicleDefId(def_id))
+        else {
+            continue;
+        };
         let seat_count = spec.seats.len();
         let free_seats = seat_count.saturating_sub(net.occupied_count());
         if free_seats == 0 {
@@ -143,7 +157,7 @@ pub fn sync_vehicle_hud_system(
             best = Some((
                 dist,
                 NearbyBoardableVehicle {
-                    display_name: spec.display_name,
+                    display_name: spec.display_name.clone(),
                     team_num: net.team_num,
                     free_seats,
                     seat_count,

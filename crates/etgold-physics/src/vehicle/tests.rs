@@ -617,3 +617,183 @@ fn egw_world_traces_marked_vehicle_hulls_as_rotated_boxes() {
     let probe_flank = world.point_contents_world_and_entities(Vec3::new(130.0, 0.0, 50.0), 0);
     assert_eq!(probe_flank & CONTENTS_SOLID, 0);
 }
+
+#[test]
+fn vmove_with_builtin_toml_defs_is_bit_identical_to_static_vmove() {
+    let world = heightfield_world(rolling_hills);
+    let reg = VehicleDefRegistry::with_builtins();
+    let cfg = VmoveConfig::default();
+
+    for (vtype, def_id) in [
+        (VehicleType::Tank, VehicleDefId::TANK),
+        (VehicleType::TransportTruck, VehicleDefId::TRANSPORT_TRUCK),
+    ] {
+        let dyn_spec = reg.get_spec(def_id).expect("builtin dynamic spec");
+        let start = Vec3::new(-900.0, 40.0, rolling_hills(-900.0, 40.0) + 12.0);
+        let mut static_state = VehicleMoveState::spawn(vtype, start, 12.0, 0);
+        let mut dynamic_state = static_state.clone();
+
+        for step in 1..=150 {
+            let input = VehicleMoveInput {
+                server_time: step * 16,
+                forward_move: 127,
+                right_move: if step % 40 < 20 { 64 } else { -48 },
+                up_move: 0,
+                driver_aim_angles: Vec3::new(-8.0, 90.0, 0.0),
+                has_driver: true,
+                top_gunner_aim_angles: Some(Vec3::new(-18.0, 210.0, 0.0)),
+            };
+            vmove(&mut static_state, &input, &world, 500, &cfg);
+            vmove_with_spec(&mut dynamic_state, &input, dyn_spec, &world, 500, &cfg);
+            assert_eq!(
+                static_state, dynamic_state,
+                "{vtype:?} diverged at step {step}"
+            );
+        }
+        assert_eq!(
+            vehicle_world_bounds(&static_state),
+            vehicle_world_bounds_with_spec(&dynamic_state, dyn_spec)
+        );
+        assert_eq!(
+            vehicle_seat_world_transform(&static_state, 0),
+            vehicle_seat_world_transform_with_spec(&dynamic_state, dyn_spec, 0)
+        );
+        assert_eq!(
+            tank_cannon_muzzle(&static_state),
+            vehicle_cannon_muzzle_with_spec(&dynamic_state, dyn_spec)
+        );
+        assert_eq!(
+            tank_top_mg_muzzle(&static_state),
+            vehicle_top_mg_muzzle_with_spec(&dynamic_state, dyn_spec)
+        );
+    }
+}
+
+#[test]
+fn custom_jeep_toml_drives_steers_slews_rear_mg_and_exits_via_vmove_with_spec() {
+    let jeep_toml = r#"
+schema_version = 1
+name = "jeep"
+display_name = "Recon Jeep"
+class = "wheeled"
+
+[hull]
+mins = [-68.0, -34.0, 0.0]
+maxs = [68.0, 34.0, 56.0]
+mass_kg = 1100.0
+ground_clearance = 14.0
+deck_height = 56.0
+
+[handling]
+max_forward_speed = 540.0
+max_reverse_speed = 180.0
+acceleration = 380.0
+brake_decel = 520.0
+rolling_drag = 1.1
+lateral_grip = 9.5
+turn_rate_deg_per_sec = 92.0
+max_steer_angle_deg = 38.0
+wheel_radius = 14.0
+step_height = 20.0
+max_climb_deg = 34.0
+
+[suspension]
+probes = [[48.0, 28.0], [48.0, -28.0], [-48.0, 28.0], [-48.0, -28.0]]
+sag = 6.0
+travel = 10.0
+droop = 10.0
+damping = 0.4
+tilt_rate = 12.0
+
+[health]
+max_health = 180
+default_respawn_ms = 20000
+
+[[seats]]
+label = "Driver"
+role = "driver"
+attach_tag = "tag_seat_driver"
+local_offset = [6.0, 14.0, 24.0]
+eye_offset = [0.0, 0.0, 24.0]
+exposed = true
+pitch_min_deg = -45.0
+pitch_max_deg = 35.0
+exit_local_offset = [10.0, 58.0, 0.0]
+
+[[seats]]
+label = "Rear MG"
+role = "gunner"
+attach_tag = "tag_seat_mg"
+local_offset = [-36.0, 0.0, 36.0]
+eye_offset = [0.0, 0.0, 28.0]
+exposed = true
+weapon_slot = "top_mg"
+pitch_min_deg = -45.0
+pitch_max_deg = 15.0
+yaw_min_deg = -90.0
+yaw_max_deg = 90.0
+exit_local_offset = [-96.0, 0.0, 0.0]
+
+[weapons.top_mg]
+weapon_ref = "browning"
+pivot_offset = [-24.0, 0.0, 52.0]
+fire_interval_ms = 90
+damage = 18
+heat_per_shot = 10
+cool_per_sec = 70.0
+slew_deg_per_sec = 210.0
+
+[render]
+model_lod0 = "models/vehicles/jeep_lod0.glb"
+"#;
+    let mut reg = VehicleDefRegistry::with_builtins();
+    let jeep_id = reg.register_from_toml(jeep_toml).expect("register jeep");
+    let jeep_spec = reg.get_spec(jeep_id).expect("jeep spec");
+
+    let world = flat_egw_world();
+    let cfg = VmoveConfig::default();
+    let mut jeep = VehicleMoveState::spawn(
+        VehicleType::TransportTruck,
+        Vec3::new(0.0, 0.0, 8.0),
+        0.0,
+        0,
+    );
+
+    // Drive forward faster than the truck's 420 u/s top speed and aim the yaw-clamped rear MG
+    // to +160 deg (should clamp at +90 deg relative to hull yaw).
+    for step in 1..=120 {
+        let input = VehicleMoveInput {
+            server_time: step * 16,
+            forward_move: 127,
+            right_move: 0,
+            up_move: 0,
+            driver_aim_angles: Vec3::ZERO,
+            has_driver: true,
+            top_gunner_aim_angles: Some(Vec3::new(-25.0, 160.0, 0.0)),
+        };
+        vmove_with_spec(&mut jeep, &input, jeep_spec, &world, 502, &cfg);
+    }
+
+    assert!(jeep.grounded);
+    assert!(
+        jeep.forward_speed() > 450.0,
+        "jeep should exceed truck speed using its own 540 u/s spec, got {}",
+        jeep.forward_speed()
+    );
+    let rel_mg_yaw = shortest_deg_delta(jeep.hull_angles.y, jeep.top_mg_yaw);
+    assert!(
+        (rel_mg_yaw - 90.0).abs() < 1.0,
+        "rear MG yaw must respect [-90, +90] arc limit, got {rel_mg_yaw}"
+    );
+    assert!(jeep.top_mg_pitch < -20.0);
+    assert!(vehicle_cannon_muzzle_with_spec(&jeep, jeep_spec).is_none());
+    assert!(vehicle_top_mg_muzzle_with_spec(&jeep, jeep_spec).is_some());
+
+    for seat_idx in 0..jeep_spec.seats.len() as u8 {
+        let exit = find_clear_exit_origin_with_spec(&jeep, jeep_spec, seat_idx, &world, 502);
+        assert!(
+            exit.is_some(),
+            "jeep seat {seat_idx} should find clear exit"
+        );
+    }
+}

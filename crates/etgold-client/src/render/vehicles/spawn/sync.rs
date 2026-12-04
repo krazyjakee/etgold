@@ -4,20 +4,26 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use etgold_cgame::CGameModule;
 use etgold_cgame::bg_public::ET_PLAYER;
-use etgold_cgame::vehicles::{SuspensionOffset, suspension_tuning};
+use etgold_cgame::vehicles::{
+    SuspensionOffset, decode_vehicle_def_id, fallback_vehicle_type_for_spec,
+    net_state_to_vehicle_move_with_spec, suspension_tuning_for_spec,
+};
 use etgold_net::{ET_VEHICLE, VehicleNetState, decode_entity_vehicle_seat};
-use etgold_physics::{VehicleType, shortest_deg_delta};
+use etgold_physics::{VehicleDefId, VehicleType, shortest_deg_delta};
 
 use super::super::articulation::{
     TrackMotion, VehicleGlbLod, apply_model_material, apply_move_state, chassis_in_body_space,
-    compute_track_motion, hull_transform, reanchor, select_vehicle_glb_lod,
-    set_transform_if_changed, vehicle_lod1_distance_for_tier, vehicle_part_transforms,
+    compute_track_motion, hull_transform, reanchor, resolve_vehicle_render_paths,
+    select_vehicle_glb_lod, set_transform_if_changed, vehicle_lod1_distance_for_tier,
+    vehicle_part_transforms_for_spec,
 };
 use super::super::assets::{
-    GlbRigLods, StockMd3VehicleModel, StockModelKey, VehicleGlbModel, VehicleVisualAssets,
+    ClientVehicleDefs, GlbModelKey, GlbRigLods, SpawnedWheelNode, StockMd3VehicleModel,
+    StockModelKey, VehicleGlbModel, VehicleVisualAssets,
 };
 use super::rig::{
-    spawn_glb_lod_branch, spawn_glb_vehicle_rig, spawn_stock_md3_vehicle_rig, spawn_vehicle_rig,
+    spawn_custom_vehicle_rig, spawn_glb_lod_branch, spawn_glb_vehicle_rig,
+    spawn_stock_md3_vehicle_rig, spawn_vehicle_rig,
 };
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
@@ -35,7 +41,9 @@ use crate::render::sky::SkyPortalCamera;
 pub struct VehicleVisualRoot {
     /// Networked entity index (`EntityState::number`).
     pub entity_num: i32,
-    /// Archetype used when building this visual hierarchy.
+    /// Data-driven vehicle definition ID (`0 = tank`, `1 = transport_truck`, `2+ = custom`).
+    pub def_id: VehicleDefId,
+    /// Legacy/fallback archetype used when building this visual hierarchy.
     pub vehicle_type: VehicleType,
     /// Last synced destroyed/wreck state (triggers material or wreck-model swap on change).
     pub destroyed: bool,
@@ -143,7 +151,7 @@ pub(in crate::render::vehicles) fn resolve_rider_entities(
 pub fn sync_vehicle_entities_system(
     mut commands: Commands,
     session: Option<Res<ClientGameSession>>,
-    vfs_res: Option<Res<MapVfsResource>>,
+    (vfs_res, client_defs): (Option<Res<MapVfsResource>>, Option<Res<ClientVehicleDefs>>),
     loaded_map: Option<Res<LoadedMapAssets>>,
     hw_profile: Option<Res<HardwareProfileState>>,
     time: Res<Time>,
@@ -173,6 +181,10 @@ pub fn sync_vehicle_entities_system(
     let Some(session) = session else {
         return;
     };
+    let registry = client_defs
+        .as_deref()
+        .map_or(&session.cgame.state.vehicle_defs, |d| &d.registry);
+    let defs_ptr = Arc::as_ptr(registry) as usize;
     let vfs_key = vfs_res
         .as_deref()
         .map_or(0, |v| Arc::as_ptr(&v.vfs) as usize);
@@ -182,7 +194,7 @@ pub fn sync_vehicle_entities_system(
         .map_or(0, |b| Arc::as_ptr(b) as usize);
     let texture_epoch = u64::from(model_assets.textures.epoch());
     let preset = model_assets.settings.preset;
-    for root in assets.sync_gpu_state(vfs_key, map_ptr, texture_epoch, preset) {
+    for root in assets.sync_gpu_state_with_defs(vfs_key, map_ptr, texture_epoch, preset, defs_ptr) {
         commands.entity(root).try_despawn();
     }
 
@@ -228,17 +240,22 @@ pub fn sync_vehicle_entities_system(
         let Some(mut net) = VehicleNetState::from_entity_state(&ent.state) else {
             continue;
         };
-        let Some(vtype) = VehicleType::from_wire_u8(net.vehicle_type_id) else {
+        let Some(def_id) = decode_vehicle_def_id(&net) else {
             continue;
         };
+        let Some(def) = registry.get(def_id) else {
+            continue;
+        };
+        let Some(spec) = registry.get_spec(def_id) else {
+            continue;
+        };
+        let vtype = fallback_vehicle_type_for_spec(spec);
         if ent.origin.is_finite() && ent.angles.is_finite() {
             net.origin = ent.origin;
             net.hull_angles = ent.angles;
         }
         let interpolated_hull = hull_transform(net.origin, net.hull_angles);
-        let Some(mut chassis) = etgold_cgame::net_state_to_vehicle_move(&net, 0) else {
-            continue;
-        };
+        let mut chassis = net_state_to_vehicle_move_with_spec(&net, spec, 0);
         // Keep the smoother and sprung body of every vehicle warm (also the one the local
         // player sits in, so leaving it hands over without a jolt).
         let motion = assets.motion.entry(net.entity_num).or_default();
@@ -250,9 +267,8 @@ pub fn sync_vehicle_entities_system(
             motion
                 .smoother
                 .update(chassis.origin, chassis.hull_angles, chassis.velocity, dt);
-        motion
-            .suspension
-            .advance(suspension_tuning(vtype), origin, hull_angles, dt);
+        let tuning = suspension_tuning_for_spec(spec);
+        motion.suspension.advance(&tuning, origin, hull_angles, dt);
         let remote_suspension = motion.suspension.offset();
         let local = seated.filter(|s| s.vehicle_entity_num == net.entity_num);
         let suspension = if let Some(local) = local {
@@ -275,32 +291,59 @@ pub fn sync_vehicle_entities_system(
         } else {
             SuspensionOffset::default()
         };
-        apply_move_state(&mut net, &suspension.apply(&chassis));
+        apply_move_state(&mut net, &suspension.apply_for_spec(&chassis, spec));
         let chassis_hull = hull_transform(chassis.origin, chassis.hull_angles);
         scratch.seen.insert(net.entity_num);
         assets.ensure_initialized(&mut model_assets.meshes, &mut model_assets.materials);
 
+        let render_paths = resolve_vehicle_render_paths(def, net.team_num, net.destroyed);
         let stock_key = StockModelKey {
-            vehicle_type: vtype,
+            def_id,
             is_axis: net.team_num == 1,
             destroyed: net.destroyed,
         };
-        let stock_model = assets
-            .stock_md3
-            .entry(stock_key)
-            .or_insert_with(|| {
-                let mut ctx = model_assets.ctx(vfs_res.as_deref(), mat_cache.as_deref_mut());
-                StockMd3VehicleModel::load(stock_key, &mut ctx).map(Arc::new)
-            })
-            .clone();
+        let stock_model = if render_paths.legacy_stock_type.is_some()
+            || render_paths.custom_md3_hull.is_some()
+        {
+            assets
+                .stock_md3
+                .entry(stock_key)
+                .or_insert_with(|| {
+                    let mut ctx = model_assets.ctx(vfs_res.as_deref(), mat_cache.as_deref_mut());
+                    StockMd3VehicleModel::load_for_paths(
+                        &render_paths,
+                        spec,
+                        stock_key.is_axis,
+                        stock_key.destroyed,
+                        &mut ctx,
+                    )
+                    .map(Arc::new)
+                })
+                .clone()
+        } else {
+            None
+        };
         if stock_model.is_none() {
-            for lod in [VehicleGlbLod::Lod0, VehicleGlbLod::Lod1] {
-                let entry = assets.glb.entry((vtype, lod));
-                entry.or_insert_with(|| {
+            let glb_candidates = [
+                (VehicleGlbLod::Lod0, render_paths.glb_lod0.as_deref()),
+                (VehicleGlbLod::Lod1, render_paths.glb_lod1.as_deref()),
+            ];
+            for (lod, path_opt) in glb_candidates {
+                let Some(path) = path_opt else {
+                    continue;
+                };
+                let key = GlbModelKey {
+                    def_id,
+                    lod,
+                    destroyed: net.destroyed,
+                };
+                assets.glb.entry(key).or_insert_with(|| {
                     let model = vfs_res.as_deref().and_then(|v| {
-                        VehicleGlbModel::load(
+                        VehicleGlbModel::load_for_def(
                             &v.vfs,
-                            vtype,
+                            path,
+                            def,
+                            spec,
                             lod,
                             &mut model_assets.meshes,
                             &mut model_assets.materials,
@@ -311,7 +354,7 @@ pub fn sync_vehicle_entities_system(
             }
         }
 
-        let xforms = vehicle_part_transforms(&net);
+        let xforms = vehicle_part_transforms_for_spec(&net, spec);
         scratch.anchors.insert(
             net.entity_num,
             CrewAnchor {
@@ -322,10 +365,15 @@ pub fn sync_vehicle_entities_system(
         );
         // Wheels hang from the unsprung chassis: their pose in the (sprung) hull's space.
         let (wheel_rot, wheel_shift) = chassis_in_body_space(&xforms.hull, &chassis_hull);
-        let has_lod1 = assets
-            .glb
-            .get(&(vtype, VehicleGlbLod::Lod1))
-            .is_some_and(Option::is_some);
+        let has_lod1 = render_paths.glb_lod1.is_some()
+            && assets
+                .glb
+                .get(&GlbModelKey {
+                    def_id,
+                    lod: VehicleGlbLod::Lod1,
+                    destroyed: net.destroyed,
+                })
+                .is_some_and(Option::is_some);
         let current_lod = assets
             .spawned
             .get(&net.entity_num)
@@ -335,13 +383,15 @@ pub fn sync_vehicle_entities_system(
         let desired_lod =
             select_vehicle_glb_lod(distance_qu, lod1_switch_dist, current_lod, has_lod1);
 
-        // Respawn when the archetype changes or when a stock MD3 rig switches intact/wreck or team
-        // camo (Churchill temperate vs oasis, or intact vs broken hull). Fallback `.glb` vehicles
-        // toggle `Visibility` between lazily attached LOD0 / LOD1 subtrees instead of respawning.
+        // Respawn when the definition changes, when intact/destroyed swaps model files (e.g.
+        // `damaged_model`), or when team camo swaps `.md3` assets. `.glb` LOD0 <-> LOD1 still
+        // toggles `Visibility` on lazily attached subtrees without respawning.
         let needs_respawn = assets.spawned.get(&net.entity_num).is_some_and(|rig| {
-            let state_changed = rig.destroyed != net.destroyed || rig.team_num != net.team_num;
-            rig.vehicle_type != vtype
-                || (rig.is_stock_md3 && state_changed)
+            let dmg_changed = rig.destroyed != net.destroyed;
+            let team_changed = rig.team_num != net.team_num;
+            rig.def_id != def_id
+                || (dmg_changed && (rig.is_stock_md3 || rig.respawn_on_damage))
+                || (team_changed && (rig.is_stock_md3 || rig.respawn_on_team))
                 || (!rig.is_stock_md3 && stock_model.is_some())
         });
         if needs_respawn && let Some(old) = assets.spawned.remove(&net.entity_num) {
@@ -351,7 +401,34 @@ pub fn sync_vehicle_entities_system(
         let body_mat = assets.body_material(net.team_num, net.destroyed);
         let desired_glb = stock_model
             .is_none()
-            .then(|| assets.glb.get(&(vtype, desired_lod)).cloned().flatten())
+            .then(|| {
+                assets
+                    .glb
+                    .get(&GlbModelKey {
+                        def_id,
+                        lod: desired_lod,
+                        destroyed: net.destroyed,
+                    })
+                    .cloned()
+                    .flatten()
+                    .or_else(|| {
+                        // Fall back to intact LOD0 `.glb` if a declared damaged `.glb` failed to
+                        // load.
+                        net.destroyed
+                            .then(|| {
+                                assets
+                                    .glb
+                                    .get(&GlbModelKey {
+                                        def_id,
+                                        lod: VehicleGlbLod::Lod0,
+                                        destroyed: false,
+                                    })
+                                    .cloned()
+                                    .flatten()
+                            })
+                            .flatten()
+                    })
+            })
             .flatten();
         if let Some(rig) = assets.spawned.get_mut(&net.entity_num) {
             if let Some(glb_lods) = &mut rig.glb_lods
@@ -386,26 +463,29 @@ pub fn sync_vehicle_entities_system(
                 }
             }
 
-            let (turret, barrel, top_mg, top_mg_gun, wheels, wheel_pivots) =
-                if let Some(branch) = rig.glb_lods.as_ref().and_then(GlbRigLods::active_branch) {
-                    (
-                        branch.turret,
-                        branch.barrel,
-                        branch.top_mg,
-                        None,
-                        branch.wheels,
-                        branch.wheel_pivots,
-                    )
-                } else {
-                    (
-                        rig.turret,
-                        rig.barrel,
-                        rig.top_mg,
-                        rig.top_mg_gun,
-                        rig.wheels,
-                        rig.wheel_pivots,
-                    )
-                };
+            let (turret, barrel, top_mg, top_mg_gun, wheels): (
+                Option<Entity>,
+                Option<Entity>,
+                Option<Entity>,
+                Option<Entity>,
+                &[SpawnedWheelNode],
+            ) = if let Some(branch) = rig.glb_lods.as_ref().and_then(GlbRigLods::active_branch) {
+                (
+                    branch.turret,
+                    branch.barrel,
+                    branch.top_mg,
+                    None,
+                    &branch.wheels,
+                )
+            } else {
+                (
+                    rig.turret,
+                    rig.barrel,
+                    rig.top_mg,
+                    rig.top_mg_gun,
+                    &rig.wheels,
+                )
+            };
 
             if let Ok(tf) = transforms.get_mut(rig.root) {
                 set_transform_if_changed(tf, xforms.hull);
@@ -449,21 +529,24 @@ pub fn sync_vehicle_entities_system(
                 };
                 set_transform_if_changed(tf, next);
             }
-            for (i, wheel_opt) in wheels.iter().enumerate() {
-                if let Some(wheel) = wheel_opt
-                    && let Ok(tf) = transforms.get_mut(*wheel)
-                {
-                    let translation = wheel_shift + wheel_rot * wheel_pivots[i];
+            for wheel in wheels {
+                if let Ok(tf) = transforms.get_mut(wheel.entity) {
+                    let local_rot = if wheel.steerable {
+                        xforms.wheel_steer_spin
+                    } else {
+                        xforms.wheel_spin
+                    };
+                    let translation = wheel_shift + wheel_rot * wheel.pivot_bevy;
                     let next = if translation.is_finite() {
                         Transform {
                             translation,
-                            rotation: wheel_rot * xforms.wheel_rotations[i],
+                            rotation: wheel_rot * local_rot,
                             scale: tf.scale,
                         }
                     } else {
                         Transform {
-                            translation: wheel_pivots[i],
-                            rotation: xforms.wheel_rotations[i],
+                            translation: wheel.pivot_bevy,
+                            rotation: local_rot,
                             scale: tf.scale,
                         }
                     };
@@ -509,20 +592,56 @@ pub fn sync_vehicle_entities_system(
             }
         } else {
             let rig = if let Some(stock) = stock_model {
-                spawn_stock_md3_vehicle_rig(&mut commands, &stock, &net, vtype, &xforms)
+                spawn_stock_md3_vehicle_rig(
+                    &mut commands,
+                    &stock,
+                    &net,
+                    def_id,
+                    vtype,
+                    &xforms,
+                    render_paths.distinct_damaged_model,
+                    render_paths.distinct_team_models,
+                )
             } else if let Some((chosen_lod, glb)) =
                 desired_glb.map(|m| (desired_lod, m)).or_else(|| {
                     assets
                         .glb
-                        .get(&(vtype, VehicleGlbLod::Lod0))
+                        .get(&GlbModelKey {
+                            def_id,
+                            lod: VehicleGlbLod::Lod0,
+                            destroyed: net.destroyed,
+                        })
                         .cloned()
                         .flatten()
                         .map(|m| (VehicleGlbLod::Lod0, m))
                 })
             {
-                spawn_glb_vehicle_rig(&mut commands, &assets, &glb, &net, vtype, chosen_lod)
-            } else {
+                spawn_glb_vehicle_rig(
+                    &mut commands,
+                    &assets,
+                    &glb,
+                    &net,
+                    def_id,
+                    vtype,
+                    spec,
+                    chosen_lod,
+                    render_paths.distinct_damaged_model,
+                    render_paths.distinct_team_models,
+                )
+            } else if spec.legacy_vehicle_type.is_some() {
                 spawn_vehicle_rig(&mut commands, &assets, &net, vtype, &xforms)
+            } else {
+                let cuboid = assets.custom_cuboid_meshes(def_id, spec, &mut model_assets.meshes);
+                spawn_custom_vehicle_rig(
+                    &mut commands,
+                    &assets,
+                    &cuboid,
+                    &net,
+                    def_id,
+                    vtype,
+                    spec,
+                    &xforms,
+                )
             };
             assets.spawned.insert(net.entity_num, rig);
         }

@@ -19,7 +19,7 @@ use std::fs;
 use std::path::Path;
 
 use etgold_bsp::navmesh::{ENAV_FORMAT_VERSION, EgwNavMesh, MAX_NAV_OFFMESH_LINKS};
-use etgold_bsp::{EgwHeightfieldTileData, EgwManifest, MAX_EGW_MANIFEST_BYTES};
+use etgold_bsp::{EgwHeightfieldTileData, EgwManifest, MAX_EGW_MANIFEST_BYTES, MAX_EGWBIN_BYTES};
 use etgold_physics::{EgwCollisionWorld, EgwHeightfieldData};
 use glam::Vec3;
 
@@ -278,7 +278,23 @@ fn load_world_inputs(
             )));
         }
         let text = fs::read_to_string(pack_or_egw).map_err(io_err(pack_or_egw))?;
-        let manifest = EgwManifest::parse(&text)
+        // Binary instance/brush sidecar beside the manifest (`maps/<map>.egwbin`).
+        let sidecar_path = pack_or_egw.with_extension("egwbin");
+        let sidecar = if sidecar_path.is_file() {
+            let len = fs::metadata(&sidecar_path)
+                .map_err(io_err(&sidecar_path))?
+                .len();
+            if len > MAX_EGWBIN_BYTES as u64 {
+                return Err(ModkitError::Content(format!(
+                    "'{}' exceeds MAX_EGWBIN_BYTES ({MAX_EGWBIN_BYTES})",
+                    sidecar_path.display()
+                )));
+            }
+            Some(fs::read(&sidecar_path).map_err(io_err(&sidecar_path))?)
+        } else {
+            None
+        };
+        let manifest = EgwManifest::parse_with_sidecar(&text, sidecar.as_deref())
             .map_err(|e| ModkitError::Content(format!("parse '{}': {e}", pack_or_egw.display())))?;
         let parent = pack_or_egw.parent().unwrap_or_else(|| Path::new("."));
         let root = if parent
@@ -315,7 +331,17 @@ fn load_world_inputs(
         let egw_bytes = read_contents_ci(&contents.files, &egw_key)?;
         let egw_text = std::str::from_utf8(&egw_bytes)
             .map_err(|e| ModkitError::Content(format!("'{egw_key}' is not UTF-8: {e}")))?;
-        let manifest = EgwManifest::parse(egw_text)
+        let sidecar_key = EgwManifest::sidecar_vfs_path(&world.map);
+        let sidecar = if contents
+            .files
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case(&sidecar_key))
+        {
+            Some(read_contents_ci(&contents.files, &sidecar_key)?)
+        } else {
+            None
+        };
+        let manifest = EgwManifest::parse_with_sidecar(egw_text, sidecar.as_deref())
             .map_err(|e| ModkitError::Content(format!("invalid compiled '{egw_key}': {e}")))?;
         let mut heightfields = Vec::with_capacity(manifest.tiles.len());
         for tile in &manifest.tiles {

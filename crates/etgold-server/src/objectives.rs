@@ -1,0 +1,1386 @@
+//! Native-mode map objectives (`egw_objective`) and supply cabinets
+//! (`misc_cabinet_health` / `misc_cabinet_supply`).
+//!
+//! Pure, Bevy-free state machine shared by [`crate::vehicles::NativeVehicleGameHost`]:
+//!
+//! - **`egw_objective`**: a generic constructible / destructible map objective. Engineers of the
+//!   building team construct or rebuild it with pliers (`build_time_ms` for one engineer, more
+//!   engineers are faster); the other team destroys it with dynamite (or satchels when
+//!   `satchel "1"`). Each state draws its own model (`model_built` / `model_unbuilt` /
+//!   `model_destroyed`, `.glb` or `.md3`) and `solid_boxes` collide only while it stands.
+//!   Effects: `radar_intel`, `command_post`, `vehicle_depot` and `bridge`.
+//! - **`misc_cabinet_health` / `misc_cabinet_supply`**: health / ammo regeneration areas.
+//!
+//! Region ownership comes from the territory configstrings (`CS_TERRITORY_REGIONS_BASE..`,
+//! `CS_TERRITORY_LINKS_BASE..`), so the host needs no extra channel to the territory engine.
+//!
+//! Everything is parsed from untrusted map data: bad values fall back to defaults with a warning,
+//! and counts / sizes are capped.
+
+use std::collections::HashMap;
+
+use etgold_net::EntityState;
+use glam::{Vec2, Vec3};
+
+use crate::interest::EntityTeam;
+use crate::territory::{
+    CS_TERRITORY_LINKS_BASE, CS_TERRITORY_REGIONS_BASE, MAX_TERRITORY_LINK_SLOTS,
+    MAX_TERRITORY_REGION_SLOTS, REGION_FLAG_CUT_OFF, decode_wire_regions,
+};
+use crate::world::tokenize_entity_string;
+
+/// First entity slot used by objective render / collider entities: right after the `0..128`
+/// client slots and below the `misc_mg42` slots at `416..512`. (`128..` inline brush models are
+/// only linked by the classic `BuiltinClassicGameHost`, never by the Native vehicle host that
+/// runs objectives.) Each objective takes two render entities plus one per solid box, so a map
+/// like Iron Valley with six 12-box command posts needs well over 80 slots.
+pub const OBJECTIVE_ENTITY_BASE: i32 = 128;
+/// One past the last objective entity slot (`MG42_ENTITY_BASE`).
+pub const OBJECTIVE_ENTITY_END: i32 = 416;
+
+/// Most `egw_objective` entities parsed from one map.
+pub const MAX_OBJECTIVES: usize = 64;
+/// Most `solid_boxes` per objective.
+pub const MAX_SOLID_BOXES: usize = 16;
+/// Most cabinets parsed from one map.
+pub const MAX_CABINETS: usize = 128;
+
+/// Default interaction radius (Quake units).
+pub const DEFAULT_OBJECTIVE_RADIUS: f32 = 160.0;
+/// Default single-engineer build time.
+pub const DEFAULT_BUILD_TIME_MS: i32 = 15_000;
+/// Default cabinet radius.
+pub const DEFAULT_CABINET_RADIUS: f32 = 96.0;
+
+/// `entityState_t.density` marker on `ET_GENERAL` + `EF_FAKEBMODEL` collider entities: the box
+/// `origin2..angles2` is rotated by the entity yaw (oriented box), for client prediction.
+pub const ORIENTED_FAKEBMODEL_DENSITY: i32 = etgold_net::NATIVE_ORIENTED_BOX_DENSITY;
+
+/// `entityType_t::ET_GENERAL`.
+const ET_GENERAL: i32 = 0;
+/// `EF_FAKEBMODEL`.
+const EF_FAKEBMODEL: i32 = 0x0001_0000;
+/// `STATE_UNDERCONSTRUCTION` (networked in `powerups`): blueprint construction shader.
+const STATE_UNDERCONSTRUCTION: i32 = 2;
+
+/// Construction / destruction rule of an objective.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectiveKind {
+    /// Starts intact; destroyed with explosives.
+    Destructible,
+    /// Starts unbuilt; built by engineers.
+    Constructible,
+}
+
+/// Which team builds / repairs the objective.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectiveTeamRule {
+    /// A fixed team.
+    Fixed(EntityTeam),
+    /// The current owner of `region_id` (neutral region = nobody).
+    RegionOwner,
+}
+
+/// Gameplay effect of an operational objective.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectiveEffect {
+    /// No extra rule.
+    None,
+    /// Reveals enemy players in regions adjacent to the owner's regions on the command map.
+    RadarIntel,
+    /// `vehicle_spawn` pads with a matching `objective_id` only (re)spawn while operational.
+    VehicleDepot,
+    /// Forward spawns in `region_id` are usable only while built for the region owner.
+    CommandPost,
+    /// A bridge (the solid boxes do the work); announced loudly.
+    Bridge,
+}
+
+/// Live state of an objective.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectiveState {
+    /// Intact / constructed.
+    Built,
+    /// Never built, or a destroyed constructible.
+    Unbuilt,
+    /// A destroyed destructible.
+    Destroyed,
+}
+
+/// Static `egw_objective` definition.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObjectiveDef {
+    /// Unique `objective_id`.
+    pub id: String,
+    /// Display name (`objective_name`, else the id).
+    pub name: String,
+    /// World origin (Z-up).
+    pub origin: Vec3,
+    /// Yaw in degrees.
+    pub yaw_deg: f32,
+    /// Construction rule.
+    pub kind: ObjectiveKind,
+    /// Building team.
+    pub team: ObjectiveTeamRule,
+    /// Destroyed destructibles can be rebuilt; built constructibles can be destroyed.
+    pub rebuildable: bool,
+    /// Satchels destroy it as well as dynamite.
+    pub satchel: bool,
+    /// Owning territory region.
+    pub region_id: Option<String>,
+    /// Interaction radius.
+    pub radius: f32,
+    /// Single-engineer build time.
+    pub build_time_ms: i32,
+    /// Model drawn while built / intact.
+    pub model_built: String,
+    /// Model drawn while unbuilt.
+    pub model_unbuilt: String,
+    /// Model drawn while destroyed (destructible).
+    pub model_destroyed: String,
+    /// Local-space solid boxes `(mins, maxs)`, rotated by `yaw_deg`.
+    pub solid_boxes: Vec<(Vec3, Vec3)>,
+    /// Gameplay effect.
+    pub effect: ObjectiveEffect,
+}
+
+impl ObjectiveDef {
+    /// Rotate a local offset by the objective yaw.
+    #[must_use]
+    pub fn local_to_world(&self, local: Vec3) -> Vec3 {
+        let (s, c) = self.yaw_deg.to_radians().sin_cos();
+        self.origin
+            + Vec3::new(
+                local.x * c - local.y * s,
+                local.x * s + local.y * c,
+                local.z,
+            )
+    }
+
+    /// Distance from `pos` to the objective: the origin or the closest point of any solid box.
+    #[must_use]
+    pub fn distance_to(&self, pos: Vec3) -> f32 {
+        let mut best = pos.distance(self.origin);
+        let (s, c) = self.yaw_deg.to_radians().sin_cos();
+        let rel = pos - self.origin;
+        // World -> local: rotate by -yaw.
+        let local = Vec3::new(rel.x * c + rel.y * s, -rel.x * s + rel.y * c, rel.z);
+        for &(mins, maxs) in &self.solid_boxes {
+            let closest = local.clamp(mins, maxs);
+            best = best.min(closest.distance(local));
+        }
+        best
+    }
+
+    /// `true` when `pos` is within the interaction radius.
+    #[must_use]
+    pub fn in_reach(&self, pos: Vec3) -> bool {
+        pos.is_finite() && self.distance_to(pos) <= self.radius
+    }
+
+    /// Conservative world-space AABB of solid box `i`.
+    #[must_use]
+    pub fn box_world_aabb(&self, i: usize) -> Option<(Vec3, Vec3)> {
+        let &(mins, maxs) = self.solid_boxes.get(i)?;
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = Vec3::splat(f32::NEG_INFINITY);
+        for corner in 0..8 {
+            let p = Vec3::new(
+                if corner & 1 == 0 { mins.x } else { maxs.x },
+                if corner & 2 == 0 { mins.y } else { maxs.y },
+                if corner & 4 == 0 { mins.z } else { maxs.z },
+            );
+            let w = self.local_to_world(p);
+            lo = lo.min(w);
+            hi = hi.max(w);
+        }
+        Some((lo, hi))
+    }
+
+    /// `true` when a world-space AABB overlaps any (oriented) solid box.
+    #[must_use]
+    pub fn overlaps_aabb(&self, mins: Vec3, maxs: Vec3) -> bool {
+        // Separating-axis test in 2D (yaw only) plus Z overlap.
+        let (s, c) = self.yaw_deg.to_radians().sin_cos();
+        let center = (mins + maxs) * 0.5;
+        let half = (maxs - mins) * 0.5;
+        for &(bmins, bmaxs) in &self.solid_boxes {
+            let bcenter_local = (bmins + bmaxs) * 0.5;
+            let bhalf = (bmaxs - bmins) * 0.5;
+            let bcenter = self.local_to_world(bcenter_local);
+            if (bcenter.z - center.z).abs() > bhalf.z + half.z {
+                continue;
+            }
+            let d = Vec2::new(bcenter.x - center.x, bcenter.y - center.y);
+            let ax = Vec2::new(c, s);
+            let ay = Vec2::new(-s, c);
+            let axes = [Vec2::X, Vec2::Y, ax, ay];
+            let separated = axes.iter().any(|&axis| {
+                let ra = half.x * axis.x.abs() + half.y * axis.y.abs();
+                let rb = bhalf.x * ax.dot(axis).abs() + bhalf.y * ay.dot(axis).abs();
+                d.dot(axis).abs() > ra + rb
+            });
+            if !separated {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Runtime state of one objective.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Objective {
+    /// Static definition.
+    pub def: ObjectiveDef,
+    /// Current state.
+    pub state: ObjectiveState,
+    /// Build progress `0.0..=1.0` towards [`ObjectiveState::Built`].
+    pub progress: f32,
+    /// Team the objective was last built for (`Neutral` for the initial intact state of a
+    /// region-owned destructible).
+    pub built_for: EntityTeam,
+    /// Entity number of the base model (unbuilt / destroyed state).
+    pub base_entity: Option<i32>,
+    /// Entity number of the built model (blueprint while under construction).
+    pub built_entity: Option<i32>,
+    /// Entity numbers of the solid box colliders (parallel to `def.solid_boxes`).
+    pub collider_entities: Vec<i32>,
+    /// Model slots of `[built, unbuilt, destroyed]`: `1 +` index into the distinct model list
+    /// (`0` = none), mapped to `CS_MODELS` indices by [`MapObjectives::set_model_cs_indices`].
+    pub model_indices: [i32; 3],
+    /// Last time an engineer worked on it.
+    pub last_work_ms: i32,
+    /// Last "engineers are building" broadcast.
+    pub last_build_notice_ms: i32,
+    /// Last "construction blocked" notice.
+    pub last_blocked_notice_ms: i32,
+}
+
+impl Objective {
+    /// `true` while built / intact.
+    #[must_use]
+    pub const fn is_built(&self) -> bool {
+        matches!(self.state, ObjectiveState::Built)
+    }
+
+    /// `true` while partially constructed.
+    #[must_use]
+    pub fn under_construction(&self) -> bool {
+        !self.is_built() && self.progress > 0.0
+    }
+}
+
+/// `misc_cabinet_health` / `misc_cabinet_supply`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cabinet {
+    /// `true` = health, `false` = ammo.
+    pub health: bool,
+    /// World origin.
+    pub origin: Vec3,
+    /// Use radius.
+    pub radius: f32,
+    /// Team rule (`None` = any team).
+    pub team: Option<ObjectiveTeamRule>,
+    /// Region (needed for `owner`).
+    pub region_id: Option<String>,
+}
+
+/// One territory region as decoded from the configstrings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegionInfo {
+    /// Region id.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Owner.
+    pub owner: EntityTeam,
+    /// Cut off from HQ.
+    pub cut_off: bool,
+    /// Disabled this round (`min_players`).
+    pub inactive: bool,
+    /// XY centre.
+    pub center: Vec2,
+    /// XY half extents.
+    pub half: Vec2,
+}
+
+impl RegionInfo {
+    /// `true` when `pos` lies inside the region footprint.
+    #[must_use]
+    pub fn contains(&self, pos: Vec3) -> bool {
+        (pos.x - self.center.x).abs() <= self.half.x && (pos.y - self.center.y).abs() <= self.half.y
+    }
+}
+
+/// Territory regions decoded from `CS_TERRITORY_*` configstrings, keyed by wire index.
+#[derive(Debug, Clone, Default)]
+pub struct RegionView {
+    regions: Vec<Option<RegionInfo>>,
+    links: Vec<(usize, usize)>,
+    raw: Vec<String>,
+}
+
+impl RegionView {
+    /// Re-read the territory configstrings; returns `true` when anything changed.
+    pub fn refresh(&mut self, mut get_cs: impl FnMut(u16) -> String) -> bool {
+        let slots = MAX_TERRITORY_REGION_SLOTS + MAX_TERRITORY_LINK_SLOTS;
+        let mut raw = Vec::with_capacity(slots);
+        for i in 0..MAX_TERRITORY_REGION_SLOTS {
+            raw.push(get_cs(CS_TERRITORY_REGIONS_BASE + i as u16));
+        }
+        for i in 0..MAX_TERRITORY_LINK_SLOTS {
+            raw.push(get_cs(CS_TERRITORY_LINKS_BASE + i as u16));
+        }
+        if raw == self.raw {
+            return false;
+        }
+        self.regions.clear();
+        self.links.clear();
+        // Ids, owners and active flags come from the shared territory decoder; this view only
+        // adds what `radar_intel` needs on top: the wire index, the XY footprint and the links.
+        let mut wire = Vec::new();
+        decode_wire_regions(
+            // `raw` starts with the region slots, in configstring order.
+            |i| {
+                raw.get(usize::from(i.wrapping_sub(CS_TERRITORY_REGIONS_BASE)))
+                    .filter(|_| i >= CS_TERRITORY_REGIONS_BASE)
+                    .cloned()
+                    .unwrap_or_default()
+            },
+            &mut wire,
+        );
+        for chunk in &raw[..MAX_TERRITORY_REGION_SLOTS] {
+            for record in chunk.split('|').filter(|r| !r.trim().is_empty()) {
+                let f: Vec<&str> = record.split(',').collect();
+                if f.len() < 12 {
+                    continue;
+                }
+                let num = |i: usize| f.get(i).and_then(|s| s.trim().parse::<f32>().ok());
+                let Some(idx) = f[0].trim().parse::<usize>().ok().filter(|&i| i < 256) else {
+                    continue;
+                };
+                let id = f[1].trim();
+                let Some(decoded) = wire.iter().find(|r| r.id == id) else {
+                    continue;
+                };
+                let flags = f[6].trim().parse::<u8>().unwrap_or(0);
+                let (Some(cx), Some(cy), Some(hx), Some(hy)) = (num(7), num(8), num(10), num(11))
+                else {
+                    continue;
+                };
+                if self.regions.len() <= idx {
+                    self.regions.resize(idx + 1, None);
+                }
+                self.regions[idx] = Some(RegionInfo {
+                    id: decoded.id.clone(),
+                    name: f[2].trim().to_owned(),
+                    owner: decoded.owner,
+                    cut_off: flags & REGION_FLAG_CUT_OFF != 0,
+                    inactive: !decoded.active,
+                    center: Vec2::new(cx, cy),
+                    half: Vec2::new(hx.abs(), hy.abs()),
+                });
+            }
+        }
+        for chunk in &raw[MAX_TERRITORY_REGION_SLOTS..] {
+            for pair in chunk.split(',') {
+                if let Some((a, b)) = pair.split_once('-')
+                    && let (Ok(a), Ok(b)) = (a.trim().parse::<usize>(), b.trim().parse::<usize>())
+                    && a < 256
+                    && b < 256
+                {
+                    self.links.push((a, b));
+                }
+            }
+        }
+        self.raw = raw;
+        true
+    }
+
+    /// Region by id.
+    #[must_use]
+    pub fn by_id(&self, id: &str) -> Option<(usize, &RegionInfo)> {
+        self.regions
+            .iter()
+            .enumerate()
+            .find_map(|(i, r)| r.as_ref().filter(|r| r.id == id).map(|r| (i, r)))
+    }
+
+    /// Owner of region `id` (`None` when unknown).
+    #[must_use]
+    pub fn owner_of(&self, id: &str) -> Option<EntityTeam> {
+        self.by_id(id).map(|(_, r)| r.owner)
+    }
+
+    /// Region index containing `pos`.
+    #[must_use]
+    pub fn region_at(&self, pos: Vec3) -> Option<usize> {
+        self.regions
+            .iter()
+            .position(|r| r.as_ref().is_some_and(|r| r.contains(pos)))
+    }
+
+    /// All regions (sparse by wire index).
+    #[must_use]
+    pub fn regions(&self) -> &[Option<RegionInfo>] {
+        &self.regions
+    }
+
+    /// Undirected region links.
+    #[must_use]
+    pub fn links(&self) -> &[(usize, usize)] {
+        &self.links
+    }
+
+    /// `true` when no territory data is present.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.regions.is_empty()
+    }
+}
+
+/// State change reported by [`MapObjectives`] for announcements and world updates.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ObjectiveEvent {
+    /// Construction / repair finished.
+    Built {
+        /// Objective index.
+        index: usize,
+        /// Building team.
+        team: EntityTeam,
+        /// `true` when rebuilding a destroyed objective.
+        rebuilt: bool,
+    },
+    /// Destroyed by explosives.
+    Destroyed {
+        /// Objective index.
+        index: usize,
+        /// Attacking team.
+        by: EntityTeam,
+    },
+    /// A region-owned constructible lost its owner and was dismantled.
+    Abandoned {
+        /// Objective index.
+        index: usize,
+        /// Team it was built for.
+        team: EntityTeam,
+    },
+    /// Engineers started working on it.
+    ConstructionStarted {
+        /// Objective index.
+        index: usize,
+        /// Building team.
+        team: EntityTeam,
+    },
+}
+
+/// Result of an engineer's pliers work on an objective.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BuildOutcome {
+    /// Progress added (new progress `0..=1`).
+    Progress(f32),
+    /// Completion blocked by players standing inside the structure.
+    Blocked,
+}
+
+/// Runtime state of every `egw_objective` and cabinet on the current map.
+#[derive(Debug, Clone, Default)]
+pub struct MapObjectives {
+    objectives: Vec<Objective>,
+    by_id: HashMap<String, usize>,
+    cabinets: Vec<Cabinet>,
+    regions: RegionView,
+    /// Distinct model paths.
+    models: Vec<String>,
+    /// `CS_MODELS` index of each entry of `models` (`0` = not registered).
+    model_cs: Vec<i32>,
+    /// Solid colliders changed since the last [`Self::take_collision_dirty`].
+    collision_dirty: bool,
+    /// Effect gates changed since the last [`Self::take_effects_dirty`].
+    effects_dirty: bool,
+    events: Vec<ObjectiveEvent>,
+}
+
+/// `true` for keys meaning "yes".
+fn parse_bool(raw: Option<&String>, default: bool, key: &str, id: &str) -> bool {
+    match raw.map(|s| s.trim()) {
+        None | Some("") => default,
+        Some("1" | "true" | "yes") => true,
+        Some("0" | "false" | "no") => false,
+        Some(other) => {
+            tracing::warn!(
+                objective = id,
+                key,
+                value = other,
+                "bad boolean; using default"
+            );
+            default
+        }
+    }
+}
+
+fn parse_vec3(raw: &str) -> Option<Vec3> {
+    let mut it = raw.split_whitespace().map(|s| s.parse::<f32>().ok());
+    let v = Vec3::new(it.next()??, it.next()??, it.next()??);
+    v.is_finite().then_some(v)
+}
+
+fn parse_team_rule(raw: &str) -> Option<ObjectiveTeamRule> {
+    let t = raw.trim();
+    if t.eq_ignore_ascii_case("axis") || t.eq_ignore_ascii_case("red") || t == "1" {
+        Some(ObjectiveTeamRule::Fixed(EntityTeam::Axis))
+    } else if t.eq_ignore_ascii_case("allies") || t.eq_ignore_ascii_case("blue") || t == "2" {
+        Some(ObjectiveTeamRule::Fixed(EntityTeam::Allies))
+    } else if t.eq_ignore_ascii_case("owner") {
+        Some(ObjectiveTeamRule::RegionOwner)
+    } else {
+        None
+    }
+}
+
+/// Keep a display string safe inside quoted server commands.
+fn sanitize_text(raw: &str, max: usize) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control() && !matches!(c, '"' | '\\' | ';' | '%'))
+        .take(max)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+/// Accept a VFS model path: relative, no `..`, `.glb` / `.gltf` / `.md3` / `.mdc`.
+fn sanitize_model_path(raw: Option<&String>, id: &str, key: &str) -> String {
+    let Some(p) = raw.map(|s| s.trim().replace('\\', "/")) else {
+        return String::new();
+    };
+    if p.is_empty() {
+        return p;
+    }
+    let lower = p.to_ascii_lowercase();
+    let ok_ext = [".glb", ".gltf", ".md3", ".mdc"]
+        .iter()
+        .any(|e| lower.ends_with(e));
+    if p.len() > 200
+        || p.starts_with('/')
+        || p.split('/').any(|seg| seg == "..")
+        || !ok_ext
+        || p.chars().any(|c| c.is_control() || c == '"' || c == ';')
+    {
+        tracing::warn!(objective = id, key, path = %p, "rejected objective model path");
+        return String::new();
+    }
+    p
+}
+
+fn parse_boxes(raw: Option<&String>, id: &str) -> Vec<(Vec3, Vec3)> {
+    let mut out = Vec::new();
+    let Some(raw) = raw else {
+        return out;
+    };
+    for part in raw.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+        let nums: Vec<f32> = part
+            .split_whitespace()
+            .filter_map(|s| s.parse::<f32>().ok())
+            .collect();
+        if nums.len() != 6 || nums.iter().any(|v| !v.is_finite() || v.abs() > 65_536.0) {
+            tracing::warn!(objective = id, box_ = part, "bad solid box; skipped");
+            continue;
+        }
+        let a = Vec3::new(nums[0], nums[1], nums[2]);
+        let b = Vec3::new(nums[3], nums[4], nums[5]);
+        let (mins, maxs) = (a.min(b), a.max(b));
+        if (maxs - mins).min_element() < 1.0 {
+            tracing::warn!(objective = id, box_ = part, "degenerate solid box; skipped");
+            continue;
+        }
+        if out.len() >= MAX_SOLID_BOXES {
+            tracing::warn!(objective = id, "too many solid boxes; extra boxes ignored");
+            break;
+        }
+        out.push((mins, maxs));
+    }
+    out
+}
+
+fn parse_entity_blocks(entity_string: &str) -> Vec<HashMap<String, String>> {
+    let tokens = tokenize_entity_string(entity_string);
+    let mut blocks = Vec::new();
+    let mut i = 0usize;
+    while i < tokens.len() {
+        if tokens[i] != "{" {
+            i += 1;
+            continue;
+        }
+        i += 1;
+        let mut map = HashMap::new();
+        while i < tokens.len() && tokens[i] != "}" {
+            let key = tokens[i].to_ascii_lowercase();
+            i += 1;
+            if i < tokens.len() && tokens[i] != "}" {
+                map.insert(key, tokens[i].clone());
+                i += 1;
+            }
+        }
+        i += 1;
+        if !map.is_empty() {
+            blocks.push(map);
+        }
+    }
+    blocks
+}
+
+fn parse_objective(ent: &HashMap<String, String>) -> Option<ObjectiveDef> {
+    let Some(id) = ent
+        .get("objective_id")
+        .map(|s| sanitize_text(s, 48))
+        .filter(|s| !s.is_empty() && !s.contains(':') && !s.contains(' '))
+    else {
+        tracing::warn!("egw_objective without a valid objective_id; skipped");
+        return None;
+    };
+    let name = ent
+        .get("objective_name")
+        .map(|s| sanitize_text(s, 64))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| id.clone());
+    let origin = match ent.get("origin").map(|s| parse_vec3(s)) {
+        Some(Some(o)) => o,
+        _ => {
+            tracing::warn!(objective = %id, "egw_objective without a valid origin; skipped");
+            return None;
+        }
+    };
+    let yaw_deg = ent
+        .get("angle")
+        .and_then(|s| s.trim().parse::<f32>().ok())
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.0);
+    let kind = match ent
+        .get("kind")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("constructible") => ObjectiveKind::Constructible,
+        Some("destructible") | None | Some("") => ObjectiveKind::Destructible,
+        Some(other) => {
+            tracing::warn!(objective = %id, kind = other, "unknown kind; using destructible");
+            ObjectiveKind::Destructible
+        }
+    };
+    let team = match ent.get("team").map(String::as_str) {
+        None | Some("") => {
+            tracing::warn!(objective = %id, "egw_objective without team; using owner");
+            ObjectiveTeamRule::RegionOwner
+        }
+        Some(raw) => parse_team_rule(raw).unwrap_or_else(|| {
+            tracing::warn!(objective = %id, team = raw, "unknown team; using owner");
+            ObjectiveTeamRule::RegionOwner
+        }),
+    };
+    let region_id = ent
+        .get("region_id")
+        .map(|s| sanitize_text(s, 32))
+        .filter(|s| !s.is_empty());
+    if team == ObjectiveTeamRule::RegionOwner && region_id.is_none() {
+        tracing::warn!(objective = %id, "team owner without region_id: nobody can build it");
+    }
+    let radius = ent
+        .get("radius")
+        .and_then(|s| s.trim().parse::<f32>().ok())
+        .filter(|r| r.is_finite() && (16.0..=4096.0).contains(r))
+        .unwrap_or(DEFAULT_OBJECTIVE_RADIUS);
+    let build_time_ms = ent
+        .get("build_time_ms")
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .filter(|t| (250..=600_000).contains(t))
+        .unwrap_or(DEFAULT_BUILD_TIME_MS);
+    let effect = match ent
+        .get("effect")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        None | Some("" | "none") => ObjectiveEffect::None,
+        Some("radar_intel") => ObjectiveEffect::RadarIntel,
+        Some("vehicle_depot") => ObjectiveEffect::VehicleDepot,
+        Some("command_post") => ObjectiveEffect::CommandPost,
+        Some("bridge") => ObjectiveEffect::Bridge,
+        Some(other) => {
+            tracing::warn!(objective = %id, effect = other, "unknown effect; using none");
+            ObjectiveEffect::None
+        }
+    };
+    if effect == ObjectiveEffect::CommandPost && region_id.is_none() {
+        tracing::warn!(objective = %id, "command_post objective without region_id has no effect");
+    }
+    Some(ObjectiveDef {
+        rebuildable: parse_bool(ent.get("rebuildable"), true, "rebuildable", &id),
+        satchel: parse_bool(ent.get("satchel"), false, "satchel", &id),
+        model_built: sanitize_model_path(ent.get("model_built"), &id, "model_built"),
+        model_unbuilt: sanitize_model_path(ent.get("model_unbuilt"), &id, "model_unbuilt"),
+        model_destroyed: sanitize_model_path(ent.get("model_destroyed"), &id, "model_destroyed"),
+        solid_boxes: parse_boxes(ent.get("solid_boxes"), &id),
+        id,
+        name,
+        origin,
+        yaw_deg,
+        kind,
+        team,
+        region_id,
+        radius,
+        build_time_ms,
+        effect,
+    })
+}
+
+fn parse_cabinet(ent: &HashMap<String, String>, health: bool) -> Option<Cabinet> {
+    let Some(origin) = ent.get("origin").and_then(|s| parse_vec3(s)) else {
+        tracing::warn!(health, "cabinet without a valid origin; skipped");
+        return None;
+    };
+    let radius = ent
+        .get("radius")
+        .and_then(|s| s.trim().parse::<f32>().ok())
+        .filter(|r| r.is_finite() && (8.0..=2048.0).contains(r))
+        .unwrap_or(DEFAULT_CABINET_RADIUS);
+    let team = match ent.get("team").map(|s| s.trim()) {
+        None | Some("") => None,
+        Some(t) if t.eq_ignore_ascii_case("any") => None,
+        Some(t) => {
+            let rule = parse_team_rule(t);
+            if rule.is_none() {
+                tracing::warn!(team = t, "unknown cabinet team; using any");
+            }
+            rule
+        }
+    };
+    Some(Cabinet {
+        health,
+        origin,
+        radius,
+        team,
+        region_id: ent
+            .get("region_id")
+            .map(|s| sanitize_text(s, 32))
+            .filter(|s| !s.is_empty()),
+    })
+}
+
+/// Display label of a playing team.
+#[must_use]
+pub const fn team_label(team: EntityTeam) -> &'static str {
+    match team {
+        EntityTeam::Axis => "Axis",
+        EntityTeam::Allies => "Allies",
+        EntityTeam::Neutral => "Nobody",
+    }
+}
+
+impl MapObjectives {
+    /// Parse every `egw_objective` and cabinet in `entity_string`.
+    #[must_use]
+    pub fn from_entity_string(entity_string: &str) -> Self {
+        let mut out = Self::default();
+        for ent in parse_entity_blocks(entity_string) {
+            let Some(classname) = ent.get("classname").map(|s| s.trim()) else {
+                continue;
+            };
+            if classname.eq_ignore_ascii_case("egw_objective") {
+                if out.objectives.len() >= MAX_OBJECTIVES {
+                    tracing::warn!("too many egw_objective entities; extra ones ignored");
+                    continue;
+                }
+                let Some(def) = parse_objective(&ent) else {
+                    continue;
+                };
+                if out.by_id.contains_key(&def.id) {
+                    tracing::warn!(objective = %def.id, "duplicate objective_id; skipped");
+                    continue;
+                }
+                let state = match def.kind {
+                    ObjectiveKind::Destructible => ObjectiveState::Built,
+                    ObjectiveKind::Constructible => ObjectiveState::Unbuilt,
+                };
+                out.by_id.insert(def.id.clone(), out.objectives.len());
+                out.objectives.push(Objective {
+                    def,
+                    state,
+                    progress: 0.0,
+                    built_for: EntityTeam::Neutral,
+                    base_entity: None,
+                    built_entity: None,
+                    collider_entities: Vec::new(),
+                    model_indices: [0; 3],
+                    last_work_ms: i32::MIN / 2,
+                    last_build_notice_ms: i32::MIN / 2,
+                    last_blocked_notice_ms: i32::MIN / 2,
+                });
+            } else if classname.eq_ignore_ascii_case("misc_cabinet_health")
+                || classname.eq_ignore_ascii_case("misc_cabinet_supply")
+            {
+                if out.cabinets.len() >= MAX_CABINETS {
+                    tracing::warn!("too many cabinets; extra ones ignored");
+                    continue;
+                }
+                let health = classname.eq_ignore_ascii_case("misc_cabinet_health");
+                if let Some(cab) = parse_cabinet(&ent, health) {
+                    out.cabinets.push(cab);
+                }
+            }
+        }
+        out.assign_slots();
+        out.collision_dirty = true;
+        out.effects_dirty = true;
+        out
+    }
+
+    /// Allocate entity numbers and `CS_MODELS` indices.
+    fn assign_slots(&mut self) {
+        let mut next_ent = OBJECTIVE_ENTITY_BASE;
+        let mut models: Vec<String> = Vec::new();
+        let model_index = |path: &str, models: &mut Vec<String>| -> i32 {
+            if path.is_empty() {
+                return 0;
+            }
+            if let Some(i) = models.iter().position(|m| m.eq_ignore_ascii_case(path)) {
+                return i as i32 + 1;
+            }
+            models.push(path.to_owned());
+            models.len() as i32
+        };
+        for o in &mut self.objectives {
+            let needed = 2 + o.def.solid_boxes.len() as i32;
+            if next_ent + needed > OBJECTIVE_ENTITY_END {
+                tracing::warn!(
+                    objective = %o.def.id,
+                    "out of objective entity slots; objective is logic-only"
+                );
+                continue;
+            }
+            o.base_entity = Some(next_ent);
+            o.built_entity = Some(next_ent + 1);
+            o.collider_entities = (0..o.def.solid_boxes.len() as i32)
+                .map(|i| next_ent + 2 + i)
+                .collect();
+            next_ent += needed;
+            o.model_indices = [
+                model_index(&o.def.model_built, &mut models),
+                model_index(&o.def.model_unbuilt, &mut models),
+                model_index(&o.def.model_destroyed, &mut models),
+            ];
+        }
+        self.models = models;
+    }
+
+    /// Distinct model paths the host registers in `CS_MODELS` (`G_ModelIndex`).
+    #[must_use]
+    pub fn model_paths(&self) -> &[String] {
+        &self.models
+    }
+
+    /// `CS_MODELS` index of every [`Self::model_paths`] entry (`0` = not registered).
+    pub fn set_model_cs_indices(&mut self, indices: Vec<i32>) {
+        self.model_cs = indices;
+    }
+
+    /// `CS_MODELS` index of a model slot from [`Objective::model_indices`].
+    fn model_cs(&self, slot: i32) -> i32 {
+        usize::try_from(slot - 1)
+            .ok()
+            .and_then(|i| self.model_cs.get(i).copied())
+            .unwrap_or(0)
+    }
+
+    /// `true` when the objective is built / intact. Unknown ids are always operational.
+    #[must_use]
+    pub fn is_operational(&self, objective_id: &str) -> bool {
+        self.by_id
+            .get(objective_id)
+            .and_then(|&i| self.objectives.get(i))
+            .is_none_or(Objective::is_built)
+    }
+
+    /// All objectives.
+    #[must_use]
+    pub fn objectives(&self) -> &[Objective] {
+        &self.objectives
+    }
+
+    /// Objective by id.
+    #[must_use]
+    pub fn get(&self, objective_id: &str) -> Option<&Objective> {
+        self.by_id
+            .get(objective_id)
+            .and_then(|&i| self.objectives.get(i))
+    }
+
+    /// All cabinets.
+    #[must_use]
+    pub fn cabinets(&self) -> &[Cabinet] {
+        &self.cabinets
+    }
+
+    /// Decoded territory regions.
+    #[must_use]
+    pub fn regions(&self) -> &RegionView {
+        &self.regions
+    }
+
+    /// `true` when the map has no objectives or cabinets.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.objectives.is_empty() && self.cabinets.is_empty()
+    }
+
+    /// Resolve a team rule.
+    #[must_use]
+    pub fn resolve_team(&self, rule: ObjectiveTeamRule, region_id: Option<&str>) -> EntityTeam {
+        match rule {
+            ObjectiveTeamRule::Fixed(t) => t,
+            ObjectiveTeamRule::RegionOwner => region_id
+                .and_then(|id| self.regions.owner_of(id))
+                .unwrap_or(EntityTeam::Neutral),
+        }
+    }
+
+    /// Team that builds / repairs objective `index` right now.
+    #[must_use]
+    pub fn builder_team(&self, index: usize) -> EntityTeam {
+        self.objectives.get(index).map_or(EntityTeam::Neutral, |o| {
+            self.resolve_team(o.def.team, o.def.region_id.as_deref())
+        })
+    }
+
+    /// `true` when `team` may destroy objective `index` with explosives now.
+    #[must_use]
+    pub fn can_destroy(&self, index: usize, team: EntityTeam, satchel: bool) -> bool {
+        let Some(o) = self.objectives.get(index) else {
+            return false;
+        };
+        if !o.is_built() || team == EntityTeam::Neutral || (satchel && !o.def.satchel) {
+            return false;
+        }
+        if o.def.kind == ObjectiveKind::Constructible && !o.def.rebuildable {
+            return false;
+        }
+        let builder = self.builder_team(index);
+        builder == EntityTeam::Neutral || builder.is_enemy_of(team)
+    }
+
+    /// `true` when `team`'s engineers may work on objective `index` now.
+    #[must_use]
+    pub fn can_build(&self, index: usize, team: EntityTeam) -> bool {
+        let Some(o) = self.objectives.get(index) else {
+            return false;
+        };
+        if o.is_built() || team == EntityTeam::Neutral || self.builder_team(index) != team {
+            return false;
+        }
+        match o.state {
+            ObjectiveState::Destroyed => o.def.rebuildable,
+            _ => true,
+        }
+    }
+
+    /// Nearest objective (index) for which `pred` holds and `pos` is in reach.
+    #[must_use]
+    pub fn nearest_in_reach(&self, pos: Vec3, pred: impl Fn(usize) -> bool) -> Option<usize> {
+        self.objectives
+            .iter()
+            .enumerate()
+            .filter(|(i, o)| o.def.in_reach(pos) && pred(*i))
+            .min_by(|a, b| {
+                a.1.def
+                    .distance_to(pos)
+                    .total_cmp(&b.1.def.distance_to(pos))
+            })
+            .map(|(i, _)| i)
+    }
+
+    /// Add `dt_ms` of one engineer's work by `team` on objective `index`. `blocked` reports
+    /// whether a living player overlaps the structure (completion waits for them to leave).
+    pub fn contribute_build(
+        &mut self,
+        index: usize,
+        team: EntityTeam,
+        dt_ms: i32,
+        now_ms: i32,
+        blocked: bool,
+    ) -> Option<BuildOutcome> {
+        if !self.can_build(index, team) || dt_ms <= 0 {
+            return None;
+        }
+        let o = &mut self.objectives[index];
+        let started = o.progress <= 0.0;
+        let step = dt_ms as f32 / o.def.build_time_ms.max(1) as f32;
+        let next = (o.progress + step).min(1.0);
+        o.last_work_ms = now_ms;
+        if started && now_ms.saturating_sub(o.last_build_notice_ms) >= 30_000 {
+            o.last_build_notice_ms = now_ms;
+            self.events
+                .push(ObjectiveEvent::ConstructionStarted { index, team });
+        }
+        let o = &mut self.objectives[index];
+        if next >= 1.0 {
+            if blocked {
+                o.progress = 0.999;
+                return Some(BuildOutcome::Blocked);
+            }
+            let rebuilt = o.state == ObjectiveState::Destroyed;
+            o.state = ObjectiveState::Built;
+            o.progress = 0.0;
+            o.built_for = team;
+            self.collision_dirty = true;
+            self.effects_dirty = true;
+            self.events.push(ObjectiveEvent::Built {
+                index,
+                team,
+                rebuilt,
+            });
+            return Some(BuildOutcome::Progress(1.0));
+        }
+        if started {
+            // The blueprint appears.
+            self.collision_dirty = true;
+        }
+        o.progress = next;
+        Some(BuildOutcome::Progress(next))
+    }
+
+    /// Rate-limit the "construction blocked" notice of objective `index`: `true` when one should
+    /// be sent now.
+    pub fn note_blocked(&mut self, index: usize, now_ms: i32) -> bool {
+        let Some(o) = self.objectives.get_mut(index) else {
+            return false;
+        };
+        if now_ms.saturating_sub(o.last_blocked_notice_ms) < 2_000 {
+            return false;
+        }
+        o.last_blocked_notice_ms = now_ms;
+        true
+    }
+
+    /// Destroy objective `index` (explosives by `by`).
+    pub fn destroy(&mut self, index: usize, by: EntityTeam) -> bool {
+        let Some(o) = self.objectives.get_mut(index) else {
+            return false;
+        };
+        if !o.is_built() {
+            return false;
+        }
+        o.state = match o.def.kind {
+            ObjectiveKind::Destructible => ObjectiveState::Destroyed,
+            ObjectiveKind::Constructible => ObjectiveState::Unbuilt,
+        };
+        o.progress = 0.0;
+        o.built_for = EntityTeam::Neutral;
+        self.collision_dirty = true;
+        self.effects_dirty = true;
+        self.events.push(ObjectiveEvent::Destroyed { index, by });
+        true
+    }
+
+    /// Apply an explosion of `kind` by `team` at `pos`; returns the destroyed objectives.
+    pub fn apply_blast(&mut self, pos: Vec3, team: EntityTeam, satchel: bool) -> Vec<usize> {
+        let targets: Vec<usize> = (0..self.objectives.len())
+            .filter(|&i| self.objectives[i].def.in_reach(pos) && self.can_destroy(i, team, satchel))
+            .collect();
+        targets
+            .into_iter()
+            .filter(|&i| self.destroy(i, team))
+            .collect()
+    }
+
+    /// Re-read territory ownership. Region-owned constructibles built for a team that lost the
+    /// region are dismantled; partial progress for the old owner is dropped.
+    pub fn refresh_regions(&mut self, get_cs: impl FnMut(u16) -> String) -> bool {
+        if !self.regions.refresh(get_cs) {
+            return false;
+        }
+        self.effects_dirty = true;
+        for i in 0..self.objectives.len() {
+            let builder = self.builder_team(i);
+            let o = &mut self.objectives[i];
+            if o.def.team != ObjectiveTeamRule::RegionOwner {
+                continue;
+            }
+            if o.def.kind == ObjectiveKind::Constructible
+                && o.is_built()
+                && o.built_for != EntityTeam::Neutral
+                && o.built_for != builder
+            {
+                let team = o.built_for;
+                o.state = ObjectiveState::Unbuilt;
+                o.built_for = EntityTeam::Neutral;
+                o.progress = 0.0;
+                self.collision_dirty = true;
+                self.events
+                    .push(ObjectiveEvent::Abandoned { index: i, team });
+            } else if o.progress > 0.0 && builder == EntityTeam::Neutral {
+                o.progress = 0.0;
+                self.collision_dirty = true;
+            }
+        }
+        true
+    }
+
+    /// Drain pending events.
+    pub fn drain_events(&mut self) -> Vec<ObjectiveEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// `true` (once) when colliders or visuals need re-linking.
+    pub fn take_collision_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.collision_dirty)
+    }
+
+    /// `true` (once) when effect gates may have changed.
+    pub fn take_effects_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.effects_dirty)
+    }
+
+    /// Forward-spawn gates of `command_post` regions: `(region_id, open)`; `open` when the
+    /// command post is built for the current region owner.
+    #[must_use]
+    pub fn command_post_gates(&self) -> Vec<(String, bool)> {
+        let mut gates: Vec<(String, bool)> = Vec::new();
+        for o in &self.objectives {
+            if o.def.effect != ObjectiveEffect::CommandPost {
+                continue;
+            }
+            let Some(region) = o.def.region_id.as_deref() else {
+                continue;
+            };
+            let owner = self.regions.owner_of(region).unwrap_or(EntityTeam::Neutral);
+            let open = o.is_built() && owner != EntityTeam::Neutral && o.built_for == owner;
+            if let Some(g) = gates.iter_mut().find(|(id, _)| id == region) {
+                g.1 |= open;
+            } else {
+                gates.push((region.to_owned(), open));
+            }
+        }
+        gates
+    }
+
+    /// Region indices whose enemy players `team` sees through an operational `radar_intel`
+    /// objective: the regions adjacent to (and including) regions `team` owns, excluding its own.
+    #[must_use]
+    pub fn radar_regions(&self, team: EntityTeam) -> Vec<usize> {
+        if team == EntityTeam::Neutral || self.regions.is_empty() {
+            return Vec::new();
+        }
+        let has_radar = self.objectives.iter().any(|o| {
+            o.def.effect == ObjectiveEffect::RadarIntel
+                && o.is_built()
+                && o.def
+                    .region_id
+                    .as_deref()
+                    .and_then(|r| self.regions.owner_of(r))
+                    == Some(team)
+        });
+        if !has_radar {
+            return Vec::new();
+        }
+        let regions = self.regions.regions();
+        let owned = |i: usize| {
+            regions
+                .get(i)
+                .and_then(Option::as_ref)
+                .is_some_and(|r| r.owner == team && !r.inactive)
+        };
+        let mut out: Vec<usize> = Vec::new();
+        for &(a, b) in self.regions.links() {
+            for (from, to) in [(a, b), (b, a)] {
+                if owned(from)
+                    && !owned(to)
+                    && regions
+                        .get(to)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|r| !r.inactive)
+                    && !out.contains(&to)
+                {
+                    out.push(to);
+                }
+            }
+        }
+        out
+    }
+
+    /// Networked render + collider entity states.
+    #[must_use]
+    pub fn entity_states(&self) -> Vec<(EntityState, Vec3, Vec3)> {
+        let mut out = Vec::new();
+        for o in &self.objectives {
+            let angles = Vec3::new(0.0, o.def.yaw_deg, 0.0);
+            let base = |number: i32, modelindex: i32| {
+                let mut es = EntityState {
+                    number,
+                    e_type: ET_GENERAL,
+                    modelindex,
+                    ..Default::default()
+                };
+                es.pos.tr_base = o.def.origin;
+                es.apos.tr_base = angles;
+                es.origin = o.def.origin;
+                es.angles = angles;
+                es
+            };
+            // Interest bounds of the render entities: the solid boxes, else the reach radius.
+            let (vis_mins, vis_maxs) = o
+                .def
+                .solid_boxes
+                .iter()
+                .copied()
+                .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+                .map_or_else(
+                    || (Vec3::splat(-o.def.radius), Vec3::splat(o.def.radius)),
+                    |(lo, hi)| {
+                        let r = lo.truncate().length().max(hi.truncate().length());
+                        (Vec3::new(-r, -r, lo.z), Vec3::new(r, r, hi.z))
+                    },
+                );
+            let [built_model, unbuilt_model, destroyed_model] =
+                o.model_indices.map(|m| self.model_cs(m));
+            // Base stage: unbuilt / destroyed model.
+            if let Some(num) = o.base_entity {
+                let model = match o.state {
+                    ObjectiveState::Built => 0,
+                    ObjectiveState::Unbuilt => unbuilt_model,
+                    ObjectiveState::Destroyed => destroyed_model,
+                };
+                if model > 0 {
+                    out.push((base(num, model), vis_mins, vis_maxs));
+                }
+            }
+            // Built stage (blueprint while under construction).
+            if let Some(num) = o.built_entity
+                && built_model > 0
+                && (o.is_built() || o.under_construction())
+            {
+                let mut es = base(num, built_model);
+                if !o.is_built() {
+                    es.powerups = STATE_UNDERCONSTRUCTION;
+                }
+                out.push((es, vis_mins, vis_maxs));
+            }
+            if o.is_built() {
+                for (i, &num) in o.collider_entities.iter().enumerate() {
+                    let Some(&(mins, maxs)) = o.def.solid_boxes.get(i) else {
+                        continue;
+                    };
+                    let mut es = base(num, 0);
+                    es.e_flags = EF_FAKEBMODEL;
+                    es.solid = encode_box_solid(mins, maxs);
+                    es.origin2 = mins;
+                    es.angles2 = maxs;
+                    es.density = ORIENTED_FAKEBMODEL_DENSITY;
+                    out.push((es, mins, maxs));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Map objective work available to engineer bots.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BotMapObjective {
+    /// Objective origin (where to work / plant).
+    pub pos: Vec3,
+    /// Team whose engineers can build / rebuild it right now (`Neutral` = nobody).
+    pub buildable_by: EntityTeam,
+    /// `[Axis, Allies]`: the team can destroy it with dynamite right now.
+    pub destroyable_by: [bool; 2],
+}
+
+impl MapObjectives {
+    /// Engineer bot targets: every objective that some team can build or destroy now.
+    #[must_use]
+    pub fn bot_targets(&self) -> Vec<BotMapObjective> {
+        (0..self.objectives.len())
+            .filter_map(|i| {
+                let builder = self.builder_team(i);
+                let buildable_by = if self.can_build(i, builder) {
+                    builder
+                } else {
+                    EntityTeam::Neutral
+                };
+                let destroyable_by = [
+                    self.can_destroy(i, EntityTeam::Axis, false),
+                    self.can_destroy(i, EntityTeam::Allies, false),
+                ];
+                (buildable_by != EntityTeam::Neutral || destroyable_by.contains(&true)).then(|| {
+                    BotMapObjective {
+                        pos: self.objectives[i].def.origin,
+                        buildable_by,
+                        destroyable_by,
+                    }
+                })
+            })
+            .collect()
+    }
+}
+
+/// Pack `(mins, maxs)` into `entityState_t.solid` (the axial fallback; ETGold clients use the
+/// exact oriented box from `origin2` / `angles2`).
+fn encode_box_solid(mins: Vec3, maxs: Vec3) -> i32 {
+    let half = mins
+        .x
+        .abs()
+        .min(maxs.x.abs())
+        .min(mins.y.abs())
+        .min(maxs.y.abs());
+    let x = (half as i32).clamp(1, 255);
+    let zd = ((-mins.z) as i32).clamp(1, 255);
+    let zu = ((maxs.z + 32.0) as i32).clamp(1, 255);
+    (zu << 16) | (zd << 8) | x
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ENTS: &str = r#"
+{ "classname" "egw_objective" "objective_id" "dish" "objective_name" "Radar Hill dish"
+  "origin" "100 0 0" "angle" "90" "kind" "destructible" "team" "owner" "region_id" "radar"
+  "effect" "radar_intel" "solid_boxes" "-10 -20 0 10 20 64" "model_built" "models/a.glb" }
+{ "classname" "egw_objective" "objective_id" "cp" "kind" "constructible" "team" "allies"
+  "origin" "1000 0 0" "effect" "command_post" "region_id" "mill" "build_time_ms" "1000" }
+{ "classname" "misc_cabinet_health" "origin" "0 0 0" }
+"#;
+
+    #[test]
+    fn parse_build_destroy_and_gates() {
+        let mut m = MapObjectives::from_entity_string(ENTS);
+        assert_eq!(m.objectives().len(), 2);
+        assert_eq!(m.cabinets().len(), 1);
+        assert!(m.is_operational("dish"));
+        assert!(!m.is_operational("cp"));
+        assert!(m.is_operational("unknown"));
+        // Rotated box: local y extent 20 lies along world -x.
+        let dish = &m.objectives()[0].def;
+        assert!(dish.distance_to(Vec3::new(100.0 - 19.0, 0.0, 10.0)) < 1e-3);
+        assert!(dish.overlaps_aabb(Vec3::new(75.0, -5.0, 0.0), Vec3::new(85.0, 5.0, 10.0)));
+        assert!(!dish.overlaps_aabb(Vec3::new(100.0, 15.0, 0.0), Vec3::new(110.0, 25.0, 10.0)));
+        assert!(
+            m.contribute_build(1, EntityTeam::Axis, 500, 0, false)
+                .is_none()
+        );
+        assert_eq!(
+            m.contribute_build(1, EntityTeam::Allies, 600, 0, false),
+            Some(BuildOutcome::Progress(0.6))
+        );
+        m.contribute_build(1, EntityTeam::Allies, 600, 10, false);
+        assert!(m.is_operational("cp"));
+        assert_eq!(m.command_post_gates(), vec![("mill".to_owned(), false)]);
+        assert_eq!(
+            m.apply_blast(Vec3::new(1000.0, 0.0, 0.0), EntityTeam::Axis, true),
+            Vec::<usize>::new()
+        );
+        assert_eq!(
+            m.apply_blast(Vec3::new(1000.0, 0.0, 0.0), EntityTeam::Axis, false),
+            vec![1]
+        );
+        assert!(!m.is_operational("cp"));
+    }
+}

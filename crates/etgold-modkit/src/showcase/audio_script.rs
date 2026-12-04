@@ -92,7 +92,7 @@ pub(super) fn build_speaker_script(t: &Terrain, scattered: &[Scattered]) -> Stri
 
     // Capture flagloops.
     for (_, site_id, _, _, _) in CAPTURE_SITES {
-        let c = site(site_id).center;
+        let c = super::compounds::capture_point(t, site_id);
         let z = t.height.sample(c.x, c.y) + 120.0;
         push_loop(
             &mut out,

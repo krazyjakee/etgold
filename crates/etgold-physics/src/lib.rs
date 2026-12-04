@@ -88,14 +88,29 @@ pub use slide::{
     DEAD_SQUARE_MAXS, MAX_CLIP_PLANES, OVERCLIP, pm_clip_velocity, pm_slide_move,
     pm_step_slide_move,
 };
+pub use vehicle::definition::{
+    BUILTIN_TANK_VEHICLE_TOML, BUILTIN_TRANSPORT_TRUCK_VEHICLE_TOML, DynamicSeatSpec,
+    DynamicVehicleSpec, MAX_HULL_COLLISION_BOXES, MAX_SUSPENSION_PROBES, MAX_VEHICLE_DEF_BYTES,
+    MAX_VEHICLE_DEFS, MAX_VEHICLE_DISPLAY_NAME_LEN, MAX_VEHICLE_HEALTH, MAX_VEHICLE_NAME_LEN,
+    MAX_VEHICLE_NODE_NAMES, MAX_VEHICLE_TAG_LEN, MAX_VEHICLE_VFS_PATH_LEN, MIN_SUSPENSION_PROBES,
+    VEHICLE_DEF_SCHEMA_VERSION, VehicleAudioDef, VehicleAudioProfile, VehicleClass,
+    VehicleDamageMultipliers, VehicleDefError, VehicleDefId, VehicleDefRegistry, VehicleDefinition,
+    VehicleEffectsDef, VehicleHandlingDef, VehicleHealthDef, VehicleHullBox, VehicleHullDef,
+    VehicleMainCannonDef, VehicleRenderDef, VehicleSeatDef, VehicleSuspensionDef, VehicleTopMgDef,
+    VehicleWeaponsDef, canonical_vehicle_def_hash, format_vehicle_def_hash, normalize_vehicle_name,
+    to_vehicle_spec, validate_vehicle_name, validate_vfs_path,
+};
 pub use vehicle::{
     DEFAULT_VMOVE_MSEC, MAX_VEHICLE_SEATS, OrientedBox, SeatRole, SeatSpec, SeatWorldPose,
     TANK_SPEC, TRANSPORT_TRUCK_SPEC, VehicleMoveInput, VehicleMoveState, VehicleSpec, VehicleType,
-    VmoveConfig, approach_angle_deg, find_clear_exit_origin, is_oriented_hull_entity,
-    mark_oriented_hull_entity, normalize_deg_360, oriented_box_world_bounds, point_in_oriented_box,
-    shortest_deg_delta, tank_cannon_muzzle, tank_top_mg_muzzle, trace_oriented_box,
-    vehicle_local_to_world, vehicle_roof_exit_origin, vehicle_seat_world_transform, vehicle_spec,
-    vehicle_world_bounds, vmove,
+    VmoveConfig, approach_angle_deg, find_clear_exit_origin, find_clear_exit_origin_with_spec,
+    is_oriented_hull_entity, mark_oriented_hull_entity, normalize_deg_360,
+    oriented_box_world_bounds, point_in_oriented_box, shortest_deg_delta, tank_cannon_muzzle,
+    tank_top_mg_muzzle, trace_oriented_box, vehicle_cannon_muzzle_with_spec,
+    vehicle_local_to_world, vehicle_roof_exit_origin, vehicle_roof_exit_origin_with_spec,
+    vehicle_seat_world_transform, vehicle_seat_world_transform_with_spec, vehicle_spec,
+    vehicle_top_mg_muzzle_with_spec, vehicle_world_bounds, vehicle_world_bounds_with_spec, vmove,
+    vmove_with_spec,
 };
 pub use wet_move::{
     CROUCH_MAXS, CROUCH_MINS, CROUCH_VIEWHEIGHT, DEAD_VIEWHEIGHT, MAX_SPRINT_TIME, PRONE_MAXS,

@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 
 use super::model::{
-    EngineAudioModel, EngineMixOutput, SuspensionThumpModel, TurretAudioModel, VehicleLoopSpec,
-    VehicleRevCue,
+    EngineAudioModel, EngineMixOutput, EngineTuning, SuspensionThumpModel, TurretAudioModel,
+    VehicleLoopSpec, VehicleRevCue,
 };
 use crate::audio::channels::effective_range;
 use crate::audio::playback::despawn_sound;
@@ -83,13 +83,16 @@ pub(super) struct VehicleEmitterHandles {
     /// `true` once we tried loading `move_path` and confirmed it is missing in the VFS, so we
     /// operate cleanly in single-layer mode without retrying every frame.
     pub(super) move_missing: bool,
+    /// Optional continuous track clatter or tyre roll loop emitter (`[audio] track_or_tyre_loop`).
+    pub(super) track_or_tyre: Option<Entity>,
+    pub(super) track_or_tyre_missing: bool,
     pub(super) turret_spin: Option<Entity>,
     pub(super) turret_missing: bool,
 }
 
 impl VehicleEmitterHandles {
     pub(super) fn has_engine_emitters(&self) -> bool {
-        self.idle.is_some() || self.move_layer.is_some()
+        self.idle.is_some() || self.move_layer.is_some() || self.track_or_tyre.is_some()
     }
 
     pub(super) fn despawn_engine(&mut self, commands: &mut Commands) {
@@ -97,6 +100,9 @@ impl VehicleEmitterHandles {
             despawn_sound(commands, e);
         }
         if let Some(e) = self.move_layer.take() {
+            despawn_sound(commands, e);
+        }
+        if let Some(e) = self.track_or_tyre.take() {
             despawn_sound(commands, e);
         }
     }
@@ -132,13 +138,14 @@ pub struct ActiveVehicleEngine {
 impl ActiveVehicleEngine {
     pub(super) fn new(
         spec: VehicleLoopSpec,
+        tuning: EngineTuning,
         is_classic: bool,
         entity_num: i32,
         origin_et: glam::Vec3,
         range: f32,
         volume_scale: f32,
     ) -> Self {
-        let model = EngineAudioModel::new(spec.archetype, is_classic, entity_num);
+        let model = EngineAudioModel::with_tuning(spec.archetype, tuning, is_classic, entity_num);
         Self {
             spec,
             model,
@@ -164,6 +171,12 @@ impl ActiveVehicleEngine {
     #[must_use]
     pub const fn move_entity(&self) -> Option<Entity> {
         self.handles.move_layer
+    }
+
+    /// Active track/tyre roll loop ECS entity, if spawned.
+    #[must_use]
+    pub const fn track_or_tyre_entity(&self) -> Option<Entity> {
+        self.handles.track_or_tyre
     }
 
     /// Last evaluated mix output, if ticked at least once.

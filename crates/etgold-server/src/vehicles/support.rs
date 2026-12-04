@@ -106,7 +106,7 @@ fn give_weapon_bit(weapons: &mut [i32; 2], weapon: i32) {
 /// `BG_AddMagicAmmo(ps, .., 1)`: one grenade (back up to the class spawn count, re-granting the
 /// grenade weapon after the last throw), one syringe, and one clip of reserve for every other
 /// owned ammo weapon (capped at `maxAmmo`). Returns whether anything was added.
-fn add_magic_ammo(ps: &mut PmovePlayerState, team: EntityTeam, class: i32) -> bool {
+pub(super) fn add_magic_ammo(ps: &mut PmovePlayerState, team: EntityTeam, class: i32) -> bool {
     let def = bg_classes::player_class_def(team_id(team), class);
     let mut added = false;
     let grenade = def.grenade;

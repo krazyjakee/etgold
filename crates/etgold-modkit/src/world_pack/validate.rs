@@ -2,10 +2,11 @@ use std::fs;
 use std::io::Cursor;
 use std::path::{Component, Path, PathBuf};
 
-use etgold_bsp::EgwInstance;
+use etgold_bsp::{BspEntity, EgwInstance};
 use image::{ImageReader, RgbaImage};
 
 use crate::manifest::WorldSpec;
+use crate::terrain_import::read_bounded_file;
 use crate::world::WorldspawnMetadata;
 use crate::{Contents, EntrySource, ModkitError, SOURCE_DIR};
 
@@ -248,4 +249,70 @@ pub(super) fn validate_world_asset_refs(
     }
 
     Ok(())
+}
+
+/// Validates every asset path and packaged `.glb` referenced by custom `.vehicle.toml` definitions.
+pub(super) fn validate_custom_vehicle_assets(
+    pack_dir: &Path,
+    world: &WorldSpec,
+    custom_vehicles: &[crate::vehicles::PackagedVehicleDef],
+    contents: &Contents,
+) -> Result<(), ModkitError> {
+    for veh in custom_vehicles {
+        crate::vehicles::validate_vehicle_def_assets(
+            pack_dir,
+            &veh.definition,
+            world.allow_stock_models,
+            &world.allow_stock_paths,
+            |p| contents.contains_ci(p),
+        )?;
+
+        let glb_paths = std::iter::once(veh.definition.render.model_lod0.as_str())
+            .chain(veh.definition.render.model_lod1.as_deref())
+            .chain(veh.definition.render.damaged_model.as_deref());
+        for path in glb_paths {
+            if !path.to_ascii_lowercase().ends_with(".glb") {
+                continue;
+            }
+            let Some((_, source)) = contents
+                .files
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(path))
+            else {
+                continue;
+            };
+            let bytes = match source {
+                EntrySource::Bytes(b) => b.clone(),
+                EntrySource::File(disk) => read_bounded_file(disk, MAX_WORLD_SOURCE_BYTES)?,
+            };
+            crate::vehicles::validate_packaged_vehicle_glb(path, &bytes, &veh.definition)?;
+        }
+    }
+    Ok(())
+}
+
+/// Logs an authoring warning if any `vehicle_spawn` entity references a `vehicle_type` that is
+/// neither built-in (`tank`, `transport_truck`, `truck`) nor packaged in `vehicles/`.
+pub(super) fn warn_unknown_vehicle_spawns(
+    entities: &[BspEntity],
+    custom_vehicles: &[crate::vehicles::PackagedVehicleDef],
+) {
+    for ent in entities {
+        if ent.classname() != Some("vehicle_spawn") {
+            continue;
+        }
+        let Some(raw) = ent.get("vehicle_type") else {
+            continue;
+        };
+        let norm = raw.trim().to_ascii_lowercase();
+        let is_builtin = matches!(norm.as_str(), "tank" | "transport_truck" | "truck");
+        let is_custom = custom_vehicles.iter().any(|v| v.definition.name == norm);
+        if !is_builtin && !is_custom {
+            tracing::warn!(
+                vehicle_type = raw,
+                "vehicle_spawn references unknown vehicle_type (not built-in or packaged in \
+                 vehicles/); spawn will be skipped unless provided by another PK3"
+            );
+        }
+    }
 }

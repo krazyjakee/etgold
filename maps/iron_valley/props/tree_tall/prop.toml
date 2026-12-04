@@ -33,3 +33,11 @@ roughness = 0.85
 metallic = 0.0
 alpha_mode = "MASK"
 double_sided = true
+
+[[material]]
+slot = "crown_core"
+source = "vfs"
+vfs_path = "textures/temperate_sd/grass_dense1"
+fallback_srgb = [0.123, 0.133, 0.045]
+roughness = 0.95
+metallic = 0.0

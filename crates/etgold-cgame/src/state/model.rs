@@ -1,8 +1,14 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
+use etgold_net::{VehicleDefWireEntry, decode_vehicle_def_configstrings};
+use etgold_physics::{
+    VehicleDefError, VehicleDefId, VehicleDefRegistry, VehicleDefinition,
+    canonical_vehicle_def_hash,
+};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
+use tracing::warn;
 
 use crate::classes::{ClassChargeConfig, Team};
 use crate::engine_api::{CGameKillFeedEntry, CGameShaderRemap};
@@ -34,6 +40,16 @@ pub struct PendingComplaint {
 pub struct LimboState {
     /// Selected spawnpoint index (`0` = default auto-spawn, `1..=16` = specific spawn).
     pub selected_spawn_point: u8,
+}
+
+/// Result summary returned by [`CGameState::load_vehicle_defs_from_reader`] and
+/// [`crate::CGameRuntime::load_vehicle_defs`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VehicleDefLoadReport {
+    /// Number of definitions loaded or verified from the wire directory.
+    pub loaded: usize,
+    /// Number of entries skipped due to missing files, parse/validation errors, or hash mismatch.
+    pub skipped: usize,
 }
 
 /// Complete client-side game state backing the HUD, Scoreboard, Command Map, and Limbo menu.
@@ -181,6 +197,20 @@ pub struct CGameState {
     /// Local player's active capture zone HUD bar, updated from player origin/time.
     #[serde(default)]
     pub active_capture_zone: Option<ActiveCaptureZoneHud>,
+    /// Raw `CS_VEHICLE_DEFS_BASE..CS_VEHICLE_DEFS_END` configstring payloads by slot.
+    #[serde(skip)]
+    pub vehicle_def_configstrings: BTreeMap<u16, String>,
+    /// Decoded server vehicle definition directory entries sorted by ascending `id`.
+    #[serde(skip)]
+    pub vehicle_def_wire_entries: Vec<VehicleDefWireEntry>,
+    /// Active runtime vehicle definition registry (`0 = tank`, `1 = transport_truck`,
+    /// `2+ = custom`).
+    #[serde(skip)]
+    pub vehicle_defs: Arc<VehicleDefRegistry>,
+    /// Monotonic revision bumped whenever [`Self::vehicle_def_wire_entries`] or
+    /// [`Self::vehicle_defs`] changes so the host/client can reload VFS TOMLs lazily.
+    #[serde(skip)]
+    pub vehicle_defs_revision: u64,
 }
 
 impl CGameState {
@@ -306,6 +336,172 @@ impl CGameState {
             .territory
             .active_capture_zone(player_origin, client_time_ms);
         self.active_capture_zone.as_ref()
+    }
+
+    /// Re-decode [`Self::vehicle_def_wire_entries`] from [`Self::vehicle_def_configstrings`].
+    ///
+    /// Malformed or conflicting configstring payloads log a warning and leave the current registry
+    /// intact (never panicking).
+    pub fn rebuild_vehicle_def_wire_entries(&mut self) {
+        let slots = self
+            .vehicle_def_configstrings
+            .iter()
+            .map(|(&idx, val)| (idx, val.as_str()));
+        match decode_vehicle_def_configstrings(slots) {
+            Ok(entries) => {
+                if entries != self.vehicle_def_wire_entries {
+                    self.vehicle_def_wire_entries = entries;
+                    self.vehicle_defs = Arc::clone(crate::vehicles::builtin_vehicle_registry());
+                    self.vehicle_defs_revision = self.vehicle_defs_revision.wrapping_add(1);
+                }
+            }
+            Err(err) => {
+                warn!(%err, "ignoring malformed CS_VEHICLE_DEFS configstring payload");
+            }
+        }
+    }
+
+    /// Populate [`Self::vehicle_defs`] by reading every `.vehicle.toml` advertised in
+    /// [`Self::vehicle_def_wire_entries`] through `read` (typically backed by the `sv_pure`-gated
+    /// VFS).
+    ///
+    /// When `verify_hash` is `true` (or [`MatchInfo::sv_pure`] is set) and a wire entry carries a
+    /// non-empty `content_hash`, the loaded TOML's [`canonical_vehicle_def_hash`] must match
+    /// exactly; missing files, invalid TOMLs, name mismatches, and hash mismatches warn and are
+    /// skipped cleanly without panicking. Built-in `tank` (`0`) and `transport_truck` (`1`) remain
+    /// registered at all times.
+    pub fn load_vehicle_defs_from_reader(
+        &mut self,
+        verify_hash: bool,
+        read: impl Fn(&str) -> Option<String>,
+    ) -> VehicleDefLoadReport {
+        let mut registry = VehicleDefRegistry::with_builtins();
+        let mut report = VehicleDefLoadReport::default();
+        let check_hash = verify_hash || self.match_info.sv_pure;
+
+        for entry in &self.vehicle_def_wire_entries {
+            let def_id = VehicleDefId(entry.id);
+            if def_id == VehicleDefId::TANK || def_id == VehicleDefId::TRANSPORT_TRUCK {
+                if check_hash && !entry.content_hash.is_empty() {
+                    let builtin_matches = registry
+                        .content_hash(def_id)
+                        .is_some_and(|h| format!("{h:016x}") == entry.content_hash);
+                    if !builtin_matches && let Some(vfs_text) = read(&entry.vfs_path) {
+                        let actual = format!("{:016x}", canonical_vehicle_def_hash(&vfs_text));
+                        if actual != entry.content_hash {
+                            warn!(
+                                id = entry.id,
+                                name = %entry.name,
+                                path = %entry.vfs_path,
+                                expected = %entry.content_hash,
+                                actual = %actual,
+                                "built-in vehicle def hash differs from server; keeping built-in"
+                            );
+                        }
+                    }
+                }
+                report.loaded += 1;
+                continue;
+            }
+
+            let Some(toml_str) = read(&entry.vfs_path) else {
+                warn!(
+                    id = entry.id,
+                    name = %entry.name,
+                    path = %entry.vfs_path,
+                    "vehicle definition file missing from VFS; skipping"
+                );
+                report.skipped += 1;
+                continue;
+            };
+            let actual_hash = canonical_vehicle_def_hash(&toml_str);
+            let actual_hex = format!("{actual_hash:016x}");
+            if check_hash && !entry.content_hash.is_empty() && actual_hex != entry.content_hash {
+                warn!(
+                    id = entry.id,
+                    name = %entry.name,
+                    path = %entry.vfs_path,
+                    expected = %entry.content_hash,
+                    actual = %actual_hex,
+                    "vehicle definition content hash mismatch (sv_pure parity); skipping"
+                );
+                report.skipped += 1;
+                continue;
+            }
+            let def = match VehicleDefinition::parse_toml(&toml_str) {
+                Ok(def) => def,
+                Err(err) => {
+                    warn!(
+                        id = entry.id,
+                        name = %entry.name,
+                        path = %entry.vfs_path,
+                        %err,
+                        "invalid vehicle definition TOML; skipping"
+                    );
+                    report.skipped += 1;
+                    continue;
+                }
+            };
+            if def.name != entry.name {
+                warn!(
+                    id = entry.id,
+                    wire_name = %entry.name,
+                    toml_name = %def.name,
+                    path = %entry.vfs_path,
+                    "vehicle definition name does not match wire directory entry; skipping"
+                );
+                report.skipped += 1;
+                continue;
+            }
+            if let Err(err) = registry.register_with_id(def_id, def, actual_hash) {
+                warn!(
+                    id = entry.id,
+                    name = %entry.name,
+                    path = %entry.vfs_path,
+                    %err,
+                    "failed to register vehicle definition; skipping"
+                );
+                report.skipped += 1;
+                continue;
+            }
+            report.loaded += 1;
+        }
+
+        self.vehicle_defs = Arc::new(registry);
+        self.vehicle_defs_revision = self.vehicle_defs_revision.wrapping_add(1);
+        report
+    }
+
+    /// Parse, optionally hash-verify, and register a single `.vehicle.toml` definition at `id`.
+    ///
+    /// # Errors
+    /// Returns [`VehicleDefError`] if `expected_hash` mismatches, TOML parsing/validation fails,
+    /// or `id`/name collides with an existing entry.
+    pub fn register_vehicle_def_toml(
+        &mut self,
+        id: VehicleDefId,
+        toml_str: &str,
+        expected_hash: Option<&str>,
+    ) -> Result<(), VehicleDefError> {
+        let actual_hash = canonical_vehicle_def_hash(toml_str);
+        if let Some(expected) = expected_hash
+            && !expected.is_empty()
+        {
+            let actual_hex = format!("{actual_hash:016x}");
+            if actual_hex != expected {
+                return Err(VehicleDefError::Validation(format!(
+                    "content hash mismatch for vehicle def {}: expected {expected}, \
+                     got {actual_hex}",
+                    id.0
+                )));
+            }
+        }
+        let def = VehicleDefinition::parse_toml(toml_str)?;
+        let mut next = (*self.vehicle_defs).clone();
+        next.register_with_id(id, def, actual_hash)?;
+        self.vehicle_defs = Arc::new(next);
+        self.vehicle_defs_revision = self.vehicle_defs_revision.wrapping_add(1);
+        Ok(())
     }
 }
 

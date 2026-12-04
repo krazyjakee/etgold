@@ -334,13 +334,17 @@ impl CGameRuntime {
         } else {
             self.vehicle_driver_first_person = false;
         }
-        // Only passengers in an open truck bed use their personal weapon from the seat.
-        let seat_hides_weapon = seated
-            .as_ref()
-            .is_some_and(|s| s.role != etgold_physics::SeatRole::Passenger);
-        // Crew inside an armoured hull (Tank driver) are not visible from outside.
+        // Only seats with `can_fire_personal_weapon = true` (e.g. open truck bed passengers) use
+        // their personal weapon from the seat.
+        let seat_hides_weapon = seated.as_ref().is_some_and(|s| {
+            s.spec
+                .seats
+                .get(usize::from(s.seat_index))
+                .is_none_or(|seat| !seat.can_fire_personal_weapon)
+        });
+        // Crew inside an armoured hull (e.g. Tank driver) are not visible from outside.
         let seat_hides_body = seated.as_ref().is_some_and(|s| {
-            etgold_physics::vehicle_spec(s.state.vehicle_type)
+            s.spec
                 .seats
                 .get(usize::from(s.seat_index))
                 .is_some_and(|seat| !seat.exposed)

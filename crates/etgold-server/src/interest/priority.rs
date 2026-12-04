@@ -389,6 +389,16 @@ fn evaluate_relevancy_and_priority(
         observer.view_distance,
         &mut scratch.candidate_indices,
     );
+    // Broadcast entities beyond the view radius join the candidates (the few in range were
+    // already returned by the grid query).
+    for (idx, entity) in entities.iter().enumerate() {
+        if entity.broadcast
+            && observer.eye_origin.distance(entity.world_origin()) > observer.view_distance
+            && !scratch.candidate_indices.contains(&idx)
+        {
+            scratch.candidate_indices.push(idx);
+        }
+    }
 
     let obs_vel = if observer.velocity.is_finite() {
         observer.velocity
@@ -415,7 +425,7 @@ fn evaluate_relevancy_and_priority(
             continue;
         }
         let dist = observer.eye_origin.distance(origin);
-        if dist > observer.view_distance {
+        if dist > observer.view_distance && !entity.broadcast {
             continue;
         }
 

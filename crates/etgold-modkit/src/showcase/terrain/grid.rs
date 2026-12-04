@@ -191,35 +191,108 @@ pub(in crate::showcase) const RIVER_END_Y: f32 = 20_400.0;
 pub(in crate::showcase) const RIVER_WATER_END_Y: f32 = 21_450.0;
 /// Outer half-width of the river channel (bed + banks) used for exclusion tests.
 pub(in crate::showcase) const RIVER_CLEARANCE: f32 = 620.0;
+/// Half-extent of the playable square inside the mountain rim.
+pub(in crate::showcase) const PLAYABLE_HALF: f32 = 21_120.0;
 
-/// Walkable pebble beach / off-ramp carved into one bank of the river: `(y_center, side, half_len)`.
-pub(in crate::showcase) const RIVER_BEACHES: [(f32, f32, f32); 26] = [
-    (-19_000.0, -1.0, 560.0),
-    (-18_400.0, 1.0, 560.0),
-    (-16_400.0, 1.0, 580.0),
-    (-14_200.0, -1.0, 540.0),
-    (-14_000.0, 1.0, 540.0),
-    (-10_800.0, -1.0, 580.0),
-    (-10_400.0, 1.0, 560.0),
-    (-8_400.0, 1.0, 600.0),
-    (-7_600.0, -1.0, 580.0),
-    (-5_400.0, -1.0, 600.0),
-    (-4_800.0, 1.0, 580.0),
-    (-2_400.0, -1.0, 560.0),
-    (-2_100.0, 1.0, 560.0),
-    (2_100.0, -1.0, 560.0),
-    (2_400.0, 1.0, 560.0),
-    (4_800.0, -1.0, 580.0),
-    (5_400.0, 1.0, 600.0),
-    (7_600.0, 1.0, 580.0),
-    (8_400.0, -1.0, 600.0),
-    (10_400.0, -1.0, 560.0),
-    (10_800.0, 1.0, 580.0),
-    (14_000.0, -1.0, 540.0),
-    (14_200.0, 1.0, 540.0),
-    (16_600.0, -1.0, 580.0),
-    (18_400.0, -1.0, 560.0),
-    (19_000.0, 1.0, 560.0),
+/// XY rectangle inside the mountain rim where play is allowed `(mins, maxs)`.
+pub(in crate::showcase) fn playable_bounds() -> (Vec2, Vec2) {
+    (Vec2::splat(-PLAYABLE_HALF), Vec2::splat(PLAYABLE_HALF))
+}
+
+/// Kind of non-bridge river crossing / bank exit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::showcase) enum CrossingKind {
+    /// Raised gravel bar: wadeable shallow water across the full channel.
+    Ford,
+    /// Walkable pebble beach / bank exit on one or both banks.
+    Beach,
+    /// Infantry footbridge position (graded landings on both banks).
+    Footbridge,
+    /// Low weir crest position (graded landings on both banks).
+    Weir,
+    /// Collapsed rail bridge position near the Rail Depot (graded abutments).
+    WreckedRailBridge,
+}
+
+/// Non-bridge river crossing or bank exit shaped into the terrain.
+#[derive(Debug, Clone)]
+pub(in crate::showcase) struct Crossing {
+    pub(in crate::showcase) kind: CrossingKind,
+    pub(in crate::showcase) center: Vec2,
+    /// Unit vector pointing across the river, west bank -> east bank.
+    pub(in crate::showcase) across: Vec2,
+    pub(in crate::showcase) half_width: f32,
+}
+
+/// Centre-line `y` of the three road bridges (south road, highway, north road). Bridge spans keep
+/// tight uniform abutments and a walkable towpath ledge under the deck on both banks.
+pub(in crate::showcase) const BRIDGE_YS: [f32; 3] = [-12_000.0, 0.0, 12_000.0];
+/// Gravel bar crest under a ford: wadeable, `RIVER_WATER_Z - FORD_Z = 26u` of water.
+pub(in crate::showcase) const FORD_Z: f32 = RIVER_WATER_Z - 26.0;
+/// Towpath ledge under every road bridge (`10u` above the water, ~100u clear under the deck).
+pub(in crate::showcase) const TOWPATH_Z: f32 = RIVER_WATER_Z + 10.0;
+/// Footbridge landing terraces on both banks (deck of a ~600u trestle span sits on them).
+pub(in crate::showcase) const FOOTBRIDGE_LANDING_Z: f32 = RIVER_WATER_Z + 64.0;
+/// Lowest allowed road bridge deck top (keeps the towpath passable under the deck).
+pub(super) const MIN_BRIDGE_DECK_Z: f32 = RIVER_WATER_Z + 150.0;
+/// Along-river half length of the flat towpath ledge under a bridge before it ramps up.
+const TOWPATH_FLAT_HALF: f32 = 430.0;
+/// Towpath ramp grade (rise / run) from the ledge up to the bank top.
+const TOWPATH_RAMP_GRADE: f32 = 0.32;
+
+/// Walkable pebble beach / bank exit graded into one bank of the river: `(y_center, side,
+/// half_len)` where `side` is `-1.0` (west bank) or `+1.0` (east bank). Together with the
+/// two-sided [`RIVER_CROSSINGS`] they put a walkable exit on each bank at least every ~2,400u along
+/// the playable river (bridges at [`BRIDGE_YS`] add towpath ramps), so swimmers can always get out.
+pub(in crate::showcase) const RIVER_BEACHES: [(f32, f32, f32); 34] = [
+    (-19_150.0, -1.0, 560.0),
+    (-18_850.0, 1.0, 560.0),
+    (-15_150.0, -1.0, 560.0),
+    (-14_850.0, 1.0, 600.0),
+    (-13_250.0, -1.0, 540.0),
+    (-13_100.0, 1.0, 540.0),
+    (-10_700.0, -1.0, 560.0),
+    (-10_950.0, 1.0, 560.0),
+    (-6_350.0, -1.0, 520.0),
+    (-7_650.0, 1.0, 520.0),
+    (-3_100.0, -1.0, 580.0),
+    (-2_850.0, 1.0, 560.0),
+    (-1_250.0, -1.0, 520.0),
+    (-1_200.0, 1.0, 520.0),
+    (1_150.0, -1.0, 520.0),
+    (1_250.0, 1.0, 520.0),
+    (2_900.0, -1.0, 560.0),
+    (3_150.0, 1.0, 580.0),
+    (7_650.0, -1.0, 520.0),
+    (6_350.0, 1.0, 520.0),
+    (8_900.0, -1.0, 580.0),
+    (9_150.0, 1.0, 560.0),
+    (10_850.0, -1.0, 540.0),
+    (10_750.0, 1.0, 540.0),
+    (13_100.0, -1.0, 540.0),
+    (13_300.0, 1.0, 540.0),
+    (15_100.0, -1.0, 580.0),
+    (14_900.0, 1.0, 560.0),
+    (18_850.0, -1.0, 560.0),
+    (19_100.0, 1.0, 560.0),
+    // Extra west-bank exits on the long Hill 214 / Rail Depot reach and the north gorge.
+    (-17_050.0, -1.0, 420.0),
+    (-17_000.0, 1.0, 420.0),
+    (16_250.0, -1.0, 460.0),
+    (16_150.0, 1.0, 460.0),
+];
+
+/// Two-sided river crossing shaped into the terrain: `(kind, y_center, half_len)`. Fords raise a
+/// wadeable gravel bar across the whole channel, weirs and the wrecked rail bridge grade both
+/// banks, footbridges narrow the channel between two landing terraces.
+pub(in crate::showcase) const RIVER_CROSSINGS: [(CrossingKind, f32, f32); 7] = [
+    (CrossingKind::WreckedRailBridge, -17_000.0, 300.0),
+    (CrossingKind::Ford, -9_000.0, 340.0),
+    (CrossingKind::Footbridge, -7_000.0, 150.0),
+    (CrossingKind::Weir, -5_000.0, 260.0),
+    (CrossingKind::Ford, 5_000.0, 360.0),
+    (CrossingKind::Footbridge, 7_000.0, 150.0),
+    (CrossingKind::Ford, 17_100.0, 340.0),
 ];
 
 /// Meandering river centre line `x(y)` (flows south through the middle of the valley).
@@ -230,12 +303,44 @@ pub(in crate::showcase) fn river_x(y: f32) -> f32 {
         - 600.0
 }
 
+/// Millford watermill bank: `y` and bank side (`-1` west). The bank there is cut as a steep
+/// quay so the mill's water wheel (local `+X`, x 196..276) hangs over the water.
+const WATERMILL_Y: f32 = 1_900.0;
+const WATERMILL_SIDE: f32 = -1.0;
+/// Distance from the quay edge to the watermill centre (its body ends at local x ~150).
+const WATERMILL_SETBACK: f32 = 160.0;
+
+/// Watermill placement on the Millford west-bank quay: `(centre, yaw radians)` with local `+X`
+/// facing the river (Plot `yaw_deg = yaw.to_degrees()`). The ground under the mill body is a
+/// flat pad at floodplain level; the quay wall drops straight to the riverbed below the wheel.
+pub(in crate::showcase) fn watermill_site() -> (Vec2, f32) {
+    let y = WATERMILL_Y;
+    let across = river_across(y);
+    let d = river_bed_half_width(y) + 50.0 + WATERMILL_SETBACK;
+    let center = Vec2::new(river_x(y), y) + across * (WATERMILL_SIDE * d);
+    let face = across * -WATERMILL_SIDE;
+    (center, face.y.atan2(face.x))
+}
+
+/// Unit vector across the river at `y`, pointing from the west bank to the east bank.
+pub(in crate::showcase) fn river_across(y: f32) -> Vec2 {
+    let dxdy = (river_x(y + 64.0) - river_x(y - 64.0)) / 128.0;
+    Vec2::new(1.0, -dxdy).normalize_or(Vec2::X)
+}
+
 #[inline]
 pub(in crate::showcase) fn river_bed_half_width(y: f32) -> f32 {
     240.0 + 45.0 * (y / 1_700.0).sin()
 }
 
-/// Beach / off-ramp weight in `[0, 1]` at world `(x, y)` on the side of the river containing `x`.
+/// Along-river window weight: `1` within `core` of `yc`, `0` beyond `half_len`.
+#[inline]
+fn along_window(y: f32, yc: f32, half_len: f32, core: f32) -> f32 {
+    1.0 - smoothstep(core, half_len.max(core + 1.0), (y - yc).abs())
+}
+
+/// Bank-exit weight in `[0, 1]` at world `(x, y)` on the side of the river containing `x`: one
+/// for the beaches, fords, weirs and the wrecked rail bridge (graded walkable banks).
 pub(in crate::showcase) fn river_beach_weight(x: f32, y: f32) -> f32 {
     let dx = x - river_x(y);
     let side = if dx >= 0.0 { 1.0 } else { -1.0 };
@@ -245,35 +350,135 @@ pub(in crate::showcase) fn river_beach_weight(x: f32, y: f32) -> f32 {
         if (b_side - side).abs() > 0.5 {
             continue;
         }
-        let dy = (y - yc).abs();
-        if dy < half_len {
-            let w = 1.0 - smoothstep(half_len * 0.35, half_len, dy);
-            best = best.max(w);
+        best = best.max(along_window(y, yc, half_len, half_len * 0.35));
+    }
+    for &(kind, yc, half_len) in &RIVER_CROSSINGS {
+        if kind == CrossingKind::Footbridge {
+            continue;
         }
+        best = best.max(along_window(y, yc, half_len + 420.0, half_len));
     }
     best * side_blend
 }
 
-/// River carve weight (`1` on the riverbed floor, smoothly falling to `0` at the top of the bank).
-pub(in crate::showcase) fn river_carve_weight(x: f32, y: f32) -> f32 {
+/// Ford gravel-bar weight in `[0, 1]` (raises the bed to [`FORD_Z`]; weirs get a lower sill).
+fn river_ford_weight(y: f32) -> (f32, f32) {
+    let mut best = (0.0_f32, RIVER_BED_Z);
+    for &(kind, yc, half_len) in &RIVER_CROSSINGS {
+        let crest = match kind {
+            CrossingKind::Ford => FORD_Z,
+            CrossingKind::Weir => RIVER_WATER_Z - 48.0,
+            CrossingKind::WreckedRailBridge => RIVER_WATER_Z - 72.0,
+            _ => continue,
+        };
+        let w = along_window(y, yc, half_len + 160.0, half_len * 0.55);
+        if w > best.0 {
+            best = (w, crest);
+        }
+    }
+    best
+}
+
+/// Shelf (towpath ledge under a road bridge, or footbridge landing terrace) at `y`:
+/// `(weight, shelf_z, inner_d, outer_d, upper_bank_width)` relative to the bed half-width.
+fn river_shelf(y: f32) -> Option<(f32, f32, f32, f32, f32)> {
+    for by in BRIDGE_YS {
+        let dy = (y - by).abs();
+        let ramp_len = (FLOODPLAIN_Z + 40.0 - TOWPATH_Z) / TOWPATH_RAMP_GRADE;
+        if dy < TOWPATH_FLAT_HALF + ramp_len {
+            let z = TOWPATH_Z + (dy - TOWPATH_FLAT_HALF).max(0.0) * TOWPATH_RAMP_GRADE;
+            let w = 1.0 - smoothstep(ramp_len * 0.75, ramp_len, dy - TOWPATH_FLAT_HALF);
+            return Some((w, z, 24.0, 152.0, 230.0));
+        }
+    }
+    for &(kind, yc, half_len) in &RIVER_CROSSINGS {
+        if kind != CrossingKind::Footbridge {
+            continue;
+        }
+        let w = along_window(y, yc, half_len + 220.0, half_len);
+        if w > 0.0 {
+            return Some((w, FOOTBRIDGE_LANDING_Z, 20.0, 190.0, 520.0));
+        }
+    }
+    None
+}
+
+/// River channel shape at `(x, y)`: `(carve weight, target height)`. The final terrain is
+/// `h + (target - h) * weight`: `1` on the riverbed floor, smoothly falling to `0` at the top of
+/// the bank.
+pub(in crate::showcase) fn river_shape(x: f32, y: f32) -> (f32, f32) {
     let end_fade = 1.0 - smoothstep(RIVER_END_Y + 600.0, RIVER_WATER_END_Y + 450.0, y.abs());
     if end_fade <= 0.0 {
-        return 0.0;
+        return (0.0, RIVER_BED_Z);
     }
     let dx = x - river_x(y);
     let d = dx.abs();
+    if d > 1_400.0 {
+        return (0.0, RIVER_BED_Z);
+    }
     let side = if dx >= 0.0 { 1.0 } else { -1.0 };
     let beach = river_beach_weight(x, y);
-    let near_bridge = [0.0_f32, 12_500.0, -12_500.0]
+    let near_bridge = BRIDGE_YS
         .into_iter()
         .map(|by| 1.0 - smoothstep(420.0, 960.0, (y - by).abs()))
         .fold(0.0_f32, f32::max);
     let organic = (70.0 * (y / 1_350.0 + side * 1.4).sin() + 40.0 * (y / 620.0 - side * 0.8).cos())
         * (1.0 - near_bridge);
-    let base_bank = (310.0 + organic).clamp(245.0, 410.0);
+    let base_bank = (300.0 + organic).clamp(235.0, 400.0);
+    // Exits pull the inner shelf slightly closer and widen the outer ramp to 720u.
     let bed = river_bed_half_width(y) - 40.0 * beach;
-    let bank_w = base_bank + (680.0 - base_bank) * beach;
-    (1.0 - smoothstep(bed, bed + bank_w, d)) * end_fade
+    let bank_w = base_bank + (720.0 - base_bank) * beach;
+    let mut w = 1.0 - smoothstep(bed, bed + bank_w, d);
+    let (ford_w, ford_z) = river_ford_weight(y);
+    let mut target = RIVER_BED_Z + (ford_z - RIVER_BED_Z) * ford_w;
+    if let Some((sw, shelf_z, inner, outer, upper)) = river_shelf(y) {
+        let bed_s = river_bed_half_width(y) - if shelf_z > TOWPATH_Z + 1.0 { 70.0 } else { 0.0 };
+        let d0 = bed_s + inner;
+        let d1 = bed_s + outer;
+        let w_shelf = 1.0 - smoothstep(d1, d1 + upper, d);
+        let t_shelf = target + (shelf_z - target) * smoothstep(d0 - 36.0, d0, d);
+        w += (w_shelf - w) * sw;
+        target += (t_shelf - target) * sw;
+    }
+    // Watermill quay: a near-vertical bank wall right at the bed edge on one side.
+    if (side - WATERMILL_SIDE).abs() < 0.5 {
+        let q = along_window(y, WATERMILL_Y, 520.0, 330.0);
+        if q > 0.0 {
+            let bed_q = river_bed_half_width(y);
+            let w_quay = 1.0 - smoothstep(bed_q + 20.0, bed_q + 64.0, d);
+            w += (w_quay - w) * q;
+        }
+    }
+    (w.clamp(0.0, 1.0) * end_fade, target)
+}
+
+/// River carve weight (`1` on the riverbed floor, smoothly falling to `0` at the top of the bank).
+pub(in crate::showcase) fn river_carve_weight(x: f32, y: f32) -> f32 {
+    river_shape(x, y).0
+}
+
+/// Every non-bridge river crossing / bank exit shaped into the terrain.
+pub(super) fn build_crossings() -> Vec<Crossing> {
+    let mut out = Vec::new();
+    for &(kind, y, half_len) in &RIVER_CROSSINGS {
+        out.push(Crossing {
+            kind,
+            center: Vec2::new(river_x(y), y),
+            across: river_across(y),
+            half_width: half_len,
+        });
+    }
+    for &(y, side, half_len) in &RIVER_BEACHES {
+        let across = river_across(y);
+        let d = river_bed_half_width(y) + 300.0;
+        out.push(Crossing {
+            kind: CrossingKind::Beach,
+            center: Vec2::new(river_x(y), y) + across * (side * d),
+            across,
+            half_width: half_len * 0.5,
+        });
+    }
+    out
 }
 
 /// Depth of the river channel below the surrounding valley floodplain at `(x, y)`.
@@ -294,94 +499,135 @@ struct Ridge {
     h: f32,
 }
 
-const HILLS: [Hill; 9] = [
+/// Designed hills. The two halves deliberately differ: the Axis (west) side has Westbrook's craggy
+/// bluff, the long Iron Ridge and Hill 214 over an open Kesselfeld plain; the Allied (east) side
+/// has Hollow Farm sunk in a ring of knolls, Eastvale's bluff and broken knolls south of the
+/// highway.
+const HILLS: [Hill; 15] = [
     Hill {
-        c: Vec2::new(-6_600.0, -18_800.0),
+        c: Vec2::new(-7_000.0, -18_200.0),
         r: 3_400.0,
+        h: 660.0,
+    },
+    Hill {
+        c: Vec2::new(-14_600.0, 10_600.0),
+        r: 3_000.0,
+        h: 700.0,
+    },
+    Hill {
+        c: Vec2::new(-8_000.0, -9_800.0),
+        r: 1_900.0,
+        h: 190.0,
+    },
+    Hill {
+        c: Vec2::new(-6_400.0, 4_600.0),
+        r: 2_300.0,
+        h: 300.0,
+    },
+    Hill {
+        c: Vec2::new(-16_400.0, -11_600.0),
+        r: 2_800.0,
+        h: 460.0,
+    },
+    Hill {
+        c: Vec2::new(15_400.0, 10_600.0),
+        r: 2_500.0,
+        h: 500.0,
+    },
+    Hill {
+        c: Vec2::new(10_400.0, 10_900.0),
+        r: 2_000.0,
+        h: 340.0,
+    },
+    Hill {
+        c: Vec2::new(10_000.0, 5_000.0),
+        r: 1_700.0,
+        h: 240.0,
+    },
+    Hill {
+        c: Vec2::new(15_700.0, 5_400.0),
+        r: 1_700.0,
+        h: 220.0,
+    },
+    Hill {
+        c: Vec2::new(14_600.0, -11_200.0),
+        r: 3_000.0,
         h: 620.0,
     },
     Hill {
-        c: Vec2::new(-14_200.0, 11_600.0),
-        r: 3_100.0,
-        h: 640.0,
+        c: Vec2::new(6_600.0, -4_600.0),
+        r: 1_900.0,
+        h: 250.0,
     },
     Hill {
-        c: Vec2::new(14_200.0, -11_600.0),
-        r: 3_100.0,
-        h: 640.0,
+        c: Vec2::new(8_200.0, -10_600.0),
+        r: 1_600.0,
+        h: 210.0,
     },
     Hill {
-        c: Vec2::new(-6_400.0, -5_600.0),
-        r: 2_300.0,
-        h: 280.0,
-    },
-    Hill {
-        c: Vec2::new(6_400.0, 5_600.0),
-        r: 2_300.0,
-        h: 280.0,
-    },
-    Hill {
-        c: Vec2::new(-15_600.0, -13_800.0),
-        r: 2_800.0,
-        h: 420.0,
-    },
-    Hill {
-        c: Vec2::new(15_600.0, 13_800.0),
-        r: 2_800.0,
-        h: 420.0,
-    },
-    Hill {
-        c: Vec2::new(9_200.0, 18_800.0),
+        c: Vec2::new(9_600.0, 18_400.0),
         r: 3_200.0,
         h: 560.0,
     },
     Hill {
-        c: Vec2::new(7_800.0, -18_600.0),
+        c: Vec2::new(8_400.0, -18_400.0),
         r: 3_000.0,
         h: 520.0,
+    },
+    Hill {
+        c: Vec2::new(-6_000.0, 15_600.0),
+        r: 2_400.0,
+        h: 380.0,
     },
 ];
 
 const RIDGES: [Ridge; 6] = [
     Ridge {
-        a: Vec2::new(-15_200.0, 3_600.0),
-        b: Vec2::new(-8_800.0, 2_800.0),
-        w: 1_350.0,
+        a: Vec2::new(-16_200.0, 3_500.0),
+        b: Vec2::new(-7_800.0, 2_500.0),
+        w: 1_400.0,
+        h: 440.0,
+    },
+    Ridge {
+        a: Vec2::new(-15_400.0, -3_700.0),
+        b: Vec2::new(-11_200.0, -3_000.0),
+        w: 1_100.0,
+        h: 260.0,
+    },
+    Ridge {
+        a: Vec2::new(15_800.0, -3_300.0),
+        b: Vec2::new(8_000.0, -2_300.0),
+        w: 1_400.0,
         h: 420.0,
     },
     Ridge {
-        a: Vec2::new(-15_200.0, -3_600.0),
-        b: Vec2::new(-8_800.0, -2_800.0),
-        w: 1_350.0,
-        h: 420.0,
+        a: Vec2::new(15_000.0, 3_100.0),
+        b: Vec2::new(11_200.0, 2_600.0),
+        w: 1_000.0,
+        h: 230.0,
     },
     Ridge {
-        a: Vec2::new(15_200.0, -3_600.0),
-        b: Vec2::new(8_800.0, -2_800.0),
-        w: 1_350.0,
-        h: 420.0,
-    },
-    Ridge {
-        a: Vec2::new(15_200.0, 3_600.0),
-        b: Vec2::new(8_800.0, 2_800.0),
-        w: 1_350.0,
-        h: 420.0,
-    },
-    Ridge {
-        a: Vec2::new(-9_600.0, 16_200.0),
-        b: Vec2::new(-4_000.0, 20_800.0),
+        a: Vec2::new(-9_600.0, 16_600.0),
+        b: Vec2::new(-4_400.0, 21_000.0),
         w: 1_750.0,
         h: 720.0,
     },
     Ridge {
-        a: Vec2::new(9_600.0, -16_200.0),
-        b: Vec2::new(4_000.0, -20_800.0),
-        w: 1_750.0,
-        h: 720.0,
+        a: Vec2::new(10_600.0, -15_200.0),
+        b: Vec2::new(5_400.0, -20_800.0),
+        w: 1_650.0,
+        h: 680.0,
     },
 ];
 
-pub(super) const RADAR_HILL_CENTER: Vec2 = Vec2::new(2_800.0, 15_400.0);
+/// Radar Hill summit centre (east of the northern river reach).
+pub(super) const RADAR_HILL_CENTER: Vec2 = Vec2::new(2_700.0, 15_000.0);
+/// Radius of Radar Hill's flat summit compound plateau.
+const RADAR_PLATEAU_R: f32 = 1_080.0;
+/// Height of Radar Hill's summit above the surrounding valley floor.
+const RADAR_RISE: f32 = 1_150.0;
+/// Radar Hill's south-east road spur: crest from the plateau edge down to the hairpin.
+const RADAR_SPUR: (Vec2, Vec2) = (Vec2::new(3_450.0, 14_200.0), Vec2::new(7_300.0, 12_350.0));
 
 #[inline]
 fn bump(t: f32) -> f32 {
@@ -398,6 +644,45 @@ pub(super) fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> (f32, f32) {
     let len2 = ab.length_squared().max(1e-6);
     let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
     ((p - (a + ab * t)).length(), t)
+}
+
+/// Radar Hill landmark relief added on top of the valley floor: a broad flat summit plateau,
+/// sheer cliffs on the north and east faces, craggy terraces stepping down the west face to the
+/// river, a walkable south face, and a south-east spur carrying the switchback track.
+fn radar_hill_relief(x: f32, y: f32, d_r: f32) -> f32 {
+    let p = Vec2::new(x, y);
+    let rel = p - RADAR_HILL_CENTER;
+    let d = rel.length();
+    if d > 6_200.0 {
+        return 0.0;
+    }
+    let dir = rel / d.max(1.0);
+    // Facing sectors: cliffs N..E, terraces W/SW, walkable S/SE.
+    let cliff = smoothstep(0.22, 0.62, dir.dot(Vec2::new(0.643, 0.766)));
+    let terr = smoothstep(0.25, 0.70, dir.dot(Vec2::new(-0.985, -0.174)));
+    let mut fall = 2_050.0 + (380.0 - 2_050.0) * cliff;
+    fall += (1_650.0 - fall) * terr;
+    let outline = 110.0 * fbm(x / 700.0, y / 700.0, 3, 0.5, 31);
+    let r0 = RADAR_PLATEAU_R + outline * (1.0 - smoothstep(0.6, 0.95, 1.0 - cliff));
+    let base = 1.0 - smoothstep(r0, r0 + fall, d);
+    let mut h = RADAR_RISE * base;
+    // Stepped rock terraces (treads + steep risers) on the west face and partly on the cliffs.
+    let step = 250.0;
+    let k = (h / step).floor();
+    let f = h / step - k;
+    let terraced = step * (k + smoothstep(0.45, 1.0, f));
+    h += (terraced - h) * (terr + 0.6 * cliff + 0.25).min(1.0) * smoothstep(0.02, 0.10, base);
+    // South-east spur ridge carrying the track up to the summit gate.
+    let (sd, st) = seg_dist(p, RADAR_SPUR.0, RADAR_SPUR.1);
+    let spur = RADAR_RISE * (0.9 - 0.56 * st) * bump(sd / 1_500.0);
+    h = h.max(spur);
+    // Craggy flanks (never on the plateau, softer on the walkable south face).
+    let flank = smoothstep(r0 - 40.0, r0 + 260.0, d) * smoothstep(0.0, 0.2, base);
+    let crag = ridged(x / 900.0, y / 900.0, 4, 29) - 0.45
+        + 0.6 * (ridged(x / 380.0, y / 380.0, 3, 30) - 0.45);
+    h += crag * flank * (90.0 + 230.0 * (cliff + terr).min(1.0)) * smoothstep(0.03, 0.2, base);
+    // Keep the river corridor carved cleanly below the west terraces.
+    h * smoothstep(560.0, 1_050.0, d_r)
 }
 
 /// Natural (pre-earthworks) terrain height without the river channel.
@@ -422,15 +707,7 @@ pub(in crate::showcase) fn natural_height(x: f32, y: f32) -> f32 {
             h += hill.h * bump(d / hill.r) * crag * bank_flat;
         }
     }
-    let d_radar = (p - RADAR_HILL_CENTER).length();
-    if d_radar < 3_400.0 {
-        let profile = 1.0 - smoothstep(860.0, 3_050.0, d_radar);
-        let flank =
-            smoothstep(780.0, 1_350.0, d_radar) * (1.0 - smoothstep(2_200.0, 3_300.0, d_radar));
-        let crag = ridged(x / 1_100.0, y / 1_100.0, 4, 29);
-        let river_guard = smoothstep(520.0, 1_100.0, d_r);
-        h += (790.0 * profile + 135.0 * flank * crag) * river_guard;
-    }
+    h += radar_hill_relief(x, y, d_r);
     for ridge in &RIDGES {
         let (d, _) = seg_dist(p, ridge.a, ridge.b);
         if d < ridge.w {
@@ -438,25 +715,45 @@ pub(in crate::showcase) fn natural_height(x: f32, y: f32) -> f32 {
             h += ridge.h * bump(d / ridge.w) * crest * bank_flat;
         }
     }
+    h + mountain_wall(x, y, d_r)
+}
+
+/// Noisy distance inside the world edge used to shape the mountain wall.
+fn rim_inset(x: f32, y: f32) -> f32 {
     let (ax, ay) = (x.abs() / HALF, y.abs() / HALF);
     let r = (ax.powi(8) + ay.powi(8)).powf(0.125) * HALF;
-    let e_w = (HALF - r) + 1_500.0 * fbm(x / 4_800.0, y / 4_800.0, 4, 0.5, 16);
-    let m = smoothstep(5_400.0, 400.0, e_w);
-    if m > 0.0 {
-        let river_gorge = if y.abs() > 17_500.0 {
-            let pass = smoothstep(700.0, 4_200.0, d_r);
-            let end_close = smoothstep(RIVER_END_Y + 150.0, RIVER_WATER_END_Y + 950.0, y.abs());
-            pass.max(end_close)
-        } else {
-            1.0
-        };
-        h += m.powf(1.35)
-            * river_gorge
-            * (1_450.0
-                + 1_050.0 * ridged(x / 4_800.0, y / 4_800.0, 5, 17)
-                + 420.0 * ridged(x / 1_600.0, y / 1_600.0, 3, 18));
+    (HALF - r) + 520.0 * fbm(x / 3_600.0, y / 3_600.0, 3, 0.5, 16)
+}
+
+/// Weight (`0..1`) of the cliff band and peaks of the mountain wall: earthworks (HQ plateau
+/// falloffs) never soften it, so the valley stays sealed.
+pub(super) fn rim_wall_mask(x: f32, y: f32) -> f32 {
+    smoothstep(3_350.0, 2_950.0, rim_inset(x, y))
+}
+
+/// Perimeter Alpine mountain wall enclosing the valley: a short foothill apron, then a steep
+/// rock wall rising ~1,150u over ~650u just outside [`playable_bounds`], then craggy peaks to
+/// the world edge. A gorge lets the river in from the north and out to the south, closing
+/// completely behind both river-end dams so players never see the map edge.
+fn mountain_wall(x: f32, y: f32, d_r: f32) -> f32 {
+    let e_w = rim_inset(x, y);
+    let apron = smoothstep(4_500.0, 3_250.0, e_w);
+    if apron <= 0.0 {
+        return 0.0;
     }
-    h
+    let wall = smoothstep(3_250.0, 2_600.0, e_w);
+    let crest = smoothstep(2_600.0, 200.0, e_w);
+    let river_gorge = if y.abs() > 17_500.0 {
+        let pass = smoothstep(700.0, 4_200.0, d_r);
+        let end_close = smoothstep(RIVER_END_Y + 150.0, RIVER_WATER_END_Y + 950.0, y.abs());
+        pass.max(end_close)
+    } else {
+        1.0
+    };
+    let peaks = 1_050.0 * ridged(x / 4_800.0, y / 4_800.0, 5, 17)
+        + 420.0 * ridged(x / 1_600.0, y / 1_600.0, 3, 18);
+    let buttress = 160.0 * ridged(x / 900.0, y / 900.0, 3, 19) * wall * (1.0 - crest);
+    river_gorge * (apron * 170.0 + wall * 1_150.0 + crest * (440.0 + peaks) + buttress)
 }
 
 struct Gully {

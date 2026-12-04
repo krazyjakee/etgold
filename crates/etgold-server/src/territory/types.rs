@@ -147,6 +147,9 @@ pub struct CapturePointDef {
     pub maxs: Option<Vec3>,
     /// Spherical XY capture radius (Quake units) used when `mins`/`maxs` are absent or for HUD.
     pub capture_radius: f32,
+    /// Minimum active player count (`min_players` key) at match start for this point to be
+    /// enabled (`0` = always enabled).
+    pub min_players: u16,
 }
 
 impl CapturePointDef {
@@ -159,7 +162,15 @@ impl CapturePointDef {
             mins: None,
             maxs: None,
             capture_radius: capture_radius.max(32.0),
+            min_players: 0,
         }
+    }
+
+    /// Set the small-population [`Self::min_players`] threshold.
+    #[must_use]
+    pub const fn with_min_players(mut self, min_players: u16) -> Self {
+        self.min_players = min_players;
+        self
     }
 
     /// Create a brush-volume capture point spanning `[mins, maxs]` in Z-up space.
@@ -174,6 +185,7 @@ impl CapturePointDef {
             mins: Some(mins),
             maxs: Some(maxs),
             capture_radius: radius,
+            min_players: 0,
         }
     }
 }
@@ -241,6 +253,8 @@ pub struct CapturePointState {
     pub axis_present: u16,
     /// Living, non-idle Allies players inside the point on the latest tick.
     pub allies_present: u16,
+    /// Small-population threshold copied from [`CapturePointDef::min_players`].
+    pub min_players: u16,
 }
 
 impl CapturePointState {
@@ -301,6 +315,16 @@ pub struct TerritoryRegionState {
     pub spawns: Vec<RegionSpawnPoint>,
     /// Sorted neighbor region indices forming the undirected adjacency graph.
     pub neighbors: Vec<usize>,
+    /// `false` when the region was disabled at match start because the server population was
+    /// below [`Self::min_players`]: it stays neutral, cannot be captured, has no links, and its
+    /// spawns are unusable for the rest of the round.
+    pub active: bool,
+    /// Small-population threshold (`min_players` key on `territory_region`; `0` = always on).
+    pub min_players: u16,
+    /// `false` while a `command_post` `egw_objective` of this region is not built for the
+    /// owner: its forward (`info_player_deathmatch`) spawns are unusable (S2,
+    /// [`super::TerritoryEngine::set_region_spawn_gate`]). Team-specific spawns are never gated.
+    pub forward_spawns_open: bool,
 }
 
 impl TerritoryRegionState {

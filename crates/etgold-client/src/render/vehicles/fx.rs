@@ -3,8 +3,14 @@ use std::collections::{HashMap, HashSet};
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use etgold_cgame::CGameModule;
+use etgold_cgame::vehicles::{decode_vehicle_def_id, net_state_to_vehicle_move_with_spec};
 use etgold_net::{ET_VEHICLE, VehicleNetState};
+use etgold_physics::{
+    angle_vectors, vehicle_cannon_muzzle_with_spec, vehicle_local_to_world,
+    vehicle_top_mg_muzzle_with_spec,
+};
 
+use super::assets::ClientVehicleDefs;
 use super::impact::{self, ShotHitKind};
 use crate::audio::{AudioBus, PlaySoundEvent};
 use crate::bridge::ClientGameSession;
@@ -82,6 +88,53 @@ fn spawn_vehicle_flash_model(
     }
 }
 
+/// Interval (ms) between periodic ambient `.etgfx` exhaust / damage-smoke / fire bursts per
+/// vehicle so continuous vehicle hooks stay budget-friendly at 20 Hz snapshot rates.
+const VEHICLE_AMBIENT_ETGFX_INTERVAL_MS: i32 = 250;
+
+/// Derive `(stem, full_path)` candidate `.etgfx` effect names for a `[effects]` VFS path (e.g.
+/// `"effects/jeep_exhaust.etgfx"` -> `("jeep_exhaust", "effects/jeep_exhaust.etgfx")`).
+#[must_use]
+pub fn etgfx_effect_name_candidates(path: &str) -> (&str, &str) {
+    let trimmed = path.trim();
+    let file = trimmed.rsplit('/').next().unwrap_or(trimmed);
+    let stem = file
+        .strip_suffix(".etgfx")
+        .or_else(|| file.strip_suffix(".ETGFX"))
+        .unwrap_or(file);
+    (stem, trimmed)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_vehicle_etgfx_hook(
+    commands: &mut Commands,
+    mod_fx: Option<&crate::vfx::modfx::ModFx>,
+    path: Option<&str>,
+    pos_bevy: Vec3,
+    dir_bevy: Vec3,
+    power: f32,
+    quality: crate::vfx::VfxQuality,
+    seed: &mut u32,
+) -> bool {
+    let Some(mod_fx) = mod_fx else {
+        return false;
+    };
+    let Some(raw) = path else {
+        return false;
+    };
+    let (stem, full) = etgfx_effect_name_candidates(raw);
+    if mod_fx
+        .spawn_named_effect(commands, stem, pos_bevy, dir_bevy, power, quality, seed)
+        .is_some()
+    {
+        return true;
+    }
+    full != stem
+        && mod_fx
+            .spawn_named_effect(commands, full, pos_bevy, dir_bevy, power, quality, seed)
+            .is_some()
+}
+
 /// Per-vehicle state of the last snapshot handled by [`vehicle_weapon_fx_system`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VehicleFxState {
@@ -89,6 +142,7 @@ pub struct VehicleFxState {
     destroyed: bool,
     mg_overheated: bool,
     snapshot_time: i32,
+    next_ambient_fx_ms: i32,
 }
 
 /// Reusable scratch storage for [`vehicle_weapon_fx_system`].
@@ -98,18 +152,23 @@ pub struct VehicleFxScratch {
     alive: HashSet<i32>,
     shot_targets: Vec<impact::FrameShotTarget>,
     last_snapshot_time: Option<i32>,
+    etgfx_seed: u32,
 }
 
-/// Cannon / top-MG / wreck VFX and original W:ET vehicle weapon audio (cannon blast,
-/// MG42/Browning gunfire, overheat steam, destruction explosion) driven by server snapshots.
+/// Cannon / top-MG / wreck VFX, `.etgfx` exhaust/damage/destruction hooks, and vehicle weapon
+/// audio (cannon blast, MG42/Browning/custom gunfire, overheat steam, destruction explosion)
+/// driven by server snapshots and the active [`etgold_physics::VehicleDefRegistry`].
 /// Continuous engine, turret traverse, and suspension audio run per frame in
 /// [`crate::audio::vehicle_engine::update_vehicle_engine_audio`].
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 pub fn vehicle_weapon_fx_system(
     mut commands: Commands,
     session: Option<Res<ClientGameSession>>,
+    client_defs: Option<Res<ClientVehicleDefs>>,
     cvars: Option<Res<CvarStore>>,
     vfs: Option<Res<MapVfsResource>>,
+    mod_fx: Option<Res<crate::vfx::modfx::ModFx>>,
+    vfx_quality: Option<Res<crate::vfx::VfxQuality>>,
     mut weapons: Option<ResMut<WeaponAssetCache>>,
     mut material_cache: Option<ResMut<ModelMaterialCache>>,
     mut asset_params: Q3ModelAssetParams,
@@ -137,6 +196,13 @@ pub fn vehicle_weapon_fx_system(
         return;
     }
 
+    let registry = client_defs
+        .as_deref()
+        .map_or(&session.cgame.state.vehicle_defs, |d| &d.registry);
+    let quality = vfx_quality
+        .as_deref()
+        .copied()
+        .unwrap_or(crate::vfx::VfxQuality::Enhanced);
     let clip = session.link.clipmap.as_deref();
     let seated = session.cgame.prediction.seated_vehicle();
     let allow_vehicle_flash = cvars
@@ -161,7 +227,8 @@ pub fn vehicle_weapon_fx_system(
         if !targets_ready {
             impact::collect_frame_shot_targets_into(
                 session.cgame.interpolated_entities(),
-                seated.map(|s| (s.vehicle_entity_num, &s.presentation.to)),
+                registry,
+                seated.map(|s| (s.vehicle_entity_num, s.spec.as_ref(), &s.presentation.to)),
                 Some(session.cgame.prediction.predicted_player_state()),
                 targets,
             );
@@ -184,11 +251,22 @@ pub fn vehicle_weapon_fx_system(
         let Some(net) = VehicleNetState::from_entity_state(es) else {
             continue;
         };
-        let Some(state) = etgold_cgame::net_state_to_vehicle_move(&net, snap.server_time) else {
+        let Some(def_id) = decode_vehicle_def_id(&net) else {
             continue;
         };
+        let Some(def) = registry.get(def_id) else {
+            continue;
+        };
+        let Some(spec) = registry.get_spec(def_id) else {
+            continue;
+        };
+        let state = net_state_to_vehicle_move_with_spec(&net, spec, snap.server_time);
         scratch.alive.insert(net.entity_num);
 
+        let prev_next_ambient = scratch
+            .seen
+            .get(&net.entity_num)
+            .map_or(snap.server_time, |s| s.next_ambient_fx_ms);
         let prev = scratch.seen.insert(
             net.entity_num,
             VehicleFxState {
@@ -196,6 +274,7 @@ pub fn vehicle_weapon_fx_system(
                 destroyed: net.destroyed,
                 mg_overheated: net.mg_overheated,
                 snapshot_time: snap.server_time,
+                next_ambient_fx_ms: prev_next_ambient,
             },
         );
         let Some(prev) = prev else {
@@ -206,14 +285,29 @@ pub fn vehicle_weapon_fx_system(
         }
         if net.destroyed && !prev.destroyed {
             let boom_pos = et_to_bevy_pos(net.origin + glam::Vec3::new(0.0, 0.0, 48.0));
+            let _ = spawn_vehicle_etgfx_hook(
+                &mut commands,
+                mod_fx.as_deref(),
+                def.effects.destruction.as_deref(),
+                boom_pos,
+                Vec3::Y,
+                1.0,
+                quality,
+                &mut scratch.etgfx_seed,
+            );
             vfx.write(SpawnVfxEvent::Explosion {
                 pos: boom_pos,
                 radius: 420.0,
                 kind: ExplosionKind::Artillery,
             });
             if let Some(sounds) = sound_writer.as_deref_mut() {
+                let explode_path = def
+                    .audio
+                    .destruction
+                    .as_deref()
+                    .unwrap_or(SOUND_VEHICLE_EXPLODE);
                 sounds.write(PlaySoundEvent::Spatial {
-                    path: SOUND_VEHICLE_EXPLODE.to_owned(),
+                    path: explode_path.to_owned(),
                     pos: boom_pos,
                     volume: 1.0,
                     max_distance: 3200.0,
@@ -221,16 +315,92 @@ pub fn vehicle_weapon_fx_system(
                 });
             }
         }
+        // Periodic `.etgfx` exhaust, damaged smoke, and critical fire hooks.
+        if !net.destroyed
+            && (def.effects.exhaust.is_some()
+                || def.effects.damaged_smoke.is_some()
+                || def.effects.critical_fire.is_some())
+            && snap.server_time >= prev_next_ambient
+        {
+            if let Some(fx_state) = scratch.seen.get_mut(&net.entity_num) {
+                fx_state.next_ambient_fx_ms = snap
+                    .server_time
+                    .saturating_add(VEHICLE_AMBIENT_ETGFX_INTERVAL_MS);
+            }
+            if def.effects.exhaust.is_some()
+                && (net.occupied_count() > 0 || net.forward_speed.abs() > 8.0)
+            {
+                let exhaust_local =
+                    glam::Vec3::new(spec.hull_mins.x, 0.0, spec.ground_clearance + 16.0);
+                let exhaust_pos = et_to_bevy_pos(vehicle_local_to_world(
+                    net.origin,
+                    net.hull_angles,
+                    exhaust_local,
+                ));
+                let (fwd, _, _) = angle_vectors(net.hull_angles);
+                let exhaust_dir = et_to_bevy_pos(-fwd).normalize_or(Vec3::Y);
+                let _ = spawn_vehicle_etgfx_hook(
+                    &mut commands,
+                    mod_fx.as_deref(),
+                    def.effects.exhaust.as_deref(),
+                    exhaust_pos,
+                    exhaust_dir,
+                    1.0,
+                    quality,
+                    &mut scratch.etgfx_seed,
+                );
+            }
+            let max_hp = net.max_health.max(spec.max_health).max(1) as f32;
+            let hp_frac = (net.health.max(0) as f32 / max_hp).clamp(0.0, 1.0);
+            let dmg_hook = if hp_frac <= 0.25 {
+                def.effects
+                    .critical_fire
+                    .as_deref()
+                    .or(def.effects.damaged_smoke.as_deref())
+            } else if hp_frac <= 0.50 {
+                def.effects.damaged_smoke.as_deref()
+            } else {
+                None
+            };
+            if dmg_hook.is_some() {
+                let deck_local = glam::Vec3::new(spec.hull_mins.x * 0.4, 0.0, spec.deck_height);
+                let deck_pos = et_to_bevy_pos(vehicle_local_to_world(
+                    net.origin,
+                    net.hull_angles,
+                    deck_local,
+                ));
+                let _ = spawn_vehicle_etgfx_hook(
+                    &mut commands,
+                    mod_fx.as_deref(),
+                    dmg_hook,
+                    deck_pos,
+                    Vec3::Y,
+                    1.0,
+                    quality,
+                    &mut scratch.etgfx_seed,
+                );
+            }
+        }
         // The local crew's own vehicle is drawn at its presentation pose: fire from there.
         let muzzle_state = seated
             .filter(|s| s.vehicle_entity_num == net.entity_num)
             .map_or(&state, |s| &s.presentation.to);
         if net.cannon_ready_time > prev.cannon_ready_time
-            && let Some((muzzle, dir)) = etgold_physics::tank_cannon_muzzle(muzzle_state)
+            && let Some((muzzle, dir)) = vehicle_cannon_muzzle_with_spec(muzzle_state, spec)
         {
             tracing::debug!(vehicle = net.entity_num, ?muzzle, "vehicle cannon fired");
             let muzzle_bevy = et_to_bevy_pos(muzzle);
             let dir_bevy = et_to_bevy_pos(dir);
+            let _ = spawn_vehicle_etgfx_hook(
+                &mut commands,
+                mod_fx.as_deref(),
+                def.effects.main_muzzle.as_deref(),
+                muzzle_bevy,
+                dir_bevy,
+                1.0,
+                quality,
+                &mut scratch.etgfx_seed,
+            );
             if allow_vehicle_flash
                 && let (Some(weapons), Some(ctx)) = (weapons.as_deref_mut(), flash_ctx.as_mut())
             {
@@ -253,8 +423,13 @@ pub fn vehicle_weapon_fx_system(
                 follow_local_muzzle: false,
             });
             if let Some(sounds) = sound_writer.as_deref_mut() {
+                let fire_path = def
+                    .audio
+                    .main_weapon_fire
+                    .as_deref()
+                    .unwrap_or(SOUND_TANK_FIRE);
                 sounds.write(PlaySoundEvent::Spatial {
-                    path: SOUND_TANK_FIRE.to_owned(),
+                    path: fire_path.to_owned(),
                     pos: muzzle_bevy,
                     volume: 1.0,
                     max_distance: 3200.0,
@@ -263,11 +438,21 @@ pub fn vehicle_weapon_fx_system(
             }
         }
         if net.mg_firing
-            && let Some((muzzle, dir)) = etgold_physics::tank_top_mg_muzzle(muzzle_state)
+            && let Some((muzzle, dir)) = vehicle_top_mg_muzzle_with_spec(muzzle_state, spec)
         {
             let (impact, hit) = shot_impact(net.entity_num, muzzle, dir, &mut scratch.shot_targets);
             let muzzle_bevy = et_to_bevy_pos(muzzle);
             let dir_bevy = et_to_bevy_pos(dir);
+            let _ = spawn_vehicle_etgfx_hook(
+                &mut commands,
+                mod_fx.as_deref(),
+                def.effects.mg_muzzle.as_deref(),
+                muzzle_bevy,
+                dir_bevy,
+                1.0,
+                quality,
+                &mut scratch.etgfx_seed,
+            );
             if allow_vehicle_flash
                 && let (Some(weapons), Some(ctx)) = (weapons.as_deref_mut(), flash_ctx.as_mut())
             {
@@ -304,10 +489,21 @@ pub fn vehicle_weapon_fx_system(
                 },
             });
             if let Some(sounds) = sound_writer.as_deref_mut() {
-                let fire_path = if net.team_num == 1 {
-                    SOUND_MG42_FIRE
+                let fire_path = if def.name == "tank" {
+                    if net.team_num == 1 {
+                        SOUND_MG42_FIRE
+                    } else {
+                        SOUND_BROWNING_FIRE
+                    }
                 } else {
-                    SOUND_BROWNING_FIRE
+                    def.audio
+                        .mg_fire
+                        .as_deref()
+                        .unwrap_or(if net.team_num == 1 {
+                            SOUND_MG42_FIRE
+                        } else {
+                            SOUND_BROWNING_FIRE
+                        })
                 };
                 sounds.write(PlaySoundEvent::Spatial {
                     path: fire_path.to_owned(),
@@ -322,10 +518,21 @@ pub fn vehicle_weapon_fx_system(
             && !prev.mg_overheated
             && let Some(sounds) = sound_writer.as_deref_mut()
         {
-            let heat_path = if net.team_num == 1 {
-                SOUND_MG42_HEAT
+            let heat_path = if def.name == "tank" {
+                if net.team_num == 1 {
+                    SOUND_MG42_HEAT
+                } else {
+                    SOUND_BROWNING_HEAT
+                }
             } else {
-                SOUND_BROWNING_HEAT
+                def.audio
+                    .mg_overheat
+                    .as_deref()
+                    .unwrap_or(if net.team_num == 1 {
+                        SOUND_MG42_HEAT
+                    } else {
+                        SOUND_BROWNING_HEAT
+                    })
             };
             sounds.write(PlaySoundEvent::Spatial {
                 path: heat_path.to_owned(),

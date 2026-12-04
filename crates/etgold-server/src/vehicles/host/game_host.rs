@@ -1,9 +1,9 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use etgold_net::{EntityState, PlayerState, PlayerVehicleSeat, player_configstring_index};
 use etgold_physics::{
-    PERS_TEAM, PmovePlayerState, STAND_VIEWHEIGHT, STAT_HEALTH, VehicleMoveInput, vehicle_spec,
-    vmove,
+    PERS_TEAM, PmovePlayerState, STAND_VIEWHEIGHT, STAT_HEALTH, VehicleMoveInput, vmove_with_spec,
 };
 use glam::Vec3;
 
@@ -11,9 +11,10 @@ use super::{CS_CHARGETIMES, NativeVehicleGameHost, charge_times_configstring};
 use crate::error::ServerError;
 use crate::game_abi::{GameEngineBridge, GameHost, HostCombatEvent};
 use crate::interest::{EntityTeam, TrackedEntity};
+use crate::vehicles::defs::LoadedVehicleDefs;
 use crate::vehicles::ordnance::{OrdnanceKind, OrdnanceState, PackKind};
 use crate::vehicles::player::{NativePlayer, compute_delta_angles, publish_player_info};
-use crate::vehicles::spawns::{parse_player_spawns, parse_vehicle_spawns};
+use crate::vehicles::spawns::{parse_player_spawns, parse_vehicle_spawns_with_registry};
 use crate::vehicles::vehicle_state::{
     ServerVehicle, VEHICLE_ENTITY_BASE, VehicleSoundEvent, VehicleSoundKind,
     settle_vehicle_on_ground,
@@ -45,12 +46,35 @@ impl GameHost for NativeVehicleGameHost {
 
         let ent_str = engine.collision_world().entity_string().to_owned();
         self.player_spawns = parse_player_spawns(&ent_str);
-        let vehicle_spawns = parse_vehicle_spawns(&ent_str);
+        self.vehicle_pads.reset(level_time);
+        let (loaded_defs, from_cs) = LoadedVehicleDefs::load_from_bridge(engine);
+        if !from_cs {
+            loaded_defs.publish_configstrings(&ent_str, |idx, val| {
+                engine.set_configstring(idx, val);
+            });
+        }
+        self.vehicle_defs = loaded_defs;
+        let vehicle_spawns =
+            parse_vehicle_spawns_with_registry(&ent_str, &self.vehicle_defs.registry);
 
         for (idx, spawn) in vehicle_spawns.into_iter().enumerate() {
+            let Some(spec) = self.vehicle_defs.spec_arc(spawn.def_id) else {
+                tracing::warn!(
+                    def_id = spawn.def_id.0,
+                    vehicle_type = %spawn.vehicle_type_name,
+                    "missing runtime spec for registered vehicle_spawn; skipping"
+                );
+                continue;
+            };
             let ent_num = VEHICLE_ENTITY_BASE + idx as i32;
-            let mut vehicle = ServerVehicle::from_spawn(ent_num, spawn, level_time);
+            let mut vehicle = ServerVehicle::from_spawn_with_spec(ent_num, spawn, spec, level_time);
             settle_vehicle_on_ground(&mut vehicle, engine.collision_world());
+            if vehicle.spawn.is_gated() {
+                // Territory / objective gated pads spawn from `run_frame` once allowed (S1).
+                vehicle.make_dormant(level_time);
+                self.vehicles.push(vehicle);
+                continue;
+            }
             let linked = vehicle.to_linked_entity();
             self.vehicles.push(vehicle);
             engine.link_entity(linked);
@@ -59,6 +83,10 @@ impl GameHost for NativeVehicleGameHost {
         self.ordnance = OrdnanceState::new(VEHICLE_ENTITY_BASE, self.vehicles.len());
         self.next_regen_ms = level_time.saturating_add(1_000);
         engine.set_configstring(CS_CHARGETIMES, &charge_times_configstring());
+        // `misc_mg42` emplacements (S3).
+        self.mg42_init(&ent_str, level_time, engine);
+        // `egw_objective` / cabinets (S2).
+        self.objectives_init(&ent_str, level_time, engine);
 
         Ok(())
     }
@@ -67,6 +95,8 @@ impl GameHost for NativeVehicleGameHost {
         for v in self.vehicles.drain(..) {
             engine.unlink_entity(v.entity_num);
         }
+        self.mg42_shutdown(engine);
+        self.objectives_shutdown(engine);
         self.players.clear();
         self.preferred_spawns.clear();
         self.supplied_clients.clear();
@@ -199,6 +229,7 @@ impl GameHost for NativeVehicleGameHost {
         self.last_frame_time = level_time;
         self.sound_events.clear();
         self.sync_all_territory_clients_from_bridge(engine);
+        self.sync_vehicle_pads(level_time, engine);
 
         let to_respawn: Vec<i32> = self
             .players
@@ -217,16 +248,30 @@ impl GameHost for NativeVehicleGameHost {
             if self.vehicles[idx].is_destroyed() {
                 if self.vehicles[idx].respawn_at_ms > 0
                     && level_time >= self.vehicles[idx].respawn_at_ms
-                    && self.is_vehicle_spawn_pad_clear(idx, level_time)
                 {
-                    self.vehicles[idx].respawn(level_time);
-                    settle_vehicle_on_ground(&mut self.vehicles[idx], engine.collision_world());
-                    engine.link_entity(self.vehicles[idx].to_linked_entity());
+                    // Gated pads (`team "owner"`, `region_id`, `objective_id`) may be disabled:
+                    // the wreck then leaves the world until the pad allows a respawn (S1).
+                    match self.pad_respawn_team(idx, level_time) {
+                        Some(team) if self.is_vehicle_spawn_pad_clear(idx, level_time) => {
+                            self.vehicles[idx].respawn_as(level_time, team);
+                            settle_vehicle_on_ground(
+                                &mut self.vehicles[idx],
+                                engine.collision_world(),
+                            );
+                            engine.link_entity(self.vehicles[idx].to_linked_entity());
+                        }
+                        Some(_) => {}
+                        None if !self.vehicles[idx].dormant => {
+                            let at = self.vehicles[idx].respawn_at_ms;
+                            self.despawn_vehicle_to_pad(idx, at, engine);
+                        }
+                        None => {}
+                    }
                 }
                 continue;
             }
 
-            let spec = vehicle_spec(self.vehicles[idx].move_state.vehicle_type);
+            let spec = Arc::clone(&self.vehicles[idx].spec);
             if spec.top_mg_cool_per_sec > 0.0 && self.vehicles[idx].top_mg_heat > 0.0 {
                 self.vehicles[idx].top_mg_heat =
                     (self.vehicles[idx].top_mg_heat - spec.top_mg_cool_per_sec * dt_secs).max(0.0);
@@ -241,12 +286,7 @@ impl GameHost for NativeVehicleGameHost {
                 if self.vehicles[idx].can_sleep() {
                     self.vehicles[idx].move_state.command_time = level_time;
                 } else {
-                    let has_top_gunner = self.vehicles[idx]
-                        .occupants
-                        .get(1)
-                        .copied()
-                        .flatten()
-                        .is_some();
+                    let has_top_gunner = self.vehicles[idx].has_occupied_gunner_seat();
                     let preserved_mg_aim = has_top_gunner.then_some(Vec3::new(
                         self.vehicles[idx].move_state.top_mg_pitch,
                         self.vehicles[idx].move_state.top_mg_yaw,
@@ -262,9 +302,10 @@ impl GameHost for NativeVehicleGameHost {
                         top_gunner_aim_angles: preserved_mg_aim,
                     };
                     let ent_num = self.vehicles[idx].entity_num;
-                    vmove(
+                    vmove_with_spec(
                         &mut self.vehicles[idx].move_state,
                         &idle_input,
+                        &spec,
                         engine.collision_world(),
                         ent_num,
                         &self.vmove_config,
@@ -290,7 +331,11 @@ impl GameHost for NativeVehicleGameHost {
         }
 
         self.run_ordnance(level_time, engine.collision_world());
+        self.mg42_run_frame(level_time, dt_ms, engine.collision_world());
         self.tick_player_upkeep(level_time);
+
+        // Objectives: ownership, announcements, colliders, cabinets, spawn gates, radar (S2).
+        self.objectives_frame(level_time, engine);
 
         self.votes.tick(level_time, self.players.len(), engine);
         self.flush_territory_events(engine);
@@ -318,10 +363,12 @@ impl GameHost for NativeVehicleGameHost {
                 ents.push(self.player_entity_state(client_num, player));
             }
         }
-        for vehicle in &self.vehicles {
+        for vehicle in self.vehicles.iter().filter(|v| v.is_present()) {
             ents.push(vehicle.to_entity_state(self.last_frame_time));
         }
         ents.extend(self.ordnance_entities().into_iter().map(|(es, _, _)| es));
+        ents.extend(self.mg42_entity_states());
+        ents.extend(self.objective_entities().into_iter().map(|(es, _, _)| es));
         ents.sort_by_key(|e| e.number);
         ents
     }
@@ -406,12 +453,12 @@ impl GameHost for NativeVehicleGameHost {
             .collect();
         self.vehicles
             .iter()
+            .filter(|v| v.is_present())
             .map(|v| {
-                let spec = vehicle_spec(v.move_state.vehicle_type);
                 let seats = v
                     .occupants
                     .iter()
-                    .take(spec.seats.len())
+                    .take(v.spec.seats.len())
                     .map(|occ| {
                         occ.map(|client_num| crate::bots::VehicleSeatOccupant {
                             client_num,
@@ -432,10 +479,12 @@ impl GameHost for NativeVehicleGameHost {
                 crate::bots::BotVehicleSnapshot {
                     entity_num: v.entity_num,
                     vehicle_type: v.move_state.vehicle_type,
+                    def_id: v.def_id,
+                    spec: Arc::clone(&v.spec),
                     team: v.effective_team(&player_teams),
                     move_state: v.move_state.clone(),
                     health: v.health,
-                    max_health: spec.max_health,
+                    max_health: v.spec.max_health,
                     seats,
                     main_cannon_ready: now >= v.cannon_ready_time,
                     top_mg_heat: v.top_mg_heat.round().clamp(0.0, 255.0) as u8,
@@ -520,6 +569,10 @@ impl GameHost for NativeVehicleGameHost {
             .iter()
             .filter(|o| o.spec.kind == OrdnanceKind::Landmine && o.team == team)
             .count()
+    }
+
+    fn bot_map_objectives(&self) -> Vec<crate::objectives::BotMapObjective> {
+        self.objectives.bot_targets()
     }
 
     fn bot_armed_dynamite(&self) -> Vec<crate::bots::ArmedDynamite> {

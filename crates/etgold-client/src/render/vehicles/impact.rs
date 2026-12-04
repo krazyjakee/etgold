@@ -9,12 +9,12 @@
 
 use etgold_cgame::{InterpolatedEntity, SOLID_BMODEL, bg_public::ET_PLAYER};
 use etgold_net::{
-    ET_VEHICLE, EntityState, PlayerState, VehicleNetState, decode_entity_vehicle_seat,
+    ET_VEHICLE, EntityState, PlayerState, decode_entity_vehicle_def_id, decode_entity_vehicle_seat,
     decode_player_vehicle_seat,
 };
 use etgold_physics::{
-    ClipMap, EntityFlags, MASK_SHOT, STAND_MAXS, STAND_MINS, STAT_HEALTH, VehicleMoveState,
-    VehicleType, angle_vectors, vehicle_spec,
+    ClipMap, DynamicVehicleSpec, EntityFlags, MASK_SHOT, STAND_MAXS, STAND_MINS, STAT_HEALTH,
+    VehicleDefId, VehicleDefRegistry, VehicleMoveState, angle_vectors,
 };
 use glam::Vec3;
 
@@ -88,10 +88,14 @@ pub fn ray_target_distance(start: Vec3, dir: Vec3, target: &ShotTarget, max_t: f
     Some(t0)
 }
 
-/// Oriented hull box of `vehicle_type` at `origin` / `hull_angles`, inflated to the visible model.
+/// Oriented hull box of any data-driven [`DynamicVehicleSpec`] at `origin` / `hull_angles`,
+/// inflated to the visible model.
 #[must_use]
-pub fn vehicle_target(vehicle_type: VehicleType, origin: Vec3, hull_angles: Vec3) -> ShotTarget {
-    let spec = vehicle_spec(vehicle_type);
+pub fn vehicle_target_for_spec(
+    spec: &DynamicVehicleSpec,
+    origin: Vec3,
+    hull_angles: Vec3,
+) -> ShotTarget {
     ShotTarget {
         origin,
         angles: hull_angles,
@@ -129,7 +133,8 @@ pub struct FrameShotTarget {
 /// clearing `out` first so multiple vehicle shots share one scan without per-shot allocations.
 pub fn collect_frame_shot_targets_into(
     rendered: &[InterpolatedEntity],
-    local_vehicle: Option<(i32, &VehicleMoveState)>,
+    registry: &VehicleDefRegistry,
+    local_vehicle: Option<(i32, &DynamicVehicleSpec, &VehicleMoveState)>,
     local_ps: Option<&PlayerState>,
     out: &mut Vec<FrameShotTarget>,
 ) {
@@ -139,22 +144,23 @@ pub fn collect_frame_shot_targets_into(
             continue;
         }
         if ent.e_type == ET_VEHICLE {
-            if let Some((num, state)) = local_vehicle
+            if let Some((num, spec, state)) = local_vehicle
                 && num == ent.number
             {
                 out.push(FrameShotTarget {
-                    target: vehicle_target(state.vehicle_type, state.origin, state.hull_angles),
+                    target: vehicle_target_for_spec(spec, state.origin, state.hull_angles),
                     owner_vehicle: Some(ent.number),
                 });
                 continue;
             }
-            let Some(vtype) = VehicleNetState::from_entity_state(&ent.state)
-                .and_then(|net| VehicleType::from_wire_u8(net.vehicle_type_id))
-            else {
+            let Some(def_id) = decode_entity_vehicle_def_id(&ent.state).map(VehicleDefId) else {
+                continue;
+            };
+            let Some(spec) = registry.get_spec(def_id) else {
                 continue;
             };
             out.push(FrameShotTarget {
-                target: vehicle_target(vtype, ent.origin, ent.angles),
+                target: vehicle_target_for_spec(spec, ent.origin, ent.angles),
                 owner_vehicle: Some(ent.number),
             });
         } else if ent.e_type == ET_PLAYER {
@@ -233,7 +239,20 @@ pub fn vehicle_shot_impact_from_frame(
 
 #[cfg(test)]
 mod tests {
+    use etgold_physics::{VehicleType, vehicle_spec};
+
     use super::*;
+
+    fn vehicle_target(vehicle_type: VehicleType, origin: Vec3, hull_angles: Vec3) -> ShotTarget {
+        let spec = vehicle_spec(vehicle_type);
+        ShotTarget {
+            origin,
+            angles: hull_angles,
+            mins: spec.hull_mins - Vec3::splat(VEHICLE_IMPACT_HULL_INFLATE),
+            maxs: spec.hull_maxs + Vec3::splat(VEHICLE_IMPACT_HULL_INFLATE),
+            kind: ShotHitKind::Vehicle,
+        }
+    }
 
     fn nearest_target_hit(
         start: Vec3,

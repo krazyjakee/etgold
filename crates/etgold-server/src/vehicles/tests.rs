@@ -1,12 +1,13 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use etgold_bsp::{
     EGW_FORMAT_VERSION, EgwBrushPlane, EgwCollisionBrush, EgwHeightfieldTile,
     EgwHeightfieldTileData, EgwManifest, EgwSunLight,
 };
 use etgold_net::{
-    CS_PLAYERS_EXT, UserCmd, angle2short, buttons, decode_entity_vehicle_seat,
-    decode_player_vehicle_seat,
+    CS_PLAYERS_EXT, CS_VEHICLE_DEFS_BASE, CS_VEHICLE_DEFS_END, UserCmd, angle2short, buttons,
+    decode_entity_vehicle_def_id, decode_entity_vehicle_seat, decode_player_vehicle_seat,
+    decode_vehicle_def_configstrings,
 };
 use etgold_physics::bg_classes::{
     PC_COVERTOPS, PC_ENGINEER, PC_MEDIC, PC_SOLDIER, WP_CARBINE, WP_COLT, WP_DYNAMITE, WP_FG42,
@@ -17,8 +18,8 @@ use etgold_physics::bg_classes::{
 use etgold_physics::{
     CONTENTS_SOLID, CollisionWorld, ENTITYNUM_NONE, ENTITYNUM_WORLD, EV_FIRE_WEAPON,
     EgwCollisionWorld, EgwHeightfieldData, LinkedEntity, PERS_TEAM, PmType, STAND_MAXS, STAND_MINS,
-    STAT_HEALTH, STAT_PLAYER_CLASS, TEAM_SPECTATOR, TraceResult, VehicleType, owns_weapon,
-    vehicle_spec,
+    STAT_HEALTH, STAT_PLAYER_CLASS, TEAM_SPECTATOR, TraceResult, VehicleDefId, VehicleType,
+    format_vehicle_def_hash, owns_weapon, vehicle_spec,
 };
 use glam::Vec3;
 
@@ -48,6 +49,9 @@ struct TestBridge {
     territory_sync: HashMap<i32, String>,
     territory_events: Vec<String>,
     link_entity_calls: usize,
+    vfs_files: BTreeMap<String, Vec<u8>>,
+    open_files: HashMap<i32, (Vec<u8>, usize)>,
+    next_file_handle: i32,
 }
 
 impl TestBridge {
@@ -62,7 +66,14 @@ impl TestBridge {
             territory_sync: HashMap::new(),
             territory_events: Vec::new(),
             link_entity_calls: 0,
+            vfs_files: BTreeMap::new(),
+            open_files: HashMap::new(),
+            next_file_handle: 1,
         }
+    }
+
+    fn add_vfs_file(&mut self, path: &str, contents: &[u8]) {
+        self.vfs_files.insert(path.to_owned(), contents.to_vec());
     }
 
     fn set_argv(&mut self, args: &[&str]) {
@@ -150,16 +161,47 @@ impl GameEngineBridge for TestBridge {
     fn next_entity_token(&mut self) -> Option<String> {
         None
     }
-    fn fs_get_file_list(&self, _dir: &str, _ext: &str) -> Vec<String> {
-        Vec::new()
+    fn fs_get_file_list(&self, dir: &str, ext: &str) -> Vec<String> {
+        let prefix = if dir.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", dir.trim_matches('/'))
+        };
+        let ext_lower = ext.trim().to_ascii_lowercase();
+        self.vfs_files
+            .keys()
+            .filter_map(|path| {
+                let rest = path.strip_prefix(&prefix)?;
+                if rest.contains('/') {
+                    return None;
+                }
+                if !ext_lower.is_empty() && !rest.to_ascii_lowercase().ends_with(&ext_lower) {
+                    return None;
+                }
+                Some(rest.to_owned())
+            })
+            .collect()
     }
-    fn fs_open_read(&mut self, _path: &str) -> Option<(i32, i32)> {
-        None
+    fn fs_open_read(&mut self, path: &str) -> Option<(i32, i32)> {
+        let data = self.vfs_files.get(path)?.clone();
+        let len = i32::try_from(data.len()).ok()?;
+        let handle = self.next_file_handle;
+        self.next_file_handle += 1;
+        self.open_files.insert(handle, (data, 0));
+        Some((handle, len))
     }
-    fn fs_read(&mut self, _handle: i32, _len: usize) -> Vec<u8> {
-        Vec::new()
+    fn fs_read(&mut self, handle: i32, len: usize) -> Vec<u8> {
+        let Some((data, cursor)) = self.open_files.get_mut(&handle) else {
+            return Vec::new();
+        };
+        let take = data.len().saturating_sub(*cursor).min(len);
+        let start = *cursor;
+        *cursor += take;
+        data[start..start + take].to_vec()
     }
-    fn fs_close(&mut self, _handle: i32) {}
+    fn fs_close(&mut self, handle: i32) {
+        self.open_files.remove(&handle);
+    }
     fn link_entity(&mut self, entity: LinkedEntity) {
         self.link_entity_calls += 1;
         self.world.link_entity(entity);
@@ -1389,4 +1431,238 @@ fn weapon_params_parsing_and_damage_rules() {
         ..shot
     };
     assert_eq!(hitscan_player_damage(rifle, 4000.0, true), 100);
+}
+
+const CUSTOM_JEEP_TOML: &str = r#"
+schema_version = 1
+name = "jeep"
+display_name = "Recon Jeep"
+class = "wheeled"
+
+[hull]
+mins = [-76.0, -38.0, 0.0]
+maxs = [76.0, 38.0, 68.0]
+mass_kg = 1100.0
+ground_clearance = 14.0
+deck_height = 56.0
+superstructure_half_length = 0.0
+
+[handling]
+max_forward_speed = 520.0
+max_reverse_speed = 160.0
+acceleration = 360.0
+brake_decel = 480.0
+rolling_drag = 1.2
+lateral_grip = 8.5
+turn_rate_deg_per_sec = 82.0
+max_steer_angle_deg = 36.0
+wheel_radius = 16.0
+step_height = 20.0
+max_climb_deg = 32.0
+
+[suspension]
+probes = [
+    [52.0, 30.0],
+    [52.0, -30.0],
+    [-52.0, 30.0],
+    [-52.0, -30.0],
+]
+sag = 6.0
+travel = 12.0
+droop = 10.0
+damping = 0.4
+tilt_rate = 11.0
+body_pitch_per_g = 5.0
+body_roll_per_g = 6.0
+
+[health]
+max_health = 180
+default_respawn_ms = 20000
+
+[health.damage_multipliers]
+bullet = 0.5
+explosive = 1.0
+anti_tank = 1.5
+satchel = 1.5
+landmine = 1.5
+airstrike = 1.0
+artillery = 1.0
+flamethrower = 0.8
+
+[[seats]]
+label = "Driver"
+role = "driver"
+attach_tag = "tag_seat_driver"
+local_offset = [10.0, 14.0, 28.0]
+eye_offset = [0.0, 0.0, 24.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = false
+pitch_min_deg = -35.0
+pitch_max_deg = 35.0
+exit_local_offset = [10.0, 68.0, 0.0]
+
+[[seats]]
+label = "Rear MG"
+role = "gunner"
+attach_tag = "tag_seat_mg"
+local_offset = [-36.0, 0.0, 36.0]
+eye_offset = [0.0, 0.0, 28.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = false
+weapon_slot = "top_mg"
+pitch_min_deg = -45.0
+pitch_max_deg = 15.0
+exit_local_offset = [-104.0, 0.0, 0.0]
+
+[[seats]]
+label = "Shotgun"
+role = "passenger"
+attach_tag = "tag_seat_pass_1"
+local_offset = [10.0, -14.0, 28.0]
+eye_offset = [0.0, 0.0, 24.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = true
+pitch_min_deg = -70.0
+pitch_max_deg = 55.0
+exit_local_offset = [10.0, -68.0, 0.0]
+
+[weapons.top_mg]
+weapon_ref = "mg42"
+pivot_offset = [-36.0, 0.0, 56.0]
+muzzle_tag = "tag_muzzle_top_mg"
+fire_interval_ms = 90
+damage = 18
+heat_per_shot = 10
+cool_per_sec = 70.0
+slew_deg_per_sec = 210.0
+
+[render]
+model_lod0 = "models/vehicles/jeep_lod0.glb"
+model_lod1 = "models/vehicles/jeep_lod1.glb"
+hull_node = "hull"
+top_mg_node = "top_mg_mount"
+wheel_nodes = ["wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"]
+steerable_wheel_nodes = ["wheel_fl", "wheel_fr"]
+"#;
+
+#[test]
+fn custom_vehicle_toml_spawns_drives_guns_exits_and_skips_unknown_types() {
+    let ents = r#"
+{ "classname" "team_CTF_redspawn" "origin" "-140 0 32" "angle" "0" }
+{ "classname" "team_CTF_bluespawn" "origin" "420 0 32" "angle" "180" }
+{ "classname" "vehicle_spawn" "vehicle_type" "jeep" "team" "axis" "origin" "0 0 16" "angle" "0" }
+{ "classname" "vehicle_spawn" "vehicle_type" "hovercraft" "team" "allies" "origin" "260 0 16" }
+"#;
+    let mut bridge = TestBridge::new(custom_test_world(ents, Vec::new()));
+    bridge.add_vfs_file("vehicles/jeep.vehicle.toml", CUSTOM_JEEP_TOML.as_bytes());
+    bridge.add_vfs_file("vehicles/broken.vehicle.toml", b"not valid toml {{{");
+
+    let mut host = test_host();
+    host.init(0, 1, false, &mut bridge).expect("init");
+
+    // Unknown `hovercraft` spawn was skipped cleanly without panicking; only `jeep` spawned.
+    assert_eq!(host.vehicles().len(), 1);
+    let jeep = &host.vehicles()[0];
+    assert_eq!(jeep.def_id, VehicleDefId(VehicleDefId::FIRST_CUSTOM_ID));
+    assert_eq!(jeep.spawn.vehicle_type_name, "jeep");
+    assert_eq!(jeep.health, 180);
+    assert_eq!(jeep.seat_count(), 3);
+
+    // Configstring publication contains custom `jeep` with exact VFS path & canonical hash.
+    let cs_slots: Vec<(u16, String)> = (CS_VEHICLE_DEFS_BASE..CS_VEHICLE_DEFS_END)
+        .map(|i| (i, bridge.get_configstring(i)))
+        .collect();
+    let decoded = decode_vehicle_def_configstrings(cs_slots.iter().map(|(i, s)| (*i, s.as_str())))
+        .expect("decode vehicle def configstrings");
+    assert_eq!(decoded.len(), 1);
+    assert_eq!(decoded[0].id, VehicleDefId::FIRST_CUSTOM_ID);
+    assert_eq!(decoded[0].name, "jeep");
+    assert_eq!(decoded[0].vfs_path, "vehicles/jeep.vehicle.toml");
+    assert_eq!(
+        decoded[0].content_hash,
+        format_vehicle_def_hash(CUSTOM_JEEP_TOML)
+    );
+
+    // Wire EntityState encodes custom `def_id` (`2` -> `modelindex = 3`).
+    let jeep_es = jeep.to_entity_state(0);
+    assert_eq!(
+        decode_entity_vehicle_def_id(&jeep_es),
+        Some(VehicleDefId::FIRST_CUSTOM_ID)
+    );
+    assert_eq!(jeep_es.modelindex, 3);
+
+    // Board, drive forward through `vmove_with_spec`, fire rear MG, and exit safely.
+    host.client_begin(0, &mut bridge).expect("axis driver");
+    host.client_begin(2, &mut bridge).expect("axis gunner");
+    if let Some(p0) = host.players.get_mut(&0) {
+        p0.pm_ps.origin = Vec3::new(0.0, 70.0, 24.0);
+        p0.wire_ps.origin = p0.pm_ps.origin;
+    }
+    if let Some(p2) = host.players.get_mut(&2) {
+        p2.pm_ps.origin = Vec3::new(-40.0, 70.0, 24.0);
+        p2.wire_ps.origin = p2.pm_ps.origin;
+    }
+    let s0 = host
+        .try_enter_nearest_vehicle(0, bridge.collision_world())
+        .expect("driver boards jeep");
+    let s2 = host
+        .try_enter_nearest_vehicle(2, bridge.collision_world())
+        .expect("gunner boards jeep");
+    assert_eq!(s0.seat_index, 0);
+    assert_eq!(s2.seat_index, 1);
+
+    let start_x = host.vehicles()[0].move_state.origin.x;
+    for step in 1..=25 {
+        let t = step * 40;
+        host.last_frame_time = t;
+        let cmd = UserCmd {
+            server_time: t,
+            forward_move: 127,
+            ..UserCmd::default()
+        };
+        think(&mut host, &mut bridge, 0, cmd);
+    }
+    assert!(
+        host.vehicles()[0].move_state.origin.x > start_x + 25.0,
+        "custom jeep must accelerate forward via vmove_with_spec"
+    );
+
+    // Rear MG gunner fires and builds heat according to custom `[weapons.top_mg]`.
+    let gunner_cmd = UserCmd {
+        server_time: 1040,
+        buttons: buttons::BUTTON_ATTACK,
+        ..UserCmd::default()
+    };
+    host.last_frame_time = 1040;
+    think(&mut host, &mut bridge, 2, gunner_cmd);
+    assert!(host.vehicles()[0].top_mg_heat >= 10.0);
+
+    // Custom `damage_multipliers.bullet = 0.5` scales enemy small-arms hits on the jeep hood.
+    host.client_begin(1, &mut bridge).expect("allies shooter");
+    let hp_before = host.vehicles()[0].health;
+    let jeep_pos = host.vehicles()[0].move_state.origin;
+    host.apply_hitscan_ray(
+        1,
+        1,
+        Vec3::new(jeep_pos.x + 56.0, jeep_pos.y + 180.0, jeep_pos.z + 24.0),
+        -Vec3::Y,
+        40,
+        1080,
+        bridge.collision_world(),
+    );
+    assert_eq!(host.vehicles()[0].health, hp_before - 20);
+
+    // Driver exits cleanly outside the custom hull.
+    assert!(host.exit_vehicle(0, bridge.collision_world()));
+    assert!(host.player_seat(0).is_none());
+
+    // Bot vehicle snapshot exposes custom `def_id` and `spec`.
+    let snaps = host.bot_vehicle_snapshots(&|_| false);
+    assert_eq!(snaps.len(), 1);
+    assert_eq!(snaps[0].def_id, VehicleDefId(VehicleDefId::FIRST_CUSTOM_ID));
+    assert_eq!(snaps[0].spec.name, "jeep");
+    assert_eq!(snaps[0].seats.len(), 3);
 }

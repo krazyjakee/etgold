@@ -29,6 +29,7 @@ use crate::game_abi::{GameEngineBridge, GameHost, game_import};
 use crate::map_load_cache::{DiscoverableMapsCache, InfoBroadcastCoalescer};
 use crate::pure::PureManifest;
 use crate::territory::TerritoryClientSync;
+use crate::vehicles::LoadedVehicleDefs;
 use crate::world::ServerWorld;
 
 /// Cached pre-formatted OOB `getinfo` / `getstatus` payload components, invalidated whenever
@@ -129,6 +130,8 @@ pub(super) struct ServerState {
     pub(super) pending_territory_host_events: Vec<String>,
     /// `etgold_quicdl` systeminfo value while QuicDL runs on the game port.
     pub(super) quicdl_offer: Option<String>,
+    /// Data-driven vehicle definitions loaded from VFS for the active map.
+    pub(super) vehicle_defs: LoadedVehicleDefs,
 }
 
 impl ServerState {

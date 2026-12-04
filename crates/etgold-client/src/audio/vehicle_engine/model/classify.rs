@@ -1,6 +1,6 @@
 //! Vehicle audio path classification, canonical stock paths, and archetype descriptors.
 
-use etgold_physics::VehicleType;
+use etgold_physics::{DynamicVehicleSpec, VehicleAudioProfile, VehicleDefinition, VehicleType};
 
 use crate::audio::cache::normalize_sound_path_cow;
 
@@ -36,20 +36,39 @@ pub enum VehicleAudioArchetype {
     Generic,
 }
 
-/// Resolved idle / move loop pair and archetype for a vehicle engine.
+impl VehicleAudioArchetype {
+    #[must_use]
+    pub const fn from_audio_profile(profile: VehicleAudioProfile) -> Self {
+        match profile {
+            VehicleAudioProfile::Tank => Self::Tank,
+            VehicleAudioProfile::Truck => Self::Truck,
+            VehicleAudioProfile::Generic => Self::Generic,
+        }
+    }
+}
+
+/// Resolved idle / move / track-or-tyre loop set and mechanical cues for a vehicle engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VehicleLoopSpec {
     pub archetype: VehicleAudioArchetype,
     pub idle_path: String,
     pub move_path: Option<String>,
-    pub revup_path: Option<&'static str>,
-    pub revdown_path: Option<&'static str>,
+    pub revup_path: Option<String>,
+    pub revdown_path: Option<String>,
+    /// Optional continuous track clatter or tyre roll loop layer (`[audio] track_or_tyre_loop`).
+    pub track_or_tyre_path: Option<String>,
+    /// Optional turret traverse spin loop (`[audio] turret_spin`).
+    pub turret_spin_path: Option<String>,
+    /// Optional turret traverse stop cue (`[audio] turret_stop`).
+    pub turret_stop_path: Option<String>,
+    /// Optional suspension landing impact cue (`[audio] suspension_thump`).
+    pub suspension_thump_path: Option<String>,
     /// `true` when the incoming classic loop path explicitly named a move/drive loop.
     pub is_move_hint: bool,
 }
 
 impl VehicleLoopSpec {
-    /// Canonical loop spec for a Native drivable vehicle archetype.
+    /// Canonical loop spec for a built-in Native drivable vehicle archetype.
     #[must_use]
     pub fn for_native(vtype: VehicleType) -> Self {
         match vtype {
@@ -57,18 +76,106 @@ impl VehicleLoopSpec {
                 archetype: VehicleAudioArchetype::Tank,
                 idle_path: SOUND_TANK_IDLE.to_owned(),
                 move_path: Some(SOUND_TANK_MOVE.to_owned()),
-                revup_path: Some(SOUND_TANK_REVUP),
-                revdown_path: Some(SOUND_TANK_REVDOWN),
+                revup_path: Some(SOUND_TANK_REVUP.to_owned()),
+                revdown_path: Some(SOUND_TANK_REVDOWN.to_owned()),
+                track_or_tyre_path: None,
+                turret_spin_path: Some(SOUND_TANK_TURRET_SPIN.to_owned()),
+                turret_stop_path: Some(SOUND_TANK_TURRET_STOP.to_owned()),
+                suspension_thump_path: Some(SOUND_VEHICLE_SUSPENSION_THUMP.to_owned()),
                 is_move_hint: false,
             },
             VehicleType::TransportTruck => Self {
                 archetype: VehicleAudioArchetype::Truck,
                 idle_path: SOUND_TRUCK_IDLE.to_owned(),
                 move_path: Some(SOUND_TRUCK_MOVE.to_owned()),
-                revup_path: Some(SOUND_TRUCK_REVUP),
-                revdown_path: Some(SOUND_TRUCK_REVDOWN),
+                revup_path: Some(SOUND_TRUCK_REVUP.to_owned()),
+                revdown_path: Some(SOUND_TRUCK_REVDOWN.to_owned()),
+                track_or_tyre_path: None,
+                turret_spin_path: None,
+                turret_stop_path: None,
+                suspension_thump_path: Some(SOUND_VEHICLE_SUSPENSION_THUMP.to_owned()),
                 is_move_hint: false,
             },
+        }
+    }
+
+    /// Resolve looping and mechanical sound layers from any data-driven [`VehicleDefinition`] +
+    /// [`DynamicVehicleSpec`], falling back cleanly to tracked/wheeled defaults when `[audio]`
+    /// paths are omitted.
+    #[must_use]
+    pub fn for_definition(def: &VehicleDefinition, spec: &DynamicVehicleSpec) -> Self {
+        let profile = def.effective_audio_profile();
+        let archetype = VehicleAudioArchetype::from_audio_profile(profile);
+        let use_tank_defaults = match profile {
+            VehicleAudioProfile::Tank => true,
+            VehicleAudioProfile::Truck => false,
+            VehicleAudioProfile::Generic => spec.tracked,
+        };
+        let (default_idle, default_move, default_revup, default_revdown) = if use_tank_defaults {
+            (
+                SOUND_TANK_IDLE,
+                SOUND_TANK_MOVE,
+                SOUND_TANK_REVUP,
+                SOUND_TANK_REVDOWN,
+            )
+        } else {
+            (
+                SOUND_TRUCK_IDLE,
+                SOUND_TRUCK_MOVE,
+                SOUND_TRUCK_REVUP,
+                SOUND_TRUCK_REVDOWN,
+            )
+        };
+
+        let custom_idle = def.audio.idle_loop.is_some();
+        let idle_path = def
+            .audio
+            .idle_loop
+            .clone()
+            .unwrap_or_else(|| default_idle.to_owned());
+        let move_path = def
+            .audio
+            .move_loop
+            .clone()
+            .or_else(|| (!custom_idle).then(|| default_move.to_owned()));
+        let revup_path = def
+            .audio
+            .rev_up
+            .clone()
+            .or_else(|| (!custom_idle).then(|| default_revup.to_owned()));
+        let revdown_path = def
+            .audio
+            .rev_down
+            .clone()
+            .or_else(|| (!custom_idle).then(|| default_revdown.to_owned()));
+        let has_turret = spec.turret_slew_deg_per_sec > 0.0;
+        let turret_spin_path = def
+            .audio
+            .turret_spin
+            .clone()
+            .or_else(|| has_turret.then(|| SOUND_TANK_TURRET_SPIN.to_owned()));
+        let turret_stop_path = def
+            .audio
+            .turret_stop
+            .clone()
+            .or_else(|| has_turret.then(|| SOUND_TANK_TURRET_STOP.to_owned()));
+        let suspension_thump_path = def
+            .audio
+            .suspension_thump
+            .clone()
+            .or_else(|| Some(SOUND_VEHICLE_SUSPENSION_THUMP.to_owned()));
+
+        Self {
+            archetype,
+            idle_path,
+            move_path,
+            revup_path,
+            revdown_path,
+            track_or_tyre_path: def.audio.track_or_tyre_loop.clone(),
+            turret_spin_path,
+            turret_stop_path,
+            suspension_thump_path,
+            is_move_hint: false,
         }
     }
 }
@@ -123,14 +230,14 @@ pub fn classify_vehicle_engine_loop(path: &str) -> Option<VehicleLoopSpec> {
     let (archetype, revup_path, revdown_path) = if p.starts_with("sound/vehicles/tank/") {
         (
             VehicleAudioArchetype::Tank,
-            Some(SOUND_TANK_REVUP),
-            Some(SOUND_TANK_REVDOWN),
+            Some(SOUND_TANK_REVUP.to_owned()),
+            Some(SOUND_TANK_REVDOWN.to_owned()),
         )
     } else if p.starts_with("sound/vehicles/truck/") {
         (
             VehicleAudioArchetype::Truck,
-            Some(SOUND_TRUCK_REVUP),
-            Some(SOUND_TRUCK_REVDOWN),
+            Some(SOUND_TRUCK_REVUP.to_owned()),
+            Some(SOUND_TRUCK_REVDOWN.to_owned()),
         )
     } else {
         (VehicleAudioArchetype::Generic, None, None)
@@ -144,6 +251,10 @@ pub fn classify_vehicle_engine_loop(path: &str) -> Option<VehicleLoopSpec> {
             move_path,
             revup_path,
             revdown_path,
+            track_or_tyre_path: None,
+            turret_spin_path: None,
+            turret_stop_path: None,
+            suspension_thump_path: None,
             is_move_hint: false,
         })
     } else if file.contains("move") {
@@ -159,6 +270,10 @@ pub fn classify_vehicle_engine_loop(path: &str) -> Option<VehicleLoopSpec> {
             move_path,
             revup_path,
             revdown_path,
+            track_or_tyre_path: None,
+            turret_spin_path: None,
+            turret_stop_path: None,
+            suspension_thump_path: None,
             is_move_hint: true,
         })
     } else {
@@ -169,6 +284,10 @@ pub fn classify_vehicle_engine_loop(path: &str) -> Option<VehicleLoopSpec> {
             move_path: None,
             revup_path,
             revdown_path,
+            track_or_tyre_path: None,
+            turret_spin_path: None,
+            turret_stop_path: None,
+            suspension_thump_path: None,
             is_move_hint: false,
         })
     }

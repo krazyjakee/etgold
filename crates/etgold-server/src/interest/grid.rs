@@ -82,6 +82,10 @@ pub struct TrackedEntity {
     /// When `Some(client_num)`, replicate this entity only to `client_num` (`SVF_SINGLECLIENT`,
     /// e.g. HQ voice-over events `EV_ARTYMESSAGE` / `EV_AIRSTRIKEMESSAGE`).
     pub single_client: Option<i32>,
+    /// Always relevant regardless of distance (`SVF_BROADCAST`-like), e.g. the few static
+    /// landmark models of map objectives (a radar dish seen across the valley). Enemy LOS
+    /// filtering still applies to players and vehicles; this only bypasses the view radius.
+    pub broadcast: bool,
 }
 
 impl TrackedEntity {
@@ -104,7 +108,15 @@ impl TrackedEntity {
             maxs,
             estimated_wire_bytes: DEFAULT_ENTITY_WIRE_BYTES,
             single_client: None,
+            broadcast: false,
         }
+    }
+
+    /// Replicate this entity to every observer regardless of view distance.
+    #[must_use]
+    pub const fn with_broadcast(mut self) -> Self {
+        self.broadcast = true;
+        self
     }
 
     /// Restrict replication of this entity to `client_num` (`SVF_SINGLECLIENT`).

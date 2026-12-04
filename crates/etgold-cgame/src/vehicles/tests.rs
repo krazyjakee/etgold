@@ -1,15 +1,19 @@
+use std::sync::Arc;
+
 use etgold_net::{
     EntityState, PlayerState, PlayerVehicleSeat, UserCmd, VehicleNetState, WIRE_MAX_VEHICLE_SEATS,
-    encode_entity_vehicle_seat, encode_player_vehicle_seat,
+    decode_entity_vehicle_def_id, encode_entity_vehicle_seat, encode_player_vehicle_seat,
+    vehicle_def_id_to_wire_u8,
 };
 use etgold_physics::{
-    ClipMap, IbspCollisionWorld, SeatRole, VehicleMoveInput, VehicleMoveState, VehicleType,
-    VmoveConfig, vehicle_seat_world_transform, vmove,
+    ClipMap, DynamicVehicleSpec, IbspCollisionWorld, SeatRole, VehicleDefId, VehicleDefRegistry,
+    VehicleMoveInput, VehicleMoveState, VehicleType, VmoveConfig, vehicle_seat_world_transform,
+    vmove, vmove_with_spec,
 };
 use glam::Vec3;
 
 use super::camera::{CHASE_CAM_BACK_DIST, CHASE_CAM_UP_OFFSET};
-use super::predictor::seed_ground_contact;
+use super::predictor::seed_ground_contact_with_spec;
 use super::*;
 use crate::interp::InterpolatedEntity;
 
@@ -349,13 +353,14 @@ fn chase_camera_eases_pivot_pops_and_releases_the_arm_slowly() {
 fn ground_contact_seed_and_smoothstep_error_decay() {
     let clip = flat_egw_clip();
     let world = clip.egw_world().expect("egw world");
+    let tank_spec = DynamicVehicleSpec::from_static(VehicleType::Tank.spec());
     let mut resting = VehicleMoveState::spawn(VehicleType::Tank, Vec3::ZERO, 0.0, 0);
-    seed_ground_contact(&mut resting, world, 512);
+    seed_ground_contact_with_spec(&mut resting, &tank_spec, world, 512);
     assert!(resting.grounded);
     assert!(resting.ground_normal.z > 0.99);
     let mut hanging = VehicleMoveState::spawn(VehicleType::Tank, Vec3::new(0.0, 0.0, 24.0), 0.0, 0);
     hanging.grounded = true;
-    seed_ground_contact(&mut hanging, world, 512);
+    seed_ground_contact_with_spec(&mut hanging, &tank_spec, world, 512);
     assert!(
         !hanging.grounded,
         "a hull 24 units up is falling, as on the server"
@@ -718,4 +723,226 @@ fn sorted_and_unsorted_entity_lookups_find_vehicles() {
         .flatten()
         .expect("sorted crew pose");
     assert!(pose.origin.z > state.origin.z + 60.0);
+}
+
+const TEST_JEEP_TOML: &str = r#"
+schema_version = 1
+name = "willys_jeep"
+display_name = "Willys Jeep"
+class = "wheeled"
+
+[hull]
+mins = [-76.0, -34.0, 0.0]
+maxs = [76.0, 34.0, 62.0]
+mass_kg = 1150.0
+ground_clearance = 14.0
+deck_height = 56.0
+superstructure_half_length = 0.0
+
+[handling]
+max_forward_speed = 520.0
+max_reverse_speed = 160.0
+acceleration = 360.0
+brake_decel = 480.0
+rolling_drag = 1.15
+lateral_grip = 9.5
+turn_rate_deg_per_sec = 92.0
+max_steer_angle_deg = 36.0
+wheel_radius = 15.0
+step_height = 20.0
+max_climb_deg = 34.0
+
+[suspension]
+probes = [
+    [52.0, 26.0],
+    [52.0, -26.0],
+    [-52.0, 26.0],
+    [-52.0, -26.0],
+]
+sag = 6.0
+travel = 10.0
+droop = 10.0
+damping = 0.4
+tilt_rate = 12.0
+body_pitch_per_g = 5.0
+body_roll_per_g = 4.5
+
+[health]
+max_health = 180
+default_respawn_ms = 20000
+
+[[seats]]
+label = "Driver"
+role = "driver"
+attach_tag = "tag_seat_driver"
+local_offset = [6.0, 14.0, 28.0]
+eye_offset = [0.0, 0.0, 24.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = false
+pitch_min_deg = -35.0
+pitch_max_deg = 35.0
+exit_local_offset = [12.0, 66.0, 0.0]
+
+[[seats]]
+label = "Passenger"
+role = "passenger"
+attach_tag = "tag_seat_pass_1"
+local_offset = [6.0, -14.0, 28.0]
+eye_offset = [0.0, 0.0, 24.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = true
+pitch_min_deg = -75.0
+pitch_max_deg = 65.0
+exit_local_offset = [12.0, -66.0, 0.0]
+
+[[seats]]
+label = "Rear MG"
+role = "gunner"
+attach_tag = "tag_seat_top_mg"
+local_offset = [-36.0, 0.0, 38.0]
+eye_offset = [0.0, 0.0, 26.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = false
+weapon_slot = "top_mg"
+pitch_min_deg = -50.0
+pitch_max_deg = 20.0
+exit_local_offset = [-96.0, 0.0, 0.0]
+
+[weapons.top_mg]
+weapon_ref = "browning"
+pivot_offset = [-32.0, 0.0, 56.0]
+muzzle_tag = "tag_muzzle_top_mg"
+fire_interval_ms = 90
+damage = 18
+heat_per_shot = 10
+cool_per_sec = 70.0
+slew_deg_per_sec = 210.0
+
+[render]
+model_lod0 = "models/vehicles/willys_jeep_lod0.glb"
+model_lod1 = "models/vehicles/willys_jeep_lod1.glb"
+damaged_model = "models/vehicles/willys_jeep_wreck.glb"
+hull_node = "jeep_hull"
+top_mg_node = "jeep_pedestal_mg"
+wheel_nodes = ["jeep_wheel_fl", "jeep_wheel_fr", "jeep_wheel_rl", "jeep_wheel_rr"]
+steerable_wheel_nodes = ["jeep_wheel_fl", "jeep_wheel_fr"]
+"#;
+
+#[test]
+fn custom_jeep_definition_predicts_with_vmove_with_spec_and_populates_hud_and_seats() {
+    let mut reg = VehicleDefRegistry::with_builtins();
+    let jeep_id = reg
+        .register_from_toml(TEST_JEEP_TOML)
+        .expect("register jeep");
+    assert_eq!(jeep_id, VehicleDefId(2));
+    let spec = reg.get_spec(jeep_id).expect("jeep spec").clone();
+    let reg_arc = Arc::new(reg);
+
+    let clip = flat_egw_clip();
+    let world = clip.egw_world().expect("egw world");
+    let cfg = VmoveConfig::default();
+
+    let mut start =
+        VehicleMoveState::spawn(fallback_vehicle_type_for_spec(&spec), Vec3::ZERO, 0.0, 1000);
+    let cmds: Vec<UserCmd> = (1..=120)
+        .map(|i| UserCmd {
+            server_time: 1000 + i * 8,
+            forward_move: 127,
+            right_move: if i > 60 { 48 } else { 0 },
+            ..Default::default()
+        })
+        .collect();
+    let mut server = start.clone();
+    for cmd in &cmds {
+        let input = VehicleMoveInput {
+            server_time: cmd.server_time,
+            forward_move: cmd.forward_move,
+            right_move: cmd.right_move,
+            up_move: cmd.up_move,
+            driver_aim_angles: Vec3::ZERO,
+            has_driver: true,
+            top_gunner_aim_angles: None,
+        };
+        vmove_with_spec(&mut server, &input, &spec, world, 512, &cfg);
+    }
+    assert!(server.origin.x > 60.0, "jeep drove forward");
+
+    // Encode the jeep with wire vehicle_type_id = 3 (def_id 2 -> modelindex 3).
+    let mut occupants = [None; WIRE_MAX_VEHICLE_SEATS];
+    occupants[0] = Some(0);
+    occupants[2] = Some(5);
+    start.command_time = 1000;
+    let jeep_net = VehicleNetState {
+        entity_num: 512,
+        vehicle_type_id: vehicle_def_id_to_wire_u8(jeep_id.0).expect("wire u8"),
+        team_num: 2,
+        origin: start.origin,
+        velocity: start.velocity,
+        hull_angles: start.hull_angles,
+        health: 150,
+        max_health: 180,
+        forward_speed: 200.0,
+        seat_count: 3,
+        occupants,
+        top_mg_heat: 80,
+        ..Default::default()
+    };
+    let jeep_es = jeep_net.to_entity_state(1000, 0);
+    assert_eq!(decode_entity_vehicle_def_id(&jeep_es), Some(2));
+
+    let mut predictor = ClientVehiclePredictor::new();
+    predictor.set_registry(Arc::clone(&reg_arc));
+    let seated = predictor
+        .resolve_local_seat(&seated_ps(1000, 0), &[jeep_es], &[], &cmds, &clip, 1960)
+        .expect("custom jeep driver seated");
+    assert!(seated.predicted);
+    assert_eq!(seated.def_id, jeep_id);
+    assert_eq!(seated.role, SeatRole::Driver);
+    assert_eq!(seated.state.origin, server.origin);
+    assert_eq!(seated.state.hull_angles, server.hull_angles);
+
+    // First-person camera uses the custom jeep driver seat offset (`local + eye z = 52`).
+    let fp = local_vehicle_view(
+        &seated,
+        Vec3::ZERO,
+        VehicleCameraMode::FirstPerson,
+        &clip,
+        1960,
+        0.0,
+    )
+    .expect("jeep fp view");
+    assert!(fp.origin.is_finite());
+
+    // HUD reflects custom display name, 3 seats, no main cannon, and top MG weapon.
+    let hud = build_vehicle_hud_with_registry(&seated_ps(1000, 2), &[jeep_es], 1000, &reg_arc)
+        .expect("jeep hud");
+    assert_eq!(hud.def_id, jeep_id);
+    assert_eq!(hud.def_name, "willys_jeep");
+    assert_eq!(hud.display_name, "Willys Jeep");
+    assert_eq!(hud.seats.len(), 3);
+    assert_eq!(hud.seats[2].label, "Rear MG");
+    assert_eq!(hud.seats[2].weapon_slot.as_deref(), Some("top_mg"));
+    assert!(!hud.has_main_cannon);
+    assert!(hud.has_top_mg);
+    assert_eq!(hud.local_seat_role, SeatRole::Gunner);
+
+    // Remote passenger seat pose resolves using the custom spec.
+    let mut passenger_es = EntityState {
+        number: 5,
+        e_type: 1,
+        ..Default::default()
+    };
+    encode_entity_vehicle_seat(
+        &mut passenger_es,
+        Some(PlayerVehicleSeat {
+            vehicle_entity_num: 512,
+            seat_index: 1,
+        }),
+    );
+    let pose = resolve_seated_entity_pose_with_registry(&passenger_es, &[jeep_es], &reg_arc)
+        .expect("jeep passenger pose");
+    assert!((pose.origin.y - (-14.0)).abs() < 1e-3, "{pose:?}");
 }

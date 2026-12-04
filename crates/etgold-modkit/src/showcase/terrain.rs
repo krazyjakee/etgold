@@ -15,10 +15,13 @@ mod synthesis;
 #[cfg(test)]
 pub(super) use grid::RIVER_BEACHES;
 pub(super) use grid::{
-    FLOODPLAIN_Z, GRID_N, Obb, RIVER_BED_Z, RIVER_CLEARANCE, RIVER_END_Y, RIVER_WATER_END_Y,
-    RIVER_WATER_Z, channel_depth, gully_weight, river_beach_weight, river_carve_weight, river_x,
+    Crossing, CrossingKind, FLOODPLAIN_Z, GRID_N, Obb, RIVER_BED_Z, RIVER_CLEARANCE, RIVER_END_Y,
+    RIVER_WATER_END_Y, RIVER_WATER_Z, channel_depth, gully_weight, playable_bounds,
+    river_beach_weight, river_carve_weight, river_x, watermill_site,
 };
+pub(super) use roads::Bridge;
 pub(super) use settlements::{
-    Crater, Field, HQ_X, Plot, depot_platform, depot_rail_tracks, hq_revetments, site,
+    Crater, Field, HQ_X, Plot, STRONGPOINT_HALF, SiteKind, depot_platform, depot_rail_tracks,
+    hq_revetments, site, sites,
 };
 pub(super) use synthesis::{Terrain, build_terrain};

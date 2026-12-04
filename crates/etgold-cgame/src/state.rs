@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use etgold_cvar::CmdArgs;
 use etgold_net::{Gamestate, Snapshot, UserCmd};
-use etgold_physics::{DynamicEntityCollider, PmFlags, PmoveConfig};
+use etgold_physics::{DynamicEntityCollider, PmFlags, PmoveConfig, VehicleDefId};
 use glam::Vec3;
 use tracing::debug;
 
@@ -39,7 +39,10 @@ mod model;
 mod server_commands;
 
 use local_tick::LocalTickInterp;
-pub use model::{CGameState, LimboState, MAX_KILL_FEED_ENTRIES, PendingComplaint, UserCmdValue};
+pub use model::{
+    CGameState, LimboState, MAX_KILL_FEED_ENTRIES, PendingComplaint, UserCmdValue,
+    VehicleDefLoadReport,
+};
 pub use server_commands::{HQ_MESSAGES, unescape_unicode};
 
 /// Complete Pure-Rust `cgame` runtime integrating [`CGameState`], [`SnapshotInterpolator`],
@@ -87,7 +90,10 @@ pub struct CGameRuntime {
     tank_hulls_scratch: Vec<i32>,
     /// Reusable per-frame cache of decoded `ET_VEHICLE` poses keyed by entity number so multi-crew
     /// vehicles decode `VehicleNetState` at most once per frame.
-    frame_vehicle_moves_scratch: Vec<(i32, Option<etgold_physics::VehicleMoveState>)>,
+    frame_vehicle_moves_scratch: Vec<(
+        i32,
+        Option<(VehicleDefId, etgold_physics::VehicleMoveState)>,
+    )>,
     /// Interned `Arc<str>` paths for viewmodels and looping/static sounds emitted every frame.
     frame_path_interner: HashSet<Arc<str>>,
     /// `cg_autoswitch` mode: `0` = Off, `1` = Always, `2` = If new, `3` = If better,
@@ -160,6 +166,26 @@ impl CGameRuntime {
             }
         }
         self.weapon_assets.len()
+    }
+
+    /// Load and validate all server-advertised `vehicles/<name>.vehicle.toml` definitions from the
+    /// active VFS into [`CGameState::vehicle_defs`] (#168).
+    pub fn load_vehicle_defs(
+        &mut self,
+        verify_hash: bool,
+        read: impl Fn(&str) -> Option<String>,
+    ) -> VehicleDefLoadReport {
+        let report = self.state.load_vehicle_defs_from_reader(verify_hash, read);
+        self.sync_vehicle_defs();
+        report
+    }
+
+    /// Propagate [`CGameState::vehicle_defs`] into prediction and snapshot interpolation (#168).
+    fn sync_vehicle_defs(&mut self) {
+        self.prediction
+            .set_vehicle_defs(Arc::clone(&self.state.vehicle_defs));
+        self.interpolator
+            .set_vehicle_defs(Arc::clone(&self.state.vehicle_defs));
     }
 
     /// Construct a new [`CGameRuntime`] with the given [`PmoveConfig`].
@@ -333,7 +359,7 @@ impl CGameRuntime {
         // `weaponbank <N>` (keys `1`..`7`) switches directly to seat `N`, and `weapalt` (RMB)
         // toggles the driver's first-person gunner optic vs third-person chase view.
         if let Some(seated) = self.prediction.seated_vehicle() {
-            let spec = etgold_physics::vehicle_spec(seated.state.vehicle_type);
+            let spec = &seated.spec;
             let seat_spec = spec.seats.get(usize::from(seated.seat_index));
             if name == "weapalt" && seated.role.is_driver() {
                 self.vehicle_driver_first_person = !self.vehicle_driver_first_person;
@@ -552,6 +578,7 @@ impl CGameModule for CGameRuntime {
         self.events.reset();
         // A map change can switch mod: re-detect the game module on every gamestate.
         self.sync_game_profile();
+        self.sync_vehicle_defs();
         self.weapon_selection.reset();
         self.view.reset();
         self.active_looping_entities.clear();
@@ -599,6 +626,9 @@ impl CGameModule for CGameRuntime {
             self.state.sync_territory_local_team();
         }
         self.sync_game_profile();
+        if etgold_net::is_vehicle_def_configstring(index) {
+            self.sync_vehicle_defs();
+        }
         if index == crate::objectives::CS_MODINFO {
             self.prediction.apply_modinfo(value);
         } else if index == crate::objectives::CS_SERVERINFO {

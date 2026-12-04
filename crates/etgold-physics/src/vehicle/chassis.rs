@@ -19,16 +19,62 @@
 //! angles, steering) — never from `grounded` / `ground_normal` — so a client replaying from a
 //! snapshot reproduces the server bit-for-bit.
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 use super::{
-    VehicleMoveInput, VehicleMoveState, VehicleSpec, VmoveConfig, approach_angle_deg,
-    normalize_deg_360, shortest_deg_delta,
+    VehicleMoveInput, VehicleMoveState, VmoveConfig, approach_angle_deg, normalize_deg_360,
+    shortest_deg_delta,
 };
 use crate::clipmap::angle_vectors;
 use crate::collision_world::CollisionWorld;
 use crate::contents::{CONTENTS_PLAYERCLIP, MASK_PLAYERSOLID, MASK_SOLID};
 use crate::slide::pm_clip_velocity;
+
+/// Pitch and optional relative yaw limits for a turret/MG seat during [`vmove_single`].
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SeatPitchRange {
+    pub pitch_min_deg: f32,
+    pub pitch_max_deg: f32,
+    pub yaw_min_deg: Option<f32>,
+    pub yaw_max_deg: Option<f32>,
+}
+
+/// Zero-allocation borrowed chassis physics view shared by static [`super::VehicleSpec`] and
+/// data-driven [`super::DynamicVehicleSpec`].
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ChassisSpecRef<'a> {
+    pub hull_mins: Vec3,
+    pub hull_maxs: Vec3,
+    pub ground_clearance: f32,
+    pub deck_height: f32,
+    pub superstructure_half_length: f32,
+    pub suspension_probes: &'a [Vec2],
+    pub suspension_sag: f32,
+    pub suspension_travel: f32,
+    pub suspension_droop: f32,
+    pub suspension_damping: f32,
+    pub tilt_rate: f32,
+    pub body_pitch_per_g: f32,
+    pub body_roll_per_g: f32,
+    pub max_climb_deg: f32,
+    pub max_forward_speed: f32,
+    pub max_reverse_speed: f32,
+    pub acceleration: f32,
+    pub brake_decel: f32,
+    pub rolling_drag: f32,
+    pub lateral_grip: f32,
+    pub tracked: bool,
+    pub turn_rate_deg_per_sec: f32,
+    pub max_steer_angle_deg: f32,
+    pub wheel_radius: f32,
+    pub step_height: f32,
+    pub turret_slew_deg_per_sec: f32,
+    pub turret_pivot_local: Vec3,
+    pub has_top_mg: bool,
+    pub top_mg_slew_deg_per_sec: f32,
+    pub driver_pitch: Option<SeatPitchRange>,
+    pub gunner_pitch: Option<SeatPitchRange>,
+}
 
 /// Upper bound on suspension probes evaluated per vehicle.
 const MAX_PROBES: usize = 8;
@@ -185,17 +231,17 @@ struct ChassisHit {
     normal: Vec3,
 }
 
-/// Step the vehicle by one fixed sub-step of `msec` milliseconds.
+/// Step the vehicle by one fixed sub-step of `msec` milliseconds using `spec`.
 pub(super) fn vmove_single(
     state: &mut VehicleMoveState,
     input: &VehicleMoveInput,
+    spec: &ChassisSpecRef<'_>,
     msec: i32,
     world: &dyn CollisionWorld,
     pass_entity_num: i32,
     cfg: &VmoveConfig,
 ) {
     let dt = (msec as f32) * 0.001;
-    let spec = state.spec();
     sanitize_state(state);
     let gravity = if cfg.gravity.is_finite() {
         cfg.gravity.max(0.0)
@@ -353,7 +399,7 @@ pub(super) fn vmove_single(
     }
 
     // 9. Wheel spin and turret / top-MG slewing.
-    update_articulation(state, input, dt);
+    update_articulation(state, input, spec, dt);
 }
 
 /// Replace non-finite kinematics (corrupt snapshots) and wrap pitch / roll into `(-180, 180]`.
@@ -391,7 +437,7 @@ fn sanitize_state(state: &mut VehicleMoveState) {
 
 /// Cast every suspension probe and accumulate spring forces, bump-stop lift and contact plane.
 fn sample_suspension(
-    spec: &VehicleSpec,
+    spec: &ChassisSpecRef<'_>,
     state: &VehicleMoveState,
     frame: &HullFrame,
     yaw_frame: &HullFrame,
@@ -522,7 +568,7 @@ fn toward_zero(value: f32, step: f32) -> f32 {
 /// left velocity components.
 #[allow(clippy::too_many_arguments)]
 fn apply_drive(
-    spec: &VehicleSpec,
+    spec: &ChassisSpecRef<'_>,
     frame: &HullFrame,
     v_fwd: f32,
     v_left: f32,
@@ -594,7 +640,7 @@ fn apply_drive(
 
 /// Update the visual steering angle and return the hull yaw change for this sub-step.
 fn steer_yaw(
-    spec: &VehicleSpec,
+    spec: &ChassisSpecRef<'_>,
     state: &mut VehicleMoveState,
     steer: f32,
     fwd_speed: f32,
@@ -617,7 +663,7 @@ fn steer_yaw(
 
 /// Ease hull pitch / roll toward the contact plane plus body motion; level slowly in the air.
 fn update_tilt(
-    spec: &VehicleSpec,
+    spec: &ChassisSpecRef<'_>,
     angles: Vec3,
     sample: &SuspensionSample,
     long_accel: f32,
@@ -648,7 +694,7 @@ fn update_tilt(
 /// footprint (placed by hull yaw), spanning from the tilted clearance plane to the deck (or the
 /// superstructure top over the turret).
 fn chassis_shape_from_frames(
-    spec: &VehicleSpec,
+    spec: &ChassisSpecRef<'_>,
     origin: Vec3,
     frame: &HullFrame,
     yaw_frame: &HullFrame,
@@ -882,7 +928,7 @@ fn slide_chassis(
 
 /// Move the chassis by `velocity * dt`, stepping up small ledges when a wall blocks it.
 fn move_chassis(
-    spec: &VehicleSpec,
+    spec: &ChassisSpecRef<'_>,
     shape: &ChassisShape,
     state: &mut VehicleMoveState,
     dt: f32,
@@ -942,9 +988,23 @@ fn move_chassis(
     state.velocity = velocity;
 }
 
+/// Clamp a world yaw angle to `[yaw_min, yaw_max]` relative to `base_yaw` when limits are set.
+fn clamp_relative_yaw(base_yaw: f32, world_yaw: f32, limits: SeatPitchRange) -> f32 {
+    if let (Some(lo), Some(hi)) = (limits.yaw_min_deg, limits.yaw_max_deg) {
+        let rel = shortest_deg_delta(base_yaw, world_yaw).clamp(lo, hi);
+        normalize_deg_360(base_yaw + rel)
+    } else {
+        world_yaw
+    }
+}
+
 /// Turret / top-MG slewing and wheel spin (unchanged articulation behaviour).
-fn update_articulation(state: &mut VehicleMoveState, input: &VehicleMoveInput, dt: f32) {
-    let spec = state.spec();
+fn update_articulation(
+    state: &mut VehicleMoveState,
+    input: &VehicleMoveInput,
+    spec: &ChassisSpecRef<'_>,
+    dt: f32,
+) {
     // Advance wheel / tread animation phase from signed forward motion.
     if spec.wheel_radius > 0.0 {
         let signed_dist = state.forward_speed() * dt;
@@ -952,36 +1012,48 @@ fn update_articulation(state: &mut VehicleMoveState, input: &VehicleMoveInput, d
         state.wheel_spin_deg = normalize_deg_360(state.wheel_spin_deg + delta_deg);
     }
 
-    // Slew Tank main turret and top-mounted MG.
-    if state.destroyed || spec.turret_slew_deg_per_sec <= 0.0 {
+    if state.destroyed {
         return;
     }
-    if input.has_driver {
+
+    if spec.turret_slew_deg_per_sec > 0.0 && input.has_driver {
         let max_slew = spec.turret_slew_deg_per_sec * dt;
         state.turret_yaw =
             approach_angle_deg(state.turret_yaw, input.driver_aim_angles.y, max_slew);
-        let seat0 = &spec.seats[0];
-        let target_pitch = input
-            .driver_aim_angles
-            .x
-            .clamp(seat0.pitch_min_deg, seat0.pitch_max_deg);
-        let pitch_delta = (target_pitch - state.turret_pitch).clamp(-max_slew, max_slew);
-        state.turret_pitch =
-            (state.turret_pitch + pitch_delta).clamp(seat0.pitch_min_deg, seat0.pitch_max_deg);
+        if let Some(seat0) = spec.driver_pitch {
+            state.turret_yaw = clamp_relative_yaw(state.hull_angles.y, state.turret_yaw, seat0);
+            let target_pitch = input
+                .driver_aim_angles
+                .x
+                .clamp(seat0.pitch_min_deg, seat0.pitch_max_deg);
+            let pitch_delta = (target_pitch - state.turret_pitch).clamp(-max_slew, max_slew);
+            state.turret_pitch =
+                (state.turret_pitch + pitch_delta).clamp(seat0.pitch_min_deg, seat0.pitch_max_deg);
+        }
     }
 
+    if !spec.has_top_mg {
+        return;
+    }
+
+    let mg_base_yaw = if spec.turret_slew_deg_per_sec > 0.0 {
+        state.turret_yaw
+    } else {
+        state.hull_angles.y
+    };
     if let Some(mg_aim) = input.top_gunner_aim_angles {
-        let max_mg_slew = 180.0 * dt;
+        let max_mg_slew = spec.top_mg_slew_deg_per_sec * dt;
         state.top_mg_yaw = approach_angle_deg(state.top_mg_yaw, mg_aim.y, max_mg_slew);
-        if let Some(seat1) = spec.seats.get(1) {
+        if let Some(seat1) = spec.gunner_pitch {
+            state.top_mg_yaw = clamp_relative_yaw(mg_base_yaw, state.top_mg_yaw, seat1);
             let target_pitch = mg_aim.x.clamp(seat1.pitch_min_deg, seat1.pitch_max_deg);
             let delta = (target_pitch - state.top_mg_pitch).clamp(-max_mg_slew, max_mg_slew);
             state.top_mg_pitch =
                 (state.top_mg_pitch + delta).clamp(seat1.pitch_min_deg, seat1.pitch_max_deg);
         }
     } else {
-        // Unoccupied top MG slowly parks aligned with the main turret.
-        state.top_mg_yaw = approach_angle_deg(state.top_mg_yaw, state.turret_yaw, 60.0 * dt);
+        // Unoccupied top MG slowly parks aligned with the main turret (or hull if turretless).
+        state.top_mg_yaw = approach_angle_deg(state.top_mg_yaw, mg_base_yaw, 60.0 * dt);
         state.top_mg_pitch *= (1.0 - 4.0 * dt).max(0.0);
     }
 }
@@ -992,7 +1064,8 @@ fn update_articulation(state: &mut VehicleMoveState, input: &VehicleMoveInput, d
 pub(super) fn chassis_boxes(state: &VehicleMoveState) -> Vec<(Vec3, Vec3)> {
     let frame = HullFrame::new(state.hull_angles);
     let yaw_frame = HullFrame::from_yaw(state.hull_angles.y);
-    let shape = chassis_shape_from_frames(state.spec(), state.origin, &frame, &yaw_frame);
+    let spec = state.spec().as_chassis_ref();
+    let shape = chassis_shape_from_frames(&spec, state.origin, &frame, &yaw_frame);
     shape.boxes[..shape.count]
         .iter()
         .map(|b| (b.center, b.half))

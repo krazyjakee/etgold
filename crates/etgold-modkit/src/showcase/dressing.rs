@@ -12,8 +12,9 @@ mod stock;
 use etgold_bsp::EgwInstance;
 use glam::Vec2;
 
+use super::objectives::{CabinetKind, GameplayPlan};
 use super::props::PropKind;
-use super::stock::StockModel;
+use super::stock::{self as stock_models, StockModel};
 use super::terrain::{Plot, RIVER_WATER_Z, Terrain, channel_depth, river_carve_weight};
 use super::{prop_lods, round1};
 use crate::noise::SplitMix64;
@@ -263,7 +264,11 @@ fn local(plot: &Plot, lx: f32, ly: f32) -> Vec2 {
 }
 
 /// Every dressing instance (authored `.glb` site dressing + stock `pak0.pk3` models), deterministic.
-pub(super) fn stock_dressing(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<EgwInstance> {
+pub(super) fn stock_dressing(
+    t: &Terrain,
+    keep_out: &[(Vec2, f32)],
+    gameplay: &GameplayPlan,
+) -> Vec<EgwInstance> {
     let mut d = Dresser {
         t,
         keep_out,
@@ -272,9 +277,58 @@ pub(super) fn stock_dressing(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<EgwIn
     };
     let mut rng = SplitMix64::new(0x0d7e_55ed);
 
+    // Gameplay set pieces first: supply stands at every cabinet, sandbag cover in front of spawn
+    // groups, at HQ spawn lines and around strongpoints.
+    dress_gameplay(&mut d, gameplay);
+
     rail_depot::dress_rail_depot(&mut d);
     sites::dress_authored_sites(&mut d, &mut rng);
     stock::dress_stock_props(&mut d, &mut rng);
     stock::dress_river_end_barriers(&mut d);
     d.out
+}
+
+/// Stock model instance at an exact spot (no free-space test), lifted by its ground offset.
+fn push_stock_exact(d: &mut Dresser<'_>, m: StockModel, p: Vec2, z: f32, yaw_deg: f32) {
+    d.out.push(EgwInstance {
+        model_path: m.path.to_owned(),
+        origin: [round1(p.x), round1(p.y), round1(z + m.ground_offset)],
+        angles_deg: [0.0, round1(yaw_deg.rem_euclid(360.0)), 0.0],
+        scale: 1.0,
+        hlod_cluster: None,
+        gameplay_occluder: false,
+        portal_area: -1,
+        lod_models: Vec::new(),
+    });
+}
+
+/// Visual models of the gameplay plan: stock `stand_health` / `stand_ammo` supply stands at
+/// every cabinet and stock sandbag piles (one or two courses) for planned cover.
+fn dress_gameplay(d: &mut Dresser<'_>, plan: &GameplayPlan) {
+    for c in &plan.cabinets {
+        let m = match c.kind {
+            CabinetKind::Health => stock_models::STAND_HEALTH,
+            CabinetKind::Supply => stock_models::STAND_AMMO,
+        };
+        let z = d.ground_min(c.pos, 20.0);
+        // The stands' shelves face local +X; turn them to face the players.
+        push_stock_exact(d, m, c.pos, z, c.yaw_deg + 180.0);
+        d.taken.push((c.pos, 40.0));
+    }
+    for s in &plan.sandbags {
+        let z = d.ground_min(s.pos, 48.0);
+        push_stock_exact(d, stock_models::SANDBAGS, s.pos, z, s.yaw_deg);
+        if s.stacked {
+            // Second course offset half a bag so the joints interlock.
+            let along = Vec2::from_angle(s.yaw_deg.to_radians());
+            push_stock_exact(
+                d,
+                stock_models::SANDBAGS,
+                s.pos + along * 6.0,
+                z + 28.0,
+                s.yaw_deg + 180.0,
+            );
+        }
+        d.taken.push((s.pos, 64.0));
+    }
 }

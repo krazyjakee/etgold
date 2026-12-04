@@ -26,6 +26,7 @@ use etgold_net::{
     ClientMessage, EtGoldServerMode, MAX_BATCH_SIZE, MAX_MSGLEN, MAX_PACKETLEN, MsgWriter,
     PlayerState, UdpTransport, UdpTransportConfig,
 };
+use etgold_physics::VehicleDefRegistry;
 use etgold_quicdl::QuicDlServer;
 use etgold_vfs::{Vfs, VfsConfig};
 use glam::Vec3;
@@ -54,7 +55,7 @@ use crate::master::{MasterManager, OobQueryLimiter, RconGuard};
 use crate::pure::{DownloadRateLimiter, PureManifest};
 use crate::quicdl::{QuicDlPlayer, ServerQuicDlPolicy};
 use crate::territory::{PlayerPresence, TerritoryEngine, TerritorySpawnChoice};
-use crate::vehicles::NativeVehicleGameHost;
+use crate::vehicles::{LoadedVehicleDefs, NativeVehicleGameHost};
 use crate::vote::CallVoteManager;
 use crate::world::ServerWorld;
 use crate::world_bounds::{BoundsPlayerObservation, WorldBoundsTracker};
@@ -371,6 +372,7 @@ impl DedicatedServer {
             territory_client_sync_dirty: Vec::new(),
             pending_territory_host_events: Vec::new(),
             quicdl_offer: quicdl.as_ref().map(QuicDlServer::offer),
+            vehicle_defs: LoadedVehicleDefs::with_builtins(),
         };
         state.sync_info_configstrings();
 
@@ -538,6 +540,12 @@ impl DedicatedServer {
     #[must_use]
     pub fn navmesh(&self) -> Option<&EgwNavMesh> {
         self.state.world.navmesh()
+    }
+
+    /// Active data-driven [`VehicleDefRegistry`] loaded from VFS for the current map.
+    #[must_use]
+    pub fn vehicle_defs(&self) -> &VehicleDefRegistry {
+        &self.state.vehicle_defs.registry
     }
 
     /// Override or inject an `ENAV1` navigation mesh for the current map.

@@ -4,6 +4,7 @@
 //! Z-up `f32`** Quake units (`glam::Vec3`) across all coordinates, bounds, tiles, brushes,
 //! instances, and heightfield normals.
 
+mod binary;
 mod companions;
 mod heightfield;
 mod manifest;
@@ -12,6 +13,10 @@ mod validation;
 
 #[cfg(test)]
 mod tests;
+
+pub use binary::{
+    EGWBIN_MAGIC, EGWBIN_VERSION, EgwBinarySidecar, MAX_EGWBIN_BYTES, MAX_EGWBIN_STRING_BYTES,
+};
 
 pub use companions::{
     DEFAULT_EGW_SKYBOX_3D_SCALE, EGW_SKYBOX_3D_FORMAT_VERSION, EGW_SURFACE_FORMAT_VERSION,
@@ -35,6 +40,8 @@ pub use manifest::{
     MAX_EGW_TERRITORIES, MAX_EGW_TILE_RESOLUTION, MAX_EGW_TILES, MIN_EGW_GRASS_ALPHA_CUTOFF,
 };
 pub use probes::{EPV_MAGIC, EPV_VERSION, EgwProbeCell, EgwProbeGrid};
+
+use manifest::resolve_egw_vfs_path;
 
 fn read_u32_le(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes([

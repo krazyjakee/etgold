@@ -12,12 +12,16 @@ use etgold_net::{
 use etgold_physics::bg_classes;
 use etgold_physics::{
     ChargeTimes, EntityFlags, PmoveConfig, STAND_MAXS, STAND_MINS, STAT_HEALTH, SeatRole,
-    VehicleMoveState, VmoveConfig, vehicle_seat_world_transform, vehicle_spec,
-    vehicle_world_bounds, weapon_entry,
+    VehicleDefRegistry, VehicleMoveState, VmoveConfig, vehicle_seat_world_transform_with_spec,
+    vehicle_world_bounds_with_spec, weapon_entry,
 };
 use glam::Vec3;
 
+use super::defs::LoadedVehicleDefs;
+use super::mg42;
+use super::objective_hooks;
 use super::ordnance::{self, OrdnanceState, PW_INVULNERABLE};
+use super::pads::VehiclePadSync;
 use super::player::{NativePlayer, clamp_i16, weapon_slot};
 use super::spawns::PlayerSpawnDef;
 use super::vehicle_state::{
@@ -62,6 +66,7 @@ fn charge_times_configstring() -> String {
 pub struct NativeVehicleGameHost {
     pub(in crate::vehicles) players: HashMap<i32, NativePlayer>,
     pub(in crate::vehicles) vehicles: Vec<ServerVehicle>,
+    pub(in crate::vehicles) vehicle_defs: LoadedVehicleDefs,
     player_spawns: Vec<PlayerSpawnDef>,
     preferred_spawns: HashMap<i32, (Vec3, f32, bool)>,
     supplied_clients: HashMap<i32, bool>,
@@ -78,6 +83,14 @@ pub struct NativeVehicleGameHost {
     pub(in crate::vehicles) ordnance: OrdnanceState,
     pub(in crate::vehicles) spawn_shield_ms: i32,
     pub(in crate::vehicles) next_regen_ms: i32,
+    /// `egw_objective` / cabinet state (S2).
+    pub(in crate::vehicles) objectives: crate::objectives::MapObjectives,
+    /// Host-side objective bookkeeping (linked colliders, cabinet / gate / radar timers) (S2).
+    pub(in crate::vehicles) objective_host: objective_hooks::ObjectiveHostState,
+    /// Territory-driven `vehicle_spawn` pad gating (S1).
+    pub(in crate::vehicles) vehicle_pads: VehiclePadSync,
+    /// `misc_mg42` emplacements (S3).
+    pub(in crate::vehicles) mg42: mg42::Mg42State,
 }
 
 impl Default for NativeVehicleGameHost {
@@ -92,6 +105,7 @@ impl NativeVehicleGameHost {
         Self {
             players: HashMap::new(),
             vehicles: Vec::new(),
+            vehicle_defs: LoadedVehicleDefs::with_builtins(),
             player_spawns: Vec::new(),
             preferred_spawns: HashMap::new(),
             supplied_clients: HashMap::new(),
@@ -111,7 +125,17 @@ impl NativeVehicleGameHost {
             ordnance: OrdnanceState::default(),
             spawn_shield_ms: SPAWN_SHIELD_MS,
             next_regen_ms: 0,
+            objectives: crate::objectives::MapObjectives::default(),
+            objective_host: objective_hooks::ObjectiveHostState::default(),
+            vehicle_pads: VehiclePadSync::default(),
+            mg42: mg42::Mg42State::default(),
         }
+    }
+
+    /// Borrow the map objective state (`egw_objective`, cabinets).
+    #[must_use]
+    pub fn objectives(&self) -> &crate::objectives::MapObjectives {
+        &self.objectives
     }
 
     /// `crandom()`: uniform in `[-1, 1)`.
@@ -127,6 +151,12 @@ impl NativeVehicleGameHost {
     #[must_use]
     pub fn vehicles(&self) -> &[ServerVehicle] {
         &self.vehicles
+    }
+
+    /// Borrow the active [`VehicleDefRegistry`] loaded for the current map.
+    #[must_use]
+    pub fn vehicle_defs(&self) -> &VehicleDefRegistry {
+        &self.vehicle_defs.registry
     }
 
     #[inline]
@@ -373,7 +403,7 @@ impl NativeVehicleGameHost {
             v.spawn.yaw_deg,
             level_time,
         );
-        let (raw_mins, raw_maxs) = vehicle_world_bounds(&prospective);
+        let (raw_mins, raw_maxs) = vehicle_world_bounds_with_spec(&prospective, &v.spec);
         let pad_mins = raw_mins - Vec3::new(4.0, 4.0, 24.0);
         let pad_maxs = raw_maxs + Vec3::new(4.0, 4.0, 4.0);
 
@@ -389,10 +419,10 @@ impl NativeVehicleGameHost {
         }
 
         for (other_idx, other) in self.vehicles.iter().enumerate() {
-            if other_idx == vehicle_idx {
+            if other_idx == vehicle_idx || other.dormant {
                 continue;
             }
-            let (o_mins, o_maxs) = vehicle_world_bounds(&other.move_state);
+            let (o_mins, o_maxs) = vehicle_world_bounds_with_spec(&other.move_state, &other.spec);
             if aabb_overlaps(pad_mins, pad_maxs, o_mins, o_maxs) {
                 return false;
             }
@@ -425,12 +455,17 @@ impl NativeVehicleGameHost {
             ));
         }
 
-        for vehicle in &self.vehicles {
+        for vehicle in self.vehicles.iter().filter(|v| v.is_present()) {
             let es = vehicle.to_entity_state(level_time);
-            let spec = vehicle_spec(vehicle.move_state.vehicle_type);
             let team = vehicle.effective_team(&player_teams);
-            let tracked = TrackedEntity::new(es, team, false, spec.hull_mins, spec.hull_maxs)
-                .with_vehicle(vehicle.exposed_occupants());
+            let tracked = TrackedEntity::new(
+                es,
+                team,
+                false,
+                vehicle.spec.hull_mins,
+                vehicle.spec.hull_maxs,
+            )
+            .with_vehicle(vehicle.exposed_occupants());
             out.push(tracked);
         }
 
@@ -448,6 +483,24 @@ impl NativeVehicleGameHost {
             }
             out.push(tracked);
         }
+        // `misc_mg42` guns and tripods (S3).
+        out.extend(self.mg42_tracked_entities());
+        // Map objective models and solid-box colliders (S2).
+        // Objective render models (non-zero `modelindex`) are broadcast so landmarks such as the
+        // radar dish or a blown bridge read from anywhere; collider boxes stay distance-culled.
+        out.extend(
+            self.objective_entities()
+                .into_iter()
+                .map(|(es, mins, maxs)| {
+                    let render = es.modelindex > 0;
+                    let tracked = TrackedEntity::new(es, EntityTeam::Neutral, false, mins, maxs);
+                    if render {
+                        tracked.with_broadcast()
+                    } else {
+                        tracked
+                    }
+                }),
+        );
 
         out.sort_by_key(|t| t.state.number);
         out
@@ -484,16 +537,18 @@ impl NativeVehicleGameHost {
         let Some(vehicle) = self.vehicles.get(vehicle_idx) else {
             return;
         };
-        let spec = vehicle_spec(vehicle.move_state.vehicle_type);
-        let seat_count = spec.seats.len().min(WIRE_MAX_VEHICLE_SEATS);
+        let seat_count = vehicle.spec.seats.len().min(WIRE_MAX_VEHICLE_SEATS);
         let velocity = vehicle.move_state.velocity;
         let top_mg_heat = vehicle.top_mg_heat.round() as i32;
-        for (seat_idx, seat_spec) in spec.seats.iter().enumerate().take(seat_count) {
+        for (seat_idx, seat_spec) in vehicle.spec.seats.iter().enumerate().take(seat_count) {
             let Some(cid) = vehicle.occupants[seat_idx] else {
                 continue;
             };
-            if let Some(pose) = vehicle_seat_world_transform(&vehicle.move_state, seat_idx as u8)
-                && let Some(player) = self.players.get_mut(&cid)
+            if let Some(pose) = vehicle_seat_world_transform_with_spec(
+                &vehicle.move_state,
+                &vehicle.spec,
+                seat_idx as u8,
+            ) && let Some(player) = self.players.get_mut(&cid)
             {
                 player.pm_ps.origin = pose.origin;
                 player.pm_ps.velocity = velocity;

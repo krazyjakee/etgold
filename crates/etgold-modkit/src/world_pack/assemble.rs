@@ -13,7 +13,8 @@ use super::features::{
 };
 use super::validate::{
     MAX_WORLD_SOURCE_BYTES, check_packaged_or_stock, clean_pack_path, decode_bounded_image,
-    is_allowed_stock_path, is_excluded_world_src_ext, src_vfs_lower, validate_world_asset_refs,
+    is_allowed_stock_path, is_excluded_world_src_ext, src_vfs_lower,
+    validate_custom_vehicle_assets, validate_world_asset_refs, warn_unknown_vehicle_spawns,
 };
 use crate::command_map::{DEFAULT_COMMAND_MAP_SIZE, generate_command_map_tga};
 use crate::manifest::{
@@ -123,8 +124,23 @@ pub(crate) fn assemble_world_pack(
         }
     }
 
+    let custom_vehicles =
+        crate::vehicles::load_and_validate_vehicle_defs(pack_dir, &world.vehicles)?;
+    for veh in &custom_vehicles {
+        referenced_models.insert(veh.definition.render.model_lod0.to_ascii_lowercase());
+        if let Some(lod1) = &veh.definition.render.model_lod1 {
+            referenced_models.insert(lod1.to_ascii_lowercase());
+        }
+        if let Some(dmg) = &veh.definition.render.damaged_model {
+            referenced_models.insert(dmg.to_ascii_lowercase());
+        }
+    }
+
     // Compile-time-only inputs are never copied verbatim even if stored under `src/`.
     let mut compile_only_paths = BTreeSet::new();
+    for veh in &custom_vehicles {
+        compile_only_paths.insert(veh.source_path.clone());
+    }
     if let Some(map_rel) = &world.trenchbroom_map {
         compile_only_paths.insert(clean_pack_path(pack_dir, map_rel));
     }
@@ -219,6 +235,24 @@ pub(crate) fn assemble_world_pack(
             contents.add(bundle.lod0_path, bundle.lod0_bytes, "bundled vehicle")?;
             contents.add(bundle.lod1_path, bundle.lod1_bytes, "bundled vehicle")?;
         }
+        for (vfs_path, bytes) in crate::vehicles::builtin_vehicle_def_files() {
+            if !custom_vehicles
+                .iter()
+                .any(|v| v.vfs_path.eq_ignore_ascii_case(vfs_path))
+                && !contents.contains_ci(vfs_path)
+            {
+                contents.add(
+                    vfs_path.to_owned(),
+                    bytes.to_vec(),
+                    "bundled vehicle definition",
+                )?;
+            }
+        }
+    }
+
+    for veh in &custom_vehicles {
+        let origin = format!("vehicle definition {}", veh.source_path.display());
+        contents.add(veh.vfs_path.clone(), veh.raw_bytes.clone(), &origin)?;
     }
 
     if let Some(levelshot_rel) = &world.levelshot {
@@ -239,6 +273,7 @@ pub(crate) fn assemble_world_pack(
     }
 
     validate_world_asset_refs(pack_dir, world, &ws_meta, &map_instances, &contents)?;
+    validate_custom_vehicle_assets(pack_dir, world, &custom_vehicles, &contents)?;
 
     let mut model_sources = BTreeMap::new();
     for (target, proxy_rel) in &world.collision_proxies {
@@ -414,6 +449,7 @@ pub(crate) fn assemble_world_pack(
 
     let parsed_entities =
         etgold_bsp::parse_entities(&compiled.manifest.entity_string).unwrap_or_default();
+    warn_unknown_vehicle_spawns(&parsed_entities, &custom_vehicles);
 
     if bake_pack_probes(world, &parsed_entities, &mut compiled, &mut contents)? {
         manifest_dirty = true;
@@ -450,7 +486,7 @@ pub(crate) fn assemble_world_pack(
             .manifest
             .validate()
             .map_err(|e| ModkitError::Content(format!("compiled .egw manifest invalid: {e}")))?;
-        compiled.manifest_toml = compiled.manifest.to_manifest_string().map_err(|e| {
+        compiled.refresh_manifest_toml().map_err(|e| {
             ModkitError::Content(format!("re-serialize compiled .egw manifest: {e}"))
         })?;
     }
@@ -481,11 +517,10 @@ pub(crate) fn assemble_world_pack(
         )?;
     }
 
-    contents.add(
-        format!("maps/{}.egw", world.map),
-        compiled.manifest_toml.into_bytes(),
-        "compiled .egw manifest",
-    )?;
+    // `maps/<map>.egw` TOML plus its binary `maps/<map>.egwbin` instance/brush sidecar.
+    for (path, bytes) in compiled.manifest_files().map_err(ModkitError::Content)? {
+        contents.add(path, bytes, "compiled .egw manifest")?;
+    }
     for (path, bytes) in compiled.heightfield_files {
         contents.add(path, bytes, "compiled heightfield tile")?;
     }

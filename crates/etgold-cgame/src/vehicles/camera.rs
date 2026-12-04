@@ -1,9 +1,10 @@
 use etgold_physics::{
-    ClipMap, CollisionWorld, MASK_SOLID, SeatRole, VehicleMoveState, angle_vectors,
-    vehicle_seat_world_transform, vehicle_spec,
+    ClipMap, CollisionWorld, DynamicVehicleSpec, MASK_SOLID, SeatRole, VehicleDefId,
+    VehicleMoveState, angle_vectors, vehicle_seat_world_transform_with_spec,
 };
 use glam::Vec3;
 
+use super::builtin_vehicle_registry;
 use super::motion::{SuspensionOffset, lerp_vehicle_state};
 use super::predictor::LocalSeatedVehicle;
 
@@ -198,7 +199,8 @@ pub(super) fn chase_arm_fraction(clipmap: &ClipMap, pivot: Vec3, fwd: Vec3) -> f
     }
 }
 
-/// Compute the Z-up camera pose for a player seated in `vehicle` at `seat_index`.
+/// Compute the Z-up camera pose for a player seated in `vehicle` at `seat_index` (built-in
+/// archetypes; see [`compute_vehicle_camera_with_spec`] for any data-driven definition).
 #[must_use]
 pub fn compute_vehicle_camera(
     vehicle: &VehicleMoveState,
@@ -208,9 +210,33 @@ pub fn compute_vehicle_camera(
     world: Option<&dyn CollisionWorld>,
     vehicle_entity_num: i32,
 ) -> Option<VehicleCameraPose> {
-    let spec = vehicle_spec(vehicle.vehicle_type);
+    let def_id = VehicleDefId::from_vehicle_type(vehicle.vehicle_type);
+    let spec = builtin_vehicle_registry().get_spec(def_id)?;
+    compute_vehicle_camera_with_spec(
+        vehicle,
+        spec,
+        seat_index,
+        player_aim_deg,
+        mode,
+        world,
+        vehicle_entity_num,
+    )
+}
+
+/// Compute the Z-up camera pose for a player seated in any data-driven vehicle `spec` at
+/// `seat_index`.
+#[must_use]
+pub fn compute_vehicle_camera_with_spec(
+    vehicle: &VehicleMoveState,
+    spec: &DynamicVehicleSpec,
+    seat_index: u8,
+    player_aim_deg: Vec3,
+    mode: VehicleCameraMode,
+    world: Option<&dyn CollisionWorld>,
+    vehicle_entity_num: i32,
+) -> Option<VehicleCameraPose> {
     let seat = spec.seats.get(usize::from(seat_index))?;
-    let pose = vehicle_seat_world_transform(vehicle, seat_index)?;
+    let pose = vehicle_seat_world_transform_with_spec(vehicle, spec, seat_index)?;
 
     let aim_angles = match seat.role {
         SeatRole::DriverGunner => Vec3::new(vehicle.turret_pitch, vehicle.turret_yaw, 0.0),
@@ -278,12 +304,10 @@ pub fn local_vehicle_view(
     time_ms: i32,
     sub_ms: f32,
 ) -> Option<VehicleCameraPose> {
-    let seat = vehicle_spec(seated.state.vehicle_type)
-        .seats
-        .get(usize::from(seated.seat_index))?;
+    let seat = seated.spec.seats.get(usize::from(seated.seat_index))?;
     let (chassis, suspension) = seated.presentation_at(time_ms, sub_ms);
-    let body = suspension.apply(&chassis);
-    let pose = vehicle_seat_world_transform(&body, seated.seat_index)?;
+    let body = suspension.apply_for_spec(&chassis, &seated.spec);
+    let pose = vehicle_seat_world_transform_with_spec(&body, &seated.spec, seated.seat_index)?;
     let mut angles = view_angles_deg;
     let (pitch_min, pitch_max) = match mode {
         VehicleCameraMode::FirstPerson => (seat.pitch_min_deg, seat.pitch_max_deg),

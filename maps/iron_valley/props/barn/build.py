@@ -88,6 +88,24 @@ BACK_WINS = ((-92.0, -28.0), (128.0, 192.0))  # +Y hayloft windows at x = -60, +
 BAY_POST_XS = (-112.0, 112.0)
 TRUSS_XS = (-216.0, -112.0, 0.0, 112.0, 216.0)
 
+# ---------------------------------------------------------------------------
+# Fightable interior: two hay lofts flanking the X drive-through lane (|y| < 96 stays clear and
+# full 208u tall for vehicles), reached by a timber stair (north) and a ladder (south).
+# ---------------------------------------------------------------------------
+LOFT_TOP_Z = 120.0         # Loft walking surface (back-wall hayloft window sills sit 30u above)
+LOFT_T = 8.0               # Loft plank deck thickness (deck Z = 112 .. 120)
+LOFT_EDGE_Y = 104.0        # Loft decks span |y| in [104, 208]
+# North (+Y) loft: full length; stairwell cut out of the deck above the stair flight.
+N_LOFT_X = (-INNER_X, INNER_X)
+STAIR_X0, STAIR_X1 = 96.0, 288.0          # 8 steps x 24u run, rising toward +X
+STAIR_Y0, STAIR_Y1 = LOFT_EDGE_Y, 160.0   # 56u wide flight against the loft edge
+STAIR_STEPS = 8
+STAIR_RISE = (LOFT_TOP_Z - FLOOR_Z) / STAIR_STEPS   # 14.5u risers
+# South (-Y) loft: east of the personnel door, reached by a ladder on its west face.
+S_LOFT_X = (-24.0, INNER_X)
+LADDER_Y = (-176.0, -144.0)
+PARAPET_H = 40.0           # Loft-edge plank parapets: crouch cover with drop-down gaps
+
 
 def parse_args() -> argparse.Namespace:
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
@@ -466,9 +484,10 @@ class MaterialMeshAccumulator:
 # ---------------------------------------------------------------------------
 def make_materials(preview_manifest: dict[str, dict]) -> dict[str, bpy.types.Material]:
     return {
+        # Lighter weathered vertical barn boards (concept art 01 / 09 timber barns)
         "wall": prop_lib.make_vfs_material(
-            "textures/wood/wood_c01",
-            fallback_srgb=(0.2200, 0.2109, 0.1958),
+            "textures/egypt_wood_sd/wood1a",
+            fallback_srgb=(0.3199, 0.2523, 0.1900),
             roughness=0.88,
             metallic=0.0,
             preview_manifest=preview_manifest,
@@ -487,17 +506,26 @@ def make_materials(preview_manifest: dict[str, dict]) -> dict[str, bpy.types.Mat
             metallic=0.0,
             preview_manifest=preview_manifest,
         ),
+        # Light grey ashlar stone plinth matching the village quoins
         "plinth": prop_lib.make_vfs_material(
-            "textures/town_wall/town_c91",
-            fallback_srgb=(0.1686, 0.1636, 0.1542),
+            "textures/castle_wall/castle_c17",
+            fallback_srgb=(0.3147, 0.3199, 0.3047),
             roughness=0.92,
             metallic=0.0,
             preview_manifest=preview_manifest,
         ),
         "roof": prop_lib.make_vfs_material(
             "textures/town_roof/roof_c03a",
-            fallback_srgb=(0.0997, 0.0750, 0.0823),
+            fallback_srgb=(0.1009, 0.0781, 0.0837),
             roughness=0.89,
+            metallic=0.0,
+            preview_manifest=preview_manifest,
+        ),
+        # Stock W:ET straw bales (`implicitMap -`, drawn opaque)
+        "hay": prop_lib.make_vfs_material(
+            "textures/props/hay",
+            fallback_srgb=(0.19, 0.17, 0.11),
+            roughness=0.95,
             metallic=0.0,
             preview_manifest=preview_manifest,
         ),
@@ -686,6 +714,182 @@ def add_z_braced_door_leaf(
 
 
 # ---------------------------------------------------------------------------
+# Hay lofts, stair, ladder, stalls and hay-bale cover (visual + convex col_* hulls)
+# ---------------------------------------------------------------------------
+def _box(lo: Sequence[float], hi: Sequence[float]) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    return (
+        (min(lo[0], hi[0]), min(lo[1], hi[1]), min(lo[2], hi[2])),
+        (max(lo[0], hi[0]), max(lo[1], hi[1]), max(lo[2], hi[2])),
+    )
+
+
+def loft_layout() -> dict[str, list]:
+    """Single source of truth for loft geometry shared by the render meshes and col_* hulls."""
+    d = LOFT_TOP_Z - LOFT_T
+    z = LOFT_TOP_Z
+    decks = [
+        # North loft deck pieces around the stairwell (x 96..288, y 104..160)
+        _box((N_LOFT_X[0], LOFT_EDGE_Y, d), (STAIR_X0, INNER_Y, z)),
+        _box((STAIR_X0, STAIR_Y1, d), (STAIR_X1, INNER_Y, z)),
+        _box((STAIR_X1, LOFT_EDGE_Y, d), (N_LOFT_X[1], INNER_Y, z)),
+        # South loft deck
+        _box((S_LOFT_X[0], -INNER_Y, d), (S_LOFT_X[1], -LOFT_EDGE_Y, z)),
+    ]
+    t = 4.0
+    parapets = [
+        # North loft edge (gap x -160..-120 to drop into the stalls / lane)
+        _box((N_LOFT_X[0], LOFT_EDGE_Y, z), (-160.0, LOFT_EDGE_Y + t, z + PARAPET_H)),
+        _box((-120.0, LOFT_EDGE_Y, z), (STAIR_X0, LOFT_EDGE_Y + t, z + PARAPET_H)),
+        # Stairwell rail on deck B (open over the top two treads)
+        _box((STAIR_X0, STAIR_Y1, z), (STAIR_X1 - 48.0, STAIR_Y1 + t, z + PARAPET_H)),
+        # South loft edge (gap x 100..140)
+        _box((S_LOFT_X[0], -LOFT_EDGE_Y - t, z), (100.0, -LOFT_EDGE_Y, z + PARAPET_H)),
+        _box((140.0, -LOFT_EDGE_Y - t, z), (S_LOFT_X[1], -LOFT_EDGE_Y, z + PARAPET_H)),
+        # South loft west edge (ladder gap y -176..-144)
+        _box((S_LOFT_X[0], -INNER_Y, z), (S_LOFT_X[0] + t, LADDER_Y[0], z + PARAPET_H)),
+        _box((S_LOFT_X[0], LADDER_Y[1], z), (S_LOFT_X[0] + t, -LOFT_EDGE_Y - t, z + PARAPET_H)),
+    ]
+    posts = [
+        _box((px - 5.0, LOFT_EDGE_Y, FLOOR_Z), (px + 5.0, LOFT_EDGE_Y + 10.0, d))
+        for px in (-216.0, -112.0, 0.0, STAIR_X0 - 16.0)
+    ] + [
+        _box((px - 5.0, -LOFT_EDGE_Y - 10.0, FLOOR_Z), (px + 5.0, -LOFT_EDGE_Y, d))
+        for px in (S_LOFT_X[0] + 5.0, 112.0, 216.0)
+    ]
+    stall_h = 64.0
+    stalls = [
+        # Chest-high stall partitions under the north loft (96u stalls, open toward the lane)
+        _box((x - 4.0, LOFT_EDGE_Y + 20.0, FLOOR_Z), (x + 4.0, INNER_Y - 12.0, FLOOR_Z + stall_h))
+        for x in (-160.0, -64.0, 40.0)
+    ] + [
+        _box((x - 4.0, -INNER_Y + 12.0, FLOOR_Z), (x + 4.0, -LOFT_EDGE_Y - 20.0, FLOOR_Z + stall_h))
+        for x in (112.0, 216.0)
+    ]
+    bz = 34.0
+    bales = [
+        # (lo, hi) stacks of 56 x 36 x 34 straw bales (cover masses)
+        _box((-288.0, 150.0, z), (-232.0, 196.0, z + 2.0 * bz)),
+        _box((-60.0, 124.0, z), (-4.0, 160.0, z + bz)),
+        _box((-200.0, 170.0, z), (-144.0, 206.0, z + bz)),
+        _box((196.0, -196.0, z), (252.0, -150.0, z + 2.0 * bz)),
+        _box((24.0, -176.0, z), (80.0, -140.0, z + bz)),
+        # Ground-floor stack inside the -160..-64 stall
+        _box((-140.0, 150.0, FLOOR_Z), (-84.0, 196.0, FLOOR_Z + 2.0 * bz)),
+    ]
+    return {"decks": decks, "parapets": parapets, "posts": posts, "stalls": stalls, "bales": bales}
+
+
+def build_hay_lofts(
+    trim: "MaterialMeshAccumulator",
+    floor: "MaterialMeshAccumulator",
+    wall: "MaterialMeshAccumulator",
+    hay: "MaterialMeshAccumulator",
+) -> None:
+    lay = loft_layout()
+    for lo, hi in lay["decks"]:
+        floor.add_bounds_box(lo, hi, tile_u=256.0, tile_v=128.0)
+    # Edge beams under the open deck edges and joists under the decks
+    d = LOFT_TOP_Z - LOFT_T
+    trim.add_bounds_box((N_LOFT_X[0], LOFT_EDGE_Y, d - 12.0), (STAIR_X0, LOFT_EDGE_Y + 10.0, d - 0.5), local_uv=True)
+    trim.add_bounds_box((STAIR_X0, STAIR_Y1, d - 12.0), (STAIR_X1, STAIR_Y1 + 10.0, d - 0.5), local_uv=True)
+    trim.add_bounds_box((S_LOFT_X[0], -LOFT_EDGE_Y - 10.0, d - 12.0), (S_LOFT_X[1], -LOFT_EDGE_Y, d - 0.5), local_uv=True)
+    trim.add_bounds_box((S_LOFT_X[0], -INNER_Y, d - 12.0), (S_LOFT_X[0] + 10.0, -LOFT_EDGE_Y - 10.0, d - 0.5), local_uv=True)
+    for jx in range(-280, 96, 64):
+        trim.add_bounds_box((jx - 3.0, LOFT_EDGE_Y + 10.5, d - 9.0), (jx + 3.0, INNER_Y - 0.5, d - 0.5), local_uv=True)
+    for jx in range(8, 304, 64):
+        trim.add_bounds_box((jx - 3.0, -INNER_Y + 0.5, d - 9.0), (jx + 3.0, -LOFT_EDGE_Y - 10.5, d - 0.5), local_uv=True)
+    for lo, hi in lay["posts"]:
+        trim.add_bounds_box(lo, (hi[0], hi[1], hi[2] - 12.0), rot90=True, local_uv=True)
+    # Plank parapets with a dark top rail
+    for lo, hi in lay["parapets"]:
+        wall.add_bounds_box(lo, (hi[0], hi[1], hi[2] - 5.0), tile_u=128.0, tile_v=256.0, z_origin=LOFT_TOP_Z)
+        trim.add_bounds_box(
+            (lo[0] - 0.6, lo[1] - 0.6, hi[2] - 5.0), (hi[0] + 0.6, hi[1] + 0.6, hi[2]), local_uv=True
+        )
+    for lo, hi in lay["stalls"]:
+        wall.add_bounds_box(lo, (hi[0], hi[1], hi[2] - 5.0), tile_u=128.0, tile_v=256.0, z_origin=FLOOR_Z)
+        trim.add_bounds_box((lo[0] - 0.6, lo[1], hi[2] - 5.0), (hi[0] + 0.6, hi[1], hi[2]), local_uv=True)
+        trim.add_bounds_box((lo[0] - 0.6, lo[1] - 6.0, FLOOR_Z), (hi[0] + 0.6, lo[1], hi[2] + 4.0), rot90=True, local_uv=True)
+    # Straw bales: individual 56 x 36 x 34 bales inside each stack box, slightly jittered
+    for i, (lo, hi) in enumerate(lay["bales"]):
+        layers = max(1, round((hi[2] - lo[2]) / 34.0))
+        for k in range(layers):
+            jog = 2.0 if (i + k) % 2 else -2.0
+            hay.add_bounds_box(
+                (lo[0] + 1.0 + jog, lo[1] + 1.0, lo[2] + 34.0 * k),
+                (hi[0] - 1.0 + jog, hi[1] - 1.0, lo[2] + 34.0 * (k + 1) - 0.5),
+                bevel=3.0,
+                tile_u=64.0,
+                tile_v=64.0,
+            )
+    # Loose straw drifts on both loft decks
+    for lo, hi in (((-300.0, 112.0, LOFT_TOP_Z), (-200.0, 204.0, LOFT_TOP_Z + 4.0)), ((240.0, -204.0, LOFT_TOP_Z), (300.0, -112.0, LOFT_TOP_Z + 3.0))):
+        hay.add_bounds_box(lo, hi, bevel=1.5, tile_u=96.0, tile_v=96.0)
+
+    # North stair: 8 solid timber steps (14.5u risers, 24u treads) rising toward +X
+    run = (STAIR_X1 - STAIR_X0) / STAIR_STEPS
+    for i in range(STAIR_STEPS):
+        x0 = STAIR_X0 + run * i
+        top = FLOOR_Z + STAIR_RISE * (i + 1)
+        floor.add_bounds_box((x0, STAIR_Y0 + 2.0, FLOOR_Z), (x0 + run, STAIR_Y1 - 2.0, top), tile_u=128.0, tile_v=64.0)
+    # Side stringers
+    for sy in (STAIR_Y0, STAIR_Y1 - 2.0):
+        trim.add_beam(
+            (STAIR_X0 - 4.0, sy + 1.0, FLOOR_Z + 6.0),
+            (STAIR_X1, sy + 1.0, LOFT_TOP_Z - 4.0),
+            width=2.0,
+            depth=14.0,
+            up_hint=(0.0, 0.0, 1.0),
+            bevel=0.0,
+        )
+
+    # South ladder on the loft's west face: two rails + rungs every 16u
+    lx = S_LOFT_X[0] - 6.0
+    for ly in LADDER_Y:
+        trim.add_bounds_box((lx - 3.0, ly - 2.0, FLOOR_Z), (lx + 3.0, ly + 2.0, LOFT_TOP_Z + 36.0), rot90=True, local_uv=True)
+    rz = FLOOR_Z + 14.0
+    while rz < LOFT_TOP_Z + 30.0:
+        trim.add_bounds_box((lx - 2.0, LADDER_Y[0] + 2.0, rz - 1.5), (lx + 2.0, LADDER_Y[1] - 2.0, rz + 1.5), local_uv=True)
+        rz += 16.0
+
+
+def add_hay_loft_collision() -> None:
+    lay = loft_layout()
+
+    def col(label: str, surface: str, lo: Sequence[float], hi: Sequence[float]) -> None:
+        c = (0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), 0.5 * (lo[2] + hi[2]))
+        s = (abs(hi[0] - lo[0]), abs(hi[1] - lo[1]), abs(hi[2] - lo[2]))
+        prop_lib.add_col_box(label, c, s, surface=surface)
+
+    for i, (lo, hi) in enumerate(lay["decks"]):
+        col(f"loft_deck_{i}", "wood", lo, hi)
+    for i, (lo, hi) in enumerate(lay["parapets"]):
+        col(f"loft_parapet_{i}", "wood", lo, hi)
+    for i, (lo, hi) in enumerate(lay["posts"]):
+        col(f"loft_post_{i}", "wood", lo, hi)
+    for i, (lo, hi) in enumerate(lay["stalls"]):
+        col(f"stall_{i}", "wood", lo, hi)
+    for i, (lo, hi) in enumerate(lay["bales"]):
+        col(f"bales_{i}", "grass", lo, hi)
+    # Walkable stair ramp (convex wedge under the tread nosings, 33-degree slope)
+    y0, y1 = STAIR_Y0 + 2.0, STAIR_Y1 - 2.0
+    x_foot = STAIR_X0 - 8.0
+    x_top = STAIR_X1 - (STAIR_X1 - STAIR_X0) / STAIR_STEPS
+    ramp = []
+    for y in (y0, y1):
+        ramp += [
+            (x_foot, y, FLOOR_Z),
+            (STAIR_X1, y, FLOOR_Z),
+            (STAIR_X1, y, LOFT_TOP_Z),
+            (x_top, y, LOFT_TOP_Z),
+        ]
+    prop_lib.add_col_hull("wood_stair_ramp", ramp, surface="")
+    # Climbable ladder volume on the south loft's west face
+    lx = S_LOFT_X[0]
+    col("climb", "ladder", (lx - 10.0, LADDER_Y[0], FLOOR_Z), (lx, LADDER_Y[1], LOFT_TOP_Z + 4.0))
+
+
+# ---------------------------------------------------------------------------
 # LOD0: Full enterable barn with rich timber framing, doors, trusses & col_*
 # ---------------------------------------------------------------------------
 def build_lod0(mats: dict[str, bpy.types.Material]) -> None:
@@ -694,6 +898,7 @@ def build_lod0(mats: dict[str, bpy.types.Material]) -> None:
     floor = MaterialMeshAccumulator("barn_floor_planks", mats["floor"])
     plinth = MaterialMeshAccumulator("barn_stone_plinth", mats["plinth"])
     roof = MaterialMeshAccumulator("barn_roof_shingle", mats["roof"])
+    hay = MaterialMeshAccumulator("barn_hay_bales", mats["hay"])
 
     # Render openings lists per wall: widened around wrapping timber jambs/headers/sills
     # so trim frames line the exact nominal clear openings with ZERO coplanar wall overlap!
@@ -1386,12 +1591,18 @@ def build_lod0(mats: dict[str, bpy.types.Material]) -> None:
             p1 = (rx, sy * (ROOF_HALF_Y - 5.0), EAVE_Z - 11.0)
             trim.add_beam(p0, p1, width=6.5, depth=7.5, up_hint=(0.0, 0.0, 1.0), bevel=0.0)
 
-    # Finalize the 5 single-material render meshes
+    # -----------------------------------------------------------------------
+    # 8b. Fightable interior: hay lofts, stair, ladder, stalls & bale cover
+    # -----------------------------------------------------------------------
+    build_hay_lofts(trim, floor, wall, hay)
+
+    # Finalize the 6 single-material render meshes
     wall.finalize()
     trim.finalize()
     floor.finalize()
     plinth.finalize()
     roof.finalize()
+    hay.finalize()
 
     # -----------------------------------------------------------------------
     # 9. Convex `col_*` collision hulls (players & trucks pass cleanly through!)
@@ -1471,6 +1682,9 @@ def build_lod0(mats: dict[str, bpy.types.Material]) -> None:
         (ROOF_HALF_X, 0.0, RIDGE_Z),
     ]
     prop_lib.add_col_hull("attic", attic_pts, surface="roof")
+
+    # Hay lofts, stair ramp, ladder, stalls and bale stacks
+    add_hay_loft_collision()
 
 
 # ---------------------------------------------------------------------------

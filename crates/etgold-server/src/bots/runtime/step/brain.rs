@@ -19,6 +19,9 @@ use crate::bots::vehicles::find_vehicle_repair_directive;
 /// `team_maxLandmines` default limit per team.
 const TEAM_MAX_LANDMINES: usize = 10;
 
+/// Engineer bots take on `.egw` map objectives within this squared distance (S2).
+const BOT_OBJECTIVE_RANGE_SQ: f32 = 2_000.0 * 2_000.0;
+
 impl BotRuntime {
     pub(super) fn evaluate_class_brain(
         &mut self,
@@ -132,6 +135,23 @@ impl BotRuntime {
                             }),
                             _ => None,
                         })
+                })
+                .or_else(|| {
+                    // Build / rebuild the team's `.egw` map objectives (S2).
+                    let my_team = team.to_entity_team();
+                    ctx.map_objectives
+                        .iter()
+                        .filter(|o| o.buildable_by == my_team)
+                        .map(|o| o.pos)
+                        .filter(|p| p.distance_squared(obs.origin) <= BOT_OBJECTIVE_RANGE_SQ)
+                        .min_by(|a, b| {
+                            a.distance_squared(obs.origin)
+                                .total_cmp(&b.distance_squared(obs.origin))
+                        })
+                        .map(|pos| RepairTargetInfo {
+                            pos,
+                            is_vehicle_hull: false,
+                        })
                 });
                 let plant_objective = self
                     .brains
@@ -146,6 +166,28 @@ impl BotRuntime {
                             })
                         }
                         _ => None,
+                    })
+                    .or_else(|| {
+                        // Dynamite enemy `.egw` map objectives (S2).
+                        let slot_idx = match team {
+                            BotTeam::Axis => 0,
+                            BotTeam::Allies => 1,
+                            BotTeam::Spectator => return None,
+                        };
+                        ctx.map_objectives
+                            .iter()
+                            .filter(|o| o.destroyable_by[slot_idx])
+                            .map(|o| o.pos)
+                            .filter(|p| p.distance_squared(obs.origin) <= BOT_OBJECTIVE_RANGE_SQ)
+                            .min_by(|a, b| {
+                                a.distance_squared(obs.origin)
+                                    .total_cmp(&b.distance_squared(obs.origin))
+                            })
+                            .map(|pos| PlantObjectiveInfo {
+                                pos,
+                                unarmed_charge_pos: None,
+                                armed_charge_pos: None,
+                            })
                     });
                 let team_active_mines = match team {
                     BotTeam::Axis => ctx.team_landmines.0,

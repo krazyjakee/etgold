@@ -166,7 +166,11 @@ pub struct WorldCompileInput {
 pub struct CompiledWorld {
     /// Validated `.egw` manifest.
     pub manifest: EgwManifest,
-    /// Canonical TOML serialization of `maps/<name>.egw`.
+    /// Canonical TOML serialization of `maps/<name>.egw`, with `instances` and
+    /// `collision_brushes` moved out to the `maps/<name>.egwbin` sidecar
+    /// ([`EgwManifest::to_split_files`]). Refresh it with
+    /// [`CompiledWorld::refresh_manifest_toml`] after editing [`Self::manifest`]; the pack
+    /// writers serialize from [`Self::manifest`] via [`CompiledWorld::manifest_files`].
     pub manifest_toml: String,
     /// Encoded `EHF1` binary heightfield files `(vfs_path, bytes)`.
     pub heightfield_files: Vec<(String, Vec<u8>)>,
@@ -174,6 +178,34 @@ pub struct CompiledWorld {
     pub extra_files: Vec<(String, Vec<u8>)>,
     /// Optional TrenchBroom terrain preview `.glb` bytes.
     pub preview_glb: Option<Vec<u8>>,
+}
+
+impl CompiledWorld {
+    /// Re-serialize [`Self::manifest_toml`] (sidecar-split form) after editing the manifest.
+    pub fn refresh_manifest_toml(&mut self) -> Result<(), String> {
+        self.manifest_toml = self
+            .manifest
+            .to_split_files()
+            .map_err(|e| format!("failed to serialize .egw manifest: {e}"))?
+            .0;
+        Ok(())
+    }
+
+    /// The manifest files to ship, serialized from [`Self::manifest`]: `maps/<name>.egw` (TOML)
+    /// and, when the world has instances or collision brushes, the binary
+    /// `maps/<name>.egwbin` sidecar holding them.
+    pub fn manifest_files(&self) -> Result<Vec<(String, Vec<u8>)>, String> {
+        let name = &self.manifest.name;
+        let (toml, sidecar) = self
+            .manifest
+            .to_split_files()
+            .map_err(|e| format!("failed to serialize .egw manifest '{name}': {e}"))?;
+        let mut files = vec![(format!("maps/{name}.egw"), toml.into_bytes())];
+        if let Some(bin) = sidecar {
+            files.push((EgwManifest::sidecar_vfs_path(name), bin));
+        }
+        Ok(files)
+    }
 }
 
 /// Compile a [`WorldCompileInput`] into a validated [`CompiledWorld`].
@@ -485,11 +517,13 @@ pub(crate) fn compile_world_with_territories(
         grass_layers: input.grass_layers.clone(),
     };
 
-    let manifest_toml = manifest
-        .to_manifest_string()
+    // Instances and collision brushes go to the binary `.egwbin` sidecar; the TOML keeps the rest.
+    let (manifest_toml, manifest_sidecar) = manifest
+        .to_split_files()
         .map_err(|e| format!("failed to serialize .egw manifest: {e}"))?;
-    // Re-parse through the bounded runtime parser to guarantee every cap & coordinate bound holds.
-    let validated = EgwManifest::parse(&manifest_toml)
+    // Re-parse through the bounded runtime loader (TOML + sidecar) to guarantee every cap and
+    // coordinate bound holds and the sidecar round-trips.
+    let validated = EgwManifest::parse_with_sidecar(&manifest_toml, manifest_sidecar.as_deref())
         .map_err(|e| format!("compiled .egw manifest failed validation: {e}"))?;
 
     let mut extra_files = Vec::new();
@@ -700,17 +734,17 @@ fn map_brush_to_egw(brush: &MapBrush) -> EgwCollisionBrush {
     }
 }
 
-/// Package a [`CompiledWorld`] into a deterministic `.pk3` archive (`maps/<name>.egw`, `EHF1`
-/// heightfields, and any bundled original assets such as vehicle `.glb` models).
+/// Package a [`CompiledWorld`] into a deterministic `.pk3` archive (`maps/<name>.egw`, its
+/// `maps/<name>.egwbin` sidecar, `EHF1` heightfields, and any bundled original assets such as
+/// vehicle `.glb` models).
 pub fn write_compiled_world_pk3(
     world: &CompiledWorld,
     out_pk3: &Path,
 ) -> Result<BuildReport, ModkitError> {
     let mut files = BTreeMap::new();
-    files.insert(
-        format!("maps/{}.egw", world.manifest.name),
-        EntrySource::Bytes(world.manifest_toml.as_bytes().to_vec()),
-    );
+    for (path, bytes) in world.manifest_files().map_err(ModkitError::Content)? {
+        files.insert(path, EntrySource::Bytes(bytes));
+    }
     for (path, bytes) in &world.heightfield_files {
         files.insert(path.clone(), EntrySource::Bytes(bytes.clone()));
     }

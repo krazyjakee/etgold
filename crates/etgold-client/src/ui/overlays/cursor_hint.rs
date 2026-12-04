@@ -9,13 +9,13 @@ use etgold_cgame::cursor_hints::{
 };
 use etgold_cgame::territory::TerritoryHudState;
 use etgold_cgame::{InterpolatedEntity, MAX_CLIENTS, Team as CgTeam, WeaponId};
-use etgold_net::{ET_VEHICLE, NATIVE_MAX_CLIENTS, VehicleNetState};
+use etgold_net::{ET_VEHICLE, NATIVE_MAX_CLIENTS, VehicleNetState, decode_entity_vehicle_def_id};
 use etgold_physics::contents::{CONTENTS_WATER, MASK_PLAYERSOLID, SURF_LADDER};
 use etgold_physics::pmove::TEAM_SPECTATOR;
 use etgold_physics::weapon::WEAPON_TYPE_MELEE;
 use etgold_physics::{
-    ClipMap, CompositeWorld, DynamicEntityCollider, ENTITYNUM_WORLD, VehicleType, angle_vectors,
-    vehicle_spec, weapon_entry,
+    ClipMap, CompositeWorld, DynamicEntityCollider, ENTITYNUM_WORLD, VehicleDefId,
+    VehicleDefRegistry, angle_vectors, weapon_entry,
 };
 
 use crate::bridge::viewmodels::CrosshairView;
@@ -151,7 +151,7 @@ const CH_VEHICLE_DIST: f32 = 180.0;
 /// Local first-person cursor hint fallback when aiming at an interactable Native drivable vehicle
 /// (`ET_VEHICLE`) while on foot: shows the classic W:ET hand indicator (`HINT_ACTIVATE`).
 #[must_use]
-#[allow(clippy::too_many_arguments)]
+#[allow(dead_code, clippy::too_many_arguments)]
 pub fn resolve_local_vehicle_cursor_hint(
     view: CrosshairView,
     player_origin: glam::Vec3,
@@ -160,6 +160,32 @@ pub fn resolve_local_vehicle_cursor_hint(
     clipmap: Option<&ClipMap>,
     entities: &[InterpolatedEntity],
     colliders: &[DynamicEntityCollider],
+) -> Option<(i32, i32)> {
+    resolve_local_vehicle_cursor_hint_with_registry(
+        view,
+        player_origin,
+        player_team,
+        cvar_fade_ms,
+        clipmap,
+        entities,
+        colliders,
+        etgold_cgame::builtin_vehicle_registry(),
+    )
+}
+
+/// Registry-aware local vehicle boarding cursor hint (`HINT_ACTIVATE`) supporting custom
+/// data-driven vehicle definitions (#168).
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_local_vehicle_cursor_hint_with_registry(
+    view: CrosshairView,
+    player_origin: glam::Vec3,
+    player_team: i32,
+    cvar_fade_ms: i32,
+    clipmap: Option<&ClipMap>,
+    entities: &[InterpolatedEntity],
+    colliders: &[DynamicEntityCollider],
+    vehicle_defs: &VehicleDefRegistry,
 ) -> Option<(i32, i32)> {
     if view.third_person {
         return None;
@@ -194,8 +220,8 @@ pub fn resolve_local_vehicle_cursor_hint(
     if net.team_num != 0 && player_team != 0 && net.team_num != player_team {
         return None;
     }
-    let vtype = VehicleType::from_wire_u8(net.vehicle_type_id)?;
-    let seat_count = vehicle_spec(vtype).seats.len();
+    let def_id = decode_entity_vehicle_def_id(&ent.state)?;
+    let seat_count = vehicle_defs.get_spec(VehicleDefId(def_id))?.seats.len();
     if net.occupied_count() >= seat_count {
         return None;
     }

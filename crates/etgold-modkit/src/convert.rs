@@ -353,7 +353,8 @@ fn surface_texture(
 }
 
 /// One shader script entry: lightgrid-lit texture, with alpha test/blend and culling taken
-/// from the glTF material when the texture actually carries transparency (`has_alpha`).
+/// from the glTF material (suppressing `blendFunc` on fully opaque textures so depth writes stay
+/// enabled).
 fn shader_text(
     shader: &str,
     image_path: &str,
@@ -367,17 +368,15 @@ fn shader_text(
     text.push_str(&format!(
         "\t{{\n\t\tmap {image_path}\n\t\trgbGen lightingDiffuse\n"
     ));
-    if has_alpha {
-        match material.map(|m| (m.alpha_mode, m.alpha_cutoff)) {
-            Some((GlbAlphaMode::Mask, cutoff)) => {
-                let func = if cutoff <= 0.01 { "GT0" } else { "GE128" };
-                text.push_str(&format!("\t\talphaFunc {func}\n"));
-            }
-            Some((GlbAlphaMode::Blend, _)) => {
-                text.push_str("\t\tblendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA\n");
-            }
-            _ => {}
+    match material.map(|m| (m.alpha_mode, m.alpha_cutoff)) {
+        Some((GlbAlphaMode::Mask, cutoff)) => {
+            let func = if cutoff <= 0.01 { "GT0" } else { "GE128" };
+            text.push_str(&format!("\t\talphaFunc {func}\n"));
         }
+        Some((GlbAlphaMode::Blend, _)) if has_alpha => {
+            text.push_str("\t\tblendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA\n");
+        }
+        _ => {}
     }
     text.push_str("\t}\n}\n");
     text

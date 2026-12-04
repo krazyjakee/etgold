@@ -1,7 +1,7 @@
 use etgold_net::{PlayerVehicleSeat, encode_player_vehicle_seat};
 use etgold_physics::{
     CollisionWorld, ENTITYNUM_WORLD, MASK_PLAYERSOLID, SeatRole, angle_vectors,
-    find_clear_exit_origin, vehicle_seat_world_transform, vehicle_spec,
+    find_clear_exit_origin_with_spec, vehicle_seat_world_transform_with_spec,
 };
 use glam::Vec3;
 
@@ -71,9 +71,10 @@ impl NativeVehicleGameHost {
             vehicle_entity_num: vehicle.entity_num,
             seat_index: seat_idx,
         };
-        let pose = vehicle_seat_world_transform(&vehicle.move_state, seat_idx);
-        let spec = vehicle_spec(vehicle.move_state.vehicle_type);
-        let is_gunner = spec
+        let pose =
+            vehicle_seat_world_transform_with_spec(&vehicle.move_state, &vehicle.spec, seat_idx);
+        let is_gunner = vehicle
+            .spec
             .seats
             .get(usize::from(seat_idx))
             .is_some_and(|s| s.role == SeatRole::Gunner);
@@ -114,8 +115,9 @@ impl NativeVehicleGameHost {
 
         let last_frame_time = self.last_frame_time;
         let vehicle = &mut self.vehicles[v_idx];
-        let exit_pos = find_clear_exit_origin(
+        let exit_pos = find_clear_exit_origin_with_spec(
             &vehicle.move_state,
+            &vehicle.spec,
             binding.seat_index,
             world,
             vehicle.entity_num,
@@ -180,9 +182,10 @@ impl NativeVehicleGameHost {
             vehicle_entity_num: vehicle.entity_num,
             seat_index: target_seat,
         };
-        let pose = vehicle_seat_world_transform(&vehicle.move_state, target_seat);
-        let spec = vehicle_spec(vehicle.move_state.vehicle_type);
-        let is_gunner = spec
+        let pose =
+            vehicle_seat_world_transform_with_spec(&vehicle.move_state, &vehicle.spec, target_seat);
+        let is_gunner = vehicle
+            .spec
             .seats
             .get(usize::from(target_seat))
             .is_some_and(|s| s.role == SeatRole::Gunner);
@@ -304,8 +307,7 @@ impl NativeVehicleGameHost {
             if v.is_destroyed() || !v.can_team_enter(team) {
                 continue;
             }
-            let spec = vehicle_spec(v.move_state.vehicle_type);
-            if v.health >= spec.max_health {
+            if v.health >= v.spec.max_health {
                 continue;
             }
             let Some(surface) = hull_closest_point(v, origin) else {
@@ -325,7 +327,7 @@ impl NativeVehicleGameHost {
 
         let idx = best_idx?;
         let v = &mut self.vehicles[idx];
-        let max_hp = vehicle_spec(v.move_state.vehicle_type).max_health;
+        let max_hp = v.spec.max_health;
         v.repair_remainder += VEHICLE_REPAIR_HP_PER_SEC * dt_secs;
         let whole = v.repair_remainder.floor() as i32;
         if whole > 0 {
@@ -383,7 +385,6 @@ impl NativeVehicleGameHost {
                 && let Some(v_idx) = self.vehicle_index(tr.entity_num)
             {
                 let v = &self.vehicles[v_idx];
-                let spec = vehicle_spec(v.move_state.vehicle_type);
                 let hull_dist =
                     hull_closest_point(v, origin).map_or(f32::INFINITY, |p| p.distance(origin));
                 let center_dist = origin.distance(v.move_state.origin);
@@ -395,12 +396,12 @@ impl NativeVehicleGameHost {
                 if player_class == PC_ENGINEER
                     && weapon == WP_PLIERS
                     && !v.is_destroyed()
-                    && v.health < spec.max_health
+                    && v.health < v.spec.max_health
                     && v.can_team_enter(team)
                     && within_repair
                 {
                     hint = HINT_BUILD;
-                    hint_val = ((v.health as f32 / spec.max_health.max(1) as f32) * 255.0)
+                    hint_val = ((v.health as f32 / v.spec.max_health.max(1) as f32) * 255.0)
                         .round()
                         .clamp(1.0, 255.0) as i32;
                 } else if !v.is_destroyed()

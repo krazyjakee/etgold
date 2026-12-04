@@ -1,6 +1,8 @@
-//! Validation of `[[world.instances]]`, `[[world.scatter]]`, and `[[world.territories]]`.
+//! Validation of `[[world.instances]]`, `[[world.scatter]]`, `[[world.territories]]`, and
+//! `[[world.vehicles]]`.
 
 use std::collections::BTreeSet;
+use std::path::Component;
 
 use etgold_bsp::{
     EGW_HARD_COORD_BOUND, MAX_EGW_INSTANCES, MAX_EGW_LODS_PER_INSTANCE, MAX_EGW_TERRITORIES,
@@ -11,7 +13,8 @@ use super::{
     is_relative_inside, is_valid_coord,
 };
 use crate::manifest::schema::{
-    DEFAULT_WORLD_LOD1_DISTANCE, WorldInstanceSpec, WorldScatterSpec, WorldSpec,
+    DEFAULT_WORLD_LOD1_DISTANCE, MAX_WORLD_VEHICLES, WorldInstanceSpec, WorldScatterSpec,
+    WorldSpec, WorldVehicleSpec,
 };
 
 /// Matches `etgold-bsp`'s internal territory link cap.
@@ -288,6 +291,55 @@ pub(super) fn validate_world_territories(world: &WorldSpec) -> Result<(), String
             "[world.territories] requires both an Axis HQ and an Allies HQ \
              (axis_hq={has_axis_hq}, allies_hq={has_allies_hq})"
         ));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_world_vehicles(vehicles: &[WorldVehicleSpec]) -> Result<(), String> {
+    if vehicles.len() > MAX_WORLD_VEHICLES {
+        return Err(format!(
+            "[[world.vehicles]] count {} exceeds limit ({MAX_WORLD_VEHICLES})",
+            vehicles.len()
+        ));
+    }
+    let mut seen_paths = BTreeSet::new();
+    for (i, entry) in vehicles.iter().enumerate() {
+        let label = format!("[[world.vehicles]] #{}", i + 1);
+        if !is_relative_inside(&entry.definition) {
+            return Err(format!(
+                "{label}: definition '{}' must be a relative path inside the pack",
+                entry.definition.display()
+            ));
+        }
+        let file_name = entry
+            .definition
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        if !file_name.to_ascii_lowercase().ends_with(".vehicle.toml")
+            || file_name.len() <= ".vehicle.toml".len()
+        {
+            return Err(format!(
+                "{label}: definition '{}' must end in <name>.vehicle.toml",
+                entry.definition.display()
+            ));
+        }
+        let norm = entry
+            .definition
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(p) => p.to_str(),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("/")
+            .to_ascii_lowercase();
+        if !seen_paths.insert(norm) {
+            return Err(format!(
+                "{label}: duplicate vehicle definition '{}'",
+                entry.definition.display()
+            ));
+        }
     }
     Ok(())
 }

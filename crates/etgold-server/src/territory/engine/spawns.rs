@@ -525,6 +525,10 @@ fn collect_team_base_spawns_into(
             continue;
         }
         for sp in &region.spawns {
+            // Neutral forward spawns need the region's command post (S2).
+            if sp.preferred_team == EntityTeam::Neutral && !region.forward_spawns_open {
+                continue;
+            }
             if sp.preferred_team == EntityTeam::Neutral || sp.preferred_team == team {
                 out.push(SpawnOption {
                     kind: SpawnOptionKind::RegionSpawn {

@@ -1,8 +1,8 @@
 use bevy::prelude::*;
 use etgold_net::VehicleNetState;
 use etgold_physics::{
-    TANK_SPEC, TRANSPORT_TRUCK_SPEC, VehicleMoveState, VehicleType, angle_vectors,
-    shortest_deg_delta,
+    DynamicVehicleSpec, TANK_SPEC, TRANSPORT_TRUCK_SPEC, VehicleDefinition, VehicleMoveState,
+    VehicleType, angle_vectors, shortest_deg_delta,
 };
 
 use crate::hardware_profile::HardwareTier;
@@ -26,19 +26,53 @@ pub fn et_model_angles_to_bevy_quat(angles_deg: glam::Vec3) -> Quat {
 pub struct VehicleArticulationTransforms {
     /// World transform of the vehicle hull root in Bevy Y-up space.
     pub hull: Transform,
-    /// Local transform of the Tank main turret relative to the hull root.
+    /// Local transform of the main turret relative to the hull root.
     pub turret_local: Transform,
-    /// Local transform of the Tank main cannon barrel relative to the turret.
+    /// Local transform of the main cannon barrel relative to the turret.
     pub barrel_local: Transform,
-    /// Local transform of the Tank top-mounted MG relative to the turret.
+    /// Local transform of the top-mounted MG relative to the turret (or hull when turretless).
     pub top_mg_local: Transform,
     /// Local wheel rotations `[FL, FR, RL, RR]` in Bevy Y-up space (steer + spin).
     pub wheel_rotations: [Quat; 4],
+    /// Pure wheel spin rotation (non-steerable axles).
+    pub wheel_spin: Quat,
+    /// Combined steer * spin rotation (steerable axles).
+    pub wheel_steer_spin: Quat,
 }
 
-/// Compute exact Bevy Y-up transforms for every articulated part of `net`.
+/// Compute exact Bevy Y-up transforms for every articulated part of `net` using built-in
+/// `TANK_SPEC` pivots (see [`vehicle_part_transforms_for_spec`] for any data-driven vehicle).
 #[must_use]
 pub fn vehicle_part_transforms(net: &VehicleNetState) -> VehicleArticulationTransforms {
+    vehicle_part_transforms_inner(
+        net,
+        TANK_SPEC.turret_pivot_local,
+        TANK_SPEC.top_mg_pivot_offset,
+        true,
+    )
+}
+
+/// Compute exact Bevy Y-up transforms for every articulated part of `net` using any data-driven
+/// [`DynamicVehicleSpec`].
+#[must_use]
+pub fn vehicle_part_transforms_for_spec(
+    net: &VehicleNetState,
+    spec: &DynamicVehicleSpec,
+) -> VehicleArticulationTransforms {
+    vehicle_part_transforms_inner(
+        net,
+        spec.turret_pivot_local,
+        spec.top_mg_pivot_offset,
+        spec.turret_slew_deg_per_sec > 0.0,
+    )
+}
+
+fn vehicle_part_transforms_inner(
+    net: &VehicleNetState,
+    turret_pivot_local: glam::Vec3,
+    top_mg_pivot_offset: glam::Vec3,
+    has_turret: bool,
+) -> VehicleArticulationTransforms {
     let hull = Transform {
         translation: et_to_bevy_pos(net.origin),
         rotation: et_model_angles_to_bevy_quat(net.hull_angles),
@@ -47,7 +81,7 @@ pub fn vehicle_part_transforms(net: &VehicleNetState) -> VehicleArticulationTran
 
     let rel_turret_yaw = shortest_deg_delta(net.hull_angles.y, net.turret_yaw);
     let turret_local = Transform {
-        translation: et_to_bevy_pos(TANK_SPEC.turret_pivot_local),
+        translation: et_to_bevy_pos(turret_pivot_local),
         rotation: Quat::from_rotation_y(rel_turret_yaw.to_radians()),
         scale: Vec3::ONE,
     };
@@ -60,9 +94,14 @@ pub fn vehicle_part_transforms(net: &VehicleNetState) -> VehicleArticulationTran
         scale: Vec3::ONE,
     };
 
-    let rel_mg_yaw = shortest_deg_delta(net.turret_yaw, net.top_mg_yaw);
+    let mg_base_yaw = if has_turret {
+        net.turret_yaw
+    } else {
+        net.hull_angles.y
+    };
+    let rel_mg_yaw = shortest_deg_delta(mg_base_yaw, net.top_mg_yaw);
     let top_mg_local = Transform {
-        translation: et_to_bevy_pos(TANK_SPEC.top_mg_pivot_offset),
+        translation: et_to_bevy_pos(top_mg_pivot_offset),
         rotation: Quat::from_rotation_y(rel_mg_yaw.to_radians())
             * Quat::from_rotation_z((-net.top_mg_pitch).to_radians()),
         scale: Vec3::ONE,
@@ -79,6 +118,8 @@ pub fn vehicle_part_transforms(net: &VehicleNetState) -> VehicleArticulationTran
         barrel_local,
         top_mg_local,
         wheel_rotations,
+        wheel_spin: spin,
+        wheel_steer_spin: front_rot,
     }
 }
 
@@ -114,6 +155,176 @@ pub enum VehicleGlbLod {
 
 /// Hysteresis band (Quake units) preventing rapid LOD0 <-> LOD1 flicker at the switch boundary.
 pub const VEHICLE_LOD1_HYSTERESIS: f32 = 128.0;
+
+/// Resolved model asset selection for one `(VehicleDefinition, team_num, destroyed)` state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedVehicleRenderPaths {
+    /// Built-in stock Churchill / Opel Blitz multi-`.md3` pipeline when rendering `tank` or
+    /// `transport_truck`.
+    pub legacy_stock_type: Option<VehicleType>,
+    /// Explicit `.md3` hull path for custom `.md3` vehicles or `.md3` damaged wreck models.
+    pub custom_md3_hull: Option<String>,
+    /// Optional `.md3` turret path paired with [`Self::custom_md3_hull`].
+    pub custom_md3_turret: Option<String>,
+    /// Primary `.glb` LOD0 path (or damaged `.glb` path when `destroyed`).
+    pub glb_lod0: Option<String>,
+    /// Optional distant `.glb` LOD1 path (`None` when omitted or when showing a distinct
+    /// `damaged_model`).
+    pub glb_lod1: Option<String>,
+    /// `true` when switching between intact and destroyed changes model files (requiring a rig
+    /// respawn rather than a body-material tint swap).
+    pub distinct_damaged_model: bool,
+    /// `true` when team 1 vs team 2 uses distinct model files.
+    pub distinct_team_models: bool,
+}
+
+fn is_md3_path(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(".md3")
+}
+
+fn is_glb_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".glb") || lower.ends_with(".gltf")
+}
+
+/// Resolve the `.md3` / `.glb` render asset paths for any [`VehicleDefinition`], team, and
+/// intact/destroyed state.
+#[must_use]
+pub fn resolve_vehicle_render_paths(
+    def: &VehicleDefinition,
+    team_num: i32,
+    destroyed: bool,
+) -> ResolvedVehicleRenderPaths {
+    let is_axis = team_num == 1;
+    let legacy_stock_type = match def.name.as_str() {
+        "tank" => Some(VehicleType::Tank),
+        "transport_truck" => Some(VehicleType::TransportTruck),
+        _ => None,
+    };
+    let r = &def.render;
+    let distinct_damaged_model = r.damaged_model.is_some() || r.stock_damaged_axis.is_some();
+    let distinct_team_models = (r.stock_hull_axis.is_some()
+        && r.stock_hull_axis != r.stock_hull_allies)
+        || (r.stock_turret_axis.is_some() && r.stock_turret_axis != r.stock_turret_allies)
+        || (r.stock_damaged_axis.is_some() && r.stock_damaged_axis != r.damaged_model);
+
+    if legacy_stock_type.is_some() {
+        let glb_lod0 = is_glb_path(&r.model_lod0).then(|| r.model_lod0.clone());
+        let glb_lod1 = r
+            .model_lod1
+            .as_ref()
+            .filter(|p| is_glb_path(p) && *p != &r.model_lod0)
+            .cloned();
+        return ResolvedVehicleRenderPaths {
+            legacy_stock_type,
+            custom_md3_hull: None,
+            custom_md3_turret: None,
+            glb_lod0,
+            glb_lod1,
+            distinct_damaged_model,
+            distinct_team_models,
+        };
+    }
+
+    if destroyed {
+        let dmg_path = if is_axis {
+            r.stock_damaged_axis
+                .as_deref()
+                .or(r.damaged_model.as_deref())
+        } else {
+            r.damaged_model.as_deref()
+        };
+        if let Some(dmg) = dmg_path {
+            if is_md3_path(dmg) {
+                return ResolvedVehicleRenderPaths {
+                    legacy_stock_type: None,
+                    custom_md3_hull: Some(dmg.to_owned()),
+                    custom_md3_turret: None,
+                    glb_lod0: is_glb_path(&r.model_lod0).then(|| r.model_lod0.clone()),
+                    glb_lod1: None,
+                    distinct_damaged_model,
+                    distinct_team_models,
+                };
+            }
+            if is_glb_path(dmg) {
+                return ResolvedVehicleRenderPaths {
+                    legacy_stock_type: None,
+                    custom_md3_hull: None,
+                    custom_md3_turret: None,
+                    glb_lod0: Some(dmg.to_owned()),
+                    glb_lod1: None,
+                    distinct_damaged_model,
+                    distinct_team_models,
+                };
+            }
+        }
+    }
+
+    let team_hull = if is_axis {
+        r.stock_hull_axis
+            .as_deref()
+            .or(r.stock_hull_allies.as_deref())
+    } else {
+        r.stock_hull_allies.as_deref()
+    };
+    let team_turret = if is_axis {
+        r.stock_turret_axis
+            .as_deref()
+            .or(r.stock_turret_allies.as_deref())
+    } else {
+        r.stock_turret_allies.as_deref()
+    };
+
+    let custom_md3_hull = team_hull
+        .filter(|p| is_md3_path(p))
+        .or_else(|| is_md3_path(&r.model_lod0).then_some(r.model_lod0.as_str()))
+        .map(str::to_owned);
+    let custom_md3_turret = custom_md3_hull
+        .as_ref()
+        .and_then(|_| team_turret.filter(|p| is_md3_path(p)).map(str::to_owned));
+    let glb_lod0 = is_glb_path(&r.model_lod0).then(|| r.model_lod0.clone());
+    let glb_lod1 = r
+        .model_lod1
+        .as_ref()
+        .filter(|p| is_glb_path(p) && *p != &r.model_lod0)
+        .cloned();
+
+    ResolvedVehicleRenderPaths {
+        legacy_stock_type: None,
+        custom_md3_hull,
+        custom_md3_turret,
+        glb_lod0,
+        glb_lod1,
+        distinct_damaged_model,
+        distinct_team_models,
+    }
+}
+
+/// Resolve the `.glb` VFS path for `def` at `lod` and intact/destroyed state.
+#[must_use]
+pub fn vehicle_glb_path_for_def(
+    def: &VehicleDefinition,
+    lod: VehicleGlbLod,
+    destroyed: bool,
+) -> Option<&str> {
+    if destroyed
+        && let Some(dmg) = def.render.damaged_model.as_deref()
+        && is_glb_path(dmg)
+    {
+        return Some(dmg);
+    }
+    match lod {
+        VehicleGlbLod::Lod0 => {
+            is_glb_path(&def.render.model_lod0).then_some(&def.render.model_lod0)
+        }
+        VehicleGlbLod::Lod1 => def
+            .render
+            .model_lod1
+            .as_deref()
+            .filter(|p| is_glb_path(p))
+            .or_else(|| is_glb_path(&def.render.model_lod0).then_some(&def.render.model_lod0)),
+    }
+}
 
 /// Resolve the VFS path for `vtype` at `lod` from [`TANK_SPEC`] / [`TRANSPORT_TRUCK_SPEC`].
 #[must_use]

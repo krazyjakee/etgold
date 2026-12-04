@@ -16,6 +16,12 @@ Drop-in compatible with `crates/etgold-modkit/src/showcase/props.rs` (`house_spe
                Left (-X) windows at y=0; Right (+X) windows at y=-40.
 - Interior:    Wooden staircase (10 steps, 16u rise x 24u run) + walkable convex
                `col_wood_stairs` ramp hull + upper stairwell balustrade.
+               Ground floor: west parlour | east kitchen (partition x = -76..-68, door
+               y = -68..20) + waist-high stone hearth at x = 176..208, y = 24..96.
+               Upper floor: room A (front-west), room C (front-east, walls x = 76..84 and
+               y = 0..8 with doors y = -124..-36 and x = 92..180), landing B (rear-east).
+- Palette:     Concept-art cream plaster (`egypt_walls_sd/stucco02`), dark timber Fachwerk,
+               castle_c17 stone plinth + quoins, original red clay-tile roof (`_shared/`).
 
 Usage:
     blender --background --python maps/iron_valley/props/house/build.py -- \
@@ -45,6 +51,8 @@ sys.path.insert(0, str(REPO_ROOT / ".agents" / "skills" / "etgold-prop-pipeline"
 import blender_prop_lib as prop_lib  # noqa: E402
 
 PROP_NAME = PROP_DIR.name
+# Shared 100% original Iron Valley textures (pak0 has no red clay-tile roof).
+SHARED_TEX = PROP_DIR.parent / "_shared" / "textures"
 
 # ---------------------------------------------------------------------------
 # Master architectural dimensions (id Tech 3 Z-up, 32u = 1 m)
@@ -367,9 +375,12 @@ class MaterialMeshAccumulator:
         z_ridge: float,
         thickness: float,
         *,
-        units_per_tile: float = 112.0,
+        units_per_tile: float = 128.0,
     ) -> None:
-        """Create one roof slope prism extruded along X, cleanly mitered at Y = 0 so slopes never overlap."""
+        """Create one roof slope prism extruded along X, cleanly mitered at Y = 0 so slopes never overlap.
+
+        Tile courses run along X (U) and V decreases down-slope so the clay tiles' exposed lower
+        edges face the eaves."""
         z_ridge_bot = z_ridge - thickness / COS_PITCH
         y_eave_out = side * y_eave
         y_eave_bot = side * (y_eave - thickness * SIN_PITCH)
@@ -411,7 +422,7 @@ class MaterialMeshAccumulator:
                 lv = rel.dot(v_dir) * inv
                 lw = rel.dot(w_dir) * inv
                 if dw >= dv and dw >= du:
-                    loop[self.uv_layer].uv = (lu, lv)
+                    loop[self.uv_layer].uv = (lu, -lv)
                 elif dv >= du:
                     loop[self.uv_layer].uv = (lu, lw)
                 else:
@@ -516,11 +527,21 @@ RIGHT_OPENINGS = [
 ]
 
 
-def create_materials(manifest: dict[str, dict]) -> dict[str, bpy.types.Material]:
+def create_roof_material(*, lod1: bool) -> bpy.types.Material:
+    """Original red clay-tile roof (LOD1 drops the normal map to stay small)."""
+    return prop_lib.make_original_material(
+        "iv_clay_roof",
+        SHARED_TEX / "clay_roof_albedo.jpg",
+        normal_path=None if lod1 else SHARED_TEX / "clay_roof_n.jpg",
+        roughness=0.82,
+    )
+
+
+def create_materials(manifest: dict[str, dict], *, lod1: bool = False) -> dict[str, bpy.types.Material]:
     return {
         "plaster": prop_lib.make_vfs_material(
-            "textures/town_wall/town_c61a",
-            fallback_srgb=(0.2657, 0.2501, 0.2285),
+            "textures/egypt_walls_sd/stucco02",
+            fallback_srgb=(0.5579, 0.5082, 0.4503),
             roughness=0.92,
             metallic=0.0,
             preview_manifest=manifest,
@@ -532,13 +553,7 @@ def create_materials(manifest: dict[str, dict]) -> dict[str, bpy.types.Material]
             metallic=0.0,
             preview_manifest=manifest,
         ),
-        "roof": prop_lib.make_vfs_material(
-            "textures/town_roof/roof_c02",
-            fallback_srgb=(0.222, 0.229, 0.2245),
-            roughness=0.85,
-            metallic=0.0,
-            preview_manifest=manifest,
-        ),
+        "roof": create_roof_material(lod1=lod1),
         "timber": prop_lib.make_vfs_material(
             "textures/town_wood/wood_c01",
             fallback_srgb=(0.1924, 0.1764, 0.1767),
@@ -929,7 +944,7 @@ def build_roof_and_chimney(
             EAVE_Z,
             RIDGE_Z,
             roof_th,
-            units_per_tile=112.0,
+            units_per_tile=128.0,
         )
 
     # Ridge cap tiles along apex (spans exact -248..+248, overhanging roof slope ends by 0.6u)
@@ -1111,12 +1126,83 @@ def build_interior_floors_and_stairs(
         by += 20.0
 
 
+# ---------------------------------------------------------------------------
+# Interior partitions (fightable room layout)
+# Each partition: (name, along_x, t0, t1, u0, u1, z0, z1, doors[(center_u, clear_w, clear_h)])
+# ---------------------------------------------------------------------------
+PART_T = 8.0
+INTERIOR_DOOR_W = 88.0
+INTERIOR_DOOR_H = 112.0
+PARTITIONS = [
+    # Ground floor: west parlour (stair foot) | east kitchen, wall along Y at x = -76..-68
+    ("ground_mid", False, -76.0, -68.0, IY0, STAIR_SY0 - 2.0, FLOOR0_Z, FLOOR1_Z - SLAB_T,
+     [(-24.0, INTERIOR_DOOR_W, INTERIOR_DOOR_H)]),
+    # Upper floor: front-west room A | front-east room C, wall along Y at x = 76..84
+    ("upper_ac", False, 76.0, 84.0, IY0, 0.0, FLOOR1_Z, CEIL_Z,
+     [(-80.0, INTERIOR_DOOR_W, INTERIOR_DOOR_H)]),
+    # Upper floor: front-east room C | rear-east landing B, wall along X at y = 0..8
+    ("upper_cb", True, 0.0, 8.0, 76.0, IX1, FLOOR1_Z, CEIL_Z,
+     [(136.0, INTERIOR_DOOR_W, INTERIOR_DOOR_H)]),
+]
+
+# Ground-floor kitchen hearth (waist-high stone cover against the +X wall)
+HEARTH = (IX1 - 32.0, IX1, 24.0, 96.0, FLOOR0_Z, FLOOR0_Z + 56.0)
+
+
+def build_interior_partitions(
+    acc_plaster: MaterialMeshAccumulator,
+    acc_timber: MaterialMeshAccumulator,
+    acc_stone: MaterialMeshAccumulator,
+    *,
+    collision: bool,
+) -> None:
+    """Plaster partition walls with timber-cased doorways (clear >= 88 x 112) + convex col boxes."""
+    for name, along_x, t0, t1, u0, u1, z0, z1, doors in PARTITIONS:
+        holes = [(cu - 0.5 * w, cu + 0.5 * w, z0, z0 + h) for cu, w, h in doors]
+        for ra, rb, rza, rzb in decompose_wall_segments(u0, u1, z0, z1, holes):
+            acc_plaster.add_box(*wall_box_coords(along_x, ra, rb, t0, t1, rza, rzb), units_per_tile=128.0)
+        if collision:
+            for idx, (ca, cb, cza, czb) in enumerate(decompose_wall_segments(u0, u1, z0, z1, holes)):
+                x0, x1, y0, y1, zz0, zz1 = wall_box_coords(along_x, ca, cb, t0, t1, cza, czb)
+                prop_lib.add_col_box(
+                    f"part_{name}_{idx:02d}",
+                    (0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.5 * (zz0 + zz1)),
+                    (abs(x1 - x0), abs(y1 - y0), abs(zz1 - zz0)),
+                    surface="",
+                )
+        # Timber door casings (outside the clear opening) + lintels on both faces
+        for cu, w, h in doors:
+            a, b = cu - 0.5 * w, cu + 0.5 * w
+            for fa, fb in ((t0 - 2.0, t0), (t1, t1 + 2.0)):
+                for pa, pb in ((a - 7.0, a), (b, b + 7.0)):
+                    acc_timber.add_box(*wall_box_coords(along_x, pa, pb, fa, fb, z0, z0 + h), units_per_tile=96.0)
+                acc_timber.add_box(
+                    *wall_box_coords(along_x, a - 7.0, b + 7.0, fa, fb, z0 + h, z0 + h + 9.0),
+                    units_per_tile=96.0,
+                    rot90=True,
+                )
+            # Thin plank threshold
+            acc_timber.add_box(*wall_box_coords(along_x, a, b, t0, t1, z0, z0 + 0.8), units_per_tile=96.0)
+
+    # Stone kitchen hearth with a timber mantel shelf (cover mass)
+    hx0, hx1, hy0, hy1, hz0, hz1 = HEARTH
+    acc_stone.add_box(hx0, hx1, hy0, hy1, hz0, hz1, bevel_width=1.0, units_per_tile=96.0)
+    acc_timber.add_box(hx0 - 4.0, hx1, hy0 - 4.0, hy1 + 4.0, hz1, hz1 + 5.0, units_per_tile=96.0, rot90=True)
+    if collision:
+        prop_lib.add_col_box(
+            "hearth",
+            (0.5 * (hx0 + hx1) - 2.0, 0.5 * (hy0 + hy1), 0.5 * (hz0 + hz1 + 5.0)),
+            (hx1 - hx0 + 4.0, hy1 - hy0 + 8.0, hz1 + 5.0 - hz0),
+            surface="",
+        )
+
+
 def build_house_lod0(manifest: dict[str, dict]) -> None:
     """Build complete detailed LOD0 enterable half-timbered house + convex col_* collision hulls."""
     mats = create_materials(manifest)
     acc_plaster = MaterialMeshAccumulator("house_plaster_walls", mats["plaster"])
     acc_stone = MaterialMeshAccumulator("house_stone_plinth", mats["stone"])
-    acc_roof = MaterialMeshAccumulator("house_roof_slate", mats["roof"])
+    acc_roof = MaterialMeshAccumulator("house_roof_tiles", mats["roof"])
     acc_timber = MaterialMeshAccumulator("house_timber_framing", mats["timber"])
     acc_trim = MaterialMeshAccumulator("house_wood_trim", mats["trim"])
     acc_floor = MaterialMeshAccumulator("house_floor_planks", mats["floor"])
@@ -1267,6 +1353,7 @@ def build_house_lod0(manifest: dict[str, dict]) -> None:
 
     # 6. Interior floors, joists, wooden staircase, and stairwell balustrade
     build_interior_floors_and_stairs(acc_floor, acc_timber, acc_trim)
+    build_interior_partitions(acc_plaster, acc_timber, acc_stone, collision=True)
 
     # 7. Remaining convex collision hulls (floors, stairs ramp, roof attic prism, chimney)
     # Ground floor slab
@@ -1332,7 +1419,7 @@ def build_house_lod0(manifest: dict[str, dict]) -> None:
 
 def build_house_lod1(manifest: dict[str, dict]) -> None:
     """Build closed exterior shell LOD1 with zero collision nodes (~20-35% of LOD0 triangles)."""
-    mats = create_materials(manifest)
+    mats = create_materials(manifest, lod1=True)
     acc_plaster = MaterialMeshAccumulator("house_lod1_plaster", mats["plaster"])
     acc_stone = MaterialMeshAccumulator("house_lod1_stone", mats["stone"])
     acc_roof = MaterialMeshAccumulator("house_lod1_roof", mats["roof"])

@@ -3163,6 +3163,7 @@ dependencies = [
  "etgold-bsp",
  "glam 0.33.12",
  "serde",
+ "toml",
  "tracing",
 ]
 

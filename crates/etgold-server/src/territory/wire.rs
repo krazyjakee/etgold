@@ -1,6 +1,6 @@
 //! Protocol 84 / `EtGoldNative` reserved configstring wire encoding and `.egw` conversion.
 
-use etgold_bsp::EgwTerritoryRegion;
+use etgold_bsp::{EgwTerritoryRegion, MAX_EGW_TERRITORIES};
 use glam::Vec3;
 
 use super::engine::TerritoryEngine;
@@ -14,6 +14,11 @@ use super::{
     TERRITORY_WIRE_VERSION, TerritoryMode,
 };
 use crate::interest::EntityTeam;
+
+/// Extended region wire flag (optional 16th region-record field, appended after the 15 legacy
+/// fields so older decoders ignore it): the region is disabled for this round because the
+/// server population is below its `min_players` (small-population layout).
+pub const REGION_EXT_FLAG_INACTIVE: u8 = 1 << 0;
 
 /// Default minimum interval (ms) between smooth capture-progress / ticket-bleed configstring
 /// flushes (~4 Hz) when no discrete territory event occurred.
@@ -204,9 +209,14 @@ impl TerritoryEngine {
         let center = region.center();
         let half = region.half_extents_xy();
         let (pa, pl, pt) = region.point_ownership_counts();
+        let ext_flags = if region.active {
+            0
+        } else {
+            REGION_EXT_FLAG_INACTIVE
+        };
 
         format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             region.index,
             sanitize_wire_field(&region.id, 32),
             sanitize_wire_field(&region.name, 40),
@@ -222,6 +232,7 @@ impl TerritoryEngine {
             pa,
             pl,
             pt,
+            ext_flags,
         )
     }
 }
@@ -246,6 +257,61 @@ pub const fn team_from_wire(code: u8) -> EntityTeam {
         1 => EntityTeam::Axis,
         2 => EntityTeam::Allies,
         _ => EntityTeam::Neutral,
+    }
+}
+
+/// Region ownership as seen on the territory wire (decoded from [`CS_TERRITORY_REGIONS_BASE`]),
+/// for game hosts that only see configstrings (vehicle pads, objectives).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerritoryWireRegion {
+    /// Region identifier (`region_id`, sanitized to 32 chars).
+    pub id: String,
+    /// Current owner.
+    pub owner: EntityTeam,
+    /// `false` when disabled by the small-population layout ([`REGION_EXT_FLAG_INACTIVE`]).
+    pub active: bool,
+}
+
+/// Decode region ids, owners and active flags from the territory region configstrings.
+///
+/// `get_configstring` is queried for `CS_TERRITORY_REGIONS_BASE..+MAX_TERRITORY_REGION_SLOTS`.
+/// Malformed records are skipped; `out` is cleared first and holds at most
+/// [`MAX_EGW_TERRITORIES`] entries.
+pub fn decode_wire_regions(
+    mut get_configstring: impl FnMut(u16) -> String,
+    out: &mut Vec<TerritoryWireRegion>,
+) {
+    out.clear();
+    for slot in 0..MAX_TERRITORY_REGION_SLOTS {
+        let raw = get_configstring(CS_TERRITORY_REGIONS_BASE + slot as u16);
+        for record in raw.split('|') {
+            if out.len() >= MAX_EGW_TERRITORIES {
+                return;
+            }
+            let mut parts = record.split(',');
+            let (Some(_index), Some(id), Some(_name), Some(owner)) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let id = id.trim();
+            let Ok(owner) = owner.trim().parse::<u8>() else {
+                continue;
+            };
+            if id.is_empty() {
+                continue;
+            }
+            // Fields 5..=15 are legacy; field 16 (optional) carries the extended flags.
+            let ext = parts
+                .nth(11)
+                .and_then(|s| s.trim().parse::<u8>().ok())
+                .unwrap_or(0);
+            out.push(TerritoryWireRegion {
+                id: id.to_owned(),
+                owner: team_from_wire(owner),
+                active: ext & REGION_EXT_FLAG_INACTIVE == 0,
+            });
+        }
     }
 }
 

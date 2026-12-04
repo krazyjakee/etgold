@@ -6,9 +6,13 @@
 //! copied into the pack, and the build never reads them (see `showcase/stock.rs`).
 
 mod audio_script;
+mod compounds;
 mod dressing;
+mod fieldcraft;
 mod map_brushes;
+mod objectives;
 mod props;
+mod river;
 mod scatter;
 mod spawns;
 mod stock;
@@ -28,9 +32,14 @@ use etgold_physics::{SURF_GRASS, SURF_GRAVEL};
 use glam::Vec2;
 
 use self::audio_script::{SPEAKER_SCRIPT_PATH, build_speaker_script};
+use self::map_brushes::{
+    BRIDGE_DECK, BRIDGE_STONE, FIELD_WALL, fmt_axis, fmt_f, push_ground_wall, push_obb_brush,
+};
 use self::props::PropKind;
 use self::scatter::Scattered;
-use self::spawns::{Layout, build_map_source};
+use self::spawns::{
+    CAPTURE_SITES, Layout, TERRITORIES, build_map_source, origin_str, push_entity, territory_bounds,
+};
 use self::terrain::{GRID_N, Terrain};
 use crate::ModkitError;
 use crate::vehicles::build_all_vehicle_glbs;
@@ -94,7 +103,12 @@ pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld
     build_map_source(t, &mut layout);
     let scattered = scatter::scatter(t, &layout.keep_out);
     let mut instances = build_instances(t, &scattered);
-    instances.extend(dressing::stock_dressing(t, &layout.keep_out));
+    instances.extend(dressing::stock_dressing(
+        t,
+        &layout.keep_out,
+        &layout.gameplay,
+    ));
+    instances.extend(river::bridge_cover_instances(t));
     tracing::info!(
         plots = t.plots.len(),
         scattered = scattered.len(),
@@ -107,6 +121,11 @@ pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld
     let prop_glbs = props::load_prop_glbs(pack_dir)?;
     let mut model_sources: BTreeMap<String, Vec<u8>> = prop_glbs.iter().cloned().collect();
     model_sources.extend(stock::collision_sources()?);
+    // Capture-site compound cover pieces + furnished interiors (generated `cmp_*` models).
+    let compound_glbs = compounds::generated_glbs()?;
+    model_sources.extend(compound_glbs.iter().cloned());
+    instances.extend(compounds::compound_instances(t, &prop_glbs));
+    clear_clutter_around_mg42s(&mut instances, &layout.gameplay);
 
     let layer_names: Vec<String> = textures::LAYERS
         .iter()
@@ -171,11 +190,13 @@ pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld
         trenchbroom_map: Some(layout.map_source),
         heightfields: tiles,
         instances,
+        // Afternoon sun matching the sky shader's `q3map_sun 1 .95 .9 200 210 28` (sun in the
+        // south-south-west, 28° up) breaking through the clouds, with a cool sky ambient.
         sun: EgwSunLight {
-            direction: [0.55, -0.48, -0.68],
-            color: [1.0, 0.96, 0.88],
-            intensity: 4.3,
-            ambient: [0.46, 0.49, 0.54],
+            direction: [0.765, 0.441, -0.469],
+            color: [1.0, 0.95, 0.9],
+            intensity: 4.2,
+            ambient: [0.46, 0.5, 0.57],
         },
         command_map: Some(EgwCommandMap {
             image_path: COMMAND_MAP_PATH.to_owned(),
@@ -191,6 +212,31 @@ pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld
     };
 
     let mut compiled = compile_world(&input)?;
+    // Play-area bounds (`egw_bounds_*` worldspawn keys, mode `both`): a 10 s
+    // return-to-battlefield timer outside the playable rectangle inside the mountain rim, and
+    // hard clip walls 1,024u further out, so nobody walks the rim crest to the world edge.
+    let (play_lo, play_hi) = objectives::play_area();
+    let wall_lim = Vec2::splat(IRON_VALLEY_HALF_EXTENT - 256.0);
+    let mut resolved = crate::bounds::apply_world_bounds(
+        &mut compiled.manifest,
+        &crate::manifest::WorldBoundsConfig {
+            mode: crate::manifest::WorldBoundsMode::ClipWall,
+            inset: 0.0,
+            return_timeout_secs: 10.0,
+            mins_xy: Some((play_lo - 1_024.0).max(-wall_lim).to_array()),
+            maxs_xy: Some((play_hi + 1_024.0).min(wall_lim).to_array()),
+            wall_height_min: None,
+            wall_height_max: None,
+        },
+    )?;
+    resolved.mode = crate::manifest::WorldBoundsMode::Both;
+    resolved.playable_mins_xy = play_lo.to_array();
+    resolved.playable_maxs_xy = play_hi.to_array();
+    compiled.manifest.entity_string =
+        crate::bounds::inject_worldspawn_bounds_keys(&compiled.manifest.entity_string, &resolved);
+    compiled
+        .refresh_manifest_toml()
+        .map_err(|e| format!("re-serialize Iron Valley manifest: {e}"))?;
     compiled.extra_files.push((
         "scripts/iron_valley.arena".to_owned(),
         IRON_VALLEY_ARENA_SCRIPT.as_bytes().to_vec(),
@@ -207,7 +253,15 @@ pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld
             .extra_files
             .push((bundle.lod1_path, bundle.lod1_bytes));
     }
+    // Pack-shipped custom vehicles (`vehicles/light_car.vehicle.toml` + its `.glb` LODs).
+    compiled
+        .extra_files
+        .extend(crate::vehicles::iron_valley_vehicle_files(pack_dir)?);
     compiled.extra_files.extend(prop_glbs);
+    compiled.extra_files.extend(compound_glbs);
+    compiled
+        .extra_files
+        .extend(river::bridge_objective_glbs(t)?);
     compiled.extra_files.extend(splats);
     compiled
         .extra_files
@@ -217,6 +271,42 @@ pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld
         textures::build_command_map(t, &scattered),
     ));
     Ok(compiled)
+}
+
+/// Drop loose clutter (crates, drums, barrels, cargo, generated compound pieces) that the
+/// independent dressing passes dropped onto an MG42 emplacement: the gun and its gunner need a
+/// clear tripod footprint, and a muzzle buried in a crate's hull would stop every round.
+fn clear_clutter_around_mg42s(instances: &mut Vec<EgwInstance>, plan: &objectives::GameplayPlan) {
+    const CLEAR_RADIUS: f32 = 64.0;
+    const CLUTTER: [&str; 8] = [
+        "supply_crate",
+        "fuel_drum",
+        "barrel_a",
+        "tarp_cargo_stack",
+        "timber_log_pile",
+        "spool",
+        "haystack",
+        "/cmp_",
+    ];
+    let before = instances.len();
+    instances.retain(|inst| {
+        let path = inst.model_path.as_str();
+        if !CLUTTER.iter().any(|c| path.contains(c)) {
+            return true;
+        }
+        let p = Vec2::new(inst.origin[0], inst.origin[1]);
+        !plan
+            .mg42s
+            .iter()
+            .any(|m| (m.pos - p).length() < CLEAR_RADIUS)
+    });
+    let removed = before - instances.len();
+    if removed > 0 {
+        tracing::debug!(
+            removed,
+            "iron_valley: cleared clutter from MG42 emplacements"
+        );
+    }
 }
 
 const IRON_VALLEY_GRASS_TOML: &str = include_str!("../../../maps/iron_valley/grass.toml");
@@ -310,7 +400,12 @@ fn round1(v: f32) -> f32 {
 
 fn build_instances(t: &Terrain, scattered: &[Scattered]) -> Vec<EgwInstance> {
     let mut out = Vec::with_capacity(t.plots.len() + scattered.len());
-    for plot in t.plots.iter().filter(|p| p.kind.stock_model().is_none()) {
+    // The Radar Hill dish is drawn by its `egw_objective` (intact / destroyed models).
+    for plot in t
+        .plots
+        .iter()
+        .filter(|p| p.kind.stock_model().is_none() && p.kind != PropKind::RadarDishLarge)
+    {
         let occluder = plot.kind.is_building();
         out.push(EgwInstance {
             model_path: plot.kind.path(),
@@ -343,7 +438,9 @@ fn build_instances(t: &Terrain, scattered: &[Scattered]) -> Vec<EgwInstance> {
             angles_deg: s.angles,
             scale: s.scale,
             hlod_cluster: None,
-            gameplay_occluder: rock && s.scale >= 1.35,
+            // Hedgerows are opaque sight blockers.
+            gameplay_occluder: (rock && s.scale >= 1.35)
+                || matches!(s.kind, PropKind::Hedgerow | PropKind::HedgerowGap),
             portal_area: -1,
             lod_models: prop_lods(s.kind, near_lod_dist),
         });
