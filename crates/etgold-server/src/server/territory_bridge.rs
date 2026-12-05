@@ -1,6 +1,8 @@
 mod commands;
 mod fireteam;
 
+pub(super) use fireteam::AUTO_SQUAD_INTERVAL_MS;
+
 use etgold_bsp::EgwManifest;
 use etgold_cvar::CmdArgs;
 use etgold_net::PlayerState;

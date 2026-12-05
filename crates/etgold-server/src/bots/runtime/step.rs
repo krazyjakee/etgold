@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use super::BotRuntime;
 use super::observation::{BotPlayerObservation, BotStepAction, BotWorldContext};
-use crate::territory::TerritoryEngine;
+use crate::territory::{ExpandedFireteamManager, TerritoryEngine};
 
 impl BotRuntime {
     pub(super) fn step_single_bot(
@@ -17,6 +17,7 @@ impl BotRuntime {
         ctx: &BotWorldContext<'_>,
         player_by_slot: &HashMap<usize, usize>,
         territory_engine: Option<&TerritoryEngine>,
+        fireteams: Option<&ExpandedFireteamManager>,
     ) -> Option<BotStepAction> {
         {
             let brain = self.brains.entry(slot).or_default();
@@ -55,6 +56,6 @@ impl BotRuntime {
             return Some(self.step_seated_vehicle_bot(slot, obs, seat, vehicle, ctx));
         }
 
-        self.step_foot_bot(slot, obs, ctx, player_by_slot, territory_engine)
+        self.step_foot_bot(slot, obs, ctx, player_by_slot, territory_engine, fireteams)
     }
 }

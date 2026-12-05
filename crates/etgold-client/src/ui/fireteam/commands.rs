@@ -237,6 +237,8 @@ pub fn handle_fireteam_system(
                         fireteam_message_menus(state, &fireteams, &ui.selected, alt)
                     {
                         qm.open_dynamic(menus, FT_MSG_MENU);
+                    } else if let Some(menus) = fireteam_admin_menus(state, &fireteams, alt) {
+                        qm.open_dynamic(menus, FT_ADMIN_MENU);
                     }
                 } else if let Some(menus) = fireteam_admin_menus(state, &fireteams, alt) {
                     qm.open_dynamic(menus, FT_ADMIN_MENU);

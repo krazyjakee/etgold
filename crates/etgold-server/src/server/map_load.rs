@@ -225,12 +225,18 @@ impl super::DedicatedServer {
         self.demo_buffer.clear();
         self.callvote.reset(&mut self.state);
         self.territory_engine = None;
+        self.standalone_fireteams.clear();
+        self.fireteam_opted_out.clear();
+        self.last_auto_squad_ms = 0;
         self.territory_manifest = None;
         self.territory_last_input.clear();
         self.territory_selected_spawns.clear();
         self.territory_intermission = false;
         self.territory_match_started = false;
         self.territory_intermission_ready.clear();
+        self.standalone_fireteams.clear();
+        self.fireteam_opted_out.clear();
+        self.last_auto_squad_ms = 0;
         self.state.clear_territory_client_syncs();
         self.state.pending_territory_host_events.clear();
         self.world_bounds.set_policy(None);
@@ -573,6 +579,9 @@ impl super::DedicatedServer {
         self.territory_intermission = false;
         self.territory_match_started = false;
         self.territory_intermission_ready.clear();
+        self.standalone_fireteams.clear();
+        self.fireteam_opted_out.clear();
+        self.last_auto_squad_ms = 0;
         self.state.clear_territory_client_syncs();
         self.state.pending_territory_host_events.clear();
         self.world_bounds.reset();
@@ -580,6 +589,8 @@ impl super::DedicatedServer {
             let map_name = self.state.world.map_name.clone();
             self.territory_engine = None;
             self.init_territory_engine_if_applicable(Some(&manifest), &map_name);
+        } else if self.native_fireteams_enabled() {
+            self.publish_fireteam_configstrings();
         }
         if self.native_bots_enabled() {
             self.bot_runtime.on_map_restart();

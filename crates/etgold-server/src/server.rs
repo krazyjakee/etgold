@@ -13,7 +13,7 @@ mod territory_bridge;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -54,7 +54,9 @@ use crate::map_load_cache::{DiscoverableMapsCache, InfoBroadcastCoalescer};
 use crate::master::{MasterManager, OobQueryLimiter, RconGuard};
 use crate::pure::{DownloadRateLimiter, PureManifest};
 use crate::quicdl::{QuicDlPlayer, ServerQuicDlPolicy};
-use crate::territory::{PlayerPresence, TerritoryEngine, TerritorySpawnChoice};
+use crate::territory::{
+    ExpandedFireteamManager, PlayerPresence, TerritoryEngine, TerritorySpawnChoice,
+};
 use crate::vehicles::{LoadedVehicleDefs, NativeVehicleGameHost};
 use crate::vote::CallVoteManager;
 use crate::world::ServerWorld;
@@ -148,6 +150,13 @@ pub struct DedicatedServer {
     interest_engine: InterestEngine,
     callvote: CallVoteManager,
     territory_engine: Option<TerritoryEngine>,
+    /// Standalone fireteam manager used on Native maps without an active Territory engine.
+    standalone_fireteams: ExpandedFireteamManager,
+    /// Human client slots that explicitly left/disbanded their squad and should not be auto-added
+    /// until they join/create a fireteam or switch teams.
+    fireteam_opted_out: HashSet<usize>,
+    /// Level timestamp of the last periodic human+bot auto-squad pass.
+    last_auto_squad_ms: i32,
     territory_manifest: Option<EgwManifest>,
     territory_last_input: HashMap<usize, (i32, [i32; 3])>,
     territory_selected_spawns: HashMap<usize, TerritorySpawnChoice>,
@@ -386,6 +395,9 @@ impl DedicatedServer {
             interest_engine: InterestEngine::new(DEFAULT_CELL_SIZE, interest_threads),
             callvote: CallVoteManager::default(),
             territory_engine: None,
+            standalone_fireteams: ExpandedFireteamManager::new(),
+            fireteam_opted_out: HashSet::new(),
+            last_auto_squad_ms: 0,
             territory_manifest: None,
             territory_last_input: HashMap::new(),
             territory_selected_spawns: HashMap::new(),

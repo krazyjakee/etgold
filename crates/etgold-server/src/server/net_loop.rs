@@ -65,8 +65,9 @@ impl super::DedicatedServer {
         self.territory_intermission_ready.remove(&slot_idx);
         self.state.remove_territory_client_sync(slot_idx as i32);
         self.world_bounds.forget_player(slot_idx as i32);
-        if let Some(engine) = self.territory_engine.as_mut() {
-            let _ = engine.fireteams.leave_fireteam(slot_idx as i32);
+        self.fireteam_opted_out.remove(&slot_idx);
+        if self.native_fireteams_enabled() {
+            let _ = self.active_fireteams_mut().leave_fireteam(slot_idx as i32);
             self.publish_fireteam_configstrings();
         }
         self.suspicion.remove_client(slot_idx as i32);

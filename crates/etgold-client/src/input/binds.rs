@@ -627,6 +627,7 @@ impl KeyBindTable {
         table.bind(InputKey::Key(KeyCode::ControlRight), "+topshots");
         table.bind(InputKey::Key(KeyCode::KeyO), "+objectives");
         table.bind(InputKey::Key(KeyCode::KeyZ), "mp_fireteammsg");
+        table.bind(InputKey::Key(KeyCode::KeyK), "mp_fireteamadmin");
         table.bind(InputKey::Key(KeyCode::KeyP), "classmenu");
         table.bind(InputKey::Key(KeyCode::KeyJ), "teammenu");
         table.bind(InputKey::Key(KeyCode::KeyH), "dropobj");
@@ -978,6 +979,7 @@ mod tests {
             ("RIGHTCTRL", "+topshots"),
             ("o", "+objectives"),
             ("z", "mp_fireteammsg"),
+            ("k", "mp_fireteamadmin"),
             ("F4", "notready"),
         ] {
             assert_eq!(table.get_by_name(key), Some(command), "{key}");
