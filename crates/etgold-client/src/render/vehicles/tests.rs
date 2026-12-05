@@ -8,7 +8,7 @@ use etgold_physics::{
 
 use super::articulation::*;
 use super::assets::*;
-use super::fx::etgfx_effect_name_candidates;
+use super::fx::{etgfx_effect_name_candidates, resolve_top_mg_tracer_start};
 use super::spawn::*;
 use crate::bridge::world::LiveEntity;
 use crate::hardware_profile::HardwareTier;
@@ -766,4 +766,63 @@ fn seated_crew_sit_on_the_drawn_hull_seat_whatever_their_own_origin() {
         "{on_hull} vs {expected}"
     );
     assert!(seat_translation_on_hull(&drawn, spec, 200).is_none());
+}
+
+#[test]
+fn first_person_top_mg_tracer_uses_viewmodel_muzzle_and_clamps_point_blank() {
+    let eye = Vec3::new(0.0, 128.0, 0.0);
+    let fp_muzzle = Vec3::new(112.0, 110.0, 9.0);
+    let world_muzzle = Vec3::new(18.0, 96.0, 0.0);
+    let far_impact = Vec3::new(600.0, 128.0, 0.0);
+    let close_impact = Vec3::new(40.0, 128.0, 0.0);
+    let anchors = crate::render::weapons::MuzzleAnchors {
+        first_person: Some((3, fp_muzzle, Vec3::X)),
+        ..Default::default()
+    };
+
+    // Normal first-person shot starts at the viewmodel `tag_flash` anchor.
+    let fp_start = resolve_top_mg_tracer_start(
+        true,
+        3,
+        Some(&anchors),
+        Some(eye),
+        world_muzzle,
+        far_impact,
+    );
+    assert_eq!(fp_start, fp_muzzle);
+
+    // Point-blank shot closer than the uncompressed viewmodel muzzle stays on the
+    // `eye -> fp_muzzle` screen ray and strictly in front of the impact.
+    let close_start = resolve_top_mg_tracer_start(
+        true,
+        3,
+        Some(&anchors),
+        Some(eye),
+        world_muzzle,
+        close_impact,
+    );
+    assert!(
+        close_start.x < close_impact.x,
+        "point-blank tracer must start ahead of impact: {close_start} vs {close_impact}"
+    );
+    let ray_a = (fp_muzzle - eye).normalize();
+    let ray_b = (close_start - eye).normalize();
+    assert!(
+        ray_a.dot(ray_b) > 0.9999,
+        "clamped start must lie on the exact barrel-tip screen ray: {ray_a} vs {ray_b}"
+    );
+
+    // Third-person, other client, or hidden viewmodel (`cg_drawGun 0`) falls back to world muzzle.
+    assert_eq!(
+        resolve_top_mg_tracer_start(false, 3, Some(&anchors), Some(eye), world_muzzle, far_impact),
+        world_muzzle
+    );
+    assert_eq!(
+        resolve_top_mg_tracer_start(true, 4, Some(&anchors), Some(eye), world_muzzle, far_impact),
+        world_muzzle
+    );
+    assert_eq!(
+        resolve_top_mg_tracer_start(true, 3, None, Some(eye), world_muzzle, far_impact),
+        world_muzzle
+    );
 }

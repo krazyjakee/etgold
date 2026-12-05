@@ -15,7 +15,7 @@ use crate::render::weapons::{
 };
 
 /// Uniform scale toward the eye applied to the viewmodel (depth compression).
-pub(super) const VIEWMODEL_DEPTH_SCALE: f32 = 0.125;
+pub(crate) const VIEWMODEL_DEPTH_SCALE: f32 = 0.125;
 /// Live camera near plane: ET's `r_znear` (3 units) under [`VIEWMODEL_DEPTH_SCALE`].
 pub const LIVE_CAMERA_NEAR: f32 = 3.0 * VIEWMODEL_DEPTH_SCALE;
 

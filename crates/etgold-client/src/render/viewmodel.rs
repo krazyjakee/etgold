@@ -20,6 +20,7 @@ mod sync;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use assets::VIEWMODEL_DEPTH_SCALE;
 pub use assets::{LIVE_CAMERA_NEAR, ViewModelRig, ViewModelScratch};
 pub use pose::{flash_scale, flash_scale_with_old, is_set_mortar, mounted_tank_uses_browning};
 pub use sync::sync_viewmodel_system;
