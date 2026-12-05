@@ -1,14 +1,22 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+	Hardened Runtime exceptions for ETGold's direct-download macOS bundle.
+	App Sandbox is intentionally OFF so ETGold can read user-supplied
+	Wolfenstein: Enemy Territory .pk3 directories (e.g., ~/Library/Application
+	Support/etlegacy) and self-update ETGold.app in place.
+
+	Do NOT add restricted/provisioning-profile-backed entitlements here (such as
+	keychain-access-groups, com.apple.application-identifier, aps-environment,
+	or com.apple.developer.*): ETGold is signed directly with Developer ID +
+	Hardened Runtime without Contents/embedded.provisionprofile (unlike apps
+	using Xcode/Fastlane provisioning profiles), so macOS AMFI kills any bundle
+	carrying a restricted entitlement before main() runs (Code=-413).
+	App Sandbox keys (such as com.apple.security.network.client) are also
+	omitted because networking needs no entitlement outside the sandbox.
+-->
 <plist version="1.0">
 <dict>
-	<key>keychain-access-groups</key>
-	<array/>
-	<!-- App Sandbox is intentionally OFF for direct-download DMG distribution
-	     so ETGold can read user-supplied Wolfenstein: Enemy Territory .pk3
-	     directories (e.g., ~/Library/Application Support/etlegacy). -->
-	<key>com.apple.security.network.client</key>
-	<true/>
 	<key>com.apple.security.cs.allow-jit</key>
 	<true/>
 	<key>com.apple.security.cs.disable-library-validation</key>

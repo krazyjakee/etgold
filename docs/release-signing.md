@@ -28,12 +28,12 @@ Implemented via `crates/etgold-client/build.rs`, `dist/windows/etgold.iss`, `dis
 ## macOS — Developer ID, Styled DMG & Notarization
 
 Implemented via `dist/sign-macos.sh`, `dist/macos/Release.entitlements`, and `dist/macos/dmg-background.png`:
-1. Builds `ETGold.app` with `ETGold.icns`, full `Info.plist` metadata (including `CFBundleURLTypes` for `et://`), `LICENSE`, `OFL.txt`, `THIRD_PARTY_LICENSES.md`, `CHANGELOG.md`, `QUICKSTART.md`, and `manual.html`, validated with `plutil -lint`.
-2. Signs `ETGold.app` with `Developer ID Application`, `--options runtime`, and `--timestamp`.
-3. Notarizes and staples `ETGold.app` itself, then zips it with `ditto -c -k --keepParent` (no resource forks, extended attributes or links) as `etgold-macos-<arch>.zip`, re-verifying the unzipped bundle (`codesign`, `stapler validate`, `spctl`, `TeamIdentifier`) — the archive the in-app updater swaps in place.
+1. Builds `ETGold.app` with `ETGold.icns`, full `Info.plist` metadata (including `CFBundleURLTypes` for `et://`), `LICENSE`, `OFL.txt`, `THIRD_PARTY_LICENSES.md`, `CHANGELOG.md`, `QUICKSTART.md`, and `manual.html`, validating both `Info.plist` and `dist/macos/Release.entitlements` with `plutil -lint`.
+2. Signs `ETGold.app` with `Developer ID Application`, `--options runtime`, and `--timestamp`, using only unrestricted Hardened Runtime entitlements (`com.apple.security.cs.allow-jit` and `com.apple.security.cs.disable-library-validation`)—never restricted/profile-backed entitlements such as `keychain-access-groups`, because direct-download bundles ship without `Contents/embedded.provisionprofile`.
+3. Notarizes and staples `ETGold.app` itself, then zips it with `ditto -c -k --keepParent` (no resource forks, extended attributes or links) as `etgold-macos-<arch>.zip`, re-verifying the unzipped bundle (`codesign`, `stapler validate`, `spctl`, `TeamIdentifier`, and AMFI checks) — the archive the in-app updater swaps in place.
 4. Wraps `ETGold.app` and `/Applications` in a styled `.dmg` with custom tactical background and volume icon, then signs the `.dmg`.
 5. Submits the DMG to Apple's notary service via `xcrun notarytool submit --wait` using the App Store Connect API `.p8` key, then runs `xcrun stapler staple`.
-6. Blocks release unless `codesign --verify --deep --strict`, `xcrun stapler validate`, `spctl`, and `TeamIdentifier` checks all succeed.
+6. Blocks release unless `codesign --verify --deep --strict`, `xcrun stapler validate`, `spctl`, `TeamIdentifier`, and `verify_app_amfi` (fail-closed audit rejecting restricted entitlements without `Contents/embedded.provisionprofile`, plus executing `Contents/MacOS/etgold --version` whenever the host can run the binary's architecture to exercise AMFI directly) all succeed.
 7. Bootstrap certificates on a Mac with `scripts/bootstrap-signing.sh /path/to/AuthKey_XXXX.p8`.
 
 ## In-App Updates (`crates/etgold-update`)
