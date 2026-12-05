@@ -189,4 +189,25 @@ impl ExpandedFireteamManager {
     pub fn count_for_team(&self, team: EntityTeam) -> usize {
         self.fireteams.values().filter(|ft| ft.team == team).count()
     }
+
+    /// Update the privacy flag of `fireteam_id`, returning the new state if it exists.
+    pub fn set_private(&mut self, fireteam_id: u16, private: bool) -> Option<bool> {
+        let ft = self.fireteams.get_mut(&fireteam_id)?;
+        ft.private = private;
+        Some(ft.private)
+    }
+
+    /// Toggle the privacy flag of `fireteam_id`, returning the new state if it exists.
+    pub fn toggle_private(&mut self, fireteam_id: u16) -> Option<bool> {
+        let ft = self.fireteams.get_mut(&fireteam_id)?;
+        ft.private = !ft.private;
+        Some(ft.private)
+    }
+
+    /// Clear all active fireteams and client memberships (map load / restart).
+    pub fn clear(&mut self) {
+        self.fireteams.clear();
+        self.client_to_fireteam.clear();
+        self.last_rally_placed_ms.clear();
+    }
 }

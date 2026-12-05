@@ -57,6 +57,11 @@ pub(super) fn render_main_docked(
                         *close = true;
                     }
                     ui.add_space(3.0);
+                    if et_button(ui, "FIRETEAM", MAIN_BUTTON_SIZE).clicked() {
+                        local.push("mp_fireteamwindow".to_owned());
+                        *close = true;
+                    }
+                    ui.add_space(3.0);
                     if et_button(ui, "VOTE", MAIN_BUTTON_SIZE).clicked() {
                         menu.page = IngamePage::Vote;
                     }

@@ -45,7 +45,7 @@ use super::squad::{
     VoiceChatLimiter, parse_human_chat_request, parse_human_voice_macro,
 };
 use super::vehicles::VehicleDriverState;
-use crate::territory::TerritoryEngine;
+use crate::territory::{ExpandedFireteamManager, TerritoryEngine};
 use vfs_load::{CachedOffMeshIndex, compute_team_roster_and_heavy, parse_fireteam_order_text};
 
 /// Maximum number of queued sensory events kept between ticks.
@@ -346,7 +346,8 @@ impl BotRuntime {
         }
     }
 
-    /// Record a human `vsay_team` or `say_team` command for bot squad response & fireteam orders.
+    /// Record a human `vsay_team`, `say_team`, `vsay_buddy`, or `say_buddy` command for bot squad
+    /// response & fireteam orders.
     #[allow(clippy::too_many_arguments)]
     pub fn on_human_team_message(
         &mut self,
@@ -356,7 +357,7 @@ impl BotRuntime {
         sender_pos: Vec3,
         text: &str,
         level_time_ms: i32,
-        territory_engine: Option<&TerritoryEngine>,
+        fireteams: Option<&ExpandedFireteamManager>,
     ) {
         let sender_cid = sender_slot as i32;
         let parsed = if is_vsay {
@@ -371,8 +372,8 @@ impl BotRuntime {
         }
 
         // Route Fireteam leader orders when the human leads a native fireteam containing bots.
-        if let Some(engine) = territory_engine
-            && let Some(ft) = engine.fireteams.fireteam_of(sender_cid)
+        if let Some(fireteams) = fireteams
+            && let Some(ft) = fireteams.fireteam_of(sender_cid)
             && ft.leader_client_num == sender_cid
             && let Some(order) = parse_fireteam_order_text(text, sender_pos)
         {
@@ -408,6 +409,13 @@ impl BotRuntime {
         brain.fireteam.active_order = FireteamOrder::FollowMe;
         brain.fireteam.order_issued_ms = level_time_ms;
         brain.fireteam.order_expiry_ms = 0;
+    }
+
+    /// Clear bot fireteam tracking when a bot is kicked or its fireteam is disbanded.
+    pub fn on_bot_left_fireteam(&mut self, bot_slot: usize) {
+        if let Some(brain) = self.brains.get_mut(&bot_slot) {
+            brain.fireteam = BotFireteamState::default();
+        }
     }
 
     /// Pick a team-balanced class and loadout for an auto-backfilled bot accounting for both human
@@ -477,6 +485,7 @@ impl BotRuntime {
         &mut self,
         ctx: &BotWorldContext<'_>,
         mut territory_engine: Option<&mut TerritoryEngine>,
+        mut standalone_fireteams: Option<&mut ExpandedFireteamManager>,
     ) -> BotTickBatch {
         let active_bots: Vec<usize> = self.manager.agents().map(|a| a.client_num).collect();
         if active_bots.is_empty() {
@@ -515,10 +524,15 @@ impl BotRuntime {
         if plan.run_strategic {
             if let Some(engine) = territory_engine.as_deref_mut() {
                 self.run_territory_strategic_pass(ctx, engine, &player_by_slot);
-                fireteams_changed = self.sync_bot_fireteams(ctx, engine);
-            } else if let Some(goals) = self.classic_goals.as_mut() {
-                goals.armed_dynamite.clear();
-                goals.armed_dynamite.extend_from_slice(ctx.armed_dynamite);
+                fireteams_changed = self.sync_bot_fireteams(ctx, &mut engine.fireteams);
+            } else {
+                if let Some(goals) = self.classic_goals.as_mut() {
+                    goals.armed_dynamite.clear();
+                    goals.armed_dynamite.extend_from_slice(ctx.armed_dynamite);
+                }
+                if let Some(fireteams) = standalone_fireteams.as_deref_mut() {
+                    fireteams_changed = self.sync_bot_fireteams(ctx, fireteams);
+                }
             }
         }
 
@@ -532,6 +546,9 @@ impl BotRuntime {
         );
 
         let engine_ref = territory_engine.as_deref();
+        let fireteams_ref = engine_ref
+            .map(|e| &e.fireteams)
+            .or(standalone_fireteams.as_deref());
         self.run_tactical_and_path_pass(
             ctx,
             &plan.tactical_bots,
@@ -547,7 +564,7 @@ impl BotRuntime {
             };
             let obs = &ctx.players[p_idx];
             if let Some(mut action) =
-                self.step_single_bot(slot, obs, ctx, &player_by_slot, engine_ref)
+                self.step_single_bot(slot, obs, ctx, &player_by_slot, engine_ref, fireteams_ref)
             {
                 if let Some(cmds) = extra_commands.remove(&slot) {
                     action.client_commands.extend(cmds);

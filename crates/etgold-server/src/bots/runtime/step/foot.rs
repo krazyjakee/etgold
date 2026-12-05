@@ -31,7 +31,7 @@ use crate::bots::vehicles::{
     AntiArmorDecision, evaluate_infantry_vs_vehicle, find_vehicle_repair_directive,
     select_vehicle_to_board, select_waiting_ride,
 };
-use crate::territory::TerritoryEngine;
+use crate::territory::{ExpandedFireteamManager, TerritoryEngine};
 
 impl BotRuntime {
     pub(super) fn step_foot_bot(
@@ -41,6 +41,7 @@ impl BotRuntime {
         ctx: &BotWorldContext<'_>,
         player_by_slot: &HashMap<usize, usize>,
         territory_engine: Option<&TerritoryEngine>,
+        fireteams: Option<&ExpandedFireteamManager>,
     ) -> Option<BotStepAction> {
         let difficulty = self.manager.config.difficulty;
         let dyn_gen = self.manager.dynamic_nav.generation();
@@ -71,7 +72,7 @@ impl BotRuntime {
         };
 
         let fireteam_dir = if obs.alive
-            && let Some(engine) = territory_engine
+            && let Some(fireteams) = fireteams
             && let Some(brain) = self.brains.get(&slot)
             && let Some(leader_cid) = brain.fireteam.human_leader_client_num
             && let Ok(leader_slot) = usize::try_from(leader_cid)
@@ -79,7 +80,7 @@ impl BotRuntime {
         {
             let leader = &ctx.players[l_idx];
             brain.fireteam.evaluate_order(
-                &engine.fireteams,
+                fireteams,
                 slot as i32,
                 leader.origin,
                 leader.view_angles.y,

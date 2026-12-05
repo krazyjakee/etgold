@@ -6,6 +6,7 @@ use etgold_net::EtGoldServerMode;
 use super::CS_INTERMISSION;
 use super::engine_bridge::ServerState;
 use super::snapshots::team_from_player_state;
+use super::territory_bridge::AUTO_SQUAD_INTERVAL_MS;
 use crate::bots::{
     BotFillMode, BotMatchPhase, BotPlayerObservation, BotWorldContext, SpawnedBotSlot,
     build_bot_userinfo,
@@ -346,12 +347,26 @@ impl super::DedicatedServer {
                 map_objectives: &map_objectives,
                 mg42_emplacements: &mg42_emplacements,
             };
+            let standalone_ft = self
+                .territory_engine
+                .is_none()
+                .then_some(&mut self.standalone_fireteams);
             self.bot_runtime
-                .step_tick(&ctx, self.territory_engine.as_mut())
+                .step_tick(&ctx, self.territory_engine.as_mut(), standalone_ft)
         };
 
         if batch.fireteams_changed {
             self.publish_fireteam_configstrings();
+        }
+        if self
+            .state
+            .level_time_ms
+            .saturating_sub(self.last_auto_squad_ms)
+            >= AUTO_SQUAD_INTERVAL_MS
+            || self.last_auto_squad_ms == 0
+        {
+            self.last_auto_squad_ms = self.state.level_time_ms;
+            self.auto_populate_human_fireteams();
         }
 
         for action in batch.actions {

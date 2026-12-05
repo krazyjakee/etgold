@@ -28,7 +28,7 @@ use crate::bots::squad::{
 use crate::bots::vehicles::{
     find_vehicle_repair_directive, select_vehicle_to_board, vehicle_path_filter_for_spec,
 };
-use crate::territory::TerritoryEngine;
+use crate::territory::{ExpandedFireteamManager, TerritoryEngine};
 
 /// Budgeted [`LosChecker`] capping per-bot traces to the count allocated by
 /// [`crate::bots::scheduler::BotScheduler`].
@@ -170,7 +170,7 @@ impl BotRuntime {
     pub(super) fn sync_bot_fireteams(
         &mut self,
         ctx: &BotWorldContext<'_>,
-        engine: &mut TerritoryEngine,
+        fireteams: &mut ExpandedFireteamManager,
     ) -> bool {
         let connected_humans: HashSet<i32> = ctx
             .players
@@ -184,7 +184,7 @@ impl BotRuntime {
                 let status =
                     brain
                         .fireteam
-                        .sync_membership(&mut engine.fireteams, slot as i32, |cid| {
+                        .sync_membership(fireteams, slot as i32, |cid| {
                             connected_humans.contains(&cid)
                         });
                 if !matches!(

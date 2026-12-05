@@ -328,10 +328,6 @@ impl DedicatedServer {
                 self.handle_territory_sabotage(slot_idx);
                 return;
             }
-            if cmd.eq_ignore_ascii_case("fireteam") {
-                self.handle_territory_fireteam(slot_idx, &args);
-                return;
-            }
             if cmd.eq_ignore_ascii_case("resupply") {
                 self.sync_territory_clients_state();
                 if let Some(sync) = self.state.territory_client_sync.get(&(slot_idx as i32))
@@ -346,6 +342,11 @@ impl DedicatedServer {
             }
         }
 
+        if self.native_fireteams_enabled() && cmd.eq_ignore_ascii_case("fireteam") {
+            self.handle_territory_fireteam(slot_idx, &args);
+            return;
+        }
+
         let is_bot_sender = self
             .state
             .clients
@@ -354,22 +355,31 @@ impl DedicatedServer {
             .is_some_and(|c| c.is_bot);
         if !is_bot_sender
             && self.native_bots_enabled()
-            && (cmd.eq_ignore_ascii_case("vsay_team") || cmd.eq_ignore_ascii_case("say_team"))
+            && (cmd.eq_ignore_ascii_case("vsay_team")
+                || cmd.eq_ignore_ascii_case("say_team")
+                || cmd.eq_ignore_ascii_case("vsay_buddy")
+                || cmd.eq_ignore_ascii_case("say_buddy"))
             && args.argc() >= 2
             && self.bot_runtime.manager.bot_count() > 0
         {
             let ps = self.hosts.active().client_player_state(slot_idx as i32);
             let sender_team = BotTeam::from_et_team(i32::from(ps.persistant[PERS_TEAM]));
             if matches!(sender_team, BotTeam::Axis | BotTeam::Allies) {
+                let is_vsay =
+                    cmd.eq_ignore_ascii_case("vsay_team") || cmd.eq_ignore_ascii_case("vsay_buddy");
                 let text = args.args_from(1);
+                let fireteams = self
+                    .territory_engine
+                    .as_ref()
+                    .map_or(&self.standalone_fireteams, |e| &e.fireteams);
                 self.bot_runtime.on_human_team_message(
-                    cmd.eq_ignore_ascii_case("vsay_team"),
+                    is_vsay,
                     slot_idx,
                     sender_team,
                     ps.origin,
                     &text,
                     self.state.level_time_ms,
-                    self.territory_engine.as_ref(),
+                    Some(fireteams),
                 );
             }
         }
@@ -383,7 +393,7 @@ impl DedicatedServer {
             .active_mut()
             .client_command(slot_idx as i32, &mut self.state);
 
-        if is_team_cmd && self.territory_engine.is_some() {
+        if is_team_cmd && self.native_fireteams_enabled() {
             self.on_territory_client_team_changed(slot_idx);
         }
     }
