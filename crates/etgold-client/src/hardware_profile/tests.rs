@@ -143,8 +143,55 @@ fn classifies_older_intel_mac_and_uhd_igpus_as_low() {
     assert_eq!(rec_mac.particle_quality, 1);
     assert_eq!(rec_mac.anti_aliasing, RenderAntiAliasing::Off);
     assert!((rec_mac.bloom_intensity - 0.0).abs() < 1e-4);
-    assert!((rec_mac.render_scale - 0.75).abs() < 1e-4);
+    // Low-tier Retina panels render 3D at half resolution (exact 2x pixel doubling), not 75%.
+    assert!((rec_mac.render_scale - 0.5).abs() < 1e-4);
+    assert!(rec_mac.summary.contains("50% scale"));
     assert_eq!(rec_mac.graduated, GraduatedEnhancements::lightweight_low());
+
+    // 2019 MacBook Air: UHD 617 on a 2560x1600 Retina panel stays near one megapixel of 3D.
+    let air_2019 = snapshot_with(
+        "Intel(R) UHD Graphics 617",
+        GpuDeviceType::IntegratedGpu,
+        0x8086,
+        "Metal",
+        DisplaySnapshot {
+            physical_width: 2560,
+            physical_height: 1600,
+            scale_factor: 2.0,
+        },
+        HostCapacitySnapshot {
+            cpu_threads: 4,
+            system_memory_mib: Some(8_192),
+        },
+        GpuDeviceLimits::default(),
+    );
+    let rec_air = classify_hardware(&air_2019);
+    assert_eq!(rec_air.tier, HardwareTier::Low);
+    assert!((rec_air.render_scale - 0.5).abs() < 1e-4);
+    // Y-series (7 W) GT2 graphics start on the Classic SDR fast path, not lightweight ET Gold.
+    assert_eq!(rec_air.base_preset, VisualPreset::Classic);
+    assert_eq!(rec_air.graphics_preset(), GraphicsPreset::Classic);
+
+    // A 150%-scaled 1080p laptop panel only needs a mild reduction to fit the same budget.
+    let scaled_1080p = snapshot_with(
+        "Intel(R) UHD Graphics 620",
+        GpuDeviceType::IntegratedGpu,
+        0x8086,
+        "Vulkan",
+        DisplaySnapshot {
+            physical_width: 1920,
+            physical_height: 1080,
+            scale_factor: 1.5,
+        },
+        HostCapacitySnapshot {
+            cpu_threads: 8,
+            system_memory_mib: Some(16_384),
+        },
+        GpuDeviceLimits::default(),
+    );
+    let rec_scaled = classify_hardware(&scaled_1080p);
+    assert_eq!(rec_scaled.tier, HardwareTier::Low);
+    assert!((rec_scaled.render_scale - 0.70).abs() < 1e-4);
 
     let uhd_1080p = snapshot_with(
         "Intel(R) UHD Graphics 630",

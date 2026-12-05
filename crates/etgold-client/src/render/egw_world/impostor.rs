@@ -53,7 +53,14 @@ pub const IMPOSTOR_ALPHA_CUTOFF: f32 = 0.45;
 
 /// Side length (Quake units) of XY spatial cells used to batch scattered impostors into single
 /// draw calls (#139).
-pub const IMPOSTOR_CHUNK_SIZE: f32 = 4096.0;
+///
+/// Every `(archetype, cell)` pair is a unique mesh, so it can never be instanced: it costs one
+/// entity to cull and one draw call whenever its cell is in the frustum, even while the vertex
+/// shader collapses all of its quads (props nearer than the impostor fade-in). At 4096 units
+/// Iron Valley produced 1 810 such meshes for ~14 000 quads (under 8 quads per draw); 16 384-unit
+/// cells keep coarse frustum culling while cutting that to a few hundred. Billboard vertices are
+/// trivially cheap next to the per-draw CPU cost on direct-draw backends (Metal, Classic).
+pub const IMPOSTOR_CHUNK_SIZE: f32 = 16_384.0;
 
 /// Distance cross-fade half-width (Quake units) for smooth fog-free `LOD1 <-> Impostor` and
 /// `Impostor <-> Culled` dithered transitions.

@@ -155,15 +155,25 @@ fn sync_quake_text_slot(
         if let Ok((mut txt, mut font, mut col)) = texts.get_mut(entity) {
             txt.0.clear();
             txt.0.push_str(text);
-            font.font_size = FontSize::Px(font_px);
-            col.0 = default_color;
+            let font_size = FontSize::Px(font_px);
+            if font.font_size != font_size {
+                font.font_size = font_size;
+            }
+            if col.0 != default_color {
+                col.0 = default_color;
+            }
         }
         return;
     }
     if let Ok((mut txt, mut font, mut col)) = texts.get_mut(entity) {
         txt.0.clear();
-        font.font_size = FontSize::Px(font_px);
-        col.0 = default_color;
+        let font_size = FontSize::Px(font_px);
+        if font.font_size != font_size {
+            font.font_size = font_size;
+        }
+        if col.0 != default_color {
+            col.0 = default_color;
+        }
     }
     let spans = parse_color_spans(text);
     commands.entity(entity).with_children(|parent| {
@@ -463,14 +473,20 @@ pub(in crate::ui::fireteam) fn update_fireteam_hud_system(
             if txt.0 != cache.header_text {
                 txt.0.clone_from(&cache.header_text);
             }
-            font.font_size = FontSize::Px(10.5 * ts * inv);
+            let font_size = FontSize::Px(10.5 * ts * inv);
+            if font.font_size != font_size {
+                font.font_size = font_size;
+            }
         }
         let is_private = ft.is_some_and(|f| f.private);
         if let Ok(mut node) = ui.nodes.get_mut(entities.header_private) {
             set_display(&mut node, is_private);
         }
         if is_private && let Ok((_, mut font, _)) = ui.texts.get_mut(entities.header_private) {
-            font.font_size = FontSize::Px(9.5 * ts * inv);
+            let font_size = FontSize::Px(9.5 * ts * inv);
+            if font.font_size != font_size {
+                font.font_size = font_size;
+            }
         }
     }
 
@@ -513,7 +529,10 @@ pub(in crate::ui::fireteam) fn update_fireteam_hud_system(
                 txt.0.clear();
                 txt.0.push_str(prefix_str);
             }
-            font.font_size = FontSize::Px(text_px);
+            let font_size = FontSize::Px(text_px);
+            if font.font_size != font_size {
+                font.font_size = font_size;
+            }
         }
 
         // Primary class icon or fallback short code.
@@ -543,7 +562,10 @@ pub(in crate::ui::fireteam) fn update_fireteam_hud_system(
                 txt.0.clear();
                 txt.0.push_str(code);
             }
-            font.font_size = FontSize::Px(text_px);
+            let font_size = FontSize::Px(text_px);
+            if font.font_size != font_size {
+                font.font_size = font_size;
+            }
         }
 
         // Latched class (`FT_LATCHED_CLASS`).
@@ -553,7 +575,10 @@ pub(in crate::ui::fireteam) fn update_fireteam_hud_system(
         }
         if show_latched {
             if let Ok((_, mut font, _)) = ui.texts.get_mut(ent.latched_arrow) {
-                font.font_size = FontSize::Px(10.0 * ts * inv);
+                let font_size = FontSize::Px(10.0 * ts * inv);
+                if font.font_size != font_size {
+                    font.font_size = font_size;
+                }
             }
             let latched_handle = cache.class_handles[cg_class_slot(row.latched_class)].as_ref();
             if let Ok(mut node) = ui.nodes.get_mut(ent.latched_icon) {
@@ -581,7 +606,10 @@ pub(in crate::ui::fireteam) fn update_fireteam_hud_system(
                     txt.0.clear();
                     txt.0.push_str(code);
                 }
-                font.font_size = FontSize::Px(text_px);
+                let font_size = FontSize::Px(text_px);
+                if font.font_size != font_size {
+                    font.font_size = font_size;
+                }
             }
         } else {
             if let Ok(mut node) = ui.nodes.get_mut(ent.latched_icon) {
@@ -619,8 +647,13 @@ pub(in crate::ui::fireteam) fn update_fireteam_hud_system(
             if txt.0 != formatted.health {
                 txt.0.clone_from(&formatted.health);
             }
-            font.font_size = FontSize::Px(text_px);
-            col.0 = status;
+            let font_size = FontSize::Px(text_px);
+            if font.font_size != font_size {
+                font.font_size = font_size;
+            }
+            if col.0 != status {
+                col.0 = status;
+            }
         }
 
         // Mini health bar (`FT_MINI_HEALTH_BAR`).
@@ -686,8 +719,13 @@ pub(in crate::ui::fireteam) fn update_fireteam_hud_system(
             if txt.0 != rally_text {
                 txt.0 = rally_text;
             }
-            font.font_size = FontSize::Px(9.5 * ts * inv);
-            col.0 = rally_color;
+            let font_size = FontSize::Px(9.5 * ts * inv);
+            if font.font_size != font_size {
+                font.font_size = font_size;
+            }
+            if col.0 != rally_color {
+                col.0 = rally_color;
+            }
         }
     } else if let Ok(mut node) = ui.nodes.get_mut(entities.rally) {
         set_display(&mut node, false);

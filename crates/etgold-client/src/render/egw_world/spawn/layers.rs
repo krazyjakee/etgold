@@ -40,7 +40,29 @@ struct ScatterBatchAccum {
     builder: props::StaticScatterBatchBuilder,
     material: crate::render::models::ModelMaterial,
     visibility_range: bevy::camera::visibility::VisibilityRange,
+    /// The range's far end hands the props over to impostors / the cull distance (not to a
+    /// coarser mesh LOD of the same chunk), see [`pad_scatter_far_end`].
+    ends_at_far_cutoff: bool,
     casts_shadows: bool,
+}
+
+/// Push the far end of a scatter chunk's `range` out by the chunk's bounding `radius`.
+///
+/// Bevy measures a `use_aabb` [`VisibilityRange`](bevy::camera::visibility::VisibilityRange) to
+/// the chunk AABB's *centre*, while impostors fade in per prop by that prop's own distance. With
+/// an unpadded far end, a chunk whose centre is beyond the cutoff disappears together with the
+/// props at its near edge, which are still far too close to have an impostor: whenever the
+/// cutoff is shorter than the chunk half-diagonal (`Low` tier with Classic's tightened LOD
+/// distances, or a low `r_lodDistanceScale`), trees next to the player vanished near chunk
+/// corners. Padding keeps the mesh until every prop in it is past the cutoff.
+fn pad_scatter_far_end(
+    range: &mut bevy::camera::visibility::VisibilityRange,
+    aabb: &bevy::camera::primitives::Aabb,
+) {
+    let radius = aabb.half_extents.length();
+    if radius.is_finite() && radius > 0.0 {
+        range.end_margin = (range.end_margin.start + radius)..(range.end_margin.end + radius);
+    }
 }
 
 /// Resolves the optional single LOD1 `(model_path, lod0_cutoff_distance)` for scatter batching.
@@ -180,6 +202,10 @@ fn finalize_scatter_batches(
             let sway = VisualLabFoliageSway::from_mesh(&chunk.mesh);
             let aabb = sway.map_or(chunk.aabb, |s| s.padded_aabb());
             let mesh_handle = meshes.add(chunk.mesh);
+            let mut visibility_range = accum.visibility_range.clone();
+            if accum.ends_at_far_cutoff {
+                pad_scatter_far_end(&mut visibility_range, &aabb);
+            }
             let (cx, cy) = key.chunk;
             let marker = gpu_culling::EgwScatterChunkEntity {
                 chunk: key.chunk,
@@ -193,7 +219,7 @@ fn finalize_scatter_batches(
                     MeshMaterial3d(h.clone()),
                     Transform::IDENTITY,
                     Visibility::Inherited,
-                    accum.visibility_range.clone(),
+                    visibility_range,
                     aabb,
                     bevy::camera::visibility::NoAutoAabb,
                     marker,
@@ -206,7 +232,7 @@ fn finalize_scatter_batches(
                     MeshMaterial3d(h.clone()),
                     Transform::IDENTITY,
                     Visibility::Inherited,
-                    accum.visibility_range.clone(),
+                    visibility_range,
                     aabb,
                     bevy::camera::visibility::NoAutoAabb,
                     marker,
@@ -415,6 +441,13 @@ pub(super) fn spawn_instances_and_layers(
                     models.insert(path.clone(), model);
                 }
             }
+        }
+    }
+    // One mesh per material instead of one per glTF primitive: fewer entities to cull and
+    // extract, and fewer draws per view and shadow cascade (see `merge_parts_by_material`).
+    for (path, model) in &mut models {
+        if model.parts.len() > 1 && !stock::is_q3_model_path(path) {
+            model.parts = props::merge_parts_by_material(std::mem::take(&mut model.parts), meshes);
         }
     }
     state.instance_table = Some(EgwInstanceLodTable::build(&manifest.instances, |path| {
@@ -628,6 +661,8 @@ pub(super) fn spawn_instances_and_layers(
                 far_cutoff,
                 fade_half,
             );
+            // Without a LOD1 batch the LOD0 range itself ends at the far cutoff.
+            let lod0_ends_at_far_cutoff = s_lod1_range.is_none();
             let mut merged_any = false;
             for (part_index, (mesh_handle, mat)) in primary.parts.iter().enumerate() {
                 if let Some(src_mesh) = meshes.get(mesh_handle) {
@@ -643,6 +678,7 @@ pub(super) fn spawn_instances_and_layers(
                             builder: props::StaticScatterBatchBuilder::default(),
                             material: mat.clone(),
                             visibility_range: s_lod0_range.clone(),
+                            ends_at_far_cutoff: lod0_ends_at_far_cutoff,
                             casts_shadows: primary_casts_shadows,
                         });
                     entry.casts_shadows |= primary_casts_shadows;
@@ -668,6 +704,7 @@ pub(super) fn spawn_instances_and_layers(
                                     builder: props::StaticScatterBatchBuilder::default(),
                                     material: mat.clone(),
                                     visibility_range: lod1_range.clone(),
+                                    ends_at_far_cutoff: true,
                                     casts_shadows: lod1_shadows,
                                 });
                         entry.casts_shadows |= lod1_shadows;

@@ -4,7 +4,7 @@ use crate::render::visual_lab::GraduatedEnhancements;
 use crate::render::{EgwRenderBudget, GraphicsOverrides, RenderAntiAliasing, VisualPreset};
 use crate::ui::GraphicsPreset;
 
-use super::{GpuDeviceType, HardwareSnapshot};
+use super::{DisplaySnapshot, GpuDeviceType, HardwareSnapshot};
 
 /// Coarse hardware performance tier produced by [`classify_hardware`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -229,10 +229,12 @@ impl HardwareRecommendation {
         }
     }
 
-    fn low_lightweight(hidpi: bool, reason: impl Into<String>) -> Self {
-        let render_scale = if hidpi { 0.75 } else { 1.0 };
-        let summary = if hidpi {
-            "Lightweight Custom (Low shadows, no SSAO/bloom, Classic water, 75% scale)".to_owned()
+    fn low_lightweight(render_scale: f32, reason: impl Into<String>) -> Self {
+        let summary = if render_scale < 0.995 {
+            format!(
+                "Lightweight Custom (Low shadows, no SSAO/bloom, Classic water, {}% scale)",
+                scale_percent(render_scale)
+            )
         } else {
             "Lightweight Custom (Low shadows, no SSAO/bloom, Classic water)".to_owned()
         };
@@ -254,10 +256,12 @@ impl HardwareRecommendation {
         }
     }
 
-    fn low_classic(hidpi: bool, reason: impl Into<String>) -> Self {
-        let render_scale = if hidpi { 0.75 } else { 1.0 };
-        let summary = if hidpi {
-            "Classic SDR fast path (75% scale)".to_owned()
+    fn low_classic(render_scale: f32, reason: impl Into<String>) -> Self {
+        let summary = if render_scale < 0.995 {
+            format!(
+                "Classic SDR fast path ({}% scale)",
+                scale_percent(render_scale)
+            )
         } else {
             "Classic SDR fast path".to_owned()
         };
@@ -297,6 +301,33 @@ impl HardwareRecommendation {
             summary: "Classic SDR fast path".to_owned(),
         }
     }
+}
+
+/// 3D pixel budget for [`HardwareTier::Low`] GPUs on HiDPI / 4K panels (about 1280x860): an
+/// Intel UHD 617-class iGPU shading a 2560x1600 Retina panel at the old flat 75% scale still
+/// filled 2.3 megapixels, more than double what its fill rate sustains on a large `.egw` map.
+const LOW_TIER_HIDPI_PIXEL_BUDGET: f64 = 1_100_000.0;
+
+/// Recommended `r_scale` for a [`HardwareTier::Low`] GPU: `1.0` on standard-density displays
+/// (sub-native 3D is visibly soft there), otherwise the largest 5% step in `0.5..=0.75` whose
+/// scaled 3D target fits [`LOW_TIER_HIDPI_PIXEL_BUDGET`] (`0.5` = exact 2x pixel doubling on
+/// Retina panels). Menus and HUD always stay at native resolution (`render::render_scale`).
+fn low_tier_render_scale(display: &DisplaySnapshot) -> f32 {
+    if !display.is_hidpi_or_4k() {
+        return 1.0;
+    }
+    let pixels = f64::from(display.physical_width) * f64::from(display.physical_height);
+    if pixels < 1.0 {
+        return 0.75;
+    }
+    let ideal = (LOW_TIER_HIDPI_PIXEL_BUDGET / pixels).sqrt();
+    let stepped = (ideal * 20.0 + 1e-6).floor() / 20.0;
+    (stepped as f32).clamp(0.5, 0.75)
+}
+
+/// `render_scale` as a whole percentage for recommendation summaries.
+fn scale_percent(render_scale: f32) -> u32 {
+    (render_scale.clamp(0.2, 4.0) * 100.0).round() as u32
 }
 
 /// Returns `true` when `haystack` (already ASCII-lowercased) contains `word` bounded by
@@ -506,6 +537,17 @@ fn is_legacy_integrated_gpu(lower: &str) -> bool {
     false
 }
 
+/// Returns `true` for Intel's 4.5-7 W Core M / Y-series integrated GPUs (HD Graphics 5300 / 515 /
+/// 615, UHD Graphics 615 / 617: 12" MacBook, 2018-2019 MacBook Air, fanless ultrabooks). They
+/// carry current-looking model numbers but throttle to a fraction of a 15 W GT2 part under
+/// sustained load, so they default straight to Classic SDR.
+fn is_ultra_low_power_intel_igpu(lower: &str) -> bool {
+    matches!(
+        extract_model_number_after(lower, "hd graphics "),
+        Some(5300 | 515 | 615 | 617)
+    )
+}
+
 /// Pure, deterministic hardware-tier classifier mapping a probed [`HardwareSnapshot`] to a
 /// [`HardwareRecommendation`].
 #[must_use]
@@ -513,6 +555,7 @@ pub fn classify_hardware(snapshot: &HardwareSnapshot) -> HardwareRecommendation 
     let gpu = &snapshot.gpu;
     let name_lower = gpu.name.trim().to_ascii_lowercase();
     let hidpi = snapshot.display.is_hidpi_or_4k();
+    let low_scale = low_tier_render_scale(&snapshot.display);
     let low_ram = snapshot.host.system_memory_mib.is_some_and(|m| m <= 4096);
     let modest_ram = snapshot.host.system_memory_mib.is_some_and(|m| m < 6144);
     let low_cpu = snapshot.host.cpu_threads <= 2;
@@ -539,7 +582,7 @@ pub fn classify_hardware(snapshot: &HardwareSnapshot) -> HardwareRecommendation 
     // 3. Constrained wgpu device limits always step down to Classic SDR.
     if gpu.limits.is_constrained() {
         return HardwareRecommendation::low_classic(
-            hidpi,
+            low_scale,
             "GPU device limits are constrained; using Classic SDR fast path.",
         );
     }
@@ -557,13 +600,13 @@ pub fn classify_hardware(snapshot: &HardwareSnapshot) -> HardwareRecommendation 
             if is_low_discrete_gpu(&name_lower) {
                 if low_ram || low_cpu {
                     HardwareRecommendation::low_classic(
-                        hidpi,
+                        low_scale,
                         "Legacy entry-level discrete GPU with limited host capacity; \
                          using Classic SDR.",
                     )
                 } else {
                     HardwareRecommendation::low_lightweight(
-                        hidpi,
+                        low_scale,
                         "Entry-level or legacy discrete GPU detected; using lightweight settings.",
                     )
                 }
@@ -594,18 +637,22 @@ pub fn classify_hardware(snapshot: &HardwareSnapshot) -> HardwareRecommendation 
                         "Capable integrated GPU detected; balanced modern settings recommended."
                     },
                 )
-            } else if is_legacy_integrated_gpu(&name_lower) || low_ram || low_cpu {
+            } else if is_legacy_integrated_gpu(&name_lower)
+                || is_ultra_low_power_intel_igpu(&name_lower)
+                || low_ram
+                || low_cpu
+            {
                 HardwareRecommendation::low_classic(
-                    hidpi,
+                    low_scale,
                     "Older or resource-constrained integrated GPU detected; \
                      using Classic SDR fast path.",
                 )
             } else {
                 HardwareRecommendation::low_lightweight(
-                    hidpi,
+                    low_scale,
                     if hidpi {
                         "Integrated GPU on a HiDPI/4K display; lightweight settings with \
-                         75% render scale recommended."
+                         reduced 3D render scale recommended."
                     } else {
                         "Integrated GPU detected; lightweight graphics settings recommended."
                     },
@@ -623,12 +670,12 @@ pub fn classify_hardware(snapshot: &HardwareSnapshot) -> HardwareRecommendation 
             {
                 if low_ram || low_cpu {
                     HardwareRecommendation::low_classic(
-                        hidpi,
+                        low_scale,
                         "2012 reference-class GPU with limited host capacity; using Classic SDR.",
                     )
                 } else {
                     HardwareRecommendation::low_lightweight(
-                        hidpi,
+                        low_scale,
                         "2012 reference-class or entry-level GPU detected; \
                          using lightweight settings.",
                     )
@@ -641,7 +688,7 @@ pub fn classify_hardware(snapshot: &HardwareSnapshot) -> HardwareRecommendation 
                 )
             } else {
                 HardwareRecommendation::low_lightweight(
-                    hidpi,
+                    low_scale,
                     "Unrecognized GPU adapter with modest host capacity; \
                      using lightweight settings.",
                 )

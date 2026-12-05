@@ -147,9 +147,12 @@ pub fn spawn_egw_world_system(
         lod::DEFAULT_STREAMING_ROT_COS_THRESHOLD,
         gate_tile_size,
     );
+    // The prop LOD pass is purely distance-based (it is evaluated without a frustum), so looking
+    // around never changes its result: `-1.0` disables the rotation trigger, which otherwise
+    // re-evaluated every instance of the world on each ~5 degrees of mouse look.
     state.instance_lod_gate = lod::CameraStreamingGate::new(
         lod::DEFAULT_STREAMING_MOVE_THRESHOLD,
-        lod::DEFAULT_STREAMING_ROT_COS_THRESHOLD,
+        -1.0,
         gate_tile_size,
     );
 

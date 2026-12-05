@@ -921,6 +921,119 @@ impl StaticScatterBatchBuilder {
     }
 }
 
+/// Whether two model parts draw with the very same material asset.
+fn same_model_material(a: &ModelMaterial, b: &ModelMaterial) -> bool {
+    match (a, b) {
+        (ModelMaterial::Standard(x), ModelMaterial::Standard(y)) => x == y,
+        (ModelMaterial::Enhanced(x), ModelMaterial::Enhanced(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// Whether `mesh` is a main-world-readable indexed triangle list whose every vertex attribute
+/// [`StaticScatterBatchBuilder::push_mesh`] carries over unchanged.
+fn mesh_is_losslessly_mergeable(mesh: &Mesh) -> bool {
+    use bevy::mesh::VertexAttributeValues as Values;
+
+    if mesh.primitive_topology() != PrimitiveTopology::TriangleList {
+        return false;
+    }
+    if !matches!(mesh.try_indices_option(), Ok(Some(_))) {
+        return false;
+    }
+    let Ok(attributes) = mesh.try_attributes() else {
+        return false;
+    };
+    let sway_id = crate::render::visual_lab::ATTRIBUTE_FOLIAGE_SWAY_WEIGHT.id;
+    let mut has_position = false;
+    let mut has_normal = false;
+    for (attribute, values) in attributes {
+        let id = attribute.id;
+        let supported = if id == Mesh::ATTRIBUTE_POSITION.id {
+            has_position = true;
+            matches!(values, Values::Float32x3(_))
+        } else if id == Mesh::ATTRIBUTE_NORMAL.id {
+            has_normal = true;
+            matches!(values, Values::Float32x3(_))
+        } else if id == Mesh::ATTRIBUTE_UV_0.id {
+            matches!(values, Values::Float32x2(_))
+        } else if id == Mesh::ATTRIBUTE_TANGENT.id || id == Mesh::ATTRIBUTE_COLOR.id {
+            matches!(values, Values::Float32x4(_))
+        } else if id == sway_id {
+            matches!(values, Values::Float32(_))
+        } else {
+            false
+        };
+        if !supported {
+            return false;
+        }
+    }
+    has_position && has_normal
+}
+
+/// Merge the parts of one static prop model that share a material into a single mesh each.
+///
+/// Authored buildings arrive as dozens of glTF primitives over a handful of materials (an Iron
+/// Valley farmhouse is 101 primitives on 7 materials). Drawn as-is, every primitive of every
+/// instance is its own entity and every primitive is its own draw call per view and per shadow
+/// cascade; merged, a building costs one draw per material. Geometry, materials and model-space
+/// placement are unchanged, so the image is identical.
+///
+/// Parts are regrouped in order of each material's first appearance. A group is left untouched
+/// when any of its meshes is unreadable or carries attributes the merge would not preserve.
+#[must_use]
+pub fn merge_parts_by_material(
+    parts: Vec<(Handle<Mesh>, ModelMaterial)>,
+    meshes: &mut Assets<Mesh>,
+) -> Vec<(Handle<Mesh>, ModelMaterial)> {
+    if parts.len() < 2 {
+        return parts;
+    }
+    let mut groups: Vec<(ModelMaterial, Vec<Handle<Mesh>>)> = Vec::new();
+    for (mesh, material) in parts {
+        if let Some((_, group)) = groups
+            .iter_mut()
+            .find(|(existing, _)| same_model_material(existing, &material))
+        {
+            group.push(mesh);
+        } else {
+            groups.push((material, vec![mesh]));
+        }
+    }
+
+    let mut merged = Vec::with_capacity(groups.len());
+    for (material, handles) in groups {
+        let mut built = Vec::new();
+        if handles.len() > 1 {
+            let mut builder = StaticScatterBatchBuilder::default();
+            let mut usage = RenderAssetUsages::RENDER_WORLD;
+            let complete = handles.iter().all(|handle| {
+                meshes.get(handle).is_some_and(|mesh| {
+                    usage |= mesh.asset_usage;
+                    mesh_is_losslessly_mergeable(mesh)
+                        && builder.push_mesh(mesh, &Transform::IDENTITY)
+                })
+            });
+            if complete {
+                built = builder.build();
+                for chunk in &mut built {
+                    chunk.mesh.asset_usage = usage;
+                }
+            }
+        }
+        if built.is_empty() {
+            merged.extend(handles.into_iter().map(|handle| (handle, material.clone())));
+        } else {
+            merged.extend(
+                built
+                    .into_iter()
+                    .map(|chunk| (meshes.add(chunk.mesh), material.clone())),
+            );
+        }
+    }
+    merged
+}
+
 fn clip_brush_winding(points: &[Vec3], normal: Vec3, dist: f32) -> Vec<Vec3> {
     const EPS: f32 = 1e-3;
     let mut out = Vec::with_capacity(points.len() + 1);

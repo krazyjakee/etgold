@@ -97,6 +97,10 @@ pub(super) fn configure(app: &mut App) {
             idle_frames: 0,
             ready: false,
         });
+        // Per-render-pass GPU timestamps for the `Benchmark GPU passes` report line (Vulkan /
+        // DX12 only; other backends record nothing). Benchmark runs only: the queries are not
+        // free.
+        app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin);
     }
     if let Some(scene_cfg) = scene_cfg {
         app.insert_resource(scene::SceneRunnerState::new(scene_cfg, watch_mode));
@@ -852,6 +856,34 @@ fn screenshot_capture_system(
     }
 }
 
+/// Suffix of the per-pass GPU time diagnostics recorded by Bevy's `RenderDiagnosticsPlugin`.
+const GPU_PASS_DIAGNOSTIC_SUFFIX: &str = "/elapsed_gpu";
+/// Most render passes listed in the `Benchmark GPU passes` report line.
+const GPU_PASS_REPORT_LIMIT: usize = 12;
+
+/// `name=ms` averages of every recorded render pass GPU time in `store`, slowest first
+/// (empty when the backend records no GPU timestamps).
+fn gpu_pass_report(store: &bevy::diagnostic::DiagnosticsStore) -> String {
+    let mut passes: Vec<(&str, f64)> = store
+        .iter()
+        .filter_map(|diagnostic| {
+            let name = diagnostic
+                .path()
+                .as_str()
+                .strip_suffix(GPU_PASS_DIAGNOSTIC_SUFFIX)?;
+            let average_ms = diagnostic.average().filter(|ms| ms.is_finite())?;
+            Some((name, average_ms))
+        })
+        .collect();
+    passes.sort_by(|a, b| b.1.total_cmp(&a.1));
+    passes
+        .iter()
+        .take(GPU_PASS_REPORT_LIMIT)
+        .map(|(name, ms)| format!("{name}={ms:.3}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn benchmark_frames_system(
     launch: Res<LaunchArgs>,
@@ -861,6 +893,7 @@ fn benchmark_frames_system(
     bench: Option<ResMut<BenchmarkState>>,
     mut workload: Option<ResMut<crate::diagnostics::RenderWorkloadStats>>,
     mut phase_telemetry: Option<ResMut<crate::input::FramePhaseTelemetry>>,
+    gpu_diagnostics: Option<Res<bevy::diagnostic::DiagnosticsStore>>,
     mut exit_writer: MessageWriter<AppExit>,
 ) {
     let Some(mut bench) = bench else {
@@ -917,6 +950,14 @@ fn benchmark_frames_system(
             p99_ms = format_args!("{:.2}", summary.p99_ms),
             "Benchmark complete"
         );
+        // GPU time per render pass (fill-rate / shader cost, which frame times under a software
+        // present path or a CPU-bound scene cannot show), slowest first.
+        if let Some(store) = gpu_diagnostics.as_deref() {
+            let passes = gpu_pass_report(store);
+            if !passes.is_empty() {
+                info!(preset, passes = %passes, "Benchmark GPU passes");
+            }
+        }
         // Draw workload: CPU-culled mesh draws per view kind and queued phase commands.
         if let Some(stats) = workload.as_deref() {
             let (last, peak) = (stats.last, stats.peak);

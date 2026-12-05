@@ -31,6 +31,19 @@ fn vsync_at_or_below_the_cap_skips_the_cpu_wait() {
 }
 
 #[test]
+fn idle_front_end_paces_to_the_display_refresh_rate() {
+    // Unknown or implausible refresh rates fall back to 60 fps.
+    assert_eq!(front_end_interval_us(None), 16_666);
+    assert_eq!(front_end_interval_us(Some(0)), 16_666);
+    assert_eq!(front_end_interval_us(Some(30_000)), 16_666);
+    assert_eq!(front_end_interval_us(Some(60_000)), 16_666);
+    assert_eq!(front_end_interval_us(Some(59_940)), 16_666);
+    assert_eq!(front_end_interval_us(Some(144_000)), 6_944);
+    // Very fast panels stop at 240 fps.
+    assert_eq!(front_end_interval_us(Some(480_000)), 4_166);
+}
+
+#[test]
 fn limiter_owns_unfocused_pacing() {
     // Without this an unfocused window runs Bevy's 60 Hz low-power loop whatever
     // `com_maxfpsUnfocused` says (measured: every unfocused benchmark sat at 16.7 ms).

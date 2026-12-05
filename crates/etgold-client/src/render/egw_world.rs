@@ -192,7 +192,11 @@ impl EgwRenderBudget {
                 impostor_switch_distance: 5_120.0,
                 cosmetic_cull_distance: 10_000.0,
                 min_occluder_distance: 16_000.0,
-                lod_prop_cull_distance: 48_000.0,
+                // `Low` has no aerial haze: its linear haze is opaque at
+                // `cosmetic_cull_distance` of view-forward depth, so prop LODs, HLOD proxies and
+                // impostors farther than twice that (screen corners out to 60 degrees off-axis)
+                // would be drawn only to be overwritten with flat haze colour.
+                lod_prop_cull_distance: 20_000.0,
                 min_prop_view_angle: 0.003,
                 aerial_haze: false,
                 octahedral_impostors: true,

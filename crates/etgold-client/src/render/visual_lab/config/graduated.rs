@@ -133,11 +133,14 @@ impl GraduatedEnhancements {
 
     /// Lightweight Low-tier profile (`HardwareTier::Low` non-classic): keeps lightweight
     /// directional model lighting and optional installed sidecars while disabling heavier passes.
+    /// Low sun shadows use the single-tap hardware 2×2 PCF like `Mid`: `Inherit` would fall back
+    /// to Bevy's default 9-tap Gaussian filter, the costliest option on the weakest tier.
     #[must_use]
     pub const fn lightweight_low() -> Self {
         Self {
             dir_lightgrid: true,
             pbr_sidecars: true,
+            shadow_filter: VisualLabShadowFilter::Hardware2x2,
             ..Self::classic()
         }
     }

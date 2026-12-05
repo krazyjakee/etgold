@@ -539,7 +539,10 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
                     txt.0.clear();
                     txt.0.push_str(glyph);
                 }
-                font.font_size = FontSize::Px((size * 0.55).max(7.0) * inv);
+                let font_size = FontSize::Px((size * 0.55).max(7.0) * inv);
+                if font.font_size != font_size {
+                    font.font_size = font_size;
+                }
             }
             if let Ok(mut vis) = ui.vis.get_mut(slot.glyph_bg) {
                 vis.set_if_neq(Visibility::Inherited);
@@ -606,7 +609,10 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
                 set_centered_box(&mut node, pos.x, pos.y, box_w, box_h);
             }
             if let Ok((_, mut font, _)) = ui.texts.get_mut(entities.cardinal_texts[idx]) {
-                font.font_size = FontSize::Px(font_px);
+                let font_size = FontSize::Px(font_px);
+                if font.font_size != font_size {
+                    font.font_size = font_size;
+                }
             }
         }
     }
@@ -631,7 +637,10 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
             bg.0 = accent_live;
         }
         if let Ok((_, mut font, _)) = ui.texts.get_mut(entities.caption_tab_text) {
-            font.font_size = FontSize::Px(vs.px(4.4).clamp(7.5, 10.0) * inv);
+            let font_size = FontSize::Px(vs.px(4.4).clamp(7.5, 10.0) * inv);
+            if font.font_size != font_size {
+                font.font_size = font_size;
+            }
         }
         let font_px = vs.px(6.6).clamp(9.0, 13.0);
         let dist_text = format_map_distance(obj.distance_units, cvar_cache.draw_unit);
@@ -654,14 +663,22 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
             if txt.0 != label {
                 txt.0 = label;
             }
-            font.font_size = FontSize::Px(font_px * inv);
-            col.0 = name_color;
+            let font_size = FontSize::Px(font_px * inv);
+            if font.font_size != font_size {
+                font.font_size = font_size;
+            }
+            if col.0 != name_color {
+                col.0 = name_color;
+            }
         }
         if let Ok((mut txt, mut font, _)) = ui.texts.get_mut(entities.caption_dist) {
             if txt.0 != dist_text {
                 txt.0 = dist_text;
             }
-            font.font_size = FontSize::Px(font_px * inv);
+            let font_size = FontSize::Px(font_px * inv);
+            if font.font_size != font_size {
+                font.font_size = font_size;
+            }
         }
     } else if let Ok(mut vis) = ui.vis.get_mut(entities.caption_root) {
         vis.set_if_neq(Visibility::Hidden);

@@ -31,6 +31,7 @@ use self::display::{
 };
 use crate::demo_play::VideoCapture;
 use crate::diagnostics::RenderWorkloadStats;
+use crate::render::MapLoadState;
 use crate::ui::{ConsoleState, CvarStore, UiScreen};
 
 pub use self::telemetry::FramePhaseTelemetry;
@@ -118,6 +119,26 @@ pub fn render_target_interval_us(
         }
     }
     target_us
+}
+
+/// Lowest front-end render cap applied by [`front_end_interval_us`] (frames per second).
+const FRONT_END_MIN_FPS: u32 = 60;
+/// Highest front-end render cap applied by [`front_end_interval_us`] (frames per second).
+const FRONT_END_MAX_FPS: u32 = 240;
+
+/// Render interval (microseconds) for the idle front end (setup wizard, main menu, server
+/// browser) when neither `r_maxfps` nor VSync paces the frame: the display refresh rate, clamped
+/// to [`FRONT_END_MIN_FPS`]`..=`[`FRONT_END_MAX_FPS`] (`60` fps when the refresh rate is unknown).
+///
+/// The default `r_maxfps 0` + `r_swapInterval 0` otherwise redraws a static menu thousands of
+/// times a second, which heat-soaks low-power laptops before a map is even loaded.
+#[must_use]
+pub fn front_end_interval_us(refresh_millihertz: Option<u32>) -> u64 {
+    let fps = refresh_millihertz
+        .filter(|&mhz| mhz > 0)
+        .map_or(FRONT_END_MIN_FPS, |mhz| mhz.div_ceil(1000))
+        .clamp(FRONT_END_MIN_FPS, FRONT_END_MAX_FPS);
+    1_000_000 / u64::from(fps)
 }
 
 /// Whether `mode` waits for vertical blank.
@@ -313,6 +334,7 @@ struct PaceInputs<'w, 's> {
     cvars: Option<Res<'w, CvarStore>>,
     vrr: VisualLabVrrParams<'w>,
     screen: Option<Res<'w, State<UiScreen>>>,
+    map_load: Option<Res<'w, MapLoadState>>,
     video: Option<Res<'w, VideoCapture>>,
     windows: Query<'w, 's, (&'static Window, Option<&'static OnMonitor>), With<PrimaryWindow>>,
     monitors: Query<'w, 's, (Entity, &'static Monitor, Has<PrimaryMonitor>)>,
@@ -355,6 +377,24 @@ impl PaceInputs<'_, '_> {
             .screen
             .as_deref()
             .is_none_or(|s| *s.get() == UiScreen::InGame);
+        // Idle front-end screens never need more than the display refresh rate. Map loads keep
+        // running uncapped: their staged uploads and pipeline warmup advance once per frame.
+        let front_end_screen = self.screen.as_deref().is_some_and(|s| {
+            matches!(
+                *s.get(),
+                UiScreen::FirstLaunchWizard | UiScreen::MainMenu | UiScreen::ServerBrowser
+            )
+        });
+        let map_loading = self
+            .map_load
+            .as_deref()
+            .is_some_and(MapLoadState::is_loading);
+        let idle_front_end = front_end_screen && !map_loading;
+        let target_us = if target_us == 0 && idle_front_end && !is_vsync(present_mode) {
+            front_end_interval_us(refresh_millihertz)
+        } else {
+            target_us
+        };
         let spin_margin = if focused && !pacer.minimized && !zero_size && in_game {
             SPIN_MARGIN
         } else {
