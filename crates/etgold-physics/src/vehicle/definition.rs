@@ -992,6 +992,32 @@ impl DynamicVehicleSpec {
         self.tracked
     }
 
+    /// `true` when the top MG mount rides on the main turret rather than directly on the hull.
+    #[must_use]
+    pub fn top_mg_attached_to_turret(&self) -> bool {
+        self.turret_slew_deg_per_sec > 0.0
+            && self
+                .seats
+                .iter()
+                .find(|s| s.role == SeatRole::Gunner)
+                .is_none_or(|s| s.attached_to_turret)
+    }
+
+    /// World reference yaw (degrees) that `seats[seat_index]`'s optional
+    /// `[yaw_min_deg, yaw_max_deg]` traverse arc is measured relative to.
+    #[must_use]
+    pub fn seat_yaw_reference_deg(&self, state: &super::VehicleMoveState, seat_index: u8) -> f32 {
+        let is_gunner = self
+            .seats
+            .get(usize::from(seat_index))
+            .is_some_and(|s| s.role == SeatRole::Gunner);
+        if is_gunner && self.top_mg_attached_to_turret() {
+            state.turret_yaw
+        } else {
+            state.hull_angles.y
+        }
+    }
+
     /// Borrow a lightweight zero-allocation view for [`super::chassis`].
     #[must_use]
     pub(super) fn as_chassis_ref(&self) -> ChassisSpecRef<'_> {
@@ -1042,6 +1068,7 @@ impl DynamicVehicleSpec {
             turret_slew_deg_per_sec: self.turret_slew_deg_per_sec,
             turret_pivot_local: self.turret_pivot_local,
             has_top_mg: self.top_mg_damage > 0,
+            top_mg_on_turret: self.top_mg_attached_to_turret(),
             top_mg_slew_deg_per_sec: self.top_mg_slew_deg_per_sec,
             driver_pitch,
             gunner_pitch,
@@ -2512,7 +2539,9 @@ destruction = "effects/vehicles/jeep_boom.etgfx"
         );
         assert_eq!(reg.resolve_role("hovercraft", axis), None);
 
-        // Same-archetype variants keep the built-in physics and gameplay bit-for-bit.
+        // Same-archetype variants keep the built-in physics and gameplay bit-for-bit, aside from
+        // per-model muzzle offsets and the shared Axis/Allies ±25° main-gun traverse limit and
+        // fast independent roof MG slew rate.
         let base_tank = reg.get_spec(VehicleDefId::TANK).expect("tank").clone();
         let mut expected = base_tank.clone();
         expected.name = "allied_tank".to_owned();
@@ -2520,6 +2549,9 @@ destruction = "effects/vehicles/jeep_boom.etgfx"
         let allied_spec = reg.get_spec(allied_tank).expect("allied tank spec");
         // Muzzle placement is tuned per model, so it stays out of the same-archetype comparison.
         expected.cannon_muzzle_offset = allied_spec.cannon_muzzle_offset;
+        expected.seats[0].yaw_min_deg = Some(-25.0);
+        expected.seats[0].yaw_max_deg = Some(25.0);
+        expected.top_mg_slew_deg_per_sec = 720.0;
         assert_eq!(allied_spec, &expected);
         for truck in [allied_truck, axis_truck] {
             let spec = reg.get_spec(truck).expect("truck spec");
@@ -2532,13 +2564,24 @@ destruction = "effects/vehicles/jeep_boom.etgfx"
             assert_eq!(spec, &expected);
         }
 
-        // The Jagdpanther keeps the tank's armour and weapons on its own hull and gun mount.
+        // The Jagdpanther keeps the tank's armour and weapons on its own hull and gun mount, and
+        // shares the exact same ±25° main-gun traverse limit and independent roof MG settings as
+        // the Allied Churchill.
         let jagd = reg.get_spec(axis_tank).expect("axis tank spec");
         assert_eq!(jagd.legacy_vehicle_type, Some(VehicleType::Tank));
         assert!(jagd.tracked);
         assert_eq!(jagd.max_health, base_tank.max_health);
         assert_eq!(jagd.main_cannon_damage, base_tank.main_cannon_damage);
         assert_eq!(jagd.seats.len(), base_tank.seats.len());
+        assert_eq!(jagd.seats[0].yaw_min_deg, allied_spec.seats[0].yaw_min_deg);
+        assert_eq!(jagd.seats[0].yaw_max_deg, allied_spec.seats[0].yaw_max_deg);
+        assert_eq!(jagd.seats[0].yaw_min_deg, Some(-25.0));
+        assert_eq!(jagd.seats[0].yaw_max_deg, Some(25.0));
+        assert_eq!(jagd.seats[1].yaw_min_deg, None);
+        assert_eq!(jagd.seats[1].yaw_max_deg, None);
+        assert_eq!(allied_spec.seats[1].yaw_min_deg, None);
+        assert_eq!(allied_spec.seats[1].yaw_max_deg, None);
+        assert_eq!(jagd.top_mg_slew_deg_per_sec, allied_spec.top_mg_slew_deg_per_sec);
         assert_eq!(jagd.turret_pivot_local, Vec3::new(83.25, 0.0, 96.75));
         assert!(
             jagd.hull_maxs.x - jagd.hull_mins.x > base_tank.hull_maxs.x - base_tank.hull_mins.x

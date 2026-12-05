@@ -71,6 +71,7 @@ pub(super) struct ChassisSpecRef<'a> {
     pub turret_slew_deg_per_sec: f32,
     pub turret_pivot_local: Vec3,
     pub has_top_mg: bool,
+    pub top_mg_on_turret: bool,
     pub top_mg_slew_deg_per_sec: f32,
     pub driver_pitch: Option<SeatPitchRange>,
     pub gunner_pitch: Option<SeatPitchRange>,
@@ -998,6 +999,26 @@ fn clamp_relative_yaw(base_yaw: f32, world_yaw: f32, limits: SeatPitchRange) -> 
     }
 }
 
+/// Slew `current_yaw` toward `target_yaw` by at most `max_slew` degrees, staying inside
+/// `[yaw_min, yaw_max]` relative to `base_yaw` when traverse limits are set so limited mounts
+/// always sweep across the valid forward arc and never snag on the forbidden rear sector.
+fn slew_relative_yaw(
+    base_yaw: f32,
+    current_yaw: f32,
+    target_yaw: f32,
+    max_slew: f32,
+    limits: SeatPitchRange,
+) -> f32 {
+    if let (Some(lo), Some(hi)) = (limits.yaw_min_deg, limits.yaw_max_deg) {
+        let cur_rel = shortest_deg_delta(base_yaw, current_yaw).clamp(lo, hi);
+        let tgt_rel = shortest_deg_delta(base_yaw, target_yaw).clamp(lo, hi);
+        let step = (tgt_rel - cur_rel).clamp(-max_slew.abs(), max_slew.abs());
+        normalize_deg_360(base_yaw + (cur_rel + step).clamp(lo, hi))
+    } else {
+        approach_angle_deg(current_yaw, target_yaw, max_slew)
+    }
+}
+
 /// Turret / top-MG slewing and wheel spin (unchanged articulation behaviour).
 fn update_articulation(
     state: &mut VehicleMoveState,
@@ -1016,19 +1037,31 @@ fn update_articulation(
         return;
     }
 
-    if spec.turret_slew_deg_per_sec > 0.0 && input.has_driver {
-        let max_slew = spec.turret_slew_deg_per_sec * dt;
-        state.turret_yaw =
-            approach_angle_deg(state.turret_yaw, input.driver_aim_angles.y, max_slew);
-        if let Some(seat0) = spec.driver_pitch {
+    if spec.turret_slew_deg_per_sec > 0.0 {
+        if input.has_driver {
+            let max_slew = spec.turret_slew_deg_per_sec * dt;
+            if let Some(seat0) = spec.driver_pitch {
+                state.turret_yaw = slew_relative_yaw(
+                    state.hull_angles.y,
+                    state.turret_yaw,
+                    input.driver_aim_angles.y,
+                    max_slew,
+                    seat0,
+                );
+                let target_pitch = input
+                    .driver_aim_angles
+                    .x
+                    .clamp(seat0.pitch_min_deg, seat0.pitch_max_deg);
+                let pitch_delta = (target_pitch - state.turret_pitch).clamp(-max_slew, max_slew);
+                state.turret_pitch = (state.turret_pitch + pitch_delta)
+                    .clamp(seat0.pitch_min_deg, seat0.pitch_max_deg);
+            } else {
+                state.turret_yaw =
+                    approach_angle_deg(state.turret_yaw, input.driver_aim_angles.y, max_slew);
+            }
+        } else if let Some(seat0) = spec.driver_pitch {
+            // Keep a yaw-limited gun inside its hull traverse stops even while coasting driverless.
             state.turret_yaw = clamp_relative_yaw(state.hull_angles.y, state.turret_yaw, seat0);
-            let target_pitch = input
-                .driver_aim_angles
-                .x
-                .clamp(seat0.pitch_min_deg, seat0.pitch_max_deg);
-            let pitch_delta = (target_pitch - state.turret_pitch).clamp(-max_slew, max_slew);
-            state.turret_pitch =
-                (state.turret_pitch + pitch_delta).clamp(seat0.pitch_min_deg, seat0.pitch_max_deg);
         }
     }
 
@@ -1036,23 +1069,25 @@ fn update_articulation(
         return;
     }
 
-    let mg_base_yaw = if spec.turret_slew_deg_per_sec > 0.0 {
+    let mg_base_yaw = if spec.top_mg_on_turret {
         state.turret_yaw
     } else {
         state.hull_angles.y
     };
     if let Some(mg_aim) = input.top_gunner_aim_angles {
         let max_mg_slew = spec.top_mg_slew_deg_per_sec * dt;
-        state.top_mg_yaw = approach_angle_deg(state.top_mg_yaw, mg_aim.y, max_mg_slew);
         if let Some(seat1) = spec.gunner_pitch {
-            state.top_mg_yaw = clamp_relative_yaw(mg_base_yaw, state.top_mg_yaw, seat1);
+            state.top_mg_yaw =
+                slew_relative_yaw(mg_base_yaw, state.top_mg_yaw, mg_aim.y, max_mg_slew, seat1);
             let target_pitch = mg_aim.x.clamp(seat1.pitch_min_deg, seat1.pitch_max_deg);
             let delta = (target_pitch - state.top_mg_pitch).clamp(-max_mg_slew, max_mg_slew);
             state.top_mg_pitch =
                 (state.top_mg_pitch + delta).clamp(seat1.pitch_min_deg, seat1.pitch_max_deg);
+        } else {
+            state.top_mg_yaw = approach_angle_deg(state.top_mg_yaw, mg_aim.y, max_mg_slew);
         }
     } else {
-        // Unoccupied top MG slowly parks aligned with the main turret (or hull if turretless).
+        // Unoccupied top MG slowly parks aligned with its mount base (turret or hull).
         state.top_mg_yaw = approach_angle_deg(state.top_mg_yaw, mg_base_yaw, 60.0 * dt);
         state.top_mg_pitch *= (1.0 - 4.0 * dt).max(0.0);
     }

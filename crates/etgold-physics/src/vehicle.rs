@@ -614,6 +614,12 @@ impl VehicleSpec {
             turret_slew_deg_per_sec: self.turret_slew_deg_per_sec,
             turret_pivot_local: self.turret_pivot_local,
             has_top_mg: self.top_mg_damage > 0,
+            top_mg_on_turret: self.turret_slew_deg_per_sec > 0.0
+                && self
+                    .seats
+                    .iter()
+                    .find(|s| s.role == SeatRole::Gunner)
+                    .is_none_or(|s| s.attached_to_turret),
             top_mg_slew_deg_per_sec: 180.0,
             driver_pitch,
             gunner_pitch,
@@ -977,16 +983,10 @@ pub fn vehicle_top_mg_muzzle_with_spec(
     state: &VehicleMoveState,
     spec: &DynamicVehicleSpec,
 ) -> Option<(Vec3, Vec3)> {
-    let mg_on_turret = spec.turret_slew_deg_per_sec > 0.0
-        && spec
-            .seats
-            .iter()
-            .find(|s| s.role == SeatRole::Gunner)
-            .is_none_or(|s| s.attached_to_turret);
     top_mg_muzzle_inner(
         state,
         spec.top_mg_damage,
-        mg_on_turret,
+        spec.top_mg_attached_to_turret(),
         spec.turret_pivot_local,
         spec.top_mg_pivot_offset,
     )

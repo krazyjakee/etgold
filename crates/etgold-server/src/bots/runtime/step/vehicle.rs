@@ -241,7 +241,7 @@ impl BotRuntime {
                         cmd.buttons |= buttons::BUTTON_ATTACK;
                     }
                 } else {
-                    let idle_yaw = if spec.turret_slew_deg_per_sec > 0.0 {
+                    let idle_yaw = if spec.top_mg_attached_to_turret() {
                         vehicle.move_state.turret_yaw
                     } else {
                         vehicle.move_state.hull_angles.y

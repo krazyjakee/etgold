@@ -1,8 +1,8 @@
 use bevy::prelude::*;
 use etgold_net::VehicleNetState;
 use etgold_physics::{
-    DynamicVehicleSpec, SeatRole, TANK_SPEC, TRANSPORT_TRUCK_SPEC, VehicleDefinition,
-    VehicleMoveState, VehicleType, angle_vectors, shortest_deg_delta,
+    DynamicVehicleSpec, TANK_SPEC, TRANSPORT_TRUCK_SPEC, VehicleDefinition, VehicleMoveState,
+    VehicleType, angle_vectors, shortest_deg_delta,
 };
 
 use crate::hardware_profile::HardwareTier;
@@ -59,17 +59,11 @@ pub fn vehicle_part_transforms_for_spec(
     net: &VehicleNetState,
     spec: &DynamicVehicleSpec,
 ) -> VehicleArticulationTransforms {
-    let mg_on_turret = spec.turret_slew_deg_per_sec > 0.0
-        && spec
-            .seats
-            .iter()
-            .find(|s| s.role == SeatRole::Gunner)
-            .is_none_or(|s| s.attached_to_turret);
     vehicle_part_transforms_inner(
         net,
         spec.turret_pivot_local,
         spec.top_mg_pivot_offset,
-        mg_on_turret,
+        spec.top_mg_attached_to_turret(),
     )
 }
 

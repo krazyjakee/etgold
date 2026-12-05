@@ -8,7 +8,7 @@ use etgold_physics::{
     CONTENTS_BODY, ClipMap, CollisionWorld, CompositeWorld, DynamicEntityCollider,
     DynamicVehicleSpec, MASK_PLAYERSOLID, SeatRole, SeatWorldPose, VehicleDefId,
     VehicleDefRegistry, VehicleMoveInput, VehicleMoveState, VehicleType, VmoveConfig,
-    vehicle_seat_world_transform_with_spec, vmove_with_spec,
+    normalize_deg_360, shortest_deg_delta, vehicle_seat_world_transform_with_spec, vmove_with_spec,
 };
 use glam::Vec3;
 
@@ -242,6 +242,7 @@ struct VehicleReplayBaseKey {
     registry_ptr: usize,
     seat_index: u8,
     base_state: VehicleMoveState,
+    has_top_gunner: bool,
     delta_angles: [i32; 3],
     cfg: VmoveConfig,
     world_ptr: usize,
@@ -252,6 +253,8 @@ struct VehicleReplayBaseKey {
 struct VehicleReplayStep {
     input: VehicleMoveInput,
     state: VehicleMoveState,
+    /// Rebased `delta_angles[1]` after this step's hull yaw update (for yaw-limited seats).
+    delta_yaw: i32,
 }
 
 /// Fixed-size backup ring (`CMD_BACKUP` slots) of cached `vmove` steps.
@@ -315,6 +318,9 @@ pub struct ClientVehiclePredictor {
     pub(super) chase_arm: Option<f32>,
     last_chase_arm_trace: Option<CachedChaseArmTrace>,
     last_frame_time: Option<i32>,
+    /// Final `(viewangles, delta_angles)` produced by the most recent driver `vmove` replay so
+    /// [`crate::predict::PredictionState`] inherits the exact per-command hull-relative yaw clamp.
+    last_predicted_view: Option<(Vec3, [i32; 3])>,
 }
 
 impl Default for ClientVehiclePredictor {
@@ -345,6 +351,7 @@ impl Default for ClientVehiclePredictor {
             chase_arm: None,
             last_chase_arm_trace: None,
             last_frame_time: None,
+            last_predicted_view: None,
         }
     }
 }
@@ -384,6 +391,13 @@ impl ClientVehiclePredictor {
         self.reset_presentation();
         self.presentation_predicted = None;
         self.last_frame_time = None;
+        self.last_predicted_view = None;
+    }
+
+    /// Clamped `(viewangles, delta_angles)` from the most recent driver `vmove` replay, if any.
+    #[must_use]
+    pub(crate) const fn last_predicted_view(&self) -> Option<(Vec3, [i32; 3])> {
+        self.last_predicted_view
     }
 
     /// Drop the cached incremental `vmove` replay chain so the next driver pass replays from
@@ -463,6 +477,14 @@ impl ClientVehiclePredictor {
         let seat = spec.seats.get(usize::from(binding.seat_index))?;
 
         if seat.role.is_driver() && !base_state.destroyed {
+            let has_top_gunner = spec.seats.iter().enumerate().any(|(idx, s)| {
+                s.role == SeatRole::Gunner && net.occupants.get(idx).copied().flatten().is_some()
+            });
+            let preserved_mg_aim = has_top_gunner.then_some(Vec3::new(
+                base_state.top_mg_pitch,
+                base_state.top_mg_yaw,
+                0.0,
+            ));
             let registry_ptr = Arc::as_ptr(&registry) as usize;
             let base_key = VehicleReplayBaseKey {
                 snap_server_time,
@@ -471,6 +493,7 @@ impl ClientVehiclePredictor {
                 registry_ptr,
                 seat_index: binding.seat_index,
                 base_state: base_state.clone(),
+                has_top_gunner,
                 delta_angles: ps.delta_angles,
                 cfg: *cfg,
                 world_ptr,
@@ -548,6 +571,10 @@ impl ClientVehiclePredictor {
             let mut vmove_steps: usize = 0;
 
             let mut delta_pitch = ps.delta_angles[0];
+            let mut delta_yaw = ps.delta_angles[1];
+            let mut cur_hull_yaw = seeded_base_ref.hull_angles.y;
+            let mut last_view_angles: Option<Vec3> = None;
+            let yaw_limits = seat.yaw_min_deg.zip(seat.yaw_max_deg);
             let (min_pitch_short, max_pitch_short) = {
                 let lo = i32::from(angle2short(seat.pitch_min_deg)).clamp(-16000, 16000);
                 let hi = i32::from(angle2short(seat.pitch_max_deg)).clamp(-16000, 16000);
@@ -563,9 +590,21 @@ impl ClientVehiclePredictor {
                     pitch_short = pitch_short.clamp(min_pitch_short, max_pitch_short);
                     delta_pitch = i32::from(pitch_short.wrapping_sub(cmd_pitch) as i16 as u16);
                 }
-                let aim = Vec3::new(
+                let cmd_yaw = i32::from(cmd.angles[1] as i16);
+                let mut yaw_deg = short2angle(cmd_yaw.wrapping_add(delta_yaw) as i16);
+                if let Some((yaw_min, yaw_max)) = yaw_limits {
+                    let rel = shortest_deg_delta(cur_hull_yaw, yaw_deg);
+                    if rel < yaw_min || rel > yaw_max {
+                        let clamped_deg =
+                            normalize_deg_360(cur_hull_yaw + rel.clamp(yaw_min, yaw_max));
+                        let clamped_short = i32::from(angle2short(clamped_deg));
+                        delta_yaw = i32::from(clamped_short.wrapping_sub(cmd_yaw) as i16 as u16);
+                        yaw_deg = short2angle(clamped_short as i16);
+                    }
+                }
+                let mut aim = Vec3::new(
                     short2angle(pitch_short as i16),
-                    short2angle((cmd.angles[1].wrapping_add(ps.delta_angles[1])) as i16),
+                    yaw_deg,
                     short2angle((cmd.angles[2].wrapping_add(ps.delta_angles[2])) as i16),
                 );
                 let input = VehicleMoveInput {
@@ -575,7 +614,7 @@ impl ClientVehiclePredictor {
                     up_move: cmd.up_move,
                     driver_aim_angles: aim,
                     has_driver: true,
-                    top_gunner_aim_angles: None,
+                    top_gunner_aim_angles: preserved_mg_aim,
                 };
 
                 if matched_prefix
@@ -586,6 +625,10 @@ impl ClientVehiclePredictor {
                     prev_cached_idx = last_cached_idx;
                     last_cached_idx = Some(step_idx);
                     cur_command_time = cached.state.command_time;
+                    cur_hull_yaw = cached.state.hull_angles.y;
+                    delta_yaw = cached.delta_yaw;
+                    aim.y = short2angle(cmd_yaw.wrapping_add(delta_yaw) as i16);
+                    last_view_angles = Some(aim);
                     step_idx += 1;
                     continue;
                 }
@@ -616,6 +659,18 @@ impl ClientVehiclePredictor {
                 vmove_with_spec(st, &input, spec, world, binding.vehicle_entity_num, cfg);
                 vmove_steps += 1;
                 cur_command_time = st.command_time;
+                cur_hull_yaw = st.hull_angles.y;
+                if let Some((yaw_min, yaw_max)) = yaw_limits {
+                    let rel = shortest_deg_delta(cur_hull_yaw, aim.y);
+                    if rel < yaw_min || rel > yaw_max {
+                        let clamped_deg =
+                            normalize_deg_360(cur_hull_yaw + rel.clamp(yaw_min, yaw_max));
+                        let clamped_short = i32::from(angle2short(clamped_deg));
+                        delta_yaw = i32::from(clamped_short.wrapping_sub(cmd_yaw) as i16 as u16);
+                        aim.y = short2angle(clamped_short as i16);
+                    }
+                }
+                last_view_angles = Some(aim);
                 // Each command tick is fed to the cosmetic sprung body exactly once, at its
                 // fixed vmove step, so the bounce is identical at any render frame rate.
                 if st.command_time > before.command_time
@@ -643,6 +698,7 @@ impl ClientVehiclePredictor {
                     self.replay_ring.slots[step_idx] = Some(VehicleReplayStep {
                         input,
                         state: st.clone(),
+                        delta_yaw,
                     });
                     self.replay_ring_len = step_idx + 1;
                 }
@@ -704,6 +760,8 @@ impl ClientVehiclePredictor {
             }
             self.last_vehicle_ent = Some(binding.vehicle_entity_num);
             self.last_predicted_origin = state.origin;
+            self.last_predicted_view = last_view_angles
+                .map(|angles| (angles, [delta_pitch, delta_yaw, ps.delta_angles[2]]));
             Some(state)
         } else {
             self.invalidate_replay_cache();
@@ -711,6 +769,7 @@ impl ClientVehiclePredictor {
             self.last_vehicle_ent = Some(binding.vehicle_entity_num);
             self.error_offset = Vec3::ZERO;
             self.tick_from = None;
+            self.last_predicted_view = None;
             // Responsive local aim preview for Tank Top MG gunner.
             if seat.role == SeatRole::Gunner
                 && let Some(last_cmd) = unacked_cmds.last()
@@ -718,8 +777,14 @@ impl ClientVehiclePredictor {
                 base_state.top_mg_pitch =
                     short2angle((last_cmd.angles[0].wrapping_add(ps.delta_angles[0])) as i16)
                         .clamp(seat.pitch_min_deg, seat.pitch_max_deg);
-                base_state.top_mg_yaw =
+                let mut yaw =
                     short2angle((last_cmd.angles[1].wrapping_add(ps.delta_angles[1])) as i16);
+                if let Some((lo, hi)) = seat.yaw_min_deg.zip(seat.yaw_max_deg) {
+                    let base = spec.seat_yaw_reference_deg(&base_state, binding.seat_index);
+                    let rel = shortest_deg_delta(base, yaw).clamp(lo, hi);
+                    yaw = normalize_deg_360(base + rel);
+                }
+                base_state.top_mg_yaw = yaw;
             }
             Some(base_state)
         }
@@ -863,10 +928,13 @@ impl ClientVehiclePredictor {
                         from
                     },
                 );
+                let presentation_view = self
+                    .last_predicted_view
+                    .map_or(view_angles, |(angles, _)| angles);
                 let presentation = self.finish_presentation(
                     from,
                     state.clone(),
-                    view_angles,
+                    presentation_view,
                     clipmap,
                     cg_time,
                     dt,
@@ -887,6 +955,7 @@ impl ClientVehiclePredictor {
         self.invalidate_replay_cache();
         self.last_vmove_steps = 0;
         self.last_vehicle_ent = Some(binding.vehicle_entity_num);
+        self.last_predicted_view = None;
         let (_, mut state) = interpolated.or(snapshot)?;
         // Responsive local aim preview for mounted top-MG gunners.
         if role == SeatRole::Gunner
@@ -896,8 +965,13 @@ impl ClientVehiclePredictor {
             state.top_mg_pitch =
                 short2angle((last_cmd.angles[0].wrapping_add(ps.delta_angles[0])) as i16)
                     .clamp(seat.pitch_min_deg, seat.pitch_max_deg);
-            state.top_mg_yaw =
-                short2angle((last_cmd.angles[1].wrapping_add(ps.delta_angles[1])) as i16);
+            let mut yaw = short2angle((last_cmd.angles[1].wrapping_add(ps.delta_angles[1])) as i16);
+            if let Some((lo, hi)) = seat.yaw_min_deg.zip(seat.yaw_max_deg) {
+                let base = spec.seat_yaw_reference_deg(&state, binding.seat_index);
+                let rel = shortest_deg_delta(base, yaw).clamp(lo, hi);
+                yaw = normalize_deg_360(base + rel);
+            }
+            state.top_mg_yaw = yaw;
         }
         // Riding the interpolated hull: carry it with its networked velocity and bleed out the
         // uneven snapshot-to-snapshot steps, then hang the sprung body on the smoothed chassis.

@@ -228,17 +228,18 @@ const PITCH_LIMIT_SHORT: i32 = 16000;
 /// down and straight up.
 #[cfg(test)]
 pub(super) fn seated_view_angles(cmd_angles: [i32; 3], delta_angles: &mut [i32; 3]) -> Vec3 {
-    seated_view_angles_clamped(cmd_angles, delta_angles, -89.0, 89.0)
+    seated_view_angles_clamped(cmd_angles, delta_angles, -89.0, 89.0, None)
 }
 
 /// [`seated_view_angles`] clamped to explicit seat pitch limits `[pitch_min_deg, pitch_max_deg]`
-/// (clamped within `±16000` shorts), rebasing `delta_angles[PITCH]` so scrolling past the seat's
-/// elevation stops never accumulates dead space.
+/// (clamped within `±16000` shorts) and optional relative yaw limits `(base_yaw, yaw_min, yaw_max)`,
+/// rebasing `delta_angles` so scrolling past a seat's stops never accumulates dead space.
 pub(super) fn seated_view_angles_clamped(
     cmd_angles: [i32; 3],
     delta_angles: &mut [i32; 3],
     pitch_min_deg: f32,
     pitch_max_deg: f32,
+    yaw_clamp: Option<(f32, f32, f32)>,
 ) -> Vec3 {
     let lo = i32::from(angle2short(pitch_min_deg)).clamp(-PITCH_LIMIT_SHORT, PITCH_LIMIT_SHORT);
     let hi = i32::from(angle2short(pitch_max_deg)).clamp(-PITCH_LIMIT_SHORT, PITCH_LIMIT_SHORT);
@@ -250,6 +251,17 @@ pub(super) fn seated_view_angles_clamped(
         if axis == 0 && !(min_short..=max_short).contains(&short) {
             short = short.clamp(min_short, max_short);
             delta_angles[axis] = i32::from(short.wrapping_sub(cmd) as i16 as u16);
+        } else if axis == 1
+            && let Some((base_yaw, yaw_min, yaw_max)) = yaw_clamp
+        {
+            let world_yaw = short2angle(short as i16);
+            let rel = etgold_physics::shortest_deg_delta(base_yaw, world_yaw);
+            if rel < yaw_min || rel > yaw_max {
+                let clamped_deg =
+                    etgold_physics::normalize_deg_360(base_yaw + rel.clamp(yaw_min, yaw_max));
+                short = i32::from(angle2short(clamped_deg));
+                delta_angles[axis] = i32::from(short.wrapping_sub(cmd) as i16 as u16);
+            }
         }
         *angle = short2angle(short as i16);
     }

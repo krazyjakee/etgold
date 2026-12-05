@@ -1,8 +1,8 @@
 use etgold_physics::{
     ClipMap, CollisionWorld, DynamicVehicleSpec, MASK_SOLID, SeatRole, VEHICLE_CHASE_CAM_BACK_DIST,
     VEHICLE_CHASE_CAM_TRACE_HALF_EXTENT, VEHICLE_CHASE_CAM_UP_OFFSET, VehicleDefId,
-    VehicleMoveState, angle_vectors, vehicle_chase_arm_direction,
-    vehicle_seat_world_transform_with_spec,
+    VehicleMoveState, angle_vectors, normalize_deg_360, shortest_deg_delta,
+    vehicle_chase_arm_direction, vehicle_seat_world_transform_with_spec,
 };
 use glam::Vec3;
 
@@ -308,6 +308,13 @@ pub fn local_vehicle_view(
         }
     };
     angles.x = angles.x.clamp(pitch_min, pitch_max);
+    if let Some((yaw_min, yaw_max)) = seat.yaw_min_deg.zip(seat.yaw_max_deg) {
+        let base_yaw = seated
+            .spec
+            .seat_yaw_reference_deg(&chassis, seated.seat_index);
+        let rel = shortest_deg_delta(base_yaw, angles.y).clamp(yaw_min, yaw_max);
+        angles.y = normalize_deg_360(base_yaw + rel);
+    }
     angles.z = 0.0;
     let origin = match mode {
         VehicleCameraMode::FirstPerson => pose.eye_origin,

@@ -234,26 +234,58 @@ impl PredictionState {
                 let seat_spec = seated.spec.seats.get(usize::from(seated.seat_index));
                 let (pitch_min, pitch_max) =
                     seat_spec.map_or((-89.0, 89.0), |s| (s.pitch_min_deg, s.pitch_max_deg));
+                let yaw_clamp = seat_spec
+                    .and_then(|s| s.yaw_min_deg.zip(s.yaw_max_deg))
+                    .map(|(lo, hi)| {
+                        let base_yaw = seated
+                            .spec
+                            .seat_yaw_reference_deg(&seated.state, seated.seat_index);
+                        (base_yaw, lo, hi)
+                    });
                 let can_use_weapon = seat_spec.is_some_and(|s| s.can_fire_personal_weapon);
-                // Step every unacked command through the seat's pitch clamp + delta rebase in
-                // order (matching the server's per-command clamp) so scrolling past the turret or
-                // gun elevation stops never accumulates invisible dead space.
-                for cmd in unacked {
-                    ps.command_time = cmd.server_time;
-                    ps.viewangles = super::convert::seated_view_angles_clamped(
-                        cmd.angles,
-                        &mut ps.delta_angles,
-                        pitch_min,
-                        pitch_max,
-                    );
+                if seated.predicted
+                    && let Some((predicted_angles, predicted_delta)) =
+                        self.vehicle_predictor.last_predicted_view()
+                {
+                    if let Some(last_cmd) = unacked.last() {
+                        ps.command_time = last_cmd.server_time;
+                    }
+                    ps.viewangles = predicted_angles;
+                    ps.delta_angles = predicted_delta;
                     if can_use_weapon {
-                        let req = i32::from(cmd.weapon);
-                        if req > 0
-                            && req != ps.weapon
-                            && etgold_physics::owns_weapon(ps.weapons, req)
-                        {
-                            ps.weapon = req;
-                            ps.next_weapon = req;
+                        for cmd in unacked {
+                            let req = i32::from(cmd.weapon);
+                            if req > 0
+                                && req != ps.weapon
+                                && etgold_physics::owns_weapon(ps.weapons, req)
+                            {
+                                ps.weapon = req;
+                                ps.next_weapon = req;
+                            }
+                        }
+                    }
+                } else {
+                    // Step every unacked command through the seat's pitch/yaw clamp + delta rebase
+                    // in order (matching the server's per-command clamp) so scrolling past the
+                    // turret or gun stops never accumulates invisible dead space.
+                    for cmd in unacked {
+                        ps.command_time = cmd.server_time;
+                        ps.viewangles = super::convert::seated_view_angles_clamped(
+                            cmd.angles,
+                            &mut ps.delta_angles,
+                            pitch_min,
+                            pitch_max,
+                            yaw_clamp,
+                        );
+                        if can_use_weapon {
+                            let req = i32::from(cmd.weapon);
+                            if req > 0
+                                && req != ps.weapon
+                                && etgold_physics::owns_weapon(ps.weapons, req)
+                            {
+                                ps.weapon = req;
+                                ps.next_weapon = req;
+                            }
                         }
                     }
                 }
