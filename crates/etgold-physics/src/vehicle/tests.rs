@@ -1158,8 +1158,8 @@ fn tank_top_mg_muzzles_sit_at_cupola_barrel_height() {
     let reg = VehicleDefRegistry::with_builtins();
     let tank_ids = [
         VehicleDefId::TANK,
-        reg.find_by_name("allied_tank").expect("allied_tank"),
-        reg.find_by_name("axis_tank").expect("axis_tank"),
+        reg.id_by_name("allied_tank").expect("allied_tank"),
+        reg.id_by_name("axis_tank").expect("axis_tank"),
     ];
     for id in tank_ids {
         let spec = reg.get_spec(id).expect("tank spec");
