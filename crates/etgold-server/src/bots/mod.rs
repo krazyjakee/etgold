@@ -61,11 +61,12 @@ pub use combat::{
     select_best_weapon, weapon_combat_spec,
 };
 pub use lifecycle::{
-    BOT_STATUS_PING_MS, BOT_USERINFO_FLAG_KEY, BotClass, BotCommand, BotConfig, BotMatchPhase,
-    BotQuotaPlan, BotVitalDecision, BotVitalInput, BotVitalState, DEFAULT_BOT_DIFFICULTY,
-    DEFAULT_BOT_MAXBOTS, DEFAULT_BOT_MINPLAYERS, DEFAULT_BOT_NAMES, MAX_BOT_SLOTS,
-    MEDIC_APPROACH_RADIUS, POST_REVIVE_GRACE_MS, TAPOUT_REINFORCE_WINDOW_MS, allocate_bot_name,
-    build_bot_userinfo, compute_quota_plan, is_bot_userinfo, parse_bot_command, sanitize_bot_name,
+    BOT_NAME_TAG, BOT_STATUS_PING_MS, BOT_USERINFO_FLAG_KEY, BotClass, BotCommand, BotConfig,
+    BotMatchPhase, BotQuotaPlan, BotVitalDecision, BotVitalInput, BotVitalState,
+    DEFAULT_BOT_DIFFICULTY, DEFAULT_BOT_MAXBOTS, DEFAULT_BOT_MINPLAYERS, DEFAULT_BOT_NAMES,
+    MAX_BOT_SLOTS, MEDIC_APPROACH_RADIUS, POST_REVIVE_GRACE_MS, TAPOUT_REINFORCE_WINDOW_MS,
+    allocate_bot_name, build_bot_userinfo, compute_quota_plan, is_bot_userinfo, parse_bot_command,
+    sanitize_bot_name,
 };
 pub use locomotion::{
     BotDifficulty, BotLocomotionObservation, BotLocomotionState, BotStuckDetector,
