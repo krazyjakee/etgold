@@ -409,18 +409,18 @@ pub fn build_q3_detail_atlas_image() -> Image {
         data.extend_from_slice(&level);
     }
 
-    let mut image = Image::new(
+    let mut image = Image::new_uninit(
         Extent3d {
             width: Q3_DETAIL_ATLAS_WIDTH,
             height: Q3_DETAIL_ATLAS_HEIGHT,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
-        data,
         TextureFormat::Rgba8Unorm,
         RenderAssetUsages::RENDER_WORLD,
     );
     image.texture_descriptor.mip_level_count = Q3_DETAIL_ATLAS_MIP_LEVELS;
+    image.data = Some(data);
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         label: Some("q3_detail_atlas_sampler".into()),
         address_mode_u: ImageAddressMode::ClampToEdge,
@@ -489,5 +489,6 @@ mod tests {
             Q3_DETAIL_ATLAS_MIP_LEVELS
         );
         assert_eq!(img.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(img.data.as_ref().map(Vec::len), Some(2_793_472));
     }
 }

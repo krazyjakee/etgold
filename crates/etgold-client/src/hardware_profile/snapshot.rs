@@ -213,6 +213,7 @@ impl HostCapacitySnapshot {
 }
 
 /// Parses total RAM in MiB from Linux `/proc/meminfo` text (`MemTotal: <N> kB`).
+#[cfg(any(target_os = "linux", test))]
 #[must_use]
 pub fn parse_proc_meminfo_mib(contents: &str) -> Option<u64> {
     for line in contents.lines() {
