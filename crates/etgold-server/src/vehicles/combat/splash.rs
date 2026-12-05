@@ -318,6 +318,8 @@ impl NativeVehicleGameHost {
         }
         // `misc_mg42` guns and tripods (S3).
         self.mg42_radius_damage(&blast, world);
+        // `func_explosive` and brush world entities (#200).
+        self.world_ents_radius_damage(&blast, level_time, world);
     }
 
     #[allow(clippy::too_many_arguments)]

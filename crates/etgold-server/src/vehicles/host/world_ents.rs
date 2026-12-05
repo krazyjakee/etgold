@@ -1,11 +1,16 @@
-//! Authored `.egw` world entities on the Native host (`native-host.md` workstream 18 tier 1, #194):
-//! `target_speaker` (`ET_SPEAKER`), `trigger_hurt` and `target_location`, plus the HUD polish that
-//! rides on them: the `ET_GAMEMANAGER` team landmine counts, the medic `HINT_REVIVE` cursor hint
-//! and the explosion `EV_SHAKE`.
-//!
-//! `func_door` / `func_door_rotating` are not spawned yet: `.egw` inline brush models are
-//! collision-only on the client (nothing renders them), so a moving door would be an invisible
-//! wall. See the design note on [`WorldEntState`].
+//! Authored `.egw` world entities on the Native host (`native-host.md` workstream 18, #194, #200):
+//! `target_speaker` (`ET_SPEAKER`), `trigger_hurt`, `target_location`, `func_door` /
+//! `func_door_rotating` (with `G_MoverPush`, team/key locks, `HINT_DOOR*`), `func_explosive`,
+//! `func_static`, trigger graph (`trigger_multiple`, `trigger_once`, `trigger_push`,
+//! `target_relay`, `target_delay`), and `misc_commandmap_marker` (`CS_OID_*` / `ET_OID_TRIGGER`),
+//! plus the HUD polish that rides on them (`ET_GAMEMANAGER` landmine counts, `HINT_REVIVE`, and
+//! explosion `EV_SHAKE`).
+
+mod movers;
+mod parse;
+#[cfg(test)]
+mod tests;
+mod triggers;
 
 use etgold_net::{EntityState, Trajectory, TrajectoryType};
 use etgold_physics::bg_classes::{
@@ -19,6 +24,15 @@ use etgold_physics::{
 };
 use glam::Vec3;
 
+use self::movers::Door;
+use self::parse::{
+    DelayDef, HURT_ONCE, HURT_SILENT, HURT_SLOW, HURT_START_OFF, HurtDef, LocationDef, RelayDef,
+    SPEAKER_GLOBAL, SPEAKER_LOOPED_ON, SPEAKER_NO_PVS, SpeakerDef, parse_world_entities,
+};
+use self::triggers::{
+    CommandMapMarker, Explosive, PendingDelay, PushTrigger, StaticBrush, TriggerVolume,
+    alloc_oid_slot, shader_index,
+};
 use super::NativeVehicleGameHost;
 use crate::game_abi::GameEngineBridge;
 use crate::interest::{EntityTeam, TrackedEntity};
@@ -26,18 +40,32 @@ use crate::vehicles::combat::DamageCause;
 use crate::vehicles::ordnance::{
     EV_GENERAL_SOUND, MAX_LANDMINES_PER_TEAM, OrdnanceKind, WP_ARTY, temp_event_state,
 };
-use crate::vehicles::{
-    HINT_NONE, aabb_overlaps, parse_entity_blocks, parse_vec3, ray_aabb_distance,
-};
+use crate::vehicles::{HINT_NONE, aabb_overlaps, ray_aabb_distance};
 
+/// `ET_MOVER`.
+pub(in crate::vehicles) const ET_MOVER: i32 = 4;
 /// `ET_SPEAKER`.
 pub(in crate::vehicles) const ET_SPEAKER: i32 = 7;
+/// `ET_OID_TRIGGER`.
+pub(in crate::vehicles) const ET_OID_TRIGGER: i32 = 12;
+/// `ET_EXPLOSIVE`.
+pub(in crate::vehicles) const ET_EXPLOSIVE: i32 = 14;
 /// `ET_GAMEMANAGER` (`script_multiplayer`, broadcast team landmine counts).
 pub(in crate::vehicles) const ET_GAMEMANAGER: i32 = 49;
+/// `SOLID_BMODEL` (`0xffffff` inline brush submodel sentinel).
+const SOLID_BMODEL: i32 = 0x00ff_ffff;
 /// `EV_SHAKE` (`onFireStart` = shake radius).
 pub(in crate::vehicles) const EV_SHAKE: i32 = 118;
 /// `MOD_TRIGGER_HURT`.
 pub(in crate::vehicles) const MOD_TRIGGER_HURT: i32 = 35;
+/// `HINT_DOOR` (`4`).
+const HINT_DOOR: i32 = 4;
+/// `HINT_DOOR_ROTATING` (`5`).
+const HINT_DOOR_ROTATING: i32 = 5;
+/// `HINT_DOOR_LOCKED` (`6`).
+const HINT_DOOR_LOCKED: i32 = 6;
+/// `HINT_DOOR_ROTATING_LOCKED` (`7`).
+const HINT_DOOR_ROTATING_LOCKED: i32 = 7;
 /// `HINT_REVIVE`.
 pub(in crate::vehicles) const HINT_REVIVE: i32 = 40;
 /// `CH_REVIVE_DIST`: the revive hint shows within syringe reach of the eye.
@@ -47,76 +75,20 @@ const CH_REVIVE_DIST: f32 = 64.0;
 const CS_SOUNDS: u16 = 320;
 /// `MAX_SOUNDS`.
 const MAX_SOUNDS: u16 = 256;
+/// `CS_SHADERS` (`CS_SOUNDS + MAX_SOUNDS`).
+const CS_SHADERS: u16 = 576;
+/// `MAX_CS_SHADERS`.
+const MAX_SHADERS: u16 = 32;
+/// `CS_OID_TRIGGERS`.
+const CS_OID_TRIGGERS: u16 = 769;
+/// `MAX_OID_TRIGGERS`.
+const MAX_OID_TRIGGERS: usize = 18;
+/// `CS_OID_DATA` (`CS_OID_TRIGGERS + MAX_OID_TRIGGERS`).
+const CS_OID_DATA: u16 = CS_OID_TRIGGERS + MAX_OID_TRIGGERS as u16;
 /// ET:Legacy `GAMESOUND_MAX`: `G_SoundIndex` offsets `CS_SOUNDS` slots by the cached game sounds.
 const GAMESOUND_MAX: i32 = 14;
-/// `MAX_QPATH`.
-const MAX_QPATH: usize = 64;
 /// `FRAMETIME`: `hurt_touch` re-arms one server frame later (`SLOW`: one second).
 const FRAMETIME_MS: i32 = 100;
-
-/// Most `target_speaker`s spawned from one map (each takes an entity slot from the shared pool).
-pub(in crate::vehicles) const MAX_SPEAKERS: usize = 64;
-/// Most `trigger_hurt`s parsed from one map.
-pub(in crate::vehicles) const MAX_HURT_TRIGGERS: usize = 128;
-/// Most `target_location`s parsed from one map.
-pub(in crate::vehicles) const MAX_LOCATIONS: usize = 256;
-
-/// `target_speaker` spawnflags (`LOOPED_ON LOOPED_OFF GLOBAL ACTIVATOR VIS_MULTIPLE NO_PVS`).
-const SPEAKER_LOOPED_ON: i32 = 1;
-const SPEAKER_GLOBAL: i32 = 4;
-const SPEAKER_ACTIVATOR: i32 = 8;
-const SPEAKER_NO_PVS: i32 = 32;
-
-/// `trigger_hurt` spawnflags (`START_OFF - SILENT NO_PROTECTION SLOW ONCE`).
-const HURT_START_OFF: i32 = 1;
-const HURT_SILENT: i32 = 4;
-const HURT_SLOW: i32 = 16;
-const HURT_ONCE: i32 = 32;
-/// `SP_trigger_hurt` default `sound`.
-const HURT_DEFAULT_SOUND: &str = "sound/player/hurt_barbwire.wav";
-/// `SP_trigger_hurt`: `dmg` 0 means 5.
-const HURT_DEFAULT_DAMAGE: i32 = 5;
-
-/// `target_speaker` as authored (`SP_target_speaker`).
-#[derive(Debug, Clone, PartialEq)]
-pub(in crate::vehicles) struct SpeakerDef {
-    pub origin: Vec3,
-    pub noise: String,
-    pub spawnflags: i32,
-    /// `wait` seconds between auto-triggers (`s.frame = wait * 10`).
-    pub wait_s: f32,
-    /// `random` wait variance in seconds (`s.clientNum = random * 10`).
-    pub random_s: f32,
-    /// `radius` attenuation range (`s.dmgFlags`), `0` = default.
-    pub radius: i32,
-    /// `volume` (`s.onFireStart`), 1..=255.
-    pub volume: i32,
-}
-
-/// `trigger_hurt` as authored (`SP_trigger_hurt`).
-#[derive(Debug, Clone, PartialEq)]
-pub(in crate::vehicles) struct HurtDef {
-    /// Inline brush model (`*N`) holding the trigger volume.
-    pub model: usize,
-    pub damage: i32,
-    pub spawnflags: i32,
-    pub sound: String,
-}
-
-/// `target_location` (`message` + `origin`).
-#[derive(Debug, Clone, PartialEq)]
-pub(in crate::vehicles) struct LocationDef {
-    pub origin: Vec3,
-    pub name: String,
-}
-
-/// Every supported world entity parsed from one entity string.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub(in crate::vehicles) struct ParsedWorldEnts {
-    pub speakers: Vec<SpeakerDef>,
-    pub hurts: Vec<HurtDef>,
-    pub locations: Vec<LocationDef>,
-}
 
 #[derive(Debug, Clone)]
 struct Speaker {
@@ -140,157 +112,23 @@ struct HurtTrigger {
     timestamp: i32,
 }
 
-/// Runtime state of the authored world entities.
-///
-/// Design note for `func_door` / `func_door_rotating` (not spawned yet): the `.egw` compiler
-/// already turns their brushes into inline models (`"model" "*N"`), and the collision world can
-/// trace a linked, moved inline model (`LinkedEntity::inline_model` + `transformed_*_trace`). A
-/// door therefore needs (1) an `ET_MOVER` entity with `modelindex = N`, `solid = SOLID_BMODEL` and
-/// a `TR_LINEAR_STOP` (`func_door`) or angular `apos` (`func_door_rotating`) trajectory, (2)
-/// `engine.link_entity` of the inline model at the evaluated pose each frame with
-/// `CONTENTS_SOLID`, (3) `+activate` / touch use with `G_MoverPush` blocking (`MOD_CRUSH`, reverse
-/// on block) and the `allowteams` / key checks for the locked variants, and `HINT_DOOR*` hints.
-/// The blocker is the client: it never renders `.egw` inline brush models, so the door would be an
-/// invisible moving wall. Render support (an inline-model mesh per `ET_MOVER`) has to land first.
+/// Runtime state of the authored `.egw` world entities.
 #[derive(Debug, Clone, Default)]
 pub(in crate::vehicles) struct WorldEntState {
     speakers: Vec<Speaker>,
     hurts: Vec<HurtTrigger>,
     locations: Vec<LocationDef>,
+    doors: Vec<Door>,
+    explosives: Vec<Explosive>,
+    statics: Vec<StaticBrush>,
+    triggers: Vec<TriggerVolume>,
+    pushers: Vec<PushTrigger>,
+    relays: Vec<RelayDef>,
+    delays: Vec<DelayDef>,
+    pending_delays: Vec<PendingDelay>,
+    markers: Vec<CommandMapMarker>,
     /// `level.gameManager` entity slot.
     game_manager: Option<i32>,
-}
-
-fn int_key(ent: &std::collections::HashMap<String, String>, key: &str, default: i32) -> i32 {
-    ent.get(key)
-        .map(|v| v.trim())
-        .and_then(|v| {
-            v.parse::<i32>().ok().or_else(|| {
-                v.parse::<f32>()
-                    .ok()
-                    .filter(|f| f.is_finite())
-                    .map(|f| f.clamp(i32::MIN as f32, i32::MAX as f32) as i32)
-            })
-        })
-        .unwrap_or(default)
-}
-
-fn float_key(ent: &std::collections::HashMap<String, String>, key: &str) -> f32 {
-    ent.get(key)
-        .and_then(|v| v.trim().parse::<f32>().ok())
-        .filter(|f| f.is_finite())
-        .unwrap_or(0.0)
-}
-
-/// A `MAX_QPATH` sound path that is safe inside a configstring, or `None`.
-fn sanitize_sound_path(raw: &str) -> Option<String> {
-    let path = raw.trim();
-    if path.is_empty() || path.chars().any(|c| c == '"' || c.is_control()) {
-        return None;
-    }
-    let mut end = path.len().min(MAX_QPATH - 1);
-    while !path.is_char_boundary(end) {
-        end -= 1;
-    }
-    Some(path[..end].to_owned())
-}
-
-/// Parse every `target_speaker`, `trigger_hurt` and `target_location` in `entity_string`.
-/// `num_inline_models` counts `*0` (worldspawn) too; hurt triggers whose `model` is not a valid
-/// inline model are dropped like ET's `InitTrigger` on a modelless entity.
-pub(in crate::vehicles) fn parse_world_entities(
-    entity_string: &str,
-    num_inline_models: usize,
-) -> ParsedWorldEnts {
-    let mut out = ParsedWorldEnts::default();
-    for ent in parse_entity_blocks(entity_string) {
-        let Some(classname) = ent.get("classname").map(|c| c.trim().to_ascii_lowercase()) else {
-            continue;
-        };
-        match classname.as_str() {
-            "target_speaker" => {
-                if out.speakers.len() >= MAX_SPEAKERS {
-                    tracing::warn!("too many target_speakers; extra ones ignored");
-                    continue;
-                }
-                let Some(origin) = ent
-                    .get("origin")
-                    .and_then(|o| parse_vec3(o))
-                    .filter(|o| o.is_finite())
-                else {
-                    tracing::warn!("target_speaker without a valid origin ignored");
-                    continue;
-                };
-                let Some(noise) = ent.get("noise").and_then(|n| sanitize_sound_path(n)) else {
-                    // `SP_target_speaker`: G_Error without a noise key; degrade instead.
-                    tracing::warn!(?origin, "target_speaker without a noise key ignored");
-                    continue;
-                };
-                let mut spawnflags = int_key(&ent, "spawnflags", 0);
-                // Client-relative sounds always play on the activator.
-                if noise.starts_with('*') {
-                    spawnflags |= SPEAKER_ACTIVATOR;
-                }
-                let volume = int_key(&ent, "volume", 255).clamp(0, 255);
-                out.speakers.push(SpeakerDef {
-                    origin,
-                    noise,
-                    spawnflags,
-                    wait_s: float_key(&ent, "wait"),
-                    random_s: float_key(&ent, "random"),
-                    radius: float_key(&ent, "radius").clamp(0.0, 65_535.0) as i32,
-                    volume: if volume == 0 { 255 } else { volume },
-                });
-            }
-            "trigger_hurt" => {
-                if out.hurts.len() >= MAX_HURT_TRIGGERS {
-                    tracing::warn!("too many trigger_hurts; extra ones ignored");
-                    continue;
-                }
-                let model = ent
-                    .get("model")
-                    .and_then(|m| m.trim().strip_prefix('*'))
-                    .and_then(|n| n.parse::<usize>().ok())
-                    .filter(|&n| n > 0 && n < num_inline_models);
-                let Some(model) = model else {
-                    tracing::warn!("trigger_hurt without a brush model ignored");
-                    continue;
-                };
-                let damage = int_key(&ent, "dmg", 0);
-                let sound = ent
-                    .get("sound")
-                    .and_then(|s| sanitize_sound_path(s))
-                    .unwrap_or_else(|| HURT_DEFAULT_SOUND.to_owned());
-                out.hurts.push(HurtDef {
-                    model,
-                    damage: if damage == 0 {
-                        HURT_DEFAULT_DAMAGE
-                    } else {
-                        damage
-                    },
-                    spawnflags: int_key(&ent, "spawnflags", 0),
-                    sound,
-                });
-            }
-            "target_location" => {
-                if out.locations.len() >= MAX_LOCATIONS {
-                    continue;
-                }
-                let name = ent.get("message").map_or("", |m| m.trim());
-                if let Some(origin) = ent.get("origin").and_then(|o| parse_vec3(o))
-                    && origin.is_finite()
-                    && !name.is_empty()
-                {
-                    out.locations.push(LocationDef {
-                        origin,
-                        name: name.to_owned(),
-                    });
-                }
-            }
-            _ => {}
-        }
-    }
-    out
 }
 
 /// `G_SoundIndex`: the `CS_SOUNDS` slot holding `path` (registering it in the first free slot),
@@ -392,20 +230,46 @@ const fn landmines_left(placed: usize) -> i32 {
 
 impl NativeVehicleGameHost {
     /// `G_SpawnEntitiesFromString` for the supported world entities, plus the `ET_GAMEMANAGER`
-    /// (`SP_script_multiplayer`). Must run after the ordnance entity pool is rebuilt.
+    /// (`SP_script_multiplayer`). Must run after the ordnance entity pool and objectives init.
     pub(in crate::vehicles) fn world_ents_init(
         &mut self,
         entity_string: &str,
         level_time: i32,
         engine: &mut dyn GameEngineBridge,
     ) {
-        self.world_ents = WorldEntState::default();
+        self.world_ents_shutdown(engine);
+
         let world = engine.collision_world();
         let parsed = parse_world_entities(entity_string, world.num_inline_models());
         let hurt_bounds: Vec<Option<(Vec3, Vec3)>> = parsed
             .hurts
             .iter()
             .map(|h| world.inline_model_bounds(h.model))
+            .collect();
+        let door_bounds: Vec<Option<(Vec3, Vec3)>> = parsed
+            .doors
+            .iter()
+            .map(|d| world.inline_model_bounds(d.model))
+            .collect();
+        let explosive_bounds: Vec<Option<(Vec3, Vec3)>> = parsed
+            .explosives
+            .iter()
+            .map(|e| world.inline_model_bounds(e.model))
+            .collect();
+        let static_bounds: Vec<Option<(Vec3, Vec3)>> = parsed
+            .statics
+            .iter()
+            .map(|s| world.inline_model_bounds(s.model))
+            .collect();
+        let trigger_bounds: Vec<Option<(Vec3, Vec3)>> = parsed
+            .triggers
+            .iter()
+            .map(|t| world.inline_model_bounds(t.model))
+            .collect();
+        let pusher_bounds: Vec<Option<(Vec3, Vec3)>> = parsed
+            .pushers
+            .iter()
+            .map(|p| world.inline_model_bounds(p.model))
             .collect();
 
         self.world_ents.game_manager = self.ordnance.pool.alloc(level_time);
@@ -444,18 +308,147 @@ impl NativeVehicleGameHost {
                 timestamp: 0,
             });
         }
+
+        for (def, bounds) in parsed.doors.into_iter().zip(door_bounds) {
+            let Some((mins, maxs)) = bounds.filter(|(lo, hi)| lo.is_finite() && hi.is_finite())
+            else {
+                continue;
+            };
+            let Some(entity_num) = self.ordnance.pool.alloc(level_time) else {
+                tracing::warn!("out of entity slots; remaining doors ignored");
+                break;
+            };
+            let door = Door::new(entity_num, def, mins, maxs);
+            engine.link_entity(door.to_linked_entity());
+            self.world_ents.doors.push(door);
+        }
+
+        for (def, bounds) in parsed.explosives.into_iter().zip(explosive_bounds) {
+            let Some((mins, maxs)) = bounds.filter(|(lo, hi)| lo.is_finite() && hi.is_finite())
+            else {
+                continue;
+            };
+            let Some(entity_num) = self.ordnance.pool.alloc(level_time) else {
+                tracing::warn!("out of entity slots; remaining func_explosives ignored");
+                break;
+            };
+            let exp = Explosive::new(entity_num, def, mins, maxs);
+            self.world_ents.explosives.push(exp);
+        }
+
+        for (def, bounds) in parsed.statics.into_iter().zip(static_bounds) {
+            let Some((mins, maxs)) = bounds.filter(|(lo, hi)| lo.is_finite() && hi.is_finite())
+            else {
+                continue;
+            };
+            let Some(entity_num) = self.ordnance.pool.alloc(level_time) else {
+                tracing::warn!("out of entity slots; remaining func_statics ignored");
+                break;
+            };
+            let sb = StaticBrush::new(entity_num, def, mins, maxs);
+            self.world_ents.statics.push(sb);
+        }
+
+        for (def, bounds) in parsed.triggers.into_iter().zip(trigger_bounds) {
+            let Some((mins, maxs)) = bounds.filter(|(lo, hi)| lo.is_finite() && hi.is_finite())
+            else {
+                continue;
+            };
+            self.world_ents.triggers.push(TriggerVolume {
+                def,
+                mins: mins.min(maxs),
+                maxs: mins.max(maxs),
+                next_fire_ms: 0,
+                spent: false,
+            });
+        }
+
+        for (def, bounds) in parsed.pushers.into_iter().zip(pusher_bounds) {
+            let Some((mins, maxs)) = bounds.filter(|(lo, hi)| lo.is_finite() && hi.is_finite())
+            else {
+                continue;
+            };
+            self.world_ents.pushers.push(PushTrigger::new(def, mins, maxs));
+        }
+
+        self.world_ents.relays = parsed.relays;
+        self.world_ents.delays = parsed.delays;
         self.world_ents.locations = parsed.locations;
+
+        let mut next_oid = self.objectives.objectives().len();
+        for def in parsed.markers {
+            let Some(oid_slot) = alloc_oid_slot(engine, next_oid) else {
+                tracing::warn!("CS_OID_* full; remaining misc_commandmap_markers ignored");
+                break;
+            };
+            next_oid = usize::from(oid_slot) + 1;
+            let Some(entity_num) = self.ordnance.pool.alloc(level_time) else {
+                tracing::warn!("out of entity slots; remaining misc_commandmap_markers ignored");
+                break;
+            };
+            let cix = def
+                .custom_image_axis
+                .as_deref()
+                .and_then(|p| shader_index(engine, p));
+            let cia = def
+                .custom_image_allies
+                .as_deref()
+                .and_then(|p| shader_index(engine, p));
+            let marker = CommandMapMarker::new(def, entity_num, oid_slot, cix, cia);
+            self.world_ents.markers.push(marker);
+        }
+
+        self.sync_world_ent_links_and_markers(engine);
 
         tracing::info!(
             speakers = self.world_ents.speakers.len(),
             hurt_triggers = self.world_ents.hurts.len(),
             locations = self.world_ents.locations.len(),
+            doors = self.world_ents.doors.len(),
+            explosives = self.world_ents.explosives.len(),
+            statics = self.world_ents.statics.len(),
+            triggers = self.world_ents.triggers.len(),
+            pushers = self.world_ents.pushers.len(),
+            relays = self.world_ents.relays.len(),
+            delays = self.world_ents.delays.len(),
+            markers = self.world_ents.markers.len(),
             "native world entities spawned"
         );
     }
 
-    /// Per-frame world entity logic: `G_TouchTriggers` -> `hurt_touch` for every living player.
-    pub(in crate::vehicles) fn world_ents_frame(&mut self, now: i32, world: &dyn CollisionWorld) {
+    /// Unlink all world-entity brush colliders and clear published command-map marker OID slots.
+    pub(in crate::vehicles) fn world_ents_shutdown(&mut self, engine: &mut dyn GameEngineBridge) {
+        for door in &self.world_ents.doors {
+            engine.unlink_entity(door.entity_num);
+        }
+        for exp in &self.world_ents.explosives {
+            engine.unlink_entity(exp.entity_num);
+        }
+        for sb in &self.world_ents.statics {
+            engine.unlink_entity(sb.entity_num);
+        }
+        for marker in &self.world_ents.markers {
+            engine.set_configstring(CS_OID_TRIGGERS + marker.oid_slot, "");
+            engine.set_configstring(CS_OID_DATA + marker.oid_slot, "");
+        }
+        self.world_ents = WorldEntState::default();
+    }
+
+    /// Per-frame world entity logic: doors + `G_MoverPush`, trigger volumes (`trigger_multiple`,
+    /// `trigger_once`, `trigger_push`, `trigger_hurt`), `target_delay` queue, and collider / OID
+    /// sync.
+    pub(in crate::vehicles) fn world_ents_frame(
+        &mut self,
+        now: i32,
+        engine: &mut dyn GameEngineBridge,
+    ) {
+        self.step_doors_and_push(now, engine);
+        self.step_triggers_and_delays(now, engine.collision_world());
+        self.step_hurt_triggers(now, engine.collision_world());
+        self.sync_world_ent_links_and_markers(engine);
+    }
+
+    fn step_hurt_triggers(&mut self, now: i32, world: &dyn CollisionWorld) {
         if self.world_ents.hurts.is_empty() {
             return;
         }
@@ -469,8 +462,6 @@ impl NativeVehicleGameHost {
                 if !hurt.active || hurt.timestamp > now {
                     break;
                 }
-                // `G_TouchTriggers`: dead clients and spectators don't activate triggers; vehicle
-                // riders and limbo bodies have no pmove box.
                 let Some((origin, mins, maxs)) = self
                     .players
                     .get(&client)
@@ -496,7 +487,6 @@ impl NativeVehicleGameHost {
                 {
                     continue;
                 }
-                // `trap_EntityContactCapsule`: position test of the player capsule in the brush.
                 let tr = world.capsule_trace(origin, origin, mins, maxs, hurt.def.model, u32::MAX);
                 if !(tr.start_solid || tr.all_solid) {
                     continue;
@@ -529,12 +519,9 @@ impl NativeVehicleGameHost {
         }
         let (damage, noise) = (hurt.def.damage, hurt.noise_index);
         if flags & HURT_SILENT == 0 && noise > 0 {
-            // `G_Sound(other, noise_index)`.
             let es = temp_event_state(0, origin, EV_GENERAL_SOUND, noise);
             let _ = self.ordnance.spawn_temp_event(es, now);
         }
-        // `NO_PROTECTION` only skips the friendly-fire checks in `G_Damage`, which world damage
-        // never hits; spawn invulnerability still blocks it as in ET:Legacy.
         let cause = DamageCause::new(MOD_TRIGGER_HURT, 0);
         let _ = self.damage_player(client, ENTITYNUM_WORLD, damage, cause, None, now, world);
     }
@@ -575,7 +562,6 @@ impl NativeVehicleGameHost {
             {
                 return false;
             }
-            // Same body box as `syringe_revive`.
             let o = p.wire_ps.origin;
             let Some(t) = ray_aabb_distance(
                 eye,
@@ -604,8 +590,7 @@ impl NativeVehicleGameHost {
     }
 
     /// `G_ExplodeMissile` "give big weapons the shakey shakey": an `EV_SHAKE` temp entity with
-    /// `onFireStart = splashDamage * 4`. ET limits it to clients within that radius
-    /// (`G_SnapshotCallback`); here it is broadcast and the cgame ignores it beyond the radius.
+    /// `onFireStart = splashDamage * 4`.
     pub(in crate::vehicles) fn explosion_shake(
         &mut self,
         weapon: i32,
@@ -641,8 +626,7 @@ impl NativeVehicleGameHost {
             .map(|l| l.name.as_str())
     }
 
-    /// Placed landmines of `team` counted against `team_maxLandmines` (same rule as the
-    /// placement cap in `launch_ordnance`).
+    /// Placed landmines of `team` counted against `team_maxLandmines`.
     fn team_landmines_placed(&self, team: EntityTeam) -> usize {
         self.ordnance
             .live
@@ -651,7 +635,7 @@ impl NativeVehicleGameHost {
             .count()
     }
 
-    /// `ET_GAMEMANAGER` and `ET_SPEAKER` entity states for the snapshot.
+    /// Snapshot entity states for all active world entities.
     pub(in crate::vehicles) fn world_ent_states(&self) -> Vec<EntityState> {
         self.world_ent_tracked()
             .into_iter()
@@ -659,10 +643,15 @@ impl NativeVehicleGameHost {
             .collect()
     }
 
-    /// [`Self::world_ent_states`] with their interest flags: the game manager and `GLOBAL` /
-    /// `NO_PVS` speakers are `SVF_BROADCAST`.
+    /// [`Self::world_ent_states`] with their interest flags.
     pub(in crate::vehicles) fn world_ent_tracked(&self) -> Vec<TrackedEntity> {
-        let mut out = Vec::with_capacity(self.world_ents.speakers.len() + 1);
+        let cap = self.world_ents.speakers.len()
+            + self.world_ents.doors.len()
+            + self.world_ents.explosives.len()
+            + self.world_ents.statics.len()
+            + self.world_ents.markers.len()
+            + 1;
+        let mut out = Vec::with_capacity(cap);
         if let Some(number) = self.world_ents.game_manager {
             let mut es = EntityState {
                 number,
@@ -687,236 +676,40 @@ impl NativeVehicleGameHost {
                 tracked
             });
         }
+        for d in &self.world_ents.doors {
+            let es = d.to_entity_state();
+            out.push(
+                TrackedEntity::new(es, EntityTeam::Neutral, false, d.mins, d.maxs).with_broadcast(),
+            );
+        }
+        for e in &self.world_ents.explosives {
+            if !e.is_solid_and_drawn() {
+                continue;
+            }
+            let es = e.to_entity_state();
+            out.push(
+                TrackedEntity::new(es, EntityTeam::Neutral, false, e.mins, e.maxs).with_broadcast(),
+            );
+        }
+        for sb in &self.world_ents.statics {
+            if !sb.visible {
+                continue;
+            }
+            let es = sb.to_entity_state();
+            out.push(
+                TrackedEntity::new(es, EntityTeam::Neutral, false, sb.mins, sb.maxs)
+                    .with_broadcast(),
+            );
+        }
+        for m in &self.world_ents.markers {
+            if !m.active {
+                continue;
+            }
+            let es = m.to_entity_state();
+            out.push(
+                TrackedEntity::new(es, m.def.team, false, Vec3::ZERO, Vec3::ZERO).with_broadcast(),
+            );
+        }
         out
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use etgold_net::PlayerState;
-    use etgold_physics::PmovePlayerState;
-    use etgold_physics::egw_collision::EgwCollisionWorld;
-
-    use super::*;
-    use crate::vehicles::player::NativePlayer;
-
-    const ENTS: &str = r#"
-{
-"classname" "worldspawn"
-}
-{
-"classname" "target_speaker"
-"origin" "0 0 64"
-"noise" "sound/world/wind.wav"
-"spawnflags" "5"
-"wait" "0"
-"random" "0"
-}
-{
-"classname" "target_speaker"
-"origin" "10 20 30"
-"noise" "sound/world/bird.wav"
-"wait" "2.5"
-"random" "1"
-"radius" "800"
-"volume" "0"
-}
-{
-"classname" "target_speaker"
-"origin" "1 2 3"
-}
-{
-"classname" "trigger_hurt"
-"dmg" "999"
-"spawnflags" "12"
-"model" "*1"
-}
-{
-"classname" "trigger_hurt"
-"model" "*7"
-}
-{
-"classname" "trigger_hurt"
-"spawnflags" "17"
-"model" "*2"
-}
-{
-"classname" "target_location"
-"origin" "100 0 0"
-"message" "Bridge"
-}
-{
-"classname" "target_location"
-"origin" "-500 0 0"
-"message" "Depot"
-}
-{
-"classname" "target_location"
-"origin" "0 0 0"
-}
-"#;
-
-    #[test]
-    fn parses_speakers_hurts_and_locations_with_et_defaults() {
-        let parsed = parse_world_entities(ENTS, 3);
-        assert_eq!(
-            parsed.speakers.len(),
-            2,
-            "a speaker without noise is dropped"
-        );
-        let wind = &parsed.speakers[0];
-        assert_eq!(wind.noise, "sound/world/wind.wav");
-        assert_eq!(wind.spawnflags, 5);
-        assert_eq!(wind.volume, 255);
-        let bird = &parsed.speakers[1];
-        assert_eq!((bird.radius, bird.volume), (800, 255), "volume 0 means 255");
-
-        assert_eq!(
-            parsed.hurts.len(),
-            2,
-            "*7 is not an inline model of this world"
-        );
-        assert_eq!(parsed.hurts[0].damage, 999);
-        assert_eq!(parsed.hurts[0].model, 1);
-        assert_eq!(parsed.hurts[1].damage, HURT_DEFAULT_DAMAGE);
-        assert_eq!(parsed.hurts[1].sound, HURT_DEFAULT_SOUND);
-
-        assert_eq!(parsed.locations.len(), 2, "a location needs a message");
-        assert_eq!(parsed.locations[1].name, "Depot");
-    }
-
-    #[test]
-    fn activator_flag_forced_for_client_relative_noise() {
-        let ents = r#"{ "classname" "target_speaker" "origin" "0 0 0" "noise" "*falling1.wav" }"#;
-        let parsed = parse_world_entities(ents, 1);
-        assert_eq!(
-            parsed.speakers[0].spawnflags & SPEAKER_ACTIVATOR,
-            SPEAKER_ACTIVATOR
-        );
-    }
-
-    #[test]
-    fn sound_paths_are_configstring_safe() {
-        assert_eq!(sanitize_sound_path("  a.wav "), Some("a.wav".to_owned()));
-        assert_eq!(sanitize_sound_path("bad\"quote.wav"), None);
-        assert_eq!(sanitize_sound_path(""), None);
-        let long = "x".repeat(200);
-        assert_eq!(
-            sanitize_sound_path(&long).map(|s| s.len()),
-            Some(MAX_QPATH - 1)
-        );
-    }
-
-    #[test]
-    fn speaker_state_matches_sp_target_speaker() {
-        let def = SpeakerDef {
-            origin: Vec3::new(10.0, 20.0, 30.0),
-            noise: "sound/world/bird.wav".to_owned(),
-            spawnflags: SPEAKER_NO_PVS,
-            wait_s: 2.5,
-            random_s: 1.0,
-            radius: 800,
-            volume: 200,
-        };
-        let es = speaker_entity_state(700, &def, 17, false);
-        assert_eq!(es.e_type, ET_SPEAKER);
-        assert_eq!((es.event_parm, es.frame, es.client_num), (17, 25, 10));
-        assert_eq!((es.loop_sound, es.density), (0, 1));
-        assert_eq!((es.dmg_flags, es.on_fire_start), (800, 200));
-        assert_eq!(es.pos.tr_base, def.origin);
-        assert!(speaker_broadcast(def.spawnflags));
-        let looping = speaker_entity_state(700, &def, 17, true);
-        assert_eq!(looping.loop_sound, 17);
-        assert!(!speaker_broadcast(SPEAKER_LOOPED_ON));
-    }
-
-    #[test]
-    fn only_shake_weapons_with_splash_shake() {
-        assert_eq!(explosion_shake_radius(WP_PANZERFAUST, 400), Some(1_600));
-        assert_eq!(explosion_shake_radius(WP_DYNAMITE, 400), Some(1_600));
-        assert_eq!(
-            explosion_shake_radius(WP_GRENADE_LAUNCHER, 250),
-            Some(1_000)
-        );
-        // `WP_SATCHEL` (27) has no `WEAPON_ATTRIBUT_SHAKE`.
-        assert_eq!(explosion_shake_radius(27, 250), None);
-        // Spotter rounds deal no splash.
-        assert_eq!(explosion_shake_radius(WP_ARTY, 0), None);
-    }
-
-    #[test]
-    fn game_manager_reports_full_supply_without_mines() {
-        let mut host = NativeVehicleGameHost::new();
-        host.world_ents.game_manager = Some(900);
-        let gm = host
-            .world_ent_tracked()
-            .into_iter()
-            .find(|t| t.state.e_type == ET_GAMEMANAGER)
-            .expect("game manager");
-        assert!(gm.broadcast);
-        let max = MAX_LANDMINES_PER_TEAM as i32;
-        assert_eq!(
-            (gm.state.other_entity_num, gm.state.other_entity_num2),
-            (max, max)
-        );
-        assert_eq!(landmines_left(MAX_LANDMINES_PER_TEAM + 3), 0);
-    }
-
-    #[test]
-    fn location_for_picks_the_closest_named_location() {
-        let mut host = NativeVehicleGameHost::new();
-        assert_eq!(host.location_for(Vec3::ZERO), None);
-        host.world_ents.locations = parse_world_entities(ENTS, 1).locations;
-        assert_eq!(host.location_for(Vec3::new(60.0, 0.0, 0.0)), Some("Bridge"));
-        assert_eq!(
-            host.location_for(Vec3::new(-300.0, 0.0, 0.0)),
-            Some("Depot")
-        );
-    }
-
-    fn player(origin: Vec3, team: EntityTeam, pitch: f32) -> NativePlayer {
-        let pm_ps = PmovePlayerState {
-            origin,
-            view_angles: Vec3::new(pitch, 0.0, 0.0),
-            view_height: 40,
-            ..Default::default()
-        };
-        let wire_ps = PlayerState {
-            origin,
-            ..Default::default()
-        };
-        NativePlayer::new(pm_ps, wire_ps, team, 0, Vec3::ZERO)
-    }
-
-    #[test]
-    fn medic_gets_revive_hint_over_a_wounded_teammate_only() {
-        let world = EgwCollisionWorld::empty();
-        let mut host = NativeVehicleGameHost::new();
-        let mut medic = player(Vec3::ZERO, EntityTeam::Axis, 45.0);
-        medic.player_class = PC_MEDIC;
-        host.players.insert(0, medic);
-        let mut body = player(Vec3::new(48.0, 0.0, 0.0), EntityTeam::Axis, 0.0);
-        body.health = 0;
-        body.respawn_at_ms = 10_000;
-        host.players.insert(1, body);
-
-        host.revive_cursor_hint(0, &world);
-        assert_eq!(host.players[&0].wire_ps.server_cursor_hint, HINT_REVIVE);
-
-        // Not for an enemy body.
-        host.players
-            .get_mut(&0)
-            .expect("medic")
-            .wire_ps
-            .server_cursor_hint = HINT_NONE;
-        host.players.get_mut(&1).expect("body").team = EntityTeam::Allies;
-        host.revive_cursor_hint(0, &world);
-        assert_eq!(host.players[&0].wire_ps.server_cursor_hint, HINT_NONE);
-
-        // Not for other classes.
-        host.players.get_mut(&1).expect("body").team = EntityTeam::Axis;
-        host.players.get_mut(&0).expect("medic").player_class = 0;
-        host.revive_cursor_hint(0, &world);
-        assert_eq!(host.players[&0].wire_ps.server_cursor_hint, HINT_NONE);
     }
 }

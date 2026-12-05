@@ -30,16 +30,24 @@ use std::sync::Arc;
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use etgold_bsp::{EgwBrushFace, EgwCollisionBrush, EgwManifest, EgwSurfaceTable};
+use etgold_bsp::egw::EgwInlineBrushFace;
+use etgold_bsp::{BspMap, EgwBrushFace, EgwCollisionBrush, EgwManifest, EgwSurfaceTable};
 use etgold_models::{GlbImage, GlbScene, SkinMapping};
+use etgold_physics::{
+    CONTENTS_LAVA, CONTENTS_SLIME, CONTENTS_SOLID, CONTENTS_WATER, SURF_HINT, SURF_NODRAW,
+    SURF_SKIP,
+};
 use etgold_shader::ShaderLibrary;
 
 use super::EgwWorldEntity;
 use super::props::{EgwPropModel, EgwPropModelInfo};
-use crate::render::bsp_loader::{decode_rgba, read_vfs_texture_bytes};
+use crate::render::InlineBrushModel;
+use crate::render::bsp_loader::{
+    SubmodelMeshPart, decode_rgba, read_vfs_texture_bytes, spawn_inline_model_part,
+};
 use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
 use crate::render::lighting::MapEntity;
-use crate::render::material::ModelMaterialCache;
+use crate::render::material::{ModelMaterialCache, Q3EnhancedMaterial, plain_q3_material};
 use crate::render::models::{
     ModelMaterial, Q3ModelAssetCtx, Q3ModelAssetParams, ensure_valid_mesh_tangents,
     glb_embedded_mime_hint, glb_parts_q3, load_static_model_parts, model_material_q3,
@@ -144,12 +152,13 @@ pub fn spawn_part_with_options(
     }
 }
 
-/// Prepare stock models and spawn textured brushes for a newly loaded ETGold World (runs before
-/// [`super::spawn_egw_world_system`], after the model material cache is cleared for the map).
+/// Prepare stock models, textured brushes, and inline brush submodels (`*1..N`) for a newly
+/// loaded ETGold World (runs before [`super::spawn_egw_world_system`], after the model material
+/// cache is cleared for the map).
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_egw_stock_assets_system(
     mut commands: Commands,
-    loaded: Res<crate::render::LoadedMapAssets>,
+    mut loaded: ResMut<crate::render::LoadedMapAssets>,
     vfs_res: Option<Res<crate::render::MapVfsResource>>,
     mut assets: Q3ModelAssetParams,
     mut material_cache: ResMut<ModelMaterialCache>,
@@ -159,65 +168,98 @@ pub fn prepare_egw_stock_assets_system(
     if !loaded.is_changed() {
         return;
     }
-    let Some(egw) = loaded.egw.as_ref() else {
+    let Some(egw) = loaded.egw.as_ref().map(Arc::clone) else {
         if last.is_some() {
             *stock = EgwStockAssets::default();
             *last = None;
         }
         return;
     };
-    let key = Arc::as_ptr(egw) as usize;
+    let key = Arc::as_ptr(&egw) as usize;
     if *last == Some(key) {
         return;
     }
     *last = Some(key);
     *stock = EgwStockAssets::default();
-    let Some(vfs_res) = vfs_res.as_deref() else {
-        return;
-    };
+    let vfs_ref = vfs_res.as_deref();
     let manifest = &egw.manifest;
-    let mut ctx = assets.ctx(Some(vfs_res), Some(&mut material_cache));
+    let map_name = loaded
+        .map_name
+        .clone()
+        .unwrap_or_else(|| manifest.name.clone());
+    let bsp = loaded.bsp.clone();
+    let mut ctx = assets.ctx(vfs_ref, Some(&mut material_cache));
 
-    let mut seen: HashSet<&str> = HashSet::new();
     let mut stock_models = 0usize;
-    let mut texture_averages = Q3TextureAverageCache::default();
-    for inst in &manifest.instances {
-        let paths = std::iter::once(inst.model_path.as_str())
-            .chain(inst.lod_models.iter().map(|l| l.model_path.as_str()));
-        for path in paths {
-            if !seen.insert(path) {
-                continue;
-            }
-            if let Some(model) = load_stock_model(&mut ctx, path, &mut texture_averages) {
-                stock_models += 1;
-                stock.models.insert(path.to_owned(), model);
+    if vfs_ref.is_some() {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut texture_averages = Q3TextureAverageCache::default();
+        for inst in &manifest.instances {
+            let paths = std::iter::once(inst.model_path.as_str())
+                .chain(inst.lod_models.iter().map(|l| l.model_path.as_str()));
+            for path in paths {
+                if !seen.insert(path) {
+                    continue;
+                }
+                if let Some(model) = load_stock_model(&mut ctx, path, &mut texture_averages) {
+                    stock_models += 1;
+                    stock.models.insert(path.to_owned(), model);
+                }
             }
         }
     }
 
-    let map_name = loaded.map_name.as_deref().unwrap_or(manifest.name.as_str());
-    let mut textured = HashSet::new();
-    let brush_batches = match EgwSurfaceTable::load_from_vfs(&vfs_res.vfs, map_name) {
-        None => 0,
-        Some(Err(err)) => {
-            tracing::warn!(map = %map_name, %err, "invalid .egwsurf brush surfaces; using defaults");
-            0
+    let surface_table = vfs_ref.and_then(|vfs| {
+        match EgwSurfaceTable::load_from_vfs(&vfs.vfs, &map_name) {
+            None => None,
+            Some(Err(err)) => {
+                tracing::warn!(
+                    map = %map_name,
+                    %err,
+                    "invalid .egwsurf brush surfaces; using defaults"
+                );
+                None
+            }
+            Some(Ok(table)) => Some(table),
         }
-        Some(Ok(table)) => spawn_textured_brushes(
+    });
+
+    let mut textured = HashSet::new();
+    let brush_batches = match (vfs_ref, surface_table.as_ref()) {
+        (Some(vfs), Some(table)) => spawn_textured_brushes(
             &mut commands,
             &mut ctx,
-            &vfs_res.shaders,
+            &vfs.shaders,
             manifest,
-            &table,
+            table,
             &mut textured,
         ),
+        _ => 0,
     };
     stock.textured_brushes = textured;
+
+    let inline_models = build_egw_inline_models(
+        &mut ctx,
+        vfs_ref.map(|v| &*v.shaders),
+        manifest,
+        surface_table.as_ref(),
+    );
+    let inline_placements = spawn_egw_inline_model_placements(
+        &mut commands,
+        ctx.meshes,
+        bsp.as_deref(),
+        &inline_models,
+    );
+    let inline_model_count = inline_models.len();
+    loaded.inline_models = inline_models;
+
     tracing::info!(
         map = %map_name,
         stock_models,
         textured_brushes = stock.textured_brushes.len(),
         brush_batches,
+        inline_models = inline_model_count,
+        inline_placements,
         "prepared ETGold World stock assets"
     );
 }
@@ -660,6 +702,323 @@ fn spawn_textured_brushes(
     spawned
 }
 
+/// Non-drawing surface flags skipped on untextured inline brush fallback geometry.
+const INLINE_NON_DRAWING_FACE: u32 = SURF_NODRAW | SURF_SKIP | SURF_HINT;
+
+/// Append one clipped Z-up face polygon with explicit `(s, t)` texel projection into `batch`,
+/// converting positions and normals to Bevy Y-up via [`et_to_bevy_pos`] / [`et_to_bevy_normal`].
+fn append_projected_face(
+    batch: &mut BrushBatch,
+    winding: &[Vec3],
+    normal_et: Vec3,
+    s_proj: [f32; 4],
+    t_proj: [f32; 4],
+    tex_size: Vec2,
+) {
+    if winding.len() < 3 {
+        return;
+    }
+    let Ok(base) = u32::try_from(batch.positions.len()) else {
+        return;
+    };
+    let bevy_n = et_to_bevy_normal(normal_et).to_array();
+    let s = Vec3::new(s_proj[0], s_proj[1], s_proj[2]);
+    let t = Vec3::new(t_proj[0], t_proj[1], t_proj[2]);
+    for p in winding {
+        batch.positions.push(et_to_bevy_pos(*p).to_array());
+        batch.normals.push(bevy_n);
+        batch.uvs.push([
+            (s.dot(*p) + s_proj[3]) / tex_size.x,
+            (t.dot(*p) + t_proj[3]) / tex_size.y,
+        ]);
+    }
+    let a = winding[0];
+    let flip = (winding[1] - a).cross(winding[2] - a).dot(normal_et) < 0.0;
+    for k in 1..(winding.len() as u32 - 1) {
+        if flip {
+            batch
+                .indices
+                .extend_from_slice(&[base, base + k + 1, base + k]);
+        } else {
+            batch
+                .indices
+                .extend_from_slice(&[base, base + k, base + k + 1]);
+        }
+    }
+}
+
+/// Append one clipped Z-up face polygon with box-projected UVs (fallback for untextured solid
+/// inline brushes without `.egwsurf` entries).
+fn append_planar_fallback_face(batch: &mut BrushBatch, winding: &[Vec3], normal_et: Vec3) {
+    if winding.len() < 3 {
+        return;
+    }
+    let Ok(base) = u32::try_from(batch.positions.len()) else {
+        return;
+    };
+    let bevy_n = et_to_bevy_normal(normal_et);
+    let abs_n = bevy_n.abs();
+    for p in winding {
+        let bp = et_to_bevy_pos(*p);
+        batch.positions.push(bp.to_array());
+        batch.normals.push(bevy_n.to_array());
+        batch.uvs.push(if abs_n.y >= abs_n.x && abs_n.y >= abs_n.z {
+            [bp.x / 128.0, bp.z / 128.0]
+        } else if abs_n.x >= abs_n.z {
+            [bp.z / 128.0, -bp.y / 128.0]
+        } else {
+            [bp.x / 128.0, -bp.y / 128.0]
+        });
+    }
+    let a = winding[0];
+    let flip = (winding[1] - a).cross(winding[2] - a).dot(normal_et) < 0.0;
+    for k in 1..(winding.len() as u32 - 1) {
+        if flip {
+            batch
+                .indices
+                .extend_from_slice(&[base, base + k + 1, base + k]);
+        } else {
+            batch
+                .indices
+                .extend_from_slice(&[base, base + k, base + k + 1]);
+        }
+    }
+}
+
+fn build_brush_batch_mesh(batch: BrushBatch) -> Option<Mesh> {
+    if batch.indices.is_empty() {
+        return None;
+    }
+    let vertex_count = batch.positions.len();
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, batch.positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, batch.normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, batch.uvs);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0_f32; 4]; vertex_count]);
+    mesh.insert_indices(Indices::U32(batch.indices));
+    ensure_valid_mesh_tangents(&mut mesh);
+    Some(mesh)
+}
+
+fn resolve_inline_q3_material(
+    ctx: &mut Q3ModelAssetCtx<'_>,
+    shader: &str,
+) -> Option<Handle<Q3EnhancedMaterial>> {
+    match model_material_q3(ctx, shader)? {
+        ModelMaterial::Enhanced(h) => Some(h),
+        ModelMaterial::Standard(h) => {
+            let base = ctx.materials.get(&h).cloned().unwrap_or_default();
+            Some(ctx.q3_materials.add(plain_q3_material(base, ctx.settings)))
+        }
+    }
+}
+
+/// Build renderable [`SubmodelMeshPart`]s for every inline brush submodel (`*1..N`) in `manifest`,
+/// combining `.egwsurf` textured faces with default-material clipped geometry for untextured solid
+/// inline brushes. Trigger/nodraw inline models (`SURF_NODRAW` on every face) emit no parts.
+pub(crate) fn build_egw_inline_models(
+    ctx: &mut Q3ModelAssetCtx<'_>,
+    shaders: Option<&ShaderLibrary>,
+    manifest: &EgwManifest,
+    surface_table: Option<&EgwSurfaceTable>,
+) -> HashMap<usize, Vec<SubmodelMeshPart>> {
+    let mut out: HashMap<usize, Vec<SubmodelMeshPart>> = HashMap::new();
+    if manifest.inline_models.is_empty() {
+        return out;
+    }
+
+    let mut by_model_brush: BTreeMap<(usize, usize), Vec<&EgwInlineBrushFace>> = BTreeMap::new();
+    if let Some(table) = surface_table {
+        for face in table.inline_faces_for(manifest) {
+            by_model_brush
+                .entry((face.model as usize, face.brush as usize))
+                .or_default()
+                .push(face);
+        }
+    }
+
+    let mut dims: HashMap<String, Vec2> = HashMap::new();
+    let mut fallback_mat: Option<Handle<Q3EnhancedMaterial>> = None;
+
+    for (idx, inline) in manifest.inline_models.iter().enumerate() {
+        let model_idx = idx + 1;
+        let sub_extent = (Vec3::from_array(inline.maxs) - Vec3::from_array(inline.mins))
+            .abs()
+            .max_element();
+        let sub_casts_shadows = sub_extent.is_finite() && sub_extent >= 16.0;
+        let sub_has_liquid = inline.brushes.iter().any(|b| {
+            b.contents & (CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_LAVA) != 0
+        });
+
+        let mut shader_batches: BTreeMap<String, BrushBatch> = BTreeMap::new();
+        let mut fallback_batch = BrushBatch::default();
+
+        for (brush_idx, brush) in inline.brushes.iter().enumerate() {
+            let lo = Vec3::from_array(brush.mins);
+            let hi = Vec3::from_array(brush.maxs);
+            if !lo.is_finite() || !hi.is_finite() {
+                continue;
+            }
+            let planes = brush_planes(brush);
+            if let Some(faces) = by_model_brush.get(&(model_idx, brush_idx)) {
+                for face in faces {
+                    let Some(winding) = face_winding(&planes, face.plane as usize, lo, hi) else {
+                        continue;
+                    };
+                    let shader = face.shader.trim().to_owned();
+                    let size = *dims.entry(shader.clone()).or_insert_with(|| {
+                        match (ctx.vfs, shaders) {
+                            (Some(vfs), Some(sh)) => texture_dims(vfs, sh, &shader),
+                            _ => Vec2::splat(DEFAULT_TEXTURE_DIM),
+                        }
+                    });
+                    let n = planes[face.plane as usize].0;
+                    let batch = shader_batches.entry(shader).or_default();
+                    append_projected_face(batch, &winding, n, face.s, face.t, size);
+                }
+            } else if brush.contents & CONTENTS_SOLID != 0 {
+                if !brush.planes.is_empty()
+                    && brush
+                        .planes
+                        .iter()
+                        .all(|p| p.surface_flags & INLINE_NON_DRAWING_FACE != 0)
+                {
+                    continue;
+                }
+                for (p_idx, &(n, _)) in planes.iter().enumerate() {
+                    if brush
+                        .planes
+                        .get(p_idx)
+                        .is_some_and(|p| p.surface_flags & INLINE_NON_DRAWING_FACE != 0)
+                    {
+                        continue;
+                    }
+                    let Some(winding) = face_winding(&planes, p_idx, lo, hi) else {
+                        continue;
+                    };
+                    append_planar_fallback_face(&mut fallback_batch, &winding, n);
+                }
+            }
+        }
+
+        let mut parts: Vec<SubmodelMeshPart> = Vec::new();
+        let mut liquid_tagged = false;
+        for (shader, batch) in shader_batches {
+            let Some(mesh) = build_brush_batch_mesh(batch) else {
+                continue;
+            };
+            let Some(material) = resolve_inline_q3_material(ctx, &shader) else {
+                continue;
+            };
+            let is_liquid = shader.to_ascii_lowercase().contains("liquids");
+            let tag_liquid = sub_has_liquid && !liquid_tagged;
+            liquid_tagged |= tag_liquid;
+            parts.push(SubmodelMeshPart {
+                mesh: ctx.meshes.add(mesh),
+                material,
+                lightmap: None,
+                lightmap_uv_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+                deform: None,
+                deform_aabb: None,
+                casts_shadows: sub_casts_shadows && !is_liquid,
+                shadow_only_material: None,
+                is_liquid_submodel: tag_liquid,
+                light_beams: Vec::new(),
+            });
+        }
+        if let Some(mesh) = build_brush_batch_mesh(fallback_batch) {
+            let mat = fallback_mat
+                .get_or_insert_with(|| {
+                    let detail =
+                        ctx.images
+                            .add(super::materials::build_egw_detail_texture(128, true));
+                    let std_mat = StandardMaterial {
+                        base_color: Color::srgb(0.56, 0.54, 0.50),
+                        base_color_texture: Some(detail),
+                        perceptual_roughness: 0.88,
+                        ..default()
+                    };
+                    ctx.q3_materials
+                        .add(plain_q3_material(std_mat, ctx.settings))
+                })
+                .clone();
+            let tag_liquid = sub_has_liquid && !liquid_tagged;
+            parts.push(SubmodelMeshPart {
+                mesh: ctx.meshes.add(mesh),
+                material: mat,
+                lightmap: None,
+                lightmap_uv_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+                deform: None,
+                deform_aabb: None,
+                casts_shadows: sub_casts_shadows,
+                shadow_only_material: None,
+                is_liquid_submodel: tag_liquid,
+                light_beams: Vec::new(),
+            });
+        }
+
+        if !parts.is_empty() {
+            out.insert(model_idx, parts);
+        }
+    }
+
+    out
+}
+
+/// Spawn initial [`InlineBrushModel`] placements for non-trigger inline brush entities authored in
+/// the `.egw` entity string so offline Map Explore shows doors/explosives/statics and live
+/// `place_brush_entities` can drive or hide them from snapshots.
+fn spawn_egw_inline_model_placements(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    bsp: Option<&BspMap>,
+    inline_models: &HashMap<usize, Vec<SubmodelMeshPart>>,
+) -> usize {
+    let Some(bsp) = bsp else {
+        return 0;
+    };
+    let mut spawned = 0usize;
+    for ent in &bsp.entities {
+        let Some(model_idx) = ent.inline_model_index() else {
+            continue;
+        };
+        if model_idx == 0 {
+            continue;
+        }
+        if ent.classname().is_some_and(|c| {
+            let lower = c.to_ascii_lowercase();
+            lower.starts_with("trigger_") || lower == "func_invisible_user"
+        }) {
+            continue;
+        }
+        let Some(parts) = inline_models.get(&model_idx) else {
+            continue;
+        };
+        let origin_bevy = ent
+            .origin()
+            .filter(|o| o.is_finite())
+            .map(et_to_bevy_pos)
+            .filter(|p| p.is_finite())
+            .unwrap_or(Vec3::ZERO);
+        let transform = Transform::from_translation(origin_bevy);
+        for (part_idx, part) in parts.iter().enumerate() {
+            let mut ec =
+                spawn_inline_model_part(commands, meshes, model_idx, part_idx, part, transform);
+            ec.insert((
+                InlineBrushModel {
+                    model_index: model_idx,
+                },
+                EgwWorldEntity,
+            ));
+            spawned += 1;
+        }
+    }
+    spawned
+}
+
 #[cfg(test)]
 mod tests {
     use etgold_models::{GlbMaterial, GlbPrimitive, GlbTextureRef};
@@ -959,5 +1318,169 @@ mod tests {
         let info = EgwPropModelInfo::from_scene(&scene).expect("prop model info");
         let expected_avg = Vec3::new(1.1 / 3.0, 1.4 / 3.0, 0.9 / 3.0);
         assert!((info.average_srgb - expected_avg).length() < 0.01);
+    }
+
+    #[test]
+    fn egw_inline_models_build_textured_and_fallback_meshes_and_skip_nodraw_triggers() {
+        use etgold_bsp::{
+            EGW_FORMAT_VERSION, EGW_SURFACE_FORMAT_VERSION, EgwBrushPlane, EgwInlineModel,
+        };
+
+        let box_planes = |lo: [f32; 3], hi: [f32; 3], flags: u32| -> Vec<EgwBrushPlane> {
+            vec![
+                EgwBrushPlane {
+                    normal: [1.0, 0.0, 0.0],
+                    dist: hi[0],
+                    surface_flags: flags,
+                },
+                EgwBrushPlane {
+                    normal: [-1.0, 0.0, 0.0],
+                    dist: -lo[0],
+                    surface_flags: flags,
+                },
+                EgwBrushPlane {
+                    normal: [0.0, 1.0, 0.0],
+                    dist: hi[1],
+                    surface_flags: flags,
+                },
+                EgwBrushPlane {
+                    normal: [0.0, -1.0, 0.0],
+                    dist: -lo[1],
+                    surface_flags: flags,
+                },
+                EgwBrushPlane {
+                    normal: [0.0, 0.0, 1.0],
+                    dist: hi[2],
+                    surface_flags: flags,
+                },
+                EgwBrushPlane {
+                    normal: [0.0, 0.0, -1.0],
+                    dist: -lo[2],
+                    surface_flags: flags,
+                },
+            ]
+        };
+
+        let manifest = EgwManifest {
+            version: EGW_FORMAT_VERSION,
+            name: "inline_test".to_owned(),
+            world_mins: [-512.0; 3],
+            world_maxs: [512.0; 3],
+            navmesh_path: None,
+            grass_mask_path: None,
+            entity_string: String::new(),
+            territory_links: Vec::new(),
+            interior_lightmaps: Vec::new(),
+            sun: etgold_bsp::EgwSunLight::default(),
+            probe_volume: None,
+            command_map: None,
+            tiles: Vec::new(),
+            instances: Vec::new(),
+            collision_brushes: Vec::new(),
+            inline_models: vec![
+                // *1: textured door brush.
+                EgwInlineModel {
+                    mins: [0.0, 0.0, 0.0],
+                    maxs: [64.0, 8.0, 96.0],
+                    brushes: vec![EgwCollisionBrush {
+                        mins: [0.0, 0.0, 0.0],
+                        maxs: [64.0, 8.0, 96.0],
+                        contents: CONTENTS_SOLID,
+                        planes: box_planes([0.0, 0.0, 0.0], [64.0, 8.0, 96.0], 0),
+                    }],
+                },
+                // *2: untextured solid brush (fallback concrete mesh).
+                EgwInlineModel {
+                    mins: [0.0, 0.0, 0.0],
+                    maxs: [32.0, 32.0, 32.0],
+                    brushes: vec![EgwCollisionBrush {
+                        mins: [0.0, 0.0, 0.0],
+                        maxs: [32.0, 32.0, 32.0],
+                        contents: CONTENTS_SOLID,
+                        planes: box_planes([0.0, 0.0, 0.0], [32.0, 32.0, 32.0], 0),
+                    }],
+                },
+                // *3: nodraw trigger volume (must emit no renderable parts).
+                EgwInlineModel {
+                    mins: [0.0, 0.0, 0.0],
+                    maxs: [64.0, 64.0, 64.0],
+                    brushes: vec![EgwCollisionBrush {
+                        mins: [0.0, 0.0, 0.0],
+                        maxs: [64.0, 64.0, 64.0],
+                        contents: CONTENTS_SOLID,
+                        planes: box_planes([0.0, 0.0, 0.0], [64.0, 64.0, 64.0], SURF_NODRAW),
+                    }],
+                },
+            ],
+            portal_areas: Vec::new(),
+            bsp_prefabs: Vec::new(),
+            territories: Vec::new(),
+            materials: Vec::new(),
+            grass_layers: Vec::new(),
+        };
+
+        let table = EgwSurfaceTable {
+            version: EGW_SURFACE_FORMAT_VERSION,
+            faces: Vec::new(),
+            inline_faces: vec![EgwInlineBrushFace {
+                model: 1,
+                brush: 0,
+                plane: 2, // +Y face at y = 8
+                shader: "textures/doors/door_metal".to_owned(),
+                s: [1.0, 0.0, 0.0, 0.0],
+                t: [0.0, 0.0, -1.0, 0.0],
+            }],
+        };
+
+        let mut meshes = Assets::<Mesh>::default();
+        let mut std_mats = Assets::<StandardMaterial>::default();
+        let mut q3_mats = Assets::<Q3EnhancedMaterial>::default();
+        let mut anims = Q3MaterialAnimations::default();
+        let mut images = Assets::<Image>::default();
+        let mut textures = TextureCache::default();
+        let settings = RenderSettings::default();
+        let mut ctx = Q3ModelAssetCtx {
+            meshes: &mut meshes,
+            materials: &mut std_mats,
+            q3_materials: &mut q3_mats,
+            material_animations: &mut anims,
+            images: &mut images,
+            textures: &mut textures,
+            vfs: None,
+            shaders: None,
+            settings: &settings,
+            material_cache: None,
+        };
+
+        let built = build_egw_inline_models(&mut ctx, None, &manifest, Some(&table));
+        assert!(built.contains_key(&1), "textured *1 must build a mesh");
+        assert!(
+            built.contains_key(&2),
+            "untextured solid *2 must build fallback mesh"
+        );
+        assert!(
+            !built.contains_key(&3),
+            "SURF_NODRAW trigger *3 must not render"
+        );
+
+        let door_part = &built[&1][0];
+        let door_mesh = meshes.get(&door_part.mesh).expect("door mesh asset");
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) =
+            door_mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("missing positions");
+        };
+        assert_eq!(positions.len(), 4);
+        // ET +Y face at y = 8 maps to Bevy z = -8, and ET z in [0, 96] maps to Bevy y in [0, 96].
+        for p in positions {
+            assert!(
+                (p[2] - (-8.0)).abs() < 0.01,
+                "expected Bevy z=-8, got {p:?}"
+            );
+            assert!(
+                p[1] >= -0.01 && p[1] <= 96.01,
+                "expected Bevy y in [0,96], got {p:?}"
+            );
+        }
     }
 }

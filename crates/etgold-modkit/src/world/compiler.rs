@@ -2,20 +2,21 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use etgold_bsp::egw::EgwInlineBrushFace;
 use etgold_bsp::{
     EGW_FORMAT_VERSION, EGW_SURFACE_FORMAT_VERSION, EgwBrushFace, EgwBrushPlane, EgwCollisionBrush,
     EgwCommandMap, EgwGrassLayer, EgwHeightfieldTile, EgwHeightfieldTileData, EgwInlineModel,
     EgwInstance, EgwManifest, EgwMaterialRef, EgwProbeVolume, EgwSunLight, EgwSurfaceTable,
-    EgwTerritoryRegion, MAX_EGW_BRUSHES, MAX_EGW_INSTANCES, MAX_EGW_PLANES_PER_BRUSH,
+    EgwTerritoryRegion, MAX_EGW_BRUSHES, MAX_EGW_INSTANCES, MAX_EGW_PLANES_PER_BRUSH, parse_vec3,
 };
 use etgold_physics::{CONTENTS_PLAYERCLIP, CONTENTS_SOLID, CONTENTS_WATER, SURF_NODRAW};
 use glam::Vec3;
 
 use super::entities::{
     WorldspawnMetadata, compute_entity_brush_bounds, finalize_territory_graph,
-    format_capture_point_entity_block, format_entity_block, format_volume_marker_entity_block,
-    is_volume_marker_entity, parse_misc_gltf_prop_entity, parse_team_hq_entity,
-    parse_territory_capture_point_entity, parse_territory_link_entity,
+    format_capture_point_entity_block, format_entity_block, format_inline_entity_block,
+    format_volume_marker_entity_block, is_volume_marker_entity, parse_misc_gltf_prop_entity,
+    parse_team_hq_entity, parse_territory_capture_point_entity, parse_territory_link_entity,
     parse_territory_region_entity, parse_worldspawn_metadata,
 };
 use crate::trenchbroom::{
@@ -250,6 +251,7 @@ pub(crate) fn compile_world_with_territories(
 
     let mut collision_brushes = Vec::new();
     let mut surface_faces: Vec<EgwBrushFace> = Vec::new();
+    let mut inline_surface_faces: Vec<EgwInlineBrushFace> = Vec::new();
     let mut inline_models = Vec::new();
     let mut entity_blocks = Vec::new();
     let mut territories = Vec::new();
@@ -327,27 +329,58 @@ pub(crate) fn compile_world_with_territories(
                 entity_blocks.push(format_volume_marker_entity_block(ent, bounds));
             } else if !ent.brushes.is_empty() {
                 let model_idx = inline_models.len() + 1;
+                let origin_brush_center = ent
+                    .brushes
+                    .iter()
+                    .find(|b| is_origin_brush(b) && b.mins.is_finite() && b.maxs.is_finite())
+                    .map(|b| (b.mins + b.maxs) * 0.5);
+                let explicit_origin = ent
+                    .properties
+                    .get("origin")
+                    .and_then(|raw| parse_vec3(raw))
+                    .filter(|v| v.is_finite());
+                let origin_offset = origin_brush_center.or(explicit_origin).unwrap_or(Vec3::ZERO);
+
                 let mut m_mins = Vec3::splat(f32::INFINITY);
                 let mut m_maxs = Vec3::splat(f32::NEG_INFINITY);
                 let mut brushes = Vec::with_capacity(ent.brushes.len());
                 for brush in &ent.brushes {
-                    let compiled = map_brush_to_egw(brush);
-                    m_mins = m_mins.min(Vec3::from_array(compiled.mins));
-                    m_maxs = m_maxs.max(Vec3::from_array(compiled.maxs));
+                    if is_origin_brush(brush) {
+                        continue;
+                    }
+                    let compiled = map_brush_to_egw_shifted(brush, origin_offset);
+                    let b_mins = Vec3::from_array(compiled.mins);
+                    let b_maxs = Vec3::from_array(compiled.maxs);
+                    m_mins = m_mins.min(b_mins);
+                    m_maxs = m_maxs.max(b_maxs);
+                    world_mins = world_mins.min(b_mins + origin_offset);
+                    world_maxs = world_maxs.max(b_maxs + origin_offset);
+                    if let (Ok(model_u32), Ok(brush_u32)) =
+                        (u32::try_from(model_idx), u32::try_from(brushes.len()))
+                    {
+                        inline_surface_faces.extend(textured_inline_brush_faces(
+                            model_u32,
+                            brush_u32,
+                            brush,
+                            origin_offset,
+                        ));
+                    }
                     brushes.push(compiled);
                 }
                 if !m_mins.is_finite() || !m_maxs.is_finite() {
                     m_mins = Vec3::ZERO;
                     m_maxs = Vec3::ZERO;
                 }
-                world_mins = world_mins.min(m_mins);
-                world_maxs = world_maxs.max(m_maxs);
                 inline_models.push(EgwInlineModel {
                     mins: m_mins.to_array(),
                     maxs: m_maxs.to_array(),
                     brushes,
                 });
-                entity_blocks.push(format_entity_block(ent, Some(model_idx)));
+                entity_blocks.push(format_inline_entity_block(
+                    ent,
+                    model_idx,
+                    origin_brush_center,
+                ));
             } else {
                 entity_blocks.push(format_entity_block(ent, None));
             }
@@ -546,10 +579,11 @@ pub(crate) fn compile_world_with_territories(
         .map_err(|e| format!("compiled .egw manifest failed validation: {e}"))?;
 
     let mut extra_files = Vec::new();
-    if !surface_faces.is_empty() {
+    if !surface_faces.is_empty() || !inline_surface_faces.is_empty() {
         let table = EgwSurfaceTable {
             version: EGW_SURFACE_FORMAT_VERSION,
             faces: surface_faces,
+            inline_faces: inline_surface_faces,
         };
         let text = table
             .to_toml_string()
@@ -614,6 +648,47 @@ fn textured_brush_faces(index: u32, brush: &MapBrush) -> Vec<EgwBrushFace> {
             })
         })
         .collect()
+}
+
+fn textured_inline_brush_faces(
+    model: u32,
+    brush_index: u32,
+    brush: &MapBrush,
+    origin_offset: Vec3,
+) -> Vec<EgwInlineBrushFace> {
+    brush
+        .planes
+        .iter()
+        .enumerate()
+        .filter_map(|(plane, p)| {
+            let tex = p.tex?;
+            if !is_textured_face_shader(&p.shader) {
+                return None;
+            }
+            let mut s = tex.s;
+            let mut t = tex.t;
+            if origin_offset != Vec3::ZERO {
+                s[3] += Vec3::new(s[0], s[1], s[2]).dot(origin_offset);
+                t[3] += Vec3::new(t[0], t[1], t[2]).dot(origin_offset);
+            }
+            Some(EgwInlineBrushFace {
+                model,
+                brush: brush_index,
+                plane: u32::try_from(plane).ok()?,
+                shader: p.shader.trim().to_owned(),
+                s,
+                t,
+            })
+        })
+        .collect()
+}
+
+fn is_origin_brush(brush: &MapBrush) -> bool {
+    !brush.planes.is_empty()
+        && brush.planes.iter().all(|p| {
+            let lower = p.shader.trim().to_ascii_lowercase();
+            matches!(lower.rsplit('/').next(), Some("origin"))
+        })
 }
 
 fn compile_proxy_instance_collision(
@@ -708,12 +783,18 @@ fn is_player_clip_shader(shader: &str) -> bool {
 }
 
 fn map_brush_to_egw(brush: &MapBrush) -> EgwCollisionBrush {
+    map_brush_to_egw_shifted(brush, Vec3::ZERO)
+}
+
+fn map_brush_to_egw_shifted(brush: &MapBrush, origin_offset: Vec3) -> EgwCollisionBrush {
+    let shifted_mins = brush.mins - origin_offset;
+    let shifted_maxs = brush.maxs - origin_offset;
     let mut planes: Vec<EgwBrushPlane> = brush
         .planes
         .iter()
         .map(|p| EgwBrushPlane {
             normal: p.normal.to_array(),
-            dist: p.dist,
+            dist: p.dist - p.normal.dot(origin_offset),
             surface_flags: if is_nodraw_brush_shader(&p.shader) {
                 SURF_NODRAW
             } else {
@@ -740,14 +821,14 @@ fn map_brush_to_egw(brush: &MapBrush) -> EgwCollisionBrush {
     };
     // Axial bevels (q3map `AddBrushBevels`): tangent planes at the exact vertex bounds so box
     // traces do not snag beyond the corners of rotated / sloped brushes.
-    if brush.mins.is_finite() && brush.maxs.is_finite() {
+    if shifted_mins.is_finite() && shifted_maxs.is_finite() {
         for (axis, dist) in [
-            (Vec3::X, brush.maxs.x),
-            (Vec3::NEG_X, -brush.mins.x),
-            (Vec3::Y, brush.maxs.y),
-            (Vec3::NEG_Y, -brush.mins.y),
-            (Vec3::Z, brush.maxs.z),
-            (Vec3::NEG_Z, -brush.mins.z),
+            (Vec3::X, shifted_maxs.x),
+            (Vec3::NEG_X, -shifted_mins.x),
+            (Vec3::Y, shifted_maxs.y),
+            (Vec3::NEG_Y, -shifted_mins.y),
+            (Vec3::Z, shifted_maxs.z),
+            (Vec3::NEG_Z, -shifted_mins.z),
         ] {
             let present = brush.planes.iter().any(|p| p.normal.dot(axis) >= 0.99999);
             if !present && planes.len() < MAX_EGW_PLANES_PER_BRUSH {
@@ -760,8 +841,8 @@ fn map_brush_to_egw(brush: &MapBrush) -> EgwCollisionBrush {
         }
     }
     EgwCollisionBrush {
-        mins: brush.mins.to_array(),
-        maxs: brush.maxs.to_array(),
+        mins: shifted_mins.to_array(),
+        maxs: shifted_maxs.to_array(),
         contents,
         planes,
     }

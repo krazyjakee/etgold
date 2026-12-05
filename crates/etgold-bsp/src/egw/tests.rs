@@ -454,8 +454,13 @@ fn surface_table_round_trips_and_rejects_bad_faces() {
     let table = EgwSurfaceTable {
         version: EGW_SURFACE_FORMAT_VERSION,
         faces: vec![face.clone()],
+        inline_faces: Vec::new(),
     };
     let text = table.to_toml_string().expect("serialize");
+    assert!(
+        !text.contains("inline_faces"),
+        "empty inline_faces must be omitted for v1 backward compatibility"
+    );
     assert_eq!(EgwSurfaceTable::parse(&text).expect("parse"), table);
     assert_eq!(
         EgwSurfaceTable::vfs_path("iron_valley"),
@@ -482,6 +487,65 @@ fn surface_table_round_trips_and_rejects_bad_faces() {
         EgwSurfaceTable::parse(&" ".repeat(MAX_EGW_SURFACE_BYTES + 1)),
         Err(EgwError::TooLarge)
     ));
+}
+
+#[test]
+fn inline_brush_faces_round_trip_filter_and_validate() {
+    let inline_face = EgwInlineBrushFace {
+        model: 1,
+        brush: 0,
+        plane: 0,
+        shader: "textures/doors/door_metal".to_owned(),
+        s: [1.0, 0.0, 0.0, 4.0],
+        t: [0.0, 0.0, -1.0, 0.0],
+    };
+    let stale_model = EgwInlineBrushFace {
+        model: 9,
+        ..inline_face.clone()
+    };
+    let table = EgwSurfaceTable {
+        version: EGW_SURFACE_FORMAT_VERSION,
+        faces: Vec::new(),
+        inline_faces: vec![inline_face.clone(), stale_model],
+    };
+    assert!(!table.is_empty());
+    let text = table.to_toml_string().expect("serialize");
+    let parsed = EgwSurfaceTable::parse(&text).expect("round-trip parse");
+    assert_eq!(parsed, table);
+
+    let mut manifest = sample_manifest();
+    manifest.inline_models = vec![EgwInlineModel {
+        mins: [0.0, 0.0, 0.0],
+        maxs: [64.0, 8.0, 96.0],
+        brushes: vec![EgwCollisionBrush {
+            mins: [0.0, 0.0, 0.0],
+            maxs: [64.0, 8.0, 96.0],
+            contents: 1,
+            planes: vec![EgwBrushPlane {
+                normal: [0.0, 1.0, 0.0],
+                dist: 8.0,
+                surface_flags: 0,
+            }],
+        }],
+    }];
+    let resolved: Vec<&EgwInlineBrushFace> = parsed.inline_faces_for(&manifest).collect();
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(resolved[0], &inline_face);
+
+    let mut bad_model_zero = table.clone();
+    bad_model_zero.inline_faces[0].model = 0;
+    assert!(matches!(
+        bad_model_zero.validate(),
+        Err(EgwError::OutOfBounds(_))
+    ));
+
+    let mut bad_shader = table.clone();
+    bad_shader.inline_faces[0].shader = "../escape".to_owned();
+    assert!(bad_shader.validate().is_err());
+
+    let mut bad_proj = table;
+    bad_proj.inline_faces[0].t[1] = f32::INFINITY;
+    assert!(matches!(bad_proj.validate(), Err(EgwError::OutOfBounds(_))));
 }
 
 #[test]

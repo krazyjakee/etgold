@@ -1,0 +1,934 @@
+use std::collections::HashMap;
+
+use etgold_bsp::{
+    EGW_FORMAT_VERSION, EgwBrushPlane, EgwCollisionBrush, EgwInlineModel, EgwManifest, EgwSunLight,
+};
+use etgold_net::{PlayerState, TrajectoryType, UserCmd};
+use etgold_physics::egw_collision::EgwCollisionWorld;
+use etgold_physics::{
+    CONTENTS_SOLID, CollisionWorld, ENTITYNUM_NONE, LinkedEntity, MASK_SOLID, PmovePlayerState,
+    TraceResult,
+};
+use glam::Vec3;
+
+use super::movers::MoverState;
+use super::parse::{
+    HURT_DEFAULT_DAMAGE, HURT_DEFAULT_SOUND, MAX_QPATH, SPEAKER_ACTIVATOR, SPEAKER_LOOPED_ON,
+    SPEAKER_NO_PVS, SpeakerDef, parse_world_entities, sanitize_sound_path,
+};
+use super::*;
+use crate::game_abi::GameEngineBridge;
+use crate::vehicles::combat::{Blast, DamageCause};
+use crate::vehicles::ordnance::means_of_death::{MOD_DYNAMITE, MOD_MP40, MOD_SATCHEL};
+use crate::vehicles::player::NativePlayer;
+
+const ENTS: &str = r#"
+{
+"classname" "worldspawn"
+}
+{
+"classname" "target_speaker"
+"origin" "0 0 64"
+"noise" "sound/world/wind.wav"
+"spawnflags" "5"
+"wait" "0"
+"random" "0"
+}
+{
+"classname" "target_speaker"
+"origin" "10 20 30"
+"noise" "sound/world/bird.wav"
+"wait" "2.5"
+"random" "1"
+"radius" "800"
+"volume" "0"
+}
+{
+"classname" "target_speaker"
+"origin" "1 2 3"
+}
+{
+"classname" "trigger_hurt"
+"dmg" "999"
+"spawnflags" "12"
+"model" "*1"
+}
+{
+"classname" "trigger_hurt"
+"model" "*7"
+}
+{
+"classname" "trigger_hurt"
+"spawnflags" "17"
+"model" "*2"
+}
+{
+"classname" "target_location"
+"origin" "100 0 0"
+"message" "Bridge"
+}
+{
+"classname" "target_location"
+"origin" "-500 0 0"
+"message" "Depot"
+}
+{
+"classname" "target_location"
+"origin" "0 0 0"
+}
+"#;
+
+struct MiniBridge {
+    world: EgwCollisionWorld,
+    configstrings: HashMap<u16, String>,
+}
+
+impl MiniBridge {
+    fn new(world: EgwCollisionWorld) -> Self {
+        Self {
+            world,
+            configstrings: HashMap::new(),
+        }
+    }
+}
+
+impl GameEngineBridge for MiniBridge {
+    fn print(&mut self, _text: &str) {}
+    fn error(&mut self, _text: &str) {}
+    fn milliseconds(&self) -> i32 {
+        0
+    }
+    fn cvar_set(&mut self, _name: &str, _value: &str) {}
+    fn cvar_integer(&self, _name: &str) -> i32 {
+        0
+    }
+    fn cvar_string(&self, _name: &str) -> String {
+        String::new()
+    }
+    fn argc(&self) -> usize {
+        0
+    }
+    fn argv(&self, _index: usize) -> String {
+        String::new()
+    }
+    fn send_console_command(&mut self, _exec_when: i32, _text: &str) {}
+    fn drop_client(&mut self, _client_num: i32, _reason: &str) {}
+    fn send_server_command(&mut self, _client_num: i32, _text: &str) {}
+    fn set_configstring(&mut self, index: u16, value: &str) {
+        self.configstrings.insert(index, value.to_owned());
+    }
+    fn get_configstring(&self, index: u16) -> String {
+        self.configstrings.get(&index).cloned().unwrap_or_default()
+    }
+    fn get_userinfo(&self, _client_num: i32) -> String {
+        String::new()
+    }
+    fn set_userinfo(&mut self, _client_num: i32, _value: &str) {}
+    fn get_serverinfo(&self) -> String {
+        String::new()
+    }
+    fn trace(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        pass_entity_num: i32,
+        content_mask: u32,
+        capsule: bool,
+    ) -> TraceResult {
+        self.world.trace_world_and_entities(
+            start,
+            end,
+            mins,
+            maxs,
+            pass_entity_num,
+            content_mask,
+            capsule,
+        )
+    }
+    fn point_contents(&self, point: Vec3, pass_entity_num: i32) -> u32 {
+        self.world
+            .point_contents_world_and_entities(point, pass_entity_num)
+    }
+    fn in_pvs(&self, p1: Vec3, p2: Vec3) -> bool {
+        self.world.in_pvs(p1, p2)
+    }
+    fn in_pvs_ignore_portals(&self, p1: Vec3, p2: Vec3) -> bool {
+        self.world.in_pvs_ignore_portals(p1, p2)
+    }
+    fn adjust_area_portal_state(&mut self, _area1: i32, _area2: i32, _open: bool) {}
+    fn areas_connected(&self, area1: i32, area2: i32) -> bool {
+        self.world.areas_connected(area1, area2)
+    }
+    fn entities_in_box(&self, mins: Vec3, maxs: Vec3, max_count: usize) -> Vec<i32> {
+        self.world.entities_in_box(mins, maxs, max_count)
+    }
+    fn get_usercmd(&self, _client_num: i32) -> UserCmd {
+        UserCmd::default()
+    }
+    fn next_entity_token(&mut self) -> Option<String> {
+        None
+    }
+    fn fs_get_file_list(&self, _dir: &str, _ext: &str) -> Vec<String> {
+        Vec::new()
+    }
+    fn fs_open_read(&mut self, _path: &str) -> Option<(i32, i32)> {
+        None
+    }
+    fn fs_read(&mut self, _handle: i32, _len: usize) -> Vec<u8> {
+        Vec::new()
+    }
+    fn fs_close(&mut self, _handle: i32) {}
+    fn link_entity(&mut self, entity: LinkedEntity) {
+        self.world.link_entity(entity);
+    }
+    fn unlink_entity(&mut self, entity_num: i32) {
+        self.world.unlink_entity(entity_num);
+    }
+    fn collision_world(&self) -> &dyn CollisionWorld {
+        &self.world
+    }
+    fn fatal_error(&self) -> Option<&str> {
+        None
+    }
+}
+
+fn box_brush(mins: [f32; 3], maxs: [f32; 3]) -> EgwCollisionBrush {
+    EgwCollisionBrush {
+        mins,
+        maxs,
+        contents: CONTENTS_SOLID,
+        planes: vec![
+            EgwBrushPlane {
+                normal: [1.0, 0.0, 0.0],
+                dist: maxs[0],
+                surface_flags: 0,
+            },
+            EgwBrushPlane {
+                normal: [-1.0, 0.0, 0.0],
+                dist: -mins[0],
+                surface_flags: 0,
+            },
+            EgwBrushPlane {
+                normal: [0.0, 1.0, 0.0],
+                dist: maxs[1],
+                surface_flags: 0,
+            },
+            EgwBrushPlane {
+                normal: [0.0, -1.0, 0.0],
+                dist: -mins[1],
+                surface_flags: 0,
+            },
+            EgwBrushPlane {
+                normal: [0.0, 0.0, 1.0],
+                dist: maxs[2],
+                surface_flags: 0,
+            },
+            EgwBrushPlane {
+                normal: [0.0, 0.0, -1.0],
+                dist: -mins[2],
+                surface_flags: 0,
+            },
+        ],
+    }
+}
+
+fn inline_box_model(mins: [f32; 3], maxs: [f32; 3]) -> EgwInlineModel {
+    EgwInlineModel {
+        mins,
+        maxs,
+        brushes: vec![box_brush(mins, maxs)],
+    }
+}
+
+fn world_with_models(
+    world_brushes: Vec<EgwCollisionBrush>,
+    inline_models: Vec<EgwInlineModel>,
+    entity_string: &str,
+) -> EgwCollisionWorld {
+    let manifest = EgwManifest {
+        version: EGW_FORMAT_VERSION,
+        name: "world_ents_test".to_owned(),
+        world_mins: [-2048.0; 3],
+        world_maxs: [2048.0; 3],
+        navmesh_path: None,
+        grass_mask_path: None,
+        entity_string: entity_string.to_owned(),
+        territory_links: Vec::new(),
+        interior_lightmaps: Vec::new(),
+        sun: EgwSunLight::default(),
+        probe_volume: None,
+        command_map: None,
+        tiles: Vec::new(),
+        instances: Vec::new(),
+        collision_brushes: world_brushes,
+        inline_models,
+        portal_areas: Vec::new(),
+        bsp_prefabs: Vec::new(),
+        territories: Vec::new(),
+        materials: Vec::new(),
+        grass_layers: Vec::new(),
+    };
+    EgwCollisionWorld::from_manifest(&manifest, Vec::new())
+}
+
+fn player(origin: Vec3, team: EntityTeam, pitch: f32) -> NativePlayer {
+    player_with_yaw(origin, team, pitch, 0.0)
+}
+
+fn player_with_yaw(origin: Vec3, team: EntityTeam, pitch: f32, yaw: f32) -> NativePlayer {
+    let pm_ps = PmovePlayerState {
+        origin,
+        view_angles: Vec3::new(pitch, yaw, 0.0),
+        view_height: 40,
+        mins: STAND_MINS,
+        maxs: STAND_MAXS,
+        ..Default::default()
+    };
+    let wire_ps = PlayerState {
+        origin,
+        ..Default::default()
+    };
+    let mut p = NativePlayer::new(pm_ps, wire_ps, team, 0, Vec3::ZERO);
+    p.health = 100;
+    p
+}
+
+#[test]
+fn parses_speakers_hurts_and_locations_with_et_defaults() {
+    let parsed = parse_world_entities(ENTS, 3);
+    assert_eq!(
+        parsed.speakers.len(),
+        2,
+        "a speaker without noise is dropped"
+    );
+    let wind = &parsed.speakers[0];
+    assert_eq!(wind.noise, "sound/world/wind.wav");
+    assert_eq!(wind.spawnflags, 5);
+    assert_eq!(wind.volume, 255);
+    let bird = &parsed.speakers[1];
+    assert_eq!((bird.radius, bird.volume), (800, 255), "volume 0 means 255");
+
+    assert_eq!(
+        parsed.hurts.len(),
+        2,
+        "*7 is not an inline model of this world"
+    );
+    assert_eq!(parsed.hurts[0].damage, 999);
+    assert_eq!(parsed.hurts[0].model, 1);
+    assert_eq!(parsed.hurts[1].damage, HURT_DEFAULT_DAMAGE);
+    assert_eq!(parsed.hurts[1].sound, HURT_DEFAULT_SOUND);
+
+    assert_eq!(parsed.locations.len(), 2, "a location needs a message");
+    assert_eq!(parsed.locations[1].name, "Depot");
+}
+
+#[test]
+fn activator_flag_forced_for_client_relative_noise() {
+    let ents = r#"{ "classname" "target_speaker" "origin" "0 0 0" "noise" "*falling1.wav" }"#;
+    let parsed = parse_world_entities(ents, 1);
+    assert_eq!(
+        parsed.speakers[0].spawnflags & SPEAKER_ACTIVATOR,
+        SPEAKER_ACTIVATOR
+    );
+}
+
+#[test]
+fn sound_paths_are_configstring_safe() {
+    assert_eq!(sanitize_sound_path("  a.wav "), Some("a.wav".to_owned()));
+    assert_eq!(sanitize_sound_path("bad\"quote.wav"), None);
+    assert_eq!(sanitize_sound_path(""), None);
+    let long = "x".repeat(200);
+    assert_eq!(
+        sanitize_sound_path(&long).map(|s| s.len()),
+        Some(MAX_QPATH - 1)
+    );
+}
+
+#[test]
+fn speaker_state_matches_sp_target_speaker() {
+    let def = SpeakerDef {
+        origin: Vec3::new(10.0, 20.0, 30.0),
+        noise: "sound/world/bird.wav".to_owned(),
+        targetname: String::new(),
+        spawnflags: SPEAKER_NO_PVS,
+        wait_s: 2.5,
+        random_s: 1.0,
+        radius: 800,
+        volume: 200,
+    };
+    let es = speaker_entity_state(700, &def, 17, false);
+    assert_eq!(es.e_type, ET_SPEAKER);
+    assert_eq!((es.event_parm, es.frame, es.client_num), (17, 25, 10));
+    assert_eq!((es.loop_sound, es.density), (0, 1));
+    assert_eq!((es.dmg_flags, es.on_fire_start), (800, 200));
+    assert_eq!(es.pos.tr_base, def.origin);
+    assert!(speaker_broadcast(def.spawnflags));
+    let looping = speaker_entity_state(700, &def, 17, true);
+    assert_eq!(looping.loop_sound, 17);
+    assert!(!speaker_broadcast(SPEAKER_LOOPED_ON));
+}
+
+#[test]
+fn only_shake_weapons_with_splash_shake() {
+    assert_eq!(explosion_shake_radius(WP_PANZERFAUST, 400), Some(1_600));
+    assert_eq!(explosion_shake_radius(WP_DYNAMITE, 400), Some(1_600));
+    assert_eq!(
+        explosion_shake_radius(WP_GRENADE_LAUNCHER, 250),
+        Some(1_000)
+    );
+    assert_eq!(explosion_shake_radius(27, 250), None);
+    assert_eq!(explosion_shake_radius(WP_ARTY, 0), None);
+}
+
+#[test]
+fn game_manager_reports_full_supply_without_mines() {
+    let mut host = NativeVehicleGameHost::new();
+    host.world_ents.game_manager = Some(900);
+    let gm = host
+        .world_ent_tracked()
+        .into_iter()
+        .find(|t| t.state.e_type == ET_GAMEMANAGER)
+        .expect("game manager");
+    assert!(gm.broadcast);
+    let max = MAX_LANDMINES_PER_TEAM as i32;
+    assert_eq!(
+        (gm.state.other_entity_num, gm.state.other_entity_num2),
+        (max, max)
+    );
+    assert_eq!(landmines_left(MAX_LANDMINES_PER_TEAM + 3), 0);
+}
+
+#[test]
+fn location_for_picks_the_closest_named_location() {
+    let mut host = NativeVehicleGameHost::new();
+    assert_eq!(host.location_for(Vec3::ZERO), None);
+    host.world_ents.locations = parse_world_entities(ENTS, 1).locations;
+    assert_eq!(host.location_for(Vec3::new(60.0, 0.0, 0.0)), Some("Bridge"));
+    assert_eq!(
+        host.location_for(Vec3::new(-300.0, 0.0, 0.0)),
+        Some("Depot")
+    );
+}
+
+#[test]
+fn medic_gets_revive_hint_over_a_wounded_teammate_only() {
+    let world = EgwCollisionWorld::empty();
+    let mut host = NativeVehicleGameHost::new();
+    let mut medic = player(Vec3::ZERO, EntityTeam::Axis, 45.0);
+    medic.player_class = PC_MEDIC;
+    host.players.insert(0, medic);
+    let mut body = player(Vec3::new(48.0, 0.0, 0.0), EntityTeam::Axis, 0.0);
+    body.health = 0;
+    body.respawn_at_ms = 10_000;
+    host.players.insert(1, body);
+
+    host.revive_cursor_hint(0, &world);
+    assert_eq!(host.players[&0].wire_ps.server_cursor_hint, HINT_REVIVE);
+
+    host.players
+        .get_mut(&0)
+        .expect("medic")
+        .wire_ps
+        .server_cursor_hint = HINT_NONE;
+    host.players.get_mut(&1).expect("body").team = EntityTeam::Allies;
+    host.revive_cursor_hint(0, &world);
+    assert_eq!(host.players[&0].wire_ps.server_cursor_hint, HINT_NONE);
+
+    host.players.get_mut(&1).expect("body").team = EntityTeam::Axis;
+    host.players.get_mut(&0).expect("medic").player_class = 0;
+    host.revive_cursor_hint(0, &world);
+    assert_eq!(host.players[&0].wire_ps.server_cursor_hint, HINT_NONE);
+}
+
+#[test]
+fn func_door_sliding_state_transitions_wait_and_target_firing() {
+    let ents = r#"
+{
+"classname" "func_door"
+"model" "*1"
+"angle" "0"
+"speed" "100"
+"lip" "8"
+"wait" "1.0"
+"spawnflags" "16"
+"target" "door_alarm"
+}
+{
+"classname" "target_speaker"
+"targetname" "door_alarm"
+"origin" "0 0 64"
+"noise" "sound/world/alarm.wav"
+"spawnflags" "2"
+}
+"#;
+    // Size along X = 108, lip = 8 -> travel = 100 units at 100 u/s -> 1000 ms move.
+    let world = world_with_models(
+        Vec::new(),
+        vec![inline_box_model([0.0, -8.0, 0.0], [108.0, 8.0, 96.0])],
+        ents,
+    );
+    let mut bridge = MiniBridge::new(world);
+    let mut host = NativeVehicleGameHost::new();
+    host.world_ents_init(ents, 1_000, &mut bridge);
+
+    assert_eq!(host.world_ents.doors.len(), 1);
+    assert_eq!(host.world_ents.doors[0].state, MoverState::Pos1);
+    assert!(!host.world_ents.speakers[0].looping);
+
+    // Player faces the door (+Y) within 96 units and presses +activate.
+    let p = player_with_yaw(Vec3::new(40.0, -48.0, 0.0), EntityTeam::Axis, 0.0, 90.0);
+    host.players.insert(0, p);
+    host.world_ents_cursor_hint(0, bridge.collision_world());
+    assert_eq!(host.players[&0].wire_ps.server_cursor_hint, HINT_DOOR);
+
+    assert!(host.world_ents_activate(0, 1_000, bridge.collision_world()));
+    assert_eq!(host.world_ents.doors[0].state, MoverState::MovingToPos2);
+    let es = host.world_ents.doors[0].to_entity_state();
+    assert_eq!(es.e_type, ET_MOVER);
+    assert_eq!(es.solid, SOLID_BMODEL);
+    assert_eq!(es.modelindex, 1);
+    assert_eq!(es.pos.tr_type, TrajectoryType::LinearStop);
+    assert_eq!(es.pos.tr_duration, 1_000);
+    assert!((es.pos.tr_delta.x - 100.0).abs() < 1e-2);
+
+    // Mid-move at t=1500: halfway (x=50), door target fired speaker loop ON.
+    host.world_ents_frame(1_500, &mut bridge);
+    assert!((host.world_ents.doors[0].cur_origin.x - 50.0).abs() < 1e-2);
+    assert!(host.world_ents.speakers[0].looping);
+
+    // Arrival at t=2000: Pos2 (x=100), return scheduled for t=3000.
+    host.world_ents_frame(2_000, &mut bridge);
+    assert_eq!(host.world_ents.doors[0].state, MoverState::Pos2);
+    assert!((host.world_ents.doors[0].cur_origin.x - 100.0).abs() < 1e-2);
+
+    // Auto-close starts at t=3000 and finishes at t=4000.
+    host.world_ents_frame(3_000, &mut bridge);
+    assert_eq!(host.world_ents.doors[0].state, MoverState::MovingToPos1);
+    host.world_ents_frame(4_000, &mut bridge);
+    assert_eq!(host.world_ents.doors[0].state, MoverState::Pos1);
+    assert!(host.world_ents.doors[0].cur_origin.length() < 1e-3);
+}
+
+#[test]
+fn func_door_rotating_angles_team_lock_and_cursor_hints() {
+    let ents = r#"
+{
+"classname" "func_door_rotating"
+"model" "*1"
+"origin" "0 0 0"
+"distance" "90"
+"speed" "90"
+"allowteams" "axis"
+"wait" "-1"
+}
+{
+"classname" "func_door_rotating"
+"model" "*2"
+"origin" "200 0 0"
+"distance" "90"
+"speed" "90"
+"key" "-1"
+}
+"#;
+    let world = world_with_models(
+        Vec::new(),
+        vec![
+            inline_box_model([0.0, -4.0, 0.0], [64.0, 4.0, 96.0]),
+            inline_box_model([0.0, -4.0, 0.0], [64.0, 4.0, 96.0]),
+        ],
+        ents,
+    );
+    let mut bridge = MiniBridge::new(world);
+    let mut host = NativeVehicleGameHost::new();
+    host.world_ents_init(ents, 0, &mut bridge);
+
+    // Allies player looking at Axis-only rotating door gets HINT_DOOR_ROTATING_LOCKED and is
+    // blocked from opening.
+    let p = player_with_yaw(Vec3::new(32.0, -40.0, 0.0), EntityTeam::Allies, 0.0, 90.0);
+    host.players.insert(0, p);
+    host.world_ents_cursor_hint(0, bridge.collision_world());
+    assert_eq!(
+        host.players[&0].wire_ps.server_cursor_hint,
+        HINT_DOOR_ROTATING_LOCKED
+    );
+    assert!(host.world_ents_activate(0, 100, bridge.collision_world()));
+    assert_eq!(host.world_ents.doors[0].state, MoverState::Pos1);
+
+    // Axis player gets HINT_DOOR_ROTATING and opens it smoothly to yaw=90 deg.
+    host.players.get_mut(&0).expect("p").team = EntityTeam::Axis;
+    host.players.get_mut(&0).expect("p").wire_ps.server_cursor_hint = HINT_NONE;
+    host.world_ents_cursor_hint(0, bridge.collision_world());
+    assert_eq!(
+        host.players[&0].wire_ps.server_cursor_hint,
+        HINT_DOOR_ROTATING
+    );
+    assert!(host.world_ents_activate(0, 100, bridge.collision_world()));
+    assert_eq!(host.world_ents.doors[0].state, MoverState::MovingToPos2);
+    let es = host.world_ents.doors[0].to_entity_state();
+    assert_eq!(es.apos.tr_type, TrajectoryType::LinearStop);
+    assert!((es.apos.tr_delta.y - 90.0).abs() < 1e-2);
+
+    host.world_ents_frame(1_100, &mut bridge);
+    assert_eq!(host.world_ents.doors[0].state, MoverState::Pos2);
+    assert!((host.world_ents.doors[0].cur_angles.y - 90.0).abs() < 1e-2);
+
+    // Key-locked rotating door (*2) shows HINT_DOOR_ROTATING_LOCKED even for Axis.
+    let p = host.players.get_mut(&0).expect("p");
+    p.pm_ps.origin = Vec3::new(232.0, -40.0, 0.0);
+    p.wire_ps.origin = p.pm_ps.origin;
+    p.wire_ps.server_cursor_hint = HINT_NONE;
+    host.world_ents_cursor_hint(0, bridge.collision_world());
+    assert_eq!(
+        host.players[&0].wire_ps.server_cursor_hint,
+        HINT_DOOR_ROTATING_LOCKED
+    );
+    assert!(host.world_ents_activate(0, 1_200, bridge.collision_world()));
+    assert_eq!(host.world_ents.doors[1].state, MoverState::Pos1);
+}
+
+#[test]
+fn mover_push_pushes_clear_player_and_reverses_when_blocked() {
+    let ents = r#"
+{
+"classname" "func_door"
+"targetname" "blast_door"
+"model" "*1"
+"angle" "0"
+"speed" "200"
+"lip" "0"
+"dmg" "10"
+"wait" "-1"
+}
+"#;
+    // Door spans X=[0..32], Y=[-32..32], Z=[0..96]; world wall sits at X=[120..152].
+    let world = world_with_models(
+        vec![box_brush([120.0, -64.0, 0.0], [152.0, 64.0, 128.0])],
+        vec![inline_box_model([0.0, -32.0, 0.0], [32.0, 32.0, 96.0])],
+        ents,
+    );
+    let mut bridge = MiniBridge::new(world);
+    let mut host = NativeVehicleGameHost::new();
+    host.world_ents_init(ents, 0, &mut bridge);
+
+    // Case 1: player standing just ahead of the door (X=54; player mins.x=-18 -> left edge at 36)
+    // with open room behind them gets pushed cleanly along +X.
+    host.players
+        .insert(0, player(Vec3::new(54.0, 0.0, 24.0), EntityTeam::Axis, 0.0));
+    host.fire_target("blast_door", None, 0, bridge.collision_world());
+    assert_eq!(host.world_ents.doors[0].state, MoverState::MovingToPos2);
+
+    // Advance 50 ms -> door moves +10 units (front face 32 -> 42, overlapping player at 54).
+    host.world_ents_frame(50, &mut bridge);
+    assert!(
+        host.players[&0].pm_ps.origin.x > 60.0,
+        "clear player should be pushed forward, got {}",
+        host.players[&0].pm_ps.origin.x
+    );
+    assert_eq!(host.players[&0].health, 100);
+    assert_eq!(host.world_ents.doors[0].state, MoverState::MovingToPos2);
+
+    // Case 2: pin the player against the wall at X=72 and move the door into them -> blocked,
+    // takes MOD_CRUSH damage, and door reverses.
+    let mut host2 = NativeVehicleGameHost::new();
+    let world2 = world_with_models(
+        vec![box_brush([72.0, -64.0, 0.0], [104.0, 64.0, 128.0])],
+        vec![inline_box_model([0.0, -32.0, 0.0], [32.0, 32.0, 96.0])],
+        ents,
+    );
+    let mut bridge2 = MiniBridge::new(world2);
+    host2.world_ents_init(ents, 0, &mut bridge2);
+    // Player centered at X=53 (spans 35..71, 1 unit from wall at 72; door face moves 32 -> 42).
+    host2
+        .players
+        .insert(0, player(Vec3::new(53.0, 0.0, 24.0), EntityTeam::Axis, 0.0));
+    host2.fire_target("blast_door", None, 0, bridge2.collision_world());
+    host2.world_ents_frame(50, &mut bridge2);
+
+    assert_eq!(
+        host2.players[&0].health, 90,
+        "blocked player takes crush dmg"
+    );
+    assert_eq!(
+        host2.world_ents.doors[0].state,
+        MoverState::MovingToPos1,
+        "non-crusher door reverses when blocked"
+    );
+    assert!(
+        host2.world_ents.doors[0].cur_origin.x < 1e-3,
+        "door step reverts on block"
+    );
+}
+
+#[test]
+fn func_explosive_damage_modes_destruction_unlink_and_target_chain() {
+    let ents = r#"
+{
+"classname" "func_explosive"
+"model" "*1"
+"health" "50"
+"target" "after_breach"
+}
+{
+"classname" "func_explosive"
+"model" "*2"
+"health" "0"
+}
+{
+"classname" "func_door"
+"targetname" "after_breach"
+"model" "*3"
+"angle" "90"
+"key" "-1"
+}
+"#;
+    let world = world_with_models(
+        Vec::new(),
+        vec![
+            inline_box_model([0.0, -16.0, 0.0], [32.0, 16.0, 64.0]),
+            inline_box_model([100.0, -16.0, 0.0], [132.0, 16.0, 64.0]),
+            inline_box_model([200.0, -16.0, 0.0], [232.0, 16.0, 64.0]),
+        ],
+        ents,
+    );
+    let mut bridge = MiniBridge::new(world);
+    let mut host = NativeVehicleGameHost::new();
+    host.world_ents_init(ents, 0, &mut bridge);
+
+    let exp1_ent = host.world_ents.explosives[0].entity_num;
+    let exp2_ent = host.world_ents.explosives[1].entity_num;
+
+    // Before destruction, trace hits wall *1.
+    let tr_before = bridge.collision_world().trace_world_and_entities(
+        Vec3::new(-32.0, 0.0, 32.0),
+        Vec3::new(64.0, 0.0, 32.0),
+        Vec3::ZERO,
+        Vec3::ZERO,
+        ENTITYNUM_NONE,
+        MASK_SOLID,
+        false,
+    );
+    assert_eq!(tr_before.entity_num, exp1_ent);
+
+    // Bullet damage chips *1 down and destroys it; fires `after_breach` (opening locked door).
+    host.world_ents_bullet_hit(exp1_ent, 0, 20, MOD_MP40, 100, bridge.collision_world());
+    assert!(host.world_ents.explosives[0].alive);
+    assert_eq!(host.world_ents.explosives[0].health, 30);
+
+    host.world_ents_bullet_hit(exp1_ent, 0, 35, MOD_MP40, 200, bridge.collision_world());
+    assert!(!host.world_ents.explosives[0].alive);
+    assert_eq!(host.world_ents.doors[0].state, MoverState::MovingToPos2);
+
+    // Frame flushes unlink; trace now passes cleanly through where *1 stood and *1 leaves snapshot.
+    host.world_ents_frame(200, &mut bridge);
+    let tr_after = bridge.collision_world().trace_world_and_entities(
+        Vec3::new(-32.0, 0.0, 32.0),
+        Vec3::new(64.0, 0.0, 32.0),
+        Vec3::ZERO,
+        Vec3::ZERO,
+        ENTITYNUM_NONE,
+        MASK_SOLID,
+        false,
+    );
+    assert_eq!(tr_after.fraction, 1.0);
+    assert!(
+        !host
+            .world_ent_tracked()
+            .iter()
+            .any(|t| t.state.number == exp1_ent)
+    );
+
+    // *2 (health 0 = dynamite/satchel only) ignores bullets and breaks on satchel/dynamite blast.
+    assert!(host.world_ents.explosives[1].accepts_damage_mod(MOD_DYNAMITE));
+    assert!(!host.world_ents.explosives[1].accepts_damage_mod(MOD_MP40));
+    host.world_ents_bullet_hit(exp2_ent, 0, 500, MOD_MP40, 300, bridge.collision_world());
+    assert!(host.world_ents.explosives[1].alive);
+
+    host.world_ents_radius_damage(
+        &Blast {
+            origin: Vec3::new(116.0, 0.0, 32.0),
+            attacker: 0,
+            attacker_team: EntityTeam::Allies,
+            damage: 200.0,
+            radius: 128.0,
+            cause: DamageCause::new(MOD_SATCHEL, 27),
+            direct_vehicle: None,
+            tank_splash_scale: 1.0,
+            ignore: None,
+        },
+        400,
+        bridge.collision_world(),
+    );
+    assert!(!host.world_ents.explosives[1].alive);
+}
+
+#[test]
+fn trigger_graph_multiple_once_push_relay_delay_and_cycle_guard() {
+    let ents = r#"
+{
+"classname" "trigger_once"
+"model" "*1"
+"target" "relay_axis"
+}
+{
+"classname" "target_relay"
+"targetname" "relay_axis"
+"spawnflags" "1"
+"target" "delay_open"
+}
+{
+"classname" "target_delay"
+"targetname" "delay_open"
+"wait" "0.5"
+"target" "secret_door"
+}
+{
+"classname" "func_door"
+"targetname" "secret_door"
+"model" "*2"
+"angle" "0"
+"key" "-1"
+}
+{
+"classname" "trigger_push"
+"model" "*3"
+"target" "pad_dest"
+}
+{
+"classname" "target_position"
+"targetname" "pad_dest"
+"origin" "400 0 256"
+}
+{
+"classname" "target_relay"
+"targetname" "cycle_a"
+"target" "cycle_b"
+}
+{
+"classname" "target_relay"
+"targetname" "cycle_b"
+"target" "cycle_a"
+}
+"#;
+    let world = world_with_models(
+        Vec::new(),
+        vec![
+            inline_box_model([-32.0, -32.0, 0.0], [32.0, 32.0, 64.0]),
+            inline_box_model([100.0, -8.0, 0.0], [164.0, 8.0, 96.0]),
+            inline_box_model([200.0, -32.0, 0.0], [264.0, 32.0, 64.0]),
+        ],
+        ents,
+    );
+    let mut bridge = MiniBridge::new(world);
+    let mut host = NativeVehicleGameHost::new();
+    host.world_ents_init(ents, 0, &mut bridge);
+
+    // Axis player steps into trigger_once (*1) -> relay_axis -> delay_open (500ms) -> secret_door.
+    host.players
+        .insert(0, player(Vec3::new(0.0, 0.0, 24.0), EntityTeam::Axis, 0.0));
+    host.world_ents_frame(1_000, &mut bridge);
+    assert!(host.world_ents.triggers[0].spent);
+    assert_eq!(host.world_ents.pending_delays.len(), 1);
+    assert_eq!(host.world_ents.doors[0].state, MoverState::Pos1);
+
+    // At t=1400 still waiting; at t=1500 delay fires and opens locked secret_door!
+    host.world_ents_frame(1_400, &mut bridge);
+    assert_eq!(host.world_ents.doors[0].state, MoverState::Pos1);
+    host.world_ents_frame(1_500, &mut bridge);
+    assert_eq!(host.world_ents.doors[0].state, MoverState::MovingToPos2);
+
+    // Move player onto trigger_push (*3) -> launched toward pad_dest (400, 0, 256).
+    let p = host.players.get_mut(&0).expect("p");
+    p.pm_ps.origin = Vec3::new(232.0, 0.0, 24.0);
+    p.wire_ps.origin = p.pm_ps.origin;
+    p.pm_ps.ground_entity_num = ENTITYNUM_WORLD;
+    host.world_ents_frame(1_600, &mut bridge);
+    let vel = host.players[&0].pm_ps.velocity;
+    assert!(
+        vel.x > 100.0 && vel.z > 400.0,
+        "expected jump pad arc, got {vel:?}"
+    );
+    assert_eq!(host.players[&0].pm_ps.ground_entity_num, ENTITYNUM_NONE);
+
+    // Relay cycle terminates cleanly via MAX_TRIGGER_STEPS guard.
+    host.fire_target("cycle_a", None, 1_700, bridge.collision_world());
+}
+
+#[test]
+fn misc_commandmap_marker_publishes_oid_configstrings_and_toggles() {
+    let ents = r#"
+{
+"classname" "misc_commandmap_marker"
+"origin" "512 -256 64"
+"message" "North Bunker"
+"team" "axis"
+"customimage" "gfx/limbo/cm_bunker"
+}
+{
+"classname" "misc_commandmap_marker"
+"targetname" "secret_marker"
+"origin" "-128 64 32"
+"message" "Tunnel Exit"
+"spawnflags" "1"
+}
+"#;
+    let world = world_with_models(Vec::new(), Vec::new(), ents);
+    let mut bridge = MiniBridge::new(world);
+    let mut host = NativeVehicleGameHost::new();
+    host.world_ents_init(ents, 0, &mut bridge);
+
+    assert_eq!(host.world_ents.markers.len(), 2);
+    let slot0 = host.world_ents.markers[0].oid_slot;
+    let slot1 = host.world_ents.markers[1].oid_slot;
+    assert_ne!(slot0, slot1);
+
+    assert_eq!(
+        bridge.get_configstring(CS_OID_TRIGGERS + slot0),
+        "North Bunker"
+    );
+    let data0 = bridge.get_configstring(CS_OID_DATA + slot0);
+    assert!(data0.contains("\\n\\North Bunker"));
+    assert!(data0.contains("\\x\\512\\y\\-256\\z\\64"));
+    assert!(data0.contains("\\cix\\1"));
+    assert!(data0.contains("\\cia\\1"));
+    assert_eq!(
+        bridge.get_configstring(CS_SHADERS + 1),
+        "gfx/limbo/cm_bunker"
+    );
+
+    // START_OFF marker starts cleared and absent from snapshot.
+    assert!(bridge.get_configstring(CS_OID_DATA + slot1).is_empty());
+    assert_eq!(
+        host.world_ent_tracked()
+            .iter()
+            .filter(|t| t.state.e_type == ET_OID_TRIGGER)
+            .count(),
+        1
+    );
+
+    // Triggering `secret_marker` activates it and publishes its OID configstrings.
+    host.fire_target("secret_marker", None, 100, bridge.collision_world());
+    host.world_ents_frame(100, &mut bridge);
+    assert_eq!(
+        bridge.get_configstring(CS_OID_TRIGGERS + slot1),
+        "Tunnel Exit"
+    );
+    assert!(
+        bridge
+            .get_configstring(CS_OID_DATA + slot1)
+            .contains("\\n\\Tunnel Exit")
+    );
+    assert_eq!(
+        host.world_ent_tracked()
+            .iter()
+            .filter(|t| t.state.e_type == ET_OID_TRIGGER)
+            .count(),
+        2
+    );
+
+    // Shutdown clears published OID configstrings.
+    host.world_ents_shutdown(&mut bridge);
+    assert!(bridge.get_configstring(CS_OID_TRIGGERS + slot0).is_empty());
+    assert!(bridge.get_configstring(CS_OID_DATA + slot0).is_empty());
+}

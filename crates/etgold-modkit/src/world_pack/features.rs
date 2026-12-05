@@ -188,6 +188,7 @@ pub(super) fn apply_pack_water_volumes(
         EgwSurfaceTable {
             version: EGW_SURFACE_FORMAT_VERSION,
             faces: Vec::new(),
+            inline_faces: Vec::new(),
         }
     };
 
@@ -216,7 +217,7 @@ pub(super) fn apply_pack_water_volumes(
         );
     }
 
-    if !surface_table.faces.is_empty() {
+    if !surface_table.is_empty() {
         let text = surface_table
             .to_toml_string()
             .map_err(|e| ModkitError::Content(format!("serialize '{surf_path}': {e}")))?;
