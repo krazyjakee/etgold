@@ -247,7 +247,9 @@ pub(super) fn attach_vehicle_wreck_dressing(
     // secondary burning cavity (rear engine deck on tanks, cab/bed on trucks/cars).
     let primary_et = if is_tracked_tank {
         glam::Vec3::new(
-            spec.turret_pivot_local.x.clamp(spec.hull_mins.x * 0.5, spec.hull_maxs.x * 0.5),
+            spec.turret_pivot_local
+                .x
+                .clamp(spec.hull_mins.x * 0.5, spec.hull_maxs.x * 0.5),
             0.0,
             (spec.deck_height - 2.0).max(spec.ground_clearance + 10.0),
         )
@@ -280,7 +282,10 @@ pub(super) fn attach_vehicle_wreck_dressing(
     // 1. Glowing molten ember slag mounds inside the blown-open breach & engine cavity.
     for (idx, (center, r_mul)) in [
         (primary_bevy + Vec3::new(0.0, 2.0, 0.0), 1.0_f32),
-        (primary_bevy + Vec3::new(breach_r * 0.35, 3.0, -breach_r * 0.25), 0.72),
+        (
+            primary_bevy + Vec3::new(breach_r * 0.35, 3.0, -breach_r * 0.25),
+            0.72,
+        ),
         (secondary_bevy + Vec3::new(0.0, 2.0, 0.0), 0.78),
     ]
     .into_iter()
@@ -415,7 +420,11 @@ pub(super) fn attach_vehicle_wreck_dressing(
     }
 
     // 5. Flickering warm fiery PointLight illuminating the charred hull and surrounding ground.
-    let base_intensity = if is_tracked_tank { 420_000.0 } else { 280_000.0 };
+    let base_intensity = if is_tracked_tank {
+        420_000.0
+    } else {
+        280_000.0
+    };
     let light_range = if is_tracked_tank { 520.0 } else { 380.0 };
     commands.spawn((
         PointLight {
@@ -448,8 +457,16 @@ pub(super) fn attach_vehicle_wreck_dressing(
         let secondary_fire_size = (18.0 * plate_scale).clamp(11.0, 24.0);
 
         for (offset, size, rate) in [
-            (primary_bevy + Vec3::new(0.0, 6.0, 0.0), primary_fire_size, 44.0_f32),
-            (secondary_bevy + Vec3::new(0.0, 4.0, 0.0), secondary_fire_size, 28.0_f32),
+            (
+                primary_bevy + Vec3::new(0.0, 6.0, 0.0),
+                primary_fire_size,
+                44.0_f32,
+            ),
+            (
+                secondary_bevy + Vec3::new(0.0, 4.0, 0.0),
+                secondary_fire_size,
+                28.0_f32,
+            ),
         ] {
             let mut ec = commands.spawn((
                 ParticleEffect::new(fire_fx.clone()),

@@ -464,10 +464,15 @@ impl DedicatedServer {
                     .send_server_command(cid, "cpm \"Usage: fireteam warn <slot|name>\"");
                 return;
             }
-            let Some((ft_id, ft_leader, members, ft_name)) = self
-                .active_fireteams()
-                .fireteam_of(cid)
-                .map(|ft| (ft.id, ft.leader_client_num, ft.members.clone(), ft.name.clone()))
+            let Some((ft_id, ft_leader, members, ft_name)) =
+                self.active_fireteams().fireteam_of(cid).map(|ft| {
+                    (
+                        ft.id,
+                        ft.leader_client_num,
+                        ft.members.clone(),
+                        ft.name.clone(),
+                    )
+                })
             else {
                 self.state
                     .send_server_command(cid, "cpm \"You are not in a fireteam.\"");
@@ -504,10 +509,15 @@ impl DedicatedServer {
                     .send_server_command(cid, "cpm \"Usage: fireteam kick <slot|name>\"");
                 return;
             }
-            let Some((ft_id, ft_leader, members, ft_name)) = self
-                .active_fireteams()
-                .fireteam_of(cid)
-                .map(|ft| (ft.id, ft.leader_client_num, ft.members.clone(), ft.name.clone()))
+            let Some((ft_id, ft_leader, members, ft_name)) =
+                self.active_fireteams().fireteam_of(cid).map(|ft| {
+                    (
+                        ft.id,
+                        ft.leader_client_num,
+                        ft.members.clone(),
+                        ft.name.clone(),
+                    )
+                })
             else {
                 self.state
                     .send_server_command(cid, "cpm \"You are not in a fireteam.\"");
@@ -554,10 +564,8 @@ impl DedicatedServer {
                     .send_server_command(cid, "cpm \"Usage: fireteam promote <slot|name>\"");
                 return;
             }
-            let Some((ft_id, ft_leader, ft_team, members, ft_name)) = self
-                .active_fireteams()
-                .fireteam_of(cid)
-                .map(|ft| {
+            let Some((ft_id, ft_leader, ft_team, members, ft_name)) =
+                self.active_fireteams().fireteam_of(cid).map(|ft| {
                     (
                         ft.id,
                         ft.leader_client_num,

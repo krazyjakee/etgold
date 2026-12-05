@@ -181,12 +181,11 @@ impl BotRuntime {
         let mut changed = false;
         for (&slot, brain) in &mut self.brains {
             if brain.fireteam.fireteam_id.is_some() {
-                let status =
-                    brain
-                        .fireteam
-                        .sync_membership(fireteams, slot as i32, |cid| {
-                            connected_humans.contains(&cid)
-                        });
+                let status = brain
+                    .fireteam
+                    .sync_membership(fireteams, slot as i32, |cid| {
+                        connected_humans.contains(&cid)
+                    });
                 if !matches!(
                     status,
                     FireteamSyncStatus::NotInFireteam | FireteamSyncStatus::Active { .. }
