@@ -696,11 +696,7 @@ pub(super) fn spawn_custom_vehicle_rig(
             xforms.turret_local
         };
         let ent = commands
-            .spawn((
-                Mesh3d(t_mesh.clone()),
-                MeshMaterial3d(body_mat.clone()),
-                tf,
-            ))
+            .spawn((Mesh3d(t_mesh.clone()), MeshMaterial3d(body_mat.clone()), tf))
             .id();
         hull_mesh_entities.push(ent);
         commands.entity(root).add_child(ent);

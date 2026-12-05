@@ -35,9 +35,9 @@ mod blitz_cab;
 mod fx;
 mod impact;
 mod spawn;
-mod wreck;
 #[cfg(test)]
 mod tests;
+mod wreck;
 
 use bevy::prelude::*;
 
