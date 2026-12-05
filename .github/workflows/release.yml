@@ -302,7 +302,7 @@ jobs:
       matrix:
         include:
           - name: linux-x86_64
-            os: ubuntu-latest
+            os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             docker_arch: amd64
             artifact: etgold-ded-linux-x86_64
@@ -431,6 +431,15 @@ jobs:
             default_tags+=(-t "${IMAGE_REPO}:${MINOR_TAG}" -t "${IMAGE_REPO}:latest")
             minimal_tags+=(-t "${IMAGE_REPO}:${MINOR_TAG}-minimal" -t "${IMAGE_REPO}:minimal")
           fi
+
+          docker buildx build \
+            --platform linux/amd64 \
+            -f docker-ctx/dist/docker/Dockerfile \
+            --build-arg "APP_VERSION=${APP_VERSION}" \
+            -t etgold-server-smoke:local \
+            --load \
+            docker-ctx
+          docker run --rm --entrypoint /usr/local/bin/etgold-ded etgold-server-smoke:local --help
 
           docker buildx build \
             --platform linux/amd64 \
