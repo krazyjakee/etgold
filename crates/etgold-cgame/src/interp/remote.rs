@@ -93,8 +93,30 @@ struct MotionSample {
     turret: Vec3,
     /// `ET_VEHICLE` `es.angles2`: `[top_mg_pitch, top_mg_yaw, wheel_spin]`.
     top_mg: Vec3,
-    /// Render time (ms, including the entity's extra delay) at which the client received it.
-    arrival_render_ms: f64,
+}
+
+/// Decaying pose offset captured when a fresh sample arrives while extrapolating, keeping the
+/// rendered pose continuous across both late arrivals and subsequent on-time snapshots.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CorrectionOffset {
+    /// Track-local evaluation time (`render_ms - delay`) when the offset was captured.
+    start_ms: f64,
+    origin: Vec3,
+    /// Shortest signed angle deltas `[pitch, yaw, roll]` in degrees.
+    angles: Vec3,
+    turret: Vec3,
+    top_mg: (f32, f32),
+}
+
+/// Outcome of inserting a sample into a [`MotionTrack`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PushOutcome {
+    /// Out-of-order sample ignored.
+    Ignored,
+    /// Sample appended (or replaced same-timestamp tip) continuously.
+    Pushed,
+    /// Discontinuous warp detected; track history was reset to the new sample.
+    Warped,
 }
 
 /// Networked fields that change with every fresh update but not with a carry (byte-identical or
@@ -125,6 +147,8 @@ impl SampleKey {
 pub(super) struct RemotePose {
     pub origin: Vec3,
     pub velocity: Vec3,
+    /// Smoothly interpolated physical velocity (`trDelta`), or zero when held past extrapolation.
+    pub physical_velocity: Vec3,
     pub angles: Vec3,
     pub turret: Vec3,
     /// Top MG `[pitch, yaw]` (`es.angles2.x/y`); wheel spin is left to the snapshot.
@@ -147,6 +171,8 @@ struct MotionTrack {
     delay_from_ms: f64,
     delay_to_ms: f64,
     delay_change_ms: f64,
+    /// Active decaying offset from a late sample arrival, if any.
+    correction: Option<CorrectionOffset>,
 }
 
 impl Default for MotionTrack {
@@ -161,6 +187,7 @@ impl Default for MotionTrack {
             delay_from_ms: 0.0,
             delay_to_ms: 0.0,
             delay_change_ms: 0.0,
+            correction: None,
         }
     }
 }
@@ -174,6 +201,7 @@ impl MotionTrack {
         self.key = SampleKey::default();
         self.delay_from_ms = 0.0;
         self.delay_to_ms = 0.0;
+        self.correction = None;
     }
 
     /// Extra interpolation delay at client render time `render_ms`.
@@ -192,13 +220,12 @@ impl MotionTrack {
         self.delay_change_ms = render_ms;
     }
 
-    fn push(&mut self, mut sample: MotionSample) {
+    fn push(&mut self, sample: MotionSample) -> PushOutcome {
         if let Some(last) = self.samples.last().copied() {
             if sample.time < last.time {
-                return;
+                return PushOutcome::Ignored;
             }
             if sample.time == last.time {
-                sample.arrival_render_ms = last.arrival_render_ms;
                 self.samples.pop();
             } else {
                 let gap = sample.time - last.time;
@@ -209,8 +236,9 @@ impl MotionTrack {
                     // Moved further than it possibly could (respawn, teleport without
                     // `EF_TELEPORT_BIT`): cut instead of sliding across the map.
                     self.samples.clear();
+                    self.correction = None;
                     self.samples.push(sample);
-                    return;
+                    return PushOutcome::Warped;
                 }
                 if gap <= MAX_CADENCE_GAP_MS {
                     self.interval_ms += (gap as f32 - self.interval_ms) * INTERVAL_EMA_WEIGHT;
@@ -221,7 +249,6 @@ impl MotionTrack {
                     if hold_time > last.time {
                         self.samples.push(MotionSample {
                             time: hold_time,
-                            arrival_render_ms: f64::NEG_INFINITY,
                             ..last
                         });
                     }
@@ -233,12 +260,12 @@ impl MotionTrack {
             let excess = self.samples.len() - MAX_SAMPLES;
             self.samples.drain(..excess);
         }
+        PushOutcome::Pushed
     }
 
-    fn evaluate(&self, render_ms: f64) -> Option<RemotePose> {
-        let n = self.samples.len();
+    fn evaluate_raw(&self, render_ms: f64) -> Option<RemotePose> {
         let newest = self.samples.last()?;
-        let mut pose = if render_ms >= f64::from(newest.time) {
+        let pose = if render_ms >= f64::from(newest.time) {
             extrapolate(newest, render_ms)
         } else if render_ms <= f64::from(self.samples[0].time) {
             extrapolate(&self.samples[0], render_ms)
@@ -249,22 +276,40 @@ impl MotionTrack {
                 .position(|w| render_ms < f64::from(w[1].time))?;
             interpolate(&self.samples[idx], &self.samples[idx + 1], render_ms)
         };
-        // The newest state arrived while the entity was already being extrapolated past the
-        // one before it: ease from that extrapolation onto the corrected path.
-        let arrival = newest.arrival_render_ms;
-        if n >= 2
-            && arrival.is_finite()
-            && arrival > f64::from(self.samples[n - 2].time)
-            && render_ms >= arrival
-            && render_ms < arrival + CORRECTION_BLEND_MS
+        let finite = pose.origin.is_finite()
+            && pose.velocity.is_finite()
+            && pose.physical_velocity.is_finite()
+            && pose.angles.is_finite()
+            && pose.turret.is_finite()
+            && pose.top_mg_pitch_yaw.0.is_finite()
+            && pose.top_mg_pitch_yaw.1.is_finite();
+        finite.then_some(pose)
+    }
+
+    fn evaluate(&self, render_ms: f64) -> Option<RemotePose> {
+        let mut pose = self.evaluate_raw(render_ms)?;
+        if let Some(c) = self.correction
+            && render_ms < c.start_ms + CORRECTION_BLEND_MS
         {
-            // Never extrapolate the superseded state past the newer one.
-            let old = extrapolate(&self.samples[n - 2], render_ms.min(f64::from(newest.time)));
-            let w = smoothstep((render_ms - arrival) / CORRECTION_BLEND_MS) as f32;
-            pose = blend(&old, &pose, w);
+            let t = ((render_ms - c.start_ms) / CORRECTION_BLEND_MS).clamp(0.0, 1.0);
+            let remain = (1.0 - smoothstep(t)) as f32;
+            if remain > 0.0 {
+                pose.origin += c.origin * remain;
+                pose.angles = Vec3::new(
+                    normalize_angle_360(pose.angles.x + c.angles.x * remain),
+                    normalize_angle_360(pose.angles.y + c.angles.y * remain),
+                    normalize_angle_360(pose.angles.z + c.angles.z * remain),
+                );
+                pose.turret += c.turret * remain;
+                pose.top_mg_pitch_yaw = (
+                    pose.top_mg_pitch_yaw.0 + c.top_mg.0 * remain,
+                    pose.top_mg_pitch_yaw.1 + c.top_mg.1 * remain,
+                );
+            }
         }
         let finite = pose.origin.is_finite()
             && pose.velocity.is_finite()
+            && pose.physical_velocity.is_finite()
             && pose.angles.is_finite()
             && pose.turret.is_finite()
             && pose.top_mg_pitch_yaw.0.is_finite()
@@ -287,6 +332,7 @@ fn pose_of(s: &MotionSample, origin: Vec3, velocity: Vec3) -> RemotePose {
     RemotePose {
         origin,
         velocity,
+        physical_velocity: velocity,
         angles: Vec3::new(
             normalize_angle_360(s.angles.x),
             normalize_angle_360(s.angles.y),
@@ -302,7 +348,7 @@ fn pose_of(s: &MotionSample, origin: Vec3, velocity: Vec3) -> RemotePose {
 fn extrapolate(s: &MotionSample, render_ms: f64) -> RemotePose {
     let ahead_ms = (render_ms - f64::from(s.time)).clamp(0.0, MAX_EXTRAPOLATE_MS);
     let origin = s.origin + s.velocity * (ahead_ms * 0.001) as f32;
-    let velocity = if ahead_ms < MAX_EXTRAPOLATE_MS {
+    let velocity = if render_ms >= f64::from(s.time) && ahead_ms < MAX_EXTRAPOLATE_MS {
         s.velocity
     } else {
         Vec3::ZERO
@@ -340,6 +386,7 @@ fn interpolate(a: &MotionSample, b: &MotionSample, render_ms: f64) -> RemotePose
     RemotePose {
         origin,
         velocity,
+        physical_velocity: a.velocity.lerp(b.velocity, frac),
         angles: lerp_angles(a.angles, b.angles, frac),
         turret: Vec3::new(
             lerp_angle_raw(a.turret.x, b.turret.x, frac),
@@ -349,23 +396,6 @@ fn interpolate(a: &MotionSample, b: &MotionSample, render_ms: f64) -> RemotePose
         top_mg_pitch_yaw: (
             lerp_angle_raw(a.top_mg.x, b.top_mg.x, frac),
             lerp_angle_raw(a.top_mg.y, b.top_mg.y, frac),
-        ),
-    }
-}
-
-fn blend(from: &RemotePose, to: &RemotePose, w: f32) -> RemotePose {
-    RemotePose {
-        origin: from.origin.lerp(to.origin, w),
-        velocity: from.velocity.lerp(to.velocity, w),
-        angles: lerp_angles(from.angles, to.angles, w),
-        turret: Vec3::new(
-            lerp_angle_raw(from.turret.x, to.turret.x, w),
-            lerp_angle_raw(from.turret.y, to.turret.y, w),
-            lerp_angle_raw(from.turret.z, to.turret.z, w),
-        ),
-        top_mg_pitch_yaw: (
-            lerp_angle_raw(from.top_mg_pitch_yaw.0, to.top_mg_pitch_yaw.0, w),
-            lerp_angle_raw(from.top_mg_pitch_yaw.1, to.top_mg_pitch_yaw.1, w),
         ),
     }
 }
@@ -471,16 +501,58 @@ impl RemoteMotionTracks {
                 continue;
             }
             track.key = key;
-            let arrival_render_ms = render_ms - track.delay_at(render_ms);
-            track.push(MotionSample {
+            let eval_ms = render_ms - track.delay_at(render_ms);
+            let was_extrapolating = track
+                .samples
+                .last()
+                .is_some_and(|last| eval_ms > f64::from(last.time));
+            let before = was_extrapolating
+                .then(|| track.evaluate(eval_ms))
+                .flatten();
+            let outcome = track.push(MotionSample {
                 time,
                 origin,
                 velocity,
                 angles: ent.apos.tr_base,
                 turret: ent.angles,
                 top_mg: ent.angles2,
-                arrival_render_ms,
             });
+            if outcome == PushOutcome::Pushed
+                && let (Some(before), Some(after)) = (before, track.evaluate_raw(eval_ms))
+            {
+                let origin_off = before.origin - after.origin;
+                let angles_off = Vec3::new(
+                    shortest_angle_delta(after.angles.x, before.angles.x),
+                    shortest_angle_delta(after.angles.y, before.angles.y),
+                    shortest_angle_delta(after.angles.z, before.angles.z),
+                );
+                let turret_off = Vec3::new(
+                    shortest_angle_delta(after.turret.x, before.turret.x),
+                    shortest_angle_delta(after.turret.y, before.turret.y),
+                    shortest_angle_delta(after.turret.z, before.turret.z),
+                );
+                let top_mg_off = (
+                    shortest_angle_delta(after.top_mg_pitch_yaw.0, before.top_mg_pitch_yaw.0),
+                    shortest_angle_delta(after.top_mg_pitch_yaw.1, before.top_mg_pitch_yaw.1),
+                );
+                let finite = origin_off.is_finite()
+                    && angles_off.is_finite()
+                    && turret_off.is_finite()
+                    && top_mg_off.0.is_finite()
+                    && top_mg_off.1.is_finite();
+                let non_trivial = origin_off.length_squared() >= 1e-6
+                    || angles_off.length_squared() >= 1e-6
+                    || turret_off.length_squared() >= 1e-6
+                    || top_mg_off.0.abs() >= 1e-3
+                    || top_mg_off.1.abs() >= 1e-3;
+                track.correction = (finite && non_trivial).then_some(CorrectionOffset {
+                    start_ms: eval_ms,
+                    origin: origin_off,
+                    angles: angles_off,
+                    turret: turret_off,
+                    top_mg: top_mg_off,
+                });
+            }
             track.retarget_delay(render_ms, snap_interval_ms);
         }
         self.tracks.retain(|_, t| t.seen_time == snap_time);

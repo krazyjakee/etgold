@@ -1199,3 +1199,86 @@ fn native_tracks_ease_into_a_stop_without_snapping() {
     let settled = last_x.expect("frames ran");
     assert!((settled - 192.0).abs() < 0.5, "settled at {settled}");
 }
+
+#[test]
+fn native_tracks_late_snapshot_does_not_snap_when_next_snapshot_arrives() {
+    let mut interp = SnapshotInterpolator::new();
+    let vehicle_snap = |t: i32, origin: Vec3, velocity: Vec3, yaw: f32| {
+        let mut snap = ps_snapshot(t, 0, 0.0, 0);
+        snap.entities = vec![EntityState {
+            number: 80,
+            e_type: ET_VEHICLE,
+            modelindex: 1,
+            pos: make_tr(TrajectoryType::Interpolate, t, 0, origin, velocity),
+            apos: make_tr(
+                TrajectoryType::Interpolate,
+                t,
+                0,
+                Vec3::new(0.0, yaw, 0.0),
+                Vec3::ZERO,
+            ),
+            ..EntityState::default()
+        }];
+        snap
+    };
+
+    interp.push_snapshot(vehicle_snap(
+        1000,
+        Vec3::ZERO,
+        Vec3::new(400.0, 0.0, 0.0),
+        0.0,
+    ));
+    interp.push_snapshot(vehicle_snap(
+        1050,
+        Vec3::new(20.0, 0.0, 0.0),
+        Vec3::new(400.0, 0.0, 0.0),
+        0.0,
+    ));
+
+    // Extrapolate 5 ms past 1050, then deliver a turning snapshot 1100 late.
+    interp.advance_time(1055);
+    interp.push_snapshot(vehicle_snap(
+        1100,
+        Vec3::new(35.0, 15.0, 0.0),
+        Vec3::new(200.0, 400.0, 0.0),
+        45.0,
+    ));
+
+    // Near the end of the 1050..1100 window (still inside the 150 ms correction blend),
+    // receiving 1150 on time must not snap the pose back onto the unblended curve.
+    interp.advance_time(1099);
+    let before = interp
+        .interpolate_entities()
+        .into_iter()
+        .find(|e| e.number == 80)
+        .expect("vehicle before 1150");
+    assert!(
+        before.state.pos.tr_delta.x < 220.0 && before.state.pos.tr_delta.y > 380.0,
+        "vehicle tr_delta should interpolate toward 1100 velocity: {:?}",
+        before.state.pos.tr_delta
+    );
+
+    interp.push_snapshot(vehicle_snap(
+        1150,
+        Vec3::new(45.0, 35.0, 0.0),
+        Vec3::new(200.0, 400.0, 0.0),
+        45.0,
+    ));
+    let after = interp
+        .interpolate_entities()
+        .into_iter()
+        .find(|e| e.number == 80)
+        .expect("vehicle after 1150");
+    assert!(
+        (after.origin - before.origin).length() < 1e-4,
+        "origin snapped when next snapshot arrived: {:?} -> {:?}",
+        before.origin,
+        after.origin
+    );
+    assert!(
+        shortest_angle_delta(before.angles.y, after.angles.y).abs() < 1e-4,
+        "yaw snapped when next snapshot arrived: {} -> {}",
+        before.angles.y,
+        after.angles.y
+    );
+}

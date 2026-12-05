@@ -272,6 +272,40 @@ pub fn compute_vehicle_camera_with_spec(
     }
 }
 
+/// Clamp seat view angles to the seat's pitch and hull-relative yaw limits for `mode`.
+pub(super) fn clamp_seat_view_angles(
+    spec: &DynamicVehicleSpec,
+    chassis: &VehicleMoveState,
+    seat_index: u8,
+    view_angles_deg: Vec3,
+    mode: VehicleCameraMode,
+) -> Vec3 {
+    let mut angles = Vec3::new(view_angles_deg.x, view_angles_deg.y, 0.0);
+    let Some(seat) = spec.seats.get(usize::from(seat_index)) else {
+        return angles;
+    };
+    let (pitch_min, pitch_max) = match mode {
+        VehicleCameraMode::FirstPerson => (seat.pitch_min_deg, seat.pitch_max_deg),
+        // Tank main cannon (`DriverGunner`) stays within the gun's elevation/depression limits so
+        // the crosshair never dips below what the turret can aim at; other chase seats allow
+        // looking slightly further into terrain valleys.
+        VehicleCameraMode::ThirdPerson => {
+            if seat.role == SeatRole::DriverGunner {
+                (seat.pitch_min_deg, seat.pitch_max_deg)
+            } else {
+                (seat.pitch_min_deg.min(-25.0), seat.pitch_max_deg.max(24.0))
+            }
+        }
+    };
+    angles.x = angles.x.clamp(pitch_min, pitch_max);
+    if let Some((yaw_min, yaw_max)) = seat.yaw_min_deg.zip(seat.yaw_max_deg) {
+        let base_yaw = spec.seat_yaw_reference_deg(chassis, seat_index);
+        let rel = shortest_deg_delta(base_yaw, angles.y).clamp(yaw_min, yaw_max);
+        angles.y = normalize_deg_360(base_yaw + rel);
+    }
+    angles
+}
+
 /// Camera for the local seated player at render time `time_ms + sub_ms`: the seat's eye on the
 /// rendered (sprung, sub-tick blended) hull in first person, or a chase camera behind the hull
 /// in third person, looking along the player's own view angles.
@@ -289,33 +323,17 @@ pub fn local_vehicle_view(
     time_ms: i32,
     sub_ms: f32,
 ) -> Option<VehicleCameraPose> {
-    let seat = seated.spec.seats.get(usize::from(seated.seat_index))?;
+    let _seat = seated.spec.seats.get(usize::from(seated.seat_index))?;
     let (chassis, suspension) = seated.presentation_at(time_ms, sub_ms);
     let body = suspension.apply_for_spec(&chassis, &seated.spec);
     let pose = vehicle_seat_world_transform_with_spec(&body, &seated.spec, seated.seat_index)?;
-    let mut angles = view_angles_deg;
-    let (pitch_min, pitch_max) = match mode {
-        VehicleCameraMode::FirstPerson => (seat.pitch_min_deg, seat.pitch_max_deg),
-        // Tank main cannon (`DriverGunner`) stays within the gun's elevation/depression limits so
-        // the crosshair never dips below what the turret can aim at; other chase seats allow
-        // looking slightly further into terrain valleys.
-        VehicleCameraMode::ThirdPerson => {
-            if seat.role == SeatRole::DriverGunner {
-                (seat.pitch_min_deg, seat.pitch_max_deg)
-            } else {
-                (seat.pitch_min_deg.min(-25.0), seat.pitch_max_deg.max(24.0))
-            }
-        }
-    };
-    angles.x = angles.x.clamp(pitch_min, pitch_max);
-    if let Some((yaw_min, yaw_max)) = seat.yaw_min_deg.zip(seat.yaw_max_deg) {
-        let base_yaw = seated
-            .spec
-            .seat_yaw_reference_deg(&chassis, seated.seat_index);
-        let rel = shortest_deg_delta(base_yaw, angles.y).clamp(yaw_min, yaw_max);
-        angles.y = normalize_deg_360(base_yaw + rel);
-    }
-    angles.z = 0.0;
+    let angles = clamp_seat_view_angles(
+        &seated.spec,
+        &chassis,
+        seated.seat_index,
+        view_angles_deg,
+        mode,
+    );
     let origin = match mode {
         VehicleCameraMode::FirstPerson => pose.eye_origin,
         VehicleCameraMode::ThirdPerson => {
