@@ -42,6 +42,16 @@ pub const CREDITS: &[(&str, &[&str])] = &[
 /// Built-in changelog: `(version, entries)`, newest first.
 pub const CHANGELOG: &[(&str, &[&str])] = &[
     (
+        "0.2.0",
+        &[
+            "Dedicated server (etgold-ded), Native 128-256p mode, Territory/Conquest, and Bot AI",
+            "ETGold Worlds (.egw), multi-crew drivable vehicles, and Iron Valley showcase map",
+            "QUIC pak downloads, pipelined UDP downloads, etgold-modkit, and .etgfx mod effects",
+            "BSP deluxemaps, HDR IBL, HD mip streaming, night lighting, flipbook VFX, and reverb",
+            "ET Gold/Classic/Custom presets, radial vsay wheel, skill ratings, and gameplay fixes",
+        ],
+    ),
+    (
         "0.1.5",
         &[
             "Submerged underwater visuals, refractive water, and muffled underwater audio",

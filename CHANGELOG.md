@@ -3,27 +3,35 @@
 All notable changes to **ETGold** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
-## [Unreleased]
+## [0.2.0]
 
 ### Added
 
-- Server mod content (#26): `.etgfx` shader-style scripts in a server pk3 add particle effects, event bindings (pickups, explosions, gibs, blood) with stock-effect suppression, and map weather overrides. ET:Legacy ignores them, and `cg_modEffects 0` turns them off.
-- `etgold-modkit` and `mods/`: build mod packs (GLB to MD3, textures, shaders, versioned pk3) in CI. The first pack, `mods/xmas` (`zz_etgold_xmas`), is the Christmas theme as a server pk3 that ET:Legacy clients see too.
-- A camera-facing "ERROR" marker on models that fail to load (`r_showMissingModels`).
-- QUIC map downloads between ETGold clients and `etgold-ded` servers, on the game's UDP port (`etgold-quicdl`; `sv_quicDownload`, `cl_quicDownload`, default on). Downloads are congestion-controlled, encrypted, resumable and checked against the server's pak checksums, and run at link speed instead of a few hundred KB/s. If QUIC fails, the client falls back to the server's other download methods.
+- **ETGold Dedicated Server (`etgold-ded`) & Native Mode:** Pure-Rust Protocol 84 dedicated server supporting classic W:ET / ET:Legacy clients and ETGold Native mode (up to 128–256 players, LOS carry-forward interest management, sparse antilag, server-side cheat detection, demo clips, admin tools, player fingerprinting, RCON/CLI ops, and ETGold capability handshake with server browser badges).
+- **Native Gameplay & Autonomous Bot AI:** Territory, Frontline, and Conquest modes, declarative objective chaining, carryables, doors, explosives, triggers, MG42 emplacements, cabinets, weapon drops/swaps, shove (`+activate`), XP/rank/stats progression, full fireteam management with rally/forward spawns, post-match map voting, and standalone Native Bot AI (`ENAV1` tiled navmesh baker, all 5 W:ET classes, squad/fireteam coordination, multi-crew vehicle AI, and strategic objective director).
+- **ETGold Worlds (`.egw`), Drivable Vehicles & Iron Valley:** New `.egw` large-world format (heightfield terrain, CDLOD/HLOD streaming, chunked GPU grass, scaled 3D skybox vistas, water surfaces, lighting probes, inline brush models, and TrenchBroom `ETGold.fgd`), data-driven multi-crew drivable vehicles (`.vehicle.toml` weapons, suspension physics, watercraft/amphibious physics, seated riders, layered engine audio, and dramatic wrecks), and the **Iron Valley** 128-player showcase world with 17 strongpoints and Blender-authored props and vehicles.
+- **QUIC Map Downloads (`etgold-quicdl`):** Congestion-controlled, encrypted, resumable pak downloads between ETGold clients and `etgold-ded` on the game's UDP port (`sv_quicDownload`, `cl_quicDownload`, default on), verified against server pak checksums with automatic fallback to other download methods.
+- **Mod Kit & Server Mod Content:** `etgold-modkit` pack and world builder (GLB-to-MD3, textures, shaders, `.etgfx`, `.egw`, versioned `.pk3`), `.etgfx` server particle effects/event bindings/weather overrides (`cg_modEffects`), optional GLB static-prop overrides beside MD3s, `r_showMissingModels` "ERROR" billboard markers, and the first server mod pack `mods/xmas` (`zz_etgold_xmas`, visible to ET:Legacy clients too).
+- **Lighting, VFX & Audio Upgrades:** Load-time BSP deluxemaps for directional diffuse and GGX specular, HDR Sky IBL with interior probes, night-lighting realism, distance-based HD texture mip streaming with Toksvig AA and triplanar close-up micro-detail, volumetric Battery lighthouse beams, shoreline swash/breaker foam, realistic sun disc/shafts, foliage wind sway, Unity Labs CC0 flipbook smoke/explosions/flames, directional gibs, ragdoll wounded throws, realistic snowfall and water splashes, distant gunfire/explosion/engine audio, nearby 3D voice chat, environmental reverb, and subtle SFX pitch variation.
+- **UI & Controls:** Radial quick-message wheel, Modern / Classic control schemes in the first-run wizard, modern crosshair presets with live preview, ET:Legacy skill rating (`sra`/`sr`/`imsr`), one-click map voting, territory HUD/Limbo/scoreboard/debriefing integration, and passive hardware capability detection with a 2012 minimum-spec GPU gate.
 
 ### Changed
 
+- Simplified graphics presets to **ET Gold**, **Classic**, and **Custom** with automatic hardware tuning, and allowed the HD texture pack to load on pure servers.
+- Held the loading screen until map chunks settle before fading in, and matched original W:ET / ET:Legacy player gib behavior and angled incoming artillery.
 - Models always try `.md3` before `.mdc`, matching ET:Legacy, so a pk3's `.md3` overrides a stock `.mdc`.
-- `etgold-ded` UDP map downloads are much faster. The server used to send one 1 KiB block per frame (about 20 KiB/s at `sv_fps 20`). It now keeps up to 48 blocks in flight, as ET:Legacy does, which allows about 1 MiB/s per client at low ping. The new `sv_dlRate` cvar caps the total (KB/s shared by all downloaders, default `10240`, `0` = unlimited). Clients get no snapshots while a UDP download runs.
+- `etgold-ded` UDP map downloads now keep up to 48 blocks in flight (~1 MiB/s per client at low ping instead of ~20 KiB/s), capped by `sv_dlRate` (KB/s shared across downloaders, default `10240`, `0` = unlimited).
 
 ### Fixed
 
-- Iron Valley props no longer hide enemies or catch bullets in midair. Collision hulls that wrapped see-through props in one solid box (tank traps, railings, ladders, lattice masts, X-braces, supply stands, chairs, tables, carts) now block only movement. Thin solid hulls on the visible beams, rails and legs stop shots and line of sight. Prop GLBs can mark movement-only hulls with `col_clip_*`, and `common/clip` brushes now compile as player clip (`CONTENTS_PLAYERCLIP`) instead of solid. The prop validator rejects solid hulls that are more than 35% air.
+- Iron Valley props no longer hide enemies or catch bullets in midair: open/see-through props use movement-only `col_clip_*` hulls with thin solid hulls on visible geometry, `common/clip` compiles as `CONTENTS_PLAYERCLIP`, and the prop validator rejects solid hulls that are more than 35% air.
+- Stabilized downed `VIEWLOCK_MEDIC` camera and lock hysteresis (#178), eliminated spectator vehicle camera jitter and viewmodel mouse sway, enabled spectator noclip, and hid followed driver weapons.
+- Fixed shadowed character/vehicle washout and grazing sun specular/fog, 1-frame EGW grass chunk origin flash, rain ripple tile artifacts, clampmap mip bleed, BSP forward-Z fog, night lamp scattering, and Oasis underwater view.
+- Fixed legacy Windows-1252 text decoding, stale entity event replay on snapshot re-entry, `.egw` map rotation detection, scoped hitscan, smoke grenades, vehicle passenger/horn/cabinet/water edge cases, and Native bot/Omni-Bot slot isolation on Classic maps.
 
 ### Removed
 
-- The built-in client Christmas mode (`cg_seasonal`, the `etgold_season` server key, embedded Santa hat and props). Servers install `zz_etgold_xmas` instead.
+- The built-in client Christmas mode (`cg_seasonal`, the `etgold_season` server key, and embedded Santa hat and props). Servers install `zz_etgold_xmas` instead.
 
 ## [0.1.5]
 
