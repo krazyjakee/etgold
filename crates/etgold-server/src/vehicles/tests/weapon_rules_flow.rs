@@ -250,7 +250,7 @@ fn settled_scoped_shots_use_pre_fire_aim_spread_and_hit_at_long_range() {
     // settled (`aim_spread = 0`) sways by +0.20° yaw, while post-fire (`aim_spread = 255`)
     // would sway by +0.70° yaw — an extra 0.50° error (~26 u at 3000 u, completely missing a
     // 36 u wide target). Aiming to compensate the settled +0.20° sway must score a direct hit.
-    let quarter_ms = 2_083;
+    let quarter_ms = 2_080;
     let target_dist = 3_000.0;
     let pitch_phase = f64::from(quarter_ms) / 1000.0 * 0.24 * std::f64::consts::TAU;
     let yaw_phase = f64::from(quarter_ms) / 1000.0 * 0.12 * std::f64::consts::TAU;

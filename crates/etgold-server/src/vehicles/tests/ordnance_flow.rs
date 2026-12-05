@@ -394,7 +394,8 @@ fn explosive_splash_reaches_vehicle_hulls_respecting_teams_and_armour() {
     assert!((140..=150).contains(&truck_loss), "truck took {truck_loss}");
     assert_eq!(host.vehicles[0].health, tank_hp, "far tank untouched");
 
-    // The Axis tank shrugs off Axis explosives, and takes half from Allied ones.
+    // An occupied Axis tank shrugs off Axis explosives, and takes half from Allied ones.
+    host.vehicles[0].occupants[0] = Some(0);
     let near_tank = Vec3::new(tank.x, 170.0, tank.z);
     host.detonate(
         grenade,
@@ -805,7 +806,7 @@ fn satchel_detonator_dynamite_arming_and_fire_support() {
     // and leaning blocks calling artillery (`FireWeapon`).
     if let Some(p) = host.players.get_mut(&2) {
         p.stats.skill_levels[super::super::host::xp_stats::SK_SIGNALS] = 3;
-        p.pm_ps.class_weapon_time = t - 22_000; // > 66% of 30 s bar, < 100%
+        p.pm_ps.class_weapon_time = t - 28_000; // > 66% of 40 s bar, < 100%
         p.wire_ps.class_weapon_time = p.pm_ps.class_weapon_time;
         p.pm_ps.leanf = 1.0;
     }

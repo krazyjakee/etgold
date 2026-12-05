@@ -2155,6 +2155,7 @@ fn egw_territory_map_initializes_engine_publishes_configstrings_and_ticks_captur
     );
 
     // Place an active living Axis player inside the Mid capture point and tick to capture.
+    server.state.cvars.force_set("gamestate", "0").unwrap();
     let now = Instant::now();
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 46100);
     let mut uinfo = InfoString::new();
@@ -2284,16 +2285,19 @@ fn sv_min_view_and_fog_dist_sync_to_systeminfo_and_observer_view() {
     let client = make_active_native_client(0, "Observer", 46200, now);
     server.state.set_client_slot(0, client);
 
-    // At 1500u (> NEAR_ENTITY_DISTANCE = 1024u), priority accumulates ~0.94/tick so 2 ticks
-    // cross the 1.0 emission threshold.
-    server.send_client_messages(now);
-    server.send_client_messages(now + Duration::from_millis(25));
-    assert!(
-        server.state.clients[0]
+    // At 1500u (> NEAR_ENTITY_DISTANCE = 1024u), priority accumulates ~0.94/tick; staggered
+    // initial phase may emit on tick 1 and cool down on tick 2, so check across both ticks.
+    let mut emitted_without_fog = false;
+    for step in 0..2u64 {
+        server.send_client_messages(now + Duration::from_millis(step * 25));
+        emitted_without_fog |= server.state.clients[0]
             .as_ref()
             .unwrap()
             .interest_state
-            .is_enemy_emitted(1),
+            .is_enemy_emitted(1);
+    }
+    assert!(
+        emitted_without_fog,
         "enemy at 1500u is visible when fog is unset"
     );
 
