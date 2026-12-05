@@ -2086,7 +2086,7 @@ fn sparse_interp_delay_is_zero_for_classic_profiles_and_clamped_at_150ms() {
     let mut max_seen_delay = 0;
     for tick in 1..=120_i32 {
         let (far_y, far_vy) = ping_pong_y(tick, 40, 16.0);
-        let entities: Vec<TrackedEntity> = (11..=18_i32)
+        let entities: Vec<TrackedEntity> = (11..=22_i32)
             .map(|num| {
                 make_moving_tracked(
                     num,
@@ -2103,7 +2103,7 @@ fn sparse_interp_delay_is_zero_for_classic_profiles_and_clamped_at_150ms() {
             old_snap: prev_snap.as_ref(),
             baselines: &baselines,
             profile: ProtocolProfile::EtGoldNative,
-            remaining_bytes: 52,
+            remaining_bytes: 20,
             max_entities: usize::MAX,
         };
         let assembled = select_entities_with_dynamic_mtu(
@@ -2120,7 +2120,7 @@ fn sparse_interp_delay_is_zero_for_classic_profiles_and_clamped_at_150ms() {
             server_command_num: 0,
             valid: true,
         });
-        for num in 11..=18_i32 {
+        for num in 11..=22_i32 {
             let delay = state.sparse_interp_delay_ms(num);
             assert!(
                 (0..=ClientInterestState::MAX_SPARSE_INTERP_DELAY_MS).contains(&delay),

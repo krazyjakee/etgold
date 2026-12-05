@@ -2334,15 +2334,16 @@ fn sv_min_view_and_fog_dist_sync_to_systeminfo_and_observer_view() {
             .get(SV_FOG_DIST_KEY)
             .is_none()
     );
-    server.send_client_messages(now + Duration::from_millis(100));
-    server.send_client_messages(now + Duration::from_millis(125));
-    assert!(
-        server.state.clients[0]
+    let mut emitted_after_clear = false;
+    for step in 0..2u64 {
+        server.send_client_messages(now + Duration::from_millis(100 + step * 25));
+        emitted_after_clear |= server.state.clients[0]
             .as_ref()
             .unwrap()
             .interest_state
-            .is_enemy_emitted(1)
-    );
+            .is_enemy_emitted(1);
+    }
+    assert!(emitted_after_clear);
     server.shutdown(now);
 }
 

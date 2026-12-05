@@ -516,6 +516,7 @@ fn custom_hitscan_weapon_enforces_rpm_burst_and_damages_target() {
     assert_eq!(host.player_health(1), Some(75));
 
     // Mid-cooldown pull at +20 ms must be ignored.
+    host.last_frame_time = 1020;
     think(
         &mut host,
         &mut bridge,
@@ -533,6 +534,7 @@ fn custom_hitscan_weapon_enforces_rpm_burst_and_damages_target() {
     assert_eq!(host.player_health(1), Some(50));
 
     // At +150 ms (still inside 300 rpm = 200 ms interval), trigger pull is blocked.
+    host.last_frame_time = 1150;
     think(
         &mut host,
         &mut bridge,
@@ -546,6 +548,7 @@ fn custom_hitscan_weapon_enforces_rpm_burst_and_damages_target() {
     assert_eq!(host.player_health(1), Some(50));
 
     // At +200 ms, cooldown clears and next burst fires round 1 (25 dmg).
+    host.last_frame_time = 1200;
     think(
         &mut host,
         &mut bridge,
