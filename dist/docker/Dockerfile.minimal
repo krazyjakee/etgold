@@ -1,20 +1,20 @@
-# Standalone ETGold Dedicated Server (etgold-ded) — Linux amd64 & arm64.
-# Uses Debian 13 (Trixie, glibc 2.41) so binaries built on Ubuntu 24.04 (glibc 2.39)
-# run natively with zero foreign-arch RUN steps during multi-arch builds.
+# Minimal standalone ETGold Dedicated Server (etgold-ded) — Linux amd64 & arm64.
+# Bare Debian 13 (Trixie, glibc 2.41) image without bundled ET:Legacy mod/Omni-Bot/WolfAdmin,
+# intended for ARM64 hosts or Native-only (.egw) servers.
 FROM debian:trixie-slim
 
 ARG TARGETARCH
 ARG APP_VERSION=dev
 
-LABEL org.opencontainers.image.title="ETGold Dedicated Server" \
-      org.opencontainers.image.description="Pure-Rust Protocol 84 and ETGold Native dedicated server (etgold-ded)" \
+LABEL org.opencontainers.image.title="ETGold Dedicated Server (Minimal)" \
+      org.opencontainers.image.description="Minimal multi-arch pure-Rust ETGold dedicated server (etgold-ded)" \
       org.opencontainers.image.url="https://github.com/krazyjakee/etgold" \
       org.opencontainers.image.source="https://github.com/krazyjakee/etgold" \
       org.opencontainers.image.licenses="GPL-3.0-or-later" \
       org.opencontainers.image.version="${APP_VERSION}"
 
 COPY --chown=1000:1000 --chmod=755 bin/linux-${TARGETARCH}/etgold-ded /usr/local/bin/etgold-ded
-COPY --chown=1000:1000 --chmod=755 dist/docker/entrypoint-server.sh /usr/local/bin/entrypoint.sh
+COPY --chown=1000:1000 --chmod=755 dist/docker/entrypoint-minimal.sh /usr/local/bin/entrypoint.sh
 COPY --chown=1000:1000 empty/ /etgold/
 
 WORKDIR /etgold/server

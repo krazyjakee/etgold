@@ -399,7 +399,7 @@ jobs:
           chmod +x docker-ctx/bin/linux-amd64/etgold-ded docker-ctx/bin/linux-arm64/etgold-ded
           mkdir -p docker-ctx/dist docker-ctx/empty/server/etmain docker-ctx/empty/homepath
           cp -R dist/docker docker-ctx/dist/docker
-          chmod +x docker-ctx/dist/docker/entrypoint-server.sh docker-ctx/dist/docker/entrypoint-etlegacy.sh
+          chmod +x docker-ctx/dist/docker/entrypoint.sh docker-ctx/dist/docker/entrypoint-minimal.sh
 
       - name: Set up Docker Buildx
         run: |
@@ -412,7 +412,7 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
 
-      - name: Build & publish standalone and ET:Legacy drop-in server images
+      - name: Build & publish default (ET:Legacy-expanded) and minimal server images
         env:
           APP_VERSION: ${{ steps.meta.outputs.APP_VERSION }}
           MINOR_TAG: ${{ steps.meta.outputs.MINOR_TAG }}
@@ -425,35 +425,35 @@ jobs:
             push_flags=(--push)
           fi
 
-          standalone_tags=(-t "${IMAGE_REPO}:${APP_VERSION}")
-          etlegacy_tags=(-t "${IMAGE_REPO}:${APP_VERSION}-etlegacy")
+          default_tags=(-t "${IMAGE_REPO}:${APP_VERSION}")
+          minimal_tags=(-t "${IMAGE_REPO}:${APP_VERSION}-minimal")
           if [[ "$APP_VERSION" != *-* ]]; then
-            standalone_tags+=(-t "${IMAGE_REPO}:${MINOR_TAG}" -t "${IMAGE_REPO}:latest")
-            etlegacy_tags+=(-t "${IMAGE_REPO}:${MINOR_TAG}-etlegacy" -t "${IMAGE_REPO}:etlegacy")
+            default_tags+=(-t "${IMAGE_REPO}:${MINOR_TAG}" -t "${IMAGE_REPO}:latest")
+            minimal_tags+=(-t "${IMAGE_REPO}:${MINOR_TAG}-minimal" -t "${IMAGE_REPO}:minimal")
           fi
 
           docker buildx build \
-            --platform linux/amd64,linux/arm64 \
-            -f docker-ctx/dist/docker/Dockerfile.server \
+            --platform linux/amd64 \
+            -f docker-ctx/dist/docker/Dockerfile \
             --build-arg "APP_VERSION=${APP_VERSION}" \
-            "${standalone_tags[@]}" \
+            "${default_tags[@]}" \
             "${push_flags[@]}" \
             --metadata-file "$RUNNER_TEMP/server-meta.json" \
             docker-ctx
 
           docker buildx build \
-            --platform linux/amd64 \
-            -f docker-ctx/dist/docker/Dockerfile.etlegacy \
+            --platform linux/amd64,linux/arm64 \
+            -f docker-ctx/dist/docker/Dockerfile.minimal \
             --build-arg "APP_VERSION=${APP_VERSION}" \
-            "${etlegacy_tags[@]}" \
+            "${minimal_tags[@]}" \
             "${push_flags[@]}" \
-            --metadata-file "$RUNNER_TEMP/etlegacy-meta.json" \
+            --metadata-file "$RUNNER_TEMP/minimal-meta.json" \
             docker-ctx
 
           {
             echo "### Server Container Images"
-            echo "- Standalone (\`linux/amd64\`, \`linux/arm64\`): \`${IMAGE_REPO}:${APP_VERSION}\`"
-            echo "- ET:Legacy 2.86.2 drop-in (\`linux/amd64\`): \`${IMAGE_REPO}:${APP_VERSION}-etlegacy\`"
+            echo "- Default (ET:Legacy 2.86.2 + Omni-Bot + WolfAdmin, \`linux/amd64\`): \`${IMAGE_REPO}:${APP_VERSION}\`"
+            echo "- Minimal (\`linux/amd64\`, \`linux/arm64\`): \`${IMAGE_REPO}:${APP_VERSION}-minimal\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
   mod-packs:
@@ -632,8 +632,8 @@ jobs:
           {
             echo
             echo "### Dedicated Server Container Images (GHCR)"
-            echo "- Standalone (\`linux/amd64\`, \`linux/arm64\`): \`ghcr.io/${OWNER}/etgold-server:${APP_VERSION}\`"
-            echo "- ET:Legacy 2.86.2 drop-in (\`linux/amd64\`, includes \`legacy\` mod, Omni-Bot, WolfAdmin): \`ghcr.io/${OWNER}/etgold-server:${APP_VERSION}-etlegacy\`"
+            echo "- Default (\`linux/amd64\`, includes ET:Legacy 2.86.2 \`legacy\` mod, Omni-Bot, WolfAdmin): \`ghcr.io/${OWNER}/etgold-server:${APP_VERSION}\` (\`:latest\`)"
+            echo "- Minimal (\`linux/amd64\`, \`linux/arm64\`, bare \`etgold-ded\`): \`ghcr.io/${OWNER}/etgold-server:${APP_VERSION}-minimal\` (\`:minimal\`)"
             echo
             echo "Verify downloads: \`sha256sum --check --ignore-missing SHA256SUMS.txt\`" \
               "(and \`gpg --verify checksums.asc SHA256SUMS.txt\` when present)."
