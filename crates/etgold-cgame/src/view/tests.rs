@@ -460,3 +460,61 @@ fn camera_traces_and_underwater_check_see_solid_entities() {
     assert!(view.calc_view(&input, Some(&world)).underwater);
     assert!(!view.calc_view(&input, Some(&static_only)).underwater);
 }
+
+#[test]
+fn medic_viewlock_positions_camera_behind_body_without_180_flip() {
+    let mut view = ViewState::default();
+    let mut dead = still_ps();
+    dead.origin = Vec3::new(0.0, 0.0, 24.0);
+    dead.viewheight = -16;
+    dead.viewangles = Vec3::ZERO; // Died facing +X (East).
+    dead.stats[STAT_HEALTH] = -10;
+    dead.stats[STAT_DEAD_YAW] = 0; // 0 degrees (+X).
+    dead.viewlocked = VIEWLOCK_MEDIC;
+    dead.viewlocked_ent_num = 2;
+
+    // A medic approaches from behind the player's death direction (-X), passing straight through
+    // the 80-unit third-person range and stopping at the 40-unit revive standoff.
+    for (step, medic_x) in [-200.0_f32, -100.0, -80.0, -60.0, -40.0, -16.0]
+        .into_iter()
+        .enumerate()
+    {
+        let mut input = view_input(&dead, &dead, 1000 + step as i32 * 50);
+        input.viewlock_target = Some(Vec3::new(medic_x, 0.0, 24.0));
+        let out = view.calc_view(&input, None);
+        assert!(out.third_person);
+        assert!(
+            out.origin.x > 0.0,
+            "camera must back away on +X opposite medic at x={medic_x}, got {:?}",
+            out.origin
+        );
+        assert!(
+            (out.angles.y.abs() - 180.0).abs() < 1.0,
+            "camera must keep facing -X (180°) as medic approaches x={medic_x}, got {}",
+            out.angles.y
+        );
+    }
+
+    // Stepping directly over the downed body (`horiz < MEDIC_LOCK_MIN_HORIZ`) holds the prior
+    // locked yaw instead of flipping 180° across the center.
+    for (step, medic_x) in [-2.0_f32, 0.0, 2.0].into_iter().enumerate() {
+        let mut input = view_input(&dead, &dead, 1500 + step as i32 * 50);
+        input.viewlock_target = Some(Vec3::new(medic_x, 0.0, 24.0));
+        let out = view.calc_view(&input, None);
+        assert!(
+            (out.angles.y.abs() - 180.0).abs() < 1.0,
+            "overhead medic at x={medic_x} must not flip yaw, got {}",
+            out.angles.y
+        );
+    }
+
+    // If `viewlocked == VIEWLOCK_MEDIC` arrives without a resolved target entity, fall back to
+    // `STAT_DEAD_YAW` rather than stale `ps.viewangles`.
+    dead.stats[STAT_DEAD_YAW] = 16384; // 90 degrees (+Y).
+    let out = view.calc_view(&view_input(&dead, &dead, 2000), None);
+    assert!(
+        (out.angles.y - 90.0).abs() < 1e-3,
+        "missing medic target must use STAT_DEAD_YAW, got {}",
+        out.angles.y
+    );
+}

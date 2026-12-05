@@ -1009,7 +1009,7 @@ impl NativeVehicleGameHost {
     /// End of `run_frame`: follow-cam upkeep, `voteFlags` sync, then `CheckWolfMP` (warmup) or
     /// `CheckExitRules`.
     pub(super) fn round_frame(&mut self, now: i32, engine: &mut dyn GameEngineBridge) {
-        self.follow_end_frame(engine.collision_world());
+        self.follow_end_frame(now, engine.collision_world());
         self.votes.sync_native_vote_flags(engine);
         let Some(gamestate) = read_gamestate(engine) else {
             return;

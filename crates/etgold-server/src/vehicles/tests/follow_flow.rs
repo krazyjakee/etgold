@@ -1,9 +1,10 @@
 //! Spectator and limbo follow-cam (`follow`, `follownext`, `followprev`, `PMF_FOLLOW`, #188) and
 //! the wounded medic view lock (`WolfFindMedic`).
 
-use etgold_net::{UserCmd, buttons};
+use etgold_net::{PlayerVehicleSeat, UserCmd, buttons};
 use etgold_physics::bg_classes::PC_MEDIC;
-use etgold_physics::{PmFlags, STAT_PLAYER_CLASS};
+use etgold_physics::{CONTENTS_SOLID, ENTITYNUM_NONE, LinkedEntity, PmFlags, STAT_PLAYER_CLASS};
+use glam::Vec3;
 
 use super::{NativeVehicleGameHost, TestBridge, duel_test_world, test_host, think};
 use crate::game_abi::{GameEngineBridge, GameHost};
@@ -132,4 +133,91 @@ fn wounded_players_look_at_the_nearest_teammate_medic() {
     let ps = host.client_player_state(0);
     // `VIEWLOCK_MEDIC` on the Axis medic, not on the Allies soldier.
     assert_eq!((ps.viewlocked, ps.viewlocked_ent_num), (7, 2));
+}
+
+#[test]
+fn medic_viewlock_holds_across_brief_occlusion_and_avoids_ping_pong() {
+    let mut bridge = TestBridge::new(duel_test_world());
+    let mut host = test_host();
+    host.init(0, 1, false, &mut bridge).expect("init");
+    // Join 0..=4 so auto-balance puts even slots 0, 2, 4 on Axis and odd slots 1, 3 on Allies.
+    for cid in [0, 1, 2, 3, 4] {
+        host.client_begin(cid, &mut bridge).expect("begin");
+    }
+    assert_eq!(host.players[&2].team, host.players[&0].team);
+    assert_eq!(host.players[&4].team, host.players[&0].team);
+    host.set_player_class(2, PC_MEDIC);
+    host.set_player_class(4, PC_MEDIC);
+
+    // Place downed Axis player 0 at origin, Axis medic 2 ahead (+X, 300u), Axis medic 4 behind
+    // (-X, 320u) so switching between them would be a 180° flip.
+    for (cid, origin) in [
+        (0, Vec3::new(0.0, 0.0, 24.0)),
+        (2, Vec3::new(300.0, 0.0, 24.0)),
+        (4, Vec3::new(-320.0, 0.0, 24.0)),
+    ] {
+        let p = host.players.get_mut(&cid).expect("player");
+        p.pm_ps.origin = origin;
+        p.wire_ps.origin = origin;
+    }
+
+    let now = 1_000;
+    host.last_frame_time = now;
+    host.kill_player(0, now, bridge.collision_world());
+    host.run_frame(now + 50, &mut bridge).expect("lock medic 2");
+    let ps = host.client_player_state(0);
+    assert_eq!((ps.viewlocked, ps.viewlocked_ent_num), (7, 2));
+
+    // Medic 4 moves slightly closer than medic 2 (280u vs 300u), within switch hysteresis:
+    // keep medic 2 instead of flipping 180° back and forth.
+    {
+        let m4 = host.players.get_mut(&4).expect("medic 4");
+        m4.pm_ps.origin = Vec3::new(-280.0, 0.0, 24.0);
+        m4.wire_ps.origin = Vec3::new(-280.0, 0.0, 24.0);
+    }
+    host.run_frame(now + 100, &mut bridge)
+        .expect("hold medic 2 within switch hysteresis");
+    let ps = host.client_player_state(0);
+    assert_eq!((ps.viewlocked, ps.viewlocked_ent_num), (7, 2));
+
+    // Move medic 4 out of range and drop a solid tree/pillar between player 0 and medic 2.
+    {
+        let m4 = host.players.get_mut(&4).expect("medic 4");
+        m4.pm_ps.origin = Vec3::new(-2_000.0, 0.0, 24.0);
+        m4.wire_ps.origin = Vec3::new(-2_000.0, 0.0, 24.0);
+    }
+    let pillar = LinkedEntity::with_world_bounds(
+        500,
+        Vec3::new(150.0, 0.0, 24.0),
+        Vec3::ZERO,
+        Vec3::new(-16.0, -32.0, -64.0),
+        Vec3::new(16.0, 32.0, 96.0),
+        CONTENTS_SOLID,
+        None,
+        ENTITYNUM_NONE,
+    );
+    bridge.link_entity(pillar);
+
+    // Within the 600 ms LOS grace window, medic 2 stays locked instead of flickering to 0.
+    host.run_frame(now + 300, &mut bridge)
+        .expect("hold lock during brief occlusion");
+    let ps = host.client_player_state(0);
+    assert_eq!((ps.viewlocked, ps.viewlocked_ent_num), (7, 2));
+
+    // Past the 600 ms grace window without regaining LOS, release cleanly to `VIEWLOCK_NONE`.
+    host.run_frame(now + 750, &mut bridge)
+        .expect("release lock after prolonged occlusion");
+    let ps = host.client_player_state(0);
+    assert_eq!((ps.viewlocked, ps.viewlocked_ent_num), (0, 0));
+
+    // Unblock LOS, but seat medic 2 inside a vehicle: seated medics are not locked onto.
+    bridge.unlink_entity(500);
+    host.players.get_mut(&2).expect("medic 2").seat = Some(PlayerVehicleSeat {
+        vehicle_entity_num: 900,
+        seat_index: 0,
+    });
+    host.run_frame(now + 800, &mut bridge)
+        .expect("ignore seated medic");
+    let ps = host.client_player_state(0);
+    assert_eq!((ps.viewlocked, ps.viewlocked_ent_num), (0, 0));
 }

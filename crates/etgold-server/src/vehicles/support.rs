@@ -589,6 +589,13 @@ impl NativeVehicleGameHost {
         p.wire_ps.e_flags &= !(EntityFlags::DEAD.bits() as i32);
         p.pm_ps.pm_flags.remove(PmFlags::LIMBO);
         p.wire_ps.pm_flags &= !(PmFlags::LIMBO.bits() as i32);
+        p.pm_ps.viewlocked = 0;
+        p.wire_ps.viewlocked = 0;
+        p.wire_ps.viewlocked_ent_num = 0;
+        if let Some(f) = self.round.follow.get_mut(&target) {
+            f.medic_lock_target = None;
+            f.medic_lock_seen_ms = 0;
+        }
         // `ReviveEntity` -> `ClientSpawn(revived, toggleTeleport)`: teleport bit, PMF_RESPAWNED,
         // fresh stamina and breath.
         p.reset_spawn_vitals();
