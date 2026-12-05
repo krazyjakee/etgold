@@ -288,9 +288,7 @@ impl XpSaveStore {
 
     /// Iterate all stored records.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &SavedPlayerXp)> {
-        self.records
-            .iter()
-            .map(|(k, v)| (k.as_str(), &v.record))
+        self.records.iter().map(|(k, v)| (k.as_str(), &v.record))
     }
 
     /// Mark `guid` as connected at `now_epoch_secs`.
@@ -360,8 +358,8 @@ impl XpSaveStore {
         if let Some(existing) = self.records.get(guid) {
             let xp_same = existing.record.skill_xp == sanitized;
             let name_same = existing.record.last_name == clean_name;
-            let ts_delta = now_epoch_secs
-                .saturating_sub(existing.record.disconnected_at_epoch_secs);
+            let ts_delta =
+                now_epoch_secs.saturating_sub(existing.record.disconnected_at_epoch_secs);
             if xp_same && name_same && ts_delta < min_timestamp_delta_secs {
                 return false;
             }
@@ -442,8 +440,11 @@ impl XpSaveStore {
             existing.record.skill_xp = skill_xp;
             existing.record.disconnected_at_epoch_secs = disconnected_at_epoch_secs;
             existing.last_touch = touch;
-            self.lru_heap
-                .push(Reverse((disconnected_at_epoch_secs, touch, guid.to_owned())));
+            self.lru_heap.push(Reverse((
+                disconnected_at_epoch_secs,
+                touch,
+                guid.to_owned(),
+            )));
             self.maybe_compact_lru_heap();
             return changed;
         }
@@ -548,11 +549,7 @@ impl XpSaveStore {
 
     /// Load a persisted XP save store from `path`, verifying the magic header, version, and
     /// SHA-256 integrity trailer.
-    pub fn load_from_path(
-        path: &Path,
-        expiry_secs: u64,
-        max_records: usize,
-    ) -> io::Result<Self> {
+    pub fn load_from_path(path: &Path, expiry_secs: u64, max_records: usize) -> io::Result<Self> {
         let bytes = fs::read(path)?;
         if bytes.len() < 4 + 4 + 4 + 32 {
             return Err(invalid_data("xpsave store truncated"));
@@ -573,8 +570,8 @@ impl XpSaveStore {
         if version != STORE_VERSION {
             return Err(invalid_data("unsupported xpsave store version"));
         }
-        let count = usize::try_from(cur.read_u32()?)
-            .map_err(|_| invalid_data("record count overflow"))?;
+        let count =
+            usize::try_from(cur.read_u32()?).map_err(|_| invalid_data("record count overflow"))?;
         if count > MAX_PERSISTED_RECORDS {
             return Err(invalid_data("xpsave store record count exceeds limit"));
         }
