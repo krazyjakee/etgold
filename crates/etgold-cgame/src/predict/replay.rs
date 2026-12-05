@@ -197,7 +197,8 @@ impl PredictionState {
                 Some((next_ps, next_time)) if next_time > frame.physics_time => {
                     // `cg.frameInterpolation` stays inside the snapshot pair: never
                     // extrapolate a followed / demo / nopredict playerstate.
-                    let frac = (((i64::from(cg_time) - i64::from(frame.physics_time)) as f32 + sub)
+                    let frac = (((i64::from(cg_time) - i64::from(frame.physics_time)) as f32
+                        + sub)
                         / (i64::from(next_time) - i64::from(frame.physics_time)) as f32)
                         .clamp(0.0, 1.0);
                     interpolate_player_state(authoritative_ps, next_ps, frac, !following)

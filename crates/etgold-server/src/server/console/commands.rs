@@ -384,11 +384,14 @@ impl DedicatedServer {
                 return format!("couldn't exec {cfg_name}\n");
             };
             let text = etgold_vfs::decode_et_text(&bytes);
-            for line in text.lines() {
-                let without_comment = strip_cfg_line_comment(line);
-                if !without_comment.trim().is_empty() {
-                    self.state.send_console_command(0, without_comment);
-                }
+            let lines: Vec<&str> = text
+                .lines()
+                .map(strip_cfg_line_comment)
+                .filter(|line| !line.trim().is_empty())
+                .collect();
+            // `EXEC_INSERT` (1): insert in reverse so nested `exec` runs before later lines.
+            for line in lines.into_iter().rev() {
+                self.state.send_console_command(1, line);
             }
             return format!("execing {cfg_name}\n");
         }
