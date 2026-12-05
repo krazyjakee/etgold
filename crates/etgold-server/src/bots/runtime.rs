@@ -33,7 +33,10 @@ use super::combat::BotAimController;
 use super::lifecycle::{BotClass, BotConfig};
 use super::locomotion::BotDifficulty;
 use super::mg42::BotMg42Director;
-use super::objectives::{BotObjectiveAssignment, TerritoryStrategicDirector};
+use super::objectives::{
+    BotObjectiveAssignment, EgwObjectiveAssignment, EgwObjectiveDirector, EgwObjectiveMap,
+    TerritoryStrategicDirector,
+};
 use super::path::BotTeam;
 use super::perception::{BotPerception, SensoryEvent};
 use super::scheduler::{
@@ -93,6 +96,7 @@ struct BotBrainState {
     /// the cooldown ends (an immobile car would otherwise trap the bot in a board/bail loop).
     bailed_vehicle: Option<(i32, i32)>,
     territory_assignment: Option<BotObjectiveAssignment>,
+    objective_assignment: Option<EgwObjectiveAssignment>,
     classic_decision: Option<ClassicActionDecision>,
     reserved_goal_id: Option<u64>,
     pending_human_assist: Option<(Vec3, i32)>,
@@ -132,6 +136,7 @@ impl Default for BotBrainState {
             last_vehicle_seat: None,
             bailed_vehicle: None,
             territory_assignment: None,
+            objective_assignment: None,
             classic_decision: None,
             reserved_goal_id: None,
             pending_human_assist: None,
@@ -161,6 +166,8 @@ pub struct BotRuntime {
     pub voice_throttle: BotVoiceThrottle,
     pub voice_limiter: VoiceChatLimiter,
     pub territory_director: TerritoryStrategicDirector,
+    pub egw_objective_director: EgwObjectiveDirector,
+    pub egw_objective_map: Option<EgwObjectiveMap>,
     pub classic_goals: Option<ClassicMapGoals>,
     pub classic_mode: ClassicGameMode,
     pub fill_mode: BotFillMode,
@@ -194,6 +201,8 @@ impl BotRuntime {
             voice_throttle: BotVoiceThrottle::default(),
             voice_limiter: VoiceChatLimiter::new(),
             territory_director: TerritoryStrategicDirector,
+            egw_objective_director: EgwObjectiveDirector,
+            egw_objective_map: None,
             classic_goals: None,
             classic_mode: ClassicGameMode::Objective,
             fill_mode: BotFillMode::MinPlayers,
@@ -280,14 +289,22 @@ impl BotRuntime {
 
         if has_territory_engine {
             self.classic_goals = None;
+            self.egw_objective_map = None;
         } else {
+            let hints = load_classic_bot_hints_from_vfs(vfs, map_name);
             let parsed_entities = etgold_bsp::parse_entities(entity_string).unwrap_or_default();
             let mut goals = discover_classic_goals(&parsed_entities);
-            if let Some(hints) = load_classic_bot_hints_from_vfs(vfs, map_name) {
-                goals.apply_hints(&hints);
+            if let Some(ref hints) = hints {
+                goals.apply_hints(hints);
             }
             goals.configure_blackboard_caps(&mut self.blackboard);
             self.classic_goals = Some(goals);
+
+            let mut obj_map = EgwObjectiveMap::from_entity_string(entity_string);
+            if let Some(ref hints) = hints {
+                obj_map.apply_hints(hints);
+            }
+            self.egw_objective_map = obj_map.has_objectives().then_some(obj_map);
         }
         self.quota_dirty = true;
     }
@@ -306,6 +323,7 @@ impl BotRuntime {
         self.mg42.clear();
         self.offmesh_index = None;
         self.brains.clear();
+        self.egw_objective_map = None;
         self.classic_goals = None;
         self.quota_dirty = false;
     }
@@ -465,8 +483,16 @@ impl BotRuntime {
         )
     }
 
+    /// Read-only access to a bot's current non-territory `.egw` objective assignment, if any.
+    #[must_use]
+    pub fn objective_assignment(&self, slot: usize) -> Option<&EgwObjectiveAssignment> {
+        self.brains
+            .get(&slot)
+            .and_then(|b| b.objective_assignment.as_ref())
+    }
+
     /// Short `bot_status` label for a bot's current tactical job (MG42 gunner job, territory
-    /// directive + region, or classic goal), e.g. `CapturePoint@r4`.
+    /// directive + region, objective-mode directive, or classic goal), e.g. `CapturePoint@r4`.
     #[must_use]
     pub fn debug_job_label(&self, slot: usize) -> String {
         if let Some(gun) = self.mg42.job_gun(slot) {
@@ -479,6 +505,13 @@ impl BotRuntime {
             let kind = format!("{:?}", assign.directive);
             let kind = kind.split([' ', '{', '(']).next().unwrap_or("?").to_owned();
             return format!("{kind}@r{}", assign.region_index);
+        }
+        if let Some(assign) = brain.objective_assignment.as_ref() {
+            return format!(
+                "{}@{}",
+                assign.directive.label_prefix(),
+                assign.directive.target_label()
+            );
         }
         brain
             .classic_decision
@@ -534,6 +567,9 @@ impl BotRuntime {
                 if let Some(goals) = self.classic_goals.as_mut() {
                     goals.armed_dynamite.clear();
                     goals.armed_dynamite.extend_from_slice(ctx.armed_dynamite);
+                }
+                if self.egw_objective_map.is_some() {
+                    self.run_egw_objective_strategic_pass(ctx, &player_by_slot);
                 }
                 if let Some(fireteams) = standalone_fireteams.as_deref_mut() {
                     fireteams_changed = self.sync_bot_fireteams(ctx, fireteams);

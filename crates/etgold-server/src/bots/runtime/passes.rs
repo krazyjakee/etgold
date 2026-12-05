@@ -167,6 +167,64 @@ impl BotRuntime {
         }
     }
 
+    pub(super) fn run_egw_objective_strategic_pass(
+        &mut self,
+        ctx: &BotWorldContext<'_>,
+        player_by_slot: &HashMap<usize, usize>,
+    ) {
+        let Some(obj_map) = self.egw_objective_map.as_ref() else {
+            return;
+        };
+
+        let mut profiles = Vec::with_capacity(self.manager.bot_count());
+        for agent in self.manager.agents() {
+            let Some(&p_idx) = player_by_slot.get(&agent.client_num) else {
+                continue;
+            };
+            let obs = &ctx.players[p_idx];
+            let has_mortar = obs.has_weapon(WP_MORTAR) || obs.has_weapon(WP_MORTAR2);
+            profiles.push(BotStrategicProfile {
+                client_num: agent.client_num as i32,
+                team: agent.team,
+                class: agent.class,
+                origin: obs.origin,
+                fireteam_id: None,
+                is_fireteam_leader: false,
+                has_mortar,
+            });
+        }
+
+        for brain in self.brains.values_mut() {
+            brain.objective_assignment = None;
+        }
+
+        for team in [BotTeam::Axis, BotTeam::Allies] {
+            let Some(enemy_team) = team.opposite() else {
+                continue;
+            };
+            let enemy_positions: Vec<Vec3> = ctx
+                .players
+                .iter()
+                .filter(|p| p.alive && p.team == enemy_team)
+                .map(|p| p.origin)
+                .collect();
+            let assignments = self.egw_objective_director.plan_team(
+                obj_map,
+                team,
+                &profiles,
+                ctx.map_objectives,
+                ctx.armed_dynamite,
+                &enemy_positions,
+            );
+            for assignment in assignments {
+                if let Ok(slot) = usize::try_from(assignment.client_num) {
+                    let brain = self.brains.entry(slot).or_default();
+                    brain.objective_assignment = Some(assignment);
+                }
+            }
+        }
+    }
+
     pub(super) fn sync_bot_fireteams(
         &mut self,
         ctx: &BotWorldContext<'_>,
@@ -517,6 +575,18 @@ impl BotRuntime {
 
             let mut desired_goal: Option<(Vec3, Option<u64>)> = None;
             if territory_engine.is_none()
+                && let Some(assign) = self
+                    .brains
+                    .get(&slot)
+                    .and_then(|b| b.objective_assignment.as_ref())
+            {
+                let pos = assign.directive.target_pos();
+                let gid = blackboard_goal_id(&format!(
+                    "egw_obj:{}:{slot}",
+                    assign.directive.target_label()
+                ));
+                desired_goal = Some((pos, Some(gid)));
+            } else if territory_engine.is_none()
                 && let Some(goals) = self.classic_goals.as_ref()
             {
                 let squad_anchor = find_squad_anchor(slot, agent_team, ctx.players);

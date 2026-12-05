@@ -20,7 +20,9 @@ pub use emplacements::{
     EmplacementArcParams, EmplacementController, EmplacementDismountReason, EmplacementStepInput,
     EmplacementStepOutput,
 };
-pub use hints::{BotHintSpot, ClassicBotHints};
+pub use hints::{
+    BotHintSpot, ClassicBotHints, DefendingTeamOverride, ObjectiveHintOverride, ObjectiveMapHints,
+};
 pub use types::{
     ArmedDynamite, BotHintSpotKind, CabinetKind, CarryableState, ClassicActionDecision,
     ClassicActionKind, ClassicBotContext, ClassicGameMode, ClassicGoal, ClassicGoalKind,

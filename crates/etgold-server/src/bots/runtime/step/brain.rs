@@ -8,8 +8,9 @@ use crate::bots::classes::{
     FieldOpsTickInput, FireSupportTarget, MedicAllyInfo, MedicTickInput, PlantObjectiveInfo,
     RepairTargetInfo, SoldierTickInput,
 };
+use crate::bots::classic_modes::BotHintSpotKind;
 use crate::bots::lifecycle::BotClass;
-use crate::bots::objectives::ObjectiveDirectiveKind;
+use crate::bots::objectives::{EgwObjectiveDirective, ObjectiveDirectiveKind};
 use crate::bots::path::BotTeam;
 use crate::bots::perception::PerceivedTarget;
 use crate::bots::runtime::BotRuntime;
@@ -63,10 +64,15 @@ fn can_designate_artillery(world: &dyn CollisionWorld, eye: Vec3, target_pos: Ve
     hit.distance_squared(target_pos) <= 512.0 * 512.0 && has_open_sky_above(world, hit)
 }
 
-/// Engineer bots take on `.egw` map objectives within this distance (S2). Sized for large open
-/// maps (Iron Valley is ~49k units across): objectives are reached over the navmesh, so a short
-/// radius meant engineers spawning a sector away never went for them.
+/// Engineer bots take on opportunistic `.egw` map objectives within this distance (S2). Sized for
+/// large open Territory maps (Iron Valley is ~49k units across). On non-territory objective maps,
+/// [`crate::bots::EgwObjectiveDirector`] directs engineers across the entire map without this cap.
 const BOT_OBJECTIVE_RANGE: f32 = 6_000.0;
+
+/// Distance (Quake units) at which an Engineer or Covert Ops assigned to a cross-map
+/// `egw_objective` switches from tactical travel (weapons ready, vehicle boarding allowed) into
+/// close-range pliers / dynamite / satchel work.
+const OBJECTIVE_WORK_APPROACH_RANGE: f32 = 1_024.0;
 
 impl BotRuntime {
     pub(super) fn evaluate_class_brain(
@@ -138,24 +144,38 @@ impl BotRuntime {
                 let fire_support_target = self
                     .brains
                     .get(&slot)
-                    .and_then(|b| b.territory_assignment.as_ref())
-                    .and_then(|a| match a.directive {
-                        ObjectiveDirectiveKind::FireSupportStrike {
-                            target_pos, weapon, ..
-                        } => {
-                            let prefer_artillery = weapon == WP_BINOCULARS;
-                            let has_sky_clearance = if prefer_artillery {
-                                can_designate_artillery(ctx.world, eye, target_pos)
-                            } else {
-                                has_open_sky_above(ctx.world, target_pos)
-                            };
-                            Some(FireSupportTarget {
-                                pos: target_pos,
-                                has_sky_clearance,
-                                prefer_artillery,
+                    .and_then(|b| {
+                        b.territory_assignment
+                            .as_ref()
+                            .and_then(|a| match a.directive {
+                                ObjectiveDirectiveKind::FireSupportStrike {
+                                    target_pos, weapon, ..
+                                } => Some((target_pos, weapon)),
+                                _ => None,
                             })
+                            .or_else(|| {
+                                b.objective_assignment
+                                    .as_ref()
+                                    .and_then(|a| match &a.directive {
+                                        EgwObjectiveDirective::FireSupportObjective {
+                                            target_pos, weapon, ..
+                                        } => Some((*target_pos, *weapon)),
+                                        _ => None,
+                                    })
+                            })
+                    })
+                    .map(|(target_pos, weapon)| {
+                        let prefer_artillery = weapon == WP_BINOCULARS;
+                        let has_sky_clearance = if prefer_artillery {
+                            can_designate_artillery(ctx.world, eye, target_pos)
+                        } else {
+                            has_open_sky_above(ctx.world, target_pos)
+                        };
+                        FireSupportTarget {
+                            pos: target_pos,
+                            has_sky_clearance,
+                            prefer_artillery,
                         }
-                        _ => None,
                     });
                 let nearby_ammo_pack = ctx.pickups.iter().any(|p| {
                     p.available
@@ -184,6 +204,29 @@ impl BotRuntime {
                 self.brains.entry(slot).or_default().field_ops.step(&input)
             }
             BotClass::Engineer => {
+                #[derive(Clone, Copy)]
+                enum EngObjectiveJob {
+                    None,
+                    Build(usize),
+                    Destroy(usize),
+                    Defuse,
+                }
+                let eng_obj_job = self
+                    .brains
+                    .get(&slot)
+                    .and_then(|b| b.objective_assignment.as_ref())
+                    .map_or(EngObjectiveJob::None, |a| match &a.directive {
+                        EgwObjectiveDirective::BuildObjective {
+                            objective_index, ..
+                        } => EngObjectiveJob::Build(*objective_index),
+                        EgwObjectiveDirective::DestroyObjective {
+                            objective_index, ..
+                        } => EngObjectiveJob::Destroy(*objective_index),
+                        EgwObjectiveDirective::DefuseDynamite { .. } => EngObjectiveJob::Defuse,
+                        _ => EngObjectiveJob::None,
+                    });
+                let has_strategic_eng_job = !matches!(eng_obj_job, EngObjectiveJob::None);
+
                 let enemy_dynamite = ctx
                     .armed_dynamite
                     .iter()
@@ -228,13 +271,43 @@ impl BotRuntime {
                         })
                 })
                 .or_else(|| {
-                    // Build / rebuild the team's `.egw` map objectives (S2).
                     let my_team = team.to_entity_team();
+                    if let EngObjectiveJob::Build(obj_idx) = eng_obj_job {
+                        let o = self
+                            .egw_objective_map
+                            .as_ref()
+                            .and_then(|m| m.live_objective_for(obj_idx, ctx.map_objectives))
+                            .filter(|o| o.buildable_by == my_team)?;
+                        let dist = o.distance_to(obs.origin);
+                        if dist <= OBJECTIVE_WORK_APPROACH_RANGE || o.in_reach(obs.origin) {
+                            let work_pos = o.closest_point(obs.origin);
+                            let in_reach =
+                                o.in_reach(obs.origin) && dist <= (o.radius - 12.0).max(64.0);
+                            return Some(RepairTargetInfo {
+                                pos: work_pos,
+                                aim_pos: work_pos,
+                                in_reach,
+                                is_vehicle_hull: false,
+                            });
+                        }
+                        return None;
+                    }
+                    if has_strategic_eng_job {
+                        return None;
+                    }
+                    // Build / rebuild the team's `.egw` map objectives (S2); win objectives bypass
+                    // `BOT_OBJECTIVE_RANGE`.
                     ctx.map_objectives
                         .iter()
                         .filter(|o| o.buildable_by == my_team)
                         .map(|o| (o, o.distance_to(obs.origin)))
-                        .filter(|&(_, d)| d <= BOT_OBJECTIVE_RANGE)
+                        .filter(|&(o, d)| {
+                            d <= BOT_OBJECTIVE_RANGE
+                                || self
+                                    .egw_objective_map
+                                    .as_ref()
+                                    .is_some_and(|m| m.is_live_win_objective(o))
+                        })
                         .min_by(|a, b| a.1.total_cmp(&b.1))
                         .map(|(o, dist)| {
                             let work_pos = o.closest_point(obs.origin);
@@ -264,29 +337,60 @@ impl BotRuntime {
                         _ => None,
                     })
                     .or_else(|| {
-                        // Dynamite enemy `.egw` map objectives (S2).
                         let slot_idx = match team {
                             BotTeam::Axis => 0,
                             BotTeam::Allies => 1,
                             BotTeam::Spectator => return None,
                         };
+                        let build_plant_info = |o: &crate::objectives::BotMapObjective, dist: f32| {
+                            let work_pos = o.closest_point(obs.origin);
+                            let in_reach =
+                                o.in_reach(obs.origin) && dist <= (o.radius - 12.0).max(64.0);
+                            let armed_charge_pos = ctx
+                                .armed_dynamite
+                                .iter()
+                                .find(|d| {
+                                    d.planter_team == team
+                                        && o.distance_to(d.pos) <= o.radius + 256.0
+                                })
+                                .map(|d| d.pos);
+                            PlantObjectiveInfo {
+                                pos: work_pos,
+                                in_reach,
+                                unarmed_charge_pos: None,
+                                armed_charge_pos,
+                            }
+                        };
+                        if let EngObjectiveJob::Destroy(obj_idx) = eng_obj_job {
+                            let o = self
+                                .egw_objective_map
+                                .as_ref()
+                                .and_then(|m| m.live_objective_for(obj_idx, ctx.map_objectives))
+                                .filter(|o| o.destroyable_by[slot_idx])?;
+                            let dist = o.distance_to(obs.origin);
+                            if dist <= OBJECTIVE_WORK_APPROACH_RANGE || o.in_reach(obs.origin) {
+                                return Some(build_plant_info(o, dist));
+                            }
+                            return None;
+                        }
+                        if has_strategic_eng_job {
+                            return None;
+                        }
+                        // Dynamite enemy `.egw` map objectives (S2); win objectives bypass
+                        // `BOT_OBJECTIVE_RANGE`.
                         ctx.map_objectives
                             .iter()
                             .filter(|o| o.destroyable_by[slot_idx])
                             .map(|o| (o, o.distance_to(obs.origin)))
-                            .filter(|&(_, d)| d <= BOT_OBJECTIVE_RANGE)
-                            .min_by(|a, b| a.1.total_cmp(&b.1))
-                            .map(|(o, dist)| {
-                                let work_pos = o.closest_point(obs.origin);
-                                let in_reach =
-                                    o.in_reach(obs.origin) && dist <= (o.radius - 12.0).max(64.0);
-                                PlantObjectiveInfo {
-                                    pos: work_pos,
-                                    in_reach,
-                                    unarmed_charge_pos: None,
-                                    armed_charge_pos: None,
-                                }
+                            .filter(|&(o, d)| {
+                                d <= BOT_OBJECTIVE_RANGE
+                                    || self
+                                        .egw_objective_map
+                                        .as_ref()
+                                        .is_some_and(|m| m.is_live_win_objective(o))
                             })
+                            .min_by(|a, b| a.1.total_cmp(&b.1))
+                            .map(|(o, dist)| build_plant_info(o, dist))
                     });
                 let team_active_mines = match team {
                     BotTeam::Axis => ctx.team_landmines.0,
@@ -311,7 +415,7 @@ impl BotRuntime {
                 self.brains.entry(slot).or_default().engineer.step(&input)
             }
             BotClass::Soldier => {
-                let (dmg_yaw, mortar_target) = {
+                let (dmg_yaw, mortar_target, overwatch_pos, overwatch_aim) = {
                     let brain = self.brains.get(&slot);
                     let dyaw = brain.and_then(|b| {
                         (ctx.level_time_ms.saturating_sub(b.last_damage_ms) <= 1_000)
@@ -325,8 +429,37 @@ impl BotRuntime {
                                 Some(target_pos)
                             }
                             _ => None,
+                        })
+                        .or_else(|| {
+                            brain
+                                .and_then(|b| b.objective_assignment.as_ref())
+                                .and_then(|a| match &a.directive {
+                                    EgwObjectiveDirective::FireSupportObjective {
+                                        target_pos, ..
+                                    } => Some(*target_pos),
+                                    _ => None,
+                                })
                         });
-                    (dyaw, mtarget)
+                    let (ow_pos, ow_aim) = brain
+                        .and_then(|b| b.objective_assignment.as_ref())
+                        .and_then(|a| match &a.directive {
+                            EgwObjectiveDirective::DefendObjective {
+                                position, watch_pos, ..
+                            } if position.distance(obs.origin) <= 128.0 => {
+                                Some((Some(*position), Some(*watch_pos)))
+                            }
+                            EgwObjectiveDirective::HoldHintSpot {
+                                kind: BotHintSpotKind::Defense | BotHintSpotKind::Camp,
+                                position,
+                                aim_dir,
+                                ..
+                            } if position.distance(obs.origin) <= 128.0 => {
+                                Some((Some(*position), aim_dir.map(|d| *position + d * 512.0)))
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or((None, None));
+                    (dyaw, mtarget, ow_pos, ow_aim)
                 };
                 let enemy_vehicle_pos = best_target
                     .filter(|t| t.currently_visible && t.is_vehicle)
@@ -348,8 +481,8 @@ impl BotRuntime {
                         .map(|t| t.distance),
                     damage_source_yaw: dmg_yaw,
                     enemy_vehicle_pos,
-                    overwatch_pos: None,
-                    overwatch_aim: None,
+                    overwatch_pos,
+                    overwatch_aim,
                     mortar_target_pos: mortar_target,
                     close_enemy_pos,
                 };
@@ -360,16 +493,59 @@ impl BotRuntime {
                     .brains
                     .get(&slot)
                     .is_some_and(|b| ctx.level_time_ms.saturating_sub(b.last_damage_ms) <= 1_500);
-                let satchel_target_pos = self
-                    .brains
-                    .get(&slot)
-                    .and_then(|b| b.territory_assignment.as_ref())
-                    .and_then(|a| match a.directive {
-                        ObjectiveDirectiveKind::DestroyHostileSpawn { position, .. } => {
-                            Some(position)
-                        }
-                        _ => None,
-                    });
+                let (satchel_target_pos, smoke_screen_pos) = {
+                    let brain = self.brains.get(&slot);
+                    let satchel = brain
+                        .and_then(|b| b.territory_assignment.as_ref())
+                        .and_then(|a| match a.directive {
+                            ObjectiveDirectiveKind::DestroyHostileSpawn { position, .. } => {
+                                Some(position)
+                            }
+                            _ => None,
+                        })
+                        .or_else(|| {
+                            brain
+                                .and_then(|b| b.objective_assignment.as_ref())
+                                .and_then(|a| match &a.directive {
+                                    EgwObjectiveDirective::DestroyObjective {
+                                        objective_index,
+                                        work_pos,
+                                        satchel_ok: true,
+                                        ..
+                                    } => {
+                                        let pos = self
+                                            .egw_objective_map
+                                            .as_ref()
+                                            .and_then(|m| {
+                                                m.live_objective_for(
+                                                    *objective_index,
+                                                    ctx.map_objectives,
+                                                )
+                                            })
+                                            .map_or(*work_pos, |o| o.closest_point(obs.origin));
+                                        (pos.distance(obs.origin) <= OBJECTIVE_WORK_APPROACH_RANGE)
+                                            .then_some(pos)
+                                    }
+                                    _ => None,
+                                })
+                        });
+                    let smoke = if enemy_nearby {
+                        brain
+                            .and_then(|b| b.objective_assignment.as_ref())
+                            .and_then(|a| match &a.directive {
+                                EgwObjectiveDirective::AssaultObjective {
+                                    objective_pos, ..
+                                } => Some(*objective_pos),
+                                EgwObjectiveDirective::EscortEngineer { target_pos, .. } => {
+                                    Some(*target_pos)
+                                }
+                                _ => None,
+                            })
+                    } else {
+                        None
+                    };
+                    (satchel, smoke)
+                };
                 let input = CovertOpsTickInput {
                     team,
                     origin: obs.origin,
@@ -387,7 +563,7 @@ impl BotRuntime {
                     enemy_corpse: None,
                     satchel_target_pos,
                     active_satchel_pos: None,
-                    smoke_screen_pos: None,
+                    smoke_screen_pos,
                     mine_scan_pos: None,
                 };
                 self.brains.entry(slot).or_default().covert_ops.step(&input)
