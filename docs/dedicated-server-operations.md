@@ -26,10 +26,10 @@ If `--qagame` is omitted on Classic maps, `etgold-ded` automatically discovers `
 
 ### 1.1b Container Images (GHCR)
 
-Tagged releases publish two container images to GitHub Container Registry (`dist/docker/`):
+Tagged releases publish server container images to GitHub Container Registry (`dist/docker/`):
 
-- **`ghcr.io/krazyjakee/etgold-server:<version>`** (`linux/amd64`, `linux/arm64`) — minimal Debian 13 standalone `etgold-ded` image (`/etgold/server`, `/etgold/homepath`, UID/GID `1000:1000`).
-- **`ghcr.io/krazyjakee/etgold-server:<version>-etlegacy`** (`linux/amd64`) — drop-in replacement layered on pinned `etlegacy/server:v2.86.2` (`/legacy/server`, `/legacy/homepath`, UID/GID `1000:1000`), preserving `legacy/qagame.mp.x86_64.so`, `legacy_v2.86.2.pk3`, Omni-Bot 0.93, and WolfAdmin 1.2.1 while replacing `etlded` with `etgold-ded`.
+- **`ghcr.io/krazyjakee/etgold-server:latest`** (and `:<version>`, `:<major>.<minor>`, `linux/amd64`) — default ETGold dedicated server expanding pinned `etlegacy/server:v2.86.2` (`/legacy/server`, `/legacy/homepath`, UID/GID `1000:1000`), bundling `legacy/qagame.mp.x86_64.so`, `legacy_v2.86.2.pk3`, Omni-Bot 0.93, and WolfAdmin 1.2.1 while running `etgold-ded`.
+- **`ghcr.io/krazyjakee/etgold-server:minimal`** (and `:<version>-minimal`, `linux/amd64` + `linux/arm64`) — bare Debian 13 `etgold-ded` image (`/etgold/server`, `/etgold/homepath`, UID/GID `1000:1000`) for ARM64 hosts or Native-only `.egw` servers.
 
 Both images default `SV_MASTER1` to `master.etlegacy.com` (set `SV_MASTER1=""` to disable) and support `FS_GAME`, `SERVER_CONFIG`, `NET_PORT`, `FS_BASEPATH`, and `FS_HOMEPATH`.
 
