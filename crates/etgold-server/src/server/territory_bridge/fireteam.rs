@@ -146,7 +146,9 @@ impl DedicatedServer {
         if sub.eq_ignore_ascii_case("create") {
             let private = args.argc() >= 3
                 && (args.argv(2).eq_ignore_ascii_case("private") || args.argv(2) == "1");
-            let res = self.active_fireteams_mut().create_fireteam(team, cid, private);
+            let res = self
+                .active_fireteams_mut()
+                .create_fireteam(team, cid, private);
             match res {
                 Ok(ft_id) => {
                     self.fireteam_opted_out.remove(&slot_idx);
@@ -646,7 +648,11 @@ impl DedicatedServer {
                 continue;
             }
             if client.is_bot {
-                if self.active_fireteams().fireteam_of(slot_idx as i32).is_none() {
+                if self
+                    .active_fireteams()
+                    .fireteam_of(slot_idx as i32)
+                    .is_none()
+                {
                     let class = self
                         .bot_runtime
                         .manager
