@@ -289,7 +289,7 @@ pub fn spawn_player_gibs_system(
             for (from_idx, to_idx) in GIB_JUNCTIONS {
                 if let (Some(from_tag), Some(to_tag)) = (tag_poses[from_idx], tag_poses[to_idx]) {
                     let dir_et = (from_tag.origin - to_tag.origin).normalize_or_zero();
-                    vfx.write(SpawnVfxEvent::BloodPuff {
+                    vfx.write(SpawnVfxEvent::GibBloodCloud {
                         pos: et_to_bevy_pos(from_tag.origin),
                         normal: et_to_bevy_pos(dir_et),
                         scale: GORE_JUNCTION_CLOUD_SCALE,

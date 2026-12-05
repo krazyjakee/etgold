@@ -49,6 +49,17 @@ impl VfxEffectPresets {
         }
     }
 
+    /// Selects the soft or classic hard-edge dark crimson gib junction blood preset according to
+    /// `quality`.
+    #[must_use]
+    pub fn gib_junction_blood_for(&self, quality: VfxQuality) -> Handle<EffectAsset> {
+        if quality.soft_particles_enabled() {
+            self.gib_junction_blood.clone()
+        } else {
+            self.gib_junction_blood_classic.clone()
+        }
+    }
+
     /// Maps a hard fire/explosion effect handle to its scene-depth soft variant.
     #[must_use]
     pub fn soft_depth_variant_for(
@@ -88,6 +99,9 @@ pub fn init_vfx_presets(
     let blood_droplets = fx(&BLOOD_DROPLETS);
     let gib_burst = fx(&GIB_BURST);
     let gib_burst_classic = fx(&GIB_BURST_CLASSIC);
+    let gib_droplets = fx(&GIB_DROPLETS);
+    let gib_junction_blood = fx(&GIB_JUNCTION_BLOOD);
+    let gib_junction_blood_classic = fx(&GIB_JUNCTION_BLOOD_CLASSIC);
     let flamethrower_jet = fx(&FLAMETHROWER_JET);
     let flamethrower_jet_classic = fx(&FLAMETHROWER_JET_CLASSIC);
     let fire = Some(SoftDepthParams::FIRE);
@@ -130,7 +144,7 @@ pub fn init_vfx_presets(
     });
     let gib_chunk_mesh = meshes.add(Cuboid::new(3.2, 2.4, 3.8));
     let gib_chunk_material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.18, 0.015, 0.015),
+        base_color: Color::srgb(0.13, 0.010, 0.010),
         perceptual_roughness: 0.88,
         reflectance: 0.08,
         ..default()
@@ -148,6 +162,9 @@ pub fn init_vfx_presets(
         blood_droplets,
         gib_burst,
         gib_burst_classic,
+        gib_droplets,
+        gib_junction_blood,
+        gib_junction_blood_classic,
         flamethrower_jet,
         flamethrower_jet_classic,
         explosion_fireball_soft_depth,
@@ -353,21 +370,21 @@ pub(super) const GIB_BURST_COUNT: f32 = 110.0;
 /// Base arterial droplet count thrown with a gib gore cloud.
 pub(super) const GIB_DROPLET_COUNT: f32 = 110.0;
 
-/// Heavier crimson gore cloud for player gibbing (`EV_GIB_PLAYER`).
+/// Heavier dark-crimson gore cloud for player gibbing (`EV_GIB_PLAYER`).
 const GIB_BURST: FxSpec = FxSpec {
     name: "et_gib_burst",
     capacity: GIB_BURST_CAPACITY,
     burst: GIB_BURST_COUNT,
     colors: &[
-        (0.0, [0.21, 0.006, 0.006, 0.0]),
-        (0.08, [0.18, 0.005, 0.005, 0.88]),
-        (0.52, [0.095, 0.003, 0.003, 0.56]),
-        (1.0, [0.035, 0.001, 0.001, 0.0]),
+        (0.0, [0.14, 0.004, 0.004, 0.0]),
+        (0.08, [0.12, 0.003, 0.003, 0.88]),
+        (0.52, [0.06, 0.002, 0.002, 0.56]),
+        (1.0, [0.022, 0.001, 0.001, 0.0]),
     ],
     size: Size::Gradient(&[
-        (0.0, [9.0, 9.0, 9.0]),
-        (0.45, [26.0, 26.0, 26.0]),
-        (1.0, [38.0, 38.0, 38.0]),
+        (0.0, [18.0, 18.0, 18.0]),
+        (0.45, [52.0, 52.0, 52.0]),
+        (1.0, [76.0, 76.0, 76.0]),
     ]),
     pos_radius: 12.0,
     velocity: Velocity::Sphere(90.0, 340.0),
@@ -383,12 +400,56 @@ const GIB_BURST: FxSpec = FxSpec {
 const GIB_BURST_CLASSIC: FxSpec = FxSpec {
     name: "et_gib_burst_classic",
     colors: &[
-        (0.0, [0.21, 0.006, 0.006, 0.0]),
-        (0.08, [0.18, 0.005, 0.005, 0.94]),
-        (0.52, [0.095, 0.003, 0.003, 0.72]),
-        (1.0, [0.035, 0.001, 0.001, 0.0]),
+        (0.0, [0.14, 0.004, 0.004, 0.0]),
+        (0.08, [0.12, 0.003, 0.003, 0.94]),
+        (0.52, [0.06, 0.002, 0.002, 0.72]),
+        (1.0, [0.022, 0.001, 0.001, 0.0]),
     ],
     ..GIB_BURST
+};
+
+/// Larger, darker arterial droplets sprayed out during player gibbing (`EV_GIB_PLAYER`).
+const GIB_DROPLETS: FxSpec = FxSpec {
+    name: "et_gib_droplets",
+    colors: &[
+        (0.0, [0.16, 0.004, 0.004, 0.96]),
+        (0.55, [0.078, 0.002, 0.002, 0.84]),
+        (1.0, [0.035, 0.001, 0.001, 0.0]),
+    ],
+    size: Size::Gradient(&[
+        (0.0, [6.4, 3.6, 1.0]),
+        (0.5, [4.4, 2.6, 1.0]),
+        (1.0, [2.6, 1.6, 1.0]),
+    ]),
+    ..BLOOD_DROPLETS
+};
+
+/// Larger, darker blood mist emitted at torn limb junctions during player gibbing.
+const GIB_JUNCTION_BLOOD: FxSpec = FxSpec {
+    name: "et_gib_junction_blood",
+    colors: &[
+        (0.0, [0.145, 0.004, 0.004, 0.0]),
+        (0.10, [0.125, 0.003, 0.003, 0.78]),
+        (0.52, [0.065, 0.002, 0.002, 0.46]),
+        (1.0, [0.025, 0.001, 0.001, 0.0]),
+    ],
+    size: Size::Gradient(&[
+        (0.0, [6.8, 6.8, 6.8]),
+        (0.35, [19.0, 19.0, 19.0]),
+        (1.0, [28.0, 28.0, 28.0]),
+    ]),
+    ..BLOOD_PUFF
+};
+
+const GIB_JUNCTION_BLOOD_CLASSIC: FxSpec = FxSpec {
+    name: "et_gib_junction_blood_classic",
+    colors: &[
+        (0.0, [0.145, 0.004, 0.004, 0.0]),
+        (0.10, [0.125, 0.003, 0.003, 0.86]),
+        (0.52, [0.065, 0.002, 0.002, 0.60]),
+        (1.0, [0.025, 0.001, 0.001, 0.0]),
+    ],
+    ..GIB_JUNCTION_BLOOD
 };
 
 /// Flamethrower fire burst projected along the emitter's local `+Z` axis.

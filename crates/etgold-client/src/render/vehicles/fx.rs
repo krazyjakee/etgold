@@ -20,6 +20,7 @@ use crate::render::material::ModelMaterialCache;
 use crate::render::models::{Q3ModelAssetCtx, Q3ModelAssetParams, tag_model_deform_entity};
 use crate::render::weapons::{MUZZLE_FLASH_TIME_MS, WeaponAssetCache, muzzle_flash_roll_deg};
 use crate::ui::CvarStore;
+use crate::vfx::decals::{DecalKind, SpawnDecalEvent};
 use crate::vfx::particles::{EphemeralVfx, ExplosionKind};
 use crate::vfx::{ImpactSurface, SpawnVfxEvent};
 
@@ -173,6 +174,7 @@ pub fn vehicle_weapon_fx_system(
     mut material_cache: Option<ResMut<ModelMaterialCache>>,
     mut asset_params: Q3ModelAssetParams,
     mut vfx: MessageWriter<SpawnVfxEvent>,
+    mut decals: Option<ResMut<Messages<SpawnDecalEvent>>>,
     mut sound_writer: Option<ResMut<Messages<PlaySoundEvent>>>,
     mut scratch: Local<VehicleFxScratch>,
 ) {
@@ -290,6 +292,11 @@ pub fn vehicle_weapon_fx_system(
         }
         if net.destroyed && !prev.destroyed {
             let boom_pos = et_to_bevy_pos(net.origin + glam::Vec3::new(0.0, 0.0, 48.0));
+            let deck_pos = et_to_bevy_pos(vehicle_local_to_world(
+                net.origin,
+                net.hull_angles,
+                glam::Vec3::new(spec.hull_maxs.x * 0.25, 0.0, spec.deck_height + 14.0),
+            ));
             let _ = spawn_vehicle_etgfx_hook(
                 &mut commands,
                 mod_fx.as_deref(),
@@ -300,11 +307,42 @@ pub fn vehicle_weapon_fx_system(
                 quality,
                 &mut scratch.etgfx_seed,
             );
+            // Primary heavy detonation + offset secondary fuel/ammo cook-off blast.
             vfx.write(SpawnVfxEvent::Explosion {
                 pos: boom_pos,
-                radius: 420.0,
+                radius: 460.0,
                 kind: ExplosionKind::Artillery,
             });
+            vfx.write(SpawnVfxEvent::Explosion {
+                pos: deck_pos,
+                radius: 300.0,
+                kind: ExplosionKind::Dynamite,
+            });
+            // Erupting charred steel shrapnel & fiery metal wreckage debris.
+            let charred_steel = Color::srgb(0.10, 0.09, 0.085);
+            for (dir, scale) in [
+                (Vec3::new(0.35, 1.0, 0.25), 2.5_f32),
+                (Vec3::new(-0.4, 0.95, -0.3), 2.2_f32),
+                (Vec3::new(0.0, 1.0, -0.45), 2.0_f32),
+            ] {
+                vfx.write(SpawnVfxEvent::Debris {
+                    pos: boom_pos,
+                    normal: dir.normalize(),
+                    color: charred_steel,
+                    scale,
+                });
+            }
+            // Stamp a large blast scorch crater directly beneath the destroyed vehicle.
+            if let Some(decals) = decals.as_deref_mut() {
+                let hull_span = (spec.hull_maxs - spec.hull_mins).x.max(120.0);
+                decals.write(SpawnDecalEvent {
+                    pos: et_to_bevy_pos(net.origin + glam::Vec3::new(0.0, 0.0, 2.0)),
+                    normal: Vec3::Y,
+                    radius: (hull_span * 0.58).clamp(96.0, 190.0),
+                    kind: DecalKind::ScorchMark,
+                    rotation: None,
+                });
+            }
             if let Some(sounds) = sound_writer.as_deref_mut() {
                 let explode_path = def
                     .audio

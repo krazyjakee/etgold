@@ -295,7 +295,6 @@ fn vehicle_visual_assets_invalidates_on_map_epoch_and_preset_change() {
         root,
         def_id: VehicleDefId::TANK,
         is_stock_md3: false,
-        respawn_on_damage: false,
         respawn_on_team: false,
         glb_lods: None,
         turret: None,

@@ -515,6 +515,33 @@ pub fn handle_spawn_vfx_events(
                     tf,
                 );
             }
+            SpawnVfxEvent::GibBloodCloud { pos, normal, scale } => {
+                if !gore.blood_puff_enabled() {
+                    continue;
+                }
+                let up = normal.normalize_or(Vec3::Y);
+                let rot = Quat::from_rotation_arc(Vec3::Y, up);
+                let s = scale.clamp(0.4, 2.5);
+                let tf = Transform::from_translation(*pos)
+                    .with_rotation(rot)
+                    .with_scale(Vec3::splat(s));
+                bursts.emit(
+                    &mut commands,
+                    BurstArchetype::GibJunctionBlood,
+                    presets.gib_junction_blood_for(*quality),
+                    18.0,
+                    96,
+                    tf,
+                );
+                bursts.emit(
+                    &mut commands,
+                    BurstArchetype::GibDroplets,
+                    presets.gib_droplets.clone(),
+                    22.0,
+                    128,
+                    tf,
+                );
+            }
             SpawnVfxEvent::GibBurst { pos, normal, scale } => {
                 if !gore.gibs_enabled() {
                     continue;

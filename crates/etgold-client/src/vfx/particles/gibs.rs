@@ -37,8 +37,8 @@ pub(super) fn emit_gore_spray(
     );
     bursts.emit(
         commands,
-        BurstArchetype::BloodDroplets,
-        presets.blood_droplets.clone(),
+        BurstArchetype::GibDroplets,
+        presets.gib_droplets.clone(),
         GIB_DROPLET_COUNT,
         128,
         tf,
