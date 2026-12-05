@@ -757,7 +757,7 @@ fn build_plan(t: &Terrain) -> FieldPlan {
         belt_trees = b.plan.belt_trees.len(),
         skirt_bushes = b.plan.skirt_bushes.len(),
         features = b.plan.features.len(),
-        "iron_valley fieldcraft plan"
+        "ironvalley fieldcraft plan"
     );
     b.plan
 }

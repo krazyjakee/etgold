@@ -115,7 +115,7 @@ fn native_server_rejects_legacy_client_with_err_dialog_and_accepts_etgold() {
     let mut cfg = test_server_config();
     cfg.max_clients = 128;
     let mut server = DedicatedServer::bind(cfg).expect("bind server");
-    let native_desc = MapDescriptor::native_world("iron_valley");
+    let native_desc = MapDescriptor::native_world("ironvalley");
     server
         .load_map_with_world(&native_desc, Box::new(IbspCollisionWorld::empty()))
         .expect("load native map");
@@ -316,7 +316,7 @@ fn classic_to_native_map_change_disconnects_legacy_clients_only() {
     assert_eq!(server.active_client_count(), 2);
 
     // Transition to a Native map: legacy client must receive `disconnect "<message>"`.
-    let native = MapDescriptor::native_world("iron_valley");
+    let native = MapDescriptor::native_world("ironvalley");
     server
         .load_map_with_world(&native, Box::new(IbspCollisionWorld::empty()))
         .unwrap();
@@ -360,7 +360,7 @@ fn rcon_status_and_startup_warnings_work_and_malformed_udp_never_panics() {
     cfg.etgold_required_message_override = Some("bad \u{2014} em-dash".to_owned());
     cfg.map_rotation = vec![
         MapDescriptor::classic("oasis"),
-        MapDescriptor::native_world("iron_valley"),
+        MapDescriptor::native_world("ironvalley"),
     ];
     let mut server = DedicatedServer::bind(cfg).expect("bind");
     assert_eq!(
@@ -418,8 +418,8 @@ fn egw_maps_appear_in_qagame_file_list_and_arena_probes_for_map_vote() {
     let maps_dir = etmain.join("maps");
     fs::create_dir_all(&maps_dir).unwrap();
     fs::write(maps_dir.join("oasis.bsp"), b"IBSP").unwrap();
-    let egw_manifest = "version = 1\nname = \"iron_valley\"\nentity_string = \"{\\n\\\"classname\\\" \\\"worldspawn\\\"\\n\\\"message\\\" \\\"Iron Valley\\\"\\n}\"\n";
-    fs::write(maps_dir.join("iron_valley.egw"), egw_manifest).unwrap();
+    let egw_manifest = "version = 1\nname = \"ironvalley\"\nentity_string = \"{\\n\\\"classname\\\" \\\"worldspawn\\\"\\n\\\"message\\\" \\\"Iron Valley\\\"\\n}\"\n";
+    fs::write(maps_dir.join("ironvalley.egw"), egw_manifest).unwrap();
 
     let mut cfg = test_server_config();
     cfg.fs_basepath = root.clone();
@@ -427,36 +427,36 @@ fn egw_maps_appear_in_qagame_file_list_and_arena_probes_for_map_vote() {
     let mut server = DedicatedServer::bind(cfg).expect("bind");
 
     // `G_FS_GETFILELIST("maps", ".bsp")` returns relative filenames including virtual `.bsp`
-    // alias for `.egw` maps so stock `qagame` map vote sees `iron_valley`.
+    // alias for `.egw` maps so stock `qagame` map vote sees `ironvalley`.
     let bsp_list = server.state.fs_get_file_list("maps", ".bsp");
     assert!(bsp_list.contains(&"oasis.bsp".to_owned()));
-    assert!(bsp_list.contains(&"iron_valley.bsp".to_owned()));
+    assert!(bsp_list.contains(&"ironvalley.bsp".to_owned()));
     assert!(!bsp_list.iter().any(|p| p.contains('/')));
 
     // `G_FS_GETFILELIST("scripts", ".arena")` returns relative filenames including
-    // `iron_valley.arena`, and `G_FS_FOPEN_FILE` yields a valid `.arena` definition.
+    // `ironvalley.arena`, and `G_FS_FOPEN_FILE` yields a valid `.arena` definition.
     let arena_list = server.state.fs_get_file_list("scripts", ".arena");
-    assert!(arena_list.contains(&"iron_valley.arena".to_owned()));
+    assert!(arena_list.contains(&"ironvalley.arena".to_owned()));
     assert!(!arena_list.iter().any(|p| p.contains('/')));
 
     let (arena_handle, arena_len) = server
         .state
-        .fs_open_read("scripts/iron_valley.arena")
-        .expect("iron_valley.arena should open");
+        .fs_open_read("scripts/ironvalley.arena")
+        .expect("ironvalley.arena should open");
     assert!(arena_len > 0);
     let arena_bytes = server.state.fs_read(arena_handle, arena_len as usize);
     server.state.fs_close(arena_handle);
     let arena_text = String::from_utf8(arena_bytes).unwrap();
-    assert!(arena_text.contains("\"iron_valley\""));
+    assert!(arena_text.contains("\"ironvalley\""));
     assert!(arena_text.contains("\"Iron Valley\""));
     assert!(arena_text.contains("wolfmp"));
 
-    // `G_FS_FOPEN_FILE("maps/iron_valley.bsp", FS_READ)` resolves to `maps/iron_valley.egw` so
-    // `qagame` accepts `callvote map iron_valley` and `GT_WOLF_MAPVOTE` entries.
+    // `G_FS_FOPEN_FILE("maps/ironvalley.bsp", FS_READ)` resolves to `maps/ironvalley.egw` so
+    // `qagame` accepts `callvote map ironvalley` and `GT_WOLF_MAPVOTE` entries.
     let (bsp_handle, bsp_len) = server
         .state
-        .fs_open_read("maps/iron_valley.bsp")
-        .expect("maps/iron_valley.bsp probe should succeed");
+        .fs_open_read("maps/ironvalley.bsp")
+        .expect("maps/ironvalley.bsp probe should succeed");
     assert!(bsp_len > 0);
     server.state.fs_close(bsp_handle);
 
@@ -1239,7 +1239,7 @@ fn native_profile_min_version_gate_and_reversion_to_classic() {
     cfg.max_clients = 128;
     cfg.etgold_min_version = etgold_net::parse_semver("9.0.0");
     let mut server = DedicatedServer::bind(cfg).expect("bind");
-    let native = MapDescriptor::native_world("iron_valley");
+    let native = MapDescriptor::native_world("ironvalley");
     server
         .load_map_with_world(&native, Box::new(IbspCollisionWorld::empty()))
         .unwrap();
@@ -3397,7 +3397,7 @@ fn classic_maps_disable_native_bots_and_delegate_to_omnibot() {
     assert_eq!(server.bot_count(), 0);
 
     // Transitioning from Native (with active native bots) to Classic drops all native bots.
-    let native = MapDescriptor::native_world("iron_valley");
+    let native = MapDescriptor::native_world("ironvalley");
     server
         .load_map_with_world(&native, Box::new(IbspCollisionWorld::empty()))
         .expect("load native map");
@@ -3832,7 +3832,7 @@ fn default_etgold_client_userinfo_connects_to_native_server() {
     let mut cfg = test_server_config();
     cfg.max_clients = 128;
     let mut server = DedicatedServer::bind(cfg).expect("bind server");
-    let native_desc = MapDescriptor::native_world("iron_valley");
+    let native_desc = MapDescriptor::native_world("ironvalley");
     server
         .load_map_with_world(&native_desc, Box::new(IbspCollisionWorld::empty()))
         .expect("load native map");
@@ -3877,7 +3877,7 @@ fn initial_cvars_deduplicate_required_message_warning_and_preserve_egw_rotation(
     let _ = fs::remove_dir_all(&root);
     let maps_dir = root.join("etmain/maps");
     fs::create_dir_all(&maps_dir).unwrap();
-    fs::write(maps_dir.join("iron_valley.egw"), b"egw_version 1\n").unwrap();
+    fs::write(maps_dir.join("ironvalley.egw"), b"egw_version 1\n").unwrap();
 
     let mut cfg = test_server_config();
     cfg.fs_basepath = root.clone();
@@ -3885,10 +3885,10 @@ fn initial_cvars_deduplicate_required_message_warning_and_preserve_egw_rotation(
     cfg.etgold_required_message_override = Some("bad \u{2014} em-dash".to_owned());
     cfg.set_initial_cvar("sv_etgoldRequiredMessage", "bad \u{2014} em-dash", 0);
     cfg.map_rotation = vec![
-        MapDescriptor::classic("iron_valley"),
+        MapDescriptor::classic("ironvalley"),
         MapDescriptor::classic("oasis"),
     ];
-    cfg.set_initial_cvar("sv_mapRotation", "iron_valley oasis", 0);
+    cfg.set_initial_cvar("sv_mapRotation", "ironvalley oasis", 0);
 
     let mut server = DedicatedServer::bind(cfg).expect("bind");
     assert_eq!(
@@ -3918,7 +3918,7 @@ fn initial_cvars_deduplicate_required_message_warning_and_preserve_egw_rotation(
         Some(DEFAULT_ETGOLD_REQUIRED_MESSAGE)
     );
 
-    let _ = server.execute_console_command("set sv_mapRotation \"oasis iron_valley\"", now);
+    let _ = server.execute_console_command("set sv_mapRotation \"oasis ironvalley\"", now);
     assert_eq!(server.state.config.map_rotation.len(), 2);
     assert_eq!(
         server.state.config.map_rotation[0].required_mode(),

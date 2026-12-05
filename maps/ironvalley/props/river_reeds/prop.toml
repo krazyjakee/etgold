@@ -1,0 +1,32 @@
+# ETGold prop manifest for Iron Valley: river_reeds
+
+[prop]
+map = "ironvalley"
+name = "river_reeds"
+category = "foliage"
+solid = false
+has_lod1 = true
+wind_sway = true
+dimensions_et = [80.0, 80.0, 88.0]
+forward_axis = "+X"
+description = "Tall European riverbank cattail (Typha) and sedge reed clump grounded at Z=0, non-solid with GPU wind sway."
+
+[[material]]
+slot = "cattail_stalks"
+source = "vfs"
+vfs_path = "models/mapobjects/plants_sd/catail1"
+fallback_srgb = [0.0759, 0.0604, 0.0399]
+roughness = 0.88
+metallic = 0.0
+alpha_mode = "MASK"
+double_sided = true
+
+[[material]]
+slot = "sedge_blades"
+source = "vfs"
+vfs_path = "models/foliage/grassfoliage3"
+fallback_srgb = [0.149, 0.156, 0.082]
+roughness = 0.85
+metallic = 0.0
+alpha_mode = "MASK"
+double_sided = true

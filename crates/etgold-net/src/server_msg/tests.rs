@@ -843,7 +843,7 @@ fn parse_client_message_into_reuses_buffers_and_matches_parse_client_message() {
     let challenge = 0x1357_9BDF;
     let server_id = 23;
     let checksum_feed = -98_765_432;
-    let server_cmd = b"cs 0 \"\\mapname\\iron_valley\"";
+    let server_cmd = b"cs 0 \"\\mapname\\ironvalley\"";
     let usercmds = [
         UserCmd {
             server_time: 2000,

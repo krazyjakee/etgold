@@ -3,13 +3,13 @@
 All props authored for **Iron Valley** live under:
 
 ```text
-maps/iron_valley/props/<prop_name>/
+maps/ironvalley/props/<prop_name>/
 ```
 
-Their runtime VFS path inside `iron_valley.pk3` is:
+Their runtime VFS path inside `ironvalley.pk3` is:
 
-- LOD0: `models/iron_valley/<prop_name>.glb`
-- LOD1: `models/iron_valley/<prop_name>_lod1.glb`
+- LOD0: `models/ironvalley/<prop_name>.glb`
+- LOD1: `models/ironvalley/<prop_name>_lod1.glb`
 
 ## Setting & Biome
 
@@ -69,7 +69,7 @@ Iron Valley's villages follow concept art 01 / 09: red clay-tile roofs, cream or
 (`textures/egypt_walls_sd/stucco02` / `stucco03`) with dark timber framing
 (`textures/town_wood/wood_c01`), and stone plinths and quoins (`textures/castle_wall/castle_c17`,
 rubble `textures/town_wall/town_c38a`). pak0 has no red clay tile or red brick, so
-`maps/iron_valley/props/_shared/gen_textures.py` generates 100% original ones
+`maps/ironvalley/props/_shared/gen_textures.py` generates 100% original ones
 (`_shared/textures/clay_roof_*.jpg`, `brick_red_*.jpg`). Reference them with
 `make_original_material("iv_clay_roof" / "iv_brick_red", ...)`, albedo + normal on LOD0 and
 albedo only on LOD1.
@@ -78,5 +78,5 @@ albedo only on LOD1.
 
 New props (e.g. `ammo_crate`, `fuel_barrel`, `timber_bridge_post`, `road_sign`,
 `farm_cart`, `radio_mast`, `rail_buffer`, `well_stone`, `field_tent`) go in
-`maps/iron_valley/props/<prop_name>/` with their own `prop.toml`, `reference.png`,
+`maps/ironvalley/props/<prop_name>/` with their own `prop.toml`, `reference.png`,
 `build.py`, `preview.png`, `<prop_name>.glb`, and optional `<prop_name>_lod1.glb`.

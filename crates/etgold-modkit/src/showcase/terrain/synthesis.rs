@@ -100,7 +100,7 @@ pub(in crate::showcase) fn build_terrain() -> Terrain {
             x = sp.center.x,
             y = sp.center.y,
             z = target,
-            "iron_valley strongpoint pad"
+            "ironvalley strongpoint pad"
         );
         let pad = Pad {
             center: sp.center,

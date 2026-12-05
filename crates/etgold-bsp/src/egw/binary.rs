@@ -626,8 +626,8 @@ mod tests {
         let full = EgwManifest::parse_with_sidecar(&toml_text, Some(&sidecar)).expect("merged");
         assert_eq!(full, manifest);
         assert_eq!(
-            EgwManifest::sidecar_vfs_path("iron_valley"),
-            "maps/iron_valley.egwbin"
+            EgwManifest::sidecar_vfs_path("ironvalley"),
+            "maps/ironvalley.egwbin"
         );
     }
 }

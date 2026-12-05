@@ -1,0 +1,41 @@
+# ETGold prop manifest for ironvalley/timber_log_pile
+
+[prop]
+map = "ironvalley"
+name = "timber_log_pile"
+category = "clutter"
+solid = true
+has_lod1 = true
+# Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
+dimensions_et = [144.0, 56.0, 36.0]
+forward_axis = "+X"
+description = "Stacked 3-2-1 pyramid pile of 6 weathered bark-clad timber logs / spare wooden railway sleepers cradled by two transverse ground chock timbers and four angled wooden retaining stakes."
+
+[reference]
+backend = "image-generator"
+file = "reference.png"
+
+# Material slots: stock/HD VFS-referenced textures only (zero embedded images in exported GLBs).
+[[material]]
+slot = "log_bark"
+source = "vfs"
+vfs_path = "models/mapobjects/tree_temperate_sd/trunk_temperate"
+fallback_srgb = [0.1179, 0.0993, 0.0761]
+roughness = 0.92
+metallic = 0.0
+
+[[material]]
+slot = "log_cut_ends"
+source = "vfs"
+vfs_path = "textures/wood/wood_c01"
+fallback_srgb = [0.22, 0.2109, 0.1958]
+roughness = 0.88
+metallic = 0.0
+
+[[material]]
+slot = "cradle_timber"
+source = "vfs"
+vfs_path = "textures/wood/wood_m06a"
+fallback_srgb = [0.1479, 0.101, 0.0719]
+roughness = 0.90
+metallic = 0.0

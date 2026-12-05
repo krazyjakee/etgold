@@ -170,7 +170,7 @@ fn native_server_detection_checks_profile_and_serverinfo() {
 
     let empty = InfoString::new();
     let classic = InfoString::parse(r"\mapname\oasis\etgold_mode\classic");
-    let native = InfoString::parse(r"\mapname\iron_valley\etgold_mode\native");
+    let native = InfoString::parse(r"\mapname\ironvalley\etgold_mode\native");
 
     assert!(!is_native_server(false, &empty));
     assert!(!is_native_server(false, &classic));

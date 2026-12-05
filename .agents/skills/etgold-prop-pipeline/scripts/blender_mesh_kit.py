@@ -5,7 +5,7 @@ primitives (one per material), then links it with tri-planar box UVs (`prop_lib.
 or keeps hand-authored UVs (foliage cards, signs, panels).
 
 All coordinates are id Tech 3 Z-up (32 units = 1 m), origin on the ground at the footprint
-centre. Used by the Iron Valley hedgerow / objective props (`maps/iron_valley/props/*`).
+centre. Used by the Iron Valley hedgerow / objective props (`maps/ironvalley/props/*`).
 """
 
 from __future__ import annotations

@@ -25,10 +25,10 @@ use crate::texture::{encode_tga, mix_rgb as mix, rgb_to_rgba as to_rgba, scale_r
 
 /// Terrain layers in splat channel order: `(material name, stock texture)`.
 pub(super) const LAYERS: [(&str, StockTex); 4] = [
-    ("iron_valley/dirt", stock::TERRAIN_DIRT),
-    ("iron_valley/grass", stock::TERRAIN_GRASS),
-    ("iron_valley/rock", stock::TERRAIN_ROCK),
-    ("iron_valley/gravel", stock::TERRAIN_GRAVEL),
+    ("ironvalley/dirt", stock::TERRAIN_DIRT),
+    ("ironvalley/grass", stock::TERRAIN_GRASS),
+    ("ironvalley/rock", stock::TERRAIN_ROCK),
+    ("ironvalley/gravel", stock::TERRAIN_GRAVEL),
 ];
 /// Side of every per-tile splat map.
 pub(super) const SPLAT_SIZE: u32 = 512;

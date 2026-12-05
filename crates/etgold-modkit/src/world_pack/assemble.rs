@@ -557,7 +557,7 @@ pub(crate) fn assemble_world_pack(
 }
 
 /// Builds a combined TrenchBroom terrain preview `.glb` covering all heightfield tiles of a
-/// `[world]` pack (or built-in world directory such as `maps/iron_valley`)
+/// `[world]` pack (or built-in world directory such as `maps/ironvalley`)
 /// and writes it to `out_glb`.
 ///
 /// # Errors
@@ -592,7 +592,7 @@ pub fn build_terrain_preview_for_pack(
         .filter(|name| crate::world::BUILTIN_WORLDS.contains(name))
     {
         let compiled = match name {
-            "iron_valley" => crate::showcase::compile_iron_valley_from(Some(pack_dir))
+            "ironvalley" => crate::showcase::compile_iron_valley_from(Some(pack_dir))
                 .map_err(ModkitError::Content)?,
             _ => unreachable!(),
         };

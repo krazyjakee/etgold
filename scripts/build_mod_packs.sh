@@ -18,7 +18,7 @@ done
 for world_dir in maps/*/; do
   world_dir="${world_dir%/}"
   case "$(basename "$world_dir")" in
-    iron_valley)
+    ironvalley)
       packs+=("$world_dir")
       ;;
     *)

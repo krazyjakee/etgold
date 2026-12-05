@@ -378,13 +378,13 @@ fn game_profile_follows_the_server_and_converts_snapshots_and_usercmds() {
     // An ETGold Native server's own game module speaks the internal numbering whatever its
     // `gamename` / `fs_game`, including after later serverinfo updates.
     rt.on_gamestate(&gamestate(&[
-        (CS_SERVERINFO, "\\mapname\\iron_valley\\gamename\\etmain"),
+        (CS_SERVERINFO, "\\mapname\\ironvalley\\gamename\\etmain"),
         (CS_SYSTEMINFO, "\\fs_game\\etmain\\etgold_profile\\native"),
     ]))
     .unwrap();
     assert_eq!(rt.game_profile(), GameProfile::Legacy);
     assert_eq!(rt.prediction.pmove_config.game, GameProfile::Legacy);
-    rt.on_configstring(CS_SERVERINFO, "\\mapname\\iron_valley\\gamename\\etmain")
+    rt.on_configstring(CS_SERVERINFO, "\\mapname\\ironvalley\\gamename\\etmain")
         .unwrap();
     assert_eq!(rt.game_profile(), GameProfile::Legacy);
     rt.weapon_selection.weapon_select = 41;

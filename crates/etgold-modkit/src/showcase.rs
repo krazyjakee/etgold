@@ -48,7 +48,7 @@ use crate::world::{
 };
 
 /// Map stem for the 128-player showcase world.
-pub const IRON_VALLEY_MAP_NAME: &str = "iron_valley";
+pub const IRON_VALLEY_MAP_NAME: &str = "ironvalley";
 /// Half-extent of the `49,152 × 49,152` Quake-unit battlefield (`[-24576, +24576]`).
 pub const IRON_VALLEY_HALF_EXTENT: f32 = 24_576.0;
 /// Heightfield tiles per axis (`4 × 4` grid).
@@ -62,11 +62,11 @@ pub const IRON_VALLEY_MIN_Z: f32 = -512.0;
 /// Maximum heightfield Z elevation mapped to `u16::MAX`.
 pub const IRON_VALLEY_MAX_Z: f32 = 3_584.0;
 
-const COMMAND_MAP_PATH: &str = "levelshots/iron_valley_cc.tga";
-const GRASS_MAP_PATH: &str = "maps/iron_valley/grass_map.tga";
+const COMMAND_MAP_PATH: &str = "levelshots/ironvalley_cc.tga";
+const GRASS_MAP_PATH: &str = "maps/ironvalley/grass_map.tga";
 
 const IRON_VALLEY_ARENA_SCRIPT: &str = "{\n\
-    map             \"iron_valley\"\n\
+    map             \"ironvalley\"\n\
     longname        \"Iron Valley\"\n\
     type            \"wolfmp wolfsw wolflms\"\n\
     timelimit       45\n\
@@ -115,7 +115,7 @@ pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld
         instances = instances.len(),
         bridges = t.bridges.len(),
         min_road_normal_z = t.min_road_normal_z(),
-        "iron_valley layout"
+        "ironvalley layout"
     );
 
     let prop_glbs = props::load_prop_glbs(pack_dir)?;
@@ -187,7 +187,7 @@ pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld
             orm_ktx2_path: None,
             orm_fallback_path: None,
             surface_flags: 0,
-            uv_world_size: Some(if *name == "iron_valley/gravel" {
+            uv_world_size: Some(if *name == "ironvalley/gravel" {
                 224.0
             } else {
                 256.0
@@ -251,7 +251,7 @@ pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld
         .refresh_manifest_toml()
         .map_err(|e| format!("re-serialize Iron Valley manifest: {e}"))?;
     compiled.extra_files.push((
-        "scripts/iron_valley.arena".to_owned(),
+        "scripts/ironvalley.arena".to_owned(),
         IRON_VALLEY_ARENA_SCRIPT.as_bytes().to_vec(),
     ));
     compiled.extra_files.push((
@@ -317,12 +317,12 @@ fn clear_clutter_around_mg42s(instances: &mut Vec<EgwInstance>, plan: &objective
     if removed > 0 {
         tracing::debug!(
             removed,
-            "iron_valley: cleared clutter from MG42 emplacements"
+            "ironvalley: cleared clutter from MG42 emplacements"
         );
     }
 }
 
-const IRON_VALLEY_GRASS_TOML: &str = include_str!("../../../maps/iron_valley/grass.toml");
+const IRON_VALLEY_GRASS_TOML: &str = include_str!("../../../maps/ironvalley/grass.toml");
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -347,7 +347,7 @@ fn iron_valley_grass_layers(pack_dir: Option<&Path>) -> Result<Vec<EgwGrassLayer
             std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?,
         ),
         None => (
-            "maps/iron_valley/grass.toml".to_owned(),
+            "maps/ironvalley/grass.toml".to_owned(),
             IRON_VALLEY_GRASS_TOML.to_owned(),
         ),
     };
@@ -380,7 +380,7 @@ fn iron_valley_grass_layers(pack_dir: Option<&Path>) -> Result<Vec<EgwGrassLayer
         .collect()
 }
 
-/// Build the `iron_valley.pk3` showcase archive in `out_dir` and return the written path.
+/// Build the `ironvalley.pk3` showcase archive in `out_dir` and return the written path.
 ///
 /// # Errors
 /// Returns [`ModkitError`] if compilation or ZIP packaging fails.

@@ -1,0 +1,32 @@
+# ETGold prop manifest for Iron Valley: fern_clump
+
+[prop]
+map = "ironvalley"
+name = "fern_clump"
+category = "foliage"
+solid = false
+has_lod1 = true
+wind_sway = true
+dimensions_et = [96.0, 96.0, 48.0]
+forward_axis = "+X"
+description = "Dense temperate woodland fern and bracken frond clump with arching green alpha-masked foliage cards radiating from a grounded base at Z=0, non-solid with GPU wind sway."
+
+[[material]]
+slot = "frond_outer"
+source = "vfs"
+vfs_path = "models/foliage/grassfoliage2"
+fallback_srgb = [0.0561, 0.0588, 0.0299]
+roughness = 0.88
+metallic = 0.0
+alpha_mode = "MASK"
+double_sided = true
+
+[[material]]
+slot = "frond_inner"
+source = "vfs"
+vfs_path = "models/foliage/grassfoliage3"
+fallback_srgb = [0.149, 0.156, 0.082]
+roughness = 0.86
+metallic = 0.0
+alpha_mode = "MASK"
+double_sided = true

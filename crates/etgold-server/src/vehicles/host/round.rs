@@ -1548,42 +1548,42 @@ mod tests {
         // Configured `sv_mapRotation` preserves order, sanitizes paths/extensions, deduplicates,
         // and honors `g_excludedMaps`.
         let rot = collect_map_vote_candidates(
-            "maps/Iron_Valley.egw, desert_outpost, ../evil, iron_valley, alpine.bsp",
+            "maps/IronValley.egw, desert_outpost, ../evil, ironvalley, alpine.bsp",
             &["ignored.egw".to_owned()],
             &["ignored.bsp".to_owned()],
             ":desert_outpost:",
         );
-        assert_eq!(rot, vec!["iron_valley", "alpine"]);
+        assert_eq!(rot, vec!["ironvalley", "alpine"]);
 
         // Empty `sv_mapRotation` falls back to sorted, deduplicated VFS `.egw` + `.bsp` listings.
         let vfs = collect_map_vote_candidates(
             "",
-            &["iron_valley.egw".to_owned(), "alpine.egw".to_owned()],
-            &["iron_valley.bsp".to_owned(), "oasis.bsp".to_owned()],
+            &["ironvalley.egw".to_owned(), "alpine.egw".to_owned()],
+            &["ironvalley.bsp".to_owned(), "oasis.bsp".to_owned()],
             "oasis",
         );
-        assert_eq!(vfs, vec!["alpine", "iron_valley"]);
+        assert_eq!(vfs, vec!["alpine", "ironvalley"]);
     }
 
     #[test]
     fn immaplist_imvotetally_wire_format_and_winning_map_tiebreak() {
         let candidates = vec![
-            "iron_valley".to_owned(),
+            "ironvalley".to_owned(),
             "desert_outpost".to_owned(),
             "alpine".to_owned(),
         ];
         let history = vec![
             "desert_outpost".to_owned(),
-            "iron_valley".to_owned(),
+            "ironvalley".to_owned(),
             "desert_outpost".to_owned(),
         ];
         let (list_cmd, included) = build_immaplist_command(&candidates, &history);
         assert_eq!(included, 3);
         // `immaplist <multi> (<bsp> <id> <last> <times>)*`:
-        // desert_outpost was played 1 map ago (twice); iron_valley 2 maps ago (once); alpine never.
+        // desert_outpost was played 1 map ago (twice); ironvalley 2 maps ago (once); alpine never.
         assert_eq!(
             list_cmd,
-            "immaplist 0 iron_valley 0 2 1 desert_outpost 1 1 2 alpine 2 0 0"
+            "immaplist 0 ironvalley 0 2 1 desert_outpost 1 1 2 alpine 2 0 0"
         );
 
         let mut votes = HashMap::new();
@@ -1792,8 +1792,8 @@ mod tests {
         let mut host = NativeVehicleGameHost::new();
         let mut bridge = MockRoundBridge::new();
         bridge.cvar_set("gamestate", &GS_PLAYING.to_string());
-        bridge.cvar_set("mapname", "iron_valley");
-        bridge.cvar_set("sv_mapRotation", "iron_valley desert_outpost alpine");
+        bridge.cvar_set("mapname", "ironvalley");
+        bridge.cvar_set("sv_mapRotation", "ironvalley desert_outpost alpine");
         bridge.cvar_set("g_intermissionTime", "30");
         host.init(1_000, 7, true, &mut bridge).unwrap();
 
@@ -1820,7 +1820,7 @@ mod tests {
         assert!(host.round.in_intermission);
         assert!(has_bcast(
             &bridge,
-            "immaplist 0 iron_valley 0 0 0 desert_outpost 1 0 0 alpine 2 0 0",
+            "immaplist 0 ironvalley 0 0 0 desert_outpost 1 0 0 alpine 2 0 0",
         ));
         assert!(has_bcast(&bridge, "imvotetally 0 2 0 0 0 0"));
 
@@ -1867,7 +1867,7 @@ mod tests {
         let mut host = NativeVehicleGameHost::new();
         let mut bridge = MockRoundBridge::new();
         bridge.cvar_set("gamestate", &GS_PLAYING.to_string());
-        bridge.cvar_set("sv_mapRotation", "iron_valley desert_outpost");
+        bridge.cvar_set("sv_mapRotation", "ironvalley desert_outpost");
         bridge.cvar_set("g_intermissionTime", "10");
         host.init(1_000, 7, true, &mut bridge).unwrap();
         host.client_connect(0, true, false, &mut bridge).unwrap();

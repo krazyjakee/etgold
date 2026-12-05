@@ -525,12 +525,12 @@ mod tests {
             map_names_from_paths(&[
                 "maps/oasis.bsp",
                 "maps/Goldrush.bsp",
-                "maps/iron_valley.egw",
+                "maps/ironvalley.egw",
                 "maps/oasis.bsp"
             ]),
             vec![
                 "goldrush".to_owned(),
-                "iron_valley".to_owned(),
+                "ironvalley".to_owned(),
                 "oasis".to_owned()
             ]
         );
@@ -540,8 +540,8 @@ mod tests {
             vec!["cmpgn_northafrica".to_owned()]
         );
         assert_eq!(
-            sanitize_vote_map_name(" Iron_Valley "),
-            Some("iron_valley".to_owned())
+            sanitize_vote_map_name(" IronValley "),
+            Some("ironvalley".to_owned())
         );
         assert_eq!(sanitize_vote_map_name("../secret"), None);
         assert_eq!(sanitize_vote_map_name("foo bar"), None);

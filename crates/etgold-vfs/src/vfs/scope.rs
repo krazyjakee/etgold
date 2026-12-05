@@ -493,7 +493,7 @@ impl Vfs {
     }
 }
 
-/// Normalizes a map identifier (`"radar"`, `"maps/radar.bsp"`, `"maps/iron_valley.egw"`,
+/// Normalizes a map identifier (`"radar"`, `"maps/radar.bsp"`, `"maps/ironvalley.egw"`,
 /// `"MAPS\\Radar"`) into a canonical lowercase `"maps/<stem>.bsp"` VFS key used for map scoping
 /// (matching both `.bsp` and `.egw` archives), rejecting empty or traversal names.
 fn normalize_map_bsp_path(map_name: &str) -> Option<String> {

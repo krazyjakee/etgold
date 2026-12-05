@@ -53,7 +53,7 @@ pub const DEFAULT_DEDICATED: u8 = 2;
 /// load (plan §2, issue #50).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MapDescriptor {
-    /// Map stem (e.g. `"oasis"`, `"goldrush"`, `"iron_valley"`).
+    /// Map stem (e.g. `"oasis"`, `"goldrush"`, `"ironvalley"`).
     pub name: String,
     /// `true` if the map uses the ETGold World (`.egw`) format instead of IBSP v47 (`.bsp`).
     pub is_egw_world: bool,
@@ -548,7 +548,7 @@ mod tests {
         let classic = MapDescriptor::classic("oasis");
         assert_eq!(classic.required_mode(), EtGoldServerMode::Classic);
 
-        let egw = MapDescriptor::native_world("iron_valley");
+        let egw = MapDescriptor::native_world("ironvalley");
         assert_eq!(egw.required_mode(), EtGoldServerMode::Native);
 
         let mut high_clients = MapDescriptor::classic("oasis");
@@ -583,18 +583,18 @@ mod tests {
         assert!(check_mixed_map_rotation(&classic_only).is_none());
 
         let native_only = vec![
-            MapDescriptor::native_world("iron_valley"),
+            MapDescriptor::native_world("ironvalley"),
             MapDescriptor::native_world("frontline_valley"),
         ];
         assert!(check_mixed_map_rotation(&native_only).is_none());
 
         let mixed = vec![
             MapDescriptor::classic("oasis"),
-            MapDescriptor::native_world("iron_valley"),
+            MapDescriptor::native_world("ironvalley"),
         ];
         let warning = check_mixed_map_rotation(&mixed).expect("mixed rotation should warn");
         assert!(warning.contains("oasis"));
-        assert!(warning.contains("iron_valley"));
+        assert!(warning.contains("ironvalley"));
     }
 
     #[test]

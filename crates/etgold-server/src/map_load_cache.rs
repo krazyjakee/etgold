@@ -392,13 +392,13 @@ mod tests {
         let maps_dir = temp.0.join("etmain/maps");
         fs::create_dir_all(&maps_dir).unwrap();
         fs::write(maps_dir.join("oasis.bsp"), b"IBSP").unwrap();
-        fs::write(maps_dir.join("iron_valley.egw"), b"version = 1\n").unwrap();
+        fs::write(maps_dir.join("ironvalley.egw"), b"version = 1\n").unwrap();
 
         let mut vfs = Vfs::mount(VfsConfig::new(&temp.0, &temp.0, "etmain")).unwrap();
         let cache = DiscoverableMapsCache::new();
 
         let first = cache.get_or_refresh(&vfs);
-        assert!(first.contains("iron_valley"));
+        assert!(first.contains("ironvalley"));
         assert!(first.contains("oasis"));
         assert_eq!(cache.recomputations(), 1);
 

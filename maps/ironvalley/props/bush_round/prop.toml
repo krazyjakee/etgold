@@ -1,0 +1,36 @@
+# ETGold prop manifest for Iron Valley: bush_round
+
+[prop]
+map = "ironvalley"
+name = "bush_round"
+category = "foliage"
+solid = false
+has_lod1 = true
+wind_sway = true
+# Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
+dimensions_et = [128.0, 128.0, 96.0]
+forward_axis = "+X"
+description = "Dense rounded temperate woodland cover shrub with organically varied curved alpha-masked broadleaf foliage cards radiating around a low hidden dark-brown woody twig core, grounded at Z=0 and non-solid so players can hide inside or move through."
+
+[reference]
+backend = "image-generator"
+file = "reference.png"
+
+# Material slots (100% stock/HD VFS-referenced; zero embedded copyrighted textures)
+[[material]]
+slot = "foliage_cards"
+source = "vfs"
+vfs_path = "models/mapobjects/tree_temperate_sd/leaves_temperate2"
+fallback_srgb = [0.0999, 0.1085, 0.0693]
+roughness = 0.88
+metallic = 0.0
+alpha_mode = "MASK"
+double_sided = true
+
+[[material]]
+slot = "interior_twigs"
+source = "vfs"
+vfs_path = "models/mapobjects/tree_temperate_sd/trunk_temperate"
+fallback_srgb = [0.1179, 0.0993, 0.0761]
+roughness = 0.92
+metallic = 0.0

@@ -18,7 +18,7 @@ USAGE:
 ARGS:
     <PACK_DIR>...       Pack directories, each holding a pack.toml and a src/ tree (classic
                         [[model]] or [world] packs), or a built-in ETGold World directory
-                        (maps/iron_valley)
+                        (maps/ironvalley)
 
 OPTIONS:
     -o, --out <PATH>    Output directory (for 'build'), .glb (for 'terrain-preview'), or .egwnav
@@ -547,15 +547,15 @@ mod tests {
     fn parses_bake_nav_command() {
         let basic = os_args(&[
             "bake-nav",
-            "maps/iron_valley",
+            "maps/ironvalley",
             "--out",
-            "iron_valley.egwnav",
+            "ironvalley.egwnav",
         ]);
         assert_eq!(
             parse_args(basic).expect("bake-nav"),
             Some(Command::BakeNav {
-                pack: PathBuf::from("maps/iron_valley"),
-                out: PathBuf::from("iron_valley.egwnav"),
+                pack: PathBuf::from("maps/ironvalley"),
+                out: PathBuf::from("ironvalley.egwnav"),
             })
         );
         let short = os_args(&["bake-nav", "-o", "out.egwnav", "maps/my_world"]);
@@ -574,7 +574,7 @@ mod tests {
                 out: PathBuf::from("out/map.egwnav"),
             })
         );
-        assert!(parse_args(os_args(&["bake-nav", "maps/iron_valley"])).is_err());
+        assert!(parse_args(os_args(&["bake-nav", "maps/ironvalley"])).is_err());
         assert!(parse_args(os_args(&["bake-nav", "--out", "a.egwnav"])).is_err());
         let two = os_args(&["bake-nav", "--out", "a.egwnav", "maps/a", "maps/b"]);
         assert!(parse_args(two).is_err());
