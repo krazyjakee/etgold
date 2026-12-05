@@ -260,6 +260,7 @@ const Q3_CAUSTICS_ENABLED: bool = false;
 
 const Q3_META_IS_DYNAMIC_MODEL: u32 = 1u << 4u;
 const Q3_META_BAKED_METAL: u32 = 1u << 5u;
+const Q3_META_SUBTLE_MICRO_DETAIL: u32 = 1u << 6u;
 
 const Q3_SURF_NEUTRAL: u32 = 0u;
 const Q3_SURF_STONE: u32   = 1u;
@@ -302,6 +303,7 @@ struct Q3EnhancedBindings {
     deluxemap_texture: u32,    // 108
     height_texture: u32,       // 109
     global_scene_texture: u32, // 110
+    detail_atlas_texture: u32, // 111
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
@@ -335,6 +337,8 @@ var q3_deluxemap_texture: texture_2d<f32>;
 var q3_height_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(110)
 var q3_global_scene_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(111)
+var q3_detail_atlas_texture: texture_2d<f32>;
 }
 
 // Shared `64x1` `Rgba16Float` scene-global texture readers (#96). Return safe defaults if only
@@ -1852,73 +1856,179 @@ fn q3_detail_height_grad_2d(p: vec2<f32>, cat: u32, med_w: f32, fine_w: f32) -> 
     return vec3<f32>(h, g.x, g.y);
 }
 
-// #192 / #18 Smooth triplanar world-space procedural micro-detail grain + normal perturbation
-// keyed by surface category. Projects in world space so stretched 2003 UVs (e.g. tree trunks,
-// cliffs, large walls) gain crisp non-stretched grain up close while fading cleanly at distance.
+// Bleed-free tiled detail-atlas sample (`4x2` grid of `256x256` slots, each packing a `224x224`
+// seamless periodic tile inside a `16px` wrapped gutter `[0.0625, 0.9375]`). Uses continuous
+// world-space derivatives (`p_dx`, `p_dy`) before `fract()` so tile boundaries have zero seam
+// artifacts and stay compatible with clamped base samplers.
+fn q3_sample_detail_atlas_2d(
+    p: vec2<f32>,
+    p_dx: vec2<f32>,
+    p_dy: vec2<f32>,
+    cat: u32,
+    freq: f32,
+) -> vec4<f32> {
+@if(BINDLESS)
+    let detail_tex = bindless_textures_2d[q3_indices[q3_slot].detail_atlas_texture];
+@else
+    let detail_tex = q3_detail_atlas_texture;
+@if(BINDLESS)
+    let detail_samp = bindless_samplers_filtering[material_indices[q3_slot].base_color_sampler];
+@else
+    let detail_samp = pbr_bindings::base_color_sampler;
+
+    let local = fract(p * freq);
+    let slot_uv = vec2<f32>(0.0625) + local * 0.875;
+    let col = f32(cat & 3u);
+    let row = f32((cat >> 2u) & 1u);
+    let atlas_uv = vec2<f32>((col + slot_uv.x) * 0.25, (row + slot_uv.y) * 0.50);
+    let grad_scale = vec2<f32>(freq * 0.21875, freq * 0.4375);
+    let raw = textureSampleGrad(detail_tex, detail_samp, atlas_uv, p_dx * grad_scale, p_dy * grad_scale);
+    return raw * 2.0 - vec4<f32>(1.0);
+}
+
+// Dual-octave tiled detail sample returning `vec4(grad_x, grad_y, albedo_delta, rough_delta)`,
+// all strictly zero-mean. Falls back to analytic noise when the detail atlas is unbound.
+fn q3_detail_plane_2d(
+    p: vec2<f32>,
+    p_dx: vec2<f32>,
+    p_dy: vec2<f32>,
+    cat: u32,
+    med_w: f32,
+    fine_w: f32,
+    use_atlas: bool,
+) -> vec4<f32> {
+    if !use_atlas {
+        let d = q3_detail_height_grad_2d(p, cat, med_w, fine_w);
+        return vec4<f32>(d.y, d.z, d.x, d.x);
+    }
+
+    var f0 = 1.0 / 38.0;
+    var f1 = 1.0 / 16.0;
+    var rotate_fine = true;
+    if cat == Q3_SURF_STONE {
+        f0 = 1.0 / 36.0;
+        f1 = 1.0 / 15.0;
+    } else if cat == Q3_SURF_WOOD {
+        f0 = 1.0 / 40.0;
+        f1 = 1.0 / 17.0;
+        rotate_fine = false;
+    } else if cat == Q3_SURF_DIRT {
+        f0 = 1.0 / 36.0;
+        f1 = 1.0 / 14.0;
+    } else if cat == Q3_SURF_SNOW {
+        f0 = 1.0 / 44.0;
+        f1 = 1.0 / 18.0;
+    } else if cat == Q3_SURF_METAL {
+        f0 = 1.0 / 34.0;
+        f1 = 1.0 / 14.0;
+        rotate_fine = false;
+    } else if cat == Q3_SURF_CLOTH {
+        f0 = 1.0 / 22.0;
+        f1 = 1.0 / 10.0;
+        rotate_fine = false;
+    }
+
+    let w0 = 0.36 + 0.64 * med_w;
+    var acc = q3_sample_detail_atlas_2d(p, p_dx, p_dy, cat, f0) * w0;
+    if fine_w > 0.01 {
+        let w1 = 0.68 * fine_w;
+        if rotate_fine {
+            // Rotate fine octave by ~36.87 deg `(0.8, 0.6; -0.6, 0.8)` to hide macro tiling while
+            // mapping its tangent slope back into the unrotated plane basis.
+            let p_rot = vec2<f32>(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8) + vec2<f32>(13.7, 29.3);
+            let dx_rot = vec2<f32>(p_dx.x * 0.8 - p_dx.y * 0.6, p_dx.x * 0.6 + p_dx.y * 0.8);
+            let dy_rot = vec2<f32>(p_dy.x * 0.8 - p_dy.y * 0.6, p_dy.x * 0.6 + p_dy.y * 0.8);
+            let s1 = q3_sample_detail_atlas_2d(p_rot, dx_rot, dy_rot, cat, f1) * w1;
+            let g1 = vec2<f32>(s1.x * 0.8 + s1.y * 0.6, -s1.x * 0.6 + s1.y * 0.8);
+            acc += vec4<f32>(g1.x, g1.y, s1.z, s1.w);
+        } else {
+            let s1 = q3_sample_detail_atlas_2d(p + vec2<f32>(11.3, 19.7), p_dx, p_dy, cat, f1) * w1;
+            acc += s1;
+        }
+    }
+    return acc;
+}
+
+// #192 / #18 Smooth triplanar world-space micro-detail grain + normal perturbation keyed by
+// surface category. Projects the shared zero-mean tiled detail atlas in world space so stretched
+// 2003 UVs and close-range masonry/timber walls gain crisp non-stretched surface relief without
+// shifting original map colors or shimmering at distance.
 fn q3_micro_detail(
     world_pos: vec3<f32>,
+    world_dx: vec3<f32>,
+    world_dy: vec3<f32>,
     n: vec3<f32>,
     cat: u32,
     med_w: f32,
     fine_w: f32,
 ) -> Q3MicroDetail {
+@if(BINDLESS)
+    let detail_tex = bindless_textures_2d[q3_indices[q3_slot].detail_atlas_texture];
+@else
+    let detail_tex = q3_detail_atlas_texture;
+    let use_atlas = textureDimensions(detail_tex).x >= 256u;
+
     let an = max(abs(n), vec3<f32>(1e-4));
     let an2 = an * an;
     let tw_raw = an2 * an2 * an2;
     let tw = tw_raw / max(tw_raw.x + tw_raw.y + tw_raw.z, 1e-5);
 
     var amp_n = 0.62;
-    var amp_a = 0.60;
+    var amp_a = 0.24;
     var amp_r = 0.16;
     if cat == Q3_SURF_WOOD {
-        amp_n = 0.95;
-        amp_a = 1.15;
-        amp_r = 0.20;
-    } else if cat == Q3_SURF_STONE {
-        amp_n = 0.85;
-        amp_a = 0.85;
-        amp_r = 0.18;
-    } else if cat == Q3_SURF_DIRT {
-        amp_n = 0.80;
-        amp_a = 0.85;
-        amp_r = 0.18;
-    } else if cat == Q3_SURF_SNOW {
-        amp_n = 0.68;
+        amp_n = 0.92;
         amp_a = 0.34;
         amp_r = 0.20;
-    } else if cat == Q3_SURF_METAL {
-        amp_n = 0.48;
-        amp_a = 0.42;
+    } else if cat == Q3_SURF_STONE {
+        amp_n = 0.90;
+        amp_a = 0.30;
+        amp_r = 0.20;
+    } else if cat == Q3_SURF_DIRT {
+        amp_n = 0.85;
+        amp_a = 0.32;
+        amp_r = 0.18;
+    } else if cat == Q3_SURF_SNOW {
+        amp_n = 0.72;
+        amp_a = 0.16;
         amp_r = 0.22;
+    } else if cat == Q3_SURF_METAL {
+        amp_n = 0.52;
+        amp_a = 0.18;
+        amp_r = 0.24;
     } else if cat == Q3_SURF_CLOTH {
-        amp_n = 0.45;
-        amp_a = 0.46;
+        amp_n = 0.50;
+        amp_a = 0.20;
         amp_r = 0.16;
     }
 
-    var h_acc = 0.0;
+    var a_acc = 0.0;
+    var r_acc = 0.0;
     var n_acc = vec3<f32>(0.0);
 
     // Y-dominant (XZ floor / slope)
     if tw.y > 0.02 {
-        let d = q3_detail_height_grad_2d(world_pos.xz, cat, med_w, fine_w);
+        let d = q3_detail_plane_2d(world_pos.xz, world_dx.xz, world_dy.xz, cat, med_w, fine_w, use_atlas);
         let sy = select(-1.0, 1.0, n.y >= 0.0);
-        h_acc += d.x * tw.y;
-        n_acc += vec3<f32>(-d.y * sy, 0.0, -d.z * sy) * tw.y;
+        a_acc += d.z * tw.y;
+        r_acc += d.w * tw.y;
+        n_acc += vec3<f32>(-d.x * sy, 0.0, -d.y * sy) * tw.y;
     }
     // X-dominant (ZY vertical wall / trunk side; .y = world vertical)
     if tw.x > 0.02 {
-        let d = q3_detail_height_grad_2d(world_pos.zy, cat, med_w, fine_w);
+        let d = q3_detail_plane_2d(world_pos.zy, world_dx.zy, world_dy.zy, cat, med_w, fine_w, use_atlas);
         let sx = select(-1.0, 1.0, n.x >= 0.0);
-        h_acc += d.x * tw.x;
-        n_acc += vec3<f32>(0.0, -d.z * sx, -d.y * sx) * tw.x;
+        a_acc += d.z * tw.x;
+        r_acc += d.w * tw.x;
+        n_acc += vec3<f32>(0.0, -d.y * sx, -d.x * sx) * tw.x;
     }
     // Z-dominant (XY vertical wall / trunk side; .y = world vertical)
     if tw.z > 0.02 {
-        let d = q3_detail_height_grad_2d(world_pos.xy, cat, med_w, fine_w);
+        let d = q3_detail_plane_2d(world_pos.xy, world_dx.xy, world_dy.xy, cat, med_w, fine_w, use_atlas);
         let sz = select(-1.0, 1.0, n.z >= 0.0);
-        h_acc += d.x * tw.z;
-        n_acc += vec3<f32>(-d.y * sz, -d.z * sz, 0.0) * tw.z;
+        a_acc += d.z * tw.z;
+        r_acc += d.w * tw.z;
+        n_acc += vec3<f32>(-d.x * sz, -d.y * sz, 0.0) * tw.z;
     }
 
     // Project gradient onto the surface tangent plane and bound slope spikes on sharp ridges.
@@ -1928,7 +2038,7 @@ fn q3_micro_detail(
         n_acc *= 1.25 / n_len;
     }
 
-    return Q3MicroDetail(n_acc * amp_n, h_acc * amp_r, h_acc * amp_a);
+    return Q3MicroDetail(n_acc * amp_n, r_acc * amp_r, a_acc * amp_a);
 }
 
 // #194 Single rotated grid layer for concentric raindrop ripples in world XZ space.
@@ -2610,7 +2720,9 @@ fn fragment(
     }
     // World-space pixel footprint evaluated in uniform control flow before any `discard`
     // (`naga` uniformity requirement for `dpdx`/`dpdy` on `MAY_DISCARD` permutations).
-    let world_px = max(length(dpdx(in.world_position.xyz)), length(dpdy(in.world_position.xyz)));
+    let world_dx = dpdx(in.world_position.xyz);
+    let world_dy = dpdy(in.world_position.xyz);
+    let world_px = max(length(world_dx), length(world_dy));
 
     // BSP vertex colours are consumed here according to the Q3 stage semantics instead of
     // StandardMaterial's unconditional albedo multiply.
@@ -3009,10 +3121,13 @@ fn fragment(
                 vec3<f32>(0.0, 1.0, 0.0),
             );
             let ndotv_fade = smoothstep(0.10, 0.42, abs(dot(pbr_input.N, view_dir)));
-            let dist_fade = base_fade * ndotv_fade * (*q3).exp_params.x;
+            let arch_scale = select(1.0, 0.58, ((*q3).exp_info.z & Q3_META_SUBTLE_MICRO_DETAIL) != 0u);
+            let dist_fade = base_fade * ndotv_fade * (*q3).exp_params.x * arch_scale;
             if dist_fade > 0.005 {
                 let md = q3_micro_detail(
                     in.world_position.xyz,
+                    world_dx,
+                    world_dy,
                     pbr_input.N,
                     (*q3).exp_info.y,
                     med_fade,
@@ -3020,13 +3135,14 @@ fn fragment(
                 );
                 var micro_gain = 1.0 + md.albedo_delta * dist_fade;
                 if is_pbr_lit {
-                    // Never inject procedural normal noise into glossy or metallic specular
-                    // reflections; let the diffuse-derived 1K normal map lead and add subtle
-                    // micro-relief only on rough matte organic surfaces.
-                    let matte_n = smoothstep(0.48, 0.80, pbr_input.material.perceptual_roughness)
+                    // Never inject detail normal perturbation into glossy or bare-metal specular
+                    // reflections; let the diffuse-derived/authored normal map lead and layer
+                    // fine micro-relief cleanly on matte & satin stone, brick, concrete, wood,
+                    // dirt, and snow surfaces.
+                    let matte_n = smoothstep(0.35, 0.72, pbr_input.material.perceptual_roughness)
                         * (1.0 - clamp(pbr_input.material.metallic, 0.0, 1.0));
                     pbr_input.N = q3_safe_normalize(
-                        pbr_input.N + md.normal_delta * (dist_fade * matte_n * 0.65),
+                        pbr_input.N + md.normal_delta * (dist_fade * matte_n * 0.72),
                         pbr_input.N,
                     );
                     pbr_input.material.perceptual_roughness = clamp(
@@ -3909,6 +4025,25 @@ fn fragment(
                 ) * (base_spec_occ * spec_boost);
             }
         }
+    } else if is_pbr_lit
+        && ((*q3).flags & (Q3_FLAG_HAS_LIGHTMAP | Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS | Q3_FLAG_FULLBRIGHT | Q3_FLAG_VERTEX_LIGHT)) == Q3_FLAG_HAS_LIGHTMAP
+    {
+        // Zero-flat-shift hemisphere normal relief when deluxemaps are inactive: lets base normal
+        // maps and close-up tiled detail normals sculpt bricks, masonry, and wood inside bunkers
+        // and baked shadows while keeping flat surfaces and average brightness/color untouched.
+        let n_geom = q3_safe_normalize(pbr_input.world_normal, vec3<f32>(0.0, 1.0, 0.0));
+        let n_detail = q3_safe_normalize(pbr_input.N, n_geom);
+        let hemi_dir = select(
+            vec3<f32>(0.22, 0.94, 0.26),
+            q3_safe_normalize(
+                (*q3).exp_sun_dir.xyz * 0.45 + vec3<f32>(0.15, 0.85, 0.18),
+                vec3<f32>(0.0, 1.0, 0.0),
+            ),
+            (*q3).exp_sun_dir.w > 0.5,
+        );
+        let hemi_diff = dot(n_detail, hemi_dir) - dot(n_geom, hemi_dir);
+        let hemi_mod = clamp(1.0 + hemi_diff * 0.48, 0.74, 1.26);
+        pbr_input.lightmap_light *= hemi_mod;
     }
 }
 

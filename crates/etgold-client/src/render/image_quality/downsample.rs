@@ -93,11 +93,18 @@ pub const fn streaming_base_dim_for_budget_mb(budget_mb: u32) -> u32 {
 
 /// Maximum procedural PBR map dimension (`_n` / `_orm` / `_h`) for a VRAM budget in MiB.
 ///
-/// Tight VRAM budgets (`<= 256 MiB`) scale procedural PBR maps down to `256px` (4× lower VRAM);
-/// higher budgets keep the `512px` ceiling.
+/// Tight VRAM budgets (`<= 256 MiB`) scale procedural PBR maps down to `256px` (4× lower VRAM),
+/// mid budgets (`< 1024 MiB`) use `512px`, and generous budgets (`>= 1024 MiB`) preserve `1024px`
+/// so HD diffuse textures keep crisp close-range normal relief.
 #[must_use]
 pub const fn procedural_pbr_max_dim_for_budget_mb(budget_mb: u32) -> u32 {
-    if budget_mb <= 256 { 256 } else { 512 }
+    if budget_mb <= 256 {
+        256
+    } else if budget_mb < 1024 {
+        512
+    } else {
+        1024
+    }
 }
 
 /// Number of top mip levels to slice off a `(width × height)` HD texture so its distant resident

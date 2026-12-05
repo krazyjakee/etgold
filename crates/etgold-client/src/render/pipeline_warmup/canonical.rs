@@ -24,8 +24,8 @@ use crate::render::fog::inert_distance_fog;
 use crate::render::light_beams::LightBeamMaterial;
 use crate::render::lighting::SUN_SHADOW_CASTER_LAYER;
 use crate::render::material::{
-    Q3_EXP_POM, Q3_FLAG_IS_WATER, Q3_GLOBAL_SCENE_TEXTURE_HANDLE, Q3EnhancedExtension,
-    Q3EnhancedMaterial, Q3EnhancedUniform,
+    Q3_DETAIL_ATLAS_TEXTURE_HANDLE, Q3_EXP_POM, Q3_FLAG_IS_WATER, Q3_GLOBAL_SCENE_TEXTURE_HANDLE,
+    Q3EnhancedExtension, Q3EnhancedMaterial, Q3EnhancedUniform,
 };
 use crate::render::multiview::MultiviewCamera;
 use crate::render::occlusion::WorldViewOcclusion;
@@ -165,6 +165,7 @@ fn build_canonical_q3_specs(
                 deluxemap_texture: None,
                 height_texture: with_pbr.then(|| height.clone()),
                 global_scene_texture: Some(Q3_GLOBAL_SCENE_TEXTURE_HANDLE),
+                detail_atlas_texture: Some(Q3_DETAIL_ATLAS_TEXTURE_HANDLE),
             },
         }
     };

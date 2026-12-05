@@ -2013,7 +2013,10 @@ fn wgsl_mirrors_new_flags_and_uniform_tail() {
     assert!(Q3_ENHANCED_SHADER_SOURCE.contains("struct Q3FogVolume {"));
     assert!(Q3_ENHANCED_SHADER_SOURCE.contains("stage_ext: array<Q3StageExt, 4>,"));
     assert!(Q3_ENHANCED_SHADER_SOURCE.contains("global_scene_texture: u32,"));
+    assert!(Q3_ENHANCED_SHADER_SOURCE.contains("detail_atlas_texture: u32,"));
     assert!(Q3_ENHANCED_SHADER_SOURCE.contains("@binding(110)"));
+    assert!(Q3_ENHANCED_SHADER_SOURCE.contains("@binding(111)"));
+    assert!(Q3_ENHANCED_SHADER_SOURCE.contains("fn q3_sample_detail_atlas_2d("));
     assert!(Q3_ENHANCED_SHADER_SOURCE.contains("fn q3_scene_header0()"));
     assert!(Q3_ENHANCED_SHADER_SOURCE.contains("fn q3_scene_fog_volume("));
     // View-global fog volumes no longer bloat per-material `Q3EnhancedUniform` (#96).
@@ -2871,6 +2874,10 @@ fn shared_scene_texture_round_trips_view_global_state_and_fog_volumes() {
     assert_eq!(
         Q3EnhancedExtension::default().global_scene_texture,
         Some(Q3_GLOBAL_SCENE_TEXTURE_HANDLE)
+    );
+    assert_eq!(
+        Q3EnhancedExtension::default().detail_atlas_texture,
+        Some(Q3_DETAIL_ATLAS_TEXTURE_HANDLE)
     );
 
     let vol = Q3FogVolumeUniform {

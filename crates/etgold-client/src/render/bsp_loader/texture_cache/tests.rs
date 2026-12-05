@@ -109,7 +109,8 @@ fn procedural_pbr_scales_max_dim_on_low_budget_and_tracks_vram_and_toksvig() {
         Rgba([v, v, v, 255])
     });
 
-    // High budget (512 MiB) -> procedural PBR keeps 512px max dim.
+    // Tiered procedural PBR caps: 256px (<= 256 MiB), 512px (512 MiB), 1024px (>= 1024 MiB).
+    assert_eq!(procedural_pbr_max_dim_for_budget_mb(1024), 1024);
     assert_eq!(procedural_pbr_max_dim_for_budget_mb(512), 512);
     assert_eq!(procedural_pbr_max_dim_for_budget_mb(256), 256);
 

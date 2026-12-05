@@ -27,7 +27,7 @@ pub const RENDER_CVAR_DEFAULTS: &[(&str, &str)] = &[
     ("r_picmip", "0"),
     ("r_textureMode", "GL_LINEAR_MIPMAP_LINEAR"),
     ("r_ext_texture_filter_anisotropic", "1"),
-    ("r_ext_max_anisotropy", "8"),
+    ("r_ext_max_anisotropy", "16"),
     ("r_gamma", "1.3"),
     ("r_intensity", "1"),
     ("r_mapOverBrightBits", "2"),
@@ -142,7 +142,7 @@ impl Default for TextureQuality {
         Self {
             picmip: 0,
             filter: TextureFilterMode::LinearMipmapLinear,
-            anisotropy: 8,
+            anisotropy: 16,
         }
     }
 }
@@ -468,7 +468,7 @@ impl RenderCvarState {
                 .unwrap_or(default)
         };
         let anisotropic = i("r_ext_texture_filter_anisotropic", 1) != 0;
-        let max_aniso = i("r_ext_max_anisotropy", 8).clamp(1, i32::from(MAX_ANISOTROPY)) as u16;
+        let max_aniso = i("r_ext_max_anisotropy", 16).clamp(1, i32::from(MAX_ANISOTROPY)) as u16;
         Self {
             texture: TextureQuality {
                 picmip: i("r_picmip", 0).clamp(0, 3) as u32,

@@ -204,6 +204,7 @@ impl Plugin for EtRenderPlugin {
         // Register the embedded WESL/WGSL shaders into Assets<Shader>.
         register_core_render_shaders(app);
         material::register_q3_global_scene_texture(app);
+        material::register_q3_detail_atlas_texture(app);
 
         #[cfg(feature = "dev-hot-reload")]
         app.add_plugins(shader_reload::ShaderHotReloadPlugin);

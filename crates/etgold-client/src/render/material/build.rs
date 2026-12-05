@@ -495,6 +495,14 @@ pub fn compute_exp_meta_flags(
                 || lower.contains("gravel")
                 || lower.contains("terrain")
                 || lower.contains("stone")));
+    let is_arch_micro_surface = matches!(cat, Q3_SURF_STONE | Q3_SURF_WOOD)
+        && !lower.contains("door")
+        && !lower.contains("window")
+        && !lower.contains("frame")
+        && !lower.contains("panel")
+        && !lower.contains("grate")
+        && !lower.contains("vent")
+        && !lower.contains("shutter");
     let is_crafted_feature = cat == Q3_SURF_METAL
         || cat == Q3_SURF_CLOTH
         || cat == Q3_SURF_NEUTRAL
@@ -512,19 +520,20 @@ pub fn compute_exp_meta_flags(
         || lower.contains("tile")
         || lower.contains("shutter");
 
-    // #192 / #18 World-space triplanar close-up micro-detail: strictly limited to natural organic
-    // surfaces (bark/trunks, rocks/cliffs, snow, dirt/terrain) where 2003 map UVs stretch heavily
-    // up close. Crafted/architectural surfaces (metal doors, hinges, wood trim/beams/crates,
-    // bricks, panels, cloth) rely exclusively on their HD diffuse and diffuse-derived 1K normal
-    // maps so generic procedural noise never cuts across authored hinges, bolts, or planks.
-    if !hint.is_water
-        && !hint.is_glass
-        && !shader.is_sky()
-        && !is_sign_or_decal
-        && !is_crafted_feature
-        && (is_organic_bark || is_natural_terrain)
-    {
-        meta |= Q3_META_ALLOW_MICRO_DETAIL;
+    // #192 / #18 World-space triplanar close-up micro-detail (zero-mean tiled detail atlas):
+    // - Natural organic surfaces (bark/trunks, rocks/cliffs, snow, dirt/terrain) receive full
+    //   triplanar micro-detail where 2003 map UVs stretch heavily up close.
+    // - Architectural stone, concrete, brick, and wood surfaces receive calibrated subtle tactile
+    //   grain (`Q3_META_SUBTLE_MICRO_DETAIL`) so close-up walls feel physical without obscuring
+    //   authored mortar/plank seams or shifting original colors.
+    // - Crafted metal, doors, windows, grates, frames, panels, signs, and decals stay excluded so
+    //   authored hinges, bolts, and typography stay razor-clean.
+    if !hint.is_water && !hint.is_glass && !shader.is_sky() && !is_sign_or_decal {
+        if !is_crafted_feature && (is_organic_bark || is_natural_terrain) {
+            meta |= Q3_META_ALLOW_MICRO_DETAIL;
+        } else if is_arch_micro_surface {
+            meta |= Q3_META_ALLOW_MICRO_DETAIL | Q3_META_SUBTLE_MICRO_DETAIL;
+        }
     }
 
     // #193 POM: strictly opaque, static, non-deformed, non-scrolling architectural surfaces.
@@ -853,6 +862,7 @@ pub fn build_q3_enhanced_material_with_pbr(
         deluxemap_texture: None,
         height_texture: inputs.height_texture,
         global_scene_texture: Some(Q3_GLOBAL_SCENE_TEXTURE_HANDLE),
+        detail_atlas_texture: Some(Q3_DETAIL_ATLAS_TEXTURE_HANDLE),
     };
 
     ExtendedMaterial { base, extension }
