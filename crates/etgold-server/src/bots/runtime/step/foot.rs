@@ -874,7 +874,9 @@ impl BotRuntime {
         let Some(brain) = self.brains.get_mut(&slot) else {
             return false;
         };
-        if ctx.level_time_ms.saturating_sub(brain.last_proactive_wall_ms)
+        if ctx
+            .level_time_ms
+            .saturating_sub(brain.last_proactive_wall_ms)
             < PROACTIVE_WALL_PROBE_INTERVAL_MS
             || ctx.level_time_ms.saturating_sub(brain.last_detour_ms) < WALL_DETOUR_INTERVAL_MS
         {

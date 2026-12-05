@@ -4,10 +4,10 @@ use etgold_net::{EF_VEHICLE_SEATED, MAX_PS_EVENTS, angle2short, buttons, short2a
 use etgold_physics::bg_classes;
 use etgold_physics::weapon::{ANIM_TOGGLEBIT, WEAP_RAISE};
 use etgold_physics::{
-    Buttons, CONTENTS_BODY, CollisionWorld, CollisionWorldPmoveAdapter, ENTITYNUM_NONE, EntityFlags,
-    MASK_PLAYERSOLID, PmFlags, PmType, PmoveInput, STAND_MAXS, STAND_MINS, STAT_HEALTH, SeatRole,
-    VehicleMoveInput, WButtons, WeaponState, normalize_deg_360, owns_weapon, pmove,
-    shortest_deg_delta, vehicle_seat_world_transform_with_spec, vmove_with_spec,
+    Buttons, CONTENTS_BODY, CollisionWorld, CollisionWorldPmoveAdapter, ENTITYNUM_NONE,
+    EntityFlags, MASK_PLAYERSOLID, PmFlags, PmType, PmoveInput, STAND_MAXS, STAND_MINS,
+    STAT_HEALTH, SeatRole, VehicleMoveInput, WButtons, WeaponState, normalize_deg_360, owns_weapon,
+    pmove, shortest_deg_delta, vehicle_seat_world_transform_with_spec, vmove_with_spec,
 };
 use glam::Vec3;
 
