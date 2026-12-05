@@ -36,10 +36,14 @@ import bevy_pbr::prepass::io::FragmentOutput;
 import bevy_pbr::deferred::functions::deferred_output;
 @if(!PREPASS_PIPELINE)
 import bevy_pbr::render::{
+    clustered_forward as clustering,
     forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
+    mesh_view_bindings::clustered_lights,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
     pbr_types::{STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT, STANDARD_MATERIAL_FLAGS_UNLIT_BIT},
 };
+@if(!PREPASS_PIPELINE)
+import bevy_pbr::render::mesh_view_bindings::lights;
 @if(!PREPASS_PIPELINE && DISTANCE_FOG)
 import bevy_pbr::render::mesh_view_bindings::fog;
 
@@ -62,6 +66,11 @@ struct EgwTerrainUniform {
 // Mirrors `EGW_TERRAIN_COARSE_RAMP_START` / `_END` in `terrain_material.rs` (change both).
 const EGW_COARSE_RAMP_START: f32 = 192.0;
 const EGW_COARSE_RAMP_END: f32 = 2048.0;
+
+// Bit 8 of the packed `info.w` mask: light the terrain with `egw_classic_lighting` instead of
+// Bevy's full PBR lighting. Mirrors `EGW_TERRAIN_CLASSIC_LIGHTING_FLAG` in `terrain_material.rs`.
+const EGW_CLASSIC_LIGHTING_BIT: u32 = 256u;
+const EGW_PI: f32 = 3.14159265358979;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
 var<uniform> egw_terrain: EgwTerrainUniform;
@@ -547,7 +556,22 @@ fn fragment(
 } @else {
     var out: FragmentOutput;
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
-        out.color = apply_pbr_lighting(pbr_input);
+        if (pbr_bits & EGW_CLASSIC_LIGHTING_BIT) != 0u {
+            out.color = egw_classic_lighting(
+                pbr_input.material.base_color,
+                pbr_input.material.metallic,
+                pbr_input.material.perceptual_roughness,
+                pbr_input.material.reflectance,
+                pbr_input.diffuse_occlusion,
+                pbr_input.N,
+                pbr_input.V,
+                pbr_input.world_position,
+                pbr_input.frag_coord.xy,
+                pbr_input.is_orthographic,
+            );
+        } else {
+            out.color = apply_pbr_lighting(pbr_input);
+        }
     } else {
         out.color = pbr_input.material.base_color;
     }
@@ -560,6 +584,107 @@ fn fragment(
     return out;
 }
 }
+}
+
+// Classic preset lighting (`EGW_CLASSIC_LIGHTING_BIT`): the diffuse and ambient terms of Bevy's
+// `apply_pbr_lighting` for an unshadowed scene, without its specular lobes, shadow sampling and
+// light-probe paths. Classic never has sun shadows, environment maps or SSAO when this bit is set
+// (`sync_egw_terrain_preset_system`), so what is dropped is the sun / dynamic-light specular only.
+//
+// - Sun: Burley diffuse exactly as `pbr_lighting::directional_light` evaluates it.
+// - Ambient: `pbr_ambient::ambient_light` (diffuse + rough specular `EnvBRDFApprox`).
+// - Dynamic lights (muzzle flashes, explosions, wreck fires): clustered point lights with
+//   Lambert diffuse and Bevy's range falloff, like `q3_enhanced.wgsl::q3_classic_point_lights`.
+@if(!PREPASS_PIPELINE)
+fn egw_classic_lighting(
+    base_color: vec4<f32>,
+    metallic: f32,
+    perceptual_roughness: f32,
+    reflectance: vec3<f32>,
+    occlusion: vec3<f32>,
+    n: vec3<f32>,
+    v: vec3<f32>,
+    world_pos: vec4<f32>,
+    frag_xy: vec2<f32>,
+    is_orthographic: bool,
+) -> vec4<f32> {
+    let diffuse_color = base_color.rgb * (1.0 - metallic);
+    let f0 = mix(0.16 * reflectance * reflectance, base_color.rgb, metallic);
+    let n_dot_v = max(dot(n, v), 0.0001);
+    let rough_p = clamp(perceptual_roughness, 0.089, 1.0);
+    let roughness = rough_p * rough_p;
+
+    // Directional lights: Burley diffuse (`Fd_Burley`), no shadow term.
+    var direct = vec3<f32>(0.0);
+    let v_fall = 1.0 - n_dot_v;
+    let v_fall2 = v_fall * v_fall;
+    let v_fall5 = v_fall2 * v_fall2 * v_fall;
+    let n_directional = lights.n_directional_lights;
+    for (var i: u32 = 0u; i < n_directional; i = i + 1u) {
+        let l = lights.directional_lights[i].direction_to_light;
+        let n_dot_l = saturate(dot(n, l));
+        if n_dot_l <= 0.0 {
+            continue;
+        }
+        let h_raw = l + v;
+        let h = h_raw * inverseSqrt(max(dot(h_raw, h_raw), 1e-8));
+        let l_dot_h = saturate(dot(l, h));
+        let f90 = 0.5 + 2.0 * roughness * l_dot_h * l_dot_h;
+        let l_fall = 1.0 - n_dot_l;
+        let l_fall2 = l_fall * l_fall;
+        let l_fall5 = l_fall2 * l_fall2 * l_fall;
+        let light_scatter = 1.0 + (f90 - 1.0) * l_fall5;
+        let view_scatter = 1.0 + (f90 - 1.0) * v_fall5;
+        let fd = light_scatter * view_scatter / EGW_PI;
+        direct += diffuse_color * fd * lights.directional_lights[i].color.rgb * n_dot_l;
+    }
+
+    // Clustered dynamic point lights: Lambert diffuse with Bevy's smooth range falloff.
+    let view_z = dot(vec4<f32>(
+        view.view_from_world[0].z,
+        view.view_from_world[1].z,
+        view.view_from_world[2].z,
+        view.view_from_world[3].z,
+    ), world_pos);
+    let cluster_index = clustering::view_fragment_cluster_index(frag_xy, view_z, is_orthographic);
+    let ranges = clustering::unpack_clusterable_object_index_ranges(cluster_index);
+    for (
+        var j: u32 = ranges.first_point_light_index_offset;
+        j < ranges.first_spot_light_index_offset;
+        j = j + 1u
+    ) {
+        let light_id = clustering::get_clusterable_object_id(j);
+        let light = clustered_lights.data[light_id];
+        let to_light = light.position_radius.xyz - world_pos.xyz;
+        let dist_sq = dot(to_light, to_light);
+        let range_factor = dist_sq * light.color_inverse_square_range.w;
+        if range_factor >= 1.0 {
+            continue;
+        }
+        let smooth_falloff = saturate(1.0 - range_factor * range_factor);
+        let atten = (smooth_falloff * smooth_falloff) / max(dist_sq, 0.0001);
+        let l_dir = to_light * inverseSqrt(max(dist_sq, 1e-6));
+        let point_n_dot_l = max(dot(n, l_dir), 0.0);
+        direct += diffuse_color
+            * light.color_inverse_square_range.rgb
+            * (atten * point_n_dot_l / EGW_PI);
+    }
+
+    // Ambient: `EnvBRDFApprox(diffuse, F_AB(1.0, NdotV))` is the constant scale / bias below;
+    // the specular term uses the same polynomial `F_AB` at the surface roughness.
+    let diffuse_ambient = diffuse_color * 0.4524 + vec3<f32>(0.00005);
+    let c0 = vec4<f32>(-1.0, -0.0275, -0.572, 0.022);
+    let c1 = vec4<f32>(1.0, 0.0425, 1.04, -0.04);
+    let r = perceptual_roughness * c0 + c1;
+    let a004 = min(r.x * r.x, exp2(-9.28 * n_dot_v)) * r.x + r.y;
+    let f_ab = max(vec2<f32>(-1.04, 1.04) * a004 + r.zw, vec2<f32>(0.00005));
+    let specular_ambient = f0 * f_ab.x + vec3<f32>(f_ab.y);
+    let specular_occlusion = saturate(dot(f0, vec3<f32>(50.0 * 0.33)));
+    let ambient = (diffuse_ambient + specular_ambient * specular_occlusion)
+        * lights.ambient_color.rgb
+        * occlusion;
+
+    return vec4<f32>(view.exposure * (direct + ambient), base_color.a);
 }
 
 @if(!PREPASS_PIPELINE && DISTANCE_FOG)

@@ -8,9 +8,22 @@ use crate::render::characters::rig_mesh;
 use crate::render::characters::seated_pose::apply_seated_pose;
 use crate::render::ragdoll::RagdollQuality;
 
-/// Minimum dirty rigs in one frame before fanning out `.mdx` pose evaluation and CPU-fallback
-/// skinning across worker threads via `std::thread::scope`.
-const PARALLEL_POSE_EVAL_THRESHOLD: usize = 4;
+/// Minimum dirty rigs in one frame before fanning out bone-palette-only `.mdx` pose evaluation
+/// across worker threads via `std::thread::scope`.
+///
+/// Evaluating one GPU-skinned rig is a few dozen bone concatenations, far cheaper than creating
+/// and joining an OS thread, so small batches (any ordinary firefight) stay on the calling
+/// thread: at the old threshold of 4 every frame with four moving players nearby spawned up to
+/// four threads, on top of the main, render, task-pool and audio threads.
+const PARALLEL_POSE_EVAL_THRESHOLD: usize = 16;
+
+/// Minimum dirty rigs before fanning out when any of them needs CPU-fallback skinning (per-vertex
+/// work that does repay a worker thread).
+const PARALLEL_CPU_SKIN_THRESHOLD: usize = 4;
+
+/// Logical CPU count at or below which bone-palette-only evaluation never fans out: on a 2C/4T
+/// machine the extra threads only preempt the render thread.
+const SERIAL_POSE_EVAL_MAX_CORES: usize = 4;
 
 /// Maximum worker threads used for parallel skeletal pose evaluation per frame.
 const MAX_POSE_EVAL_WORKERS: usize = 4;
@@ -107,13 +120,22 @@ fn run_pose_eval_job(job: &mut PoseEvalJob) {
 }
 
 /// Evaluates `jobs` serially for small batches and across up to [`MAX_POSE_EVAL_WORKERS`] scoped
-/// worker threads when `jobs.len() >= PARALLEL_POSE_EVAL_THRESHOLD`.
+/// worker threads for large ones ([`PARALLEL_POSE_EVAL_THRESHOLD`] rigs, or
+/// [`PARALLEL_CPU_SKIN_THRESHOLD`] when CPU-fallback skinning is involved).
 pub(in crate::render::characters) fn evaluate_pose_jobs(jobs: &mut [PoseEvalJob]) {
-    let workers = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .min(MAX_POSE_EVAL_WORKERS)
-        .min(jobs.len());
-    if jobs.len() < PARALLEL_POSE_EVAL_THRESHOLD || workers <= 1 {
+    let cores = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get);
+    let workers = cores.min(MAX_POSE_EVAL_WORKERS).min(jobs.len());
+    let cpu_skinning = jobs.iter().any(|job| !job.cpu_surface_indices.is_empty());
+    let threshold = if cpu_skinning {
+        PARALLEL_CPU_SKIN_THRESHOLD
+    } else {
+        PARALLEL_POSE_EVAL_THRESHOLD
+    };
+    let serial = jobs.len() < threshold
+        || workers <= 1
+        || (!cpu_skinning && cores <= SERIAL_POSE_EVAL_MAX_CORES);
+    if serial {
         for job in jobs {
             run_pose_eval_job(job);
         }

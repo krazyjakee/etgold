@@ -58,6 +58,29 @@ pub const EGW_TERRAIN_HORIZON_SHADOW_START: f32 = 3_500.0;
 /// Strength (`0..1`) of baked far terrain horizon self-shadowing (#139).
 pub const EGW_TERRAIN_HORIZON_SHADOW_STRENGTH: f32 = 0.75;
 
+/// Value of the Classic lighting bit (bit 8) in [`EgwTerrainUniform::info`] `.w`, above the eight
+/// per-layer PBR map bits: `egw_terrain.wgsl` then lights the terrain with its lean
+/// sun-diffuse + ambient path instead of Bevy's full PBR lighting. Set live by
+/// `sync_egw_terrain_preset_system` in [`VisualPreset::Classic`], where the PBR map bits are
+/// always clear. Mirrors `EGW_CLASSIC_LIGHTING_BIT` in the shader.
+pub const EGW_TERRAIN_CLASSIC_LIGHTING_FLAG: f32 = 256.0;
+
+/// Environment variable keeping Bevy's full PBR terrain lighting in the Classic preset
+/// (`"0"` / `"false"` / `"off"`), for A/B comparisons against the lean Classic lighting path.
+pub const EGW_CLASSIC_LIGHTING_ENV: &str = "ETGOLD_EGW_CLASSIC_LIGHTING";
+
+/// Whether [`EGW_CLASSIC_LIGHTING_ENV`] leaves the lean Classic terrain lighting enabled (read
+/// once).
+fn classic_lighting_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        !std::env::var(EGW_CLASSIC_LIGHTING_ENV).is_ok_and(|value| {
+            let value = value.trim();
+            value == "0" || value.eq_ignore_ascii_case("false") || value.eq_ignore_ascii_case("off")
+        })
+    })
+}
+
 /// Default terrain perceptual roughness when a layer has no `_r` or `_orm` sidecar (#153).
 pub const EGW_TERRAIN_DEFAULT_ROUGHNESS: f32 = 0.93;
 
@@ -194,9 +217,12 @@ pub fn register_egw_terrain_shader(app: &mut App) {
 /// Tracks each [`EgwTerrainMaterial`]'s authored per-layer PBR map bitmask (`info.w`) so
 /// switching to [`VisualPreset::Classic`] skips per-layer normal/ORM sampling live without
 /// recompiling terrain pipelines, and switching back to [`VisualPreset::EtGold`] restores it.
+/// The coarse anti-tiling mix (`info.y`) follows the preset the same way, so a world loaded under
+/// `ET Gold` drops to Classic's single texture tap per layer (not two) on a live switch.
 #[derive(Default)]
 struct EgwTerrainPresetSyncState {
-    last_classic: Option<bool>,
+    /// `(classic, classic_lighting)` the materials were last synchronized for.
+    last_classic: Option<(bool, bool)>,
     saved_pbr_flags: HashMap<AssetId<EgwTerrainMaterial>, f32>,
     scratch_ids: Vec<AssetId<EgwTerrainMaterial>>,
 }
@@ -211,7 +237,11 @@ fn sync_egw_terrain_preset_system(
         return;
     };
     let classic = settings.preset == VisualPreset::Classic;
-    let preset_changed = state.last_classic != Some(classic);
+    // The lean lighting path has no shadow term: keep Bevy's PBR lighting whenever a Classic
+    // setup opts back into sun shadows (`r_shadowQuality` override).
+    let classic_lighting =
+        classic && classic_lighting_enabled() && !settings.profile().directional_shadows;
+    let preset_changed = state.last_classic != Some((classic, classic_lighting));
 
     state.scratch_ids.clear();
     let mut any_removed = false;
@@ -228,7 +258,7 @@ fn sync_egw_terrain_preset_system(
     if !preset_changed && state.scratch_ids.is_empty() && !any_removed {
         return;
     }
-    state.last_classic = Some(classic);
+    state.last_classic = Some((classic, classic_lighting));
 
     if preset_changed {
         state.scratch_ids.clear();
@@ -240,15 +270,27 @@ fn sync_egw_terrain_preset_system(
 
     let state = &mut *state;
     for id in state.scratch_ids.drain(..) {
-        let Some(current_w) = materials.get(id).map(|m| m.extension.params.info.w) else {
+        let Some(current) = materials.get(id).map(|m| m.extension.params.info) else {
             continue;
         };
-        let saved = *state.saved_pbr_flags.entry(id).or_insert(current_w);
-        let desired = if classic { 0.0 } else { saved };
-        if (current_w - desired).abs() > 1e-4
+        // The Classic lighting bit is ours: never remember it as part of the authored mask.
+        let authored_w = if current.w >= EGW_TERRAIN_CLASSIC_LIGHTING_FLAG {
+            current.w - EGW_TERRAIN_CLASSIC_LIGHTING_FLAG
+        } else {
+            current.w
+        };
+        let saved = *state.saved_pbr_flags.entry(id).or_insert(authored_w);
+        let desired_w = match (classic, classic_lighting) {
+            (true, true) => EGW_TERRAIN_CLASSIC_LIGHTING_FLAG,
+            (true, false) => 0.0,
+            (false, _) => saved,
+        };
+        let desired_y = if classic { 0.0 } else { EGW_TERRAIN_COARSE_MIX };
+        if ((current.w - desired_w).abs() > 1e-4 || (current.y - desired_y).abs() > 1e-4)
             && let Some(mut mat) = materials.get_mut(id)
         {
-            mat.extension.params.info.w = desired;
+            mat.extension.params.info.w = desired_w;
+            mat.extension.params.info.y = desired_y;
         }
     }
 }

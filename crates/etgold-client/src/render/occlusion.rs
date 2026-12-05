@@ -443,14 +443,22 @@ pub fn unload_world_on_menu_return_system(
     }
 }
 
-/// `PostUpdate` (after [`update_world_view_occlusion_system`]): in pure Classic SDR gameplay with
-/// no visible `bevy_egui` overlays, routes [`IsDefaultUiCamera`] directly to the active primary
-/// SDR [`Camera3d`] and suspends [`UiOverlayCamera`], avoiding a second full-screen render target
-/// clear, `Core2d` pass, and premultiplied-alpha compositing blit every frame.
+/// `PostUpdate` (after [`update_world_view_occlusion_system`]): during gameplay with no visible
+/// `bevy_egui` overlays, routes [`IsDefaultUiCamera`] to a camera that already draws to the
+/// window and suspends [`UiOverlayCamera`], avoiding a second full-screen render target clear,
+/// `Core2d` pass, and premultiplied-alpha compositing blit every frame:
+///
+/// - Scaled 3D (`r_scale != 1.0`, any preset): the plain SDR
+///   [`WorldUpscaleCamera`](super::render_scale::WorldUpscaleCamera), so `bevy_ui` stays at
+///   native HiDPI resolution over the upscaled world image. This matters most exactly where
+///   `r_scale` is lowered: on fill-rate-bound GPUs the native-resolution composite otherwise
+///   costs more than the scaled 3D pass saves.
+/// - Native-resolution pure Classic SDR: the active primary [`Camera3d`].
 ///
 /// The moment an egui overlay opens (console, Esc menu, scoreboard, limbo, settings, map explorer),
-/// a non-gameplay screen or cinematic starts, or the preset leaves pure SDR (`Hdr`, `Msaa`,
-/// `Tonemapping`, `Fxaa`, or `Bloom`), [`IsDefaultUiCamera`] and [`UiOverlayCamera`] are restored.
+/// a non-gameplay screen or cinematic starts, or (at native resolution) the preset leaves pure SDR
+/// (`Hdr`, `Msaa`, `Tonemapping`, `Fxaa`, or `Bloom`), [`IsDefaultUiCamera`] and
+/// [`UiOverlayCamera`] are restored.
 #[allow(clippy::type_complexity)]
 pub fn sync_classic_sdr_ui_camera_system(
     mut commands: Commands,
@@ -464,6 +472,13 @@ pub fn sync_classic_sdr_ui_camera_system(
             With<Camera3d>,
             Without<super::sky::SkyPortalCamera>,
             Without<super::multiview::MultiviewCamera>,
+            Without<UiOverlayCamera>,
+        ),
+    >,
+    upscale_cameras: Query<
+        (Entity, &Camera),
+        (
+            With<super::render_scale::WorldUpscaleCamera>,
             Without<UiOverlayCamera>,
         ),
     >,
@@ -481,31 +496,38 @@ pub fn sync_classic_sdr_ui_camera_system(
             && p.bloom_intensity.is_none()
     });
     // When `r_scale != 1.0`, the primary 3D camera renders into a scaled off-screen image, so
-    // `UiOverlayCamera` must stay active on the primary window to keep UI/HUD at native HiDPI.
+    // the UI must be hosted by a camera on the primary window to stay at native HiDPI: the
+    // upscale blit camera (once spawned and active), never the scaled 3D camera.
     let render_scaled = render_scale
         .as_deref()
         .is_some_and(super::render_scale::WorldRenderScaleState::is_active);
-    let active_primary = primary_cameras
-        .iter()
-        .find_map(|(entity, cam)| cam.is_active.then_some(entity));
-    let want_fast_path = !occlusion.is_occluded()
-        && classic_sdr
-        && !render_scaled
-        && active_primary.is_some()
-        && !crate::ui::any_egui_overlay_visible(egui_gate);
+    let host_camera = if render_scaled {
+        upscale_cameras
+            .iter()
+            .find_map(|(entity, cam)| cam.is_active.then_some(entity))
+    } else if classic_sdr {
+        primary_cameras
+            .iter()
+            .find_map(|(entity, cam)| cam.is_active.then_some(entity))
+    } else {
+        None
+    };
+    let blocked = occlusion.is_occluded() || crate::ui::any_egui_overlay_visible(egui_gate);
+    let fast_path_camera = if blocked { None } else { host_camera };
 
-    if want_fast_path {
-        let Some(target_cam) = active_primary else {
-            return;
-        };
+    if let Some(target_cam) = fast_path_camera {
         if occlusion.ui_fast_path_camera == Some(target_cam) {
             return;
         }
+        // Moving between hosts (scaled <-> native Classic) finds `UiOverlayCamera` already
+        // suspended: keep its remembered pre-fast-path state so leaving the fast path later
+        // still reactivates it.
+        let mut was_active = false;
         if let Some(prev) = occlusion.ui_fast_path_camera.take() {
             commands.entity(prev).try_remove::<IsDefaultUiCamera>();
+            was_active = occlusion.ui_camera_was_active;
         }
         let mut any_ui = false;
-        let mut was_active = false;
         for (ui_ent, mut ui_cam) in &mut ui_cameras {
             any_ui = true;
             was_active |= ui_cam.is_active;
@@ -518,6 +540,8 @@ pub fn sync_classic_sdr_ui_camera_system(
             commands.entity(target_cam).insert(IsDefaultUiCamera);
             occlusion.ui_fast_path_camera = Some(target_cam);
             occlusion.ui_camera_was_active = was_active;
+        } else {
+            occlusion.ui_camera_was_active = false;
         }
     } else if let Some(prev) = occlusion.ui_fast_path_camera.take() {
         commands.entity(prev).try_remove::<IsDefaultUiCamera>();
