@@ -389,11 +389,9 @@ impl TerritoryEngine {
         let rally_opt = self.active_rally_spawn_for_player(client_num, team, server_time_ms);
         let base = self.team_base_spawns(team);
         let preferred_opt = match selected_spawn {
-            Some(TerritorySpawnChoice::Region(r_idx)) => {
-                pick_region_spawn(base, r_idx, client_num)
-                    .or_else(|| pick_default_base_spawn(base, client_num))
-                    .or(rally_opt)
-            }
+            Some(TerritorySpawnChoice::Region(r_idx)) => pick_region_spawn(base, r_idx, client_num)
+                .or_else(|| pick_default_base_spawn(base, client_num))
+                .or(rally_opt),
             Some(TerritorySpawnChoice::ForwardSpawn(fs_id)) => base
                 .iter()
                 .copied()
