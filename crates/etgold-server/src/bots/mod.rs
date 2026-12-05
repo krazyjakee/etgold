@@ -724,13 +724,14 @@ impl BotManager {
             .locomotion
             .step(&obs, difficulty, input.obstacles, allow_kill);
 
-        // Tier-2 repath recovery: immediately attempt a fresh path from current position.
+        // Tier-2 repath recovery: immediately attempt a fresh path from current position without
+        // wiping accumulated stuck time so permanently trapped bots still reach Tier-3 recovery.
         if step.repath_requested
             && let (Some(nav), Some(goal)) = (nav, agent.goal)
         {
             let filter = PathFilter::infantry(agent.team, agent.disguised_covert);
             if let Some(path) = find_path(nav, obs.origin, goal, &filter, &self.dynamic_nav) {
-                agent.locomotion.set_path(path);
+                agent.locomotion.set_path_keeping_stuck(path);
             }
         }
 

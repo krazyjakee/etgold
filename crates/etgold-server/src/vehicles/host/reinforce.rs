@@ -240,7 +240,8 @@ impl NativeVehicleGameHost {
         }
         for cid in to_respawn {
             // `reinforce` -> `respawn` -> `ClientSpawn`.
-            self.respawn_player(cid, level_time);
+            let world = engine.collision_world();
+            self.respawn_player_in_world(cid, level_time, world);
             // The latched class/weapons are now live (`ClientSpawn` -> `ClientUserinfoChanged`).
             if let Some(p) = self.players.get(&cid) {
                 publish_player_info(engine, cid, p);

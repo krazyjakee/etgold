@@ -99,22 +99,30 @@ pub(super) fn direct_walk_clear(world: &dyn CollisionWorld, origin: Vec3, target
     walk_far(world, origin, to / dist, (dist - 12.0).max(8.0)).is_some()
 }
 
+/// Horizontal lookahead distance (Quake units) when probing for a blocking wall ahead.
+const WALL_LOOKAHEAD: f32 = 160.0;
+/// Maximum distance backed away along the blocking surface normal to escape U-shaped bays/corners.
+const MAX_BACKOFF: f32 = 384.0;
+/// Maximum side follow distance from a backed-off point when escaping a U-shaped bay/corner.
+const MAX_BACKOFF_FOLLOW: f32 = 512.0;
+
 /// Find waypoints that take a bot at `origin` around the obstacle blocking its way to `target`.
 ///
 /// Returns `None` when the way ahead is not blocked by world geometry (the bot is stuck for
-/// another reason) or no opening was found within [`MAX_FOLLOW`] on either side.
+/// another reason) or no opening was found within [`MAX_FOLLOW`] on either side (or via backing
+/// out of a U-shaped bay / L-shaped corner).
 pub(super) fn find_wall_detour(
     world: &dyn CollisionWorld,
     origin: Vec3,
     target: Vec3,
-) -> Option<[Vec3; 2]> {
+) -> Option<Vec<Vec3>> {
     let to = Vec2::new(target.x - origin.x, target.y - origin.y);
     let dist = to.length();
     if !origin.is_finite() || !target.is_finite() || dist < 8.0 {
         return None;
     }
     let dir = to / dist;
-    let ahead = dist.min(CLEAR_AHEAD);
+    let ahead = dist.min(WALL_LOOKAHEAD);
     let blocked = world.box_trace(
         origin,
         origin + dir.extend(0.0) * ahead,
@@ -141,34 +149,67 @@ pub(super) fn find_wall_detour(
         walk(world, origin, n, 6.0).unwrap_or(origin)
     };
 
-    let mut best: Option<(f32, [Vec3; 2])> = None;
-    for side in [tangent, -tangent] {
-        let mut p = start;
-        let mut walked = 0.0;
-        while walked < MAX_FOLLOW {
-            let Some(next) = walk(world, p, side, STEP) else {
-                break;
-            };
-            p = next;
-            walked += STEP;
-            let to_t = Vec2::new(target.x - p.x, target.y - p.y);
-            let d_t = to_t.length();
-            if d_t < 1.0 {
-                best = Some((walked, [p, p]));
-                break;
-            }
-            let fwd_dir = to_t / d_t;
-            if let Some(beyond) = walk_far(world, p, fwd_dir, d_t.min(CLEAR_AHEAD)) {
-                // Prefer the shorter way round; tie-break on remaining distance to the target.
-                let cost = walked + d_t * 0.25;
-                if best.is_none_or(|(c, _)| cost < c) {
-                    best = Some((cost, [p, beyond]));
+    let probe_tangents = |from: Vec3, max_follow: f32| -> Option<(f32, [Vec3; 2])> {
+        let mut best: Option<(f32, [Vec3; 2])> = None;
+        for side in [tangent, -tangent] {
+            let mut p = from;
+            let mut walked = 0.0;
+            while walked < max_follow {
+                let Some(next) = walk(world, p, side, STEP) else {
+                    break;
+                };
+                p = next;
+                walked += STEP;
+                let to_t = Vec2::new(target.x - p.x, target.y - p.y);
+                let d_t = to_t.length();
+                if d_t < 1.0 {
+                    best = Some((walked, [p, p]));
+                    break;
                 }
-                break;
+                let fwd_dir = to_t / d_t;
+                if let Some(beyond) = walk_far(world, p, fwd_dir, d_t.min(CLEAR_AHEAD)) {
+                    // Prefer the shorter way round; tie-break on remaining distance to the target.
+                    let cost = walked + d_t * 0.25;
+                    if best.is_none_or(|(c, _)| cost < c) {
+                        best = Some((cost, [p, beyond]));
+                    }
+                    break;
+                }
             }
         }
+        best
+    };
+
+    if let Some((_, [p, beyond])) = probe_tangents(start, MAX_FOLLOW) {
+        return Some(vec![p, beyond]);
     }
-    best.map(|(_, pts)| pts)
+
+    // Both tangents hit side walls (e.g. inside an HQ garage bay or sandbagged corner): back away
+    // along the blocking surface normal (or opposite travel direction) until either the way toward
+    // the target opens up or a side sweep clears the enclosure.
+    let back_dir = if n != Vec2::ZERO { n } else { -dir };
+    let mut b = start;
+    let mut backed = 0.0;
+    while backed < MAX_BACKOFF {
+        let Some(next_b) = walk(world, b, back_dir, STEP) else {
+            break;
+        };
+        b = next_b;
+        backed += STEP;
+        let to_t = Vec2::new(target.x - b.x, target.y - b.y);
+        let d_t = to_t.length();
+        if d_t >= 1.0 {
+            let fwd_dir = to_t / d_t;
+            if let Some(beyond) = walk_far(world, b, fwd_dir, d_t.min(CLEAR_AHEAD)) {
+                return Some(vec![b, beyond]);
+            }
+        }
+        if let Some((_, [p, beyond])) = probe_tangents(b, MAX_BACKOFF_FOLLOW) {
+            return Some(vec![b, p, beyond]);
+        }
+    }
+
+    None
 }
 
 /// Clearance kept between a vehicle hull and the player's centre: W:ET player half-width plus a

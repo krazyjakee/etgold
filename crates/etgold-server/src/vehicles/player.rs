@@ -589,6 +589,7 @@ impl NativePlayer {
         self.pm_ps.pm_type = PmType::Normal;
         self.pm_ps.pm_flags = PmFlags::empty();
         self.pm_ps.pm_time = 0;
+        self.pm_ps.speed = 320;
         // `ClientSpawn`: only `EF_TELEPORT_BIT` survives the eFlags reset (toggled below).
         self.pm_ps.eflags &= EntityFlags::TELEPORT_BIT;
         self.pm_ps.origin = origin;
@@ -598,6 +599,7 @@ impl NativePlayer {
         self.wire_ps.pm_type = PmType::Normal as i32;
         self.wire_ps.pm_flags = 0;
         self.wire_ps.pm_time = 0;
+        self.wire_ps.speed = 320;
         self.wire_ps.e_flags = self.pm_ps.eflags.bits() as i32;
         self.wire_ps.origin = origin;
         self.wire_ps.velocity = Vec3::ZERO;
@@ -644,7 +646,7 @@ impl NativePlayer {
         self.wire_ps.on_fire_start = 0;
     }
 
-    /// Become a free-flying spectator; caller must have already vacated any vehicle seat.
+    /// Become a free-flying noclip spectator; caller must have already vacated any vehicle seat.
     pub(in crate::vehicles) fn become_spectator(&mut self) {
         self.spectator = true;
         self.team = EntityTeam::Neutral;
@@ -652,19 +654,21 @@ impl NativePlayer {
         self.respawn_at_ms = 0;
         self.last_reinforce_ms = 0;
         self.seat = None;
-        self.pm_ps.pm_type = PmType::Spectator;
+        self.pm_ps.pm_type = PmType::Noclip;
         self.pm_ps.pm_flags = PmFlags::empty();
         self.pm_ps.eflags = EntityFlags::empty();
         self.pm_ps.velocity = Vec3::ZERO;
+        self.pm_ps.speed = 640;
         self.pm_ps.weapons = [0; 2];
         self.pm_ps.weapon = 0;
         self.pm_ps.ammo.fill(0);
         self.pm_ps.ammoclip.fill(0);
         self.pm_ps.persistant[PERS_TEAM] = TEAM_SPECTATOR;
-        self.wire_ps.pm_type = PmType::Spectator as i32;
+        self.wire_ps.pm_type = PmType::Noclip as i32;
         self.wire_ps.pm_flags = 0;
         self.wire_ps.e_flags = 0;
         self.wire_ps.velocity = Vec3::ZERO;
+        self.wire_ps.speed = 640;
         self.wire_ps.team_num = TEAM_SPECTATOR;
         self.wire_ps.persistant[PERS_TEAM] = TEAM_SPECTATOR as i16;
         encode_player_vehicle_seat(&mut self.wire_ps, None);

@@ -447,6 +447,7 @@ pub(super) fn place_all_plots(t: &mut Terrain) {
 
     t.obstacles.push(depot_platform());
     t.obstacles.extend(depot_rail_tracks());
+    t.obstacles.extend(depot_palisades());
 
     // Capture-site compounds: Radar Hill bunker ring, Rail Depot yard, villages, farms and
     // Millford (buildings, walls and cover; see `showcase/compounds.rs`).
@@ -485,6 +486,18 @@ pub(in crate::showcase) fn depot_rail_tracks() -> [Obb; 2] {
     [
         Obb::new(c + Vec2::new(500.0, -80.0), Vec2::new(56.0, 1_120.0), 0.0),
         Obb::new(c + Vec2::new(720.0, -80.0), Vec2::new(56.0, 1_120.0), 0.0),
+    ]
+}
+
+/// Timber palisade and south wooden fence runs placed by `dressing/rail_depot.rs` so gameplay
+/// spawns and pads never overlap their compiled `col_*` collision brushes.
+fn depot_palisades() -> [Obb; 4] {
+    let c = site("rail_depot").center;
+    [
+        Obb::new(c + Vec2::new(940.0, 0.0), Vec2::new(20.0, 960.0), 0.0),
+        Obb::new(c + Vec2::new(672.0, 1_120.0), Vec2::new(288.0, 20.0), 0.0),
+        Obb::new(c + Vec2::new(-1_460.0, -576.0), Vec2::new(20.0, 288.0), 0.0),
+        Obb::new(c + Vec2::new(-1_028.0, -1_100.0), Vec2::new(288.0, 16.0), 0.0),
     ]
 }
 

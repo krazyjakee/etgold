@@ -369,6 +369,20 @@ impl BotLocomotionState {
         self.stuck.reset();
     }
 
+    /// Assign a replanned [`NavPath`] without clearing accumulated stuck timers, so a bot whose
+    /// repaths keep running into the same obstacle still escalates to Tier-3 recovery.
+    pub fn set_path_keeping_stuck(&mut self, path: NavPath) {
+        self.waypoint_index = if path.waypoints.len() > 1 { 1 } else { 0 };
+        self.path = Some(path);
+    }
+
+    /// `true` once the bot has stalled past the Tier-1 stuck threshold.
+    #[inline]
+    #[must_use]
+    pub const fn is_stalled(&self) -> bool {
+        self.stuck.stalled_ms() >= STUCK_TIER1_MS
+    }
+
     /// Clear the active path and reset stuck state (e.g. on death, limbo, or map change).
     pub fn clear_path(&mut self) {
         self.path = None;
@@ -460,7 +474,9 @@ impl BotLocomotionState {
         });
         path.waypoints.splice(idx..idx, inserted);
         self.waypoint_index = idx;
-        self.stuck.reset();
+        if self.stuck.stalled_ms() < STUCK_TIER2_MS {
+            self.stuck.reset();
+        }
     }
 
     /// Advance the active path past every waypoint within `reach_radius` (horizontal) of a

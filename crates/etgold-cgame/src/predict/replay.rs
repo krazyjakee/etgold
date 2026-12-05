@@ -199,6 +199,24 @@ impl PredictionState {
                 ps.viewangles = pm.view_angles;
                 self.latest_ext = pm.ext;
             }
+            if etgold_net::decode_player_vehicle_seat(&ps).is_some() {
+                self.seated_vehicle = self.vehicle_predictor.resolve_observed_seat(
+                    &ps,
+                    frame.entities,
+                    rendered_entities,
+                    clipmap,
+                    cg_time,
+                );
+                if let Some(seated) = &self.seated_vehicle
+                    && let Some(pose) = seated.seat_pose()
+                {
+                    ps.origin = pose.origin;
+                    ps.velocity = seated.state.velocity;
+                }
+            } else if self.seated_vehicle.is_some() || self.vehicle_predictor.is_active() {
+                self.vehicle_predictor.reset();
+                self.seated_vehicle = None;
+            }
             self.last_mover_pose = None;
             self.last_physics_time = i32::MIN;
             self.last_auth_command_time = i32::MIN;
@@ -354,7 +372,10 @@ impl PredictionState {
         // `cg.physicsTime`); boxes such as players use their interpolated origin.
         // `cg_pmove.trace` is `CG_TraceCapsule` (world + entities, capsule), except spectators
         // use `CG_TraceCapsule_World` (world only); `CompositeWorld` sweeps capsules.
-        let spectator = authoritative_ps.pm_type == physics_pm_type_to_net(PmType::Spectator);
+        let spectator = matches!(
+            net_pm_type_to_physics(authoritative_ps.pm_type),
+            PmType::Spectator | PmType::Noclip
+        );
         let use_mover_colliders = !spectator
             && !frame.entities.is_empty()
             && self.update_mover_cache(

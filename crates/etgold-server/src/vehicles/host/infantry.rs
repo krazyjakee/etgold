@@ -4,10 +4,10 @@ use etgold_net::{EF_VEHICLE_SEATED, MAX_PS_EVENTS, angle2short, buttons, short2a
 use etgold_physics::bg_classes;
 use etgold_physics::weapon::{ANIM_TOGGLEBIT, WEAP_RAISE};
 use etgold_physics::{
-    Buttons, CollisionWorld, CollisionWorldPmoveAdapter, ENTITYNUM_NONE, EntityFlags, PmFlags,
-    PmType, PmoveInput, STAT_HEALTH, SeatRole, VehicleMoveInput, WButtons, WeaponState,
-    normalize_deg_360, owns_weapon, pmove, shortest_deg_delta,
-    vehicle_seat_world_transform_with_spec, vmove_with_spec,
+    Buttons, CONTENTS_BODY, CollisionWorld, CollisionWorldPmoveAdapter, ENTITYNUM_NONE, EntityFlags,
+    MASK_PLAYERSOLID, PmFlags, PmType, PmoveInput, STAND_MAXS, STAND_MINS, STAT_HEALTH, SeatRole,
+    VehicleMoveInput, WButtons, WeaponState, normalize_deg_360, owns_weapon, pmove,
+    shortest_deg_delta, vehicle_seat_world_transform_with_spec, vmove_with_spec,
 };
 use glam::Vec3;
 
@@ -55,6 +55,73 @@ impl NativeVehicleGameHost {
         (Vec3::new(0.0, 0.0, 48.0), 0.0)
     }
 
+    /// Pick a spawn point for `client_num` on `team`, nudging out of static solid geometry (or
+    /// falling back to another clear team spawn) if the primary point overlaps a wall or prop.
+    pub(super) fn pick_clear_spawn_for(
+        &self,
+        client_num: i32,
+        team: EntityTeam,
+        world: &dyn CollisionWorld,
+    ) -> (Vec3, f32) {
+        let (origin, yaw_deg) = self.pick_spawn_for(client_num, team);
+        let mask = MASK_PLAYERSOLID & !CONTENTS_BODY;
+        let is_clear = |p: Vec3| {
+            let tr = world.box_trace(p, p, STAND_MINS, STAND_MAXS, 0, mask);
+            !tr.start_solid && !tr.all_solid
+        };
+        if is_clear(origin) {
+            return (origin, yaw_deg);
+        }
+        // Try small radial nudges around the spawn (and slight lift) to clear a grazing prop wall.
+        const DIRS: [(f32, f32); 8] = [
+            (1.0, 0.0),
+            (-1.0, 0.0),
+            (0.0, 1.0),
+            (0.0, -1.0),
+            (0.707, 0.707),
+            (-0.707, 0.707),
+            (0.707, -0.707),
+            (-0.707, -0.707),
+        ];
+        for dz in [0.0_f32, 16.0] {
+            for radius in [28.0_f32, 56.0, 88.0] {
+                for (dx, dy) in DIRS {
+                    let cand = origin + Vec3::new(dx * radius, dy * radius, dz);
+                    if is_clear(cand) {
+                        // Ground the nudged spot so we don't float off a ledge.
+                        let down = world.box_trace(
+                            cand,
+                            cand - Vec3::new(0.0, 0.0, 96.0),
+                            STAND_MINS,
+                            STAND_MAXS,
+                            0,
+                            mask,
+                        );
+                        if !down.start_solid && down.fraction < 1.0 {
+                            return (down.end_pos, yaw_deg);
+                        }
+                    }
+                }
+            }
+        }
+        // Fall back to any clear team spawn so a bad forward spawn never traps players.
+        let team_spawns: Vec<&PlayerSpawnDef> = self
+            .player_spawns
+            .iter()
+            .filter(|s| s.team == team)
+            .collect();
+        if !team_spawns.is_empty() {
+            let start = (client_num.max(0) as usize) % team_spawns.len();
+            for off in 0..team_spawns.len() {
+                let sp = team_spawns[(start + off) % team_spawns.len()];
+                if is_clear(sp.origin) {
+                    return (sp.origin, sp.yaw_deg);
+                }
+            }
+        }
+        (origin, yaw_deg)
+    }
+
     pub(in crate::vehicles) fn kill_player(
         &mut self,
         client_num: i32,
@@ -95,7 +162,26 @@ impl NativeVehicleGameHost {
         }
     }
 
+    #[cfg(test)]
     pub(in crate::vehicles) fn respawn_player(&mut self, client_num: i32, level_time: i32) {
+        self.respawn_player_inner(client_num, level_time, None);
+    }
+
+    pub(in crate::vehicles) fn respawn_player_in_world(
+        &mut self,
+        client_num: i32,
+        level_time: i32,
+        world: &dyn CollisionWorld,
+    ) {
+        self.respawn_player_inner(client_num, level_time, Some(world));
+    }
+
+    fn respawn_player_inner(
+        &mut self,
+        client_num: i32,
+        level_time: i32,
+        world: Option<&dyn CollisionWorld>,
+    ) {
         let Some((team, raw_angles)) = self
             .players
             .get(&client_num)
@@ -108,7 +194,10 @@ impl NativeVehicleGameHost {
             .preferred_spawns
             .get(&client_num)
             .is_some_and(|&(_, _, is_rally)| is_rally);
-        let (origin, yaw_deg) = self.pick_spawn_for(client_num, team);
+        let (origin, yaw_deg) = match world {
+            Some(w) => self.pick_clear_spawn_for(client_num, team, w),
+            None => self.pick_spawn_for(client_num, team),
+        };
         let target_angles = Vec3::new(0.0, yaw_deg, 0.0);
         let (delta_wire, delta_deg) = compute_delta_angles(target_angles, raw_angles);
         if let Some(p) = self.players.get_mut(&client_num) {
@@ -404,12 +493,14 @@ impl NativeVehicleGameHost {
                 double_tap: 0,
                 weapon: 0,
             };
-            p.pm_ps.pm_type = PmType::Spectator;
+            p.pm_ps.pm_type = PmType::Noclip;
             let world_adapter =
                 CollisionWorldPmoveAdapter::new(engine.collision_world(), ENTITYNUM_NONE);
             pmove(&mut p.pm_ps, &input, &world_adapter, &self.pmove_config);
             p.last_cmd_time = cmd.server_time;
             p.wire_ps.command_time = p.pm_ps.command_time;
+            p.wire_ps.pm_type = PmType::Noclip as i32;
+            p.wire_ps.speed = p.pm_ps.speed;
             p.wire_ps.origin = p.pm_ps.origin;
             p.wire_ps.velocity = p.pm_ps.velocity;
             p.wire_ps.viewangles = p.pm_ps.view_angles;

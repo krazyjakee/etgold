@@ -66,6 +66,8 @@ const BOARD_MIN_GOAL_DIST: f32 = 2_500.0;
 
 /// Minimum spacing (ms) between wall-detour probes for one stuck bot.
 const WALL_DETOUR_INTERVAL_MS: i32 = 1_000;
+/// Cadence (ms) for proactive wall lookahead probes before a bot hits a thin wall.
+const PROACTIVE_WALL_PROBE_INTERVAL_MS: i32 = 500;
 
 /// Per-bot stateful AI brains covering perception, aiming, class state machines, fireteams,
 /// vehicles, emplacements, and active objective assignments.
@@ -107,6 +109,8 @@ struct BotBrainState {
     foot_goal_ms: i32,
     /// Level time (ms) of the last wall-detour probe (rate limit).
     last_detour_ms: i32,
+    /// Level time (ms) of the last proactive wall lookahead probe.
+    last_proactive_wall_ms: i32,
 }
 
 impl Default for BotBrainState {
@@ -140,6 +144,7 @@ impl Default for BotBrainState {
             last_territory_cmd_ms: i32::MIN / 2,
             foot_goal_ms: i32::MIN / 2,
             last_detour_ms: i32::MIN / 2,
+            last_proactive_wall_ms: i32::MIN / 2,
         }
     }
 }

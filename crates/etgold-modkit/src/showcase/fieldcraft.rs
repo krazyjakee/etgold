@@ -763,10 +763,12 @@ fn build_plan(t: &Terrain) -> FieldPlan {
 }
 
 /// Emit every dry-stone field wall brick as one world brush: rubble-stone faces under a dressed
-/// capstone top.
-pub(super) fn push_field_walls(t: &Terrain, out: &mut String) {
+/// capstone top. Returns the emitted wall OBBs so gameplay spawn placement keeps clear of them.
+pub(super) fn push_field_walls(t: &Terrain, out: &mut String) -> Vec<Obb> {
     let shaders = (super::BRIDGE_STONE.0, super::FIELD_WALL.1);
-    for obb in &plan(t).walls {
+    let walls = &plan(t).walls;
+    for obb in walls {
         super::push_ground_wall(t, out, obb, WALL_HEIGHT, shaders);
     }
+    walls.clone()
 }
