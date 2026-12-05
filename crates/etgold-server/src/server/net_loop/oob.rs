@@ -379,6 +379,7 @@ impl DedicatedServer {
         };
         let slot_idx = match existing_slot {
             Some(idx) => {
+                self.xpsave_on_client_disconnect(idx);
                 if self.game_initialized {
                     let _ = self
                         .hosts
@@ -475,6 +476,7 @@ impl DedicatedServer {
             &mut self.state,
         ) {
             Ok(None) => {
+                self.xpsave_on_client_connect(slot_idx);
                 if let Some(note) = fp_flag_note {
                     let clip = self.demo_buffer.capture_clip(
                         slot_idx as i32,

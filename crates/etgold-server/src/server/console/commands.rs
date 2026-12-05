@@ -648,6 +648,16 @@ impl DedicatedServer {
             }
             return format!("Purged {purged} expired fingerprint record(s).\n");
         }
+        if cmd.eq_ignore_ascii_case("xpsave_list") || cmd.eq_ignore_ascii_case("xpsave_status") {
+            return self.execute_xpsave_list();
+        }
+        if cmd.eq_ignore_ascii_case("xpsave_purge") {
+            return self.execute_xpsave_purge();
+        }
+        if cmd.eq_ignore_ascii_case("xpsave_reset") {
+            let target = if args.argc() >= 2 { args.argv(1) } else { "" };
+            return self.execute_xpsave_reset(target);
+        }
 
         if cmd.eq_ignore_ascii_case("bot") && self.native_bots_enabled() {
             return self.execute_omnibot_console_command(&args, now);

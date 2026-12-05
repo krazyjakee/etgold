@@ -38,6 +38,10 @@ impl super::DedicatedServer {
 
     pub(super) fn sync_runtime_cvars_if_dirty(&mut self) {
         self.fingerprint_matcher.auto_kick_high_confidence = self.state.fingerprint_auto_kick;
+        if self.state.xpsave_cvars_dirty {
+            self.state.xpsave_cvars_dirty = false;
+            self.xpsave.set_expiry_secs(self.state.xpsave_max_age_secs);
+        }
         if self.state.bot_cvars_dirty {
             self.state.bot_cvars_dirty = false;
             self.bot_runtime.sync_from_cvars(&self.state.cvars);

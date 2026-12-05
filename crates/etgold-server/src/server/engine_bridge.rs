@@ -98,6 +98,13 @@ pub(super) struct ServerState {
     pub(super) fingerprint_enabled: bool,
     /// Whether high-confidence fingerprint matches auto-kick (`sv_fingerprintAutoKick`).
     pub(super) fingerprint_auto_kick: bool,
+    /// Whether built-in server-side XP save is enabled (`sv_xpSave`).
+    pub(super) xpsave_enabled: bool,
+    /// Disconnect expiration window in seconds for built-in XP save (`sv_xpSaveMaxAge`, default
+    /// 86,400 = 24 hours).
+    pub(super) xpsave_max_age_secs: u64,
+    /// Set when `sv_xpSaveMaxAge` changes so `DedicatedServer` updates `xpsave`.
+    pub(super) xpsave_cvars_dirty: bool,
     /// Set when `sv_demoRecord` or `sv_demoMaxMiB` changes so `DedicatedServer` syncs
     /// `demo_buffer`.
     pub(super) demo_cvars_dirty: bool,

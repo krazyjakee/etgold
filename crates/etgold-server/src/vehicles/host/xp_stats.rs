@@ -26,6 +26,7 @@ use crate::interest::EntityTeam;
 use crate::vehicles::combat::{DamageCause, MOD_BACKSTAB, MOD_FLAMETHROWER, MOD_SWITCHTEAM};
 use crate::vehicles::ordnance::{WP_ARTY, means_of_death as mod_};
 use crate::vehicles::player::{NativePlayer, clamp_i16, publish_player_info};
+use crate::xpsave::sanitize_skill_xp;
 
 /// `SK_BATTLE_SENSE`.
 pub(in crate::vehicles) const SK_BATTLE_SENSE: usize = 0;
@@ -509,6 +510,51 @@ pub(in crate::vehicles) fn sync_player_xp_to_ps(p: &mut NativePlayer) {
 }
 
 impl NativeVehicleGameHost {
+    /// Silently apply `skill_xp` onto `client_num` (built-in XP save restore or reset),
+    /// recomputing skill levels, medals, rank, `STAT_XP`, `PERS_SCORE`, `PERS_RANK`, max health,
+    /// fresh-spawn loadout perks, and `CS_PLAYERS` without emitting `xpgain` / promotion spam.
+    pub(super) fn apply_saved_skill_xp(
+        &mut self,
+        client_num: i32,
+        skill_xp: [f32; SK_NUM_SKILLS],
+        engine: &mut dyn GameEngineBridge,
+    ) -> bool {
+        let sanitized = sanitize_skill_xp(skill_xp);
+        let fresh_spawn = {
+            let Some(p) = self.players.get_mut(&client_num) else {
+                return false;
+            };
+            p.stats.skill_xp = sanitized;
+            let _ = p.stats.refresh_levels_and_rank();
+            p.stats.info_dirty = false;
+            let is_fresh =
+                !p.spectator && p.health > 0 && !p.fired_since_spawn && !p.moved_since_spawn;
+            if is_fresh {
+                p.apply_spawn_loadout();
+            } else {
+                sync_player_xp_to_ps(p);
+            }
+            is_fresh
+        };
+        if fresh_spawn {
+            self.finish_spawn(client_num, self.last_frame_time);
+        } else {
+            self.refresh_max_health();
+            if let Some(p) = self.players.get_mut(&client_num)
+                && !p.spectator
+                && p.health > p.max_health
+            {
+                p.health = p.max_health;
+                p.pm_ps.stats[etgold_physics::STAT_HEALTH] = p.health;
+                p.wire_ps.stats[etgold_physics::STAT_HEALTH] = clamp_i16(p.health);
+            }
+        }
+        if let Some(p) = self.players.get(&client_num) {
+            publish_player_info(engine, client_num, p);
+        }
+        true
+    }
+
     /// Award (or deduct) `points` XP in `skill` (`0..SK_NUM_SKILLS`) to `client_num`, updating
     /// `STAT_XP`, `PERS_SCORE`, `PERS_RANK`, `skill_levels`, and queuing an `xpgain` popup.
     pub(in crate::vehicles) fn add_skill_points(
