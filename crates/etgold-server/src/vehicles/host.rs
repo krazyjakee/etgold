@@ -104,7 +104,7 @@ pub struct NativeVehicleGameHost {
     pub(in crate::vehicles) pmove_config: PmoveConfig,
     vmove_config: VmoveConfig,
     pub(in crate::vehicles) last_frame_time: i32,
-    sound_events: Vec<VehicleSoundEvent>,
+    pub(in crate::vehicles) sound_events: Vec<VehicleSoundEvent>,
     combat_events: Vec<HostCombatEvent>,
     votes: CallVoteManager,
     rng_state: u32,
