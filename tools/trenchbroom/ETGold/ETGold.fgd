@@ -42,7 +42,7 @@
         "axis" : "Axis"
         "allies" : "Allies"
     ]
-    egw_win_objectives(string) : "Win Objective IDs" : "" : "Semicolon-, comma-, or space-separated egw_objective IDs (up to 64) whose completion ends the round for attackers"
+    egw_win_objectives(string) : "Win Objective IDs" : "" : "Semicolon-, comma-, or space-separated egw_objective / egw_dropoff_zone / egw_carryable IDs (up to 64) whose completion ends the round for attackers"
     egw_bounds_mode(choices) : "Playable Bounds Mode" : "" : "Playable-area boundary enforcement mode (written automatically by [world.bounds])" =
     [
         "" : "None (Unbounded)"
@@ -59,10 +59,14 @@
 // Player Spawns & Cameras
 // -----------------------------------------------------------------------------
 
-@PointClass base(Targetname, Angles) color(0 220 0) size(-18 -18 -24, 18 18 48) = info_player_deathmatch : "Generic / Neutral / Forward Player Spawn" []
+@PointClass base(Targetname, Angles) color(0 220 0) size(-18 -18 -24, 18 18 48) = info_player_deathmatch : "Generic / Neutral / Forward Player Spawn"
+[
+    requires_objectives(string) : "Required Objectives" : "" : "Optional comma-, semicolon-, or space-separated objective_ids that must be complete before this spawn activates"
+]
 
 @PointClass base(Targetname, Angles) color(220 40 40) size(-18 -18 -24, 18 18 48) = team_CTF_redspawn : "Axis Player Spawn"
 [
+    requires_objectives(string) : "Required Objectives" : "" : "Optional comma-, semicolon-, or space-separated objective_ids that must be complete before this forward spawn activates"
     spawnflags(flags) =
     [
         1 : "Invulnerable" : 0
@@ -72,6 +76,7 @@
 
 @PointClass base(Targetname, Angles) color(40 120 255) size(-18 -18 -24, 18 18 48) = team_CTF_bluespawn : "Allies Player Spawn"
 [
+    requires_objectives(string) : "Required Objectives" : "" : "Optional comma-, semicolon-, or space-separated objective_ids that must be complete before this forward spawn activates"
     spawnflags(flags) =
     [
         1 : "Invulnerable" : 0
@@ -154,6 +159,7 @@
     ]
     region_id(string) : "Territory Region ID" : "" : "Territory region gating this pad (required for team 'owner'; inactive min_players regions disable the pad)"
     objective_id(string) : "Objective Gate ID" : "" : "Optional egw_objective ID (e.g. vehicle_depot) that must be operational to spawn or respawn"
+    requires_objectives(string) : "Required Objectives" : "" : "Optional comma-, semicolon-, or space-separated objective_ids that must be complete before this vehicle pad activates"
     respawn_time(float) : "Respawn Time (sec)" : "30.0" : "Delay in seconds after destruction or ownership flip before respawning"
     angle(float) : "Initial Yaw" : 0 : "Initial hull yaw angle in degrees"
 ]
@@ -206,6 +212,81 @@
         "command_post" : "Command Post (Enables info_player_deathmatch Forward Spawns in region_id)"
         "bridge" : "Bridge (Banner Announcements)"
     ]
+    requires_objectives(string) : "Required Objectives" : "" : "Optional comma-, semicolon-, or space-separated objective_ids that must be complete before this objective unlocks"
+    on_built_target(target_destination) : "On Built Target" : "" : "Named world entity target(s) fired when built or repaired (func_door, target_speaker, target_relay, etc.)"
+    on_destroyed_target(target_destination) : "On Destroyed Target" : "" : "Named world entity target(s) fired when destroyed"
+    announce_built(string) : "Built Announcement" : "" : "Optional custom announcement text broadcast when built/repaired"
+    announce_destroyed(string) : "Destroyed Announcement" : "" : "Optional custom announcement text broadcast when destroyed"
+    announce_construction_started(string) : "Build Started Notice" : "" : "Optional custom team-only notice when engineers begin building"
+    vo_built_axis(string) : "Axis Built VO" : "" : "Optional Axis sound script or VFS .wav path on build ('none' suppresses default)"
+    vo_built_allies(string) : "Allies Built VO" : "" : "Optional Allies sound script or VFS .wav path on build ('none' suppresses default)"
+    vo_destroyed_axis(string) : "Axis Destroyed VO" : "" : "Optional Axis sound script or VFS .wav path on destruction ('none' suppresses default)"
+    vo_destroyed_allies(string) : "Allies Destroyed VO" : "" : "Optional Allies sound script or VFS .wav path on destruction ('none' suppresses default)"
+]
+
+@PointClass base(Targetname, Angles) color(255 215 0) size(-16 -16 0, 16 16 32) model({ "path": model }) = egw_carryable : "Carryable Map Objective (Gold, Documents, Radar Parts)"
+[
+    objective_id(string) : "Objective ID" : "" : "Required unique identifier (up to 48 chars, no spaces or ':')"
+    carryable_id(string) : "Carryable Group Tag" : "" : "Optional tag matched by egw_dropoff_zone.carryable_id (defaults to objective_id)"
+    objective_name(string) : "Display Name" : "" : "Human-readable name used in announcements and command map (defaults to objective_id)"
+    team(choices) : "Carrying Team" : "allies" : "Team allowed to pick up and carry this item; the opposing team defends and returns it on touch" =
+    [
+        "allies" : "Allies Carry (Axis Defend)"
+        "axis" : "Axis Carry (Allies Defend)"
+        "any" : "Either Team"
+    ]
+    model(string) : "Item Model" : "" : "Optional VFS path to .glb/.gltf/.md3/.mdc (empty uses stock secret documents model)"
+    radius(float) : "Pickup Radius" : "48" : "Touch radius in id units for pickup and defender return (16..512)"
+    return_secs(float) : "Auto-Return Timeout (sec)" : "30" : "Seconds after drop before auto-returning home (0 = never auto-return; alias: return_time_ms)"
+    return_time_ms(integer) : "Auto-Return Timeout (ms)" : 0 : "Optional millisecond override for return_secs (0..600000)"
+    defender_return(choices) : "Defender Touch Return" : 1 : "Allow defenders to immediately return a dropped item on touch" =
+    [
+        1 : "Yes"
+        0 : "No (Timeout Only)"
+    ]
+    respawn_on_capture(choices) : "Respawn After Capture" : 0 : "Respawn at home after delivery while matching dropoff zones still need items (for multi-crate piles)" =
+    [
+        0 : "No (Single-Use Item)"
+        1 : "Yes (Respawn Until Zone Complete)"
+    ]
+    requires_objectives(string) : "Required Objectives" : "" : "Optional comma-, semicolon-, or space-separated objective_ids that must be complete before this item activates"
+    on_pickup_target(target_destination) : "On Pickup Target" : "" : "Named world entity target(s) fired when picked up"
+    on_drop_target(target_destination) : "On Drop Target" : "" : "Named world entity target(s) fired when dropped"
+    on_return_target(target_destination) : "On Return Target" : "" : "Named world entity target(s) fired when returned home"
+    on_capture_target(target_destination) : "On Capture Target" : "" : "Named world entity target(s) fired when delivered to a dropoff zone"
+    announce_stolen(string) : "Stolen Announcement" : "" : "Optional custom announcement when stolen from home"
+    announce_dropped(string) : "Dropped Announcement" : "" : "Optional custom announcement when dropped"
+    announce_returned(string) : "Returned Announcement" : "" : "Optional custom announcement when returned home"
+    announce_secured(string) : "Secured Announcement" : "" : "Optional custom announcement when delivered"
+    vo_stolen_axis(string) : "Axis Stolen VO" : "" : "Optional Axis sound script or VFS .wav path when stolen ('none' suppresses)"
+    vo_stolen_allies(string) : "Allies Stolen VO" : "" : "Optional Allies sound script or VFS .wav path when stolen ('none' suppresses)"
+    vo_returned_axis(string) : "Axis Returned VO" : "" : "Optional Axis sound script or VFS .wav path when returned ('none' suppresses)"
+    vo_returned_allies(string) : "Allies Returned VO" : "" : "Optional Allies sound script or VFS .wav path when returned ('none' suppresses)"
+    vo_secured_axis(string) : "Axis Secured VO" : "" : "Optional Axis sound script or VFS .wav path when secured ('none' suppresses)"
+    vo_secured_allies(string) : "Allies Secured VO" : "" : "Optional Allies sound script or VFS .wav path when secured ('none' suppresses)"
+]
+
+@PointClass base(Targetname) color(255 200 60) size(-32 -32 0, 32 32 64) = egw_dropoff_zone : "Carryable Objective Delivery Zone"
+[
+    objective_id(string) : "Objective ID" : "" : "Required unique objective_id completed once count_target items are delivered (plugs into requires_objectives and egw_win_objectives)"
+    objective_name(string) : "Display Name" : "" : "Human-readable name shown on the command map (defaults to objective_id)"
+    carryable_id(string) : "Accepted Carryable ID" : "" : "Matches egw_carryable.carryable_id or objective_id (defaults to this zone's objective_id)"
+    team(choices) : "Delivering Team" : "any" : "Team allowed to deliver items here" =
+    [
+        "any" : "Any Team"
+        "allies" : "Allies Only"
+        "axis" : "Axis Only"
+    ]
+    count_target(integer) : "Required Deliveries" : 1 : "Number of carryables to deliver to complete objective_id (1..64; alias: required_count)"
+    radius(float) : "Delivery Radius" : "96" : "Spherical delivery reach in id units when mins/maxs or brush bounds are unset (16..2048)"
+    mins(string) : "Optional Volume Mins" : "" : "Optional local AABB minimum corner 'x y z' relative to origin"
+    maxs(string) : "Optional Volume Maxs" : "" : "Optional local AABB maximum corner 'x y z' relative to origin"
+    requires_objectives(string) : "Required Objectives" : "" : "Optional comma-, semicolon-, or space-separated objective_ids that must be complete before deliveries are accepted"
+    on_deliver_target(target_destination) : "On Each Delivery Target" : "" : "Named world entity target(s) fired on every individual delivery"
+    on_complete_target(target_destination) : "On Complete Target" : "" : "Named world entity target(s) fired when count_target is reached"
+    announce_complete(string) : "Completion Announcement" : "" : "Optional custom banner/centerprint announcement when count_target is reached"
+    vo_complete_axis(string) : "Axis Complete VO" : "" : "Optional Axis sound script or VFS .wav path when count_target is reached"
+    vo_complete_allies(string) : "Allies Complete VO" : "" : "Optional Allies sound script or VFS .wav path when count_target is reached"
 ]
 
 @PointClass base(Targetname, Angles) color(200 60 60) size(-16 -16 -24, 16 16 24) = misc_mg42 : "Mountable Fixed MG42 Emplacement (Place Origin 24 Units Above Floor)"

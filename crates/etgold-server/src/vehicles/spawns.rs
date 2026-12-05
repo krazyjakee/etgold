@@ -9,6 +9,7 @@ use glam::Vec3;
 
 use super::defs::legacy_vehicle_type_for_spec;
 use crate::interest::EntityTeam;
+use crate::objectives::{MapObjectives, parse_objective_id_list};
 use crate::world::tokenize_entity_string;
 
 /// Vehicle definition a `vehicle_spawn` pad spawns for each owning team (#172).
@@ -76,6 +77,9 @@ pub struct VehicleSpawnDef {
     /// Optional `egw_objective` gate (`objective_id` key): the pad only (re)spawns while
     /// `MapObjectives::is_operational(id)`.
     pub objective_id: Option<String>,
+    /// Optional `requires_objectives` gate: every listed `objective_id` must be complete before
+    /// this vehicle pad activates.
+    pub requires_objectives: Vec<String>,
 }
 
 impl VehicleSpawnDef {
@@ -83,16 +87,32 @@ impl VehicleSpawnDef {
     /// so it is driven by the pad sync in `run_frame` instead of spawning unconditionally.
     #[must_use]
     pub fn is_gated(&self) -> bool {
-        self.team_owner || self.region_id.is_some() || self.objective_id.is_some()
+        self.team_owner
+            || self.region_id.is_some()
+            || self.objective_id.is_some()
+            || !self.requires_objectives.is_empty()
+    }
+
+    /// `true` when both the operational `objective_id` (if any) and every prerequisite in
+    /// `requires_objectives` allow this pad to spawn.
+    #[must_use]
+    pub fn objectives_allow(&self, objectives: &MapObjectives) -> bool {
+        if let Some(objective_id) = self.objective_id.as_deref()
+            && !objectives.is_operational(objective_id)
+        {
+            return false;
+        }
+        objectives.are_objectives_complete(&self.requires_objectives)
     }
 }
 
-/// Parse the `vehicle_spawn` pad-gating keys (`team "owner"`, `region_id`, `objective_id`).
+/// Parse the `vehicle_spawn` pad-gating keys (`team "owner"`, `region_id`, `objective_id`,
+/// `requires_objectives`).
 fn parse_vehicle_pad_keys(
     props: &HashMap<String, String>,
     origin: Vec3,
     warn: bool,
-) -> (bool, Option<String>, Option<String>) {
+) -> (bool, Option<String>, Option<String>, Vec<String>) {
     let non_empty = |key: &str| {
         props
             .get(key)
@@ -105,21 +125,70 @@ fn parse_vehicle_pad_keys(
         .is_some_and(|t| t.trim().eq_ignore_ascii_case("owner"));
     let region_id = non_empty("region_id");
     let objective_id = non_empty("objective_id");
+    let requires_objectives = parse_objective_id_list(props.get("requires_objectives"));
     if warn && team_owner && region_id.is_none() {
         tracing::warn!(
             ?origin,
             "vehicle_spawn with team \"owner\" has no region_id; the pad will never spawn"
         );
     }
-    (team_owner, region_id, objective_id)
+    (team_owner, region_id, objective_id, requires_objectives)
 }
 
 /// Parsed player spawn point from the map entity lump.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PlayerSpawnDef {
     pub team: EntityTeam,
     pub origin: Vec3,
     pub yaw_deg: f32,
+    /// Optional `requires_objectives` gate: every listed `objective_id` must be complete before
+    /// this spawn point activates.
+    pub requires_objectives: Vec<String>,
+}
+
+impl PlayerSpawnDef {
+    /// `true` when all `requires_objectives` prerequisites for this spawn are complete.
+    #[must_use]
+    pub fn is_active(&self, objectives: &MapObjectives) -> bool {
+        objectives.are_objectives_complete(&self.requires_objectives)
+    }
+
+    /// All active spawns for `team` whose `requires_objectives` are satisfied.
+    #[must_use]
+    pub fn all_active_for_team<'a>(
+        spawns: &'a [Self],
+        team: EntityTeam,
+        objectives: &MapObjectives,
+    ) -> Vec<&'a Self> {
+        spawns
+            .iter()
+            .filter(|s| s.team == team && s.is_active(objectives))
+            .collect()
+    }
+
+    /// Preferred active spawns for `team`: if any stage-gated spawns (`requires_objectives`
+    /// non-empty) are unlocked, prefer the deepest unlocked stage (largest prerequisite count);
+    /// otherwise return all active ungated team spawns.
+    #[must_use]
+    pub fn select_active_for_team<'a>(
+        spawns: &'a [Self],
+        team: EntityTeam,
+        objectives: &MapObjectives,
+    ) -> Vec<&'a Self> {
+        let active = Self::all_active_for_team(spawns, team, objectives);
+        let max_depth = active
+            .iter()
+            .map(|s| s.requires_objectives.len())
+            .max()
+            .unwrap_or(0);
+        if max_depth == 0 {
+            return active;
+        }
+        active
+            .into_iter()
+            .filter(|s| s.requires_objectives.len() == max_depth)
+            .collect()
+    }
 }
 
 /// Parse all `vehicle_spawn` entities from an id Tech 3 / `.egw` entity lump string without a
@@ -168,7 +237,8 @@ pub fn parse_vehicle_spawns(entity_string: &str) -> Vec<VehicleSpawnDef> {
             .map_or(vehicle_spec(vtype).default_respawn_ms, |secs| {
                 (secs * 1000.0).round() as i32
             });
-        let (team_owner, region_id, objective_id) = parse_vehicle_pad_keys(&props, origin, false);
+        let (team_owner, region_id, objective_id, requires_objectives) =
+            parse_vehicle_pad_keys(&props, origin, false);
 
         spawns.push(VehicleSpawnDef {
             vehicle_type: vtype,
@@ -182,6 +252,7 @@ pub fn parse_vehicle_spawns(entity_string: &str) -> Vec<VehicleSpawnDef> {
             team_owner,
             region_id,
             objective_id,
+            requires_objectives,
         });
     }
     spawns
@@ -230,7 +301,8 @@ pub fn parse_vehicle_spawns_with_registry(
             .map_or(spec.default_respawn_ms, |secs| {
                 (secs * 1000.0).round() as i32
             });
-        let (team_owner, region_id, objective_id) = parse_vehicle_pad_keys(&props, origin, true);
+        let (team_owner, region_id, objective_id, requires_objectives) =
+            parse_vehicle_pad_keys(&props, origin, true);
 
         spawns.push(VehicleSpawnDef {
             vehicle_type: vtype,
@@ -244,6 +316,7 @@ pub fn parse_vehicle_spawns_with_registry(
             team_owner,
             region_id,
             objective_id,
+            requires_objectives,
         });
     }
     spawns
@@ -356,10 +429,12 @@ pub fn parse_player_spawns(entity_string: &str) -> Vec<PlayerSpawnDef> {
             .and_then(|s| s.trim().parse::<f32>().ok())
             .filter(|v| v.is_finite())
             .unwrap_or(0.0);
+        let requires_objectives = parse_objective_id_list(props.get("requires_objectives"));
         out.push(PlayerSpawnDef {
             team,
             origin,
             yaw_deg,
+            requires_objectives,
         });
     }
     out
@@ -494,5 +569,53 @@ mod tests {
             spawns[0].team_defs,
             VehicleTeamDefs::uniform(VehicleDefId::TRANSPORT_TRUCK)
         );
+    }
+
+    #[test]
+    fn requires_objectives_gates_player_spawns_and_vehicle_pads() {
+        let ents = r#"
+{ "classname" "egw_objective" "objective_id" "gate_a" "kind" "destructible" "team" "axis"
+  "origin" "0 0 0" }
+{ "classname" "egw_objective" "objective_id" "bridge_b" "kind" "constructible" "team" "allies"
+  "origin" "200 0 0" "build_time_ms" "1000" "requires_objectives" "gate_a" }
+{ "classname" "team_CTF_bluespawn" "origin" "0 0 32" }
+{ "classname" "team_CTF_bluespawn" "origin" "500 0 32" "requires_objectives" "gate_a" }
+{ "classname" "team_CTF_bluespawn" "origin" "1000 0 32" "requires_objectives" "gate_a, bridge_b" }
+{ "classname" "vehicle_spawn" "vehicle_type" "tank" "team" "allies" "origin" "600 0 16"
+  "requires_objectives" "gate_a" }
+"#;
+        let mut objectives = MapObjectives::from_entity_string(ents);
+        let player_spawns = parse_player_spawns(ents);
+        let vehicle_spawns = parse_vehicle_spawns(ents);
+        assert_eq!(player_spawns.len(), 3);
+        assert_eq!(vehicle_spawns.len(), 1);
+        assert!(vehicle_spawns[0].is_gated());
+        assert!(!vehicle_spawns[0].objectives_allow(&objectives));
+
+        // Before gate_a is blown, only the ungated base spawn is active.
+        let stage1 =
+            PlayerSpawnDef::select_active_for_team(&player_spawns, EntityTeam::Allies, &objectives);
+        assert_eq!(stage1.len(), 1);
+        assert_eq!(stage1[0].origin, Vec3::new(0.0, 0.0, 32.0));
+
+        // Blow gate_a -> forward spawn 1 and the tank pad unlock!
+        assert!(objectives.destroy(0, EntityTeam::Allies));
+        assert!(vehicle_spawns[0].objectives_allow(&objectives));
+        let stage2 =
+            PlayerSpawnDef::select_active_for_team(&player_spawns, EntityTeam::Allies, &objectives);
+        assert_eq!(stage2.len(), 1);
+        assert_eq!(stage2[0].origin, Vec3::new(500.0, 0.0, 32.0));
+        assert_eq!(
+            PlayerSpawnDef::all_active_for_team(&player_spawns, EntityTeam::Allies, &objectives)
+                .len(),
+            2
+        );
+
+        // Build bridge_b -> deepest forward spawn (2 prerequisites) takes precedence.
+        assert!(objectives.contribute_build(1, EntityTeam::Allies, 1000, 100).is_some());
+        let stage3 =
+            PlayerSpawnDef::select_active_for_team(&player_spawns, EntityTeam::Allies, &objectives);
+        assert_eq!(stage3.len(), 1);
+        assert_eq!(stage3[0].origin, Vec3::new(1000.0, 0.0, 32.0));
     }
 }

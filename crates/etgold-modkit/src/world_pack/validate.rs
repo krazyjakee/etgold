@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::io::Cursor;
 use std::path::{Component, Path, PathBuf};
@@ -321,20 +322,111 @@ pub(super) fn validate_custom_vehicle_assets(
     Ok(())
 }
 
-/// Validates `egw_objective` model paths, `target_speaker` `noise` audio paths, and
-/// `sound/maps/<map>.sps` speaker script references against packaged assets and stock allowlists.
+const OBJECTIVE_VO_KEYS: &[&str] = &[
+    "vo_built_axis",
+    "vo_built_allies",
+    "vo_destroyed_axis",
+    "vo_destroyed_allies",
+    "vo_stolen_axis",
+    "vo_stolen_allies",
+    "vo_returned_axis",
+    "vo_returned_allies",
+    "vo_secured_axis",
+    "vo_secured_allies",
+    "vo_complete_axis",
+    "vo_complete_allies",
+];
+
+fn validate_objective_model_ref(
+    pack_dir: &Path,
+    world: &WorldSpec,
+    label: &str,
+    raw: &str,
+    contents: &Contents,
+) -> Result<(), ModkitError> {
+    let path = raw.replace('\\', "/");
+    crate::manifest::check_pk3_path(&path)
+        .map_err(|m| ModkitError::Content(format!("{label}: {m}")))?;
+    let lower = path.to_ascii_lowercase();
+    if !OBJECTIVE_MODEL_EXTS.iter().any(|ext| lower.ends_with(ext)) {
+        return Err(ModkitError::Content(format!(
+            "{label} '{path}' must end in .glb, .gltf, .md3, or .mdc"
+        )));
+    }
+    let stock_ok = is_allowed_stock_model(&path, world);
+    check_packaged_or_stock(pack_dir, label, &path, contents, stock_ok)
+}
+
+fn validate_objective_vo_refs(
+    pack_dir: &Path,
+    world: &WorldSpec,
+    classname: &str,
+    obj_id: &str,
+    ent: &BspEntity,
+    contents: &Contents,
+) -> Result<(), ModkitError> {
+    for key in OBJECTIVE_VO_KEYS {
+        let Some(raw) = ent.get(key).map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if raw.eq_ignore_ascii_case("none") || raw.eq_ignore_ascii_case("silent") {
+            continue;
+        }
+        let path = raw.replace('\\', "/");
+        let lower = path.to_ascii_lowercase();
+        let has_sound_ext = SOUND_EXTS
+            .iter()
+            .any(|ext| lower.ends_with(&format!(".{ext}")));
+        if !path.contains('/') && !has_sound_ext {
+            // Bare sound script name (e.g. `allies_hq_objective_destroyed`) resolved via `.sounds`.
+            continue;
+        }
+        let label = format!("{classname} '{obj_id}' {key}");
+        crate::manifest::check_pk3_path(&path)
+            .map_err(|m| ModkitError::Content(format!("{label}: {m}")))?;
+        let found = is_allowed_stock_path(&path, &world.allow_stock_paths)
+            || contents_has_sound(contents, &path);
+        check_packaged_or_stock(pack_dir, &label, &path, contents, found)?;
+    }
+    Ok(())
+}
+
+/// Validates `egw_objective` / `egw_carryable` model paths, `requires_objectives` references,
+/// custom VO sound paths, `target_speaker` `noise` audio paths, and `sound/maps/<map>.sps`
+/// speaker script references against packaged assets and stock allowlists.
 pub(super) fn validate_entity_and_audio_refs(
     pack_dir: &Path,
     world: &WorldSpec,
     entities: &[BspEntity],
     contents: &Contents,
 ) -> Result<(), ModkitError> {
+    let mut defined_objectives: HashSet<String> = HashSet::new();
+    for ent in entities {
+        let Some(classname) = ent.classname() else {
+            continue;
+        };
+        let declares_objective = classname.eq_ignore_ascii_case("egw_objective")
+            || classname.eq_ignore_ascii_case("egw_carryable")
+            || classname.eq_ignore_ascii_case("egw_dropoff_zone");
+        if declares_objective
+            && let Some(id) = ent
+                .get("objective_id")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            defined_objectives.insert(id.to_owned());
+        }
+    }
+
     let mut speaker_idx = 0usize;
     for ent in entities {
         let Some(classname) = ent.classname() else {
             continue;
         };
-        if classname.eq_ignore_ascii_case("egw_objective") {
+        let is_obj = classname.eq_ignore_ascii_case("egw_objective");
+        let is_carry = classname.eq_ignore_ascii_case("egw_carryable");
+        let is_dropoff = classname.eq_ignore_ascii_case("egw_dropoff_zone");
+        if is_obj {
             let obj_id = ent
                 .get("objective_id")
                 .map(str::trim)
@@ -344,19 +436,28 @@ pub(super) fn validate_entity_and_audio_refs(
                 let Some(raw) = ent.get(key).map(str::trim).filter(|s| !s.is_empty()) else {
                     continue;
                 };
-                let path = raw.replace('\\', "/");
                 let label = format!("egw_objective '{obj_id}' {key}");
-                crate::manifest::check_pk3_path(&path)
-                    .map_err(|m| ModkitError::Content(format!("{label}: {m}")))?;
-                let lower = path.to_ascii_lowercase();
-                if !OBJECTIVE_MODEL_EXTS.iter().any(|ext| lower.ends_with(ext)) {
-                    return Err(ModkitError::Content(format!(
-                        "{label} '{path}' must end in .glb, .gltf, .md3, or .mdc"
-                    )));
-                }
-                let stock_ok = is_allowed_stock_model(&path, world);
-                check_packaged_or_stock(pack_dir, &label, &path, contents, stock_ok)?;
+                validate_objective_model_ref(pack_dir, world, &label, raw, contents)?;
             }
+            validate_objective_vo_refs(pack_dir, world, classname, obj_id, ent, contents)?;
+        } else if is_carry {
+            let obj_id = ent
+                .get("objective_id")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("<unnamed>");
+            if let Some(raw) = ent.get("model").map(str::trim).filter(|s| !s.is_empty()) {
+                let label = format!("egw_carryable '{obj_id}' model");
+                validate_objective_model_ref(pack_dir, world, &label, raw, contents)?;
+            }
+            validate_objective_vo_refs(pack_dir, world, classname, obj_id, ent, contents)?;
+        } else if is_dropoff {
+            let obj_id = ent
+                .get("objective_id")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("<unnamed>");
+            validate_objective_vo_refs(pack_dir, world, classname, obj_id, ent, contents)?;
         } else if classname.eq_ignore_ascii_case("target_speaker") {
             speaker_idx += 1;
             let Some(raw) = ent.get("noise").map(str::trim).filter(|s| !s.is_empty()) else {
@@ -372,6 +473,36 @@ pub(super) fn validate_entity_and_audio_refs(
             let found = is_allowed_stock_path(&path, &world.allow_stock_paths)
                 || contents_has_sound(contents, &path);
             check_packaged_or_stock(pack_dir, &label, &path, contents, found)?;
+        }
+
+        if let Some(raw_reqs) = ent
+            .get("requires_objectives")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let own_id = (is_obj || is_carry || is_dropoff)
+                .then(|| ent.get("objective_id").map(str::trim))
+                .flatten();
+            let ent_label = match own_id {
+                Some(id) if !id.is_empty() => format!("{classname} '{id}'"),
+                _ => classname.to_owned(),
+            };
+            for req in raw_reqs
+                .split([',', ';', ' ', '\t', '\r', '\n'])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if own_id == Some(req) {
+                    return Err(ModkitError::Content(format!(
+                        "{ent_label} requires_objectives cannot reference itself ('{req}')"
+                    )));
+                }
+                if !defined_objectives.contains(req) {
+                    return Err(ModkitError::Content(format!(
+                        "{ent_label} requires_objectives references unknown objective_id '{req}'"
+                    )));
+                }
+            }
         }
     }
 
