@@ -411,7 +411,7 @@ pub fn systeminfo_system(
                         session.vfs = Some(Arc::clone(&shared));
                         crate::bridge::net_loop::sync_cgame_vehicle_defs(
                             &mut session.cgame,
-                            session.vfs.as_deref(),
+                            Some(shared.as_ref()),
                             vehicle_defs.as_deref_mut(),
                         );
                         commands.insert_resource(AudioVfs(shared));
