@@ -542,8 +542,8 @@ impl XpSaveStore {
             .iter()
             .map(|(id, entry)| (id.as_str(), entry))
             .collect();
-        ordered.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
-        let payload = serialize_records_payload(ordered.into_iter(), self.records.len());
+        ordered.sort_unstable_by_key(|(a, _)| *a);
+        let payload = serialize_records_payload(ordered, self.records.len());
         write_payload_atomic(path, &payload)
     }
 
@@ -760,8 +760,8 @@ fn run_persist_worker(shared: &(Mutex<PersistWorkerState>, Condvar)) {
             .iter()
             .map(|(id, entry)| (id.as_str(), entry))
             .collect();
-        ordered.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
-        let payload = serialize_records_payload(ordered.into_iter(), job.records.len());
+        ordered.sort_unstable_by_key(|(a, _)| *a);
+        let payload = serialize_records_payload(ordered, job.records.len());
         if let Err(err) = write_payload_atomic(&job.path, &payload) {
             tracing::warn!(
                 path = %job.path.display(),
