@@ -354,6 +354,22 @@ pub fn validate_vehicle_def_assets(
         }
     }
 
+    let check_sound = |field: &str, path: &str| -> Result<(), ModkitError> {
+        let stock_audio = allow_stock_models && path.to_ascii_lowercase().starts_with("sound/");
+        if !has_packaged_file(path)
+            && !stock_audio
+            && !is_allowed_stock_vfs(path, allow_stock_paths)
+        {
+            let expected = pack_dir.join(SOURCE_DIR).join(path);
+            return Err(ModkitError::Content(format!(
+                "vehicle '{}' {field} references missing sound '{path}' (expected at '{}')",
+                def.name,
+                expected.display()
+            )));
+        }
+        Ok(())
+    };
+
     for (field, opt) in [
         ("audio.idle_loop", &def.audio.idle_loop),
         ("audio.move_loop", &def.audio.move_loop),
@@ -363,6 +379,8 @@ pub fn validate_vehicle_def_assets(
         ("audio.turret_start", &def.audio.turret_start),
         ("audio.turret_spin", &def.audio.turret_spin),
         ("audio.turret_stop", &def.audio.turret_stop),
+        ("audio.horn", &def.audio.horn),
+        ("audio.weapon_fire", &def.audio.weapon_fire),
         ("audio.main_weapon_fire", &def.audio.main_weapon_fire),
         ("audio.mg_fire", &def.audio.mg_fire),
         ("audio.mg_overheat", &def.audio.mg_overheat),
@@ -370,18 +388,28 @@ pub fn validate_vehicle_def_assets(
         ("audio.suspension_thump", &def.audio.suspension_thump),
     ] {
         if let Some(path) = opt {
-            let stock_audio = allow_stock_models && path.to_ascii_lowercase().starts_with("sound/");
-            if !has_packaged_file(path)
-                && !stock_audio
-                && !is_allowed_stock_vfs(path, allow_stock_paths)
-            {
-                let expected = pack_dir.join(SOURCE_DIR).join(path);
-                return Err(ModkitError::Content(format!(
-                    "vehicle '{}' {field} references missing sound '{path}' (expected at '{}')",
-                    def.name,
-                    expected.display()
-                )));
-            }
+            check_sound(field, path)?;
+        }
+    }
+    if let Some(path) = def
+        .weapons
+        .main_cannon
+        .as_ref()
+        .and_then(|c| c.fire_sound.as_deref())
+    {
+        check_sound("weapons.main_cannon.fire_sound", path)?;
+    }
+    if let Some(path) = def
+        .weapons
+        .top_mg
+        .as_ref()
+        .and_then(|m| m.fire_sound.as_deref())
+    {
+        check_sound("weapons.top_mg.fire_sound", path)?;
+    }
+    for (idx, custom) in def.weapons.custom.iter().enumerate() {
+        if let Some(path) = custom.fire_sound.as_deref() {
+            check_sound(&format!("weapons.custom[{idx}].fire_sound"), path)?;
         }
     }
 

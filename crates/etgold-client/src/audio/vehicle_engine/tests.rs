@@ -692,3 +692,113 @@ track_or_tyre_loop = "sound/vehicles/halftrack/tracks_clatter.wav"
     assert!(moving.surface_roll_gain > 0.25);
     assert!(moving.surface_roll_speed > 1.0);
 }
+
+#[test]
+fn custom_audio_overrides_resolve_aliases_and_preserve_builtin_fallbacks() {
+    use etgold_physics::VehicleDefinition;
+
+    const CUSTOM_OVERRIDE_TOML: &str = r#"
+schema_version = 1
+name = "gunboat"
+display_name = "River Gunboat"
+class = "watercraft"
+
+[hull]
+mins = [-100.0, -44.0, 0.0]
+maxs = [100.0, 44.0, 56.0]
+ground_clearance = 8.0
+
+[handling]
+max_forward_speed = 120.0
+max_reverse_speed = 60.0
+acceleration = 90.0
+brake_decel = 180.0
+rolling_drag = 2.0
+lateral_grip = 4.0
+turn_rate_deg_per_sec = 48.0
+wheel_radius = 12.0
+step_height = 8.0
+max_climb_deg = 12.0
+
+[suspension]
+probes = [[72.0, 30.0], [72.0, -30.0], [-72.0, 30.0], [-72.0, -30.0]]
+sag = 6.0
+travel = 8.0
+droop = 8.0
+damping = 0.5
+tilt_rate = 8.0
+
+[health]
+max_health = 280
+
+[[seats]]
+label = "Helmsman"
+role = "driver_gunner"
+attach_tag = "tag_seat_driver"
+local_offset = [-30.0, 0.0, 26.0]
+eye_offset = [0.0, 0.0, 24.0]
+weapon_slot = "main_cannon"
+pitch_min_deg = -35.0
+pitch_max_deg = 15.0
+exit_local_offset = [-30.0, 72.0, 12.0]
+
+[weapons.main_cannon]
+turret_slew_deg_per_sec = 80.0
+turret_pivot_local = [20.0, 0.0, 44.0]
+muzzle_offset = [56.0, 0.0, 4.0]
+reload_ms = 2200
+damage = 140
+splash_radius = 160.0
+projectile_speed = 2000.0
+
+[render]
+model_lod0 = "models/vehicles/gunboat_lod0.glb"
+
+[audio]
+engine_profile = "tank"
+idle_loop = "sound/custom/gunboat_idle.wav"
+move_loop = "sound/custom/gunboat_move.wav"
+horn = "sound/custom/gunboat_horn.wav"
+revup = "sound/custom/gunboat_revup.wav"
+revdown = "sound/custom/gunboat_revdown.wav"
+turret_loop = "sound/custom/gunboat_turret.wav"
+weapon_fire = "sound/custom/gunboat_cannon.wav"
+"#;
+
+    let def = VehicleDefinition::parse_toml(CUSTOM_OVERRIDE_TOML).expect("valid gunboat def");
+    let spec = def.to_vehicle_spec();
+    let loop_spec = VehicleLoopSpec::for_definition(&def, &spec);
+
+    assert_eq!(loop_spec.archetype, VehicleAudioArchetype::Tank);
+    assert_eq!(loop_spec.idle_path, "sound/custom/gunboat_idle.wav");
+    assert_eq!(
+        loop_spec.move_path.as_deref(),
+        Some("sound/custom/gunboat_move.wav")
+    );
+    assert_eq!(
+        loop_spec.horn_path.as_deref(),
+        Some("sound/custom/gunboat_horn.wav")
+    );
+    assert_eq!(
+        loop_spec.revup_path.as_deref(),
+        Some("sound/custom/gunboat_revup.wav")
+    );
+    assert_eq!(
+        loop_spec.revdown_path.as_deref(),
+        Some("sound/custom/gunboat_revdown.wav")
+    );
+    assert_eq!(
+        loop_spec.turret_spin_path.as_deref(),
+        Some("sound/custom/gunboat_turret.wav")
+    );
+    assert_eq!(
+        loop_spec.weapon_fire_path.as_deref(),
+        Some("sound/custom/gunboat_cannon.wav")
+    );
+
+    // Built-in fallbacks stay wired so missing custom VFS paths degrade gracefully.
+    assert_eq!(loop_spec.fallback_idle_path(), SOUND_TANK_IDLE);
+    assert_eq!(loop_spec.fallback_move_path(), SOUND_TANK_MOVE);
+    assert_eq!(loop_spec.fallback_revup_path(), SOUND_TANK_REVUP);
+    assert_eq!(loop_spec.fallback_revdown_path(), SOUND_TANK_REVDOWN);
+}

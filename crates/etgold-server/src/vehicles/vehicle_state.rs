@@ -6,9 +6,9 @@ use etgold_net::{
     encode_entity_vehicle_def_id, vehicle_def_id_to_wire_u8,
 };
 use etgold_physics::{
-    CONTENTS_SOLID, CollisionWorld, DynamicVehicleSpec, ENTITYNUM_NONE, LinkedEntity,
-    MASK_PLAYERSOLID, MASK_SOLID, OrientedBox, STAND_MAXS, STAND_MINS, SeatRole, VehicleDefId,
-    VehicleMoveState, approach_angle_deg, normalize_deg_360, shortest_deg_delta,
+    CONTENTS_SOLID, CONTENTS_WATER, CollisionWorld, DynamicVehicleSpec, ENTITYNUM_NONE,
+    LinkedEntity, MASK_PLAYERSOLID, MASK_SOLID, OrientedBox, STAND_MAXS, STAND_MINS, SeatRole,
+    VehicleDefId, VehicleMoveState, approach_angle_deg, normalize_deg_360, shortest_deg_delta,
     vehicle_roof_exit_origin_with_spec, vehicle_seat_world_transform_with_spec, vehicle_spec,
     vehicle_world_bounds_with_spec,
 };
@@ -85,6 +85,51 @@ impl VehicleAntilagSample {
     }
 }
 
+/// Per-slot runtime firing state for data-driven vehicle weapons (cooldowns, bursts, clips, heat).
+#[derive(Debug, Clone)]
+pub struct VehicleWeaponSlotState {
+    pub slot: String,
+    pub next_fire_time: i32,
+    pub clip_remaining: u16,
+    pub heat: f32,
+    pub overheated: bool,
+    pub burst_remaining: u8,
+    pub burst_next_time: i32,
+    pub burst_shooter: i32,
+    pub burst_seat_index: u8,
+    pub burst_aim_angles: Vec3,
+    pub shot_counter: u32,
+}
+
+impl VehicleWeaponSlotState {
+    #[must_use]
+    pub fn new(slot: String, clip_size: u16, level_time: i32) -> Self {
+        Self {
+            slot,
+            next_fire_time: level_time,
+            clip_remaining: clip_size,
+            heat: 0.0,
+            overheated: false,
+            burst_remaining: 0,
+            burst_next_time: level_time,
+            burst_shooter: ENTITYNUM_NONE,
+            burst_seat_index: 0,
+            burst_aim_angles: Vec3::ZERO,
+            shot_counter: 0,
+        }
+    }
+}
+
+fn initial_custom_weapon_states(
+    spec: &DynamicVehicleSpec,
+    level_time: i32,
+) -> Vec<VehicleWeaponSlotState> {
+    spec.custom_weapons
+        .iter()
+        .map(|w| VehicleWeaponSlotState::new(w.slot.clone(), w.clip_size, level_time))
+        .collect()
+}
+
 /// Live server-side state for one drivable vehicle instance.
 #[derive(Debug, Clone)]
 pub struct ServerVehicle {
@@ -131,6 +176,13 @@ pub struct ServerVehicle {
     pub(in crate::vehicles) pad_owner: Option<EntityTeam>,
     /// Server time of the last frame with any occupant (orphaned-vehicle abandonment).
     pub(in crate::vehicles) last_occupied_ms: i32,
+    /// Per-slot runtime state for custom / extended vehicle weapons (#203).
+    pub custom_weapon_states: Vec<VehicleWeaponSlotState>,
+    /// Active custom-gravity projectiles `(ordnance_entity_num, gravity_scale)` launched by this
+    /// vehicle whose `gravity_scale` is neither `0.0` nor `1.0` (#203).
+    pub(in crate::vehicles) custom_projectile_gravity: Vec<(i32, f32)>,
+    /// Last server time (ms) at which custom weapon heat/bursts were ticked.
+    pub(in crate::vehicles) last_custom_weapon_tick_ms: i32,
 }
 
 impl ServerVehicle {
@@ -160,6 +212,7 @@ impl ServerVehicle {
     ) -> Self {
         let def_id = spawn.def_id;
         let max_health = spec.max_health;
+        let custom_weapon_states = initial_custom_weapon_states(&spec, level_time);
         Self {
             entity_num,
             def_id,
@@ -190,6 +243,9 @@ impl ServerVehicle {
             dormant: false,
             pad_owner: None,
             last_occupied_ms: level_time,
+            custom_weapon_states,
+            custom_projectile_gravity: Vec::new(),
+            last_custom_weapon_tick_ms: level_time,
             spawn,
         }
     }
@@ -211,6 +267,12 @@ impl ServerVehicle {
         self.last_driver = None;
         self.respawn_at_ms = respawn_at_ms.max(1);
         self.antilag_history.clear();
+        for slot in &mut self.custom_weapon_states {
+            slot.burst_remaining = 0;
+            slot.heat = 0.0;
+            slot.overheated = false;
+        }
+        self.custom_projectile_gravity.clear();
     }
 
     #[must_use]
@@ -470,6 +532,9 @@ impl ServerVehicle {
         self.last_driver = None;
         self.dormant = false;
         self.last_occupied_ms = level_time;
+        self.custom_weapon_states = initial_custom_weapon_states(&self.spec, level_time);
+        self.custom_projectile_gravity.clear();
+        self.last_custom_weapon_tick_ms = level_time;
     }
 
     /// [`Self::respawn`] as `team` (the pad's current owner for `team "owner"` pads).
@@ -613,10 +678,18 @@ pub(in crate::vehicles) fn step_top_mg_aim(
     target_aim: Vec3,
     dt_secs: f32,
 ) {
-    if vehicle.is_destroyed() || dt_secs <= 0.0 || vehicle.spec.top_mg_damage <= 0 {
+    let custom_slew = vehicle
+        .spec
+        .seat_weapon(seat_index)
+        .filter(|w| w.slew_deg_per_sec > 0.0)
+        .map(|w| w.slew_deg_per_sec);
+    if vehicle.is_destroyed()
+        || dt_secs <= 0.0
+        || (vehicle.spec.top_mg_damage <= 0 && custom_slew.is_none())
+    {
         return;
     }
-    let max_mg_slew = vehicle.spec.top_mg_slew_deg_per_sec * dt_secs;
+    let max_mg_slew = custom_slew.unwrap_or(vehicle.spec.top_mg_slew_deg_per_sec) * dt_secs;
     let mg_base_yaw = if vehicle.spec.top_mg_attached_to_turret() {
         vehicle.move_state.turret_yaw
     } else {
@@ -692,6 +765,16 @@ pub(in crate::vehicles) fn settle_vehicle_on_ground(
     vehicle: &mut ServerVehicle,
     world: &dyn CollisionWorld,
 ) {
+    if vehicle.spec.class.can_float()
+        && (world.point_contents_world_and_entities(
+            vehicle.move_state.origin + Vec3::new(0.0, 0.0, 2.0),
+            vehicle.entity_num,
+        ) & CONTENTS_WATER)
+            != 0
+    {
+        vehicle.move_state.grounded = true;
+        return;
+    }
     let start = vehicle.move_state.origin + Vec3::new(0.0, 0.0, 16.0);
     let end = vehicle.move_state.origin - Vec3::new(0.0, 0.0, 256.0);
     let tr = world.trace_world_and_entities(

@@ -467,9 +467,11 @@ pub fn vehicle_weapon_fx_system(
             });
             if let Some(sounds) = sound_writer.as_deref_mut() {
                 let fire_path = def
-                    .audio
-                    .main_weapon_fire
-                    .as_deref()
+                    .weapons
+                    .main_cannon
+                    .as_ref()
+                    .and_then(|c| c.fire_sound.as_deref())
+                    .or_else(|| def.audio.effective_main_weapon_fire())
                     .unwrap_or(SOUND_TANK_FIRE);
                 sounds.write(PlaySoundEvent::Spatial {
                     path: fire_path.to_owned(),
@@ -543,9 +545,11 @@ pub fn vehicle_weapon_fx_system(
                         SOUND_BROWNING_FIRE
                     }
                 } else {
-                    def.audio
-                        .mg_fire
-                        .as_deref()
+                    def.weapons
+                        .top_mg
+                        .as_ref()
+                        .and_then(|m| m.fire_sound.as_deref())
+                        .or_else(|| def.audio.effective_mg_fire())
                         .unwrap_or(if net.team_num == 1 {
                             SOUND_MG42_FIRE
                         } else {

@@ -459,6 +459,8 @@ pub fn update_vehicle_engine_audio(
             entry.spec.stop_path = sample.spec.stop_path;
             entry.spec.turret_stop_path = sample.spec.turret_stop_path;
             entry.spec.suspension_thump_path = sample.spec.suspension_thump_path;
+            entry.spec.horn_path = sample.spec.horn_path;
+            entry.spec.weapon_fire_path = sample.spec.weapon_fire_path;
         }
         entry.last_range = sample.range;
         entry.diag_local = sample.is_local_vehicle;
@@ -558,36 +560,66 @@ pub fn update_vehicle_engine_audio(
             mix.panning_threshold
         };
         let local = sample.is_local_vehicle;
+        let fallback_revup = entry.spec.fallback_revup_path();
+        let fallback_revdown = entry.spec.fallback_revdown_path();
         let cue = if mix.trigger_start {
             entry
                 .spec
                 .start_path
                 .as_deref()
                 .or(entry.spec.revup_path.as_deref())
-                .map(|p| (p, if local { 1.0 } else { 0.9 }, 8_000.0))
+                .map(|p| {
+                    (
+                        p,
+                        Some(fallback_revup),
+                        if local { 1.0 } else { 0.9 },
+                        8_000.0,
+                    )
+                })
         } else if mix.trigger_stop {
             entry
                 .spec
                 .stop_path
                 .as_deref()
                 .or(entry.spec.revdown_path.as_deref())
-                .map(|p| (p, if local { 0.95 } else { 0.85 }, 6_500.0))
+                .map(|p| {
+                    (
+                        p,
+                        Some(fallback_revdown),
+                        if local { 0.95 } else { 0.85 },
+                        6_500.0,
+                    )
+                })
         } else if mix.trigger_revup {
             entry
                 .spec
                 .revup_path
                 .as_deref()
-                .map(|p| (p, if local { 0.8 } else { 0.7 }, 8_000.0))
+                .map(|p| {
+                    (
+                        p,
+                        Some(fallback_revup),
+                        if local { 0.8 } else { 0.7 },
+                        8_000.0,
+                    )
+                })
         } else if mix.trigger_revdown {
             entry
                 .spec
                 .revdown_path
                 .as_deref()
-                .map(|p| (p, if local { 0.75 } else { 0.65 }, 6_500.0))
+                .map(|p| {
+                    (
+                        p,
+                        Some(fallback_revdown),
+                        if local { 0.75 } else { 0.65 },
+                        6_500.0,
+                    )
+                })
         } else {
             None
         };
-        if let Some((path, volume, min_cutoff_hz)) = cue {
+        if let Some((path, fallback, volume, min_cutoff_hz)) = cue {
             tracing::debug!(
                 key = ?sample.key,
                 path,
@@ -599,6 +631,7 @@ pub fn update_vehicle_engine_audio(
                 &mut commands,
                 &mut loader,
                 path,
+                fallback,
                 pos_bevy,
                 volume,
                 sample.range,
@@ -654,6 +687,7 @@ pub fn update_vehicle_engine_audio(
                 &mut commands,
                 &mut loader,
                 thump_path,
+                Some(SOUND_VEHICLE_SUSPENSION_THUMP),
                 pos_bevy,
                 thump_gain,
                 SUSPENSION_THUMP_RANGE,

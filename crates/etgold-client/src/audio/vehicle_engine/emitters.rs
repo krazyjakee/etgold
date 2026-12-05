@@ -116,11 +116,30 @@ fn spawn_vehicle_loop_emitter(
         .id()
 }
 
+/// Load `primary` from VFS, falling back to `fallback` when `primary` is missing.
+pub(super) fn load_with_fallback<'a>(
+    loader: &mut SoundLoader<'_>,
+    primary: &'a str,
+    fallback: Option<&'a str>,
+) -> Option<(&'a str, Handle<AudioSample>)> {
+    if let Some(handle) = loader.load(primary) {
+        return Some((primary, handle));
+    }
+    if let Some(fb) = fallback
+        && fb != primary
+        && let Some(handle) = loader.load(fb)
+    {
+        return Some((fb, handle));
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_vehicle_oneshot(
     commands: &mut Commands,
     loader: &mut SoundLoader<'_>,
     path: &str,
+    fallback_path: Option<&str>,
     pos: Vec3,
     volume: f32,
     range: f32,
@@ -136,7 +155,7 @@ pub(super) fn spawn_vehicle_oneshot(
             return;
         }
     }
-    let Some(handle) = loader.load(path) else {
+    let Some((_, handle)) = load_with_fallback(loader, path, fallback_path) else {
         return;
     };
     let priority = if is_local_vehicle {
@@ -317,8 +336,11 @@ pub(super) fn sync_engine_emitters(
         }
     }
     if entry.handles.idle.is_none() && !entry.handles.idle_missing {
-        if let Some(handle) = loader.load(&entry.spec.idle_path) {
-            let phase = random_loop_phase_secs(loader, rng, &entry.spec.idle_path);
+        let fallback_idle = entry.spec.fallback_idle_path();
+        if let Some((resolved_path, handle)) =
+            load_with_fallback(loader, &entry.spec.idle_path, Some(fallback_idle))
+        {
+            let phase = random_loop_phase_secs(loader, rng, resolved_path);
             let gain = if idle_single_layer {
                 mix.single_gain
             } else {
@@ -377,8 +399,11 @@ pub(super) fn sync_engine_emitters(
             entry.handles.loop_vanished += 1;
         }
         if entry.handles.move_layer.is_none() {
-            if let Some(handle) = loader.load(move_path) {
-                let phase = random_loop_phase_secs(loader, rng, move_path);
+            let fallback_move = entry.spec.fallback_move_path();
+            if let Some((resolved_path, handle)) =
+                load_with_fallback(loader, move_path, Some(fallback_move))
+            {
+                let phase = random_loop_phase_secs(loader, rng, resolved_path);
                 let ent = spawn_vehicle_loop_emitter(
                     commands,
                     handle,
@@ -473,6 +498,7 @@ pub(super) fn sync_turret_emitters(
             commands,
             loader,
             stop_path,
+            Some(SOUND_TANK_TURRET_STOP),
             pos_bevy,
             0.35,
             TURRET_AUDIO_RANGE,
@@ -532,8 +558,10 @@ pub(super) fn sync_turret_emitters(
             .turret_spin_path
             .as_deref()
             .unwrap_or(SOUND_TANK_TURRET_SPIN);
-        if let Some(handle) = loader.load(spin_path) {
-            let phase = random_loop_phase_secs(loader, rng, spin_path);
+        if let Some((resolved_path, handle)) =
+            load_with_fallback(loader, spin_path, Some(SOUND_TANK_TURRET_SPIN))
+        {
+            let phase = random_loop_phase_secs(loader, rng, resolved_path);
             let ent = spawn_vehicle_loop_emitter(
                 commands,
                 handle,

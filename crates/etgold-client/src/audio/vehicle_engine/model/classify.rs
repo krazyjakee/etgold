@@ -65,17 +65,57 @@ pub struct VehicleLoopSpec {
     pub stop_path: Option<String>,
     /// Optional continuous track clatter or tyre roll loop layer (`[audio] track_or_tyre_loop`).
     pub track_or_tyre_path: Option<String>,
-    /// Optional turret traverse spin loop (`[audio] turret_spin`).
+    /// Optional turret traverse spin loop (`[audio] turret_spin` / `turret_loop`).
     pub turret_spin_path: Option<String>,
     /// Optional turret traverse stop cue (`[audio] turret_stop`).
     pub turret_stop_path: Option<String>,
     /// Optional suspension landing impact cue (`[audio] suspension_thump`).
     pub suspension_thump_path: Option<String>,
+    /// Optional custom horn sound override (`[audio] horn`).
+    pub horn_path: Option<String>,
+    /// Optional custom weapon firing sound override (`[audio] weapon_fire` / weapon `fire_sound`).
+    pub weapon_fire_path: Option<String>,
     /// `true` when the incoming classic loop path explicitly named a move/drive loop.
     pub is_move_hint: bool,
 }
 
 impl VehicleLoopSpec {
+    /// Built-in idle loop fallback for this vehicle's archetype when a custom VFS path is missing.
+    #[must_use]
+    pub const fn fallback_idle_path(&self) -> &'static str {
+        match self.archetype {
+            VehicleAudioArchetype::Tank => SOUND_TANK_IDLE,
+            VehicleAudioArchetype::Truck | VehicleAudioArchetype::Generic => SOUND_TRUCK_IDLE,
+        }
+    }
+
+    /// Built-in move loop fallback for this vehicle's archetype when a custom VFS path is missing.
+    #[must_use]
+    pub const fn fallback_move_path(&self) -> &'static str {
+        match self.archetype {
+            VehicleAudioArchetype::Tank => SOUND_TANK_MOVE,
+            VehicleAudioArchetype::Truck | VehicleAudioArchetype::Generic => SOUND_TRUCK_MOVE,
+        }
+    }
+
+    /// Built-in rev-up cue fallback for this vehicle's archetype.
+    #[must_use]
+    pub const fn fallback_revup_path(&self) -> &'static str {
+        match self.archetype {
+            VehicleAudioArchetype::Tank => SOUND_TANK_REVUP,
+            VehicleAudioArchetype::Truck | VehicleAudioArchetype::Generic => SOUND_TRUCK_REVUP,
+        }
+    }
+
+    /// Built-in rev-down cue fallback for this vehicle's archetype.
+    #[must_use]
+    pub const fn fallback_revdown_path(&self) -> &'static str {
+        match self.archetype {
+            VehicleAudioArchetype::Tank => SOUND_TANK_REVDOWN,
+            VehicleAudioArchetype::Truck | VehicleAudioArchetype::Generic => SOUND_TRUCK_REVDOWN,
+        }
+    }
+
     /// Canonical loop spec for a built-in Native drivable vehicle archetype.
     #[must_use]
     pub fn for_native(vtype: VehicleType) -> Self {
@@ -92,6 +132,8 @@ impl VehicleLoopSpec {
                 turret_spin_path: Some(SOUND_TANK_TURRET_SPIN.to_owned()),
                 turret_stop_path: Some(SOUND_TANK_TURRET_STOP.to_owned()),
                 suspension_thump_path: Some(SOUND_VEHICLE_SUSPENSION_THUMP.to_owned()),
+                horn_path: None,
+                weapon_fire_path: None,
                 is_move_hint: false,
             },
             VehicleType::TransportTruck => Self {
@@ -106,6 +148,8 @@ impl VehicleLoopSpec {
                 turret_spin_path: None,
                 turret_stop_path: None,
                 suspension_thump_path: Some(SOUND_VEHICLE_SUSPENSION_THUMP.to_owned()),
+                horn_path: None,
+                weapon_fire_path: None,
                 is_move_hint: false,
             },
         }
@@ -179,6 +223,19 @@ impl VehicleLoopSpec {
             .suspension_thump
             .clone()
             .or_else(|| Some(SOUND_VEHICLE_SUSPENSION_THUMP.to_owned()));
+        let weapon_fire_path = def
+            .weapons
+            .main_cannon
+            .as_ref()
+            .and_then(|c| c.fire_sound.clone())
+            .or_else(|| {
+                def.weapons
+                    .custom
+                    .iter()
+                    .find_map(|w| w.fire_sound.clone())
+            })
+            .or_else(|| def.audio.effective_main_weapon_fire().map(str::to_owned))
+            .or_else(|| def.audio.effective_mg_fire().map(str::to_owned));
 
         Self {
             archetype,
@@ -192,6 +249,8 @@ impl VehicleLoopSpec {
             turret_spin_path,
             turret_stop_path,
             suspension_thump_path,
+            horn_path: def.audio.horn.clone(),
+            weapon_fire_path,
             is_move_hint: false,
         }
     }
@@ -293,6 +352,8 @@ pub fn classify_vehicle_engine_loop(path: &str) -> Option<VehicleLoopSpec> {
             turret_spin_path: None,
             turret_stop_path: None,
             suspension_thump_path: None,
+            horn_path: None,
+            weapon_fire_path: None,
             is_move_hint: false,
         })
     } else if file.contains("move") {
@@ -314,6 +375,8 @@ pub fn classify_vehicle_engine_loop(path: &str) -> Option<VehicleLoopSpec> {
             turret_spin_path: None,
             turret_stop_path: None,
             suspension_thump_path: None,
+            horn_path: None,
+            weapon_fire_path: None,
             is_move_hint: true,
         })
     } else {
@@ -330,6 +393,8 @@ pub fn classify_vehicle_engine_loop(path: &str) -> Option<VehicleLoopSpec> {
             turret_spin_path: None,
             turret_stop_path: None,
             suspension_thump_path: None,
+            horn_path: None,
+            weapon_fire_path: None,
             is_move_hint: false,
         })
     }

@@ -38,6 +38,7 @@ use crate::interest::{
 };
 
 mod anim_flow;
+mod custom_vehicles_flow;
 mod engineer_flow;
 mod follow_flow;
 mod join_chat_flow;

@@ -27,15 +27,17 @@ mod oriented_box;
 
 pub use definition::{
     BUILTIN_TANK_VEHICLE_TOML, BUILTIN_TRANSPORT_TRUCK_VEHICLE_TOML, DynamicSeatSpec,
-    DynamicVehicleSpec, MAX_HULL_COLLISION_BOXES, MAX_SUSPENSION_PROBES, MAX_VEHICLE_DEF_BYTES,
-    MAX_VEHICLE_DEFS, MAX_VEHICLE_DISPLAY_NAME_LEN, MAX_VEHICLE_HEALTH, MAX_VEHICLE_NAME_LEN,
-    MAX_VEHICLE_NODE_NAMES, MAX_VEHICLE_TAG_LEN, MAX_VEHICLE_VFS_PATH_LEN, MIN_SUSPENSION_PROBES,
-    VEHICLE_DEF_SCHEMA_VERSION, VehicleAudioDef, VehicleAudioProfile, VehicleClass,
-    VehicleDamageMultipliers, VehicleDefError, VehicleDefId, VehicleDefRegistry, VehicleDefinition,
-    VehicleEffectsDef, VehicleHandlingDef, VehicleHealthDef, VehicleHullBox, VehicleHullDef,
-    VehicleMainCannonDef, VehicleRenderDef, VehicleSeatDef, VehicleSuspensionDef, VehicleTopMgDef,
-    VehicleWeaponsDef, canonical_vehicle_def_hash, format_vehicle_def_hash, normalize_vehicle_name,
-    to_vehicle_spec, validate_vehicle_name, validate_vfs_path,
+    DynamicVehicleSpec, DynamicVehicleWeaponSpec, MAX_CUSTOM_VEHICLE_WEAPONS,
+    MAX_HULL_COLLISION_BOXES, MAX_SUSPENSION_PROBES, MAX_VEHICLE_DEF_BYTES, MAX_VEHICLE_DEFS,
+    MAX_VEHICLE_DISPLAY_NAME_LEN, MAX_VEHICLE_HEALTH, MAX_VEHICLE_NAME_LEN, MAX_VEHICLE_NODE_NAMES,
+    MAX_VEHICLE_TAG_LEN, MAX_VEHICLE_VFS_PATH_LEN, MIN_SUSPENSION_PROBES,
+    VEHICLE_DEF_SCHEMA_VERSION, VehicleAudioDef, VehicleAudioProfile, VehicleBuoyancyDef,
+    VehicleClass, VehicleCustomWeaponDef, VehicleDamageMultipliers, VehicleDefError, VehicleDefId,
+    VehicleDefRegistry, VehicleDefinition, VehicleEffectsDef, VehicleHandlingDef, VehicleHealthDef,
+    VehicleHullBox, VehicleHullDef, VehicleMainCannonDef, VehicleRenderDef, VehicleSeatDef,
+    VehicleSuspensionDef, VehicleTopMgDef, VehicleWeaponFireMode, VehicleWeaponsDef,
+    canonical_vehicle_def_hash, format_vehicle_def_hash, normalize_vehicle_name, to_vehicle_spec,
+    validate_vehicle_name, validate_vfs_path, vehicle_seat_weapon_muzzle_with_spec,
 };
 pub use exit::{
     find_clear_exit_origin, find_clear_exit_origin_with_spec, vehicle_roof_exit_origin,
@@ -607,6 +609,12 @@ impl VehicleSpec {
             rolling_drag: self.rolling_drag,
             lateral_grip: self.lateral_grip,
             tracked: self.tracked,
+            class: if self.tracked {
+                VehicleClass::Tracked
+            } else {
+                VehicleClass::Wheeled
+            },
+            buoyancy: None,
             turn_rate_deg_per_sec: self.turn_rate_deg_per_sec,
             max_steer_angle_deg: self.max_steer_angle_deg,
             wheel_radius: self.wheel_radius,

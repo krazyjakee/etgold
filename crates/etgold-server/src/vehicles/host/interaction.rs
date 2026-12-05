@@ -3,9 +3,9 @@ mod weapon_drops;
 
 use etgold_net::{PlayerVehicleSeat, encode_player_vehicle_seat};
 use etgold_physics::{
-    CollisionWorld, ENTITYNUM_WORLD, MASK_PLAYERSOLID, MASK_WATER, SeatRole, angle_vectors,
-    find_clear_exit_origin_with_spec, normalize_deg_360, shortest_deg_delta,
-    vehicle_seat_world_transform_with_spec,
+    CONTENTS_LAVA, CONTENTS_SLIME, CollisionWorld, ENTITYNUM_WORLD, MASK_PLAYERSOLID, MASK_WATER,
+    SeatRole, angle_vectors, find_clear_exit_origin_with_spec, normalize_deg_360,
+    shortest_deg_delta, vehicle_seat_world_transform_with_spec,
 };
 use glam::Vec3;
 
@@ -307,9 +307,14 @@ impl NativeVehicleGameHost {
         let ent_num = v.entity_num;
         let z_low = v.spec.hull_mins.z + 12.0;
         let z_mid = (v.spec.hull_mins.z + v.spec.hull_maxs.z) * 0.5;
+        let mask = if v.spec.class.can_float() {
+            CONTENTS_LAVA | CONTENTS_SLIME
+        } else {
+            MASK_WATER
+        };
         let in_water = [z_low, z_mid].into_iter().any(|dz| {
             let probe = Vec3::new(origin.x, origin.y, origin.z + dz);
-            (world.point_contents_world_and_entities(probe, ent_num) & MASK_WATER) != 0
+            (world.point_contents_world_and_entities(probe, ent_num) & mask) != 0
         });
         if !in_water {
             return false;
