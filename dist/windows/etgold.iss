@@ -6,7 +6,7 @@
 ;   iscc /DAppVersion=1.0.0 /DStageDir=dist\etgold-windows-x86_64 dist\windows\etgold.iss
 
 #ifndef AppVersion
-  #define AppVersion "0.1.5"
+  #define AppVersion "0.2.0"
 #endif
 #ifndef StageDir
   #define StageDir "..\etgold-windows-x86_64"
