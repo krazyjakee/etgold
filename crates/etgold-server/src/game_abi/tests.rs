@@ -7,6 +7,7 @@ use etgold_bsp::{
     BSP_MAGIC, BSP_VERSION, BspBrush, BspBrushSide, BspHeader, BspLeaf, BspMap, BspModel, BspNode,
     BspPlane, BspShader, BspVisData, LUMP_COUNT, LightGrid, LumpDirEntry,
 };
+use etgold_cvar::CmdArgs;
 use etgold_net::UserCmd;
 use etgold_physics::{
     CONTENTS_BODY, CONTENTS_SOLID, CONTENTS_TRIGGER, CollisionWorld, IbspCollisionWorld,
@@ -42,6 +43,11 @@ struct MockEngine {
     bot_alloc_result: i32,
     bot_alloc_requests: Vec<i32>,
     bot_freed: Vec<i32>,
+    bot_usercmds: HashMap<i32, UserCmd>,
+    active_bots: Vec<i32>,
+    dropped_clients: Vec<(i32, String)>,
+    userinfos: HashMap<i32, String>,
+    cmd_args: CmdArgs,
 }
 
 impl MockEngine {
@@ -65,6 +71,11 @@ impl MockEngine {
             bot_alloc_result: -1,
             bot_alloc_requests: Vec::new(),
             bot_freed: Vec::new(),
+            bot_usercmds: HashMap::new(),
+            active_bots: Vec::new(),
+            dropped_clients: Vec::new(),
+            userinfos: HashMap::new(),
+            cmd_args: CmdArgs::tokenize(""),
         }
     }
 }
@@ -98,13 +109,15 @@ impl GameEngineBridge for MockEngine {
             .unwrap_or_else(|| self.cvar_string(name))
     }
     fn argc(&self) -> usize {
-        0
+        self.cmd_args.argc()
     }
-    fn argv(&self, _index: usize) -> String {
-        String::new()
+    fn argv(&self, index: usize) -> String {
+        self.cmd_args.argv(index).to_owned()
     }
     fn send_console_command(&mut self, _exec_when: i32, _text: &str) {}
-    fn drop_client(&mut self, _client_num: i32, _reason: &str) {}
+    fn drop_client(&mut self, client_num: i32, reason: &str) {
+        self.dropped_clients.push((client_num, reason.to_owned()));
+    }
     fn send_server_command(&mut self, _client_num: i32, _text: &str) {}
     fn send_server_command_bytes(&mut self, client_num: i32, raw: &[u8]) {
         self.server_cmds_raw.push((client_num, raw.to_vec()));
@@ -113,10 +126,12 @@ impl GameEngineBridge for MockEngine {
     fn get_configstring(&self, _index: u16) -> String {
         String::new()
     }
-    fn get_userinfo(&self, _client_num: i32) -> String {
-        String::new()
+    fn get_userinfo(&self, client_num: i32) -> String {
+        self.userinfos.get(&client_num).cloned().unwrap_or_default()
     }
-    fn set_userinfo(&mut self, _client_num: i32, _value: &str) {}
+    fn set_userinfo(&mut self, client_num: i32, value: &str) {
+        self.userinfos.insert(client_num, value.to_owned());
+    }
     fn get_serverinfo(&self) -> String {
         String::new()
     }
@@ -157,8 +172,11 @@ impl GameEngineBridge for MockEngine {
     fn entities_in_box(&self, mins: Vec3, maxs: Vec3, max_count: usize) -> Vec<i32> {
         self.world.entities_in_box(mins, maxs, max_count)
     }
-    fn get_usercmd(&self, _client_num: i32) -> UserCmd {
-        UserCmd::default()
+    fn get_usercmd(&self, client_num: i32) -> UserCmd {
+        self.bot_usercmds
+            .get(&client_num)
+            .copied()
+            .unwrap_or_default()
     }
     fn bot_allocate_client(&mut self, client_num: i32) -> i32 {
         self.bot_alloc_requests.push(client_num);
@@ -166,6 +184,16 @@ impl GameEngineBridge for MockEngine {
     }
     fn bot_free_client(&mut self, client_num: i32) {
         self.bot_freed.push(client_num);
+    }
+    fn bot_user_command(&mut self, client_num: i32, cmd: UserCmd) -> bool {
+        self.bot_usercmds.insert(client_num, cmd);
+        self.active_bots.contains(&client_num)
+    }
+    fn bot_command_target_ready(&self, client_num: i32) -> bool {
+        self.active_bots.contains(&client_num)
+    }
+    fn replace_cmd_args(&mut self, args: CmdArgs) -> CmdArgs {
+        std::mem::replace(&mut self.cmd_args, args)
     }
     fn next_entity_token(&mut self) -> Option<String> {
         None
@@ -1273,4 +1301,179 @@ fn qagame_library_candidates_contains_primary_name() {
     let candidates = qagame_library_candidates();
     assert!(!candidates.is_empty());
     assert!(candidates.contains(&qagame_library_name()));
+}
+
+#[test]
+fn botlib_user_command_and_ea_command_invoke_reentrant_vm_callbacks() {
+    use std::cell::RefCell;
+
+    use super::ffi_types::CUserCmd;
+
+    thread_local! {
+        static RECORDED_THINK: RefCell<Vec<(i32, i32, i8, u8)>> =
+            const { RefCell::new(Vec::new()) };
+        static RECORDED_CMDS: RefCell<Vec<(i32, Vec<String>)>> =
+            const { RefCell::new(Vec::new()) };
+        static RECORDED_USERINFO: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe extern "C" fn fake_bot_vm_main(
+        cmd: c_int,
+        arg0: c_int,
+        _a1: c_int,
+        _a2: c_int,
+        _a3: c_int,
+        _a4: c_int,
+        _a5: c_int,
+        _a6: c_int,
+        _a7: c_int,
+        _a8: c_int,
+        _a9: c_int,
+        _a10: c_int,
+        _a11: c_int,
+    ) -> isize {
+        if cmd == GameExport::ClientThink as c_int {
+            let mut ucmd = CUserCmd::default();
+            // SAFETY: Valid `G_GET_USERCMD` call inside active `vmMain` context.
+            unsafe {
+                etgold_qagame_syscall(
+                    game_import::G_GET_USERCMD,
+                    arg0,
+                    std::ptr::from_mut(&mut ucmd),
+                );
+            }
+            RECORDED_THINK.with(|cell| {
+                cell.borrow_mut().push((
+                    arg0,
+                    ucmd.server_time,
+                    ucmd.forwardmove,
+                    ucmd.buttons,
+                ));
+            });
+        } else if cmd == GameExport::ClientCommand as c_int {
+            // SAFETY: Valid `G_ARGC` / `G_ARGV` calls inside active `vmMain` context.
+            let argc = unsafe { etgold_qagame_syscall(game_import::G_ARGC) } as usize;
+            let mut argv = Vec::with_capacity(argc);
+            for i in 0..argc {
+                let mut buf = [0u8; 64];
+                // SAFETY: `buf` is writable for 64 bytes per `G_ARGV`.
+                unsafe {
+                    etgold_qagame_syscall(
+                        game_import::G_ARGV,
+                        i as c_int,
+                        buf.as_mut_ptr(),
+                        buf.len() as c_int,
+                    );
+                }
+                let nul = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+                argv.push(String::from_utf8_lossy(&buf[..nul]).into_owned());
+            }
+            RECORDED_CMDS.with(|cell| cell.borrow_mut().push((arg0, argv)));
+        } else if cmd == GameExport::ClientUserinfoChanged as c_int {
+            RECORDED_USERINFO.with(|cell| cell.borrow_mut().push(arg0));
+        }
+        0
+    }
+
+    RECORDED_THINK.with(|c| c.borrow_mut().clear());
+    RECORDED_CMDS.with(|c| c.borrow_mut().clear());
+    RECORDED_USERINFO.with(|c| c.borrow_mut().clear());
+
+    let mut engine = MockEngine::new(IbspCollisionWorld::empty());
+    engine.active_bots.push(4);
+    engine.cmd_args = CmdArgs::tokenize("outer_cmd keep_me");
+    let mut host = NativeHostContext::default();
+
+    let _guard = ActiveCallGuard::install_with_vm(&mut engine, &mut host, Some(fake_bot_vm_main));
+
+    let bot_ucmd = CUserCmd {
+        server_time: 12_350,
+        buttons: 1,
+        forwardmove: 127,
+        angles: [100, 200, 0],
+        ..CUserCmd::default()
+    };
+    let inactive_ucmd = CUserCmd {
+        server_time: 12_400,
+        forwardmove: 64,
+        ..CUserCmd::default()
+    };
+    let ea_team = b"team b 1 8\0";
+    let ea_userinfo = b"userinfo \"\\name\\^o[BOT]^7Beelz\"\0";
+    let ea_disconnect = b"disconnect\0";
+    let mut console_buf = [b'X'; 32];
+
+    // SAFETY: Valid variadic syscall arguments under `ActiveCallGuard`.
+    let (setup_ret, shutdown_ret, console_ret) = unsafe {
+        etgold_qagame_syscall(
+            game_import::BOTLIB_USER_COMMAND,
+            4 as c_int,
+            std::ptr::from_ref(&bot_ucmd),
+        );
+        etgold_qagame_syscall(
+            game_import::BOTLIB_USER_COMMAND,
+            9 as c_int,
+            std::ptr::from_ref(&inactive_ucmd),
+        );
+        etgold_qagame_syscall(
+            game_import::BOTLIB_EA_COMMAND,
+            4 as c_int,
+            ea_team.as_ptr(),
+        );
+        etgold_qagame_syscall(
+            game_import::BOTLIB_EA_COMMAND,
+            4 as c_int,
+            ea_userinfo.as_ptr(),
+        );
+        etgold_qagame_syscall(
+            game_import::BOTLIB_EA_COMMAND,
+            4 as c_int,
+            ea_disconnect.as_ptr(),
+        );
+        let s = etgold_qagame_syscall(game_import::BOTLIB_SETUP);
+        let d = etgold_qagame_syscall(game_import::BOTLIB_SHUTDOWN);
+        let m = etgold_qagame_syscall(
+            game_import::BOTLIB_GET_CONSOLE_MESSAGE,
+            4 as c_int,
+            console_buf.as_mut_ptr(),
+            console_buf.len() as c_int,
+        );
+        (s, d, m)
+    };
+    drop(_guard);
+
+    assert_eq!(setup_ret, 0);
+    assert_eq!(shutdown_ret, -1);
+    assert_eq!(console_ret, 0);
+    assert_eq!(console_buf[0], 0);
+
+    RECORDED_THINK.with(|cell| {
+        assert_eq!(*cell.borrow(), vec![(4, 12_350, 127, 1)]);
+    });
+    RECORDED_CMDS.with(|cell| {
+        assert_eq!(
+            *cell.borrow(),
+            vec![(
+                4,
+                vec![
+                    "team".to_owned(),
+                    "b".to_owned(),
+                    "1".to_owned(),
+                    "8".to_owned()
+                ]
+            )]
+        );
+    });
+    RECORDED_USERINFO.with(|cell| {
+        assert_eq!(*cell.borrow(), vec![4]);
+    });
+    assert_eq!(
+        engine.userinfos.get(&4).map(String::as_str),
+        Some("\\name\\^o[BOT]^7Beelz")
+    );
+    assert_eq!(engine.dropped_clients, vec![(4, "disconnected".to_owned())]);
+    // Outer command args must be restored after re-entrant `BOTLIB_EA_COMMAND`.
+    assert_eq!(engine.cmd_args.argv(0), "outer_cmd");
+    assert_eq!(engine.cmd_args.argv(1), "keep_me");
 }

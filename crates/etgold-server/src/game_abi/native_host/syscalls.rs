@@ -1,6 +1,8 @@
 use std::ffi::c_int;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use etgold_cvar::CmdArgs;
+use etgold_net::UserCmd;
 use etgold_physics::{ClipMap, snap_vector};
 use glam::Vec3;
 
@@ -9,11 +11,12 @@ use super::world_trace::{
     sv_trace_live,
 };
 use super::{
-    LocatedGameData, NativeHostContext, SVF_CAPSULE, active_call_context, aligned_const_ptr,
-    aligned_mut_ptr, arg, float_as_int, read_c_bytes, read_c_str, read_opt_vec3, vmf, write_c_str,
+    ActiveCallContext, LocatedGameData, NativeHostContext, SVF_CAPSULE, active_call_context,
+    aligned_const_ptr, aligned_mut_ptr, arg, etgold_vm_call_guarded, float_as_int, read_c_bytes,
+    read_c_str, read_opt_vec3, vmf, write_c_str,
 };
 use crate::game_abi::ffi_types::{
-    COrientation, CQTime, CSharedEntity, CTrace, CUserCmd, CVmCvar, game_import,
+    COrientation, CQTime, CSharedEntity, CTrace, CUserCmd, CVmCvar, GameExport, game_import,
 };
 use crate::game_abi::pc_lexer::CPcToken;
 use crate::game_abi::traits::GameEngineBridge;
@@ -50,6 +53,14 @@ pub unsafe extern "C" fn etgold_qagame_dispatch(
             // initialized `intptr_t` elements (capped at 16).
             unsafe { std::slice::from_raw_parts(args_ptr, nargs.min(16)) }
         };
+        if cmd == game_import::BOTLIB_USER_COMMAND {
+            // SAFETY: `args` follows the `BOTLIB_USER_COMMAND(clientNum, usercmd_t *)` ABI.
+            return unsafe { dispatch_bot_user_command(ctx, args) };
+        }
+        if cmd == game_import::BOTLIB_EA_COMMAND {
+            // SAFETY: `args` follows the `BOTLIB_EA_COMMAND(clientNum, const char *)` ABI.
+            return unsafe { dispatch_bot_ea_command(ctx, args) };
+        }
         // SAFETY: `ActiveCallGuard` guarantees `ctx.engine` and `ctx.host` remain valid and
         // uniquely accessible on the calling thread for the duration of `vmMain`.
         let engine = unsafe { &mut *ctx.engine };
@@ -70,6 +81,146 @@ pub unsafe extern "C" fn etgold_qagame_dispatch(
         Err(_) => {
             tracing::error!(cmd, "panic caught at qagame syscall FFI boundary");
             0
+        }
+    }
+}
+
+/// Handle `BOTLIB_USER_COMMAND(clientNum, usercmd_t *)` (`SV_ClientThink`): stores the bot's
+/// `usercmd_t` on the client slot, releases all Rust borrows of `ctx.engine`/`ctx.host`, and
+/// re-entrantly invokes `GAME_CLIENT_THINK(clientNum)` when the bot is active.
+///
+/// # Safety
+/// `args[1]` must be null or point to a valid aligned `CUserCmd`.
+unsafe fn dispatch_bot_user_command(ctx: ActiveCallContext, args: &[isize]) -> (isize, bool) {
+    let client_num = arg(args, 0) as i32;
+    let Some(cmd_ptr) = aligned_const_ptr::<CUserCmd>(arg(args, 1)) else {
+        return (0, false);
+    };
+    // SAFETY: `cmd_ptr` is non-null, aligned, and points to caller's `usercmd_t`.
+    let usercmd = UserCmd::from(unsafe { *cmd_ptr });
+    let should_think = {
+        // SAFETY: Exclusive borrow is strictly scoped and dropped before any re-entrant `vm_main`.
+        let engine = unsafe { &mut *ctx.engine };
+        engine.bot_user_command(client_num, usercmd)
+    };
+    if should_think && let Some(vm_main) = ctx.vm_main {
+        let mut vm_args = [0 as c_int; 12];
+        vm_args[0] = client_num as c_int;
+        let mut ret: isize = 0;
+        // SAFETY: No Rust references to `ctx.engine` or `ctx.host` exist across this re-entrant
+        // `vm_main(GAME_CLIENT_THINK, client_num)` call; `etgold_vm_call_guarded` maintains a
+        // bounded thread-local `setjmp` stack.
+        let ok = unsafe {
+            etgold_vm_call_guarded(
+                vm_main,
+                GameExport::ClientThink as c_int,
+                vm_args.as_ptr(),
+                &mut ret,
+            )
+        };
+        let is_fatal = ok == 0 || {
+            // SAFETY: Re-entrant `vm_main` has returned; reading `ctx.engine` is again valid.
+            let engine = unsafe { &*ctx.engine };
+            engine.fatal_error().is_some()
+        };
+        return (0, is_fatal);
+    }
+    (0, false)
+}
+
+/// Handle `BOTLIB_EA_COMMAND(clientNum, const char *)` (`SV_ExecuteClientCommand`): tokenizes the
+/// bot command string, handles server-level `disconnect`/`userinfo`, and otherwise installs the
+/// tokenized command args and re-entrantly invokes `GAME_CLIENT_COMMAND(clientNum)` while
+/// preserving the outer `cmd_args` buffer.
+///
+/// # Safety
+/// `args[1]` must be null or point to a readable NUL-terminated C string.
+unsafe fn dispatch_bot_ea_command(ctx: ActiveCallContext, args: &[isize]) -> (isize, bool) {
+    enum BotEaAction {
+        None,
+        UserinfoChanged,
+        ClientCommand(CmdArgs),
+    }
+
+    let client_num = arg(args, 0) as i32;
+    // SAFETY: `args[1]` is a C command string per `BOTLIB_EA_COMMAND`.
+    let raw_cmd = unsafe { read_c_str(arg(args, 1), 4096) }.into_owned();
+    let tokenized = CmdArgs::tokenize(&raw_cmd);
+    if tokenized.argv(0).is_empty() {
+        return (0, false);
+    }
+    let is_disconnect = tokenized.argv(0).eq_ignore_ascii_case("disconnect");
+    let userinfo_arg = (tokenized.argv(0).eq_ignore_ascii_case("userinfo") && tokenized.argc() >= 2)
+        .then(|| tokenized.argv(1).to_owned());
+
+    let action = {
+        // SAFETY: Exclusive borrow is strictly scoped and dropped before any re-entrant `vm_main`.
+        let engine = unsafe { &mut *ctx.engine };
+        if !engine.bot_command_target_ready(client_num) {
+            BotEaAction::None
+        } else if is_disconnect {
+            engine.drop_client(client_num, "disconnected");
+            BotEaAction::None
+        } else if let Some(userinfo) = userinfo_arg.as_deref() {
+            engine.set_userinfo(client_num, userinfo);
+            BotEaAction::UserinfoChanged
+        } else {
+            let prev = engine.replace_cmd_args(tokenized);
+            BotEaAction::ClientCommand(prev)
+        }
+    };
+
+    match action {
+        BotEaAction::None => (0, false),
+        BotEaAction::UserinfoChanged => {
+            if let Some(vm_main) = ctx.vm_main {
+                let mut vm_args = [0 as c_int; 12];
+                vm_args[0] = client_num as c_int;
+                let mut ret: isize = 0;
+                // SAFETY: No Rust references to `ctx.engine` or `ctx.host` exist across this
+                // re-entrant `vm_main(GAME_CLIENT_USERINFO_CHANGED, client_num)` call.
+                let ok = unsafe {
+                    etgold_vm_call_guarded(
+                        vm_main,
+                        GameExport::ClientUserinfoChanged as c_int,
+                        vm_args.as_ptr(),
+                        &mut ret,
+                    )
+                };
+                let is_fatal = ok == 0 || {
+                    // SAFETY: Re-entrant `vm_main` has returned.
+                    let engine = unsafe { &*ctx.engine };
+                    engine.fatal_error().is_some()
+                };
+                return (0, is_fatal);
+            }
+            (0, false)
+        }
+        BotEaAction::ClientCommand(prev_args) => {
+            let mut is_fatal = false;
+            if let Some(vm_main) = ctx.vm_main {
+                let mut vm_args = [0 as c_int; 12];
+                vm_args[0] = client_num as c_int;
+                let mut ret: isize = 0;
+                // SAFETY: No Rust references to `ctx.engine` or `ctx.host` exist across this
+                // re-entrant `vm_main(GAME_CLIENT_COMMAND, client_num)` call.
+                let ok = unsafe {
+                    etgold_vm_call_guarded(
+                        vm_main,
+                        GameExport::ClientCommand as c_int,
+                        vm_args.as_ptr(),
+                        &mut ret,
+                    )
+                };
+                is_fatal = ok == 0;
+            }
+            // SAFETY: Re-entrant `vm_main` has returned; restoring `cmd_args` is safe.
+            let engine = unsafe { &mut *ctx.engine };
+            let _ = engine.replace_cmd_args(prev_args);
+            if engine.fatal_error().is_some() {
+                is_fatal = true;
+            }
+            (0, is_fatal)
         }
     }
 }
@@ -766,6 +917,18 @@ unsafe fn dispatch_game_import(
         }
         game_import::G_FLOOR => float_as_int(vmf(a0).floor()),
         game_import::G_CEIL => float_as_int(vmf(a0).ceil()),
+        game_import::BOTLIB_SETUP
+        | game_import::BOTLIB_LIBVAR_SET
+        | game_import::BOTLIB_LIBVAR_GET => 0,
+        game_import::BOTLIB_SHUTDOWN => -1,
+        game_import::BOTLIB_GET_CONSOLE_MESSAGE => {
+            let buf_len = usize::try_from(a2).unwrap_or(0).min(4096);
+            if buf_len > 0 {
+                // SAFETY: `a1` is writable for `buf_len` bytes per `BOTLIB_GET_CONSOLE_MESSAGE`.
+                unsafe { write_c_str(a1, buf_len, "") };
+            }
+            0
+        }
         game_import::BOTLIB_PC_LOAD_SOURCE => {
             // SAFETY: `a0` is a C filename string per `BOTLIB_PC_LOAD_SOURCE`.
             let path = unsafe { read_c_str(a0, 512) };

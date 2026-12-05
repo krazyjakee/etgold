@@ -53,7 +53,10 @@ impl ServerState {
         // `g_antilag`, `g_friendlyFire`, `timelimit`, `mod_version`, `omnibot_playing`),
         // preserving canonical casing while keeping dynamic core keys authoritative.
         for cvar in self.cvars.iter() {
-            if !cvar.flags().contains(CvarFlags::SERVERINFO) {
+            if !cvar
+                .flags()
+                .intersects(CvarFlags::SERVERINFO | CvarFlags::SERVERINFO_NOUPDATE)
+            {
                 continue;
             }
             // Classic maps rely on `qagame`'s Omni-Bot (`omnibot_playing`), not ETGold's native

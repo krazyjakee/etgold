@@ -16,6 +16,7 @@ LABEL org.opencontainers.image.title="ETGold Dedicated Server" \
 USER root
 COPY --chown=legacy:legacy --chmod=755 bin/linux-amd64/etgold-ded /usr/local/bin/etgold-ded
 COPY --chown=legacy:legacy --chmod=755 dist/docker/entrypoint.sh /legacy/server/entrypoint.sh
+COPY --chown=legacy:legacy --chmod=644 packs/ironvalley.pk3 /legacy/server/legacy/ironvalley.pk3
 
 WORKDIR /legacy/server
 VOLUME ["/legacy/homepath", "/legacy/server/etmain"]

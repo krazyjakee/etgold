@@ -167,6 +167,10 @@ intptr_t etgold_qagame_syscall(intptr_t cmd, ...) {
         case 2:
         /* 9: G_ARGC() */
         case 9:
+        /* 200: BOTLIB_SETUP() */
+        case 200:
+        /* 201: BOTLIB_SHUTDOWN() */
+        case 201:
             nargs = 0;
             break;
 
@@ -191,6 +195,8 @@ intptr_t etgold_qagame_syscall(intptr_t cmd, ...) {
         case 29:
         /* 109: G_PERPENDICULARVECTOR(vec3_t dst, const vec3_t src) */
         case 109:
+        /* 202: BOTLIB_LIBVAR_SET(const char *var_name, const char *value) */
+        case 202:
         /* 704: G_CVAR_SETDESCRIPTION(const char *cvarName, const char *description) */
         case 704:
             ARG_PTR(0);
@@ -204,6 +210,8 @@ intptr_t etgold_qagame_syscall(intptr_t cmd, ...) {
         case 8:
         /* 11: G_FS_FOPEN_FILE(const char *qpath, fileHandle_t *f, fsMode_t mode) */
         case 11:
+        /* 203: BOTLIB_LIBVAR_GET(const char *var_name, char *value, int size) */
+        case 203:
             ARG_PTR(0);
             ARG_PTR(1);
             ARG_INT(2);
@@ -216,6 +224,8 @@ intptr_t etgold_qagame_syscall(intptr_t cmd, ...) {
         case 21:
         /* 22: G_GET_USERINFO(int num, char *buffer, int bufferSize) */
         case 22:
+        /* 210: BOTLIB_GET_CONSOLE_MESSAGE(int client, char *message, int size) */
+        case 210:
         /* 585: G_SENDMESSAGE(int clientNum, char *buf, int buflen) */
         case 585:
             ARG_INT(0);
@@ -278,6 +288,10 @@ intptr_t etgold_qagame_syscall(intptr_t cmd, ...) {
         case 23:
         /* 38: G_GET_USERCMD(int clientNum, usercmd_t *cmd) */
         case 38:
+        /* 211: BOTLIB_USER_COMMAND(int clientNum, usercmd_t *ucmd) */
+        case 211:
+        /* 407: BOTLIB_EA_COMMAND(int clientNum, const char *command) */
+        case 407:
         /* 581: BOTLIB_PC_READ_TOKEN(int handle, pc_token_t *pc_token) */
         case 581:
             ARG_INT(0);

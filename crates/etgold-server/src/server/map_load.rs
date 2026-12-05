@@ -564,16 +564,18 @@ impl super::DedicatedServer {
 
         // Standard ET:Legacy 6-frame settle after `GAME_INIT(..., restart = qtrue)` so
         // world entities and spawn points finish initializing before re-attaching clients.
+        //
+        // Match `SV_MapRestart_f`: do NOT regenerate `world.baselines` / `flat_baselines` here.
+        // Connected clients only receive `svc_baseline` inside `svc_gamestate` (on connect or map
+        // change), never on `map_restart`, so overwriting server baselines without resending
+        // `svc_gamestate` desynchronizes delta decoding (e.g. leaving the `goldrush` tank at its
+        // pre-script brush origin instead of `spln0`).
         for _ in 0..6 {
             self.state.level_time_ms = self.state.level_time_ms.saturating_add(100);
             self.hosts
                 .active_mut()
                 .run_frame(self.state.level_time_ms, &mut self.state)?;
         }
-        // Populate static entity baselines (`SV_CreateBaseline`) after map-restart settle frames.
-        let baseline_entities = self.hosts.active().snapshot_entities();
-        self.state.world.populate_baselines(&baseline_entities);
-        self.state.rebuild_flat_baselines();
         self.territory_last_input.clear();
         self.territory_selected_spawns.clear();
         self.territory_intermission = false;

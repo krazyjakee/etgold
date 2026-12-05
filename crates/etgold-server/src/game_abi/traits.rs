@@ -1,3 +1,4 @@
+use etgold_cvar::CmdArgs;
 use etgold_net::{EntityState, PlayerState, UserCmd};
 use etgold_physics::{CollisionWorld, LinkedEntity, TraceResult};
 use glam::Vec3;
@@ -122,6 +123,21 @@ pub trait GameEngineBridge {
     }
     /// `G_BOT_FREE_CLIENT`: release a previously allocated game-module bot client slot.
     fn bot_free_client(&mut self, _client_num: i32) {}
+    /// `BOTLIB_USER_COMMAND`: store a bot `usercmd_t` on `client_num` (`SV_ClientThink`) and
+    /// return `true` if `client_num` is in bounds and active so `GAME_CLIENT_THINK` should run.
+    fn bot_user_command(&mut self, _client_num: i32, _cmd: UserCmd) -> bool {
+        false
+    }
+    /// `BOTLIB_EA_COMMAND`: return `true` if `client_num` is in bounds and primed/active so
+    /// game-level client commands may be dispatched (`SV_ExecuteClientCommand`).
+    fn bot_command_target_ready(&self, _client_num: i32) -> bool {
+        false
+    }
+    /// Replace the engine's active tokenized command buffer (`G_ARGC`/`G_ARGV`), returning the
+    /// previous buffer so re-entrant `BOTLIB_EA_COMMAND` calls restore the caller's arguments.
+    fn replace_cmd_args(&mut self, _args: CmdArgs) -> CmdArgs {
+        CmdArgs::tokenize("")
+    }
     /// `G_GET_ENTITY_TOKEN`: read the next token from the map's entity lump string.
     fn next_entity_token(&mut self) -> Option<String>;
     /// `G_FS_GETFILELIST`: list files in a VFS directory.

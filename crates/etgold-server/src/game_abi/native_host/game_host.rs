@@ -107,7 +107,7 @@ impl NativeGameHost {
             .as_ref()
             .ok_or_else(|| ServerError::GameAbi("qagame module is not loaded".to_owned()))?
             .vm_main;
-        let _guard = ActiveCallGuard::install(engine, &mut self.host_ctx);
+        let _guard = ActiveCallGuard::install_with_vm(engine, &mut self.host_ctx, Some(vm_main));
         let mut ret: isize = 0;
         // SAFETY: `vm_main` was resolved from `self.loaded._library` (kept alive by `self`),
         // `args` contains 12 initialized `c_int` values, `ret` is writable, and `ActiveCallGuard`

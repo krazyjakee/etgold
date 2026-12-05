@@ -159,6 +159,15 @@ pub mod game_import {
     pub const G_TESTPRINTINT: isize = 112;
     pub const G_TESTPRINTFLOAT: isize = 113;
 
+    // BotLib / Omni-Bot traps (`src/game/g_public.h`).
+    pub const BOTLIB_SETUP: isize = 200;
+    pub const BOTLIB_SHUTDOWN: isize = 201;
+    pub const BOTLIB_LIBVAR_SET: isize = 202;
+    pub const BOTLIB_LIBVAR_GET: isize = 203;
+    pub const BOTLIB_GET_CONSOLE_MESSAGE: isize = 210;
+    pub const BOTLIB_USER_COMMAND: isize = 211;
+    pub const BOTLIB_EA_COMMAND: isize = 407;
+
     pub const BOTLIB_PC_LOAD_SOURCE: isize = 579;
     pub const BOTLIB_PC_FREE_SOURCE: isize = 580;
     pub const BOTLIB_PC_READ_TOKEN: isize = 581;
@@ -389,6 +398,24 @@ impl From<UserCmd> for CUserCmd {
             double_tap: cmd.double_tap,
             ident_client: cmd.ident_client,
             pad: [0; 3],
+        }
+    }
+}
+
+impl From<CUserCmd> for UserCmd {
+    fn from(cmd: CUserCmd) -> Self {
+        Self {
+            server_time: cmd.server_time,
+            buttons: cmd.buttons,
+            wbuttons: cmd.wbuttons,
+            weapon: cmd.weapon,
+            flags: cmd.flags,
+            angles: cmd.angles,
+            forward_move: cmd.forwardmove,
+            right_move: cmd.rightmove,
+            up_move: cmd.upmove,
+            double_tap: cmd.double_tap,
+            ident_client: cmd.ident_client,
         }
     }
 }
