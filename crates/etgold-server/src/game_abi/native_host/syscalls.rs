@@ -150,7 +150,8 @@ unsafe fn dispatch_bot_ea_command(ctx: ActiveCallContext, args: &[isize]) -> (is
         return (0, false);
     }
     let is_disconnect = tokenized.argv(0).eq_ignore_ascii_case("disconnect");
-    let userinfo_arg = (tokenized.argv(0).eq_ignore_ascii_case("userinfo") && tokenized.argc() >= 2)
+    let userinfo_arg = (tokenized.argv(0).eq_ignore_ascii_case("userinfo")
+        && tokenized.argc() >= 2)
         .then(|| tokenized.argv(1).to_owned());
 
     let action = {

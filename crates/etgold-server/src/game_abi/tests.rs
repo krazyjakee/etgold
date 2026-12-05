@@ -1344,12 +1344,8 @@ fn botlib_user_command_and_ea_command_invoke_reentrant_vm_callbacks() {
                 );
             }
             RECORDED_THINK.with(|cell| {
-                cell.borrow_mut().push((
-                    arg0,
-                    ucmd.server_time,
-                    ucmd.forwardmove,
-                    ucmd.buttons,
-                ));
+                cell.borrow_mut()
+                    .push((arg0, ucmd.server_time, ucmd.forwardmove, ucmd.buttons));
             });
         } else if cmd == GameExport::ClientCommand as c_int {
             // SAFETY: Valid `G_ARGC` / `G_ARGV` calls inside active `vmMain` context.
@@ -1416,11 +1412,7 @@ fn botlib_user_command_and_ea_command_invoke_reentrant_vm_callbacks() {
             9 as c_int,
             std::ptr::from_ref(&inactive_ucmd),
         );
-        etgold_qagame_syscall(
-            game_import::BOTLIB_EA_COMMAND,
-            4 as c_int,
-            ea_team.as_ptr(),
-        );
+        etgold_qagame_syscall(game_import::BOTLIB_EA_COMMAND, 4 as c_int, ea_team.as_ptr());
         etgold_qagame_syscall(
             game_import::BOTLIB_EA_COMMAND,
             4 as c_int,

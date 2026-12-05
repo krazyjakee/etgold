@@ -760,9 +760,9 @@ impl GameEngineBridge for ServerState {
         if slot_idx >= max_clients {
             return false;
         }
-        self.clients[slot_idx].as_ref().is_some_and(|c| {
-            matches!(c.state, ClientSlotState::Active | ClientSlotState::Primed)
-        })
+        self.clients[slot_idx]
+            .as_ref()
+            .is_some_and(|c| matches!(c.state, ClientSlotState::Active | ClientSlotState::Primed))
     }
 
     fn replace_cmd_args(&mut self, args: CmdArgs) -> CmdArgs {
