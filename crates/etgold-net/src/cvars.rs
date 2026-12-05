@@ -12,6 +12,9 @@ use crate::etkey::userinfo_from_cvars;
 
 /// `cl_timeout` (seconds without a server packet before dropping).
 pub const CL_TIMEOUT: &str = "cl_timeout";
+/// `cl_activeTimeout` (seconds without a server packet while actively in-game before dropping;
+/// `0` falls back to `cl_timeout`).
+pub const CL_ACTIVE_TIMEOUT: &str = "cl_activeTimeout";
 /// `cl_timeNudge` (ms, clamped to ±30).
 pub const CL_TIMENUDGE: &str = "cl_timeNudge";
 /// `cl_extrapolationMargin` (ms).
@@ -44,6 +47,7 @@ pub fn random_qport() -> u16 {
 /// [`crate::etkey::ensure_cl_guid`].
 pub fn register_net_cvars(cvars: &mut CvarRegistry) -> Result<(), CvarError> {
     cvars.register(CL_TIMEOUT, "200", CvarFlags::empty())?;
+    cvars.register(CL_ACTIVE_TIMEOUT, "10", CvarFlags::empty())?;
     cvars.register(CL_EXTRAPOLATION_MARGIN, "1", CvarFlags::ARCHIVE)?;
     cvars.register(CL_TIMENUDGE, "0", CvarFlags::TEMP)?;
     cvars.register(CL_SHOWTIMEDELTA, "0", CvarFlags::TEMP)?;
@@ -105,6 +109,15 @@ impl NetClientConfig {
         {
             self.timeout = Duration::from_secs_f32(t);
         }
+        if let Some(t) = cvars.get_f32(CL_ACTIVE_TIMEOUT)
+            && t.is_finite()
+        {
+            self.active_timeout = if t > 0.0 {
+                Duration::from_secs_f32(t)
+            } else {
+                self.timeout
+            };
+        }
         if let Some(dup) = cvars.get_i32(CL_PACKETDUP) {
             self.packet_dup = dup.clamp(0, 5) as usize;
         }
@@ -127,6 +140,7 @@ mod tests {
         let mut cvars = CvarRegistry::new();
         register_net_cvars(&mut cvars).unwrap();
         assert_eq!(cvars.get_i32(CL_TIMEOUT), Some(200));
+        assert_eq!(cvars.get_i32(CL_ACTIVE_TIMEOUT), Some(10));
         assert!(
             cvars
                 .get(CL_PACKETLOSS)
@@ -147,6 +161,7 @@ mod tests {
 
         cvars.set(CL_TIMENUDGE, "-50").unwrap();
         cvars.set(CL_TIMEOUT, "30").unwrap();
+        cvars.set(CL_ACTIVE_TIMEOUT, "15").unwrap();
         cvars
             .register("name", "^1Tester", CvarFlags::USERINFO)
             .unwrap();
@@ -154,6 +169,12 @@ mod tests {
 
         let cfg = NetClientConfig::from_cvars(&cvars);
         assert_eq!(cfg.timeout, Duration::from_secs(30));
+        assert_eq!(cfg.active_timeout, Duration::from_secs(15));
+
+        // `cl_activeTimeout 0` disables the shorter active timeout and falls back to `cl_timeout`.
+        cvars.set(CL_ACTIVE_TIMEOUT, "0").unwrap();
+        let fallback_cfg = NetClientConfig::from_cvars(&cvars);
+        assert_eq!(fallback_cfg.active_timeout, Duration::from_secs(30));
         assert_eq!(cfg.userinfo.get(PASSWORD), Some(""));
         assert_eq!(cfg.clock.time_nudge, -50, "clamped only when applied");
         assert_eq!(cfg.userinfo.get("name"), Some("^1Tester"));

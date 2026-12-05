@@ -467,12 +467,26 @@ fn sync_hud(
     let level_ups = detect_level_ups(&mut tracker.last_levels, &cgame.state);
     hud.feedback.big_popups.extend(level_ups);
 
+    const INTERRUPTED_PREFIX: &str = "Connection Interrupted";
     if frame.interrupted {
-        const INTERRUPTED: &str = "Connection Interrupted";
-        if hud.center_print.as_deref() != Some(INTERRUPTED) {
-            hud.center_print = Some(INTERRUPTED.to_owned());
+        let banner = match frame.interrupted_remaining_secs {
+            Some(rem) if rem.is_finite() => {
+                let secs = rem.ceil().max(1.0) as u32;
+                format!("{INTERRUPTED_PREFIX}\nWaiting for server... ({secs}s)")
+            }
+            _ => INTERRUPTED_PREFIX.to_owned(),
+        };
+        if hud.center_print.as_deref() != Some(banner.as_str()) {
+            hud.center_print = Some(banner);
         }
         hud.center_print_ttl = hud.center_print_ttl.max(0.25);
+    } else if hud
+        .center_print
+        .as_deref()
+        .is_some_and(|text| text.starts_with(INTERRUPTED_PREFIX))
+    {
+        hud.center_print = None;
+        hud.center_print_ttl = 0.0;
     }
     feeds
 }

@@ -48,8 +48,9 @@ pub use browser::{
     PORT_MASTER, PingState, ServerBrowser, ServerSource, register_browser_cvars, resolve_master,
 };
 pub use client::{
-    ClientEvent, ConnectionState, DEFAULT_RETRANSMIT_INTERVAL, DEFAULT_TIMEOUT, NetClient,
-    NetClientConfig, SnapshotStats,
+    ClientEvent, ConnectionState, DEFAULT_ACTIVE_TIMEOUT, DEFAULT_RETRANSMIT_INTERVAL,
+    DEFAULT_TIMEOUT, INTERRUPTED_PROBE_INTERVAL, INTERRUPTED_SILENCE_THRESHOLD, NetClient,
+    NetClientConfig, SnapshotStats, TIMEOUT_MESSAGE,
 };
 pub use clock::{
     ClockError, ClockFrame, MASK_CGAMEFLAGS_SERVERTIMEDELTA,

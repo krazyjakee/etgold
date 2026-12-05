@@ -35,6 +35,7 @@ fn kick_ban_full_and_timeout_reasons_get_titles() {
     assert_eq!(title("You are banned from this server."), "Banned");
     assert_eq!(title("Server is full."), "Server Full");
     assert_eq!(title("Server connection timed out."), "Connection Lost");
+    assert_eq!(title("Lost connection to the server."), "Connection Lost");
     assert_eq!(title("Map restarted"), "Disconnected");
 }
 

@@ -699,3 +699,226 @@ fn local_client_gunfire_audio_plays_non_spatially_while_remote_stays_spatial() {
         other => panic!("expected head-locked ChannelSound, got {other:?}"),
     }
 }
+
+#[test]
+fn active_drop_returns_to_main_menu_with_connection_lost_dialog() {
+    use crate::ui::connection::ConnectionDialog;
+
+    let mut app = App::new();
+    app.add_plugins(bevy::state::app::StatesPlugin)
+        .init_state::<UiScreen>()
+        .init_resource::<Time<Real>>()
+        .init_resource::<CvarStore>()
+        .init_resource::<ClientGameSession>()
+        .init_resource::<HudViewModel>()
+        .init_resource::<NetGraphHistory>()
+        .init_resource::<ServerBrowserState>()
+        .init_resource::<ConnectionUiState>()
+        .init_resource::<SystemInfoState>()
+        .add_message::<ConsolePrintEvent>()
+        .add_message::<LoadMapRequest>()
+        .add_message::<crate::audio::MusicCommand>()
+        .add_message::<crate::audio::ClearLoopingSoundsEvent>()
+        .add_message::<crate::ui::stats::UiServerCommand>()
+        .add_systems(PreUpdate, net_receive_system);
+
+    app.world_mut()
+        .resource_mut::<NextState<UiScreen>>()
+        .set(UiScreen::InGame);
+    app.update();
+    assert_eq!(
+        *app.world().resource::<State<UiScreen>>().get(),
+        UiScreen::InGame
+    );
+
+    {
+        let mut session = app.world_mut().resource_mut::<ClientGameSession>();
+        session.link.phase = LinkPhase::Active;
+        session.link.drop_reason = Some(etgold_net::TIMEOUT_MESSAGE.to_owned());
+    }
+    app.update();
+    app.update();
+
+    assert_eq!(
+        *app.world().resource::<State<UiScreen>>().get(),
+        UiScreen::MainMenu
+    );
+    assert_eq!(
+        app.world().resource::<ClientGameSession>().link.phase,
+        LinkPhase::Idle
+    );
+    assert_eq!(
+        app.world().resource::<ConnectionUiState>().dialog,
+        Some(ConnectionDialog::Error {
+            title: "Connection Lost".to_owned(),
+            message: "Lost connection to the server.".to_owned(),
+        })
+    );
+
+    // Dropping while still handshaking from the browser returns to the server browser.
+    app.world_mut()
+        .resource_mut::<NextState<UiScreen>>()
+        .set(UiScreen::Connecting);
+    app.update();
+    {
+        let mut session = app.world_mut().resource_mut::<ClientGameSession>();
+        session.link.phase = LinkPhase::Handshake;
+        session.link.drop_reason = Some("Server is full.".to_owned());
+    }
+    app.update();
+    app.update();
+    assert_eq!(
+        *app.world().resource::<State<UiScreen>>().get(),
+        UiScreen::ServerBrowser
+    );
+}
+
+#[test]
+fn interrupted_frame_freezes_player_and_sends_neutral_probe() {
+    use etgold_cgame::CGameModule;
+    use etgold_net::server_msg::build_server_message;
+    use etgold_net::{
+        CMD_BACKUP, ClcOp, Gamestate, MsgReader, NetSource, Netchan, PlayerState, ProtocolProfile,
+        Snapshot, UserCmd, netchan_encode_from_header,
+    };
+
+    let mut app = frame_app();
+    let (mut net, server) = connected_client(&CvarRegistry::new());
+    let mut sv = Netchan::new(NetSource::Server, 0);
+
+    let gs = Gamestate::default();
+    let gs_payload = build_server_message(
+        0,
+        &[],
+        Some(&gs),
+        None,
+        None,
+        4242,
+        sv.outgoing_sequence,
+        ProtocolProfile::EtLegacy,
+        |_| "",
+    )
+    .unwrap();
+    for dgram in sv.transmit_all(&gs_payload).unwrap() {
+        server.send_to(&dgram, net.local_addr()).unwrap();
+    }
+    poll_until(&mut net, |n| n.state() == ConnectionState::Primed);
+
+    let snap = Snapshot {
+        server_time: 1000,
+        message_num: sv.outgoing_sequence,
+        delta_num: -1,
+        player_state: PlayerState {
+            command_time: 1000,
+            ..PlayerState::default()
+        },
+        valid: true,
+        ..Snapshot::default()
+    };
+    let snap_payload = build_server_message(
+        0,
+        &[],
+        None,
+        None,
+        Some((&snap, None, &gs.baselines)),
+        4242,
+        sv.outgoing_sequence,
+        ProtocolProfile::EtLegacy,
+        |_| "",
+    )
+    .unwrap();
+    for dgram in sv.transmit_all(&snap_payload).unwrap() {
+        server.send_to(&dgram, net.local_addr()).unwrap();
+    }
+    poll_until(&mut net, |n| n.state() == ConnectionState::Active);
+    drain(&server);
+
+    // Start the server clock at realtime 0 -> server_time 1000 and fill `CMD_BACKUP` with
+    // unacknowledged commands so `connection_interrupted` trips.
+    net.set_cgame_time(0, 8, 1.0).unwrap();
+    for i in 0..CMD_BACKUP as i32 {
+        net.push_usercmd(UserCmd {
+            server_time: 1008 + i * 8,
+            ..UserCmd::default()
+        });
+    }
+
+    let origin = {
+        let time = app.world().resource::<Time<Real>>();
+        time.first_update().unwrap_or_else(|| time.startup())
+    };
+    {
+        let mut session = app.world_mut().resource_mut::<ClientGameSession>();
+        session.cgame.on_gamestate(&gs).unwrap();
+        session.cgame.on_snapshot(Arc::new(snap)).unwrap();
+        session.net = Some(net);
+        session.link = LinkState::enter(LinkPhase::Active, 0.0);
+        session.link.clipmap = Some(Arc::new(ClipMap::empty()));
+        session.link.net_realtime = Some(origin + Duration::from_millis(600));
+    }
+    {
+        let mut input = app.world_mut().resource_mut::<InputState>();
+        input.view_angles_deg = [12.0, 45.0, 0.0];
+        input.last_user_cmd.forward_move = 127;
+        input.last_user_cmd.buttons = 1;
+    }
+
+    app.update();
+
+    let frame = app.world().resource::<LiveFrame>();
+    assert!(frame.active);
+    assert!(frame.interrupted);
+    assert_eq!(frame.cg_time_ms, 1600);
+    assert_eq!(
+        app.world()
+            .resource::<ClientGameSession>()
+            .cgame
+            .prediction
+            .current_cmd_number(),
+        0,
+        "frozen frames must not push movement usercmds into cgame prediction"
+    );
+
+    // Verify a `MoveNoDelta` probe packet reached the server.
+    let mut sv_in = Netchan::new(NetSource::Server, 0);
+    let mut buf = vec![0u8; 16_384];
+    let (n, _) = server.recv_from(&mut buf).unwrap();
+    let mut payload = sv_in
+        .process(&buf[..n])
+        .unwrap()
+        .expect("netchan probe")
+        .payload;
+    netchan_encode_from_header(&mut payload, 4242, false, |_| "").unwrap();
+    let mut r = MsgReader::new(&payload);
+    for _ in 0..3 {
+        r.read_long().unwrap();
+    }
+    assert_eq!(r.read_byte().unwrap(), ClcOp::MoveNoDelta as u8);
+
+    // Attempting to turn or move on a subsequent interrupted frame remains frozen.
+    {
+        let mut input = app.world_mut().resource_mut::<InputState>();
+        input.view_angles_deg = [30.0, 180.0, 0.0];
+        input.last_user_cmd.forward_move = 127;
+        input.last_user_cmd.up_move = 127;
+    }
+    app.world_mut()
+        .resource_mut::<ClientGameSession>()
+        .link
+        .net_realtime = Some(origin + Duration::from_millis(700));
+    app.update();
+
+    assert_eq!(
+        app.world().resource::<InputState>().view_angles_deg,
+        [12.0, 45.0, 0.0]
+    );
+    assert_eq!(app.world().resource::<LiveFrame>().cg_time_ms, 1600);
+    assert_eq!(
+        app.world()
+            .resource::<ClientGameSession>()
+            .cgame
+            .prediction
+            .current_cmd_number(),
+        0
+    );
+}

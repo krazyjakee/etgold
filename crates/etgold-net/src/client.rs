@@ -43,8 +43,18 @@ mod tests;
 
 /// Default handshake retransmit interval matching id Tech 3 `RETRANSMIT_TIMEOUT` (3 seconds).
 pub const DEFAULT_RETRANSMIT_INTERVAL: Duration = Duration::from_secs(3);
-/// Default `cl_timeout` (200 seconds).
+/// Default `cl_timeout` (200 seconds) while connecting, downloading, or loading a map.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(200);
+/// Default `cl_activeTimeout` (10 seconds) without a server packet while actively in-game
+/// (`ConnectionState::Active`) before dropping the connection.
+pub const DEFAULT_ACTIVE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Duration without a valid sequenced server packet while `Active` before treating the
+/// connection as interrupted (catches server hangs/restarts even during intermission or at
+/// low frame rates before `CMD_BACKUP` rolls over).
+pub const INTERRUPTED_SILENCE_THRESHOLD: Duration = Duration::from_secs(1);
+/// Interval between neutral `MoveNoDelta` keepalive probe packets while the connection is
+/// interrupted, testing whether the server is still reachable and ready to resume.
+pub const INTERRUPTED_PROBE_INTERVAL: Duration = Duration::from_millis(500);
 /// OOB `disconnect` packets are ignored if a sequenced packet arrived within this window
 /// (`CL_DisconnectPacket` anti-spoof guard).
 pub const DISCONNECT_SPOOF_WINDOW: Duration = Duration::from_secs(3);
@@ -52,8 +62,8 @@ pub const DISCONNECT_SPOOF_WINDOW: Duration = Duration::from_secs(3);
 pub const DISCONNECT_PACKET_COUNT: usize = 3;
 /// Consecutive over-timeout frames before dropping (`cl.timeoutcount > 5`).
 pub const TIMEOUT_FRAME_COUNT: u32 = 5;
-/// Reason reported when `cl_timeout` expires.
-pub const TIMEOUT_MESSAGE: &str = "Server connection timed out.";
+/// Reason reported when `cl_timeout` / `cl_activeTimeout` expires.
+pub const TIMEOUT_MESSAGE: &str = "Lost connection to the server.";
 /// Reason reported for a reason-less OOB `disconnect`.
 pub const UNKNOWN_DISCONNECT_MESSAGE: &str = "Server disconnected for unknown reason";
 /// Number of per-snapshot lagometer samples retained.
@@ -107,6 +117,9 @@ pub struct NetClientConfig {
     pub detect_profile: bool,
     /// Drop the connection after this long without a server packet (`cl_timeout`).
     pub timeout: Duration,
+    /// Drop an active in-game connection after this long without a server packet
+    /// (`cl_activeTimeout`, default 10s). Capped by [`Self::timeout`].
+    pub active_timeout: Duration,
     /// Simulated outgoing packet loss percentage (`cl_packetloss`).
     pub packet_loss: u32,
     /// Simulated outgoing packet delay (`cl_packetdelay`).
@@ -144,6 +157,7 @@ impl Default for NetClientConfig {
             auto_send_cp: true,
             detect_profile: true,
             timeout: DEFAULT_TIMEOUT,
+            active_timeout: DEFAULT_ACTIVE_TIMEOUT,
             packet_loss: 0,
             packet_delay: Duration::ZERO,
             clock: ServerClockConfig::default(),
@@ -562,6 +576,45 @@ impl NetClient {
             .map_err(|err| NetError::Protocol(err.to_string()))
     }
 
+    /// Effective server-packet silence timeout for the current [`ConnectionState`]:
+    /// `min(cl_timeout, cl_activeTimeout)` once [`ConnectionState::Active`], or `cl_timeout`
+    /// while still loading / downloading (`Connected` / `Primed`).
+    #[must_use]
+    pub fn effective_timeout(&self) -> Duration {
+        if self.state == ConnectionState::Active {
+            self.config.timeout.min(self.config.active_timeout)
+        } else {
+            self.config.timeout
+        }
+    }
+
+    /// Elapsed wall-clock time since the last valid in-order packet arrived from the server.
+    #[must_use]
+    pub fn time_since_last_packet(&self) -> Duration {
+        self.last_packet_recv.elapsed()
+    }
+
+    /// `true` while [`ConnectionState::Active`] and no valid sequenced packet has arrived from
+    /// the server for at least [`INTERRUPTED_SILENCE_THRESHOLD`].
+    #[must_use]
+    pub fn is_server_unresponsive(&self) -> bool {
+        self.state == ConnectionState::Active
+            && self.last_packet_recv.elapsed() >= INTERRUPTED_SILENCE_THRESHOLD
+    }
+
+    /// Remaining time before [`Self::effective_timeout`] drops the connection, or `None` when
+    /// not connected (`< ConnectionState::Connected`).
+    #[must_use]
+    pub fn timeout_remaining(&self) -> Option<Duration> {
+        if self.state < ConnectionState::Connected {
+            return None;
+        }
+        Some(
+            self.effective_timeout()
+                .saturating_sub(self.last_packet_recv.elapsed()),
+        )
+    }
+
     /// `true` when the server has not acknowledged any of our last `CMD_BACKUP` usercmds
     /// (`CG_DrawDisconnect` phone-jack check). `cg_time` is the current cgame time (`cg.time`),
     /// used to ignore commands from before a `map_restart`.
@@ -877,10 +930,10 @@ impl NetClient {
     }
 
     /// `CL_CheckTimeout`: drop after more than [`TIMEOUT_FRAME_COUNT`] consecutive polls past
-    /// `cl_timeout` without a server packet.
+    /// [`Self::effective_timeout`] without a server packet.
     fn check_timeout(&mut self, events: &mut Vec<ClientEvent>) {
         if self.state >= ConnectionState::Connected
-            && self.last_packet_recv.elapsed() > self.config.timeout
+            && self.last_packet_recv.elapsed() > self.effective_timeout()
         {
             self.timeout_count += 1;
             if self.timeout_count > TIMEOUT_FRAME_COUNT {

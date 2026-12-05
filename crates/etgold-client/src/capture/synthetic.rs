@@ -511,4 +511,5 @@ pub(super) fn inject_synthetic_scene_system(mut p: SyntheticInjectParams<'_, '_>
     frame.cg_time_sub_ms = 0.0;
     frame.local_client_num = 0;
     frame.interrupted = false;
+    frame.interrupted_remaining_secs = None;
 }
