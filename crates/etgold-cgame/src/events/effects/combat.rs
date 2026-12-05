@@ -2,7 +2,9 @@ use etgold_net::EntityState;
 use etgold_physics::weapon_entry;
 use glam::Vec3;
 
-use super::super::muzzle::{bullet_impact_surface, is_mounted_tank_browning, muzzle_point};
+use super::super::muzzle::{
+    bullet_impact_surface, bullet_water_surface, is_mounted_tank_browning, muzzle_point,
+};
 use super::super::sounds::{
     bg_surface_for_footstep, grenade_bounce_sound, has_fast_reload, overheat_sound_path,
     resolve_bullet_impact_sound, sound_surface_from_flags, start_fixed_sound, start_sound,
@@ -99,10 +101,26 @@ impl EventDispatcher {
             // Vanilla's bullet impacts (`Bullet_Fire_Extended`): the temp entity sits at the
             // impact point, `eventParm` is the reflected direction (wall) or the victim (flesh).
             EntityEvent::BulletHitWall => {
-                emit_bullet_impact(out, origin, decode_byte_dir(parm), false);
+                let muzzle = muzzle_point(ctx, ent.other_entity_num);
+                let mut impact_in_water = false;
+                if let Some((surface, in_water)) = bullet_water_surface(ctx, muzzle, origin) {
+                    impact_in_water = in_water;
+                    let shot_dir =
+                        muzzle.map_or(Vec3::NEG_Z, |m| (origin - m).normalize_or(Vec3::NEG_Z));
+                    out.vfx.push(CGameVfxEvent {
+                        kind: VfxKind::WaterSplash,
+                        origin: surface,
+                        direction_or_end: shot_dir,
+                        scale: 1.0,
+                        color: [0.85, 0.92, 1.0, 0.8],
+                        duration_ms: 450,
+                    });
+                }
+                if !impact_in_water {
+                    emit_bullet_impact(out, origin, decode_byte_dir(parm), false);
+                }
                 let weapon = WeaponId::from_i32(ent.weapon).unwrap_or(WeaponId::None);
-                let surface =
-                    bullet_impact_surface(ctx, muzzle_point(ctx, ent.other_entity_num), origin);
+                let surface = bullet_impact_surface(ctx, muzzle, origin);
                 if let Some(surface) = surface {
                     let (sound, volume) = resolve_bullet_impact_sound(
                         ctx.weapon_assets,

@@ -56,7 +56,7 @@ const SPLASH_RGB_STEPS: u8 = 31;
 const SPLASH_MATERIAL_PRUNE_THRESHOLD: usize = 64;
 
 /// Concurrent splash ring cap; spawning past it despawns the oldest ring.
-const MAX_WATER_SPLASHES: usize = 32;
+const MAX_WATER_SPLASHES: usize = 96;
 
 /// Request a splash at `pos` (Bevy Y-up space).
 #[derive(Message, Debug, Clone, Copy)]

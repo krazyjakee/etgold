@@ -10,7 +10,10 @@ use super::gibs::{
     GIB_SPRAY_SCALE, emit_gore_spray, launch_gib_burst_chunks, nearest_gib_models, spawn_gib_chunk,
 };
 use super::pools::*;
-use super::water::{WaterDrips, emit_water_splash, spawn_water_drips};
+use super::water::{
+    UnderwaterBlast, WaterDrips, emit_bullet_water_splash, emit_underwater_explosion,
+    emit_water_blast_plume, emit_water_splash, spawn_water_drips,
+};
 use super::*;
 use crate::bridge::ClientGameSession;
 use crate::render::bsp_loader::LoadedMapAssets;
@@ -257,6 +260,27 @@ pub fn handle_spawn_vfx_events(
                     kind: CombatLightKind::Explosion,
                 });
             }
+            SpawnVfxEvent::UnderwaterExplosion {
+                pos,
+                radius,
+                kind,
+                surface_y,
+            } => emit_underwater_explosion(
+                &mut commands,
+                &mut bursts,
+                rings,
+                presets,
+                eff_quality,
+                depth_material.as_ref(),
+                &mut light_writer,
+                decor_seq,
+                UnderwaterBlast {
+                    pos: *pos,
+                    radius: *radius,
+                    kind: *kind,
+                    surface_y: *surface_y,
+                },
+            ),
             SpawnVfxEvent::MuzzleFlash {
                 pos,
                 dir,
@@ -813,6 +837,33 @@ pub fn handle_spawn_vfx_events(
                 *intensity,
                 (*exit, *around_viewer),
             ),
+            SpawnVfxEvent::WaterBulletSplash {
+                pos,
+                normal,
+                dir,
+                scale,
+            } => emit_bullet_water_splash(
+                &mut commands,
+                &mut bursts,
+                presets,
+                decor_seq,
+                *pos,
+                *normal,
+                *dir,
+                *scale,
+            ),
+            SpawnVfxEvent::WaterBlastPlume {
+                pos,
+                normal,
+                intensity,
+            } => emit_water_blast_plume(
+                &mut commands,
+                &mut bursts,
+                presets,
+                *pos,
+                *normal,
+                *intensity,
+            ),
             SpawnVfxEvent::WaterDrips {
                 pos,
                 vel,
@@ -875,7 +926,7 @@ fn impact_bursts(
 /// Spawns an unpooled one-shot burst carrying per-instance [`EffectProperties`] (tint / size),
 /// ring-capped by [`MAX_TINTED_BURSTS`].
 #[allow(clippy::too_many_arguments)]
-fn spawn_tinted_burst(
+pub(super) fn spawn_tinted_burst(
     commands: &mut Commands,
     ring: &mut VfxEntityRing,
     handle: Handle<EffectAsset>,
@@ -912,7 +963,7 @@ fn spawn_tinted_burst(
 
 /// Spawns a one-shot depth-sorted smoke burst tracked by `ring`.
 #[allow(clippy::too_many_arguments)]
-fn spawn_sorted_smoke_burst(
+pub(super) fn spawn_sorted_smoke_burst(
     commands: &mut Commands,
     ring: &mut VfxEntityRing,
     emitter: SortedSmokeEmitter,

@@ -317,6 +317,16 @@ pub enum SpawnVfxEvent {
         radius: f32,
         kind: ExplosionKind,
     },
+    /// Underwater detonation: quenched flame flash, cavitation shockwave, dense rising bubble
+    /// plume, frothy ocean foam cloud, 3D rising bubbles and refracted underwater light.
+    /// `surface_y` is the Bevy Y height of the open water surface above `pos`, if any, clamping
+    /// GPU bubble rise to the waterline.
+    UnderwaterExplosion {
+        pos: Vec3,
+        radius: f32,
+        kind: ExplosionKind,
+        surface_y: Option<f32>,
+    },
     MuzzleFlash {
         pos: Vec3,
         dir: Vec3,
@@ -423,6 +433,21 @@ pub enum SpawnVfxEvent {
         intensity: f32,
         exit: bool,
         around_viewer: bool,
+    },
+    /// Bullet or small projectile piercing a water surface: crisp vertical Worthington plume,
+    /// directional droplet crown, fine spray mist and entrained entry bubbles.
+    WaterBulletSplash {
+        pos: Vec3,
+        normal: Vec3,
+        dir: Vec3,
+        scale: f32,
+    },
+    /// Towering surface geyser, wide splash crown and spray mist erupting on the waterline above
+    /// an underwater or near-water explosion.
+    WaterBlastPlume {
+        pos: Vec3,
+        normal: Vec3,
+        intensity: f32,
     },
     /// Water running off a body that just came out of the water, for `duration_sec` at `rate`
     /// drips per second. `follow` is the player entity the emitter rides (`offset` above its

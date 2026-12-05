@@ -859,3 +859,336 @@ fn players_crossing_a_water_surface_splash_ripple_and_drip() {
         ]
     ));
 }
+
+/// Builds a simple BSP [`ClipMap`] containing arbitrary axis-aligned `(mins, maxs, content_flags)`
+/// brushes inside a single world leaf for water crossing / underwater blast routing tests.
+fn test_brush_clip(boxes: &[(glam::Vec3, glam::Vec3, u32)]) -> ClipMap {
+    use etgold_bsp::{
+        BSP_MAGIC, BSP_VERSION, BspBrush, BspBrushSide, BspHeader, BspLeaf, BspModel, BspNode,
+        BspPlane, BspShader, BspVisData, LUMP_COUNT, LightGrid, LumpDirEntry,
+    };
+    let mut planes = vec![BspPlane {
+        normal: glam::Vec3::X,
+        dist: 0.0,
+    }];
+    let mut shaders = Vec::with_capacity(boxes.len());
+    let mut brushes = Vec::with_capacity(boxes.len());
+    let mut brush_sides = Vec::with_capacity(boxes.len() * 6);
+    let mut leaf_brushes = Vec::with_capacity(boxes.len());
+    for (idx, &(bmins, bmaxs, content_flags)) in boxes.iter().enumerate() {
+        let shader_num = idx as i32;
+        shaders.push(BspShader {
+            name: format!("test/brush_{idx}"),
+            surface_flags: 0,
+            content_flags: content_flags as i32,
+        });
+        let first_side = brush_sides.len() as i32;
+        for (normal, dist) in [
+            (glam::Vec3::X, bmaxs.x),
+            (-glam::Vec3::X, -bmins.x),
+            (glam::Vec3::Y, bmaxs.y),
+            (-glam::Vec3::Y, -bmins.y),
+            (glam::Vec3::Z, bmaxs.z),
+            (-glam::Vec3::Z, -bmins.z),
+        ] {
+            brush_sides.push(BspBrushSide {
+                plane_num: planes.len() as i32,
+                shader_num,
+            });
+            planes.push(BspPlane { normal, dist });
+        }
+        brushes.push(BspBrush {
+            first_side,
+            num_sides: 6,
+            shader_num,
+        });
+        leaf_brushes.push(idx as i32);
+    }
+    let leaf = |cluster: i32, mins: [i32; 3], maxs: [i32; 3]| BspLeaf {
+        cluster,
+        area: 0,
+        mins,
+        maxs,
+        first_leaf_face: 0,
+        num_leaf_faces: 0,
+        first_leaf_brush: 0,
+        num_leaf_brushes: leaf_brushes.len() as i32,
+    };
+    let bsp = etgold_bsp::BspMap {
+        header: BspHeader {
+            magic: BSP_MAGIC,
+            version: BSP_VERSION,
+            lumps: [LumpDirEntry {
+                offset: 0,
+                length: 0,
+            }; LUMP_COUNT],
+        },
+        entities: Vec::new(),
+        shaders,
+        planes,
+        nodes: vec![BspNode {
+            plane: 0,
+            children: [-1, -2],
+            mins: [-4096; 3],
+            maxs: [4096; 3],
+        }],
+        leaves: vec![
+            leaf(0, [0, -4096, -4096], [4096; 3]),
+            leaf(1, [-4096; 3], [0, 4096, 4096]),
+        ],
+        leaf_faces: Vec::new(),
+        leaf_brushes,
+        models: vec![BspModel {
+            mins: glam::Vec3::splat(-4096.0),
+            maxs: glam::Vec3::splat(4096.0),
+            first_face: 0,
+            num_faces: 0,
+            first_brush: 0,
+            num_brushes: brushes.len() as i32,
+        }],
+        brushes,
+        brush_sides,
+        draw_verts: Vec::new(),
+        draw_indexes: Vec::new(),
+        fogs: Vec::new(),
+        faces: Vec::new(),
+        lightmaps: Vec::new(),
+        light_grid: LightGrid::empty(),
+        vis_data: BspVisData::default(),
+    };
+    ClipMap::from_bsp(&bsp)
+}
+
+#[test]
+fn bullet_shooting_water_produces_plume_ripples_bubbles_and_handles_riverbed_and_passthrough() {
+    use etgold_physics::contents::{CONTENTS_LAVA, CONTENTS_SOLID, CONTENTS_WATER};
+
+    // Pool from z = -128..0, with a solid riverbed from z = -256..-128.
+    let clip = test_brush_clip(&[
+        (
+            glam::Vec3::new(-256.0, -256.0, -128.0),
+            glam::Vec3::new(256.0, 256.0, 0.0),
+            CONTENTS_WATER,
+        ),
+        (
+            glam::Vec3::new(-256.0, -256.0, -256.0),
+            glam::Vec3::new(256.0, 256.0, -128.0),
+            CONTENTS_SOLID,
+        ),
+    ]);
+
+    // 1. Shot from dry air hitting the solid riverbed (snapped slightly inside CONTENTS_SOLID):
+    //    must still detect the water crossing at z = 0, emit WaterBulletSplash + BubbleTrail +
+    //    Foam + staggered Ripples, and suppress dry ImpactSparks / BulletHole.
+    let mut out = CGameOutput::default();
+    let start = glam::Vec3::new(0.0, 0.0, 96.0);
+    let riverbed_end = glam::Vec3::new(32.0, 0.0, -129.0);
+    out.vfx.push(CGameVfxEvent {
+        kind: VfxKind::BulletTracer,
+        origin: start,
+        direction_or_end: riverbed_end,
+        scale: 1.0,
+        color: [1.0, 0.9, 0.6, 0.9],
+        duration_ms: 90,
+    });
+    out.vfx.push(CGameVfxEvent {
+        kind: VfxKind::ImpactSparks,
+        origin: riverbed_end,
+        direction_or_end: glam::Vec3::Z,
+        scale: 0.8,
+        color: [1.0, 0.85, 0.4, 1.0],
+        duration_ms: 200,
+    });
+    out.decals.push(CGameDecalEvent {
+        kind: CgDecalKind::BulletHole,
+        origin: riverbed_end,
+        normal: glam::Vec3::Z,
+        radius: 3.0,
+    });
+
+    let mut c = ctx();
+    c.clip = Some(&clip);
+    let routed = route_cgame_vfx(&out, &c, &mut 1);
+
+    let bullet_splash = routed
+        .vfx
+        .iter()
+        .find_map(|e| match e {
+            SpawnVfxEvent::WaterBulletSplash { pos, normal, .. } => Some((*pos, *normal)),
+            _ => None,
+        })
+        .expect("bullet water splash");
+    assert!(
+        bullet_splash.0.y.abs() < 1.0,
+        "splash should sit on z=0 waterline (Bevy y=0), got {:?}",
+        bullet_splash.0
+    );
+    assert!(bullet_splash.1.y > 0.9);
+    assert!(
+        routed
+            .vfx
+            .iter()
+            .any(|e| matches!(e, SpawnVfxEvent::BubbleTrail { .. }))
+    );
+    assert!(
+        !routed
+            .vfx
+            .iter()
+            .any(|e| matches!(e, SpawnVfxEvent::ImpactSparks { .. })),
+        "submerged riverbed impact must not emit dry sparks"
+    );
+    assert!(
+        routed.decals.is_empty(),
+        "submerged riverbed impact must not leave a dry bullet hole"
+    );
+    let styles: Vec<SplashStyle> = routed.splashes.iter().map(|s| s.style).collect();
+    assert_eq!(
+        styles,
+        [SplashStyle::Foam, SplashStyle::Ripples, SplashStyle::Ripples]
+    );
+
+    // 2. Pass-through shot across the water volume from dry air to dry air on the far side.
+    let cross = water_crossing(
+        &clip,
+        glam::Vec3::new(-400.0, 0.0, -32.0),
+        glam::Vec3::new(400.0, 0.0, -32.0),
+    )
+    .expect("pass-through shot crosses water");
+    assert!(cross.surface.is_some());
+    assert!(cross.exit_surface.is_some());
+    assert!(cross.bubbles.is_some());
+    assert!(!cross.impact_in_water);
+
+    // 3. Lava volume never triggers a white-water bullet crossing.
+    let lava_clip = test_brush_clip(&[(
+        glam::Vec3::new(-128.0, -128.0, -128.0),
+        glam::Vec3::new(128.0, 128.0, 0.0),
+        CONTENTS_LAVA,
+    )]);
+    assert!(
+        water_crossing(
+            &lava_clip,
+            glam::Vec3::new(0.0, 0.0, 64.0),
+            glam::Vec3::new(0.0, 0.0, -64.0),
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn underwater_explosion_produces_ocean_blast_and_surface_geyser_above_waterline() {
+    use etgold_physics::contents::{CONTENTS_SOLID, CONTENTS_WATER};
+
+    // Open ocean water z = -160..0 over solid seabed z = -256..-160.
+    let open_clip = test_brush_clip(&[
+        (
+            glam::Vec3::new(-512.0, -512.0, -160.0),
+            glam::Vec3::new(512.0, 512.0, 0.0),
+            CONTENTS_WATER,
+        ),
+        (
+            glam::Vec3::new(-512.0, -512.0, -256.0),
+            glam::Vec3::new(512.0, 512.0, -160.0),
+            CONTENTS_SOLID,
+        ),
+    ]);
+
+    let mut out = CGameOutput::default();
+    // Detonation snapped right onto the submerged seabed (z = -160).
+    out.vfx.push(CGameVfxEvent {
+        kind: VfxKind::Explosion,
+        origin: glam::Vec3::new(10.0, 20.0, -160.0),
+        direction_or_end: glam::Vec3::Z,
+        scale: 1.5,
+        color: [1.0, 0.65, 0.2, 1.0],
+        duration_ms: 650,
+    });
+    let mut c = ctx();
+    c.clip = Some(&open_clip);
+    let routed = route_cgame_vfx(&out, &c, &mut 1);
+
+    let underwater = routed
+        .vfx
+        .iter()
+        .find_map(|e| match e {
+            SpawnVfxEvent::UnderwaterExplosion {
+                pos,
+                kind,
+                surface_y,
+                ..
+            } => Some((*pos, *kind, *surface_y)),
+            _ => None,
+        })
+        .expect("underwater explosion event");
+    assert_eq!(underwater.1, ExplosionKind::Satchel);
+    assert!(
+        underwater.2.is_some_and(|sy| sy.abs() < 1.0),
+        "surface_y must track the waterline z=0 (Bevy y=0), got {:?}",
+        underwater.2
+    );
+    assert!(
+        !routed
+            .vfx
+            .iter()
+            .any(|e| matches!(e, SpawnVfxEvent::Explosion { .. })),
+        "submerged detonation must route as UnderwaterExplosion, not dry air Explosion"
+    );
+
+    let plume = routed
+        .vfx
+        .iter()
+        .find_map(|e| match e {
+            SpawnVfxEvent::WaterBlastPlume { pos, intensity, .. } => Some((*pos, *intensity)),
+            _ => None,
+        })
+        .expect("surface blast plume");
+    assert!(
+        plume.0.y.abs() < 1.0,
+        "surface plume must spawn on waterline (Bevy y=0), not on seabed: {:?}",
+        plume.0
+    );
+    assert!(plume.1 > 0.6);
+    assert!(routed.splashes.len() >= 4);
+    assert_eq!(routed.splashes[0].style, SplashStyle::Foam);
+    assert!(
+        routed.splashes[1..]
+            .iter()
+            .all(|s| s.style == SplashStyle::Ripples)
+    );
+    assert!(routed.splashes.iter().all(|s| s.pos.y.abs() < 1.0));
+
+    // Completely flooded tunnel with a solid ceiling under water: still produces an
+    // UnderwaterExplosion with `surface_y: None` and emits NO surface plume through the ceiling.
+    let tunnel_clip = test_brush_clip(&[
+        (
+            glam::Vec3::new(-512.0, -512.0, -160.0),
+            glam::Vec3::new(512.0, 512.0, 0.0),
+            CONTENTS_WATER,
+        ),
+        (
+            glam::Vec3::new(-512.0, -512.0, -32.0),
+            glam::Vec3::new(512.0, 512.0, 64.0),
+            CONTENTS_SOLID,
+        ),
+    ]);
+    let mut c_tunnel = ctx();
+    c_tunnel.clip = Some(&tunnel_clip);
+    let mut tunnel_out = CGameOutput::default();
+    tunnel_out.vfx.push(CGameVfxEvent {
+        kind: VfxKind::Explosion,
+        origin: glam::Vec3::new(0.0, 0.0, -96.0),
+        direction_or_end: glam::Vec3::Z,
+        scale: 1.0,
+        color: [1.0, 0.65, 0.2, 1.0],
+        duration_ms: 650,
+    });
+    let tunnel_routed = route_cgame_vfx(&tunnel_out, &c_tunnel, &mut 1);
+    assert!(matches!(
+        tunnel_routed.vfx.as_slice(),
+        [SpawnVfxEvent::UnderwaterExplosion {
+            surface_y: None,
+            ..
+        }]
+    ));
+    assert!(tunnel_routed.splashes.is_empty());
+}

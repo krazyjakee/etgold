@@ -32,8 +32,8 @@ use etgold_cgame::{
 };
 use etgold_physics::ClipMap;
 use etgold_physics::contents::{
-    CONTENTS_WATER, MASK_SHOT, SURF_CARPET, SURF_GLASS, SURF_GRASS, SURF_GRAVEL, SURF_METAL,
-    SURF_NOIMPACT, SURF_NOMARKS, SURF_SKY, SURF_SNOW, SURF_WOOD,
+    MASK_SHOT, SURF_CARPET, SURF_GLASS, SURF_GRASS, SURF_GRAVEL, SURF_METAL, SURF_NOIMPACT,
+    SURF_NOMARKS, SURF_SKY, SURF_SNOW, SURF_WOOD,
 };
 
 use brass::{EjectedBrass, brass_shot, brass_shot_for_hand, eject_brass};
@@ -42,7 +42,11 @@ use muzzle::{
     TRACER_TAG_SNAP, resolve_flash_shooter, resolve_muzzle_pose, resolve_muzzle_pose_for_hand,
     snap_to_muzzle, tool_spark_pose,
 };
-use water::{route_water_transition, splash, water_crossing};
+pub(crate) use water::{route_bullet_water_splash, water_crossing};
+use water::{
+    route_blast_water_splash, route_water_transition, underwater_blast_probe, water_surface_above,
+    water_surface_below,
+};
 
 use crate::render::coords::et_to_bevy_pos;
 use crate::render::splash::{SplashStyle, WaterSplashEvent};
@@ -430,8 +434,27 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
         let Some(crossing) = clip.and_then(|c| water_crossing(c, start, end)) else {
             continue;
         };
+        let shot_dir = (end - start).normalize_or_zero();
         if let Some(surface) = crossing.surface {
-            routed.splashes.push(splash(surface, 12.0, 0.45));
+            let scale = if crossing.exiting { 0.7 } else { 1.0 };
+            route_bullet_water_splash(
+                &mut routed.vfx,
+                &mut routed.splashes,
+                surface,
+                crossing.surface_normal,
+                shot_dir,
+                scale,
+            );
+        }
+        if let Some((exit_pos, exit_normal)) = crossing.exit_surface {
+            route_bullet_water_splash(
+                &mut routed.vfx,
+                &mut routed.splashes,
+                exit_pos,
+                exit_normal,
+                shot_dir,
+                0.7,
+            );
         }
         if let Some((a, b)) = crossing.bubbles {
             routed.vfx.push(SpawnVfxEvent::BubbleTrail {
@@ -663,11 +686,30 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
             }
             VfxKind::Explosion | VfxKind::MortarBlast => {
                 let (kind, radius) = explosion_for_scale(ev.kind, ev.scale);
-                // `PS_FX_WATER`: blasts in water throw a big splash too.
-                if clip.is_some_and(|c| c.point_contents(ev.origin, 0) & CONTENTS_WATER != 0) {
-                    routed.splashes.push(splash(ev.origin, radius * 0.5, 0.9));
+                // `PS_FX_WATER`: underwater blasts become quenched-flame + rising-bubble ocean
+                // explosions and throw a towering geyser + ripples on the open surface above.
+                if let Some((clip, water_origin)) = clip.and_then(|c| {
+                    underwater_blast_probe(c, ev.origin, ev.direction_or_end).map(|p| (c, p))
+                }) {
+                    let max_search = (radius * 4.0).clamp(256.0, 768.0);
+                    let surface_above = water_surface_above(clip, water_origin, max_search);
+                    if let Some((surface, depth)) = surface_above {
+                        route_blast_water_splash(&mut routed, surface, radius, kind, depth, true);
+                    }
+                    SpawnVfxEvent::UnderwaterExplosion {
+                        pos,
+                        radius,
+                        kind,
+                        surface_y: surface_above.map(|(s, _)| et_to_bevy_pos(s).y),
+                    }
+                } else {
+                    if let Some((surface, height)) =
+                        clip.and_then(|c| water_surface_below(c, ev.origin, radius * 0.45))
+                    {
+                        route_blast_water_splash(&mut routed, surface, radius, kind, height, false);
+                    }
+                    SpawnVfxEvent::Explosion { pos, radius, kind }
                 }
-                SpawnVfxEvent::Explosion { pos, radius, kind }
             }
             VfxKind::SmokePlume => {
                 // A puff paired with its shooter's sound (`EV_WEAP_OVERHEAT`) rises from the
@@ -716,19 +758,39 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                 )
             }
             VfxKind::WaterSplash => {
-                routed.splashes.push(WaterSplashEvent {
-                    pos,
-                    normal: if dir.length_squared() > 0.0 {
-                        dir
+                // Dark liquids (`EV_OILPARTICLES`, low luminance) keep a tinted surface ring;
+                // actual water splashes (tracerless Sten/MP34 shots, `BulletHitWall`, underwater
+                // knife hits, scripted water splashes) spawn a realistic droplet plume + ripples.
+                let luma = 0.2126 * ev.color[0] + 0.7152 * ev.color[1] + 0.0722 * ev.color[2];
+                if luma >= 0.35 {
+                    let shot_dir = if ev.direction_or_end.length_squared() > 0.0 {
+                        ev.direction_or_end
                     } else {
-                        Vec3::Y
-                    },
-                    radius: 16.0 * ev.scale.max(0.25),
-                    duration_sec: event_duration_secs(ev.duration_ms, 0.4),
-                    color: ev.color,
-                    style: SplashStyle::Ring,
-                    delay_sec: 0.0,
-                });
+                        glam::Vec3::NEG_Z
+                    };
+                    route_bullet_water_splash(
+                        &mut routed.vfx,
+                        &mut routed.splashes,
+                        ev.origin,
+                        glam::Vec3::Z,
+                        shot_dir,
+                        ev.scale.clamp(0.4, 2.0),
+                    );
+                } else {
+                    routed.splashes.push(WaterSplashEvent {
+                        pos,
+                        normal: if dir.length_squared() > 0.0 {
+                            dir
+                        } else {
+                            Vec3::Y
+                        },
+                        radius: 16.0 * ev.scale.max(0.25),
+                        duration_sec: event_duration_secs(ev.duration_ms, 0.4),
+                        color: ev.color,
+                        style: SplashStyle::Ring,
+                        delay_sec: 0.0,
+                    });
+                }
                 continue;
             }
             VfxKind::WaterEnter | VfxKind::WaterExit => {

@@ -303,7 +303,10 @@ fn occurrence_stack(event: &SpawnVfxEvent) -> Option<StackOccurrence> {
             dir: Vec3::Y,
             power: 1.0,
         },
-        SpawnVfxEvent::Explosion { pos, radius, kind } => StackOccurrence {
+        SpawnVfxEvent::Explosion { pos, radius, kind }
+        | SpawnVfxEvent::UnderwaterExplosion {
+            pos, radius, kind, ..
+        } => StackOccurrence {
             event: EtgfxEvent::Explosion,
             filter: Some(explosion_filter(*kind)),
             pos: *pos,
@@ -365,14 +368,17 @@ pub fn stock_of(event: &SpawnVfxEvent) -> Option<(StockEffect, Vec3)> {
         }
         SpawnVfxEvent::GibBurst { pos, .. } => (StockEffect::Gibs, *pos),
         SpawnVfxEvent::PlayerGibs { chunks, .. } => (StockEffect::Gibs, chunks.first()?.pos),
-        SpawnVfxEvent::Explosion { pos, .. } => (StockEffect::Explosion, *pos),
+        SpawnVfxEvent::Explosion { pos, .. }
+        | SpawnVfxEvent::UnderwaterExplosion { pos, .. } => (StockEffect::Explosion, *pos),
         SpawnVfxEvent::SmokePlume { pos, .. } | SpawnVfxEvent::SmokePuff { pos, .. } => {
             (StockEffect::Smoke, *pos)
         }
         SpawnVfxEvent::ImpactSparks { pos, .. } | SpawnVfxEvent::ToolSparks { pos, .. } => {
             (StockEffect::Sparks, *pos)
         }
-        SpawnVfxEvent::WaterSplash { pos, .. } => (StockEffect::Splash, *pos),
+        SpawnVfxEvent::WaterSplash { pos, .. }
+        | SpawnVfxEvent::WaterBulletSplash { pos, .. }
+        | SpawnVfxEvent::WaterBlastPlume { pos, .. } => (StockEffect::Splash, *pos),
         _ => return None,
     })
 }

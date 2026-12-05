@@ -222,7 +222,10 @@ pub fn vehicle_weapon_fx_system(
     mut weapons: Option<ResMut<WeaponAssetCache>>,
     mut material_cache: Option<ResMut<ModelMaterialCache>>,
     mut asset_params: Q3ModelAssetParams,
-    mut vfx: MessageWriter<SpawnVfxEvent>,
+    (mut vfx, mut splashes): (
+        MessageWriter<SpawnVfxEvent>,
+        Option<ResMut<Messages<crate::render::splash::WaterSplashEvent>>>,
+    ),
     mut decals: Option<ResMut<Messages<SpawnDecalEvent>>>,
     mut sound_writer: Option<ResMut<Messages<PlaySoundEvent>>>,
     mut scratch: Local<VehicleFxScratch>,
@@ -593,15 +596,58 @@ pub fn vehicle_weapon_fx_system(
                 end: impact_bevy,
                 color: Color::srgb(1.0, 0.9, 0.6),
             });
-            vfx.write(SpawnVfxEvent::ImpactSparks {
-                pos: impact_bevy,
-                normal: et_to_bevy_pos(-dir).normalize_or(Vec3::Y),
-                surface: match hit {
-                    ShotHitKind::Vehicle => ImpactSurface::Metal,
-                    ShotHitKind::Player => ImpactSurface::Flesh,
-                    ShotHitKind::World => ImpactSurface::Dirt,
-                },
-            });
+            let water_hit =
+                clip.and_then(|c| crate::vfx::routing::water_crossing(c, muzzle, impact));
+            if let Some(crossing) = water_hit {
+                let mut water_vfx = Vec::new();
+                let mut water_splashes = Vec::new();
+                if let Some(surface) = crossing.surface {
+                    let scale = if crossing.exiting { 0.85 } else { 1.25 };
+                    crate::vfx::routing::route_bullet_water_splash(
+                        &mut water_vfx,
+                        &mut water_splashes,
+                        surface,
+                        crossing.surface_normal,
+                        dir,
+                        scale,
+                    );
+                }
+                if let Some((exit_pos, exit_normal)) = crossing.exit_surface {
+                    crate::vfx::routing::route_bullet_water_splash(
+                        &mut water_vfx,
+                        &mut water_splashes,
+                        exit_pos,
+                        exit_normal,
+                        dir,
+                        0.85,
+                    );
+                }
+                for ev in water_vfx {
+                    vfx.write(ev);
+                }
+                if let Some(splashes) = splashes.as_deref_mut() {
+                    for ev in water_splashes {
+                        splashes.write(ev);
+                    }
+                }
+                if let Some((a, b)) = crossing.bubbles {
+                    vfx.write(SpawnVfxEvent::BubbleTrail {
+                        start: et_to_bevy_pos(a),
+                        end: et_to_bevy_pos(b),
+                    });
+                }
+            }
+            if !(hit == ShotHitKind::World && water_hit.is_some_and(|w| w.impact_in_water)) {
+                vfx.write(SpawnVfxEvent::ImpactSparks {
+                    pos: impact_bevy,
+                    normal: et_to_bevy_pos(-dir).normalize_or(Vec3::Y),
+                    surface: match hit {
+                        ShotHitKind::Vehicle => ImpactSurface::Metal,
+                        ShotHitKind::Player => ImpactSurface::Flesh,
+                        ShotHitKind::World => ImpactSurface::Dirt,
+                    },
+                });
+            }
             if let Some(sounds) = sound_writer.as_deref_mut() {
                 let fire_path = if def.name == "tank" {
                     if net.team_num == 1 {

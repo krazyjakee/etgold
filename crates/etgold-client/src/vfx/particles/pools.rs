@@ -38,6 +38,9 @@ pub(super) enum BurstArchetype {
     WaterSpray,
     WaterColumn,
     WaterMist,
+    WaterBulletPlume,
+    WaterBlastPlume,
+    UnderwaterShockwave,
 }
 
 impl BurstArchetype {
@@ -46,17 +49,24 @@ impl BurstArchetype {
             Self::ExplosionFireball
             | Self::ExplosionEmbers
             | Self::ToolSparks
+            | Self::WaterColumn => 8,
+            Self::ImpactSparks
+            | Self::ImpactDust
+            | Self::Bubbles
             | Self::WaterSpray
-            | Self::WaterMist => 8,
-            Self::WaterColumn => 4,
-            Self::ImpactSparks | Self::ImpactDust | Self::Bubbles => 16,
+            | Self::WaterMist
+            | Self::WaterBulletPlume => 16,
             Self::BloodPuff
             | Self::BloodDroplets
             | Self::GibDroplets
             | Self::GibJunctionBlood
             | Self::FlamethrowerJet => 12,
             Self::ImpactDirt | Self::ImpactWood | Self::ImpactSnow | Self::ImpactGlass => 12,
-            Self::GibBurst | Self::Shockwave | Self::BlastDirt => 6,
+            Self::GibBurst
+            | Self::Shockwave
+            | Self::BlastDirt
+            | Self::WaterBlastPlume
+            | Self::UnderwaterShockwave => 6,
         }
     }
 
@@ -75,7 +85,10 @@ impl BurstArchetype {
             | Self::GibJunctionBlood
             | Self::WaterSpray
             | Self::WaterColumn
-            | Self::WaterMist => Some(LitParticleKind::DustOrDebris),
+            | Self::WaterMist
+            | Self::WaterBulletPlume
+            | Self::WaterBlastPlume
+            | Self::UnderwaterShockwave => Some(LitParticleKind::DustOrDebris),
             Self::ExplosionFireball
             | Self::ExplosionEmbers
             | Self::ImpactSparks
@@ -93,15 +106,19 @@ impl BurstArchetype {
             Self::ExplosionEmbers | Self::ImpactSparks | Self::ToolSparks => Some(&sprites.spark),
             Self::BloodPuff | Self::GibBurst | Self::GibJunctionBlood => Some(&sprites.blood_cloud),
             Self::BloodDroplets | Self::GibDroplets => Some(&sprites.blood_splat),
-            Self::ImpactDust | Self::ImpactSnow | Self::Shockwave | Self::WaterMist => {
-                Some(&sprites.smoke_puff)
-            }
+            Self::ImpactDust
+            | Self::ImpactSnow
+            | Self::Shockwave
+            | Self::WaterMist
+            | Self::UnderwaterShockwave => Some(&sprites.smoke_puff),
             Self::ImpactDirt | Self::BlastDirt => Some(&sprites.ground_splash),
             Self::ImpactWood
             | Self::ImpactGlass
             | Self::Bubbles
             | Self::WaterSpray
-            | Self::WaterColumn => None,
+            | Self::WaterColumn
+            | Self::WaterBulletPlume
+            | Self::WaterBlastPlume => None,
         }
     }
 
@@ -129,6 +146,9 @@ impl BurstArchetype {
             Self::WaterSpray => 0.9,
             Self::WaterColumn => 1.05,
             Self::WaterMist => 1.0,
+            Self::WaterBulletPlume => 0.85,
+            Self::WaterBlastPlume => 1.5,
+            Self::UnderwaterShockwave => 0.75,
         }
     }
 }
