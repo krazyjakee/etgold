@@ -172,3 +172,135 @@ fn abort_cleans_up_placeholder_ibl_and_inactive_camera_does_not_finish_warmup() 
             .map_proxies_active
     );
 }
+
+#[test]
+fn first_launch_wizard_defers_startup_warmup_and_main_menu_staggers_batches() {
+    use crate::render::presets::{RenderSettings, VisualPreset};
+    use crate::render::sky::SkyMaterial;
+    use crate::ui::state::UiScreen;
+
+    let mut app = App::new();
+    app.add_plugins(bevy::state::app::StatesPlugin)
+        .init_state::<UiScreen>()
+        .init_resource::<LoadedMapAssets>()
+        .init_resource::<MapLoadState>()
+        .init_resource::<RenderSettings>()
+        .init_resource::<RenderPipelinesReady>()
+        .init_resource::<PipelineWarmupState>()
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<Image>>()
+        .init_resource::<Assets<Q3EnhancedMaterial>>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<Assets<SkyMaterial>>()
+        .add_systems(Update, prepare_canonical_pipeline_warmup_system)
+        .add_systems(PostUpdate, spawn_map_pipeline_warmup_system);
+
+    app.world_mut().spawn((
+        Camera3d::default(),
+        Camera {
+            is_active: true,
+            ..default()
+        },
+    ));
+
+    let ready = app.world().resource::<RenderPipelinesReady>().clone();
+    let count_proxies = |app: &mut App| {
+        app.world_mut()
+            .query_filtered::<Entity, With<PipelineWarmupProxy>>()
+            .iter(app.world())
+            .count()
+    };
+
+    // Enter FirstLaunchWizard with rendered frames already advancing: startup warmup must stay
+    // completely idle so cold shader compilation cannot freeze onboarding.
+    app.world_mut()
+        .resource_mut::<NextState<UiScreen>>()
+        .set(UiScreen::FirstLaunchWizard);
+    ready.frames_rendered.store(2, Ordering::Relaxed);
+    app.update();
+    ready.frames_rendered.store(5, Ordering::Relaxed);
+    app.update();
+    assert_eq!(count_proxies(&mut app), 0);
+    assert!(
+        !app.world()
+            .resource::<PipelineWarmupState>()
+            .is_startup_warming()
+    );
+
+    // Leave the wizard for MainMenu: first pass queues items and spawns only a single staggered
+    // batch (never dumping the entire canonical set onto Metal in one frame).
+    app.world_mut()
+        .resource_mut::<NextState<UiScreen>>()
+        .set(UiScreen::MainMenu);
+    ready.frames_rendered.store(6, Ordering::Relaxed);
+    app.update();
+    // If IBL placeholder wait engaged, advance 1 render frame so the first staggered batch spawns.
+    if app
+        .world()
+        .resource::<PipelineWarmupState>()
+        .startup_waiting_ibl
+    {
+        ready.frames_rendered.store(7, Ordering::Relaxed);
+        app.update();
+    }
+    let initial_remaining = app
+        .world()
+        .resource::<PipelineWarmupState>()
+        .startup_queue
+        .len();
+    assert!(
+        initial_remaining > 0,
+        "staggered startup warmup must leave remaining items queued across frames"
+    );
+    assert!(app.world().resource::<PipelineWarmupState>().startup_active);
+    assert_eq!(
+        count_proxies(&mut app),
+        state::STARTUP_WARMUP_ITEMS_PER_BATCH
+    );
+
+    // While pipelines are still compiling (`waiting > 0`), even after cooldown frames pass, the
+    // queue must not advance.
+    ready.waiting.store(1, Ordering::Relaxed);
+    ready.frames_rendered.store(10, Ordering::Relaxed);
+    app.update();
+    assert_eq!(
+        app.world()
+            .resource::<PipelineWarmupState>()
+            .startup_queue
+            .len(),
+        initial_remaining
+    );
+
+    // Once pipelines report idle and cooldown frames elapse, the next batch spawns and replaces
+    // the previous batch's proxy cleanly.
+    ready.waiting.store(0, Ordering::Relaxed);
+    ready.frames_rendered.store(11, Ordering::Relaxed);
+    app.update();
+    assert_eq!(
+        app.world()
+            .resource::<PipelineWarmupState>()
+            .startup_queue
+            .len(),
+        initial_remaining.saturating_sub(state::STARTUP_WARMUP_ITEMS_PER_BATCH)
+    );
+    assert_eq!(
+        count_proxies(&mut app),
+        state::STARTUP_WARMUP_ITEMS_PER_BATCH
+    );
+
+    // Drain the rest of the staggered queue and verify startup warmup retires cleanly.
+    let mut frame = 11u64;
+    for _ in 0..64 {
+        frame += state::STARTUP_WARMUP_COOLDOWN_RENDER_FRAMES;
+        ready.frames_rendered.store(frame, Ordering::Relaxed);
+        app.update();
+        if !app.world().resource::<PipelineWarmupState>().startup_active {
+            break;
+        }
+    }
+    let st = app.world().resource::<PipelineWarmupState>();
+    assert!(!st.startup_active);
+    assert!(st.startup_queue.is_empty());
+    assert_eq!(st.startup_done_preset, Some(VisualPreset::EtGold));
+    assert_eq!(count_proxies(&mut app), 0);
+}

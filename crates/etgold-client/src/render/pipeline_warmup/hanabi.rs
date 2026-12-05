@@ -58,21 +58,42 @@ pub(super) fn hanabi_combat_key(hanabi: &HanabiWarmupAssets<'_, '_>) -> (VfxQual
     (quality, soft_depth_active)
 }
 
-/// Spawns dormant `bevy_hanabi` warmup proxies (`spawn_count = 0`, `active = false`) for active
-/// combat and/or weather [`EffectAsset`]s so their compute + render pipelines compile during
-/// startup / loading instead of stalling mid-combat.
-///
-/// Only effects whose texture slots all resolve to real persistent [`Handle<Image>`]s are warmed,
-/// ensuring we never populate `bevy_hanabi`'s `PropertyBindGroups` cache with throwaway textures.
-pub(super) fn spawn_hanabi_warmup_proxies(
-    commands: &mut Commands,
+fn resolve_hanabi_material_images(
+    asset: &EffectAsset,
+    hanabi: &HanabiWarmupAssets<'_, '_>,
+    images: Option<&Assets<Image>>,
+    weather_ceiling: Option<&Handle<Image>>,
+) -> Option<Vec<Handle<Image>>> {
+    let slots = &asset.module().texture_layout().layout;
+    let mut material_images = Vec::with_capacity(slots.len());
+    for slot in slots {
+        let img = resolve_hanabi_slot_image(
+            &slot.name,
+            hanabi.vfx_presets.as_deref(),
+            hanabi.soft_depth.as_deref(),
+            weather_ceiling,
+        )?;
+        if let Some(images) = images
+            && !images.contains(&img)
+        {
+            return None;
+        }
+        material_images.push(img);
+    }
+    Some(material_images)
+}
+
+/// Collects deduplicated `bevy_hanabi` [`EffectAsset`] handles whose texture slots all resolve to
+/// real persistent [`Handle<Image>`]s, ready for either staggered front-end warmup or immediate
+/// map-load warmup.
+pub(super) fn collect_hanabi_warmup_handles(
     hanabi: &HanabiWarmupAssets<'_, '_>,
     images: Option<&Assets<Image>>,
     include_combat: bool,
     include_weather: bool,
-) -> usize {
+) -> Vec<Handle<EffectAsset>> {
     let Some(effect_assets) = hanabi.effect_assets.as_deref() else {
-        return 0;
+        return Vec::new();
     };
     let (quality, soft_depth_active) = hanabi_combat_key(hanabi);
     let weather_ceiling = hanabi
@@ -135,9 +156,8 @@ pub(super) fn spawn_hanabi_warmup_proxies(
         }
     }
 
-    let dormant = SpawnerSettings::once(0.0.into());
     let mut seen: HashSet<AssetId<EffectAsset>> = HashSet::new();
-    let mut spawned = 0usize;
+    let mut resolved = Vec::with_capacity(handles.len());
     for handle in handles {
         if !seen.insert(handle.id()) {
             continue;
@@ -145,50 +165,78 @@ pub(super) fn spawn_hanabi_warmup_proxies(
         let Some(asset) = effect_assets.get(&handle) else {
             continue;
         };
-        let slots = &asset.module().texture_layout().layout;
-        let mut material_images = Vec::with_capacity(slots.len());
-        let mut all_slots_resolved = true;
-        for slot in slots {
-            let Some(img) = resolve_hanabi_slot_image(
-                &slot.name,
-                hanabi.vfx_presets.as_deref(),
-                hanabi.soft_depth.as_deref(),
-                weather_ceiling,
-            ) else {
-                all_slots_resolved = false;
-                break;
-            };
-            if let Some(images) = images
-                && !images.contains(&img)
-            {
-                all_slots_resolved = false;
-                break;
-            }
-            material_images.push(img);
+        if resolve_hanabi_material_images(asset, hanabi, images, weather_ceiling).is_some() {
+            resolved.push(handle);
         }
-        if !all_slots_resolved {
-            continue;
-        }
+    }
+    resolved
+}
 
-        let mut ec = commands.spawn((
-            Name::new("PipelineWarmupMap"),
-            PipelineWarmupProxy,
-            ParticleEffect::new(handle),
-            EffectSpawner::new(&dormant).with_active(false),
-            Transform::IDENTITY,
-            Visibility::Inherited,
-            NoFrustumCulling,
-            RenderLayers::layer(0),
-        ));
-        if !asset.properties().is_empty() {
-            ec.insert(EffectProperties::default());
+/// Spawns one dormant `bevy_hanabi` warmup proxy (`spawn_count = 0`, `active = false`) if its
+/// [`EffectAsset`] and texture slots are still resolved. Returns `true` when spawned.
+pub(super) fn spawn_single_hanabi_warmup_proxy(
+    commands: &mut Commands,
+    hanabi: &HanabiWarmupAssets<'_, '_>,
+    images: Option<&Assets<Image>>,
+    handle: Handle<EffectAsset>,
+) -> bool {
+    let Some(effect_assets) = hanabi.effect_assets.as_deref() else {
+        return false;
+    };
+    let Some(asset) = effect_assets.get(&handle) else {
+        return false;
+    };
+    let weather_ceiling = hanabi
+        .weather_emitters
+        .iter()
+        .find_map(|m| m.images.first());
+    let Some(material_images) =
+        resolve_hanabi_material_images(asset, hanabi, images, weather_ceiling)
+    else {
+        return false;
+    };
+
+    let dormant = SpawnerSettings::once(0.0.into());
+    let mut ec = commands.spawn((
+        Name::new("PipelineWarmupMap"),
+        PipelineWarmupProxy,
+        ParticleEffect::new(handle),
+        EffectSpawner::new(&dormant).with_active(false),
+        Transform::IDENTITY,
+        Visibility::Inherited,
+        NoFrustumCulling,
+        RenderLayers::layer(0),
+    ));
+    if !asset.properties().is_empty() {
+        ec.insert(EffectProperties::default());
+    }
+    if !material_images.is_empty() {
+        ec.insert(EffectMaterial {
+            images: material_images,
+        });
+    }
+    true
+}
+
+/// Spawns dormant `bevy_hanabi` warmup proxies (`spawn_count = 0`, `active = false`) for active
+/// combat and/or weather [`EffectAsset`]s so their compute + render pipelines compile during
+/// startup / loading instead of stalling mid-combat.
+///
+/// Only effects whose texture slots all resolve to real persistent [`Handle<Image>`]s are warmed,
+/// ensuring we never populate `bevy_hanabi`'s `PropertyBindGroups` cache with throwaway textures.
+pub(super) fn spawn_hanabi_warmup_proxies(
+    commands: &mut Commands,
+    hanabi: &HanabiWarmupAssets<'_, '_>,
+    images: Option<&Assets<Image>>,
+    include_combat: bool,
+    include_weather: bool,
+) -> usize {
+    let handles = collect_hanabi_warmup_handles(hanabi, images, include_combat, include_weather);
+    let mut spawned = 0usize;
+    for handle in handles {
+        if spawn_single_hanabi_warmup_proxy(commands, hanabi, images, handle) {
+            spawned += 1;
         }
-        if !material_images.is_empty() {
-            ec.insert(EffectMaterial {
-                images: material_images,
-            });
-        }
-        spawned += 1;
     }
     spawned
 }

@@ -170,9 +170,15 @@ impl OcclusionInputs<'_> {
 
     /// Keeps the primary 3D camera active beneath the opaque UI overlay while startup warmup,
     /// a map load, or Phase-2 map pipeline warmup is in progress so Bevy extracts and compiles
-    /// shader pipelines before entering gameplay (#348).
+    /// shader pipelines before entering gameplay (#348). Never wakes the 3D camera during a
+    /// cinematic or the first-launch setup wizard.
     fn keep_primary_camera_for_warmup(&self) -> bool {
-        if self.cinematic_playing() {
+        if self.cinematic_playing()
+            || self
+                .screen
+                .as_deref()
+                .is_some_and(|s| *s.get() == UiScreen::FirstLaunchWizard)
+        {
             return false;
         }
         let loading = self
@@ -849,6 +855,13 @@ mod tests {
         app.update();
         assert!(active(&app, cams.main));
         assert!(!active(&app, cams.portal));
+
+        // First-launch setup wizard never wakes the 3D camera for warmup.
+        set_screen(&mut app, UiScreen::FirstLaunchWizard);
+        assert!(!active(&app, cams.main));
+        assert!(!active(&app, cams.portal));
+
+        set_screen(&mut app, UiScreen::MainMenu);
         app.world_mut()
             .resource_mut::<PipelineWarmupState>()
             .set_startup_active_for_test(false);

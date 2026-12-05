@@ -1,4 +1,5 @@
-//! Phase-1 canonical pipeline warmup (front-end startup and background map-load parallel prewarm).
+//! Phase-1 canonical pipeline warmup (staggered front-end startup and background map-load
+//! parallel prewarm).
 
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
 use bevy::ecs::system::SystemParam;
@@ -9,10 +10,14 @@ use bevy::pbr::{DistanceFog, Lightmap};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Face, TextureFormat};
 
-use super::hanabi::{HanabiWarmupAssets, hanabi_combat_key, spawn_hanabi_warmup_proxies};
+use super::hanabi::{
+    HanabiWarmupAssets, collect_hanabi_warmup_handles, hanabi_combat_key,
+    spawn_single_hanabi_warmup_proxy,
+};
 use super::state::{
-    PipelineWarmupProxy, PipelineWarmupState, RenderPipelinesReady, WarmupPlaceholderIbl,
-    cached_pixel_image,
+    CanonicalQ3Spec, MAX_STARTUP_BATCH_AGE_FRAMES, PipelineWarmupProxy, PipelineWarmupState,
+    RenderPipelinesReady, STARTUP_WARMUP_COOLDOWN_RENDER_FRAMES, STARTUP_WARMUP_ITEMS_PER_BATCH,
+    StartupWarmupItem, WarmupPlaceholderIbl, cached_pixel_image,
 };
 use crate::render::bsp_loader::{LoadedMapAssets, MapLoadState};
 use crate::render::fog::inert_distance_fog;
@@ -29,6 +34,7 @@ use crate::render::sky::{SKY_MAIN_LAYER, SkyMaterial, SkyPortalCamera};
 use crate::render::visual_lab::VisualLabConfig;
 use crate::render::visual_lab::underwater::UnderwaterLensRipple;
 use crate::roq::CinematicPlayerState;
+use crate::ui::state::UiScreen;
 
 /// Asset storages used by [`prepare_canonical_pipeline_warmup_system`].
 #[derive(SystemParam)]
@@ -44,6 +50,7 @@ pub struct CanonicalWarmupAssets<'w> {
 /// Front-end / map-load context read by [`prepare_canonical_pipeline_warmup_system`].
 #[derive(SystemParam)]
 pub struct CanonicalWarmupContext<'w> {
+    screen: Option<Res<'w, State<UiScreen>>>,
     map_load: Res<'w, MapLoadState>,
     loaded_map: Option<Res<'w, LoadedMapAssets>>,
     settings: Res<'w, RenderSettings>,
@@ -53,27 +60,29 @@ pub struct CanonicalWarmupContext<'w> {
     pipelines_ready: Res<'w, RenderPipelinesReady>,
 }
 
-type CanonicalQ3Spec = (bool, bool, bool, bool, bool, bool, Q3EnhancedMaterial);
+type PrimaryWarmupCameras<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        Has<EnvironmentMapLight>,
+        Has<GeneratedEnvironmentMapLight>,
+        Has<DistanceFog>,
+        Has<UnderwaterLensRipple>,
+    ),
+    (
+        With<Camera3d>,
+        Without<SkyPortalCamera>,
+        Without<MultiviewCamera>,
+    ),
+>;
 
 #[allow(clippy::type_complexity)]
 fn ensure_camera_placeholders(
     commands: &mut Commands,
     state: &mut PipelineWarmupState,
     images: &mut Assets<Image>,
-    cameras: &Query<
-        (
-            Entity,
-            Has<EnvironmentMapLight>,
-            Has<GeneratedEnvironmentMapLight>,
-            Has<DistanceFog>,
-            Has<UnderwaterLensRipple>,
-        ),
-        (
-            With<Camera3d>,
-            Without<SkyPortalCamera>,
-            Without<MultiviewCamera>,
-        ),
-    >,
+    cameras: &PrimaryWarmupCameras<'_, '_>,
     want_ibl: bool,
     frames_rendered: u64,
     startup_trigger: bool,
@@ -160,6 +169,22 @@ fn build_canonical_q3_specs(
         }
     };
 
+    let spec = |has_uv1,
+                has_color,
+                has_tangent,
+                has_sway,
+                has_lightmap,
+                casts_shadows,
+                material| CanonicalQ3Spec {
+        has_uv1,
+        has_color,
+        has_tangent,
+        has_sway,
+        has_lightmap,
+        casts_shadows,
+        material,
+    };
+
     let mut multi_layer_mat = make_q3(AlphaMode::Opaque, Some(Face::Back), false, false, want_pbr);
     multi_layer_mat.extension.params.light_params.y = 1.0;
 
@@ -183,7 +208,7 @@ fn build_canonical_q3_specs(
     // 9. Additive glow / coronas / light shafts (Add + COLOR)
     // 10. (Optional) POM opaque lightmapped wall (`Q3_POM`, when Visual Lab POM is enabled)
     let mut specs = vec![
-        (
+        spec(
             true,
             true,
             want_pbr,
@@ -192,8 +217,8 @@ fn build_canonical_q3_specs(
             false,
             make_q3(AlphaMode::Opaque, Some(Face::Back), false, false, want_pbr),
         ),
-        (true, true, want_pbr, false, true, false, multi_layer_mat),
-        (
+        spec(true, true, want_pbr, false, true, false, multi_layer_mat),
+        spec(
             false,
             true,
             false,
@@ -202,7 +227,7 @@ fn build_canonical_q3_specs(
             false,
             make_q3(AlphaMode::Opaque, Some(Face::Back), false, true, false),
         ),
-        (
+        spec(
             false,
             true,
             want_pbr,
@@ -211,7 +236,7 @@ fn build_canonical_q3_specs(
             true,
             make_q3(AlphaMode::Opaque, Some(Face::Back), false, false, want_pbr),
         ),
-        (
+        spec(
             false,
             true,
             false,
@@ -220,7 +245,7 @@ fn build_canonical_q3_specs(
             true,
             make_q3(AlphaMode::Mask(0.5), None, true, true, false),
         ),
-        (
+        spec(
             false,
             true,
             false,
@@ -229,7 +254,7 @@ fn build_canonical_q3_specs(
             true,
             make_q3(AlphaMode::Mask(0.5), None, true, false, false),
         ),
-        (
+        spec(
             false,
             true,
             false,
@@ -238,8 +263,8 @@ fn build_canonical_q3_specs(
             false,
             make_q3(AlphaMode::Blend, Some(Face::Back), false, true, false),
         ),
-        (false, true, false, false, false, false, water_mat),
-        (
+        spec(false, true, false, false, false, false, water_mat),
+        spec(
             false,
             true,
             false,
@@ -252,158 +277,22 @@ fn build_canonical_q3_specs(
     if want_pbr && want_pom {
         let mut pom_mat = make_q3(AlphaMode::Opaque, Some(Face::Back), false, false, true);
         pom_mat.extension.params.exp_info.x = Q3_EXP_POM;
-        specs.push((true, true, true, false, true, false, pom_mat));
+        specs.push(spec(true, true, true, false, true, false, pom_mat));
     }
     specs
 }
 
-fn spawn_auxiliary_canonical_proxies(
-    commands: &mut Commands,
+fn populate_canonical_warmup_queue(
     state: &mut PipelineWarmupState,
+    ctx: &CanonicalWarmupContext<'_>,
     assets: &mut CanonicalWarmupAssets<'_>,
-    preset: VisualPreset,
+    hanabi: &HanabiWarmupAssets<'_, '_>,
+    want_foliage: bool,
+    want_pom: bool,
 ) {
-    let sky_mesh = state.sky_mesh(&mut assets.meshes);
-    let sky_mat = assets.sky_materials.add(SkyMaterial::default());
-    commands.spawn((
-        Name::new("PipelineWarmupSky"),
-        PipelineWarmupProxy,
-        Mesh3d(sky_mesh.clone()),
-        MeshMaterial3d(sky_mat),
-        Transform::IDENTITY,
-        Visibility::Inherited,
-        NoFrustumCulling,
-        NotShadowCaster,
-        NotShadowReceiver,
-        RenderLayers::layer(SKY_MAIN_LAYER),
-    ));
-
-    if preset == VisualPreset::EtGold
-        && let Some(beam_materials) = assets.beam_materials.as_deref_mut()
-    {
-        let beam_mat = beam_materials.add(LightBeamMaterial::default());
-        commands.spawn((
-            Name::new("PipelineWarmupLightBeam"),
-            PipelineWarmupProxy,
-            Mesh3d(sky_mesh),
-            MeshMaterial3d(beam_mat),
-            Transform::IDENTITY,
-            Visibility::Inherited,
-            NoFrustumCulling,
-            NotShadowCaster,
-            NotShadowReceiver,
-            RenderLayers::layer(0),
-        ));
-    }
-
-    // Merged depth-only sun shadow caster warmup proxy (matches two-sided `SunShadowCasterBatch`).
-    let shadow_mesh = state.shadow_mesh(&mut assets.meshes);
-    let shadow_mat = assets.std_materials.add(StandardMaterial {
-        cull_mode: None,
-        double_sided: true,
-        unlit: true,
-        ..default()
-    });
-    commands.spawn((
-        Name::new("PipelineWarmupShadowCaster"),
-        PipelineWarmupProxy,
-        Mesh3d(shadow_mesh),
-        MeshMaterial3d(shadow_mat),
-        Transform::IDENTITY,
-        Visibility::Inherited,
-        NoFrustumCulling,
-        RenderLayers::layer(SUN_SHADOW_CASTER_LAYER),
-    ));
-}
-
-/// Phase 1 (`Update`, after map-load start & camera setup): warms core `Q3EnhancedMaterial`,
-/// `SkyMaterial`, shadow-caster, `LightBeamMaterial`, and combat `bevy_hanabi` pipelines both:
-///
-/// - **At startup on front-end menus** (once per [`VisualPreset`], whenever a real render world is
-///   running and no RoQ cinematic is playing), compiling the bulk of shaders while the player is
-///   in the menu / server browser / downloads.
-/// - **During a background map load** ([`MapLoadState::is_loading`]), filling in any remaining
-///   canonical permutations in parallel with CPU BSP/texture loading.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub fn prepare_canonical_pipeline_warmup_system(
-    mut commands: Commands,
-    ctx: CanonicalWarmupContext,
-    mut state: ResMut<PipelineWarmupState>,
-    mut assets: CanonicalWarmupAssets,
-    hanabi: HanabiWarmupAssets,
-    cameras: Query<
-        (
-            Entity,
-            Has<EnvironmentMapLight>,
-            Has<GeneratedEnvironmentMapLight>,
-            Has<DistanceFog>,
-            Has<UnderwaterLensRipple>,
-        ),
-        (
-            With<Camera3d>,
-            Without<SkyPortalCamera>,
-            Without<MultiviewCamera>,
-        ),
-    >,
-) {
-    let map_loading = ctx.map_load.is_loading();
-    let has_loaded_map = ctx.loaded_map.as_deref().is_some_and(|m| m.bsp.is_some());
-    let cinematic_playing = ctx
-        .cinematic
-        .as_deref()
-        .is_some_and(CinematicPlayerState::is_playing);
-    let startup_trigger = !map_loading
-        && !has_loaded_map
-        && !cinematic_playing
-        && ctx.pipelines_ready.frames_rendered() > 0
-        && state.startup_done_preset != Some(ctx.settings.preset);
-
-    if !map_loading && !startup_trigger {
-        return;
-    }
-
-    // Ensure `ENVIRONMENT_MAP` and invariant `DISTANCE_FOG` match the target preset's camera state
-    // before spawning canonical warmup proxies so every compiled shader is a 100% cache hit on map
-    // commit (no need to wait for a per-map `fog_hint` since `DistanceFog` is invariant across
-    // maps).
-    let eff = ctx
-        .visual_lab
-        .as_deref()
-        .map(|cfg| cfg.effective(ctx.settings.preset, ctx.map_load.loading_map()))
-        .unwrap_or_default();
-    if ensure_camera_placeholders(
-        &mut commands,
-        &mut state,
-        &mut assets.images,
-        &cameras,
-        eff.ibl,
-        ctx.pipelines_ready.frames_rendered(),
-        startup_trigger,
-    ) {
-        return;
-    }
-
-    if map_loading {
-        if state.canonical_active {
-            return;
-        }
-        // Promote active startup warmup proxies directly into Phase-1 canonical proxies instead of
-        // spawning duplicates.
-        if state.startup_active {
-            state.startup_active = false;
-            state.canonical_active = true;
-            return;
-        }
-        state.canonical_active = true;
-    } else {
-        if state.startup_active {
-            return;
-        }
-        state.startup_active = true;
-        state.startup_active_3d_frames = 0;
-        state.startup_age_frames = 0;
-        state.startup_last_counted_render_frame = ctx.pipelines_ready.frames_rendered();
-    }
+    state.startup_queue.clear();
+    state.startup_pending_hanabi_key = None;
+    state.startup_hanabi_remaining = 0;
 
     let white = cached_pixel_image(
         &mut state.white_srgb,
@@ -429,70 +318,399 @@ pub fn prepare_canonical_pipeline_warmup_system(
         [128, 128, 128, 255],
         TextureFormat::Rgba8Unorm,
     );
+
     let want_pbr = ctx.settings.profile().procedural_normals;
     let water_unlit = ctx.settings.water_quality() <= 0.05;
-    let specs = build_canonical_q3_specs(
+    for spec in build_canonical_q3_specs(
         [&white, &normal, &roughness, &height],
         want_pbr,
         water_unlit,
-        eff.foliage,
-        eff.pom,
-    );
+        want_foliage,
+        want_pom,
+    ) {
+        state
+            .startup_queue
+            .push_back(StartupWarmupItem::Q3(Box::new(spec)));
+    }
 
-    for (has_uv1, has_color, has_tangent, has_sway, has_lm, casts_shadows, mat) in specs {
-        let mesh = state.degenerate_mesh(
-            &mut assets.meshes,
-            has_uv1,
-            has_color,
-            has_tangent,
-            has_sway,
-        );
-        let material = assets.q3_materials.add(mat);
-        let mut ec = commands.spawn((
-            Name::new("PipelineWarmupCanonical"),
-            PipelineWarmupProxy,
-            Mesh3d(mesh),
-            MeshMaterial3d(material),
-            Transform::IDENTITY,
-            Visibility::Inherited,
-            NoFrustumCulling,
-            RenderLayers::layer(0),
-        ));
-        if !casts_shadows {
-            ec.insert(NotShadowCaster);
+    state.startup_queue.push_back(StartupWarmupItem::Sky);
+    if ctx.settings.preset == VisualPreset::EtGold && assets.beam_materials.is_some() {
+        state.startup_queue.push_back(StartupWarmupItem::LightBeam);
+    }
+    state
+        .startup_queue
+        .push_back(StartupWarmupItem::ShadowCaster);
+
+    let combat_key = hanabi_combat_key(hanabi);
+    if state.hanabi_combat_warmed != Some(combat_key) {
+        let handles = collect_hanabi_warmup_handles(hanabi, Some(&*assets.images), true, false);
+        if !handles.is_empty() {
+            state.startup_pending_hanabi_key = Some(combat_key);
+            state.startup_hanabi_remaining = handles.len();
+            for handle in handles {
+                state
+                    .startup_queue
+                    .push_back(StartupWarmupItem::Hanabi(handle));
+            }
         }
-        if has_lm {
-            ec.insert(Lightmap {
-                image: white.clone(),
+    }
+
+    if ctx.settings.water_quality() > 0.0 {
+        state
+            .startup_queue
+            .push_back(StartupWarmupItem::UnderwaterRipple);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_warmup_item(
+    item: StartupWarmupItem,
+    commands: &mut Commands,
+    state: &mut PipelineWarmupState,
+    assets: &mut CanonicalWarmupAssets<'_>,
+    hanabi: &HanabiWarmupAssets<'_, '_>,
+    cameras: &PrimaryWarmupCameras<'_, '_>,
+    occluded: bool,
+    water_quality: f32,
+) {
+    match item {
+        StartupWarmupItem::Q3(spec) => {
+            let mesh = state.degenerate_mesh(
+                &mut assets.meshes,
+                spec.has_uv1,
+                spec.has_color,
+                spec.has_tangent,
+                spec.has_sway,
+            );
+            let material = assets.q3_materials.add(spec.material);
+            let mut ec = commands.spawn((
+                Name::new("PipelineWarmupCanonical"),
+                PipelineWarmupProxy,
+                Mesh3d(mesh),
+                MeshMaterial3d(material),
+                Transform::IDENTITY,
+                Visibility::Inherited,
+                NoFrustumCulling,
+                RenderLayers::layer(0),
+            ));
+            if !spec.casts_shadows {
+                ec.insert(NotShadowCaster);
+            }
+            if spec.has_lightmap {
+                let white = cached_pixel_image(
+                    &mut state.white_srgb,
+                    &mut assets.images,
+                    [255; 4],
+                    TextureFormat::Rgba8UnormSrgb,
+                );
+                ec.insert(Lightmap {
+                    image: white,
+                    ..default()
+                });
+            }
+        }
+        StartupWarmupItem::Sky => {
+            let sky_mesh = state.sky_mesh(&mut assets.meshes);
+            let sky_mat = assets.sky_materials.add(SkyMaterial::default());
+            commands.spawn((
+                Name::new("PipelineWarmupSky"),
+                PipelineWarmupProxy,
+                Mesh3d(sky_mesh),
+                MeshMaterial3d(sky_mat),
+                Transform::IDENTITY,
+                Visibility::Inherited,
+                NoFrustumCulling,
+                NotShadowCaster,
+                NotShadowReceiver,
+                RenderLayers::layer(SKY_MAIN_LAYER),
+            ));
+        }
+        StartupWarmupItem::LightBeam => {
+            if let Some(beam_materials) = assets.beam_materials.as_deref_mut() {
+                let sky_mesh = state.sky_mesh(&mut assets.meshes);
+                let beam_mat = beam_materials.add(LightBeamMaterial::default());
+                commands.spawn((
+                    Name::new("PipelineWarmupLightBeam"),
+                    PipelineWarmupProxy,
+                    Mesh3d(sky_mesh),
+                    MeshMaterial3d(beam_mat),
+                    Transform::IDENTITY,
+                    Visibility::Inherited,
+                    NoFrustumCulling,
+                    NotShadowCaster,
+                    NotShadowReceiver,
+                    RenderLayers::layer(0),
+                ));
+            }
+        }
+        StartupWarmupItem::ShadowCaster => {
+            // Merged depth-only sun shadow caster warmup proxy (matches two-sided
+            // `SunShadowCasterBatch`).
+            let shadow_mesh = state.shadow_mesh(&mut assets.meshes);
+            let shadow_mat = assets.std_materials.add(StandardMaterial {
+                cull_mode: None,
+                double_sided: true,
+                unlit: true,
                 ..default()
             });
+            commands.spawn((
+                Name::new("PipelineWarmupShadowCaster"),
+                PipelineWarmupProxy,
+                Mesh3d(shadow_mesh),
+                MeshMaterial3d(shadow_mat),
+                Transform::IDENTITY,
+                Visibility::Inherited,
+                NoFrustumCulling,
+                RenderLayers::layer(SUN_SHADOW_CASTER_LAYER),
+            ));
+        }
+        StartupWarmupItem::Hanabi(handle) => {
+            let _ =
+                spawn_single_hanabi_warmup_proxy(commands, hanabi, Some(&*assets.images), handle);
+            state.startup_hanabi_remaining = state.startup_hanabi_remaining.saturating_sub(1);
+            if state.startup_hanabi_remaining == 0
+                && let Some(key) = state.startup_pending_hanabi_key.take()
+            {
+                state.hanabi_combat_warmed = Some(key);
+            }
+        }
+        StartupWarmupItem::UnderwaterRipple => {
+            // Warm the underwater lens-ripple post-process pass while occluded behind the
+            // menu/loading screen so it doesn't stall on the first map commit.
+            if occluded && water_quality > 0.0 {
+                for (cam_entity, _, _, _, has_ripple) in cameras {
+                    if !has_ripple {
+                        commands
+                            .entity(cam_entity)
+                            .insert(UnderwaterLensRipple::warmup_noop());
+                    }
+                }
+            }
         }
     }
+}
 
-    spawn_auxiliary_canonical_proxies(&mut commands, &mut state, &mut assets, ctx.settings.preset);
+#[allow(clippy::too_many_arguments)]
+fn drain_warmup_queue(
+    max_items: usize,
+    commands: &mut Commands,
+    state: &mut PipelineWarmupState,
+    assets: &mut CanonicalWarmupAssets<'_>,
+    hanabi: &HanabiWarmupAssets<'_, '_>,
+    cameras: &PrimaryWarmupCameras<'_, '_>,
+    occluded: bool,
+    water_quality: f32,
+) {
+    for _ in 0..max_items {
+        let Some(item) = state.startup_queue.pop_front() else {
+            break;
+        };
+        spawn_warmup_item(
+            item,
+            commands,
+            state,
+            assets,
+            hanabi,
+            cameras,
+            occluded,
+            water_quality,
+        );
+    }
+}
 
-    let combat_key = hanabi_combat_key(&hanabi);
-    if state.hanabi_combat_warmed != Some(combat_key) {
-        let imgs = Some(&*assets.images);
-        let vfx_spawned = spawn_hanabi_warmup_proxies(&mut commands, &hanabi, imgs, true, false);
-        if vfx_spawned > 0 {
-            state.hanabi_combat_warmed = Some(combat_key);
-        }
+/// Phase 1 (`Update`, after map-load start & camera setup): warms core `Q3EnhancedMaterial`,
+/// `SkyMaterial`, shadow-caster, `LightBeamMaterial`, and combat `bevy_hanabi` pipelines both:
+///
+/// - **At startup on front-end menus** (once per [`VisualPreset`], whenever a real render world is
+///   running and neither a RoQ cinematic nor the first-launch setup wizard is active), staggered
+///   one item per batch with render-frame breathing room so cold shader caches (especially Metal)
+///   never freeze the UI event loop.
+/// - **During a background map load** ([`MapLoadState::is_loading`]), immediately spawning any
+///   remaining canonical permutations in parallel with CPU BSP/texture loading.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn prepare_canonical_pipeline_warmup_system(
+    mut commands: Commands,
+    ctx: CanonicalWarmupContext,
+    mut state: ResMut<PipelineWarmupState>,
+    mut assets: CanonicalWarmupAssets,
+    hanabi: HanabiWarmupAssets,
+    cameras: PrimaryWarmupCameras,
+    existing_proxies: Query<Entity, With<PipelineWarmupProxy>>,
+) {
+    let map_loading = ctx.map_load.is_loading();
+    let has_loaded_map = ctx.loaded_map.as_deref().is_some_and(|m| m.bsp.is_some());
+    let cinematic_playing = ctx
+        .cinematic
+        .as_deref()
+        .is_some_and(CinematicPlayerState::is_playing);
+    let in_first_launch_wizard = ctx
+        .screen
+        .as_deref()
+        .is_some_and(|s| *s.get() == UiScreen::FirstLaunchWizard);
+    let frames_rendered = ctx.pipelines_ready.frames_rendered();
+    let startup_trigger = !map_loading
+        && !has_loaded_map
+        && !cinematic_playing
+        && !in_first_launch_wizard
+        && frames_rendered > 0
+        && state.startup_done_preset != Some(ctx.settings.preset);
+
+    if !map_loading && !startup_trigger {
+        return;
     }
 
-    // Warm the underwater lens-ripple post-process pass while occluded behind the menu/loading
-    // screen so it doesn't stall on the first map commit.
+    // Ensure `ENVIRONMENT_MAP` and invariant `DISTANCE_FOG` match the target preset's camera state
+    // before spawning canonical warmup proxies so every compiled shader is a 100% cache hit on map
+    // commit (no need to wait for a per-map `fog_hint` since `DistanceFog` is invariant across
+    // maps).
+    let eff = ctx
+        .visual_lab
+        .as_deref()
+        .map(|cfg| cfg.effective(ctx.settings.preset, ctx.map_load.loading_map()))
+        .unwrap_or_default();
+    if ensure_camera_placeholders(
+        &mut commands,
+        &mut state,
+        &mut assets.images,
+        &cameras,
+        eff.ibl,
+        frames_rendered,
+        startup_trigger,
+    ) {
+        return;
+    }
+
     let occluded = ctx
         .occlusion
         .as_deref()
         .is_some_and(WorldViewOcclusion::is_occluded);
-    if occluded && ctx.settings.water_quality() > 0.0 {
-        for (cam_entity, _, _, _, has_ripple) in &cameras {
-            if !has_ripple {
-                commands
-                    .entity(cam_entity)
-                    .insert(UnderwaterLensRipple::warmup_noop());
-            }
+    let water_quality = ctx.settings.water_quality();
+
+    if map_loading {
+        if state.canonical_active {
+            return;
         }
+        // Promote active staggered startup warmup directly into Phase-1 canonical warmup by
+        // draining any remaining queued items immediately in parallel with CPU map loading.
+        if state.startup_active {
+            if state.startup_active_preset == Some(ctx.settings.preset) {
+                let remaining = state.startup_queue.len();
+                drain_warmup_queue(
+                    remaining,
+                    &mut commands,
+                    &mut state,
+                    &mut assets,
+                    &hanabi,
+                    &cameras,
+                    occluded,
+                    water_quality,
+                );
+                state.reset_startup_warmup();
+                state.canonical_active = true;
+                return;
+            }
+            for entity in &existing_proxies {
+                commands.entity(entity).try_despawn();
+            }
+            state.reset_startup_warmup();
+        }
+        state.canonical_active = true;
+        populate_canonical_warmup_queue(
+            &mut state,
+            &ctx,
+            &mut assets,
+            &hanabi,
+            eff.foliage,
+            eff.pom,
+        );
+        let total = state.startup_queue.len();
+        drain_warmup_queue(
+            total,
+            &mut commands,
+            &mut state,
+            &mut assets,
+            &hanabi,
+            &cameras,
+            occluded,
+            water_quality,
+        );
+        return;
+    }
+
+    // Restart staggered startup warmup if the visual preset changed mid-queue.
+    if state.startup_active && state.startup_active_preset != Some(ctx.settings.preset) {
+        for entity in &existing_proxies {
+            commands.entity(entity).try_despawn();
+        }
+        state.reset_startup_warmup();
+    }
+
+    if !state.startup_active {
+        populate_canonical_warmup_queue(
+            &mut state,
+            &ctx,
+            &mut assets,
+            &hanabi,
+            eff.foliage,
+            eff.pom,
+        );
+        state.startup_active = true;
+        state.startup_active_preset = Some(ctx.settings.preset);
+        state.startup_active_3d_frames = 0;
+        state.startup_age_frames = 0;
+        state.startup_last_counted_render_frame = frames_rendered;
+        state.startup_batch_render_frame = frames_rendered;
+        state.startup_batch_age_frames = 0;
+        drain_warmup_queue(
+            STARTUP_WARMUP_ITEMS_PER_BATCH,
+            &mut commands,
+            &mut state,
+            &mut assets,
+            &hanabi,
+            &cameras,
+            occluded,
+            water_quality,
+        );
+        return;
+    }
+
+    if state.startup_queue.is_empty() {
+        return;
+    }
+
+    // Wait for the previous batch to finish compiling and give the main window interactive
+    // frames between batches before queueing the next shader unit.
+    state.startup_batch_age_frames = state.startup_batch_age_frames.saturating_add(1);
+    let frames_since_batch = frames_rendered.saturating_sub(state.startup_batch_render_frame);
+    let batch_ready = (frames_since_batch >= STARTUP_WARMUP_COOLDOWN_RENDER_FRAMES
+        && ctx.pipelines_ready.is_ready())
+        || state.startup_batch_age_frames >= MAX_STARTUP_BATCH_AGE_FRAMES;
+    if !batch_ready {
+        return;
+    }
+
+    // Previous batch's compiled pipeline is now cached in `PipelineCache`; despawn its proxy
+    // before spawning the next unit so extraction/simulation stay minimal.
+    for entity in &existing_proxies {
+        commands.entity(entity).try_despawn();
+    }
+
+    drain_warmup_queue(
+        STARTUP_WARMUP_ITEMS_PER_BATCH,
+        &mut commands,
+        &mut state,
+        &mut assets,
+        &hanabi,
+        &cameras,
+        occluded,
+        water_quality,
+    );
+    state.startup_batch_render_frame = frames_rendered;
+    state.startup_batch_age_frames = 0;
+
+    if state.startup_queue.is_empty() {
+        state.startup_age_frames = 0;
+        state.startup_active_3d_frames = 0;
+        state.startup_last_counted_render_frame = frames_rendered;
     }
 }
