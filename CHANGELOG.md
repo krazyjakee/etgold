@@ -3,6 +3,21 @@
 All notable changes to **ETGold** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.2.1]
+
+### Added
+
+- Published `etgold-ded` dedicated server release archives and GHCR container images (`etgold-server:latest` defaults to the ET:Legacy-expanded image, built on Ubuntu 24.04 for Debian 13 glibc compatibility).
+
+### Changed
+
+- Renamed the Iron Valley showcase map stem from `iron_valley` to `ironvalley`.
+
+### Fixed
+
+- **macOS launch crash (AMFI Code=-413):** Removed the restricted `keychain-access-groups` entitlement (and unused App Sandbox `com.apple.security.network.client` key) from `dist/macos/Release.entitlements` so direct-download signed `ETGold.app` bundles launch cleanly without a provisioning profile, and added a fail-closed AMFI verification + `--version` launch smoke check to `dist/sign-macos.sh`.
+- Supported `EXEC_INSERT` config ordering and raised the command queue cap in `etgold-server` and `etgold-cgame`.
+
 ## [0.2.0]
 
 ### Added

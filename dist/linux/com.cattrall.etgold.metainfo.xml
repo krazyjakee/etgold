@@ -35,6 +35,11 @@
     <content_attribute id="social-chat">intense</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.2.1" date="2026-12-05">
+      <description>
+        <p>Fixed macOS ETGold.app launch failure (removed restricted keychain-access-groups entitlement and added fail-closed AMFI verification), published etgold-ded release archives and GHCR server images, fixed EXEC_INSERT cfg ordering and command queue cap, and renamed the Iron Valley map stem to ironvalley.</p>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-05">
       <description>
         <p>ETGold dedicated server and Native 128-256p mode with autonomous Bot AI, .egw large worlds, data-driven drivable vehicles, Iron Valley showcase map, QUIC pak downloads, etgold-modkit and .etgfx server mod effects, BSP deluxemaps, HDR IBL, HD mip streaming, flipbook VFX, radial vsay wheel, and broad rendering and gameplay fixes.</p>
