@@ -631,7 +631,10 @@ impl super::DedicatedServer {
         {
             self.bot_runtime.scheduler.config.sleep_when_empty = sleep_bots;
             let sleep_str = if sleep_bots { "1" } else { "0" };
-            let _ = self.state.cvars.force_set("bot_sleep_when_empty", sleep_str);
+            let _ = self
+                .state
+                .cvars
+                .force_set("bot_sleep_when_empty", sleep_str);
         }
 
         let changed = self.bot_runtime.manager.config.min_players != prev_min
