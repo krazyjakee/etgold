@@ -209,7 +209,12 @@ pub fn spawn_egw_world_system(
         loaded_probe_grid.as_ref(),
         companion.probe_state.as_deref_mut(),
     ) {
-        ps.set(grid.clone(), &egw.manifest.sun, profile.ambient_brightness);
+        let egw_ambient = if profile.hdr_enabled {
+            crate::render::presets::EGW_IBL_AMBIENT_BRIGHTNESS
+        } else {
+            crate::render::presets::EGW_FLAT_AMBIENT_BRIGHTNESS
+        };
+        ps.set(grid.clone(), &egw.manifest.sun, egw_ambient);
     }
 
     let is_classic = render_settings

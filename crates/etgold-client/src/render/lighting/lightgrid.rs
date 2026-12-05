@@ -649,6 +649,14 @@ pub fn update_dynamic_lightgrid_system(
             .cache
             .reclaim_dead_lightgrid_slots(|e| all_roots.get(e).is_ok());
     }
+    // Real-time lit ETGold Worlds (`.egw`) carry no baked BSP lightgrid — dynamic actors are
+    // lit directly by `EgwSunLight`, HDR Sky IBL, `SkyCeilingMap` shelter, and optional `EPV1`
+    // probes (`update_egw_dynamic_probes_system`). Applying the legacy no-lightgrid BSP flat
+    // tint (`srgb(0.65)` ~= `0.38` linear) here would crush character diffuse albedo by 62%
+    // while leaving dielectric specular untouched, washing out shadowed uniforms.
+    if loaded_map.egw.is_some() {
+        return;
+    }
     let Some(bsp) = loaded_map.bsp.as_deref() else {
         return;
     };

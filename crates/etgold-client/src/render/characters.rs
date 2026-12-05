@@ -752,6 +752,9 @@ pub struct CharacterRig {
     pub(super) gpu_slot: Option<u32>,
     /// Last lightgrid keys written into [`MdmBonePaletteAtlas`] for this rig.
     pub(super) last_lightgrid_keys: Option<(LightgridVariantKey, LightgridVariantKey)>,
+    /// Last quantized `SkyCeilingMap` shelter factor (`0..=255`) written into
+    /// [`MdmBonePaletteAtlas`] texel `387` (`None` = unsheltered / not yet synced).
+    pub(super) last_sky_shelter_q: Option<u8>,
     head_mouth: Option<TagPose>,
     head_tag_idx: Option<usize>,
     weapon_tag_idx: Option<usize>,
@@ -790,6 +793,7 @@ impl CharacterRig {
         self.last_legs_angles_q = None;
         self.last_head_rel_q = None;
         self.last_lightgrid_keys = None;
+        self.last_sky_shelter_q = None;
     }
 
     /// Returns `true` if any surface of this rig uses the GPU bone-palette skinning path.

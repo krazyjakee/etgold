@@ -16,6 +16,7 @@ use super::super::assets::{
 use super::super::wreck::{apply_wreck_hull_slump, wreck_turret_transform, wreck_wheel_transform};
 use super::sync::VehicleVisualRoot;
 use crate::render::coords::et_to_bevy_pos;
+use crate::render::material::Q3EnhancedMaterial;
 
 /// Spawn an articulated rig from `.md3` vehicle models (stock Churchill/Blitz or custom `.md3`).
 #[allow(clippy::too_many_arguments)]
@@ -235,7 +236,7 @@ pub(in crate::render::vehicles) fn spawn_stock_md3_vehicle_rig(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_glb_lod_branch(
     commands: &mut Commands,
-    body_mat: &Handle<StandardMaterial>,
+    body_mat: &Handle<Q3EnhancedMaterial>,
     model: &VehicleGlbModel,
     xforms: &VehicleArticulationTransforms,
     root: Entity,

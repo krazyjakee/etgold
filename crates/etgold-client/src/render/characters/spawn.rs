@@ -142,7 +142,7 @@ pub(super) fn ensure_character_material_lit(
                 let target_reflectance = if classic {
                     0.0
                 } else {
-                    mat.reflectance.min(0.35)
+                    mat.reflectance.min(0.14)
                 };
                 if (mat.unlit || (mat.reflectance - target_reflectance).abs() > 1e-4)
                     && let Some(mut mat) = std_mats.get_mut(h)
@@ -170,7 +170,7 @@ pub(super) fn ensure_character_material_lit(
                 let target_reflectance = if classic {
                     0.0
                 } else {
-                    mat.base.reflectance.min(0.35)
+                    mat.base.reflectance.min(0.14)
                 };
                 let needs_reflectance_fix = !additive_or_emissive
                     && !is_glass_or_water
@@ -558,6 +558,7 @@ pub fn spawn_player_character(
             shadow_disabled: false,
             gpu_slot: None,
             last_lightgrid_keys: None,
+            last_sky_shelter_q: None,
             head_mouth,
             head_tag_idx,
             weapon_tag_idx,

@@ -392,7 +392,11 @@ pub fn update_egw_camera_interior_probe_system(
     let outdoor_brightness = settings
         .as_deref()
         .map_or(probe_state.outdoor_ambient_brightness, |s| {
-            s.profile().ambient_brightness
+            if s.profile().hdr_enabled {
+                crate::render::presets::EGW_IBL_AMBIENT_BRIGHTNESS
+            } else {
+                crate::render::presets::EGW_FLAT_AMBIENT_BRIGHTNESS
+            }
         });
     let (color, brightness) = compute_interior_ambient(
         sample,

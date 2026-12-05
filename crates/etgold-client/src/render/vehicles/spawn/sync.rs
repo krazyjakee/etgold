@@ -377,7 +377,12 @@ pub fn sync_vehicle_entities_system(
         apply_move_state(&mut net, &drawn_state);
         let chassis_hull = hull_transform(chassis.origin, chassis.hull_angles);
         scratch.seen.insert(net.entity_num);
-        assets.ensure_initialized(&mut model_assets.meshes, &mut model_assets.materials);
+        assets.ensure_initialized(
+            &mut model_assets.meshes,
+            &mut model_assets.materials,
+            &mut model_assets.q3_materials,
+            &model_assets.settings,
+        );
 
         let render_paths = resolve_vehicle_render_paths(def, net.team_num, net.destroyed);
         let stock_key = StockModelKey {
@@ -699,14 +704,14 @@ pub fn sync_vehicle_entities_system(
             if !rig.is_stock_md3 && (rig.destroyed != net.destroyed || rig.team_num != net.team_num)
             {
                 for &part in &rig.hull_mesh_entities {
-                    if let Ok(mut mh) = std_mats.get_mut(part) {
+                    if let Ok(mut mh) = q3_mats.get_mut(part) {
                         mh.0 = body_mat.clone();
                     }
                 }
                 if let Some(glb_lods) = &rig.glb_lods {
                     for branch in glb_lods.branches.iter().flatten() {
                         for &part in &branch.hull_mesh_entities {
-                            if let Ok(mut mh) = std_mats.get_mut(part) {
+                            if let Ok(mut mh) = q3_mats.get_mut(part) {
                                 mh.0 = body_mat.clone();
                             }
                         }

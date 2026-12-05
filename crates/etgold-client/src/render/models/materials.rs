@@ -474,9 +474,9 @@ fn build_model_material_q3(
             double_sided,
             // Unscripted model skins (character uniforms, faces, matte props) should not carry
             // Bevy's default 0.5 dielectric reflectance, which adds a milky Fresnel haze over
-            // dark olive/grey cloth and painted military surfaces.
+            // dark olive/grey cloth and painted military surfaces in shadow.
             perceptual_roughness: 0.90,
-            reflectance: 0.20,
+            reflectance: 0.10,
             ..default()
         },
         ctx.settings,
