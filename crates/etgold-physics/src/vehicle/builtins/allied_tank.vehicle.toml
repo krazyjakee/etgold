@@ -105,7 +105,7 @@ projectile_speed = 2400.0
 
 [weapons.top_mg]
 weapon_ref = "browning"
-pivot_offset = [-12.0, 0.0, 30.0]
+pivot_offset = [-3.3, 16.1, 55.4]
 muzzle_tag = "tag_muzzle_top_mg"
 fire_interval_ms = 95
 damage = 20

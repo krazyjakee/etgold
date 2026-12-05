@@ -511,7 +511,10 @@ pub const TANK_SPEC: VehicleSpec = VehicleSpec {
     main_cannon_damage: 220,
     main_cannon_splash_radius: 256.0,
     main_cannon_speed: 2400.0,
-    top_mg_pivot_offset: Vec3::new(-12.0, 0.0, 30.0),
+    // Matches the Churchill turret cupola's `tag_player` + `mg42nestbase` `tag_mg42nest` +
+    // `mg42nest` `tag_mg42` gun pivot height (`(-6, 0, 66) + (-3.3, 16.1, 55.4) = (-9.3, 16.1,
+    // 121.4)`, 6.6 u below the gunner's eye at `z = 128`, matching the Jagdpanther's cupola MG).
+    top_mg_pivot_offset: Vec3::new(-3.3, 16.1, 55.4),
     top_mg_fire_interval_ms: 95,
     top_mg_damage: 20,
     top_mg_heat_per_shot: 12,

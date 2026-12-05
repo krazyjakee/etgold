@@ -1152,3 +1152,39 @@ fn amphibious_drives_on_land_and_floats_propels_in_water() {
         in_water.forward_speed()
     );
 }
+
+#[test]
+fn tank_top_mg_muzzles_sit_at_cupola_barrel_height() {
+    let reg = VehicleDefRegistry::with_builtins();
+    let tank_ids = [
+        VehicleDefId::TANK,
+        reg.find_by_name("allied_tank").expect("allied_tank"),
+        reg.find_by_name("axis_tank").expect("axis_tank"),
+    ];
+    for id in tank_ids {
+        let spec = reg.get_spec(id).expect("tank spec");
+        let state = VehicleMoveState::spawn(VehicleType::Tank, Vec3::ZERO, 0.0, 0);
+        let (muzzle, _) =
+            vehicle_top_mg_muzzle_with_spec(&state, spec).expect("tank top MG muzzle");
+        let gunner_seat = spec
+            .seats
+            .iter()
+            .position(|s| s.role == SeatRole::Gunner)
+            .expect("gunner seat");
+        let pose = vehicle_seat_world_transform_with_spec(&state, spec, gunner_seat as u8)
+            .expect("gunner pose");
+        assert!(
+            muzzle.z > spec.hull_maxs.z,
+            "{}: top MG muzzle z ({}) must clear turret roof ({})",
+            spec.name,
+            muzzle.z,
+            spec.hull_maxs.z
+        );
+        let drop_below_eye = pose.eye_origin.z - muzzle.z;
+        assert!(
+            (4.0..=10.0).contains(&drop_below_eye),
+            "{}: top MG muzzle should sit just below gunner eye (drop = {drop_below_eye})",
+            spec.name
+        );
+    }
+}

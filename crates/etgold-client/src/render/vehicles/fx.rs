@@ -7,7 +7,7 @@ use etgold_cgame::vehicles::{decode_vehicle_def_id, net_state_to_vehicle_move_wi
 use etgold_net::{ET_VEHICLE, VehicleNetState};
 use etgold_physics::{
     SeatRole, angle_vectors, vehicle_cannon_muzzle_with_spec, vehicle_local_to_world,
-    vehicle_top_mg_muzzle_with_spec,
+    vehicle_seat_world_transform_with_spec, vehicle_top_mg_muzzle_with_spec,
 };
 
 use super::assets::ClientVehicleDefs;
@@ -18,7 +18,10 @@ use crate::render::bsp_loader::MapVfsResource;
 use crate::render::coords::et_to_bevy_pos;
 use crate::render::material::ModelMaterialCache;
 use crate::render::models::{Q3ModelAssetCtx, Q3ModelAssetParams, tag_model_deform_entity};
-use crate::render::weapons::{MUZZLE_FLASH_TIME_MS, WeaponAssetCache, muzzle_flash_roll_deg};
+use crate::render::viewmodel::VIEWMODEL_DEPTH_SCALE;
+use crate::render::weapons::{
+    MUZZLE_FLASH_TIME_MS, MuzzleAnchors, WeaponAssetCache, muzzle_flash_roll_deg,
+};
 use crate::ui::CvarStore;
 use crate::vfx::decals::{DecalKind, SpawnDecalEvent};
 use crate::vfx::particles::{EphemeralVfx, ExplosionKind};
@@ -136,6 +139,51 @@ fn spawn_vehicle_etgfx_hook(
             .is_some()
 }
 
+/// Resolves the Bevy-space tracer origin for a vehicle top MG shot.
+///
+/// For the local gunner in first person (`own_first_person_mg`), starts the tracer from the
+/// first-person mounted MG viewmodel's `tag_flash` anchor (`anchors.first_person`) so bullets
+/// emerge from the visible barrel tip rather than the third-person hull muzzle below it. When a
+/// point-blank impact sits closer than the uncompressed viewmodel muzzle, slides the start back
+/// along the `eye -> muzzle` ray so it still projects onto the exact barrel-tip pixel without
+/// firing backward.
+#[must_use]
+pub(super) fn resolve_top_mg_tracer_start(
+    own_first_person_mg: bool,
+    local_client_num: i32,
+    anchors: Option<&MuzzleAnchors>,
+    eye_bevy: Option<Vec3>,
+    world_muzzle_bevy: Vec3,
+    impact_bevy: Vec3,
+) -> Vec3 {
+    if !own_first_person_mg {
+        return world_muzzle_bevy;
+    }
+    let Some((_, fp_muzzle, _)) = anchors
+        .and_then(|a| a.first_person)
+        .filter(|(client, _, _)| *client == local_client_num)
+    else {
+        return world_muzzle_bevy;
+    };
+    let Some(eye) = eye_bevy else {
+        return fp_muzzle;
+    };
+    let to_muzzle = fp_muzzle - eye;
+    let to_impact = impact_bevy - eye;
+    let aim = to_impact.normalize_or_zero();
+    if aim == Vec3::ZERO {
+        return fp_muzzle;
+    }
+    let muzzle_along = to_muzzle.dot(aim);
+    let impact_along = to_impact.dot(aim);
+    if muzzle_along > 1e-3 && impact_along <= muzzle_along + 4.0 {
+        let t = ((impact_along * 0.5) / muzzle_along).clamp(VIEWMODEL_DEPTH_SCALE, 1.0);
+        eye + to_muzzle * t
+    } else {
+        fp_muzzle
+    }
+}
+
 /// Per-vehicle state of the last snapshot handled by [`vehicle_weapon_fx_system`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VehicleFxState {
@@ -170,6 +218,7 @@ pub fn vehicle_weapon_fx_system(
     vfs: Option<Res<MapVfsResource>>,
     mod_fx: Option<Res<crate::vfx::modfx::ModFx>>,
     vfx_quality: Option<Res<crate::vfx::VfxQuality>>,
+    anchors: Option<Res<MuzzleAnchors>>,
     mut weapons: Option<ResMut<WeaponAssetCache>>,
     mut material_cache: Option<ResMut<ModelMaterialCache>>,
     mut asset_params: Q3ModelAssetParams,
@@ -207,11 +256,11 @@ pub fn vehicle_weapon_fx_system(
         .unwrap_or(crate::vfx::VfxQuality::Enhanced);
     let clip = session.link.clipmap.as_deref();
     let seated = session.cgame.prediction.seated_vehicle();
+    let local_client_num = session.cgame.prediction.predicted_player_state().client_num;
     // A first-person mounted MG gunner sees the muzzle flash on the first-person MG
     // (`CG_AddViewWeapon`); `CG_AddPlayerWeapon` skips the world flash for them.
-    let first_person_gunner_vehicle = seated
-        .filter(|s| s.role == SeatRole::Gunner && session.cgame.view.settings.third_person == 0)
-        .map(|s| s.vehicle_entity_num);
+    let first_person_gunner = seated
+        .filter(|s| s.role == SeatRole::Gunner && session.cgame.view.settings.third_person == 0);
     let allow_vehicle_flash = cvars
         .as_deref()
         .and_then(|c| c.0.get_i32("cg_muzzleFlash"))
@@ -488,17 +537,33 @@ pub fn vehicle_weapon_fx_system(
             let (impact, hit) = shot_impact(net.entity_num, muzzle, dir, &mut scratch.shot_targets);
             let muzzle_bevy = et_to_bevy_pos(muzzle);
             let dir_bevy = et_to_bevy_pos(dir);
+            let impact_bevy = et_to_bevy_pos(impact);
+            let own_gunner_seat =
+                first_person_gunner.filter(|s| s.vehicle_entity_num == net.entity_num);
+            let own_first_person_mg = own_gunner_seat.is_some();
+            let gunner_eye_bevy = own_gunner_seat
+                .and_then(|s| {
+                    vehicle_seat_world_transform_with_spec(muzzle_state, spec, s.seat_index)
+                })
+                .map(|pose| et_to_bevy_pos(pose.eye_origin));
+            let tracer_start = resolve_top_mg_tracer_start(
+                own_first_person_mg,
+                local_client_num,
+                anchors.as_deref(),
+                gunner_eye_bevy,
+                muzzle_bevy,
+                impact_bevy,
+            );
             let _ = spawn_vehicle_etgfx_hook(
                 &mut commands,
                 mod_fx.as_deref(),
                 def.effects.mg_muzzle.as_deref(),
-                muzzle_bevy,
+                tracer_start,
                 dir_bevy,
                 1.0,
                 quality,
                 &mut scratch.etgfx_seed,
             );
-            let own_first_person_mg = first_person_gunner_vehicle == Some(net.entity_num);
             if allow_vehicle_flash
                 && !own_first_person_mg
                 && let (Some(weapons), Some(ctx)) = (weapons.as_deref_mut(), flash_ctx.as_mut())
@@ -524,12 +589,12 @@ pub fn vehicle_weapon_fx_system(
                 });
             }
             vfx.write(SpawnVfxEvent::Tracer {
-                start: muzzle_bevy,
-                end: et_to_bevy_pos(impact),
+                start: tracer_start,
+                end: impact_bevy,
                 color: Color::srgb(1.0, 0.9, 0.6),
             });
             vfx.write(SpawnVfxEvent::ImpactSparks {
-                pos: et_to_bevy_pos(impact),
+                pos: impact_bevy,
                 normal: et_to_bevy_pos(-dir).normalize_or(Vec3::Y),
                 surface: match hit {
                     ShotHitKind::Vehicle => ImpactSurface::Metal,

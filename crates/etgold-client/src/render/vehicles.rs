@@ -64,7 +64,11 @@ impl Plugin for VehicleRenderPlugin {
             .init_resource::<VehicleVisualAssets>()
             .add_systems(
                 Update,
-                (vehicle_weapon_fx_system, tick_wreck_fire_lights_system),
+                (
+                    vehicle_weapon_fx_system
+                        .before(crate::vfx::particles::handle_spawn_vfx_events),
+                    tick_wreck_fire_lights_system,
+                ),
             )
             // Pose hulls from this frame's prediction (the cgame frame and the camera run in
             // `PostUpdate`), after live entities so seated crew can be re-anchored, and before
