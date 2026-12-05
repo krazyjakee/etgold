@@ -13,6 +13,7 @@
 
 mod animation;
 mod build;
+mod detail_atlas;
 mod extension;
 mod fog_volumes;
 mod lightmap_debug;
@@ -32,6 +33,10 @@ pub use build::{
     material_is_unlit, plain_q3_material, standard_pbr_scalars,
 };
 use build::{preset_shader_flags, water_transmission};
+pub use detail_atlas::{
+    Q3_DETAIL_ATLAS_HEIGHT, Q3_DETAIL_ATLAS_MIP_LEVELS, Q3_DETAIL_ATLAS_TEXTURE_HANDLE,
+    Q3_DETAIL_ATLAS_WIDTH, build_q3_detail_atlas_image, register_q3_detail_atlas_texture,
+};
 pub(crate) use extension::Q3_PREPASS_SHADER_BODY;
 use extension::{
     Q3_DELUXE_ACTIVE, Q3_EXT_ALPHA_ENTITY, Q3_EXT_ALPHA_NORMALZFADE, Q3_EXT_ALPHA_ONE_MINUS_ENTITY,
@@ -60,7 +65,8 @@ pub use extension::{
     Q3_FLAG_POLYGON_OFFSET, Q3_FLAG_VERTEX_LIGHT, Q3_GLOBAL_SCENE_TEX_WIDTH,
     Q3_GLOBAL_SCENE_TEXTURE_HANDLE, Q3_LAYER_ACTIVE, Q3_MAX_STAGE_LAYERS,
     Q3_META_ALLOW_FOLIAGE_BACKLIGHT, Q3_META_ALLOW_FOLIAGE_SWAY, Q3_META_ALLOW_MICRO_DETAIL,
-    Q3_META_ALLOW_POM, Q3_META_BAKED_METAL, Q3_META_IS_DYNAMIC_MODEL, Q3_PREPASS_SHADER_HANDLE,
+    Q3_META_ALLOW_POM, Q3_META_BAKED_METAL, Q3_META_IS_DYNAMIC_MODEL, Q3_META_SUBTLE_MICRO_DETAIL,
+    Q3_PREPASS_SHADER_HANDLE,
     Q3_WAVE_SAWTOOTH, Q3_WAVE_SIN, Q3EnhancedExtension, Q3EnhancedKey, Q3EnhancedMaterial,
     Q3EnhancedUniform, Q3StageLayerUniform,
 };

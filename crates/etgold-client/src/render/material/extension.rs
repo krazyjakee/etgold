@@ -217,6 +217,9 @@ pub const Q3_META_ALLOW_FOLIAGE_BACKLIGHT: u32 = 1 << 3;
 pub const Q3_META_IS_DYNAMIC_MODEL: u32 = 1 << 4;
 /// Eligibility metadata: baked-lit surface whose original PBR hint was metallic (`#188`).
 pub const Q3_META_BAKED_METAL: u32 = 1 << 5;
+/// Eligibility metadata: architectural stone/brick/concrete/wood surface that receives
+/// calibrated subtle close-range tiled micro-detail (preserving authored mortar and plank seams).
+pub const Q3_META_SUBTLE_MICRO_DETAIL: u32 = 1 << 6;
 
 /// `exp_lg_ambient.w` of a flat-tinted lightgrid variant: `exp_lg_ambient.rgb` holds the linear
 /// flat tint as the local-brightness hint of the Visual Lab IBL weight (`#188`). Directional
@@ -641,12 +644,12 @@ impl From<&Q3EnhancedExtension> for Q3EnhancedKey {
 ///
 /// Uses Bevy's bindless `#[data(...)]` + `#[bindless(index_table(...))]` layout so all
 /// `Q3EnhancedMaterial` meshes share bindless slabs and merge via multi-draw-indirect on Vulkan,
-/// DX12, and Metal, while falling back transparently to per-material `@binding(100..=110)` bind
+/// DX12, and Metal, while falling back transparently to per-material `@binding(100..=111)` bind
 /// groups on non-bindless GPUs.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[bind_group_data(Q3EnhancedKey)]
 #[data(100, Q3EnhancedUniform, binding_array(101))]
-#[bindless(index_table(range(100..111), binding(100)))]
+#[bindless(index_table(range(100..112), binding(100)))]
 pub struct Q3EnhancedExtension {
     /// Uniform parameters controlling `tcMod`, waves, lightmap balance, and reflective water.
     pub params: Q3EnhancedUniform,
@@ -685,6 +688,11 @@ pub struct Q3EnhancedExtension {
     /// in-place `write_texture` updates without mutating per-material assets).
     #[texture(110)]
     pub global_scene_texture: Option<Handle<Image>>,
+    /// Shared `1024×512` `Rgba8Unorm` linear close-up detail-map atlas (8 material tiles with
+    /// zero-mean tangent normals, achromatic micro-albedo, and micro-roughness). Shares
+    /// `pbr_bindings::base_color_sampler` via `textureSampleGrad` (zero extra sampler slots).
+    #[texture(111)]
+    pub detail_atlas_texture: Option<Handle<Image>>,
 }
 
 impl Default for Q3EnhancedExtension {
@@ -698,6 +706,7 @@ impl Default for Q3EnhancedExtension {
             deluxemap_texture: None,
             height_texture: None,
             global_scene_texture: Some(Q3_GLOBAL_SCENE_TEXTURE_HANDLE),
+            detail_atlas_texture: Some(super::detail_atlas::Q3_DETAIL_ATLAS_TEXTURE_HANDLE),
         }
     }
 }

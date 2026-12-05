@@ -131,6 +131,9 @@ pub struct TextureCache {
     /// Distant base-mip dimension cap (`256` or `512`) used when [`Self::streaming_enabled`] is
     /// set.
     pub(in crate::render::bsp_loader::texture_cache) streaming_base_dim: u32,
+    /// Optional explicit procedural PBR max dimension (`256`, `512`, or `1024`; `0` derives from
+    /// `streaming_base_dim`).
+    pub(in crate::render::bsp_loader::texture_cache) procedural_pbr_max_dim_override: u32,
     /// Whether the active GPU supports BCn block-compressed textures (`TEXTURE_COMPRESSION_BC`),
     /// enabling direct `.dds` BC7/BC3/BC1/BC5 pass-through without RGBA8 expansion.
     pub(in crate::render::bsp_loader::texture_cache) supports_bc_compression: bool,
@@ -445,6 +448,22 @@ impl TextureCache {
         self.streaming_enabled = streaming_enabled;
         self.streaming_base_dim = next_base_dim;
         self.supports_bc_compression = supports_bc_compression;
+    }
+
+    /// Sets the explicit maximum dimension (`256..=1024`) for procedurally synthesized PBR maps
+    /// (`_n`, `_orm`, `_h`) from the active VRAM budget tier, clearing cached PBR maps if it
+    /// changes.
+    pub fn set_procedural_pbr_max_dim(&mut self, max_dim: u32) {
+        let clamped = max_dim.clamp(256, 1024);
+        if self.procedural_pbr_max_dim() != clamped {
+            self.normals.clear();
+            self.roughness.clear();
+            self.heights.clear();
+            self.occlusions.clear();
+            self.fixed_pbr_vram_bytes = 0;
+            self.last_normal_lengths = None;
+        }
+        self.procedural_pbr_max_dim_override = clamped;
     }
 
     /// Drains pending HD texture streaming registrations collected during map load.

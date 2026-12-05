@@ -35,7 +35,7 @@ use crate::render::characters::CharacterCache;
 use crate::render::freecam::FreeCamController;
 use crate::render::image_quality::{
     MipFilterMode, RenderCvarState, TextureStreamingState, effective_texture_vram_budget_mb,
-    streaming_base_dim_for_budget_mb,
+    procedural_pbr_max_dim_for_budget_mb, streaming_base_dim_for_budget_mb,
 };
 use crate::render::lighting::MapEntity;
 use crate::render::material::{Q3EnhancedMaterial, Q3MaterialAnimations};
@@ -283,6 +283,7 @@ fn start_map_load(map_name: &str, params: &mut MapLoaderParams) {
         streaming_base_dim,
         supports_bc,
     );
+    texture_cache.set_procedural_pbr_max_dim(procedural_pbr_max_dim_for_budget_mb(budget_mb));
     // Latched image quality: `r_picmip` / filtering apply from this load on. GPU-only cached
     // textures cannot have their sampler retuned in place, so clear the cache to re-decode them
     // with the new sampler settings.

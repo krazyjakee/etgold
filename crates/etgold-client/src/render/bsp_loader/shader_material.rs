@@ -137,7 +137,8 @@ pub fn load_shader_textures<S: ImageSink + ?Sized>(
             // On a diffuse cache hit, decode the source once for every missing PBR map.
             let shared_pyramid = match diffuse_rgba.as_deref() {
                 Some(rgba) if pbr_source_path == diffuse_path => {
-                    Some(MultiscaleLuma::from_diffuse(rgba))
+                    let max_dim = texture_cache.procedural_pbr_max_dim();
+                    Some(MultiscaleLuma::from_diffuse_capped(rgba, max_dim))
                 }
                 _ if texture_cache.pbr_maps_missing(
                     pbr_source_path,

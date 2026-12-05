@@ -78,10 +78,13 @@ impl TextureCache {
     }
 
     /// Maximum procedural PBR map dimension (`_n` / `_orm` / `_h`) under the active VRAM budget
-    /// tier (`256px` on tight `<= 256 MiB` budgets, `512px` otherwise).
+    /// tier (`256px` on tight `<= 256 MiB` budgets, `512px` on mid budgets, `1024px` on `>= 1 GiB`
+    /// budgets).
     #[must_use]
     pub const fn procedural_pbr_max_dim(&self) -> u32 {
-        if self.streaming_base_dim != 0 && self.streaming_base_dim <= 256 {
+        if self.procedural_pbr_max_dim_override != 0 {
+            self.procedural_pbr_max_dim_override
+        } else if self.streaming_base_dim != 0 && self.streaming_base_dim <= 256 {
             256
         } else {
             512
