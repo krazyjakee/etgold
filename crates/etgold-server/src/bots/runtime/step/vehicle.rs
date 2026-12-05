@@ -105,6 +105,11 @@ impl BotRuntime {
                 b.territory_assignment
                     .as_ref()
                     .map(|a| directive_target_pos(&a.directive))
+                    .or_else(|| {
+                        b.objective_assignment
+                            .as_ref()
+                            .map(|a| a.directive.target_pos())
+                    })
                     .or_else(|| b.classic_decision.map(|d| d.target_pos))
             })
             .or_else(|| self.manager.agent(slot).and_then(|a| a.goal))

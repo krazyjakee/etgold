@@ -7,12 +7,19 @@
 //! support purely from live [`crate::territory::TerritoryEngine`] state.
 
 mod director;
+mod egw_director;
 mod scoring;
 
+#[cfg(test)]
+mod egw_tests;
 #[cfg(test)]
 mod tests;
 
 pub use director::TerritoryStrategicDirector;
+pub use egw_director::{
+    EgwObjectiveAssignment, EgwObjectiveDirective, EgwObjectiveDirector, EgwObjectiveMap,
+    EgwObjectiveSpec, ObjectiveTeamPosture,
+};
 pub use scoring::{
     BotObjectiveAssignment, BotStrategicProfile, DefenseAssetKind, EnemyClusterHint,
     FIRE_SUPPORT_MIN_CLUSTER, HostileSpawnKind, ObjectiveDirectiveKind, SectorDefenseAsset,

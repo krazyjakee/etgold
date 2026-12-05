@@ -47,9 +47,10 @@ pub use classes::{
 pub use classic_modes::{
     ArmedDynamite, BotHintSpot, BotHintSpotKind, CabinetKind, CarryableState,
     ClassicActionDecision, ClassicActionKind, ClassicBotContext, ClassicBotHints, ClassicGameMode,
-    ClassicGoal, ClassicGoalKind, ClassicMapGoals, ClassicSpawnPoint, EmplacementArcParams,
-    EmplacementController, EmplacementDismountReason, EmplacementKind, EmplacementStepInput,
-    EmplacementStepOutput, GoalTeamMask, discover_classic_goals,
+    ClassicGoal, ClassicGoalKind, ClassicMapGoals, ClassicSpawnPoint, DefendingTeamOverride,
+    EmplacementArcParams, EmplacementController, EmplacementDismountReason, EmplacementKind,
+    EmplacementStepInput, EmplacementStepOutput, GoalTeamMask, ObjectiveHintOverride,
+    ObjectiveMapHints, discover_classic_goals,
 };
 pub use combat::{
     AimStepOutput, BotAimController, CombatMovementOutput, CombatMovementSuppress,
@@ -73,11 +74,13 @@ pub use locomotion::{
     WAYPOINT_REACH_RADIUS, look_angles_to, weapon_can_fire_underwater,
 };
 pub use objectives::{
-    BotObjectiveAssignment, BotStrategicProfile, DefenseAssetKind, EnemyClusterHint,
-    FIRE_SUPPORT_MIN_CLUSTER, HostileSpawnKind, ObjectiveDirectiveKind, SectorDefenseAsset,
-    SectorPriority, SpawnSelection, SupplyChokeInfo, TacticalRole, TerritoryStrategicDirector,
-    compute_capture_spread_slot, compute_offense_ratio, detect_supply_choke_sectors,
-    detect_supply_reconnection_targets, score_team_sectors, select_optimal_spawn,
+    BotObjectiveAssignment, BotStrategicProfile, DefenseAssetKind, EgwObjectiveAssignment,
+    EgwObjectiveDirective, EgwObjectiveDirector, EgwObjectiveMap, EgwObjectiveSpec,
+    EnemyClusterHint, FIRE_SUPPORT_MIN_CLUSTER, HostileSpawnKind, ObjectiveDirectiveKind,
+    ObjectiveTeamPosture, SectorDefenseAsset, SectorPriority, SpawnSelection, SupplyChokeInfo,
+    TacticalRole, TerritoryStrategicDirector, compute_capture_spread_slot, compute_offense_ratio,
+    detect_supply_choke_sectors, detect_supply_reconnection_targets, score_team_sectors,
+    select_optimal_spawn,
 };
 pub use path::{
     AreaCostWeights, BotTeam, DEFAULT_INFANTRY_CLEARANCE, DEFAULT_MAX_PATH_EXPANSIONS,

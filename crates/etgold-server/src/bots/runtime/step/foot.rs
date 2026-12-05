@@ -110,6 +110,11 @@ impl BotRuntime {
             b.territory_assignment
                 .as_ref()
                 .map(|a| directive_target_pos(&a.directive))
+                .or_else(|| {
+                    b.objective_assignment
+                        .as_ref()
+                        .map(|a| a.directive.target_pos())
+                })
                 .or_else(|| b.classic_decision.map(|d| d.target_pos))
         });
         let goal_far = travel_goal.is_some_and(|g| g.distance(obs.origin) >= BOARD_MIN_GOAL_DIST);
@@ -171,6 +176,15 @@ impl BotRuntime {
                 }
             }
         }
+
+        let objective_goal = if obs.alive {
+            self.brains
+                .get(&slot)
+                .and_then(|b| b.objective_assignment.as_ref())
+                .map(|a| a.directive.target_pos())
+        } else {
+            None
+        };
 
         let classic_decision = self.brains.get(&slot).and_then(|b| b.classic_decision);
         let assist_goal = self
@@ -311,6 +325,8 @@ impl BotRuntime {
                 urgent = ft_dir.urgent_sprint;
             } else if let Some(t_goal) = territory_goal {
                 goal_override = Some(t_goal);
+            } else if let Some(o_goal) = objective_goal {
+                goal_override = Some(o_goal);
             } else if let Some(c_dec) = classic_decision {
                 goal_override = Some(c_dec.target_pos);
                 if matches!(
