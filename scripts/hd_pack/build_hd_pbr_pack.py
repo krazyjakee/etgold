@@ -398,19 +398,27 @@ def color_lock_oklab(
     ref_lab = linear_rgb_to_oklab(ref_lin)
     cand_lab = linear_rgb_to_oklab(cand_lin)
 
-    # Frequency separation radius scaled to the upscale factor so every stock texel's local
-    # average brightness stays locked to the 2003 original.
-    blur_radius = max(2, int(round(scale * 1.4)))
-    cand_l_low = wrap_box_blur(cand_lab[..., 0], radius=blur_radius, passes=2)
+    # Proper Laplacian band-swap: replace only the macro low-frequency lighting/hue band
+    # with the stock reference so mid/high-frequency crisp structure (edges, bevels, pores)
+    # from the upscaler is never doubled or smeared back into 2003 Lanczos blur.
+    r_luma = max(8, int(round(scale * 5.0)))
+    r_chroma = max(6, int(round(scale * 3.0)))
+    ref_l_low = wrap_box_blur(ref_lab[..., 0], radius=r_luma, passes=2)
+    cand_l_low = wrap_box_blur(cand_lab[..., 0], radius=r_luma, passes=2)
     cand_l_high = (cand_lab[..., 0] - cand_l_low) * detail_gain
 
     if add_micro_grain:
         cand_l_high = cand_l_high + synthesize_zero_mean_grain(th, tw, profile, seed)
 
-    # Lock broad lightness to stock, add zero-mean high-frequency detail, and lock chroma (a, b).
-    out_L = np.clip(ref_lab[..., 0] + cand_l_high, 0.0, 1.0)
-    out_a = ref_lab[..., 1] * chroma_lock + cand_lab[..., 1] * (1.0 - chroma_lock)
-    out_b = ref_lab[..., 2] * chroma_lock + cand_lab[..., 2] * (1.0 - chroma_lock)
+    # Lock macro lightness to stock, preserve crisp upscaled detail, and lock macro chroma.
+    out_L = np.clip(ref_l_low + cand_l_high, 0.0, 1.0)
+    ref_a_low = wrap_box_blur(ref_lab[..., 1], radius=r_chroma, passes=2)
+    cand_a_low = wrap_box_blur(cand_lab[..., 1], radius=r_chroma, passes=2)
+    ref_b_low = wrap_box_blur(ref_lab[..., 2], radius=r_chroma, passes=2)
+    cand_b_low = wrap_box_blur(cand_lab[..., 2], radius=r_chroma, passes=2)
+    chroma_detail = 1.0 - 0.55 * chroma_lock
+    out_a = ref_a_low + (cand_lab[..., 1] - cand_a_low) * chroma_detail
+    out_b = ref_b_low + (cand_lab[..., 2] - cand_b_low) * chroma_detail
 
     out_lab = np.stack((out_L, out_a, out_b), axis=-1)
     out_lin = oklab_to_linear_rgb(out_lab)

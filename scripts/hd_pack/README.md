@@ -30,3 +30,20 @@ python3 scripts/hd_pack/build_hd_pbr_pack.py \
 
 3. Review `/tmp/et_out/oasis_ab.png` (6-panel rows: Stock | Raw HD | Color-Locked HD | 3× Close-Up | `_n` | `_orm`) and test live in-game by dropping the PBR sidecars into `<fs_homepath>/etgold_pbr/` (strictly cosmetic and `sv_pure 1`-safe).
 4. Optional: add `--dds-encoder texconv` (or `cuttlefish`) to compress diffuse/ORM to `BC7`, normals to `BC5`, and height maps to `BC4` (~4× lower VRAM so 1K/2K textures stay resident in ETGold's streaming budget), then validate and package the PBR sidecars with `etgold-modkit`.
+
+## CC0 1.0 Photogrammetry PBR Pipeline (`build_cc0_pbr_pack.py`)
+
+For clean-room, close-range photorealistic world surfaces with real scanned normals, roughness, AO, and height maps (without AI upscaler smoothing), [`build_cc0_pbr_pack.py`](build_cc0_pbr_pack.py) maps stock map surfaces (`oasis`, `goldrush`, `radar`, `battery`, `fueldump`, `railgun`, plus Iron Valley's shared VFS textures) to **Poly Haven CC0 1.0** photogrammetry scans defined in [`stock_maps_cc0_map.json`](stock_maps_cc0_map.json) (see [`CC0_SOURCES.md`](CC0_SOURCES.md)).
+
+Each CC0 scan is globally OKLab palette-matched to the corresponding stock texture (preserving original 2003 map palettes, vertical wall grime gradients, top moldings, and stone/plaster splits) while keeping 100% of the scanned PBR micro-geometry:
+
+```bash
+python3 scripts/hd_pack/build_cc0_pbr_pack.py \
+    --pak0 /path/to/etmain/pak0.pk3 \
+    --cc0-cache /tmp/etgold_cc0_cache \
+    --out-hd-dir /tmp/etgold_cc0_out/hd \
+    --out-pbr-dir /tmp/etgold_cc0_out/pbr \
+    --pack-hd-pk3 /tmp/etgold_cc0_out/z_etgold_hd_cc0.pk3 \
+    --pack-pbr-pk3 /tmp/etgold_cc0_out/z_etgold_pbr_v1.pk3 \
+    --contact-sheet /tmp/etgold_cc0_out/contact_sheet.png
+```
