@@ -415,29 +415,50 @@ pub fn update_egw_grass_system(
                     .push((meshes.add(mesh), layer.material.clone(), aabb));
             }
         }
-        let children = &mut grass.scratch.children;
-        let root = commands
-            .spawn((
-                Transform::from_translation(origin_bevy),
-                Visibility::default(),
-                EgwWorldEntity,
-                EgwGrassChunkEntity {
-                    chunk_key: (cx, cy),
-                },
-                crate::render::lighting::MapEntity,
-            ))
-            .with_children(|parent| {
-                for (mesh, material, aabb) in children.drain(..) {
-                    parent.spawn((
-                        Mesh3d(mesh),
-                        MeshMaterial3d(material),
-                        aabb,
-                        bevy::camera::visibility::NoAutoAabb,
-                        bevy::light::NotShadowCaster,
-                    ));
-                }
-            })
-            .id();
+        let root = spawn_grass_chunk(
+            &mut commands,
+            (cx, cy),
+            origin_bevy,
+            &mut grass.scratch.children,
+        );
         grass.chunks.insert((cx, cy), (root, frame));
     }
+}
+
+/// Spawns a grass chunk root and its per-layer child meshes with `GlobalTransform` pre-populated.
+///
+/// [`update_egw_grass_system`] runs after `TransformSystems::Propagate`, so leaving
+/// `GlobalTransform` at its default `IDENTITY` would draw newly streamed chunks at world origin
+/// `(0, 0, 0)` for a single frame before transform propagation catches up.
+fn spawn_grass_chunk(
+    commands: &mut Commands,
+    chunk_key: (i32, i32),
+    origin_bevy: Vec3,
+    children: &mut Vec<(Handle<Mesh>, Handle<EgwGrassMaterial>, Aabb)>,
+) -> Entity {
+    let chunk_transform = Transform::from_translation(origin_bevy);
+    let chunk_global_transform = GlobalTransform::from(chunk_transform);
+    commands
+        .spawn((
+            chunk_transform,
+            chunk_global_transform,
+            Visibility::default(),
+            EgwWorldEntity,
+            EgwGrassChunkEntity { chunk_key },
+            crate::render::lighting::MapEntity,
+        ))
+        .with_children(|parent| {
+            for (mesh, material, aabb) in children.drain(..) {
+                parent.spawn((
+                    Mesh3d(mesh),
+                    MeshMaterial3d(material),
+                    Transform::IDENTITY,
+                    chunk_global_transform,
+                    aabb,
+                    bevy::camera::visibility::NoAutoAabb,
+                    bevy::light::NotShadowCaster,
+                ));
+            }
+        })
+        .id()
 }

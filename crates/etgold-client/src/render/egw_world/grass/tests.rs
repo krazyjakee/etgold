@@ -37,3 +37,51 @@ fn fbm_noise_is_deterministic_and_bounded() {
     assert_eq!(a, b);
     assert!((-1.05..=1.05).contains(&a));
 }
+
+#[test]
+fn spawned_chunk_seeds_global_transform_before_propagation() {
+    use bevy::ecs::world::CommandQueue;
+
+    let mut world = World::new();
+    let origin = Vec3::new(3_072.0, 0.0, -2_048.0);
+    let mut pending_children = vec![
+        (
+            Handle::<Mesh>::default(),
+            Handle::<EgwGrassMaterial>::default(),
+            Aabb::default(),
+        ),
+        (
+            Handle::<Mesh>::default(),
+            Handle::<EgwGrassMaterial>::default(),
+            Aabb::default(),
+        ),
+    ];
+
+    let mut queue = CommandQueue::default();
+    let mut commands = Commands::new(&mut queue, &world);
+    let root = spawn_grass_chunk(&mut commands, (3, 2), origin, &mut pending_children);
+    queue.apply(&mut world);
+
+    assert!(pending_children.is_empty());
+    let root_gt = world
+        .get::<GlobalTransform>(root)
+        .expect("chunk root should carry GlobalTransform");
+    assert_eq!(root_gt.translation(), origin);
+
+    let children: Vec<Entity> = world
+        .get::<Children>(root)
+        .expect("chunk root should have layer children")
+        .iter()
+        .collect();
+    assert_eq!(children.len(), 2);
+    for child in children {
+        let child_tf = world
+            .get::<Transform>(child)
+            .expect("chunk child should carry Transform");
+        let child_gt = world
+            .get::<GlobalTransform>(child)
+            .expect("chunk child should carry GlobalTransform");
+        assert_eq!(*child_tf, Transform::IDENTITY);
+        assert_eq!(child_gt.translation(), origin);
+    }
+}
