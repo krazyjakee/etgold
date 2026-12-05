@@ -33,18 +33,17 @@
 @if(BINDLESS)
 import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d};
 
-import bevy_pbr::{
-    render::{
-        pbr_bindings,
-        pbr_types,
-        pbr_functions::alpha_discard,
-        pbr_fragment::pbr_input_from_standard_material,
-        mesh_bindings::mesh,
-        mesh_view_bindings::{view, globals},
-        mesh_functions,
-    },
-    decal::clustered::apply_decals,
+import bevy_pbr::render::{
+    pbr_bindings,
+    pbr_types,
+    pbr_functions::alpha_discard,
+    pbr_fragment::pbr_input_from_standard_material,
+    mesh_bindings::mesh,
+    mesh_view_bindings::{view, globals},
+    mesh_functions,
 };
+@if(!Q3_CLASSIC)
+import bevy_pbr::decal::clustered::apply_decals;
 @if(BINDLESS)
 import bevy_pbr::render::pbr_bindings::material_indices;
 import bevy_render::globals::Globals;
@@ -57,10 +56,18 @@ import bevy_pbr::deferred::functions::deferred_output;
 import bevy_pbr::render::{
     clustered_forward as clustering,
     forward_io::{VertexOutput, FragmentOutput},
-    mesh_view_bindings::{clustered_lights, lights},
+    mesh_view_bindings::clustered_lights,
     mesh_view_types::POINT_LIGHT_FLAGS_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE_BIT,
-    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_functions::main_pass_post_lighting_processing,
+};
+@if(!PREPASS_PIPELINE && !Q3_CLASSIC)
+import bevy_pbr::render::{
+    pbr_functions::apply_pbr_lighting,
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
+};
+@if(Q3_WATER && !PREPASS_PIPELINE)
+import bevy_pbr::render::{
+    mesh_view_bindings::lights,
     view_transformations::{ndc_to_uv, uv_to_ndc, position_ndc_to_world},
 };
 @if(!PREPASS_PIPELINE && DISTANCE_FOG)
@@ -440,6 +447,7 @@ struct Q3LightgridSample {
 // Loads per-instance directional lightgrid irradiance from the shared `64x64` `Rgba16Float` table
 // bound at `deluxemap_texture` (`@binding(108)`) when `exp_lg_dir.w > 0.5` and the mesh carries a
 // non-zero `MeshTag` slot (`1..1024`), falling back to the material's uniform fields (#97).
+@if(!Q3_CLASSIC)
 fn q3_load_lightgrid(instance_index: u32) -> Q3LightgridSample {
 @if(BINDLESS)
     let q3 = &q3_array[q3_data_idx];
@@ -1609,6 +1617,7 @@ fn q3_water_foam(
 }
 
 // Crisp dual-layer sunlit caustic web for submerged seabeds viewed from above or below water.
+@if(!Q3_CLASSIC)
 fn q3_water_caustics(world_xz: vec2<f32>, time_sec: f32) -> f32 {
     let p1 = world_xz * 0.034 + vec2<f32>(time_sec * 0.46, -time_sec * 0.31);
     let p2 = world_xz * 0.043 + vec2<f32>(-time_sec * 0.33, time_sec * 0.52);
@@ -1629,18 +1638,21 @@ fn q3_water_caustics(world_xz: vec2<f32>, time_sec: f32) -> f32 {
 }
 
 // Procedural hash & value noise helpers for Visual Lab (#192, #194, #196).
+@if(!Q3_CLASSIC)
 fn q3_hash21(p: vec2<f32>) -> f32 {
     let p3 = fract(vec3<f32>(p.x, p.y, p.x) * 0.1031);
     let d = dot(p3, p3.yzx + vec3<f32>(33.33));
     return fract((p3.x + p3.y) * d);
 }
 
+@if(!Q3_CLASSIC)
 fn q3_hash31(p: vec3<f32>) -> f32 {
     var q = fract(p * 0.1031);
     q += vec3<f32>(dot(q, q.yzx + vec3<f32>(33.33)));
     return fract((q.x + q.y) * q.z);
 }
 
+@if(!Q3_CLASSIC)
 fn q3_noise2(p: vec2<f32>) -> f32 {
     let i = floor(p);
     let f = fract(p);
@@ -1653,6 +1665,7 @@ fn q3_noise2(p: vec2<f32>) -> f32 {
 }
 
 // Value noise and its analytic 2D gradient `(value, d/dx, d/dy)` in one pass.
+@if(!Q3_CLASSIC)
 fn q3_noise2_grad(p: vec2<f32>) -> vec3<f32> {
     let i = floor(p);
     let f = fract(p);
@@ -1676,6 +1689,7 @@ const Q3_NIGHT_GLOW_BOOST: f32 = 1.6;
 // Per-window brightness / warmth of static lit windows on night maps: constant across one window
 // (base texture tile + facade plane), varying between windows and facades. ~10% of windows are
 // dimmed (curtains / lamp off) and a rare few flicker slowly (radio dial, failing bulb).
+@if(!Q3_CLASSIC)
 fn q3_night_window_variation(uv: vec2<f32>, n_in: vec3<f32>, p: vec3<f32>, t: f32) -> vec3<f32> {
     let n = q3_safe_normalize(n_in, vec3<f32>(0.0, 0.0, 1.0));
     let cell = floor(uv + vec2<f32>(1e-3));
@@ -1707,6 +1721,7 @@ struct Q3MicroDetail {
 // gain crisp close-up grain). Spatial frequencies are tuned in Quake units (~2.5 cm/u) from
 // coarse plates/fractures (~2-3u) down to medium ridges (~0.8u) and fine pores/fibers
 // (~0.25-0.3u), with rotated octaves to eliminate axis-aligned grid artifacts.
+@if(!Q3_CLASSIC)
 fn q3_detail_height_grad_2d(p: vec2<f32>, cat: u32, med_w: f32, fine_w: f32) -> vec3<f32> {
     let rot1 = vec2<f32>(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8);
     let rot2 = vec2<f32>(p.x * 0.52 + p.y * 0.854, -p.x * 0.854 + p.y * 0.52);
@@ -1860,6 +1875,7 @@ fn q3_detail_height_grad_2d(p: vec2<f32>, cat: u32, med_w: f32, fine_w: f32) -> 
 // seamless periodic tile inside a `16px` wrapped gutter `[0.0625, 0.9375]`). Uses continuous
 // world-space derivatives (`p_dx`, `p_dy`) before `fract()` so tile boundaries have zero seam
 // artifacts and stay compatible with clamped base samplers.
+@if(!Q3_CLASSIC)
 fn q3_sample_detail_atlas_2d(
     p: vec2<f32>,
     p_dx: vec2<f32>,
@@ -1888,6 +1904,7 @@ fn q3_sample_detail_atlas_2d(
 
 // Dual-octave tiled detail sample returning `vec4(grad_x, grad_y, albedo_delta, rough_delta)`,
 // all strictly zero-mean. Falls back to analytic noise when the detail atlas is unbound.
+@if(!Q3_CLASSIC)
 fn q3_detail_plane_2d(
     p: vec2<f32>,
     p_dx: vec2<f32>,
@@ -1953,6 +1970,7 @@ fn q3_detail_plane_2d(
 // surface category. Projects the shared zero-mean tiled detail atlas in world space so stretched
 // 2003 UVs and close-range masonry/timber walls gain crisp non-stretched surface relief without
 // shifting original map colors or shimmering at distance.
+@if(!Q3_CLASSIC)
 fn q3_micro_detail(
     world_pos: vec3<f32>,
     world_dx: vec3<f32>,
@@ -2045,6 +2063,7 @@ fn q3_micro_detail(
 // Each drop is a compact expanding wave packet that is exactly zero outside its ring and at the
 // cell border: any residual slope left across the whole cell shows up as bright square tiles on
 // low-roughness wet ground (specular amplifies tiny normal offsets).
+@if(!Q3_CLASSIC)
 fn q3_rain_ripple_layer(p: vec2<f32>, time_sec: f32, speed: f32, seed: vec2<f32>) -> vec2<f32> {
     let cell = floor(p);
     let local = fract(p) - vec2<f32>(0.5);
@@ -2072,6 +2091,7 @@ fn q3_rain_ripple_layer(p: vec2<f32>, time_sec: f32, speed: f32, seed: vec2<f32>
 
 // #194 Animated concentric raindrop ripples in world XZ space (two rotated irrational-frequency
 // layers break up axis-aligned rows of synchronized rings).
+@if(!Q3_CLASSIC)
 fn q3_rain_ripples(world_xz: vec2<f32>, time_sec: f32) -> vec2<f32> {
     let p0 = world_xz * 0.043;
     let r0 = q3_rain_ripple_layer(p0, time_sec, 1.32, vec2<f32>(0.0, 0.0));
@@ -2084,6 +2104,7 @@ fn q3_rain_ripples(world_xz: vec2<f32>, time_sec: f32) -> vec2<f32> {
 }
 
 // #196 Procedural sunlit underwater caustics pattern in world space.
+@if(!Q3_CLASSIC)
 fn q3_caustics(world_xz: vec2<f32>, time_sec: f32) -> f32 {
     return q3_water_caustics(world_xz, time_sec);
 }
@@ -2279,6 +2300,7 @@ struct Q3CeilingTaps {
     cell_span: f32,
 }
 
+@if(!Q3_CLASSIC)
 fn q3_ceiling_taps(world_xz: vec2<f32>) -> Q3CeilingTaps {
 @if(BINDLESS)
     let q3 = &q3_array[q3_data_idx];
@@ -2329,6 +2351,7 @@ fn q3_ceiling_taps(world_xz: vec2<f32>) -> Q3CeilingTaps {
 // issuing 8-12 duplicate `textureLoad`s. Offsets slightly along the horizontal geometric normal
 // so exterior walls probe the open street column while interior walls probe inward (on flat
 // floors `world_normal.xz == 0`, matching `world_pos.xz` exactly).
+@if(!Q3_CLASSIC)
 fn q3_ensure_ceiling_taps(
     cached: ptr<function, Q3CeilingTaps>,
     loaded: ptr<function, bool>,
@@ -2353,6 +2376,7 @@ fn q3_ensure_ceiling_taps(
 // under a solid bunker/tunnel roof) evaluated from pre-fetched `SkyCeilingMap` taps. Pads
 // vertical clearance by `tan(slope) * cell_span` so sloped hills never self-shelter.
 // CPU reference: `ibl_shelter_factor` in `render/visual_lab/materials.rs`.
+@if(!Q3_CLASSIC)
 fn q3_ibl_shelter_factor(
     taps: Q3CeilingTaps,
     world_pos: vec3<f32>,
@@ -2374,6 +2398,7 @@ fn q3_ibl_shelter_factor(
 // test as `q3_ibl_shelter_factor`, but per `SkyCeilingMap` texel, and blends the four *results*
 // bilinearly (percentage-closer style) instead of testing one interpolated height. Texels without
 // geometry count as open sky.
+@if(!Q3_CLASSIC)
 fn q3_hybrid_outdoor_factor(
     taps: Q3CeilingTaps,
     world_pos: vec3<f32>,
@@ -2390,6 +2415,7 @@ fn q3_hybrid_outdoor_factor(
 // surface: the `WEATHER_EXPOSURE_MARGIN` clearance test (CPU reference: `weather_surface_exposed`
 // in `visual_lab/materials.rs`) run per `SkyCeilingMap` texel with the four *results* blended
 // bilinearly, reusing the fragment's cached `SkyCeilingMap` taps.
+@if(!Q3_CLASSIC)
 fn q3_rain_exposure_factor(
     taps: Q3CeilingTaps,
     world_pos: vec3<f32>,
@@ -2407,12 +2433,14 @@ fn q3_rain_exposure_factor(
 // shadow), `1` on texels that hold baked direct sunlight. Only the latter carry sun energy the
 // real-time CSM sun replaces, so only they may be attenuated; darkening baked shadow as well has
 // nothing to compensate it and makes the outdoor mask's boundary visible on the ground.
+@if(!Q3_CLASSIC)
 fn q3_hybrid_baked_sun_weight(baked_texel_lum: f32) -> f32 {
     return smoothstep(Q3_HYBRID_BAKED_SUN_LO, Q3_HYBRID_BAKED_SUN_HI, baked_texel_lum);
 }
 
 // #188 / #10 Local baked-light linear luminance sample for IBL weighting and interior bounce
 // scaling (negative `.x` when no baked light information exists).
+@if(!Q3_CLASSIC)
 fn q3_local_baked_light(
     lightmap_light: vec3<f32>,
     vcol: vec3<f32>,
@@ -2442,6 +2470,7 @@ fn q3_local_baked_light(
 
 // #188 / #10 Local outdoor sky IBL weight in [0, 1] using a pre-fetched `SkyCeilingMap` shelter
 // factor so each fragment only samples the ceiling map once.
+@if(!Q3_CLASSIC)
 fn q3_ibl_local_weight_with_shelter(
     lightmap_light: vec3<f32>,
     vcol: vec3<f32>,
@@ -2461,6 +2490,7 @@ fn q3_ibl_local_weight_with_shelter(
 // Supplies warm/cool bunker bounce reflections driven by the map's derived interior lightgrid
 // probe + local baked irradiance when `ibl_w` is low so bunker steel reflects the bunker interior
 // instead of turning pitch black or leaking outdoor sky.
+@if(!Q3_CLASSIC)
 fn q3_interior_ibl_specular(
     n_detail: vec3<f32>,
     view_dir: vec3<f32>,
@@ -2588,7 +2618,7 @@ fn q3_pom_uv_offset(
 }
 
 // #9 Samples the baked directional deluxemap atlas page using the mesh's lightmap UV rect.
-@if((!PREPASS_PIPELINE || DEFERRED_PREPASS) && LIGHTMAP)
+@if(!Q3_CLASSIC && (!PREPASS_PIPELINE || DEFERRED_PREPASS) && LIGHTMAP)
 fn q3_sample_deluxemap(uv_lm: vec2<f32>, instance_index: u32) -> vec4<f32> {
     let packed_uv_rect = mesh[instance_index].lightmap_uv_rect;
     let uv_rect = vec4<f32>(
@@ -2613,6 +2643,7 @@ fn q3_sample_deluxemap(uv_lm: vec2<f32>, instance_index: u32) -> vec4<f32> {
 // #9 Zero-flat-shift normal-difference diffuse modulation (CPU mirror: `deluxemap_diffuse_mod`).
 // Equals exactly `1.0` whenever `n_detail == n_geom`, preserving Q3Map2's baked wall brightness
 // and shadow shapes while unlocking crisp grazing normal-map relief on brick/stone/bunkers.
+@if(!Q3_CLASSIC)
 fn q3_deluxemap_diffuse_mod(
     n_geom: vec3<f32>,
     n_detail: vec3<f32>,
@@ -2631,6 +2662,7 @@ fn q3_deluxemap_diffuse_mod(
 // #9 Physically-based Cook-Torrance GGX specular lobe driven by baked directional lightmap
 // radiance (CPU mirror: `deluxemap_ggx_specular`). Keeps rough rock/sand matte while giving
 // metallic girders and wet stone realistic specular highlights from baked indoor/outdoor lights.
+@if(!Q3_CLASSIC)
 fn q3_deluxemap_ggx_specular(
     n_detail: vec3<f32>,
     view_dir: vec3<f32>,
@@ -4125,6 +4157,7 @@ fn fragment(
         discard_input,
     );
 
+@if(!Q3_CLASSIC)
     apply_decals(&pbr_input);
 
 @if(!Q3_CLASSIC && PREPASS_PIPELINE) {
@@ -4153,6 +4186,14 @@ fn fragment(
     var out: FragmentOutput;
 @if(!PREPASS_PIPELINE && Q3_CLASSIC) {
     out.color = pbr_input.material.base_color;
+    let alpha_mode = pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
+    let is_multiply = alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MULTIPLY;
+    if !et_gamma_light && !is_multiply {
+        out.color = vec4<f32>(
+            out.color.rgb + pbr_input.material.emissive.rgb,
+            out.color.a,
+        );
+    }
 }
 @if(!PREPASS_PIPELINE && !Q3_CLASSIC) {
     if is_pbr_lit {

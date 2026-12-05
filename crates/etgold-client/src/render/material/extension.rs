@@ -595,7 +595,8 @@ impl Q3EnhancedKey {
         if (p.flags & Q3_FLAG_FOG_PASS) != 0 && p.fog_volumes_active != 0 {
             bits |= Self::FOG_VOLUMES;
         }
-        if (p.flags & Q3_FLAG_ET_GAMMA_LIGHT) != 0
+        if ((p.flags & Q3_FLAG_ET_GAMMA_LIGHT) != 0
+            || ((p.flags & Q3_FLAG_FULLBRIGHT) != 0 && p.runtime.z <= 0.05))
             && p.exp_info.x == 0
             && (p.flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS)) == 0
         {

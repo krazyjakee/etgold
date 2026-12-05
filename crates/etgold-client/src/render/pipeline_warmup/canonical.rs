@@ -24,7 +24,8 @@ use crate::render::fog::inert_distance_fog;
 use crate::render::light_beams::LightBeamMaterial;
 use crate::render::lighting::SUN_SHADOW_CASTER_LAYER;
 use crate::render::material::{
-    Q3_DETAIL_ATLAS_TEXTURE_HANDLE, Q3_EXP_POM, Q3_FLAG_IS_WATER, Q3_GLOBAL_SCENE_TEXTURE_HANDLE,
+    Q3_DETAIL_ATLAS_TEXTURE_HANDLE, Q3_EXP_POM, Q3_FLAG_BAKED_LIGHT, Q3_FLAG_ET_GAMMA_LIGHT,
+    Q3_FLAG_FULLBRIGHT, Q3_FLAG_HAS_LIGHTMAP, Q3_FLAG_IS_WATER, Q3_GLOBAL_SCENE_TEXTURE_HANDLE,
     Q3EnhancedExtension, Q3EnhancedMaterial, Q3EnhancedUniform,
 };
 use crate::render::multiview::MultiviewCamera;
@@ -34,7 +35,7 @@ use crate::render::sky::{SKY_MAIN_LAYER, SkyMaterial, SkyPortalCamera};
 use crate::render::visual_lab::VisualLabConfig;
 use crate::render::visual_lab::underwater::UnderwaterLensRipple;
 use crate::roq::CinematicPlayerState;
-use crate::ui::state::UiScreen;
+use crate::ui::state::{UiOverlays, UiScreen};
 
 /// Asset storages used by [`prepare_canonical_pipeline_warmup_system`].
 #[derive(SystemParam)]
@@ -51,6 +52,7 @@ pub struct CanonicalWarmupAssets<'w> {
 #[derive(SystemParam)]
 pub struct CanonicalWarmupContext<'w> {
     screen: Option<Res<'w, State<UiScreen>>>,
+    overlays: Option<Res<'w, UiOverlays>>,
     map_load: Res<'w, MapLoadState>,
     loaded_map: Option<Res<'w, LoadedMapAssets>>,
     settings: Res<'w, RenderSettings>,
@@ -132,6 +134,7 @@ fn ensure_camera_placeholders(
 
 fn build_canonical_q3_specs(
     [white, normal, roughness, height]: [&Handle<Image>; 4],
+    classic_mode: bool,
     want_pbr: bool,
     water_unlit: bool,
     want_foliage: bool,
@@ -141,7 +144,20 @@ fn build_canonical_q3_specs(
                    cull_mode: Option<Face>,
                    double_sided: bool,
                    unlit: bool,
-                   with_pbr: bool| {
+                   with_pbr: bool,
+                   lightmapped: bool| {
+        let mut params = Q3EnhancedUniform::default();
+        if classic_mode {
+            params.runtime.z = 0.0;
+        }
+        if lightmapped {
+            params.flags |= Q3_FLAG_HAS_LIGHTMAP | Q3_FLAG_BAKED_LIGHT;
+            if classic_mode {
+                params.flags |= Q3_FLAG_ET_GAMMA_LIGHT;
+            }
+        } else if unlit {
+            params.flags |= Q3_FLAG_FULLBRIGHT;
+        }
         Q3EnhancedMaterial {
             base: StandardMaterial {
                 base_color_texture: Some(white.clone()),
@@ -157,7 +173,7 @@ fn build_canonical_q3_specs(
                 ..default()
             },
             extension: Q3EnhancedExtension {
-                params: Q3EnhancedUniform::default(),
+                params,
                 layer0_texture: None,
                 layer1_texture: None,
                 layer2_texture: None,
@@ -186,28 +202,23 @@ fn build_canonical_q3_specs(
         material,
     };
 
-    let mut multi_layer_mat = make_q3(AlphaMode::Opaque, Some(Face::Back), false, false, want_pbr);
+    let mut multi_layer_mat = make_q3(
+        AlphaMode::Opaque,
+        Some(Face::Back),
+        false,
+        false,
+        want_pbr,
+        true,
+    );
     multi_layer_mat.extension.params.light_params.y = 1.0;
 
-    let mut water_mat = make_q3(AlphaMode::Blend, None, true, water_unlit, false);
+    let mut water_mat = make_q3(AlphaMode::Blend, None, true, water_unlit, false, false);
     water_mat.extension.params.flags |= Q3_FLAG_IS_WATER;
     if !water_unlit {
         water_mat.base.specular_transmission = 1.0;
     }
 
-    // Core world & model permutations present in nearly every ET map (every world batch & `.md3`
-    // model shares `VERTEX_COLORS`, collapsing all non-vertex-color duplicates):
-    // 1. Opaque lightmapped wall (UV_1 + COLOR + PBR tangents on ET Gold)
-    // 2. Multi-stage lightmapped wall / terrain (`Q3_MULTI_LAYER`)
-    // 3. Opaque unlit / vertex-lit / MD3 props (COLOR)
-    // 4. Opaque PBR-lit dynamic model / character / weapon (COLOR + tangents on ET Gold)
-    // 5. Alpha-masked double-sided grates / foliage (MAY_DISCARD + COLOR, casts shadows so both
-    //    forward AND prepass/shadow shaders compile upfront)
-    // 6. Alpha-masked swaying foliage (MAY_DISCARD + COLOR + sway, warms `q3_foliage_sway.wgsl`)
-    // 7. Alpha-blended decals / glass (Blend + COLOR)
-    // 8. Reflective / refractive water (`Q3_WATER`, Blend + COLOR)
-    // 9. Additive glow / coronas / light shafts (Add + COLOR)
-    // 10. (Optional) POM opaque lightmapped wall (`Q3_POM`, when Visual Lab POM is enabled)
+    let shadows = !classic_mode;
     let mut specs = vec![
         spec(
             true,
@@ -216,7 +227,14 @@ fn build_canonical_q3_specs(
             false,
             true,
             false,
-            make_q3(AlphaMode::Opaque, Some(Face::Back), false, false, want_pbr),
+            make_q3(
+                AlphaMode::Opaque,
+                Some(Face::Back),
+                false,
+                false,
+                want_pbr,
+                true,
+            ),
         ),
         spec(true, true, want_pbr, false, true, false, multi_layer_mat),
         spec(
@@ -226,7 +244,7 @@ fn build_canonical_q3_specs(
             false,
             false,
             false,
-            make_q3(AlphaMode::Opaque, Some(Face::Back), false, true, false),
+            make_q3(AlphaMode::Opaque, Some(Face::Back), false, true, false, false),
         ),
         spec(
             false,
@@ -234,8 +252,15 @@ fn build_canonical_q3_specs(
             want_pbr,
             false,
             false,
-            true,
-            make_q3(AlphaMode::Opaque, Some(Face::Back), false, false, want_pbr),
+            shadows,
+            make_q3(
+                AlphaMode::Opaque,
+                Some(Face::Back),
+                false,
+                false,
+                want_pbr,
+                false,
+            ),
         ),
         spec(
             false,
@@ -243,17 +268,8 @@ fn build_canonical_q3_specs(
             false,
             false,
             false,
-            true,
-            make_q3(AlphaMode::Mask(0.5), None, true, true, false),
-        ),
-        spec(
-            false,
-            true,
-            false,
-            want_foliage,
-            false,
-            true,
-            make_q3(AlphaMode::Mask(0.5), None, true, false, false),
+            shadows,
+            make_q3(AlphaMode::Mask(0.5), None, true, true, false, false),
         ),
         spec(
             false,
@@ -262,7 +278,7 @@ fn build_canonical_q3_specs(
             false,
             false,
             false,
-            make_q3(AlphaMode::Blend, Some(Face::Back), false, true, false),
+            make_q3(AlphaMode::Blend, Some(Face::Back), false, true, false, false),
         ),
         spec(false, true, false, false, false, false, water_mat),
         spec(
@@ -272,11 +288,22 @@ fn build_canonical_q3_specs(
             false,
             false,
             false,
-            make_q3(AlphaMode::Add, None, true, true, false),
+            make_q3(AlphaMode::Add, None, true, true, false, false),
         ),
     ];
+    if !classic_mode {
+        specs.push(spec(
+            false,
+            true,
+            false,
+            want_foliage,
+            false,
+            true,
+            make_q3(AlphaMode::Mask(0.5), None, true, false, false, false),
+        ));
+    }
     if want_pbr && want_pom {
-        let mut pom_mat = make_q3(AlphaMode::Opaque, Some(Face::Back), false, false, true);
+        let mut pom_mat = make_q3(AlphaMode::Opaque, Some(Face::Back), false, false, true, true);
         pom_mat.extension.params.exp_info.x = Q3_EXP_POM;
         specs.push(spec(true, true, true, false, true, false, pom_mat));
     }
@@ -290,6 +317,7 @@ fn populate_canonical_warmup_queue(
     hanabi: &HanabiWarmupAssets<'_, '_>,
     want_foliage: bool,
     want_pom: bool,
+    include_hanabi: bool,
 ) {
     state.startup_queue.clear();
     state.startup_pending_hanabi_key = None;
@@ -320,10 +348,13 @@ fn populate_canonical_warmup_queue(
         TextureFormat::Rgba8Unorm,
     );
 
-    let want_pbr = ctx.settings.profile().procedural_normals;
+    let profile = ctx.settings.profile();
+    let classic_mode = ctx.settings.preset == VisualPreset::Classic;
+    let want_pbr = profile.procedural_normals;
     let water_unlit = ctx.settings.water_quality() <= 0.05;
     for spec in build_canonical_q3_specs(
         [&white, &normal, &roughness, &height],
+        classic_mode,
         want_pbr,
         water_unlit,
         want_foliage,
@@ -335,23 +366,27 @@ fn populate_canonical_warmup_queue(
     }
 
     state.startup_queue.push_back(StartupWarmupItem::Sky);
-    if ctx.settings.preset == VisualPreset::EtGold && assets.beam_materials.is_some() {
+    if !classic_mode && assets.beam_materials.is_some() {
         state.startup_queue.push_back(StartupWarmupItem::LightBeam);
     }
-    state
-        .startup_queue
-        .push_back(StartupWarmupItem::ShadowCaster);
+    if profile.directional_shadows {
+        state
+            .startup_queue
+            .push_back(StartupWarmupItem::ShadowCaster);
+    }
 
-    let combat_key = hanabi_combat_key(hanabi);
-    if state.hanabi_combat_warmed != Some(combat_key) {
-        let handles = collect_hanabi_warmup_handles(hanabi, Some(&*assets.images), true, false);
-        if !handles.is_empty() {
-            state.startup_pending_hanabi_key = Some(combat_key);
-            state.startup_hanabi_remaining = handles.len();
-            for handle in handles {
-                state
-                    .startup_queue
-                    .push_back(StartupWarmupItem::Hanabi(handle));
+    if include_hanabi {
+        let combat_key = hanabi_combat_key(hanabi);
+        if state.hanabi_combat_warmed != Some(combat_key) {
+            let handles = collect_hanabi_warmup_handles(hanabi, Some(&*assets.images), true, false);
+            if !handles.is_empty() {
+                state.startup_pending_hanabi_key = Some(combat_key);
+                state.startup_hanabi_remaining = handles.len();
+                for handle in handles {
+                    state
+                        .startup_queue
+                        .push_back(StartupWarmupItem::Hanabi(handle));
+                }
             }
         }
     }
@@ -548,15 +583,25 @@ pub fn prepare_canonical_pipeline_warmup_system(
         .screen
         .as_deref()
         .is_some_and(|s| *s.get() == UiScreen::FirstLaunchWizard);
+    // Defer front-end warmup while the Settings overlay is open so switching between ET Gold and
+    // Classic in Options never triggers synchronous Metal pipeline compilation freezes mid-click.
+    let in_settings_overlay = ctx.overlays.as_deref().is_some_and(|o| o.show_settings);
     let frames_rendered = ctx.pipelines_ready.frames_rendered();
     let startup_trigger = !map_loading
         && !has_loaded_map
         && !cinematic_playing
         && !in_first_launch_wizard
+        && !in_settings_overlay
         && frames_rendered > 0
         && state.startup_done_preset != Some(ctx.settings.preset);
 
     if !map_loading && !startup_trigger {
+        if in_settings_overlay && state.startup_active {
+            for entity in &existing_proxies {
+                commands.entity(entity).try_despawn();
+            }
+            state.reset_startup_warmup();
+        }
         return;
     }
 
@@ -623,6 +668,7 @@ pub fn prepare_canonical_pipeline_warmup_system(
             &hanabi,
             eff.foliage,
             eff.pom,
+            true,
         );
         let total = state.startup_queue.len();
         drain_warmup_queue(
@@ -647,6 +693,10 @@ pub fn prepare_canonical_pipeline_warmup_system(
     }
 
     if !state.startup_active {
+        // On macOS, Bevy's `PipelineCache` compiles every pipeline synchronously (`block_on`), so
+        // warming all 26 `bevy_hanabi` combat effects on front-end menus repeatedly stalls UI input
+        // and mode switches; keep Hanabi warmup behind the loading screen (`map_loading`) there.
+        let warm_hanabi_on_frontend = !cfg!(any(target_os = "macos", target_os = "ios"));
         populate_canonical_warmup_queue(
             &mut state,
             &ctx,
@@ -654,6 +704,7 @@ pub fn prepare_canonical_pipeline_warmup_system(
             &hanabi,
             eff.foliage,
             eff.pom,
+            warm_hanabi_on_frontend,
         );
         state.startup_active = true;
         state.startup_active_preset = Some(ctx.settings.preset);

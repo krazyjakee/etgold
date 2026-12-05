@@ -2,11 +2,9 @@
 //! `r_waterQuality`, `r_scale`) and the preset debug hotkey.
 
 use bevy::prelude::*;
-use bevy::window::PrimaryWindow;
 
 use super::{RenderAntiAliasing, RenderSettings, write_preset_graphics_cvars};
 use crate::render::egw_world::sanitize_lod_distance_scale;
-use crate::ui::video::scale_factor_override_for;
 use crate::ui::{CvarStore, UiOverlays};
 
 /// Live-sync system mirroring the 5 granular renderer cvars (`r_shadowQuality`, `r_ssao`,
@@ -110,12 +108,12 @@ pub fn sync_graphics_cvars_system(
     }
 }
 
-/// Live-sync system mirroring `r_scale` into [`RenderSettings::render_scale`] and the primary
-/// window's scale-factor override so `r_scale` changes take effect at runtime.
+/// Live-sync system mirroring `r_scale` into [`RenderSettings::render_scale`] so
+/// [`crate::render::render_scale::sync_world_render_scale_system`] updates the 3D render target
+/// resolution at runtime without distorting native HiDPI UI scaling.
 pub fn sync_render_scale_system(
     cvars: Option<Res<CvarStore>>,
     mut settings: ResMut<RenderSettings>,
-    mut windows: Query<&mut Window, With<PrimaryWindow>>,
     mut last_mc: Local<Option<u64>>,
 ) {
     let Some(cvars) = cvars else {
@@ -144,12 +142,6 @@ pub fn sync_render_scale_system(
     };
     if (settings.render_scale - clamped).abs() > 1e-4 {
         settings.render_scale = clamped;
-    }
-    if let Ok(mut window) = windows.single_mut() {
-        let base = window.resolution.base_scale_factor();
-        window
-            .resolution
-            .set_scale_factor_override(scale_factor_override_for(base, clamped));
     }
 }
 

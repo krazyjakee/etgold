@@ -455,6 +455,7 @@ pub fn unload_world_on_menu_return_system(
 pub fn sync_classic_sdr_ui_camera_system(
     mut commands: Commands,
     render_settings: Option<Res<super::presets::RenderSettings>>,
+    render_scale: Option<Res<super::render_scale::WorldRenderScaleState>>,
     egui_gate: crate::ui::EguiOverlayGateParams,
     mut occlusion: ResMut<WorldViewOcclusion>,
     primary_cameras: Query<
@@ -479,11 +480,17 @@ pub fn sync_classic_sdr_ui_camera_system(
             && !p.fxaa_enabled
             && p.bloom_intensity.is_none()
     });
+    // When `r_scale != 1.0`, the primary 3D camera renders into a scaled off-screen image, so
+    // `UiOverlayCamera` must stay active on the primary window to keep UI/HUD at native HiDPI.
+    let render_scaled = render_scale
+        .as_deref()
+        .is_some_and(super::render_scale::WorldRenderScaleState::is_active);
     let active_primary = primary_cameras
         .iter()
         .find_map(|(entity, cam)| cam.is_active.then_some(entity));
     let want_fast_path = !occlusion.is_occluded()
         && classic_sdr
+        && !render_scaled
         && active_primary.is_some()
         && !crate::ui::any_egui_overlay_visible(egui_gate);
 

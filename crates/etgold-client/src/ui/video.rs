@@ -662,10 +662,10 @@ pub fn apply_video_settings_system(
     {
         window.resolution.set_physical_resolution(w, h);
     }
-    let scale_override =
-        scale_factor_override_for(window.resolution.base_scale_factor(), settings.scale);
-    if window.resolution.scale_factor_override() != scale_override {
-        window.resolution.set_scale_factor_override(scale_override);
+    // `r_scale` scales the off-screen 3D world render target in `render::render_scale` so menus
+    // and HUD stay at the OS's native HiDPI scale (`scale_factor_override = None`).
+    if window.resolution.scale_factor_override().is_some() {
+        window.resolution.set_scale_factor_override(None);
     }
     if matches!(plan.mode, WindowMode::Windowed) && window.position != plan.position {
         window.position = plan.position;

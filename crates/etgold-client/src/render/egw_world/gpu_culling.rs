@@ -83,22 +83,64 @@ pub struct EgwIndirectTransitionPending {
 static EGW_GPU_OCCLUSION_VALUE: OnceLock<Option<String>> = OnceLock::new();
 
 /// Whether `.egw` GPU indirect drawing and Hi-Z occlusion culling should be enabled on `tier`
-/// given [`EGW_GPU_OCCLUSION_ENV`] (`"0"` / `"false"` / `"off"` disable it).
+/// given `is_metal` and [`EGW_GPU_OCCLUSION_ENV`].
+///
+/// - `"0"` / `"false"` / `"off"` explicitly disables it on every platform.
+/// - `"1"` / `"true"` / `"on"` explicitly enables it (except on [`HardwareTier::Software`]).
+/// - When unset, disabled by default on macOS / Metal: `bevy_render` clamps Metal's
+///   `AUTO_BINDLESS_SLAB_RESOURCE_LIMIT` to 64 (32× smaller than Vulkan/DX12), which fragments
+///   indirect batch sets and triggers hundreds of per-frame `wgpu::Queue::write_buffer` staging
+///   `MTLIOAccelBuffer` allocations/deallocations (`IOAccelResourceCreate` /
+///   `ioAccelResourceFinalize` kernel IPC overhead of ~20+ ms/frame on discrete AMD Metal GPUs).
+#[must_use]
+pub fn gpu_occlusion_supported_for_platform(
+    tier: Option<HardwareTier>,
+    is_metal: bool,
+    env_value: Option<&str>,
+) -> bool {
+    if tier == Some(HardwareTier::Software) {
+        return false;
+    }
+    if let Some(raw) = env_value {
+        let v = raw.trim();
+        if v == "0" || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("off") {
+            return false;
+        }
+        if v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on") {
+            return true;
+        }
+    }
+    !is_metal
+}
+
+/// Whether `.egw` GPU indirect drawing and Hi-Z occlusion culling should be enabled on `tier`
+/// given [`EGW_GPU_OCCLUSION_ENV`] (`"0"` / `"false"` / `"off"` disable it) on non-Metal backends.
 #[must_use]
 pub fn gpu_occlusion_supported(tier: Option<HardwareTier>, env_value: Option<&str>) -> bool {
-    let disabled = env_value.is_some_and(|v| {
-        let v = v.trim();
-        v == "0" || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("off")
-    });
-    !disabled && tier != Some(HardwareTier::Software)
+    gpu_occlusion_supported_for_platform(tier, false, env_value)
 }
 
 /// Whether `.egw` GPU indirect drawing and Hi-Z occlusion culling should be enabled for the active
-/// world given `tier`, `preset`, `instance_count`, and [`EGW_GPU_OCCLUSION_ENV`].
+/// world given `tier`, `preset`, `instance_count`, `is_metal`, and [`EGW_GPU_OCCLUSION_ENV`].
 ///
 /// Disabled in [`VisualPreset::Classic`] (no shadows, SSAO, or refractive water require a depth
-/// prepass, and the direct SDR path is ~2x faster without Hi-Z + indirect overhead) and on small
-/// `.egw` worlds below [`EGW_GPU_OCCLUSION_MIN_INSTANCES`].
+/// prepass, and the direct SDR path is ~2x faster without Hi-Z + indirect overhead), on small
+/// `.egw` worlds below [`EGW_GPU_OCCLUSION_MIN_INSTANCES`], and by default on macOS / Metal.
+#[must_use]
+pub fn gpu_occlusion_enabled_for_world_on_platform(
+    tier: Option<HardwareTier>,
+    preset: Option<VisualPreset>,
+    instance_count: usize,
+    is_metal: bool,
+    env_value: Option<&str>,
+) -> bool {
+    preset != Some(VisualPreset::Classic)
+        && instance_count >= EGW_GPU_OCCLUSION_MIN_INSTANCES
+        && gpu_occlusion_supported_for_platform(tier, is_metal, env_value)
+}
+
+/// Whether `.egw` GPU indirect drawing and Hi-Z occlusion culling should be enabled for the active
+/// world on non-Metal backends.
 #[must_use]
 pub fn gpu_occlusion_enabled_for_world(
     tier: Option<HardwareTier>,
@@ -106,9 +148,24 @@ pub fn gpu_occlusion_enabled_for_world(
     instance_count: usize,
     env_value: Option<&str>,
 ) -> bool {
-    preset != Some(VisualPreset::Classic)
-        && instance_count >= EGW_GPU_OCCLUSION_MIN_INSTANCES
-        && gpu_occlusion_supported(tier, env_value)
+    gpu_occlusion_enabled_for_world_on_platform(tier, preset, instance_count, false, env_value)
+}
+
+/// Returns `true` when the active GPU backend is Apple Metal (where Bevy's 64-slot bindless slab
+/// limit causes indirect binning to thrash per-frame `MTLIOAccelBuffer` allocations).
+///
+/// Headless test worlds without [`HardwareProfileState`] return `false` so backend-agnostic unit
+/// tests exercise the indirect path identically across OS targets.
+#[must_use]
+fn is_metal_backend(hw_profile: Option<&HardwareProfileState>) -> bool {
+    let Some(hp) = hw_profile else {
+        return false;
+    };
+    if hp.snapshot.gpu.probed {
+        hp.snapshot.gpu.backend.eq_ignore_ascii_case("metal")
+    } else {
+        cfg!(any(target_os = "macos", target_os = "ios"))
+    }
 }
 
 /// `PostUpdate` system managing [`NoIndirectDrawing`], [`DepthPrepass`], and [`OcclusionCulling`]
@@ -140,12 +197,19 @@ pub fn sync_egw_gpu_occlusion_system(
     mut meshes: Query<&mut Mesh3d, Without<Camera3d>>,
 ) {
     let tier = hw_profile.as_deref().map(|hp| hp.recommendation.tier);
+    let is_metal = is_metal_backend(hw_profile.as_deref());
     let preset = render_settings.as_deref().map(|s| s.preset);
     let env_val = EGW_GPU_OCCLUSION_VALUE
         .get_or_init(|| std::env::var(EGW_GPU_OCCLUSION_ENV).ok())
         .as_deref();
     let want_egw_gpu = loaded.egw.as_ref().is_some_and(|egw| {
-        gpu_occlusion_enabled_for_world(tier, preset, egw.manifest.instances.len(), env_val)
+        gpu_occlusion_enabled_for_world_on_platform(
+            tier,
+            preset,
+            egw.manifest.instances.len(),
+            is_metal,
+            env_val,
+        )
     });
 
     let mut any_enabled = false;
@@ -296,7 +360,7 @@ mod tests {
     }
 
     #[test]
-    fn gpu_occlusion_gated_on_software_tier_and_env_switch() {
+    fn gpu_occlusion_gated_on_software_tier_metal_and_env_switch() {
         assert!(gpu_occlusion_supported(Some(HardwareTier::High), None));
         assert!(gpu_occlusion_supported(Some(HardwareTier::Low), None));
         assert!(!gpu_occlusion_supported(Some(HardwareTier::Software), None));
@@ -305,6 +369,28 @@ mod tests {
             Some("0")
         ));
         assert!(!gpu_occlusion_supported(None, Some("off")));
+
+        // Metal disables indirect GPU occlusion by default, with explicit opt-in via env.
+        assert!(!gpu_occlusion_supported_for_platform(
+            Some(HardwareTier::High),
+            true,
+            None
+        ));
+        assert!(gpu_occlusion_supported_for_platform(
+            Some(HardwareTier::High),
+            true,
+            Some("1")
+        ));
+        assert!(gpu_occlusion_supported_for_platform(
+            Some(HardwareTier::Mid),
+            true,
+            Some("on")
+        ));
+        assert!(!gpu_occlusion_supported_for_platform(
+            Some(HardwareTier::Software),
+            true,
+            Some("1")
+        ));
     }
 
     #[test]
