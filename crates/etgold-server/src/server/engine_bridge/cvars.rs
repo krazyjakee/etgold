@@ -10,8 +10,8 @@ use etgold_quicdl::SYSTEMINFO_KEY as QUICDL_SYSTEMINFO_KEY;
 use super::ServerState;
 use crate::anticheat::DEFAULT_DEMO_BUFFER_MAX_BYTES;
 use crate::config::{
-    ServerConfig, normalize_server_fog_dist, normalize_server_view_dist,
-    validate_etgold_required_message,
+    NATIVE_MAX_GENTITIES, ServerConfig, check_mixed_map_rotation, normalize_server_fog_dist,
+    normalize_server_view_dist, validate_etgold_required_message,
 };
 use crate::fingerprint::PRIVACY_DISCLOSURE_NOTICE;
 use crate::game_abi::{GameEngineBridge, game_import};
@@ -195,7 +195,20 @@ impl ServerState {
             if let Some(w) = warn {
                 tracing::warn!("{w}");
             }
+            if self.cvars.get_str("sv_etgoldRequiredMessage") != Some(msg.as_str()) {
+                let _ = self.cvars.force_set("sv_etgoldRequiredMessage", &msg);
+            }
             self.effective_etgold_message = msg;
+        } else if name.eq_ignore_ascii_case("sv_mapRotation") {
+            for map in &mut self.config.map_rotation {
+                if self.vfs.exists_discoverable(&format!("maps/{}.egw", map.name)) {
+                    map.is_egw_world = true;
+                    map.max_entities = map.max_entities.max(NATIVE_MAX_GENTITIES);
+                }
+            }
+            if let Some(rot_warn) = check_mixed_map_rotation(&self.config.map_rotation) {
+                tracing::warn!("{rot_warn}");
+            }
         } else if name.eq_ignore_ascii_case("sv_demoRecord")
             || name.eq_ignore_ascii_case("sv_demoMaxMiB")
         {
@@ -369,6 +382,8 @@ pub(in crate::server) fn sync_server_config_cvar(
             .filter(|m| !m.is_empty())
             .map(|m| config.descriptor_for_map(m, false, false))
             .collect();
+    } else if name.eq_ignore_ascii_case("sv_etgoldRequiredMessage") {
+        config.etgold_required_message_override = Some(value.to_owned());
     } else if let Some(slot_str) = name
         .to_ascii_lowercase()
         .strip_prefix("sv_master")
