@@ -12,6 +12,7 @@ mod snapshots;
 mod territory_bridge;
 #[cfg(test)]
 mod tests;
+mod xpsave;
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
@@ -60,6 +61,9 @@ use crate::vehicles::{LoadedVehicleDefs, NativeVehicleGameHost};
 use crate::vote::CallVoteManager;
 use crate::world::ServerWorld;
 use crate::world_bounds::{BoundsPlayerObservation, WorldBoundsTracker};
+use crate::xpsave::{
+    DEFAULT_MAX_XPSAVE_RECORDS, DEFAULT_XPSAVE_EXPIRY_SECS, XpSavePersistWorker, XpSaveStore,
+};
 
 use engine_bridge::{
     GameHostPair, OobReplyCache, ServerState, register_server_cvars, sync_server_config_cvar,
@@ -103,6 +107,8 @@ const FINGERPRINT_EVAL_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_FINGERPRINT_EVALS_PER_TICK: usize = 2;
 /// Interval between periodic expired-record purges on [`FingerprintStore`].
 const FINGERPRINT_PURGE_INTERVAL: Duration = Duration::from_secs(300);
+/// Interval between periodic XP save crash-recovery checkpoints and expired-record purges.
+const XPSAVE_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(60);
 /// Default fingerprint ban duration in days when omitted from `fp_ban`.
 const DEFAULT_FP_BAN_DAYS: u64 = 30;
 /// `CS_LEVEL_START_TIME` (`11`): server timestamp when the active round began.
@@ -175,6 +181,10 @@ pub struct DedicatedServer {
     fingerprint_persist_worker: Option<FingerprintPersistWorker>,
     fingerprint_eval_cursor: usize,
     last_fingerprint_purge_at: Instant,
+    xpsave: XpSaveStore,
+    xpsave_store_path: Option<PathBuf>,
+    xpsave_persist_worker: Option<XpSavePersistWorker>,
+    last_xpsave_maintenance_at: Instant,
     hosts: GameHostPair,
     game_initialized: bool,
     restart_time_ms: Option<i32>,
@@ -342,6 +352,28 @@ impl DedicatedServer {
             (store, Some(path))
         };
 
+        let xpsave_enabled = cvars.get_i32("sv_xpSave").unwrap_or(1) != 0;
+        let xpsave_max_age_secs = cvars
+            .get_str("sv_xpSaveMaxAge")
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(DEFAULT_XPSAVE_EXPIRY_SECS);
+        let now_epoch = io_helpers::current_unix_epoch_secs();
+        let (xpsave, xpsave_store_path) = if config.fs_homepath.as_os_str().is_empty() {
+            (
+                XpSaveStore::with_capacity(xpsave_max_age_secs, DEFAULT_MAX_XPSAVE_RECORDS),
+                None,
+            )
+        } else {
+            let path = XpSaveStore::default_store_path(&config.fs_homepath);
+            let store = XpSaveStore::load_or_default(
+                &path,
+                xpsave_max_age_secs,
+                DEFAULT_MAX_XPSAVE_RECORDS,
+                now_epoch,
+            );
+            (store, Some(path))
+        };
+
         let interest_threads = thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 8));
         let now = Instant::now();
 
@@ -362,6 +394,9 @@ impl DedicatedServer {
             async_log_writer: None,
             fingerprint_enabled,
             fingerprint_auto_kick,
+            xpsave_enabled,
+            xpsave_max_age_secs,
+            xpsave_cvars_dirty: false,
             demo_cvars_dirty: false,
             bot_cvars_dirty: true,
             bot_cvar_overrides,
@@ -428,6 +463,10 @@ impl DedicatedServer {
             fingerprint_persist_worker: None,
             fingerprint_eval_cursor: 0,
             last_fingerprint_purge_at: now,
+            xpsave,
+            xpsave_store_path,
+            xpsave_persist_worker: None,
+            last_xpsave_maintenance_at: now,
             hosts: GameHostPair {
                 classic: classic_game,
                 native: native_game,
@@ -618,6 +657,17 @@ impl DedicatedServer {
         &self.fingerprints
     }
 
+    /// Built-in server-side XP save store (24-hour disconnect expiration by default).
+    #[must_use]
+    pub const fn xpsave(&self) -> &XpSaveStore {
+        &self.xpsave
+    }
+
+    /// Mutable access to the built-in XP save store.
+    pub fn xpsave_mut(&mut self) -> &mut XpSaveStore {
+        &mut self.xpsave
+    }
+
     /// Active server-side callvote manager (scaled vote-kick).
     #[must_use]
     pub const fn callvote(&self) -> &CallVoteManager {
@@ -735,6 +785,7 @@ impl DedicatedServer {
             self.sync_native_serverinfo_status();
         }
         self.periodic_fingerprint_maintenance(now);
+        self.periodic_xpsave_maintenance(now);
 
         self.expire_zombies_and_timeouts(now);
         self.sync_quicdl_policy();
@@ -780,6 +831,8 @@ impl DedicatedServer {
         self.callvote.clear_local();
         self.persist_fingerprints();
         self.flush_fingerprint_persistence();
+        self.persist_xpsave();
+        self.flush_xpsave_persistence();
         if self.game_initialized {
             self.hosts.active_mut().shutdown(false, &mut self.state);
             self.game_initialized = false;

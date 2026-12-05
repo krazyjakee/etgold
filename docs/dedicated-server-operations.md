@@ -92,7 +92,7 @@ Startup `+` commands execute in exact Quake command-buffer order before the tick
 `etgold-ded` installs a `SIGINT` (`Ctrl+C`) and `SIGTERM` (`systemctl stop`) handler. On termination signal, the server cleanly exits the tick loop and runs `DedicatedServer::shutdown()`:
 
 1. Drops every connected client with `"Server quit"`.
-2. Persists the passive fingerprint store (`<fs_homepath>/etgold-fingerprints.dat`) atomically.
+2. Persists the passive fingerprint store (`<fs_homepath>/etgold-fingerprints.dat`) and built-in XP save store (`<fs_homepath>/etgold-xpsave.dat`) atomically.
 3. Shuts down the active `GameHost` and closes open VFS file handles.
 4. Flushes the asynchronous `FS_APPEND_SYNC` log writer.
 5. Sends `heartbeat flatline\n` to every configured master server (`sv_master1..5`).
@@ -337,7 +337,28 @@ As a server operator, you remain the data controller for your server instance:
 
 ---
 
-## 6. Example 128-Player Native Configuration (`native_128.cfg`)
+## 6. Built-In XP Save (`sv_xpSave`, `sv_xpSaveMaxAge`)
+
+`etgold-ded` includes built-in server-side XP persistence for human players keyed by normalized `cl_guid` (bots and clients without a valid `etkey` GUID are excluded).
+
+- **Storage path:** `<fs_homepath>/etgold-xpsave.dat` (outside `fs_game` mod folders so VFS never mounts it), SHA-256 integrity-verified and written atomically on a background worker thread.
+- **Disconnect-only expiration:** While a player stays connected (including across `map_restart` and map changes), their XP never expires. Once all slots for that GUID disconnect, the expiration clock starts from the disconnect timestamp and expires after `sv_xpSaveMaxAge` seconds (default **86,400 seconds / 24 hours**).
+- **Crash & restart resilience:** Connected players are periodically checkpointed every `60 s` and flushed synchronously during graceful `shutdown()`.
+
+| Cvar | Description | Default |
+| :--- | :--- | :--- |
+| `sv_xpSave` | Enable built-in server-side XP save and restore (`1` = on, `0` = off) | `1` |
+| `sv_xpSaveMaxAge` | Seconds a disconnected player's saved XP is retained before expiring (`86400` = 24 hours) | `86400` |
+
+| Command | Usage | Purpose |
+| :--- | :--- | :--- |
+| `xpsave_list` / `xpsave_status` | `xpsave_list` | Show XP save configuration and all stored player records (GUID, total XP, per-skill XP, online/offline remaining time, last name) |
+| `xpsave_purge` | `xpsave_purge` | Immediately purge all expired disconnected records |
+| `xpsave_reset` | `xpsave_reset <all\|slot\|guid>` | Wipe saved XP (and active in-game XP for matching connected players) and persist |
+
+---
+
+## 7. Example 128-Player Native Configuration (`native_128.cfg`)
 
 ```cfg
 set sv_hostname "ETGold Iron Valley 128p [EU]"
@@ -356,6 +377,10 @@ set sv_allowDownload 1
 set sv_wwwDownload 1
 set sv_wwwBaseURL "https://dl.example.com/etgold"
 set sv_wwwDlDisconnected 1
+
+// Built-in XP save (24h disconnect expiry)
+set sv_xpSave 1
+set sv_xpSaveMaxAge 86400
 
 // Anti-cheat & passive fingerprinting
 set sv_demoRecord 1

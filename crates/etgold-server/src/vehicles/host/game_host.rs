@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use etgold_net::{EntityState, PlayerState, PlayerVehicleSeat, player_configstring_index};
+use etgold_physics::bg_classes::SK_NUM_SKILLS;
 use etgold_physics::{
     CollisionWorld, MASK_SOLID, PERS_TEAM, PmovePlayerState, STAND_VIEWHEIGHT, STAT_HEALTH,
     SeatRole, VEHICLE_CHASE_CAM_BACK_DIST, VEHICLE_CHASE_CAM_TRACE_HALF_EXTENT,
@@ -812,6 +813,27 @@ impl GameHost for NativeVehicleGameHost {
     ) {
         self.add_skill_points(client_num, skill, points, reason);
         self.flush_xp_and_player_info(engine);
+    }
+
+    fn client_skill_xp(&self, client_num: i32) -> Option<[f32; SK_NUM_SKILLS]> {
+        self.players.get(&client_num).map(|p| p.stats.skill_xp)
+    }
+
+    fn restore_client_skill_xp(
+        &mut self,
+        client_num: i32,
+        skill_xp: [f32; SK_NUM_SKILLS],
+        engine: &mut dyn GameEngineBridge,
+    ) -> bool {
+        self.apply_saved_skill_xp(client_num, skill_xp, engine)
+    }
+
+    fn reset_client_skill_xp(
+        &mut self,
+        client_num: i32,
+        engine: &mut dyn GameEngineBridge,
+    ) -> bool {
+        self.apply_saved_skill_xp(client_num, [0.0; SK_NUM_SKILLS], engine)
     }
 
     fn on_intermission(&mut self, engine: &mut dyn GameEngineBridge) {

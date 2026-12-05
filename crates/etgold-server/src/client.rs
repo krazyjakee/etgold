@@ -133,6 +133,11 @@ pub struct ServerClient {
     pub input_signature: InputSignatureEstimator,
     /// Server-local fingerprint store record ID for this client session.
     pub fingerprint_id: Option<String>,
+    /// Normalized uppercase `cl_guid` locked at connect time for built-in XP save (`None` for
+    /// bots or clients without a valid GUID).
+    pub xp_guid: Option<String>,
+    /// `true` once a reconnect XP restore banner has been sent during this session.
+    pub xp_restore_announced: bool,
     /// Connect-time JA3-style handshake signal.
     pub handshake_signal: Option<HandshakeSignal>,
     /// Last timestamp when periodic fingerprint estimation ran for this client.
@@ -163,6 +168,7 @@ impl ServerClient {
         let etgold_info = parse_userinfo_etgold(&userinfo);
         let profile = detect_client_profile(&userinfo);
         let rate_bps = parse_client_rate(&userinfo, 0);
+        let xp_guid = crate::xpsave::normalize_xp_guid(userinfo.get("cl_guid"));
         let fp_stagger = FINGERPRINT_EVAL_STAGGER_STEP
             .saturating_mul((client_num as u32) % FINGERPRINT_EVAL_STAGGER_BUCKETS);
         Self {
@@ -205,6 +211,8 @@ impl ServerClient {
             clock_skew: ClockSkewEstimator::default(),
             input_signature: InputSignatureEstimator::default(),
             fingerprint_id: None,
+            xp_guid,
+            xp_restore_announced: false,
             handshake_signal: None,
             last_fingerprint_eval_at: now + fp_stagger,
             last_report_at: None,
@@ -221,6 +229,8 @@ impl ServerClient {
         let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
         let mut client = Self::new_connected(client_num, addr, 0, 0, userinfo, now);
         client.is_bot = true;
+        client.xp_guid = None;
+        client.xp_restore_announced = false;
         client.state = ClientSlotState::Active;
         client.pure_verified = true;
         client.gamestate_sent = true;

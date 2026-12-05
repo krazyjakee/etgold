@@ -172,6 +172,7 @@ impl DedicatedServer {
                         .hosts
                         .active_mut()
                         .client_begin(slot_idx as i32, &mut self.state);
+                    self.xpsave_on_client_begin(slot_idx);
                     if self.state.fingerprint_enabled {
                         self.state.send_server_command(
                             slot_idx as i32,

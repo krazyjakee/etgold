@@ -1,5 +1,6 @@
 use etgold_cvar::CmdArgs;
 use etgold_net::{EntityState, PlayerState, UserCmd};
+use etgold_physics::bg_classes::SK_NUM_SKILLS;
 use etgold_physics::{CollisionWorld, LinkedEntity, TraceResult};
 use glam::Vec3;
 
@@ -485,6 +486,32 @@ pub trait GameHost {
         _reason: &str,
         _engine: &mut dyn GameEngineBridge,
     ) {
+    }
+    /// Read a connected client's current 7-tree skill XP (`[f32; SK_NUM_SKILLS]`) for built-in
+    /// XP save. Returns `None` if the host does not manage XP directly or the client is not yet
+    /// in-game.
+    fn client_skill_xp(&self, _client_num: i32) -> Option<[f32; SK_NUM_SKILLS]> {
+        None
+    }
+    /// Restore saved 7-tree skill XP onto a connected client without firing promotion banners,
+    /// recomputing skill levels, rank, medals, playerstate fields, and `CS_PLAYERS`.
+    /// Returns `true` if the host applied the XP.
+    fn restore_client_skill_xp(
+        &mut self,
+        _client_num: i32,
+        _skill_xp: [f32; SK_NUM_SKILLS],
+        _engine: &mut dyn GameEngineBridge,
+    ) -> bool {
+        false
+    }
+    /// Reset a connected client's 7-tree skill XP back to zero (e.g. `xpsave_reset`).
+    /// Returns `true` if the host cleared the client's XP.
+    fn reset_client_skill_xp(
+        &mut self,
+        _client_num: i32,
+        _engine: &mut dyn GameEngineBridge,
+    ) -> bool {
+        false
     }
     /// Notify the host that an engine-level intermission has started (e.g. Territory victory) so
     /// it can publish endgame awards, team XP configstrings, and final scores.

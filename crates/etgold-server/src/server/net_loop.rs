@@ -37,6 +37,9 @@ impl super::DedicatedServer {
         if !is_bot && self.state.fingerprint_enabled {
             self.update_client_fingerprint(slot_idx, current_unix_epoch_secs(), false);
         }
+        if !is_bot {
+            self.xpsave_on_client_disconnect(slot_idx);
+        }
         if self.game_initialized {
             let _ = self
                 .hosts

@@ -195,6 +195,7 @@ impl super::DedicatedServer {
 
         // Shut down previous map cleanly in the currently active game host.
         if self.game_initialized {
+            self.xpsave_checkpoint_all_live_clients();
             self.hosts.active_mut().shutdown(false, &mut self.state);
             self.game_initialized = false;
         }
@@ -512,6 +513,7 @@ impl super::DedicatedServer {
             "restarting map in place (map_restart)"
         );
         self.callvote.reset(&mut self.state);
+        self.xpsave_checkpoint_all_live_clients();
         self.hosts.active_mut().shutdown(true, &mut self.state);
         self.game_initialized = false;
         let open_handles: Vec<i32> = self.state.open_files.keys().copied().collect();
@@ -637,6 +639,9 @@ impl super::DedicatedServer {
                             .hosts
                             .active_mut()
                             .client_begin(slot_idx as i32, &mut self.state);
+                        if !is_bot {
+                            self.xpsave_on_client_begin(slot_idx);
+                        }
                         if is_bot && self.native_bots_enabled() {
                             self.sync_bot_team_and_class(slot_idx, now);
                         }

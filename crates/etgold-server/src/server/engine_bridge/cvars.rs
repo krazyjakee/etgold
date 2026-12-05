@@ -17,6 +17,7 @@ use crate::fingerprint::PRIVACY_DISCLOSURE_NOTICE;
 use crate::game_abi::{GameEngineBridge, game_import};
 use crate::server::io_helpers::server_version_string;
 use crate::timing::{NATIVE_PMOVE_MSEC, NATIVE_SV_FPS};
+use crate::xpsave::DEFAULT_XPSAVE_EXPIRY_SECS;
 
 impl ServerState {
     pub(in crate::server) fn build_serverinfo(&self) -> InfoString {
@@ -232,6 +233,14 @@ impl ServerState {
             self.sync_and_broadcast_info_configstrings(CvarFlags::SERVERINFO);
         } else if name.eq_ignore_ascii_case("sv_fingerprintAutoKick") {
             self.fingerprint_auto_kick = value.trim() != "0";
+        } else if name.eq_ignore_ascii_case("sv_xpSave") {
+            self.xpsave_enabled = value.trim() != "0";
+        } else if name.eq_ignore_ascii_case("sv_xpSaveMaxAge") {
+            self.xpsave_max_age_secs = value
+                .trim()
+                .parse::<u64>()
+                .unwrap_or(DEFAULT_XPSAVE_EXPIRY_SECS);
+            self.xpsave_cvars_dirty = true;
         } else if name.is_char_boundary(4) && name[..4].eq_ignore_ascii_case("bot_") {
             self.bot_cvars_dirty = true;
             if name.eq_ignore_ascii_case("bot_skill") {
@@ -581,6 +590,12 @@ pub(in crate::server) fn register_server_cvars(
     );
     let _ = cvars.register("sv_fingerprintEnabled", "1", CvarFlags::ARCHIVE);
     let _ = cvars.register("sv_fingerprintAutoKick", "0", CvarFlags::ARCHIVE);
+    let _ = cvars.register("sv_xpSave", "1", CvarFlags::ARCHIVE);
+    let _ = cvars.register(
+        "sv_xpSaveMaxAge",
+        &DEFAULT_XPSAVE_EXPIRY_SECS.to_string(),
+        CvarFlags::ARCHIVE,
+    );
     let master_slots = config.effective_master_slots();
     for (idx, slot) in master_slots.iter().enumerate() {
         let name = format!("sv_master{}", idx + 1);

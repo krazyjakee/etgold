@@ -39,6 +39,7 @@ use crate::territory::{
 };
 use crate::timing::CommandTimingVerdict;
 use crate::vehicles::{NativeVehicleGameHost, VehicleSoundEvent, VehicleSoundKind};
+use crate::xpsave::{DEFAULT_XPSAVE_EXPIRY_SECS, XpSaveStore};
 
 fn native_etgold_userinfo() -> String {
     format_etgold_userinfo(
@@ -4218,4 +4219,193 @@ fn omnibot_console_commands_work_in_native_mode() {
     assert!(out.contains("Kicked 4 bot(s)"), "got: {out}");
     assert_eq!(server.bot_count(), 0);
     assert_eq!(server.bot_runtime.manager.config.min_players, 0);
+}
+
+fn connect_native_client_with_guid(
+    server: &mut DedicatedServer,
+    name: &str,
+    guid: &str,
+    now: &mut Instant,
+) -> (NetClient, i32) {
+    let mut client_cfg = NetClientConfig::default();
+    client_cfg.userinfo.set("name", name).unwrap();
+    client_cfg.userinfo.set("cl_guid", guid).unwrap();
+    client_cfg
+        .userinfo
+        .set(ETGOLD_USERINFO_KEY, &native_etgold_userinfo())
+        .unwrap();
+    let mut client = NetClient::bind_ephemeral(client_cfg).expect("bind client");
+    client.connect(server.local_addr()).expect("connect");
+
+    let mut active = false;
+    for step in 0i32..40 {
+        *now += Duration::from_millis(50);
+        server.tick(50, *now).expect("server tick");
+        for ev in client.poll().expect("client poll") {
+            if let ClientEvent::Snapshot(snap) = ev
+                && snap.valid
+            {
+                active = true;
+            }
+        }
+        if client.state() >= ConnectionState::Primed {
+            let cmd = UserCmd {
+                server_time: server.state.level_time_ms.saturating_add((step + 1) * 50),
+                ..Default::default()
+            };
+            client.push_usercmd(cmd);
+            let _ = client.send_packet(false);
+        }
+        if active {
+            break;
+        }
+    }
+    assert!(active, "native client '{name}' should reach Active state");
+    let slot = client.client_num();
+    (client, slot)
+}
+
+#[test]
+fn builtin_xpsave_persists_and_expires_after_24h_disconnected() {
+    let root = std::env::temp_dir().join(format!(
+        "etgold_server_xpsave_e2e_{}_{}",
+        std::process::id(),
+        current_unix_epoch_secs()
+    ));
+    let _ = fs::remove_dir_all(&root);
+
+    let mut cfg = test_server_config();
+    cfg.fs_homepath = root.clone();
+    cfg.max_clients = 16;
+    let mut server = DedicatedServer::bind_with_hosts(
+        cfg.clone(),
+        Box::new(BuiltinClassicGameHost::new(Vec3::ZERO)),
+        Box::new(NativeVehicleGameHost::new()),
+    )
+    .expect("bind");
+    let native_desc = MapDescriptor::native_world("ironvalley");
+    server
+        .load_map_with_world(&native_desc, Box::new(IbspCollisionWorld::empty()))
+        .expect("load native");
+
+    // Default cvars: built-in XP save enabled with 24h (86400s) disconnect expiry.
+    assert_eq!(server.cvars().get_i32("sv_xpSave"), Some(1));
+    assert_eq!(server.cvars().get_str("sv_xpSaveMaxAge"), Some("86400"));
+    assert_eq!(server.xpsave().expiry_secs(), DEFAULT_XPSAVE_EXPIRY_SECS);
+
+    let mut now = Instant::now();
+    let guid = "101C78A2CF5FAAFA3B38855362F6F579";
+    let (mut client1, slot1) = connect_native_client_with_guid(&mut server, "Hero", guid, &mut now);
+
+    // Join Axis so XP can be awarded (spectators don't accrue XP).
+    server.execute_client_command(slot1 as usize, "team r 2", false, now);
+    now += Duration::from_millis(50);
+    server.tick(50, now).unwrap();
+
+    // Award 65 XP across Battle Sense (0) and Engineering (1).
+    server
+        .hosts
+        .active_mut()
+        .award_xp(slot1, 0, 25.0, "combat", &mut server.state);
+    server
+        .hosts
+        .active_mut()
+        .award_xp(slot1, 1, 40.0, "objective", &mut server.state);
+    assert_eq!(
+        server.hosts.active().client_skill_xp(slot1),
+        Some([25.0, 40.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    );
+
+    // 1. Connected player keeps XP across `map_restart` (never expires while connected).
+    let restart_out = server.execute_console_command("map_restart 0", now);
+    assert!(restart_out.contains("Map restarted"), "got: {restart_out}");
+    assert_eq!(
+        server.hosts.active().client_skill_xp(slot1),
+        Some([25.0, 40.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    );
+    assert!(server.xpsave().is_connected(guid));
+
+    // 2. Disconnect saves XP and marks GUID offline; reconnecting within 24h restores it.
+    let _ = client1.disconnect();
+    server.drop_client_slot(slot1 as usize, "disconnected", now);
+    assert!(!server.xpsave().is_connected(guid));
+    assert_eq!(server.xpsave().get(guid).map(|r| r.total_xp()), Some(65));
+
+    // Server shutdown flushes `etgold-xpsave.dat` atomically to `fs_homepath`.
+    let store_path = XpSaveStore::default_store_path(&root);
+    server.shutdown(now);
+    assert!(
+        store_path.is_file(),
+        "etgold-xpsave.dat must be persisted on shutdown"
+    );
+
+    // 3. Fresh server instance reloads `etgold-xpsave.dat` and restores XP on reconnect.
+    let mut server2 = DedicatedServer::bind_with_hosts(
+        cfg,
+        Box::new(BuiltinClassicGameHost::new(Vec3::ZERO)),
+        Box::new(NativeVehicleGameHost::new()),
+    )
+    .expect("bind 2");
+    server2
+        .load_map_with_world(&native_desc, Box::new(IbspCollisionWorld::empty()))
+        .expect("load native 2");
+    assert_eq!(server2.xpsave().get(guid).map(|r| r.total_xp()), Some(65));
+
+    let (mut client2, slot2) =
+        connect_native_client_with_guid(&mut server2, "Hero", guid, &mut now);
+    assert_eq!(
+        server2.hosts.active().client_skill_xp(slot2),
+        Some([25.0, 40.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    );
+    let ps = server2.hosts.active().client_player_state(slot2);
+    assert_eq!(ps.persistant[0], 65, "PERS_SCORE reflects restored XP");
+    assert_eq!(ps.stats[5], 65, "STAT_XP reflects restored XP");
+
+    // `xpsave_list` reports the online player and their XP.
+    let list_out = server2.execute_console_command("xpsave_list", now);
+    assert!(list_out.contains(guid), "got: {list_out}");
+    assert!(list_out.contains("xp=65"), "got: {list_out}");
+    assert!(list_out.contains("online"), "got: {list_out}");
+
+    // 4. Disconnect and simulate 24h elapsed offline -> reconnecting player starts at 0 XP.
+    let _ = client2.disconnect();
+    server2.drop_client_slot(slot2 as usize, "disconnected", now);
+    let expired_ts = current_unix_epoch_secs().saturating_sub(DEFAULT_XPSAVE_EXPIRY_SECS + 5);
+    server2.xpsave_mut().upsert(
+        guid,
+        "Hero",
+        [25.0, 40.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        expired_ts,
+    );
+
+    let (_client3, slot3) = connect_native_client_with_guid(&mut server2, "Hero", guid, &mut now);
+    assert_eq!(
+        server2.hosts.active().client_skill_xp(slot3),
+        Some([0.0; 7]),
+        "XP must expire after 24 hours disconnected"
+    );
+    assert!(server2.xpsave().get(guid).is_none());
+
+    // 5. Bots never create XP save records.
+    let _ = server2.execute_console_command("addbot axis engineer BotNoSave", now);
+    assert_eq!(server2.xpsave().len(), 0);
+
+    // 6. `xpsave_reset` clears both active and stored XP.
+    server2.execute_client_command(slot3 as usize, "team r 2", false, now);
+    now += Duration::from_millis(50);
+    server2.tick(50, now).unwrap();
+    server2
+        .hosts
+        .active_mut()
+        .award_xp(slot3, 0, 50.0, "combat", &mut server2.state);
+    server2.xpsave_checkpoint_all_live_clients();
+    assert_eq!(server2.xpsave().get(guid).map(|r| r.total_xp()), Some(50));
+
+    let reset_out = server2.execute_console_command("xpsave_reset all", now);
+    assert!(reset_out.contains("Reset all saved XP"), "got: {reset_out}");
+    assert!(server2.xpsave().is_empty());
+    assert_eq!(server2.hosts.active().client_skill_xp(slot3), Some([0.0; 7]));
+
+    server2.shutdown(now);
+    let _ = fs::remove_dir_all(&root);
 }
