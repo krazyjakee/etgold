@@ -20,8 +20,9 @@ pub use binary::{
 
 pub use companions::{
     DEFAULT_EGW_SKYBOX_3D_SCALE, EGW_SKYBOX_3D_FORMAT_VERSION, EGW_SURFACE_FORMAT_VERSION,
-    EgwBrushFace, EgwSkybox3d, EgwSkybox3dFog, EgwSurfaceTable, MAX_EGW_SHADER_NAME_LEN,
-    MAX_EGW_SKYBOX_3D_BYTES, MAX_EGW_SURFACE_BYTES, MAX_EGW_SURFACE_FACES,
+    EgwBrushFace, EgwInlineBrushFace, EgwSkybox3d, EgwSkybox3dFog, EgwSurfaceTable,
+    MAX_EGW_SHADER_NAME_LEN, MAX_EGW_SKYBOX_3D_BYTES, MAX_EGW_SURFACE_BYTES,
+    MAX_EGW_SURFACE_FACES,
 };
 pub use heightfield::{
     ECM_MAGIC, ECM_VERSION, EHF_MAGIC, EgwHeightfieldCutoutMask, EgwHeightfieldTileData,

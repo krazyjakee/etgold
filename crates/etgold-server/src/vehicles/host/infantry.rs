@@ -587,6 +587,8 @@ impl NativeVehicleGameHost {
                 self.exit_vehicle(client_num, world);
             } else if self.activate_weapon_drop(client_num, self.last_frame_time, world) {
                 // Picked up / swapped a dropped weapon (`Do_Activate_f` on an `ET_ITEM`).
+            } else if self.world_ents_activate(client_num, self.last_frame_time, world) {
+                // Toggled a nearby `func_door` / `func_door_rotating` (#200).
             } else if self.try_enter_nearest_vehicle(client_num, world).is_some() {
                 // Entered a nearby friendly / neutral vehicle.
             } else {
@@ -967,6 +969,7 @@ impl NativeVehicleGameHost {
             self.ordnance_cursor_hint(client_num, world);
             self.apply_objective_cursor_hint(client_num);
             self.mg42_cursor_hint(client_num, world);
+            self.world_ents_cursor_hint(client_num, world);
             self.revive_cursor_hint(client_num, world);
         }
         self.flush_territory_events(engine);

@@ -619,3 +619,91 @@ fn misc_gltf_prop_and_worldspawn_metadata_compile_into_egw() {
     let cm = egw.command_map.as_ref().expect("worldspawn command map");
     assert_eq!(cm.image_path, "levelshots/bridgehead_cc.tga");
 }
+
+#[test]
+fn inline_brush_entities_emit_surfaces_and_origin_brush_pivot() {
+    let mut map = String::from("{\n\"classname\" \"worldspawn\"\n}\n");
+
+    // *1: sliding func_door with textured faces.
+    map.push_str("{\n\"classname\" \"func_door\"\n\"angle\" \"90\"\n");
+    push_axis_box_brush(
+        &mut map,
+        [0.0, 0.0, 0.0],
+        [64.0, 8.0, 96.0],
+        "textures/doors/door_metal",
+    );
+    map.push_str("}\n");
+
+    // *2: rotating door with an origin brush centered at (100, 4, 48).
+    map.push_str("{\n\"classname\" \"func_door_rotating\"\n\"distance\" \"90\"\n");
+    push_axis_box_brush(
+        &mut map,
+        [100.0, 0.0, 0.0],
+        [164.0, 8.0, 96.0],
+        "textures/doors/door_wood",
+    );
+    push_axis_box_brush(
+        &mut map,
+        [96.0, 0.0, 44.0],
+        [104.0, 8.0, 52.0],
+        "textures/common/origin",
+    );
+    map.push_str("}\n");
+
+    // *3: destructible func_explosive.
+    map.push_str("{\n\"classname\" \"func_explosive\"\n\"health\" \"100\"\n");
+    push_axis_box_brush(
+        &mut map,
+        [-64.0, 0.0, 0.0],
+        [-32.0, 32.0, 64.0],
+        "textures/town_wall/town_c38a",
+    );
+    map.push_str("}\n");
+
+    // *4: invisible trigger_multiple (must compile collision brush, zero renderable faces).
+    map.push_str("{\n\"classname\" \"trigger_multiple\"\n\"target\" \"door1\"\n");
+    push_axis_box_brush(
+        &mut map,
+        [0.0, -32.0, 0.0],
+        [64.0, 0.0, 64.0],
+        "textures/common/trigger",
+    );
+    map.push_str("}\n");
+
+    let compiled = compile_world(&territory_compile_input(map)).expect("compile");
+    assert_eq!(compiled.manifest.inline_models.len(), 4);
+
+    // *2 had its origin brush stripped and local bounds shifted by -(100, 4, 48).
+    let rot_model = &compiled.manifest.inline_models[1];
+    assert_eq!(rot_model.brushes.len(), 1);
+    assert!((rot_model.mins[0] - 0.0).abs() < 1e-3);
+    assert!((rot_model.maxs[0] - 64.0).abs() < 1e-3);
+    assert!((rot_model.mins[1] - (-4.0)).abs() < 1e-3);
+    assert!((rot_model.maxs[1] - 4.0).abs() < 1e-3);
+    assert!(compiled.manifest.entity_string.contains("\"origin\" \"100 4 48\""));
+
+    let (_, surf_bytes) = compiled
+        .extra_files
+        .iter()
+        .find(|(p, _)| p.ends_with(".egwsurf"))
+        .expect("surface companion emitted for inline brushes");
+    let table =
+        EgwSurfaceTable::parse(std::str::from_utf8(surf_bytes).expect("utf8")).expect("parse");
+    assert!(table.faces.is_empty());
+    // 3 solid inline models * 6 faces each = 18 faces; trigger_multiple (*4) contributes 0.
+    assert_eq!(table.inline_faces.len(), 18);
+    assert_eq!(table.inline_faces_for(&compiled.manifest).count(), 18);
+    assert!(table.inline_faces.iter().all(|f| f.model != 4));
+    assert_eq!(
+        table.inline_faces.iter().filter(|f| f.model == 1).count(),
+        6
+    );
+    assert_eq!(
+        table.inline_faces.iter().filter(|f| f.model == 2).count(),
+        6
+    );
+    assert_eq!(
+        table.inline_faces.iter().filter(|f| f.model == 3).count(),
+        6
+    );
+}

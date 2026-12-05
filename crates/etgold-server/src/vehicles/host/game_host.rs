@@ -110,6 +110,7 @@ impl GameHost for NativeVehicleGameHost {
         }
         self.mg42_shutdown(engine);
         self.objectives_shutdown(engine);
+        self.world_ents_shutdown(engine);
         // Preserve teams/loadouts only across the warmup countdown restart; new rounds reset
         // humans to spectator so everyone picks team & loadout in onboarding.
         self.round_write_sessions(restart);
@@ -426,7 +427,7 @@ impl GameHost for NativeVehicleGameHost {
         self.player_world_effects(level_time, engine.collision_world());
         // `G_RunFlamechunk` + the `P_WorldEffects` flamethrower afterburn (WS15).
         self.run_flames(level_time, engine.collision_world());
-        self.world_ents_frame(level_time, engine.collision_world());
+        self.world_ents_frame(level_time, engine);
         // `ClientEndFrame` -> `G_StoreClientPosition` (hitscan antilag markers).
         self.infantry_antilag = engine.cvar_string("g_antilag").trim() != "0";
         self.record_player_antilag(level_time);

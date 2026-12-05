@@ -145,6 +145,30 @@ pub(super) fn format_entity_block(ent: &MapEntity, inline_model_idx: Option<usiz
     s
 }
 
+pub(super) fn format_inline_entity_block(
+    ent: &MapEntity,
+    inline_model_idx: usize,
+    origin_override: Option<Vec3>,
+) -> String {
+    let mut s = String::from("{\n");
+    let mut has_origin = false;
+    for (k, v) in &ent.properties {
+        if k.eq_ignore_ascii_case("origin") {
+            has_origin = true;
+        }
+        s.push_str(&format!("\"{k}\" \"{v}\"\n"));
+    }
+    if !has_origin
+        && let Some(o) = origin_override
+        && o.is_finite()
+    {
+        s.push_str(&format!("\"origin\" \"{} {} {}\"\n", o.x, o.y, o.z));
+    }
+    s.push_str(&format!("\"model\" \"*{inline_model_idx}\"\n"));
+    s.push('}');
+    s
+}
+
 pub(super) fn compute_entity_brush_bounds(brushes: &[MapBrush]) -> Option<(Vec3, Vec3)> {
     if brushes.is_empty() {
         return None;

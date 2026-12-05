@@ -1,7 +1,7 @@
 use etgold_vfs::Vfs;
 use serde::{Deserialize, Serialize};
 
-use super::manifest::{EgwError, EgwManifest, resolve_egw_vfs_path};
+use super::manifest::{EgwError, EgwManifest, MAX_EGW_INLINE_MODELS, resolve_egw_vfs_path};
 use super::validation::{
     Field, Indexed, validate_vec3_bound, validate_vec3_finite, validate_vfs_path,
 };
@@ -37,12 +37,35 @@ pub struct EgwBrushFace {
     pub t: [f32; 4],
 }
 
+/// One textured face of an inline brush submodel (`*1`, `*2`, ...) in an [`EgwSurfaceTable`].
+///
+/// Texture coordinates follow the Quake 3 `.map` projection baked into texel units in the
+/// submodel's local Z-up space: a local-space point `p` on the face maps to texel
+/// `(s, t) = (dot(p, s.xyz) + s.w, dot(p, t.xyz) + t.w)`; renderers divide by the texture's
+/// width / height.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EgwInlineBrushFace {
+    /// One-based inline brush model index (`1` = `*1`, indexing `EgwManifest::inline_models[0]`).
+    pub model: u32,
+    /// Index into that inline model's [`crate::egw::EgwInlineModel::brushes`].
+    pub brush: u32,
+    /// Index into that brush's [`crate::egw::EgwCollisionBrush::planes`].
+    pub plane: u32,
+    /// Q3 shader or extension-less texture name (`textures/doors/door_metal`).
+    pub shader: String,
+    /// Texel-space S projection `[x, y, z, offset]` in submodel local space.
+    pub s: [f32; 4],
+    /// Texel-space T projection `[x, y, z, offset]` in submodel local space.
+    pub t: [f32; 4],
+}
+
 /// Render-only brush surfaces of an ETGold World, stored beside the manifest as
 /// `maps/<name>.egwsurf` (TOML).
 ///
 /// Collision brushes carry only planes and flags; this companion names the Q3 shader and texture
-/// projection of every *drawn* world brush face so `.egw` brushes render like id Tech 3 world
-/// geometry. Brushes without entries keep the renderer's default material; servers never need it.
+/// projection of every *drawn* world and inline-model (`*1..N`) brush face so `.egw` brushes
+/// render like id Tech 3 geometry. Brushes without entries keep the renderer's default material;
+/// servers never need it.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct EgwSurfaceTable {
     /// Format version (must equal [`EGW_SURFACE_FORMAT_VERSION`]).
@@ -50,9 +73,17 @@ pub struct EgwSurfaceTable {
     /// Textured world brush faces.
     #[serde(default)]
     pub faces: Vec<EgwBrushFace>,
+    /// Textured inline brush submodel (`*1..N`) faces.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inline_faces: Vec<EgwInlineBrushFace>,
 }
 
 impl EgwSurfaceTable {
+    /// Returns `true` when neither world nor inline brush faces are present.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.faces.is_empty() && self.inline_faces.is_empty()
+    }
     /// VFS path of the companion of map `map_name` (`maps/<name>.egwsurf`).
     #[must_use]
     pub fn vfs_path(map_name: &str) -> String {
@@ -91,10 +122,10 @@ impl EgwSurfaceTable {
         if self.version != EGW_SURFACE_FORMAT_VERSION {
             return Err(EgwError::UnsupportedVersion);
         }
-        if self.faces.len() > MAX_EGW_SURFACE_FACES {
+        let total_faces = self.faces.len().saturating_add(self.inline_faces.len());
+        if total_faces > MAX_EGW_SURFACE_FACES {
             return Err(EgwError::LimitExceeded(format!(
-                "surface faces {} exceed limit ({MAX_EGW_SURFACE_FACES})",
-                self.faces.len()
+                "surface faces {total_faces} exceed limit ({MAX_EGW_SURFACE_FACES})"
             )));
         }
         for (idx, face) in self.faces.iter().enumerate() {
@@ -111,6 +142,26 @@ impl EgwSurfaceTable {
                 )));
             }
         }
+        for (idx, face) in self.inline_faces.iter().enumerate() {
+            if face.model == 0 || (face.model as usize) > MAX_EGW_INLINE_MODELS {
+                return Err(EgwError::OutOfBounds(format!(
+                    "inline_faces[{idx}].model {} must be in 1..={MAX_EGW_INLINE_MODELS}",
+                    face.model
+                )));
+            }
+            let name = face.shader.trim();
+            if name.is_empty() || name.len() > MAX_EGW_SHADER_NAME_LEN {
+                return Err(EgwError::Parse(format!(
+                    "inline_faces[{idx}].shader must be 1..={MAX_EGW_SHADER_NAME_LEN} characters"
+                )));
+            }
+            validate_vfs_path(Field(Indexed("inline_faces", idx), "shader"), name)?;
+            if !face.s.iter().chain(face.t.iter()).all(|v| v.is_finite()) {
+                return Err(EgwError::OutOfBounds(format!(
+                    "inline_faces[{idx}] texture projection is not finite"
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -123,6 +174,22 @@ impl EgwSurfaceTable {
             manifest
                 .collision_brushes
                 .get(f.brush as usize)
+                .is_some_and(|b| (f.plane as usize) < b.planes.len())
+        })
+    }
+
+    /// Inline submodel faces whose `(model, brush, plane)` index exists in `manifest` (stale
+    /// entries are dropped).
+    pub fn inline_faces_for<'a>(
+        &'a self,
+        manifest: &'a EgwManifest,
+    ) -> impl Iterator<Item = &'a EgwInlineBrushFace> + 'a {
+        self.inline_faces.iter().filter(|f| {
+            usize::try_from(f.model)
+                .ok()
+                .and_then(|m| m.checked_sub(1))
+                .and_then(|idx| manifest.inline_models.get(idx))
+                .and_then(|m| m.brushes.get(f.brush as usize))
                 .is_some_and(|b| (f.plane as usize) < b.planes.len())
         })
     }
