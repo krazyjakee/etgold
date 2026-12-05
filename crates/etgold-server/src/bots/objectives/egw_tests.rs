@@ -221,17 +221,67 @@ fn all_classes_receive_coherent_attacker_and_defender_roles() {
 
     let bots = vec![
         // Attacking Allies (5 classes)
-        mk_profile(1, BotTeam::Allies, BotClass::Engineer, Vec3::new(0.0, 0.0, 0.0)),
-        mk_profile(2, BotTeam::Allies, BotClass::Medic, Vec3::new(100.0, 0.0, 0.0)),
-        mk_profile(3, BotTeam::Allies, BotClass::Soldier, Vec3::new(150.0, 0.0, 0.0)),
-        mk_profile(4, BotTeam::Allies, BotClass::FieldOps, Vec3::new(200.0, 0.0, 0.0)),
-        mk_profile(5, BotTeam::Allies, BotClass::CovertOps, Vec3::new(250.0, 0.0, 0.0)),
+        mk_profile(
+            1,
+            BotTeam::Allies,
+            BotClass::Engineer,
+            Vec3::new(0.0, 0.0, 0.0),
+        ),
+        mk_profile(
+            2,
+            BotTeam::Allies,
+            BotClass::Medic,
+            Vec3::new(100.0, 0.0, 0.0),
+        ),
+        mk_profile(
+            3,
+            BotTeam::Allies,
+            BotClass::Soldier,
+            Vec3::new(150.0, 0.0, 0.0),
+        ),
+        mk_profile(
+            4,
+            BotTeam::Allies,
+            BotClass::FieldOps,
+            Vec3::new(200.0, 0.0, 0.0),
+        ),
+        mk_profile(
+            5,
+            BotTeam::Allies,
+            BotClass::CovertOps,
+            Vec3::new(250.0, 0.0, 0.0),
+        ),
         // Defending Axis (5 classes)
-        mk_profile(6, BotTeam::Axis, BotClass::Engineer, Vec3::new(4900.0, 0.0, 0.0)),
-        mk_profile(7, BotTeam::Axis, BotClass::Medic, Vec3::new(4950.0, 50.0, 0.0)),
-        mk_profile(8, BotTeam::Axis, BotClass::Soldier, Vec3::new(5050.0, -50.0, 0.0)),
-        mk_profile(9, BotTeam::Axis, BotClass::FieldOps, Vec3::new(5100.0, 80.0, 0.0)),
-        mk_profile(10, BotTeam::Axis, BotClass::CovertOps, Vec3::new(5150.0, -80.0, 0.0)),
+        mk_profile(
+            6,
+            BotTeam::Axis,
+            BotClass::Engineer,
+            Vec3::new(4900.0, 0.0, 0.0),
+        ),
+        mk_profile(
+            7,
+            BotTeam::Axis,
+            BotClass::Medic,
+            Vec3::new(4950.0, 50.0, 0.0),
+        ),
+        mk_profile(
+            8,
+            BotTeam::Axis,
+            BotClass::Soldier,
+            Vec3::new(5050.0, -50.0, 0.0),
+        ),
+        mk_profile(
+            9,
+            BotTeam::Axis,
+            BotClass::FieldOps,
+            Vec3::new(5100.0, 80.0, 0.0),
+        ),
+        mk_profile(
+            10,
+            BotTeam::Axis,
+            BotClass::CovertOps,
+            Vec3::new(5150.0, -80.0, 0.0),
+        ),
     ];
 
     let axis_cluster = [
@@ -240,8 +290,14 @@ fn all_classes_receive_coherent_attacker_and_defender_roles() {
         Vec3::new(5000.0, 100.0, 0.0),
     ];
 
-    let allies_plan =
-        director.plan_team(&obj_map, BotTeam::Allies, &bots, &live_objs, &[], &axis_cluster);
+    let allies_plan = director.plan_team(
+        &obj_map,
+        BotTeam::Allies,
+        &bots,
+        &live_objs,
+        &[],
+        &axis_cluster,
+    );
     assert_eq!(allies_plan.len(), 5);
     assert!(
         allies_plan
@@ -372,9 +428,24 @@ fn cross_map_win_objectives_beyond_6000u_assigned_for_engineers_and_non_engineer
     //    all target the cross-map win objective cleanly.
     let bots = vec![
         mk_profile(0, BotTeam::Allies, BotClass::Engineer, Vec3::ZERO),
-        mk_profile(1, BotTeam::Allies, BotClass::Medic, Vec3::new(60.0, 0.0, 0.0)),
-        mk_profile(2, BotTeam::Allies, BotClass::Soldier, Vec3::new(120.0, 0.0, 0.0)),
-        mk_profile(3, BotTeam::Allies, BotClass::CovertOps, Vec3::new(180.0, 0.0, 0.0)),
+        mk_profile(
+            1,
+            BotTeam::Allies,
+            BotClass::Medic,
+            Vec3::new(60.0, 0.0, 0.0),
+        ),
+        mk_profile(
+            2,
+            BotTeam::Allies,
+            BotClass::Soldier,
+            Vec3::new(120.0, 0.0, 0.0),
+        ),
+        mk_profile(
+            3,
+            BotTeam::Allies,
+            BotClass::CovertOps,
+            Vec3::new(180.0, 0.0, 0.0),
+        ),
     ];
     let plan =
         EgwObjectiveDirector.plan_team(&obj_map, BotTeam::Allies, &bots, &live_objs, &[], &[]);
@@ -649,9 +720,24 @@ max_users = 1
     let live_objs = MapObjectives::from_entity_string(ent_str).bot_targets();
     let bots = vec![
         mk_profile(1, BotTeam::Allies, BotClass::Engineer, Vec3::ZERO),
-        mk_profile(2, BotTeam::Axis, BotClass::CovertOps, Vec3::new(8500.0, 200.0, 128.0)),
-        mk_profile(3, BotTeam::Axis, BotClass::Soldier, Vec3::new(8900.0, 0.0, 0.0)),
-        mk_profile(4, BotTeam::Axis, BotClass::Medic, Vec3::new(8950.0, 50.0, 0.0)),
+        mk_profile(
+            2,
+            BotTeam::Axis,
+            BotClass::CovertOps,
+            Vec3::new(8500.0, 200.0, 128.0),
+        ),
+        mk_profile(
+            3,
+            BotTeam::Axis,
+            BotClass::Soldier,
+            Vec3::new(8900.0, 0.0, 0.0),
+        ),
+        mk_profile(
+            4,
+            BotTeam::Axis,
+            BotClass::Medic,
+            Vec3::new(8950.0, 50.0, 0.0),
+        ),
     ];
 
     let allies_plan =
@@ -727,8 +813,18 @@ fn completed_win_objective_shifts_team_to_remaining_active_objective() {
     let all_live = MapObjectives::from_entity_string(ent_str).bot_targets();
     let bots = vec![
         mk_profile(1, BotTeam::Allies, BotClass::Engineer, Vec3::ZERO),
-        mk_profile(2, BotTeam::Allies, BotClass::Soldier, Vec3::new(100.0, 0.0, 0.0)),
-        mk_profile(3, BotTeam::Axis, BotClass::Soldier, Vec3::new(4000.0, 0.0, 0.0)),
+        mk_profile(
+            2,
+            BotTeam::Allies,
+            BotClass::Soldier,
+            Vec3::new(100.0, 0.0, 0.0),
+        ),
+        mk_profile(
+            3,
+            BotTeam::Axis,
+            BotClass::Soldier,
+            Vec3::new(4000.0, 0.0, 0.0),
+        ),
     ];
 
     // Stage 1: both live -> focus earliest win objective (`alpha`).
@@ -740,10 +836,8 @@ fn completed_win_objective_shifts_team_to_remaining_active_objective() {
     ));
 
     // Stage 2: `alpha` completed (removed from `live_objectives`) -> shift to `beta` (11,000u!).
-    let only_beta: Vec<BotMapObjective> = all_live
-        .into_iter()
-        .filter(|o| o.pos.x > 5000.0)
-        .collect();
+    let only_beta: Vec<BotMapObjective> =
+        all_live.into_iter().filter(|o| o.pos.x > 5000.0).collect();
     let stage2_allies =
         EgwObjectiveDirector.plan_team(&obj_map, BotTeam::Allies, &bots, &only_beta, &[], &[]);
     let eng2 = stage2_allies.iter().find(|a| a.client_num == 1).unwrap();

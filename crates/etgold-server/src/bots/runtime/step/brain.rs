@@ -149,7 +149,9 @@ impl BotRuntime {
                             .as_ref()
                             .and_then(|a| match a.directive {
                                 ObjectiveDirectiveKind::FireSupportStrike {
-                                    target_pos, weapon, ..
+                                    target_pos,
+                                    weapon,
+                                    ..
                                 } => Some((target_pos, weapon)),
                                 _ => None,
                             })
@@ -158,7 +160,9 @@ impl BotRuntime {
                                     .as_ref()
                                     .and_then(|a| match &a.directive {
                                         EgwObjectiveDirective::FireSupportObjective {
-                                            target_pos, weapon, ..
+                                            target_pos,
+                                            weapon,
+                                            ..
                                         } => Some((*target_pos, *weapon)),
                                         _ => None,
                                     })
@@ -342,25 +346,26 @@ impl BotRuntime {
                             BotTeam::Allies => 1,
                             BotTeam::Spectator => return None,
                         };
-                        let build_plant_info = |o: &crate::objectives::BotMapObjective, dist: f32| {
-                            let work_pos = o.closest_point(obs.origin);
-                            let in_reach =
-                                o.in_reach(obs.origin) && dist <= (o.radius - 12.0).max(64.0);
-                            let armed_charge_pos = ctx
-                                .armed_dynamite
-                                .iter()
-                                .find(|d| {
-                                    d.planter_team == team
-                                        && o.distance_to(d.pos) <= o.radius + 256.0
-                                })
-                                .map(|d| d.pos);
-                            PlantObjectiveInfo {
-                                pos: work_pos,
-                                in_reach,
-                                unarmed_charge_pos: None,
-                                armed_charge_pos,
-                            }
-                        };
+                        let build_plant_info =
+                            |o: &crate::objectives::BotMapObjective, dist: f32| {
+                                let work_pos = o.closest_point(obs.origin);
+                                let in_reach =
+                                    o.in_reach(obs.origin) && dist <= (o.radius - 12.0).max(64.0);
+                                let armed_charge_pos = ctx
+                                    .armed_dynamite
+                                    .iter()
+                                    .find(|d| {
+                                        d.planter_team == team
+                                            && o.distance_to(d.pos) <= o.radius + 256.0
+                                    })
+                                    .map(|d| d.pos);
+                                PlantObjectiveInfo {
+                                    pos: work_pos,
+                                    in_reach,
+                                    unarmed_charge_pos: None,
+                                    armed_charge_pos,
+                                }
+                            };
                         if let EngObjectiveJob::Destroy(obj_idx) = eng_obj_job {
                             let o = self
                                 .egw_objective_map
@@ -435,7 +440,8 @@ impl BotRuntime {
                                 .and_then(|b| b.objective_assignment.as_ref())
                                 .and_then(|a| match &a.directive {
                                     EgwObjectiveDirective::FireSupportObjective {
-                                        target_pos, ..
+                                        target_pos,
+                                        ..
                                     } => Some(*target_pos),
                                     _ => None,
                                 })
@@ -444,7 +450,9 @@ impl BotRuntime {
                         .and_then(|b| b.objective_assignment.as_ref())
                         .and_then(|a| match &a.directive {
                             EgwObjectiveDirective::DefendObjective {
-                                position, watch_pos, ..
+                                position,
+                                watch_pos,
+                                ..
                             } if position.distance(obs.origin) <= 128.0 => {
                                 Some((Some(*position), Some(*watch_pos)))
                             }

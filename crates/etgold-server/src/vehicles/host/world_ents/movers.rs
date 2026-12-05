@@ -247,8 +247,10 @@ impl Door {
 
     #[must_use]
     pub(super) fn to_entity_state(&self) -> EntityState {
-        let moving = matches!(self.state, MoverState::MovingToPos2 | MoverState::MovingToPos1)
-            && self.move_duration_ms > 0;
+        let moving = matches!(
+            self.state,
+            MoverState::MovingToPos2 | MoverState::MovingToPos1
+        ) && self.move_duration_ms > 0;
         let dur_s = (self.move_duration_ms.max(1) as f32) * 0.001;
 
         let pos = if moving && self.move_from_pos != self.move_to_pos {
@@ -540,7 +542,14 @@ impl NativeVehicleGameHost {
             let (prev_origin, prev_angles, next_origin, next_angles, entity_num, model) = {
                 let d = &self.world_ents.doors[idx];
                 let (no, na) = d.evaluate_pose(now);
-                (d.cur_origin, d.cur_angles, no, na, d.entity_num, d.def.model)
+                (
+                    d.cur_origin,
+                    d.cur_angles,
+                    no,
+                    na,
+                    d.entity_num,
+                    d.def.model,
+                )
             };
 
             let moved = prev_origin != next_origin || prev_angles != next_angles;
@@ -687,15 +696,8 @@ impl NativeVehicleGameHost {
                         let cause = DamageCause::new(MOD_CRUSH, 0);
                         for &cid in &blocked_clients {
                             let world = engine.collision_world();
-                            let _ = self.damage_player(
-                                cid,
-                                entity_num,
-                                dmg,
-                                cause,
-                                None,
-                                now,
-                                world,
-                            );
+                            let _ =
+                                self.damage_player(cid, entity_num, dmg, cause, None, now, world);
                         }
                     }
                     let still_blocked = blocked_clients

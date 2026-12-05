@@ -577,10 +577,9 @@ fn sample_water_buoyancy(
         }
         let mut lo = low_probe.z;
         let mut hi = search_top.max(lo + draft + 16.0);
-        let water_z = if (world.point_contents_world_and_entities(
-            Vec3::new(keel.x, keel.y, hi),
-            pass_entity_num,
-        ) & CONTENTS_WATER)
+        let water_z = if (world
+            .point_contents_world_and_entities(Vec3::new(keel.x, keel.y, hi), pass_entity_num)
+            & CONTENTS_WATER)
             != 0
         {
             hi

@@ -539,8 +539,8 @@ fn validate_speaker_script(
     };
     let text = String::from_utf8(bytes)
         .map_err(|e| ModkitError::Content(format!("{sps_path} is not valid UTF-8: {e}")))?;
-    let noises = parse_sps_noises(&text)
-        .map_err(|e| ModkitError::Content(format!("{sps_path}: {e}")))?;
+    let noises =
+        parse_sps_noises(&text).map_err(|e| ModkitError::Content(format!("{sps_path}: {e}")))?;
     for (idx, raw) in noises.into_iter().enumerate() {
         let trimmed = raw.trim();
         let label = format!("{sps_path} speakerDef #{} noise", idx + 1);

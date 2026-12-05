@@ -680,7 +680,12 @@ fn inline_brush_entities_emit_surfaces_and_origin_brush_pivot() {
     assert!((rot_model.maxs[0] - 64.0).abs() < 1e-3);
     assert!((rot_model.mins[1] - (-4.0)).abs() < 1e-3);
     assert!((rot_model.maxs[1] - 4.0).abs() < 1e-3);
-    assert!(compiled.manifest.entity_string.contains("\"origin\" \"100 4 48\""));
+    assert!(
+        compiled
+            .manifest
+            .entity_string
+            .contains("\"origin\" \"100 4 48\"")
+    );
 
     let (_, surf_bytes) = compiled
         .extra_files

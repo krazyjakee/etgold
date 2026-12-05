@@ -361,10 +361,7 @@ impl NativeVehicleGameHost {
             .objectives
             .carryables()
             .iter()
-            .filter_map(|c| {
-                c.carrier()
-                    .map(|(cid, _)| (cid, c.def.wire_powerup_slot()))
-            })
+            .filter_map(|c| c.carrier().map(|(cid, _)| (cid, c.def.wire_powerup_slot())))
             .collect();
         for (&cid, p) in &mut self.players {
             match carried_slots.get(&cid).copied() {
@@ -1406,7 +1403,10 @@ mod tests {
         assert!(host.objectives.destroy(0, EntityTeam::Allies));
         host.run_frame(1_100, &mut bridge).expect("frame 1");
         assert!(
-            bridge.commands.iter().any(|(_, cmd)| cmd.contains("Custom breach announcement!")),
+            bridge
+                .commands
+                .iter()
+                .any(|(_, cmd)| cmd.contains("Custom breach announcement!")),
             "custom announce_destroyed must be broadcast"
         );
         // Step another frame so the door advances along its linear move trajectory.
@@ -1474,12 +1474,22 @@ mod tests {
         );
 
         // Allies player 0 touches carryable -> picks it up, gets PW_REDFLAG, fires pickup_marker.
-        spawn_player(&mut host, 0, EntityTeam::Allies, Vec3::new(100.0, 0.0, 24.0));
+        spawn_player(
+            &mut host,
+            0,
+            EntityTeam::Allies,
+            Vec3::new(100.0, 0.0, 24.0),
+        );
         spawn_player(&mut host, 1, EntityTeam::Axis, Vec3::new(300.0, 0.0, 24.0));
         host.run_frame(1_100, &mut bridge).expect("pickup frame");
         assert_eq!(host.players[&0].wire_ps.powerups[PW_REDFLAG], i32::MAX);
         assert!(host.world_ent_states().iter().any(|e| e.modelindex == 1));
-        assert!(!host.objective_entities().iter().any(|(es, ..)| es.e_type == ET_ITEM));
+        assert!(
+            !host
+                .objective_entities()
+                .iter()
+                .any(|(es, ..)| es.e_type == ET_ITEM)
+        );
 
         // Carrier moves to x=300 and dies -> auto-drops on next frame, clears PW_REDFLAG.
         host.players.get_mut(&0).expect("p0").pm_ps.origin = Vec3::new(300.0, 0.0, 24.0);
@@ -1487,7 +1497,10 @@ mod tests {
         host.run_frame(1_200, &mut bridge).expect("drop frame");
         assert_eq!(host.players[&0].wire_ps.powerups[PW_REDFLAG], 0);
         // Axis player 1 standing at x=300 immediately returns it on the same tick!
-        assert_eq!(host.objectives.carryables()[0].state, CarryableState::AtHome);
+        assert_eq!(
+            host.objectives.carryables()[0].state,
+            CarryableState::AtHome
+        );
         assert!(host.world_ent_states().iter().any(|e| e.modelindex == 2));
 
         // Revive Allies player 0 and complete 2 deliveries to finish dropoff zone.
@@ -1507,6 +1520,11 @@ mod tests {
 
         assert!(host.objectives.is_objective_complete("truck"));
         assert!(host.world_ent_states().iter().any(|e| e.modelindex == 4));
-        assert!(bridge.commands.iter().any(|(_, cmd)| cmd.contains("All gold crates loaded!")));
+        assert!(
+            bridge
+                .commands
+                .iter()
+                .any(|(_, cmd)| cmd.contains("All gold crates loaded!"))
+        );
     }
 }

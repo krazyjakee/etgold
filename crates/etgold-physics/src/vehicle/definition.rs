@@ -2618,7 +2618,9 @@ fn validate_common_weapon_params(
     if let Some(ms) = fire_interval_ms
         && !(20..=60_000).contains(&ms)
     {
-        return Err(format!("{prefix}.fire_interval_ms ({ms}) must be in 20..=60000"));
+        return Err(format!(
+            "{prefix}.fire_interval_ms ({ms}) must be in 20..=60000"
+        ));
     }
     if let Some(rate) = rpm {
         check_finite_range(&format!("{prefix}.rpm"), rate, 1.0, 3_000.0)?;
@@ -2639,7 +2641,12 @@ fn validate_common_weapon_params(
         0.0,
         MAX_WEAPON_GRAVITY_SCALE,
     )?;
-    check_finite_range(&format!("{prefix}.splash_radius"), splash_radius, 0.0, 1024.0)?;
+    check_finite_range(
+        &format!("{prefix}.splash_radius"),
+        splash_radius,
+        0.0,
+        1024.0,
+    )?;
     if let Some(sd) = splash_damage
         && !(0..=2_000).contains(&sd)
     {
@@ -2652,7 +2659,9 @@ fn validate_common_weapon_params(
     }
     if !(15..=5_000).contains(&burst_interval_ms) {
         let ms = burst_interval_ms;
-        return Err(format!("{prefix}.burst_interval_ms ({ms}) must be in 15..=5000"));
+        return Err(format!(
+            "{prefix}.burst_interval_ms ({ms}) must be in 15..=5000"
+        ));
     }
     if clip_size > MAX_WEAPON_CLIP_SIZE {
         return Err(format!(
@@ -2815,7 +2824,12 @@ fn validate_weapons(w: &VehicleWeaponsDef) -> Result<(), String> {
                 cw.reload_ms
             ));
         }
-        check_finite_range(&format!("{prefix}.cool_per_sec"), cw.cool_per_sec, 0.0, 1000.0)?;
+        check_finite_range(
+            &format!("{prefix}.cool_per_sec"),
+            cw.cool_per_sec,
+            0.0,
+            1000.0,
+        )?;
         validate_common_weapon_params(
             &prefix,
             cw.fire_mode,
@@ -3708,7 +3722,10 @@ weapon_fire = "sound/custom/boat_gun.wav"
             vehicle_seat_weapon_muzzle_with_spec(&state, &spec, 0, aim).expect("seat 0 muzzle");
         assert!(muzzle.x > 24.0);
         let yaw_deg = dir.y.atan2(dir.x).to_degrees();
-        assert!((yaw_deg - 35.0).abs() < 1e-2, "expected 35 deg, got {yaw_deg}");
+        assert!(
+            (yaw_deg - 35.0).abs() < 1e-2,
+            "expected 35 deg, got {yaw_deg}"
+        );
 
         // Amphibious class gets default [buoyancy] when omitted.
         let amph_toml = BUILTIN_TRANSPORT_TRUCK_VEHICLE_TOML

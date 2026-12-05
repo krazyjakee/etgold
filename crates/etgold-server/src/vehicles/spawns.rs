@@ -612,7 +612,11 @@ mod tests {
         );
 
         // Build bridge_b -> deepest forward spawn (2 prerequisites) takes precedence.
-        assert!(objectives.contribute_build(1, EntityTeam::Allies, 1000, 100).is_some());
+        assert!(
+            objectives
+                .contribute_build(1, EntityTeam::Allies, 1000, 100)
+                .is_some()
+        );
         let stage3 =
             PlayerSpawnDef::select_active_for_team(&player_spawns, EntityTeam::Allies, &objectives);
         assert_eq!(stage3.len(), 1);

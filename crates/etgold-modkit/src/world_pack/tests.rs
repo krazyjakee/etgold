@@ -1414,8 +1414,10 @@ allow_stock_paths = ["sound/world/"]
     write_file(&pack_dir.join("src/sound/custom/wind.wav"), b"RIFF....WAVE");
 
     // 4. Disallowed stock target_speaker noise must fail when allow_stock_paths omits sound/world/.
-    let no_stock_sound =
-        manifest.replace("allow_stock_paths = [\"sound/world/\"]", "allow_stock_paths = []");
+    let no_stock_sound = manifest.replace(
+        "allow_stock_paths = [\"sound/world/\"]",
+        "allow_stock_paths = []",
+    );
     write_file(&pack_dir.join("pack.toml"), no_stock_sound.as_bytes());
     let err = validate_pack(&pack_dir).expect_err("disallowed stock speaker sound must fail");
     assert!(err.to_string().contains("sound/world/flag.wav"), "{err}");
@@ -1428,7 +1430,10 @@ allow_stock_paths = ["sound/world/"]
         sps_missing.as_bytes(),
     );
     let err = validate_pack(&pack_dir).expect_err("missing .sps sound must fail");
-    assert!(err.to_string().contains("sound/custom/missing.wav"), "{err}");
+    assert!(
+        err.to_string().contains("sound/custom/missing.wav"),
+        "{err}"
+    );
 
     // 6. Malformed .sps script syntax must fail.
     write_file(
@@ -1508,7 +1513,10 @@ trenchbroom_map = "maps/heist_map.map"
         &pack_dir.join("src/models/gold_crate.glb"),
         &test_prop_with_col_glb("col_gold"),
     );
-    write_file(&pack_dir.join("src/sound/vo/gate_blown.wav"), b"RIFF....WAVE");
+    write_file(
+        &pack_dir.join("src/sound/vo/gate_blown.wav"),
+        b"RIFF....WAVE",
+    );
 
     validate_pack(&pack_dir).expect("valid heist map should pass validation");
 

@@ -1304,9 +1304,7 @@ impl MapObjectives {
     /// entities (drives `CS_OID_*` publication).
     #[must_use]
     pub fn has_objectives_or_carryables(&self) -> bool {
-        !self.objectives.is_empty()
-            || !self.carryables.is_empty()
-            || !self.dropoff_zones.is_empty()
+        !self.objectives.is_empty() || !self.carryables.is_empty() || !self.dropoff_zones.is_empty()
     }
 
     /// All carryables.
@@ -1675,10 +1673,8 @@ impl MapObjectives {
             required,
         });
         if zone_completed {
-            self.events.push(ObjectiveEvent::DropoffCompleted {
-                zone_index,
-                team,
-            });
+            self.events
+                .push(ObjectiveEvent::DropoffCompleted { zone_index, team });
         }
 
         Some(DeliveryResult {
@@ -2093,7 +2089,10 @@ impl MapObjectives {
                 continue;
             };
             if !self.carryable_unlocked(idx)
-                || !matches!(c.state, CarryableState::AtHome | CarryableState::Dropped { .. })
+                || !matches!(
+                    c.state,
+                    CarryableState::AtHome | CarryableState::Dropped { .. }
+                )
             {
                 continue;
             }
@@ -2417,11 +2416,20 @@ mod tests {
         assert!(m.can_destroy(0, EntityTeam::Allies, false));
         assert!(!m.can_build(1, EntityTeam::Allies));
         assert!(!m.can_destroy(2, EntityTeam::Allies, false));
-        assert!(m.contribute_build(1, EntityTeam::Allies, 1000, 100).is_none());
-        assert!(m.apply_blast(Vec3::new(1000.0, 0.0, 0.0), EntityTeam::Allies, false).is_empty());
+        assert!(
+            m.contribute_build(1, EntityTeam::Allies, 1000, 100)
+                .is_none()
+        );
+        assert!(
+            m.apply_blast(Vec3::new(1000.0, 0.0, 0.0), EntityTeam::Allies, false)
+                .is_empty()
+        );
 
         // Blowing gate unlocks bridge, but bunker still requires bridge.
-        assert_eq!(m.apply_blast(Vec3::ZERO, EntityTeam::Allies, false), vec![0]);
+        assert_eq!(
+            m.apply_blast(Vec3::ZERO, EntityTeam::Allies, false),
+            vec![0]
+        );
         assert!(m.is_objective_complete("gate"));
         assert!(m.can_build(1, EntityTeam::Allies));
         assert!(!m.can_destroy(2, EntityTeam::Allies, false));
@@ -2474,7 +2482,11 @@ mod tests {
             m.try_touch_carryable(1, EntityTeam::Allies, Vec3::new(200.0, 0.0, 0.0), 1_000)
                 .is_none()
         );
-        assert!(!m.entity_states().iter().any(|(es, ..)| es.e_type == ET_ITEM));
+        assert!(
+            !m.entity_states()
+                .iter()
+                .any(|(es, ..)| es.e_type == ET_ITEM)
+        );
 
         // Blow vault_door -> gold crate unlocks and emits ET_ITEM with modelindex2 = 7.
         assert!(m.destroy(0, EntityTeam::Allies));
@@ -2503,7 +2515,11 @@ mod tests {
             })
         );
         assert_eq!(m.carried_by(1), Some(0));
-        assert!(!m.entity_states().iter().any(|(es, ..)| es.e_type == ET_ITEM));
+        assert!(
+            !m.entity_states()
+                .iter()
+                .any(|(es, ..)| es.e_type == ET_ITEM)
+        );
 
         // Voluntary drop -> cannot immediately re-pickup within cooldown, Axis defender returns it.
         assert_eq!(
@@ -2547,7 +2563,10 @@ mod tests {
         assert_eq!(m.carryables()[0].state, CarryableState::AtHome);
         assert!(!m.is_objective_complete("gold_delivery"));
         assert!(!m.can_build(1, EntityTeam::Allies));
-        assert_eq!(m.win_objective_winner(&["gold_delivery".to_owned()], None), None);
+        assert_eq!(
+            m.win_objective_winner(&["gold_delivery".to_owned()], None),
+            None
+        );
 
         // Deliver 2nd crate: dropoff completes, crate is Captured, escape_bridge unlocks.
         assert!(
@@ -2582,7 +2601,10 @@ mod tests {
             (model == 3).then_some((Vec3::new(500.0, -50.0, 0.0), Vec3::new(600.0, 50.0, 100.0)))
         });
         assert_eq!(m.dropoff_zones()[0].center(), Vec3::new(550.0, 0.0, 50.0));
-        assert!(m.try_touch_carryable(0, EntityTeam::Allies, Vec3::ZERO, 100).is_some());
+        assert!(
+            m.try_touch_carryable(0, EntityTeam::Allies, Vec3::ZERO, 100)
+                .is_some()
+        );
         assert!(
             m.try_deliver_carryable(0, EntityTeam::Allies, Vec3::new(200.0, 0.0, 0.0))
                 .is_none()

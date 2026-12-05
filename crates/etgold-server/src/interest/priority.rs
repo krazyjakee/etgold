@@ -324,8 +324,8 @@ impl ClientInterestState {
         out.clear();
         let now_ms = self.current_tick_time_ms();
         for (&entity_num, track) in &self.cadence_tracks {
-            let delay_ms = (track.delay_at(now_ms).round() as i32)
-                .clamp(0, Self::MAX_SPARSE_INTERP_DELAY_MS);
+            let delay_ms =
+                (track.delay_at(now_ms).round() as i32).clamp(0, Self::MAX_SPARSE_INTERP_DELAY_MS);
             if delay_ms > 0 {
                 out.push((entity_num, delay_ms));
             }

@@ -792,9 +792,7 @@ impl NativeVehicleGameHost {
                     }
                     self.sync_vehicle_occupants(v_idx);
                 }
-                Some(SeatRole::Passenger)
-                    if seat_spec.is_some_and(|s| s.weapon_slot.is_some()) =>
-                {
+                Some(SeatRole::Passenger) if seat_spec.is_some_and(|s| s.weapon_slot.is_some()) => {
                     if attack_down {
                         let world = engine.collision_world();
                         self.fire_custom_vehicle_weapon(
