@@ -42,6 +42,15 @@ pub const CREDITS: &[(&str, &[&str])] = &[
 /// Built-in changelog: `(version, entries)`, newest first.
 pub const CHANGELOG: &[(&str, &[&str])] = &[
     (
+        "0.2.1",
+        &[
+            "Fixed macOS ETGold.app AMFI launch crash by removing restricted entitlements",
+            "Added fail-closed macOS AMFI entitlement audit and launch smoke check to releases",
+            "Published etgold-ded release archives and GHCR server images (glibc-compatible)",
+            "Fixed EXEC_INSERT config ordering, raised command queue cap, renamed ironvalley",
+        ],
+    ),
+    (
         "0.2.0",
         &[
             "Dedicated server (etgold-ded), Native 128-256p mode, Territory/Conquest, and Bot AI",
