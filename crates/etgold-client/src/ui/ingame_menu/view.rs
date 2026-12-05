@@ -9,11 +9,14 @@ mod votes;
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 
+pub(super) use main::admin_button_label;
 #[cfg(test)]
 pub(super) use main::favorite_button_label;
 use main::{render_confirm_page, render_main_docked};
 pub use maps::SwitchMapLevelshotCache;
 use maps::{load_map_lists, render_switch_map_page};
+#[cfg(test)]
+pub(super) use server_info::is_native_server;
 use server_info::{LiveServer, live_server, render_server_info_page};
 use settings::{render_referee_page, render_vote_misc_page};
 use votes::{render_vote_category_page, render_vote_map_page, render_vote_players_page};
@@ -194,7 +197,7 @@ fn render_subpage_window(
         IngamePage::VoteMap => "CALL VOTE — MAP",
         IngamePage::VotePlayers => "CALL VOTE — PLAYERS",
         IngamePage::VoteMisc => "CALL VOTE — MISC",
-        IngamePage::Referee => "REFEREE / RCON",
+        IngamePage::Referee => admin_button_label(live.is_native),
         IngamePage::ServerInfo => "SERVER INFO",
         IngamePage::SwitchMap => "SWITCH MAP",
         IngamePage::ConfirmDisconnect => "MAIN MENU",

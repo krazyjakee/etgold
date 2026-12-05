@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use etgold_cvar::InfoString;
+use etgold_cvar::{CvarFlags, InfoString};
 
 use crate::anticheat::suspicion_scaled_votekick_threshold;
 use crate::game_abi::GameEngineBridge;
@@ -31,6 +31,31 @@ pub const VOTE_LIMIT_DEFAULT: i32 = 5;
 
 /// ET:Legacy `vote_percent` default: a standard vote passes once `yes > vote_percent% × voters`.
 const VOTE_PERCENT: usize = 50;
+
+/// `CV_SVF_KICK` (`vote_allow_kick == 0`).
+pub const VOTE_FLAG_KICK: u32 = 1 << 2;
+/// `CV_SVF_MAP` (`vote_allow_map == 0`).
+pub const VOTE_FLAG_MAP: u32 = 1 << 3;
+/// `CV_SVF_NEXTMAP` (`vote_allow_nextmap == 0`).
+pub const VOTE_FLAG_NEXTMAP: u32 = 1 << 6;
+/// `CV_SVF_MAPRESTART` (`vote_allow_maprestart == 0`).
+pub const VOTE_FLAG_MAPRESTART: u32 = 1 << 21;
+/// All 23 `CV_SVF_*` vote bits (`etmain/ui/menudef.h`, `0..=22`).
+pub const VOTE_FLAGS_ALL: u32 = (1 << 23) - 1;
+/// Vote kinds implemented by [`CallVoteManager`] on the Native server.
+pub const NATIVE_SUPPORTED_VOTE_FLAGS: u32 =
+    VOTE_FLAG_KICK | VOTE_FLAG_MAP | VOTE_FLAG_NEXTMAP | VOTE_FLAG_MAPRESTART;
+/// Vote bits that are unsupported on the Native server and therefore always disabled in
+/// `CS_SERVERINFO` `voteFlags` so the client vote menu greys them out accurately.
+pub const NATIVE_UNSUPPORTED_VOTE_FLAGS: u32 = VOTE_FLAGS_ALL & !NATIVE_SUPPORTED_VOTE_FLAGS;
+
+/// `(cvar_name, CV_SVF_* disabled bit)` pairs supported on the Native host.
+const NATIVE_VOTE_ALLOW_CVARS: &[(&str, u32)] = &[
+    ("vote_allow_kick", VOTE_FLAG_KICK),
+    ("vote_allow_map", VOTE_FLAG_MAP),
+    ("vote_allow_nextmap", VOTE_FLAG_NEXTMAP),
+    ("vote_allow_maprestart", VOTE_FLAG_MAPRESTART),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum VoteKind {
@@ -62,6 +87,8 @@ pub struct CallVoteManager {
     bot_clients: HashSet<i32>,
     /// Votes called per client this map (`pers.voteCount`), checked against `vote_limit`.
     votes_called: HashMap<i32, i32>,
+    /// Last `voteFlags` bitmask published to `CS_SERVERINFO` by the Native host.
+    published_vote_flags: Option<u32>,
 }
 
 impl CallVoteManager {
@@ -116,6 +143,33 @@ impl CallVoteManager {
         self.last_level_time_ms = 0;
         self.votes_called.clear();
         self.bot_clients.clear();
+        self.published_vote_flags = None;
+    }
+
+    /// Register the Native server's `g_allowVote`, `vote_limit`, `vote_allow_*`, and
+    /// `CVAR_SERVERINFO` `voteFlags` cvars and publish the initial disabled-vote bitmask.
+    pub fn init_native_vote_cvars(&mut self, engine: &mut dyn GameEngineBridge) {
+        let archive = CvarFlags::ARCHIVE.bits();
+        let _ = engine.cvar_register("g_allowVote", "1", archive);
+        let _ = engine.cvar_register("vote_limit", &VOTE_LIMIT_DEFAULT.to_string(), archive);
+        for &(name, _) in NATIVE_VOTE_ALLOW_CVARS {
+            let _ = engine.cvar_register(name, "1", archive);
+        }
+        let flags = compute_native_vote_flags(engine);
+        let flags_str = flags.to_string();
+        let _ = engine.cvar_register("voteFlags", &flags_str, CvarFlags::SERVERINFO.bits());
+        engine.cvar_set("voteFlags", &flags_str);
+        self.published_vote_flags = Some(flags);
+    }
+
+    /// Recompute `voteFlags` from `g_allowVote` / `vote_allow_*` and update `CS_SERVERINFO` when
+    /// any toggle changed.
+    pub fn sync_native_vote_flags(&mut self, engine: &mut dyn GameEngineBridge) {
+        let flags = compute_native_vote_flags(engine);
+        if self.published_vote_flags != Some(flags) {
+            engine.cvar_set("voteFlags", &flags.to_string());
+            self.published_vote_flags = Some(flags);
+        }
     }
 
     /// Record whether `client_num` connected as a bot (`GAME_CLIENT_CONNECT` `isBot`). Bots are
@@ -180,6 +234,17 @@ impl CallVoteManager {
         self.last_level_time_ms = level_time_ms;
         if self.active.is_some() {
             engine.send_server_command(caller_client, "cpm \"A vote is already in progress.\"");
+            return false;
+        }
+        if !vote_cvar_enabled(engine, "g_allowVote") {
+            engine.send_server_command(caller_client, "cpm \"Voting is disabled on this server.\"");
+            return false;
+        }
+        if !vote_cvar_enabled(engine, "vote_allow_kick") {
+            engine.send_server_command(
+                caller_client,
+                "cpm \"Voting for kick is disabled on this server.\"",
+            );
             return false;
         }
         if !(0..256).contains(&target_client) {
@@ -273,6 +338,10 @@ impl CallVoteManager {
             engine.send_server_command(client_num, "cpm \"A vote is already in progress.\"");
             return;
         }
+        if !vote_cvar_enabled(engine, "g_allowVote") {
+            engine.send_server_command(client_num, "cpm \"Voting is disabled on this server.\"");
+            return;
+        }
         // g_cmds.c:Cmd_CallVote_f: `vote_limit` votes per client per map (default 5).
         let limit = vote_limit(engine);
         if limit > 0 && self.votes_called.get(&client_num).copied().unwrap_or(0) >= limit {
@@ -328,6 +397,13 @@ impl CallVoteManager {
         }
 
         let (prompt, action_cmd) = if sub.eq_ignore_ascii_case("map") {
+            if !vote_cvar_enabled(engine, "vote_allow_map") {
+                engine.send_server_command(
+                    client_num,
+                    "cpm \"Voting for map is disabled on this server.\"",
+                );
+                return;
+            }
             if engine.argc() < 3 {
                 engine.send_server_command(client_num, "cpm \"Usage: callvote map <mapname>\"");
                 return;
@@ -352,8 +428,22 @@ impl CallVoteManager {
                 format!("map {map_name}"),
             )
         } else if sub.eq_ignore_ascii_case("maprestart") {
+            if !vote_cvar_enabled(engine, "vote_allow_maprestart") {
+                engine.send_server_command(
+                    client_num,
+                    "cpm \"Voting for maprestart is disabled on this server.\"",
+                );
+                return;
+            }
             ("Restart map".to_owned(), "map_restart 0".to_owned())
         } else if sub.eq_ignore_ascii_case("nextmap") {
+            if !vote_cvar_enabled(engine, "vote_allow_nextmap") {
+                engine.send_server_command(
+                    client_num,
+                    "cpm \"Voting for nextmap is disabled on this server.\"",
+                );
+                return;
+            }
             ("Next map".to_owned(), "nextmap".to_owned())
         } else {
             engine.send_server_command(
@@ -480,6 +570,34 @@ impl CallVoteManager {
     }
 }
 
+/// Compute the `CS_SERVERINFO` `voteFlags` disabled-vote bitmask (`G_voteFlags`) for the Native
+/// server: every unsupported vote bit is set (disabled), plus any supported `vote_allow_*` cvar
+/// set to `0` (or all bits when `g_allowVote` is `0`).
+#[must_use]
+pub fn compute_native_vote_flags(engine: &dyn GameEngineBridge) -> u32 {
+    if !vote_cvar_enabled(engine, "g_allowVote") {
+        return VOTE_FLAGS_ALL;
+    }
+    let mut flags = NATIVE_UNSUPPORTED_VOTE_FLAGS;
+    for &(name, bit) in NATIVE_VOTE_ALLOW_CVARS {
+        if !vote_cvar_enabled(engine, name) {
+            flags |= bit;
+        }
+    }
+    flags
+}
+
+/// Whether a boolean vote cvar (`g_allowVote` / `vote_allow_*`) permits voting. Unset or empty
+/// defaults to allowed (`true`); `"0"` disables it.
+fn vote_cvar_enabled(engine: &dyn GameEngineBridge, name: &str) -> bool {
+    let raw = engine.cvar_string(name);
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    trimmed.parse::<i32>().unwrap_or(1) != 0
+}
+
 /// Current `vote_limit` (ET:Legacy default [`VOTE_LIMIT_DEFAULT`] when unset or unparsable).
 fn vote_limit(engine: &dyn GameEngineBridge) -> i32 {
     engine
@@ -565,6 +683,7 @@ mod tests {
         argv: Vec<String>,
         existing_files: HashSet<String>,
         userinfos: HashMap<i32, String>,
+        cvars: HashMap<String, (String, u32)>,
         configstrings: BTreeMap<u16, String>,
         console_cmds: Vec<String>,
         server_cmds: Vec<(i32, String)>,
@@ -577,6 +696,7 @@ mod tests {
                 argv: Vec::new(),
                 existing_files: files.iter().map(|s| (*s).to_owned()).collect(),
                 userinfos: HashMap::new(),
+                cvars: HashMap::new(),
                 configstrings: BTreeMap::new(),
                 console_cmds: Vec::new(),
                 server_cmds: Vec::new(),
@@ -597,21 +717,39 @@ mod tests {
         }
         fn cvar_register(
             &mut self,
-            _name: &str,
-            _default_value: &str,
-            _flags: u32,
+            name: &str,
+            default_value: &str,
+            flags: u32,
         ) -> (i32, i32, f32, i32, String) {
-            (1, 0, 0.0, 0, String::new())
+            let key = name.to_ascii_lowercase();
+            let entry = self
+                .cvars
+                .entry(key)
+                .or_insert_with(|| (default_value.to_owned(), flags));
+            entry.1 |= flags;
+            let val = entry.0.clone();
+            let f = val.trim().parse::<f32>().unwrap_or(0.0);
+            let i = val.trim().parse::<i32>().unwrap_or(f as i32);
+            (1, 0, f, i, val)
         }
         fn cvar_update(&self, _handle: i32) -> Option<(i32, f32, i32, String)> {
             None
         }
-        fn cvar_set(&mut self, _name: &str, _value: &str) {}
-        fn cvar_integer(&self, _name: &str) -> i32 {
-            0
+        fn cvar_set(&mut self, name: &str, value: &str) {
+            let key = name.to_ascii_lowercase();
+            self.cvars
+                .entry(key)
+                .and_modify(|e| e.0 = value.to_owned())
+                .or_insert_with(|| (value.to_owned(), 0));
         }
-        fn cvar_string(&self, _name: &str) -> String {
-            String::new()
+        fn cvar_integer(&self, name: &str) -> i32 {
+            self.cvar_string(name).trim().parse::<i32>().unwrap_or(0)
+        }
+        fn cvar_string(&self, name: &str) -> String {
+            self.cvars
+                .get(&name.to_ascii_lowercase())
+                .map(|(v, _)| v.clone())
+                .unwrap_or_default()
         }
         fn argc(&self) -> usize {
             self.argv.len()
@@ -896,5 +1034,83 @@ mod tests {
         // Disconnect forgets the bot flag.
         mgr.client_disconnected(7, 2, &mut bridge);
         assert!(!mgr.is_bot_client(7));
+    }
+
+    #[test]
+    fn native_vote_flags_publish_supported_and_unsupported_bits_and_sync_changes() {
+        let mut mgr = CallVoteManager::default();
+        let mut bridge = MockBridge::new(&[]);
+
+        mgr.init_native_vote_cvars(&mut bridge);
+        let (val, flags) = bridge
+            .cvars
+            .get("voteflags")
+            .expect("voteFlags cvar registered");
+        assert_ne!(
+            flags & CvarFlags::SERVERINFO.bits(),
+            0,
+            "voteFlags must carry CVAR_SERVERINFO"
+        );
+        let published: u32 = val.parse().expect("numeric voteFlags");
+        assert_eq!(published, NATIVE_UNSUPPORTED_VOTE_FLAGS);
+        // Supported votes are enabled (0 bits); unsupported votes are disabled (1 bits).
+        assert_eq!(published & VOTE_FLAG_KICK, 0);
+        assert_eq!(published & VOTE_FLAG_MAP, 0);
+        assert_eq!(published & VOTE_FLAG_NEXTMAP, 0);
+        assert_eq!(published & VOTE_FLAG_MAPRESTART, 0);
+        assert_ne!(published & 128, 0, "referee vote disabled on Native");
+        assert_ne!(published & 65536, 0, "muting vote disabled on Native");
+        assert_ne!(published & 1_048_576, 0, "poll vote disabled on Native");
+
+        // Disabling `vote_allow_kick` and `vote_allow_map` flips their bits in `voteFlags`.
+        bridge.cvar_set("vote_allow_kick", "0");
+        bridge.cvar_set("vote_allow_map", "0");
+        mgr.sync_native_vote_flags(&mut bridge);
+        let updated: u32 = bridge.cvar_string("voteFlags").parse().unwrap();
+        assert_eq!(
+            updated,
+            NATIVE_UNSUPPORTED_VOTE_FLAGS | VOTE_FLAG_KICK | VOTE_FLAG_MAP
+        );
+
+        // `g_allowVote 0` disables every vote bit.
+        bridge.cvar_set("g_allowVote", "0");
+        mgr.sync_native_vote_flags(&mut bridge);
+        assert_eq!(
+            bridge.cvar_string("voteFlags").parse::<u32>().unwrap(),
+            VOTE_FLAGS_ALL
+        );
+    }
+
+    #[test]
+    fn vote_allow_cvars_block_disabled_callvotes() {
+        let mut mgr = CallVoteManager::default();
+        let mut bridge = MockBridge::new(&["maps/iron_valley.bsp"]);
+        bridge.set_userinfo(5, "\\name\\Target");
+        mgr.init_native_vote_cvars(&mut bridge);
+
+        bridge.cvar_set("vote_allow_map", "0");
+        bridge.set_cmd(&["callvote", "map", "iron_valley"]);
+        assert!(mgr.handle_client_command(0, 2, 1000, &mut bridge));
+        assert!(!mgr.is_active());
+
+        bridge.cvar_set("vote_allow_nextmap", "0");
+        bridge.set_cmd(&["callvote", "nextmap"]);
+        assert!(mgr.handle_client_command(0, 2, 1000, &mut bridge));
+        assert!(!mgr.is_active());
+
+        bridge.cvar_set("vote_allow_maprestart", "0");
+        bridge.set_cmd(&["callvote", "maprestart"]);
+        assert!(mgr.handle_client_command(0, 2, 1000, &mut bridge));
+        assert!(!mgr.is_active());
+
+        bridge.cvar_set("vote_allow_kick", "0");
+        assert!(!mgr.start_kick_vote(0, 5, "Target", 0.0, None, 2, 1000, &mut bridge));
+        assert!(!mgr.is_active());
+
+        // Re-enabling kick allows it, while `g_allowVote 0` blocks everything again.
+        bridge.cvar_set("vote_allow_kick", "1");
+        bridge.cvar_set("g_allowVote", "0");
+        assert!(!mgr.start_kick_vote(0, 5, "Target", 0.0, None, 2, 1000, &mut bridge));
+        assert!(!mgr.is_active());
     }
 }

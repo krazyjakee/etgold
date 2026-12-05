@@ -664,18 +664,38 @@ impl DedicatedServer {
         {
             self.restart_time_ms = None;
             if self.territory_intermission {
-                // g_main.c:ExitLevel: `vstr nextmap` (the server's `nextmap` runs the cvar, else
-                // the configured map rotation); `map_restart 0` (back to warmup) when that loads
-                // no map, as `CheckExitRules` does after a failed `ExitLevel`.
-                let has_next = self
+                // Honor an intermission map vote (`g_intermissionVotedMap`, #193) before falling
+                // back to `nextmap` / `map_restart 0`.
+                let voted = self
                     .state
                     .cvars
-                    .get_str("nextmap")
-                    .is_some_and(|v| !v.trim().is_empty())
-                    || !self.state.config.map_rotation.is_empty();
-                if has_next {
-                    let out = self.execute_console_command("nextmap", now);
-                    tracing::info!(output = %out.trim(), "territory intermission over: nextmap");
+                    .get_str("g_intermissionVotedMap")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                if let Some(map) = voted {
+                    let _ = self.state.cvars.force_set("g_intermissionVotedMap", "");
+                    let out = self.execute_console_command(&format!("map {map}"), now);
+                    tracing::info!(
+                        map = %map,
+                        output = %out.trim(),
+                        "territory intermission over: voted map"
+                    );
+                }
+                if self.territory_intermission {
+                    // g_main.c:ExitLevel: `vstr nextmap` (the server's `nextmap` runs the cvar,
+                    // else the configured map rotation); `map_restart 0` (back to warmup) when
+                    // that loads no map, as `CheckExitRules` does after a failed `ExitLevel`.
+                    let has_next = self
+                        .state
+                        .cvars
+                        .get_str("nextmap")
+                        .is_some_and(|v| !v.trim().is_empty())
+                        || !self.state.config.map_rotation.is_empty();
+                    if has_next {
+                        let out = self.execute_console_command("nextmap", now);
+                        tracing::info!(output = %out.trim(), "territory intermission over: nextmap");
+                    }
                 }
                 if self.territory_intermission {
                     let _ = self.execute_console_command("map_restart 0", now);

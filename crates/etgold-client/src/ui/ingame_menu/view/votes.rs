@@ -118,8 +118,11 @@ pub(super) fn render_vote_map_page(
                 *close = true;
             }
             let campaign = menu.selected_campaign.clone();
-            if vote_button(ui, "Vote Campaign", map_ok && campaign.is_some())
-                && let Some(c) = campaign
+            if vote_button(
+                ui,
+                "Vote Campaign",
+                vote_menu::campaign_vote_allowed(disabled, campaign.is_some(), live.is_native),
+            ) && let Some(c) = campaign
             {
                 send.push(callvote_command("campaign", Some(c.as_str())));
                 *close = true;
@@ -213,7 +216,10 @@ pub(super) fn render_vote_players_page(
     ui.add_space(6.0);
     et_subwindow(ui, "VOTE", |ui| {
         ui.horizontal_wrapped(|ui| {
-            for (label, vote, flag) in PLAYER_VOTES {
+            for (label, vote, flag) in PLAYER_VOTES
+                .iter()
+                .filter(|(_, _, flag)| vote_menu::show_player_vote(*flag, live.is_native))
+            {
                 let ok = target.is_some() && vote_menu::vote_allowed(disabled, *flag);
                 if vote_button(ui, label, ok)
                     && let Some(t) = &target
@@ -225,27 +231,29 @@ pub(super) fn render_vote_players_page(
         });
     });
 
-    ui.add_space(6.0);
-    et_subwindow(ui, "REFEREE", |ui| {
-        ui.horizontal_wrapped(|ui| {
-            for (label, cmd) in PLAYER_REF_ACTIONS {
-                if vote_button(ui, label, target.is_some())
+    if vote_menu::show_referee_ui(live.is_native) {
+        ui.add_space(6.0);
+        et_subwindow(ui, "REFEREE", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (label, cmd) in PLAYER_REF_ACTIONS {
+                    if vote_button(ui, label, target.is_some())
+                        && let Some(t) = &target
+                    {
+                        send.push(ref_command(cmd, &[t.as_str()]));
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label("Warn reason:");
+                ui.add(egui::TextEdit::singleline(&mut menu.warn_reason).desired_width(200.0));
+                if vote_button(ui, "Warn", target.is_some())
                     && let Some(t) = &target
                 {
-                    send.push(ref_command(cmd, &[t.as_str()]));
+                    send.push(ref_command("warn", &[t.as_str(), menu.warn_reason.trim()]));
+                    menu.warn_reason.clear();
                 }
-            }
+            });
         });
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.label("Warn reason:");
-            ui.add(egui::TextEdit::singleline(&mut menu.warn_reason).desired_width(200.0));
-            if vote_button(ui, "Warn", target.is_some())
-                && let Some(t) = &target
-            {
-                send.push(ref_command("warn", &[t.as_str(), menu.warn_reason.trim()]));
-                menu.warn_reason.clear();
-            }
-        });
-    });
+    }
 }

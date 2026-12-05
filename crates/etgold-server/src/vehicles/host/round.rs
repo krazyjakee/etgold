@@ -25,6 +25,7 @@
 //! Without a cvar system (unit-test bridges) it never parses and the round flow stays inert.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 
 use etgold_cvar::CvarFlags;
 use etgold_net::CS_TERRITORY_META;
@@ -69,6 +70,31 @@ const EXIT_LEVEL_GRACE_MS: i32 = 1_000;
 const EXIT_LEVEL_RETRY_MS: i32 = 5_000;
 /// Most `egw_win_objectives` entries.
 const MAX_WIN_OBJECTIVES: usize = 64;
+/// `EF_READY` (`playerState_t::eFlags`): client is ready to advance from intermission.
+const EF_READY: i32 = 0x0000_0008;
+/// `EF_VOTED` (`playerState_t::eFlags`): client cast a post-match map vote this intermission.
+const EF_VOTED: i32 = 0x0000_4000;
+/// Maximum candidate maps advertised in `immaplist`.
+const MAX_MAP_VOTE_CANDIDATES: usize = 32;
+/// Maximum recent maps retained in session map history for `last_played` / `times_played`.
+const MAX_MAP_HISTORY: usize = 64;
+/// Reliable server command byte cap for `immaplist` (safely under `MAX_STRING_CHARS = 1024`).
+const MAX_IMMAPLIST_CMD_BYTES: usize = 950;
+
+/// Classic-only commands that do not exist on ETGold Native servers (#195): handled as clean
+/// no-ops with an informative print instead of silently disappearing.
+const UNSUPPORTED_NATIVE_COMMANDS: &[&str] = &[
+    "ref",
+    "specinvite",
+    "specuninvite",
+    "speclock",
+    "specunlock",
+    "mvadd",
+    "mvall",
+    "mvallies",
+    "mvaxis",
+    "mvnone",
+];
 
 /// Commands `G_commandCheck` refuses during intermission (`CMD_USAGE_NO_INTERMISSION`), plus the
 /// Native host's own `tapout` / `limbo` / `seat` / `resupply` gameplay commands.
@@ -136,6 +162,19 @@ pub(in crate::vehicles) struct RoundMapRules {
     pub intermission_point: Option<(Vec3, Vec3)>,
 }
 
+/// Post-match map vote state (`immaplist`, `mapvote` / `immapvote`, `imvotetally`, #193).
+#[derive(Debug, Default)]
+pub(in crate::vehicles) struct IntermissionMapVote {
+    /// Candidate map stems offered this intermission (`id` = index `0..candidates.len()`).
+    pub candidates: Vec<String>,
+    /// Active per-client votes (`client_num -> candidate index`).
+    pub votes: HashMap<i32, usize>,
+    /// Clients that have already received `immaplist` for this intermission.
+    pub sent_list_to: HashSet<i32>,
+    /// Last broadcast tally `(voters, eligible_humans, counts)` to avoid duplicate sends.
+    pub last_tally: Option<(usize, usize, Vec<usize>)>,
+}
+
 /// Round flow state (`level.warmupTime`, `level.intermissiontime`, `pers.ready`, sessions).
 #[derive(Debug, Default)]
 pub(in crate::vehicles) struct RoundState {
@@ -165,6 +204,10 @@ pub(in crate::vehicles) struct RoundState {
     pub preserve_sessions_next_restart: bool,
     /// Spectator / limbo follow state (`host/follow.rs`).
     pub follow: HashMap<i32, FollowState>,
+    /// Post-match map vote candidates and ballots for the active intermission (#193).
+    pub map_vote: IntermissionMapVote,
+    /// Ordered history of maps played on this host (oldest first) for `immaplist` metadata.
+    pub map_history: Vec<String>,
     /// Authored map rules.
     pub map: RoundMapRules,
 }
@@ -478,6 +521,158 @@ fn objective_round_winner(
     winner
 }
 
+/// Validate and normalize a map stem for `immaplist` / `map <winner>`, rejecting path traversal,
+/// whitespace, quotes, or command separators.
+fn sanitize_map_candidate(raw: &str) -> Option<String> {
+    let normalized = raw.trim().replace('\\', "/").to_ascii_lowercase();
+    let stripped = normalized.strip_prefix("maps/").unwrap_or(&normalized);
+    let stem = stripped
+        .strip_suffix(".egw")
+        .or_else(|| stripped.strip_suffix(".bsp"))
+        .unwrap_or(stripped);
+    if stem.is_empty()
+        || stem.len() > 64
+        || stem.contains("..")
+        || !stem
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
+        return None;
+    }
+    Some(stem.to_owned())
+}
+
+/// Parse ET:Legacy `g_excludedMaps` (`:map1:map2:` or space/comma/semicolon separated).
+fn parse_excluded_maps(raw: &str) -> HashSet<String> {
+    raw.split([':', ' ', ',', ';', '\t', '\r', '\n'])
+        .filter_map(sanitize_map_candidate)
+        .collect()
+}
+
+/// Discover post-match map vote candidates: prefers configured `sv_mapRotation` (preserving order),
+/// falling back to VFS map listings (`maps/*.egw` + `maps/*.bsp`, sorted) and filtering
+/// `g_excludedMaps`.
+fn collect_map_vote_candidates(
+    rotation_cvar: &str,
+    egw_files: &[String],
+    bsp_files: &[String],
+    excluded_cvar: &str,
+) -> Vec<String> {
+    let excluded = parse_excluded_maps(excluded_cvar);
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for token in rotation_cvar.split([' ', ',', ';', '\t', '\r', '\n']) {
+        if let Some(stem) = sanitize_map_candidate(token)
+            && !excluded.contains(&stem)
+            && seen.insert(stem.clone())
+        {
+            out.push(stem);
+            if out.len() >= MAX_MAP_VOTE_CANDIDATES {
+                return out;
+            }
+        }
+    }
+    if !out.is_empty() {
+        return out;
+    }
+    for file in egw_files.iter().chain(bsp_files.iter()) {
+        if let Some(stem) = sanitize_map_candidate(file)
+            && !excluded.contains(&stem)
+            && seen.insert(stem.clone())
+        {
+            out.push(stem);
+        }
+    }
+    out.sort();
+    out.truncate(MAX_MAP_VOTE_CANDIDATES);
+    out
+}
+
+/// `(last_played, times_played)` for `map` from `history` (`0` = never played, `1` = most recent).
+fn map_history_stats(map: &str, history: &[String]) -> (i32, i32) {
+    let times = history
+        .iter()
+        .filter(|m| m.eq_ignore_ascii_case(map))
+        .count();
+    let last = history
+        .iter()
+        .rev()
+        .position(|m| m.eq_ignore_ascii_case(map))
+        .map_or(0, |pos| pos.saturating_add(1));
+    (
+        i32::try_from(last).unwrap_or(i32::MAX),
+        i32::try_from(times).unwrap_or(i32::MAX),
+    )
+}
+
+/// Format `immaplist 0 (<bsp> <id> <last> <times>)*` matching client `parse_immaplist`, capping to
+/// stay under the reliable command size limit and returning `(command, included_count)`.
+fn build_immaplist_command(candidates: &[String], history: &[String]) -> (String, usize) {
+    let mut out = String::from("immaplist 0");
+    let mut included = 0usize;
+    for (idx, bsp) in candidates.iter().enumerate() {
+        let (last_played, times_played) = map_history_stats(bsp, history);
+        let entry = format!(" {bsp} {idx} {last_played} {times_played}");
+        if out.len() + entry.len() > MAX_IMMAPLIST_CMD_BYTES {
+            break;
+        }
+        out.push_str(&entry);
+        included += 1;
+    }
+    (out, included)
+}
+
+/// Format `immaphistory <candidate_idx...>` for client map popularity graphs.
+fn build_immaphistory_command(candidates: &[String], history: &[String]) -> String {
+    let mut out = String::from("immaphistory");
+    for map in history.iter().rev().take(32).rev() {
+        if let Some(idx) = candidates.iter().position(|c| c.eq_ignore_ascii_case(map)) {
+            let _ = write!(out, " {idx}");
+        }
+    }
+    out
+}
+
+/// Per-candidate vote counts indexed `0..num_candidates`.
+fn tally_map_votes(num_candidates: usize, votes: &HashMap<i32, usize>) -> Vec<usize> {
+    let mut counts = vec![0usize; num_candidates];
+    for &idx in votes.values() {
+        if let Some(slot) = counts.get_mut(idx) {
+            *slot += 1;
+        }
+    }
+    counts
+}
+
+/// Format `imvotetally <voters> <players> <minage> <c0> <c1> ...` matching client
+/// `parse_imvotetally`.
+fn build_imvotetally_command(voters: usize, eligible_players: usize, counts: &[usize]) -> String {
+    let players = eligible_players.max(voters);
+    let mut out = format!("imvotetally {voters} {players} 0");
+    for &c in counts {
+        let _ = write!(out, " {c}");
+    }
+    out
+}
+
+/// Pick the winning voted map, or `None` when no votes were cast (caller falls back to `nextmap`).
+/// Ties break deterministically in favor of the lowest candidate index.
+fn winning_map_vote<'a>(candidates: &'a [String], votes: &HashMap<i32, usize>) -> Option<&'a str> {
+    if candidates.is_empty() || votes.is_empty() {
+        return None;
+    }
+    let counts = tally_map_votes(candidates.len(), votes);
+    let mut best_idx = None;
+    let mut best_count = 0usize;
+    for (idx, &count) in counts.iter().enumerate() {
+        if count > best_count {
+            best_count = count;
+            best_idx = Some(idx);
+        }
+    }
+    best_idx.and_then(|idx| candidates.get(idx).map(String::as_str))
+}
+
 impl NativeVehicleGameHost {
     /// `G_InitGame` part of the round flow: register the cvars, read the map rules, pick the
     /// game state (`SV_Map_f` resets it so a fresh map starts in `GS_WARMUP`; a `map_restart`
@@ -500,12 +695,25 @@ impl NativeVehicleGameHost {
             ("g_intermissionReadyPercent", "100", 0),
             ("g_teamForceBalance", "0", archive),
             ("team_maxplayers", "0", 0),
+            ("g_excludedMaps", "", archive),
+            ("g_intermissionVotedMap", "", 0),
         ] {
             let _ = engine.cvar_register(name, default, flags);
         }
+        engine.cvar_set("g_intermissionVotedMap", "");
+        self.votes.init_native_vote_cvars(engine);
         let sessions = std::mem::take(&mut self.round.sessions);
+        let mut map_history = std::mem::take(&mut self.round.map_history);
+        if !restart && let Some(cur) = sanitize_map_candidate(&engine.cvar_string("mapname")) {
+            map_history.push(cur);
+            if map_history.len() > MAX_MAP_HISTORY {
+                let excess = map_history.len() - MAX_MAP_HISTORY;
+                map_history.drain(..excess);
+            }
+        }
         self.round = RoundState {
             sessions,
+            map_history,
             map: parse_round_map_rules(entity_string),
             ..RoundState::default()
         };
@@ -542,6 +750,8 @@ impl NativeVehicleGameHost {
         self.round.ready.remove(&client_num);
         self.round.frozen.remove(&client_num);
         self.round.follow.remove(&client_num);
+        self.round.map_vote.votes.remove(&client_num);
+        self.round.map_vote.sent_list_to.remove(&client_num);
     }
 
     /// `ClientDisconnect`: drop the session; followers re-target in `follow_end_frame`.
@@ -579,12 +789,127 @@ impl NativeVehicleGameHost {
             // `G_LogExit` -> `G_MakeUnready`: `imready` starts from scratch.
             self.round.ready.clear();
             self.enter_intermission_stats(engine);
+            self.begin_intermission_map_vote(engine);
         }
+        self.votes.sync_native_vote_flags(engine);
         self.move_clients_to_intermission(engine.collision_world());
+        self.sync_intermission_map_vote(engine);
         if !territory_active(engine) {
             self.check_intermission_exit(now, engine);
         }
         true
+    }
+
+    /// Eligible human voters for post-match map voting (all connected non-bot clients).
+    fn map_vote_eligible_humans(&self) -> usize {
+        self.players
+            .keys()
+            .filter(|&&cid| !self.votes.is_bot_client(cid))
+            .count()
+    }
+
+    /// Initialize post-match map vote candidates and broadcast `immaplist` + initial `imvotetally`
+    /// when intermission begins.
+    fn begin_intermission_map_vote(&mut self, engine: &mut dyn GameEngineBridge) {
+        let rotation = engine.cvar_string("sv_mapRotation");
+        let excluded = engine.cvar_string("g_excludedMaps");
+        let (egw_files, bsp_files) = if rotation.trim().is_empty() {
+            (
+                engine.fs_get_file_list("maps", "egw"),
+                engine.fs_get_file_list("maps", "bsp"),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let mut candidates =
+            collect_map_vote_candidates(&rotation, &egw_files, &bsp_files, &excluded);
+        self.round.map_vote = IntermissionMapVote::default();
+        engine.cvar_set("g_intermissionVotedMap", "");
+        if candidates.is_empty() {
+            return;
+        }
+        let (immaplist_cmd, included) =
+            build_immaplist_command(&candidates, &self.round.map_history);
+        candidates.truncate(included);
+        if candidates.is_empty() {
+            return;
+        }
+        self.round.map_vote.candidates = candidates;
+        engine.send_server_command(-1, &immaplist_cmd);
+        let ids: Vec<i32> = self.players.keys().copied().collect();
+        self.round.map_vote.sent_list_to.extend(ids);
+        self.broadcast_intermission_map_vote_tally(engine);
+    }
+
+    /// Format `immaplist` for the active intermission candidates.
+    fn format_immaplist(&self) -> String {
+        build_immaplist_command(&self.round.map_vote.candidates, &self.round.map_history).0
+    }
+
+    /// Current per-candidate vote counts for the active intermission.
+    fn map_vote_counts(&self) -> Vec<usize> {
+        tally_map_votes(
+            self.round.map_vote.candidates.len(),
+            &self.round.map_vote.votes,
+        )
+    }
+
+    /// Format `immaphistory` for the active intermission candidates.
+    fn format_immaphistory(&self) -> String {
+        build_immaphistory_command(&self.round.map_vote.candidates, &self.round.map_history)
+    }
+
+    /// Deliver `immaplist` / `imvotetally` to clients joining mid-intermission and re-broadcast
+    /// `imvotetally` if the tally or eligible voter count changed (e.g. after a disconnect).
+    fn sync_intermission_map_vote(&mut self, engine: &mut dyn GameEngineBridge) {
+        if self.round.map_vote.candidates.is_empty() {
+            return;
+        }
+        let mut pending_clients: Vec<i32> = self
+            .players
+            .keys()
+            .copied()
+            .filter(|cid| !self.round.map_vote.sent_list_to.contains(cid))
+            .collect();
+        if !pending_clients.is_empty() {
+            pending_clients.sort_unstable();
+            let immaplist_cmd = self.format_immaplist();
+            let counts = self.map_vote_counts();
+            let voters = self.round.map_vote.votes.len();
+            let eligible = self.map_vote_eligible_humans();
+            let tally_cmd = build_imvotetally_command(voters, eligible, &counts);
+            for cid in pending_clients {
+                engine.send_server_command(cid, &immaplist_cmd);
+                engine.send_server_command(cid, &tally_cmd);
+                self.round.map_vote.sent_list_to.insert(cid);
+            }
+        }
+        let counts = self.map_vote_counts();
+        let key = (
+            self.round.map_vote.votes.len(),
+            self.map_vote_eligible_humans(),
+            counts,
+        );
+        if self.round.map_vote.last_tally.as_ref() != Some(&key) {
+            self.broadcast_intermission_map_vote_tally(engine);
+        }
+    }
+
+    /// Broadcast `imvotetally` to all clients and mirror the current winning map to
+    /// `g_intermissionVotedMap`.
+    fn broadcast_intermission_map_vote_tally(&mut self, engine: &mut dyn GameEngineBridge) {
+        if self.round.map_vote.candidates.is_empty() {
+            return;
+        }
+        let counts = self.map_vote_counts();
+        let voters = self.round.map_vote.votes.len();
+        let eligible = self.map_vote_eligible_humans();
+        let cmd = build_imvotetally_command(voters, eligible, &counts);
+        self.round.map_vote.last_tally = Some((voters, eligible, counts));
+        engine.send_server_command(-1, &cmd);
+        let winner = winning_map_vote(&self.round.map_vote.candidates, &self.round.map_vote.votes)
+            .unwrap_or("");
+        engine.cvar_set("g_intermissionVotedMap", winner);
     }
 
     /// g_main.c:BeginIntermission.
@@ -662,17 +987,27 @@ impl NativeVehicleGameHost {
         let secs = cvar_int(engine, "g_intermissionTime", 60);
         let percent = cvar_float(engine, "g_intermissionReadyPercent", 100.0);
         if intermission_exit_due(now, start, secs, self.players.len(), voters, ready, percent) {
-            // `ExitLevel`: `vstr nextmap`. The server's `nextmap` runs the cvar, else the
-            // configured map rotation.
-            tracing::info!("intermission over: loading the next map");
-            engine.send_console_command(EXEC_APPEND, "nextmap");
+            if let Some(winner) =
+                winning_map_vote(&self.round.map_vote.candidates, &self.round.map_vote.votes)
+            {
+                let winner = winner.to_owned();
+                tracing::info!(map = %winner, "intermission over: loading voted map");
+                engine.send_console_command(EXEC_APPEND, &format!("map {winner}"));
+            } else {
+                // `ExitLevel`: `vstr nextmap`. The server's `nextmap` runs the cvar, else the
+                // configured map rotation.
+                tracing::info!("intermission over: loading the next map");
+                engine.send_console_command(EXEC_APPEND, "nextmap");
+            }
             self.round.exit_level_ms = Some(now);
         }
     }
 
-    /// End of `run_frame`: follow-cam upkeep, then `CheckWolfMP` (warmup) or `CheckExitRules`.
+    /// End of `run_frame`: follow-cam upkeep, `voteFlags` sync, then `CheckWolfMP` (warmup) or
+    /// `CheckExitRules`.
     pub(super) fn round_frame(&mut self, now: i32, engine: &mut dyn GameEngineBridge) {
         self.follow_end_frame(engine.collision_world());
+        self.votes.sync_native_vote_flags(engine);
         let Some(gamestate) = read_gamestate(engine) else {
             return;
         };
@@ -831,6 +1166,13 @@ impl NativeVehicleGameHost {
         engine: &mut dyn GameEngineBridge,
     ) -> bool {
         let cmd = engine.argv(0).to_ascii_lowercase();
+        if let Some(name) = UNSUPPORTED_NATIVE_COMMANDS.iter().find(|c| **c == cmd) {
+            engine.send_server_command(
+                client_num,
+                &format!("print \"^3{name}^7 is not supported on Native servers.\n\""),
+            );
+            return true;
+        }
         if self.round.in_intermission
             && let Some(name) = NO_INTERMISSION_COMMANDS.iter().find(|c| **c == cmd)
         {
@@ -847,11 +1189,39 @@ impl NativeVehicleGameHost {
                 // `Cmd_IntermissionReady_f` (`CMD_USAGE_INTERMISSION_ONLY`).
                 if self.round.in_intermission {
                     self.round.ready.insert(client_num);
+                    if let Some(p) = self.players.get_mut(&client_num) {
+                        p.wire_ps.e_flags |= EF_READY;
+                    }
                 } else {
                     engine.send_server_command(
                         client_num,
                         "print \"^3imready^7 not allowed outside intermission.\n\"",
                     );
+                }
+            }
+            "mapvote" | "immapvote" => self.cmd_map_vote(client_num, &cmd, engine),
+            "immaplist" => {
+                if self.round.in_intermission && !self.round.map_vote.candidates.is_empty() {
+                    let reply = self.format_immaplist();
+                    engine.send_server_command(client_num, &reply);
+                    self.round.map_vote.sent_list_to.insert(client_num);
+                }
+            }
+            "imvotetally" => {
+                if self.round.in_intermission && !self.round.map_vote.candidates.is_empty() {
+                    let counts = self.map_vote_counts();
+                    let reply = build_imvotetally_command(
+                        self.round.map_vote.votes.len(),
+                        self.map_vote_eligible_humans(),
+                        &counts,
+                    );
+                    engine.send_server_command(client_num, &reply);
+                }
+            }
+            "immaphistory" => {
+                if self.round.in_intermission && !self.round.map_vote.candidates.is_empty() {
+                    let reply = self.format_immaphistory();
+                    engine.send_server_command(client_num, &reply);
                 }
             }
             "follow" => self.cmd_follow(client_num, engine),
@@ -861,6 +1231,40 @@ impl NativeVehicleGameHost {
             _ => return false,
         }
         true
+    }
+
+    /// Handle client `mapvote <index>` / `immapvote <index>` during intermission (#193).
+    fn cmd_map_vote(&mut self, client_num: i32, cmd: &str, engine: &mut dyn GameEngineBridge) {
+        if !self.round.in_intermission {
+            engine.send_server_command(
+                client_num,
+                &format!("print \"^3{cmd}^7 not allowed outside intermission.\n\""),
+            );
+            return;
+        }
+        if self.votes.is_bot_client(client_num) || !self.players.contains_key(&client_num) {
+            return;
+        }
+        if self.round.map_vote.candidates.is_empty() {
+            engine.send_server_command(client_num, "cpm \"Map voting is not active.\"");
+            return;
+        }
+        let parsed = if engine.argc() >= 2 {
+            engine.argv(1).trim().parse::<usize>().ok()
+        } else {
+            None
+        };
+        let Some(idx) = parsed.filter(|&i| i < self.round.map_vote.candidates.len()) else {
+            engine.send_server_command(client_num, "cpm \"Invalid map vote selection.\"");
+            return;
+        };
+        let changed = self.round.map_vote.votes.insert(client_num, idx) != Some(idx);
+        if let Some(p) = self.players.get_mut(&client_num) {
+            p.wire_ps.e_flags |= EF_VOTED;
+        }
+        if changed {
+            self.broadcast_intermission_map_vote_tally(engine);
+        }
     }
 
     /// g_cmds_ext.c:G_ready_cmd.
@@ -1144,5 +1548,339 @@ mod tests {
         );
         let none = parse_round_map_rules("{\n\"classname\" \"worldspawn\"\n}\n");
         assert_eq!(none, RoundMapRules::default());
+    }
+
+    #[test]
+    fn map_vote_candidate_discovery_rotation_fallback_and_exclusions() {
+        // Configured `sv_mapRotation` preserves order, sanitizes paths/extensions, deduplicates,
+        // and honors `g_excludedMaps`.
+        let rot = collect_map_vote_candidates(
+            "maps/Iron_Valley.egw, desert_outpost, ../evil, iron_valley, alpine.bsp",
+            &["ignored.egw".to_owned()],
+            &["ignored.bsp".to_owned()],
+            ":desert_outpost:",
+        );
+        assert_eq!(rot, vec!["iron_valley", "alpine"]);
+
+        // Empty `sv_mapRotation` falls back to sorted, deduplicated VFS `.egw` + `.bsp` listings.
+        let vfs = collect_map_vote_candidates(
+            "",
+            &["iron_valley.egw".to_owned(), "alpine.egw".to_owned()],
+            &["iron_valley.bsp".to_owned(), "oasis.bsp".to_owned()],
+            "oasis",
+        );
+        assert_eq!(vfs, vec!["alpine", "iron_valley"]);
+    }
+
+    #[test]
+    fn immaplist_imvotetally_wire_format_and_winning_map_tiebreak() {
+        let candidates = vec![
+            "iron_valley".to_owned(),
+            "desert_outpost".to_owned(),
+            "alpine".to_owned(),
+        ];
+        let history = vec![
+            "desert_outpost".to_owned(),
+            "iron_valley".to_owned(),
+            "desert_outpost".to_owned(),
+        ];
+        let (list_cmd, included) = build_immaplist_command(&candidates, &history);
+        assert_eq!(included, 3);
+        // `immaplist <multi> (<bsp> <id> <last> <times>)*`:
+        // desert_outpost was played 1 map ago (twice); iron_valley 2 maps ago (once); alpine never.
+        assert_eq!(
+            list_cmd,
+            "immaplist 0 iron_valley 0 2 1 desert_outpost 1 1 2 alpine 2 0 0"
+        );
+
+        let mut votes = HashMap::new();
+        assert_eq!(winning_map_vote(&candidates, &votes), None);
+
+        votes.insert(0, 1);
+        votes.insert(1, 2);
+        // Tie between index 1 and 2 breaks deterministically to lowest index (1 = desert_outpost).
+        assert_eq!(winning_map_vote(&candidates, &votes), Some("desert_outpost"));
+
+        votes.insert(2, 2);
+        // Index 2 now leads 2-1 -> alpine wins.
+        assert_eq!(winning_map_vote(&candidates, &votes), Some("alpine"));
+        let counts = tally_map_votes(candidates.len(), &votes);
+        assert_eq!(counts, vec![0, 1, 2]);
+        assert_eq!(
+            build_imvotetally_command(votes.len(), 4, &counts),
+            "imvotetally 3 4 0 0 1 2"
+        );
+    }
+
+    struct MockRoundBridge {
+        argv: Vec<String>,
+        cvars: HashMap<String, String>,
+        configstrings: HashMap<u16, String>,
+        egw_files: Vec<String>,
+        bsp_files: Vec<String>,
+        console_cmds: Vec<String>,
+        server_cmds: Vec<(i32, String)>,
+        world: etgold_physics::IbspCollisionWorld,
+    }
+
+    impl MockRoundBridge {
+        fn new() -> Self {
+            Self {
+                argv: Vec::new(),
+                cvars: HashMap::new(),
+                configstrings: HashMap::new(),
+                egw_files: Vec::new(),
+                bsp_files: Vec::new(),
+                console_cmds: Vec::new(),
+                server_cmds: Vec::new(),
+                world: etgold_physics::IbspCollisionWorld::empty(),
+            }
+        }
+
+        fn set_cmd(&mut self, tokens: &[&str]) {
+            self.argv = tokens.iter().map(|s| (*s).to_owned()).collect();
+        }
+    }
+
+    impl GameEngineBridge for MockRoundBridge {
+        fn print(&mut self, _text: &str) {}
+        fn error(&mut self, _text: &str) {}
+        fn milliseconds(&self) -> i32 {
+            1000
+        }
+        fn cvar_register(
+            &mut self,
+            name: &str,
+            default_value: &str,
+            _flags: u32,
+        ) -> (i32, i32, f32, i32, String) {
+            let val = self
+                .cvars
+                .entry(name.to_ascii_lowercase())
+                .or_insert_with(|| default_value.to_owned())
+                .clone();
+            (1, 0, 0.0, 0, val)
+        }
+        fn cvar_update(&self, _handle: i32) -> Option<(i32, f32, i32, String)> {
+            None
+        }
+        fn cvar_set(&mut self, name: &str, value: &str) {
+            self.cvars
+                .insert(name.to_ascii_lowercase(), value.to_owned());
+        }
+        fn cvar_integer(&self, name: &str) -> i32 {
+            self.cvar_string(name).trim().parse::<i32>().unwrap_or(0)
+        }
+        fn cvar_string(&self, name: &str) -> String {
+            self.cvars
+                .get(&name.to_ascii_lowercase())
+                .cloned()
+                .unwrap_or_default()
+        }
+        fn argc(&self) -> usize {
+            self.argv.len()
+        }
+        fn argv(&self, index: usize) -> String {
+            self.argv.get(index).cloned().unwrap_or_default()
+        }
+        fn send_console_command(&mut self, _exec_when: i32, text: &str) {
+            self.console_cmds.push(text.to_owned());
+        }
+        fn drop_client(&mut self, _client_num: i32, _reason: &str) {}
+        fn send_server_command(&mut self, client_num: i32, text: &str) {
+            self.server_cmds.push((client_num, text.to_owned()));
+        }
+        fn set_configstring(&mut self, index: u16, value: &str) {
+            if value.is_empty() {
+                self.configstrings.remove(&index);
+            } else {
+                self.configstrings.insert(index, value.to_owned());
+            }
+        }
+        fn get_configstring(&self, index: u16) -> String {
+            self.configstrings.get(&index).cloned().unwrap_or_default()
+        }
+        fn get_userinfo(&self, _client_num: i32) -> String {
+            String::new()
+        }
+        fn set_userinfo(&mut self, _client_num: i32, _value: &str) {}
+        fn get_serverinfo(&self) -> String {
+            String::new()
+        }
+        fn trace(
+            &self,
+            _start: Vec3,
+            _end: Vec3,
+            _mins: Vec3,
+            _maxs: Vec3,
+            _pass_entity_num: i32,
+            _content_mask: u32,
+            _capsule: bool,
+        ) -> etgold_physics::TraceResult {
+            etgold_physics::TraceResult::default()
+        }
+        fn point_contents(&self, _point: Vec3, _pass_entity_num: i32) -> u32 {
+            0
+        }
+        fn in_pvs(&self, _p1: Vec3, _p2: Vec3) -> bool {
+            true
+        }
+        fn in_pvs_ignore_portals(&self, _p1: Vec3, _p2: Vec3) -> bool {
+            true
+        }
+        fn adjust_area_portal_state(&mut self, _area1: i32, _area2: i32, _open: bool) {}
+        fn areas_connected(&self, _area1: i32, _area2: i32) -> bool {
+            true
+        }
+        fn entities_in_box(&self, _mins: Vec3, _maxs: Vec3, _max_count: usize) -> Vec<i32> {
+            Vec::new()
+        }
+        fn get_usercmd(&self, _client_num: i32) -> etgold_net::UserCmd {
+            etgold_net::UserCmd::default()
+        }
+        fn next_entity_token(&mut self) -> Option<String> {
+            None
+        }
+        fn fs_get_file_list(&self, dir: &str, ext: &str) -> Vec<String> {
+            if dir.eq_ignore_ascii_case("maps") && ext.eq_ignore_ascii_case("egw") {
+                self.egw_files.clone()
+            } else if dir.eq_ignore_ascii_case("maps") && ext.eq_ignore_ascii_case("bsp") {
+                self.bsp_files.clone()
+            } else {
+                Vec::new()
+            }
+        }
+        fn fs_open_read(&mut self, _path: &str) -> Option<(i32, i32)> {
+            None
+        }
+        fn fs_open_write(&mut self, _path: &str, _append: bool, _sync: bool) -> Option<i32> {
+            None
+        }
+        fn fs_read(&mut self, _handle: i32, _len: usize) -> Vec<u8> {
+            Vec::new()
+        }
+        fn fs_write(&mut self, _handle: i32, _data: &[u8]) -> usize {
+            0
+        }
+        fn fs_rename(&mut self, _from: &str, _to: &str) -> bool {
+            false
+        }
+        fn fs_seek(&mut self, _handle: i32, _offset: i64, _origin: i32) -> i32 {
+            -1
+        }
+        fn fs_tell(&mut self, _handle: i32) -> i32 {
+            -1
+        }
+        fn fs_close(&mut self, _handle: i32) {}
+        fn set_brush_model(
+            &mut self,
+            _entity_num: i32,
+            _model_name: &str,
+        ) -> Option<(i32, Vec3, Vec3)> {
+            None
+        }
+        fn link_entity(&mut self, _entity: etgold_physics::LinkedEntity) {}
+        fn unlink_entity(&mut self, _entity_num: i32) {}
+        fn collision_world(&self) -> &dyn CollisionWorld {
+            &self.world
+        }
+        fn fatal_error(&self) -> Option<&str> {
+            None
+        }
+    }
+
+    #[test]
+    fn intermission_map_vote_broadcasts_list_tallies_and_rotates_to_winner() {
+        use crate::game_abi::GameHost;
+
+        let mut host = NativeVehicleGameHost::new();
+        let mut bridge = MockRoundBridge::new();
+        bridge.cvar_set("gamestate", &GS_PLAYING.to_string());
+        bridge.cvar_set("mapname", "iron_valley");
+        bridge.cvar_set("sv_mapRotation", "iron_valley desert_outpost alpine");
+        bridge.cvar_set("g_intermissionTime", "30");
+        host.init(1_000, 7, true, &mut bridge).unwrap();
+
+        // Connect two humans (slots 0, 1) and one bot (slot 2).
+        for (cid, is_bot) in [(0, false), (1, false), (2, true)] {
+            host.client_connect(cid, true, is_bot, &mut bridge).unwrap();
+            host.client_begin(cid, &mut bridge).unwrap();
+        }
+
+        // `immapvote` outside intermission is rejected.
+        bridge.set_cmd(&["immapvote", "1"]);
+        host.client_command(0, &mut bridge).unwrap();
+        assert!(host.round.map_vote.votes.is_empty());
+
+        // Enter intermission: broadcasts `immaplist` and initial `imvotetally`.
+        let has_bcast = |b: &MockRoundBridge, expected: &str| {
+            b.server_cmds
+                .iter()
+                .any(|(to, cmd)| *to == -1 && cmd == expected)
+        };
+        bridge.server_cmds.clear();
+        host.log_exit("Timelimit hit.", &mut bridge);
+        host.run_frame(2_000, &mut bridge).unwrap();
+        assert!(host.round.in_intermission);
+        assert!(has_bcast(
+            &bridge,
+            "immaplist 0 iron_valley 0 0 0 desert_outpost 1 0 0 alpine 2 0 0",
+        ));
+        assert!(has_bcast(&bridge, "imvotetally 0 2 0 0 0 0"));
+
+        // Bots and out-of-range indices are rejected without changing the tally.
+        bridge.server_cmds.clear();
+        bridge.set_cmd(&["immapvote", "1"]);
+        host.client_command(2, &mut bridge).unwrap();
+        bridge.set_cmd(&["immapvote", "99"]);
+        host.client_command(0, &mut bridge).unwrap();
+        bridge.set_cmd(&["immapvote", "-1"]);
+        host.client_command(0, &mut bridge).unwrap();
+        assert!(host.round.map_vote.votes.is_empty());
+        let any_tally = bridge
+            .server_cmds
+            .iter()
+            .any(|(_, cmd)| cmd.starts_with("imvotetally"));
+        assert!(!any_tally);
+
+        // Human 0 votes via `immapvote 1`, human 1 votes via `mapvote 1` (client UI wire cmd).
+        bridge.set_cmd(&["immapvote", "1"]);
+        host.client_command(0, &mut bridge).unwrap();
+        assert!(has_bcast(&bridge, "imvotetally 1 2 0 0 1 0"));
+        assert_ne!(host.client_player_state(0).e_flags & EF_VOTED, 0);
+
+        bridge.server_cmds.clear();
+        bridge.set_cmd(&["mapvote", "1"]);
+        host.client_command(1, &mut bridge).unwrap();
+        assert!(has_bcast(&bridge, "imvotetally 2 2 0 0 2 0"));
+        assert_eq!(
+            bridge.cvar_string("g_intermissionVotedMap"),
+            "desert_outpost"
+        );
+
+        // Intermission expires -> server rotates to the winning voted map!
+        bridge.console_cmds.clear();
+        host.run_frame(32_000, &mut bridge).unwrap();
+        assert_eq!(bridge.console_cmds, vec!["map desert_outpost".to_owned()]);
+    }
+
+    #[test]
+    fn intermission_falls_back_to_nextmap_when_no_map_votes_cast() {
+        use crate::game_abi::GameHost;
+
+        let mut host = NativeVehicleGameHost::new();
+        let mut bridge = MockRoundBridge::new();
+        bridge.cvar_set("gamestate", &GS_PLAYING.to_string());
+        bridge.cvar_set("sv_mapRotation", "iron_valley desert_outpost");
+        bridge.cvar_set("g_intermissionTime", "10");
+        host.init(1_000, 7, true, &mut bridge).unwrap();
+        host.client_connect(0, true, false, &mut bridge).unwrap();
+        host.client_begin(0, &mut bridge).unwrap();
+
+        host.log_exit("Timelimit hit.", &mut bridge);
+        host.run_frame(2_000, &mut bridge).unwrap();
+        bridge.console_cmds.clear();
+        host.run_frame(12_000, &mut bridge).unwrap();
+        assert_eq!(bridge.console_cmds, vec!["nextmap".to_owned()]);
     }
 }

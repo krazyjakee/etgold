@@ -261,6 +261,37 @@ pub const fn vote_allowed(disabled: u32, flag: u32) -> bool {
     disabled & flag == 0
 }
 
+/// Whether referee UI sections (`REFEREE` login/actions/player controls) should be shown.
+/// ETGold Native servers do not implement the Classic `ref` protocol (only RCON).
+#[must_use]
+pub const fn show_referee_ui(is_native: bool) -> bool {
+    !is_native
+}
+
+/// Whether a [`PLAYER_VOTES`] entry guarded by `flag` should be shown. Hides Classic-only
+/// referee votes (`CV_SVF_REFEREE`) on ETGold Native servers.
+#[must_use]
+pub const fn show_player_vote(flag: u32, is_native: bool) -> bool {
+    !(is_native && flag == CV_SVF_REFEREE)
+}
+
+/// Whether a [`MISC_VOTES`] entry is allowed under `disabled` (`voteFlags`) and server mode.
+/// On ETGold Native servers, flagless Classic-only votes (such as `startmatch`) are disabled.
+#[must_use]
+pub const fn misc_vote_allowed(option: &VoteOption, disabled: u32, is_native: bool) -> bool {
+    if is_native && option.flag == 0 {
+        return false;
+    }
+    option.allowed(disabled)
+}
+
+/// Whether `Vote Campaign` (`callvote campaign`) is allowed. ETGold Native servers do not
+/// support Classic campaign votes.
+#[must_use]
+pub const fn campaign_vote_allowed(disabled: u32, has_campaign: bool, is_native: bool) -> bool {
+    !is_native && has_campaign && vote_allowed(disabled, CV_SVF_MAP)
+}
+
 impl VoteOption {
     /// Whether this button is shown for the current `CS_SERVERTOGGLES`.
     #[must_use]
@@ -515,5 +546,44 @@ mod tests {
         assert_eq!(sanitize_vote_map_name("../secret"), None);
         assert_eq!(sanitize_vote_map_name("foo bar"), None);
         assert_eq!(sanitize_vote_map_name(""), None);
+    }
+
+    #[test]
+    fn native_server_gating_hides_referee_and_disables_unsupported_votes() {
+        assert!(show_referee_ui(false));
+        assert!(!show_referee_ui(true));
+
+        let classic_player_votes: Vec<&str> = PLAYER_VOTES
+            .iter()
+            .filter(|(_, _, flag)| show_player_vote(*flag, false))
+            .map(|(label, _, _)| *label)
+            .collect();
+        assert!(classic_player_votes.contains(&"Make Referee"));
+        assert!(classic_player_votes.contains(&"Remove Referee"));
+
+        let native_player_votes: Vec<&str> = PLAYER_VOTES
+            .iter()
+            .filter(|(_, _, flag)| show_player_vote(*flag, true))
+            .map(|(label, _, _)| *label)
+            .collect();
+        assert!(native_player_votes.contains(&"Kick"));
+        assert!(!native_player_votes.contains(&"Make Referee"));
+        assert!(!native_player_votes.contains(&"Remove Referee"));
+
+        // Match the Native server's default `voteFlags` (only kick, map, nextmap, maprestart on).
+        let native_supported = CV_SVF_KICK | CV_SVF_MAP | CV_SVF_NEXTMAP | CV_SVF_MAPRESTART;
+        let native_disabled = ((1u32 << 23) - 1) & !native_supported;
+        assert!(
+            MISC_VOTES
+                .iter()
+                .all(|o| !misc_vote_allowed(o, native_disabled, true)),
+            "every misc vote (including flagless startmatch) must be disabled on Native"
+        );
+        assert!(
+            misc_vote_allowed(&MISC_VOTES[0], 0, false),
+            "startmatch stays allowed on Classic"
+        );
+        assert!(campaign_vote_allowed(native_disabled, true, false));
+        assert!(!campaign_vote_allowed(native_disabled, true, true));
     }
 }
