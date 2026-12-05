@@ -1155,12 +1155,14 @@ fn amphibious_drives_on_land_and_floats_propels_in_water() {
 
 #[test]
 fn tank_top_mg_muzzles_sit_at_cupola_barrel_height() {
-    let reg = VehicleDefRegistry::with_builtins();
-    let tank_ids = [
-        VehicleDefId::TANK,
-        reg.id_by_name("allied_tank").expect("allied_tank"),
-        reg.id_by_name("axis_tank").expect("axis_tank"),
-    ];
+    let mut reg = VehicleDefRegistry::with_builtins();
+    let allied_tank = reg
+        .register_from_toml(definition::STOCK_ALLIED_TANK_VEHICLE_TOML)
+        .expect("register allied_tank");
+    let axis_tank = reg
+        .register_from_toml(definition::STOCK_AXIS_TANK_VEHICLE_TOML)
+        .expect("register axis_tank");
+    let tank_ids = [VehicleDefId::TANK, allied_tank, axis_tank];
     for id in tank_ids {
         let spec = reg.get_spec(id).expect("tank spec");
         let state = VehicleMoveState::spawn(VehicleType::Tank, Vec3::ZERO, 0.0, 0);
