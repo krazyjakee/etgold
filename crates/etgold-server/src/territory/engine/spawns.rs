@@ -389,17 +389,11 @@ impl TerritoryEngine {
         let rally_opt = self.active_rally_spawn_for_player(client_num, team, server_time_ms);
         let base = self.team_base_spawns(team);
         let preferred_opt = match selected_spawn {
-            Some(TerritorySpawnChoice::Region(r_idx)) => base
-                .iter()
-                .copied()
-                .find(|opt| {
-                    matches!(
-                        opt.kind,
-                        SpawnOptionKind::RegionSpawn { region_idx } if region_idx == r_idx
-                    )
-                })
-                .or_else(|| base.first().copied())
-                .or(rally_opt),
+            Some(TerritorySpawnChoice::Region(r_idx)) => {
+                pick_region_spawn(base, r_idx, client_num)
+                    .or_else(|| pick_default_base_spawn(base, client_num))
+                    .or(rally_opt)
+            }
             Some(TerritorySpawnChoice::ForwardSpawn(fs_id)) => base
                 .iter()
                 .copied()
@@ -411,10 +405,12 @@ impl TerritoryEngine {
                         } if forward_spawn_id == fs_id
                     )
                 })
-                .or_else(|| base.first().copied())
+                .or_else(|| pick_default_base_spawn(base, client_num))
                 .or(rally_opt),
-            Some(TerritorySpawnChoice::SquadRally) => rally_opt.or_else(|| base.first().copied()),
-            None => base.first().copied().or(rally_opt),
+            Some(TerritorySpawnChoice::SquadRally) => {
+                rally_opt.or_else(|| pick_default_base_spawn(base, client_num))
+            }
+            None => pick_default_base_spawn(base, client_num).or(rally_opt),
         };
         let preferred_spawn = preferred_opt.map(|opt| {
             let is_rally = matches!(opt.kind, SpawnOptionKind::SquadRally { .. });
@@ -507,6 +503,34 @@ impl TerritoryEngine {
                 team,
             });
         }
+    }
+}
+
+fn pick_region_spawn(
+    base: &[SpawnOption],
+    target_region: usize,
+    client_num: i32,
+) -> Option<SpawnOption> {
+    let matches_region = |opt: &&SpawnOption| {
+        matches!(
+            opt.kind,
+            SpawnOptionKind::RegionSpawn { region_idx } if region_idx == target_region
+        )
+    };
+    let count = base.iter().filter(matches_region).count();
+    if count == 0 {
+        return None;
+    }
+    let idx = (client_num.max(0) as usize) % count;
+    base.iter().filter(matches_region).nth(idx).copied()
+}
+
+fn pick_default_base_spawn(base: &[SpawnOption], client_num: i32) -> Option<SpawnOption> {
+    let first = base.first().copied()?;
+    if let SpawnOptionKind::RegionSpawn { region_idx } = first.kind {
+        pick_region_spawn(base, region_idx, client_num).or(Some(first))
+    } else {
+        Some(first)
     }
 }
 

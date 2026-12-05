@@ -840,6 +840,29 @@ impl ClientVehiclePredictor {
         )
     }
 
+    /// Resolve a followed / observed player's seated vehicle from interpolated snapshot state
+    /// without replaying local user commands through `bg_vmove`.
+    pub(crate) fn resolve_observed_seat(
+        &mut self,
+        ps: &PlayerState,
+        snapshot_entities: &[EntityState],
+        rendered_entities: &[InterpolatedEntity],
+        clipmap: &ClipMap,
+        cg_time: i32,
+    ) -> Option<LocalSeatedVehicle> {
+        self.resolve_seat_inner(
+            ps,
+            snapshot_entities,
+            rendered_entities,
+            &[],
+            clipmap,
+            &[],
+            cg_time,
+            None,
+            false,
+        )
+    }
+
     /// [`Self::resolve_local_seat_with_snap_time`] with the frame's dynamic entity colliders
     /// (destructible bridges like `millford_bridge`, other vehicles, inline brush movers) so
     /// client `bg_vmove` collides with the exact same world surfaces as the server.
@@ -854,6 +877,32 @@ impl ClientVehiclePredictor {
         dynamic_colliders: &[DynamicEntityCollider],
         cg_time: i32,
         snap_server_time: Option<i32>,
+    ) -> Option<LocalSeatedVehicle> {
+        self.resolve_seat_inner(
+            ps,
+            snapshot_entities,
+            rendered_entities,
+            unacked_cmds,
+            clipmap,
+            dynamic_colliders,
+            cg_time,
+            snap_server_time,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_seat_inner(
+        &mut self,
+        ps: &PlayerState,
+        snapshot_entities: &[EntityState],
+        rendered_entities: &[InterpolatedEntity],
+        unacked_cmds: &[UserCmd],
+        clipmap: &ClipMap,
+        dynamic_colliders: &[DynamicEntityCollider],
+        cg_time: i32,
+        snap_server_time: Option<i32>,
+        predict_driver: bool,
     ) -> Option<LocalSeatedVehicle> {
         let Some(binding) = decode_player_vehicle_seat(ps) else {
             self.reset();
@@ -883,12 +932,14 @@ impl ClientVehiclePredictor {
                 def_id = def_id.0,
                 seat = binding.seat_index,
                 ?role,
-                vmove_prediction = role.is_driver() && clipmap.egw_world().is_some(),
+                vmove_prediction = predict_driver
+                    && role.is_driver()
+                    && clipmap.egw_world().is_some(),
                 "local player seated in vehicle"
             );
             self.reset_presentation();
         }
-        if role.is_driver() && clipmap.egw_world().is_some() {
+        if predict_driver && role.is_driver() && clipmap.egw_world().is_some() {
             // Exclude infantry `CONTENTS_BODY` temp boxes (vehicles crush infantry rather than
             // colliding with them, matching server `vmove`), while keeping solid objective spans
             // (e.g. destructible bridges), other vehicle hulls, and inline brush movers.

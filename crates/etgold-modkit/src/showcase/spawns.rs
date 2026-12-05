@@ -177,7 +177,7 @@ pub(super) fn build_map_source(t: &Terrain, layout: &mut Layout) {
     // Capture-site compounds: churchyard / estate / yard walls, garden walls and gate pillars.
     compounds::emit_brushes(t, out, &mut layout.keep_out);
     // Fieldcraft: dry-stone field walls breaking the valley into rooms.
-    fieldcraft::push_field_walls(t, out);
+    let field_walls = fieldcraft::push_field_walls(t, out);
     out.push_str("}\n");
     river::push_bridge_objective(t, out);
     river::push_assault_bridges(t, out);
@@ -220,7 +220,7 @@ pub(super) fn build_map_source(t: &Terrain, layout: &mut Layout) {
     }
 
     // Gameplay entities: HQ and forward spawn groups, objectives, MG42s, cabinets, vehicle pads.
-    layout.gameplay = objectives::plan(t, &layout.keep_out);
+    layout.gameplay = objectives::plan(t, &layout.keep_out, &field_walls);
     objectives::emit_entities(t, &layout.gameplay, out);
     layout
         .keep_out

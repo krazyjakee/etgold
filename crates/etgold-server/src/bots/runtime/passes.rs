@@ -690,7 +690,11 @@ impl BotRuntime {
             for res in results {
                 if let Some(path) = res.path {
                     if let Some(agent) = self.manager.agent_mut(res.client_num) {
-                        agent.locomotion.set_path(path);
+                        if agent.locomotion.is_stalled() {
+                            agent.locomotion.set_path_keeping_stuck(path);
+                        } else {
+                            agent.locomotion.set_path(path);
+                        }
                     }
                 } else if let Some(gid) = res.goal_id {
                     self.blackboard

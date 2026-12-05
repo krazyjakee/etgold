@@ -167,7 +167,8 @@ impl GameHost for NativeVehicleGameHost {
             // The territory bridge seeded this slot's spawn for its slot-parity team.
             self.preferred_spawns.remove(&client_num);
         }
-        let (spawn_origin, yaw_deg) = self.pick_spawn_for(client_num, team);
+        let (spawn_origin, yaw_deg) =
+            self.pick_clear_spawn_for(client_num, team, engine.collision_world());
         let now = self.last_frame_time;
         let target_angles = Vec3::new(0.0, yaw_deg, 0.0);
         let (delta_wire, delta_deg) = compute_delta_angles(target_angles, [0; 3]);

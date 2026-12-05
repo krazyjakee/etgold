@@ -1516,7 +1516,7 @@ fn limbo_team_and_class_commands_latch_join_and_spectate() {
     host.client_command(0, &mut bridge).expect("spectate");
     let ps = host.client_player_state(0);
     assert_eq!(i32::from(ps.persistant[PERS_TEAM]), TEAM_SPECTATOR);
-    assert_eq!(ps.pm_type, PmType::Spectator as i32);
+    assert_eq!(ps.pm_type, PmType::Noclip as i32);
     assert_eq!(ps.weapons, [0, 0]);
     assert!(!host.snapshot_entities().iter().any(|e| e.number == 0));
     assert!(bridge.get_configstring(689).contains("\\t\\3"));

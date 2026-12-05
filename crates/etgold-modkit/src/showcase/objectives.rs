@@ -25,7 +25,7 @@ use super::compounds::{capture_point, compound_slots};
 use super::dressing::cabinet_stand_pose;
 use super::props::{MODEL_DIR, PropKind};
 use super::terrain::{
-    RIVER_CLEARANCE, RIVER_WATER_Z, SiteKind, Terrain, playable_bounds, river_carve_weight,
+    Obb, RIVER_CLEARANCE, RIVER_WATER_Z, SiteKind, Terrain, playable_bounds, river_carve_weight,
     river_x, site,
 };
 use super::{CAPTURE_SITES, TERRITORIES, origin_str, push_entity, territory_bounds};
@@ -166,6 +166,8 @@ struct Placer<'a> {
     t: &'a Terrain,
     /// Keep-out circles of earlier map features (cover walls, capture points, compounds).
     outside: &'a [(Vec2, f32)],
+    /// Additional static wall obstacles emitted outside `Terrain::obstacles` (field walls).
+    extra_obstacles: &'a [Obb],
     plan: GameplayPlan,
     play_lo: Vec2,
     play_hi: Vec2,
@@ -205,6 +207,10 @@ impl Placer<'_> {
         }
         if t.plots.iter().any(|pl| pl.obb().contains(p, r + 24.0))
             || t.obstacles.iter().any(|o| o.contains(p, r + 24.0))
+            || self
+                .extra_obstacles
+                .iter()
+                .any(|o| o.contains(p, r + 24.0))
         {
             return false;
         }
@@ -698,12 +704,14 @@ fn place_strongpoints(pl: &mut Placer<'_>) {
     }
 }
 
-/// Build the gameplay plan. `outside` holds keep-out circles of earlier map features.
-pub(super) fn plan(t: &Terrain, outside: &[(Vec2, f32)]) -> GameplayPlan {
+/// Build the gameplay plan. `outside` holds keep-out circles of earlier map features, and
+/// `extra_obstacles` holds field-wall OBBs that spawns and pads must stay clear of.
+pub(super) fn plan(t: &Terrain, outside: &[(Vec2, f32)], extra_obstacles: &[Obb]) -> GameplayPlan {
     let (play_lo, play_hi) = play_area();
     let mut pl = Placer {
         t,
         outside,
+        extra_obstacles,
         plan: GameplayPlan::default(),
         play_lo,
         play_hi,

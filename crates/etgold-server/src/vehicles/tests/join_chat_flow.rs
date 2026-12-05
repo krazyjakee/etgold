@@ -98,7 +98,7 @@ fn fresh_human_joins_as_spectator_and_deploys_through_limbo_on_the_wave() {
     for cid in [0, 3] {
         let ps = host.client_player_state(cid);
         assert_eq!(i32::from(ps.persistant[PERS_TEAM]), TEAM_SPECTATOR);
-        assert_eq!(ps.pm_type, PmType::Spectator as i32);
+        assert_eq!(ps.pm_type, PmType::Noclip as i32);
         assert!(!host.snapshot_entities().iter().any(|e| e.number == cid));
     }
     assert!(bridge.get_configstring(689).contains("\\t\\3"));

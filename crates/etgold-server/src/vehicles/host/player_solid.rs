@@ -42,7 +42,10 @@ pub(in crate::vehicles) fn has_solid_body(p: &NativePlayer) -> bool {
         && p.health > 0
         && p.seat.is_none()
         && !p.pm_ps.pm_flags.contains(PmFlags::LIMBO)
-        && !matches!(p.pm_ps.pm_type, PmType::Dead | PmType::Spectator)
+        && !matches!(
+            p.pm_ps.pm_type,
+            PmType::Dead | PmType::Spectator | PmType::Noclip
+        )
         && p.pm_ps.origin.is_finite()
         && p.pm_ps.mins.is_finite()
         && p.pm_ps.maxs.is_finite()

@@ -1,8 +1,8 @@
 use etgold_net::{PlayerState, angle2short, short2angle};
 use etgold_physics::weapon::WEAPON_TYPE_SET;
 use etgold_physics::{
-    ClipMap, CompositeWorld, EntityFlags, PW_ADRENALINE, PmFlags, PmType, STAT_HEALTH,
-    weapon_has_type,
+    ClipMap, CompositeWorld, EntityFlags, PERS_TEAM, PW_ADRENALINE, PmFlags, PmType, STAT_HEALTH,
+    TEAM_SPECTATOR, weapon_has_type,
 };
 use glam::Vec3;
 
@@ -49,6 +49,7 @@ fn live_render_view_angles(live_deg: [f32; 3], delta_angles: [i32; 3]) -> Vec3 {
 pub(super) fn predicted_entity_visible(ps: &PlayerState, game: GameProfile) -> bool {
     let pm_type = net_pm_type_to_physics(ps.pm_type);
     !(matches!(pm_type, PmType::Intermission | PmType::Spectator)
+        || i32::from(ps.persistant[PERS_TEAM]) == TEAM_SPECTATOR
         || (game.is_legacy() && pm_type == PmType::Noclip)
         || ps.stats[STAT_HEALTH] <= GIB_HEALTH)
 }
@@ -337,13 +338,17 @@ impl CGameRuntime {
             self.vehicle_driver_first_person = false;
         }
         // Only seats with `can_fire_personal_weapon = true` (e.g. open truck bed passengers) use
-        // their personal weapon from the seat.
-        let seat_hides_weapon = seated.as_ref().is_some_and(|s| {
-            s.spec
-                .seats
-                .get(usize::from(s.seat_index))
-                .is_none_or(|seat| !seat.can_fire_personal_weapon)
-        });
+        // their personal weapon from the seat. Also hide personal weapons if the playerstate is
+        // seated even when the vehicle entity is temporarily absent from the snapshot.
+        let seat_hides_weapon = seated.as_ref().map_or_else(
+            || etgold_net::decode_player_vehicle_seat(predicted_ps).is_some(),
+            |s| {
+                s.spec
+                    .seats
+                    .get(usize::from(s.seat_index))
+                    .is_none_or(|seat| !seat.can_fire_personal_weapon)
+            },
+        );
         // Crew inside an armoured hull (e.g. Tank driver) are not visible from outside.
         let seat_hides_body = seated.as_ref().is_some_and(|s| {
             s.spec
@@ -450,7 +455,11 @@ impl CGameRuntime {
                 angles_deg: Vec3::new(0.0, predicted_ps.viewangles.y, 0.0),
                 inline_model: None,
                 model_path: None,
-                weapon: WeaponId::from_i32(predicted_ps.weapon),
+                weapon: if seat_hides_weapon {
+                    None
+                } else {
+                    WeaponId::from_i32(predicted_ps.weapon)
+                },
                 e_type: ET_PLAYER,
             });
         }

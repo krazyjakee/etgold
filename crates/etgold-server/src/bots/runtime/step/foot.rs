@@ -23,7 +23,8 @@ use crate::bots::perception::{BotPosture, evaluate_hazard_avoidance};
 use crate::bots::runtime::observation::{BotPlayerObservation, BotStepAction, BotWorldContext};
 use crate::bots::runtime::vfs_load::{direct_fallback_path, directive_target_pos};
 use crate::bots::runtime::{
-    BOARD_MIN_GOAL_DIST, BotRuntime, FOOT_DIRECT_PATH_DIST, WALL_DETOUR_INTERVAL_MS,
+    BOARD_MIN_GOAL_DIST, BotRuntime, FOOT_DIRECT_PATH_DIST, PROACTIVE_WALL_PROBE_INTERVAL_MS,
+    WALL_DETOUR_INTERVAL_MS,
 };
 use crate::bots::scheduler::PathQueryRequest;
 use crate::bots::squad::{SustainNeed, VoiceMacro, select_sustain_pickup};
@@ -405,10 +406,14 @@ impl BotRuntime {
             .map(|rep| rep.vehicle_entity)
         });
 
-        // Vehicles are invisible to the static navmesh: steer round a hull ahead before walking
-        // into it rather than waiting for stuck detection (skip the hull we intend to board/repair).
-        if !stationary_work {
-            self.try_vehicle_detour(slot, obs, ctx, true, ignore_vehicle);
+        // Vehicles and thin walls (garages, sandbag lines, HQ revetments) are invisible to the
+        // coarse static navmesh: steer round them proactively before walking into them and piling
+        // up (skip the hull we intend to board/repair).
+        if !stationary_work
+            && obs.alive
+            && !self.try_vehicle_detour(slot, obs, ctx, true, ignore_vehicle)
+        {
+            self.try_proactive_wall_detour(slot, obs, ctx);
         }
 
         let obstacles = self.collect_local_obstacles(slot, obs, player_by_slot, ctx.players);
@@ -858,6 +863,45 @@ impl BotRuntime {
 }
 
 impl BotRuntime {
+    /// Lightweight lookahead probe before a bot actually stalls on a thin wall (HQ garage side
+    /// wall, sandbag line, concrete revetment) that the coarse navmesh failed to carve out.
+    fn try_proactive_wall_detour(
+        &mut self,
+        slot: usize,
+        obs: &BotPlayerObservation,
+        ctx: &BotWorldContext<'_>,
+    ) -> bool {
+        let Some(brain) = self.brains.get_mut(&slot) else {
+            return false;
+        };
+        if ctx.level_time_ms.saturating_sub(brain.last_proactive_wall_ms)
+            < PROACTIVE_WALL_PROBE_INTERVAL_MS
+            || ctx.level_time_ms.saturating_sub(brain.last_detour_ms) < WALL_DETOUR_INTERVAL_MS
+        {
+            return false;
+        }
+        brain.last_proactive_wall_ms = ctx.level_time_ms;
+        let Some(agent) = self.manager.agent_mut(slot) else {
+            return false;
+        };
+        let Some(points) = agent
+            .locomotion
+            .current_waypoint()
+            .filter(|wp| wp.offmesh_link.is_none() && !wp.is_offmesh_exit)
+            .and_then(|wp| find_wall_detour(ctx.world, obs.origin, wp.pos))
+        else {
+            return false;
+        };
+        if let Some(brain) = self.brains.get_mut(&slot) {
+            brain.last_detour_ms = ctx.level_time_ms;
+        }
+        tracing::debug!(bot = slot, origin = ?obs.origin, ?points, "bot proactive wall detour");
+        if let Some(agent) = self.manager.agent_mut(slot) {
+            agent.locomotion.insert_detour(&points);
+        }
+        true
+    }
+
     /// Splice a local wall-follow detour into a stuck bot's path when it is pinned against world
     /// geometry its path runs through (coarse navmesh cells swallow thin walls, so A* hands back
     /// the same path). Probes at most once per [`WALL_DETOUR_INTERVAL_MS`] per bot.
