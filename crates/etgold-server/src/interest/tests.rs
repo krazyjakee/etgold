@@ -6,12 +6,12 @@ use etgold_bsp::{
     BspPlane, BspShader, BspVisData, LUMP_COUNT, LightGrid, LumpDirEntry,
 };
 use etgold_net::{
-    EntityState, FRAGMENT_SIZE, InlineAreaMask, MsgReader, MsgWriter, PlayerState, ProtocolProfile,
-    Snapshot, parse_packet_entities, write_snapshot,
+    ET_VEHICLE, EntityState, FRAGMENT_SIZE, InlineAreaMask, MsgReader, MsgWriter, PlayerState,
+    ProtocolProfile, Snapshot, TrajectoryType, parse_packet_entities, write_snapshot,
 };
 use etgold_physics::{
-    CONTENTS_SOLID, CONTENTS_TRANSLUCENT, CollisionWorld, IbspCollisionWorld, LinkedEntity,
-    SURF_GLASS, TraceResult,
+    CONTENTS_SOLID, CONTENTS_TRANSLUCENT, CollisionWorld, EntityFlags, IbspCollisionWorld,
+    LinkedEntity, SURF_GLASS, TraceResult,
 };
 use glam::Vec3;
 
@@ -1823,5 +1823,335 @@ fn chase_camera_sees_enemy_over_wall_without_leaking_back_via_symmetric_cache() 
         vis_after,
         vec![1],
         "orbiting chase camera around corner must immediately invalidate temporal occluded cache"
+    );
+}
+
+fn ping_pong_y(tick: i32, half_period: i32, step_u: f32) -> (f32, f32) {
+    let period = half_period * 2;
+    let phase = tick.rem_euclid(period);
+    if phase < half_period {
+        (phase as f32 * step_u, step_u / 0.05)
+    } else {
+        ((period - phase) as f32 * step_u, -step_u / 0.05)
+    }
+}
+
+fn make_moving_tracked(
+    number: i32,
+    pos: Vec3,
+    vel: Vec3,
+    team: EntityTeam,
+    is_vehicle: bool,
+    e_flags: i32,
+) -> TrackedEntity {
+    let mut state = EntityState {
+        number,
+        e_type: if is_vehicle { ET_VEHICLE } else { 1 },
+        e_flags,
+        ..EntityState::default()
+    };
+    state.pos.tr_type = TrajectoryType::Interpolate;
+    state.pos.tr_type_raw = TrajectoryType::Interpolate.as_i32();
+    state.pos.tr_base = pos;
+    state.pos.tr_delta = vel;
+    let tracked = TrackedEntity::new(state, team, !is_vehicle, PLAYER_MINS, PLAYER_MAXS);
+    if is_vehicle {
+        tracked.with_vehicle(Vec::new())
+    } else {
+        tracked
+    }
+}
+
+#[test]
+fn sparse_interp_delay_tracks_distant_throttled_entities_and_keeps_close_at_zero() {
+    let world = IbspCollisionWorld::empty();
+    let observer = ObserverView {
+        client_num: 0,
+        eye_origin: Vec3::new(0.0, 0.0, 40.0),
+        chase_camera: None,
+        velocity: Vec3::ZERO,
+        team: EntityTeam::Axis,
+        view_distance: 6000.0,
+        byte_budget: DEFAULT_SNAPSHOT_MTU_BUDGET,
+    };
+    let baselines = BTreeMap::new();
+    let mut grid = SpatialGrid::default();
+    let mut state = ClientInterestState::new();
+    let mut prev_snap: Option<Snapshot> = None;
+
+    for tick in 1..=80_i32 {
+        let (close_y, close_vy) = ping_pong_y(tick, 15, 16.0);
+        let (far_y, far_vy) = ping_pong_y(tick, 40, 16.0);
+        let (veh_y, veh_vy) = ping_pong_y(tick, 40, 12.0);
+        let entities = vec![
+            make_moving_tracked(
+                10,
+                Vec3::new(400.0, close_y, 0.0),
+                Vec3::new(0.0, close_vy, 0.0),
+                EntityTeam::Allies,
+                false,
+                0,
+            ),
+            make_moving_tracked(
+                11,
+                Vec3::new(3200.0, far_y, 0.0),
+                Vec3::new(0.0, far_vy, 0.0),
+                EntityTeam::Allies,
+                false,
+                0,
+            ),
+            make_moving_tracked(
+                512,
+                Vec3::new(3400.0, veh_y, 0.0),
+                Vec3::new(0.0, veh_vy, 0.0),
+                EntityTeam::Allies,
+                true,
+                0,
+            ),
+        ];
+        grid.rebuild(&entities);
+        let budget = DynamicMtuBudget {
+            old_snap: prev_snap.as_ref(),
+            baselines: &baselines,
+            profile: ProtocolProfile::EtGoldNative,
+            remaining_bytes: DEFAULT_MTU_PAYLOAD_LIMIT - DEFAULT_MTU_TRAILER_RESERVE - 128,
+            max_entities: usize::MAX,
+        };
+        let assembled = select_entities_with_dynamic_mtu(
+            &world,
+            &grid,
+            &entities,
+            &observer,
+            &mut state,
+            &budget,
+        );
+        prev_snap = Some(Snapshot {
+            server_time: tick * 50,
+            message_num: tick,
+            delta_num: -1,
+            snap_flags: 0,
+            area_mask: InlineAreaMask::from_slice(&[0]),
+            player_state: PlayerState::default(),
+            entities: assembled.entities,
+            server_command_num: 0,
+            valid: true,
+        });
+    }
+
+    assert_eq!(
+        state.sparse_interp_delay_ms(10),
+        0,
+        "unthrottled close player must keep zero extra delay"
+    );
+    let far_player_delay = state.sparse_interp_delay_ms(11);
+    let far_vehicle_delay = state.sparse_interp_delay_ms(512);
+    assert!(
+        (95..=105).contains(&far_player_delay),
+        "distant 3-tick throttled player delay should converge near 100 ms, got {far_player_delay}"
+    );
+    assert!(
+        (95..=105).contains(&far_vehicle_delay),
+        "distant throttled vehicle delay should converge near 100 ms, got {far_vehicle_delay}"
+    );
+
+    let mut collected = Vec::new();
+    state.collect_sparse_interp_delays(&mut collected);
+    assert_eq!(
+        collected,
+        vec![(11, far_player_delay), (512, far_vehicle_delay)]
+    );
+
+    // Flipping `EF_TELEPORT_BIT` resets the client track and therefore its server-tracked delay.
+    let tp_bit = EntityFlags::TELEPORT_BIT.bits() as i32;
+    let mut reset_observed = false;
+    for tick in 81..=84_i32 {
+        let (far_y, far_vy) = ping_pong_y(tick, 40, 16.0);
+        let entities = vec![
+            make_moving_tracked(
+                11,
+                Vec3::new(3200.0, far_y, 0.0),
+                Vec3::new(0.0, far_vy, 0.0),
+                EntityTeam::Allies,
+                false,
+                tp_bit,
+            ),
+            // Move vehicle outside `view_distance` so it is pruned from the snapshot.
+            make_moving_tracked(
+                512,
+                Vec3::new(9000.0, 0.0, 0.0),
+                Vec3::ZERO,
+                EntityTeam::Allies,
+                true,
+                0,
+            ),
+        ];
+        grid.rebuild(&entities);
+        let budget = DynamicMtuBudget {
+            old_snap: prev_snap.as_ref(),
+            baselines: &baselines,
+            profile: ProtocolProfile::EtGoldNative,
+            remaining_bytes: DEFAULT_MTU_PAYLOAD_LIMIT - DEFAULT_MTU_TRAILER_RESERVE - 128,
+            max_entities: usize::MAX,
+        };
+        let assembled = select_entities_with_dynamic_mtu(
+            &world,
+            &grid,
+            &entities,
+            &observer,
+            &mut state,
+            &budget,
+        );
+        prev_snap = Some(Snapshot {
+            server_time: tick * 50,
+            message_num: tick,
+            delta_num: -1,
+            snap_flags: 0,
+            area_mask: InlineAreaMask::from_slice(&[0]),
+            player_state: PlayerState::default(),
+            entities: assembled.entities,
+            server_command_num: 0,
+            valid: true,
+        });
+        if state.sparse_interp_delay_ms(11) == 0 {
+            reset_observed = true;
+            break;
+        }
+    }
+    assert!(
+        reset_observed,
+        "EF_TELEPORT_BIT flip must reset sparse delay to 0"
+    );
+    assert_eq!(
+        state.sparse_interp_delay_ms(512),
+        0,
+        "entity dropped from snapshot must clear its sparse delay"
+    );
+}
+
+#[test]
+fn sparse_interp_delay_is_zero_for_classic_profiles_and_clamped_at_150ms() {
+    let world = IbspCollisionWorld::empty();
+    let observer = ObserverView {
+        client_num: 0,
+        eye_origin: Vec3::new(0.0, 0.0, 40.0),
+        chase_camera: None,
+        velocity: Vec3::ZERO,
+        team: EntityTeam::Axis,
+        view_distance: 6000.0,
+        byte_budget: DEFAULT_SNAPSHOT_MTU_BUDGET,
+    };
+    let baselines = BTreeMap::new();
+    let mut grid = SpatialGrid::default();
+
+    // Classic profiles (`Et260b` / `EtLegacy`) never run `RemoteMotionTracks` and must keep 0 ms.
+    for profile in [ProtocolProfile::Et260b, ProtocolProfile::EtLegacy] {
+        let mut state = ClientInterestState::new();
+        let mut prev_snap: Option<Snapshot> = None;
+        for tick in 1..=80_i32 {
+            let (far_y, far_vy) = ping_pong_y(tick, 40, 16.0);
+            let entities = vec![make_moving_tracked(
+                11,
+                Vec3::new(3200.0, far_y, 0.0),
+                Vec3::new(0.0, far_vy, 0.0),
+                EntityTeam::Allies,
+                false,
+                0,
+            )];
+            grid.rebuild(&entities);
+            let budget = DynamicMtuBudget {
+                old_snap: prev_snap.as_ref(),
+                baselines: &baselines,
+                profile,
+                remaining_bytes: DEFAULT_MTU_PAYLOAD_LIMIT - DEFAULT_MTU_TRAILER_RESERVE - 128,
+                max_entities: 256,
+            };
+            let assembled = select_entities_with_dynamic_mtu(
+                &world,
+                &grid,
+                &entities,
+                &observer,
+                &mut state,
+                &budget,
+            );
+            prev_snap = Some(Snapshot {
+                server_time: tick * 50,
+                message_num: tick,
+                delta_num: -1,
+                snap_flags: 0,
+                area_mask: InlineAreaMask::from_slice(&[0]),
+                player_state: PlayerState::default(),
+                entities: assembled.entities,
+                server_command_num: 0,
+                valid: true,
+            });
+        }
+        assert_eq!(
+            state.sparse_interp_delay_ms(11),
+            0,
+            "Classic profile {profile:?} must keep zero sparse delay"
+        );
+        let mut collected = Vec::new();
+        state.collect_sparse_interp_delays(&mut collected);
+        assert!(collected.is_empty());
+    }
+
+    // Tight MTU budget starving 8 distant players past 4-tick gaps must remain capped at 150 ms.
+    let mut state = ClientInterestState::new();
+    let mut prev_snap: Option<Snapshot> = None;
+    let mut max_seen_delay = 0;
+    for tick in 1..=120_i32 {
+        let (far_y, far_vy) = ping_pong_y(tick, 40, 16.0);
+        let entities: Vec<TrackedEntity> = (11..=18_i32)
+            .map(|num| {
+                make_moving_tracked(
+                    num,
+                    Vec3::new(3200.0 + (num as f32) * 10.0, far_y, 0.0),
+                    Vec3::new(0.0, far_vy, 0.0),
+                    EntityTeam::Allies,
+                    false,
+                    0,
+                )
+            })
+            .collect();
+        grid.rebuild(&entities);
+        let budget = DynamicMtuBudget {
+            old_snap: prev_snap.as_ref(),
+            baselines: &baselines,
+            profile: ProtocolProfile::EtGoldNative,
+            remaining_bytes: 52,
+            max_entities: usize::MAX,
+        };
+        let assembled = select_entities_with_dynamic_mtu(
+            &world,
+            &grid,
+            &entities,
+            &observer,
+            &mut state,
+            &budget,
+        );
+        prev_snap = Some(Snapshot {
+            server_time: tick * 50,
+            message_num: tick,
+            delta_num: -1,
+            snap_flags: 0,
+            area_mask: InlineAreaMask::from_slice(&[0]),
+            player_state: PlayerState::default(),
+            entities: assembled.entities,
+            server_command_num: 0,
+            valid: true,
+        });
+        for num in 11..=18_i32 {
+            let delay = state.sparse_interp_delay_ms(num);
+            assert!(
+                (0..=ClientInterestState::MAX_SPARSE_INTERP_DELAY_MS).contains(&delay),
+                "sparse delay {delay} exceeded [0, 150] cap for entity {num}"
+            );
+            max_seen_delay = max_seen_delay.max(delay);
+        }
+    }
+    assert!(
+        max_seen_delay > 100 && max_seen_delay <= ClientInterestState::MAX_SPARSE_INTERP_DELAY_MS,
+        "MTU-deferred distant entities should exceed 100 ms and clamp at 150 ms, got \
+         {max_seen_delay}"
     );
 }

@@ -362,6 +362,8 @@ pub trait GameHost {
     }
     /// Write a client's measured ping in milliseconds into `playerState_t::ping` (`SV_UpdatePing`).
     fn set_client_ping(&mut self, _client_num: i32, _ping_ms: i32) {}
+    /// Update per-entity sparse interpolation delays (ms) for Native client `client_num` (#196).
+    fn set_client_sparse_interp_delays(&mut self, _client_num: i32, _delays: &[(i32, i32)]) {}
     /// Collect entities visible to `client_num` at `observer_origin`, honoring server visibility
     /// flags (`SVF_BROADCAST`, `SVF_SINGLECLIENT`, `SVF_NOTSINGLECLIENT`, `SVF_CLIENTMASK`) and
     /// PVS/area checks.

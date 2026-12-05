@@ -55,14 +55,16 @@ use super::vehicle_state::{
     ServerVehicle, VEHICLE_ENTITY_BASE, VehicleSoundEvent, aabb_overlaps, encode_box_solid,
 };
 use crate::game_abi::{GameEngineBridge, HostCombatEvent};
-use crate::interest::{EntityTeam, TrackedEntity};
+use crate::interest::{ClientInterestState, EntityTeam, TrackedEntity};
 use crate::territory::TerritoryClientSync;
-use crate::timing::{clamp_antilag_rewind_ms, native_pmove_config};
+use crate::timing::{MAX_ANTILAG_REWIND_MS, clamp_antilag_rewind_ms, native_pmove_config};
 use crate::vote::CallVoteManager;
 
 pub(in crate::vehicles) const TERRITORY_HOST_EVENT_KEY: &str = "__etgold_territory_event";
 pub(in crate::vehicles) const TERRITORY_CLIENT_SYNC_PREFIX: &str = "etgold_territory_client:";
 const MAX_PENDING_COMBAT_EVENTS: usize = 1024;
+/// Upper bound on stored sparse interpolation delay entries per viewer client.
+const MAX_SPARSE_INTERP_ENTITIES_PER_VIEWER: usize = 512;
 const SPAWN_SHIELD_MS: i32 = 3_000;
 pub(in crate::vehicles) const CS_CHARGETIMES: u16 = 38;
 
@@ -109,6 +111,11 @@ pub struct NativeVehicleGameHost {
     pub(in crate::vehicles) bullet_spread: bool,
     /// `g_antilag` (default on): rewind foot players for hitscan and the knife.
     pub(in crate::vehicles) infantry_antilag: bool,
+    /// Per-(viewer, target entity) extra interpolation delay (ms, clamped to
+    /// `0..=ClientInterestState::MAX_SPARSE_INTERP_DELAY_MS`) mirrored from Native interest
+    /// cadence so hitscan antilag rewinds throttled distant targets to where the shooter rendered
+    /// them (#196). Empty for Classic clients and unthrottled close targets.
+    pub(in crate::vehicles) sparse_interp_delays: HashMap<i32, HashMap<i32, i32>>,
     pub(in crate::vehicles) ordnance: OrdnanceState,
     pub(in crate::vehicles) spawn_shield_ms: i32,
     pub(in crate::vehicles) next_regen_ms: i32,
@@ -173,6 +180,7 @@ impl NativeVehicleGameHost {
             rng_state: 0x9e37_79b9,
             bullet_spread: true,
             infantry_antilag: true,
+            sparse_interp_delays: HashMap::new(),
             ordnance: OrdnanceState::default(),
             spawn_shield_ms: SPAWN_SHIELD_MS,
             next_regen_ms: 0,
@@ -414,6 +422,75 @@ impl NativeVehicleGameHost {
         }
     }
 
+    /// Update the per-entity sparse interpolation delays (ms) currently applied by Native viewer
+    /// `viewer_client` when rendering throttled distant players and vehicles (#196).
+    ///
+    /// Each delay is clamped to `0..=ClientInterestState::MAX_SPARSE_INTERP_DELAY_MS` (150 ms);
+    /// zero-delay entries are omitted so unthrottled close targets and Classic clients incur no
+    /// extra rewind or storage.
+    pub fn set_client_sparse_interp_delays(&mut self, viewer_client: i32, delays: &[(i32, i32)]) {
+        let has_nonzero = delays.iter().any(|&(_, ms)| ms > 0);
+        if !has_nonzero {
+            self.sparse_interp_delays.remove(&viewer_client);
+            return;
+        }
+        let entry = self.sparse_interp_delays.entry(viewer_client).or_default();
+        entry.clear();
+        for &(entity_num, delay_ms) in delays.iter().take(MAX_SPARSE_INTERP_ENTITIES_PER_VIEWER) {
+            let clamped = delay_ms.clamp(0, ClientInterestState::MAX_SPARSE_INTERP_DELAY_MS);
+            if clamped > 0 {
+                entry.insert(entity_num, clamped);
+            }
+        }
+    }
+
+    /// Synchronize `viewer_client`'s per-entity sparse interpolation delays directly from its
+    /// latest [`ClientInterestState`] evaluation (#196).
+    pub fn sync_client_sparse_interp_delays(
+        &mut self,
+        viewer_client: i32,
+        interest_state: &ClientInterestState,
+    ) {
+        let mut scratch = Vec::new();
+        interest_state.collect_sparse_interp_delays(&mut scratch);
+        self.set_client_sparse_interp_delays(viewer_client, &scratch);
+    }
+
+    /// Forget all sparse interpolation delays associated with disconnecting `client_num` (both as
+    /// a viewer and as a target rendered by other viewers).
+    pub fn clear_client_sparse_interp_delays(&mut self, client_num: i32) {
+        self.sparse_interp_delays.remove(&client_num);
+        self.sparse_interp_delays.retain(|_, map| {
+            map.remove(&client_num);
+            !map.is_empty()
+        });
+    }
+
+    /// Clear all per-viewer sparse interpolation delays (e.g. on map init / shutdown).
+    pub fn clear_all_sparse_interp_delays(&mut self) {
+        self.sparse_interp_delays.clear();
+    }
+
+    /// Extra interpolation delay (ms, in `0..=ClientInterestState::MAX_SPARSE_INTERP_DELAY_MS`)
+    /// that `shooter_client` is currently rendering `target_entity_num` with.
+    #[must_use]
+    pub fn sparse_interp_delay_ms(&self, shooter_client: i32, target_entity_num: i32) -> i32 {
+        self.sparse_interp_delays
+            .get(&shooter_client)
+            .and_then(|map| map.get(&target_entity_num).copied())
+            .unwrap_or(0)
+            .clamp(0, ClientInterestState::MAX_SPARSE_INTERP_DELAY_MS)
+    }
+
+    pub(in crate::vehicles) fn shooter_has_sparse_interp_delays(
+        &self,
+        shooter_client: i32,
+    ) -> bool {
+        self.sparse_interp_delays
+            .get(&shooter_client)
+            .is_some_and(|m| !m.is_empty())
+    }
+
     fn shooter_antilag_target(&self, shooter_client: i32, now_ms: i32) -> (i32, i32) {
         let Some(player) = self.players.get(&shooter_client) else {
             return (0, now_ms);
@@ -425,6 +502,27 @@ impl NativeVehicleGameHost {
         };
         let rewind_ms = clamp_antilag_rewind_ms(raw_rewind);
         (rewind_ms, now_ms.saturating_sub(rewind_ms))
+    }
+
+    /// Total antilag rewind `(total_rewind_ms, target_time_ms)` for `shooter_client` shooting at
+    /// `target_entity_num` at `now_ms`, combining the shooter's clamped ping rewind
+    /// (`base_rewind_ms`, `0..=MAX_ANTILAG_REWIND_MS`) with the server-tracked extra interpolation
+    /// delay for `(shooter_client, target_entity_num)` (`0..=MAX_SPARSE_INTERP_DELAY_MS`).
+    ///
+    /// Bounded strictly to `0..=MAX_ANTILAG_REWIND_MS + MAX_SPARSE_INTERP_DELAY_MS` (400 ms).
+    pub(in crate::vehicles) fn target_antilag_rewind(
+        &self,
+        shooter_client: i32,
+        target_entity_num: i32,
+        base_rewind_ms: i32,
+        now_ms: i32,
+    ) -> (i32, i32) {
+        let clamped_base = clamp_antilag_rewind_ms(base_rewind_ms);
+        let extra_delay = self.sparse_interp_delay_ms(shooter_client, target_entity_num);
+        let max_total =
+            MAX_ANTILAG_REWIND_MS.saturating_add(ClientInterestState::MAX_SPARSE_INTERP_DELAY_MS);
+        let total_rewind = clamped_base.saturating_add(extra_delay).clamp(0, max_total);
+        (total_rewind, now_ms.saturating_sub(total_rewind))
     }
 
     pub(in crate::vehicles) fn is_friendly_vehicle(

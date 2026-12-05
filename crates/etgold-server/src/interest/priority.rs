@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use etgold_net::far_noise::{is_far_noise_entity, profile_accepts_far_noise};
-use etgold_net::{EntityState, MsgWriter, Snapshot};
-use etgold_physics::CollisionWorld;
+use etgold_net::{EntityState, MsgWriter, ProtocolProfile, Snapshot, TrajectoryType};
+use etgold_physics::{CollisionWorld, EntityFlags};
 use glam::Vec3;
 
 use super::grid::{ObserverChaseCamera, ObserverView, SpatialGrid, TrackedEntity};
@@ -45,6 +45,149 @@ const TEMPORAL_LOS_VEL_DELTA_SQ: f32 = 64.0 * 64.0;
 
 /// Maximum cached occluded LOS entries retained per client to bound memory strictly.
 const MAX_OCCLUDED_LOS_CACHE_ENTRIES: usize = 256;
+
+/// Largest per-entity extra interpolation delay (ms) that an ETGold Native client applies to
+/// sparsely updated distant players and vehicles (`etgold_cgame::interp::remote`).
+const MAX_SPARSE_INTERP_DELAY_MS: i32 = 150;
+
+/// Native snapshot interval in milliseconds (`sv_fps = 20`, matching `DEFAULT_INTERVAL_MS` in
+/// `etgold_cgame::interp::remote`).
+const NATIVE_SNAP_INTERVAL_MS: f32 = 50.0;
+
+/// Time (ms) over which a remote entity's extra interpolation delay slews to a new target
+/// (`DELAY_SLEW_MS` in `etgold_cgame::interp::remote`).
+const SPARSE_DELAY_SLEW_MS: f64 = 750.0;
+
+/// Moving-average weight for newly observed update gaps (`INTERVAL_EMA_WEIGHT` in
+/// `etgold_cgame::interp::remote`).
+const SPARSE_INTERVAL_EMA_WEIGHT: f32 = 0.25;
+
+/// Update gaps longer than this (ms) are idle periods, not a send cadence (`MAX_CADENCE_GAP_MS`
+/// in `etgold_cgame::interp::remote`).
+const SPARSE_MAX_CADENCE_GAP_MS: u64 = 600;
+
+/// Speed slack (u/s) in the client's warp detector (`WARP_SLACK_SPEED` in
+/// `etgold_cgame::interp::remote`).
+const SPARSE_WARP_SLACK_SPEED: f32 = 400.0;
+
+/// Distance slack (units) in the client's warp detector (`WARP_SLACK_DIST` in
+/// `etgold_cgame::interp::remote`).
+const SPARSE_WARP_SLACK_DIST: f32 = 128.0;
+
+/// `EF_TELEPORT_BIT`: flips on respawn / teleport so client tracks reset their delay.
+const EF_TELEPORT_BIT: i32 = EntityFlags::TELEPORT_BIT.bits() as i32;
+
+/// Motion fields that distinguish fresh updates from carry-forward frames on the client's
+/// `RemoteMotionTracks` (`etgold-cgame/src/interp/remote.rs`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct SparseSampleKey {
+    pos_base: Vec3,
+    pos_delta: Vec3,
+    apos_base: Vec3,
+    angles: Vec3,
+    angles2: Vec3,
+}
+
+impl SparseSampleKey {
+    #[inline]
+    fn of(ent: &EntityState) -> Self {
+        Self {
+            pos_base: ent.pos.tr_base,
+            pos_delta: ent.pos.tr_delta,
+            apos_base: ent.apos.tr_base,
+            angles: ent.angles,
+            angles2: ent.angles2,
+        }
+    }
+}
+
+/// Mirror of client-side `RemoteMotionTracks` per-entity extra interpolation delay state for a
+/// single `(viewer, entity)` pair on the ETGold Native path (#196).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct EntityCadenceTrack {
+    e_type: i32,
+    teleport_bit: i32,
+    key: SparseSampleKey,
+    has_sample: bool,
+    last_sample_tick: u64,
+    last_origin: Vec3,
+    last_velocity: Vec3,
+    interval_ms: f32,
+    delay_from_ms: f64,
+    delay_to_ms: f64,
+    delay_change_ms: f64,
+}
+
+impl EntityCadenceTrack {
+    fn new(e_type: i32, teleport_bit: i32, now_ms: f64) -> Self {
+        Self {
+            e_type,
+            teleport_bit,
+            key: SparseSampleKey::default(),
+            has_sample: false,
+            last_sample_tick: 0,
+            last_origin: Vec3::ZERO,
+            last_velocity: Vec3::ZERO,
+            interval_ms: NATIVE_SNAP_INTERVAL_MS,
+            delay_from_ms: 0.0,
+            delay_to_ms: 0.0,
+            delay_change_ms: now_ms,
+        }
+    }
+
+    fn delay_at(&self, now_ms: f64) -> f64 {
+        let t = ((now_ms - self.delay_change_ms) / SPARSE_DELAY_SLEW_MS).clamp(0.0, 1.0);
+        let delay = self.delay_from_ms + (self.delay_to_ms - self.delay_from_ms) * t;
+        if delay.is_finite() {
+            delay.clamp(0.0, f64::from(MAX_SPARSE_INTERP_DELAY_MS))
+        } else {
+            0.0
+        }
+    }
+
+    fn retarget_delay(&mut self, now_ms: f64) {
+        let target = f64::from(self.interval_ms - NATIVE_SNAP_INTERVAL_MS)
+            .clamp(0.0, f64::from(MAX_SPARSE_INTERP_DELAY_MS));
+        self.delay_from_ms = self.delay_at(now_ms);
+        self.delay_to_ms = target;
+        self.delay_change_ms = now_ms;
+    }
+
+    fn record_fresh(&mut self, ent: &EntityState, current_tick: u64, now_ms: f64) {
+        let teleport_bit = ent.e_flags & EF_TELEPORT_BIT;
+        if !self.has_sample || self.e_type != ent.e_type || self.teleport_bit != teleport_bit {
+            *self = Self::new(ent.e_type, teleport_bit, now_ms);
+        }
+        let key = SparseSampleKey::of(ent);
+        if self.has_sample && self.key == key {
+            return;
+        }
+        self.key = key;
+        let origin = ent.pos.tr_base;
+        let velocity = ent.pos.tr_delta;
+        if self.has_sample {
+            let tick_gap = current_tick.saturating_sub(self.last_sample_tick);
+            if tick_gap == 0 {
+                self.last_origin = origin;
+                self.last_velocity = velocity;
+                return;
+            }
+            let gap_ms = tick_gap.saturating_mul(NATIVE_SNAP_INTERVAL_MS as u64);
+            let max_speed = self.last_velocity.length().max(velocity.length());
+            let warp_limit = (max_speed * 2.0 + SPARSE_WARP_SLACK_SPEED) * gap_ms as f32 * 0.001
+                + SPARSE_WARP_SLACK_DIST;
+            let warped = origin.distance(self.last_origin) > warp_limit;
+            if !warped && gap_ms <= SPARSE_MAX_CADENCE_GAP_MS {
+                self.interval_ms += (gap_ms as f32 - self.interval_ms) * SPARSE_INTERVAL_EMA_WEIGHT;
+            }
+        }
+        self.has_sample = true;
+        self.last_sample_tick = current_tick;
+        self.last_origin = origin;
+        self.last_velocity = velocity;
+        self.retarget_delay(now_ms);
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct OccludedLosCacheEntry {
@@ -117,9 +260,16 @@ pub struct ClientInterestState {
     /// holds, or will hold once in-flight snapshots arrive, newer than its acknowledged delta
     /// base. Throttled entities are carried forward from here so they never roll back.
     last_sent_entities: Vec<EntityState>,
+    /// Per-entity send-cadence tracks mirroring client-side `RemoteMotionTracks` extra
+    /// interpolation delay for sparsely updated distant players and vehicles (#196).
+    cadence_tracks: HashMap<i32, EntityCadenceTrack>,
 }
 
 impl ClientInterestState {
+    /// Maximum per-entity extra interpolation delay (ms) tracked for sparsely updated distant
+    /// players and vehicles (matches `MAX_EXTRA_DELAY_MS` in `etgold_cgame::interp::remote`).
+    pub const MAX_SPARSE_INTERP_DELAY_MS: i32 = MAX_SPARSE_INTERP_DELAY_MS;
+
     /// Create a fresh, empty [`ClientInterestState`].
     #[must_use]
     pub fn new() -> Self {
@@ -151,12 +301,83 @@ impl ClientInterestState {
         self.occluded_los_cache.len()
     }
 
+    #[inline]
+    fn current_tick_time_ms(&self) -> f64 {
+        (self.tick_counter as f64) * f64::from(NATIVE_SNAP_INTERVAL_MS)
+    }
+
+    /// Current extra interpolation delay (ms, in `0..=Self::MAX_SPARSE_INTERP_DELAY_MS`) that a
+    /// Native client is applying when rendering `entity_num` (#196).
+    #[must_use]
+    pub fn sparse_interp_delay_ms(&self, entity_num: i32) -> i32 {
+        let Some(track) = self.cadence_tracks.get(&entity_num) else {
+            return 0;
+        };
+        (track.delay_at(self.current_tick_time_ms()).round() as i32)
+            .clamp(0, Self::MAX_SPARSE_INTERP_DELAY_MS)
+    }
+
+    /// Populate `out` with sorted `(entity_num, extra_delay_ms)` entries for every tracked entity
+    /// currently rendered with a non-zero sparse interpolation delay
+    /// (`1..=Self::MAX_SPARSE_INTERP_DELAY_MS`).
+    pub fn collect_sparse_interp_delays(&self, out: &mut Vec<(i32, i32)>) {
+        out.clear();
+        let now_ms = self.current_tick_time_ms();
+        for (&entity_num, track) in &self.cadence_tracks {
+            let delay_ms = (track.delay_at(now_ms).round() as i32)
+                .clamp(0, Self::MAX_SPARSE_INTERP_DELAY_MS);
+            if delay_ms > 0 {
+                out.push((entity_num, delay_ms));
+            }
+        }
+        out.sort_unstable_by_key(|&(entity_num, _)| entity_num);
+    }
+
+    fn record_fresh_cadence_sample(&mut self, ent: &EntityState) {
+        let pos = &ent.pos;
+        let snapshot_driven = matches!(
+            pos.tr_type,
+            TrajectoryType::Interpolate | TrajectoryType::LinearStop
+        );
+        let finite = pos.tr_base.is_finite()
+            && pos.tr_delta.is_finite()
+            && ent.apos.tr_base.is_finite()
+            && ent.angles.is_finite()
+            && ent.angles2.is_finite();
+        if !snapshot_driven || !finite {
+            self.cadence_tracks.remove(&ent.number);
+            return;
+        }
+        let current_tick = self.tick_counter;
+        let now_ms = self.current_tick_time_ms();
+        let teleport_bit = ent.e_flags & EF_TELEPORT_BIT;
+        let track = self
+            .cadence_tracks
+            .entry(ent.number)
+            .or_insert_with(|| EntityCadenceTrack::new(ent.e_type, teleport_bit, now_ms));
+        track.record_fresh(ent, current_tick, now_ms);
+    }
+
+    fn retain_cadence_tracks_by_nums(&mut self, sorted_nums: &[i32]) {
+        self.cadence_tracks
+            .retain(|num, _| sorted_nums.binary_search(num).is_ok());
+    }
+
+    fn retain_cadence_tracks_by_entities(&mut self, sorted_entities: &[EntityState]) {
+        self.cadence_tracks.retain(|&num, _| {
+            sorted_entities
+                .binary_search_by_key(&num, |e| e.number)
+                .is_ok()
+        });
+    }
+
     /// Clear all accumulated priorities, visible enemy records, and temporal LOS caches.
     pub fn clear(&mut self) {
         self.priority_accumulator.clear();
         self.visible_enemies.clear();
         self.occluded_los_cache.clear();
         self.last_sent_entities.clear();
+        self.cadence_tracks.clear();
         self.tick_counter = 0;
     }
 
@@ -437,6 +658,7 @@ fn evaluate_relevancy_and_priority(
         interest_state.priority_accumulator.clear();
         interest_state.visible_enemies.clear();
         interest_state.occluded_los_cache.clear();
+        interest_state.cadence_tracks.clear();
         scratch.begin_observer(entities.len());
         return;
     }
@@ -800,6 +1022,9 @@ pub(super) fn evaluate_observer_with_context(
         }
         used_bytes += cost;
         updated_entities.push(entity.state);
+        if entity.is_player || entity.is_vehicle {
+            interest_state.record_fresh_cadence_sample(&entity.state);
+        }
         if let Some(acc) = interest_state
             .priority_accumulator
             .get_mut(&entity.state.number)
@@ -810,6 +1035,7 @@ pub(super) fn evaluate_observer_with_context(
             visible_enemies.push(entity.state.number);
         }
     }
+    interest_state.retain_cadence_tracks_by_nums(&scratch.relevant_nums);
 
     updated_entities.sort_by_key(|state| state.number);
     visible_enemies.sort_unstable();
@@ -880,6 +1106,7 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
     let old_is_sorted =
         old_ents_opt.is_some_and(|ents| ents.windows(2).all(|w| w[0].number < w[1].number));
 
+    let track_sparse_cadence = budget.profile == ProtocolProfile::EtGoldNative;
     let mut updated_entities = Vec::with_capacity(scratch.eligible.len().min(budget.max_entities));
     let mut emitted_enemies = Vec::new();
 
@@ -934,6 +1161,9 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
         available_bits -= delta_bits;
         used_delta_bits += delta_bits;
         updated_entities.push(entity.state);
+        if track_sparse_cadence && (entity.is_player || entity.is_vehicle) {
+            interest_state.record_fresh_cadence_sample(&entity.state);
+        }
         if let Some(acc) = interest_state.priority_accumulator.get_mut(&num) {
             *acc = 0.0;
         }
@@ -1045,6 +1275,11 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
     );
     assembled.relevant_entity_nums = scratch.relevant_nums.clone();
     interest_state.set_visible_enemies(&assembled.visible_enemies);
+    if track_sparse_cadence {
+        interest_state.retain_cadence_tracks_by_entities(&assembled.entities);
+    } else {
+        interest_state.cadence_tracks.clear();
+    }
     interest_state.last_sent_entities.clear();
     interest_state
         .last_sent_entities
