@@ -445,6 +445,7 @@ fn small_vehicle_subparts_carry_not_shadow_caster() {
         mg_gun_parts: vec![(mesh, mat)],
         mg_gun_pivot_bevy: Vec3::ZERO,
         mg_on_hull: false,
+        full_turret: true,
         wheels: [None, None, None, None],
     };
     let mut queue = CommandQueue::default();
@@ -456,7 +457,6 @@ fn small_vehicle_subparts_carry_not_shadow_caster() {
         VehicleDefId::TANK,
         VehicleType::Tank,
         &xforms,
-        true,
         true,
     );
     queue.apply(&mut world);

@@ -2581,7 +2581,10 @@ destruction = "effects/vehicles/jeep_boom.etgfx"
         assert_eq!(jagd.seats[1].yaw_max_deg, None);
         assert_eq!(allied_spec.seats[1].yaw_min_deg, None);
         assert_eq!(allied_spec.seats[1].yaw_max_deg, None);
-        assert_eq!(jagd.top_mg_slew_deg_per_sec, allied_spec.top_mg_slew_deg_per_sec);
+        assert_eq!(
+            jagd.top_mg_slew_deg_per_sec,
+            allied_spec.top_mg_slew_deg_per_sec
+        );
         assert_eq!(jagd.turret_pivot_local, Vec3::new(83.25, 0.0, 96.75));
         assert!(
             jagd.hull_maxs.x - jagd.hull_mins.x > base_tank.hull_maxs.x - base_tank.hull_mins.x

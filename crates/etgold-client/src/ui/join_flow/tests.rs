@@ -313,6 +313,7 @@ fn deploy_waiting_for_spawn_wave_and_auto_close_on_spawn() {
         step: JoinStep::Deploy,
         chosen_team: Some(Team::Allies),
         handled_connection: Some(c1),
+        handled_server_id: Some(1),
         ..JoinFlowState::default()
     };
     let mut limbo = LimboViewModel {
@@ -367,6 +368,7 @@ fn server_rejection_surfaces_reason_and_allows_revising() {
         step: JoinStep::Deploy,
         chosen_team: Some(Team::Axis),
         handled_connection: Some(c1),
+        handled_server_id: Some(1),
         ..JoinFlowState::default()
     };
     let mut limbo = LimboViewModel {

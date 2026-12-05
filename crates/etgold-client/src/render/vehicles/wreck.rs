@@ -349,7 +349,12 @@ pub(super) fn attach_vehicle_wreck_dressing(
         let s1 = wreck_signed(entity_num, 150 + i as u32);
         let s2 = wreck_signed(entity_num, 160 + i as u32);
         let s3 = wreck_signed(entity_num, 170 + i as u32);
-        let pos = base + Vec3::new(s1 * breach_r * 0.75, 4.0 + s2.abs() * 6.0, s3 * breach_r * 0.75);
+        let pos = base
+            + Vec3::new(
+                s1 * breach_r * 0.75,
+                4.0 + s2.abs() * 6.0,
+                s3 * breach_r * 0.75,
+            );
         let rot = Quat::from_euler(
             EulerRot::YXZ,
             s1 * std::f32::consts::PI,
@@ -358,7 +363,7 @@ pub(super) fn attach_vehicle_wreck_dressing(
         );
         let len = (32.0 + 24.0 * s2.abs()) * plate_scale;
         let width = (14.0 + 6.0 * s3.abs()) * plate_scale;
-        let mat = if i % 2 == 0 {
+        let mat = if i.is_multiple_of(2) {
             kit.mat_charred.clone()
         } else {
             kit.mat_burnt_rust.clone()
@@ -379,7 +384,7 @@ pub(super) fn attach_vehicle_wreck_dressing(
     for i in 0..3usize {
         let s1 = wreck_signed(entity_num, 190 + i as u32);
         let s2 = wreck_signed(entity_num, 200 + i as u32);
-        let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+        let side = if i.is_multiple_of(2) { 1.0 } else { -1.0 };
         let pos_et = glam::Vec3::new(
             s1 * hull_len * 0.42,
             side * (hull_w * 0.58 + 14.0 + s2.abs() * 22.0),
@@ -437,17 +442,14 @@ pub(super) fn attach_vehicle_wreck_dressing(
         } else {
             (presets.fx.fire.clone(), false)
         };
-        let fire_material = VfxSpriteTextures::material(&presets.sprites.flame_fire, depth_mat.as_ref());
+        let fire_material =
+            VfxSpriteTextures::material(&presets.sprites.flame_fire, depth_mat.as_ref());
         let primary_fire_size = (26.0 * plate_scale).clamp(15.0, 34.0);
         let secondary_fire_size = (18.0 * plate_scale).clamp(11.0, 24.0);
 
         for (offset, size, rate) in [
             (primary_bevy + Vec3::new(0.0, 6.0, 0.0), primary_fire_size, 44.0_f32),
-            (
-                secondary_bevy + Vec3::new(0.0, 4.0, 0.0),
-                secondary_fire_size,
-                28.0_f32,
-            ),
+            (secondary_bevy + Vec3::new(0.0, 4.0, 0.0), secondary_fire_size, 28.0_f32),
         ] {
             let mut ec = commands.spawn((
                 ParticleEffect::new(fire_fx.clone()),
@@ -485,11 +487,7 @@ pub(super) fn attach_vehicle_wreck_dressing(
 
 /// Builds an explicit flat-shaded Bevy [`Mesh`] from indexed triangles (`positions`, `uvs`,
 /// `tri_indices`) by duplicating each triangle's 3 vertices with their face normal.
-fn build_flat_mesh(
-    src_pos: &[[f32; 3]],
-    src_uv: &[[f32; 2]],
-    tri_indices: &[u32],
-) -> Mesh {
+fn build_flat_mesh(src_pos: &[[f32; 3]], src_uv: &[[f32; 2]], tri_indices: &[u32]) -> Mesh {
     let mut positions = Vec::with_capacity(tri_indices.len());
     let mut normals = Vec::with_capacity(tri_indices.len());
     let mut uvs = Vec::with_capacity(tri_indices.len());
@@ -585,10 +583,7 @@ fn build_ember_slag_mesh() -> Mesh {
             [v.x * crag, y, v.z * crag]
         })
         .collect();
-    let uvs: Vec<[f32; 2]> = positions
-        .iter()
-        .map(|p| [p[0] + 0.5, p[2] + 0.5])
-        .collect();
+    let uvs: Vec<[f32; 2]> = positions.iter().map(|p| [p[0] + 0.5, p[2] + 0.5]).collect();
     let tri_indices: Vec<u32> = match base.indices() {
         Some(Indices::U32(v)) => v.clone(),
         Some(Indices::U16(v)) => v.iter().map(|&i| u32::from(i)).collect(),

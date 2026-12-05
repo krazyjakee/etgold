@@ -40,7 +40,7 @@ impl BotRuntime {
         obs: &BotPlayerObservation,
         ctx: &BotWorldContext<'_>,
         player_by_slot: &HashMap<usize, usize>,
-        territory_engine: Option<&TerritoryEngine>,
+        _territory_engine: Option<&TerritoryEngine>,
         fireteams: Option<&ExpandedFireteamManager>,
     ) -> Option<BotStepAction> {
         let difficulty = self.manager.config.difficulty;
