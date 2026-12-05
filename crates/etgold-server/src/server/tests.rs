@@ -4089,3 +4089,133 @@ fn qagame_cvar_set_updates_game_rom_cvars_and_serverinfo_noupdate() {
     let info = server.state.build_serverinfo();
     assert_eq!(info.get("omnibot_playing"), Some("5"));
 }
+
+#[test]
+fn omnibot_cfg_drives_native_bots_and_respects_explicit_overrides() {
+    let root = std::env::temp_dir().join(format!(
+        "etgold-server-omnibot-compat-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let omni_user = root.join("legacy/omni-bot/et/user");
+    fs::create_dir_all(&omni_user).unwrap();
+    fs::write(
+        omni_user.join("omni-bot.cfg"),
+        "[ServerManager]\nMinBots = -1\nMaxBots = 6\nBalanceTeams = 1\nSleepBots = 0\n\n\
+         [Difficulty]\nCurrentDifficulty = 4\n",
+    )
+    .unwrap();
+
+    let mut cfg = test_server_config();
+    cfg.fs_basepath = root.clone();
+    cfg.fs_homepath = root.clone();
+    cfg.fs_game = "legacy".to_owned();
+    cfg.max_clients = 16;
+
+    let mut server = DedicatedServer::bind_with_hosts(
+        cfg,
+        Box::new(BuiltinClassicGameHost::new(Vec3::ZERO)),
+        Box::new(NativeVehicleGameHost::new()),
+    )
+    .expect("bind");
+
+    let now = Instant::now();
+    // Standard ET:Legacy `legacy.cfg` settings — no ETGold-specific `bot_*` cvars needed.
+    let _ = server.execute_console_command("set omnibot_enable 1", now);
+    let _ = server.execute_console_command("set omnibot_path \"./legacy/omni-bot\"", now);
+
+    // Load a Classic map first (simulating stale Classic `omnibot_playing` & `P` cvars).
+    let classic = MapDescriptor::classic("oasis");
+    server
+        .load_map_with_world(&classic, Box::new(IbspCollisionWorld::empty()))
+        .expect("load classic");
+    server.state.cvar_register(
+        "omnibot_playing",
+        "5",
+        (CvarFlags::SERVERINFO_NOUPDATE | CvarFlags::ROM).bits(),
+    );
+    server.state.cvar_register(
+        "P",
+        "----12121-2",
+        (CvarFlags::SERVERINFO_NOUPDATE | CvarFlags::ROM).bits(),
+    );
+    server
+        .state
+        .cvar_register("sv_mapname", "oasis", CvarFlags::SERVERINFO.bits());
+
+    // Switch to a Native `.egw` map: `omni-bot.cfg` automatically populates 6 (3v3) native bots
+    // and updates stale Classic serverinfo cvars (`omnibot_playing`, `P`, `sv_mapname`).
+    let native = MapDescriptor::native_world("ironvalley");
+    server
+        .load_map_with_world(&native, Box::new(IbspCollisionWorld::empty()))
+        .expect("load native");
+    assert_eq!(server.mode(), EtGoldServerMode::Native);
+    assert_eq!(server.bot_runtime.manager.config.min_players, 6);
+    assert_eq!(
+        server.bot_runtime.manager.config.difficulty,
+        crate::bots::BotDifficulty::Expert
+    );
+    assert!(!server.bot_runtime.scheduler.config.sleep_when_empty);
+
+    server.tick(50, now).expect("tick native");
+    assert_eq!(server.bot_count(), 6);
+    server.sync_native_serverinfo_status();
+
+    let info = server.state.build_serverinfo();
+    assert_eq!(info.get("omnibot_playing"), Some("6"));
+    assert_eq!(info.get("sv_mapname"), Some("ironvalley"));
+    let team_map = info.get("P").expect("P key in serverinfo");
+    assert_eq!(team_map.len(), 6);
+    assert_eq!(team_map.matches('1').count(), 3);
+    assert_eq!(team_map.matches('2').count(), 3);
+
+    // Explicit `bot_minplayers` override takes precedence over `omni-bot.cfg` across map reloads.
+    let _ = server.execute_console_command("set bot_minplayers 2", now);
+    server
+        .load_map_with_world(&native, Box::new(IbspCollisionWorld::empty()))
+        .expect("reload native");
+    assert_eq!(server.bot_runtime.manager.config.min_players, 2);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn omnibot_console_commands_work_in_native_mode() {
+    let mut cfg = test_server_config();
+    cfg.max_clients = 16;
+    let mut server = DedicatedServer::bind_with_hosts(
+        cfg,
+        Box::new(BuiltinClassicGameHost::new(Vec3::ZERO)),
+        Box::new(NativeVehicleGameHost::new()),
+    )
+    .expect("bind");
+    let native = MapDescriptor::native_world("ironvalley");
+    server
+        .load_map_with_world(&native, Box::new(IbspCollisionWorld::empty()))
+        .expect("load native");
+
+    let now = Instant::now();
+    let out = server.execute_console_command("bot maxbots 4", now);
+    assert!(out.contains("MaxBots set to 4"), "got: {out}");
+    assert_eq!(server.bot_count(), 4);
+
+    let out = server.execute_console_command("bot difficulty 6", now);
+    assert!(out.contains("Insane"), "got: {out}");
+    assert_eq!(
+        server.bot_runtime.manager.config.difficulty,
+        crate::bots::BotDifficulty::Insane
+    );
+
+    let out = server.execute_console_command("bot addbot 1 2 FieldMedic", now);
+    assert!(out.contains("Added bot"), "got: {out}");
+    assert_eq!(server.bot_count(), 5);
+
+    let out = server.execute_console_command("bot kickbot FieldMedic", now);
+    assert!(out.contains("Kicked bot"), "got: {out}");
+    assert_eq!(server.bot_count(), 4);
+
+    let out = server.execute_console_command("bot kickall", now);
+    assert!(out.contains("Kicked 4 bot(s)"), "got: {out}");
+    assert_eq!(server.bot_count(), 0);
+    assert_eq!(server.bot_runtime.manager.config.min_players, 0);
+}

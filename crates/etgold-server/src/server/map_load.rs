@@ -332,6 +332,9 @@ impl super::DedicatedServer {
         );
         self.state.sync_info_configstrings();
         let _ = self.state.cvars.force_set("mapname", &descriptor.name);
+        if self.state.cvars.get("sv_mapname").is_some() {
+            let _ = self.state.cvars.force_set("sv_mapname", &descriptor.name);
+        }
         // sv_ccmds.c:SV_Map_f: a new map starts from `GS_INITIALIZE` (the game turns it into
         // `GS_WARMUP`), never from the previous map's playing or intermission state.
         let _ = self.state.cvars.force_set("gamestate", "-1");
@@ -416,6 +419,7 @@ impl super::DedicatedServer {
         self.state.sync_info_configstrings();
         self.init_territory_engine_if_applicable(egw_manifest, &descriptor.name);
         if next_mode == EtGoldServerMode::Native {
+            self.sync_omnibot_compat_config();
             let navmesh = load_navmesh_from_vfs(&self.state.vfs, &descriptor.name);
             if let Some(ref nav) = navmesh {
                 tracing::info!(
@@ -484,6 +488,7 @@ impl super::DedicatedServer {
             }
         }
 
+        self.sync_native_serverinfo_status();
         self.master.request_immediate_heartbeat();
 
         tracing::info!(

@@ -14,6 +14,8 @@ pub(super) use main::admin_button_label;
 pub(super) use main::favorite_button_label;
 use main::{render_confirm_page, render_main_docked};
 pub use maps::SwitchMapLevelshotCache;
+#[cfg(test)]
+pub(super) use maps::resolve_menu_maps;
 use maps::{load_map_lists, render_switch_map_page};
 #[cfg(test)]
 pub(super) use server_info::is_native_server;
@@ -66,7 +68,7 @@ pub fn render_ingame_menu_system(
     };
 
     if menu.page == IngamePage::SwitchMap && !menu.lists_loaded {
-        load_map_lists(&mut menu, &session);
+        load_map_lists(&mut menu, &session, false);
         if menu.selected_map.is_none() {
             menu.selected_map = menu
                 .maps

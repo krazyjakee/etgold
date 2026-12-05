@@ -152,9 +152,19 @@ impl super::DedicatedServer {
                 ready_humans += 1;
             }
         }
-        // An empty server rotates at once; otherwise once every playing human is READY (with
-        // only bots or spectators left the full debriefing runs, as in ET).
-        if connected == 0 || (active_humans > 0 && ready_humans >= active_humans) {
+        // An empty server rotates at once; otherwise once enough playing humans are READY
+        // (matching `g_intermissionReadyPercent`, default 100%, just like `round.rs` and Classic).
+        let ready_percent = self
+            .state
+            .cvars
+            .get_str("g_intermissionReadyPercent")
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite())
+            .unwrap_or(100.0)
+            .clamp(0.0, 100.0);
+        let enough_ready = active_humans > 0
+            && 100.0 * (ready_humans as f32 / active_humans as f32) >= ready_percent;
+        if connected == 0 || enough_ready {
             let soon = self
                 .state
                 .level_time_ms
@@ -635,16 +645,30 @@ impl super::DedicatedServer {
         self.state.set_configstring(CS_MULTI_MAPWINNER, winner_cs);
         self.state.set_configstring(CS_INTERMISSION, "1");
         self.state.set_configstring(CS_WOLFINFO, r"\gamestate\3");
-        self.state.set_configstring(
-            CS_INTERMISSION_START_TIME,
-            &self.state.level_time_ms.to_string(),
-        );
+        let intermission_secs = self
+            .state
+            .cvars
+            .get_i32("g_intermissionTime")
+            .unwrap_or(TERRITORY_INTERMISSION_DURATION_MS / 1_000)
+            .clamp(0, 600);
+        let intermission_duration_ms = intermission_secs.saturating_mul(1_000);
+        // Shift `CS_INTERMISSION_START_TIME` so the client's fixed 60s debriefing countdown
+        // aligns with `g_intermissionTime` (matching `g_main.c:BeginIntermission` / `round.rs`).
+        let cs_start_time = if intermission_secs > 0 {
+            self.state
+                .level_time_ms
+                .saturating_sub(60_000i32.saturating_sub(intermission_duration_ms))
+        } else {
+            self.state.level_time_ms
+        };
+        self.state
+            .set_configstring(CS_INTERMISSION_START_TIME, &cs_start_time.to_string());
         let _ = self.state.cvars.force_set("gamestate", "3");
-        // Schedule automatic round restart when the 60s debriefing timer expires.
+        // Schedule automatic round rotation/restart when `g_intermissionTime` expires.
         let auto_restart_at = self
             .state
             .level_time_ms
-            .saturating_add(TERRITORY_INTERMISSION_DURATION_MS);
+            .saturating_add(intermission_duration_ms);
         self.restart_time_ms = Some(
             self.restart_time_ms
                 .map_or(auto_restart_at, |cur| cur.min(auto_restart_at)),

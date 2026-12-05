@@ -23,6 +23,7 @@ use super::{
     MAX_RCON_REDIRECT_BYTES, MAX_REGISTERED_SOUNDS, TERRITORY_CLIENT_SYNC_PREFIX,
     TERRITORY_HOST_EVENT_KEY,
 };
+use crate::bots::BotCvarOverrides;
 use crate::client::{ClientSlotState, ServerClient};
 use crate::config::{CLASSIC_MAX_CLIENTS, NATIVE_MAX_CLIENTS, NATIVE_MAX_GENTITIES, ServerConfig};
 use crate::game_abi::{GameEngineBridge, GameHost, game_import};
@@ -100,8 +101,11 @@ pub(super) struct ServerState {
     /// Set when `sv_demoRecord` or `sv_demoMaxMiB` changes so `DedicatedServer` syncs
     /// `demo_buffer`.
     pub(super) demo_cvars_dirty: bool,
-    /// Set when any `bot_*` cvar changes so `DedicatedServer` syncs `bot_runtime`.
+    /// Set when any `bot_*` or `omnibot_*` cvar changes so `DedicatedServer` syncs `bot_runtime`.
     pub(super) bot_cvars_dirty: bool,
+    /// Tracks which `bot_*` cvars were explicitly set by the operator so explicit native
+    /// overrides always take precedence over `omni-bot.cfg` fallbacks.
+    pub(super) bot_cvar_overrides: BotCvarOverrides,
     pub(super) pure_manifest: PureManifest,
     pub(super) mode: EtGoldServerMode,
     pub(super) effective_etgold_message: String,

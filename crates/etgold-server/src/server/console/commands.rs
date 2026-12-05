@@ -4,7 +4,9 @@ use std::time::Instant;
 
 use etgold_cvar::{CmdArgs, CvarFlags};
 
-use crate::bots::{BotCommand, BotDebugConfig, parse_bot_command};
+use crate::bots::{
+    BotCommand, BotDebugConfig, BotTeam, bot_class_to_omnibot_id, parse_bot_command,
+};
 use crate::client::ClientSlotState;
 use crate::fingerprint::{SECS_PER_DAY, SharedBanEntry};
 use crate::game_abi::GameEngineBridge;
@@ -205,9 +207,17 @@ impl DedicatedServer {
                     let pending_latch = cv.latched_value().map(str::to_owned);
                     let flags = cv.flags();
                     if prev_val.as_deref() != Some(active_val.as_str()) {
+                        self.state.bot_cvar_overrides.clear(&canonical);
                         self.state.sync_config_from_cvar(&canonical, &active_val);
                         if flags.intersects(CvarFlags::SERVERINFO | CvarFlags::SYSTEMINFO) {
                             self.state.sync_and_broadcast_info_configstrings(flags);
+                        }
+                    } else {
+                        self.state.bot_cvar_overrides.clear(&canonical);
+                        if canonical.is_char_boundary(4)
+                            && canonical[..4].eq_ignore_ascii_case("bot_")
+                        {
+                            self.state.bot_cvars_dirty = true;
                         }
                     }
                     if pending_latch.is_some() {
@@ -639,13 +649,49 @@ impl DedicatedServer {
             return format!("Purged {purged} expired fingerprint record(s).\n");
         }
 
+        if cmd.eq_ignore_ascii_case("bot") && self.native_bots_enabled() {
+            return self.execute_omnibot_console_command(&args, now);
+        }
         if cmd.eq_ignore_ascii_case("addbot") || cmd.eq_ignore_ascii_case("kickbots") {
             if !self.native_bots_enabled() {
+                if self.state.cvars.get_i32("omnibot_enable").unwrap_or(0) != 0 {
+                    let forwarded = if cmd.eq_ignore_ascii_case("kickbots") {
+                        "bot kickall".to_owned()
+                    } else {
+                        match parse_bot_command(trimmed) {
+                            Ok(BotCommand::AddBot { team, class, name }) => {
+                                let mut fwd = String::from("bot addbot");
+                                if let Some(t) = team {
+                                    let tid = match t {
+                                        BotTeam::Axis => "1",
+                                        BotTeam::Allies => "2",
+                                        BotTeam::Spectator => "3",
+                                    };
+                                    let _ = write!(fwd, " {tid}");
+                                    if let Some(c) = class {
+                                        let _ = write!(fwd, " {}", bot_class_to_omnibot_id(c));
+                                        if let Some(n) = name {
+                                            let _ = write!(fwd, " {n}");
+                                        }
+                                    }
+                                }
+                                fwd
+                            }
+                            _ => format!("bot {trimmed}"),
+                        }
+                    };
+                    self.state.cmd_args = CmdArgs::tokenize(&forwarded);
+                    return match self.hosts.active_mut().console_command(&mut self.state) {
+                        Ok(true) => String::new(),
+                        Ok(false) => "Omni-Bot did not handle forwarded bot command.\n".to_owned(),
+                        Err(err) => format!("Game error: {err}\n"),
+                    };
+                }
                 self.state.cmd_args = args;
                 return match self.hosts.active_mut().console_command(&mut self.state) {
                     Ok(true) => String::new(),
-                    Ok(false) => "Native bots are disabled on Classic maps; use Omni-Bot \
-                         (omnibot_enable 1 / bot ...) instead.\n"
+                    Ok(false) => "Native bots are disabled on Classic maps; enable Omni-Bot \
+                         (omnibot_enable 1) or use 'bot ...' instead.\n"
                         .to_owned(),
                     Err(err) => format!("Game error: {err}\n"),
                 };
@@ -654,57 +700,7 @@ impl DedicatedServer {
                 Ok(c) => c,
                 Err(err) => return format!("{err}\n"),
             };
-            let max_clients = self.state.effective_max_clients();
-            let occupied: Vec<bool> = (0..max_clients)
-                .map(|i| {
-                    self.state
-                        .clients
-                        .get(i)
-                        .and_then(Option::as_ref)
-                        .is_some_and(|c| c.state != ClientSlotState::Free)
-                })
-                .collect();
-            let (human_axis, human_allies) = self.count_human_teams();
-            let is_add = matches!(parsed, BotCommand::AddBot { .. });
-            match self.bot_runtime.manager.execute_command(
-                parsed,
-                max_clients,
-                human_axis,
-                human_allies,
-                &occupied,
-            ) {
-                Ok(res) => {
-                    if is_add {
-                        let mut lines = String::new();
-                        for spawned in res.added {
-                            let name = spawned.name.clone();
-                            let slot = spawned.client_num;
-                            let team = spawned.team;
-                            let class = spawned.class;
-                            match self.spawn_bot_slot(spawned, now) {
-                                Ok(()) => {
-                                    let _ = writeln!(
-                                        lines,
-                                        "Added bot '{name}' in slot {slot} ({team:?}/{class:?})."
-                                    );
-                                }
-                                Err(err) => {
-                                    let _ = writeln!(lines, "Failed to add bot '{name}': {err}");
-                                }
-                            }
-                        }
-                        return lines;
-                    }
-                    let mut count = 0usize;
-                    for slot in res.kicked {
-                        if self.drop_client_slot(slot, "Bot kicked", now) {
-                            count += 1;
-                        }
-                    }
-                    return format!("Kicked {count} bot(s).\n");
-                }
-                Err(err) => return format!("{err}\n"),
-            }
+            return self.execute_native_bot_command(parsed, now);
         }
         if cmd.eq_ignore_ascii_case("bot_status") {
             return self.format_bot_status();

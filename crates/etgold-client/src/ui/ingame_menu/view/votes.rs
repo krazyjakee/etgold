@@ -42,7 +42,7 @@ pub(super) fn render_vote_map_page(
     close: &mut bool,
 ) {
     if !menu.lists_loaded {
-        load_map_lists(menu, session);
+        load_map_lists(menu, session, true);
     }
     let disabled = live.disabled_votes;
     let map_ok = vote_menu::vote_allowed(disabled, vote_menu::CV_SVF_MAP);

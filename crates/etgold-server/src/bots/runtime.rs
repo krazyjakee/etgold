@@ -171,6 +171,10 @@ pub struct BotRuntime {
     pub classic_goals: Option<ClassicMapGoals>,
     pub classic_mode: ClassicGameMode,
     pub fill_mode: BotFillMode,
+    /// Optional Omni-Bot `MinBots` minimum bot count floor applied alongside `MinPlayers`.
+    pub omnibot_min_bots: usize,
+    /// `true` once `omni-bot.cfg` values have been applied to non-overridden bot settings.
+    pub omnibot_cfg_applied: bool,
     /// Native MG42 gunner jobs (R4).
     pub mg42: BotMg42Director,
     brains: HashMap<usize, BotBrainState>,
@@ -206,6 +210,8 @@ impl BotRuntime {
             classic_goals: None,
             classic_mode: ClassicGameMode::Objective,
             fill_mode: BotFillMode::MinPlayers,
+            omnibot_min_bots: 0,
+            omnibot_cfg_applied: false,
             mg42: BotMg42Director::default(),
             brains: HashMap::new(),
             sensory_events: Vec::new(),

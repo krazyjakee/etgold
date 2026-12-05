@@ -6,20 +6,47 @@ use crate::ui::limbo::fit_image_size;
 use crate::ui::theme::{egui_colors, et_primary_button, et_subwindow};
 use crate::ui::vote_menu;
 
-pub(super) fn load_map_lists(menu: &mut IngameMenuState, session: &ClientGameSession) {
-    menu.lists_loaded = true;
-    let mut maps = session
-        .vfs
-        .as_deref()
-        .and_then(|vfs| vfs.list_discoverable_maps().ok())
-        .map(|paths| vote_menu::map_names_from_paths(&paths))
-        .unwrap_or_default();
-    if let Some(gamestate) = session.net.as_ref().and_then(|n| n.gamestate()) {
-        maps.extend(etgold_net::parse_systeminfo_maps(&gamestate.system_info()));
-    }
+pub(super) fn resolve_menu_maps(
+    local_maps: Vec<String>,
+    server_maps: Option<Vec<String>>,
+    prefer_server_only: bool,
+) -> Vec<String> {
+    let mut maps = match server_maps {
+        Some(server) if prefer_server_only && !server.is_empty() => server,
+        Some(server) => {
+            let mut merged = local_maps;
+            merged.extend(server);
+            merged
+        }
+        None => local_maps,
+    };
     maps.sort();
     maps.dedup();
-    menu.maps = maps;
+    maps
+}
+
+pub(super) fn load_map_lists(
+    menu: &mut IngameMenuState,
+    session: &ClientGameSession,
+    prefer_server_only: bool,
+) {
+    menu.lists_loaded = true;
+    let server_maps = session
+        .net
+        .as_ref()
+        .and_then(|n| n.gamestate())
+        .map(|gs| etgold_net::parse_systeminfo_maps(&gs.system_info()));
+    let local_maps = if prefer_server_only && server_maps.as_ref().is_some_and(|m| !m.is_empty()) {
+        Vec::new()
+    } else {
+        session
+            .vfs
+            .as_deref()
+            .and_then(|vfs| vfs.list_discoverable_maps().ok())
+            .map(|paths| vote_menu::map_names_from_paths(&paths))
+            .unwrap_or_default()
+    };
+    menu.maps = resolve_menu_maps(local_maps, server_maps, prefer_server_only);
 
     let mut campaigns = Vec::new();
     if let Some(vfs) = session.vfs.as_deref() {
@@ -56,7 +83,7 @@ pub(super) fn render_switch_map_page(
     close: &mut bool,
 ) {
     if !menu.lists_loaded {
-        load_map_lists(menu, session);
+        load_map_lists(menu, session, false);
     }
     ui.set_min_width((ctx.content_rect().width() - 48.0).clamp(380.0, 560.0));
     let needle = menu.map_filter.trim().to_ascii_lowercase();
