@@ -334,6 +334,7 @@ impl super::DedicatedServer {
                     );
                 }
 
+                let mut sparse_delays_scratch = Vec::new();
                 for (((rc_idx, obs_view), assembled), state) in valid_indices
                     .into_iter()
                     .zip(observer_views)
@@ -346,6 +347,17 @@ impl super::DedicatedServer {
                         &assembled.visible_enemies,
                         self.state.level_time_ms,
                     );
+                    if rc.profile == ProtocolProfile::EtGoldNative {
+                        state.collect_sparse_interp_delays(&mut sparse_delays_scratch);
+                        self.hosts.active_mut().set_client_sparse_interp_delays(
+                            rc.slot_idx as i32,
+                            &sparse_delays_scratch,
+                        );
+                    } else {
+                        self.hosts
+                            .active_mut()
+                            .set_client_sparse_interp_delays(rc.slot_idx as i32, &[]);
+                    }
                     if let Some(client) = self.state.clients[rc.slot_idx].as_mut() {
                         client.interest_state = state;
                         client.routed_sounds.clear();

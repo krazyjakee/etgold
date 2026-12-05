@@ -45,6 +45,7 @@ impl GameHost for NativeVehicleGameHost {
         self.pending_territory_events.clear();
         self.sound_events.clear();
         self.combat_events.clear();
+        self.clear_all_sparse_interp_delays();
         self.votes.reset(engine);
         self.last_frame_time = level_time;
 
@@ -121,6 +122,7 @@ impl GameHost for NativeVehicleGameHost {
         self.pending_territory_events.clear();
         self.sound_events.clear();
         self.combat_events.clear();
+        self.clear_all_sparse_interp_delays();
         self.ordnance = OrdnanceState::default();
         self.last_frame_time = 0;
         self.votes.clear_local();
@@ -244,6 +246,7 @@ impl GameHost for NativeVehicleGameHost {
         self.ordnance.remove_owned(client_num, self.last_frame_time);
         self.preferred_spawns.remove(&client_num);
         self.supplied_clients.remove(&client_num);
+        self.clear_client_sparse_interp_delays(client_num);
         if let Some(cs_idx) = usize::try_from(client_num)
             .ok()
             .and_then(player_configstring_index)
@@ -576,6 +579,10 @@ impl GameHost for NativeVehicleGameHost {
         if let Some(player) = self.players.get_mut(&client_num) {
             player.ping_ms = ping_ms.max(0);
         }
+    }
+
+    fn set_client_sparse_interp_delays(&mut self, client_num: i32, delays: &[(i32, i32)]) {
+        NativeVehicleGameHost::set_client_sparse_interp_delays(self, client_num, delays);
     }
 
     fn tracked_entities(&self) -> Vec<TrackedEntity> {

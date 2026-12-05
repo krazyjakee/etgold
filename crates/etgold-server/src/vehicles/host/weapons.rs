@@ -31,7 +31,8 @@ use crate::vehicles::player::{
     WP_PLIERS, bullet_weapon_params, clamp_i16, hitscan_player_damage, weapon_slot,
 };
 use crate::vehicles::vehicle_state::{
-    VEHICLE_WEAPON_MAX_RANGE, VehicleSoundEvent, VehicleSoundKind, ray_aabb_distance,
+    ServerVehicle, VEHICLE_WEAPON_MAX_RANGE, VehicleAntilagSample, VehicleSoundEvent,
+    VehicleSoundKind, ray_aabb_distance,
 };
 
 /// Free entity slots kept back from cosmetic hit events (`EV_BULLET`, knife impacts) so heavy
@@ -375,7 +376,9 @@ impl NativeVehicleGameHost {
         {
             p.stats.weapons[ws].shots = p.stats.weapons[ws].shots.saturating_add(1);
         }
-        let (rewind_ms, antilag_time) = self.shooter_antilag_target(shooter_client, level_time);
+        let (base_rewind_ms, _) = self.shooter_antilag_target(shooter_client, level_time);
+        let any_vehicle_rewind =
+            base_rewind_ms > 0 || self.shooter_has_sparse_interp_delays(shooter_client);
         let end = origin + dir * shot.range.clamp(0.0, VEHICLE_WEAPON_MAX_RANGE);
         let full_tr = world.trace_world_and_entities(
             origin,
@@ -394,15 +397,23 @@ impl NativeVehicleGameHost {
         let world_max_t = origin.distance(world_tr.end_pos);
 
         let mut closest_veh_hit: Option<(usize, i32, f32)> = None;
-        if rewind_ms > 0 {
+        if any_vehicle_rewind {
             for (idx, v) in self.vehicles.iter().enumerate() {
                 if v.entity_num == pass_ent || v.dormant {
                     continue;
                 }
-                let (bmin, bmax) = v.sample_antilag_at(level_time, antilag_time).map_or_else(
-                    || vehicle_world_bounds_with_spec(&v.move_state, &v.spec),
-                    |s| s.hull_bounds,
+                let (veh_rewind_ms, veh_antilag_time) = self.target_antilag_rewind(
+                    shooter_client,
+                    v.entity_num,
+                    base_rewind_ms,
+                    level_time,
                 );
+                let (bmin, bmax) = if veh_rewind_ms > 0 {
+                    rewound_vehicle_bounds(v, level_time, veh_antilag_time, veh_rewind_ms)
+                        .unwrap_or_else(|| vehicle_world_bounds_with_spec(&v.move_state, &v.spec))
+                } else {
+                    vehicle_world_bounds_with_spec(&v.move_state, &v.spec)
+                };
                 if let Some(t) = ray_aabb_distance(origin, dir, bmin, bmax, world_max_t)
                     && closest_veh_hit.is_none_or(|(_, _, best)| t < best)
                 {
@@ -425,7 +436,7 @@ impl NativeVehicleGameHost {
             .get(&shooter_client)
             .map_or(EntityTeam::Neutral, |p| p.team);
         // `G_HistoricalTraceBegin`: foot players are rewound to what the shooter saw (`g_antilag`).
-        let rewind_players = rewind_ms > 0 && shot.antilag && self.infantry_antilag;
+        let allow_player_rewind = shot.antilag && self.infantry_antilag;
 
         let mut hit_player: Option<(i32, PlayerTrace)> = None;
         for (&cid, player) in &self.players {
@@ -462,19 +473,36 @@ impl NativeVehicleGameHost {
                     // past the vehicle's own solid hull.
                     allow_past_own_truck_hull = Some(seat.vehicle_entity_num);
                 }
-                if rewind_ms > 0
-                    && let Some(sample) = v.sample_antilag_at(level_time, antilag_time)
-                    && let Some(&(_, _, rewound)) = sample
-                        .exposed_occupants_slice()
-                        .iter()
-                        .find(|&&(occ, sidx, _)| occ == cid && sidx == seat.seat_index)
+                // Clients render seated crew attached to their parent vehicle's interpolated pose,
+                // so the vehicle's sparse interpolation delay governs their rewind time (#196).
+                let (occ_rewind_ms, occ_antilag_time) = self.target_antilag_rewind(
+                    shooter_client,
+                    seat.vehicle_entity_num,
+                    base_rewind_ms,
+                    level_time,
+                );
+                if occ_rewind_ms > 0
+                    && let Some(rewound) = rewound_vehicle_occupant_origin(
+                        v,
+                        cid,
+                        seat.seat_index,
+                        level_time,
+                        occ_antilag_time,
+                        occ_rewind_ms,
+                    )
                 {
                     pose.origin = rewound;
                 }
-            } else if rewind_players && player.health > 0 && player.pm_ps.pm_type == PmType::Normal
+            } else if allow_player_rewind
+                && player.health > 0
+                && player.pm_ps.pm_type == PmType::Normal
             {
-                // `G_AdjustSingleClientPosition` (only `G_AntilagSafe` clients move).
-                pose = player.antilag.pose_at(antilag_time, pose);
+                let (player_rewind_ms, player_antilag_time) =
+                    self.target_antilag_rewind(shooter_client, cid, base_rewind_ms, level_time);
+                if player_rewind_ms > 0 {
+                    // `G_AdjustSingleClientPosition` (only `G_AntilagSafe` clients move).
+                    pose = player.antilag.pose_at(player_antilag_time, pose);
+                }
             }
 
             let effective_max_t = match (allow_past_own_truck_hull, closest_veh_hit) {
@@ -514,6 +542,15 @@ impl NativeVehicleGameHost {
         });
         // A `misc_mg42` tripod stopped the round (S3).
         self.mg42_bullet_hit(full_tr.entity_num, shooter_client, damage, world);
+        // A `func_explosive` brush stopped the round (#200).
+        self.world_ents_bullet_hit(
+            full_tr.entity_num,
+            shooter_client,
+            damage,
+            shot.cause.mod_id,
+            level_time,
+            world,
+        );
 
         // Impact feedback for whatever stopped the round (`tr.entityNum`, `ENTITYNUM_NONE` when
         // nothing did).
@@ -904,6 +941,84 @@ impl NativeVehicleGameHost {
     }
 }
 
+/// Interpolate (or pick the nearest) historical vehicle hull bounds at `target_time_ms`,
+/// clamped to `[now_ms - max_rewind_ms, now_ms]`.
+fn rewound_vehicle_bounds(
+    v: &ServerVehicle,
+    now_ms: i32,
+    target_time_ms: i32,
+    max_rewind_ms: i32,
+) -> Option<(Vec3, Vec3)> {
+    let min_allowed = now_ms.saturating_sub(max_rewind_ms.max(0));
+    let clamped_time = target_time_ms.clamp(min_allowed, now_ms);
+    let hist = &v.antilag_history;
+    if hist.is_empty() {
+        return None;
+    }
+    let Some(idx) = hist.iter().rposition(|s| s.server_time_ms <= clamped_time) else {
+        return hist.front().map(|s| s.hull_bounds);
+    };
+    let older = &hist[idx];
+    if let Some(newer) = hist.get(idx + 1) {
+        let span = newer.server_time_ms.saturating_sub(older.server_time_ms);
+        if span > 0 {
+            let frac = (clamped_time.saturating_sub(older.server_time_ms) as f32 / span as f32)
+                .clamp(0.0, 1.0);
+            return Some((
+                older.hull_bounds.0.lerp(newer.hull_bounds.0, frac),
+                older.hull_bounds.1.lerp(newer.hull_bounds.1, frac),
+            ));
+        }
+    }
+    Some(older.hull_bounds)
+}
+
+/// Interpolate (or pick the nearest) historical exposed-occupant origin for
+/// `(client_num, seat_index)` at `target_time_ms`, clamped to `[now_ms - max_rewind_ms, now_ms]`.
+fn rewound_vehicle_occupant_origin(
+    v: &ServerVehicle,
+    client_num: i32,
+    seat_index: u8,
+    now_ms: i32,
+    target_time_ms: i32,
+    max_rewind_ms: i32,
+) -> Option<Vec3> {
+    let min_allowed = now_ms.saturating_sub(max_rewind_ms.max(0));
+    let clamped_time = target_time_ms.clamp(min_allowed, now_ms);
+    let find_occ = |sample: &VehicleAntilagSample| {
+        sample
+            .exposed_occupants_slice()
+            .iter()
+            .find(|&&(occ, sidx, _)| occ == client_num && sidx == seat_index)
+            .map(|&(_, _, origin)| origin)
+    };
+    let hist = &v.antilag_history;
+    if hist.is_empty() {
+        return None;
+    }
+    let Some(idx) = hist.iter().rposition(|s| s.server_time_ms <= clamped_time) else {
+        return hist.front().and_then(find_occ);
+    };
+    let older = &hist[idx];
+    if let Some(newer) = hist.get(idx + 1) {
+        let span = newer.server_time_ms.saturating_sub(older.server_time_ms);
+        if span > 0
+            && let (Some(a), Some(b)) = (find_occ(older), find_occ(newer))
+        {
+            let frac = (clamped_time.saturating_sub(older.server_time_ms) as f32 / span as f32)
+                .clamp(0.0, 1.0);
+            return Some(a.lerp(b, frac));
+        }
+        if newer.server_time_ms.saturating_sub(clamped_time)
+            < clamped_time.saturating_sub(older.server_time_ms)
+            && let Some(b) = find_occ(newer)
+        {
+            return Some(b);
+        }
+    }
+    find_occ(older)
+}
+
 /// g_misc.c `G_GetEnemyPosition` == `POSITION_BEHIND`: both players' level (pitch-free) view
 /// directions agree by more than 0.6, i.e. the attacker stands behind the target.
 fn knife_from_behind(attacker_angles: Vec3, target_angles: Vec3) -> bool {
@@ -936,9 +1051,22 @@ fn scoped_sway_angles(angles: Vec3, aim_spread_scale: i32, level_time: i32) -> V
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use etgold_net::{InlineAreaMask, PlayerState, PlayerVehicleSeat, ProtocolProfile, Snapshot};
     use etgold_physics::bg_classes::{WP_GARAND_SCOPE, WP_K43_SCOPE, WP_KAR98, WP_MP40};
+    use etgold_physics::{IbspCollisionWorld, PmovePlayerState, STAND_VIEWHEIGHT, STAT_HEALTH};
 
     use super::*;
+    use crate::interest::{
+        ClientInterestState, DEFAULT_MTU_PAYLOAD_LIMIT, DEFAULT_MTU_TRAILER_RESERVE,
+        DEFAULT_SNAPSHOT_MTU_BUDGET, DynamicMtuBudget, ObserverView, SpatialGrid,
+        select_entities_with_dynamic_mtu,
+    };
+    use crate::timing::MAX_ANTILAG_REWIND_MS;
+    use crate::vehicles::player::NativePlayer;
+    use crate::vehicles::spawns::parse_vehicle_spawns;
+    use crate::vehicles::vehicle_state::VEHICLE_ENTITY_BASE;
 
     /// Largest lateral offset (at `BULLET_RANGE`) over 400 shots looking down +X.
     fn max_spread(
@@ -1009,5 +1137,430 @@ mod tests {
             "cos 60 = 0.5 is side-on"
         );
         assert!(!knife_from_behind(yaw(0.0), yaw(180.0)), "face to face");
+    }
+
+    fn make_foot_player(
+        client_num: i32,
+        origin: Vec3,
+        velocity: Vec3,
+        team: EntityTeam,
+    ) -> NativePlayer {
+        let pm_ps = PmovePlayerState {
+            origin,
+            velocity,
+            view_height: STAND_VIEWHEIGHT,
+            ..Default::default()
+        };
+        let mut wire_ps = PlayerState {
+            client_num,
+            origin,
+            velocity,
+            viewheight: STAND_VIEWHEIGHT,
+            team_num: i32::from(team.wire_id()),
+            ..Default::default()
+        };
+        wire_ps.stats[STAT_HEALTH] = 100;
+        NativePlayer::new(pm_ps, wire_ps, team, 0, Vec3::ZERO)
+    }
+
+    fn set_player_motion(host: &mut NativeVehicleGameHost, client_num: i32, pos: Vec3, vel: Vec3) {
+        if let Some(p) = host.players.get_mut(&client_num) {
+            p.pm_ps.origin = pos;
+            p.pm_ps.velocity = vel;
+            p.wire_ps.origin = pos;
+            p.wire_ps.velocity = vel;
+        }
+    }
+
+    fn close_patrol_y_and_vel(tick: i32) -> (f32, f32) {
+        // Triangle wave across `[-160, 160]` at 320 u/s (16 u per 50 ms tick) so the close target
+        // stays well inside `NEAR_ENTITY_DISTANCE` (1024 u) and runs linearly over ticks 61..=80.
+        let phase = (tick - 1).rem_euclid(40);
+        if phase < 20 {
+            let y = -160.0 + (phase + 1) as f32 * 16.0;
+            (y, 320.0)
+        } else {
+            let y = 160.0 - (phase - 19) as f32 * 16.0;
+            (y, -320.0)
+        }
+    }
+
+    #[test]
+    fn distant_throttled_moving_player_rewinds_by_ping_plus_sparse_interp_delay() {
+        let world = IbspCollisionWorld::empty();
+        let mut host = NativeVehicleGameHost::new();
+        host.players.insert(
+            0,
+            make_foot_player(0, Vec3::ZERO, Vec3::ZERO, EntityTeam::Axis),
+        );
+        host.players.insert(
+            1,
+            make_foot_player(
+                1,
+                Vec3::new(3200.0, -640.0, 0.0),
+                Vec3::new(0.0, 320.0, 0.0),
+                EntityTeam::Allies,
+            ),
+        );
+        host.players.insert(
+            2,
+            make_foot_player(
+                2,
+                Vec3::new(400.0, -160.0, 0.0),
+                Vec3::new(0.0, 320.0, 0.0),
+                EntityTeam::Allies,
+            ),
+        );
+
+        let observer = ObserverView {
+            client_num: 0,
+            eye_origin: Vec3::new(0.0, 0.0, 40.0),
+            chase_camera: None,
+            velocity: Vec3::ZERO,
+            team: EntityTeam::Axis,
+            view_distance: 6000.0,
+            byte_budget: DEFAULT_SNAPSHOT_MTU_BUDGET,
+        };
+        let baselines = BTreeMap::new();
+        let mut grid = SpatialGrid::default();
+        let mut interest_state = ClientInterestState::new();
+        let mut prev_snap: Option<Snapshot> = None;
+
+        for tick in 1..=80_i32 {
+            let t = tick * 50;
+            let far_y = -640.0 + 320.0 * (t as f32 / 1000.0);
+            set_player_motion(
+                &mut host,
+                1,
+                Vec3::new(3200.0, far_y, 0.0),
+                Vec3::new(0.0, 320.0, 0.0),
+            );
+            let (close_y, close_vy) = close_patrol_y_and_vel(tick);
+            set_player_motion(
+                &mut host,
+                2,
+                Vec3::new(400.0, close_y, 0.0),
+                Vec3::new(0.0, close_vy, 0.0),
+            );
+            host.last_frame_time = t;
+            host.record_player_antilag(t);
+
+            let tracked = host.tracked_entities(t);
+            grid.rebuild(&tracked);
+            let budget = DynamicMtuBudget {
+                old_snap: prev_snap.as_ref(),
+                baselines: &baselines,
+                profile: ProtocolProfile::EtGoldNative,
+                remaining_bytes: DEFAULT_MTU_PAYLOAD_LIMIT - DEFAULT_MTU_TRAILER_RESERVE - 128,
+                max_entities: usize::MAX,
+            };
+            let assembled = select_entities_with_dynamic_mtu(
+                &world,
+                &grid,
+                &tracked,
+                &observer,
+                &mut interest_state,
+                &budget,
+            );
+            prev_snap = Some(Snapshot {
+                server_time: t,
+                message_num: tick,
+                delta_num: -1,
+                snap_flags: 0,
+                area_mask: InlineAreaMask::from_slice(&[0]),
+                player_state: PlayerState::default(),
+                entities: assembled.entities,
+                server_command_num: 0,
+                valid: true,
+            });
+        }
+
+        let now = 4_000;
+        let ping_ms = 100;
+        host.players.get_mut(&0).expect("shooter").ping_ms = ping_ms;
+        host.sync_client_sparse_interp_delays(0, &interest_state);
+
+        let far_delay = host.sparse_interp_delay_ms(0, 1);
+        assert!(
+            (95..=105).contains(&far_delay),
+            "distant throttled player should have ~100 ms sparse delay, got {far_delay}"
+        );
+        assert_eq!(
+            host.sparse_interp_delay_ms(0, 2),
+            0,
+            "close unthrottled player must keep zero extra delay"
+        );
+
+        let eye = Vec3::new(0.0, 0.0, 40.0);
+        let shot = HitscanShot {
+            damage: 20,
+            range: BULLET_RANGE,
+            falloff: false,
+            headshot_bonus: false,
+            antilag: true,
+            cause: DamageCause::default(),
+        };
+
+        // Firing at the ping-only rewound position misses the distant target because the client
+        // rendered it `far_delay` (~100 ms = 32 u) further back.
+        let far_ping_only_y = -640.0 + 320.0 * ((now - ping_ms) as f32 / 1000.0);
+        let dir_ping_only = (Vec3::new(3200.0, far_ping_only_y, 20.0) - eye).normalize();
+        host.apply_hitscan_shot(0, 0, eye, dir_ping_only, shot, now, &world);
+        assert_eq!(
+            host.player_health(1),
+            Some(100),
+            "ping-only aim must miss the distant target rewound by ping + sparse delay"
+        );
+
+        // Firing where the shooter rendered the distant target (`now - ping - far_delay`) hits.
+        let far_rendered_y = -640.0 + 320.0 * ((now - ping_ms - far_delay) as f32 / 1000.0);
+        let dir_rendered = (Vec3::new(3200.0, far_rendered_y, 20.0) - eye).normalize();
+        host.apply_hitscan_shot(0, 0, eye, dir_rendered, shot, now, &world);
+        assert_eq!(
+            host.player_health(1),
+            Some(80),
+            "shot aimed at `now - ping - sparse_delay` must hit distant throttled target"
+        );
+
+        // Close unthrottled target keeps zero extra delay: extra-delayed aim misses, ping hits.
+        let close_extra_y = 160.0 - 320.0 * ((now - ping_ms - 100 - 3000) as f32 / 1000.0);
+        let dir_close_extra = (Vec3::new(400.0, close_extra_y, 20.0) - eye).normalize();
+        host.apply_hitscan_shot(0, 0, eye, dir_close_extra, shot, now, &world);
+        assert_eq!(
+            host.player_health(2),
+            Some(100),
+            "close target must not receive extra sparse interpolation rewind"
+        );
+
+        let close_ping_y = 160.0 - 320.0 * ((now - ping_ms - 3000) as f32 / 1000.0);
+        let dir_close_ping = (Vec3::new(400.0, close_ping_y, 20.0) - eye).normalize();
+        host.apply_hitscan_shot(0, 0, eye, dir_close_ping, shot, now, &world);
+        assert_eq!(
+            host.player_health(2),
+            Some(80),
+            "close target must hit at exact ping-only rewind"
+        );
+
+        // Even a 0 ms ping (LAN) shooter still rewinds a distant throttled target by `far_delay`.
+        {
+            let shooter = host.players.get_mut(&0).expect("shooter");
+            shooter.ping_ms = 0;
+            shooter.last_cmd_time = now;
+        }
+        let far_lan_y = -640.0 + 320.0 * ((now - far_delay) as f32 / 1000.0);
+        let dir_lan = (Vec3::new(3200.0, far_lan_y, 20.0) - eye).normalize();
+        host.apply_hitscan_shot(0, 0, eye, dir_lan, shot, now, &world);
+        assert_eq!(
+            host.player_health(1),
+            Some(60),
+            "0-ping shooter must still rewind distant throttled target by sparse delay"
+        );
+    }
+
+    #[test]
+    fn distant_throttled_moving_vehicle_and_occupant_rewind_with_sparse_delay() {
+        let world = IbspCollisionWorld::empty();
+        let mut host = NativeVehicleGameHost::new();
+        host.players.insert(
+            0,
+            make_foot_player(0, Vec3::ZERO, Vec3::ZERO, EntityTeam::Axis),
+        );
+        let spawns = parse_vehicle_spawns(
+            r#"{
+                "classname" "vehicle_spawn"
+                "vehicle_type" "transport_truck"
+                "team" "allies"
+                "origin" "3200 -1600 0"
+                "angle" "90"
+            }"#,
+        );
+        let truck = ServerVehicle::from_spawn(VEHICLE_ENTITY_BASE, spawns[0].clone(), 0);
+        host.vehicles.push(truck);
+
+        let observer = ObserverView {
+            client_num: 0,
+            eye_origin: Vec3::new(0.0, 0.0, 50.0),
+            chase_camera: None,
+            velocity: Vec3::ZERO,
+            team: EntityTeam::Axis,
+            view_distance: 6000.0,
+            byte_budget: DEFAULT_SNAPSHOT_MTU_BUDGET,
+        };
+        let baselines = BTreeMap::new();
+        let mut grid = SpatialGrid::default();
+        let mut interest_state = ClientInterestState::new();
+        let mut prev_snap: Option<Snapshot> = None;
+
+        for tick in 1..=80_i32 {
+            let t = tick * 50;
+            let y = -1600.0 + 400.0 * (t as f32 / 1000.0);
+            host.vehicles[0].move_state.origin = Vec3::new(3200.0, y, 0.0);
+            host.vehicles[0].move_state.velocity = Vec3::new(0.0, 400.0, 0.0);
+            host.vehicles[0].move_state.command_time = t;
+            host.vehicles[0].record_antilag_sample(t);
+            host.last_frame_time = t;
+
+            let tracked = host.tracked_entities(t);
+            grid.rebuild(&tracked);
+            let budget = DynamicMtuBudget {
+                old_snap: prev_snap.as_ref(),
+                baselines: &baselines,
+                profile: ProtocolProfile::EtGoldNative,
+                remaining_bytes: DEFAULT_MTU_PAYLOAD_LIMIT - DEFAULT_MTU_TRAILER_RESERVE - 128,
+                max_entities: usize::MAX,
+            };
+            let assembled = select_entities_with_dynamic_mtu(
+                &world,
+                &grid,
+                &tracked,
+                &observer,
+                &mut interest_state,
+                &budget,
+            );
+            prev_snap = Some(Snapshot {
+                server_time: t,
+                message_num: tick,
+                delta_num: -1,
+                snap_flags: 0,
+                area_mask: InlineAreaMask::from_slice(&[0]),
+                player_state: PlayerState::default(),
+                entities: assembled.entities,
+                server_command_num: 0,
+                valid: true,
+            });
+        }
+
+        let now = 4_000;
+        let ping_ms = 100;
+        host.players.get_mut(&0).expect("shooter").ping_ms = ping_ms;
+        host.sync_client_sparse_interp_delays(0, &interest_state);
+
+        let veh_delay = host.sparse_interp_delay_ms(0, VEHICLE_ENTITY_BASE);
+        assert!(
+            (95..=105).contains(&veh_delay),
+            "distant throttled vehicle should have ~100 ms sparse delay, got {veh_delay}"
+        );
+
+        let eye = Vec3::new(0.0, 0.0, 50.0);
+        let hp_before = host.vehicles[0].health;
+        // Aim at the rear tail of the hull as rendered at `now - ping - veh_delay`:
+        // truck hull half-length along Y (yaw 90) is 140 u, so `y_rendered - 120` sits inside the
+        // rendered hull while lying behind the ping-only hull (`400 u/s * 0.1 s = 40 u` ahead).
+        let y_rendered = -1600.0 + 400.0 * ((now - ping_ms - veh_delay) as f32 / 1000.0);
+        let rear_tail = Vec3::new(3200.0, y_rendered - 120.0, 50.0);
+        let dir_rear = (rear_tail - eye).normalize();
+        host.apply_hitscan_ray(0, 0, eye, dir_rear, 40, now, &world);
+        assert_eq!(
+            host.vehicles[0].health,
+            hp_before - 20,
+            "hitscan aimed at rendered distant vehicle tail must register damage"
+        );
+
+        // Clearing sparse delays (Classic / unthrottled behavior) makes the same tail shot miss.
+        host.set_client_sparse_interp_delays(0, &[]);
+        host.apply_hitscan_ray(0, 0, eye, dir_rear, 40, now, &world);
+        assert_eq!(
+            host.vehicles[0].health,
+            hp_before - 20,
+            "without sparse delay, ping-only rewind must not hit the extra-delayed tail"
+        );
+
+        // Exposed seated passenger rewinds using the parent vehicle's sparse delay.
+        let mut passenger = make_foot_player(3, Vec3::ZERO, Vec3::ZERO, EntityTeam::Allies);
+        passenger.seat = Some(PlayerVehicleSeat {
+            vehicle_entity_num: VEHICLE_ENTITY_BASE,
+            seat_index: 1,
+        });
+        host.players.insert(3, passenger);
+        host.vehicles[0].occupants[1] = Some(3);
+        host.vehicles[0].antilag_history.clear();
+        for tick in 1..=10_i32 {
+            let t = 4_000 + tick * 50;
+            let y = 400.0 * ((t - 4_000) as f32 / 1000.0);
+            host.vehicles[0].move_state.origin = Vec3::new(3200.0, y, 0.0);
+            host.vehicles[0].move_state.velocity = Vec3::new(0.0, 400.0, 0.0);
+            host.vehicles[0].move_state.command_time = t;
+            host.sync_vehicle_occupants(0);
+            host.vehicles[0].record_antilag_sample(t);
+        }
+        let occ_now = 4_500;
+        host.last_frame_time = occ_now;
+        host.set_client_sparse_interp_delays(0, &[(VEHICLE_ENTITY_BASE, 100)]);
+        // Rendered passenger origin at `occ_now - ping(100) - sparse(100) = 4_300`.
+        let occ_rendered = rewound_vehicle_occupant_origin(
+            &host.vehicles[0],
+            3,
+            1,
+            occ_now,
+            occ_now - 200,
+            200,
+        )
+        .expect("occupant sample at 4300");
+        let occ_ping_only = rewound_vehicle_occupant_origin(
+            &host.vehicles[0],
+            3,
+            1,
+            occ_now,
+            occ_now - 100,
+            100,
+        )
+        .expect("occupant sample at 4400");
+
+        let dir_occ_ping = (occ_ping_only + Vec3::new(0.0, 0.0, 20.0) - eye).normalize();
+        host.apply_hitscan_ray(0, 0, eye, dir_occ_ping, 20, occ_now, &world);
+        assert_eq!(
+            host.player_health(3),
+            Some(100),
+            "ping-only aim must miss exposed passenger on sparsely delayed vehicle"
+        );
+
+        let dir_occ_rendered = (occ_rendered + Vec3::new(0.0, 0.0, 20.0) - eye).normalize();
+        host.apply_hitscan_ray(0, 0, eye, dir_occ_rendered, 20, occ_now, &world);
+        assert_eq!(
+            host.player_health(3),
+            Some(80),
+            "rendered aim must hit exposed passenger rewound by vehicle ping + sparse delay"
+        );
+    }
+
+    #[test]
+    fn sparse_interp_antilag_clamps_extreme_values_safely() {
+        let mut host = NativeVehicleGameHost::new();
+        host.players.insert(
+            0,
+            make_foot_player(0, Vec3::ZERO, Vec3::ZERO, EntityTeam::Axis),
+        );
+
+        // Negative and extreme values are clamped strictly to `[0, MAX_SPARSE_INTERP_DELAY_MS]`.
+        host.set_client_sparse_interp_delays(0, &[(1, -50), (2, 0), (3, 99_999)]);
+        assert_eq!(host.sparse_interp_delay_ms(0, 1), 0);
+        assert_eq!(host.sparse_interp_delay_ms(0, 2), 0);
+        assert_eq!(
+            host.sparse_interp_delay_ms(0, 3),
+            ClientInterestState::MAX_SPARSE_INTERP_DELAY_MS
+        );
+
+        // Total rewind is strictly bounded to `MAX_ANTILAG_REWIND_MS + MAX_SPARSE_INTERP_DELAY_MS`.
+        let max_total = MAX_ANTILAG_REWIND_MS + ClientInterestState::MAX_SPARSE_INTERP_DELAY_MS;
+        assert_eq!(
+            host.target_antilag_rewind(0, 3, 10_000, 1_000),
+            (max_total, 1_000 - max_total)
+        );
+        // Unthrottled close target remains bounded to `MAX_ANTILAG_REWIND_MS` (250 ms).
+        assert_eq!(
+            host.target_antilag_rewind(0, 2, 10_000, 1_000),
+            (MAX_ANTILAG_REWIND_MS, 1_000 - MAX_ANTILAG_REWIND_MS)
+        );
+        // Negative ping never rewinds into the future.
+        assert_eq!(host.target_antilag_rewind(0, 2, -500, 1_000), (0, 1_000));
+
+        // Cleanup helpers remove both viewer and target entries.
+        host.clear_client_sparse_interp_delays(3);
+        assert_eq!(host.sparse_interp_delay_ms(0, 3), 0);
+        assert!(!host.shooter_has_sparse_interp_delays(0));
+
+        host.set_client_sparse_interp_delays(0, &[(5, 100)]);
+        host.clear_all_sparse_interp_delays();
+        assert_eq!(host.sparse_interp_delay_ms(0, 5), 0);
     }
 }
