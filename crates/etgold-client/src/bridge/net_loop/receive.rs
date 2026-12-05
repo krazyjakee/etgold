@@ -81,9 +81,11 @@ pub fn net_receive_system(
     mut connection_ui: ResMut<ConnectionUiState>,
     mut commands: Commands,
     mut sysinfo: ResMut<crate::net_features::sysinfo::SystemInfoState>,
-    (mut decal_pool, mut vehicle_defs): (
+    (mut decal_pool, mut vehicle_defs, mut map_vfs, mut audio_vfs): (
         Option<ResMut<crate::vfx::DecalPool>>,
         Option<ResMut<crate::render::vehicles::ClientVehicleDefs>>,
+        Option<ResMut<crate::render::MapVfsResource>>,
+        Option<ResMut<crate::audio::AudioVfs>>,
     ),
     ticks: SystemChangeTick,
 ) {
@@ -347,6 +349,7 @@ pub fn net_receive_system(
     if let Some(reason) = dropped {
         warn!(%reason, "connection closed");
         let was_live = session.link.phase != LinkPhase::Idle;
+        let was_active = session.link.phase == LinkPhase::Active;
         // `DL_FLAG_DISCON`: the server drops us while the HTTP download continues; the
         // download system reconnects when it finishes.
         let www_disconnect = session.download.reconnect_after && session.download.is_active();
@@ -373,6 +376,12 @@ pub fn net_receive_system(
         if www_disconnect {
             return;
         }
+        crate::net_features::sysinfo::reset_vfs_to_unscoped(
+            &mut commands,
+            &mut session.vfs,
+            map_vfs.as_deref_mut(),
+            audio_vfs.as_deref_mut(),
+        );
         let server = session
             .target_server
             .take()
@@ -386,7 +395,9 @@ pub fn net_receive_system(
         }
         browser.status_message = reason;
         connection_ui.dialog = Some(classify_drop(&message, &server));
-        if was_live {
+        if was_active {
+            next_screen.set(UiScreen::MainMenu);
+        } else if was_live {
             next_screen.set(UiScreen::ServerBrowser);
         }
     }

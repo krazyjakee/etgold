@@ -928,6 +928,7 @@ pub fn demo_frame_system(
     frame.cg_time_sub_ms = sub_ms;
     frame.local_client_num = session.cgame.state.local_client_num;
     frame.interrupted = false;
+    frame.interrupted_remaining_secs = None;
 }
 
 /// `PostUpdate` (after the live camera sync): hands the camera to the [`FreeCamController`]

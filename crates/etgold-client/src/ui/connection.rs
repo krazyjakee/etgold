@@ -132,7 +132,7 @@ pub fn classify_drop(reason: &str, server: &str) -> ConnectionDialog {
         "Banned"
     } else if lower.contains("server is full") {
         "Server Full"
-    } else if lower.contains("timed out") {
+    } else if lower.contains("timed out") || lower.contains("lost connection") {
         "Connection Lost"
     } else if lower.contains("protocol") || lower.contains("update") {
         "Incompatible Server"

@@ -492,6 +492,47 @@ fn cl_timeout_disconnects_after_consecutive_frames() {
 }
 
 #[test]
+fn active_timeout_drops_active_client_after_10s_while_primed_uses_cl_timeout() {
+    let server = SocketAddr::from(([127, 0, 0, 1], 27960));
+
+    // While loading/primed, the 200 s `cl_timeout` still applies so slow map loads never drop.
+    let mut primed = connected_client(server, ConnectionState::Primed);
+    primed.last_packet_recv = Instant::now() - Duration::from_secs(15);
+    assert!(!primed.is_server_unresponsive());
+    let mut events = Vec::new();
+    for _ in 0..=TIMEOUT_FRAME_COUNT {
+        primed.check_timeout(&mut events);
+    }
+    assert_eq!(primed.state(), ConnectionState::Primed);
+    assert!(events.is_empty());
+
+    // Once active, `cl_activeTimeout` (default 10 s) flags unresponsiveness at 1 s and drops
+    // after 10 s of silence with the user-facing lost-connection message.
+    let mut active = connected_client(server, ConnectionState::Active);
+    active.last_packet_recv = Instant::now() - Duration::from_secs(2);
+    assert!(active.is_server_unresponsive());
+    assert!(
+        active
+            .timeout_remaining()
+            .is_some_and(|rem| rem > Duration::from_secs(7) && rem <= Duration::from_secs(9))
+    );
+    active.check_timeout(&mut events);
+    assert_eq!(active.state(), ConnectionState::Active);
+
+    active.last_packet_recv = Instant::now() - Duration::from_secs(11);
+    for _ in 0..=TIMEOUT_FRAME_COUNT {
+        active.check_timeout(&mut events);
+    }
+    assert_eq!(active.state(), ConnectionState::Disconnected);
+    assert_eq!(
+        events,
+        vec![ClientEvent::Disconnected(Some(
+            "Lost connection to the server.".to_owned()
+        ))]
+    );
+}
+
+#[test]
 fn connection_interrupted_when_no_usercmd_in_backup_was_acknowledged() {
     let server = SocketAddr::from(([127, 0, 0, 1], 27960));
     let mut client = connected_client(server, ConnectionState::Active);

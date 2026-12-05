@@ -4,13 +4,16 @@ use bevy::platform::time::Instant;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use etgold_cgame::{CGameFrameInput, CGameModule, CGameOutput};
-use etgold_net::pacing::DEFAULT_MAX_PACKETS;
-use etgold_net::{ConnectionState, create_new_usercmds_with_interval, send_packet_if_ready};
+use etgold_net::pacing::{DEFAULT_MAX_PACKETS, UserCmdPacing};
+use etgold_net::{
+    ConnectionState, INTERRUPTED_PROBE_INTERVAL, UserCmd, create_new_usercmds_with_interval,
+    send_packet_if_ready,
+};
 use glam::Vec2;
 use tracing::{debug, warn};
 
 use super::connection::print_console;
-use super::{LinkPhase, LiveFrame};
+use super::{FrozenLinkState, LinkPhase, LiveFrame};
 use crate::bridge::{ClientGameSession, cgame_in_intermission};
 use crate::input::{ConsoleCommandEvent, InputState};
 use crate::ui::console::ConsolePrintEvent;
@@ -30,11 +33,17 @@ pub fn net_frame_system(
     hud: Res<HudViewModel>,
     mut frame_scratch: Local<CGameOutput>,
 ) {
-    if frame.active || frame.synthetic || frame.interrupted || !frame.output.is_empty() {
+    if frame.active
+        || frame.synthetic
+        || frame.interrupted
+        || frame.interrupted_remaining_secs.is_some()
+        || !frame.output.is_empty()
+    {
         frame.active = false;
         frame.synthetic = false;
         frame.cg_time_sub_ms = 0.0;
         frame.interrupted = false;
+        frame.interrupted_remaining_secs = None;
         frame.output.clear();
     }
     // `cl.cgameSensitivity` only applies while the cgame runs.
@@ -97,6 +106,38 @@ pub fn net_frame_system(
         print_console(&mut console, debug);
     }
     let cg_time = clock.as_ref().map(|c| c.server_time);
+
+    let in_intermission = cgame_in_intermission(&session.cgame);
+    let server_unresponsive = cgame_running && net.is_server_unresponsive();
+    let interrupted = cgame_running
+        && cg_time.is_some()
+        && (server_unresponsive
+            || (!in_intermission && cg_time.is_some_and(|t| net.connection_interrupted(t))));
+
+    if interrupted && let Some(live_cg_time) = cg_time {
+        let viewport = windows
+            .single()
+            .ok()
+            .map(|w| (w.physical_width() as f32, w.physical_height() as f32));
+        run_interrupted_frame(
+            time.elapsed_secs_f64(),
+            live_cg_time,
+            tick_msec,
+            server_unresponsive,
+            cvars.0.get_f32("cg_fov").unwrap_or(90.0),
+            viewport,
+            &mut input,
+            session,
+            &mut frame,
+            &mut frame_scratch,
+        );
+        return;
+    }
+
+    if session.link.frozen.take().is_some() {
+        // Connection recovered: clear pacing latches so we resume cleanly without a catch-up burst.
+        session.link.cmd_pacing = UserCmdPacing::default();
+    }
 
     // CL_CreateNewCommands (decoupled fixed-interval pacing): emit exact `tick_msec` usercmd steps
     // (e.g. 8 ms at `com_maxfps 125`) regardless of render FPS, latching taps across intermediate
@@ -219,8 +260,113 @@ pub fn net_frame_system(
     frame.local_client_num = session.cgame.state.local_client_num;
     // `CG_DrawDisconnect` skips intermission: the server stops running `Pmove`, so
     // `ps.commandTime` freezes and the usercmd-ack check would always trip.
-    frame.interrupted =
-        !cgame_in_intermission(&session.cgame) && net.connection_interrupted(cg_time);
+    frame.interrupted = !in_intermission && net.connection_interrupted(cg_time);
+    frame.interrupted_remaining_secs = None;
+}
+
+/// Holds local movement, view angles, and world interpolation frozen while the connection is
+/// interrupted, periodically transmitting neutral `MoveNoDelta` probes so a temporarily stalled
+/// server replies with a fresh uncompressed snapshot while a dead or restarted server stays
+/// silent until `cl_activeTimeout` returns us to the main menu.
+#[allow(clippy::too_many_arguments)]
+fn run_interrupted_frame(
+    now_secs: f64,
+    live_cg_time: i32,
+    tick_msec: i32,
+    server_unresponsive: bool,
+    base_fov_deg: f32,
+    viewport: Option<(f32, f32)>,
+    input: &mut InputState,
+    session: &mut ClientGameSession,
+    frame: &mut LiveFrame,
+    frame_scratch: &mut CGameOutput,
+) {
+    let Some(net) = session.net.as_mut() else {
+        return;
+    };
+    let cmd_value = session.cgame.user_cmd_value();
+    let (frozen_cg_time, frozen_angles) = {
+        let frozen = session.link.frozen.get_or_insert_with(|| FrozenLinkState {
+            cg_time: live_cg_time,
+            view_angles_deg: input.view_angles_deg,
+            weapon: cmd_value.weapon,
+            last_probe_secs: None,
+        });
+        let probe_interval = if server_unresponsive {
+            INTERRUPTED_PROBE_INTERVAL.as_secs_f64()
+        } else {
+            0.1
+        };
+        let probe_due = frozen
+            .last_probe_secs
+            .is_none_or(|last| now_secs - last >= probe_interval);
+        if probe_due {
+            let mut probe_cmd = UserCmd {
+                server_time: live_cg_time,
+                weapon: frozen.weapon,
+                ..UserCmd::default()
+            };
+            probe_cmd.set_view_angles(
+                frozen.view_angles_deg[0],
+                frozen.view_angles_deg[1],
+                frozen.view_angles_deg[2],
+            );
+            net.push_usercmd(probe_cmd);
+            if let Err(err) = net.send_packet(true) {
+                debug!(%err, "failed to send connection probe packet");
+            }
+            frozen.last_probe_secs = Some(now_secs);
+        }
+        (frozen.cg_time, frozen.view_angles_deg)
+    };
+    let remaining_secs = server_unresponsive
+        .then(|| net.timeout_remaining().map(|d| d.as_secs_f32()))
+        .flatten();
+
+    // Hold view angles at the moment the interruption started so mouse input cannot spin the
+    // camera or accumulate deltas that would snap on recovery.
+    input.view_angles_deg = frozen_angles;
+    session.link.last_view_angles = [frozen_angles[0], frozen_angles[1]];
+
+    let Some(clipmap) = session.link.clipmap.clone() else {
+        return;
+    };
+    let frame_input = CGameFrameInput {
+        cg_time_ms: frozen_cg_time,
+        sub_ms: 0.0,
+        tick_interval_ms: tick_msec,
+        live_view_angles_deg: None,
+        dt_sec: 0.0,
+        look_delta_deg: Vec2::ZERO,
+        base_fov_deg,
+    };
+    if let Some((w, h)) = viewport {
+        session.cgame.set_viewport(w, h);
+    }
+    let out = &mut frame.output;
+    if session.link.pending_output.is_empty() {
+        if let Err(err) = session.cgame.tick_frame_into(&clipmap, frame_input, out) {
+            debug!(%err, "cgame frame failed");
+        }
+    } else {
+        out.append_from(&mut session.link.pending_output);
+        match session
+            .cgame
+            .tick_frame_into(&clipmap, frame_input, frame_scratch)
+        {
+            Ok(()) => out.append_from(frame_scratch),
+            Err(err) => debug!(%err, "cgame frame failed"),
+        }
+    }
+    out.client_commands.clear();
+    out.console_commands.clear();
+
+    frame.active = true;
+    frame.cg_time_ms = frozen_cg_time;
+    frame.cg_time_sub_ms = 0.0;
+    frame.local_client_num = session.cgame.state.local_client_num;
+    frame.interrupted = true;
+    frame.interrupted_remaining_secs = remaining_secs;
 }
 
 #[cfg(test)]

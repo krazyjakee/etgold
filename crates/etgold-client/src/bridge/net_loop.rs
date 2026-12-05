@@ -75,6 +75,21 @@ pub enum LinkPhase {
     Active,
 }
 
+/// Frozen player/clock state captured while `Connection Interrupted` is active so local
+/// prediction, camera look, and world extrapolation halt until the server responds or the
+/// active timeout expires.
+#[derive(Debug, Clone, Copy)]
+pub struct FrozenLinkState {
+    /// Frozen `cg.time` handed to cgame so entities and view stay motionless.
+    pub cg_time: i32,
+    /// View angles `[pitch, yaw, roll]` captured when the interruption began.
+    pub view_angles_deg: [f32; 3],
+    /// Selected weapon captured when the interruption began.
+    pub weapon: u8,
+    /// Realtime (seconds) of the last `MoveNoDelta` keepalive probe sent to the server.
+    pub last_probe_secs: Option<f64>,
+}
+
 /// Per-connection client loop state stored in [`crate::bridge::ClientGameSession`].
 #[derive(Default)]
 pub struct LinkState {
@@ -113,6 +128,9 @@ pub struct LinkState {
     pub donedl_sent_secs: Option<f64>,
     /// `donedl` resends since the download batch completed.
     pub donedl_resends: u32,
+    /// Active freeze state while `Connection Interrupted` is holding local movement and probing
+    /// the server for recovery.
+    pub frozen: Option<FrozenLinkState>,
 }
 
 impl LinkState {
@@ -143,6 +161,9 @@ pub struct LiveFrame {
     pub local_client_num: i32,
     /// `CG_DrawDisconnect` "Connection Interrupted" condition.
     pub interrupted: bool,
+    /// Seconds remaining before an unresponsive server times out and disconnects, `Some` while
+    /// [`Self::interrupted`] is caused by server packet silence.
+    pub interrupted_remaining_secs: Option<f32>,
     /// Typed cgame output (render events are consumed by `world`, the rest by
     /// [`route_cgame_output_system`]).
     pub output: CGameOutput,
