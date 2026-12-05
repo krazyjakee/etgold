@@ -19,8 +19,16 @@ use super::parse::{
 use super::*;
 use crate::game_abi::GameEngineBridge;
 use crate::vehicles::combat::{Blast, DamageCause};
+use crate::vehicles::ordnance::OrdnanceState;
 use crate::vehicles::ordnance::means_of_death::{MOD_DYNAMITE, MOD_MP40, MOD_SATCHEL};
 use crate::vehicles::player::NativePlayer;
+use crate::vehicles::vehicle_state::VEHICLE_ENTITY_BASE;
+
+fn host_with_pool() -> NativeVehicleGameHost {
+    let mut host = NativeVehicleGameHost::new();
+    host.ordnance = OrdnanceState::new(VEHICLE_ENTITY_BASE, 0);
+    host
+}
 
 const ENTS: &str = r#"
 {
@@ -470,7 +478,7 @@ fn func_door_sliding_state_transitions_wait_and_target_firing() {
         ents,
     );
     let mut bridge = MiniBridge::new(world);
-    let mut host = NativeVehicleGameHost::new();
+    let mut host = host_with_pool();
     host.world_ents_init(ents, 1_000, &mut bridge);
 
     assert_eq!(host.world_ents.doors.len(), 1);
@@ -541,7 +549,7 @@ fn func_door_rotating_angles_team_lock_and_cursor_hints() {
         ents,
     );
     let mut bridge = MiniBridge::new(world);
-    let mut host = NativeVehicleGameHost::new();
+    let mut host = host_with_pool();
     host.world_ents_init(ents, 0, &mut bridge);
 
     // Allies player looking at Axis-only rotating door gets HINT_DOOR_ROTATING_LOCKED and is
@@ -613,7 +621,7 @@ fn mover_push_pushes_clear_player_and_reverses_when_blocked() {
         ents,
     );
     let mut bridge = MiniBridge::new(world);
-    let mut host = NativeVehicleGameHost::new();
+    let mut host = host_with_pool();
     host.world_ents_init(ents, 0, &mut bridge);
 
     // Case 1: player standing just ahead of the door (X=54; player mins.x=-18 -> left edge at 36)
@@ -635,7 +643,7 @@ fn mover_push_pushes_clear_player_and_reverses_when_blocked() {
 
     // Case 2: pin the player against the wall at X=72 and move the door into them -> blocked,
     // takes MOD_CRUSH damage, and door reverses.
-    let mut host2 = NativeVehicleGameHost::new();
+    let mut host2 = host_with_pool();
     let world2 = world_with_models(
         vec![box_brush([72.0, -64.0, 0.0], [104.0, 64.0, 128.0])],
         vec![inline_box_model([0.0, -32.0, 0.0], [32.0, 32.0, 96.0])],
@@ -697,7 +705,7 @@ fn func_explosive_damage_modes_destruction_unlink_and_target_chain() {
         ents,
     );
     let mut bridge = MiniBridge::new(world);
-    let mut host = NativeVehicleGameHost::new();
+    let mut host = host_with_pool();
     host.world_ents_init(ents, 0, &mut bridge);
 
     let exp1_ent = host.world_ents.explosives[0].entity_num;
@@ -825,7 +833,7 @@ fn trigger_graph_multiple_once_push_relay_delay_and_cycle_guard() {
         ents,
     );
     let mut bridge = MiniBridge::new(world);
-    let mut host = NativeVehicleGameHost::new();
+    let mut host = host_with_pool();
     host.world_ents_init(ents, 0, &mut bridge);
 
     // Axis player steps into trigger_once (*1) -> relay_axis -> delay_open (500ms) -> secret_door.
@@ -879,7 +887,7 @@ fn misc_commandmap_marker_publishes_oid_configstrings_and_toggles() {
 "#;
     let world = world_with_models(Vec::new(), Vec::new(), ents);
     let mut bridge = MiniBridge::new(world);
-    let mut host = NativeVehicleGameHost::new();
+    let mut host = host_with_pool();
     host.world_ents_init(ents, 0, &mut bridge);
 
     assert_eq!(host.world_ents.markers.len(), 2);
