@@ -24,6 +24,15 @@ etgold-ded \
 
 If `--qagame` is omitted on Classic maps, `etgold-ded` automatically discovers `qagame.mp.*` inside `fs_homepath` and `fs_basepath`, or falls back to the built-in `BuiltinClassicGameHost` when no external game library is present. Native `.egw`, vehicle, or `> 64`-player maps automatically run on `NativeVehicleGameHost`.
 
+### 1.1b Container Images (GHCR)
+
+Tagged releases publish two container images to GitHub Container Registry (`dist/docker/`):
+
+- **`ghcr.io/krazyjakee/etgold-server:<version>`** (`linux/amd64`, `linux/arm64`) — minimal Debian 13 standalone `etgold-ded` image (`/etgold/server`, `/etgold/homepath`, UID/GID `1000:1000`).
+- **`ghcr.io/krazyjakee/etgold-server:<version>-etlegacy`** (`linux/amd64`) — drop-in replacement layered on pinned `etlegacy/server:v2.86.2` (`/legacy/server`, `/legacy/homepath`, UID/GID `1000:1000`), preserving `legacy/qagame.mp.x86_64.so`, `legacy_v2.86.2.pk3`, Omni-Bot 0.93, and WolfAdmin 1.2.1 while replacing `etlded` with `etgold-ded`.
+
+Both images default `SV_MASTER1` to `master.etlegacy.com` (set `SV_MASTER1=""` to disable) and support `FS_GAME`, `SERVER_CONFIG`, `NET_PORT`, `FS_BASEPATH`, and `FS_HOMEPATH`.
+
 ### 1.2 CLI Options
 
 | Flag | Description | Default |

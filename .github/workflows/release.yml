@@ -18,7 +18,9 @@ name: Release Packaging & Signing (GitHub Releases)
 # Renaming any of them breaks updates for every installed client.
 #
 # Mod packs (mods/*/pack.toml, built by etgold-modkit) are attached as
-# <name>_v<version>.pk3 for server admins.
+# <name>_v<version>.pk3 for server admins. Dedicated server tarballs
+# (`etgold-ded-linux-{x86_64,aarch64}.tgz`) are attached alongside the client
+# builds, and container images are published to GHCR (`ghcr.io/<owner>/etgold-server`).
 
 on:
   push:
@@ -281,6 +283,168 @@ jobs:
             ${{ matrix.artifact }}.dmg
           if-no-files-found: ignore
 
+  build-server:
+    name: Build server (${{ matrix.name }})
+    needs: [verify]
+    if: always() && (needs.verify.result == 'success' || github.event_name == 'workflow_dispatch')
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            docker_arch: amd64
+            artifact: etgold-ded-linux-x86_64
+          - name: linux-aarch64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            docker_arch: arm64
+            artifact: etgold-ded-linux-aarch64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lld
+
+      - name: Install Rust toolchain & target
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+
+      - name: Build etgold-ded release binary
+        env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+        run: cargo build --release -p etgold-server --bin etgold-ded --target ${{ matrix.target }}
+
+      - name: Package server tarball
+        run: |
+          STAGE="dist/${{ matrix.artifact }}"
+          mkdir -p "$STAGE"
+          cp "target/${{ matrix.target }}/release/etgold-ded" "$STAGE/etgold-ded"
+          chmod +x "$STAGE/etgold-ded"
+          cp LICENSE THIRD_PARTY_LICENSES.md CHANGELOG.md "$STAGE/"
+          cp docs/dedicated-server-operations.md "$STAGE/dedicated-server-operations.md"
+          tar -czf "${{ matrix.artifact }}.tgz" -C dist "${{ matrix.artifact }}"
+
+      - name: Upload server tarball artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}.tgz
+
+      - name: Upload raw server binary for container images
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: server-bin-linux-${{ matrix.docker_arch }}
+          path: target/${{ matrix.target }}/release/etgold-ded
+
+  container-images:
+    name: Build & Publish Server Images (GHCR)
+    needs: [build-server]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Resolve version & image repository
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF_NAME:-}" == v* ]]; then
+            APP_VERSION="${GITHUB_REF_NAME#v}"
+          else
+            APP_VERSION=$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)
+          fi
+          MINOR_TAG=$(printf '%s' "$APP_VERSION" | awk -F. '{print $1 "." $2}')
+          OWNER=$(printf '%s' "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          echo "APP_VERSION=${APP_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "MINOR_TAG=${MINOR_TAG}" >> "$GITHUB_OUTPUT"
+          echo "IMAGE_REPO=ghcr.io/${OWNER}/etgold-server" >> "$GITHUB_OUTPUT"
+
+      - name: Download amd64 server binary
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: server-bin-linux-amd64
+          path: docker-ctx/bin/linux-amd64
+
+      - name: Download arm64 server binary
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: server-bin-linux-arm64
+          path: docker-ctx/bin/linux-arm64
+
+      - name: Prepare Docker build context
+        run: |
+          set -euo pipefail
+          chmod +x docker-ctx/bin/linux-amd64/etgold-ded docker-ctx/bin/linux-arm64/etgold-ded
+          mkdir -p docker-ctx/dist docker-ctx/empty/server/etmain docker-ctx/empty/homepath
+          cp -R dist/docker docker-ctx/dist/docker
+          chmod +x docker-ctx/dist/docker/entrypoint-server.sh docker-ctx/dist/docker/entrypoint-etlegacy.sh
+
+      - name: Set up Docker Buildx
+        run: |
+          docker buildx create --name etgold-builder --driver docker-container --use
+          docker buildx inspect --bootstrap
+
+      - name: Log in to GHCR (tagged releases)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build & publish standalone and ET:Legacy drop-in server images
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.APP_VERSION }}
+          MINOR_TAG: ${{ steps.meta.outputs.MINOR_TAG }}
+          IMAGE_REPO: ${{ steps.meta.outputs.IMAGE_REPO }}
+        run: |
+          set -euo pipefail
+          push_flags=(--output type=image,push=false)
+          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == refs/tags/v* ]]; then
+            push_flags=(--push)
+          fi
+
+          standalone_tags=(-t "${IMAGE_REPO}:${APP_VERSION}")
+          etlegacy_tags=(-t "${IMAGE_REPO}:${APP_VERSION}-etlegacy")
+          if [[ "$APP_VERSION" != *-* ]]; then
+            standalone_tags+=(-t "${IMAGE_REPO}:${MINOR_TAG}" -t "${IMAGE_REPO}:latest")
+            etlegacy_tags+=(-t "${IMAGE_REPO}:${MINOR_TAG}-etlegacy" -t "${IMAGE_REPO}:etlegacy")
+          fi
+
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            -f docker-ctx/dist/docker/Dockerfile.server \
+            --build-arg "APP_VERSION=${APP_VERSION}" \
+            "${standalone_tags[@]}" \
+            "${push_flags[@]}" \
+            --metadata-file "$RUNNER_TEMP/server-meta.json" \
+            docker-ctx
+
+          docker buildx build \
+            --platform linux/amd64 \
+            -f docker-ctx/dist/docker/Dockerfile.etlegacy \
+            --build-arg "APP_VERSION=${APP_VERSION}" \
+            "${etlegacy_tags[@]}" \
+            "${push_flags[@]}" \
+            --metadata-file "$RUNNER_TEMP/etlegacy-meta.json" \
+            docker-ctx
+
+          {
+            echo "### Server Container Images"
+            echo "- Standalone (\`linux/amd64\`, \`linux/arm64\`): \`${IMAGE_REPO}:${APP_VERSION}\`"
+            echo "- ET:Legacy 2.86.2 drop-in (\`linux/amd64\`): \`${IMAGE_REPO}:${APP_VERSION}-etlegacy\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   mod-packs:
     name: Build mod packs
     needs: [verify]
@@ -312,7 +476,7 @@ jobs:
 
   release:
     name: Checksums & Publish GitHub Release
-    needs: [build, mod-packs]
+    needs: [build, build-server, mod-packs, container-images]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -349,6 +513,8 @@ jobs:
           for asset in \
             etgold-linux-x86_64.tgz \
             etgold-linux-aarch64.tgz \
+            etgold-ded-linux-x86_64.tgz \
+            etgold-ded-linux-aarch64.tgz \
             etgold-windows-x86_64.zip \
             etgold-windows-x86_64-setup.exe \
             etgold-macos-aarch64.zip \
@@ -444,7 +610,12 @@ jobs:
             echo "ETGold ${APP_VERSION} signed release. Verify downloads with SHA256SUMS.txt and checksums.asc." \
               > "$RUNNER_TEMP/notes.md"
           fi
+          OWNER=$(printf '%s' "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
           {
+            echo
+            echo "### Dedicated Server Container Images (GHCR)"
+            echo "- Standalone (\`linux/amd64\`, \`linux/arm64\`): \`ghcr.io/${OWNER}/etgold-server:${APP_VERSION}\`"
+            echo "- ET:Legacy 2.86.2 drop-in (\`linux/amd64\`, includes \`legacy\` mod, Omni-Bot, WolfAdmin): \`ghcr.io/${OWNER}/etgold-server:${APP_VERSION}-etlegacy\`"
             echo
             echo "Verify downloads: \`sha256sum --check --ignore-missing SHA256SUMS.txt\`" \
               "(and \`gpg --verify checksums.asc SHA256SUMS.txt\` when present)."
