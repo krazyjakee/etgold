@@ -6,7 +6,7 @@ use etgold_physics::bg_classes::{WP_DYNAMITE, WP_LANDMINE, WP_SATCHEL};
 use glam::Vec3;
 
 use super::super::combat::MOD_SWITCHTEAM;
-use super::super::ordnance::{ET_EVENTS, EV_OBITUARY, PackKind, ordnance_spec};
+use super::super::ordnance::{ET_EVENTS, EV_OBITUARY, PackKind, Path, ordnance_spec};
 use super::{NativeVehicleGameHost, TestBridge, duel_test_world, run_to_next_wave, test_host};
 use crate::game_abi::{GameEngineBridge, GameHost};
 use crate::interest::EntityTeam;
@@ -130,10 +130,13 @@ fn team_switch_is_a_switchteam_death_into_limbo_and_planted_dynamite_survives() 
         .iter_mut()
         .filter(|o| o.spec.kind == OrdnanceKind::Dynamite)
     {
-        // Armed with pliers; the fuse stays well past the end of the test.
+        // Armed with pliers on the ground; the fuse stays well past the end of the test.
+        o.origin = Vec3::new(-200.0, 0.0, 0.5);
+        o.path = Path::stationary(o.origin, now);
         o.armed = true;
         o.armed_at_ms = now;
         o.fuse_at_ms = Some(now + 120_000);
+        o.expire_at_ms = now + 120_000;
     }
     for kind in [
         OrdnanceKind::Dynamite,
