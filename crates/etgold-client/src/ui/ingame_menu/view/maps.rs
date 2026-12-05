@@ -6,7 +6,7 @@ use crate::ui::limbo::fit_image_size;
 use crate::ui::theme::{egui_colors, et_primary_button, et_subwindow};
 use crate::ui::vote_menu;
 
-pub(super) fn resolve_menu_maps(
+pub(in super::super) fn resolve_menu_maps(
     local_maps: Vec<String>,
     server_maps: Option<Vec<String>>,
     prefer_server_only: bool,
