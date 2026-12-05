@@ -641,22 +641,26 @@ fn mover_push_pushes_clear_player_and_reverses_when_blocked() {
     assert_eq!(host.players[&0].health, 100);
     assert_eq!(host.world_ents.doors[0].state, MoverState::MovingToPos2);
 
-    // Case 2: pin the player against the wall at X=72 and move the door into them -> blocked,
-    // takes MOD_CRUSH damage, and door reverses.
+    // Case 2: let the door travel 10 units mid-way (t=50), then collide with a player pinned
+    // against the wall at X=82 at t=100 -> blocked, takes MOD_CRUSH damage, and door reverses.
     let mut host2 = host_with_pool();
     let world2 = world_with_models(
-        vec![box_brush([72.0, -64.0, 0.0], [104.0, 64.0, 128.0])],
+        vec![box_brush([82.0, -64.0, 0.0], [114.0, 64.0, 128.0])],
         vec![inline_box_model([0.0, -32.0, 0.0], [32.0, 32.0, 96.0])],
         ents,
     );
     let mut bridge2 = MiniBridge::new(world2);
     host2.world_ents_init(ents, 0, &mut bridge2);
-    // Player centered at X=53 (spans 35..71, 1 unit from wall at 72; door face moves 32 -> 42).
+    // Player centered at X=63 (spans 45..81, 1 unit from wall at 82):
+    // t=50 advances door face 32 -> 42 (clear); t=100 advances 42 -> 52 (blocked against wall).
     host2
         .players
-        .insert(0, player(Vec3::new(53.0, 0.0, 24.0), EntityTeam::Axis, 0.0));
+        .insert(0, player(Vec3::new(63.0, 0.0, 24.0), EntityTeam::Axis, 0.0));
     host2.fire_target("blast_door", None, 0, bridge2.collision_world());
     host2.world_ents_frame(50, &mut bridge2);
+    assert!((host2.world_ents.doors[0].cur_origin.x - 10.0).abs() < 1e-3);
+    assert_eq!(host2.players[&0].health, 100);
+    host2.world_ents_frame(100, &mut bridge2);
 
     assert_eq!(
         host2.players[&0].health, 90,
@@ -668,7 +672,7 @@ fn mover_push_pushes_clear_player_and_reverses_when_blocked() {
         "non-crusher door reverses when blocked"
     );
     assert!(
-        host2.world_ents.doors[0].cur_origin.x < 1e-3,
+        (host2.world_ents.doors[0].cur_origin.x - 10.0).abs() < 1e-3,
         "door step reverts on block"
     );
 }
