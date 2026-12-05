@@ -4,7 +4,8 @@ mod weapon_drops;
 use etgold_net::{PlayerVehicleSeat, encode_player_vehicle_seat};
 use etgold_physics::{
     CollisionWorld, ENTITYNUM_WORLD, MASK_PLAYERSOLID, MASK_WATER, SeatRole, angle_vectors,
-    find_clear_exit_origin_with_spec, vehicle_seat_world_transform_with_spec,
+    find_clear_exit_origin_with_spec, normalize_deg_360, shortest_deg_delta,
+    vehicle_seat_world_transform_with_spec,
 };
 use glam::Vec3;
 
@@ -12,7 +13,9 @@ use super::NativeVehicleGameHost;
 use super::xp_stats::SK_HEAVY_WEAPONS;
 use crate::vehicles::combat::DamageCause;
 use crate::vehicles::ordnance::means_of_death as mods;
-use crate::vehicles::player::{HINT_ACTIVATE, HINT_BUILD, HINT_NONE, PC_ENGINEER, WP_PLIERS};
+use crate::vehicles::player::{
+    HINT_ACTIVATE, HINT_BUILD, HINT_NONE, PC_ENGINEER, WP_PLIERS, compute_delta_angles,
+};
 use crate::vehicles::vehicle_state::{
     VEHICLE_ENTER_RADIUS, VEHICLE_ENTER_REACH, VEHICLE_REPAIR_HP_PER_SEC, VEHICLE_REPAIR_RADIUS,
     VEHICLE_REPAIR_REACH, VehicleSoundEvent, VehicleSoundKind, ceiling_checked_exit_fallback,
@@ -90,6 +93,16 @@ impl NativeVehicleGameHost {
         } else {
             0
         };
+        let seat_limits = vehicle.spec.seats.get(usize::from(seat_idx)).map(|s| {
+            (
+                s.pitch_min_deg,
+                s.pitch_max_deg,
+                s.yaw_min_deg.zip(s.yaw_max_deg),
+                vehicle
+                    .spec
+                    .seat_yaw_reference_deg(&vehicle.move_state, seat_idx),
+            )
+        });
         let velocity = vehicle.move_state.velocity;
 
         if let Some(player) = self.players.get_mut(&client_num) {
@@ -99,6 +112,30 @@ impl NativeVehicleGameHost {
                 player.pm_ps.velocity = velocity;
                 player.wire_ps.origin = pose.origin;
                 player.wire_ps.velocity = velocity;
+            }
+            if let Some((pitch_min, pitch_max, yaw_limits, base_yaw)) = seat_limits {
+                let mut target = player.last_aim_angles;
+                let mut changed = false;
+                let clamped_pitch = target.x.clamp(pitch_min, pitch_max);
+                if (clamped_pitch - target.x).abs() > 1e-3 {
+                    target.x = clamped_pitch;
+                    changed = true;
+                }
+                if let Some((lo, hi)) = yaw_limits {
+                    let rel = shortest_deg_delta(base_yaw, target.y);
+                    if rel < lo || rel > hi {
+                        target.y = normalize_deg_360(base_yaw + rel.clamp(lo, hi));
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let (delta_wire, delta_deg) =
+                        compute_delta_angles(target, player.last_raw_cmd_angles);
+                    player.pm_ps.delta_angles = delta_deg;
+                    player.wire_ps.delta_angles = delta_wire;
+                    player.wire_ps.viewangles = target;
+                    player.last_aim_angles = target;
+                }
             }
             player.pm_ps.bob_cycle = 0;
             player.wire_ps.bob_cycle = 0;
@@ -204,11 +241,46 @@ impl NativeVehicleGameHost {
             0
         };
 
+        let seat_limits = vehicle.spec.seats.get(usize::from(target_seat)).map(|s| {
+            (
+                s.pitch_min_deg,
+                s.pitch_max_deg,
+                s.yaw_min_deg.zip(s.yaw_max_deg),
+                vehicle
+                    .spec
+                    .seat_yaw_reference_deg(&vehicle.move_state, target_seat),
+            )
+        });
+
         if let Some(player) = self.players.get_mut(&client_num) {
             player.seat = Some(new_binding);
             if let Some(pose) = pose {
                 player.pm_ps.origin = pose.origin;
                 player.wire_ps.origin = pose.origin;
+            }
+            if let Some((pitch_min, pitch_max, yaw_limits, base_yaw)) = seat_limits {
+                let mut target = player.last_aim_angles;
+                let mut changed = false;
+                let clamped_pitch = target.x.clamp(pitch_min, pitch_max);
+                if (clamped_pitch - target.x).abs() > 1e-3 {
+                    target.x = clamped_pitch;
+                    changed = true;
+                }
+                if let Some((lo, hi)) = yaw_limits {
+                    let rel = shortest_deg_delta(base_yaw, target.y);
+                    if rel < lo || rel > hi {
+                        target.y = normalize_deg_360(base_yaw + rel.clamp(lo, hi));
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let (delta_wire, delta_deg) =
+                        compute_delta_angles(target, player.last_raw_cmd_angles);
+                    player.pm_ps.delta_angles = delta_deg;
+                    player.wire_ps.delta_angles = delta_wire;
+                    player.wire_ps.viewangles = target;
+                    player.last_aim_angles = target;
+                }
             }
             player.pm_ps.bob_cycle = 0;
             player.wire_ps.bob_cycle = 0;

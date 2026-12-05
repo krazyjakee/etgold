@@ -301,6 +301,7 @@ fn paint_tactical_gauge(
 fn paint_tank_orientation_schematic(
     ui: &mut egui::Ui,
     turret_rel_yaw_deg: f32,
+    turret_yaw_limits_deg: Option<(f32, f32)>,
     cannon_ready: bool,
     size: f32,
 ) {
@@ -366,6 +367,20 @@ fn paint_tank_orientation_schematic(
         [rot(hw * 0.55, -hl + 4.0), rot(0.0, -hl - 1.5)],
         front_stroke,
     );
+
+    // Traverse-limit sector rays anchored to the hull when the main cannon has limited arc.
+    if let Some((yaw_min, yaw_max)) = turret_yaw_limits_deg {
+        let arc_r = size * 0.44;
+        let arc_stroke = egui::Stroke::new(
+            1.0,
+            egui::Color32::from_rgba_unmultiplied(0xd4, 0xb0, 0x5c, 130),
+        );
+        for limit_deg in [yaw_min, yaw_max] {
+            let (s, c) = limit_deg.to_radians().sin_cos();
+            let tip = rot(-arc_r * s, -arc_r * c);
+            painter.line_segment([center, tip], arc_stroke);
+        }
+    }
 
     // Fixed turret silhouette & cannon barrel pointing straight up (aim direction).
     let turret_color = if cannon_ready {
@@ -722,6 +737,7 @@ pub fn render_vehicle_hud_system(
                             paint_tank_orientation_schematic(
                                 ui,
                                 state.turret_rel_yaw_deg,
+                                state.turret_yaw_limits_deg,
                                 state.cannon_ready,
                                 schematic_sz,
                             );

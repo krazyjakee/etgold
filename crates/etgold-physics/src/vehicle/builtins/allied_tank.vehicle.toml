@@ -1,5 +1,7 @@
 # Stock Allied tank (#172): the stock W:ET Churchill, with the built-in `tank` handling, armour
-# and weapons. `vehicle_spawn` pads with `vehicle_role "tank"` spawn it for the Allies.
+# and weapons. Shares the Axis Jagdpanther's ±25° forward main-gun traverse limit for symmetry,
+# while the roof Browning MG traverses 360° independently. `vehicle_spawn` pads with
+# `vehicle_role "tank"` spawn it for the Allies.
 schema_version = 1
 name = "allied_tank"
 display_name = "Churchill Tank"
@@ -72,6 +74,8 @@ can_fire_personal_weapon = false
 weapon_slot = "main_cannon"
 pitch_min_deg = -22.0
 pitch_max_deg = 12.0
+yaw_min_deg = -25.0
+yaw_max_deg = 25.0
 exit_local_offset = [0.0, -104.0, 0.0]
 
 [[seats]]
@@ -107,7 +111,7 @@ fire_interval_ms = 95
 damage = 20
 heat_per_shot = 12
 cool_per_sec = 65.0
-slew_deg_per_sec = 180.0
+slew_deg_per_sec = 720.0
 
 [render]
 model_lod0 = "models/vehicles/tank_lod0.glb"

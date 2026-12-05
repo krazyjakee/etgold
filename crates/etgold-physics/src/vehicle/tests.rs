@@ -797,3 +797,88 @@ model_lod0 = "models/vehicles/jeep_lod0.glb"
         );
     }
 }
+
+#[test]
+fn axis_and_allied_tanks_share_main_gun_traverse_limits_and_independent_top_mg() {
+    let world = flat_egw_world();
+    let cfg = VmoveConfig::default();
+    let mut reg = VehicleDefRegistry::with_builtins();
+    for (name, toml_src) in [
+        ("axis_tank", definition::STOCK_AXIS_TANK_VEHICLE_TOML),
+        ("allied_tank", definition::STOCK_ALLIED_TANK_VEHICLE_TOML),
+    ] {
+        let def = VehicleDefinition::parse_toml(toml_src).expect(name);
+        reg.register(def).expect("register stock tank");
+    }
+
+    let axis_spec = reg
+        .get_spec(reg.id_by_name("axis_tank").expect("axis_tank"))
+        .expect("axis spec");
+    let allied_spec = reg
+        .get_spec(reg.id_by_name("allied_tank").expect("allied_tank"))
+        .expect("allied spec");
+    assert_eq!(axis_spec.seats[0].yaw_min_deg, Some(-25.0));
+    assert_eq!(axis_spec.seats[0].yaw_max_deg, Some(25.0));
+    assert_eq!(
+        axis_spec.seats[0].yaw_min_deg,
+        allied_spec.seats[0].yaw_min_deg
+    );
+    assert_eq!(
+        axis_spec.seats[0].yaw_max_deg,
+        allied_spec.seats[0].yaw_max_deg
+    );
+    assert_eq!(axis_spec.seats[1].yaw_min_deg, None);
+    assert_eq!(axis_spec.seats[1].yaw_max_deg, None);
+    assert_eq!(allied_spec.seats[1].yaw_min_deg, None);
+    assert_eq!(allied_spec.seats[1].yaw_max_deg, None);
+
+    for spec in [axis_spec, allied_spec] {
+        let mut tank = VehicleMoveState::spawn(VehicleType::Tank, Vec3::new(0.0, 0.0, 8.0), 0.0, 0);
+        // Driver tries to aim 170° behind left while top MG gunner tracks 180° straight behind.
+        for step in 1..=60 {
+            let input = VehicleMoveInput {
+                server_time: step * 16,
+                forward_move: 0,
+                right_move: 0,
+                up_move: 0,
+                driver_aim_angles: Vec3::new(0.0, 170.0, 0.0),
+                has_driver: true,
+                top_gunner_aim_angles: Some(Vec3::new(-10.0, 180.0, 0.0)),
+            };
+            vmove_with_spec(&mut tank, &input, spec, &world, 510, &cfg);
+        }
+        let rel_turret = shortest_deg_delta(tank.hull_angles.y, tank.turret_yaw);
+        assert!(
+            (rel_turret - 25.0).abs() < 0.5,
+            "{}: main gun must clamp at +25 deg, got {rel_turret}",
+            spec.name
+        );
+        let rel_mg = shortest_deg_delta(tank.hull_angles.y, tank.top_mg_yaw);
+        assert!(
+            rel_mg.abs() > 175.0,
+            "{}: top MG must freely traverse 180 deg behind tank, got {rel_mg}",
+            spec.name
+        );
+
+        // Switching driver aim to rear-right (-170°) must sweep across the front arc to -25°
+        // rather than snagging on the +25° stop.
+        for step in 61..=140 {
+            let input = VehicleMoveInput {
+                server_time: step * 16,
+                forward_move: 0,
+                right_move: 0,
+                up_move: 0,
+                driver_aim_angles: Vec3::new(0.0, -170.0, 0.0),
+                has_driver: true,
+                top_gunner_aim_angles: Some(Vec3::new(-10.0, 180.0, 0.0)),
+            };
+            vmove_with_spec(&mut tank, &input, spec, &world, 510, &cfg);
+        }
+        let rel_turret_right = shortest_deg_delta(tank.hull_angles.y, tank.turret_yaw);
+        assert!(
+            (rel_turret_right - (-25.0)).abs() < 0.5,
+            "{}: main gun must sweep through front arc to -25 deg, got {rel_turret_right}",
+            spec.name
+        );
+    }
+}

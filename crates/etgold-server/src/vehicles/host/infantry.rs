@@ -6,7 +6,8 @@ use etgold_physics::weapon::{ANIM_TOGGLEBIT, WEAP_RAISE};
 use etgold_physics::{
     Buttons, CollisionWorld, CollisionWorldPmoveAdapter, ENTITYNUM_NONE, EntityFlags, PmFlags,
     PmType, PmoveInput, STAT_HEALTH, SeatRole, VehicleMoveInput, WButtons, WeaponState,
-    owns_weapon, pmove, vehicle_seat_world_transform_with_spec, vmove_with_spec,
+    normalize_deg_360, owns_weapon, pmove, shortest_deg_delta,
+    vehicle_seat_world_transform_with_spec, vmove_with_spec,
 };
 use glam::Vec3;
 
@@ -536,7 +537,7 @@ impl NativeVehicleGameHost {
             });
             let cmd_pitch = i32::from(cmd.angles[0] as i16);
             let pitch_short = i32::from(cmd_pitch.wrapping_add(delta_wire[0]) as i16);
-            let aim_angles = if pitch_short < min_short || pitch_short > max_short {
+            let mut aim_angles = if pitch_short < min_short || pitch_short > max_short {
                 let clamped = pitch_short.clamp(min_short, max_short);
                 let rebased = i32::from(clamped.wrapping_sub(cmd_pitch) as i16);
                 if let Some(p) = self.players.get_mut(&client_num) {
@@ -547,6 +548,26 @@ impl NativeVehicleGameHost {
             } else {
                 aim_angles
             };
+            // Matching relative-yaw clamp + delta rebase for traverse-limited gun mounts (e.g.
+            // Jagdpanther / Churchill ±25° forward cannon arc): scrolling past the left/right
+            // stops never accumulates dead space, and turning the hull carries the stops smoothly.
+            let yaw_limits = seat_spec.and_then(|s| s.yaw_min_deg.zip(s.yaw_max_deg));
+            if let Some((yaw_min, yaw_max)) = yaw_limits {
+                let base_yaw = spec
+                    .seat_yaw_reference_deg(&self.vehicles[v_idx].move_state, binding.seat_index);
+                let rel_yaw = shortest_deg_delta(base_yaw, aim_angles.y);
+                if rel_yaw < yaw_min || rel_yaw > yaw_max {
+                    let clamped_deg = normalize_deg_360(base_yaw + rel_yaw.clamp(yaw_min, yaw_max));
+                    let clamped_short = i32::from(angle2short(clamped_deg));
+                    let cmd_yaw = i32::from(cmd.angles[1] as i16);
+                    let rebased = i32::from(clamped_short.wrapping_sub(cmd_yaw) as i16);
+                    if let Some(p) = self.players.get_mut(&client_num) {
+                        p.wire_ps.delta_angles[1] = rebased;
+                        p.pm_ps.delta_angles.y = short2angle(rebased as i16);
+                    }
+                    aim_angles.y = short2angle(clamped_short as i16);
+                }
+            }
             if let Some(p) = self.players.get_mut(&client_num) {
                 p.last_aim_angles = aim_angles;
                 p.last_cmd_time = cmd.server_time;
@@ -592,6 +613,28 @@ impl NativeVehicleGameHost {
                         ent_num,
                         &self.vmove_config,
                     );
+                    if let Some((yaw_min, yaw_max)) = yaw_limits {
+                        let base_yaw = spec.seat_yaw_reference_deg(
+                            &self.vehicles[v_idx].move_state,
+                            binding.seat_index,
+                        );
+                        let rel_yaw = shortest_deg_delta(base_yaw, aim_angles.y);
+                        if rel_yaw < yaw_min || rel_yaw > yaw_max {
+                            let clamped_deg =
+                                normalize_deg_360(base_yaw + rel_yaw.clamp(yaw_min, yaw_max));
+                            let clamped_short = i32::from(angle2short(clamped_deg));
+                            let cmd_yaw = i32::from(cmd.angles[1] as i16);
+                            let rebased = i32::from(clamped_short.wrapping_sub(cmd_yaw) as i16);
+                            let snapped_yaw = short2angle(clamped_short as i16);
+                            aim_angles.y = snapped_yaw;
+                            if let Some(p) = self.players.get_mut(&client_num) {
+                                p.wire_ps.delta_angles[1] = rebased;
+                                p.pm_ps.delta_angles.y = short2angle(rebased as i16);
+                                p.last_aim_angles.y = snapped_yaw;
+                                p.wire_ps.viewangles.y = snapped_yaw;
+                            }
+                        }
+                    }
                     engine.link_entity(self.vehicles[v_idx].to_linked_entity());
                     self.sync_vehicle_occupants(v_idx);
                     if self.crush_players_under_vehicle(

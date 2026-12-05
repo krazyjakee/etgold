@@ -246,7 +246,7 @@ impl ServerVehicle {
             return false;
         }
         let has_top_gunner = self.has_occupied_gunner_seat();
-        let mg_base_yaw = if self.spec.turret_slew_deg_per_sec > 0.0 {
+        let mg_base_yaw = if self.spec.top_mg_attached_to_turret() {
             self.move_state.turret_yaw
         } else {
             self.move_state.hull_angles.y
@@ -586,19 +586,23 @@ pub(in crate::vehicles) fn hull_point_visible(
     !tr.start_solid && !tr.all_solid && tr.fraction >= 1.0
 }
 
-fn clamp_relative_yaw_deg(
+fn slew_relative_yaw_deg(
     base_yaw: f32,
-    world_yaw: f32,
+    current_yaw: f32,
+    target_yaw: f32,
+    max_slew: f32,
     yaw_min: Option<f32>,
     yaw_max: Option<f32>,
 ) -> f32 {
     if yaw_min.is_none() && yaw_max.is_none() {
-        return world_yaw;
+        return approach_angle_deg(current_yaw, target_yaw, max_slew);
     }
-    let rel = shortest_deg_delta(base_yaw, world_yaw);
     let min = yaw_min.unwrap_or(-180.0);
     let max = yaw_max.unwrap_or(180.0);
-    normalize_deg_360(base_yaw + rel.clamp(min, max))
+    let cur_rel = shortest_deg_delta(base_yaw, current_yaw).clamp(min, max);
+    let tgt_rel = shortest_deg_delta(base_yaw, target_yaw).clamp(min, max);
+    let step = (tgt_rel - cur_rel).clamp(-max_slew.abs(), max_slew.abs());
+    normalize_deg_360(base_yaw + (cur_rel + step).clamp(min, max))
 }
 
 /// Independently slew a vehicle's mounted top MG toward `target_aim` so the gunner seat never
@@ -613,7 +617,7 @@ pub(in crate::vehicles) fn step_top_mg_aim(
         return;
     }
     let max_mg_slew = vehicle.spec.top_mg_slew_deg_per_sec * dt_secs;
-    let mg_base_yaw = if vehicle.spec.turret_slew_deg_per_sec > 0.0 {
+    let mg_base_yaw = if vehicle.spec.top_mg_attached_to_turret() {
         vehicle.move_state.turret_yaw
     } else {
         vehicle.move_state.hull_angles.y
@@ -625,12 +629,12 @@ pub(in crate::vehicles) fn step_top_mg_aim(
             .iter()
             .find(|s| s.role == SeatRole::Gunner)
     });
-    vehicle.move_state.top_mg_yaw =
-        approach_angle_deg(vehicle.move_state.top_mg_yaw, target_aim.y, max_mg_slew);
     if let Some(seat) = seat {
-        vehicle.move_state.top_mg_yaw = clamp_relative_yaw_deg(
+        vehicle.move_state.top_mg_yaw = slew_relative_yaw_deg(
             mg_base_yaw,
             vehicle.move_state.top_mg_yaw,
+            target_aim.y,
+            max_mg_slew,
             seat.yaw_min_deg,
             seat.yaw_max_deg,
         );
@@ -639,6 +643,9 @@ pub(in crate::vehicles) fn step_top_mg_aim(
             (target_pitch - vehicle.move_state.top_mg_pitch).clamp(-max_mg_slew, max_mg_slew);
         vehicle.move_state.top_mg_pitch =
             (vehicle.move_state.top_mg_pitch + delta).clamp(seat.pitch_min_deg, seat.pitch_max_deg);
+    } else {
+        vehicle.move_state.top_mg_yaw =
+            approach_angle_deg(vehicle.move_state.top_mg_yaw, target_aim.y, max_mg_slew);
     }
 }
 

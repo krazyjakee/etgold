@@ -70,6 +70,9 @@ pub struct VehicleHudState {
     pub turret_yaw_deg: f32,
     /// Signed turret yaw relative to the hull (`-180..=180`, positive = left).
     pub turret_rel_yaw_deg: f32,
+    /// Optional `(yaw_min_deg, yaw_max_deg)` traverse limits of the main cannon relative to the
+    /// hull (`None` for an unrestricted 360° turret).
+    pub turret_yaw_limits_deg: Option<(f32, f32)>,
     /// `true` if this vehicle mounts a main cannon (Tank).
     pub has_main_cannon: bool,
     /// `true` when the main cannon is loaded and ready to fire.
@@ -237,6 +240,10 @@ pub fn build_vehicle_hud_with_registry(
         hull_yaw_deg: net.hull_angles.y,
         turret_yaw_deg: net.turret_yaw,
         turret_rel_yaw_deg: shortest_deg_delta(net.hull_angles.y, net.turret_yaw),
+        turret_yaw_limits_deg: spec
+            .seats
+            .first()
+            .and_then(|s| s.yaw_min_deg.zip(s.yaw_max_deg)),
         has_main_cannon: spec.main_cannon_damage > 0,
         cannon_ready,
         cannon_reload_fraction: f32::from(net.cannon_reload_byte) / 255.0,

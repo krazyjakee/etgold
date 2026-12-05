@@ -952,9 +952,19 @@ pub fn step_vehicle_driver(
         && (TANK_STANDOFF_MIN..=TANK_STANDOFF_MAX).contains(&dist_to_goal)
     {
         // Combat armor hull-down standoff: hold range and present frontal armor (tracked only).
-        let to_goal = Vec2::new(final_goal.x - origin.x, final_goal.y - origin.y);
-        let goal_yaw = to_goal.y.atan2(to_goal.x).to_degrees();
-        let yaw_err = shortest_deg_delta(hull_yaw, goal_yaw);
+        // When the main cannon has limited horizontal traverse, pivot the hull toward the enemy
+        // rather than the objective so flankers stay inside the gun arc.
+        let has_limited_cannon = spec
+            .seats
+            .first()
+            .is_some_and(|s| s.yaw_min_deg.is_some() && s.yaw_max_deg.is_some());
+        let face_yaw = if has_limited_cannon {
+            desired_aim_angles.y
+        } else {
+            let to_goal = Vec2::new(final_goal.x - origin.x, final_goal.y - origin.y);
+            to_goal.y.atan2(to_goal.x).to_degrees()
+        };
+        let yaw_err = shortest_deg_delta(hull_yaw, face_yaw);
         if spec.tracked && yaw_err.abs() > 14.0 {
             right_move = if yaw_err > 0.0 { -127 } else { 127 };
         } else {
@@ -1069,7 +1079,23 @@ pub fn step_vehicle_driver(
                 };
             }
         } else {
-            up_move = -127;
+            let need_hull_pivot = spec.tracked
+                && enemy_visible
+                && vehicle.has_main_cannon()
+                && spec
+                    .seats
+                    .first()
+                    .and_then(|s| s.yaw_min_deg.zip(s.yaw_max_deg))
+                    .is_some_and(|(lo, hi)| {
+                        let rel = shortest_deg_delta(hull_yaw, desired_aim_angles.y);
+                        rel < lo + 4.0 || rel > hi - 4.0
+                    });
+            if need_hull_pivot {
+                let yaw_err = shortest_deg_delta(hull_yaw, desired_aim_angles.y);
+                right_move = if yaw_err > 0.0 { -127 } else { 127 };
+            } else {
+                up_move = -127;
+            }
             holding_position = true;
         }
 
@@ -1216,7 +1242,7 @@ pub fn compute_tank_top_mg_aim(
             )
         });
     let clamped_pitch = raw_pitch.clamp(pitch_min, pitch_max);
-    let mg_base_yaw = if spec.turret_slew_deg_per_sec > 0.0 {
+    let mg_base_yaw = if spec.top_mg_attached_to_turret() {
         vehicle.move_state.turret_yaw
     } else {
         vehicle.move_state.hull_angles.y
