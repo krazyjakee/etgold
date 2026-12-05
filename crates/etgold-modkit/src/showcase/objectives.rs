@@ -207,10 +207,7 @@ impl Placer<'_> {
         }
         if t.plots.iter().any(|pl| pl.obb().contains(p, r + 24.0))
             || t.obstacles.iter().any(|o| o.contains(p, r + 24.0))
-            || self
-                .extra_obstacles
-                .iter()
-                .any(|o| o.contains(p, r + 24.0))
+            || self.extra_obstacles.iter().any(|o| o.contains(p, r + 24.0))
         {
             return false;
         }

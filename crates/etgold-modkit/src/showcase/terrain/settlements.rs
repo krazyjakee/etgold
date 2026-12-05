@@ -497,7 +497,11 @@ fn depot_palisades() -> [Obb; 4] {
         Obb::new(c + Vec2::new(940.0, 0.0), Vec2::new(20.0, 960.0), 0.0),
         Obb::new(c + Vec2::new(672.0, 1_120.0), Vec2::new(288.0, 20.0), 0.0),
         Obb::new(c + Vec2::new(-1_460.0, -576.0), Vec2::new(20.0, 288.0), 0.0),
-        Obb::new(c + Vec2::new(-1_028.0, -1_100.0), Vec2::new(288.0, 16.0), 0.0),
+        Obb::new(
+            c + Vec2::new(-1_028.0, -1_100.0),
+            Vec2::new(288.0, 16.0),
+            0.0,
+        ),
     ]
 }
 

@@ -561,7 +561,12 @@ fn init_identity_row(bytes: &mut [u8], row: usize) {
     write_rgba32f_texel(bytes, row, MDM_LIGHT_TEXEL_BASE, Vec4::ZERO);
     write_rgba32f_texel(bytes, row, MDM_LIGHT_TEXEL_BASE + 1, Vec4::ZERO);
     write_rgba32f_texel(bytes, row, MDM_LIGHT_TEXEL_BASE + 2, default_dir);
-    write_rgba32f_texel(bytes, row, MDM_LIGHT_TEXEL_BASE + 3, Vec4::new(1.0, 0.0, 0.0, 0.0));
+    write_rgba32f_texel(
+        bytes,
+        row,
+        MDM_LIGHT_TEXEL_BASE + 3,
+        Vec4::new(1.0, 0.0, 0.0, 0.0),
+    );
 }
 
 /// Builds the `400 × 256` `Rgba32Float` [`Image`] backing [`MDM_BONE_PALETTE_TEXTURE_HANDLE`].
