@@ -98,7 +98,7 @@ pub(super) fn run_mv_command(
     now_ms: i64,
 ) -> MvCommandResult {
     let state = &session.cgame.state;
-    if !state.cast.mv_allowed {
+    if state.server_etgold_native || !state.cast.mv_allowed {
         return MvCommandResult::Print("Info: Multiview is disabled by server.".to_owned());
     }
     let name = args.argv(0).to_ascii_lowercase();

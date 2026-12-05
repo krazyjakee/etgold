@@ -20,7 +20,11 @@ pub(super) fn render_vote_misc_page(
         ui.horizontal_wrapped(|ui| {
             ui.set_max_width(560.0);
             for o in MISC_VOTES.iter().filter(|o| o.visible(live.toggles)) {
-                if vote_button(ui, o.label, o.allowed(disabled)) {
+                if vote_button(
+                    ui,
+                    o.label,
+                    vote_menu::misc_vote_allowed(o, disabled, live.is_native),
+                ) {
                     send.push(format!("callvote {}", o.args));
                     *close = true;
                 }
@@ -76,49 +80,51 @@ pub(super) fn render_referee_page(
     send: &mut Vec<String>,
     local: &mut Vec<String>,
 ) {
-    et_subwindow(ui, "REFEREE", |ui| {
-        ui.horizontal(|ui| {
-            ui.label("Password:");
-            ui.add(
-                egui::TextEdit::singleline(&mut menu.ref_password)
-                    .password(true)
-                    .desired_width(140.0),
-            );
-            if et_button(ui, "LOGIN", egui::vec2(72.0, 22.0)).clicked()
-                && !menu.ref_password.is_empty()
-            {
-                send.push(ref_command(&menu.ref_password, &[]));
-                menu.ref_password.clear();
-            }
-            if et_button(ui, "LOGOUT", egui::vec2(72.0, 22.0)).clicked() {
-                send.push("ref logout".to_owned());
-            }
-        });
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.set_max_width(560.0);
-            for o in REFEREE_ACTIONS.iter().filter(|o| o.visible(live.toggles)) {
-                if vote_button(ui, o.label, true) {
-                    send.push(format!("ref {}", o.args));
+    if vote_menu::show_referee_ui(live.is_native) {
+        et_subwindow(ui, "REFEREE", |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Password:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut menu.ref_password)
+                        .password(true)
+                        .desired_width(140.0),
+                );
+                if et_button(ui, "LOGIN", egui::vec2(72.0, 22.0)).clicked()
+                    && !menu.ref_password.is_empty()
+                {
+                    send.push(ref_command(&menu.ref_password, &[]));
+                    menu.ref_password.clear();
                 }
-            }
+                if et_button(ui, "LOGOUT", egui::vec2(72.0, 22.0)).clicked() {
+                    send.push("ref logout".to_owned());
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.set_max_width(560.0);
+                for o in REFEREE_ACTIONS.iter().filter(|o| o.visible(live.toggles)) {
+                    if vote_button(ui, o.label, true) {
+                        send.push(format!("ref {}", o.args));
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label("ref");
+                let resp =
+                    ui.add(egui::TextEdit::singleline(&mut menu.ref_command).desired_width(260.0));
+                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if (et_button(ui, "SEND", egui::vec2(68.0, 22.0)).clicked() || enter)
+                    && !menu.ref_command.trim().is_empty()
+                {
+                    send.push(format!("ref {}", menu.ref_command.trim()));
+                    menu.ref_command.clear();
+                }
+            });
         });
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.label("ref");
-            let resp =
-                ui.add(egui::TextEdit::singleline(&mut menu.ref_command).desired_width(260.0));
-            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (et_button(ui, "SEND", egui::vec2(68.0, 22.0)).clicked() || enter)
-                && !menu.ref_command.trim().is_empty()
-            {
-                send.push(format!("ref {}", menu.ref_command.trim()));
-                menu.ref_command.clear();
-            }
-        });
-    });
 
-    ui.add_space(6.0);
+        ui.add_space(6.0);
+    }
     et_subwindow(ui, "RCON", |ui| {
         ui.horizontal(|ui| {
             ui.label("rconPassword:");

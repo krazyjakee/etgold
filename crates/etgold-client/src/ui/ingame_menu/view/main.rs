@@ -24,6 +24,12 @@ pub(in crate::ui::ingame_menu) const fn favorite_button_label(is_favorite: bool)
     }
 }
 
+/// Label for the admin/RCON button in the docked main Esc menu (hides `REFEREE` on Native).
+#[must_use]
+pub(in crate::ui::ingame_menu) const fn admin_button_label(is_native: bool) -> &'static str {
+    if is_native { "RCON" } else { "REFEREE / RCON" }
+}
+
 /// Top-left docked `ui/ingame_main.menu` box with stock small logo + red version label below.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_main_docked(
@@ -86,7 +92,8 @@ pub(super) fn render_main_docked(
                         }
                     }
                     ui.add_space(3.0);
-                    if et_button(ui, "REFEREE / RCON", MAIN_BUTTON_SIZE).clicked() {
+                    if et_button(ui, admin_button_label(live.is_native), MAIN_BUTTON_SIZE).clicked()
+                    {
                         menu.page = IngamePage::Referee;
                     }
                     ui.add_space(3.0);

@@ -160,4 +160,20 @@ fn parent_page_and_favorite_label_helpers() {
 
     assert_eq!(favorite_button_label(false), "FAVORITE");
     assert_eq!(favorite_button_label(true), "REMOVE FAVORITE");
+    assert_eq!(admin_button_label(false), "REFEREE / RCON");
+    assert_eq!(admin_button_label(true), "RCON");
+}
+
+#[test]
+fn native_server_detection_checks_profile_and_serverinfo() {
+    use etgold_cvar::InfoString;
+
+    let empty = InfoString::new();
+    let classic = InfoString::parse(r"\mapname\oasis\etgold_mode\classic");
+    let native = InfoString::parse(r"\mapname\iron_valley\etgold_mode\native");
+
+    assert!(!is_native_server(false, &empty));
+    assert!(!is_native_server(false, &classic));
+    assert!(is_native_server(true, &empty));
+    assert!(is_native_server(false, &native));
 }

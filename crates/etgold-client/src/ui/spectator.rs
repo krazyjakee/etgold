@@ -326,6 +326,13 @@ pub struct SpectatorHudState {
     pub help_hidden: bool,
 }
 
+/// Whether multiview hints and viewing banners are allowed for the active server.
+/// ETGold Native servers do not support Classic multiview (`#195`).
+#[must_use]
+pub const fn effective_mv_allowed(server_native: bool, cast_mv_allowed: bool) -> bool {
+    !server_native && cast_mv_allowed
+}
+
 fn decode_view(
     session: &ClientGameSession,
     cg_time_ms: i32,
@@ -358,6 +365,8 @@ fn decode_view(
     };
     let followed_team = team_of(ps.client_num);
     let (followed_reinf_secs, followed_deploy_secs) = reinf(followed_team);
+    let mv_allowed = effective_mv_allowed(state.server_etgold_native, state.cast.mv_allowed);
+    let mv_active = mv_allowed && mv.is_some_and(|m| m.state.total_clients() > 0);
     Some(SpectatorView {
         local_client_num: state.local_client_num,
         ps_client_num: ps.client_num,
@@ -377,12 +386,15 @@ fn decode_view(
         followed_reinf_secs,
         followed_deploy_secs,
         shoutcaster: state.cast.is_shoutcaster(state.local_client_num),
-        mv_allowed: state.cast.mv_allowed,
-        mv_active: mv.is_some_and(|m| m.state.total_clients() > 0),
-        mv_viewing: mv
-            .and_then(|m| m.state.main_pid())
-            .and_then(|pid| state.players.get(&pid))
-            .map(|p| p.name.clone()),
+        mv_allowed,
+        mv_active,
+        mv_viewing: mv_active
+            .then(|| {
+                mv.and_then(|m| m.state.main_pid())
+                    .and_then(|pid| state.players.get(&pid))
+                    .map(|p| p.name.clone())
+            })
+            .flatten(),
     })
 }
 
@@ -838,3 +850,30 @@ impl Plugin for SpectatorHudPlugin {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod native_tests {
+    use super::*;
+
+    #[test]
+    fn native_server_disables_multiview_help_even_when_cast_flag_set() {
+        assert!(effective_mv_allowed(false, true));
+        assert!(!effective_mv_allowed(false, false));
+        assert!(!effective_mv_allowed(true, true));
+        assert!(!effective_mv_allowed(true, false));
+
+        let view = SpectatorView {
+            ps_team: TEAM_SPECTATOR,
+            local_team: CgTeam::Spectator,
+            mv_allowed: effective_mv_allowed(true, true),
+            ..SpectatorView::default()
+        };
+        let text = spectator_hud_text(&view, &SpectatorKeys::default(), true);
+        assert_eq!(text.help.len(), 3);
+        let has_mv = text
+            .help
+            .iter()
+            .any(|l| l.to_ascii_lowercase().contains("multiview"));
+        assert!(!has_mv);
+    }
+}

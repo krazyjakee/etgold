@@ -1,6 +1,6 @@
 use bevy_egui::egui;
 use etgold_cvar::InfoString;
-use etgold_net::StatusPlayer;
+use etgold_net::{EtGoldServerMode, StatusPlayer, parse_etgold_server_info};
 
 use crate::bridge::ClientGameSession;
 use crate::ui::browser::render_server_details;
@@ -11,10 +11,21 @@ pub(super) struct LiveServer {
     pub(super) serverinfo: InfoString,
     pub(super) disabled_votes: u32,
     pub(super) toggles: u32,
+    pub(super) is_native: bool,
     pub(super) address: Option<std::net::SocketAddr>,
     /// `(client_num, name, team label)`, sorted by clean name.
     pub(super) players: Vec<(i32, String, &'static str)>,
     pub(super) status_players: Vec<StatusPlayer>,
+}
+
+/// Whether the connected server runs ETGold Native mode (`CS_SYSTEMINFO` `etgold_profile native`
+/// or `CS_SERVERINFO` `etgold_mode native`).
+#[must_use]
+pub(in crate::ui::ingame_menu) fn is_native_server(
+    state_native: bool,
+    serverinfo: &InfoString,
+) -> bool {
+    state_native || parse_etgold_server_info(serverinfo).0 == Some(EtGoldServerMode::Native)
 }
 
 #[must_use]
@@ -49,10 +60,12 @@ pub(super) fn live_server(session: &ClientGameSession) -> LiveServer {
             name: p.name.clone(),
         })
         .collect();
+    let is_native = is_native_server(state.server_etgold_native, &serverinfo);
     LiveServer {
         disabled_votes: vote_menu::vote_flags(&serverinfo),
         serverinfo,
         toggles,
+        is_native,
         address: session
             .net
             .as_ref()

@@ -648,3 +648,29 @@ fn debriefing_territory_summary_covers_all_presets_and_win_reasons() {
     assert_eq!(s5.reason, TerritoryWinReason::TimeLimit);
     assert_eq!(s5.headline, "DRAW — TIME LIMIT");
 }
+
+#[test]
+fn native_server_pushed_immaplist_and_imvotetally_populate_debriefing_map_vote() {
+    let mut db = DebriefingState::default();
+    // Native servers push `immaplist` and `imvotetally` proactively on intermission entry
+    // without `CS_MODINFO` skill rating or `GT_WOLF_MAPVOTE`.
+    db.apply_server_command(&tok(
+        "immaplist 0 iron_valley 0 1 2 desert_outpost 1 0 0 alpine 2 0 0",
+    ));
+    db.apply_server_command(&tok("imvotetally 1 3 0 0 1 0"));
+
+    assert!(!db.map_vote.multi);
+    assert_eq!(db.map_vote.maps.len(), 3);
+    assert_eq!(db.map_vote.maps[0].bsp, "iron_valley");
+    assert_eq!(db.map_vote.maps[0].id, 0);
+    assert_eq!(db.map_vote.maps[0].last_played, 1);
+    assert_eq!(db.map_vote.maps[0].times_played, 2);
+    assert_eq!(db.map_vote.maps[1].bsp, "desert_outpost");
+    assert_eq!(db.map_vote.maps[1].id, 1);
+    assert_eq!(db.map_vote.voters, (1, 3));
+    assert_eq!(db.map_vote.votes, vec![0, 1, 0]);
+    assert_eq!(
+        mapvote_command(db.map_vote.multi, &[db.map_vote.maps[1].id]),
+        Some("mapvote 1".to_owned())
+    );
+}
