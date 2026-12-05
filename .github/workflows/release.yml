@@ -358,6 +358,7 @@ jobs:
   container-images:
     name: Build & Publish Server Images (GHCR)
     needs: [build-server]
+    if: always() && needs.build-server.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -487,7 +488,13 @@ jobs:
   release:
     name: Checksums & Publish GitHub Release
     needs: [build, build-server, mod-packs, container-images]
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.server_only)
+    if: >-
+      always()
+      && needs.build.result == 'success'
+      && needs.build-server.result == 'success'
+      && needs.mod-packs.result == 'success'
+      && needs.container-images.result == 'success'
+      && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.server_only))
     runs-on: ubuntu-latest
     permissions:
       contents: write
