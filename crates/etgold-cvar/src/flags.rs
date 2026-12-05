@@ -35,10 +35,13 @@ bitflags! {
         /// Wolfenstein: Enemy Territory multiplayer info (`CVAR_WOLFINFO`).
         const WOLFINFO     = 0x0800;
         /// Unsafe system cvar; archived as `seta x "v" unsafe` (`CVAR_UNSAFE`).
-        const UNSAFE         = 0x0000_1000;
+        const UNSAFE              = 0x0000_1000;
+        /// Advertised in OOB `getstatus` / `serverinfo` without triggering automatic `cs 0`
+        /// broadcasts on change (`CVAR_SERVERINFO_NOUPDATE`, `BIT(13)`).
+        const SERVERINFO_NOUPDATE = 0x0000_2000;
         /// Created by a server's `systeminfo`; cleared on engine registration
         /// (`CVAR_SERVER_CREATED`).
-        const SERVER_CREATED = 0x0000_4000;
+        const SERVER_CREATED      = 0x0000_4000;
         /// Cannot be modified by a server or VM, only locally (`CVAR_PROTECTED`).
         const PROTECTED      = 0x0001_0000;
         /// Hidden from console tab-completion (`CVAR_NOTABCOMPLETE`).
@@ -77,8 +80,9 @@ mod tests {
         assert_eq!(CvarFlags::CHEAT.bits(), 0x0200);
         assert_eq!(CvarFlags::NORESTART.bits(), 0x0400);
         assert_eq!(CvarFlags::WOLFINFO.bits(), 0x0800);
-        // ET:Legacy extensions (`q_shared.h` BIT(12), BIT(14), BIT(16), BIT(18), BIT(19)).
+        // ET:Legacy extensions (`q_shared.h` BIT(12), BIT(13), BIT(14), BIT(16), BIT(18), BIT(19)).
         assert_eq!(CvarFlags::UNSAFE.bits(), 1 << 12);
+        assert_eq!(CvarFlags::SERVERINFO_NOUPDATE.bits(), 1 << 13);
         assert_eq!(CvarFlags::SERVER_CREATED.bits(), 1 << 14);
         assert_eq!(CvarFlags::PROTECTED.bits(), 1 << 16);
         assert_eq!(CvarFlags::NOTABCOMPLETE.bits(), 1 << 18);

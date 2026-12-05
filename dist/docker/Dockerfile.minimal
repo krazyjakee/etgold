@@ -16,6 +16,7 @@ LABEL org.opencontainers.image.title="ETGold Dedicated Server (Minimal)" \
 COPY --chown=1000:1000 --chmod=755 bin/linux-${TARGETARCH}/etgold-ded /usr/local/bin/etgold-ded
 COPY --chown=1000:1000 --chmod=755 dist/docker/entrypoint-minimal.sh /usr/local/bin/entrypoint.sh
 COPY --chown=1000:1000 empty/ /etgold/
+COPY --chown=1000:1000 --chmod=644 packs/ironvalley.pk3 /etgold/server/etmain/ironvalley.pk3
 
 WORKDIR /etgold/server
 VOLUME ["/etgold/homepath", "/etgold/server/etmain"]

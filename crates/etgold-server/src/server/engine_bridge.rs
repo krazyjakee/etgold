@@ -364,6 +364,12 @@ impl GameEngineBridge for ServerState {
                 && (prev_flags != Some(new_flags) || prev_val.as_deref() != Some(sval.as_str()))
             {
                 self.sync_and_broadcast_info_configstrings(new_flags);
+            } else if new_flags.contains(CvarFlags::SERVERINFO_NOUPDATE)
+                && (prev_flags != Some(new_flags) || prev_val.as_deref() != Some(sval.as_str()))
+            {
+                let serverinfo = self.build_serverinfo().to_wire_string();
+                self.world.set_configstring(0, &serverinfo);
+                self.invalidate_oob_cache();
             }
             (handle, mod_count, fval, ival, sval)
         } else {
@@ -394,10 +400,26 @@ impl GameEngineBridge for ServerState {
 
     fn cvar_set(&mut self, name: &str, value: &str) {
         let prev_val = self.cvars.get_str(name).map(str::to_owned);
-        // qagame registers `gamestate` `CVAR_ROM` and still drives it with `trap_Cvar_Set` (the
-        // engine's forced `Cvar_Set`), as does the Native host's round flow; every other
-        // read-only cvar stays protected from game modules.
-        let result = if name.eq_ignore_ascii_case("gamestate") {
+        // Match ET:Legacy `G_CVAR_SET` (`Cvar_SetSafe` -> `Cvar_Set`): game modules drive their
+        // own `CVAR_ROM` state cvars (e.g. `gamestate`, `omnibot_playing`, `g_restarted`,
+        // `sv_mapname`, `voteFlags`, `P`) via `trap_Cvar_Set`, while engine-owned `CVAR_PROTECTED`,
+        // `CVAR_INIT`, and core engine `ROM` cvars stay write-protected.
+        let is_engine_locked = name.eq_ignore_ascii_case("mapname")
+            || name.eq_ignore_ascii_case("sv_serverid")
+            || name.eq_ignore_ascii_case("sv_cheats")
+            || name.eq_ignore_ascii_case("version")
+            || name.eq_ignore_ascii_case("protocol")
+            || name.eq_ignore_ascii_case("//trap_GetValue")
+            || self.cvars.get(name).is_some_and(|cv| {
+                cv.flags()
+                    .intersects(CvarFlags::PROTECTED | CvarFlags::INIT)
+            });
+        let allow_rom_write = !is_engine_locked
+            && self
+                .cvars
+                .get(name)
+                .is_some_and(|cv| cv.flags().contains(CvarFlags::ROM));
+        let result = if allow_rom_write {
             self.cvars.force_set(name, value)
         } else {
             self.cvars.set(name, value)
@@ -409,6 +431,9 @@ impl GameEngineBridge for ServerState {
                 self.sync_config_from_cvar(name, &active_val);
                 if flags.intersects(CvarFlags::SERVERINFO | CvarFlags::SYSTEMINFO) {
                     self.sync_and_broadcast_info_configstrings(flags);
+                } else if flags.contains(CvarFlags::SERVERINFO_NOUPDATE) {
+                    let serverinfo = self.build_serverinfo().to_wire_string();
+                    self.world.set_configstring(0, &serverinfo);
                 }
             }
         }
@@ -709,6 +734,39 @@ impl GameEngineBridge for ServerState {
         {
             self.remove_client_slot(slot_idx);
         }
+    }
+
+    fn bot_user_command(&mut self, client_num: i32, cmd: UserCmd) -> bool {
+        let max_clients = self.effective_max_clients().min(self.clients.len());
+        let Ok(slot_idx) = usize::try_from(client_num) else {
+            return false;
+        };
+        if slot_idx >= max_clients {
+            return false;
+        }
+        let Some(client) = self.clients[slot_idx].as_mut() else {
+            return false;
+        };
+        client.last_usercmd = cmd;
+        client.last_raw_usercmd_time = cmd.server_time;
+        client.state == ClientSlotState::Active
+    }
+
+    fn bot_command_target_ready(&self, client_num: i32) -> bool {
+        let max_clients = self.effective_max_clients().min(self.clients.len());
+        let Ok(slot_idx) = usize::try_from(client_num) else {
+            return false;
+        };
+        if slot_idx >= max_clients {
+            return false;
+        }
+        self.clients[slot_idx].as_ref().is_some_and(|c| {
+            matches!(c.state, ClientSlotState::Active | ClientSlotState::Primed)
+        })
+    }
+
+    fn replace_cmd_args(&mut self, args: CmdArgs) -> CmdArgs {
+        std::mem::replace(&mut self.cmd_args, args)
     }
 
     fn next_entity_token(&mut self) -> Option<String> {

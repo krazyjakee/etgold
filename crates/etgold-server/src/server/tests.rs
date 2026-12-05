@@ -3931,3 +3931,161 @@ fn initial_cvars_deduplicate_required_message_warning_and_preserve_egw_rotation(
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn map_restart_preserves_initial_entity_baselines_for_connected_clients() {
+    #[derive(Default)]
+    struct ShiftingTankHost {
+        tank_x: f32,
+    }
+
+    impl GameHost for ShiftingTankHost {
+        fn init(
+            &mut self,
+            _level_time: i32,
+            _random_seed: i32,
+            restart: bool,
+            _engine: &mut dyn GameEngineBridge,
+        ) -> Result<(), ServerError> {
+            self.tank_x = if restart { 900.0 } else { 100.0 };
+            Ok(())
+        }
+        fn shutdown(&mut self, _restart: bool, _engine: &mut dyn GameEngineBridge) {}
+        fn client_connect(
+            &mut self,
+            _client_num: i32,
+            _first_time: bool,
+            _is_bot: bool,
+            _engine: &mut dyn GameEngineBridge,
+        ) -> Result<Option<String>, ServerError> {
+            Ok(None)
+        }
+        fn client_begin(
+            &mut self,
+            _client_num: i32,
+            _engine: &mut dyn GameEngineBridge,
+        ) -> Result<(), ServerError> {
+            Ok(())
+        }
+        fn client_userinfo_changed(
+            &mut self,
+            _client_num: i32,
+            _engine: &mut dyn GameEngineBridge,
+        ) -> Result<(), ServerError> {
+            Ok(())
+        }
+        fn client_disconnect(
+            &mut self,
+            _client_num: i32,
+            _engine: &mut dyn GameEngineBridge,
+        ) -> Result<(), ServerError> {
+            Ok(())
+        }
+        fn client_command(
+            &mut self,
+            _client_num: i32,
+            _engine: &mut dyn GameEngineBridge,
+        ) -> Result<(), ServerError> {
+            Ok(())
+        }
+        fn client_think(
+            &mut self,
+            _client_num: i32,
+            _engine: &mut dyn GameEngineBridge,
+        ) -> Result<(), ServerError> {
+            Ok(())
+        }
+        fn run_frame(
+            &mut self,
+            _level_time: i32,
+            _engine: &mut dyn GameEngineBridge,
+        ) -> Result<(), ServerError> {
+            Ok(())
+        }
+        fn console_command(
+            &mut self,
+            _engine: &mut dyn GameEngineBridge,
+        ) -> Result<bool, ServerError> {
+            Ok(false)
+        }
+        fn client_player_state(&self, client_num: i32) -> PlayerState {
+            PlayerState {
+                client_num,
+                ..Default::default()
+            }
+        }
+        fn snapshot_entities(&self) -> Vec<EntityState> {
+            let mut tank = EntityState {
+                number: 70,
+                ..Default::default()
+            };
+            tank.pos.tr_base = Vec3::new(self.tank_x, 0.0, 0.0);
+            vec![tank]
+        }
+    }
+
+    let mut server = DedicatedServer::bind_with_game(
+        test_server_config(),
+        Box::new(ShiftingTankHost::default()),
+    )
+    .expect("bind");
+    let desc = MapDescriptor::classic("goldrush");
+    server
+        .load_map_with_world(&desc, Box::new(IbspCollisionWorld::empty()))
+        .expect("load map");
+
+    let initial_baseline = *server
+        .state
+        .world
+        .baseline(70)
+        .expect("initial baseline for tank");
+    assert_eq!(initial_baseline.pos.tr_base.x, 100.0);
+    assert_eq!(server.state.flat_baselines[70].pos.tr_base.x, 100.0);
+
+    server
+        .perform_map_restart(Instant::now())
+        .expect("map_restart");
+
+    // Server baselines must remain identical to the `svc_gamestate` baselines sent to clients.
+    assert_eq!(
+        server.state.world.baseline(70).unwrap().pos.tr_base.x,
+        100.0
+    );
+    assert_eq!(server.state.flat_baselines[70].pos.tr_base.x, 100.0);
+}
+
+#[test]
+fn qagame_cvar_set_updates_game_rom_cvars_and_serverinfo_noupdate() {
+    let mut server = DedicatedServer::bind_with_game(
+        test_server_config(),
+        Box::new(BuiltinClassicGameHost::new(Vec3::ZERO)),
+    )
+    .expect("bind");
+    let desc = MapDescriptor::classic("oasis");
+    server
+        .load_map_with_world(&desc, Box::new(IbspCollisionWorld::empty()))
+        .expect("load map");
+
+    server.state.cvar_register(
+        "omnibot_playing",
+        "0",
+        (CvarFlags::SERVERINFO_NOUPDATE | CvarFlags::ROM).bits(),
+    );
+    server
+        .state
+        .cvar_register("g_restarted", "0", CvarFlags::ROM.bits());
+
+    server.state.cvar_set("omnibot_playing", "5");
+    server.state.cvar_set("g_restarted", "1");
+    // Core engine-owned `ROM` and `INIT` cvars must stay protected from game-module writes.
+    server.state.cvar_set("mapname", "spoofed_map");
+    server.state.cvar_set("fs_game", "spoofed_mod");
+
+    assert_eq!(server.state.cvar_string("omnibot_playing"), "5");
+    assert_eq!(server.state.cvar_string("g_restarted"), "1");
+    assert_eq!(server.state.cvar_string("mapname"), "oasis");
+    assert_ne!(server.state.cvar_string("fs_game"), "spoofed_mod");
+
+    let info = server.state.build_serverinfo();
+    assert_eq!(info.get("omnibot_playing"), Some("5"));
+}

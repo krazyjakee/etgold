@@ -110,9 +110,10 @@ impl NativeHostContext {
 }
 
 #[derive(Clone, Copy)]
-struct ActiveCallContext {
-    engine: *mut (dyn GameEngineBridge + 'static),
-    host: *mut NativeHostContext,
+pub(super) struct ActiveCallContext {
+    pub(super) engine: *mut (dyn GameEngineBridge + 'static),
+    pub(super) host: *mut NativeHostContext,
+    pub(super) vm_main: Option<VmMainFn>,
 }
 
 thread_local! {
@@ -131,7 +132,19 @@ pub(super) struct ActiveCallGuard {
 impl ActiveCallGuard {
     /// Install `engine` and `host` as the scoped thread-local syscall context for the duration of
     /// a single `vmMain` call, restoring any previous context automatically on drop.
+    #[cfg(test)]
     pub(super) fn install(engine: &mut dyn GameEngineBridge, host: &mut NativeHostContext) -> Self {
+        Self::install_with_vm(engine, host, None)
+    }
+
+    /// Install `engine`, `host`, and optional `vm_main` (for re-entrant `BOTLIB_USER_COMMAND` /
+    /// `BOTLIB_EA_COMMAND` callbacks into `GAME_CLIENT_THINK` / `GAME_CLIENT_COMMAND`) as the
+    /// scoped thread-local syscall context, restoring any previous context automatically on drop.
+    pub(super) fn install_with_vm(
+        engine: &mut dyn GameEngineBridge,
+        host: &mut NativeHostContext,
+        vm_main: Option<VmMainFn>,
+    ) -> Self {
         let raw_engine: *mut dyn GameEngineBridge = engine;
         // Erase lifetime strictly while this guard is live on the current thread stack; `Drop`
         // unconditionally restores the TLS slot before `engine` or `host` can be moved or dropped.
@@ -142,6 +155,7 @@ impl ActiveCallGuard {
         let ctx = ActiveCallContext {
             engine: static_engine,
             host: std::ptr::from_mut(host),
+            vm_main,
         };
         let prev = ACTIVE_CALL_CONTEXT.with(|cell| cell.borrow_mut().replace(ctx));
         Self { prev }
