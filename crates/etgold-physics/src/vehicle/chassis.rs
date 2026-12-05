@@ -21,13 +21,14 @@
 
 use glam::{Vec2, Vec3};
 
+use super::definition::{VehicleBuoyancyDef, VehicleClass};
 use super::{
     VehicleMoveInput, VehicleMoveState, VmoveConfig, approach_angle_deg, normalize_deg_360,
     shortest_deg_delta,
 };
 use crate::clipmap::angle_vectors;
 use crate::collision_world::CollisionWorld;
-use crate::contents::{CONTENTS_PLAYERCLIP, MASK_PLAYERSOLID, MASK_SOLID};
+use crate::contents::{CONTENTS_PLAYERCLIP, CONTENTS_WATER, MASK_PLAYERSOLID, MASK_SOLID};
 use crate::slide::pm_clip_velocity;
 
 /// Pitch and optional relative yaw limits for a turret/MG seat during [`vmove_single`].
@@ -43,6 +44,8 @@ pub(super) struct SeatPitchRange {
 /// data-driven [`super::DynamicVehicleSpec`].
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ChassisSpecRef<'a> {
+    pub class: VehicleClass,
+    pub buoyancy: Option<VehicleBuoyancyDef>,
     pub hull_mins: Vec3,
     pub hull_maxs: Vec3,
     pub ground_clearance: f32,
@@ -203,6 +206,45 @@ impl SuspensionSample {
     }
 }
 
+/// Result of one water-buoyancy probe pass for [`VehicleClass::Watercraft`] /
+/// [`VehicleClass::Amphibious`] vehicles.
+#[derive(Debug, Clone, Copy, Default)]
+struct WaterSample {
+    /// Probes currently immersed in `CONTENTS_WATER`.
+    contacts: usize,
+    /// Total probes evaluated.
+    probes: usize,
+    /// Summed upward buoyancy + vertical water-damping acceleration along world `+Z` (units/s²).
+    accel: f32,
+    /// Target horizontal `(pitch, roll)` in degrees when floating on water.
+    tilt: Option<(f32, f32)>,
+}
+
+impl WaterSample {
+    fn fraction(&self) -> f32 {
+        if self.contacts == 0 || self.probes == 0 {
+            0.0
+        } else {
+            self.contacts as f32 / self.probes as f32
+        }
+    }
+}
+
+/// Binary search iterations used to locate the `CONTENTS_WATER` surface height above a probe.
+const WATER_SURFACE_SEARCH_STEPS: usize = 10;
+
+/// Vertical ceiling (Quake units above hull top) checked when locating a water surface.
+const WATER_SURFACE_SEARCH_CEILING: f32 = 256.0;
+
+/// Maximum upward buoyancy acceleration expressed as a multiple of `gravity`.
+const MAX_BUOYANCY_G_MULT: f32 = 3.5;
+
+/// Vertical damping ratio for water heave oscillations (`0.85` = heavily damped marine settling).
+const WATER_HEAVE_DAMPING_RATIO: f32 = 0.85;
+
+/// Baseline rudder/thrust steering authority at zero speed in water (`0..=1`).
+const WATER_MIN_STEER_AUTH: f32 = 0.35;
+
 /// One world-axial chassis collision box.
 #[derive(Debug, Clone, Copy, Default)]
 struct ChassisBox {
@@ -265,7 +307,7 @@ pub(super) fn vmove_single(
     // Both Space (+moveup > 0) and Crouch (+movedown < 0) engage the handbrake.
     let handbrake = !driving || input.up_move != 0;
 
-    // 1. Suspension probes at the current pose.
+    // 1. Suspension probes and optional water-buoyancy probes at the current pose.
     let frame = HullFrame::new(state.hull_angles);
     let yaw_frame = HullFrame::from_yaw(state.hull_angles.y);
     let sample = sample_suspension(
@@ -277,9 +319,11 @@ pub(super) fn vmove_single(
         world,
         pass_entity_num,
     );
-    state.grounded = sample.contacts > 0;
+    let water = sample_water_buoyancy(spec, state, &frame, gravity, world, pass_entity_num);
+    state.grounded = sample.contacts > 0 || water.contacts > 0;
     state.ground_normal = sample.ground_normal;
     let traction = sample.traction();
+    let water_frac = water.fraction();
 
     // 2. Bump stop / un-embed: lift the chassis out and absorb downward motion.
     let mut old_shape: Option<ChassisShape> = None;
@@ -303,31 +347,83 @@ pub(super) fn vmove_single(
         }
     }
 
-    // 3. Gravity and spring forces.
+    // 3. Gravity, suspension spring, and marine buoyancy forces.
     let v_fwd_before = state.velocity.dot(frame.fwd);
     state.velocity.z -= gravity * dt;
     state.velocity += frame.up * (sample.accel * dt);
+    if water.contacts > 0 {
+        state.velocity.z += water.accel * dt;
+    }
 
-    // 4. Drivetrain, brakes and grip in the hull frame.
+    // 4. Drivetrain, marine propulsion, brakes and grip in the hull frame.
     let v_fwd = state.velocity.dot(frame.fwd);
     let v_left = state.velocity.dot(frame.left);
     let v_up = state.velocity.dot(frame.up);
-    let (new_fwd, new_left) = apply_drive(
-        spec, &frame, v_fwd, v_left, throttle, handbrake, driving, traction, gravity, dt,
-    );
+    let (new_fwd, new_left) = if let Some(buoy) = spec.buoyancy
+        && water.contacts > 0
+    {
+        if spec.class.is_amphibious() && traction > 0.0 {
+            let (land_fwd, land_left) = apply_drive(
+                spec, &frame, v_fwd, v_left, throttle, handbrake, driving, traction, gravity, dt,
+            );
+            let water_weight = water_frac * (1.0 - 0.65 * traction);
+            if water_weight > 0.01 {
+                apply_water_drive(
+                    buoy,
+                    land_fwd,
+                    land_left,
+                    throttle,
+                    handbrake,
+                    driving,
+                    water_weight,
+                    dt,
+                )
+            } else {
+                (land_fwd, land_left)
+            }
+        } else {
+            apply_water_drive(
+                buoy, v_fwd, v_left, throttle, handbrake, driving, water_frac, dt,
+            )
+        }
+    } else if spec.class.is_watercraft_only() {
+        // Beached watercraft: immobilized on dry land (no throttle drive, strong friction).
+        apply_drive(
+            spec, &frame, v_fwd, v_left, 0.0, true, false, traction, gravity, dt,
+        )
+    } else {
+        apply_drive(
+            spec, &frame, v_fwd, v_left, throttle, handbrake, driving, traction, gravity, dt,
+        )
+    };
     state.velocity = frame.fwd * new_fwd + frame.left * new_left + frame.up * v_up;
     let long_accel = (new_fwd - v_fwd_before) / dt;
 
-    // 5. Steering.
-    let yaw_delta = steer_yaw(spec, state, steer, new_fwd, traction, dt);
+    // 5. Steering (marine rudder/thrust in water, beached lock on dry land for watercraft).
+    let yaw_delta = if let Some(buoy) = spec.buoyancy
+        && water.contacts > 0
+        && !(spec.class.is_amphibious() && traction > 0.5)
+    {
+        state.steer_angle_deg = 0.0;
+        let speed_auth = WATER_MIN_STEER_AUTH
+            + (1.0 - WATER_MIN_STEER_AUTH) * (new_fwd.abs() / FULL_STEER_SPEED).clamp(0.0, 1.0);
+        let dir_sign = if new_fwd >= -5.0 { 1.0 } else { -1.0 };
+        -steer * dir_sign * speed_auth * buoy.water_turn_rate * water_frac * dt
+    } else if spec.class.is_watercraft_only() {
+        state.steer_angle_deg = 0.0;
+        0.0
+    } else {
+        steer_yaw(spec, state, steer, new_fwd, traction, dt)
+    };
 
-    // 6. Pitch / roll toward the wheel-contact plane (+ dive, squat and lean).
+    // 6. Pitch / roll toward the wheel-contact or water plane (+ dive, squat and lean).
     let yaw_rate_rad = (yaw_delta / dt).to_radians();
     let right_accel = -new_fwd * yaw_rate_rad;
+    let effective_tilt = sample.tilt.or(water.tilt);
     let (pitch, roll) = update_tilt(
         spec,
         state.hull_angles,
-        &sample,
+        effective_tilt,
         long_accel,
         right_accel,
         gravity,
@@ -364,9 +460,10 @@ pub(super) fn vmove_single(
     state.hull_angles = new_angles;
 
     // 8. Come to rest, or move the chassis with slide-clipping and step-up.
-    let net_heave = sample.accel - gravity * frame.up.z;
-    let resting = sample.contacts >= 3
-        && sample.contacts * 4 >= sample.probes * 3
+    let net_heave = sample.accel + water.accel - gravity * frame.up.z;
+    let supported = (sample.contacts >= 3 && sample.contacts * 4 >= sample.probes * 3)
+        || (water.contacts >= 3 && water.contacts * 4 >= water.probes * 3);
+    let resting = supported
         && sample.lift <= 0.0
         && throttle.abs() <= 0.01
         && applied_yaw == 0.0
@@ -434,6 +531,139 @@ fn sanitize_state(state: &mut VehicleMoveState) {
     if !state.steer_angle_deg.is_finite() {
         state.steer_angle_deg = 0.0;
     }
+}
+
+/// Sample `CONTENTS_WATER` immersion at each suspension probe and compute deterministic upward
+/// buoyancy + vertical damping acceleration for floating vehicles.
+fn sample_water_buoyancy(
+    spec: &ChassisSpecRef<'_>,
+    state: &VehicleMoveState,
+    frame: &HullFrame,
+    gravity: f32,
+    world: &dyn CollisionWorld,
+    pass_entity_num: i32,
+) -> WaterSample {
+    let Some(buoy) = spec.buoyancy else {
+        return WaterSample::default();
+    };
+    if !spec.class.can_float() {
+        return WaterSample::default();
+    }
+    let probes = &spec.suspension_probes[..spec.suspension_probes.len().min(MAX_PROBES)];
+    let mut sample = WaterSample {
+        contacts: 0,
+        probes: probes.len(),
+        accel: 0.0,
+        tilt: None,
+    };
+    if probes.is_empty() {
+        return sample;
+    }
+
+    let n = probes.len() as f32;
+    let draft = buoy.draft.max(1.0);
+    let stiffness = buoy.buoyancy_stiffness.max(1.0);
+    let vert_damping = 2.0 * WATER_HEAVE_DAMPING_RATIO * stiffness.sqrt();
+    let search_top = state.origin.z + spec.hull_maxs.z + WATER_SURFACE_SEARCH_CEILING;
+
+    for probe in probes {
+        let keel =
+            state.origin + frame.fwd * probe.x + frame.left * probe.y + frame.up * spec.hull_mins.z;
+        let low_probe = Vec3::new(keel.x, keel.y, keel.z + 1.0);
+        if (world.point_contents_world_and_entities(low_probe, pass_entity_num) & CONTENTS_WATER)
+            == 0
+        {
+            continue;
+        }
+        let mut lo = low_probe.z;
+        let mut hi = search_top.max(lo + draft + 16.0);
+        let water_z = if (world.point_contents_world_and_entities(
+            Vec3::new(keel.x, keel.y, hi),
+            pass_entity_num,
+        ) & CONTENTS_WATER)
+            != 0
+        {
+            hi
+        } else {
+            for _ in 0..WATER_SURFACE_SEARCH_STEPS {
+                let mid = 0.5 * (lo + hi);
+                if (world.point_contents_world_and_entities(
+                    Vec3::new(keel.x, keel.y, mid),
+                    pass_entity_num,
+                ) & CONTENTS_WATER)
+                    != 0
+                {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            lo
+        };
+
+        let immersion = (water_z - keel.z).max(0.0);
+        let probe_accel = if immersion >= draft {
+            let excess = immersion - draft;
+            (gravity + stiffness * excess - vert_damping * state.velocity.z)
+                .clamp(0.0, gravity * MAX_BUOYANCY_G_MULT)
+        } else {
+            let frac = (immersion / draft).clamp(0.0, 1.0);
+            let deficit = draft - immersion;
+            let spring = (gravity * frac - stiffness * deficit * 0.25).max(0.0);
+            (spring - vert_damping * frac * state.velocity.z).max(0.0)
+        };
+        sample.accel += probe_accel / n;
+        sample.contacts += 1;
+    }
+
+    if sample.contacts > 0 {
+        sample.tilt = Some((0.0, 0.0));
+    }
+    sample
+}
+
+/// Hydrodynamic propulsion, reverse braking, and keel lateral drag in water.
+#[allow(clippy::too_many_arguments)]
+fn apply_water_drive(
+    buoy: VehicleBuoyancyDef,
+    v_fwd: f32,
+    v_left: f32,
+    throttle: f32,
+    handbrake: bool,
+    driving: bool,
+    water_frac: f32,
+    dt: f32,
+) -> (f32, f32) {
+    let frac = water_frac.clamp(0.0, 1.0);
+    if frac <= 0.0 {
+        return (v_fwd, v_left);
+    }
+    let drag = buoy.water_drag.max(0.05) * frac;
+    let max_fwd = buoy.water_max_speed.max(1.0);
+    let max_rev = max_fwd * 0.45;
+    let mut fwd = v_fwd;
+    if handbrake || !driving {
+        fwd *= (1.0 - drag * 2.5 * dt).max(0.0);
+    } else if throttle.abs() > 0.01 {
+        let reversing = (throttle > 0.0 && fwd < -4.0) || (throttle < 0.0 && fwd > 4.0);
+        let thrust = if reversing {
+            buoy.water_accel * 1.5
+        } else {
+            buoy.water_accel
+        };
+        fwd += throttle * thrust * frac * dt;
+        // Apply light ambient water drag only when exceeding speed caps or coasting.
+        let overspeed_step = buoy.water_accel * 1.5 * dt;
+        if fwd > max_fwd {
+            fwd = (fwd - overspeed_step).max(max_fwd);
+        } else if fwd < -max_rev {
+            fwd = (fwd + overspeed_step).min(-max_rev);
+        }
+    } else {
+        fwd *= (1.0 - drag * dt).max(0.0);
+    }
+    let left = v_left * (1.0 - drag * 2.5 * dt).max(0.0);
+    (fwd, left)
 }
 
 /// Cast every suspension probe and accumulate spring forces, bump-stop lift and contact plane.
@@ -666,14 +896,14 @@ fn steer_yaw(
 fn update_tilt(
     spec: &ChassisSpecRef<'_>,
     angles: Vec3,
-    sample: &SuspensionSample,
+    plane_tilt: Option<(f32, f32)>,
     long_accel: f32,
     right_accel: f32,
     gravity: f32,
     dt: f32,
 ) -> (f32, f32) {
     let (pitch, roll) = (angles.x, angles.z);
-    let Some((plane_pitch, plane_roll)) = sample.tilt else {
+    let Some((plane_pitch, plane_roll)) = plane_tilt else {
         let level = (1.0 - AIR_LEVEL_RATE * dt).max(0.0);
         return (pitch * level, roll * level);
     };

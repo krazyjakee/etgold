@@ -1,10 +1,11 @@
 use etgold_bsp::{
-    EGW_FORMAT_VERSION, EgwHeightfieldTile, EgwHeightfieldTileData, EgwManifest, EgwSunLight,
+    EGW_FORMAT_VERSION, EgwBrushPlane, EgwCollisionBrush, EgwHeightfieldTile,
+    EgwHeightfieldTileData, EgwManifest, EgwSunLight,
 };
 
 use super::*;
 use crate::collision_world::LinkedEntity;
-use crate::contents::{CONTENTS_SOLID, ENTITYNUM_NONE, MASK_PLAYERSOLID};
+use crate::contents::{CONTENTS_SOLID, CONTENTS_WATER, ENTITYNUM_NONE, MASK_PLAYERSOLID};
 use crate::egw_collision::{EgwCollisionWorld, EgwHeightfieldData};
 use crate::wet_move::{STAND_MAXS, STAND_MINS};
 
@@ -881,4 +882,273 @@ fn axis_and_allied_tanks_share_main_gun_traverse_limits_and_independent_top_mg()
             spec.name
         );
     }
+}
+
+fn water_basin_world(water_top_z: f32, floor_z: f32) -> EgwCollisionWorld {
+    let res = 17u32;
+    let tile = EgwHeightfieldTile {
+        origin_xy: [-4096.0, -4096.0],
+        tile_size: 8192.0,
+        resolution: res,
+        min_z: floor_z,
+        max_z: floor_z + 128.0,
+        height_path: "maps/test/basin.ehf".to_owned(),
+        splat_path: None,
+        surface_flags: 0,
+        material_layers: Vec::new(),
+        layer_surface_flags: Vec::new(),
+    };
+    let data = EgwHeightfieldTileData {
+        width: res,
+        height: res,
+        min_z: floor_z,
+        max_z: floor_z + 128.0,
+        samples: vec![0; (res * res) as usize],
+    };
+    let mins = [-2048.0, -2048.0, floor_z];
+    let maxs = [2048.0, 2048.0, water_top_z];
+    let water_brush = EgwCollisionBrush {
+        mins,
+        maxs,
+        contents: CONTENTS_WATER,
+        planes: vec![
+            EgwBrushPlane {
+                normal: [1.0, 0.0, 0.0],
+                dist: maxs[0],
+                surface_flags: 0,
+            },
+            EgwBrushPlane {
+                normal: [-1.0, 0.0, 0.0],
+                dist: -mins[0],
+                surface_flags: 0,
+            },
+            EgwBrushPlane {
+                normal: [0.0, 1.0, 0.0],
+                dist: maxs[1],
+                surface_flags: 0,
+            },
+            EgwBrushPlane {
+                normal: [0.0, -1.0, 0.0],
+                dist: -mins[1],
+                surface_flags: 0,
+            },
+            EgwBrushPlane {
+                normal: [0.0, 0.0, 1.0],
+                dist: maxs[2],
+                surface_flags: 0,
+            },
+            EgwBrushPlane {
+                normal: [0.0, 0.0, -1.0],
+                dist: -mins[2],
+                surface_flags: 0,
+            },
+        ],
+    };
+    let manifest = EgwManifest {
+        version: EGW_FORMAT_VERSION,
+        name: "water_basin_test".to_owned(),
+        world_mins: [-4096.0, -4096.0, floor_z - 64.0],
+        world_maxs: [4096.0, 4096.0, 1024.0],
+        navmesh_path: None,
+        grass_mask_path: None,
+        entity_string: String::new(),
+        territory_links: Vec::new(),
+        interior_lightmaps: Vec::new(),
+        sun: EgwSunLight::default(),
+        probe_volume: None,
+        command_map: None,
+        tiles: vec![tile.clone()],
+        instances: Vec::new(),
+        collision_brushes: vec![water_brush],
+        inline_models: Vec::new(),
+        portal_areas: Vec::new(),
+        bsp_prefabs: Vec::new(),
+        territories: Vec::new(),
+        materials: Vec::new(),
+        grass_layers: Vec::new(),
+    };
+    EgwCollisionWorld::from_manifest(&manifest, vec![EgwHeightfieldData::new(tile, data)])
+}
+
+#[test]
+fn watercraft_floats_propels_turns_in_water_and_is_immobilized_on_dry_land() {
+    let boat_toml = BUILTIN_TRANSPORT_TRUCK_VEHICLE_TOML
+        .replacen("name = \"transport_truck\"", "name = \"patrol_boat\"", 1)
+        .replacen("class = \"wheeled\"", "class = \"watercraft\"", 1);
+    let boat_toml = format!(
+        "{boat_toml}\n[buoyancy]\ndraft = 20.0\nwater_max_speed = 320.0\n\
+         water_accel = 200.0\nwater_turn_rate = 60.0\nwater_drag = 1.6\nbuoyancy_stiffness = 20.0\n"
+    );
+    let boat_spec = VehicleDefinition::parse_toml(&boat_toml)
+        .expect("parse patrol boat")
+        .to_vehicle_spec();
+
+    // 1. Deep water basin (water surface z = 0, riverbed z = -256): floats near -draft and drives.
+    let basin = water_basin_world(0.0, -256.0);
+    let cfg = VmoveConfig::default();
+    let mut boat = VehicleMoveState::spawn(
+        VehicleType::TransportTruck,
+        Vec3::new(0.0, 0.0, 12.0),
+        0.0,
+        0,
+    );
+    for step in 1..=180 {
+        let input = VehicleMoveInput {
+            server_time: step * 16,
+            forward_move: 0,
+            right_move: 0,
+            up_move: 0,
+            driver_aim_angles: Vec3::ZERO,
+            has_driver: true,
+            top_gunner_aim_angles: None,
+        };
+        vmove_with_spec(&mut boat, &input, &boat_spec, &basin, 520, &cfg);
+    }
+    assert!(
+        boat.grounded,
+        "floating watercraft should be water-supported"
+    );
+    assert!(
+        (boat.origin.z - (-20.0)).abs() < 6.0,
+        "watercraft should settle near -draft (-20), got z={}",
+        boat.origin.z
+    );
+
+    let start_x = boat.origin.x;
+    for step in 181..=300 {
+        let input = VehicleMoveInput {
+            server_time: step * 16,
+            forward_move: 127,
+            right_move: 0,
+            up_move: 0,
+            driver_aim_angles: Vec3::ZERO,
+            has_driver: true,
+            top_gunner_aim_angles: None,
+        };
+        vmove_with_spec(&mut boat, &input, &boat_spec, &basin, 520, &cfg);
+    }
+    assert!(
+        boat.origin.x > start_x + 200.0 && boat.forward_speed() > 180.0,
+        "watercraft must accelerate in water: x={}, fwd={}",
+        boat.origin.x,
+        boat.forward_speed()
+    );
+
+    // Steer right in water.
+    let yaw_before = boat.hull_angles.y;
+    for step in 301..=360 {
+        let input = VehicleMoveInput {
+            server_time: step * 16,
+            forward_move: 127,
+            right_move: 127,
+            up_move: 0,
+            driver_aim_angles: Vec3::ZERO,
+            has_driver: true,
+            top_gunner_aim_angles: None,
+        };
+        vmove_with_spec(&mut boat, &input, &boat_spec, &basin, 520, &cfg);
+    }
+    let yaw_delta = shortest_deg_delta(yaw_before, boat.hull_angles.y);
+    assert!(
+        yaw_delta < -15.0,
+        "watercraft should turn right (negative yaw delta) in water, got {yaw_delta}"
+    );
+
+    // 2. Dry land: watercraft is immobilized and cannot drive forward.
+    let land = flat_egw_world();
+    let mut beached = VehicleMoveState::spawn(
+        VehicleType::TransportTruck,
+        Vec3::new(0.0, 0.0, 8.0),
+        0.0,
+        0,
+    );
+    for step in 1..=120 {
+        let input = VehicleMoveInput {
+            server_time: step * 16,
+            forward_move: 127,
+            right_move: 64,
+            up_move: 0,
+            driver_aim_angles: Vec3::ZERO,
+            has_driver: true,
+            top_gunner_aim_angles: None,
+        };
+        vmove_with_spec(&mut beached, &input, &boat_spec, &land, 521, &cfg);
+    }
+    assert!(
+        beached.origin.x.abs() < 4.0 && beached.forward_speed().abs() < 4.0,
+        "watercraft must stay immobilized on dry land: x={}, fwd={}",
+        beached.origin.x,
+        beached.forward_speed()
+    );
+}
+
+#[test]
+fn amphibious_drives_on_land_and_floats_propels_in_water() {
+    let amph_toml = BUILTIN_TRANSPORT_TRUCK_VEHICLE_TOML
+        .replacen("name = \"transport_truck\"", "name = \"dukw\"", 1)
+        .replacen("class = \"wheeled\"", "class = \"amphibious\"", 1);
+    let amph_spec = VehicleDefinition::parse_toml(&amph_toml)
+        .expect("parse amphibious vehicle")
+        .to_vehicle_spec();
+    let cfg = VmoveConfig::default();
+
+    // 1. Drives normally on dry land.
+    let land = flat_egw_world();
+    let mut on_land = VehicleMoveState::spawn(
+        VehicleType::TransportTruck,
+        Vec3::new(0.0, 0.0, 8.0),
+        0.0,
+        0,
+    );
+    for step in 1..=100 {
+        let input = VehicleMoveInput {
+            server_time: step * 16,
+            forward_move: 127,
+            right_move: 0,
+            up_move: 0,
+            driver_aim_angles: Vec3::ZERO,
+            has_driver: true,
+            top_gunner_aim_angles: None,
+        };
+        vmove_with_spec(&mut on_land, &input, &amph_spec, &land, 522, &cfg);
+    }
+    assert!(
+        on_land.origin.x > 120.0 && on_land.forward_speed() > 160.0,
+        "amphibious vehicle must drive on dry land: x={}, fwd={}",
+        on_land.origin.x,
+        on_land.forward_speed()
+    );
+
+    // 2. Floats and propels in deep water.
+    let basin = water_basin_world(0.0, -256.0);
+    let mut in_water = VehicleMoveState::spawn(
+        VehicleType::TransportTruck,
+        Vec3::new(0.0, 0.0, 10.0),
+        0.0,
+        0,
+    );
+    for step in 1..=150 {
+        let input = VehicleMoveInput {
+            server_time: step * 16,
+            forward_move: 127,
+            right_move: 0,
+            up_move: 0,
+            driver_aim_angles: Vec3::ZERO,
+            has_driver: true,
+            top_gunner_aim_angles: None,
+        };
+        vmove_with_spec(&mut in_water, &input, &amph_spec, &basin, 523, &cfg);
+    }
+    let default_draft = definition::VehicleBuoyancyDef::default().draft;
+    assert!(
+        (in_water.origin.z - (-default_draft)).abs() < 8.0,
+        "amphibious vehicle should float near -draft (-{default_draft}), got z={}",
+        in_water.origin.z
+    );
+    assert!(
+        in_water.origin.x > 150.0 && in_water.forward_speed() > 140.0,
+        "amphibious vehicle must propel in water: x={}, fwd={}",
+        in_water.origin.x,
+        in_water.forward_speed()
+    );
 }

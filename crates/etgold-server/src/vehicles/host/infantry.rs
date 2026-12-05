@@ -738,12 +738,22 @@ impl NativeVehicleGameHost {
                         engine.link_entity(self.vehicles[v_idx].to_linked_entity());
                         self.sync_vehicle_occupants(v_idx);
                     }
-                    if self.check_vehicle_water_destruction(
+                    if self.check_vehicle_liquid_destruction(
                         v_idx,
                         server_time,
                         engine.collision_world(),
                     ) {
                         engine.link_entity(self.vehicles[v_idx].to_linked_entity());
+                    } else if attack_down && spec.seat_uses_custom_weapon(binding.seat_index) {
+                        let world = engine.collision_world();
+                        self.fire_custom_vehicle_weapon(
+                            v_idx,
+                            binding.seat_index,
+                            client_num,
+                            aim_angles,
+                            server_time,
+                            world,
+                        );
                     } else if attack_down && role == Some(SeatRole::DriverGunner) {
                         let world = engine.collision_world();
                         self.fire_tank_cannon(v_idx, client_num, server_time, world);
@@ -761,9 +771,35 @@ impl NativeVehicleGameHost {
                     );
                     if attack_down {
                         let world = engine.collision_world();
-                        self.fire_tank_top_mg(v_idx, client_num, server_time, world);
+                        if spec.seat_uses_custom_weapon(binding.seat_index) {
+                            self.fire_custom_vehicle_weapon(
+                                v_idx,
+                                binding.seat_index,
+                                client_num,
+                                aim_angles,
+                                server_time,
+                                world,
+                            );
+                        } else {
+                            self.fire_tank_top_mg(v_idx, client_num, server_time, world);
+                        }
                     }
                     self.sync_vehicle_occupants(v_idx);
+                }
+                Some(SeatRole::Passenger)
+                    if seat_spec.is_some_and(|s| s.weapon_slot.is_some()) =>
+                {
+                    if attack_down {
+                        let world = engine.collision_world();
+                        self.fire_custom_vehicle_weapon(
+                            v_idx,
+                            binding.seat_index,
+                            client_num,
+                            aim_angles,
+                            server_time,
+                            world,
+                        );
+                    }
                 }
                 Some(SeatRole::Passenger)
                     if seat_spec.is_some_and(|s| s.can_fire_personal_weapon) =>

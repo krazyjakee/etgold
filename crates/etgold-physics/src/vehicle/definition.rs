@@ -4,14 +4,19 @@
 //! custom maps can ship new vehicle archetypes (jeeps, halftracks, armoured cars, etc.) while
 //! running the exact same deterministic [`super::vmove_with_spec`] physics on server and client.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use super::chassis::{ChassisSpecRef, SeatPitchRange};
-use super::{MAX_VEHICLE_SEATS, SeatRole, VehicleSpec, VehicleType};
+use super::{
+    MAX_VEHICLE_SEATS, SeatRole, VehicleMoveState, VehicleSpec, VehicleType, normalize_deg_360,
+    shortest_deg_delta, vehicle_cannon_muzzle_with_spec, vehicle_local_to_world,
+    vehicle_top_mg_muzzle_with_spec,
+};
+use crate::clipmap::angle_vectors;
 
 /// Supported `.vehicle.toml` schema version.
 pub const VEHICLE_DEF_SCHEMA_VERSION: u32 = 1;
@@ -49,6 +54,34 @@ pub const MAX_VEHICLE_VFS_PATH_LEN: usize = 128;
 
 /// Maximum attachment tag or glTF node name length accepted inside a vehicle definition.
 pub const MAX_VEHICLE_TAG_LEN: usize = 64;
+
+/// Maximum custom weapon entries under `[[weapons.custom]]`.
+pub const MAX_CUSTOM_VEHICLE_WEAPONS: usize = 8;
+
+/// Maximum rounds per burst for data-driven vehicle weapons.
+const MAX_WEAPON_BURST_COUNT: u8 = 12;
+/// Maximum magazine/clip size for data-driven vehicle weapons (`0` = unlimited).
+const MAX_WEAPON_CLIP_SIZE: u16 = 500;
+/// Maximum random spread cone half-angle in degrees for data-driven vehicle weapons.
+const MAX_WEAPON_SPREAD_DEG: f32 = 30.0;
+/// Maximum projectile gravity multiplier for ballistic arcs.
+const MAX_WEAPON_GRAVITY_SCALE: f32 = 4.0;
+/// Default burst interval in milliseconds when `burst_count > 1`.
+const DEFAULT_BURST_INTERVAL_MS: i32 = 80;
+/// Default reload time in milliseconds for custom weapons with a clip.
+const DEFAULT_CUSTOM_RELOAD_MS: i32 = 2_000;
+/// Default hull draft below the water plane (Quake units).
+const DEFAULT_BUOYANCY_DRAFT: f32 = 18.0;
+/// Default max water speed (Quake units/sec).
+const DEFAULT_WATER_MAX_SPEED: f32 = 300.0;
+/// Default water propulsion acceleration (Quake units/sec²).
+const DEFAULT_WATER_ACCEL: f32 = 180.0;
+/// Default water rudder/thrust turn rate (degrees/sec).
+const DEFAULT_WATER_TURN_RATE: f32 = 55.0;
+/// Default hydrodynamic linear drag (1/sec).
+const DEFAULT_WATER_DRAG: f32 = 1.8;
+/// Default vertical buoyancy spring stiffness (1/sec²).
+const DEFAULT_BUOYANCY_STIFFNESS: f32 = 16.0;
 
 /// Minimum hull extent along any axis (Quake units).
 const MIN_HULL_EXTENT: f32 = 16.0;
@@ -182,7 +215,8 @@ impl VehicleDefId {
     }
 }
 
-/// Drivetrain mobility class determining steering kinematics and fallback AI behaviour.
+/// Drivetrain mobility class determining steering kinematics, water flotation, and fallback AI
+/// behaviour.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VehicleClass {
@@ -191,6 +225,10 @@ pub enum VehicleClass {
     /// Wheeled Ackermann drivetrain (steering scales with forward/reverse motion).
     #[default]
     Wheeled,
+    /// Water-borne craft (buoyant and propelled on water, immobilized on dry land).
+    Watercraft,
+    /// Amphibious craft (drives on land and floats/propels on water).
+    Amphibious,
 }
 
 impl VehicleClass {
@@ -198,6 +236,62 @@ impl VehicleClass {
     #[must_use]
     pub const fn is_tracked(self) -> bool {
         matches!(self, Self::Tracked)
+    }
+
+    /// Returns `true` for watercraft and amphibious classes that float on `CONTENTS_WATER`.
+    #[must_use]
+    pub const fn can_float(self) -> bool {
+        matches!(self, Self::Watercraft | Self::Amphibious)
+    }
+
+    /// Returns `true` for pure watercraft that cannot drive across dry land.
+    #[must_use]
+    pub const fn is_watercraft_only(self) -> bool {
+        matches!(self, Self::Watercraft)
+    }
+
+    /// Returns `true` for amphibious vehicles capable of driving on both land and water.
+    #[must_use]
+    pub const fn is_amphibious(self) -> bool {
+        matches!(self, Self::Amphibious)
+    }
+}
+
+/// `[buoyancy]` optional water-plane flotation and marine propulsion tuning for
+/// [`VehicleClass::Watercraft`] and [`VehicleClass::Amphibious`] vehicles.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VehicleBuoyancyDef {
+    /// Equilibrium immersion depth of the hull bottom below the water surface (Quake units).
+    #[serde(default = "default_buoyancy_draft")]
+    pub draft: f32,
+    /// Maximum forward speed on water (Quake units/sec).
+    #[serde(default = "default_water_max_speed")]
+    pub water_max_speed: f32,
+    /// Marine propulsion acceleration (Quake units/sec²).
+    #[serde(default = "default_water_accel")]
+    pub water_accel: f32,
+    /// Marine rudder/thrust turn rate (degrees/sec).
+    #[serde(default = "default_water_turn_rate")]
+    pub water_turn_rate: f32,
+    /// Hydrodynamic drag decay (1/sec).
+    #[serde(default = "default_water_drag")]
+    pub water_drag: f32,
+    /// Vertical buoyancy restoring spring stiffness (1/sec²).
+    #[serde(default = "default_buoyancy_stiffness")]
+    pub buoyancy_stiffness: f32,
+}
+
+impl Default for VehicleBuoyancyDef {
+    fn default() -> Self {
+        Self {
+            draft: DEFAULT_BUOYANCY_DRAFT,
+            water_max_speed: DEFAULT_WATER_MAX_SPEED,
+            water_accel: DEFAULT_WATER_ACCEL,
+            water_turn_rate: DEFAULT_WATER_TURN_RATE,
+            water_drag: DEFAULT_WATER_DRAG,
+            buoyancy_stiffness: DEFAULT_BUOYANCY_STIFFNESS,
+        }
     }
 }
 
@@ -491,6 +585,17 @@ pub struct VehicleSeatDef {
     pub exit_local_offset: [f32; 3],
 }
 
+/// Ballistic or instant-hit firing model for mounted vehicle weapons.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VehicleWeaponFireMode {
+    /// Instant hitscan ray trace (default for mounted MGs).
+    Hitscan,
+    /// Simulated projectile with optional gravity arc and explosive splash (default for cannons).
+    #[default]
+    Projectile,
+}
+
 /// `[weapons.main_cannon]` primary turret/ordnance weapon specification.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -499,6 +604,9 @@ pub struct VehicleMainCannonDef {
     /// `"panzerfaust"`).
     #[serde(default)]
     pub weapon_ref: Option<String>,
+    /// Firing mode (`"projectile"` or `"hitscan"`; defaults to `"projectile"`).
+    #[serde(default = "default_fire_mode_projectile")]
+    pub fire_mode: VehicleWeaponFireMode,
     /// Main turret slew rate in degrees/sec.
     pub turret_slew_deg_per_sec: f32,
     /// Main turret pivot offset in local hull Z-up coordinates.
@@ -510,12 +618,53 @@ pub struct VehicleMainCannonDef {
     pub muzzle_tag: Option<String>,
     /// Reload cooldown in milliseconds.
     pub reload_ms: i32,
-    /// Direct hit and peak splash damage.
+    /// Optional explicit shot interval in milliseconds (defaults to `reload_ms`).
+    #[serde(default)]
+    pub fire_interval_ms: Option<i32>,
+    /// Optional fire rate in rounds per minute (used if `fire_interval_ms` is omitted).
+    #[serde(default)]
+    pub rpm: Option<f32>,
+    /// Direct hit and default peak splash damage.
     pub damage: i32,
     /// Explosive splash radius in Quake units.
     pub splash_radius: f32,
+    /// Optional explicit peak splash damage (defaults to `damage` when `splash_radius > 0`).
+    #[serde(default)]
+    pub splash_damage: Option<i32>,
     /// Shell travel speed in Quake units/sec.
     pub projectile_speed: f32,
+    /// Gravity multiplier (`0.0` = straight rocket, `1.0` = standard 800 u/s² arc).
+    #[serde(default = "default_one")]
+    pub gravity_scale: f32,
+    /// Rounds fired per trigger pull (`1..=12`, default `1`).
+    #[serde(default = "default_burst_count")]
+    pub burst_count: u8,
+    /// Delay between rounds within a burst in milliseconds (`15..=5000`).
+    #[serde(default = "default_burst_interval_ms")]
+    pub burst_interval_ms: i32,
+    /// Magazine/salvo size before `reload_ms` triggers (`0` = single-shot cooldown).
+    #[serde(default)]
+    pub clip_size: u16,
+    /// Random angular spread cone half-angle in degrees (`0.0..=30.0`).
+    #[serde(default)]
+    pub spread_deg: f32,
+    /// Optional VFS `.wav` / `.ogg` fire sound override.
+    #[serde(default)]
+    pub fire_sound: Option<String>,
+}
+
+impl VehicleMainCannonDef {
+    fn has_extended_params(&self) -> bool {
+        self.fire_mode != VehicleWeaponFireMode::Projectile
+            || self.fire_interval_ms.is_some()
+            || self.rpm.is_some()
+            || (self.gravity_scale - 1.0).abs() > 1e-4
+            || self.splash_damage.is_some()
+            || self.burst_count > 1
+            || self.clip_size > 0
+            || self.spread_deg > 0.0
+            || self.fire_sound.is_some()
+    }
 }
 
 /// `[weapons.top_mg]` secondary mounted machine gun specification.
@@ -525,6 +674,9 @@ pub struct VehicleTopMgDef {
     /// Optional reference to an existing W:ET weapon profile (e.g. `"mg42"`, `"browning"`).
     #[serde(default)]
     pub weapon_ref: Option<String>,
+    /// Firing mode (`"hitscan"` or `"projectile"`; defaults to `"hitscan"`).
+    #[serde(default = "default_fire_mode_hitscan")]
+    pub fire_mode: VehicleWeaponFireMode,
     /// MG mount pivot offset relative to the main turret pivot (or hull origin if no turret).
     pub pivot_offset: [f32; 3],
     /// Optional glTF/MD3 muzzle tag name (defaults to `"tag_muzzle_top_mg"`).
@@ -532,8 +684,38 @@ pub struct VehicleTopMgDef {
     pub muzzle_tag: Option<String>,
     /// Fire interval between rounds in milliseconds.
     pub fire_interval_ms: i32,
-    /// Hitscan damage per round.
+    /// Optional fire rate in rounds per minute (overrides `fire_interval_ms` if provided).
+    #[serde(default)]
+    pub rpm: Option<f32>,
+    /// Hitscan or direct-hit damage per round.
     pub damage: i32,
+    /// Projectile muzzle speed in Quake units/sec (required when `fire_mode = "projectile"`).
+    #[serde(default)]
+    pub projectile_speed: f32,
+    /// Gravity multiplier when `fire_mode = "projectile"` (`0.0` = linear, `1.0` = standard arc).
+    #[serde(default = "default_one")]
+    pub gravity_scale: f32,
+    /// Optional explosive splash radius in Quake units (`0.0` = direct hit only).
+    #[serde(default)]
+    pub splash_radius: f32,
+    /// Optional peak explosive splash damage (defaults to `damage` when `splash_radius > 0`).
+    #[serde(default)]
+    pub splash_damage: Option<i32>,
+    /// Rounds fired per trigger pull (`1..=12`, default `1`).
+    #[serde(default = "default_burst_count")]
+    pub burst_count: u8,
+    /// Delay between rounds within a burst in milliseconds (`15..=5000`).
+    #[serde(default = "default_burst_interval_ms")]
+    pub burst_interval_ms: i32,
+    /// Optional magazine/clip size before `reload_ms` triggers (`0` = unlimited).
+    #[serde(default)]
+    pub clip_size: u16,
+    /// Reload delay in milliseconds when `clip_size > 0` (`0` = disabled).
+    #[serde(default)]
+    pub reload_ms: i32,
+    /// Random angular spread cone half-angle in degrees (`0.0..=30.0`).
+    #[serde(default)]
+    pub spread_deg: f32,
     /// Heat added per shot on the `0..=255` overheat scale.
     pub heat_per_shot: u8,
     /// Heat cooled per second.
@@ -541,6 +723,94 @@ pub struct VehicleTopMgDef {
     /// Traverse slew rate in degrees/sec (defaults to `180.0`).
     #[serde(default = "default_top_mg_slew")]
     pub slew_deg_per_sec: f32,
+    /// Optional VFS `.wav` / `.ogg` fire sound override.
+    #[serde(default)]
+    pub fire_sound: Option<String>,
+}
+
+impl VehicleTopMgDef {
+    fn has_extended_params(&self) -> bool {
+        self.fire_mode != VehicleWeaponFireMode::Hitscan
+            || self.rpm.is_some()
+            || self.projectile_speed > 0.0
+            || self.splash_radius > 0.0
+            || self.splash_damage.is_some()
+            || self.burst_count > 1
+            || self.clip_size > 0
+            || self.reload_ms > 0
+            || self.spread_deg > 0.0
+            || self.fire_sound.is_some()
+    }
+}
+
+/// One `[[weapons.custom]]` data-driven mounted weapon bound by any seat's `weapon_slot`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VehicleCustomWeaponDef {
+    /// Unique lowercase weapon slot identifier referenced by `[[seats]] weapon_slot`.
+    pub slot: String,
+    /// Optional reference to an existing W:ET weapon profile (metadata / icon fallback).
+    #[serde(default)]
+    pub weapon_ref: Option<String>,
+    /// Firing mode (`"hitscan"` or `"projectile"`, default `"projectile"`).
+    #[serde(default = "default_fire_mode_projectile")]
+    pub fire_mode: VehicleWeaponFireMode,
+    /// Weapon mount pivot offset in local hull (or turret) Z-up coordinates.
+    #[serde(default)]
+    pub pivot_offset: [f32; 3],
+    /// Muzzle offset relative to [`Self::pivot_offset`] in the weapon's aim frame.
+    #[serde(default)]
+    pub muzzle_offset: [f32; 3],
+    /// Optional glTF/MD3 muzzle tag name (e.g. `"tag_muzzle_rocket"`).
+    #[serde(default)]
+    pub muzzle_tag: Option<String>,
+    /// Traverse slew rate in degrees/sec (`0.0` = coaxial / instant seat aim).
+    #[serde(default = "default_top_mg_slew")]
+    pub slew_deg_per_sec: f32,
+    /// Direct hit damage per round or projectile (`1..=2000`).
+    pub damage: i32,
+    /// Fire interval between shots/bursts in milliseconds (derived from `rpm` if omitted).
+    #[serde(default)]
+    pub fire_interval_ms: Option<i32>,
+    /// Alternative fire rate in rounds per minute (`fire_interval_ms` takes precedence if set).
+    #[serde(default)]
+    pub rpm: Option<f32>,
+    /// Projectile muzzle velocity in Quake units/sec (required when `fire_mode = "projectile"`).
+    #[serde(default)]
+    pub projectile_speed: f32,
+    /// Ballistic gravity multiplier (`0.0` = linear rocket, `1.0` = standard 800 u/s² arc).
+    #[serde(default = "default_one")]
+    pub gravity_scale: f32,
+    /// Explosive splash radius in Quake units (`0.0` = direct hit only).
+    #[serde(default)]
+    pub splash_radius: f32,
+    /// Peak explosive splash damage (defaults to `damage` when `splash_radius > 0`).
+    #[serde(default)]
+    pub splash_damage: Option<i32>,
+    /// Rounds fired per trigger pull (`1..=12`, default `1`).
+    #[serde(default = "default_burst_count")]
+    pub burst_count: u8,
+    /// Delay between rounds within a burst in milliseconds (`15..=5000`).
+    #[serde(default = "default_burst_interval_ms")]
+    pub burst_interval_ms: i32,
+    /// Magazine/salvo size before `reload_ms` triggers (`0` = unlimited).
+    #[serde(default)]
+    pub clip_size: u16,
+    /// Reload time in milliseconds when `clip_size > 0` (`50..=60000`).
+    #[serde(default = "default_custom_reload_ms")]
+    pub reload_ms: i32,
+    /// Random angular spread cone half-angle in degrees (`0.0..=30.0`).
+    #[serde(default)]
+    pub spread_deg: f32,
+    /// Optional heat added per shot (`0` = no overheat).
+    #[serde(default)]
+    pub heat_per_shot: u8,
+    /// Heat cooled per second when `heat_per_shot > 0`.
+    #[serde(default)]
+    pub cool_per_sec: f32,
+    /// Optional VFS `.wav` / `.ogg` fire sound override.
+    #[serde(default)]
+    pub fire_sound: Option<String>,
 }
 
 /// `[weapons]` optional mounted weapons table.
@@ -553,6 +823,9 @@ pub struct VehicleWeaponsDef {
     /// Secondary mounted MG (operated by a `gunner` seat).
     #[serde(default)]
     pub top_mg: Option<VehicleTopMgDef>,
+    /// Additional custom data-driven weapon slots bound by `[[seats]] weapon_slot`.
+    #[serde(default)]
+    pub custom: Vec<VehicleCustomWeaponDef>,
 }
 
 /// `[render]` model paths, damaged variants, and articulation node names.
@@ -636,11 +909,11 @@ pub struct VehicleAudioDef {
     /// Moving engine loop VFS path.
     #[serde(default)]
     pub move_loop: Option<String>,
-    /// Engine rev-up transition cue VFS path.
-    #[serde(default)]
+    /// Engine rev-up transition cue VFS path (accepts `rev_up` or `revup`).
+    #[serde(default, alias = "revup")]
     pub rev_up: Option<String>,
-    /// Engine rev-down transition cue VFS path.
-    #[serde(default)]
+    /// Engine rev-down transition cue VFS path (accepts `rev_down` or `revdown`).
+    #[serde(default, alias = "revdown")]
     pub rev_down: Option<String>,
     /// Optional continuous track clatter or tyre roll loop VFS path.
     #[serde(default)]
@@ -648,12 +921,15 @@ pub struct VehicleAudioDef {
     /// Optional turret traverse start cue.
     #[serde(default)]
     pub turret_start: Option<String>,
-    /// Optional turret traverse continuous loop.
-    #[serde(default)]
+    /// Optional turret traverse continuous loop (accepts `turret_spin` or `turret_loop`).
+    #[serde(default, alias = "turret_loop")]
     pub turret_spin: Option<String>,
     /// Optional turret traverse stop cue.
     #[serde(default)]
     pub turret_stop: Option<String>,
+    /// Optional generic mounted weapon firing sound fallback.
+    #[serde(default)]
+    pub weapon_fire: Option<String>,
     /// Optional main weapon firing sound.
     #[serde(default)]
     pub main_weapon_fire: Option<String>,
@@ -676,6 +952,22 @@ pub struct VehicleAudioDef {
     /// Whether the engine model simulates multi-gear upshifts/downshifts.
     #[serde(default)]
     pub has_gears: Option<bool>,
+}
+
+impl VehicleAudioDef {
+    /// Effective main-weapon firing sound override (`main_weapon_fire` then `weapon_fire`).
+    #[must_use]
+    pub fn effective_main_weapon_fire(&self) -> Option<&str> {
+        self.main_weapon_fire
+            .as_deref()
+            .or(self.weapon_fire.as_deref())
+    }
+
+    /// Effective secondary/MG firing sound override (`mg_fire` then `weapon_fire`).
+    #[must_use]
+    pub fn effective_mg_fire(&self) -> Option<&str> {
+        self.mg_fire.as_deref().or(self.weapon_fire.as_deref())
+    }
 }
 
 /// `[effects]` optional `.etgfx` particle/visual effect hooks.
@@ -732,6 +1024,9 @@ pub struct VehicleDefinition {
     pub hull: VehicleHullDef,
     /// Speed, acceleration, braking, steering, and climb limits.
     pub handling: VehicleHandlingDef,
+    /// Optional water-plane buoyancy & marine propulsion tuning (`watercraft` / `amphibious`).
+    #[serde(default)]
+    pub buoyancy: Option<VehicleBuoyancyDef>,
     /// Raycast suspension probes and chassis tilt dynamics.
     pub suspension: VehicleSuspensionDef,
     /// Hull durability, respawn delay, and damage multipliers.
@@ -784,6 +1079,54 @@ pub struct DynamicSeatSpec {
     pub yaw_max_deg: Option<f32>,
     /// Preferred disembark offset in local hull Z-up coordinates.
     pub exit_local_offset: Vec3,
+}
+
+/// Resolved runtime specification for a mounted vehicle weapon slot (`main_cannon`, `top_mg`, or
+/// `[[weapons.custom]]`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DynamicVehicleWeaponSpec {
+    /// Weapon slot identifier (e.g. `"main_cannon"`, `"top_mg"`, `"rocket_pod"`).
+    pub slot: String,
+    /// Optional reference W:ET weapon profile name.
+    pub weapon_ref: Option<String>,
+    /// Ballistic projectile vs instant hitscan firing mode.
+    pub fire_mode: VehicleWeaponFireMode,
+    /// Local pivot offset relative to hull (or turret when seat is `attached_to_turret`).
+    pub pivot_offset: Vec3,
+    /// Muzzle offset relative to [`Self::pivot_offset`] along aim axes.
+    pub muzzle_offset: Vec3,
+    /// Optional glTF/MD3 muzzle tag name.
+    pub muzzle_tag: Option<String>,
+    /// Traverse slew rate (degrees/sec).
+    pub slew_deg_per_sec: f32,
+    /// Direct hit damage per round or projectile.
+    pub damage: i32,
+    /// Effective shot/burst cooldown interval in milliseconds.
+    pub fire_interval_ms: i32,
+    /// Projectile muzzle speed in Quake units/sec (`0.0` for hitscan).
+    pub projectile_speed: f32,
+    /// Gravity multiplier for ballistic arc (`0.0` = linear, `1.0` = standard 800 u/s²).
+    pub gravity_scale: f32,
+    /// Explosive splash radius in Quake units (`0.0` = direct hit only).
+    pub splash_radius: f32,
+    /// Peak explosive splash damage (`0` when `splash_radius <= 0.0`).
+    pub splash_damage: i32,
+    /// Rounds fired per burst (`1..=12`).
+    pub burst_count: u8,
+    /// Delay between rounds within a burst in milliseconds.
+    pub burst_interval_ms: i32,
+    /// Magazine/salvo size before `reload_ms` triggers (`0` = unlimited).
+    pub clip_size: u16,
+    /// Reload duration in milliseconds when clip empties (or cannon cooldown).
+    pub reload_ms: i32,
+    /// Random angular spread cone half-angle in degrees (`0.0` = pinpoint).
+    pub spread_deg: f32,
+    /// Heat added per shot (`0` = no overheat).
+    pub heat_per_shot: u8,
+    /// Heat cooled per second.
+    pub cool_per_sec: f32,
+    /// Optional VFS `.wav` / `.ogg` fire sound override.
+    pub fire_sound: Option<String>,
 }
 
 /// Owned runtime physics and gameplay specification converted from any [`VehicleDefinition`].
@@ -890,6 +1233,11 @@ pub struct DynamicVehicleSpec {
     pub top_mg_slew_deg_per_sec: f32,
     /// Default respawn delay in milliseconds after destruction.
     pub default_respawn_ms: i32,
+    /// Optional water-plane buoyancy & marine propulsion tuning (`Watercraft` / `Amphibious`).
+    pub buoyancy: Option<VehicleBuoyancyDef>,
+    /// Custom or extended data-driven weapon specifications (`[[weapons.custom]]` and extended
+    /// `main_cannon` / `top_mg` overrides).
+    pub custom_weapons: Vec<DynamicVehicleWeaponSpec>,
     /// Seat specifications (`1..=MAX_VEHICLE_SEATS`).
     pub seats: Vec<DynamicSeatSpec>,
 }
@@ -978,6 +1326,8 @@ impl DynamicVehicleSpec {
             top_mg_cool_per_sec: spec.top_mg_cool_per_sec,
             top_mg_slew_deg_per_sec: DEFAULT_TOP_MG_SLEW_DEG_PER_SEC,
             default_respawn_ms: spec.default_respawn_ms,
+            buoyancy: None,
+            custom_weapons: Vec::new(),
             seats,
         }
     }
@@ -1018,6 +1368,110 @@ impl DynamicVehicleSpec {
         }
     }
 
+    /// Resolve the runtime [`DynamicVehicleWeaponSpec`] for a named weapon `slot`
+    /// (`"main_cannon"`, `"top_mg"`, or any `[[weapons.custom]]` slot).
+    #[must_use]
+    pub fn weapon_for_slot(&self, slot: &str) -> Option<DynamicVehicleWeaponSpec> {
+        if let Some(custom) = self.custom_weapons.iter().find(|w| w.slot == slot) {
+            return Some(custom.clone());
+        }
+        match slot {
+            "main_cannon" if self.main_cannon_damage > 0 => Some(DynamicVehicleWeaponSpec {
+                slot: "main_cannon".to_owned(),
+                weapon_ref: None,
+                fire_mode: VehicleWeaponFireMode::Projectile,
+                pivot_offset: self.turret_pivot_local,
+                muzzle_offset: self.cannon_muzzle_offset,
+                muzzle_tag: None,
+                slew_deg_per_sec: self.turret_slew_deg_per_sec,
+                damage: self.main_cannon_damage,
+                fire_interval_ms: self.main_cannon_reload_ms.max(50),
+                projectile_speed: self.main_cannon_speed,
+                gravity_scale: 1.0,
+                splash_radius: self.main_cannon_splash_radius,
+                splash_damage: if self.main_cannon_splash_radius > 0.0 {
+                    self.main_cannon_damage
+                } else {
+                    0
+                },
+                burst_count: 1,
+                burst_interval_ms: DEFAULT_BURST_INTERVAL_MS,
+                clip_size: 0,
+                reload_ms: self.main_cannon_reload_ms.max(50),
+                spread_deg: 0.0,
+                heat_per_shot: 0,
+                cool_per_sec: 0.0,
+                fire_sound: None,
+            }),
+            "top_mg" if self.top_mg_damage > 0 => Some(DynamicVehicleWeaponSpec {
+                slot: "top_mg".to_owned(),
+                weapon_ref: None,
+                fire_mode: VehicleWeaponFireMode::Hitscan,
+                pivot_offset: self.top_mg_pivot_offset,
+                muzzle_offset: Vec3::new(28.0, 0.0, 0.0),
+                muzzle_tag: None,
+                slew_deg_per_sec: self.top_mg_slew_deg_per_sec,
+                damage: self.top_mg_damage,
+                fire_interval_ms: self.top_mg_fire_interval_ms.max(20),
+                projectile_speed: 0.0,
+                gravity_scale: 1.0,
+                splash_radius: 0.0,
+                splash_damage: 0,
+                burst_count: 1,
+                burst_interval_ms: DEFAULT_BURST_INTERVAL_MS,
+                clip_size: 0,
+                reload_ms: 0,
+                spread_deg: 0.0,
+                heat_per_shot: self.top_mg_heat_per_shot,
+                cool_per_sec: self.top_mg_cool_per_sec,
+                fire_sound: None,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Resolve the weapon slot name bound to `seats[seat_index]`, falling back to legacy role
+    /// defaults (`DriverGunner -> "main_cannon"`, `Gunner -> "top_mg"`).
+    #[must_use]
+    pub fn seat_weapon_slot(&self, seat_index: u8) -> Option<&str> {
+        let seat = self.seats.get(usize::from(seat_index))?;
+        if let Some(slot) = seat.weapon_slot.as_deref() {
+            return Some(slot);
+        }
+        match seat.role {
+            SeatRole::DriverGunner if self.main_cannon_damage > 0 => Some("main_cannon"),
+            SeatRole::Gunner if self.top_mg_damage > 0 => Some("top_mg"),
+            _ => None,
+        }
+    }
+
+    /// Resolve the runtime [`DynamicVehicleWeaponSpec`] controlled by `seats[seat_index]`.
+    #[must_use]
+    pub fn seat_weapon(&self, seat_index: u8) -> Option<DynamicVehicleWeaponSpec> {
+        let slot = self.seat_weapon_slot(seat_index)?;
+        self.weapon_for_slot(slot)
+    }
+
+    /// Returns `true` when `seats[seat_index]` fires through the generalized custom weapon path
+    /// (`[[weapons.custom]]`, non-default extended `main_cannon`/`top_mg` parameters, or a
+    /// non-legacy role-to-slot binding).
+    #[must_use]
+    pub fn seat_uses_custom_weapon(&self, seat_index: u8) -> bool {
+        let Some(seat) = self.seats.get(usize::from(seat_index)) else {
+            return false;
+        };
+        let Some(slot) = self.seat_weapon_slot(seat_index) else {
+            return false;
+        };
+        if self.custom_weapons.iter().any(|w| w.slot == slot) {
+            return true;
+        }
+        !matches!(
+            (seat.role, slot),
+            (SeatRole::DriverGunner, "main_cannon") | (SeatRole::Gunner, "top_mg")
+        )
+    }
+
     /// Borrow a lightweight zero-allocation view for [`super::chassis`].
     #[must_use]
     pub(super) fn as_chassis_ref(&self) -> ChassisSpecRef<'_> {
@@ -1039,7 +1493,13 @@ impl DynamicVehicleSpec {
                 yaw_min_deg: s.yaw_min_deg,
                 yaw_max_deg: s.yaw_max_deg,
             });
+        let has_gunner_custom = self
+            .seats
+            .iter()
+            .any(|s| s.role == SeatRole::Gunner && s.weapon_slot.is_some());
         ChassisSpecRef {
+            class: self.class,
+            buoyancy: self.buoyancy,
             hull_mins: self.hull_mins,
             hull_maxs: self.hull_maxs,
             ground_clearance: self.ground_clearance,
@@ -1067,12 +1527,77 @@ impl DynamicVehicleSpec {
             step_height: self.step_height,
             turret_slew_deg_per_sec: self.turret_slew_deg_per_sec,
             turret_pivot_local: self.turret_pivot_local,
-            has_top_mg: self.top_mg_damage > 0,
+            has_top_mg: self.top_mg_damage > 0 || has_gunner_custom,
             top_mg_on_turret: self.top_mg_attached_to_turret(),
             top_mg_slew_deg_per_sec: self.top_mg_slew_deg_per_sec,
             driver_pitch,
             gunner_pitch,
         }
+    }
+}
+
+/// Compute the world Z-up muzzle origin and unit direction for any seat's bound weapon slot,
+/// respecting seat pitch/yaw traverse limits and turret attachment.
+#[must_use]
+pub fn vehicle_seat_weapon_muzzle_with_spec(
+    state: &VehicleMoveState,
+    spec: &DynamicVehicleSpec,
+    seat_index: u8,
+    aim_angles: Vec3,
+) -> Option<(Vec3, Vec3)> {
+    let seat = spec.seats.get(usize::from(seat_index))?;
+    let weapon = spec.seat_weapon(seat_index)?;
+    if weapon.slot == "main_cannon" && spec.main_cannon_damage > 0 {
+        return vehicle_cannon_muzzle_with_spec(state, spec);
+    }
+    if weapon.slot == "top_mg" && spec.top_mg_damage > 0 {
+        return vehicle_top_mg_muzzle_with_spec(state, spec);
+    }
+
+    let attached_turret = seat.attached_to_turret && spec.turret_slew_deg_per_sec > 0.0;
+    let pivot = if attached_turret {
+        let turret_world =
+            vehicle_local_to_world(state.origin, state.hull_angles, spec.turret_pivot_local);
+        let turret_angles = Vec3::new(state.hull_angles.x, state.turret_yaw, state.hull_angles.z);
+        vehicle_local_to_world(turret_world, turret_angles, weapon.pivot_offset)
+    } else {
+        vehicle_local_to_world(state.origin, state.hull_angles, weapon.pivot_offset)
+    };
+
+    let base_yaw = if attached_turret {
+        state.turret_yaw
+    } else {
+        state.hull_angles.y
+    };
+    let raw_pitch = if aim_angles.x.is_finite() {
+        aim_angles.x
+    } else {
+        0.0
+    };
+    let raw_yaw = if aim_angles.y.is_finite() {
+        aim_angles.y
+    } else {
+        base_yaw
+    };
+    let pitch = raw_pitch.clamp(seat.pitch_min_deg, seat.pitch_max_deg);
+    let yaw = match (seat.yaw_min_deg, seat.yaw_max_deg) {
+        (Some(lo), Some(hi)) => {
+            let rel = shortest_deg_delta(base_yaw, raw_yaw).clamp(lo, hi);
+            normalize_deg_360(base_yaw + rel)
+        }
+        _ => normalize_deg_360(raw_yaw),
+    };
+    let (fwd, right, up) = angle_vectors(Vec3::new(pitch, yaw, 0.0));
+    let left = -right;
+    let muzzle = pivot
+        + fwd * weapon.muzzle_offset.x
+        + left * weapon.muzzle_offset.y
+        + up * weapon.muzzle_offset.z;
+    let dir = fwd.normalize_or_zero();
+    if muzzle.is_finite() && dir.is_finite() && dir.length_squared() > 1e-4 {
+        Some((muzzle, dir))
+    } else {
+        None
     }
 }
 
@@ -1138,6 +1663,9 @@ impl VehicleDefinition {
 
         validate_hull(&self.hull).map_err(VehicleDefError::Validation)?;
         validate_handling(&self.handling).map_err(VehicleDefError::Validation)?;
+        if let Some(buoyancy) = &self.buoyancy {
+            validate_buoyancy(buoyancy).map_err(VehicleDefError::Validation)?;
+        }
         validate_suspension(&self.suspension).map_err(VehicleDefError::Validation)?;
         validate_health(&self.health).map_err(VehicleDefError::Validation)?;
         validate_weapons(&self.weapons).map_err(VehicleDefError::Validation)?;
@@ -1162,7 +1690,8 @@ impl VehicleDefinition {
             Some(profile) => profile,
             None => match self.class {
                 VehicleClass::Tracked => VehicleAudioProfile::Tank,
-                VehicleClass::Wheeled => VehicleAudioProfile::Truck,
+                VehicleClass::Wheeled | VehicleClass::Amphibious => VehicleAudioProfile::Truck,
+                VehicleClass::Watercraft => VehicleAudioProfile::Generic,
             },
         }
     }
@@ -1245,6 +1774,113 @@ pub fn to_vehicle_spec(def: &VehicleDefinition) -> DynamicVehicleSpec {
         })
         .collect();
 
+    let mut custom_weapons = Vec::new();
+    if let Some(cannon) = &def.weapons.main_cannon
+        && cannon.has_extended_params()
+    {
+        let interval = resolve_fire_interval_ms(cannon.fire_interval_ms, cannon.rpm)
+            .unwrap_or(cannon.reload_ms);
+        let splash_damage = if cannon.splash_radius > 0.0 {
+            cannon.splash_damage.unwrap_or(cannon.damage)
+        } else {
+            0
+        };
+        custom_weapons.push(DynamicVehicleWeaponSpec {
+            slot: "main_cannon".to_owned(),
+            weapon_ref: cannon.weapon_ref.clone(),
+            fire_mode: cannon.fire_mode,
+            pivot_offset: Vec3::from_array(cannon.turret_pivot_local),
+            muzzle_offset: Vec3::from_array(cannon.muzzle_offset),
+            muzzle_tag: cannon.muzzle_tag.clone(),
+            slew_deg_per_sec: cannon.turret_slew_deg_per_sec,
+            damage: cannon.damage,
+            fire_interval_ms: interval,
+            projectile_speed: cannon.projectile_speed,
+            gravity_scale: cannon.gravity_scale,
+            splash_radius: cannon.splash_radius,
+            splash_damage,
+            burst_count: cannon.burst_count,
+            burst_interval_ms: cannon.burst_interval_ms,
+            clip_size: cannon.clip_size,
+            reload_ms: cannon.reload_ms,
+            spread_deg: cannon.spread_deg,
+            heat_per_shot: 0,
+            cool_per_sec: 0.0,
+            fire_sound: cannon.fire_sound.clone(),
+        });
+    }
+    if let Some(mg) = &def.weapons.top_mg
+        && mg.has_extended_params()
+    {
+        let interval = resolve_fire_interval_ms(None, mg.rpm).unwrap_or(mg.fire_interval_ms);
+        let splash_damage = if mg.splash_radius > 0.0 {
+            mg.splash_damage.unwrap_or(mg.damage)
+        } else {
+            0
+        };
+        custom_weapons.push(DynamicVehicleWeaponSpec {
+            slot: "top_mg".to_owned(),
+            weapon_ref: mg.weapon_ref.clone(),
+            fire_mode: mg.fire_mode,
+            pivot_offset: Vec3::from_array(mg.pivot_offset),
+            muzzle_offset: Vec3::new(28.0, 0.0, 0.0),
+            muzzle_tag: mg.muzzle_tag.clone(),
+            slew_deg_per_sec: mg.slew_deg_per_sec,
+            damage: mg.damage,
+            fire_interval_ms: interval,
+            projectile_speed: mg.projectile_speed,
+            gravity_scale: mg.gravity_scale,
+            splash_radius: mg.splash_radius,
+            splash_damage,
+            burst_count: mg.burst_count,
+            burst_interval_ms: mg.burst_interval_ms,
+            clip_size: mg.clip_size,
+            reload_ms: mg.reload_ms,
+            spread_deg: mg.spread_deg,
+            heat_per_shot: mg.heat_per_shot,
+            cool_per_sec: mg.cool_per_sec,
+            fire_sound: mg.fire_sound.clone(),
+        });
+    }
+    for custom in &def.weapons.custom {
+        let interval = resolve_fire_interval_ms(custom.fire_interval_ms, custom.rpm)
+            .unwrap_or(custom.reload_ms);
+        let splash_damage = if custom.splash_radius > 0.0 {
+            custom.splash_damage.unwrap_or(custom.damage)
+        } else {
+            0
+        };
+        custom_weapons.push(DynamicVehicleWeaponSpec {
+            slot: custom.slot.clone(),
+            weapon_ref: custom.weapon_ref.clone(),
+            fire_mode: custom.fire_mode,
+            pivot_offset: Vec3::from_array(custom.pivot_offset),
+            muzzle_offset: Vec3::from_array(custom.muzzle_offset),
+            muzzle_tag: custom.muzzle_tag.clone(),
+            slew_deg_per_sec: custom.slew_deg_per_sec,
+            damage: custom.damage,
+            fire_interval_ms: interval,
+            projectile_speed: custom.projectile_speed,
+            gravity_scale: custom.gravity_scale,
+            splash_radius: custom.splash_radius,
+            splash_damage,
+            burst_count: custom.burst_count,
+            burst_interval_ms: custom.burst_interval_ms,
+            clip_size: custom.clip_size,
+            reload_ms: custom.reload_ms,
+            spread_deg: custom.spread_deg,
+            heat_per_shot: custom.heat_per_shot,
+            cool_per_sec: custom.cool_per_sec,
+            fire_sound: custom.fire_sound.clone(),
+        });
+    }
+
+    let buoyancy = if def.class.can_float() {
+        Some(def.buoyancy.unwrap_or_default())
+    } else {
+        None
+    };
+
     let legacy_vehicle_type = match def.name.as_str() {
         "tank" => Some(VehicleType::Tank),
         "transport_truck" => Some(VehicleType::TransportTruck),
@@ -1304,6 +1940,8 @@ pub fn to_vehicle_spec(def: &VehicleDefinition) -> DynamicVehicleSpec {
         top_mg_cool_per_sec,
         top_mg_slew_deg_per_sec,
         default_respawn_ms: def.health.default_respawn_ms,
+        buoyancy,
+        custom_weapons,
         seats,
     }
 }
@@ -1640,6 +2278,58 @@ fn default_top_mg_slew() -> f32 {
     DEFAULT_TOP_MG_SLEW_DEG_PER_SEC
 }
 
+fn default_fire_mode_projectile() -> VehicleWeaponFireMode {
+    VehicleWeaponFireMode::Projectile
+}
+
+fn default_fire_mode_hitscan() -> VehicleWeaponFireMode {
+    VehicleWeaponFireMode::Hitscan
+}
+
+fn default_burst_count() -> u8 {
+    1
+}
+
+fn default_burst_interval_ms() -> i32 {
+    DEFAULT_BURST_INTERVAL_MS
+}
+
+fn default_custom_reload_ms() -> i32 {
+    DEFAULT_CUSTOM_RELOAD_MS
+}
+
+fn default_buoyancy_draft() -> f32 {
+    DEFAULT_BUOYANCY_DRAFT
+}
+
+fn default_water_max_speed() -> f32 {
+    DEFAULT_WATER_MAX_SPEED
+}
+
+fn default_water_accel() -> f32 {
+    DEFAULT_WATER_ACCEL
+}
+
+fn default_water_turn_rate() -> f32 {
+    DEFAULT_WATER_TURN_RATE
+}
+
+fn default_water_drag() -> f32 {
+    DEFAULT_WATER_DRAG
+}
+
+fn default_buoyancy_stiffness() -> f32 {
+    DEFAULT_BUOYANCY_STIFFNESS
+}
+
+fn resolve_fire_interval_ms(fire_interval_ms: Option<i32>, rpm: Option<f32>) -> Option<i32> {
+    if let Some(ms) = fire_interval_ms {
+        return Some(ms);
+    }
+    rpm.filter(|r| r.is_finite() && *r > 0.0)
+        .map(|r| (60_000.0 / r).round().clamp(20.0, 60_000.0) as i32)
+}
+
 fn check_finite_range(name: &str, v: f32, min: f32, max: f32) -> Result<(), String> {
     if v.is_finite() && (min..=max).contains(&v) {
         Ok(())
@@ -1886,6 +2576,101 @@ fn validate_health(h: &VehicleHealthDef) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_buoyancy(b: &VehicleBuoyancyDef) -> Result<(), String> {
+    check_finite_range("buoyancy.draft", b.draft, 1.0, 256.0)?;
+    check_finite_range("buoyancy.water_max_speed", b.water_max_speed, 1.0, 2_000.0)?;
+    check_finite_range("buoyancy.water_accel", b.water_accel, 1.0, 4_000.0)?;
+    check_finite_range("buoyancy.water_turn_rate", b.water_turn_rate, 1.0, 360.0)?;
+    check_finite_range("buoyancy.water_drag", b.water_drag, 0.05, 20.0)?;
+    check_finite_range(
+        "buoyancy.buoyancy_stiffness",
+        b.buoyancy_stiffness,
+        1.0,
+        120.0,
+    )?;
+    Ok(())
+}
+
+fn validate_sound_override(field: &str, path: &str) -> Result<(), String> {
+    validate_vfs_path(field, path)?;
+    if !has_any_ext_ci(path, &[".wav", ".ogg"]) {
+        return Err(format!("{field}: '{path}' must end in .wav or .ogg"));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_common_weapon_params(
+    prefix: &str,
+    fire_mode: VehicleWeaponFireMode,
+    fire_interval_ms: Option<i32>,
+    rpm: Option<f32>,
+    projectile_speed: f32,
+    gravity_scale: f32,
+    splash_radius: f32,
+    splash_damage: Option<i32>,
+    burst_count: u8,
+    burst_interval_ms: i32,
+    clip_size: u16,
+    spread_deg: f32,
+    fire_sound: Option<&str>,
+) -> Result<(), String> {
+    if let Some(ms) = fire_interval_ms
+        && !(20..=60_000).contains(&ms)
+    {
+        return Err(format!("{prefix}.fire_interval_ms ({ms}) must be in 20..=60000"));
+    }
+    if let Some(rate) = rpm {
+        check_finite_range(&format!("{prefix}.rpm"), rate, 1.0, 3_000.0)?;
+    }
+    let min_speed = match fire_mode {
+        VehicleWeaponFireMode::Projectile => 100.0,
+        VehicleWeaponFireMode::Hitscan => 0.0,
+    };
+    check_finite_range(
+        &format!("{prefix}.projectile_speed"),
+        projectile_speed,
+        min_speed,
+        20_000.0,
+    )?;
+    check_finite_range(
+        &format!("{prefix}.gravity_scale"),
+        gravity_scale,
+        0.0,
+        MAX_WEAPON_GRAVITY_SCALE,
+    )?;
+    check_finite_range(&format!("{prefix}.splash_radius"), splash_radius, 0.0, 1024.0)?;
+    if let Some(sd) = splash_damage
+        && !(0..=2_000).contains(&sd)
+    {
+        return Err(format!("{prefix}.splash_damage ({sd}) must be in 0..=2000"));
+    }
+    if !(1..=MAX_WEAPON_BURST_COUNT).contains(&burst_count) {
+        return Err(format!(
+            "{prefix}.burst_count ({burst_count}) must be in 1..={MAX_WEAPON_BURST_COUNT}"
+        ));
+    }
+    if !(15..=5_000).contains(&burst_interval_ms) {
+        let ms = burst_interval_ms;
+        return Err(format!("{prefix}.burst_interval_ms ({ms}) must be in 15..=5000"));
+    }
+    if clip_size > MAX_WEAPON_CLIP_SIZE {
+        return Err(format!(
+            "{prefix}.clip_size ({clip_size}) must be in 0..={MAX_WEAPON_CLIP_SIZE}"
+        ));
+    }
+    check_finite_range(
+        &format!("{prefix}.spread_deg"),
+        spread_deg,
+        0.0,
+        MAX_WEAPON_SPREAD_DEG,
+    )?;
+    if let Some(sound) = fire_sound {
+        validate_sound_override(&format!("{prefix}.fire_sound"), sound)?;
+    }
+    Ok(())
+}
+
 fn validate_weapons(w: &VehicleWeaponsDef) -> Result<(), String> {
     if let Some(cannon) = &w.main_cannon {
         if let Some(wref) = &cannon.weapon_ref {
@@ -1917,17 +2702,20 @@ fn validate_weapons(w: &VehicleWeaponsDef) -> Result<(), String> {
                 cannon.damage
             ));
         }
-        check_finite_range(
-            "weapons.main_cannon.splash_radius",
-            cannon.splash_radius,
-            0.0,
-            1024.0,
-        )?;
-        check_finite_range(
-            "weapons.main_cannon.projectile_speed",
+        validate_common_weapon_params(
+            "weapons.main_cannon",
+            cannon.fire_mode,
+            cannon.fire_interval_ms,
+            cannon.rpm,
             cannon.projectile_speed,
-            100.0,
-            20_000.0,
+            cannon.gravity_scale,
+            cannon.splash_radius,
+            cannon.splash_damage,
+            cannon.burst_count,
+            cannon.burst_interval_ms,
+            cannon.clip_size,
+            cannon.spread_deg,
+            cannon.fire_sound.as_deref(),
         )?;
     }
     if let Some(mg) = &w.top_mg {
@@ -1950,12 +2738,98 @@ fn validate_weapons(w: &VehicleWeaponsDef) -> Result<(), String> {
                 mg.damage
             ));
         }
+        if mg.reload_ms != 0 && !(50..=60_000).contains(&mg.reload_ms) {
+            return Err(format!(
+                "weapons.top_mg.reload_ms ({}) must be 0 or in 50..=60000",
+                mg.reload_ms
+            ));
+        }
         check_finite_range("weapons.top_mg.cool_per_sec", mg.cool_per_sec, 0.0, 1000.0)?;
         check_finite_range(
             "weapons.top_mg.slew_deg_per_sec",
             mg.slew_deg_per_sec,
             1.0,
             720.0,
+        )?;
+        validate_common_weapon_params(
+            "weapons.top_mg",
+            mg.fire_mode,
+            None,
+            mg.rpm,
+            mg.projectile_speed,
+            mg.gravity_scale,
+            mg.splash_radius,
+            mg.splash_damage,
+            mg.burst_count,
+            mg.burst_interval_ms,
+            mg.clip_size,
+            mg.spread_deg,
+            mg.fire_sound.as_deref(),
+        )?;
+    }
+    if w.custom.len() > MAX_CUSTOM_VEHICLE_WEAPONS {
+        return Err(format!(
+            "weapons.custom count {} exceeds max {MAX_CUSTOM_VEHICLE_WEAPONS}",
+            w.custom.len()
+        ));
+    }
+    let mut seen_slots = BTreeSet::new();
+    for (idx, cw) in w.custom.iter().enumerate() {
+        let prefix = format!("weapons.custom[{idx}]");
+        validate_vehicle_name(&cw.slot).map_err(|e| format!("{prefix}.slot: {e}"))?;
+        if matches!(cw.slot.as_str(), "main_cannon" | "top_mg") {
+            return Err(format!(
+                "{prefix}.slot '{}' is reserved for built-in [weapons.{}]",
+                cw.slot, cw.slot
+            ));
+        }
+        if !seen_slots.insert(cw.slot.as_str()) {
+            return Err(format!(
+                "{prefix}.slot '{}' duplicates an earlier custom weapon slot",
+                cw.slot
+            ));
+        }
+        if let Some(wref) = &cw.weapon_ref {
+            validate_tag_name(&format!("{prefix}.weapon_ref"), wref)?;
+        }
+        check_local_vec3(&format!("{prefix}.pivot_offset"), cw.pivot_offset)?;
+        check_local_vec3(&format!("{prefix}.muzzle_offset"), cw.muzzle_offset)?;
+        if let Some(tag) = &cw.muzzle_tag {
+            validate_tag_name(&format!("{prefix}.muzzle_tag"), tag)?;
+        }
+        check_finite_range(
+            &format!("{prefix}.slew_deg_per_sec"),
+            cw.slew_deg_per_sec,
+            0.0,
+            720.0,
+        )?;
+        if !(1..=2_000).contains(&cw.damage) {
+            return Err(format!(
+                "{prefix}.damage ({}) must be in 1..=2000",
+                cw.damage
+            ));
+        }
+        if !(50..=60_000).contains(&cw.reload_ms) {
+            return Err(format!(
+                "{prefix}.reload_ms ({}) must be in 50..=60000",
+                cw.reload_ms
+            ));
+        }
+        check_finite_range(&format!("{prefix}.cool_per_sec"), cw.cool_per_sec, 0.0, 1000.0)?;
+        validate_common_weapon_params(
+            &prefix,
+            cw.fire_mode,
+            cw.fire_interval_ms,
+            cw.rpm,
+            cw.projectile_speed,
+            cw.gravity_scale,
+            cw.splash_radius,
+            cw.splash_damage,
+            cw.burst_count,
+            cw.burst_interval_ms,
+            cw.clip_size,
+            cw.spread_deg,
+            cw.fire_sound.as_deref(),
         )?;
     }
     Ok(())
@@ -2049,10 +2923,12 @@ fn validate_seats(seats: &[VehicleSeatDef], weapons: &VehicleWeaponsDef) -> Resu
                     }
                 }
                 other => {
-                    return Err(format!(
-                        "seats[{idx}].weapon_slot '{other}' is unknown (expected 'main_cannon' or \
-                         'top_mg')"
-                    ));
+                    if !weapons.custom.iter().any(|cw| cw.slot == other) {
+                        return Err(format!(
+                            "seats[{idx}].weapon_slot '{other}' is unknown (expected \
+                             'main_cannon', 'top_mg', or a [[weapons.custom]] slot)"
+                        ));
+                    }
                 }
             }
         }
@@ -2128,6 +3004,7 @@ fn validate_audio(a: &VehicleAudioDef) -> Result<(), String> {
         ("audio.turret_start", &a.turret_start),
         ("audio.turret_spin", &a.turret_spin),
         ("audio.turret_stop", &a.turret_stop),
+        ("audio.weapon_fire", &a.weapon_fire),
         ("audio.main_weapon_fire", &a.main_weapon_fire),
         ("audio.mg_fire", &a.mg_fire),
         ("audio.mg_overheat", &a.mg_overheat),
@@ -2136,10 +3013,7 @@ fn validate_audio(a: &VehicleAudioDef) -> Result<(), String> {
         ("audio.horn", &a.horn),
     ] {
         if let Some(path) = opt {
-            validate_vfs_path(field, path)?;
-            if !has_any_ext_ci(path, &[".wav", ".ogg"]) {
-                return Err(format!("{field}: '{path}' must end in .wav or .ogg"));
-            }
+            validate_sound_override(field, path)?;
         }
     }
     Ok(())
@@ -2660,5 +3534,318 @@ destruction = "effects/vehicles/jeep_boom.etgfx"
             canonical_vehicle_def_hash(crlf)
         );
         assert_eq!(format_vehicle_def_hash(lf).len(), 16);
+    }
+
+    #[test]
+    fn custom_weapons_audio_overrides_and_watercraft_parse_and_validate() {
+        let boat_toml = r#"
+schema_version = 1
+name = "assault_boat"
+display_name = "River Assault Boat"
+class = "watercraft"
+
+[hull]
+mins = [-120.0, -48.0, 0.0]
+maxs = [120.0, 48.0, 54.0]
+mass_kg = 2800.0
+ground_clearance = 8.0
+
+[handling]
+max_forward_speed = 120.0
+max_reverse_speed = 60.0
+acceleration = 90.0
+brake_decel = 180.0
+rolling_drag = 2.5
+lateral_grip = 4.0
+turn_rate_deg_per_sec = 48.0
+max_steer_angle_deg = 25.0
+wheel_radius = 12.0
+step_height = 8.0
+max_climb_deg = 12.0
+
+[buoyancy]
+draft = 20.0
+water_max_speed = 360.0
+water_accel = 210.0
+water_turn_rate = 62.0
+water_drag = 1.6
+buoyancy_stiffness = 22.0
+
+[suspension]
+probes = [[88.0, 32.0], [88.0, -32.0], [-88.0, 32.0], [-88.0, -32.0]]
+sag = 6.0
+travel = 8.0
+droop = 8.0
+damping = 0.5
+tilt_rate = 8.0
+
+[health]
+max_health = 320
+
+[[seats]]
+label = "Coxswain"
+role = "driver_gunner"
+attach_tag = "tag_seat_driver"
+local_offset = [-48.0, 0.0, 26.0]
+eye_offset = [0.0, 0.0, 26.0]
+exposed = true
+weapon_slot = "rocket_pod"
+pitch_min_deg = -40.0
+pitch_max_deg = 15.0
+yaw_min_deg = -35.0
+yaw_max_deg = 35.0
+exit_local_offset = [-48.0, 72.0, 12.0]
+
+[[seats]]
+label = "Bow Gunner"
+role = "gunner"
+attach_tag = "tag_seat_bow_mg"
+local_offset = [64.0, 0.0, 30.0]
+eye_offset = [0.0, 0.0, 24.0]
+exposed = true
+weapon_slot = "bow_autocannon"
+pitch_min_deg = -45.0
+pitch_max_deg = 20.0
+yaw_min_deg = -75.0
+yaw_max_deg = 75.0
+exit_local_offset = [64.0, -72.0, 12.0]
+
+[[weapons.custom]]
+slot = "rocket_pod"
+fire_mode = "projectile"
+pivot_offset = [24.0, 0.0, 42.0]
+muzzle_offset = [32.0, 0.0, 4.0]
+muzzle_tag = "tag_muzzle_rocket"
+slew_deg_per_sec = 90.0
+damage = 140
+fire_interval_ms = 1200
+projectile_speed = 1600.0
+gravity_scale = 0.35
+splash_radius = 192.0
+splash_damage = 120
+burst_count = 3
+burst_interval_ms = 140
+clip_size = 6
+reload_ms = 4000
+spread_deg = 1.5
+fire_sound = "sound/custom/rocket_salvo.wav"
+
+[[weapons.custom]]
+slot = "bow_autocannon"
+fire_mode = "hitscan"
+pivot_offset = [84.0, 0.0, 40.0]
+muzzle_offset = [26.0, 0.0, 0.0]
+slew_deg_per_sec = 220.0
+damage = 28
+rpm = 300.0
+burst_count = 2
+burst_interval_ms = 60
+clip_size = 40
+reload_ms = 2400
+spread_deg = 0.8
+fire_sound = "sound/custom/autocannon.ogg"
+
+[render]
+model_lod0 = "models/vehicles/assault_boat_lod0.glb"
+
+[audio]
+horn = "sound/custom/foghorn.wav"
+revup = "sound/custom/boat_revup.wav"
+revdown = "sound/custom/boat_revdown.wav"
+turret_loop = "sound/custom/boat_turret.wav"
+weapon_fire = "sound/custom/boat_gun.wav"
+"#;
+
+        let def = VehicleDefinition::parse_toml(boat_toml).expect("valid watercraft def");
+        assert_eq!(def.class, VehicleClass::Watercraft);
+        assert!(def.class.can_float());
+        assert!(def.class.is_watercraft_only());
+        assert_eq!(def.effective_audio_profile(), VehicleAudioProfile::Generic);
+        assert_eq!(
+            def.audio.rev_up.as_deref(),
+            Some("sound/custom/boat_revup.wav")
+        );
+        assert_eq!(
+            def.audio.rev_down.as_deref(),
+            Some("sound/custom/boat_revdown.wav")
+        );
+        assert_eq!(
+            def.audio.turret_spin.as_deref(),
+            Some("sound/custom/boat_turret.wav")
+        );
+        assert_eq!(def.audio.horn.as_deref(), Some("sound/custom/foghorn.wav"));
+        assert_eq!(
+            def.audio.effective_main_weapon_fire(),
+            Some("sound/custom/boat_gun.wav")
+        );
+
+        let spec = def.to_vehicle_spec();
+        let buoy = spec.buoyancy.expect("watercraft has buoyancy");
+        assert_eq!(buoy.draft, 20.0);
+        assert_eq!(buoy.water_max_speed, 360.0);
+        assert_eq!(spec.custom_weapons.len(), 2);
+
+        let rocket = spec.seat_weapon(0).expect("seat 0 rocket pod");
+        assert_eq!(rocket.slot, "rocket_pod");
+        assert_eq!(rocket.fire_mode, VehicleWeaponFireMode::Projectile);
+        assert_eq!(rocket.gravity_scale, 0.35);
+        assert_eq!(rocket.splash_damage, 120);
+        assert_eq!(rocket.burst_count, 3);
+        assert_eq!(rocket.clip_size, 6);
+        assert!(spec.seat_uses_custom_weapon(0));
+
+        let gun = spec.seat_weapon(1).expect("seat 1 bow autocannon");
+        assert_eq!(gun.slot, "bow_autocannon");
+        assert_eq!(gun.fire_mode, VehicleWeaponFireMode::Hitscan);
+        assert_eq!(gun.fire_interval_ms, 200);
+        assert_eq!(gun.burst_count, 2);
+        assert!(spec.seat_uses_custom_weapon(1));
+
+        // Muzzle helper clamps yaw to seat traverse limits (±35° around hull yaw 0°).
+        let state = VehicleMoveState::spawn(VehicleType::TransportTruck, Vec3::ZERO, 0.0, 0);
+        let aim = Vec3::new(0.0, 90.0, 0.0);
+        let (muzzle, dir) =
+            vehicle_seat_weapon_muzzle_with_spec(&state, &spec, 0, aim).expect("seat 0 muzzle");
+        assert!(muzzle.x > 24.0);
+        let yaw_deg = dir.y.atan2(dir.x).to_degrees();
+        assert!((yaw_deg - 35.0).abs() < 1e-2, "expected 35 deg, got {yaw_deg}");
+
+        // Amphibious class gets default [buoyancy] when omitted.
+        let amph_toml = BUILTIN_TRANSPORT_TRUCK_VEHICLE_TOML
+            .replacen("name = \"transport_truck\"", "name = \"dukw\"", 1)
+            .replacen("class = \"wheeled\"", "class = \"amphibious\"", 1);
+        let amph = VehicleDefinition::parse_toml(&amph_toml).expect("valid amphibious def");
+        assert_eq!(amph.class, VehicleClass::Amphibious);
+        assert!(amph.class.can_float() && amph.class.is_amphibious());
+        let amph_spec = amph.to_vehicle_spec();
+        assert_eq!(amph_spec.buoyancy, Some(VehicleBuoyancyDef::default()));
+    }
+
+    #[test]
+    fn rejects_invalid_custom_weapons_buoyancy_and_audio_paths() {
+        let base_boat = r#"
+schema_version = 1
+name = "test_craft"
+display_name = "Test Craft"
+class = "amphibious"
+
+[hull]
+mins = [-100.0, -40.0, 0.0]
+maxs = [100.0, 40.0, 50.0]
+ground_clearance = 10.0
+
+[handling]
+max_forward_speed = 300.0
+max_reverse_speed = 100.0
+acceleration = 200.0
+brake_decel = 300.0
+rolling_drag = 1.5
+lateral_grip = 6.0
+turn_rate_deg_per_sec = 60.0
+wheel_radius = 14.0
+step_height = 16.0
+max_climb_deg = 25.0
+
+[buoyancy]
+draft = 16.0
+water_max_speed = 260.0
+water_accel = 150.0
+water_turn_rate = 50.0
+water_drag = 1.8
+buoyancy_stiffness = 18.0
+
+[suspension]
+probes = [[70.0, 30.0], [70.0, -30.0], [-70.0, 30.0], [-70.0, -30.0]]
+sag = 6.0
+travel = 10.0
+droop = 10.0
+damping = 0.4
+tilt_rate = 10.0
+
+[health]
+max_health = 250
+
+[[seats]]
+label = "Driver"
+role = "driver_gunner"
+attach_tag = "tag_seat_driver"
+local_offset = [0.0, 0.0, 24.0]
+eye_offset = [0.0, 0.0, 24.0]
+weapon_slot = "mortar_tube"
+pitch_min_deg = -45.0
+pitch_max_deg = 10.0
+exit_local_offset = [0.0, 64.0, 0.0]
+
+[[weapons.custom]]
+slot = "mortar_tube"
+fire_mode = "projectile"
+damage = 150
+fire_interval_ms = 1000
+projectile_speed = 1400.0
+gravity_scale = 1.5
+splash_radius = 200.0
+burst_count = 2
+burst_interval_ms = 100
+clip_size = 4
+reload_ms = 3000
+spread_deg = 2.0
+fire_sound = "sound/custom/mortar.wav"
+
+[render]
+model_lod0 = "models/vehicles/craft_lod0.glb"
+
+[audio]
+weapon_fire = "sound/custom/fire.wav"
+"#;
+        assert!(VehicleDefinition::parse_toml(base_boat).is_ok());
+
+        let bad = |old: &str, new: &str| {
+            let patched = base_boat.replace(old, new);
+            assert_ne!(patched, base_boat, "missing pattern '{old}'");
+            VehicleDefinition::parse_toml(&patched)
+        };
+
+        // Untrusted buoyancy bounds (NaN, Inf, negative, huge).
+        assert!(bad("draft = 16.0", "draft = nan").is_err());
+        assert!(bad("water_max_speed = 260.0", "water_max_speed = inf").is_err());
+        assert!(bad("water_drag = 1.8", "water_drag = 0.0").is_err());
+        assert!(bad("buoyancy_stiffness = 18.0", "buoyancy_stiffness = 999.0").is_err());
+
+        // Untrusted weapon bounds.
+        assert!(bad("gravity_scale = 1.5", "gravity_scale = -1.0").is_err());
+        assert!(bad("gravity_scale = 1.5", "gravity_scale = 99.0").is_err());
+        assert!(bad("projectile_speed = 1400.0", "projectile_speed = 50.0").is_err());
+        assert!(bad("projectile_speed = 1400.0", "projectile_speed = 99999.0").is_err());
+        assert!(bad("splash_radius = 200.0", "splash_radius = 5000.0").is_err());
+        assert!(bad("burst_count = 2", "burst_count = 0").is_err());
+        assert!(bad("burst_count = 2", "burst_count = 50").is_err());
+        assert!(bad("burst_interval_ms = 100", "burst_interval_ms = 5").is_err());
+        assert!(bad("clip_size = 4", "clip_size = 999").is_err());
+        assert!(bad("spread_deg = 2.0", "spread_deg = 90.0").is_err());
+        assert!(bad("fire_interval_ms = 1000", "fire_interval_ms = 5").is_err());
+        assert!(bad("slot = \"mortar_tube\"", "slot = \"main_cannon\"").is_err());
+
+        // Path traversal & invalid audio extension on weapon_fire / fire_sound.
+        assert!(
+            bad(
+                "fire_sound = \"sound/custom/mortar.wav\"",
+                "fire_sound = \"../secret.wav\""
+            )
+            .is_err()
+        );
+        assert!(
+            bad(
+                "fire_sound = \"sound/custom/mortar.wav\"",
+                "fire_sound = \"sound/custom/mortar.mp3\""
+            )
+            .is_err()
+        );
+        assert!(
+            bad(
+                "weapon_fire = \"sound/custom/fire.wav\"",
+                "weapon_fire = \"/etc/passwd.wav\""
+            )
+            .is_err()
+        );
     }
 }
