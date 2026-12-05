@@ -1,6 +1,6 @@
-//! Authored Iron Valley prop models (`.glb`) loaded from `maps/iron_valley/props/<stem>/`.
+//! Authored Iron Valley prop models (`.glb`) loaded from `maps/ironvalley/props/<stem>/`.
 //!
-//! Every authored prop lives under `maps/iron_valley/props/<stem>/` as a Blender-exported LOD0
+//! Every authored prop lives under `maps/ironvalley/props/<stem>/` as a Blender-exported LOD0
 //! `<stem>.glb` (with convex `col_*` collision hulls for solid props) and a simplified LOD1
 //! `<stem>_lod1.glb` (zero `col_*` nodes). Stock W:ET materials are referenced strictly by VFS
 //! shader/texture name (never embedding copyrighted `pak0.pk3` pixels); only 100% original PBR
@@ -19,7 +19,7 @@ use glam::Vec2;
 use super::stock::{self, StockModel};
 
 /// VFS directory of every bundled Iron Valley prop.
-pub(super) const MODEL_DIR: &str = "models/iron_valley";
+pub(super) const MODEL_DIR: &str = "models/ironvalley";
 
 /// Every Iron Valley prop archetype (39 authored Blender `.glb` pairs + stock sandbag walls).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -290,19 +290,19 @@ impl PropKind {
     }
 }
 
-/// Resolve the `maps/iron_valley/props` directory on disk.
+/// Resolve the `maps/ironvalley/props` directory on disk.
 fn resolve_props_dir(pack_dir: Option<&Path>) -> Result<PathBuf, String> {
     let mut candidates = Vec::new();
     if let Some(dir) = pack_dir {
         candidates.push(dir.join("props"));
     }
-    candidates.push(PathBuf::from("maps/iron_valley/props"));
+    candidates.push(PathBuf::from("maps/ironvalley/props"));
     candidates.push(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
             .join("maps")
-            .join("iron_valley")
+            .join("ironvalley")
             .join("props"),
     );
     for candidate in &candidates {
@@ -321,7 +321,7 @@ fn resolve_props_dir(pack_dir: Option<&Path>) -> Result<PathBuf, String> {
 }
 
 /// Load every authored Iron Valley prop `(vfs_path, glb_bytes)` (LOD0 and LOD1) from
-/// `maps/iron_valley/props/<stem>/`.
+/// `maps/ironvalley/props/<stem>/`.
 pub(super) fn load_prop_glbs(pack_dir: Option<&Path>) -> Result<Vec<(String, Vec<u8>)>, String> {
     let props_dir = resolve_props_dir(pack_dir)?;
     let mut out = Vec::with_capacity(PropKind::ALL.len() * 2);

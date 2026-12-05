@@ -1,0 +1,81 @@
+# ETGold prop manifest for Iron Valley: bunker
+
+[prop]
+map = "ironvalley"
+name = "bunker"
+category = "fortification"
+solid = true
+has_lod1 = true
+# Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
+# X: -208..+208 (416u with roof overhang), Y: -176..+264 (440u front overhang to rear blast wall), Z: -24..+128 (152u)
+dimensions_et = [416.0, 440.0, 152.0]
+forward_axis = "-Y"
+description = "Reinforced WWII German concrete pillbox bunker with chamfered outer vertical corners, heavy bevelled overhanging concrete roof slab, twin front and single side stepped firing slit embrasures, rear entrance doorway shielded by an L-shaped reinforced concrete blast wall, sunk concrete plinth, form-tie dimples, roof vent cowl and drainage scuppers, light board-formed concrete body with dark plinth course and roof fascia band; fightable interior: front firing room with firing steps under every slit, weapon shelf, control panel and an ammo-crate cover stack, a cross partition (Y = 48..60) with an offset 80x100 doorway, and a rear ammo/rest room with steel lockers and crates."
+
+[reference]
+backend = "image-generator"
+file = "reference.png"
+
+[[material]]
+slot = "concrete_wall"
+source = "vfs"
+vfs_path = "textures/seawall_wall/wall03_mid"
+fallback_srgb = [0.3334, 0.3221, 0.2959]
+roughness = 0.90
+metallic = 0.0
+
+[[material]]
+slot = "concrete_band"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_m01"
+fallback_srgb = [0.1887, 0.1935, 0.2058]
+roughness = 0.92
+metallic = 0.0
+
+[[material]]
+slot = "concrete_trim"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"
+fallback_srgb = [0.2537, 0.2587, 0.2487]
+roughness = 0.88
+metallic = 0.0
+
+[[material]]
+slot = "floor_stone"
+source = "vfs"
+vfs_path = "textures/town_floor/floor_d01"
+fallback_srgb = [0.2012, 0.2014, 0.1947]
+roughness = 0.92
+metallic = 0.0
+
+[[material]]
+slot = "metal_detail"
+source = "vfs"
+vfs_path = "textures/metals_sd/detail_b"
+fallback_srgb = [0.1316, 0.1345, 0.1054]
+roughness = 0.52
+metallic = 0.78
+
+[[material]]
+slot = "ammo_crates"
+source = "vfs"
+vfs_path = "textures/props/box_c02"
+fallback_srgb = [0.157, 0.1524, 0.1154]
+roughness = 0.86
+metallic = 0.0
+
+[[material]]
+slot = "lockers"
+source = "vfs"
+vfs_path = "textures/props/lockers_c01"
+fallback_srgb = [0.1596, 0.1565, 0.1344]
+roughness = 0.6
+metallic = 0.5
+
+[[material]]
+slot = "control_panel"
+source = "vfs"
+vfs_path = "textures/props/controlpanel_c06"
+fallback_srgb = [0.179, 0.1728, 0.1366]
+roughness = 0.6
+metallic = 0.4

@@ -233,7 +233,7 @@ fn scoreboard_cache_reuses_rows_and_awards_until_inputs_change() {
 fn scoreboard_cache_partitions_128_players_and_renders_virtualized_rows() {
     let mut sb = ScoreboardViewModel {
         server_name: "^3Large Scale Test".to_owned(),
-        map_name: "iron_valley".to_owned(),
+        map_name: "ironvalley".to_owned(),
         gametype: "Territory".to_owned(),
         ..Default::default()
     };

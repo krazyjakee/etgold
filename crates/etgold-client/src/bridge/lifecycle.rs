@@ -178,7 +178,7 @@ fn load_arena(vfs: &Vfs, map: &str) -> Option<(String, String)> {
     // Stock arena files use Windows-1252 bytes (e.g. 0xFC `ü` in radar.arena, 0x92 `’` in
     // oasis.arena), so decode UTF-8 with Windows-1252 fallback rather than failing or inserting
     // U+FFFD replacement characters. Look past active-map scoping so intermission map-vote entries
-    // from custom `.bsp` or `.egw` archives (such as `iron_valley.pk3`) still resolve their title
+    // from custom `.bsp` or `.egw` archives (such as `ironvalley.pk3`) still resolve their title
     // and briefing while another map is loaded.
     let direct = format!("scripts/{map}.arena");
     if let Ok(text) = vfs

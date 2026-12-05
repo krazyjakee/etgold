@@ -1065,7 +1065,7 @@ impl<'a> Plan<'a> {
             cover_600,
             mg = slots.mg_nests.len(),
             spawn_groups = slots.spawn_groups.len(),
-            "iron_valley compound"
+            "ironvalley compound"
         );
         (
             Compound {

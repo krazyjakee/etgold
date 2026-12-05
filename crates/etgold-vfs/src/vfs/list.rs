@@ -459,7 +459,7 @@ mod tests {
         let loose_maps = root.join("etmain/maps");
         fs::create_dir_all(loose_maps.join("nested")).unwrap();
         fs::write(loose_maps.join("Oasis.BSP"), b"IBSP").unwrap();
-        fs::write(loose_maps.join("iron_valley.egw"), b"version = 1\n").unwrap();
+        fs::write(loose_maps.join("ironvalley.egw"), b"version = 1\n").unwrap();
         fs::write(loose_maps.join("oasis.script"), b"game_manager {}").unwrap();
         fs::write(loose_maps.join("nested/ignored.bsp"), b"IBSP").unwrap();
 
@@ -486,7 +486,7 @@ mod tests {
             maps,
             vec![
                 "maps/goldrush.bsp",
-                "maps/iron_valley.egw",
+                "maps/ironvalley.egw",
                 "maps/oasis.bsp",
                 "maps/valley_west.egw",
             ]

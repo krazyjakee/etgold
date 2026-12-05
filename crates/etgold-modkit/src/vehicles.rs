@@ -727,9 +727,9 @@ pub fn build_truck_glb(lod1: bool) -> Result<Vec<u8>, String> {
     b.finish(vec![hull_node])
 }
 
-/// Iron Valley's pack-shipped light car definition (`maps/iron_valley/vehicles/`).
+/// Iron Valley's pack-shipped light car definition (`maps/ironvalley/vehicles/`).
 pub const LIGHT_CAR_VEHICLE_TOML: &str =
-    include_str!("../../../maps/iron_valley/vehicles/light_car.vehicle.toml");
+    include_str!("../../../maps/ironvalley/vehicles/light_car.vehicle.toml");
 
 /// Parse and validate a light car definition (`light_car.vehicle.toml`) for packaging.
 fn light_car_definition(toml_text: &str) -> Result<VehicleDefinition, String> {
@@ -741,16 +741,16 @@ fn light_car_definition(toml_text: &str) -> Result<VehicleDefinition, String> {
 pub const LIGHT_CAR_MODEL_DIR: &str = "vehicles/light_car";
 
 /// Locate the authored light car model directory: `<pack_dir>/vehicles/light_car`, then the
-/// repository copy (`maps/iron_valley/vehicles/light_car`, cwd-relative or crate-relative).
+/// repository copy (`maps/ironvalley/vehicles/light_car`, cwd-relative or crate-relative).
 fn resolve_light_car_model_dir(pack_dir: Option<&Path>) -> Result<PathBuf, String> {
     let mut candidates = Vec::new();
     if let Some(dir) = pack_dir {
         candidates.push(dir.join(LIGHT_CAR_MODEL_DIR));
     }
-    candidates.push(Path::new("maps/iron_valley").join(LIGHT_CAR_MODEL_DIR));
+    candidates.push(Path::new("maps/ironvalley").join(LIGHT_CAR_MODEL_DIR));
     candidates.push(
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../maps/iron_valley")
+            .join("../../maps/ironvalley")
             .join(LIGHT_CAR_MODEL_DIR),
     );
     candidates
@@ -768,7 +768,7 @@ fn resolve_light_car_model_dir(pack_dir: Option<&Path>) -> Result<PathBuf, Strin
 }
 
 /// Load the Blender-authored LOD0 and LOD1 `.glb` models for the `light_car` definition `def`
-/// (`maps/iron_valley/vehicles/light_car/build.py`), packaged at the paths `def.render` declares.
+/// (`maps/ironvalley/vehicles/light_car/build.py`), packaged at the paths `def.render` declares.
 pub fn load_light_car_glbs(
     def: &VehicleDefinition,
     pack_dir: Option<&Path>,

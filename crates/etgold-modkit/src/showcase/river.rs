@@ -345,7 +345,7 @@ fn crossing_span(t: &Terrain, c: &Crossing, z_min: f32) -> Option<(f32, f32)> {
 
 fn push_footbridge(t: &Terrain, out: &mut String, c: &Crossing) {
     let Some((w, e)) = crossing_span(t, c, RIVER_WATER_Z + 40.0) else {
-        tracing::warn!(center = ?c.center, "iron_valley footbridge: no landings found");
+        tracing::warn!(center = ?c.center, "ironvalley footbridge: no landings found");
         return;
     };
     let a = c.center - c.across * (w + 72.0);
@@ -441,7 +441,7 @@ fn push_footbridge(t: &Terrain, out: &mut String, c: &Crossing) {
 
 fn push_weir(t: &Terrain, out: &mut String, c: &Crossing) {
     let Some((w, e)) = crossing_span(t, c, RIVER_WATER_Z + 24.0) else {
-        tracing::warn!(center = ?c.center, "iron_valley weir: no banks found");
+        tracing::warn!(center = ?c.center, "ironvalley weir: no banks found");
         return;
     };
     let a = c.center - c.across * (w + 48.0);
@@ -484,7 +484,7 @@ fn push_weir(t: &Terrain, out: &mut String, c: &Crossing) {
 
 fn push_wrecked_rail_bridge(t: &Terrain, out: &mut String, c: &Crossing) {
     let Some((w, e)) = crossing_span(t, c, FLOODPLAIN_Z - 24.0) else {
-        tracing::warn!(center = ?c.center, "iron_valley rail bridge: no abutments found");
+        tracing::warn!(center = ?c.center, "ironvalley rail bridge: no abutments found");
         return;
     };
     let dir = c.across;
@@ -720,7 +720,7 @@ pub(super) fn push_assault_bridges(t: &Terrain, out: &mut String) {
 /// Emit the `egw_objective` entity of the Millford highway span (after worldspawn).
 pub(super) fn push_bridge_objective(t: &Terrain, out: &mut String) {
     let Some(b) = t.bridges.iter().find(|b| is_objective_bridge(t, b)) else {
-        tracing::warn!("iron_valley: no Millford highway bridge for the bridge objective");
+        tracing::warn!("ironvalley: no Millford highway bridge for the bridge objective");
         return;
     };
     let dir = (b.b - b.a).normalize_or(Vec2::X);

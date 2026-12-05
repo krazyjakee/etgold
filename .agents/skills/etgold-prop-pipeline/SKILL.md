@@ -4,7 +4,7 @@ description: >-
   End-to-end Blender + Python pipeline for authoring Wolfenstein: Enemy Territory
   (ETGold) static map props with authentic 2003 W:ET look and feel. Use when the
   user asks to create, model, texture, or upgrade a map prop (e.g. for Iron Valley
-  under maps/iron_valley/props/) via reference image generation (agy or codex CLI),
+  under maps/ironvalley/props/) via reference image generation (agy or codex CLI),
   procedural Blender Python modeling, stock/HD texture reuse or original texture
   generation, convex col_* collision hulls, LOD1 generation, and GLB validation.
 ---
@@ -21,7 +21,7 @@ needed.
 
 1. **Map ownership:** Every prop belongs to a map and lives in
    `maps/<map_name>/props/<prop_name>/`. For this repository's showcase world,
-   default to **`maps/iron_valley/props/<prop_name>/`** unless the user names
+   default to **`maps/ironvalley/props/<prop_name>/`** unless the user names
    another map.
 2. **Never commit copyrighted game assets:**
    - Never copy or commit `*.pk3`, `*.tga`/`*.jpg`/`*.png` extracted from
@@ -80,7 +80,7 @@ Start from [starter_prop.toml](./examples/starter_prop.toml) and
 
 ### Step 1: Plan Dimensions, Archetype, and Texture Strategy
 
-1. Confirm target map (default: `iron_valley`) and prop name (`snake_case`).
+1. Confirm target map (default: `ironvalley`) and prop name (`snake_case`).
 2. Read the relevant references as needed:
    - [W:ET Aesthetic & Scale Guide](./references/wet-aesthetic-and-scale.md) —
      player/vehicle/doorway dimensions, texel density, silhouette & poly budgets.
@@ -117,7 +117,7 @@ Generate a clean orthographic + 3/4 turnaround reference image saved to
   subagent with that prompt and save the output to `reference.png`:
   ```bash
   python3 .agents/skills/etgold-prop-pipeline/scripts/gen_reference.py \
-    --map iron_valley --prop <prop_name> \
+    --map ironvalley --prop <prop_name> \
     --desc "<WWII W:ET prop description, materials, details>" \
     --size "<L>x<W>x<H>u" --prompt-only
   ```
@@ -125,10 +125,10 @@ Generate a clean orthographic + 3/4 turnaround reference image saved to
   ```bash
   python3 .agents/skills/etgold-prop-pipeline/scripts/gen_reference.py \
     --backend agy \
-    --map iron_valley --prop <prop_name> \
+    --map ironvalley --prop <prop_name> \
     --desc "<WWII W:ET prop description, materials, details>" \
     --size "<L>x<W>x<H>u" \
-    --out maps/iron_valley/props/<prop_name>/reference.png
+    --out maps/ironvalley/props/<prop_name>/reference.png
   ```
   Swap `--backend codex` to run via `codex exec` instead (or `--backend auto` to
   pick whichever CLI is available).

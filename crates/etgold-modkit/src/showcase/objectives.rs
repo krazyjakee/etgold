@@ -6,7 +6,7 @@
 //! `dressing.rs` places the visual stock models that belong to them (supply stands at cabinets,
 //! sandbag cover in front of spawn groups and around strongpoints).
 //!
-//! Rules (see `maps/iron_valley/README.md`):
+//! Rules (see `maps/ironvalley/README.md`):
 //! - Forward spawns sit in 2–3 groups 800–1,200u from their capture point, never inside the
 //!   capture radius, inside the owning region, behind cover (terrain, a building or sandbags
 //!   between the group and the capture point).
@@ -445,7 +445,7 @@ impl Placer<'_> {
             match wall {
                 Some(w) => self.sandbag_wall(*w, face, 3, true),
                 None if !*sheltered => {
-                    tracing::warn!(site = site_id, ?g, "iron_valley: spawn group without cover");
+                    tracing::warn!(site = site_id, ?g, "ironvalley: spawn group without cover");
                 }
                 None => {}
             }
@@ -454,7 +454,7 @@ impl Placer<'_> {
             tracing::warn!(
                 site = site_id,
                 groups = chosen.len(),
-                "iron_valley: fewer than two forward spawn groups fit"
+                "ironvalley: fewer than two forward spawn groups fit"
             );
         }
     }
@@ -620,7 +620,7 @@ fn place_hq(pl: &mut Placer<'_>, team: &'static str, class: &'static str, sign: 
     }
     let placed = pl.plan.spawns.len() - before;
     if placed < 64 {
-        tracing::warn!(team, placed, "iron_valley: HQ has fewer than 64 spawns");
+        tracing::warn!(team, placed, "ironvalley: HQ has fewer than 64 spawns");
     }
 
     // 4. Two MG42s on the highway gate, behind the front sandbag nests.
@@ -801,7 +801,7 @@ pub(super) fn plan(t: &Terrain, outside: &[(Vec2, f32)], extra_obstacles: &[Obb]
         pl.reserve(p, 220.0);
         pl.cabinet_pair(p - face * 260.0, face, "owner", Some("rail_depot"));
     } else {
-        tracing::warn!("iron_valley: no room for the Rail Depot fuel pumps");
+        tracing::warn!("ironvalley: no room for the Rail Depot fuel pumps");
     }
 
     // Compound slots: command posts, MG nests, cabinets.
@@ -846,7 +846,7 @@ pub(super) fn plan(t: &Terrain, outside: &[(Vec2, f32)], extra_obstacles: &[Obb]
                     });
                     pl.reserve(p, 180.0);
                 }
-                None => tracing::warn!(site = site_id, "iron_valley: no room for a command post"),
+                None => tracing::warn!(site = site_id, "ironvalley: no room for a command post"),
             }
         }
         // 1–2 MG42 nests per compound.
@@ -960,7 +960,7 @@ pub(super) fn plan(t: &Terrain, outside: &[(Vec2, f32)], extra_obstacles: &[Obb]
         if let Some((p, yaw)) = pl.verge_pad(road, c, 600.0, 1_300.0) {
             pl.pad("light_car", "owner", Some(region), None, p, yaw);
         } else {
-            tracing::warn!(site = site_id, "iron_valley: no room for a light car pad");
+            tracing::warn!(site = site_id, "ironvalley: no room for a light car pad");
         }
     }
 

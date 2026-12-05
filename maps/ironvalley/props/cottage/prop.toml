@@ -1,0 +1,58 @@
+# ETGold prop manifest for Iron Valley: cottage
+
+[prop]
+map = "ironvalley"
+name = "cottage"
+category = "building"
+solid = true
+has_lod1 = true
+# Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m; above-ground height 315u, plinth sunk to -24u)
+dimensions_et = [432.0, 368.0, 315.0]
+forward_axis = "-Y"
+description = "Authentic WWII 1-storey European stone-and-timber village cottage with sunk dressed-stone plinth, ochre lime-plaster walls, alternating dressed corner quoins, enterable front (-Y) and side (+X) doorways with heavy timber lintels and stone doorsteps, three open windows with timber frames, stone sills and rustic Z-braced plank shutters, timber-framed gable ends, steep 42-degree pitched red clay-tile roof with exposed rafter tails, bargeboards and ridge beam, corbeled stone chimney, and enterable two-room plank-floored interior (partition with doorway, stone hearth and chimney breast) with exposed ceiling joists."
+
+[reference]
+backend = "image-generator"
+file = "reference.png"
+
+[[material]]
+slot = "wall_plaster"
+source = "vfs"
+vfs_path = "textures/egypt_walls_sd/stucco03"
+fallback_srgb = [0.5883, 0.5088, 0.3924]
+roughness = 0.92
+metallic = 0.0
+
+[[material]]
+slot = "stone_trim"
+source = "vfs"
+vfs_path = "textures/castle_wall/castle_c17"
+fallback_srgb = [0.3147, 0.3199, 0.3047]
+roughness = 0.90
+metallic = 0.0
+
+[[material]]
+slot = "roof_clay_tile"
+source = "original"
+name = "iv_clay_roof"
+albedo = "../_shared/textures/clay_roof_albedo.jpg"
+normal = "../_shared/textures/clay_roof_n.jpg"
+license = "CC0-1.0"
+roughness = 0.82
+metallic = 0.0
+
+[[material]]
+slot = "timber_dark"
+source = "vfs"
+vfs_path = "textures/wood/wood_m06a"
+fallback_srgb = [0.1479, 0.101, 0.0719]
+roughness = 0.86
+metallic = 0.0
+
+[[material]]
+slot = "wood_planks"
+source = "vfs"
+vfs_path = "textures/wood/wood_m02"
+fallback_srgb = [0.1927, 0.1549, 0.1237]
+roughness = 0.85
+metallic = 0.0

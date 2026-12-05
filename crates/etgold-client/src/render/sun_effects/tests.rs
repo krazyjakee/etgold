@@ -157,7 +157,7 @@ fn sun_sky_min_distance_scales_past_egw_world_geometry() {
     let egw = crate::render::egw_world::EgwWorldAssets {
         manifest: etgold_bsp::EgwManifest {
             version: etgold_bsp::EGW_FORMAT_VERSION,
-            name: "iron_valley".to_owned(),
+            name: "ironvalley".to_owned(),
             world_mins: [-24_576.0, -24_576.0, -512.0],
             world_maxs: [24_576.0, 24_576.0, 3_584.0],
             navmesh_path: None,
@@ -181,7 +181,7 @@ fn sun_sky_min_distance_scales_past_egw_world_geometry() {
         tiles: Vec::new(),
     };
     let egw_loaded = LoadedMapAssets {
-        map_name: Some("iron_valley".to_owned()),
+        map_name: Some("ironvalley".to_owned()),
         egw: Some(std::sync::Arc::new(egw)),
         ..default()
     };

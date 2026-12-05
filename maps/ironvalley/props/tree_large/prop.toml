@@ -1,0 +1,44 @@
+# ETGold prop manifest for Iron Valley: tree_large
+
+[prop]
+map = "ironvalley"
+name = "tree_large"
+category = "tree"
+solid = true
+has_lod1 = true
+wind_sway = true
+# Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
+dimensions_et = [340.0, 340.0, 540.0]
+forward_axis = "+X"
+description = "Large rounded Central European broadleaf (oak / lime) with a root-flared gnarled trunk, stout primary limbs and a multi-lobed rounded crown of outward-facing alpha-masked leaf cards on six overlapping ellipsoid clusters (never flat-topped); LOD1 keeps the same crown envelope with larger cards around an opaque dark leaf-mass core."
+
+[reference]
+backend = "image-generator"
+file = "reference.png"
+
+# Material slots (100% stock/HD VFS-referenced; zero embedded copyrighted textures)
+[[material]]
+slot = "oak_trunk"
+source = "vfs"
+vfs_path = "models/mapobjects/tree_temperate_sd/trunk_temperate"
+fallback_srgb = [0.1179, 0.0993, 0.0761]
+roughness = 0.92
+metallic = 0.0
+
+[[material]]
+slot = "oak_foliage"
+source = "vfs"
+vfs_path = "models/mapobjects/tree_temperate_sd/leaves_temperate1"
+fallback_srgb = [0.1696, 0.1659, 0.1065]
+roughness = 0.84
+metallic = 0.0
+alpha_mode = "MASK"
+double_sided = true
+
+[[material]]
+slot = "crown_core"
+source = "vfs"
+vfs_path = "textures/temperate_sd/grass_dense1"
+fallback_srgb = [0.123, 0.133, 0.045]
+roughness = 0.95
+metallic = 0.0

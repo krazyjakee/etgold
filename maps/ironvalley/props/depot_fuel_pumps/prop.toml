@@ -1,0 +1,53 @@
+# ETGold prop manifest for Iron Valley: depot_fuel_pumps
+
+[prop]
+map = "ironvalley"
+name = "depot_fuel_pumps"
+category = "objective"
+solid = true
+has_lod1 = true
+dimensions_et = [280.0, 200.0, 124.0]
+forward_axis = "-Y"
+description = "Rail Depot vehicle fuel point (egw_objective destructible, effect vehicle_depot): concrete plinth (x -128..128, y -88..88, top Z=12) carrying a horizontal riveted fuel tank on two saddles (+Y half, top Z=120) and two 1940s fuel pumps with globes and hoses facing -Y, joined by fuel pipes. Origin on the ground at the plinth centre."
+
+[[material]]
+slot = "plinth"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"
+roughness = 0.80
+metallic = 0.0
+
+[[material]]
+slot = "tank"
+source = "vfs"
+vfs_path = "textures/factory_sd/metal_wall1"
+roughness = 0.80
+metallic = 0.0
+
+[[material]]
+slot = "pumps"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m06"
+roughness = 0.80
+metallic = 0.0
+
+[[material]]
+slot = "pipes"
+source = "vfs"
+vfs_path = "textures/metals_sd/detail_b"
+roughness = 0.80
+metallic = 0.0
+
+[[material]]
+slot = "pump_dials"
+source = "vfs"
+vfs_path = "textures/props/controlpanel_c02"
+roughness = 0.80
+metallic = 0.0
+
+[[material]]
+slot = "hoses"
+source = "vfs"
+vfs_path = "textures/props/cable_m01"
+roughness = 0.80
+metallic = 0.0

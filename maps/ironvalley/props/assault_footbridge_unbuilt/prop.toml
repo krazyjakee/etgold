@@ -1,0 +1,46 @@
+# ETGold prop manifest for Iron Valley: assault_footbridge_unbuilt
+
+[prop]
+map = "ironvalley"
+name = "assault_footbridge_unbuilt"
+category = "objective"
+solid = true
+has_lod1 = true
+dimensions_et = [628.0, 124.0, 312.0]
+forward_axis = "+X"
+description = "Unbuilt assault footbridge: the two land-side trestle bents with 70 u deck stubs at both ends, sawn-off pile stubs in the river and a plank stack on the -X stub. Same origin/orientation as assault_footbridge."
+
+[[material]]
+slot = "piles"
+source = "vfs"
+vfs_path = "models/mapobjects/tree_temperate_sd/trunk_temperate"
+roughness = 0.90
+metallic = 0.0
+
+[[material]]
+slot = "deck_planks"
+source = "vfs"
+vfs_path = "textures/wood/wood_m06a"
+roughness = 0.90
+metallic = 0.0
+
+[[material]]
+slot = "beams"
+source = "vfs"
+vfs_path = "textures/wood/wood_m02"
+roughness = 0.90
+metallic = 0.0
+
+[[material]]
+slot = "rails"
+source = "vfs"
+vfs_path = "textures/town_wood/wood_c01"
+roughness = 0.90
+metallic = 0.0
+
+[[material]]
+slot = "ironwork"
+source = "vfs"
+vfs_path = "textures/metals_sd/detail_b"
+roughness = 0.90
+metallic = 0.0

@@ -1,0 +1,48 @@
+# ETGold prop manifest — maps/ironvalley/props/road_signpost/prop.toml
+
+[prop]
+map = "ironvalley"
+name = "road_signpost"
+category = "clutter"
+solid = true
+has_lod1 = true
+# Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
+dimensions_et = [48.0, 16.0, 128.0]
+forward_axis = "+X"
+description = "Weathered WWII Central European wooden crossroads signpost with beveled cut-stone base plinth, stop-chamfered square timber post with pyramidal cap, wrought-iron strap brackets, and two angled pointed directional sign blades."
+
+[reference]
+backend = "image-generator"
+file = "reference.png"
+
+[[material]]
+slot = "timber_post_and_trim"
+source = "vfs"
+vfs_path = "textures/town_wood/wood_c01"
+fallback_srgb = [0.1924, 0.1764, 0.1767]
+roughness = 0.88
+metallic = 0.0
+
+[[material]]
+slot = "sign_plank_boards"
+source = "vfs"
+vfs_path = "textures/wood/wood_m06a"
+fallback_srgb = [0.1479, 0.101, 0.0719]
+roughness = 0.84
+metallic = 0.0
+
+[[material]]
+slot = "stone_base_plinth"
+source = "vfs"
+vfs_path = "textures/castle_wall/castle_c17"
+fallback_srgb = [0.3113, 0.3117, 0.2991]
+roughness = 0.92
+metallic = 0.0
+
+[[material]]
+slot = "iron_brackets"
+source = "vfs"
+vfs_path = "textures/metals_sd/detail_b"
+fallback_srgb = [0.1316, 0.1345, 0.1054]
+roughness = 0.52
+metallic = 0.82

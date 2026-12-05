@@ -1157,7 +1157,7 @@ pub(in crate::showcase) fn furnish_interiors(
             }
         }
     }
-    tracing::info!(pieces = out.len(), "iron_valley furnished interiors");
+    tracing::info!(pieces = out.len(), "ironvalley furnished interiors");
     out
 }
 

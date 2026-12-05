@@ -176,7 +176,7 @@ mod tests {
             client_num: 77,
             challenge: -123_456,
             offset: 5_000_000_000,
-            name: "etmain/iron_valley.pk3".to_owned(),
+            name: "etmain/ironvalley.pk3".to_owned(),
         };
         let bytes = req.encode().unwrap();
         assert!(bytes.len() <= MAX_REQUEST_LEN);

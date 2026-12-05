@@ -556,13 +556,13 @@ fn native_128_client_egw_swarm_mtu_cs_players_ext_and_los_occlusion() {
         "{\n\"classname\" \"team_CTF_redspawn\"\n\"origin\" \"-1200 0 32\"\n\"angle\" \"180\"\n}\n",
         "{\n\"classname\" \"team_CTF_bluespawn\"\n\"origin\" \"1200 0 32\"\n\"angle\" \"0\"\n}\n",
     );
-    write_egw_map(&root, "iron_valley", entities, vec![wall]);
+    write_egw_map(&root, "ironvalley", entities, vec![wall]);
 
     let mut server = DedicatedServer::bind(swarm_server_config(root.clone(), NATIVE_MAX_CLIENTS))
         .expect("bind 128-slot server");
-    let desc = server.map_descriptor("iron_valley");
+    let desc = server.map_descriptor("ironvalley");
     assert!(desc.is_egw_world);
-    server.load_map_from_vfs(&desc).expect("load iron_valley");
+    server.load_map_from_vfs(&desc).expect("load ironvalley");
 
     let mut now = Instant::now();
     let mut level_time_ms = 300;
@@ -678,12 +678,12 @@ fn native_multi_crew_vehicle_combat_over_loopback_udp() {
         "{\n\"classname\" \"vehicle_spawn\"\n\"vehicle_type\" \"tank\"\n\"team\" \"axis\"\n",
         "\"origin\" \"-520 0 16\"\n\"angle\" \"0\"\n\"respawn_time\" \"2\"\n}\n",
     );
-    write_egw_map(&root, "iron_valley", entities, Vec::new());
+    write_egw_map(&root, "ironvalley", entities, Vec::new());
 
     let mut server = DedicatedServer::bind(swarm_server_config(root.clone(), NATIVE_MAX_CLIENTS))
-        .expect("bind iron_valley server");
-    let desc = server.map_descriptor("iron_valley");
-    server.load_map_from_vfs(&desc).expect("load iron_valley");
+        .expect("bind ironvalley server");
+    let desc = server.map_descriptor("ironvalley");
+    server.load_map_from_vfs(&desc).expect("load ironvalley");
 
     let mut now = Instant::now();
     let _ = server.execute_console_command("set g_forcerespawn -1", now);

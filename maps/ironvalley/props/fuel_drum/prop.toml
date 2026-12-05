@@ -1,0 +1,32 @@
+# ETGold prop manifest for ironvalley/fuel_drum
+
+[prop]
+map = "ironvalley"
+name = "fuel_drum"
+category = "military_prop"
+solid = true
+has_lod1 = true
+# Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
+dimensions_et = [26.0, 26.0, 38.0]
+forward_axis = "+X"
+description = "Authentic WWII 55-gallon ribbed steel fuel drum standing upright with rolled chimes, two circumferential rolling hoops, and recessed top lid with bung plug and vent cap."
+
+[reference]
+backend = "image-generator"
+file = "reference.png"
+
+[[material]]
+slot = "drum_body"
+source = "vfs"
+vfs_path = "textures/props/barrel_m01"
+fallback_srgb = [0.2296, 0.2061, 0.134]
+roughness = 0.62
+metallic = 0.45
+
+[[material]]
+slot = "drum_fittings"
+source = "vfs"
+vfs_path = "textures/metals_sd/detail_b"
+fallback_srgb = [0.1316, 0.1345, 0.1054]
+roughness = 0.48
+metallic = 0.80

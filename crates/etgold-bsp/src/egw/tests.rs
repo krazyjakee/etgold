@@ -463,12 +463,12 @@ fn surface_table_round_trips_and_rejects_bad_faces() {
     );
     assert_eq!(EgwSurfaceTable::parse(&text).expect("parse"), table);
     assert_eq!(
-        EgwSurfaceTable::vfs_path("iron_valley"),
-        "maps/iron_valley.egwsurf"
+        EgwSurfaceTable::vfs_path("ironvalley"),
+        "maps/ironvalley.egwsurf"
     );
     assert_eq!(
-        EgwSurfaceTable::vfs_path("maps/iron_valley.egw"),
-        "maps/iron_valley.egwsurf"
+        EgwSurfaceTable::vfs_path("maps/ironvalley.egw"),
+        "maps/ironvalley.egwsurf"
     );
 
     let mut bad = table.clone();
@@ -695,7 +695,7 @@ fn resolves_tile_layer_surface_flags_with_explicit_material_and_fallback_precede
 fn skybox_3d_companion_round_trips_and_rejects_invalid_configs() {
     let sky = EgwSkybox3d {
         version: EGW_SKYBOX_3D_FORMAT_VERSION,
-        model: "models/iron_valley/vista_mountains.glb".to_owned(),
+        model: "models/ironvalley/vista_mountains.glb".to_owned(),
         scale: 0.0625,
         world_origin: [0.0, 0.0, 0.0],
         portal_origin: [128.0, -64.0, 32.0],
@@ -712,12 +712,12 @@ fn skybox_3d_companion_round_trips_and_rejects_invalid_configs() {
     let parsed = EgwSkybox3d::parse(&toml_text).expect("parse .egwsky");
     assert_eq!(parsed, sky);
     assert_eq!(
-        EgwSkybox3d::vfs_path("iron_valley"),
-        "maps/iron_valley.egwsky"
+        EgwSkybox3d::vfs_path("ironvalley"),
+        "maps/ironvalley.egwsky"
     );
     assert_eq!(
-        EgwSkybox3d::vfs_path("maps/iron_valley.egw"),
-        "maps/iron_valley.egwsky"
+        EgwSkybox3d::vfs_path("maps/ironvalley.egw"),
+        "maps/ironvalley.egwsky"
     );
 
     let mut bad = sky.clone();
@@ -769,8 +769,8 @@ fn epv1_probe_grid_round_trips_samples_and_rejects_corrupt_inputs() {
         ],
     };
     assert_eq!(
-        EgwProbeGrid::vfs_path("iron_valley"),
-        "maps/iron_valley/probes.epv1"
+        EgwProbeGrid::vfs_path("ironvalley"),
+        "maps/ironvalley/probes.epv1"
     );
     let encoded = grid.encode_epv1().expect("encode EPV1");
     let decoded = EgwProbeGrid::decode_epv1(&encoded).expect("decode EPV1");

@@ -379,7 +379,7 @@ pub(super) fn place_strongpoints(height: &Grid, road_clear: &Grid) -> Vec<Strong
             tracing::warn!(
                 strongpoint = id,
                 region = region_id,
-                "iron_valley: no flat ground for strongpoint"
+                "ironvalley: no flat ground for strongpoint"
             );
             continue;
         };
@@ -390,7 +390,7 @@ pub(super) fn place_strongpoints(height: &Grid, road_clear: &Grid) -> Vec<Strong
             x = center.x,
             y = center.y,
             region = region_id,
-            "iron_valley strongpoint"
+            "ironvalley strongpoint"
         );
         out.push(Strongpoint {
             id,

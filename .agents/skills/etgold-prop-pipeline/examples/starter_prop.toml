@@ -1,7 +1,7 @@
 # ETGold prop manifest — copy to maps/<map_name>/props/<prop_name>/prop.toml
 
 [prop]
-map = "iron_valley"
+map = "ironvalley"
 name = "example_crate"
 category = "military_prop"     # military_prop | building | fortification | tree | rock | foliage | clutter
 solid = true                   # false only for non-solid bushes/canopy cards
@@ -37,7 +37,7 @@ metallic = 0.85
 # Example original generated texture slot (uncomment only when no stock texture fits):
 # [[material]]
 # slot = "stencil_lid"
-# name = "iron_valley_example_crate_stencil"
+# name = "ironvalley_example_crate_stencil"
 # source = "original"
 # albedo = "textures/stencil_lid_albedo.png"
 # normal = "textures/stencil_lid_n.png"

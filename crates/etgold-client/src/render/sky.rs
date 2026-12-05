@@ -869,7 +869,7 @@ mod egw_sky_extent_tests {
         let egw = Arc::new(EgwWorldAssets {
             manifest: EgwManifest {
                 version: EGW_FORMAT_VERSION,
-                name: "iron_valley".to_owned(),
+                name: "ironvalley".to_owned(),
                 world_mins: [-24_576.0, -24_576.0, -1_024.0],
                 world_maxs: [24_576.0, 24_576.0, 4_096.0],
                 navmesh_path: None,
@@ -893,7 +893,7 @@ mod egw_sky_extent_tests {
             tiles: Vec::new(),
         });
         LoadedMapAssets {
-            map_name: Some("iron_valley".to_owned()),
+            map_name: Some("ironvalley".to_owned()),
             egw: Some(egw),
             ..default()
         }

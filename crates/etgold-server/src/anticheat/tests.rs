@@ -54,7 +54,7 @@ fn seeded_cheating_bot_is_flagged_with_clip_while_honest_player_is_not() {
             Some(12),
         ) {
             flagged_triggered = true;
-            let clip = demo.capture_clip(2, "iron_valley", "suspicion threshold", 1000);
+            let clip = demo.capture_clip(2, "ironvalley", "suspicion threshold", 1000);
             assert!(!clip.frames.is_empty());
             admin.record_flag_with_clip(
                 2,

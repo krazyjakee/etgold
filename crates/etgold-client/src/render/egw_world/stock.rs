@@ -1078,7 +1078,7 @@ mod tests {
             "models/mapobjects/miltary_trim/sandbag1_45.md3"
         ));
         assert!(is_q3_model_path("models/furniture/barrel/barrel_a.MDC"));
-        assert!(!is_q3_model_path("models/iron_valley/house.glb"));
+        assert!(!is_q3_model_path("models/ironvalley/house.glb"));
         assert!(is_q3_material_name("textures/town_wall/town_c38a"));
         assert!(is_q3_material_name(
             "models/mapobjects/tree_temperate_sd/leaves_temperate1"

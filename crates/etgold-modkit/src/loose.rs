@@ -623,7 +623,7 @@ fn compile_builtin_world_if_matching(pack_dir: &Path) -> Option<Result<CompiledW
         return None;
     }
     let compiled = match name {
-        "iron_valley" => crate::showcase::compile_iron_valley(),
+        "ironvalley" => crate::showcase::compile_iron_valley(),
         _ => return None,
     };
     Some(compiled.and_then(|mut world| {

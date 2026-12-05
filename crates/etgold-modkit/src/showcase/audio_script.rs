@@ -7,9 +7,9 @@ use super::scatter::Scattered;
 use super::spawns::CAPTURE_SITES;
 use super::terrain::{HQ_X, RIVER_WATER_Z, Terrain, river_x, site};
 
-pub(super) const SPEAKER_SCRIPT_PATH: &str = "sound/maps/iron_valley.sps";
+pub(super) const SPEAKER_SCRIPT_PATH: &str = "sound/maps/ironvalley.sps";
 
-/// Generates `sound/maps/iron_valley.sps` (standard W:ET `speakerScript`) from the synthesized
+/// Generates `sound/maps/ironvalley.sps` (standard W:ET `speakerScript`) from the synthesized
 /// terrain, river, landmarks, HQs, capture flags, and woodland groves using stock `pak0.pk3`
 /// ambient audio paths only.
 pub(super) fn build_speaker_script(t: &Terrain, scattered: &[Scattered]) -> String {

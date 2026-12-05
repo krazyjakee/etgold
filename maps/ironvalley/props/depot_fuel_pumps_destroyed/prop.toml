@@ -1,0 +1,53 @@
+# ETGold prop manifest for Iron Valley: depot_fuel_pumps_destroyed
+
+[prop]
+map = "ironvalley"
+name = "depot_fuel_pumps_destroyed"
+category = "objective"
+solid = true
+has_lod1 = true
+dimensions_et = [280.0, 200.0, 124.0]
+forward_axis = "-Y"
+description = "Destroyed depot fuel point: cracked plinth, ruptured scorched tank dropped off its west saddle, one pump toppled and one bent, twisted pipes and concrete rubble. Same origin/orientation as depot_fuel_pumps."
+
+[[material]]
+slot = "plinth"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"
+roughness = 0.80
+metallic = 0.0
+
+[[material]]
+slot = "tank"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m03"
+roughness = 0.80
+metallic = 0.0
+
+[[material]]
+slot = "pumps"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m06"
+roughness = 0.80
+metallic = 0.0
+
+[[material]]
+slot = "pipes"
+source = "vfs"
+vfs_path = "textures/metals_sd/detail_b"
+roughness = 0.80
+metallic = 0.0
+
+[[material]]
+slot = "pump_dials"
+source = "vfs"
+vfs_path = "textures/props/controlpanel_c02"
+roughness = 0.80
+metallic = 0.0
+
+[[material]]
+slot = "hoses"
+source = "vfs"
+vfs_path = "textures/props/cable_m01"
+roughness = 0.80
+metallic = 0.0

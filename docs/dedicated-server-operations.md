@@ -114,7 +114,7 @@ ExecStart=/usr/local/bin/etgold-ded \
   --homepath /var/lib/etgold \
   --fs-game legacy \
   +exec native_128.cfg \
-  +map iron_valley
+  +map ironvalley
 KillSignal=SIGTERM
 TimeoutStopSec=15
 Restart=on-failure
@@ -366,5 +366,5 @@ set sv_fingerprintAutoKick 0
 // Legacy client redirect message (<= 256 ASCII chars)
 set sv_etgoldRequiredMessage "This server runs ETGold 128p Iron Valley and needs the free ETGold client. Get it at https://etgold.app"
 
-set sv_mapRotation "iron_valley"
+set sv_mapRotation "ironvalley"
 ```

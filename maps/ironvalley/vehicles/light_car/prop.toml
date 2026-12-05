@@ -1,0 +1,60 @@
+# Iron Valley light car (drivable vehicle model; definition in ../light_car.vehicle.toml).
+# Built by build.py (Blender) into light_car.glb / light_car_lod1.glb, which etgold-modkit packs
+# into ironvalley.pk3 as models/vehicles/light_car_lod0.glb / _lod1.glb. Physics collision comes
+# from the vehicle definition's hull, so the GLBs carry no col_* nodes.
+
+[prop]
+map = "ironvalley"
+name = "light_car"
+category = "vehicle"
+solid = false
+has_lod1 = true
+wind_sway = false
+dimensions_et = [160.0, 74.0, 64.0]
+forward_axis = "+X"
+description = "Open-top 4-seat WWII German field car: slab-sided pressed-steel tub in dunkelgelb with feldgrau spray camouflage, spare wheel on the bonnet, louvred rear deck, folded canvas top, jerry can, bucket seats and rear bench."
+
+[reference]
+backend = "codex"
+file = "reference.png"
+
+[[material]]
+slot = "paint"
+name = "light_car_paint"
+source = "original"
+albedo = "textures/paint_albedo.jpg"
+license = "Original / ETGold"
+
+[[material]]
+slot = "seat"
+name = "light_car_seat"
+source = "original"
+albedo = "textures/seat_albedo.jpg"
+license = "Original / ETGold"
+
+[[material]]
+slot = "kit_olive"
+name = "light_car_olive"
+source = "original"
+albedo = "textures/olive_albedo.jpg"
+license = "Original / ETGold"
+
+[[material]]
+slot = "glass"
+name = "light_car_glass"
+source = "factor"
+
+[[material]]
+slot = "chassis_dark"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m04dg"
+
+[[material]]
+slot = "rubber_black"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "tyres_lamps_louvres_canvas"
+source = "vfs"
+vfs_path = "models/mapobjects/blitz_sd/blitz_sd"

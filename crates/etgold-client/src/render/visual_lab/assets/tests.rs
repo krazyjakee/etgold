@@ -798,7 +798,7 @@ fn egw_world_resolves_worldspawn_sky_and_manifest_sun() {
     set_ibl(&mut app, true);
     let manifest = etgold_bsp::EgwManifest {
         version: etgold_bsp::EGW_FORMAT_VERSION,
-        name: "iron_valley".to_owned(),
+        name: "ironvalley".to_owned(),
         world_mins: [-24_576.0, -24_576.0, -512.0],
         world_maxs: [24_576.0, 24_576.0, 3_584.0],
         navmesh_path: None,
@@ -833,7 +833,7 @@ fn egw_world_resolves_worldspawn_sky_and_manifest_sun() {
     };
     {
         let mut loaded = app.world_mut().resource_mut::<LoadedMapAssets>();
-        loaded.map_name = Some("iron_valley".to_owned());
+        loaded.map_name = Some("ironvalley".to_owned());
         loaded.bsp = Some(Arc::new(bsp));
         loaded.egw = Some(Arc::new(egw));
     }

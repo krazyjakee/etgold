@@ -542,7 +542,7 @@ mod tests {
 
         // Include unrelated configstrings to ensure decoder ignores them cleanly.
         let mut wire_slots: Vec<(u16, &str)> =
-            vec![(0, "\\mapname\\iron_valley"), (64, "models/x")];
+            vec![(0, "\\mapname\\ironvalley"), (64, "models/x")];
         wire_slots.extend(chunks.iter().map(|(i, s)| (*i, s.as_str())));
 
         let decoded = decode_vehicle_def_configstrings(wire_slots).expect("decode configstrings");

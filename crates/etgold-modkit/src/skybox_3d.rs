@@ -42,7 +42,7 @@ pub struct EgwSkybox3dFog {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EgwSkybox3d {
     /// VFS path to a visual-only `.glb` miniature vista mesh (e.g.
-    /// `"models/iron_valley/vista_mountains.glb"`), or empty for a brush-only `sky_camera` room.
+    /// `"models/ironvalley/vista_mountains.glb"`), or empty for a brush-only `sky_camera` room.
     #[serde(default)]
     pub model: String,
     /// Camera parallax ratio (`0.0..=1.0`; `0.0` = rotation-only, `0.0625` = 1:16,
@@ -515,7 +515,7 @@ mod tests {
     #[test]
     fn toml_roundtrip_and_valid_skybox_3d_config() {
         let raw = r#"
-model = "models/iron_valley/vista_mountains.glb"
+model = "models/ironvalley/vista_mountains.glb"
 scale = 0.0625
 world_origin = [1024.0, -512.0, 0.0]
 portal_origin = [0.0, 0.0, 64.0]
@@ -531,7 +531,7 @@ far = 4800.0
         let cfg: WorldSkybox3dConfig = toml::from_str(raw).expect("parse WorldSkybox3dConfig");
         let validated =
             validate_skybox_3d(&cfg, Path::new("pack.toml")).expect("valid skybox_3d config");
-        assert_eq!(validated.model, "models/iron_valley/vista_mountains.glb");
+        assert_eq!(validated.model, "models/ironvalley/vista_mountains.glb");
         assert!((validated.scale - 0.0625).abs() < 1e-6);
         assert_eq!(validated.world_origin, [1024.0, -512.0, 0.0]);
         assert_eq!(validated.portal_origin, [0.0, 0.0, 64.0]);

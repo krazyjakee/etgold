@@ -153,12 +153,12 @@ fn encode_decode_roundtrip_and_queries() {
     assert!(decoded.find_nearest_poly(Vec3::NAN, 64.0).is_none());
 
     // VFS path canonicalization.
-    let p0 = EgwNavMesh::vfs_path("iron_valley");
-    assert_eq!(p0, "maps/iron_valley.egwnav");
-    let p1 = EgwNavMesh::vfs_path("maps/iron_valley.egw");
-    assert_eq!(p1, "maps/iron_valley.egwnav");
-    let p2 = EgwNavMesh::vfs_path("maps/iron_valley.egwnav");
-    assert_eq!(p2, "maps/iron_valley.egwnav");
+    let p0 = EgwNavMesh::vfs_path("ironvalley");
+    assert_eq!(p0, "maps/ironvalley.egwnav");
+    let p1 = EgwNavMesh::vfs_path("maps/ironvalley.egw");
+    assert_eq!(p1, "maps/ironvalley.egwnav");
+    let p2 = EgwNavMesh::vfs_path("maps/ironvalley.egwnav");
+    assert_eq!(p2, "maps/ironvalley.egwnav");
 }
 
 #[test]

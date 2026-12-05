@@ -655,13 +655,13 @@ fn native_server_pushed_immaplist_and_imvotetally_populate_debriefing_map_vote()
     // Native servers push `immaplist` and `imvotetally` proactively on intermission entry
     // without `CS_MODINFO` skill rating or `GT_WOLF_MAPVOTE`.
     db.apply_server_command(&tok(
-        "immaplist 0 iron_valley 0 1 2 desert_outpost 1 0 0 alpine 2 0 0",
+        "immaplist 0 ironvalley 0 1 2 desert_outpost 1 0 0 alpine 2 0 0",
     ));
     db.apply_server_command(&tok("imvotetally 1 3 0 0 1 0"));
 
     assert!(!db.map_vote.multi);
     assert_eq!(db.map_vote.maps.len(), 3);
-    assert_eq!(db.map_vote.maps[0].bsp, "iron_valley");
+    assert_eq!(db.map_vote.maps[0].bsp, "ironvalley");
     assert_eq!(db.map_vote.maps[0].id, 0);
     assert_eq!(db.map_vote.maps[0].last_played, 1);
     assert_eq!(db.map_vote.maps[0].times_played, 2);

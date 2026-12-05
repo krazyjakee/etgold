@@ -1,0 +1,40 @@
+# ETGold prop manifest for maps/ironvalley/props/wooden_fence
+
+[prop]
+map = "ironvalley"
+name = "wooden_fence"
+category = "clutter"
+solid = true
+has_lod1 = true
+# Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
+dimensions_et = [192.0, 16.0, 64.0]
+forward_axis = "+X"
+description = "Modular weathered WWII Central European timber post-and-wire / rustic rail perimeter fence segment (192x16x64u) with 3 rough-hewn chamfered posts, diagonal corner brace strut, top horizontal wooden rail, and 3 taut rusted barbed wire strands with barb knots."
+
+[reference]
+backend = "image-generator"
+file = "reference.png"
+
+[[material]]
+slot = "wood_posts"
+source = "vfs"
+vfs_path = "textures/town_wood/wood_c01"
+fallback_srgb = [0.1924, 0.1764, 0.1767]
+roughness = 0.88
+metallic = 0.0
+
+[[material]]
+slot = "wood_rails"
+source = "vfs"
+vfs_path = "textures/wood/wood_m06a"
+fallback_srgb = [0.1479, 0.1010, 0.0719]
+roughness = 0.86
+metallic = 0.0
+
+[[material]]
+slot = "metal_wire"
+source = "vfs"
+vfs_path = "textures/metals_sd/detail_b"
+fallback_srgb = [0.1316, 0.1345, 0.1054]
+roughness = 0.54
+metallic = 0.82

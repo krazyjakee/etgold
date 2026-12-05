@@ -1,0 +1,41 @@
+# ETGold prop manifest for Iron Valley: hedgerow
+
+[prop]
+map = "ironvalley"
+name = "hedgerow"
+category = "foliage"
+solid = true
+has_lod1 = true
+wind_sway = true
+# Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
+dimensions_et = [512.0, 96.0, 128.0]
+forward_axis = "+X"
+description = "Dense Central European bocage field hedge segment (512 long along local X, tiles end-to-end) with an opaque leafy core that blocks sight, alpha-masked stock leaf cards, a grass skirt and one convex col_grass_hedge box that blocks movement and bullets. Origin on the ground at the segment centre."
+
+[[material]]
+slot = "leafy_core"
+source = "vfs"
+vfs_path = "textures/temperate_sd/grass_dense1"
+fallback_srgb = [0.123, 0.133, 0.045]
+roughness = 0.95
+metallic = 0.0
+
+[[material]]
+slot = "leaf_cards"
+source = "vfs"
+vfs_path = "models/mapobjects/tree_temperate_sd/leaves_temperate2"
+fallback_srgb = [0.0999, 0.1085, 0.0693]
+roughness = 0.88
+metallic = 0.0
+alpha_mode = "MASK"
+double_sided = true
+
+[[material]]
+slot = "grass_skirt"
+source = "vfs"
+vfs_path = "models/foliage/grassfoliage1"
+fallback_srgb = [0.127, 0.133, 0.066]
+roughness = 0.90
+metallic = 0.0
+alpha_mode = "MASK"
+double_sided = true

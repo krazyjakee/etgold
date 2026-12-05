@@ -144,7 +144,7 @@ fn iron_valley_compiles_validates_and_has_required_showcase_elements() {
     let surfaces = compiled
         .extra_files
         .iter()
-        .find(|(p, _)| p == "maps/iron_valley.egwsurf")
+        .find(|(p, _)| p == "maps/ironvalley.egwsurf")
         .map(|(_, b)| {
             EgwSurfaceTable::parse(std::str::from_utf8(b).expect("utf8")).expect("surfaces")
         })
@@ -214,7 +214,7 @@ fn iron_valley_compiles_validates_and_has_required_showcase_elements() {
     for path in &files {
         if path.ends_with(".tga") || path.ends_with(".jpg") {
             assert!(
-                path.starts_with("maps/iron_valley/splat_")
+                path.starts_with("maps/ironvalley/splat_")
                     || *path == COMMAND_MAP_PATH
                     || *path == GRASS_MAP_PATH,
                 "unexpected bundled image {path}"
@@ -234,7 +234,7 @@ fn iron_valley_builds_valid_pk3_archive_in_temp_dir() {
     let _ = fs::remove_dir_all(&out_dir);
 
     let pk3_path = build_iron_valley_showcase_pk3(&out_dir).expect("build showcase pk3");
-    assert_eq!(pk3_path, out_dir.join("iron_valley.pk3"));
+    assert_eq!(pk3_path, out_dir.join("ironvalley.pk3"));
     assert!(pk3_path.is_file());
 
     let file = fs::File::open(&pk3_path).expect("open pk3");
@@ -249,21 +249,21 @@ fn iron_valley_builds_valid_pk3_archive_in_temp_dir() {
         entries.insert(name, buf);
     }
 
-    assert!(entries.contains_key("maps/iron_valley.egw"));
-    assert!(entries.contains_key("scripts/iron_valley.arena"));
+    assert!(entries.contains_key("maps/ironvalley.egw"));
+    assert!(entries.contains_key("scripts/ironvalley.arena"));
     assert!(entries.contains_key(COMMAND_MAP_PATH));
     for tile_idx in 0..16 {
-        assert!(entries.contains_key(&format!("maps/iron_valley/tile_{tile_idx}.ehf")));
-        assert!(entries.contains_key(&format!("maps/iron_valley/splat_{tile_idx}.tga")));
+        assert!(entries.contains_key(&format!("maps/ironvalley/tile_{tile_idx}.ehf")));
+        assert!(entries.contains_key(&format!("maps/ironvalley/splat_{tile_idx}.tga")));
     }
-    assert!(entries.contains_key("models/iron_valley/house.glb"));
-    assert!(entries.contains_key("models/iron_valley/tree_tall_lod1.glb"));
-    assert!(entries.contains_key("maps/iron_valley.egwsurf"));
+    assert!(entries.contains_key("models/ironvalley/house.glb"));
+    assert!(entries.contains_key("models/ironvalley/tree_tall_lod1.glb"));
+    assert!(entries.contains_key("maps/ironvalley.egwsurf"));
     assert!(!entries.keys().any(|k| k.starts_with("textures/")));
     assert!(entries.contains_key("models/vehicles/tank_lod0.glb"));
     assert!(entries.contains_key("models/vehicles/transport_truck_lod0.glb"));
 
-    let egw_text = std::str::from_utf8(&entries["maps/iron_valley.egw"]).expect("utf8 egw");
+    let egw_text = std::str::from_utf8(&entries["maps/ironvalley.egw"]).expect("utf8 egw");
     let parsed = EgwManifest::parse(egw_text).expect("valid egw inside pk3");
     assert_eq!(parsed.territories.len(), 9);
     assert_eq!(parsed.territory_links.len(), 12);

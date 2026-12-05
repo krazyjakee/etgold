@@ -44,17 +44,17 @@ fn builtin_world_dirs_compile_to_a_named_pk3_and_others_are_left_to_packs() {
         "etgold-modkit-builtin-world-{}",
         std::process::id()
     ));
-    let report = build_builtin_world(Path::new("maps/iron_valley"), &out)
-        .expect("iron_valley is built in")
+    let report = build_builtin_world(Path::new("maps/ironvalley"), &out)
+        .expect("ironvalley is built in")
         .expect("compiles");
-    assert_eq!(report.pk3, out.join("iron_valley.pk3"));
+    assert_eq!(report.pk3, out.join("ironvalley.pk3"));
     assert!(report.pk3.is_file());
-    assert!(report.entries.iter().any(|e| e == "maps/iron_valley.egw"));
+    assert!(report.entries.iter().any(|e| e == "maps/ironvalley.egw"));
     assert!(
         report
             .entries
             .iter()
-            .any(|e| e == "scripts/iron_valley.arena")
+            .any(|e| e == "scripts/ironvalley.arena")
     );
     assert!(
         report

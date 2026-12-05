@@ -654,18 +654,18 @@ servers fight over the 7-region core.
 
 ### Iron Valley `light_car`
 
-`maps/iron_valley/vehicles/light_car.vehicle.toml` is a fast, lightly armoured, open-top field car
+`maps/ironvalley/vehicles/light_car.vehicle.toml` is a fast, lightly armoured, open-top field car
 with four seats: driver, front passenger, a rear passenger who can fire their own weapon, and a
 second rear passenger. Its top speed is 672 u/s (1.6× the truck), with quick acceleration and
 220 HP. Damage multipliers are bullet ×0.2, explosive ×0.5 and anti-tank ×1.0, so one Panzerfaust
-or 2–3 grenades destroy it. `etgold-modkit build maps/iron_valley` packages the TOML (it prefers
+or 2–3 grenades destroy it. `etgold-modkit build maps/ironvalley` packages the TOML (it prefers
 the map directory copy over the embedded one) and the Blender-authored model as
 `models/vehicles/light_car_lod0.glb` / `light_car_lod1.glb`, read from
-`maps/iron_valley/vehicles/light_car/light_car.glb` / `light_car_lod1.glb`.
+`maps/ironvalley/vehicles/light_car/light_car.glb` / `light_car_lod1.glb`.
 
 The model follows the prop pipeline (`.agents/skills/etgold-prop-pipeline`): `reference.png`
 concept art, `build.py` (run with `blender --background --python
-maps/iron_valley/vehicles/light_car/build.py -- --preview-manifest <textures.json>`), and
+maps/ironvalley/vehicles/light_car/build.py -- --preview-manifest <textures.json>`), and
 `make_textures.py` for its three original textures (camouflage paint, seat leatherette, olive kit
 paint). Other materials reference stock W:ET textures by VFS path. Vehicle `.glb` rules: one
 `hull` node; each `wheel_*` node carries only its wheel, with every primitive's bounding box
@@ -748,9 +748,9 @@ its own keys.
 "satchel" "0"
 "radius" "160"
 "build_time_ms" "15000"
-"model_built" "models/iron_valley/radar_dish_large.glb"
+"model_built" "models/ironvalley/radar_dish_large.glb"
 "model_unbuilt" ""
-"model_destroyed" "models/iron_valley/radar_dish_large_destroyed.glb"
+"model_destroyed" "models/ironvalley/radar_dish_large_destroyed.glb"
 "solid_boxes" "-96 -96 0 96 96 256;-32 -32 256 32 32 384"
 "effect" "radar_intel"
 }
@@ -904,7 +904,7 @@ patterns that any map can copy:
   code from the bridge size, using stock shader names as glTF material names. While the span is
   down, vehicles must find another way across and infantry can still swim.
 - **Engineer assault footbridge.** On a two-sided beach exit, a `kind "constructible"`
-  objective places a 600-unit timber span (`models/iron_valley/assault_footbridge.glb`, walking
+  objective places a 600-unit timber span (`models/ironvalley/assault_footbridge.glb`, walking
   surface 72 units above its origin). Permanent stone jetties (world brushes) carry the path from
   each beach out to the ends of the span, so the objective only has to cover the deepest water.
 
@@ -968,7 +968,7 @@ enterable model without hand-written layout tables:
 - Stair hulls keep a 72-unit landing clear.
 - Known lanes stay clear: the barn drive-through and the mill's door lane, shaft and pit wheel.
 
-Furniture comes from generated `models/iron_valley/cmp_*.glb` models (tables, beds, wardrobes,
+Furniture comes from generated `models/ironvalley/cmp_*.glb` models (tables, beds, wardrobes,
 dressers, bookshelves, stoves, benches, pews, altar, workbenches and racks). They are built from
 boxes textured with stock W:ET shaders referenced by name, with `col_*` hulls. Stock pak0 chairs,
 lamps, vases, baskets and books are referenced by path; their bounds are hard-coded in

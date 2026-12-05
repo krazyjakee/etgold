@@ -94,7 +94,7 @@ def run_cli_generation(backend: str, prompt: str, out_path: Path) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate W:ET prop turnaround reference image")
-    parser.add_argument("--map", required=True, dest="map_name", help="Owning map name (e.g. iron_valley)")
+    parser.add_argument("--map", required=True, dest="map_name", help="Owning map name (e.g. ironvalley)")
     parser.add_argument("--prop", required=True, dest="prop_name", help="Prop stem (snake_case)")
     parser.add_argument("--desc", required=True, help="Concise visual description of the prop")
     parser.add_argument("--size", help="Dimensions in id units (e.g. 64x48x40u)")

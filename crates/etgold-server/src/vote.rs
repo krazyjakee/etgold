@@ -862,7 +862,7 @@ mod tests {
     #[test]
     fn callvote_map_passes_on_majority_and_rejects_unknown_or_traversal_maps() {
         let mut mgr = CallVoteManager::default();
-        let mut bridge = MockBridge::new(&["maps/iron_valley.bsp", "maps/oasis.bsp"]);
+        let mut bridge = MockBridge::new(&["maps/ironvalley.bsp", "maps/oasis.bsp"]);
 
         // Traversal attempt is rejected.
         bridge.set_cmd(&["callvote", "map", "../secret"]);
@@ -876,7 +876,7 @@ mod tests {
         assert!(bridge.console_cmds.is_empty());
 
         // Valid map starts a vote; with 2 players, 1 yes is not yet a majority.
-        bridge.set_cmd(&["callvote", "map", "iron_valley"]);
+        bridge.set_cmd(&["callvote", "map", "ironvalley"]);
         assert!(mgr.handle_client_command(0, 2, 1000, &mut bridge));
         assert_eq!(
             bridge.configstrings.get(&CS_VOTE_TIME).map(String::as_str),
@@ -887,7 +887,7 @@ mod tests {
                 .configstrings
                 .get(&CS_VOTE_STRING)
                 .map(String::as_str),
-            Some("Change map to iron_valley")
+            Some("Change map to ironvalley")
         );
         assert_eq!(
             bridge.configstrings.get(&CS_VOTE_YES).map(String::as_str),
@@ -895,10 +895,10 @@ mod tests {
         );
         assert!(bridge.console_cmds.is_empty());
 
-        // Second player votes yes -> majority passes and queues `map iron_valley`.
+        // Second player votes yes -> majority passes and queues `map ironvalley`.
         bridge.set_cmd(&["vote", "yes"]);
         assert!(mgr.handle_client_command(1, 2, 1500, &mut bridge));
-        assert_eq!(bridge.console_cmds, vec!["map iron_valley".to_owned()]);
+        assert_eq!(bridge.console_cmds, vec!["map ironvalley".to_owned()]);
         assert!(!bridge.configstrings.contains_key(&CS_VOTE_TIME));
     }
 
@@ -1084,12 +1084,12 @@ mod tests {
     #[test]
     fn vote_allow_cvars_block_disabled_callvotes() {
         let mut mgr = CallVoteManager::default();
-        let mut bridge = MockBridge::new(&["maps/iron_valley.bsp"]);
+        let mut bridge = MockBridge::new(&["maps/ironvalley.bsp"]);
         bridge.set_userinfo(5, "\\name\\Target");
         mgr.init_native_vote_cvars(&mut bridge);
 
         bridge.cvar_set("vote_allow_map", "0");
-        bridge.set_cmd(&["callvote", "map", "iron_valley"]);
+        bridge.set_cmd(&["callvote", "map", "ironvalley"]);
         assert!(mgr.handle_client_command(0, 2, 1000, &mut bridge));
         assert!(!mgr.is_active());
 

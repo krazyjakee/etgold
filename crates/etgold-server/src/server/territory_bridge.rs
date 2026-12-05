@@ -39,7 +39,7 @@ impl super::DedicatedServer {
         if manifest.territories.is_empty() {
             return;
         }
-        // `.egw` maps that author `[[territory]]` regions (such as `iron_valley`) default to
+        // `.egw` maps that author `[[territory]]` regions (such as `ironvalley`) default to
         // Territory mode when voted in from Classic gametypes (e.g. Objective `2`), while still
         // honoring explicit Territory / Frontline / Conquest `g_gametype` settings (`7..=9`).
         let mode = TerritoryMode::from_gametype(self.state.config.gametype)
