@@ -717,7 +717,6 @@ impl NativeVehicleGameHost {
                             let cmd_yaw = i32::from(cmd.angles[1] as i16);
                             let rebased = i32::from(clamped_short.wrapping_sub(cmd_yaw) as i16);
                             let snapped_yaw = short2angle(clamped_short as i16);
-                            aim_angles.y = snapped_yaw;
                             if let Some(p) = self.players.get_mut(&client_num) {
                                 p.wire_ps.delta_angles[1] = rebased;
                                 p.pm_ps.delta_angles.y = short2angle(rebased as i16);
