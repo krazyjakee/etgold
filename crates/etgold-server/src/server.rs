@@ -38,8 +38,7 @@ use crate::bots::BotRuntime;
 use crate::challenge::ChallengeTable;
 use crate::client::ClientSlotState;
 use crate::config::{
-    MapDescriptor, NATIVE_MAX_CLIENTS, ServerConfig, check_mixed_map_rotation,
-    validate_etgold_required_message,
+    MapDescriptor, NATIVE_MAX_CLIENTS, NATIVE_MAX_GENTITIES, ServerConfig, check_mixed_map_rotation,
 };
 use crate::error::ServerError;
 use crate::fingerprint::{
@@ -239,32 +238,15 @@ impl DedicatedServer {
         };
         let mut vfs = Vfs::mount(vfs_cfg)?;
 
-        // Rotation entries that ship as ETGold World maps are Native whatever the operator wrote.
-        for map in &mut config.map_rotation {
-            if vfs.exists_discoverable(&format!("maps/{}.egw", map.name)) {
-                map.is_egw_world = true;
-            }
-        }
-
-        let mut startup_warnings = Vec::new();
-        let (mut effective_etgold_message, msg_warn) = config.resolved_etgold_required_message();
-        if let Some(warning) = msg_warn {
-            tracing::warn!("{warning}");
-            startup_warnings.push(warning);
-        }
-        if let Some(rot_warn) = check_mixed_map_rotation(&config.map_rotation) {
-            tracing::warn!("{rot_warn}");
-            startup_warnings.push(rot_warn);
-        }
-
         let mut cvars = CvarRegistry::new();
-        register_server_cvars(&mut cvars, &config, &effective_etgold_message);
+        register_server_cvars(&mut cvars, &config, crate::config::DEFAULT_ETGOLD_REQUIRED_MESSAGE);
         let mut bot_runtime = BotRuntime::new();
         bot_runtime.register_cvars(&mut cvars);
 
         // Apply all CLI `+set*` cvars into `CvarRegistry` before `GAME_INIT` and sync `ServerConfig`
         // so arbitrary mod cvars and engine settings take effect immediately.
         let initial_cvars = config.initial_cvars.clone();
+        let mut rotation_set_by_initial_cvars = false;
         for (name, value, raw_flags) in &initial_cvars {
             let extra_flags = CvarFlags::from_bits_truncate(*raw_flags);
             let _ = cvars.force_set(name, value);
@@ -274,14 +256,36 @@ impl DedicatedServer {
             let _ = sync_server_config_cvar(&mut config, name, value);
             if name.eq_ignore_ascii_case("sv_cheats") {
                 cvars.set_cheats_enabled(value.trim() != "0");
-            } else if name.eq_ignore_ascii_case("sv_etgoldRequiredMessage") {
-                let (msg, warn) = validate_etgold_required_message(Some(value));
-                if let Some(w) = warn {
-                    tracing::warn!("{w}");
-                    startup_warnings.push(w);
-                }
-                effective_etgold_message = msg;
+            } else if name.eq_ignore_ascii_case("sv_mapRotation") {
+                rotation_set_by_initial_cvars = true;
             }
+        }
+        if rotation_set_by_initial_cvars {
+            let names: Vec<String> = config.map_rotation.iter().map(|m| m.name.clone()).collect();
+            config.map_rotation = names
+                .into_iter()
+                .map(|name| config.descriptor_for_map(name, false, false))
+                .collect();
+        }
+
+        // Rotation entries that ship as ETGold World maps are Native whatever the operator wrote.
+        for map in &mut config.map_rotation {
+            if vfs.exists_discoverable(&format!("maps/{}.egw", map.name)) {
+                map.is_egw_world = true;
+                map.max_entities = map.max_entities.max(NATIVE_MAX_GENTITIES);
+            }
+        }
+
+        let mut startup_warnings = Vec::new();
+        let (effective_etgold_message, msg_warn) = config.resolved_etgold_required_message();
+        if let Some(warning) = msg_warn {
+            tracing::warn!("{warning}");
+            startup_warnings.push(warning);
+        }
+        let _ = cvars.force_set("sv_etgoldRequiredMessage", &effective_etgold_message);
+        if let Some(rot_warn) = check_mixed_map_rotation(&config.map_rotation) {
+            tracing::warn!("{rot_warn}");
+            startup_warnings.push(rot_warn);
         }
         bot_runtime.sync_from_cvars(&cvars);
         let _ = cvars.force_set(

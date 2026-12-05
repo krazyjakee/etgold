@@ -3826,3 +3826,108 @@ steerable_wheel_nodes = ["wheel_fl", "wheel_fr"]
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn default_etgold_client_userinfo_connects_to_native_server() {
+    let mut cfg = test_server_config();
+    cfg.max_clients = 128;
+    let mut server = DedicatedServer::bind(cfg).expect("bind server");
+    let native_desc = MapDescriptor::native_world("iron_valley");
+    server
+        .load_map_with_world(&native_desc, Box::new(IbspCollisionWorld::empty()))
+        .expect("load native map");
+    assert_eq!(server.mode(), EtGoldServerMode::Native);
+
+    // Build client config through the exact `sync_userinfo_cvars` -> `NetClientConfig::from_cvars`
+    // path used by `etgold-client` without manually injecting capability bits (#50, #51, #58).
+    let mut client_cvars = CvarRegistry::new();
+    etgold_net::sync_userinfo_cvars(&mut client_cvars);
+    let client_cfg = NetClientConfig::from_cvars(&client_cvars);
+    let mut client = NetClient::bind_ephemeral(client_cfg).expect("bind client");
+    client.connect(server.local_addr()).expect("connect");
+
+    let mut now = Instant::now();
+    for _ in 0..25 {
+        now += Duration::from_millis(50);
+        server.tick(50, now).expect("server tick");
+        let _ = client.poll();
+        if client.state() >= ConnectionState::Primed {
+            break;
+        }
+    }
+
+    assert!(
+        client.state() >= ConnectionState::Primed,
+        "default etgold-client userinfo should be admitted on Native server, got {:?}",
+        client.state()
+    );
+    assert_eq!(server.active_client_count(), 1);
+    assert_eq!(
+        server.state.clients[0].as_ref().unwrap().profile,
+        ProtocolProfile::EtGoldNative
+    );
+}
+
+#[test]
+fn initial_cvars_deduplicate_required_message_warning_and_preserve_egw_rotation() {
+    let root = std::env::temp_dir().join(format!(
+        "etgold-server-initial-cvars-gating-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let maps_dir = root.join("etmain/maps");
+    fs::create_dir_all(&maps_dir).unwrap();
+    fs::write(maps_dir.join("iron_valley.egw"), b"egw_version 1\n").unwrap();
+
+    let mut cfg = test_server_config();
+    cfg.fs_basepath = root.clone();
+    cfg.fs_homepath = root.clone();
+    cfg.etgold_required_message_override = Some("bad \u{2014} em-dash".to_owned());
+    cfg.set_initial_cvar("sv_etgoldRequiredMessage", "bad \u{2014} em-dash", 0);
+    cfg.map_rotation = vec![
+        MapDescriptor::classic("iron_valley"),
+        MapDescriptor::classic("oasis"),
+    ];
+    cfg.set_initial_cvar("sv_mapRotation", "iron_valley oasis", 0);
+
+    let mut server = DedicatedServer::bind(cfg).expect("bind");
+    assert_eq!(
+        server.etgold_required_message(),
+        DEFAULT_ETGOLD_REQUIRED_MESSAGE
+    );
+    assert_eq!(
+        server.cvars().get_str("sv_etgoldRequiredMessage"),
+        Some(DEFAULT_ETGOLD_REQUIRED_MESSAGE)
+    );
+    assert_eq!(server.mode(), EtGoldServerMode::Native);
+    assert_eq!(server.startup_warnings().len(), 2);
+
+    // Runtime overrides also validate, reset rejected cvar text to default, and detect `.egw`
+    // maps in `sv_mapRotation` (e.g. when configured via `+exec server.cfg`).
+    let now = Instant::now();
+    let _ = server.execute_console_command(
+        "set sv_etgoldRequiredMessage \"still \u{2014} invalid\"",
+        now,
+    );
+    assert_eq!(
+        server.etgold_required_message(),
+        DEFAULT_ETGOLD_REQUIRED_MESSAGE
+    );
+    assert_eq!(
+        server.cvars().get_str("sv_etgoldRequiredMessage"),
+        Some(DEFAULT_ETGOLD_REQUIRED_MESSAGE)
+    );
+
+    let _ = server.execute_console_command("set sv_mapRotation \"oasis iron_valley\"", now);
+    assert_eq!(server.state.config.map_rotation.len(), 2);
+    assert_eq!(
+        server.state.config.map_rotation[0].required_mode(),
+        EtGoldServerMode::Classic
+    );
+    assert_eq!(
+        server.state.config.map_rotation[1].required_mode(),
+        EtGoldServerMode::Native
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
