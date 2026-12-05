@@ -30,6 +30,8 @@ use super::world_effects::is_fall_damage_event;
 
 /// `DEAD_BODYHEIGHT_BBOX`: `player_die` sets `ps.maxs[2]` to this for the `PM_DEAD` box.
 const DEAD_BODYHEIGHT_BBOX: f32 = 0.0;
+/// `statIndex_t::STAT_DEAD_YAW`.
+const STAT_DEAD_YAW: usize = 2;
 
 impl NativeVehicleGameHost {
     pub(super) fn pick_spawn_for(&self, client_num: i32, team: EntityTeam) -> (Vec3, f32) {
@@ -154,12 +156,22 @@ impl NativeVehicleGameHost {
             // limbo players then respawn with their team's reinforcement wave.
             p.pm_ps.pm_flags.remove(PmFlags::LIMBO);
             p.wire_ps.pm_flags &= !(PmFlags::LIMBO.bits() as i32);
+            let dead_yaw = angle2short(p.wire_ps.viewangles.y);
+            p.pm_ps.stats[STAT_DEAD_YAW] = i32::from(dead_yaw);
+            p.wire_ps.stats[STAT_DEAD_YAW] = dead_yaw;
+            p.pm_ps.viewlocked = 0;
+            p.wire_ps.viewlocked = 0;
+            p.wire_ps.viewlocked_ent_num = 0;
             p.wire_ps.powerups[PW_INVULNERABLE] = 0;
             p.died_at_ms = level_time;
             // `player_die`: `respawnTime = level.timeCurrent + 800` (tap-out lock).
             p.respawn_at_ms = level_time.saturating_add(DEATH_RESPAWN_LOCK_MS);
             // `player_die`: `ANIM_ET_DEATH`.
             anim::animate_death(self.player_anims.as_deref(), p);
+            if let Some(f) = self.round.follow.get_mut(&client_num) {
+                f.medic_lock_target = None;
+                f.medic_lock_seen_ms = 0;
+            }
             self.pending_territory_events
                 .push(format!("player_died:{client_num}"));
         }

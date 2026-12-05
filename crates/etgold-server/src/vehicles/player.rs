@@ -608,6 +608,9 @@ impl NativePlayer {
         self.wire_ps.team_num = i32::from(self.team.wire_id());
         self.wire_ps.persistant[PERS_TEAM] = i16::from(self.team.wire_id());
         self.last_aim_angles = angles;
+        self.pm_ps.viewlocked = 0;
+        self.wire_ps.viewlocked = 0;
+        self.wire_ps.viewlocked_ent_num = 0;
         encode_player_vehicle_seat(&mut self.wire_ps, None);
         self.reset_spawn_vitals();
         self.apply_spawn_loadout();
@@ -671,6 +674,9 @@ impl NativePlayer {
         self.wire_ps.speed = 640;
         self.wire_ps.team_num = TEAM_SPECTATOR;
         self.wire_ps.persistant[PERS_TEAM] = TEAM_SPECTATOR as i16;
+        self.pm_ps.viewlocked = 0;
+        self.wire_ps.viewlocked = 0;
+        self.wire_ps.viewlocked_ent_num = 0;
         encode_player_vehicle_seat(&mut self.wire_ps, None);
         // Spectators report nominal 100 wire health (`ClientSpawn`), while `self.health == 0`
         // keeps them excluded from damage, spawn-pad, and resupply checks.

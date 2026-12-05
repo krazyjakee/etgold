@@ -37,6 +37,15 @@ const VIEWLOCK_NONE: i32 = 0;
 const VIEWLOCK_MEDIC: i32 = 7;
 /// `WolfFindMedic` search range.
 const MEDIC_LOCK_RANGE: f32 = 1_024.0;
+/// Release range for an already-locked medic so hovering near [`MEDIC_LOCK_RANGE`] never toggles
+/// `VIEWLOCK_MEDIC` on and off.
+const MEDIC_LOCK_RELEASE_RANGE: f32 = MEDIC_LOCK_RANGE + 96.0;
+/// Another medic must be at least this much closer than the locked medic before switching targets,
+/// preventing 180° ping-pong between two similarly distant medics.
+const MEDIC_SWITCH_HYSTERESIS: f32 = 96.0;
+/// Grace window (ms) to hold an existing medic lock across brief LOS occlusions (terrain crests,
+/// trees, fences, crouching) before releasing back to `STAT_DEAD_YAW`.
+const MEDIC_LOS_GRACE_MS: i32 = 600;
 /// `EF_READY`.
 const EF_READY: i32 = 0x0000_0008;
 /// `EF_VOTED`.
@@ -70,6 +79,10 @@ pub(in crate::vehicles) struct FollowState {
     pub limbo_started: bool,
     /// `client->oldbuttons`.
     pub old_buttons: u8,
+    /// Currently locked medic (`VIEWLOCK_MEDIC`) for hysteresis while downed.
+    pub medic_lock_target: Option<i32>,
+    /// Server time (`level_time`) when [`Self::medic_lock_target`] last had clear LOS.
+    pub medic_lock_seen_ms: i32,
 }
 
 fn in_limbo(p: &NativePlayer) -> bool {
@@ -453,6 +466,8 @@ impl NativeVehicleGameHost {
         let f = self.round.follow.entry(client).or_default();
         f.limbo_started = true;
         f.target = same;
+        f.medic_lock_target = None;
+        f.medic_lock_seen_ms = 0;
         if let Some(u) = same {
             f.cursor = u;
             return;
@@ -461,30 +476,30 @@ impl NativeVehicleGameHost {
         self.follow_cycle(client, 1, false, true);
     }
 
-    /// g_active.c:WolfFindMedic: lock a wounded player's view onto the nearest living teammate
-    /// medic within 1024 units whose eye is in sight (`CONTENTS_SOLID`, `fraction >= 0.95`).
-    fn find_medic(&mut self, client: i32, world: &dyn CollisionWorld) {
-        let Some(me) = self.players.get(&client) else {
+    /// g_active.c:WolfFindMedic: lock a wounded player's view onto the nearest living unseated
+    /// teammate medic within 1024 units whose eye is in sight (`CONTENTS_SOLID`,
+    /// `fraction >= 0.95`), with target-switch, range, and brief LOS-occlusion hysteresis so
+    /// uneven terrain or moving medics do not repeatedly flip the death camera 180°.
+    fn find_medic(&mut self, client: i32, now: i32, world: &dyn CollisionWorld) {
+        let Some((my_team, start)) = self
+            .players
+            .get(&client)
+            .map(|me| (me.team, me.wire_ps.origin + Vec3::Z * me.wire_ps.viewheight as f32))
+        else {
             return;
         };
-        let start = me.wire_ps.origin + Vec3::Z * me.wire_ps.viewheight as f32;
-        let mut best: Option<(i32, f32)> = None;
-        for (&cid, p) in &self.players {
-            if cid == client
-                || p.spectator
-                || p.team != me.team
-                || p.health <= 0
-                || matches!(p.pm_ps.pm_type, PmType::Dead)
-                || p.pm_ps.pm_flags.contains(PmFlags::LIMBO)
-                || p.player_class != PC_MEDIC
-            {
-                continue;
-            }
-            let end = p.wire_ps.origin + Vec3::Z * p.wire_ps.viewheight as f32;
-            let dist = start.distance(end);
-            if dist >= best.map_or(MEDIC_LOCK_RANGE, |(_, d)| d) {
-                continue;
-            }
+
+        let is_eligible = |cid: i32, p: &NativePlayer| -> bool {
+            cid != client
+                && !p.spectator
+                && p.team == my_team
+                && p.health > 0
+                && !matches!(p.pm_ps.pm_type, PmType::Dead)
+                && !p.pm_ps.pm_flags.contains(PmFlags::LIMBO)
+                && p.player_class == PC_MEDIC
+                && p.seat.is_none()
+        };
+        let has_los = |end: Vec3| -> bool {
             let tr = world.trace_world_and_entities(
                 start,
                 end,
@@ -494,11 +509,74 @@ impl NativeVehicleGameHost {
                 CONTENTS_SOLID,
                 false,
             );
-            if tr.fraction >= 0.95 {
-                best = Some((cid, dist));
+            tr.fraction >= 0.95
+        };
+
+        let (prev_target, prev_seen_ms) = self
+            .round
+            .follow
+            .get(&client)
+            .map_or((None, 0), |f| (f.medic_lock_target, f.medic_lock_seen_ms));
+        let prev_state = prev_target.and_then(|prev_cid| {
+            let p = self.players.get(&prev_cid)?;
+            if !is_eligible(prev_cid, p) {
+                return None;
+            }
+            let end = p.wire_ps.origin + Vec3::Z * p.wire_ps.viewheight as f32;
+            let dist = start.distance(end);
+            (dist < MEDIC_LOCK_RELEASE_RANGE).then(|| (prev_cid, dist, has_los(end)))
+        });
+
+        let mut other_visible: Option<(i32, f32)> = None;
+        for (&cid, p) in &self.players {
+            if Some(cid) == prev_target || !is_eligible(cid, p) {
+                continue;
+            }
+            let end = p.wire_ps.origin + Vec3::Z * p.wire_ps.viewheight as f32;
+            let dist = start.distance(end);
+            let better = match other_visible {
+                None => dist < MEDIC_LOCK_RANGE,
+                Some((best_cid, best_dist)) => {
+                    dist < best_dist || (dist == best_dist && cid < best_cid)
+                }
+            };
+            if !better {
+                continue;
+            }
+            if has_los(end) {
+                other_visible = Some((cid, dist));
             }
         }
-        let (lock, ent) = best.map_or((VIEWLOCK_NONE, 0), |(medic, _)| (VIEWLOCK_MEDIC, medic));
+
+        let (chosen, seen_ms) = match prev_state {
+            Some((prev_cid, prev_dist, true)) => match other_visible {
+                Some((other_cid, other_dist))
+                    if other_dist + MEDIC_SWITCH_HYSTERESIS < prev_dist =>
+                {
+                    (Some(other_cid), now)
+                }
+                _ => (Some(prev_cid), now),
+            },
+            Some((prev_cid, _, false)) => {
+                if let Some((other_cid, _)) = other_visible {
+                    (Some(other_cid), now)
+                } else {
+                    let elapsed = now.saturating_sub(prev_seen_ms);
+                    if (0..MEDIC_LOS_GRACE_MS).contains(&elapsed) {
+                        (Some(prev_cid), prev_seen_ms)
+                    } else {
+                        (None, 0)
+                    }
+                }
+            }
+            None => other_visible.map_or((None, 0), |(cid, _)| (Some(cid), now)),
+        };
+
+        let f = self.round.follow.entry(client).or_default();
+        f.medic_lock_target = chosen;
+        f.medic_lock_seen_ms = seen_ms;
+
+        let (lock, ent) = chosen.map_or((VIEWLOCK_NONE, 0), |medic| (VIEWLOCK_MEDIC, medic));
         if let Some(me) = self.players.get_mut(&client) {
             me.wire_ps.viewlocked = lock;
             me.wire_ps.viewlocked_ent_num = ent;
@@ -509,7 +587,7 @@ impl NativeVehicleGameHost {
     /// `WolfFindMedic` for the wounded). A spectator whose target left the teams or went to
     /// limbo moves on to the next player (free flight when nobody is left); a limbo player
     /// re-picks a teammate (`ClientBegin` -> `limbo`).
-    pub(super) fn follow_end_frame(&mut self, world: &dyn CollisionWorld) {
+    pub(super) fn follow_end_frame(&mut self, now: i32, world: &dyn CollisionWorld) {
         let mut ids: Vec<i32> = self.players.keys().copied().collect();
         ids.sort_unstable();
         for cid in ids {
@@ -523,9 +601,18 @@ impl NativeVehicleGameHost {
                 if let Some(f) = self.round.follow.get_mut(&cid) {
                     f.target = None;
                     f.limbo_started = false;
+                    if !wounded {
+                        f.medic_lock_target = None;
+                        f.medic_lock_seen_ms = 0;
+                    }
                 }
                 if wounded {
-                    self.find_medic(cid, world);
+                    self.find_medic(cid, now, world);
+                } else if let Some(me) = self.players.get_mut(&cid)
+                    && me.wire_ps.viewlocked == VIEWLOCK_MEDIC
+                {
+                    me.wire_ps.viewlocked = VIEWLOCK_NONE;
+                    me.wire_ps.viewlocked_ent_num = 0;
                 }
                 continue;
             }

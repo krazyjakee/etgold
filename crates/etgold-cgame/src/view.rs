@@ -64,6 +64,9 @@ const ZOOM_YAW_MIN_AMPLITUDE: f32 = 0.2;
 const WAVE_AMPLITUDE: f32 = 1.0;
 const WAVE_FREQUENCY: f32 = 0.4;
 const VIEWLOCK_MEDIC: i32 = 7;
+/// Minimum horizontal distance (units) between the downed body and a locked medic before holding
+/// the last yaw instead of calling `atan2` on a near-zero horizontal vector.
+const MEDIC_LOCK_MIN_HORIZ: f32 = 8.0;
 
 /// ET:Legacy automatic widescreen FOV (`CG_CalcFov`): `fov_x` is specified for 4:3 and widened
 /// to the viewport (Hor+), then `fov_y` follows for square pixels. Returns `(fov_x, fov_y)`.
@@ -280,6 +283,10 @@ pub struct ViewState {
     /// Last `(client_num, spawn_count, viewheight)` seen by `check_viewheight_sub`.
     #[serde(default)]
     last_viewheight: Option<(i32, i32, i32)>,
+    /// Last stable yaw used while locked onto a nearby medic (`VIEWLOCK_MEDIC`), held if the
+    /// medic stands directly over the downed body (`horiz < MEDIC_LOCK_MIN_HORIZ`).
+    #[serde(default)]
+    last_medic_yaw: Option<f32>,
     /// ET:Legacy `+weapzoom`.
     #[serde(default)]
     pub weapzoom: WeapZoom,
@@ -330,6 +337,7 @@ impl Default for ViewState {
             duck_time_sub: 0.0,
             duck_duration: 0,
             last_viewheight: None,
+            last_medic_yaw: None,
             weapzoom: WeapZoom::default(),
         }
     }
@@ -369,6 +377,7 @@ impl ViewState {
         self.clear_step();
         self.clear_duck();
         self.last_viewheight = None;
+        self.last_medic_yaw = None;
     }
 
     /// `crandom()` in `-1.0..=1.0` (deterministic xorshift).
@@ -434,6 +443,25 @@ impl ViewState {
         (angles, bob)
     }
 
+    /// Compute `[pitch, yaw, 0]` from `origin` toward a locked medic (`VIEWLOCK_MEDIC`), holding
+    /// the last stable yaw when the horizontal separation is near zero so standing over the body
+    /// never flips `atan2` by 180°.
+    fn medic_lock_angles(&mut self, ps: &PlayerState, origin: Vec3, target: Vec3) -> Vec3 {
+        let to = target - origin;
+        let horiz = to.x.hypot(to.y);
+        if horiz >= MEDIC_LOCK_MIN_HORIZ {
+            let yaw = to.y.atan2(to.x).to_degrees();
+            let pitch = (-to.z.atan2(horiz).to_degrees()).clamp(-45.0, 45.0);
+            self.last_medic_yaw = Some(yaw);
+            Vec3::new(pitch, yaw, 0.0)
+        } else {
+            let yaw = self
+                .last_medic_yaw
+                .unwrap_or_else(|| short2angle(ps.stats[STAT_DEAD_YAW]));
+            Vec3::new(0.0, yaw, 0.0)
+        }
+    }
+
     /// `CG_OffsetThirdPersonView`: back the camera away from the eye, tracing (`CG_Trace`)
     /// against the world and the solid entities (doors, tanks, constructibles).
     fn third_person_view(
@@ -441,16 +469,14 @@ impl ViewState {
         ps: &PlayerState,
         eye: Vec3,
         angles: Vec3,
+        medic_locked: bool,
         world: Option<&CompositeWorld<'_>>,
     ) -> (Vec3, Vec3) {
         let s = &self.settings;
         let mut angles = angles;
         let mut focus_angles = angles;
         let pm_flags = PmFlags::from_bits_truncate(ps.pm_flags as u32);
-        if ps.stats[STAT_HEALTH] <= 0
-            && !pm_flags.contains(PmFlags::LIMBO)
-            && ps.viewlocked != VIEWLOCK_MEDIC
-        {
+        if ps.stats[STAT_HEALTH] <= 0 && !pm_flags.contains(PmFlags::LIMBO) && !medic_locked {
             let yaw = short2angle(ps.stats[STAT_DEAD_YAW]);
             focus_angles.y = yaw;
             angles.y = yaw;
@@ -573,6 +599,14 @@ impl ViewState {
         let mut origin;
         let dead = !PmFlags::from_bits_truncate(snap.pm_flags as u32).contains(PmFlags::LIMBO)
             && snap.stats[STAT_HEALTH] <= 0;
+        let medic_target = (ps.stats[STAT_HEALTH] <= 0
+            && !PmFlags::from_bits_truncate(ps.pm_flags as u32).contains(PmFlags::LIMBO)
+            && ps.viewlocked == VIEWLOCK_MEDIC)
+            .then_some(input.viewlock_target)
+            .flatten();
+        if medic_target.is_none() {
+            self.last_medic_yaw = None;
+        }
         if third_person {
             // `CG_CalcViewValues` (`cg_view.c:1417-1433`): a third-person MG42 / AA gunner's
             // camera pivots `36` (`40` for the AA gun) units behind the gun along the view, at
@@ -590,7 +624,15 @@ impl ViewState {
                 base.z = input.origin.z;
             }
             let eye = base + Vec3::new(0.0, 0.0, ps.viewheight as f32);
-            (origin, angles) = self.third_person_view(ps, eye, angles, world);
+            // Aim from the downed body toward the locked medic *before* backing the third-person
+            // camera away so the camera always sits behind the body opposite the medic instead of
+            // sitting between the body and an approaching medic (where `target - origin` flips
+            // 180° as the medic nears the camera).
+            if let Some(target) = medic_target {
+                angles = self.medic_lock_angles(ps, eye, target);
+            }
+            (origin, angles) =
+                self.third_person_view(ps, eye, angles, medic_target.is_some(), world);
         } else if dead {
             // Like the reference this is unreachable while `cg.renderingThirdPerson` includes
             // `health <= 0` (wounded players get the third-person body camera); kept for parity
@@ -629,11 +671,8 @@ impl ViewState {
         }
 
         if let Some(target) = input.viewlock_target {
-            if ps.viewlocked == VIEWLOCK_MEDIC {
-                let to = target - origin;
-                angles.x = -to.z.atan2(to.x.hypot(to.y)).to_degrees();
-                angles.y = to.y.atan2(to.x).to_degrees();
-                angles.z = 0.0;
+            if !third_person && ps.viewlocked == VIEWLOCK_MEDIC {
+                angles = self.medic_lock_angles(ps, origin, target);
             } else if ps.viewlocked != 0
                 && eflags(ps).intersects(EntityFlags::AAGUN_ACTIVE | EntityFlags::MG42_ACTIVE)
             {
