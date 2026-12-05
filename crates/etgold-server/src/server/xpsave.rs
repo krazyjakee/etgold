@@ -175,7 +175,11 @@ impl DedicatedServer {
         }
         let purged = self.xpsave.purge_expired(now_epoch);
         if purged > 0 {
-            tracing::info!(purged, remaining = self.xpsave.len(), "purged expired XP save records");
+            tracing::info!(
+                purged,
+                remaining = self.xpsave.len(),
+                "purged expired XP save records"
+            );
             dirty = true;
         }
         if dirty {
@@ -207,9 +211,8 @@ impl DedicatedServer {
         let now_epoch = current_unix_epoch_secs();
         let expiry = self.xpsave.expiry_secs();
         let mut entries: Vec<_> = self.xpsave.iter().collect();
-        entries.sort_by(|(ga, a), (gb, b)| {
-            b.total_xp().cmp(&a.total_xp()).then_with(|| ga.cmp(gb))
-        });
+        entries
+            .sort_by(|(ga, a), (gb, b)| b.total_xp().cmp(&a.total_xp()).then_with(|| ga.cmp(gb)));
         let mut out = format!(
             "XP Save: {} (expiry={}s / {:.1}h, stored={}, online_guids={})\n",
             if self.state.xpsave_enabled {

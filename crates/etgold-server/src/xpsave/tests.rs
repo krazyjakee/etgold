@@ -116,7 +116,9 @@ fn on_connect_purges_expired_record_and_protects_valid_record() {
     // Valid player reconnects at 23h59m50s -> protected even if map download crosses 24h.
     assert!(!store.on_connect("VALID_GUID", t0 + 86_390));
     assert_eq!(
-        store.get_valid("VALID_GUID", t0 + 86_410).map(|r| r.skill_xp),
+        store
+            .get_valid("VALID_GUID", t0 + 86_410)
+            .map(|r| r.skill_xp),
         Some(xp)
     );
 }
@@ -159,7 +161,12 @@ fn sanitize_and_zero_xp_handling() {
     assert!(store.is_empty());
 
     // Previously non-zero player dropping to zero removes their entry.
-    store.upsert("ZERO_GUID", "Newbie", [10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], 100);
+    store.upsert(
+        "ZERO_GUID",
+        "Newbie",
+        [10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        100,
+    );
     assert_eq!(store.len(), 1);
     assert!(store.on_disconnect("ZERO_GUID", "Newbie", Some([0.0; SK_NUM_SKILLS]), 200));
     assert!(store.is_empty());

@@ -4404,7 +4404,10 @@ fn builtin_xpsave_persists_and_expires_after_24h_disconnected() {
     let reset_out = server2.execute_console_command("xpsave_reset all", now);
     assert!(reset_out.contains("Reset all saved XP"), "got: {reset_out}");
     assert!(server2.xpsave().is_empty());
-    assert_eq!(server2.hosts.active().client_skill_xp(slot3), Some([0.0; 7]));
+    assert_eq!(
+        server2.hosts.active().client_skill_xp(slot3),
+        Some([0.0; 7])
+    );
 
     server2.shutdown(now);
     let _ = fs::remove_dir_all(&root);

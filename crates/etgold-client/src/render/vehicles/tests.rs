@@ -781,14 +781,8 @@ fn first_person_top_mg_tracer_uses_viewmodel_muzzle_and_clamps_point_blank() {
     };
 
     // Normal first-person shot starts at the viewmodel `tag_flash` anchor.
-    let fp_start = resolve_top_mg_tracer_start(
-        true,
-        3,
-        Some(&anchors),
-        Some(eye),
-        world_muzzle,
-        far_impact,
-    );
+    let fp_start =
+        resolve_top_mg_tracer_start(true, 3, Some(&anchors), Some(eye), world_muzzle, far_impact);
     assert_eq!(fp_start, fp_muzzle);
 
     // Point-blank shot closer than the uncompressed viewmodel muzzle stays on the
@@ -814,7 +808,14 @@ fn first_person_top_mg_tracer_uses_viewmodel_muzzle_and_clamps_point_blank() {
 
     // Third-person, other client, or hidden viewmodel (`cg_drawGun 0`) falls back to world muzzle.
     assert_eq!(
-        resolve_top_mg_tracer_start(false, 3, Some(&anchors), Some(eye), world_muzzle, far_impact),
+        resolve_top_mg_tracer_start(
+            false,
+            3,
+            Some(&anchors),
+            Some(eye),
+            world_muzzle,
+            far_impact
+        ),
         world_muzzle
     );
     assert_eq!(

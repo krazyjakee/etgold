@@ -65,8 +65,7 @@ impl Plugin for VehicleRenderPlugin {
             .add_systems(
                 Update,
                 (
-                    vehicle_weapon_fx_system
-                        .before(crate::vfx::particles::handle_spawn_vfx_events),
+                    vehicle_weapon_fx_system.before(crate::vfx::particles::handle_spawn_vfx_events),
                     tick_wreck_fire_lights_system,
                 ),
             )
