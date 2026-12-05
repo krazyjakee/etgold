@@ -1,0 +1,534 @@
+// Worldspawn with bunker shell and creek footbridge
+{
+"classname" "worldspawn"
+"message" "Reference Outpost"
+"sun_direction" "-0.42 -0.34 -0.84"
+"sun_color" "255 242 224"
+"sun_intensity" "3.0"
+"ambient_color" "56 66 82"
+"egw_command_map" "auto"
+{
+( -576 256 152 ) ( -576 512 152 ) ( -576 256 176 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -320 256 152 ) ( -320 256 176 ) ( -320 512 152 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -576 256 152 ) ( -576 256 176 ) ( -320 256 152 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -576 512 152 ) ( -320 512 152 ) ( -576 512 176 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -576 256 152 ) ( -320 256 152 ) ( -576 512 152 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -576 256 176 ) ( -576 512 176 ) ( -320 256 176 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+}
+{
+( -576 256 48 ) ( -576 512 48 ) ( -576 256 152 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -552 256 48 ) ( -552 256 152 ) ( -552 512 48 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -576 256 48 ) ( -576 256 152 ) ( -552 256 48 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -576 512 48 ) ( -552 512 48 ) ( -576 512 152 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -576 256 48 ) ( -552 256 48 ) ( -576 512 48 ) textures/common/caulk 0 0 0 1 1
+( -576 256 152 ) ( -576 512 152 ) ( -552 256 152 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -552 256 48 ) ( -552 280 48 ) ( -552 256 152 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -320 256 48 ) ( -320 256 152 ) ( -320 280 48 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -552 256 48 ) ( -552 256 152 ) ( -320 256 48 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -552 280 48 ) ( -320 280 48 ) ( -552 280 152 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -552 256 48 ) ( -320 256 48 ) ( -552 280 48 ) textures/common/caulk 0 0 0 1 1
+( -552 256 152 ) ( -552 280 152 ) ( -320 256 152 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -552 488 48 ) ( -552 512 48 ) ( -552 488 152 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -320 488 48 ) ( -320 488 152 ) ( -320 512 48 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -552 488 48 ) ( -552 488 152 ) ( -320 488 48 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -552 512 48 ) ( -320 512 48 ) ( -552 512 152 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -552 488 48 ) ( -320 488 48 ) ( -552 512 48 ) textures/common/caulk 0 0 0 1 1
+( -552 488 152 ) ( -552 512 152 ) ( -320 488 152 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -344 280 48 ) ( -344 352 48 ) ( -344 280 152 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -320 280 48 ) ( -320 280 152 ) ( -320 352 48 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -344 280 48 ) ( -344 280 152 ) ( -320 280 48 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -344 352 48 ) ( -320 352 48 ) ( -344 352 152 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -344 280 48 ) ( -320 280 48 ) ( -344 352 48 ) textures/common/caulk 0 0 0 1 1
+( -344 280 152 ) ( -344 352 152 ) ( -320 280 152 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -344 416 48 ) ( -344 488 48 ) ( -344 416 152 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -320 416 48 ) ( -320 416 152 ) ( -320 488 48 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -344 416 48 ) ( -344 416 152 ) ( -320 416 48 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -344 488 48 ) ( -320 488 48 ) ( -344 488 152 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -344 416 48 ) ( -320 416 48 ) ( -344 488 48 ) textures/common/caulk 0 0 0 1 1
+( -344 416 152 ) ( -344 488 152 ) ( -320 416 152 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -344 352 136 ) ( -344 416 136 ) ( -344 352 152 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -320 352 136 ) ( -320 352 152 ) ( -320 416 136 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -344 352 136 ) ( -344 352 152 ) ( -320 352 136 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -344 416 136 ) ( -320 416 136 ) ( -344 416 152 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -344 352 136 ) ( -320 352 136 ) ( -344 416 136 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -344 352 152 ) ( -344 416 152 ) ( -320 352 152 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -224 -288 36 ) ( -224 -224 36 ) ( -224 -288 48 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( 224 -288 36 ) ( 224 -288 48 ) ( 224 -224 36 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -224 -288 36 ) ( -224 -288 48 ) ( 224 -288 36 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -224 -224 36 ) ( 224 -224 36 ) ( -224 -224 48 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -224 -288 36 ) ( 224 -288 36 ) ( -224 -224 36 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+( -224 -288 48 ) ( -224 -224 48 ) ( 224 -288 48 ) textures/ref_outpost/concrete_wall 0 0 0 1 1
+}
+}
+// Sliding inline brush door inside bunker doorway
+{
+"classname" "func_door"
+"targetname" "bunker_gate"
+"angle" "-1"
+"speed" "100"
+"wait" "4"
+"lip" "8"
+"dmg" "2"
+{
+( -340 352 48 ) ( -340 416 48 ) ( -340 352 136 ) textures/ref_outpost/metal_door 0 0 0 1 1
+( -324 352 48 ) ( -324 352 136 ) ( -324 416 48 ) textures/ref_outpost/metal_door 0 0 0 1 1
+( -340 352 48 ) ( -340 352 136 ) ( -324 352 48 ) textures/ref_outpost/metal_door 0 0 0 1 1
+( -340 416 48 ) ( -324 416 48 ) ( -340 416 136 ) textures/ref_outpost/metal_door 0 0 0 1 1
+( -340 352 48 ) ( -324 352 48 ) ( -340 416 48 ) textures/ref_outpost/metal_door 0 0 0 1 1
+( -340 352 136 ) ( -340 416 136 ) ( -324 352 136 ) textures/ref_outpost/metal_door 0 0 0 1 1
+}
+}
+// Trigger volume opening bunker_gate
+{
+"classname" "trigger_multiple"
+"target" "bunker_gate"
+"wait" "1.0"
+{
+( -320 336 48 ) ( -320 432 48 ) ( -320 336 136 ) textures/common/trigger 0 0 0 1 1
+( -256 336 48 ) ( -256 336 136 ) ( -256 432 48 ) textures/common/trigger 0 0 0 1 1
+( -320 336 48 ) ( -320 336 136 ) ( -256 336 48 ) textures/common/trigger 0 0 0 1 1
+( -320 432 48 ) ( -256 432 48 ) ( -320 432 136 ) textures/common/trigger 0 0 0 1 1
+( -320 336 48 ) ( -256 336 48 ) ( -320 432 48 ) textures/common/trigger 0 0 0 1 1
+( -320 336 136 ) ( -320 432 136 ) ( -256 336 136 ) textures/common/trigger 0 0 0 1 1
+}
+}
+// Destructible inline brush crate barricade
+{
+"classname" "func_explosive"
+"targetname" "east_barricade"
+"health" "100"
+"dmg" "60"
+"radius" "128"
+"mass" "75"
+{
+( 288 224 48 ) ( 288 288 48 ) ( 288 224 104 ) textures/ref_outpost/crate_explosive 0 0 0 1 1
+( 336 224 48 ) ( 336 224 104 ) ( 336 288 48 ) textures/ref_outpost/crate_explosive 0 0 0 1 1
+( 288 224 48 ) ( 288 224 104 ) ( 336 224 48 ) textures/ref_outpost/crate_explosive 0 0 0 1 1
+( 288 288 48 ) ( 336 288 48 ) ( 288 288 104 ) textures/ref_outpost/crate_explosive 0 0 0 1 1
+( 288 224 48 ) ( 336 224 48 ) ( 288 288 48 ) textures/ref_outpost/crate_explosive 0 0 0 1 1
+( 288 224 104 ) ( 288 288 104 ) ( 336 224 104 ) textures/ref_outpost/crate_explosive 0 0 0 1 1
+}
+}
+// Interior lighting probe bounds for EPV1 baking
+{
+"classname" "func_interior_probe"
+{
+( -640 192 32 ) ( -640 576 32 ) ( -640 192 256 ) textures/common/trigger 0 0 0 1 1
+( -192 192 32 ) ( -192 192 256 ) ( -192 576 32 ) textures/common/trigger 0 0 0 1 1
+( -640 192 32 ) ( -640 192 256 ) ( -192 192 32 ) textures/common/trigger 0 0 0 1 1
+( -640 576 32 ) ( -192 576 32 ) ( -640 576 256 ) textures/common/trigger 0 0 0 1 1
+( -640 192 32 ) ( -192 192 32 ) ( -640 576 32 ) textures/common/trigger 0 0 0 1 1
+( -640 192 256 ) ( -640 576 256 ) ( -192 192 256 ) textures/common/trigger 0 0 0 1 1
+}
+}
+// Warm bunker interior point light
+{
+"classname" "light"
+"origin" "-448 384 124"
+"light" "320"
+"_color" "1.0 0.85 0.55"
+}
+// Bunker interior portal area
+{
+"classname" "func_portal_area"
+"area_id" "0"
+{
+( -552 280 48 ) ( -552 488 48 ) ( -552 280 152 ) textures/common/trigger 0 0 0 1 1
+( -344 280 48 ) ( -344 280 152 ) ( -344 488 48 ) textures/common/trigger 0 0 0 1 1
+( -552 280 48 ) ( -552 280 152 ) ( -344 280 48 ) textures/common/trigger 0 0 0 1 1
+( -552 488 48 ) ( -344 488 48 ) ( -552 488 152 ) textures/common/trigger 0 0 0 1 1
+( -552 280 48 ) ( -344 280 48 ) ( -552 488 48 ) textures/common/trigger 0 0 0 1 1
+( -552 280 152 ) ( -552 488 152 ) ( -344 280 152 ) textures/common/trigger 0 0 0 1 1
+}
+}
+// Scaled 3D skybox portal origin
+{
+"classname" "sky_camera"
+"origin" "0 0 16"
+"scale" "16"
+}
+// Allied-side watchtower placed via misc_gltf_prop
+{
+"classname" "misc_gltf_prop"
+"model" "models/ref_outpost/watchtower.glb"
+"origin" "768 -320 48"
+"angle" "180"
+"lod1_model" "models/ref_outpost/watchtower_lod1.glb"
+"lod1_dist" "2048"
+"gameplay_occluder" "1"
+}
+{
+"classname" "territory_region"
+"region_id" "axis_hq"
+"region_name" "Axis Outpost HQ"
+"is_hq_team" "axis"
+{
+( -1408 -1408 -64 ) ( -1408 1408 -64 ) ( -1408 -1408 512 ) textures/common/trigger 0 0 0 1 1
+( -640 -1408 -64 ) ( -640 -1408 512 ) ( -640 1408 -64 ) textures/common/trigger 0 0 0 1 1
+( -1408 -1408 -64 ) ( -1408 -1408 512 ) ( -640 -1408 -64 ) textures/common/trigger 0 0 0 1 1
+( -1408 1408 -64 ) ( -640 1408 -64 ) ( -1408 1408 512 ) textures/common/trigger 0 0 0 1 1
+( -1408 -1408 -64 ) ( -640 -1408 -64 ) ( -1408 1408 -64 ) textures/common/trigger 0 0 0 1 1
+( -1408 -1408 512 ) ( -1408 1408 512 ) ( -640 -1408 512 ) textures/common/trigger 0 0 0 1 1
+}
+}
+{
+"classname" "territory_region"
+"region_id" "center_crossing"
+"region_name" "Creek Crossing"
+{
+( -640 -1408 -64 ) ( -640 512 -64 ) ( -640 -1408 512 ) textures/common/trigger 0 0 0 1 1
+( 640 -1408 -64 ) ( 640 -1408 512 ) ( 640 512 -64 ) textures/common/trigger 0 0 0 1 1
+( -640 -1408 -64 ) ( -640 -1408 512 ) ( 640 -1408 -64 ) textures/common/trigger 0 0 0 1 1
+( -640 512 -64 ) ( 640 512 -64 ) ( -640 512 512 ) textures/common/trigger 0 0 0 1 1
+( -640 -1408 -64 ) ( 640 -1408 -64 ) ( -640 512 -64 ) textures/common/trigger 0 0 0 1 1
+( -640 -1408 512 ) ( -640 512 512 ) ( 640 -1408 512 ) textures/common/trigger 0 0 0 1 1
+}
+}
+{
+"classname" "territory_region"
+"region_id" "north_ridge"
+"region_name" "Northern Ridge"
+"min_players" "6"
+{
+( -640 512 -64 ) ( -640 1408 -64 ) ( -640 512 512 ) textures/common/trigger 0 0 0 1 1
+( 640 512 -64 ) ( 640 512 512 ) ( 640 1408 -64 ) textures/common/trigger 0 0 0 1 1
+( -640 512 -64 ) ( -640 512 512 ) ( 640 512 -64 ) textures/common/trigger 0 0 0 1 1
+( -640 1408 -64 ) ( 640 1408 -64 ) ( -640 1408 512 ) textures/common/trigger 0 0 0 1 1
+( -640 512 -64 ) ( 640 512 -64 ) ( -640 1408 -64 ) textures/common/trigger 0 0 0 1 1
+( -640 512 512 ) ( -640 1408 512 ) ( 640 512 512 ) textures/common/trigger 0 0 0 1 1
+}
+}
+{
+"classname" "territory_region"
+"region_id" "allies_hq"
+"region_name" "Allies Forward HQ"
+"is_hq_team" "allies"
+{
+( 640 -1408 -64 ) ( 640 1408 -64 ) ( 640 -1408 512 ) textures/common/trigger 0 0 0 1 1
+( 1408 -1408 -64 ) ( 1408 -1408 512 ) ( 1408 1408 -64 ) textures/common/trigger 0 0 0 1 1
+( 640 -1408 -64 ) ( 640 -1408 512 ) ( 1408 -1408 -64 ) textures/common/trigger 0 0 0 1 1
+( 640 1408 -64 ) ( 1408 1408 -64 ) ( 640 1408 512 ) textures/common/trigger 0 0 0 1 1
+( 640 -1408 -64 ) ( 1408 -1408 -64 ) ( 640 1408 -64 ) textures/common/trigger 0 0 0 1 1
+( 640 -1408 512 ) ( 640 1408 512 ) ( 1408 -1408 512 ) textures/common/trigger 0 0 0 1 1
+}
+}
+{
+"classname" "territory_link"
+"origin" "-640 0 96"
+"from_region" "axis_hq"
+"to_region" "center_crossing"
+}
+{
+"classname" "territory_link"
+"origin" "640 0 96"
+"from_region" "center_crossing"
+"to_region" "allies_hq"
+}
+{
+"classname" "territory_link"
+"origin" "-640 960 128"
+"from_region" "axis_hq"
+"to_region" "north_ridge"
+"min_players" "6"
+}
+{
+"classname" "territory_link"
+"origin" "640 960 128"
+"from_region" "north_ridge"
+"to_region" "allies_hq"
+"min_players" "6"
+}
+{
+"classname" "territory_link"
+"origin" "0 512 96"
+"from_region" "center_crossing"
+"to_region" "north_ridge"
+"min_players" "6"
+}
+{
+"classname" "territory_capture_point"
+"region_id" "center_crossing"
+"point_name" "A"
+{
+( -128 192 40 ) ( -128 384 40 ) ( -128 192 168 ) textures/common/trigger 0 0 0 1 1
+( 128 192 40 ) ( 128 192 168 ) ( 128 384 40 ) textures/common/trigger 0 0 0 1 1
+( -128 192 40 ) ( -128 192 168 ) ( 128 192 40 ) textures/common/trigger 0 0 0 1 1
+( -128 384 40 ) ( 128 384 40 ) ( -128 384 168 ) textures/common/trigger 0 0 0 1 1
+( -128 192 40 ) ( 128 192 40 ) ( -128 384 40 ) textures/common/trigger 0 0 0 1 1
+( -128 192 168 ) ( -128 384 168 ) ( 128 192 168 ) textures/common/trigger 0 0 0 1 1
+}
+}
+{
+"classname" "territory_capture_point"
+"region_id" "north_ridge"
+"point_name" "B"
+"min_players" "6"
+{
+( -128 864 88 ) ( -128 1056 88 ) ( -128 864 216 ) textures/common/trigger 0 0 0 1 1
+( 128 864 88 ) ( 128 864 216 ) ( 128 1056 88 ) textures/common/trigger 0 0 0 1 1
+( -128 864 88 ) ( -128 864 216 ) ( 128 864 88 ) textures/common/trigger 0 0 0 1 1
+( -128 1056 88 ) ( 128 1056 88 ) ( -128 1056 216 ) textures/common/trigger 0 0 0 1 1
+( -128 864 88 ) ( 128 864 88 ) ( -128 1056 88 ) textures/common/trigger 0 0 0 1 1
+( -128 864 216 ) ( -128 1056 216 ) ( 128 864 216 ) textures/common/trigger 0 0 0 1 1
+}
+}
+{
+"classname" "team_hq"
+"team" "axis"
+"region_id" "axis_hq"
+"origin" "-1024 0 80"
+}
+{
+"classname" "team_hq"
+"team" "allies"
+"region_id" "allies_hq"
+"origin" "1024 0 80"
+}
+{
+"classname" "team_CTF_redspawn"
+"origin" "-1152 -160 80"
+"angle" "0"
+"spawnflags" "2"
+}
+{
+"classname" "team_CTF_redspawn"
+"origin" "-1152 -48 80"
+"angle" "0"
+"spawnflags" "2"
+}
+{
+"classname" "team_CTF_redspawn"
+"origin" "-1152 64 80"
+"angle" "0"
+"spawnflags" "2"
+}
+{
+"classname" "team_CTF_redspawn"
+"origin" "-1152 176 80"
+"angle" "0"
+"spawnflags" "2"
+}
+{
+"classname" "team_CTF_bluespawn"
+"origin" "1152 -160 80"
+"angle" "180"
+"spawnflags" "2"
+}
+{
+"classname" "team_CTF_bluespawn"
+"origin" "1152 -48 80"
+"angle" "180"
+"spawnflags" "2"
+}
+{
+"classname" "team_CTF_bluespawn"
+"origin" "1152 64 80"
+"angle" "180"
+"spawnflags" "2"
+}
+{
+"classname" "team_CTF_bluespawn"
+"origin" "1152 176 80"
+"angle" "180"
+"spawnflags" "2"
+}
+{
+"classname" "info_player_deathmatch"
+"origin" "-256 384 80"
+"angle" "0"
+}
+{
+"classname" "info_player_deathmatch"
+"origin" "256 384 80"
+"angle" "180"
+}
+{
+"classname" "info_player_deathmatch"
+"origin" "-256 1088 128"
+"angle" "0"
+}
+{
+"classname" "info_player_deathmatch"
+"origin" "256 1088 128"
+"angle" "180"
+}
+{
+"classname" "info_player_intermission"
+"origin" "0 -704 280"
+"angles" "20 90 0"
+}
+// Constructible Command Post objective enabling forward spawns
+{
+"classname" "egw_objective"
+"objective_id" "outpost_cp"
+"objective_name" "Outpost Command Post"
+"origin" "-192 256 48"
+"angle" "0"
+"kind" "constructible"
+"team" "owner"
+"region_id" "center_crossing"
+"rebuildable" "1"
+"satchel" "1"
+"radius" "180"
+"build_time_ms" "12000"
+"chargebarreq" "1.0"
+"effect" "command_post"
+"model_built" "models/ref_outpost/cp_built.glb"
+"model_unbuilt" "models/ref_outpost/cp_unbuilt.glb"
+"model_destroyed" "models/ref_outpost/cp_destroyed.glb"
+"solid_boxes" "-48 -32 0 48 32 72"
+"solid_boxes_unbuilt" "-32 -24 0 32 24 24"
+"solid_boxes_destroyed" "-40 -28 0 40 28 20"
+}
+// Destructible Fuel Depot objective gating the ridge vehicle pad
+{
+"classname" "egw_objective"
+"objective_id" "ridge_fuel_depot"
+"objective_name" "Ridge Fuel Depot"
+"origin" "224 960 96"
+"angle" "270"
+"kind" "destructible"
+"team" "owner"
+"region_id" "north_ridge"
+"rebuildable" "1"
+"satchel" "0"
+"radius" "192"
+"build_time_ms" "18000"
+"chargebarreq" "1.0"
+"effect" "vehicle_depot"
+"model_built" "models/ref_outpost/depot_built.glb"
+"model_destroyed" "models/ref_outpost/depot_destroyed.glb"
+"solid_boxes" "-48 -32 0 48 32 64"
+"solid_boxes_destroyed" "-48 -32 0 48 32 20"
+}
+// Fixed MG42 overlooking the crossing (origin 24u above floor)
+{
+"classname" "misc_mg42"
+"origin" "-288 128 72"
+"angle" "0"
+"harc" "60"
+"varc" "45"
+"health" "350"
+}
+{
+"classname" "misc_cabinet_health"
+"origin" "-960 -192 48"
+"angle" "0"
+"radius" "96"
+"team" "axis"
+"healrate" "20"
+"healtotal" "0"
+}
+{
+"classname" "misc_cabinet_supply"
+"origin" "-960 -112 48"
+"angle" "0"
+"radius" "96"
+"team" "axis"
+"ammorate" "1"
+"ammototal" "0"
+}
+{
+"classname" "misc_cabinet_health"
+"origin" "0 448 48"
+"angle" "270"
+"radius" "96"
+"team" "owner"
+"region_id" "center_crossing"
+"healrate" "20"
+"healtotal" "0"
+}
+{
+"classname" "misc_cabinet_supply"
+"origin" "80 448 48"
+"angle" "270"
+"radius" "96"
+"team" "owner"
+"region_id" "center_crossing"
+"ammorate" "1"
+"ammototal" "0"
+}
+// Ambient bunker radio hum
+{
+"classname" "target_speaker"
+"origin" "-448 384 112"
+"noise" "sound/ref_outpost/radio_hum.wav"
+"volume" "180"
+"radius" "640"
+"spawnflags" "1"
+}
+// Deep creek bed hazard trigger (Silent + Slow 1 Hz)
+{
+"classname" "trigger_hurt"
+"dmg" "10"
+"spawnflags" "20"
+{
+( -160 -1344 -48 ) ( -160 -1088 -48 ) ( -160 -1344 -12 ) textures/common/trigger 0 0 0 1 1
+( 160 -1344 -48 ) ( 160 -1344 -12 ) ( 160 -1088 -48 ) textures/common/trigger 0 0 0 1 1
+( -160 -1344 -48 ) ( -160 -1344 -12 ) ( 160 -1344 -48 ) textures/common/trigger 0 0 0 1 1
+( -160 -1088 -48 ) ( 160 -1088 -48 ) ( -160 -1088 -12 ) textures/common/trigger 0 0 0 1 1
+( -160 -1344 -48 ) ( 160 -1344 -48 ) ( -160 -1088 -48 ) textures/common/trigger 0 0 0 1 1
+( -160 -1344 -12 ) ( -160 -1088 -12 ) ( 160 -1344 -12 ) textures/common/trigger 0 0 0 1 1
+}
+}
+{
+"classname" "target_location"
+"origin" "-1024 0 80"
+"message" "Axis Outpost HQ"
+}
+{
+"classname" "target_location"
+"origin" "0 256 80"
+"message" "Creek Crossing"
+}
+{
+"classname" "target_location"
+"origin" "0 960 128"
+"message" "Northern Ridge"
+}
+{
+"classname" "target_location"
+"origin" "1024 0 80"
+"message" "Allies Forward HQ"
+}
+// Axis HQ custom scout_buggy pad
+{
+"classname" "vehicle_spawn"
+"origin" "-960 320 56"
+"angle" "0"
+"vehicle_type" "scout_buggy"
+"team" "axis"
+"respawn_time" "25"
+}
+// Allies HQ role-resolved transport_truck pad
+{
+"classname" "vehicle_spawn"
+"origin" "960 320 56"
+"angle" "180"
+"vehicle_role" "transport_truck"
+"team" "allies"
+"respawn_time" "30"
+}
+// Territory- and objective-gated scout_buggy pad on Northern Ridge
+{
+"classname" "vehicle_spawn"
+"origin" "-192 960 104"
+"angle" "270"
+"vehicle_type" "scout_buggy"
+"team" "owner"
+"region_id" "north_ridge"
+"objective_id" "ridge_fuel_depot"
+"respawn_time" "30"
+}
