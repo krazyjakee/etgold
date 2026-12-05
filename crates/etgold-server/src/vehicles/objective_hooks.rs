@@ -1088,7 +1088,7 @@ fn ground_drop_origin(origin: Vec3, world: &dyn CollisionWorld) -> Vec3 {
         end,
         Vec3::new(-16.0, -16.0, 0.0),
         Vec3::new(16.0, 16.0, 32.0),
-        ENTITYNUM_NONE,
+        0,
         MASK_SOLID,
     );
     if !tr.start_solid && !tr.all_solid && tr.fraction < 1.0 && tr.end_pos.is_finite() {

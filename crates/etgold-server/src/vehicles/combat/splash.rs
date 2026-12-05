@@ -1711,7 +1711,11 @@ impl NativeVehicleGameHost {
                 let Some(weapon) = spec.weapon_for_slot(&slot_name) else {
                     continue;
                 };
-                let st = &mut self.vehicles[v_idx].custom_weapon_states[slot_idx];
+                let (occupants, custom_states) = {
+                    let v = &mut self.vehicles[v_idx];
+                    (&v.occupants, &mut v.custom_weapon_states)
+                };
+                let st = &mut custom_states[slot_idx];
                 if dt_secs > 0.0 && weapon.cool_per_sec > 0.0 && st.heat > 0.0 {
                     st.heat = (st.heat - weapon.cool_per_sec * dt_secs).max(0.0);
                     if st.overheated && st.heat <= 128.0 {
@@ -1721,12 +1725,8 @@ impl NativeVehicleGameHost {
                 if st.burst_remaining > 0 && level_time >= st.burst_next_time {
                     let seat_idx = st.burst_seat_index;
                     let shooter = st.burst_shooter;
-                    let still_seated = self.vehicles[v_idx]
-                        .occupants
-                        .get(usize::from(seat_idx))
-                        .copied()
-                        .flatten()
-                        == Some(shooter);
+                    let still_seated =
+                        occupants.get(usize::from(seat_idx)).copied().flatten() == Some(shooter);
                     if !still_seated || st.overheated {
                         st.burst_remaining = 0;
                         continue;

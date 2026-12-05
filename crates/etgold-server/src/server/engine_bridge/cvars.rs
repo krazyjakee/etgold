@@ -561,7 +561,12 @@ pub(in crate::server) fn register_server_cvars(
         .map_or_else(|| "0".to_owned(), |d| d.to_string());
     let _ = cvars.register(SV_FOG_DIST_KEY, &fog_dist_str, CvarFlags::SYSTEMINFO);
     if !config.map_rotation.is_empty() {
-        let joined = config.map_rotation.join(" ");
+        let joined = config
+            .map_rotation
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
         let _ = cvars.register("sv_mapRotation", &joined, CvarFlags::ARCHIVE);
     }
     // ET:Legacy `vm_ext.h` extension discovery sentinel.
