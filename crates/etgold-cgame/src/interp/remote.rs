@@ -506,9 +506,7 @@ impl RemoteMotionTracks {
                 .samples
                 .last()
                 .is_some_and(|last| eval_ms > f64::from(last.time));
-            let before = was_extrapolating
-                .then(|| track.evaluate(eval_ms))
-                .flatten();
+            let before = was_extrapolating.then(|| track.evaluate(eval_ms)).flatten();
             let outcome = track.push(MotionSample {
                 time,
                 origin,

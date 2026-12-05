@@ -117,7 +117,7 @@ impl super::DedicatedServer {
     }
 
     pub(super) fn process_pending_console_commands(&mut self, now: Instant) {
-        const MAX_PENDING_PER_TICK: usize = 256;
+        const MAX_PENDING_PER_TICK: usize = 4096;
         for _ in 0..MAX_PENDING_PER_TICK {
             let Some(cmd) = self.state.pending_console_cmds.pop_front() else {
                 break;

@@ -481,11 +481,12 @@ impl NativeVehicleGameHost {
     /// `fraction >= 0.95`), with target-switch, range, and brief LOS-occlusion hysteresis so
     /// uneven terrain or moving medics do not repeatedly flip the death camera 180°.
     fn find_medic(&mut self, client: i32, now: i32, world: &dyn CollisionWorld) {
-        let Some((my_team, start)) = self
-            .players
-            .get(&client)
-            .map(|me| (me.team, me.wire_ps.origin + Vec3::Z * me.wire_ps.viewheight as f32))
-        else {
+        let Some((my_team, start)) = self.players.get(&client).map(|me| {
+            (
+                me.team,
+                me.wire_ps.origin + Vec3::Z * me.wire_ps.viewheight as f32,
+            )
+        }) else {
             return;
         };
 

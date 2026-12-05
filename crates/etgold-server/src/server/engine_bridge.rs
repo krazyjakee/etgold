@@ -437,12 +437,24 @@ impl GameEngineBridge for ServerState {
         self.cmd_args.argv(index).to_owned()
     }
 
-    fn send_console_command(&mut self, _exec_when: i32, text: &str) {
-        for piece in split_console_commands(text) {
-            if self.pending_console_cmds.len() >= 256 {
-                break;
+    fn send_console_command(&mut self, exec_when: i32, text: &str) {
+        const MAX_PENDING_CONSOLE_CMDS: usize = 4096;
+        let pieces = split_console_commands(text);
+        if exec_when == 1 {
+            // `EXEC_INSERT`: prepend in reverse so pieces run ahead of queued commands.
+            for piece in pieces.into_iter().rev() {
+                if self.pending_console_cmds.len() >= MAX_PENDING_CONSOLE_CMDS {
+                    break;
+                }
+                self.pending_console_cmds.push_front(piece);
             }
-            self.pending_console_cmds.push_back(piece);
+        } else {
+            for piece in pieces {
+                if self.pending_console_cmds.len() >= MAX_PENDING_CONSOLE_CMDS {
+                    break;
+                }
+                self.pending_console_cmds.push_back(piece);
+            }
         }
     }
 
