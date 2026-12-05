@@ -419,7 +419,7 @@ fn egw_maps_appear_in_qagame_file_list_and_arena_probes_for_map_vote() {
     let maps_dir = etmain.join("maps");
     fs::create_dir_all(&maps_dir).unwrap();
     fs::write(maps_dir.join("oasis.bsp"), b"IBSP").unwrap();
-    let egw_manifest = "version = 1\nname = \"ironvalley\"\nentity_string = \"{\\n\\\"classname\\\" \\\"worldspawn\\\"\\n\\\"message\\\" \\\"Iron Valley\\\"\\n}\"\n";
+    let egw_manifest = "version = 1\nname = \"ironvalley\"\nworld_mins = [-1024.0, -1024.0, -256.0]\nworld_maxs = [1024.0, 1024.0, 1024.0]\nentity_string = \"{\\n\\\"classname\\\" \\\"worldspawn\\\"\\n\\\"message\\\" \\\"Iron Valley\\\"\\n}\"\n";
     fs::write(maps_dir.join("ironvalley.egw"), egw_manifest).unwrap();
 
     let mut cfg = test_server_config();
@@ -4237,6 +4237,7 @@ fn connect_native_client_with_guid(
     let mut client = NetClient::bind_ephemeral(client_cfg).expect("bind client");
     client.connect(server.local_addr()).expect("connect");
 
+    let mut got_snapshot = false;
     let mut active = false;
     for step in 0i32..40 {
         *now += Duration::from_millis(50);
@@ -4245,8 +4246,17 @@ fn connect_native_client_with_guid(
             if let ClientEvent::Snapshot(snap) = ev
                 && snap.valid
             {
-                active = true;
+                got_snapshot = true;
             }
+        }
+        let server_active = usize::try_from(client.client_num())
+            .ok()
+            .and_then(|s| server.state.clients.get(s))
+            .and_then(Option::as_ref)
+            .is_some_and(|c| c.state == ClientSlotState::Active);
+        if got_snapshot && server_active {
+            active = true;
+            break;
         }
         if client.state() >= ConnectionState::Primed {
             let cmd = UserCmd {
@@ -4255,9 +4265,6 @@ fn connect_native_client_with_guid(
             };
             client.push_usercmd(cmd);
             let _ = client.send_packet(false);
-        }
-        if active {
-            break;
         }
     }
     assert!(active, "native client '{name}' should reach Active state");
