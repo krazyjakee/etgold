@@ -423,7 +423,7 @@ fn live_profile_switch_saves_old_and_loads_new_without_restart() {
     assert_eq!(client.cvars.get_f32("sensitivity"), Some(1.8));
     assert!(client.cvars.get_f32("m_pitch").unwrap() < 0.0);
     assert_eq!(client.cvars.get_str("fs_basepath"), Some("/mounted"));
-    assert_eq!(client.binds.get_by_name("k"), None);
+    assert_eq!(client.binds.get_by_name("k"), Some("mp_fireteamadmin"));
     assert!(
         !profile::profile_dir(&game, "Alice")
             .join(profile::PID_FILE)
