@@ -177,3 +177,41 @@ fn native_server_detection_checks_profile_and_serverinfo() {
     assert!(is_native_server(true, &empty));
     assert!(is_native_server(false, &native));
 }
+
+#[test]
+fn vote_map_prefers_server_advertised_maps_over_stale_local_vfs() {
+    let local = vec![
+        "goldrush".to_owned(),
+        "iron_valley".to_owned(),
+        "oasis".to_owned(),
+    ];
+    let server = vec![
+        "oasis".to_owned(),
+        "ironvalley".to_owned(),
+        "oasis".to_owned(),
+    ];
+
+    // Online Vote Map uses only the server's advertised `etgold_maps` (no stale `iron_valley`).
+    assert_eq!(
+        resolve_menu_maps(local.clone(), Some(server), true),
+        vec!["ironvalley".to_owned(), "oasis".to_owned()]
+    );
+    // Legacy server without `etgold_maps` falls back to local VFS maps.
+    assert_eq!(
+        resolve_menu_maps(local.clone(), Some(Vec::new()), true),
+        vec![
+            "goldrush".to_owned(),
+            "iron_valley".to_owned(),
+            "oasis".to_owned()
+        ]
+    );
+    // Offline Switch Map keeps local VFS maps.
+    assert_eq!(
+        resolve_menu_maps(local, None, false),
+        vec![
+            "goldrush".to_owned(),
+            "iron_valley".to_owned(),
+            "oasis".to_owned()
+        ]
+    );
+}

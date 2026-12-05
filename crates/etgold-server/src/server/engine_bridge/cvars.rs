@@ -71,6 +71,14 @@ impl ServerState {
             if info.contains_key(cvar.name()) {
                 continue;
             }
+            // In Native mode, keep `omnibot_playing` synchronized to the live native bot count so
+            // Classic -> Native transitions never advertise a stale Classic bot count.
+            if self.mode == EtGoldServerMode::Native
+                && cvar.name().eq_ignore_ascii_case("omnibot_playing")
+            {
+                let _ = info.set(cvar.name(), &self.active_bot_count().to_string());
+                continue;
+            }
             let _ = info.set(cvar.name(), cvar.value());
         }
         if self.fingerprint_enabled && !info.contains_key("sv_privacyNotice") {
@@ -231,6 +239,10 @@ impl ServerState {
             } else if name.eq_ignore_ascii_case("bot_difficulty") {
                 let _ = self.cvars.force_set("bot_skill", value);
             }
+        } else if name.eq_ignore_ascii_case("omnibot_enable")
+            || name.eq_ignore_ascii_case("omnibot_path")
+        {
+            self.bot_cvars_dirty = true;
         }
     }
 
@@ -303,7 +315,9 @@ pub(in crate::server) fn sync_server_config_cvar(
         if let Ok(n) = value.trim().parse::<usize>() {
             config.max_clients = n;
         }
-    } else if name.eq_ignore_ascii_case("sv_maxClientsPerIp") {
+    } else if name.eq_ignore_ascii_case("sv_maxClientsPerIp")
+        || name.eq_ignore_ascii_case("sv_ipMaxClients")
+    {
         if let Ok(n) = value.trim().parse::<usize>() {
             config.sv_max_clients_per_ip = n;
         }

@@ -41,6 +41,7 @@ impl super::DedicatedServer {
         if self.state.bot_cvars_dirty {
             self.state.bot_cvars_dirty = false;
             self.bot_runtime.sync_from_cvars(&self.state.cvars);
+            self.sync_omnibot_compat_config();
         }
         if !self.state.demo_cvars_dirty {
             return;
@@ -93,6 +94,7 @@ impl super::DedicatedServer {
                 let flags = cv.flags();
                 let active_changed = prev_val.as_deref() != Some(active_val.as_str());
                 let flags_changed = prev_flags != Some(flags);
+                self.state.bot_cvar_overrides.mark(&canonical);
                 if active_changed {
                     self.state.sync_config_from_cvar(&canonical, &active_val);
                 }

@@ -34,7 +34,7 @@ use glam::Vec3;
 use crate::anticheat::{
     AdminReviewState, DEFAULT_DEMO_BUFFER_MAX_BYTES, RollingDemoBuffer, SuspicionTracker,
 };
-use crate::bots::BotRuntime;
+use crate::bots::{BotCvarOverrides, BotRuntime};
 use crate::challenge::ChallengeTable;
 use crate::client::ClientSlotState;
 use crate::config::{
@@ -251,12 +251,14 @@ impl DedicatedServer {
         // so arbitrary mod cvars and engine settings take effect immediately.
         let initial_cvars = config.initial_cvars.clone();
         let mut rotation_set_by_initial_cvars = false;
+        let mut bot_cvar_overrides = BotCvarOverrides::default();
         for (name, value, raw_flags) in &initial_cvars {
             let extra_flags = CvarFlags::from_bits_truncate(*raw_flags);
             let _ = cvars.force_set(name, value);
             if !extra_flags.is_empty() {
                 cvars.add_flags(name, extra_flags);
             }
+            bot_cvar_overrides.mark(name);
             let _ = sync_server_config_cvar(&mut config, name, value);
             if name.eq_ignore_ascii_case("sv_cheats") {
                 cvars.set_cheats_enabled(value.trim() != "0");
@@ -361,7 +363,8 @@ impl DedicatedServer {
             fingerprint_enabled,
             fingerprint_auto_kick,
             demo_cvars_dirty: false,
-            bot_cvars_dirty: false,
+            bot_cvars_dirty: true,
+            bot_cvar_overrides,
             pure_manifest,
             mode: initial_mode,
             effective_etgold_message,
@@ -726,9 +729,10 @@ impl DedicatedServer {
         }
         self.process_pending_drops(now);
 
-        // Passive suspicion decay once per second (every 20 ticks at 20 Hz).
+        // Passive suspicion decay and Native `P`/`omnibot_playing` serverinfo sync once per second.
         if self.frame_count.is_multiple_of(20) {
             self.suspicion.decay_all(self.state.level_time_ms);
+            self.sync_native_serverinfo_status();
         }
         self.periodic_fingerprint_maintenance(now);
 

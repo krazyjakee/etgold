@@ -19,6 +19,7 @@ pub mod lifecycle;
 pub mod locomotion;
 pub mod mg42;
 pub mod objectives;
+pub mod omnibot_compat;
 pub mod path;
 pub mod perception;
 pub mod runtime;
@@ -81,6 +82,11 @@ pub use objectives::{
     TacticalRole, TerritoryStrategicDirector, compute_capture_spread_slot, compute_offense_ratio,
     detect_supply_choke_sectors, detect_supply_reconnection_targets, score_team_sectors,
     select_optimal_spawn,
+};
+pub use omnibot_compat::{
+    BotCvarOverrides, OmniBotFileConfig, bot_class_to_omnibot_id, load_omnibot_cfg,
+    omnibot_cfg_candidates, omnibot_difficulty_to_native, omnibot_max_bots_per_team_cap,
+    parse_omnibot_cfg, parse_omnibot_class_token,
 };
 pub use path::{
     AreaCostWeights, BotTeam, DEFAULT_INFANTRY_CLEARANCE, DEFAULT_MAX_PATH_EXPANSIONS,
