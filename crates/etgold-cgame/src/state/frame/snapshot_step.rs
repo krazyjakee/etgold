@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use etgold_net::{EntityState, PlayerState, SNAPFLAG_SERVERCOUNT, Snapshot, TrajectoryType};
 use etgold_physics::{ChargeTimes, ClipMap, PERS_TEAM, PmFlags, PmType};
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 use super::intern_arc_str;
 use crate::bg_public::{
@@ -267,13 +267,14 @@ impl CGameRuntime {
                 cg_time: time,
                 entities: &pred_snap.entities,
             };
-            self.prediction.predict_interpolated_with_rendered(
+            self.prediction.predict_interpolated_with_rendered_sub_ms(
                 auth_ps,
                 next,
                 &frame,
                 &interpolated,
                 clipmap,
                 &self.dynamic_colliders_scratch,
+                input.sub_ms,
             );
             // `PmoveSingle`'s `#ifdef CGAMEDLL` blocks: a forced switch (set MG without prone,
             // scoped rifle unscope, empty satchel detonator) moves `cg.weaponSelect` along so
@@ -330,10 +331,17 @@ impl CGameRuntime {
         let interpolating = following || self.prediction.config.no_predict;
 
         // Advance viewmodel bob/sway/recoil/overheat/FOV/crosshair spread.
+        // While spectating/following (or playing a demo), local mouse movements belong to the
+        // spectator and must not sway the followed player's first-person weapon.
+        let look_delta_deg = if following {
+            Vec2::ZERO
+        } else {
+            input.look_delta_deg
+        };
         self.viewmodel.update(
             predicted_ps,
             input.dt_sec,
-            input.look_delta_deg,
+            look_delta_deg,
             input.base_fov_deg,
         );
 

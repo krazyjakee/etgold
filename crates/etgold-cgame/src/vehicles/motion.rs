@@ -554,10 +554,13 @@ impl VehiclePoseSmoother {
         }
         let origin = predicted + error * exp_blend(dt, POSE_SMOOTH_POSITION_SEC);
 
-        let raw_rate = (angle_delta_deg(self.last_target_angles, target_angles) / dt)
-            .clamp(Vec3::splat(-360.0), Vec3::splat(360.0));
-        self.last_target_angles = target_angles;
-        self.angular_rate += (raw_rate - self.angular_rate) * exp_blend(dt, POSE_SMOOTH_RATE_SEC);
+        if dt >= 1e-4 {
+            let raw_rate = (angle_delta_deg(self.last_target_angles, target_angles) / dt)
+                .clamp(Vec3::splat(-360.0), Vec3::splat(360.0));
+            self.last_target_angles = target_angles;
+            self.angular_rate +=
+                (raw_rate - self.angular_rate) * exp_blend(dt, POSE_SMOOTH_RATE_SEC);
+        }
         let predicted_angles = angles + self.angular_rate * dt;
         let angle_error = angle_delta_deg(predicted_angles, target_angles);
         if angle_error.abs().max_element() > POSE_SMOOTH_SNAP_DEG {

@@ -87,6 +87,37 @@ impl PredictionState {
         clipmap: &ClipMap,
         dynamic_colliders: &[DynamicEntityCollider],
     ) -> &PlayerState {
+        self.predict_interpolated_with_rendered_sub_ms(
+            authoritative_ps,
+            next,
+            frame,
+            rendered_entities,
+            clipmap,
+            dynamic_colliders,
+            0.0,
+        )
+    }
+
+    /// [`Self::predict_interpolated_with_rendered`] evaluated at sub-millisecond render time
+    /// `frame.cg_time + sub_ms` (`sub_ms` in `[0.0, 1.0)`), keeping followed/interpolated view
+    /// angles and vehicle smoothing aligned with sub-ms entity interpolation on high-refresh
+    /// displays.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub(crate) fn predict_interpolated_with_rendered_sub_ms(
+        &mut self,
+        authoritative_ps: &PlayerState,
+        next: Option<(&PlayerState, i32)>,
+        frame: &PredictionFrame<'_>,
+        rendered_entities: &[InterpolatedEntity],
+        clipmap: &ClipMap,
+        dynamic_colliders: &[DynamicEntityCollider],
+        sub_ms: f32,
+    ) -> &PlayerState {
+        let sub = if sub_ms.is_finite() {
+            sub_ms.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let cg_time = frame.cg_time;
         let cg_old_time = if self.valid {
             self.last_cg_time
@@ -166,8 +197,8 @@ impl PredictionState {
                 Some((next_ps, next_time)) if next_time > frame.physics_time => {
                     // `cg.frameInterpolation` stays inside the snapshot pair: never
                     // extrapolate a followed / demo / nopredict playerstate.
-                    let frac = ((cg_time - frame.physics_time) as f32
-                        / (next_time - frame.physics_time) as f32)
+                    let frac = (((i64::from(cg_time) - i64::from(frame.physics_time)) as f32 + sub)
+                        / (i64::from(next_time) - i64::from(frame.physics_time)) as f32)
                         .clamp(0.0, 1.0);
                     interpolate_player_state(authoritative_ps, next_ps, frac, !following)
                 }
@@ -206,6 +237,7 @@ impl PredictionState {
                     rendered_entities,
                     clipmap,
                     cg_time,
+                    sub,
                 );
                 if let Some(seated) = &self.seated_vehicle
                     && let Some(pose) = seated.seat_pose()
@@ -233,16 +265,19 @@ impl PredictionState {
         if etgold_net::decode_player_vehicle_seat(authoritative_ps).is_some() {
             let mut unacked_buf = [UserCmd::default(); CMD_BACKUP];
             let unacked = self.unacked_cmds_into(authoritative_ps.command_time, &mut unacked_buf);
-            self.seated_vehicle = self.vehicle_predictor.resolve_local_seat_with_colliders(
-                authoritative_ps,
-                frame.entities,
-                rendered_entities,
-                unacked,
-                clipmap,
-                dynamic_colliders,
-                cg_time,
-                Some(frame.physics_time),
-            );
+            self.seated_vehicle = self
+                .vehicle_predictor
+                .resolve_local_seat_with_colliders_sub_ms(
+                    authoritative_ps,
+                    frame.entities,
+                    rendered_entities,
+                    unacked,
+                    clipmap,
+                    dynamic_colliders,
+                    cg_time,
+                    sub,
+                    Some(frame.physics_time),
+                );
             if let Some(seated) = &self.seated_vehicle {
                 let mut ps = authoritative_ps.clone();
                 if let Some(pose) = seated.seat_pose() {

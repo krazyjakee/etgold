@@ -16,7 +16,7 @@ use super::camera::{
     CHASE_ARM_CACHE_FRAME_PIVOT_EPS_SQ, CHASE_ARM_IN_SEC, CHASE_ARM_OUT_SEC,
     CHASE_CAM_SUSPENSION_FOLLOW, CHASE_CAM_UP_OFFSET, CHASE_PIVOT_SMOOTH_SEC,
     CHASE_PIVOT_SNAP_DIST, CachedChaseArmTrace, VehicleCameraMode, VehiclePresentation,
-    chase_arm_direction, chase_arm_fraction,
+    chase_arm_direction, chase_arm_fraction, clamp_seat_view_angles,
 };
 use super::motion::{
     SuspensionOffset, VehiclePoseSmoother, VehicleSuspensionFx, exp_blend, smooth_damp,
@@ -317,7 +317,7 @@ pub struct ClientVehiclePredictor {
     chase_pivot_z_vel: f32,
     pub(super) chase_arm: Option<f32>,
     last_chase_arm_trace: Option<CachedChaseArmTrace>,
-    last_frame_time: Option<i32>,
+    last_frame_time_ms: Option<f64>,
     /// Final `(viewangles, delta_angles)` produced by the most recent driver `vmove` replay so
     /// [`crate::predict::PredictionState`] inherits the exact per-command hull-relative yaw clamp.
     last_predicted_view: Option<(Vec3, [i32; 3])>,
@@ -350,7 +350,7 @@ impl Default for ClientVehiclePredictor {
             chase_pivot_z_vel: 0.0,
             chase_arm: None,
             last_chase_arm_trace: None,
-            last_frame_time: None,
+            last_frame_time_ms: None,
             last_predicted_view: None,
         }
     }
@@ -390,7 +390,7 @@ impl ClientVehiclePredictor {
         self.invalidate_replay_cache();
         self.reset_presentation();
         self.presentation_predicted = None;
-        self.last_frame_time = None;
+        self.last_frame_time_ms = None;
         self.last_predicted_view = None;
     }
 
@@ -443,12 +443,38 @@ impl ClientVehiclePredictor {
     }
 
     /// Seconds since the previous resolved frame (`0` on the first one, capped at 250 ms).
-    fn frame_dt(&mut self, cg_time: i32) -> f32 {
-        let dt = self
-            .last_frame_time
-            .map_or(0, |t| cg_time.saturating_sub(t).clamp(0, 250));
-        self.last_frame_time = Some(cg_time);
-        dt as f32 * 0.001
+    ///
+    /// Uses sub-millisecond render time so high-refresh displays (`>= 120 Hz`) advance
+    /// [`VehiclePoseSmoother`], [`VehicleSuspensionFx`], and chase-pivot smoothing with smooth
+    /// frame steps instead of integer-ms beats.
+    fn frame_dt(&mut self, cg_time: i32, sub_ms: f32) -> f32 {
+        let sub = if sub_ms.is_finite() {
+            f64::from(sub_ms.clamp(0.0, 1.0))
+        } else {
+            0.0
+        };
+        let now_ms = f64::from(cg_time) + sub;
+        let dt_ms = match self.last_frame_time_ms {
+            None => {
+                self.last_frame_time_ms = Some(now_ms);
+                0.0
+            }
+            Some(prev) => {
+                let delta = now_ms - prev;
+                if delta < -250.0 {
+                    // Server clock reset (e.g. map_restart / demo seek).
+                    self.last_frame_time_ms = Some(now_ms);
+                    0.0
+                } else if delta <= 0.0 {
+                    // Minor backwards clock nudge: keep `prev` monotonic and skip advancing.
+                    0.0
+                } else {
+                    self.last_frame_time_ms = Some(now_ms);
+                    delta.min(250.0)
+                }
+            }
+        };
+        (dt_ms * 0.001) as f32
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -840,8 +866,9 @@ impl ClientVehiclePredictor {
         )
     }
 
-    /// Resolve a followed / observed player's seated vehicle from interpolated snapshot state
-    /// without replaying local user commands through `bg_vmove`.
+    /// Resolve a followed / observed player's seated vehicle from interpolated snapshot state at
+    /// sub-millisecond render time `cg_time + sub_ms`, without replaying local user commands
+    /// through `bg_vmove`.
     pub(crate) fn resolve_observed_seat(
         &mut self,
         ps: &PlayerState,
@@ -849,6 +876,7 @@ impl ClientVehiclePredictor {
         rendered_entities: &[InterpolatedEntity],
         clipmap: &ClipMap,
         cg_time: i32,
+        sub_ms: f32,
     ) -> Option<LocalSeatedVehicle> {
         self.resolve_seat_inner(
             ps,
@@ -858,6 +886,7 @@ impl ClientVehiclePredictor {
             clipmap,
             &[],
             cg_time,
+            sub_ms,
             None,
             false,
         )
@@ -878,6 +907,34 @@ impl ClientVehiclePredictor {
         cg_time: i32,
         snap_server_time: Option<i32>,
     ) -> Option<LocalSeatedVehicle> {
+        self.resolve_local_seat_with_colliders_sub_ms(
+            ps,
+            snapshot_entities,
+            rendered_entities,
+            unacked_cmds,
+            clipmap,
+            dynamic_colliders,
+            cg_time,
+            0.0,
+            snap_server_time,
+        )
+    }
+
+    /// [`Self::resolve_local_seat_with_colliders`] evaluated at sub-millisecond render time
+    /// `cg_time + sub_ms`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn resolve_local_seat_with_colliders_sub_ms(
+        &mut self,
+        ps: &PlayerState,
+        snapshot_entities: &[EntityState],
+        rendered_entities: &[InterpolatedEntity],
+        unacked_cmds: &[UserCmd],
+        clipmap: &ClipMap,
+        dynamic_colliders: &[DynamicEntityCollider],
+        cg_time: i32,
+        sub_ms: f32,
+        snap_server_time: Option<i32>,
+    ) -> Option<LocalSeatedVehicle> {
         self.resolve_seat_inner(
             ps,
             snapshot_entities,
@@ -886,6 +943,7 @@ impl ClientVehiclePredictor {
             clipmap,
             dynamic_colliders,
             cg_time,
+            sub_ms,
             snap_server_time,
             true,
         )
@@ -901,6 +959,7 @@ impl ClientVehiclePredictor {
         clipmap: &ClipMap,
         dynamic_colliders: &[DynamicEntityCollider],
         cg_time: i32,
+        sub_ms: f32,
         snap_server_time: Option<i32>,
         predict_driver: bool,
     ) -> Option<LocalSeatedVehicle> {
@@ -923,7 +982,7 @@ impl ClientVehiclePredictor {
         let spec = registry.get_spec(def_id)?;
         let role = spec.seats.get(usize::from(binding.seat_index))?.role;
 
-        let dt = self.frame_dt(cg_time);
+        let dt = self.frame_dt(cg_time, sub_ms);
         let view_angles = cmd_view_angles(ps, unacked_cmds);
         if self.last_vehicle_ent != Some(binding.vehicle_entity_num) {
             tracing::info!(
@@ -985,9 +1044,12 @@ impl ClientVehiclePredictor {
                 let presentation = self.finish_presentation(
                     from,
                     state.clone(),
+                    spec,
+                    binding.seat_index,
                     presentation_view,
                     clipmap,
                     cg_time,
+                    sub_ms,
                     dt,
                 );
                 return Some(LocalSeatedVehicle {
@@ -1036,8 +1098,17 @@ impl ClientVehiclePredictor {
         self.suspension.advance(&tuning, origin, hull_angles, dt);
         self.suspension_from = self.suspension.offset();
         self.suspension_to = self.suspension_from;
-        let presentation =
-            self.finish_presentation(ride.clone(), ride, view_angles, clipmap, cg_time, dt);
+        let presentation = self.finish_presentation(
+            ride.clone(),
+            ride,
+            spec,
+            binding.seat_index,
+            view_angles,
+            clipmap,
+            cg_time,
+            sub_ms,
+            dt,
+        );
         Some(LocalSeatedVehicle {
             vehicle_entity_num: binding.vehicle_entity_num,
             def_id,
@@ -1053,13 +1124,17 @@ impl ClientVehiclePredictor {
     /// Build this frame's [`VehiclePresentation`] and advance the chase-camera smoothing: the
     /// pivot height rides the chassis' vertical velocity and eases terrain pops in critically
     /// damped; the arm length chases the obstruction trace fast inwards and slowly outwards.
+    #[allow(clippy::too_many_arguments)]
     fn finish_presentation(
         &mut self,
         from: VehicleMoveState,
         to: VehicleMoveState,
+        spec: &DynamicVehicleSpec,
+        seat_index: u8,
         view_angles: Vec3,
         clipmap: &ClipMap,
         cg_time: i32,
+        sub_ms: f32,
         dt: f32,
     ) -> VehiclePresentation {
         let mut presentation = VehiclePresentation {
@@ -1071,7 +1146,7 @@ impl ClientVehiclePredictor {
             chase_arm: 1.0,
             chase_arm_trace: None,
         };
-        let (chassis, suspension) = presentation.sample(cg_time, 0.0);
+        let (chassis, suspension) = presentation.sample(cg_time, sub_ms);
         let target_z = chassis.origin.z;
         let pivot_z = match self.chase_pivot_z {
             Some(z) if (target_z - z).abs() < CHASE_PIVOT_SNAP_DIST => {
@@ -1116,7 +1191,14 @@ impl ClientVehiclePredictor {
             chassis.origin.y,
             pivot_z + CHASE_CAM_UP_OFFSET + bounce,
         );
-        let fwd = chase_arm_direction(view_angles);
+        let chase_angles = clamp_seat_view_angles(
+            spec,
+            &chassis,
+            seat_index,
+            view_angles,
+            VehicleCameraMode::ThirdPerson,
+        );
+        let fwd = chase_arm_direction(chase_angles);
         let trace = self
             .last_chase_arm_trace
             .filter(|c| c.matches(clipmap, pivot, fwd, CHASE_ARM_CACHE_FRAME_PIVOT_EPS_SQ))

@@ -733,6 +733,14 @@ impl SnapshotInterpolator {
             };
 
             let mut state = *ent;
+            if ent.e_type == ET_VEHICLE
+                && lerp_pos
+                && let Some(next) = next_ent
+                && ent.pos.tr_delta.is_finite()
+                && next.pos.tr_delta.is_finite()
+            {
+                state.pos.tr_delta = ent.pos.tr_delta.lerp(next.pos.tr_delta, frac);
+            }
             let (mut origin, mut velocity, mut angles) = (origin, velocity, angles);
             if remote_tracks
                 && !teleported
@@ -745,8 +753,9 @@ impl SnapshotInterpolator {
                 velocity = pose.velocity;
                 angles = pose.angles;
                 if ent.e_type == ET_VEHICLE {
-                    // Turret, steering and top MG follow the hull's timeline (wheel spin is an
-                    // accumulated phase and stays on the snapshot value).
+                    // Turret, steering, top MG and physical velocity follow the hull's timeline
+                    // (wheel spin is an accumulated phase and stays on the snapshot value).
+                    state.pos.tr_delta = pose.physical_velocity;
                     state.angles = pose.turret;
                     state.angles2.x = pose.top_mg_pitch_yaw.0;
                     state.angles2.y = pose.top_mg_pitch_yaw.1;
