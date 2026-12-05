@@ -947,9 +947,7 @@ impl NativeVehicleGameHost {
             let Some(p) = self.players.get(&cid) else {
                 continue;
             };
-            let cmd = if p.spectator {
-                None
-            } else if let Some(slot) = team_slot(p.team) {
+            let cmd = if !p.spectator && let Some(slot) = team_slot(p.team) {
                 visible_contacts.clear();
                 for c in &contacts[slot] {
                     if c.actively_spotted
