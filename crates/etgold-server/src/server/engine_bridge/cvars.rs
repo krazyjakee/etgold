@@ -201,7 +201,10 @@ impl ServerState {
             self.effective_etgold_message = msg;
         } else if name.eq_ignore_ascii_case("sv_mapRotation") {
             for map in &mut self.config.map_rotation {
-                if self.vfs.exists_discoverable(&format!("maps/{}.egw", map.name)) {
+                if self
+                    .vfs
+                    .exists_discoverable(&format!("maps/{}.egw", map.name))
+                {
                     map.is_egw_world = true;
                     map.max_entities = map.max_entities.max(NATIVE_MAX_GENTITIES);
                 }
