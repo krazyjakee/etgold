@@ -686,9 +686,27 @@ fn native_multi_crew_vehicle_combat_over_loopback_udp() {
     server.load_map_from_vfs(&desc).expect("load iron_valley");
 
     let mut now = Instant::now();
+    let _ = server.execute_console_command("set g_forcerespawn -1", now);
+    let _ = server.execute_console_command("set gamestate 0", now);
     let mut level_time_ms = 300;
     // Slots 0 and 2 -> Axis near the Axis Tank; slots 1 and 3 -> Allies across the arena.
     let mut clients = connect_clients_in_waves(&mut server, 4, &mut now, &mut level_time_ms);
+
+    // Fresh humans connect as spectators on Native hosts; join Axis (0, 2) and Allies (1, 3)
+    // and tick twice so `g_forcerespawn -1` deploys everyone at their team spawns.
+    for (idx, c) in clients.iter_mut().enumerate() {
+        let team = if idx % 2 == 0 { "r" } else { "b" };
+        c.queue_reliable(format!("team {team}"));
+        c.send_packet(None);
+    }
+    for _ in 0..2 {
+        now += Duration::from_millis(50);
+        level_time_ms += 50;
+        server.tick(50, now).expect("team join and deploy tick");
+        for c in &mut clients {
+            c.poll();
+        }
+    }
 
     // 1. Prime `prev_activate_down = false` on tick 0, then pulse `+activate` on tick 1 so
     //    slot 0 boards Tank Seat 0 (Driver/Main Cannon) and slot 2 boards Tank Seat 1 (Top MG).
