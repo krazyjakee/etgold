@@ -7,7 +7,8 @@ use etgold_bsp::{
     EGW_FORMAT_VERSION, EGW_SURFACE_FORMAT_VERSION, EgwBrushFace, EgwBrushPlane, EgwCollisionBrush,
     EgwCommandMap, EgwGrassLayer, EgwHeightfieldTile, EgwHeightfieldTileData, EgwInlineModel,
     EgwInstance, EgwManifest, EgwMaterialRef, EgwProbeVolume, EgwSunLight, EgwSurfaceTable,
-    EgwTerritoryRegion, MAX_EGW_BRUSHES, MAX_EGW_INSTANCES, MAX_EGW_PLANES_PER_BRUSH, parse_vec3,
+    EgwTerritoryRegion, MAX_EGW_BRUSHES, MAX_EGW_INSTANCES, MAX_EGW_MATERIAL_LAYERS_PER_TILE,
+    MAX_EGW_PLANES_PER_BRUSH, parse_vec3,
 };
 use etgold_physics::{CONTENTS_PLAYERCLIP, CONTENTS_SOLID, CONTENTS_WATER, SURF_NODRAW};
 use glam::Vec3;
@@ -484,7 +485,11 @@ pub(crate) fn compile_world_with_territories(
             splat_path: hf.splat_path.clone(),
             surface_flags: hf.surface_flags,
             material_layers: hf.material_layers.clone(),
-            layer_surface_flags: Vec::new(),
+            layer_surface_flags: resolve_compiled_layer_surface_flags(
+                &hf.material_layers,
+                hf.splat_path.is_some(),
+                &input.materials,
+            ),
         });
     }
 
@@ -600,6 +605,40 @@ pub(crate) fn compile_world_with_territories(
         extra_files,
         preview_glb,
     })
+}
+
+fn resolve_compiled_layer_surface_flags(
+    material_layers: &[String],
+    has_splat: bool,
+    materials: &[EgwMaterialRef],
+) -> Vec<u32> {
+    let flags: Vec<u32> = if material_layers.is_empty() {
+        if !has_splat {
+            return Vec::new();
+        }
+        materials
+            .iter()
+            .take(MAX_EGW_MATERIAL_LAYERS_PER_TILE)
+            .map(|m| m.surface_flags)
+            .collect()
+    } else {
+        material_layers
+            .iter()
+            .take(MAX_EGW_MATERIAL_LAYERS_PER_TILE)
+            .map(|name| {
+                materials
+                    .iter()
+                    .find(|m| m.name == *name)
+                    .or_else(|| materials.iter().find(|m| m.name.eq_ignore_ascii_case(name)))
+                    .map_or(0, |m| m.surface_flags)
+            })
+            .collect()
+    };
+    if flags.iter().any(|&f| f != 0) {
+        flags
+    } else {
+        Vec::new()
+    }
 }
 
 fn is_textured_face_shader(shader: &str) -> bool {

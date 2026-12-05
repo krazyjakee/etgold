@@ -55,7 +55,7 @@ cargo run -p etgold-client -- +set fs_homepath /tmp/etgold_dev --map my_first_ma
 ETGold ships a ready-to-use TrenchBroom game configuration under [`tools/trenchbroom/ETGold/`](../../tools/trenchbroom/ETGold/):
 
 - `GameConfig.cfg` — Quake 3 / Valve 220 brush formats, `±65,536` soft map bounds, and visual transparency tags for `col_*`, `common/caulk`, `common/clip*`, `trigger_*`, and `territory_*`.
-- `ETGold.fgd` — Entity definitions for `worldspawn`, spawns, `misc_gltf_prop`, `misc_gamemodel`, `vehicle_spawn`, `light`, `target_speaker`, `trigger_hurt`, inline `func_*` models, and `territory_*` volumes.
+- `ETGold.fgd` — Entity definitions for `worldspawn`, spawns, `misc_gltf_prop`, `misc_gamemodel`, `misc_bsp_prefab`, `vehicle_spawn`, `egw_objective`, `misc_mg42`, `misc_cabinet_*`, `light`, `target_speaker`, `target_location`, `misc_commandmap_marker`, inline `func_*` / `trigger_*` / `target_*` entities, compiler volumes (`func_terrain_cutout`, `func_portal_area`, `func_interior_probe`), and `territory_*` volumes.
 
 ### Installing into TrenchBroom
 
@@ -155,20 +155,28 @@ min_z = -64.0
 max_z = 512.0
 splat_path = "maps/my_map/splat_0.tga"
 material_layers = ["terrain/dirt", "terrain/grass", "terrain/rock", "terrain/gravel"]
+# Optional per-channel SURF_* override (omitted channels inherit from [[world.materials]]):
+# layer_surface_flags = ["dirt", "grass|landmine", "rock", "gravel"]
 ```
 
-### Terrain Materials & Texture Tiling (`[[world.materials]]`)
+### Terrain Materials, ORM Maps, Surface Flags & Tiling (`[[world.materials]]`)
 
-Each name in `material_layers` refers to a `[[world.materials]]` entry. The renderer tiles the material's texture across the ground in world space:
+Each name in `material_layers` refers to a `[[world.materials]]` entry. The renderer tiles each layer's albedo, normal, and optional ORM (`R = AO`, `G = roughness`, `B = metallic`) maps across the ground in world space, and physics/audio inherit per-splat-layer footsteps and impact sounds from `surface_flags`:
 
 ```toml
 [[world.materials]]
 name = "terrain/gravel"
 fallback_path = "textures/temperate_sd/rock_graynoise"   # image path, stock texture or Q3 shader
-normal_fallback_path = "textures/terrain/gravel_n.png"   # optional
+normal_fallback_path = "textures/terrain/gravel_n.png"   # optional normal map
+orm_ktx2_path = "textures/terrain/gravel_orm.ktx2"       # optional BC7/KTX2 packed ORM map
+orm_fallback_path = "textures/terrain/gravel_orm.png"    # optional TGA/PNG/JPG ORM or roughness map
+surface_flags = "gravel"                                  # bitmask, flag name, or list of names
 uv_world_size = 224.0                                     # optional: units per texture repeat
 ```
 
+- **`orm_ktx2_path` / `orm_fallback_path`** bind per-layer ambient occlusion (`R`), roughness (`G`), and metallic (`B`) textures (or a grayscale roughness fallback) on the terrain GPU material. Both paths are validated against packaged `src/` files (or `allow_stock_paths`).
+- **`surface_flags`** sets id Tech 3 `SURF_*` flags for footsteps, bullet impacts, and mineable ground on `[world.heightmap]`, `[[world.tiles]]`, and `[[world.materials]]`. It accepts a `u32` bitmask (e.g. `0x00080000`), a flag name or `|`-separated expression (e.g. `"grass|landmine"`), or an array (e.g. `["grass", "landmine"]`). Supported names (case-insensitive, optional `SURF_` prefix): `"grass"`, `"gravel"` / `"dirt"` / `"sand"` / `"mud"`, `"rock"` / `"stone"` / `"rubble"`, `"snow"`, `"wood"`, `"metal"`, `"glass"`, `"roof"`, `"carpet"`, `"splash"` / `"water"`, `"slick"` / `"ice"`, `"ladder"`, `"landmine"`, `"nodamage"`, `"noimpact"`, `"nomarks"`, `"nodraw"`, `"nosteps"`, `"nonsolid"`, and `"none"` / `"default"` / `"concrete"` (`0`).
+- **Per-layer surface flags (`layer_surface_flags`):** When any material referenced by a tile's `material_layers` specifies a non-zero `surface_flags`, `etgold-modkit` automatically populates the compiled tile's `layer_surface_flags` from those materials so grass, gravel, snow, and rock channels produce distinct footsteps and impact effects. Explicit `layer_surface_flags` on `[[world.tiles]]` override matching channel indices (including `"none"` / `0`), while remaining channels inherit from `[[world.materials]]`.
 - **`uv_world_size`** is how many Quake units one copy of the texture covers. If you leave it out, the renderer uses about `384`, which looks soft at eye level for a 512² texture (about 1.3 texels per unit). For stock ET sharpness, use about 2 texels per unit: `256` for a 512² texture, `512` for a 1024² texture. Smaller values are sharper but shrink the texture's features and make the repeat easier to spot from the air. Iron Valley uses `256` for dirt, grass and rock, and `224` for road gravel.
 - Valid range: `32` to `4096`. `etgold-modkit validate` rejects other values.
 - Each splat layer has its own size, so layers with different scales can blend on the same tile.
@@ -344,8 +352,13 @@ All entities below are defined in `tools/trenchbroom/ETGold/ETGold.fgd` and pres
   - `territory_link` (`from_region`, `to_region` undirected lattice edge)
   - `territory_capture_point` (brush volume or origin linked to `region_id` + `point_name`)
   - `team_hq` (`team` = `"axis"` / `"allies"`, `region_id`)
-- **Lighting & Audio:** `light` (`light`, `_color`, `radius`, `style`), `target_speaker` (`noise`, `spawnflags` for looped-on/global, `wait`, `random`, `volume`, `range`).
-- **Hazards & Stock Props:** `trigger_hurt` (brush volume with `dmg` and `spawnflags`), `misc_gamemodel` (`.md3`/`.mdc` static/scripted prop with `model`, `skin`, `modelscale`).
+- **Lighting, Audio & Map Markers:** `light` (`light`, `_color`, `radius`, `style`), `target_speaker` (`noise`, `spawnflags` for looped-on/global/activator/no-PVS, `wait`, `random`, `volume`, `radius`; scripted ambient maps can also ship `sound/maps/<map>.sps`), `target_location` (`message` for team chat / fireteam location callouts), `misc_commandmap_marker` (`message` / `track` / `shortname`, `team`, `customimage` / `customaxisimage` / `customalliesimage`, `spawnflags`).
+- **Inline Brush Movers, Triggers & Logic:**
+  - `func_door` (`speed`, `wait`, `lip`, `dmg`, `allowteams`, `team`, `key`, `locked`, `angle`/`angles`, `spawnflags`) and `func_door_rotating` (`distance`, `speed`, `wait`, `dmg`, `allowteams`, `team`, `key`, `locked`, `spawnflags`; include a `common/origin` brush for the hinge pivot).
+  - `func_explosive` (`health`, `dmg`, `radius`, `mass`, `spawnflags`, `target`, `targetname`) and `func_static` (`spawnflags` bit `1` = start invisible / trigger-toggleable).
+  - `trigger_multiple` (`wait`, `random`, `spawnflags`), `trigger_once` (`spawnflags`), `trigger_push` (`target` -> `target_position` for ballistic jump pads, or `angle`/`angles` + `speed`), `trigger_hurt` (`dmg`, `sound`, `spawnflags`).
+  - `target_relay` (`spawnflags` for team filter / random target), `target_delay` (`wait`/`delay`, `random`), `target_position` (jump-pad / camera aim target).
+- **Compiler Volumes & Stock Props:** `func_terrain_cutout` (punches `ECM1` terrain holes), `func_portal_area` (`area_id`, `connected_areas`), `func_interior_probe` (focuses `EPV1` probe baking), `misc_bsp_prefab` (`bsp_path`, `portal_area`), and `misc_gamemodel` (`.md3`/`.mdc` static/scripted prop with `model`, `skin`, `modelscale`).
 
 ---
 
@@ -744,6 +757,7 @@ its own keys.
 | `satchel` | `0` | `1`: covert ops satchels destroy it as well as dynamite. |
 | `radius` | `160` | Interaction reach. It is measured to the origin or to the nearest solid box, so long structures (bridges) can be worked on along their whole length. Accepted range `16..4096`. |
 | `build_time_ms` | `15000` | Build time for one engineer. Several engineers add their work together. Accepted range `250..600000`. |
+| `chargebarreq` | `1.0` | Engineer charge bars consumed by a complete build (`0.0..10.0`; alias `constructible_chargebarreq`). |
 | `model_built` / `model_unbuilt` / `model_destroyed` | empty | VFS paths to `.glb` / `.gltf` / `.md3` / `.mdc` models. An empty key draws nothing in that state. "Unbuilt" covers both never-built and destroyed constructibles. `col_*` nodes in a `.glb` are not drawn. Stock pak0 models can be referenced by path. |
 | `solid_boxes` | none | `x0 y0 z0 x1 y1 z1;...` local-space boxes rotated by `angle`, up to 16 per objective. They block players, vehicles and bullets only while the objective is built or intact. The server and client prediction collide with the same oriented boxes. |
 | `solid_boxes_unbuilt` / `solid_boxes_destroyed` | none | Same format. Collision of `model_unbuilt` (the construction site: marker crates, sandbags, plank stacks, which are solid in stock W:ET) and of `model_destroyed` (the wreck), active only in that state. Keep the origin outside them so engineers can reach it. The under-construction blueprint is never solid. |
@@ -889,5 +903,5 @@ lamps, vases, baskets and books are referenced by path; their bounds are hard-co
 - **Command map:** Set `command_map = "auto"` (or omit it when heightfield tiles exist) to synthesize a north-up hill-shaded `levelshots/<map>_cc.tga` automatically from terrain elevation, splat maps, sunlight, and solid brushwork.
 - **Levelshot & `.arena`:** Point `levelshot = "assets/loading.png"` (`.png`/`.jpg`/`.tga`) to convert and package `levelshots/<map>.tga`. `scripts/<map>.arena` is generated automatically from `title`, `description`, `gametypes`, `timelimit`, `axis_respawntime`, and `allied_respawntime` unless you supply your own under `src/scripts/<map>.arena`.
 - **Fast iteration:** Use `etgold-modkit build --loose /tmp/etgold_dev/etmain --watch ./my_first_map` while editing; only changed files are rewritten on disk.
-- **Budget check:** Run `etgold-modkit validate ./my_first_map` before release to verify zero missing assets, inspect budget percentages, and catch oversized `.glb`s or large props missing `col_*` hulls.
+- **Budget & asset check:** Run `etgold-modkit validate ./my_first_map` before release to verify zero missing assets (props, LODs, material normal/ORM textures, `egw_objective` built/unbuilt/destroyed models, `target_speaker` `noise` clips, `sound/maps/<map>.sps` speaker scripts, and custom vehicle assets — all honoring `allow_stock_models` and `allow_stock_paths`), inspect budget percentages, and catch oversized `.glb`s or large props missing `col_*` hulls.
 - **Shipping:** Bump `version` in `pack.toml`, run `etgold-modkit build ./my_first_map --out ./dist`, and copy `dist/<name>_v<version>.pk3` into your server's `etmain/` (or `fs_game`) directory.
