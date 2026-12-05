@@ -389,15 +389,16 @@ pub fn update_egw_camera_interior_probe_system(
     }
     *last_sample = Some(sample);
 
-    let outdoor_brightness = settings
-        .as_deref()
-        .map_or(probe_state.outdoor_ambient_brightness, |s| {
-            if s.profile().hdr_enabled {
-                crate::render::presets::EGW_IBL_AMBIENT_BRIGHTNESS
-            } else {
-                crate::render::presets::EGW_FLAT_AMBIENT_BRIGHTNESS
-            }
-        });
+    let outdoor_brightness =
+        settings
+            .as_deref()
+            .map_or(probe_state.outdoor_ambient_brightness, |s| {
+                if s.profile().hdr_enabled {
+                    crate::render::presets::EGW_IBL_AMBIENT_BRIGHTNESS
+                } else {
+                    crate::render::presets::EGW_FLAT_AMBIENT_BRIGHTNESS
+                }
+            });
     let (color, brightness) = compute_interior_ambient(
         sample,
         probe_state.outdoor_ambient_color,
