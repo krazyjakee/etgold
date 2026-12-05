@@ -14,7 +14,8 @@ use super::features::{
 use super::validate::{
     MAX_WORLD_SOURCE_BYTES, check_packaged_or_stock, clean_pack_path, decode_bounded_image,
     is_allowed_stock_path, is_excluded_world_src_ext, src_vfs_lower,
-    validate_custom_vehicle_assets, validate_world_asset_refs, warn_unknown_vehicle_spawns,
+    validate_custom_vehicle_assets, validate_entity_and_audio_refs, validate_world_asset_refs,
+    warn_unknown_vehicle_spawns,
 };
 use crate::command_map::{DEFAULT_COMMAND_MAP_SIZE, generate_command_map_tga};
 use crate::manifest::{
@@ -383,9 +384,9 @@ pub(crate) fn assemble_world_pack(
             fallback_path: m.fallback_path.clone(),
             normal_ktx2_path: m.normal_ktx2_path.clone(),
             normal_fallback_path: m.normal_fallback_path.clone(),
-            orm_ktx2_path: None,
-            orm_fallback_path: None,
-            surface_flags: 0,
+            orm_ktx2_path: m.orm_ktx2_path.clone(),
+            orm_fallback_path: m.orm_fallback_path.clone(),
+            surface_flags: m.surface_flags,
             uv_world_size: m.uv_world_size,
         })
         .collect();
@@ -446,10 +447,30 @@ pub(crate) fn assemble_world_pack(
         check_packaged_or_stock(pack_dir, &label, &prefab.bsp_path, &contents, stock_ok)?;
     }
 
-    let mut manifest_dirty = apply_pack_water_volumes(world, &input.heightfields, &mut compiled)?;
+    let mut manifest_dirty = false;
+    for (idx, spec_tile) in world.tiles.iter().enumerate() {
+        if spec_tile.layer_surface_flags.is_empty() {
+            continue;
+        }
+        if let Some(compiled_tile) = compiled.manifest.tiles.get_mut(idx) {
+            let mut merged = compiled_tile.layer_surface_flags.clone();
+            if merged.len() < spec_tile.layer_surface_flags.len() {
+                merged.resize(spec_tile.layer_surface_flags.len(), compiled_tile.surface_flags);
+            }
+            merged[..spec_tile.layer_surface_flags.len()]
+                .copy_from_slice(&spec_tile.layer_surface_flags);
+            compiled_tile.layer_surface_flags = merged;
+            manifest_dirty = true;
+        }
+    }
+
+    if apply_pack_water_volumes(world, &input.heightfields, &mut compiled)? {
+        manifest_dirty = true;
+    }
 
     let parsed_entities =
         etgold_bsp::parse_entities(&compiled.manifest.entity_string).unwrap_or_default();
+    validate_entity_and_audio_refs(pack_dir, world, &parsed_entities, &contents)?;
     warn_unknown_vehicle_spawns(&parsed_entities, &custom_vehicles);
 
     if bake_pack_probes(world, &parsed_entities, &mut compiled, &mut contents)? {

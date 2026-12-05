@@ -1,8 +1,14 @@
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::PathBuf;
 
-use etgold_bsp::{EGW_HARD_COORD_BOUND, EgwSunLight};
-use serde::Deserialize;
+use etgold_bsp::{EGW_HARD_COORD_BOUND, EgwSunLight, MAX_EGW_MATERIAL_LAYERS_PER_TILE};
+use etgold_physics::{
+    SURF_CARPET, SURF_GLASS, SURF_GRASS, SURF_GRAVEL, SURF_LADDER, SURF_LANDMINE, SURF_METAL,
+    SURF_NODAMAGE, SURF_NODRAW, SURF_NOIMPACT, SURF_NOMARKS, SURF_NONSOLID, SURF_NOSTEPS,
+    SURF_ROOF, SURF_RUBBLE, SURF_SLICK, SURF_SNOW, SURF_SPLASH, SURF_WOOD,
+};
+use serde::{Deserialize, Deserializer, de};
 
 /// Default LOD1 view distance (in Quake units) when `lod1_model` omits `lod1_distance`.
 pub const DEFAULT_WORLD_LOD1_DISTANCE: f32 = 4096.0;
@@ -169,6 +175,170 @@ fn default_scatter_random_yaw() -> bool {
 
 fn default_bounds_return_timeout_secs() -> f32 {
     DEFAULT_WORLD_BOUNDS_RETURN_TIMEOUT_SECS
+}
+
+fn parse_surface_flag_name(token: &str) -> Option<u32> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        return u32::from_str_radix(hex, 16).ok();
+    }
+    if let Ok(bits) = trimmed.parse::<u32>() {
+        return Some(bits);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let key = lower.strip_prefix("surf_").unwrap_or(&lower);
+    match key {
+        "none" | "default" | "normal" | "concrete" => Some(0),
+        "rock" | "stone" | "rubble" => Some(SURF_RUBBLE),
+        "dirt" | "gravel" | "sand" | "mud" => Some(SURF_GRAVEL),
+        "grass" => Some(SURF_GRASS),
+        "snow" => Some(SURF_SNOW),
+        "wood" => Some(SURF_WOOD),
+        "metal" => Some(SURF_METAL),
+        "glass" => Some(SURF_GLASS),
+        "roof" => Some(SURF_ROOF),
+        "carpet" => Some(SURF_CARPET),
+        "splash" | "water" => Some(SURF_SPLASH),
+        "slick" | "ice" => Some(SURF_SLICK),
+        "ladder" => Some(SURF_LADDER),
+        "landmine" => Some(SURF_LANDMINE),
+        "nodamage" => Some(SURF_NODAMAGE),
+        "noimpact" => Some(SURF_NOIMPACT),
+        "nomarks" => Some(SURF_NOMARKS),
+        "nodraw" => Some(SURF_NODRAW),
+        "nosteps" => Some(SURF_NOSTEPS),
+        "nonsolid" => Some(SURF_NONSOLID),
+        _ => None,
+    }
+}
+
+fn parse_surface_flags_str(raw: &str) -> Result<u32, String> {
+    let mut bits = 0u32;
+    for tok in raw
+        .split(|c: char| matches!(c, '|' | ',' | '+') || c.is_whitespace())
+        .filter(|s| !s.is_empty())
+    {
+        let flag = parse_surface_flag_name(tok).ok_or_else(|| {
+            format!(
+                "unknown surface_flags token '{tok}' (expected u32 bitmask or flag name such as \
+                 grass, gravel, dirt, rock, stone, snow, wood, metal, glass, roof, rubble, \
+                 carpet, splash, slick, ladder, landmine, nosteps, none)"
+            )
+        })?;
+        bits |= flag;
+    }
+    Ok(bits)
+}
+
+struct SurfaceFlagAtom(u32);
+
+impl<'de> Deserialize<'de> for SurfaceFlagAtom {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl de::Visitor<'_> for Visitor {
+            type Value = SurfaceFlagAtom;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a u32 surface flag bitmask or surface flag name")
+            }
+
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                u32::try_from(v)
+                    .map(SurfaceFlagAtom)
+                    .map_err(|_| E::custom(format!("surface_flags {v} exceeds u32::MAX")))
+            }
+
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                let max = u32::MAX;
+                u32::try_from(v)
+                    .map(SurfaceFlagAtom)
+                    .map_err(|_| E::custom(format!("surface_flags {v} must be in 0..={max}")))
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                parse_surface_flags_str(v)
+                    .map(SurfaceFlagAtom)
+                    .map_err(E::custom)
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+struct SurfaceFlagsValue(u32);
+
+impl<'de> Deserialize<'de> for SurfaceFlagsValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'v> de::Visitor<'v> for Visitor {
+            type Value = SurfaceFlagsValue;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a u32 bitmask, surface flag name string, or array of flag names")
+            }
+
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                u32::try_from(v)
+                    .map(SurfaceFlagsValue)
+                    .map_err(|_| E::custom(format!("surface_flags {v} exceeds u32::MAX")))
+            }
+
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                let max = u32::MAX;
+                u32::try_from(v)
+                    .map(SurfaceFlagsValue)
+                    .map_err(|_| E::custom(format!("surface_flags {v} must be in 0..={max}")))
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                parse_surface_flags_str(v)
+                    .map(SurfaceFlagsValue)
+                    .map_err(E::custom)
+            }
+
+            fn visit_seq<A: de::SeqAccess<'v>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut bits = 0u32;
+                while let Some(atom) = seq.next_element::<SurfaceFlagAtom>()? {
+                    bits |= atom.0;
+                }
+                Ok(SurfaceFlagsValue(bits))
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+fn deserialize_surface_flags<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    SurfaceFlagsValue::deserialize(deserializer).map(|v| v.0)
+}
+
+fn deserialize_layer_surface_flags<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<u32>, D::Error> {
+    let raw = Vec::<SurfaceFlagsValue>::deserialize(deserializer)?;
+    if raw.len() > MAX_EGW_MATERIAL_LAYERS_PER_TILE {
+        return Err(de::Error::custom(format!(
+            "layer_surface_flags count {} exceeds limit ({MAX_EGW_MATERIAL_LAYERS_PER_TILE})",
+            raw.len()
+        )));
+    }
+    Ok(raw.into_iter().map(|v| v.0).collect())
+}
+
+fn deserialize_opt_pk3_path<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let opt = Option::<String>::deserialize(deserializer)?;
+    if let Some(ref path) = opt {
+        super::check_pk3_path(path).map_err(de::Error::custom)?;
+    }
+    Ok(opt)
 }
 
 /// `[world]` table: data-driven ETGold World (`.egw`) compilation and packaging spec.
@@ -368,8 +538,8 @@ pub struct WorldHeightmapSpec {
     /// Optional RGBA splat mask image relative to the pack root.
     #[serde(default)]
     pub splat_image: Option<PathBuf>,
-    /// Combined id Tech 3 `SURF_*` flags reported on terrain hits.
-    #[serde(default)]
+    /// Combined id Tech 3 `SURF_*` flags (bitmask or flag names) reported on terrain hits.
+    #[serde(default, deserialize_with = "deserialize_surface_flags")]
     pub surface_flags: u32,
     /// Ordered material names referenced by the splat map channels.
     #[serde(default)]
@@ -450,8 +620,8 @@ pub struct WorldTileSpec {
     /// Maximum Z elevation mapped to sample `u16::MAX`.
     #[serde(default)]
     pub max_z: Option<f32>,
-    /// Combined id Tech 3 `SURF_*` flags reported on terrain hits.
-    #[serde(default)]
+    /// Combined id Tech 3 `SURF_*` flags (bitmask or flag names) reported on terrain hits.
+    #[serde(default, deserialize_with = "deserialize_surface_flags")]
     pub surface_flags: u32,
     /// Optional VFS path to a terrain material splat map.
     #[serde(default)]
@@ -462,6 +632,10 @@ pub struct WorldTileSpec {
     /// Ordered material names referenced by the splat map channels.
     #[serde(default)]
     pub material_layers: Vec<String>,
+    /// Optional per-splat-layer `SURF_*` flags (`0..material_layers.len()`), overriding
+    /// [`WorldMaterialSpec::surface_flags`] for matching channels.
+    #[serde(default, deserialize_with = "deserialize_layer_surface_flags")]
+    pub layer_surface_flags: Vec<u32>,
 }
 
 /// `[[world.materials]]` material reference matching [`etgold_bsp::EgwMaterialRef`].
@@ -481,6 +655,16 @@ pub struct WorldMaterialSpec {
     /// Optional VFS path to TGA/PNG/JPG fallback normal map texture.
     #[serde(default)]
     pub normal_fallback_path: Option<String>,
+    /// Optional VFS path to BC7/KTX2 packed ORM (`R = AO`, `G = roughness`, `B = metallic`) map.
+    #[serde(default, deserialize_with = "deserialize_opt_pk3_path")]
+    pub orm_ktx2_path: Option<String>,
+    /// Optional VFS path to TGA/PNG/JPG fallback packed ORM or grayscale roughness (`_r`) map.
+    #[serde(default, deserialize_with = "deserialize_opt_pk3_path")]
+    pub orm_fallback_path: Option<String>,
+    /// Optional id Tech 3 `SURF_*` flags (bitmask or flag names) applied when this material is
+    /// sampled as a terrain layer.
+    #[serde(default, deserialize_with = "deserialize_surface_flags")]
+    pub surface_flags: u32,
     /// Optional world size (Quake units) of one texture repeat on terrain
     /// ([`etgold_bsp::EgwMaterialRef::uv_world_size`]; renderer default about 384).
     #[serde(default)]

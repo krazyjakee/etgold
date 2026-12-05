@@ -1,5 +1,6 @@
 // ETGold Forge Game Data (FGD) for TrenchBroom
 // Coordinate system: id Tech 3 Z-up (1 meter ~= 32 id units, hard bounds +-65536)
+// All entities below are supported by etgold-modkit and the ETGold Native (.egw) host.
 
 @BaseClass = Targetname
 [
@@ -13,7 +14,7 @@
 
 @BaseClass = Angles
 [
-    angle(float) : "Yaw Angle" : 0 : "Horizontal facing angle in degrees (0 = +X, 90 = +Y)"
+    angle(float) : "Yaw Angle" : 0 : "Horizontal facing angle in degrees (0 = +X, 90 = +Y; -1 = up, -2 = down for movers)"
     angles(string) : "Pitch Yaw Roll" : "0 0 0" : "Euler orientation in degrees (pitch yaw roll)"
 ]
 
@@ -35,13 +36,30 @@
     ambient_color(color255) : "Ambient Color" : "51 56 66" : "Ambient sky fill RGB color"
     egw_terrain(string) : "ETGold Terrain Path" : "" : "Relative path to the 16-bit heightfield source or tile manifest"
     egw_command_map(string) : "Command Map Texture" : "" : "Relative path to the overhead command map image (or 'auto')"
+    egw_defending_team(choices) : "Defending Team (Non-Territory)" : "" : "Team that wins when timelimit expires on non-territory maps (empty = draw)" =
+    [
+        "" : "None (Draw on Timelimit)"
+        "axis" : "Axis"
+        "allies" : "Allies"
+    ]
+    egw_win_objectives(string) : "Win Objective IDs" : "" : "Semicolon-, comma-, or space-separated egw_objective IDs (up to 64) whose completion ends the round for attackers"
+    egw_bounds_mode(choices) : "Playable Bounds Mode" : "" : "Playable-area boundary enforcement mode (written automatically by [world.bounds])" =
+    [
+        "" : "None (Unbounded)"
+        "clip_wall" : "Clip Wall (Hard Perimeter)"
+        "out_of_bounds" : "Out of Bounds (Return Countdown)"
+        "both" : "Both (Soft Return Timer + Outer Clip Wall)"
+    ]
+    egw_bounds_mins(string) : "Playable Bounds Mins (X Y)" : "" : "Playable XY minimum corner 'min_x min_y' in id units"
+    egw_bounds_maxs(string) : "Playable Bounds Maxs (X Y)" : "" : "Playable XY maximum corner 'max_x max_y' in id units"
+    egw_bounds_return_secs(float) : "OOB Return Grace (sec)" : "10" : "Return-to-battlefield grace period in seconds before kill/eject (default 10, max 120)"
 ]
 
 // -----------------------------------------------------------------------------
 // Player Spawns & Cameras
 // -----------------------------------------------------------------------------
 
-@PointClass base(Targetname, Angles) color(0 220 0) size(-18 -18 -24, 18 18 48) = info_player_deathmatch : "Generic / Neutral Player Spawn" []
+@PointClass base(Targetname, Angles) color(0 220 0) size(-18 -18 -24, 18 18 48) = info_player_deathmatch : "Generic / Neutral / Forward Player Spawn" []
 
 @PointClass base(Targetname, Angles) color(220 40 40) size(-18 -18 -24, 18 18 48) = team_CTF_redspawn : "Axis Player Spawn"
 [
@@ -75,7 +93,7 @@
 ]
 
 // -----------------------------------------------------------------------------
-// Static Props & Vehicles
+// Static Props, Prefabs & Vehicles
 // -----------------------------------------------------------------------------
 
 @PointClass base(Targetname) color(180 140 255) size(-16 -16 -16, 16 16 16) model({ "path": model }) = misc_gltf_prop : "Static glTF 2.0 World Prop Instance"
@@ -111,8 +129,147 @@
     ]
 ]
 
+@PointClass base(Targetname, Angles) color(160 160 255) size(-16 -16 -16, 16 16 16) = misc_bsp_prefab : "Embedded IBSP v47 Interior / Building Prefab"
+[
+    bsp_path(string) : "BSP VFS Path" : "" : "VFS path to the embedded .bsp prefab (e.g. maps/prefabs/bunker.bsp; aliases: bsp, model)"
+    portal_area(integer) : "Portal Area ID" : -1 : "Optional enclosing func_portal_area ID (-1 = outdoor / unassigned)"
+]
+
+@PointClass base(Targetname) color(255 160 40) size(-64 -64 0, 64 64 64) = vehicle_spawn : "Drivable Vehicle Spawn Point"
+[
+    vehicle_type(choices) : "Vehicle Type" : "tank" : "Archetype or custom vehicles/<name>.vehicle.toml spawned at this pad" =
+    [
+        "tank" : "Tank (2-seat: Driver/Main Gunner + Top MG)"
+        "transport_truck" : "Transport Truck (Driver + Rear-Bed Passengers)"
+    ]
+    vehicle_role(string) : "Vehicle Role" : "" : "Per-team role ('tank' or 'transport_truck'): Allied Churchill / flatbed Blitz vs Axis Jagdpanther / Opel Blitz. Overridden by vehicle_type / vehicle_type_<team>"
+    vehicle_type_axis(string) : "Axis Vehicle Type" : "" : "Vehicle definition when Axis own the pad (highest precedence)"
+    vehicle_type_allies(string) : "Allied Vehicle Type" : "" : "Vehicle definition when Allies own the pad (highest precedence)"
+    team(choices) : "Team Ownership" : "neutral" : "Team allowed to enter initially, or 'owner' to follow region_id ownership" =
+    [
+        "neutral" : "Neutral"
+        "axis" : "Axis"
+        "allies" : "Allies"
+        "owner" : "Territory Region Owner (Requires region_id)"
+    ]
+    region_id(string) : "Territory Region ID" : "" : "Territory region gating this pad (required for team 'owner'; inactive min_players regions disable the pad)"
+    objective_id(string) : "Objective Gate ID" : "" : "Optional egw_objective ID (e.g. vehicle_depot) that must be operational to spawn or respawn"
+    respawn_time(float) : "Respawn Time (sec)" : "30.0" : "Delay in seconds after destruction or ownership flip before respawning"
+    angle(float) : "Initial Yaw" : 0 : "Initial hull yaw angle in degrees"
+]
+
 // -----------------------------------------------------------------------------
-// Lighting & Ambient Audio
+// Objectives, Emplacements & Supply Cabinets
+// -----------------------------------------------------------------------------
+
+@PointClass base(Targetname) color(255 180 40) size(-32 -32 0, 32 32 64) = egw_objective : "Constructible / Destructible Map Objective"
+[
+    objective_id(string) : "Objective ID" : "" : "Required unique identifier (up to 48 chars, no spaces or ':'); referenced by vehicle_spawn.objective_id and worldspawn.egw_win_objectives"
+    objective_name(string) : "Display Name" : "" : "Human-readable name used in announcements (defaults to objective_id)"
+    angle(float) : "Yaw Angle" : 0 : "Yaw in degrees rotating the models and solid_boxes"
+    kind(choices) : "Objective Kind" : "destructible" : "Whether the objective starts intact (destructible) or unbuilt (constructible)" =
+    [
+        "destructible" : "Destructible (Starts Intact)"
+        "constructible" : "Constructible (Starts Unbuilt)"
+    ]
+    team(choices) : "Building / Owning Team" : "owner" : "Team whose engineers build and repair it; the opposing team destroys it" =
+    [
+        "owner" : "Territory Region Owner (Requires region_id)"
+        "axis" : "Axis"
+        "allies" : "Allies"
+    ]
+    region_id(string) : "Territory Region ID" : "" : "Territory region owning this objective (required for team 'owner' and effect 'command_post')"
+    rebuildable(choices) : "Rebuildable / Destroyable" : 1 : "Destructible: rebuildable after destruction; Constructible: destroyable after building (0 = permanent)" =
+    [
+        1 : "Yes"
+        0 : "No (One-Way / Permanent)"
+    ]
+    satchel(choices) : "Satchel Vulnerable" : 0 : "Allow Covert Ops satchels to destroy this objective in addition to dynamite" =
+    [
+        0 : "No (Dynamite Only)"
+        1 : "Yes (Dynamite or Satchel)"
+    ]
+    radius(float) : "Interaction Radius" : "160" : "Engineer/dynamite reach in id units measured to origin or nearest solid box (16..4096)"
+    build_time_ms(integer) : "Build Time (ms)" : 15000 : "Single-engineer build time in milliseconds (250..600000; multiple engineers stack)"
+    chargebarreq(float) : "Charge Bar Cost" : "1.0" : "Engineer charge bars consumed for a complete build (0.0..10.0, default 1.0)"
+    model_built(string) : "Built Model" : "" : "VFS path to .glb/.gltf/.md3/.mdc drawn while built/intact (also used as blueprint)"
+    model_unbuilt(string) : "Unbuilt Model" : "" : "VFS path to .glb/.gltf/.md3/.mdc drawn while unbuilt (construction site)"
+    model_destroyed(string) : "Destroyed Model" : "" : "VFS path to .glb/.gltf/.md3/.mdc drawn while destroyed (wreck)"
+    solid_boxes(string) : "Built Solid Boxes" : "" : "Semicolon-separated local boxes 'x0 y0 z0 x1 y1 z1;...' (up to 16), solid while built"
+    solid_boxes_unbuilt(string) : "Unbuilt Solid Boxes" : "" : "Semicolon-separated local boxes (up to 16), solid while unbuilt"
+    solid_boxes_destroyed(string) : "Destroyed Solid Boxes" : "" : "Semicolon-separated local boxes (up to 16), solid while destroyed"
+    effect(choices) : "Gameplay Effect" : "none" : "Special gameplay rule active while this objective is operational" =
+    [
+        "none" : "None"
+        "radar_intel" : "Radar Intel (Command Map Contacts in Adjacent Regions)"
+        "vehicle_depot" : "Vehicle Depot (Gates vehicle_spawn Pads with Matching objective_id)"
+        "command_post" : "Command Post (Enables info_player_deathmatch Forward Spawns in region_id)"
+        "bridge" : "Bridge (Banner Announcements)"
+    ]
+]
+
+@PointClass base(Targetname, Angles) color(200 60 60) size(-16 -16 -24, 16 16 24) = misc_mg42 : "Mountable Fixed MG42 Emplacement (Place Origin 24 Units Above Floor)"
+[
+    harc(float) : "Horizontal Arc (deg)" : "57.5" : "Half horizontal fire arc left/right of yaw (0 = default 57.5; explicit clamped to 45..180)"
+    varc(float) : "Vertical Arc (deg)" : "45" : "Degrees up from centre pitch; downward pitch is varc / 2 (0 = default 45, max 180)"
+    health(integer) : "Health" : 350 : "Emplacement health before wrecking (0 = default 350, max 100000)"
+    team(choices) : "Team Lock" : "" : "Optional team restriction for mounting, repairing, and friendly-fire immunity" =
+    [
+        "" : "Any Team (Neutral)"
+        "axis" : "Axis Only"
+        "allies" : "Allies Only"
+    ]
+    spawnflags(flags) =
+    [
+        1 : "High Muzzle (+16 units for parapets)" : 0
+        2 : "No Tripod (Explosive Damage Only)" : 0
+    ]
+]
+
+@PointClass base(Targetname) color(220 60 60) size(-20 -20 0, 20 20 60) = misc_cabinet_health : "Health Supply Cabinet"
+[
+    angle(float) : "Stand Yaw" : 0 : "Stand yaw angle in degrees"
+    radius(float) : "Use Radius" : "96" : "Supply reach in id units (8..2048, default 96)"
+    team(choices) : "Allowed Team" : "any" : "Team allowed to draw health from this cabinet" =
+    [
+        "any" : "Any Team"
+        "owner" : "Territory Region Owner (Requires region_id)"
+        "axis" : "Axis Only"
+        "allies" : "Allies Only"
+    ]
+    region_id(string) : "Territory Region ID" : "" : "Territory region controlling this cabinet (required for team 'owner'; cut-off regions disable supply)"
+    healrate(integer) : "Heal Rate (HP/sec)" : 20 : "Health granted per second inside radius (0..1000, default 20)"
+    healtotal(integer) : "Health Pool" : 0 : "Total health pool (<= 0 = unlimited; finite pools regain 1 HP every 10 s)"
+    static_stand(choices) : "Static World Stand" : 0 : "Set to 1 if the stand mesh is baked into the static world so only packs are networked" =
+    [
+        0 : "No (Network Solid Stand + Packs)"
+        1 : "Yes (Network Packs Only)"
+    ]
+]
+
+@PointClass base(Targetname) color(80 180 80) size(-20 -20 0, 20 20 60) = misc_cabinet_supply : "Ammo Supply Cabinet"
+[
+    angle(float) : "Stand Yaw" : 0 : "Stand yaw angle in degrees"
+    radius(float) : "Use Radius" : "96" : "Supply reach in id units (8..2048, default 96)"
+    team(choices) : "Allowed Team" : "any" : "Team allowed to draw ammo from this cabinet" =
+    [
+        "any" : "Any Team"
+        "owner" : "Territory Region Owner (Requires region_id)"
+        "axis" : "Axis Only"
+        "allies" : "Allies Only"
+    ]
+    region_id(string) : "Territory Region ID" : "" : "Territory region controlling this cabinet (required for team 'owner'; cut-off regions disable supply)"
+    ammorate(integer) : "Ammo Rate (Clips/sec)" : 1 : "Magic-ammo clips granted per second inside radius (0..1000, default 1)"
+    ammototal(integer) : "Ammo Pool" : 0 : "Total ammo pool (<= 0 = unlimited; finite pools regain 1 clip every 60 s)"
+    static_stand(choices) : "Static World Stand" : 0 : "Set to 1 if the stand mesh is baked into the static world so only packs are networked" =
+    [
+        0 : "No (Network Solid Stand + Packs)"
+        1 : "Yes (Network Packs Only)"
+    ]
+]
+
+// -----------------------------------------------------------------------------
+// Lighting, Ambient Audio & Map Markers
 // -----------------------------------------------------------------------------
 
 @PointClass base(Targetname, Target) color(255 255 120) size(-8 -8 -8, 8 8 8) = light : "Point Light Emitter (Interiors, Bunkers, Lamps, Campfires)"
@@ -131,11 +288,11 @@
 
 @PointClass base(Targetname) color(0 200 180) size(-8 -8 -8, 8 8 8) = target_speaker : "Ambient / Triggered World Sound Emitter"
 [
-    noise(string) : "Sound File" : "" : "VFS path to WAV audio file (e.g. sound/world/wind.wav)"
+    noise(string) : "Sound File" : "" : "VFS path to WAV audio file (e.g. sound/world/wind.wav; prefix '*' for activator sounds)"
     wait(float) : "Retrigger Delay (sec)" : "0" : "Seconds between automatic retriggers when non-looped (0 = trigger only)"
     random(float) : "Random Variance (sec)" : "0" : "Random +/- seconds added to wait delay"
-    volume(integer) : "Volume" : 255 : "Playback volume (0 to 255)"
-    range(float) : "Audible Range" : "1250" : "Maximum attenuation distance in id units"
+    volume(integer) : "Volume" : 255 : "Playback volume (1 to 255; 0 defaults to 255)"
+    radius(float) : "Attenuation Radius" : "0" : "Maximum attenuation distance in id units (0 = engine default 1250)"
     spawnflags(flags) =
     [
         1 : "Looped On" : 0
@@ -147,54 +304,154 @@
     ]
 ]
 
-@PointClass base(Targetname) color(255 160 40) size(-64 -64 0, 64 64 64) = vehicle_spawn : "Drivable Vehicle Spawn Point"
+@PointClass base(Targetname) color(120 220 120) size(-8 -8 -8, 8 8 8) = target_location : "Named Map Location Marker (Team Chat & Fireteam Callouts)"
 [
-    vehicle_type(choices) : "Vehicle Type" : "tank" : "Archetype spawned at this pad" =
+    message(string) : "Location Name" : "" : "Area name reported for nearby players in team chat and the fireteam HUD"
+]
+
+@PointClass base(Targetname) color(255 220 100) size(-16 -16 -16, 16 16 16) = misc_commandmap_marker : "Command Map Icon / Label Marker (OID)"
+[
+    message(string) : "Marker Label" : "" : "Label displayed on the command map (falls back to track, shortname, or targetname)"
+    track(string) : "Track Label (Fallback)" : "" : "Fallback label when message is unset"
+    shortname(string) : "Short Name (Fallback)" : "" : "Fallback label when message and track are unset"
+    team(choices) : "Team Ownership" : "" : "Team controlling or tinting this command map marker" =
     [
-        "tank" : "Tank (2-seat: Driver/Main Gunner + Top MG)"
-        "transport_truck" : "Transport Truck (Driver + Rear-Bed Passengers)"
-    ]
-    vehicle_role(string) : "Vehicle Role" : : "Per-team vehicle for a role (tank / transport_truck): Allied Churchill / flatbed Blitz vs Axis Jagdpanther / Opel Blitz. Overridden by vehicle_type / vehicle_type_<team>"
-    vehicle_type_axis(string) : "Axis Vehicle Type" : : "Vehicle definition when Axis own the pad (highest precedence)"
-    vehicle_type_allies(string) : "Allied Vehicle Type" : : "Vehicle definition when Allies own the pad (highest precedence)"
-    team(choices) : "Team Ownership" : "neutral" : "Team allowed to enter initially (or neutral)" =
-    [
-        "neutral" : "Neutral"
+        "" : "Neutral (Both Teams)"
         "axis" : "Axis"
         "allies" : "Allies"
     ]
-    respawn_time(float) : "Respawn Time (sec)" : "30.0" : "Delay in seconds after destruction before respawning"
-    angle(float) : "Initial Yaw" : 0 : "Initial hull yaw angle in degrees"
+    customimage(string) : "Custom Icon Shader" : "" : "Optional shared custom command-map icon shader path"
+    customaxisimage(string) : "Axis Icon Shader" : "" : "Optional Axis-specific command-map icon shader path"
+    customalliesimage(string) : "Allies Icon Shader" : "" : "Optional Allies-specific command-map icon shader path"
+    spawnflags(flags) =
+    [
+        1 : "Start Off (Toggle via Trigger)" : 0
+        2 : "Axis Team (OID Bit Fallback)" : 0
+        4 : "Allies Team (OID Bit Fallback)" : 0
+    ]
 ]
 
 // -----------------------------------------------------------------------------
-// Inline Brush Entities (*N) & Triggers
+// Inline Brush Entities (*N), Triggers & Logic
 // -----------------------------------------------------------------------------
 
-@SolidClass base(Targetname) color(128 180 220) = func_static : "Static Inline Brush Model" []
+@SolidClass base(Targetname) color(128 180 220) = func_static : "Static / Trigger-Toggleable Inline Brush Model"
+[
+    spawnflags(flags) =
+    [
+        1 : "Start Invisible (Toggle via Trigger)" : 0
+    ]
+]
 
 @SolidClass base(Targetname, Target, Angles) color(80 180 220) = func_door : "Sliding Inline Brush Door"
 [
     speed(float) : "Speed" : "100.0" : "Movement speed in id units per second"
-    wait(float) : "Wait Before Return" : "3.0" : "Seconds to stay open (-1 = stay open)"
+    wait(float) : "Wait Before Return" : "3.0" : "Seconds to stay open (-1 = stay open / toggle)"
     lip(float) : "Lip" : "8.0" : "Remaining protrusion in id units when open"
+    dmg(integer) : "Crush Damage" : 2 : "Damage dealt when blocked while closing (0 = none)"
+    allowteams(choices) : "Allowed Team" : "" : "Restrict manual opening to one team" =
+    [
+        "" : "Both Teams"
+        "axis" : "Axis Only"
+        "allies" : "Allies Only"
+    ]
+    team(string) : "Door Group / Team" : "" : "Shared group name linking doors to open together (or 'axis'/'allies' fallback for allowteams)"
+    key(integer) : "Lock Key" : 0 : "Non-zero (-1 or > 0) locks the door so it opens only via triggers"
+    locked(choices) : "Locked" : 0 : "Lock the door so it opens only via the trigger graph" =
+    [
+        0 : "Unlocked"
+        1 : "Locked (Trigger Only)"
+    ]
+    spawnflags(flags) =
+    [
+        1 : "Start Open" : 0
+        4 : "Crusher (Do Not Reverse When Blocked)" : 0
+        8 : "Touch Opens" : 0
+        16 : "No Touch (Activate / Trigger Only)" : 0
+        32 : "Toggle" : 0
+    ]
+]
+
+@SolidClass base(Targetname, Target, Angles) color(80 160 240) = func_door_rotating : "Hinged Rotating Inline Brush Door (Include a common/origin Brush for Pivot)"
+[
+    distance(float) : "Swing Angle (deg)" : "90.0" : "Rotation angle in degrees (defaults to 90; falls back to angle if unset)"
+    speed(float) : "Angular Speed (deg/sec)" : "120.0" : "Rotation speed in degrees per second"
+    wait(float) : "Wait Before Return" : "3.0" : "Seconds to stay open (-1 = stay open / toggle)"
+    dmg(integer) : "Crush Damage" : 2 : "Damage dealt when blocked while closing (0 = none)"
+    allowteams(choices) : "Allowed Team" : "" : "Restrict manual opening to one team" =
+    [
+        "" : "Both Teams"
+        "axis" : "Axis Only"
+        "allies" : "Allies Only"
+    ]
+    team(string) : "Door Group / Team" : "" : "Shared group name linking doors to open together (or 'axis'/'allies' fallback for allowteams)"
+    key(integer) : "Lock Key" : 0 : "Non-zero (-1 or > 0) locks the door so it opens only via triggers"
+    locked(choices) : "Locked" : 0 : "Lock the door so it opens only via the trigger graph" =
+    [
+        0 : "Unlocked"
+        1 : "Locked (Trigger Only)"
+    ]
+    spawnflags(flags) =
+    [
+        1 : "Start Open" : 0
+        2 : "Reverse Direction" : 0
+        4 : "Crusher (Do Not Reverse When Blocked)" : 0
+        8 : "Touch Opens" : 0
+        16 : "No Touch (Activate / Trigger Only)" : 0
+        32 : "Toggle" : 0
+        64 : "X-Axis Hinge" : 0
+        128 : "Y-Axis Hinge" : 0
+    ]
 ]
 
 @SolidClass base(Targetname, Target) color(220 100 60) = func_explosive : "Destructible Inline Brush Entity"
 [
-    health(integer) : "Health" : 100 : "Damage required to destroy (0 = dynamite/satchel only)"
+    health(integer) : "Health" : 100 : "Hit points required to destroy (0 = dynamite/satchel only)"
+    dmg(integer) : "Splash Damage" : 0 : "Optional explosion splash damage dealt on destruction (0 = none)"
+    radius(float) : "Splash Radius" : "128.0" : "Splash damage radius in id units when dmg > 0"
     mass(integer) : "Debris Mass" : 75 : "Relative weight of generated debris"
+    spawnflags(flags) =
+    [
+        1 : "Start Invisible (Activate via Trigger)" : 0
+        64 : "Tank / Heavy Explosive Only" : 0
+        128 : "Dynamite / Satchel Only" : 0
+    ]
 ]
 
 @SolidClass base(Targetname, Target) color(220 220 60) = trigger_multiple : "Repeatable Trigger Volume"
 [
-    wait(float) : "Reset Delay" : "0.5" : "Minimum seconds between consecutive activations"
+    wait(float) : "Reset Delay (sec)" : "0.5" : "Minimum seconds between consecutive activations"
+    random(float) : "Random Variance (sec)" : "0" : "Optional random +/- seconds added to wait"
+    spawnflags(flags) =
+    [
+        1 : "Axis Only" : 0
+        2 : "Allies Only" : 0
+    ]
+]
+
+@SolidClass base(Targetname, Target) color(240 200 40) = trigger_once : "Single-Use Trigger Volume"
+[
+    spawnflags(flags) =
+    [
+        1 : "Axis Only" : 0
+        2 : "Allies Only" : 0
+    ]
+]
+
+@SolidClass base(Targetname, Target, Angles) color(120 240 160) = trigger_push : "Jump-Pad / Directional Push Volume"
+[
+    speed(float) : "Fallback Push Speed" : "1000.0" : "Launch speed along angle/angles when target is unset (max 4000; ballistic arc computed automatically when targeting a target_position)"
+    spawnflags(flags) =
+    [
+        1 : "Axis Only" : 0
+        2 : "Allies Only" : 0
+    ]
 ]
 
 @SolidClass base(Targetname, Target) color(220 40 40) = trigger_hurt : "Hazard Damage Volume (Cliffs, Deep Water, Minefields, Out-of-Bounds)"
 [
-    dmg(integer) : "Damage" : 5 : "Damage dealt per tick while inside the volume (use >= 999 for instant kill)"
-    life(float) : "Lifetime (sec)" : "0" : "Optional duration before removing itself (0 = permanent)"
+    dmg(integer) : "Damage" : 5 : "Damage dealt per tick while inside the volume (0 = default 5; use >= 999 for instant kill)"
+    sound(string) : "Pain / Hazard Sound" : "sound/player/hurt_barbwire.wav" : "Optional VFS path to WAV played when hurt (unless Silent)"
     spawnflags(flags) =
     [
         1 : "Start Off" : 0
@@ -202,8 +459,42 @@
         4 : "Silent (No Pain Sound)" : 0
         8 : "No Protection (Ignores Spawn Shield)" : 0
         16 : "Slow (1 Hz Damage Rate)" : 0
+        32 : "Once (Disable After First Tick)" : 0
     ]
 ]
+
+@PointClass base(Targetname, Target) color(160 220 255) size(-8 -8 -8, 8 8 8) = target_relay : "Trigger Graph Fanout / Team Filter Relay"
+[
+    spawnflags(flags) =
+    [
+        1 : "Axis Only" : 0
+        2 : "Allies Only" : 0
+        4 : "Random Single Target" : 0
+    ]
+]
+
+@PointClass base(Targetname, Target) color(160 180 255) size(-8 -8 -8, 8 8 8) = target_delay : "Delayed Trigger Graph Node"
+[
+    wait(float) : "Delay (sec)" : "1.0" : "Seconds to wait before firing target (falls back to delay if unset)"
+    delay(float) : "Delay Alias (sec)" : "0" : "Fallback delay in seconds when wait is unset"
+    random(float) : "Random Variance (sec)" : "0" : "Optional random +/- seconds added to wait"
+]
+
+@PointClass base(Targetname, Angles) color(100 255 180) size(-8 -8 -8, 8 8 8) = target_position : "Named Aim / Jump-Pad Target Point" []
+
+// -----------------------------------------------------------------------------
+// Compiler Volumes (Consumed by etgold-modkit)
+// -----------------------------------------------------------------------------
+
+@SolidClass base(Targetname) color(180 100 220) = func_terrain_cutout : "Terrain Heightfield Cutout Volume (Punches ECM1 Holes for Bunkers / Tunnels)" []
+
+@SolidClass base(Targetname) color(100 180 255) = func_portal_area : "Area-Portal Visibility Region Volume"
+[
+    area_id(integer) : "Portal Area ID" : 0 : "Non-negative portal area identifier (0..255; auto-assigned if omitted)"
+    connected_areas(string) : "Connected Area IDs" : "" : "Comma-, space-, or semicolon-separated adjacent portal area IDs"
+]
+
+@SolidClass base(Targetname) color(255 200 120) = func_interior_probe : "Interior Lighting Probe Grid Bounds Volume (EPV1 Baking)" []
 
 // -----------------------------------------------------------------------------
 // Territory / Frontline / Conquest Mode Entities
@@ -219,12 +510,14 @@
         "axis" : "Axis HQ"
         "allies" : "Allies HQ"
     ]
+    min_players(integer) : "Min Players" : 0 : "Minimum connected players (humans + bots) at round start for this region to be active (0 = always active; ignored on HQ regions)"
 ]
 
 @PointClass base(Targetname) color(100 220 255) size(-16 -16 -16, 16 16 16) = territory_link : "Territory Adjacency Lattice Link"
 [
     from_region(string) : "From Region ID" : "" : "First territory_region ID in the undirected lattice edge"
     to_region(string) : "To Region ID" : "" : "Second territory_region ID in the undirected lattice edge"
+    min_players(integer) : "Min Players" : 0 : "Minimum connected players at round start for this link to remain active (0 = always active)"
 ]
 
 @SolidClass base(Targetname) color(255 210 60) = territory_capture_point : "Territory Capture Point Volume"
@@ -232,6 +525,7 @@
     region_id(string) : "Parent Region ID" : "" : "ID of the territory_region that owns this capture point"
     point_name(string) : "Point Name" : "A" : "Short label shown on the HUD and command map (e.g. A, B, C)"
     model(string) : "Optional Flag / Beacon Model" : "" : "Optional .glb prop rendered at the capture point"
+    min_players(integer) : "Min Players" : 0 : "Minimum connected players at round start for this capture point to remain active (0 = always active)"
 ]
 
 @PointClass base(Targetname) color(255 100 220) size(-24 -24 0, 24 24 48) = team_hq : "Team Headquarters Marker"

@@ -26,7 +26,10 @@ pub(super) const MAX_WORLD_SOURCE_BYTES: u64 = 64 << 20;
 const MAX_WORLD_IMAGE_DIM: u32 = 4096;
 const MAX_WORLD_IMAGE_ALLOC: u64 = 64 << 20;
 const TEXTURE_EXTS: &[&str] = &["tga", "png", "jpg", "jpeg", "dds", "ktx2"];
+const SOUND_EXTS: &[&str] = &["wav", "ogg"];
+const OBJECTIVE_MODEL_EXTS: &[&str] = &[".glb", ".gltf", ".md3", ".mdc"];
 const MAX_SHADER_SCRIPT_BYTES: u64 = 4 << 20;
+const MAX_SPEAKER_SCRIPT_BYTES: u64 = 4 << 20;
 
 fn is_blender_source_ext(ext: &str) -> bool {
     ext.strip_prefix("blend")
@@ -108,6 +111,16 @@ fn contents_has_texture(contents: &Contents, path: &str) -> bool {
             .any(|ext| contents.contains_ci(&format!("{path}.{ext}")))
 }
 
+fn contents_has_sound(contents: &Contents, path: &str) -> bool {
+    if contents.contains_ci(path) {
+        return true;
+    }
+    Path::new(path).extension().is_none()
+        && SOUND_EXTS
+            .iter()
+            .any(|ext| contents.contains_ci(&format!("{path}.{ext}")))
+}
+
 fn pack_defines_shader(contents: &Contents, name: &str) -> bool {
     let wanted = name.trim();
     contents.files.iter().any(|(path, source)| {
@@ -177,6 +190,23 @@ pub(super) fn validate_world_asset_refs(
             let label = format!("[[world.tiles]] #{} splat_path", idx + 1);
             let stock_ok = is_allowed_stock_path(splat, &world.allow_stock_paths);
             check_packaged_or_stock(pack_dir, &label, splat, contents, stock_ok)?;
+        }
+    }
+
+    for (idx, mat) in world.materials.iter().enumerate() {
+        for (field, opt) in [
+            ("ktx2_path", &mat.ktx2_path),
+            ("normal_ktx2_path", &mat.normal_ktx2_path),
+            ("normal_fallback_path", &mat.normal_fallback_path),
+            ("orm_ktx2_path", &mat.orm_ktx2_path),
+            ("orm_fallback_path", &mat.orm_fallback_path),
+        ] {
+            if let Some(path) = opt {
+                let label = format!("[[world.materials]] #{} ({}) {field}", idx + 1, mat.name);
+                let found = is_allowed_stock_path(path, &world.allow_stock_paths)
+                    || contents_has_texture(contents, path);
+                check_packaged_or_stock(pack_dir, &label, path, contents, found)?;
+            }
         }
     }
 
@@ -289,6 +319,274 @@ pub(super) fn validate_custom_vehicle_assets(
         }
     }
     Ok(())
+}
+
+/// Validates `egw_objective` model paths, `target_speaker` `noise` audio paths, and
+/// `sound/maps/<map>.sps` speaker script references against packaged assets and stock allowlists.
+pub(super) fn validate_entity_and_audio_refs(
+    pack_dir: &Path,
+    world: &WorldSpec,
+    entities: &[BspEntity],
+    contents: &Contents,
+) -> Result<(), ModkitError> {
+    let mut speaker_idx = 0usize;
+    for ent in entities {
+        let Some(classname) = ent.classname() else {
+            continue;
+        };
+        if classname.eq_ignore_ascii_case("egw_objective") {
+            let obj_id = ent
+                .get("objective_id")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("<unnamed>");
+            for key in ["model_built", "model_unbuilt", "model_destroyed"] {
+                let Some(raw) = ent.get(key).map(str::trim).filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                let path = raw.replace('\\', "/");
+                let label = format!("egw_objective '{obj_id}' {key}");
+                crate::manifest::check_pk3_path(&path)
+                    .map_err(|m| ModkitError::Content(format!("{label}: {m}")))?;
+                let lower = path.to_ascii_lowercase();
+                if !OBJECTIVE_MODEL_EXTS.iter().any(|ext| lower.ends_with(ext)) {
+                    return Err(ModkitError::Content(format!(
+                        "{label} '{path}' must end in .glb, .gltf, .md3, or .mdc"
+                    )));
+                }
+                let stock_ok = is_allowed_stock_model(&path, world);
+                check_packaged_or_stock(pack_dir, &label, &path, contents, stock_ok)?;
+            }
+        } else if classname.eq_ignore_ascii_case("target_speaker") {
+            speaker_idx += 1;
+            let Some(raw) = ent.get("noise").map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            if raw.starts_with('*') || raw.eq_ignore_ascii_case("nosound") {
+                continue;
+            }
+            let path = raw.replace('\\', "/");
+            let label = format!("target_speaker #{speaker_idx} noise");
+            crate::manifest::check_pk3_path(&path)
+                .map_err(|m| ModkitError::Content(format!("{label}: {m}")))?;
+            let found = is_allowed_stock_path(&path, &world.allow_stock_paths)
+                || contents_has_sound(contents, &path);
+            check_packaged_or_stock(pack_dir, &label, &path, contents, found)?;
+        }
+    }
+
+    let sps_path = format!("sound/maps/{}.sps", world.map);
+    if let Some((_, source)) = contents
+        .files
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(&sps_path))
+    {
+        validate_speaker_script(pack_dir, world, &sps_path, source, contents)?;
+    }
+
+    Ok(())
+}
+
+fn validate_speaker_script(
+    pack_dir: &Path,
+    world: &WorldSpec,
+    sps_path: &str,
+    source: &EntrySource,
+    contents: &Contents,
+) -> Result<(), ModkitError> {
+    let bytes = match source {
+        EntrySource::Bytes(b) => {
+            if (b.len() as u64) > MAX_SPEAKER_SCRIPT_BYTES {
+                return Err(ModkitError::Content(format!(
+                    "{sps_path} is {} bytes, over the {MAX_SPEAKER_SCRIPT_BYTES}-byte limit",
+                    b.len()
+                )));
+            }
+            b.clone()
+        }
+        EntrySource::File(disk) => read_bounded_file(disk, MAX_SPEAKER_SCRIPT_BYTES)?,
+    };
+    let text = String::from_utf8(bytes)
+        .map_err(|e| ModkitError::Content(format!("{sps_path} is not valid UTF-8: {e}")))?;
+    let noises = parse_sps_noises(&text)
+        .map_err(|e| ModkitError::Content(format!("{sps_path}: {e}")))?;
+    for (idx, raw) in noises.into_iter().enumerate() {
+        let trimmed = raw.trim();
+        let label = format!("{sps_path} speakerDef #{} noise", idx + 1);
+        if trimmed.is_empty() {
+            return Err(ModkitError::Content(format!("{label} is missing or empty")));
+        }
+        if trimmed.starts_with('*') || trimmed.eq_ignore_ascii_case("nosound") {
+            continue;
+        }
+        let path = trimmed.replace('\\', "/");
+        crate::manifest::check_pk3_path(&path)
+            .map_err(|m| ModkitError::Content(format!("{label}: {m}")))?;
+        let found = is_allowed_stock_path(&path, &world.allow_stock_paths)
+            || contents_has_sound(contents, &path);
+        check_packaged_or_stock(pack_dir, &label, &path, contents, found)?;
+    }
+    Ok(())
+}
+
+fn tokenize_sps(text: &str) -> Result<Vec<String>, String> {
+    let bytes = text.as_bytes();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            let mut closed = false;
+            while i + 1 < bytes.len() {
+                if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    i += 2;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                return Err("unterminated block comment".to_owned());
+            }
+            continue;
+        }
+        if b == b'{' || b == b'}' {
+            tokens.push((b as char).to_string());
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            i += 1;
+            let start = i;
+            while i < bytes.len() && bytes[i] != b'"' {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                return Err("unterminated quoted string".to_owned());
+            }
+            tokens.push(text[start..i].to_owned());
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() {
+            let c = bytes[i];
+            if c.is_ascii_whitespace()
+                || c == b'{'
+                || c == b'}'
+                || c == b'"'
+                || (c == b'/' && matches!(bytes.get(i + 1), Some(b'/' | b'*')))
+            {
+                break;
+            }
+            i += 1;
+        }
+        tokens.push(text[start..i].to_owned());
+    }
+    Ok(tokens)
+}
+
+fn parse_sps_noises(text: &str) -> Result<Vec<String>, String> {
+    let tokens = tokenize_sps(text)?;
+    let mut it = tokens.iter().map(String::as_str);
+    if !it
+        .next()
+        .is_some_and(|t| t.eq_ignore_ascii_case("speakerScript"))
+    {
+        return Err("expected 'speakerScript'".to_owned());
+    }
+    if it.next() != Some("{") {
+        return Err("expected '{' after 'speakerScript'".to_owned());
+    }
+    let mut noises = Vec::new();
+    loop {
+        match it.next() {
+            None => return Err("unexpected end of file (missing closing '}')".to_owned()),
+            Some("}") => break,
+            Some(t) if t.eq_ignore_ascii_case("speakerDef") => {
+                noises.push(parse_sps_speaker_def_noise(&mut it)?);
+            }
+            Some(other) => return Err(format!("unknown token '{other}' in speakerScript")),
+        }
+    }
+    Ok(noises)
+}
+
+fn parse_sps_speaker_def_noise<'a>(
+    it: &mut impl Iterator<Item = &'a str>,
+) -> Result<String, String> {
+    if it.next() != Some("{") {
+        return Err("expected '{' after 'speakerDef'".to_owned());
+    }
+    let mut noise = String::new();
+    loop {
+        match it.next() {
+            None => return Err("unexpected end of file in speakerDef".to_owned()),
+            Some("}") => break,
+            Some(key) => match key.to_ascii_lowercase().as_str() {
+                "noise" => {
+                    noise = it
+                        .next()
+                        .ok_or_else(|| "expected sound filename after 'noise'".to_owned())?
+                        .to_owned();
+                }
+                "targetname" => {
+                    it.next()
+                        .ok_or_else(|| "expected value after 'targetname'".to_owned())?;
+                }
+                "origin" => {
+                    for _ in 0..3 {
+                        let ok = it
+                            .next()
+                            .and_then(|s| s.parse::<f32>().ok())
+                            .is_some_and(f32::is_finite);
+                        if !ok {
+                            return Err("expected 3 numeric coordinates after 'origin'".to_owned());
+                        }
+                    }
+                }
+                "looped" => {
+                    let val = it
+                        .next()
+                        .ok_or_else(|| "expected value after 'looped'".to_owned())?;
+                    if !matches!(val.to_ascii_lowercase().as_str(), "no" | "on" | "off") {
+                        return Err(format!("unknown looped value '{val}'"));
+                    }
+                }
+                "broadcast" => {
+                    let val = it
+                        .next()
+                        .ok_or_else(|| "expected value after 'broadcast'".to_owned())?;
+                    if !matches!(val.to_ascii_lowercase().as_str(), "no" | "global" | "nopvs") {
+                        return Err(format!("unknown broadcast value '{val}'"));
+                    }
+                }
+                "wait" | "random" | "volume" | "range" => {
+                    let ok = it
+                        .next()
+                        .and_then(|s| s.parse::<f32>().ok())
+                        .is_some_and(f32::is_finite);
+                    if !ok {
+                        return Err(format!("expected numeric value after '{key}'"));
+                    }
+                }
+                other => return Err(format!("unknown speakerDef token '{other}'")),
+            },
+        }
+    }
+    Ok(noise)
 }
 
 /// Logs an authoring warning if any `vehicle_spawn` entity references a `vehicle_type` that is

@@ -707,3 +707,103 @@ fn inline_brush_entities_emit_surfaces_and_origin_brush_pivot() {
         6
     );
 }
+
+#[test]
+fn material_surface_flags_propagate_to_compiled_tile_layer_surface_flags() {
+    use etgold_bsp::EgwMaterialRef;
+    use etgold_physics::{SURF_GRASS, SURF_GRAVEL, SURF_RUBBLE, SURF_SNOW};
+
+    let mut input = territory_compile_input(String::new());
+    input.trenchbroom_map = None;
+    input.materials = vec![
+        EgwMaterialRef {
+            name: "terrain/grass".to_owned(),
+            ktx2_path: None,
+            fallback_path: "textures/temperate_sd/grass_path1".to_owned(),
+            normal_ktx2_path: None,
+            normal_fallback_path: None,
+            orm_ktx2_path: Some("textures/terrain/grass_orm.ktx2".to_owned()),
+            orm_fallback_path: Some("textures/terrain/grass_orm.png".to_owned()),
+            surface_flags: SURF_GRASS,
+            uv_world_size: Some(256.0),
+        },
+        EgwMaterialRef {
+            name: "terrain/gravel".to_owned(),
+            ktx2_path: None,
+            fallback_path: "textures/temperate_sd/dirt3".to_owned(),
+            normal_ktx2_path: None,
+            normal_fallback_path: None,
+            orm_ktx2_path: None,
+            orm_fallback_path: None,
+            surface_flags: SURF_GRAVEL,
+            uv_world_size: None,
+        },
+        EgwMaterialRef {
+            name: "terrain/rock".to_owned(),
+            ktx2_path: None,
+            fallback_path: "textures/temperate_sd/rock_gray".to_owned(),
+            normal_ktx2_path: None,
+            normal_fallback_path: None,
+            orm_ktx2_path: None,
+            orm_fallback_path: None,
+            surface_flags: SURF_RUBBLE,
+            uv_world_size: None,
+        },
+        EgwMaterialRef {
+            name: "terrain/snow".to_owned(),
+            ktx2_path: None,
+            fallback_path: "textures/snow_sd/snow_01".to_owned(),
+            normal_ktx2_path: None,
+            normal_fallback_path: None,
+            orm_ktx2_path: None,
+            orm_fallback_path: None,
+            surface_flags: SURF_SNOW,
+            uv_world_size: None,
+        },
+    ];
+    input.heightfields = vec![
+        HeightfieldTileInput {
+            origin_xy: [-1024.0, -1024.0],
+            tile_size: 1024.0,
+            min_z: 0.0,
+            max_z: 128.0,
+            resolution: 3,
+            samples: vec![0; 9],
+            surface_flags: 0,
+            splat_path: Some("maps/territory_test/splat_0.tga".to_owned()),
+            material_layers: vec![
+                "terrain/grass".to_owned(),
+                "terrain/gravel".to_owned(),
+                "terrain/rock".to_owned(),
+                "terrain/snow".to_owned(),
+            ],
+        },
+        HeightfieldTileInput {
+            origin_xy: [0.0, -1024.0],
+            tile_size: 1024.0,
+            min_z: 0.0,
+            max_z: 128.0,
+            resolution: 3,
+            samples: vec![0; 9],
+            surface_flags: 0,
+            splat_path: None,
+            material_layers: Vec::new(),
+        },
+    ];
+
+    let compiled = compile_world(&input).expect("compile");
+    assert_eq!(
+        compiled.manifest.materials[0].orm_ktx2_path.as_deref(),
+        Some("textures/terrain/grass_orm.ktx2")
+    );
+    assert_eq!(
+        compiled.manifest.materials[0].orm_fallback_path.as_deref(),
+        Some("textures/terrain/grass_orm.png")
+    );
+    assert_eq!(compiled.manifest.materials[0].surface_flags, SURF_GRASS);
+    assert_eq!(
+        compiled.manifest.tiles[0].layer_surface_flags,
+        vec![SURF_GRASS, SURF_GRAVEL, SURF_RUBBLE, SURF_SNOW]
+    );
+    assert!(compiled.manifest.tiles[1].layer_surface_flags.is_empty());
+}

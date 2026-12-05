@@ -1161,3 +1161,280 @@ resolution = 3
         "unexpected error: {box_err}"
     );
 }
+
+#[test]
+fn propagates_material_orm_paths_surface_flags_and_tile_layer_overrides() {
+    use etgold_physics::{
+        SURF_GRASS, SURF_GRAVEL, SURF_LANDMINE, SURF_NOSTEPS, SURF_RUBBLE, SURF_SNOW, SURF_WOOD,
+    };
+
+    let scratch = Scratch::new("orm_surface_flags");
+    let pack_dir = scratch.0.join("surface_valley");
+    let out_dir = scratch.0.join("dist");
+
+    let manifest = r#"
+[pack]
+name = "surface_valley"
+version = 1
+
+[world]
+map = "surface_valley"
+
+[[world.tiles]]
+origin_xy = [-1024.0, -1024.0]
+tile_size = 1024.0
+flat_height = 0.0
+resolution = 3
+splat_path = "maps/surface_valley/splat_0.tga"
+material_layers = ["terrain/grass", "terrain/gravel", "terrain/rock", "terrain/snow"]
+
+[[world.tiles]]
+origin_xy = [0.0, -1024.0]
+tile_size = 1024.0
+flat_height = 0.0
+resolution = 3
+surface_flags = "gravel"
+splat_path = "maps/surface_valley/splat_1.tga"
+material_layers = ["terrain/grass", "terrain/gravel", "terrain/rock", "terrain/snow"]
+layer_surface_flags = ["wood", "none"]
+
+[[world.materials]]
+name = "terrain/grass"
+fallback_path = "textures/temperate_sd/grass_path1"
+orm_ktx2_path = "textures/terrain/grass_orm.ktx2"
+orm_fallback_path = "textures/terrain/grass_orm.png"
+surface_flags = "grass|landmine"
+
+[[world.materials]]
+name = "terrain/gravel"
+fallback_path = "textures/temperate_sd/dirt3"
+surface_flags = ["gravel", "nosteps"]
+
+[[world.materials]]
+name = "terrain/rock"
+fallback_path = "textures/temperate_sd/rock_gray"
+surface_flags = "rock"
+
+[[world.materials]]
+name = "terrain/snow"
+fallback_path = "textures/snow_sd/snow_01"
+surface_flags = 0x00400000
+"#;
+
+    write_file(&pack_dir.join("pack.toml"), manifest.as_bytes());
+    write_file(
+        &pack_dir.join("src/maps/surface_valley/splat_0.tga"),
+        b"splat0",
+    );
+    write_file(
+        &pack_dir.join("src/maps/surface_valley/splat_1.tga"),
+        b"splat1",
+    );
+    write_file(
+        &pack_dir.join("src/textures/terrain/grass_orm.ktx2"),
+        b"ktx2-orm",
+    );
+    write_file(
+        &pack_dir.join("src/textures/terrain/grass_orm.png"),
+        b"png-orm",
+    );
+
+    validate_pack(&pack_dir).expect("validate pack with ORM and surface flags");
+    let report = build_pack(&pack_dir, &out_dir).expect("build pack");
+    let files = read_pk3(&report.pk3);
+    let egw = EgwManifest::parse_with_sidecar(
+        std::str::from_utf8(&files["maps/surface_valley.egw"]).expect("utf8 egw"),
+        files.get("maps/surface_valley.egwbin").map(Vec::as_slice),
+    )
+    .expect("valid egw");
+
+    assert_eq!(
+        egw.materials[0].orm_ktx2_path.as_deref(),
+        Some("textures/terrain/grass_orm.ktx2")
+    );
+    assert_eq!(
+        egw.materials[0].orm_fallback_path.as_deref(),
+        Some("textures/terrain/grass_orm.png")
+    );
+    assert_eq!(egw.materials[0].surface_flags, SURF_GRASS | SURF_LANDMINE);
+    assert_eq!(egw.materials[1].surface_flags, SURF_GRAVEL | SURF_NOSTEPS);
+    assert_eq!(egw.materials[2].surface_flags, SURF_RUBBLE);
+    assert_eq!(egw.materials[3].surface_flags, SURF_SNOW);
+
+    assert_eq!(
+        egw.tiles[0].layer_surface_flags,
+        vec![
+            SURF_GRASS | SURF_LANDMINE,
+            SURF_GRAVEL | SURF_NOSTEPS,
+            SURF_RUBBLE,
+            SURF_SNOW,
+        ]
+    );
+    assert_eq!(egw.tiles[1].surface_flags, SURF_GRAVEL);
+    assert_eq!(
+        egw.tiles[1].layer_surface_flags,
+        vec![SURF_WOOD, 0, SURF_RUBBLE, SURF_SNOW]
+    );
+
+    // Missing ORM asset must fail validation.
+    std::fs::remove_file(pack_dir.join("src/textures/terrain/grass_orm.png"))
+        .expect("remove orm fallback");
+    let err = validate_pack(&pack_dir).expect_err("missing orm_fallback_path must fail");
+    assert!(err.to_string().contains("grass_orm.png"), "{err}");
+
+    // Unknown surface flag name must fail manifest parsing.
+    write_file(
+        &pack_dir.join("src/textures/terrain/grass_orm.png"),
+        b"png-orm",
+    );
+    let bad_flag = manifest.replace("surface_flags = \"rock\"", "surface_flags = \"unobtanium\"");
+    write_file(&pack_dir.join("pack.toml"), bad_flag.as_bytes());
+    let err = validate_pack(&pack_dir).expect_err("unknown surface flag must fail");
+    assert!(err.to_string().contains("unobtanium"), "{err}");
+}
+
+#[test]
+fn validates_egw_objective_models_target_speakers_and_sps_scripts() {
+    let scratch = Scratch::new("obj_audio_validate");
+    let pack_dir = scratch.0.join("audio_obj");
+    let out_dir = scratch.0.join("dist");
+
+    let map_text = r#"
+{
+"classname" "worldspawn"
+"message" "Audio Objective Test"
+}
+{
+"classname" "egw_objective"
+"objective_id" "radar_dish"
+"origin" "128 0 0"
+"kind" "destructible"
+"team" "axis"
+"model_built" "models/obj_built.glb"
+"model_unbuilt" "models/mapobjects/sandbags/sandbags.md3"
+"model_destroyed" "models/obj_wreck.glb"
+}
+{
+"classname" "target_speaker"
+"origin" "0 128 64"
+"noise" "sound/custom/wind.wav"
+"spawnflags" "1"
+}
+{
+"classname" "target_speaker"
+"origin" "0 256 64"
+"noise" "sound/world/flag.wav"
+"spawnflags" "1"
+}
+{
+"classname" "target_speaker"
+"origin" "0 384 64"
+"noise" "*death1.wav"
+}
+{
+"classname" "info_player_deathmatch"
+"origin" "0 0 32"
+}
+"#;
+
+    let sps_text = r#"speakerScript
+{
+    // Ambient river and custom wind loops.
+    speakerDef {
+        noise "sound/custom/wind.wav"
+        origin 0 0 64
+        looped "on"
+        broadcast "global"
+        volume 96
+        range 1250
+    }
+    speakerDef {
+        noise "sound/world/water_01.wav"
+        origin 256 0 32
+        looped "on"
+        broadcast "nopvs"
+        volume 140
+        range 1600
+    }
+}
+"#;
+
+    let manifest = r#"
+[pack]
+name = "audio_obj"
+version = 1
+
+[world]
+map = "audio_obj"
+trenchbroom_map = "maps/audio_obj.map"
+allow_stock_models = true
+allow_stock_paths = ["sound/world/"]
+"#;
+
+    write_file(&pack_dir.join("pack.toml"), manifest.as_bytes());
+    write_file(&pack_dir.join("maps/audio_obj.map"), map_text.as_bytes());
+    write_file(
+        &pack_dir.join("src/models/obj_built.glb"),
+        &test_prop_with_col_glb("col_built"),
+    );
+    write_file(
+        &pack_dir.join("src/models/obj_wreck.glb"),
+        &test_prop_with_col_glb("col_wreck"),
+    );
+    write_file(&pack_dir.join("src/sound/custom/wind.wav"), b"RIFF....WAVE");
+    write_file(
+        &pack_dir.join("src/sound/maps/audio_obj.sps"),
+        sps_text.as_bytes(),
+    );
+
+    validate_pack(&pack_dir).expect("valid objective models, speakers, and .sps should pass");
+    build_pack(&pack_dir, &out_dir).expect("build valid pack");
+
+    // 1. Missing egw_objective model_destroyed must fail.
+    std::fs::remove_file(pack_dir.join("src/models/obj_wreck.glb")).expect("remove wreck");
+    let err = validate_pack(&pack_dir).expect_err("missing objective model must fail");
+    assert!(err.to_string().contains("models/obj_wreck.glb"), "{err}");
+    write_file(
+        &pack_dir.join("src/models/obj_wreck.glb"),
+        &test_prop_with_col_glb("col_wreck"),
+    );
+
+    // 2. Disallowed stock egw_objective model_unbuilt must fail when allow_stock_models = false.
+    let no_stock_models =
+        manifest.replace("allow_stock_models = true", "allow_stock_models = false");
+    write_file(&pack_dir.join("pack.toml"), no_stock_models.as_bytes());
+    let err = validate_pack(&pack_dir).expect_err("disallowed stock objective model must fail");
+    assert!(err.to_string().contains("sandbags.md3"), "{err}");
+    write_file(&pack_dir.join("pack.toml"), manifest.as_bytes());
+
+    // 3. Missing local target_speaker noise must fail.
+    std::fs::remove_file(pack_dir.join("src/sound/custom/wind.wav")).expect("remove wind.wav");
+    let err = validate_pack(&pack_dir).expect_err("missing target_speaker noise must fail");
+    assert!(err.to_string().contains("sound/custom/wind.wav"), "{err}");
+    write_file(&pack_dir.join("src/sound/custom/wind.wav"), b"RIFF....WAVE");
+
+    // 4. Disallowed stock target_speaker noise must fail when allow_stock_paths omits sound/world/.
+    let no_stock_sound =
+        manifest.replace("allow_stock_paths = [\"sound/world/\"]", "allow_stock_paths = []");
+    write_file(&pack_dir.join("pack.toml"), no_stock_sound.as_bytes());
+    let err = validate_pack(&pack_dir).expect_err("disallowed stock speaker sound must fail");
+    assert!(err.to_string().contains("sound/world/flag.wav"), "{err}");
+
+    // 5. Missing .sps sound reference must fail even when target_speaker sounds are valid.
+    let sps_missing = sps_text.replace("sound/world/water_01.wav", "sound/custom/missing.wav");
+    write_file(&pack_dir.join("pack.toml"), manifest.as_bytes());
+    write_file(
+        &pack_dir.join("src/sound/maps/audio_obj.sps"),
+        sps_missing.as_bytes(),
+    );
+    let err = validate_pack(&pack_dir).expect_err("missing .sps sound must fail");
+    assert!(err.to_string().contains("sound/custom/missing.wav"), "{err}");
+
+    // 6. Malformed .sps script syntax must fail.
+    write_file(
+        &pack_dir.join("src/sound/maps/audio_obj.sps"),
+        b"speakerScript { speakerDef { looped maybe } }",
+    );
+    let err = validate_pack(&pack_dir).expect_err("malformed .sps must fail");
+    assert!(err.to_string().contains("audio_obj.sps"), "{err}");
+}
