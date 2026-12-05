@@ -373,8 +373,10 @@ fn small_vehicle_subparts_carry_not_shadow_caster() {
     let mut world = World::new();
     let mut meshes = Assets::<Mesh>::default();
     let mut materials = Assets::<StandardMaterial>::default();
+    let mut q3_materials = Assets::<crate::render::material::Q3EnhancedMaterial>::default();
+    let settings = crate::render::presets::RenderSettings::default();
     let mut assets = VehicleVisualAssets::default();
-    assets.ensure_initialized(&mut meshes, &mut materials);
+    assets.ensure_initialized(&mut meshes, &mut materials, &mut q3_materials, &settings);
 
     let net = VehicleNetState {
         entity_num: 42,

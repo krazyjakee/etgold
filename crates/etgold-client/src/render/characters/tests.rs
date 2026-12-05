@@ -429,7 +429,7 @@ fn character_surface_materials_are_lit_and_carry_lightgrid_templates() {
             0
         );
         assert_eq!(asset.extension.params.exp_info.z & Q3_META_ALLOW_POM, 0);
-        assert!(asset.base.reflectance <= 0.35 + 1e-5);
+        assert!(asset.base.reflectance <= 0.14 + 1e-5);
     }
     assert!(
         !additive.receives_lightgrid(ctx.materials, ctx.q3_materials),

@@ -561,6 +561,7 @@ fn init_identity_row(bytes: &mut [u8], row: usize) {
     write_rgba32f_texel(bytes, row, MDM_LIGHT_TEXEL_BASE, Vec4::ZERO);
     write_rgba32f_texel(bytes, row, MDM_LIGHT_TEXEL_BASE + 1, Vec4::ZERO);
     write_rgba32f_texel(bytes, row, MDM_LIGHT_TEXEL_BASE + 2, default_dir);
+    write_rgba32f_texel(bytes, row, MDM_LIGHT_TEXEL_BASE + 3, Vec4::new(1.0, 0.0, 0.0, 0.0));
 }
 
 /// Builds the `400 × 256` `Rgba32Float` [`Image`] backing [`MDM_BONE_PALETTE_TEXTURE_HANDLE`].
@@ -714,6 +715,22 @@ impl MdmBonePaletteAtlas {
         self.dirty = true;
     }
 
+    /// Write per-rig `SkyCeilingMap` shelter factor (`0.0` = under roof, `1.0` = open sky) into
+    /// texel `387` (`MDM_LIGHT_TEXEL_BASE + 3`) of `slot`. Passing `None` clears the validity flag.
+    pub fn write_rig_shelter(&mut self, slot: u32, shelter: Option<f32>) {
+        let row = slot as usize;
+        if row == 0 || row >= MDM_PALETTE_TEX_HEIGHT as usize {
+            return;
+        }
+        self.ensure_cpu_bytes();
+        let texel = match shelter {
+            Some(s) if s.is_finite() => Vec4::new(s.clamp(0.0, 1.0), 0.0, 0.0, 1.0),
+            _ => Vec4::new(1.0, 0.0, 0.0, 0.0),
+        };
+        write_rgba32f_texel(&mut self.cpu_bytes, row, MDM_LIGHT_TEXEL_BASE + 3, texel);
+        self.dirty = true;
+    }
+
     /// Reclaim slots whose owning character root entity was despawned.
     pub fn reclaim_dead_slots(&mut self, is_alive: impl Fn(Entity) -> bool) {
         let mut dead = Vec::new();
@@ -800,14 +817,31 @@ impl MdmBonePaletteAtlas {
     }
 }
 
+/// Evaluates `SkyCeilingMap` roof shelter in `[0.0, 1.0]` (`1.0` = open sky, `0.0` = deep
+/// beneath a solid roof) at a character's chest height (`bevy_pos.y + 32.0`), matching
+/// `q3_enhanced.wgsl::q3_ibl_shelter_factor` (`12..48` Quake units below the roof).
+fn compute_rig_sky_shelter(ceiling: &crate::vfx::SkyCeilingMap, bevy_pos: Vec3) -> f32 {
+    if !bevy_pos.is_finite() {
+        return 1.0;
+    }
+    let Some(ceiling_y) = ceiling.ceiling_height_at(bevy_pos.x, bevy_pos.z) else {
+        return 1.0;
+    };
+    let depth_below = ceiling_y - (bevy_pos.y + 32.0);
+    let t = ((depth_below - 12.0) / (48.0 - 12.0)).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
 /// `PostUpdate` (after [`update_dynamic_lightgrid_system`]): mirrors each GPU-skinned character
-/// root's [`LightgridLit::keys`] into texels `384..387` of [`MdmBonePaletteAtlas`] without
-/// duplicating any BSP lightgrid lookups or mutating per-rig materials.
+/// root's [`LightgridLit::keys`] and [`crate::vfx::SkyCeilingMap`] shelter into texels `384..388`
+/// of [`MdmBonePaletteAtlas`] without duplicating any BSP lightgrid lookups or mutating per-rig
+/// materials.
 pub fn sync_mdm_skinned_lightgrid_system(
     settings: Option<Res<RenderSettings>>,
+    ceiling: Option<Res<crate::vfx::SkyCeilingMap>>,
     mut bone_atlas: Option<ResMut<MdmBonePaletteAtlas>>,
     mut images: Option<ResMut<Assets<Image>>>,
-    mut rigs: Query<(&mut CharacterRig, Option<&LightgridLit>)>,
+    mut rigs: Query<(&mut CharacterRig, &GlobalTransform, Option<&LightgridLit>)>,
 ) {
     let Some(atlas) = bone_atlas.as_deref_mut() else {
         return;
@@ -815,7 +849,10 @@ pub fn sync_mdm_skinned_lightgrid_system(
     let (et_unit_light, classic) = settings.as_deref().map_or((1.1, false), |s| {
         (s.lightmap_exposure(), s.preset == VisualPreset::Classic)
     });
-    for (mut rig, lit) in &mut rigs {
+    let ceiling_valid = ceiling
+        .as_deref()
+        .filter(|c| c.dimensions().0 > 0 && c.dimensions().1 > 0);
+    for (mut rig, global_tf, lit) in &mut rigs {
         let Some(slot) = rig.gpu_slot else {
             continue;
         };
@@ -823,6 +860,20 @@ pub fn sync_mdm_skinned_lightgrid_system(
         if rig.last_lightgrid_keys != keys {
             atlas.write_rig_lightgrid(slot, keys, et_unit_light, classic);
             rig.last_lightgrid_keys = keys;
+        }
+        // Only world characters (carrying `LightgridLit`) sample the map's `SkyCeilingMap`;
+        // limbo `CharacterPreview` rigs are lit by their own isolated preview lights.
+        let shelter = if lit.is_some()
+            && let Some(c) = ceiling_valid
+        {
+            Some(compute_rig_sky_shelter(c, global_tf.translation()))
+        } else {
+            None
+        };
+        let shelter_q = shelter.map(|s| (s.clamp(0.0, 1.0) * 255.0).round() as u8);
+        if rig.last_sky_shelter_q != shelter_q {
+            atlas.write_rig_shelter(slot, shelter);
+            rig.last_sky_shelter_q = shelter_q;
         }
     }
     if let Some(images) = images.as_deref_mut() {

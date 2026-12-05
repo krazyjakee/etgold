@@ -227,6 +227,28 @@ fn resolve_glb_skin_shader<'a>(
     .find_map(|name| skin.get(name))
 }
 
+/// Roughness-calibrated dielectric reflectance for glTF materials (vehicles, props, tarps,
+/// foliage, painted military steel). Prevents Bevy's unshadowed HDR Sky IBL grazing Fresnel from
+/// overwhelming dark shadowed matte albedos while keeping smooth dielectrics and metals responsive.
+#[must_use]
+pub(crate) fn glb_dielectric_reflectance(
+    metallic_factor: f32,
+    roughness_factor: f32,
+    has_mr_texture: bool,
+) -> f32 {
+    if metallic_factor >= 0.5 {
+        0.50
+    } else if has_mr_texture {
+        let t = ((roughness_factor - 0.35) / (0.85 - 0.35)).clamp(0.0, 1.0);
+        let smooth = t * t * (3.0 - 2.0 * t);
+        (0.32 + (0.14 - 0.32) * smooth).min(0.18)
+    } else {
+        let t = ((roughness_factor - 0.35) / (0.85 - 0.35)).clamp(0.0, 1.0);
+        let smooth = t * t * (3.0 - 2.0 * t);
+        0.38 + (0.10 - 0.38) * smooth
+    }
+}
+
 pub(crate) fn build_glb_standard_material(
     mat: &GlbMaterial,
     mut decode_tex: impl FnMut(Option<GlbTextureRef>, GlbTextureRole) -> Option<Handle<Image>>,
@@ -254,19 +276,11 @@ pub(crate) fn build_glb_standard_material(
         Some(Face::Back)
     };
 
-    // Attenuate dielectric reflectance on rough matte materials (canvas tarps, clay roofs, straw,
-    // foliage, weathered wood/plaster) so custom glTF props harmonize with matte terrain/foliage
-    // instead of carrying Bevy's default `0.50` milky grazing Fresnel wash, while smooth
-    // dielectrics and metals retain full specular response.
-    let reflectance = if mat.metallic_factor >= 0.5 {
-        0.50
-    } else if metallic_roughness_texture.is_some() {
-        0.30
-    } else {
-        let t = ((mat.roughness_factor - 0.45) / (0.90 - 0.45)).clamp(0.0, 1.0);
-        let smooth = t * t * (3.0 - 2.0 * t);
-        0.46 + (0.12 - 0.46) * smooth
-    };
+    let reflectance = glb_dielectric_reflectance(
+        mat.metallic_factor,
+        mat.roughness_factor,
+        metallic_roughness_texture.is_some(),
+    );
 
     let std_mat = StandardMaterial {
         base_color: Color::linear_rgba(r, g, b, a),

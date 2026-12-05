@@ -13,12 +13,13 @@ use super::articulation::{AnimatedTrackSurface, ResolvedVehicleRenderPaths, Vehi
 use super::wreck::VehicleWreckKit;
 use crate::render::coords::et_to_bevy_pos;
 use crate::render::egw_world::{glb_standard_material, read_glb_scene};
+use crate::render::material::{Q3EnhancedMaterial, plain_q3_material};
 use crate::render::models::{
     ModelMaterial, Q3ModelAssetCtx, build_glb_standard_material, decode_glb_texture,
     evaluated_static_mesh_to_bevy_mesh, glb_primitive_to_bevy_mesh_with_tangents,
     md3_parts_q3_custom, model_material_q3,
 };
-use crate::render::presets::VisualPreset;
+use crate::render::presets::{RenderSettings, VisualPreset};
 
 // Original W:ET tank & truck `.md3` asset paths (`pak0.pk3`).
 const CHURCHILL_HULL_ALLIES: &str = "models/mapobjects/tanks_sd/churchhill.md3";
@@ -281,12 +282,12 @@ pub(super) struct CustomCuboidMeshes {
 #[derive(Resource, Default)]
 pub struct VehicleVisualAssets {
     initialized: bool,
-    mat_neutral: Handle<StandardMaterial>,
-    mat_axis: Handle<StandardMaterial>,
-    mat_allies: Handle<StandardMaterial>,
-    mat_wreck: Handle<StandardMaterial>,
-    pub(super) mat_dark: Handle<StandardMaterial>,
-    pub(super) mat_wood: Handle<StandardMaterial>,
+    mat_neutral: Handle<Q3EnhancedMaterial>,
+    mat_axis: Handle<Q3EnhancedMaterial>,
+    mat_allies: Handle<Q3EnhancedMaterial>,
+    mat_wreck: Handle<Q3EnhancedMaterial>,
+    pub(super) mat_dark: Handle<Q3EnhancedMaterial>,
+    pub(super) mat_wood: Handle<Q3EnhancedMaterial>,
     pub(super) tank_hull_mesh: Handle<Mesh>,
     pub(super) tank_tread_mesh: Handle<Mesh>,
     pub(super) tank_turret_mesh: Handle<Mesh>,
@@ -359,48 +360,73 @@ impl VehicleVisualAssets {
         &mut self,
         meshes: &mut Assets<Mesh>,
         materials: &mut Assets<StandardMaterial>,
+        q3_materials: &mut Assets<Q3EnhancedMaterial>,
+        settings: &RenderSettings,
     ) {
         if self.initialized {
             return;
         }
         self.initialized = true;
-        self.mat_neutral = materials.add(StandardMaterial {
-            base_color: Color::srgb(0.36, 0.38, 0.32),
-            metallic: 0.3,
-            perceptual_roughness: 0.72,
-            ..default()
-        });
-        self.mat_axis = materials.add(StandardMaterial {
-            base_color: Color::srgb(0.34, 0.36, 0.38),
-            metallic: 0.35,
-            perceptual_roughness: 0.68,
-            ..default()
-        });
-        self.mat_allies = materials.add(StandardMaterial {
-            base_color: Color::srgb(0.28, 0.35, 0.24),
-            metallic: 0.30,
-            perceptual_roughness: 0.74,
-            ..default()
-        });
-        self.mat_wreck = materials.add(StandardMaterial {
-            base_color: Color::srgb(0.08, 0.075, 0.075),
-            metallic: 0.12,
-            perceptual_roughness: 0.96,
-            reflectance: 0.06,
-            ..default()
-        });
-        self.mat_dark = materials.add(StandardMaterial {
-            base_color: Color::srgb(0.16, 0.17, 0.18),
-            metallic: 0.55,
-            perceptual_roughness: 0.55,
-            ..default()
-        });
-        self.mat_wood = materials.add(StandardMaterial {
-            base_color: Color::srgb(0.42, 0.32, 0.21),
-            metallic: 0.05,
-            perceptual_roughness: 0.88,
-            ..default()
-        });
+        self.mat_neutral = q3_materials.add(plain_q3_material(
+            StandardMaterial {
+                base_color: Color::srgb(0.36, 0.38, 0.32),
+                metallic: 0.3,
+                perceptual_roughness: 0.72,
+                reflectance: 0.14,
+                ..default()
+            },
+            settings,
+        ));
+        self.mat_axis = q3_materials.add(plain_q3_material(
+            StandardMaterial {
+                base_color: Color::srgb(0.34, 0.36, 0.38),
+                metallic: 0.35,
+                perceptual_roughness: 0.68,
+                reflectance: 0.14,
+                ..default()
+            },
+            settings,
+        ));
+        self.mat_allies = q3_materials.add(plain_q3_material(
+            StandardMaterial {
+                base_color: Color::srgb(0.28, 0.35, 0.24),
+                metallic: 0.30,
+                perceptual_roughness: 0.74,
+                reflectance: 0.14,
+                ..default()
+            },
+            settings,
+        ));
+        self.mat_wreck = q3_materials.add(plain_q3_material(
+            StandardMaterial {
+                base_color: Color::srgb(0.08, 0.075, 0.075),
+                metallic: 0.12,
+                perceptual_roughness: 0.96,
+                reflectance: 0.06,
+                ..default()
+            },
+            settings,
+        ));
+        self.mat_dark = q3_materials.add(plain_q3_material(
+            StandardMaterial {
+                base_color: Color::srgb(0.16, 0.17, 0.18),
+                metallic: 0.55,
+                perceptual_roughness: 0.55,
+                reflectance: 0.18,
+                ..default()
+            },
+            settings,
+        ));
+        self.mat_wood = q3_materials.add(plain_q3_material(
+            StandardMaterial {
+                base_color: Color::srgb(0.42, 0.32, 0.21),
+                metallic: 0.05,
+                perceptual_roughness: 0.88,
+                reflectance: 0.10,
+                ..default()
+            },
+            settings,
+        ));
 
         // Dimensions match TANK_SPEC / TRANSPORT_TRUCK_SPEC in Bevy Y-up (+X length, +Y height, +Z width).
         self.tank_hull_mesh = meshes.add(Cuboid::new(186.0, 44.0, 76.0));
@@ -416,7 +442,11 @@ impl VehicleVisualAssets {
         self.wreck_kit = VehicleWreckKit::build(meshes, materials);
     }
 
-    pub(super) fn body_material(&self, team_num: i32, destroyed: bool) -> Handle<StandardMaterial> {
+    pub(super) fn body_material(
+        &self,
+        team_num: i32,
+        destroyed: bool,
+    ) -> Handle<Q3EnhancedMaterial> {
         if destroyed {
             self.mat_wreck.clone()
         } else {
@@ -561,7 +591,7 @@ pub(super) fn classify_glb_node(node_name: &str, render: &VehicleRenderDef) -> R
 pub(super) struct GlbRigPart {
     pub(super) group: RigGroup,
     pub(super) mesh: Handle<Mesh>,
-    pub(super) material: Handle<StandardMaterial>,
+    pub(super) material: Handle<Q3EnhancedMaterial>,
     /// Painted body panel (team tint / wreck swap).
     pub(super) body: bool,
 }
@@ -969,19 +999,22 @@ impl StockMd3VehicleModel {
         // (`blitz_cab_interior.glb`: liner, dash, gauges, steering wheel, controls, bench seat) so
         // a seated driver is clearly visible through the windshield and side windows.
         let glass_mat = (!destroyed).then(|| {
-            ModelMaterial::Standard(ctx.materials.add(StandardMaterial {
-                // Subtle WWII automotive glass tint with restrained specular reflectance so HDR
-                // sky IBL doesn't wash out the cab interior or seated driver while still catching
-                // a crisp grazing glass sheen from outside and inside.
-                base_color: Color::srgba(0.32, 0.44, 0.48, 0.13),
-                perceptual_roughness: 0.10,
-                metallic: 0.0,
-                reflectance: 0.18,
-                alpha_mode: AlphaMode::Blend,
-                cull_mode: None,
-                double_sided: true,
-                ..default()
-            }))
+            ModelMaterial::Enhanced(ctx.q3_materials.add(plain_q3_material(
+                StandardMaterial {
+                    // Subtle WWII automotive glass tint with restrained specular reflectance so
+                    // HDR sky IBL doesn't wash out the cab interior or seated driver while still
+                    // catching a crisp grazing glass sheen from outside and inside.
+                    base_color: Color::srgba(0.32, 0.44, 0.48, 0.13),
+                    perceptual_roughness: 0.10,
+                    metallic: 0.0,
+                    reflectance: 0.18,
+                    alpha_mode: AlphaMode::Blend,
+                    cull_mode: None,
+                    double_sided: true,
+                    ..default()
+                },
+                ctx.settings,
+            )))
         });
 
         let mut hull_parts: Vec<StockSurfacePart> = Vec::new();
@@ -1287,7 +1320,7 @@ impl VehicleGlbModel {
     ) -> Option<Self> {
         let scene = read_glb_scene(vfs, path)?;
         let mut decoded = HashMap::new();
-        let mut mats: Vec<(Handle<StandardMaterial>, bool, bool, bool)> =
+        let mut mats: Vec<(Handle<Q3EnhancedMaterial>, bool, bool, bool)> =
             Vec::with_capacity(scene.materials.len());
         for m in &scene.materials {
             let q3_texture = vehicle_q3_named_texture(m, ctx);
@@ -1312,7 +1345,10 @@ impl VehicleGlbModel {
                 if destroyed && !body {
                     scorch_textured_material(&mut std_mat);
                 }
-                mats.push((ctx.materials.add(std_mat), body, false, false));
+                let q3_mat = ctx
+                    .q3_materials
+                    .add(plain_q3_material(std_mat, ctx.settings));
+                mats.push((q3_mat, body, false, false));
                 continue;
             }
             let (mut std_mat, has_normal) = build_glb_standard_material(m, |tex_ref, role| {
@@ -1325,9 +1361,19 @@ impl VehicleGlbModel {
             if !is_glass && destroyed {
                 scorch_textured_material(&mut std_mat);
             }
-            mats.push((ctx.materials.add(std_mat), false, has_normal, is_glass));
+            let q3_mat = ctx
+                .q3_materials
+                .add(plain_q3_material(std_mat, ctx.settings));
+            mats.push((q3_mat, false, has_normal, is_glass));
         }
-        let default_mat = ctx.materials.add(StandardMaterial::default());
+        let default_mat = ctx.q3_materials.add(plain_q3_material(
+            StandardMaterial {
+                perceptual_roughness: 0.85,
+                reflectance: 0.12,
+                ..default()
+            },
+            ctx.settings,
+        ));
         let mg_on_turret = spec.turret_slew_deg_per_sec > 0.0
             && spec
                 .seats

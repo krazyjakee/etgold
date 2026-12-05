@@ -433,6 +433,11 @@ pub fn glb_standard_material(m: &etgold_models::GlbMaterial) -> StandardMaterial
         base_color: Color::srgba(c[0], c[1], c[2], c[3]),
         metallic: m.metallic_factor,
         perceptual_roughness: m.roughness_factor,
+        reflectance: crate::render::models::glb_dielectric_reflectance(
+            m.metallic_factor,
+            m.roughness_factor,
+            false,
+        ),
         double_sided: m.double_sided,
         cull_mode: (!m.double_sided).then_some(bevy::render::render_resource::Face::Back),
         ..default()

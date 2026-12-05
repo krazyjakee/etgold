@@ -63,7 +63,7 @@ impl MaterialClass {
         match self {
             Self::BareMetal => (0.48, 0.78, 0.50),
             Self::Chrome => (0.20, 0.92, 0.72),
-            Self::PaintedArmor => (0.72, 0.0, 0.26),
+            Self::PaintedArmor => (0.72, 0.0, 0.14),
             Self::WeatheredConcrete => (0.82, 0.0, 0.24),
             Self::RoughStone => (0.88, 0.0, 0.16),
             Self::WetStone => (0.30, 0.0, 0.50),
@@ -72,7 +72,7 @@ impl MaterialClass {
             Self::Ice => (0.14, 0.0, 0.60),
             Self::DirtSand => (0.92, 0.0, 0.08),
             Self::GrassFoliage => (0.92, 0.0, 0.06),
-            Self::Cloth => (0.92, 0.0, 0.12),
+            Self::Cloth => (0.92, 0.0, 0.08),
             Self::Glass => (0.06, 0.05, 0.75),
             Self::Water => (0.08, 0.0, 0.55),
             Self::Slime => (0.25, 0.0, 0.45),
