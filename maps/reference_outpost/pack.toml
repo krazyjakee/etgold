@@ -1,0 +1,211 @@
+# ETGold Community Reference World Pack
+#
+# Built 100% through the community pack.toml + TrenchBroom .map workflow with zero Rust
+# generator code. Exercises every .egw world feature end-to-end:
+#   - 2x2 multi-tile 16-bit PNG heightfields + RGBA splats + ORM/normal maps + surface_flags
+#   - .glb props with col_* (solid) and col_clip_* (playerclip) hulls, LOD1, and [[world.scatter]]
+#   - [[world.grass]] procedural GPU ground cover + world-aligned grass_mask
+#   - [[world.water]], [world.bounds], [world.skybox_3d], and baked EPV1 interior probes
+#   - Territory regions, links, capture points, min_players scaling, and HQ/forward spawns
+#   - egw_objective (constructible command_post + destructible vehicle_depot with solid_boxes)
+#   - misc_mg42, misc_cabinet_health/supply, target_speaker, trigger_hurt, target_location, .sps
+#   - Custom vehicles/scout_buggy.vehicle.toml + vehicle_role / team "owner" / objective_id gating
+#   - Inline brush entities (func_door + trigger_multiple + func_explosive) and baked .egwnav
+
+[pack]
+name = "reference_outpost"
+version = 1
+
+[world]
+map = "reference_outpost"
+trenchbroom_map = "maps/reference_outpost.map"
+title = "Reference Outpost"
+description = "Compact community reference map exercising every ETGold .egw engine feature end-to-end."
+gametypes = ["wolfmp", "wolfsw", "wolflms"]
+axis_respawntime = 15
+allied_respawntime = 15
+timelimit = 20
+levelshot = "assets/levelshot.png"
+command_map = "auto"
+include_vehicles = true
+grass_mask = "maps/reference_outpost/grass_mask.png"
+
+[world.sun]
+direction = [-0.42, -0.34, -0.84]
+color = [1.0, 0.95, 0.88]
+intensity = 3.0
+ambient = [0.22, 0.26, 0.32]
+
+[world.bounds]
+mode = "both"
+inset = 128.0
+return_timeout_secs = 10.0
+
+[world.skybox_3d]
+model = "models/ref_outpost/vista_ridge.glb"
+scale = 0.0625
+world_origin = [0.0, 0.0, 0.0]
+portal_origin = [0.0, 0.0, 0.0]
+rotation_deg = [0.0, 0.0, 0.0]
+clip_near = 1.0
+clip_far = 12000.0
+
+[world.skybox_3d.fog]
+color = [0.58, 0.66, 0.74]
+near = 300.0
+far = 4000.0
+
+[[world.water]]
+name = "outpost_creek"
+mins_xy = [-256.0, -1536.0]
+maxs_xy = [256.0, 64.0]
+water_z = 8.0
+bottom_z = -48.0
+shader = "textures/ref_outpost/water_surface"
+fog_color = [0.06, 0.22, 0.26]
+fog_density = 0.0025
+tile_size = 256.0
+uv_scale = 1.0
+
+[[world.vehicles]]
+definition = "vehicles/scout_buggy.vehicle.toml"
+
+# 2x2 seamless multi-tile heightfield grid covering [-1536, -1536]..[1536, 1536].
+[[world.tiles]]
+origin_xy = [-1536.0, -1536.0]
+tile_size = 1536.0
+heightmap = "terrain/tile_00_height.png"
+min_z = -64.0
+max_z = 256.0
+surface_flags = "grass"
+splat_path = "maps/reference_outpost/splat_0.png"
+material_layers = ["terrain/grass", "terrain/gravel", "terrain/rock", "terrain/mud"]
+
+[[world.tiles]]
+origin_xy = [0.0, -1536.0]
+tile_size = 1536.0
+heightmap = "terrain/tile_10_height.png"
+min_z = -64.0
+max_z = 256.0
+surface_flags = "grass"
+splat_path = "maps/reference_outpost/splat_1.png"
+material_layers = ["terrain/grass", "terrain/gravel", "terrain/rock", "terrain/mud"]
+
+[[world.tiles]]
+origin_xy = [-1536.0, 0.0]
+tile_size = 1536.0
+heightmap = "terrain/tile_01_height.png"
+min_z = -64.0
+max_z = 256.0
+surface_flags = "grass"
+splat_path = "maps/reference_outpost/splat_2.png"
+material_layers = ["terrain/grass", "terrain/gravel", "terrain/rock", "terrain/mud"]
+layer_surface_flags = ["grass|landmine", "gravel", "rock", "splash"]
+
+[[world.tiles]]
+origin_xy = [0.0, 0.0]
+tile_size = 1536.0
+heightmap = "terrain/tile_11_height.png"
+min_z = -64.0
+max_z = 256.0
+surface_flags = "grass"
+splat_path = "maps/reference_outpost/splat_3.png"
+material_layers = ["terrain/grass", "terrain/gravel", "terrain/rock", "terrain/mud"]
+
+[[world.materials]]
+name = "terrain/grass"
+fallback_path = "textures/ref_outpost/grass_albedo.png"
+normal_fallback_path = "textures/ref_outpost/grass_normal.png"
+orm_fallback_path = "textures/ref_outpost/grass_orm.png"
+surface_flags = "grass|landmine"
+uv_world_size = 256.0
+
+[[world.materials]]
+name = "terrain/gravel"
+fallback_path = "textures/ref_outpost/gravel_albedo.png"
+normal_fallback_path = "textures/ref_outpost/gravel_normal.png"
+orm_fallback_path = "textures/ref_outpost/gravel_orm.png"
+surface_flags = ["gravel", "landmine"]
+uv_world_size = 256.0
+
+[[world.materials]]
+name = "terrain/rock"
+fallback_path = "textures/ref_outpost/rock_albedo.png"
+normal_fallback_path = "textures/ref_outpost/rock_normal.png"
+orm_fallback_path = "textures/ref_outpost/rock_orm.png"
+surface_flags = "rock"
+uv_world_size = 384.0
+
+[[world.materials]]
+name = "terrain/mud"
+fallback_path = "textures/ref_outpost/mud_albedo.png"
+normal_fallback_path = "textures/ref_outpost/mud_normal.png"
+orm_fallback_path = "textures/ref_outpost/mud_orm.png"
+surface_flags = "gravel|splash"
+uv_world_size = 256.0
+
+# Static prop with col_wood_* (solid) + col_clip_metal_* (playerclip) hulls and LOD1.
+[[world.instances]]
+model = "models/ref_outpost/watchtower.glb"
+origin = [-768.0, -320.0, 48.0]
+angles_deg = [0.0, 0.0, 0.0]
+scale = 1.0
+lod1_model = "models/ref_outpost/watchtower_lod1.glb"
+lod1_distance = 2048.0
+gameplay_occluder = true
+
+[[world.scatter]]
+name = "outpost_woodland"
+seed = 19901
+density_mask = "terrain/forest_density.png"
+exclusion_mask = "terrain/road_exclusion.png"
+splat_channel = 0
+min_spacing = 320.0
+density = 0.85
+max_count = 20
+min_slope_deg = 0.0
+max_slope_deg = 25.0
+min_z = 24.0
+max_z = 200.0
+scale_range = [0.9, 1.15]
+random_yaw = true
+z_offset = -4.0
+clearance = 192.0
+
+[[world.scatter.props]]
+model = "models/ref_outpost/pine_tree.glb"
+weight = 3.0
+lod1_model = "models/ref_outpost/pine_tree_lod1.glb"
+lod1_dist = 2048.0
+gameplay_occluder = true
+
+[[world.scatter.props]]
+model = "models/ref_outpost/boulder.glb"
+weight = 1.0
+gameplay_occluder = false
+
+[[world.grass]]
+name = "meadow_grass"
+texture = "textures/ref_outpost/grass_blade.png"
+material_weights = { "terrain/grass" = 1.0, "terrain/gravel" = 0.2 }
+density = 3.5
+min_z = 16.0
+max_z = 180.0
+min_normal_z = 0.8
+max_normal_z = 1.0
+width_range = [22.0, 38.0]
+height_range = [14.0, 26.0]
+patch_scale = 768.0
+patch_threshold = -0.2
+edge_bias = 0.25
+moisture_bias = 0.15
+max_distance = 2400.0
+tint_base = [0.42, 0.56, 0.3]
+tint_tip = [0.68, 0.78, 0.42]
+wind_strength = 1.0
+seed = 199
+cards = 3
+alpha_cutoff = 0.45
+roughness = 0.85
+base_shade = 0.55
+fade_start = 0.75
