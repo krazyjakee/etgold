@@ -1592,7 +1592,10 @@ mod tests {
         votes.insert(0, 1);
         votes.insert(1, 2);
         // Tie between index 1 and 2 breaks deterministically to lowest index (1 = desert_outpost).
-        assert_eq!(winning_map_vote(&candidates, &votes), Some("desert_outpost"));
+        assert_eq!(
+            winning_map_vote(&candidates, &votes),
+            Some("desert_outpost")
+        );
 
         votes.insert(2, 2);
         // Index 2 now leads 2-1 -> alpine wins.

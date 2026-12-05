@@ -591,31 +591,23 @@ pub fn update_vehicle_engine_audio(
                     )
                 })
         } else if mix.trigger_revup {
-            entry
-                .spec
-                .revup_path
-                .as_deref()
-                .map(|p| {
-                    (
-                        p,
-                        Some(fallback_revup),
-                        if local { 0.8 } else { 0.7 },
-                        8_000.0,
-                    )
-                })
+            entry.spec.revup_path.as_deref().map(|p| {
+                (
+                    p,
+                    Some(fallback_revup),
+                    if local { 0.8 } else { 0.7 },
+                    8_000.0,
+                )
+            })
         } else if mix.trigger_revdown {
-            entry
-                .spec
-                .revdown_path
-                .as_deref()
-                .map(|p| {
-                    (
-                        p,
-                        Some(fallback_revdown),
-                        if local { 0.75 } else { 0.65 },
-                        6_500.0,
-                    )
-                })
+            entry.spec.revdown_path.as_deref().map(|p| {
+                (
+                    p,
+                    Some(fallback_revdown),
+                    if local { 0.75 } else { 0.65 },
+                    6_500.0,
+                )
+            })
         } else {
             None
         };

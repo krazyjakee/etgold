@@ -1487,24 +1487,12 @@ mod tests {
         host.last_frame_time = occ_now;
         host.set_client_sparse_interp_delays(0, &[(VEHICLE_ENTITY_BASE, 100)]);
         // Rendered passenger origin at `occ_now - ping(100) - sparse(100) = 4_300`.
-        let occ_rendered = rewound_vehicle_occupant_origin(
-            &host.vehicles[0],
-            3,
-            1,
-            occ_now,
-            occ_now - 200,
-            200,
-        )
-        .expect("occupant sample at 4300");
-        let occ_ping_only = rewound_vehicle_occupant_origin(
-            &host.vehicles[0],
-            3,
-            1,
-            occ_now,
-            occ_now - 100,
-            100,
-        )
-        .expect("occupant sample at 4400");
+        let occ_rendered =
+            rewound_vehicle_occupant_origin(&host.vehicles[0], 3, 1, occ_now, occ_now - 200, 200)
+                .expect("occupant sample at 4300");
+        let occ_ping_only =
+            rewound_vehicle_occupant_origin(&host.vehicles[0], 3, 1, occ_now, occ_now - 100, 100)
+                .expect("occupant sample at 4400");
 
         let dir_occ_ping = (occ_ping_only + Vec3::new(0.0, 0.0, 20.0) - eye).normalize();
         host.apply_hitscan_ray(0, 0, eye, dir_occ_ping, 20, occ_now, &world);

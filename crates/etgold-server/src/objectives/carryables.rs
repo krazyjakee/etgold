@@ -95,8 +95,7 @@ pub(crate) fn parse_target_list(raw: Option<&String>) -> Vec<String> {
 /// Sanitize a custom announcement string for safe use inside quoted server commands.
 #[must_use]
 pub(crate) fn sanitize_announce(raw: Option<&String>) -> Option<String> {
-    raw.map(|s| sanitize_text(s, 160))
-        .filter(|s| !s.is_empty())
+    raw.map(|s| sanitize_text(s, 160)).filter(|s| !s.is_empty())
 }
 
 /// Sanitize an optional voice-over script name or VFS sound path (`"none"` / `"silent"` suppresses
@@ -127,7 +126,11 @@ fn parse_optional_team(raw: Option<&String>, id: &str) -> Option<EntityTeam> {
     } else if t.eq_ignore_ascii_case("allies") || t.eq_ignore_ascii_case("blue") || t == "2" {
         Some(EntityTeam::Allies)
     } else {
-        tracing::warn!(objective = id, team = t, "unknown carryable/dropoff team; using any");
+        tracing::warn!(
+            objective = id,
+            team = t,
+            "unknown carryable/dropoff team; using any"
+        );
         None
     }
 }

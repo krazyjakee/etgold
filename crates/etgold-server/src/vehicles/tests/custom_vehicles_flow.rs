@@ -290,7 +290,11 @@ fn watercraft_and_amphibious_survive_water_while_land_vehicles_drown() {
 { "classname" "vehicle_spawn" "vehicle_type" "amphib_car" "team" "axis" "origin" "0 0 16" "angle" "0" }
 { "classname" "vehicle_spawn" "vehicle_type" "transport_truck" "team" "axis" "origin" "0 200 16" "angle" "0" }
 "#;
-    let water = make_liquid_brush([-300.0, -350.0, -32.0], [300.0, 350.0, 80.0], CONTENTS_WATER);
+    let water = make_liquid_brush(
+        [-300.0, -350.0, -32.0],
+        [300.0, 350.0, 80.0],
+        CONTENTS_WATER,
+    );
     let lava = make_liquid_brush([500.0, -200.0, -32.0], [900.0, 200.0, 80.0], CONTENTS_LAVA);
     let mut bridge = TestBridge::new(custom_test_world(ents, vec![water, lava]));
     bridge.add_vfs_file(
@@ -373,7 +377,11 @@ fn custom_projectile_weapon_fires_burst_arc_splash_and_clip_reload() {
     };
     host.last_frame_time = 1000;
     think(&mut host, &mut bridge, 0, fire_cmd);
-    assert_eq!(host.ordnance.live.len(), 1, "first rocket launches at t=1000");
+    assert_eq!(
+        host.ordnance.live.len(),
+        1,
+        "first rocket launches at t=1000"
+    );
     assert_eq!(
         host.ordnance.live[0].path.tr_type,
         TrajectoryType::Linear,

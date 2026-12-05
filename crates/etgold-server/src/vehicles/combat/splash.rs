@@ -841,8 +841,12 @@ impl NativeVehicleGameHost {
                 custom_vel_start = Some((v0, g_scale));
                 o.path.base = o.origin;
                 o.path.time = o.last_step_ms;
-                o.path.delta =
-                    v0 - Vec3::new(0.0, 0.0, 0.5 * CUSTOM_PROJECTILE_GRAVITY * g_scale * step_dt);
+                o.path.delta = v0
+                    - Vec3::new(
+                        0.0,
+                        0.0,
+                        0.5 * CUSTOM_PROJECTILE_GRAVITY * g_scale * step_dt,
+                    );
             }
             let motion = ordnance::step_missile(&mut o, level_time, world, &bodies);
             if let Some((v0, g_scale)) = custom_vel_start

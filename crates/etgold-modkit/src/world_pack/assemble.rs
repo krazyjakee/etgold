@@ -455,7 +455,10 @@ pub(crate) fn assemble_world_pack(
         if let Some(compiled_tile) = compiled.manifest.tiles.get_mut(idx) {
             let mut merged = compiled_tile.layer_surface_flags.clone();
             if merged.len() < spec_tile.layer_surface_flags.len() {
-                merged.resize(spec_tile.layer_surface_flags.len(), compiled_tile.surface_flags);
+                merged.resize(
+                    spec_tile.layer_surface_flags.len(),
+                    compiled_tile.surface_flags,
+                );
             }
             merged[..spec_tile.layer_surface_flags.len()]
                 .copy_from_slice(&spec_tile.layer_surface_flags);

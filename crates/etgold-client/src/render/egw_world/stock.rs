@@ -209,20 +209,21 @@ pub fn prepare_egw_stock_assets_system(
         }
     }
 
-    let surface_table = vfs_ref.and_then(|vfs| {
-        match EgwSurfaceTable::load_from_vfs(&vfs.vfs, &map_name) {
-            None => None,
-            Some(Err(err)) => {
-                tracing::warn!(
-                    map = %map_name,
-                    %err,
-                    "invalid .egwsurf brush surfaces; using defaults"
-                );
-                None
-            }
-            Some(Ok(table)) => Some(table),
-        }
-    });
+    let surface_table =
+        vfs_ref.and_then(
+            |vfs| match EgwSurfaceTable::load_from_vfs(&vfs.vfs, &map_name) {
+                None => None,
+                Some(Err(err)) => {
+                    tracing::warn!(
+                        map = %map_name,
+                        %err,
+                        "invalid .egwsurf brush surfaces; using defaults"
+                    );
+                    None
+                }
+                Some(Ok(table)) => Some(table),
+            },
+        );
 
     let mut textured = HashSet::new();
     let brush_batches = match (vfs_ref, surface_table.as_ref()) {
@@ -849,9 +850,10 @@ pub(crate) fn build_egw_inline_models(
             .abs()
             .max_element();
         let sub_casts_shadows = sub_extent.is_finite() && sub_extent >= 16.0;
-        let sub_has_liquid = inline.brushes.iter().any(|b| {
-            b.contents & (CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_LAVA) != 0
-        });
+        let sub_has_liquid = inline
+            .brushes
+            .iter()
+            .any(|b| b.contents & (CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_LAVA) != 0);
 
         let mut shader_batches: BTreeMap<String, BrushBatch> = BTreeMap::new();
         let mut fallback_batch = BrushBatch::default();
@@ -869,12 +871,13 @@ pub(crate) fn build_egw_inline_models(
                         continue;
                     };
                     let shader = face.shader.trim().to_owned();
-                    let size = *dims.entry(shader.clone()).or_insert_with(|| {
-                        match (ctx.vfs, shaders) {
-                            (Some(vfs), Some(sh)) => texture_dims(vfs, sh, &shader),
-                            _ => Vec2::splat(DEFAULT_TEXTURE_DIM),
-                        }
-                    });
+                    let size =
+                        *dims
+                            .entry(shader.clone())
+                            .or_insert_with(|| match (ctx.vfs, shaders) {
+                                (Some(vfs), Some(sh)) => texture_dims(vfs, sh, &shader),
+                                _ => Vec2::splat(DEFAULT_TEXTURE_DIM),
+                            });
                     let n = planes[face.plane as usize].0;
                     let batch = shader_batches.entry(shader).or_default();
                     append_projected_face(batch, &winding, n, face.s, face.t, size);
@@ -932,9 +935,9 @@ pub(crate) fn build_egw_inline_models(
         if let Some(mesh) = build_brush_batch_mesh(fallback_batch) {
             let mat = fallback_mat
                 .get_or_insert_with(|| {
-                    let detail =
-                        ctx.images
-                            .add(super::materials::build_egw_detail_texture(128, true));
+                    let detail = ctx
+                        .images
+                        .add(super::materials::build_egw_detail_texture(128, true));
                     let std_mat = StandardMaterial {
                         base_color: Color::srgb(0.56, 0.54, 0.50),
                         base_color_texture: Some(detail),

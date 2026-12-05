@@ -374,9 +374,7 @@ impl EgwObjectiveMap {
     #[must_use]
     pub fn is_live_win_objective(&self, live: &BotMapObjective) -> bool {
         self.objectives.iter().any(|spec| {
-            spec.enabled
-                && spec.is_win_objective
-                && live.pos.distance_squared(spec.origin) <= 16.0
+            spec.enabled && spec.is_win_objective && live.pos.distance_squared(spec.origin) <= 16.0
         })
     }
 }
@@ -1193,11 +1191,7 @@ impl EgwObjectiveDirector {
                             client_num: bot.client_num,
                             role: TacticalRole::Attack,
                             posture,
-                            priority: if sapper.is_win_objective {
-                                145.0
-                            } else {
-                                90.0
-                            },
+                            priority: if sapper.is_win_objective { 145.0 } else { 90.0 },
                             directive: EgwObjectiveDirective::EscortEngineer {
                                 engineer_client_num: sapper.client_num,
                                 objective_id: sapper.objective_id.clone(),
@@ -1217,11 +1211,7 @@ impl EgwObjectiveDirector {
                     let slot_i = *slot_entry;
                     *slot_entry += 1;
                     let stand_pos = if let Some(dyna_pos) = eval.friendly_dynamite {
-                        compute_objective_ring_slot(
-                            dyna_pos,
-                            DYNAMITE_SAFE_DISTANCE + 80.0,
-                            slot_i,
-                        )
+                        compute_objective_ring_slot(dyna_pos, DYNAMITE_SAFE_DISTANCE + 80.0, slot_i)
                     } else {
                         compute_objective_ring_slot(
                             eval.spec.origin,

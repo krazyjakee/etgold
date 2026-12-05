@@ -368,7 +368,9 @@ impl NativeVehicleGameHost {
             else {
                 continue;
             };
-            self.world_ents.pushers.push(PushTrigger::new(def, mins, maxs));
+            self.world_ents
+                .pushers
+                .push(PushTrigger::new(def, mins, maxs));
         }
 
         self.world_ents.relays = parsed.relays;

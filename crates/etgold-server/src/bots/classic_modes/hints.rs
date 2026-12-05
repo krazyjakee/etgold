@@ -199,11 +199,10 @@ impl ClassicBotHints {
             if out.len() >= MAX_OBJECTIVE_OVERRIDES {
                 return Ok(());
             }
-            let id = p
-                .id
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty() && s.len() <= 64)
-                .ok_or_else(|| format!("line {line_no}: [[objective]] missing valid 'id'"))?;
+            let id =
+                p.id.map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty() && s.len() <= 64)
+                    .ok_or_else(|| format!("line {line_no}: [[objective]] missing valid 'id'"))?;
             out.push(ObjectiveHintOverride {
                 id,
                 priority: p.priority.map(|v| v.clamp(0.1, 5.0)),
@@ -272,8 +271,9 @@ impl ClassicBotHints {
                         "name" => spot.name = Some(parse_toml_string(val, line_no)?),
                         "kind" => {
                             let s = parse_toml_string(val, line_no)?;
-                            let kind = BotHintSpotKind::parse(&s)
-                                .ok_or_else(|| format!("line {line_no}: invalid spot kind '{s}'"))?;
+                            let kind = BotHintSpotKind::parse(&s).ok_or_else(|| {
+                                format!("line {line_no}: invalid spot kind '{s}'")
+                            })?;
                             spot.kind = Some(kind);
                         }
                         "team" => {

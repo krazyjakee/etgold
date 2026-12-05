@@ -326,7 +326,10 @@ pub(super) fn shader_index(engine: &mut dyn GameEngineBridge, path: &str) -> Opt
             return Some(i32::from(i));
         }
     }
-    tracing::warn!(path, "CS_SHADERS full; commandmap marker icon not registered");
+    tracing::warn!(
+        path,
+        "CS_SHADERS full; commandmap marker icon not registered"
+    );
     None
 }
 
@@ -336,7 +339,10 @@ pub(super) fn alloc_oid_slot(engine: &dyn GameEngineBridge, start_slot: usize) -
         let Ok(slot) = u16::try_from(idx) else {
             break;
         };
-        if engine.get_configstring(CS_OID_DATA + slot).trim().is_empty()
+        if engine
+            .get_configstring(CS_OID_DATA + slot)
+            .trim()
+            .is_empty()
             && engine
                 .get_configstring(CS_OID_TRIGGERS + slot)
                 .trim()
@@ -805,7 +811,14 @@ impl NativeVehicleGameHost {
         for idx in 0..self.world_ents.triggers.len() {
             let (spent, next_fire_ms, mins, maxs, model, spawnflags) = {
                 let t = &self.world_ents.triggers[idx];
-                (t.spent, t.next_fire_ms, t.mins, t.maxs, t.def.model, t.def.spawnflags)
+                (
+                    t.spent,
+                    t.next_fire_ms,
+                    t.mins,
+                    t.maxs,
+                    t.def.model,
+                    t.def.spawnflags,
+                )
             };
             if spent || next_fire_ms > now {
                 continue;
@@ -847,7 +860,12 @@ impl NativeVehicleGameHost {
             if let Some(cid) = activator {
                 let (wait_s, random_s, once, target) = {
                     let t = &self.world_ents.triggers[idx];
-                    (t.def.wait_s, t.def.random_s, t.def.once, t.def.target.clone())
+                    (
+                        t.def.wait_s,
+                        t.def.random_s,
+                        t.def.once,
+                        t.def.target.clone(),
+                    )
                 };
                 let cooldown = self.random_wait_ms(wait_s, random_s).max(FRAMETIME_MS);
                 if let Some(t) = self.world_ents.triggers.get_mut(idx) {

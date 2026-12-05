@@ -558,7 +558,11 @@ fn func_door_rotating_angles_team_lock_and_cursor_hints() {
 
     // Axis player gets HINT_DOOR_ROTATING and opens it smoothly to yaw=90 deg.
     host.players.get_mut(&0).expect("p").team = EntityTeam::Axis;
-    host.players.get_mut(&0).expect("p").wire_ps.server_cursor_hint = HINT_NONE;
+    host.players
+        .get_mut(&0)
+        .expect("p")
+        .wire_ps
+        .server_cursor_hint = HINT_NONE;
     host.world_ents_cursor_hint(0, bridge.collision_world());
     assert_eq!(
         host.players[&0].wire_ps.server_cursor_hint,

@@ -1918,12 +1918,7 @@ fn sparse_interp_delay_tracks_distant_throttled_entities_and_keeps_close_at_zero
             max_entities: usize::MAX,
         };
         let assembled = select_entities_with_dynamic_mtu(
-            &world,
-            &grid,
-            &entities,
-            &observer,
-            &mut state,
-            &budget,
+            &world, &grid, &entities, &observer, &mut state, &budget,
         );
         prev_snap = Some(Snapshot {
             server_time: tick * 50,
@@ -1994,12 +1989,7 @@ fn sparse_interp_delay_tracks_distant_throttled_entities_and_keeps_close_at_zero
             max_entities: usize::MAX,
         };
         let assembled = select_entities_with_dynamic_mtu(
-            &world,
-            &grid,
-            &entities,
-            &observer,
-            &mut state,
-            &budget,
+            &world, &grid, &entities, &observer, &mut state, &budget,
         );
         prev_snap = Some(Snapshot {
             server_time: tick * 50,
@@ -2066,12 +2056,7 @@ fn sparse_interp_delay_is_zero_for_classic_profiles_and_clamped_at_150ms() {
                 max_entities: 256,
             };
             let assembled = select_entities_with_dynamic_mtu(
-                &world,
-                &grid,
-                &entities,
-                &observer,
-                &mut state,
-                &budget,
+                &world, &grid, &entities, &observer, &mut state, &budget,
             );
             prev_snap = Some(Snapshot {
                 server_time: tick * 50,
@@ -2122,12 +2107,7 @@ fn sparse_interp_delay_is_zero_for_classic_profiles_and_clamped_at_150ms() {
             max_entities: usize::MAX,
         };
         let assembled = select_entities_with_dynamic_mtu(
-            &world,
-            &grid,
-            &entities,
-            &observer,
-            &mut state,
-            &budget,
+            &world, &grid, &entities, &observer, &mut state, &budget,
         );
         prev_snap = Some(Snapshot {
             server_time: tick * 50,

@@ -340,7 +340,9 @@ pub(crate) fn compile_world_with_territories(
                     .get("origin")
                     .and_then(|raw| parse_vec3(raw))
                     .filter(|v| v.is_finite());
-                let origin_offset = origin_brush_center.or(explicit_origin).unwrap_or(Vec3::ZERO);
+                let origin_offset = origin_brush_center
+                    .or(explicit_origin)
+                    .unwrap_or(Vec3::ZERO);
 
                 let mut m_mins = Vec3::splat(f32::INFINITY);
                 let mut m_maxs = Vec3::splat(f32::NEG_INFINITY);

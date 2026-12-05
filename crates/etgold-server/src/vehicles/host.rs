@@ -715,7 +715,10 @@ impl NativeVehicleGameHost {
         if player.wire_ps.powerups[PW_INVULNERABLE] > self.last_frame_time {
             es.powerups |= 1 << PW_INVULNERABLE;
         }
-        for slot in [crate::objectives::PW_REDFLAG, crate::objectives::PW_BLUEFLAG] {
+        for slot in [
+            crate::objectives::PW_REDFLAG,
+            crate::objectives::PW_BLUEFLAG,
+        ] {
             if player.wire_ps.powerups[slot] != 0 {
                 es.powerups |= 1 << slot;
             }

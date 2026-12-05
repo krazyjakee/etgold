@@ -228,12 +228,7 @@ impl VehicleLoopSpec {
             .main_cannon
             .as_ref()
             .and_then(|c| c.fire_sound.clone())
-            .or_else(|| {
-                def.weapons
-                    .custom
-                    .iter()
-                    .find_map(|w| w.fire_sound.clone())
-            })
+            .or_else(|| def.weapons.custom.iter().find_map(|w| w.fire_sound.clone()))
             .or_else(|| def.audio.effective_main_weapon_fire().map(str::to_owned))
             .or_else(|| def.audio.effective_mg_fire().map(str::to_owned));
 
