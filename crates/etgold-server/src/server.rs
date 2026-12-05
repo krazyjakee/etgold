@@ -239,7 +239,11 @@ impl DedicatedServer {
         let mut vfs = Vfs::mount(vfs_cfg)?;
 
         let mut cvars = CvarRegistry::new();
-        register_server_cvars(&mut cvars, &config, crate::config::DEFAULT_ETGOLD_REQUIRED_MESSAGE);
+        register_server_cvars(
+            &mut cvars,
+            &config,
+            crate::config::DEFAULT_ETGOLD_REQUIRED_MESSAGE,
+        );
         let mut bot_runtime = BotRuntime::new();
         bot_runtime.register_cvars(&mut cvars);
 
