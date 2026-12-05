@@ -9,7 +9,9 @@ use crate::engine_api::{
 };
 use crate::weapons::{SoundSurface, WeaponId, player_mounted};
 
-use super::muzzle::{bullet_impact_surface, is_mounted_tank_browning, muzzle_point};
+use super::muzzle::{
+    bullet_impact_surface, bullet_water_surface, is_mounted_tank_browning, muzzle_point,
+};
 use super::sounds::{
     resolve_bullet_impact_sound, resolve_explosion_sounds, resolve_knife_impact_sound,
     start_fixed_sound, weapon_fire_sounds,
@@ -274,6 +276,7 @@ impl EventDispatcher {
             return;
         }
         let muzzle = muzzle_point(ctx, shooter);
+        let mut tracerless_submerged = false;
         if let Some(muzzle) = muzzle {
             // Sten / MP34 draw no tracer on a miss.
             let no_tracer = !flesh
@@ -290,12 +293,28 @@ impl EventDispatcher {
                     color: [1.0, 0.9, 0.6, 0.9],
                     duration_ms: 90,
                 });
+            } else if let Some((surface, in_water)) =
+                bullet_water_surface(ctx, Some(muzzle), impact)
+            {
+                // Without a `BulletTracer`, client routing has no shot segment to trace against
+                // water; report the water crossing directly.
+                tracerless_submerged = in_water;
+                out.vfx.push(CGameVfxEvent {
+                    kind: VfxKind::WaterSplash,
+                    origin: surface,
+                    direction_or_end: (impact - muzzle).normalize_or(Vec3::NEG_Z),
+                    scale: 1.0,
+                    color: [0.85, 0.92, 1.0, 0.8],
+                    duration_ms: 450,
+                });
             }
         }
         // Better bullet marks: the impact faces back along the shot (surface flags are
         // resolved client-side by re-tracing the BSP).
         let normal = muzzle.map_or(Vec3::Z, |m| -(impact - m).normalize_or(Vec3::NEG_Z));
-        emit_bullet_impact(out, impact, normal, flesh);
+        if !tracerless_submerged {
+            emit_bullet_impact(out, impact, normal, flesh);
+        }
         // `CG_MissileHitWall`'s bullet `impactSound` for the surface hit (`.weap`
         // override first, falling back to stock clips and `impactSoundVolume 64`).
         let weapon = WeaponId::from_i32(ent.weapon).unwrap_or(WeaponId::None);

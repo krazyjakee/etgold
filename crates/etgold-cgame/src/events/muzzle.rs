@@ -1,4 +1,4 @@
-use etgold_physics::{MASK_SHOT, MASK_WATER, SURF_SKY};
+use etgold_physics::{CONTENTS_WATER, MASK_SHOT, MASK_WATER, SURF_SKY};
 use glam::Vec3;
 
 use crate::bg_public::{
@@ -192,4 +192,37 @@ pub(super) fn bullet_impact_surface(
     }
     // `CG_MissileHitWall`: nothing at all on sky.
     (solid.surface_flags & SURF_SKY == 0).then(|| sound_surface_from_flags(solid.surface_flags))
+}
+
+/// For tracerless bullet events (Sten / MP34 misses, `EV_BULLET_HIT_WALL`), checks whether the
+/// shot from `muzzle` to `end` crosses `CONTENTS_WATER`. Returns `(surface_pos, impact_in_water)`
+/// when it meets a water surface.
+pub(super) fn bullet_water_surface(
+    ctx: &EventContext<'_>,
+    muzzle: Option<Vec3>,
+    end: Vec3,
+) -> Option<(Vec3, bool)> {
+    let (Some(clipmap), Some(start)) = (ctx.clipmap, muzzle) else {
+        return None;
+    };
+    let delta = end - start;
+    let dist = delta.length();
+    if dist < 1.0 {
+        return None;
+    }
+    let dir = delta / dist;
+    let in_start = clipmap.point_contents(start, 0) & CONTENTS_WATER != 0;
+    let end_probe = if dist > 4.0 {
+        end - dir * 2.0
+    } else {
+        start.lerp(end, 0.5)
+    };
+    let in_end = clipmap.point_contents(end, 0) & CONTENTS_WATER != 0
+        || clipmap.point_contents(end_probe, 0) & CONTENTS_WATER != 0;
+    if in_start && in_end {
+        return None;
+    }
+    let (from, to) = if in_start { (end, start) } else { (start, end) };
+    let tr = clipmap.box_trace(from, to, Vec3::ZERO, Vec3::ZERO, 0, CONTENTS_WATER);
+    (!tr.start_solid && tr.fraction < 1.0).then_some((tr.end_pos, in_end))
 }

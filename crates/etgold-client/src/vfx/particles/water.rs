@@ -1,13 +1,20 @@
-//! Bodies breaking the water surface: splash crowns, rebound jets and entrained bubbles on the
-//! way in, drips running off a body on the way out.
+//! Water surface and underwater combat VFX: player entry/exit crowns, drips and bubbles,
+//! bullet water plumes and spray, underwater explosions (quenched flame + rising bubble column),
+//! and towering surface water geysers above submerged blasts.
 
-use bevy_hanabi::{EffectProperties, EffectSpawner, ParticleEffect, SpawnerSettings};
+use bevy_hanabi::{
+    EffectMaterial, EffectProperties, EffectSpawner, ParticleEffect, SpawnerSettings,
+};
 
-use super::pools::{BurstArchetype, BurstEmitter};
+use super::pools::{BurstArchetype, BurstEmitter, TransientVfxRings};
+use super::spawn::{spawn_sorted_smoke_burst, spawn_tinted_burst};
 use super::*;
 use crate::bridge::ClientGameSession;
 use crate::render::coords::et_to_bevy_pos;
+use crate::vfx::effects::tint_value;
+use crate::vfx::lights::{CombatLightKind, EXPLOSION_DECAY_SEC, SpawnCombatLightEvent};
 use crate::vfx::particle_lighting::{LitParticleEmitter, LitParticleKind, PARTICLE_LIGHT_PROP};
+use crate::vfx::sorted_smoke::SortedSmokeEmitter;
 use etgold_cgame::CGameModule;
 
 /// Keeps a continuous emitter riding player entity `entity_num` (`offset` from its origin, Bevy
@@ -127,6 +134,319 @@ pub(super) fn emit_water_splash(
             );
         }
     }
+}
+
+/// [`SpawnVfxEvent::WaterBulletSplash`]: crisp vertical Worthington water plume, directional
+/// droplet crown, fine spray mist and tiny entrained entry bubbles where a bullet pierces water.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_bullet_water_splash(
+    commands: &mut Commands,
+    bursts: &mut BurstEmitter<'_, '_, '_>,
+    presets: &VfxEffectPresets,
+    decor_seq: &mut u32,
+    pos: Vec3,
+    normal: Vec3,
+    dir: Vec3,
+    scale: f32,
+) {
+    if !pos.is_finite() {
+        return;
+    }
+    let s = if scale.is_finite() {
+        scale.clamp(0.35, 2.5)
+    } else {
+        1.0
+    };
+    let up = if normal.is_finite() {
+        normal.normalize_or(Vec3::Y)
+    } else {
+        Vec3::Y
+    };
+    // Glancing shots kick spray forward along the water surface; steep shots pop straight up.
+    let travel = if dir.is_finite() {
+        dir.normalize_or_zero()
+    } else {
+        Vec3::ZERO
+    };
+    let tangent = travel - up * travel.dot(up);
+    let plume_rot = Quat::from_rotation_arc(Vec3::Y, (up + tangent * 0.32).normalize_or(up));
+    let crown_rot = Quat::from_rotation_arc(Vec3::Y, (up + tangent * 0.45).normalize_or(up));
+    let surface = Transform::from_translation(pos + up * 0.75);
+
+    bursts.emit(
+        commands,
+        BurstArchetype::WaterBulletPlume,
+        presets.fx.water_bullet_plume.clone(),
+        11.0 * s,
+        96,
+        surface
+            .with_rotation(plume_rot)
+            .with_scale(Vec3::splat(0.72 + 0.34 * s)),
+    );
+    bursts.emit(
+        commands,
+        BurstArchetype::WaterSpray,
+        presets.fx.water_spray.clone(),
+        16.0 * s,
+        256,
+        surface
+            .with_rotation(crown_rot)
+            .with_scale(Vec3::splat(0.32 + 0.16 * s)),
+    );
+    bursts.emit(
+        commands,
+        BurstArchetype::WaterMist,
+        presets.fx.water_mist.clone(),
+        2.0 + 1.5 * s,
+        64,
+        surface.with_scale(Vec3::splat(0.32 + 0.16 * s)),
+    );
+
+    // A few tiny bubbles dragged under right at the entry cavity (pop at once if too shallow).
+    let bubbles = scaled_burst_count(2.0 + 1.5 * s, bursts.quality, 6) as u32;
+    let right = if up.y.abs() < 0.9 {
+        up.cross(Vec3::Y).normalize_or(Vec3::X)
+    } else {
+        up.cross(Vec3::X).normalize_or(Vec3::Z)
+    };
+    let forward = up.cross(right).normalize_or(Vec3::Z);
+    for _ in 0..bubbles {
+        *decor_seq = decor_seq.wrapping_add(1);
+        let (h1, h2, h3) = hash3(*decor_seq);
+        let angle = h1 * std::f32::consts::TAU;
+        let ring = (1.5 + 4.5 * h2) * s.min(1.5);
+        let depth = 4.0 + h3 * 10.0;
+        let at = pos + (right * angle.cos() + forward * angle.sin()) * ring - up * depth;
+        spawn_bubble(
+            commands,
+            presets,
+            at,
+            0.22 + 0.28 * h2,
+            UnderwaterBubble {
+                rise_speed: 24.0 + 22.0 * h1,
+                wobble_phase: angle,
+                wobble_amp: 3.5 + 3.5 * h3,
+            },
+            0.55 + 0.55 * h2,
+        );
+    }
+}
+
+/// [`SpawnVfxEvent::WaterBlastPlume`]: towering vertical water geyser, wide droplet crown, central
+/// rebound column and hanging sea-spray mist erupting on the surface above an underwater blast.
+pub(super) fn emit_water_blast_plume(
+    commands: &mut Commands,
+    bursts: &mut BurstEmitter<'_, '_, '_>,
+    presets: &VfxEffectPresets,
+    pos: Vec3,
+    normal: Vec3,
+    intensity: f32,
+) {
+    if !pos.is_finite() {
+        return;
+    }
+    let k = if intensity.is_finite() {
+        intensity.clamp(0.35, 2.6)
+    } else {
+        1.0
+    };
+    let up = if normal.is_finite() {
+        normal.normalize_or(Vec3::Y)
+    } else {
+        Vec3::Y
+    };
+    let surface = Transform::from_translation(pos + up * 1.5)
+        .with_rotation(Quat::from_rotation_arc(Vec3::Y, up));
+
+    bursts.emit(
+        commands,
+        BurstArchetype::WaterBlastPlume,
+        presets.fx.water_blast_plume.clone(),
+        26.0 + 30.0 * k,
+        192,
+        surface.with_scale(Vec3::splat(0.62 + 0.38 * k)),
+    );
+    bursts.emit(
+        commands,
+        BurstArchetype::WaterSpray,
+        presets.fx.water_spray.clone(),
+        36.0 + 44.0 * k,
+        256,
+        surface.with_scale(Vec3::splat(0.85 + 0.52 * k)),
+    );
+    bursts.emit(
+        commands,
+        BurstArchetype::WaterColumn,
+        presets.fx.water_column.clone(),
+        8.0 + 10.0 * k,
+        96,
+        surface.with_scale(Vec3::splat(0.68 + 0.38 * k)),
+    );
+    bursts.emit(
+        commands,
+        BurstArchetype::WaterMist,
+        presets.fx.water_mist.clone(),
+        6.0 + 8.0 * k,
+        64,
+        surface.with_scale(Vec3::splat(1.15 + 0.72 * k)),
+    );
+}
+
+/// Parameters for [`emit_underwater_explosion`].
+pub(super) struct UnderwaterBlast {
+    pub(super) pos: Vec3,
+    pub(super) radius: f32,
+    pub(super) kind: ExplosionKind,
+    pub(super) surface_y: Option<f32>,
+}
+
+/// [`SpawnVfxEvent::UnderwaterExplosion`]: brief quenched flame flash, pale-aqua cavitation
+/// shockwave, dense rising GPU bubble plume, frothy ocean foam cloud, wobbling 3D bubbles that
+/// rise and pop at the surface, and a water-filtered blast light.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_underwater_explosion(
+    commands: &mut Commands,
+    bursts: &mut BurstEmitter<'_, '_, '_>,
+    rings: &mut TransientVfxRings,
+    presets: &VfxEffectPresets,
+    eff_quality: VfxQuality,
+    depth_material: Option<&EffectMaterial>,
+    light_writer: &mut MessageWriter<SpawnCombatLightEvent>,
+    decor_seq: &mut u32,
+    blast: UnderwaterBlast,
+) {
+    if !blast.pos.is_finite() {
+        return;
+    }
+    let radius = if blast.radius.is_finite() {
+        blast.radius.clamp(32.0, 1024.0)
+    } else {
+        128.0
+    };
+    let kind_scale = blast.kind.scale_factor();
+    let scale = (radius / 128.0).clamp(0.45, 3.0) * kind_scale;
+    let surface_y = blast.surface_y.filter(|sy| sy.is_finite());
+    let depth = surface_y.map(|sy| (sy - blast.pos.y).max(0.0));
+    let submersion = depth.map_or(1.0, |d| (d / 48.0).clamp(0.0, 1.0));
+
+    // Brief quenched flame cavity at the blast core: brighter in shallow water, tighter deep down.
+    let fire_scale = scale * (0.68 - 0.26 * submersion);
+    let fire_count = 24.0 + 18.0 * (1.0 - submersion);
+    bursts.emit_with(
+        commands,
+        BurstArchetype::ExplosionFireball,
+        if depth_material.is_some() {
+            presets.explosion_fireball_soft_depth.clone()
+        } else {
+            presets.fireball_for(eff_quality)
+        },
+        fire_count,
+        256,
+        Transform::from_translation(blast.pos).with_scale(Vec3::splat(fire_scale)),
+        depth_material,
+        None,
+    );
+
+    // Expanding underwater cavitation / pressure ring.
+    bursts.emit(
+        commands,
+        BurstArchetype::UnderwaterShockwave,
+        presets.fx.underwater_shockwave.clone(),
+        34.0 * (0.6 + 0.4 * kind_scale),
+        96,
+        Transform::from_translation(blast.pos).with_scale(Vec3::splat(scale * 0.85)),
+    );
+
+    // Dense turbulent rising bubble plume clamped to the waterline depth so bubbles do not rise
+    // out into the air above shallow water.
+    let bubble_life_scale = depth.map_or(1.15, |d| ((d + 16.0) / 145.0).clamp(0.24, 1.45));
+    let bubble_count = scaled_burst_count(105.0 + 75.0 * kind_scale, bursts.quality, 384);
+    let bubble_props = EffectProperties::default().with_properties([
+        ("life".to_owned(), bubble_life_scale.into()),
+        (PARTICLE_LIGHT_PROP.to_owned(), Vec4::ONE.into()),
+    ]);
+    spawn_tinted_burst(
+        commands,
+        &mut rings.tinted,
+        presets.fx.underwater_blast_bubbles.clone(),
+        None,
+        None,
+        bubble_count,
+        Transform::from_translation(blast.pos)
+            .with_scale(Vec3::splat((0.72 + 0.32 * scale).clamp(0.65, 1.8))),
+        bubble_props,
+        3.0 * bubble_life_scale + 0.2,
+        Some(LitParticleKind::DustOrDebris),
+    );
+
+    // Volumetric frothy ocean bubble/foam cloud rising through the water column.
+    let foam_life = depth.map_or(2.2, |d| ((d + 18.0) / 52.0).clamp(0.6, 2.6));
+    let foam_count = scaled_burst_count(14.0 + 8.0 * kind_scale, bursts.quality, 48).round() as u32;
+    spawn_sorted_smoke_burst(
+        commands,
+        &mut rings.tinted,
+        SortedSmokeEmitter::smoke_puff_burst(
+            foam_count,
+            tint_value(Color::srgba(0.76, 0.91, 0.96, 0.44)),
+            (24.0 * scale).clamp(14.0, 96.0),
+            Vec3::Y * 46.0,
+            foam_life,
+        ),
+        Transform::from_translation(blast.pos),
+        depth_material.is_some(),
+        foam_life * 1.25 + 0.1,
+        LitParticleKind::DustOrDebris,
+    );
+
+    // Large 3D wobbling bubbles that rise through the water and pop cleanly at the surface.
+    let mesh_bubbles = scaled_burst_count(20.0 + 16.0 * kind_scale, bursts.quality, 48) as u32;
+    let spread = scale.min(1.8);
+    let max_y = surface_y.map(|sy| sy - 3.0);
+    for _ in 0..mesh_bubbles {
+        *decor_seq = decor_seq.wrapping_add(1);
+        let (h1, h2, h3) = hash3(*decor_seq);
+        let angle = h1 * std::f32::consts::TAU;
+        let ring = (6.0 + 32.0 * h2) * spread;
+        let mut y = blast.pos.y + (-10.0 + 28.0 * h3) * spread.min(1.3);
+        if let Some(cap_y) = max_y {
+            y = y.min(cap_y);
+        }
+        let at = Vec3::new(
+            blast.pos.x + angle.cos() * ring,
+            y,
+            blast.pos.z + angle.sin() * ring,
+        );
+        spawn_bubble(
+            commands,
+            presets,
+            at,
+            0.45 + 1.25 * h2,
+            UnderwaterBubble {
+                rise_speed: 36.0 + 44.0 * h1,
+                wobble_phase: angle,
+                wobble_amp: 6.5 + 8.5 * h3,
+            },
+            1.8 + 1.8 * h2,
+        );
+    }
+
+    // Water-filtered flash: blends the warm detonation core toward cool cyan-white absorption.
+    let base = blast.kind.light_color().to_linear();
+    let water_tint = LinearRgba::rgb(0.38, 0.78, 0.92);
+    let mix = 0.25 + 0.22 * submersion;
+    let light_color = Color::LinearRgba(LinearRgba::rgb(
+        base.red * (1.0 - mix) + water_tint.red * mix,
+        base.green * (1.0 - mix) + water_tint.green * mix,
+        base.blue * (1.0 - mix) + water_tint.blue * mix,
+    ));
+    light_writer.write(SpawnCombatLightEvent {
+        pos: blast.pos + Vec3::new(0.0, 8.0, 0.0),
+        color: light_color,
+        intensity: blast.kind.light_intensity() * (0.88 - 0.22 * submersion),
+        range: blast.kind.light_range().max(radius * 1.8),
+        duration_sec: EXPLOSION_DECAY_SEC * 0.78,
+        kind: CombatLightKind::Explosion,
+    });
 }
 
 /// A [`SpawnVfxEvent::WaterDrips`] emitter.

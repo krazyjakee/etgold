@@ -2050,3 +2050,50 @@ fn precached_gib_models_attach_directly_without_fragment_model_migration() {
     let mat = q.single(app.world()).expect("single gib chunk with mesh");
     assert_eq!(mat.0, cached_mat);
 }
+
+#[test]
+fn bullet_water_splash_and_underwater_explosion_spawn_plumes_bubbles_and_light() {
+    let mut app = setup_vfx_test_app(VfxQuality::Enhanced, GoreSettings::default());
+    {
+        let mut msgs = app.world_mut().resource_mut::<Messages<SpawnVfxEvent>>();
+        msgs.write(SpawnVfxEvent::WaterBulletSplash {
+            pos: Vec3::new(0.0, 0.0, 0.0),
+            normal: Vec3::Y,
+            dir: Vec3::new(0.8, -0.4, 0.0).normalize(),
+            scale: 1.0,
+        });
+        // Non-finite inputs must be rejected cleanly without panicking.
+        msgs.write(SpawnVfxEvent::WaterBulletSplash {
+            pos: Vec3::NAN,
+            normal: Vec3::NAN,
+            dir: Vec3::NAN,
+            scale: f32::NAN,
+        });
+        msgs.write(SpawnVfxEvent::WaterBlastPlume {
+            pos: Vec3::new(40.0, 0.0, 0.0),
+            normal: Vec3::Y,
+            intensity: 1.6,
+        });
+        msgs.write(SpawnVfxEvent::UnderwaterExplosion {
+            pos: Vec3::new(40.0, -72.0, 0.0),
+            radius: 160.0,
+            kind: ExplosionKind::Grenade,
+            surface_y: Some(0.0),
+        });
+    }
+    app.update();
+
+    // Pooled GPU bursts (bullet plume/spray/mist + blast geyser + underwater fire/shockwave).
+    assert!(count_with::<PooledBurstEffect>(&mut app) >= 6);
+    // 3D wobbling bubbles beneath bullet entry + dense rising cluster from underwater blast.
+    assert!(count_with::<UnderwaterBubble>(&mut app) >= 20);
+    // Underwater blast emits its water-filtered combat light
+    let lights: Vec<_> = app
+        .world()
+        .resource::<Messages<SpawnCombatLightEvent>>()
+        .iter_current_update_messages()
+        .cloned()
+        .collect();
+    assert_eq!(lights.len(), 1);
+    assert_eq!(lights[0].kind, CombatLightKind::Explosion);
+}

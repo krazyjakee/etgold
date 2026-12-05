@@ -338,6 +338,102 @@ const WATER_DRIPS: FxSpec = FxSpec {
     ..DEFAULT_SPEC
 };
 
+/// Narrow vertical Worthington jet of droplets thrown up when a bullet hits water.
+const WATER_BULLET_PLUME: FxSpec = FxSpec {
+    name: "et_water_bullet_plume",
+    capacity: 96,
+    colors: &[
+        (0.0, [0.92, 0.96, 1.0, 0.0]),
+        (0.07, [0.92, 0.96, 1.0, 0.88]),
+        (0.7, [0.84, 0.91, 0.97, 0.62]),
+        (1.0, [0.80, 0.88, 0.96, 0.0]),
+    ],
+    size: Size::Gradient(&[(0.0, [3.2, 0.85, 1.0]), (1.0, [1.8, 0.5, 1.0])]),
+    pos_radius: 1.5,
+    velocity: Velocity::Box(Vec3::new(-28.0, 175.0, -28.0), Vec3::new(28.0, 395.0, 28.0)),
+    lifetime: (0.38, 0.72),
+    accel: Vec3::new(0.0, -800.0, 0.0),
+    drag: 0.35,
+    along_velocity: true,
+    lit: true,
+    ..DEFAULT_SPEC
+};
+
+/// Towering vertical water geyser erupting on the surface above an underwater explosion.
+const WATER_BLAST_PLUME: FxSpec = FxSpec {
+    name: "et_water_blast_plume",
+    capacity: 192,
+    colors: &[
+        (0.0, [0.93, 0.96, 1.0, 0.0]),
+        (0.08, [0.93, 0.96, 1.0, 0.9]),
+        (0.72, [0.84, 0.91, 0.97, 0.68]),
+        (1.0, [0.78, 0.87, 0.95, 0.0]),
+    ],
+    size: Size::Gradient(&[
+        (0.0, [6.8, 2.6, 1.0]),
+        (0.5, [5.6, 2.2, 1.0]),
+        (1.0, [3.4, 1.3, 1.0]),
+    ]),
+    pos_radius: 14.0,
+    velocity: Velocity::Box(Vec3::new(-68.0, 260.0, -68.0), Vec3::new(68.0, 620.0, 68.0)),
+    lifetime: (0.65, 1.35),
+    accel: Vec3::new(0.0, -780.0, 0.0),
+    drag: 0.25,
+    along_velocity: true,
+    lit: true,
+    ..DEFAULT_SPEC
+};
+
+/// Turbulent rising bubble plume from an underwater detonation: blasts radially outward, brakes
+/// in water drag, then rises buoyantly toward the surface (`life` property clamps rise to depth).
+const UNDERWATER_BLAST_BUBBLES: FxSpec = FxSpec {
+    name: "et_underwater_blast_bubbles",
+    capacity: 384,
+    colors: &[
+        (0.0, [0.88, 0.97, 1.0, 0.0]),
+        (0.06, [0.90, 0.98, 1.0, 0.78]),
+        (0.65, [0.78, 0.93, 0.99, 0.62]),
+        (1.0, [0.72, 0.90, 0.98, 0.0]),
+    ],
+    size: Size::Gradient(&[
+        (0.0, [2.0, 2.0, 1.0]),
+        (0.3, [4.2, 4.2, 1.0]),
+        (1.0, [5.4, 5.4, 1.0]),
+    ]),
+    pos_radius: 16.0,
+    velocity: Velocity::Box(
+        Vec3::new(-160.0, -30.0, -160.0),
+        Vec3::new(160.0, 195.0, 160.0),
+    ),
+    lifetime: (1.5, 2.8),
+    accel: Vec3::new(0.0, 145.0, 0.0),
+    drag: 2.5,
+    life_prop: true,
+    lit: true,
+    ..DEFAULT_SPEC
+};
+
+/// Frothy pale-aqua cavitation shockwave ring expanding from an underwater detonation.
+const UNDERWATER_SHOCKWAVE: FxSpec = FxSpec {
+    name: "et_underwater_shockwave",
+    capacity: 96,
+    colors: &[
+        (0.0, [0.82, 0.94, 0.98, 0.0]),
+        (0.12, [0.80, 0.94, 0.98, 0.52]),
+        (0.55, [0.68, 0.88, 0.95, 0.28]),
+        (1.0, [0.62, 0.84, 0.92, 0.0]),
+    ],
+    size: Size::Gradient(&[(0.0, [10.0, 10.0, 1.0]), (1.0, [32.0, 32.0, 1.0])]),
+    pos_radius: 10.0,
+    velocity: Velocity::Ring(240.0, 380.0),
+    lifetime: (0.35, 0.65),
+    accel: Vec3::new(0.0, 35.0, 0.0),
+    drag: 4.5,
+    lit: true,
+    sprite: Some(VfxSpriteKind::SmokePuff),
+    ..DEFAULT_SPEC
+};
+
 /// Blood drips trailing flying gibs (`LEF_SMOKING` / `leMarkType = LEMT_BLOOD`).
 const BLOOD_TRAIL: FxSpec = FxSpec {
     name: "et_blood_trail",
@@ -381,6 +477,10 @@ pub struct EffectLibrary {
     pub water_column: Handle<EffectAsset>,
     pub water_mist: Handle<EffectAsset>,
     pub water_drips: Handle<EffectAsset>,
+    pub water_bullet_plume: Handle<EffectAsset>,
+    pub water_blast_plume: Handle<EffectAsset>,
+    pub underwater_blast_bubbles: Handle<EffectAsset>,
+    pub underwater_shockwave: Handle<EffectAsset>,
 }
 
 impl EffectLibrary {
@@ -411,6 +511,10 @@ impl EffectLibrary {
             water_column: add(effects, &WATER_COLUMN),
             water_mist: add(effects, &WATER_MIST),
             water_drips: add(effects, &WATER_DRIPS),
+            water_bullet_plume: add(effects, &WATER_BULLET_PLUME),
+            water_blast_plume: add(effects, &WATER_BLAST_PLUME),
+            underwater_blast_bubbles: add(effects, &UNDERWATER_BLAST_BUBBLES),
+            underwater_shockwave: add(effects, &UNDERWATER_SHOCKWAVE),
         }
     }
 }
@@ -445,6 +549,10 @@ mod tests {
             &WATER_COLUMN,
             &WATER_MIST,
             &WATER_DRIPS,
+            &WATER_BULLET_PLUME,
+            &WATER_BLAST_PLUME,
+            &UNDERWATER_BLAST_BUBBLES,
+            &UNDERWATER_SHOCKWAVE,
         ] {
             let asset = build(spec);
             assert_eq!(asset.name, spec.name);
