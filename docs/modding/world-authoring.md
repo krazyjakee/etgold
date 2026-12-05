@@ -4,6 +4,8 @@ This guide walks through creating, iterating on, validating, and shipping an **E
 
 Classic `.pk3` model/texture override packs are documented in [`mods/README.md`](../../mods/README.md).
 
+For a complete, copy-pasteable non-Rust example exercising every `.egw` feature end-to-end (`pack.toml`, TrenchBroom `.map`, heightfields/splats/ORM, `col_*`/`col_clip_*` `.glb` props, grass, water, 3D skybox, probes, territories, objectives, custom vehicles, inline brush movers, and baked `.egwnav`), see [`maps/reference_outpost/`](../../maps/reference_outpost/).
+
 ---
 
 ## 1. Quickstart (5 Minutes)
@@ -341,7 +343,7 @@ All entities below are defined in `tools/trenchbroom/ETGold/ETGold.fgd` and pres
 | `egw_bounds_maxs` | `"15872 15872"` | Playable XY maximum corner `[max_x, max_y]` |
 | `egw_bounds_return_secs` | `"10"` | Return-to-battlefield grace period in seconds |
 | `egw_defending_team` | `"axis"` / `"allies"` | Maps without territories: this team wins when the `timelimit` runs out (ET's `wm_set_defending_team` + `wm_setwinner`). Without it the timelimit ends the round in a draw. |
-| `egw_win_objectives` | `"radar_dish;depot"` | Maps without territories: `egw_objective` ids (`;`, `,` or space separated, up to 64). Once all are complete (a `destructible` destroyed, a `constructible` built) the attackers win and the round ends (`wm_endround`). The attackers are the enemies of `egw_defending_team`, else the team that built the constructibles or the enemies of the destructibles' fixed `team`. |
+| `egw_win_objectives` | `"radar_dish;depot"` | Maps without territories: `egw_objective`, `egw_dropoff_zone`, or `egw_carryable` ids (`;`, `,` or space separated, up to 64). Once all are complete (a `destructible` destroyed, a `constructible` built, a dropoff zone at `count_target`, or a carryable secured) the attackers win and the round ends (`wm_endround`). The attackers are the enemies of `egw_defending_team`, else the team that completed the objectives. |
 
 ### Core Gameplay Entities
 
@@ -584,6 +586,13 @@ renders the articulated stock Churchill or Opel Blitz rig. The rig takes its tea
 turret and a `[weapons.top_mg]` gets the stock MG42 (Axis) or Browning (Allies) nest at the
 `top_mg` `pivot_offset`.
 
+### Extended `.vehicle.toml` Capabilities (Watercraft, Custom Weapons, Audio Overrides)
+
+- **Vehicle classes (`class`):** `"tracked"`, `"wheeled"`, `"watercraft"` (floats and propels in `.egw` water volumes; immobilized on dry land), or `"amphibious"` (drives on land and floats/propels in water). Watercraft and amphibious vehicles survive water immersion (only lava/slime destroys them).
+- **Buoyancy (`[buoyancy]`):** optional `draft`, `water_max_speed`, `water_accel`, `water_turn_rate`, `water_drag`, and `buoyancy_stiffness` (sane defaults apply when omitted on watercraft/amphibious vehicles).
+- **Data-driven weapons (`[weapons.main_cannon]`, `[weapons.top_mg]`, `[[weapons.custom]]`):** support `fire_mode = "hitscan" | "projectile"`, `damage`, `fire_interval_ms` / `rpm`, `projectile_speed`, `gravity_scale`, `splash_radius`, `splash_damage`, `burst_count`, `burst_interval_ms`, `clip_size`, `reload_ms`, `spread_deg`, and `fire_sound`, plus seat `weapon_slot` bindings (`"main_cannon"`, `"top_mg"`, or a custom weapon `name`) with per-seat yaw/pitch limits and muzzle offsets.
+- **Custom audio overrides (`[audio]`):** optional VFS sound paths (`idle_loop`, `move_loop`, `rev_up` / `revup`, `rev_down` / `revdown`, `turret_spin` / `turret_loop`, `horn`, `weapon_fire`, `main_weapon_fire`, `mg_fire`, `mg_overheat`, `destruction`, `suspension_thump`), all validated by `etgold-modkit validate` and falling back cleanly to built-in defaults when omitted.
+
 ## 9b. Territory-Owned Vehicle Pads & Small-Population Layout
 
 These keys are general: any `.egw` map with `territory_region` volumes can use them. Iron Valley
@@ -762,6 +771,10 @@ its own keys.
 | `solid_boxes` | none | `x0 y0 z0 x1 y1 z1;...` local-space boxes rotated by `angle`, up to 16 per objective. They block players, vehicles and bullets only while the objective is built or intact. The server and client prediction collide with the same oriented boxes. |
 | `solid_boxes_unbuilt` / `solid_boxes_destroyed` | none | Same format. Collision of `model_unbuilt` (the construction site: marker crates, sandbags, plank stacks, which are solid in stock W:ET) and of `model_destroyed` (the wreck), active only in that state. Keep the origin outside them so engineers can reach it. The under-construction blueprint is never solid. |
 | `effect` | `none` | See below. |
+| `requires_objectives` | none | Comma-, semicolon-, or space-separated `objective_id`s (up to 16) that must be complete (a `destructible` destroyed, a `constructible` built, a dropoff zone completed, or a carryable captured) before this objective unlocks. Also accepted on `team_CTF_redspawn`, `team_CTF_bluespawn`, `info_player_deathmatch` (deepest unlocked stage spawns are preferred), `vehicle_spawn`, `egw_carryable`, and `egw_dropoff_zone`. |
+| `on_built_target` / `on_destroyed_target` | none | Comma-, semicolon-, or space-separated world-entity `targetname`s (up to 16) fired through the trigger graph (`func_door`, `func_door_rotating`, `func_explosive`, `func_static`, `target_speaker`, `trigger_hurt`, `target_relay`, `target_delay`, `misc_commandmap_marker`) when built or destroyed. |
+| `announce_built` / `announce_destroyed` / `announce_construction_started` | stock text | Optional custom announcement text for state transitions (omitted keys keep the default announcements). |
+| `vo_built_axis` / `vo_built_allies` / `vo_destroyed_axis` / `vo_destroyed_allies` | stock HQ lines | Optional per-team sound script name (e.g. `allies_hq_objective_destroyed`) or packaged VFS `.wav` path played via `EV_GLOBAL_TEAM_SOUND` (`"none"` or `"silent"` suppresses that team's default line). |
 
 **Playing them.** An engineer holding the pliers inside `radius` sees the build cursor hint
 with a progress bar and builds by holding `+attack`. Partial work stays in place. The blueprint
@@ -807,10 +820,75 @@ bake the stand model into the static world, set `"static_stand" "1"` at its exac
 only the packs are networked and the stand is not drawn twice. Like the territory supply rule, cabinets in a region cut off from
 HQ do not work.
 
-Budgets: up to 64 objectives and 128 cabinets per map. Each objective uses `2 + boxes` entity
+Budgets: up to 64 objectives, 128 cabinets, 32 carryables, and 32 dropoff zones per map. Each objective uses `2 + boxes` entity
 slots in `128..416` (288 in total), and an objective that does not fit becomes logic-only, with a warning. Each
 distinct model path takes one `CS_MODELS` slot. Bad or missing keys log a warning and fall back to
 their defaults. An objective without a valid `objective_id` or `origin` is skipped.
+
+### Objective Chaining & Carryables (`egw_carryable`, `egw_dropoff_zone`)
+
+Multi-stage assault and heist maps (such as blowing a vault gate to unlock forward spawns and steal
+two gold crates into a getaway truck) are authored declaratively without map scripts:
+
+```text
+{
+"classname" "egw_objective"
+"objective_id" "vault_gate"
+"objective_name" "Bank Vault Gate"
+"origin" "0 0 0"
+"kind" "destructible"
+"team" "axis"
+"rebuildable" "0"
+"on_destroyed_target" "vault_alarm, vault_door"
+"announce_destroyed" "Allies have breached the Bank Vault!"
+}
+{
+"classname" "team_CTF_bluespawn"
+"origin" "-128 0 32"
+"requires_objectives" "vault_gate"
+}
+{
+"classname" "egw_carryable"
+"objective_id" "gold_crate"
+"carryable_id" "gold"
+"objective_name" "Gold Crate"
+"team" "allies"                      // team that picks up & carries; Axis defend and return on touch
+"origin" "256 0 16"
+"model" "models/props/gold_crate.glb"
+"radius" "48"
+"return_secs" "30"                   // auto-return after drop (0 = never; alias: return_time_ms)
+"defender_return" "1"                // defenders touching a dropped crate return it immediately
+"respawn_on_capture" "1"             // respawn at home until dropoff count_target is met
+"requires_objectives" "vault_gate"
+"on_pickup_target" "alarm_speaker"
+"on_capture_target" "truck_crate_loaded"
+}
+{
+"classname" "egw_dropoff_zone"
+"objective_id" "gold_delivery"
+"objective_name" "Getaway Truck"
+"carryable_id" "gold"                // matches egw_carryable.carryable_id or objective_id
+"team" "allies"
+"count_target" "2"                   // alias: required_count (1..64)
+"origin" "1024 0 16"
+"radius" "96"                        // or use mins/maxs or an inline brush volume
+"requires_objectives" "vault_gate"
+"on_complete_target" "truck_gate"
+"announce_complete" "All gold crates secured!"
+}
+```
+
+- **Pickup, drop, and return:** Living players of `team` touching an unlocked `egw_carryable` carry
+  it (`PW_REDFLAG` / `PW_BLUEFLAG` HUD icon, overhead carrier icon, and `ME_PLAYER_OBJECTIVE` on
+  the command map). Dying, disconnecting, switching teams, entering limbo, or running `dropobj`
+  drops the item on the ground as an `ET_ITEM`. Defenders touching a dropped item return it to home
+  when `defender_return "1"`, and any dropped item auto-returns after `return_secs` / `return_time_ms`.
+- **Delivery & chaining:** Carrying a matching item into an unlocked `egw_dropoff_zone` increments
+  its counter and fires `on_capture_target` / `on_deliver_target`. Reaching `count_target` fires
+  `on_complete_target`, completes the zone's `objective_id`, unlocks any downstream
+  `requires_objectives` stages/spawns/vehicle pads, and satisfies `worldspawn.egw_win_objectives`.
+- **Validation:** `etgold-modkit validate` verifies `egw_carryable` `model` assets, custom `vo_*`
+  sound paths, and that every `requires_objectives` ID refers to an existing non-self objective.
 
 ### Destructible bridges and assault footbridges (Iron Valley example)
 
@@ -903,5 +981,5 @@ lamps, vases, baskets and books are referenced by path; their bounds are hard-co
 - **Command map:** Set `command_map = "auto"` (or omit it when heightfield tiles exist) to synthesize a north-up hill-shaded `levelshots/<map>_cc.tga` automatically from terrain elevation, splat maps, sunlight, and solid brushwork.
 - **Levelshot & `.arena`:** Point `levelshot = "assets/loading.png"` (`.png`/`.jpg`/`.tga`) to convert and package `levelshots/<map>.tga`. `scripts/<map>.arena` is generated automatically from `title`, `description`, `gametypes`, `timelimit`, `axis_respawntime`, and `allied_respawntime` unless you supply your own under `src/scripts/<map>.arena`.
 - **Fast iteration:** Use `etgold-modkit build --loose /tmp/etgold_dev/etmain --watch ./my_first_map` while editing; only changed files are rewritten on disk.
-- **Budget & asset check:** Run `etgold-modkit validate ./my_first_map` before release to verify zero missing assets (props, LODs, material normal/ORM textures, `egw_objective` built/unbuilt/destroyed models, `target_speaker` `noise` clips, `sound/maps/<map>.sps` speaker scripts, and custom vehicle assets — all honoring `allow_stock_models` and `allow_stock_paths`), inspect budget percentages, and catch oversized `.glb`s or large props missing `col_*` hulls.
+- **Budget & asset check:** Run `etgold-modkit validate ./my_first_map` before release to verify zero missing assets (props, LODs, material normal/ORM textures, `egw_objective` built/unbuilt/destroyed models, `egw_carryable` models, `requires_objectives` references, custom `vo_*` sound files, `target_speaker` `noise` clips, `sound/maps/<map>.sps` speaker scripts, and custom vehicle assets — all honoring `allow_stock_models` and `allow_stock_paths`), inspect budget percentages, and catch oversized `.glb`s or large props missing `col_*` hulls.
 - **Shipping:** Bump `version` in `pack.toml`, run `etgold-modkit build ./my_first_map --out ./dist`, and copy `dist/<name>_v<version>.pk3` into your server's `etmain/` (or `fs_game`) directory.

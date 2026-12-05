@@ -92,9 +92,7 @@ impl NativeVehicleGameHost {
         if !spawn.is_gated() {
             return Some(spawn.team);
         }
-        if let Some(objective_id) = spawn.objective_id.as_deref()
-            && !self.objectives.is_operational(objective_id)
-        {
+        if !spawn.objectives_allow(&self.objectives) {
             return None;
         }
         self.vehicle_pads.pad_team(spawn, level_time)

@@ -715,6 +715,11 @@ impl NativeVehicleGameHost {
         if player.wire_ps.powerups[PW_INVULNERABLE] > self.last_frame_time {
             es.powerups |= 1 << PW_INVULNERABLE;
         }
+        for slot in [crate::objectives::PW_REDFLAG, crate::objectives::PW_BLUEFLAG] {
+            if player.wire_ps.powerups[slot] != 0 {
+                es.powerups |= 1 << slot;
+            }
+        }
         // `G_BurnMeGood`: `s.onFireStart` / `s.onFireEnd` (cgame `CG_EntOnFire`).
         es.on_fire_start = player.burn.on_fire_start;
         es.on_fire_end = player.burn.on_fire_end;

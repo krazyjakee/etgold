@@ -36,14 +36,20 @@ impl NativeVehicleGameHost {
         if let Some(&(origin, yaw_deg, _)) = self.preferred_spawns.get(&client_num) {
             return (origin, yaw_deg);
         }
-        let team_spawns: Vec<&PlayerSpawnDef> = self
-            .player_spawns
-            .iter()
-            .filter(|s| s.team == team)
-            .collect();
+        let team_spawns =
+            PlayerSpawnDef::select_active_for_team(&self.player_spawns, team, &self.objectives);
         if !team_spawns.is_empty() {
             let idx = (client_num.max(0) as usize) % team_spawns.len();
             return (team_spawns[idx].origin, team_spawns[idx].yaw_deg);
+        }
+        let active_any: Vec<&PlayerSpawnDef> = self
+            .player_spawns
+            .iter()
+            .filter(|s| s.is_active(&self.objectives))
+            .collect();
+        if !active_any.is_empty() {
+            let idx = (client_num.max(0) as usize) % active_any.len();
+            return (active_any[idx].origin, active_any[idx].yaw_deg);
         }
         if !self.player_spawns.is_empty() {
             let idx = (client_num.max(0) as usize) % self.player_spawns.len();
@@ -105,11 +111,8 @@ impl NativeVehicleGameHost {
             }
         }
         // Fall back to any clear team spawn so a bad forward spawn never traps players.
-        let team_spawns: Vec<&PlayerSpawnDef> = self
-            .player_spawns
-            .iter()
-            .filter(|s| s.team == team)
-            .collect();
+        let team_spawns =
+            PlayerSpawnDef::all_active_for_team(&self.player_spawns, team, &self.objectives);
         if !team_spawns.is_empty() {
             let start = (client_num.max(0) as usize) % team_spawns.len();
             for off in 0..team_spawns.len() {
@@ -426,6 +429,9 @@ impl NativeVehicleGameHost {
         } else if cmd.eq_ignore_ascii_case("kill") {
             let world = engine.collision_world();
             self.cmd_kill(client_num, self.last_frame_time, world);
+        } else if cmd.eq_ignore_ascii_case("dropobj") {
+            let world = engine.collision_world();
+            self.drop_carried_objective(client_num, self.last_frame_time, world);
         } else if self.handle_chat_command(client_num, engine) {
             // `say` / `say_team` / `say_buddy` / `say_teamnl` / `vsay*` (`host/chat.rs`).
         } else if self.handle_team_feeds_command(client_num, &cmd, engine) {

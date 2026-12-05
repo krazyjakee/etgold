@@ -36,6 +36,7 @@ use super::NativeVehicleGameHost;
 use super::follow::FollowState;
 use crate::game_abi::{GameEngineBridge, sanitized_player_name};
 use crate::interest::EntityTeam;
+#[cfg(test)]
 use crate::objectives::{ObjectiveKind, ObjectiveState, ObjectiveTeamRule};
 use crate::vehicles::player::{NativePlayer, TeamChoice, parse_team_command};
 use crate::vehicles::{parse_entity_blocks, parse_team, parse_vec3};
@@ -262,6 +263,7 @@ fn set_map_winner(engine: &mut dyn GameEngineBridge, winner: Option<EntityTeam>)
     engine.set_configstring(CS_MULTI_MAPWINNER, &format!("\\w\\{w}"));
 }
 
+#[cfg(test)]
 const fn enemy_of(team: EntityTeam) -> EntityTeam {
     match team {
         EntityTeam::Axis => EntityTeam::Allies,
@@ -488,6 +490,7 @@ fn team_join_refusal(
 /// complete (a destructible destroyed, a constructible built) the attackers win. They are the
 /// enemies of `egw_defending_team`, else the team the objectives were built by / built against.
 /// `None` (keep playing) while any objective is unknown, incomplete or the attackers disagree.
+#[cfg(test)]
 fn objective_round_winner(
     defending: Option<EntityTeam>,
     objectives: &[Option<(ObjectiveKind, ObjectiveState, ObjectiveTeamRule, EntityTeam)>],
@@ -1107,22 +1110,12 @@ impl NativeVehicleGameHost {
         }
     }
 
-    /// `egw_win_objectives` against the live objective states.
+    /// `egw_win_objectives` against the live objective states (including carryable dropoff zones).
     fn authored_round_winner(&self) -> Option<EntityTeam> {
-        let rules = &self.round.map;
-        if rules.win_objectives.is_empty() {
-            return None;
-        }
-        let states: Vec<_> = rules
-            .win_objectives
-            .iter()
-            .map(|id| {
-                self.objectives
-                    .get(id)
-                    .map(|o| (o.def.kind, o.state, o.def.team, o.built_for))
-            })
-            .collect();
-        objective_round_winner(rules.defending_team, &states)
+        self.objectives.win_objective_winner(
+            &self.round.map.win_objectives,
+            self.round.map.defending_team,
+        )
     }
 
     /// g_main.c:G_LogExit: only from `GS_PLAYING`, once; `CS_INTERMISSION` goes up at once

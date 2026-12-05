@@ -27,10 +27,23 @@
 //! Everything is parsed from untrusted map data: bad values fall back to defaults with a warning,
 //! and counts / sizes are capped.
 
+mod carryables;
+
 use std::collections::HashMap;
 
 use etgold_net::EntityState;
 use glam::{Vec2, Vec3};
+
+pub use carryables::{
+    Carryable, CarryableDef, CarryableState, CarryableTouchResult, DEFAULT_CARRYABLE_RADIUS,
+    DEFAULT_CARRYABLE_RETURN_MS, DEFAULT_DROPOFF_RADIUS, DROP_REPICKUP_COOLDOWN_MS, DeliveryResult,
+    DropoffZone, DropoffZoneDef, ET_ITEM, ITEM_BLUE_FLAG, ITEM_RED_FLAG, MAX_CARRYABLES,
+    MAX_DROPOFF_ZONES, MAX_EVENT_TARGETS, MAX_REQUIREMENTS, PW_BLUEFLAG, PW_REDFLAG,
+    parse_objective_id_list,
+};
+use carryables::{
+    parse_carryable, parse_dropoff_zone, parse_target_list, sanitize_announce, sanitize_vo_key,
+};
 
 use crate::interest::EntityTeam;
 use crate::territory::{
@@ -192,6 +205,26 @@ pub struct ObjectiveDef {
     pub solid_boxes_destroyed: Vec<(Vec3, Vec3)>,
     /// Gameplay effect.
     pub effect: ObjectiveEffect,
+    /// `objective_id`s that must be complete before this objective can be built or destroyed.
+    pub requires_objectives: Vec<String>,
+    /// Named world entities fired when this objective is built or repaired.
+    pub on_built_target: Vec<String>,
+    /// Named world entities fired when this objective is destroyed.
+    pub on_destroyed_target: Vec<String>,
+    /// Optional custom announcement broadcast on build/repair.
+    pub announce_built: Option<String>,
+    /// Optional custom announcement broadcast on destruction.
+    pub announce_destroyed: Option<String>,
+    /// Optional custom team notice when engineers start building.
+    pub announce_construction_started: Option<String>,
+    /// Optional Axis VO script or sound path on build.
+    pub vo_built_axis: Option<String>,
+    /// Optional Allies VO script or sound path on build.
+    pub vo_built_allies: Option<String>,
+    /// Optional Axis VO script or sound path on destruction.
+    pub vo_destroyed_axis: Option<String>,
+    /// Optional Allies VO script or sound path on destruction.
+    pub vo_destroyed_allies: Option<String>,
 }
 
 impl ObjectiveDef {
@@ -578,6 +611,59 @@ pub enum ObjectiveEvent {
         /// Team that was building it.
         team: EntityTeam,
     },
+    /// A player picked up an `egw_carryable`.
+    CarryablePickedUp {
+        /// Carryable index.
+        index: usize,
+        /// Carrier client slot.
+        client_num: i32,
+        /// Carrier team.
+        team: EntityTeam,
+        /// `true` when stolen from home (`false` when recovered from a dropped spot).
+        from_home: bool,
+    },
+    /// A carrier dropped an `egw_carryable` (death, disconnect, team-switch, or `dropobj`).
+    CarryableDropped {
+        /// Carryable index.
+        index: usize,
+        /// Former carrier client slot.
+        client_num: i32,
+        /// Former carrier team.
+        team: EntityTeam,
+        /// World origin where it landed.
+        origin: Vec3,
+    },
+    /// A dropped `egw_carryable` returned to its home spawn (timeout or defender touch).
+    CarryableReturned {
+        /// Carryable index.
+        index: usize,
+        /// `true` when a defender touched it (`false` on auto-return timeout).
+        by_defender: bool,
+        /// Returning defender's team, if any.
+        defender_team: Option<EntityTeam>,
+    },
+    /// A carrier delivered an `egw_carryable` into an `egw_dropoff_zone`.
+    CarryableCaptured {
+        /// Carryable index.
+        carryable_index: usize,
+        /// Dropoff zone index.
+        zone_index: usize,
+        /// Delivering carrier client slot.
+        client_num: i32,
+        /// Delivering team.
+        team: EntityTeam,
+        /// New cumulative delivery count on the zone.
+        delivered: u32,
+        /// Required count to complete the zone.
+        required: u32,
+    },
+    /// An `egw_dropoff_zone` reached its `required_count` and completed its `objective_id`.
+    DropoffCompleted {
+        /// Dropoff zone index.
+        zone_index: usize,
+        /// Completing team.
+        team: EntityTeam,
+    },
 }
 
 /// Result of an engineer's pliers work on an objective.
@@ -590,12 +676,17 @@ pub enum BuildOutcome {
     Completed,
 }
 
-/// Runtime state of every `egw_objective` and cabinet on the current map.
+/// Runtime state of every `egw_objective`, cabinet, `egw_carryable`, and `egw_dropoff_zone` on
+/// the current map.
 #[derive(Debug, Clone, Default)]
 pub struct MapObjectives {
     objectives: Vec<Objective>,
     by_id: HashMap<String, usize>,
     cabinets: Vec<Cabinet>,
+    carryables: Vec<Carryable>,
+    carryable_by_id: HashMap<String, usize>,
+    dropoff_zones: Vec<DropoffZone>,
+    dropoff_by_id: HashMap<String, usize>,
     regions: RegionView,
     /// Distinct model paths.
     models: Vec<String>,
@@ -834,6 +925,20 @@ fn parse_objective(ent: &HashMap<String, String>) -> Option<ObjectiveDef> {
         solid_boxes: parse_boxes(ent.get("solid_boxes"), &id),
         solid_boxes_unbuilt: parse_boxes(ent.get("solid_boxes_unbuilt"), &id),
         solid_boxes_destroyed: parse_boxes(ent.get("solid_boxes_destroyed"), &id),
+        requires_objectives: parse_objective_id_list(ent.get("requires_objectives")),
+        on_built_target: parse_target_list(ent.get("on_built_target")),
+        on_destroyed_target: parse_target_list(ent.get("on_destroyed_target")),
+        announce_built: sanitize_announce(ent.get("announce_built")),
+        announce_destroyed: sanitize_announce(ent.get("announce_destroyed")),
+        announce_construction_started: sanitize_announce(ent.get("announce_construction_started")),
+        vo_built_axis: sanitize_vo_key(ent.get("vo_built_axis"), &id, "vo_built_axis"),
+        vo_built_allies: sanitize_vo_key(ent.get("vo_built_allies"), &id, "vo_built_allies"),
+        vo_destroyed_axis: sanitize_vo_key(ent.get("vo_destroyed_axis"), &id, "vo_destroyed_axis"),
+        vo_destroyed_allies: sanitize_vo_key(
+            ent.get("vo_destroyed_allies"),
+            &id,
+            "vo_destroyed_allies",
+        ),
         id,
         name,
         origin,
@@ -967,6 +1072,48 @@ impl MapObjectives {
                 if let Some(cab) = parse_cabinet(&ent, health) {
                     out.cabinets.push(cab);
                 }
+            } else if classname.eq_ignore_ascii_case("egw_carryable") {
+                if out.carryables.len() >= MAX_CARRYABLES {
+                    tracing::warn!("too many egw_carryable entities; extra ones ignored");
+                    continue;
+                }
+                let Some(def) = parse_carryable(&ent) else {
+                    continue;
+                };
+                if out.carryable_by_id.contains_key(&def.id) {
+                    tracing::warn!(objective = %def.id, "duplicate egw_carryable id; skipped");
+                    continue;
+                }
+                let origin = def.origin;
+                out.carryable_by_id
+                    .insert(def.id.clone(), out.carryables.len());
+                out.carryables.push(Carryable {
+                    def,
+                    state: CarryableState::AtHome,
+                    last_carrier_pos: origin,
+                    captured_by: None,
+                    entity: None,
+                    model_slot: 0,
+                });
+            } else if classname.eq_ignore_ascii_case("egw_dropoff_zone") {
+                if out.dropoff_zones.len() >= MAX_DROPOFF_ZONES {
+                    tracing::warn!("too many egw_dropoff_zone entities; extra ones ignored");
+                    continue;
+                }
+                let Some(def) = parse_dropoff_zone(&ent) else {
+                    continue;
+                };
+                if out.dropoff_by_id.contains_key(&def.id) {
+                    tracing::warn!(objective = %def.id, "duplicate egw_dropoff_zone id; skipped");
+                    continue;
+                }
+                out.dropoff_by_id
+                    .insert(def.id.clone(), out.dropoff_zones.len());
+                out.dropoff_zones.push(DropoffZone {
+                    def,
+                    delivered: 0,
+                    completed_by: None,
+                });
             }
         }
         out.assign_slots();
@@ -1017,7 +1164,6 @@ impl MapObjectives {
                 model_index(&o.def.model_destroyed, &mut models),
             ];
         }
-        self.models = models;
         for c in &mut self.cabinets {
             if next_ent >= OBJECTIVE_ENTITY_END {
                 tracing::warn!("out of objective entity slots; remaining cabinets are invisible");
@@ -1026,6 +1172,19 @@ impl MapObjectives {
             c.entity = Some(next_ent);
             next_ent += 1;
         }
+        for c in &mut self.carryables {
+            c.model_slot = model_index(&c.def.model, &mut models);
+            if next_ent >= OBJECTIVE_ENTITY_END {
+                tracing::warn!(
+                    objective = %c.def.id,
+                    "out of objective entity slots; remaining carryables are invisible"
+                );
+                continue;
+            }
+            c.entity = Some(next_ent);
+            next_ent += 1;
+        }
+        self.models = models;
     }
 
     /// Distinct model paths the host registers in `CS_MODELS` (`G_ModelIndex`).
@@ -1126,10 +1285,407 @@ impl MapObjectives {
         &self.regions
     }
 
-    /// `true` when the map has no objectives or cabinets.
+    /// `true` when the map has no objectives, cabinets, carryables, or dropoff zones.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.objectives.is_empty() && self.cabinets.is_empty()
+        self.objectives.is_empty()
+            && self.cabinets.is_empty()
+            && self.carryables.is_empty()
+            && self.dropoff_zones.is_empty()
+    }
+
+    /// `true` when the map has any `egw_carryable` entities.
+    #[must_use]
+    pub fn has_carryables(&self) -> bool {
+        !self.carryables.is_empty()
+    }
+
+    /// `true` when the map has any `egw_objective`, `egw_carryable`, or `egw_dropoff_zone`
+    /// entities (drives `CS_OID_*` publication).
+    #[must_use]
+    pub fn has_objectives_or_carryables(&self) -> bool {
+        !self.objectives.is_empty()
+            || !self.carryables.is_empty()
+            || !self.dropoff_zones.is_empty()
+    }
+
+    /// All carryables.
+    #[must_use]
+    pub fn carryables(&self) -> &[Carryable] {
+        &self.carryables
+    }
+
+    /// All dropoff zones.
+    #[must_use]
+    pub fn dropoff_zones(&self) -> &[DropoffZone] {
+        &self.dropoff_zones
+    }
+
+    /// Resolve `model "*N"` inline brush bounds on `egw_dropoff_zone` entities from the collision
+    /// world during map initialization.
+    pub fn resolve_dropoff_inline_bounds(
+        &mut self,
+        mut get_bounds: impl FnMut(usize) -> Option<(Vec3, Vec3)>,
+    ) {
+        for zone in &mut self.dropoff_zones {
+            let Some(model) = zone.def.inline_model else {
+                continue;
+            };
+            if let Some((a, b)) = get_bounds(model)
+                && a.is_finite()
+                && b.is_finite()
+            {
+                let (lo, hi) = (a.min(b), a.max(b));
+                zone.def.bounds = Some((lo, hi));
+                if zone.def.origin == Vec3::ZERO {
+                    zone.def.origin = (lo + hi) * 0.5;
+                }
+            }
+        }
+    }
+
+    /// `true` when `objective_id` is complete:
+    /// - `egw_objective`: `Destroyed` for a `destructible`, `Built` for a `constructible`;
+    /// - `egw_dropoff_zone`: `delivered >= required_count`;
+    /// - `egw_carryable`: permanently captured.
+    ///
+    /// Unknown IDs return `false` (fail-closed for stage gating and win conditions).
+    #[must_use]
+    pub fn is_objective_complete(&self, objective_id: &str) -> bool {
+        if let Some(&idx) = self.by_id.get(objective_id)
+            && let Some(o) = self.objectives.get(idx)
+        {
+            return match o.def.kind {
+                ObjectiveKind::Destructible => o.state == ObjectiveState::Destroyed,
+                ObjectiveKind::Constructible => o.state == ObjectiveState::Built,
+            };
+        }
+        if let Some(&idx) = self.dropoff_by_id.get(objective_id)
+            && let Some(zone) = self.dropoff_zones.get(idx)
+        {
+            return zone.is_complete();
+        }
+        if let Some(&idx) = self.carryable_by_id.get(objective_id)
+            && let Some(c) = self.carryables.get(idx)
+        {
+            return c.is_captured();
+        }
+        false
+    }
+
+    /// `true` when every id in `required` is currently complete (empty slice is always satisfied).
+    #[must_use]
+    pub fn are_objectives_complete(&self, required: &[String]) -> bool {
+        required.iter().all(|id| self.is_objective_complete(id))
+    }
+
+    /// `true` when `egw_objective` `index` has all of its `requires_objectives` satisfied.
+    #[must_use]
+    pub fn objective_unlocked(&self, index: usize) -> bool {
+        self.objectives
+            .get(index)
+            .is_some_and(|o| self.are_objectives_complete(&o.def.requires_objectives))
+    }
+
+    /// `true` when `egw_carryable` `index` has all of its `requires_objectives` satisfied.
+    #[must_use]
+    pub fn carryable_unlocked(&self, index: usize) -> bool {
+        self.carryables
+            .get(index)
+            .is_some_and(|c| self.are_objectives_complete(&c.def.requires_objectives))
+    }
+
+    /// `true` when `egw_dropoff_zone` `index` has all of its `requires_objectives` satisfied.
+    #[must_use]
+    pub fn dropoff_unlocked(&self, index: usize) -> bool {
+        self.dropoff_zones
+            .get(index)
+            .is_some_and(|z| self.are_objectives_complete(&z.def.requires_objectives))
+    }
+
+    /// Evaluate `worldspawn.egw_win_objectives` across `egw_objective`, `egw_dropoff_zone`, and
+    /// `egw_carryable` entities. Returns the winning attacking team once every listed objective is
+    /// complete and all attackers agree (`None` otherwise).
+    #[must_use]
+    pub fn win_objective_winner(
+        &self,
+        win_objectives: &[String],
+        defending: Option<EntityTeam>,
+    ) -> Option<EntityTeam> {
+        if win_objectives.is_empty() {
+            return None;
+        }
+        let enemy_of = |t: EntityTeam| match t {
+            EntityTeam::Axis => EntityTeam::Allies,
+            EntityTeam::Allies => EntityTeam::Axis,
+            EntityTeam::Neutral => EntityTeam::Neutral,
+        };
+        let mut winner: Option<EntityTeam> = None;
+        for id in win_objectives {
+            if !self.is_objective_complete(id) {
+                return None;
+            }
+            let attacker = if let Some(def) = defending {
+                enemy_of(def)
+            } else if let Some(&idx) = self.by_id.get(id) {
+                let o = self.objectives.get(idx)?;
+                match (o.def.kind, o.def.team) {
+                    (ObjectiveKind::Constructible, _) => o.built_for,
+                    (ObjectiveKind::Destructible, ObjectiveTeamRule::Fixed(owner)) => {
+                        enemy_of(owner)
+                    }
+                    (ObjectiveKind::Destructible, ObjectiveTeamRule::RegionOwner) => {
+                        EntityTeam::Neutral
+                    }
+                }
+            } else if let Some(&idx) = self.dropoff_by_id.get(id) {
+                let zone = self.dropoff_zones.get(idx)?;
+                zone.completed_by
+                    .or(zone.def.team)
+                    .unwrap_or(EntityTeam::Neutral)
+            } else if let Some(&idx) = self.carryable_by_id.get(id) {
+                let c = self.carryables.get(idx)?;
+                c.captured_by.or(c.def.team).unwrap_or(EntityTeam::Neutral)
+            } else {
+                return None;
+            };
+            if attacker == EntityTeam::Neutral || winner.is_some_and(|w| w != attacker) {
+                return None;
+            }
+            winner = Some(attacker);
+        }
+        winner
+    }
+
+    /// Index of the carryable currently carried by `client_num`, if any.
+    #[must_use]
+    pub fn carried_by(&self, client_num: i32) -> Option<usize> {
+        self.carryables.iter().position(|c| {
+            matches!(
+                c.state,
+                CarryableState::Carried {
+                    client_num: cid,
+                    ..
+                } if cid == client_num
+            )
+        })
+    }
+
+    /// Record the latest world position of `client_num` on the carryable they hold.
+    pub fn update_carrier_position(&mut self, client_num: i32, origin: Vec3) {
+        if !origin.is_finite() {
+            return;
+        }
+        if let Some(idx) = self.carried_by(client_num) {
+            self.carryables[idx].last_carrier_pos = origin;
+        }
+    }
+
+    /// Drop carryable `index` at `drop_origin` (if currently carried).
+    pub fn drop_carryable(
+        &mut self,
+        index: usize,
+        drop_origin: Vec3,
+        now_ms: i32,
+        voluntary_dropper: Option<i32>,
+    ) -> bool {
+        let Some(c) = self.carryables.get_mut(index) else {
+            return false;
+        };
+        let CarryableState::Carried { client_num, team } = c.state else {
+            return false;
+        };
+        let origin = if drop_origin.is_finite() {
+            drop_origin
+        } else {
+            c.def.origin
+        };
+        c.state = CarryableState::Dropped {
+            origin,
+            dropped_at_ms: now_ms,
+            dropper: voluntary_dropper,
+        };
+        c.last_carrier_pos = origin;
+        self.events.push(ObjectiveEvent::CarryableDropped {
+            index,
+            client_num,
+            team,
+            origin,
+        });
+        true
+    }
+
+    /// Drop whatever carryable `client_num` is holding (if any), returning its index.
+    pub fn drop_carried_by(
+        &mut self,
+        client_num: i32,
+        drop_origin: Option<Vec3>,
+        now_ms: i32,
+        voluntary: bool,
+    ) -> Option<usize> {
+        let idx = self.carried_by(client_num)?;
+        let origin = drop_origin.unwrap_or(self.carryables[idx].last_carrier_pos);
+        let dropper = voluntary.then_some(client_num);
+        self.drop_carryable(idx, origin, now_ms, dropper)
+            .then_some(idx)
+    }
+
+    /// Return any dropped carryables whose `return_time_ms` timeout has elapsed.
+    pub fn tick_carryable_timeouts(&mut self, now_ms: i32) -> Vec<usize> {
+        let mut returned = Vec::new();
+        for index in 0..self.carryables.len() {
+            let expired = matches!(
+                self.carryables[index].state,
+                CarryableState::Dropped { dropped_at_ms, .. }
+                    if self.carryables[index].def.return_time_ms > 0
+                        && now_ms.saturating_sub(dropped_at_ms)
+                            >= self.carryables[index].def.return_time_ms
+            );
+            if expired {
+                let home = self.carryables[index].def.origin;
+                self.carryables[index].state = CarryableState::AtHome;
+                self.carryables[index].last_carrier_pos = home;
+                self.events.push(ObjectiveEvent::CarryableReturned {
+                    index,
+                    by_defender: false,
+                    defender_team: None,
+                });
+                returned.push(index);
+            }
+        }
+        returned
+    }
+
+    /// Evaluate a living, non-carrying player `client_num` (`team`) at `pos` touching any
+    /// unlocked `AtHome` / `Dropped` carryable (either picking it up or returning it as a
+    /// defender).
+    pub fn try_touch_carryable(
+        &mut self,
+        client_num: i32,
+        team: EntityTeam,
+        pos: Vec3,
+        now_ms: i32,
+    ) -> Option<CarryableTouchResult> {
+        if !pos.is_finite() || team == EntityTeam::Neutral || self.carried_by(client_num).is_some()
+        {
+            return None;
+        }
+        for index in 0..self.carryables.len() {
+            if !self.carryable_unlocked(index) {
+                continue;
+            }
+            let (item_pos, from_home, blocked_by_cooldown) = match self.carryables[index].state {
+                CarryableState::AtHome => (self.carryables[index].def.origin, true, false),
+                CarryableState::Dropped {
+                    origin,
+                    dropped_at_ms,
+                    dropper,
+                } => {
+                    let cooled = dropper == Some(client_num)
+                        && now_ms.saturating_sub(dropped_at_ms) < DROP_REPICKUP_COOLDOWN_MS;
+                    (origin, false, cooled)
+                }
+                CarryableState::Carried { .. } | CarryableState::Captured => continue,
+            };
+            let r = self.carryables[index].def.radius;
+            if pos.distance_squared(item_pos) > r * r {
+                continue;
+            }
+            if !blocked_by_cooldown && self.carryables[index].def.can_pickup(team) {
+                let powerup_slot = self.carryables[index].def.wire_powerup_slot();
+                let item_index = self.carryables[index].def.wire_item_index();
+                self.carryables[index].state = CarryableState::Carried { client_num, team };
+                self.carryables[index].last_carrier_pos = pos;
+                self.events.push(ObjectiveEvent::CarryablePickedUp {
+                    index,
+                    client_num,
+                    team,
+                    from_home,
+                });
+                return Some(CarryableTouchResult::PickedUp {
+                    index,
+                    powerup_slot,
+                    item_index,
+                });
+            }
+            if !from_home
+                && self.carryables[index].def.defender_return
+                && self.carryables[index].def.is_defender(team)
+            {
+                let home = self.carryables[index].def.origin;
+                self.carryables[index].state = CarryableState::AtHome;
+                self.carryables[index].last_carrier_pos = home;
+                self.events.push(ObjectiveEvent::CarryableReturned {
+                    index,
+                    by_defender: true,
+                    defender_team: Some(team),
+                });
+                return Some(CarryableTouchResult::Returned { index });
+            }
+        }
+        None
+    }
+
+    /// Evaluate a carrier `client_num` (`team`) at `pos` delivering their carried item into any
+    /// matching unlocked `egw_dropoff_zone`.
+    pub fn try_deliver_carryable(
+        &mut self,
+        client_num: i32,
+        team: EntityTeam,
+        pos: Vec3,
+    ) -> Option<DeliveryResult> {
+        let carryable_index = self.carried_by(client_num)?;
+        let zone_index = (0..self.dropoff_zones.len()).find(|&z_idx| {
+            self.dropoff_unlocked(z_idx)
+                && self.dropoff_zones[z_idx].accepts(&self.carryables[carryable_index].def, team)
+                && self.dropoff_zones[z_idx].contains(pos)
+        })?;
+
+        self.dropoff_zones[zone_index].delivered =
+            self.dropoff_zones[zone_index].delivered.saturating_add(1);
+        let delivered = self.dropoff_zones[zone_index].delivered;
+        let required = self.dropoff_zones[zone_index].def.required_count;
+        let zone_completed = delivered >= required;
+        if zone_completed {
+            self.dropoff_zones[zone_index].completed_by = Some(team);
+            self.effects_dirty = true;
+        }
+
+        let respawn_needed = self.carryables[carryable_index].def.respawn_on_capture
+            && self.dropoff_zones.iter().any(|z| {
+                !z.is_complete()
+                    && (self.carryables[carryable_index].def.carryable_id == z.def.carryable_id
+                        || self.carryables[carryable_index].def.id == z.def.carryable_id)
+            });
+        let home = self.carryables[carryable_index].def.origin;
+        self.carryables[carryable_index].captured_by = Some(team);
+        self.carryables[carryable_index].last_carrier_pos = home;
+        self.carryables[carryable_index].state = if respawn_needed {
+            CarryableState::AtHome
+        } else {
+            CarryableState::Captured
+        };
+
+        self.events.push(ObjectiveEvent::CarryableCaptured {
+            carryable_index,
+            zone_index,
+            client_num,
+            team,
+            delivered,
+            required,
+        });
+        if zone_completed {
+            self.events.push(ObjectiveEvent::DropoffCompleted {
+                zone_index,
+                team,
+            });
+        }
+
+        Some(DeliveryResult {
+            carryable_index,
+            zone_index,
+            zone_completed,
+        })
     }
 
     /// Resolve a team rule.
@@ -1157,7 +1713,11 @@ impl MapObjectives {
         let Some(o) = self.objectives.get(index) else {
             return false;
         };
-        if !o.is_built() || team == EntityTeam::Neutral || (satchel && !o.def.satchel) {
+        if !self.objective_unlocked(index)
+            || !o.is_built()
+            || team == EntityTeam::Neutral
+            || (satchel && !o.def.satchel)
+        {
             return false;
         }
         if o.def.kind == ObjectiveKind::Constructible && !o.def.rebuildable {
@@ -1173,7 +1733,11 @@ impl MapObjectives {
         let Some(o) = self.objectives.get(index) else {
             return false;
         };
-        if o.is_built() || team == EntityTeam::Neutral || self.builder_team(index) != team {
+        if !self.objective_unlocked(index)
+            || o.is_built()
+            || team == EntityTeam::Neutral
+            || self.builder_team(index) != team
+        {
             return false;
         }
         match o.state {
@@ -1519,6 +2083,35 @@ impl MapObjectives {
             }
             out.push((es, CABINET_MINS, CABINET_MAXS));
         }
+        // Unlocked `egw_carryable` items sitting at home or dropped in the world: networked as
+        // `ET_ITEM` (`ITEM_RED_FLAG` / `ITEM_BLUE_FLAG`) with optional `CS_MODELS` override in
+        // `modelindex2`.
+        let item_mins = Vec3::splat(-16.0);
+        let item_maxs = Vec3::splat(16.0);
+        for (idx, c) in self.carryables.iter().enumerate() {
+            let Some(number) = c.entity else {
+                continue;
+            };
+            if !self.carryable_unlocked(idx)
+                || !matches!(c.state, CarryableState::AtHome | CarryableState::Dropped { .. })
+            {
+                continue;
+            }
+            let origin = c.world_origin();
+            let angles = Vec3::new(0.0, c.def.yaw_deg, 0.0);
+            let mut es = EntityState {
+                number,
+                e_type: ET_ITEM,
+                modelindex: c.def.wire_item_index(),
+                modelindex2: self.model_cs(c.model_slot),
+                origin,
+                angles,
+                ..Default::default()
+            };
+            es.pos.tr_base = origin;
+            es.apos.tr_base = angles;
+            out.push((es, item_mins, item_maxs));
+        }
         out
     }
 }
@@ -1781,5 +2374,227 @@ mod tests {
         m.regen_cabinets(AMMO_REGEN_MS);
         assert_eq!(m.cabinets()[1].stock, 2);
         assert_eq!(m.cabinets()[0].stock, CABINET_INFINITE_STOCK);
+    }
+
+    #[test]
+    fn requires_objectives_gates_stages_and_targets_parse() {
+        let ents = r#"
+{ "classname" "egw_objective" "objective_id" "gate" "objective_name" "Main Gate"
+  "origin" "0 0 0" "kind" "destructible" "team" "axis" "rebuildable" "0"
+  "on_destroyed_target" "gate_door, alarm_speaker"
+  "announce_destroyed" "The Main Gate has been breached!"
+  "vo_destroyed_allies" "allies_hq_objective_destroyed"
+  "vo_destroyed_axis" "none" }
+{ "classname" "egw_objective" "objective_id" "bridge" "objective_name" "Assault Bridge"
+  "origin" "500 0 0" "kind" "constructible" "team" "allies" "build_time_ms" "1000"
+  "requires_objectives" "gate"
+  "on_built_target" "bridge_relay"
+  "announce_built" "Allies built the Assault Bridge!" }
+{ "classname" "egw_objective" "objective_id" "bunker" "objective_name" "Inner Bunker"
+  "origin" "1000 0 0" "kind" "destructible" "team" "axis" "rebuildable" "0"
+  "requires_objectives" "gate; bridge" }
+"#;
+        let mut m = MapObjectives::from_entity_string(ents);
+        assert_eq!(m.objectives().len(), 3);
+        assert_eq!(
+            m.objectives()[0].def.on_destroyed_target,
+            vec!["gate_door".to_owned(), "alarm_speaker".to_owned()]
+        );
+        assert_eq!(
+            m.objectives()[0].def.announce_destroyed.as_deref(),
+            Some("The Main Gate has been breached!")
+        );
+        assert_eq!(
+            m.objectives()[0].def.vo_destroyed_axis.as_deref(),
+            Some("none")
+        );
+        assert_eq!(
+            m.objectives()[1].def.on_built_target,
+            vec!["bridge_relay".to_owned()]
+        );
+
+        // Stage 1 (gate) is unlocked; stages 2 (bridge) and 3 (bunker) are locked.
+        assert!(m.can_destroy(0, EntityTeam::Allies, false));
+        assert!(!m.can_build(1, EntityTeam::Allies));
+        assert!(!m.can_destroy(2, EntityTeam::Allies, false));
+        assert!(m.contribute_build(1, EntityTeam::Allies, 1000, 100).is_none());
+        assert!(m.apply_blast(Vec3::new(1000.0, 0.0, 0.0), EntityTeam::Allies, false).is_empty());
+
+        // Blowing gate unlocks bridge, but bunker still requires bridge.
+        assert_eq!(m.apply_blast(Vec3::ZERO, EntityTeam::Allies, false), vec![0]);
+        assert!(m.is_objective_complete("gate"));
+        assert!(m.can_build(1, EntityTeam::Allies));
+        assert!(!m.can_destroy(2, EntityTeam::Allies, false));
+
+        // Building bridge unlocks bunker.
+        assert_eq!(
+            m.contribute_build(1, EntityTeam::Allies, 1000, 200),
+            Some(BuildOutcome::Completed)
+        );
+        assert!(m.is_objective_complete("bridge"));
+        assert!(m.can_destroy(2, EntityTeam::Allies, false));
+        assert_eq!(
+            m.apply_blast(Vec3::new(1000.0, 0.0, 0.0), EntityTeam::Allies, false),
+            vec![2]
+        );
+        assert_eq!(
+            m.win_objective_winner(&["bunker".to_owned()], Some(EntityTeam::Axis)),
+            Some(EntityTeam::Allies)
+        );
+    }
+
+    #[test]
+    fn carryable_pickup_drop_return_and_multi_count_dropoff_completion() {
+        let ents = r#"
+{ "classname" "egw_objective" "objective_id" "vault_door" "origin" "0 0 0"
+  "kind" "destructible" "team" "axis" "rebuildable" "0" }
+{ "classname" "egw_carryable" "objective_id" "gold_crate" "objective_name" "Gold Crate"
+  "carryable_id" "gold" "team" "allies" "origin" "200 0 0" "radius" "48"
+  "model" "models/gold_crate.glb" "return_secs" "10" "respawn_on_capture" "1"
+  "requires_objectives" "vault_door"
+  "on_pickup_target" "alarm_on" "on_return_target" "alarm_off"
+  "on_capture_target" "truck_load" }
+{ "classname" "egw_dropoff_zone" "objective_id" "gold_delivery" "objective_name" "Truck"
+  "carryable_id" "gold" "team" "allies" "count_target" "2"
+  "origin" "800 0 0" "radius" "96" "requires_objectives" "vault_door"
+  "on_complete_target" "truck_depart" }
+{ "classname" "egw_objective" "objective_id" "escape_bridge" "origin" "1200 0 0"
+  "kind" "constructible" "team" "allies" "build_time_ms" "1000"
+  "requires_objectives" "gold_delivery" }
+"#;
+        let mut m = MapObjectives::from_entity_string(ents);
+        m.set_model_cs_indices(vec![7]);
+        assert_eq!(m.carryables().len(), 1);
+        assert_eq!(m.dropoff_zones().len(), 1);
+        assert_eq!(m.carryables()[0].def.return_time_ms, 10_000);
+        assert_eq!(m.model_paths(), &["models/gold_crate.glb".to_owned()]);
+
+        // Locked before vault_door is destroyed: cannot pick up and no ET_ITEM emitted.
+        assert!(
+            m.try_touch_carryable(1, EntityTeam::Allies, Vec3::new(200.0, 0.0, 0.0), 1_000)
+                .is_none()
+        );
+        assert!(!m.entity_states().iter().any(|(es, ..)| es.e_type == ET_ITEM));
+
+        // Blow vault_door -> gold crate unlocks and emits ET_ITEM with modelindex2 = 7.
+        assert!(m.destroy(0, EntityTeam::Allies));
+        let item = m
+            .entity_states()
+            .into_iter()
+            .find(|(es, ..)| es.e_type == ET_ITEM)
+            .expect("unlocked carryable should emit ET_ITEM")
+            .0;
+        assert_eq!(item.modelindex, ITEM_RED_FLAG);
+        assert_eq!(item.modelindex2, 7);
+
+        // Axis cannot steal Allied carryable.
+        assert!(
+            m.try_touch_carryable(2, EntityTeam::Axis, Vec3::new(200.0, 0.0, 0.0), 1_000)
+                .is_none()
+        );
+
+        // Allies pick it up -> item disappears from world, carrier holds it.
+        assert_eq!(
+            m.try_touch_carryable(1, EntityTeam::Allies, Vec3::new(200.0, 0.0, 0.0), 1_000),
+            Some(CarryableTouchResult::PickedUp {
+                index: 0,
+                powerup_slot: PW_REDFLAG,
+                item_index: ITEM_RED_FLAG,
+            })
+        );
+        assert_eq!(m.carried_by(1), Some(0));
+        assert!(!m.entity_states().iter().any(|(es, ..)| es.e_type == ET_ITEM));
+
+        // Voluntary drop -> cannot immediately re-pickup within cooldown, Axis defender returns it.
+        assert_eq!(
+            m.drop_carried_by(1, Some(Vec3::new(400.0, 0.0, 0.0)), 2_000, true),
+            Some(0)
+        );
+        assert!(
+            m.try_touch_carryable(1, EntityTeam::Allies, Vec3::new(400.0, 0.0, 0.0), 2_500)
+                .is_none()
+        );
+        assert_eq!(
+            m.try_touch_carryable(2, EntityTeam::Axis, Vec3::new(400.0, 0.0, 0.0), 2_600),
+            Some(CarryableTouchResult::Returned { index: 0 })
+        );
+        assert_eq!(m.carryables()[0].state, CarryableState::AtHome);
+
+        // Pick up again, drop on death, and let auto-return timeout expire.
+        assert!(
+            m.try_touch_carryable(1, EntityTeam::Allies, Vec3::new(200.0, 0.0, 0.0), 3_000)
+                .is_some()
+        );
+        assert!(m.drop_carryable(0, Vec3::new(500.0, 0.0, 0.0), 4_000, None));
+        assert!(m.tick_carryable_timeouts(13_999).is_empty());
+        assert_eq!(m.tick_carryable_timeouts(14_000), vec![0]);
+        assert_eq!(m.carryables()[0].state, CarryableState::AtHome);
+
+        // Deliver 1st crate: count = 1/2, crate respawns at home, escape_bridge stays locked.
+        assert!(
+            m.try_touch_carryable(1, EntityTeam::Allies, Vec3::new(200.0, 0.0, 0.0), 15_000)
+                .is_some()
+        );
+        assert_eq!(
+            m.try_deliver_carryable(1, EntityTeam::Allies, Vec3::new(800.0, 0.0, 0.0)),
+            Some(DeliveryResult {
+                carryable_index: 0,
+                zone_index: 0,
+                zone_completed: false,
+            })
+        );
+        assert_eq!(m.dropoff_zones()[0].delivered, 1);
+        assert_eq!(m.carryables()[0].state, CarryableState::AtHome);
+        assert!(!m.is_objective_complete("gold_delivery"));
+        assert!(!m.can_build(1, EntityTeam::Allies));
+        assert_eq!(m.win_objective_winner(&["gold_delivery".to_owned()], None), None);
+
+        // Deliver 2nd crate: dropoff completes, crate is Captured, escape_bridge unlocks.
+        assert!(
+            m.try_touch_carryable(1, EntityTeam::Allies, Vec3::new(200.0, 0.0, 0.0), 16_000)
+                .is_some()
+        );
+        assert_eq!(
+            m.try_deliver_carryable(1, EntityTeam::Allies, Vec3::new(800.0, 0.0, 0.0)),
+            Some(DeliveryResult {
+                carryable_index: 0,
+                zone_index: 0,
+                zone_completed: true,
+            })
+        );
+        assert!(m.is_objective_complete("gold_delivery"));
+        assert_eq!(m.carryables()[0].state, CarryableState::Captured);
+        assert!(m.can_build(1, EntityTeam::Allies));
+        assert_eq!(
+            m.win_objective_winner(&["gold_delivery".to_owned()], None),
+            Some(EntityTeam::Allies)
+        );
+    }
+
+    #[test]
+    fn dropoff_zone_supports_inline_brush_bounds() {
+        let ents = r#"
+{ "classname" "egw_carryable" "objective_id" "docs" "team" "allies" "origin" "0 0 0" }
+{ "classname" "egw_dropoff_zone" "objective_id" "docs" "team" "allies" "model" "*3" }
+"#;
+        let mut m = MapObjectives::from_entity_string(ents);
+        m.resolve_dropoff_inline_bounds(|model| {
+            (model == 3).then_some((Vec3::new(500.0, -50.0, 0.0), Vec3::new(600.0, 50.0, 100.0)))
+        });
+        assert_eq!(m.dropoff_zones()[0].center(), Vec3::new(550.0, 0.0, 50.0));
+        assert!(m.try_touch_carryable(0, EntityTeam::Allies, Vec3::ZERO, 100).is_some());
+        assert!(
+            m.try_deliver_carryable(0, EntityTeam::Allies, Vec3::new(200.0, 0.0, 0.0))
+                .is_none()
+        );
+        assert_eq!(
+            m.try_deliver_carryable(0, EntityTeam::Allies, Vec3::new(550.0, 0.0, 32.0)),
+            Some(DeliveryResult {
+                carryable_index: 0,
+                zone_index: 0,
+                zone_completed: true,
+            })
+        );
+        assert!(m.is_objective_complete("docs"));
     }
 }

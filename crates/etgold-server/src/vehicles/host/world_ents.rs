@@ -448,6 +448,24 @@ impl NativeVehicleGameHost {
         self.sync_world_ent_links_and_markers(engine);
     }
 
+    /// Fire named world-entity targets from an objective or carryable transition (#201), then
+    /// flush any dirty brush colliders or command-map marker OID slots on the same frame.
+    pub(in crate::vehicles) fn fire_objective_targets(
+        &mut self,
+        targets: &[String],
+        activator: Option<i32>,
+        now: i32,
+        engine: &mut dyn GameEngineBridge,
+    ) {
+        if targets.is_empty() {
+            return;
+        }
+        for target in targets {
+            self.fire_target(target, activator, now, engine.collision_world());
+        }
+        self.sync_world_ent_links_and_markers(engine);
+    }
+
     fn step_hurt_triggers(&mut self, now: i32, world: &dyn CollisionWorld) {
         if self.world_ents.hurts.is_empty() {
             return;

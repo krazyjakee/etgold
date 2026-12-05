@@ -28,7 +28,8 @@ use super::ordnance::temp_event_state;
 use crate::game_abi::{GameEngineBridge, sanitized_player_name};
 use crate::interest::EntityTeam;
 use crate::objectives::{
-    MapObjectives, ObjectiveEffect, ObjectiveEvent, ObjectiveKind, ObjectiveState,
+    CarryableDef, DropoffZoneDef, MapObjectives, Objective, ObjectiveEffect, ObjectiveEvent,
+    ObjectiveKind, ObjectiveState,
 };
 
 /// `EV_GLOBAL_TEAM_SOUND` (no attenuation, `teamNum` only).
@@ -68,6 +69,8 @@ const OID_AXIS_OBJECTIVE: i32 = 1;
 const OID_ALLIED_OBJECTIVE: i32 = 2;
 /// `OBJECTIVE_DESTROYED`.
 const OID_OBJECTIVE_DESTROYED: i32 = 4;
+/// `trigger_objective_info` spawnflag `IS_OBJECTIVE`.
+const OID_IS_OBJECTIVE: i32 = 16;
 /// `trigger_objective_info` spawnflag `IS_COMMANDPOST`.
 const OID_IS_COMMANDPOST: i32 = 64;
 
@@ -157,7 +160,7 @@ impl NativeVehicleGameHost {
                 &format!("cp \"[lon]You have been revived by [lof]{name}^7!\""),
             );
         }
-        if self.objectives.objectives().is_empty() {
+        if !self.objectives.has_objectives_or_carryables() {
             return;
         }
         self.publish_objective_oids(engine);
@@ -211,29 +214,63 @@ impl NativeVehicleGameHost {
         self.objective_host.feedback.oid_published = Some(current);
     }
 
-    /// Popups and team voice lines of an objective state change (the stock map scripts'
-    /// `wm_teamvoiceannounce` on built / destroyed).
+    /// Popups and team voice lines of an objective or carryable state change (the stock map
+    /// scripts' `wm_teamvoiceannounce` on built / destroyed / stolen / returned / secured).
     pub(super) fn objective_event_feedback(
         &mut self,
         event: &ObjectiveEvent,
         level_time: i32,
         engine: &mut dyn GameEngineBridge,
     ) {
-        // `PM_CONSTRUCTION` 0 "constructed" / `PM_DESTRUCTION` 1 "destroyed".
-        let (index, pm, action) = match *event {
-            ObjectiveEvent::Built { index, .. } => (index, PM_CONSTRUCTION, 0),
-            ObjectiveEvent::Destroyed { index, .. } => (index, PM_DESTRUCTION, 1),
-            _ => return,
-        };
-        let Some(o) = self.objectives.objectives().get(index) else {
-            return;
-        };
-        let (effect, kind) = (o.def.effect, o.def.kind);
-        if let Some(oid) = oid_slot(index) {
-            self.spawn_popup(pm, action, oid, EntityTeam::Neutral, Vec3::ZERO, level_time);
-        }
-        for (team, script) in objective_voice_lines(effect, kind, event) {
-            self.team_voice(team, &script, level_time, engine);
+        match *event {
+            ObjectiveEvent::Built { index, .. } | ObjectiveEvent::Destroyed { index, .. } => {
+                let (pm, action) = match *event {
+                    ObjectiveEvent::Built { .. } => (PM_CONSTRUCTION, 0),
+                    ObjectiveEvent::Destroyed { .. } => (PM_DESTRUCTION, 1),
+                    _ => unreachable!(),
+                };
+                let Some(o) = self.objectives.objectives().get(index) else {
+                    return;
+                };
+                let lines = objective_voice_lines_for(o, event);
+                if let Some(oid) = oid_slot(index) {
+                    self.spawn_popup(pm, action, oid, EntityTeam::Neutral, Vec3::ZERO, level_time);
+                }
+                for (team, script) in lines {
+                    self.team_voice(team, &script, level_time, engine);
+                }
+            }
+            ObjectiveEvent::CarryablePickedUp { index, .. }
+            | ObjectiveEvent::CarryableReturned { index, .. } => {
+                let Some(c) = self.objectives.carryables().get(index) else {
+                    return;
+                };
+                let lines = carryable_voice_lines(&c.def, event);
+                for (team, script) in lines {
+                    self.team_voice(team, &script, level_time, engine);
+                }
+            }
+            ObjectiveEvent::CarryableCaptured {
+                carryable_index, ..
+            } => {
+                let Some(c) = self.objectives.carryables().get(carryable_index) else {
+                    return;
+                };
+                let lines = carryable_voice_lines(&c.def, event);
+                for (team, script) in lines {
+                    self.team_voice(team, &script, level_time, engine);
+                }
+            }
+            ObjectiveEvent::DropoffCompleted { zone_index, .. } => {
+                let Some(z) = self.objectives.dropoff_zones().get(zone_index) else {
+                    return;
+                };
+                let lines = dropoff_complete_voice_lines(&z.def);
+                for (team, script) in lines {
+                    self.team_voice(team, &script, level_time, engine);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -434,30 +471,198 @@ fn command_post_bonus(objectives: &MapObjectives) -> [bool; 2] {
 }
 
 /// `(CS_OID_TRIGGERS, CS_OID_DATA)` strings of OID slot `index` (both empty when unused).
+///
+/// Layout: `egw_objective` entries first (preserving their 0-based indices for popups), followed
+/// by `egw_carryable` and `egw_dropoff_zone` entries in the remaining slots up to
+/// [`MAX_OID_TRIGGERS`].
 fn oid_strings(objectives: &MapObjectives, index: usize) -> (String, String) {
-    let Some(o) = objectives.objectives().get(index) else {
-        return (String::new(), String::new());
-    };
-    // The name is sanitized at parse time (no `\`, `"`, `;`).
-    let name = o.def.name.as_str();
-    let mut flags = match objectives.builder_team(index) {
-        EntityTeam::Axis => OID_AXIS_OBJECTIVE,
-        EntityTeam::Allies => OID_ALLIED_OBJECTIVE,
-        EntityTeam::Neutral => 0,
-    };
-    if o.state == ObjectiveState::Destroyed && !o.def.rebuildable {
-        flags |= OID_OBJECTIVE_DESTROYED;
+    let obj_len = objectives.objectives().len();
+    if let Some(o) = objectives.objectives().get(index) {
+        // The name is sanitized at parse time (no `\`, `"`, `;`).
+        let name = o.def.name.as_str();
+        let mut flags = match objectives.builder_team(index) {
+            EntityTeam::Axis => OID_AXIS_OBJECTIVE,
+            EntityTeam::Allies => OID_ALLIED_OBJECTIVE,
+            EntityTeam::Neutral => 0,
+        };
+        if o.state == ObjectiveState::Destroyed && !o.def.rebuildable {
+            flags |= OID_OBJECTIVE_DESTROYED;
+        }
+        if o.def.effect == ObjectiveEffect::CommandPost {
+            flags |= OID_IS_COMMANDPOST;
+        }
+        let entity = o.base_entity.or(o.built_entity).unwrap_or(0);
+        let origin = o.def.origin;
+        let data = format!(
+            "\\e\\{entity}\\s\\{flags}\\n\\{name}\\x\\{}\\y\\{}\\z\\{}",
+            origin.x as i32, origin.y as i32, origin.z as i32
+        );
+        return (name.to_owned(), data);
     }
-    if o.def.effect == ObjectiveEffect::CommandPost {
-        flags |= OID_IS_COMMANDPOST;
+
+    let carry_idx = index.saturating_sub(obj_len);
+    let carry_len = objectives.carryables().len();
+    if let Some(c) = objectives.carryables().get(carry_idx) {
+        let name = c.def.name.as_str();
+        let mut flags = OID_IS_OBJECTIVE;
+        flags |= match c.def.team {
+            Some(EntityTeam::Allies) => OID_AXIS_OBJECTIVE,
+            Some(EntityTeam::Axis) => OID_ALLIED_OBJECTIVE,
+            _ => 0,
+        };
+        if !objectives.carryable_unlocked(carry_idx) || c.is_captured() {
+            flags |= OID_OBJECTIVE_DESTROYED;
+        }
+        let entity = c.entity.unwrap_or(0);
+        let origin = c.world_origin();
+        let data = format!(
+            "\\e\\{entity}\\s\\{flags}\\n\\{name}\\x\\{}\\y\\{}\\z\\{}",
+            origin.x as i32, origin.y as i32, origin.z as i32
+        );
+        return (name.to_owned(), data);
     }
-    let entity = o.base_entity.or(o.built_entity).unwrap_or(0);
-    let origin = o.def.origin;
-    let data = format!(
-        "\\e\\{entity}\\s\\{flags}\\n\\{name}\\x\\{}\\y\\{}\\z\\{}",
-        origin.x as i32, origin.y as i32, origin.z as i32
-    );
-    (name.to_owned(), data)
+
+    let drop_idx = carry_idx.saturating_sub(carry_len);
+    if let Some(z) = objectives.dropoff_zones().get(drop_idx) {
+        let name = if z.def.required_count > 1 {
+            format!(
+                "{} ({}/{})",
+                z.def.name,
+                z.delivered.min(z.def.required_count),
+                z.def.required_count
+            )
+        } else {
+            z.def.name.clone()
+        };
+        let mut flags = OID_IS_OBJECTIVE;
+        flags |= match z.def.team {
+            Some(EntityTeam::Axis) => OID_AXIS_OBJECTIVE,
+            Some(EntityTeam::Allies) => OID_ALLIED_OBJECTIVE,
+            _ => 0,
+        };
+        if !objectives.dropoff_unlocked(drop_idx) || z.is_complete() {
+            flags |= OID_OBJECTIVE_DESTROYED;
+        }
+        let origin = z.center();
+        let data = format!(
+            "\\e\\0\\s\\{flags}\\n\\{name}\\x\\{}\\y\\{}\\z\\{}",
+            origin.x as i32, origin.y as i32, origin.z as i32
+        );
+        return (name, data);
+    }
+
+    (String::new(), String::new())
+}
+
+/// Apply optional per-team VO overrides (`"none"` / `"silent"` suppresses that team's line;
+/// `None` preserves any default line for that team).
+fn apply_vo_overrides(
+    mut defaults: Vec<(EntityTeam, String)>,
+    axis_override: Option<&str>,
+    allies_override: Option<&str>,
+) -> Vec<(EntityTeam, String)> {
+    let apply_one = |lines: &mut Vec<(EntityTeam, String)>, team: EntityTeam, ov: Option<&str>| {
+        let Some(ov) = ov else {
+            return;
+        };
+        lines.retain(|(t, _)| *t != team);
+        if !ov.eq_ignore_ascii_case("none") && !ov.eq_ignore_ascii_case("silent") {
+            lines.push((team, ov.to_owned()));
+        }
+    };
+    apply_one(&mut defaults, EntityTeam::Axis, axis_override);
+    apply_one(&mut defaults, EntityTeam::Allies, allies_override);
+    defaults
+}
+
+/// Resolve voice lines for an `egw_objective` event, honoring optional `vo_built_*` /
+/// `vo_destroyed_*` overrides while keeping stock defaults intact when omitted.
+fn objective_voice_lines_for(o: &Objective, event: &ObjectiveEvent) -> Vec<(EntityTeam, String)> {
+    let defaults = objective_voice_lines(o.def.effect, o.def.kind, event);
+    match *event {
+        ObjectiveEvent::Built { .. } => apply_vo_overrides(
+            defaults,
+            o.def.vo_built_axis.as_deref(),
+            o.def.vo_built_allies.as_deref(),
+        ),
+        ObjectiveEvent::Destroyed { .. } => apply_vo_overrides(
+            defaults,
+            o.def.vo_destroyed_axis.as_deref(),
+            o.def.vo_destroyed_allies.as_deref(),
+        ),
+        _ => defaults,
+    }
+}
+
+/// Resolve voice lines for `egw_carryable` steal, return, and capture transitions.
+fn carryable_voice_lines(def: &CarryableDef, event: &ObjectiveEvent) -> Vec<(EntityTeam, String)> {
+    match *event {
+        ObjectiveEvent::CarryablePickedUp {
+            team, from_home, ..
+        } if team != EntityTeam::Neutral && from_home => {
+            let own = voice_prefix(team);
+            let other_team = enemy_of(team);
+            let other = voice_prefix(other_team);
+            let defaults = vec![
+                (team, format!("{own}_hq_objective_taken")),
+                (other_team, format!("{other}_hq_objective_lost")),
+            ];
+            apply_vo_overrides(
+                defaults,
+                def.vo_stolen_axis.as_deref(),
+                def.vo_stolen_allies.as_deref(),
+            )
+        }
+        ObjectiveEvent::CarryableReturned { defender_team, .. } => {
+            let defaults = if let Some(att) = def.team {
+                let def_team = enemy_of(att);
+                vec![
+                    (
+                        def_team,
+                        format!("{}_hq_objective_secure", voice_prefix(def_team)),
+                    ),
+                    (att, format!("{}_hq_objective_lost", voice_prefix(att))),
+                ]
+            } else if let Some(def_team) = defender_team.filter(|t| *t != EntityTeam::Neutral) {
+                vec![(
+                    def_team,
+                    format!("{}_hq_objective_secure", voice_prefix(def_team)),
+                )]
+            } else {
+                Vec::new()
+            };
+            apply_vo_overrides(
+                defaults,
+                def.vo_returned_axis.as_deref(),
+                def.vo_returned_allies.as_deref(),
+            )
+        }
+        ObjectiveEvent::CarryableCaptured { team, .. } if team != EntityTeam::Neutral => {
+            let own = voice_prefix(team);
+            let other_team = enemy_of(team);
+            let other = voice_prefix(other_team);
+            let defaults = vec![
+                (team, format!("{own}_hq_objective_secure")),
+                (other_team, format!("{other}_hq_objective_lost")),
+            ];
+            apply_vo_overrides(
+                defaults,
+                def.vo_secured_axis.as_deref(),
+                def.vo_secured_allies.as_deref(),
+            )
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Optional explicit voice lines on `egw_dropoff_zone` completion (omitted by default so the final
+/// `CarryableCaptured` line is not duplicated).
+fn dropoff_complete_voice_lines(def: &DropoffZoneDef) -> Vec<(EntityTeam, String)> {
+    apply_vo_overrides(
+        Vec::new(),
+        def.vo_complete_axis.as_deref(),
+        def.vo_complete_allies.as_deref(),
+    )
 }
 
 /// Stock HQ voice lines (`vo_axis.sounds` / `vo_allies.sounds`) for an objective event, as the
@@ -663,5 +868,54 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn custom_vo_overrides_and_carryable_oids_work() {
+        let ents = r#"
+{ "classname" "egw_objective" "objective_id" "gate" "objective_name" "Gate"
+  "kind" "destructible" "team" "axis" "rebuildable" "0" "origin" "0 0 0"
+  "vo_destroyed_allies" "sound/vo/custom_gate.wav" "vo_destroyed_axis" "none" }
+{ "classname" "egw_carryable" "objective_id" "gold" "objective_name" "Gold Crate"
+  "team" "allies" "origin" "100 200 10" "requires_objectives" "gate"
+  "vo_stolen_allies" "allies_gold_stolen" }
+{ "classname" "egw_dropoff_zone" "objective_id" "truck" "objective_name" "Getaway Truck"
+  "carryable_id" "gold" "team" "allies" "count_target" "2"
+  "origin" "500 0 0" "requires_objectives" "gate" }
+"#;
+        let mut objectives = MapObjectives::from_entity_string(ents);
+        let destroyed = ObjectiveEvent::Destroyed {
+            index: 0,
+            by: EntityTeam::Allies,
+        };
+        assert_eq!(
+            objective_voice_lines_for(&objectives.objectives()[0], &destroyed),
+            vec![(EntityTeam::Allies, "sound/vo/custom_gate.wav".to_owned())]
+        );
+
+        // Before gate is destroyed, carryable (slot 1) and dropoff (slot 2) carry DESTROYED flag.
+        let (carry_name, carry_data) = oid_strings(&objectives, 1);
+        assert_eq!(carry_name, "Gold Crate");
+        assert!(carry_data.contains("\\s\\21\\"), "{carry_data}"); // 16 + 1 + 4
+        let (drop_name, drop_data) = oid_strings(&objectives, 2);
+        assert_eq!(drop_name, "Getaway Truck (0/2)");
+        assert!(drop_data.contains("\\s\\22\\"), "{drop_data}"); // 16 + 2 + 4
+
+        // Blowing gate clears the destroyed/locked bit on carryable & dropoff.
+        assert!(objectives.destroy(0, EntityTeam::Allies));
+        let (_, carry_data) = oid_strings(&objectives, 1);
+        assert!(carry_data.contains("\\s\\17\\"), "{carry_data}"); // 16 + 1
+        let (_, drop_data) = oid_strings(&objectives, 2);
+        assert!(drop_data.contains("\\s\\18\\"), "{drop_data}"); // 16 + 2
+
+        let stolen = ObjectiveEvent::CarryablePickedUp {
+            index: 0,
+            client_num: 1,
+            team: EntityTeam::Allies,
+            from_home: true,
+        };
+        let lines = carryable_voice_lines(&objectives.carryables()[0].def, &stolen);
+        assert!(lines.contains(&(EntityTeam::Allies, "allies_gold_stolen".to_owned())));
+        assert!(lines.contains(&(EntityTeam::Axis, "axis_hq_objective_lost".to_owned())));
     }
 }

@@ -65,6 +65,7 @@ fn is_non_solid_brush_entity(classname: &str) -> bool {
         || lower == "func_terrain_cutout"
         || lower == "func_portal_area"
         || lower == "func_interior_probe"
+        || lower == "egw_dropoff_zone"
         || lower.starts_with("trigger_")
 }
 

@@ -1438,3 +1438,110 @@ allow_stock_paths = ["sound/world/"]
     let err = validate_pack(&pack_dir).expect_err("malformed .sps must fail");
     assert!(err.to_string().contains("audio_obj.sps"), "{err}");
 }
+
+#[test]
+fn validates_carryable_models_requires_objectives_and_custom_vo() {
+    let scratch = Scratch::new("carryable_validate");
+    let pack_dir = scratch.0.join("heist_map");
+
+    let map_text = r#"
+{
+"classname" "worldspawn"
+"message" "Heist Validation Test"
+"egw_defending_team" "axis"
+"egw_win_objectives" "gold_delivery"
+}
+{
+"classname" "egw_objective"
+"objective_id" "vault_gate"
+"origin" "0 0 0"
+"kind" "destructible"
+"team" "axis"
+"vo_destroyed_allies" "sound/vo/gate_blown.wav"
+"vo_destroyed_axis" "axis_hq_objective_lost"
+}
+{
+"classname" "egw_carryable"
+"objective_id" "gold_crate"
+"carryable_id" "gold"
+"team" "allies"
+"origin" "200 0 0"
+"model" "models/gold_crate.glb"
+"requires_objectives" "vault_gate"
+}
+{
+"classname" "egw_dropoff_zone"
+"objective_id" "gold_delivery"
+"carryable_id" "gold"
+"team" "allies"
+"count_target" "2"
+"origin" "600 0 0"
+"requires_objectives" "vault_gate"
+}
+{
+"classname" "team_CTF_bluespawn"
+"origin" "100 0 32"
+"requires_objectives" "vault_gate"
+}
+{
+"classname" "vehicle_spawn"
+"vehicle_type" "tank"
+"team" "allies"
+"origin" "300 0 16"
+"requires_objectives" "gold_delivery"
+}
+"#;
+
+    let manifest = r#"
+[pack]
+name = "heist_map"
+version = 1
+
+[world]
+map = "heist_map"
+trenchbroom_map = "maps/heist_map.map"
+"#;
+
+    write_file(&pack_dir.join("pack.toml"), manifest.as_bytes());
+    write_file(&pack_dir.join("maps/heist_map.map"), map_text.as_bytes());
+    write_file(
+        &pack_dir.join("src/models/gold_crate.glb"),
+        &test_prop_with_col_glb("col_gold"),
+    );
+    write_file(&pack_dir.join("src/sound/vo/gate_blown.wav"), b"RIFF....WAVE");
+
+    validate_pack(&pack_dir).expect("valid heist map should pass validation");
+
+    // 1. Missing egw_carryable model must fail.
+    std::fs::remove_file(pack_dir.join("src/models/gold_crate.glb")).expect("remove gold glb");
+    let err = validate_pack(&pack_dir).expect_err("missing carryable model must fail");
+    assert!(err.to_string().contains("models/gold_crate.glb"), "{err}");
+    write_file(
+        &pack_dir.join("src/models/gold_crate.glb"),
+        &test_prop_with_col_glb("col_gold"),
+    );
+
+    // 2. Unknown requires_objectives reference must fail.
+    let bad_req = map_text.replace(
+        "\"requires_objectives\" \"vault_gate\"",
+        "\"requires_objectives\" \"nonexistent_stage\"",
+    );
+    write_file(&pack_dir.join("maps/heist_map.map"), bad_req.as_bytes());
+    let err = validate_pack(&pack_dir).expect_err("unknown requires_objectives must fail");
+    assert!(err.to_string().contains("nonexistent_stage"), "{err}");
+
+    // 3. Self-referencing requires_objectives must fail.
+    let self_req = map_text.replace(
+        "\"origin\" \"600 0 0\"\n\"requires_objectives\" \"vault_gate\"",
+        "\"origin\" \"600 0 0\"\n\"requires_objectives\" \"gold_delivery\"",
+    );
+    write_file(&pack_dir.join("maps/heist_map.map"), self_req.as_bytes());
+    let err = validate_pack(&pack_dir).expect_err("self-referencing requires_objectives must fail");
+    assert!(err.to_string().contains("cannot reference itself"), "{err}");
+
+    // 4. Missing custom VO .wav path must fail.
+    write_file(&pack_dir.join("maps/heist_map.map"), map_text.as_bytes());
+    std::fs::remove_file(pack_dir.join("src/sound/vo/gate_blown.wav")).expect("remove vo wav");
+    let err = validate_pack(&pack_dir).expect_err("missing custom VO wav must fail");
+    assert!(err.to_string().contains("sound/vo/gate_blown.wav"), "{err}");
+}
