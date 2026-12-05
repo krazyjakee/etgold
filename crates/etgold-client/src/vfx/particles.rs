@@ -348,6 +348,12 @@ pub enum SpawnVfxEvent {
         normal: Vec3,
         scale: f32,
     },
+    /// Limb-junction blood cloud emitted during player gibbing (`CG_ParticleBloodCloud`).
+    GibBloodCloud {
+        pos: Vec3,
+        normal: Vec3,
+        scale: f32,
+    },
     GibBurst {
         pos: Vec3,
         normal: Vec3,
@@ -508,6 +514,9 @@ pub struct VfxEffectPresets {
     pub blood_droplets: Handle<EffectAsset>,
     pub gib_burst: Handle<EffectAsset>,
     pub gib_burst_classic: Handle<EffectAsset>,
+    pub gib_droplets: Handle<EffectAsset>,
+    pub gib_junction_blood: Handle<EffectAsset>,
+    pub gib_junction_blood_classic: Handle<EffectAsset>,
     pub flamethrower_jet: Handle<EffectAsset>,
     pub flamethrower_jet_classic: Handle<EffectAsset>,
     /// Depth-soft variants (scene-depth fade, used on every quality with `r_expSoftParticles 1`).

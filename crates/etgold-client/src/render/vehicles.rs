@@ -35,6 +35,7 @@ mod blitz_cab;
 mod fx;
 mod impact;
 mod spawn;
+mod wreck;
 #[cfg(test)]
 mod tests;
 
@@ -51,6 +52,7 @@ pub use fx::{
     VehicleFxScratch, VehicleFxState, etgfx_effect_name_candidates, vehicle_weapon_fx_system,
 };
 pub use spawn::{VehicleSyncScratch, VehicleVisualRoot, sync_vehicle_entities_system};
+pub use wreck::{WreckFireLight, tick_wreck_fire_lights_system};
 
 /// Bevy plugin wiring Native drivable vehicle rendering into `EtRenderPlugin`.
 #[derive(Debug, Default, Clone, Copy)]
@@ -60,7 +62,10 @@ impl Plugin for VehicleRenderPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ClientVehicleDefs>()
             .init_resource::<VehicleVisualAssets>()
-            .add_systems(Update, vehicle_weapon_fx_system)
+            .add_systems(
+                Update,
+                (vehicle_weapon_fx_system, tick_wreck_fire_lights_system),
+            )
             // Pose hulls from this frame's prediction (the cgame frame and the camera run in
             // `PostUpdate`), after live entities so seated crew can be re-anchored, and before
             // transforms propagate, so hull and camera never sit a frame apart.

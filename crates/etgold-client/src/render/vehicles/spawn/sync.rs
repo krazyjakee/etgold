@@ -24,6 +24,7 @@ use super::super::assets::{
     ClientVehicleDefs, GlbModelKey, GlbRigLods, SpawnedWheelNode, StockMd3VehicleModel,
     StockModelKey, VehicleGlbModel, VehicleVisualAssets,
 };
+use super::super::wreck::{apply_wreck_hull_slump, attach_vehicle_wreck_dressing};
 use super::rig::{
     spawn_custom_vehicle_rig, spawn_glb_lod_branch, spawn_glb_vehicle_rig,
     spawn_stock_md3_vehicle_rig, spawn_vehicle_rig,
@@ -39,6 +40,8 @@ use crate::render::material::{ModelMaterialCache, Q3EnhancedMaterial};
 use crate::render::models::Q3ModelAssetParams;
 use crate::render::multiview::MultiviewCamera;
 use crate::render::sky::SkyPortalCamera;
+use crate::vfx::particles::{VfxEffectPresets, VfxQuality};
+use crate::vfx::soft_particles::SoftParticleDepth;
 
 /// Marker component attached to the spawned Bevy root entity of a live `ET_VEHICLE`.
 #[derive(Component, Debug, Clone, Copy)]
@@ -199,7 +202,12 @@ pub fn sync_vehicle_entities_system(
     mut commands: Commands,
     session: Option<Res<ClientGameSession>>,
     (vfs_res, client_defs): (Option<Res<MapVfsResource>>, Option<Res<ClientVehicleDefs>>),
-    loaded_map: Option<Res<LoadedMapAssets>>,
+    (loaded_map, vfx_presets, vfx_quality, soft_depth): (
+        Option<Res<LoadedMapAssets>>,
+        Option<Res<VfxEffectPresets>>,
+        Option<Res<VfxQuality>>,
+        Option<Res<SoftParticleDepth>>,
+    ),
     hw_profile: Option<Res<HardwareProfileState>>,
     time: Res<Time>,
     live_frame: Option<Res<LiveFrame>>,
@@ -429,7 +437,10 @@ pub fn sync_vehicle_entities_system(
             }
         }
 
-        let xforms = vehicle_part_transforms_for_spec(&net, spec);
+        let mut xforms = vehicle_part_transforms_for_spec(&net, spec);
+        if net.destroyed {
+            xforms.hull = apply_wreck_hull_slump(xforms.hull, net.entity_num, spec);
+        }
         let turret_shift = stock_model
             .as_deref()
             .filter(|m| !m.turret_parts.is_empty())
@@ -476,14 +487,14 @@ pub fn sync_vehicle_entities_system(
         let desired_lod =
             select_vehicle_glb_lod(distance_qu, lod1_switch_dist, current_lod, has_lod1);
 
-        // Respawn when the definition changes, when intact/destroyed swaps model files (e.g.
-        // `damaged_model`), or when team camo swaps `.md3` assets. `.glb` LOD0 <-> LOD1 still
-        // toggles `Visibility` on lazily attached subtrees without respawning.
+        // Respawn when the definition changes, when intact <-> destroyed transitions (so every
+        // vehicle rebuilds with scorched wreck geometry, blown-off turret, collapsed wheels, fire,
+        // and smoke, or returns cleanly intact on respawn), or when team camo swaps `.md3` assets.
         let needs_respawn = assets.spawned.get(&net.entity_num).is_some_and(|rig| {
             let dmg_changed = rig.destroyed != net.destroyed;
             let team_changed = rig.team_num != net.team_num;
             rig.def_id != def_id
-                || (dmg_changed && (rig.is_stock_md3 || rig.respawn_on_damage))
+                || dmg_changed
                 || (team_changed && (rig.is_stock_md3 || rig.respawn_on_team))
                 || (!rig.is_stock_md3 && stock_model.is_some())
         });
@@ -539,6 +550,9 @@ pub fn sync_vehicle_entities_system(
                         &xforms,
                         rig.root,
                         true,
+                        net.entity_num,
+                        net.destroyed,
+                        spec.turret_slew_deg_per_sec > 0.0,
                     ));
                 }
                 if glb_lods.branches[new_slot].is_some() {
@@ -583,81 +597,85 @@ pub fn sync_vehicle_entities_system(
             if let Ok(tf) = transforms.get_mut(rig.root) {
                 set_transform_if_changed(tf, xforms.hull);
             }
-            if let Some(turret) = turret
-                && let Ok(tf) = transforms.get_mut(turret)
-            {
-                let next = Transform {
-                    translation: rig.turret_pivot_bevy,
-                    rotation: xforms.turret_local.rotation,
-                    scale: tf.scale,
-                };
-                set_transform_if_changed(tf, next);
-            }
-            if let Some(barrel) = barrel
-                && let Ok(tf) = transforms.get_mut(barrel)
-            {
-                set_transform_if_changed(tf, xforms.barrel_local);
-            }
-            if let Some(top_mg) = top_mg
-                && let Ok(tf) = transforms.get_mut(top_mg)
-            {
-                if top_mg_gun.is_some() {
-                    // Stock `mg42nest` yaws independently while the gun child pitches.
-                    let mg_base_yaw = if rig.top_mg_on_hull {
-                        net.hull_angles.y
-                    } else {
-                        net.turret_yaw
-                    };
-                    let rel_mg_yaw = shortest_deg_delta(mg_base_yaw, net.top_mg_yaw);
+            // Destroyed wrecks keep their blown-off turret, slumped barrel, and broken-axle wheel
+            // poses frozen rather than snapping back to live articulation transforms.
+            if !net.destroyed {
+                if let Some(turret) = turret
+                    && let Ok(tf) = transforms.get_mut(turret)
+                {
                     let next = Transform {
-                        rotation: Quat::from_rotation_y(rel_mg_yaw.to_radians()),
+                        translation: rig.turret_pivot_bevy,
+                        rotation: xforms.turret_local.rotation,
+                        scale: tf.scale,
+                    };
+                    set_transform_if_changed(tf, next);
+                }
+                if let Some(barrel) = barrel
+                    && let Ok(tf) = transforms.get_mut(barrel)
+                {
+                    set_transform_if_changed(tf, xforms.barrel_local);
+                }
+                if let Some(top_mg) = top_mg
+                    && let Ok(tf) = transforms.get_mut(top_mg)
+                {
+                    if top_mg_gun.is_some() {
+                        // Stock `mg42nest` yaws independently while the gun child pitches.
+                        let mg_base_yaw = if rig.top_mg_on_hull {
+                            net.hull_angles.y
+                        } else {
+                            net.turret_yaw
+                        };
+                        let rel_mg_yaw = shortest_deg_delta(mg_base_yaw, net.top_mg_yaw);
+                        let next = Transform {
+                            rotation: Quat::from_rotation_y(rel_mg_yaw.to_radians()),
+                            ..*tf
+                        };
+                        set_transform_if_changed(tf, next);
+                    } else {
+                        set_transform_if_changed(tf, xforms.top_mg_local);
+                    }
+                }
+                if let Some(top_mg_gun) = top_mg_gun
+                    && let Ok(tf) = transforms.get_mut(top_mg_gun)
+                {
+                    let next = Transform {
+                        rotation: Quat::from_rotation_z((-net.top_mg_pitch).to_radians()),
                         ..*tf
                     };
                     set_transform_if_changed(tf, next);
-                } else {
-                    set_transform_if_changed(tf, xforms.top_mg_local);
                 }
-            }
-            if let Some(top_mg_gun) = top_mg_gun
-                && let Ok(tf) = transforms.get_mut(top_mg_gun)
-            {
-                let next = Transform {
-                    rotation: Quat::from_rotation_z((-net.top_mg_pitch).to_radians()),
-                    ..*tf
-                };
-                set_transform_if_changed(tf, next);
-            }
-            if let Some(top_mg) = top_mg
-                && let Ok(mut vis) = visibilities.get_mut(top_mg)
-            {
-                vis.set_if_neq(if first_person_gunner_vehicle == Some(net.entity_num) {
-                    Visibility::Hidden
-                } else {
-                    Visibility::Inherited
-                });
-            }
-            for wheel in wheels {
-                if let Ok(tf) = transforms.get_mut(wheel.entity) {
-                    let local_rot = if wheel.steerable {
-                        xforms.wheel_steer_spin
+                if let Some(top_mg) = top_mg
+                    && let Ok(mut vis) = visibilities.get_mut(top_mg)
+                {
+                    vis.set_if_neq(if first_person_gunner_vehicle == Some(net.entity_num) {
+                        Visibility::Hidden
                     } else {
-                        xforms.wheel_spin
-                    };
-                    let translation = wheel_shift + wheel_rot * wheel.pivot_bevy;
-                    let next = if translation.is_finite() {
-                        Transform {
-                            translation,
-                            rotation: wheel_rot * local_rot,
-                            scale: tf.scale,
-                        }
-                    } else {
-                        Transform {
-                            translation: wheel.pivot_bevy,
-                            rotation: local_rot,
-                            scale: tf.scale,
-                        }
-                    };
-                    set_transform_if_changed(tf, next);
+                        Visibility::Inherited
+                    });
+                }
+                for wheel in wheels {
+                    if let Ok(tf) = transforms.get_mut(wheel.entity) {
+                        let local_rot = if wheel.steerable {
+                            xforms.wheel_steer_spin
+                        } else {
+                            xforms.wheel_spin
+                        };
+                        let translation = wheel_shift + wheel_rot * wheel.pivot_bevy;
+                        let next = if translation.is_finite() {
+                            Transform {
+                                translation,
+                                rotation: wheel_rot * local_rot,
+                                scale: tf.scale,
+                            }
+                        } else {
+                            Transform {
+                                translation: wheel.pivot_bevy,
+                                rotation: local_rot,
+                                scale: tf.scale,
+                            }
+                        };
+                        set_transform_if_changed(tf, next);
+                    }
                 }
             }
             // Animate Churchill tracks & cogwheels based on speed / neutral steer.
@@ -706,7 +724,6 @@ pub fn sync_vehicle_entities_system(
                     def_id,
                     vtype,
                     &xforms,
-                    render_paths.distinct_damaged_model,
                     render_paths.distinct_team_models,
                 )
             } else if let Some((chosen_lod, glb)) =
@@ -732,7 +749,6 @@ pub fn sync_vehicle_entities_system(
                     vtype,
                     spec,
                     chosen_lod,
-                    render_paths.distinct_damaged_model || glb.respawn_on_damage,
                     render_paths.distinct_team_models,
                 )
             } else if spec.legacy_vehicle_type.is_some() {
@@ -750,6 +766,18 @@ pub fn sync_vehicle_entities_system(
                     &xforms,
                 )
             };
+            if net.destroyed {
+                attach_vehicle_wreck_dressing(
+                    &mut commands,
+                    rig.root,
+                    net.entity_num,
+                    spec,
+                    &assets.wreck_kit,
+                    vfx_presets.as_deref(),
+                    vfx_quality.as_deref().copied().unwrap_or_default(),
+                    soft_depth.as_deref(),
+                );
+            }
             assets.spawned.insert(net.entity_num, rig);
         }
     }

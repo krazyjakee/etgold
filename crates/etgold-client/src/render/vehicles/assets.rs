@@ -10,6 +10,7 @@ use etgold_physics::{
 };
 
 use super::articulation::{AnimatedTrackSurface, ResolvedVehicleRenderPaths, VehicleGlbLod};
+use super::wreck::VehicleWreckKit;
 use crate::render::coords::et_to_bevy_pos;
 use crate::render::egw_world::{glb_standard_material, read_glb_scene};
 use crate::render::models::{
@@ -178,8 +179,6 @@ pub(super) struct SpawnedVehicleRig {
     /// `true` when spawned from `.md3` assets (wreck/team changes respawn the rig so broken hull
     /// models and team camo swap cleanly).
     pub(super) is_stock_md3: bool,
-    /// `true` when intact vs destroyed swaps model files (e.g. `damaged_model`).
-    pub(super) respawn_on_damage: bool,
     /// `true` when team changes swap model files.
     pub(super) respawn_on_team: bool,
     /// `.glb` LOD branches toggled via [`Visibility`] (`None` for `.md3` or cuboid).
@@ -228,6 +227,9 @@ pub(super) struct StockMd3VehicleModel {
     /// `true` when the MG base and nest attach directly to the hull root rather than the turret
     /// (e.g. Jagdpanther casemate whose `tag_player` is on the hull roof hatch).
     pub(super) mg_on_hull: bool,
+    /// `true` when the turret is a full 360° rotating turret (Churchill) vs a limited-arc
+    /// casemate gun mount (Jagdpanther); drives blown-off turret vs slumped-barrel wreck posing.
+    pub(super) full_turret: bool,
     /// `[FL, FR, RL, RR]` split wheel meshes & pivots (Opel Blitz).
     pub(super) wheels: [Option<StockWheelPart>; 4],
 }
@@ -293,6 +295,7 @@ pub struct VehicleVisualAssets {
     pub(super) truck_cab_mesh: Handle<Mesh>,
     pub(super) truck_bed_mesh: Handle<Mesh>,
     pub(super) truck_wheel_mesh: Handle<Mesh>,
+    pub(super) wreck_kit: VehicleWreckKit,
     custom_cuboids: HashMap<VehicleDefId, CustomCuboidMeshes>,
     pub(super) spawned: HashMap<i32, SpawnedVehicleRig>,
     /// Stock or custom `.md3` vehicle rigs from VFS, keyed by `(def_id, is_axis, destroyed)`.
@@ -380,9 +383,10 @@ impl VehicleVisualAssets {
             ..default()
         });
         self.mat_wreck = materials.add(StandardMaterial {
-            base_color: Color::srgb(0.11, 0.10, 0.10),
-            metallic: 0.15,
-            perceptual_roughness: 0.94,
+            base_color: Color::srgb(0.08, 0.075, 0.075),
+            metallic: 0.12,
+            perceptual_roughness: 0.96,
+            reflectance: 0.06,
             ..default()
         });
         self.mat_dark = materials.add(StandardMaterial {
@@ -409,6 +413,7 @@ impl VehicleVisualAssets {
         self.truck_bed_mesh = meshes.add(Cuboid::new(124.0, 28.0, 82.0));
         let r = TRANSPORT_TRUCK_SPEC.wheel_radius;
         self.truck_wheel_mesh = meshes.add(Cuboid::new(r * 2.0, r * 2.0, 15.0));
+        self.wreck_kit = VehicleWreckKit::build(meshes, materials);
     }
 
     pub(super) fn body_material(&self, team_num: i32, destroyed: bool) -> Handle<StandardMaterial> {
@@ -574,22 +579,43 @@ pub(super) struct VehicleGlbModel {
     pub(super) parts: Vec<GlbRigPart>,
     /// Wheel pivots (Bevy Y-up, model space) indexed by `RigGroup::Wheel { index, .. }`.
     pub(super) wheel_pivots: Vec<GlbWheelPivot>,
-    /// Textured materials bake the intact/wreck look in at load time (instead of the flat
-    /// team/wreck body swap), so the rig must respawn when the vehicle is destroyed.
-    pub(super) respawn_on_damage: bool,
 }
 
-/// Wreck look for a textured vehicle material: scorched, dull and dark.
+/// Wreck look for a textured vehicle material: heavily charred, soot-blackened and matte.
 fn scorch_textured_material(mat: &mut StandardMaterial) {
     let c = mat.base_color.to_linear();
     mat.base_color = Color::linear_rgba(
-        c.red * 0.16 + 0.004,
-        c.green * 0.15 + 0.004,
-        c.blue * 0.14 + 0.004,
+        c.red * 0.13 + 0.004,
+        c.green * 0.115 + 0.003,
+        c.blue * 0.105 + 0.003,
         c.alpha,
     );
     mat.metallic = 0.0;
-    mat.perceptual_roughness = mat.perceptual_roughness.max(0.92);
+    mat.perceptual_roughness = mat.perceptual_roughness.max(0.94);
+    mat.reflectance = mat.reflectance.min(0.08);
+}
+
+/// Clones a Q3 / standard [`ModelMaterial`] and scorches it into charred matte soot for destroyed
+/// `.md3` vehicle wrecks without mutating the intact cached template.
+fn scorch_model_material(mat: &ModelMaterial, ctx: &mut Q3ModelAssetCtx<'_>) -> ModelMaterial {
+    match mat {
+        ModelMaterial::Standard(h) => {
+            if let Some(mut m) = ctx.materials.get(h).cloned() {
+                scorch_textured_material(&mut m);
+                ModelMaterial::Standard(ctx.materials.add(m))
+            } else {
+                mat.clone()
+            }
+        }
+        ModelMaterial::Enhanced(h) => {
+            if let Some(mut m) = ctx.q3_materials.get(h).cloned() {
+                scorch_textured_material(&mut m.base);
+                ModelMaterial::Enhanced(ctx.q3_materials.add(m))
+            } else {
+                mat.clone()
+            }
+        }
+    }
 }
 
 /// Stock texture for a glTF material named with a Q3 shader / texture path (`textures/...`,
@@ -662,13 +688,21 @@ impl StockMd3VehicleModel {
         ctx: &mut Q3ModelAssetCtx<'_>,
     ) -> Option<Self> {
         let hull_md3 = Md3Model::load_from_vfs(vfs, hull_path).ok()?;
-        let hull_parts: Vec<StockSurfacePart> = md3_parts_q3_custom(&hull_md3, 0, None, None, ctx)
+        let raw_hull_parts: Vec<_> = md3_parts_q3_custom(&hull_md3, 0, None, None, ctx);
+        let hull_parts: Vec<StockSurfacePart> = raw_hull_parts
             .into_iter()
-            .map(|(_, mesh, material)| StockSurfacePart {
-                mesh,
-                material,
-                track_anim: None,
-                casts_shadow: true,
+            .map(|(_, mesh, material)| {
+                let material = if destroyed {
+                    scorch_model_material(&material, ctx)
+                } else {
+                    material
+                };
+                StockSurfacePart {
+                    mesh,
+                    material,
+                    track_anim: None,
+                    casts_shadow: true,
+                }
             })
             .collect();
         if hull_parts.is_empty() {
@@ -678,18 +712,22 @@ impl StockMd3VehicleModel {
             .tag("tag_turret", 0)
             .map_or(spec.turret_pivot_local, |t| t.origin);
         let turret_pivot_bevy = et_to_bevy_pos(tag_turret);
-        let turret_md3 = (!destroyed)
-            .then(|| turret_path.and_then(|tp| Md3Model::load_from_vfs(vfs, tp).ok()))
-            .flatten();
-        let turret_parts: Vec<(Handle<Mesh>, ModelMaterial)> = turret_md3
+        let turret_md3 = turret_path.and_then(|tp| Md3Model::load_from_vfs(vfs, tp).ok());
+        let raw_turret_parts: Vec<_> = turret_md3
             .as_ref()
-            .map(|m| {
-                md3_parts_q3_custom(m, 0, None, None, ctx)
-                    .into_iter()
-                    .map(|(_, mesh, mat)| (mesh, mat))
-                    .collect()
-            })
+            .map(|m| md3_parts_q3_custom(m, 0, None, None, ctx))
             .unwrap_or_default();
+        let turret_parts: Vec<(Handle<Mesh>, ModelMaterial)> = raw_turret_parts
+            .into_iter()
+            .map(|(_, mesh, mat)| {
+                let mat = if destroyed {
+                    scorch_model_material(&mat, ctx)
+                } else {
+                    mat
+                };
+                (mesh, mat)
+            })
+            .collect();
         // Top MG nest (`mg42nestbase` + `mg42nest` + `mg42` / `browning`): prefer `tag_player` on
         // the turret when present, else `tag_player` on the hull (casemate tank destroyer like the
         // stock W:ET Jagdpanther whose cupola sits on the roof hatch instead of the front gun
@@ -741,6 +779,7 @@ impl StockMd3VehicleModel {
             mg_gun_parts: mg.gun_parts,
             mg_gun_pivot_bevy: et_to_bevy_pos(mg.gun_tag),
             mg_on_hull,
+            full_turret: !spec_mg_on_hull && spec.turret_slew_deg_per_sec > 0.0,
             wheels: [None, None, None, None],
         })
     }
@@ -784,8 +823,9 @@ impl StockMd3VehicleModel {
         let wheel_fwd = model_material_q3(ctx, WHEEL_SHADER_FWD);
         let wheel_back = model_material_q3(ctx, WHEEL_SHADER_BACK);
 
+        let raw_hull_parts = md3_parts_q3_custom(&hull_md3, 0, None, None, ctx);
         let mut hull_parts = Vec::new();
-        for (surf_idx, mesh, material) in md3_parts_q3_custom(&hull_md3, 0, None, None, ctx) {
+        for (surf_idx, mesh, material) in raw_hull_parts {
             let sname = hull_md3
                 .surfaces
                 .get(surf_idx)
@@ -806,6 +846,11 @@ impl StockMd3VehicleModel {
             } else {
                 None
             };
+            let material = if destroyed {
+                scorch_model_material(&material, ctx)
+            } else {
+                material
+            };
             let casts_shadow = !sname.contains("cogwheels");
             hull_parts.push(StockSurfacePart {
                 mesh,
@@ -818,25 +863,6 @@ impl StockMd3VehicleModel {
             return None;
         }
 
-        // Destroyed Churchill wreck displays the blown-out broken hull without an active turret.
-        if destroyed {
-            tracing::info!(%hull_path, parts = hull_parts.len(), "loaded original W:ET tank wreck");
-            return Some(Self {
-                hull_parts,
-                hull_offset_bevy: et_to_bevy_pos(CHURCHILL_GROUND_OFFSET_ET),
-                turret_parts: Vec::new(),
-                turret_pivot_bevy,
-                mg_base_parts: Vec::new(),
-                mg_base_offset_bevy: Vec3::ZERO,
-                mg_nest_parts: Vec::new(),
-                mg_nest_pivot_bevy: Vec3::ZERO,
-                mg_gun_parts: Vec::new(),
-                mg_gun_pivot_bevy: Vec3::ZERO,
-                mg_on_hull: false,
-                wheels: [None, None, None, None],
-            });
-        }
-
         let turret_path = turret_override.unwrap_or(if is_axis {
             CHURCHILL_TURRET_AXIS
         } else {
@@ -845,19 +871,52 @@ impl StockMd3VehicleModel {
         let turret_md3 = Md3Model::load_from_vfs(vfs, turret_path)
             .or_else(|_| Md3Model::load_from_vfs(vfs, CHURCHILL_TURRET_ALLIES))
             .ok();
+        let raw_turret_parts: Vec<_> = turret_md3
+            .as_ref()
+            .map(|m| md3_parts_q3_custom(m, 0, None, None, ctx))
+            .unwrap_or_default();
+        let turret_parts: Vec<(Handle<Mesh>, ModelMaterial)> = raw_turret_parts
+            .into_iter()
+            .map(|(_, mesh, mat)| {
+                let mat = if destroyed {
+                    scorch_model_material(&mat, ctx)
+                } else {
+                    mat
+                };
+                (mesh, mat)
+            })
+            .collect();
+
+        // Destroyed Churchill wreck displays the scorched broken hull with its charred turret
+        // blown askew off the turret ring (no active MG nest).
+        if destroyed {
+            tracing::info!(
+                %hull_path,
+                parts = hull_parts.len(),
+                turret_surfs = turret_parts.len(),
+                "loaded scorched W:ET tank wreck"
+            );
+            return Some(Self {
+                hull_parts,
+                hull_offset_bevy: et_to_bevy_pos(CHURCHILL_GROUND_OFFSET_ET),
+                turret_parts,
+                turret_pivot_bevy,
+                mg_base_parts: Vec::new(),
+                mg_base_offset_bevy: Vec3::ZERO,
+                mg_nest_parts: Vec::new(),
+                mg_nest_pivot_bevy: Vec3::ZERO,
+                mg_gun_parts: Vec::new(),
+                mg_gun_pivot_bevy: Vec3::ZERO,
+                mg_on_hull: false,
+                full_turret: true,
+                wheels: [None, None, None, None],
+            });
+        }
+
         let tag_player = turret_md3
             .as_ref()
             .and_then(|m| m.tag("tag_player", 0))
             .map_or(CHURCHILL_TAG_PLAYER_FALLBACK, |t| t.origin);
-        let turret_parts: Vec<(Handle<Mesh>, ModelMaterial)> = turret_md3
-            .as_ref()
-            .map(|m| {
-                md3_parts_q3_custom(m, 0, None, None, ctx)
-                    .into_iter()
-                    .map(|(_, mesh, mat)| (mesh, mat))
-                    .collect()
-            })
-            .unwrap_or_default();
 
         // Top-mounted MG nest (`mg42nestbase` + `mg42nest` + `mg42` / `browning`).
         let mg = StockMgNest::load(vfs, is_axis, ctx);
@@ -882,6 +941,7 @@ impl StockMd3VehicleModel {
             mg_gun_parts: mg.gun_parts,
             mg_gun_pivot_bevy: et_to_bevy_pos(mg.gun_tag),
             mg_on_hull: false,
+            full_turret: true,
             wheels: [None, None, None, None],
         })
     }
@@ -928,7 +988,8 @@ impl StockMd3VehicleModel {
         let mut window_parts: Vec<StockSurfacePart> = Vec::new();
         let mut cab_liner_eval: Option<EvaluatedMesh> = None;
 
-        for (surf_idx, mesh, material) in md3_parts_q3_custom(&body_md3, 0, None, None, ctx) {
+        let raw_body_parts = md3_parts_q3_custom(&body_md3, 0, None, None, ctx);
+        for (surf_idx, mesh, material) in raw_body_parts {
             let surf_name = body_md3
                 .surfaces
                 .get(surf_idx)
@@ -950,6 +1011,11 @@ impl StockMd3VehicleModel {
             {
                 cab_liner_eval = super::blitz_cab::build_blitz_cab_liner(&eval);
             }
+            let material = if destroyed {
+                scorch_model_material(&material, ctx)
+            } else {
+                material
+            };
             hull_parts.push(StockSurfacePart {
                 mesh,
                 material,
@@ -980,12 +1046,14 @@ impl StockMd3VehicleModel {
             vfs,
             BLITZ_WHEELS_FRONT_MODEL,
             tag_wfront + BLITZ_CENTER_OFFSET_ET,
+            destroyed,
             ctx,
         );
         let (rl, rr) = load_split_wheel_axle(
             vfs,
             BLITZ_WHEELS_BACK_MODEL,
             tag_wback + BLITZ_CENTER_OFFSET_ET,
+            destroyed,
             ctx,
         );
 
@@ -1006,6 +1074,7 @@ impl StockMd3VehicleModel {
             mg_gun_parts: Vec::new(),
             mg_gun_pivot_bevy: Vec3::ZERO,
             mg_on_hull: false,
+            full_turret: false,
             wheels: [fl, fr, rl, rr],
         })
     }
@@ -1082,6 +1151,7 @@ fn load_split_wheel_axle(
     vfs: &etgold_vfs::Vfs,
     path: &str,
     axle_origin_et: glam::Vec3,
+    destroyed: bool,
     ctx: &mut Q3ModelAssetCtx<'_>,
 ) -> (Option<StockWheelPart>, Option<StockWheelPart>) {
     let Ok(md3) = Md3Model::load_from_vfs(vfs, path) else {
@@ -1099,6 +1169,11 @@ fn load_split_wheel_axle(
         };
         let Some(material) = model_material_q3(ctx, shader) else {
             continue;
+        };
+        let material = if destroyed {
+            scorch_model_material(&material, ctx)
+        } else {
+            material
         };
         let (l_mesh, r_mesh) = split_evaluated_mesh_by_y(&eval);
         if !l_mesh.indices.is_empty() {
@@ -1212,8 +1287,7 @@ impl VehicleGlbModel {
     ) -> Option<Self> {
         let scene = read_glb_scene(vfs, path)?;
         let mut decoded = HashMap::new();
-        let mut respawn_on_damage = false;
-        let mut mats: Vec<(Handle<StandardMaterial>, bool, bool)> =
+        let mut mats: Vec<(Handle<StandardMaterial>, bool, bool, bool)> =
             Vec::with_capacity(scene.materials.len());
         for m in &scene.materials {
             let q3_texture = vehicle_q3_named_texture(m, ctx);
@@ -1234,7 +1308,11 @@ impl VehicleGlbModel {
                     .name
                     .as_deref()
                     .is_some_and(|n| n.ends_with("_armor") || n.ends_with("_body"));
-                mats.push((ctx.materials.add(glb_standard_material(m)), body, false));
+                let mut std_mat = glb_standard_material(m);
+                if destroyed && !body {
+                    scorch_textured_material(&mut std_mat);
+                }
+                mats.push((ctx.materials.add(std_mat), body, false, false));
                 continue;
             }
             let (mut std_mat, has_normal) = build_glb_standard_material(m, |tex_ref, role| {
@@ -1243,13 +1321,11 @@ impl VehicleGlbModel {
             if let Some(texture) = q3_texture {
                 std_mat.base_color_texture = Some(texture);
             }
-            if std_mat.alpha_mode == AlphaMode::Opaque {
-                respawn_on_damage = true;
-                if destroyed {
-                    scorch_textured_material(&mut std_mat);
-                }
+            let is_glass = std_mat.alpha_mode == AlphaMode::Blend;
+            if !is_glass && destroyed {
+                scorch_textured_material(&mut std_mat);
             }
-            mats.push((ctx.materials.add(std_mat), false, has_normal));
+            mats.push((ctx.materials.add(std_mat), false, has_normal, is_glass));
         }
         let default_mat = ctx.materials.add(StandardMaterial::default());
         let mg_on_turret = spec.turret_slew_deg_per_sec > 0.0
@@ -1264,10 +1340,7 @@ impl VehicleGlbModel {
         } else {
             spec.top_mg_pivot_offset
         };
-        let mut model = Self {
-            respawn_on_damage,
-            ..Self::default()
-        };
+        let mut model = Self::default();
         for prim in &scene.primitives {
             let group = classify_glb_node(prim.node_name.as_deref().unwrap_or(""), &def.render);
             let pivot = match group {
@@ -1300,10 +1373,14 @@ impl VehicleGlbModel {
             for p in &mut local.positions {
                 *p -= pivot;
             }
-            let (material, body, has_normal) = prim
+            let (material, body, has_normal, is_glass) = prim
                 .material
                 .and_then(|i| mats.get(i).cloned())
-                .unwrap_or_else(|| (default_mat.clone(), false, false));
+                .unwrap_or_else(|| (default_mat.clone(), false, false, false));
+            // Omit windshields / glass panes on destroyed wrecks so windows read as blown out.
+            if destroyed && is_glass {
+                continue;
+            }
             let mesh = ctx
                 .meshes
                 .add(glb_primitive_to_bevy_mesh_with_tangents(&local, has_normal));

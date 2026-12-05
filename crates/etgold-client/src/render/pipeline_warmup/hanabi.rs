@@ -90,6 +90,8 @@ pub(super) fn spawn_hanabi_warmup_proxies(
             presets.blood_puff_for(quality),
             presets.blood_droplets.clone(),
             presets.gib_burst_for(quality),
+            presets.gib_droplets.clone(),
+            presets.gib_junction_blood_for(quality),
             fx.impact_dust.clone(),
             fx.impact_dirt.clone(),
             fx.impact_wood.clone(),

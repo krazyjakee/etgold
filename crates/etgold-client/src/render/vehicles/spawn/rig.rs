@@ -13,6 +13,7 @@ use super::super::assets::{
     CustomCuboidMeshes, GlbLodBranch, GlbRigLods, RigGroup, SpawnedVehicleRig, SpawnedWheelNode,
     StockMd3VehicleModel, VehicleGlbModel, VehicleVisualAssets,
 };
+use super::super::wreck::{apply_wreck_hull_slump, wreck_turret_transform, wreck_wheel_transform};
 use super::sync::VehicleVisualRoot;
 use crate::render::coords::et_to_bevy_pos;
 
@@ -25,7 +26,6 @@ pub(in crate::render::vehicles) fn spawn_stock_md3_vehicle_rig(
     def_id: VehicleDefId,
     vtype: VehicleType,
     xforms: &VehicleArticulationTransforms,
-    respawn_on_damage: bool,
     respawn_on_team: bool,
 ) -> SpawnedVehicleRig {
     let root = commands
@@ -66,16 +66,17 @@ pub(in crate::render::vehicles) fn spawn_stock_md3_vehicle_rig(
     }
 
     let turret = (!model.turret_parts.is_empty()).then(|| {
+        let turret_tf = if net.destroyed {
+            wreck_turret_transform(net.entity_num, model.turret_pivot_bevy, model.full_turret)
+        } else {
+            Transform {
+                translation: model.turret_pivot_bevy,
+                rotation: xforms.turret_local.rotation,
+                scale: Vec3::ONE,
+            }
+        };
         let turret_ent = commands
-            .spawn((
-                Transform {
-                    translation: model.turret_pivot_bevy,
-                    rotation: xforms.turret_local.rotation,
-                    scale: Vec3::ONE,
-                },
-                Visibility::default(),
-                ChildOf(root),
-            ))
+            .spawn((turret_tf, Visibility::default(), ChildOf(root)))
             .id();
         for (mesh, mat) in &model.turret_parts {
             mat.spawn_child(
@@ -165,25 +166,31 @@ pub(in crate::render::vehicles) fn spawn_stock_md3_vehicle_rig(
     }
 
     let mut wheels = Vec::new();
+    let wheel_count = model.wheels.iter().filter(|w| w.is_some()).count();
     for (i, wheel_def) in model.wheels.iter().enumerate() {
         let Some(wheel) = wheel_def else {
             continue;
         };
         let steerable = i < 2;
-        let wheel_ent = commands
-            .spawn((
-                Transform {
-                    translation: wheel.pivot_bevy,
-                    rotation: if steerable {
-                        xforms.wheel_steer_spin
-                    } else {
-                        xforms.wheel_spin
-                    },
-                    scale: Vec3::ONE,
+        let wheel_tf = if net.destroyed {
+            let Some(tf) = wreck_wheel_transform(net.entity_num, i, wheel_count, wheel.pivot_bevy)
+            else {
+                continue;
+            };
+            tf
+        } else {
+            Transform {
+                translation: wheel.pivot_bevy,
+                rotation: if steerable {
+                    xforms.wheel_steer_spin
+                } else {
+                    xforms.wheel_spin
                 },
-                Visibility::default(),
-                ChildOf(root),
-            ))
+                scale: Vec3::ONE,
+            }
+        };
+        let wheel_ent = commands
+            .spawn((wheel_tf, Visibility::default(), ChildOf(root)))
             .id();
         for (mesh, mat) in &wheel.surfaces {
             mat.spawn_child(
@@ -206,7 +213,6 @@ pub(in crate::render::vehicles) fn spawn_stock_md3_vehicle_rig(
         root,
         def_id,
         is_stock_md3: true,
-        respawn_on_damage,
         respawn_on_team,
         glb_lods: None,
         turret,
@@ -226,6 +232,7 @@ pub(in crate::render::vehicles) fn spawn_stock_md3_vehicle_rig(
 
 /// Spawn one articulated LOD branch (`LOD0` or `LOD1`) of a glTF vehicle model under `root`, so
 /// crossing `lod1_switch_dist` toggles `Visibility` instead of respawning.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_glb_lod_branch(
     commands: &mut Commands,
     body_mat: &Handle<StandardMaterial>,
@@ -233,6 +240,9 @@ pub(super) fn spawn_glb_lod_branch(
     xforms: &VehicleArticulationTransforms,
     root: Entity,
     visible: bool,
+    entity_num: i32,
+    destroyed: bool,
+    full_turret: bool,
 ) -> GlbLodBranch {
     let container = commands
         .spawn((
@@ -247,41 +257,58 @@ pub(super) fn spawn_glb_lod_branch(
         .id();
     let has = |g: RigGroup| model.parts.iter().any(|p| p.group == g);
     let turret = (has(RigGroup::Turret) || has(RigGroup::Barrel)).then(|| {
-        commands
-            .spawn((xforms.turret_local, Visibility::default()))
-            .id()
+        let tf = if destroyed {
+            wreck_turret_transform(entity_num, xforms.turret_local.translation, full_turret)
+        } else {
+            xforms.turret_local
+        };
+        commands.spawn((tf, Visibility::default())).id()
     });
     let barrel = turret.filter(|_| has(RigGroup::Barrel)).map(|_| {
-        commands
-            .spawn((xforms.barrel_local, Visibility::default()))
-            .id()
+        let tf = if destroyed {
+            Transform {
+                rotation: Quat::from_rotation_z((-22.0_f32).to_radians()),
+                ..xforms.barrel_local
+            }
+        } else {
+            xforms.barrel_local
+        };
+        commands.spawn((tf, Visibility::default())).id()
     });
-    let top_mg = has(RigGroup::TopMg).then(|| {
+    let top_mg = (!destroyed && has(RigGroup::TopMg)).then(|| {
         commands
             .spawn((xforms.top_mg_local, Visibility::default()))
             .id()
     });
+    let wheel_count = model
+        .wheel_pivots
+        .iter()
+        .filter(|w| w.pivot_bevy.is_some())
+        .count();
     let mut wheel_slots: Vec<Option<Entity>> = vec![None; model.wheel_pivots.len()];
     let mut wheels = Vec::new();
     for (i, wdef) in model.wheel_pivots.iter().enumerate() {
         let Some(pivot) = wdef.pivot_bevy else {
             continue;
         };
-        let rot = if wdef.steerable {
-            xforms.wheel_steer_spin
+        let tf = if destroyed {
+            let Some(tf) = wreck_wheel_transform(entity_num, i, wheel_count, pivot) else {
+                continue;
+            };
+            tf
         } else {
-            xforms.wheel_spin
+            let rot = if wdef.steerable {
+                xforms.wheel_steer_spin
+            } else {
+                xforms.wheel_spin
+            };
+            Transform {
+                translation: pivot,
+                rotation: rot,
+                scale: Vec3::ONE,
+            }
         };
-        let ent = commands
-            .spawn((
-                Transform {
-                    translation: pivot,
-                    rotation: rot,
-                    scale: Vec3::ONE,
-                },
-                Visibility::default(),
-            ))
-            .id();
+        let ent = commands.spawn((tf, Visibility::default())).id();
         wheel_slots[i] = Some(ent);
         wheels.push(SpawnedWheelNode {
             entity: ent,
@@ -353,10 +380,12 @@ pub(super) fn spawn_glb_vehicle_rig(
     vtype: VehicleType,
     spec: &DynamicVehicleSpec,
     lod: VehicleGlbLod,
-    respawn_on_damage: bool,
     respawn_on_team: bool,
 ) -> SpawnedVehicleRig {
-    let xforms = vehicle_part_transforms_for_spec(net, spec);
+    let mut xforms = vehicle_part_transforms_for_spec(net, spec);
+    if net.destroyed {
+        xforms.hull = apply_wreck_hull_slump(xforms.hull, net.entity_num, spec);
+    }
     let body_mat = assets.body_material(net.team_num, net.destroyed);
     let root = commands
         .spawn((
@@ -371,14 +400,24 @@ pub(super) fn spawn_glb_vehicle_rig(
             },
         ))
         .id();
-    let branch = spawn_glb_lod_branch(commands, &body_mat, model, &xforms, root, true);
+    let full_turret = spec.turret_slew_deg_per_sec > 0.0;
+    let branch = spawn_glb_lod_branch(
+        commands,
+        &body_mat,
+        model,
+        &xforms,
+        root,
+        true,
+        net.entity_num,
+        net.destroyed,
+        full_turret,
+    );
     let mut branches = [None, None];
     branches[GlbRigLods::slot(lod)] = Some(branch);
     SpawnedVehicleRig {
         root,
         def_id,
         is_stock_md3: false,
-        respawn_on_damage,
         respawn_on_team,
         glb_lods: Some(GlbRigLods {
             active: lod,
@@ -449,17 +488,30 @@ pub(in crate::render::vehicles) fn spawn_vehicle_rig(
                 ))
                 .id();
 
+            let turret_tf = if net.destroyed {
+                wreck_turret_transform(net.entity_num, xforms.turret_local.translation, true)
+            } else {
+                xforms.turret_local
+            };
             let turret = commands
                 .spawn((
                     Mesh3d(assets.tank_turret_mesh.clone()),
                     MeshMaterial3d(body_mat),
-                    xforms.turret_local,
+                    turret_tf,
                 ))
                 .id();
             hull_mesh_entities.push(turret);
 
+            let barrel_tf = if net.destroyed {
+                Transform {
+                    rotation: Quat::from_rotation_z((-22.0_f32).to_radians()),
+                    ..xforms.barrel_local
+                }
+            } else {
+                xforms.barrel_local
+            };
             let barrel = commands
-                .spawn((xforms.barrel_local, Visibility::default()))
+                .spawn((barrel_tf, Visibility::default()))
                 .with_children(|parent| {
                     parent.spawn((
                         Mesh3d(assets.tank_barrel_mesh.clone()),
@@ -492,7 +544,6 @@ pub(in crate::render::vehicles) fn spawn_vehicle_rig(
                 root,
                 def_id,
                 is_stock_md3: false,
-                respawn_on_damage: false,
                 respawn_on_team: false,
                 glb_lods: None,
                 turret: Some(turret),
@@ -536,20 +587,28 @@ pub(in crate::render::vehicles) fn spawn_vehicle_rig(
             ];
             let mut wheels = Vec::with_capacity(4);
             let mut children = vec![cab, bed];
-            for (pos, steerable) in wheel_offsets {
+            for (i, (pos, steerable)) in wheel_offsets.into_iter().enumerate() {
+                let wheel_tf = if net.destroyed {
+                    let Some(tf) = wreck_wheel_transform(net.entity_num, i, 4, pos) else {
+                        continue;
+                    };
+                    tf
+                } else {
+                    Transform {
+                        translation: pos,
+                        rotation: if steerable {
+                            xforms.wheel_steer_spin
+                        } else {
+                            xforms.wheel_spin
+                        },
+                        scale: Vec3::ONE,
+                    }
+                };
                 let w = commands
                     .spawn((
                         Mesh3d(assets.truck_wheel_mesh.clone()),
                         MeshMaterial3d(assets.mat_dark.clone()),
-                        Transform {
-                            translation: pos,
-                            rotation: if steerable {
-                                xforms.wheel_steer_spin
-                            } else {
-                                xforms.wheel_spin
-                            },
-                            scale: Vec3::ONE,
-                        },
+                        wheel_tf,
                     ))
                     .id();
                 wheels.push(SpawnedWheelNode {
@@ -567,7 +626,6 @@ pub(in crate::render::vehicles) fn spawn_vehicle_rig(
                 root,
                 def_id,
                 is_stock_md3: false,
-                respawn_on_damage: false,
                 respawn_on_team: false,
                 glb_lods: None,
                 turret: None,
@@ -627,11 +685,20 @@ pub(super) fn spawn_custom_vehicle_rig(
     commands.entity(root).add_child(hull_body);
 
     let turret = cuboid.turret.as_ref().map(|t_mesh| {
+        let tf = if net.destroyed {
+            wreck_turret_transform(
+                net.entity_num,
+                xforms.turret_local.translation,
+                spec.turret_slew_deg_per_sec > 0.0,
+            )
+        } else {
+            xforms.turret_local
+        };
         let ent = commands
             .spawn((
                 Mesh3d(t_mesh.clone()),
                 MeshMaterial3d(body_mat.clone()),
-                xforms.turret_local,
+                tf,
             ))
             .id();
         hull_mesh_entities.push(ent);
@@ -640,8 +707,16 @@ pub(super) fn spawn_custom_vehicle_rig(
     });
     let barrel = turret.zip(cuboid.barrel.as_ref()).map(|(t_ent, b_mesh)| {
         let half_len = (spec.cannon_muzzle_offset.x.abs() * 0.5).clamp(18.0, 70.0);
+        let barrel_tf = if net.destroyed {
+            Transform {
+                rotation: Quat::from_rotation_z((-22.0_f32).to_radians()),
+                ..xforms.barrel_local
+            }
+        } else {
+            xforms.barrel_local
+        };
         let ent = commands
-            .spawn((xforms.barrel_local, Visibility::default()))
+            .spawn((barrel_tf, Visibility::default()))
             .with_children(|parent| {
                 parent.spawn((
                     Mesh3d(b_mesh.clone()),
@@ -684,22 +759,31 @@ pub(super) fn spawn_custom_vehicle_rig(
     let mut wheels = Vec::new();
     if !spec.tracked {
         let r = spec.wheel_radius.clamp(6.0, 48.0);
-        for probe in &spec.suspension_probes {
+        let wheel_count = spec.suspension_probes.len();
+        for (i, probe) in spec.suspension_probes.iter().enumerate() {
             let steerable = probe.x > 0.0 && spec.max_steer_angle_deg > 0.0;
             let pos = et_to_bevy_pos(glam::Vec3::new(probe.x, probe.y, r));
+            let wheel_tf = if net.destroyed {
+                let Some(tf) = wreck_wheel_transform(net.entity_num, i, wheel_count, pos) else {
+                    continue;
+                };
+                tf
+            } else {
+                Transform {
+                    translation: pos,
+                    rotation: if steerable {
+                        xforms.wheel_steer_spin
+                    } else {
+                        xforms.wheel_spin
+                    },
+                    scale: Vec3::ONE,
+                }
+            };
             let w = commands
                 .spawn((
                     Mesh3d(cuboid.wheel.clone()),
                     MeshMaterial3d(assets.mat_dark.clone()),
-                    Transform {
-                        translation: pos,
-                        rotation: if steerable {
-                            xforms.wheel_steer_spin
-                        } else {
-                            xforms.wheel_spin
-                        },
-                        scale: Vec3::ONE,
-                    },
+                    wheel_tf,
                 ))
                 .id();
             commands.entity(root).add_child(w);
@@ -715,7 +799,6 @@ pub(super) fn spawn_custom_vehicle_rig(
         root,
         def_id,
         is_stock_md3: false,
-        respawn_on_damage: false,
         respawn_on_team: false,
         glb_lods: None,
         turret,

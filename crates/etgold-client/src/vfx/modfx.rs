@@ -324,7 +324,8 @@ fn occurrence_stack(event: &SpawnVfxEvent) -> Option<StackOccurrence> {
             dir: Vec3::Y,
             power: 1.2,
         },
-        SpawnVfxEvent::BloodPuff { pos, normal, scale } => StackOccurrence {
+        SpawnVfxEvent::BloodPuff { pos, normal, scale }
+        | SpawnVfxEvent::GibBloodCloud { pos, normal, scale } => StackOccurrence {
             event: EtgfxEvent::Blood,
             filter: None,
             pos: *pos,
@@ -359,7 +360,9 @@ pub fn occurrence_of(event: &SpawnVfxEvent) -> Option<EventOccurrence> {
 #[must_use]
 pub fn stock_of(event: &SpawnVfxEvent) -> Option<(StockEffect, Vec3)> {
     Some(match event {
-        SpawnVfxEvent::BloodPuff { pos, .. } => (StockEffect::Blood, *pos),
+        SpawnVfxEvent::BloodPuff { pos, .. } | SpawnVfxEvent::GibBloodCloud { pos, .. } => {
+            (StockEffect::Blood, *pos)
+        }
         SpawnVfxEvent::GibBurst { pos, .. } => (StockEffect::Gibs, *pos),
         SpawnVfxEvent::PlayerGibs { chunks, .. } => (StockEffect::Gibs, chunks.first()?.pos),
         SpawnVfxEvent::Explosion { pos, .. } => (StockEffect::Explosion, *pos),
