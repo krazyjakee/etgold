@@ -1,5 +1,6 @@
 //! Shared render-pipeline readiness tracking and warmup asset/state caches.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -10,7 +11,9 @@ use bevy::render::render_resource::{
     Extent3d, PipelineCache, TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
     TextureViewDimension,
 };
+use bevy_hanabi::EffectAsset;
 
+use crate::render::material::Q3EnhancedMaterial;
 use crate::render::presets::VisualPreset;
 use crate::render::visual_lab::{ATTRIBUTE_FOLIAGE_SWAY_WEIGHT, IBL_CUBEMAP_FACE_SIZE};
 use crate::vfx::particles::VfxQuality;
@@ -23,13 +26,53 @@ pub(super) const MAX_WARMUP_PROXY_FRAMES: u32 = 300;
 /// trust [`RenderPipelinesReady::is_ready`] (ensures extraction + queueing ran at least once).
 pub(super) const MIN_RENDER_FRAMES_BEFORE_CLEANUP: u64 = 2;
 
+/// Number of front-end startup warmup items spawned per batch so cold shader caches (especially
+/// Metal's serial `MTLCompilerConnectionQueue`) never stall the UI event loop across frames.
+pub(super) const STARTUP_WARMUP_ITEMS_PER_BATCH: usize = 1;
+
+/// Minimum completed render frames between staggered front-end startup warmup batches so the
+/// main window always pumps interactive UI frames between shader compilations.
+pub(super) const STARTUP_WARMUP_COOLDOWN_RENDER_FRAMES: u64 = 2;
+
+/// Per-batch safety cap (in main frames) before advancing the staggered startup warmup queue even
+/// if an unrelated dynamic pipeline keeps `PipelineCache` busy.
+pub(super) const MAX_STARTUP_BATCH_AGE_FRAMES: u32 = 120;
+
+/// One canonical `Q3EnhancedMaterial` permutation scheduled for warmup.
+pub(super) struct CanonicalQ3Spec {
+    pub(super) has_uv1: bool,
+    pub(super) has_color: bool,
+    pub(super) has_tangent: bool,
+    pub(super) has_sway: bool,
+    pub(super) has_lightmap: bool,
+    pub(super) casts_shadows: bool,
+    pub(super) material: Q3EnhancedMaterial,
+}
+
+/// Single unit of work drained incrementally during front-end startup warmup (or drained all at
+/// once when a background map load begins).
+pub(super) enum StartupWarmupItem {
+    /// One canonical `Q3EnhancedMaterial` world/model permutation.
+    Q3(Box<CanonicalQ3Spec>),
+    /// `SkyMaterial` proxy.
+    Sky,
+    /// `LightBeamMaterial` proxy (`ET Gold` preset).
+    LightBeam,
+    /// Merged depth-only sun shadow-caster proxy.
+    ShadowCaster,
+    /// One dormant `bevy_hanabi` combat particle effect.
+    Hanabi(Handle<EffectAsset>),
+    /// Zero-strength `UnderwaterLensRipple` post-process warmup pass.
+    UnderwaterRipple,
+}
+
 /// Shared readiness state published by the render world's [`PipelineCache`].
 ///
 /// Defaults to ready (`true`) in headless / test worlds without a `RenderApp`.
 #[derive(Resource, Clone, Debug)]
 pub struct RenderPipelinesReady {
     pub(super) frames_rendered: Arc<AtomicU64>,
-    waiting: Arc<AtomicU32>,
+    pub(super) waiting: Arc<AtomicU32>,
 }
 
 impl Default for RenderPipelinesReady {
@@ -118,6 +161,20 @@ pub struct PipelineWarmupState {
     pub(super) startup_waiting_ibl: bool,
     /// `true` while front-end startup warmup proxies are alive behind the menu.
     pub(super) startup_active: bool,
+    /// Visual preset currently being warmed by staggered front-end startup warmup.
+    pub(super) startup_active_preset: Option<VisualPreset>,
+    /// Remaining staggered front-end startup warmup items waiting to be spawned one batch at a
+    /// time (or drained immediately if a map load begins).
+    pub(super) startup_queue: VecDeque<StartupWarmupItem>,
+    /// `RenderPipelinesReady::frames_rendered()` when the latest staggered startup batch spawned.
+    pub(super) startup_batch_render_frame: u64,
+    /// Main-world frames elapsed since the latest staggered startup batch spawned.
+    pub(super) startup_batch_age_frames: u32,
+    /// Combat Hanabi warmup key to mark complete once all queued startup Hanabi items have
+    /// spawned.
+    pub(super) startup_pending_hanabi_key: Option<(VfxQuality, bool)>,
+    /// Number of queued `StartupWarmupItem::Hanabi` items still waiting to spawn.
+    pub(super) startup_hanabi_remaining: usize,
     /// Completed render frames observed while startup warmup had an active primary `Camera3d`.
     pub(super) startup_active_3d_frames: u32,
     /// Last `RenderPipelinesReady::frames_rendered()` observed during startup warmup.
@@ -144,6 +201,26 @@ impl PipelineWarmupState {
     #[must_use]
     pub const fn is_startup_warming(&self) -> bool {
         self.startup_active || self.startup_waiting_ibl
+    }
+
+    /// `true` when no staggered front-end startup warmup items remain queued.
+    #[must_use]
+    pub(super) fn startup_queue_empty(&self) -> bool {
+        self.startup_queue.is_empty()
+    }
+
+    /// Clears all in-progress front-end startup warmup bookkeeping and queued items.
+    pub(super) fn reset_startup_warmup(&mut self) {
+        self.startup_active = false;
+        self.startup_active_preset = None;
+        self.startup_waiting_ibl = false;
+        self.startup_queue.clear();
+        self.startup_batch_render_frame = 0;
+        self.startup_batch_age_frames = 0;
+        self.startup_pending_hanabi_key = None;
+        self.startup_hanabi_remaining = 0;
+        self.startup_active_3d_frames = 0;
+        self.startup_age_frames = 0;
     }
 
     /// `true` while Phase-2 map-wide pipeline warmup proxies are compiling, or when a newly

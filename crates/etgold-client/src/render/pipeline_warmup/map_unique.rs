@@ -171,13 +171,15 @@ fn handle_no_map_warmup(
 ) {
     if state.startup_active {
         let has_active_3d_camera = cameras.primary.iter().any(|(_, cam, _)| cam.is_active);
-        if should_retire_warmup_proxies(
-            has_active_3d_camera,
-            pipelines_ready,
-            &mut state.startup_age_frames,
-            &mut state.startup_active_3d_frames,
-            &mut state.startup_last_counted_render_frame,
-        ) {
+        if state.startup_queue_empty()
+            && should_retire_warmup_proxies(
+                has_active_3d_camera,
+                pipelines_ready,
+                &mut state.startup_age_frames,
+                &mut state.startup_active_3d_frames,
+                &mut state.startup_last_counted_render_frame,
+            )
+        {
             for entity in existing_proxies {
                 commands.entity(entity).try_despawn();
             }
@@ -186,12 +188,12 @@ fn handle_no_map_warmup(
                     .entity(cam)
                     .remove::<(WarmupPlaceholderIbl, EnvironmentMapLight)>();
             }
-            state.startup_active = false;
-            state.startup_waiting_ibl = false;
+            let frames = state.startup_active_3d_frames;
+            state.reset_startup_warmup();
             state.canonical_active = false;
             state.startup_done_preset = settings.map(|s| s.preset).or(Some(VisualPreset::EtGold));
             tracing::debug!(
-                frames = state.startup_active_3d_frames,
+                frames,
                 "completed front-end startup shader pipeline warmup"
             );
         }
@@ -359,8 +361,7 @@ pub fn spawn_map_pipeline_warmup_system(
     if bsp_ptr.is_some() && bsp_ptr != state.last_bsp_ptr {
         state.last_bsp_ptr = bsp_ptr;
         state.canonical_active = false;
-        state.startup_active = false;
-        state.startup_waiting_ibl = false;
+        state.reset_startup_warmup();
         if let Some(settings) = post_pass.settings.as_deref() {
             state.startup_done_preset = Some(settings.preset);
         }
