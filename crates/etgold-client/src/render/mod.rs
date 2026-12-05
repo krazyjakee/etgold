@@ -35,6 +35,7 @@ pub mod overhead;
 pub mod pipeline_warmup;
 pub mod presets;
 pub mod ragdoll;
+pub mod render_scale;
 pub mod shader_reload;
 pub mod shader_remap;
 pub mod sky;
@@ -246,6 +247,7 @@ impl Plugin for EtRenderPlugin {
             .init_resource::<RenderCvarState>()
             .init_resource::<ShaderRemapState>()
             .init_resource::<GlobalFogState>()
+            .init_resource::<render_scale::WorldRenderScaleState>()
             .init_resource::<MapCollision>()
             .init_resource::<EgwWorldRenderState>()
             .init_resource::<EgwWaterState>()
@@ -442,6 +444,9 @@ impl Plugin for EtRenderPlugin {
                         .after(fog::sync_global_fog_system)
                         .before(occlusion::update_world_view_occlusion_system),
                     sky::update_sky_system.after(sky::update_sky_portal_camera_system),
+                    render_scale::sync_world_render_scale_system
+                        .after(occlusion::update_world_view_occlusion_system)
+                        .before(occlusion::sync_classic_sdr_ui_camera_system),
                 )
                     .after(crate::bridge::world::sync_live_camera_system)
                     .after(crate::bridge::offline::offline_pmove_system)

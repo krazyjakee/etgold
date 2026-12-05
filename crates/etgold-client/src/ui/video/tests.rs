@@ -202,7 +202,7 @@ fn unconfirmed_change_reverts_after_timeout() {
 }
 
 #[test]
-fn r_scale_updates_window_scale_factor_and_emits_vid_restart_event() {
+fn r_scale_preserves_native_window_dpi_and_emits_vid_restart_event() {
     assert_eq!(scale_factor_override_for(1.0, 1.0), None);
     assert_eq!(scale_factor_override_for(2.0, 1.5), Some(3.0));
     assert_eq!(scale_factor_override_for(1.0, 0.5), Some(0.5));
@@ -244,10 +244,10 @@ fn r_scale_updates_window_scale_factor_and_emits_vid_restart_event() {
     app.update();
 
     let window = app.world().get::<Window>(win).unwrap();
-    assert_eq!(window.resolution.scale_factor_override(), Some(1.5));
+    assert_eq!(window.resolution.scale_factor_override(), None);
     assert_eq!(app.world().resource::<RestartCount>().0, 1);
 
-    // Resetting r_scale back to 1.0 clears the override.
+    // Resetting r_scale back to 1.0 keeps native DPI and still emits VidRestartEvent.
     app.world_mut()
         .resource_mut::<CvarStore>()
         .0
@@ -277,7 +277,7 @@ fn reapplying_unchanged_settings_leaves_the_window_untouched() {
     let mut app = App::new();
     let mut store = CvarStore::default();
     register_video_cvars(&mut store.0);
-    store.0.set("r_scale", "1.5").unwrap();
+    store.0.set("r_mode", "6").unwrap();
     app.insert_resource(store)
         .insert_resource(VideoState {
             startup_done: true,
@@ -297,7 +297,6 @@ fn reapplying_unchanged_settings_leaves_the_window_untouched() {
         .id();
     app.update();
     let applied = app.world().get::<Window>(win).unwrap().clone();
-    assert_eq!(applied.resolution.scale_factor_override(), Some(1.5));
 
     // `vid_restart` with the same cvars must not write a single window field.
     app.world_mut().resource_mut::<WindowChanges>().0 = 0;
@@ -312,11 +311,11 @@ fn reapplying_unchanged_settings_leaves_the_window_untouched() {
     assert_eq!(window.position, applied.position);
     assert_eq!(window.resolution, applied.resolution);
 
-    // A real change is still applied.
+    // A real display-mode change is still applied.
     app.world_mut()
         .resource_mut::<CvarStore>()
         .0
-        .set("r_scale", "1")
+        .set("r_mode", "4")
         .unwrap();
     app.world_mut()
         .resource_mut::<VideoState>()
@@ -324,7 +323,7 @@ fn reapplying_unchanged_settings_leaves_the_window_untouched() {
     app.update();
     assert_eq!(app.world().resource::<WindowChanges>().0, 1);
     let window = app.world().get::<Window>(win).unwrap();
-    assert_eq!(window.resolution.scale_factor_override(), None);
+    assert_eq!((window.physical_width(), window.physical_height()), (800, 600));
 }
 
 #[test]

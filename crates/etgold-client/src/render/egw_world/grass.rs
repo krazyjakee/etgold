@@ -31,6 +31,7 @@ use mesh::{PreparedGrassLayer, SubcellSample, build_chunk_layer_mesh, sample_chu
 use super::{EgwWorldEntity, materials::load_egw_rgba_image};
 use crate::hardware_profile::{HardwareProfileState, HardwareTier};
 use crate::render::coords::{bevy_to_et_pos, et_to_bevy_pos};
+use crate::render::presets::{RenderSettings, VisualPreset};
 use crate::render::visual_lab::foliage_sway_vector;
 use crate::vfx::WeatherConfig;
 
@@ -134,12 +135,16 @@ fn tier_distance_scale(tier: Option<HardwareTier>) -> (f32, f32) {
 }
 
 /// Streams chunked GPU grass meshes around the active world camera on `.egw` maps.
+///
+/// Automatically disabled in [`VisualPreset::Classic`] so Classic mode stays on its lightweight
+/// SDR fast path without grass chunk draw calls or alpha-tested overdraw.
 #[allow(clippy::too_many_arguments)]
 pub fn update_egw_grass_system(
     mut commands: Commands,
     loaded: Res<crate::render::LoadedMapAssets>,
     vfs_res: Option<Res<crate::render::MapVfsResource>>,
     hw_profile: Option<Res<HardwareProfileState>>,
+    render_settings: Option<Res<RenderSettings>>,
     weather: Option<Res<WeatherConfig>>,
     mut grass: ResMut<EgwGrassState>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -155,10 +160,13 @@ pub fn update_egw_grass_system(
     >,
 ) {
     let tier = hw_profile.as_deref().map(|hp| hp.recommendation.tier);
+    let classic = render_settings
+        .as_deref()
+        .is_some_and(|s| s.preset == VisualPreset::Classic);
     let env_val = EGW_GRASS_ENV_VALUE
         .get_or_init(|| std::env::var(EGW_GRASS_ENV).ok())
         .as_deref();
-    let enabled = grass_enabled(tier, env_val);
+    let enabled = !classic && grass_enabled(tier, env_val);
 
     let Some(egw) = loaded.egw.as_ref() else {
         if grass.world_key.is_some() {

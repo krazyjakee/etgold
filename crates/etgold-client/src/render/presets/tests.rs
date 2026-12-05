@@ -541,7 +541,7 @@ fn steady_state_and_unrelated_cvars_leave_cameras_and_lights_untouched() {
 }
 
 #[test]
-fn sync_render_scale_updates_settings_and_primary_window() {
+fn sync_render_scale_updates_settings_without_overriding_window_dpi() {
     let mut app = App::new();
     let mut store = CvarStore::default();
     crate::ui::video::register_video_cvars(&mut store.0);
@@ -577,7 +577,7 @@ fn sync_render_scale_updates_settings_and_primary_window() {
             .unwrap()
             .resolution
             .scale_factor_override(),
-        Some(0.75)
+        None
     );
 }
 

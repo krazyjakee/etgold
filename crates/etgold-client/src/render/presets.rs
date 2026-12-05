@@ -473,9 +473,12 @@ impl RenderSettings {
         tier: crate::hardware_profile::HardwareTier,
     ) -> NativeTierSettings {
         let mut settings = NativeTierSettings::for_tier(tier);
-        settings.egw = settings
-            .egw
-            .with_lod_distance_scale(self.lod_distance_scale);
+        let lod_scale = if self.preset == VisualPreset::Classic {
+            self.lod_distance_scale * 0.75
+        } else {
+            self.lod_distance_scale
+        };
+        settings.egw = settings.egw.with_lod_distance_scale(lod_scale);
         if self.preset == VisualPreset::Classic {
             settings.max_smooth_anim_characters = settings.max_smooth_anim_characters.min(8);
         }

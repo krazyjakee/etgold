@@ -7,7 +7,9 @@
 //! tier, when [`EgwTerrainMaterialPlugin`] is not installed (headless tests), when a tile has no
 //! splat map or no layer texture, or when `ETGOLD_EGW_TERRAIN_SHADER=0` is set.
 
-use bevy::asset::{RenderAssetUsages, uuid_handle};
+use std::collections::HashMap;
+
+use bevy::asset::{AssetId, RenderAssetUsages, uuid_handle};
 use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
@@ -17,6 +19,7 @@ use bevy::render::render_resource::{
 use bevy::shader::ShaderRef;
 
 use crate::hardware_profile::HardwareTier;
+use crate::render::presets::{RenderSettings, VisualPreset};
 use crate::render::shader_reload::{ShaderKind, register_embedded_shader};
 
 /// Stable handle of the embedded `egw_terrain.wgsl` shader.
@@ -188,6 +191,68 @@ pub fn register_egw_terrain_shader(app: &mut App) {
     );
 }
 
+/// Tracks each [`EgwTerrainMaterial`]'s authored per-layer PBR map bitmask (`info.w`) so
+/// switching to [`VisualPreset::Classic`] skips per-layer normal/ORM sampling live without
+/// recompiling terrain pipelines, and switching back to [`VisualPreset::EtGold`] restores it.
+#[derive(Default)]
+struct EgwTerrainPresetSyncState {
+    last_classic: Option<bool>,
+    saved_pbr_flags: HashMap<AssetId<EgwTerrainMaterial>, f32>,
+    scratch_ids: Vec<AssetId<EgwTerrainMaterial>>,
+}
+
+fn sync_egw_terrain_preset_system(
+    settings: Option<Res<RenderSettings>>,
+    mut materials: Option<ResMut<Assets<EgwTerrainMaterial>>>,
+    mut events: MessageReader<AssetEvent<EgwTerrainMaterial>>,
+    mut state: Local<EgwTerrainPresetSyncState>,
+) {
+    let (Some(settings), Some(materials)) = (settings.as_deref(), materials.as_deref_mut()) else {
+        return;
+    };
+    let classic = settings.preset == VisualPreset::Classic;
+    let preset_changed = state.last_classic != Some(classic);
+
+    state.scratch_ids.clear();
+    let mut any_removed = false;
+    for ev in events.read() {
+        match ev {
+            AssetEvent::Added { id } => state.scratch_ids.push(*id),
+            AssetEvent::Removed { id } => {
+                state.saved_pbr_flags.remove(id);
+                any_removed = true;
+            }
+            _ => {}
+        }
+    }
+    if !preset_changed && state.scratch_ids.is_empty() && !any_removed {
+        return;
+    }
+    state.last_classic = Some(classic);
+
+    if preset_changed {
+        state.scratch_ids.clear();
+        state.scratch_ids.extend(materials.iter().map(|(id, _)| id));
+        state
+            .saved_pbr_flags
+            .retain(|id, _| materials.contains(*id));
+    }
+
+    let state = &mut *state;
+    for id in state.scratch_ids.drain(..) {
+        let Some(current_w) = materials.get(id).map(|m| m.extension.params.info.w) else {
+            continue;
+        };
+        let saved = *state.saved_pbr_flags.entry(id).or_insert(current_w);
+        let desired = if classic { 0.0 } else { saved };
+        if (current_w - desired).abs() > 1e-4
+            && let Some(mut mat) = materials.get_mut(id)
+        {
+            mat.extension.params.info.w = desired;
+        }
+    }
+}
+
 /// Registers the terrain splat shader and [`EgwTerrainMaterial`]'s render pipeline.
 #[derive(Debug, Default)]
 pub struct EgwTerrainMaterialPlugin;
@@ -195,7 +260,8 @@ pub struct EgwTerrainMaterialPlugin;
 impl Plugin for EgwTerrainMaterialPlugin {
     fn build(&self, app: &mut App) {
         register_egw_terrain_shader(app);
-        app.add_plugins(MaterialPlugin::<EgwTerrainMaterial>::default());
+        app.add_plugins(MaterialPlugin::<EgwTerrainMaterial>::default())
+            .add_systems(Update, sync_egw_terrain_preset_system);
     }
 }
 
