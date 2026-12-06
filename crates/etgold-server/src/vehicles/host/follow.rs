@@ -1,5 +1,4 @@
-//! Spectator and limbo follow-cam (`native-host.md` C.5 #79 / E #35 #36, `native-client.md`
-//! S2 S3 S5 I11, #188):
+//! Spectator and limbo follow-cam:
 //!
 //! * g_cmds.c:`Cmd_Follow_f` (`follow <slot|name|axis|allies>`), `Cmd_FollowCycle_f`
 //!   (`follownext` / `followprev`, attack while following) and `StopFollowing`.
@@ -31,7 +30,6 @@ use crate::interest::EntityTeam;
 use crate::vehicles::player::{NativePlayer, compute_delta_angles};
 use crate::vehicles::ray_aabb_distance;
 
-/// `VIEWLOCK_NONE`.
 const VIEWLOCK_NONE: i32 = 0;
 /// `VIEWLOCK_MEDIC`: look at the nearest medic.
 const VIEWLOCK_MEDIC: i32 = 7;
@@ -46,17 +44,11 @@ const MEDIC_SWITCH_HYSTERESIS: f32 = 96.0;
 /// Grace window (ms) to hold an existing medic lock across brief LOS occlusions (terrain crests,
 /// trees, fences, crouching) before releasing back to `STAT_DEAD_YAW`.
 const MEDIC_LOS_GRACE_MS: i32 = 600;
-/// `EF_READY`.
 const EF_READY: i32 = 0x0000_0008;
-/// `EF_VOTED`.
 const EF_VOTED: i32 = 0x0000_4000;
-/// `PERS_SCORE`.
 const PERS_SCORE: usize = 0;
-/// `PERS_RESPAWNS_LEFT`.
 const PERS_RESPAWNS_LEFT: usize = 7;
-/// `PERS_RESPAWNS_PENALTY`.
 const PERS_RESPAWNS_PENALTY: usize = 8;
-/// `MAX_TRACE`.
 const MAX_TRACE: f32 = 8_192.0;
 /// `G_SpectatorAttackFollow` starts the trace this far ahead of the spectator.
 const ATTACK_FOLLOW_START: f32 = 75.0;

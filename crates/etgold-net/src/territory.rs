@@ -70,6 +70,11 @@ pub const REGION_FLAG_ATTACKABLE_ALLIES: u8 = 1 << 7;
 /// small-population layout (`min_players`). Older servers omit the field, which decodes as active.
 pub const REGION_EXT_FLAG_INACTIVE: u8 = 1 << 0;
 
+/// Spawn ID offset reserved for engineer-constructed territory forward spawns (`65..=128`).
+pub const TERRITORY_FORWARD_SPAWN_ID_BASE: u8 = 65;
+/// Spawn ID offset reserved for territory fireteam squad rally points (`129..=192`).
+pub const TERRITORY_RALLY_SPAWN_ID_BASE: u8 = 129;
+
 /// Maximum expanded fireteams per team in Native 128-player mode (`16` Axis + `16` Allies).
 pub const MAX_NATIVE_FIRETEAMS_PER_TEAM: usize = 16;
 /// Maximum players per expanded fireteam (`16 * 8 = 128`).

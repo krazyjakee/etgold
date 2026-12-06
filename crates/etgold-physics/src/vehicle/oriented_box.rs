@@ -243,19 +243,6 @@ impl OrientedBox {
     }
 }
 
-/// Tight world-space AABB `(mins, maxs)` of local bounds `[mins, maxs]` placed at `origin` and
-/// rotated by `angles_deg`. Non-finite input collapses to `(origin, origin)`.
-#[must_use]
-pub fn oriented_box_world_bounds(
-    origin: Vec3,
-    angles_deg: Vec3,
-    mins: Vec3,
-    maxs: Vec3,
-) -> (Vec3, Vec3) {
-    OrientedBox::new(origin, angles_deg, mins, maxs)
-        .map_or((origin, origin), |obb| obb.world_bounds())
-}
-
 /// `true` when `point` lies inside local bounds `[mins, maxs]` placed at `origin` and rotated by
 /// `angles_deg`.
 #[must_use]

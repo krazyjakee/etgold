@@ -4,7 +4,10 @@ use bevy::prelude::Image;
 use bevy::render::render_resource::TextureFormat;
 
 use super::dds::bc_block_bytes;
-use super::mips::{fallback_1x1_image, format_bytes_per_pixel, mip_chain_total_bytes_bpp};
+use super::mips::{
+    clamped_rgba_border_kind, enforce_clamped_rgba_border, fallback_1x1_image,
+    format_bytes_per_pixel, mip_chain_total_bytes_bpp,
+};
 use super::{
     MAX_TEXTURE_DIM, MAX_TEXTURE_VRAM_BUDGET_MB, MIN_TEXTURE_VRAM_BUDGET_MB, MipFilterMode,
     NormalMipLengths, build_normal_texture_image_from_raw, build_orm_texture_image_from_raw,
@@ -152,61 +155,6 @@ pub const fn mip_dimensions_at_skip(width: u32, height: u32, skip_levels: u32) -
     (if sw == 0 { 1 } else { sw }, if sh == 0 { 1 } else { sh })
 }
 
-fn clamped_rgba_border_kind_direct(src: &[u8], w: usize, h: usize) -> (bool, bool) {
-    if w < 4 || h < 4 || src.len() < w.saturating_mul(h).saturating_mul(4) {
-        return (false, false);
-    }
-    let mut all_transparent = true;
-    let mut all_black = true;
-    let mut check = |x: usize, y: usize| {
-        let i = (y * w + x) * 4;
-        if src[i + 3] > 1 {
-            all_transparent = false;
-        }
-        if src[i] > 1 || src[i + 1] > 1 || src[i + 2] > 1 {
-            all_black = false;
-        }
-    };
-    for x in 0..w {
-        check(x, 0);
-        check(x, h - 1);
-    }
-    for y in 1..h - 1 {
-        check(0, y);
-        check(w - 1, y);
-    }
-    (all_transparent, all_black)
-}
-
-fn enforce_clamped_rgba_border_direct(
-    dst: &mut [u8],
-    w: usize,
-    h: usize,
-    border_transparent: bool,
-    border_black: bool,
-) {
-    if (!border_transparent && !border_black) || w < 3 || h < 3 || dst.len() < w * h * 4 {
-        return;
-    }
-    let mut clear = |x: usize, y: usize| {
-        let i = (y * w + x) * 4;
-        dst[i] = 0;
-        dst[i + 1] = 0;
-        dst[i + 2] = 0;
-        if border_transparent {
-            dst[i + 3] = 0;
-        }
-    };
-    for x in 0..w {
-        clear(x, 0);
-        clear(x, h - 1);
-    }
-    for y in 1..h - 1 {
-        clear(0, y);
-        clear(w - 1, y);
-    }
-}
-
 /// Downsamples `rgba` directly by `skip_levels` into a single level-0 buffer pre-sized for the
 /// remaining mip chain (`skip_levels..1×1`), avoiding allocating or filtering discarded mips
 /// `0..skip_levels-1`.
@@ -224,7 +172,7 @@ fn downsample_rgba_direct(
     let (w_u, h_u, sw_u, sh_u) = (w as usize, h as usize, sw as usize, sh as usize);
     let raw = rgba.as_raw();
     let (border_transparent, border_black) = if clamped {
-        clamped_rgba_border_kind_direct(raw, w_u, h_u)
+        clamped_rgba_border_kind(raw, w_u, h_u)
     } else {
         (false, false)
     };
@@ -303,7 +251,7 @@ fn downsample_rgba_direct(
     }
 
     if clamped {
-        enforce_clamped_rgba_border_direct(&mut out, sw_u, sh_u, border_transparent, border_black);
+        enforce_clamped_rgba_border(&mut out, sw_u, sh_u, border_transparent, border_black);
     }
     (sw, sh, out)
 }

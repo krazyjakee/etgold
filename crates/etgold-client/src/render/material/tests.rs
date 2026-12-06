@@ -853,7 +853,7 @@ struct LightmapDebugChurn {
 
 #[test]
 fn lightmap_debug_ignores_animated_material_writes_and_strips_new_materials() {
-    // #218: animated materials mutate `Assets` every frame; lightmap-only mode must only
+    // animated materials mutate `Assets` every frame; lightmap-only mode must only
     // react to new materials, not re-run its sweep every other frame.
     let lib = library(TERRAIN_SCRIPT);
     let terrain = lib.get("textures/mp_siwa/lmterrain_0to1").expect("terrain");
@@ -1406,7 +1406,7 @@ fn model_material_cache_shares_templates_variants_and_placeholder() {
         Color::WHITE
     );
 
-    // Directional (Visual Lab #189) keys are deterministic and enable the shading flag.
+    // Directional (Visual Lab) keys are deterministic and enable the shading flag.
     let dir_key = LightgridVariantKey::directional(
         Vec3::new(0.2, 0.25, 0.3),
         Vec3::new(0.9, 0.8, 0.6),
@@ -1736,7 +1736,7 @@ fn fog_pass_and_per_stage_fog_follow_et_shader_rules() {
     );
 
     // Global (distance) fog: `nofog` shaders are fogged only through `fog on` stages,
-    // routed through `Q3_FLAG_GLOBAL_FOG` with Bevy's `fog_enabled` disabled (#1).
+    // routed through `Q3_FLAG_GLOBAL_FOG` with Bevy's `fog_enabled` disabled.
     assert!(shader_uses_global_fog(get("textures/test/wall")));
     assert!(!shader_uses_global_fog(get("textures/test/nofog_wall")));
     assert!(shader_uses_global_fog(get("textures/test/nofog_water")));
@@ -1849,7 +1849,7 @@ fn shared_uniforms_sync_fog_volumes_and_overbright_into_materials() {
     );
 
     // View-global transitions (underwater, water plane, overbright) update ONLY the shared
-    // texture without mutating per-material `Q3EnhancedMaterial` assets (#96).
+    // texture without mutating per-material `Q3EnhancedMaterial` assets.
     fog.underwater = true;
     fog.submersion_medium = SubmersionMedium::Water;
     fog.water_surface_y = Some(192.25);
@@ -2024,7 +2024,7 @@ fn wgsl_mirrors_new_flags_and_uniform_tail() {
     assert!(Q3_ENHANCED_SHADER_SOURCE.contains("fn q3_sample_detail_atlas_2d("));
     assert!(Q3_ENHANCED_SHADER_SOURCE.contains("fn q3_scene_header0()"));
     assert!(Q3_ENHANCED_SHADER_SOURCE.contains("fn q3_scene_fog_volume("));
-    // View-global fog volumes no longer bloat per-material `Q3EnhancedUniform` (#96).
+    // View-global fog volumes no longer bloat per-material `Q3EnhancedUniform`.
     assert!(!Q3_ENHANCED_SHADER_SOURCE.contains("fog_volumes: array<Q3FogVolume"));
     assert!(!Q3_ENHANCED_SHADER_SOURCE.contains("fog_info: vec4<u32>"));
     // The material uses its dedicated minimal prepass shader (LT128 / tcMod cutouts in depth and
@@ -2456,7 +2456,7 @@ fn water_waves_stay_isotropic_and_organic_at_mid_range_and_keep_oasis_and_fueldu
     assert_eq!(fueldump.foam_amount, 0.0);
 
     // Water diagnostic mode (`water_debug`, `4` = foam) lives per-material and is wired in
-    // `q3_enhanced.wgsl` (#96).
+    // `q3_enhanced.wgsl`.
     let params = Q3EnhancedUniform {
         water_debug: 4,
         ..Default::default()
@@ -2500,8 +2500,8 @@ fn authored_metallic_map_gates_nonzero_scalar_on_dielectric_hint_and_binds_occlu
     assert_eq!(r_no_m, 1.0);
     assert_eq!(m_no_m, 0.0);
 
-    // With an authored `_m`/`_orm` map, dielectric hint must NOT zero out metallic scalar (#14)
-    // and EtGold preserves full `1.0` scalar without 0.3x attenuation (#10).
+    // With an authored `_m`/`_orm` map, dielectric hint must NOT zero out metallic scalar
+    // and EtGold preserves full `1.0` scalar without 0.3x attenuation.
     let (r_with_m, m_with_m) = standard_pbr_scalars(wood, &enhanced, true, true);
     assert_eq!(r_with_m, 1.0);
     assert!(
@@ -2790,7 +2790,7 @@ fn directional_lightgrid_variant_encodes_hull_gradient_and_dedups_uniform_zones(
     assert_eq!(mat.extension.params.exp_lg_grad.w, 128.0);
     assert!((mat.extension.params.exp_lg_grad.truncate() - decoded_g).length() < 1e-6);
 
-    // Shader mirror declares both Issue #10 and Issue #12 uniform fields.
+    // Shader mirror declares all uniform fields.
     assert!(Q3_ENHANCED_SHADER_SOURCE.contains("exp_interior_probe: vec4<f32>"));
     assert!(Q3_ENHANCED_SHADER_SOURCE.contains("exp_lg_grad: vec4<f32>"));
 }
@@ -2858,7 +2858,7 @@ fn specialization_key_derives_feature_bits_and_shader_defs() {
         ]
     );
 
-    // Performance optimizations wired in `q3_enhanced.wgsl` (#117).
+    // Performance optimizations wired in `q3_enhanced.wgsl`.
     assert!(Q3_ENHANCED_SHADER_SOURCE.contains("fn q3_ensure_ceiling_taps("));
     assert!(Q3_ENHANCED_SHADER_SOURCE.contains("fn q3_noise2_grad("));
     assert!(Q3_ENHANCED_SHADER_SOURCE.contains("fn q3_detail_height_grad_2d("));
@@ -2870,7 +2870,7 @@ fn specialization_key_derives_feature_bits_and_shader_defs() {
 
 #[test]
 fn shared_scene_texture_round_trips_view_global_state_and_fog_volumes() {
-    // Removing view-global fog volumes & fields cuts >500 bytes from `Q3EnhancedUniform` (#96).
+    // Removing view-global fog volumes & fields cuts >500 bytes from `Q3EnhancedUniform`.
     assert!(
         std::mem::size_of::<Q3EnhancedUniform>() <= 1088,
         "Q3EnhancedUniform should stay lean after moving view-global state out, got {}",

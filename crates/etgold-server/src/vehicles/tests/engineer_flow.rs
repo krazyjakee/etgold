@@ -1,4 +1,4 @@
-//! Engineer economy (#170 workstream 10): pliers reach and line of sight, any-team defuse with
+//! Engineer economy: pliers reach and line of sight, any-team defuse with
 //! the landmine refund, satchel disarm, construction paid from the charge bar, idle decay and
 //! footprint campers crushed on completion.
 
@@ -15,7 +15,6 @@ use super::{NativeVehicleGameHost, TestBridge, custom_test_world, make_solid_bru
 use crate::game_abi::{GameEngineBridge, GameHost};
 use crate::vehicles::weapon_slot;
 
-/// `EV_BUILDDECAYED_SOUND`.
 const EV_BUILDDECAYED_SOUND: i32 = 120;
 
 const SPAWNS: &str = r#"

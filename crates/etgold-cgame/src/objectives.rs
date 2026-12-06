@@ -82,7 +82,6 @@ pub const CS_SCREENFADE: u16 = 17;
 pub const CS_FOGVARS: u16 = 18;
 /// `CS_SKYBOXORG` (`19`): skybox view origin.
 pub const CS_SKYBOXORG: u16 = 19;
-/// `CS_TARGETEFFECT` (`20`).
 pub const CS_TARGETEFFECT: u16 = 20;
 /// `CS_WOLFINFO` (`21`): `gamestate`, `g_currentRound`, reinforcement offsets/intervals.
 pub const CS_WOLFINFO: u16 = 21;
@@ -96,11 +95,8 @@ pub const CS_ROUNDSCORES2: u16 = 24;
 pub const CS_MAIN_AXIS_OBJECTIVE: u16 = 25;
 /// `CS_MAIN_ALLIES_OBJECTIVE` (`26`): primary Allies objective index.
 pub const CS_MAIN_ALLIES_OBJECTIVE: u16 = 26;
-/// `CS_MUSIC_QUEUE` (`27`).
 pub const CS_MUSIC_QUEUE: u16 = 27;
-/// `CS_SCRIPT_MOVER_NAMES` (`28`).
 pub const CS_SCRIPT_MOVER_NAMES: u16 = 28;
-/// `CS_CONSTRUCTION_NAMES` (`29`).
 pub const CS_CONSTRUCTION_NAMES: u16 = 29;
 /// `CS_VERSIONINFO` (`30`): versioning info for demo playback compatibility.
 pub const CS_VERSIONINFO: u16 = 30;
@@ -108,25 +104,15 @@ pub const CS_VERSIONINFO: u16 = 30;
 pub const CS_REINFSEEDS: u16 = 31;
 /// `CS_SERVERTOGGLES` (`32`): enabled/disabled server settings (voting UI).
 pub const CS_SERVERTOGGLES: u16 = 32;
-/// `CS_GLOBALFOGVARS` (`33`).
 pub const CS_GLOBALFOGVARS: u16 = 33;
-/// `CS_AXIS_MAPS_XP` (`34`).
 pub const CS_AXIS_MAPS_XP: u16 = 34;
-/// `CS_ALLIED_MAPS_XP` (`35`).
 pub const CS_ALLIED_MAPS_XP: u16 = 35;
-/// `CS_INTERMISSION_START_TIME` (`36`).
 pub const CS_INTERMISSION_START_TIME: u16 = 36;
-/// `CS_ENDGAME_STATS` (`37`).
 pub const CS_ENDGAME_STATS: u16 = 37;
-/// `CS_CHARGETIMES` (`38`).
 pub const CS_CHARGETIMES: u16 = 38;
-/// `CS_FILTERCAMS` (`39`).
 pub const CS_FILTERCAMS: u16 = 39;
-/// `CS_MODINFO` (`40`).
 pub const CS_MODINFO: u16 = 40;
-/// `CS_SVCVAR` (`41`).
 pub const CS_SVCVAR: u16 = 41;
-/// `CS_CONFIGNAME` (`42`).
 pub const CS_CONFIGNAME: u16 = 42;
 /// `CS_TEAMRESTRICTIONS` (`43`): class restrictions changed.
 pub const CS_TEAMRESTRICTIONS: u16 = 43;

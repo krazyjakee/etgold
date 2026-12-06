@@ -28,11 +28,10 @@ use bevy::render::render_resource::binding_types::{
 };
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId,
-    CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode, FragmentState, Operations,
-    PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor,
-    Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType,
-    SpecializedRenderPipeline, SpecializedRenderPipelines, TextureFormat, TextureSampleType,
-    TextureViewId,
+    CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode, FragmentState,
+    PipelineCache, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
+    ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureFormat,
+    TextureSampleType, TextureViewId,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::view::{ExtractedView, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms};
@@ -42,6 +41,7 @@ use super::{
     CachedEffectiveVisualLab, EffectiveVisualLab, VisualLabConfig, VisualLabRuntimeAssets,
 };
 use crate::render::bsp_loader::LoadedMapAssets;
+use crate::render::post_process::draw_fullscreen_post_pass;
 use crate::render::presets::RenderSettings;
 use crate::render::sky::SkyPortalCamera;
 
@@ -523,27 +523,14 @@ fn contact_shadows_pass(
         }
     };
 
-    let pass_descriptor = RenderPassDescriptor {
-        label: Some("etgold_contact_shadows"),
-        color_attachments: &[Some(RenderPassColorAttachment {
-            view: post.destination,
-            depth_slice: None,
-            resolve_target: None,
-            ops: Operations::default(),
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    };
-    let mut pass = ctx.command_encoder().begin_render_pass(&pass_descriptor);
-    pass.set_pipeline(pipeline);
-    pass.set_bind_group(
-        0,
+    draw_fullscreen_post_pass(
+        &mut ctx,
+        "etgold_contact_shadows",
+        post.destination,
+        pipeline,
         bind_group,
         &[uniform_index.index(), view_uniform_offset.offset],
     );
-    pass.draw(0..3, 0..1);
 }
 
 #[cfg(test)]

@@ -98,7 +98,7 @@ pub const fn weap_file_name(weapon: i32) -> Option<&'static str> {
 /// `.weap` path for a `weapon_t`.
 #[must_use]
 pub fn weap_file_path(weapon: i32) -> Option<String> {
-    weap_file_name(weapon).map(|n| format!("weapons/{n}.weap"))
+    WeaponId::from_i32(weapon).and_then(etgold_cgame::weapons::weap_file_path)
 }
 
 /// Stock `missileModel` for weapons whose `.weap` is missing (pak0 / legacy data).

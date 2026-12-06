@@ -11,7 +11,7 @@ mod types;
 #[cfg(test)]
 mod tests;
 
-pub use query::{closest_point_on_poly, point_in_poly_xy};
+pub use query::{aabb_distance_squared, closest_point_on_poly};
 pub use types::{
     ENAV_FORMAT_VERSION, ENAV_MAGIC, EgwNavMesh, MAX_NAV_BYTES, MAX_NAV_LINKS_PER_TILE,
     MAX_NAV_OFFMESH_LINKS, MAX_NAV_POLYS_PER_TILE, MAX_NAV_TILES, MAX_NAV_VERTS_PER_POLY,

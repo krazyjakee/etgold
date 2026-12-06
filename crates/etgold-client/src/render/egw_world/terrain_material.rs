@@ -1,4 +1,4 @@
-//! GPU splat material for `.egw` terrain tiles (#52).
+//! GPU splat material for `.egw` terrain tiles.
 //!
 //! [`EgwTerrainMaterial`] extends [`StandardMaterial`] with a small WESL fragment
 //! (`assets/shaders/egw_terrain.wgsl`) that blends up to four world-space tiled layer textures by
@@ -49,13 +49,13 @@ pub const EGW_TERRAIN_COARSE_RAMP_END: f32 = 2048.0;
 /// Distance (Quake units) where fine terrain detail starts fading into the coarse anti-tiling tap.
 pub const EGW_TERRAIN_DETAIL_FADE_START: f32 = 5_000.0;
 
-/// Distance (Quake units) beyond which terrain skips the fine tap completely (#139).
+/// Distance (Quake units) beyond which terrain skips the fine tap completely.
 pub const EGW_TERRAIN_DETAIL_FADE_END: f32 = 14_000.0;
 
 /// Distance (Quake units) where baked horizon ridge self-shadowing begins fading in past CSM.
 pub const EGW_TERRAIN_HORIZON_SHADOW_START: f32 = 3_500.0;
 
-/// Strength (`0..1`) of baked far terrain horizon self-shadowing (#139).
+/// Strength (`0..1`) of baked far terrain horizon self-shadowing.
 pub const EGW_TERRAIN_HORIZON_SHADOW_STRENGTH: f32 = 0.75;
 
 /// Value of the Classic lighting bit (bit 8) in [`EgwTerrainUniform::info`] `.w`, above the eight
@@ -81,7 +81,7 @@ fn classic_lighting_enabled() -> bool {
     })
 }
 
-/// Default terrain perceptual roughness when a layer has no `_r` or `_orm` sidecar (#153).
+/// Default terrain perceptual roughness when a layer has no `_r` or `_orm` sidecar.
 pub const EGW_TERRAIN_DEFAULT_ROUGHNESS: f32 = 0.93;
 
 /// Default dielectric reflectance for matte `.egw` terrain surfaces (turf, soil, gravel, rock).
@@ -109,7 +109,7 @@ pub struct EgwTerrainUniform {
     pub layer_tint: [Vec4; 4],
     /// `x` = active layer count (`1..=4`), `y` = coarse anti-tiling mix, `z` = quadtree split
     /// scale, `w` = packed per-layer PBR map bitmask (`pack_terrain_pbr_flags`; `0` disables
-    /// per-layer normal/ORM sampling on Low tier or albedo-only tiles, #153).
+    /// per-layer normal/ORM sampling on Low tier or albedo-only tiles).
     pub info: Vec4,
     /// `x` = tile origin X (ET), `y` = tile origin Y (ET), `z` = tile size (`> 0` enables GPU
     /// CDLOD vertex displacement + geomorphing), `w` = unit patch grid quads.
@@ -319,7 +319,7 @@ pub fn gpu_terrain_enabled(tier: Option<HardwareTier>, env_value: Option<&str>) 
 }
 
 /// Whether per-splat-layer terrain normal (`_n`) and roughness/ORM (`_r`/`_orm`) maps should be
-/// sampled on `tier` (#153).
+/// sampled on `tier`.
 ///
 /// Active on `Mid` and `High` tiers (and when tier detection has not run); disabled on `Low` and
 /// `Software` tiers to keep fragment bandwidth minimal on 2012-class GPUs.
@@ -350,14 +350,14 @@ pub fn pack_terrain_pbr_flags(has_normal: [bool; 4], has_orm: [bool; 4], enabled
 }
 
 /// Build a 1×1 repeating linear flat tangent-space normal map (`[128, 128, 255, 255]`) used as the
-/// neutral fallback binding for terrain layers without a `_n` normal map (#153).
+/// neutral fallback binding for terrain layers without a `_n` normal map.
 #[must_use]
 pub fn build_flat_normal_image() -> Image {
     build_1x1_linear_repeat_image([128, 128, 255, 255])
 }
 
 /// Build a 1×1 repeating linear ORM map (`R = 255` AO, `G = roughness`, `B = 0`, `A = 255`) used
-/// as the neutral fallback binding for terrain layers without `_r` / `_orm` sidecars (#153).
+/// as the neutral fallback binding for terrain layers without `_r` / `_orm` sidecars.
 #[must_use]
 pub fn build_default_orm_image(perceptual_roughness: f32) -> Image {
     let rough = if perceptual_roughness.is_finite() {
@@ -391,7 +391,7 @@ fn build_1x1_linear_repeat_image(pixel: [u8; 4]) -> Image {
 
 /// Pack optional `_orm` (`R = AO`, `G = roughness`, `B = metallic`) and/or standalone `_r`
 /// (grayscale roughness) sidecar images into a single linear `Rgba8` ORM image for a terrain
-/// splat layer (#153).
+/// splat layer.
 ///
 /// Channel precedence matches `render::material::textures::compose_metallic_roughness_sidecars`:
 /// - `R` (AO): `orm.r`, else `255` (`1.0`)
@@ -442,7 +442,7 @@ pub fn compose_terrain_orm_rgba(
 }
 
 /// Derive VFS candidate paths for a terrain PBR sidecar (`"_n"`, `"_orm"`, or `"_r"`) from a
-/// layer's base texture path (with or without extension, #153).
+/// layer's base texture path (with or without extension).
 ///
 /// Rejects empty, absolute, or parent-traversal (`..`) paths cleanly.
 #[must_use]

@@ -6,9 +6,7 @@ use glam::Vec2;
 
 use super::super::icons::{MapIcon, MapIconKind, MapIconPriority};
 use super::super::projection::{MapProjection, rotate};
-use super::textures::{
-    MapPaintScratch, MapShape, MapTextures, fits_unscissored, pos, team_color, vec,
-};
+use super::textures::{MapPaintScratch, MapShape, MapTextures, pos, team_color, vec};
 use crate::ui::theme::egui_colors;
 
 /// Animation and visual polish options for [`paint_map_icons`].
@@ -319,44 +317,22 @@ fn paint_map_label_pill(
     } else {
         10.0
     });
-    let galley = painter.layout_no_wrap(text.to_owned(), font, fg);
-    let pad = egui::vec2(4.0, 1.5);
-    let sz = galley.size() + pad * 2.0;
-    let desired = p + egui::vec2(0.0, size * 0.5 + sz.y * 0.5 + 3.0);
-    let center = match shape {
-        MapShape::Rect(r) => egui::pos2(
-            desired.x.clamp(
-                r.left() + sz.x * 0.5 + 2.0,
-                (r.right() - sz.x * 0.5 - 2.0).max(r.left() + sz.x * 0.5 + 2.0),
-            ),
-            desired.y.clamp(
-                r.top() + sz.y * 0.5 + 2.0,
-                (r.bottom() - sz.y * 0.5 - 2.0).max(r.top() + sz.y * 0.5 + 2.0),
-            ),
-        ),
-        MapShape::Circle { .. } => desired,
-    };
-    let pill = egui::Rect::from_center_size(center, sz);
-    if !fits_unscissored(shape, pill) {
-        return;
-    }
-    painter.rect_filled(
-        pill,
-        egui::CornerRadius::ZERO,
-        egui::Color32::from_rgba_unmultiplied(10, 14, 10, 200),
+    let border = highlighted.then(|| {
+        egui::Stroke::new(
+            1.0,
+            color_with_alpha(priority_accent_color(icon.priority), 0.7),
+        )
+    });
+    super::paint_clamped_label_pill(
+        painter,
+        shape,
+        egui::pos2(p.x, p.y + size * 0.5 + 3.0),
+        text.to_owned(),
+        font,
+        fg,
+        egui::vec2(4.0, 1.5),
+        border,
     );
-    if highlighted {
-        painter.rect_stroke(
-            pill,
-            egui::CornerRadius::ZERO,
-            egui::Stroke::new(
-                1.0,
-                color_with_alpha(priority_accent_color(icon.priority), 0.7),
-            ),
-            egui::StrokeKind::Inside,
-        );
-    }
-    painter.galley(pill.min + pad, galley, fg);
 }
 
 fn paint_icon(

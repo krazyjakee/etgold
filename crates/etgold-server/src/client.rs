@@ -25,8 +25,6 @@ pub const MIN_CLIENT_RATE_BPS: u32 = 1_000;
 pub const DEFAULT_CLIENT_RATE_BPS: u32 = 25_000;
 /// Upper per-client downstream rate clamp when `sv_maxRate == 0` (unlimited).
 pub const MAX_UNBOUNDED_CLIENT_RATE_BPS: u32 = 90_000;
-/// Minimum interval between retransmitting full `svc_gamestate` payloads to the same client.
-pub const GAMESTATE_RESEND_MIN_INTERVAL: Duration = Duration::from_secs(2);
 /// Per-slot initial stagger step for periodic fingerprint evaluations (`slot % 120 * 250ms` spans
 /// the 30 s evaluation window cleanly to prevent synchronized map-change spikes).
 pub const FINGERPRINT_EVAL_STAGGER_STEP: Duration = Duration::from_millis(250);

@@ -22,7 +22,6 @@ use glam::Vec3;
 
 use crate::engine_api::CGameOutput;
 
-mod bytedirs;
 mod context;
 mod effects;
 mod muzzle;
@@ -35,9 +34,9 @@ mod target_fx;
 mod tests;
 mod weapon_fx;
 
-pub use bytedirs::decode_byte_dir;
 pub(crate) use context::game_sound_arc;
 pub use context::{EventContext, GAMESOUND_MAX, game_sound};
+pub use etgold_net::byte_to_dir as decode_byte_dir;
 use predictable::{MAX_PREDICTED_EVENTS, is_client_predictable_event, unwrap_ps_event_sequence};
 pub use predictable::{PlayerEventWindow, check_playerstate_events};
 pub use table::{

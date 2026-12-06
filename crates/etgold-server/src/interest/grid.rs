@@ -215,6 +215,7 @@ pub struct SpatialGrid {
     entity_num_to_idx: Vec<u32>,
     touched_dense_slots: Vec<u16>,
     overflow_entity_num_to_idx: HashMap<i32, usize>,
+    broadcast_indices: Vec<usize>,
     entity_count: usize,
 }
 
@@ -245,6 +246,7 @@ impl SpatialGrid {
             entity_num_to_idx: Vec::new(),
             touched_dense_slots: Vec::new(),
             overflow_entity_num_to_idx: HashMap::new(),
+            broadcast_indices: Vec::new(),
             entity_count: 0,
         }
     }
@@ -265,6 +267,14 @@ impl SpatialGrid {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.entity_count == 0
+    }
+
+    /// Indices into the `entities` slice passed to the most recent [`Self::rebuild`] call for
+    /// entities marked with `broadcast = true`.
+    #[inline]
+    #[must_use]
+    pub fn broadcast_indices(&self) -> &[usize] {
+        &self.broadcast_indices
     }
 
     /// `O(1)` lookup returning the slice index into the `entities` slice passed to the most recent
@@ -314,12 +324,16 @@ impl SpatialGrid {
         }
         self.touched_dense_slots.clear();
         self.overflow_entity_num_to_idx.clear();
+        self.broadcast_indices.clear();
         self.entity_count = 0;
 
         self.entity_cell_slots.reserve(entities.len());
 
         // Pass 1: count entities per active cell and populate O(1) entity_num -> idx lookup.
         for (idx, entity) in entities.iter().enumerate() {
+            if entity.broadcast {
+                self.broadcast_indices.push(idx);
+            }
             let num = entity.state.number;
             if let Ok(slot) = usize::try_from(num)
                 && slot < DENSE_ENTITY_LOOKUP_LIMIT

@@ -2,11 +2,13 @@
 
 use glam::Vec3;
 
-use super::super::brush::{EgwTraceWork, SphereMode, test_box_in_brush, trace_through_brush};
+use super::super::brush::{EgwTraceWork, test_box_in_brush, trace_through_brush};
 use super::super::grid::EGW_CHECK_COUNTS;
 use super::super::prefab::{PrefabSweepQuery, merge_prefab_candidate};
 use super::EgwCollisionWorld;
-use crate::clipmap::{ModelWorldBounds, RADIUS_EPSILON, TraceResult, TraceSphere, angle_vectors};
+use crate::clipmap::{
+    ModelWorldBounds, SphereMode, TraceResult, TraceSphere, angle_vectors, transformed_trace_common,
+};
 use crate::contents::{CONTENTS_SOLID, ENTITYNUM_WORLD};
 
 impl EgwCollisionWorld {
@@ -348,109 +350,29 @@ impl EgwCollisionWorld {
             return TraceResult::clear(end);
         }
 
-        let offset = (mins + maxs) * 0.5;
-        let sym_mins = mins - offset;
-        let sym_maxs = maxs - offset;
-        let rotated = angles_deg != Vec3::ZERO;
-
-        if check_broadphase && model_idx > 0 {
-            let Some(model) = self.models.get(model_idx) else {
-                return TraceResult::clear(end);
-            };
-            if model.brushes.is_empty() {
-                return TraceResult::clear(end);
-            }
-            if model.bounds_valid {
-                let (model_wmins, model_wmaxs) =
-                    model.conservative_world_bounds(origin, angles_deg);
-                let start_c = start + offset;
-                let end_c = end + offset;
-                let pad = Vec3::splat(1.0 + RADIUS_EPSILON);
-                let trace_ext = if rotated {
-                    Vec3::splat(sym_mins.abs().max(sym_maxs.abs()).length()) + pad
-                } else {
-                    let mut ext = sym_mins.abs().max(sym_maxs.abs());
-                    if capsule {
-                        let s = TraceSphere::from_symmetric_size(sym_maxs);
-                        ext = ext.max(Vec3::new(s.radius, s.radius, s.half_height));
-                    }
-                    ext + pad
-                };
-                let trace_mins = start_c.min(end_c) - trace_ext;
-                let trace_maxs = start_c.max(end_c) + trace_ext;
-                if trace_maxs.x < model_wmins.x
-                    || trace_mins.x > model_wmaxs.x
-                    || trace_maxs.y < model_wmins.y
-                    || trace_mins.y > model_wmaxs.y
-                    || trace_maxs.z < model_wmins.z
-                    || trace_mins.z > model_wmaxs.z
-                {
-                    return TraceResult::clear(end);
-                }
-            }
-        }
-
-        let rel_start = start + offset - origin;
-        let rel_end = end + offset - origin;
-
-        let (forward, left, up) = if rotated {
-            let (fwd, right, up) = angle_vectors(angles_deg);
-            (fwd, -right, up)
-        } else {
-            (Vec3::X, Vec3::Y, Vec3::Z)
-        };
-
-        let (start_l, end_l) = if rotated {
-            (
-                Vec3::new(
-                    rel_start.dot(forward),
-                    rel_start.dot(left),
-                    rel_start.dot(up),
-                ),
-                Vec3::new(rel_end.dot(forward), rel_end.dot(left), rel_end.dot(up)),
-            )
-        } else {
-            (rel_start, rel_end)
-        };
-
-        let sphere_mode = if capsule {
-            let mut sphere = TraceSphere::from_symmetric_size(sym_maxs);
-            let t = sphere.half_height - sphere.radius;
-            sphere.offset = if rotated {
-                Vec3::new(forward.z * t, -left.z * t, up.z * t)
-            } else {
-                Vec3::new(0.0, 0.0, t)
-            };
-            SphereMode::Explicit(sphere)
-        } else {
-            SphereMode::Box
-        };
-
-        let mut trace = self.trace_internal(
-            start_l,
-            end_l,
-            sym_mins,
-            sym_maxs,
-            model_idx,
-            content_mask,
-            sphere_mode,
-        );
-
-        if trace.fraction == 1.0 {
-            trace.end_pos = end;
-        } else {
-            trace.end_pos = start + (end - start) * trace.fraction;
-            if trace.plane_normal.length_squared() > 0.0 {
-                if rotated {
-                    let n = trace.plane_normal;
-                    trace.plane_normal =
-                        (forward * n.x + left * n.y + up * n.z).normalize_or_zero();
-                }
-                trace.plane_dist += trace.plane_normal.dot(origin);
-            }
-        }
-
-        trace
+        let model_bounds = (check_broadphase && model_idx > 0)
+            .then(|| self.model_conservative_world_bounds(model_idx, origin, angles_deg));
+        transformed_trace_common(
+            start,
+            end,
+            mins,
+            maxs,
+            origin,
+            angles_deg,
+            capsule,
+            model_bounds,
+            |start_l, end_l, sym_mins, sym_maxs, sphere_mode| {
+                self.trace_internal(
+                    start_l,
+                    end_l,
+                    sym_mins,
+                    sym_maxs,
+                    model_idx,
+                    content_mask,
+                    sphere_mode,
+                )
+            },
+        )
     }
 
     pub(super) fn point_contents_internal(&self, point: Vec3, model_idx: usize) -> u32 {

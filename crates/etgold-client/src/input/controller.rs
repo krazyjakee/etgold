@@ -610,10 +610,6 @@ pub struct ConnectedGamepadInfo {
     pub index: usize,
     /// Human-readable device name.
     pub name: String,
-    /// USB Vendor ID, if reported by the OS.
-    pub vendor_id: Option<u16>,
-    /// USB Product ID, if reported by the OS.
-    pub product_id: Option<u16>,
     /// Automatically detected glyph family for this device.
     pub detected_style: ControllerGlyphStyle,
 }

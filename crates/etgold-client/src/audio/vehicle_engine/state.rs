@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
+use etgold_physics::VehicleDefId;
 
 use super::model::{
     EngineAudioModel, EngineMixOutput, EngineTuning, SuspensionThumpModel, TurretAudioModel,
@@ -124,6 +125,32 @@ impl VehicleEmitterHandles {
     }
 }
 
+/// One frame's sampled kinematic snapshot for either a Native `ET_VEHICLE` or classic `ET_MOVER`.
+#[derive(Debug)]
+pub(super) struct FrameVehicleSample {
+    pub(super) key: VehicleAudioKey,
+    pub(super) is_classic: bool,
+    pub(super) native_def_id: Option<VehicleDefId>,
+    pub(super) classic_spec: Option<VehicleLoopSpec>,
+    pub(super) tuning: EngineTuning,
+    pub(super) has_turret: bool,
+    pub(super) origin_et: glam::Vec3,
+    pub(super) vel_et: glam::Vec3,
+    pub(super) speed_qu: f32,
+    pub(super) hull_yaw: Option<f32>,
+    pub(super) turret_yaw: Option<f32>,
+    pub(super) vel_z: Option<f32>,
+    pub(super) active_demand: bool,
+    /// Occupied seats reported by the server (diagnostics; `0` for classic movers).
+    pub(super) occupied: usize,
+    pub(super) destroyed: bool,
+    pub(super) server_move_hint: Option<bool>,
+    pub(super) volume_scale: f32,
+    pub(super) range: f32,
+    pub(super) enclosed_first_person: bool,
+    pub(super) is_local_vehicle: bool,
+}
+
 /// Tracked audio state for one active vehicle (Native or classic).
 #[derive(Debug)]
 pub struct ActiveVehicleEngine {
@@ -132,6 +159,7 @@ pub struct ActiveVehicleEngine {
     pub turret: TurretAudioModel,
     pub thump: SuspensionThumpModel,
     pub(super) handles: VehicleEmitterHandles,
+    pub(super) cached_def_key: Option<(VehicleDefId, usize, u64)>,
     pub(super) last_origin_et: glam::Vec3,
     pub(super) last_hull_yaw: Option<f32>,
     pub(super) last_turret_yaw: Option<f32>,
@@ -161,6 +189,7 @@ impl ActiveVehicleEngine {
             turret: TurretAudioModel::default(),
             thump: SuspensionThumpModel::default(),
             handles: VehicleEmitterHandles::default(),
+            cached_def_key: None,
             last_origin_et: origin_et,
             last_hull_yaw: None,
             last_turret_yaw: None,
@@ -184,18 +213,6 @@ impl ActiveVehicleEngine {
     pub const fn move_entity(&self) -> Option<Entity> {
         self.handles.move_layer
     }
-
-    /// Active track/tyre roll loop ECS entity, if spawned.
-    #[must_use]
-    pub const fn track_or_tyre_entity(&self) -> Option<Entity> {
-        self.handles.track_or_tyre
-    }
-
-    /// Last evaluated mix output, if ticked at least once.
-    #[must_use]
-    pub const fn last_mix(&self) -> Option<EngineMixOutput> {
-        self.last_mix
-    }
 }
 
 /// Manages all live continuous vehicle engine, turret, and suspension emitters.
@@ -203,8 +220,13 @@ impl ActiveVehicleEngine {
 pub struct VehicleEngineAudio {
     pub(super) vehicles: HashMap<VehicleAudioKey, ActiveVehicleEngine>,
     pub(super) last_listener_pos: Option<Vec3>,
+    pub(super) def_cache: HashMap<VehicleDefId, (VehicleLoopSpec, EngineTuning)>,
+    pub(super) def_cache_registry_key: (usize, u64),
     pub(super) seen_scratch: HashSet<VehicleAudioKey>,
     pub(super) remove_scratch: Vec<VehicleAudioKey>,
+    pub(super) stopped_classic_scratch: HashSet<i32>,
+    pub(super) classic_by_ent_scratch: HashMap<i32, ClassicEngineObservation>,
+    pub(super) samples_scratch: Vec<FrameVehicleSample>,
 }
 
 impl VehicleEngineAudio {
@@ -234,6 +256,11 @@ impl VehicleEngineAudio {
             entry.handles.despawn_all(commands);
         }
         self.last_listener_pos = None;
+        self.def_cache.clear();
+        self.def_cache_registry_key = (0, 0);
+        self.stopped_classic_scratch.clear();
+        self.classic_by_ent_scratch.clear();
+        self.samples_scratch.clear();
         count
     }
 }

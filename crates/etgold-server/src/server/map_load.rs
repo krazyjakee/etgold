@@ -226,9 +226,6 @@ impl super::DedicatedServer {
         self.demo_buffer.clear();
         self.callvote.reset(&mut self.state);
         self.territory_engine = None;
-        self.standalone_fireteams.clear();
-        self.fireteam_opted_out.clear();
-        self.last_auto_squad_ms = 0;
         self.territory_manifest = None;
         self.territory_last_input.clear();
         self.territory_selected_spawns.clear();
@@ -366,41 +363,7 @@ impl super::DedicatedServer {
             }
         }
 
-        // Discover and publish active data-driven vehicle definitions from VFS for Native maps
-        // before `GAME_INIT` so `NativeVehicleGameHost` and clients receive identical IDs, paths,
-        // hashes, and `sv_pure` referenced paks.
-        if next_mode == EtGoldServerMode::Native {
-            let loaded_defs = LoadedVehicleDefs::load_from_vfs(&self.state.vfs);
-            let mut cs_updates = Vec::new();
-            {
-                let vehicle_ent_str = egw_manifest
-                    .map(|m| m.entity_string.as_str())
-                    .unwrap_or_else(|| self.state.world.collision().entity_string());
-                loaded_defs.publish_configstrings(vehicle_ent_str, |idx, val| {
-                    cs_updates.push((idx, val.to_owned()));
-                });
-            }
-            for (idx, val) in cs_updates {
-                self.state.set_configstring(idx, &val);
-            }
-            self.state.vehicle_defs = loaded_defs;
-        } else {
-            self.state.vehicle_defs = LoadedVehicleDefs::with_builtins();
-        }
-
-        self.state.info_broadcast_coalescer.begin_batch();
-        let init_res = self.hosts.active_mut().init(
-            self.state.level_time_ms,
-            self.state.checksum_feed,
-            false,
-            &mut self.state,
-        );
-        let pending_info = self.state.info_broadcast_coalescer.end_batch();
-        if !pending_info.is_empty() {
-            self.state.flush_info_configstrings(pending_info);
-        }
-        init_res?;
-        self.game_initialized = true;
+        self.init_vehicle_defs_and_host(egw_manifest, false)?;
         // Standard idTech3 / ET:Legacy `SV_SpawnServer` settle frames (+100 ms x 3) so deferred
         // map entity spawns (`FinishSpawningItem`, `G_FindTeams`, `func_constructible`) complete
         // before publishing referenced paks and re-attaching surviving clients.
@@ -501,6 +464,50 @@ impl super::DedicatedServer {
         );
         Ok(())
     }
+    /// Discover and publish active data-driven vehicle definitions from VFS for Native maps
+    /// before `GAME_INIT` so `NativeVehicleGameHost` and clients receive identical IDs, paths,
+    /// hashes, and `sv_pure` referenced paks, then run `GAME_INIT` with coalesced info broadcasts.
+    fn init_vehicle_defs_and_host(
+        &mut self,
+        egw_manifest: Option<&EgwManifest>,
+        restart: bool,
+    ) -> Result<(), ServerError> {
+        if self.state.mode == EtGoldServerMode::Native {
+            let loaded_defs = LoadedVehicleDefs::load_from_vfs(&self.state.vfs);
+            let mut cs_updates = Vec::new();
+            {
+                let vehicle_ent_str = egw_manifest
+                    .or(self.territory_manifest.as_ref())
+                    .map(|m| m.entity_string.as_str())
+                    .unwrap_or_else(|| self.state.world.collision().entity_string());
+                loaded_defs.publish_configstrings(vehicle_ent_str, |idx, val| {
+                    cs_updates.push((idx, val.to_owned()));
+                });
+            }
+            for (idx, val) in cs_updates {
+                self.state.set_configstring(idx, &val);
+            }
+            self.state.vehicle_defs = loaded_defs;
+        } else {
+            self.state.vehicle_defs = LoadedVehicleDefs::with_builtins();
+        }
+
+        self.state.info_broadcast_coalescer.begin_batch();
+        let init_res = self.hosts.active_mut().init(
+            self.state.level_time_ms,
+            self.state.checksum_feed,
+            restart,
+            &mut self.state,
+        );
+        let pending_info = self.state.info_broadcast_coalescer.end_batch();
+        if !pending_info.is_empty() {
+            self.state.flush_info_configstrings(pending_info);
+        }
+        init_res?;
+        self.game_initialized = true;
+        Ok(())
+    }
+
     pub(super) fn perform_map_restart(&mut self, now: Instant) -> Result<(), ServerError> {
         if !self.game_initialized {
             return Ok(());
@@ -531,43 +538,7 @@ impl super::DedicatedServer {
             self.state.world.collision_mut().unlink_entity(ent_num);
         }
 
-        // Discover and publish active data-driven vehicle definitions from VFS for Native maps
-        // before `GAME_INIT` so `NativeVehicleGameHost` and clients receive identical IDs, paths,
-        // hashes, and `sv_pure` referenced paks.
-        if self.state.mode == EtGoldServerMode::Native {
-            let loaded_defs = LoadedVehicleDefs::load_from_vfs(&self.state.vfs);
-            let mut cs_updates = Vec::new();
-            {
-                let vehicle_ent_str = self
-                    .territory_manifest
-                    .as_ref()
-                    .map(|m| m.entity_string.as_str())
-                    .unwrap_or_else(|| self.state.world.collision().entity_string());
-                loaded_defs.publish_configstrings(vehicle_ent_str, |idx, val| {
-                    cs_updates.push((idx, val.to_owned()));
-                });
-            }
-            for (idx, val) in cs_updates {
-                self.state.set_configstring(idx, &val);
-            }
-            self.state.vehicle_defs = loaded_defs;
-        } else {
-            self.state.vehicle_defs = LoadedVehicleDefs::with_builtins();
-        }
-
-        self.state.info_broadcast_coalescer.begin_batch();
-        let init_res = self.hosts.active_mut().init(
-            self.state.level_time_ms,
-            self.state.checksum_feed,
-            true,
-            &mut self.state,
-        );
-        let pending_info = self.state.info_broadcast_coalescer.end_batch();
-        if !pending_info.is_empty() {
-            self.state.flush_info_configstrings(pending_info);
-        }
-        init_res?;
-        self.game_initialized = true;
+        self.init_vehicle_defs_and_host(None, true)?;
 
         // Standard ET:Legacy 6-frame settle after `GAME_INIT(..., restart = qtrue)` so
         // world entities and spawn points finish initializing before re-attaching clients.

@@ -244,8 +244,6 @@ pub fn poll_gamepads_system(
                     entity,
                     index,
                     name: friendly,
-                    vendor_id: gamepad.vendor_id(),
-                    product_id: gamepad.product_id(),
                     detected_style,
                 }
             })

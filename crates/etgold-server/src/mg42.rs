@@ -21,44 +21,35 @@
 //! This file is compiled as a child module of `vehicles` (`#[path]` in `vehicles.rs`) so it can
 //! use the host's private player and hitscan state directly.
 
-use std::collections::HashMap;
+#[path = "mg42/state.rs"]
+mod state;
 
-use etgold_net::{EntityState, MAX_PS_EVENTS, Trajectory, TrajectoryType};
+use etgold_net::{EntityState, MAX_PS_EVENTS};
 use etgold_physics::weapon::{WEAPON_TYPE_SCOPED, WEAPON_TYPE_SET};
 use etgold_physics::{
-    CONTENTS_SOLID, CollisionWorld, ENTITYNUM_NONE, EV_FIRE_WEAPON_MG42, EntityFlags, LinkedEntity,
-    MASK_PLAYERSOLID, MASK_SOLID, PERS_HWEAPON_USE, PmFlags, STAND_MAXS, STAND_MINS, WP_DUMMY_MG42,
-    angle_vectors, snap_vector, weapon_entry, weapon_has_type,
+    CollisionWorld, EV_FIRE_WEAPON_MG42, EntityFlags, MASK_PLAYERSOLID, MASK_SOLID,
+    PERS_HWEAPON_USE, PmFlags, STAND_MAXS, STAND_MINS, WP_DUMMY_MG42, angle_vectors, snap_vector,
+    weapon_entry, weapon_has_type,
 };
 use glam::Vec3;
 
+pub(super) use state::Mg42State;
+use state::{
+    BASE_MAXS, BASE_MINS, ET_MG42_BARREL, GUN_MAXS, GUN_MINS, HINT_MG42, Mg42, REST_RETURN_MS,
+    evaluate,
+};
+pub use state::{
+    MAX_MG42S, MG42_BASE_MODEL, MG42_DEFAULT_HARC, MG42_DEFAULT_VARC, MG42_ENTITY_BASE,
+    MG42_ENTITY_END, MG42_GUN_MODEL, MG42_MULTIPLAYER_HEALTH, Mg42SpawnDef, parse_mg42_spawns,
+};
+
 use super::combat::{Blast, DamageCause};
 use super::{
-    HINT_BUILD, HINT_NONE, HitscanShot, NativeVehicleGameHost, PC_ENGINEER, VEHICLE_ENTITY_BASE,
-    clamp_i16, encode_box_solid, mods, parse_entity_blocks, parse_team, parse_vec3,
+    HINT_BUILD, HINT_NONE, HitscanShot, NativeVehicleGameHost, PC_ENGINEER, clamp_i16, mods,
     ray_aabb_distance,
 };
 use crate::game_abi::GameEngineBridge;
 use crate::interest::{EntityTeam, TrackedEntity};
-
-/// First entity slot used by MG42 emplacements (clients use `0..128`, vehicles start at
-/// [`VEHICLE_ENTITY_BASE`]). Each emplacement takes two slots: gun, then tripod.
-pub const MG42_ENTITY_BASE: i32 = 416;
-/// One past the last MG42 entity slot.
-pub const MG42_ENTITY_END: i32 = VEHICLE_ENTITY_BASE;
-/// Most emplacements one map can spawn (two entity slots each).
-pub const MAX_MG42S: usize = ((MG42_ENTITY_END - MG42_ENTITY_BASE) / 2) as usize;
-
-/// `MG42_MULTIPLAYER_HEALTH`: default and repaired emplacement health.
-pub const MG42_MULTIPLAYER_HEALTH: i32 = 350;
-/// `SP_mg42` default half horizontal arc (degrees, left and right of the spawn yaw).
-pub const MG42_DEFAULT_HARC: f32 = 57.5;
-/// `SP_mg42` minimum explicit `harc`.
-const MG42_MIN_HARC: f32 = 45.0;
-/// `SP_mg42` default vertical arc (degrees up; half of it down).
-pub const MG42_DEFAULT_VARC: f32 = 45.0;
-/// Upper bound on map-supplied health (untrusted data).
-const MG42_MAX_HEALTH: i32 = 100_000;
 
 /// `USEDIST`: a gunner further than this from the gun is released (`mg42_think`).
 const USEDIST: f32 = 128.0;
@@ -68,13 +59,8 @@ const CH_ACTIVATE_DIST: f32 = 96.0;
 const CH_BREAKABLE_DIST: f32 = 64.0;
 /// `clamp_playerbehindgun`: the gunner stands this far behind the gun.
 const GUNNER_BACK_OFFSET: f32 = 36.0;
-/// `mg42_track` / `mg42_think` slew window (ms).
-const TRACK_MS: i32 = 50;
-/// The unmanned gun swings back to rest for this long after release (`timestamp`).
-const REST_RETURN_MS: i32 = 1_000;
 /// `EMPLACEDGUN_REPAIR_RATE`: repair progress per pliers hit.
 const REPAIR_RATE: i32 = 3;
-/// `EMPLACEDGUN_TASK_COMPLETED`.
 const REPAIR_COMPLETED: i32 = 255;
 /// Charge-bar time (ms) one pliers hit on an emplaced gun costs (`G_RepairEmplacedGun`).
 const REPAIR_CHARGE_COST_MS: i32 = 150;
@@ -85,410 +71,12 @@ const INFRONT_DOT: f32 = 0.3;
 /// `MAX_TRACE` (`Fire_Lead_Ext`).
 const MG42_RANGE: f32 = 8192.0;
 
-/// `ET_GENERAL`.
-const ET_GENERAL: i32 = 0;
-/// `ET_MG42_BARREL` (ET:Legacy / ETGold Native numbering).
-const ET_MG42_BARREL: i32 = 44;
-/// `EF_SMOKING`: destroyed guns smoke.
-const EF_SMOKING: i32 = 0x0000_2000;
-/// `HINT_FORCENONE`.
 const HINT_FORCENONE: i32 = 1;
-/// `HINT_MG42`.
-const HINT_MG42: i32 = 8;
-/// `VIEWLOCK_NONE`.
 const VIEWLOCK_NONE: i32 = 0;
 /// `VIEWLOCK_MG42`: lock the client's view onto `viewlocked_entNum`.
 const VIEWLOCK_MG42: i32 = 3;
 /// `EV_MG42_FIXED` (ET:Legacy `entity_event_t` 35).
 const EV_MG42_FIXED: i32 = 35;
-
-/// `CS_MODELS`.
-const CS_MODELS: u16 = 64;
-/// `MAX_MODELS`.
-const MAX_MODELS: u16 = 256;
-
-/// Stock pak0 gun model (`mg42_spawn`).
-pub const MG42_GUN_MODEL: &str = "models/multiplayer/mg42/mg42.md3";
-/// Stock pak0 tripod model (`mg42_spawn`; pak0 ships it as `.mdc`, loaded by fallback).
-pub const MG42_BASE_MODEL: &str = "models/mapobjects/weapons/mg42b.md3";
-
-/// Gun trigger box (`mg42_spawn`).
-const GUN_MINS: Vec3 = Vec3::new(-24.0, -24.0, -8.0);
-const GUN_MAXS: Vec3 = Vec3::new(24.0, 24.0, 48.0);
-/// Tripod solid box (`mg42_spawn`).
-const BASE_MINS: Vec3 = Vec3::new(-8.0, -8.0, -8.0);
-const BASE_MAXS: Vec3 = Vec3::new(8.0, 8.0, 48.0);
-
-/// One `misc_mg42` parsed from the entity lump.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Mg42SpawnDef {
-    /// Map `origin` (the gun sits 24 units above it, the tripod 24 below).
-    pub origin: Vec3,
-    /// Spawn angles (`angles`, or yaw from `angle`).
-    pub angles: Vec3,
-    /// Half horizontal fire arc in degrees.
-    pub harc: f32,
-    /// Vertical fire arc in degrees (up; half of it down).
-    pub varc: f32,
-    /// Full health.
-    pub health: i32,
-    /// Team allowed to mount it (`Neutral` = anyone).
-    pub team: EntityTeam,
-    /// Spawnflag 1 (`HIGH`): the muzzle is 16 units higher.
-    pub high: bool,
-    /// Spawnflag 2 (`NOTRIPOD`): no solid tripod; only explosions can damage the gun.
-    pub no_tripod: bool,
-}
-
-fn angle_normalize_180(a: f32) -> f32 {
-    let a = a.rem_euclid(360.0);
-    if a > 180.0 { a - 360.0 } else { a }
-}
-
-fn parse_f32(props: &HashMap<String, String>, key: &str) -> Option<f32> {
-    props
-        .get(key)
-        .and_then(|s| s.trim().parse::<f32>().ok())
-        .filter(|v| v.is_finite())
-}
-
-/// Parse every `misc_mg42` (`SP_mg42` defaults: `harc` 57.5 with an explicit minimum of 45,
-/// `varc` 45, health [`MG42_MULTIPLAYER_HEALTH`]). Bad values fall back to the defaults with a
-/// warning; entities without a usable `origin` are skipped.
-#[must_use]
-pub fn parse_mg42_spawns(entity_string: &str) -> Vec<Mg42SpawnDef> {
-    let mut out = Vec::new();
-    for props in parse_entity_blocks(entity_string) {
-        if !props
-            .get("classname")
-            .is_some_and(|c| c.eq_ignore_ascii_case("misc_mg42"))
-        {
-            continue;
-        }
-        let Some(origin) = props.get("origin").and_then(|s| parse_vec3(s)) else {
-            tracing::warn!("misc_mg42 without a valid origin; skipped");
-            continue;
-        };
-        let angles = props
-            .get("angles")
-            .and_then(|s| parse_vec3(s))
-            .or_else(|| parse_f32(&props, "angle").map(|yaw| Vec3::new(0.0, yaw, 0.0)))
-            .unwrap_or(Vec3::ZERO);
-        let harc = match parse_f32(&props, "harc") {
-            None | Some(0.0) => MG42_DEFAULT_HARC,
-            Some(v) if v > 0.0 => v.clamp(MG42_MIN_HARC, 180.0),
-            Some(v) => {
-                tracing::warn!(harc = v, ?origin, "misc_mg42 negative harc; using default");
-                MG42_DEFAULT_HARC
-            }
-        };
-        let varc = match parse_f32(&props, "varc") {
-            None | Some(0.0) => MG42_DEFAULT_VARC,
-            Some(v) if v > 0.0 => v.min(180.0),
-            Some(v) => {
-                tracing::warn!(varc = v, ?origin, "misc_mg42 negative varc; using default");
-                MG42_DEFAULT_VARC
-            }
-        };
-        let health = match props.get("health").map(|s| s.trim().parse::<i32>()) {
-            None => MG42_MULTIPLAYER_HEALTH,
-            Some(Ok(0)) => MG42_MULTIPLAYER_HEALTH,
-            Some(Ok(v)) if v > 0 => v.min(MG42_MAX_HEALTH),
-            Some(_) => {
-                tracing::warn!(?origin, "misc_mg42 invalid health; using default");
-                MG42_MULTIPLAYER_HEALTH
-            }
-        };
-        let team = props.get("team").map_or(EntityTeam::Neutral, |t| {
-            let parsed = parse_team(t);
-            let t = t.trim();
-            if parsed == EntityTeam::Neutral
-                && !t.is_empty()
-                && !t.eq_ignore_ascii_case("any")
-                && !t.eq_ignore_ascii_case("none")
-                && t != "0"
-            {
-                tracing::warn!(
-                    team = t,
-                    ?origin,
-                    "misc_mg42 unknown team; usable by anyone"
-                );
-            }
-            parsed
-        });
-        let spawnflags = props
-            .get("spawnflags")
-            .and_then(|s| s.trim().parse::<i64>().ok())
-            .unwrap_or(0);
-        out.push(Mg42SpawnDef {
-            origin,
-            angles,
-            harc,
-            varc,
-            health,
-            team,
-            high: spawnflags & 1 != 0,
-            no_tripod: spawnflags & 2 != 0,
-        });
-    }
-    out
-}
-
-/// `G_ModelIndex`: the `CS_MODELS` slot holding `path`, registering it in the first free slot.
-fn model_index(engine: &mut dyn GameEngineBridge, path: &str) -> i32 {
-    for i in 1..MAX_MODELS {
-        let cs = engine.get_configstring(CS_MODELS + i);
-        let cs = cs.trim();
-        if cs.is_empty() {
-            engine.set_configstring(CS_MODELS + i, path);
-            return i32::from(i);
-        }
-        if cs.eq_ignore_ascii_case(path) {
-            return i32::from(i);
-        }
-    }
-    tracing::warn!(path, "CS_MODELS full; MG42 model not registered");
-    0
-}
-
-/// `BG_EvaluateTrajectory` for the stationary / `TR_LINEAR_STOP` angle trajectories used here.
-fn evaluate(tr: &Trajectory, at: i32) -> Vec3 {
-    match tr.tr_type {
-        TrajectoryType::LinearStop => {
-            let mut at = at;
-            if tr.tr_duration > 0 && at > tr.tr_time.saturating_add(tr.tr_duration) {
-                at = tr.tr_time.saturating_add(tr.tr_duration);
-            }
-            let dt = at.saturating_sub(tr.tr_time).max(0) as f32 * 0.001;
-            tr.tr_base + tr.tr_delta * dt
-        }
-        _ => tr.tr_base,
-    }
-}
-
-fn stationary(base: Vec3) -> Trajectory {
-    Trajectory {
-        tr_type: TrajectoryType::Stationary,
-        tr_type_raw: TrajectoryType::Stationary as i32,
-        tr_base: base,
-        ..Default::default()
-    }
-}
-
-/// Server state of one emplacement (`misc_mg42` gun + `misc_mg42base` tripod).
-#[derive(Debug, Clone)]
-pub(super) struct Mg42 {
-    gun_entity: i32,
-    base_entity: Option<i32>,
-    /// Gun origin (`s.pos.trBase`, map origin + 24).
-    origin: Vec3,
-    /// Tripod origin (map origin - 24).
-    base_origin: Vec3,
-    /// Spawn angles (`s.angles`): the arc centre.
-    angles: Vec3,
-    harc: f32,
-    varc: f32,
-    high: bool,
-    team: EntityTeam,
-    max_health: i32,
-    /// Damage pool (the tripod's `health`).
-    health: i32,
-    /// Repair progress of a destroyed gun (the gun's `health`, `0..=255`).
-    repair: i32,
-    /// `s.frame == 2`: destroyed, waiting for an engineer.
-    destroyed: bool,
-    /// `r.ownerNum` while manned.
-    gunner: Option<i32>,
-    /// Where the gunner mounted (`TargetAngles`), restored when dismounting into solid.
-    mount_origin: Vec3,
-    /// `mg42weapHeat`.
-    heat: f32,
-    /// Gun's `backupWeaponTime` (overheat lockout survives dismounting).
-    backup_weapon_time: i32,
-    /// Gunner's own `backupWeaponTime`, restored on dismount.
-    gunner_backup_weapon_time: i32,
-    /// Gunner `event_sequence` before the current command's pmove.
-    pre_pmove_event_sequence: i32,
-    /// `s.apos`.
-    apos: Trajectory,
-    /// `timestamp`: swing back to rest until then.
-    rest_until_ms: i32,
-}
-
-impl Mg42 {
-    fn from_spawn(index: usize, def: &Mg42SpawnDef, level_time: i32) -> Self {
-        let gun_entity = MG42_ENTITY_BASE + 2 * index as i32;
-        let mut apos = stationary(def.angles);
-        apos.tr_type = TrajectoryType::LinearStop;
-        apos.tr_type_raw = TrajectoryType::LinearStop as i32;
-        Self {
-            gun_entity,
-            base_entity: (!def.no_tripod).then_some(gun_entity + 1),
-            origin: def.origin + Vec3::new(0.0, 0.0, 24.0),
-            base_origin: def.origin - Vec3::new(0.0, 0.0, 24.0),
-            angles: def.angles,
-            harc: def.harc,
-            varc: def.varc,
-            high: def.high,
-            team: def.team,
-            max_health: def.health,
-            health: def.health,
-            repair: 0,
-            destroyed: false,
-            gunner: None,
-            mount_origin: def.origin,
-            heat: 0.0,
-            backup_weapon_time: 0,
-            gunner_backup_weapon_time: 0,
-            pre_pmove_event_sequence: 0,
-            apos,
-            rest_until_ms: level_time.saturating_add(REST_RETURN_MS),
-        }
-    }
-
-    fn centerangles(&self) -> Vec3 {
-        Vec3::new(
-            angle_normalize_180(self.angles.x),
-            angle_normalize_180(self.angles.y),
-            angle_normalize_180(self.angles.z),
-        )
-    }
-
-    /// `clamp_hweapontofirearc`: the rest pose (spawn angles, pitch inside the vertical arc).
-    fn rest_angles(&self) -> Vec3 {
-        let mut a = self.angles;
-        if a.x < 0.0 && a.x < -self.varc {
-            a.x = -self.varc;
-        }
-        if a.x > 0.0 && a.x > self.varc / 2.0 {
-            a.x = self.varc / 2.0;
-        }
-        a
-    }
-
-    /// `mg42_track`: slew from the current angles to `target` over the next [`TRACK_MS`].
-    fn slew_to(&mut self, target: Vec3, level_time: i32) {
-        let base = evaluate(&self.apos, level_time);
-        let diff = target - base;
-        let mut delta = Vec3::new(
-            angle_normalize_180(diff.x),
-            angle_normalize_180(diff.y),
-            angle_normalize_180(diff.z),
-        ) * (1000.0 / TRACK_MS as f32);
-        snap_vector(&mut delta);
-        if !base.is_finite() || !delta.is_finite() {
-            self.apos = stationary(self.angles);
-            self.apos.tr_type = TrajectoryType::LinearStop;
-            self.apos.tr_type_raw = TrajectoryType::LinearStop as i32;
-            return;
-        }
-        self.apos.tr_base = base;
-        self.apos.tr_delta = delta;
-        self.apos.tr_time = level_time;
-        self.apos.tr_duration = TRACK_MS;
-    }
-
-    /// World-space gun trigger box.
-    fn gun_box(&self) -> (Vec3, Vec3) {
-        (self.origin + GUN_MINS, self.origin + GUN_MAXS)
-    }
-
-    /// World-space tripod box (`None` without a tripod).
-    fn base_box(&self) -> Option<(Vec3, Vec3)> {
-        self.base_entity
-            .map(|_| (self.base_origin + BASE_MINS, self.base_origin + BASE_MAXS))
-    }
-
-    fn linked_base(&self) -> Option<LinkedEntity> {
-        self.base_entity.map(|ent| {
-            LinkedEntity::with_world_bounds(
-                ent,
-                self.base_origin,
-                Vec3::ZERO,
-                BASE_MINS,
-                BASE_MAXS,
-                CONTENTS_SOLID,
-                None,
-                ENTITYNUM_NONE,
-            )
-        })
-    }
-
-    /// Entity the gun's own traces ignore (`mg42BaseEnt`).
-    fn trace_pass(&self) -> i32 {
-        self.base_entity.unwrap_or(self.gun_entity)
-    }
-
-    fn can_team_use(&self, team: EntityTeam) -> bool {
-        self.team == EntityTeam::Neutral || self.team == team
-    }
-}
-
-/// All emplacements of the current map.
-#[derive(Debug, Clone, Default)]
-pub(super) struct Mg42State {
-    guns: Vec<Mg42>,
-    gun_model: i32,
-    base_model: i32,
-}
-
-impl Mg42State {
-    fn index_of_gunner(&self, client_num: i32) -> Option<usize> {
-        self.guns.iter().position(|g| g.gunner == Some(client_num))
-    }
-
-    fn index_of_entity(&self, entity_num: i32) -> Option<usize> {
-        if !(MG42_ENTITY_BASE..MG42_ENTITY_END).contains(&entity_num) {
-            return None;
-        }
-        let idx = usize::try_from((entity_num - MG42_ENTITY_BASE) / 2).ok()?;
-        self.guns
-            .get(idx)
-            .filter(|g| g.gun_entity == entity_num || g.base_entity == Some(entity_num))
-            .map(|_| idx)
-    }
-
-    /// Networked gun and tripod entities.
-    fn entity_states(&self) -> Vec<EntityState> {
-        let mut out = Vec::with_capacity(self.guns.len() * 2);
-        for g in &self.guns {
-            let mut gun = EntityState {
-                number: g.gun_entity,
-                e_type: ET_MG42_BARREL,
-                modelindex: self.gun_model,
-                other_entity_num: g.gunner.unwrap_or(g.gun_entity),
-                frame: if g.destroyed { 2 } else { 0 },
-                e_flags: if g.destroyed { EF_SMOKING } else { 0 },
-                dmg_flags: HINT_MG42,
-                on_fire_start: i32::from(g.high),
-                ..Default::default()
-            };
-            gun.pos = stationary(g.origin);
-            gun.apos = g.apos;
-            gun.origin = g.origin;
-            gun.angles = g.angles;
-            gun.angles2 = g.angles;
-            gun.origin2 = Vec3::new(g.harc, g.varc, 0.0);
-            out.push(gun);
-            if let Some(base_ent) = g.base_entity {
-                let mut base = EntityState {
-                    number: base_ent,
-                    e_type: ET_GENERAL,
-                    modelindex: self.base_model,
-                    solid: encode_box_solid(BASE_MINS, BASE_MAXS),
-                    dmg_flags: HINT_MG42,
-                    ..Default::default()
-                };
-                base.pos = stationary(g.base_origin);
-                base.apos = stationary(g.angles);
-                base.origin = g.base_origin;
-                base.angles = g.angles;
-                out.push(base);
-            }
-        }
-        out
-    }
-}
 
 /// MG42 target under a player's crosshair.
 #[derive(Debug, Clone, Copy)]
@@ -518,8 +106,8 @@ impl NativeVehicleGameHost {
                 "too many misc_mg42 entities; extra emplacements skipped"
             );
         }
-        self.mg42.gun_model = model_index(engine, MG42_GUN_MODEL);
-        self.mg42.base_model = model_index(engine, MG42_BASE_MODEL);
+        self.mg42.gun_model = Self::register_model_index(engine, MG42_GUN_MODEL);
+        self.mg42.base_model = Self::register_model_index(engine, MG42_BASE_MODEL);
         for (idx, def) in defs.iter().take(MAX_MG42S).enumerate() {
             let gun = Mg42::from_spawn(idx, def, level_time);
             if let Some(linked) = gun.linked_base() {

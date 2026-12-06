@@ -56,8 +56,6 @@ pub const REQUIRED_ET_PAKS: [&str; 3] = ["pak0.pk3", "pak1.pk3", "pak2.pk3"];
 pub struct EtDataValidation {
     /// Resolved base installation directory (parent of `etmain/`).
     pub base_path: PathBuf,
-    /// Resolved `etmain/` subdirectory inspected for required `.pk3` files.
-    pub etmain_dir: PathBuf,
     /// Required `.pk3` files found (canonical lowercase names).
     pub found_paks: Vec<String>,
     /// Required `.pk3` files missing (canonical lowercase names).
@@ -102,7 +100,6 @@ pub fn validate_et_data_dir(input_dir: &Path) -> EtDataValidation {
 
     EtDataValidation {
         base_path,
-        etmain_dir,
         found_paks,
         missing_paks,
     }

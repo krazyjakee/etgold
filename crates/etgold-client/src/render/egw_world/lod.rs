@@ -1,5 +1,5 @@
 //! Allocation-free per-frame `.egw` static prop LOD, HLOD cluster, impostor and visibility
-//! selection (#52, #54).
+//! selection.
 //!
 //! [`EgwInstanceLodTable`] precomputes each instance's culling inputs once per loaded world
 //! (origin, bounding radius, dense HLOD cluster index, coarsest LOD level), and
@@ -19,23 +19,23 @@ use super::{EgwFrustumPlanes, EgwRenderBudget, MAX_CDLOD_LEVEL, select_cdlod_lev
 pub const DEFAULT_PROP_BOUND_RADIUS: f32 = 128.0;
 
 /// Deadband fraction (`±8%`) applied around LOD / HLOD / impostor switch distances so camera
-/// jitter near a boundary never flickers on fog-free worlds (#139).
+/// jitter near a boundary never flickers on fog-free worlds.
 pub const LOD_HYSTERESIS_FRACTION: f32 = 0.08;
 
 /// Deadband fraction (`±12.5%`) applied around CDLOD terrain ring switch distances so strafing
-/// across a ring boundary never triggers repeated mesh rebuilds (#118).
+/// across a ring boundary never triggers repeated mesh rebuilds.
 pub const CDLOD_HYSTERESIS_FACTOR: f32 = 0.125;
 
 /// Default camera translation threshold (Quake units) before re-running terrain/prop streaming
-/// scans (#118, #119).
+/// scans.
 pub const DEFAULT_STREAMING_MOVE_THRESHOLD: f32 = 64.0;
 
 /// Default cosine similarity threshold (~5 degrees of look rotation) before re-running frustum
-/// streaming scans (#118, #119).
+/// streaming scans.
 pub const DEFAULT_STREAMING_ROT_COS_THRESHOLD: f32 = 0.996;
 
 /// Select the CDLOD terrain detail level (`min_cdlod_level..=MAX_CDLOD_LEVEL`) at `distance` with
-/// a [`CDLOD_HYSTERESIS_FACTOR`] (`±12.5%`) deadband around ring transitions (#118).
+/// a [`CDLOD_HYSTERESIS_FACTOR`] (`±12.5%`) deadband around ring transitions.
 ///
 /// When `prev_level` is `None`, matches [`select_cdlod_level`] exactly. When `prev_level` is
 /// `Some(prev)`, coarsening requires crossing `upper_ring * (1 + CDLOD_HYSTERESIS_FACTOR)` and
@@ -73,7 +73,7 @@ pub fn select_cdlod_level_with_hysteresis(
 }
 
 /// Camera-movement gate preventing stationary cameras from running redundant per-frame terrain
-/// tile streaming and prop LOD rescans (or mutating `ResMut<EgwWorldRenderState>`, #118, #119).
+/// tile streaming and prop LOD rescans (or mutating `ResMut<EgwWorldRenderState>`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CameraStreamingGate {
     last_camera_et: Option<Vec3>,
@@ -152,7 +152,7 @@ impl CameraStreamingGate {
 }
 
 /// Select up to `max_resident_tiles` initial terrain tile indices sorted nearest-first around
-/// `spawn_et` so map load strictly honours [`EgwRenderBudget::max_resident_tiles`] (#118).
+/// `spawn_et` so map load strictly honours [`EgwRenderBudget::max_resident_tiles`].
 #[must_use]
 pub fn select_initial_resident_tiles(
     tiles: &[EgwHeightfieldTile],
@@ -293,16 +293,15 @@ pub fn select_mesh_level(instance: &EgwInstance, distance: f32, coarsest: u16) -
 
 /// Pure representation decision shared by the per-frame pass and the string-keyed helpers.
 ///
-/// - Cull when the instance's nearest bound point is beyond its cull distance (§6.2 fairness:
+/// - Cull when the instance's nearest bound point is beyond its cull distance (fairness:
 ///   `gameplay_occluder` instances use at least `budget.min_occluder_distance`). Instances with
 ///   a cheap far representation (`lod_models` or an HLOD cluster) use at least
-///   `budget.lod_prop_cull_distance`, so big worlds keep their props across the whole valley (#85,
-///   #139).
+///   `budget.lod_prop_cull_distance`, so big worlds keep their props across the whole valley.
 /// - Cull cosmetic props whose bounding radius subtends less than `budget.min_prop_view_angle`
 ///   (radius / distance): they would be a pixel or two wide.
 /// - HLOD when its cluster's nearest member is at least `budget.hlod_switch_distance` away.
 /// - Beyond `budget.impostor_switch_distance`, non-occluder props transition to baked
-///   hemi-octahedral impostors when `budget.octahedral_impostors` is enabled (#139); otherwise
+///   hemi-octahedral impostors when `budget.octahedral_impostors` is enabled; otherwise
 ///   props with LOD meshes keep their coarsest LOD and props without LODs use flat quads.
 /// - When `previous` is provided, a [`LOD_HYSTERESIS_FRACTION`] deadband resists rapid toggling
 ///   when strafing across a switch distance.
@@ -603,7 +602,7 @@ mod tests {
                 model_path: "models/tree_lod1.glb".to_owned(),
             },
         ];
-        // With baked hemi-octahedral impostors enabled (#139): LOD0 -> LOD1 -> Impostor -> Culled.
+        // With baked hemi-octahedral impostors enabled: LOD0 -> LOD1 -> Impostor -> Culled.
         let b = EgwRenderBudget {
             octahedral_impostors: true,
             ..budget()

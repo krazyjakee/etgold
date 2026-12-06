@@ -1,7 +1,7 @@
 //! Passive network, handshake, hardware clock-skew, and input-signature signals.
 
 use std::collections::VecDeque;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 use std::time::Duration;
 
 use etgold_cvar::InfoString;
@@ -517,16 +517,4 @@ pub struct PlayerFingerprint {
     pub ban_expires_epoch_secs: Option<u64>,
     /// Optional linked evidence clip ID.
     pub evidence_clip_id: Option<u64>,
-}
-
-/// Helper for tests and diagnostics to verify IPv4 `/24` prefix masking.
-#[must_use]
-pub fn ipv4_subnet(a: u8, b: u8, c: u8, d: u8) -> SubnetPrefix {
-    SubnetPrefix::from_ip(IpAddr::V4(Ipv4Addr::new(a, b, c, d)))
-}
-
-/// Helper for tests and diagnostics to verify IPv6 `/48` prefix masking.
-#[must_use]
-pub fn ipv6_subnet(v6: Ipv6Addr) -> SubnetPrefix {
-    SubnetPrefix::from_ip(IpAddr::V6(v6))
 }

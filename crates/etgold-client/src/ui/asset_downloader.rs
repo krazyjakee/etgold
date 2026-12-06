@@ -136,14 +136,8 @@ pub struct DownloadProgress {
     pub file_count: usize,
     /// Filename currently being downloaded or verified (e.g. `pak0.pk3`).
     pub current_file: String,
-    /// Active mirror base URL.
-    pub active_mirror: String,
     /// Current processing stage.
     pub stage: DownloadStage,
-    /// Bytes downloaded for the current file.
-    pub file_bytes: u64,
-    /// Total expected bytes for the current file.
-    pub file_total: u64,
     /// Bytes completed across all files in this job.
     pub overall_bytes: u64,
     /// Total expected bytes across all files in this job.
@@ -316,10 +310,7 @@ fn run_download_job(
                 file_index: idx,
                 file_count: specs.len(),
                 current_file: spec.filename.clone(),
-                active_mirror: "local cache".to_owned(),
                 stage: DownloadStage::Verifying,
-                file_bytes: spec.expected_bytes,
-                file_total: spec.expected_bytes,
                 overall_bytes: completed_bytes,
                 overall_total,
                 bytes_per_sec: 0.0,
@@ -357,7 +348,6 @@ fn run_download_job(
             match download_single_pak(
                 &agent,
                 &url,
-                mirror,
                 idx,
                 specs.len(),
                 spec,
@@ -411,7 +401,6 @@ enum DownloadFileError {
 fn download_single_pak(
     agent: &ureq::Agent,
     url: &str,
-    mirror: &str,
     file_index: usize,
     file_count: usize,
     spec: &OfficialPakSpec,
@@ -487,10 +476,7 @@ fn download_single_pak(
                 file_index,
                 file_count,
                 current_file: spec.filename.clone(),
-                active_mirror: mirror.to_owned(),
                 stage: DownloadStage::Downloading,
-                file_bytes: downloaded,
-                file_total: content_len,
                 overall_bytes: completed_bytes.saturating_add(downloaded),
                 overall_total,
                 bytes_per_sec: downloaded as f64 / elapsed,
@@ -509,10 +495,7 @@ fn download_single_pak(
         file_index,
         file_count,
         current_file: spec.filename.clone(),
-        active_mirror: mirror.to_owned(),
         stage: DownloadStage::Verifying,
-        file_bytes: downloaded,
-        file_total: content_len,
         overall_bytes: completed_bytes.saturating_add(downloaded),
         overall_total,
         bytes_per_sec: 0.0,
@@ -531,10 +514,7 @@ fn download_single_pak(
         file_index,
         file_count,
         current_file: spec.filename.clone(),
-        active_mirror: mirror.to_owned(),
         stage: DownloadStage::Installing,
-        file_bytes: downloaded,
-        file_total: content_len,
         overall_bytes: completed_bytes.saturating_add(downloaded),
         overall_total,
         bytes_per_sec: 0.0,

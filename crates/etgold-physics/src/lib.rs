@@ -7,6 +7,7 @@
 
 pub mod bg_classes;
 pub mod bg_move;
+pub mod bg_rules;
 pub mod body;
 pub mod clipmap;
 pub mod collision_world;
@@ -22,6 +23,13 @@ pub mod vehicle;
 pub mod weapon;
 pub mod wet_move;
 
+pub use bg_rules::{
+    MAX_REINFSEEDS, REINF_BLUEDELT, REINF_RANGE, REINF_REDDELT, REINF_SEEDS, SKILL_XP_THRESHOLDS,
+    ZOOM_PITCH_AMPLITUDE, ZOOM_PITCH_FREQUENCY, ZOOM_PITCH_MIN_AMPLITUDE, ZOOM_YAW_AMPLITUDE,
+    ZOOM_YAW_FREQUENCY, ZOOM_YAW_MIN_AMPLITUDE, angle_normalize_180, angle_normalize_180_q3,
+    angle_normalize_360, angle_normalize_360_q3, lerp_angle, reinf_seed_offset, scoped_sway_angles,
+    skill_level_for_xp, skill_level_for_xp_f32,
+};
 pub use body::{
     PLAYER_HEAD_PRONE_MAXS, PLAYER_HEAD_PRONE_MINS, PLAYER_LEGS_PRONE_MAXS, PLAYER_LEGS_PRONE_MINS,
     head_collision_box_offset, legs_collision_box_offset, pm_check_prone, pm_correct_all_solid,
@@ -108,11 +116,10 @@ pub use vehicle::{
     VEHICLE_CHASE_CAM_PITCH_MIN_DEG, VEHICLE_CHASE_CAM_TRACE_HALF_EXTENT,
     VEHICLE_CHASE_CAM_UP_OFFSET, VehicleMoveInput, VehicleMoveState, VehicleSpec, VehicleType,
     VmoveConfig, approach_angle_deg, find_clear_exit_origin, find_clear_exit_origin_with_spec,
-    is_oriented_hull_entity, mark_oriented_hull_entity, normalize_deg_360,
-    oriented_box_world_bounds, point_in_oriented_box, shortest_deg_delta, tank_cannon_muzzle,
-    tank_top_mg_muzzle, trace_oriented_box, vehicle_cannon_muzzle_with_spec,
-    vehicle_chase_arm_direction, vehicle_local_to_world, vehicle_roof_exit_origin,
-    vehicle_roof_exit_origin_with_spec, vehicle_seat_world_transform,
+    is_oriented_hull_entity, mark_oriented_hull_entity, normalize_deg_360, point_in_oriented_box,
+    shortest_deg_delta, tank_cannon_muzzle, tank_top_mg_muzzle, trace_oriented_box,
+    vehicle_cannon_muzzle_with_spec, vehicle_chase_arm_direction, vehicle_local_to_world,
+    vehicle_roof_exit_origin, vehicle_roof_exit_origin_with_spec, vehicle_seat_world_transform,
     vehicle_seat_world_transform_with_spec, vehicle_spec, vehicle_top_mg_muzzle_with_spec,
     vehicle_world_bounds, vehicle_world_bounds_with_spec, vmove, vmove_with_spec,
 };

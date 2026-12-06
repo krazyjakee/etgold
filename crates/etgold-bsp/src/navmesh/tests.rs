@@ -255,3 +255,17 @@ fn rejects_malformed_truncated_oversized_nan_and_oob_inputs_without_panicking() 
         let _ = EgwNavMesh::decode(&mutated);
     }
 }
+
+#[test]
+fn aabb_distance_squared_matches_inside_and_outside_points() {
+    let mins = Vec3::new(0.0, 0.0, 0.0);
+    let maxs = Vec3::new(10.0, 20.0, 30.0);
+    assert_eq!(
+        aabb_distance_squared(Vec3::new(5.0, 10.0, 15.0), mins, maxs),
+        0.0
+    );
+    assert_eq!(
+        aabb_distance_squared(Vec3::new(13.0, 24.0, 30.0), mins, maxs),
+        25.0
+    );
+}

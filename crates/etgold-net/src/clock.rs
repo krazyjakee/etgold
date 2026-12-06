@@ -201,12 +201,6 @@ impl ServerClock {
         self.server_time
     }
 
-    /// Server time of the latest snapshot.
-    #[must_use]
-    pub fn snapshot_server_time(&self) -> i32 {
-        self.snap_server_time
-    }
-
     /// Record a new valid snapshot (`cl.newSnapshots = qtrue` in `CL_ParseSnapshot`).
     pub fn on_snapshot(&mut self, server_time: i32, snap_flags: u8) {
         if self.has_snapshot {

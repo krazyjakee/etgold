@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use etgold_bsp::parse_vec3;
 use etgold_net::{
     EntityState, PlayerState, TrajectoryType, angle2short, player_configstring_index, short2angle,
 };
@@ -14,48 +15,11 @@ use super::traits::{GameEngineBridge, GameHost};
 use crate::error::ServerError;
 use crate::interest::{EntityTeam, TrackedEntity};
 use crate::vote::CallVoteManager;
-use crate::world::tokenize_entity_string;
 
 /// First entity slot used by pure-Rust hosts when linking static inline BSP brush models (`*1..`).
 pub(crate) const INLINE_BMODEL_ENTITY_BASE: i32 = 128;
 
-/// Parse `{ "key" "value" ... }` entity blocks from a pre-tokenized id Tech 3 entity lump.
-pub(crate) fn parse_entity_blocks_from_tokens(tokens: &[String]) -> Vec<HashMap<String, String>> {
-    let mut blocks = Vec::new();
-    let mut i = 0usize;
-    while i < tokens.len() {
-        if tokens[i] != "{" {
-            i += 1;
-            continue;
-        }
-        i += 1;
-        let mut map = HashMap::new();
-        while i < tokens.len() && tokens[i] != "}" {
-            let key = tokens[i].to_ascii_lowercase();
-            i += 1;
-            if i < tokens.len() && tokens[i] != "}" {
-                let val = tokens[i].clone();
-                i += 1;
-                map.insert(key, val);
-            }
-        }
-        if i < tokens.len() && tokens[i] == "}" {
-            i += 1;
-        }
-        if !map.is_empty() {
-            blocks.push(map);
-        }
-    }
-    blocks
-}
-
-fn parse_entity_vec3(raw: &str) -> Option<Vec3> {
-    let mut parts = raw.split_whitespace();
-    let x = parts.next()?.parse::<f32>().ok()?;
-    let y = parts.next()?.parse::<f32>().ok()?;
-    let z = parts.next()?.parse::<f32>().ok()?;
-    (x.is_finite() && y.is_finite() && z.is_finite()).then_some(Vec3::new(x, y, z))
-}
+use crate::world::parse_entity_blocks;
 
 /// Link static solid inline brush models (`*1..num_inline_models`) into [`CollisionWorld`] for
 /// pure-Rust game hosts, skipping non-solid trigger volumes (`trigger_*`, `func_invisible_user`).
@@ -86,11 +50,11 @@ pub(crate) fn link_static_inline_models(
             || classname.eq_ignore_ascii_case("func_invisible_user");
         let origin = block
             .get("origin")
-            .and_then(|s| parse_entity_vec3(s))
+            .and_then(|s| parse_vec3(s))
             .unwrap_or(Vec3::ZERO);
         let angles = block
             .get("angles")
-            .and_then(|s| parse_entity_vec3(s))
+            .and_then(|s| parse_vec3(s))
             .or_else(|| {
                 block
                     .get("angle")
@@ -236,7 +200,7 @@ fn parse_classic_spawns(blocks: &[HashMap<String, String>]) -> Vec<ClassicSpawnP
         } else {
             continue;
         };
-        let Some(origin) = props.get("origin").and_then(|s| parse_entity_vec3(s)) else {
+        let Some(origin) = props.get("origin").and_then(|s| parse_vec3(s)) else {
             continue;
         };
         let yaw_deg = props
@@ -339,17 +303,7 @@ impl GameHost for BuiltinClassicGameHost {
         self.last_frame_time = level_time;
         self.votes.reset(engine);
 
-        let mut tokens = Vec::new();
-        while let Some(tok) = engine.next_entity_token() {
-            tokens.push(tok);
-        }
-        if tokens.is_empty() {
-            let raw = engine.collision_world().entity_string();
-            if !raw.is_empty() {
-                tokens = tokenize_entity_string(raw);
-            }
-        }
-        let blocks = parse_entity_blocks_from_tokens(&tokens);
+        let blocks = parse_entity_blocks(engine.collision_world().entity_string());
         self.spawns = parse_classic_spawns(&blocks);
         self.inline_model_entities = link_static_inline_models(
             engine,

@@ -76,8 +76,6 @@ pub struct WeaponCombatSpec {
     pub fire_on_release: bool,
     /// `true` for Engineer rifle grenades (`WP_GPG40`, `WP_M7`) that consume Engineer charge bar.
     pub uses_engineer_charge: bool,
-    /// `true` when effective against armoured vehicles (`Panzerfaust`, `Bazooka`, `Mortar`).
-    pub anti_vehicle: bool,
 }
 
 /// Look up the [`WeaponCombatSpec`] for W:ET / ET:Legacy weapon ID `weapon_id`.
@@ -98,7 +96,6 @@ pub const fn weapon_combat_spec(weapon_id: u8) -> WeaponCombatSpec {
         scoped_alt: None,
         fire_on_release: false,
         uses_engineer_charge: false,
-        anti_vehicle: false,
     };
     match id {
         WP_KNIFE | WP_KNIFE_KABAR => WeaponCombatSpec {
@@ -176,7 +173,6 @@ pub const fn weapon_combat_spec(weapon_id: u8) -> WeaponCombatSpec {
             max_range: 3_200.0,
             projectile_speed: 2_500.0,
             splash_radius: DEFAULT_SPLASH_SAFETY_RADIUS,
-            anti_vehicle: true,
             ..base
         },
         WP_GPG40 | WP_M7 => WeaponCombatSpec {
@@ -227,7 +223,6 @@ pub const fn weapon_combat_spec(weapon_id: u8) -> WeaponCombatSpec {
             projectile_speed: 2_000.0,
             gravity_scale: 1.0,
             splash_radius: 320.0,
-            anti_vehicle: true,
             ..base
         },
         WP_SMOKE_MARKER => WeaponCombatSpec {
@@ -807,7 +802,6 @@ impl BotAimController {
             },
             buttons: cmd_buttons,
             wbuttons: cmd_wbuttons,
-            aim_error_deg,
             fired: want_attack,
         }
     }
@@ -820,7 +814,6 @@ pub struct AimStepOutput {
     pub quantized_cmd_angles: [i32; 3],
     pub buttons: u8,
     pub wbuttons: u8,
-    pub aim_error_deg: f32,
     pub fired: bool,
 }
 

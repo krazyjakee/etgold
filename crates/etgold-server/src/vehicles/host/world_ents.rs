@@ -1,4 +1,4 @@
-//! Authored `.egw` world entities on the Native host (`native-host.md` workstream 18, #194, #200):
+//! Authored `.egw` world entities on the Native host:
 //! `target_speaker` (`ET_SPEAKER`), `trigger_hurt`, `target_location`, `func_door` /
 //! `func_door_rotating` (with `G_MoverPush`, team/key locks, `HINT_DOOR*`), `func_explosive`,
 //! `func_static`, trigger graph (`trigger_multiple`, `trigger_once`, `trigger_push`,
@@ -42,13 +42,9 @@ use crate::vehicles::ordnance::{
 };
 use crate::vehicles::{HINT_NONE, aabb_overlaps, ray_aabb_distance};
 
-/// `ET_MOVER`.
 pub(in crate::vehicles) const ET_MOVER: i32 = 4;
-/// `ET_SPEAKER`.
 pub(in crate::vehicles) const ET_SPEAKER: i32 = 7;
-/// `ET_OID_TRIGGER`.
 pub(in crate::vehicles) const ET_OID_TRIGGER: i32 = 12;
-/// `ET_EXPLOSIVE`.
 pub(in crate::vehicles) const ET_EXPLOSIVE: i32 = 14;
 /// `ET_GAMEMANAGER` (`script_multiplayer`, broadcast team landmine counts).
 pub(in crate::vehicles) const ET_GAMEMANAGER: i32 = 49;
@@ -56,32 +52,22 @@ pub(in crate::vehicles) const ET_GAMEMANAGER: i32 = 49;
 const SOLID_BMODEL: i32 = 0x00ff_ffff;
 /// `EV_SHAKE` (`onFireStart` = shake radius).
 pub(in crate::vehicles) const EV_SHAKE: i32 = 118;
-/// `MOD_TRIGGER_HURT`.
 pub(in crate::vehicles) const MOD_TRIGGER_HURT: i32 = 35;
-/// `HINT_DOOR` (`4`).
 const HINT_DOOR: i32 = 4;
-/// `HINT_DOOR_ROTATING` (`5`).
 const HINT_DOOR_ROTATING: i32 = 5;
-/// `HINT_DOOR_LOCKED` (`6`).
 const HINT_DOOR_LOCKED: i32 = 6;
-/// `HINT_DOOR_ROTATING_LOCKED` (`7`).
 const HINT_DOOR_ROTATING_LOCKED: i32 = 7;
-/// `HINT_REVIVE`.
 pub(in crate::vehicles) const HINT_REVIVE: i32 = 40;
 /// `CH_REVIVE_DIST`: the revive hint shows within syringe reach of the eye.
 const CH_REVIVE_DIST: f32 = 64.0;
 
 /// `CS_SOUNDS` (`CS_MODELS + MAX_MODELS`).
 const CS_SOUNDS: u16 = 320;
-/// `MAX_SOUNDS`.
 const MAX_SOUNDS: u16 = 256;
 /// `CS_SHADERS` (`CS_SOUNDS + MAX_SOUNDS`).
 const CS_SHADERS: u16 = 576;
-/// `MAX_CS_SHADERS`.
 const MAX_SHADERS: u16 = 32;
-/// `CS_OID_TRIGGERS`.
 const CS_OID_TRIGGERS: u16 = 769;
-/// `MAX_OID_TRIGGERS`.
 const MAX_OID_TRIGGERS: usize = 18;
 /// `CS_OID_DATA` (`CS_OID_TRIGGERS + MAX_OID_TRIGGERS`).
 const CS_OID_DATA: u16 = CS_OID_TRIGGERS + MAX_OID_TRIGGERS as u16;

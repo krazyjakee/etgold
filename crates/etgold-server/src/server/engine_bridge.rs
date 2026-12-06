@@ -26,7 +26,7 @@ use super::{
 use crate::bots::BotCvarOverrides;
 use crate::client::{ClientSlotState, ServerClient};
 use crate::config::{CLASSIC_MAX_CLIENTS, NATIVE_MAX_CLIENTS, NATIVE_MAX_GENTITIES, ServerConfig};
-use crate::game_abi::{GameEngineBridge, GameHost, game_import};
+use crate::game_abi::{GameEngineBridge, GameHost};
 use crate::map_load_cache::{DiscoverableMapsCache, InfoBroadcastCoalescer};
 use crate::pure::PureManifest;
 use crate::territory::TerritoryClientSync;
@@ -949,24 +949,7 @@ impl GameEngineBridge for ServerState {
                 .and_then(|cid| self.territory_client_sync.get(&cid))
                 .map(|sync| sync.encode());
         }
-        match key {
-            "trap_GetValue" => Some(game_import::TRAP_GETVALUE.to_string()),
-            "trap_DemoSupport_Game" => Some(game_import::G_DEMOSUPPORT.to_string()),
-            "trap_SnapshotCallbackExt_Game" => {
-                Some(game_import::G_SNAPSHOT_CALLBACK_EXT.to_string())
-            }
-            "trap_SnapshotSetClientMask_Game" => {
-                Some(game_import::G_SNAPSHOT_SETCLIENTMASK.to_string())
-            }
-            "trap_Cvar_SetDescription_Game" => Some(game_import::G_CVAR_SETDESCRIPTION.to_string()),
-            "engine_version" => Some(format!(
-                "ET Legacy v2.83.2 ETGold/{}",
-                env!("CARGO_PKG_VERSION")
-            )),
-            "trap_FS_Seek" => Some(game_import::TRAP_FS_SEEK.to_string()),
-            "trap_FS_Tell" => Some(game_import::TRAP_FS_TELL.to_string()),
-            _ => None,
-        }
+        <dyn GameEngineBridge>::default_vm_ext_get_value(key)
     }
 
     fn territory_client_sync(&self, client_num: i32) -> Option<TerritoryClientSync> {

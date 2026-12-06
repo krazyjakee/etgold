@@ -180,19 +180,41 @@ pub struct HudHeadPreview {
     rendered_dead: bool,
 }
 
-/// Optional renderer asset stores required to spawn the 3D HUD head (absent in headless apps).
+/// Optional renderer asset stores shared by offscreen 3D character previews (HUD head portrait
+/// and Limbo turntable; absent in headless apps).
 #[derive(SystemParam)]
-pub struct HudHeadAssets<'w> {
-    meshes: Option<ResMut<'w, Assets<Mesh>>>,
-    materials: Option<ResMut<'w, Assets<StandardMaterial>>>,
-    q3_materials: Option<ResMut<'w, Assets<Q3EnhancedMaterial>>>,
-    material_animations: Option<ResMut<'w, Q3MaterialAnimations>>,
-    images: Option<ResMut<'w, Assets<Image>>>,
-    textures: Option<ResMut<'w, TextureCache>>,
-    settings: Option<Res<'w, RenderSettings>>,
-    material_cache: Option<ResMut<'w, ModelMaterialCache>>,
-    characters: Option<ResMut<'w, CharacterCache>>,
-    vfs: Option<Res<'w, MapVfsResource>>,
+pub struct PreviewCharacterAssets<'w> {
+    pub(super) meshes: Option<ResMut<'w, Assets<Mesh>>>,
+    pub(super) materials: Option<ResMut<'w, Assets<StandardMaterial>>>,
+    pub(super) q3_materials: Option<ResMut<'w, Assets<Q3EnhancedMaterial>>>,
+    pub(super) material_animations: Option<ResMut<'w, Q3MaterialAnimations>>,
+    pub(super) images: Option<ResMut<'w, Assets<Image>>>,
+    pub(super) textures: Option<ResMut<'w, TextureCache>>,
+    pub(super) settings: Option<Res<'w, RenderSettings>>,
+    pub(super) material_cache: Option<ResMut<'w, ModelMaterialCache>>,
+    pub(super) characters: Option<ResMut<'w, CharacterCache>>,
+    pub(super) vfs: Option<Res<'w, MapVfsResource>>,
+}
+
+/// Despawns an offscreen 3D preview's camera, light, and rig root entities, and frees its render
+/// target image from `images`.
+pub(super) fn teardown_preview_rig(
+    commands: &mut Commands,
+    camera: &mut Option<Entity>,
+    light: &mut Option<Entity>,
+    root: &mut Option<Entity>,
+    image: &mut Option<Handle<Image>>,
+    images: Option<&mut Assets<Image>>,
+) {
+    for entity in [camera.take(), light.take(), root.take()]
+        .into_iter()
+        .flatten()
+    {
+        commands.entity(entity).try_despawn();
+    }
+    if let (Some(img), Some(images)) = (image.take(), images) {
+        images.remove(&img);
+    }
 }
 
 fn hud_head_layers() -> RenderLayers {
@@ -204,19 +226,14 @@ fn teardown_hud_head(
     preview: &mut HudHeadPreview,
     images: Option<&mut Assets<Image>>,
 ) {
-    for entity in [
-        preview.camera.take(),
-        preview.light.take(),
-        preview.root.take(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        commands.entity(entity).try_despawn();
-    }
-    if let (Some(image), Some(images)) = (preview.image.take(), images) {
-        images.remove(&image);
-    }
+    teardown_preview_rig(
+        commands,
+        &mut preview.camera,
+        &mut preview.light,
+        &mut preview.root,
+        &mut preview.image,
+        images,
+    );
     preview.key = None;
     preview.rig_ready = false;
     preview.character = None;
@@ -358,7 +375,7 @@ pub fn sync_hud_head_system(
     hud: Res<HudViewModel>,
     time: Res<Time<Real>>,
     mut preview: ResMut<HudHeadPreview>,
-    mut assets: HudHeadAssets,
+    mut assets: PreviewCharacterAssets,
     mut cameras: Query<&mut Camera, With<MultiviewCamera>>,
     mut roots: Query<&mut Transform, With<HudHeadRigRoot>>,
     mut acc_transforms: Query<&mut Transform, Without<HudHeadRigRoot>>,
@@ -455,7 +472,6 @@ pub fn sync_hud_head_system(
             return;
         };
 
-        // Parse optional `hudheadanims` table (e.g. `animations/human/heads/base.anim`).
         if let Some(anims_path) = character.def.hud_head_anims.as_deref()
             && let Ok(text) = vfs.vfs.read_string(anims_path)
         {
@@ -470,7 +486,6 @@ pub fn sync_hud_head_system(
         let mouth_pose =
             head_model.interpolate_tag_pose("tag_mouth", initial_frame, initial_frame, 0.0);
 
-        // Compute framing center and distance from the combined head + head-accessory bounds.
         let (center_z, dist) = hud_head_framing_bounds(
             head_model,
             initial_frame,

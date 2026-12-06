@@ -211,24 +211,7 @@ pub trait GameEngineBridge {
     fn cvar_set_description(&mut self, _name: &str, _description: &str) {}
     /// `vm_ext.h` `trap_GetValue`: query ET:Legacy server engine extension trap IDs by name.
     fn vm_ext_get_value(&self, key: &str) -> Option<String> {
-        match key {
-            "trap_GetValue" => Some(game_import::TRAP_GETVALUE.to_string()),
-            "trap_DemoSupport_Game" => Some(game_import::G_DEMOSUPPORT.to_string()),
-            "trap_SnapshotCallbackExt_Game" => {
-                Some(game_import::G_SNAPSHOT_CALLBACK_EXT.to_string())
-            }
-            "trap_SnapshotSetClientMask_Game" => {
-                Some(game_import::G_SNAPSHOT_SETCLIENTMASK.to_string())
-            }
-            "trap_Cvar_SetDescription_Game" => Some(game_import::G_CVAR_SETDESCRIPTION.to_string()),
-            "engine_version" => Some(format!(
-                "ET Legacy v2.83.2 ETGold/{}",
-                env!("CARGO_PKG_VERSION")
-            )),
-            "trap_FS_Seek" => Some(game_import::TRAP_FS_SEEK.to_string()),
-            "trap_FS_Tell" => Some(game_import::TRAP_FS_TELL.to_string()),
-            _ => None,
-        }
+        default_vm_ext_get_value(key)
     }
     /// Direct typed lookup of a client's current [`TerritoryClientSync`] state, avoiding
     /// string-encoded `vm_ext_get_value` round-trips across the in-process Rust bridge.
@@ -249,6 +232,34 @@ pub trait GameEngineBridge {
     fn collision_world(&self) -> &dyn CollisionWorld;
     /// Return any fatal error raised via [`Self::error`].
     fn fatal_error(&self) -> Option<&str>;
+}
+
+/// Default `vm_ext.h` `trap_GetValue` lookup shared between [`GameEngineBridge::vm_ext_get_value`]
+/// and `ServerState::vm_ext_get_value`.
+pub(crate) fn default_vm_ext_get_value(key: &str) -> Option<String> {
+    match key {
+        "trap_GetValue" => Some(game_import::TRAP_GETVALUE.to_string()),
+        "trap_DemoSupport_Game" => Some(game_import::G_DEMOSUPPORT.to_string()),
+        "trap_SnapshotCallbackExt_Game" => Some(game_import::G_SNAPSHOT_CALLBACK_EXT.to_string()),
+        "trap_SnapshotSetClientMask_Game" => {
+            Some(game_import::G_SNAPSHOT_SETCLIENTMASK.to_string())
+        }
+        "trap_Cvar_SetDescription_Game" => Some(game_import::G_CVAR_SETDESCRIPTION.to_string()),
+        "engine_version" => Some(format!(
+            "ET Legacy v2.83.2 ETGold/{}",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "trap_FS_Seek" => Some(game_import::TRAP_FS_SEEK.to_string()),
+        "trap_FS_Tell" => Some(game_import::TRAP_FS_TELL.to_string()),
+        _ => None,
+    }
+}
+
+impl dyn GameEngineBridge {
+    /// Crate-internal entry point for [`default_vm_ext_get_value`].
+    pub(crate) fn default_vm_ext_get_value(key: &str) -> Option<String> {
+        default_vm_ext_get_value(key)
+    }
 }
 
 /// Abstract game logic host driven by [`crate::DedicatedServer`].

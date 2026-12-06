@@ -256,11 +256,10 @@ pub(super) fn package_pack_skybox_3d(
         }
     }
 
-    let companion = skybox.to_bsp_companion();
-    companion
+    skybox
         .validate()
         .map_err(|e| ModkitError::Content(format!("invalid 3D skybox companion: {e}")))?;
-    let toml_text = companion
+    let toml_text = skybox
         .to_toml_string()
         .map_err(|e| ModkitError::Content(format!("serialize 3D skybox companion: {e}")))?;
     EgwSkybox3d::parse(&toml_text)
@@ -355,19 +354,20 @@ pub(super) fn package_pack_cutouts(
     };
 
     for (idx, tile) in tiles.iter().enumerate() {
-        let mut mask = crate::cutout::HeightfieldCutoutMask::for_tile(tile)
+        let mut mask = crate::cutout::cutout_mask_for_tile(tile)
             .map_err(|e| ModkitError::Content(format!("tile {idx} cutout mask: {e}")))?;
 
         for vol in &tb_cutouts {
-            mask.stamp_world_aabb(tile, vol.mins, vol.maxs);
+            crate::cutout::stamp_world_aabb(&mut mask, tile, vol.mins, vol.maxs);
         }
 
         if let Some((gray, mins_xy, maxs_xy)) = &world_gray {
-            let world_mask = crate::cutout::HeightfieldCutoutMask::from_world_luma8_region(
-                gray, tile, *mins_xy, *maxs_xy,
-            )
-            .map_err(|e| ModkitError::Content(format!("tile {idx} world cutout mask: {e}")))?;
-            mask.union_with(&world_mask)
+            let world_mask =
+                crate::cutout::cutout_mask_from_world_luma8_region(gray, tile, *mins_xy, *maxs_xy)
+                    .map_err(|e| {
+                        ModkitError::Content(format!("tile {idx} world cutout mask: {e}"))
+                    })?;
+            crate::cutout::union_cutout_masks(&mut mask, &world_mask)
                 .map_err(|e| ModkitError::Content(format!("tile {idx} cutout union: {e}")))?;
         }
 
@@ -379,9 +379,10 @@ pub(super) fn package_pack_cutouts(
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("ecm1"));
             let tile_mask = if is_ecm1 {
-                crate::cutout::HeightfieldCutoutMask::decode_ecm1(&bytes)
+                EgwHeightfieldCutoutMask::decode_ecm1(&bytes)
+                    .map_err(|e| crate::cutout::CutoutError::InvalidPayload(e.to_string()))
             } else {
-                crate::cutout::HeightfieldCutoutMask::from_png_bytes(
+                crate::cutout::cutout_mask_from_png_bytes(
                     &bytes,
                     tile.resolution - 1,
                     tile.resolution - 1,
@@ -390,7 +391,7 @@ pub(super) fn package_pack_cutouts(
             .map_err(|e| {
                 ModkitError::Content(format!("tile {idx} cutout_mask '{}': {e}", rel.display()))
             })?;
-            mask.union_with(&tile_mask)
+            crate::cutout::union_cutout_masks(&mut mask, &tile_mask)
                 .map_err(|e| ModkitError::Content(format!("tile {idx} cutout union: {e}")))?;
         }
 

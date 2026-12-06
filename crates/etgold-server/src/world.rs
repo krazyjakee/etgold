@@ -1,7 +1,7 @@
 //! Server world state: active [`CollisionWorld`], configstring table (`CS_*`), entity baselines,
 //! and id Tech 3 entity lump token cursor (`G_GET_ENTITY_TOKEN`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use etgold_bsp::EgwNavMesh;
 use etgold_net::{EntityState, Gamestate, MAX_CONFIGSTRINGS};
@@ -227,6 +227,23 @@ pub fn tokenize_entity_string(raw: &str) -> Vec<String> {
         tokens.push(raw[start..i].to_owned());
     }
     tokens
+}
+
+/// Parse an entity lump string into non-empty lowercase-keyed property maps.
+#[must_use]
+pub(crate) fn parse_entity_blocks(entity_string: &str) -> Vec<HashMap<String, String>> {
+    etgold_bsp::parse_entities(entity_string)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|ent| {
+            let map: HashMap<String, String> = ent
+                .properties
+                .into_iter()
+                .map(|(k, v)| (k.to_ascii_lowercase(), v))
+                .collect();
+            (!map.is_empty()).then_some(map)
+        })
+        .collect()
 }
 
 #[cfg(test)]

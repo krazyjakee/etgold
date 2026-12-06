@@ -9,7 +9,7 @@ use bevy::tasks::Task;
 use etgold_cgame::CGameShaderRemap;
 use etgold_shader::normalize_shader_name;
 
-use super::script_scan::PrewarmedRemapWarmupEntry;
+use super::script_scan::{PreparedMapRemaps, PrewarmedRemapWarmupEntry};
 use crate::render::bsp_loader::{StagedImages, TextureCache};
 use crate::render::material::Q3EnhancedMaterial;
 
@@ -175,6 +175,8 @@ pub struct ShaderRemapState {
     pub(super) prewarmed_warmup: Vec<PrewarmedRemapWarmupEntry>,
     /// `Arc::as_ptr` of `LoadedMapAssets::bsp` for which script remap targets were pre-built.
     pub(super) prewarmed_bsp_ptr: Option<usize>,
+    /// Script remap targets resolved during background `prepare_map`, handed off on map commit.
+    pub(super) pending_prepared_remaps: Option<PreparedMapRemaps>,
     /// In-flight background texture decode jobs for unknown runtime remap targets.
     pub(super) pending_async: HashMap<RemapBaseKey, Task<StagedRemapTextures>>,
     /// Optional local task pool override for deterministic unit tests (avoids initializing the
@@ -228,6 +230,12 @@ impl ShaderRemapState {
         &self.prewarmed_warmup
     }
 
+    /// Stores `.script` remap targets resolved off-thread in `prepare_map` for the newly committed
+    /// map so `apply_shader_remaps_system` can pre-build their template materials on the next run.
+    pub(crate) fn set_prepared_remaps(&mut self, remaps: Option<PreparedMapRemaps>) {
+        self.pending_prepared_remaps = remaps;
+    }
+
     /// Forgets per-map materials (map change); the remap table itself is kept.
     pub fn reset_map_materials(&mut self) {
         self.material_shaders.clear();
@@ -235,6 +243,7 @@ impl ShaderRemapState {
         self.prewarmed_targets.clear();
         self.prewarmed_warmup.clear();
         self.prewarmed_bsp_ptr = None;
+        self.pending_prepared_remaps = None;
         self.pending_async.clear();
         self.suspended_casters.clear();
         self.dirty = true;
@@ -249,6 +258,7 @@ impl ShaderRemapState {
         self.prewarmed_targets.clear();
         self.prewarmed_warmup.clear();
         self.prewarmed_bsp_ptr = None;
+        self.pending_prepared_remaps = None;
         self.pending_async.clear();
     }
 

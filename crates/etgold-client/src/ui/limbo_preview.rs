@@ -15,7 +15,6 @@
 use bevy::camera::RenderTarget;
 use bevy::camera::visibility::RenderLayers;
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
-use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use bevy_egui::{EguiContexts, EguiTextureHandle, egui};
@@ -24,10 +23,8 @@ use etgold_cgame::Team as CgTeam;
 use crate::bridge::world::player_character;
 use crate::render::characters::{PREVIEW_CLIENT_NUM, spawn_character_preview};
 use crate::render::multiview::MultiviewCamera;
-use crate::render::{
-    CharacterCache, MapVfsResource, ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations,
-    Q3ModelAssetCtx, RenderSettings, TextureCache, et_to_bevy_pos,
-};
+use crate::render::{Q3ModelAssetCtx, et_to_bevy_pos};
+use crate::ui::hud_head::{PreviewCharacterAssets, teardown_preview_rig};
 use crate::ui::state::{LimboViewModel, PlayerClass, Team, UiOverlays, UiScreen};
 
 /// Render layer of the limbo preview rig, light and camera (unused by every other view).
@@ -123,22 +120,6 @@ impl LimboPreview {
 #[derive(Component, Debug, Clone, Copy)]
 pub struct LimboPreviewRoot;
 
-/// Asset stores the preview rig needs (all optional: headless apps without the renderer
-/// never show a preview).
-#[derive(SystemParam)]
-pub struct LimboPreviewAssets<'w> {
-    meshes: Option<ResMut<'w, Assets<Mesh>>>,
-    materials: Option<ResMut<'w, Assets<StandardMaterial>>>,
-    q3_materials: Option<ResMut<'w, Assets<Q3EnhancedMaterial>>>,
-    material_animations: Option<ResMut<'w, Q3MaterialAnimations>>,
-    images: Option<ResMut<'w, Assets<Image>>>,
-    textures: Option<ResMut<'w, TextureCache>>,
-    settings: Option<Res<'w, RenderSettings>>,
-    material_cache: Option<ResMut<'w, ModelMaterialCache>>,
-    characters: Option<ResMut<'w, CharacterCache>>,
-    vfs: Option<Res<'w, MapVfsResource>>,
-}
-
 fn preview_layers() -> RenderLayers {
     RenderLayers::layer(LIMBO_PREVIEW_LAYER)
 }
@@ -149,19 +130,14 @@ fn teardown(
     preview: &mut LimboPreview,
     images: Option<&mut Assets<Image>>,
 ) {
-    for entity in [
-        preview.camera.take(),
-        preview.light.take(),
-        preview.root.take(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        commands.entity(entity).try_despawn();
-    }
-    if let (Some(image), Some(images)) = (preview.image.take(), images) {
-        images.remove(&image);
-    }
+    teardown_preview_rig(
+        commands,
+        &mut preview.camera,
+        &mut preview.light,
+        &mut preview.root,
+        &mut preview.image,
+        images,
+    );
     preview.texture = None;
     preview.key = None;
     preview.rig_ready = false;
@@ -177,7 +153,7 @@ pub fn sync_limbo_preview_system(
     overlays: Res<UiOverlays>,
     time: Res<Time<Real>>,
     mut preview: ResMut<LimboPreview>,
-    mut assets: LimboPreviewAssets,
+    mut assets: PreviewCharacterAssets,
     mut roots: Query<&mut Transform, With<LimboPreviewRoot>>,
     children: Query<&Children>,
     layers: Query<Option<&RenderLayers>>,

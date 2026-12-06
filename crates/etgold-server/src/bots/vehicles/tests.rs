@@ -1,12 +1,16 @@
 use etgold_bsp::{
     EGW_FORMAT_VERSION, EgwHeightfieldTile, EgwHeightfieldTileData, EgwManifest, EgwSunLight,
 };
-use etgold_physics::bg_classes::WP_MP40;
+use etgold_net::buttons;
+use etgold_physics::bg_classes::{WP_MP40, WP_PANZERFAUST, WP_SATCHEL};
 use etgold_physics::{
     EgwCollisionWorld, EgwHeightfieldData, VehicleDefRegistry, VehicleDefinition, VmoveConfig,
-    vmove,
+    shortest_deg_delta, vehicle_spec, vmove,
 };
 
+use super::super::lifecycle::BotClass;
+use super::super::locomotion::BotDifficulty;
+use super::super::path::BotTeam;
 use super::*;
 
 const TEST_JEEP_VEHICLE_TOML: &str = r#"
@@ -699,7 +703,7 @@ fn truck_reaches_waypoint_inside_min_turning_circle_without_orbiting() {
         300,
     );
     // Rolling out of the spawn at cruise speed with the next waypoint hard left and close:
-    // unreachable on any forward arc, so plain pursuit circles it forever (#179).
+    // unreachable on any forward arc, so plain pursuit circles it forever.
     truck.move_state.velocity = Vec3::new(400.0, 0.0, 0.0);
     let waypoint = Vec3::new(0.0, 150.0, 8.0);
     let final_goal = Vec3::new(0.0, 4000.0, 8.0);

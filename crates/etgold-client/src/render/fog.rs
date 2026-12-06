@@ -241,7 +241,7 @@ pub fn srgb_decode_vec3(srgb: Vec3) -> Vec3 {
 
 /// Global display-space fog opacity in `0..=1` at view-forward depth
 /// `forward_z = max(dot(world_pos - eye, view_forward), 0.0)` (mirror of `q3_global_fog_alpha`
-/// in `q3_enhanced.wgsl`, #1).
+/// in `q3_enhanced.wgsl`).
 ///
 /// - Linear fog with `start <= 0` (global BSP `fogParms` / `CS_GLOBALFOGVARS` / `inside_volume` /
 ///   linear `fogvars`) evaluates ET's 16x16 `tr.fogImage` lookup (`R_CreateFogImage`, `t = 1.0`).
@@ -287,7 +287,7 @@ pub fn global_fog_alpha(spec: &FogSpec, forward_z: f32) -> f32 {
 }
 
 /// Blends `linear_rgb` with `spec` in ET's display (sRGB gamma) space at view-forward depth
-/// `forward_z` (CPU mirror of the global fog blend in `q3_enhanced.wgsl`, #1).
+/// `forward_z` (CPU mirror of the global fog blend in `q3_enhanced.wgsl`).
 #[cfg(test)]
 #[must_use]
 pub fn blend_global_fog_display_space(linear_rgb: Vec3, spec: &FogSpec, forward_z: f32) -> Vec3 {
@@ -318,7 +318,7 @@ pub fn blend_global_fog_display_space(linear_rgb: Vec3, spec: &FogSpec, forward_
 
 /// Attenuates an additive (`AlphaMode::Add`) colour toward black in display (sRGB gamma) space
 /// using the same forward-Z fog factor (`Q3_FLAG_ADDITIVE_FOG`, matching ET's
-/// `glFogfv(GL_FOG_COLOR, {0,0,0,1})` on additive stages, #1), returning the linear increment
+/// `glFogfv(GL_FOG_COLOR, {0,0,0,1})` on additive stages), returning the linear increment
 /// to add to the HDR target (mirror of the `Q3_FLAG_ADDITIVE_FOG` branch of `q3_enhanced.wgsl`).
 ///
 /// ET adds in gamma space; a linear-space add over a bright fogged backdrop is several times
@@ -432,7 +432,7 @@ pub struct GlobalFogState {
     /// Global fog override from `CS_GLOBALFOGVARS` (`None` = map global fog).
     pub global_override: Option<FogSpec>,
     /// Server-enforced visibility and fog distance bounds from `CS_SYSTEMINFO`
-    /// (`sv_minViewDist`, `sv_fogDist`; plan §6.2, #54).
+    /// (`sv_minViewDist`, `sv_fogDist`).
     pub server_view_limits: ServerViewLimits,
     /// Whether the loaded map has any liquid brush ([`map_has_liquid`]); its main camera then
     /// keeps [`inert_distance_fog`] while no real fog applies so underwater fog never recompiles
@@ -445,7 +445,7 @@ pub struct GlobalFogState {
     /// Estimated Bevy-space Y elevation of the liquid surface directly above the camera while
     /// submerged (`None` in air or when no surface was found within [`MAX_SUBMERSION_PROBE_DEPTH`]).
     pub water_surface_y: Option<f32>,
-    /// Localized BSP fog volumes (`LUMP_FOGS` entries with `brushNum >= 0`, #279).
+    /// Localized BSP fog volumes (`LUMP_FOGS` entries with `brushNum >= 0`).
     pub volumes: Vec<FogVolume>,
     /// Fog of the volume containing the viewer (fogs the whole view while inside it).
     pub inside_volume: Option<FogSpec>,

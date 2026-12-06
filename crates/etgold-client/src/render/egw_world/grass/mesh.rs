@@ -8,7 +8,7 @@ use super::super::EgwWorldAssets;
 use super::super::terrain_normals::sample_world_height;
 use super::material::EgwGrassMaterial;
 use super::{GRASS_CHUNK_SIZE, GRASS_SUBCELL_SIZE};
-use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
+use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos, smoothstep};
 
 pub(super) struct PreparedGrassLayer {
     pub(super) spec: EgwGrassLayer,
@@ -59,12 +59,6 @@ pub(super) fn fbm_2d(x: f32, y: f32, seed: u64) -> f32 {
     let n0 = value_noise_2d(x, y, seed);
     let n1 = value_noise_2d(x * 2.07 + 13.7, y * 2.07 - 9.1, seed ^ 0x517c_c1b7);
     n0 * 0.68 + n1 * 0.32
-}
-
-#[inline]
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0).max(1e-6)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 fn sample_rgba_bilinear(img: &image::RgbaImage, u: f32, v: f32) -> [f32; 4] {

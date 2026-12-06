@@ -182,14 +182,8 @@ pub fn parse_charge_times(value: &str) -> [ClassChargeConfig; 2] {
     })
 }
 
-/// `MAX_REINFSEEDS`.
-pub const MAX_REINFSEEDS: usize = 8;
-/// `REINF_BLUEDELT`: Allies seed-index shift in the first `CS_REINFSEEDS` token.
-pub const REINF_BLUEDELT: u32 = 3;
-/// `REINF_REDDELT`: Axis seed-index shift in the second `CS_REINFSEEDS` token.
-pub const REINF_REDDELT: u32 = 2;
-/// `aReinfSeeds` (`bg_misc.c`, identical in vanilla and ET:Legacy).
-pub const REINF_SEEDS: [i32; MAX_REINFSEEDS] = [11, 3, 13, 7, 2, 5, 1, 17];
+use etgold_physics::bg_rules::reinf_seed_offset;
+pub use etgold_physics::bg_rules::{MAX_REINFSEEDS, REINF_BLUEDELT, REINF_REDDELT};
 
 /// `CG_ParseReinforcementTimes`: decode `CS_REINFSEEDS`
 /// (`"<allies idx << 3 | junk> <axis idx << 2 | junk> <8 seeded values>"`, `G_loadMatchGame`)
@@ -208,7 +202,7 @@ pub fn parse_reinforcement_seeds(value: &str) -> [Option<i32>; 2] {
             .ok()
             .filter(|&j| j < MAX_REINFSEEDS)?;
         let raw = tokens.get(2 + j)?;
-        Some(atoi(raw) / REINF_SEEDS[j] * 1000)
+        reinf_seed_offset(atoi(raw), j)
     };
     // Axis is decoded first; a truncated string aborts before Allies.
     match offset(axis_index) {

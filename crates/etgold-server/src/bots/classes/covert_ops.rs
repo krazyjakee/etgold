@@ -45,29 +45,19 @@ pub struct CovertOpsTickInput {
 /// Covert Ops class behavior state machine (knife-gib & crouch-`USE` uniform stealing, stealth
 /// hold-fire while disguised, satchel toss/retreat/detonate, smoke screening, and mine spotting).
 #[derive(Debug, Clone, Default)]
-pub struct CovertOpsBrain {
-    satchel_phase: SatchelPhase,
-}
+pub struct CovertOpsBrain;
 
 impl CovertOpsBrain {
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
-    }
-
-    #[inline]
-    #[must_use]
-    pub const fn satchel_phase(&self) -> SatchelPhase {
-        self.satchel_phase
+        Self
     }
 
     /// Evaluate Covert Ops priorities for one tick.
     pub fn step(&mut self, input: &CovertOpsTickInput) -> ClassAction {
         if let Some(satchel_pos) = input.active_satchel_pos {
-            self.satchel_phase = SatchelPhase::RetreatingToDetonate;
             let dist = satchel_pos.distance(input.origin);
             if dist >= SATCHEL_SAFE_DISTANCE {
-                self.satchel_phase = SatchelPhase::Idle;
                 return ClassAction::DetonateSatchel;
             }
             let away = (input.origin - satchel_pos).normalize_or(Vec3::X);
@@ -88,7 +78,6 @@ impl CovertOpsBrain {
         if let Some(target_pos) = input.satchel_target_pos {
             let dist = target_pos.distance(input.origin);
             if dist <= 160.0 {
-                self.satchel_phase = SatchelPhase::Tossing;
                 return ClassAction::MoveAndUse {
                     target_pos,
                     weapon_id: WP_SATCHEL as u8,
@@ -100,7 +89,6 @@ impl CovertOpsBrain {
                     disable_rifle_nade: false,
                 };
             }
-            self.satchel_phase = SatchelPhase::Approaching;
             return ClassAction::MoveAndUse {
                 target_pos,
                 weapon_id: WP_SATCHEL as u8,
@@ -112,7 +100,6 @@ impl CovertOpsBrain {
                 disable_rifle_nade: false,
             };
         }
-        self.satchel_phase = SatchelPhase::Idle;
 
         if !input.is_disguised
             && !input.enemy_watching_close

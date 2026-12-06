@@ -12,6 +12,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::window::PrimaryWindow;
 use etgold_bsp::{BspEntity, EgwSkybox3d, EgwSunLight};
+pub use etgold_bsp::{DEFAULT_SKYBOX_3D_CLIP_FAR, DEFAULT_SKYBOX_3D_CLIP_NEAR};
 
 use super::{SKY_PORTAL_LAYER, SKY_PORTAL_SCENE_LAYER, SkyRenderState};
 use crate::render::coords::{bevy_to_et_pos, et_angles_to_bevy_quat, et_to_bevy_pos};
@@ -26,10 +27,6 @@ pub(super) const SKY_PORTAL_TARGET_MAX: UVec2 = UVec2::new(1920, 1080);
 /// Largest scaled 3D skybox vista render target (`2560×1440`) so high-tier horizon silhouettes
 /// stay sharp without uncapped 4K+ memory cost.
 pub const SKY_PORTAL_VISTA_TARGET_MAX: UVec2 = UVec2::new(2560, 1440);
-/// Default miniature near clip plane (Quake units) when a 3D skybox vista does not specify one.
-pub const DEFAULT_SKYBOX_3D_CLIP_NEAR: f32 = 1.0;
-/// Default miniature far clip plane (Quake units) when a 3D skybox vista does not specify one.
-pub const DEFAULT_SKYBOX_3D_CLIP_FAR: f32 = 16_384.0;
 
 /// Settle delay (seconds) before recreating the sky-portal render target after a window resize
 /// so drag-resizing doesn't reallocate GPU targets and despawn/respawn the camera every frame.

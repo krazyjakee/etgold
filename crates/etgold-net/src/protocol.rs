@@ -122,6 +122,14 @@ pub const FLOAT_INT_BITS: i32 = 13;
 /// Small-integer float quantization bias (`FLOAT_INT_BIAS = 1 << (FLOAT_INT_BITS - 1)`).
 pub const FLOAT_INT_BIAS: i32 = 1 << (FLOAT_INT_BITS - 1);
 
+/// Sentinel `onFireStart` / `onFireEnd` (and pool) value for an unlimited health or ammo supply
+/// cabinet (`trigger_heal` / `trigger_ammo` `health = -9999`, `CG_Cabinet`).
+pub const CABINET_INFINITE_STOCK: i32 = -9999;
+/// Native-only `entityState_t.density` marker on an `ET_CABINET_H` / `ET_CABINET_A` entity: the
+/// stand model is baked into the static `.egw` world, so clients draw only the supply packs on the
+/// stand's tags.
+pub const NATIVE_CABINET_STATIC_STAND_DENSITY: i32 = 0x2B6;
+
 /// `usercmd_t.buttons` bit flags (`q_shared.h`).
 pub mod buttons {
     /// Primary fire (`+attack`).

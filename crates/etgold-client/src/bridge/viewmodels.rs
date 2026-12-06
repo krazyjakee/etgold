@@ -44,7 +44,7 @@ use self::panels::{apply_limbo, build_fireteam, build_scoreboard};
 
 /// `statIndex_t::STAT_MAX_HEALTH` (`bg_public.h`).
 pub const STAT_MAX_HEALTH: usize = 3;
-/// `STAT_XP`.
+/// `statIndex_t::STAT_XP` (`bg_public.h`).
 pub const STAT_XP: usize = 5;
 /// Full sprint bar (`SPRINTTIME`).
 pub const SPRINT_TIME_MAX: f32 = 20_000.0;
@@ -54,9 +54,7 @@ pub const PMF_FOLLOW: i32 = PmFlags::FOLLOW.bits() as i32;
 pub const PMF_LIMBO: i32 = PmFlags::LIMBO.bits() as i32;
 /// `VIEWLOCK_MEDIC` (`ps.viewlocked`).
 const VIEWLOCK_MEDIC: i32 = 7;
-/// `EF_PRONE_MOVING`.
 const EF_PRONE_MOVING: i32 = EntityFlags::PRONE_MOVING.bits() as i32;
-/// `WEAPON_RAISING`.
 const WEAPON_RAISING: i32 = WeaponState::Raising as i32;
 const MAX_CHAT_LINES: usize = 32;
 
