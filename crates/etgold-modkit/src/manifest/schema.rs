@@ -456,32 +456,7 @@ pub struct WorldVehicleSpec {
     pub definition: PathBuf,
 }
 
-/// Enforcement strategy for `[world.bounds]` playable-area boundaries.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WorldBoundsMode {
-    /// Emit 4 invisible perimeter `CONTENTS_SOLID | CONTENTS_PLAYERCLIP` clip walls enclosing the
-    /// inset playable XY rectangle.
-    #[default]
-    ClipWall,
-    /// Enforce a soft return-to-battlefield countdown on `etgold-server` when crossing the inset
-    /// playable XY rectangle (plus outer safety clip walls when `inset > 0`).
-    OutOfBounds,
-    /// Combine soft out-of-bounds countdown at the inset boundary and hard outer clip walls.
-    Both,
-}
-
-impl WorldBoundsMode {
-    /// Canonical lowercase identifier written to `worldspawn.egw_bounds_mode`.
-    #[must_use]
-    pub const fn as_worldspawn_str(self) -> &'static str {
-        match self {
-            Self::ClipWall => "clip_wall",
-            Self::OutOfBounds => "out_of_bounds",
-            Self::Both => "both",
-        }
-    }
-}
+pub use etgold_bsp::WorldBoundsMode;
 
 /// `[world.bounds]` playable-area boundary configuration for open `.egw` worlds.
 #[derive(Debug, Clone, PartialEq, Deserialize)]

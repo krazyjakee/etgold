@@ -15,6 +15,7 @@
 
 use std::f32::consts::TAU;
 
+pub use etgold_bsp::egw::{EPV_MAGIC, EPV_VERSION};
 use etgold_bsp::{
     BspEntity, EGW_HARD_COORD_BOUND, EgwBspPrefab, EgwCollisionBrush, EgwManifest, EgwPortalArea,
     EgwProbeVolume, MAX_EGW_PORTAL_AREAS, MAX_EGW_PREFABS, MAX_EGW_PROBE_CELLS, parse_vec3,
@@ -22,21 +23,11 @@ use etgold_bsp::{
 use etgold_physics::{CONTENTS_PLAYERCLIP, CONTENTS_SOLID};
 use glam::Vec3;
 
-/// Magic header bytes for binary ETGold Probe Volume (`EPV1`) payloads.
-///
-/// Binary layout (all little-endian):
-/// - `[0..4]`: magic `"EPV1"`
-/// - `[4..8]`: `u32` version (`1`)
-/// - `[8..20]`: `[f32; 3]` `mins` (Z-up Quake units)
-/// - `[20..32]`: `[f32; 3]` `cell_size` (positive Quake units)
-/// - `[32..44]`: `[u32; 3]` `dims` (`[nx, ny, nz]`, `1 <= nx * ny * nz <= MAX_EGW_PROBE_CELLS`)
-/// - `[44..48]`: `u32` reserved flags (`0`)
-/// - `[48..]`: `nx * ny * nz` cells, each 16 bytes (`f32 sky_visibility`, `[f32; 3] irradiance`)
-pub const EPV_MAGIC: [u8; 4] = *b"EPV1";
-/// Supported `EPV1` binary format version.
-pub const EPV_VERSION: u32 = 1;
-const EPV_HEADER_BYTES: usize = 48;
-const EPV_CELL_BYTES: usize = 16;
+/// Single baked irradiance & sky-visibility probe cell (`EPV1`).
+pub type ProbeCell = etgold_bsp::egw::EgwProbeCell;
+
+/// Baked 3D interior lighting probe grid (`EPV1`) in native id Tech 3 Z-up space.
+pub type ProbeGrid = etgold_bsp::egw::EgwProbeGrid;
 
 /// Default horizontal/vertical probe cell spacing in Quake units.
 pub const DEFAULT_PROBE_CELL_SIZE: [f32; 3] = [128.0, 128.0, 96.0];
@@ -47,7 +38,7 @@ pub const DEFAULT_SKY_RAY_LENGTH: f32 = 8_192.0;
 /// Default TrenchBroom/Q3 `light` radius in Quake units when `"light"` key is omitted.
 pub const DEFAULT_LIGHT_RADIUS: f32 = 300.0;
 
-/// Errors returned while baking, encoding, or decoding an `EPV1` probe grid.
+/// Errors returned while baking an `EPV1` probe grid.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ProbeError {
     /// Invalid or inverted probe grid bounds or cell spacing.
@@ -56,262 +47,16 @@ pub enum ProbeError {
     /// Probe grid exceeds [`MAX_EGW_PROBE_CELLS`].
     #[error("probe grid exceeds MAX_EGW_PROBE_CELLS ({MAX_EGW_PROBE_CELLS}): {0}")]
     LimitExceeded(String),
-    /// Malformed, truncated, or corrupt `EPV1` binary data.
+    /// Malformed or invalid `EPV1` probe grid parameters.
     #[error("invalid EPV1 probe payload: {0}")]
     InvalidPayload(String),
-}
-
-/// Single baked irradiance & sky-visibility probe cell.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ProbeCell {
-    /// Fraction of upper-hemisphere sky rays reaching open sky (`0.0` = deep enclosed bunker,
-    /// `1.0` = unobstructed outdoor sky).
-    pub sky_visibility: f32,
-    /// Accumulated linear RGB indirect/local light irradiance from interior `light` fixtures.
-    pub irradiance: [f32; 3],
-}
-
-impl Default for ProbeCell {
-    fn default() -> Self {
-        Self {
-            sky_visibility: 1.0,
-            irradiance: [0.0, 0.0, 0.0],
-        }
-    }
-}
-
-/// Baked 3D interior lighting probe grid in native id Tech 3 Z-up space.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ProbeGrid {
-    pub mins: [f32; 3],
-    pub maxs: [f32; 3],
-    pub cell_size: [f32; 3],
-    pub dims: [u32; 3],
-    /// Flat `[z][y][x]` row-major cell array of length `dims[0] * dims[1] * dims[2]`.
-    pub cells: Vec<ProbeCell>,
-}
-
-impl ProbeGrid {
-    /// Total number of cells stored in this grid.
-    #[inline]
-    #[must_use]
-    pub fn cell_count(&self) -> usize {
-        self.cells.len()
-    }
-
-    /// Look up cell `(ix, iy, iz)` safely (`None` if out of bounds).
-    #[inline]
-    #[must_use]
-    pub fn get(&self, ix: u32, iy: u32, iz: u32) -> Option<ProbeCell> {
-        if ix >= self.dims[0] || iy >= self.dims[1] || iz >= self.dims[2] {
-            return None;
-        }
-        let idx = ((iz as usize) * (self.dims[1] as usize) + (iy as usize))
-            * (self.dims[0] as usize)
-            + (ix as usize);
-        self.cells.get(idx).copied()
-    }
-
-    /// Convert this grid's metadata into an [`EgwProbeVolume`] ready to store on [`EgwManifest`].
-    #[must_use]
-    pub fn to_egw_probe_volume(&self, probe_data_path: Option<String>) -> EgwProbeVolume {
-        EgwProbeVolume {
-            mins: self.mins,
-            maxs: self.maxs,
-            cell_size: self.cell_size,
-            probe_data_path,
-        }
-    }
-
-    /// Serialize this probe grid into the compact binary `EPV1` format.
-    pub fn encode_epv1(&self) -> Result<Vec<u8>, ProbeError> {
-        let expected = checked_cell_count(self.dims)?;
-        if self.cells.len() != expected {
-            return Err(ProbeError::InvalidPayload(format!(
-                "cell buffer len {} does not match dims {:?} ({expected})",
-                self.cells.len(),
-                self.dims
-            )));
-        }
-        validate_grid_geometry(self.mins, self.cell_size)?;
-
-        let mut out = Vec::with_capacity(EPV_HEADER_BYTES + expected * EPV_CELL_BYTES);
-        out.extend_from_slice(&EPV_MAGIC);
-        out.extend_from_slice(&EPV_VERSION.to_le_bytes());
-        for v in self.mins {
-            out.extend_from_slice(&v.to_le_bytes());
-        }
-        for v in self.cell_size {
-            out.extend_from_slice(&v.to_le_bytes());
-        }
-        for d in self.dims {
-            out.extend_from_slice(&d.to_le_bytes());
-        }
-        out.extend_from_slice(&0u32.to_le_bytes());
-
-        for cell in &self.cells {
-            let sky = if cell.sky_visibility.is_finite() {
-                cell.sky_visibility.clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            out.extend_from_slice(&sky.to_le_bytes());
-            for c in cell.irradiance {
-                let clean = if c.is_finite() { c.max(0.0) } else { 0.0 };
-                out.extend_from_slice(&clean.to_le_bytes());
-            }
-        }
-        Ok(out)
-    }
-
-    /// Decode and validate a binary `EPV1` probe grid payload without panicking on untrusted data.
-    pub fn decode_epv1(bytes: &[u8]) -> Result<Self, ProbeError> {
-        if bytes.len() < EPV_HEADER_BYTES {
-            return Err(ProbeError::InvalidPayload(format!(
-                "truncated EPV1 header ({} bytes, need at least {EPV_HEADER_BYTES})",
-                bytes.len()
-            )));
-        }
-        if bytes[0..4] != EPV_MAGIC {
-            return Err(ProbeError::InvalidPayload(
-                "bad EPV1 magic header".to_owned(),
-            ));
-        }
-        let version = read_u32_le(bytes, 4);
-        if version != EPV_VERSION {
-            return Err(ProbeError::InvalidPayload(format!(
-                "unsupported EPV1 version {version} (expected {EPV_VERSION})"
-            )));
-        }
-        let mins = [
-            read_f32_le(bytes, 8),
-            read_f32_le(bytes, 12),
-            read_f32_le(bytes, 16),
-        ];
-        let cell_size = [
-            read_f32_le(bytes, 20),
-            read_f32_le(bytes, 24),
-            read_f32_le(bytes, 28),
-        ];
-        let dims = [
-            read_u32_le(bytes, 32),
-            read_u32_le(bytes, 36),
-            read_u32_le(bytes, 40),
-        ];
-        let flags = read_u32_le(bytes, 44);
-        if flags != 0 {
-            return Err(ProbeError::InvalidPayload(format!(
-                "unsupported non-zero EPV1 flags 0x{flags:08x}"
-            )));
-        }
-
-        validate_grid_geometry(mins, cell_size)?;
-        let cell_count = checked_cell_count(dims)?;
-        let maxs = [
-            mins[0] + (dims[0] as f32) * cell_size[0],
-            mins[1] + (dims[1] as f32) * cell_size[1],
-            mins[2] + (dims[2] as f32) * cell_size[2],
-        ];
-        for (axis, &max_val) in maxs.iter().enumerate() {
-            if !max_val.is_finite() || max_val.abs() > EGW_HARD_COORD_BOUND {
-                return Err(ProbeError::InvalidBounds(format!(
-                    "decoded maxs[{axis}] {} exceeds coordinate bound",
-                    max_val
-                )));
-            }
-        }
-
-        let expected_bytes = EPV_HEADER_BYTES
-            .checked_add(
-                cell_count
-                    .checked_mul(EPV_CELL_BYTES)
-                    .ok_or_else(|| ProbeError::LimitExceeded("EPV1 byte size overflow".into()))?,
-            )
-            .ok_or_else(|| ProbeError::LimitExceeded("EPV1 byte size overflow".into()))?;
-        if bytes.len() != expected_bytes {
-            return Err(ProbeError::InvalidPayload(format!(
-                "EPV1 payload size mismatch: got {} bytes, expected {expected_bytes}",
-                bytes.len()
-            )));
-        }
-
-        let mut cells = Vec::with_capacity(cell_count);
-        let mut offset = EPV_HEADER_BYTES;
-        for _ in 0..cell_count {
-            let sky_visibility = read_f32_le(bytes, offset);
-            let r = read_f32_le(bytes, offset + 4);
-            let g = read_f32_le(bytes, offset + 8);
-            let b = read_f32_le(bytes, offset + 12);
-            offset += EPV_CELL_BYTES;
-            if !sky_visibility.is_finite() || !r.is_finite() || !g.is_finite() || !b.is_finite() {
-                return Err(ProbeError::InvalidPayload(
-                    "non-finite float in EPV1 probe cell".to_owned(),
-                ));
-            }
-            cells.push(ProbeCell {
-                sky_visibility: sky_visibility.clamp(0.0, 1.0),
-                irradiance: [r.max(0.0), g.max(0.0), b.max(0.0)],
-            });
-        }
-
-        Ok(Self {
-            mins,
-            maxs,
-            cell_size,
-            dims,
-            cells,
-        })
-    }
 }
 
 /// Trilinearly sample `grid` at id Tech 3 Z-up `world_pos_et`, clamping smoothly to boundary
 /// cells outside the probe volume.
 #[must_use]
 pub fn sample_probe_grid(grid: &ProbeGrid, world_pos_et: Vec3) -> ProbeCell {
-    if grid.cells.is_empty() || !world_pos_et.is_finite() {
-        return ProbeCell::default();
-    }
-    let nx = grid.dims[0].max(1);
-    let ny = grid.dims[1].max(1);
-    let nz = grid.dims[2].max(1);
-
-    let fx =
-        ((world_pos_et.x - grid.mins[0]) / grid.cell_size[0] - 0.5).clamp(0.0, (nx - 1) as f32);
-    let fy =
-        ((world_pos_et.y - grid.mins[1]) / grid.cell_size[1] - 0.5).clamp(0.0, (ny - 1) as f32);
-    let fz =
-        ((world_pos_et.z - grid.mins[2]) / grid.cell_size[2] - 0.5).clamp(0.0, (nz - 1) as f32);
-
-    let x0 = fx.floor() as u32;
-    let y0 = fy.floor() as u32;
-    let z0 = fz.floor() as u32;
-    let x1 = (x0 + 1).min(nx - 1);
-    let y1 = (y0 + 1).min(ny - 1);
-    let z1 = (z0 + 1).min(nz - 1);
-
-    let tx = fx - x0 as f32;
-    let ty = fy - y0 as f32;
-    let tz = fz - z0 as f32;
-
-    let mut sky = 0.0_f32;
-    let mut irr = [0.0_f32; 3];
-    for (dz, wz) in [(z0, 1.0 - tz), (z1, tz)] {
-        for (dy, wy) in [(y0, 1.0 - ty), (y1, ty)] {
-            for (dx, wx) in [(x0, 1.0 - tx), (x1, tx)] {
-                let w = wx * wy * wz;
-                let cell = grid.get(dx, dy, dz).unwrap_or_default();
-                sky += cell.sky_visibility * w;
-                irr[0] += cell.irradiance[0] * w;
-                irr[1] += cell.irradiance[1] * w;
-                irr[2] += cell.irradiance[2] * w;
-            }
-        }
-    }
-
-    ProbeCell {
-        sky_visibility: sky.clamp(0.0, 1.0),
-        irradiance: [irr[0].max(0.0), irr[1].max(0.0), irr[2].max(0.0)],
-    }
+    grid.sample(world_pos_et)
 }
 
 /// Point-light fixture extracted from TrenchBroom/Q3 `"light"` entities for probe baking.
@@ -580,7 +325,12 @@ pub fn bake_probe_grid(
         dims,
         cells,
     };
-    let volume = grid.to_egw_probe_volume(config.probe_data_path.clone());
+    let volume = EgwProbeVolume {
+        mins: grid.mins,
+        maxs: grid.maxs,
+        cell_size: grid.cell_size,
+        probe_data_path: config.probe_data_path.clone(),
+    };
     Ok((grid, volume))
 }
 
@@ -782,24 +532,6 @@ fn fit_probe_grid_within_budget(
     ))
 }
 
-fn validate_grid_geometry(mins: [f32; 3], cell_size: [f32; 3]) -> Result<(), ProbeError> {
-    for axis in 0..3 {
-        if !mins[axis].is_finite() || mins[axis].abs() > EGW_HARD_COORD_BOUND {
-            return Err(ProbeError::InvalidBounds(format!(
-                "mins[{axis}] {} out of bounds",
-                mins[axis]
-            )));
-        }
-        if !cell_size[axis].is_finite() || cell_size[axis] <= 0.0 {
-            return Err(ProbeError::InvalidBounds(format!(
-                "cell_size[{axis}] {} must be positive and finite",
-                cell_size[axis]
-            )));
-        }
-    }
-    Ok(())
-}
-
 fn checked_cell_count(dims: [u32; 3]) -> Result<usize, ProbeError> {
     if dims[0] == 0 || dims[1] == 0 || dims[2] == 0 {
         return Err(ProbeError::InvalidPayload(format!(
@@ -912,24 +644,6 @@ fn ray_hits_brush(origin: Vec3, dir: Vec3, max_t: f32, brush: &EgwCollisionBrush
     }
 
     t_exit >= 0.0 && t_enter <= max_t
-}
-
-fn read_u32_le(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes([
-        bytes[offset],
-        bytes[offset + 1],
-        bytes[offset + 2],
-        bytes[offset + 3],
-    ])
-}
-
-fn read_f32_le(bytes: &[u8], offset: usize) -> f32 {
-    f32::from_le_bytes([
-        bytes[offset],
-        bytes[offset + 1],
-        bytes[offset + 2],
-        bytes[offset + 3],
-    ])
 }
 
 #[cfg(test)]

@@ -1,6 +1,8 @@
 //! Mover handling during prediction: collider cache, mounted-weapon arcs and riding /
 //! carrying on movers (`CG_AdjustPositionForMover`).
 
+use etgold_physics::bg_rules::angle_normalize_180_q3;
+
 use super::*;
 use crate::interp::{find_entity_by_num, find_interpolated_by_num};
 
@@ -104,9 +106,9 @@ impl PredictionState {
                 harc: gun.origin2.x,
                 varc: gun.origin2.y,
                 centerangles: Vec3::new(
-                    angle_normalize_180(a.x),
-                    angle_normalize_180(a.y),
-                    angle_normalize_180(a.z),
+                    angle_normalize_180_q3(a.x),
+                    angle_normalize_180_q3(a.y),
+                    angle_normalize_180_q3(a.z),
                 ),
             });
         }

@@ -253,17 +253,6 @@ pub struct PredictionState {
     seated_vehicle: Option<crate::vehicles::LocalSeatedVehicle>,
 }
 
-/// `AngleNormalize360`.
-fn angle_normalize_360(angle: f32) -> f32 {
-    (360.0_f32 / 65536.0) * (((angle * (65536.0_f32 / 360.0)) as i32 & 65535) as f32)
-}
-
-/// `AngleNormalize180`.
-fn angle_normalize_180(angle: f32) -> f32 {
-    let a = angle_normalize_360(angle);
-    if a > 180.0 { a - 360.0 } else { a }
-}
-
 impl Default for PredictionState {
     fn default() -> Self {
         Self::new(PmoveConfig::default())

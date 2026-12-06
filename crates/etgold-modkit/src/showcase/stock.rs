@@ -30,7 +30,7 @@ const fn tex(shader: &'static str, avg: [f32; 3]) -> StockTex {
     StockTex { shader, avg }
 }
 
-// --- Terrain layers (temperate set aligned with Iron Valley concept art) ---------------------
+// Terrain layers (temperate set aligned with Iron Valley concept art).
 
 /// Ploughed fields, earthy riverbanks and worn road shoulders.
 pub(super) const TERRAIN_DIRT: StockTex = tex("textures/temperate_sd/dirt3", [0.159, 0.121, 0.083]);
@@ -49,7 +49,7 @@ pub(super) const TERRAIN_GRAVEL: StockTex = tex(
     [0.333, 0.274, 0.209],
 );
 
-// --- Sky & Water ------------------------------------------------------------------------------
+// Sky & Water.
 
 /// Daytime temperate sky: Fuel Dump's broken grey-white cloud dome
 /// (`textures/skies/fueldump_clouds`, `q3map_sun 1 .95 .9 200 210 28`). Battery's
@@ -59,7 +59,7 @@ pub(super) const SKY_SHADER: &str = "textures/fueldump/fueldumpsky";
 /// Animated river water surface shader (`surfaceparm water`, `nonsolid`, `trans`).
 pub(super) const WATER_SHADER: &str = "textures/liquids_sd/siwa_water";
 
-// --- Stock models -----------------------------------------------------------------------------
+// Stock models.
 
 /// A stock `.md3` / `.mdc` placed by Iron Valley.
 #[derive(Debug, Clone, Copy)]
@@ -208,7 +208,7 @@ pub(super) const MODELS: [StockModel; 14] = [
     TRUCK_WRECK,
 ];
 
-// --- Compound interiors & yards (M2, `showcase/compounds`) -------------------------------------
+// Compound interiors & yards (`showcase/compounds`).
 
 /// Wooden side chair (frame 0 of the breakable chair model; seat faces local `+X`).
 pub(super) const CHAIR_SIDE: StockModel = model(

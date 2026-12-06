@@ -8,6 +8,7 @@
 use std::f32::consts::PI;
 
 use etgold_net::{PlayerState, short2angle};
+use etgold_physics::bg_rules::scoped_sway_angles;
 use etgold_physics::weapon::{
     VIEWLOCK_JITTER, WEAPON_TYPE_MG, WEAPON_TYPE_MORTAR, WEAPON_TYPE_RIFLE, WEAPON_TYPE_SCOPED,
     WEAPON_TYPE_SET,
@@ -55,12 +56,6 @@ pub const DUCK_TIME: i32 = 100;
 /// `PRONE_TIME`: ms to smooth out a prone viewheight change (`cg.duckChange`).
 pub const PRONE_TIME: i32 = 500;
 
-const ZOOM_PITCH_AMPLITUDE: f32 = 0.13;
-const ZOOM_PITCH_FREQUENCY: f32 = 0.24;
-const ZOOM_PITCH_MIN_AMPLITUDE: f32 = 0.1;
-const ZOOM_YAW_AMPLITUDE: f32 = 0.7;
-const ZOOM_YAW_FREQUENCY: f32 = 0.12;
-const ZOOM_YAW_MIN_AMPLITUDE: f32 = 0.2;
 const WAVE_AMPLITUDE: f32 = 1.0;
 const WAVE_FREQUENCY: f32 = 0.4;
 const VIEWLOCK_MEDIC: i32 = 7;
@@ -520,16 +515,7 @@ impl ViewState {
         {
             return Vec3::ZERO;
         }
-        let spread = ps.aim_spread_scale as f32 / 255.0;
-        let seconds = f64::from(time) / 1000.0;
-        let pitch_phase = seconds * f64::from(ZOOM_PITCH_FREQUENCY) * std::f64::consts::TAU;
-        let yaw_phase = seconds * f64::from(ZOOM_YAW_FREQUENCY) * std::f64::consts::TAU;
-        Vec3::new(
-            (ZOOM_PITCH_AMPLITUDE * spread).max(ZOOM_PITCH_MIN_AMPLITUDE)
-                * pitch_phase.sin() as f32,
-            (ZOOM_YAW_AMPLITUDE * spread).max(ZOOM_YAW_MIN_AMPLITUDE) * yaw_phase.sin() as f32,
-            0.0,
-        )
+        scoped_sway_angles(Vec3::ZERO, ps.aim_spread_scale, time)
     }
 
     /// `CG_CalcViewValues` + `CG_CalcFov` + `CG_ShakeCamera`.
