@@ -454,10 +454,8 @@ fn demo_or_capture_suppresses_intro_predicate_and_overlay_gate() {
     };
     let mut recording = VideoCapture::default();
     recording.set_recording_for_test();
-    let queued_clip = VideoCapture {
-        clip: Some(sample_clip_job()),
-        ..VideoCapture::default()
-    };
+    let mut queued_clip = VideoCapture::default();
+    queued_clip.clip = Some(sample_clip_job());
 
     assert!(suppressed(Some(&loading), None));
     assert!(suppressed(Some(&playing), None));
@@ -532,10 +530,8 @@ fn startup_intro_system_is_suppressed_during_demo_or_video_capture() {
     rec.set_recording_for_test();
     assert_eq!(run_case(DemoPlayback::default(), rec), (true, false));
 
-    let clip = VideoCapture {
-        clip: Some(sample_clip_job()),
-        ..VideoCapture::default()
-    };
+    let mut clip = VideoCapture::default();
+    clip.clip = Some(sample_clip_job());
     assert_eq!(run_case(DemoPlayback::default(), clip), (true, false));
 }
 
