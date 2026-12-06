@@ -697,7 +697,7 @@ pub fn build_staged_explosion_particles(
             };
         let f_start = rng.range(0.0, 64.0);
         let shade = rng.range(0.76, 1.12);
-        let alpha_peak = if is_core_chunk { 0.95 } else { 0.92 };
+        let alpha_peak = if is_core_chunk { 0.84 } else { 0.90 };
         max_end_sec = max_end_sec.max(delay + life);
         out.push(StagedParticleSpec {
             atlas: if is_core_chunk {
@@ -709,17 +709,17 @@ pub fn build_staged_explosion_particles(
             pos: pos
                 + up * rng.range(8.0, 22.0)
                 + radial_dir * (base_diam * rng.range(0.02, 0.14)),
-            vel: launch_dir * (speed * center_boost * if is_core_chunk { 0.86 } else { 1.06 }),
+            vel: launch_dir * (speed * center_boost * if is_core_chunk { 0.62 } else { 1.04 }),
             accel: Vec3::new(0.0, -680.0, 0.0),
-            drag: if is_core_chunk { 0.52 } else { 0.46 },
+            drag: if is_core_chunk { 0.68 } else { 0.48 },
             drag_first: false,
             lifetime: life,
             start_size: size * 0.42,
             end_size: size * 1.75,
             stretch: if is_core_chunk {
-                rng.range(1.65, 2.35)
+                rng.range(1.30, 1.75)
             } else {
-                rng.range(2.35, 3.55)
+                rng.range(2.40, 3.60)
             },
             stretch_along_vel: true,
             roll_phase: rng.range(0.0, std::f32::consts::TAU),
