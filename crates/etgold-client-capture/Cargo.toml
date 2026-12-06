@@ -1,0 +1,22 @@
+[package]
+name = "etgold-client-capture"
+description = "CLI argument parsing, scene automation, and headless capture pipeline for ETGold"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bevy.workspace = true
+etgold-cgame.workspace = true
+etgold-client-lib.workspace = true
+etgold-cvar.workspace = true
+etgold-models.workspace = true
+etgold-vfs.workspace = true
+glam.workspace = true
+tracing.workspace = true

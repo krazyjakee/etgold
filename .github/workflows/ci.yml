@@ -110,10 +110,10 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Run unit and integration tests (all crates except etgold-client)
+      - name: Run unit and integration tests (all crates except etgold-client*)
         run: |
-          cargo nextest run --cargo-profile ci --workspace --exclude etgold-client --no-fail-fast
-          cargo test --profile ci --workspace --exclude etgold-client --doc
+          cargo nextest run --cargo-profile ci --workspace --exclude etgold-client --exclude etgold-client-lib --exclude etgold-client-capture --no-fail-fast
+          cargo test --profile ci --workspace --exclude etgold-client --exclude etgold-client-lib --exclude etgold-client-capture --doc
 
   test-client:
     name: Test (client)
@@ -138,7 +138,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run etgold-client unit and integration tests
-        run: cargo nextest run --cargo-profile ci -p etgold-client --no-fail-fast
+        run: cargo nextest run --cargo-profile ci -p etgold-client -p etgold-client-lib -p etgold-client-capture --no-fail-fast
 
   mod-packs:
     name: Build mod packs

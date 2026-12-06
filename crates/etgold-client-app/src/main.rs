@@ -4,21 +4,23 @@
 // Bevy system queries are inherently verbose; Bevy recommends allowing this lint.
 #![allow(clippy::type_complexity)]
 
-// Import the library modules under their `crate::<module>` paths so each is compiled once.
-use etgold_client::{
+// Import the core library modules under `crate::<module>` paths so `main.rs` stays a thin
+// binary composer over `etgold-client-lib` and sibling client crates.
+use etgold_client_capture::{
+    CliEarlyAction, LaunchArgs, ProcessLaunchTiming, apply_scene_plan_to_launch,
+    build_task_pool_options, capture, cli_help_text, cli_version_text, default_log_filter,
+    initial_present_mode, initial_startup_lines, parse_launch_args, resolve_base_path,
+    resolve_initial_window_size, resolve_presentation_clock_config, resolve_scene_out_dir,
+};
+use etgold_client_lib::{
     audio, bridge, cmd, config, crash, demo_play, diagnostics, hardware_profile, i18n, input,
     logging, motd, net_features, profile, render, roq, screenshot, ui, vfx,
 };
-
-#[cfg(test)]
-use std::path::PathBuf;
 
 use bevy::log::LogPlugin;
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy::render::settings::RenderCreation;
-#[cfg(test)]
-use bevy::window::PresentMode;
 use bevy::window::{MonitorSelection, WindowPosition, WindowResolution};
 use etgold_vfs::VfsConfig;
 use tracing::info;
@@ -39,19 +41,6 @@ use crate::render::{EtRenderPlugin, RenderSettings, VisualPreset, spawn_freecam_
 use crate::screenshot::{EtScreenshotPlugin, ScreenshotScreen};
 use crate::ui::{EtUiPlugin, UiScreen};
 use crate::vfx::{EtVfxPlugin, VfxQuality};
-
-mod capture;
-mod cli;
-
-pub(crate) use cli::*;
-
-/// Process-launch wall-clock anchor recorded at the start of `main()` for startup and map-load
-/// benchmark telemetry.
-#[derive(Resource, Debug, Clone, Copy)]
-pub(crate) struct ProcessLaunchTiming {
-    pub started_at: std::time::Instant,
-    pub gpu_probe_ms: f64,
-}
 
 fn main() {
     let process_started_at = std::time::Instant::now();
@@ -401,63 +390,3 @@ fn apply_launch_args_system(
         cmd_writer.write(ConsoleCommandEvent(format!("map \"{map_name}\"")));
     }
 }
-
-/// Cap on ECS `ComputeTaskPool` workers to avoid futex wakeup/park contention across
-/// micro-systems every frame.
-const MAX_COMPUTE_TASK_POOL_THREADS: usize = 4;
-/// Cap on `AsyncComputeTaskPool` workers so high-core CPUs scale background map loads without
-/// spawning dozens of idle threads.
-const MAX_ASYNC_COMPUTE_TASK_POOL_THREADS: usize = 16;
-
-/// Machine-sized thread counts for Bevy's task pools.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct TaskPoolSizing {
-    io_threads: usize,
-    async_compute_threads: usize,
-    compute_threads: usize,
-}
-
-/// Computes bounded `IoTaskPool`, `AsyncComputeTaskPool`, and `ComputeTaskPool` thread counts for
-/// a machine with `total_cores` logical CPUs.
-///
-/// Caps `ComputeTaskPool` at [`MAX_COMPUTE_TASK_POOL_THREADS`] for low-contention ECS scheduling
-/// and sizes `AsyncComputeTaskPool` to `cores - compute - 1` (clamped to `2..=16` on multi-core
-/// machines) so background map loads never stall ECS frames.
-fn compute_task_pool_sizing(total_cores: usize) -> TaskPoolSizing {
-    if total_cores <= 1 {
-        return TaskPoolSizing {
-            io_threads: 1,
-            async_compute_threads: 1,
-            compute_threads: 1,
-        };
-    }
-    let io_threads = if total_cores >= 8 { 2 } else { 1 };
-    let compute_threads = (total_cores / 2).clamp(1, MAX_COMPUTE_TASK_POOL_THREADS);
-    let async_compute_threads = total_cores
-        .saturating_sub(compute_threads)
-        .saturating_sub(1)
-        .clamp(2, MAX_ASYNC_COMPUTE_TASK_POOL_THREADS);
-    TaskPoolSizing {
-        io_threads,
-        async_compute_threads,
-        compute_threads,
-    }
-}
-
-/// Builds Bevy [`bevy::app::TaskPoolOptions`] with exact thread counts from
-/// [`compute_task_pool_sizing`].
-fn build_task_pool_options(total_cores: usize) -> bevy::app::TaskPoolOptions {
-    let sizing = compute_task_pool_sizing(total_cores);
-    let mut options = bevy::app::TaskPoolOptions::default();
-    options.io.min_threads = sizing.io_threads;
-    options.io.max_threads = sizing.io_threads;
-    options.async_compute.min_threads = sizing.async_compute_threads;
-    options.async_compute.max_threads = sizing.async_compute_threads;
-    options.compute.min_threads = sizing.compute_threads;
-    options.compute.max_threads = sizing.compute_threads;
-    options
-}
-
-#[cfg(test)]
-#[path = "main_tests.rs"]
-mod tests;

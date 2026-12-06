@@ -18,7 +18,7 @@ ETGold is a Rust (edition 2024, MSRV 1.97.1) + Bevy 0.20 client and dedicated se
 
 ## Architecture & Hard Rules
 
-- **Only `etgold-client` may depend on `bevy`.** All 13 domain crates (`etgold-cvar`, `etgold-vfs`, `etgold-bsp`, `etgold-models`, `etgold-shader`, `etgold-net`, `etgold-physics`, `etgold-cgame`, `etgold-update`, `etgold-mirror-pack`, `etgold-modkit`, `etgold-server`, `etgold-quicdl`) must remain Bevy-free.
+- **Only `etgold-client*` crates (`etgold-client`, `etgold-client-lib`, `etgold-client-capture`) may depend on `bevy`.** All 13 domain crates (`etgold-cvar`, `etgold-vfs`, `etgold-bsp`, `etgold-models`, `etgold-shader`, `etgold-net`, `etgold-physics`, `etgold-cgame`, `etgold-update`, `etgold-mirror-pack`, `etgold-modkit`, `etgold-server`, `etgold-quicdl`) must remain Bevy-free.
 - **Coordinate space:** Keep networking, BSP, physics, and cgame strictly in **id Tech 3 Z-up** (`glam::Vec3`). Convert to Bevy Y-up only at the render/audio boundary via `crates/etgold-client/src/render/coords.rs` (`(x, y, z) -> (x, z, -y)`).
 - **Wire & physics fidelity:** `etgold-net` must stay bit-exact with ET:Legacy `msg.c`/`files.c` (Huffman, netfields, XOR scrambling, `sv_pure` checksums). `etgold-physics` is an exact `f32` `bg_pmove` port—never substitute a generic physics engine. Preserve the `ClientEngineApi` / `CGameModule` boundary in `crates/etgold-cgame/src/engine_api.rs`.
 - **Client stack:** `etgold-client` uses `bevy_egui` (menus/windows/console), `bevy_ui` (HUD/backdrop overlays), `bevy_hanabi` (particles), and `bevy_seedling` (audio; Bevy default audio disabled).

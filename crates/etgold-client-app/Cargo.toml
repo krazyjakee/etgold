@@ -1,0 +1,57 @@
+[package]
+name = "etgold-client"
+description = "Modern Wolfenstein: Enemy Territory (Protocol 84) game client built in Rust and Bevy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "etgold_client"
+path = "src/lib.rs"
+
+[[bin]]
+name = "etgold-client"
+path = "src/main.rs"
+# CLI and task-pool unit tests live in `etgold-client-capture` so Cargo does not link a
+# redundant Bevy test binary for `src/main.rs`.
+test = false
+
+[features]
+default = []
+# Local developer convenience: poll `assets/shaders/*.wgsl` on disk and hot-reload pipelines live
+# without rebuilding or restarting. Off by default; never enable in release or CI builds.
+dev-hot-reload = ["etgold-client-lib/dev-hot-reload"]
+# Local developer convenience: dynamically link Bevy (`libbevy_dylib`) to speed up incremental
+# dev links. Off by default; never enable in release or CI builds.
+dev-fast-link = ["bevy/dynamic_linking", "etgold-client-lib/dev-fast-link"]
+
+[dependencies]
+bevy.workspace = true
+bevy_egui.workspace = true
+etgold-cgame.workspace = true
+etgold-client-capture.workspace = true
+etgold-client-lib.workspace = true
+etgold-vfs.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+bevy_seedling.workspace = true
+etgold-bsp.workspace = true
+etgold-cvar.workspace = true
+etgold-models.workspace = true
+etgold-net.workspace = true
+etgold-physics.workspace = true
+etgold-shader.workspace = true
+firewheel.workspace = true
+glam.workspace = true
+image.workspace = true
+zip.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

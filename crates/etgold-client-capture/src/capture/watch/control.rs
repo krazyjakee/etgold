@@ -146,7 +146,7 @@ pub(super) fn read_stream_loop<R: BufRead>(
 ///
 /// Dropping this resource signals background listeners to stop and unlinks any `--control` socket.
 #[derive(Resource)]
-pub(crate) struct WatchControlChannel {
+pub struct WatchControlChannel {
     rx: Mutex<mpsc::Receiver<ControlRequest>>,
     shutdown: Arc<AtomicBool>,
     #[cfg(unix)]
@@ -156,7 +156,7 @@ pub(crate) struct WatchControlChannel {
 impl WatchControlChannel {
     /// Starts the stdin reader thread and, when `control_socket` is `Some`, binds the opt-in
     /// local Unix domain socket (`0o600`, no network/TCP listener).
-    pub(crate) fn start(control_socket: Option<&Path>) -> Result<Self, String> {
+    pub fn start(control_socket: Option<&Path>) -> Result<Self, String> {
         let (tx, rx) = mpsc::channel::<ControlRequest>();
         let shutdown = Arc::new(AtomicBool::new(false));
 

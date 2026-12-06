@@ -529,7 +529,23 @@ fn engine_api() -> String {
 }
 
 fn client_files() -> Vec<SourceFile> {
-    load(&workspace().join("crates/etgold-client/src"))
+    let mut files = Vec::new();
+    let crates_dir = workspace().join("crates");
+    if let Ok(entries) = std::fs::read_dir(&crates_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name
+                .to_str()
+                .is_some_and(|n| n == "etgold-client" || n.starts_with("etgold-client-"))
+            {
+                let src = entry.path().join("src");
+                if src.is_dir() {
+                    files.extend(load(&src));
+                }
+            }
+        }
+    }
+    files
 }
 
 fn cgame_files() -> Vec<SourceFile> {
