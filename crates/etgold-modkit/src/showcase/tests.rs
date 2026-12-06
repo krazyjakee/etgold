@@ -155,14 +155,14 @@ fn iron_valley_compiles_validates_and_has_required_showcase_elements() {
         surfaces.faces.len()
     );
 
-    // Bundled GLBs: 4 vehicle + 2 light_car + 49 authored props (LOD0 + LOD1) + 18 compound
+    // Bundled GLBs: 4 vehicle + 2 light_car + 50 authored props (LOD0 + LOD1) + 18 compound
     // generated + 2 Millford bridge spans; sandbag walls use the stock model.
     let glbs: Vec<_> = compiled
         .extra_files
         .iter()
         .filter(|(p, _)| p.ends_with(".glb"))
         .collect();
-    assert_eq!(glbs.len(), 4 + 2 + 49 * 2 + 18 + 2);
+    assert_eq!(glbs.len(), 4 + 2 + 50 * 2 + 18 + 2);
     for (path, bytes) in glbs {
         let scene = GlbScene::from_bytes(bytes, &GlbLimits::runtime_prop())
             .unwrap_or_else(|e| panic!("invalid bundled GLB {path}: {e}"));
