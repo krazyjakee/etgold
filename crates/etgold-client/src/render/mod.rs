@@ -446,7 +446,8 @@ impl Plugin for EtRenderPlugin {
                     sky::update_sky_system.after(sky::update_sky_portal_camera_system),
                     render_scale::sync_world_render_scale_system
                         .after(occlusion::update_world_view_occlusion_system)
-                        .before(occlusion::sync_classic_sdr_ui_camera_system),
+                        .before(occlusion::sync_classic_sdr_ui_camera_system)
+                        .before(bevy::camera::CameraUpdateSystems),
                 )
                     .after(crate::bridge::world::sync_live_camera_system)
                     .after(crate::bridge::offline::offline_pmove_system)
