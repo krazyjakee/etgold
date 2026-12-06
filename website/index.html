@@ -20,6 +20,7 @@
       <nav class="site-nav" aria-label="Primary">
         <a href="#download">Download</a>
         <a href="#modes">Classic &amp; 128p Native</a>
+        <a href="server.html">Run a Server</a>
         <a href="#hardware">2012+ Hardware</a>
         <a href="#opensource">Open Source</a>
       </nav>
@@ -164,6 +165,73 @@
       </div>
     </section>
 
+    <section id="server" class="section">
+      <div class="container">
+        <div class="section-header">
+          <h2>Run a Dedicated Server (<code>etgold-ded</code>)</h2>
+          <p>
+            Host Classic ET 2.60b / ET:Legacy servers or 128-player Native worlds like
+            <strong>Iron Valley</strong> with one pure-Rust binary. Built-in QUIC map downloads run on
+            the game UDP port with zero web-server setup, alongside built-in XP save, bots, and
+            server-side anti-cheat.
+          </p>
+        </div>
+
+        <div class="grid-2">
+          <article class="card">
+            <div class="tag-row">
+              <span class="tag">Docker / GHCR</span>
+              <span class="tag">Fastest Setup</span>
+            </div>
+            <h3>Container Images</h3>
+            <p>
+              Pull <code>ghcr.io/krazyjakee/etgold-server:latest</code> (expands ET:Legacy 2.86.2 with
+              Omni-Bot, WolfAdmin, and <code>ironvalley.pk3</code>) or
+              <code>:minimal</code> (multi-arch <code>amd64</code>/<code>arm64</code>).
+            </p>
+            <pre><code>docker run -d --name etgold-server \
+  -p 27960:27960/udp \
+  -v /srv/etgold/etmain:/legacy/server/etmain:ro \
+  -v /srv/etgold/homepath:/legacy/homepath \
+  -e FS_GAME=legacy \
+  ghcr.io/krazyjakee/etgold-server:latest +map oasis</code></pre>
+            <div class="card-actions">
+              <a class="btn btn-secondary" href="server.html#docker">Docker Setup Guide</a>
+            </div>
+          </article>
+
+          <article class="card card-subtle">
+            <div class="tag-row">
+              <span class="tag">Linux x86_64</span>
+              <span class="tag">Linux aarch64</span>
+            </div>
+            <h3>Standalone Binaries &amp; <code>systemd</code></h3>
+            <p>
+              Drop-in replacement for <code>etlded</code> using your existing <code>fs_basepath</code>
+              and <code>server.cfg</code>. Automatically switches between Classic and 128-player Native
+              mode per map.
+            </p>
+            <ul>
+              <li><code>etgold-ded-linux-x86_64.tgz</code> &mdash; 64-bit Linux</li>
+              <li><code>etgold-ded-linux-aarch64.tgz</code> &mdash; 64-bit ARM Linux</li>
+              <li>Built-in QUIC downloads, XP save, bots, and <code>SIGTERM</code> shutdown</li>
+            </ul>
+            <div class="card-actions">
+              <a class="btn btn-secondary" href="server.html#binary">Binary &amp; systemd Guide</a>
+            </div>
+          </article>
+        </div>
+
+        <div class="section-actions">
+          <a class="btn btn-primary" href="server.html">Full Server Documentation</a>
+          <a
+            class="btn btn-secondary"
+            href="https://github.com/krazyjakee/etgold/releases/latest"
+          >Download Server Tarballs</a>
+        </div>
+      </div>
+    </section>
+
     <section id="hardware" class="section">
       <div class="container">
         <div class="section-header">
@@ -234,11 +302,11 @@
 
           <article class="card card-subtle">
             <h3>Server Operators</h3>
-            <p>Run <code>etgold-ded</code> as a drop-in Classic server or host 128-player <code>.egw</code> maps.</p>
+            <p>Run <code>etgold-ded</code> via Docker or Linux binaries as a Classic or 128-player Native server.</p>
             <div class="card-actions">
               <a
                 class="btn btn-secondary"
-                href="https://github.com/krazyjakee/etgold/blob/main/docs/dedicated-server-operations.md"
+                href="server.html"
               >Server Guide</a>
             </div>
           </article>
@@ -262,6 +330,7 @@
     <div class="container footer-inner">
       <span>ETGold &middot; Free &amp; Open-Source Wolfenstein: Enemy Territory Client (GPL-3.0-or-later)</span>
       <div class="footer-links">
+        <a href="server.html">Server Guide</a>
         <a href="https://github.com/krazyjakee/etgold">GitHub</a>
         <a href="https://github.com/krazyjakee/etgold/releases/latest">Downloads</a>
         <a href="https://github.com/krazyjakee/etgold/issues">Issues</a>

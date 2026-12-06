@@ -125,15 +125,25 @@ a:focus-visible {
 }
 
 .site-nav a:hover,
-.site-nav a:focus-visible {
+.site-nav a:focus-visible,
+.site-nav a[aria-current="page"] {
   color: var(--accent-gold);
   text-decoration: none;
+}
+
+.site-nav a[aria-current="page"] {
+  border-bottom: 2px solid var(--accent-gold);
+  padding-bottom: 2px;
 }
 
 /* Hero */
 .hero {
   padding: 52px 0 40px;
   border-bottom: 1px solid var(--border-subtle);
+}
+
+.hero-compact {
+  padding: 40px 0 32px;
 }
 
 .hero-badge {
@@ -270,6 +280,10 @@ a:focus-visible {
   gap: 16px;
 }
 
+.grid-spaced {
+  margin-top: 22px;
+}
+
 .card {
   background: var(--bg-panel);
   border: 1px solid var(--border);
@@ -325,6 +339,130 @@ code {
   border: 1px solid var(--border-subtle);
   padding: 1px 5px;
   color: var(--text-primary);
+}
+
+pre {
+  margin: 14px 0 0;
+  padding: 14px 16px;
+  background: #0d100c;
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--border);
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 0.86rem;
+  line-height: 1.55;
+  color: var(--text-primary);
+}
+
+pre code {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font-size: inherit;
+  color: inherit;
+}
+
+.section[id] {
+  scroll-margin-top: 72px;
+}
+
+/* Documentation Layout Helpers */
+.toc-nav {
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border-subtle);
+  padding: 14px 0;
+}
+
+.toc-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+}
+
+.toc-label {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent-gold);
+}
+
+.toc-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  font-size: 0.9rem;
+}
+
+.toc-list a {
+  color: var(--text-muted);
+}
+
+.toc-list a:hover,
+.toc-list a:focus-visible {
+  color: var(--accent-gold);
+}
+
+.doc-subhead {
+  margin: 26px 0 10px;
+  font-size: 1.05rem;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--text-primary);
+}
+
+.doc-prose {
+  margin: 0 0 12px;
+  color: var(--text-muted);
+  max-width: 76ch;
+  font-size: 0.96rem;
+}
+
+.doc-list {
+  margin: 0 0 14px;
+  padding-left: 20px;
+  color: var(--text-muted);
+  font-size: 0.95rem;
+  max-width: 76ch;
+}
+
+.doc-list li {
+  margin-bottom: 6px;
+}
+
+.doc-list strong {
+  color: var(--text-primary);
+}
+
+.tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+.tag {
+  display: inline-block;
+  padding: 2px 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-dark);
+  color: var(--accent-gold);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.section-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 20px;
 }
 
 /* Callouts */
