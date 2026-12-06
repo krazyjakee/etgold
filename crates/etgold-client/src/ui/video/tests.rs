@@ -278,6 +278,7 @@ fn reapplying_unchanged_settings_leaves_the_window_untouched() {
     let mut store = CvarStore::default();
     register_video_cvars(&mut store.0);
     store.0.set("r_mode", "6").unwrap();
+    apply_latched_video_cvars(&mut store.0);
     app.insert_resource(store)
         .insert_resource(VideoState {
             startup_done: true,
@@ -312,11 +313,11 @@ fn reapplying_unchanged_settings_leaves_the_window_untouched() {
     assert_eq!(window.resolution, applied.resolution);
 
     // A real display-mode change is still applied.
-    app.world_mut()
-        .resource_mut::<CvarStore>()
-        .0
-        .set("r_mode", "4")
-        .unwrap();
+    {
+        let mut store = app.world_mut().resource_mut::<CvarStore>();
+        store.0.set("r_mode", "4").unwrap();
+        apply_latched_video_cvars(&mut store.0);
+    }
     app.world_mut()
         .resource_mut::<VideoState>()
         .restart_requested = true;

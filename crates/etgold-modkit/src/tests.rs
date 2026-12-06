@@ -318,7 +318,8 @@ fn rejects_collisions_and_limit_violations() {
     write(&pack_dir.join("src/Models/Test_Pack/Gift_Ribbon.TGA"), b"x");
     let err = build_pack(&pack_dir, &scratch.0.join("dist")).expect_err("collision");
     assert!(err.to_string().contains("case-insensitive"), "{err}");
-    fs::remove_dir_all(pack_dir.join("src/Models")).expect("rm");
+    fs::remove_dir_all(pack_dir.join("src/Models/Test_Pack")).expect("rm");
+    let _ = fs::remove_dir(pack_dir.join("src/Models"));
 
     // A model far larger than the MD3 coordinate range.
     let manifest = MANIFEST.replace("fit_width = 26.0", "fit_width = 4000.0");

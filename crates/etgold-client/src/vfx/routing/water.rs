@@ -143,9 +143,20 @@ pub fn underwater_blast_probe(
     } else {
         origin + glam::Vec3::Z * 4.0
     };
-    [origin, offset, origin + glam::Vec3::Z * 4.0]
+    let probes = [origin, offset, origin + glam::Vec3::Z * 4.0];
+    // Prefer an open-water point clear of solid geometry so seabed/wall-snapped blasts don't
+    // start inside `CONTENTS_SOLID` when tracing upward to the water surface.
+    probes
         .into_iter()
-        .find(|&p| clip.point_contents(p, 0) & CONTENTS_WATER != 0)
+        .find(|&p| {
+            let c = clip.point_contents(p, 0);
+            c & CONTENTS_WATER != 0 && c & CONTENTS_SOLID == 0
+        })
+        .or_else(|| {
+            probes
+                .into_iter()
+                .find(|&p| clip.point_contents(p, 0) & CONTENTS_WATER != 0)
+        })
 }
 
 /// Open water surface `(surface_pos, depth)` (Z-up) directly above a submerged point `origin`,
