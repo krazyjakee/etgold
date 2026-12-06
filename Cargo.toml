@@ -11,6 +11,8 @@ members = [
     "crates/etgold-cgame",
     "crates/etgold-update",
     "crates/etgold-client",
+    "crates/etgold-client-capture",
+    "crates/etgold-client-app",
     "crates/etgold-mirror-pack",
     "crates/etgold-modkit",
     "crates/etgold-server",
@@ -73,6 +75,8 @@ etgold-physics = { path = "crates/etgold-physics" }
 etgold-cgame = { path = "crates/etgold-cgame" }
 etgold-update = { path = "crates/etgold-update" }
 etgold-quicdl = { path = "crates/etgold-quicdl" }
+etgold-client-lib = { path = "crates/etgold-client" }
+etgold-client-capture = { path = "crates/etgold-client-capture" }
 
 # Core / Pure-Rust dependencies
 glam = { version = "0.33.2", features = ["serde"] }

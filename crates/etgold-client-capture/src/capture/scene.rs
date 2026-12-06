@@ -16,7 +16,7 @@ pub(super) use self::runner::{
 
 /// Validated `--scene` launch payload stored on [`crate::LaunchArgs`].
 #[derive(Debug, Clone)]
-pub(crate) struct SceneLaunchConfig {
+pub struct SceneLaunchConfig {
     pub source_path: PathBuf,
     pub out_dir: PathBuf,
     pub plan: ScenePlan,

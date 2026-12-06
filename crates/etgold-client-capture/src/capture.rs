@@ -22,8 +22,8 @@ mod scene;
 mod synthetic;
 mod watch;
 use sample_ui::{apply_screenshot_screen_system, measure_logo_layout};
-pub(crate) use scene::SceneLaunchConfig;
-pub(crate) use watch::WatchControlChannel;
+pub use scene::SceneLaunchConfig;
+pub use watch::WatchControlChannel;
 
 /// Internal state machine for `--screenshot <path>` automated frame capture.
 #[derive(Resource, Debug, Default)]
@@ -79,7 +79,7 @@ const SCREENSHOT_IDLE_FRAMES: u32 = 8;
 /// Capture anyway after this many frames so a stuck pipeline cannot hang automation.
 const SCREENSHOT_MAX_FRAMES: u32 = 1800;
 
-pub(super) fn configure(app: &mut App) {
+pub fn configure(app: &mut App) {
     let launch = app.world().resource::<LaunchArgs>();
     let enable_bench_telemetry = launch.benchmark_frames.is_some() || launch.benchmark_startup;
     if let Some(telemetry) = app

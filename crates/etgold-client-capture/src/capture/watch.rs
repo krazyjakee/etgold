@@ -22,7 +22,7 @@ mod status;
 mod tests;
 mod watcher;
 
-pub(crate) use self::control::WatchControlChannel;
+pub use self::control::WatchControlChannel;
 pub(super) use self::status::{
     LastRenderStatus, ReplySink, format_reply_batch, format_reply_error, format_reply_ok,
     format_reply_shot,

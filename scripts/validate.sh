@@ -34,7 +34,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 step "tests"
 if cargo nextest --version >/dev/null 2>&1; then
   cargo nextest run --cargo-profile ci --workspace --no-fail-fast
-  cargo test --profile ci --workspace --exclude etgold-client --doc
+  cargo test --profile ci --workspace --exclude etgold-client --exclude etgold-client-lib --exclude etgold-client-capture --doc
 else
   cargo test --profile ci --workspace --no-fail-fast
 fi

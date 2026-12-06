@@ -15,7 +15,7 @@ use crate::screenshot::ScreenshotScreen;
 
 /// Early-exit CLI actions handled before initializing Bevy/windowing.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CliEarlyAction {
+pub enum CliEarlyAction {
     ShowHelp,
     ShowVersion,
     UnknownFlag(String),
@@ -25,78 +25,78 @@ pub(crate) enum CliEarlyAction {
 /// Startup CLI options for launching directly into a map, capturing UI/map screenshots, or
 /// benchmarking frame times.
 #[derive(Resource, Debug, Clone, Default)]
-pub(crate) struct LaunchArgs {
+pub struct LaunchArgs {
     /// Early-exit CLI action (`--help`, `--version`, or unrecognized `--*` option).
-    pub(crate) early_action: Option<CliEarlyAction>,
-    pub(crate) et_dir: Option<PathBuf>,
-    pub(crate) map: Option<String>,
-    pub(crate) preset: VisualPreset,
+    pub early_action: Option<CliEarlyAction>,
+    pub et_dir: Option<PathBuf>,
+    pub map: Option<String>,
+    pub preset: VisualPreset,
     /// `true` when `--preset` was explicitly passed on the CLI (disables first-run auto-config).
-    pub(crate) preset_explicit: bool,
-    pub(crate) screenshot_path: Option<PathBuf>,
+    pub preset_explicit: bool,
+    pub screenshot_path: Option<PathBuf>,
     /// Optional deterministic UI screen capture target (`--screenshot-screen <screen>`).
-    pub(crate) screenshot_screen: Option<ScreenshotScreen>,
+    pub screenshot_screen: Option<ScreenshotScreen>,
     /// Optional path for screenshot layout metadata JSON (`--screenshot-meta <path.json>`).
-    pub(crate) screenshot_meta_path: Option<PathBuf>,
+    pub screenshot_meta_path: Option<PathBuf>,
     /// Optional minimum elapsed seconds after ready before capturing (`--screenshot-delay-secs`).
-    pub(crate) screenshot_delay_secs: Option<f64>,
+    pub screenshot_delay_secs: Option<f64>,
     /// Optional minimum rendered frames after ready before capturing (`--screenshot-frames`).
-    pub(crate) screenshot_frames: Option<u32>,
+    pub screenshot_frames: Option<u32>,
     /// Optional window width override (`--width <W>`).
-    pub(crate) window_width: Option<u32>,
+    pub window_width: Option<u32>,
     /// Optional window height override (`--height <H>`).
-    pub(crate) window_height: Option<u32>,
+    pub window_height: Option<u32>,
     /// Optional frame count for automated performance benchmark (`--benchmark-frames <N>`).
-    pub(crate) benchmark_frames: Option<u32>,
+    pub benchmark_frames: Option<u32>,
     /// Optional warmup frame override for `--benchmark-frames` (`--benchmark-warmup <N>`).
-    pub(crate) benchmark_warmup: Option<u32>,
+    pub benchmark_warmup: Option<u32>,
     /// Measure cold startup -> first interactive menu frame and exit (`--benchmark-startup`).
-    pub(crate) benchmark_startup: bool,
+    pub benchmark_startup: bool,
     /// Optional JSON output path for benchmark percentiles (`--benchmark-out <path.json>`).
-    pub(crate) benchmark_out: Option<PathBuf>,
+    pub benchmark_out: Option<PathBuf>,
     /// Optional hardware tier override (`--hardware-tier high|mid|low|low-classic|software`).
-    pub(crate) hardware_tier: Option<String>,
+    pub hardware_tier: Option<String>,
     /// Optional demo name/path to run in `timedemo 1` benchmark mode (`--timedemo <demo>`).
-    pub(crate) timedemo: Option<String>,
+    pub timedemo: Option<String>,
     /// Optional ET Z-up camera position `[x, y, z]`.
-    pub(crate) cam_pos_et: Option<glam::Vec3>,
+    pub cam_pos_et: Option<glam::Vec3>,
     /// Optional ET Z-up camera look-at target `[x, y, z]`.
-    pub(crate) cam_look_et: Option<glam::Vec3>,
+    pub cam_look_et: Option<glam::Vec3>,
     /// Options page selected at startup and opened with Options (`--options-tab <tab>`).
-    pub(crate) options_tab: Option<crate::ui::settings::SettingsTab>,
+    pub options_tab: Option<crate::ui::settings::SettingsTab>,
     /// `--update-dialog <open|download>`: scripted update dialog for screenshots.
-    pub(crate) update_dialog: Option<diagnostics::ScriptedUpdateDialog>,
+    pub update_dialog: Option<diagnostics::ScriptedUpdateDialog>,
     /// Optional override for offline-only scripted prop previews (`--preview-scripted-entities` /
     /// `--no-preview-scripted-entities`). Defaults to enabled when offline.
-    pub(crate) preview_scripted_entities: Option<bool>,
+    pub preview_scripted_entities: Option<bool>,
     /// Optional batch scene file (`--scene <file.toml>`).
-    pub(crate) scene_path: Option<PathBuf>,
+    pub scene_path: Option<PathBuf>,
     /// Optional output directory override for `--scene` (`--scene-out <dir>`).
-    pub(crate) scene_out: Option<PathBuf>,
+    pub scene_out: Option<PathBuf>,
     /// Persistent hot-reload watch session (`--watch`).
-    pub(crate) watch: bool,
+    pub watch: bool,
     /// Optional local Unix domain socket path for the `--watch` control channel
     /// (`--control <path>`). Opt-in local path only; never binds a network port.
-    pub(crate) control_path: Option<PathBuf>,
+    pub control_path: Option<PathBuf>,
     /// Optional capture timestamp (`--time-ms <ms>`): freezes presentation time at `<ms>`,
     /// or sets `start_ms` when combined with `--fixed-step-ms`.
-    pub(crate) time_ms: Option<u64>,
+    pub time_ms: Option<u64>,
     /// Optional per-frame fixed presentation step (`--fixed-step-ms <ms>`).
-    pub(crate) fixed_step_ms: Option<u32>,
+    pub fixed_step_ms: Option<u32>,
     /// Optional deterministic RNG seed for particles and procedural VFX (`--seed <n>`).
-    pub(crate) seed: Option<u64>,
+    pub seed: Option<u64>,
     /// Parsed and validated `--scene` launch plan, populated before Bevy startup.
-    pub(crate) scene: Option<capture::SceneLaunchConfig>,
+    pub scene: Option<capture::SceneLaunchConfig>,
     /// `+cmd args...` console lines (`+set name Foo`, `+exec x`, `+connect host:port`).
-    pub(crate) console_lines: Vec<String>,
+    pub console_lines: Vec<String>,
     /// Resolved `fs_homepath` (default `~/.etgold`, or `+set fs_homepath`).
-    pub(crate) home_path: PathBuf,
+    pub home_path: PathBuf,
     /// Resolved `fs_game` (default `etmain`, or `+set fs_game`).
-    pub(crate) fs_game: String,
+    pub fs_game: String,
 }
 
 impl LaunchArgs {
-    pub(crate) fn has_automation_mode(&self) -> bool {
+    pub fn has_automation_mode(&self) -> bool {
         self.screenshot_path.is_some()
             || self.screenshot_screen.is_some()
             || self.benchmark_frames.is_some()
@@ -108,7 +108,7 @@ impl LaunchArgs {
             || self.cam_look_et.is_some()
     }
 
-    pub(crate) fn launches_map_or_demo(&self) -> bool {
+    pub fn launches_map_or_demo(&self) -> bool {
         self.map.is_some()
             || self.scene.is_some()
             || self.console_lines.iter().any(|line| {
@@ -161,13 +161,13 @@ fn validate_control_socket_path(raw: &str) -> Result<PathBuf, String> {
     Ok(PathBuf::from(raw))
 }
 
-pub(crate) fn parse_launch_args() -> LaunchArgs {
+pub fn parse_launch_args() -> LaunchArgs {
     parse_launch_args_from(std::env::args().skip(1))
 }
 
 /// The ET data directory to mount: `--et-dir`, then `+set fs_basepath` (`FS_Startup`), then
 /// `ETGOLD_ET_DIR`. `None` falls back to the persisted `fs_basepath` / the first-launch wizard.
-pub(crate) fn resolve_base_path(
+pub fn resolve_base_path(
     flag: Option<PathBuf>,
     startup: &StartupCommands,
     env: Option<String>,
@@ -184,7 +184,7 @@ pub(crate) fn resolve_base_path(
 /// (`Com_ParseCommandLine`): every `+word` starts a new line and following plain words are its
 /// arguments. Known `--` flags are handled wherever they appear; once a `+` command is being
 /// collected, other `-`/`--` words (`+set name --Pro--`) are its arguments, not CLI flags.
-pub(crate) fn parse_launch_args_from(argv: impl IntoIterator<Item = String>) -> LaunchArgs {
+pub fn parse_launch_args_from(argv: impl IntoIterator<Item = String>) -> LaunchArgs {
     let mut args = LaunchArgs::default();
     let argv: Vec<String> = argv.into_iter().collect();
     // `et://host[:port]` arguments (URL handler launches) become `connect` lines.
@@ -506,10 +506,7 @@ pub(crate) fn parse_launch_args_from(argv: impl IntoIterator<Item = String>) -> 
     args
 }
 
-pub(crate) fn resolve_initial_window_size(
-    launch: &LaunchArgs,
-    startup: &StartupCommands,
-) -> (u32, u32) {
+pub fn resolve_initial_window_size(launch: &LaunchArgs, startup: &StartupCommands) -> (u32, u32) {
     let custom_mode = startup
         .variable("r_mode")
         .and_then(|v| v.trim().parse::<i32>().ok())
@@ -532,7 +529,7 @@ pub(crate) fn resolve_initial_window_size(
 
 /// The present mode for `r_swapInterval` from `+set`, so the window is created with it instead
 /// of being reconfigured on its first frame (`apply_swap_interval_system`).
-pub(crate) fn initial_present_mode(startup: &StartupCommands) -> PresentMode {
+pub fn initial_present_mode(startup: &StartupCommands) -> PresentMode {
     crate::input::pacing::present_mode_for_swap_interval(
         startup
             .variable("r_swapInterval")
@@ -548,11 +545,11 @@ pub(crate) fn initial_present_mode(startup: &StartupCommands) -> PresentMode {
 /// keep a non-default `ColorGrading` with `Tonemapping::None` because `q3_enhanced.wgsl` applies
 /// it in-shader, so Bevy's "grading has no effect" warning is a false positive that would
 /// otherwise land on the console overlay.
-pub(crate) fn default_log_filter() -> String {
+pub fn default_log_filter() -> String {
     format!("{DEFAULT_FILTER},wgpu=warn,naga=warn,bevy_core_pipeline::tonemapping=error")
 }
 
-pub(crate) fn cli_version_text() -> String {
+pub fn cli_version_text() -> String {
     format!(
         "ETGold {} ({}-{})",
         env!("CARGO_PKG_VERSION"),
@@ -561,7 +558,7 @@ pub(crate) fn cli_version_text() -> String {
     )
 }
 
-pub(crate) fn cli_help_text() -> String {
+pub fn cli_help_text() -> String {
     format!(
         "{ver}\n\
          Modern Wolfenstein: Enemy Territory (Protocol 84) game client\n\n\
@@ -587,7 +584,7 @@ pub(crate) fn cli_help_text() -> String {
     )
 }
 
-pub(crate) fn resolve_scene_out_dir(
+pub fn resolve_scene_out_dir(
     scene_path: &Path,
     plan: &etgold_cgame::ScenePlan,
     cli_out: Option<&Path>,
@@ -606,7 +603,7 @@ pub(crate) fn resolve_scene_out_dir(
     PathBuf::from("target").join("scenes").join(stem)
 }
 
-pub(crate) fn apply_scene_plan_to_launch(launch: &mut LaunchArgs, plan: &etgold_cgame::ScenePlan) {
+pub fn apply_scene_plan_to_launch(launch: &mut LaunchArgs, plan: &etgold_cgame::ScenePlan) {
     if !launch.preset_explicit
         && let Some(preset) = plan.preset
     {
@@ -626,7 +623,7 @@ pub(crate) fn apply_scene_plan_to_launch(launch: &mut LaunchArgs, plan: &etgold_
 
 /// Resolves effective deterministic presentation clock & seed settings, with explicit CLI flags
 /// (`--time-ms`, `--fixed-step-ms`, `--seed`) taking precedence over a scene file's `[time]` block.
-pub(crate) fn resolve_presentation_clock_config(
+pub fn resolve_presentation_clock_config(
     launch: &LaunchArgs,
     scene_time: Option<etgold_cgame::SceneTime>,
 ) -> etgold_cgame::SceneTime {
@@ -646,7 +643,7 @@ pub(crate) fn resolve_presentation_clock_config(
     etgold_cgame::SceneTime { mode, seed }
 }
 
-pub(crate) fn initial_startup_lines(launch: &LaunchArgs) -> Vec<String> {
+pub fn initial_startup_lines(launch: &LaunchArgs) -> Vec<String> {
     let mut lines = Vec::new();
     if launch.screenshot_path.is_some()
         || launch.benchmark_frames.is_some()
@@ -671,3 +668,71 @@ pub(crate) fn initial_startup_lines(launch: &LaunchArgs) -> Vec<String> {
     lines.extend(launch.console_lines.iter().cloned());
     lines
 }
+
+/// Process-launch wall-clock anchor recorded at the start of `main()` for startup and map-load
+/// benchmark telemetry.
+#[derive(Resource, Debug, Clone, Copy)]
+pub struct ProcessLaunchTiming {
+    pub started_at: std::time::Instant,
+    pub gpu_probe_ms: f64,
+}
+
+/// Cap on ECS `ComputeTaskPool` workers to avoid futex wakeup/park contention across
+/// micro-systems every frame.
+pub const MAX_COMPUTE_TASK_POOL_THREADS: usize = 4;
+/// Cap on `AsyncComputeTaskPool` workers so high-core CPUs scale background map loads without
+/// spawning dozens of idle threads.
+pub const MAX_ASYNC_COMPUTE_TASK_POOL_THREADS: usize = 16;
+
+/// Machine-sized thread counts for Bevy's task pools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskPoolSizing {
+    pub io_threads: usize,
+    pub async_compute_threads: usize,
+    pub compute_threads: usize,
+}
+
+/// Computes bounded `IoTaskPool`, `AsyncComputeTaskPool`, and `ComputeTaskPool` thread counts for
+/// a machine with `total_cores` logical CPUs.
+///
+/// Caps `ComputeTaskPool` at [`MAX_COMPUTE_TASK_POOL_THREADS`] for low-contention ECS scheduling
+/// and sizes `AsyncComputeTaskPool` to `cores - compute - 1` (clamped to `2..=16` on multi-core
+/// machines) so background map loads never stall ECS frames.
+pub fn compute_task_pool_sizing(total_cores: usize) -> TaskPoolSizing {
+    if total_cores <= 1 {
+        return TaskPoolSizing {
+            io_threads: 1,
+            async_compute_threads: 1,
+            compute_threads: 1,
+        };
+    }
+    let io_threads = if total_cores >= 8 { 2 } else { 1 };
+    let compute_threads = (total_cores / 2).clamp(1, MAX_COMPUTE_TASK_POOL_THREADS);
+    let async_compute_threads = total_cores
+        .saturating_sub(compute_threads)
+        .saturating_sub(1)
+        .clamp(2, MAX_ASYNC_COMPUTE_TASK_POOL_THREADS);
+    TaskPoolSizing {
+        io_threads,
+        async_compute_threads,
+        compute_threads,
+    }
+}
+
+/// Builds Bevy [`bevy::app::TaskPoolOptions`] with exact thread counts from
+/// [`compute_task_pool_sizing`].
+pub fn build_task_pool_options(total_cores: usize) -> bevy::app::TaskPoolOptions {
+    let sizing = compute_task_pool_sizing(total_cores);
+    let mut options = bevy::app::TaskPoolOptions::default();
+    options.io.min_threads = sizing.io_threads;
+    options.io.max_threads = sizing.io_threads;
+    options.async_compute.min_threads = sizing.async_compute_threads;
+    options.async_compute.max_threads = sizing.async_compute_threads;
+    options.compute.min_threads = sizing.compute_threads;
+    options.compute.max_threads = sizing.compute_threads;
+    options
+}
+
+#[cfg(test)]
+#[path = "cli_tests.rs"]
+mod tests;

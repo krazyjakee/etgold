@@ -2749,6 +2749,45 @@ version = "0.2.2"
 dependencies = [
  "bevy",
  "bevy_egui",
+ "bevy_seedling",
+ "etgold-bsp",
+ "etgold-cgame",
+ "etgold-client-capture",
+ "etgold-client-lib",
+ "etgold-cvar",
+ "etgold-models",
+ "etgold-net",
+ "etgold-physics",
+ "etgold-shader",
+ "etgold-vfs",
+ "firewheel",
+ "glam 0.33.12",
+ "image",
+ "tracing",
+ "winresource",
+ "zip",
+]
+
+[[package]]
+name = "etgold-client-capture"
+version = "0.2.2"
+dependencies = [
+ "bevy",
+ "etgold-cgame",
+ "etgold-client-lib",
+ "etgold-cvar",
+ "etgold-models",
+ "etgold-vfs",
+ "glam 0.33.12",
+ "tracing",
+]
+
+[[package]]
+name = "etgold-client-lib"
+version = "0.2.2"
+dependencies = [
+ "bevy",
+ "bevy_egui",
  "bevy_hanabi",
  "bevy_seedling",
  "crc32fast",
@@ -2772,7 +2811,6 @@ dependencies = [
  "tracing-subscriber",
  "ureq",
  "winit",
- "winresource",
  "zip",
 ]
 
