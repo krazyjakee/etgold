@@ -37,7 +37,8 @@ fn back_to_front_sort_orders_farther_puffs_first_and_breaks_ties_deterministical
         fade_start: 0.0,
         soft_fade_dist: 24.0,
         stretch: 1.0,
-        stretch_along_vel: false,
+        end_stretch: 1.0,
+        align_dir: Vec3::ZERO,
         staged: None,
     };
     // Camera at origin looking toward -Z: z = -300 is farthest, z = -50 is nearest.
@@ -157,7 +158,8 @@ fn fifo_eviction_preserves_oldest_first_and_tactical_priority_across_expiry() {
         fade_start: 0.0,
         soft_fade_dist: 24.0,
         stretch: 1.0,
-        stretch_along_vel: false,
+        end_stretch: 1.0,
+        align_dir: Vec3::ZERO,
         staged: None,
     };
     let covert = SortedSmokeEmitterKind::CovertSmoke {
@@ -270,7 +272,8 @@ fn static_quad_mesh_and_storage_buffer_avoid_per_frame_mesh_reuploads() {
         fade_start: 0.0,
         soft_fade_dist: 24.0,
         stretch: 1.0,
-        stretch_along_vel: false,
+        end_stretch: 1.0,
+        align_dir: Vec3::ZERO,
         staged: None,
     };
     {
@@ -416,4 +419,102 @@ fn emitter_light_rgb_updates_are_batched_per_emitter_and_propagate_on_change() {
     let pool = app.world().resource::<SortedSmokePool>();
     assert_eq!(pool.changed_emitter_lights.len(), 1);
     assert!(pool.particles().iter().all(|p| p.light_rgb == flash));
+}
+
+#[test]
+fn fixed_align_dir_never_flips_on_velocity_reversal_and_foreshortens_overhead() {
+    let mut app = App::new();
+    app.init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<ShaderBuffer>>()
+        .init_resource::<Assets<SortedSmokeMaterial>>()
+        .init_resource::<SortedSmokePool>()
+        .init_resource::<SortedSmokeRenderer>()
+        .add_systems(Update, build_sorted_smoke_meshes_system);
+
+    let initial_cap = INITIAL_SMOKE_QUAD_CAPACITY;
+    let initial_bytes = smoke_buffer_capacity_bytes(initial_cap);
+    let mesh_handle = app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(build_static_quad_mesh(initial_cap));
+    let buf_handle = app
+        .world_mut()
+        .resource_mut::<Assets<ShaderBuffer>>()
+        .add(build_smoke_storage_buffer(initial_cap));
+    let mat_handle = app
+        .world_mut()
+        .resource_mut::<Assets<SortedSmokeMaterial>>()
+        .add(SortedSmokeMaterial {
+            params: SortedSmokeUniform {
+                grid: Vec4::new(8.0, 8.0, 64.0, 1.0),
+                soft: Vec4::new(0.0, SOFT_DEPTH_SCALE, 0.0, 0.0),
+            },
+            atlas: None,
+            scene_depth: None,
+            particles: buf_handle.clone(),
+        });
+    let bucket_ent = app.world_mut().spawn(Visibility::Hidden).id();
+    app.world_mut()
+        .resource_mut::<SortedSmokeRenderer>()
+        .buckets[SmokeAtlas::Wispy.index()] = Some(AtlasRenderBucket {
+        entity: bucket_ent,
+        mesh: mesh_handle,
+        buffer: buf_handle.clone(),
+        material: mat_handle,
+        quad_capacity: initial_cap,
+        gpu_capacity_bytes: initial_bytes,
+        visible: false,
+    });
+
+    // Camera at origin looking toward -Z (`cam_right = +X`, `cam_up = +Y`):
+    // `align_dir = +Y` must stay upright (`roll == 0.0`) even if `vel` points downward (`-Y`),
+    // and `align_dir = -Z` (head-on to camera) must foreshorten stretch to `1.0`.
+    let make_spear = |id: u64, vel: Vec3, align_dir: Vec3, age: f32| SmokeParticle {
+        spawn_id: id,
+        atlas: SmokeAtlas::Wispy,
+        kind: SortedSmokeEmitterKind::StagedBurst,
+        emitter: None,
+        pos: Vec3::new(0.0, 0.0, -100.0 - id as f32),
+        vel,
+        accel: Vec3::ZERO,
+        drag: 0.0,
+        drag_first: false,
+        age,
+        lifetime: 1.0,
+        start_size: 40.0,
+        end_size: 40.0,
+        scale: 1.0,
+        roll_phase: 1.23,
+        spin_rate: 0.0,
+        spin_start_age: 0.0,
+        frame_offset: 0.0,
+        base_color: Vec4::ONE,
+        light_rgb: Vec3::ONE,
+        fade_start: 0.0,
+        soft_fade_dist: 0.0,
+        stretch: 3.0,
+        end_stretch: 1.0,
+        align_dir,
+        staged: None,
+    };
+    {
+        let mut pool = app.world_mut().resource_mut::<SortedSmokePool>();
+        // id 1 (z = -101, closer -> second in back-to-front order): vertical align, downward vel.
+        pool.push_particle(make_spear(1, Vec3::NEG_Y * 200.0, Vec3::Y, 0.0));
+        // id 2 (z = -102, farther -> first in back-to-front order): head-on align along -Z.
+        pool.push_particle(make_spear(2, Vec3::NEG_Z * 200.0, Vec3::NEG_Z, 0.0));
+    }
+
+    app.update();
+    let buf = app
+        .world()
+        .resource::<Assets<ShaderBuffer>>()
+        .get(&buf_handle)
+        .expect("storage buffer");
+    let packed = buf.cast_slice::<[f32; 4]>().expect("packed vec4 slice");
+    // Particle 0 in buffer is id 2 (farther, head-on): foreshortened to stretch == 1.0.
+    assert!((packed[2][3] - 1.0).abs() < 1e-4);
+    // Particle 1 in buffer is id 1 (closer, vertical): upright roll == 0.0, full stretch == 3.0.
+    assert!(packed[5][0].abs() < 1e-4);
+    assert!((packed[5][3] - 3.0).abs() < 1e-4);
 }

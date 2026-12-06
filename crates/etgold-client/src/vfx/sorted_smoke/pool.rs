@@ -338,7 +338,8 @@ impl SortedSmokePool {
                     fade_start: 0.0,
                     soft_fade_dist: emitter.soft_fade_dist,
                     stretch: 1.0,
-                    stretch_along_vel: false,
+                    end_stretch: 1.0,
+                    align_dir: Vec3::ZERO,
                     staged: None,
                 }
             }
@@ -376,7 +377,8 @@ impl SortedSmokePool {
                     fade_start: 0.0,
                     soft_fade_dist: emitter.soft_fade_dist,
                     stretch: 1.0,
-                    stretch_along_vel: false,
+                    end_stretch: 1.0,
+                    align_dir: Vec3::ZERO,
                     staged: None,
                 }
             }
@@ -409,7 +411,8 @@ impl SortedSmokePool {
                     fade_start: 0.0,
                     soft_fade_dist: emitter.soft_fade_dist,
                     stretch: 1.0,
-                    stretch_along_vel: false,
+                    end_stretch: 1.0,
+                    align_dir: Vec3::ZERO,
                     staged: None,
                 }
             }
@@ -445,7 +448,8 @@ impl SortedSmokePool {
                     fade_start: emitter.fade_start,
                     soft_fade_dist: emitter.soft_fade_dist,
                     stretch: 1.0,
-                    stretch_along_vel: false,
+                    end_stretch: 1.0,
+                    align_dir: Vec3::ZERO,
                     staged: None,
                 }
             }
@@ -479,7 +483,8 @@ impl SortedSmokePool {
                     fade_start: 0.0,
                     soft_fade_dist: emitter.soft_fade_dist,
                     stretch: 1.0,
-                    stretch_along_vel: false,
+                    end_stretch: 1.0,
+                    align_dir: Vec3::ZERO,
                     staged: None,
                 }
             }
@@ -510,7 +515,8 @@ impl SortedSmokePool {
                     fade_start: 0.0,
                     soft_fade_dist: emitter.soft_fade_dist,
                     stretch: 1.0,
-                    stretch_along_vel: false,
+                    end_stretch: 1.0,
+                    align_dir: Vec3::ZERO,
                     staged: None,
                 }
             }
@@ -542,7 +548,8 @@ impl SortedSmokePool {
                     fade_start: 0.0,
                     soft_fade_dist: emitter.soft_fade_dist,
                     stretch: 1.0,
-                    stretch_along_vel: false,
+                    end_stretch: 1.0,
+                    align_dir: Vec3::ZERO,
                     staged: None,
                 }
             }
@@ -576,7 +583,8 @@ impl SortedSmokePool {
                     fade_start: 0.0,
                     soft_fade_dist: emitter.soft_fade_dist,
                     stretch: 1.0,
-                    stretch_along_vel: false,
+                    end_stretch: 1.0,
+                    align_dir: Vec3::ZERO,
                     staged: None,
                 }
             }
@@ -619,7 +627,8 @@ impl SortedSmokePool {
             fade_start: 0.0,
             soft_fade_dist: spec.soft_fade_dist,
             stretch: spec.stretch,
-            stretch_along_vel: spec.stretch_along_vel,
+            end_stretch: spec.end_stretch,
+            align_dir: spec.align_dir,
             staged: Some(spec.curve),
         });
     }

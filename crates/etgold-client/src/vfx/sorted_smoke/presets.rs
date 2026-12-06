@@ -105,10 +105,14 @@ pub struct StagedParticleSpec {
     pub lifetime: f32,
     pub start_size: f32,
     pub end_size: f32,
-    /// Vertical billboard aspect ratio (`1.0` = square, `>1.0` = elongated spear/spike).
+    /// Initial vertical billboard aspect ratio (`1.0` = square, `>1.0` = elongated spear/plume).
     pub stretch: f32,
-    /// Orient billboard's stretched axis along its screen-projected velocity vector.
-    pub stretch_along_vel: bool,
+    /// Final vertical billboard aspect ratio at end of life (e.g. `1.0` as an erupting plume
+    /// relaxes into a billowing cloud).
+    pub end_stretch: f32,
+    /// Optional fixed world-space unit axis to align the billboard's stretched `+Y` axis along
+    /// (`Vec3::ZERO` uses free camera-aligned `roll_phase + spin_rate * age`).
+    pub align_dir: Vec3,
     pub roll_phase: f32,
     pub spin_rate: f32,
     /// Per-particle soft scene-depth fade distance (Quake units).
@@ -468,10 +472,12 @@ pub struct SmokeParticle {
     pub light_rgb: Vec3,
     pub fade_start: f32,
     pub soft_fade_dist: f32,
-    /// Vertical billboard aspect ratio (`1.0` = square, `>1.0` = elongated spear/spike).
+    /// Initial vertical billboard aspect ratio (`1.0` = square, `>1.0` = elongated spear/plume).
     pub stretch: f32,
-    /// Orient elongated billboard along screen-projected velocity.
-    pub stretch_along_vel: bool,
+    /// Final vertical billboard aspect ratio at end of life.
+    pub end_stretch: f32,
+    /// Fixed world-space axis for stretched billboard alignment (`Vec3::ZERO` = free roll).
+    pub align_dir: Vec3,
     /// Optional data-driven evaluation curves (`SortedSmokeEmitterKind::StagedBurst`).
     pub staged: Option<StagedParticleCurve>,
 }
@@ -523,6 +529,15 @@ impl SmokeParticle {
                 }
             }
         }
+    }
+
+    /// Evaluates current billboard vertical aspect ratio (smoothly relaxes from `stretch` to
+    /// `end_stretch` over normalized lifetime).
+    #[must_use]
+    pub fn current_stretch(&self) -> f32 {
+        let t = self.normalized_age();
+        let s = t * t * (3.0 - 2.0 * t);
+        self.stretch + (self.end_stretch - self.stretch) * s
     }
 
     /// Evaluates current billboard roll angle in radians.

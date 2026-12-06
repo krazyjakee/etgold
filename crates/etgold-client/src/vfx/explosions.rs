@@ -579,6 +579,7 @@ pub fn build_staged_explosion_particles(
         let life = rng.range(profile.fireball_life.0, profile.fireball_life.1)
             * if is_core { 1.05 } else { 1.0 };
         let peak = base_diam * size_mult;
+        let stretch = if is_core { 1.08 } else { rng.range(0.95, 1.18) };
         max_end_sec = max_end_sec.max(delay + life);
         out.push(StagedParticleSpec {
             atlas: SmokeAtlas::Explosion,
@@ -591,8 +592,9 @@ pub fn build_staged_explosion_particles(
             lifetime: life,
             start_size: peak * 0.52,
             end_size: peak * 1.28,
-            stretch: if is_core { 1.08 } else { rng.range(0.95, 1.18) },
-            stretch_along_vel: false,
+            stretch,
+            end_stretch: stretch,
+            align_dir: Vec3::ZERO,
             roll_phase: rng.range(0.0, std::f32::consts::TAU),
             spin_rate: rng.range(-0.45, 0.45),
             soft_fade_dist: soft_fire,
@@ -632,13 +634,14 @@ pub fn build_staged_explosion_particles(
         let life = rng.range(0.20, 0.38);
         let size = base_diam * rng.range(0.36, 0.58);
         let f_start = rng.range(0.0, 64.0);
+        let flame_vel = up * (profile.fireball_rise_speed * rng.range(1.1, 1.8))
+            + radial_dir * rng.range(15.0, 48.0);
         max_end_sec = max_end_sec.max(delay + life);
         out.push(StagedParticleSpec {
             atlas: SmokeAtlas::Flame,
             delay_sec: delay,
             pos: pos + up * (base_diam * rng.range(0.10, 0.24)) + radial_dir * (base_diam * 0.12),
-            vel: up * (profile.fireball_rise_speed * rng.range(1.1, 1.8))
-                + radial_dir * rng.range(15.0, 48.0),
+            vel: flame_vel,
             accel: Vec3::new(0.0, 75.0, 0.0),
             drag: 2.2,
             drag_first: true,
@@ -646,7 +649,8 @@ pub fn build_staged_explosion_particles(
             start_size: size * 0.55,
             end_size: size * 1.15,
             stretch: rng.range(1.25, 1.65),
-            stretch_along_vel: true,
+            end_stretch: 1.05,
+            align_dir: flame_vel.normalize_or(up),
             roll_phase: rng.range(0.0, std::f32::consts::TAU),
             spin_rate: rng.range(-0.6, 0.6),
             soft_fade_dist: soft_fire,
@@ -670,8 +674,12 @@ pub fn build_staged_explosion_particles(
 
     // -------------------------------------------------------------------------
     // 3. Surface-Matched Vertical Dirt / Masonry / Snow Spears (`Cloud` dark cores + `Wispy`
-    //    razor-stretched spikes erupting high above the fireball crown)
+    //    stretched ejecta plumes erupting along the impact normal)
     //    The defining silhouette of WWII HE mortars, landmines, artillery, and airstrikes.
+    //    Uses strong aerodynamic drag + gentle upward thermal drift so pulverized dust/smoke
+    //    plumes brake and billow smoothly at peak height instead of plunging back down, and locks
+    //    alignment to `launch_dir` while relaxing stretch toward `1.0` so puffs never whip 180°
+    //    in mid-air (solid `BLAST_DIRT` clods and 3D `mesh_chunks` handle ballistic fallout).
     // -------------------------------------------------------------------------
     let [sr, sg, sb] = palette.spear_rgb;
     let [dr, dg, db] = palette.dust_rgb;
@@ -682,12 +690,13 @@ pub fn build_staged_explosion_particles(
         let tilt = cone_u * profile.dirt_cone_rad;
         let launch_dir = (up * tilt.cos() + radial_dir * tilt.sin()).normalize_or(up);
         let speed = rng.range(profile.dirt_speed.0, profile.dirt_speed.1) * radius_scale.sqrt();
-        // Central spears shoot highest and lean least; outer spears fan out & rain down faster.
+        // Central spears shoot highest and lean least; outer spears fan wider and brake sooner.
         let center_boost = 1.0 + (1.0 - cone_u) * 0.34;
-        // ~40% dense opaque dark earth core chunks (`Cloud`), ~60% tall high-velocity `Wispy` spikes.
+        // ~40% dense opaque dark earth core plumes (`Cloud`), ~60% tall high-velocity `Wispy`
+        // spears.
         let is_core_chunk = i % 5 < 2;
         let delay = profile.base_delay_sec + rng.range(0.0, 0.028);
-        let life = rng.range(0.72, 1.45);
+        let life = rng.range(0.68, 1.25);
         let size = profile.dirt_size
             * radius_scale
             * if is_core_chunk {
@@ -710,18 +719,19 @@ pub fn build_staged_explosion_particles(
                 + up * rng.range(8.0, 22.0)
                 + radial_dir * (base_diam * rng.range(0.02, 0.14)),
             vel: launch_dir * (speed * center_boost * if is_core_chunk { 0.62 } else { 1.04 }),
-            accel: Vec3::new(0.0, -680.0, 0.0),
-            drag: if is_core_chunk { 0.68 } else { 0.48 },
-            drag_first: false,
+            accel: Vec3::new(0.0, 10.0, 0.0),
+            drag: if is_core_chunk { 3.3 } else { 2.5 },
+            drag_first: true,
             lifetime: life,
             start_size: size * 0.42,
             end_size: size * 1.75,
             stretch: if is_core_chunk {
-                rng.range(1.30, 1.75)
+                rng.range(1.25, 1.65)
             } else {
-                rng.range(2.40, 3.60)
+                rng.range(2.20, 3.20)
             },
-            stretch_along_vel: true,
+            end_stretch: 1.0,
+            align_dir: launch_dir,
             roll_phase: rng.range(0.0, std::f32::consts::TAU),
             spin_rate: rng.range(-0.25, 0.25),
             soft_fade_dist: soft_dust,
@@ -733,7 +743,7 @@ pub fn build_staged_explosion_particles(
                 color_keys: [
                     (0.00, [sr * shade, sg * shade, sb * shade, alpha_peak * 0.55]),
                     (0.08, [sr * shade, sg * shade, sb * shade, alpha_peak]),
-                    (0.58, [dr * 0.72, dg * 0.72, db * 0.72, alpha_peak * 0.74]),
+                    (0.55, [dr * 0.72, dg * 0.72, db * 0.72, alpha_peak * 0.60]),
                     (1.00, [dr, dg, db, 0.0]),
                 ],
                 lit_start_t: 0.0,
@@ -771,7 +781,8 @@ pub fn build_staged_explosion_particles(
             start_size: start_s,
             end_size: end_s,
             stretch: 1.0,
-            stretch_along_vel: false,
+            end_stretch: 1.0,
+            align_dir: Vec3::ZERO,
             roll_phase: rng.range(0.0, std::f32::consts::TAU),
             spin_rate: rng.range(-0.65, 0.65),
             soft_fade_dist: soft_dust,
@@ -844,6 +855,7 @@ pub fn build_staged_explosion_particles(
                 profile.smoke_buoyancy,
             )
         };
+        let smoke_stretch = if is_wispy { rng.range(1.05, 1.35) } else { 1.0 };
         max_end_sec = max_end_sec.max(delay + life);
         out.push(StagedParticleSpec {
             atlas: if is_wispy {
@@ -860,8 +872,9 @@ pub fn build_staged_explosion_particles(
             lifetime: life,
             start_size: start_s,
             end_size: end_s,
-            stretch: if is_wispy { rng.range(1.05, 1.35) } else { 1.0 },
-            stretch_along_vel: false,
+            stretch: smoke_stretch,
+            end_stretch: smoke_stretch,
+            align_dir: Vec3::ZERO,
             roll_phase: rng.range(0.0, std::f32::consts::TAU),
             spin_rate: rng.range(-0.32, 0.32),
             soft_fade_dist: soft_smoke,
@@ -924,7 +937,8 @@ pub fn build_underwater_blast_particles(
             start_size: core_diam * 0.45,
             end_size: core_diam * 1.10,
             stretch: 1.0,
-            stretch_along_vel: false,
+            end_stretch: 1.0,
+            align_dir: Vec3::ZERO,
             roll_phase: rng.range(0.0, std::f32::consts::TAU),
             spin_rate: rng.range(-0.4, 0.4),
             soft_fade_dist: soft,
@@ -968,7 +982,8 @@ pub fn build_underwater_blast_particles(
             start_size: start_s,
             end_size: end_s,
             stretch: 1.0,
-            stretch_along_vel: false,
+            end_stretch: 1.0,
+            align_dir: Vec3::ZERO,
             roll_phase: rng.range(0.0, std::f32::consts::TAU),
             spin_rate: rng.range(-0.5, 0.5),
             soft_fade_dist: soft,
@@ -1047,7 +1062,10 @@ mod tests {
             true,
             7,
         );
-        let spears: Vec<_> = particles.iter().filter(|p| p.stretch_along_vel).collect();
+        let spears: Vec<_> = particles
+            .iter()
+            .filter(|p| p.align_dir.length_squared() > 0.5)
+            .collect();
         assert!(!spears.is_empty());
         for s in spears {
             assert!(
@@ -1055,6 +1073,39 @@ mod tests {
                 "spear velocity {:?} did not erupt along wall normal",
                 s.vel
             );
+            assert!(
+                s.align_dir.dot(wall_normal) > 0.0,
+                "spear align_dir {:?} did not point along wall normal",
+                s.align_dir
+            );
+            assert!(
+                (s.end_stretch - 1.0).abs() < 1e-4,
+                "dirt spear should relax to unstretched cloud, got {}",
+                s.end_stretch
+            );
+        }
+    }
+
+    #[test]
+    fn staged_smoke_and_dust_plumes_never_fall_back_down() {
+        for kind in ExplosionKind::ALL {
+            let (particles, _) = build_staged_explosion_particles(
+                Vec3::ZERO,
+                Vec3::Y,
+                128.0,
+                kind,
+                ImpactSurface::Dirt,
+                VfxQuality::Ultra,
+                true,
+                3,
+            );
+            for p in &particles {
+                assert!(
+                    p.accel.y >= 0.0,
+                    "{kind:?} staged smoke/dust particle has downward gravity {:?}",
+                    p.accel
+                );
+            }
         }
     }
 }

@@ -323,7 +323,7 @@ pub fn build_sorted_smoke_meshes_system(
             continue;
         }
         let depth = (p.pos - cam_pos).dot(cam_fwd);
-        let size = p.current_size() * p.stretch.max(1.0);
+        let size = p.current_size() * p.current_stretch().max(1.0);
         // Cull puffs strictly behind the camera plane with full radius margin.
         if depth < -size {
             continue;
@@ -387,29 +387,36 @@ pub fn build_sorted_smoke_meshes_system(
             if color[3] < 0.004 {
                 continue;
             }
-            let half_vec = Vec3::splat(half * p.stretch.max(1.0));
+            let raw_stretch = p.current_stretch().clamp(0.25, 4.0);
+            let (roll, eff_stretch) = if p.align_dir.length_squared() > 1e-4 {
+                let dir = p.align_dir.normalize_or_zero();
+                let dx = dir.dot(cam_right);
+                let dy = dir.dot(cam_up);
+                let proj_len = (dx * dx + dy * dy).sqrt().clamp(0.0, 1.0);
+                // Foreshorten elongation when viewing nearly along `align_dir` so overhead views
+                // show a round plume cross-section with no pole-singularity roll snap.
+                let eff_stretch = 1.0 + (raw_stretch - 1.0) * proj_len;
+                let roll = if proj_len > 1e-4 {
+                    // Align local +Y (the stretched axis) along screen-projected `align_dir`.
+                    (-dx).atan2(dy)
+                } else {
+                    p.current_roll()
+                };
+                (roll, eff_stretch)
+            } else {
+                (p.current_roll(), raw_stretch)
+            };
+            let half_vec = Vec3::splat(half * eff_stretch.max(1.0));
             bounds_min = bounds_min.min(p.pos - half_vec);
             bounds_max = bounds_max.max(p.pos + half_vec);
             let center = p.pos.to_array();
-            let roll = if p.stretch_along_vel {
-                let vx = p.vel.dot(cam_right);
-                let vy = p.vel.dot(cam_up);
-                if vx * vx + vy * vy > 1.0 {
-                    // Align local +Y (the stretched axis) along screen-space velocity `(vx, vy)`.
-                    (-vx).atan2(vy)
-                } else {
-                    p.current_roll()
-                }
-            } else {
-                p.current_roll()
-            };
             pool.gpu_particles
                 .push([center[0], center[1], center[2], half]);
             pool.gpu_particles.push([
                 roll,
                 p.current_frame(),
                 p.soft_fade_dist,
-                p.stretch.clamp(0.25, 4.0),
+                eff_stretch.clamp(0.25, 4.0),
             ]);
             pool.gpu_particles.push(color);
             active_count += 1;
