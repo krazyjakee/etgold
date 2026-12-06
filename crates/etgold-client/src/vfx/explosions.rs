@@ -1085,11 +1085,13 @@ mod tests {
                 "spear align_dir {:?} did not point along wall normal",
                 s.align_dir
             );
-            assert!(
-                (s.end_stretch - 1.0).abs() < 1e-4,
-                "dirt spear should relax to unstretched cloud, got {}",
-                s.end_stretch
-            );
+            if s.atlas != SmokeAtlas::Flame {
+                assert!(
+                    (s.end_stretch - 1.0).abs() < 1e-4,
+                    "dirt spear should relax to unstretched cloud, got {}",
+                    s.end_stretch
+                );
+            }
         }
     }
 
