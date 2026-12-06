@@ -2444,3 +2444,61 @@ fn base_reads_exclude_mods_third_party_etmain_paks_and_never_reference_paks() {
         "base UI reads must not mutate pure referenced_paks"
     );
 }
+
+#[test]
+fn unpure_server_scope_prefers_referenced_dlcache_map_over_stale_local_pak() {
+    let tmp = TestDir::new("unpure_dlcache_map_shadow");
+    let base = tmp.path().join("base");
+    let home = tmp.path().join("home");
+
+    let pak0_path = base.join("etmain/pak0.pk3");
+    let stale_local = home.join("legacy/ironvalley.pk3");
+    let server_dlcache = home.join("legacy/dlcache/ironvalley.12345678.pk3");
+
+    write_synthetic_pk3(
+        &pak0_path,
+        &[],
+        &[("maps/radar.bsp", b"STOCK_RADAR", CompressionMethod::Stored)],
+    );
+    write_synthetic_pk3(
+        &stale_local,
+        &[],
+        &[(
+            "maps/ironvalley.egw",
+            b"OLD_WSW_SUN",
+            CompressionMethod::Stored,
+        )],
+    );
+    write_synthetic_pk3(
+        &server_dlcache,
+        &[],
+        &[(
+            "maps/ironvalley.egw",
+            b"NEW_SOUTH_SUN",
+            CompressionMethod::Stored,
+        )],
+    );
+
+    let pak0_sum = pk3_file_checksum(&pak0_path).unwrap();
+    let server_sum = pk3_file_checksum(&server_dlcache).unwrap();
+
+    let mut vfs = Vfs::mount(VfsConfig::new(&base, &home, "legacy")).expect("mount vfs");
+    vfs.set_unpure_server_scope(&[pak0_sum, server_sum], Some("ironvalley"));
+
+    assert_eq!(vfs.is_pak_path_active(&stale_local), Some(false));
+    assert_eq!(vfs.is_pak_path_active(&server_dlcache), Some(true));
+    assert_eq!(
+        vfs.read_bytes("maps/ironvalley.egw").unwrap(),
+        b"NEW_SOUTH_SUN"
+    );
+
+    // Offline local map scoping (no server referenced paks) still activates the local pak.
+    vfs.clear_pure_server();
+    vfs.set_local_map_scope(Some("ironvalley"));
+    assert_eq!(vfs.is_pak_path_active(&stale_local), Some(true));
+    assert_eq!(vfs.is_pak_path_active(&server_dlcache), Some(false));
+    assert_eq!(
+        vfs.read_bytes("maps/ironvalley.egw").unwrap(),
+        b"OLD_WSW_SUN"
+    );
+}

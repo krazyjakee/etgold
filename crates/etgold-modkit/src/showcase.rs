@@ -201,12 +201,13 @@ pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld
         heightfields: tiles,
         instances,
         // Side-lit afternoon sun strictly perpendicular to the East-West Axis <-> Allies battle
-        // axis (sun due South at 30° elevation: `toward_sun_et = [0.0, -0.866, 0.5]`, light
-        // travelling North and down `[0.0, 0.866, -0.5]`): neither Axis pushing East (+X) nor
-        // Allies pushing West (-X) face into the sun, while cross-valley relief shadows stay
-        // crisp for both teams.
+        // axis (sun due South at 50° elevation: `toward_sun_et = [0.0, -0.643, 0.766]`, light
+        // travelling North and down `[0.0, 0.643, -0.766]`): neither Axis pushing East (+X) nor
+        // Allies pushing West (-X) face into the sun, and the higher elevation lifts the solar
+        // glare disc above combat sightlines (including south-facing flanks and Radar Hill) while
+        // keeping crisp cross-valley relief shadows.
         sun: EgwSunLight {
-            direction: [0.0, 0.866, -0.5],
+            direction: [0.0, 0.643, -0.766],
             color: [1.0, 0.94, 0.86],
             intensity: 2.5,
             ambient: [0.28, 0.34, 0.44],
