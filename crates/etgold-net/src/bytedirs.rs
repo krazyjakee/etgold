@@ -1,7 +1,11 @@
+//! Canonical 162-entry `q_math.c` `bytedirs[NUMVERTEXNORMALS]` direction table and
+//! `DirToByte` / `ByteToDir` codecs used in Protocol 84 `entityState_t.eventParm` normals.
+
 use glam::Vec3;
 
-/// `bytedirs[NUMVERTEXNORMALS]` (`q_math.c`).
-const BYTEDIRS: [[f32; 3]; 162] = [
+/// `bytedirs[NUMVERTEXNORMALS]` (`q_math.c`): 162 quantized unit direction normals shared by
+/// server `DirToByte` and cgame `ByteToDir`.
+pub const BYTEDIRS: [[f32; 3]; 162] = [
     [-0.525731, 0.000000, 0.850651],
     [-0.442863, 0.238856, 0.864188],
     [-0.295242, 0.000000, 0.955423],
@@ -166,12 +170,82 @@ const BYTEDIRS: [[f32; 3]; 162] = [
     [-0.688191, -0.587785, -0.425325],
 ];
 
-/// `ByteToDir`: the `bytedirs` unit normal of an 8-bit direction index (out of range ->
-/// zero, like `q_math.c`).
+/// `DirToByte` (`q_math.c`): nearest [`BYTEDIRS`] index for `dir` (`+Z` = `5` for degenerate or
+/// non-finite input).
 #[must_use]
-pub fn decode_byte_dir(dir_byte: i32) -> Vec3 {
-    usize::try_from(dir_byte)
+pub fn dir_to_byte(dir: Vec3) -> u8 {
+    if !dir.is_finite() || dir.length_squared() <= 1e-12 {
+        return 5;
+    }
+    let mut best = 5usize;
+    let mut best_dot = f32::NEG_INFINITY;
+    for (i, d) in BYTEDIRS.iter().enumerate() {
+        let dot = dir.x * d[0] + dir.y * d[1] + dir.z * d[2];
+        if dot > best_dot {
+            best_dot = dot;
+            best = i;
+        }
+    }
+    best as u8
+}
+
+/// `ByteToDir` (`q_math.c`): the [`BYTEDIRS`] unit normal of an 8-bit direction index (out of
+/// range -> [`Vec3::ZERO`], matching `q_math.c`).
+#[must_use]
+pub fn byte_to_dir(b: i32) -> Vec3 {
+    usize::try_from(b)
         .ok()
         .and_then(|i| BYTEDIRS.get(i))
         .map_or(Vec3::ZERO, |d| Vec3::from_array(*d))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_table_entries_round_trip() {
+        for (i, expected) in BYTEDIRS.iter().enumerate() {
+            let dir = byte_to_dir(i as i32);
+            assert_eq!(dir, Vec3::from_array(*expected));
+            assert!(
+                (dir.length() - 1.0).abs() < 1e-4,
+                "entry {i} not unit: {dir:?}"
+            );
+            assert_eq!(dir_to_byte(dir), i as u8, "round-trip failed for index {i}");
+        }
+    }
+
+    #[test]
+    fn cardinal_axes_and_scaled_vectors_encode_consistently() {
+        assert_eq!(dir_to_byte(Vec3::Z), 5);
+        assert_eq!(byte_to_dir(5), Vec3::Z);
+        assert_eq!(dir_to_byte(Vec3::NEG_Z), 84);
+        assert_eq!(byte_to_dir(84), Vec3::NEG_Z);
+        assert_eq!(dir_to_byte(Vec3::X), 52);
+        assert_eq!(byte_to_dir(52), Vec3::X);
+        assert_eq!(dir_to_byte(Vec3::NEG_X), 143);
+        assert_eq!(byte_to_dir(143), Vec3::NEG_X);
+        assert_eq!(dir_to_byte(Vec3::Y), 32);
+        assert_eq!(byte_to_dir(32), Vec3::Y);
+        assert_eq!(dir_to_byte(Vec3::NEG_Y), 104);
+        assert_eq!(byte_to_dir(104), Vec3::NEG_Y);
+
+        let scaled = Vec3::new(-0.525731, 0.0, 0.850651) * 42.0;
+        assert_eq!(dir_to_byte(scaled), 0);
+    }
+
+    #[test]
+    fn degenerate_and_out_of_range_inputs_match_q_math() {
+        assert_eq!(dir_to_byte(Vec3::ZERO), 5);
+        assert_eq!(dir_to_byte(Vec3::splat(1e-9)), 5);
+        assert_eq!(dir_to_byte(Vec3::NAN), 5);
+        assert_eq!(dir_to_byte(Vec3::INFINITY), 5);
+
+        assert_eq!(byte_to_dir(-1), Vec3::ZERO);
+        assert_eq!(byte_to_dir(i32::MIN), Vec3::ZERO);
+        assert_eq!(byte_to_dir(162), Vec3::ZERO);
+        assert_eq!(byte_to_dir(255), Vec3::ZERO);
+        assert_eq!(byte_to_dir(i32::MAX), Vec3::ZERO);
+    }
 }

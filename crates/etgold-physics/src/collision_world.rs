@@ -10,6 +10,7 @@ use crate::pmove::PmoveWorld;
 
 mod entity_index;
 mod ibsp;
+mod portals;
 mod trait_def;
 
 #[cfg(test)]
@@ -17,6 +18,9 @@ mod tests;
 
 pub(crate) use entity_index::{LinkedEntityIndex, dda_traverse_2d};
 pub use ibsp::IbspCollisionWorld;
+pub(crate) use portals::{
+    AreaPortalGraph, point_contents_world_and_linked_entities, trace_world_and_linked_entities,
+};
 pub use trait_def::{
     CollisionWorld, LinkedEntity, MAX_AREA_PORTALS, MAX_LINKED_ENTITY_INDEX, MAX_MAP_AREA_BYTES,
 };

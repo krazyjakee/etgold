@@ -140,28 +140,6 @@ impl EgwNavMesh {
     }
 }
 
-/// Returns `true` if `(x, y)` lies inside the XY projection of convex CCW polygon `poly`.
-#[must_use]
-pub fn point_in_poly_xy(tile: &NavTile, poly: &NavPoly, x: f32, y: f32) -> bool {
-    if !x.is_finite() || !y.is_finite() || poly.verts.len() < 3 {
-        return false;
-    }
-    let count = poly.verts.len();
-    for i in 0..count {
-        let Some(&a) = tile.verts.get(usize::from(poly.verts[i])) else {
-            return false;
-        };
-        let Some(&b) = tile.verts.get(usize::from(poly.verts[(i + 1) % count])) else {
-            return false;
-        };
-        let cross = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
-        if cross < -1e-4 {
-            return false;
-        }
-    }
-    true
-}
-
 /// Closest point in 3D on convex polygon `poly` to query point `pos`.
 #[must_use]
 pub fn closest_point_on_poly(tile: &NavTile, poly: &NavPoly, pos: Vec3) -> Vec3 {
@@ -222,8 +200,10 @@ pub fn closest_point_on_poly(tile: &NavTile, poly: &NavPoly, pos: Vec3) -> Vec3 
     best_pt
 }
 
+/// Squared Euclidean distance from `point` to the axis-aligned bounding box `[mins, maxs]`.
 #[inline]
-fn aabb_distance_squared(point: Vec3, mins: Vec3, maxs: Vec3) -> f32 {
+#[must_use]
+pub fn aabb_distance_squared(point: Vec3, mins: Vec3, maxs: Vec3) -> f32 {
     let clamped = point.clamp(mins, maxs);
     point.distance_squared(clamped)
 }

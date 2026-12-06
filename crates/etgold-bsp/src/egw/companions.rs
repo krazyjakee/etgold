@@ -204,6 +204,71 @@ pub const MAX_EGW_SKYBOX_3D_BYTES: usize = 64 * 1024;
 /// Default camera parallax ratio (`1:16`, Source Engine `sky_camera` default) for `.egwsky`.
 pub const DEFAULT_EGW_SKYBOX_3D_SCALE: f32 = 0.0625;
 
+/// Default miniature near clip plane (Quake units) when a 3D skybox vista does not specify one.
+pub const DEFAULT_SKYBOX_3D_CLIP_NEAR: f32 = 1.0;
+
+/// Default miniature far clip plane (Quake units) when a 3D skybox vista does not specify one.
+pub const DEFAULT_SKYBOX_3D_CLIP_FAR: f32 = 16_384.0;
+
+/// `worldspawn` key storing the boundary mode (`"clip_wall"`, `"out_of_bounds"`, or `"both"`).
+pub const WORLDSPAWN_BOUNDS_MODE_KEY: &str = "egw_bounds_mode";
+
+/// `worldspawn` key storing playable XY minimum coordinates (`"min_x min_y"`).
+pub const WORLDSPAWN_BOUNDS_MINS_KEY: &str = "egw_bounds_mins";
+
+/// `worldspawn` key storing playable XY maximum coordinates (`"max_x max_y"`).
+pub const WORLDSPAWN_BOUNDS_MAXS_KEY: &str = "egw_bounds_maxs";
+
+/// `worldspawn` key storing the return-to-battlefield grace period in seconds.
+pub const WORLDSPAWN_BOUNDS_RETURN_SECS_KEY: &str = "egw_bounds_return_secs";
+
+/// Playable-area boundary enforcement strategy authored in `pack.toml` (`[world.bounds]`) and
+/// propagated via `worldspawn.egw_bounds_mode`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorldBoundsMode {
+    /// Perimeter clip walls enclosing the inset playable XY rectangle (no server countdown).
+    #[default]
+    ClipWall,
+    /// Soft return-to-battlefield countdown enforced by the server (with optional outer safety
+    /// clip walls).
+    OutOfBounds,
+    /// Combined soft out-of-bounds countdown at the inset boundary and hard outer clip walls.
+    Both,
+}
+
+impl WorldBoundsMode {
+    /// Parse a `worldspawn.egw_bounds_mode` string value.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "clip_wall" => Some(Self::ClipWall),
+            "out_of_bounds" => Some(Self::OutOfBounds),
+            "both" => Some(Self::Both),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` when the server should run out-of-bounds countdown warnings and lethal
+    /// enforcement.
+    #[inline]
+    #[must_use]
+    pub const fn enforces_out_of_bounds(self) -> bool {
+        matches!(self, Self::OutOfBounds | Self::Both)
+    }
+
+    /// Canonical lowercase identifier written to `worldspawn.egw_bounds_mode`.
+    #[inline]
+    #[must_use]
+    pub const fn as_worldspawn_str(self) -> &'static str {
+        match self {
+            Self::ClipWall => "clip_wall",
+            Self::OutOfBounds => "out_of_bounds",
+            Self::Both => "both",
+        }
+    }
+}
+
 const fn default_skybox_3d_version() -> u32 {
     EGW_SKYBOX_3D_FORMAT_VERSION
 }
@@ -259,6 +324,22 @@ pub struct EgwSkybox3d {
     /// Optional linear atmospheric haze blending the playable horizon into the vista.
     #[serde(default)]
     pub fog: Option<EgwSkybox3dFog>,
+}
+
+impl Default for EgwSkybox3d {
+    fn default() -> Self {
+        Self {
+            version: EGW_SKYBOX_3D_FORMAT_VERSION,
+            model: String::new(),
+            scale: DEFAULT_EGW_SKYBOX_3D_SCALE,
+            world_origin: [0.0; 3],
+            portal_origin: [0.0; 3],
+            rotation_deg: [0.0; 3],
+            clip_near: None,
+            clip_far: None,
+            fog: None,
+        }
+    }
 }
 
 impl EgwSkybox3d {

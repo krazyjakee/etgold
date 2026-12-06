@@ -1,26 +1,35 @@
-//! Deterministic raycast-suspension chassis dynamics behind [`super::vmove`] (#86).
+//! Deterministic raycast-suspension chassis dynamics behind [`super::vmove`].
 //!
 //! Each fixed sub-step:
-//! 1. Casts one ray per wheel / road-wheel contact probe ([`VehicleSpec::suspension_probes`])
+//! 1. Casts one ray per wheel / road-wheel contact probe ([`super::VehicleSpec::suspension_probes`])
 //!    down the hull's up axis from just above the chassis clearance. A probe whose wheel sits
 //!    within `[-droop, travel]` of the rest contact plane is in contact; its spring (stiffness
-//!    from the rest sag, damping from [`VehicleSpec::suspension_damping`]) pushes the hull along
-//!    its up axis, so landings and bumps bounce and settle instead of snapping.
+//!    from the rest sag, damping from [`super::VehicleSpec::suspension_damping`]) pushes the hull
+//!    along its up axis, so landings and bumps bounce and settle instead of snapping.
 //! 2. Applies gravity, the spring forces, then throttle / brakes / grip in the hull frame,
 //!    scaled by traction (the fraction of probes in contact) and limited by tyre / track
-//!    friction, so slopes steeper than [`VehicleSpec::max_climb_deg`] slide back.
+//!    friction, so slopes steeper than [`super::VehicleSpec::max_climb_deg`] slide back.
 //! 3. Eases pitch / roll toward the least-squares plane through the wheel contacts (plus brake
 //!    dive, launch squat and cornering lean).
 //! 4. Moves a compound of axis-aligned chassis boxes (two columns of squares along the hull,
-//!    raised by [`VehicleSpec::ground_clearance`]) with slide-clipping and a small step-up, so
-//!    only walls, rocks and steep terrain block the hull; terrain bumps are left to the probes.
+//!    raised by [`super::VehicleSpec::ground_clearance`]) with slide-clipping and a small step-up,
+//!    so only walls, rocks and steep terrain block the hull; terrain bumps are left to the probes.
 //!
 //! Everything is derived from the networked [`VehicleMoveState`] fields (origin, velocity, hull
 //! angles, steering) — never from `grounded` / `ground_normal` — so a client replaying from a
 //! snapshot reproduces the server bit-for-bit.
 
+mod collision;
+mod suspension;
+mod water;
+
 use glam::{Vec2, Vec3};
 
+use self::collision::{
+    ChassisShape, chassis_shape_from_frames, move_chassis, shapes_rotation_clear, sweep_chassis,
+};
+use self::suspension::sample_suspension;
+use self::water::{WATER_MIN_STEER_AUTH, apply_water_drive, sample_water_buoyancy};
 use super::definition::{VehicleBuoyancyDef, VehicleClass};
 use super::{
     VehicleMoveInput, VehicleMoveState, VmoveConfig, approach_angle_deg, normalize_deg_360,
@@ -28,8 +37,9 @@ use super::{
 };
 use crate::clipmap::angle_vectors;
 use crate::collision_world::CollisionWorld;
-use crate::contents::{CONTENTS_PLAYERCLIP, CONTENTS_WATER, MASK_PLAYERSOLID, MASK_SOLID};
-use crate::slide::pm_clip_velocity;
+
+#[cfg(test)]
+pub(super) use self::collision::chassis_boxes;
 
 /// Pitch and optional relative yaw limits for a turret/MG seat during [`vmove_single`].
 #[derive(Debug, Clone, Copy)]
@@ -83,20 +93,8 @@ pub(super) struct ChassisSpecRef<'a> {
 /// Upper bound on suspension probes evaluated per vehicle.
 const MAX_PROBES: usize = 8;
 
-/// Upper bound on chassis collision boxes (two columns of rows).
-const MAX_CHASSIS_BOXES: usize = 12;
-
-/// Probes start this far above the chassis clearance (above any obstacle the chassis lets by).
-const PROBE_MOUNT_ABOVE_CLEARANCE: f32 = 8.0;
-
-/// Content mask for suspension probes: world geometry and other hulls, never player bodies.
-const PROBE_MASK: u32 = MASK_SOLID | CONTENTS_PLAYERCLIP;
-
 /// Hull pitch / roll limit in degrees.
 const MAX_TILT_DEG: f32 = 45.0;
-
-/// Upward correction per step when a probe's mount point starts inside solid geometry.
-const EMBEDDED_PROBE_LIFT: f32 = 4.0;
 
 /// Largest bump-stop / un-embed correction applied in a single sub-step (avoids pops).
 const MAX_LIFT_PER_STEP: f32 = 8.0;
@@ -109,21 +107,6 @@ const REST_ACCEL: f32 = 120.0;
 
 /// An idle driver's vehicle below this forward speed holds itself with the brakes.
 const IDLE_HOLD_SPEED: f32 = 24.0;
-
-/// Chassis boxes keep at least this much clearance over the wheel plane when the hull tilts.
-const CHASSIS_BOTTOM_MARGIN: f32 = 6.0;
-
-/// Minimum chassis box half height.
-const MIN_CHASSIS_BOX_HALF_HEIGHT: f32 = 4.0;
-
-/// Slide-move clip iterations per sub-step.
-const MAX_SLIDE_BUMPS: usize = 4;
-
-/// Contact normals with `z` below this count as walls (eligible for step-up).
-const WALL_NORMAL_Z: f32 = 0.7;
-
-/// id Tech 3 slide overclip (`OVERCLIP`).
-const VEHICLE_OVERCLIP: f32 = 1.001;
 
 /// Airborne pitch / roll levelling rate (1/s).
 const AIR_LEVEL_RATE: f32 = 1.2;
@@ -177,101 +160,6 @@ impl HullFrame {
             up: Vec3::Z,
         }
     }
-}
-
-/// Result of one suspension probe pass.
-#[derive(Debug, Clone, Copy)]
-struct SuspensionSample {
-    /// Probes whose wheel is within suspension range of the ground.
-    contacts: usize,
-    /// Probes evaluated.
-    probes: usize,
-    /// Summed spring + damper acceleration along the hull up axis (units/s²).
-    accel: f32,
-    /// Bump-stop / un-embed correction to apply along world `+Z` (units).
-    lift: f32,
-    /// Target `(pitch, roll)` in degrees from the wheel-contact plane (when any contact).
-    tilt: Option<(f32, f32)>,
-    /// Mean contact surface normal (`+Z` when airborne).
-    ground_normal: Vec3,
-}
-
-impl SuspensionSample {
-    fn traction(&self) -> f32 {
-        if self.contacts == 0 || self.probes == 0 {
-            0.0
-        } else {
-            (self.contacts as f32 / self.probes as f32).sqrt()
-        }
-    }
-}
-
-/// Result of one water-buoyancy probe pass for [`VehicleClass::Watercraft`] /
-/// [`VehicleClass::Amphibious`] vehicles.
-#[derive(Debug, Clone, Copy, Default)]
-struct WaterSample {
-    /// Probes currently immersed in `CONTENTS_WATER`.
-    contacts: usize,
-    /// Total probes evaluated.
-    probes: usize,
-    /// Summed upward buoyancy + vertical water-damping acceleration along world `+Z` (units/s²).
-    accel: f32,
-    /// Target horizontal `(pitch, roll)` in degrees when floating on water.
-    tilt: Option<(f32, f32)>,
-}
-
-impl WaterSample {
-    fn fraction(&self) -> f32 {
-        if self.contacts == 0 || self.probes == 0 {
-            0.0
-        } else {
-            self.contacts as f32 / self.probes as f32
-        }
-    }
-}
-
-/// Binary search iterations used to locate the `CONTENTS_WATER` surface height above a probe.
-const WATER_SURFACE_SEARCH_STEPS: usize = 10;
-
-/// Vertical ceiling (Quake units above hull top) checked when locating a water surface.
-const WATER_SURFACE_SEARCH_CEILING: f32 = 256.0;
-
-/// Maximum upward buoyancy acceleration expressed as a multiple of `gravity`.
-const MAX_BUOYANCY_G_MULT: f32 = 3.5;
-
-/// Vertical damping ratio for water heave oscillations (`0.85` = heavily damped marine settling).
-const WATER_HEAVE_DAMPING_RATIO: f32 = 0.85;
-
-/// Baseline rudder/thrust steering authority at zero speed in water (`0..=1`).
-const WATER_MIN_STEER_AUTH: f32 = 0.35;
-
-/// One world-axial chassis collision box.
-#[derive(Debug, Clone, Copy, Default)]
-struct ChassisBox {
-    center: Vec3,
-    half: Vec3,
-}
-
-/// Compound chassis collision volume at one pose.
-#[derive(Debug, Clone, Copy)]
-struct ChassisShape {
-    boxes: [ChassisBox; MAX_CHASSIS_BOXES],
-    count: usize,
-}
-
-impl ChassisShape {
-    fn translate_z(&mut self, dz: f32) {
-        for b in &mut self.boxes[..self.count] {
-            b.center.z += dz;
-        }
-    }
-}
-
-/// Nearest blocking hit of a compound chassis sweep.
-#[derive(Debug, Clone, Copy)]
-struct ChassisHit {
-    fraction: f32,
-    normal: Vec3,
 }
 
 /// Step the vehicle by one fixed sub-step of `msec` milliseconds using `spec`.
@@ -533,258 +421,6 @@ fn sanitize_state(state: &mut VehicleMoveState) {
     }
 }
 
-/// Sample `CONTENTS_WATER` immersion at each suspension probe and compute deterministic upward
-/// buoyancy + vertical damping acceleration for floating vehicles.
-fn sample_water_buoyancy(
-    spec: &ChassisSpecRef<'_>,
-    state: &VehicleMoveState,
-    frame: &HullFrame,
-    gravity: f32,
-    world: &dyn CollisionWorld,
-    pass_entity_num: i32,
-) -> WaterSample {
-    let Some(buoy) = spec.buoyancy else {
-        return WaterSample::default();
-    };
-    if !spec.class.can_float() {
-        return WaterSample::default();
-    }
-    let probes = &spec.suspension_probes[..spec.suspension_probes.len().min(MAX_PROBES)];
-    let mut sample = WaterSample {
-        contacts: 0,
-        probes: probes.len(),
-        accel: 0.0,
-        tilt: None,
-    };
-    if probes.is_empty() {
-        return sample;
-    }
-
-    let n = probes.len() as f32;
-    let draft = buoy.draft.max(1.0);
-    let stiffness = buoy.buoyancy_stiffness.max(1.0);
-    let vert_damping = 2.0 * WATER_HEAVE_DAMPING_RATIO * stiffness.sqrt();
-    let search_top = state.origin.z + spec.hull_maxs.z + WATER_SURFACE_SEARCH_CEILING;
-
-    for probe in probes {
-        let keel =
-            state.origin + frame.fwd * probe.x + frame.left * probe.y + frame.up * spec.hull_mins.z;
-        let low_probe = Vec3::new(keel.x, keel.y, keel.z + 1.0);
-        if (world.point_contents_world_and_entities(low_probe, pass_entity_num) & CONTENTS_WATER)
-            == 0
-        {
-            continue;
-        }
-        let mut lo = low_probe.z;
-        let mut hi = search_top.max(lo + draft + 16.0);
-        let water_z = if (world
-            .point_contents_world_and_entities(Vec3::new(keel.x, keel.y, hi), pass_entity_num)
-            & CONTENTS_WATER)
-            != 0
-        {
-            hi
-        } else {
-            for _ in 0..WATER_SURFACE_SEARCH_STEPS {
-                let mid = 0.5 * (lo + hi);
-                if (world.point_contents_world_and_entities(
-                    Vec3::new(keel.x, keel.y, mid),
-                    pass_entity_num,
-                ) & CONTENTS_WATER)
-                    != 0
-                {
-                    lo = mid;
-                } else {
-                    hi = mid;
-                }
-            }
-            lo
-        };
-
-        let immersion = (water_z - keel.z).max(0.0);
-        let probe_accel = if immersion >= draft {
-            let excess = immersion - draft;
-            (gravity + stiffness * excess - vert_damping * state.velocity.z)
-                .clamp(0.0, gravity * MAX_BUOYANCY_G_MULT)
-        } else {
-            let frac = (immersion / draft).clamp(0.0, 1.0);
-            let deficit = draft - immersion;
-            let spring = (gravity * frac - stiffness * deficit * 0.25).max(0.0);
-            (spring - vert_damping * frac * state.velocity.z).max(0.0)
-        };
-        sample.accel += probe_accel / n;
-        sample.contacts += 1;
-    }
-
-    if sample.contacts > 0 {
-        sample.tilt = Some((0.0, 0.0));
-    }
-    sample
-}
-
-/// Hydrodynamic propulsion, reverse braking, and keel lateral drag in water.
-#[allow(clippy::too_many_arguments)]
-fn apply_water_drive(
-    buoy: VehicleBuoyancyDef,
-    v_fwd: f32,
-    v_left: f32,
-    throttle: f32,
-    handbrake: bool,
-    driving: bool,
-    water_frac: f32,
-    dt: f32,
-) -> (f32, f32) {
-    let frac = water_frac.clamp(0.0, 1.0);
-    if frac <= 0.0 {
-        return (v_fwd, v_left);
-    }
-    let drag = buoy.water_drag.max(0.05) * frac;
-    let max_fwd = buoy.water_max_speed.max(1.0);
-    let max_rev = max_fwd * 0.45;
-    let mut fwd = v_fwd;
-    if handbrake || !driving {
-        fwd *= (1.0 - drag * 2.5 * dt).max(0.0);
-    } else if throttle.abs() > 0.01 {
-        let reversing = (throttle > 0.0 && fwd < -4.0) || (throttle < 0.0 && fwd > 4.0);
-        let thrust = if reversing {
-            buoy.water_accel * 1.5
-        } else {
-            buoy.water_accel
-        };
-        fwd += throttle * thrust * frac * dt;
-        // Apply light ambient water drag only when exceeding speed caps or coasting.
-        let overspeed_step = buoy.water_accel * 1.5 * dt;
-        if fwd > max_fwd {
-            fwd = (fwd - overspeed_step).max(max_fwd);
-        } else if fwd < -max_rev {
-            fwd = (fwd + overspeed_step).min(-max_rev);
-        }
-    } else {
-        fwd *= (1.0 - drag * dt).max(0.0);
-    }
-    let left = v_left * (1.0 - drag * 2.5 * dt).max(0.0);
-    (fwd, left)
-}
-
-/// Cast every suspension probe and accumulate spring forces, bump-stop lift and contact plane.
-fn sample_suspension(
-    spec: &ChassisSpecRef<'_>,
-    state: &VehicleMoveState,
-    frame: &HullFrame,
-    yaw_frame: &HullFrame,
-    gravity: f32,
-    world: &dyn CollisionWorld,
-    pass_entity_num: i32,
-) -> SuspensionSample {
-    let probes = &spec.suspension_probes[..spec.suspension_probes.len().min(MAX_PROBES)];
-    let mut sample = SuspensionSample {
-        contacts: 0,
-        probes: probes.len(),
-        accel: 0.0,
-        lift: 0.0,
-        tilt: None,
-        ground_normal: Vec3::Z,
-    };
-    if probes.is_empty() {
-        return sample;
-    }
-
-    let sag = spec.suspension_sag.max(1.0);
-    let travel = spec.suspension_travel.max(0.0);
-    let droop = spec.suspension_droop.max(0.0);
-    let mount_z = spec.ground_clearance.max(travel) + PROBE_MOUNT_ABOVE_CLEARANCE;
-    let ray_len = mount_z + droop;
-    let n = probes.len() as f32;
-    // Per-probe stiffness so the whole vehicle rests at `sag`, and per-probe damping giving the
-    // configured heave damping ratio.
-    let stiffness = gravity / (n * sag);
-    let omega = (gravity / sag).sqrt();
-    let damping = 2.0 * spec.suspension_damping.max(0.0) * omega / n;
-    let max_compression = sag + travel;
-    let heave_speed = state.velocity.dot(frame.up);
-
-    let mut points = [Vec3::ZERO; MAX_PROBES];
-    let mut normal_sum = Vec3::ZERO;
-    for (slot, probe) in points.iter_mut().zip(probes) {
-        let mount = state.origin + frame.fwd * probe.x + frame.left * probe.y + frame.up * mount_z;
-        let end = mount - frame.up * ray_len;
-        let tr = world.trace_world_and_entities(
-            mount,
-            end,
-            Vec3::ZERO,
-            Vec3::ZERO,
-            pass_entity_num,
-            PROBE_MASK,
-            false,
-        );
-        let contact_point = if tr.start_solid || tr.all_solid {
-            // Mount buried in geometry: fully bottomed, climb out gradually.
-            sample.lift = sample.lift.max(EMBEDDED_PROBE_LIFT);
-            sample.contacts += 1;
-            sample.accel += (stiffness * max_compression - damping * heave_speed).max(0.0);
-            normal_sum += frame.up;
-            mount
-        } else if tr.fraction < 1.0 {
-            let wheel_z = mount_z - tr.fraction * ray_len;
-            let mut compression = sag + wheel_z;
-            if compression > max_compression {
-                sample.lift = sample.lift.max(compression - max_compression);
-                compression = max_compression;
-            }
-            sample.contacts += 1;
-            sample.accel += (stiffness * compression.max(0.0) - damping * heave_speed).max(0.0);
-            normal_sum += tr.plane_normal;
-            tr.end_pos
-        } else {
-            // Hanging wheel at full droop (lets an unsupported end sag under gravity).
-            end
-        };
-        let rel = contact_point - state.origin;
-        *slot = Vec3::new(rel.dot(yaw_frame.fwd), rel.dot(yaw_frame.left), rel.z);
-    }
-
-    if sample.contacts > 0 {
-        sample.ground_normal = normal_sum.normalize_or(Vec3::Z);
-        sample.tilt = fit_contact_plane(&points[..probes.len()]);
-    }
-    sample
-}
-
-/// Least-squares plane `z = a + b·x + c·y` through contact points given in the yaw-aligned
-/// horizontal frame; returns the hull `(pitch, roll)` in degrees that lies flat on it.
-fn fit_contact_plane(points: &[Vec3]) -> Option<(f32, f32)> {
-    if points.len() < 3 {
-        return None;
-    }
-    let inv_n = 1.0 / points.len() as f32;
-    let mean = points.iter().fold(Vec3::ZERO, |acc, p| acc + *p) * inv_n;
-    let (mut sxx, mut sxy, mut syy, mut sxz, mut syz) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
-    for p in points {
-        let d = *p - mean;
-        sxx += d.x * d.x;
-        sxy += d.x * d.y;
-        syy += d.y * d.y;
-        sxz += d.x * d.z;
-        syz += d.y * d.z;
-    }
-    let det = sxx * syy - sxy * sxy;
-    if !det.is_finite() || det <= 1e-3 {
-        return None;
-    }
-    let slope_fwd = (sxz * syy - syz * sxy) / det;
-    let slope_left = (syz * sxx - sxz * sxy) / det;
-    if !(slope_fwd.is_finite() && slope_left.is_finite()) {
-        return None;
-    }
-    // id Tech 3 pitch is positive nose-down; roll is positive right-side-down.
-    Some((
-        (-slope_fwd.atan().to_degrees()).clamp(-MAX_TILT_DEG, MAX_TILT_DEG),
-        slope_left
-            .atan()
-            .to_degrees()
-            .clamp(-MAX_TILT_DEG, MAX_TILT_DEG),
-    ))
-}
-
 /// Move `value` toward zero by at most `step` (never past it).
 fn toward_zero(value: f32, step: f32) -> f32 {
     if value.abs() <= step {
@@ -920,304 +556,6 @@ fn update_tilt(
     )
 }
 
-/// Build the compound chassis volume: two columns of world-axial squares along the hull
-/// footprint (placed by hull yaw), spanning from the tilted clearance plane to the deck (or the
-/// superstructure top over the turret).
-fn chassis_shape_from_frames(
-    spec: &ChassisSpecRef<'_>,
-    origin: Vec3,
-    frame: &HullFrame,
-    yaw_frame: &HullFrame,
-) -> ChassisShape {
-    let mut shape = ChassisShape {
-        boxes: [ChassisBox::default(); MAX_CHASSIS_BOXES],
-        count: 0,
-    };
-    let up = frame.up;
-    let up_z = up.z.max(0.2);
-
-    let length = (spec.hull_maxs.x - spec.hull_mins.x).max(16.0);
-    let width = (spec.hull_maxs.y - spec.hull_mins.y).max(16.0);
-    let half = (width * 0.25).max(8.0);
-    let columns = [spec.hull_mins.y + half, spec.hull_maxs.y - half];
-    let span = (length - 2.0 * half).max(0.0);
-    let rows = ((span / (2.0 * half)).ceil() as usize + 1).clamp(2, MAX_CHASSIS_BOXES / 2);
-    let row_step = span / (rows - 1) as f32;
-
-    let clearance = spec.ground_clearance.max(0.0);
-    let deck = spec
-        .deck_height
-        .max(clearance + 2.0 * MIN_CHASSIS_BOX_HALF_HEIGHT);
-    let top_full = spec.hull_maxs.z.max(deck);
-    // Height change of the tilted planes across one box footprint, and how much of it the
-    // clearance cannot absorb.
-    let tilt_rise = half * (up.x.abs() + up.y.abs()) / up_z;
-    let bottom_raise = (tilt_rise - (clearance - CHASSIS_BOTTOM_MARGIN).max(0.0)).max(0.0);
-    let plane_base = up.dot(origin);
-
-    for row in 0..rows {
-        let cx = spec.hull_mins.x + half + row_step * row as f32;
-        let over_superstructure = spec.superstructure_half_length > 0.0
-            && (cx - spec.turret_pivot_local.x).abs() <= spec.superstructure_half_length;
-        let top_local = if over_superstructure { top_full } else { deck };
-        for cy in columns {
-            if shape.count >= MAX_CHASSIS_BOXES {
-                break;
-            }
-            let xy = origin + yaw_frame.fwd * cx + yaw_frame.left * cy;
-            let plane_z = |local_z: f32| (plane_base + local_z - up.x * xy.x - up.y * xy.y) / up_z;
-            let bottom = plane_z(clearance) + bottom_raise;
-            let top = plane_z(top_local).max(bottom + 2.0 * MIN_CHASSIS_BOX_HALF_HEIGHT);
-            shape.boxes[shape.count] = ChassisBox {
-                center: Vec3::new(xy.x, xy.y, (top + bottom) * 0.5),
-                half: Vec3::new(half, half, (top - bottom) * 0.5),
-            };
-            shape.count += 1;
-        }
-    }
-    shape
-}
-
-/// For a chassis box whose sweep is `all_solid`, distinguish driving deeper into a blocking face
-/// from escaping out of it (or sliding parallel to a wall / resting on flat ground).
-///
-/// Returns a zero-fraction hit with the blocking plane normal when horizontal motion along `disp`
-/// stays embedded while the opposite direction clears into free space and `disp` pushes into that
-/// face.
-fn embedded_hit(
-    start: Vec3,
-    half: Vec3,
-    disp: Vec3,
-    world: &dyn CollisionWorld,
-    pass_entity_num: i32,
-) -> Option<ChassisHit> {
-    let horiz = Vec3::new(disp.x, disp.y, 0.0);
-    let horiz_len_sq = horiz.length_squared();
-    if horiz_len_sq <= 1e-8 {
-        return None;
-    }
-    let hdir = horiz / horiz_len_sq.sqrt();
-    let probe = half.x.max(half.y);
-    let fwd = world.trace_world_and_entities(
-        start,
-        start + hdir * probe,
-        -half,
-        half,
-        pass_entity_num,
-        MASK_PLAYERSOLID,
-        false,
-    );
-    if !fwd.all_solid {
-        return None;
-    }
-    let back_in = world.trace_world_and_entities(
-        start - hdir * probe,
-        start,
-        -half,
-        half,
-        pass_entity_num,
-        MASK_PLAYERSOLID,
-        false,
-    );
-    if back_in.start_solid || back_in.fraction >= 1.0 {
-        return None;
-    }
-    let normal = back_in.plane_normal;
-    let dot = disp.dot(normal);
-    if !dot.is_finite() || dot >= 0.0 {
-        return None;
-    }
-    Some(ChassisHit {
-        fraction: 0.0,
-        normal,
-    })
-}
-
-/// Sweep every chassis box (shifted by `offset`) by `disp`; returns the nearest blocking hit.
-/// Boxes already fully embedded (`all_solid`) allow escaping motion so a wedged hull can drive
-/// out, while still blocking motion that drives deeper into a solid face.
-fn sweep_chassis(
-    shape: &ChassisShape,
-    offset: Vec3,
-    disp: Vec3,
-    world: &dyn CollisionWorld,
-    pass_entity_num: i32,
-) -> Option<ChassisHit> {
-    let mut best: Option<ChassisHit> = None;
-    let mut best_frac = 1.0_f32;
-    let mut active_disp = disp;
-    for b in &shape.boxes[..shape.count] {
-        let start = b.center + offset;
-        let tr = world.trace_world_and_entities(
-            start,
-            start + active_disp,
-            -b.half,
-            b.half,
-            pass_entity_num,
-            MASK_PLAYERSOLID,
-            false,
-        );
-        if tr.all_solid {
-            if let Some(hit) = embedded_hit(start, b.half, disp, world, pass_entity_num) {
-                return Some(hit);
-            }
-            continue;
-        }
-        if tr.fraction >= 1.0 {
-            continue;
-        }
-        let full_frac = tr.fraction * best_frac;
-        if full_frac < best_frac {
-            best_frac = full_frac;
-            best = Some(ChassisHit {
-                fraction: full_frac,
-                normal: tr.plane_normal,
-            });
-            if best_frac == 0.0 {
-                break;
-            }
-            active_disp = disp * best_frac;
-        }
-    }
-    best
-}
-
-/// `true` when rotating the chassis from `from` to `to` does not sweep any box into a wall it
-/// was clear of.
-fn shapes_rotation_clear(
-    from: &ChassisShape,
-    to: &ChassisShape,
-    world: &dyn CollisionWorld,
-    pass_entity_num: i32,
-) -> bool {
-    from.boxes[..from.count]
-        .iter()
-        .zip(&to.boxes[..to.count])
-        .all(|(a, b)| {
-            let tr = world.trace_world_and_entities(
-                a.center,
-                b.center,
-                -b.half,
-                b.half,
-                pass_entity_num,
-                MASK_PLAYERSOLID,
-                false,
-            );
-            // Ground-like contacts never block steering: the suspension rides over them.
-            tr.fraction >= 1.0
-                || tr.start_solid
-                || tr.all_solid
-                || tr.plane_normal.z >= WALL_NORMAL_Z
-        })
-}
-
-/// `PM_SlideMove`-style compound sweep: move, clip velocity against hit planes (with crease
-/// handling), repeat. Returns the first blocking plane normal.
-fn slide_chassis(
-    shape: &ChassisShape,
-    base: Vec3,
-    origin: &mut Vec3,
-    velocity: &mut Vec3,
-    dt: f32,
-    world: &dyn CollisionWorld,
-    pass_entity_num: i32,
-) -> Option<Vec3> {
-    let mut time_left = dt;
-    let mut planes = [Vec3::ZERO; MAX_SLIDE_BUMPS];
-    let mut num_planes = 0usize;
-    let mut first_block = None;
-    for _ in 0..MAX_SLIDE_BUMPS {
-        if velocity.length_squared() < 1e-6 || time_left <= 1e-6 {
-            break;
-        }
-        let disp = *velocity * time_left;
-        let Some(hit) = sweep_chassis(shape, *origin - base, disp, world, pass_entity_num) else {
-            *origin += disp;
-            break;
-        };
-        *origin += disp * hit.fraction;
-        first_block.get_or_insert(hit.normal);
-        time_left *= 1.0 - hit.fraction;
-
-        let mut clipped = pm_clip_velocity(*velocity, hit.normal, VEHICLE_OVERCLIP);
-        for prev in &planes[..num_planes] {
-            if clipped.dot(*prev) < 0.0 {
-                // Wedged between two planes: slide along their crease.
-                let crease = hit.normal.cross(*prev).normalize_or_zero();
-                clipped = crease * crease.dot(*velocity);
-            }
-        }
-        if num_planes < planes.len() {
-            planes[num_planes] = hit.normal;
-            num_planes += 1;
-        }
-        *velocity = clipped;
-    }
-    first_block
-}
-
-/// Move the chassis by `velocity * dt`, stepping up small ledges when a wall blocks it.
-fn move_chassis(
-    spec: &ChassisSpecRef<'_>,
-    shape: &ChassisShape,
-    state: &mut VehicleMoveState,
-    dt: f32,
-    grounded: bool,
-    world: &dyn CollisionWorld,
-    pass_entity_num: i32,
-) {
-    let base = state.origin;
-    let start_velocity = state.velocity;
-    let mut origin = base;
-    let mut velocity = start_velocity;
-    let block = slide_chassis(
-        shape,
-        base,
-        &mut origin,
-        &mut velocity,
-        dt,
-        world,
-        pass_entity_num,
-    );
-
-    let hit_wall = block.is_some_and(|n| n.z < WALL_NORMAL_Z);
-    if hit_wall && grounded && spec.step_height > 0.0 {
-        let up = Vec3::new(0.0, 0.0, spec.step_height);
-        let lift = spec.step_height
-            * sweep_chassis(shape, Vec3::ZERO, up, world, pass_entity_num)
-                .map_or(1.0, |h| h.fraction);
-        if lift > 0.5 {
-            let mut stepped = base + Vec3::new(0.0, 0.0, lift);
-            let mut stepped_velocity = start_velocity;
-            slide_chassis(
-                shape,
-                base,
-                &mut stepped,
-                &mut stepped_velocity,
-                dt,
-                world,
-                pass_entity_num,
-            );
-            // Settle back down only as far as the ledge allows; the suspension absorbs the rest.
-            // Only flat-topped ledges count: stepping onto a steep face would let the hull
-            // "stair-climb" slopes it cannot drive up.
-            let down = Vec3::new(0.0, 0.0, -lift);
-            let settle = sweep_chassis(shape, stepped - base, down, world, pass_entity_num);
-            let walkable = settle.is_none_or(|h| h.normal.z >= WALL_NORMAL_Z);
-            stepped += down * settle.map_or(1.0, |h| h.fraction);
-            let flat_progress = (origin - base).truncate().length_squared();
-            let step_progress = (stepped - base).truncate().length_squared();
-            if walkable && step_progress > flat_progress + 0.25 {
-                origin = stepped;
-                velocity = stepped_velocity;
-            }
-        }
-    }
-
-    state.origin = origin;
-    state.velocity = velocity;
-}
-
 /// Clamp a world yaw angle to `[yaw_min, yaw_max]` relative to `base_yaw` when limits are set.
 fn clamp_relative_yaw(base_yaw: f32, world_yaw: f32, limits: SeatPitchRange) -> f32 {
     if let (Some(lo), Some(hi)) = (limits.yaw_min_deg, limits.yaw_max_deg) {
@@ -1248,7 +586,7 @@ fn slew_relative_yaw(
     }
 }
 
-/// Turret / top-MG slewing and wheel spin (unchanged articulation behaviour).
+/// Turret / top-MG slewing and wheel spin.
 fn update_articulation(
     state: &mut VehicleMoveState,
     input: &VehicleMoveInput,
@@ -1320,18 +658,4 @@ fn update_articulation(
         state.top_mg_yaw = approach_angle_deg(state.top_mg_yaw, mg_base_yaw, 60.0 * dt);
         state.top_mg_pitch *= (1.0 - 4.0 * dt).max(0.0);
     }
-}
-
-/// Chassis collision boxes for `state` as `(center, half_extents)` pairs.
-#[cfg(test)]
-#[must_use]
-pub(super) fn chassis_boxes(state: &VehicleMoveState) -> Vec<(Vec3, Vec3)> {
-    let frame = HullFrame::new(state.hull_angles);
-    let yaw_frame = HullFrame::from_yaw(state.hull_angles.y);
-    let spec = state.spec().as_chassis_ref();
-    let shape = chassis_shape_from_frames(&spec, state.origin, &frame, &yaw_frame);
-    shape.boxes[..shape.count]
-        .iter()
-        .map(|b| (b.center, b.half))
-        .collect()
 }

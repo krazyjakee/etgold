@@ -3,8 +3,9 @@
 use etgold_bsp::EgwCollisionBrush;
 use glam::Vec3;
 
-use crate::clipmap::{ClipPlane, TraceResult, TraceSphere};
-use crate::contents::SURFACE_CLIP_EPSILON;
+use crate::clipmap::{
+    ClipPlane, TraceResult, TraceSphere, test_box_in_brush_planes, trace_through_brush_planes,
+};
 
 /// Single outward clipping plane and surface flags of an [`EgwBrush`].
 #[derive(Debug, Clone, Copy)]
@@ -110,14 +111,6 @@ impl EgwClipModel {
     }
 }
 
-/// Sweep volume mode for [`super::EgwCollisionWorld`].
-#[derive(Debug, Clone, Copy)]
-pub(super) enum SphereMode {
-    Box,
-    Capsule,
-    Explicit(TraceSphere),
-}
-
 /// Per-trace working state mirroring [`crate::clipmap::TraceWork`].
 pub(super) struct EgwTraceWork {
     pub(super) start: Vec3,
@@ -199,104 +192,31 @@ impl EgwTraceWork {
 
 /// Exact id Tech 3 `CM_TestBoxInBrush` for axial box or capsule against a convex [`EgwBrush`].
 pub(super) fn test_box_in_brush(brush: &EgwBrush, tw: &EgwTraceWork, trace: &mut TraceResult) {
-    if brush.sides.is_empty() {
-        return;
-    }
-    if tw.bounds_maxs.x < brush.mins.x
-        || tw.bounds_mins.x > brush.maxs.x
-        || tw.bounds_maxs.y < brush.mins.y
-        || tw.bounds_mins.y > brush.maxs.y
-        || tw.bounds_maxs.z < brush.mins.z
-        || tw.bounds_mins.z > brush.maxs.z
-    {
-        return;
-    }
-
-    for side in &brush.sides {
-        let (dist, startp, _) = tw.clip_plane(&side.plane);
-        if startp.dot(side.plane.normal) - dist > 0.0 {
-            return;
-        }
-    }
-
-    trace.start_solid = true;
-    trace.all_solid = true;
-    trace.fraction = 0.0;
-    trace.contents = brush.contents;
+    test_box_in_brush_planes(
+        brush.mins,
+        brush.maxs,
+        brush.contents,
+        tw.bounds_mins,
+        tw.bounds_maxs,
+        |plane| tw.clip_plane(plane),
+        brush.sides.iter().map(|side| Some(&side.plane)),
+        trace,
+    );
 }
 
 /// Exact id Tech 3 `CM_TraceThroughBrush` for axial box or capsule against a convex [`EgwBrush`].
 pub(super) fn trace_through_brush(brush: &EgwBrush, tw: &EgwTraceWork, trace: &mut TraceResult) {
-    if brush.sides.is_empty() {
-        return;
-    }
-    if tw.bounds_maxs.x < brush.mins.x
-        || tw.bounds_mins.x > brush.maxs.x
-        || tw.bounds_maxs.y < brush.mins.y
-        || tw.bounds_mins.y > brush.maxs.y
-        || tw.bounds_maxs.z < brush.mins.z
-        || tw.bounds_mins.z > brush.maxs.z
-    {
-        return;
-    }
-
-    let mut enter_frac = -1.0_f32;
-    let mut leave_frac = 1.0_f32;
-    let mut clip_plane: Option<ClipPlane> = None;
-    let mut hit_surface_flags = 0_u32;
-    let mut getout = false;
-    let mut startout = false;
-
-    for side in &brush.sides {
-        let (dist, startp, endp) = tw.clip_plane(&side.plane);
-        let d1 = startp.dot(side.plane.normal) - dist;
-        let d2 = endp.dot(side.plane.normal) - dist;
-
-        if d2 > 0.0 {
-            getout = true;
-        }
-        if d1 > 0.0 {
-            startout = true;
-        }
-
-        if d1 > 0.0 && (d2 >= SURFACE_CLIP_EPSILON || d2 >= d1) {
-            return;
-        }
-        if d1 <= 0.0 && d2 <= 0.0 {
-            continue;
-        }
-
-        if d1 > d2 {
-            let f = ((d1 - SURFACE_CLIP_EPSILON) / (d1 - d2)).max(0.0);
-            if f > enter_frac {
-                enter_frac = f;
-                clip_plane = Some(side.plane);
-                hit_surface_flags = side.surface_flags;
-            }
-        } else {
-            let f = ((d1 + SURFACE_CLIP_EPSILON) / (d1 - d2)).min(1.0);
-            if f < leave_frac {
-                leave_frac = f;
-            }
-        }
-    }
-
-    if !startout {
-        trace.start_solid = true;
-        if !getout {
-            trace.all_solid = true;
-            trace.fraction = 0.0;
-        }
-        return;
-    }
-
-    if enter_frac < leave_frac && enter_frac > -1.0 && enter_frac < trace.fraction {
-        trace.fraction = enter_frac.max(0.0);
-        if let Some(plane) = clip_plane {
-            trace.plane_normal = plane.normal;
-            trace.plane_dist = plane.dist;
-        }
-        trace.surface_flags = hit_surface_flags;
-        trace.contents = brush.contents;
-    }
+    trace_through_brush_planes(
+        brush.mins,
+        brush.maxs,
+        brush.contents,
+        tw.bounds_mins,
+        tw.bounds_maxs,
+        |plane| tw.clip_plane(plane),
+        brush
+            .sides
+            .iter()
+            .map(|side| Some((&side.plane, side.surface_flags))),
+        trace,
+    );
 }
