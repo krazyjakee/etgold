@@ -343,12 +343,8 @@ pub fn apply_render_settings_system(
         .as_deref()
         .and_then(|m| m.bsp.as_deref())
         .map_or(0, |b| usize::try_from(b.vis_data.num_vecs).unwrap_or(0));
-    let early_z_depth_prepass = early_z_depth_prepass_enabled_for_backend(
-        settings.preset,
-        hw_tier,
-        bsp_clusters,
-        is_metal,
-    );
+    let early_z_depth_prepass =
+        early_z_depth_prepass_enabled_for_backend(settings.preset, hw_tier, bsp_clusters, is_metal);
     let camera_key = CameraPresetKey::from_profile(&profile, early_z_depth_prepass);
     let preset_dirty = applied.camera != Some(camera_key);
     let brightness_dirty = applied.brightness != Some(brightness);

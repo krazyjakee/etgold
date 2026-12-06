@@ -389,7 +389,7 @@ fn run_interrupted_frame(
     };
     let cmd_value = session.cgame.user_cmd_value();
     let (frozen_cg_time, frozen_angles) = {
-        let frozen = session.link.frozen.get_or_insert_with(|| FrozenLinkState {
+        let frozen = session.link.frozen.get_or_insert(FrozenLinkState {
             cg_time: live_cg_time,
             view_angles_deg: input.view_angles_deg,
             weapon: cmd_value.weapon,

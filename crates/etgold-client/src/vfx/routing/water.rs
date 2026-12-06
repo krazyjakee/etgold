@@ -239,18 +239,25 @@ pub fn route_bullet_water_splash(
         dir,
         scale: s,
     });
-    let ripple = |style: SplashStyle, radius: f32, duration_sec: f32, alpha: f32, delay_sec: f32| {
-        WaterSplashEvent {
-            pos,
-            normal,
-            radius,
-            duration_sec,
-            color: [0.9, 0.95, 1.0, alpha],
-            style,
-            delay_sec,
-        }
-    };
-    splashes.push(ripple(SplashStyle::Foam, 8.5 * s, 0.6 + 0.15 * s, 0.42, 0.0));
+    let ripple =
+        |style: SplashStyle, radius: f32, duration_sec: f32, alpha: f32, delay_sec: f32| {
+            WaterSplashEvent {
+                pos,
+                normal,
+                radius,
+                duration_sec,
+                color: [0.9, 0.95, 1.0, alpha],
+                style,
+                delay_sec,
+            }
+        };
+    splashes.push(ripple(
+        SplashStyle::Foam,
+        8.5 * s,
+        0.6 + 0.15 * s,
+        0.42,
+        0.0,
+    ));
     splashes.push(ripple(
         SplashStyle::Ripples,
         26.0 * s,

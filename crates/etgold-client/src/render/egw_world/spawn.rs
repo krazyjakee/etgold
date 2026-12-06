@@ -150,11 +150,8 @@ pub fn spawn_egw_world_system(
     // The prop LOD pass is purely distance-based (it is evaluated without a frustum), so looking
     // around never changes its result: `-1.0` disables the rotation trigger, which otherwise
     // re-evaluated every instance of the world on each ~5 degrees of mouse look.
-    state.instance_lod_gate = lod::CameraStreamingGate::new(
-        lod::DEFAULT_STREAMING_MOVE_THRESHOLD,
-        -1.0,
-        gate_tile_size,
-    );
+    state.instance_lod_gate =
+        lod::CameraStreamingGate::new(lod::DEFAULT_STREAMING_MOVE_THRESHOLD, -1.0, gate_tile_size);
 
     let fingerprint = egw_manifest_fingerprint(&egw.manifest, egw.tiles.len());
     let mut prepared = take_prepared_egw_assets(fingerprint);

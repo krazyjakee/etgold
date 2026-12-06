@@ -368,8 +368,9 @@ pub fn stock_of(event: &SpawnVfxEvent) -> Option<(StockEffect, Vec3)> {
         }
         SpawnVfxEvent::GibBurst { pos, .. } => (StockEffect::Gibs, *pos),
         SpawnVfxEvent::PlayerGibs { chunks, .. } => (StockEffect::Gibs, chunks.first()?.pos),
-        SpawnVfxEvent::Explosion { pos, .. }
-        | SpawnVfxEvent::UnderwaterExplosion { pos, .. } => (StockEffect::Explosion, *pos),
+        SpawnVfxEvent::Explosion { pos, .. } | SpawnVfxEvent::UnderwaterExplosion { pos, .. } => {
+            (StockEffect::Explosion, *pos)
+        }
         SpawnVfxEvent::SmokePlume { pos, .. } | SpawnVfxEvent::SmokePuff { pos, .. } => {
             (StockEffect::Smoke, *pos)
         }

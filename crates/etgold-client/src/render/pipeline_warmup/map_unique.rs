@@ -192,10 +192,7 @@ fn handle_no_map_warmup(
             state.reset_startup_warmup();
             state.canonical_active = false;
             state.startup_done_preset = settings.map(|s| s.preset).or(Some(VisualPreset::EtGold));
-            tracing::debug!(
-                frames,
-                "completed front-end startup shader pipeline warmup"
-            );
+            tracing::debug!(frames, "completed front-end startup shader pipeline warmup");
         }
         return;
     }

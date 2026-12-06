@@ -42,11 +42,11 @@ use muzzle::{
     TRACER_TAG_SNAP, resolve_flash_shooter, resolve_muzzle_pose, resolve_muzzle_pose_for_hand,
     snap_to_muzzle, tool_spark_pose,
 };
-pub(crate) use water::{route_bullet_water_splash, water_crossing};
 use water::{
     route_blast_water_splash, route_water_transition, underwater_blast_probe, water_surface_above,
     water_surface_below,
 };
+pub(crate) use water::{route_bullet_water_splash, water_crossing};
 
 use crate::render::coords::et_to_bevy_pos;
 use crate::render::splash::{SplashStyle, WaterSplashEvent};

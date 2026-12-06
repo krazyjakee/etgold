@@ -186,21 +186,18 @@ fn build_canonical_q3_specs(
         }
     };
 
-    let spec = |has_uv1,
+    let spec =
+        |has_uv1, has_color, has_tangent, has_sway, has_lightmap, casts_shadows, material| {
+            CanonicalQ3Spec {
+                has_uv1,
                 has_color,
                 has_tangent,
                 has_sway,
                 has_lightmap,
                 casts_shadows,
-                material| CanonicalQ3Spec {
-        has_uv1,
-        has_color,
-        has_tangent,
-        has_sway,
-        has_lightmap,
-        casts_shadows,
-        material,
-    };
+                material,
+            }
+        };
 
     let mut multi_layer_mat = make_q3(
         AlphaMode::Opaque,
@@ -244,7 +241,14 @@ fn build_canonical_q3_specs(
             false,
             false,
             false,
-            make_q3(AlphaMode::Opaque, Some(Face::Back), false, true, false, false),
+            make_q3(
+                AlphaMode::Opaque,
+                Some(Face::Back),
+                false,
+                true,
+                false,
+                false,
+            ),
         ),
         spec(
             false,
@@ -278,7 +282,14 @@ fn build_canonical_q3_specs(
             false,
             false,
             false,
-            make_q3(AlphaMode::Blend, Some(Face::Back), false, true, false, false),
+            make_q3(
+                AlphaMode::Blend,
+                Some(Face::Back),
+                false,
+                true,
+                false,
+                false,
+            ),
         ),
         spec(false, true, false, false, false, false, water_mat),
         spec(
@@ -303,7 +314,14 @@ fn build_canonical_q3_specs(
         ));
     }
     if want_pbr && want_pom {
-        let mut pom_mat = make_q3(AlphaMode::Opaque, Some(Face::Back), false, false, true, true);
+        let mut pom_mat = make_q3(
+            AlphaMode::Opaque,
+            Some(Face::Back),
+            false,
+            false,
+            true,
+            true,
+        );
         pom_mat.extension.params.exp_info.x = Q3_EXP_POM;
         specs.push(spec(true, true, true, false, true, false, pom_mat));
     }

@@ -440,12 +440,8 @@ pub fn apply_visual_lab_camera_system(
         .bsp
         .as_deref()
         .map_or(0, |b| usize::try_from(b.vis_data.num_vecs).unwrap_or(0));
-    let early_z_depth_prepass = early_z_depth_prepass_enabled_for_backend(
-        settings.preset,
-        hw_tier,
-        bsp_clusters,
-        is_metal,
-    );
+    let early_z_depth_prepass =
+        early_z_depth_prepass_enabled_for_backend(settings.preset, hw_tier, bsp_clusters, is_metal);
 
     let state_key = (
         eff,
