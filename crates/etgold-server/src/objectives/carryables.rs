@@ -5,9 +5,10 @@
 
 use std::collections::HashMap;
 
+use etgold_bsp::parse_vec3;
 use glam::Vec3;
 
-use super::{parse_bool, parse_vec3, sanitize_model_path, sanitize_text};
+use super::parse::{parse_bool, sanitize_model_path, sanitize_text};
 use crate::interest::EntityTeam;
 
 /// Most `egw_carryable` entities parsed from one map.

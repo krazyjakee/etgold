@@ -9,9 +9,10 @@ use super::eval::{
     ATTRIBUTE_WATER_WAVE_DAMPING, WATER_WAVES_MAX_OFFSET, evaluate_water_wave_with_phases,
     precompute_wave_phases,
 };
-use super::subdivide::{WATER_HORIZONTAL_NORMAL_Y_MIN, is_horizontal_water_triangle, smoothstep};
+use super::subdivide::{WATER_HORIZONTAL_NORMAL_Y_MIN, is_horizontal_water_triangle};
 use crate::render::PresentationClock;
 use crate::render::bsp_loader::LoadedMapAssets;
+use crate::render::coords::smoothstep;
 use crate::render::presets::RenderSettings;
 use crate::render::visual_lab::{CachedEffectiveVisualLab, VisualLabConfig};
 

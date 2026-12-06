@@ -4,9 +4,11 @@ use etgold_bsp::{BspMap, BspPlane};
 use glam::Vec3;
 
 use super::entity_index::LinkedEntityIndex;
-use super::trait_def::{CollisionWorld, LinkedEntity, MAX_AREA_PORTALS, MAX_MAP_AREA_BYTES};
+use super::portals::{
+    AreaPortalGraph, point_contents_world_and_linked_entities, trace_world_and_linked_entities,
+};
+use super::trait_def::{CollisionWorld, LinkedEntity, MAX_AREA_PORTALS};
 use crate::clipmap::{ClipMap, TraceResult};
-use crate::contents::ENTITYNUM_NONE;
 use crate::pmove::PmoveWorld;
 
 /// Internal BSP node for leaf and box-leaf traversal.
@@ -34,9 +36,7 @@ pub struct IbspCollisionWorld {
     num_clusters: usize,
     cluster_bytes: usize,
     vis_bytes: Option<Vec<u8>>,
-    num_areas: usize,
-    area_portals: Vec<i32>,
-    area_flood_num: Vec<i32>,
+    portals: AreaPortalGraph,
     entity_string: String,
     entities: LinkedEntityIndex,
 }
@@ -53,9 +53,7 @@ impl IbspCollisionWorld {
             num_clusters: 0,
             cluster_bytes: 0,
             vis_bytes: None,
-            num_areas: 0,
-            area_portals: Vec::new(),
-            area_flood_num: Vec::new(),
+            portals: AreaPortalGraph::empty(),
             entity_string: String::new(),
             entities: LinkedEntityIndex::new(),
         }
@@ -125,7 +123,7 @@ impl IbspCollisionWorld {
             .unwrap_or(0)
             .min(MAX_AREA_PORTALS);
 
-        let mut world = Self {
+        Self {
             clipmap,
             planes,
             nodes,
@@ -133,14 +131,10 @@ impl IbspCollisionWorld {
             num_clusters,
             cluster_bytes,
             vis_bytes,
-            num_areas,
-            area_portals: vec![0; num_areas * num_areas],
-            area_flood_num: vec![0; num_areas],
+            portals: AreaPortalGraph::new(num_areas),
             entity_string: entity_string.into(),
             entities: LinkedEntityIndex::new(),
-        };
-        world.flood_area_connections();
-        world
+        }
     }
 
     /// Borrow the underlying static [`ClipMap`].
@@ -153,34 +147,6 @@ impl IbspCollisionWorld {
     #[must_use]
     pub fn linked_entity(&self, entity_num: i32) -> Option<&LinkedEntity> {
         self.entities.get(entity_num)
-    }
-
-    /// Recompute connected area component IDs via iterative flood fill (`CM_FloodAreaConnections`).
-    fn flood_area_connections(&mut self) {
-        self.area_flood_num.fill(0);
-        let mut flood_num = 0_i32;
-        let mut stack: Vec<usize> = Vec::with_capacity(self.num_areas.min(64));
-
-        for start in 0..self.num_areas {
-            if self.area_flood_num[start] != 0 {
-                continue;
-            }
-            flood_num += 1;
-            self.area_flood_num[start] = flood_num;
-            stack.clear();
-            stack.push(start);
-
-            while let Some(area) = stack.pop() {
-                let row_start = area * self.num_areas;
-                let row = &self.area_portals[row_start..row_start + self.num_areas];
-                for (neighbor, &portal_count) in row.iter().enumerate() {
-                    if portal_count > 0 && self.area_flood_num[neighbor] == 0 {
-                        self.area_flood_num[neighbor] = flood_num;
-                        stack.push(neighbor);
-                    }
-                }
-            }
-        }
     }
 
     /// Test whether `cluster2` is visible from `cluster1` according to PVS alone.
@@ -445,64 +411,15 @@ impl CollisionWorld for IbspCollisionWorld {
     }
 
     fn adjust_area_portal_state(&mut self, area1: i32, area2: i32, open: bool) {
-        let (Ok(a1), Ok(a2)) = (usize::try_from(area1), usize::try_from(area2)) else {
-            return;
-        };
-        if a1 >= self.num_areas || a2 >= self.num_areas || a1 == a2 {
-            return;
-        }
-
-        let idx12 = a1 * self.num_areas + a2;
-        let idx21 = a2 * self.num_areas + a1;
-        if open {
-            self.area_portals[idx12] = self.area_portals[idx12].saturating_add(1);
-            self.area_portals[idx21] = self.area_portals[idx21].saturating_add(1);
-        } else {
-            self.area_portals[idx12] = self.area_portals[idx12].saturating_sub(1).max(0);
-            self.area_portals[idx21] = self.area_portals[idx21].saturating_sub(1).max(0);
-        }
-        self.flood_area_connections();
+        self.portals.adjust_area_portal_state(area1, area2, open);
     }
 
     fn areas_connected(&self, area1: i32, area2: i32) -> bool {
-        let (Ok(a1), Ok(a2)) = (usize::try_from(area1), usize::try_from(area2)) else {
-            return false;
-        };
-        if a1 >= self.num_areas || a2 >= self.num_areas {
-            return false;
-        }
-        self.area_flood_num[a1] == self.area_flood_num[a2]
+        self.portals.areas_connected(area1, area2)
     }
 
     fn write_area_bits(&self, area: i32, out: &mut [u8]) -> usize {
-        let bytes = self
-            .num_areas
-            .div_ceil(8)
-            .min(MAX_MAP_AREA_BYTES)
-            .min(out.len());
-        if bytes == 0 {
-            return 0;
-        }
-
-        let Ok(area_idx) = usize::try_from(area) else {
-            out[..bytes].fill(0x00);
-            return bytes;
-        };
-        if area_idx >= self.num_areas {
-            out[..bytes].fill(0x00);
-            return bytes;
-        }
-
-        // Inverted id Tech 3 `areamask`: bit `i` is `1` when NOT connected, `0` when visible.
-        out[..bytes].fill(0xFF);
-        let flood_num = self.area_flood_num[area_idx];
-        let max_area = (bytes * 8).min(self.num_areas);
-        for (i, &other_flood) in self.area_flood_num[..max_area].iter().enumerate() {
-            if other_flood == flood_num {
-                out[i >> 3] &= !(1_u8 << (i & 7));
-            }
-        }
-        bytes
+        self.portals.write_area_bits(area, out)
     }
 
     fn link_entity(&mut self, entity: LinkedEntity) {
@@ -534,181 +451,21 @@ impl CollisionWorld for IbspCollisionWorld {
         content_mask: u32,
         capsule: bool,
     ) -> TraceResult {
-        let mut best = if capsule {
-            self.clipmap
-                .capsule_trace(start, end, mins, maxs, 0, content_mask)
-        } else {
-            self.clipmap
-                .box_trace(start, end, mins, maxs, 0, content_mask)
-        };
-        if best.all_solid || best.fraction == 0.0 || self.entities.is_empty() || content_mask == 0 {
-            return best;
-        }
-
-        let pass_owner_num = if pass_entity_num != ENTITYNUM_NONE {
-            self.entities
-                .get(pass_entity_num)
-                .map_or(ENTITYNUM_NONE, |e| e.owner_num)
-        } else {
-            ENTITYNUM_NONE
-        };
-
-        // Conservative world-space sweep AABB enclosing the traced box/capsule plus padding.
-        let offset = (mins + maxs) * 0.5;
-        let sym_mins = mins - offset;
-        let sym_maxs = maxs - offset;
-        let radius = sym_maxs.x.min(sym_maxs.z);
-        let half_ext = sym_mins
-            .abs()
-            .max(sym_maxs.abs())
-            .max(Vec3::new(radius, radius, sym_maxs.z))
-            + Vec3::splat(2.0);
-        let start_c = start + offset;
-        let end_c = end + offset;
-        let trace_mins = start_c.min(end_c) - half_ext;
-        let trace_maxs = start_c.max(end_c) + half_ext;
-
-        self.entities
-            .for_each_in_sweep(start_c, end_c, half_ext, best.fraction, |ent| {
-                if (ent.contents & content_mask) == 0 {
-                    return best.fraction;
-                }
-                if pass_entity_num != ENTITYNUM_NONE {
-                    if ent.entity_num == pass_entity_num || ent.owner_num == pass_entity_num {
-                        return best.fraction;
-                    }
-                    if pass_owner_num != ENTITYNUM_NONE
-                        && (ent.entity_num == pass_owner_num || ent.owner_num == pass_owner_num)
-                    {
-                        return best.fraction;
-                    }
-                }
-
-                if trace_maxs.x < ent.abs_mins.x
-                    || trace_mins.x > ent.abs_maxs.x
-                    || trace_maxs.y < ent.abs_mins.y
-                    || trace_mins.y > ent.abs_maxs.y
-                    || trace_maxs.z < ent.abs_mins.z
-                    || trace_mins.z > ent.abs_maxs.z
-                {
-                    return best.fraction;
-                }
-
-                let mut candidate = if let Some(model_idx) = ent.inline_model {
-                    // When an inline bmodel's `contents` was overridden by game logic (e.g.
-                    // `CONTENTS_TRIGGER` on a `textures/common/trigger` brush whose BSP shader
-                    // only has `CONTENTS_SOLID | CONTENTS_TRANSLUCENT`), trace with `u32::MAX`
-                    // after the entity-level `(ent.contents & content_mask)` gate.
-                    let bmodel_mask = if ent.contents == u32::MAX {
-                        content_mask
-                    } else {
-                        u32::MAX
-                    };
-                    let mut tr = if capsule {
-                        self.clipmap.transformed_capsule_trace(
-                            start,
-                            end,
-                            mins,
-                            maxs,
-                            model_idx,
-                            bmodel_mask,
-                            ent.origin,
-                            ent.angles_deg,
-                        )
-                    } else {
-                        self.clipmap.transformed_box_trace(
-                            start,
-                            end,
-                            mins,
-                            maxs,
-                            model_idx,
-                            bmodel_mask,
-                            ent.origin,
-                            ent.angles_deg,
-                        )
-                    };
-                    if ent.contents != u32::MAX && (tr.fraction < 1.0 || tr.all_solid) {
-                        tr.contents = ent.contents;
-                    }
-                    tr
-                } else if capsule {
-                    ClipMap::trace_temp_box_capsule(
-                        start,
-                        end,
-                        mins,
-                        maxs,
-                        ent.origin,
-                        ent.mins,
-                        ent.maxs,
-                        ent.contents,
-                    )
-                } else {
-                    ClipMap::trace_temp_box(
-                        start,
-                        end,
-                        mins,
-                        maxs,
-                        ent.origin,
-                        ent.mins,
-                        ent.maxs,
-                        ent.contents,
-                    )
-                };
-
-                if candidate.all_solid {
-                    candidate.start_solid = true;
-                    candidate.entity_num = ent.entity_num;
-                    best = candidate;
-                    return -1.0;
-                }
-                if candidate.start_solid {
-                    best.start_solid = true;
-                }
-                if candidate.fraction < best.fraction {
-                    let old_start_solid = best.start_solid;
-                    candidate.entity_num = ent.entity_num;
-                    best = candidate;
-                    best.start_solid |= old_start_solid;
-                }
-                best.fraction
-            });
-
-        best
+        trace_world_and_linked_entities(
+            self,
+            &self.entities,
+            start,
+            end,
+            mins,
+            maxs,
+            pass_entity_num,
+            content_mask,
+            capsule,
+        )
     }
 
     fn point_contents_world_and_entities(&self, point: Vec3, pass_entity_num: i32) -> u32 {
-        let mut contents = self.clipmap.point_contents(point, 0);
-        if self.entities.is_empty() {
-            return contents;
-        }
-
-        self.entities.for_each_at_point(point, |ent| {
-            if pass_entity_num != ENTITYNUM_NONE && ent.entity_num == pass_entity_num {
-                return;
-            }
-            if let Some(model_idx) = ent.inline_model {
-                contents |= self.clipmap.transformed_point_contents(
-                    point,
-                    model_idx,
-                    ent.origin,
-                    ent.angles_deg,
-                );
-            } else if ent.contents != 0 {
-                let wmin = ent.origin + ent.mins;
-                let wmax = ent.origin + ent.maxs;
-                if point.x >= wmin.x
-                    && point.x <= wmax.x
-                    && point.y >= wmin.y
-                    && point.y <= wmax.y
-                    && point.z >= wmin.z
-                    && point.z <= wmax.z
-                {
-                    contents |= ent.contents;
-                }
-            }
-        });
-
-        contents
+        point_contents_world_and_linked_entities(self, &self.entities, point, pass_entity_num)
     }
 }
 

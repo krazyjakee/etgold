@@ -413,8 +413,8 @@ pub fn sync_vehicle_entities_system(
         };
         if stock_model.is_none() {
             let glb_candidates = [
-                (VehicleGlbLod::Lod0, render_paths.glb_lod0.as_deref()),
-                (VehicleGlbLod::Lod1, render_paths.glb_lod1.as_deref()),
+                (VehicleGlbLod::Lod0, render_paths.glb_lod0),
+                (VehicleGlbLod::Lod1, render_paths.glb_lod1),
             ];
             for (lod, path_opt) in glb_candidates {
                 let Some(path) = path_opt else {

@@ -9,6 +9,7 @@
 use std::collections::VecDeque;
 
 use etgold_physics::bg_classes::{WP_MOBILE_BROWNING, WP_MOBILE_MG42};
+use etgold_physics::bg_rules::lerp_angle;
 use etgold_physics::{ENTITYNUM_NONE, EntityFlags, PmFlags, PmovePlayerState, angle_vectors};
 use glam::Vec3;
 
@@ -135,18 +136,6 @@ fn ray_box(start: Vec3, dir: Vec3, mins: Vec3, maxs: Vec3, max_dist: f32) -> Opt
         }
     }
     Some((t_enter, normal))
-}
-
-/// `LerpAngle`.
-fn lerp_angle(from: f32, to: f32, frac: f32) -> f32 {
-    let mut to = to;
-    if to - from > 180.0 {
-        to -= 360.0;
-    }
-    if to - from < -180.0 {
-        to += 360.0;
-    }
-    from + frac * (to - from)
 }
 
 /// Player state that shapes the hit volume (one `clientMarker_t`).

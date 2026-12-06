@@ -35,7 +35,7 @@ pub(super) const MINE_FLAG_FRAME_MS: i32 = 50;
 pub(super) const FLAMEBARREL_MODEL: &str = "models/furniture/barrel/barrel_a.md3";
 
 /// Team `.skin` for a missile / planted explosive (`CG_Missile`, `cg_ents.c:1363-1373`):
-/// `missileAxisSkin` for Axis and `missileAlliedSkin` for Allies (#397).
+/// `missileAxisSkin` for Axis and `missileAlliedSkin` for Allies.
 #[must_use]
 pub fn missile_team_skin(team_num: i32, file: &WeaponFile) -> Option<&str> {
     if team_num == CgTeam::Axis as i32 {
@@ -128,7 +128,7 @@ pub const fn mine_flag_slot(mine_team: i32) -> usize {
 }
 
 /// Orthonormal ET Z-up basis (`[forward, left, up]`) for a landmine marker flag
-/// (`CG_DrawMineMarkerFlag`, #318): the server encodes `vectoangles(groundNormal)` in the mine's
+/// (`CG_DrawMineMarkerFlag`): the server encodes `vectoangles(groundNormal)` in the mine's
 /// angles so `axis[0]` is `groundNormal` (laying the mine disc flat), while the marker flag
 /// stands upright with `axis[2] = groundNormal` and horizontal axes perpendicular to it.
 #[must_use]
@@ -154,7 +154,7 @@ pub fn mine_flag_axis(angles_deg: glam::Vec3) -> glam::Mat3 {
 }
 
 /// Bevy rotation placing a landmine marker flag upright along the ground normal encoded in
-/// `angles_deg` (`CG_DrawMineMarkerFlag`, #318).
+/// `angles_deg` (`CG_DrawMineMarkerFlag`).
 #[must_use]
 pub fn mine_flag_rotation(angles_deg: glam::Vec3) -> Quat {
     et_axis_to_bevy_rotation(mine_flag_axis(angles_deg))
@@ -163,7 +163,7 @@ pub fn mine_flag_rotation(angles_deg: glam::Vec3) -> Quat {
 /// Minimum squared magnitude for an ET-space travel direction vector to be considered non-zero.
 const MIN_TRAVEL_LEN_SQ: f32 = 1e-6;
 
-/// Whether `weapon` is a mortar shell (`CG_Missile` travel-direction alignment, #393).
+/// Whether `weapon` is a mortar shell (`CG_Missile` travel-direction alignment).
 #[must_use]
 pub const fn is_mortar_weapon(weapon: i32) -> bool {
     use WeaponId::{MapMortar, Mortar, Mortar2, Mortar2Set, MortarSet};
@@ -173,7 +173,7 @@ pub const fn is_mortar_weapon(weapon: i32) -> bool {
     )
 }
 
-/// Whether `weapon` is a rifle grenade (`WEAPON_TYPE_RIFLENADE`, `CG_LerpRifleGrenadeDir`, #393).
+/// Whether `weapon` is a rifle grenade (`WEAPON_TYPE_RIFLENADE`, `CG_LerpRifleGrenadeDir`).
 #[must_use]
 pub const fn is_riflenade_weapon(weapon: i32) -> bool {
     matches!(
@@ -182,8 +182,8 @@ pub const fn is_riflenade_weapon(weapon: i32) -> bool {
     )
 }
 
-/// Per-entity smoothed travel direction for airborne rifle grenades (`CG_LerpRifleGrenadeDir`,
-/// #393): snaps to the new velocity vector whenever `pos.tr_time` changes (launch or bounce) and
+/// Per-entity smoothed travel direction for airborne rifle grenades (`CG_LerpRifleGrenadeDir`):
+/// snaps to the new velocity vector whenever `pos.tr_time` changes (launch or bounce) and
 /// smoothly tracks gravity curvature in 10 ms steps between bounces.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct RifleGrenadeDirState {
@@ -246,7 +246,7 @@ impl RifleGrenadeDirState {
 
 /// Orthonormal ET Z-up basis (`[forward, left, up]`) whose local `+X` (`forward`) points along
 /// `forward_et`, with an optional axial roll `spin_deg` around `forward_et` (matching Q3 /
-/// ET:Legacy `RotateAroundDirection`, #393).
+/// ET:Legacy `RotateAroundDirection`).
 #[must_use]
 pub fn missile_axis_from_forward(forward_et: glam::Vec3, spin_deg: f32) -> glam::Mat3 {
     let forward = if forward_et.is_finite() && forward_et.length_squared() > MIN_TRAVEL_LEN_SQ {
@@ -297,7 +297,7 @@ fn pick_travel_vector(
     None
 }
 
-/// Computes the Bevy rotation for a missile entity (`CG_Missile`, #393).
+/// Computes the Bevy rotation for a missile entity (`CG_Missile`).
 ///
 /// Airborne mortar shells and rifle grenades align their local `+X` axis to their ET-space travel
 /// direction (with smoothed direction tracking and bounce snaps for rifle grenades, and safe

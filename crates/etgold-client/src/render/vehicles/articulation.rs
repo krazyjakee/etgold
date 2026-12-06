@@ -32,8 +32,6 @@ pub struct VehicleArticulationTransforms {
     pub barrel_local: Transform,
     /// Local transform of the top-mounted MG relative to the turret (or hull when turretless).
     pub top_mg_local: Transform,
-    /// Local wheel rotations `[FL, FR, RL, RR]` in Bevy Y-up space (steer + spin).
-    pub wheel_rotations: [Quat; 4],
     /// Pure wheel spin rotation (non-steerable axles).
     pub wheel_spin: Quat,
     /// Combined steer * spin rotation (steerable axles).
@@ -110,14 +108,12 @@ fn vehicle_part_transforms_inner(
     let spin = Quat::from_rotation_z((-net.wheel_spin_deg).to_radians());
     let steer = Quat::from_rotation_y(net.steer_angle_deg.to_radians());
     let front_rot = steer * spin;
-    let wheel_rotations = [front_rot, front_rot, spin, spin];
 
     VehicleArticulationTransforms {
         hull,
         turret_local,
         barrel_local,
         top_mg_local,
-        wheel_rotations,
         wheel_spin: spin,
         wheel_steer_spin: front_rot,
     }
@@ -157,26 +153,26 @@ pub enum VehicleGlbLod {
 pub const VEHICLE_LOD1_HYSTERESIS: f32 = 128.0;
 
 /// Resolved model asset selection for one `(VehicleDefinition, team_num, destroyed)` state.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolvedVehicleRenderPaths {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolvedVehicleRenderPaths<'a> {
     /// Built-in stock Churchill / Opel Blitz multi-`.md3` pipeline when rendering `tank`,
     /// `transport_truck`, or a definition declaring `[render] stock_rig`.
     pub legacy_stock_type: Option<VehicleType>,
     /// Team / wreck `.md3` hull override for the [`Self::legacy_stock_type`] rig (the
     /// definition's `stock_hull_*` / `damaged_model` / `stock_damaged_axis`; e.g. the flatbed
-    /// Opel Blitz of the Allied truck, #172).
-    pub stock_rig_hull: Option<String>,
+    /// Opel Blitz of the Allied truck).
+    pub stock_rig_hull: Option<&'a str>,
     /// Team `.md3` turret override for the [`Self::legacy_stock_type`] rig.
-    pub stock_rig_turret: Option<String>,
+    pub stock_rig_turret: Option<&'a str>,
     /// Explicit `.md3` hull path for custom `.md3` vehicles or `.md3` damaged wreck models.
-    pub custom_md3_hull: Option<String>,
+    pub custom_md3_hull: Option<&'a str>,
     /// Optional `.md3` turret path paired with [`Self::custom_md3_hull`].
-    pub custom_md3_turret: Option<String>,
+    pub custom_md3_turret: Option<&'a str>,
     /// Primary `.glb` LOD0 path (or damaged `.glb` path when `destroyed`).
-    pub glb_lod0: Option<String>,
+    pub glb_lod0: Option<&'a str>,
     /// Optional distant `.glb` LOD1 path (`None` when omitted or when showing a distinct
     /// `damaged_model`).
-    pub glb_lod1: Option<String>,
+    pub glb_lod1: Option<&'a str>,
     /// `true` when switching between intact and destroyed changes model files (requiring a rig
     /// respawn rather than a body-material tint swap).
     pub distinct_damaged_model: bool,
@@ -184,23 +180,24 @@ pub struct ResolvedVehicleRenderPaths {
     pub distinct_team_models: bool,
 }
 
+use crate::render::coords::ends_with_ignore_ascii_case;
+
 fn is_md3_path(path: &str) -> bool {
-    path.to_ascii_lowercase().ends_with(".md3")
+    ends_with_ignore_ascii_case(path, ".md3")
 }
 
 fn is_glb_path(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    lower.ends_with(".glb") || lower.ends_with(".gltf")
+    ends_with_ignore_ascii_case(path, ".glb") || ends_with_ignore_ascii_case(path, ".gltf")
 }
 
 /// Resolve the `.md3` / `.glb` render asset paths for any [`VehicleDefinition`], team, and
 /// intact/destroyed state.
 #[must_use]
-pub fn resolve_vehicle_render_paths(
-    def: &VehicleDefinition,
+pub fn resolve_vehicle_render_paths<'a>(
+    def: &'a VehicleDefinition,
     team_num: i32,
     destroyed: bool,
-) -> ResolvedVehicleRenderPaths {
+) -> ResolvedVehicleRenderPaths<'a> {
     let is_axis = team_num == 1;
     let r = &def.render;
     let legacy_stock_type = match def.name.as_str() {
@@ -215,19 +212,18 @@ pub fn resolve_vehicle_render_paths(
         || (r.stock_damaged_axis.is_some() && r.stock_damaged_axis != r.damaged_model);
 
     if legacy_stock_type.is_some() {
-        let glb_lod0 = is_glb_path(&r.model_lod0).then(|| r.model_lod0.clone());
+        let glb_lod0 = is_glb_path(&r.model_lod0).then_some(r.model_lod0.as_str());
         let glb_lod1 = r
             .model_lod1
-            .as_ref()
-            .filter(|p| is_glb_path(p) && *p != &r.model_lod0)
-            .cloned();
-        let team_path = |axis: &Option<String>, allies: &Option<String>| {
+            .as_deref()
+            .filter(|p| is_glb_path(p) && *p != r.model_lod0.as_str());
+        let team_path = |axis: &'a Option<String>, allies: &'a Option<String>| {
             let path = if is_axis {
-                axis.as_ref().or(allies.as_ref())
+                axis.as_deref().or(allies.as_deref())
             } else {
-                allies.as_ref()
+                allies.as_deref()
             };
-            path.filter(|p| is_md3_path(p)).cloned()
+            path.filter(|p| is_md3_path(p))
         };
         let stock_rig_hull = if destroyed {
             team_path(&r.stock_damaged_axis, &r.damaged_model)
@@ -261,9 +257,9 @@ pub fn resolve_vehicle_render_paths(
                     legacy_stock_type: None,
                     stock_rig_hull: None,
                     stock_rig_turret: None,
-                    custom_md3_hull: Some(dmg.to_owned()),
+                    custom_md3_hull: Some(dmg),
                     custom_md3_turret: None,
-                    glb_lod0: is_glb_path(&r.model_lod0).then(|| r.model_lod0.clone()),
+                    glb_lod0: is_glb_path(&r.model_lod0).then_some(r.model_lod0.as_str()),
                     glb_lod1: None,
                     distinct_damaged_model,
                     distinct_team_models,
@@ -276,7 +272,7 @@ pub fn resolve_vehicle_render_paths(
                     stock_rig_turret: None,
                     custom_md3_hull: None,
                     custom_md3_turret: None,
-                    glb_lod0: Some(dmg.to_owned()),
+                    glb_lod0: Some(dmg),
                     glb_lod1: None,
                     distinct_damaged_model,
                     distinct_team_models,
@@ -302,17 +298,13 @@ pub fn resolve_vehicle_render_paths(
 
     let custom_md3_hull = team_hull
         .filter(|p| is_md3_path(p))
-        .or_else(|| is_md3_path(&r.model_lod0).then_some(r.model_lod0.as_str()))
-        .map(str::to_owned);
-    let custom_md3_turret = custom_md3_hull
-        .as_ref()
-        .and_then(|_| team_turret.filter(|p| is_md3_path(p)).map(str::to_owned));
-    let glb_lod0 = is_glb_path(&r.model_lod0).then(|| r.model_lod0.clone());
+        .or_else(|| is_md3_path(&r.model_lod0).then_some(r.model_lod0.as_str()));
+    let custom_md3_turret = custom_md3_hull.and_then(|_| team_turret.filter(|p| is_md3_path(p)));
+    let glb_lod0 = is_glb_path(&r.model_lod0).then_some(r.model_lod0.as_str());
     let glb_lod1 = r
         .model_lod1
-        .as_ref()
-        .filter(|p| is_glb_path(p) && *p != &r.model_lod0)
-        .cloned();
+        .as_deref()
+        .filter(|p| is_glb_path(p) && *p != r.model_lod0.as_str());
 
     ResolvedVehicleRenderPaths {
         legacy_stock_type: None,

@@ -827,3 +827,46 @@ fn ecm1_cutout_mask_round_trips_maps_paths_and_rejects_corrupt_inputs() {
     huge[8..12].copy_from_slice(&(MAX_EGW_CUTOUT_CELLS_DIM + 1).to_le_bytes());
     assert!(EgwHeightfieldCutoutMask::decode_ecm1(&huge).is_err());
 }
+
+#[test]
+fn world_bounds_mode_keys_parsing_and_serde_roundtrip() {
+    assert_eq!(WORLDSPAWN_BOUNDS_MODE_KEY, "egw_bounds_mode");
+    assert_eq!(WORLDSPAWN_BOUNDS_MINS_KEY, "egw_bounds_mins");
+    assert_eq!(WORLDSPAWN_BOUNDS_MAXS_KEY, "egw_bounds_maxs");
+    assert_eq!(WORLDSPAWN_BOUNDS_RETURN_SECS_KEY, "egw_bounds_return_secs");
+    assert_eq!(DEFAULT_SKYBOX_3D_CLIP_NEAR, 1.0);
+    assert_eq!(DEFAULT_SKYBOX_3D_CLIP_FAR, 16_384.0);
+
+    assert_eq!(WorldBoundsMode::default(), WorldBoundsMode::ClipWall);
+    for (mode, wire, enforces_oob) in [
+        (WorldBoundsMode::ClipWall, "clip_wall", false),
+        (WorldBoundsMode::OutOfBounds, "out_of_bounds", true),
+        (WorldBoundsMode::Both, "both", true),
+    ] {
+        assert_eq!(mode.as_worldspawn_str(), wire);
+        assert_eq!(WorldBoundsMode::parse(wire), Some(mode));
+        assert_eq!(
+            WorldBoundsMode::parse(&format!("  {}  ", wire.to_ascii_uppercase())),
+            Some(mode)
+        );
+        assert_eq!(mode.enforces_out_of_bounds(), enforces_oob);
+    }
+    assert_eq!(WorldBoundsMode::parse("invalid"), None);
+
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Holder {
+        mode: WorldBoundsMode,
+    }
+    let encoded = toml::to_string(&Holder {
+        mode: WorldBoundsMode::OutOfBounds,
+    })
+    .expect("serialize WorldBoundsMode");
+    assert_eq!(encoded.trim(), "mode = \"out_of_bounds\"");
+    let decoded: Holder = toml::from_str(&encoded).expect("deserialize WorldBoundsMode");
+    assert_eq!(decoded.mode, WorldBoundsMode::OutOfBounds);
+
+    let default_sky = EgwSkybox3d::default();
+    assert_eq!(default_sky.version, EGW_SKYBOX_3D_FORMAT_VERSION);
+    assert_eq!(default_sky.scale, DEFAULT_EGW_SKYBOX_3D_SCALE);
+    assert!(default_sky.validate().is_ok());
+}

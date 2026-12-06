@@ -115,14 +115,14 @@ pub enum DemoPhase {
 /// Maximum per-frame timing samples retained by [`TimedemoStats`] (bounds memory on long demos).
 pub const MAX_TIMEDEMO_FRAME_SAMPLES: usize = 250_000;
 
-/// Frame-time and FPS percentile summary computed from [`TimedemoStats`] (#54).
+/// Frame-time and FPS percentile summary computed from [`TimedemoStats`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TimedemoPercentiles {
     /// Minimum instantaneous FPS (`1000.0 / max_frame_ms`, worst single frame).
     pub min_fps: f64,
     /// Average FPS (`1000.0 / avg_frame_ms`).
     pub avg_fps: f64,
-    /// 1% low FPS (average FPS across the slowest 1% of frames; plan §6.1 `Low` target >= 40).
+    /// 1% low FPS (average FPS across the slowest 1% of frames).
     pub p1_low_fps: f64,
     /// 99th-percentile frame time in milliseconds (nearest-rank `ceil(0.99 * n) - 1`).
     pub p99_frame_ms: f64,
@@ -133,7 +133,7 @@ pub struct TimedemoPercentiles {
 }
 
 /// `timedemo 1` statistics (`clc.demo.timedemo`), including per-frame timing samples for
-/// `min_fps`, `avg_fps`, 1% low FPS (`p1_low_fps`), and `p99_frame_ms` reporting (#54).
+/// `min_fps`, `avg_fps`, 1% low FPS (`p1_low_fps`), and `p99_frame_ms` reporting.
 #[derive(Debug, Clone)]
 pub struct TimedemoStats {
     /// Frames rendered.
@@ -806,7 +806,7 @@ pub fn demo_loading_system(
         }
         return;
     };
-    // #261: demos of vanilla 2.60b servers predict / trace against the vanilla patch planes.
+    // Demos of vanilla 2.60b servers predict / trace against the vanilla patch planes.
     let vanilla_patches = etgold_physics::vanilla_patch_planes_for_server(
         demo.reader
             .as_ref()

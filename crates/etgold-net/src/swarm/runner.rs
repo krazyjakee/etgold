@@ -180,12 +180,6 @@ impl SwarmClient {
         self.bytes_received
     }
 
-    /// Currently observed vehicle seat binding decoded from [`PlayerState`], if seated.
-    #[must_use]
-    pub const fn current_seat(&self) -> Option<PlayerVehicleSeat> {
-        self.current_seat
-    }
-
     /// Returns `true` when the latest observed [`PlayerState`] placed this client in a vehicle.
     #[must_use]
     pub const fn is_seated(&self) -> bool {

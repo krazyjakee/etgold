@@ -327,6 +327,8 @@ pub struct RollingDemoBuffer {
     frames_since_keyframe: usize,
     last_players: HashMap<i16, DemoPlayerPose>,
     last_entities: HashMap<i16, DemoEntityPose>,
+    seen_players: HashSet<i16>,
+    seen_entities: HashSet<i16>,
     enabled: bool,
     next_clip_id: u64,
 }
@@ -358,6 +360,8 @@ impl RollingDemoBuffer {
             frames_since_keyframe: 0,
             last_players: HashMap::new(),
             last_entities: HashMap::new(),
+            seen_players: HashSet::new(),
+            seen_entities: HashSet::new(),
             enabled: true,
             next_clip_id: 1,
         }
@@ -407,6 +411,8 @@ impl RollingDemoBuffer {
         self.frames_since_keyframe = 0;
         self.last_players.clear();
         self.last_entities.clear();
+        self.seen_players.clear();
+        self.seen_entities.clear();
     }
 
     /// Record a tick directly from borrowed [`PlayerState`] and [`EntityState`] slices without
@@ -459,17 +465,18 @@ impl RollingDemoBuffer {
             return;
         }
 
-        let mut seen_players = HashSet::with_capacity(self.last_players.len());
+        self.seen_players.clear();
         let mut delta_players = Vec::new();
         for ps in players {
             let pose = DemoPlayerPose::from_player_state(ps);
-            seen_players.insert(pose.client_num);
+            self.seen_players.insert(pose.client_num);
             if self.last_players.get(&pose.client_num) != Some(&pose) {
                 self.last_players.insert(pose.client_num, pose);
                 delta_players.push(pose);
             }
         }
         let mut removed_players = Vec::new();
+        let seen_players = &self.seen_players;
         self.last_players.retain(|&id, _| {
             if seen_players.contains(&id) {
                 true
@@ -479,17 +486,18 @@ impl RollingDemoBuffer {
             }
         });
 
-        let mut seen_entities = HashSet::with_capacity(self.last_entities.len());
+        self.seen_entities.clear();
         let mut delta_entities = Vec::new();
         for es in entities {
             let pose = DemoEntityPose::from_entity_state(es);
-            seen_entities.insert(pose.number);
+            self.seen_entities.insert(pose.number);
             if self.last_entities.get(&pose.number) != Some(&pose) {
                 self.last_entities.insert(pose.number, pose);
                 delta_entities.push(pose);
             }
         }
         let mut removed_entities = Vec::new();
+        let seen_entities = &self.seen_entities;
         self.last_entities.retain(|&id, _| {
             if seen_entities.contains(&id) {
                 true

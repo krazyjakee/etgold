@@ -209,12 +209,7 @@ pub fn server_count_changed(a: &Snapshot, b: &Snapshot) -> bool {
     (a.snap_flags ^ b.snap_flags) & SNAPFLAG_SERVERCOUNT != 0
 }
 
-/// Wrap an angle in degrees into `[0.0, 360.0)`.
-#[inline]
-#[must_use]
-pub fn normalize_angle_360(angle: f32) -> f32 {
-    angle.rem_euclid(360.0)
-}
+pub use etgold_physics::bg_rules::{angle_normalize_360 as normalize_angle_360, lerp_angle};
 
 /// Shortest signed angular delta from `from` to `to` in degrees, normalized to `(-180.0, 180.0]`.
 #[inline]
@@ -227,13 +222,6 @@ pub fn shortest_angle_delta(from: f32, to: f32) -> f32 {
         delta += 360.0;
     }
     delta
-}
-
-/// Linearly interpolate between two angles in degrees along the shortest circular arc (`LerpAngle`).
-#[inline]
-#[must_use]
-pub fn lerp_angle(from: f32, to: f32, frac: f32) -> f32 {
-    normalize_angle_360(from + shortest_angle_delta(from, to) * frac)
 }
 
 /// Component-wise wrap-around angle interpolation for `[pitch, yaw, roll]` vectors in degrees.

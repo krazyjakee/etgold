@@ -173,8 +173,6 @@ pub struct SpawnSelection {
     /// Server client command to select this spawn (`"setspawnpt rally"`, `"setspawnpt forward"`,
     /// or `"setspawnpt <region_id>"`).
     pub command: String,
-    /// Distance (Quake units) from this spawn to the bot's assigned objective position.
-    pub distance_to_goal: f32,
 }
 
 /// Complete strategic assignment for one bot produced by
@@ -200,12 +198,8 @@ pub struct BotObjectiveAssignment {
 pub struct SectorPriority {
     /// Region index.
     pub region_index: usize,
-    /// `true` if evaluated as an Attack target, `false` if evaluated as a Defense target.
-    pub is_attack: bool,
     /// Computed strategic urgency weight.
     pub score: f32,
-    /// Number of downstream friendly regions dependent on this sector for HQ supply.
-    pub supply_dependents: usize,
     /// `true` if capturing this sector restores HQ supply to one or more cut-off friendly sectors.
     pub reconnects_supply: bool,
 }
@@ -507,9 +501,7 @@ pub fn score_team_sectors(
             }
             defend.push(SectorPriority {
                 region_index: r.index,
-                is_attack: false,
                 score,
-                supply_dependents: choke.map_or(0, |c| c.dependent_regions),
                 reconnects_supply: false,
             });
         } else if engine.can_team_capture_region(team, r.index) {
@@ -540,9 +532,7 @@ pub fn score_team_sectors(
             }
             attack.push(SectorPriority {
                 region_index: r.index,
-                is_attack: true,
                 score,
-                supply_dependents: 0,
                 reconnects_supply: is_reconnect,
             });
         }
@@ -614,7 +604,7 @@ pub fn select_optimal_spawn(
     goal_pos: Vec3,
 ) -> Option<SpawnSelection> {
     let options = engine.available_spawns_for_player(client_num, team, server_time_ms);
-    let mut best: Option<(f32, f32, SpawnOption)> = None;
+    let mut best: Option<(f32, SpawnOption)> = None;
 
     for opt in options {
         let raw_dist = opt.origin.distance(goal_pos);
@@ -630,12 +620,12 @@ pub fn select_optimal_spawn(
             }
             SpawnOptionKind::RegionSpawn { .. } => raw_dist,
         };
-        if best.is_none_or(|(best_eff, _, _)| effective_dist < best_eff) {
-            best = Some((effective_dist, raw_dist, opt));
+        if best.is_none_or(|(best_eff, _)| effective_dist < best_eff) {
+            best = Some((effective_dist, opt));
         }
     }
 
-    let (_, distance_to_goal, option) = best?;
+    let (_, option) = best?;
     let command = match option.kind {
         SpawnOptionKind::SquadRally { .. } => "setspawnpt rally".to_owned(),
         SpawnOptionKind::ForwardSpawn { .. } => "setspawnpt forward".to_owned(),
@@ -644,9 +634,5 @@ pub fn select_optimal_spawn(
             |r| format!("setspawnpt {}", r.id),
         ),
     };
-    Some(SpawnSelection {
-        option,
-        command,
-        distance_to_goal,
-    })
+    Some(SpawnSelection { option, command })
 }

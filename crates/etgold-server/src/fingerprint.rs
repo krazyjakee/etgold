@@ -20,7 +20,7 @@ pub use signals::{
     ClockSkewSignal, FINGERPRINT_EVAL_STAGGER_STEP, HandshakeSignal, IdentityHints,
     InputSignatureEstimator, InputSignatureSignal, MAX_FINGERPRINT_EVALS_PER_TICK,
     MIN_CLOCK_SKEW_SAMPLES, MIN_INPUT_SIGNATURE_SAMPLES, NetworkSignal, PlayerFingerprint,
-    SubnetPrefix, ipv4_subnet, ipv6_subnet, staggered_fingerprint_eval_delay,
+    SubnetPrefix, staggered_fingerprint_eval_delay,
 };
 pub use store::{
     DEFAULT_MAX_FINGERPRINT_RECORDS, DEFAULT_RETENTION_DAYS, FingerprintPersistWorker,

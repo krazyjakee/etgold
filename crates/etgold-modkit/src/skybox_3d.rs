@@ -8,7 +8,11 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-use etgold_bsp::BspEntity;
+use etgold_bsp::{BspEntity, EGW_SKYBOX_3D_FORMAT_VERSION};
+pub use etgold_bsp::{
+    DEFAULT_EGW_SKYBOX_3D_SCALE as DEFAULT_SKYBOX_3D_SCALE, DEFAULT_SKYBOX_3D_CLIP_FAR,
+    DEFAULT_SKYBOX_3D_CLIP_NEAR, EgwSkybox3d, EgwSkybox3dFog,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{ModkitError, SOURCE_DIR};
@@ -17,83 +21,8 @@ use crate::{ModkitError, SOURCE_DIR};
 pub const MIN_SKYBOX_3D_SCALE: f32 = 0.0;
 /// Maximum allowed 3D skybox parallax scale (`1.0` = 1:1 world scale).
 pub const MAX_SKYBOX_3D_SCALE: f32 = 1.0;
-/// Default 3D skybox parallax scale (`0.0625` = 1:16, Source Engine `sky_camera` default).
-pub const DEFAULT_SKYBOX_3D_SCALE: f32 = 0.0625;
-/// Default miniature near clip plane in Quake units.
-pub const DEFAULT_SKYBOX_3D_CLIP_NEAR: f32 = 1.0;
-/// Default miniature far clip plane in Quake units.
-pub const DEFAULT_SKYBOX_3D_CLIP_FAR: f32 = 16_384.0;
 /// Binary glTF 2.0 (`.glb`) 4-byte magic header (`"glTF"`).
 const GLB_MAGIC: [u8; 4] = *b"glTF";
-
-/// Optional linear atmospheric haze inside the miniature 3D skybox vista camera.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EgwSkybox3dFog {
-    /// Linear or sRGB haze colour in `0.0..=1.0` per channel.
-    pub color: [f32; 3],
-    /// Fog start distance in miniature vista Quake units (`>= 0.0`).
-    pub near: f32,
-    /// Fog end distance in miniature vista Quake units (`> near`).
-    pub far: f32,
-}
-
-/// Serialized `.egw` manifest configuration for a scaled 3D skybox vista.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct EgwSkybox3d {
-    /// VFS path to a visual-only `.glb` miniature vista mesh (e.g.
-    /// `"models/ironvalley/vista_mountains.glb"`), or empty for a brush-only `sky_camera` room.
-    #[serde(default)]
-    pub model: String,
-    /// Camera parallax ratio (`0.0..=1.0`; `0.0` = rotation-only, `0.0625` = 1:16,
-    /// `0.015625` = 1:64).
-    #[serde(default = "default_skybox_3d_scale")]
-    pub scale: f32,
-    /// Reference center in playable ET Z-up world space (`[x, y, z]`).
-    #[serde(default)]
-    pub world_origin: [f32; 3],
-    /// Corresponding center in the miniature vista scene (`[x, y, z]`).
-    #[serde(default)]
-    pub portal_origin: [f32; 3],
-    /// Optional Euler orientation offset `[pitch, yaw, roll]` in ET degrees.
-    #[serde(default)]
-    pub rotation_deg: [f32; 3],
-    /// Optional miniature near clip plane override (`> 0.0`).
-    #[serde(default)]
-    pub clip_near: Option<f32>,
-    /// Optional miniature far clip plane override (`> clip_near`).
-    #[serde(default)]
-    pub clip_far: Option<f32>,
-    /// Optional linear atmospheric haze blending the playable horizon into the vista.
-    #[serde(default)]
-    pub fog: Option<EgwSkybox3dFog>,
-}
-
-impl EgwSkybox3d {
-    /// Convert into the shared `etgold_bsp` `.egwsky` companion descriptor.
-    #[must_use]
-    pub fn to_bsp_companion(&self) -> etgold_bsp::egw::EgwSkybox3d {
-        etgold_bsp::egw::EgwSkybox3d {
-            version: etgold_bsp::egw::EGW_SKYBOX_3D_FORMAT_VERSION,
-            model: self.model.clone(),
-            scale: self.scale,
-            world_origin: self.world_origin,
-            portal_origin: self.portal_origin,
-            rotation_deg: self.rotation_deg,
-            clip_near: self.clip_near,
-            clip_far: self.clip_far,
-            fog: self.fog.map(|f| etgold_bsp::egw::EgwSkybox3dFog {
-                color: f.color,
-                near: f.near,
-                far: f.far,
-            }),
-        }
-    }
-}
-
-const fn default_skybox_3d_scale() -> f32 {
-    DEFAULT_SKYBOX_3D_SCALE
-}
 
 /// `[world.skybox_3d]` table in `pack.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -147,8 +76,6 @@ pub struct SkyCameraEntity {
 /// Validated visual-only `.glb` skybox vista package descriptor ready to pack into a `.pk3`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PackagedSkybox3dAsset {
-    /// Validated manifest block to embed in `EgwManifest::skybox_3d`.
-    pub manifest_entry: EgwSkybox3d,
     /// Resolved source file path on disk (`pack_dir/src/<model>` or `pack_dir/<model>`).
     pub source_path: PathBuf,
     /// Normalized VFS path inside the `.pk3`.
@@ -164,46 +91,21 @@ pub fn validate_skybox_3d(
     manifest_path: &Path,
 ) -> Result<EgwSkybox3d, ModkitError> {
     let model = validate_vista_model_path(&cfg.model, manifest_path)?;
-    let scale = cfg.scale.unwrap_or(DEFAULT_SKYBOX_3D_SCALE);
-    if !scale.is_finite() || !(MIN_SKYBOX_3D_SCALE..=MAX_SKYBOX_3D_SCALE).contains(&scale) {
-        return Err(manifest_err(
-            manifest_path,
-            format!(
-                "[world.skybox_3d].scale must be finite in \
-                 {MIN_SKYBOX_3D_SCALE}..={MAX_SKYBOX_3D_SCALE}, got {scale}"
-            ),
-        ));
-    }
-    validate_vec3_finite(
-        cfg.world_origin,
-        "[world.skybox_3d].world_origin",
-        manifest_path,
-    )?;
-    validate_vec3_finite(
-        cfg.portal_origin,
-        "[world.skybox_3d].portal_origin",
-        manifest_path,
-    )?;
-    validate_vec3_finite(
-        cfg.rotation_deg,
-        "[world.skybox_3d].rotation_deg",
-        manifest_path,
-    )?;
-    if let Some(fog) = cfg.fog {
-        validate_skybox_fog(fog, manifest_path)?;
-    }
-    validate_clip_planes(cfg.clip_near, cfg.clip_far, manifest_path)?;
-
-    Ok(EgwSkybox3d {
+    let skybox = EgwSkybox3d {
+        version: EGW_SKYBOX_3D_FORMAT_VERSION,
         model,
-        scale,
+        scale: cfg.scale.unwrap_or(DEFAULT_SKYBOX_3D_SCALE),
         world_origin: cfg.world_origin,
         portal_origin: cfg.portal_origin,
         rotation_deg: cfg.rotation_deg,
-        fog: cfg.fog,
         clip_near: cfg.clip_near,
         clip_far: cfg.clip_far,
-    })
+        fog: cfg.fog,
+    };
+    skybox
+        .validate()
+        .map_err(|err| manifest_err(manifest_path, format!("[world.skybox_3d] {err}")))?;
+    Ok(skybox)
 }
 
 /// Extract a TrenchBroom `sky_camera` entity from parsed BSP/map entities.
@@ -287,7 +189,9 @@ pub fn merge_skybox_3d_with_entity(
             if merged.clip_far.is_none() {
                 merged.clip_far = ent.clip_far;
             }
-            validate_clip_planes(merged.clip_near, merged.clip_far, manifest_path)?;
+            merged
+                .validate()
+                .map_err(|err| manifest_err(manifest_path, format!("[world.skybox_3d] {err}")))?;
             Ok(Some(merged))
         }
         (Some(cfg), None) => validate_skybox_3d(cfg, manifest_path).map(Some),
@@ -296,16 +200,21 @@ pub fn merge_skybox_3d_with_entity(
                 Some(ref path) => validate_vista_model_path(path, manifest_path)?,
                 None => String::new(),
             };
-            Ok(Some(EgwSkybox3d {
+            let skybox = EgwSkybox3d {
+                version: EGW_SKYBOX_3D_FORMAT_VERSION,
                 model,
                 scale: ent.scale,
                 world_origin: [0.0, 0.0, 0.0],
                 portal_origin: ent.portal_origin,
                 rotation_deg: ent.rotation_deg,
-                fog: ent.fog,
                 clip_near: ent.clip_near,
                 clip_far: ent.clip_far,
-            }))
+                fog: ent.fog,
+            };
+            skybox
+                .validate()
+                .map_err(|err| manifest_err(manifest_path, format!("[world.skybox_3d] {err}")))?;
+            Ok(Some(skybox))
         }
         (None, None) => Ok(None),
     }
@@ -352,7 +261,6 @@ pub fn validate_vista_glb_package(
     }
 
     Ok(PackagedSkybox3dAsset {
-        manifest_entry: skybox.clone(),
         source_path,
         vfs_model_path,
         visual_only: true,
@@ -395,71 +303,6 @@ fn validate_vista_model_path(raw: &str, manifest_path: &Path) -> Result<String, 
         ));
     }
     Ok(trimmed.to_owned())
-}
-
-fn validate_vec3_finite(v: [f32; 3], field: &str, manifest_path: &Path) -> Result<(), ModkitError> {
-    if v.iter().all(|c| c.is_finite()) {
-        Ok(())
-    } else {
-        Err(manifest_err(
-            manifest_path,
-            format!("{field} must contain only finite coordinates"),
-        ))
-    }
-}
-
-fn validate_skybox_fog(fog: EgwSkybox3dFog, manifest_path: &Path) -> Result<(), ModkitError> {
-    if !fog
-        .color
-        .iter()
-        .all(|&c| c.is_finite() && (0.0..=1.0).contains(&c))
-    {
-        return Err(manifest_err(
-            manifest_path,
-            "[world.skybox_3d].fog.color channels must be finite in 0.0..=1.0".to_owned(),
-        ));
-    }
-    if !fog.near.is_finite() || fog.near < 0.0 {
-        return Err(manifest_err(
-            manifest_path,
-            "[world.skybox_3d].fog.near must be finite and >= 0.0".to_owned(),
-        ));
-    }
-    if !fog.far.is_finite() || fog.far <= fog.near {
-        return Err(manifest_err(
-            manifest_path,
-            "[world.skybox_3d].fog.far must be finite and > fog.near".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-fn validate_clip_planes(
-    clip_near: Option<f32>,
-    clip_far: Option<f32>,
-    manifest_path: &Path,
-) -> Result<(), ModkitError> {
-    if let Some(near) = clip_near
-        && (!near.is_finite() || near <= 0.0)
-    {
-        return Err(manifest_err(
-            manifest_path,
-            format!("[world.skybox_3d].clip_near must be finite and > 0.0, got {near}"),
-        ));
-    }
-    if let Some(far) = clip_far {
-        let min_far = clip_near.unwrap_or(0.0);
-        if !far.is_finite() || far <= min_far {
-            return Err(manifest_err(
-                manifest_path,
-                format!(
-                    "[world.skybox_3d].clip_far must be finite and > clip_near ({min_far}), \
-                     got {far}"
-                ),
-            ));
-        }
-    }
-    Ok(())
 }
 
 fn parse_entity_fog(ent: &BspEntity) -> Option<EgwSkybox3dFog> {
@@ -636,14 +479,15 @@ far = 4800.0
         fs::write(&glb_path, b"glTF\x02\x00\x00\x00\x0c\x00\x00\x00").unwrap();
 
         let skybox = EgwSkybox3d {
+            version: EGW_SKYBOX_3D_FORMAT_VERSION,
             model: glb_rel.to_owned(),
             scale: 0.0625,
             world_origin: [0.0; 3],
             portal_origin: [0.0; 3],
             rotation_deg: [0.0; 3],
-            fog: None,
             clip_near: Some(1.0),
             clip_far: Some(16_384.0),
+            fog: None,
         };
         let pkg = validate_vista_glb_package(&dir, &skybox).expect("valid glb package");
         assert!(pkg.visual_only);

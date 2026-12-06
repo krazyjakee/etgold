@@ -13,7 +13,7 @@ use image::RgbaImage;
 
 use super::VisualLabRuntimeAssets;
 use crate::render::bsp_loader::{MapVfsResource, decode_rgba_from_vfs};
-use crate::render::coords::bevy_to_et_normal;
+use crate::render::coords::{bevy_to_et_normal, smoothstep};
 use crate::render::fog::GlobalFogState;
 use crate::render::image_quality::srgb_u8_to_linear;
 use crate::render::lighting::{f32_to_f16_bits, sun_base_illuminance_from_intensity};
@@ -30,13 +30,6 @@ const IBL_HDR_MAX_RADIANCE: f32 = 32.0;
 
 /// Reference daylight illuminance matching `lighting::REFERENCE_SUN_BASE_LUX` (`1_650` lux).
 const IBL_REFERENCE_SUN_LUX: f32 = 1_650.0;
-
-/// Smooth Hermite interpolation mirroring WGSL `smoothstep`.
-#[inline]
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0).max(1e-6)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
 
 /// Appends one linear HDR RGB texel as `Rgba16Float` (little-endian half floats, alpha = `1.0`).
 #[inline]

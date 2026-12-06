@@ -82,6 +82,26 @@ pub fn et_angles_to_bevy_quat(angles_deg: glam::Vec3) -> Quat {
     Quat::from_mat3(&Mat3::from_cols(bevy_right, bevy_up, bevy_back)).normalize()
 }
 
+/// Smooth Hermite interpolation in `[0.0, 1.0]` between `edge0` and `edge1`.
+#[inline]
+#[must_use]
+pub(crate) fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let span = edge1 - edge0;
+    if span.abs() <= 1e-6 {
+        return if x >= edge1 { 1.0 } else { 0.0 };
+    }
+    let t = ((x - edge0) / span).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Zero-allocation ASCII case-insensitive suffix check.
+#[inline]
+#[must_use]
+pub(crate) fn ends_with_ignore_ascii_case(s: &str, suffix: &str) -> bool {
+    s.len() >= suffix.len()
+        && s.as_bytes()[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

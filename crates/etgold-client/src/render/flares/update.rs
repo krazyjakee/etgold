@@ -5,9 +5,8 @@ use etgold_physics::ClipMap;
 
 use super::fade::{
     FLARE_FULL_INTENSITY, FlareFade, FlareFadePalette, FlareKind, MAX_BULB_PULL,
-    cone_weight_from_cos, corona_distance_weight, corona_night_multiplier, flare_base_color,
-    flare_billboard_half_size, flare_visibility_fraction, quantized_flare_color,
-    view_cone_cos_bounds,
+    cone_weight_from_cos, corona_distance_weight, flare_base_color, flare_billboard_half_size,
+    flare_visibility_fraction, quantized_flare_color, view_cone_cos_bounds,
 };
 use super::spawn::{FlareBillboard, FlareFixtureAnchor, FlareFollowsParent};
 use crate::render::PresentationClock;
@@ -16,6 +15,7 @@ use crate::render::coords::{bevy_to_et_pos, et_to_bevy_pos};
 use crate::render::fog::MapCollision;
 use crate::render::image_quality::RenderCvarState;
 use crate::render::multiview::MultiviewCamera;
+use crate::render::night::{NIGHT_CORONA_BOOST, NightLighting};
 use crate::render::sky::SkyPortalCamera;
 use crate::vfx::smoke::{ActiveSmokePlume, smoke_occludes_sightline};
 
@@ -66,6 +66,7 @@ struct FlareFrameCtx<'a> {
     cam_cluster: i32,
     epoch_reset: bool,
     frozen_clock: bool,
+    night_multiplier: f32,
     gain_bits: u32,
     trace_budget: usize,
 }
@@ -260,8 +261,13 @@ fn step_flare(
             .or((flare.material != Handle::default()).then_some(&flare.material))
             .and_then(|h| materials.get(h))
             .and_then(|m| m.base_color_texture.clone());
-        let (handle, applied) =
-            fade_palette.get_or_insert(base_texture.as_ref(), source.color, intensity, materials);
+        let (handle, applied) = fade_palette.get_or_insert(
+            base_texture.as_ref(),
+            source.color,
+            intensity,
+            ctx.night_multiplier,
+            materials,
+        );
         if flare.material != handle || (flare.applied - applied).abs() > 1e-6 {
             flare.material = handle.clone();
             flare.applied = applied;
@@ -272,9 +278,13 @@ fn step_flare(
     if material_gain.get(&target_material.id()) != Some(&ctx.gain_bits) {
         let is_shared = flare.shared.as_ref() == Some(&target_material);
         let color = if is_shared {
-            flare_base_color(quantized_flare_color(source.color), 1.0)
+            flare_base_color(
+                quantized_flare_color(source.color),
+                1.0,
+                ctx.night_multiplier,
+            )
         } else {
-            flare_base_color(source.color, flare.applied)
+            flare_base_color(source.color, flare.applied, ctx.night_multiplier)
         };
         let stale = materials
             .get(&target_material)
@@ -333,7 +343,11 @@ fn step_flare(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_flares_system(
     mut commands: Commands,
-    (time, clock): (Res<Time>, Option<Res<PresentationClock>>),
+    (time, clock, night): (
+        Res<Time>,
+        Option<Res<PresentationClock>>,
+        Option<Res<NightLighting>>,
+    ),
     cvars: Res<RenderCvarState>,
     collision: Res<MapCollision>,
     loaded_map: Option<Res<LoadedMapAssets>>,
@@ -376,13 +390,21 @@ pub fn update_flares_system(
     let epoch_reset = PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch);
     let frozen_clock = clock.as_deref().is_some_and(PresentationClock::is_frozen);
     // Night corona gain: every material drawn this frame is re-tinted once
-    // whenever the global multiplier differs from the one it was built with.
-    let gain_bits = corona_night_multiplier().to_bits();
+    // whenever the night multiplier differs from the one it was built with.
+    let night_multiplier = night.as_deref().map_or(1.0, |n| {
+        let m = 1.0 + n.effective_amount() * NIGHT_CORONA_BOOST;
+        if m.is_finite() {
+            m.clamp(1.0, 16.0)
+        } else {
+            1.0
+        }
+    });
+    let gain_bits = night_multiplier.to_bits();
     if material_gain.len() > 4096 {
         material_gain.clear();
     }
     if fade_palette.last_gain_bits != gain_bits {
-        fade_palette.sync_night_gain(gain_bits, &mut materials);
+        fade_palette.sync_night_gain(night_multiplier, &mut materials);
     }
     let Some((cam, projection)) = cameras.iter().next() else {
         // Still reap orphaned dynamic coronas even while no main camera is active.
@@ -428,6 +450,7 @@ pub fn update_flares_system(
         cam_cluster,
         epoch_reset,
         frozen_clock,
+        night_multiplier,
         gain_bits,
         trace_budget: if frozen_clock {
             usize::MAX

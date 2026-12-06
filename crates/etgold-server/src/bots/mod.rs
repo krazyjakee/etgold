@@ -98,11 +98,10 @@ pub use path::{
 pub use perception::{
     BLOWN_DISGUISE_MEMORY_MS, BotPerception, BotPosture, CollisionWorldLos, DEFAULT_FOV_DEG,
     DEFAULT_VIEW_RANGE, DISGUISE_MAX_DETECT_DIST, EYE_HEIGHT_CROUCHED, EYE_HEIGHT_PRONE,
-    EYE_HEIGHT_STANDING, HazardAvoidance, HazardKind, LosChecker, OBJECTIVE_AUTO_DETECT_RADIUS,
-    PerceivedTarget, PerceptionObserver, SensoryEvent, SensoryEventKind, SmokeCloud,
-    TARGET_MEMORY_MS, VisibleCandidate, WorldHazard, ZOOMED_FOV_DEG, ZOOMED_VIEW_RANGE,
-    blocked_by_smoke, disguise_detection_probability, evaluate_hazard_avoidance,
-    segment_intersects_sphere,
+    EYE_HEIGHT_STANDING, HazardAvoidance, HazardKind, LosChecker, PerceivedTarget,
+    PerceptionObserver, SensoryEvent, SensoryEventKind, SmokeCloud, TARGET_MEMORY_MS,
+    VisibleCandidate, WorldHazard, ZOOMED_FOV_DEG, ZOOMED_VIEW_RANGE, blocked_by_smoke,
+    disguise_detection_probability, evaluate_hazard_avoidance, segment_intersects_sphere,
 };
 pub use runtime::{
     BotFillMode, BotPlayerObservation, BotRuntime, BotStepAction, BotTickBatch, BotWorldContext,
@@ -130,9 +129,8 @@ pub use vehicles::{
     VEHICLE_IMMOBILIZED_BAILOUT_MS, VEHICLE_REVERSE_MANEUVER_MS, VEHICLE_STUCK_TRIGGER_MS,
     VehicleAimSolution, VehicleBoardDecision, VehicleDriveOutput, VehicleDriverState,
     VehicleRepairDirective, VehicleSeatOccupant, compute_tank_cannon_aim, compute_tank_top_mg_aim,
-    evaluate_infantry_vs_vehicle, find_vehicle_repair_directive, oriented_hull_surface_distance,
-    select_vehicle_to_board, should_bail_out, should_truck_pause_for_allies, step_vehicle_driver,
-    vehicle_path_filter,
+    evaluate_infantry_vs_vehicle, find_vehicle_repair_directive, select_vehicle_to_board,
+    should_bail_out, should_truck_pause_for_allies, step_vehicle_driver,
 };
 
 /// Active runtime state of one server-hosted bot occupying client slot `client_num`.
@@ -299,13 +297,6 @@ impl BotManager {
             }
         }
         (axis, allies)
-    }
-
-    /// Returns `true` if `client_num` is managed by this [`BotManager`].
-    #[inline]
-    #[must_use]
-    pub fn is_bot_slot(&self, client_num: usize) -> bool {
-        self.agents.contains_key(&client_num)
     }
 
     /// Read-only access to a managed bot agent by slot index.
@@ -606,28 +597,6 @@ impl BotManager {
                 }
                 Ok(out)
             }
-        }
-    }
-
-    /// Plan and assign a navmesh path from `origin` to `goal` for bot `client_num`.
-    pub fn set_bot_goal(
-        &mut self,
-        client_num: usize,
-        origin: Vec3,
-        goal: Vec3,
-        nav: &EgwNavMesh,
-    ) -> bool {
-        let Some(agent) = self.agents.get_mut(&client_num) else {
-            return false;
-        };
-        agent.goal = Some(goal);
-        let filter = PathFilter::infantry(agent.team, agent.disguised_covert);
-        if let Some(path) = find_path(nav, origin, goal, &filter, &self.dynamic_nav) {
-            agent.locomotion.set_path(path);
-            true
-        } else {
-            agent.locomotion.clear_path();
-            false
         }
     }
 

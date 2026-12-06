@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use etgold_bsp::{EgwManifest, MAX_EGW_TERRITORIES, parse_vec3};
+use etgold_bsp::{BspEntity, EgwManifest, MAX_EGW_TERRITORIES, parse_entities};
 use etgold_physics::{CollisionWorld, MASK_SOLID};
 use glam::Vec3;
 
@@ -13,7 +13,6 @@ use crate::territory::types::{
     TerritoryConfig, TerritoryError, TerritoryRegionDef, TerritoryRegionState,
 };
 use crate::territory::wire::parse_hq_team_opt;
-use crate::world::tokenize_entity_string;
 
 impl TerritoryEngine {
     /// Construct and validate a [`TerritoryEngine`] from explicit region definitions and links.
@@ -248,23 +247,30 @@ impl TerritoryEngine {
         let mut region_min_players: BTreeMap<String, u16> = BTreeMap::new();
         let mut link_min_players: Vec<(String, String, u16)> = Vec::new();
 
-        for ent in parse_entity_maps(&manifest.entity_string) {
-            let Some(classname) = ent.get("classname").map(String::as_str) else {
+        let parsed_entities = match parse_entities(&manifest.entity_string) {
+            Ok(ents) => ents,
+            Err(err) => {
+                tracing::warn!(%err, "failed to parse territory manifest entity string");
+                Vec::new()
+            }
+        };
+        for ent in &parsed_entities {
+            let Some(classname) = ent.classname() else {
                 continue;
             };
             if classname.eq_ignore_ascii_case("territory_region") {
-                let min_players = parse_min_players(&ent, classname);
+                let min_players = parse_min_players(ent, classname);
                 if min_players > 0
                     && let Some(id) = ent
                         .get("region_id")
                         .or_else(|| ent.get("targetname"))
-                        .map(|s| s.trim())
+                        .map(str::trim)
                         .filter(|s| !s.is_empty())
                 {
                     region_min_players.insert(id.to_owned(), min_players);
                 }
             } else if classname.eq_ignore_ascii_case("territory_link") {
-                let min_players = parse_min_players(&ent, classname);
+                let min_players = parse_min_players(ent, classname);
                 if min_players > 0
                     && let (Some(a), Some(b)) = (ent.get("from_region"), ent.get("to_region"))
                 {
@@ -273,33 +279,32 @@ impl TerritoryEngine {
             } else if classname.eq_ignore_ascii_case("territory_capture_point") {
                 let Some(region_id) = ent
                     .get("region_id")
-                    .map(|s| s.trim())
+                    .map(str::trim)
                     .filter(|s| !s.is_empty())
                 else {
                     continue;
                 };
                 let point_name = ent
                     .get("point_name")
-                    .map(|s| s.trim())
+                    .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .unwrap_or("A")
                     .to_owned();
-                let mins = ent.get("mins").and_then(|s| parse_vec3(s));
-                let maxs = ent.get("maxs").and_then(|s| parse_vec3(s));
+                let mins = ent.get_vec3("mins");
+                let maxs = ent.get_vec3("maxs");
                 let radius = ent
-                    .get("radius")
-                    .and_then(|s| s.parse::<f32>().ok())
+                    .get_f32("radius")
                     .filter(|r| r.is_finite() && *r >= 32.0)
                     .unwrap_or(DEFAULT_CAPTURE_POINT_RADIUS);
 
                 let def = if let (Some(b_mins), Some(b_maxs)) = (mins, maxs) {
                     CapturePointDef::volume(point_name, b_mins, b_maxs)
-                } else if let Some(origin) = ent.get("origin").and_then(|s| parse_vec3(s)) {
+                } else if let Some(origin) = ent.origin() {
                     CapturePointDef::spherical(point_name, origin, radius)
                 } else {
                     continue;
                 }
-                .with_min_players(parse_min_players(&ent, classname));
+                .with_min_players(parse_min_players(ent, classname));
                 capture_points_by_region
                     .entry(region_id.to_owned())
                     .or_default()
@@ -308,12 +313,11 @@ impl TerritoryEngine {
                 || classname.eq_ignore_ascii_case("team_CTF_bluespawn")
                 || classname.eq_ignore_ascii_case("info_player_deathmatch")
             {
-                let Some(origin) = ent.get("origin").and_then(|s| parse_vec3(s)) else {
+                let Some(origin) = ent.origin() else {
                     continue;
                 };
                 let yaw_deg = ent
-                    .get("angle")
-                    .and_then(|s| s.parse::<f32>().ok())
+                    .get_f32("angle")
                     .filter(|v| v.is_finite())
                     .unwrap_or(0.0);
                 let preferred_team = if classname.eq_ignore_ascii_case("team_CTF_redspawn") {
@@ -429,12 +433,6 @@ impl TerritoryEngine {
         }
     }
 
-    /// Active player count the small-population layout was evaluated with this round, if any.
-    #[must_use]
-    pub const fn population_applied(&self) -> Option<usize> {
-        self.population_applied
-    }
-
     /// `true` when any region, link or capture point carries a `min_players` threshold.
     #[must_use]
     pub fn has_min_players_layout(&self) -> bool {
@@ -544,18 +542,12 @@ impl TerritoryEngine {
         );
         inactive.len()
     }
-
-    /// `true` when region `idx` takes part in this round (see [`Self::apply_min_players`]).
-    #[must_use]
-    pub fn is_region_active(&self, idx: usize) -> bool {
-        self.regions.get(idx).is_some_and(|r| r.active)
-    }
 }
 
 /// Parse an entity's optional `min_players` key (`0` when absent; invalid values warn and fall
 /// back to `0`).
-fn parse_min_players(ent: &BTreeMap<String, String>, classname: &str) -> u16 {
-    let Some(raw) = ent.get("min_players").map(|s| s.trim()) else {
+fn parse_min_players(ent: &BspEntity, classname: &str) -> u16 {
+    let Some(raw) = ent.get("min_players").map(str::trim) else {
         return 0;
     };
     if raw.is_empty() {
@@ -616,34 +608,4 @@ fn point_in_aabb(pos: Vec3, mins: Vec3, maxs: Vec3) -> bool {
         && pos.y <= maxs.y
         && pos.z >= mins.z
         && pos.z <= maxs.z
-}
-
-fn parse_entity_maps(entity_string: &str) -> Vec<BTreeMap<String, String>> {
-    let tokens = tokenize_entity_string(entity_string);
-    let mut entities = Vec::new();
-    let mut i = 0usize;
-    while i < tokens.len() {
-        if tokens[i] != "{" {
-            i += 1;
-            continue;
-        }
-        i += 1;
-        let mut map = BTreeMap::new();
-        while i < tokens.len() && tokens[i] != "}" {
-            let key = tokens[i].clone();
-            i += 1;
-            if i < tokens.len() && tokens[i] != "}" {
-                let val = tokens[i].clone();
-                i += 1;
-                map.insert(key, val);
-            }
-        }
-        if i < tokens.len() && tokens[i] == "}" {
-            i += 1;
-        }
-        if !map.is_empty() {
-            entities.push(map);
-        }
-    }
-    entities
 }

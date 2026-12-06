@@ -44,17 +44,17 @@ pub fn lightmap_texel_to_linear_hdr(rgb: [u8; 3], overbright_scale: f32) -> [f32
 }
 
 /// Maximum linear HDR peak returned by [`lightmap_texel_to_linear_hdr_unclamped`] for strongly
-/// overbright Q3Map2 lightmap texels (`#11`). Keeps sunlit snow and desert sandstone punchy above
+/// overbright Q3Map2 lightmap texels. Keeps sunlit snow and desert sandstone punchy above
 /// `1.0` for HDR tonemapping without blowing out diffuse albedo or triggering bloom on walls.
 pub const LIGHTMAP_HDR_MAX_PEAK: f32 = 1.55;
 
 /// Half-saturation overflow excess (`max / 255 - 1`) for the smooth HDR overbright headroom curve
-/// in [`lightmap_texel_to_linear_hdr_unclamped`] (`#11`).
+/// in [`lightmap_texel_to_linear_hdr_unclamped`].
 const LIGHTMAP_HDR_OVERBRIGHT_KNEE: f32 = 1.25;
 
 /// Convert a single gamma-encoded Quake 3 lightmap RGB8 texel into linear HDR RGB, preserving
 /// hue and real HDR headroom above `1.0` (up to [`LIGHTMAP_HDR_MAX_PEAK`]) when `overbright_scale`
-/// overflows `255` (`#11`).
+/// overflows `255`.
 ///
 /// Below the `255` overflow point (shadows and midtones), this is identical to
 #[inline]
@@ -163,7 +163,7 @@ pub(super) const F16_BYTES_PER_PIXEL: usize = 8;
 const F16_WHITE_PIXEL: [u8; F16_BYTES_PER_PIXEL] = [0x00, 0x3C, 0x00, 0x3C, 0x00, 0x3C, 0x00, 0x3C];
 
 /// Appends one RGB8 lightmap texel as an `Rgba16Float` pixel with un-clamped HDR overbright
-/// headroom (see [`lightmap_texel_to_linear_hdr_unclamped`], `#11`).
+/// headroom (see [`lightmap_texel_to_linear_hdr_unclamped`]).
 #[inline]
 fn push_lightmap_texel_f16(bytes: &mut Vec<u8>, rgb: [u8; 3], overbright_scale: f32) {
     let linear = lightmap_texel_to_linear_hdr_unclamped(rgb, overbright_scale);
@@ -193,7 +193,7 @@ fn bsp_lightmap_f16_bytes(lightmap: &BspLightmap, overbright_scale: f32) -> Vec<
     bytes
 }
 
-/// Builds an `Rgba16Float` HDR lightmap [`Image`] from encoded half-float pixels (`#11`).
+/// Builds an `Rgba16Float` HDR lightmap [`Image`] from encoded half-float pixels.
 fn lightmap_hdr_image(width: u32, height: u32, bytes: Vec<u8>) -> Image {
     let mut image = Image::new(
         Extent3d {
@@ -204,27 +204,27 @@ fn lightmap_hdr_image(width: u32, height: u32, bytes: Vec<u8>) -> Image {
         TextureDimension::D2,
         bytes,
         TextureFormat::Rgba16Float,
-        // Lightmaps are never read back on the CPU: drop the main-world copy after upload (#204).
+        // Lightmaps are never read back on the CPU: drop the main-world copy after upload.
         RenderAssetUsages::RENDER_WORLD,
     );
-    // Canonical linear clamp-to-edge sampler (no label), shared by every page (#204).
+    // Canonical linear clamp-to-edge sampler (no label), shared by every page.
     image.sampler = ImageSampler::linear();
     image
 }
 
-/// Maximum number of external `maps/<map>/lm_XXXX.*` lightmaps scanned for an untrusted BSP
-/// (#360). Stock W:ET maps use far fewer than 100.
+/// Maximum number of external `maps/<map>/lm_XXXX.*` lightmaps scanned for an untrusted BSP.
+/// Stock W:ET maps use far fewer than 100.
 pub const MAX_EXTERNAL_LIGHTMAPS: usize = 1024;
 
 /// Maximum source dimension accepted when decoding an external lightmap before downscaling to
-/// [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`] (#360).
+/// [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`].
 const MAX_EXTERNAL_LIGHTMAP_SOURCE_DIM: u32 = MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM * 2;
 
-/// Decoder allocation cap (64 MiB) for a single untrusted external lightmap (#360).
+/// Decoder allocation cap (64 MiB) for a single untrusted external lightmap.
 const MAX_EXTERNAL_LIGHTMAP_DECODE_ALLOC: u64 = 64 * 1024 * 1024;
 
 /// Ensures an external lightmap does not exceed [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`] on either axis,
-/// downscaling proportionally when oversized (#360).
+/// downscaling proportionally when oversized.
 fn cap_external_lightmap_rgba(rgba: RgbaImage) -> RgbaImage {
     let (w, h) = rgba.dimensions();
     if w <= MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM && h <= MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM {
@@ -237,7 +237,7 @@ fn cap_external_lightmap_rgba(rgba: RgbaImage) -> RgbaImage {
 }
 
 /// Decodes an external lightmap from untrusted `.pk3` bytes with explicit dimension and memory
-/// limits, downscaling to [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`] if needed (#360).
+/// limits, downscaling to [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`] if needed.
 fn decode_external_lightmap_rgba(bytes: &[u8], fmt: ImageFormat) -> Option<RgbaImage> {
     let make_limits = || {
         let mut limits = image::Limits::default();
@@ -262,8 +262,8 @@ fn decode_external_lightmap_rgba(bytes: &[u8], fmt: ImageFormat) -> Option<RgbaI
 }
 
 /// Encodes an [`RgbaImage`] into `(width, height, Rgba16Float)` bytes with un-clamped HDR
-/// overbright headroom (`#11`), downscaling if either dimension exceeds
-/// [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`] (`#360`).
+/// overbright headroom, downscaling if either dimension exceeds
+/// [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`].
 fn rgba_lightmap_f16_bytes(rgba: RgbaImage, overbright_scale: f32) -> (u32, u32, Vec<u8>) {
     let src = cap_external_lightmap_rgba(rgba);
     if src.width() == 0 || src.height() == 0 {
@@ -291,7 +291,7 @@ pub struct LightmapTile {
     /// Normalised rectangle of the lightmap inside its page (`0..1`).
     pub uv_rect: Rect,
     /// Half-texel inset in tile-local UV space (`0.5 / tile_w`, `0.5 / tile_h`) used to clamp
-    /// [`Self::remap`] away from neighbouring atlas tiles (#364).
+    /// [`Self::remap`] away from neighbouring atlas tiles.
     pub inset: Vec2,
 }
 
@@ -305,7 +305,7 @@ impl LightmapTile {
 
     /// Maps a face lightmap coordinate (`UV_1`, relative to its own lightmap) into page space,
     /// clamping to `[self.inset, 1.0 - self.inset]` so bilinear filtering never samples across
-    /// neighbouring atlas tile seams (#364).
+    /// neighbouring atlas tile seams.
     #[inline]
     #[must_use]
     pub fn remap(&self, uv: Vec2) -> Vec2 {
@@ -328,7 +328,7 @@ impl LightmapTile {
     }
 }
 
-/// Map lightmaps packed into atlas pages (#213): both embedded 128×128 slabs and external
+/// Map lightmaps packed into atlas pages: both embedded 128×128 slabs and external
 /// W:ET `lm_XXXX` images (typically 256×256–512×512) are packed into 2048×2048-capped atlas
 /// pages so world batches no longer split per lightmap.
 #[derive(Debug, Clone, Default)]
@@ -421,7 +421,7 @@ pub const MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM: u32 =
 
 /// Sanitizes one raw `(width, height, bytes)` atlas input: inputs exceeding
 /// [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`] (already capped at decode) degrade to a 1×1 white texel
-/// instead of an unchecked allocation (#360).
+/// instead of an unchecked allocation.
 fn sanitize_atlas_input(w: u32, h: u32, bytes: &[u8]) -> (u32, u32, &[u8]) {
     let (w, h) = (w.max(1), h.max(1));
     if w <= MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM && h <= MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM {
@@ -568,7 +568,7 @@ pub(super) fn pack_rgba_lightmap_atlas(
 }
 
 /// Decodes raw external W:ET lightmap files (`maps/<map>/lm_0000.tga`…) into
-/// `(width, height, Rgba16Float)` HDR buffers ready for atlas packing (`#11`).
+/// `(width, height, Rgba16Float)` HDR buffers ready for atlas packing.
 fn decode_external_map_lightmap_buffers(
     bsp: &BspMap,
     vfs: &Vfs,
@@ -619,7 +619,7 @@ fn decode_external_map_lightmap_buffers(
 
 /// Decodes the map's lightmaps into [`MapLightmaps`]: both embedded IBSP slabs and external
 /// W:ET lightmaps (`maps/<map>/lm_0000.tga`…) are packed into 2048²-capped `Rgba16Float` HDR
-/// atlas pages preserving real overbright headroom above `1.0` (`#11`).
+/// atlas pages preserving real overbright headroom above `1.0`.
 pub fn build_map_lightmaps<S: ImageSink + ?Sized>(
     bsp: &BspMap,
     vfs: &Vfs,

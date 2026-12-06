@@ -5,6 +5,9 @@
 //! `CS_REINFSEEDS` and `CS_LEVEL_START_TIME`, so the HUD timer is the real wave.
 
 use etgold_cvar::CvarFlags;
+use etgold_physics::bg_rules::{
+    MAX_REINFSEEDS, REINF_BLUEDELT, REINF_RANGE, REINF_REDDELT, REINF_SEEDS,
+};
 use etgold_physics::{EntityFlags, PmFlags, PmType, STAT_HEALTH};
 
 use super::NativeVehicleGameHost;
@@ -21,17 +24,6 @@ pub(in crate::vehicles) const CS_LEVEL_START_TIME: u16 = 11;
 pub(in crate::vehicles) const CS_REINFSEEDS: u16 = 31;
 /// `g_redlimbotime` / `g_bluelimbotime` default deployment cycle (ms).
 pub(in crate::vehicles) const DEFAULT_LIMBO_TIME_MS: i32 = 30_000;
-
-/// `MAX_REINFSEEDS`.
-const MAX_REINFSEEDS: usize = 8;
-/// `REINF_RANGE`: random 0..n-1 second offset.
-const REINF_RANGE: i32 = 16;
-/// `REINF_BLUEDELT`: Allies seed-index shift.
-const REINF_BLUEDELT: i32 = 3;
-/// `REINF_REDDELT`: Axis seed-index shift.
-const REINF_REDDELT: i32 = 2;
-/// `aReinfSeeds` (bg_misc.c).
-const REINF_SEEDS: [i32; MAX_REINFSEEDS] = [11, 3, 13, 7, 2, 5, 1, 17];
 
 /// `GS_PLAYING`.
 const GS_PLAYING: i32 = 0;

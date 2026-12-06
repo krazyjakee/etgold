@@ -785,6 +785,47 @@ impl NativeVehicleGameHost {
         }
     }
 
+    /// Whether `cid` is an alive, unseated player allowed by `spawnflags` whose hitbox overlaps
+    /// the inline brush `model` (`mins..maxs`).
+    fn player_touches_brush_volume(
+        &self,
+        cid: i32,
+        mins: Vec3,
+        maxs: Vec3,
+        model: usize,
+        spawnflags: i32,
+        world: &dyn CollisionWorld,
+    ) -> bool {
+        let Some((origin, p_mins, p_maxs, team)) = self
+            .players
+            .get(&cid)
+            .filter(|p| {
+                !p.spectator
+                    && p.health > 0
+                    && p.seat.is_none()
+                    && !p.pm_ps.pm_flags.contains(PmFlags::LIMBO)
+            })
+            .map(|p| {
+                let (lo, hi) = if p.pm_ps.maxs.cmpgt(p.pm_ps.mins).all() {
+                    (p.pm_ps.mins, p.pm_ps.maxs)
+                } else {
+                    (STAND_MINS, STAND_MAXS)
+                };
+                (p.wire_ps.origin, lo, hi, p.team)
+            })
+        else {
+            return false;
+        };
+        if !team_allowed_by_flags(spawnflags, Some(team))
+            || !origin.is_finite()
+            || !aabb_overlaps(origin + p_mins, origin + p_maxs, mins, maxs)
+        {
+            return false;
+        }
+        let tr = world.capsule_trace(origin, origin, p_mins, p_maxs, model, u32::MAX);
+        tr.start_solid || tr.all_solid
+    }
+
     /// Per-frame step for `trigger_multiple`, `trigger_once`, `trigger_push`, and due
     /// `target_delay` queue entries.
     pub(super) fn step_triggers_and_delays(&mut self, now: i32, world: &dyn CollisionWorld) {
@@ -823,40 +864,9 @@ impl NativeVehicleGameHost {
             if spent || next_fire_ms > now {
                 continue;
             }
-            let mut activator: Option<i32> = None;
-            for &cid in &clients {
-                let Some((origin, p_mins, p_maxs, team)) = self
-                    .players
-                    .get(&cid)
-                    .filter(|p| {
-                        !p.spectator
-                            && p.health > 0
-                            && p.seat.is_none()
-                            && !p.pm_ps.pm_flags.contains(PmFlags::LIMBO)
-                    })
-                    .map(|p| {
-                        let (lo, hi) = if p.pm_ps.maxs.cmpgt(p.pm_ps.mins).all() {
-                            (p.pm_ps.mins, p.pm_ps.maxs)
-                        } else {
-                            (STAND_MINS, STAND_MAXS)
-                        };
-                        (p.wire_ps.origin, lo, hi, p.team)
-                    })
-                else {
-                    continue;
-                };
-                if !team_allowed_by_flags(spawnflags, Some(team))
-                    || !origin.is_finite()
-                    || !aabb_overlaps(origin + p_mins, origin + p_maxs, mins, maxs)
-                {
-                    continue;
-                }
-                let tr = world.capsule_trace(origin, origin, p_mins, p_maxs, model, u32::MAX);
-                if tr.start_solid || tr.all_solid {
-                    activator = Some(cid);
-                    break;
-                }
-            }
+            let activator = clients.iter().copied().find(|&cid| {
+                self.player_touches_brush_volume(cid, mins, maxs, model, spawnflags, world)
+            });
             if let Some(cid) = activator {
                 let (wait_s, random_s, once, target) = {
                     let t = &self.world_ents.triggers[idx];
@@ -903,34 +913,7 @@ impl NativeVehicleGameHost {
             }
             let mut pushed_any = false;
             for &cid in &clients {
-                let Some((origin, p_mins, p_maxs, team)) = self
-                    .players
-                    .get(&cid)
-                    .filter(|p| {
-                        !p.spectator
-                            && p.health > 0
-                            && p.seat.is_none()
-                            && !p.pm_ps.pm_flags.contains(PmFlags::LIMBO)
-                    })
-                    .map(|p| {
-                        let (lo, hi) = if p.pm_ps.maxs.cmpgt(p.pm_ps.mins).all() {
-                            (p.pm_ps.mins, p.pm_ps.maxs)
-                        } else {
-                            (STAND_MINS, STAND_MAXS)
-                        };
-                        (p.wire_ps.origin, lo, hi, p.team)
-                    })
-                else {
-                    continue;
-                };
-                if !team_allowed_by_flags(spawnflags, Some(team))
-                    || !origin.is_finite()
-                    || !aabb_overlaps(origin + p_mins, origin + p_maxs, mins, maxs)
-                {
-                    continue;
-                }
-                let tr = world.capsule_trace(origin, origin, p_mins, p_maxs, model, u32::MAX);
-                if !(tr.start_solid || tr.all_solid) {
+                if !self.player_touches_brush_volume(cid, mins, maxs, model, spawnflags, world) {
                     continue;
                 }
                 if let Some(player) = self.players.get_mut(&cid) {

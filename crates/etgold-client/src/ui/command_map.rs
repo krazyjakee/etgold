@@ -17,7 +17,8 @@ use bevy::prelude::*;
 use etgold_cgame::CGameState;
 use etgold_cgame::bg_public::{ET_MISSILE, ET_PLAYER, ET_VEHICLE};
 pub use etgold_cgame::locations::{
-    LOC_FTEAM, LOC_KEEPUNKNOWN, LOC_SHOWCOORDS, LocationGrid, MapLocation, parse_location_file,
+    LOC_FTEAM, LOC_KEEPUNKNOWN, LOC_SHOWCOORDS, LocationGrid, MapCoords, MapLocation,
+    parse_location_file, parse_vec2,
 };
 use etgold_cvar::CvarFlags;
 use etgold_physics::pmove::PERS_TEAM;
@@ -43,10 +44,10 @@ pub use objectives::{
 pub use paint::{
     LimboMapClick, LimboMapFeedback, LimboRecentClick, MapPaintOptions, MapPaintScratch, MapShape,
     MapTextures, SPAWN_BANNER_SECS, SPAWN_RIPPLE_SECS, TerritoryLinkStyle,
-    TerritoryOverlayPaintStats, classify_territory_link, limbo_command_map,
-    limbo_command_map_interactive, limbo_command_map_with_territory, objective_breathe_alpha,
-    paint_active_capture_zone_bar, paint_map_background, paint_map_icons, paint_territory_overlay,
-    priority_accent_color, team_color, territory_link_stroke, territory_owner_color,
+    TerritoryOverlayPaintStats, classify_territory_link, limbo_command_map_interactive,
+    objective_breathe_alpha, paint_active_capture_zone_bar, paint_map_background, paint_map_icons,
+    paint_territory_overlay, priority_accent_color, team_color, territory_link_stroke,
+    territory_owner_color,
 };
 pub(crate) use paint::{paint_click_ripple_at, paint_spawn_reticle, paint_spawn_status_banner};
 pub use projection::{MapProjection, compass_rotation_deg, rotate};
@@ -90,89 +91,6 @@ pub const MAP_ICON_PATHS: &[&str] = &[
 
 /// `cgs.media.ccMortarHit`.
 pub const MORTAR_HIT_ICON: &str = "gfx/limbo/cm_mort_hit";
-
-/// Parses `CG_SpawnVector2D` text (`"x y"`).
-#[must_use]
-pub fn parse_vec2(s: &str) -> Option<Vec2> {
-    let mut it = s.split_whitespace().map(|t| t.parse::<f32>().ok());
-    Some(Vec2::new(it.next()??, it.next()??))
-}
-
-/// Worldspawn `mapcoordsmins` (top-left) / `mapcoordsmaxs` (bottom-right) in world XY.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct MapCoords {
-    /// Top-left world corner of the `_cc` image.
-    pub mins: Vec2,
-    /// Bottom-right world corner of the `_cc` image.
-    pub maxs: Vec2,
-}
-
-impl Default for MapCoords {
-    /// `CG_SpawnVector2D` defaults (`"-128 128"` / `"128 -128"`).
-    fn default() -> Self {
-        Self {
-            mins: Vec2::new(-128.0, 128.0),
-            maxs: Vec2::new(128.0, -128.0),
-        }
-    }
-}
-
-impl MapCoords {
-    /// Rejects degenerate (zero-area) coordinates.
-    #[must_use]
-    pub fn new(mins: Vec2, maxs: Vec2) -> Option<Self> {
-        ((maxs.x - mins.x).abs() > 1e-3 && (maxs.y - mins.y).abs() > 1e-3)
-            .then_some(Self { mins, maxs })
-    }
-
-    /// Reads both worldspawn keys (`cg.mapcoordsValid` requires both).
-    #[must_use]
-    pub fn from_worldspawn(mins: Option<&str>, maxs: Option<&str>) -> Option<Self> {
-        Self::new(parse_vec2(mins?)?, parse_vec2(maxs?)?)
-    }
-
-    /// North-up square bounding box (20% margin) around `points`, for maps without mapcoords.
-    #[must_use]
-    pub fn from_points(points: impl IntoIterator<Item = Vec2>) -> Option<Self> {
-        let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
-        let mut any = false;
-        for p in points {
-            lo = lo.min(p);
-            hi = hi.max(p);
-            any = true;
-        }
-        if !any {
-            return None;
-        }
-        let half = ((hi - lo).max_element() * 1.2).max(512.0) * 0.5;
-        let c = (lo + hi) * 0.5;
-        Self::new(
-            Vec2::new(c.x - half, c.y + half),
-            Vec2::new(c.x + half, c.y - half),
-        )
-    }
-
-    /// `cg.mapcoordsScale` (signed reciprocal extent).
-    #[must_use]
-    pub fn scale(&self) -> Vec2 {
-        Vec2::ONE / (self.maxs - self.mins)
-    }
-
-    /// World XY → normalized map / texture coordinates (`0..1`, `v` down).
-    #[must_use]
-    pub fn world_to_norm(&self, p: Vec2) -> Vec2 {
-        (p - self.mins) * self.scale()
-    }
-
-    /// `BG_InitLocations` grid for these coordinates.
-    #[must_use]
-    pub fn location_grid(&self) -> LocationGrid {
-        LocationGrid::new(&etgold_cgame::locations::MapCoords {
-            mins: self.mins,
-            maxs: self.maxs,
-        })
-    }
-}
 
 /// Location names for the current map plus the grid fallback.
 #[derive(Debug, Clone, Default, PartialEq)]

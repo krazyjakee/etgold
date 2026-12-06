@@ -790,19 +790,22 @@ impl DedicatedServer {
         self.expire_zombies_and_timeouts(now);
         self.sync_quicdl_policy();
 
-        // Fetch `snapshot_entities_with_meta()` ONCE per tick and share it between
-        // `record_demo_frame` and `send_client_messages_with_entries`.
+        // Fetch `snapshot_entities_with_meta()` ONCE per tick when demo recording or Classic
+        // snapshot assembly needs it. Native mode uses `tracked_entities()` via `InterestEngine`
+        // (and falls back lazily inside `send_client_messages_with_entries` only if `tracked` is
+        // empty).
         let has_snapshot_clients = self.state.clients.iter().flatten().any(|c| {
             !c.is_bot
                 && matches!(c.state, ClientSlotState::Primed | ClientSlotState::Active)
                 && !c.has_unsent_fragments()
         });
         let need_demo = self.demo_buffer.is_enabled() && self.state.active_client_count() > 0;
-        let snapshot_entries = if has_snapshot_clients || need_demo {
-            self.hosts.active().snapshot_entities_with_meta()
-        } else {
-            Vec::new()
-        };
+        let snapshot_entries =
+            if need_demo || (has_snapshot_clients && self.state.mode != EtGoldServerMode::Native) {
+                self.hosts.active().snapshot_entities_with_meta()
+            } else {
+                Vec::new()
+            };
         if need_demo {
             self.record_demo_frame(&snapshot_entries);
         }

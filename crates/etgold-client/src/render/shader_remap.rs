@@ -23,8 +23,7 @@ mod tests;
 
 pub use apply::{RemapBuildParams, RemappedSurface, apply_shader_remaps_system};
 pub(crate) use script_scan::{
-    PrewarmRemapTarget, resolve_script_remap_targets, scan_map_script_remaps,
-    stash_prepared_map_remaps,
+    PreparedMapRemaps, PrewarmRemapTarget, resolve_script_remap_targets, scan_map_script_remaps,
 };
 pub use script_scan::{ScriptShaderRemap, parse_script_remap_pairs, parse_script_remap_targets};
 pub use table::{ShaderRemapEntry, ShaderRemapEvent, ShaderRemapState, ShaderRemapTable};

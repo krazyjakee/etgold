@@ -222,6 +222,9 @@ pub(in crate::render::bsp_loader) struct PreparedMap {
     pub(in crate::render::bsp_loader) stream_bounds: HashMap<String, Vec<StreamSurfaceBound>>,
     /// ETGold World render inputs (`.egw` maps only).
     pub(in crate::render::bsp_loader) egw: Option<Arc<crate::render::egw_world::EgwWorldAssets>>,
+    /// `.script` `remapshader` targets resolved off-thread during `prepare_map`.
+    pub(in crate::render::bsp_loader) prewarm_remaps:
+        Option<crate::render::shader_remap::PreparedMapRemaps>,
 }
 
 /// Maximum worker threads used by a background map-load phase.

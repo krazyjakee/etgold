@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use bevy::prelude::*;
 use etgold_physics::{ClipMap, MASK_SOLID};
@@ -206,7 +205,12 @@ impl FlareMaterials {
         if let Some(existing) = self.shared.get(&key) {
             return existing.clone();
         }
-        let handle = materials.add(flare_material(quantized_flare_color(color), 1.0, texture));
+        let handle = materials.add(flare_material(
+            quantized_flare_color(color),
+            1.0,
+            1.0,
+            texture,
+        ));
         if self.shared.len() >= MAX_SHARED_FLARE_MATERIALS {
             self.shared.clear();
         }
@@ -247,12 +251,13 @@ pub struct FlareFadePalette {
 }
 
 impl FlareFadePalette {
-    /// Re-tints cached fading materials once whenever the global night corona gain changes.
+    /// Re-tints cached fading materials once whenever the night corona multiplier changes.
     pub(super) fn sync_night_gain(
         &mut self,
-        gain_bits: u32,
+        night_multiplier: f32,
         materials: &mut Assets<StandardMaterial>,
     ) {
+        let gain_bits = night_multiplier.to_bits();
         if self.last_gain_bits == gain_bits {
             return;
         }
@@ -267,7 +272,7 @@ impl FlareFadePalette {
                 f32::from(color_key[2]) / 31.0,
             );
             let intensity = f32::from(step) / f32::from(FLARE_FADE_STEPS);
-            mat.base_color = flare_base_color(color, intensity);
+            mat.base_color = flare_base_color(color, intensity, night_multiplier);
             true
         });
     }
@@ -279,6 +284,7 @@ impl FlareFadePalette {
         texture: Option<&Handle<Image>>,
         color: Vec3,
         intensity: f32,
+        night_multiplier: f32,
         materials: &mut ResMut<Assets<StandardMaterial>>,
     ) -> (Handle<StandardMaterial>, f32) {
         let color_key = quantize_flare_color_key(color);
@@ -296,7 +302,7 @@ impl FlareFadePalette {
             f32::from(color_key[2]) / 31.0,
         );
         let tex = texture.cloned().unwrap_or_default();
-        let mut mat = flare_material(q_color, quantized_intensity, &tex);
+        let mut mat = flare_material(q_color, quantized_intensity, night_multiplier, &tex);
         if texture.is_none() {
             mat.base_color_texture = None;
         }
@@ -348,28 +354,6 @@ pub(super) fn flare_billboard_half_size(
     screen.min(cap)
 }
 
-/// `f32` bits of the night corona HDR multiplier (`1.0` = daylight / stock calibration), set by
-/// `render::night::sync_night_corona_gain_system` so lamp cores exceed the bloom threshold only
-/// on night maps.
-static CORONA_NIGHT_MULTIPLIER_BITS: AtomicU32 = AtomicU32::new(0x3F80_0000);
-
-/// Sets the night corona HDR multiplier (clamped to `1.0..=16.0`). Existing flare materials are
-/// re-tinted lazily by [`super::update_flares_system`].
-pub fn set_corona_night_multiplier(multiplier: f32) {
-    let m = if multiplier.is_finite() {
-        multiplier.clamp(1.0, 16.0)
-    } else {
-        1.0
-    };
-    CORONA_NIGHT_MULTIPLIER_BITS.store(m.to_bits(), Ordering::Relaxed);
-}
-
-/// Current night corona HDR multiplier.
-#[must_use]
-pub(super) fn corona_night_multiplier() -> f32 {
-    f32::from_bits(CORONA_NIGHT_MULTIPLIER_BITS.load(Ordering::Relaxed))
-}
-
 /// Quantized colour actually used by a shared full-intensity material of `color`.
 pub(super) fn quantized_flare_color(color: Vec3) -> Vec3 {
     let key = quantize_flare_color_key(color);
@@ -400,10 +384,10 @@ pub fn flare_linear_color(color: Vec3) -> Vec3 {
     Vec3::new(decode(color.x), decode(color.y), decode(color.z))
 }
 
-pub(super) fn flare_base_color(color: Vec3, intensity: f32) -> Color {
+pub(super) fn flare_base_color(color: Vec3, intensity: f32, night_multiplier: f32) -> Color {
     // Scale RGB directly (with alpha = 1.0) so `AlphaMode::Add` (`One + One` in Bevy PBR)
     // fades smoothly with `intensity` and drives linear HDR radiance > 1.0 at the hot core.
-    let gain = intensity.clamp(0.0, 1.0) * CORONA_HDR_GAIN * corona_night_multiplier();
+    let gain = intensity.clamp(0.0, 1.0) * CORONA_HDR_GAIN * night_multiplier;
     let color = flare_linear_color(color);
     Color::LinearRgba(LinearRgba::new(
         color.x * gain,
@@ -413,9 +397,14 @@ pub(super) fn flare_base_color(color: Vec3, intensity: f32) -> Color {
     ))
 }
 
-fn flare_material(color: Vec3, intensity: f32, texture: &Handle<Image>) -> StandardMaterial {
+fn flare_material(
+    color: Vec3,
+    intensity: f32,
+    night_multiplier: f32,
+    texture: &Handle<Image>,
+) -> StandardMaterial {
     StandardMaterial {
-        base_color: flare_base_color(color, intensity),
+        base_color: flare_base_color(color, intensity, night_multiplier),
         base_color_texture: Some(texture.clone()),
         unlit: true,
         alpha_mode: AlphaMode::Add,

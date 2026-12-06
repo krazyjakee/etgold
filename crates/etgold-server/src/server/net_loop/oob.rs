@@ -139,7 +139,6 @@ impl DedicatedServer {
         packet_len: usize,
         now: Instant,
     ) {
-        // 0. Validate raw InfoString structure and length.
         if !InfoString::validate(&userinfo.to_wire_string()) {
             if self.oob_limiter.allow(from.ip(), now) {
                 let reply = build_oob_print_reply("Invalid userinfo.\n");
@@ -148,7 +147,6 @@ impl DedicatedServer {
             return;
         }
 
-        // 1. Validate protocol version.
         let protocol = userinfo
             .get("protocol")
             .and_then(|v| v.trim().parse::<u32>().ok())
@@ -163,7 +161,7 @@ impl DedicatedServer {
             return;
         }
 
-        // 2. Verify challenge token (consumed on first verification to block replay, #66).
+        // Challenge tokens are single-use to block replay.
         let challenge = userinfo
             .get("challenge")
             .and_then(|v| v.trim().parse::<i32>().ok())
@@ -176,10 +174,9 @@ impl DedicatedServer {
             return;
         }
 
-        // 3. Native-mode compatibility & legacy client gate (#50, #70, plan §3.3):
-        //    Require `etgold` userinfo key, `EtGoldCapabilities::NATIVE_PROTOCOL`, and
-        //    `config.etgold_min_version`, replying with `print\n[err_dialog]<msg>\n` (NEVER
-        //    `[err_update]` or `[err_prot]`).
+        // Native-mode compatibility gate: require `etgold` userinfo key,
+        // `EtGoldCapabilities::NATIVE_PROTOCOL`, and `config.etgold_min_version`, replying with
+        // `print\n[err_dialog]<msg>\n` (never `[err_update]` or `[err_prot]`).
         if self.state.mode == EtGoldServerMode::Native {
             match parse_userinfo_etgold(&userinfo) {
                 None => {
@@ -228,7 +225,6 @@ impl DedicatedServer {
             }
         }
 
-        // 4. Validate `g_password` and check `sv_privatePassword`.
         let provided_password = userinfo.get("password").unwrap_or("");
         let has_private_password = !self.state.config.sv_private_password.is_empty()
             && provided_password == self.state.config.sv_private_password;
@@ -241,7 +237,6 @@ impl DedicatedServer {
             return;
         }
 
-        // 5. Passive connect-time fingerprint check & record preparation.
         let mut fp_record_id: Option<String> = None;
         let mut fp_handshake: Option<HandshakeSignal> = None;
         let mut fp_flag_note: Option<String> = None;
@@ -337,8 +332,8 @@ impl DedicatedServer {
             fp_handshake = Some(handshake);
         }
 
-        // 6. Parse client `qport` and strip/replace server-owned `ip` key (rejecting on overflow
-        //    so a ~1024 B userinfo cannot omit or spoof `ip`, #66).
+        // Strip/replace server-owned `ip` key, rejecting on overflow so a near-limit userinfo
+        // cannot omit or spoof `ip`.
         let qport = userinfo
             .get("qport")
             .and_then(|v| v.trim().parse::<i32>().ok())
@@ -351,9 +346,8 @@ impl DedicatedServer {
             return;
         }
 
-        // 7. Reuse an active (non-Free, non-Zombie) slot for same `(addr, qport)` via `O(1)` map,
-        //    enforce `sv_maxClientsPerIp`, or allocate a free slot honoring `sv_privateClients`
-        //    (#66, #69, #80).
+        // Reuse an active slot for the same `(addr, qport)`, enforce `sv_maxClientsPerIp`, or
+        // allocate a free slot honoring `sv_privateClients`.
         let max_clients = self.state.effective_max_clients();
         let existing_slot = self
             .state

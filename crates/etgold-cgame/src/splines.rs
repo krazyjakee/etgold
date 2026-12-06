@@ -61,8 +61,6 @@ pub struct SplinePath {
     pub segments: [SplineSegment; MAX_SPLINE_SEGMENTS],
     /// `length` (`BG_SplineLength`), `0` without a resolved target.
     pub length: f32,
-    /// `isStart` (`start` key).
-    pub is_start: bool,
     /// `isEnd` (`end` key).
     pub is_end: bool,
 }
@@ -131,7 +129,6 @@ impl SplinePaths {
                     prev: None,
                     segments: [SplineSegment::default(); MAX_SPLINE_SEGMENTS],
                     length: 0.0,
-                    is_start: !is_end && get("start").is_some(),
                     is_end,
                 });
             }

@@ -14,9 +14,7 @@
 
 use bevy::prelude::*;
 use bevy_hanabi::graph::expr::PropertyHandle;
-use bevy_hanabi::{
-    EffectProperties, ExprHandle, ExprWriter, Value, ValueType, VectorType, WriterExpr,
-};
+use bevy_hanabi::{EffectProperties, ExprWriter, Value, ValueType, VectorType, WriterExpr};
 use etgold_bsp::BspMap;
 
 use crate::render::bsp_loader::LoadedMapAssets;
@@ -126,22 +124,12 @@ pub fn add_particle_light_property(writer: &ExprWriter) -> PropertyHandle {
     writer.add_property(PARTICLE_LIGHT_PROP, Vec4::ONE.into())
 }
 
-/// Builds a `bevy_hanabi` `Vec4` expression multiplying RGB by [`PARTICLE_LIGHT_PROP`] while
-/// forcing the alpha multiplier to `1.0` on the GPU.
+/// Builds an unfinished `bevy_hanabi` `Vec4` [`WriterExpr`] multiplying RGB by
+/// [`PARTICLE_LIGHT_PROP`] while forcing the alpha multiplier to `1.0` on the GPU, so callers can
+/// keep composing it (e.g. an age-driven alpha fade).
 ///
-/// When `base_tint_prop` is `Some(tint)`, the resulting `Attribute::HDR_COLOR` is
-/// `tint * vec4(light.rgb, 1.0)`, preserving both per-instance tint alpha and lifetime gradient
-/// opacity.
-pub fn build_particle_light_color_expr(
-    writer: &ExprWriter,
-    light_prop: PropertyHandle,
-    base_tint_prop: Option<PropertyHandle>,
-) -> ExprHandle {
-    particle_light_color_writer_expr(writer, light_prop, base_tint_prop).expr()
-}
-
-/// [`build_particle_light_color_expr`] as an unfinished [`WriterExpr`] so callers can keep
-/// composing it (e.g. an age-driven alpha fade).
+/// When `base_tint_prop` is `Some(tint)`, the resulting expression is `tint * vec4(light.rgb, 1.0)`,
+/// preserving both per-instance tint alpha and lifetime gradient opacity.
 pub fn particle_light_color_writer_expr(
     writer: &ExprWriter,
     light_prop: PropertyHandle,

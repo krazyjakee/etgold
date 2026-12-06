@@ -3,8 +3,9 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use super::classify::{VehicleAudioArchetype, VehicleRevCue};
-use super::tuning::{EngineTuning, exp_alpha, lerp, smooth_asym, smoothstep};
+use super::tuning::{EngineTuning, exp_alpha, lerp, smooth_asym};
 use crate::audio::channels::NO_MUFFLE_CUTOFF_HZ;
+use crate::render::coords::smoothstep;
 
 /// Speed of sound in Quake units/sec (`343 m/s * 32 u/m ≈ 11,000 u/s`).
 const SPEED_OF_SOUND_QU: f32 = 11_000.0;
@@ -192,13 +193,6 @@ impl EngineAudioModel {
         }
     }
 
-    /// Updates the archetype if a classic mover upgrades from generic to Tank/Truck.
-    pub fn set_archetype(&mut self, archetype: VehicleAudioArchetype) {
-        if self.archetype != archetype {
-            self.set_tuning(archetype, archetype.tuning());
-        }
-    }
-
     /// Updates both archetype and explicit [`EngineTuning`] (used when a Native vehicle definition
     /// changes or custom tuning is applied).
     pub fn set_tuning(&mut self, archetype: VehicleAudioArchetype, tuning: EngineTuning) {
@@ -241,12 +235,6 @@ impl EngineAudioModel {
     #[must_use]
     pub const fn envelope(&self) -> f32 {
         self.envelope
-    }
-
-    /// Current virtual normalized RPM (`0..=1`).
-    #[must_use]
-    pub const fn rpm(&self) -> f32 {
-        self.rpm
     }
 
     /// Current simulated gear (`0..4`).

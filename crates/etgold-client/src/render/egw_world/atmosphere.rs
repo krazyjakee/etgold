@@ -1,11 +1,11 @@
-//! ETGold World view distance and atmospheric haze (#52, plan §6.2).
+//! ETGold World view distance and atmospheric haze.
 //!
 //! Large `.egw` worlds outgrow the classic 32k far plane. The world camera's far plane is derived
 //! from the world bounds ([`egw_camera_far`]), and [`egw_atmosphere_fog_at`] picks the haze:
 //!
 //! - **Aerial perspective** (`Mid` / `High`, [`EgwRenderBudget::aerial_haze`], every terrain tile
 //!   resident): a partial exponential haze sized to the world, thinning with camera altitude, that
-//!   never turns opaque inside the world bounds, so the far side of the map stays visible (#85).
+//!   never turns opaque inside the world bounds, so the far side of the map stays visible.
 //!   Props with LOD meshes / HLOD clusters stay drawn out to
 //!   [`EgwRenderBudget::lod_prop_cull_distance`] and sub-pixel clutter culls by projected size,
 //!   so nothing pops inside the visible haze.
@@ -187,7 +187,7 @@ pub fn egw_aerial_altitude_factor(manifest: &EgwManifest, camera_et: Option<Vec3
 
 /// Whether the `.egw` world's `worldspawn` entity disables default atmospheric haze via
 /// `"egw_no_fog" "1"` (or `"true"` / `"yes"`), e.g. Iron Valley showcasing fog-free large-map
-/// visibility (#139).
+/// visibility.
 #[must_use]
 pub fn egw_worldspawn_no_fog(manifest: &EgwManifest) -> bool {
     let Ok(entities) = etgold_bsp::parse_entities(&manifest.entity_string) else {
@@ -207,7 +207,7 @@ pub fn egw_worldspawn_no_fog(manifest: &EgwManifest) -> bool {
 }
 
 /// Atmospheric haze for an `.egw` world, returning `None` when the map opts out with
-/// `"egw_no_fog" "1"` (#139) unless the server enforces an explicit `sv_fogDist` cap (fairness
+/// `"egw_no_fog" "1"` unless the server enforces an explicit `sv_fogDist` cap (fairness
 /// rule §6.2).
 #[must_use]
 pub fn egw_atmosphere_fog_for_world(

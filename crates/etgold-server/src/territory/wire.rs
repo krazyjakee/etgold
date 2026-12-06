@@ -1,11 +1,10 @@
 //! Protocol 84 / `EtGoldNative` reserved configstring wire encoding and `.egw` conversion.
 
-use etgold_bsp::{EgwTerritoryRegion, MAX_EGW_TERRITORIES};
+use etgold_bsp::MAX_EGW_TERRITORIES;
 use etgold_net::territory::REGION_EXT_FLAG_INACTIVE;
-use glam::Vec3;
 
 use super::engine::TerritoryEngine;
-use super::types::{TerritoryRegionDef, TerritoryRegionState};
+use super::types::TerritoryRegionState;
 use super::{
     CS_TERRITORY_CAPPOINTS_BASE, CS_TERRITORY_LINKS_BASE, CS_TERRITORY_META,
     CS_TERRITORY_REGIONS_BASE, MAX_TERRITORY_CAPPOINT_SLOTS, MAX_TERRITORY_CONFIGSTRING_BYTES,
@@ -245,12 +244,6 @@ pub(super) fn encode_rate10(rate_pct_per_sec: f32) -> i16 {
         .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
 }
 
-/// Convert [`EntityTeam`] into the shared Protocol 84 / territory wire team integer (`0/1/2`).
-#[must_use]
-pub const fn team_to_wire(team: EntityTeam) -> u8 {
-    team.wire_id()
-}
-
 /// Decode a wire team integer (`0/1/2`) back into [`EntityTeam`].
 #[must_use]
 pub const fn team_from_wire(code: u8) -> EntityTeam {
@@ -472,20 +465,4 @@ pub fn parse_territory_meta_wire(raw: &str) -> Option<TerritoryWireMeta> {
         hold_duration_ms,
         hold_regions_needed,
     })
-}
-
-/// Helper to build a [`TerritoryRegionDef`] directly from an [`EgwTerritoryRegion`].
-#[must_use]
-pub fn region_def_from_egw(region: &EgwTerritoryRegion) -> TerritoryRegionDef {
-    let hq_team = parse_hq_team_opt(region.is_hq_team.as_deref());
-    TerritoryRegionDef {
-        id: region.id.clone(),
-        name: region.name.clone(),
-        mins: Vec3::from_array(region.mins),
-        maxs: Vec3::from_array(region.maxs),
-        hq_team,
-        initial_owner: hq_team.unwrap_or(EntityTeam::Neutral),
-        capture_points: Vec::new(),
-        spawns: Vec::new(),
-    }
 }

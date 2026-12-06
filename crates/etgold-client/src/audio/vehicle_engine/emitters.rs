@@ -304,7 +304,6 @@ pub(super) fn sync_engine_emitters(
         mix.panning_threshold
     };
 
-    // Ensure idle (primary) loop emitter is alive.
     let idle_single_layer = entry.spec.move_path.is_none() || entry.handles.move_missing;
     if let Some(idle_ent) = entry.handles.idle {
         let gain = if idle_single_layer {
@@ -370,7 +369,6 @@ pub(super) fn sync_engine_emitters(
         }
     }
 
-    // Ensure move (load) loop emitter is alive when a paired move WAV exists.
     if let Some(move_path) = entry.spec.move_path.as_deref()
         && !entry.handles.move_missing
     {

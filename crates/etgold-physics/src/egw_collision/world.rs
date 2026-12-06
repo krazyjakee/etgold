@@ -10,13 +10,16 @@ use glam::Vec3;
 
 use portals::EgwPortalVolume;
 
-use super::brush::{EgwBrush, EgwClipModel, SphereMode};
+use super::brush::{EgwBrush, EgwClipModel};
 use super::grid::SpatialGrid2D;
 use super::heightfield::{EgwHeightfieldCollider, EgwHeightfieldData};
 use super::prefab::EgwBspPrefabCollider;
 use super::splat::EgwTileSplatLayers;
-use crate::clipmap::TraceResult;
-use crate::collision_world::{CollisionWorld, LinkedEntity, LinkedEntityIndex, MAX_AREA_PORTALS};
+use crate::clipmap::{SphereMode, TraceResult};
+use crate::collision_world::{
+    AreaPortalGraph, CollisionWorld, LinkedEntity, LinkedEntityIndex, MAX_AREA_PORTALS,
+    point_contents_world_and_linked_entities, trace_world_and_linked_entities,
+};
 use crate::pmove::PmoveWorld;
 
 /// Concrete ETGold World (`.egw`) [`CollisionWorld`] and [`PmoveWorld`] implementation.
@@ -34,9 +37,7 @@ pub struct EgwCollisionWorld {
     grid: SpatialGrid2D,
     models: Vec<EgwClipModel>,
     portal_areas: Vec<EgwPortalVolume>,
-    num_areas: usize,
-    area_portals: Vec<i32>,
-    area_flood_num: Vec<i32>,
+    portals: AreaPortalGraph,
     entity_string: String,
     entities: LinkedEntityIndex,
 }
@@ -54,9 +55,7 @@ impl EgwCollisionWorld {
             grid: SpatialGrid2D::default(),
             models: Vec::new(),
             portal_areas: Vec::new(),
-            num_areas: 0,
-            area_portals: Vec::new(),
-            area_flood_num: Vec::new(),
+            portals: AreaPortalGraph::empty(),
             entity_string: String::new(),
             entities: LinkedEntityIndex::new(),
         }
@@ -112,7 +111,7 @@ impl EgwCollisionWorld {
         }
         num_areas = num_areas.min(MAX_AREA_PORTALS);
 
-        let mut area_portals = vec![0_i32; num_areas * num_areas];
+        let mut portals = AreaPortalGraph::new(num_areas);
         let mut initial_pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
         for area in &manifest.portal_areas {
             let Ok(a1) = usize::try_from(area.area_id) else {
@@ -130,13 +129,13 @@ impl EgwCollisionWorld {
                 }
                 let pair = (a1.min(a2), a1.max(a2));
                 if initial_pairs.insert(pair) {
-                    area_portals[a1 * num_areas + a2] = 1;
-                    area_portals[a2 * num_areas + a1] = 1;
+                    portals.set_initial_open(a1, a2);
                 }
             }
         }
+        portals.flood_area_connections();
 
-        let mut world = Self {
+        Self {
             world_mins,
             world_maxs,
             brushes,
@@ -145,14 +144,10 @@ impl EgwCollisionWorld {
             grid,
             models,
             portal_areas,
-            num_areas,
-            area_portals,
-            area_flood_num: vec![0_i32; num_areas],
+            portals,
             entity_string: manifest.entity_string.clone(),
             entities: LinkedEntityIndex::new(),
-        };
-        world.flood_area_connections();
-        world
+        }
     }
 
     /// Attach or replace the per-cell dominant splat-layer grid on heightfield tile `tile_index`.
@@ -426,15 +421,15 @@ impl CollisionWorld for EgwCollisionWorld {
     }
 
     fn adjust_area_portal_state(&mut self, area1: i32, area2: i32, open: bool) {
-        self.adjust_area_portal_state_internal(area1, area2, open);
+        self.portals.adjust_area_portal_state(area1, area2, open);
     }
 
     fn areas_connected(&self, area1: i32, area2: i32) -> bool {
-        self.areas_connected_internal(area1, area2)
+        self.portals.areas_connected(area1, area2)
     }
 
     fn write_area_bits(&self, area: i32, out: &mut [u8]) -> usize {
-        self.write_area_bits_internal(area, out)
+        self.portals.write_area_bits(area, out)
     }
 
     fn link_entity(&mut self, entity: LinkedEntity) {
@@ -466,7 +461,9 @@ impl CollisionWorld for EgwCollisionWorld {
         content_mask: u32,
         capsule: bool,
     ) -> TraceResult {
-        self.trace_world_and_entities_internal(
+        trace_world_and_linked_entities(
+            self,
+            &self.entities,
             start,
             end,
             mins,
@@ -478,7 +475,7 @@ impl CollisionWorld for EgwCollisionWorld {
     }
 
     fn point_contents_world_and_entities(&self, point: Vec3, pass_entity_num: i32) -> u32 {
-        self.point_contents_world_and_entities_internal(point, pass_entity_num)
+        point_contents_world_and_linked_entities(self, &self.entities, point, pass_entity_num)
     }
 }
 

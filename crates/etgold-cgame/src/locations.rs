@@ -44,13 +44,45 @@ impl Default for MapCoords {
 }
 
 impl MapCoords {
-    /// `cg.mapcoordsValid`: both worldspawn keys must be present (`"x y"`, `sscanf("%f %f")`).
+    /// Rejects degenerate (zero-area) or non-finite coordinates.
+    #[must_use]
+    pub fn new(mins: Vec2, maxs: Vec2) -> Option<Self> {
+        (mins.is_finite()
+            && maxs.is_finite()
+            && (maxs.x - mins.x).abs() > 1e-3
+            && (maxs.y - mins.y).abs() > 1e-3)
+            .then_some(Self { mins, maxs })
+    }
+
+    /// `cg.mapcoordsValid`: both worldspawn keys must be present (`"x y"`, `sscanf("%f %f")`)
+    /// and span a non-degenerate area.
     #[must_use]
     pub fn from_worldspawn(mins: Option<&str>, maxs: Option<&str>) -> Option<Self> {
-        Some(Self {
-            mins: parse_vec2(mins?),
-            maxs: parse_vec2(maxs?),
-        })
+        Self::new(parse_vec2(mins?)?, parse_vec2(maxs?)?)
+    }
+
+    /// North-up square bounding box (20% margin) around `points`, for maps without mapcoords.
+    #[must_use]
+    pub fn from_points(points: impl IntoIterator<Item = Vec2>) -> Option<Self> {
+        let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
+        let mut any = false;
+        for p in points {
+            if !p.is_finite() {
+                continue;
+            }
+            lo = lo.min(p);
+            hi = hi.max(p);
+            any = true;
+        }
+        if !any {
+            return None;
+        }
+        let half = ((hi - lo).max_element() * 1.2).max(512.0) * 0.5;
+        let c = (lo + hi) * 0.5;
+        Self::new(
+            Vec2::new(c.x - half, c.y + half),
+            Vec2::new(c.x + half, c.y - half),
+        )
     }
 
     /// `cg.mapcoordsScale` (signed reciprocal extent).
@@ -58,12 +90,27 @@ impl MapCoords {
     pub fn scale(&self) -> Vec2 {
         Vec2::ONE / (self.maxs - self.mins)
     }
+
+    /// World XY → normalized map / texture coordinates (`0..1`, `v` down).
+    #[must_use]
+    pub fn world_to_norm(&self, p: Vec2) -> Vec2 {
+        (p - self.mins) * self.scale()
+    }
+
+    /// `BG_InitLocations` grid for these coordinates.
+    #[must_use]
+    pub fn location_grid(&self) -> LocationGrid {
+        LocationGrid::new(self)
+    }
 }
 
-/// `CG_SpawnVector2D` value parse; missing components are `0`.
-fn parse_vec2(s: &str) -> Vec2 {
-    let mut it = s.split_whitespace().map(atof);
-    Vec2::new(it.next().unwrap_or(0.0), it.next().unwrap_or(0.0))
+/// Parses `CG_SpawnVector2D` text (`"x y"`).
+#[must_use]
+pub fn parse_vec2(s: &str) -> Option<Vec2> {
+    let mut it = s
+        .split_whitespace()
+        .map(|t| t.parse::<f32>().ok().filter(|v| v.is_finite()));
+    Some(Vec2::new(it.next()??, it.next()??))
 }
 
 /// `BG_InitLocations` / `BG_GetLocationString` grid (`"B,3"` coordinates).
@@ -383,6 +430,26 @@ mod tests {
         assert_eq!(grid.cell(-4100.0, 4100.0), "A,0");
         assert_eq!(grid.cell(-2900.0, 2900.0), "B,1");
         assert_eq!(grid.cell(-9000.0, 9000.0), "A,0");
+        assert_eq!(coords.location_grid(), grid);
+    }
+
+    #[test]
+    fn map_coords_validation_projection_and_point_fallback() {
+        assert!(MapCoords::from_worldspawn(Some("0 0"), None).is_none());
+        assert!(MapCoords::from_worldspawn(Some("0 0"), Some("0 5")).is_none());
+        assert_eq!(parse_vec2("12.5 -3"), Some(Vec2::new(12.5, -3.0)));
+        assert_eq!(parse_vec2("12.5"), None);
+
+        let coords = MapCoords::from_worldspawn(Some("-4096 4096"), Some("4096 -4096")).unwrap();
+        assert_eq!(coords.world_to_norm(Vec2::new(-4096.0, 4096.0)), Vec2::ZERO);
+        assert_eq!(coords.world_to_norm(Vec2::new(4096.0, -4096.0)), Vec2::ONE);
+        assert_eq!(coords.world_to_norm(Vec2::ZERO), Vec2::splat(0.5));
+
+        assert!(MapCoords::from_points(std::iter::empty()).is_none());
+        let fit = MapCoords::from_points([Vec2::new(-100.0, 0.0), Vec2::new(100.0, 200.0)])
+            .expect("non-empty points produce square bounds");
+        let center = fit.world_to_norm(Vec2::new(0.0, 100.0));
+        assert!((center - Vec2::splat(0.5)).length() < 1e-5);
     }
 
     #[test]

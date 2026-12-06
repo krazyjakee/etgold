@@ -19,6 +19,8 @@ mod capsule;
 mod load;
 mod tree;
 
+pub(crate) use tree::{test_box_in_brush_planes, trace_through_brush_planes};
+
 /// Result of a swept box/ray trace matching id Tech 3 `trace_t`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct TraceResult {
@@ -236,7 +238,7 @@ impl TraceSphere {
 /// How `CM_Trace` sweeps the volume: plain box, default upright capsule, or an explicit
 /// (possibly rotated) sphere from `CM_TransformedBoxTrace`.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum SphereMode {
+pub(crate) enum SphereMode {
     Box,
     Capsule,
     Explicit(TraceSphere),
@@ -439,15 +441,9 @@ pub(super) fn next_clipmap_cache_id() -> u64 {
     NEXT_CLIPMAP_CACHE_ID.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Native Z-up BSP collision map built from an [`etgold_bsp::BspMap`].
-///
-/// A clip map built with [`ClipMap::from_egw`] instead answers every world query from an ETGold
-/// World ([`EgwCollisionWorld`] — the exact collision the Native server runs), so client
-/// prediction, camera and weapon traces work unchanged on `.egw` maps (#58).
-///
-/// All query methods take `&self` and are safe to share across threads.
-#[derive(Debug, Clone)]
-pub struct ClipMap {
+/// Static IBSP v47 collision data owned by [`ClipMapBackend::Ibsp`].
+#[derive(Debug, Clone, Default)]
+struct IbspClipData {
     planes: Vec<ClipPlane>,
     nodes: Vec<ClipNode>,
     leaves: Vec<ClipLeaf>,
@@ -457,104 +453,16 @@ pub struct ClipMap {
     brush_sides: Vec<ClipBrushSide>,
     patches: Vec<PatchCollide>,
     models: Vec<ClipModel>,
-    /// ETGold World backend; when set it answers all world / inline-model queries.
-    egw: Option<Arc<EgwCollisionWorld>>,
-    /// Monotonic identity token used to validate thread-local broadphase caches.
-    cache_id: u64,
 }
 
-impl ClipMap {
-    /// Construct an empty [`ClipMap`] containing no solid geometry.
-    #[must_use]
-    pub fn empty() -> Self {
-        Self {
-            planes: Vec::new(),
-            nodes: Vec::new(),
-            leaves: Vec::new(),
-            leaf_brushes: Vec::new(),
-            leaf_patches: Vec::new(),
-            brushes: Vec::new(),
-            brush_sides: Vec::new(),
-            patches: Vec::new(),
-            models: Vec::new(),
-            egw: None,
-            cache_id: next_clipmap_cache_id(),
-        }
-    }
-
+impl IbspClipData {
     #[inline]
-    pub(crate) const fn cache_id(&self) -> u64 {
-        self.cache_id
-    }
-
-    /// Clip map whose world and inline-model queries are answered by an ETGold World collision
-    /// model (`.egw` terrain heightfields, convex brushes and inline brush models).
-    #[must_use]
-    pub fn from_egw(world: Arc<EgwCollisionWorld>) -> Self {
-        Self {
-            egw: Some(world),
-            ..Self::empty()
-        }
-    }
-
-    /// The ETGold World backend of a clip map built with [`ClipMap::from_egw`].
-    #[must_use]
-    pub fn egw_world(&self) -> Option<&EgwCollisionWorld> {
-        self.egw.as_deref()
-    }
-
-    /// Build a [`ClipMap`] from a parsed IBSP v47 [`BspMap`], generating convex brush
-    /// structures, inline submodel leaves, and Bezier [`PatchCollide`] facets.
-    #[must_use]
-    pub fn from_bsp(bsp: &BspMap) -> Self {
-        Self::from_bsp_for_server(bsp, false)
-    }
-
-    /// Number of collision brushes stored in this clip map.
-    #[must_use]
-    pub fn brush_count(&self) -> usize {
-        self.brushes.len()
-    }
-
-    /// Number of collision Bezier patches stored in this clip map.
-    #[must_use]
-    pub fn patch_count(&self) -> usize {
-        self.patches.len()
-    }
-
-    /// Number of models stored in this clip map (`*0` worldspawn plus `*1`, `*2`, ... inline
-    /// brush submodels).
-    #[must_use]
-    pub fn num_models(&self) -> usize {
-        if let Some(egw) = &self.egw {
-            return egw.num_inline_models();
-        }
-        self.models.len()
-    }
-
-    /// Return the local-space AABB `(mins, maxs)` for `model_idx`, if present.
-    #[must_use]
-    pub fn model_bounds(&self, model_idx: usize) -> Option<(Vec3, Vec3)> {
-        if let Some(egw) = &self.egw {
-            return egw.inline_model_bounds(model_idx);
-        }
-        self.models.get(model_idx).map(|m| (m.mins, m.maxs))
-    }
-
-    /// Return the conservative world-space broadphase AABB status for `model_idx` placed at
-    /// `origin` with Euler angles `angles_deg`, using precomputed model bounds/radius with no
-    /// per-query `sqrt`.
-    #[inline]
-    #[must_use]
-    pub(crate) fn model_conservative_world_bounds(
+    fn model_conservative_world_bounds(
         &self,
         model_idx: usize,
         origin: Vec3,
         angles_deg: Vec3,
     ) -> ModelWorldBounds {
-        if let Some(egw) = &self.egw {
-            return egw.model_conservative_world_bounds(model_idx, origin, angles_deg);
-        }
         match self.models.get(model_idx) {
             Some(model)
                 if model_idx > 0 && model.leaf.num_brushes == 0 && model.leaf.num_patches == 0 =>
@@ -569,64 +477,6 @@ impl ClipMap {
             None if model_idx > 0 => ModelWorldBounds::Missing,
             None => ModelWorldBounds::Unbounded,
         }
-    }
-
-    /// Sweep an axial bounding box `[mins, maxs]` from `start` to `end` against `model_idx`
-    /// (`0` = worldspawn BSP tree, `1..` = inline brush submodels) filtering by `brush_mask`.
-    ///
-    /// Exact native Z-up port of id Tech 3 `CM_BoxTrace`.
-    #[must_use]
-    pub fn box_trace(
-        &self,
-        start: Vec3,
-        end: Vec3,
-        mins: Vec3,
-        maxs: Vec3,
-        model_idx: usize,
-        brush_mask: u32,
-    ) -> TraceResult {
-        if let Some(egw) = &self.egw {
-            return egw.box_trace(start, end, mins, maxs, model_idx, brush_mask);
-        }
-        self.trace_internal(
-            start,
-            end,
-            mins,
-            maxs,
-            model_idx,
-            brush_mask,
-            SphereMode::Box,
-        )
-    }
-
-    /// Sweep the capsule fitted to `[mins, maxs]` from `start` to `end` against `model_idx`
-    /// (`0` = worldspawn BSP tree, `1..` = inline brush submodels) filtering by `brush_mask`.
-    ///
-    /// Exact native Z-up port of ET `CM_BoxTrace(..., capsule = qtrue)` (`trap_CM_CapsuleTrace`):
-    /// the box is symmetrized around its centre and replaced by an upright capsule with
-    /// `radius = min(halfwidth, halfheight)` and sphere centres at `±(halfheight - radius)`.
-    #[must_use]
-    pub fn capsule_trace(
-        &self,
-        start: Vec3,
-        end: Vec3,
-        mins: Vec3,
-        maxs: Vec3,
-        model_idx: usize,
-        brush_mask: u32,
-    ) -> TraceResult {
-        if let Some(egw) = &self.egw {
-            return egw.capsule_trace(start, end, mins, maxs, model_idx, brush_mask);
-        }
-        self.trace_internal(
-            start,
-            end,
-            mins,
-            maxs,
-            model_idx,
-            brush_mask,
-            SphereMode::Capsule,
-        )
     }
 
     /// Shared `CM_Trace` body for box, capsule and explicit-sphere (transformed) traces.
@@ -723,6 +573,210 @@ impl ClipMap {
         trace
     }
 
+    fn point_contents(&self, point: Vec3, model_idx: usize) -> u32 {
+        if model_idx > 0 {
+            let Some(model) = self.models.get(model_idx) else {
+                return 0;
+            };
+            return self.leaf_point_contents(&model.leaf, point);
+        }
+
+        if let Some(leaf_idx) = self.find_leaf(point)
+            && let Some(leaf) = self.leaves.get(leaf_idx)
+        {
+            return self.leaf_point_contents(leaf, point);
+        }
+
+        if let Some(model0) = self.models.first() {
+            return self.leaf_point_contents(&model0.leaf, point);
+        }
+
+        0
+    }
+}
+
+/// Internal collision backend for [`ClipMap`].
+#[derive(Debug, Clone)]
+enum ClipMapBackend {
+    Ibsp(Box<IbspClipData>),
+    Egw(Arc<EgwCollisionWorld>),
+}
+
+/// Native Z-up BSP collision map built from an [`etgold_bsp::BspMap`].
+///
+/// A clip map built with [`ClipMap::from_egw`] instead answers every world query from an ETGold
+/// World ([`EgwCollisionWorld`] — the exact collision the Native server runs), so client
+/// prediction, camera and weapon traces work unchanged on `.egw` maps.
+///
+/// All query methods take `&self` and are safe to share across threads.
+#[derive(Debug, Clone)]
+pub struct ClipMap {
+    backend: ClipMapBackend,
+    /// Monotonic identity token used to validate thread-local broadphase caches.
+    cache_id: u64,
+}
+
+impl ClipMap {
+    /// Construct an empty [`ClipMap`] containing no solid geometry.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            backend: ClipMapBackend::Ibsp(Box::default()),
+            cache_id: next_clipmap_cache_id(),
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn cache_id(&self) -> u64 {
+        self.cache_id
+    }
+
+    /// Clip map whose world and inline-model queries are answered by an ETGold World collision
+    /// model (`.egw` terrain heightfields, convex brushes and inline brush models).
+    #[must_use]
+    pub fn from_egw(world: Arc<EgwCollisionWorld>) -> Self {
+        Self {
+            backend: ClipMapBackend::Egw(world),
+            cache_id: next_clipmap_cache_id(),
+        }
+    }
+
+    /// The ETGold World backend of a clip map built with [`ClipMap::from_egw`].
+    #[must_use]
+    pub fn egw_world(&self) -> Option<&EgwCollisionWorld> {
+        match &self.backend {
+            ClipMapBackend::Egw(world) => Some(world.as_ref()),
+            ClipMapBackend::Ibsp(_) => None,
+        }
+    }
+
+    /// Build a [`ClipMap`] from a parsed IBSP v47 [`BspMap`], generating convex brush
+    /// structures, inline submodel leaves, and Bezier [`PatchCollide`] facets.
+    #[must_use]
+    pub fn from_bsp(bsp: &BspMap) -> Self {
+        Self::from_bsp_for_server(bsp, false)
+    }
+
+    /// Number of collision brushes stored in this clip map.
+    #[must_use]
+    pub fn brush_count(&self) -> usize {
+        match &self.backend {
+            ClipMapBackend::Ibsp(ibsp) => ibsp.brushes.len(),
+            ClipMapBackend::Egw(_) => 0,
+        }
+    }
+
+    /// Number of collision Bezier patches stored in this clip map.
+    #[must_use]
+    pub fn patch_count(&self) -> usize {
+        match &self.backend {
+            ClipMapBackend::Ibsp(ibsp) => ibsp.patches.len(),
+            ClipMapBackend::Egw(_) => 0,
+        }
+    }
+
+    /// Number of models stored in this clip map (`*0` worldspawn plus `*1`, `*2`, ... inline
+    /// brush submodels).
+    #[must_use]
+    pub fn num_models(&self) -> usize {
+        match &self.backend {
+            ClipMapBackend::Egw(egw) => egw.num_inline_models(),
+            ClipMapBackend::Ibsp(ibsp) => ibsp.models.len(),
+        }
+    }
+
+    /// Return the local-space AABB `(mins, maxs)` for `model_idx`, if present.
+    #[must_use]
+    pub fn model_bounds(&self, model_idx: usize) -> Option<(Vec3, Vec3)> {
+        match &self.backend {
+            ClipMapBackend::Egw(egw) => egw.inline_model_bounds(model_idx),
+            ClipMapBackend::Ibsp(ibsp) => ibsp.models.get(model_idx).map(|m| (m.mins, m.maxs)),
+        }
+    }
+
+    /// Return the conservative world-space broadphase AABB status for `model_idx` placed at
+    /// `origin` with Euler angles `angles_deg`, using precomputed model bounds/radius with no
+    /// per-query `sqrt`.
+    #[inline]
+    #[must_use]
+    pub(crate) fn model_conservative_world_bounds(
+        &self,
+        model_idx: usize,
+        origin: Vec3,
+        angles_deg: Vec3,
+    ) -> ModelWorldBounds {
+        match &self.backend {
+            ClipMapBackend::Egw(egw) => {
+                egw.model_conservative_world_bounds(model_idx, origin, angles_deg)
+            }
+            ClipMapBackend::Ibsp(ibsp) => {
+                ibsp.model_conservative_world_bounds(model_idx, origin, angles_deg)
+            }
+        }
+    }
+
+    /// Sweep an axial bounding box `[mins, maxs]` from `start` to `end` against `model_idx`
+    /// (`0` = worldspawn BSP tree, `1..` = inline brush submodels) filtering by `brush_mask`.
+    ///
+    /// Exact native Z-up port of id Tech 3 `CM_BoxTrace`.
+    #[must_use]
+    pub fn box_trace(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        model_idx: usize,
+        brush_mask: u32,
+    ) -> TraceResult {
+        match &self.backend {
+            ClipMapBackend::Egw(egw) => {
+                egw.box_trace(start, end, mins, maxs, model_idx, brush_mask)
+            }
+            ClipMapBackend::Ibsp(ibsp) => ibsp.trace_internal(
+                start,
+                end,
+                mins,
+                maxs,
+                model_idx,
+                brush_mask,
+                SphereMode::Box,
+            ),
+        }
+    }
+
+    /// Sweep the capsule fitted to `[mins, maxs]` from `start` to `end` against `model_idx`
+    /// (`0` = worldspawn BSP tree, `1..` = inline brush submodels) filtering by `brush_mask`.
+    ///
+    /// Exact native Z-up port of ET `CM_BoxTrace(..., capsule = qtrue)` (`trap_CM_CapsuleTrace`):
+    /// the box is symmetrized around its centre and replaced by an upright capsule with
+    /// `radius = min(halfwidth, halfheight)` and sphere centres at `±(halfheight - radius)`.
+    #[must_use]
+    pub fn capsule_trace(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        model_idx: usize,
+        brush_mask: u32,
+    ) -> TraceResult {
+        match &self.backend {
+            ClipMapBackend::Egw(egw) => {
+                egw.capsule_trace(start, end, mins, maxs, model_idx, brush_mask)
+            }
+            ClipMapBackend::Ibsp(ibsp) => ibsp.trace_internal(
+                start,
+                end,
+                mins,
+                maxs,
+                model_idx,
+                brush_mask,
+                SphereMode::Capsule,
+            ),
+        }
+    }
+
     /// Sweep an axial bounding box `[mins, maxs]` against a translated and rotated inline brush
     /// model (`*1`, `*2`, ...).
     ///
@@ -808,8 +862,8 @@ impl ClipMap {
         if brush_mask == 0 {
             return TraceResult::clear(end);
         }
-        if let Some(egw) = &self.egw {
-            return egw.transformed_trace_with_broadphase(
+        match &self.backend {
+            ClipMapBackend::Egw(egw) => egw.transformed_trace_with_broadphase(
                 start,
                 end,
                 mins,
@@ -820,27 +874,134 @@ impl ClipMap {
                 angles_deg,
                 capsule,
                 check_broadphase,
-            );
-        }
-
-        // Shift into symmetric box space around the model's world origin.
-        let offset = (mins + maxs) * 0.5;
-        let sym_mins = mins - offset;
-        let sym_maxs = maxs - offset;
-
-        let rotated = angles_deg != Vec3::ZERO;
-
-        // Conservative world-space AABB broadphase check before computing rotation basis & trace.
-        if check_broadphase && model_idx > 0 {
-            let Some(model) = self.models.get(model_idx) else {
-                return TraceResult::clear(end);
-            };
-            if model.leaf.num_brushes == 0 && model.leaf.num_patches == 0 {
-                return TraceResult::clear(end);
+            ),
+            ClipMapBackend::Ibsp(ibsp) => {
+                let model_bounds = (check_broadphase && model_idx > 0)
+                    .then(|| ibsp.model_conservative_world_bounds(model_idx, origin, angles_deg));
+                transformed_trace_common(
+                    start,
+                    end,
+                    mins,
+                    maxs,
+                    origin,
+                    angles_deg,
+                    capsule,
+                    model_bounds,
+                    |start_l, end_l, sym_mins, sym_maxs, sphere_mode| {
+                        ibsp.trace_internal(
+                            start_l,
+                            end_l,
+                            sym_mins,
+                            sym_maxs,
+                            model_idx,
+                            brush_mask,
+                            sphere_mode,
+                        )
+                    },
+                )
             }
-            if model.bounds_valid {
-                let (model_wmins, model_wmaxs) =
-                    model.conservative_world_bounds(origin, angles_deg);
+        }
+    }
+
+    /// Return the combined `CONTENTS_*` flags at `point` inside `model_idx`.
+    ///
+    /// Exact native Z-up port of id Tech 3 `CM_PointContents`.
+    #[must_use]
+    pub fn point_contents(&self, point: Vec3, model_idx: usize) -> u32 {
+        match &self.backend {
+            ClipMapBackend::Egw(egw) => egw.point_contents(point, model_idx),
+            ClipMapBackend::Ibsp(ibsp) => ibsp.point_contents(point, model_idx),
+        }
+    }
+
+    /// Return the combined `CONTENTS_*` flags at `point` inside a translated & rotated model
+    /// (`*0` worldspawn or `*1`, `*2`, ... inline brush submodel).
+    ///
+    /// Exact native Z-up port of id Tech 3 `CM_TransformedPointContents`.
+    #[must_use]
+    pub fn transformed_point_contents(
+        &self,
+        point: Vec3,
+        model_idx: usize,
+        origin: Vec3,
+        angles_deg: Vec3,
+    ) -> u32 {
+        match &self.backend {
+            ClipMapBackend::Egw(egw) => {
+                egw.transformed_point_contents(point, model_idx, origin, angles_deg)
+            }
+            ClipMapBackend::Ibsp(ibsp) => {
+                if model_idx > 0
+                    && ibsp
+                        .models
+                        .get(model_idx)
+                        .is_none_or(|m| m.leaf.num_brushes == 0)
+                {
+                    return 0;
+                }
+                self.transformed_point_contents_unchecked_bounds(
+                    point, model_idx, origin, angles_deg,
+                )
+            }
+        }
+    }
+
+    /// Combined `CONTENTS_*` flags at `point` inside a translated & rotated inline model, for
+    /// callers that have already tested the model's conservative world-space AABB broadphase.
+    #[inline]
+    #[must_use]
+    pub(crate) fn transformed_point_contents_unchecked_bounds(
+        &self,
+        point: Vec3,
+        model_idx: usize,
+        origin: Vec3,
+        angles_deg: Vec3,
+    ) -> u32 {
+        match &self.backend {
+            ClipMapBackend::Egw(egw) => egw
+                .transformed_point_contents_unchecked_bounds(point, model_idx, origin, angles_deg),
+            ClipMapBackend::Ibsp(ibsp) => {
+                let rel = point - origin;
+                let local = if angles_deg != Vec3::ZERO {
+                    let (fwd, right, up) = angle_vectors(angles_deg);
+                    let left = -right;
+                    Vec3::new(rel.dot(fwd), rel.dot(left), rel.dot(up))
+                } else {
+                    rel
+                };
+                ibsp.point_contents(local, model_idx)
+            }
+        }
+    }
+}
+
+/// Shared `CM_TransformedBoxTrace` / `CM_TransformedCapsuleTrace` coordinate transform,
+/// conservative broadphase culling, and hit-plane un-rotation used by both [`ClipMap`] (IBSP)
+/// and [`EgwCollisionWorld`].
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub(crate) fn transformed_trace_common(
+    start: Vec3,
+    end: Vec3,
+    mins: Vec3,
+    maxs: Vec3,
+    origin: Vec3,
+    angles_deg: Vec3,
+    capsule: bool,
+    model_bounds: Option<ModelWorldBounds>,
+    local_trace: impl FnOnce(Vec3, Vec3, Vec3, Vec3, SphereMode) -> TraceResult,
+) -> TraceResult {
+    // Shift into symmetric box space around the model's world origin.
+    let offset = (mins + maxs) * 0.5;
+    let sym_mins = mins - offset;
+    let sym_maxs = maxs - offset;
+    let rotated = angles_deg != Vec3::ZERO;
+
+    // Conservative world-space AABB broadphase check before computing rotation basis & trace.
+    if let Some(bounds) = model_bounds {
+        match bounds {
+            ModelWorldBounds::Missing => return TraceResult::clear(end),
+            ModelWorldBounds::Bounds(model_wmins, model_wmaxs) => {
                 let start_c = start + offset;
                 let end_c = end + offset;
                 let pad = Vec3::splat(1.0 + RADIUS_EPSILON);
@@ -866,153 +1027,65 @@ impl ClipMap {
                     return TraceResult::clear(end);
                 }
             }
+            ModelWorldBounds::Unbounded => {}
         }
+    }
 
-        let rel_start = start + offset - origin;
-        let rel_end = end + offset - origin;
+    let rel_start = start + offset - origin;
+    let rel_end = end + offset - origin;
 
-        let (forward, left, up) = if rotated {
-            let (fwd, right, up) = angle_vectors(angles_deg);
-            (fwd, -right, up)
+    let (forward, left, up) = if rotated {
+        let (fwd, right, up) = angle_vectors(angles_deg);
+        (fwd, -right, up)
+    } else {
+        (Vec3::X, Vec3::Y, Vec3::Z)
+    };
+
+    let (start_l, end_l) = if rotated {
+        (
+            Vec3::new(
+                rel_start.dot(forward),
+                rel_start.dot(left),
+                rel_start.dot(up),
+            ),
+            Vec3::new(rel_end.dot(forward), rel_end.dot(left), rel_end.dot(up)),
+        )
+    } else {
+        (rel_start, rel_end)
+    };
+
+    let sphere_mode = if capsule {
+        // `sphere.radius = min(halfwidth, halfheight)`, `t = halfheight - radius`; the
+        // offset is rotated with `CreateRotationMatrix` rows (forward, left, up):
+        // `offset = (matrix[0][2] * t, -matrix[1][2] * t, matrix[2][2] * t)`.
+        let mut sphere = TraceSphere::from_symmetric_size(sym_maxs);
+        let t = sphere.half_height - sphere.radius;
+        sphere.offset = if rotated {
+            Vec3::new(forward.z * t, -left.z * t, up.z * t)
         } else {
-            (Vec3::X, Vec3::Y, Vec3::Z)
+            Vec3::new(0.0, 0.0, t)
         };
+        SphereMode::Explicit(sphere)
+    } else {
+        SphereMode::Box
+    };
 
-        let (start_l, end_l) = if rotated {
-            (
-                Vec3::new(
-                    rel_start.dot(forward),
-                    rel_start.dot(left),
-                    rel_start.dot(up),
-                ),
-                Vec3::new(rel_end.dot(forward), rel_end.dot(left), rel_end.dot(up)),
-            )
-        } else {
-            (rel_start, rel_end)
-        };
+    let mut trace = local_trace(start_l, end_l, sym_mins, sym_maxs, sphere_mode);
 
-        let sphere_mode = if capsule {
-            // `sphere.radius = min(halfwidth, halfheight)`, `t = halfheight - radius`; the
-            // offset is rotated with `CreateRotationMatrix` rows (forward, left, up):
-            // `offset = (matrix[0][2] * t, -matrix[1][2] * t, matrix[2][2] * t)`.
-            let mut sphere = TraceSphere::from_symmetric_size(sym_maxs);
-            let t = sphere.half_height - sphere.radius;
-            sphere.offset = if rotated {
-                Vec3::new(forward.z * t, -left.z * t, up.z * t)
-            } else {
-                Vec3::new(0.0, 0.0, t)
-            };
-            SphereMode::Explicit(sphere)
-        } else {
-            SphereMode::Box
-        };
-
-        let mut trace = self.trace_internal(
-            start_l,
-            end_l,
-            sym_mins,
-            sym_maxs,
-            model_idx,
-            brush_mask,
-            sphere_mode,
-        );
-
-        if trace.fraction == 1.0 {
-            trace.end_pos = end;
-        } else {
-            trace.end_pos = start + (end - start) * trace.fraction;
-            if trace.plane_normal.length_squared() > 0.0 {
-                if rotated {
-                    let n = trace.plane_normal;
-                    trace.plane_normal =
-                        (forward * n.x + left * n.y + up * n.z).normalize_or_zero();
-                }
-                trace.plane_dist += trace.plane_normal.dot(origin);
+    if trace.fraction == 1.0 {
+        trace.end_pos = end;
+    } else {
+        trace.end_pos = start + (end - start) * trace.fraction;
+        if trace.plane_normal.length_squared() > 0.0 {
+            if rotated {
+                let n = trace.plane_normal;
+                trace.plane_normal = (forward * n.x + left * n.y + up * n.z).normalize_or_zero();
             }
+            trace.plane_dist += trace.plane_normal.dot(origin);
         }
-
-        trace
     }
 
-    /// Return the combined `CONTENTS_*` flags at `point` inside `model_idx`.
-    ///
-    /// Exact native Z-up port of id Tech 3 `CM_PointContents`.
-    #[must_use]
-    pub fn point_contents(&self, point: Vec3, model_idx: usize) -> u32 {
-        if let Some(egw) = &self.egw {
-            return egw.point_contents(point, model_idx);
-        }
-        if model_idx > 0 {
-            let Some(model) = self.models.get(model_idx) else {
-                return 0;
-            };
-            return self.leaf_point_contents(&model.leaf, point);
-        }
-
-        if let Some(leaf_idx) = self.find_leaf(point)
-            && let Some(leaf) = self.leaves.get(leaf_idx)
-        {
-            return self.leaf_point_contents(leaf, point);
-        }
-
-        if let Some(model0) = self.models.first() {
-            return self.leaf_point_contents(&model0.leaf, point);
-        }
-
-        0
-    }
-
-    /// Return the combined `CONTENTS_*` flags at `point` inside a translated & rotated model
-    /// (`*0` worldspawn or `*1`, `*2`, ... inline brush submodel).
-    ///
-    /// Exact native Z-up port of id Tech 3 `CM_TransformedPointContents`.
-    #[must_use]
-    pub fn transformed_point_contents(
-        &self,
-        point: Vec3,
-        model_idx: usize,
-        origin: Vec3,
-        angles_deg: Vec3,
-    ) -> u32 {
-        if let Some(egw) = &self.egw {
-            return egw.transformed_point_contents(point, model_idx, origin, angles_deg);
-        }
-        if model_idx > 0
-            && self
-                .models
-                .get(model_idx)
-                .is_none_or(|m| m.leaf.num_brushes == 0)
-        {
-            return 0;
-        }
-        self.transformed_point_contents_unchecked_bounds(point, model_idx, origin, angles_deg)
-    }
-
-    /// Combined `CONTENTS_*` flags at `point` inside a translated & rotated inline model, for
-    /// callers that have already tested the model's conservative world-space AABB broadphase.
-    #[inline]
-    #[must_use]
-    pub(crate) fn transformed_point_contents_unchecked_bounds(
-        &self,
-        point: Vec3,
-        model_idx: usize,
-        origin: Vec3,
-        angles_deg: Vec3,
-    ) -> u32 {
-        if let Some(egw) = &self.egw {
-            return egw
-                .transformed_point_contents_unchecked_bounds(point, model_idx, origin, angles_deg);
-        }
-        let rel = point - origin;
-        let local = if angles_deg != Vec3::ZERO {
-            let (fwd, right, up) = angle_vectors(angles_deg);
-            let left = -right;
-            Vec3::new(rel.dot(fwd), rel.dot(left), rel.dot(up))
-        } else {
-            rel
-        };
-        self.point_contents(local, model_idx)
-    }
+    trace
 }
 
 /// `cl_optimizedPatchServer` (ET:Legacy `CL_SystemInfoChanged`): a client assumes the

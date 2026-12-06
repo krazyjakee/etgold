@@ -63,9 +63,7 @@ impl TerritoryStrategicDirector {
                     .is_some_and(|r| r.hq_team == Some(entity_team));
                 defend_sectors.push(SectorPriority {
                     region_index: cluster.region_index,
-                    is_attack: false,
                     score: if is_hq { 95.0 } else { 60.0 } + cluster.enemy_count as f32 * 8.0,
-                    supply_dependents: 0,
                     reconnects_supply: false,
                 });
             }

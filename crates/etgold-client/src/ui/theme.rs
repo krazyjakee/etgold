@@ -1,6 +1,8 @@
 //! Authentic Wolfenstein: Enemy Territory tactical color palette and Quake color converters.
 
-use bevy::prelude::Color;
+use bevy::prelude::{
+    Alpha, Children, Color, Entity, Query, TextColor, TextShadow, TextSpan, Without,
+};
 use bevy_egui::egui;
 use etgold_cvar::{EtColor, parse_color_spans};
 
@@ -899,6 +901,80 @@ pub fn monospace_quake_colored(ui: &mut egui::Ui, text: &str, size: f32) -> egui
         egui_colors::TEXT_PARCHMENT,
     );
     ui.label(job)
+}
+
+/// Updates existing Quake-colored `bevy_ui` text lines and spans in place, returning `false`
+/// when the line or span structure changed so the caller can fall back to despawn + respawn.
+#[allow(clippy::type_complexity)]
+pub(super) fn try_update_quake_lines_in_place<F: bevy::ecs::query::QueryFilter>(
+    root: Entity,
+    text: &str,
+    alpha: f32,
+    children_q: &Query<&Children>,
+    mut line_styles_q: Option<&mut Query<(&mut TextColor, &mut TextShadow), Without<TextSpan>>>,
+    spans_q: &mut Query<(&mut TextSpan, &mut TextColor), F>,
+) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let Ok(line_children) = children_q.get(root) else {
+        return false;
+    };
+    let line_entities: &[Entity] = line_children;
+    if text.split('\n').count() != line_entities.len() {
+        return false;
+    }
+    let a = alpha.clamp(0.0, 1.0);
+    let line_color = TEXT_PARCHMENT.with_alpha(a);
+    let shadow_color = Color::srgba(0.0, 0.0, 0.0, 0.8 * a);
+    // Single pass: each line's colour spans are parsed once. On a structure mismatch the caller
+    // respawns every line, so spans already updated here are simply replaced.
+    for (line, &line_ent) in text.split('\n').zip(line_entities) {
+        let Ok(span_children) = children_q.get(line_ent) else {
+            return false;
+        };
+        let span_entities: &[Entity] = span_children;
+        let parsed = parse_color_spans(line);
+        if span_entities.len() != parsed.len()
+            || line_styles_q
+                .as_deref()
+                .is_some_and(|q| !q.contains(line_ent))
+            || !span_entities.iter().all(|e| spans_q.contains(*e))
+        {
+            return false;
+        }
+        if let Some(styles) = line_styles_q.as_deref_mut()
+            && let Ok((mut root_color, mut shadow)) = styles.get_mut(line_ent)
+        {
+            if root_color.0 != line_color {
+                root_color.0 = line_color;
+            }
+            if shadow.color != shadow_color {
+                shadow.color = shadow_color;
+            }
+        }
+        for (&span_ent, span) in span_entities.iter().zip(parsed) {
+            if let Ok((mut text_span, mut text_color)) = spans_q.get_mut(span_ent) {
+                if text_span.0 != span.text {
+                    text_span.0 = span.text;
+                }
+                let base = if span.color == EtColor::WHITE {
+                    TEXT_PARCHMENT
+                } else {
+                    et_color_to_bevy(span.color)
+                };
+                let color = if a < 1.0 {
+                    base.with_alpha(base.alpha() * a)
+                } else {
+                    base
+                };
+                if text_color.0 != color {
+                    text_color.0 = color;
+                }
+            }
+        }
+    }
+    true
 }
 
 #[cfg(test)]

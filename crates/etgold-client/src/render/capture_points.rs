@@ -77,12 +77,7 @@ pub const PERIMETER_STAKE_COUNT: usize = 8;
 
 /// Root marker for a spawned 3D capture-point flagpole & perimeter stake group.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CapturePointFlagRoot {
-    /// Parent territory region index.
-    pub region_index: usize,
-    /// Capture point index within the region.
-    pub point_index: usize,
-}
+pub struct CapturePointFlagRoot;
 
 /// Marker for the animated cloth banner child entity on a capture-point flagpole.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -699,10 +694,7 @@ pub fn sync_capture_point_flags_system(
         let display = FlagDisplayState::new(banner_team, pct);
         let root = commands
             .spawn((
-                CapturePointFlagRoot {
-                    region_index: pt.region_index,
-                    point_index: pt.point_index,
-                },
+                CapturePointFlagRoot,
                 Transform::from_translation(world_pos),
                 Visibility::Inherited,
             ))

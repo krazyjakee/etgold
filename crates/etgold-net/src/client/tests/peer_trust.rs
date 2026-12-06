@@ -1,6 +1,6 @@
 use crate::netchan::NetSource;
-use crate::oob::build_oob_print;
-use crate::protocol::SvcOp;
+use crate::oob::{OobPacket, build_oob_print};
+use crate::protocol::{ProtocolProfile, SvcOp};
 
 use super::super::*;
 use super::{

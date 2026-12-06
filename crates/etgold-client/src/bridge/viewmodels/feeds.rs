@@ -2,7 +2,7 @@
 
 use etgold_cgame::{
     CGameHitEvent, CGameOutput, CGameState, HitEventKind, HudAlertChannel, LocationGrid,
-    MeansOfDeath, PopupIcon, Team as CgTeam, rank_title,
+    MeansOfDeath, PopupIcon, SKILL_NAMES, Team as CgTeam, rank_title,
 };
 use etgold_net::{PlayerState, Snapshot};
 
@@ -232,17 +232,6 @@ pub fn apply_cgame_hud_feeds(
     hud.feedback.xp_gains.extend(out.xp_gains.iter().cloned());
     result
 }
-
-/// Skill names (`skillTable[].skillNames`).
-const SKILL_NAMES: [&str; 7] = [
-    "Battle Sense",
-    "Engineering",
-    "First Aid",
-    "Signals",
-    "Light Weapons",
-    "Heavy Weapons",
-    "Covert Ops",
-];
 
 /// `cgs.media.skillPics[]`.
 const SKILL_ICONS: [&str; 7] = [

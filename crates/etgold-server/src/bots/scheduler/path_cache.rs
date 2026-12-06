@@ -30,7 +30,6 @@ pub struct SectorPathCache {
     entries: HashMap<SectorPathKey, NavPath>,
     order: VecDeque<SectorPathKey>,
     hits: u64,
-    misses: u64,
 }
 
 impl Default for SectorPathCache {
@@ -55,7 +54,6 @@ impl SectorPathCache {
             entries: HashMap::new(),
             order: VecDeque::new(),
             hits: 0,
-            misses: 0,
         }
     }
 
@@ -96,13 +94,6 @@ impl SectorPathCache {
         self.hits
     }
 
-    /// Cumulative cache miss count.
-    #[inline]
-    #[must_use]
-    pub const fn misses(&self) -> u64 {
-        self.misses
-    }
-
     /// Look up a reusable path between `start`'s and `goal`'s sectors for `nav_generation`.
     ///
     /// Returns `None` when start and goal lie in the same local sector (so fine local A* runs),
@@ -122,7 +113,6 @@ impl SectorPathCache {
         let start_sector = self.sector_of(start);
         let goal_sector = self.sector_of(goal);
         if start_sector == goal_sector {
-            self.misses += 1;
             return None;
         }
         let key = SectorPathKey {
@@ -142,7 +132,6 @@ impl SectorPathCache {
             }
             Some(adapted)
         } else {
-            self.misses += 1;
             None
         }
     }
