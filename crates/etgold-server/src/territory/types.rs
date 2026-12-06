@@ -494,8 +494,6 @@ pub struct SquadRallyPoint {
     pub yaw_deg: f32,
     /// Optional region containing this rally point.
     pub region_idx: Option<usize>,
-    /// Server timestamp (ms) when placed.
-    pub placed_at_ms: i32,
     /// Server timestamp (ms) when this rally expires automatically.
     pub expires_at_ms: i32,
     /// Remaining squad respawns available before depletion.

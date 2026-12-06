@@ -151,8 +151,6 @@ pub struct BotLocomotionObservation {
     pub sprint_time_ms: i32,
     /// `true` when attached to a `SURF_LADDER` volume (`PmFlags::LADDER`).
     pub on_ladder: bool,
-    /// `true` when currently crouched.
-    pub is_crouched: bool,
     /// `true` when currently prone.
     pub is_prone: bool,
     /// Currently equipped W:ET weapon ID (`WP_*`).
@@ -185,7 +183,6 @@ impl Default for BotLocomotionObservation {
             air_left_ms: HOLDBREATHTIME,
             sprint_time_ms: MAX_SPRINT_TIME,
             on_ladder: false,
-            is_crouched: false,
             is_prone: false,
             weapon: 3, // WP_MP40
             ammo_in_clip: 32,

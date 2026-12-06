@@ -65,9 +65,8 @@ pub use bots::{
 };
 pub use challenge::{CHALLENGE_MIN_INTERVAL, CHALLENGE_TTL, ChallengeTable, MAX_CHALLENGES};
 pub use client::{
-    ClientSlotState, DEFAULT_CLIENT_RATE_BPS, GAMESTATE_RESEND_MIN_INTERVAL,
-    MAX_UNBOUNDED_CLIENT_RATE_BPS, MIN_CLIENT_RATE_BPS, ServerClient, detect_client_profile,
-    parse_client_rate,
+    ClientSlotState, DEFAULT_CLIENT_RATE_BPS, MAX_UNBOUNDED_CLIENT_RATE_BPS, MIN_CLIENT_RATE_BPS,
+    ServerClient, detect_client_profile, parse_client_rate,
 };
 pub use config::{
     CLASSIC_MAX_CLIENTS, CLASSIC_MAX_GAMETYPE, CLASSIC_MAX_GENTITIES, DEFAULT_DEDICATED,
@@ -83,7 +82,7 @@ pub use fingerprint::{
     FingerprintMatcher, FingerprintStore, HandshakeSignal, IdentityHints, InputSignatureEstimator,
     InputSignatureSignal, MIN_CLOCK_SKEW_SAMPLES, MIN_INPUT_SIGNATURE_SAMPLES, MatchBreakdown,
     MatchConfidence, NetworkSignal, PRIVACY_DISCLOSURE_NOTICE, PlayerFingerprint, SECS_PER_DAY,
-    SharedBanEntry, SubnetPrefix, hmac_sha256_hex, ipv4_subnet, ipv6_subnet,
+    SharedBanEntry, SubnetPrefix, hmac_sha256_hex,
 };
 pub use game_abi::{
     BuiltinClassicGameHost, COrientation, CPlane, CQTime, CTrace, ET_LEGACY_SERVER_VERSION_INT,
@@ -132,7 +131,7 @@ pub use territory::{
     RegionCaptureRule, RegionSpawnPoint, SpawnOption, SpawnOptionKind, SquadRallyPoint,
     TERRITORY_WIRE_VERSION, TerritoryConfig, TerritoryEngine, TerritoryError, TerritoryEvent,
     TerritoryMode, TerritoryRegionDef, TerritoryRegionState, TerritoryWireMeta, WinReason,
-    parse_territory_meta_wire, region_def_from_egw, team_from_wire, team_to_wire,
+    parse_territory_meta_wire, team_from_wire,
 };
 pub use timing::{
     ClientTimingGuard, CommandTimingVerdict, MAX_ANTILAG_REWIND_MS, MAX_COMMANDS_PER_SECOND,

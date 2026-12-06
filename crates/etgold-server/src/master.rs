@@ -166,12 +166,6 @@ impl MasterManager {
         mgr
     }
 
-    /// Current `dedicated` cvar mode (`2` = internet master heartbeats enabled).
-    #[must_use]
-    pub const fn dedicated(&self) -> u8 {
-        self.dedicated
-    }
-
     /// Update the `dedicated` cvar mode (`2` enables master heartbeats; `0`/`1` suppress them).
     pub fn set_dedicated(&mut self, dedicated: u8) {
         self.dedicated = dedicated;

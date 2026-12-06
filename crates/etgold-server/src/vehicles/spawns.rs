@@ -10,7 +10,6 @@ use glam::Vec3;
 use super::defs::legacy_vehicle_type_for_spec;
 use crate::interest::EntityTeam;
 use crate::objectives::{MapObjectives, parse_objective_id_list};
-use crate::world::tokenize_entity_string;
 
 /// Vehicle definition a `vehicle_spawn` pad spawns for each owning team (#172).
 ///
@@ -440,37 +439,7 @@ pub fn parse_player_spawns(entity_string: &str) -> Vec<PlayerSpawnDef> {
     out
 }
 
-pub(in crate::vehicles) fn parse_entity_blocks(
-    entity_string: &str,
-) -> Vec<HashMap<String, String>> {
-    let tokens = tokenize_entity_string(entity_string);
-    let mut blocks = Vec::new();
-    let mut i = 0usize;
-    while i < tokens.len() {
-        if tokens[i] != "{" {
-            i += 1;
-            continue;
-        }
-        i += 1;
-        let mut map = HashMap::new();
-        while i < tokens.len() && tokens[i] != "}" {
-            let key = tokens[i].to_ascii_lowercase();
-            i += 1;
-            if i < tokens.len() && tokens[i] != "}" {
-                let val = tokens[i].clone();
-                i += 1;
-                map.insert(key, val);
-            }
-        }
-        if i < tokens.len() && tokens[i] == "}" {
-            i += 1;
-        }
-        if !map.is_empty() {
-            blocks.push(map);
-        }
-    }
-    blocks
-}
+pub(in crate::vehicles) use crate::world::parse_entity_blocks;
 
 pub(in crate::vehicles) fn parse_team(raw: &str) -> EntityTeam {
     let t = raw.trim();

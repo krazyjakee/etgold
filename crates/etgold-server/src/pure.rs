@@ -307,8 +307,6 @@ pub enum WwwdlAction {
 /// Active per-client `.pk3` download state (`SV_WriteDownloadToClient`).
 #[derive(Debug)]
 pub struct ClientDownload {
-    /// Relative requested path (`"<game_dir>/<name>.pk3"`).
-    pub remote_name: String,
     /// Authorized on-disk path.
     pub file_path: PathBuf,
     /// Total file size in bytes.
@@ -336,23 +334,21 @@ impl ClientDownload {
         client_www_capable: bool,
     ) -> Self {
         if !allow_download {
-            return Self::error(requested_path, "Server has downloads disabled.");
+            return Self::error("Server has downloads disabled.");
         }
         let Some(pak) = manifest.resolve_downloadable_pak(requested_path) else {
-            return Self::error(
-                requested_path,
-                &format!("File \"{requested_path}\" not found on server for autodownloading."),
-            );
+            return Self::error(&format!(
+                "File \"{requested_path}\" not found on server for autodownloading."
+            ));
         };
         let Ok(meta) = std::fs::metadata(&pak.path) else {
-            return Self::error(requested_path, "Could not open requested file on server.");
+            return Self::error("Could not open requested file on server.");
         };
         let len = meta.len();
         if len == 0 || len > MAX_DOWNLOAD_FILE_BYTES || len > i32::MAX as u64 {
-            return Self::error(requested_path, "Requested file size is out of bounds.");
+            return Self::error("Requested file size is out of bounds.");
         }
         let total_size = len as i32;
-        let canonical_rel = format!("{}/{}.pk3", pak.game_dir, pak.name);
 
         if www_enabled {
             let base = www_base_url.trim().trim_end_matches('/');
@@ -363,9 +359,8 @@ impl ClientDownload {
             // clients; `sv_wwwFallbackURL` + `DL_FLAG_URL` is reserved for `!client_www_capable`
             // clients or explicit `wwwdl fail` / `chkfail`.
             if client_www_capable && !base.is_empty() {
-                let url = format!("{base}/{canonical_rel}");
+                let url = format!("{base}/{}/{}.pk3", pak.game_dir, pak.name);
                 return Self {
-                    remote_name: canonical_rel,
                     file_path: pak.path.clone(),
                     total_size,
                     state: ClientDownloadState::WwwPending {
@@ -385,7 +380,6 @@ impl ClientDownload {
             }
             if !client_www_capable && !fallback.is_empty() {
                 return Self {
-                    remote_name: canonical_rel,
                     file_path: pak.path.clone(),
                     total_size,
                     state: ClientDownloadState::WwwPending {
@@ -407,18 +401,16 @@ impl ClientDownload {
 
         if len > MAX_UDP_DOWNLOAD_FILE_BYTES {
             return Self::error(
-                requested_path,
                 "Requested file exceeds maximum UDP download size; HTTP download (sv_wwwDownload) is required.",
             );
         }
 
         let Ok(file) = File::open(&pak.path) else {
-            return Self::error(requested_path, "Could not open requested file on server.");
+            return Self::error("Could not open requested file on server.");
         };
 
         let eof_block = len.div_ceil(MAX_DOWNLOAD_BLOCK_SIZE as u64) as u32;
         Self {
-            remote_name: canonical_rel,
             file_path: pak.path.clone(),
             total_size,
             state: ClientDownloadState::Udp {
@@ -433,9 +425,8 @@ impl ClientDownload {
         }
     }
 
-    fn error(requested_path: &str, reason: &str) -> Self {
+    fn error(reason: &str) -> Self {
         Self {
-            remote_name: requested_path.to_owned(),
             file_path: PathBuf::new(),
             total_size: 0,
             state: ClientDownloadState::Error {

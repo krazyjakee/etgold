@@ -202,6 +202,20 @@ impl super::DedicatedServer {
             } else {
                 Vec::new()
             };
+            // In Native mode `server.rs` skips `snapshot_entities_with_meta()` unless demo
+            // recording needs it; fetch lazily only when `tracked` is empty so hosts/tests
+            // without `tracked_entities()` still fall back cleanly.
+            let lazy_entries;
+            let snapshot_entries: &[SnapshotEntityEntry] = if self.state.mode
+                == EtGoldServerMode::Native
+                && tracked.is_empty()
+                && snapshot_entries.is_empty()
+            {
+                lazy_entries = self.hosts.active().snapshot_entities_with_meta();
+                &lazy_entries
+            } else {
+                snapshot_entries
+            };
             let use_interest_engine = self.state.mode == EtGoldServerMode::Native
                 && (!tracked.is_empty() || snapshot_entries.is_empty());
 
@@ -213,48 +227,6 @@ impl super::DedicatedServer {
                 let mut observer_states = Vec::with_capacity(snap_ready_indices.len());
                 let mut assembled_list = Vec::with_capacity(snap_ready_indices.len());
                 let mut valid_indices = Vec::with_capacity(snap_ready_indices.len());
-                // Precompute each entity's BSP `box_leafnums` -> deduplicated `(cluster, area)` pairs
-                // once per tick into reusable scratch buffers before iterating clients.
-                self.pvs_entries_scratch.clear();
-                self.pvs_leaves_scratch.clear();
-                self.pvs_entries_scratch.reserve(snapshot_entries.len());
-                {
-                    let world = self.state.world.collision();
-                    for entry in snapshot_entries {
-                        if (entry.sv_flags & (SVF_NOCLIENT | SVF_BROADCAST)) != 0 {
-                            self.pvs_entries_scratch.push(EntryPvsCache {
-                                start: 0,
-                                len: 0,
-                                point_fallback: false,
-                            });
-                            continue;
-                        }
-                        let valid_aabb = entry.absmin.x < entry.absmax.x
-                            && entry.absmin.y < entry.absmax.y
-                            && entry.absmin.z < entry.absmax.z;
-                        if !valid_aabb {
-                            self.pvs_entries_scratch.push(EntryPvsCache {
-                                start: 0,
-                                len: 0,
-                                point_fallback: true,
-                            });
-                            continue;
-                        }
-                        let start = self.pvs_leaves_scratch.len();
-                        collect_box_cluster_areas(
-                            world,
-                            entry.absmin,
-                            entry.absmax,
-                            &mut self.pvs_leaves_scratch,
-                        );
-                        let len = self.pvs_leaves_scratch.len() - start;
-                        self.pvs_entries_scratch.push(EntryPvsCache {
-                            start: start as u32,
-                            len: len as u32,
-                            point_fallback: len == 0,
-                        });
-                    }
-                }
 
                 for &rc_idx in &snap_ready_indices {
                     let rc = &ready_clients[rc_idx];
