@@ -162,7 +162,10 @@ impl BotRuntime {
                 let (next_wp, upcoming_corner, awaiting_path) =
                     if let Some(agent) = self.manager.agent_mut(slot) {
                         if agent.locomotion.path().is_some() {
-                            if agent.locomotion.advance_vehicle_waypoints(veh_origin, reach) {
+                            if agent
+                                .locomotion
+                                .advance_vehicle_waypoints(veh_origin, reach)
+                            {
                                 (veh_origin, None, false)
                             } else if let Some((pt, corner)) = agent
                                 .locomotion
@@ -264,7 +267,8 @@ impl BotRuntime {
                 if drive.dismount_passengers {
                     self.vehicle_dismount_until_ms.insert(
                         vehicle.entity_num,
-                        ctx.level_time_ms.saturating_add(PASSENGER_DISMOUNT_SIGNAL_MS),
+                        ctx.level_time_ms
+                            .saturating_add(PASSENGER_DISMOUNT_SIGNAL_MS),
                     );
                 }
 
@@ -471,10 +475,18 @@ fn probe_vehicle_surroundings(
     if center_clear < 1.0 {
         let hit_dist = center_clear * look_dist;
         let gap = (hit_dist - half_len).max(0.0);
-        let cap = if gap < 44.0 { 0.0 } else { (gap * 1.45).max(70.0) };
+        let cap = if gap < 44.0 {
+            0.0
+        } else {
+            (gap * 1.45).max(70.0)
+        };
         speed_cap = Some(speed_cap.map_or(cap, |prev| prev.min(cap)));
         // Nudge toward whichever side whisker has more clearance.
-        let dodge_sign = if left_clear > right_clear + 0.05 { -1.0 } else { 1.0 };
+        let dodge_sign = if left_clear > right_clear + 0.05 {
+            -1.0
+        } else {
+            1.0
+        };
         steer_bias += dodge_sign * (1.0 - center_clear) * 1.1;
     }
 
@@ -496,7 +508,11 @@ fn probe_vehicle_surroundings(
             let away_right = if lat_d >= -12.0 { 1.0 } else { -1.0 };
             steer_bias += away_right * (0.45 + prox * 0.75);
             let gap = (fwd_d - half_len - other_half_len).max(0.0);
-            let cap = if gap < 56.0 { 0.0 } else { (gap * 1.25).max(65.0) };
+            let cap = if gap < 56.0 {
+                0.0
+            } else {
+                (gap * 1.25).max(65.0)
+            };
             speed_cap = Some(speed_cap.map_or(cap, |prev| prev.min(cap)));
         }
     }

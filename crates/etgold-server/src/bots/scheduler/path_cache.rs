@@ -23,11 +23,7 @@ struct SectorPathKey {
 }
 
 impl SectorPathKey {
-    fn from_filter(
-        filter: &PathFilter,
-        start_sector: (i32, i32),
-        goal_sector: (i32, i32),
-    ) -> Self {
+    fn from_filter(filter: &PathFilter, start_sector: (i32, i32), goal_sector: (i32, i32)) -> Self {
         let clearance_bucket = if filter.min_clearance.is_finite() {
             filter.min_clearance.clamp(0.0, f32::from(u16::MAX)).round() as u16
         } else {

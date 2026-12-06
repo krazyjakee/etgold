@@ -280,7 +280,10 @@ impl BotRuntime {
                     let chosen = if let Some(prev) = prev_driver_assigns.remove(&slot)
                         && let Some(&p_idx) = player_by_slot.get(&slot)
                         && assignment.priority <= prev.priority + 35.0
-                        && prev.directive.target_pos().distance(ctx.players[p_idx].origin)
+                        && prev
+                            .directive
+                            .target_pos()
+                            .distance(ctx.players[p_idx].origin)
                             > TRUCK_DISMOUNT_DIST
                         && active_labels.contains(prev.directive.target_label())
                     {

@@ -618,12 +618,8 @@ impl BotScheduler {
 
             if use_sector_cache
                 && let Some(cache) = sector_cache.as_deref_mut()
-                && let Some(cached_path) = cache.lookup_for_filter(
-                    &req.filter,
-                    req.start,
-                    req.goal,
-                    dynamic.generation(),
-                )
+                && let Some(cached_path) =
+                    cache.lookup_for_filter(&req.filter, req.start, req.goal, dynamic.generation())
             {
                 self.telemetry.path_cache_hits += 1;
                 results.push(ScheduledPathResult {
