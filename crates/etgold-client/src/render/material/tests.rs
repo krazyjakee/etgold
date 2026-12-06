@@ -1841,7 +1841,12 @@ fn shared_uniforms_sync_fog_volumes_and_overbright_into_materials() {
         g.extension.params.fog_volumes_active, 0,
         "additive: no fog pass"
     );
-    assert_eq!(key_of(g), Q3EnhancedKey::default());
+    assert_eq!(
+        key_of(g),
+        Q3EnhancedKey {
+            bits: Q3EnhancedKey::CLASSIC,
+        }
+    );
 
     // View-global transitions (underwater, water plane, overbright) update ONLY the shared
     // texture without mutating per-material `Q3EnhancedMaterial` assets (#96).
