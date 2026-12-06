@@ -136,6 +136,7 @@ impl Item {
                     | PropKind::TimberPalisade
                     | PropKind::Hedgerow
                     | PropKind::FuelDrum
+                    | PropKind::FieldGenerator
             ),
             Self::Stock(m) => {
                 m.path == stock::SANDBAGS.path
@@ -1154,6 +1155,7 @@ fn military_palette() -> Vec<Item> {
         Item::Gen(Gen::Rubble),
         Item::Stock(stock::SPOOL),
         Item::Prop(PropKind::FuelDrum),
+        Item::Prop(PropKind::FieldGenerator),
     ]
 }
 
@@ -1617,6 +1619,7 @@ fn rail_depot(p: &mut Plan<'_>) {
     p.drums(-120.0, 120.0, 3);
     p.sandbag_nest(-380.0, -620.0, -90.0);
     p.model(Gen::Workbench, -560.0, -160.0, 90.0);
+    p.prop(PropKind::FieldGenerator, -520.0, -280.0, 90.0);
     p.fill_cover(19, &military_palette());
 }
 
@@ -1664,6 +1667,7 @@ fn radar_hill(p: &mut Plan<'_>) {
     p.model(Gen::Rubble, -520.0, -460.0, 30.0);
     p.model(Gen::Rubble, 520.0, 480.0, 70.0);
     p.prop(PropKind::TarpCargoStack, -380.0, 300.0, 60.0);
+    p.prop(PropKind::FieldGenerator, 200.0, 360.0, -30.0);
     p.fill_cover(19, &military_palette());
 }
 

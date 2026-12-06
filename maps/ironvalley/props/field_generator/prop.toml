@@ -1,0 +1,66 @@
+# ETGold prop manifest for Iron Valley: field_generator
+# Authored with Forma (https://github.com/wrong-nebula/forma)
+
+[prop]
+map = "ironvalley"
+name = "field_generator"
+category = "military_prop"
+solid = true
+has_lod1 = true
+# Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
+dimensions_et = [63.0, 35.5, 47.5]
+forward_axis = "+X"
+description = "WWII 1940s portable diesel field generator on heavy steel channel skid runners with upturned ends and treadplate deck, feldgrau sheet-metal engine housing with louvered side vents and top lifting bail, exposed cylindrical cast-iron alternator drum with bolted end flange and spoked front flywheel, upright cylindrical exhaust muffler stack with rain flap, overhead saddle-mounted cylindrical fuel tank, and side electrical junction box with analog voltage gauge panel."
+
+[reference]
+backend = "image-generator"
+file = "reference.png"
+
+# Material slots (100% stock/HD VFS-referenced; zero embedded copyrighted textures)
+[[material]]
+slot = "engine_housing"
+source = "vfs"
+vfs_path = "textures/props/lockers_c01"
+fallback_srgb = [0.1596, 0.1565, 0.1344]
+roughness = 0.65
+metallic = 0.35
+
+[[material]]
+slot = "fuel_tank"
+source = "vfs"
+vfs_path = "textures/props/barrel_m01"
+fallback_srgb = [0.2296, 0.2061, 0.1340]
+roughness = 0.62
+metallic = 0.45
+
+[[material]]
+slot = "alternator_cast_iron"
+source = "vfs"
+vfs_path = "textures/factory_sd/metal_wall1"
+fallback_srgb = [0.1570, 0.1573, 0.1757]
+roughness = 0.64
+metallic = 0.45
+
+[[material]]
+slot = "steel_hardware"
+source = "vfs"
+vfs_path = "textures/metals_sd/detail_b"
+fallback_srgb = [0.1316, 0.1345, 0.1054]
+roughness = 0.48
+metallic = 0.80
+
+[[material]]
+slot = "skid_deck"
+source = "vfs"
+vfs_path = "textures/metal_misc/diamond_c_01b"
+fallback_srgb = [0.1147, 0.1179, 0.1293]
+roughness = 0.55
+metallic = 0.70
+
+[[material]]
+slot = "control_panel"
+source = "vfs"
+vfs_path = "textures/props/controlpanel_c06"
+fallback_srgb = [0.1790, 0.1728, 0.1366]
+roughness = 0.58
+metallic = 0.35

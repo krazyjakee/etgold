@@ -77,9 +77,9 @@ deterministically by `etgold_modkit::showcase`.
   and fallen logs, enterable buildings (`house`, `cottage`, `farmhouse`, `barn`, `warehouse`,
   `church`, `hq_garage`, `watermill`), fortifications (`bunker`, `watchtower`, `radio_mast`,
   `camo_net_canopy`, `timber_palisade`), hedgerows, Rail Depot rolling stock and tracks, and
-  military / rural dressing (`tarp_cargo_stack`, `supply_crate`, `fuel_drum`, `road_signpost`,
-  `timber_log_pile`, `wooden_fence`, `haystack`, `stone_wall_ruined`). Buildings and boxcars
-  are HLOD-clustered per site and marked `gameplay_occluder`.
+  military / rural dressing (`tarp_cargo_stack`, `supply_crate`, `fuel_drum`, `field_generator`,
+  `road_signpost`, `timber_log_pile`, `wooden_fence`, `haystack`, `stone_wall_ruined`). Buildings
+  and boxcars are HLOD-clustered per site and marked `gameplay_occluder`.
 - **Set dressing (stock models):** `sandbag1_45.md3` walls, `dragon_teeth_wils.md3` lines,
   `supplystands/stand_ammo` / `stand_health` at every cabinet, `portable_radar_sd` field stations
   at both HQs, `barbwire.mdc` and `pak75_sd/pak75.md3` at bunkers, `debris/rubble*` / `brick6`,

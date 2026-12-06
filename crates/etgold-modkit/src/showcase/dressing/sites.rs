@@ -59,6 +59,23 @@ pub(super) fn dress_authored_sites(d: &mut Dresser<'_>, rng: &mut SplitMix64) {
         d.taken.push((pr_p, 110.0));
     }
 
+    // Portable diesel field generators powering every RadioMast installation (HQs, Radar Hill,
+    // Rail Depot).
+    for plot in t.plots.iter().filter(|p| p.kind == PropKind::RadioMast) {
+        let half = plot.kind.half_footprint();
+        for (lx, ly, dyaw) in [
+            (half.x + 56.0, 0.0, 90.0),
+            (-half.x - 56.0, 0.0, -90.0),
+            (0.0, half.y + 56.0, 0.0),
+            (0.0, -half.y - 56.0, 180.0),
+        ] {
+            let p = local(plot, lx, ly);
+            if d.place_authored(PropKind::FieldGenerator, p, plot.yaw_deg + dyaw, 1.0, 24.0) {
+                break;
+            }
+        }
+    }
+
     // Supplies tucked under every CamoNetCanopy (open walk-under front is +X).
     for plot in t.plots.iter().filter(|p| p.kind == PropKind::CamoNetCanopy) {
         let base_z = plot.z;

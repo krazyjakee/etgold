@@ -21,7 +21,7 @@ use super::stock::{self, StockModel};
 /// VFS directory of every bundled Iron Valley prop.
 pub(super) const MODEL_DIR: &str = "models/ironvalley";
 
-/// Every Iron Valley prop archetype (39 authored Blender `.glb` pairs + stock sandbag walls).
+/// Every Iron Valley prop archetype (50 authored `.glb` pairs + stock sandbag walls).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum PropKind {
     // Foliage & rocks (scattered)
@@ -66,6 +66,7 @@ pub(super) enum PropKind {
     TarpCargoStack,
     SupplyCrate,
     FuelDrum,
+    FieldGenerator,
     RoadSignpost,
     TimberLogPile,
     WoodenFence,
@@ -84,7 +85,7 @@ pub(super) enum PropKind {
 }
 
 impl PropKind {
-    pub(super) const ALL: [Self; 50] = [
+    pub(super) const ALL: [Self; 51] = [
         Self::TreeTall,
         Self::TreeWide,
         Self::TreeRound,
@@ -122,6 +123,7 @@ impl PropKind {
         Self::TarpCargoStack,
         Self::SupplyCrate,
         Self::FuelDrum,
+        Self::FieldGenerator,
         Self::RoadSignpost,
         Self::TimberLogPile,
         Self::WoodenFence,
@@ -176,6 +178,7 @@ impl PropKind {
             Self::TarpCargoStack => "tarp_cargo_stack",
             Self::SupplyCrate => "supply_crate",
             Self::FuelDrum => "fuel_drum",
+            Self::FieldGenerator => "field_generator",
             Self::RoadSignpost => "road_signpost",
             Self::TimberLogPile => "timber_log_pile",
             Self::WoodenFence => "wooden_fence",
@@ -265,6 +268,7 @@ impl PropKind {
             Self::TarpCargoStack => Vec2::new(48.0, 36.0),
             Self::SupplyCrate => Vec2::new(24.0, 18.0),
             Self::FuelDrum => Vec2::new(13.0, 13.0),
+            Self::FieldGenerator => Vec2::new(32.0, 18.0),
             Self::RoadSignpost => Vec2::new(24.0, 8.0),
             Self::TimberLogPile => Vec2::new(72.0, 28.0),
             Self::WoodenFence => Vec2::new(96.0, 8.0),

@@ -1,0 +1,54 @@
+# Iron Valley prop: field_generator (LOD1 — simplified silhouette, ZERO col_* nodes)
+# Authoring space: id Tech 3 Z-up (32 units = 1 m, ground at Z = 0, +X forward).
+# Engine: Forma (https://github.com/wrong-nebula/forma)
+
+# Simplified steel skid runners + deck
+_runner = extrude2d([(-24.5, 0.0), (24.5, 0.0), (31.5, 5.6), (-31.5, 5.6)], z0=-2.0, z1=2.0) | rot(90, 0, 0)
+skid_frame = (_runner | move(0, 11.5, 0))
+  | add(_runner | move(0, -11.5, 0))
+  | mat("textures/metals_sd/detail_b", color=(0.27, 0.28, 0.27), metallic=0.78, roughness=0.46)
+
+skid_deck = box(39.0, 20.6, 1.8, at=(0.0, 0.0, 4.9))
+  | mat("textures/metal_misc/diamond_c_01b", color=(0.22, 0.23, 0.24), metallic=0.70, roughness=0.55)
+
+# Main engine housing (chamfered top shoulders, no louver ribs)
+engine_housing = extrude2d([
+  (-11.5, 5.5),
+  ( 11.5, 5.5),
+  ( 11.5, 28.4),
+  (  9.0, 31.3),
+  ( -9.0, 31.3),
+  (-11.5, 28.4)
+], z0=-18.0, z1=16.0)
+  | rot(90, 0, 90)
+  | mat("textures/props/lockers_c01", color=(0.37, 0.39, 0.29), metallic=0.20, roughness=0.68)
+
+# Front alternator + flywheel simplified into stepped 10-sided drums
+alternator_drum = cyl(8.5, 5.2, segs=10, axis=x, at=(18.2, 0.0, 14.0))
+  | mat("textures/factory_sd/metal_wall1", color=(0.31, 0.32, 0.33), metallic=0.55, roughness=0.58)
+  | smooth(35)
+
+flywheel = cyl(8.3, 2.3, segs=10, axis=x, at=(21.75, 0.0, 14.0))
+  | mat("textures/metals_sd/detail_b", color=(0.27, 0.28, 0.27), metallic=0.78, roughness=0.46)
+  | smooth(35)
+
+# Overhead rear cylindrical fuel tank (10-sided)
+fuel_tank = cyl(5.6, 21.6, segs=10, axis=y, at=(-21.2, 0.0, 34.4))
+  | add(cyl(2.0, 1.8, segs=8, at=(-21.2, 0.0, 40.7)))
+  | mat("textures/props/barrel_m01", color=(0.43, 0.43, 0.31), metallic=0.32, roughness=0.62)
+  | smooth(35)
+
+# Vertical exhaust muffler stack (8-sided cylinders)
+exhaust_muffler = cyl(1.35, 4.4, segs=6, axis=y, at=(-10.5, 13.0, 15.2))
+  | add(cyl(1.35, 7.2, segs=6, at=(-10.5, 14.8, 18.8)))
+  | add(cyl(2.6, 16.0, segs=8, at=(-10.5, 14.8, 29.8)))
+  | add(cyl(1.45, 8.6, segs=6, at=(-10.5, 14.8, 42.0)))
+  | mat("textures/factory_sd/metal_wall1", color=(0.31, 0.32, 0.33), metallic=0.55, roughness=0.58)
+  | smooth(35)
+
+# Right-side electrical junction box + control panel face
+control_box = box(11.4, 5.4, 13.0, at=(-7.2, -14.1, 20.8))
+  | mat("textures/props/lockers_c01", color=(0.37, 0.39, 0.29), metallic=0.20, roughness=0.68)
+
+control_panel_face = box(8.4, 0.5, 10.2, at=(-7.2, -16.65, 20.8))
+  | mat("textures/props/controlpanel_c06", color=(0.56, 0.54, 0.44), metallic=0.15, roughness=0.58)
