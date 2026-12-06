@@ -21,7 +21,7 @@
 
 use std::path::Path;
 
-use etgold_cvar::CmdArgs;
+use etgold_cvar::{CmdArgs, InfoString};
 
 use crate::client::ClientEvent;
 use crate::demo::{DemoWriter, read_demo_messages};
@@ -31,9 +31,10 @@ use crate::protocol::{EntityState, ProtocolProfile, SvcOp};
 use crate::server_cmd::{ServerCommandAction, ServerCommandFilter};
 use crate::snapshot::{
     DLTYPE_WWW, DownloadMessage, Gamestate, SharedServerEvent, SharedServerMessage, Snapshot,
-    SnapshotHistory, parse_server_message_shared, write_download_block, write_gamestate,
-    write_snapshot_with_slice,
+    SnapshotHistory, parse_server_message_shared, resolve_systeminfo_profile, write_download_block,
+    write_gamestate, write_snapshot_with_slice,
 };
+use crate::systeminfo::CS_SYSTEMINFO;
 
 /// Default `cl_maxRewindBackups`.
 pub const DEFAULT_MAX_REWIND_BACKUPS: usize = 12;
@@ -52,6 +53,9 @@ const MAX_PENDING_BCS: usize = 64;
 struct Cursor {
     /// Next record index.
     next: usize,
+    /// Active wire dialect (tracks `CS_SYSTEMINFO` `etgold_profile` transitions across
+    /// gamestates and configstring updates, matching [`crate::NetClient`]).
+    profile: ProtocolProfile,
     history: SnapshotHistory,
     server_command_sequence: i32,
     filter: ServerCommandFilter,
@@ -68,14 +72,15 @@ struct Cursor {
 }
 
 impl Cursor {
-    fn new() -> Self {
-        Self::at(0)
+    fn new(profile: ProtocolProfile) -> Self {
+        Self::at(0, profile)
     }
 
     /// A fresh reader state positioned at record `next` (a segment's gamestate).
-    fn at(next: usize) -> Self {
+    fn at(next: usize, profile: ProtocolProfile) -> Self {
         Self {
             next,
+            profile,
             history: SnapshotHistory::new(),
             server_command_sequence: 0,
             filter: ServerCommandFilter::new(),
@@ -87,27 +92,35 @@ impl Cursor {
         }
     }
 
-    fn parse(
-        &mut self,
-        sequence: i32,
-        data: &[u8],
-        profile: ProtocolProfile,
-    ) -> Result<SharedServerMessage, NetError> {
+    fn parse(&mut self, sequence: i32, data: &[u8]) -> Result<SharedServerMessage, NetError> {
         let mut reader = MsgReader::new(data);
         parse_server_message_shared(
             &mut reader,
             sequence,
             &mut self.server_command_sequence,
             &mut self.history,
-            profile,
+            self.profile,
         )
     }
 
     fn on_gamestate(&mut self, gs: &Gamestate) {
+        if gs.configstrings.contains_key(&CS_SYSTEMINFO) {
+            self.profile = resolve_systeminfo_profile(self.profile, &gs.system_info());
+        }
         self.filter.reset(gs.server_command_sequence);
         self.snap_time = None;
         self.prev_snap_time = None;
         self.snap_message_num = 0;
+    }
+
+    fn on_configstring(&mut self, index: u16, value: String) {
+        if index == CS_SYSTEMINFO {
+            let sys = InfoString::parse(&value);
+            self.profile = resolve_systeminfo_profile(self.profile, &sys);
+        }
+        if let Some(gs) = &mut self.gamestate {
+            gs.configstrings.insert(index, value);
+        }
     }
 
     fn on_snapshot(&mut self, snap: &Snapshot) {
@@ -142,9 +155,7 @@ impl Cursor {
                         value,
                         command,
                     } => {
-                        if let Some(gs) = &mut self.gamestate {
-                            gs.configstrings.insert(index, value);
-                        }
+                        self.on_configstring(index, value);
                         out.push(ClientEvent::ServerCommand { sequence, command });
                     }
                     ServerCommandAction::Disconnect(reason) => {
@@ -184,9 +195,7 @@ impl Cursor {
                     | ServerCommandAction::Forward { .. }
                     | ServerCommandAction::MapRestart { .. } => {}
                     ServerCommandAction::Configstring { index, value, .. } => {
-                        if let Some(gs) = &mut self.gamestate {
-                            gs.configstrings.insert(index, value);
-                        }
+                        self.on_configstring(index, value);
                     }
                     ServerCommandAction::Disconnect(_) | ServerCommandAction::Drop(_) => {
                         self.finished = true;
@@ -284,6 +293,8 @@ fn span_ms(first: i32, last: i32) -> i32 {
 struct Segment {
     /// Record holding the segment's gamestate (`0` for the first segment).
     start_record: usize,
+    /// Active wire dialect entering `start_record`.
+    start_profile: ProtocolProfile,
     /// Lowest valid snapshot server time.
     first_server_time: i32,
     /// Highest valid snapshot server time.
@@ -302,7 +313,7 @@ struct Keyframe {
 #[derive(Debug)]
 pub struct DemoReader {
     records: Vec<(i32, Vec<u8>)>,
-    profile: ProtocolProfile,
+    initial_profile: ProtocolProfile,
     cursor: Cursor,
     keyframes: Vec<Keyframe>,
     segments: Vec<Segment>,
@@ -325,22 +336,29 @@ impl DemoReader {
         )
     }
 
-    /// Wire dialect of the recording server, from the `version` key of the first gamestate's
-    /// `CS_SERVERINFO` (vanilla 2.60b demos strip high-ASCII text). ET:Legacy when the demo has
-    /// no readable gamestate.
+    /// Wire dialect of the recording server, from the first gamestate's `CS_SERVERINFO`
+    /// (`version`, where vanilla 2.60b strips high-ASCII text) and `CS_SYSTEMINFO`
+    /// (`etgold_profile=native` selects [`ProtocolProfile::EtGoldNative`]). Defaults to
+    /// [`ProtocolProfile::EtLegacy`] when the demo has no readable gamestate.
     #[must_use]
     pub fn detect_profile(records: &[(i32, Vec<u8>)]) -> ProtocolProfile {
-        let mut cursor = Cursor::new();
+        let mut cursor = Cursor::new(ProtocolProfile::EtLegacy);
         for (seq, data) in records.iter().take(8) {
-            let Ok(msg) = cursor.parse(*seq, data, ProtocolProfile::EtLegacy) else {
+            let Ok(msg) = cursor.parse(*seq, data) else {
                 break;
             };
             for ev in &msg.events {
                 if let SharedServerEvent::Gamestate(gs) = ev {
                     let server_info = gs.server_info();
-                    return ProtocolProfile::from_server_version(server_info.get("version"));
+                    let base = ProtocolProfile::from_server_version(server_info.get("version"));
+                    return if gs.configstrings.contains_key(&CS_SYSTEMINFO) {
+                        resolve_systeminfo_profile(base, &gs.system_info())
+                    } else {
+                        base
+                    };
                 }
             }
+            cursor.advance_state(msg.events);
         }
         ProtocolProfile::default()
     }
@@ -354,7 +372,7 @@ impl DemoReader {
         max_keyframes: usize,
     ) -> Result<Self, NetError> {
         let max_keyframes = max_keyframes.clamp(2, MAX_REWIND_BACKUPS);
-        let mut cursor = Cursor::new();
+        let mut cursor = Cursor::new(profile);
         let mut info = DemoInfo::default();
         let mut keyframes: Vec<Keyframe> = Vec::new();
         let mut segments: Vec<Segment> = Vec::new();
@@ -362,8 +380,9 @@ impl DemoReader {
         // `i64` so a snapshot at `i32::MAX` cannot saturate the threshold and capture a
         // keyframe on every record.
         let mut next_keyframe: Option<i64> = None;
-        // Gamestate record that starts the next segment once a valid snapshot follows.
-        let mut pending_start: Option<usize> = Some(0);
+        // Gamestate record (and entering wire dialect) that starts the next segment once a
+        // valid snapshot follows.
+        let mut pending_start: Option<(usize, ProtocolProfile)> = Some((0, profile));
 
         while cursor.next < records.len() && !cursor.finished {
             // `cursor.snap_time` is only set after a snapshot of the newest segment.
@@ -389,9 +408,10 @@ impl DemoReader {
                 next_keyframe = Some(i64::from(t) + i64::from(interval));
             }
             let index = cursor.next;
+            let profile_before = cursor.profile;
             let (seq, data) = &records[index];
             cursor.next += 1;
-            let msg = match cursor.parse(*seq, data, profile) {
+            let msg = match cursor.parse(*seq, data) {
                 Ok(msg) => msg,
                 Err(err) if info.snapshots == 0 => return Err(err),
                 Err(err) => {
@@ -414,15 +434,20 @@ impl DemoReader {
                         }
                         // A mid-demo gamestate (map change, `map_restart`) restarts the
                         // server time: new segment, fresh keyframe spacing.
-                        pending_start = Some(if segments.is_empty() { 0 } else { index });
+                        pending_start = Some(if segments.is_empty() {
+                            (0, profile)
+                        } else {
+                            (index, profile_before)
+                        });
                         next_keyframe = None;
                     }
                     SharedServerEvent::Snapshot(snap) if snap.valid => {
                         info.snapshots += 1;
                         let t = snap.server_time;
-                        if let Some(start_record) = pending_start.take() {
+                        if let Some((start_record, start_profile)) = pending_start.take() {
                             segments.push(Segment {
                                 start_record,
+                                start_profile,
                                 first_server_time: t,
                                 last_server_time: t,
                             });
@@ -450,8 +475,8 @@ impl DemoReader {
         info.segments = segments.len();
         Ok(Self {
             records,
-            profile,
-            cursor: Cursor::new(),
+            initial_profile: profile,
+            cursor: Cursor::new(profile),
             keyframes,
             segments,
             info,
@@ -464,10 +489,10 @@ impl DemoReader {
         &self.info
     }
 
-    /// Wire dialect used for parsing.
+    /// Active wire dialect used for parsing at the current cursor position.
     #[must_use]
     pub fn profile(&self) -> ProtocolProfile {
-        self.profile
+        self.cursor.profile
     }
 
     /// Timeline segment (map) the reader is in: `0` until the second gamestate is read.
@@ -536,7 +561,7 @@ impl DemoReader {
 
     /// Back to the first record (`demo` restart).
     pub fn restart(&mut self) {
-        self.cursor = Cursor::new();
+        self.cursor = Cursor::new(self.initial_profile);
     }
 
     /// `CL_ReadDemoMessage`: parses one record. `None` at the end of the demo.
@@ -546,7 +571,7 @@ impl DemoReader {
         }
         let (seq, data) = &self.records[self.cursor.next];
         self.cursor.next += 1;
-        let msg = self.cursor.parse(*seq, data, self.profile)?;
+        let msg = self.cursor.parse(*seq, data)?;
         Ok(Some(self.cursor.dispatch(msg.events)))
     }
 
@@ -617,8 +642,11 @@ impl DemoReader {
                 out.extend(self.cursor.restore_events());
             }
             SeekPlan::Restart => {
-                let start = self.segments.get(segment).map_or(0, |s| s.start_record);
-                self.cursor = Cursor::at(start);
+                let (start, start_profile) = match self.segments.get(segment) {
+                    Some(s) => (s.start_record, s.start_profile),
+                    None => (0, self.initial_profile),
+                };
+                self.cursor = Cursor::at(start, start_profile);
             }
         }
         out.extend(self.read_until(target)?);
@@ -634,14 +662,13 @@ impl DemoReader {
                 "democlip: range {start}..{end} is outside the demo"
             )));
         }
-        let profile = self.profile;
         let mut cursor = self
             .keyframes
             .iter()
             .rev()
             // Not inside a `bcs` sequence, so every fragment to replay is seen below.
             .find(|k| k.segment == 0 && k.time < start && !k.cursor.filter.in_big_configstring())
-            .map_or_else(Cursor::new, |k| k.cursor.clone());
+            .map_or_else(|| Cursor::new(self.initial_profile), |k| k.cursor.clone());
         let mut writer = DemoWriter::new(Vec::new());
         let mut first_seq: Option<i32> = None;
         // `bcs0` / `bcs1` fragments of a big configstring still incomplete before the clip;
@@ -653,7 +680,8 @@ impl DemoReader {
             cursor.next += 1;
             let had_gamestate = cursor.gamestate.is_some();
             let commands_before = cursor.server_command_sequence;
-            let msg = cursor.parse(*seq, data, profile)?;
+            let msg_profile = cursor.profile;
+            let msg = cursor.parse(*seq, data)?;
             if had_gamestate
                 && msg
                     .events
@@ -682,7 +710,7 @@ impl DemoReader {
                         &msg,
                         &pending_bcs,
                         cursor.history.baselines(),
-                        profile,
+                        msg_profile,
                     )?;
                     let ack = msg.reliable_acknowledge;
                     cursor.advance_state(msg.events);
@@ -694,7 +722,12 @@ impl DemoReader {
                         Some((first_bcs, _)) => commands_before.min(first_bcs.saturating_sub(1)),
                         None => commands_before,
                     };
-                    writer.write_header(&gs, ack, *seq, profile)?;
+                    let header_profile = if gs.configstrings.contains_key(&CS_SYSTEMINFO) {
+                        resolve_systeminfo_profile(msg_profile, &gs.system_info())
+                    } else {
+                        msg_profile
+                    };
+                    writer.write_header(&gs, ack, *seq, header_profile)?;
                     writer.write_message(*seq, &encoded)?;
                     first_seq = Some(*seq);
                 }
@@ -707,8 +740,12 @@ impl DemoReader {
                         )
                     });
                     if stale_delta {
-                        let encoded =
-                            encode_uncompressed(&msg, &[], cursor.history.baselines(), profile)?;
+                        let encoded = encode_uncompressed(
+                            &msg,
+                            &[],
+                            cursor.history.baselines(),
+                            msg_profile,
+                        )?;
                         writer.write_message(*seq, &encoded)?;
                     } else {
                         writer.write_message(*seq, data)?;
@@ -765,9 +802,10 @@ fn encode_uncompressed(
     baselines: &[EntityState],
     profile: ProtocolProfile,
 ) -> Result<Vec<u8>, NetError> {
+    let mut active_profile = profile;
     let mut w = MsgWriter::new(MAX_MSGLEN);
     w.set_bitstream();
-    w.set_strip_high_ascii(profile.strip_high_ascii());
+    w.set_strip_high_ascii(active_profile.strip_high_ascii());
     w.write_long(msg.reliable_acknowledge)?;
     for (sequence, command) in prefix {
         w.write_byte(SvcOp::ServerCommand as u8)?;
@@ -783,12 +821,18 @@ fn encode_uncompressed(
                 w.write_long(*sequence)?;
                 w.write_string(command)?;
             }
-            SharedServerEvent::Gamestate(gs) => write_gamestate(&mut w, gs, profile)?,
+            SharedServerEvent::Gamestate(gs) => {
+                if gs.configstrings.contains_key(&CS_SYSTEMINFO) {
+                    active_profile = resolve_systeminfo_profile(active_profile, &gs.system_info());
+                    w.set_strip_high_ascii(active_profile.strip_high_ascii());
+                }
+                write_gamestate(&mut w, gs, active_profile)?;
+            }
             SharedServerEvent::Download(dl) => write_download(&mut w, dl)?,
             SharedServerEvent::Snapshot(snap) if snap.valid => {
                 let mut full: Snapshot = (**snap).clone();
                 full.delta_num = -1;
-                write_snapshot_with_slice(&mut w, &full, None, baselines, profile)?;
+                write_snapshot_with_slice(&mut w, &full, None, baselines, active_profile)?;
             }
             // An unresolvable delta snapshot cannot be re-encoded; the next one is complete.
             SharedServerEvent::Snapshot(_) => {}
@@ -903,8 +947,8 @@ mod tests {
         };
         let prefix = [(gs.server_command_sequence + 1, "bcs0 5 \"ab\"".to_owned())];
         let bytes = encode_uncompressed(&msg, &prefix, &[], profile).unwrap();
-        let mut cursor = Cursor::new();
-        let parsed = cursor.parse(1, &bytes, profile).unwrap();
+        let mut cursor = Cursor::new(profile);
+        let parsed = cursor.parse(1, &bytes).unwrap();
         assert_eq!(parsed.reliable_acknowledge, 7);
         assert!(matches!(
             parsed.events.as_slice(),
@@ -918,6 +962,33 @@ mod tests {
         assert_eq!(
             DemoReader::detect_profile(&[(1, bytes)]),
             ProtocolProfile::EtLegacy
+        );
+    }
+
+    #[test]
+    fn detect_profile_recognizes_etgold_native_from_systeminfo() {
+        let mut gs = Gamestate::default();
+        gs.configstrings
+            .insert(0, r"\mapname\ironvalley\version\ETGold 0.1.0".to_owned());
+        gs.configstrings.insert(
+            CS_SYSTEMINFO,
+            r"\sv_serverid\9\sv_fps\20\etgold_profile\native".to_owned(),
+        );
+        gs.baselines.insert(
+            5000,
+            EntityState {
+                number: 5000,
+                e_type: 1,
+                ..EntityState::default()
+            },
+        );
+        let mut w = DemoWriter::new(Vec::new());
+        w.write_header(&gs, 0, 10, ProtocolProfile::EtGoldNative)
+            .unwrap();
+        let records = read_demo_messages(&w.finish().unwrap());
+        assert_eq!(
+            DemoReader::detect_profile(&records),
+            ProtocolProfile::EtGoldNative
         );
     }
 

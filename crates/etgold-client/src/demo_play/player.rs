@@ -28,7 +28,7 @@ use crate::audio::{
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::{
     CvarEngine, LinkPhase, LiveFrame, load_cgame_map_entities, loaded_map_is_current,
-    normalize_map_name,
+    normalize_map_name, sync_cgame_vehicle_defs,
 };
 use crate::render::{FreeCamController, LoadMapRequest, LoadedMapAssets, MapVfsResource};
 use crate::ui::{ConsoleState, CvarStore, UiScreen};
@@ -684,10 +684,11 @@ pub fn demo_advance_system(
     cvars: Res<CvarStore>,
     mut demo: ResMut<DemoPlayback>,
     mut session: ResMut<ClientGameSession>,
-    (mut commands, mut map_vfs, mut audio_vfs): (
+    (mut commands, mut map_vfs, mut audio_vfs, mut vehicle_defs): (
         Commands,
         Option<ResMut<MapVfsResource>>,
         Option<ResMut<AudioVfs>>,
+        Option<ResMut<crate::render::vehicles::ClientVehicleDefs>>,
     ),
     mut console: ResMut<ConsoleState>,
     mut music: MessageWriter<MusicCommand>,
@@ -761,6 +762,9 @@ pub fn demo_advance_system(
         &mut music,
         &mut load_map,
     );
+    if let Some(defs) = vehicle_defs.as_deref_mut() {
+        defs.sync_from_cgame(&mut session.cgame, session.vfs.as_deref());
+    }
     if let Some(reason) = effects.ended {
         finish_demo(&mut demo, session, &mut console, &mut next_screen, &reason);
     } else if finished {
@@ -778,10 +782,11 @@ pub fn demo_loading_system(
     loaded: Res<LoadedMapAssets>,
     mut demo: ResMut<DemoPlayback>,
     mut session: ResMut<ClientGameSession>,
-    (mut commands, mut map_vfs, mut audio_vfs): (
+    (mut commands, mut map_vfs, mut audio_vfs, mut vehicle_defs): (
         Commands,
         Option<ResMut<MapVfsResource>>,
         Option<ResMut<AudioVfs>>,
+        Option<ResMut<crate::render::vehicles::ClientVehicleDefs>>,
     ),
     mut console: ResMut<ConsoleState>,
     mut music: MessageWriter<MusicCommand>,
@@ -814,9 +819,23 @@ pub fn demo_loading_system(
             .and_then(|gs| gs.configstrings.get(&1))
             .map_or("", String::as_str),
     );
-    demo.clipmap = Some(Arc::new(ClipMap::from_bsp_for_server(bsp, vanilla_patches)));
-    // Tanks / trucks on spline paths and named locations, as for live play.
+    // An ETGold World's collision only exists as the EGW-backed clip built by the map load;
+    // the BSP stand-in has no brushes to rebuild it from.
+    let egw_clip = loaded
+        .clip
+        .as_ref()
+        .filter(|clip| clip.egw_world().is_some())
+        .cloned();
+    demo.clipmap = Some(
+        egw_clip.unwrap_or_else(|| Arc::new(ClipMap::from_bsp_for_server(bsp, vanilla_patches))),
+    );
+    // Tanks / trucks on spline paths, named locations, and Native vehicle defs, as for live play.
     load_cgame_map_entities(&mut session.cgame, session.vfs.as_deref(), bsp, &map);
+    sync_cgame_vehicle_defs(
+        &mut session.cgame,
+        session.vfs.as_deref(),
+        vehicle_defs.as_deref_mut(),
+    );
     demo.phase = DemoPhase::Playing;
 
     // Load up to the first snapshot and start the clock there.

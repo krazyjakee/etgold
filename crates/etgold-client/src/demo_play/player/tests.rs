@@ -112,3 +112,94 @@ fn timedemo_stats_computes_avg_min_p1_low_and_p99_percentiles() {
     assert_eq!(td.frames, 2);
     assert_eq!(td.frame_times_ms, vec![16.0, 20.0]);
 }
+
+#[test]
+fn native_egw_demo_starts_and_propagates_native_profile_to_cgame() {
+    use std::collections::BTreeMap;
+
+    use etgold_net::{
+        DEFAULT_MAX_REWIND_BACKUPS, DemoWriter, EntityState, InlineAreaMask, MAX_MSGLEN, MsgWriter,
+        NATIVE_ENTITYNUM_NONE, PlayerState, ProtocolProfile, Snapshot, SvcOp, read_demo_messages,
+        write_snapshot,
+    };
+
+    let native = ProtocolProfile::EtGoldNative;
+    let mut configstrings = BTreeMap::new();
+    configstrings.insert(
+        0,
+        r"\mapname\maps/ironvalley.egw\version\ETGold 0.1.0".to_owned(),
+    );
+    configstrings.insert(
+        1,
+        r"\sv_serverid\42\sv_fps\20\etgold_profile\native".to_owned(),
+    );
+    let mut baselines = BTreeMap::new();
+    baselines.insert(
+        5000,
+        EntityState {
+            number: 5000,
+            e_type: 1,
+            ..EntityState::default()
+        },
+    );
+    let gs = Gamestate {
+        server_command_sequence: 1,
+        configstrings,
+        baselines: baselines.clone(),
+        client_num: 100,
+        checksum_feed: 7,
+    };
+
+    let snap = Snapshot {
+        server_time: 1000,
+        message_num: 10,
+        delta_num: -1,
+        area_mask: InlineAreaMask::from_slice(&[0xff]),
+        player_state: PlayerState {
+            command_time: 1000,
+            client_num: 100,
+            ground_entity_num: NATIVE_ENTITYNUM_NONE,
+            ..PlayerState::default()
+        },
+        entities: vec![EntityState {
+            number: 5000,
+            e_type: 1,
+            ..EntityState::default()
+        }],
+        valid: true,
+        ..Snapshot::default()
+    };
+
+    let mut w = MsgWriter::new(MAX_MSGLEN);
+    w.set_bitstream();
+    w.write_long(0).unwrap();
+    write_snapshot(&mut w, &snap, None, &baselines, native).unwrap();
+    w.write_byte(SvcOp::Eof as u8).unwrap();
+
+    let mut writer = DemoWriter::new(Vec::new());
+    writer.write_header(&gs, 0, 10, native).unwrap();
+    writer.write_message(10, &w.into_bytes()).unwrap();
+    let bytes = writer.finish().unwrap();
+
+    let records = read_demo_messages(&bytes);
+    let detected = DemoReader::detect_profile(&records);
+    assert_eq!(detected, native);
+    let reader = DemoReader::from_records(records, detected, DEFAULT_MAX_REWIND_BACKUPS).unwrap();
+
+    let mut demo = DemoPlayback::default();
+    let mut session = ClientGameSession::default();
+    let cvars = CvarRegistry::new();
+    let effects = demo
+        .start(&mut session, &cvars, reader, "ironvalley_test", 1.0)
+        .expect("start native demo");
+
+    assert_eq!(
+        demo.phase,
+        DemoPhase::Loading {
+            map: "ironvalley".to_owned(),
+        }
+    );
+    assert_eq!(effects.load_map.as_deref(), Some("ironvalley"));
+    assert!(session.cgame.state.server_etgold_native);
+    assert_eq!(demo.reader.as_ref().unwrap().profile(), native);
+}

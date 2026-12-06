@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 
 use etgold_net::{
     ClientEvent, DemoReader, DemoWriter, EntityState, Gamestate, InlineAreaMask, MAX_MSGLEN,
-    MsgWriter, PlayerState, ProtocolProfile, Snapshot, SvcOp, list_demos, read_demo_messages,
-    write_snapshot,
+    MsgWriter, NATIVE_ENTITYNUM_NONE, PlayerState, ProtocolProfile, Snapshot, SvcOp, list_demos,
+    read_demo_messages, write_snapshot,
 };
 
 const PROFILE: ProtocolProfile = ProtocolProfile::EtLegacy;
@@ -562,4 +562,432 @@ fn vanilla_260b_demo_is_detected_and_strips_high_ascii() {
         assert_eq!(commands, vec![print], "{profile:?}");
         assert_eq!(snapshots(&events).len(), 1);
     }
+}
+
+fn native_gamestate(map: &str) -> Gamestate {
+    let mut configstrings = BTreeMap::new();
+    configstrings.insert(
+        0,
+        format!(r"\mapname\{map}\sv_hostname\ETGold Native\version\ETGold 0.1.0"),
+    );
+    configstrings.insert(
+        1,
+        r"\sv_serverid\88\sv_fps\20\etgold_profile\native".to_owned(),
+    );
+    let mut baselines = BTreeMap::new();
+    for n in [100u16, 1024, 4096, 8190] {
+        baselines.insert(
+            n,
+            EntityState {
+                number: i32::from(n),
+                e_type: 1,
+                other_entity_num: 100,
+                ..EntityState::default()
+            },
+        );
+    }
+    Gamestate {
+        server_command_sequence: 3,
+        configstrings,
+        baselines,
+        client_num: 100,
+        checksum_feed: 99,
+    }
+}
+
+fn native_snapshot(i: i32, base_time: i32, base_seq: i32, delta_lag: i32) -> Snapshot {
+    let time = base_time + i * FRAME_MS;
+    let seq = base_seq + i;
+    Snapshot {
+        server_time: time,
+        message_num: seq,
+        delta_num: if delta_lag > 0 && i >= delta_lag {
+            seq - delta_lag
+        } else {
+            -1
+        },
+        area_mask: InlineAreaMask::from_slice(&[0xff]),
+        player_state: PlayerState {
+            command_time: time,
+            client_num: 100,
+            ground_entity_num: NATIVE_ENTITYNUM_NONE,
+            ..PlayerState::default()
+        },
+        entities: vec![
+            EntityState {
+                number: 100,
+                e_type: 1,
+                time: i,
+                ..EntityState::default()
+            },
+            EntityState {
+                number: 1024,
+                e_type: 1,
+                time: i + 10,
+                other_entity_num: 8190,
+                ..EntityState::default()
+            },
+            EntityState {
+                number: 4096,
+                e_type: 1,
+                e_flags: i & 0xff,
+                ..EntityState::default()
+            },
+            EntityState {
+                number: 8190,
+                e_type: 1,
+                time: i + 20,
+                ground_entity_num: 4096,
+                ..EntityState::default()
+            },
+        ],
+        valid: true,
+        ..Snapshot::default()
+    }
+}
+
+fn message_with_profile(
+    snap: &Snapshot,
+    old: Option<&Snapshot>,
+    gs: &Gamestate,
+    commands: &[(i32, &str)],
+    profile: ProtocolProfile,
+) -> Vec<u8> {
+    let mut w = MsgWriter::new(MAX_MSGLEN);
+    w.set_bitstream();
+    w.set_strip_high_ascii(profile.strip_high_ascii());
+    w.write_long(0).unwrap();
+    for (seq, cmd) in commands {
+        w.write_byte(SvcOp::ServerCommand as u8).unwrap();
+        w.write_long(*seq).unwrap();
+        w.write_string(cmd).unwrap();
+    }
+    write_snapshot(&mut w, snap, old, &gs.baselines, profile).unwrap();
+    w.write_byte(SvcOp::Eof as u8).unwrap();
+    w.into_bytes()
+}
+
+fn build_native_demo(count: i32) -> Vec<u8> {
+    let native = ProtocolProfile::EtGoldNative;
+    let gs = native_gamestate("ironvalley");
+    let mut writer = DemoWriter::new(Vec::new());
+    writer.write_header(&gs, 0, FIRST_SEQ, native).unwrap();
+    let snaps: Vec<Snapshot> = (0..count)
+        .map(|i| native_snapshot(i, FIRST_TIME, FIRST_SEQ, DELTA_LAG))
+        .collect();
+    for (i, snap) in snaps.iter().enumerate() {
+        let old = (i >= DELTA_LAG as usize).then(|| &snaps[i - DELTA_LAG as usize]);
+        writer
+            .write_message(
+                snap.message_num,
+                &message_with_profile(snap, old, &gs, &[], native),
+            )
+            .unwrap();
+    }
+    writer.finish().unwrap()
+}
+
+#[test]
+fn native_128_player_demo_detects_profile_decodes_seeks_and_clips() {
+    let bytes = build_native_demo(400);
+    let records = read_demo_messages(&bytes);
+    assert_eq!(
+        DemoReader::detect_profile(&records),
+        ProtocolProfile::EtGoldNative
+    );
+
+    // Both pre-detected `EtGoldNative` and fallback `EtLegacy` decode 13-bit Native demos cleanly.
+    for initial in [ProtocolProfile::EtGoldNative, ProtocolProfile::EtLegacy] {
+        let mut reader = DemoReader::from_bytes(&bytes, initial).unwrap();
+        let info = reader.info().clone();
+        assert_eq!(info.map, "ironvalley");
+        assert_eq!(info.client_num, 100);
+        assert_eq!(info.snapshots, 400);
+
+        let mut events = Vec::new();
+        while let Some(evs) = reader.read_message().unwrap() {
+            events.extend(evs);
+        }
+        assert_eq!(reader.profile(), ProtocolProfile::EtGoldNative);
+        let snaps = snapshots(&events);
+        assert_eq!(snaps.len(), 400);
+        assert!(snaps.iter().all(|s| s.valid));
+        let last = snaps.last().unwrap();
+        assert_eq!(last.player_state.client_num, 100);
+        assert_eq!(last.player_state.ground_entity_num, NATIVE_ENTITYNUM_NONE);
+        let nums: Vec<i32> = last.entities.iter().map(|e| e.number).collect();
+        assert_eq!(nums, vec![100, 1024, 4096, 8190]);
+        assert_eq!(last.entities[1].other_entity_num, 8190);
+        assert_eq!(last.entities[3].ground_entity_num, 4096);
+
+        // Seek forward, rewind through a keyframe, and restart to the start of the demo.
+        let forward_target = FIRST_TIME + 15_000;
+        let forward_events = reader.seek(forward_target).unwrap();
+        assert_within_one_snapshot(&reader, forward_target);
+        assert_eq!(reader.profile(), ProtocolProfile::EtGoldNative);
+        assert!(
+            snapshots(&forward_events)
+                .last()
+                .unwrap()
+                .entities
+                .iter()
+                .any(|e| e.number == 8190)
+        );
+
+        let rewind_target = FIRST_TIME + 7_000;
+        let rewind_events = reader.seek(rewind_target).unwrap();
+        assert_within_one_snapshot(&reader, rewind_target);
+        assert_eq!(reader.profile(), ProtocolProfile::EtGoldNative);
+        let rewind_snaps = snapshots(&rewind_events);
+        assert!(rewind_snaps.iter().all(|s| s.valid));
+        assert!(
+            rewind_snaps
+                .last()
+                .unwrap()
+                .entities
+                .iter()
+                .any(|e| e.number == 8190)
+        );
+
+        let restart_target = FIRST_TIME + 500;
+        let restart_events = reader.seek(restart_target).unwrap();
+        assert_within_one_snapshot(&reader, restart_target);
+        assert_eq!(reader.profile(), ProtocolProfile::EtGoldNative);
+        assert!(snapshots(&restart_events).iter().all(|s| s.valid));
+
+        // `democlip` exports a playable Native `.dm_84` with 13-bit entities and baselines.
+        let clip_start = FIRST_TIME + 5_000;
+        let clip_end = FIRST_TIME + 8_000;
+        let clip = reader.clip(clip_start, clip_end).unwrap();
+        let clip_records = read_demo_messages(&clip);
+        assert_eq!(
+            DemoReader::detect_profile(&clip_records),
+            ProtocolProfile::EtGoldNative
+        );
+        let mut clipped = DemoReader::from_bytes(&clip, ProtocolProfile::EtGoldNative).unwrap();
+        assert_eq!(clipped.info().snapshots, 61);
+        let mut clip_events = Vec::new();
+        while let Some(evs) = clipped.read_message().unwrap() {
+            clip_events.extend(evs);
+        }
+        let clip_snaps = snapshots(&clip_events);
+        assert_eq!(clip_snaps.len(), 61);
+        assert!(clip_snaps.iter().all(|s| s.valid));
+        assert!(
+            clip_snaps[10]
+                .entities
+                .iter()
+                .any(|e| e.number == 8190 && e.ground_entity_num == 4096)
+        );
+    }
+}
+
+#[test]
+fn mid_demo_gamestate_transitions_between_classic_and_native() {
+    let classic = ProtocolProfile::EtLegacy;
+    let native = ProtocolProfile::EtGoldNative;
+    let seg_snaps = 250;
+
+    let gs0 = gamestate();
+    let gs1 = native_gamestate("ironvalley");
+    // Segment 2 reverts to Classic with `etgold_profile` omitted from `CS_SYSTEMINFO`.
+    let gs2 = second_map();
+
+    let mut writer = DemoWriter::new(Vec::new());
+    writer.write_header(&gs0, 0, FIRST_SEQ, classic).unwrap();
+
+    // Segment 0: Classic (oasis).
+    let snaps0: Vec<Snapshot> = (0..seg_snaps).map(snapshot).collect();
+    for (i, snap) in snaps0.iter().enumerate() {
+        let old = (i >= DELTA_LAG as usize).then(|| &snaps0[i - DELTA_LAG as usize]);
+        writer
+            .write_message(
+                snap.message_num,
+                &message_with_profile(snap, old, &gs0, &[], classic),
+            )
+            .unwrap();
+    }
+
+    // Segment 1: Native (ironvalley) with 13-bit entities and delta snapshots.
+    let seg1_gs_seq = FIRST_SEQ + seg_snaps;
+    let gs1_msg = etgold_net::demo::gamestate_message(&gs1, 0, native).unwrap();
+    writer.write_message(seg1_gs_seq, &gs1_msg).unwrap();
+    let seg1_start = 10_000;
+    let seg1_base_seq = seg1_gs_seq + 1;
+    let snaps1: Vec<Snapshot> = (0..seg_snaps)
+        .map(|i| native_snapshot(i, seg1_start, seg1_base_seq, DELTA_LAG))
+        .collect();
+    for (i, snap) in snaps1.iter().enumerate() {
+        let old = (i >= DELTA_LAG as usize).then(|| &snaps1[i - DELTA_LAG as usize]);
+        writer
+            .write_message(
+                snap.message_num,
+                &message_with_profile(snap, old, &gs1, &[], native),
+            )
+            .unwrap();
+    }
+
+    // Segment 2: Classic (goldrush) after Native, omitting `etgold_profile`.
+    let seg2_gs_seq = seg1_base_seq + seg_snaps;
+    let gs2_msg = etgold_net::demo::gamestate_message(&gs2, 0, classic).unwrap();
+    writer.write_message(seg2_gs_seq, &gs2_msg).unwrap();
+    let seg2_start = 2_000;
+    let seg2_base_seq = seg2_gs_seq + 1;
+    let snaps2: Vec<Snapshot> = (0..seg_snaps)
+        .map(|i| {
+            let mut snap = snapshot(i);
+            snap.server_time = seg2_start + i * FRAME_MS;
+            snap.player_state.command_time = snap.server_time;
+            snap.message_num = seg2_base_seq + i;
+            snap.delta_num = if i >= DELTA_LAG {
+                snap.message_num - DELTA_LAG
+            } else {
+                -1
+            };
+            snap
+        })
+        .collect();
+    for (i, snap) in snaps2.iter().enumerate() {
+        let old = (i >= DELTA_LAG as usize).then(|| &snaps2[i - DELTA_LAG as usize]);
+        writer
+            .write_message(
+                snap.message_num,
+                &message_with_profile(snap, old, &gs2, &[], classic),
+            )
+            .unwrap();
+    }
+
+    let bytes = writer.finish().unwrap();
+    let records = read_demo_messages(&bytes);
+    assert_eq!(DemoReader::detect_profile(&records), classic);
+
+    let mut reader = DemoReader::from_bytes(&bytes, classic).unwrap();
+    assert_eq!(reader.info().segments, 3);
+    assert_eq!(reader.info().snapshots, (seg_snaps * 3) as usize);
+
+    // Segment 0 -> Segment 1 (Classic -> Native).
+    let evs0 = reader
+        .read_until(FIRST_TIME + (seg_snaps - 2) * FRAME_MS)
+        .unwrap();
+    assert_eq!(mapname(&evs0).as_deref(), Some("oasis"));
+    assert_eq!(reader.profile(), classic);
+
+    let evs1 = reader
+        .read_until(FIRST_TIME + (seg_snaps - 1) * FRAME_MS)
+        .unwrap();
+    assert_eq!(mapname(&evs1).as_deref(), Some("ironvalley"));
+    assert_eq!(reader.current_segment(), 1);
+    assert_eq!(reader.profile(), native);
+    assert!(
+        snapshots(&evs1)
+            .last()
+            .unwrap()
+            .entities
+            .iter()
+            .any(|e| e.number == 8190)
+    );
+
+    // Seek forward, rewind via keyframe, and restart inside Segment 1 (Native).
+    let seg1_mid = seg1_start + 10_000;
+    reader.seek(seg1_mid).unwrap();
+    assert_within_one_snapshot(&reader, seg1_mid);
+    assert_eq!(reader.profile(), native);
+    let seg1_early = seg1_start + 500;
+    let restart_evs = reader.seek(seg1_early).unwrap();
+    assert_within_one_snapshot(&reader, seg1_early);
+    assert_eq!(mapname(&restart_evs).as_deref(), Some("ironvalley"));
+    assert_eq!(reader.profile(), native);
+    assert!(
+        snapshots(&restart_evs)
+            .last()
+            .unwrap()
+            .entities
+            .iter()
+            .any(|e| e.number == 8190)
+    );
+
+    // Segment 1 -> Segment 2 (Native -> Classic).
+    let evs2 = reader
+        .read_until(seg1_start + (seg_snaps - 1) * FRAME_MS)
+        .unwrap();
+    assert_eq!(mapname(&evs2).as_deref(), Some("goldrush"));
+    assert_eq!(reader.current_segment(), 2);
+    assert_eq!(reader.profile(), classic);
+    assert!(
+        snapshots(&evs2)
+            .last()
+            .unwrap()
+            .entities
+            .iter()
+            .any(|e| e.number == 8)
+    );
+
+    // Seek forward and restart inside Segment 2 (Classic).
+    let seg2_mid = seg2_start + 10_000;
+    reader.seek(seg2_mid).unwrap();
+    assert_within_one_snapshot(&reader, seg2_mid);
+    assert_eq!(reader.profile(), classic);
+    let seg2_early = seg2_start + 500;
+    let seg2_restart = reader.seek(seg2_early).unwrap();
+    assert_within_one_snapshot(&reader, seg2_early);
+    assert_eq!(mapname(&seg2_restart).as_deref(), Some("goldrush"));
+    assert_eq!(reader.profile(), classic);
+}
+
+#[test]
+fn mid_demo_systeminfo_cs_command_switches_profile() {
+    let classic = ProtocolProfile::EtLegacy;
+    let native = ProtocolProfile::EtGoldNative;
+    let gs = gamestate();
+
+    let mut writer = DemoWriter::new(Vec::new());
+    writer.write_header(&gs, 0, FIRST_SEQ, classic).unwrap();
+
+    // Snapshot 0 (Classic) carries `cs 1` switching to Native for subsequent messages.
+    let mut s0 = snapshot(0);
+    s0.delta_num = -1;
+    let cmd0 = r#"cs 1 "\sv_serverid\77\sv_fps\20\etgold_profile\native""#;
+    let cmds0 = [(4, cmd0)];
+    writer
+        .write_message(
+            s0.message_num,
+            &message_with_profile(&s0, None, &gs, &cmds0, classic),
+        )
+        .unwrap();
+
+    // Snapshot 1 (Native, 13-bit entity #8190) carries `cs 1` switching back to Classic.
+    let s1 = native_snapshot(1, FIRST_TIME, FIRST_SEQ, 0);
+    let cmd1 = r#"cs 1 "\sv_serverid\77\sv_fps\20\etgold_profile\classic""#;
+    let cmds1 = [(5, cmd1)];
+    writer
+        .write_message(
+            s1.message_num,
+            &message_with_profile(&s1, None, &gs, &cmds1, native),
+        )
+        .unwrap();
+
+    // Snapshot 2 (Classic again).
+    let mut s2 = snapshot(2);
+    s2.delta_num = -1;
+    writer
+        .write_message(
+            s2.message_num,
+            &message_with_profile(&s2, None, &gs, &[], classic),
+        )
+        .unwrap();
+
+    let bytes = writer.finish().unwrap();
+    let mut reader = DemoReader::from_bytes(&bytes, classic).unwrap();
+    assert_eq!(reader.info().snapshots, 3);
+
+    let mut events = Vec::new();
+    while let Some(evs) = reader.read_message().unwrap() {
+        events.extend(evs);
+    }
+    assert_eq!(reader.profile(), classic);
+    let snaps = snapshots(&events);
+    assert_eq!(snaps.len(), 3);
+    assert!(snaps.iter().all(|s| s.valid));
+    assert!(snaps[1].entities.iter().any(|e| e.number == 8190));
+    assert!(snaps[2].entities.iter().any(|e| e.number == 8));
 }
