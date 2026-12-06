@@ -4,7 +4,7 @@
 //! `com_motdServer` defaults to empty so ETGold never queries ET:Legacy's `motd.etlegacy.com`
 //! server (even if imported from an `etconfig.cfg`). When an ETGold-hosted MOTD server is
 //! configured (and `com_motd 1`), a `getmotd` query runs once per session from a background
-//! thread; otherwise the Server Browser displays `"Coming soon"`.
+//! thread; otherwise the Server Browser displays `"No message of the day."`.
 
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};

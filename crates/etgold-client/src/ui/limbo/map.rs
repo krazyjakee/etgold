@@ -185,10 +185,9 @@ pub(super) fn collect_territory_spawn_chips(
 /// Renders a visually disabled cut-off territory spawn chip with supply-loss indicator.
 /// Returns `true` if the player clicked it (so callers can play a denied cue and show a notice).
 fn disabled_territory_spawn_chip(ui: &mut egui::Ui, chip: &TerritorySpawnChip) -> bool {
-    let cutoff_accent = egui::Color32::from_rgb(0xe8, 0x5c, 0x3f);
     let resp = egui::Frame::new()
         .fill(egui::Color32::from_rgba_unmultiplied(28, 22, 20, 185))
-        .stroke(egui::Stroke::new(1.0, cutoff_accent))
+        .stroke(egui::Stroke::new(1.0, egui_colors::ACCENT_URGENT))
         .corner_radius(egui::CornerRadius::ZERO)
         .inner_margin(egui::Margin::symmetric(6, 3))
         .show(ui, |ui| {
@@ -329,7 +328,7 @@ pub(super) fn render_live_command_map(
                         .monospace()
                         .size(10.0)
                         .strong()
-                        .color(egui::Color32::from_rgb(0xe8, 0x5c, 0x3f)),
+                        .color(egui_colors::ACCENT_URGENT),
                 );
             }
             if fwd_count > 0 {

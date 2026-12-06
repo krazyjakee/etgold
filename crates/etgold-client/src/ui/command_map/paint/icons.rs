@@ -65,7 +65,7 @@ pub fn objective_breathe_alpha(now_secs: f64, urgent: bool) -> f32 {
 #[must_use]
 pub fn priority_accent_color(priority: MapIconPriority) -> egui::Color32 {
     match priority {
-        MapIconPriority::Urgent => egui::Color32::from_rgb(0xe8, 0x5c, 0x3f),
+        MapIconPriority::Urgent => egui_colors::ACCENT_URGENT,
         MapIconPriority::Primary => egui_colors::ACCENT_GOLD,
         MapIconPriority::Normal => egui_colors::TEXT_PARCHMENT,
     }

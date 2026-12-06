@@ -68,7 +68,7 @@ pub(super) fn color32(c: [f32; 4]) -> egui::Color32 {
 pub(super) fn color_swatch(ui: &mut egui::Ui, rgb: [u8; 3], selected: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
     let painter = ui.painter();
-    painter.rect_filled(rect, 2.0, egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+    painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
     let stroke = if selected {
         egui::Stroke::new(2.0, egui_colors::ACCENT_GOLD)
     } else if resp.hovered() {
@@ -76,7 +76,7 @@ pub(super) fn color_swatch(ui: &mut egui::Ui, rgb: [u8; 3], selected: bool) -> e
     } else {
         egui::Stroke::new(1.0, egui_colors::BORDER_GUNMETAL)
     };
-    painter.rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Outside);
+    painter.rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Outside);
     resp
 }
 

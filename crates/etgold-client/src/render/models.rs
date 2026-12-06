@@ -13,8 +13,7 @@ mod parts;
 mod tests;
 
 pub(crate) use glb_override::{
-    GlbTextureRole, build_glb_standard_material, decode_glb_texture, glb_dielectric_reflectance,
-    glb_embedded_mime_hint,
+    GlbTextureRole, build_glb_standard_material, decode_glb_texture, glb_embedded_mime_hint,
 };
 pub use glb_override::{
     ResolvedStaticModel, glb_parts_q3, glb_primitive_to_bevy_mesh,

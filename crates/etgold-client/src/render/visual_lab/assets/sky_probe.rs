@@ -13,6 +13,7 @@ use image::RgbaImage;
 
 use super::VisualLabRuntimeAssets;
 use crate::render::bsp_loader::{MapVfsResource, decode_rgba_from_vfs};
+use crate::render::coords::bevy_to_et_normal;
 use crate::render::fog::GlobalFogState;
 use crate::render::image_quality::srgb_u8_to_linear;
 use crate::render::lighting::{f32_to_f16_bits, sun_base_illuminance_from_intensity};
@@ -162,7 +163,7 @@ fn sample_cloud_dome(img: &RgbaImage, dir_bevy: Vec3) -> Vec3 {
 
 /// Samples the 6-face ET Z-up farbox array (in `SKYBOX_SUFFIXES` order:
 /// `rt, bk, lf, ft, up, dn`) for a direction vector in ET Z-up space using bilinear filtering.
-fn sample_et_farbox(faces: &[Option<RgbaImage>; 6], dir_et: Vec3) -> Vec3 {
+fn sample_et_farbox(faces: &[Option<RgbaImage>; 6], dir_et: glam::Vec3) -> Vec3 {
     let d = dir_et.normalize_or_zero();
     let a = d.abs();
     let (side, s, t) = if a.x >= a.y && a.x >= a.z {
@@ -253,7 +254,7 @@ pub fn build_sky_ibl_cubemap_from_farbox_hdr(
             for x in 0..size {
                 let u = ((x as f32 + 0.5) / size as f32) * 2.0 - 1.0;
                 let dir_bevy = cubemap_layer_dir_bevy(layer, u, v);
-                let dir_et = Vec3::new(dir_bevy.x, -dir_bevy.z, dir_bevy.y);
+                let dir_et = bevy_to_et_normal(dir_bevy);
                 let mut base_col = sample_et_farbox(faces, dir_et);
                 if let Some(clouds) = cloud_layer
                     && dir_bevy.y > 0.02

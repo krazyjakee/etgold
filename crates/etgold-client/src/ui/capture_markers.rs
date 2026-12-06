@@ -28,9 +28,6 @@ pub const CAPTURE_MARKER_MAX_DIST_UNITS: f32 = 4096.0;
 /// Z-up height offset (Quake units) placing the projected badge cleanly above the 144-unit pole.
 pub const CAPTURE_MARKER_Z_OFFSET: f32 = 156.0;
 
-/// Cut-off warning accent (`#e85c3f`).
-const CUT_OFF_COLOR: egui::Color32 = egui::Color32::from_rgb(0xe8, 0x5c, 0x3f);
-
 /// Converts a capture-point Z-up origin to the Bevy Y-up anchor just above its 3D flagpole.
 #[inline]
 #[must_use]
@@ -240,7 +237,7 @@ pub fn render_capture_markers_system(
             CgTeam::Free | CgTeam::Spectator => egui_colors::TEXT_MUTED,
         };
         let border_col = if cut_off {
-            scale_alpha(CUT_OFF_COLOR, alpha)
+            scale_alpha(egui_colors::ACCENT_URGENT, alpha)
         } else if contested {
             let pulse = 0.55 + 0.45 * objective_breathe_alpha(now_secs, true);
             scale_alpha(egui_colors::ACCENT_GOLD, alpha * pulse)
@@ -278,7 +275,7 @@ pub fn render_capture_markers_system(
             pt.name.trim()
         };
         let letter_col = if cut_off {
-            scale_alpha(CUT_OFF_COLOR, alpha)
+            scale_alpha(egui_colors::ACCENT_URGENT, alpha)
         } else if contested {
             scale_alpha(egui_colors::ACCENT_GOLD, alpha)
         } else {
@@ -321,7 +318,7 @@ pub fn render_capture_markers_system(
                 egui::FontId::monospace(8.5),
                 scale_alpha(
                     if cut_off {
-                        CUT_OFF_COLOR
+                        egui_colors::ACCENT_URGENT
                     } else {
                         egui_colors::TEXT_PARCHMENT
                     },

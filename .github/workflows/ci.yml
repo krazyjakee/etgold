@@ -54,7 +54,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Verify Bevy-free domain crates
         run: |
-          for crate in etgold-cvar etgold-vfs etgold-bsp etgold-models etgold-shader etgold-net etgold-physics etgold-cgame etgold-update etgold-mirror-pack etgold-modkit etgold-server; do
+          for crate in etgold-cvar etgold-vfs etgold-bsp etgold-models etgold-shader etgold-net etgold-physics etgold-cgame etgold-update etgold-mirror-pack etgold-modkit etgold-server etgold-quicdl; do
             if cargo tree -p "$crate" | grep -q "bevy "; then
               echo "ERROR: $crate must not depend on bevy"
               exit 1
@@ -161,11 +161,17 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install nightly toolchain and cargo-fuzz
         run: |
-          rustup toolchain install nightly --profile minimal --no-self-update
+          rustup toolchain install nightly --profile minimal --component rustfmt --no-self-update
           cargo +nightly install cargo-fuzz --locked
+      - name: Check fuzz formatting
+        working-directory: fuzz
+        run: cargo +nightly fmt -- --check
       - name: Build fuzz targets
         working-directory: fuzz
         run: cargo +nightly fuzz build
-      - name: Replay committed seed corpus
+      - name: Replay committed seed corpus (fuzz_net_packets)
         working-directory: fuzz
         run: cargo +nightly fuzz run fuzz_net_packets corpus/fuzz_net_packets -- -runs=0
+      - name: Replay committed seed corpus (fuzz_etgfx)
+        working-directory: fuzz
+        run: cargo +nightly fuzz run fuzz_etgfx corpus/fuzz_etgfx -- -runs=0

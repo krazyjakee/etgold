@@ -1,6 +1,7 @@
 //! Protocol 84 / `EtGoldNative` reserved configstring wire encoding and `.egw` conversion.
 
 use etgold_bsp::{EgwTerritoryRegion, MAX_EGW_TERRITORIES};
+use etgold_net::territory::REGION_EXT_FLAG_INACTIVE;
 use glam::Vec3;
 
 use super::engine::TerritoryEngine;
@@ -14,11 +15,6 @@ use super::{
     TERRITORY_WIRE_VERSION, TerritoryMode,
 };
 use crate::interest::EntityTeam;
-
-/// Extended region wire flag (optional 16th region-record field, appended after the 15 legacy
-/// fields so older decoders ignore it): the region is disabled for this round because the
-/// server population is below its `min_players` (small-population layout).
-pub const REGION_EXT_FLAG_INACTIVE: u8 = 1 << 0;
 
 /// Default minimum interval (ms) between smooth capture-progress / ticket-bleed configstring
 /// flushes (~4 Hz) when no discrete territory event occurred.
@@ -399,6 +395,10 @@ pub struct TerritoryWireMeta {
     pub hold_team: EntityTeam,
     /// Dominance hold progress (`0..=100`).
     pub hold_pct: u8,
+    /// Dominance hold duration (`hd`, ms; `0` = unknown / disabled).
+    pub hold_duration_ms: i32,
+    /// Non-HQ regions needed to start the dominance hold (`hn`; `0` = unknown / disabled).
+    pub hold_regions_needed: usize,
 }
 
 /// Parse a [`CS_TERRITORY_META`] payload string back into [`TerritoryWireMeta`].
@@ -416,6 +416,8 @@ pub fn parse_territory_meta_wire(raw: &str) -> Option<TerritoryWireMeta> {
     let mut winner = None;
     let mut hold_team = EntityTeam::Neutral;
     let mut hold_pct = 0u8;
+    let mut hold_duration_ms = 0i32;
+    let mut hold_regions_needed = 0usize;
 
     for pair in raw.split(';') {
         let Some((k, v)) = pair.split_once('=') else {
@@ -444,6 +446,8 @@ pub fn parse_territory_meta_wire(raw: &str) -> Option<TerritoryWireMeta> {
                     hold_pct = p_str.parse::<u8>().ok()?.min(100);
                 }
             }
+            "hd" => hold_duration_ms = v.parse::<i32>().ok()?.max(0),
+            "hn" => hold_regions_needed = v.parse().ok()?,
             _ => {}
         }
     }
@@ -465,6 +469,8 @@ pub fn parse_territory_meta_wire(raw: &str) -> Option<TerritoryWireMeta> {
         winner,
         hold_team,
         hold_pct,
+        hold_duration_ms,
+        hold_regions_needed,
     })
 }
 

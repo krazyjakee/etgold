@@ -221,3 +221,92 @@ mod egui_gate_tests {
         assert!(gate_visible(&mut app));
     }
 }
+
+mod frontend_modal_tests {
+    use crate::diagnostics::UpdateState;
+    use crate::ui::browser::PregameMenuState;
+
+    use super::super::*;
+
+    fn modal_app() -> App {
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .init_state::<UiScreen>()
+            .init_resource::<UiOverlays>()
+            .init_resource::<PregameMenuState>()
+            .init_resource::<UpdateState>()
+            .add_systems(Update, coordinate_frontend_modals_system);
+        app.update();
+        app
+    }
+
+    fn set_screen(app: &mut App, screen: UiScreen) {
+        let mut next = app.world_mut().resource_mut::<NextState<UiScreen>>();
+        next.set(screen);
+    }
+
+    #[test]
+    fn pregame_and_update_modals_enforce_mutual_exclusion() {
+        let mut app = modal_app();
+
+        {
+            let mut overlays = app.world_mut().resource_mut::<UiOverlays>();
+            overlays.show_settings = true;
+        }
+        app.update();
+        assert!(app.world().resource::<UiOverlays>().show_settings);
+
+        {
+            let mut pregame = app.world_mut().resource_mut::<PregameMenuState>();
+            pregame.mods_open = true;
+        }
+        app.update();
+        assert!(!app.world().resource::<UiOverlays>().show_settings);
+        assert!(app.world().resource::<PregameMenuState>().mods_open);
+
+        {
+            let mut update = app.world_mut().resource_mut::<UpdateState>();
+            update.dialog_open = true;
+        }
+        app.update();
+        assert!(!app.world().resource::<PregameMenuState>().mods_open);
+        assert!(app.world().resource::<UpdateState>().dialog_open);
+
+        {
+            let mut pregame = app.world_mut().resource_mut::<PregameMenuState>();
+            pregame.confirm_quit = true;
+        }
+        app.update();
+        assert!(!app.world().resource::<UpdateState>().dialog_open);
+        assert!(app.world().resource::<PregameMenuState>().confirm_quit);
+    }
+
+    #[test]
+    fn leaving_main_menu_closes_pregame_and_update_modals() {
+        let mut app = modal_app();
+
+        {
+            let mut pregame = app.world_mut().resource_mut::<PregameMenuState>();
+            pregame.mods_open = true;
+        }
+        app.update();
+        assert!(app.world().resource::<PregameMenuState>().mods_open);
+
+        set_screen(&mut app, UiScreen::ServerBrowser);
+        app.update();
+        assert!(!app.world().resource::<PregameMenuState>().mods_open);
+
+        set_screen(&mut app, UiScreen::MainMenu);
+        app.update();
+        {
+            let mut update = app.world_mut().resource_mut::<UpdateState>();
+            update.dialog_open = true;
+        }
+        app.update();
+        assert!(app.world().resource::<UpdateState>().dialog_open);
+
+        set_screen(&mut app, UiScreen::ServerBrowser);
+        app.update();
+        assert!(!app.world().resource::<UpdateState>().dialog_open);
+    }
+}

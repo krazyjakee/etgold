@@ -51,6 +51,7 @@ mod view;
 
 pub use filters::{GAMETYPES, ParsedServerInfo};
 pub use lists::BrowserExtras;
+pub use main_menu::PregameMenuState;
 pub use map_explorer::MapExplorerState;
 pub use view::{fit_rect_preserving_aspect, render_server_details};
 

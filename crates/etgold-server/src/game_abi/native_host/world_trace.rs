@@ -196,10 +196,7 @@ pub(super) fn link_shared_entity(
     engine.link_entity(linked);
 }
 
-fn live_shared_entity_from_located(
-    loc: LocatedGameData,
-    ent_num: i32,
-) -> Option<&'static CSharedEntity> {
+fn live_shared_entity_from_located(loc: &LocatedGameData, ent_num: i32) -> Option<&CSharedEntity> {
     let idx = usize::try_from(ent_num).ok()?;
     if loc.gentities == 0
         || loc.gentity_size < std::mem::size_of::<CSharedEntity>()
@@ -215,7 +212,7 @@ fn live_shared_entity_from_located(
 }
 
 fn live_shared_entity(host: &NativeHostContext, ent_num: i32) -> Option<&CSharedEntity> {
-    live_shared_entity_from_located(host.located, ent_num)
+    live_shared_entity_from_located(&host.located, ent_num)
 }
 
 /// Live `SV_AreaEntities` query reading `ent->r.linked` and `ent->r.absmin`/`absmax` directly
@@ -234,7 +231,7 @@ pub(super) fn sv_entities_in_box_live_into(
         return;
     }
     for &ent_num in linked_entities {
-        let Some(ent) = live_shared_entity_from_located(loc, ent_num) else {
+        let Some(ent) = live_shared_entity_from_located(&loc, ent_num) else {
             continue;
         };
         if ent.r.linked == 0 {

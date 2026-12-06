@@ -1,17 +1,16 @@
 :root {
-  --bg-dark: #111510;
-  --bg-panel: #191f17;
-  --bg-elevated: #222a1f;
-  --bg-card-hover: #273024;
+  --bg-dark: #131712;
+  --bg-panel: #191e17;
+  --bg-elevated: #22291f;
   --border: #556150;
-  --border-subtle: #323b2e;
-  --text-primary: #e7e3d7;
-  --text-muted: #9ea899;
+  --border-subtle: #343d30;
+  --text-primary: #e3dfd3;
+  --text-muted: #9aa395;
   --accent-gold: #d8ae48;
   --accent-gold-hover: #e8c160;
   --accent-gold-ink: #141712;
   --accent-crimson: #b8221e;
-  --accent-green: #5f9e59;
+  --accent-green: #4ea64e;
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", "Courier New", monospace;
 }
@@ -64,7 +63,7 @@ a:focus-visible {
 
 /* Header & Navigation */
 .site-header {
-  background: rgba(17, 21, 16, 0.94);
+  background: rgba(19, 23, 18, 0.94);
   border-bottom: 1px solid var(--border-subtle);
   position: sticky;
   top: 0;

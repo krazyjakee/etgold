@@ -20,7 +20,7 @@ use crate::render::characters::EF_DEAD;
 use crate::ui::hud::layout;
 use crate::ui::state::{CvarStore, HudViewModel, UiScreen};
 use crate::ui::theme::{
-    egui_colors, et_cancel_button, et_ingame_frame, et_titlebar, quake_colored_layout_job,
+    egui_colors, et_close_x_button, et_ingame_frame, et_titlebar, quake_colored_layout_job,
 };
 use crate::ui::virtual_screen::VirtualScreen;
 
@@ -268,7 +268,7 @@ pub fn render_fireteam_system(
             .max_height(max_h)
             .show(ctx, |ui| {
                 et_titlebar(ui, "FIRETEAM", |ui| {
-                    if et_cancel_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
+                    if et_close_x_button(ui).clicked() {
                         close = true;
                     }
                 });

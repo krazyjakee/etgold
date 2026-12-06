@@ -63,7 +63,7 @@ capture_one() {
 
   local args=(
     --et-dir "$ET_DIR"
-    --preset enhanced
+    --preset etgold
     --width "$w"
     --height "$h"
     --screenshot "$png"

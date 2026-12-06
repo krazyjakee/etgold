@@ -102,7 +102,7 @@ pub fn render_settings_window_system(
 
             let breadcrumb = draft.active_tab.breadcrumb();
             et_titlebar(ui, "OPTIONS", |ui| {
-                if et_cancel_button(ui, "X", egui::vec2(24.0, 18.0)).clicked() {
+                if et_close_x_button(ui).clicked() {
                     close_requested = true;
                 }
                 ui.add_space(6.0);

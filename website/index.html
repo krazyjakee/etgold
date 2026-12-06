@@ -77,7 +77,7 @@
             </ul>
             <div class="card-actions">
               <a
-                class="btn btn-primary"
+                class="btn btn-secondary"
                 href="https://github.com/krazyjakee/etgold/releases/latest"
               >Windows Builds</a>
             </div>
@@ -92,7 +92,7 @@
             </ul>
             <div class="card-actions">
               <a
-                class="btn btn-primary"
+                class="btn btn-secondary"
                 href="https://github.com/krazyjakee/etgold/releases/latest"
               >macOS Builds</a>
             </div>
@@ -107,7 +107,7 @@
             </ul>
             <div class="card-actions">
               <a
-                class="btn btn-primary"
+                class="btn btn-secondary"
                 href="https://github.com/krazyjakee/etgold/releases/latest"
               >Linux Builds</a>
             </div>
@@ -129,7 +129,7 @@
         <div class="section-header">
           <h2>Classic Compatibility &amp; 128-Player Native Mode</h2>
           <p>
-            One client for both classic competitive servers and next-generation large-scale maps.
+            One client for both classic competitive servers and 128-player large-scale maps.
             The dedicated server (<code>etgold-ded</code>) switches modes automatically per map.
           </p>
         </div>
@@ -141,7 +141,7 @@
               <li>Drop-in UDP <strong>Protocol 84</strong> compatibility for vanilla <code>etmain</code> and <code>legacy</code> servers.</li>
               <li>Exact <code>f32</code> <code>bg_pmove</code> movement physics, weapons, classes, voice quick-chat, and <code>.dm_84</code> demos.</li>
               <li>Full <code>sv_pure 1</code> checksum verification, <code>et://</code> join links, and safe FastDL + HTTPS mirror fallback.</li>
-              <li>Optional AI-upscaled HD textures &amp; cosmetic PBR sidecars remain strictly <code>sv_pure 1</code> safe.</li>
+              <li>Optional HD textures &amp; cosmetic PBR sidecars remain strictly <code>sv_pure 1</code> safe.</li>
             </ul>
           </article>
 
@@ -150,7 +150,7 @@
             <ul>
               <li>Scales up to <strong>128 players</strong> across large <code>.egw</code> tiled heightfield worlds such as <strong>Iron Valley</strong>.</li>
               <li>Multi-crew drivable <strong>tanks</strong> and <strong>transport trucks</strong> with client-predicted <code>bg_vmove</code> physics.</li>
-              <li>Linked 5-sector territory control objectives with dynamic spawn-wave frontlines.</li>
+              <li>Linked multi-sector territory control objectives (9 sectors on Iron Valley) with dynamic spawn-wave frontlines.</li>
               <li>Server-side anti-ESP line-of-sight interest management and deterministic fixed-rate movement.</li>
             </ul>
           </article>
@@ -288,7 +288,7 @@
           </p>
         </div>
 
-        <div class="grid-3">
+        <div class="grid-2">
           <article class="card card-subtle">
             <h3>Source &amp; Releases</h3>
             <p>Browse the Rust workspace, check CI builds, or verify release checksums.</p>
@@ -297,17 +297,6 @@
                 class="btn btn-secondary"
                 href="https://github.com/krazyjakee/etgold/releases"
               >All Releases</a>
-            </div>
-          </article>
-
-          <article class="card card-subtle">
-            <h3>Server Operators</h3>
-            <p>Run <code>etgold-ded</code> via Docker or Linux binaries as a Classic or 128-player Native server.</p>
-            <div class="card-actions">
-              <a
-                class="btn btn-secondary"
-                href="server.html"
-              >Server Guide</a>
             </div>
           </article>
 

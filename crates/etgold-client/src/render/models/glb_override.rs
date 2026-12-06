@@ -231,7 +231,7 @@ fn resolve_glb_skin_shader<'a>(
 /// foliage, painted military steel). Prevents Bevy's unshadowed HDR Sky IBL grazing Fresnel from
 /// overwhelming dark shadowed matte albedos while keeping smooth dielectrics and metals responsive.
 #[must_use]
-pub(crate) fn glb_dielectric_reflectance(
+fn glb_dielectric_reflectance(
     metallic_factor: f32,
     roughness_factor: f32,
     has_mr_texture: bool,

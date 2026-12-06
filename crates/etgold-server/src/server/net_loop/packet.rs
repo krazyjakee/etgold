@@ -26,7 +26,6 @@ impl DedicatedServer {
             let Some(client) = self.state.clients[slot_idx].as_mut() else {
                 return;
             };
-            client.last_packet_at = now;
             match client
                 .netchan
                 .process_into(datagram, &mut self.reassembled_buf)
@@ -79,6 +78,7 @@ impl DedicatedServer {
                 );
                 return;
             }
+            client.last_packet_at = now;
             let ping_update =
                 client.update_ping_from_ack(self.client_msg_scratch.message_acknowledge, now);
             client.force_no_delta = self.client_msg_scratch.explicit_no_delta;

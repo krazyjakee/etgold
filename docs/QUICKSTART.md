@@ -1,12 +1,12 @@
 # ETGold — Quick Start Guide
 
-Welcome to **ETGold**, a desktop client for **Wolfenstein: Enemy Territory** built in Rust and Bevy.
+Welcome to **ETGold**, a desktop client and dedicated server (`etgold-ded`) for **Wolfenstein: Enemy Territory** built in Rust and Bevy.
 
 ---
 
 ## Compatibility & Limitations
 
-ETGold supports vanilla `etmain` and ET:Legacy (`legacy`) Protocol 84 servers. Closed-source native binary mods (`etpro`, `jaymod`, `silent`, `nitmod`) and PunkBuster are not supported.
+ETGold supports vanilla `etmain`, ET:Legacy (`legacy`), and 128-player ETGold Native Protocol 84 servers (`.egw` worlds such as Iron Valley, drivable vehicles, territory control, and built-in QUIC `.pk3` downloads). Closed-source native binary mods (`etpro`, `jaymod`, `silent`, `nitmod`) and PunkBuster are not supported.
 
 ---
 
@@ -30,7 +30,7 @@ ETGold supports vanilla `etmain` and ET:Legacy (`legacy`) Protocol 84 servers. C
 | Fire / Alternate (Scope / Deploy) | `Mouse 1` / `Mouse 2` |
 | Reload / Activate | `R` / `F` |
 | Limbo Menu (Team / Class / Spawn) | `L` |
-| Command Map | `G` |
+| Command Map | `M` or `G` (`G` in Classic) |
 | Scoreboard | `Tab` |
 | Voice Quick-Chat wheel (`vsay`): click a category, then a message | `V` |
 | Vote Yes / No | `F1` / `F2` |
@@ -42,7 +42,7 @@ ETGold supports vanilla `etmain` and ET:Legacy (`legacy`) Protocol 84 servers. C
 ## Graphics Modes
 
 Open **Options → SYSTEM → Graphics** at any time to switch live between:
-- **ET Gold (Default):** Full modern visuals out of the box—high-detail dynamic shadows, ambient occlusion (SSAO), HDR lighting & bloom, reflective water, anti-aliasing, and full particle effects.
+- **ET Gold (Default):** Full modern visuals out of the box—HDR with TonyMcMapface tonemapping, dynamic shadows, FXAA, reflective water, full particle effects, and 8 static point lights. SSAO and bloom are opt-in toggles under **Options → SYSTEM → Graphics** (enabling either switches to **Custom**).
 - **Classic:** Faithful original Wolfenstein: Enemy Territory look with flat lighting and no extra post-processing for maximum frame rates and distraction-free competitive clarity.
 - **Custom:** Selected automatically whenever you adjust individual graphics settings (shadows, SSAO, bloom, anti-aliasing, water, or particles).
 

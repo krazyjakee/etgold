@@ -146,31 +146,6 @@ pub const fn cursor_hint_scan_due(last_scan_ms: Option<i32>, now_ms: i32) -> boo
 /// Maximum eye-to-hull ray distance (Quake units) for the local interactable vehicle hand hint.
 const CH_VEHICLE_DIST: f32 = 180.0;
 
-/// Local first-person cursor hint fallback when aiming at an interactable Native drivable vehicle
-/// (`ET_VEHICLE`) while on foot: shows the classic W:ET hand indicator (`HINT_ACTIVATE`).
-#[must_use]
-#[allow(dead_code, clippy::too_many_arguments)]
-pub fn resolve_local_vehicle_cursor_hint(
-    view: CrosshairView,
-    player_origin: glam::Vec3,
-    player_team: i32,
-    cvar_fade_ms: i32,
-    clipmap: Option<&ClipMap>,
-    entities: &[InterpolatedEntity],
-    colliders: &[DynamicEntityCollider],
-) -> Option<(i32, i32)> {
-    resolve_local_vehicle_cursor_hint_with_registry(
-        view,
-        player_origin,
-        player_team,
-        cvar_fade_ms,
-        clipmap,
-        entities,
-        colliders,
-        etgold_cgame::builtin_vehicle_registry(),
-    )
-}
-
 /// Registry-aware local vehicle boarding cursor hint (`HINT_ACTIVATE`) supporting custom
 /// data-driven vehicle definitions (#168).
 #[must_use]

@@ -1,5 +1,6 @@
 //! Server side: a QUIC endpoint on the game server's UDP socket.
 
+use std::collections::HashMap;
 use std::io::SeekFrom;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -9,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::net::UdpSocket;
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tracing::{debug, info, warn};
 
 use crate::socket::{
@@ -34,6 +35,12 @@ const CHUNK: usize = 64 * 1024;
 const MAX_BURST: Duration = Duration::from_millis(100);
 /// QUIC handshakes in progress at once.
 const MAX_INCOMING: usize = 64;
+/// Maximum concurrent QUIC connections accepted across all peers.
+const MAX_ACTIVE_CONNECTIONS: usize = 128;
+/// Maximum concurrent QUIC connections allowed from a single peer IP.
+const MAX_ACTIVE_CONNECTIONS_PER_IP: usize = 4;
+/// Maximum time to wait for a refusal header to be acknowledged before closing the connection.
+const REFUSAL_FLUSH_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// What the game server decides for QuicDL requests. Called from QuicDL worker threads.
 pub trait QuicDlPolicy: Send + Sync + 'static {
@@ -261,15 +268,62 @@ async fn route(
     }
 }
 
+/// RAII guard holding one global and one per-IP active-connection slot.
+struct IpConnectionGuard {
+    peer: IpAddr,
+    per_ip: Arc<Mutex<HashMap<IpAddr, usize>>>,
+    _global_permit: OwnedSemaphorePermit,
+}
+
+impl Drop for IpConnectionGuard {
+    fn drop(&mut self) {
+        let mut map = self.per_ip.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = map.get_mut(&self.peer) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                map.remove(&self.peer);
+            }
+        }
+    }
+}
+
+fn try_acquire_connection(
+    peer: IpAddr,
+    global_slots: &Arc<Semaphore>,
+    per_ip: &Arc<Mutex<HashMap<IpAddr, usize>>>,
+) -> Option<IpConnectionGuard> {
+    let permit = Arc::clone(global_slots).try_acquire_owned().ok()?;
+    let mut map = per_ip.lock().unwrap_or_else(PoisonError::into_inner);
+    let current = map.get(&peer).copied().unwrap_or(0);
+    if current >= MAX_ACTIVE_CONNECTIONS_PER_IP {
+        return None;
+    }
+    map.insert(peer, current + 1);
+    Some(IpConnectionGuard {
+        peer,
+        per_ip: Arc::clone(per_ip),
+        _global_permit: permit,
+    })
+}
+
 async fn accept_loop(
     endpoint: quinn::Endpoint,
     policy: Arc<dyn QuicDlPolicy>,
     gate: Arc<RateGate>,
 ) {
+    let global_slots = Arc::new(Semaphore::new(MAX_ACTIVE_CONNECTIONS));
+    let per_ip: Arc<Mutex<HashMap<IpAddr, usize>>> = Arc::new(Mutex::new(HashMap::new()));
     while let Some(incoming) = endpoint.accept().await {
+        let peer = incoming.remote_address().ip().to_canonical();
+        let Some(guard) = try_acquire_connection(peer, &global_slots, &per_ip) else {
+            debug!(%peer, "QuicDL connection limit reached; refusing peer");
+            incoming.refuse();
+            continue;
+        };
         let policy = Arc::clone(&policy);
         let gate = Arc::clone(&gate);
         tokio::spawn(async move {
+            let _guard = guard;
             match incoming.await {
                 Ok(connection) => serve_connection(connection, policy, gate).await,
                 Err(err) => debug!(%err, "QuicDL handshake failed"),
@@ -285,7 +339,11 @@ async fn serve_connection(
 ) {
     let peer = connection.remote_address().ip();
     while let Ok((send, recv)) = connection.accept_bi().await {
+        if connection.close_reason().is_some() {
+            break;
+        }
         tokio::spawn(serve_stream(
+            connection.clone(),
             send,
             recv,
             peer,
@@ -296,6 +354,7 @@ async fn serve_connection(
 }
 
 async fn serve_stream(
+    connection: quinn::Connection,
     mut send: quinn::SendStream,
     mut recv: quinn::RecvStream,
     peer: IpAddr,
@@ -307,8 +366,24 @@ async fn serve_stream(
         Ok(opened) => opened,
         Err((status, message)) => {
             debug!(%peer, ?status, %message, "QuicDL request refused");
-            let _ = send.write_all(&encode_response(status, 0, &message)).await;
-            let _ = send.finish();
+            let is_hard_refusal = matches!(
+                status,
+                ResponseStatus::Unauthorized | ResponseStatus::BadRequest
+            );
+            let _ = tokio::time::timeout(REFUSAL_FLUSH_TIMEOUT, async {
+                let _ = send.write_all(&encode_response(status, 0, &message)).await;
+                let _ = send.finish();
+                if is_hard_refusal {
+                    let _ = send.stopped().await;
+                }
+            })
+            .await;
+            if is_hard_refusal {
+                connection.close(
+                    quinn::VarInt::from_u32(u32::from(status as u8)),
+                    message.as_bytes(),
+                );
+            }
             return;
         }
     };
@@ -459,5 +534,34 @@ mod tests {
             assert!(elapsed >= Duration::from_millis(200), "{elapsed:?}");
             assert!(elapsed < Duration::from_millis(600), "{elapsed:?}");
         });
+    }
+
+    #[test]
+    fn connection_limiter_enforces_per_ip_and_global_bounds() {
+        let global = Arc::new(Semaphore::new(MAX_ACTIVE_CONNECTIONS_PER_IP + 1));
+        let per_ip: Arc<Mutex<HashMap<IpAddr, usize>>> = Arc::new(Mutex::new(HashMap::new()));
+        let ip_a = IpAddr::from([192, 0, 2, 1]);
+        let ip_b = IpAddr::from([192, 0, 2, 2]);
+        let ip_c = IpAddr::from([192, 0, 2, 3]);
+
+        let mut guards_a = Vec::new();
+        for _ in 0..MAX_ACTIVE_CONNECTIONS_PER_IP {
+            let guard = try_acquire_connection(ip_a, &global, &per_ip).unwrap();
+            guards_a.push(guard);
+        }
+        assert!(try_acquire_connection(ip_a, &global, &per_ip).is_none());
+
+        // Another IP may still use the remaining global slot, after which global limit blocks all.
+        let guard_b = try_acquire_connection(ip_b, &global, &per_ip).unwrap();
+        assert!(try_acquire_connection(ip_c, &global, &per_ip).is_none());
+
+        // Dropping guards frees both per-IP and global slots and cleans up empty map entries.
+        drop(guards_a);
+        drop(guard_b);
+        assert!(per_ip.lock().unwrap().is_empty());
+        assert_eq!(
+            global.available_permits(),
+            MAX_ACTIVE_CONNECTIONS_PER_IP + 1
+        );
     }
 }

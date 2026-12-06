@@ -6,8 +6,8 @@
 
 <br />
 
-**A modern client for Wolfenstein: Enemy Territory.**<br />
-Play on existing W:ET and [ET:Legacy](https://www.etlegacy.com/) multiplayer servers with upgraded graphics, authentic movement and gunplay, and native installers for Windows, macOS, and Linux.
+**A modern client and dedicated server for Wolfenstein: Enemy Territory.**<br />
+Play on vanilla `etmain`, [ET:Legacy](https://www.etlegacy.com/), and 128-player ETGold Native servers (`.egw` worlds like Iron Valley, drivable vehicles, territory control, and built-in QUIC `.pk3` downloads) with upgraded graphics, authentic movement and gunplay, and native installers for Windows, macOS, and Linux.
 
 <br />
 
@@ -34,13 +34,13 @@ ETGold keeps the exact movement, gunplay, maps, classes, and server compatibilit
 
 | Area | Original W:ET (2003) | ETGold |
 | :--- | :--- | :--- |
-| **Visuals &amp; Lighting** | Static lighting, flat water, and basic particle effects | Real-time dynamic sun shadows, ambient occlusion, HDR bloom, reflective &amp; refractive water with underwater effects, rain &amp; snow weather, modern combat particles, crisp HD crosshairs &amp; scopes, optional HD textures, and opt-in [Visual Lab](docs/visual-lab.md) effects (including CRT mode)—plus a **Classic** mode whenever you want the original look |
-| **Gameplay &amp; Servers** | Classic multiplayer on `etmain` / ET:Legacy servers | Same authentic movement physics, weapons, classes, menus, and `.dm_84` demo recording/playback—connects directly to existing vanilla `etmain` and [ET:Legacy](https://www.etlegacy.com/) servers, with `et://` join links and safely isolated server downloads |
+| **Visuals &amp; Lighting** | Static lighting, flat water, and basic particle effects | HDR lighting with TonyMcMapface tonemapping, real-time dynamic sun shadows, FXAA, reflective &amp; refractive water with underwater effects, rain &amp; snow weather, modern combat particles, crisp HD crosshairs &amp; scopes, optional HD textures, opt-in SSAO &amp; bloom, and experimental [Visual Lab](docs/visual-lab.md) effects (including CRT mode)—plus a **Classic** mode whenever you want the original look |
+| **Gameplay &amp; Servers** | Classic multiplayer on `etmain` / ET:Legacy servers | Same authentic movement physics, weapons, classes, menus, and `.dm_84` demo recording/playback—connects to vanilla `etmain`, [ET:Legacy](https://www.etlegacy.com/), and 128-player ETGold Native servers (`.egw` worlds like Iron Valley, drivable vehicles, territory control, built-in QUIC pak downloads), alongside the `etgold-ded` dedicated server, `et://` join links, and safely isolated server downloads |
 | **Installation &amp; Setup** | Manual file hunting and config setup | Guided first-run setup that detects existing W:ET, ET:Legacy, Steam, GOG, or Flatpak installs—or automatically downloads and verifies the free official base game files right inside the app, with optional `etkey` (XP/GUID) and `etconfig.cfg` import |
 | **Modern Hardware &amp; OS** | Aging 32-bit binaries and legacy display quirks | Native builds for Windows, macOS (Apple Silicon &amp; Intel), and Linux (X11 &amp; Wayland), full widescreen &amp; HiDPI scaling, smooth crouch/prone/stair camera motion, native gamepad/controller support, modern 3D audio with per-category volume sliders, multi-language UI (`EN` / `DE` / `ES` / `FR` / `PL`), and built-in update checks |
 
 > [!NOTE]
-> **Server Compatibility:** ETGold supports vanilla `etmain` and ET:Legacy (`legacy`) servers. Closed-source binary mods (`etpro`, `jaymod`, `silent`, `nitmod`) and PunkBuster are not supported.
+> **Server Compatibility:** ETGold supports vanilla `etmain`, ET:Legacy (`legacy`), and 128-player ETGold Native servers (hosted with `etgold-ded`). Closed-source binary mods (`etpro`, `jaymod`, `silent`, `nitmod`) and PunkBuster are not supported.
 
 ---
 
@@ -74,7 +74,7 @@ Grab the package for your operating system from the **[Latest Release](https://g
 | Lean Left / Right | `Q` / `E` |
 | Fire / Alternate (Scope / Deploy) | `Mouse 1` / `Mouse 2` |
 | Reload / Activate | `R` / `F` |
-| Limbo Menu / Command Map / Scoreboard | `L` / `G` / `Tab` |
+| Limbo Menu / Command Map / Scoreboard | `L` / `M` or `G` *(G in Classic)* / `Tab` |
 | Voice Quick-Chat (`vsay`) / Vote Yes / Vote No | `V` / `F1` / `F2` |
 | Drop-Down Console / Pause Menu | `` ` `` or `~` / `Esc` |
 
@@ -104,7 +104,7 @@ Switch live at any time under **Options &rarr; SYSTEM &rarr; Graphics**, and opt
 
 | Mode | Best For | What You Get |
 | :--- | :--- | :--- |
-| **ET Gold** *(Default)* | Full modern visuals out of the box | High-detail dynamic shadows, ambient occlusion (SSAO), HDR lighting &amp; bloom, reflective water, anti-aliasing, and full particle effects |
+| **ET Gold** *(Default)* | Full modern visuals out of the box | HDR with TonyMcMapface tonemapping, dynamic shadows, FXAA, reflective water, full particle effects, and 8 static point lights (SSAO and bloom are opt-in toggles under **Options &rarr; SYSTEM &rarr; Graphics**, switching to **Custom**) |
 | **Classic** | Pure competitive clarity &amp; older hardware | Faithful original Wolfenstein: Enemy Territory look with flat lighting and no extra post-processing for maximum frame rates |
 | **Custom** | Tailoring visuals to your machine | Selected automatically whenever you adjust individual graphics sliders (shadows, SSAO, bloom, anti-aliasing, water, or particles) |
 
@@ -116,8 +116,9 @@ Switch live at any time under **Options &rarr; SYSTEM &rarr; Graphics**, and opt
 > **Offline Field Manual:** Open [`docs/html/index.html`](docs/html/index.html) in any browser for the complete offline player manual—no internet connection needed.
 
 - **[Quick Start Guide](docs/QUICKSTART.md)** — Installation, controls, graphics modes, and troubleshooting
+- **[Dedicated Server Operations](docs/dedicated-server-operations.md)** — Running `etgold-ded`, Docker/GHCR images, QUIC downloads, bots, XP save, and 128-player Native servers
 - **[Changelog](CHANGELOG.md)** — What's new in each release
-- **[Visual Lab](docs/visual-lab.md)** — Optional experimental visual effects
+- **[Visual Lab](docs/visual-lab.md)** — Graduated `ET Gold` enhancements and opt-in experimental visual effects
 
 <details>
 <summary><strong>For Developers &amp; Building from Source</strong></summary>
@@ -142,6 +143,9 @@ Run locally or build a release package:
 
 Technical documentation:
 - [Contributing Guide](CONTRIBUTING.md) &amp; [Architecture Diagram](docs/assets/architecture.svg)
+- [Dedicated Server Operations](docs/dedicated-server-operations.md)
+- [World &amp; Mod Authoring (`etgold-modkit`)](docs/modding/world-authoring.md)
+- [Server Particle Effects (`.etgfx`)](docs/modding/etgfx.md) &amp; [GLB Prop Overrides](docs/modding/glb-overrides.md)
 - [Release Signing &amp; Verification](docs/release-signing.md)
 - [Hosting a `.pk3` Mirror](docs/mirror-hosting.md)
 - [Ray Tracing / Solari ADR](docs/adr-ray-tracing-solari.md)

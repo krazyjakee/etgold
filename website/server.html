@@ -116,9 +116,13 @@
           <strong>Base Game Assets Required:</strong> ETGold does not redistribute copyrighted
           Wolfenstein: Enemy Territory base files. Place the free official <code>pak0.pk3</code>,
           <code>pak1.pk3</code>, and <code>pak2.pk3</code> files in a host directory (for example
-          <code>./etmain</code>) and mount it into <code>/legacy/server/etmain</code> (default image)
-          or <code>/etgold/server/etmain</code> (minimal image). Ensure your mounted homepath folder is
-          writable by UID/GID <code>1000:1000</code>.
+          <code>./etmain</code>). On the default image, mount that directory into
+          <code>/legacy/server/etmain</code>. On the <code>:minimal</code> image, mount
+          <code>pak0.pk3</code>, <code>pak1.pk3</code>, and <code>pak2.pk3</code> individually into
+          <code>/etgold/server/etmain/</code> so you do not shadow the container&rsquo;s bundled
+          <code>ironvalley.pk3</code> (or copy <code>ironvalley.pk3</code> into your mounted host
+          directory). Ensure your mounted homepath folder is writable by UID/GID
+          <code>1000:1000</code>.
         </div>
 
         <h3 class="doc-subhead">Run a Classic ET:Legacy-Compatible Server</h3>
@@ -135,7 +139,9 @@
         <h3 class="doc-subhead">Run a 128-Player Iron Valley Native Server</h3>
         <pre><code>docker run -d --name etgold-ironvalley \
   -p 27960:27960/udp \
-  -v /srv/etgold/etmain:/etgold/server/etmain:ro \
+  -v /srv/etgold/etmain/pak0.pk3:/etgold/server/etmain/pak0.pk3:ro \
+  -v /srv/etgold/etmain/pak1.pk3:/etgold/server/etmain/pak1.pk3:ro \
+  -v /srv/etgold/etmain/pak2.pk3:/etgold/server/etmain/pak2.pk3:ro \
   -v /srv/etgold/homepath:/etgold/homepath \
   -e SERVER_CONFIG=native_128.cfg \
   ghcr.io/krazyjakee/etgold-server:minimal \

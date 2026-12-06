@@ -134,18 +134,9 @@ fn next_follow_target(
         .find(|&c| c != cursor && eligible(c))
 }
 
-/// `Q_CleanStr`: drop `^x` colour codes.
+/// `Q_CleanStr`: drop `^x` colour codes and unescape `^^`.
 fn clean_name(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars();
-    while let Some(c) = chars.next() {
-        if c == '^' {
-            let _ = chars.next();
-        } else {
-            out.push(c);
-        }
-    }
-    out
+    etgold_cvar::strip_colors(raw)
 }
 
 impl NativeVehicleGameHost {
@@ -707,6 +698,7 @@ mod tests {
     #[test]
     fn clean_name_strips_colour_codes() {
         assert_eq!(clean_name("^1Red^7Baron"), "RedBaron");
-        assert_eq!(clean_name("plain^"), "plain");
+        assert_eq!(clean_name("plain^"), "plain^");
+        assert_eq!(clean_name("a^^1b"), "a^1b");
     }
 }

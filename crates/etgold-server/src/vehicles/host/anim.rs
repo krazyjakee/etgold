@@ -21,7 +21,7 @@ use etgold_physics::{
     EV_FIRE_WEAPON, EV_FIRE_WEAPON_AAGUN, EV_FIRE_WEAPON_LASTSHOT, EV_FIRE_WEAPON_MG42,
     EV_FIRE_WEAPON_MOUNTEDMG42, EV_FIRE_WEAPONB, EV_JUMP, EntityFlags, MASK_PLAYERSOLID,
     MAX_PS_EVENTS, PERS_HWEAPON_USE, PmFlags, PmoveInput, PmovePlayerState, PmoveWorld,
-    SURF_LADDER, WeaponState, weapon_entry,
+    SURF_LADDER, WeaponState, angle_vectors, weapon_entry,
 };
 use glam::Vec3;
 
@@ -58,16 +58,6 @@ fn read_bridge_text(engine: &mut dyn GameEngineBridge, path: &str) -> Option<Str
     let bytes = engine.fs_read(handle, len);
     engine.fs_close(handle);
     Some(String::from_utf8_lossy(&bytes).into_owned())
-}
-
-/// `AngleVectors`: `(forward, up)`.
-fn angle_vectors(angles: Vec3) -> (Vec3, Vec3) {
-    let (sp, cp) = angles.x.to_radians().sin_cos();
-    let (sy, cy) = angles.y.to_radians().sin_cos();
-    let (sr, cr) = angles.z.to_radians().sin_cos();
-    let forward = Vec3::new(cp * cy, cp * sy, -sp);
-    let up = Vec3::new(cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp);
-    (forward, up)
 }
 
 /// Predictable events raised by the last `Pmove` (oldest first).
@@ -164,7 +154,7 @@ pub(super) fn animate_after_pmove<W: PmoveWorld + ?Sized>(
     let on_ladder = ps.pm_flags.contains(PmFlags::LADDER);
     let wd = weapon_entry(ps.weapon);
     let midair = !on_ground && !on_ladder && {
-        let (_, up) = angle_vectors(ps.view_angles);
+        let (_, _, up) = angle_vectors(ps.view_angles);
         let end = ps.origin - up * MIDAIR_PROBE;
         world
             .trace(ps.origin, end, ps.mins, ps.maxs, MASK_PLAYERSOLID)
@@ -172,7 +162,7 @@ pub(super) fn animate_after_pmove<W: PmoveWorld + ?Sized>(
             >= 1.0
     };
     let ladder_peek = !on_ground && on_ladder && {
-        let (forward, _) = angle_vectors(ps.view_angles);
+        let (forward, _, _) = angle_vectors(ps.view_angles);
         let mut eye = ps.origin;
         eye.z += ps.view_height as f32 + LADDER_PEEK_RAISE;
         let end = eye + forward * LADDER_PEEK_REACH;
@@ -339,7 +329,7 @@ impl NativeVehicleGameHost {
             .map(|f| f - p.wire_ps.origin)
             .filter(|d| d.is_finite())
             .map(|d| {
-                let (forward, _) = angle_vectors(p.wire_ps.viewangles);
+                let (forward, _, _) = angle_vectors(p.wire_ps.viewangles);
                 d.normalize_or_zero().dot(forward) > 0.0
             });
         p.anim.note_killer(enemy_weapon, in_front);

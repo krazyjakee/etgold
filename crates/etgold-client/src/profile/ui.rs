@@ -11,7 +11,8 @@ use crate::i18n::tr;
 use crate::input::KeyBindTable;
 use crate::ui::CvarStore;
 use crate::ui::theme::{
-    egui_colors, et_button, et_cancel_button, et_ingame_frame, et_primary_button, et_titlebar,
+    egui_colors, et_button, et_cancel_button, et_close_x_button, et_ingame_frame, et_primary_button,
+    et_titlebar,
 };
 
 pub(super) fn open_profile_manager_system(
@@ -119,6 +120,7 @@ pub(super) fn render_profile_manager_system(
         return;
     };
     let Some(game_dir) = home_game_dir(&cvars.0) else {
+        state.open = false;
         return;
     };
     let active = active_profile(&cvars.0);
@@ -141,7 +143,7 @@ pub(super) fn render_profile_manager_system(
         .max_size([win_w, win_h])
         .show(ctx, |ui| {
             et_titlebar(ui, &tr("PROFILES"), |ui| {
-                if et_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
+                if et_close_x_button(ui).clicked() {
                     open = false;
                 }
             });

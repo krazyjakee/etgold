@@ -19,7 +19,7 @@ elif [ -n "$SV_MASTER1" ]; then
     args+=(+set sv_master1 "$SV_MASTER1")
 fi
 
-CONFIG="${SERVER_CONFIG:-etl_server.cfg}"
+CONFIG="${SERVER_CONFIG-etl_server.cfg}"
 if [ -n "$CONFIG" ]; then
     args+=(+exec "$CONFIG")
 fi

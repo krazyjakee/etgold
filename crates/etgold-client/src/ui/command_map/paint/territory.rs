@@ -119,10 +119,9 @@ pub fn territory_link_stroke(style: TerritoryLinkStyle) -> egui::Stroke {
         TerritoryLinkStyle::Frontline => {
             egui::Stroke::new(2.0, color_with_alpha(egui_colors::ACCENT_GOLD, 0.85))
         }
-        TerritoryLinkStyle::CutOff => egui::Stroke::new(
-            1.6,
-            color_with_alpha(egui::Color32::from_rgb(0xe8, 0x5c, 0x3f), 0.75),
-        ),
+        TerritoryLinkStyle::CutOff => {
+            egui::Stroke::new(1.6, color_with_alpha(egui_colors::ACCENT_URGENT, 0.75))
+        }
         TerritoryLinkStyle::Neutral => {
             egui::Stroke::new(1.4, color_with_alpha(egui_colors::TEXT_MUTED, 0.50))
         }
@@ -398,7 +397,7 @@ fn paint_territory_overlay_into(
             0.08
         };
         let border_col = if region.cut_off {
-            egui::Color32::from_rgb(0xe8, 0x5c, 0x3f)
+            egui_colors::ACCENT_URGENT
         } else if is_active_front || region.contested {
             egui_colors::ACCENT_GOLD
         } else {
@@ -635,13 +634,12 @@ fn paint_territory_overlay_into(
 
         let badge_p = p + egui::vec2(node_r * 0.85, -node_r * 0.85);
         if region.cut_off && fits(badge_p, 5.6) {
-            let warn_col = egui::Color32::from_rgb(0xe8, 0x5c, 0x3f);
             painter.circle_filled(
                 badge_p,
                 5.4,
                 egui::Color32::from_rgba_unmultiplied(10, 14, 10, 230),
             );
-            painter.circle_filled(badge_p, 4.4, warn_col);
+            painter.circle_filled(badge_p, 4.4, egui_colors::ACCENT_URGENT);
             let font = egui::FontId::monospace(7.5);
             paint_fitted_node_text(painter, shape, badge_p, "!".to_owned(), font);
             stats.cut_off_badges += 1;
@@ -882,7 +880,7 @@ fn paint_territory_region_label(
     let fg = if region.inactive {
         egui_colors::TEXT_MUTED
     } else if region.cut_off {
-        egui::Color32::from_rgb(0xe8, 0x5c, 0x3f)
+        egui_colors::ACCENT_URGENT
     } else if region.contested {
         egui_colors::ACCENT_GOLD
     } else {
@@ -934,7 +932,7 @@ pub fn paint_active_capture_zone_bar(
     }
 
     let accent = if zone.cut_off {
-        egui::Color32::from_rgb(0xe8, 0x5c, 0x3f)
+        egui_colors::ACCENT_URGENT
     } else if zone.contested {
         color_with_alpha(
             egui_colors::ACCENT_GOLD,

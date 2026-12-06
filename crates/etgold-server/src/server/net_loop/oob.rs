@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 use std::time::Instant;
 
-use etgold_cvar::InfoString;
+use etgold_cvar::{CmdArgs, InfoString};
 use etgold_net::{
     EtGoldCapabilities, EtGoldServerMode, MAX_PACKETLEN, OOB_HEADER, PROTOCOL_VERSION,
     ServerOobRequest, build_challenge_response, build_connect_response, build_oob_error_dialog,
@@ -16,7 +16,8 @@ use crate::fingerprint::{
 use crate::master::RconVerdict;
 use crate::server::engine_bridge::ServerState;
 use crate::server::io_helpers::{
-    chunk_rcon_output, current_unix_epoch_secs, is_valid_oob_challenge, truncate_oob_infostring,
+    chunk_rcon_output, current_unix_epoch_secs, is_valid_oob_challenge, split_console_commands,
+    truncate_oob_infostring,
 };
 use crate::server::{DEFAULT_EVIDENCE_CLIP_WINDOW_MS, DedicatedServer, MAX_RCON_CHUNK_BYTES};
 
@@ -105,7 +106,8 @@ impl DedicatedServer {
                     now,
                 ) {
                     RconVerdict::Allowed => {
-                        tracing::info!(%from, command = %command, "rcon command executed");
+                        let logged_command = redact_rcon_command(&command);
+                        tracing::info!(%from, command = %logged_command, "rcon command executed");
                         self.state.rcon_redirect = Some(String::new());
                         let mut output = self.execute_console_command(&command, now);
                         let redirected = self.state.rcon_redirect.take().unwrap_or_default();
@@ -118,8 +120,10 @@ impl DedicatedServer {
                         }
                     }
                     RconVerdict::Denied(msg) => {
-                        let reply = build_oob_print_reply(msg);
-                        let _ = self.transport.send_to(&reply, from);
+                        if self.oob_limiter.allow(from.ip(), now) {
+                            let reply = build_oob_print_reply(msg);
+                            let _ = self.transport.send_to(&reply, from);
+                        }
                     }
                     RconVerdict::RateLimited => {}
                 }
@@ -137,8 +141,10 @@ impl DedicatedServer {
     ) {
         // 0. Validate raw InfoString structure and length.
         if !InfoString::validate(&userinfo.to_wire_string()) {
-            let reply = build_oob_print_reply("Invalid userinfo.\n");
-            let _ = self.transport.send_to(&reply, from);
+            if self.oob_limiter.allow(from.ip(), now) {
+                let reply = build_oob_print_reply("Invalid userinfo.\n");
+                let _ = self.transport.send_to(&reply, from);
+            }
             return;
         }
 
@@ -148,10 +154,12 @@ impl DedicatedServer {
             .and_then(|v| v.trim().parse::<u32>().ok())
             .unwrap_or(0);
         if protocol != PROTOCOL_VERSION {
-            let reply = build_oob_error_dialog(&format!(
-                "Server uses protocol version {PROTOCOL_VERSION} (yours is {protocol})."
-            ));
-            let _ = self.transport.send_to(&reply, from);
+            if self.oob_limiter.allow(from.ip(), now) {
+                let reply = build_oob_error_dialog(&format!(
+                    "Server uses protocol version {PROTOCOL_VERSION} (yours is {protocol})."
+                ));
+                let _ = self.transport.send_to(&reply, from);
+            }
             return;
         }
 
@@ -161,8 +169,10 @@ impl DedicatedServer {
             .and_then(|v| v.trim().parse::<i32>().ok())
             .unwrap_or(0);
         if !self.challenges.verify(from, challenge, now) {
-            let reply = build_oob_print_reply("No or bad challenge for address.\n");
-            let _ = self.transport.send_to(&reply, from);
+            if self.oob_limiter.allow(from.ip(), now) {
+                let reply = build_oob_print_reply("No or bad challenge for address.\n");
+                let _ = self.transport.send_to(&reply, from);
+            }
             return;
         }
 
@@ -508,5 +518,97 @@ impl DedicatedServer {
                 tracing::error!(%err, "GAME_CLIENT_CONNECT failed");
             }
         }
+    }
+}
+
+fn is_sensitive_rcon_cvar(name: &str) -> bool {
+    name.eq_ignore_ascii_case("rconPassword")
+        || name.eq_ignore_ascii_case("g_password")
+        || name.eq_ignore_ascii_case("sv_privatePassword")
+        || name.eq_ignore_ascii_case("refereePassword")
+        || name.eq_ignore_ascii_case("shoutcastPassword")
+}
+
+fn is_set_command(cmd: &str) -> bool {
+    cmd.eq_ignore_ascii_case("set")
+        || cmd.eq_ignore_ascii_case("seta")
+        || cmd.eq_ignore_ascii_case("sets")
+        || cmd.eq_ignore_ascii_case("setu")
+        || cmd.eq_ignore_ascii_case("setl")
+}
+
+/// Redact secret arguments in RCON commands before writing them to server logs.
+fn redact_rcon_command(command: &str) -> String {
+    let pieces = split_console_commands(command);
+    if pieces.is_empty() {
+        return command.to_owned();
+    }
+    pieces
+        .into_iter()
+        .map(|piece| {
+            let args = CmdArgs::tokenize(&piece);
+            if args.argc() == 0 {
+                return piece;
+            }
+            let cmd = args.argv(0);
+            let cmd_norm = cmd.trim_start_matches('/');
+            if is_set_command(cmd_norm)
+                && args.argc() >= 3
+                && is_sensitive_rcon_cvar(args.argv(1))
+            {
+                return format!("{cmd} {} [REDACTED]", args.argv(1));
+            }
+            if is_sensitive_rcon_cvar(cmd_norm) && args.argc() >= 2 {
+                return format!("{cmd} [REDACTED]");
+            }
+            if cmd_norm.eq_ignore_ascii_case("fp_export") && args.argc() >= 3 {
+                if args.argc() > 3 {
+                    return format!("{cmd} {} [REDACTED] {}", args.argv(1), args.args_from(3));
+                }
+                return format!("{cmd} {} [REDACTED]", args.argv(1));
+            }
+            piece
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_rcon_command;
+
+    #[test]
+    fn redact_rcon_command_masks_passwords_and_fp_export_secret() {
+        assert_eq!(
+            redact_rcon_command("set rconPassword supersecret"),
+            "set rconPassword [REDACTED]"
+        );
+        assert_eq!(
+            redact_rcon_command("seta g_password \"clan pass\""),
+            "seta g_password [REDACTED]"
+        );
+        assert_eq!(
+            redact_rcon_command("sv_privatePassword hunter2"),
+            "sv_privatePassword [REDACTED]"
+        );
+        assert_eq!(
+            redact_rcon_command("fp_export fp:abc:1.2.3 shared_secret aimbot"),
+            "fp_export fp:abc:1.2.3 [REDACTED] aimbot"
+        );
+        assert_eq!(
+            redact_rcon_command("fp_export fp:abc:1.2.3 shared_secret"),
+            "fp_export fp:abc:1.2.3 [REDACTED]"
+        );
+        assert_eq!(
+            redact_rcon_command("rconPassword secret1; status; set g_password secret2"),
+            "rconPassword [REDACTED]; status; set g_password [REDACTED]"
+        );
+        assert_eq!(
+            redact_rcon_command("/set refereePassword refpass; /shoutcastPassword castpass"),
+            "/set refereePassword [REDACTED]; /shoutcastPassword [REDACTED]"
+        );
+        // Non-secret commands and bare queries remain intact.
+        assert_eq!(redact_rcon_command("status"), "status");
+        assert_eq!(redact_rcon_command("rconPassword"), "rconPassword");
     }
 }

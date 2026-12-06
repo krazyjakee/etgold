@@ -68,10 +68,13 @@ deterministically by `etgold_modkit::showcase`.
   a dozen or more pieces of hard cover around the capture point, and furnished interiors.
 - **Full 9-sector lattice:** all sectors including `radar_hill` and `rail_depot`, their links,
   capture points, and objectives are always active regardless of player count.
-- **Strongpoints:** six minor fortified positions on the long hops (Lindenhöhe Outpost,
-  Feldkreuz Strongpoint, Hohlweg Bunker, Eastvale Knoll, North Bridgehead, Rail Cutting), each on
-  a flat pad facing its threat axis, with a sandbag arc and wings, an MG42 behind the bags and a
-  health + supply cabinet pair at the rear (owned by the region's holder).
+- **Strongpoints:** 17 minor fortified positions splitting the long hops across the valley
+  (Schäferkopf Post, Ziegelei Trench, Krähenwald Picket, North Bridgehead, Lindenhöhe Outpost,
+  Schotterhang Nest, Feldkreuz Strongpoint, Mühlgraben Post, Hasenheide Redoubt, Pappelreihe Post,
+  Rail Cutting, Rebenhang Post, Eastvale Knoll, Funkerhöhe Lookout, Birkenschlag Post,
+  Schleusenwacht, and Hohlweg Bunker), each on a flat pad facing its threat axis, with a sandbag
+  arc and wings, an MG42 behind the bags and a health + supply cabinet pair at the rear (owned by
+  the region's holder).
 - **Props:** the authored Blender prop archetypes under [`maps/ironvalley/props/`](./props/README.md)
   (LOD0 + LOD1) are placed across the valley: thousands of trees, bushes, ferns, reeds, rocks
   and fallen logs, enterable buildings (`house`, `cottage`, `farmhouse`, `barn`, `warehouse`,
@@ -124,8 +127,8 @@ slots, never from fixed world coordinates (keys: `docs/modding/world-authoring.m
     `command_post_unbuilt.glb`) in Westbrook, Kesselfeld, Hollow Farm, Eastvale and on both
     Millford banks.
   - `millford_bridge`: the central highway bridge span, effect `bridge` (see `river.rs`).
-- **MG42s:** 1–2 per compound at the compound's MG nests, one per strongpoint, two per HQ
-  (21 in total, under the 48-gun cap).
+- **MG42s:** 1–2 per compound across the 8 capture sites, one per strongpoint (17), and two per
+  HQ (4) — up to 37 in total, under the 48-gun cap.
 - **Cabinets:** `misc_cabinet_health` / `misc_cabinet_supply` pairs at the HQs, strongpoints,
   Millford, the Rail Depot and the compound cabinet slots; each has its stock supply stand.
 - **Region-owned vehicles:** a `light_car` pad (`team "owner"` + `region_id`) on the road verge
@@ -215,7 +218,7 @@ scripts/build_mod_packs.sh dist/mods
    ```
 
 3. Connect with `etgold-client` (`connect 127.0.0.1`). Legacy W:ET / ET:Legacy clients attempting
-   to join a Native 128-player server receive the configured `etgold_required_message` directing
+   to join a Native 128-player server receive the configured `sv_etgoldRequiredMessage` directing
    them to `https://etgold.app`.
 4. In game, press `+activate` (default `F`) near a tank, transport truck or light car to board,
    keys `1`–`7` (or `seat <N>`) to switch seats, `RMB` (`weapalt`) to toggle gunner optic / cab view, and

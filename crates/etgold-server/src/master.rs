@@ -31,6 +31,8 @@ pub const OOB_QUERY_WINDOW: Duration = Duration::from_secs(1);
 pub const OOB_QUERY_MAX_PER_WINDOW: u32 = 4;
 /// Default maximum tracked IPs in [`OobQueryLimiter`].
 pub const MAX_OOB_QUERY_TRACKED_IPS: usize = 1024;
+/// Default maximum total OOB replies allowed per second across all source IPs.
+pub const MAX_GLOBAL_OOB_QUERIES_PER_SEC: f64 = 200.0;
 
 /// Parsed master server target from a `sv_master1..5` cvar value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -420,7 +422,9 @@ impl RconGuard {
     ///
     /// Enforces a minimum interval ([`RCON_MIN_INTERVAL`]) plus exponential backoff on repeated
     /// bad passwords (capped at [`RCON_MAX_BACKOFF`]). When the table reaches capacity, stale
-    /// entries are pruned and only the single oldest entry is evicted (never `.clear()`).
+    /// entries are pruned and an entry whose penalty has expired is evicted; if every tracked IP
+    /// still has an active penalty, the new unknown IP is rate-limited instead of evicting an
+    /// active attacker.
     pub fn check(
         &mut self,
         ip: IpAddr,
@@ -438,14 +442,18 @@ impl RconGuard {
                 now < st.next_allowed_at
                     || now.saturating_duration_since(st.last_attempt) < RCON_MAX_BACKOFF
             });
-            if self.entries.len() >= MAX_RCON_TRACKED_IPS
-                && let Some(oldest_ip) = self
+            if self.entries.len() >= MAX_RCON_TRACKED_IPS {
+                if let Some(evict_ip) = self
                     .entries
                     .iter()
+                    .filter(|(_, st)| st.consecutive_failures == 0 && now >= st.next_allowed_at)
                     .min_by_key(|(_, st)| st.last_attempt)
                     .map(|(&addr, _)| addr)
-            {
-                self.entries.remove(&oldest_ip);
+                {
+                    self.entries.remove(&evict_ip);
+                } else {
+                    return RconVerdict::RateLimited;
+                }
             }
         }
 
@@ -498,14 +506,19 @@ struct OobQueryBucket {
     count: u32,
 }
 
-/// Bounded per-IP rate limiter for connectionless `getinfo` / `getstatus` browser queries
-/// to mitigate UDP reflection/amplification DoS.
+/// Bounded per-IP and global rate limiter for connectionless `getinfo` / `getstatus` browser
+/// queries and unauthenticated pre-challenge OOB replies to mitigate UDP reflection/amplification
+/// DoS.
 #[derive(Debug)]
 pub struct OobQueryLimiter {
     buckets: HashMap<IpAddr, OobQueryBucket>,
     window: Duration,
     max_per_window: u32,
     max_tracked_ips: usize,
+    global_capacity: f64,
+    global_refill_per_sec: f64,
+    global_tokens: f64,
+    global_last_refill: Option<Instant>,
 }
 
 impl Default for OobQueryLimiter {
@@ -527,12 +540,35 @@ impl OobQueryLimiter {
             window,
             max_per_window,
             max_tracked_ips: max_tracked_ips.max(1),
+            global_capacity: MAX_GLOBAL_OOB_QUERIES_PER_SEC,
+            global_refill_per_sec: MAX_GLOBAL_OOB_QUERIES_PER_SEC,
+            global_tokens: MAX_GLOBAL_OOB_QUERIES_PER_SEC,
+            global_last_refill: None,
+        }
+    }
+
+    fn refill_global_tokens(&mut self, now: Instant) {
+        match self.global_last_refill {
+            Some(prev) if now > prev => {
+                let elapsed = now.saturating_duration_since(prev).as_secs_f64();
+                self.global_tokens = (self.global_tokens + elapsed * self.global_refill_per_sec)
+                    .min(self.global_capacity);
+                self.global_last_refill = Some(now);
+            }
+            Some(_) => {}
+            None => {
+                self.global_last_refill = Some(now);
+            }
         }
     }
 
     /// Returns `true` if `ip` is permitted to receive a `getinfo` / `getstatus` reply at `now`.
     pub fn allow(&mut self, ip: IpAddr, now: Instant) -> bool {
-        if self.max_per_window == 0 {
+        if self.max_per_window == 0 || self.global_capacity < 1.0 {
+            return false;
+        }
+        self.refill_global_tokens(now);
+        if self.global_tokens < 1.0 {
             return false;
         }
         if let Some(bucket) = self.buckets.get_mut(&ip) {
@@ -540,6 +576,7 @@ impl OobQueryLimiter {
                 bucket.window_start = now;
                 bucket.last_seen = now;
                 bucket.count = 1;
+                self.global_tokens -= 1.0;
                 return true;
             }
             bucket.last_seen = now;
@@ -547,6 +584,7 @@ impl OobQueryLimiter {
                 return false;
             }
             bucket.count += 1;
+            self.global_tokens -= 1.0;
             return true;
         }
 
@@ -572,6 +610,7 @@ impl OobQueryLimiter {
                 count: 1,
             },
         );
+        self.global_tokens -= 1.0;
         true
     }
 
@@ -771,5 +810,57 @@ mod tests {
             assert!(limiter.allow(ip, t1 + Duration::from_millis(u64::from(host))));
         }
         assert!(limiter.len() <= 4);
+    }
+
+    #[test]
+    fn oob_query_limiter_enforces_global_cap_across_spoofed_ips() {
+        let mut limiter = OobQueryLimiter::default();
+        let t0 = Instant::now();
+        let cap = MAX_GLOBAL_OOB_QUERIES_PER_SEC as usize;
+
+        for i in 0..cap {
+            let ip = IpAddr::from([10, 0, ((i >> 8) & 0xFF) as u8, (i & 0xFF) as u8]);
+            assert!(limiter.allow(ip, t0));
+        }
+        let extra = IpAddr::from([10, 1, 0, 1]);
+        assert!(!limiter.allow(extra, t0));
+
+        // Once tokens refill over time, subsequent queries are permitted again.
+        assert!(limiter.allow(extra, t0 + Duration::from_millis(50)));
+    }
+
+    #[test]
+    fn rcon_guard_rejects_unknown_ip_when_table_full_of_active_penalties() {
+        let mut guard = RconGuard::new();
+        let t0 = Instant::now();
+
+        for i in 0..MAX_RCON_TRACKED_IPS {
+            let ip = IpAddr::from([10, 2, ((i >> 8) & 0xFF) as u8, (i & 0xFF) as u8]);
+            assert_eq!(
+                guard.check(ip, "secret", "bad", t0),
+                RconVerdict::Denied("Bad rconpassword.\n")
+            );
+        }
+
+        // Every tracked IP has an active penalty: a new unknown IP is rate-limited instead of
+        // evicting an active penalized entry.
+        let newcomer = IpAddr::from([198, 51, 100, 99]);
+        assert_eq!(
+            guard.check(newcomer, "secret", "secret", t0 + Duration::from_millis(10)),
+            RconVerdict::RateLimited
+        );
+
+        // Failed entries retain their backoff history for RCON_MAX_BACKOFF and cannot be evicted
+        // merely because their short next_allowed_at window elapsed.
+        assert_eq!(
+            guard.check(newcomer, "secret", "secret", t0 + RCON_MIN_INTERVAL),
+            RconVerdict::RateLimited
+        );
+
+        // Once RCON_MAX_BACKOFF elapses, expired entries are pruned and a new IP is accepted.
+        assert_eq!(
+            guard.check(newcomer, "secret", "secret", t0 + RCON_MAX_BACKOFF),
+            RconVerdict::Allowed
+        );
     }
 }

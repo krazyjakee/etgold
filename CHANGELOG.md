@@ -23,7 +23,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ### Added
 
-- Published `etgold-ded` dedicated server release archives and GHCR container images (`etgold-server:latest` defaults to the ET:Legacy-expanded image, built on Ubuntu 24.04 for Debian 13 glibc compatibility).
+- Published `etgold-ded` dedicated server release archives (binary compiled on Ubuntu 24.04 for glibc compatibility inside `etlegacy/server:v2.86.2` and `debian:trixie-slim`) and GHCR container images (`etgold-server:latest` defaults to the ET:Legacy-expanded image).
 
 ### Changed
 
@@ -38,7 +38,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ### Added
 
-- **ETGold Dedicated Server (`etgold-ded`) & Native Mode:** Pure-Rust Protocol 84 dedicated server supporting classic W:ET / ET:Legacy clients and ETGold Native mode (up to 128–256 players, LOS carry-forward interest management, sparse antilag, server-side cheat detection, demo clips, admin tools, player fingerprinting, RCON/CLI ops, and ETGold capability handshake with server browser badges).
+- **ETGold Dedicated Server (`etgold-ded`) & Native Mode:** Pure-Rust Protocol 84 dedicated server supporting classic W:ET / ET:Legacy clients and ETGold Native mode (up to 128 players, LOS carry-forward interest management, sparse antilag, server-side cheat detection, demo clips, admin tools, player fingerprinting, RCON/CLI ops, and ETGold capability handshake with server browser badges).
 - **Native Gameplay & Autonomous Bot AI:** Territory, Frontline, and Conquest modes, declarative objective chaining, carryables, doors, explosives, triggers, MG42 emplacements, cabinets, weapon drops/swaps, shove (`+activate`), XP/rank/stats progression, full fireteam management with rally/forward spawns, post-match map voting, and standalone Native Bot AI (`ENAV1` tiled navmesh baker, all 5 W:ET classes, squad/fireteam coordination, multi-crew vehicle AI, and strategic objective director).
 - **ETGold Worlds (`.egw`), Drivable Vehicles & Iron Valley:** New `.egw` large-world format (heightfield terrain, CDLOD/HLOD streaming, chunked GPU grass, scaled 3D skybox vistas, water surfaces, lighting probes, inline brush models, and TrenchBroom `ETGold.fgd`), data-driven multi-crew drivable vehicles (`.vehicle.toml` weapons, suspension physics, watercraft/amphibious physics, seated riders, layered engine audio, and dramatic wrecks), and the **Iron Valley** 128-player showcase world with 17 strongpoints and Blender-authored props and vehicles.
 - **QUIC Map Downloads (`etgold-quicdl`):** Congestion-controlled, encrypted, resumable pak downloads between ETGold clients and `etgold-ded` on the game's UDP port (`sv_quicDownload`, `cl_quicDownload`, default on), verified against server pak checksums with automatic fallback to other download methods.

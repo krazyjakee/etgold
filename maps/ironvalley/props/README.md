@@ -6,10 +6,10 @@ subdirectory per prop:
 ```text
 maps/ironvalley/props/<prop_name>/
 ├── prop.toml               # Map ownership, dimensions, VFS vs original material manifest
-├── reference.png           # Multi-view concept/turnaround sheet (agy or codex CLI)
+├── reference.png           # Multi-view concept/turnaround sheet (agy or codex CLI; local, gitignored)
 ├── build.py                # Deterministic Blender Python script
 ├── textures/               # Optional: 100% original generated textures only (albedo, _n, _orm)
-├── preview.png             # Blender headless 2x2 verification sheet
+├── preview.png             # Blender headless 2x2 verification sheet (local, gitignored)
 ├── <prop_name>.glb         # LOD0 GLB (with convex col_* collision hulls)
 └── <prop_name>_lod1.glb    # Optional LOD1 GLB (zero col_* nodes)
 ```

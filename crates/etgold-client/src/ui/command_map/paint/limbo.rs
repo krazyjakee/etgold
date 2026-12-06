@@ -356,7 +356,7 @@ pub fn limbo_command_map_interactive(
         .flatten();
     if let Some((tip, cut_off_warn)) = hover_tip {
         let border = if cut_off_warn {
-            egui::Color32::from_rgb(0xe8, 0x5c, 0x3f)
+            egui_colors::ACCENT_URGENT
         } else {
             egui_colors::ET_BORDER
         };
@@ -589,7 +589,7 @@ fn paint_territory_hover(
         }
         painter.circle_stroke(center, ring_r, egui::Stroke::new(1.8, ring_col));
     } else if target.cut_off {
-        let warn = egui::Color32::from_rgb(0xe8, 0x5c, 0x3f);
+        let warn = egui_colors::ACCENT_URGENT;
         painter.circle_stroke(center, ring_r, egui::Stroke::new(1.6, warn));
         let d = ring_r * 0.55;
         painter.line_segment(
@@ -806,7 +806,7 @@ pub(crate) fn paint_click_ripple_at(
         return;
     }
     if rejected {
-        let warn = egui::Color32::from_rgb(0xe8, 0x5c, 0x3f);
+        let warn = egui_colors::ACCENT_URGENT;
         painter.circle_stroke(
             center,
             9.0 + ease * 16.0,
@@ -861,7 +861,7 @@ pub(crate) fn paint_spawn_status_banner(
         return;
     }
     let accent = if rejected {
-        egui::Color32::from_rgb(0xe8, 0x5c, 0x3f)
+        egui_colors::ACCENT_URGENT
     } else {
         egui_colors::ACCENT_GOLD
     };

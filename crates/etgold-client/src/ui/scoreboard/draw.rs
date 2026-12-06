@@ -289,7 +289,7 @@ pub(super) fn render_scoreboard_window(
                                             egui::RichText::new(note)
                                                 .monospace()
                                                 .size(10.5)
-                                                .color(egui::Color32::from_rgb(0xe8, 0x5c, 0x3f)),
+                                                .color(egui_colors::ACCENT_URGENT),
                                         );
                                     },
                                 );

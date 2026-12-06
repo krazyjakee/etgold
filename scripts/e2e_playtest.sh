@@ -132,7 +132,7 @@ run_stage() {
   timeout --signal=TERM --kill-after=10 90 \
     "$ETGOLD_BIN" \
       --et-dir "$ET_DIR" \
-      --preset enhanced \
+      --preset etgold \
       --width "$WIDTH" \
       --height "$HEIGHT" \
       --screenshot "$png" \

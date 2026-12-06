@@ -7,6 +7,7 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use etgold_bsp::EgwManifest;
+use etgold_models::TagFile;
 use etgold_net::ETGOLD_CLIENT_VERSION;
 use etgold_vfs::{Vfs, VfsConfig};
 
@@ -151,7 +152,7 @@ pub(super) const MAX_TAG_FILES: usize = 128;
 /// Maximum number of tags accepted from a single `.tag` file.
 const MAX_TAGS_PER_FILE: usize = 256;
 
-/// One parsed `md3Tag_t` entry from a W:ET `TAG3` `.tag` file.
+/// One parsed `md3Tag_t` entry from a W:ET `.tag` file (`TAG1` / `TAG3`).
 #[derive(Debug, Clone)]
 pub(super) struct LoadedTag {
     pub(super) name: String,
@@ -167,54 +168,17 @@ pub(super) struct LoadedTagFile {
 }
 
 pub(super) fn parse_tag_file(bytes: &[u8]) -> Option<Vec<LoadedTag>> {
-    // `tagHeader_t`: 4-byte ident ("TAG3"), i32 version (1), i32 numTags, i32 ofsEnd.
-    if bytes.len() < 16 || &bytes[0..4] != b"TAG3" {
-        return None;
-    }
-    let version = i32::from_le_bytes(bytes[4..8].try_into().ok()?);
-    let num_tags = i32::from_le_bytes(bytes[8..12].try_into().ok()?);
-    if version != 1 || num_tags < 0 {
-        return None;
-    }
-    let count = usize::try_from(num_tags).ok()?.min(MAX_TAGS_PER_FILE);
-    let required = 16usize.checked_add(count.checked_mul(112)?)?;
-    if bytes.len() < required {
-        return None;
-    }
-
-    let mut tags = Vec::with_capacity(count);
-    for i in 0..count {
-        let base = 16 + i * 112;
-        let name_raw = &bytes[base..base + 64];
-        let name_end = name_raw.iter().position(|&b| b == 0).unwrap_or(64);
-        let name = String::from_utf8_lossy(&name_raw[..name_end]).into_owned();
-        let read_f32 = |off: usize| -> f32 {
-            f32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
-        };
-        let origin = [
-            read_f32(base + 64),
-            read_f32(base + 68),
-            read_f32(base + 72),
-        ];
-        let axis = [
-            [
-                read_f32(base + 76),
-                read_f32(base + 80),
-                read_f32(base + 84),
-            ],
-            [
-                read_f32(base + 88),
-                read_f32(base + 92),
-                read_f32(base + 96),
-            ],
-            [
-                read_f32(base + 100),
-                read_f32(base + 104),
-                read_f32(base + 108),
-            ],
-        ];
-        tags.push(LoadedTag { name, origin, axis });
-    }
+    let parsed = TagFile::from_bytes(bytes).ok()?;
+    let tags = parsed
+        .tags
+        .into_iter()
+        .take(MAX_TAGS_PER_FILE)
+        .map(|tag| LoadedTag {
+            name: tag.name,
+            origin: tag.origin.to_array(),
+            axis: tag.axis.to_cols_array_2d(),
+        })
+        .collect();
     Some(tags)
 }
 

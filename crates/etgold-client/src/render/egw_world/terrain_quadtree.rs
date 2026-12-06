@@ -27,6 +27,7 @@ use etgold_bsp::{
 
 use super::EgwRenderBudget;
 use super::terrain_normals::{sample_world_height, world_terrain_normal};
+use crate::render::coords::et_to_bevy_pos;
 
 /// Grid quads per axis of the shared CDLOD unit patch mesh (`33 × 33` vertices, `2,048` tris).
 /// Must be even so odd vertices morph cleanly onto their parent even vertices.
@@ -129,8 +130,9 @@ impl TerrainQuadNode {
     /// `(origin_x + u * size, height, -(origin_y + v * size))`.
     #[must_use]
     pub fn patch_transform(&self) -> Transform {
+        let origin_et = glam::Vec3::new(self.origin_xy[0], self.origin_xy[1], 0.0);
         Transform {
-            translation: Vec3::new(self.origin_xy[0], 0.0, -self.origin_xy[1]),
+            translation: et_to_bevy_pos(origin_et),
             rotation: Quat::IDENTITY,
             scale: Vec3::new(self.size, 1.0, self.size),
         }

@@ -29,9 +29,6 @@ pub const TERRITORY_STATUS_COMPONENT: &str = "territory_status";
 /// clear of top-left `fireteam` and top-right `compass`).
 pub const TERRITORY_STATUS_RECT: VRect = VRect::new(224.0, 4.0, 192.0, 24.0);
 
-/// Cut-off HQ supply warning tint (`#e85c3f`), matching command-map cut-off highlights.
-const CUT_OFF_COLOR: egui::Color32 = egui::Color32::from_rgb(0xe8, 0x5c, 0x3f);
-
 /// Neutral sector pip fill (muted slate olive-grey).
 const NEUTRAL_PIP_COLOR: egui::Color32 = egui::Color32::from_rgb(0x52, 0x58, 0x54);
 
@@ -588,9 +585,9 @@ fn paint_counter_tile(
     let border_color = if bleeding {
         let a = (0.55 + 0.45 * objective_breathe_alpha(now_secs, true)).clamp(0.0, 1.0);
         egui::Color32::from_rgba_unmultiplied(
-            CUT_OFF_COLOR.r(),
-            CUT_OFF_COLOR.g(),
-            CUT_OFF_COLOR.b(),
+            egui_colors::ACCENT_URGENT.r(),
+            egui_colors::ACCENT_URGENT.g(),
+            egui_colors::ACCENT_URGENT.b(),
             (a * 255.0).round() as u8,
         )
     } else {
@@ -610,7 +607,7 @@ fn paint_counter_tile(
     painter.rect_filled(accent_strip, egui::CornerRadius::ZERO, team_accent);
 
     let text_color = if bleeding {
-        CUT_OFF_COLOR
+        egui_colors::ACCENT_URGENT
     } else {
         egui_colors::TEXT_PARCHMENT
     };
@@ -632,7 +629,7 @@ fn paint_sector_pip(painter: &egui::Painter, rect: egui::Rect, pip: SectorPipVie
     painter.rect_filled(rect, egui::CornerRadius::ZERO, fill);
 
     let border = if pip.cut_off {
-        egui::Stroke::new(1.4, CUT_OFF_COLOR)
+        egui::Stroke::new(1.4, egui_colors::ACCENT_URGENT)
     } else if pip.contested {
         let a = (0.55 + 0.45 * objective_breathe_alpha(now_secs, true)).clamp(0.0, 1.0);
         egui::Stroke::new(
@@ -661,7 +658,7 @@ fn paint_sector_pip(painter: &egui::Painter, rect: egui::Rect, pip: SectorPipVie
                 egui::pos2(rect.left() + 1.5, rect.bottom() - 1.5),
                 egui::pos2(rect.right() - 1.5, rect.top() + 1.5),
             ],
-            egui::Stroke::new(1.1, CUT_OFF_COLOR),
+            egui::Stroke::new(1.1, egui_colors::ACCENT_URGENT),
         );
     }
 

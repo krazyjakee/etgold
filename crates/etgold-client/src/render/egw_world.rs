@@ -48,7 +48,7 @@ pub use lod::{
     InstanceLodChoice, select_cdlod_level_with_hysteresis, select_initial_resident_tiles,
     select_instance_lod_choice,
 };
-pub use prefabs::{glb_scene_parts, glb_standard_material, read_glb_scene};
+pub use prefabs::{glb_scene_parts, read_glb_scene};
 pub use probes::{EgwProbeGridState, EgwProbeLit};
 pub use spawn::{EgwSpawnAssets, EgwSpawnCompanionState, spawn_egw_world_system};
 pub use streaming::{
