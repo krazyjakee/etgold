@@ -12,7 +12,7 @@ use etgold_cgame::weapons::{
 };
 use etgold_physics::{WP_NUM_WEAPONS, weapon_entry};
 
-const REFERENCE_DUMP: &str = include_str!("fixtures/weapon_t_9a1318e.txt");
+const REFERENCE_DUMP: &str = include_str!("../fixtures/weapon_t_9a1318e.txt");
 
 fn reference() -> BTreeMap<&'static str, i64> {
     let mut map = BTreeMap::new();

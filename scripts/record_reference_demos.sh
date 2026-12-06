@@ -3,7 +3,7 @@
 # dedicated ET:Legacy server (etlded.x86_64) full of Omni-Bots, for the strict replay audit
 # (#112):
 #
-#   ETGOLD_AUDIT_DEMOS=target/reference-demos cargo test -p etgold-cgame --test dm84_audit
+#   ETGOLD_AUDIT_DEMOS=target/reference-demos cargo test -p etgold-cgame --test integration dm84_audit
 #   cargo run -p etgold-cgame --example dm84_audit -- target/reference-demos --strict
 #
 # MANUAL: needs a display (X11 / Wayland) and a GPU-capable OpenGL driver; not for CI.

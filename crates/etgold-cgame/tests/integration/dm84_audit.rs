@@ -6,7 +6,7 @@
 //! makes it mandatory. `ETGOLD_AUDIT_ALLOW_MISSING=<file>` lists known-missing stock assets.
 
 #[allow(dead_code)]
-#[path = "../examples/dm84_audit/audit.rs"]
+#[path = "../../examples/dm84_audit/audit.rs"]
 mod audit;
 
 use std::collections::BTreeMap;

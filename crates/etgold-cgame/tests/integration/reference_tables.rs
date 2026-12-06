@@ -18,10 +18,10 @@ use etgold_cgame::objectives as cs;
 use etgold_net::ProtocolProfile;
 use etgold_physics::{GameProfile, PmFlags};
 
-const REFERENCE_DUMP: &str = include_str!("fixtures/bg_public_9a1318e.txt");
+const REFERENCE_DUMP: &str = include_str!("../fixtures/bg_public_9a1318e.txt");
 
 /// Vanilla W:ET 2.60b `entity_event_t` (GPL source `bg_public.h`), the `etmain` dialect.
-const ETMAIN_EVENTS_DUMP: &str = include_str!("fixtures/entity_event_t_etmain_260b.txt");
+const ETMAIN_EVENTS_DUMP: &str = include_str!("../fixtures/entity_event_t_etmain_260b.txt");
 
 fn reference() -> BTreeMap<&'static str, i64> {
     parse_dump(REFERENCE_DUMP)
