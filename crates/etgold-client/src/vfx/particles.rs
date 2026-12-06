@@ -392,6 +392,13 @@ pub enum SpawnVfxEvent {
         /// across its short lifetime so strafing never leaves the flash behind in mid-air.
         follow_local_muzzle: bool,
     },
+    /// Standalone map mortar / cannon muzzle flash (`EV_MORTAREFX`, `density & 2`): visible
+    /// bright additive blast flare + 320-unit white dlight (`cg_weapons.c:4629`).
+    MortarFlash {
+        pos: Vec3,
+        normal: Vec3,
+        scale: f32,
+    },
     /// Subtle metallic tool / repair sparks for `WP_PLIERS` (emits no dynamic combat light).
     ToolSparks {
         pos: Vec3,

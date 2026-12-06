@@ -512,6 +512,20 @@ fn explode_non_explosive_missiles_and_lightweight_events_match_etlegacy() {
     assert_eq!(mf.vfx.len(), 1);
     assert_eq!(mf.vfx[0].kind, VfxKind::MuzzleFlash);
 
+    // `EV_SPINUP` falls back to weapon-specific stock sounds when no `.weap` is loaded.
+    let mut mortar_spin = temp_event(306, EntityEvent::Spinup, 0);
+    mortar_spin.weapon = WeaponId::MortarSet.as_i32();
+    assert_eq!(
+        sounds_of(&fire(&mut dispatcher, &ctx, &mortar_spin)),
+        ["sound/weapons/mortar/mortar_fire.wav"]
+    );
+    let mut satchel_spin = temp_event(307, EntityEvent::Spinup, 0);
+    satchel_spin.weapon = WeaponId::SatchelDet.as_i32();
+    assert_eq!(
+        sounds_of(&fire(&mut dispatcher, &ctx, &satchel_spin)),
+        ["sound/weapons/satchel/remote_fire.wav"]
+    );
+
     // `EV_LOSE_HAT`, `EV_BODY_DP`, `EV_OILSLICKREMOVE`, and `EV_PAIN` emit no phantom VFX.
     for (slot, ev) in [
         (302, EntityEvent::LoseHat),

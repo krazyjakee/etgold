@@ -7,6 +7,7 @@ use glam::{Vec2, Vec3};
 use super::intern_arc_str;
 use crate::bg_public::{
     EF_FAKEBMODEL, ET_CONSTRUCTIBLE, ET_MISSILE, ET_MOVER, ET_OID_TRIGGER, ET_PLAYER, ET_SPEAKER,
+    PW_INVULNERABLE,
 };
 use crate::classes::Team;
 use crate::engine_api::{
@@ -22,8 +23,10 @@ use crate::predict::{
     net_pm_type_to_physics, trigger_volume_touched,
 };
 use crate::state::loop_sounds::{
-    crandom, held_weapon_loop_sound, loop_sound_volume_range, missile_loop_sound,
-    push_unique_entity,
+    LOCAL_ON_FIRE_DURATION_MS, angles_forward, burning_entity_loop_sounds, crandom,
+    entity_is_invulnerable, flamethrower_loop_sounds, held_weapon_loop_sound,
+    local_flamethrower_loaded, loop_sound_volume_range, missile_loop_sound, push_unique_entity,
+    smoke_bomb_loop_sound,
 };
 use crate::state::model::set_dense_slot;
 use crate::state::{CGameRuntime, CGameState};
@@ -480,6 +483,7 @@ impl CGameRuntime {
             }
         }
         self.frame_looping.clear();
+        self.frame_flamethrower_firing.clear();
         self.frame_triggered_mines.clear();
         self.state.satchel_charge_origin = None;
         self.events
@@ -558,23 +562,88 @@ impl CGameRuntime {
                 });
             }
             // `CG_AddSoundWeapon` (`cg_weapons.c:3064`): `.weap` `readySound` / `firingSound`
-            // loops for third-person player entities.
-            if ent.e_type == ET_PLAYER
-                && let Some(sound_path) =
+            // loops for third-person player entities; stock flamethrower has neither and uses
+            // `CG_UpdateFlamethrowerSounds` (`cg_flamethrower.c:1350-1391`).
+            if ent.e_type == ET_PLAYER {
+                if let Some(sound_path) =
                     held_weapon_loop_sound(&self.weapon_assets, ent.weapon, ent.e_flags)
-            {
+                {
+                    push_unique_entity(&mut self.frame_looping, ent.number);
+                    out.audio.push(CGameAudioEvent::Looping {
+                        entity_num: ent.number,
+                        sound_path: intern_arc_str(&mut self.frame_path_interner, sound_path),
+                        origin: ent.origin,
+                        volume: 1.0,
+                        range: SOUND_RANGE_DEFAULT,
+                    });
+                } else {
+                    self.frame_flame_loops.clear();
+                    let initial_fwd = angles_forward(ent.angles);
+                    let blow_entry = self
+                        .flamethrower_blow
+                        .entry(ent.number)
+                        .or_insert((initial_fwd, 0.25));
+                    let firing_flame = flamethrower_loop_sounds(
+                        ent.weapon,
+                        ent.e_flags,
+                        ent.origin,
+                        ent.angles,
+                        None,
+                        clipmap,
+                        step.frametime_ms,
+                        Some(blow_entry),
+                        &mut self.frame_flame_loops,
+                    );
+                    if firing_flame {
+                        self.frame_flamethrower_firing.push(ent.number);
+                    }
+                    for &(sound_path, origin, volume) in &self.frame_flame_loops {
+                        push_unique_entity(&mut self.frame_looping, ent.number);
+                        out.audio.push(CGameAudioEvent::Looping {
+                            entity_num: ent.number,
+                            sound_path: intern_arc_str(&mut self.frame_path_interner, sound_path),
+                            origin,
+                            volume,
+                            range: SOUND_RANGE_DEFAULT,
+                        });
+                    }
+                }
+            }
+            // `CG_EntOnFire` (`cg_ents.c:288-294`): burning player / corpse crackle & blow loops.
+            self.frame_flame_loops.clear();
+            burning_entity_loop_sounds(
+                ent.e_type,
+                ent.state.on_fire_start,
+                ent.state.on_fire_end,
+                entity_is_invulnerable(ent.state.powerups),
+                ent.origin,
+                ent.velocity,
+                time,
+                &mut self.frame_flame_loops,
+            );
+            for &(sound_path, origin, volume) in &self.frame_flame_loops {
                 push_unique_entity(&mut self.frame_looping, ent.number);
                 out.audio.push(CGameAudioEvent::Looping {
                     entity_num: ent.number,
                     sound_path: intern_arc_str(&mut self.frame_path_interner, sound_path),
-                    origin: ent.origin,
-                    volume: 1.0,
+                    origin,
+                    volume,
                     range: SOUND_RANGE_DEFAULT,
                 });
             }
             // `CG_Missile` (`cg_ents.c:1280`): `.weap` `missileSound` for airborne projectiles
             // and armed dynamite `spindownSound`.
             if let Some((sound_path, volume)) = missile_loop_sound(&self.weapon_assets, ent, time) {
+                push_unique_entity(&mut self.frame_looping, ent.number);
+                out.audio.push(CGameAudioEvent::Looping {
+                    entity_num: ent.number,
+                    sound_path: intern_arc_str(&mut self.frame_path_interner, sound_path),
+                    origin: ent.origin,
+                    volume,
+                    range: SOUND_RANGE_DEFAULT,
+                });
+            }
+            if let Some((sound_path, volume)) = smoke_bomb_loop_sound(&self.weapon_assets, ent) {
                 push_unique_entity(&mut self.frame_looping, ent.number);
                 out.audio.push(CGameAudioEvent::Looping {
                     entity_num: ent.number,
@@ -636,26 +705,85 @@ impl CGameRuntime {
             self.state.last_revive_time_ms = Some(revive_ms);
         }
 
-        // `CG_AddSoundWeapon` for the local or followed player (`cg.predictedPlayerEntity` is
-        // omitted from the snapshot's entity list).
+        // `CG_AddSoundWeapon` + `CG_UpdateFlamethrowerSounds` + `CG_EntOnFire` for the local or
+        // followed player (`cg.predictedPlayerEntity` is omitted from the snapshot's entity list).
         if super::predict_view::predicted_entity_visible(predicted_ps, self.state.game_profile)
             && !find_interpolated_by_num(&step.interpolated, predicted_ps.client_num)
                 .is_some_and(|e| e.e_type == ET_PLAYER)
-            && let Some(sound_path) = held_weapon_loop_sound(
+        {
+            if let Some(sound_path) = held_weapon_loop_sound(
                 &self.weapon_assets,
                 predicted_ps.weapon,
                 predicted_ps.e_flags,
-            )
-        {
-            push_unique_entity(&mut self.frame_looping, predicted_ps.client_num);
-            out.audio.push(CGameAudioEvent::Looping {
-                entity_num: predicted_ps.client_num,
-                sound_path: intern_arc_str(&mut self.frame_path_interner, sound_path),
-                origin: predicted_ps.origin,
-                volume: 1.0,
-                range: SOUND_RANGE_DEFAULT,
-            });
+            ) {
+                push_unique_entity(&mut self.frame_looping, predicted_ps.client_num);
+                out.audio.push(CGameAudioEvent::Looping {
+                    entity_num: predicted_ps.client_num,
+                    sound_path: intern_arc_str(&mut self.frame_path_interner, sound_path),
+                    origin: predicted_ps.origin,
+                    volume: 1.0,
+                    range: SOUND_RANGE_DEFAULT,
+                });
+            } else {
+                self.frame_flame_loops.clear();
+                let initial_fwd = angles_forward(predicted_ps.viewangles);
+                let blow_entry = self
+                    .flamethrower_blow
+                    .entry(predicted_ps.client_num)
+                    .or_insert((initial_fwd, 0.25));
+                let firing_flame = flamethrower_loop_sounds(
+                    predicted_ps.weapon,
+                    predicted_ps.e_flags,
+                    predicted_ps.origin,
+                    predicted_ps.viewangles,
+                    Some(local_flamethrower_loaded(predicted_ps)),
+                    clipmap,
+                    step.frametime_ms,
+                    Some(blow_entry),
+                    &mut self.frame_flame_loops,
+                );
+                if firing_flame {
+                    self.frame_flamethrower_firing.push(predicted_ps.client_num);
+                }
+                for &(sound_path, origin, volume) in &self.frame_flame_loops {
+                    push_unique_entity(&mut self.frame_looping, predicted_ps.client_num);
+                    out.audio.push(CGameAudioEvent::Looping {
+                        entity_num: predicted_ps.client_num,
+                        sound_path: intern_arc_str(&mut self.frame_path_interner, sound_path),
+                        origin,
+                        volume,
+                        range: SOUND_RANGE_DEFAULT,
+                    });
+                }
+            }
+            if predicted_ps.on_fire_start != 0 {
+                self.frame_flame_loops.clear();
+                burning_entity_loop_sounds(
+                    ET_PLAYER,
+                    predicted_ps.on_fire_start,
+                    predicted_ps
+                        .on_fire_start
+                        .saturating_add(LOCAL_ON_FIRE_DURATION_MS),
+                    predicted_ps.powerups[PW_INVULNERABLE] > time,
+                    predicted_ps.origin,
+                    predicted_ps.velocity,
+                    time,
+                    &mut self.frame_flame_loops,
+                );
+                for &(sound_path, origin, volume) in &self.frame_flame_loops {
+                    push_unique_entity(&mut self.frame_looping, predicted_ps.client_num);
+                    out.audio.push(CGameAudioEvent::Looping {
+                        entity_num: predicted_ps.client_num,
+                        sound_path: intern_arc_str(&mut self.frame_path_interner, sound_path),
+                        origin,
+                        volume,
+                        range: SOUND_RANGE_DEFAULT,
+                    });
+                }
+            }
         }
+        self.flamethrower_blow
+            .retain(|num, _| self.frame_flamethrower_firing.contains(num));
         if !self.active_looping_entities.is_empty() {
             for &stale_entity_num in &self.active_looping_entities {
                 if !self.frame_looping.contains(&stale_entity_num) {

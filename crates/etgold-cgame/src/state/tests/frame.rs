@@ -535,6 +535,266 @@ fn weap_ready_firing_and_missile_loops_emit_and_transition() {
 }
 
 #[test]
+fn stock_flamethrower_emits_pilot_stream_burn_and_body_fire_loops() {
+    let mut rt = CGameRuntime::default();
+    let gs = Gamestate {
+        client_num: 1,
+        ..Gamestate::default()
+    };
+    rt.on_gamestate(&gs).expect("gamestate applied");
+    let clipmap = ClipMap::empty();
+    let flame_ammo_idx =
+        etgold_physics::weapon_entry(WeaponId::Flamethrower.as_i32()).ammo_index as usize;
+
+    fn loop_entries(out: &CGameOutput, ent: i32) -> Vec<(&str, f32)> {
+        out.audio
+            .iter()
+            .filter_map(|a| match a {
+                CGameAudioEvent::Looping {
+                    entity_num,
+                    sound_path,
+                    volume,
+                    ..
+                } if *entity_num == ent => Some((sound_path.as_ref(), *volume)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // Frame 1: loaded idle stock flamethrower (no `.weap` readySound/firingSound) plays the
+    // quiet pilot hiss; unloaded remote burning player plays burn crackle + movement blow.
+    let mut ps = PlayerState {
+        client_num: 1,
+        command_time: 1000,
+        weapon: WeaponId::Flamethrower.as_i32(),
+        origin: Vec3::new(10.0, 0.0, 0.0),
+        ..PlayerState::default()
+    };
+    ps.ammoclip[flame_ammo_idx] = 200;
+    let burning_victim = EntityState {
+        number: 4,
+        e_type: ET_PLAYER,
+        on_fire_start: 800,
+        on_fire_end: 2800,
+        origin: Vec3::new(80.0, 0.0, 0.0),
+        pos: Trajectory {
+            tr_type: TrajectoryType::Linear,
+            tr_base: Vec3::new(80.0, 0.0, 0.0),
+            tr_delta: Vec3::new(180.0, 0.0, 0.0),
+            tr_time: 1000,
+            ..Trajectory::default()
+        },
+        ..EntityState::default()
+    };
+    rt.on_snapshot(Arc::new(Snapshot {
+        server_time: 1000,
+        message_num: 1,
+        valid: true,
+        player_state: ps.clone(),
+        entities: vec![burning_victim],
+        ..Snapshot::default()
+    }))
+    .expect("snap1");
+    let out1 = rt
+        .tick_frame(
+            &clipmap,
+            CGameFrameInput {
+                cg_time_ms: 1000,
+                ..CGameFrameInput::default()
+            },
+        )
+        .expect("frame 1");
+    let idle_loops = loop_entries(&out1, 1);
+    assert_eq!(idle_loops.len(), 1);
+    assert_eq!(
+        idle_loops[0].0,
+        "sound/weapons/flamethrower/flame_pilot.wav"
+    );
+    assert!(idle_loops[0].1 > 0.05 && idle_loops[0].1 < 0.25);
+    let victim_paths: Vec<&str> = loop_entries(&out1, 4).into_iter().map(|(p, _)| p).collect();
+    assert_eq!(
+        victim_paths,
+        [
+            "sound/weapons/flamethrower/flame_burn.wav",
+            "sound/weapons/flamethrower/flame_pilot.wav",
+        ]
+    );
+
+    // Frame 2: empty clip silences the local idle pilot sound.
+    ps.ammoclip[flame_ammo_idx] = 0;
+    ps.command_time = 1100;
+    rt.on_snapshot(Arc::new(Snapshot {
+        server_time: 1100,
+        message_num: 2,
+        valid: true,
+        player_state: ps.clone(),
+        ..Snapshot::default()
+    }))
+    .expect("snap2");
+    let out2 = rt
+        .tick_frame(
+            &clipmap,
+            CGameFrameInput {
+                cg_time_ms: 1100,
+                ..CGameFrameInput::default()
+            },
+        )
+        .expect("frame 2");
+    assert!(loop_entries(&out2, 1).is_empty());
+
+    // Frame 3: firing stock flamethrower emits pilot/blow + stream roar + burn crackle.
+    ps.ammoclip[flame_ammo_idx] = 190;
+    ps.e_flags = EntityFlags::FIRING.bits() as i32;
+    ps.command_time = 1200;
+    rt.on_snapshot(Arc::new(Snapshot {
+        server_time: 1200,
+        message_num: 3,
+        valid: true,
+        player_state: ps.clone(),
+        ..Snapshot::default()
+    }))
+    .expect("snap3");
+    let out3 = rt
+        .tick_frame(
+            &clipmap,
+            CGameFrameInput {
+                cg_time_ms: 1200,
+                ..CGameFrameInput::default()
+            },
+        )
+        .expect("frame 3");
+    let fire_loops = loop_entries(&out3, 1);
+    let fire_paths: Vec<&str> = fire_loops.iter().map(|(p, _)| *p).collect();
+    assert_eq!(
+        fire_paths,
+        [
+            "sound/weapons/flamethrower/flame_pilot.wav",
+            "sound/weapons/flamethrower/flame_fire.wav",
+            "sound/weapons/flamethrower/flame_burn.wav",
+        ]
+    );
+    let steady_blow = fire_loops[0].1;
+
+    // Frame 4: sweeping aim while firing swells `flame_pilot.wav` (`blowVolume`).
+    ps.viewangles = Vec3::new(0.0, 35.0, 0.0);
+    ps.command_time = 1250;
+    rt.on_snapshot(Arc::new(Snapshot {
+        server_time: 1250,
+        message_num: 4,
+        valid: true,
+        player_state: ps,
+        ..Snapshot::default()
+    }))
+    .expect("snap4");
+    let out4 = rt
+        .tick_frame(
+            &clipmap,
+            CGameFrameInput {
+                cg_time_ms: 1250,
+                ..CGameFrameInput::default()
+            },
+        )
+        .expect("frame 4");
+    let sway_blow = loop_entries(&out4, 1)[0].1;
+    assert!(
+        sway_blow > steady_blow,
+        "sweeping flamethrower aim must boost blow volume: {sway_blow} > {steady_blow}"
+    );
+}
+
+#[test]
+fn covert_smoke_bomb_emits_radius_scaled_hiss_loop() {
+    let mut rt = CGameRuntime::default();
+    let gs = Gamestate {
+        client_num: 1,
+        ..Gamestate::default()
+    };
+    rt.on_gamestate(&gs).expect("gamestate applied");
+    let clipmap = ClipMap::empty();
+
+    let canister = |effect1_time: i32| EntityState {
+        number: 60,
+        e_type: ET_MISSILE,
+        weapon: WeaponId::SmokeGrenade.as_i32(),
+        effect1_time,
+        origin: Vec3::new(120.0, 0.0, 0.0),
+        pos: Trajectory {
+            tr_type: TrajectoryType::Stationary,
+            tr_base: Vec3::new(120.0, 0.0, 0.0),
+            ..Trajectory::default()
+        },
+        ..EntityState::default()
+    };
+
+    // Unignited canister (`effect1Time <= 16`) emits no hiss loop.
+    rt.on_snapshot(Arc::new(Snapshot {
+        server_time: 1000,
+        message_num: 1,
+        valid: true,
+        player_state: PlayerState {
+            client_num: 1,
+            command_time: 1000,
+            ..PlayerState::default()
+        },
+        entities: vec![canister(16)],
+        ..Snapshot::default()
+    }))
+    .expect("snap1");
+    let out1 = rt
+        .tick_frame(
+            &clipmap,
+            CGameFrameInput {
+                cg_time_ms: 1000,
+                ..CGameFrameInput::default()
+            },
+        )
+        .expect("frame 1");
+    assert!(
+        !out1
+            .audio
+            .iter()
+            .any(|a| matches!(a, CGameAudioEvent::Looping { entity_num: 60, .. })),
+        "unignited smoke grenade must stay silent"
+    );
+
+    // Expanding smoke canister (`effect1Time = 320`) loops `gren_smoke.wav` scaled by radius.
+    rt.on_snapshot(Arc::new(Snapshot {
+        server_time: 1200,
+        message_num: 2,
+        valid: true,
+        player_state: PlayerState {
+            client_num: 1,
+            command_time: 1200,
+            ..PlayerState::default()
+        },
+        entities: vec![canister(320)],
+        ..Snapshot::default()
+    }))
+    .expect("snap2");
+    let out2 = rt
+        .tick_frame(
+            &clipmap,
+            CGameFrameInput {
+                cg_time_ms: 1200,
+                ..CGameFrameInput::default()
+            },
+        )
+        .expect("frame 2");
+    let hiss = out2.audio.iter().find_map(|a| match a {
+        CGameAudioEvent::Looping {
+            entity_num: 60,
+            sound_path,
+            volume,
+            ..
+        } => Some((sound_path.as_ref(), *volume)),
+        _ => None,
+    });
+    let (path, vol) = hiss.expect("active smoke bomb must emit hiss loop");
+    assert_eq!(path, "sound/weapons/grenade/gren_smoke.wav");
+    assert!(vol > 0.15 && vol < 0.45, "unexpected smoke hiss vol {vol}");
+}
+
+#[test]
 fn artillery_parm_skips_recoil_and_batched_switch_preserves_weapon() {
     // nonzero `eventParm` on `EV_FIRE_WEAPON` (Field Ops artillery call) must not
     // kick the viewmodel or update `last_fired_weapon`; a batched `[FireWeapon, ChangeWeapon]`

@@ -24,8 +24,8 @@ use bevy::prelude::*;
 use bevy_hanabi::{
     EffectAsset, EffectMaterial, EffectProperties, EffectSpawner, ParticleEffect, SpawnerSettings,
 };
-use etgold_cgame::bg_public::{ET_MISSILE, ET_PLAYER};
-use etgold_cgame::{CGameModule, InterpolatedEntity};
+use etgold_cgame::bg_public::{EF_DEAD, ET_MISSILE, ET_PLAYER, PW_INVULNERABLE};
+use etgold_cgame::{CGameAudioEvent, CGameModule, InterpolatedEntity, WeaponId};
 use etgold_net::TrajectoryType;
 use etgold_physics::ClipMap;
 use etgold_physics::contents::{MASK_SHOT, MASK_WATER};
@@ -45,7 +45,9 @@ use crate::vfx::arty_flight::{ArtyFlights, ShellView};
 use crate::vfx::decals::{DecalKind, SpawnDecalEvent};
 use crate::vfx::effects::tint_value;
 use crate::vfx::lights::SpawnCombatLightEvent;
-use crate::vfx::particles::{EphemeralVfx, SmokeKind, VfxEffectPresets, VfxQuality};
+use crate::vfx::particles::{
+    EphemeralVfx, LocalMuzzleFollow, SmokeKind, VfxEffectPresets, VfxQuality,
+};
 use crate::vfx::pyro_smoke::pyro_streak;
 use crate::vfx::smoke::{
     ActiveSmokePlume, COVERT_SMOKE_DEFAULT_RADIUS, COVERT_SMOKE_FADE_OUT_SEC, smoke_pvs_cluster,
@@ -53,10 +55,14 @@ use crate::vfx::smoke::{
 };
 use crate::vfx::sorted_smoke::SortedSmokeEmitter;
 
-/// Flamethrower stream reach (`FLAME_START_SPEED * FLAME_LIFETIME` order of magnitude).
-const FLAME_RANGE: f32 = 640.0;
-/// Flamethrower stream particle speed (units / second).
-const FLAME_SPEED: f32 = 600.0;
+/// Flamethrower visual stream reach (`cg_flamethrower.c`: ~400 u under `FLAME_FRICTION_PER_SEC`).
+const FLAME_RANGE: f32 = 420.0;
+/// Flamethrower stream launch speed (units / second, matching `FLAME_START_SPEED` under drag).
+const FLAME_SPEED: f32 = 1050.0;
+/// Linear drag coefficient of `FLAME_STREAM` in `vfx::effects` (`v0 / drag ≈ 404 u` reach).
+const FLAME_DRAG: f32 = 2.6;
+/// Mean base lifetime (seconds) of `FLAME_STREAM` particles (`(1.15 + 1.55) * 0.5`).
+const FLAME_BASE_LIFE_SEC: f32 = 1.35;
 /// Seconds between dlight refreshes of a continuous source.
 const LIGHT_REFRESH_SEC: f32 = 0.1;
 
@@ -74,6 +80,33 @@ struct Tracked {
     next_linger_secs: f64,
 }
 
+/// Active continuous barrel-cooling smoke window (`cg_weapons.c:2505-2553`): 3 s after weapon
+/// overheat, 800 ms after firing a deployed mortar, 1000 ms after Panzerfaust, 1910 ms after
+/// Bazooka.
+#[derive(Debug, Clone, Copy)]
+struct BarrelSmokeWindow {
+    start_secs: f64,
+    duration_secs: f32,
+    max_alpha: f32,
+    size: f32,
+    life: f32,
+    rate: f32,
+}
+
+/// Returns `(duration_secs, max_alpha, size, life, rate)` for sustained post-fire barrel smoke
+/// (`cg_weapons.c:2533-2553`), or `None` for weapons that only emit an instant shot puff (or none).
+#[must_use]
+pub(crate) const fn post_fire_barrel_smoke_window(
+    weapon: WeaponId,
+) -> Option<(f32, f32, f32, f32, f32)> {
+    match weapon {
+        WeaponId::MortarSet | WeaponId::Mortar2Set => Some((0.80, 0.14, 12.0, 0.70, 12.0)),
+        WeaponId::Panzerfaust => Some((1.00, 0.25, 16.0, 1.00, 14.0)),
+        WeaponId::Bazooka => Some((1.91, 0.25, 16.0, 1.00, 14.0)),
+        _ => None,
+    }
+}
+
 /// Per-system state of [`sync_entity_fx_system`].
 #[derive(Default)]
 pub struct EntityFxState {
@@ -83,6 +116,8 @@ pub struct EntityFxState {
     /// First `cg.time` each triggered `WP_LANDMINE` (`effect1Time == 2`) started its 1 s warning
     /// smoke burst (`cent->miscTime` in `CG_PyroSmokeTrail`).
     landmine_triggered_ms: HashMap<i32, i32>,
+    /// Active post-fire / overheat barrel-smoke windows keyed by player entity number.
+    barrel_smoke: HashMap<i32, BarrelSmokeWindow>,
     /// Next dlight refresh time (seconds) for `.weap`-lit missiles without an active particle
     /// trail emitter.
     standalone_lights: HashMap<i32, f64>,
@@ -102,11 +137,13 @@ fn effect_for(presets: &VfxEffectPresets, kind: EntityFxKind) -> Option<Handle<E
         | EntityFxKind::Smoker
         | EntityFxKind::MarkerSmoke
         | EntityFxKind::Smoking
+        | EntityFxKind::BarrelSmoke
         | EntityFxKind::BodySmoke
         | EntityFxKind::RocketTrail => return None,
         EntityFxKind::BarrelFire | EntityFxKind::FlameChunk | EntityFxKind::BodyFire => {
             fx.fire.clone()
         }
+        EntityFxKind::FlamePilot => fx.flame_pilot.clone(),
         EntityFxKind::FlameStream => fx.flame_stream.clone(),
         EntityFxKind::Bubbles => fx.bubbles.clone(),
     })
@@ -133,7 +170,7 @@ fn desire_properties(d: &FxDesire, stream_life: f32) -> EffectProperties {
             ("life".to_owned(), d.life.into()),
             ("streak".to_owned(), Vec3::ZERO.into()),
         ],
-        EntityFxKind::Smoking | EntityFxKind::BodySmoke => vec![
+        EntityFxKind::Smoking | EntityFxKind::BarrelSmoke | EntityFxKind::BodySmoke => vec![
             ("tint".to_owned(), tint_value(d.tint).into()),
             ("size".to_owned(), d.size.into()),
             ("drift".to_owned(), d.dir.into()),
@@ -143,6 +180,7 @@ fn desire_properties(d: &FxDesire, stream_life: f32) -> EffectProperties {
             ("size".to_owned(), d.size.into()),
             ("drift".to_owned(), d.dir.into()),
         ],
+        EntityFxKind::FlamePilot => vec![("speed".to_owned(), d.speed.into())],
         EntityFxKind::FlameStream => vec![
             ("speed".to_owned(), FLAME_SPEED.into()),
             ("life".to_owned(), stream_life.into()),
@@ -153,6 +191,49 @@ fn desire_properties(d: &FxDesire, stream_life: f32) -> EffectProperties {
         | EntityFxKind::Bubbles => Vec::new(),
     };
     EffectProperties::default().with_properties(props)
+}
+
+/// `CG_AddPlayerWeapon` (`cg_weapons.c:2619-2629`): if the nozzle pokes inside solid geometry,
+/// pull back up to 42 units along `-dir` and trace forward to the surface so flames do not spawn
+/// behind thin walls.
+fn resolve_flame_muzzle(clip: Option<&ClipMap>, pos: Vec3, dir: Vec3) -> Vec3 {
+    let Some(clip) = clip else {
+        return pos;
+    };
+    let muzzle_et = bevy_to_et_pos(pos);
+    let tr = clip.box_trace(
+        muzzle_et,
+        muzzle_et,
+        glam::Vec3::ZERO,
+        glam::Vec3::ZERO,
+        0,
+        MASK_SHOT | MASK_WATER,
+    );
+    if !tr.start_solid {
+        return pos;
+    }
+    let back_et = bevy_to_et_pos(pos - dir.normalize_or(Vec3::Z) * 42.0);
+    let back_tr = clip.box_trace(
+        back_et,
+        muzzle_et,
+        glam::Vec3::ZERO,
+        glam::Vec3::ZERO,
+        0,
+        MASK_SHOT | MASK_WATER,
+    );
+    et_to_bevy_pos(back_tr.end_pos)
+}
+
+/// Converts a traced `reach` distance into the `FLAME_STREAM` `life` property scale (`0.18..=1.0`)
+/// under exponential drag `x(t) = (FLAME_SPEED / FLAME_DRAG) * (1 - exp(-FLAME_DRAG * t))`.
+pub(crate) fn flame_stream_life_scale(reach: f32, hit: bool) -> f32 {
+    if !hit {
+        return 1.0;
+    }
+    let max_drag_reach = FLAME_SPEED / FLAME_DRAG;
+    let ratio = (reach / max_drag_reach).clamp(0.0, 0.96);
+    let hit_time = -(1.0 - ratio).ln() / FLAME_DRAG;
+    ((hit_time + 0.14) / FLAME_BASE_LIFE_SEC).clamp(0.18, 1.0)
 }
 
 /// Distance the flamethrower stream travels before hitting the world (Z-up trace).
@@ -203,6 +284,7 @@ pub fn sync_entity_fx_system(
         Option<&mut EffectProperties>,
         Option<&mut ActiveSmokePlume>,
         Option<&mut SortedSmokeEmitter>,
+        Option<&mut LocalMuzzleFollow>,
     )>,
     lingering_fires: Query<(), With<LingeringFire>>,
     flights: Option<Res<ArtyFlights>>,
@@ -219,6 +301,7 @@ pub fn sync_entity_fx_system(
         }
         state.lingered.clear();
         state.landmine_triggered_ms.clear();
+        state.barrel_smoke.clear();
         state.standalone_lights.clear();
         state.wanted.clear();
         state.chunk_numbers.clear();
@@ -241,6 +324,7 @@ pub fn sync_entity_fx_system(
         }
         state.lingered.clear();
         state.landmine_triggered_ms.clear();
+        state.barrel_smoke.clear();
         state.standalone_lights.clear();
         state.wanted.clear();
         state.chunk_numbers.clear();
@@ -261,6 +345,58 @@ pub fn sync_entity_fx_system(
         frame.as_deref().map_or(0, |f| f.cg_time_ms)
     };
     let density = quality.particle_density_scale();
+
+    if let Some(live) = frame.as_deref().filter(|f| f.active) {
+        // Record sustained post-fire barrel smoke (mortar / panzerfaust / bazooka) and 3-second
+        // overheat cooling smoke (`EV_WEAP_OVERHEAT`, `cg_weapons.c:2505-2553`).
+        for shot in &live.output.shots {
+            if let Some((duration_secs, max_alpha, size, life, rate)) =
+                post_fire_barrel_smoke_window(shot.weapon)
+            {
+                let candidate_end = now + f64::from(duration_secs);
+                let replace = state.barrel_smoke.get(&shot.shooter_entity_num).is_none_or(
+                    |cur| candidate_end >= cur.start_secs + f64::from(cur.duration_secs),
+                );
+                if replace {
+                    state.barrel_smoke.insert(
+                        shot.shooter_entity_num,
+                        BarrelSmokeWindow {
+                            start_secs: now,
+                            duration_secs,
+                            max_alpha,
+                            size,
+                            life,
+                            rate,
+                        },
+                    );
+                }
+            }
+        }
+        for audio in &live.output.audio {
+            if let CGameAudioEvent::ChannelSound {
+                entity_num,
+                sound_path,
+                ..
+            } = audio
+                && sound_path.ends_with("_heat.wav")
+            {
+                state.barrel_smoke.insert(
+                    *entity_num,
+                    BarrelSmokeWindow {
+                        start_secs: now,
+                        duration_secs: 3.0,
+                        max_alpha: 0.25,
+                        size: 16.0,
+                        life: 1.0,
+                        rate: 16.0,
+                    },
+                );
+            }
+        }
+    }
+    state
+        .barrel_smoke
+        .retain(|_, w| now < w.start_secs + f64::from(w.duration_secs));
 
     let ps = session.cgame.prediction.predicted_player_state();
     let snap_ps = session
@@ -355,20 +491,51 @@ pub fn sync_entity_fx_system(
             {
                 continue;
             }
-            let nozzle_fx = d.kind == EntityFxKind::FlameStream
-                || (ent.e_type == ET_PLAYER && d.kind == EntityFxKind::FlameChunk);
-            if nozzle_fx
-                && let Some((p, dir)) = anchors.as_deref().and_then(|a| a.anchor(ent.number))
-            {
-                if point_contents(clip, bevy_to_et_pos(p)) & MASK_WATER != 0 {
+            let nozzle_fx = matches!(d.kind, EntityFxKind::FlameStream | EntityFxKind::FlamePilot);
+            if nozzle_fx {
+                let anchor = anchors.as_deref().and_then(|a| a.anchor(ent.number));
+                if is_local
+                    && !local_third_person
+                    && d.kind == EntityFxKind::FlamePilot
+                    && anchor.is_none()
+                {
+                    // `cg_flamethrower.c:967-972`: hide the 1P pilot flame when the viewmodel is
+                    // hidden (e.g. `cg_drawGun 0` or scoped).
                     continue;
                 }
-                d.pos = p;
-                if d.kind == EntityFxKind::FlameStream {
+                if let Some((p, dir)) = anchor {
+                    if point_contents(clip, bevy_to_et_pos(p)) & MASK_WATER != 0 {
+                        continue;
+                    }
+                    d.pos = if d.kind == EntityFxKind::FlameStream {
+                        resolve_flame_muzzle(clip, p, dir)
+                    } else {
+                        p
+                    };
                     d.dir = dir;
                 }
             }
             state.wanted.insert((ent.number, d.kind), d);
+        }
+        // Continuous post-fire / overheat barrel smoke trailing from the live `tag_flash`.
+        if ent.e_type == ET_PLAYER
+            && ent.e_flags & EF_DEAD == 0
+            && (ent.state.powerups & (1 << PW_INVULNERABLE)) == 0
+            && let Some(&w) = state.barrel_smoke.get(&ent.number)
+            && let Some((p, _)) = anchors.as_deref().and_then(|a| a.anchor(ent.number))
+            && point_contents(clip, bevy_to_et_pos(p)) & MASK_WATER == 0
+        {
+            let elapsed = (now - w.start_secs).max(0.0) as f32;
+            let frac = (1.0 - elapsed / w.duration_secs).clamp(0.0, 1.0);
+            if frac > 0.02 {
+                let mut smoke = FxDesire::new(EntityFxKind::BarrelSmoke, p);
+                smoke.rate = w.rate * (0.25 + 0.75 * frac);
+                smoke.size = w.size;
+                smoke.life = w.life;
+                smoke.dir = Vec3::Y * 22.0;
+                smoke.tint = Color::srgba(0.68, 0.68, 0.68, w.max_alpha * frac);
+                state.wanted.insert((ent.number, EntityFxKind::BarrelSmoke), smoke);
+            }
         }
         // `.weap`-configured `missileDlight` when the missile emitted no trail desire carrying it.
         if ent.e_type == ET_MISSILE
@@ -451,7 +618,8 @@ pub fn sync_entity_fx_system(
         let Some(t) = state.tracked.remove(&key) else {
             continue;
         };
-        if let Ok((_, spawner, _, plume, sorted_smoke)) = emitters.get_mut(t.entity) {
+        if let Ok((_, spawner, _, plume, sorted_smoke, muzzle_follow)) = emitters.get_mut(t.entity)
+        {
             if let Some(mut plume) = plume {
                 // `effect1Time == -1` / despawned canister: let the cloud dissipate.
                 plume.duration_sec =
@@ -464,6 +632,10 @@ pub fn sync_entity_fx_system(
             if let Some(mut smoke) = sorted_smoke {
                 smoke.active = false;
             }
+            if let Some(mut follow) = muzzle_follow {
+                follow.active = false;
+                follow.remaining_sec = 0.0;
+            }
             commands.entity(t.entity).try_insert(EphemeralVfx {
                 remaining_sec: retirement_secs(key.1),
             });
@@ -473,24 +645,41 @@ pub fn sync_entity_fx_system(
     }
 
     for (key, d) in state.wanted.drain() {
-        let (stream_life, hit) = if d.kind == EntityFxKind::FlameStream {
+        let pulled_back = d.kind == EntityFxKind::FlameStream
+            && anchors
+                .as_deref()
+                .and_then(|a| a.anchor(key.0))
+                .is_some_and(|(p, _)| p.distance_squared(d.pos) > 1e-2);
+        let follow_local_muzzle = connected
+            && !local_third_person
+            && key.0 == ps.client_num
+            && !pulled_back
+            && matches!(
+                d.kind,
+                EntityFxKind::FlamePilot | EntityFxKind::FlameStream | EntityFxKind::BarrelSmoke
+            );
+        let (reach, stream_life, hit) = if d.kind == EntityFxKind::FlameStream {
             let (reach, hit) = flame_reach(clip, d.pos, d.dir);
-            ((reach / FLAME_SPEED).max(0.12), hit)
+            (reach, flame_stream_life_scale(reach, hit.is_some()), hit)
         } else {
-            (1.0, None)
+            (0.0, 1.0, None)
         };
-        let rotation = if d.kind == EntityFxKind::FlameStream {
+        let rotation = if matches!(d.kind, EntityFxKind::FlameStream | EntityFxKind::FlamePilot) {
             Quat::from_rotation_arc(Vec3::Z, d.dir.normalize_or(Vec3::Z))
         } else {
             Quat::IDENTITY
         };
         let tracked = state.tracked.get(&key).copied();
         match tracked.and_then(|t| emitters.get_mut(t.entity).ok().map(|q| (t, q))) {
-            Some((_, (mut tf, spawner, props, plume, sorted_smoke))) => {
+            Some((_, (mut tf, spawner, props, plume, sorted_smoke, muzzle_follow))) => {
                 let prev_pos = tf.translation;
                 if tf.translation != d.pos || tf.rotation != rotation {
                     tf.translation = d.pos;
                     tf.rotation = rotation;
+                }
+                if let Some(mut follow) = muzzle_follow {
+                    follow.active = follow_local_muzzle;
+                    follow.remaining_sec = if follow_local_muzzle { 0.25 } else { 0.0 };
                 }
                 let has_plume = plume.is_some();
                 if let Some(mut plume) = plume {
@@ -517,15 +706,20 @@ pub fn sync_entity_fx_system(
                             smoke.active = should_emit;
                         }
                     }
-                    if d.kind == EntityFxKind::MarkerSmoke {
+                    if matches!(d.kind, EntityFxKind::MarkerSmoke | EntityFxKind::RocketTrail) {
                         // Spread this frame's puffs back along the path the emitter just flew.
                         smoke.streak = pyro_streak(prev_pos, d.pos);
+                    }
+                    if d.kind == EntityFxKind::BarrelSmoke {
+                        smoke.tint = tint_value(d.tint);
+                        smoke.size = d.size;
                     }
                     if matches!(
                         d.kind,
                         EntityFxKind::MarkerSmoke
                             | EntityFxKind::Smoker
                             | EntityFxKind::Smoking
+                            | EntityFxKind::BarrelSmoke
                             | EntityFxKind::BodySmoke
                     ) {
                         smoke.drift = d.dir;
@@ -547,6 +741,10 @@ pub fn sync_entity_fx_system(
                         props = EffectProperties::set_if_changed(props, "streak", streak.into());
                     }
                     match d.kind {
+                        EntityFxKind::FlamePilot => {
+                            let _ =
+                                EffectProperties::set_if_changed(props, "speed", d.speed.into());
+                        }
                         EntityFxKind::FlameStream => {
                             let _ =
                                 EffectProperties::set_if_changed(props, "life", stream_life.into());
@@ -595,6 +793,7 @@ pub fn sync_entity_fx_system(
                     EntityFxKind::MarkerSmoke
                     | EntityFxKind::Smoker
                     | EntityFxKind::Smoking
+                    | EntityFxKind::BarrelSmoke
                     | EntityFxKind::BodySmoke
                     | EntityFxKind::RocketTrail => {
                         if state.tracked.len() >= MAX_TRACKED_ENTITY_FX {
@@ -619,29 +818,34 @@ pub fn sync_entity_fx_system(
                                 d.life,
                                 d.fade,
                             ),
-                            EntityFxKind::Smoking | EntityFxKind::BodySmoke => {
-                                SortedSmokeEmitter::smoke_column(
-                                    rate,
-                                    tint_value(d.tint),
-                                    d.size,
-                                    d.dir,
-                                    d.life,
-                                )
-                            }
+                            EntityFxKind::Smoking
+                            | EntityFxKind::BarrelSmoke
+                            | EntityFxKind::BodySmoke => SortedSmokeEmitter::smoke_column(
+                                rate,
+                                tint_value(d.tint),
+                                d.size,
+                                d.dir,
+                                d.life,
+                            ),
                             EntityFxKind::RocketTrail => SortedSmokeEmitter::rocket_trail(rate),
                             _ => unreachable!(),
                         };
-                        commands
-                            .spawn((
-                                emitter,
-                                Transform::from_translation(d.pos).with_rotation(rotation),
-                                Visibility::Inherited,
-                                EntityFx {
-                                    entity_num: key.0,
-                                    kind: d.kind,
-                                },
-                            ))
-                            .id()
+                        let mut ec = commands.spawn((
+                            emitter,
+                            Transform::from_translation(d.pos).with_rotation(rotation),
+                            Visibility::Inherited,
+                            EntityFx {
+                                entity_num: key.0,
+                                kind: d.kind,
+                            },
+                        ));
+                        if d.kind == EntityFxKind::BarrelSmoke {
+                            ec.insert(LocalMuzzleFollow {
+                                active: follow_local_muzzle,
+                                remaining_sec: if follow_local_muzzle { 0.25 } else { 0.0 },
+                            });
+                        }
+                        ec.id()
                     }
                     _ => {
                         if state.tracked.len() >= MAX_TRACKED_ENTITY_FX {
@@ -667,11 +871,18 @@ pub fn sync_entity_fx_system(
                             | EntityFxKind::FlameChunk
                             | EntityFxKind::BodyFire
                             | EntityFxKind::FlameStream => Some(presets.sprites.flame_fire.clone()),
+                            EntityFxKind::FlamePilot => Some(presets.sprites.blast_flash.clone()),
                             _ => None,
                         };
                         if let Some(sprite) = sprite {
                             ec.insert(EffectMaterial {
                                 images: vec![sprite],
+                            });
+                        }
+                        if matches!(d.kind, EntityFxKind::FlamePilot | EntityFxKind::FlameStream) {
+                            ec.insert(LocalMuzzleFollow {
+                                active: follow_local_muzzle,
+                                remaining_sec: if follow_local_muzzle { 0.25 } else { 0.0 },
                             });
                         }
                         ec.id()
@@ -713,7 +924,7 @@ pub fn sync_entity_fx_system(
         {
             t.next_light_secs = now + f64::from(LIGHT_REFRESH_SEC);
             let pos = if d.kind == EntityFxKind::FlameStream {
-                d.pos + d.dir.normalize_or(Vec3::Z) * (stream_life * FLAME_SPEED * 0.5)
+                d.pos + d.dir.normalize_or(Vec3::Z) * (reach * 0.45)
             } else {
                 d.pos
             };
@@ -739,10 +950,12 @@ const MAX_LINGERING_FIRE: usize = 16;
 const fn retirement_secs(kind: EntityFxKind) -> f32 {
     match kind {
         EntityFxKind::FlameChunk | EntityFxKind::BodyFire | EntityFxKind::BarrelFire => 0.65,
-        EntityFxKind::FlameStream => 1.2,
+        EntityFxKind::FlamePilot => 0.14,
+        EntityFxKind::FlameStream => 1.7,
         EntityFxKind::BurningWreck => 1.5,
         EntityFxKind::Bubbles => 1.2,
         EntityFxKind::RocketTrail => 1.0,
+        EntityFxKind::BarrelSmoke => 1.2,
         EntityFxKind::Smoker => SMOKER_MAX_LIFE_SECS,
         // Pyro puffs live up to 7.6 s; a falling shell's trail must outlive the shell.
         EntityFxKind::MarkerSmoke => 8.0,

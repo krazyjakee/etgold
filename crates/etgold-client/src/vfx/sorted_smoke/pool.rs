@@ -506,21 +506,22 @@ impl SortedSmokePool {
             }
             SortedSmokeEmitterKind::RocketTrail => {
                 let offset = self.rng.unit_sphere_volume() * 2.0;
+                let along = emitter.streak * self.rng.f32_01();
                 let vel = self.rng.unit_sphere_surface() * self.rng.range(3.0, 12.0);
                 SmokeParticle {
                     spawn_id,
                     atlas,
                     kind: emitter.kind,
                     emitter: Some(entity),
-                    pos: origin + offset,
+                    pos: origin + offset + along,
                     vel,
                     accel: Vec3::new(0.0, 10.0, 0.0),
                     drag: 0.5,
                     drag_first: false,
                     age: 0.0,
                     lifetime: self.rng.range(0.8, 2.3),
-                    start_size: 5.0,
-                    end_size: 32.0,
+                    start_size: 6.0,
+                    end_size: 36.0,
                     scale: 1.0,
                     roll_phase: self.rng.range(0.0, std::f32::consts::TAU),
                     spin_rate: self.rng.range(-0.35, 0.35),

@@ -36,10 +36,12 @@ const WP_SILENCER: i32 = WeaponId::SilencedLuger.as_i32();
 const WP_K43: i32 = WeaponId::K43.as_i32();
 const WP_SILENCED_COLT: i32 = WeaponId::SilencedColt.as_i32();
 const WP_K43_SCOPE: i32 = WeaponId::K43Scope.as_i32();
-/// Axis mounted tank MG42 muzzle flash / weapon defaults.
+/// Axis mounted tank / mobile MG42 muzzle flash / weapon defaults.
 const WP_MOBILE_MG42: i32 = WeaponId::MobileMg42.as_i32();
-/// Allied mounted tank Browning muzzle flash / weapon defaults.
+const WP_MOBILE_MG42_SET: i32 = WeaponId::MobileMg42Set.as_i32();
+/// Allied mounted tank / mobile Browning muzzle flash / weapon defaults.
 const WP_MOBILE_BROWNING: i32 = WeaponId::MobileBrowning.as_i32();
+const WP_MOBILE_BROWNING_SET: i32 = WeaponId::MobileBrowningSet.as_i32();
 /// Maximum detonation range (Quake units) for `WP_SATCHEL_DET` (`cg_weapons.c:2114`).
 const SATCHEL_DET_MAX_RANGE: f32 = 2000.0;
 /// Tank `script_mover` `entityState_t::density` bit selecting the Allied Browning 30cal.
@@ -838,6 +840,16 @@ pub(super) const fn mounted_tank_mg_model_candidates(browning: bool) -> &'static
             "models/mapobjects/weapons_sd/mg42_b.md3",
         ]
     }
+}
+
+/// Whether a handheld/bipod weapon exhibits glowing barrel heat from `ps->curWeapHeat`
+/// (`WP_MOBILE_MG42*` and `WP_MOBILE_BROWNING*`).
+#[must_use]
+pub(super) const fn has_barrel_heat_glow(weapon: i32) -> bool {
+    matches!(
+        weapon,
+        WP_MOBILE_MG42 | WP_MOBILE_MG42_SET | WP_MOBILE_BROWNING | WP_MOBILE_BROWNING_SET
+    )
 }
 
 /// Normalized barrel overheat glow (`0.0..=1.0`) from `ps->curWeapHeat` (`0..=255`).

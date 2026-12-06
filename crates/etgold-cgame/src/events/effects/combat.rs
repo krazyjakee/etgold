@@ -324,7 +324,14 @@ impl EventDispatcher {
                 let sound = ctx
                     .weapon_assets
                     .spinup_sound(weapon)
-                    .unwrap_or("sound/weapons/rocket/rocket_charge.wav");
+                    .unwrap_or(match weapon {
+                        WeaponId::Mortar
+                        | WeaponId::MortarSet
+                        | WeaponId::Mortar2
+                        | WeaponId::Mortar2Set => "sound/weapons/mortar/mortar_fire.wav",
+                        WeaponId::SatchelDet => "sound/weapons/satchel/remote_fire.wav",
+                        _ => "sound/weapons/rocket/rocket_charge.wav",
+                    });
                 start_sound(out, ent.number, CHAN_AUTO, 0, sound, origin, 1.0);
             }
             EntityEvent::FireWeaponAaGun => {
@@ -383,17 +390,15 @@ impl EventDispatcher {
             }
             EntityEvent::MissileFalling => {
                 let weapon = WeaponId::from_i32(ent.weapon).unwrap_or(WeaponId::None);
-                let sound_path =
-                    ctx.weapon_assets
-                        .missile_fall_sound(weapon)
-                        .unwrap_or(match weapon {
-                            WeaponId::Mortar
-                            | WeaponId::MortarSet
-                            | WeaponId::Mortar2
-                            | WeaponId::Mortar2Set
-                            | WeaponId::MapMortar => "sound/weapons/mortar/mortar_fly.wav",
-                            _ => "sound/weapons/artillery/artillery_fly_1.wav",
-                        });
+                let variant = self.rand();
+                let stock_fall = format!(
+                    "sound/weapons/artillery/artillery_fly_{}.wav",
+                    variant % 3 + 1
+                );
+                let sound_path = ctx
+                    .weapon_assets
+                    .missile_fall_sound_variant(weapon, variant as usize)
+                    .unwrap_or(&stock_fall);
                 start_sound(
                     out,
                     ent.number,

@@ -84,7 +84,8 @@ pub struct WeaponAssetOverride {
     pub switch_sound: Option<String>,
     pub no_ammo_sound: Option<String>,
     pub missile_sound: Option<String>,
-    pub missile_fall_sound: Option<String>,
+    /// `missileFallSound` entries (falling mortar/artillery whistle variants).
+    pub missile_fall_sounds: Vec<String>,
     /// `missileBouncingSound { <surface> ... }` per-[`SoundSurface`] bounce clips.
     pub missile_bouncing_sounds: [Vec<String>; W_MAX_SND_SURF],
     /// `impactSound { <surface> ... }` per-[`SoundSurface`] impact / explosion clips.
@@ -110,7 +111,7 @@ impl From<WeaponFile> for WeaponAssetOverride {
             switch_sound: file.sounds.switch,
             no_ammo_sound: file.sounds.no_ammo,
             missile_sound: file.sounds.missile,
-            missile_fall_sound: file.sounds.missile_fall,
+            missile_fall_sounds: file.sounds.missile_fall,
             missile_bouncing_sounds: file.sounds.missile_bouncing,
             impact_sounds: file.sounds.impact,
             impact_sound_range: file.sounds.impact_range,
@@ -311,12 +312,17 @@ impl WeaponAssetTable {
             .and_then(|ov| ov.missile_sound.as_deref())
     }
 
-    /// Falling mortar / shell whistle (`missileFallSound`).
+    /// Falling mortar / shell whistle (`missileFallSound`, first variant).
     #[must_use]
     pub fn missile_fall_sound(&self, id: WeaponId) -> Option<&str> {
-        self.overrides
-            .get(&id)
-            .and_then(|ov| ov.missile_fall_sound.as_deref())
+        self.missile_fall_sound_variant(id, 0)
+    }
+
+    /// Indexed falling mortar / shell whistle variant (`missileFallSound[index % len]`).
+    #[must_use]
+    pub fn missile_fall_sound_variant(&self, id: WeaponId, index: usize) -> Option<&str> {
+        let clips = &self.overrides.get(&id)?.missile_fall_sounds;
+        (!clips.is_empty()).then(|| clips[index % clips.len()].as_str())
     }
 
     /// Surface-indexed `missileBouncingSound` (`CG_GetRandomSoundSurface(..., qtrue)`): checks

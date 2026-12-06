@@ -654,13 +654,19 @@ impl SmokeParticle {
                 self.base_color * lit * sample_vec4_gradient(&keys, t)
             }
             SortedSmokeEmitterKind::RocketTrail => {
+                // Bright unlit HDR incandescent rocket-motor exhaust at the tail (`t = 0..0.10`),
+                // cooling smoothly into scene-lit dark grey exhaust smoke (`CG_RocketTrail`).
                 let keys = [
-                    (0.0, [0.85, 0.45, 0.18, 0.0]),
-                    (0.06, [0.42, 0.28, 0.20, 0.70]),
-                    (0.20, [0.22, 0.21, 0.20, 0.64]),
+                    (0.0, [2.6, 1.3, 0.32, 0.92]),
+                    (0.05, [1.55, 0.58, 0.14, 0.82]),
+                    (0.14, [0.34, 0.25, 0.20, 0.72]),
+                    (0.28, [0.22, 0.21, 0.20, 0.64]),
                     (1.0, [0.30, 0.29, 0.28, 0.0]),
                 ];
-                sample_vec4_gradient(&keys, t) * lit
+                let raw = sample_vec4_gradient(&keys, t);
+                let lit_mix = ((t - 0.04) / 0.12).clamp(0.0, 1.0);
+                let shade = Vec3::ONE.lerp(lit.truncate(), lit_mix);
+                Vec4::new(raw.x * shade.x, raw.y * shade.y, raw.z * shade.z, raw.w)
             }
             SortedSmokeEmitterKind::BlastSmoke => {
                 let keys = [

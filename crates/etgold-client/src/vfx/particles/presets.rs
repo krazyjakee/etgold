@@ -614,27 +614,32 @@ const GIB_JUNCTION_BLOOD_CLASSIC: FxSpec = FxSpec {
     ..GIB_JUNCTION_BLOOD
 };
 
-/// Flamethrower fire burst projected along the emitter's local `+Z` axis.
+/// Flamethrower fire burst projected along the emitter's local `+Z` axis (per-shot impulse and
+/// map flame traps `EV_FLAMETHROWER_EFFECT`). Decelerates strongly and billows into large
+/// expanding fireballs at the tail, matching W:ET's `cg_flamethrower.c`.
 const FLAMETHROWER_JET: FxSpec = FxSpec {
     name: "et_flamethrower_jet",
     capacity: 128,
-    burst: 22.0,
+    burst: 10.0,
     colors: &[
-        (0.0, [2.4, 1.9, 1.1, 0.95]),
-        (0.3, [1.8, 0.85, 0.25, 0.85]),
-        (0.75, [0.75, 0.25, 0.08, 0.45]),
-        (1.0, [0.15, 0.10, 0.08, 0.0]),
+        (0.0, [2.1, 1.6, 0.78, 0.90]),
+        (0.16, [1.7, 0.88, 0.22, 0.86]),
+        (0.45, [1.05, 0.34, 0.07, 0.72]),
+        (0.78, [0.52, 0.13, 0.025, 0.48]),
+        (1.0, [0.0, 0.0, 0.0, 0.0]),
     ],
     size: Size::Gradient(&[
-        (0.0, [6.5, 6.5, 6.5]),
-        (0.5, [18.0, 18.0, 18.0]),
-        (1.0, [28.0, 28.0, 28.0]),
+        (0.0, [9.0, 9.0, 9.0]),
+        (0.14, [28.0, 28.0, 28.0]),
+        (0.40, [78.0, 78.0, 78.0]),
+        (0.75, [132.0, 132.0, 132.0]),
+        (1.0, [156.0, 156.0, 156.0]),
     ]),
-    pos_radius: 2.0,
-    velocity: Velocity::Box(Vec3::new(-24.0, -14.0, 260.0), Vec3::new(24.0, 28.0, 380.0)),
-    lifetime: (0.35, 0.65),
-    accel: Vec3::new(0.0, 85.0, 0.0),
-    drag: 1.6,
+    pos_radius: 1.5,
+    velocity: Velocity::Box(Vec3::new(-56.0, -56.0, 620.0), Vec3::new(56.0, 56.0, 940.0)),
+    lifetime: (0.75, 1.20),
+    accel: Vec3::new(0.0, 65.0, 0.0),
+    drag: 2.4,
     drag_first: true,
     additive: true,
     sprite: Some(VfxSpriteKind::FlameFire),
@@ -644,10 +649,11 @@ const FLAMETHROWER_JET: FxSpec = FxSpec {
 const FLAMETHROWER_JET_CLASSIC: FxSpec = FxSpec {
     name: "et_flamethrower_jet_classic",
     colors: &[
-        (0.0, [2.4, 1.9, 1.1, 0.95]),
-        (0.3, [1.8, 0.85, 0.25, 0.85]),
-        (0.75, [0.75, 0.25, 0.08, 0.65]),
-        (1.0, [0.15, 0.10, 0.08, 0.0]),
+        (0.0, [2.1, 1.6, 0.78, 0.90]),
+        (0.16, [1.7, 0.88, 0.22, 0.86]),
+        (0.45, [1.05, 0.34, 0.07, 0.78]),
+        (0.78, [0.52, 0.13, 0.025, 0.60]),
+        (1.0, [0.0, 0.0, 0.0, 0.0]),
     ],
     ..FLAMETHROWER_JET
 };

@@ -2,7 +2,7 @@
 //! and [`CGameRuntime`] implementing [`CGameModule`] across interpolation, prediction, weapons,
 //! events, and objectives.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use etgold_cvar::CmdArgs;
@@ -82,6 +82,13 @@ pub struct CGameRuntime {
     demo_playback: bool,
     /// `cg.identifyClientRequest`: last entity under the crosshair (`usercmd_t.identClient`).
     identify_client_request: i32,
+    /// `CG_UpdateFlamethrowerSounds`: previous frame's `(forward, blow_volume)` per firing entity
+    /// so sweeping the flamethrower swells `flame_pilot.wav` (`cg_flamethrower.c:895-906`).
+    flamethrower_blow: HashMap<i32, (Vec3, f32)>,
+    /// Entities firing a flamethrower this frame (for pruning [`Self::flamethrower_blow`]).
+    frame_flamethrower_firing: Vec<i32>,
+    /// Reusable scratch buffer for per-entity flamethrower / burning loop sound emissions.
+    frame_flame_loops: Vec<(&'static str, Vec3, f32)>,
     /// Entity indices that emitted `CGameAudioEvent::Looping` on the previous frame so
     /// entities whose `loop_sound` clears or that leave the snapshot emit `StopEntity`.
     active_looping_entities: Vec<i32>,
@@ -210,6 +217,9 @@ impl CGameRuntime {
             last_cvar_generation: None,
             demo_playback: false,
             identify_client_request: 0,
+            flamethrower_blow: HashMap::new(),
+            frame_flamethrower_firing: Vec::new(),
+            frame_flame_loops: Vec::new(),
             active_looping_entities: Vec::new(),
             frame_looping: Vec::new(),
             dynamic_colliders_scratch: Vec::new(),
@@ -469,6 +479,9 @@ impl CGameRuntime {
         self.weapon_selection.reset();
         self.view.reset();
         self.latest_entities.clear();
+        self.flamethrower_blow.clear();
+        self.frame_flamethrower_firing.clear();
+        self.frame_flame_loops.clear();
         self.active_looping_entities.clear();
         self.frame_looping.clear();
         self.triggered_mines.clear();
@@ -601,6 +614,9 @@ impl CGameModule for CGameRuntime {
         self.weapon_selection.reset();
         self.view.reset();
         self.latest_entities.clear();
+        self.flamethrower_blow.clear();
+        self.frame_flamethrower_firing.clear();
+        self.frame_flame_loops.clear();
         self.active_looping_entities.clear();
         self.frame_looping.clear();
         self.triggered_mines.clear();
@@ -641,6 +657,9 @@ impl CGameModule for CGameRuntime {
         self.sync_vehicle_defs();
         self.weapon_selection.reset();
         self.view.reset();
+        self.flamethrower_blow.clear();
+        self.frame_flamethrower_firing.clear();
+        self.frame_flame_loops.clear();
         self.active_looping_entities.clear();
         self.frame_looping.clear();
         self.triggered_mines.clear();

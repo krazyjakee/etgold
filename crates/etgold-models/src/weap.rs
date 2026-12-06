@@ -205,8 +205,8 @@ pub struct WeaponSounds {
     pub no_ammo: Option<String>,
     /// `missileSound` (projectile flight loop).
     pub missile: Option<String>,
-    /// `missileFallSound` (falling shell whistle).
-    pub missile_fall: Option<String>,
+    /// `missileFallSound` (falling shell whistle; ET supports up to `MAX_WEAPON_SOUNDS` variants).
+    pub missile_fall: Vec<String>,
     /// `missileBouncingSound { <surface> ... }` per-[`SoundSurface`] bounce clips.
     pub missile_bouncing: [Vec<String>; W_MAX_SND_SURF],
     /// `impactSound { <surface> ... }` per-[`SoundSurface`] impact / explosion clips.
@@ -660,13 +660,8 @@ fn parse_client(t: &mut Tokens<'_>, weap: &mut WeaponFile) -> Result<(), ModelEr
                 }
             }
             "missilefallsound" => {
-                if let Some(s) = t
-                    .parse_weapon_sounds("missileFallSound", key_line)
-                    .into_iter()
-                    .next()
-                {
-                    weap.sounds.missile_fall = Some(s);
-                }
+                let sounds = t.parse_weapon_sounds("missileFallSound", key_line);
+                extend_sounds_capped(&mut weap.sounds.missile_fall, sounds);
             }
             "missilebouncingsound" => {
                 parse_sound_surface(

@@ -19,7 +19,7 @@ use super::pose::{
     clamp_rifle_grenade_detach_frames, depth_compress, effective_weap_anim,
     etl_dynamic_gun_fov_shift, first_person_brass_point, first_person_flash_offset,
     flash_scale_with_old, garand_reload_part_pose, gun_fov_z_offset, gun_offset_cvars,
-    heated_base_color, is_set_mortar, is_set_weapon, mounted_tank_mg_motion,
+    has_barrel_heat_glow, heated_base_color, is_set_mortar, is_set_weapon, mounted_tank_mg_motion,
     mounted_tank_uses_browning, mounted_tank_viewmodel_visible, mounted_tank_weapon,
     offset_tag_forward, part_hidden, prone_crawl_retraction_offset, resolve_mounted_weapon_angles,
     rifle_grenade_attachment, rifle_grenade_muzzle_pose, satchel_det_indicator,
@@ -429,7 +429,8 @@ pub fn sync_viewmodel_system(
     // (their only lighting: ET's `rgbGen lightingDiffuse` ambient + directed shading plus muzzle
     // flash dlight, falling back to the flat tint on maps without a lightgrid). Mounted tank MGs
     // also add barrel heat.
-    let heat_glow = if mounted_tank {
+    let has_barrel_heat = mounted_tank || has_barrel_heat_glow(weapon);
+    let heat_glow = if has_barrel_heat {
         barrel_heat_glow(ps.cur_weap_heat)
     } else {
         0.0
@@ -456,7 +457,7 @@ pub fn sync_viewmodel_system(
                 || content.last_muzzle_dlight_q != Some(muzzle_dlight_q)
         }
         None => {
-            (mounted_tank && content.last_heat_q != Some(heat_q))
+            (has_barrel_heat && content.last_heat_q != Some(heat_q))
                 || content.last_muzzle_dlight_q != Some(muzzle_dlight_q)
         }
     };

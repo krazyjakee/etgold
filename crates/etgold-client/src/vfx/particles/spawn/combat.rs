@@ -325,6 +325,48 @@ pub(super) fn spawn_muzzle_flash(
     }
 }
 
+/// Standalone map mortar / cannon muzzle flash (`EV_MORTAREFX`, `density & 2`,
+/// `cg_weapons.c:4629`): additive HDR blast flare + 320-unit white dlight.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_mortar_flash(
+    commands: &mut Commands,
+    bursts: &mut BurstEmitter<'_, '_, '_>,
+    presets: &VfxEffectPresets,
+    depth_material: Option<&EffectMaterial>,
+    light_writer: &mut MessageWriter<SpawnCombatLightEvent>,
+    pos: Vec3,
+    normal: Vec3,
+    scale: f32,
+) {
+    if !pos.is_finite() {
+        return;
+    }
+    let up = normal.normalize_or(Vec3::Y);
+    let flash_scale = (scale.clamp(0.5, 3.0)) * 0.55;
+    bursts.emit_with(
+        commands,
+        BurstArchetype::ExplosionFlash,
+        if depth_material.is_some() {
+            presets.explosion_flash_soft_depth.clone()
+        } else {
+            presets.explosion_flash.clone()
+        },
+        2.0,
+        16,
+        Transform::from_translation(pos + up * 8.0).with_scale(Vec3::splat(flash_scale)),
+        depth_material,
+        None,
+    );
+    light_writer.write(SpawnCombatLightEvent {
+        pos: pos + up * 12.0,
+        color: Color::WHITE,
+        intensity: 150_000.0,
+        range: MUZZLE_FLASH_DLIGHT_RANGE,
+        duration_sec: 0.12,
+        kind: CombatLightKind::MuzzleFlash,
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_flamethrower_jet(
     commands: &mut Commands,

@@ -260,12 +260,15 @@ const fn entity_fx_lit_kind(kind: EntityFxKind) -> Option<LitParticleKind> {
         | EntityFxKind::Smoker
         | EntityFxKind::Smoking
         | EntityFxKind::BodySmoke => Some(LitParticleKind::ExplosionSmoke),
-        EntityFxKind::RocketTrail => Some(LitParticleKind::DustOrDebris),
+        EntityFxKind::RocketTrail | EntityFxKind::BarrelSmoke => {
+            Some(LitParticleKind::DustOrDebris)
+        }
         EntityFxKind::CovertSmoke
         | EntityFxKind::BurningWreck
         | EntityFxKind::BarrelFire
         | EntityFxKind::Bubbles
         | EntityFxKind::FlameChunk
+        | EntityFxKind::FlamePilot
         | EntityFxKind::FlameStream
         | EntityFxKind::BodyFire => None,
     }

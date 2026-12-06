@@ -64,6 +64,9 @@ pub(crate) struct FxSpec {
     /// otherwise acceleration is integrated first.
     pub(crate) drag_first: bool,
     pub(crate) additive: bool,
+    /// Simulate particles in emitter-local space (`SimulationSpace::Local`) so nozzle-attached
+    /// effects like the flamethrower pilot flame never lag behind rapid turns or strafing.
+    pub(crate) local_space: bool,
     pub(crate) along_velocity: bool,
     /// Edge of untextured particles (ignored when [`Self::sprite`] is set).
     pub(crate) edge: Edge,
@@ -98,6 +101,7 @@ pub(crate) const DEFAULT_SPEC: FxSpec = FxSpec {
     drag: 0.0,
     drag_first: false,
     additive: false,
+    local_space: false,
     along_velocity: false,
     edge: Edge::SoftPuff(0.3),
     alpha_discard: true,
@@ -278,7 +282,11 @@ pub(crate) fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) ->
     };
     let mut asset = EffectAsset::new(spec.capacity, spawner, module)
         .with_name(name)
-        .with_simulation_space(SimulationSpace::Global)
+        .with_simulation_space(if spec.local_space {
+            SimulationSpace::Local
+        } else {
+            SimulationSpace::Global
+        })
         .with_alpha_mode(if spec.additive {
             HanabiAlphaMode::Add
         } else {

@@ -206,27 +206,68 @@ const FIRE: FxSpec = FxSpec {
     ..DEFAULT_SPEC
 };
 
-/// Continuous flamethrower jet along the emitter-local `+Z` axis (`CG_FireFlameChunks`).
-const FLAME_STREAM: FxSpec = FxSpec {
-    name: "et_flame_stream",
-    capacity: 512,
-    spawner_rate: Some(90.0),
+/// Tight flickering blue-cyan gas pilot / ignition flame at the flamethrower nozzle
+/// (`cg_flamethrower.c`: `nozzleFlame1..8`). Runs in `SimulationSpace::Local` along emitter `+Z`
+/// so the pilot cone stays razor-locked to the barrel tip with zero lag while turning or strafing.
+const FLAME_PILOT: FxSpec = FxSpec {
+    name: "et_flame_pilot",
+    capacity: 64,
+    spawner_rate: Some(95.0),
     colors: &[
-        (0.0, [2.4, 1.9, 1.1, 0.9]),
-        (0.3, [2.0, 1.0, 0.25, 0.85]),
-        (0.8, [0.85, 0.28, 0.08, 0.45]),
-        (1.0, [0.18, 0.12, 0.08, 0.0]),
+        (0.0, [1.45, 2.25, 4.0, 0.95]),
+        (0.32, [0.35, 1.05, 3.4, 0.85]),
+        (0.72, [0.15, 0.40, 1.8, 0.42]),
+        (1.0, [0.04, 0.12, 0.5, 0.0]),
     ],
     size: Size::Gradient(&[
-        (0.0, [6.0, 6.0, 1.0]),
-        (0.5, [24.0, 24.0, 1.0]),
-        (1.0, [40.0, 40.0, 1.0]),
+        (0.0, [1.5, 1.5, 1.0]),
+        (0.28, [2.7, 2.7, 1.0]),
+        (0.70, [1.8, 1.8, 1.0]),
+        (1.0, [0.4, 0.4, 1.0]),
+    ]),
+    pos_radius: 0.18,
+    velocity: Velocity::Box(Vec3::new(-5.0, -5.0, -8.0), Vec3::new(5.0, 5.0, 8.0)),
+    lifetime: (0.06, 0.095),
+    drag: 1.5,
+    drag_first: true,
+    additive: true,
+    local_space: true,
+    speed_prop: true,
+    sprite: Some(VfxSpriteKind::BlastFlash),
+    ..DEFAULT_SPEC
+};
+
+/// Continuous flamethrower jet along the emitter-local `+Z` axis (`CG_FireFlameChunks`).
+///
+/// Mirrors W:ET's `cg_flamethrower.c` kinematics (`FLAME_START_SPEED` -> strong friction braking
+/// to a slow billowing tail at ~400 u) and dramatic cone-to-fireball expansion
+/// (`FLAME_START_SIZE` -> `FLAME_START_MAX_SIZE = 140`).
+const FLAME_STREAM: FxSpec = FxSpec {
+    name: "et_flame_stream",
+    capacity: 384,
+    spawner_rate: Some(75.0),
+    colors: &[
+        (0.0, [2.1, 1.6, 0.78, 0.90]),
+        (0.14, [1.75, 0.92, 0.24, 0.88]),
+        (0.42, [1.15, 0.38, 0.075, 0.76]),
+        (0.74, [0.62, 0.15, 0.025, 0.56]),
+        (0.92, [0.24, 0.05, 0.01, 0.24]),
+        (1.0, [0.0, 0.0, 0.0, 0.0]),
+    ],
+    size: Size::Gradient(&[
+        (0.0, [9.0, 9.0, 1.0]),
+        (0.10, [24.0, 24.0, 1.0]),
+        (0.28, [68.0, 68.0, 1.0]),
+        (0.55, [122.0, 122.0, 1.0]),
+        (0.82, [156.0, 156.0, 1.0]),
+        (1.0, [174.0, 174.0, 1.0]),
     ]),
     pos_radius: 1.5,
-    velocity: Velocity::Box(Vec3::new(-28.0, -20.0, 0.0), Vec3::new(28.0, 32.0, 0.0)),
-    lifetime: (0.85, 1.0),
-    accel: Vec3::new(0.0, 70.0, 0.0),
-    drag: 0.4,
+    velocity: Velocity::Box(Vec3::new(-72.0, -72.0, -80.0), Vec3::new(72.0, 72.0, 80.0)),
+    lifetime: (1.15, 1.55),
+    accel: Vec3::new(0.0, 65.0, 0.0),
+    drag: 2.6,
+    drag_first: true,
     additive: true,
     speed_prop: true,
     life_prop: true,
@@ -471,6 +512,7 @@ pub struct EffectLibrary {
     pub blast_dirt: Handle<EffectAsset>,
     pub fire: Handle<EffectAsset>,
     pub fire_soft_depth: Handle<EffectAsset>,
+    pub flame_pilot: Handle<EffectAsset>,
     pub flame_stream: Handle<EffectAsset>,
     pub flame_stream_soft_depth: Handle<EffectAsset>,
     pub bubbles: Handle<EffectAsset>,
@@ -505,6 +547,7 @@ impl EffectLibrary {
             blast_dirt: add(effects, &BLAST_DIRT),
             fire: add(effects, &FIRE),
             fire_soft_depth: add_soft(effects, &FIRE),
+            flame_pilot: add(effects, &FLAME_PILOT),
             flame_stream: add(effects, &FLAME_STREAM),
             flame_stream_soft_depth: add_soft(effects, &FLAME_STREAM),
             bubbles: add(effects, &BUBBLES),
@@ -544,6 +587,7 @@ mod tests {
             &SHOCKWAVE,
             &BLAST_DIRT,
             &FIRE,
+            &FLAME_PILOT,
             &FLAME_STREAM,
             &BUBBLES,
             &BLOOD_TRAIL,

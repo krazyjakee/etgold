@@ -99,8 +99,15 @@ fn burning_players_flamethrowers_chunks_and_smokers_emit() {
 
     let firing = entity(ET_PLAYER, WP_FLAMETHROWER, |s| s.e_flags = EF_FIRING);
     let d = desires_for(&firing, 0);
-    assert_eq!(kinds(&d), vec![EntityFxKind::FlameStream]);
+    assert_eq!(
+        kinds(&d),
+        vec![EntityFxKind::FlameStream, EntityFxKind::FlamePilot]
+    );
     assert!(d[0].dir.length() > 0.9, "jet follows the view direction");
+    assert!(
+        d[1].speed > 100.0,
+        "firing blue nozzle cone projects forward"
+    );
 
     let mut chunk = entity(ET_FLAMETHROWER_CHUNK, 0, |_| {});
     chunk.number = 75;
@@ -441,13 +448,44 @@ fn flamethrower_stream_gating_pilot_light_and_local_player_burning() {
         );
     }
 
-    // Idle loaded flamethrower in air emits pilot light (no 320-unit firelight).
+    // Idle loaded flamethrower in air emits a tight blue pilot light (`cg_flamethrower.c`:
+    // 80 u blue dlight, not the 320 u orange stream firelight).
     let idle = entity(ET_PLAYER, WP_FLAMETHROWER, |_| {});
     out.clear();
     entity_fx_desires(&idle, 1000, None, None, None, Some(true), &mut out);
-    assert_eq!(kinds(&out), vec![EntityFxKind::FlameChunk]);
-    assert!(out[0].light.is_none());
+    assert_eq!(kinds(&out), vec![EntityFxKind::FlamePilot]);
+    let Some((CombatLightKind::Flamethrower, pilot_color, _, pilot_range)) = out[0].light else {
+        panic!("expected subtle 80u blue pilot light");
+    };
+    assert!(pilot_range <= 80.0, "pilot light stays tightly local");
+    let rgba = pilot_color.to_srgba();
+    assert!(rgba.blue > rgba.red, "pilot light is cool blue");
     assert!(out[0].size < 10.0, "pilot flame stays small");
+    assert!(
+        out[0].speed > 0.0 && out[0].speed < 100.0,
+        "idle pilot flame stays compact"
+    );
+
+    // Drag-compensated stream lifetime scales smoothly with wall reach and stays 1.0 in open air.
+    assert!((flame_stream_life_scale(420.0, false) - 1.0).abs() < 1e-4);
+    let near = flame_stream_life_scale(80.0, true);
+    let mid = flame_stream_life_scale(220.0, true);
+    assert!(near >= 0.18 && near < mid && mid <= 1.0);
+
+    // Sustained post-fire barrel smoke durations match ET:Legacy `cg_weapons.c:2533-2553`.
+    assert_eq!(
+        post_fire_barrel_smoke_window(etgold_cgame::WeaponId::MortarSet).map(|w| w.0),
+        Some(0.80)
+    );
+    assert_eq!(
+        post_fire_barrel_smoke_window(etgold_cgame::WeaponId::Panzerfaust).map(|w| w.0),
+        Some(1.00)
+    );
+    assert_eq!(
+        post_fire_barrel_smoke_window(etgold_cgame::WeaponId::Bazooka).map(|w| w.0),
+        Some(1.91)
+    );
+    assert!(post_fire_barrel_smoke_window(etgold_cgame::WeaponId::Mp40).is_none());
 
     // Idle unloaded local flamethrower emits no pilot light; underwater idle also suppressed.
     out.clear();

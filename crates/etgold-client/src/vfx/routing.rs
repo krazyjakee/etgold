@@ -545,7 +545,11 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
         if !cgame_vfx_allowed(ev.kind, gore, next_roll(rng)) {
             continue;
         }
-        if has_explicit_shots {
+        let is_mortar_efx_flash = ev.kind == VfxKind::MuzzleFlash
+            && ev.scale >= 1.3
+            && ev.color == [1.0, 1.0, 1.0, 1.0]
+            && resolve_flash_shooter(out, ctx, ev.origin).is_none();
+        if has_explicit_shots && !is_mortar_efx_flash {
             match ev.kind {
                 VfxKind::MuzzleFlash | VfxKind::BrassEject => continue,
                 VfxKind::FlameStream => {
@@ -560,6 +564,11 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
         let pos = et_to_bevy_pos(ev.origin);
         let dir = et_to_bevy_pos(ev.direction_or_end);
         let spawn = match ev.kind {
+            VfxKind::MuzzleFlash if is_mortar_efx_flash => SpawnVfxEvent::MortarFlash {
+                pos,
+                normal: dir,
+                scale: ev.scale,
+            },
             VfxKind::MuzzleFlash | VfxKind::FlameStream => {
                 // Legacy fallback when `out.shots` is absent (synthetic tests or map flame traps).
                 let shooter = resolve_flash_shooter(out, ctx, ev.origin);

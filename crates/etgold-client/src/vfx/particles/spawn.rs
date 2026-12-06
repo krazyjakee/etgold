@@ -315,6 +315,16 @@ pub fn handle_spawn_vfx_events(
                 chunks,
                 *on_fire,
             ),
+            SpawnVfxEvent::MortarFlash { pos, normal, scale } => combat::spawn_mortar_flash(
+                &mut commands,
+                &mut bursts,
+                presets,
+                depth_material.as_ref(),
+                &mut light_writer,
+                *pos,
+                *normal,
+                *scale,
+            ),
             SpawnVfxEvent::FlamethrowerJet {
                 pos,
                 dir,

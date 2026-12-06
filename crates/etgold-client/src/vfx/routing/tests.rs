@@ -662,6 +662,36 @@ fn explicit_shots_route_overlapping_silent_akimbo_mounted_and_zoomed_shots() {
         .expect("1P mounted tank MG must eject belt-fed brass");
     assert_eq!(tank_casing.1, BrassModel::MachineGun);
     assert!((tank_casing.0 - expected_tank_breech).length() < 1e-3);
+
+    // Standalone `EV_MORTAREFX` flash (`density & 2`) must still route to `MortarFlash` even
+    // when another player fired an explicit shot on the same frame.
+    let mut mortar_out = CGameOutput::new();
+    mortar_out.shots.push(CGameShotEvent {
+        shooter_entity_num: 1,
+        weapon: WeaponId::Mp40,
+        hand: ShotHand::Main,
+        e_flags: 0,
+        origin: shared_origin,
+        last_shot: false,
+        mounted: false,
+    });
+    mortar_out.vfx.push(CGameVfxEvent {
+        kind: VfxKind::MuzzleFlash,
+        origin: glam::Vec3::new(300.0, 400.0, 50.0),
+        direction_or_end: glam::Vec3::Z,
+        scale: 1.4,
+        color: [1.0, 1.0, 1.0, 1.0],
+        duration_ms: 120,
+    });
+    let mortar_routed = route_cgame_vfx(&mortar_out, &tank_ctx, &mut 1);
+    assert!(
+        mortar_routed
+            .vfx
+            .iter()
+            .any(|v| matches!(v, SpawnVfxEvent::MortarFlash { scale, .. } if *scale > 1.3)),
+        "EV_MORTAREFX must emit MortarFlash even alongside player shots: {:?}",
+        mortar_routed.vfx
+    );
 }
 
 #[test]

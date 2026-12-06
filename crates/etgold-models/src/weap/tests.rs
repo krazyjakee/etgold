@@ -222,7 +222,7 @@ fn parses_all_sound_and_icon_fields_and_ignores_empty_strings() {
     assert_eq!(w.sounds.switch.as_deref(), Some("sound/mod/switch.wav"));
     assert_eq!(w.sounds.no_ammo.as_deref(), Some("sound/mod/dry.wav"));
     assert_eq!(w.sounds.missile.as_deref(), Some("sound/mod/fly.wav"));
-    assert_eq!(w.sounds.missile_fall.as_deref(), Some("sound/mod/fall.wav"));
+    assert_eq!(w.sounds.missile_fall, vec!["sound/mod/fall.wav".to_owned()]);
     assert_eq!(w.icons.icon.as_deref(), Some("icons/mod_mp40"));
     assert_eq!(w.icons.icon_scale, Some(2.0));
     assert_eq!(
@@ -304,8 +304,12 @@ fn parses_counted_sounds_quoted_paths_unknown_blocks_and_malformed_optional_fiel
     assert_eq!(w.sounds.last_shot[0], "sound/mod/last_1.wav");
     assert_eq!(w.sounds.last_shot[4], "sound/mod/last_5.wav");
     assert_eq!(
-        w.sounds.missile_fall.as_deref(),
-        Some("sound/weapons/artillery/artillery_fly_1.wav")
+        w.sounds.missile_fall,
+        vec![
+            "sound/weapons/artillery/artillery_fly_1.wav".to_owned(),
+            "sound/weapons/artillery/artillery_fly_2.wav".to_owned(),
+            "sound/weapons/artillery/artillery_fly_3.wav".to_owned(),
+        ]
     );
     assert_eq!(
         w.sounds.reload.as_deref(),

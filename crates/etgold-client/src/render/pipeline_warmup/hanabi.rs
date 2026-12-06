@@ -124,6 +124,7 @@ pub(super) fn collect_hanabi_warmup_handles(
             fx.debris_tinted.clone(),
             fx.shockwave.clone(),
             fx.blast_dirt.clone(),
+            fx.flame_pilot.clone(),
             fx.bubbles.clone(),
             fx.blood_trail.clone(),
             fx.water_spray.clone(),

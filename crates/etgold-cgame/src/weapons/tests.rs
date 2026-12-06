@@ -327,8 +327,21 @@ fn weapon_asset_table_falls_back_to_stock_defaults_and_honors_weap_overrides() {
     assert_eq!(ov.last_shot_sounds.len(), MAX_WEAPON_SOUNDS);
     assert_eq!(ov.last_shot_sounds[4], "sound/custom/last_5.wav");
     assert_eq!(
-        ov.missile_fall_sound.as_deref(),
-        Some("sound/weapons/artillery/artillery_fly_1.wav")
+        ov.missile_fall_sounds,
+        [
+            "sound/weapons/artillery/artillery_fly_1.wav",
+            "sound/weapons/artillery/artillery_fly_2.wav",
+            "sound/weapons/artillery/artillery_fly_3.wav",
+        ]
+    );
+    table.set_override(WeaponId::Artillery, ov.clone());
+    assert_eq!(
+        table.missile_fall_sound_variant(WeaponId::Artillery, 1),
+        Some("sound/weapons/artillery/artillery_fly_2.wav")
+    );
+    assert_eq!(
+        table.missile_fall_sound_variant(WeaponId::Artillery, 2),
+        Some("sound/weapons/artillery/artillery_fly_3.wav")
     );
     assert_eq!(ov.reload_sound.as_deref(), Some("sound/custom/reload.wav"));
 

@@ -25,6 +25,12 @@ const EF_SMOKING: i32 = 0x0000_2000;
 
 /// Flamethrower / burning dlight (`cg_flamethrower.c`: radius 320, `1.0 0.603922 0.207843`).
 const FLAME_LIGHT_RANGE: f32 = 320.0;
+/// Idle blue pilot light dlight (`cg_flamethrower.c:1116`: radius 80, `0.2 0.21 0.5`).
+const PILOT_LIGHT_RANGE: f32 = 80.0;
+/// Idle pilot flame jet speed along emitter `+Z` (`FLAME_PILOT` local-space cone, ~4–5 u long).
+const PILOT_IDLE_SPEED: f32 = 55.0;
+/// Firing blue ignition core speed along emitter `+Z` (`cg_flamethrower.c`: `nozzleFlame`).
+const PILOT_FIRE_SPEED: f32 = 260.0;
 
 /// Flags that prevent any held flamethrower rendering (`CG_AddPlayerWeapon` early returns, #401).
 const EF_FLAMETHROWER_HIDDEN: i32 =
@@ -73,8 +79,10 @@ pub enum EntityFxKind {
     Bubbles,
     Smoker,
     Smoking,
+    BarrelSmoke,
     BurningWreck,
     FlameChunk,
+    FlamePilot,
     FlameStream,
     BodyFire,
     BodySmoke,
@@ -89,6 +97,8 @@ pub struct FxDesire {
     pub dir: Vec3,
     /// Particles per second (`0` for plume-driven smoke).
     pub rate: f32,
+    /// Jet speed along emitter `+Z` ([`EntityFxKind::FlamePilot`]).
+    pub speed: f32,
     pub tint: Color,
     pub size: f32,
     /// End-of-life diameter ([`EntityFxKind::Smoker`]; `size` is the spawn diameter).
@@ -104,12 +114,13 @@ pub struct FxDesire {
 }
 
 impl FxDesire {
-    fn new(kind: EntityFxKind, pos: Vec3) -> Self {
+    pub(super) fn new(kind: EntityFxKind, pos: Vec3) -> Self {
         Self {
             kind,
             pos,
             dir: Vec3::ZERO,
             rate: 0.0,
+            speed: 0.0,
             tint: Color::WHITE,
             size: 16.0,
             size_end: 16.0,
@@ -232,6 +243,15 @@ fn flame_light() -> (CombatLightKind, Color, f32, f32) {
         Color::srgb(1.0, 0.604, 0.208),
         70_000.0,
         FLAME_LIGHT_RANGE,
+    )
+}
+
+fn pilot_light() -> (CombatLightKind, Color, f32, f32) {
+    (
+        CombatLightKind::Flamethrower,
+        Color::srgb(0.2, 0.25, 0.65),
+        6_000.0,
+        PILOT_LIGHT_RANGE,
     )
 }
 
@@ -461,7 +481,7 @@ pub fn entity_fx_desires(
                                 d.rate = if ent.e_type == ET_FLAMEBARREL {
                                     33.0
                                 } else {
-                                    100.0
+                                    140.0
                                 };
                                 d.light = missile_light.take();
                                 out.push(d);
@@ -552,23 +572,36 @@ pub fn entity_fx_desires(
         let in_water = point_contents(clip, nozzle_et) & MASK_WATER != 0;
         let prone_moving = ent.e_flags & EF_PRONE_MOVING != 0;
         if !in_water && !prone_moving {
+            let (pitch, yaw) = (ent.angles.x.to_radians(), ent.angles.y.to_radians());
+            let aim_dir = et_to_bevy_pos(glam::Vec3::new(
+                pitch.cos() * yaw.cos(),
+                pitch.cos() * yaw.sin(),
+                -pitch.sin(),
+            ));
+            let nozzle_pos = pos + Vec3::Y * nozzle_z;
             if ent.e_flags & EF_FIRING != 0 {
-                let mut d = FxDesire::new(EntityFxKind::FlameStream, pos + Vec3::Y * nozzle_z);
-                let (pitch, yaw) = (ent.angles.x.to_radians(), ent.angles.y.to_radians());
-                d.dir = et_to_bevy_pos(glam::Vec3::new(
-                    pitch.cos() * yaw.cos(),
-                    pitch.cos() * yaw.sin(),
-                    -pitch.sin(),
-                ));
-                d.rate = 90.0;
+                let mut d = FxDesire::new(EntityFxKind::FlameStream, nozzle_pos);
+                d.dir = aim_dir;
+                d.rate = 75.0;
                 d.light = Some(flame_light());
                 out.push(d);
+                // `cg_flamethrower.c:961-986`: blue ignition nozzle jet stays active at the
+                // barrel tip while firing, feeding into the roaring orange stream.
+                let mut nozzle = FxDesire::new(EntityFxKind::FlamePilot, nozzle_pos);
+                nozzle.dir = aim_dir;
+                nozzle.rate = 110.0;
+                nozzle.size = 2.7;
+                nozzle.speed = PILOT_FIRE_SPEED;
+                out.push(nozzle);
             } else if flame_loaded.unwrap_or(true) {
-                // `CG_FireFlameChunks(..., qfalse)`: small idle pilot flame at the nozzle.
-                let mut pilot = FxDesire::new(EntityFxKind::FlameChunk, pos + Vec3::Y * nozzle_z);
-                pilot.rate = 18.0;
-                pilot.size = 4.5;
-                pilot.dir = Vec3::Y * 8.0;
+                // `CG_FireFlameChunks(..., qfalse)`: tight blue gas pilot flame + subtle 80 u
+                // blue dlight at the nozzle (`cg_flamethrower.c:968, 1116`).
+                let mut pilot = FxDesire::new(EntityFxKind::FlamePilot, nozzle_pos);
+                pilot.dir = aim_dir;
+                pilot.rate = 95.0;
+                pilot.size = 2.7;
+                pilot.speed = PILOT_IDLE_SPEED;
+                pilot.light = Some(pilot_light());
                 out.push(pilot);
             }
         }
