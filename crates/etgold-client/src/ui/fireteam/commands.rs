@@ -11,7 +11,7 @@ use crate::bridge::ClientGameSession;
 use crate::cmd::{CommandRegistry, ForwardToServerCommand, LocalCommandEvent};
 use crate::ui::command_map::register_local_command;
 use crate::ui::console::ConsolePrintEvent;
-use crate::ui::quickmessage::QuickMessageMenu;
+use crate::ui::quickmessage::{QuickMessageMenu, quick_message_menu_name};
 use crate::ui::state::{CvarStore, UiScreen};
 use crate::ui::stats::UiServerCommand;
 
@@ -237,8 +237,10 @@ pub fn handle_fireteam_system(
                         fireteam_message_menus(state, &fireteams, &ui.selected, alt)
                     {
                         qm.open_dynamic(menus, FT_MSG_MENU);
-                    } else if let Some(menus) = fireteam_admin_menus(state, &fireteams, alt) {
-                        qm.open_dynamic(menus, FT_ADMIN_MENU);
+                    } else {
+                        // Outside a fireteam, fall back to the standard quick-chat wheel so
+                        // Global / Talk / team voice commands work without joining a fireteam.
+                        qm.open_menu(quick_message_menu_name(alt));
                     }
                 } else if let Some(menus) = fireteam_admin_menus(state, &fireteams, alt) {
                     qm.open_dynamic(menus, FT_ADMIN_MENU);

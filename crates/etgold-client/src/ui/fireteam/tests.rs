@@ -104,6 +104,126 @@ fn fireteammsg_builds_keyboard_menu_with_selected_classes_and_general_voice_menu
 }
 
 #[test]
+fn fireteammsg_falls_back_to_quick_chat_outside_a_fireteam() {
+    use crate::cmd::{ForwardToServerCommand, LocalCommandEvent};
+    use crate::ui::console::ConsolePrintEvent;
+    use crate::ui::state::{CvarStore, UiScreen};
+
+    let (mut state, table) = state_with_fireteam();
+    // Client 9 is on Allies but not in a fireteam.
+    state.local_client_num = 9;
+    let mut session = ClientGameSession::default();
+    session.cgame.state = state;
+
+    let mut qm = QuickMessageMenu::default();
+    qm.extend(parse_quick_message_menus(include_str!(
+        "../quickmessage_default.menu"
+    )));
+
+    let mut app = App::new();
+    app.add_plugins(bevy::state::app::StatesPlugin)
+        .init_state::<UiScreen>()
+        .init_resource::<Time<Real>>()
+        .insert_resource(session)
+        .insert_resource(table)
+        .init_resource::<FireteamUiState>()
+        .init_resource::<CvarStore>()
+        .insert_resource(qm)
+        .add_message::<LocalCommandEvent>()
+        .add_message::<UiServerCommand>()
+        .add_message::<ForwardToServerCommand>()
+        .add_message::<ConsolePrintEvent>()
+        .add_systems(Update, handle_fireteam_system);
+    app.world_mut()
+        .resource_mut::<NextState<UiScreen>>()
+        .set(UiScreen::InGame);
+    app.update();
+
+    let send = |app: &mut App, cmd: &str| {
+        app.world_mut()
+            .write_message(LocalCommandEvent(CmdArgs::tokenize(cmd)));
+        app.update();
+    };
+
+    // `Z` (`mp_fireteammsg`) outside a fireteam opens the standard quick-chat wheel,
+    // allowing Global (`VoiceChat`) and Talk (`VoiceTeamChat`) without joining a fireteam.
+    send(&mut app, "mp_fireteammsg");
+    assert_eq!(
+        app.world().resource::<QuickMessageMenu>().open.as_deref(),
+        Some("wm_quickmessage")
+    );
+    {
+        let mut qm = app.world_mut().resource_mut::<QuickMessageMenu>();
+        assert_eq!(qm.press("g"), Some(vec![]));
+        assert_eq!(qm.press("h"), Some(vec!["VoiceChat Hi".to_owned()]));
+        assert!(qm.open.is_none());
+    }
+    send(&mut app, "mp_fireteammsg");
+    {
+        let mut qm = app.world_mut().resource_mut::<QuickMessageMenu>();
+        assert_eq!(qm.press("t"), Some(vec![]));
+        assert_eq!(
+            qm.press("y"),
+            Some(vec!["VoiceTeamChat Affirmative".to_owned()])
+        );
+        assert!(qm.open.is_none());
+    }
+
+    // `cg_quickMessageAlt 1` opens the Alt quick-chat wheel on fallback, and a second press closes.
+    let _ = app
+        .world_mut()
+        .resource_mut::<CvarStore>()
+        .0
+        .set_with_flags("cg_quickMessageAlt", "1", CvarFlags::ARCHIVE);
+    send(&mut app, "mp_fireteammsg");
+    assert_eq!(
+        app.world().resource::<QuickMessageMenu>().open.as_deref(),
+        Some("wm_quickmessagealt")
+    );
+    send(&mut app, "mp_fireteammsg");
+    assert!(app.world().resource::<QuickMessageMenu>().open.is_none());
+
+    // `K` (`mp_fireteamadmin`) still opens the fireteam admin wheel when not in a fireteam.
+    send(&mut app, "mp_fireteamadmin");
+    assert_eq!(
+        app.world().resource::<QuickMessageMenu>().open.as_deref(),
+        Some(FT_ADMIN_MENU)
+    );
+    send(&mut app, "mp_fireteamadmin");
+    assert!(app.world().resource::<QuickMessageMenu>().open.is_none());
+
+    // Spectators also get the standard quick-chat wheel on `mp_fireteammsg` (for Global voice).
+    app.world_mut()
+        .resource_mut::<ClientGameSession>()
+        .cgame
+        .state
+        .apply_configstring(CS_PLAYERS + 9, "n\\Eve\\t\\3\\c\\1");
+    let _ = app
+        .world_mut()
+        .resource_mut::<CvarStore>()
+        .0
+        .set("cg_quickMessageAlt", "0");
+    send(&mut app, "mp_fireteammsg");
+    assert_eq!(
+        app.world().resource::<QuickMessageMenu>().open.as_deref(),
+        Some("wm_quickmessage")
+    );
+    send(&mut app, "mp_fireteammsg");
+
+    // Once in a fireteam (client 2), `mp_fireteammsg` opens the fireteam message wheel as before.
+    app.world_mut()
+        .resource_mut::<ClientGameSession>()
+        .cgame
+        .state
+        .local_client_num = 2;
+    send(&mut app, "mp_fireteammsg");
+    assert_eq!(
+        app.world().resource::<QuickMessageMenu>().open.as_deref(),
+        Some(FT_MSG_MENU)
+    );
+}
+
+#[test]
 fn fireteamadmin_keyboard_menu_matches_member_leader_and_loner_lists() {
     let (mut s, table) = state_with_fireteam();
     let fts = table.fireteams(&s).into_owned();

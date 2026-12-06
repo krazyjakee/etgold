@@ -253,7 +253,12 @@ pub(super) fn render_quick_message_menu(
         egui_colors::ET_WINDOW_INGAME_BG,
         border,
     );
-    let title = qm.title.as_deref().unwrap_or("Message").to_uppercase();
+    let default_title = if qm.open.as_deref() == Some(crate::ui::fireteam::FT_ADMIN_MENU) {
+        "Fireteam"
+    } else {
+        "Message"
+    };
+    let title = qm.title.as_deref().unwrap_or(default_title).to_uppercase();
     let hint = if qm.steps > 0 {
         "RIGHT CLICK: BACK"
     } else {

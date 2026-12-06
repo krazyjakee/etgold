@@ -491,14 +491,20 @@ impl QuickMessageMenu {
     }
 }
 
-/// `mp_QuickMessage` (`CG_QuickMessage_f`): opens the classic or Alt menu.
-fn cmd_quick_message(ctx: &mut CmdContext<'_>, _args: &CmdArgs) {
-    let alt = ctx.cvars.get_bool("cg_quickMessageAlt").unwrap_or(false);
-    let menu = if alt {
+/// Stock quick-message root menu name for `cg_quickMessageAlt`.
+#[must_use]
+pub const fn quick_message_menu_name(alt: bool) -> &'static str {
+    if alt {
         "wm_quickmessageAlt"
     } else {
         "wm_quickmessage"
-    };
+    }
+}
+
+/// `mp_QuickMessage` (`CG_QuickMessage_f`): opens the classic or Alt menu.
+fn cmd_quick_message(ctx: &mut CmdContext<'_>, _args: &CmdArgs) {
+    let alt = ctx.cvars.get_bool("cg_quickMessageAlt").unwrap_or(false);
+    let menu = quick_message_menu_name(alt);
     ctx.dispatched
         .push(CmdArgs::tokenize(&format!("{OPEN_TOKEN} {menu}")));
 }
@@ -588,7 +594,7 @@ impl Plugin for QuickMessagePlugin {
                 (
                     load_quick_message_menus,
                     sync_quick_message_team_system,
-                    handle_quick_message_commands,
+                    handle_quick_message_commands.after(CmdSystems::Execute),
                     quick_message_pointer_system
                         .after(InputSets::Poll)
                         .before(CmdSystems::Execute),

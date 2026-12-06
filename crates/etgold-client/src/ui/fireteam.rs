@@ -56,6 +56,7 @@ pub use hud_nodes::{
 use hud_nodes::{
     spawn_fireteam_hud_system, update_fireteam_hud_system, update_fireteam_sprites_system,
 };
+pub(crate) use menus::FT_ADMIN_MENU;
 use overlay::render_fireteam_system;
 pub use overlay::{format_rally_status_row, viewport_to_egui_pos};
 
