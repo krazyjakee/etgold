@@ -22,8 +22,7 @@ pub use types::{
 };
 pub use wire::{
     DEFAULT_TERRITORY_SMOOTH_CONFIGSTRING_INTERVAL_MS, TerritoryWireMeta, TerritoryWireRegion,
-    decode_wire_regions, parse_territory_meta_wire, region_def_from_egw, team_from_wire,
-    team_to_wire,
+    decode_wire_regions, parse_territory_meta_wire, team_from_wire,
 };
 
 use crate::config::CLASSIC_MAX_GAMETYPE;

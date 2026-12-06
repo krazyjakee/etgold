@@ -239,12 +239,6 @@ pub struct BotTickPlan {
     pub perception_bots: Vec<usize>,
     /// Bot slots scheduled for lightweight steering/aiming (every tick unless hibernating).
     pub steering_bots: Vec<usize>,
-    /// Initial per-tick A* polygon expansion budget.
-    pub astar_budget: usize,
-    /// Initial per-tick path query budget.
-    pub path_query_budget: usize,
-    /// Initial per-tick LOS trace budget.
-    pub los_trace_budget: usize,
 }
 
 /// Queued navmesh pathfinding request served in strict round-robin order by [`BotScheduler`].
@@ -271,10 +265,6 @@ pub struct ScheduledPathResult {
     pub goal_id: Option<u64>,
     /// Resolved path (complete or partial), or `None` if start/goal could not snap to the navmesh.
     pub path: Option<NavPath>,
-    /// Actual A* polygon expansions charged to this tick's budget (`0` on sector cache hit).
-    pub expansions_used: usize,
-    /// `true` if served directly from [`SectorPathCache`] without running A*.
-    pub from_sector_cache: bool,
 }
 
 /// Recorded stuck-bot diagnostic event stored in [`BotTickTelemetry`].
@@ -562,9 +552,6 @@ impl BotScheduler {
             tactical_bots,
             perception_bots,
             steering_bots,
-            astar_budget: self.config.max_astar_expansions_per_tick,
-            path_query_budget: self.config.max_path_queries_per_tick,
-            los_trace_budget: self.config.max_los_traces_per_tick,
         }
     }
 
@@ -638,8 +625,6 @@ impl BotScheduler {
                     client_num,
                     goal_id: req.goal_id,
                     path: Some(cached_path),
-                    expansions_used: 0,
-                    from_sector_cache: true,
                 });
                 continue;
             }
@@ -697,8 +682,6 @@ impl BotScheduler {
                 client_num,
                 goal_id: req.goal_id,
                 path: planned,
-                expansions_used,
-                from_sector_cache: false,
             });
         }
 

@@ -10,9 +10,9 @@ use crate::territory::{SpawnOptionKind, TerritorySpawnChoice};
 use crate::vehicles::PC_ENGINEER;
 
 /// Spawn ID offset reserved for territory forward spawns (`65..=128`, matching client Limbo).
-const TERRITORY_FORWARD_SPAWN_ID_BASE: usize = 65;
+const TERRITORY_FORWARD_SPAWN_ID_BASE: usize = etgold_net::TERRITORY_FORWARD_SPAWN_ID_BASE as usize;
 /// Spawn ID offset reserved for territory squad rally points (`129..=192`, matching client Limbo).
-const TERRITORY_RALLY_SPAWN_ID_BASE: usize = 129;
+const TERRITORY_RALLY_SPAWN_ID_BASE: usize = etgold_net::TERRITORY_RALLY_SPAWN_ID_BASE as usize;
 
 impl DedicatedServer {
     pub(in crate::server) fn handle_territory_setspawnpt(

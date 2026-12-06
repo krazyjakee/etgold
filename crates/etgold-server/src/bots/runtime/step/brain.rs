@@ -1,4 +1,6 @@
-use etgold_physics::bg_classes::{WP_MEDIC_ADRENALINE, WP_SMOKE_BOMB};
+use etgold_physics::bg_classes::{
+    WP_MEDIC_ADRENALINE, WP_MORTAR, WP_MORTAR_SET, WP_MORTAR2, WP_MORTAR2_SET, WP_SMOKE_BOMB,
+};
 use etgold_physics::weapon::WP_BINOCULARS;
 use etgold_physics::{CollisionWorld, ENTITYNUM_NONE, MASK_SHOT};
 use glam::Vec3;
@@ -141,6 +143,12 @@ impl BotRuntime {
                     .collect();
                 let friendly_positions: Vec<Vec3> = allies.iter().map(|a| a.pos).collect();
                 let eye = obs.origin + Vec3::new(0.0, 0.0, obs.posture.eye_height());
+                let charge_ready = class_charge_ready(
+                    obs.ps.class_weapon_time,
+                    ctx.level_time_ms,
+                    FIELDOPS_CHARGE_MS,
+                    1.0,
+                );
                 let fire_support_target = self
                     .brains
                     .get(&slot)
@@ -170,7 +178,9 @@ impl BotRuntime {
                     })
                     .map(|(target_pos, weapon)| {
                         let prefer_artillery = weapon == WP_BINOCULARS;
-                        let has_sky_clearance = if prefer_artillery {
+                        let has_sky_clearance = if !charge_ready {
+                            false
+                        } else if prefer_artillery {
                             can_designate_artillery(ctx.world, eye, target_pos)
                         } else {
                             has_open_sky_above(ctx.world, target_pos)
@@ -195,12 +205,7 @@ impl BotRuntime {
                         FIELDOPS_CHARGE_MS,
                         0.25,
                     ),
-                    charge_ready: class_charge_ready(
-                        obs.ps.class_weapon_time,
-                        ctx.level_time_ms,
-                        FIELDOPS_CHARGE_MS,
-                        1.0,
-                    ),
+                    charge_ready,
                     allies: &allies,
                     friendly_positions: &friendly_positions,
                     fire_support_target,
@@ -475,15 +480,24 @@ impl BotRuntime {
                 let close_enemy_pos = best_target
                     .filter(|t| t.currently_visible && !t.is_vehicle && t.distance < 500.0)
                     .map(|t| t.last_known_pos);
+                let primary_ammo = obs.ammo_in_clip + obs.ammo_reserve;
+                let is_mortar = matches!(
+                    i32::from(obs.weapon),
+                    WP_MORTAR | WP_MORTAR_SET | WP_MORTAR2 | WP_MORTAR2_SET
+                );
+                let has_sky_clearance = is_mortar
+                    && mortar_target.is_some()
+                    && primary_ammo > 0
+                    && has_open_sky_above(ctx.world, obs.origin);
                 let input = SoldierTickInput {
                     team,
                     origin: obs.origin,
                     view_yaw_deg: obs.view_angles.y,
                     water_level: obs.water_level,
                     primary_weapon: obs.weapon,
-                    primary_ammo: obs.ammo_in_clip + obs.ammo_reserve,
+                    primary_ammo,
                     is_deployed: obs.deployed_heavy,
-                    has_sky_clearance: has_open_sky_above(ctx.world, obs.origin),
+                    has_sky_clearance,
                     nearest_enemy_dist: best_target
                         .filter(|t| t.currently_visible)
                         .map(|t| t.distance),

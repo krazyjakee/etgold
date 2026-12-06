@@ -377,68 +377,62 @@ impl BotRuntime {
                 continue;
             }
             let view_range = if obs.zoomed { 5_200.0 } else { 2_400.0 };
-            self.spatial_grid.query_radius(
+            self.spatial_grid.query_radius_any(
                 obs.origin,
                 view_range,
-                spatial_flags::PLAYER_ALIVE,
+                spatial_flags::PLAYER_ALIVE | spatial_flags::VEHICLE,
                 &mut self.spatial_scratch,
             );
 
-            let mut cands = Vec::with_capacity(self.spatial_scratch.len() + 2);
-            for entry in &self.spatial_scratch {
-                if entry.id == slot || entry.team == obs.team || entry.team == BotTeam::Spectator {
-                    continue;
-                }
-                let Some(&other_idx) = player_by_slot.get(&entry.id) else {
-                    continue;
-                };
-                let other = &ctx.players[other_idx];
-                if !other.alive {
-                    continue;
-                }
-                // Enclosed vehicle crew (e.g. Tank driver seat 0) cannot be shot with small arms;
-                // the vehicle hull itself is emitted as the `is_vehicle: true` candidate below so
-                // bots use explosives/grenades or avoid armored hulls instead of spraying bullets.
-                if let Some(seat) = other.seat
-                    && ctx
-                        .vehicles
-                        .iter()
-                        .find(|v| {
-                            v.entity_num == seat.vehicle_entity_num && !v.move_state.destroyed
-                        })
-                        .and_then(|v| v.spec.seats.get(usize::from(seat.seat_index)))
-                        .is_some_and(|s| !s.exposed)
-                {
-                    continue;
-                }
-                cands.push(VisibleCandidate {
-                    entity_id: other.slot_idx as i32,
-                    team: other.team,
-                    origin: other.origin,
-                    velocity: other.velocity,
-                    posture: other.posture,
-                    is_vehicle: false,
-                    disguised_as_friendly: other.disguised_covert,
-                    suspicious_action: other.ps.weaponstate == WeaponState::Firing as i32,
-                    carrying_objective: false,
-                    near_primary_objective: false,
-                    invulnerable: other.invulnerable,
-                    fired_since_spawn: !other.invulnerable,
-                    health: other.health,
-                });
-            }
-
-            self.spatial_grid.query_radius(
-                obs.origin,
-                view_range,
-                spatial_flags::VEHICLE,
-                &mut self.spatial_scratch,
-            );
+            let mut cands = Vec::with_capacity(self.spatial_scratch.len());
             for entry in &self.spatial_scratch {
                 if entry.team == obs.team || entry.team == BotTeam::Spectator {
                     continue;
                 }
-                if let Some(v) = ctx.vehicles.get(entry.id)
+                if (entry.flags & spatial_flags::PLAYER_ALIVE) != 0 {
+                    if entry.id == slot {
+                        continue;
+                    }
+                    let Some(&other_idx) = player_by_slot.get(&entry.id) else {
+                        continue;
+                    };
+                    let other = &ctx.players[other_idx];
+                    if !other.alive {
+                        continue;
+                    }
+                    // Enclosed vehicle crew (e.g. Tank driver seat 0) cannot be shot with small
+                    // arms; the vehicle hull itself is emitted as the `is_vehicle: true` candidate
+                    // below so bots use explosives/grenades or avoid armored hulls instead of
+                    // spraying bullets.
+                    if let Some(seat) = other.seat
+                        && ctx
+                            .vehicles
+                            .iter()
+                            .find(|v| {
+                                v.entity_num == seat.vehicle_entity_num && !v.move_state.destroyed
+                            })
+                            .and_then(|v| v.spec.seats.get(usize::from(seat.seat_index)))
+                            .is_some_and(|s| !s.exposed)
+                    {
+                        continue;
+                    }
+                    cands.push(VisibleCandidate {
+                        entity_id: other.slot_idx as i32,
+                        team: other.team,
+                        origin: other.origin,
+                        velocity: other.velocity,
+                        posture: other.posture,
+                        is_vehicle: false,
+                        disguised_as_friendly: other.disguised_covert,
+                        suspicious_action: other.ps.weaponstate == WeaponState::Firing as i32,
+                        carrying_objective: false,
+                        near_primary_objective: false,
+                        invulnerable: other.invulnerable,
+                        fired_since_spawn: !other.invulnerable,
+                        health: other.health,
+                    });
+                } else if (entry.flags & spatial_flags::VEHICLE) != 0
+                    && let Some(v) = ctx.vehicles.get(entry.id)
                     && !v.move_state.destroyed
                     && v.health > 0
                 {
@@ -812,6 +806,29 @@ impl BotRuntime {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub(super) fn try_emit_voice_macro(
+        &mut self,
+        slot: usize,
+        team: BotTeam,
+        active_bots: usize,
+        macro_kind: VoiceMacro,
+        now_ms: i32,
+        now_u64: u64,
+        urgent: bool,
+    ) -> Option<&'static str> {
+        let team_bots = match team {
+            BotTeam::Axis => self.manager.team_counts().0,
+            BotTeam::Allies => self.manager.team_counts().1,
+            BotTeam::Spectator => 0,
+        };
+        if !self.voice_throttle.try_emit(team, slot, team_bots, now_u64) {
+            return None;
+        }
+        self.voice_limiter
+            .try_emit(slot, team, active_bots, macro_kind, now_ms, urgent)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn try_queue_voice_macro(
         &mut self,
         slot: usize,
@@ -823,17 +840,8 @@ impl BotRuntime {
         urgent: bool,
         out: &mut HashMap<usize, Vec<String>>,
     ) {
-        let team_bots = match team {
-            BotTeam::Axis => self.manager.team_counts().0,
-            BotTeam::Allies => self.manager.team_counts().1,
-            BotTeam::Spectator => 0,
-        };
-        if !self.voice_throttle.try_emit(team, slot, team_bots, now_u64) {
-            return;
-        }
         if let Some(cmd) =
-            self.voice_limiter
-                .try_emit(slot, team, active_bots, macro_kind, now_ms, urgent)
+            self.try_emit_voice_macro(slot, team, active_bots, macro_kind, now_ms, now_u64, urgent)
         {
             out.entry(slot).or_default().push(cmd.to_owned());
         }

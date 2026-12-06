@@ -39,10 +39,6 @@ pub const TARGET_MEMORY_MS: i32 = 4_500;
 /// Covert Ops away from primary objectives.
 pub const DISGUISE_MAX_DETECT_DIST: f32 = 1_100.0;
 
-/// Distance (Quake units) from a primary objective / capture point within which a disguised
-/// Covert Ops is automatically scrutinized and detected.
-pub const OBJECTIVE_AUTO_DETECT_RADIUS: f32 = 192.0;
-
 /// How long (ms) a bot remembers a blown Covert Ops disguise once spotted.
 pub const BLOWN_DISGUISE_MEMORY_MS: i32 = 12_000;
 
@@ -388,8 +384,6 @@ pub struct HazardAvoidance {
     pub should_sprint: bool,
     /// `true` to crouch against imminent blast/shrapnel when still inside or near blast edge.
     pub should_crouch: bool,
-    /// Highest-priority hazard kind driving this evasion.
-    pub primary_kind: HazardKind,
 }
 
 /// Evaluate all active [`WorldHazard`]s near `bot_origin` and compute an escape sprint vector
@@ -406,7 +400,7 @@ pub fn evaluate_hazard_avoidance(
     let mut escape_accum = Vec3::ZERO;
     let mut max_push = 0.0_f32;
     let mut should_crouch = false;
-    let mut primary: Option<(f32, HazardKind)> = None;
+    let mut threatened = false;
 
     for hazard in hazards {
         if !hazard.origin.is_finite() {
@@ -435,12 +429,12 @@ pub fn evaluate_hazard_avoidance(
         {
             should_crouch = true;
         }
-        if primary.is_none_or(|(best, _)| urgency > best) {
-            primary = Some((urgency, hazard.kind));
-        }
+        threatened = true;
     }
 
-    let (_, primary_kind) = primary?;
+    if !threatened {
+        return None;
+    }
     let escape_dir = Vec3::new(escape_accum.x, escape_accum.y, 0.0).normalize_or(Vec3::X);
     let safe_point = bot_origin + escape_dir * max_push;
 
@@ -449,7 +443,6 @@ pub fn evaluate_hazard_avoidance(
         safe_point,
         should_sprint: true,
         should_crouch,
-        primary_kind,
     })
 }
 

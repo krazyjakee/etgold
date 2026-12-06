@@ -1,7 +1,7 @@
-//! Teammate HUD data feeds (native-host workstream 13, #189): the `sc0` / `sc1` scoreboard
-//! answer to `score` (g_cmds.c:G_SendScore), the periodic `tinfo` team overlay
-//! (g_team.c:CheckTeamStatus / TeamplayInfoMessage) and the `entnfo` command map / compass feed
-//! (g_teammapdata.c:G_UpdateTeamMapData / G_SendMapEntityInfo) with `ME_PLAYER`,
+//! Teammate HUD data feeds: the `sc0` / `sc1` scoreboard answer to `score`
+//! (`g_cmds.c:G_SendScore`), the periodic `tinfo` team overlay
+//! (`g_team.c:CheckTeamStatus` / `TeamplayInfoMessage`), and the `entnfo` command map / compass
+//! feed (`g_teammapdata.c:G_UpdateTeamMapData` / `G_SendMapEntityInfo`) with `ME_PLAYER`,
 //! `ME_PLAYER_REVIVE`, `ME_PLAYER_OBJECTIVE`, `ME_LANDMINE`, enemies & enemy vehicles currently
 //! seen by another teammate, and targets actively spotted with `+activate` / `spot`, all in one
 //! message per client.
@@ -9,15 +9,23 @@
 //! Formats follow the ET:Legacy game module the client profile parses
 //! (`etgold-cgame` `parse_scores` / `parse_team_info` / `parse_map_entities`).
 
+#[cfg(test)]
+mod tests;
+mod wire;
+
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
 
 use etgold_physics::{
-    CollisionWorld, MASK_SHOT, PmFlags, STAND_MAXS, STAND_MINS, VehicleType, angle_vectors,
+    CollisionWorld, MASK_SHOT, STAND_MAXS, STAND_MINS, VehicleType, angle_vectors,
     vehicle_world_bounds_with_spec,
 };
 use glam::Vec3;
 
+use self::wire::{
+    ME_ENEMY_VEHICLE, ME_LANDMINE, ME_PLAYER, ME_PLAYER_OBJECTIVE, ME_PLAYER_REVIVE,
+    ME_RADAR_CONTACT, ME_SPOTTED_ENEMY, ME_SPOTTED_VEHICLE, MapEntity, TeamInfoRow, entnfo_command,
+    in_limbo, tinfo_commands,
+};
 use super::NativeVehicleGameHost;
 use crate::game_abi::GameEngineBridge;
 use crate::interest::EntityTeam;
@@ -25,12 +33,6 @@ use crate::vehicles::combat::GIB_HEALTH;
 use crate::vehicles::player::NativePlayer;
 use crate::vehicles::{OrdnanceKind, ray_aabb_distance};
 
-/// `PERS_SCORE`: total XP (`G_AddSkillPoints` adds to it).
-const PERS_SCORE: usize = 0;
-/// `PERS_RESPAWNS_LEFT`: `-1` = unlimited lives.
-const PERS_RESPAWNS_LEFT: usize = 7;
-/// `EF_READY`: the player readied up in warmup.
-const EF_READY: i32 = 0x0000_0008;
 /// `PW_REDFLAG` / `PW_BLUEFLAG`: carrying an objective.
 const PW_REDFLAG: usize = 5;
 const PW_BLUEFLAG: usize = 6;
@@ -39,15 +41,6 @@ const PW_BLUEFLAG: usize = 6;
 const TEAM_INFO_UPDATE_MS: i32 = 1_000;
 /// `G_UpdateTeamMapData` refresh and `pers.lastCCPulseTime` (`G_SendMapEntityInfo`) period.
 const MAP_ENTITY_UPDATE_MS: i32 = 1_000;
-/// `G_SendScore`: `char buffer[987]` (1022 minus the `sc0` prefix and the count).
-const SCORE_BUFFER: usize = 987;
-/// `G_SendScore`: at most 33 rows in `sc0`, the rest go in `sc1`.
-const SC0_MAX_ROWS: usize = 33;
-/// `TeamplayInfoMessage`: `char string[1024]`, 10 chars reserved for the `tinfo` prefix.
-const TINFO_BUFFER: usize = 1024 - 10;
-/// `entnfo` body limit: `SV_SendServerCommand` drops commands over 1022 bytes, so entries past
-/// this are left out instead of losing the whole message.
-const MAX_ENTNFO_BODY: usize = 1_000;
 /// `G_SetupFrustum`: `2 * atan(0.75 * tan(90 / 2) * 16 / 9)`, the teammate LOS spotting frustum.
 const TEAM_LOS_FRUSTUM_DEG: f32 = 106.27;
 /// Maximum crosshair spotting range when pressing `+activate` (`F`) or `spot` (Quake units).
@@ -58,30 +51,6 @@ const SPOT_DURATION_MS: i32 = 8_000;
 const SPOT_COOLDOWN_MS: i32 = 1_000;
 /// `level.ccLayers`: native maps have no command map layers (no `z` per entity).
 const CC_LAYERS: bool = false;
-
-/// `mapEntityType_t`.
-const ME_PLAYER: i32 = 0;
-const ME_PLAYER_REVIVE: i32 = 1;
-const ME_PLAYER_OBJECTIVE: i32 = 3;
-const ME_CONSTRUCT: i32 = 4;
-const ME_DESTRUCT: i32 = 5;
-const ME_DESTRUCT_2: i32 = 6;
-const ME_LANDMINE: i32 = 7;
-const ME_TANK: i32 = 8;
-const ME_TANK_DEAD: i32 = 9;
-const ME_COMMANDMAP_MARKER: i32 = 10;
-/// ETGold Native: an enemy player currently seen by another teammate
-/// (`map_entity_type::NATIVE_RADAR_CONTACT`, `kind x y yaw client`).
-const ME_RADAR_CONTACT: i32 = 64;
-/// ETGold Native: an enemy player actively spotted via `+activate` / `spot`
-/// (`map_entity_type::NATIVE_SPOTTED_ENEMY`, `kind x y yaw client`).
-const ME_SPOTTED_ENEMY: i32 = 65;
-/// ETGold Native: an enemy vehicle currently seen by another teammate
-/// (`map_entity_type::NATIVE_ENEMY_VEHICLE`, `kind x y yaw entity_num`).
-const ME_ENEMY_VEHICLE: i32 = 66;
-/// ETGold Native: an enemy vehicle actively spotted via `+activate` / `spot`
-/// (`map_entity_type::NATIVE_SPOTTED_VEHICLE`, `kind x y yaw entity_num`).
-const ME_SPOTTED_VEHICLE: i32 = 67;
 
 /// Target actively spotted by a teammate for the team minimap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -118,191 +87,6 @@ pub(in crate::vehicles) struct TeamFeedsState {
     force_entnfo_update: bool,
 }
 
-/// One `G_SendScore_Add` row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ScoreRow {
-    client_num: i32,
-    xp: i32,
-    ping: i32,
-    time_min: i32,
-    powerups: i32,
-    /// `1` ready, `2` bot.
-    flags: i32,
-    respawns_left: i32,
-}
-
-impl ScoreRow {
-    fn entry(&self) -> String {
-        format!(
-            " {} {} {} {} {} {} {}",
-            self.client_num,
-            self.xp,
-            self.ping,
-            self.time_min,
-            self.powerups,
-            self.flags,
-            self.respawns_left
-        )
-    }
-}
-
-/// g_cmds.c:G_SendScore: `sc0 <axis> <allies> <n> rows...` holding up to 33 rows that fit the
-/// buffer, then the rest in `sc1 <n> rows...`. ET never needs more than one `sc1`; larger native
-/// servers get further `sc1` chunks, which cgame appends the same way.
-fn score_commands(team_scores: [i32; 2], rows: &[ScoreRow]) -> Vec<String> {
-    let mut out = Vec::with_capacity(2);
-    let mut buffer = String::new();
-    let mut count = 0usize;
-    let mut i = 0usize;
-    while i < rows.len() && count < SC0_MAX_ROWS {
-        let entry = rows[i].entry();
-        if buffer.len() + entry.len() + 1 > SCORE_BUFFER {
-            break;
-        }
-        buffer.push_str(&entry);
-        count += 1;
-        i += 1;
-    }
-    out.push(format!(
-        "sc0 {} {} {count}{buffer}",
-        team_scores[0], team_scores[1]
-    ));
-    while i < rows.len() {
-        buffer.clear();
-        count = 0;
-        while i < rows.len() {
-            let entry = rows[i].entry();
-            if buffer.len() + entry.len() + 1 > SCORE_BUFFER {
-                break;
-            }
-            buffer.push_str(&entry);
-            count += 1;
-            i += 1;
-        }
-        if count == 0 {
-            // A single row can never overflow the buffer; guard against looping anyway.
-            break;
-        }
-        out.push(format!("sc1 {count}{buffer}"));
-    }
-    out
-}
-
-/// One `TeamplayInfoMessage` row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct TeamInfoRow {
-    client_num: i32,
-    /// `pers.teamState.location`: the integer origin.
-    location: [i32; 3],
-    /// `-1` in limbo, else `STAT_HEALTH` clamped at `0`.
-    health: i32,
-    powerups: i32,
-    ping: i32,
-}
-
-/// g_team.c:TeamplayInfoMessage (ET:Legacy, 7 values per player):
-/// `tinfo <n> (client x y z health powerups ping)*`. A team too large for one buffer (only
-/// possible on large native servers) is split into several `tinfo`s, which cgame merges.
-fn tinfo_commands(rows: &[TeamInfoRow]) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut string = String::new();
-    let mut cnt = 0usize;
-    for r in rows {
-        let entry = format!(
-            " {} {} {} {} {} {} {}",
-            r.client_num, r.location[0], r.location[1], r.location[2], r.health, r.powerups, r.ping
-        );
-        if cnt > 0 && string.len() + entry.len() > TINFO_BUFFER {
-            out.push(format!("tinfo {cnt}{string}"));
-            string.clear();
-            cnt = 0;
-        }
-        string.push_str(&entry);
-        cnt += 1;
-    }
-    if cnt > 0 || out.is_empty() {
-        out.push(format!("tinfo {cnt}{string}"));
-    }
-    out
-}
-
-/// One `mapEntityData_t`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct MapEntity {
-    /// Entity number (`G_FindMapEntityData` key).
-    ent_num: i32,
-    kind: i32,
-    org: Vec3,
-    yaw: i32,
-    data: i32,
-}
-
-/// g_teammapdata.c:G_PushMapEntityToBuffer: ` type x y [z] [yaw] data` with positions in
-/// 128-unit steps (`(int)org / 128`, truncating toward zero); objective-like types carry no yaw.
-fn push_map_entity(buf: &mut String, e: &MapEntity, layers: bool) {
-    let q = |v: f32| (v as i32) / 128;
-    let _ = write!(buf, " {} {} {}", e.kind, q(e.org.x), q(e.org.y));
-    if layers {
-        let _ = write!(buf, " {}", q(e.org.z));
-    }
-    match e.kind {
-        ME_CONSTRUCT | ME_DESTRUCT | ME_DESTRUCT_2 | ME_TANK | ME_TANK_DEAD
-        | ME_COMMANDMAP_MARKER => {
-            let _ = write!(buf, " {}", e.data);
-        }
-        _ => {
-            let _ = write!(buf, " {} {}", e.yaw, e.data);
-        }
-    }
-}
-
-/// Append the entries of `entities` that still fit the shared [`MAX_ENTNFO_BODY`] budget.
-fn push_map_entities(
-    body: &mut String,
-    used: &mut usize,
-    entities: &[MapEntity],
-    layers: bool,
-) -> usize {
-    let mut cnt = 0usize;
-    let mut entry = String::new();
-    for e in entities {
-        entry.clear();
-        push_map_entity(&mut entry, e, layers);
-        if *used + entry.len() > MAX_ENTNFO_BODY {
-            tracing::debug!(dropped = entities.len() - cnt, "entnfo truncated");
-            break;
-        }
-        body.push_str(&entry);
-        *used += entry.len();
-        cnt += 1;
-    }
-    cnt
-}
-
-/// g_teammapdata.c:G_SendMapEntityInfo: the viewer's team list in its own block (`entnfo <n> 0
-/// ...` for Axis, `entnfo 0 <n> ...` for Allies). Native `radar_intel` contacts go in the other
-/// (enemy) block so cgame draws them in the enemy's color. `None` (nothing sent) when both are
-/// empty.
-fn entnfo_command(
-    team: EntityTeam,
-    own: &[MapEntity],
-    contacts: &[MapEntity],
-    layers: bool,
-) -> Option<String> {
-    let mut used = 0usize;
-    let mut own_body = String::new();
-    let own_cnt = push_map_entities(&mut own_body, &mut used, own, layers);
-    let mut enemy_body = String::new();
-    let enemy_cnt = push_map_entities(&mut enemy_body, &mut used, contacts, layers);
-    if own_cnt == 0 && enemy_cnt == 0 {
-        return None;
-    }
-    Some(match team {
-        EntityTeam::Axis => format!("entnfo {own_cnt} {enemy_cnt}{own_body}{enemy_body}"),
-        _ => format!("entnfo {enemy_cnt} {own_cnt}{enemy_body}{own_body}"),
-    })
-}
-
 /// Sightings of one enemy target by members of a viewing team.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct TeamSighting {
@@ -328,6 +112,15 @@ impl TeamSighting {
     const fn seen_by_other_teammate(self, recipient: i32) -> bool {
         self.viewer_count >= 2 || (self.viewer_count == 1 && self.first_viewer != recipient)
     }
+
+    /// `true` when additional sightings can no longer change visibility for any human on the team.
+    const fn is_saturated(self, sole_human: Option<i32>) -> bool {
+        self.viewer_count >= 2
+            || match sole_human {
+                Some(human) => self.first_viewer != human,
+                None => false,
+            }
+    }
 }
 
 /// One candidate enemy contact for a viewing team.
@@ -343,6 +136,43 @@ struct EnemyContact {
 /// `[Axis, Allies]` own-team map lists and `[Axis, Allies]` enemy contacts.
 type TeamMapLists = ([Vec<MapEntity>; 2], [Vec<EnemyContact>; 2]);
 
+/// Precomputed enemy vehicle bounds for the per-viewer LOS pass.
+struct VehicleLosTarget {
+    entity_num: i32,
+    enemy_for: [bool; 2],
+    center: Vec3,
+    roof: Vec3,
+}
+
+/// Precomputed four-plane view frustum (`g_teammapdata.c:G_SetupFrustum`).
+#[derive(Debug, Clone, Copy)]
+struct ViewFrustum {
+    eye: Vec3,
+    planes: [Vec3; 4],
+}
+
+impl ViewFrustum {
+    fn new(eye: Vec3, view_angles: Vec3, fov_deg: f32) -> Self {
+        let (forward, right, up) = angle_vectors(view_angles);
+        let (xs, xc) = (fov_deg.to_radians() * 0.5).sin_cos();
+        Self {
+            eye,
+            planes: [
+                forward * xs + right * xc,
+                forward * xs - right * xc,
+                forward * xs + up * xc,
+                forward * xs - up * xc,
+            ],
+        }
+    }
+
+    /// `G_CullPointAndRadius` (radius 0): `point` lies strictly inside all four side planes.
+    fn contains_point(&self, point: Vec3) -> bool {
+        let d = point - self.eye;
+        self.planes.iter().all(|n| n.dot(d) > 0.0)
+    }
+}
+
 /// `mapEntityData[0]` (Axis) / `[1]` (Allies).
 const fn team_slot(team: EntityTeam) -> Option<usize> {
     match team {
@@ -352,24 +182,9 @@ const fn team_slot(team: EntityTeam) -> Option<usize> {
     }
 }
 
-fn in_limbo(p: &NativePlayer) -> bool {
-    p.pm_ps.pm_flags.contains(PmFlags::LIMBO)
-}
-
-/// g_teammapdata.c:G_SetupFrustum + G_CullPointAndRadius (radius 0): `point` lies strictly
-/// inside the four side planes of a `fov_deg` view from `eye` along `view_angles`.
+#[cfg(test)]
 fn in_view_frustum(eye: Vec3, view_angles: Vec3, fov_deg: f32, point: Vec3) -> bool {
-    let (forward, right, up) = angle_vectors(view_angles);
-    let (xs, xc) = (fov_deg.to_radians() * 0.5).sin_cos();
-    let d = point - eye;
-    [
-        forward * xs + right * xc,
-        forward * xs - right * xc,
-        forward * xs + up * xc,
-        forward * xs - up * xc,
-    ]
-    .iter()
-    .all(|n| n.dot(d) > 0.0)
+    ViewFrustum::new(eye, view_angles, fov_deg).contains_point(point)
 }
 
 /// g_teammapdata.c:G_VisibleFromBinoculars (the frustum test done by the caller): `point` is in
@@ -416,28 +231,6 @@ fn player_map_entity(client_num: i32, p: &NativePlayer) -> MapEntity {
 }
 
 impl NativeVehicleGameHost {
-    /// `level.sortedClients` (`SortRanks`): players by score, highest first, then spectators.
-    fn sorted_feed_clients(&self) -> Vec<i32> {
-        let mut order: Vec<(i32, bool, i32)> = self
-            .players
-            .iter()
-            .map(|(&cid, p)| {
-                (
-                    cid,
-                    p.spectator,
-                    i32::from(p.wire_ps.persistant[PERS_SCORE]),
-                )
-            })
-            .collect();
-        order.sort_by(|a, b| a.1.cmp(&b.1).then(b.2.cmp(&a.2)).then(a.0.cmp(&b.0)));
-        order.into_iter().map(|(cid, ..)| cid).collect()
-    }
-
-    /// `s.powerups` as published in the player's entity state.
-    fn feed_powerups(&self, client_num: i32, p: &NativePlayer) -> i32 {
-        self.player_entity_state(client_num, p).powerups
-    }
-
     /// Client command hook: `score` (g_cmds.c:Cmd_Score_f, answered by `G_SendScore`) and
     /// `spot` (crosshair target spotting for the team minimap). Returns `false` for any other
     /// command.
@@ -459,42 +252,6 @@ impl NativeVehicleGameHost {
             return true;
         }
         false
-    }
-
-    /// g_cmds.c:G_SendScore_Add for every client. Native servers have no `level.teamScores`
-    /// (ET only uses them in LMS), so both team scores are `0`. The time column counts minutes
-    /// since `ClientBegin`.
-    pub(super) fn scoreboard_commands(&self) -> Vec<String> {
-        let now = self.last_frame_time;
-        let rows: Vec<ScoreRow> = self
-            .sorted_feed_clients()
-            .into_iter()
-            .filter_map(|cid| {
-                let p = self.players.get(&cid)?;
-                let mut respawns_left = i32::from(p.wire_ps.persistant[PERS_RESPAWNS_LEFT]);
-                if respawns_left == 0 && in_limbo(p) {
-                    respawns_left = -2;
-                }
-                let enter = self.team_feeds.enter_ms.get(&cid).copied().unwrap_or(now);
-                let mut flags = 0;
-                if p.wire_ps.e_flags & EF_READY != 0 {
-                    flags |= 1;
-                }
-                if self.votes.is_bot_client(cid) {
-                    flags |= 2;
-                }
-                Some(ScoreRow {
-                    client_num: cid,
-                    xp: i32::from(p.wire_ps.persistant[PERS_SCORE]),
-                    ping: p.ping_ms.clamp(0, 999),
-                    time_min: now.saturating_sub(enter).max(0) / 60_000,
-                    powerups: self.feed_powerups(cid, p),
-                    flags,
-                    respawns_left,
-                })
-            })
-            .collect();
-        score_commands([0, 0], &rows)
     }
 
     /// Per-frame hook (`G_RunFrame` -> `CheckTeamStatus` / `G_UpdateTeamMapData`, and the
@@ -769,7 +526,8 @@ impl NativeVehicleGameHost {
         true
     }
 
-    /// g_teammapdata.c:G_UpdateTeamMapData: rebuild the Axis / Allies command map lists.
+    /// g_teammapdata.c:G_UpdateTeamMapData: rebuild the Axis / Allies command map lists for team
+    /// slots with at least one human recipient (`active_slots`).
     ///
     /// * players (not in limbo) on their own team's list, wounded ones as `ME_PLAYER_REVIVE`;
     /// * armed landmines on their team's list and, once spotted, on the enemy's
@@ -777,16 +535,22 @@ impl NativeVehicleGameHost {
     /// * enemy players and enemy vehicles only when actively spotted via `+activate` / `spot`
     ///   (visible to the whole team) or currently within another teammate's view frustum + LOS
     ///   (visible to teammates other than the sole observer).
-    fn team_map_entities(&self, now: i32, world: &dyn CollisionWorld) -> TeamMapLists {
+    fn team_map_entities(
+        &self,
+        now: i32,
+        world: &dyn CollisionWorld,
+        cids: &[i32],
+        active_slots: [bool; 2],
+        sole_human: [Option<i32>; 2],
+    ) -> TeamMapLists {
         let mut lists: [Vec<MapEntity>; 2] = [Vec::new(), Vec::new()];
         let mut contacts: [Vec<EnemyContact>; 2] = [Vec::new(), Vec::new()];
-        let mut cids: Vec<i32> = self.players.keys().copied().collect();
-        cids.sort_unstable();
         let on_map = |p: &NativePlayer| !p.spectator && !in_limbo(p) && p.health > GIB_HEALTH;
 
-        for &cid in &cids {
+        for &cid in cids {
             let p = &self.players[&cid];
             if let Some(slot) = team_slot(p.team)
+                && active_slots[slot]
                 && on_map(p)
             {
                 lists[slot].push(player_map_entity(cid, p));
@@ -807,31 +571,69 @@ impl NativeVehicleGameHost {
                 yaw: 0,
                 data: i32::from(o.team.wire_id()),
             };
-            if o.spotted {
+            if o.spotted && active_slots[1 - own] {
                 lists[1 - own].push(mine);
             }
-            lists[own].push(mine);
+            if active_slots[own] {
+                lists[own].push(mine);
+            }
+        }
+
+        // Precompute enemy vehicle LOS points once before iterating over viewers.
+        let mut vehicle_targets = Vec::new();
+        for (idx, v) in self.vehicles.iter().enumerate() {
+            let enemy_axis = active_slots[0] && self.is_enemy_vehicle(idx, EntityTeam::Axis);
+            let enemy_allies = active_slots[1] && self.is_enemy_vehicle(idx, EntityTeam::Allies);
+            if !enemy_axis && !enemy_allies {
+                continue;
+            }
+            let (vmin, vmax) = vehicle_world_bounds_with_spec(&v.move_state, &v.spec);
+            let center = (vmin + vmax) * 0.5;
+            let roof = Vec3::new(center.x, center.y, vmax.z);
+            vehicle_targets.push(VehicleLosTarget {
+                entity_num: v.entity_num,
+                enemy_for: [enemy_axis, enemy_allies],
+                center,
+                roof,
+            });
         }
 
         // Gather live teammate LOS sightings for enemy players and enemy vehicles.
         let mut player_sightings: [HashMap<i32, TeamSighting>; 2] = Default::default();
         let mut vehicle_sightings: [HashMap<i32, TeamSighting>; 2] = Default::default();
 
-        for &cid in &cids {
+        for &cid in cids {
             let p = &self.players[&cid];
             let Some(slot) = team_slot(p.team) else {
                 continue;
             };
-            if !on_map(p) || p.health <= 0 {
+            if !active_slots[slot] || !on_map(p) || p.health <= 0 {
+                continue;
+            }
+            // When this viewer is the sole human on their team, their own LOS never creates a
+            // passive minimap reveal for another human teammate.
+            if sole_human[slot] == Some(cid) {
                 continue;
             }
             let (eye, angles) = Self::viewer_eye_and_angles(p);
             if !eye.is_finite() || !angles.is_finite() {
                 continue;
             }
-            for &other in &cids {
+            let frustum = ViewFrustum::new(eye, angles, TEAM_LOS_FRUSTUM_DEG);
+            let spots = &self.team_feeds.active_spots[slot];
+
+            for &other in cids {
                 let t = &self.players[&other];
                 if other == cid || !on_map(t) || t.health <= 0 || !t.team.is_enemy_of(p.team) {
+                    continue;
+                }
+                if spots
+                    .get(&SpottedTarget::Player(other))
+                    .is_some_and(|s| now < s.expires_at_ms)
+                    || player_sightings[slot]
+                        .get(&other)
+                        .is_some_and(|s| s.is_saturated(sole_human[slot]))
+                {
                     continue;
                 }
                 let o = t.pm_ps.origin;
@@ -843,34 +645,43 @@ impl NativeVehicleGameHost {
                 .into_iter()
                 .any(|pt| {
                     pt.is_finite()
-                        && in_view_frustum(eye, angles, TEAM_LOS_FRUSTUM_DEG, pt)
+                        && frustum.contains_point(pt)
                         && visible_point(world, cid, other, eye, pt)
                 });
                 if seen {
                     TeamSighting::record(&mut player_sightings[slot], other, cid);
                 }
             }
-            for (idx, v) in self.vehicles.iter().enumerate() {
-                if !self.is_enemy_vehicle(idx, p.team) {
+            for vt in &vehicle_targets {
+                if !vt.enemy_for[slot] {
                     continue;
                 }
-                let (vmin, vmax) = vehicle_world_bounds_with_spec(&v.move_state, &v.spec);
-                let center = (vmin + vmax) * 0.5;
-                let roof = Vec3::new(center.x, center.y, vmax.z);
-                let seen = [center, roof].into_iter().any(|pt| {
+                if spots
+                    .get(&SpottedTarget::Vehicle(vt.entity_num))
+                    .is_some_and(|s| now < s.expires_at_ms)
+                    || vehicle_sightings[slot]
+                        .get(&vt.entity_num)
+                        .is_some_and(|s| s.is_saturated(sole_human[slot]))
+                {
+                    continue;
+                }
+                let seen = [vt.center, vt.roof].into_iter().any(|pt| {
                     pt.is_finite()
-                        && in_view_frustum(eye, angles, TEAM_LOS_FRUSTUM_DEG, pt)
-                        && visible_point(world, cid, v.entity_num, eye, pt)
+                        && frustum.contains_point(pt)
+                        && visible_point(world, cid, vt.entity_num, eye, pt)
                 });
                 if seen {
-                    TeamSighting::record(&mut vehicle_sightings[slot], v.entity_num, cid);
+                    TeamSighting::record(&mut vehicle_sightings[slot], vt.entity_num, cid);
                 }
             }
         }
 
         for (slot, team) in [(0usize, EntityTeam::Axis), (1usize, EntityTeam::Allies)] {
+            if !active_slots[slot] {
+                continue;
+            }
             let spots = &self.team_feeds.active_spots[slot];
-            for &cid in &cids {
+            for &cid in cids {
                 let t = &self.players[&cid];
                 if !on_map(t) || t.health <= 0 || !t.team.is_enemy_of(team) {
                     continue;
@@ -936,9 +747,37 @@ impl NativeVehicleGameHost {
     /// stale icons clear.
     fn send_map_entity_info(&mut self, engine: &mut dyn GameEngineBridge) {
         let now = self.team_feeds.last_frame_ms;
-        let (lists, contacts) = self.team_map_entities(now, engine.collision_world());
         let mut cids: Vec<i32> = self.players.keys().copied().collect();
         cids.sort_unstable();
+
+        // Bots never receive `entnfo`; skip team slots with zero non-spectator human recipients.
+        let mut human_counts = [0usize; 2];
+        let mut sole_human = [None; 2];
+        for &cid in &cids {
+            if self.votes.is_bot_client(cid) {
+                continue;
+            }
+            if let Some(p) = self.players.get(&cid)
+                && !p.spectator
+                && let Some(slot) = team_slot(p.team)
+            {
+                human_counts[slot] += 1;
+                sole_human[slot] = (human_counts[slot] == 1).then_some(cid);
+            }
+        }
+        let active_slots = [human_counts[0] > 0, human_counts[1] > 0];
+        let (lists, contacts) = if active_slots[0] || active_slots[1] {
+            self.team_map_entities(
+                now,
+                engine.collision_world(),
+                &cids,
+                active_slots,
+                sole_human,
+            )
+        } else {
+            ([Vec::new(), Vec::new()], [Vec::new(), Vec::new()])
+        };
+
         let mut visible_contacts = Vec::new();
         for cid in cids {
             if self.votes.is_bot_client(cid) {
@@ -974,281 +813,5 @@ impl NativeVehicleGameHost {
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn row(client_num: i32) -> ScoreRow {
-        ScoreRow {
-            client_num,
-            xp: 12,
-            ping: 50,
-            time_min: 3,
-            powerups: 0,
-            flags: 0,
-            respawns_left: -1,
-        }
-    }
-
-    #[test]
-    fn score_rows_follow_g_send_score_add() {
-        let rows = [
-            row(0),
-            ScoreRow {
-                client_num: 5,
-                xp: 0,
-                ping: 999,
-                time_min: 0,
-                powerups: 2,
-                flags: 3,
-                respawns_left: -2,
-            },
-        ];
-        assert_eq!(
-            score_commands([1, 2], &rows),
-            vec!["sc0 1 2 2 0 12 50 3 0 0 -1 5 0 999 0 2 3 -2".to_owned()]
-        );
-        assert_eq!(score_commands([0, 0], &[]), vec!["sc0 0 0 0".to_owned()]);
-    }
-
-    #[test]
-    fn sc0_holds_33_rows_and_the_rest_go_to_sc1() {
-        let rows: Vec<ScoreRow> = (0..40).map(row).collect();
-        let cmds = score_commands([0, 0], &rows);
-        assert_eq!(cmds.len(), 2);
-        assert!(cmds[0].starts_with("sc0 0 0 33 0 12 "));
-        assert!(cmds[1].starts_with("sc1 7 33 12 50 3 0 0 -1 34 "));
-        // Every row is sent exactly once, 7 values each.
-        let values = |s: &str, skip: usize| s.split(' ').count() - skip;
-        assert_eq!(values(&cmds[0], 4), 33 * 7);
-        assert_eq!(values(&cmds[1], 2), 7 * 7);
-    }
-
-    #[test]
-    fn score_buffer_overflow_spills_into_more_sc1_chunks() {
-        let big = ScoreRow {
-            client_num: 100,
-            xp: 1_000_000_000,
-            ping: 999,
-            time_min: 100_000,
-            powerups: 1_000_000_000,
-            flags: 3,
-            respawns_left: -2,
-        };
-        let rows = [big; 90];
-        let cmds = score_commands([0, 0], &rows);
-        assert!(cmds.len() >= 3);
-        let mut total = 0;
-        for (i, cmd) in cmds.iter().enumerate() {
-            let tokens: Vec<&str> = cmd.split(' ').collect();
-            let header = if i == 0 { 4 } else { 2 };
-            assert_eq!(tokens[0], if i == 0 { "sc0" } else { "sc1" });
-            let count: usize = tokens[header - 1].parse().unwrap();
-            assert_eq!(tokens.len() - header, count * 7);
-            // The rows fit `char buffer[987]` (+ the short header).
-            assert!(cmd.len() < SCORE_BUFFER + 32, "{}", cmd.len());
-            total += count;
-        }
-        assert_eq!(total, 90);
-    }
-
-    #[test]
-    fn tinfo_uses_the_legacy_seven_value_rows() {
-        let rows = [
-            TeamInfoRow {
-                client_num: 2,
-                location: [-130, 4096, 24],
-                health: 87,
-                powerups: 2,
-                ping: 40,
-            },
-            TeamInfoRow {
-                client_num: 7,
-                location: [0, 0, 0],
-                health: -1,
-                powerups: 0,
-                ping: 0,
-            },
-        ];
-        assert_eq!(
-            tinfo_commands(&rows),
-            vec!["tinfo 2 2 -130 4096 24 87 2 40 7 0 0 0 -1 0 0".to_owned()]
-        );
-        assert_eq!(tinfo_commands(&[]), vec!["tinfo 0".to_owned()]);
-    }
-
-    #[test]
-    fn large_teams_split_tinfo_below_the_buffer() {
-        let rows: Vec<TeamInfoRow> = (0..100)
-            .map(|c| TeamInfoRow {
-                client_num: c,
-                location: [-12_345, -23_456, -1_234],
-                health: 100,
-                powerups: 0,
-                ping: 999,
-            })
-            .collect();
-        let cmds = tinfo_commands(&rows);
-        assert!(cmds.len() > 1);
-        let mut total = 0;
-        for cmd in &cmds {
-            let mut it = cmd.split(' ');
-            assert_eq!(it.next(), Some("tinfo"));
-            let n: usize = it.next().unwrap().parse().unwrap();
-            assert_eq!(it.count(), n * 7);
-            assert!(cmd.len() <= TINFO_BUFFER + 10);
-            total += n;
-        }
-        assert_eq!(total, 100);
-    }
-
-    #[test]
-    fn map_entities_are_quantized_like_g_push_map_entity_to_buffer() {
-        let player = MapEntity {
-            ent_num: 3,
-            kind: ME_PLAYER,
-            org: Vec3::new(-200.0, 300.0, 513.0),
-            yaw: -90,
-            data: 3,
-        };
-        let mut buf = String::new();
-        push_map_entity(&mut buf, &player, false);
-        // `(int)-200 / 128` truncates toward zero.
-        assert_eq!(buf, " 0 -1 2 -90 3");
-        buf.clear();
-        push_map_entity(&mut buf, &player, true);
-        assert_eq!(buf, " 0 -1 2 4 -90 3");
-
-        let construct = MapEntity {
-            kind: ME_CONSTRUCT,
-            data: 77,
-            ..player
-        };
-        buf.clear();
-        push_map_entity(&mut buf, &construct, false);
-        assert_eq!(buf, " 4 -1 2 77");
-    }
-
-    #[test]
-    fn entnfo_lists_go_in_the_viewers_team_block() {
-        let ents = [
-            MapEntity {
-                ent_num: 1,
-                kind: ME_PLAYER_REVIVE,
-                org: Vec3::new(128.0, 256.0, 0.0),
-                yaw: 45,
-                data: 1,
-            },
-            MapEntity {
-                ent_num: 900,
-                kind: ME_LANDMINE,
-                org: Vec3::new(1024.0, -1024.0, 0.0),
-                yaw: 0,
-                data: 2,
-            },
-            MapEntity {
-                ent_num: 4,
-                kind: ME_RADAR_CONTACT,
-                org: Vec3::new(0.0, 0.0, 0.0),
-                yaw: 10,
-                data: 4,
-            },
-        ];
-        let (own, radar) = ents.split_at(2);
-        // Own entries in the viewer's block, radar contacts in the enemy block (Axis first).
-        assert_eq!(
-            entnfo_command(EntityTeam::Axis, own, radar, false).as_deref(),
-            Some("entnfo 2 1 1 1 2 45 1 7 8 -8 0 2 64 0 0 10 4")
-        );
-        assert_eq!(
-            entnfo_command(EntityTeam::Allies, own, radar, false).as_deref(),
-            Some("entnfo 1 2 64 0 0 10 4 1 1 2 45 1 7 8 -8 0 2")
-        );
-        assert_eq!(
-            entnfo_command(EntityTeam::Allies, &own[..1], &[], false).as_deref(),
-            Some("entnfo 0 1 1 1 2 45 1")
-        );
-        assert_eq!(entnfo_command(EntityTeam::Axis, &[], &[], false), None);
-    }
-
-    #[test]
-    fn entnfo_stays_below_the_server_command_limit() {
-        let ents: Vec<MapEntity> = (0..200)
-            .map(|c| MapEntity {
-                ent_num: c,
-                kind: ME_PLAYER,
-                org: Vec3::new(-65_000.0, -65_000.0, 0.0),
-                yaw: -179,
-                data: c,
-            })
-            .collect();
-        let cmd = entnfo_command(EntityTeam::Allies, &ents, &ents[..5], false).unwrap();
-        assert!(cmd.len() < 1022, "{}", cmd.len());
-        let mut it = cmd.split(' ');
-        assert_eq!(it.next(), Some("entnfo"));
-        let axis: usize = it.next().unwrap().parse().unwrap();
-        let allies: usize = it.next().unwrap().parse().unwrap();
-        // The own list fills the budget first; the radar contacts no longer fit.
-        assert_eq!(axis, 0);
-        assert!(allies > 0);
-        assert_eq!(it.count(), (axis + allies) * 5);
-    }
-
-    #[test]
-    fn covert_frustum_is_the_wide_g_setup_frustum_view() {
-        let eye = Vec3::new(0.0, 0.0, 40.0);
-        let ahead = Vec3::ZERO; // yaw 0 looks down +X
-        assert!(in_view_frustum(
-            eye,
-            ahead,
-            TEAM_LOS_FRUSTUM_DEG,
-            Vec3::new(500.0, 0.0, 40.0)
-        ));
-        // 45 degrees off-axis is inside the 106.27 degree view, 60 degrees is not.
-        assert!(in_view_frustum(
-            eye,
-            ahead,
-            TEAM_LOS_FRUSTUM_DEG,
-            Vec3::new(500.0, 500.0, 40.0)
-        ));
-        assert!(!in_view_frustum(
-            eye,
-            ahead,
-            TEAM_LOS_FRUSTUM_DEG,
-            Vec3::new(500.0, 866.0, 40.0)
-        ));
-        assert!(!in_view_frustum(
-            eye,
-            ahead,
-            TEAM_LOS_FRUSTUM_DEG,
-            Vec3::new(-500.0, 0.0, 40.0)
-        ));
-        // Radius 0: a point on the eye itself is culled (`dist <= radius`).
-        assert!(!in_view_frustum(eye, ahead, TEAM_LOS_FRUSTUM_DEG, eye));
-    }
-
-    #[test]
-    fn team_sighting_requires_another_teammate_for_passive_minimap_visibility() {
-        let mut sightings = HashMap::new();
-        TeamSighting::record(&mut sightings, 10, 1);
-        let s = sightings[&10];
-        assert!(
-            !s.seen_by_other_teammate(1),
-            "sole observer does not get a passive minimap reveal from their own sight"
-        );
-        assert!(
-            s.seen_by_other_teammate(2),
-            "another teammate sees the enemy sighted by client 1"
-        );
-        // Same viewer recorded again does not double-count.
-        TeamSighting::record(&mut sightings, 10, 1);
-        assert!(!sightings[&10].seen_by_other_teammate(1));
-        // Once a second teammate also sees the enemy, both teammates see them.
-        TeamSighting::record(&mut sightings, 10, 2);
-        assert!(sightings[&10].seen_by_other_teammate(1));
-        assert!(sightings[&10].seen_by_other_teammate(2));
     }
 }

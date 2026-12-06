@@ -1,9 +1,9 @@
 mod anim;
 /// Text and voice chat (`G_Say` / `G_Voice`).
 mod chat;
-/// Flamethrower chunks, burning and afterburn (WS15).
+/// Flamethrower chunks, burning and afterburn.
 mod flamethrower;
-/// Spectator / limbo follow-cam (`follow`, `follownext`, `followprev`, `PMF_FOLLOW`, #188).
+/// Spectator / limbo follow-cam (`follow`, `follownext`, `followprev`, `PMF_FOLLOW`).
 mod follow;
 mod game_host;
 mod infantry;
@@ -11,14 +11,14 @@ mod interaction;
 mod player_solid;
 /// ET reinforcement waves (`g_redlimbotime` / `g_bluelimbotime`, `CS_REINFSEEDS`).
 mod reinforce;
-/// Round flow: warmup, ready-up, timelimit, intermission and `nextmap` (#193).
+/// Round flow: warmup, ready-up, timelimit, intermission and `nextmap`.
 mod round;
 mod shove;
-/// `sc0`/`sc1`, `tinfo` and `entnfo` teammate HUD feeds (#189).
+/// `sc0`/`sc1`, `tinfo` and `entnfo` teammate HUD feeds.
 mod team_feeds;
 mod weapons;
 mod world_effects;
-/// Authored `.egw` world entities: `target_speaker`, `trigger_hurt`, `target_location` (#194).
+/// Authored `.egw` world entities: `target_speaker`, `trigger_hurt`, `target_location`.
 mod world_ents;
 /// XP, skill levels, ranks, combat stats and debriefing feeds (`g_stats.c`).
 pub(in crate::vehicles) mod xp_stats;
@@ -148,6 +148,8 @@ pub struct NativeVehicleGameHost {
     pub(in crate::vehicles) round: round::RoundState,
     /// Match XP, skill progression, ranks, combat stats and debriefing feeds (`host/xp_stats.rs`).
     pub(in crate::vehicles) xp_stats: xp_stats::XpStatsState,
+    /// Reusable scratch buffer populated per `client_think` for `PlayerSolidPmoveWorld`.
+    pub(in crate::vehicles) solid_bodies_scratch: Vec<player_solid::PlayerBody>,
 }
 
 impl Default for NativeVehicleGameHost {
@@ -197,6 +199,7 @@ impl NativeVehicleGameHost {
             flames: flamethrower::FlameState::default(),
             round: round::RoundState::default(),
             xp_stats: xp_stats::XpStatsState::default(),
+            solid_bodies_scratch: Vec::new(),
         }
     }
 
@@ -733,6 +736,28 @@ impl NativeVehicleGameHost {
         anim::write_player_anim_state(&mut es, player);
         encode_entity_vehicle_seat(&mut es, player.seat);
         es
+    }
+
+    /// `G_ModelIndex`: the `CS_MODELS` slot holding `path`, registering it in the first free slot.
+    pub(in crate::vehicles) fn register_model_index(
+        engine: &mut dyn GameEngineBridge,
+        path: &str,
+    ) -> i32 {
+        const CS_MODELS: u16 = 64;
+        const MAX_MODELS: u16 = 256;
+        for i in 1..MAX_MODELS {
+            let cs = engine.get_configstring(CS_MODELS + i);
+            let cs = cs.trim();
+            if cs.is_empty() {
+                engine.set_configstring(CS_MODELS + i, path);
+                return i32::from(i);
+            }
+            if cs.eq_ignore_ascii_case(path) {
+                return i32::from(i);
+            }
+        }
+        tracing::warn!(path, "CS_MODELS full; model not registered");
+        0
     }
 
     pub(in crate::vehicles) fn sync_vehicle_occupants(&mut self, vehicle_idx: usize) {

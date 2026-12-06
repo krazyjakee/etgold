@@ -137,6 +137,38 @@ impl BotSpatialGrid {
         }
     }
 
+    /// Populate `out` with all entries within 3D Euclidean distance `radius` of `center` whose
+    /// `flags` share at least one bit with `any_flags` (`0` matches all entries).
+    pub fn query_radius_any(
+        &self,
+        center: Vec3,
+        radius: f32,
+        any_flags: u32,
+        out: &mut Vec<SpatialEntry>,
+    ) {
+        out.clear();
+        if !center.is_finite() || !radius.is_finite() || radius < 0.0 {
+            return;
+        }
+        let radius_sq = radius * radius;
+        let (min_cx, min_cy) = self.cell_coords(center.x - radius, center.y - radius);
+        let (max_cx, max_cy) = self.cell_coords(center.x + radius, center.y + radius);
+        for cx in min_cx..=max_cx {
+            for cy in min_cy..=max_cy {
+                let Some(bucket) = self.cells.get(&(cx, cy)) else {
+                    continue;
+                };
+                for &entry in bucket {
+                    if (any_flags == 0 || (entry.flags & any_flags) != 0)
+                        && entry.pos.distance_squared(center) <= radius_sq
+                    {
+                        out.push(entry);
+                    }
+                }
+            }
+        }
+    }
+
     /// Return the closest entry within `radius` of `center` matching `pred` along with its
     /// Euclidean distance.
     #[must_use]

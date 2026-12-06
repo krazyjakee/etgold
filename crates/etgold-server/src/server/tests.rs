@@ -130,7 +130,7 @@ fn native_server_rejects_legacy_client_with_err_dialog_and_accepts_etgold() {
     let server_addr = server.local_addr();
     let now = Instant::now();
 
-    // 1. `getinfo` still advertises `protocol 84` alongside `etgold_mode = native`.
+    // `getinfo` still advertises `protocol 84` alongside `etgold_mode = native`.
     raw_client
         .send_to(&build_getinfo(Some("abc")), server_addr)
         .unwrap();
@@ -145,7 +145,6 @@ fn native_server_rejects_legacy_client_with_err_dialog_and_accepts_etgold() {
     assert_eq!(info.info.get("gamename"), Some("et"));
     assert_eq!(info.etgold_mode, Some(EtGoldServerMode::Native));
 
-    // 2. Get challenge.
     raw_client
         .send_to(&build_getchallenge(), server_addr)
         .unwrap();
@@ -156,7 +155,7 @@ fn native_server_rejects_legacy_client_with_err_dialog_and_accepts_etgold() {
         .expect("challengeResponse");
     let challenge = parse_challenge_response(&buf[..len]).unwrap().challenge;
 
-    // 3. Connect WITHOUT `etgold` key (simulating ET 2.60b / ET:Legacy).
+    // Connect WITHOUT `etgold` key (simulating ET 2.60b / ET:Legacy).
     let mut legacy_info = InfoString::new();
     legacy_info.set("protocol", "84").unwrap();
     legacy_info.set("qport", "12345").unwrap();
@@ -192,7 +191,7 @@ fn native_server_rejects_legacy_client_with_err_dialog_and_accepts_etgold() {
     }
     assert_eq!(server.active_client_count(), 0);
 
-    // 4. Replaying the consumed challenge must be rejected (#66).
+    // Replaying the consumed challenge must be rejected.
     let mut etgold_info = legacy_info;
     etgold_info
         .set(ETGOLD_USERINFO_KEY, &native_etgold_userinfo())
@@ -211,8 +210,7 @@ fn native_server_rejects_legacy_client_with_err_dialog_and_accepts_etgold() {
     ));
     assert_eq!(server.active_client_count(), 0);
 
-    // 5. ETGold client lacking `NATIVE_PROTOCOL` capability is rejected with `[err_dialog]`
-    //    (#70).
+    // ETGold client lacking `NATIVE_PROTOCOL` capability is rejected with `[err_dialog]`.
     let t_nocap = now + CHALLENGE_MIN_INTERVAL;
     raw_client
         .send_to(&build_getchallenge(), server_addr)
@@ -248,7 +246,7 @@ fn native_server_rejects_legacy_client_with_err_dialog_and_accepts_etgold() {
     ));
     assert_eq!(server.active_client_count(), 0);
 
-    // 6. Request a fresh challenge and connect WITH `etgold` + `NATIVE_PROTOCOL` -> accepted.
+    // Fresh challenge + `etgold` with `NATIVE_PROTOCOL` is accepted.
     let t_fresh = t_nocap + CHALLENGE_MIN_INTERVAL;
     raw_client
         .send_to(&build_getchallenge(), server_addr)
@@ -619,7 +617,7 @@ fn snapshot_filters_svf_flags_callbacks_spectator_client_num_classic_cap_and_pri
         .load_map_with_world(&desc, Box::new(IbspCollisionWorld::empty()))
         .expect("load map");
 
-    // Baselines must be populated after map-load settle frames (#64).
+    // Baselines must be populated after map-load settle frames.
     assert!(server.state.world.baseline(11).is_some());
     assert!(server.state.world.baseline(17).is_some());
 
@@ -791,7 +789,7 @@ fn wwwdl_commands_and_protocol_hardening_work() {
     // Dropping an already-Zombie slot is idempotent.
     assert!(!server.drop_client_slot(0, "again", now));
 
-    // Reliable queue overflow queues a pending drop instead of discarding the error (#66).
+    // Reliable queue overflow queues a pending drop instead of discarding the error.
     let mut overflow_client =
         ServerClient::new_connected(1, addr, 2223, 1235, InfoString::new(), now);
     overflow_client.state = ClientSlotState::Active;
@@ -920,14 +918,14 @@ fn console_chaining_vstr_cap_cvar_flags_serverinfo_sync_and_rcon_chunking() {
         .unwrap();
     let now = Instant::now();
 
-    // Initial CLI cvar landed in CvarRegistry and CS_SERVERINFO (#67).
+    // Initial CLI cvar landed in CvarRegistry and CS_SERVERINFO.
     assert_eq!(server.cvars().get_str("custom_mod_cvar"), Some("hello"));
     assert_eq!(
         server.state.build_serverinfo().get("custom_mod_cvar"),
         Some("hello")
     );
 
-    // `;`-chained commands execute in order and `vstr` recursion aborts cleanly (#67).
+    // `;`-chained commands execute in order and `vstr` recursion aborts cleanly.
     let chained = server.execute_console_command("set a \"vstr a\"; vstr a", now);
     assert!(chained.contains("vstr recursion limit exceeded"));
 
@@ -938,7 +936,7 @@ fn console_chaining_vstr_cap_cvar_flags_serverinfo_sync_and_rcon_chunking() {
     let latch_out = server.execute_console_command("set sv_maxclients 16", now);
     assert!(latch_out.contains("restarting"));
 
-    // `G_CVAR_REGISTER` preserves canonical uppercase `P` and updates `CS_SERVERINFO` (#67).
+    // `G_CVAR_REGISTER` preserves canonical uppercase `P` and updates `CS_SERVERINFO`.
     let _ = server
         .state
         .cvar_register("P", "1210", CvarFlags::SERVERINFO.bits());
@@ -974,7 +972,7 @@ fn console_chaining_vstr_cap_cvar_flags_serverinfo_sync_and_rcon_chunking() {
             .contains("Kicked 0")
     );
 
-    // RCON redirect captures `G_PRINT` output and chunks replies to `<= 1300` bytes (#67).
+    // RCON redirect captures `G_PRINT` output and chunks replies to `<= 1300` bytes.
     server.state.rcon_redirect = Some(String::new());
     let _ = server.execute_console_command("gprint_test", now);
     let captured = server.state.rcon_redirect.take().unwrap_or_default();
@@ -1089,7 +1087,7 @@ fn trap_get_value_wav_sound_length_and_pk3_qagame_extraction() {
     cfg.fs_basepath = basepath;
     cfg.fs_homepath = homepath.clone();
 
-    // `.pk3` extraction fallback extracts qagame into `fs_homepath/<fs_game>/<candidate>` (#68).
+    // `.pk3` extraction fallback extracts qagame into `fs_homepath/<fs_game>/<candidate>`.
     let (extracted, inferred) =
         discover_qagame_library(&cfg, false).expect("extract qagame from pk3");
     assert!(inferred.is_none());
@@ -1100,7 +1098,7 @@ fn trap_get_value_wav_sound_length_and_pk3_qagame_extraction() {
         DedicatedServer::bind_with_game(cfg, Box::new(BuiltinClassicGameHost::new(Vec3::ZERO)))
             .expect("bind");
 
-    // `"//trap_GetValue" = "700"` with `ROM | NOTABCOMPLETE` (#68).
+    // `"//trap_GetValue" = "700"` with `ROM | NOTABCOMPLETE`.
     let trap_cv = server
         .cvars()
         .get("//trap_GetValue")
@@ -1109,7 +1107,7 @@ fn trap_get_value_wav_sound_length_and_pk3_qagame_extraction() {
     assert!(trap_cv.flags().contains(CvarFlags::ROM));
     assert!(trap_cv.flags().contains(CvarFlags::NOTABCOMPLETE));
 
-    // WAV duration lookup (`G_REGISTERSOUND` / `G_GET_SOUND_LENGTH`, #68).
+    // WAV duration lookup (`G_REGISTERSOUND` / `G_GET_SOUND_LENGTH`).
     let h1 = server.state.register_sound("sound/vo/alert.wav", false);
     assert!(h1 > 0);
     assert_eq!(server.state.get_sound_length(h1), 1500);
@@ -1148,7 +1146,7 @@ fn browser_telemetry_passwords_private_slots_version_and_master_slots() {
         .load_map_with_world(&desc, Box::new(IbspCollisionWorld::empty()))
         .unwrap();
 
-    // Consistent OS/arch version across cvars, serverinfo, and infoResponse (#69).
+    // Consistent OS/arch version across cvars, serverinfo, and infoResponse.
     let expected_ver = server_version_string();
     assert!(expected_ver.contains(std::env::consts::OS));
     assert!(expected_ver.contains(std::env::consts::ARCH));
@@ -1169,7 +1167,7 @@ fn browser_telemetry_passwords_private_slots_version_and_master_slots() {
     assert_eq!(info.get("sv_maxPing"), Some("250"));
     assert_eq!(info.get("sv_allowAnonymous"), Some("1"));
 
-    // Master manager respects `dedicated = 1` and syncs live `sv_master1` changes (#69).
+    // Master manager respects `dedicated = 1` and syncs live `sv_master1` changes.
     let now = Instant::now();
     assert!(server.master_mut().poll_due(now).is_empty());
     let _ = server.execute_console_command("set sv_master2 127.0.0.1:27951", now);
@@ -1209,7 +1207,7 @@ fn browser_telemetry_passwords_private_slots_version_and_master_slots() {
             parse_oob_packet(&buf[..len], addr, 0).unwrap()
         };
 
-    // Wrong password rejected (#69).
+    // Wrong password rejected.
     let bad_pw = connect_helper(&mut server, "1001", "wrong", now);
     assert!(matches!(bad_pw, OobPacket::Print(ref s) if s.contains("Invalid password")));
 
@@ -1258,7 +1256,7 @@ fn native_profile_min_version_gate_and_reversion_to_classic() {
     let now = Instant::now();
     let mut buf = [0u8; 4096];
 
-    // Client below `etgold_min_version` is rejected with `[err_dialog]` (#70).
+    // Client below `etgold_min_version` is rejected with `[err_dialog]`.
     raw.send_to(&build_getchallenge(), addr).unwrap();
     server.tick(50, now).unwrap();
     let (len, _) = raw
@@ -1324,7 +1322,7 @@ fn native_profile_min_version_gate_and_reversion_to_classic() {
         ProtocolProfile::EtGoldNative
     );
 
-    // Native -> Classic transition restores `EtLegacy` and clears `etgold_profile` (#70).
+    // Native -> Classic transition restores `EtLegacy` and clears `etgold_profile`.
     let classic = MapDescriptor::classic("oasis");
     server
         .load_map_with_world(&classic, Box::new(IbspCollisionWorld::empty()))
@@ -1614,7 +1612,7 @@ fn timing_guard_calibrates_on_primed_to_active_and_validates_classic_usercmds() 
     client.pure_verified = true;
     server.state.set_client_slot(0, client);
 
-    // Calibrate on Primed -> Active and verify Classic usercmd validation runs (#72).
+    // Calibrate on Primed -> Active and verify Classic usercmd validation runs.
     let c = server.state.clients[0].as_mut().unwrap();
     c.timing_guard.reset_for_active(server.state.level_time_ms);
     let valid_cmd = UserCmd {
@@ -1638,7 +1636,7 @@ fn map_descriptor_autodetects_bsp_vehicle_spawn_into_native_mode() {
     fs::create_dir_all(&maps_dir).unwrap();
 
     // Build a minimal IBSP header with lump 0 pointing to an entity string containing
-    // `vehicle_spawn` (#73).
+    // `vehicle_spawn`.
     let entity_text = concat!(
         "{\n\"classname\" \"worldspawn\"\n}\n",
         "{\n\"classname\" \"vehicle_spawn\"\n\"vehicle_type\" \"panzer\"\n",
@@ -1685,14 +1683,14 @@ fn single_snapshot_demo_capture_map_clear_and_demo_cvars() {
     server.tick(50, now).unwrap();
     assert_eq!(server.demo_buffer().len(), 1);
 
-    // `sv_demoRecord 0` pauses recording; `sv_demoMaxMiB` updates budget (#77).
+    // `sv_demoRecord 0` pauses recording; `sv_demoMaxMiB` updates budget.
     let _ = server.execute_console_command("set sv_demoRecord 0; set sv_demoMaxMiB 16", now);
     assert!(!server.demo_buffer().is_enabled());
     assert_eq!(server.demo_buffer().max_bytes(), 16 * 1024 * 1024);
     server.tick(50, now + Duration::from_millis(50)).unwrap();
     assert_eq!(server.demo_buffer().len(), 1);
 
-    // Map change clears the rolling demo buffer to prevent cross-map contamination (#77).
+    // Map change clears the rolling demo buffer to prevent cross-map contamination.
     let desc2 = MapDescriptor::classic("goldrush");
     server
         .load_map_with_world(&desc2, Box::new(IbspCollisionWorld::empty()))
@@ -1712,7 +1710,7 @@ fn o1_client_routing_cached_oob_replies_and_async_append_sync_flush() {
         .load_map_with_world(&desc, Box::new(IbspCollisionWorld::empty()))
         .unwrap();
 
-    // 1. O(1) client index + incremental active_client_count (#80).
+    // O(1) client index + incremental active_client_count.
     let now = Instant::now();
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 44000);
     let mut uinfo = InfoString::new();
@@ -1723,7 +1721,7 @@ fn o1_client_routing_cached_oob_replies_and_async_append_sync_flush() {
     assert_eq!(server.state.lookup_client_slot(addr, 6400), Some(0));
     assert_eq!(server.active_client_count(), 1);
 
-    // 2. Cached `getinfo` and `getstatus` replies stay <= MAX_PACKETLEN and refresh on change.
+    // Cached `getinfo` and `getstatus` replies stay <= MAX_PACKETLEN and refresh on change.
     let sock = UdpTransport::bind(
         SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
         UdpTransportConfig::default(),
@@ -1743,7 +1741,7 @@ fn o1_client_routing_cached_oob_replies_and_async_append_sync_flush() {
     assert_eq!(status.players.len(), 1);
     assert_eq!(status.players[0].name, "IndexedPlayer");
 
-    // 3. `FS_APPEND_SYNC` offloads to background thread and flushes cleanly on close/shutdown.
+    // `FS_APPEND_SYNC` offloads to background thread and flushes cleanly on close/shutdown.
     let fh = server
         .state
         .fs_open_write("server_events.log", true, true)
@@ -1848,7 +1846,7 @@ fn suspicion_clips_rcon_report_scaled_votekick_and_disconnect_cleanup() {
     assert_eq!(flagged[0].client_num, 0);
     let clip_id = flagged[0].clip_ids[0];
 
-    // RCON review commands (#81).
+    // RCON review commands.
     let list_out = server.execute_console_command("review", now);
     assert!(list_out.contains("Suspect"));
     let clip_out = server.execute_console_command(&format!("review_clip {clip_id}"), now);
@@ -1888,7 +1886,7 @@ fn fingerprint_persistence_connect_matching_rcon_and_privacy_notice() {
         .load_map_with_world(&desc, Box::new(IbspCollisionWorld::empty()))
         .unwrap();
 
-    // Privacy disclosure notice is advertised in `sv_privacyNotice` serverinfo (#82).
+    // Privacy disclosure notice is advertised in `sv_privacyNotice` serverinfo.
     assert_eq!(server.privacy_notice(), Some(PRIVACY_DISCLOSURE_NOTICE));
     assert_eq!(
         server.state.build_serverinfo().get("sv_privacyNotice"),
@@ -1951,7 +1949,7 @@ fn fingerprint_persistence_connect_matching_rcon_and_privacy_notice() {
     // Drain any Netchan disconnect datagram sent by `server.shutdown` before reusing `sock`.
     while sock.try_recv_from(&mut buf).unwrap().is_some() {}
 
-    // Restarting a fresh server reloads the persisted ban and flags a matching reconnect (#82).
+    // Restarting a fresh server reloads the persisted ban and flags a matching reconnect.
     let mut server2 = DedicatedServer::bind(cfg).expect("bind 2");
     server2
         .load_map_with_world(&desc, Box::new(IbspCollisionWorld::empty()))
@@ -2478,8 +2476,7 @@ fn territory_events_match_won_commands_fireteams_and_native_vehicle_spawn_supply
         .client_begin(1, &mut server.state)
         .expect("allies begin");
 
-    // 1. Expanded Native Fireteam commands: create, invite, apply, kick, promote, leave,
-    // disband.
+    // Expanded Native Fireteam commands: create, invite, apply, kick, promote, leave, disband.
     server.execute_client_command(0, "fireteam create", false, now);
     server.execute_client_command(0, "fireteam invite 2", false, now);
     server.execute_client_command(70, "fireteam apply Anton", false, now);
@@ -2540,7 +2537,7 @@ fn territory_events_match_won_commands_fireteams_and_native_vehicle_spawn_supply
     server.execute_client_command(0, "fireteam invite 2", false, now);
     server.execute_client_command(2, "class engineer", false, now);
 
-    // 2. Capture Central Bridge (region 1) by Axis -> check RegionOwnerChanged broadcast.
+    // Capture Central Bridge (region 1) by Axis -> check RegionOwnerChanged broadcast.
     server
         .territory_engine_mut()
         .unwrap()
@@ -2601,7 +2598,7 @@ fn territory_events_match_won_commands_fireteams_and_native_vehicle_spawn_supply
         "newly captured Central Bridge must not broadcast RegionReconnected, got {c0_cmds:?}"
     );
 
-    // 3. `rally` in cut-off vs supplied region + `setspawnpt rally`.
+    // `rally` in cut-off vs supplied region + `setspawnpt rally`.
     // Disconnect `mid` -> `east` becomes cut off again; check RegionCutOff broadcast.
     server
         .territory_engine_mut()
@@ -2657,7 +2654,7 @@ fn territory_events_match_won_commands_fireteams_and_native_vehicle_spawn_supply
         initial_rally_spawns - 1
     );
 
-    // 4. `construct_spawn` + `WP_PLIERS` proximity build + enemy sabotage destruction.
+    // `construct_spawn` + `WP_PLIERS` proximity build + enemy sabotage destruction.
     // Start forward spawn in supplied region (slot 2 is Engineer at Axis HQ).
     server.execute_client_command(2, "construct_spawn", false, now);
     assert_eq!(server.territory_engine().unwrap().forward_spawns().len(), 1);
@@ -2712,7 +2709,7 @@ fn territory_events_match_won_commands_fireteams_and_native_vehicle_spawn_supply
             .any(|c| c.contains("forward spawn in Axis Base was destroyed"))
     );
 
-    // 5. `setspawnpt east` spawn + cut-off resupply blocking & restore.
+    // `setspawnpt east` spawn + cut-off resupply blocking & restore.
 
     // Select supplied `east` spawn (`900 0 48`), reconnect slot 0 via `client_begin` at `east`,
     // then cut off `east` by neutralizing `mid` and verify `resupply` is blocked!
@@ -2754,7 +2751,7 @@ fn territory_events_match_won_commands_fireteams_and_native_vehicle_spawn_supply
         "reconnected player in east must be able to resupply"
     );
 
-    // 6. MatchEnded sets CS_MULTI_MAPWINNER, CS_INTERMISSION, CS_INTERMISSION_START_TIME.
+    // MatchEnded sets CS_MULTI_MAPWINNER, CS_INTERMISSION, CS_INTERMISSION_START_TIME.
     server.apply_territory_match_ended(MatchOutcome {
         winner: Some(EntityTeam::Axis),
         reason: WinReason::EnemyHqCaptured,
@@ -3242,7 +3239,7 @@ fn bots_sleep_when_empty_and_tick_usercmds_on_native_objective_map() {
         .load_map_with_world(&desc, Box::new(world))
         .expect("load native objective map");
 
-    // Non-Territory Native objective maps still hook into goal auto-discovery (#162).
+    // Non-Territory Native objective maps still hook into goal auto-discovery.
     let goals = server
         .bot_runtime()
         .classic_goals
@@ -3258,7 +3255,7 @@ fn bots_sleep_when_empty_and_tick_usercmds_on_native_objective_map() {
     let _ = server.execute_console_command("addbot allies medic", now);
     assert_eq!(server.bot_count(), 2);
 
-    // Default `bot_sleep_when_empty 1` idles cleanly with 0 humans connected (#161).
+    // Default `bot_sleep_when_empty 1` idles cleanly with 0 humans connected.
     now += Duration::from_millis(50);
     server.tick(50, now).expect("hibernating tick");
     assert!(server.bot_runtime().scheduler.telemetry().hibernating);
@@ -3306,7 +3303,7 @@ fn bots_yield_slot_for_joining_human_when_server_is_full() {
     assert_eq!(server.bot_count(), 2);
     assert_eq!(server.active_client_count(), 2);
 
-    // Connecting human on a full bot server evicts a bot instead of being rejected (#156).
+    // Connecting human on a full bot server evicts a bot instead of being rejected.
     let mut client_cfg = NetClientConfig::default();
     client_cfg
         .userinfo
@@ -3840,7 +3837,7 @@ fn default_etgold_client_userinfo_connects_to_native_server() {
     assert_eq!(server.mode(), EtGoldServerMode::Native);
 
     // Build client config through the exact `sync_userinfo_cvars` -> `NetClientConfig::from_cvars`
-    // path used by `etgold-client` without manually injecting capability bits (#50, #51, #58).
+    // path used by `etgold-client` without manually injecting capability bits.
     let mut client_cvars = CvarRegistry::new();
     etgold_net::sync_userinfo_cvars(&mut client_cvars);
     let client_cfg = NetClientConfig::from_cvars(&client_cvars);
@@ -4323,7 +4320,7 @@ fn builtin_xpsave_persists_and_expires_after_24h_disconnected() {
         Some([25.0, 40.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     );
 
-    // 1. Connected player keeps XP across `map_restart` (never expires while connected).
+    // Connected player keeps XP across `map_restart` (never expires while connected).
     let restart_out = server.execute_console_command("map_restart 0", now);
     assert!(restart_out.contains("Map restarted"), "got: {restart_out}");
     assert_eq!(
@@ -4332,7 +4329,7 @@ fn builtin_xpsave_persists_and_expires_after_24h_disconnected() {
     );
     assert!(server.xpsave().is_connected(guid));
 
-    // 2. Disconnect saves XP and marks GUID offline; reconnecting within 24h restores it.
+    // Disconnect saves XP and marks GUID offline; reconnecting within 24h restores it.
     let _ = client1.disconnect();
     server.drop_client_slot(slot1 as usize, "disconnected", now);
     assert!(!server.xpsave().is_connected(guid));
@@ -4346,7 +4343,7 @@ fn builtin_xpsave_persists_and_expires_after_24h_disconnected() {
         "etgold-xpsave.dat must be persisted on shutdown"
     );
 
-    // 3. Fresh server instance reloads `etgold-xpsave.dat` and restores XP on reconnect.
+    // Fresh server instance reloads `etgold-xpsave.dat` and restores XP on reconnect.
     let mut server2 = DedicatedServer::bind_with_hosts(
         cfg,
         Box::new(BuiltinClassicGameHost::new(Vec3::ZERO)),
@@ -4374,7 +4371,7 @@ fn builtin_xpsave_persists_and_expires_after_24h_disconnected() {
     assert!(list_out.contains("xp=65"), "got: {list_out}");
     assert!(list_out.contains("online"), "got: {list_out}");
 
-    // 4. Disconnect and simulate 24h elapsed offline -> reconnecting player starts at 0 XP.
+    // Disconnect and simulate 24h elapsed offline -> reconnecting player starts at 0 XP.
     let _ = client2.disconnect();
     server2.drop_client_slot(slot2 as usize, "disconnected", now);
     let expired_ts = current_unix_epoch_secs().saturating_sub(DEFAULT_XPSAVE_EXPIRY_SECS + 5);
@@ -4393,11 +4390,11 @@ fn builtin_xpsave_persists_and_expires_after_24h_disconnected() {
     );
     assert!(server2.xpsave().get(guid).is_none());
 
-    // 5. Bots never create XP save records.
+    // Bots never create XP save records.
     let _ = server2.execute_console_command("addbot axis engineer BotNoSave", now);
     assert_eq!(server2.xpsave().len(), 0);
 
-    // 6. `xpsave_reset` clears both active and stored XP.
+    // `xpsave_reset` clears both active and stored XP.
     server2.execute_client_command(slot3 as usize, "team r 2", false, now);
     now += Duration::from_millis(50);
     server2.tick(50, now).unwrap();

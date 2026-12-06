@@ -1,4 +1,4 @@
-//! Objective feedback on the Native host (#191): the `EV_POPUPMESSAGE` popups, HQ team voice
+//! Objective feedback on the Native host: the `EV_POPUPMESSAGE` popups, HQ team voice
 //! lines, command-map objective configstrings, the command-post charge-time bonus and the revive
 //! centre-print that ET's qagame and stock map scripts produce around objectives.
 //!
@@ -34,7 +34,6 @@ use crate::objectives::{
 
 /// `EV_GLOBAL_TEAM_SOUND` (no attenuation, `teamNum` only).
 const EV_GLOBAL_TEAM_SOUND: i32 = 54;
-/// `EV_POPUPMESSAGE`.
 const EV_POPUPMESSAGE: i32 = 124;
 
 /// `popupMessageType_t::PM_DYNAMITE` (`effect2Time` 0 planted, 1 defused).
@@ -50,16 +49,12 @@ pub(in crate::vehicles) const DYNAMITE_PLANTED: i32 = 0;
 /// `PM_DYNAMITE` action: defused.
 pub(in crate::vehicles) const DYNAMITE_DEFUSED: i32 = 1;
 
-/// `CS_SOUNDS`.
 const CS_SOUNDS: u16 = 320;
-/// `MAX_SOUNDS`.
 const MAX_SOUNDS: u16 = 256;
 /// `GAMESOUND_MAX`: ET:Legacy's `G_SoundIndex` offsets `CS_SOUNDS` slots past the cached game
 /// sounds (the Native client runs the Legacy numbering).
 const GAMESOUND_MAX: i32 = 14;
-/// `CS_OID_TRIGGERS`.
 const CS_OID_TRIGGERS: u16 = 769;
-/// `CS_OID_DATA`.
 const CS_OID_DATA: u16 = CS_OID_TRIGGERS + MAX_OID_TRIGGERS as u16;
 /// `MAX_OID_TRIGGERS`: objectives past this have no command-map slot (and no popups).
 pub(in crate::vehicles) const MAX_OID_TRIGGERS: usize = 18;

@@ -1,7 +1,9 @@
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap};
 
-use etgold_bsp::{EgwNavMesh, NAV_AREA_WALKABLE, NavPoly, NavPolyRef, NavTile};
+use etgold_bsp::{
+    EgwNavMesh, NAV_AREA_WALKABLE, NavPoly, NavPolyRef, NavTile, aabb_distance_squared,
+};
 use glam::Vec3;
 
 use super::filter::{DynamicNavState, NavPath, NavWaypoint, PathFilter};
@@ -542,12 +544,6 @@ fn find_path_with_options(
         expansions,
         nav_generation: dynamic.generation(),
     })
-}
-
-#[inline]
-fn aabb_distance_squared(p: Vec3, mins: Vec3, maxs: Vec3) -> f32 {
-    let clamped = p.clamp(mins, maxs);
-    p.distance_squared(clamped)
 }
 
 fn closest_point_on_poly(tile: &NavTile, poly: &NavPoly, point: Vec3) -> Vec3 {

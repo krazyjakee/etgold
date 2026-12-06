@@ -15,19 +15,19 @@ use serde::{Deserialize, Serialize};
 pub const CLASSIC_MAX_CLIENTS: usize = 64;
 /// Stock Classic entity ceiling (Protocol 84 `MAX_GENTITIES`).
 pub const CLASSIC_MAX_GENTITIES: usize = 1024;
-/// Extended Native client ceiling (large-scale warfare plan §4.3).
+/// Extended Native client ceiling.
 pub const NATIVE_MAX_CLIENTS: usize = 128;
-/// Extended Native entity ceiling (large-scale warfare plan §4.3).
+/// Extended Native entity ceiling.
 pub const NATIVE_MAX_GENTITIES: usize = 8192;
 /// Highest stock W:ET / ET:Legacy gametype number (`GT_WOLF_MAPVOTE = 6`).
 /// Gametypes above this (`>= 7`) are Native-only (ETGold territory modes).
 pub const CLASSIC_MAX_GAMETYPE: i32 = 6;
 
-/// Maximum byte/character length for `sv_etgoldRequiredMessage` (connection screen limit, §3.3).
+/// Maximum byte/character length for `sv_etgoldRequiredMessage` (connection screen limit).
 pub const MAX_ETGOLD_REQUIRED_MESSAGE_LEN: usize = 256;
 
 /// Default ASCII-only rejection / disconnect message shown to legacy ET 2.60b and ET:Legacy
-/// clients attempting to join an ETGold Native server (156 characters, plan §3.3).
+/// clients attempting to join an ETGold Native server (156 characters).
 pub const DEFAULT_ETGOLD_REQUIRED_MESSAGE: &str = "This server runs ETGold large-battle mode and needs the free ETGold client. Download it at https://etgold.app - ETGold also plays on every ET:Legacy server.";
 
 /// Default `sv_fps` (server simulation frame rate in Hz).
@@ -50,7 +50,7 @@ pub const DEFAULT_SV_DL_RATE: u32 = 10_240;
 pub const DEFAULT_DEDICATED: u8 = 2;
 
 /// Describes a map entry's requirements so the server can decide Classic vs Native mode at map
-/// load (plan §2, issue #50).
+/// load.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MapDescriptor {
     /// Map stem (e.g. `"oasis"`, `"goldrush"`, `"ironvalley"`).
@@ -64,7 +64,7 @@ pub struct MapDescriptor {
     /// Active `g_gametype` (`2 = Objective`, `3 = Stopwatch`, `4 = Campaign`, `5 = LMS`,
     /// `6 = Map Voting`, `>= 7` Native).
     pub gametype: i32,
-    /// `true` if this map enables Native-only drivable vehicles (plan §7b).
+    /// `true` if this map enables Native-only drivable vehicles.
     pub uses_vehicles: bool,
 }
 
@@ -96,7 +96,7 @@ impl MapDescriptor {
     }
 
     /// Decide whether this map requires [`EtGoldServerMode::Native`] or runs in
-    /// [`EtGoldServerMode::Classic`] (plan §2, issue #50).
+    /// [`EtGoldServerMode::Classic`].
     ///
     /// A server enters Native mode if any of the following hold:
     /// - the map uses the ETGold World (`.egw`) format,
@@ -118,7 +118,7 @@ impl MapDescriptor {
     }
 }
 
-/// Validate an optional operator override for `sv_etgoldRequiredMessage` (plan §3.3, issue #50).
+/// Validate an optional operator override for `sv_etgoldRequiredMessage`.
 ///
 /// Returns `(effective_message, Option<rejection_warning>)`.
 /// Overrides over [`MAX_ETGOLD_REQUIRED_MESSAGE_LEN`] (256) characters or containing high-ASCII
@@ -166,7 +166,7 @@ pub fn validate_etgold_required_message(override_msg: Option<&str>) -> (String, 
     (trimmed.to_owned(), None)
 }
 
-/// Inspect a configured map rotation for mixed Classic and Native maps (plan §2, issue #50).
+/// Inspect a configured map rotation for mixed Classic and Native maps.
 ///
 /// Returns `Some(warning_text)` if the rotation mixes both modes, or `None` if all maps share a
 /// single mode (or the rotation has fewer than two maps).
@@ -283,11 +283,11 @@ pub struct ServerConfig {
     pub zombie_timeout: Duration,
     /// Whether to advertise `etgold_mode` in `infoResponse` / `statusResponse` (`true` by default).
     pub advertise_etgold_info: bool,
-    /// Server-enforced minimum view / occluder distance in Quake units (`sv_minViewDist`, #54).
+    /// Server-enforced minimum view / occluder distance in Quake units (`sv_minViewDist`).
     /// `0.0` disables enforcement; positive values clamp to
     /// `MIN_SERVER_VIEW_DIST..=MAX_SERVER_VIEW_DIST`.
     pub sv_min_view_dist: f32,
-    /// Server-enforced maximum fog visibility distance in Quake units (`sv_fogDist`, #54).
+    /// Server-enforced maximum fog visibility distance in Quake units (`sv_fogDist`).
     /// `0.0` disables enforcement; positive values clamp to
     /// `MIN_SERVER_FOG_DIST..=MAX_SERVER_FOG_DIST`.
     pub sv_fog_dist: f32,

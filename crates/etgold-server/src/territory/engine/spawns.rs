@@ -242,7 +242,6 @@ impl TerritoryEngine {
                 origin,
                 yaw_deg,
                 region_idx,
-                placed_at_ms: server_time_ms,
                 expires_at_ms: server_time_ms.saturating_add(self.config.rally_lifetime_ms),
                 remaining_spawns: self.config.rally_max_spawns,
                 health: self.config.rally_max_health.max(1),

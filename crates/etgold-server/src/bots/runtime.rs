@@ -489,14 +489,6 @@ impl BotRuntime {
         )
     }
 
-    /// Read-only access to a bot's current non-territory `.egw` objective assignment, if any.
-    #[must_use]
-    pub fn objective_assignment(&self, slot: usize) -> Option<&EgwObjectiveAssignment> {
-        self.brains
-            .get(&slot)
-            .and_then(|b| b.objective_assignment.as_ref())
-    }
-
     /// Short `bot_status` label for a bot's current tactical job (MG42 gunner job, territory
     /// directive + region, objective-mode directive, or classic goal), e.g. `CapturePoint@r4`.
     #[must_use]

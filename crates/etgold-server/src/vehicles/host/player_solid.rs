@@ -51,16 +51,19 @@ pub(in crate::vehicles) fn has_solid_body(p: &NativePlayer) -> bool {
         && p.pm_ps.maxs.is_finite()
 }
 
-/// Solid bodies of every player except `mover_num` within reach of a mover at `origin` moving at
-/// `velocity`. The live, stance-aware `pm_ps.mins/maxs` are used (crouch / prone / standing).
-fn collect_solid_bodies<'a>(
+/// Populate `out` with solid bodies of every player except `mover_num` within reach of a mover at
+/// `origin` moving at `velocity`. The live, stance-aware `pm_ps.mins/maxs` are used (crouch /
+/// prone / standing) and `out`'s existing allocation is reused.
+fn collect_solid_bodies_into<'a>(
     players: impl IntoIterator<Item = (i32, &'a NativePlayer)>,
     mover_num: i32,
     origin: Vec3,
     velocity: Vec3,
-) -> Vec<PlayerBody> {
+    out: &mut Vec<PlayerBody>,
+) {
+    out.clear();
     if !origin.is_finite() {
-        return Vec::new();
+        return;
     }
     let speed = if velocity.is_finite() {
         velocity.length()
@@ -69,35 +72,51 @@ fn collect_solid_bodies<'a>(
     };
     let radius = BODY_QUERY_RADIUS + speed * BODY_QUERY_CMD_SECONDS;
     let radius_sq = radius * radius;
-    players
-        .into_iter()
-        .filter(|&(num, p)| {
-            num != mover_num
-                && has_solid_body(p)
-                && p.pm_ps.origin.distance_squared(origin) <= radius_sq
-        })
-        .map(|(num, p)| PlayerBody {
-            entity_num: num,
-            origin: p.pm_ps.origin,
-            mins: p.pm_ps.mins,
-            maxs: p.pm_ps.maxs,
-        })
-        .collect()
+    out.extend(
+        players
+            .into_iter()
+            .filter(|&(num, p)| {
+                num != mover_num
+                    && has_solid_body(p)
+                    && p.pm_ps.origin.distance_squared(origin) <= radius_sq
+            })
+            .map(|(num, p)| PlayerBody {
+                entity_num: num,
+                origin: p.pm_ps.origin,
+                mins: p.pm_ps.mins,
+                maxs: p.pm_ps.maxs,
+            }),
+    );
 }
 
 impl NativeVehicleGameHost {
-    /// Other players' solid bodies that can block `client_num`'s next `pmove`, for
-    /// [`PlayerSolidPmoveWorld`]. Empty when `client_num` is unknown.
-    pub(in crate::vehicles) fn solid_player_bodies(&self, client_num: i32) -> Vec<PlayerBody> {
+    /// Populate `out` with other players' solid bodies that can block `client_num`'s next `pmove`,
+    /// for [`PlayerSolidPmoveWorld`]. Clears `out` when `client_num` is unknown.
+    pub(in crate::vehicles) fn collect_solid_player_bodies(
+        &self,
+        client_num: i32,
+        out: &mut Vec<PlayerBody>,
+    ) {
         let Some(mover) = self.players.get(&client_num) else {
-            return Vec::new();
+            out.clear();
+            return;
         };
-        collect_solid_bodies(
+        collect_solid_bodies_into(
             self.players.iter().map(|(&num, p)| (num, p)),
             client_num,
             mover.pm_ps.origin,
             mover.pm_ps.velocity,
-        )
+            out,
+        );
+    }
+
+    /// Other players' solid bodies that can block `client_num`'s next `pmove`, for
+    /// [`PlayerSolidPmoveWorld`]. Empty when `client_num` is unknown.
+    #[cfg(test)]
+    pub(in crate::vehicles) fn solid_player_bodies(&self, client_num: i32) -> Vec<PlayerBody> {
+        let mut bodies = Vec::new();
+        self.collect_solid_player_bodies(client_num, &mut bodies);
+        bodies
     }
 }
 
