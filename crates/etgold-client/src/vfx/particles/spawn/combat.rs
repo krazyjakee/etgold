@@ -350,7 +350,7 @@ pub(super) fn spawn_flamethrower_jet(
         } else {
             presets.flamethrower_for(quality)
         },
-        22.0,
+        10.0,
         128,
         muzzle_transform(spawn_pos, spawn_dir),
         depth_material,
@@ -440,6 +440,34 @@ pub(super) fn spawn_smoke_plume(
     track_capped(commands, &mut rings.smoke_plumes, plume);
 }
 
+/// Computes the initial `(transform, velocity, flight_sec)` of a tracer streak from `start` to
+/// `end` (Bevy space) under `gore` (`cg_tracerLength` / `cg_tracerSpeed` / `cg_tracerWidth`).
+#[must_use]
+pub(in super::super) fn tracer_kinematics(
+    start: Vec3,
+    end: Vec3,
+    gore: GoreSettings,
+) -> Option<(Transform, Vec3, f32)> {
+    let delta = end - start;
+    let length = delta.length();
+    if length <= 1e-3 {
+        return None;
+    }
+    let dir = delta / length;
+    // `CG_SpawnTracer`: a `cg_tracerLength` streak flying at `cg_tracerSpeed`; paths too short
+    // for a streak keep the instant full-length beam.
+    let (streak, flight_sec, velocity) = match gore.tracer_flight(length) {
+        Some((streak, secs)) => (streak, secs, dir * gore.tracer_speed),
+        None => (length, 0.05, Vec3::ZERO),
+    };
+    let midpoint = start + dir * (streak * 0.5);
+    let width = (gore.tracer_width / 0.8).max(0.05);
+    let transform = Transform::from_translation(midpoint)
+        .with_rotation(Quat::from_rotation_arc(Vec3::Z, dir))
+        .with_scale(Vec3::new(width, width, streak));
+    Some((transform, velocity, flight_sec))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_tracer(
     commands: &mut Commands,
@@ -453,28 +481,17 @@ pub(super) fn spawn_tracer(
     start: Vec3,
     end: Vec3,
     color: Color,
+    local_muzzle_hand: Option<bool>,
 ) {
-    let delta = end - start;
-    let length = delta.length();
-    if length <= 1e-3 {
+    let Some((transform, velocity, flight_sec)) = tracer_kinematics(start, end, gore) else {
         return;
-    }
-    let dir = delta / length;
-    // `CG_SpawnTracer`: a `cg_tracerLength` streak flying at `cg_tracerSpeed`; paths too short
-    // for a streak keep the instant full-length beam.
-    let (streak, flight_sec, velocity) = match gore.tracer_flight(length) {
-        Some((streak, secs)) => (streak, secs, dir * gore.tracer_speed),
-        None => (length, 0.05, Vec3::ZERO),
     };
-    let midpoint = start + dir * (streak * 0.5);
-    let width = (gore.tracer_width / 0.8).max(0.05);
     let shot = TracerShot {
         material: tracer_materials.get_or_insert(color, materials),
-        transform: Transform::from_translation(midpoint)
-            .with_rotation(Quat::from_rotation_arc(Vec3::Z, dir))
-            .with_scale(Vec3::new(width, width, streak)),
+        transform,
         velocity,
         flight_sec,
+        snap_local_muzzle: local_muzzle_hand.map(|left_hand| (end, left_hand)),
     };
     emit_pooled_tracer(
         commands,

@@ -23,7 +23,7 @@ mod tests;
 mod water;
 
 use bevy::prelude::*;
-use etgold_cgame::bg_public::{EF_ZOOMING, ET_PLAYER};
+use etgold_cgame::bg_public::{EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_ZOOMING, ET_PLAYER};
 use etgold_cgame::cursor_hints::{
     HINT_BUILD, HINT_CONSTRUCTIBLE, HINT_DISARM, HINT_DYNAMITE, HINT_LANDMINE,
 };
@@ -37,7 +37,7 @@ use etgold_physics::contents::{
 };
 
 use brass::{EjectedBrass, brass_shot, brass_shot_for_hand, eject_brass};
-pub use muzzle::fallback_local_muzzle_pose;
+pub use muzzle::{clamp_first_person_tracer_start, fallback_local_muzzle_pose};
 use muzzle::{
     TRACER_TAG_SNAP, resolve_flash_shooter, resolve_muzzle_pose, resolve_muzzle_pose_for_hand,
     snap_to_muzzle, tool_spark_pose,
@@ -134,6 +134,8 @@ pub struct LocalShooter {
     pub prev_camera: Option<(glam::Vec3, glam::Vec3)>,
     /// Predicted `ps.server_cursor_hint` (gates `WP_PLIERS` sparks to real objective interactions).
     pub server_cursor_hint: i32,
+    /// Predicted `ps.e_flags` (detects stationary MG42 / AA guns that fire from world barrels).
+    pub e_flags: i32,
 }
 
 impl Default for LocalShooter {
@@ -149,6 +151,7 @@ impl Default for LocalShooter {
             first_person: true,
             prev_camera: None,
             server_cursor_hint: 0,
+            e_flags: 0,
         }
     }
 }
@@ -606,16 +609,32 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                 if ev.direction_or_end == glam::Vec3::ZERO {
                     continue;
                 }
+                let end = et_to_bevy_pos(ev.direction_or_end);
+                let mut local_muzzle_hand = None;
                 let start = if ev.kind == VfxKind::BulletTracer {
+                    let on_stationary_gun =
+                        ctx.local.e_flags & (EF_MG42_ACTIVE | EF_AAGUN_ACTIVE) != 0;
                     let local_shot = ctx.local.first_person
                         && (ev.origin.distance_squared(ctx.local.origin)
                             < TRACER_TAG_SNAP * TRACER_TAG_SNAP
                             || ev.origin.distance_squared(ctx.local.eye)
                                 < TRACER_TAG_SNAP * TRACER_TAG_SNAP);
-                    if local_shot
+                    if local_shot && on_stationary_gun {
+                        // Stationary MG42 / AA gun has no first-person viewmodel; cgame already
+                        // supplies the exact world-space barrel tip.
+                        pos
+                    } else if local_shot
                         && let Some((muzzle, _)) = resolve_muzzle_pose(ctx, ctx.local.client_num)
                     {
-                        muzzle
+                        let left_hand = ctx
+                            .anchors
+                            .is_some_and(|a| a.akimbo_fire(ctx.local.client_num));
+                        local_muzzle_hand = Some(left_hand);
+                        clamp_first_person_tracer_start(
+                            et_to_bevy_pos(ctx.local.eye),
+                            muzzle,
+                            end,
+                        )
                     } else {
                         snap_to_muzzle(ctx.anchors, pos)
                     }
@@ -624,8 +643,9 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                 };
                 SpawnVfxEvent::Tracer {
                     start,
-                    end: et_to_bevy_pos(ev.direction_or_end),
+                    end,
                     color: Color::srgba(1.0, 0.9, 0.6, 0.8),
+                    local_muzzle_hand,
                 }
             }
             VfxKind::ImpactSparks if is_pure_spark_tint(ev.color) => {

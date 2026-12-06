@@ -4,6 +4,8 @@
 mod combat;
 mod impacts;
 
+pub(super) use combat::tracer_kinematics;
+
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy_hanabi::{
     EffectAsset, EffectMaterial, EffectProperties, EffectSpawner, ParticleEffect, SpawnerSettings,
@@ -361,7 +363,12 @@ pub fn handle_spawn_vfx_events(
                 *duration_sec,
                 *kind,
             ),
-            SpawnVfxEvent::Tracer { start, end, color } => combat::spawn_tracer(
+            SpawnVfxEvent::Tracer {
+                start,
+                end,
+                color,
+                local_muzzle_hand,
+            } => combat::spawn_tracer(
                 &mut commands,
                 tracer_pool,
                 spawned_tracers_this_run,
@@ -373,6 +380,7 @@ pub fn handle_spawn_vfx_events(
                 *start,
                 *end,
                 *color,
+                *local_muzzle_hand,
             ),
             SpawnVfxEvent::SmokePuff {
                 pos,

@@ -433,6 +433,7 @@ fn local_first_person_firing_vfx_reprojects_to_live_camera_while_strafing() {
             first_person: true,
             prev_camera: Some((prev_eye, angles)),
             server_cursor_hint: 0,
+            e_flags: 0,
         },
         ..ctx()
     };
@@ -1195,4 +1196,100 @@ fn underwater_explosion_produces_ocean_blast_and_surface_geyser_above_waterline(
         }]
     ));
     assert!(tunnel_routed.splashes.is_empty());
+}
+
+#[test]
+fn first_person_tracers_clamp_point_blank_and_preserve_stationary_mg_origin() {
+    let eye_et = glam::Vec3::new(0.0, 0.0, 48.0);
+    let fp_muzzle_et = glam::Vec3::new(30.0, -5.0, 43.0);
+    let fp_muzzle_bevy = et_to_bevy_pos(fp_muzzle_et);
+    let anchors = MuzzleAnchors {
+        first_person: Some((1, fp_muzzle_bevy, Vec3::X)),
+        ..MuzzleAnchors::default()
+    };
+
+    // 1. Point-blank first-person shot (wall at x = 18 < muzzle x = 30) slides start back along
+    //    the projection-invariant eye -> muzzle ray so it stays on the barrel pixel and aims
+    //    forward.
+    let close_impact_et = glam::Vec3::new(18.0, 0.0, 48.0);
+    let mut out = CGameOutput::new();
+    out.vfx.push(CGameVfxEvent {
+        kind: VfxKind::BulletTracer,
+        origin: eye_et + glam::Vec3::X * 14.0,
+        direction_or_end: close_impact_et,
+        scale: 1.0,
+        color: [1.0, 0.9, 0.6, 0.9],
+        duration_ms: 90,
+    });
+    let mut c = ctx();
+    c.anchors = Some(&anchors);
+    c.local = LocalShooter {
+        client_num: 1,
+        origin: eye_et - glam::Vec3::Z * 26.0,
+        eye: eye_et,
+        first_person: true,
+        ..LocalShooter::default()
+    };
+    let routed = route_cgame_vfx(&out, &c, &mut 1);
+    let (start, end, hand) = routed
+        .vfx
+        .iter()
+        .find_map(|v| match *v {
+            SpawnVfxEvent::Tracer {
+                start,
+                end,
+                local_muzzle_hand,
+                ..
+            } => Some((start, end, local_muzzle_hand)),
+            _ => None,
+        })
+        .expect("local first-person tracer");
+    assert_eq!(hand, Some(false));
+    assert!(
+        start.x < end.x,
+        "point-blank tracer must start ahead of impact: start={start}, end={end}"
+    );
+    let eye_bevy = et_to_bevy_pos(eye_et);
+    assert!(
+        ((start - eye_bevy).normalize() - (fp_muzzle_bevy - eye_bevy).normalize()).length() < 1e-4,
+        "clamped start must remain on the exact eye -> tag_flash ray"
+    );
+
+    // 2. Stationary MG42 (`EF_MG42_ACTIVE`) has no viewmodel; keep cgame's world barrel tip
+    //    instead of replacing it with the handheld rifle fallback offset.
+    let mg_barrel_et = glam::Vec3::new(40.0, 0.0, 46.0);
+    let far_impact_et = glam::Vec3::new(600.0, 0.0, 46.0);
+    let mut mg_out = CGameOutput::new();
+    mg_out.vfx.push(CGameVfxEvent {
+        kind: VfxKind::BulletTracer,
+        origin: mg_barrel_et,
+        direction_or_end: far_impact_et,
+        scale: 1.0,
+        color: [1.0, 0.9, 0.6, 0.9],
+        duration_ms: 90,
+    });
+    let mut c_mg = ctx();
+    c_mg.local = LocalShooter {
+        client_num: 1,
+        origin: eye_et - glam::Vec3::Z * 26.0,
+        eye: eye_et,
+        first_person: true,
+        e_flags: EF_MG42_ACTIVE,
+        ..LocalShooter::default()
+    };
+    let mg_routed = route_cgame_vfx(&mg_out, &c_mg, &mut 1);
+    let (mg_start, mg_hand) = mg_routed
+        .vfx
+        .iter()
+        .find_map(|v| match *v {
+            SpawnVfxEvent::Tracer {
+                start,
+                local_muzzle_hand,
+                ..
+            } => Some((start, local_muzzle_hand)),
+            _ => None,
+        })
+        .expect("stationary mg42 tracer");
+    assert_eq!(mg_hand, None);
+    assert!((mg_start - et_to_bevy_pos(mg_barrel_et)).length() < 1e-4);
 }

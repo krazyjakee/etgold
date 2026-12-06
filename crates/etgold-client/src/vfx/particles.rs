@@ -455,6 +455,10 @@ pub enum SpawnVfxEvent {
         start: Vec3,
         end: Vec3,
         color: Color,
+        /// When `Some(left_hand)`, this tracer belongs to the local first-person viewmodel
+        /// (`left_hand = true` selects the akimbo `EV_FIRE_WEAPONB` hand) and snaps its
+        /// initial spawn frame to the live `PostUpdate` `tag_flash` anchor before rendering.
+        local_muzzle_hand: Option<bool>,
     },
     /// Non-occluding tinted smoke puff (`CG_SmokePuff`: overheat steam, dust, target smoke);
     /// `radius` is the puff size in world units, `drift` its initial velocity.
@@ -717,6 +721,10 @@ pub struct TracerBeam;
 #[derive(Component, Debug, Clone, Copy)]
 pub struct TracerFlight {
     pub velocity: Vec3,
+    /// One-shot spawn-frame snap `(end_bevy, left_hand)` consumed by
+    /// `sync_local_muzzle_vfx_system` in `PostUpdate` so local first-person tracers start on
+    /// the rendered frame's exact live viewmodel `tag_flash`, then fly freely on later frames.
+    pub snap_local_muzzle: Option<(Vec3, bool)>,
 }
 
 /// Lifetime and active state for pooled [`TracerBeam`] entities reused in place.
@@ -888,6 +896,18 @@ pub const fn barrel_smoke_puff_spec(
         5 | 53 => Some((0.25, 8.0, 1.0)),
         _ => None,
     }
+}
+
+/// The local first-person viewmodel `tag_flash` `(position, direction)` for an explicit firing
+/// hand (`left_hand = true` selects the akimbo `EV_FIRE_WEAPONB` hand), if any.
+fn live_first_person_muzzle_for_hand(
+    anchors: Option<&crate::render::weapons::MuzzleAnchors>,
+    left_hand: bool,
+) -> Option<(Vec3, Vec3)> {
+    anchors.and_then(|a| {
+        a.first_person
+            .and_then(|(c, _, _)| a.anchor_for_hand(c, left_hand))
+    })
 }
 
 /// The local first-person viewmodel `tag_flash` `(position, direction)` this frame, if any.

@@ -13,40 +13,82 @@ use crate::render::visual_lab::VisualLabConfig;
 use crate::vfx::decals::{DecalKind, SpawnDecalEvent};
 
 /// `PostUpdate` (after `viewmodel::sync_viewmodel_system`, before `TransformSystems::Propagate`):
-/// locks active local first-person muzzle emitters (`LocalMuzzleFollow`) to this frame's exact
-/// viewmodel `tag_flash` (falling back to the live first-person camera pose when the viewmodel is
-/// hidden, e.g. `cg_drawGun 0`), preventing 1-frame lateral strafe lag between `Update` and
-/// `PostUpdate`.
+/// locks active local first-person muzzle emitters (`LocalMuzzleFollow`) and newly spawned
+/// first-person tracers (`TracerFlight::snap_local_muzzle`) to this frame's exact viewmodel
+/// `tag_flash` (falling back to the live first-person camera pose when the viewmodel is hidden,
+/// e.g. `cg_drawGun 0`), preventing 1-frame strafe / recoil lag between `Update` and `PostUpdate`.
+#[allow(clippy::type_complexity)]
 pub fn sync_local_muzzle_vfx_system(
-    mut muzzle_followers: Query<(&mut Transform, &LocalMuzzleFollow)>,
+    mut muzzle_followers: Query<(&mut Transform, &LocalMuzzleFollow), Without<TracerFlight>>,
+    mut spawn_tracers: Query<
+        (&mut Transform, &mut TracerFlight, &mut PooledTracer),
+        Without<LocalMuzzleFollow>,
+    >,
     anchors: Option<Res<crate::render::weapons::MuzzleAnchors>>,
     frame: Option<Res<crate::bridge::net_loop::LiveFrame>>,
+    gore: Option<Res<crate::vfx::gore::GoreSettings>>,
 ) {
-    if !muzzle_followers.iter().any(|(_, follow)| follow.active) {
+    let has_followers = muzzle_followers.iter().any(|(_, follow)| follow.active);
+    let has_snap_tracers = spawn_tracers
+        .iter()
+        .any(|(_, flight, _)| flight.snap_local_muzzle.is_some());
+    if !has_followers && !has_snap_tracers {
         return;
     }
-    let live_muzzle = live_first_person_muzzle(anchors.as_deref()).or_else(|| {
-        let f = frame.as_deref().filter(|f| f.active)?;
+    let live_camera = frame.as_deref().filter(|f| f.active).and_then(|f| {
         f.output.render.iter().rev().find_map(|ev| match ev {
             etgold_cgame::CGameRenderEvent::CameraUpdate {
                 origin,
                 angles_deg,
                 third_person: false,
                 ..
-            } => Some(crate::vfx::routing::fallback_local_muzzle_pose(
-                *origin,
-                *angles_deg,
-            )),
+            } => Some((*origin, *angles_deg)),
             _ => None,
         })
     });
-    let Some((pos, dir)) = live_muzzle else {
-        return;
-    };
-    let next = muzzle_transform(pos, dir);
-    for (mut tf, follow) in &mut muzzle_followers {
-        if follow.active {
-            tf.set_if_neq(next);
+    if has_followers
+        && let Some((pos, dir)) = live_first_person_muzzle(anchors.as_deref()).or_else(|| {
+            live_camera.map(|(origin, angles)| {
+                crate::vfx::routing::fallback_local_muzzle_pose(origin, angles)
+            })
+        })
+    {
+        let next = muzzle_transform(pos, dir);
+        for (mut tf, follow) in &mut muzzle_followers {
+            if follow.active {
+                tf.set_if_neq(next);
+            }
+        }
+    }
+    if has_snap_tracers {
+        let gore = gore.map(|g| *g).unwrap_or_default();
+        let eye_bevy = live_camera.map(|(origin, _)| et_to_bevy_pos(origin));
+        for (mut tf, mut flight, mut pooled) in &mut spawn_tracers {
+            let Some((end, left_hand)) = flight.snap_local_muzzle.take() else {
+                continue;
+            };
+            if !pooled.active {
+                continue;
+            }
+            let live_muzzle = live_first_person_muzzle_for_hand(anchors.as_deref(), left_hand)
+                .or_else(|| {
+                    live_camera.map(|(origin, angles)| {
+                        crate::vfx::routing::fallback_local_muzzle_pose(origin, angles)
+                    })
+                });
+            let Some((muzzle, _)) = live_muzzle else {
+                continue;
+            };
+            let start = eye_bevy.map_or(muzzle, |eye| {
+                crate::vfx::routing::clamp_first_person_tracer_start(eye, muzzle, end)
+            });
+            if let Some((next_tf, velocity, flight_sec)) =
+                super::spawn::tracer_kinematics(start, end, gore)
+            {
+                tf.set_if_neq(next_tf);
+                flight.velocity = velocity;
+                pooled.remaining_sec = flight_sec;
+            }
         }
     }
 }

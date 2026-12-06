@@ -46,6 +46,28 @@ pub fn fallback_local_muzzle_pose(eye_et: glam::Vec3, view_angles_deg: glam::Vec
     )
 }
 
+/// Clamps an uncompressed first-person viewmodel muzzle (`fp_muzzle`, Bevy space) back along the
+/// projection-invariant `eye -> fp_muzzle` ray when a point-blank `impact` sits closer than the
+/// uncompressed barrel tip, preserving the exact screen-space barrel pixel without firing backward.
+#[must_use]
+pub fn clamp_first_person_tracer_start(eye: Vec3, fp_muzzle: Vec3, impact: Vec3) -> Vec3 {
+    let to_muzzle = fp_muzzle - eye;
+    let to_impact = impact - eye;
+    let aim = to_impact.normalize_or_zero();
+    if aim == Vec3::ZERO {
+        return fp_muzzle;
+    }
+    let muzzle_along = to_muzzle.dot(aim);
+    let impact_along = to_impact.dot(aim);
+    if muzzle_along > 1e-3 && impact_along <= muzzle_along + 4.0 {
+        let t = ((impact_along * 0.5) / muzzle_along)
+            .clamp(crate::render::viewmodel::VIEWMODEL_DEPTH_SCALE, 1.0);
+        eye + to_muzzle * t
+    } else {
+        fp_muzzle
+    }
+}
+
 /// Resolves the shooter entity for a fire / overheat event at `origin`: prefers the paired
 /// `EV_FIRE_WEAPON` audio event, falling back to matching `origin` against the local predicted
 /// player and interpolated entities so silent tools (`WP_PLIERS`, `WP_MEDIC_SYRINGE`) are still

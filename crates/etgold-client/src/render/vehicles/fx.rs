@@ -18,7 +18,6 @@ use crate::render::bsp_loader::MapVfsResource;
 use crate::render::coords::et_to_bevy_pos;
 use crate::render::material::ModelMaterialCache;
 use crate::render::models::{Q3ModelAssetCtx, Q3ModelAssetParams, tag_model_deform_entity};
-use crate::render::viewmodel::VIEWMODEL_DEPTH_SCALE;
 use crate::render::weapons::{
     MUZZLE_FLASH_TIME_MS, MuzzleAnchors, WeaponAssetCache, muzzle_flash_roll_deg,
 };
@@ -168,20 +167,7 @@ pub(super) fn resolve_top_mg_tracer_start(
     let Some(eye) = eye_bevy else {
         return fp_muzzle;
     };
-    let to_muzzle = fp_muzzle - eye;
-    let to_impact = impact_bevy - eye;
-    let aim = to_impact.normalize_or_zero();
-    if aim == Vec3::ZERO {
-        return fp_muzzle;
-    }
-    let muzzle_along = to_muzzle.dot(aim);
-    let impact_along = to_impact.dot(aim);
-    if muzzle_along > 1e-3 && impact_along <= muzzle_along + 4.0 {
-        let t = ((impact_along * 0.5) / muzzle_along).clamp(VIEWMODEL_DEPTH_SCALE, 1.0);
-        eye + to_muzzle * t
-    } else {
-        fp_muzzle
-    }
+    crate::vfx::routing::clamp_first_person_tracer_start(eye, fp_muzzle, impact_bevy)
 }
 
 /// Per-vehicle state of the last snapshot handled by [`vehicle_weapon_fx_system`].
@@ -599,6 +585,7 @@ pub fn vehicle_weapon_fx_system(
                 start: tracer_start,
                 end: impact_bevy,
                 color: Color::srgb(1.0, 0.9, 0.6),
+                local_muzzle_hand: own_first_person_mg.then_some(false),
             });
             let water_hit =
                 clip.and_then(|c| crate::vfx::routing::water_crossing(c, muzzle, impact));

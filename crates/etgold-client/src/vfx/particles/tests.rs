@@ -74,6 +74,7 @@ fn tracer_material_cache_reuses_handles_across_many_bullets() {
                 start: Vec3::new(0.0, 0.0, i as f32),
                 end: Vec3::new(0.0, 0.0, i as f32 + 500.0),
                 color: gold,
+                local_muzzle_hand: None,
             });
         }
         for i in 0..10 {
@@ -81,6 +82,7 @@ fn tracer_material_cache_reuses_handles_across_many_bullets() {
                 start: Vec3::new(10.0, 0.0, i as f32),
                 end: Vec3::new(10.0, 0.0, i as f32 + 500.0),
                 color: red,
+                local_muzzle_hand: None,
             });
         }
     }
@@ -445,6 +447,7 @@ fn shells_gibs_tracers_and_smoke_stay_within_fixed_caps() {
                 start: Vec3::new(0.0, 0.0, i as f32),
                 end: Vec3::new(0.0, 0.0, i as f32 + 900.0),
                 color: Color::WHITE,
+                local_muzzle_hand: None,
             });
         }
         for i in 0..(MAX_ACTIVE_SMOKE_PLUMES + 3) {
@@ -579,6 +582,7 @@ fn tick_tracers_skips_stationary_beams() {
             Transform::from_xyz(1.0, 2.0, 3.0),
             TracerFlight {
                 velocity: Vec3::ZERO,
+                snap_local_muzzle: None,
             },
         ))
         .id();
@@ -588,6 +592,7 @@ fn tick_tracers_skips_stationary_beams() {
             Transform::default(),
             TracerFlight {
                 velocity: Vec3::new(0.0, 0.0, 4500.0),
+                snap_local_muzzle: None,
             },
         ))
         .id();
@@ -1378,6 +1383,7 @@ fn pooled_tracers_and_shells_reuse_entities_in_place_and_clear_on_map_change() {
             start: Vec3::ZERO,
             end: Vec3::new(0.0, 0.0, 50.0),
             color: Color::WHITE,
+            local_muzzle_hand: None,
         });
         msgs.write(SpawnVfxEvent::ShellCasing {
             pos: Vec3::new(1.0, 2.0, 3.0),
@@ -1432,6 +1438,7 @@ fn pooled_tracers_and_shells_reuse_entities_in_place_and_clear_on_map_change() {
             start: Vec3::X * 10.0,
             end: Vec3::new(10.0, 0.0, 80.0),
             color: Color::srgb(1.0, 0.5, 0.2),
+            local_muzzle_hand: None,
         });
         msgs.write(SpawnVfxEvent::ShellCasing {
             pos: Vec3::new(20.0, 30.0, 40.0),
@@ -2222,4 +2229,74 @@ fn bullet_water_splash_and_underwater_explosion_spawn_plumes_bubbles_and_light()
         .collect();
     assert_eq!(lights.len(), 1);
     assert_eq!(lights[0].kind, CombatLightKind::Explosion);
+}
+
+#[test]
+fn pooled_first_person_tracer_starts_at_live_muzzle_without_spawn_frame_jump() {
+    let mut app = setup_vfx_test_app(VfxQuality::Enhanced, GoreSettings::default());
+    app.init_resource::<Time>()
+        .init_resource::<crate::render::weapons::MuzzleAnchors>()
+        .add_systems(Update, tick_tracers.before(handle_spawn_vfx_events))
+        .add_systems(PostUpdate, sync_local_muzzle_vfx_system);
+    app.update();
+
+    // Populate and expire one pooled slot so the next shot exercises in-place pool reuse.
+    app.world_mut()
+        .resource_mut::<Messages<SpawnVfxEvent>>()
+        .write(SpawnVfxEvent::Tracer {
+            start: Vec3::ZERO,
+            end: Vec3::new(0.0, 0.0, -500.0),
+            color: Color::WHITE,
+            local_muzzle_hand: None,
+        });
+    app.update();
+    app.world_mut()
+        .resource_mut::<Time>()
+        .advance_by(std::time::Duration::from_secs(2));
+    app.update();
+
+    // Re-arm the pooled slot for a local first-person shot with a 16 ms frame delta and a
+    // PostUpdate muzzle anchor that moved relative to the stale `start`.
+    let live_muzzle = Vec3::new(5.0, -5.0, -24.0);
+    let end = Vec3::new(0.0, 0.0, -800.0);
+    app.world_mut()
+        .resource_mut::<crate::render::weapons::MuzzleAnchors>()
+        .first_person = Some((0, live_muzzle, Vec3::NEG_Z));
+    app.world_mut()
+        .resource_mut::<Messages<SpawnVfxEvent>>()
+        .write(SpawnVfxEvent::Tracer {
+            start: Vec3::new(0.0, 0.0, -14.0),
+            end,
+            color: Color::WHITE,
+            local_muzzle_hand: Some(false),
+        });
+    app.world_mut()
+        .resource_mut::<Time>()
+        .advance_by(std::time::Duration::from_millis(16));
+    app.update();
+
+    let mut q = app.world_mut().query::<(&Transform, &TracerFlight)>();
+    let (tf, flight) = q.single(app.world()).expect("one reused pooled tracer");
+    assert!(
+        flight.snap_local_muzzle.is_none(),
+        "PostUpdate snap must be one-shot"
+    );
+    let dir = (end - live_muzzle).normalize();
+    let tail = tf.translation - dir * (tf.scale.z * 0.5);
+    assert!(
+        (tail - live_muzzle).length() < 1e-3,
+        "re-armed tracer must start at live muzzle on spawn frame: tail={tail}, want={live_muzzle}"
+    );
+
+    // On the following frame, the tracer advances downrange instead of staying pinned to the gun.
+    app.world_mut()
+        .resource_mut::<Time>()
+        .advance_by(std::time::Duration::from_millis(16));
+    app.update();
+    let (tf_next, _) = q.single(app.world()).expect("active tracer");
+    let tail_next = tf_next.translation - dir * (tf_next.scale.z * 0.5);
+    assert!(
+        (tail_next - live_muzzle).dot(dir) > 50.0,
+        "tracer must fly downrange on frames after its spawn frame"
+    );
 }

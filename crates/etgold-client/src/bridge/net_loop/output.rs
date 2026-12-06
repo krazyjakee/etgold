@@ -199,6 +199,7 @@ pub fn route_cgame_output_system(
             first_person: !third_person,
             prev_camera: *prev_local_camera,
             server_cursor_hint: ps.server_cursor_hint,
+            e_flags: ps.e_flags,
         },
     };
     let routed = crate::vfx::routing::route_cgame_vfx(out, &route_ctx, &mut rng);

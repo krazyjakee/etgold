@@ -432,7 +432,10 @@ impl Plugin for EtVfxPlugin {
                         .before(smoke::tick_smoke_plumes),
                     arty_flight::update_arty_flights_system
                         .before(entity_fx::sync_entity_fx_system),
-                    particles::tick_tracers,
+                    // Tick existing tracers before spawning/re-arming new ones so pooled tracers
+                    // render their first frame starting at the muzzle instead of advancing
+                    // `cg_tracerSpeed * dt` downrange before ever being drawn.
+                    particles::tick_tracers.before(particles::handle_spawn_vfx_events),
                     particles::tick_ephemeral_vfx,
                     fragments::tick_fragment_fade_system.after(particles::tick_ephemeral_vfx),
                     particles::tick_shell_casings,

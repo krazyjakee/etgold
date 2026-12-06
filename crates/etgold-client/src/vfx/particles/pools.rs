@@ -562,6 +562,7 @@ pub(super) struct TracerShot {
     pub(super) transform: Transform,
     pub(super) velocity: Vec3,
     pub(super) flight_sec: f32,
+    pub(super) snap_local_muzzle: Option<(Vec3, bool)>,
 }
 
 impl TracerShot {
@@ -569,6 +570,7 @@ impl TracerShot {
         (
             TracerFlight {
                 velocity: self.velocity,
+                snap_local_muzzle: self.snap_local_muzzle,
             },
             PooledTracer {
                 remaining_sec: self.flight_sec,
