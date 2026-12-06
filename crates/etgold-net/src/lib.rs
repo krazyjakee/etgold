@@ -9,6 +9,7 @@ pub mod address;
 pub mod agent;
 pub mod auth;
 pub mod browser;
+pub mod bytedirs;
 pub mod client;
 pub mod clock;
 pub mod cvars;
@@ -47,6 +48,7 @@ pub use browser::{
     BrowserConfig, BrowserEvent, BrowserServer, BrowserService, Datagram, MASTER_SERVER_NAME,
     PORT_MASTER, PingState, ServerBrowser, ServerSource, register_browser_cvars, resolve_master,
 };
+pub use bytedirs::{BYTEDIRS, byte_to_dir, dir_to_byte};
 pub use client::{
     ClientEvent, ConnectionState, DEFAULT_ACTIVE_TIMEOUT, DEFAULT_RETRANSMIT_INTERVAL,
     DEFAULT_TIMEOUT, INTERRUPTED_CMD_LAG_MS, INTERRUPTED_PROBE_INTERVAL,
@@ -106,18 +108,19 @@ pub use pacing::{
     create_new_usercmds_with_interval, is_lan_address, ready_to_send_packet, send_packet_if_ready,
 };
 pub use protocol::{
-    ANIM_BITS, CLASSIC_MAX_CLIENTS, CMD_BACKUP, CMD_MASK, CS_PLAYERS, CS_PLAYERS_EXT, ClcOp,
-    ClientBitset, ENTITY_STATE_FIELDS, ENTITYNUM_NONE, EntityState, FLOAT_INT_BIAS, FLOAT_INT_BITS,
-    GENTITYNUM_BITS, MAX_CLIENT_BITSET_BYTES, MAX_CONFIGSTRINGS, MAX_GENTITIES, MAX_HOLDABLE,
-    MAX_MAP_AREA_BYTES, MAX_PACKET_USERCMDS, MAX_PERSISTANT, MAX_POWERUPS, MAX_PS_EVENTS,
-    MAX_RELIABLE_COMMANDS, MAX_STATS, MAX_WEAPONS, NATIVE_ENTITY_STATE_FIELDS,
-    NATIVE_ENTITYNUM_NONE, NATIVE_GENTITYNUM_BITS, NATIVE_MAX_CLIENTS, NATIVE_MAX_GENTITIES,
-    NATIVE_PLAYER_STATE_FIELDS, NetFieldSpec, PACKET_BACKUP, PACKET_MASK, PLAYER_STATE_FIELDS,
-    POSITION_COARSE_STEP, POSITION_FULL_DISTANCE_SQ, POSITION_MEDIUM_DISTANCE_SQ,
-    POSITION_MEDIUM_STEP, PROTOCOL_VERSION, PlayerState, PositionPrecision, ProtocolProfile, SvcOp,
-    Trajectory, TrajectoryType, UserCmd, buttons, player_configstring_index, quantize_position,
-    read_delta_entity, read_delta_playerstate, read_delta_usercmd_key, select_position_precision,
-    write_delta_entity, write_delta_playerstate, write_delta_usercmd_key,
+    ANIM_BITS, CABINET_INFINITE_STOCK, CLASSIC_MAX_CLIENTS, CMD_BACKUP, CMD_MASK, CS_PLAYERS,
+    CS_PLAYERS_EXT, ClcOp, ClientBitset, ENTITY_STATE_FIELDS, ENTITYNUM_NONE, EntityState,
+    FLOAT_INT_BIAS, FLOAT_INT_BITS, GENTITYNUM_BITS, MAX_CLIENT_BITSET_BYTES, MAX_CONFIGSTRINGS,
+    MAX_GENTITIES, MAX_HOLDABLE, MAX_MAP_AREA_BYTES, MAX_PACKET_USERCMDS, MAX_PERSISTANT,
+    MAX_POWERUPS, MAX_PS_EVENTS, MAX_RELIABLE_COMMANDS, MAX_STATS, MAX_WEAPONS,
+    NATIVE_CABINET_STATIC_STAND_DENSITY, NATIVE_ENTITY_STATE_FIELDS, NATIVE_ENTITYNUM_NONE,
+    NATIVE_GENTITYNUM_BITS, NATIVE_MAX_CLIENTS, NATIVE_MAX_GENTITIES, NATIVE_PLAYER_STATE_FIELDS,
+    NetFieldSpec, PACKET_BACKUP, PACKET_MASK, PLAYER_STATE_FIELDS, POSITION_COARSE_STEP,
+    POSITION_FULL_DISTANCE_SQ, POSITION_MEDIUM_DISTANCE_SQ, POSITION_MEDIUM_STEP, PROTOCOL_VERSION,
+    PlayerState, PositionPrecision, ProtocolProfile, SvcOp, Trajectory, TrajectoryType, UserCmd,
+    buttons, player_configstring_index, quantize_position, read_delta_entity,
+    read_delta_playerstate, read_delta_usercmd_key, select_position_precision, write_delta_entity,
+    write_delta_playerstate, write_delta_usercmd_key,
 };
 pub use server_cmd::{
     ERR_BCS_OVERFLOW, ERR_CS_RANGE, ERR_RELIABLE_CYCLED_OUT, ServerCommandAction,
@@ -163,7 +166,8 @@ pub use territory::{
     NATIVE_FIRETEAM_NAMES_ALLIES, NATIVE_FIRETEAM_NAMES_AXIS, REGION_FLAG_ATTACKABLE_ALLIES,
     REGION_FLAG_ATTACKABLE_AXIS, REGION_FLAG_CONTESTED, REGION_FLAG_CUT_OFF,
     REGION_FLAG_FORWARD_SPAWN, REGION_FLAG_HQ_ALLIES, REGION_FLAG_HQ_AXIS, REGION_FLAG_RALLY_POINT,
-    TERRITORY_WIRE_VERSION, TerritoryMode, is_territory_configstring,
+    TERRITORY_FORWARD_SPAWN_ID_BASE, TERRITORY_RALLY_SPAWN_ID_BASE, TERRITORY_WIRE_VERSION,
+    TerritoryMode, is_territory_configstring,
 };
 pub use transport::{
     DEFAULT_RECV_BUFFER_SIZE, DEFAULT_SEND_BUFFER_SIZE, MAX_BATCH_SIZE, SERVER_RECV_BUFFER_SIZE,

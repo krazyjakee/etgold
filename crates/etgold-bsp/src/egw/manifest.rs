@@ -3,12 +3,7 @@ use std::collections::BTreeMap;
 use etgold_vfs::Vfs;
 use serde::{Deserialize, Serialize};
 
-use super::validation::{
-    Field, Indexed, SubIndexed, validate_bounds2, validate_bounds3, validate_brush,
-    validate_grass_layer, validate_instance, validate_material, validate_portal_area,
-    validate_probe_volume, validate_sun, validate_tile, validate_vec3_bound, validate_vec3_finite,
-    validate_vfs_path,
-};
+use super::validation::validate_grass_layer;
 
 /// Supported ETGold World (`.egw`) manifest schema version.
 pub const EGW_FORMAT_VERSION: u32 = 1;
@@ -55,15 +50,6 @@ pub const MAX_EGW_TERRITORIES: usize = 128;
 
 /// Maximum number of irradiance probe cells in an [`EgwProbeVolume`].
 pub const MAX_EGW_PROBE_CELLS: usize = 65_536;
-
-/// Maximum number of territory graph edges accepted per manifest.
-const MAX_EGW_TERRITORY_LINKS: usize = MAX_EGW_TERRITORIES * 8;
-
-/// Maximum number of interior lightmap paths accepted per manifest.
-const MAX_EGW_INTERIOR_LIGHTMAPS: usize = 2048;
-
-/// Maximum number of material references accepted per manifest.
-const MAX_EGW_MATERIALS: usize = 8192;
 
 /// Maximum number of procedural GPU grass layers accepted per `.egw` manifest.
 pub const MAX_EGW_GRASS_LAYERS: usize = 32;
@@ -811,176 +797,6 @@ impl EgwManifest {
                     .unwrap_or(0.0)
             }
         })
-    }
-
-    /// Validate all structural, numeric, cap, and path safety invariants on this manifest.
-    pub fn validate(&self) -> Result<(), EgwError> {
-        if self.version != EGW_FORMAT_VERSION {
-            return Err(EgwError::UnsupportedVersion);
-        }
-
-        if self.name.trim().is_empty() {
-            return Err(EgwError::Parse(
-                "manifest name must not be empty".to_owned(),
-            ));
-        }
-
-        validate_bounds3("world", self.world_mins, self.world_maxs)?;
-        validate_sun(&self.sun)?;
-
-        if let Some(pv) = &self.probe_volume {
-            validate_probe_volume(pv)?;
-        }
-
-        if let Some(cm) = &self.command_map {
-            validate_vfs_path("command_map.image_path", &cm.image_path)?;
-            validate_bounds2("command_map", cm.world_mins_xy, cm.world_maxs_xy)?;
-        }
-
-        if let Some(navmesh) = &self.navmesh_path {
-            validate_vfs_path("navmesh_path", navmesh)?;
-        }
-        if let Some(grass_mask) = &self.grass_mask_path {
-            validate_vfs_path("grass_mask_path", grass_mask)?;
-        }
-
-        if self.tiles.len() > MAX_EGW_TILES {
-            return Err(EgwError::LimitExceeded(format!(
-                "tile count {} exceeds MAX_EGW_TILES ({MAX_EGW_TILES})",
-                self.tiles.len()
-            )));
-        }
-        for (idx, tile) in self.tiles.iter().enumerate() {
-            validate_tile(idx, tile)?;
-        }
-
-        if self.instances.len() > MAX_EGW_INSTANCES {
-            return Err(EgwError::LimitExceeded(format!(
-                "instance count {} exceeds MAX_EGW_INSTANCES ({MAX_EGW_INSTANCES})",
-                self.instances.len()
-            )));
-        }
-        for (idx, inst) in self.instances.iter().enumerate() {
-            validate_instance(idx, inst)?;
-        }
-
-        if self.collision_brushes.len() > MAX_EGW_BRUSHES {
-            return Err(EgwError::LimitExceeded(format!(
-                "collision_brushes count {} exceeds MAX_EGW_BRUSHES ({MAX_EGW_BRUSHES})",
-                self.collision_brushes.len()
-            )));
-        }
-        let mut total_brushes = self.collision_brushes.len();
-        for (idx, brush) in self.collision_brushes.iter().enumerate() {
-            validate_brush(Indexed("collision_brushes", idx), brush)?;
-        }
-
-        if self.inline_models.len() > MAX_EGW_INLINE_MODELS {
-            return Err(EgwError::LimitExceeded(format!(
-                "inline_models count {} exceeds MAX_EGW_INLINE_MODELS ({MAX_EGW_INLINE_MODELS})",
-                self.inline_models.len()
-            )));
-        }
-        for (idx, model) in self.inline_models.iter().enumerate() {
-            let inline = Indexed("inline_models", idx);
-            validate_bounds3(inline, model.mins, model.maxs)?;
-            total_brushes = total_brushes
-                .checked_add(model.brushes.len())
-                .ok_or_else(|| EgwError::LimitExceeded("total brush count overflow".to_owned()))?;
-            if total_brushes > MAX_EGW_BRUSHES {
-                return Err(EgwError::LimitExceeded(format!(
-                    "total brush count {total_brushes} exceeds MAX_EGW_BRUSHES ({MAX_EGW_BRUSHES})"
-                )));
-            }
-            for (b_idx, brush) in model.brushes.iter().enumerate() {
-                validate_brush(SubIndexed(inline, "brushes", b_idx), brush)?;
-            }
-        }
-
-        if self.portal_areas.len() > MAX_EGW_PORTAL_AREAS {
-            return Err(EgwError::LimitExceeded(format!(
-                "portal_areas count {} exceeds MAX_EGW_PORTAL_AREAS ({MAX_EGW_PORTAL_AREAS})",
-                self.portal_areas.len()
-            )));
-        }
-        for (idx, area) in self.portal_areas.iter().enumerate() {
-            validate_portal_area(idx, area)?;
-        }
-
-        if self.bsp_prefabs.len() > MAX_EGW_PREFABS {
-            return Err(EgwError::LimitExceeded(format!(
-                "bsp_prefabs count {} exceeds MAX_EGW_PREFABS ({MAX_EGW_PREFABS})",
-                self.bsp_prefabs.len()
-            )));
-        }
-        for (idx, prefab) in self.bsp_prefabs.iter().enumerate() {
-            let base = Indexed("bsp_prefabs", idx);
-            validate_vfs_path(Field(base, "bsp_path"), &prefab.bsp_path)?;
-            validate_vec3_bound(Field(base, "origin"), prefab.origin)?;
-            validate_vec3_finite(Field(base, "angles_deg"), prefab.angles_deg)?;
-        }
-
-        if self.territories.len() > MAX_EGW_TERRITORIES {
-            return Err(EgwError::LimitExceeded(format!(
-                "territories count {} exceeds MAX_EGW_TERRITORIES ({MAX_EGW_TERRITORIES})",
-                self.territories.len()
-            )));
-        }
-        for (idx, territory) in self.territories.iter().enumerate() {
-            if territory.id.trim().is_empty() || territory.name.trim().is_empty() {
-                return Err(EgwError::Parse(format!(
-                    "territories[{idx}] id and name must not be empty"
-                )));
-            }
-            let label = Indexed("territories", idx);
-            validate_bounds3(label, territory.mins, territory.maxs)?;
-        }
-
-        if self.territory_links.len() > MAX_EGW_TERRITORY_LINKS {
-            return Err(EgwError::LimitExceeded(format!(
-                "territory_links count {} exceeds limit ({MAX_EGW_TERRITORY_LINKS})",
-                self.territory_links.len()
-            )));
-        }
-        for (idx, (a, b)) in self.territory_links.iter().enumerate() {
-            if a.trim().is_empty() || b.trim().is_empty() {
-                return Err(EgwError::Parse(format!(
-                    "territory_links[{idx}] endpoints must not be empty"
-                )));
-            }
-        }
-
-        if self.interior_lightmaps.len() > MAX_EGW_INTERIOR_LIGHTMAPS {
-            return Err(EgwError::LimitExceeded(format!(
-                "interior_lightmaps count {} exceeds limit ({MAX_EGW_INTERIOR_LIGHTMAPS})",
-                self.interior_lightmaps.len()
-            )));
-        }
-        for (idx, lm) in self.interior_lightmaps.iter().enumerate() {
-            validate_vfs_path(Indexed("interior_lightmaps", idx), lm)?;
-        }
-
-        if self.materials.len() > MAX_EGW_MATERIALS {
-            return Err(EgwError::LimitExceeded(format!(
-                "materials count {} exceeds limit ({MAX_EGW_MATERIALS})",
-                self.materials.len()
-            )));
-        }
-        for (idx, mat) in self.materials.iter().enumerate() {
-            validate_material(idx, mat)?;
-        }
-
-        if self.grass_layers.len() > MAX_EGW_GRASS_LAYERS {
-            return Err(EgwError::LimitExceeded(format!(
-                "grass_layers count {} exceeds limit ({MAX_EGW_GRASS_LAYERS})",
-                self.grass_layers.len()
-            )));
-        }
-        for (idx, layer) in self.grass_layers.iter().enumerate() {
-            validate_grass_layer(idx, layer)?;
-        }
-
-        Ok(())
     }
 }
 

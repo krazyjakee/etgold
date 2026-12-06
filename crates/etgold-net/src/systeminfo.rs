@@ -23,7 +23,7 @@ pub const CS_SYSTEMINFO: u16 = 1;
 pub const CS_SVCVAR: u16 = 41;
 /// Engine cvars a server may set even though they are not `SYSTEMINFO` cvars.
 pub const SERVER_SETTABLE_CVARS: [&str; 3] = ["g_synchronousClients", "pmove_fixed", "pmove_msec"];
-/// `DEFAULT_SV_FPS`.
+/// Default server tick rate (`sv_fps`, 20 Hz).
 pub const DEFAULT_SV_FPS: i32 = 20;
 
 /// `etVersion` userinfo value. Servers parse it with `Com_ParseUA`, so it must start with the
@@ -37,10 +37,9 @@ pub const ETGOLD_USERINFO_KEY: &str = "etgold";
 /// (`"native"` -> [`ProtocolProfile::EtGoldNative`], `"classic"` -> [`ProtocolProfile::EtLegacy`]).
 pub const ETGOLD_PROFILE_KEY: &str = "etgold_profile";
 /// `CS_SYSTEMINFO` key for the server-enforced minimum view / gameplay-occluder distance in Quake
-/// units (plan §6.2 fairness rule, #54).
+/// units.
 pub const SV_MIN_VIEW_DIST_KEY: &str = "sv_minViewDist";
-/// `CS_SYSTEMINFO` key for the server-enforced maximum fog visibility distance in Quake units
-/// (plan §6.2 fairness rule, #54).
+/// `CS_SYSTEMINFO` key for the server-enforced maximum fog visibility distance in Quake units.
 pub const SV_FOG_DIST_KEY: &str = "sv_fogDist";
 /// `CS_SYSTEMINFO` key carrying the space-separated list of discoverable maps (`.egw` and `.bsp`)
 /// hosted by an ETGold server so clients can list and vote for maps they have not downloaded yet.
@@ -430,7 +429,7 @@ pub fn parse_systeminfo_maps(sys: &InfoString) -> Vec<String> {
 }
 
 /// Server-enforced visibility and fog fairness bounds parsed from `CS_SYSTEMINFO`
-/// ([`SV_MIN_VIEW_DIST_KEY`] / [`SV_FOG_DIST_KEY`]; plan §6.2, #54).
+/// ([`SV_MIN_VIEW_DIST_KEY`] / [`SV_FOG_DIST_KEY`]).
 ///
 /// - `min_view_dist`: minimum distance (Quake units) at which gameplay occluders and players must
 ///   remain visible on every hardware tier so `Low` settings never reveal more or cull players
@@ -489,15 +488,15 @@ pub fn parse_systeminfo_view_limits(sys: &InfoString) -> ServerViewLimits {
     }
 }
 
-/// Client flag bits in `cg_uinfo` (`CGF_*`, `bg_public.h`).
+/// Client flag bit in `cg_uinfo` (`bg_public.h`): automatic weapon reload.
 pub const CGF_AUTORELOAD: i32 = 0x01;
-/// `CGF_STATSDUMP`.
+/// Client flag bit in `cg_uinfo`: dump end-of-round stats.
 pub const CGF_STATSDUMP: i32 = 0x02;
-/// `CGF_AUTOACTIVATE`.
+/// Client flag bit in `cg_uinfo`: automatically pick up items.
 pub const CGF_AUTOACTIVATE: i32 = 0x04;
-/// `CGF_PREDICTITEMS`.
+/// Client flag bit in `cg_uinfo`: client-side item pickup prediction.
 pub const CGF_PREDICTITEMS: i32 = 0x08;
-/// `CGF_ACTIVATELEAN`.
+/// Client flag bit in `cg_uinfo`: lean while holding `+activate`.
 pub const CGF_ACTIVATELEAN: i32 = 0x10;
 /// `cg_autoAction` bit: dump stats at intermission (`AA_STATSDUMP`).
 pub const AA_STATSDUMP: i32 = 0x04;
@@ -521,7 +520,7 @@ pub struct SystemInfoChange {
     pub pmove_msec: Option<i32>,
     /// `g_synchronousClients` sent by the server.
     pub synchronous_clients: Option<bool>,
-    /// Server-enforced visibility and fog bounds (`sv_minViewDist`, `sv_fogDist`, #54).
+    /// Server-enforced visibility and fog bounds (`sv_minViewDist`, `sv_fogDist`).
     pub view_limits: ServerViewLimits,
     /// Cvars written.
     pub applied: Vec<String>,

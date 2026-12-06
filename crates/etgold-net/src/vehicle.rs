@@ -1,4 +1,4 @@
-//! `EtGoldNative` vehicle entity and seat-binding wire encoding (issue #58 / plan §7b.3).
+//! `EtGoldNative` vehicle entity and seat-binding wire encoding.
 //!
 //! Encodes Native-only drivable vehicles into standard [`EntityState`] fields and seated player
 //! bindings into [`PlayerState`] / [`EntityState`] without altering a single bit of the Classic
@@ -66,7 +66,7 @@ pub const VEHICLE_FLAG_MG_OVERHEATED: u32 = 1 << 17;
 pub const VEHICLE_FLAG_CANNON_FIRING: u32 = 1 << 18;
 /// Packed `dmg_flags` bit: top-mounted MG fired this snapshot window (muzzle flash cue).
 pub const VEHICLE_FLAG_MG_FIRING: u32 = 1 << 19;
-/// Packed `dmg_flags` bit: the horn is sounding (#180). The server holds it up for a short
+/// Packed `dmg_flags` bit: the horn is sounding. The server holds it up for a short
 /// window after each blast (longer than one snapshot) and clients play the vehicle definition's
 /// horn positionally on its rising edge, so a dropped snapshot can't swallow a blast.
 pub const VEHICLE_FLAG_HORN: u32 = 1 << 20;

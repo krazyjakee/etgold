@@ -160,7 +160,6 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
     };
     let mut client = NetClient::new(SocketAddr::from(([127, 0, 0, 1], 0)), cfg).unwrap();
 
-    // 1. Client starts handshake -> getchallenge.
     client.connect(server_addr).unwrap();
     assert_eq!(client.state(), ConnectionState::Challenging);
 
@@ -171,7 +170,6 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
         .expect("server should receive getchallenge");
     assert_eq!(&sbuf[..n], b"\xff\xff\xff\xffgetchallenge");
 
-    // 2. Server replies with challengeResponse.
     let challenge = 0x1A2B_3C4D_i32;
     server_sock
         .send_to(
@@ -194,7 +192,6 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
     assert!(events.contains(&ClientEvent::ChallengeReceived(received)));
     assert!(client.only_visible_clients());
 
-    // 3. Server receives Huffman-compressed connect packet and replies connectResponse.
     let (n, _) = server_sock
         .recv_with_timeout(&mut sbuf, Duration::from_secs(1))
         .unwrap()
@@ -221,7 +218,6 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
     });
     assert_eq!(client.state(), ConnectionState::Connected);
 
-    // 4. Server receives initial client Netchan packet.
     let mut sv_netchan = Netchan::new(NetSource::Server, 0);
     let (n, _) = server_sock
         .recv_with_timeout(&mut sbuf, Duration::from_secs(1))
@@ -230,7 +226,6 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
     let pkt = sv_netchan.process(&sbuf[..n]).unwrap().unwrap();
     assert_eq!(pkt.sequence, 1);
 
-    // 5. Server sends a >16 KiB fragmented, XOR-scrambled svc_gamestate.
     let server_id = 777;
     let checksum_feed = 0x55AA_3311_i32;
     let mut configstrings = BTreeMap::new();
@@ -307,11 +302,9 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
         })
         .expect("gamestate event expected");
     assert_eq!(received_gs.baselines.get(&5), Some(&baseline_ent));
-    // Every one of the 272 configstrings survived the >16 KiB fragmented reassembly.
     assert_eq!(received_gs.configstrings.len(), 272);
     assert_eq!(*received_gs, gs);
 
-    // 6. Server receives client's auto-sent `cp 777` reliable command packet and descrambles it!
     let (n, _) = server_sock
         .recv_with_timeout(&mut sbuf, Duration::from_secs(1))
         .unwrap()
@@ -331,8 +324,6 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
     assert_eq!(client_cmd_str, format!("cp {server_id} @ {checksum_feed}"));
     assert_eq!(cr.read_byte().unwrap(), ClcOp::Eof as u8);
 
-    // 7. Server sends svc_serverCommand + initial uncompressed svc_snapshot (seq 2) acknowledging
-    //    client command 1 ("cp 777")!
     let mut ps1_stats = [0i16; etgold_net::MAX_STATS];
     ps1_stats[0] = 100; // health
     let mut ps1_clip = [0i16; etgold_net::MAX_WEAPONS];
@@ -391,7 +382,7 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
     s1_writer.write_byte(SvcOp::Eof as u8).unwrap();
     let mut s1_payload = s1_writer.into_bytes();
     assert!(s1_payload.len() > CL_DECODE_START);
-    // Server XORs using client_commands[1] = "cp 777"!
+    // Server XORs using client_commands[1] = "cp 777".
     netchan_decode(
         &mut s1_payload,
         challenge,
@@ -425,7 +416,6 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
     assert_eq!(got_snap1.player_state, ps1);
     assert_eq!(got_snap1.entities, vec![ent5_snap1, ent12_snap1]);
 
-    // 8. Server sends delta snapshot (seq 3) updating ent 5, removing ent 12, adding ent 20!
     let mut ps2 = ps1.clone();
     ps2.command_time = 1100;
     ps2.origin = Vec3::new(96.0, 128.0, 24.0);
@@ -496,7 +486,6 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
     assert_eq!(got_snap2.player_state, ps2);
     assert_eq!(got_snap2.entities, vec![ent5_snap1, ent20]);
 
-    // 9. Client pushes two UserCmds and sends clc_move; server descrambles and decodes both!
     let mut cmd1 = UserCmd {
         server_time: 1108,
         buttons: buttons::BUTTON_SPRINT,
@@ -536,7 +525,7 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
         .unwrap()
         .expect("server should receive clc_move packet");
     let mut mv_pkt = sv_netchan.process(&sbuf[..n]).unwrap().unwrap();
-    // Client XORs with server_commands[2] = server_cmd_2!
+    // Client XORs with server_commands[2] = server_cmd_2.
     netchan_encode(
         &mut mv_pkt.payload,
         challenge,
@@ -559,7 +548,6 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
     assert_eq!(dec2, cmd2);
     assert_eq!(mr.read_byte().unwrap(), ClcOp::Eof as u8);
 
-    // 10. Server sends svc_download blocks -> fed into etgold_vfs::UdpDownloadSession.
     let tmp_home = std::env::temp_dir().join(format!("etgold-net-dl-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_home);
     let mut dl_session =

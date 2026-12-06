@@ -2,10 +2,164 @@
 
 use glam::Vec3;
 
-use super::{ClipBrush, ClipLeaf, ClipMap, ClipPlane, TraceCheckCounts, TraceResult, TraceWork};
+use super::{
+    ClipBrush, ClipLeaf, ClipPlane, IbspClipData, TraceCheckCounts, TraceResult, TraceWork,
+};
 use crate::contents::SURFACE_CLIP_EPSILON;
 
-impl ClipMap {
+/// Shared id Tech 3 `CM_TestBoxInBrush` over any convex brush's plane iterator.
+///
+/// If `sides` yields `None` (an out-of-range plane index in a malformed BSP), returns early
+/// without modifying `trace`.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn test_box_in_brush_planes<'a>(
+    brush_mins: Vec3,
+    brush_maxs: Vec3,
+    brush_contents: u32,
+    bounds_mins: Vec3,
+    bounds_maxs: Vec3,
+    clip_plane: impl Fn(&ClipPlane) -> (f32, Vec3, Vec3),
+    sides: impl ExactSizeIterator<Item = Option<&'a ClipPlane>>,
+    trace: &mut TraceResult,
+) {
+    if sides.len() == 0 {
+        return;
+    }
+    if bounds_maxs.x < brush_mins.x
+        || bounds_mins.x > brush_maxs.x
+        || bounds_maxs.y < brush_mins.y
+        || bounds_mins.y > brush_maxs.y
+        || bounds_maxs.z < brush_mins.z
+        || bounds_mins.z > brush_maxs.z
+    {
+        return;
+    }
+
+    for side_plane in sides {
+        let Some(plane) = side_plane else {
+            return;
+        };
+        // Box: expand by the corner offset; capsule: expand by the radius and test the
+        // capsule end closest to the plane (`CM_TestBoxInBrush` sphere branch).
+        let (dist, startp, _) = clip_plane(plane);
+        let d1 = startp.dot(plane.normal) - dist;
+        if d1 > 0.0 {
+            return;
+        }
+    }
+
+    trace.start_solid = true;
+    trace.all_solid = true;
+    trace.fraction = 0.0;
+    trace.contents = brush_contents;
+}
+
+/// Shared id Tech 3 `CM_TraceThroughBrush` over any convex brush's `(plane, surface_flags)`
+/// iterator.
+///
+/// If `sides` yields `None` (an out-of-range plane index in a malformed BSP), returns early
+/// without modifying `trace`.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn trace_through_brush_planes<'a>(
+    brush_mins: Vec3,
+    brush_maxs: Vec3,
+    brush_contents: u32,
+    bounds_mins: Vec3,
+    bounds_maxs: Vec3,
+    clip_plane_fn: impl Fn(&ClipPlane) -> (f32, Vec3, Vec3),
+    sides: impl ExactSizeIterator<Item = Option<(&'a ClipPlane, u32)>>,
+    trace: &mut TraceResult,
+) {
+    if sides.len() == 0 {
+        return;
+    }
+    if bounds_maxs.x < brush_mins.x
+        || bounds_mins.x > brush_maxs.x
+        || bounds_maxs.y < brush_mins.y
+        || bounds_mins.y > brush_maxs.y
+        || bounds_maxs.z < brush_mins.z
+        || bounds_mins.z > brush_maxs.z
+    {
+        return;
+    }
+
+    let mut enter_frac = -1.0_f32;
+    let mut leave_frac = 1.0_f32;
+    let mut clip_plane: Option<ClipPlane> = None;
+    let mut hit_surface_flags = 0_u32;
+    let mut getout = false;
+    let mut startout = false;
+
+    for side in sides {
+        let Some((plane, surface_flags)) = side else {
+            return;
+        };
+
+        // Expand brush plane outward by the box's half-extents along this normal, or by the
+        // capsule radius with the closest capsule end (`CM_TraceThroughBrush` sphere branch).
+        let (dist, startp, endp) = clip_plane_fn(plane);
+        let d1 = startp.dot(plane.normal) - dist;
+        let d2 = endp.dot(plane.normal) - dist;
+
+        if d2 > 0.0 {
+            getout = true;
+        }
+        if d1 > 0.0 {
+            startout = true;
+        }
+
+        // Completely in front of face -> no intersection with the entire brush.
+        if d1 > 0.0 && (d2 >= SURFACE_CLIP_EPSILON || d2 >= d1) {
+            return;
+        }
+
+        // Completely behind plane -> doesn't clip this trace.
+        if d1 <= 0.0 && d2 <= 0.0 {
+            continue;
+        }
+
+        if d1 > d2 {
+            // Entering brush.
+            let f = ((d1 - SURFACE_CLIP_EPSILON) / (d1 - d2)).max(0.0);
+            if f > enter_frac {
+                enter_frac = f;
+                clip_plane = Some(*plane);
+                hit_surface_flags = surface_flags;
+            }
+        } else {
+            // Leaving brush.
+            let f = ((d1 + SURFACE_CLIP_EPSILON) / (d1 - d2)).min(1.0);
+            if f < leave_frac {
+                leave_frac = f;
+            }
+        }
+    }
+
+    // ET `CM_TraceThroughBrush` reports no contents for a sweep that starts inside a brush
+    // (only an entering hit or a position test does); an earlier hit's contents survive.
+    if !startout {
+        trace.start_solid = true;
+        if !getout {
+            trace.all_solid = true;
+            trace.fraction = 0.0;
+        }
+        return;
+    }
+
+    if enter_frac < leave_frac && enter_frac > -1.0 && enter_frac < trace.fraction {
+        trace.fraction = enter_frac.max(0.0);
+        if let Some(plane) = clip_plane {
+            trace.plane_normal = plane.normal;
+            trace.plane_dist = plane.dist;
+        }
+        trace.surface_flags = hit_surface_flags;
+        trace.contents = brush_contents;
+    }
+}
+
+impl IbspClipData {
     pub(super) fn find_leaf(&self, point: Vec3) -> Option<usize> {
         if self.nodes.is_empty() || self.leaves.is_empty() {
             return None;
@@ -420,125 +574,34 @@ impl ClipMap {
     }
 
     fn test_box_in_brush(&self, brush: &ClipBrush, tw: &TraceWork, trace: &mut TraceResult) {
-        if brush.num_sides == 0 {
-            return;
-        }
-        if tw.bounds_maxs.x < brush.mins.x
-            || tw.bounds_mins.x > brush.maxs.x
-            || tw.bounds_maxs.y < brush.mins.y
-            || tw.bounds_mins.y > brush.maxs.y
-            || tw.bounds_maxs.z < brush.mins.z
-            || tw.bounds_mins.z > brush.maxs.z
-        {
-            return;
-        }
-
         let sides = &self.brush_sides[brush.first_side..brush.first_side + brush.num_sides];
-        for side in sides {
-            let Some(plane) = self.planes.get(side.plane_num) else {
-                return;
-            };
-            // Box: expand by the corner offset; capsule: expand by the radius and test the
-            // capsule end closest to the plane (`CM_TestBoxInBrush` sphere branch).
-            let (dist, startp, _) = tw.clip_plane(plane);
-            let d1 = startp.dot(plane.normal) - dist;
-            if d1 > 0.0 {
-                return;
-            }
-        }
-
-        trace.start_solid = true;
-        trace.all_solid = true;
-        trace.fraction = 0.0;
-        trace.contents = brush.contents;
+        test_box_in_brush_planes(
+            brush.mins,
+            brush.maxs,
+            brush.contents,
+            tw.bounds_mins,
+            tw.bounds_maxs,
+            |plane| tw.clip_plane(plane),
+            sides.iter().map(|side| self.planes.get(side.plane_num)),
+            trace,
+        );
     }
 
     fn trace_through_brush(&self, brush: &ClipBrush, tw: &TraceWork, trace: &mut TraceResult) {
-        if brush.num_sides == 0 {
-            return;
-        }
-        if tw.bounds_maxs.x < brush.mins.x
-            || tw.bounds_mins.x > brush.maxs.x
-            || tw.bounds_maxs.y < brush.mins.y
-            || tw.bounds_mins.y > brush.maxs.y
-            || tw.bounds_maxs.z < brush.mins.z
-            || tw.bounds_mins.z > brush.maxs.z
-        {
-            return;
-        }
-
-        let mut enter_frac = -1.0_f32;
-        let mut leave_frac = 1.0_f32;
-        let mut clip_plane: Option<ClipPlane> = None;
-        let mut hit_surface_flags = 0_u32;
-        let mut getout = false;
-        let mut startout = false;
-
         let sides = &self.brush_sides[brush.first_side..brush.first_side + brush.num_sides];
-        for side in sides {
-            let Some(plane) = self.planes.get(side.plane_num) else {
-                return;
-            };
-
-            // Expand brush plane outward by the box's half-extents along this normal, or by the
-            // capsule radius with the closest capsule end (`CM_TraceThroughBrush` sphere branch).
-            let (dist, startp, endp) = tw.clip_plane(plane);
-            let d1 = startp.dot(plane.normal) - dist;
-            let d2 = endp.dot(plane.normal) - dist;
-
-            if d2 > 0.0 {
-                getout = true;
-            }
-            if d1 > 0.0 {
-                startout = true;
-            }
-
-            // Completely in front of face -> no intersection with the entire brush.
-            if d1 > 0.0 && (d2 >= SURFACE_CLIP_EPSILON || d2 >= d1) {
-                return;
-            }
-
-            // Completely behind plane -> doesn't clip this trace.
-            if d1 <= 0.0 && d2 <= 0.0 {
-                continue;
-            }
-
-            if d1 > d2 {
-                // Entering brush.
-                let f = ((d1 - SURFACE_CLIP_EPSILON) / (d1 - d2)).max(0.0);
-                if f > enter_frac {
-                    enter_frac = f;
-                    clip_plane = Some(*plane);
-                    hit_surface_flags = side.surface_flags;
-                }
-            } else {
-                // Leaving brush.
-                let f = ((d1 + SURFACE_CLIP_EPSILON) / (d1 - d2)).min(1.0);
-                if f < leave_frac {
-                    leave_frac = f;
-                }
-            }
-        }
-
-        // ET `CM_TraceThroughBrush` reports no contents for a sweep that starts inside a brush
-        // (only an entering hit or a position test does); an earlier hit's contents survive.
-        if !startout {
-            trace.start_solid = true;
-            if !getout {
-                trace.all_solid = true;
-                trace.fraction = 0.0;
-            }
-            return;
-        }
-
-        if enter_frac < leave_frac && enter_frac > -1.0 && enter_frac < trace.fraction {
-            trace.fraction = enter_frac.max(0.0);
-            if let Some(plane) = clip_plane {
-                trace.plane_normal = plane.normal;
-                trace.plane_dist = plane.dist;
-            }
-            trace.surface_flags = hit_surface_flags;
-            trace.contents = brush.contents;
-        }
+        trace_through_brush_planes(
+            brush.mins,
+            brush.maxs,
+            brush.contents,
+            tw.bounds_mins,
+            tw.bounds_maxs,
+            |plane| tw.clip_plane(plane),
+            sides.iter().map(|side| {
+                self.planes
+                    .get(side.plane_num)
+                    .map(|p| (p, side.surface_flags))
+            }),
+            trace,
+        );
     }
 }

@@ -3,7 +3,10 @@
 use etgold_bsp::{BspMap, FaceType};
 use glam::Vec3;
 
-use super::{ClipBrush, ClipBrushSide, ClipLeaf, ClipMap, ClipModel, ClipNode, ClipPlane};
+use super::{
+    ClipBrush, ClipBrushSide, ClipLeaf, ClipMap, ClipMapBackend, ClipModel, ClipNode, ClipPlane,
+    IbspClipData,
+};
 use crate::patch_collide::PatchCollide;
 
 impl ClipMap {
@@ -246,16 +249,17 @@ impl ClipMap {
         );
 
         Self {
-            planes,
-            nodes,
-            leaves,
-            leaf_brushes,
-            leaf_patches,
-            brushes,
-            brush_sides,
-            patches,
-            models,
-            egw: None,
+            backend: ClipMapBackend::Ibsp(Box::new(IbspClipData {
+                planes,
+                nodes,
+                leaves,
+                leaf_brushes,
+                leaf_patches,
+                brushes,
+                brush_sides,
+                patches,
+                models,
+            })),
             cache_id: super::next_clipmap_cache_id(),
         }
     }
