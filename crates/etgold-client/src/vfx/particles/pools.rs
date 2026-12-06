@@ -113,10 +113,9 @@ impl BurstArchetype {
             Self::ExplosionFireball => Some(&sprites.explosion_fire),
             Self::FlamethrowerJet => Some(&sprites.flame_fire),
             Self::ExplosionEmbers | Self::ImpactSparks | Self::ToolSparks => Some(&sprites.spark),
-            Self::BloodPuff
-            | Self::GibBurst
-            | Self::GibBurntSoot
-            | Self::GibJunctionBlood => Some(&sprites.blood_cloud),
+            Self::BloodPuff | Self::GibBurst | Self::GibBurntSoot | Self::GibJunctionBlood => {
+                Some(&sprites.blood_cloud)
+            }
             Self::BloodDroplets
             | Self::BloodCharredBits
             | Self::GibDroplets

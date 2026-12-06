@@ -40,10 +40,7 @@ pub struct GibStumpMeshes {
 impl GibStumpMeshes {
     /// Builds all procedural bloody-stump and charred-scrap meshes and their shared materials.
     #[must_use]
-    pub fn build(
-        meshes: &mut Assets<Mesh>,
-        materials: &mut Assets<StandardMaterial>,
-    ) -> Self {
+    pub fn build(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) -> Self {
         let flesh_material = materials.add(StandardMaterial {
             base_color: Color::WHITE,
             // Low dielectric reflectance prevents sunlight specular from washing dark crimson
@@ -342,7 +339,8 @@ impl GoreMeshBuilder {
             for lon in 0..lon_steps {
                 let theta = (lon as f32 / lon_steps as f32) * std::f32::consts::TAU;
                 let n1 = hash_signed(seed + lat as u32 * 41 + lon as u32 * 7);
-                let crag = 0.72 + 0.38 * (0.5 + 0.5 * n1)
+                let crag = 0.72
+                    + 0.38 * (0.5 + 0.5 * n1)
                     + 0.14 * (theta * 3.0 + seed as f32).sin() * (phi * 2.0).sin();
                 let dir = Vec3::new(sin_phi * theta.cos(), y_unit, sin_phi * theta.sin());
                 let p = center + dir * radii * crag;
@@ -395,8 +393,18 @@ fn build_limb_stump_mesh(
     let profile: [(f32, f32, f32, [f32; 4]); 6] = [
         (-half, bottom_radius * 0.72, 0.14, flesh_clot()),
         (-half + length * 0.12, bottom_radius, 0.10, cloth_soaked()),
-        (-half + length * 0.44, (bottom_radius + top_radius) * 0.50, 0.08, cloth_dark()),
-        (-half + length * 0.76, top_radius * 0.96, 0.12, cloth_soaked()),
+        (
+            -half + length * 0.44,
+            (bottom_radius + top_radius) * 0.50,
+            0.08,
+            cloth_dark(),
+        ),
+        (
+            -half + length * 0.76,
+            top_radius * 0.96,
+            0.12,
+            cloth_soaked(),
+        ),
         // Jagged flared raw meat collar at the sever line.
         (half, top_radius * 1.12, 0.26, flesh_deep()),
         // Recessed inner clotted meat lip surrounding the bone socket.
@@ -427,7 +435,10 @@ fn build_limb_stump_mesh(
             } else {
                 base_col
             };
-            ring.push((Vec3::new(ang.cos() * r + bend_x, y + y_off, ang.sin() * r), col));
+            ring.push((
+                Vec3::new(ang.cos() * r + bend_x, y + y_off, ang.sin() * r),
+                col,
+            ));
         }
         rings.push(ring);
     }
@@ -467,7 +478,10 @@ fn build_foot_stump_mesh() -> Mesh {
             let jit = hash_signed(311 + r_idx as u32 * 29 + i as u32 * 7);
             let r = rad * (1.0 + jit * if r_idx == 2 { 0.24 } else { 0.08 });
             let y_jit = if r_idx == 2 { jit * 0.55 } else { 0.0 };
-            ring.push((Vec3::new(ang.cos() * r - 1.0, y + y_jit, ang.sin() * r), col));
+            ring.push((
+                Vec3::new(ang.cos() * r - 1.0, y + y_jit, ang.sin() * r),
+                col,
+            ));
         }
         rings.push(ring);
     }
@@ -647,7 +661,11 @@ fn build_craggy_scrap_mesh(seed: u32, burnt: bool) -> Mesh {
         Vec3::new(1.1, 0.3, -0.6),
         Vec3::new(1.25, 0.95, 1.3),
         seed + 43,
-        if burnt { charred_black() } else { flesh_tissue() },
+        if burnt {
+            charred_black()
+        } else {
+            flesh_tissue()
+        },
         crevice,
     );
     b.finish()
@@ -687,7 +705,11 @@ mod tests {
                 panic!("{label}: missing vertex colors");
             };
             assert!(pos.len() >= 24, "{label}: expected detailed geometry");
-            assert_eq!(pos.len(), cols.len(), "{label}: vertex/color length mismatch");
+            assert_eq!(
+                pos.len(),
+                cols.len(),
+                "{label}: vertex/color length mismatch"
+            );
             assert!(
                 mesh.indices().is_some_and(|idx| idx.len() >= 24),
                 "{label}: missing triangle indices"
@@ -695,26 +717,46 @@ mod tests {
             // Burnt scrap stays very dark/charred across every vertex.
             if label == "burnt_scrap" {
                 assert!(
-                    cols.iter().all(|c| c[0] < 0.04 && c[1] < 0.01 && c[2] < 0.01),
+                    cols.iter()
+                        .all(|c| c[0] < 0.04 && c[1] < 0.01 && c[2] < 0.01),
                     "burnt_scrap must stay dark charred black/crimson: {cols:?}"
                 );
             }
             // Meat scrap never has bright/pink green+blue wash.
             if label == "meat_scrap" || label == "viscera_chunk" {
                 assert!(
-                    cols.iter().all(|c| c[0] < 0.04 && c[1] < 0.005 && c[2] < 0.005),
+                    cols.iter()
+                        .all(|c| c[0] < 0.04 && c[1] < 0.005 && c[2] < 0.005),
                     "{label} must stay deep dark oxblood, never pink"
                 );
             }
         }
 
         // Model-path routing picks distinct anatomical stumps.
-        assert_eq!(kit.main_chunk_for_model("models/gibs/leg.md3").0, &kit.leg_stump);
-        assert_eq!(kit.main_chunk_for_model("models/gibs/forearm.md3").0, &kit.arm_stump);
-        assert_eq!(kit.main_chunk_for_model("models/gibs/foot.md3").0, &kit.foot_stump);
-        assert_eq!(kit.main_chunk_for_model("models/gibs/abdomen.md3").0, &kit.torso_stump);
-        assert_eq!(kit.main_chunk_for_model("models/gibs/intestine.md3").0, &kit.viscera_chunk);
-        assert_eq!(kit.main_chunk_for_model("models/gibs/skull.md3").0, &kit.skull_chunk);
+        assert_eq!(
+            kit.main_chunk_for_model("models/gibs/leg.md3").0,
+            &kit.leg_stump
+        );
+        assert_eq!(
+            kit.main_chunk_for_model("models/gibs/forearm.md3").0,
+            &kit.arm_stump
+        );
+        assert_eq!(
+            kit.main_chunk_for_model("models/gibs/foot.md3").0,
+            &kit.foot_stump
+        );
+        assert_eq!(
+            kit.main_chunk_for_model("models/gibs/abdomen.md3").0,
+            &kit.torso_stump
+        );
+        assert_eq!(
+            kit.main_chunk_for_model("models/gibs/intestine.md3").0,
+            &kit.viscera_chunk
+        );
+        assert_eq!(
+            kit.main_chunk_for_model("models/gibs/skull.md3").0,
+            &kit.skull_chunk
+        );
 
         // Scraps include burnt black bits, dark meat scraps, and splintered mini-stumps.
         let scrap_meshes: Vec<_> = (0..20).map(|s| kit.scrap_for(s, false).0.clone()).collect();
