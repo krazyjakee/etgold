@@ -10,7 +10,7 @@ wind_sway = true
 # Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
 dimensions_et = [210.0, 210.0, 460.0]
 forward_axis = "+X"
-description = "Tall Central European mountain spruce / pine conifer with tapered root-flared bark trunk, 6 layered drooping alpha-masked foliage bough tiers, vertical crown spire cards, and convex trunk-only collision."
+description = "Tall Central European mountain Norway spruce conifer (Picea abies) with root-flared furrowed bark trunk, exposed lower dead twig stubs, 8 richly shingled drooping evergreen spruce needle bough whorls with upturned tips and conical-dome blended vertex normals, pointed spire crown, and convex trunk-only collision; LOD1 preserves the identical silhouette, material, and dome normal field with zero opaque core."
 
 [reference]
 backend = "image-generator"
@@ -20,24 +20,20 @@ file = "reference.png"
 slot = "trunk_bark"
 source = "vfs"
 vfs_path = "models/mapobjects/tree_temperate_sd/trunk_temperate"
-fallback_srgb = [0.1179, 0.0993, 0.0761]
+fallback_srgb = [0.1182, 0.1008, 0.0785]
 roughness = 0.92
 metallic = 0.0
 
 [[material]]
-slot = "foliage_boughs"
-source = "vfs"
-vfs_path = "models/mapobjects/tree_temperate_sd/leaves_temperate2"
-fallback_srgb = [0.0999, 0.1085, 0.0693]
-roughness = 0.85
+slot = "spruce_boughs"
+name = "iv_spruce_bough"
+source = "original"
+albedo = "../_shared/textures/spruce_bough_albedo.png"
+normal = "../_shared/textures/spruce_bough_n.png"
+orm = "../_shared/textures/spruce_bough_orm.png"
+fallback_srgb = [0.1729, 0.2060, 0.1235]
+roughness = 0.86
 metallic = 0.0
 alpha_mode = "MASK"
 double_sided = true
-
-[[material]]
-slot = "crown_core"
-source = "vfs"
-vfs_path = "textures/temperate_sd/grass_dense1"
-fallback_srgb = [0.123, 0.133, 0.045]
-roughness = 0.95
-metallic = 0.0
+license = "Original / ETGold"

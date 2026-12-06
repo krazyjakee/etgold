@@ -282,6 +282,7 @@ pub fn spawn_egw_world_system(
         &mut materials,
         &mut images,
         impostor_materials.as_deref_mut(),
+        q3_materials.as_deref(),
     );
     tracing::info!(
         tiles = egw.tiles.len(),

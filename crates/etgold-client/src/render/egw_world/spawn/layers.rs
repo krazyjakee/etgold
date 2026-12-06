@@ -168,18 +168,53 @@ fn spawn_bsp_prefabs(
     prefabs
 }
 
+/// Tree foliage canopies (`!gameplay_occluder`, `prop_radius >= 128.0`, double-sided
+/// `AlphaMode::Mask`) still cast full dappled shadows onto terrain, trunks, buildings, and
+/// players, but skip CSM self-shadow receiving (`NotShadowReceiver`) so overlapping double-sided
+/// leaf cards never band into dark shadow stripes or jump brightness across LOD0 -> LOD1 ->
+/// Impostor and CSM cascade edges.
+fn part_receives_shadows(
+    mat: &crate::render::models::ModelMaterial,
+    gameplay_occluder: bool,
+    prop_radius: f32,
+    q3_materials: Option<&Assets<crate::render::material::Q3EnhancedMaterial>>,
+    materials: &Assets<StandardMaterial>,
+) -> bool {
+    if gameplay_occluder || prop_radius < 128.0 {
+        return true;
+    }
+    let is_double_sided_mask = match mat {
+        crate::render::models::ModelMaterial::Enhanced(h) => q3_materials
+            .and_then(|assets| assets.get(h))
+            .is_some_and(|m| {
+                m.base.double_sided && matches!(m.base.alpha_mode, AlphaMode::Mask(_))
+            }),
+        crate::render::models::ModelMaterial::Standard(h) => materials
+            .get(h)
+            .is_some_and(|m| m.double_sided && matches!(m.alpha_mode, AlphaMode::Mask(_))),
+    };
+    !is_double_sided_mask
+}
+
 /// Spawn one hidden-or-shown LOD group (a [`EgwLodMeshPart`]) under an `.egw` instance root.
 /// Single-part LODs spawn directly as the `EgwLodMeshPart` entity without an extra wrapper node.
+#[allow(clippy::too_many_arguments)]
 fn spawn_lod_group(
     parent: &mut ChildSpawnerCommands,
     parts: &[(Handle<Mesh>, crate::render::models::ModelMaterial)],
     meshes: &Assets<Mesh>,
+    materials: &Assets<StandardMaterial>,
+    q3_materials: Option<&Assets<crate::render::material::Q3EnhancedMaterial>>,
+    gameplay_occluder: bool,
+    prop_radius: f32,
     visibility: Visibility,
     cast_shadows: bool,
     visibility_range: Option<&bevy::camera::visibility::VisibilityRange>,
     probe_lit: bool,
 ) -> Entity {
     if let [(mesh, mat)] = parts {
+        let receive_shadows =
+            part_receives_shadows(mat, gameplay_occluder, prop_radius, q3_materials, materials);
         let mut ec = match mat {
             crate::render::models::ModelMaterial::Standard(h) => parent.spawn((
                 Mesh3d(mesh.clone()),
@@ -198,6 +233,9 @@ fn spawn_lod_group(
         };
         if !cast_shadows {
             ec.insert(bevy::light::NotShadowCaster);
+        }
+        if !receive_shadows {
+            ec.insert(bevy::light::NotShadowReceiver);
         }
         if let Some(range) = visibility_range {
             ec.insert(range.clone());
@@ -218,6 +256,13 @@ fn spawn_lod_group(
         .spawn((Transform::IDENTITY, visibility, EgwLodMeshPart))
         .with_children(|group| {
             for (mesh, mat) in parts {
+                let receive_shadows = part_receives_shadows(
+                    mat,
+                    gameplay_occluder,
+                    prop_radius,
+                    q3_materials,
+                    materials,
+                );
                 let sway = meshes.get(mesh).and_then(VisualLabFoliageSway::from_mesh);
                 if probe_lit {
                     let mut ec = match mat {
@@ -231,6 +276,9 @@ fn spawn_lod_group(
                     ec.insert(LightgridTemplate(mat.clone()));
                     if !cast_shadows {
                         ec.insert(bevy::light::NotShadowCaster);
+                    }
+                    if !receive_shadows {
+                        ec.insert(bevy::light::NotShadowReceiver);
                     }
                     if let Some(range) = visibility_range {
                         ec.insert(range.clone());
@@ -248,6 +296,7 @@ fn spawn_lod_group(
                         mesh,
                         mat,
                         cast_shadows,
+                        receive_shadows,
                         visibility_range,
                         sway,
                     );
@@ -271,6 +320,7 @@ pub(super) fn spawn_instances_and_layers(
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
     mut impostor_materials: Option<&mut Assets<impostor::EgwImpostorMaterial>>,
+    q3_materials: Option<&Assets<crate::render::material::Q3EnhancedMaterial>>,
 ) -> SpawnedLayerStats {
     let mut models: HashMap<String, props::EgwPropModel> = HashMap::new();
     if let Some(vfs) = vfs_res {
@@ -519,6 +569,13 @@ pub(super) fn spawn_instances_and_layers(
                         lod_level: 0,
                         part_index,
                     };
+                    let receives_shadows = part_receives_shadows(
+                        mat,
+                        inst.gameplay_occluder,
+                        prop_radius,
+                        q3_materials,
+                        materials,
+                    );
                     let entry = scatter_batches
                         .entry(key)
                         .or_insert_with(|| ScatterBatchAccum {
@@ -527,8 +584,10 @@ pub(super) fn spawn_instances_and_layers(
                             visibility_range: s_lod0_range.clone(),
                             ends_at_far_cutoff: lod0_ends_at_far_cutoff,
                             casts_shadows: primary_casts_shadows,
+                            receives_shadows,
                         });
                     entry.casts_shadows |= primary_casts_shadows;
+                    entry.receives_shadows &= receives_shadows;
                     if entry.builder.push_mesh(src_mesh, &root_tf) {
                         merged_any = true;
                     }
@@ -547,6 +606,13 @@ pub(super) fn spawn_instances_and_layers(
                             lod_level: 1,
                             part_index,
                         };
+                        let receives_shadows = part_receives_shadows(
+                            mat,
+                            inst.gameplay_occluder,
+                            prop_radius,
+                            q3_materials,
+                            materials,
+                        );
                         let entry =
                             scatter_batches
                                 .entry(key)
@@ -556,8 +622,10 @@ pub(super) fn spawn_instances_and_layers(
                                     visibility_range: lod1_range.clone(),
                                     ends_at_far_cutoff: true,
                                     casts_shadows: lod1_shadows,
+                                    receives_shadows,
                                 });
                         entry.casts_shadows |= lod1_shadows;
+                        entry.receives_shadows &= receives_shadows;
                         let _ = entry.builder.push_mesh(src_mesh, &root_tf);
                     }
                 }
@@ -687,6 +755,10 @@ pub(super) fn spawn_instances_and_layers(
                     parent,
                     &primary.parts,
                     meshes,
+                    materials,
+                    q3_materials,
+                    inst.gameplay_occluder,
+                    prop_radius,
                     Visibility::Inherited,
                     primary_casts_shadows,
                     lod_range_for(inst.model_path.as_str()),
@@ -716,6 +788,10 @@ pub(super) fn spawn_instances_and_layers(
                             parent,
                             &model.parts,
                             meshes,
+                            materials,
+                            q3_materials,
+                            inst.gameplay_occluder,
+                            prop_radius,
                             vis,
                             lod_casts_shadows,
                             lod_range_for(path),

@@ -10,35 +10,30 @@ wind_sway = true
 # Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
 dimensions_et = [340.0, 340.0, 540.0]
 forward_axis = "+X"
-description = "Large rounded Central European broadleaf (oak / lime) with a root-flared gnarled trunk, stout primary limbs and a multi-lobed rounded crown of outward-facing alpha-masked leaf cards on six overlapping ellipsoid clusters (never flat-topped); LOD1 keeps the same crown envelope with larger cards around an opaque dark leaf-mass core."
+description = "Large mature Central European English oak broadleaf tree (Quercus robur) with a gnarled root-flared dark bark trunk, visible spreading primary and secondary woody limbs, and a lush multi-lobed rounded dome crown of root-tucked unclipped oak foliage clusters with smooth crown-dome blended vertex normals; LOD1 preserves the identical crown envelope, material, and dome normal field with zero opaque core."
 
 [reference]
 backend = "image-generator"
 file = "reference.png"
 
-# Material slots (100% stock/HD VFS-referenced; zero embedded copyrighted textures)
 [[material]]
 slot = "oak_trunk"
 source = "vfs"
 vfs_path = "models/mapobjects/tree_temperate_sd/trunk_temperate"
-fallback_srgb = [0.1179, 0.0993, 0.0761]
+fallback_srgb = [0.1182, 0.1008, 0.0785]
 roughness = 0.92
 metallic = 0.0
 
 [[material]]
 slot = "oak_foliage"
-source = "vfs"
-vfs_path = "models/mapobjects/tree_temperate_sd/leaves_temperate1"
-fallback_srgb = [0.1696, 0.1659, 0.1065]
-roughness = 0.84
+name = "iv_oak_foliage"
+source = "original"
+albedo = "../_shared/textures/oak_foliage_albedo.png"
+normal = "../_shared/textures/oak_foliage_n.png"
+orm = "../_shared/textures/oak_foliage_orm.png"
+fallback_srgb = [0.2125, 0.2370, 0.1213]
+roughness = 0.82
 metallic = 0.0
 alpha_mode = "MASK"
 double_sided = true
-
-[[material]]
-slot = "crown_core"
-source = "vfs"
-vfs_path = "textures/temperate_sd/grass_dense1"
-fallback_srgb = [0.123, 0.133, 0.045]
-roughness = 0.95
-metallic = 0.0
+license = "Original / ETGold"

@@ -242,6 +242,9 @@ pub struct ImpostorBakeTexture {
     /// `true` when sourced from a Q3 shader (texture already carries full sRGB diffuse color,
     /// ignoring glTF `base_color_factor`).
     pub q3_shader_source: bool,
+    /// `true` when this material is alpha-masked foliage whose vertices carry smooth outward
+    /// crown-dome normals (preserved unflipped during baking to match LOD0/LOD1 shading).
+    pub is_foliage: bool,
 }
 
 fn looks_like_foliage_material(name: &str) -> bool {
@@ -250,7 +253,12 @@ fn looks_like_foliage_material(name: &str) -> bool {
         || lower.contains("leaf")
         || lower.contains("foliage")
         || lower.contains("branch")
+        || lower.contains("bough")
         || lower.contains("needle")
+        || lower.contains("spruce")
+        || lower.contains("pine")
+        || lower.contains("oak")
+        || lower.contains("birch")
         || lower.contains("fern")
         || lower.contains("bush")
         || lower.contains("hedge")
@@ -320,6 +328,7 @@ pub fn resolve_impostor_bake_textures(
                     alpha_cutoff: effective_cutoff,
                     invert_alpha,
                     q3_shader_source: true,
+                    is_foliage: foliage_hint && effective_cutoff.is_some(),
                 }));
                 continue;
             }
@@ -346,11 +355,18 @@ pub fn resolve_impostor_bake_textures(
                     glb_embedded_mime_hint(&img.mime_type),
                 )
             {
+                let is_foliage = alpha_cutoff.is_some()
+                    && mat.double_sided
+                    && mat
+                        .name
+                        .as_deref()
+                        .is_some_and(looks_like_foliage_material);
                 out.push(Some(ImpostorBakeTexture {
                     rgba,
                     alpha_cutoff,
                     invert_alpha: false,
                     q3_shader_source: false,
+                    is_foliage,
                 }));
                 continue;
             }
@@ -630,14 +646,21 @@ pub fn bake_hemi_octahedral_atlas_with_textures(
 
                         depth[local_idx] = z;
 
-                        // Subtle base-to-top AO (0.82..1.0) so canopies and buildings read with
-                        // grounded depth at 20–50k units.
+                        // Subtle base-to-top AO so distant buildings and props read with grounded
+                        // depth; foliage canopies already bake crown-dome normals + ORM AO, so keep
+                        // their vertical darkening gentle and preserve authored outward dome
+                        // normals instead of flipping backfaces toward the camera.
+                        let is_foliage = mat_tex.is_some_and(|t| t.is_foliage);
                         let h_frac = w0 * vy[0] + w1 * vy[1] + w2 * vy[2];
-                        let ao = 0.82 + 0.18 * h_frac;
+                        let ao = if is_foliage {
+                            0.94 + 0.06 * h_frac
+                        } else {
+                            0.82 + 0.18 * h_frac
+                        };
                         let rgb = (base_srgb * ao).clamp(Vec3::ZERO, Vec3::ONE);
                         let mut n =
                             (tri.n[0] * w0 + tri.n[1] * w1 + tri.n[2] * w2).normalize_or(Vec3::Y);
-                        if n.dot(dir) < 0.0 {
+                        if !is_foliage && n.dot(dir) < 0.0 {
                             n = -n;
                         }
 
@@ -792,8 +815,8 @@ pub fn create_impostor_material(
         base: StandardMaterial {
             base_color: Color::WHITE,
             alpha_mode: AlphaMode::Mask(IMPOSTOR_ALPHA_CUTOFF),
-            perceptual_roughness: 0.92,
-            reflectance: 0.06,
+            perceptual_roughness: 0.86,
+            reflectance: 0.14,
             double_sided: true,
             cull_mode: None,
             ..default()

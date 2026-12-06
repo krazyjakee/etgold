@@ -42,7 +42,9 @@ use super::{
 };
 use crate::render::bsp_loader::decode_rgba;
 use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
-use crate::render::material::{Q3_META_ALLOW_FOLIAGE_SWAY, plain_q3_material};
+use crate::render::material::{
+    Q3_META_ALLOW_FOLIAGE_BACKLIGHT, Q3_META_ALLOW_FOLIAGE_SWAY, Q3_SURF_FOLIAGE, plain_q3_material,
+};
 use crate::render::visual_lab::ATTRIBUTE_FOLIAGE_SWAY_WEIGHT;
 
 /// Resolved static prop parts (either an `.md3`/`.mdc` LOD chain or a single-LOD `.glb`
@@ -301,6 +303,34 @@ pub(crate) fn build_glb_standard_material(
     (std_mat, has_normal)
 }
 
+/// Returns `true` when an embedded glTF PBR material represents double-sided alpha-masked foliage
+/// (tree canopies, boughs, shrubs) so it receives coherent crown-dome backface lighting and sun
+/// backlight wrap across both LOD0 and LOD1.
+#[must_use]
+fn glb_material_is_foliage(mat: &GlbMaterial) -> bool {
+    if mat.alpha_mode != GlbAlphaMode::Mask || !mat.double_sided {
+        return false;
+    }
+    let Some(name) = mat.name.as_deref() else {
+        return false;
+    };
+    let lower = name.trim().to_ascii_lowercase();
+    lower.contains("foliage")
+        || lower.contains("leaf")
+        || lower.contains("leaves")
+        || lower.contains("bough")
+        || lower.contains("needle")
+        || lower.contains("spruce")
+        || lower.contains("pine")
+        || lower.contains("oak")
+        || lower.contains("birch")
+        || lower.contains("bush")
+        || lower.contains("hedge")
+        || lower.contains("fern")
+        || lower.contains("reed")
+        || lower.contains("grass")
+}
+
 fn build_glb_pbr_material(
     scene: &GlbScene,
     mat: &GlbMaterial,
@@ -310,9 +340,12 @@ fn build_glb_pbr_material(
     let (std_mat, _) = build_glb_standard_material(mat, |tex_ref, role| {
         decode_glb_texture(scene, tex_ref, role, decoded, ctx)
     });
-    let handle = ctx
-        .q3_materials
-        .add(plain_q3_material(std_mat, ctx.settings));
+    let mut q3_mat = plain_q3_material(std_mat, ctx.settings);
+    if glb_material_is_foliage(mat) {
+        q3_mat.extension.params.exp_info.y = Q3_SURF_FOLIAGE;
+        q3_mat.extension.params.exp_info.z |= Q3_META_ALLOW_FOLIAGE_BACKLIGHT;
+    }
+    let handle = ctx.q3_materials.add(q3_mat);
     if let Some(name) = mat.name.as_deref().map(str::trim).filter(|n| !n.is_empty())
         && let Some(cache) = ctx.material_cache.as_deref_mut()
     {

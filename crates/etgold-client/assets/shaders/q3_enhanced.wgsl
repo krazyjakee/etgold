@@ -265,6 +265,7 @@ const Q3_HYBRID_BAKED_SUN_HI: f32     = 0.75;
 // Procedural caustics temporarily disabled until replaced with a higher-fidelity implementation.
 const Q3_CAUSTICS_ENABLED: bool = false;
 
+const Q3_META_ALLOW_FOLIAGE_BACKLIGHT: u32 = 1u << 3u;
 const Q3_META_IS_DYNAMIC_MODEL: u32 = 1u << 4u;
 const Q3_META_BAKED_METAL: u32 = 1u << 5u;
 const Q3_META_SUBTLE_MICRO_DETAIL: u32 = 1u << 6u;
@@ -2932,6 +2933,20 @@ fn fragment(
 }
 
     var pbr_input = pbr_input_from_standard_material(in, is_front);
+    // Double-sided foliage cards carry smooth crown-dome vertex normals pointing outward from the
+    // canopy. Bevy's `pbr_input_from_standard_material` negates normals on backfaces (`!is_front`),
+    // which turns back-viewed leaf cards pitch dark; restore the outward dome orientation so both
+    // sides of a thin leaf cluster share coherent sunlit canopy shading across all LODs.
+    if !is_front
+        && ((*q3).exp_info.z & Q3_META_ALLOW_FOLIAGE_BACKLIGHT) != 0u
+        && (pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_DOUBLE_SIDED_BIT) != 0u
+    {
+        let dome_n = q3_safe_normalize(in.world_normal, vec3<f32>(0.0, 1.0, 0.0));
+        pbr_input.world_normal = dome_n;
+        if dot(pbr_input.N, dome_n) < 0.0 {
+            pbr_input.N = -pbr_input.N;
+        }
+    }
     if has_base_env_sample {
 @if(BINDLESS)
         let env_mat_tint = pbr_bindings::material_array[material_indices[q3_slot].material].base_color;

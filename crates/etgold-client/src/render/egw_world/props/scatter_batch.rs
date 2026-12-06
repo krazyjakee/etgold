@@ -7,10 +7,11 @@ use crate::render::models::build_compact_indices;
 /// Spatial chunk width (Quake units) for merging static scattered props (trees, rocks, bushes)
 /// into GPU-culled, `VisibilityRange`-switched chunk batches.
 ///
-/// Sized at 6144 units (~192 m) so large `.egw` worlds merge dozens of same-archetype props per
-/// chunk draw call instead of fragmenting into thousands of tiny unique-mesh chunks that defeat
-/// instancing (`StaticScatterBatchBuilder` still splits automatically at `MAX_SCATTER_CHUNK_VERTICES`).
-pub const SCATTER_CHUNK_SIZE: f32 = 12_288.0;
+/// Sized at 4096 units (~128 m, matching `IMPOSTOR_CHUNK_SIZE`) so LOD0 <-> LOD1 transitions stay
+/// tightly local around the camera instead of flipping huge forest blocks while still merging
+/// dozens of same-archetype props per chunk draw call (`StaticScatterBatchBuilder` also splits
+/// automatically at `MAX_SCATTER_CHUNK_VERTICES`).
+pub const SCATTER_CHUNK_SIZE: f32 = 4_096.0;
 
 /// Minimum qualifying scatter instances sharing an archetype and spatial chunk required to merge
 /// into a GPU-culled scatter batch instead of individual flat prop entities.

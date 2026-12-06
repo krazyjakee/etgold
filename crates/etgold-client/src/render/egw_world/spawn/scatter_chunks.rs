@@ -26,6 +26,7 @@ pub(super) struct ScatterBatchAccum {
     /// coarser mesh LOD of the same chunk), see [`pad_scatter_far_end`].
     pub(super) ends_at_far_cutoff: bool,
     pub(super) casts_shadows: bool,
+    pub(super) receives_shadows: bool,
 }
 
 /// Push the far end of a scatter chunk's `range` out by the chunk's bounding `radius`.
@@ -160,6 +161,9 @@ pub(super) fn finalize_scatter_batches(
             };
             if !accum.casts_shadows {
                 ec.insert(bevy::light::NotShadowCaster);
+            }
+            if !accum.receives_shadows {
+                ec.insert(bevy::light::NotShadowReceiver);
             }
             if let Some(sway) = sway {
                 ec.insert(sway);

@@ -111,6 +111,7 @@ pub fn spawn_part_with_options(
     mesh: &Handle<Mesh>,
     material: &ModelMaterial,
     cast_shadows: bool,
+    receive_shadows: bool,
     visibility_range: Option<&bevy::camera::visibility::VisibilityRange>,
     sway: Option<crate::render::visual_lab::VisualLabFoliageSway>,
 ) {
@@ -124,6 +125,9 @@ pub fn spawn_part_with_options(
     };
     if !cast_shadows {
         ec.insert(bevy::light::NotShadowCaster);
+    }
+    if !receive_shadows {
+        ec.insert(bevy::light::NotShadowReceiver);
     }
     if let Some(range) = visibility_range {
         ec.insert(range.clone());
