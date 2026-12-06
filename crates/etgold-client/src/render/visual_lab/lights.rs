@@ -36,7 +36,7 @@ use crate::vfx::{CombatLightKind, CombatLightPool};
 pub const MAX_DYNAMIC_SHADOW_LIGHTS: usize = 2;
 
 /// Hard cap on simultaneous local volumetric scattering point lights.
-const MAX_VOLUMETRIC_LOCAL_LIGHTS: usize = 2;
+const MAX_VOLUMETRIC_LOCAL_LIGHTS: usize = 6;
 
 /// Static fire lights farther than `range * DYNAMIC_SHADOW_REACH` from the viewer never cast
 /// dynamic shadows (their lit area cannot reach the view).
@@ -240,16 +240,22 @@ pub fn update_visual_lab_lights_system(
             // 0. Optional real-time warm interior diffuse spill onto lightmapped walls/steps, and
             //    real-time diffuse of shadow-casting night lamps so model shadows land on the
             //    baked ground (intensity trimmed since the pool is already baked).
-            let want_diffuse =
-                (eff.interior_lights && in_budget) || state.lamp_diffuse.contains(&ent);
-            if light.affects_lightmapped_mesh_diffuse != want_diffuse {
+            let want_interior = eff.interior_lights && in_budget;
+            let want_diffuse = want_interior || state.lamp_diffuse.contains(&ent);
+            let target_intensity = if want_interior {
+                meta.base_intensity * 0.85
+            } else if want_diffuse {
+                meta.base_intensity * 0.55
+            } else {
+                meta.base_intensity
+            };
+            if light.affects_lightmapped_mesh_diffuse != want_diffuse
+                || ((!eff.light_flicker || !meta.is_fire)
+                    && (light.intensity - target_intensity).abs() > 1.0)
+            {
                 light.affects_lightmapped_mesh_diffuse = want_diffuse;
                 if !eff.light_flicker || !meta.is_fire {
-                    light.intensity = if want_diffuse {
-                        meta.base_intensity * 0.55
-                    } else {
-                        meta.base_intensity
-                    };
+                    light.intensity = target_intensity;
                 }
             }
 
@@ -501,6 +507,7 @@ mod tests {
                 enabled: true,
                 light_flicker: true,
                 dynamic_shadows: true,
+                interior_lights: false,
                 ..Default::default()
             })
             .add_systems(Update, update_visual_lab_lights_system);
@@ -800,12 +807,28 @@ mod tests {
             ))
             .id();
 
-        // Cluster 1 (hidden from cluster 0), cluster 0 fire torch, cluster 0 steady lamp,
-        // cluster 0 far lamp, cluster 0 muzzle flash (must never get VolumetricLight).
+        // Cluster 1 (hidden from cluster 0), cluster 0 fire torch, cluster 0 steady lamps up to
+        // MAX_VOLUMETRIC_LOCAL_LIGHTS, one lower-ranked far lamp, and a muzzle flash (never
+        // eligible for VolumetricLight).
         let hidden = spawn_map_light(&mut app, 0, true, Vec3::new(-10.0, 0.0, 0.0));
         let torch = spawn_map_light(&mut app, 1, true, Vec3::new(140.0, 0.0, 0.0));
         let lamp = spawn_map_light(&mut app, 2, false, Vec3::new(180.0, 0.0, 0.0));
-        let far_lamp = spawn_map_light(&mut app, 3, false, Vec3::new(350.0, 0.0, 0.0));
+        let mut filler_lamps = Vec::new();
+        for idx in 2..MAX_VOLUMETRIC_LOCAL_LIGHTS {
+            filler_lamps.push(spawn_map_light(
+                &mut app,
+                idx + 1,
+                false,
+                Vec3::new(190.0 + idx as f32 * 20.0, 0.0, 0.0),
+            ));
+        }
+        let lowest_active = *filler_lamps.last().unwrap_or(&lamp);
+        let far_lamp = spawn_map_light(
+            &mut app,
+            MAX_VOLUMETRIC_LOCAL_LIGHTS + 1,
+            false,
+            Vec3::new(420.0, 0.0, 0.0),
+        );
         let muzzle = spawn_combat_light(
             &mut app,
             CombatLightKind::MuzzleFlash,
@@ -831,7 +854,7 @@ mod tests {
         // Independent of r_expDynamicShadows: no shadow casters were turned on.
         assert!(shadow_casters(&mut app).is_empty());
 
-        // Explosion combat light outranks steady lamp and swaps cleanly.
+        // Explosion combat light outranks the lowest-ranked steady lamp and swaps cleanly.
         let explosion = spawn_combat_light(
             &mut app,
             CombatLightKind::Explosion,
@@ -842,7 +865,7 @@ mod tests {
         assert_eq!(vols.len(), MAX_VOLUMETRIC_LOCAL_LIGHTS);
         assert!(vols.contains(&explosion));
         assert!(
-            !vols.contains(&lamp),
+            !vols.contains(&lowest_active),
             "deselected lamp kept VolumetricLight"
         );
 
@@ -887,5 +910,29 @@ mod tests {
                 .volumetric_local_lights_active,
             0
         );
+    }
+
+    #[test]
+    fn interior_lights_enables_bunker_lamp_diffuse_spill_and_restores_when_off() {
+        let mut app = lights_app();
+        app.world_mut()
+            .spawn((Camera3d::default(), GlobalTransform::IDENTITY));
+        app.world_mut()
+            .resource_mut::<VisualLabConfig>()
+            .interior_lights = true;
+        let lamp = spawn_map_light(&mut app, 0, false, Vec3::new(60.0, 0.0, 0.0));
+
+        advance(&mut app, 0.016);
+        let l = app.world().get::<PointLight>(lamp).unwrap();
+        assert!(l.affects_lightmapped_mesh_diffuse);
+        assert!((l.intensity - 400_000.0 * 0.85).abs() < 1.0);
+
+        app.world_mut()
+            .resource_mut::<VisualLabConfig>()
+            .interior_lights = false;
+        advance(&mut app, 0.016);
+        let l = app.world().get::<PointLight>(lamp).unwrap();
+        assert!(!l.affects_lightmapped_mesh_diffuse);
+        assert!((l.intensity - 400_000.0).abs() < 1.0);
     }
 }

@@ -191,9 +191,9 @@ impl VisualPreset {
                 lightmap_exposure: 1.08 * ET_UNIT_LIGHT_EXPOSURE,
                 ambient_brightness: 940.0,
                 water_quality: 1.0,
-                // Trim static unshadowed point lights from 32 -> 8 (static lights are already
-                // baked into lightmaps and the lightgrid; combat explosions use CombatLightPool).
-                max_point_lights: 8,
+                // Budget 16 active PVS-ranked static point lights so indoor bunker corridors,
+                // stairwells, and night streets stay warmly lit with PBR specular response (#214).
+                max_point_lights: 16,
                 procedural_normals: true,
             },
             Self::Classic => PresetProfile {

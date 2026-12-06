@@ -2596,21 +2596,21 @@ fn emissive_lamp_strength_is_calibrated_for_soft_bloom_and_black_in_classic() {
         true,
         &enhanced,
     );
-    assert!((dim.base.emissive.red - 0.45).abs() < 1e-5);
+    assert!((dim.base.emissive.red - 0.75).abs() < 1e-5);
 
     let hot = build_test_material(
         lib.get("textures/lights/hot_lantern").expect("hot"),
         true,
         &enhanced,
     );
-    assert!((hot.base.emissive.red - 2.2).abs() < 1e-5);
+    assert!((hot.base.emissive.red - 2.8).abs() < 1e-5);
 
     let named = build_test_material(
         lib.get("textures/lights/named_glow_lamp").expect("named"),
         false,
         &enhanced,
     );
-    assert!((named.base.emissive.red - 1.15).abs() < 1e-5);
+    assert!((named.base.emissive.red - 1.25).abs() < 1e-5);
 
     let hot_classic = build_test_material(
         lib.get("textures/lights/hot_lantern").expect("hot classic"),

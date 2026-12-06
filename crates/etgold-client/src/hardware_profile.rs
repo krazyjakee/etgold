@@ -76,6 +76,7 @@ pub const MANAGED_GRAPHICS_CVARS: &[&str] = &[
     "r_expLightmapAo",
     "r_expHybridSun",
     "r_expAerialPerspective",
+    "r_expInteriorLights",
     "r_expNightLighting",
     "r_ext_max_anisotropy",
     "r_picmip",

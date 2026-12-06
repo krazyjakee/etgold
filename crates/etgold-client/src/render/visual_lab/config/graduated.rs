@@ -85,11 +85,11 @@ impl GraduatedEnhancements {
             mip_bias_hundredths: 0,
             shadow_filter: VisualLabShadowFilter::Gaussian,
             contact_shadows: false,
-            lightmap_ao_pct: 85,
+            lightmap_ao_pct: 38,
             hybrid_sun_pct: 72,
             material_realism: false,
             aerial_perspective_pct: 28,
-            interior_lights: false,
+            interior_lights: true,
             night_lighting_pct: 100,
         }
     }

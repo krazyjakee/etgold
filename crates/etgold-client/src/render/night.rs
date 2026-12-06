@@ -251,15 +251,20 @@ pub struct NightLampBudgetState {
     scratch: Vec<(f32, Entity)>,
 }
 
-/// Re-ranks the static [`MapPointLight`] budget by proximity on night maps so the nearest
-/// visible lamps (not the globally brightest ones) drive real-time specular glints on damp
-/// stone; restores the static priority ranking once night lighting turns off.
+/// Re-ranks the static [`MapPointLight`] budget by proximity and PVS on night maps and whenever
+/// `r_expInteriorLights` is active, so nearby visible bunker lamps and street lamps drive real-time
+/// diffuse spill & specular glints rather than distant static-rank lights; restores static priority
+/// ranking once both are off (#214).
 #[allow(clippy::type_complexity)]
 pub fn night_lamp_budget_system(
     (time, clock): (Res<Time>, Option<Res<super::PresentationClock>>),
     night: Res<NightLighting>,
     settings: Res<RenderSettings>,
     loaded_map: Res<LoadedMapAssets>,
+    (config, cached_eff): (
+        Option<Res<VisualLabConfig>>,
+        Option<Res<CachedEffectiveVisualLab>>,
+    ),
     cameras: Query<
         &GlobalTransform,
         (
@@ -282,7 +287,11 @@ pub fn night_lamp_budget_system(
         state.last_eye = None;
     }
     let max_lights = settings.profile().max_point_lights;
-    let active = night.active() && max_lights > 0;
+    let interior_lights_on = config.as_deref().is_some_and(|cfg| {
+        CachedEffectiveVisualLab::resolve(cached_eff.as_deref(), cfg, &settings, &loaded_map)
+            .interior_lights
+    });
+    let active = (night.active() || interior_lights_on) && max_lights > 0;
     if !active {
         if state.was_active {
             for (_, mut meta, _, mut vis, _) in &mut lights {

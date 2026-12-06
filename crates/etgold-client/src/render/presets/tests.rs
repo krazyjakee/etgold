@@ -35,7 +35,7 @@ fn et_gold_preset_defaults_keep_shadows_water_and_lean_post_stack() {
     assert_eq!(cfg.bounds.len(), 3);
     assert!((cfg.bounds[2] - ULTRA_SHADOW_MAX_DISTANCE).abs() < 1e-3);
     assert_eq!(et_gold.water_quality, 1.0);
-    assert_eq!(et_gold.max_point_lights, 8);
+    assert_eq!(et_gold.max_point_lights, 16);
 }
 
 #[test]

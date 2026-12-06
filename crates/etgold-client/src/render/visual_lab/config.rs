@@ -101,11 +101,11 @@ pub const VISUAL_LAB_CVARS: &[(&str, &str)] = &[
     ("r_expCrtCurvature", "0.25"),
     ("r_expCrtScanlines", "0.35"),
     // Graduated lighting/atmosphere & deprecated high-cost extras
-    ("r_expLightmapAo", "0.85"),
+    ("r_expLightmapAo", "0.38"),
     ("r_expHybridSun", "0.72"),
     ("r_expMaterialRealism", "0"),
     ("r_expAerialPerspective", "0.28"),
-    ("r_expInteriorLights", "0"),
+    ("r_expInteriorLights", "1"),
     // Load-time BSP deluxemaps (deprecated opt-in; map reload)
     ("r_expDeluxemaps", "0"),
     ("r_expTonemap", "inherit"),
@@ -131,9 +131,10 @@ pub const GRADUATED_VISUAL_LAB_CVARS: &[(&str, &str, &str)] = &[
     ("r_expPbrSidecars", "1", "0"),
     ("r_expAlphaShadows", "1", "0"),
     ("r_expShadowFilter", "gaussian", "inherit"),
-    ("r_expLightmapAo", "0.85", "0.00"),
+    ("r_expLightmapAo", "0.38", "0.00"),
     ("r_expHybridSun", "0.72", "0.00"),
     ("r_expAerialPerspective", "0.28", "0.00"),
+    ("r_expInteriorLights", "1", "0"),
 ];
 
 /// Returns `true` when `cvar` controls one of the calibrated features graduated into default
@@ -542,6 +543,7 @@ impl VisualLabConfig {
             || self.lightmap_ao > 0.001
             || self.hybrid_sun > 0.001
             || self.aerial_perspective > 0.001
+            || self.interior_lights
             || self.night_lighting > 0.001
     }
 
@@ -581,6 +583,7 @@ impl VisualLabConfig {
             lightmap_ao: self.lightmap_ao,
             hybrid_sun: self.hybrid_sun,
             aerial_perspective: self.aerial_perspective,
+            interior_lights: self.interior_lights,
             night_lighting: self.night_lighting,
             // Deprecated high-cost / low-payoff features: strictly gated behind `r_expEnabled == 1`.
             multi_scale_normals: exp && self.multi_scale_normals,
@@ -595,7 +598,6 @@ impl VisualLabConfig {
             mip_bias: if exp { self.mip_bias } else { 0.0 },
             contact_shadows: exp && self.contact_shadows,
             material_realism: exp && self.material_realism,
-            interior_lights: exp && self.interior_lights,
             deluxemaps: exp && self.deluxemaps,
             // Opt-in experimental features: strictly gated behind `r_expEnabled == 1`.
             volumetric_fog: exp && self.volumetric_fog,
@@ -651,6 +653,7 @@ impl VisualLabConfig {
             + usize::from(self.lightmap_ao > 0.001)
             + usize::from(self.hybrid_sun > 0.001)
             + usize::from(self.aerial_perspective > 0.001)
+            + usize::from(self.interior_lights)
     }
 
     /// Counts how many opt-in experimental & deprecated toggles/overrides (gated behind
@@ -665,7 +668,6 @@ impl VisualLabConfig {
             + usize::from(self.mip_bias.abs() > 0.001)
             + usize::from(self.contact_shadows)
             + usize::from(self.material_realism)
-            + usize::from(self.interior_lights)
             + usize::from(self.deluxemaps)
             + usize::from(self.volumetric_fog)
             + usize::from(self.light_flicker)

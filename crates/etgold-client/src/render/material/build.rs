@@ -773,10 +773,10 @@ pub fn build_q3_enhanced_material_with_pbr(
             let strength = inputs
                 .shader
                 .surface_light
-                .map(|v| (v / 350.0).clamp(0.45, 2.2))
-                .unwrap_or(1.15);
+                .map(|v| (v / 260.0).clamp(0.75, 2.8))
+                .unwrap_or(1.25);
             (
-                LinearRgba::rgb(strength, strength * 0.92, strength * 0.80),
+                LinearRgba::rgb(strength, strength * 0.93, strength * 0.82),
                 Some(inputs.diffuse_texture.clone()),
             )
         } else {
