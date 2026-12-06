@@ -3,6 +3,22 @@
 All notable changes to **ETGold** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.2.2]
+
+### Added
+
+- **Dedicated Server XP Save & Bot Parity:** Added built-in XP save with 24-hour disconnect expiry in `etgold-ded`, unified Classic and Native bot config/commands/serverinfo parity, implemented Omni-Bot syscalls, preserved `map_restart` baselines, and bundled Iron Valley in server Docker images.
+- **VFX & Assets:** Added realistic gunfire water splashes and underwater explosions, a zero-mean mipmapped detail atlas with 1K procedural PBR and color-locked HD/PBR pipeline, palette-matched CC0 1.0 PBR textures across maps with upgraded Iron Valley buildings, and the Forma-authored `field_generator` prop placed across Iron Valley.
+
+### Changed
+
+- **macOS Metal, Low-End & VFX Performance:** Implemented physical 3D render scaling (`r_scale`), cut Metal Mid-tier draw-call and pass overhead (4096u opaque world cells, skipping unrequested early-Z `DepthPrepass` and night `AutoExposure` histogram compute passes), eliminated Classic mode-switch stalls, reduced low-end frame cost on large `.egw` worlds and in Classic, and vectorized `SnowDriftModifier` GPU particle updates.
+
+### Fixed
+
+- **Networking & Prediction:** Prevented false "Connection Interrupted" warnings and antiwarp clock lag, froze gameplay cleanly while connection-interrupted with automatic timeout to the main menu, and preserved sub-tick local player interpolation under `pmove_fixed 1`.
+- **Rendering, Startup & Vehicles:** Recomputed camera target extents on `r_scale` transitions to prevent depth/color attachment mismatches, preserved first-run hardware auto-configuration after the onboarding wizard, staggered front-end pipeline warmup and deferred it during the setup wizard, aligned mounted tank MG tracers and Churchill barrel muzzle, and fixed mipmapped detail atlas construction and Linux meminfo gating.
+
 ## [0.2.1]
 
 ### Added
