@@ -7,8 +7,8 @@ use glam::Vec3;
 use super::path_cache::SectorPathCache;
 use crate::bots::lifecycle::MAX_BOT_SLOTS;
 use crate::bots::path::{
-    DynamicNavState, NavPath, OffMeshAdjacencyIndex, PathFilter, find_path_allowing_partial,
-    find_path_allowing_partial_with_index,
+    DEFAULT_INFANTRY_CLEARANCE, DynamicNavState, NavPath, OffMeshAdjacencyIndex, PathFilter,
+    find_path_allowing_partial, find_path_allowing_partial_with_index,
 };
 
 /// Default server tick rate assumed by [`BotBudgetConfig`] (`sv_fps 20`).
@@ -611,10 +611,15 @@ impl BotScheduler {
                 continue;
             };
 
-            if let Some(cache) = sector_cache.as_deref_mut()
-                && let Some(cached_path) = cache.lookup(
-                    req.filter.team,
-                    req.filter.disguised_covert,
+            // Wide-clearance vehicle routes bypass the coarse 1024u sector cache: vehicles are few
+            // and substituting another hull's first waypoint across a 1024u cell sends them into
+            // walls or backward. Infantry paths still share cached sector routes keyed by filter.
+            let use_sector_cache = req.filter.min_clearance <= DEFAULT_INFANTRY_CLEARANCE + 1.0;
+
+            if use_sector_cache
+                && let Some(cache) = sector_cache.as_deref_mut()
+                && let Some(cached_path) = cache.lookup_for_filter(
+                    &req.filter,
                     req.start,
                     req.goal,
                     dynamic.generation(),
@@ -666,16 +671,11 @@ impl BotScheduler {
             self.path_queries_this_tick += 1;
             self.astar_expansions_this_tick += expansions_used;
 
-            if let (Some(cache), Some(path)) = (sector_cache.as_deref_mut(), planned.as_ref())
+            if use_sector_cache
+                && let (Some(cache), Some(path)) = (sector_cache.as_deref_mut(), planned.as_ref())
                 && !path.partial
             {
-                cache.insert(
-                    req.filter.team,
-                    req.filter.disguised_covert,
-                    req.start,
-                    req.goal,
-                    path.clone(),
-                );
+                cache.insert_for_filter(&req.filter, req.start, req.goal, path.clone());
             }
 
             results.push(ScheduledPathResult {

@@ -14,7 +14,10 @@ use super::vfs_load::{
 use super::{BOARD_MIN_GOAL_DIST, BotRuntime, FOOT_GOAL_HOLD_MS, HUMAN_ASSIST_DURATION_MS};
 use crate::bots::classic_modes::ClassicBotContext;
 use crate::bots::locomotion::LocalObstacle;
-use crate::bots::objectives::{BotStrategicProfile, SectorDefenseAsset};
+use crate::bots::objectives::{
+    BotStrategicProfile, EgwObjectiveAssignment, EgwObjectiveDirective, ObjectiveDirectiveKind,
+    SectorDefenseAsset,
+};
 use crate::bots::path::{BotTeam, PathFilter};
 use crate::bots::perception::{
     BotPosture, CollisionWorldLos, LosChecker, PerceptionObserver, VisibleCandidate,
@@ -26,7 +29,8 @@ use crate::bots::squad::{
     FireteamSyncStatus, HumanRequestAction, VoiceMacro, evaluate_human_request_response,
 };
 use crate::bots::vehicles::{
-    find_vehicle_repair_directive, select_vehicle_to_board, vehicle_path_filter_for_spec,
+    TRUCK_DISMOUNT_DIST, find_vehicle_repair_directive, select_vehicle_to_board,
+    vehicle_path_filter_for_spec,
 };
 use crate::territory::{ExpandedFireteamManager, TerritoryEngine};
 
@@ -158,10 +162,45 @@ impl BotRuntime {
                 ctx.mg42_emplacements,
                 &mut assignments,
             );
+            let entity_team = team.to_entity_team();
             for assignment in assignments {
                 if let Ok(slot) = usize::try_from(assignment.client_num) {
+                    let driver_origin = player_by_slot.get(&slot).and_then(|&p_idx| {
+                        let obs = &ctx.players[p_idx];
+                        (obs.alive && obs.seat.is_some_and(|s| s.seat_index == 0))
+                            .then_some(obs.origin)
+                    });
                     let brain = self.brains.entry(slot).or_default();
-                    brain.territory_assignment = Some(assignment);
+                    let keep_prev = driver_origin
+                        .zip(brain.territory_assignment.as_ref())
+                        .is_some_and(|(origin, prev)| {
+                            assignment.priority <= prev.priority + 35.0
+                                && directive_target_pos(&prev.directive).distance(origin)
+                                    > TRUCK_DISMOUNT_DIST
+                                && match prev.directive {
+                                    ObjectiveDirectiveKind::CapturePoint {
+                                        region_index,
+                                        point_index,
+                                        ..
+                                    } => engine.region(region_index).is_some_and(|r| {
+                                        r.active
+                                            && r.owner != entity_team
+                                            && r.capture_points
+                                                .iter()
+                                                .find(|pt| pt.point_index == point_index)
+                                                .is_none_or(|pt| pt.owner != entity_team)
+                                    }),
+                                    ObjectiveDirectiveKind::DefendSector {
+                                        region_index, ..
+                                    } => engine
+                                        .region(region_index)
+                                        .is_some_and(|r| r.active && r.owner == entity_team),
+                                    _ => false,
+                                }
+                        });
+                    if !keep_prev {
+                        brain.territory_assignment = Some(assignment);
+                    }
                 }
             }
         }
@@ -194,8 +233,24 @@ impl BotRuntime {
             });
         }
 
-        for brain in self.brains.values_mut() {
-            brain.objective_assignment = None;
+        let mut prev_driver_assigns: HashMap<usize, EgwObjectiveAssignment> = HashMap::new();
+        for (&slot, brain) in &mut self.brains {
+            let is_driver = player_by_slot.get(&slot).is_some_and(|&p_idx| {
+                let obs = &ctx.players[p_idx];
+                obs.alive && obs.seat.is_some_and(|s| s.seat_index == 0)
+            });
+            if is_driver
+                && let Some(prev) = brain.objective_assignment.take()
+                && matches!(
+                    prev.directive,
+                    EgwObjectiveDirective::AssaultObjective { .. }
+                        | EgwObjectiveDirective::DefendObjective { .. }
+                )
+            {
+                prev_driver_assigns.insert(slot, prev);
+            } else {
+                brain.objective_assignment = None;
+            }
         }
 
         for team in [BotTeam::Axis, BotTeam::Allies] {
@@ -216,10 +271,25 @@ impl BotRuntime {
                 ctx.armed_dynamite,
                 &enemy_positions,
             );
+            let active_labels: HashSet<String> = assignments
+                .iter()
+                .map(|a| a.directive.target_label().to_owned())
+                .collect();
             for assignment in assignments {
                 if let Ok(slot) = usize::try_from(assignment.client_num) {
+                    let chosen = if let Some(prev) = prev_driver_assigns.remove(&slot)
+                        && let Some(&p_idx) = player_by_slot.get(&slot)
+                        && assignment.priority <= prev.priority + 35.0
+                        && prev.directive.target_pos().distance(ctx.players[p_idx].origin)
+                            > TRUCK_DISMOUNT_DIST
+                        && active_labels.contains(prev.directive.target_label())
+                    {
+                        prev
+                    } else {
+                        assignment
+                    };
                     let brain = self.brains.entry(slot).or_default();
-                    brain.objective_assignment = Some(assignment);
+                    brain.objective_assignment = Some(chosen);
                 }
             }
         }
@@ -697,9 +767,12 @@ impl BotRuntime {
 
             // The foot step is steering toward its own short-term destination (revive, build,
             // pickup, ...) and routes it itself; don't yank the path back to the tactical goal.
-            let foot_goal_active = self.brains.get(&slot).is_some_and(|b| {
-                ctx.level_time_ms.saturating_sub(b.foot_goal_ms) < FOOT_GOAL_HOLD_MS
-            });
+            // Seated vehicle drivers never run the foot step, so a pre-boarding foot goal must
+            // never block vehicle routing.
+            let foot_goal_active = obs.seat.is_none()
+                && self.brains.get(&slot).is_some_and(|b| {
+                    ctx.level_time_ms.saturating_sub(b.foot_goal_ms) < FOOT_GOAL_HOLD_MS
+                });
             if !foot_goal_active && let Some((goal_pos, goal_id)) = desired_goal {
                 let goal_moved =
                     prev_goal.is_none_or(|g| g.distance_squared(goal_pos) > 32.0 * 32.0);
@@ -715,21 +788,21 @@ impl BotRuntime {
                     if let Some(agent) = self.manager.agent_mut(slot) {
                         agent.goal = Some(goal_pos);
                     }
+                    let driven_vehicle = obs.seat.filter(|s| s.seat_index == 0).and_then(|seat| {
+                        ctx.vehicles
+                            .iter()
+                            .find(|v| v.entity_num == seat.vehicle_entity_num)
+                    });
+                    let start_pos = driven_vehicle.map_or(obs.origin, |veh| veh.move_state.origin);
                     if ctx.navmesh.is_some() {
-                        let filter = if let Some(seat) = obs.seat
-                            && seat.seat_index == 0
-                            && let Some(veh) = ctx
-                                .vehicles
-                                .iter()
-                                .find(|v| v.entity_num == seat.vehicle_entity_num)
-                        {
+                        let filter = if let Some(veh) = driven_vehicle {
                             vehicle_path_filter_for_spec(agent_team, &veh.spec)
                         } else {
                             PathFilter::infantry(agent_team, disguised)
                         };
                         self.scheduler.enqueue_path_query(PathQueryRequest {
                             client_num: slot,
-                            start: obs.origin,
+                            start: start_pos,
                             goal: goal_pos,
                             filter,
                             goal_id,
@@ -737,7 +810,7 @@ impl BotRuntime {
                     } else if let Some(agent) = self.manager.agent_mut(slot) {
                         agent
                             .locomotion
-                            .set_path(direct_fallback_path(obs.origin, goal_pos, dyn_gen));
+                            .set_path(direct_fallback_path(start_pos, goal_pos, dyn_gen));
                     }
                 }
             }

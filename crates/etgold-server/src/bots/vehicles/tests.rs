@@ -1039,3 +1039,280 @@ fn infantry_take_a_ride_on_a_waiting_crewed_vehicle() {
     let rolling_score = rolling.expect("board rolling truck").score;
     assert!(waiting_score > rolling_score);
 }
+
+#[test]
+fn driver_holds_position_when_awaiting_path_instead_of_driving_blind() {
+    let truck = mk_vehicle(
+        513,
+        VehicleType::TransportTruck,
+        EntityTeam::Allies,
+        Vec3::ZERO,
+        0.0,
+        300,
+    );
+    let mut drv = VehicleDriverState::new();
+    let out = step_vehicle_driver_with_context(
+        &mut drv,
+        &truck,
+        1_000,
+        50,
+        Vec3::ZERO,
+        Vec3::new(3_000.0, 0.0, 0.0),
+        false,
+        &[],
+        Vec3::ZERO,
+        false,
+        VehicleDriveContext {
+            awaiting_path: true,
+            ..VehicleDriveContext::default()
+        },
+    );
+    assert!(out.holding_position);
+    assert_eq!(out.cmd.forward_move, 0);
+    assert_eq!(out.cmd.up_move, -127);
+}
+
+#[test]
+fn driver_brakes_for_upcoming_corner_and_reverses_for_rear_waypoint() {
+    let mut truck = mk_vehicle(
+        513,
+        VehicleType::TransportTruck,
+        EntityTeam::Allies,
+        Vec3::ZERO,
+        0.0,
+        300,
+    );
+    // Approaching a sharp 90 deg turn at full cruise speed: anticipatory braking slows early.
+    truck.move_state.velocity = Vec3::new(420.0, 0.0, 0.0);
+    let mut drv = VehicleDriverState::new();
+    let corner_out = step_vehicle_driver_with_context(
+        &mut drv,
+        &truck,
+        1_000,
+        50,
+        Vec3::new(240.0, 0.0, 0.0),
+        Vec3::new(240.0, 2_000.0, 0.0),
+        false,
+        &[],
+        Vec3::ZERO,
+        false,
+        VehicleDriveContext {
+            upcoming_corner: Some((140.0, 90.0)),
+            ..VehicleDriveContext::default()
+        },
+    );
+    assert!(
+        corner_out.cmd.forward_move < 0,
+        "driver should brake before entering a 90 deg corner at 420 u/s"
+    );
+
+    // Waypoint straight behind the truck at 500u (where `forward_arc_radius_to` is INFINITY):
+    // must trigger a reverse turnaround rather than accelerating forward away from the waypoint.
+    truck.move_state.velocity = Vec3::ZERO;
+    let mut rear_drv = VehicleDriverState::new();
+    let rear_out = step_vehicle_driver_with_context(
+        &mut rear_drv,
+        &truck,
+        1_050,
+        50,
+        Vec3::new(-500.0, 10.0, 0.0),
+        Vec3::new(-2_000.0, 0.0, 0.0),
+        false,
+        &[],
+        Vec3::ZERO,
+        false,
+        VehicleDriveContext::default(),
+    );
+    assert!(rear_out.turning_around);
+    assert!(rear_out.cmd.forward_move < 0);
+}
+
+#[test]
+fn driver_escapes_water_with_inverted_reverse_steer_and_single_replan() {
+    let mut truck = mk_vehicle(
+        513,
+        VehicleType::TransportTruck,
+        EntityTeam::Allies,
+        Vec3::ZERO,
+        0.0,
+        300,
+    );
+    truck.move_state.velocity = Vec3::new(-60.0, 0.0, 0.0);
+    let mut drv = VehicleDriverState::new();
+    let ctx = VehicleDriveContext {
+        water_ahead: true,
+        water_steer_away: -127,
+        ..VehicleDriveContext::default()
+    };
+    let first = step_vehicle_driver_with_context(
+        &mut drv,
+        &truck,
+        1_000,
+        50,
+        Vec3::new(500.0, 0.0, 0.0),
+        Vec3::new(2_000.0, 0.0, 0.0),
+        false,
+        &[],
+        Vec3::ZERO,
+        false,
+        ctx,
+    );
+    assert!(first.replan_requested);
+    assert!(first.reversing_unstuck);
+    assert_eq!(first.cmd.forward_move, -127);
+    assert_eq!(
+        first.cmd.right_move, 127,
+        "wheeled reverse steering must invert away-from-water steer while rolling backward"
+    );
+
+    // Subsequent tick inside the escape window keeps reversing without spamming replans.
+    let second = step_vehicle_driver_with_context(
+        &mut drv,
+        &truck,
+        1_050,
+        50,
+        Vec3::new(500.0, 0.0, 0.0),
+        Vec3::new(2_000.0, 0.0, 0.0),
+        false,
+        &[],
+        Vec3::ZERO,
+        false,
+        ctx,
+    );
+    assert!(!second.replan_requested);
+    assert!(second.reversing_unstuck);
+}
+
+#[test]
+fn driver_holds_tank_standoff_across_brief_los_flicker() {
+    let tank = mk_vehicle(
+        512,
+        VehicleType::Tank,
+        EntityTeam::Axis,
+        Vec3::ZERO,
+        0.0,
+        600,
+    );
+    let mut drv = VehicleDriverState::new();
+    let goal = Vec3::new(700.0, 0.0, 0.0);
+    let engage = step_vehicle_driver(
+        &mut drv,
+        &tank,
+        1_000,
+        50,
+        goal,
+        goal,
+        true,
+        &[],
+        Vec3::ZERO,
+        false,
+    );
+    assert!(engage.holding_position);
+
+    // Brief 10 Hz perception flicker must not make the tank lurch forward out of standoff.
+    let flicker = step_vehicle_driver(
+        &mut drv,
+        &tank,
+        1_050,
+        50,
+        goal,
+        goal,
+        false,
+        &[],
+        Vec3::ZERO,
+        false,
+    );
+    assert!(flicker.holding_position);
+}
+
+#[test]
+fn vehicle_lookahead_and_corner_detects_sharp_turn_and_anchors_corner() {
+    use etgold_bsp::NAV_AREA_ROAD_VEHICLE;
+
+    use super::super::locomotion::BotLocomotionState;
+    use super::super::path::{NavPath, NavWaypoint};
+
+    let mut loco = BotLocomotionState::new();
+    loco.set_path(NavPath {
+        waypoints: vec![
+            NavWaypoint {
+                pos: Vec3::new(0.0, 0.0, 0.0),
+                area_flags: NAV_AREA_ROAD_VEHICLE,
+                poly: None,
+                offmesh_link: None,
+                is_offmesh_exit: false,
+            },
+            NavWaypoint {
+                pos: Vec3::new(200.0, 0.0, 0.0),
+                area_flags: NAV_AREA_ROAD_VEHICLE,
+                poly: None,
+                offmesh_link: None,
+                is_offmesh_exit: false,
+            },
+            NavWaypoint {
+                pos: Vec3::new(200.0, 600.0, 0.0),
+                area_flags: NAV_AREA_ROAD_VEHICLE,
+                poly: None,
+                offmesh_link: None,
+                is_offmesh_exit: false,
+            },
+        ],
+        corridor: Vec::new(),
+        total_cost: 800.0,
+        partial: false,
+        expansions: 2,
+        nav_generation: 0,
+    });
+
+    let (target, corner) = loco
+        .vehicle_lookahead_and_corner(Vec3::new(50.0, 0.0, 0.0), 300.0, 600.0)
+        .expect("active path produces lookahead");
+    assert!(
+        (target - Vec3::new(200.0, 0.0, 0.0)).length() < 1e-3,
+        "lookahead must anchor at a sharp 90 deg corner instead of cutting across the inner wall"
+    );
+    let (corner_dist, corner_deg) = corner.expect("sharp corner reported for anticipatory braking");
+    assert!((corner_dist - 150.0).abs() < 1e-2);
+    assert!((corner_deg - 90.0).abs() < 1e-2);
+}
+
+#[test]
+fn vehicle_path_filter_enforces_climb_slope_limit() {
+    use etgold_bsp::{NAV_AREA_WALKABLE, NavPoly, NavPolyRef};
+
+    use super::super::path::DynamicNavState;
+
+    let truck = mk_vehicle(
+        513,
+        VehicleType::TransportTruck,
+        EntityTeam::Allies,
+        Vec3::ZERO,
+        0.0,
+        300,
+    );
+    let filter = vehicle_path_filter_for_spec(BotTeam::Allies, &truck.spec);
+    let dynamic = DynamicNavState::new();
+    let poly_ref = NavPolyRef::new(0, 0);
+
+    let gentle = NavPoly {
+        verts: Vec::new(),
+        mins: Vec3::ZERO,
+        maxs: Vec3::ZERO,
+        center: Vec3::ZERO,
+        normal: Vec3::new(0.0, 0.0, 1.0),
+        area_flags: NAV_AREA_WALKABLE,
+        clearance_radius: 128.0,
+        first_link: 0,
+        link_count: 0,
+    };
+    let steep = NavPoly {
+        normal: Vec3::new(0.64, 0.0, 0.77).normalize(), // ~40 deg > 30 deg Truck climb limit
+        ..gentle.clone()
+    };
+
+    assert!(filter.allows_poly(&gentle, poly_ref, &dynamic));
+    assert!(
+        !filter.allows_poly(&steep, poly_ref, &dynamic),
+        "truck path filter must reject slopes steeper than max_climb_deg"
+    );
+}

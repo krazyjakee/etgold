@@ -89,6 +89,12 @@ struct BotBrainState {
     top_mg_cooling: bool,
     immobilized_ms: u32,
     prev_vehicle_pos: Option<Vec3>,
+    /// `true` when the driver intentionally held position on the previous tick (Tank standoff or
+    /// Transport Truck pickup pause) so `immobilized_ms` does not falsely bail out a healthy crew.
+    last_vehicle_holding: bool,
+    /// `true` while the driver was executing a reverse-unstuck or water-escape maneuver on the
+    /// previous tick so backing away from a wall doesn't reset `immobilized_ms`.
+    last_vehicle_reversing: bool,
     /// Vehicle seat the bot occupied on its last seated step (resets per-vehicle timers when the
     /// bot boards a different vehicle or seat).
     last_vehicle_seat: Option<PlayerVehicleSeat>,
@@ -133,6 +139,8 @@ impl Default for BotBrainState {
             top_mg_cooling: false,
             immobilized_ms: 0,
             prev_vehicle_pos: None,
+            last_vehicle_holding: false,
+            last_vehicle_reversing: false,
             last_vehicle_seat: None,
             bailed_vehicle: None,
             territory_assignment: None,
@@ -178,6 +186,9 @@ pub struct BotRuntime {
     /// Native MG42 gunner jobs (R4).
     pub mg42: BotMg42Director,
     brains: HashMap<usize, BotBrainState>,
+    /// Level time (ms) until which passengers of a vehicle entity should dismount after the
+    /// driver reached its frontline drop-off point.
+    vehicle_dismount_until_ms: HashMap<i32, i32>,
     sensory_events: Vec<SensoryEvent>,
     pending_human_requests: Vec<(BotTeam, HumanSquadRequest)>,
     spatial_scratch: Vec<SpatialEntry>,
@@ -214,6 +225,7 @@ impl BotRuntime {
             omnibot_cfg_applied: false,
             mg42: BotMg42Director::default(),
             brains: HashMap::new(),
+            vehicle_dismount_until_ms: HashMap::new(),
             sensory_events: Vec::new(),
             pending_human_requests: Vec::new(),
             spatial_scratch: Vec::with_capacity(64),
@@ -288,6 +300,7 @@ impl BotRuntime {
         self.pending_human_requests.clear();
         self.mg42.clear();
         self.offmesh_index = None;
+        self.vehicle_dismount_until_ms.clear();
         for brain in self.brains.values_mut() {
             *brain = BotBrainState::default();
         }
@@ -328,6 +341,7 @@ impl BotRuntime {
         self.pending_human_requests.clear();
         self.mg42.clear();
         self.offmesh_index = None;
+        self.vehicle_dismount_until_ms.clear();
         self.brains.clear();
         self.egw_objective_map = None;
         self.classic_goals = None;
@@ -345,6 +359,7 @@ impl BotRuntime {
         self.pending_human_requests.clear();
         self.mg42.clear();
         self.offmesh_index = None;
+        self.vehicle_dismount_until_ms.clear();
         for brain in self.brains.values_mut() {
             *brain = BotBrainState::default();
         }

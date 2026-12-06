@@ -1,8 +1,9 @@
 use std::collections::{HashMap, VecDeque};
 
+use etgold_bsp::NAV_AREA_KNOWN_MASK;
 use glam::Vec3;
 
-use crate::bots::path::{BotTeam, NavPath};
+use crate::bots::path::{BotTeam, DEFAULT_INFANTRY_CLEARANCE, NavPath, PathFilter};
 
 /// Default sector dimension (Quake units) for [`SectorPathCache`] keys.
 pub const DEFAULT_SECTOR_SIZE: f32 = 1_024.0;
@@ -13,8 +14,59 @@ pub const DEFAULT_SECTOR_CACHE_CAPACITY: usize = 512;
 struct SectorPathKey {
     team: BotTeam,
     disguised_covert: bool,
+    include_areas: u32,
+    exclude_areas: u32,
+    clearance_bucket: u16,
+    min_normal_bucket: u16,
     start_sector: (i32, i32),
     goal_sector: (i32, i32),
+}
+
+impl SectorPathKey {
+    fn from_filter(
+        filter: &PathFilter,
+        start_sector: (i32, i32),
+        goal_sector: (i32, i32),
+    ) -> Self {
+        let clearance_bucket = if filter.min_clearance.is_finite() {
+            filter.min_clearance.clamp(0.0, f32::from(u16::MAX)).round() as u16
+        } else {
+            u16::MAX
+        };
+        let min_normal_bucket = if filter.min_normal_z.is_finite() {
+            (filter.min_normal_z.clamp(0.0, 1.0) * 100.0).round() as u16
+        } else {
+            0
+        };
+        Self {
+            team: filter.team,
+            disguised_covert: filter.disguised_covert,
+            include_areas: filter.include_areas,
+            exclude_areas: filter.exclude_areas,
+            clearance_bucket,
+            min_normal_bucket,
+            start_sector,
+            goal_sector,
+        }
+    }
+
+    fn infantry(
+        team: BotTeam,
+        disguised_covert: bool,
+        start_sector: (i32, i32),
+        goal_sector: (i32, i32),
+    ) -> Self {
+        Self {
+            team,
+            disguised_covert,
+            include_areas: NAV_AREA_KNOWN_MASK,
+            exclude_areas: 0,
+            clearance_bucket: DEFAULT_INFANTRY_CLEARANCE.round() as u16,
+            min_normal_bucket: 0,
+            start_sector,
+            goal_sector,
+        }
+    }
 }
 
 /// Shared sector-to-sector high-level path cache reused across squadmates moving between the same
@@ -94,7 +146,8 @@ impl SectorPathCache {
         self.hits
     }
 
-    /// Look up a reusable path between `start`'s and `goal`'s sectors for `nav_generation`.
+    /// Look up a reusable infantry path between `start`'s and `goal`'s sectors for
+    /// `nav_generation`.
     ///
     /// Returns `None` when start and goal lie in the same local sector (so fine local A* runs),
     /// or when the cache generation is stale.
@@ -106,21 +159,42 @@ impl SectorPathCache {
         goal: Vec3,
         nav_generation: u64,
     ) -> Option<NavPath> {
+        let key = SectorPathKey::infantry(
+            team,
+            disguised_covert,
+            self.sector_of(start),
+            self.sector_of(goal),
+        );
+        self.lookup_by_key(key, start, goal, nav_generation)
+    }
+
+    /// Look up a reusable path keyed by the full traversal [`PathFilter`] (area masks, clearance,
+    /// and slope limits) so vehicle and infantry paths can never cross-contaminate.
+    pub fn lookup_for_filter(
+        &mut self,
+        filter: &PathFilter,
+        start: Vec3,
+        goal: Vec3,
+        nav_generation: u64,
+    ) -> Option<NavPath> {
+        let key = SectorPathKey::from_filter(filter, self.sector_of(start), self.sector_of(goal));
+        self.lookup_by_key(key, start, goal, nav_generation)
+    }
+
+    fn lookup_by_key(
+        &mut self,
+        key: SectorPathKey,
+        start: Vec3,
+        goal: Vec3,
+        nav_generation: u64,
+    ) -> Option<NavPath> {
         if self.nav_generation != nav_generation {
             self.clear();
             self.nav_generation = nav_generation;
         }
-        let start_sector = self.sector_of(start);
-        let goal_sector = self.sector_of(goal);
-        if start_sector == goal_sector {
+        if key.start_sector == key.goal_sector {
             return None;
         }
-        let key = SectorPathKey {
-            team,
-            disguised_covert,
-            start_sector,
-            goal_sector,
-        };
         if let Some(cached) = self.entries.get(&key) {
             self.hits += 1;
             let mut adapted = cached.clone();
@@ -136,7 +210,7 @@ impl SectorPathCache {
         }
     }
 
-    /// Cache a complete sector-to-sector `path` for reuse by squadmates.
+    /// Cache a complete sector-to-sector infantry `path` for reuse by squadmates.
     pub fn insert(
         &mut self,
         team: BotTeam,
@@ -145,6 +219,28 @@ impl SectorPathCache {
         goal: Vec3,
         path: NavPath,
     ) {
+        let key = SectorPathKey::infantry(
+            team,
+            disguised_covert,
+            self.sector_of(start),
+            self.sector_of(goal),
+        );
+        self.insert_by_key(key, path);
+    }
+
+    /// Cache a complete sector-to-sector `path` keyed by its traversal [`PathFilter`].
+    pub fn insert_for_filter(
+        &mut self,
+        filter: &PathFilter,
+        start: Vec3,
+        goal: Vec3,
+        path: NavPath,
+    ) {
+        let key = SectorPathKey::from_filter(filter, self.sector_of(start), self.sector_of(goal));
+        self.insert_by_key(key, path);
+    }
+
+    fn insert_by_key(&mut self, key: SectorPathKey, path: NavPath) {
         if path.partial {
             return;
         }
@@ -152,17 +248,9 @@ impl SectorPathCache {
             self.clear();
             self.nav_generation = path.nav_generation;
         }
-        let start_sector = self.sector_of(start);
-        let goal_sector = self.sector_of(goal);
-        if start_sector == goal_sector {
+        if key.start_sector == key.goal_sector {
             return;
         }
-        let key = SectorPathKey {
-            team,
-            disguised_covert,
-            start_sector,
-            goal_sector,
-        };
         if let Some(slot) = self.entries.get_mut(&key) {
             *slot = path;
             return;

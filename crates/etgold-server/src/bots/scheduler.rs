@@ -205,4 +205,53 @@ mod tests {
         assert!(throttle.try_emit(BotTeam::Axis, 1, 64, 12_000));
         assert!(!throttle.try_emit(BotTeam::Axis, 0, 64, 14_000));
     }
+
+    #[test]
+    fn sector_path_cache_isolates_infantry_and_vehicle_filters() {
+        use etgold_bsp::NAV_AREA_WALKABLE;
+
+        use crate::bots::path::{NavPath, NavWaypoint, PathFilter};
+
+        let mut cache = SectorPathCache::default();
+        let start = Vec3::new(100.0, 100.0, 0.0);
+        let goal = Vec3::new(3_500.0, 100.0, 0.0);
+        let infantry_filter = PathFilter::infantry(BotTeam::Allies, false);
+        let vehicle_filter = PathFilter::vehicle(BotTeam::Allies, 92.0);
+        let path = NavPath {
+            waypoints: vec![
+                NavWaypoint {
+                    pos: start,
+                    area_flags: NAV_AREA_WALKABLE,
+                    poly: None,
+                    offmesh_link: None,
+                    is_offmesh_exit: false,
+                },
+                NavWaypoint {
+                    pos: goal,
+                    area_flags: NAV_AREA_WALKABLE,
+                    poly: None,
+                    offmesh_link: None,
+                    is_offmesh_exit: false,
+                },
+            ],
+            corridor: Vec::new(),
+            total_cost: 3_400.0,
+            partial: false,
+            expansions: 4,
+            nav_generation: 0,
+        };
+
+        cache.insert_for_filter(&infantry_filter, start, goal, path);
+        assert!(
+            cache
+                .lookup_for_filter(&infantry_filter, start, goal, 0)
+                .is_some()
+        );
+        assert!(
+            cache
+                .lookup_for_filter(&vehicle_filter, start, goal, 0)
+                .is_none(),
+            "vehicle queries must never receive cached infantry footpaths"
+        );
+    }
 }

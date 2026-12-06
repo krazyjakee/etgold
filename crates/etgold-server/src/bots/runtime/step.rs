@@ -30,6 +30,8 @@ impl BotRuntime {
                 brain.vehicle_driver.reset();
                 brain.immobilized_ms = 0;
                 brain.prev_vehicle_pos = None;
+                brain.last_vehicle_holding = false;
+                brain.last_vehicle_reversing = false;
             }
             if obs.alive && obs.health < brain.last_health {
                 brain.last_damage_ms = ctx.level_time_ms;

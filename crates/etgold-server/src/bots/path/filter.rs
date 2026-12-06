@@ -327,6 +327,9 @@ pub struct PathFilter {
     pub exclude_areas: u32,
     /// Minimum required horizontal [`NavPoly::clearance_radius`] (Quake units).
     pub min_clearance: f32,
+    /// Minimum required polygon surface normal Z (`0.0` = no extra slope limit beyond navmesh
+    /// walkability; vehicles set this from `max_climb_deg` so trucks don't route over steep hills).
+    pub min_normal_z: f32,
     /// Agent team used for team-door dynamic gates.
     pub team: BotTeam,
     /// `true` when the agent is a Covert Ops wearing an enemy disguise (allows enemy team doors).
@@ -353,6 +356,7 @@ impl PathFilter {
             include_areas: NAV_AREA_KNOWN_MASK,
             exclude_areas: 0,
             min_clearance: DEFAULT_INFANTRY_CLEARANCE,
+            min_normal_z: 0.0,
             team,
             disguised_covert,
             costs: AreaCostWeights::default(),
@@ -372,6 +376,7 @@ impl PathFilter {
                 | NAV_AREA_DOORWAY
                 | NAV_AREA_WATER,
             min_clearance: clearance_radius.max(DEFAULT_VEHICLE_CLEARANCE),
+            min_normal_z: 0.80,
             team,
             disguised_covert: false,
             costs: AreaCostWeights {
@@ -400,6 +405,13 @@ impl PathFilter {
             return false;
         }
         if !poly.clearance_radius.is_finite() || poly.clearance_radius < self.min_clearance {
+            return false;
+        }
+        if self.min_normal_z > 0.0
+            && poly.normal.z.is_finite()
+            && poly.normal.length_squared() > 0.01
+            && poly.normal.z < self.min_normal_z
+        {
             return false;
         }
         dynamic.is_poly_passable(poly_ref, self.team, self.disguised_covert)

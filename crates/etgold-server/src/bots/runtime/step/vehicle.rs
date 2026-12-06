@@ -1,18 +1,30 @@
 use etgold_net::{PlayerVehicleSeat, UserCmd, buttons};
-use etgold_physics::{CollisionWorld, MASK_SOLID, MASK_WATER, SeatRole};
-use glam::Vec3;
+use etgold_physics::{
+    CollisionWorld, MASK_PLAYERSOLID, MASK_SOLID, MASK_WATER, SeatRole, shortest_deg_delta,
+};
+use glam::{Vec2, Vec3};
 
+use crate::bots::path::BotTeam;
 use crate::bots::runtime::BotRuntime;
+use crate::bots::runtime::observation::{BotPlayerObservation, BotStepAction, BotWorldContext};
+use crate::bots::runtime::vfs_load::directive_target_pos;
+use crate::bots::scheduler::PathQueryRequest;
+use crate::bots::vehicles::{
+    BailoutReason, BotVehicleSnapshot, TRUCK_DISMOUNT_DIST, TRUCK_PICKUP_RADIUS,
+    VEHICLE_IMMOBILIZED_PROGRESS_EPS, VehicleDriveContext, compute_tank_cannon_aim,
+    compute_tank_top_mg_aim, should_bail_out, step_vehicle_driver_with_context,
+    vehicle_path_filter_for_spec,
+};
 
 /// How long (ms) a bot avoids re-boarding a vehicle it just bailed out of.
 const BAILED_VEHICLE_REBOARD_COOLDOWN_MS: i32 = 30_000;
-use crate::bots::runtime::observation::{BotPlayerObservation, BotStepAction, BotWorldContext};
-use crate::bots::runtime::vfs_load::directive_target_pos;
-use crate::bots::vehicles::{
-    BailoutReason, BotVehicleSnapshot, TRUCK_DISMOUNT_DIST, TRUCK_PICKUP_RADIUS,
-    VEHICLE_IMMOBILIZED_PROGRESS_EPS, compute_tank_cannon_aim, compute_tank_top_mg_aim,
-    should_bail_out, step_vehicle_driver, waypoint_inside_min_turn_circle,
-};
+
+/// How long (ms) a Transport Truck drop-off signal remains active for seated passengers.
+const PASSENGER_DISMOUNT_SIGNAL_MS: i32 = 4_000;
+
+/// Surface normal Z threshold below which a chassis-height whisker hit counts as a solid wall
+/// rather than a climbable terrain ramp.
+const WALL_WHISKER_NORMAL_Z: f32 = 0.72;
 
 impl BotRuntime {
     pub(super) fn step_seated_vehicle_bot(
@@ -27,22 +39,36 @@ impl BotRuntime {
         let spec = &vehicle.spec;
         let seat_spec = spec.seats.get(usize::from(seat.seat_index));
         let role = seat_spec.map(|s| s.role);
+        let is_driver_seat = matches!(role, Some(SeatRole::Driver | SeatRole::DriverGunner));
 
-        let (best_target, bailout_reason) = {
+        let (just_boarded, best_target, bailout_reason) = {
             let brain = self.brains.entry(slot).or_default();
             // Per-vehicle timers must not carry over from a previous ride: a stale immobilized
             // timer bails the bot out on the very frame it boards, while `+activate` is still held.
-            if brain.last_vehicle_seat != Some(seat) {
+            let boarded = brain.last_vehicle_seat != Some(seat);
+            if boarded {
                 brain.last_vehicle_seat = Some(seat);
                 brain.immobilized_ms = 0;
                 brain.prev_vehicle_pos = None;
+                brain.last_vehicle_holding = false;
+                brain.last_vehicle_reversing = false;
+                brain.foot_goal_ms = i32::MIN / 2;
                 brain.vehicle_driver.reset();
             }
             let veh_pos = vehicle.move_state.origin;
-            if let Some(anchor) = brain.prev_vehicle_pos {
-                if anchor.distance_squared(veh_pos)
-                    < VEHICLE_IMMOBILIZED_PROGRESS_EPS * VEHICLE_IMMOBILIZED_PROGRESS_EPS
-                {
+            if is_driver_seat && brain.last_vehicle_holding {
+                // Intentional standoff or passenger pickup hold must never bail out a healthy hull.
+                brain.immobilized_ms = 0;
+                brain.prev_vehicle_pos = Some(veh_pos);
+            } else if let Some(anchor) = brain.prev_vehicle_pos {
+                let progress_eps = if is_driver_seat && brain.last_vehicle_reversing {
+                    // Backing away 100u from a wall during unstuck is not forward progress: don't
+                    // let Roomba wall-ramming keep resetting the 5-second bailout timer.
+                    VEHICLE_IMMOBILIZED_PROGRESS_EPS * 2.5
+                } else {
+                    VEHICLE_IMMOBILIZED_PROGRESS_EPS
+                };
+                if anchor.distance_squared(veh_pos) < progress_eps * progress_eps {
                     brain.immobilized_ms = brain.immobilized_ms.saturating_add(ctx.dt_ms);
                 } else {
                     brain.immobilized_ms = 0;
@@ -52,21 +78,31 @@ impl BotRuntime {
                 brain.prev_vehicle_pos = Some(veh_pos);
             }
             let target = brain.perception.best_target();
-            // A gunner in a human-driven tank stays on the mounted gun when the human stops to
-            // shell a position, while still bailing on critical damage, flip, or incoming ordnance.
-            let immob_ms = if role == Some(SeatRole::Gunner) && vehicle.is_human_in_seat(0) {
+            // A gunner in a crewed vehicle stays on the mounted gun when the driver (human or bot)
+            // stops to shell a position, while still bailing on critical damage, flip, or ordnance.
+            let has_driver = vehicle.seats.first().copied().flatten().is_some();
+            let immob_ms = if role == Some(SeatRole::Gunner) && has_driver {
                 0
             } else {
                 brain.immobilized_ms
             };
-            // A driver that made no progress for several windows (orbiting, unreachable goal)
-            // gives up on the vehicle and continues on foot (#179).
+            // A driver that made no progress for several windows (orbiting, unreachable goal, or
+            // repeated stalls) gives up on the vehicle and continues on foot (#179).
             let mut bail = should_bail_out(vehicle, immob_ms);
-            if bail.is_none() && brain.vehicle_driver.abandon_requested() {
+            if bail.is_none() && is_driver_seat && brain.vehicle_driver.abandon_requested() {
                 bail = Some(BailoutReason::ImmobilizedOrFlipped);
             }
-            (target, bail)
+            (boarded, target, bail)
         };
+
+        // Drop any pre-boarding infantry path immediately upon entering the driver seat so the
+        // vehicle never follows the foot approach path to its own hull.
+        if just_boarded
+            && is_driver_seat
+            && let Some(agent) = self.manager.agent_mut(slot)
+        {
+            agent.locomotion.clear_path();
+        }
 
         if bailout_reason.is_some() {
             let mut cmd = UserCmd {
@@ -117,25 +153,54 @@ impl BotRuntime {
 
         match role {
             Some(SeatRole::Driver | SeatRole::DriverGunner) => {
-                // Advance along the navmesh path with a hull-sized reach radius; once the path
-                // end is reached, hold position (the driver brakes when `next_wp` is on top of it).
                 let veh_origin = vehicle.move_state.origin;
-                let reach = ((spec.hull_maxs.x - spec.hull_mins.x) * 0.5).clamp(64.0, 192.0);
-                let cant_turn_to = |pos: Vec3| waypoint_inside_min_turn_circle(vehicle, pos);
-                let next_wp = self.manager.agent_mut(slot).map_or(final_goal, |a| {
-                    if a.locomotion.advance_vehicle_waypoints(veh_origin, reach) {
-                        veh_origin
+                let fwd_speed = vehicle.move_state.forward_speed();
+                let reach = ((spec.hull_maxs.x - spec.hull_mins.x) * 0.5).clamp(64.0, 160.0);
+                let lookahead = (fwd_speed.abs() * 0.55).clamp(reach * 1.15, 380.0);
+                let preview = (fwd_speed.abs() * 1.1).clamp(360.0, 720.0);
+
+                let (next_wp, upcoming_corner, awaiting_path) =
+                    if let Some(agent) = self.manager.agent_mut(slot) {
+                        if agent.locomotion.path().is_some() {
+                            if agent.locomotion.advance_vehicle_waypoints(veh_origin, reach) {
+                                (veh_origin, None, false)
+                            } else if let Some((pt, corner)) = agent
+                                .locomotion
+                                .vehicle_lookahead_and_corner(veh_origin, lookahead, preview)
+                            {
+                                (pt, corner, false)
+                            } else {
+                                (veh_origin, None, ctx.navmesh.is_some())
+                            }
+                        } else if ctx.navmesh.is_some() {
+                            (veh_origin, None, true)
+                        } else {
+                            (final_goal, None, false)
+                        }
+                    } else if ctx.navmesh.is_some() {
+                        (veh_origin, None, true)
                     } else {
-                        // A path corner inside the hull's minimum turning circle (typically one
-                        // right beside the spawn) can't be driven to; steering at it orbits it
-                        // forever (#179). Head for the next one instead (never skips the final
-                        // waypoint or an off-mesh link; the driver reverses out for those).
-                        a.locomotion.skip_waypoints_while(|wp| cant_turn_to(wp.pos));
-                        a.locomotion
-                            .current_waypoint()
-                            .map_or(final_goal, |wp| wp.pos)
+                        (final_goal, None, false)
+                    };
+
+                // When awaiting a vehicle route on a navmesh map, immediately enqueue a path query
+                // from the hull's exact origin instead of waiting for the next 4 Hz tactical pass.
+                if awaiting_path
+                    && ctx.navmesh.is_some()
+                    && veh_origin.truncate().distance(final_goal.truncate()) > reach
+                {
+                    if let Some(agent) = self.manager.agent_mut(slot) {
+                        agent.goal = Some(final_goal);
                     }
-                });
+                    self.scheduler.enqueue_path_query(PathQueryRequest {
+                        client_num: slot,
+                        start: veh_origin,
+                        goal: final_goal,
+                        filter: vehicle_path_filter_for_spec(obs.team, spec),
+                        goal_id: None,
+                    });
+                }
+
                 let hull_reach = spec.hull_maxs.length().max(spec.hull_mins.length());
                 let ally_scan_radius = TRUCK_PICKUP_RADIUS + hull_reach;
                 let nearby_allies: Vec<(Vec3, Vec3)> = ctx
@@ -166,8 +231,18 @@ impl BotRuntime {
                     (Vec3::new(0.0, vehicle.move_state.hull_angles.y, 0.0), false)
                 };
 
+                let mut drive_ctx = if awaiting_path {
+                    VehicleDriveContext {
+                        awaiting_path: true,
+                        ..VehicleDriveContext::default()
+                    }
+                } else {
+                    probe_vehicle_surroundings(vehicle, next_wp, ctx, slot, obs.team)
+                };
+                drive_ctx.upcoming_corner = upcoming_corner;
+
                 let brain = self.brains.entry(slot).or_default();
-                let mut drive = step_vehicle_driver(
+                let mut drive = step_vehicle_driver_with_context(
                     &mut brain.vehicle_driver,
                     vehicle,
                     ctx.level_time_ms,
@@ -178,38 +253,40 @@ impl BotRuntime {
                     &nearby_allies,
                     desired_aim,
                     fire_cannon,
+                    drive_ctx,
                 );
-                // Vehicles blow up instantly on entering water: probe the ground/bridge ahead in
-                // the commanded travel direction and brake/reverse + replan before plunging in.
-                let mut water_blocked = false;
-                if drive.cmd.forward_move != 0
-                    && let Some(steer_away) =
-                        water_ahead_for_vehicle(vehicle, ctx.world, drive.cmd.forward_move)
-                {
-                    water_blocked = true;
-                    if drive.cmd.forward_move > 0
-                        && water_ahead_for_vehicle(vehicle, ctx.world, -1).is_none()
-                    {
-                        drive.cmd.forward_move = -127;
-                        drive.cmd.right_move = steer_away;
-                    } else {
-                        drive.cmd.forward_move = 0;
-                        drive.cmd.up_move = -127;
-                    }
+                // Intentional holds (Tank standoff, Truck pickup pause) pause the immobilization
+                // timer, while waiting on an unreachable path or truck drop-off still allows exit.
+                brain.last_vehicle_holding =
+                    drive.holding_position && !awaiting_path && !drive.dismount_passengers;
+                brain.last_vehicle_reversing = drive.reversing_unstuck;
+
+                if drive.dismount_passengers {
+                    self.vehicle_dismount_until_ms.insert(
+                        vehicle.entity_num,
+                        ctx.level_time_ms.saturating_add(PASSENGER_DISMOUNT_SIGNAL_MS),
+                    );
                 }
-                if drive.replan_requested || water_blocked {
-                    // No progress toward the goal for a whole window (orbiting, a stale or
-                    // unreachable route) or water hazard ahead: drop the path so the tactical pass
-                    // plans a fresh dry route from where the hull is now (#179).
+
+                if drive.replan_requested {
                     tracing::debug!(
                         slot,
                         vehicle = vehicle.entity_num,
                         strikes = brain.vehicle_driver.no_progress_strikes(),
-                        water_blocked,
+                        water_ahead = drive_ctx.water_ahead,
                         "bot driver replanning vehicle route"
                     );
                     if let Some(agent) = self.manager.agent_mut(slot) {
                         agent.locomotion.clear_path();
+                    }
+                    if ctx.navmesh.is_some() {
+                        self.scheduler.enqueue_path_query(PathQueryRequest {
+                            client_num: slot,
+                            start: veh_origin,
+                            goal: final_goal,
+                            filter: vehicle_path_filter_for_spec(obs.team, spec),
+                            goal_id: None,
+                        });
                     }
                 }
                 drive.cmd.set_view_angles(
@@ -271,10 +348,25 @@ impl BotRuntime {
                 };
                 let can_fire_personal = seat_spec.is_some_and(|s| s.can_fire_personal_weapon);
                 let dist_to_goal = vehicle.move_state.origin.distance(final_goal);
-                if dist_to_goal <= TRUCK_DISMOUNT_DIST
-                    && vehicle.move_state.velocity.length() < 80.0
-                {
-                    cmd.buttons |= buttons::BUTTON_ACTIVATE;
+                let driver_dismounting = self
+                    .vehicle_dismount_until_ms
+                    .get(&vehicle.entity_num)
+                    .is_some_and(|&until| ctx.level_time_ms < until);
+                let driver_missing = vehicle.seats.first().copied().flatten().is_none();
+                let wants_dismount = vehicle.move_state.velocity.length() < 80.0
+                    && (driver_dismounting
+                        || driver_missing
+                        || dist_to_goal <= TRUCK_DISMOUNT_DIST);
+                if wants_dismount {
+                    // Pulse `+activate` so the host's rising-edge exit check always triggers.
+                    if (ctx.level_time_ms / 100) & 1 == 0 {
+                        cmd.buttons |= buttons::BUTTON_ACTIVATE;
+                    }
+                    cmd.set_view_angles(
+                        obs.view_angles.x - obs.delta_angles.x,
+                        obs.view_angles.y - obs.delta_angles.y,
+                        -obs.delta_angles.z,
+                    );
                 } else if can_fire_personal
                     && let Some(target) = best_target.filter(|t| t.currently_visible)
                 {
@@ -313,58 +405,201 @@ impl BotRuntime {
     }
 }
 
-/// Probes downward along the vehicle's intended travel direction (`forward_move > 0` forward,
-/// `< 0` reverse) to detect unbridged water before the hull drives into it.
+/// Samples chassis-height wall whiskers, nearby vehicles, friendly infantry, rear clearance, and
+/// unbridged water ahead to build a [`VehicleDriveContext`] for smooth obstacle avoidance.
+fn probe_vehicle_surroundings(
+    vehicle: &BotVehicleSnapshot,
+    next_wp: Vec3,
+    ctx: &BotWorldContext<'_>,
+    driver_slot: usize,
+    driver_team: BotTeam,
+) -> VehicleDriveContext {
+    let spec = &vehicle.spec;
+    let origin = vehicle.move_state.origin;
+    let hull_yaw = vehicle.move_state.hull_angles.y;
+    let (sy, cy) = hull_yaw.to_radians().sin_cos();
+    let fwd2 = Vec2::new(cy, sy);
+    let left2 = Vec2::new(-sy, cy);
+    let fwd_speed = vehicle.move_state.forward_speed();
+
+    let half_len = ((spec.hull_maxs.x - spec.hull_mins.x) * 0.5).max(48.0);
+    let half_w = ((spec.hull_maxs.y - spec.hull_mins.y) * 0.5).max(24.0);
+    let probe_z = origin.z + spec.ground_clearance.max(12.0) + 28.0;
+    let probe_start = Vec3::new(origin.x, origin.y, probe_z);
+    let probe_half = Vec3::new(half_w * 0.35, half_w * 0.35, 14.0);
+
+    let look_dist = (half_len + 96.0 + fwd_speed.max(0.0) * 0.45).min(half_len + 360.0);
+    let side_dist = look_dist * 0.85;
+
+    let trace_dir = |yaw_offset_deg: f32, dist: f32| -> f32 {
+        let (s, c) = (hull_yaw + yaw_offset_deg).to_radians().sin_cos();
+        let end = probe_start + Vec3::new(c * dist, s * dist, 0.0);
+        let tr = ctx.world.trace_world_and_entities(
+            probe_start,
+            end,
+            -probe_half,
+            probe_half,
+            vehicle.entity_num,
+            MASK_PLAYERSOLID,
+            false,
+        );
+        if tr.all_solid || tr.start_solid {
+            return 0.0;
+        }
+        if tr.fraction < 1.0 && tr.plane_normal.z < WALL_WHISKER_NORMAL_Z {
+            tr.fraction
+        } else {
+            1.0
+        }
+    };
+
+    let center_clear = trace_dir(0.0, look_dist);
+    let left_clear = trace_dir(24.0, side_dist);
+    let right_clear = trace_dir(-24.0, side_dist);
+    let rear_dist = half_len + 84.0;
+    let rear_clear = trace_dir(180.0, rear_dist);
+
+    let mut steer_bias = 0.0_f32;
+    let mut speed_cap: Option<f32> = None;
+
+    if left_clear < 1.0 {
+        steer_bias += (1.0 - left_clear) * 0.95;
+    }
+    if right_clear < 1.0 {
+        steer_bias -= (1.0 - right_clear) * 0.95;
+    }
+    if center_clear < 1.0 {
+        let hit_dist = center_clear * look_dist;
+        let gap = (hit_dist - half_len).max(0.0);
+        let cap = if gap < 44.0 { 0.0 } else { (gap * 1.45).max(70.0) };
+        speed_cap = Some(speed_cap.map_or(cap, |prev| prev.min(cap)));
+        // Nudge toward whichever side whisker has more clearance.
+        let dodge_sign = if left_clear > right_clear + 0.05 { -1.0 } else { 1.0 };
+        steer_bias += dodge_sign * (1.0 - center_clear) * 1.1;
+    }
+
+    // Dynamic vehicle-to-vehicle avoidance (prevents HQ spawn pileups and head-on road locks).
+    for other in ctx.vehicles {
+        if other.entity_num == vehicle.entity_num || other.move_state.destroyed {
+            continue;
+        }
+        let rel = (other.move_state.origin - origin).truncate();
+        let other_half_len = ((other.spec.hull_maxs.x - other.spec.hull_mins.x) * 0.5).max(48.0);
+        let other_half_w = ((other.spec.hull_maxs.y - other.spec.hull_mins.y) * 0.5).max(24.0);
+        let fwd_d = rel.dot(fwd2);
+        let lat_d = rel.dot(left2);
+        let max_fwd = half_len + other_half_len + 260.0;
+        let min_lat = half_w + other_half_w + 52.0;
+        if fwd_d > 0.0 && fwd_d < max_fwd && lat_d.abs() < min_lat {
+            let prox = (1.0 - fwd_d / max_fwd).clamp(0.0, 1.0);
+            // Right-hand traffic tie-breaker when nearly head-on so oncoming bots pass cleanly.
+            let away_right = if lat_d >= -12.0 { 1.0 } else { -1.0 };
+            steer_bias += away_right * (0.45 + prox * 0.75);
+            let gap = (fwd_d - half_len - other_half_len).max(0.0);
+            let cap = if gap < 56.0 { 0.0 } else { (gap * 1.25).max(65.0) };
+            speed_cap = Some(speed_cap.map_or(cap, |prev| prev.min(cap)));
+        }
+    }
+
+    // Yield and steer gently around living friendly infantry ahead to avoid crushing teammates.
+    for p in ctx.players {
+        if p.slot_idx == driver_slot || !p.alive || p.team != driver_team || p.seat.is_some() {
+            continue;
+        }
+        let rel = (p.origin - origin).truncate();
+        let fwd_d = rel.dot(fwd2);
+        let lat_d = rel.dot(left2);
+        let max_fwd = half_len + 200.0;
+        if fwd_d > 0.0 && fwd_d < max_fwd && lat_d.abs() < half_w + 42.0 {
+            let away_right = if lat_d >= 0.0 { 1.0 } else { -1.0 };
+            let prox = (1.0 - fwd_d / max_fwd).clamp(0.0, 1.0);
+            steer_bias += away_right * (0.35 + prox * 0.55);
+            if fwd_d < half_len + 76.0 && lat_d.abs() < half_w + 22.0 {
+                speed_cap = Some(0.0);
+            } else {
+                speed_cap = Some(speed_cap.map_or(130.0, |prev| prev.min(130.0)));
+            }
+        }
+    }
+
+    // Choose the clearer side for unstuck reversing (accounting for wheeled reverse steer flip).
+    let clear_reverse_steer = if left_clear > right_clear + 0.08 {
+        if spec.tracked { -1 } else { 1 }
+    } else if right_clear > left_clear + 0.08 {
+        if spec.tracked { 1 } else { -1 }
+    } else {
+        0
+    };
+
+    // Unbridged water lookahead (skipped for amphibious / watercraft hulls that can float).
+    let (water_ahead, water_steer_away, rear_water) = if spec.class.can_float() {
+        (false, 0, false)
+    } else {
+        let to_wp = (next_wp - origin).truncate();
+        let probe_yaw = if to_wp.length_squared() > 256.0 {
+            let wp_yaw = to_wp.y.atan2(to_wp.x).to_degrees();
+            let delta = shortest_deg_delta(hull_yaw, wp_yaw).clamp(-25.0, 25.0);
+            hull_yaw + delta
+        } else {
+            hull_yaw
+        };
+        let fwd_water = water_ahead_for_vehicle(vehicle, ctx.world, probe_yaw, fwd_speed);
+        let back_water = water_behind_for_vehicle(vehicle, ctx.world);
+        (fwd_water.is_some(), fwd_water.unwrap_or(0), back_water)
+    };
+
+    let rear_blocked = (rear_clear * rear_dist < half_len + 44.0) || rear_water;
+
+    VehicleDriveContext {
+        upcoming_corner: None,
+        obstacle_steer_bias: steer_bias.clamp(-1.0, 1.0),
+        obstacle_speed_cap: speed_cap,
+        clear_reverse_steer,
+        rear_blocked,
+        awaiting_path: false,
+        water_ahead,
+        water_steer_away,
+    }
+}
+
+/// Probes downward along the vehicle's predicted travel direction (`probe_yaw_deg`) scaled to its
+/// stopping distance to detect unbridged water before the hull plunges in.
 ///
 /// Tracing with `MASK_SOLID | MASK_WATER` hits solid bridge decks above water first, so vehicles
-/// continue smoothly across bridges while braking before riverbanks. Returns `Some(right_move)`
-/// suggesting which way to steer away when water is detected, or `None` when clear.
+/// cross bridges smoothly while braking before riverbanks. Returns `Some(right_move)` suggesting
+/// which way to steer away (in forward-travel coordinates), or `None` when clear.
 fn water_ahead_for_vehicle(
     vehicle: &BotVehicleSnapshot,
     world: &dyn CollisionWorld,
-    forward_move: i8,
+    probe_yaw_deg: f32,
+    fwd_speed: f32,
 ) -> Option<i8> {
     let origin = vehicle.move_state.origin;
-    let yaw = vehicle.move_state.hull_angles.y.to_radians();
-    let (sy, cy) = yaw.sin_cos();
-    let sign = if forward_move >= 0 { 1.0 } else { -1.0 };
-    let fwd = Vec3::new(cy * sign, sy * sign, 0.0);
+    let (sy, cy) = probe_yaw_deg.to_radians().sin_cos();
+    let fwd = Vec3::new(cy, sy, 0.0);
     // Right vector in id Tech 3 Z-up (`+X` forward, `+Y` left -> right is `(sin, -cos)`).
     let right = Vec3::new(sy, -cy, 0.0);
     let half_len = ((vehicle.spec.hull_maxs.x - vehicle.spec.hull_mins.x) * 0.5).max(48.0);
     let half_w = ((vehicle.spec.hull_maxs.y - vehicle.spec.hull_mins.y) * 0.5).max(24.0);
 
+    let speed = fwd_speed.max(0.0);
+    let brake = vehicle.spec.brake_decel.max(200.0);
+    let stop_dist = ((speed * speed) / (2.0 * brake) + 48.0).clamp(72.0, 220.0);
+    let mid_dist = (stop_dist * 0.55).max(44.0);
+
     let probes = [
-        (half_len + 48.0, 0.0, 0i8),
-        (half_len + 120.0, 0.0, 0i8),
-        (half_len + 120.0, half_w * 0.75, -127i8),
-        (half_len + 120.0, -half_w * 0.75, 127i8),
-        (half_len + 210.0, 0.0, 0i8),
+        (half_len + 44.0, 0.0, 0i8),
+        (half_len + mid_dist, 0.0, 0i8),
+        (half_len + mid_dist, half_w * 0.75, -127i8),
+        (half_len + mid_dist, -half_w * 0.75, 127i8),
+        (half_len + stop_dist, 0.0, 0i8),
     ];
 
     let mut hit = false;
     let mut steer: i32 = 0;
     for (d_fwd, d_right, away_steer) in probes {
         let xy = origin + fwd * d_fwd + right * d_right;
-        let start = Vec3::new(xy.x, xy.y, origin.z + 48.0);
-        let end = Vec3::new(xy.x, xy.y, origin.z - 192.0);
-        let tr = world.trace_world_and_entities(
-            start,
-            end,
-            Vec3::ZERO,
-            Vec3::ZERO,
-            vehicle.entity_num,
-            MASK_SOLID | MASK_WATER,
-            false,
-        );
-        let water_hit = (tr.contents & MASK_WATER) != 0
-            || (tr.fraction < 1.0
-                && (world.point_contents_world_and_entities(
-                    tr.end_pos + Vec3::new(0.0, 0.0, 4.0),
-                    vehicle.entity_num,
-                ) & MASK_WATER)
-                    != 0);
-        if water_hit {
+        if probe_ground_is_water(world, xy, origin.z, vehicle.entity_num) {
             hit = true;
             steer += i32::from(away_steer);
         }
@@ -378,4 +613,40 @@ fn water_ahead_for_vehicle(
     } else {
         None
     }
+}
+
+/// Short downward check behind the hull so reversing maneuvers never back into a river.
+fn water_behind_for_vehicle(vehicle: &BotVehicleSnapshot, world: &dyn CollisionWorld) -> bool {
+    let origin = vehicle.move_state.origin;
+    let (sy, cy) = vehicle.move_state.hull_angles.y.to_radians().sin_cos();
+    let back = Vec3::new(-cy, -sy, 0.0);
+    let half_len = ((vehicle.spec.hull_maxs.x - vehicle.spec.hull_mins.x) * 0.5).max(48.0);
+    let xy = origin + back * (half_len + 60.0);
+    probe_ground_is_water(world, xy, origin.z, vehicle.entity_num)
+}
+
+fn probe_ground_is_water(
+    world: &dyn CollisionWorld,
+    xy: Vec3,
+    origin_z: f32,
+    pass_entity_num: i32,
+) -> bool {
+    let start = Vec3::new(xy.x, xy.y, origin_z + 72.0);
+    let end = Vec3::new(xy.x, xy.y, origin_z - 192.0);
+    let tr = world.trace_world_and_entities(
+        start,
+        end,
+        Vec3::ZERO,
+        Vec3::ZERO,
+        pass_entity_num,
+        MASK_SOLID | MASK_WATER,
+        false,
+    );
+    (tr.contents & MASK_WATER) != 0
+        || (tr.fraction < 1.0
+            && (world.point_contents_world_and_entities(
+                tr.end_pos + Vec3::new(0.0, 0.0, 4.0),
+                pass_entity_num,
+            ) & MASK_WATER)
+                != 0)
 }

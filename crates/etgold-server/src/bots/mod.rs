@@ -127,10 +127,11 @@ pub use vehicles::{
     TANK_STANDOFF_MIN, TOP_MG_HEAT_RESUME, TOP_MG_HEAT_STOP, TRUCK_DISMOUNT_DIST,
     TRUCK_NAV_CLEARANCE, TRUCK_PICKUP_PAUSE_MS, TRUCK_PICKUP_RADIUS, VEHICLE_CRITICAL_HEALTH_PCT,
     VEHICLE_IMMOBILIZED_BAILOUT_MS, VEHICLE_REVERSE_MANEUVER_MS, VEHICLE_STUCK_TRIGGER_MS,
-    VehicleAimSolution, VehicleBoardDecision, VehicleDriveOutput, VehicleDriverState,
-    VehicleRepairDirective, VehicleSeatOccupant, compute_tank_cannon_aim, compute_tank_top_mg_aim,
-    evaluate_infantry_vs_vehicle, find_vehicle_repair_directive, select_vehicle_to_board,
-    should_bail_out, should_truck_pause_for_allies, step_vehicle_driver,
+    VehicleAimSolution, VehicleBoardDecision, VehicleDriveContext, VehicleDriveOutput,
+    VehicleDriverState, VehicleRepairDirective, VehicleSeatOccupant, compute_tank_cannon_aim,
+    compute_tank_top_mg_aim, evaluate_infantry_vs_vehicle, find_vehicle_repair_directive,
+    select_vehicle_to_board, should_bail_out, should_truck_pause_for_allies, step_vehicle_driver,
+    step_vehicle_driver_with_context,
 };
 
 /// Active runtime state of one server-hosted bot occupying client slot `client_num`.

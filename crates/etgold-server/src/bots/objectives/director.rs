@@ -542,7 +542,9 @@ fn pick_defense_position(
         .find(|p| p.contested)
         .or_else(|| region.capture_points.first())
     {
-        let pos = compute_capture_spread_slot(pt, bot.origin, idx);
+        // Anchor the spread ring to a fixed reference rather than the bot's live origin so
+        // defense targets stay stable across 1 Hz strategic ticks and don't trigger A* churn.
+        let pos = compute_capture_spread_slot(pt, pt.origin + Vec3::X, idx);
         let to_center = pt.origin - pos;
         let yaw = to_center.y.atan2(to_center.x).to_degrees();
         (pos, yaw, None, None)

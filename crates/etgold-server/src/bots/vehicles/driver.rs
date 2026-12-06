@@ -86,8 +86,23 @@ pub fn waypoint_inside_min_turn_circle(vehicle: &BotVehicleSnapshot, waypoint: V
     min_radius.is_finite() && arc_radius < min_radius
 }
 
-/// Road-preferred [`PathFilter`] derived from any data-driven [`DynamicVehicleSpec`]'s hull width
-/// and tracked/wheeled class.
+/// Duration (ms) to hold Tank hull-down standoff after an enemy briefly leaves LOS (prevents
+/// brake/accelerate lurching on 10 Hz perception flicker).
+const TANK_STANDOFF_HYSTERESIS_MS: u32 = 1_500;
+
+/// Duration (ms) of one water-hazard reverse escape maneuver.
+const VEHICLE_WATER_ESCAPE_MS: u32 = 1_100;
+
+/// Consecutive stalls within [`VEHICLE_STALL_CLEAR_DIST`] before the driver abandons the vehicle
+/// instead of repeatedly ramming the same wall.
+const VEHICLE_CONSECUTIVE_STALL_ABANDON: u8 = 4;
+
+/// Distance (Quake units) a hull must clear from its initial stall position to reset the
+/// consecutive-stall counter.
+const VEHICLE_STALL_CLEAR_DIST: f32 = 192.0;
+
+/// Road-preferred [`PathFilter`] derived from any data-driven [`DynamicVehicleSpec`]'s hull width,
+/// maximum climb angle, and tracked/wheeled class.
 #[must_use]
 pub fn vehicle_path_filter_for_spec(team: BotTeam, spec: &DynamicVehicleSpec) -> PathFilter {
     let clearance = match spec.legacy_vehicle_type {
@@ -103,7 +118,10 @@ pub fn vehicle_path_filter_for_spec(team: BotTeam, spec: &DynamicVehicleSpec) ->
             (half_width + 18.0).clamp(48.0, class_floor.max(half_width + 18.0))
         }
     };
-    vehicle_path_filter_with_clearance(team, clearance)
+    let mut filter = vehicle_path_filter_with_clearance(team, clearance);
+    let safe_climb_deg = (spec.max_climb_deg.clamp(10.0, 60.0) - 2.0).max(8.0);
+    filter.min_normal_z = safe_climb_deg.to_radians().cos();
+    filter
 }
 
 fn vehicle_path_filter_with_clearance(team: BotTeam, clearance: f32) -> PathFilter {
@@ -116,22 +134,32 @@ fn vehicle_path_filter_with_clearance(team: BotTeam, clearance: f32) -> PathFilt
     filter
 }
 
-/// Persistent per-vehicle driver state tracking unstuck reverse-turn maneuvers and truck pickup
-/// pauses.
+/// Persistent per-vehicle driver state tracking unstuck reverse-turn maneuvers, water escapes,
+/// standoff hysteresis, and truck pickup pauses.
 #[derive(Debug, Clone, Default)]
 pub struct VehicleDriverState {
     last_progress_pos: Option<Vec3>,
     stalled_ms: u32,
     reverse_remaining_ms: u32,
     reverse_steer_sign: i8,
+    stall_anchor: Option<Vec3>,
+    consecutive_stalls: u8,
+    water_escape_ms: u32,
+    water_escape_steer: i8,
+    standoff_hold_ms: u32,
+    standoff_pivoting: bool,
+    tank_pivoting: bool,
     pickup_pause_ms: u32,
     /// `true` while the previous tick was a passenger pickup pause.
     pickup_pausing: bool,
     /// Where the last pickup pause ended; no new pause until the hull is
     /// [`TRUCK_PICKUP_REARM_DIST`] away from it.
     pickup_done_pos: Option<Vec3>,
-    /// Remaining reverse turnaround (ms) for a waypoint inside the minimum turning circle.
+    /// Remaining reverse turnaround (ms) for a waypoint inside the minimum turning circle or
+    /// behind the hull.
     turnaround_ms: u32,
+    /// Latched turnaround steering sign (`-1` or `+1`) preventing `±180°` wrap chatter.
+    turnaround_steer_sign: i8,
     /// Hull position at the start of the current progress window.
     progress_anchor: Option<Vec3>,
     /// Distance to the final goal at the start of the current progress window.
@@ -144,7 +172,8 @@ pub struct VehicleDriverState {
     progress_ms: u32,
     /// Consecutive progress windows that ended without progress.
     no_progress_strikes: u8,
-    /// Set once [`VEHICLE_NO_PROGRESS_ABANDON_STRIKES`] windows in a row made no progress.
+    /// Set once [`VEHICLE_NO_PROGRESS_ABANDON_STRIKES`] windows in a row made no progress or the
+    /// hull stalled repeatedly in place.
     abandon: bool,
 }
 
@@ -157,10 +186,18 @@ impl VehicleDriverState {
             stalled_ms: 0,
             reverse_remaining_ms: 0,
             reverse_steer_sign: 1,
+            stall_anchor: None,
+            consecutive_stalls: 0,
+            water_escape_ms: 0,
+            water_escape_steer: 127,
+            standoff_hold_ms: 0,
+            standoff_pivoting: false,
+            tank_pivoting: false,
             pickup_pause_ms: 0,
             pickup_pausing: false,
             pickup_done_pos: None,
             turnaround_ms: 0,
+            turnaround_steer_sign: 1,
             progress_anchor: None,
             progress_goal_dist: 0.0,
             progress_path_len: 0.0,
@@ -176,10 +213,18 @@ impl VehicleDriverState {
         self.last_progress_pos = None;
         self.stalled_ms = 0;
         self.reverse_remaining_ms = 0;
+        self.stall_anchor = None;
+        self.consecutive_stalls = 0;
+        self.water_escape_ms = 0;
+        self.water_escape_steer = 127;
+        self.standoff_hold_ms = 0;
+        self.standoff_pivoting = false;
+        self.tank_pivoting = false;
         self.pickup_pause_ms = 0;
         self.pickup_pausing = false;
         self.pickup_done_pos = None;
         self.turnaround_ms = 0;
+        self.turnaround_steer_sign = 1;
         self.progress_anchor = None;
         self.progress_goal_dist = 0.0;
         self.progress_path_len = 0.0;
@@ -256,6 +301,34 @@ impl VehicleDriverState {
     }
 }
 
+/// Additional local sensor & path-lookahead context supplied by the bot runtime to
+/// [`step_vehicle_driver_with_context`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct VehicleDriveContext {
+    /// Distance (Quake units) to the most constraining upcoming corner along the active path and
+    /// its turn angle in degrees (`0..=180`), used for anticipatory corner braking.
+    pub upcoming_corner: Option<(f32, f32)>,
+    /// Normalized lateral steering bias (`-1.0` = hard left, `+1.0` = hard right) from local
+    /// wall, vehicle, and friendly-infantry whiskers.
+    pub obstacle_steer_bias: f32,
+    /// Optional forward speed cap (Quake units/sec) imposed by an obstacle directly ahead
+    /// (`Some(0.0)` = immediate frontal blockage).
+    pub obstacle_speed_cap: Option<f32>,
+    /// Preferred reverse steering sign (`-1` or `+1`, `0` = alternate automatically) turning the
+    /// nose toward the clearer side during unstuck backing.
+    pub clear_reverse_steer: i8,
+    /// `true` when space directly behind the hull is blocked by geometry, another vehicle, or
+    /// fatal water.
+    pub rear_blocked: bool,
+    /// `true` while awaiting a valid navmesh route (driver brakes and holds position rather than
+    /// driving blind toward `final_goal`).
+    pub awaiting_path: bool,
+    /// `true` when forward probes detected unbridged fatal water along the predicted path.
+    pub water_ahead: bool,
+    /// Suggested forward-frame steering direction (`-127..=127`) away from detected water.
+    pub water_steer_away: i8,
+}
+
 /// Synthesized per-tick driving outputs for a bot in seat 0 (`Driver` or `DriverGunner`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct VehicleDriveOutput {
@@ -263,17 +336,18 @@ pub struct VehicleDriveOutput {
     pub cmd: UserCmd,
     /// Equivalent [`VehicleMoveInput`] for direct `bg_vmove` simulation or unit tests.
     pub vmove_input: VehicleMoveInput,
-    /// `true` while executing a reverse-turn unstuck maneuver.
+    /// `true` while executing a reverse-turn unstuck maneuver or water escape.
     pub reversing_unstuck: bool,
-    /// `true` while parked at Tank hull-down standoff or Transport Truck passenger pickup pause.
+    /// `true` while parked at Tank hull-down standoff, awaiting a path, or Transport Truck
+    /// passenger pickup/dropoff.
     pub holding_position: bool,
     /// `true` when a Transport Truck reached frontline cover and passengers should dismount.
     pub dismount_passengers: bool,
-    /// `true` while reversing to bring a waypoint inside the minimum turning circle back into
-    /// reach.
+    /// `true` while reversing to bring a waypoint inside the minimum turning circle or behind the
+    /// hull back into reach.
     pub turning_around: bool,
-    /// `true` on the tick a progress window closed without progress: the caller should drop
-    /// the current path and plan a fresh one.
+    /// `true` on the tick a progress window closed without progress, repeated stalls occurred, or
+    /// a water hazard was entered: the caller should plan a fresh path.
     pub replan_requested: bool,
     /// `true` when the driver sounds the horn (`+attack` from an unarmed driver seat) to call
     /// nearby allies aboard during a pickup pause.
@@ -283,11 +357,9 @@ pub struct VehicleDriveOutput {
 /// Synthesizes physics-true `bg_vmove` throttle, steering, braking, slope-aware climb control,
 /// Tank standoff holding, Transport Truck ferry/dismount, and reverse-turn unstuck inputs.
 ///
-/// `nearby_allies` holds `(origin, velocity)` of unseated living teammates around the vehicle.
-/// Steering respects the hull's turning circle: the driver slows so the waypoint stays reachable,
-/// reverses out when it sits inside the minimum turning circle, and reports a replan when a whole
-/// progress window passes without getting closer to `final_goal`.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+/// Convenience wrapper around [`step_vehicle_driver_with_context`] with default (clear) local
+/// sensor context.
+#[allow(clippy::too_many_arguments)]
 pub fn step_vehicle_driver(
     state: &mut VehicleDriverState,
     vehicle: &BotVehicleSnapshot,
@@ -299,6 +371,37 @@ pub fn step_vehicle_driver(
     nearby_allies: &[(Vec3, Vec3)],
     desired_aim_angles: Vec3,
     fire_main_cannon: bool,
+) -> VehicleDriveOutput {
+    step_vehicle_driver_with_context(
+        state,
+        vehicle,
+        server_time_ms,
+        dt_ms,
+        next_waypoint,
+        final_goal,
+        enemy_visible,
+        nearby_allies,
+        desired_aim_angles,
+        fire_main_cannon,
+        VehicleDriveContext::default(),
+    )
+}
+
+/// Full vehicle driver controller incorporating Pure Pursuit steering, anticipatory corner
+/// braking, local obstacle/vehicle/ally avoidance, water escape, and mode-switch hysteresis.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub fn step_vehicle_driver_with_context(
+    state: &mut VehicleDriverState,
+    vehicle: &BotVehicleSnapshot,
+    server_time_ms: i32,
+    dt_ms: u32,
+    next_waypoint: Vec3,
+    final_goal: Vec3,
+    enemy_visible: bool,
+    nearby_allies: &[(Vec3, Vec3)],
+    desired_aim_angles: Vec3,
+    fire_main_cannon: bool,
+    ctx: VehicleDriveContext,
 ) -> VehicleDriveOutput {
     let spec = &vehicle.spec;
     let origin = vehicle.move_state.origin;
@@ -345,6 +448,27 @@ pub fn step_vehicle_driver(
         state.pickup_done_pos = Some(origin);
     }
 
+    // Combat armor standoff hysteresis: once parked in range with an enemy visible, hold briefly
+    // across 10 Hz perception flickers so the tank doesn't lurch-brake-lurch.
+    let is_combat_armor =
+        vehicle.has_main_cannon() || (vehicle.is_tracked() && vehicle.has_top_mg());
+    if is_combat_armor
+        && enemy_visible
+        && (TANK_STANDOFF_MIN..=TANK_STANDOFF_MAX).contains(&dist_to_goal)
+    {
+        state.standoff_hold_ms = TANK_STANDOFF_HYSTERESIS_MS;
+    } else if !is_combat_armor
+        || !(TANK_STANDOFF_MIN - 64.0..=TANK_STANDOFF_MAX + 64.0).contains(&dist_to_goal)
+    {
+        state.standoff_hold_ms = 0;
+        state.standoff_pivoting = false;
+    } else {
+        state.standoff_hold_ms = state.standoff_hold_ms.saturating_sub(dt_ms);
+        if state.standoff_hold_ms == 0 {
+            state.standoff_pivoting = false;
+        }
+    }
+
     if pausing {
         let prev_ms = state.pickup_pause_ms;
         state.pickup_pause_ms = prev_ms.saturating_add(dt_ms);
@@ -357,6 +481,14 @@ pub fn step_vehicle_driver(
         sound_horn = unarmed_driver && (prev_ms == 0 || rehonk);
         up_move = -127;
         holding_position = true;
+    } else if ctx.awaiting_path {
+        // Hold with brakes while waiting for A* rather than driving straight across walls/rivers
+        // toward `final_goal`.
+        state.stalled_ms = 0;
+        state.turnaround_ms = 0;
+        state.water_escape_ms = 0;
+        up_move = -127;
+        holding_position = true;
     } else if !vehicle.has_main_cannon()
         && vehicle.has_passenger_seats()
         && dist_to_goal <= TRUCK_DISMOUNT_DIST
@@ -365,10 +497,7 @@ pub fn step_vehicle_driver(
         up_move = -127;
         holding_position = true;
         dismount_passengers = true;
-    } else if (vehicle.has_main_cannon() || (vehicle.is_tracked() && vehicle.has_top_mg()))
-        && enemy_visible
-        && (TANK_STANDOFF_MIN..=TANK_STANDOFF_MAX).contains(&dist_to_goal)
-    {
+    } else if state.standoff_hold_ms > 0 {
         // Combat armor hull-down standoff: hold range and present frontal armor (tracked only).
         // When the main cannon has limited horizontal traverse, pivot the hull toward the enemy
         // rather than the objective so flankers stay inside the gun arc.
@@ -383,31 +512,23 @@ pub fn step_vehicle_driver(
             to_goal.y.atan2(to_goal.x).to_degrees()
         };
         let yaw_err = shortest_deg_delta(hull_yaw, face_yaw);
-        if spec.tracked && yaw_err.abs() > 14.0 {
-            right_move = if yaw_err > 0.0 { -127 } else { 127 };
+        if spec.tracked {
+            if !state.standoff_pivoting && yaw_err.abs() > 16.0 {
+                state.standoff_pivoting = true;
+            } else if state.standoff_pivoting && yaw_err.abs() < 6.0 {
+                state.standoff_pivoting = false;
+            }
+        } else {
+            state.standoff_pivoting = false;
+        }
+        if state.standoff_pivoting {
+            let pivot_steer = (-yaw_err / 24.0).clamp(-1.0, 1.0);
+            right_move = (pivot_steer * 127.0).round().clamp(-127.0, 127.0) as i8;
         } else {
             up_move = -127;
         }
         holding_position = true;
     } else {
-        // Active navigation: track forward progress and trigger reverse-turn unstuck on stall.
-        let moved = state.last_progress_pos.map_or(f32::INFINITY, |prev| {
-            Vec2::new(origin.x - prev.x, origin.y - prev.y).length()
-        });
-        if moved >= 18.0 {
-            state.last_progress_pos = Some(origin);
-            state.stalled_ms = 0;
-        } else if state.reverse_remaining_ms == 0 {
-            state.stalled_ms = state.stalled_ms.saturating_add(dt_ms);
-            if state.stalled_ms >= VEHICLE_STUCK_TRIGGER_MS {
-                state.reverse_remaining_ms = VEHICLE_REVERSE_MANEUVER_MS;
-                state.stalled_ms = 0;
-                state.reverse_steer_sign = if state.reverse_steer_sign >= 0 { -1 } else { 1 };
-            }
-        }
-
-        let to_wp = Vec2::new(next_waypoint.x - origin.x, next_waypoint.y - origin.y);
-        let wp_dist = to_wp.length();
         let fwd_speed = vehicle.move_state.forward_speed();
         // Wheeled `bg_vmove` steering flips while rolling backwards: keep `right_move` turning
         // the nose the intended way whichever direction the hull is actually moving.
@@ -416,85 +537,255 @@ pub fn step_vehicle_driver(
         } else {
             -1.0
         };
+
+        // Water hazard escape: trigger a single replan on entry and back away smoothly without
+        // wiping the path every tick or steering the nose into the river in reverse.
+        if ctx.water_ahead && state.water_escape_ms == 0 {
+            replan_requested = true;
+            state.turnaround_ms = 0;
+            state.reverse_remaining_ms = 0;
+            if !ctx.rear_blocked {
+                state.water_escape_ms = VEHICLE_WATER_ESCAPE_MS;
+                state.water_escape_steer = if ctx.water_steer_away == 0 {
+                    127
+                } else {
+                    ctx.water_steer_away
+                };
+            }
+        }
+
+        // Active navigation: track forward progress and trigger reverse-turn unstuck on stall.
+        if state.water_escape_ms == 0 {
+            let moved = state.last_progress_pos.map_or(f32::INFINITY, |prev| {
+                Vec2::new(origin.x - prev.x, origin.y - prev.y).length()
+            });
+            if moved >= 18.0 {
+                state.last_progress_pos = Some(origin);
+                state.stalled_ms = 0;
+                if let Some(anchor) = state.stall_anchor
+                    && Vec2::new(origin.x - anchor.x, origin.y - anchor.y).length()
+                        >= VEHICLE_STALL_CLEAR_DIST
+                {
+                    state.stall_anchor = None;
+                    state.consecutive_stalls = 0;
+                }
+            } else if state.reverse_remaining_ms == 0 {
+                state.stalled_ms = state.stalled_ms.saturating_add(dt_ms);
+                if state.stalled_ms >= VEHICLE_STUCK_TRIGGER_MS {
+                    state.stalled_ms = 0;
+                    if state.stall_anchor.is_none() {
+                        state.stall_anchor = Some(origin);
+                    }
+                    state.consecutive_stalls = state.consecutive_stalls.saturating_add(1);
+                    if state.consecutive_stalls >= 2 {
+                        replan_requested = true;
+                    }
+                    if state.consecutive_stalls >= VEHICLE_CONSECUTIVE_STALL_ABANDON {
+                        state.abandon = true;
+                    }
+                    state.reverse_steer_sign = if ctx.clear_reverse_steer != 0 {
+                        ctx.clear_reverse_steer.signum()
+                    } else if state.reverse_steer_sign >= 0 {
+                        -1
+                    } else {
+                        1
+                    };
+                    if !ctx.rear_blocked {
+                        state.reverse_remaining_ms = VEHICLE_REVERSE_MANEUVER_MS;
+                    } else {
+                        replan_requested = true;
+                    }
+                }
+            }
+        }
+
+        let to_wp = Vec2::new(next_waypoint.x - origin.x, next_waypoint.y - origin.y);
+        let wp_dist = to_wp.length();
+        let target_yaw = to_wp.y.atan2(to_wp.x).to_degrees();
+        // Positive `yaw_err` means waypoint is to the LEFT; `bg_vmove` `right_move > 0`
+        // turns RIGHT (decreasing Z-up yaw) while moving forward.
+        let yaw_err = shortest_deg_delta(hull_yaw, target_yaw);
+        let abs_err = yaw_err.abs();
+        let toward: f32 = if yaw_err > 0.0 { -1.0 } else { 1.0 };
+
         let arc_radius = forward_arc_radius_to(origin, hull_yaw, next_waypoint);
         let min_radius = vehicle_turn_radius_at_speed(spec, 0.0);
 
-        // A waypoint inside the minimum turning circle can't be reached driving forward: pure
-        // pursuit would orbit it forever. Back out until it's comfortably reachable.
+        // A waypoint inside the minimum turning circle or deep in the rear hemisphere can't be
+        // reached cleanly driving forward: back out until it lies ahead and outside the turning
+        // circle (requiring `abs_err < 75°` prevents premature exit when `sin(bearing) -> 0`
+        // behind the hull).
         if state.turnaround_ms > 0
-            && (wp_dist <= 16.0 || arc_radius >= min_radius * VEHICLE_TURNAROUND_EXIT_MARGIN)
+            && (wp_dist <= 16.0
+                || ctx.rear_blocked
+                || (abs_err < 75.0 && arc_radius >= min_radius * VEHICLE_TURNAROUND_EXIT_MARGIN))
         {
             state.turnaround_ms = 0;
         }
         if state.turnaround_ms == 0
+            && state.water_escape_ms == 0
             && !spec.tracked
+            && !ctx.rear_blocked
             && wp_dist > 16.0
-            && min_radius.is_finite()
-            && arc_radius < min_radius
+            && ((min_radius.is_finite() && arc_radius < min_radius) || abs_err > 125.0)
         {
             state.turnaround_ms = VEHICLE_TURNAROUND_MAX_MS;
+            state.turnaround_steer_sign = if yaw_err >= 0.0 { -1 } else { 1 };
         }
 
-        if state.reverse_remaining_ms > 0 {
-            state.reverse_remaining_ms = state.reverse_remaining_ms.saturating_sub(dt_ms);
-            forward_move = -127;
-            right_move = state.reverse_steer_sign.saturating_mul(127);
-            reversing_unstuck = true;
+        if state.water_escape_ms > 0 {
+            state.water_escape_ms = state.water_escape_ms.saturating_sub(dt_ms);
+            if ctx.rear_blocked {
+                state.water_escape_ms = 0;
+                forward_move = 0;
+                up_move = -127;
+            } else {
+                forward_move = -127;
+                right_move = (f32::from(state.water_escape_steer) * steer_dir)
+                    .round()
+                    .clamp(-127.0, 127.0) as i8;
+                reversing_unstuck = true;
+            }
+        } else if ctx.water_ahead && ctx.rear_blocked {
+            forward_move = 0;
+            up_move = -127;
+        } else if state.reverse_remaining_ms > 0 {
+            if ctx.rear_blocked {
+                state.reverse_remaining_ms = 0;
+                forward_move = 0;
+                up_move = -127;
+                replan_requested = true;
+            } else {
+                state.reverse_remaining_ms = state.reverse_remaining_ms.saturating_sub(dt_ms);
+                forward_move = -127;
+                right_move = state.reverse_steer_sign.saturating_mul(127);
+                reversing_unstuck = true;
+            }
         } else if wp_dist > 16.0 {
-            let target_yaw = to_wp.y.atan2(to_wp.x).to_degrees();
-            // Positive `yaw_err` means waypoint is to the LEFT; `bg_vmove` `right_move > 0`
-            // turns RIGHT (decreasing Z-up yaw) while moving forward.
-            let yaw_err = shortest_deg_delta(hull_yaw, target_yaw);
-            let abs_err = yaw_err.abs();
-            let toward: f32 = if yaw_err > 0.0 { -1.0 } else { 1.0 };
-
             // Steep slope awareness: keep full throttle and gentler steering near climb limit.
             let min_normal_z = (spec.max_climb_deg * 0.72).to_radians().cos();
             let on_steep_slope = vehicle.move_state.ground_normal.z < min_normal_z;
 
+            if spec.tracked {
+                if !state.tank_pivoting && abs_err > 55.0 {
+                    state.tank_pivoting = true;
+                } else if state.tank_pivoting && abs_err < 25.0 {
+                    state.tank_pivoting = false;
+                }
+            } else {
+                state.tank_pivoting = false;
+            }
+
             if state.turnaround_ms > 0 {
                 state.turnaround_ms = state.turnaround_ms.saturating_sub(dt_ms);
-                forward_move = -96;
-                right_move = (toward * steer_dir * 127.0) as i8;
+                // Brake hard while still rolling forward so the turnaround starts cleanly, then
+                // reverse steadily; latch steering sign near ±180° to prevent wrap chatter.
+                forward_move = if fwd_speed > 12.0 { -127 } else { -96 };
+                let turn_toward = if abs_err > 155.0 {
+                    f32::from(state.turnaround_steer_sign)
+                } else {
+                    toward
+                };
+                right_move = (turn_toward * steer_dir * 127.0)
+                    .round()
+                    .clamp(-127.0, 127.0) as i8;
                 turning_around = true;
-            } else if abs_err > 130.0 && wp_dist < 320.0 && !spec.tracked {
-                // Wheeled truck tight turnaround: reverse with inverted Ackermann steer.
-                forward_move = -96;
-                right_move = (toward * steer_dir * 127.0) as i8;
-            } else if spec.tracked && abs_err > 65.0 {
-                // Tracked Tank neutral-steer in place toward sharp waypoint turns.
-                forward_move = 0;
-                right_move = (toward * 127.0) as i8;
-            } else {
-                let steer_scale = if on_steep_slope { 65.0 } else { 40.0 };
-                let steer = (-yaw_err / steer_scale).clamp(-1.0, 1.0) * steer_dir;
+            } else if state.tank_pivoting {
+                // Tracked Tank neutral-steer toward sharp waypoint turns (with hysteresis).
+                forward_move = if fwd_speed > 35.0 { -127 } else { 0 };
+                let steer = (-yaw_err / 32.0).clamp(-1.0, 1.0);
                 right_move = (steer * 127.0).round().clamp(-127.0, 127.0) as i8;
-                let throttle: f32 = if on_steep_slope {
-                    1.0
-                } else if abs_err > 45.0 {
-                    0.55
-                } else if wp_dist < 140.0 && dist_to_goal < 260.0 {
-                    0.45
-                } else {
-                    1.0
-                };
-                // `bg_vmove` throttle is acceleration, not a speed setpoint: govern speed so the
-                // turning circle stays tighter than the arc to the waypoint, or the hull sails
-                // past it and circles.
+            } else {
                 let omega = spec.turn_rate_deg_per_sec.to_radians();
-                let speed_cap = if arc_radius.is_finite() && omega > 1e-3 {
-                    let cap = arc_radius * omega * VEHICLE_TURN_SPEED_MARGIN;
-                    cap.max(VEHICLE_TURN_SPEED_FLOOR)
+                let steer_scale = if on_steep_slope { 65.0 } else { 40.0 };
+                let bias = if ctx.obstacle_steer_bias.is_finite() {
+                    ctx.obstacle_steer_bias.clamp(-1.0, 1.0)
                 } else {
-                    f32::INFINITY
+                    0.0
                 };
-                forward_move = if fwd_speed > speed_cap + 40.0 {
-                    -127
-                } else if fwd_speed > speed_cap {
-                    0
+                let steer_heading = if abs_err < 1.5 && bias.abs() < 0.01 {
+                    0.0
                 } else {
-                    (throttle * 127.0).round().clamp(-127.0, 127.0) as i8
+                    -yaw_err / steer_scale
                 };
+                // Pure Pursuit curvature steering for wheeled hulls at speed eliminates high-speed
+                // proportional weaving; blended with heading error at low speed for crisp turn-in.
+                let use_pp = !spec.tracked && abs_err < 90.0 && omega > 1e-3 && wp_dist > 32.0;
+                let steer_pp = if use_pp {
+                    let v_eff = fwd_speed.abs().max(WHEELED_FULL_STEER_SPEED);
+                    let kappa = 2.0 * yaw_err.to_radians().sin() / wp_dist;
+                    -(v_eff * kappa / omega)
+                } else {
+                    steer_heading
+                };
+                let pp_weight = if spec.tracked {
+                    0.0
+                } else {
+                    ((fwd_speed.abs() - 80.0) / 160.0).clamp(0.0, 0.75)
+                };
+                let base_steer = steer_heading * (1.0 - pp_weight) + steer_pp * pp_weight;
+                let steer = (base_steer + bias * 1.15).clamp(-1.0, 1.0) * steer_dir;
+                right_move = (steer * 127.0).round().clamp(-127.0, 127.0) as i8;
+
+                // Govern target speed from (1) current arc radius + rear-hemisphere cap, (2)
+                // anticipatory braking for upcoming sharp corners, (3) goal arrival deceleration,
+                // and (4) frontal obstacle clearance.
+                let mut target_speed = spec.max_forward_speed;
+                if abs_err >= 90.0 {
+                    target_speed = target_speed.min(VEHICLE_TURN_SPEED_FLOOR);
+                } else if arc_radius.is_finite() && omega > 1e-3 {
+                    let cap = (arc_radius * omega * VEHICLE_TURN_SPEED_MARGIN)
+                        .max(VEHICLE_TURN_SPEED_FLOOR);
+                    target_speed = target_speed.min(cap);
+                }
+                if let Some((corner_dist, corner_deg)) = ctx.upcoming_corner
+                    && corner_dist.is_finite()
+                    && corner_deg.is_finite()
+                    && corner_deg > 20.0
+                {
+                    let turn_frac = ((corner_deg - 20.0) / 70.0).clamp(0.0, 1.0);
+                    let v_corner = spec.max_forward_speed
+                        - (spec.max_forward_speed - VEHICLE_TURN_SPEED_FLOOR) * turn_frac;
+                    let decel = (spec.brake_decel * 0.65).max(120.0);
+                    let brake_d = (corner_dist - 48.0).max(0.0);
+                    let v_approach = (v_corner * v_corner + 2.0 * decel * brake_d).sqrt();
+                    target_speed = target_speed.min(v_approach);
+                }
+                if !on_steep_slope && dist_to_goal < 320.0 {
+                    let v_arrive = (dist_to_goal * 0.85).max(VEHICLE_TURN_SPEED_FLOOR);
+                    target_speed = target_speed.min(v_arrive);
+                }
+                if let Some(obs_cap) = ctx.obstacle_speed_cap
+                    && obs_cap.is_finite()
+                {
+                    target_speed = target_speed.min(obs_cap.max(0.0));
+                }
+
+                // Smooth proportional throttle/brake (with a coast deadband) avoids bang-bang
+                // `-127 / +127` suspension bucking on curves.
+                let speed_err = target_speed - fwd_speed;
+                if target_speed <= 5.0 && fwd_speed.abs() < 25.0 {
+                    forward_move = 0;
+                    up_move = -127;
+                } else if speed_err >= 0.0 {
+                    let mut throttle = if on_steep_slope {
+                        1.0
+                    } else {
+                        (speed_err / 90.0).clamp(0.18, 1.0)
+                    };
+                    if !on_steep_slope && abs_err > 45.0 {
+                        throttle = throttle.min(0.60);
+                    }
+                    forward_move = (throttle * 127.0).round().clamp(0.0, 127.0) as i8;
+                } else {
+                    let overspeed = -speed_err;
+                    if overspeed <= 18.0 {
+                        forward_move = 0;
+                    } else {
+                        let brake = ((overspeed - 18.0) / 120.0).clamp(0.15, 1.0);
+                        forward_move = (-brake * 127.0).round().clamp(-127.0, 0.0) as i8;
+                    }
+                }
             }
         } else {
             let need_hull_pivot = spec.tracked
@@ -510,7 +801,8 @@ pub fn step_vehicle_driver(
                     });
             if need_hull_pivot {
                 let yaw_err = shortest_deg_delta(hull_yaw, desired_aim_angles.y);
-                right_move = if yaw_err > 0.0 { -127 } else { 127 };
+                let steer = (-yaw_err / 24.0).clamp(-1.0, 1.0);
+                right_move = (steer * 127.0).round().clamp(-127.0, 127.0) as i8;
             } else {
                 up_move = -127;
             }

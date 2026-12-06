@@ -27,8 +27,9 @@ pub use self::combat::{
     find_vehicle_repair_directive, should_bail_out,
 };
 pub use self::driver::{
-    VehicleDriveOutput, VehicleDriverState, forward_arc_radius_to, step_vehicle_driver,
-    vehicle_path_filter_for_spec, vehicle_turn_radius_at_speed, waypoint_inside_min_turn_circle,
+    VehicleDriveContext, VehicleDriveOutput, VehicleDriverState, forward_arc_radius_to,
+    step_vehicle_driver, step_vehicle_driver_with_context, vehicle_path_filter_for_spec,
+    vehicle_turn_radius_at_speed, waypoint_inside_min_turn_circle,
 };
 use crate::interest::EntityTeam;
 
