@@ -9,6 +9,7 @@ pub mod arty_flight;
 pub mod decals;
 pub mod effects;
 pub mod entity_fx;
+pub mod explosions;
 pub mod fragments;
 pub mod gore;
 pub mod lights;

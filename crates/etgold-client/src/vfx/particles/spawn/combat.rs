@@ -1,6 +1,7 @@
 //! Combat VFX event handlers: explosions, muzzle flashes, flamethrower jets, shell casings,
 //! smoke plumes/puffs, tracers, and debris.
 
+use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
 use bevy_hanabi::{EffectMaterial, EffectProperties};
 
@@ -10,7 +11,8 @@ use super::super::pools::{
     track_capped,
 };
 use super::super::{
-    BrassModel, ExplosionKind, LocalMuzzleFollow, SmokeKind, TracerMaterialCache, VfxEffectPresets,
+    BrassModel, EphemeralVfx, ExpCombatDebris, ExplosionKind, ImpactSurface, LocalMuzzleFollow,
+    MAX_EXP_COMBAT_DEBRIS, ShellCasingPhysics, SmokeKind, TracerMaterialCache, VfxEffectPresets,
     VfxQuality, barrel_smoke_puff_spec, muzzle_flash_dlight_color, muzzle_transform,
     resolve_muzzle_dlight_origin_et, scaled_burst_count, should_draw_muzzle_flash,
     weapon_has_flash_model,
@@ -22,11 +24,14 @@ use crate::render::fog::MapCollision;
 use crate::render::weapons::WeaponAssetCache;
 use crate::ui::CvarStore;
 use crate::vfx::effects::tint_value;
+use crate::vfx::explosions::{
+    build_staged_explosion_particles, profile_for, surface_basis, surface_palette,
+};
 use crate::vfx::fragments::BrassModelCache;
 use crate::vfx::gore::GoreSettings;
 use crate::vfx::lights::{
-    CombatLightKind, EXPLOSION_DECAY_SEC, FLAMETHROWER_DECAY_SEC, MUZZLE_FLASH_DECAY_SEC,
-    MUZZLE_FLASH_DLIGHT_RANGE, SpawnCombatLightEvent,
+    CombatLightKind, FLAMETHROWER_DECAY_SEC, MUZZLE_FLASH_DECAY_SEC, MUZZLE_FLASH_DLIGHT_RANGE,
+    SpawnCombatLightEvent,
 };
 use crate::vfx::particle_lighting::{LitParticleKind, PARTICLE_LIGHT_PROP};
 use crate::vfx::smoke::{smoke_pvs_cluster, spawn_smoke_plume_with};
@@ -39,84 +44,173 @@ pub(super) fn spawn_explosion(
     rings: &mut TransientVfxRings,
     presets: &VfxEffectPresets,
     quality: VfxQuality,
-    eff_quality: VfxQuality,
     depth_material: Option<&EffectMaterial>,
     light_writer: &mut MessageWriter<SpawnCombatLightEvent>,
+    decor_seq: &mut u32,
+    debris_count: &mut usize,
     pos: Vec3,
+    normal: Vec3,
     radius: f32,
     kind: ExplosionKind,
+    surface: ImpactSurface,
 ) {
-    let scale = (radius / 128.0).clamp(0.45, 3.0) * kind.scale_factor();
-    let tf = Transform::from_translation(pos).with_scale(Vec3::splat(scale));
-    bursts.emit_with(
-        commands,
-        BurstArchetype::ExplosionFireball,
-        if depth_material.is_some() {
-            presets.explosion_fireball_soft_depth.clone()
-        } else {
-            presets.fireball_for(eff_quality)
-        },
-        72.0,
-        256,
-        tf,
-        depth_material,
-        None,
+    if !pos.is_finite() {
+        return;
+    }
+    *decor_seq = decor_seq.wrapping_add(1);
+    let seq = *decor_seq;
+    let profile = profile_for(kind);
+    let palette = surface_palette(surface);
+    let radius = if radius.is_finite() {
+        radius.clamp(32.0, 1024.0)
+    } else {
+        128.0
+    };
+    let radius_scale = (radius / 128.0).clamp(0.55, 2.2);
+    let (up, tangent, bitangent) = surface_basis(normal);
+    let rot = Quat::from_rotation_arc(Vec3::Y, up);
+
+    // 1. Order-independent additive HDR ignition flash (0–90 ms).
+    if profile.flash_scale > 0.0 {
+        let flash_scale = profile.flash_scale * radius_scale;
+        let flash_tf =
+            Transform::from_translation(pos + up * (10.0 * radius_scale)).with_scale(Vec3::splat(
+                flash_scale,
+            ));
+        bursts.emit_with(
+            commands,
+            BurstArchetype::ExplosionFlash,
+            if depth_material.is_some() {
+                presets.explosion_flash_soft_depth.clone()
+            } else {
+                presets.explosion_flash.clone()
+            },
+            2.0,
+            16,
+            flash_tf,
+            depth_material,
+            None,
+        );
+    }
+
+    // 2. Subtle fast additive air-condensation / concussion shockwave pulse.
+    if profile.pressure_ring_scale > 0.0 && quality != VfxQuality::Classic {
+        let ring_scale = profile.pressure_ring_scale * radius_scale;
+        let ring_tf = Transform::from_translation(pos + up * (14.0 * radius_scale))
+            .with_scale(Vec3::splat(ring_scale));
+        bursts.emit(
+            commands,
+            BurstArchetype::ExplosionPressureRing,
+            presets.explosion_pressure_ring.clone(),
+            1.0,
+            8,
+            ring_tf,
+        );
+    }
+
+    // 3. Back-to-front depth-sorted volumetric core: hero fireball lobes (`Explosion02HD` 5x5),
+    //    internal flame tongues, velocity-stretched vertical dirt/rubble spears, surface-hugging
+    //    dust shockwave skirt, and buoyant dark charcoal smoke column.
+    let (staged, lifetime_sec) = build_staged_explosion_particles(
+        pos,
+        up,
+        radius,
+        kind,
+        surface,
+        quality,
+        depth_material.is_some(),
+        seq,
     );
-    if quality != VfxQuality::Classic
-        || matches!(
-            kind,
-            ExplosionKind::Dynamite | ExplosionKind::Artillery | ExplosionKind::Airstrike
-        )
+    if !staged.is_empty() {
+        spawn_sorted_smoke_burst(
+            commands,
+            &mut rings.tinted,
+            SortedSmokeEmitter::staged_burst(staged),
+            Transform::from_translation(pos),
+            depth_material.is_some(),
+            lifetime_sec,
+            LitParticleKind::ExplosionSmoke,
+        );
+    }
+
+    // 4. Order-independent additive shrapnel / glowing embers aligned to the struck surface.
+    let ember_count = profile.embers_count * palette.spark_mult;
+    if ember_count >= 1.0
+        && (quality != VfxQuality::Classic || kind.is_major())
     {
+        let ember_tf = Transform::from_translation(pos + up * 4.0)
+            .with_rotation(rot)
+            .with_scale(Vec3::splat(profile.embers_scale * radius_scale.sqrt()));
         bursts.emit(
             commands,
             BurstArchetype::ExplosionEmbers,
             presets.explosion_embers.clone(),
-            96.0,
+            ember_count,
             256,
-            tf,
+            ember_tf,
         );
     }
-    // Layered blast stages (`CG_MissileHitWall` impact particles): heavy ordnance throws a dusty
-    // shockwave ring, a dirt geyser and a lingering dark smoke column; grenades get a lighter
-    // smoke / dirt kick outside Classic.
-    if kind.is_major() || quality != VfxQuality::Classic {
-        let weight = if kind.is_major() { 1.0 } else { 0.45 };
-        let blast_count = scaled_burst_count(24.0 * weight, quality, 64).round() as u32;
-        spawn_sorted_smoke_burst(
-            commands,
-            &mut rings.tinted,
-            SortedSmokeEmitter::blast_smoke_burst(blast_count),
-            tf,
-            depth_material.is_some(),
-            4.8,
-            LitParticleKind::ExplosionSmoke,
-        );
+
+    // 5. Fast dark ballistic soil / masonry clods ejected along the impact normal.
+    if profile.clods_count >= 1.0 && (kind.is_major() || quality != VfxQuality::Classic) {
+        let dirt_tf = Transform::from_translation(pos + up * 3.0)
+            .with_rotation(rot)
+            .with_scale(Vec3::splat((0.75 + 0.35 * kind.scale_factor()) * radius_scale.sqrt()));
         bursts.emit(
             commands,
             BurstArchetype::BlastDirt,
             presets.fx.blast_dirt.clone(),
-            64.0 * weight,
+            profile.clods_count,
             128,
-            tf,
+            dirt_tf,
         );
-        if kind.is_major() {
-            bursts.emit(
-                commands,
-                BurstArchetype::Shockwave,
-                presets.fx.shockwave.clone(),
-                56.0,
-                96,
-                tf,
-            );
+    }
+
+    // 6. Solid 3D tumbling rock / masonry / wood debris chunks on non-Classic blasts (capped).
+    if profile.mesh_chunks > 0 && quality != VfxQuality::Classic {
+        let (mesh, mat) = match surface {
+            ImpactSurface::Wood => (&presets.debris_wood_mesh, &presets.debris_wood_material),
+            ImpactSurface::Snow => (&presets.debris_stone_mesh, &presets.debris_snow_material),
+            _ => (&presets.debris_stone_mesh, &presets.debris_stone_material),
+        };
+        let chunk_n = usize::from(profile.mesh_chunks);
+        let speed_base = (190.0 + 90.0 * kind.scale_factor()) * radius_scale.sqrt();
+        for i in 0..chunk_n {
+            if *debris_count >= MAX_EXP_COMBAT_DEBRIS {
+                break;
+            }
+            let a = (i as f32) * 2.399_963_2 + (seq as f32) * 0.73;
+            let spread = (tangent * a.cos() + bitangent * a.sin()) * (0.28 + 0.14 * (i % 3) as f32);
+            let launch = (up + spread).normalize_or(up) * (speed_base * (0.75 + 0.12 * (i % 4) as f32));
+            let chunk_scale = (0.9 + 0.45 * kind.scale_factor()) * (0.75 + 0.2 * (i % 3) as f32);
+            commands.spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(mat.clone()),
+                Transform::from_translation(pos + up * 6.0).with_scale(Vec3::splat(chunk_scale)),
+                NotShadowCaster,
+                NotShadowReceiver,
+                ShellCasingPhysics {
+                    velocity: launch,
+                    angular_velocity: Vec3::new(9.0 + i as f32 * 2.1, 7.0, 12.0 - i as f32 * 1.4),
+                },
+                ExpCombatDebris {
+                    bounces_remaining: 2,
+                },
+                EphemeralVfx {
+                    remaining_sec: 1.4 + 0.25 * (i % 3) as f32,
+                },
+            ));
+            *debris_count += 1;
         }
     }
+
+    // 7. Dynamic combat flash light illuminating surrounding walls & terrain.
     light_writer.write(SpawnCombatLightEvent {
-        pos: pos + Vec3::new(0.0, 12.0, 0.0),
+        pos: pos + up * (18.0 * radius_scale),
         color: kind.light_color(),
         intensity: kind.light_intensity(),
-        range: kind.light_range().max(radius * 2.0),
-        duration_sec: EXPLOSION_DECAY_SEC,
+        range: kind.light_range().max(radius * 2.2),
+        duration_sec: kind.light_duration_sec(),
         kind: CombatLightKind::Explosion,
     });
 }

@@ -52,26 +52,67 @@ const fn is_explosive_missile_weapon(weapon: WeaponId) -> bool {
 /// `weapons/knife.weap`: `impactMarkMaxRange 384`.
 const MELEE_IMPACT_MARK_MAX_RANGE: f32 = 384.0;
 
-/// The client's `ExplosionKind::scale_factor` for a missile blast: grenades 1.0,
-/// landmine 1.1, rockets 1.25, satchel 1.5, dynamite 1.75, artillery / mortars 2.0, airstrike,
-/// smoke marker and `EV_MISSILE_MISS_LARGE`'s `VERYBIGEXPLOSION` 2.25.
+/// The client's `ExplosionKind::scale_factor` for a missile blast: smoke-marker canister pop 0.7,
+/// rifle grenades / small missiles 0.85, hand grenades 1.0, landmine 1.1, rockets 1.25, satchel
+/// 1.5, dynamite 1.75, mortars 1.9, artillery 2.05, and airstrikes / `EV_MISSILE_MISS_LARGE`'s
+/// `VERYBIGEXPLOSION` 2.25.
 pub(super) fn explosion_vfx_scale(event: EntityEvent, weapon: i32) -> f32 {
     let weapon = WeaponId::from_i32(weapon).unwrap_or(WeaponId::None);
+    if event == EntityEvent::MissileMissLarge {
+        return 2.25;
+    }
     match weapon {
+        WeaponId::SmokeMarker => 0.7,
+        WeaponId::Gpg40 | WeaponId::M7 => 0.85,
         WeaponId::Landmine => 1.1,
         WeaponId::Panzerfaust | WeaponId::Bazooka => 1.25,
         WeaponId::Satchel => 1.5,
         WeaponId::Dynamite => 1.75,
-        WeaponId::Artillery
-        | WeaponId::MapMortar
+        WeaponId::MapMortar
         | WeaponId::Mortar
         | WeaponId::MortarSet
         | WeaponId::Mortar2
-        | WeaponId::Mortar2Set => 2.0,
-        WeaponId::Airstrike | WeaponId::SmokeMarker => 2.25,
-        _ if event == EntityEvent::MissileMissLarge => 2.25,
+        | WeaponId::Mortar2Set => 1.9,
+        WeaponId::Artillery => 2.05,
+        WeaponId::Airstrike => 2.25,
+        _ if event == EntityEvent::MissileMissSmall => 0.85,
         _ => 1.0,
     }
+}
+
+/// Persistent ground scorch decal radius (Quake units) scaled to ordnance yield.
+fn explosion_scorch_radius(event: EntityEvent, weapon: WeaponId) -> f32 {
+    if event == EntityEvent::MissileMissLarge {
+        return 96.0;
+    }
+    match weapon {
+        WeaponId::SmokeMarker | WeaponId::Gpg40 | WeaponId::M7 => 24.0,
+        WeaponId::GrenadeLauncher | WeaponId::GrenadePineapple => 30.0,
+        WeaponId::Landmine => 36.0,
+        WeaponId::Panzerfaust | WeaponId::Bazooka => 42.0,
+        WeaponId::Satchel => 52.0,
+        WeaponId::MapMortar
+        | WeaponId::Mortar
+        | WeaponId::MortarSet
+        | WeaponId::Mortar2
+        | WeaponId::Mortar2Set => 64.0,
+        WeaponId::Dynamite => 72.0,
+        WeaponId::Artillery => 82.0,
+        WeaponId::Airstrike | WeaponId::VeryBigExplosion => 96.0,
+        _ if event == EntityEvent::MissileMissSmall => 26.0,
+        _ => 36.0,
+    }
+}
+
+const fn is_mortar_weapon(weapon: WeaponId) -> bool {
+    matches!(
+        weapon,
+        WeaponId::MapMortar
+            | WeaponId::Mortar
+            | WeaponId::MortarSet
+            | WeaponId::Mortar2
+            | WeaponId::Mortar2Set
+    )
 }
 
 /// The impact half of `CG_Bullet`: blood on flesh, otherwise a bullet hole and sparks (the
@@ -443,8 +484,13 @@ impl EventDispatcher {
             }
             return;
         }
+        let vfx_kind = if is_mortar_weapon(raw_weapon) {
+            VfxKind::MortarBlast
+        } else {
+            VfxKind::Explosion
+        };
         out.vfx.push(CGameVfxEvent {
-            kind: VfxKind::Explosion,
+            kind: vfx_kind,
             origin,
             direction_or_end: normal,
             scale: explosion_vfx_scale(event, ent.weapon),
@@ -455,7 +501,7 @@ impl EventDispatcher {
             kind: DecalKind::BlastScorch,
             origin,
             normal,
-            radius: 36.0,
+            radius: explosion_scorch_radius(event, raw_weapon),
         });
         out.lights.push(CGameLightEvent {
             origin,

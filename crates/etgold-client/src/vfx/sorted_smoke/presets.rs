@@ -6,32 +6,44 @@ use crate::vfx::smoke::{BURNING_TANK_CORE_OPACITY, SMOKE_GREY, SmokeFairnessSpec
 use crate::vfx::soft_particles::{COVERT_SMOKE_SOFT_FADE_DISTANCE, SOFT_PARTICLE_FADE_DISTANCE};
 use crate::vfx::sprites::VfxSpriteKind;
 
-/// Flipbook atlas bucket drawn in a single sorted batch.
+/// Flipbook atlas bucket drawn in a single back-to-front sorted batch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SmokeAtlas {
     /// Embedded CC0 `Cloud01` 8x8 volumetric cloud flipbook.
     Cloud,
     /// Embedded CC0 `WispySmoke01` 8x8 wispy swirling smoke flipbook.
     Wispy,
+    /// Embedded CC0 `Explosion02HD` 5x5 chronological fireball-to-soot detonation flipbook.
+    Explosion,
+    /// Embedded CC0 `FireBall01` 8x8 roaring flame flipbook.
+    Flame,
 }
 
 impl SmokeAtlas {
-    /// All active smoke atlas buckets.
-    pub const ALL: [Self; 2] = [Self::Cloud, Self::Wispy];
+    /// All active sorted billboard atlas buckets.
+    pub const ALL: [Self; 4] = [Self::Cloud, Self::Wispy, Self::Explosion, Self::Flame];
 
     #[must_use]
     pub const fn sprite_kind(self) -> VfxSpriteKind {
         match self {
             Self::Cloud => VfxSpriteKind::SmokePuff,
             Self::Wispy => VfxSpriteKind::SmokeWispy,
+            Self::Explosion => VfxSpriteKind::ExplosionFire,
+            Self::Flame => VfxSpriteKind::FlameFire,
         }
     }
 
     #[must_use]
     pub const fn grid(self) -> UVec2 {
         match self {
-            Self::Cloud | Self::Wispy => UVec2::new(8, 8),
+            Self::Cloud | Self::Wispy | Self::Flame => UVec2::new(8, 8),
+            Self::Explosion => UVec2::new(5, 5),
         }
+    }
+
+    #[must_use]
+    pub const fn is_looping(self) -> bool {
+        !matches!(self, Self::Explosion)
     }
 
     #[must_use]
@@ -45,8 +57,63 @@ impl SmokeAtlas {
         match self {
             Self::Cloud => 0,
             Self::Wispy => 1,
+            Self::Explosion => 2,
+            Self::Flame => 3,
         }
     }
+}
+
+/// Lifetime evaluation curves for one data-driven staged explosion / blast particle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StagedParticleCurve {
+    /// Intermediate world-space diameter reached at normalized age `mid_t`.
+    pub mid_size: f32,
+    /// Normalized age (`0..1`) of `mid_size`.
+    pub mid_t: f32,
+    /// Starting flipbook frame index (`0.0..frame_count`).
+    pub frame_start: f32,
+    /// Ending flipbook frame index (`0.0..frame_count`).
+    pub frame_end: f32,
+    /// 4-stop linear RGBA gradient (HDR RGB > 1.0 supported for incandescent fire).
+    pub color_keys: [(f32, [f32; 4]); 4],
+    /// Normalized age at which scene lighting begins blending in (`0.0` = always lit, `>1.0` = pure
+    /// emissive).
+    pub lit_start_t: f32,
+    /// Normalized age at which scene lighting reaches full `lit_max` influence.
+    pub lit_end_t: f32,
+    /// Maximum scene-lighting influence (`0.0` = unlit emissive, `1.0` = full scene light).
+    pub lit_max: f32,
+}
+
+/// One pre-choreographed particle spawned by [`SortedSmokeEmitterKind::StagedBurst`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StagedParticleSpec {
+    pub atlas: SmokeAtlas,
+    /// Birth delay in seconds after the detonation event (negative initial age).
+    pub delay_sec: f32,
+    /// World-space spawn position (Bevy Y-up).
+    pub pos: Vec3,
+    /// Initial velocity (Bevy Y-up units/s).
+    pub vel: Vec3,
+    /// Constant acceleration (gravity or buoyancy, units/s²).
+    pub accel: Vec3,
+    /// Linear velocity drag (`1/s`).
+    pub drag: f32,
+    /// Apply drag before acceleration each step.
+    pub drag_first: bool,
+    /// Active visible lifetime in seconds (excluding `delay_sec`).
+    pub lifetime: f32,
+    pub start_size: f32,
+    pub end_size: f32,
+    /// Vertical billboard aspect ratio (`1.0` = square, `>1.0` = elongated spear/spike).
+    pub stretch: f32,
+    /// Orient billboard's stretched axis along its screen-projected velocity vector.
+    pub stretch_along_vel: bool,
+    pub roll_phase: f32,
+    pub spin_rate: f32,
+    /// Per-particle soft scene-depth fade distance (Quake units).
+    pub soft_fade_dist: f32,
+    pub curve: StagedParticleCurve,
 }
 
 /// Simulation profile for a [`SortedSmokeEmitter`].
@@ -72,6 +139,8 @@ pub enum SortedSmokeEmitterKind {
     BlastSmoke,
     /// Short-lived tinted smoke puff (`CG_SmokePuff`, debris dust).
     SmokePuff,
+    /// Data-driven multi-layer staged explosion burst (fireballs, dirt spears, dust skirt, smoke).
+    StagedBurst,
 }
 
 impl SortedSmokeEmitterKind {
@@ -85,7 +154,8 @@ impl SortedSmokeEmitterKind {
             | Self::Smoker
             | Self::SmokeColumn
             | Self::BlastSmoke
-            | Self::SmokePuff => SmokeAtlas::Cloud,
+            | Self::SmokePuff
+            | Self::StagedBurst => SmokeAtlas::Cloud,
         }
     }
 
@@ -131,6 +201,9 @@ pub struct SortedSmokeEmitter {
     pub soft_fade_dist: f32,
     /// Keep emitting even when the emitter is PVS-culled (required for `CovertSmoke` fairness).
     pub simulate_when_culled: bool,
+    /// One-shot staged particle payload for [`SortedSmokeEmitterKind::StagedBurst`] (consumed on
+    /// the next simulation tick).
+    pub staged: Vec<StagedParticleSpec>,
 }
 
 impl SortedSmokeEmitter {
@@ -154,6 +227,7 @@ impl SortedSmokeEmitter {
             fade_start: 0.0,
             soft_fade_dist: SOFT_PARTICLE_FADE_DISTANCE,
             simulate_when_culled: false,
+            staged: Vec::new(),
         }
     }
 
@@ -181,6 +255,7 @@ impl SortedSmokeEmitter {
             fade_start: 0.0,
             soft_fade_dist: COVERT_SMOKE_SOFT_FADE_DISTANCE,
             simulate_when_culled: true,
+            staged: Vec::new(),
         }
     }
 
@@ -204,6 +279,7 @@ impl SortedSmokeEmitter {
             fade_start: 0.0,
             soft_fade_dist: SOFT_PARTICLE_FADE_DISTANCE,
             simulate_when_culled: false,
+            staged: Vec::new(),
         }
     }
 
@@ -237,6 +313,7 @@ impl SortedSmokeEmitter {
             fade_start: fade.clamp(0.0, 1.0),
             soft_fade_dist: SOFT_PARTICLE_FADE_DISTANCE,
             simulate_when_culled: false,
+            staged: Vec::new(),
         }
     }
 
@@ -260,6 +337,7 @@ impl SortedSmokeEmitter {
             fade_start: 0.0,
             soft_fade_dist: SOFT_PARTICLE_FADE_DISTANCE,
             simulate_when_culled: false,
+            staged: Vec::new(),
         }
     }
 
@@ -283,6 +361,7 @@ impl SortedSmokeEmitter {
             fade_start: 0.0,
             soft_fade_dist: SOFT_PARTICLE_FADE_DISTANCE,
             simulate_when_culled: false,
+            staged: Vec::new(),
         }
     }
 
@@ -306,6 +385,7 @@ impl SortedSmokeEmitter {
             fade_start: 0.0,
             soft_fade_dist: SOFT_PARTICLE_FADE_DISTANCE,
             simulate_when_culled: false,
+            staged: Vec::new(),
         }
     }
 
@@ -329,6 +409,34 @@ impl SortedSmokeEmitter {
             fade_start: 0.0,
             soft_fade_dist: SOFT_PARTICLE_FADE_DISTANCE,
             simulate_when_culled: false,
+            staged: Vec::new(),
+        }
+    }
+
+    /// Creates a one-shot data-driven staged explosion burst whose particles are emitted into
+    /// [`super::SortedSmokePool`] on the next simulation tick.
+    #[must_use]
+    pub fn staged_burst(staged: Vec<StagedParticleSpec>) -> Self {
+        Self {
+            kind: SortedSmokeEmitterKind::StagedBurst,
+            active: true,
+            rate: 0.0,
+            accum: 0.0,
+            burst_remaining: 0,
+            tint: Vec4::ONE,
+            light_rgb: Vec3::ONE,
+            size: 1.0,
+            size_end: 1.0,
+            drift: Vec3::ZERO,
+            spread: Vec3::ZERO,
+            streak: Vec3::ZERO,
+            life_scale: 1.0,
+            fade_start: 0.0,
+            soft_fade_dist: SOFT_PARTICLE_FADE_DISTANCE,
+            // One-shot staged bursts must emit on their spawn frame before `VisibilityPropagate`
+            // marks newly spawned `Visibility::Inherited` entities visible.
+            simulate_when_culled: true,
+            staged,
         }
     }
 }
@@ -360,6 +468,12 @@ pub struct SmokeParticle {
     pub light_rgb: Vec3,
     pub fade_start: f32,
     pub soft_fade_dist: f32,
+    /// Vertical billboard aspect ratio (`1.0` = square, `>1.0` = elongated spear/spike).
+    pub stretch: f32,
+    /// Orient elongated billboard along screen-projected velocity.
+    pub stretch_along_vel: bool,
+    /// Optional data-driven evaluation curves (`SortedSmokeEmitterKind::StagedBurst`).
+    pub staged: Option<StagedParticleCurve>,
 }
 
 impl SmokeParticle {
@@ -395,6 +509,18 @@ impl SmokeParticle {
             | SortedSmokeEmitterKind::BlastSmoke
             | SortedSmokeEmitterKind::SmokePuff => {
                 self.start_size + (self.end_size - self.start_size) * t
+            }
+            SortedSmokeEmitterKind::StagedBurst => {
+                if let Some(c) = self.staged {
+                    let keys = [
+                        (0.0, self.start_size),
+                        (c.mid_t.clamp(0.02, 0.98), c.mid_size),
+                        (1.0, self.end_size),
+                    ];
+                    sample_f32_gradient(&keys, t)
+                } else {
+                    self.start_size + (self.end_size - self.start_size) * t
+                }
             }
         }
     }
@@ -524,11 +650,11 @@ impl SmokeParticle {
             }
             SortedSmokeEmitterKind::BlastSmoke => {
                 let keys = [
-                    (0.0, [0.55, 0.28, 0.14, 0.0]),
-                    (0.10, [0.24, 0.18, 0.15, 0.78]),
-                    (0.38, [0.16, 0.15, 0.15, 0.64]),
-                    (0.75, [0.22, 0.21, 0.20, 0.42]),
-                    (1.0, [0.26, 0.25, 0.24, 0.0]),
+                    (0.0, [0.14, 0.12, 0.11, 0.0]),
+                    (0.10, [0.10, 0.095, 0.092, 0.78]),
+                    (0.45, [0.13, 0.125, 0.12, 0.62]),
+                    (0.80, [0.18, 0.175, 0.17, 0.36]),
+                    (1.0, [0.22, 0.215, 0.21, 0.0]),
                 ];
                 sample_vec4_gradient(&keys, t) * lit
             }
@@ -539,6 +665,23 @@ impl SmokeParticle {
                     (1.0, [1.0, 1.0, 1.0, 0.0]),
                 ];
                 self.base_color * lit * sample_vec4_gradient(&keys, t)
+            }
+            SortedSmokeEmitterKind::StagedBurst => {
+                if let Some(c) = self.staged {
+                    let base = sample_vec4_gradient(&c.color_keys, t);
+                    let lit_blend = if c.lit_max <= 0.0 || t <= c.lit_start_t {
+                        0.0
+                    } else if t >= c.lit_end_t {
+                        c.lit_max
+                    } else {
+                        let span = (c.lit_end_t - c.lit_start_t).max(1e-4);
+                        c.lit_max * ((t - c.lit_start_t) / span).clamp(0.0, 1.0)
+                    };
+                    let lrgb = Vec3::ONE.lerp(self.light_rgb, lit_blend);
+                    Vec4::new(base.x * lrgb.x, base.y * lrgb.y, base.z * lrgb.z, base.w)
+                } else {
+                    self.base_color * lit
+                }
             }
         };
         [
@@ -554,7 +697,18 @@ impl SmokeParticle {
     pub fn current_frame(&self) -> f32 {
         let count = self.atlas.frame_count();
         let t = self.normalized_age();
-        (self.frame_offset + t * count) % count
+        if let Some(c) = self.staged {
+            let f = c.frame_start + (c.frame_end - c.frame_start) * t;
+            if self.atlas.is_looping() {
+                f.rem_euclid(count)
+            } else {
+                f.clamp(0.0, (count - 1.0).max(0.0))
+            }
+        } else if self.atlas.is_looping() {
+            (self.frame_offset + t * count) % count
+        } else {
+            (t * (count - 1.0).max(0.0)).clamp(0.0, (count - 1.0).max(0.0))
+        }
     }
 }
 

@@ -234,7 +234,7 @@ fn blast_multipliers_become_world_radii_and_ordnance() {
         ExplosionKind::Airstrike
     );
     let (kind, radius) = explosion_for_scale(VfxKind::MortarBlast, 2.2);
-    assert_eq!(kind, ExplosionKind::Artillery);
+    assert_eq!(kind, ExplosionKind::Mortar);
     assert!(radius > 128.0);
 }
 

@@ -17,7 +17,8 @@ use crate::vfx::sprites::VfxSpriteTextures;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum BurstArchetype {
-    ExplosionFireball,
+    ExplosionFlash,
+    ExplosionPressureRing,
     ExplosionEmbers,
     ImpactSparks,
     ToolSparks,
@@ -35,7 +36,6 @@ pub(super) enum BurstArchetype {
     ImpactWood,
     ImpactSnow,
     ImpactGlass,
-    Shockwave,
     BlastDirt,
     Bubbles,
     WaterSpray,
@@ -43,16 +43,13 @@ pub(super) enum BurstArchetype {
     WaterMist,
     WaterBulletPlume,
     WaterBlastPlume,
-    UnderwaterShockwave,
 }
 
 impl BurstArchetype {
     pub(super) const fn ring_capacity(self) -> usize {
         match self {
-            Self::ExplosionFireball
-            | Self::ExplosionEmbers
-            | Self::ToolSparks
-            | Self::WaterColumn => 8,
+            Self::ExplosionFlash | Self::ExplosionPressureRing | Self::ExplosionEmbers => 24,
+            Self::ToolSparks | Self::WaterColumn => 8,
             Self::ImpactSparks
             | Self::ImpactDust
             | Self::Bubbles
@@ -67,19 +64,14 @@ impl BurstArchetype {
             | Self::GibJunctionBlood
             | Self::FlamethrowerJet => 12,
             Self::ImpactDirt | Self::ImpactWood | Self::ImpactSnow | Self::ImpactGlass => 12,
-            Self::GibBurst
-            | Self::GibBurntSoot
-            | Self::Shockwave
-            | Self::BlastDirt
-            | Self::WaterBlastPlume
-            | Self::UnderwaterShockwave => 6,
+            Self::GibBurst | Self::GibBurntSoot | Self::WaterBlastPlume => 6,
+            Self::BlastDirt => 16,
         }
     }
 
     const fn lit_kind(self) -> Option<LitParticleKind> {
         match self {
             Self::BlastDirt
-            | Self::Shockwave
             | Self::ImpactDust
             | Self::ImpactDirt
             | Self::ImpactWood
@@ -96,9 +88,9 @@ impl BurstArchetype {
             | Self::WaterColumn
             | Self::WaterMist
             | Self::WaterBulletPlume
-            | Self::WaterBlastPlume
-            | Self::UnderwaterShockwave => Some(LitParticleKind::DustOrDebris),
-            Self::ExplosionFireball
+            | Self::WaterBlastPlume => Some(LitParticleKind::DustOrDebris),
+            Self::ExplosionFlash
+            | Self::ExplosionPressureRing
             | Self::ExplosionEmbers
             | Self::ImpactSparks
             | Self::ToolSparks
@@ -110,7 +102,8 @@ impl BurstArchetype {
 
     const fn sprite(self, sprites: &VfxSpriteTextures) -> Option<&Handle<Image>> {
         match self {
-            Self::ExplosionFireball => Some(&sprites.explosion_fire),
+            Self::ExplosionFlash => Some(&sprites.blast_flash),
+            Self::ExplosionPressureRing => Some(&sprites.shockwave_ring),
             Self::FlamethrowerJet => Some(&sprites.flame_fire),
             Self::ExplosionEmbers | Self::ImpactSparks | Self::ToolSparks => Some(&sprites.spark),
             Self::BloodPuff | Self::GibBurst | Self::GibBurntSoot | Self::GibJunctionBlood => {
@@ -120,11 +113,7 @@ impl BurstArchetype {
             | Self::BloodCharredBits
             | Self::GibDroplets
             | Self::GibBurntBits => Some(&sprites.blood_splat),
-            Self::ImpactDust
-            | Self::ImpactSnow
-            | Self::Shockwave
-            | Self::WaterMist
-            | Self::UnderwaterShockwave => Some(&sprites.smoke_puff),
+            Self::ImpactDust | Self::ImpactSnow | Self::WaterMist => Some(&sprites.smoke_puff),
             Self::ImpactDirt | Self::BlastDirt => Some(&sprites.ground_splash),
             Self::ImpactWood
             | Self::ImpactGlass
@@ -140,8 +129,9 @@ impl BurstArchetype {
     /// idle and can be hidden.
     const fn max_lifetime_secs(self) -> f32 {
         match self {
-            Self::ExplosionFireball => 1.3,
-            Self::ExplosionEmbers => 1.5,
+            Self::ExplosionFlash => 0.14,
+            Self::ExplosionPressureRing => 0.22,
+            Self::ExplosionEmbers => 1.35,
             Self::ImpactSparks => 0.55,
             Self::ToolSparks => 0.4,
             Self::BloodPuff
@@ -157,7 +147,6 @@ impl BurstArchetype {
             Self::ImpactWood => 0.9,
             Self::ImpactSnow => 1.3,
             Self::ImpactGlass => 1.0,
-            Self::Shockwave => 0.6,
             Self::BlastDirt => 1.85,
             Self::Bubbles => 1.65,
             Self::WaterSpray => 0.9,
@@ -165,7 +154,6 @@ impl BurstArchetype {
             Self::WaterMist => 1.0,
             Self::WaterBulletPlume => 0.85,
             Self::WaterBlastPlume => 1.5,
-            Self::UnderwaterShockwave => 0.75,
         }
     }
 }

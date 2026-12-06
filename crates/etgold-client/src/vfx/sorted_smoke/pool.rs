@@ -4,16 +4,18 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 
-use super::presets::{SmokeParticle, SortedSmokeEmitter, SortedSmokeEmitterKind};
+use super::presets::{
+    SmokeParticle, SortedSmokeEmitter, SortedSmokeEmitterKind, StagedParticleSpec,
+};
 use crate::bridge::ClientGameSession;
 use crate::render::PresentationClock;
 use crate::render::bsp_loader::LoadedMapAssets;
 use crate::vfx::VfxResetWatch;
 use crate::vfx::smoke::COVERT_SMOKE_DEFAULT_RADIUS;
 
-/// Hard global cap on concurrent depth-sorted smoke particles so untrusted server entity spam can
-/// never cause unbounded memory growth or OOM.
-pub const MAX_SORTED_SMOKE_PARTICLES: usize = 4096;
+/// Hard global cap on concurrent depth-sorted smoke/blast particles so untrusted server entity
+/// spam can never cause unbounded memory growth or OOM (`6144 * 4 = 24576 <= u16::MAX`).
+pub const MAX_SORTED_SMOKE_PARTICLES: usize = 6144;
 
 /// Maximum particles a single continuous emitter can emit in one frame (guards dt spikes).
 const MAX_EMIT_PER_FRAME: u32 = 32;
@@ -142,7 +144,7 @@ pub struct SortedSmokePool {
     next_spawn_id: u64,
     reset: VfxResetWatch,
     /// Scratch sort indices per atlas bucket (reused every frame to avoid allocations).
-    pub(super) sort_scratch: [Vec<(f32, u64, usize)>; 2],
+    pub(super) sort_scratch: [Vec<(f32, u64, usize)>; 4],
     /// Scratch GPU particle buffer (`1` header `vec4<f32>` + `3` `vec4<f32>` per active puff).
     pub(super) gpu_particles: Vec<[f32; 4]>,
     /// Last observed per-emitter `light_rgb` so steady frames skip per-particle light sync.
@@ -335,6 +337,9 @@ impl SortedSmokePool {
                     light_rgb: emitter.light_rgb,
                     fade_start: 0.0,
                     soft_fade_dist: emitter.soft_fade_dist,
+                    stretch: 1.0,
+                    stretch_along_vel: false,
+                    staged: None,
                 }
             }
             SortedSmokeEmitterKind::CovertSmoke { particle_size, .. } => {
@@ -370,6 +375,9 @@ impl SortedSmokePool {
                     light_rgb: emitter.light_rgb,
                     fade_start: 0.0,
                     soft_fade_dist: emitter.soft_fade_dist,
+                    stretch: 1.0,
+                    stretch_along_vel: false,
+                    staged: None,
                 }
             }
             SortedSmokeEmitterKind::BurningTank => {
@@ -400,6 +408,9 @@ impl SortedSmokePool {
                     light_rgb: emitter.light_rgb,
                     fade_start: 0.0,
                     soft_fade_dist: emitter.soft_fade_dist,
+                    stretch: 1.0,
+                    stretch_along_vel: false,
+                    staged: None,
                 }
             }
             SortedSmokeEmitterKind::Smoker => {
@@ -433,6 +444,9 @@ impl SortedSmokePool {
                     light_rgb: emitter.light_rgb,
                     fade_start: emitter.fade_start,
                     soft_fade_dist: emitter.soft_fade_dist,
+                    stretch: 1.0,
+                    stretch_along_vel: false,
+                    staged: None,
                 }
             }
             SortedSmokeEmitterKind::SmokeColumn => {
@@ -464,6 +478,9 @@ impl SortedSmokePool {
                     light_rgb: emitter.light_rgb,
                     fade_start: 0.0,
                     soft_fade_dist: emitter.soft_fade_dist,
+                    stretch: 1.0,
+                    stretch_along_vel: false,
+                    staged: None,
                 }
             }
             SortedSmokeEmitterKind::RocketTrail => {
@@ -492,6 +509,9 @@ impl SortedSmokePool {
                     light_rgb: emitter.light_rgb,
                     fade_start: 0.0,
                     soft_fade_dist: emitter.soft_fade_dist,
+                    stretch: 1.0,
+                    stretch_along_vel: false,
+                    staged: None,
                 }
             }
             SortedSmokeEmitterKind::BlastSmoke => {
@@ -521,6 +541,9 @@ impl SortedSmokePool {
                     light_rgb: emitter.light_rgb,
                     fade_start: 0.0,
                     soft_fade_dist: emitter.soft_fade_dist,
+                    stretch: 1.0,
+                    stretch_along_vel: false,
+                    staged: None,
                 }
             }
             SortedSmokeEmitterKind::SmokePuff => {
@@ -552,10 +575,53 @@ impl SortedSmokePool {
                     light_rgb: emitter.light_rgb,
                     fade_start: 0.0,
                     soft_fade_dist: emitter.soft_fade_dist,
+                    stretch: 1.0,
+                    stretch_along_vel: false,
+                    staged: None,
                 }
             }
+            SortedSmokeEmitterKind::StagedBurst => return,
         };
         self.push_particle(particle);
+    }
+
+    /// Spawns one pre-choreographed staged particle (fireball lobe, dirt spear, dust skirt, smoke)
+    /// from a [`SortedSmokeEmitterKind::StagedBurst`] emitter.
+    pub(super) fn spawn_staged(
+        &mut self,
+        entity: Entity,
+        light_rgb: Vec3,
+        spec: StagedParticleSpec,
+    ) {
+        let spawn_id = self.next_spawn_id;
+        self.next_spawn_id = self.next_spawn_id.wrapping_add(1);
+        self.push_particle(SmokeParticle {
+            spawn_id,
+            atlas: spec.atlas,
+            kind: SortedSmokeEmitterKind::StagedBurst,
+            emitter: Some(entity),
+            pos: spec.pos,
+            vel: spec.vel,
+            accel: spec.accel,
+            drag: spec.drag,
+            drag_first: spec.drag_first,
+            age: -spec.delay_sec.max(0.0),
+            lifetime: spec.lifetime.max(0.02),
+            start_size: spec.start_size,
+            end_size: spec.end_size,
+            scale: 1.0,
+            roll_phase: spec.roll_phase,
+            spin_rate: spec.spin_rate,
+            spin_start_age: 0.0,
+            frame_offset: spec.curve.frame_start,
+            base_color: Vec4::ONE,
+            light_rgb,
+            fade_start: 0.0,
+            soft_fade_dist: spec.soft_fade_dist,
+            stretch: spec.stretch,
+            stretch_along_vel: spec.stretch_along_vel,
+            staged: Some(spec.curve),
+        });
     }
 }
 
@@ -634,19 +700,48 @@ pub fn simulate_sorted_smoke_system(
                 continue;
             }
             let p = &mut pool.particles[i];
-            p.age += dt;
-            if p.drag_first {
-                if p.drag > 0.0 {
-                    p.vel *= (1.0 - p.drag * dt).max(0.0);
+            if p.age < 0.0 {
+                let next_age = p.age + dt;
+                if next_age <= 0.0 {
+                    p.age = next_age;
+                    if has_light_updates
+                        && let Some(emitter_ent) = p.emitter
+                        && let Some(&rgb) = pool.changed_emitter_lights.get(&emitter_ent)
+                    {
+                        p.light_rgb = rgb;
+                    }
+                    i += 1;
+                    continue;
                 }
-                p.vel += p.accel * dt;
+                let active_dt = next_age;
+                p.age = active_dt;
+                if p.drag_first {
+                    if p.drag > 0.0 {
+                        p.vel *= (1.0 - p.drag * active_dt).max(0.0);
+                    }
+                    p.vel += p.accel * active_dt;
+                } else {
+                    p.vel += p.accel * active_dt;
+                    if p.drag > 0.0 {
+                        p.vel *= (1.0 - p.drag * active_dt).max(0.0);
+                    }
+                }
+                p.pos += p.vel * active_dt;
             } else {
-                p.vel += p.accel * dt;
-                if p.drag > 0.0 {
-                    p.vel *= (1.0 - p.drag * dt).max(0.0);
+                p.age += dt;
+                if p.drag_first {
+                    if p.drag > 0.0 {
+                        p.vel *= (1.0 - p.drag * dt).max(0.0);
+                    }
+                    p.vel += p.accel * dt;
+                } else {
+                    p.vel += p.accel * dt;
+                    if p.drag > 0.0 {
+                        p.vel *= (1.0 - p.drag * dt).max(0.0);
+                    }
                 }
+                p.pos += p.vel * dt;
             }
-            p.pos += p.vel * dt;
             if has_light_updates
                 && let Some(emitter_ent) = p.emitter
                 && let Some(&rgb) = pool.changed_emitter_lights.get(&emitter_ent)
@@ -667,6 +762,7 @@ pub fn simulate_sorted_smoke_system(
 
     // 3. Spawn new particles from active emitters in deterministic order when seeded.
     let mut spawn_list: Vec<(Entity, GlobalTransform, u32)> = Vec::new();
+    let mut staged_spawns: Vec<(Entity, GlobalTransform, Vec3, Vec<StagedParticleSpec>)> = Vec::new();
     for (entity, mut em, gtf, tf, inh_vis) in &mut emitters {
         let hidden = inh_vis.is_some_and(|v| !v.get());
         if hidden && !em.simulate_when_culled {
@@ -676,6 +772,12 @@ pub fn simulate_sorted_smoke_system(
             .copied()
             .or_else(|| tf.map(|t| GlobalTransform::from(*t)))
             .unwrap_or(GlobalTransform::IDENTITY);
+
+        if !em.staged.is_empty() {
+            let payload = std::mem::take(&mut em.staged);
+            staged_spawns.push((entity, world_gtf, em.light_rgb, payload));
+            continue;
+        }
 
         let mut count = 0u32;
         if em.burst_remaining > 0 {
@@ -700,9 +802,8 @@ pub fn simulate_sorted_smoke_system(
         .as_deref()
         .and_then(PresentationClock::effective_seed)
         .is_some()
-        && spawn_list.len() > 1
     {
-        spawn_list.sort_by_key(|(_, gtf, _)| {
+        let quantize_pos = |gtf: &GlobalTransform| {
             let p = gtf.translation();
             let q = |v: f32| {
                 if v.is_finite() {
@@ -712,7 +813,20 @@ pub fn simulate_sorted_smoke_system(
                 }
             };
             (q(p.x), q(p.y), q(p.z))
-        });
+        };
+        if spawn_list.len() > 1 {
+            spawn_list.sort_by_key(|(_, gtf, _)| quantize_pos(gtf));
+        }
+        if staged_spawns.len() > 1 {
+            staged_spawns.sort_by_key(|(_, gtf, _, _)| quantize_pos(gtf));
+        }
+    }
+
+    for (entity, _world_gtf, light_rgb, specs) in staged_spawns {
+        pool.emitter_light_cache.insert(entity, light_rgb);
+        for spec in specs {
+            pool.spawn_staged(entity, light_rgb, spec);
+        }
     }
 
     for (entity, world_gtf, count) in spawn_list {

@@ -329,33 +329,43 @@ pub(super) fn emit_underwater_explosion(
     let depth = surface_y.map(|sy| (sy - blast.pos.y).max(0.0));
     let submersion = depth.map_or(1.0, |d| (d / 48.0).clamp(0.0, 1.0));
 
-    // Brief quenched flame cavity at the blast core: brighter in shallow water, tighter deep down.
-    let fire_scale = scale * (0.68 - 0.26 * submersion);
-    let fire_count = 24.0 + 18.0 * (1.0 - submersion);
+    // Brief quenched flash + depth-sorted core cavity & pale-aqua cavitation shockwave ring
+    // (routed through `SortedSmokePool` so underwater blasts never suffer unsorted Hanabi flicker).
+    let flash_scale = scale * (0.62 - 0.22 * submersion);
     bursts.emit_with(
         commands,
-        BurstArchetype::ExplosionFireball,
+        BurstArchetype::ExplosionFlash,
         if depth_material.is_some() {
-            presets.explosion_fireball_soft_depth.clone()
+            presets.explosion_flash_soft_depth.clone()
         } else {
-            presets.fireball_for(eff_quality)
+            presets.explosion_flash.clone()
         },
-        fire_count,
-        256,
-        Transform::from_translation(blast.pos).with_scale(Vec3::splat(fire_scale)),
+        1.0,
+        16,
+        Transform::from_translation(blast.pos).with_scale(Vec3::splat(flash_scale)),
         depth_material,
         None,
     );
-
-    // Expanding underwater cavitation / pressure ring.
-    bursts.emit(
-        commands,
-        BurstArchetype::UnderwaterShockwave,
-        presets.fx.underwater_shockwave.clone(),
-        34.0 * (0.6 + 0.4 * kind_scale),
-        96,
-        Transform::from_translation(blast.pos).with_scale(Vec3::splat(scale * 0.85)),
+    *decor_seq = decor_seq.wrapping_add(1);
+    let (staged_water, staged_life) = crate::vfx::explosions::build_underwater_blast_particles(
+        blast.pos,
+        scale,
+        submersion,
+        eff_quality,
+        depth_material.is_some(),
+        *decor_seq,
     );
+    if !staged_water.is_empty() {
+        spawn_sorted_smoke_burst(
+            commands,
+            &mut rings.tinted,
+            SortedSmokeEmitter::staged_burst(staged_water),
+            Transform::from_translation(blast.pos),
+            depth_material.is_some(),
+            staged_life,
+            LitParticleKind::DustOrDebris,
+        );
+    }
 
     // Dense turbulent rising bubble plume clamped to the waterline depth so bubbles do not rise
     // out into the air above shallow water.

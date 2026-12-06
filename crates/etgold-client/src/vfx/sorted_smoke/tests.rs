@@ -36,6 +36,9 @@ fn back_to_front_sort_orders_farther_puffs_first_and_breaks_ties_deterministical
         light_rgb: Vec3::ONE,
         fade_start: 0.0,
         soft_fade_dist: 24.0,
+        stretch: 1.0,
+        stretch_along_vel: false,
+        staged: None,
     };
     // Camera at origin looking toward -Z: z = -300 is farthest, z = -50 is nearest.
     pool.push_particle(make(10, -50.0));
@@ -153,6 +156,9 @@ fn fifo_eviction_preserves_oldest_first_and_tactical_priority_across_expiry() {
         light_rgb: Vec3::ONE,
         fade_start: 0.0,
         soft_fade_dist: 24.0,
+        stretch: 1.0,
+        stretch_along_vel: false,
+        staged: None,
     };
     let covert = SortedSmokeEmitterKind::CovertSmoke {
         soft_edge_fade: true,
@@ -263,6 +269,9 @@ fn static_quad_mesh_and_storage_buffer_avoid_per_frame_mesh_reuploads() {
         light_rgb: Vec3::ONE,
         fade_start: 0.0,
         soft_fade_dist: 24.0,
+        stretch: 1.0,
+        stretch_along_vel: false,
+        staged: None,
     };
     {
         let mut pool = app.world_mut().resource_mut::<SortedSmokePool>();

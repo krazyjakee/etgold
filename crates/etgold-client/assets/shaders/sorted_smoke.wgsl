@@ -27,9 +27,9 @@ struct SortedSmokeUniform {
 struct SortedSmokeParticle {
     // xyz = world-space centre, w = half_size
     pos_half: vec4<f32>,
-    // x = roll_radians, y = continuous flipbook frame, z = soft_fade_dist, w = unused
+    // x = roll_radians, y = continuous flipbook frame, z = soft_fade_dist, w = vertical stretch
     anim: vec4<f32>,
-    // linear RGBA particle tint * lighting * lifetime alpha
+    // linear RGBA particle tint * lighting * lifetime alpha (HDR RGB > 1.0 allowed for fire)
     color: vec4<f32>,
 };
 
@@ -83,7 +83,8 @@ fn vertex(vertex_in: Vertex) -> SmokeVertexOutput {
 
     let p = smoke_buffer.particles[particle_idx];
     let corner = vertex.position.yz;
-    let offset = corner * p.pos_half.w;
+    let stretch = max(p.anim.w, 0.25);
+    let offset = vec2<f32>(corner.x, corner.y * stretch) * p.pos_half.w;
 
     let cam_right = view.world_from_view[0].xyz;
     let cam_up = view.world_from_view[1].xyz;
@@ -117,13 +118,23 @@ fn fragment(in: SmokeVertexOutput) -> @location(0) vec4<f32> {
     let inv_grid = vec2<f32>(1.0 / f32(cols), 1.0 / f32(rows));
 
     // `in.frame_and_soft.x` = continuous frame position, `in.frame_and_soft.y` = soft fade distance.
+    let looping = smoke.grid.w > 0.5;
     let raw_frame = max(in.frame_and_soft.x, 0.0);
-    let frame_a_i = u32(floor(raw_frame)) % frame_count;
-    let frac = fract(raw_frame);
+    let frame_floor = u32(floor(raw_frame));
+    let frame_a_i = select(
+        min(frame_floor, frame_count - 1u),
+        frame_floor % frame_count,
+        looping,
+    );
+    let frac = select(
+        select(fract(raw_frame), 0.0, frame_a_i >= frame_count - 1u),
+        fract(raw_frame),
+        looping,
+    );
     let frame_b_i = select(
         min(frame_a_i + 1u, frame_count - 1u),
         (frame_a_i + 1u) % frame_count,
-        smoke.grid.w > 0.5,
+        looping,
     );
 
     let uv_a = flipbook_uv(in.uv, frame_a_i, cols, inv_grid);

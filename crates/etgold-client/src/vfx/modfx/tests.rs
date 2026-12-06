@@ -12,8 +12,10 @@ fn pickups_explosions_gibs_and_blood_become_events() {
 
     let blast = occurrence_of(&SpawnVfxEvent::Explosion {
         pos: Vec3::ZERO,
+        normal: Vec3::Y,
         radius: 128.0,
         kind: ExplosionKind::Dynamite,
+        surface: crate::vfx::particles::ImpactSurface::Dirt,
     })
     .expect("explosion");
     assert_eq!(blast.filters, vec!["dynamite"]);

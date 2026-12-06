@@ -74,11 +74,15 @@ pub enum VfxSpriteKind {
     ExplosionFire,
     /// Embedded CC0 `FireBall01` 8x8 volumetric flipbook — roaring flamethrower and surface fire.
     FlameFire,
+    /// Procedural soft-core incandescent radial detonation flash (additive).
+    BlastFlash,
+    /// Procedural feathered air-condensation / pressure shockwave ring (additive).
+    ShockwaveRing,
 }
 
 impl VfxSpriteKind {
-    /// All eight distinct sprite categories.
-    pub const ALL: [Self; 8] = [
+    /// All ten distinct sprite categories.
+    pub const ALL: [Self; 10] = [
         Self::BloodCloud,
         Self::BloodSplat,
         Self::SmokePuff,
@@ -87,6 +91,8 @@ impl VfxSpriteKind {
         Self::Spark,
         Self::ExplosionFire,
         Self::FlameFire,
+        Self::BlastFlash,
+        Self::ShockwaveRing,
     ];
 
     /// Unique `bevy_hanabi` texture slot name for this sprite so every sprite produces a distinct
@@ -102,6 +108,8 @@ impl VfxSpriteKind {
             Self::Spark => "etgold_vfx_spark",
             Self::ExplosionFire => "etgold_vfx_explosion_fire",
             Self::FlameFire => "etgold_vfx_flame_fire",
+            Self::BlastFlash => "etgold_vfx_blast_flash",
+            Self::ShockwaveRing => "etgold_vfx_shockwave_ring",
         }
     }
 
@@ -112,7 +120,12 @@ impl VfxSpriteKind {
         match self {
             Self::SmokePuff | Self::SmokeWispy | Self::FlameFire => Some(UVec2::new(8, 8)),
             Self::ExplosionFire => Some(UVec2::new(5, 5)),
-            Self::BloodCloud | Self::BloodSplat | Self::GroundSplash | Self::Spark => None,
+            Self::BloodCloud
+            | Self::BloodSplat
+            | Self::GroundSplash
+            | Self::Spark
+            | Self::BlastFlash
+            | Self::ShockwaveRing => None,
         }
     }
 
@@ -235,10 +248,14 @@ pub struct VfxSpriteTextures {
     pub explosion_fire: Handle<Image>,
     /// Embedded CC0 `FireBall01` 8x8 volumetric flipbook — roaring flamethrower and surface fire.
     pub flame_fire: Handle<Image>,
+    /// Procedural exponential radial glow for blinding 1-3 frame detonation ignition flashes.
+    pub blast_flash: Handle<Image>,
+    /// Procedural feathered shockwave pressure ring for heavy ordnance concussions.
+    pub shockwave_ring: Handle<Image>,
 }
 
 impl VfxSpriteTextures {
-    /// Allocates the eight persistent sprite/flipbook handles: VFS slots start with soft radial
+    /// Allocates the persistent sprite/flipbook handles: VFS slots start with soft radial
     /// fallbacks while the four CC0 Unity Labs flipbooks decode directly from embedded PNGs.
     #[must_use]
     pub fn new(images: &mut Assets<Image>) -> Self {
@@ -251,6 +268,8 @@ impl VfxSpriteTextures {
             spark: images.add(procedural_radial_sprite(0.10)),
             explosion_fire: images.add(load_embedded_flipbook(EXPLOSION_FLIPBOOK_PNG, 0.22)),
             flame_fire: images.add(load_embedded_flipbook(FLAME_FLIPBOOK_PNG, 0.25)),
+            blast_flash: images.add(procedural_blast_flash_sprite()),
+            shockwave_ring: images.add(procedural_shockwave_ring_sprite()),
         }
     }
 
@@ -266,6 +285,8 @@ impl VfxSpriteTextures {
             VfxSpriteKind::Spark => &self.spark,
             VfxSpriteKind::ExplosionFire => &self.explosion_fire,
             VfxSpriteKind::FlameFire => &self.flame_fire,
+            VfxSpriteKind::BlastFlash => &self.blast_flash,
+            VfxSpriteKind::ShockwaveRing => &self.shockwave_ring,
         }
     }
 
@@ -336,6 +357,58 @@ pub(crate) fn procedural_radial_sprite(inner: f32) -> Image {
         }
     }
     build_sprite_image(SIZE, SIZE, data).expect("valid procedural 128x128 sprite")
+}
+
+/// Generates a crisp hot-core exponential radial glow (`128x128`) for 1-3 frame detonation
+/// ignition flashes: intense white-hot center with a soft optical bloom halo and zero hard edge.
+fn procedural_blast_flash_sprite() -> Image {
+    const SIZE: u32 = VFX_SPRITE_SIZE;
+    let mut data = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for y in 0..SIZE {
+        let dy = ((y as f32 + 0.5) / SIZE as f32) * 2.0 - 1.0;
+        for x in 0..SIZE {
+            let dx = ((x as f32 + 0.5) / SIZE as f32) * 2.0 - 1.0;
+            let d = (dx * dx + dy * dy).sqrt();
+            let intensity = if d >= 1.0 {
+                0.0
+            } else {
+                // Sharp white core + wide soft scattering skirt, smoothly hitting 0 at d = 1.
+                let edge = 1.0 - d * d;
+                let core = (-d * d * 14.0).exp();
+                let halo = (-d * d * 3.8).exp() * 0.45;
+                ((core + halo) * edge * edge).clamp(0.0, 1.0)
+            };
+            let v = (intensity * 255.0).round() as u8;
+            data.extend_from_slice(&[v, v, v, v]);
+        }
+    }
+    build_sprite_image(SIZE, SIZE, data).expect("valid procedural 128x128 blast flash sprite")
+}
+
+/// Generates a subtle feathered air-condensation shockwave ring (`128x128`) peaking at radius
+/// `0.78` with a soft trailing skirt inward and crisp leading edge outward.
+fn procedural_shockwave_ring_sprite() -> Image {
+    const SIZE: u32 = VFX_SPRITE_SIZE;
+    let mut data = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for y in 0..SIZE {
+        let dy = ((y as f32 + 0.5) / SIZE as f32) * 2.0 - 1.0;
+        for x in 0..SIZE {
+            let dx = ((x as f32 + 0.5) / SIZE as f32) * 2.0 - 1.0;
+            let d = (dx * dx + dy * dy).sqrt();
+            let intensity = if d >= 1.0 {
+                0.0
+            } else {
+                let delta = d - 0.78;
+                let sigma = if delta < 0.0 { 0.16 } else { 0.085 };
+                let ring = (-0.5 * (delta / sigma) * (delta / sigma)).exp();
+                let edge = ((1.0 - d) / 0.10).clamp(0.0, 1.0);
+                (ring * edge * edge).clamp(0.0, 1.0)
+            };
+            let v = (intensity * 255.0).round() as u8;
+            data.extend_from_slice(&[v, v, v, v]);
+        }
+    }
+    build_sprite_image(SIZE, SIZE, data).expect("valid procedural 128x128 shockwave ring sprite")
 }
 
 fn validate_sprite_dims(width: u32, height: u32, byte_len: usize) -> bool {

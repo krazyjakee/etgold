@@ -157,23 +157,25 @@ const SHOCKWAVE: FxSpec = FxSpec {
     ..DEFAULT_SPEC
 };
 
-/// Dirt / debris geyser thrown up by ground blasts.
+/// Ballistic dark earth / masonry clods ejected along the impact normal (`+Y`) by blasts.
 const BLAST_DIRT: FxSpec = FxSpec {
     name: "et_explosion_dirt",
     capacity: 128,
     colors: &[
-        (0.0, [0.34, 0.27, 0.18, 1.0]),
-        (0.85, [0.28, 0.22, 0.15, 0.95]),
-        (1.0, [0.26, 0.20, 0.14, 0.0]),
+        (0.0, [0.22, 0.18, 0.13, 1.0]),
+        (0.82, [0.18, 0.15, 0.11, 0.96]),
+        (1.0, [0.16, 0.13, 0.10, 0.0]),
     ],
-    size: Size::Gradient(&[(0.0, [5.6, 5.6, 1.0]), (1.0, [3.2, 3.2, 1.0])]),
-    pos_radius: 12.0,
+    size: Size::Gradient(&[(0.0, [4.6, 3.0, 1.0]), (1.0, [2.2, 1.6, 1.0])]),
+    pos_radius: 10.0,
     velocity: Velocity::Box(
-        Vec3::new(-150.0, 260.0, -150.0),
-        Vec3::new(150.0, 540.0, 150.0),
+        Vec3::new(-165.0, 260.0, -165.0),
+        Vec3::new(165.0, 620.0, 165.0),
     ),
-    lifetime: (0.9, 1.7),
-    accel: Vec3::new(0.0, -720.0, 0.0),
+    lifetime: (0.65, 1.45),
+    accel: Vec3::new(0.0, -860.0, 0.0),
+    drag: 0.35,
+    along_velocity: true,
     lit: true,
     sprite: Some(VfxSpriteKind::GroundSplash),
     ..DEFAULT_SPEC

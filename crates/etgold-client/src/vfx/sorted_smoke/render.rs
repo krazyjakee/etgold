@@ -142,7 +142,7 @@ pub(super) struct AtlasRenderBucket {
 /// Holds the per-atlas mesh entities drawn each frame after back-to-front depth sorting.
 #[derive(Resource, Debug, Default)]
 pub struct SortedSmokeRenderer {
-    pub(super) buckets: [Option<AtlasRenderBucket>; 2],
+    pub(super) buckets: [Option<AtlasRenderBucket>; 4],
 }
 
 /// Builds a static GPU-only quad mesh for up to `quad_capacity` depth-sorted smoke billboards.
@@ -225,7 +225,12 @@ pub fn init_sorted_smoke_renderer_system(
         let buffer = buffers.add(build_smoke_storage_buffer(initial_cap));
         let material = materials.add(SortedSmokeMaterial {
             params: SortedSmokeUniform {
-                grid: Vec4::new(grid.x as f32, grid.y as f32, atlas.frame_count(), 1.0),
+                grid: Vec4::new(
+                    grid.x as f32,
+                    grid.y as f32,
+                    atlas.frame_count(),
+                    if atlas.is_looping() { 1.0 } else { 0.0 },
+                ),
                 soft: Vec4::new(0.0, SOFT_DEPTH_SCALE, 0.0, 0.0),
             },
             atlas: Some(presets.sprites.handle(atlas.sprite_kind()).clone()),
@@ -297,11 +302,11 @@ pub fn build_sorted_smoke_meshes_system(
         return;
     };
 
-    let (cam_pos, cam_fwd) = cameras
+    let (cam_pos, cam_fwd, cam_right, cam_up) = cameras
         .iter()
         .next()
-        .map_or((Vec3::ZERO, Vec3::NEG_Z), |gtf| {
-            (gtf.translation(), *gtf.forward())
+        .map_or((Vec3::ZERO, Vec3::NEG_Z, Vec3::X, Vec3::Y), |gtf| {
+            (gtf.translation(), *gtf.forward(), *gtf.right(), *gtf.up())
         });
 
     let depth_img = soft_depth.as_deref().and_then(|d| d.image.clone());
@@ -313,8 +318,12 @@ pub fn build_sorted_smoke_meshes_system(
         scratch.clear();
     }
     for (idx, p) in pool.particles.iter().enumerate() {
+        // Delayed staged particles wait invisibly until their birth timestamp arrives.
+        if p.age < 0.0 {
+            continue;
+        }
         let depth = (p.pos - cam_pos).dot(cam_fwd);
-        let size = p.current_size();
+        let size = p.current_size() * p.stretch.max(1.0);
         // Cull puffs strictly behind the camera plane with full radius margin.
         if depth < -size {
             continue;
@@ -378,14 +387,30 @@ pub fn build_sorted_smoke_meshes_system(
             if color[3] < 0.004 {
                 continue;
             }
-            let half_vec = Vec3::splat(half);
+            let half_vec = Vec3::splat(half * p.stretch.max(1.0));
             bounds_min = bounds_min.min(p.pos - half_vec);
             bounds_max = bounds_max.max(p.pos + half_vec);
             let center = p.pos.to_array();
+            let roll = if p.stretch_along_vel {
+                let vx = p.vel.dot(cam_right);
+                let vy = p.vel.dot(cam_up);
+                if vx * vx + vy * vy > 1.0 {
+                    // Align local +Y (the stretched axis) along screen-space velocity `(vx, vy)`.
+                    (-vx).atan2(vy)
+                } else {
+                    p.current_roll()
+                }
+            } else {
+                p.current_roll()
+            };
             pool.gpu_particles
                 .push([center[0], center[1], center[2], half]);
-            pool.gpu_particles
-                .push([p.current_roll(), p.current_frame(), p.soft_fade_dist, 0.0]);
+            pool.gpu_particles.push([
+                roll,
+                p.current_frame(),
+                p.soft_fade_dist,
+                p.stretch.clamp(0.25, 4.0),
+            ]);
             pool.gpu_particles.push(color);
             active_count += 1;
         }

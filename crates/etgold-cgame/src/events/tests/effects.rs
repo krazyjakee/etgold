@@ -256,13 +256,20 @@ fn byte_dirs_follow_q_math_and_explosions_scale_by_weapon() {
     assert_eq!(decode_byte_dir(-1), Vec3::ZERO);
     // Blast sizes for the client's explosion kinds.
     let scale = |event, weapon: WeaponId| explosion_vfx_scale(event, weapon.as_i32());
+    assert_eq!(scale(EntityEvent::MissileMiss, WeaponId::SmokeMarker), 0.7);
+    assert_eq!(scale(EntityEvent::MissileMiss, WeaponId::Gpg40), 0.85);
     assert_eq!(
         scale(EntityEvent::MissileMiss, WeaponId::GrenadeLauncher),
         1.0
     );
     assert_eq!(scale(EntityEvent::MissileMiss, WeaponId::Dynamite), 1.75);
-    assert_eq!(scale(EntityEvent::MissileMiss, WeaponId::Mortar), 2.0);
+    assert_eq!(scale(EntityEvent::MissileMiss, WeaponId::Mortar), 1.9);
+    assert_eq!(scale(EntityEvent::MissileMiss, WeaponId::Artillery), 2.05);
     assert_eq!(scale(EntityEvent::MissileMissLarge, WeaponId::None), 2.25);
+    assert_eq!(
+        scale(EntityEvent::MissileMissLarge, WeaponId::SmokeMarker),
+        2.25
+    );
 }
 
 #[test]

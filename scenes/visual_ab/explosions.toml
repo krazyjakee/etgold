@@ -1,0 +1,193 @@
+# Explosion VFX visual A/B benchmark across ordnance types, timeline slices, wall-normal impact,
+# and rolling airstrike barrage on stock `oasis`.
+#
+# Capture baseline & compare:
+#   scripts/scene.sh scenes/visual_ab/explosions.toml --out target/explosions_before --sheet
+#   scripts/scene.sh scenes/visual_ab/explosions.toml --out target/explosions_after --sheet --compare target/explosions_before
+
+map = "oasis"
+preset = "etgold"
+width = 1280
+height = 720
+cvars = { cg_draw2D = 0, cg_drawGun = 0, cg_drawCrosshair = 0, cg_fov = 90, s_volume = 0, con_notifytime = 0, con_numNotifies = 0, r_expEnabled = 1, r_expSoftParticles = 1, r_expParticleLighting = 1 }
+
+# 75 fixed steps at 16 ms = 1200 ms capture time.
+# An entity with `at_ms = 1200 - age_ms` is captured at exact explosion age `age_ms`.
+[settle]
+frames = 75
+delay_secs = 0.0
+
+[time]
+fixed_step_ms = 16
+start_ms = 0
+seed = 11
+
+# --- 1. Airstrike timeline progression (50 ms -> 160 ms -> 350 ms -> 900 ms) ---
+
+[[shot]]
+name = "01_airstrike_050ms_flash"
+pos = [8860.0, 4133.0, -320.0]
+look = [9240.0, 4133.0, -380.0]
+fov = 90
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "explosion_airstrike"
+  pos = [9240.0, 4133.0, -436.0]
+  dir = [0.0, 0.0, 1.0]
+  at_ms = 1152
+
+[[shot]]
+name = "02_airstrike_160ms_core"
+pos = [8860.0, 4133.0, -320.0]
+look = [9240.0, 4133.0, -380.0]
+fov = 90
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "explosion_airstrike"
+  pos = [9240.0, 4133.0, -436.0]
+  dir = [0.0, 0.0, 1.0]
+  at_ms = 1040
+
+[[shot]]
+name = "03_airstrike_350ms_plume"
+pos = [8860.0, 4133.0, -320.0]
+look = [9240.0, 4133.0, -380.0]
+fov = 90
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "explosion_airstrike"
+  pos = [9240.0, 4133.0, -436.0]
+  dir = [0.0, 0.0, 1.0]
+  at_ms = 848
+
+[[shot]]
+name = "04_airstrike_900ms_smoke"
+pos = [8860.0, 4133.0, -320.0]
+look = [9240.0, 4133.0, -380.0]
+fov = 90
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "explosion_airstrike"
+  pos = [9240.0, 4133.0, -436.0]
+  dir = [0.0, 0.0, 1.0]
+  at_ms = 304
+
+# --- 2. Rolling 4-bomb airstrike carpet run (staggered stages in one frame) ---
+
+[[shot]]
+name = "05_airstrike_carpet_run"
+pos = [8780.0, 4133.0, -290.0]
+look = [9240.0, 4133.0, -355.0]
+fov = 90
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "explosion_airstrike"
+  pos = [9240.0, 3980.0, -436.0]
+  dir = [0.0, 0.0, 1.0]
+  at_ms = 480
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "explosion_airstrike"
+  pos = [9240.0, 4080.0, -436.0]
+  dir = [0.0, 0.0, 1.0]
+  at_ms = 736
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "explosion_airstrike"
+  pos = [9240.0, 4180.0, -436.0]
+  dir = [0.0, 0.0, 1.0]
+  at_ms = 976
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "explosion_airstrike"
+  pos = [9240.0, 4280.0, -436.0]
+  dir = [0.0, 0.0, 1.0]
+  at_ms = 1136
+
+# --- 3. Ordnance differentiation at peak visual read (~180 ms) ---
+
+[[shot]]
+name = "06_grenade_160ms"
+pos = [9040.0, 4133.0, -365.0]
+look = [9240.0, 4133.0, -405.0]
+fov = 90
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "explosion_grenade"
+  pos = [9240.0, 4133.0, -436.0]
+  dir = [0.0, 0.0, 1.0]
+  at_ms = 1040
+
+[[shot]]
+name = "07_landmine_180ms"
+pos = [9040.0, 4133.0, -365.0]
+look = [9240.0, 4133.0, -400.0]
+fov = 90
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "explosion_landmine"
+  pos = [9240.0, 4133.0, -436.0]
+  dir = [0.0, 0.0, 1.0]
+  at_ms = 1024
+
+[[shot]]
+name = "08_panzer_wall_160ms"
+pos = [9160.0, 4133.0, -355.0]
+look = [9432.0, 4133.0, -370.0]
+fov = 90
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "explosion_rocket"
+  pos = [9428.0, 4133.0, -370.0]
+  dir = [-1.0, 0.0, 0.0]
+  at_ms = 1040
+
+[[shot]]
+name = "09_satchel_180ms"
+pos = [8980.0, 4133.0, -350.0]
+look = [9240.0, 4133.0, -395.0]
+fov = 90
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "explosion_satchel"
+  pos = [9240.0, 4133.0, -436.0]
+  dir = [0.0, 0.0, 1.0]
+  at_ms = 1024
+
+[[shot]]
+name = "10_dynamite_220ms"
+pos = [8920.0, 4133.0, -335.0]
+look = [9240.0, 4133.0, -385.0]
+fov = 90
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "explosion_dynamite"
+  pos = [9240.0, 4133.0, -436.0]
+  dir = [0.0, 0.0, 1.0]
+  at_ms = 976
+
+[[shot]]
+name = "11_mortar_220ms"
+pos = [8900.0, 4133.0, -330.0]
+look = [9240.0, 4133.0, -375.0]
+fov = 90
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "explosion_mortar"
+  pos = [9240.0, 4133.0, -436.0]
+  dir = [0.0, 0.0, 1.0]
+  at_ms = 976

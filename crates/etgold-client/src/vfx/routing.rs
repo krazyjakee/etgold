@@ -292,7 +292,7 @@ pub fn is_spark_tint(color: [f32; 4]) -> bool {
 #[must_use]
 pub fn explosion_for_scale(kind: VfxKind, scale: f32) -> (ExplosionKind, f32) {
     let ordnance = if kind == VfxKind::MortarBlast {
-        ExplosionKind::Artillery
+        ExplosionKind::Mortar
     } else {
         ExplosionKind::from_cgame_scale(scale)
     };
@@ -708,7 +708,29 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                     {
                         route_blast_water_splash(&mut routed, surface, radius, kind, height, false);
                     }
-                    SpawnVfxEvent::Explosion { pos, radius, kind }
+                    let hit =
+                        clip.and_then(|c| resolve_surface_hit(c, ev.origin, ev.direction_or_end));
+                    let normal = hit
+                        .map(|h| et_to_bevy_pos(h.normal))
+                        .unwrap_or(dir)
+                        .normalize_or(Vec3::Y);
+                    let surface = hit.map_or_else(
+                        || {
+                            if normal.y > 0.6 {
+                                ImpactSurface::Dirt
+                            } else {
+                                ImpactSurface::Stone
+                            }
+                        },
+                        |h| impact_surface_from_flags(h.surface_flags),
+                    );
+                    SpawnVfxEvent::Explosion {
+                        pos,
+                        normal,
+                        radius,
+                        kind,
+                        surface,
+                    }
                 }
             }
             VfxKind::SmokePlume => {

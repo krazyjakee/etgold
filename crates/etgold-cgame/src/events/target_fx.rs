@@ -132,7 +132,7 @@ pub(super) fn push_target_effect(
             kind: VfxKind::Explosion,
             origin,
             direction_or_end: up,
-            scale: 2.0,
+            scale: 1.75,
             color: [1.0, 0.65, 0.2, 1.0],
             duration_ms: 800,
         });
@@ -173,7 +173,7 @@ pub(super) fn push_target_effect(
             kind: VfxKind::Explosion,
             origin: origin + up * 16.0,
             direction_or_end: up,
-            scale: 1.6,
+            scale: 1.5,
             color: [1.0, 0.65, 0.2, 1.0],
             duration_ms: 500,
         });

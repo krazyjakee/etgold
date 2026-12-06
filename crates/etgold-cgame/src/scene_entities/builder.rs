@@ -492,25 +492,28 @@ pub fn emit_builtin_scene_effect(
 
     match effect {
         BuiltinSceneEffect::ExplosionGrenade => {
-            push_explosion(out, VfxKind::Explosion, 1.0, 36.0);
+            push_explosion(out, VfxKind::Explosion, 1.0, 30.0);
         }
         BuiltinSceneEffect::ExplosionLandmine => {
             push_explosion(out, VfxKind::Explosion, 1.1, 36.0);
         }
         BuiltinSceneEffect::ExplosionRocket => {
-            push_explosion(out, VfxKind::Explosion, 1.25, 36.0);
+            push_explosion(out, VfxKind::Explosion, 1.25, 42.0);
         }
         BuiltinSceneEffect::ExplosionSatchel => {
-            push_explosion(out, VfxKind::Explosion, 1.5, 44.0);
+            push_explosion(out, VfxKind::Explosion, 1.5, 52.0);
         }
         BuiltinSceneEffect::ExplosionDynamite => {
-            push_explosion(out, VfxKind::Explosion, 1.75, 48.0);
+            push_explosion(out, VfxKind::Explosion, 1.75, 72.0);
         }
         BuiltinSceneEffect::ExplosionMortar => {
-            push_explosion(out, VfxKind::MortarBlast, 2.0, 48.0);
+            push_explosion(out, VfxKind::MortarBlast, 1.9, 64.0);
+        }
+        BuiltinSceneEffect::ExplosionArtillery => {
+            push_explosion(out, VfxKind::Explosion, 2.05, 82.0);
         }
         BuiltinSceneEffect::ExplosionAirstrike => {
-            push_explosion(out, VfxKind::Explosion, 2.25, 56.0);
+            push_explosion(out, VfxKind::Explosion, 2.25, 96.0);
         }
         BuiltinSceneEffect::SmokeGrenade
         | BuiltinSceneEffect::SmokeMarkerAxis

@@ -93,26 +93,45 @@ impl VfxQuality {
     }
 }
 
-/// Explosive ordnance categories with distinct blast radius, lighting, and ember scaling.
+/// Explosive ordnance categories with distinct blast anatomy, lighting, and debris profiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ExplosionKind {
+    /// Small airstrike smoke-marker canister pop (`WP_SMOKE_MARKER` non-large event).
+    SmokeMarkerPop,
+    /// High-velocity impact rifle grenade (`WP_GPG40`, `WP_M7`, `EV_MISSILE_MISS_SMALL`).
+    RifleGrenade,
+    /// Hand grenade (`WP_GRENADE_LAUNCHER` stick / `WP_GRENADE_PINEAPPLE` frag).
     Grenade,
+    /// Buried anti-personnel / anti-vehicle landmine (`WP_LANDMINE`).
     Landmine,
+    /// Anti-armor rocket / shaped charge (`WP_PANZERFAUST`, `WP_BAZOOKA`, tank shells).
     Panzerfaust,
+    /// Demolition satchel breach charge (`WP_SATCHEL`).
     Satchel,
+    /// Heavy objective demolition dynamite (`WP_DYNAMITE`).
     Dynamite,
+    /// Secondary vehicle hull / ammo-rack cook-off detonation.
+    VehicleCookoff,
+    /// Steep-trajectory mortar shell (`WP_MORTAR*`, `WP_MAPMORTAR`).
+    Mortar,
+    /// Field Ops heavy artillery barrage shell (`WP_ARTY`).
     Artillery,
+    /// Field Ops aerial carpet-bomb detonation (`WP_AIRSTRIKE`, `EV_MISSILE_MISS_LARGE`).
     Airstrike,
 }
 
 impl ExplosionKind {
     /// Every ordnance kind, smallest blast first.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 11] = [
+        Self::SmokeMarkerPop,
+        Self::RifleGrenade,
         Self::Grenade,
         Self::Landmine,
         Self::Panzerfaust,
         Self::Satchel,
         Self::Dynamite,
+        Self::VehicleCookoff,
+        Self::Mortar,
         Self::Artillery,
         Self::Airstrike,
     ];
@@ -121,12 +140,16 @@ impl ExplosionKind {
     #[must_use]
     pub const fn scale_factor(self) -> f32 {
         match self {
+            Self::SmokeMarkerPop => 0.70,
+            Self::RifleGrenade => 0.85,
             Self::Grenade => 1.0,
             Self::Landmine => 1.1,
             Self::Panzerfaust => 1.25,
             Self::Satchel => 1.5,
             Self::Dynamite => 1.75,
-            Self::Artillery => 2.0,
+            Self::VehicleCookoff => 1.85,
+            Self::Mortar => 1.9,
+            Self::Artillery => 2.05,
             Self::Airstrike => 2.25,
         }
     }
@@ -136,7 +159,7 @@ impl ExplosionKind {
     /// nearest ordnance (ties go to the smaller blast).
     #[must_use]
     pub fn from_cgame_scale(scale: f32) -> Self {
-        let mut best = Self::Grenade;
+        let mut best = Self::SmokeMarkerPop;
         for kind in Self::ALL {
             if (kind.scale_factor() - scale).abs() < (best.scale_factor() - scale).abs() - 1e-4 {
                 best = kind;
@@ -146,23 +169,31 @@ impl ExplosionKind {
     }
 
     /// Heavy ordnance that throws up a shockwave, a dirt geyser and a lingering smoke column
-    /// (`CG_MissileHitWall` `VERYBIGEXPLOSION` / dynamite / artillery / airstrike / satchel).
+    /// (`CG_MissileHitWall` `VERYBIGEXPLOSION` / dynamite / mortar / artillery / airstrike /
+    /// satchel / vehicle cook-off).
     #[must_use]
     pub const fn is_major(self) -> bool {
-        !matches!(self, Self::Grenade | Self::Landmine)
+        !matches!(
+            self,
+            Self::SmokeMarkerPop | Self::RifleGrenade | Self::Grenade | Self::Landmine
+        )
     }
 
     /// Peak dynamic combat light luminous power in lumens.
     #[must_use]
     pub const fn light_intensity(self) -> f32 {
         match self {
-            Self::Grenade => 120_000.0,
-            Self::Landmine => 140_000.0,
-            Self::Panzerfaust => 180_000.0,
-            Self::Satchel => 260_000.0,
-            Self::Dynamite => 320_000.0,
-            Self::Artillery => 360_000.0,
-            Self::Airstrike => 420_000.0,
+            Self::SmokeMarkerPop => 65_000.0,
+            Self::RifleGrenade => 115_000.0,
+            Self::Grenade => 150_000.0,
+            Self::Landmine => 170_000.0,
+            Self::Panzerfaust => 230_000.0,
+            Self::Satchel => 310_000.0,
+            Self::Dynamite => 380_000.0,
+            Self::VehicleCookoff => 400_000.0,
+            Self::Mortar => 360_000.0,
+            Self::Artillery => 440_000.0,
+            Self::Airstrike => 520_000.0,
         }
     }
 
@@ -170,23 +201,44 @@ impl ExplosionKind {
     #[must_use]
     pub const fn light_range(self) -> f32 {
         match self {
-            Self::Grenade => 260.0,
-            Self::Landmine => 280.0,
-            Self::Panzerfaust => 340.0,
-            Self::Satchel => 420.0,
-            Self::Dynamite => 480.0,
-            Self::Artillery => 520.0,
-            Self::Airstrike => 560.0,
+            Self::SmokeMarkerPop => 180.0,
+            Self::RifleGrenade => 240.0,
+            Self::Grenade => 280.0,
+            Self::Landmine => 300.0,
+            Self::Panzerfaust => 360.0,
+            Self::Satchel => 440.0,
+            Self::Dynamite => 520.0,
+            Self::VehicleCookoff => 540.0,
+            Self::Mortar => 500.0,
+            Self::Artillery => 580.0,
+            Self::Airstrike => 640.0,
         }
     }
 
-    /// Dynamic combat light tint.
+    /// Dynamic combat light tint (hot incandescent flash, not muddy orange).
     #[must_use]
     pub const fn light_color(self) -> Color {
         match self {
-            Self::Grenade | Self::Landmine | Self::Panzerfaust => Color::srgb(1.0, 0.58, 0.18),
-            Self::Satchel | Self::Dynamite => Color::srgb(1.0, 0.68, 0.25),
-            Self::Artillery | Self::Airstrike => Color::srgb(1.0, 0.45, 0.12),
+            Self::SmokeMarkerPop | Self::RifleGrenade | Self::Grenade | Self::Landmine => {
+                Color::srgb(1.0, 0.76, 0.42)
+            }
+            Self::Panzerfaust | Self::Satchel => Color::srgb(1.0, 0.82, 0.50),
+            Self::Dynamite | Self::VehicleCookoff => Color::srgb(1.0, 0.72, 0.34),
+            Self::Mortar | Self::Artillery | Self::Airstrike => Color::srgb(1.0, 0.68, 0.30),
+        }
+    }
+
+    /// Dynamic combat light decay duration in seconds.
+    #[must_use]
+    pub const fn light_duration_sec(self) -> f32 {
+        match self {
+            Self::SmokeMarkerPop | Self::RifleGrenade => 0.22,
+            Self::Grenade | Self::Landmine => 0.28,
+            Self::Panzerfaust => 0.32,
+            Self::Satchel => 0.38,
+            Self::Mortar => 0.42,
+            Self::Dynamite | Self::Artillery => 0.48,
+            Self::VehicleCookoff | Self::Airstrike => 0.55,
         }
     }
 }
@@ -315,8 +367,12 @@ pub struct PlayerGibChunk {
 pub enum SpawnVfxEvent {
     Explosion {
         pos: Vec3,
+        /// Impact surface normal in Bevy Y-up space (defaults to `+Y` for ground blasts).
+        normal: Vec3,
         radius: f32,
         kind: ExplosionKind,
+        /// Struck BSP surface material driving dirt/stone/snow/wood/metal ejecta tint.
+        surface: ImpactSurface,
     },
     /// Underwater detonation: quenched flame flash, cavitation shockwave, dense rising bubble
     /// plume, frothy ocean foam cloud, 3D rising bubbles and refracted underwater light.
@@ -532,6 +588,9 @@ impl BrassModel {
 pub struct VfxEffectPresets {
     pub explosion_fireball: Handle<EffectAsset>,
     pub explosion_fireball_classic: Handle<EffectAsset>,
+    pub explosion_flash: Handle<EffectAsset>,
+    pub explosion_flash_soft_depth: Handle<EffectAsset>,
+    pub explosion_pressure_ring: Handle<EffectAsset>,
     pub explosion_embers: Handle<EffectAsset>,
     pub impact_sparks: Handle<EffectAsset>,
     pub tool_sparks: Handle<EffectAsset>,

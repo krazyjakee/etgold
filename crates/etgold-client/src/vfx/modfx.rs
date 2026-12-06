@@ -274,11 +274,15 @@ pub struct EventOccurrence {
 #[must_use]
 pub const fn explosion_filter(kind: ExplosionKind) -> &'static str {
     match kind {
+        ExplosionKind::SmokeMarkerPop => "smoke_marker",
+        ExplosionKind::RifleGrenade => "rifle_grenade",
         ExplosionKind::Grenade => "grenade",
         ExplosionKind::Landmine => "landmine",
         ExplosionKind::Panzerfaust => "panzerfaust",
         ExplosionKind::Satchel => "satchel",
         ExplosionKind::Dynamite => "dynamite",
+        ExplosionKind::VehicleCookoff => "vehicle_cookoff",
+        ExplosionKind::Mortar => "mortar",
         ExplosionKind::Artillery => "artillery",
         ExplosionKind::Airstrike => "airstrike",
     }
@@ -303,8 +307,20 @@ fn occurrence_stack(event: &SpawnVfxEvent) -> Option<StackOccurrence> {
             dir: Vec3::Y,
             power: 1.0,
         },
-        SpawnVfxEvent::Explosion { pos, radius, kind }
-        | SpawnVfxEvent::UnderwaterExplosion {
+        SpawnVfxEvent::Explosion {
+            pos,
+            normal,
+            radius,
+            kind,
+            ..
+        } => StackOccurrence {
+            event: EtgfxEvent::Explosion,
+            filter: Some(explosion_filter(*kind)),
+            pos: *pos,
+            dir: *normal,
+            power: (radius / 128.0).clamp(0.5, 3.0) * kind.scale_factor().clamp(0.5, 2.5),
+        },
+        SpawnVfxEvent::UnderwaterExplosion {
             pos, radius, kind, ..
         } => StackOccurrence {
             event: EtgfxEvent::Explosion,

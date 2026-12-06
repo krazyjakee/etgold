@@ -362,13 +362,17 @@ pub fn vehicle_weapon_fx_system(
             // Primary heavy detonation + offset secondary fuel/ammo cook-off blast.
             vfx.write(SpawnVfxEvent::Explosion {
                 pos: boom_pos,
-                radius: 460.0,
+                normal: Vec3::Y,
+                radius: 260.0,
                 kind: ExplosionKind::Artillery,
+                surface: crate::vfx::particles::ImpactSurface::Metal,
             });
             vfx.write(SpawnVfxEvent::Explosion {
                 pos: deck_pos,
-                radius: 300.0,
-                kind: ExplosionKind::Dynamite,
+                normal: Vec3::Y,
+                radius: 220.0,
+                kind: ExplosionKind::VehicleCookoff,
+                surface: crate::vfx::particles::ImpactSurface::Metal,
             });
             // Erupting charred steel shrapnel & fiery metal wreckage debris.
             let charred_steel = Color::srgb(0.10, 0.09, 0.085);

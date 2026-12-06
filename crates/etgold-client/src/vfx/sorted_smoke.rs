@@ -25,7 +25,10 @@ mod render;
 mod tests;
 
 pub use pool::{MAX_SORTED_SMOKE_PARTICLES, SortedSmokePool, simulate_sorted_smoke_system};
-pub use presets::{SmokeAtlas, SmokeParticle, SortedSmokeEmitter, SortedSmokeEmitterKind};
+pub use presets::{
+    SmokeAtlas, SmokeParticle, SortedSmokeEmitter, SortedSmokeEmitterKind, StagedParticleCurve,
+    StagedParticleSpec,
+};
 pub(crate) use render::register_sorted_smoke_shader;
 pub use render::{
     SORTED_SMOKE_SHADER_HANDLE, SORTED_SMOKE_SHADER_SOURCE, SortedSmokeMaterial,

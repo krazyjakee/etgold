@@ -69,6 +69,8 @@ impl VfxEffectPresets {
     ) -> Option<Handle<EffectAsset>> {
         if *handle == self.explosion_fireball || *handle == self.explosion_fireball_classic {
             Some(self.explosion_fireball_soft_depth.clone())
+        } else if *handle == self.explosion_flash {
+            Some(self.explosion_flash_soft_depth.clone())
         } else if *handle == self.flamethrower_jet || *handle == self.flamethrower_jet_classic {
             Some(self.flamethrower_jet_soft_depth.clone())
         } else if *handle == self.fx.fire {
@@ -92,6 +94,8 @@ pub fn init_vfx_presets(
     let mut fx = |spec: &FxSpec| effects.add(build_with_depth(spec, None));
     let explosion_fireball = fx(&EXPLOSION_FIREBALL);
     let explosion_fireball_classic = fx(&EXPLOSION_FIREBALL_CLASSIC);
+    let explosion_flash = fx(&EXPLOSION_FLASH);
+    let explosion_pressure_ring = fx(&EXPLOSION_PRESSURE_RING);
     let explosion_embers = fx(&EXPLOSION_EMBERS);
     let impact_sparks = fx(&IMPACT_SPARKS);
     let tool_sparks = fx(&TOOL_SPARKS);
@@ -110,6 +114,7 @@ pub fn init_vfx_presets(
     let flamethrower_jet_classic = fx(&FLAMETHROWER_JET_CLASSIC);
     let fire = Some(SoftDepthParams::FIRE);
     let explosion_fireball_soft_depth = effects.add(build_with_depth(&EXPLOSION_FIREBALL, fire));
+    let explosion_flash_soft_depth = effects.add(build_with_depth(&EXPLOSION_FLASH, fire));
     let flamethrower_jet_soft_depth = effects.add(build_with_depth(&FLAMETHROWER_JET, fire));
 
     let shell_casing_mesh = meshes.add(Cuboid::new(0.8, 0.8, 2.2));
@@ -154,6 +159,9 @@ pub fn init_vfx_presets(
     commands.insert_resource(VfxEffectPresets {
         explosion_fireball,
         explosion_fireball_classic,
+        explosion_flash,
+        explosion_flash_soft_depth,
+        explosion_pressure_ring,
         explosion_embers,
         impact_sparks,
         tool_sparks,
@@ -235,23 +243,78 @@ const EXPLOSION_FIREBALL_CLASSIC: FxSpec = FxSpec {
     ..EXPLOSION_FIREBALL
 };
 
-/// Glowing ballistic embers accompanying explosions.
+/// Blinding 1–4 frame additive ignition flash at `t = 0` (`HanabiAlphaMode::Add`, order-independent).
+const EXPLOSION_FLASH: FxSpec = FxSpec {
+    name: "et_explosion_flash",
+    capacity: 16,
+    burst: 2.0,
+    colors: &[
+        (0.0, [6.5, 5.2, 3.0, 1.0]),
+        (0.28, [3.6, 2.2, 0.85, 0.85]),
+        (0.65, [1.4, 0.55, 0.14, 0.35]),
+        (1.0, [0.0, 0.0, 0.0, 0.0]),
+    ],
+    size: Size::Gradient(&[
+        (0.0, [52.0, 52.0, 52.0]),
+        (0.32, [112.0, 112.0, 112.0]),
+        (1.0, [138.0, 138.0, 138.0]),
+    ]),
+    pos_radius: 4.0,
+    velocity: Velocity::Box(Vec3::new(-8.0, 4.0, -8.0), Vec3::new(8.0, 18.0, 8.0)),
+    lifetime: (0.055, 0.090),
+    additive: true,
+    sprite: Some(VfxSpriteKind::BlastFlash),
+    ..DEFAULT_SPEC
+};
+
+/// Fast subtle additive air-condensation / concussion shockwave pulse for heavy ordnance.
+const EXPLOSION_PRESSURE_RING: FxSpec = FxSpec {
+    name: "et_explosion_pressure_ring",
+    capacity: 8,
+    burst: 1.0,
+    colors: &[
+        (0.0, [0.55, 0.50, 0.44, 0.36]),
+        (0.35, [0.28, 0.26, 0.24, 0.16]),
+        (1.0, [0.0, 0.0, 0.0, 0.0]),
+    ],
+    size: Size::Gradient(&[
+        (0.0, [28.0, 28.0, 28.0]),
+        (0.45, [155.0, 155.0, 155.0]),
+        (1.0, [250.0, 250.0, 250.0]),
+    ]),
+    pos_radius: 1.0,
+    velocity: Velocity::Box(Vec3::ZERO, Vec3::ZERO),
+    lifetime: (0.075, 0.115),
+    additive: true,
+    sprite: Some(VfxSpriteKind::ShockwaveRing),
+    ..DEFAULT_SPEC
+};
+
+/// Glowing ballistic shrapnel & embers accompanying explosions (emitter `+Y` = impact normal).
 const EXPLOSION_EMBERS: FxSpec = FxSpec {
     name: "et_explosion_embers",
     capacity: 256,
-    burst: 96.0,
+    burst: 48.0,
     colors: &[
-        (0.0, [4.0, 2.4, 0.7, 1.0]),
-        (0.6, [2.0, 0.65, 0.1, 0.9]),
-        (1.0, [0.4, 0.08, 0.02, 0.0]),
+        (0.0, [5.4, 3.6, 1.25, 1.0]),
+        (0.45, [2.8, 0.98, 0.16, 0.94]),
+        (0.85, [0.9, 0.20, 0.03, 0.48]),
+        (1.0, [0.2, 0.04, 0.01, 0.0]),
     ],
-    size: Size::Gradient(&[(0.0, [3.5, 1.1, 1.0]), (1.0, [0.8, 0.4, 1.0])]),
-    pos_radius: 8.0,
+    size: Size::Gradient(&[
+        (0.0, [6.4, 1.35, 1.0]),
+        (0.5, [4.0, 1.05, 1.0]),
+        (1.0, [1.4, 0.55, 1.0]),
+    ]),
+    pos_radius: 6.0,
     spawn_on_surface: true,
-    velocity: Velocity::Sphere(120.0, 340.0),
-    lifetime: (0.6, 1.35),
-    accel: Vec3::new(0.0, -320.0, 0.0),
-    drag: 1.2,
+    velocity: Velocity::Box(
+        Vec3::new(-280.0, 120.0, -280.0),
+        Vec3::new(280.0, 520.0, 280.0),
+    ),
+    lifetime: (0.38, 1.15),
+    accel: Vec3::new(0.0, -540.0, 0.0),
+    drag: 1.05,
     additive: true,
     along_velocity: true,
     sprite: Some(VfxSpriteKind::Spark),

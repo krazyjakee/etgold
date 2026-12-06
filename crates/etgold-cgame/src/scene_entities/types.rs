@@ -215,8 +215,10 @@ pub enum BuiltinSceneEffect {
     ExplosionSatchel,
     /// Dynamite detonation (`scale = 1.75`).
     ExplosionDynamite,
-    /// Mortar / artillery detonation (`VfxKind::MortarBlast`, `scale = 2.0`).
+    /// Mortar detonation (`VfxKind::MortarBlast`, `scale = 1.9`).
     ExplosionMortar,
+    /// Field Ops artillery barrage shell detonation (`VfxKind::Explosion`, `scale = 2.05`).
+    ExplosionArtillery,
     /// Airstrike bomb detonation (`scale = 2.25`).
     ExplosionAirstrike,
     /// Covert Ops tactical smoke grenade (`ET_MISSILE` `WP_SMOKE_BOMB` + `ActiveSmokePlume`).
@@ -262,9 +264,8 @@ impl BuiltinSceneEffect {
             }
             "explosion_satchel" | "satchel" => Some(Self::ExplosionSatchel),
             "explosion_dynamite" | "dynamite" => Some(Self::ExplosionDynamite),
-            "explosion_mortar" | "explosion_artillery" | "mortar" | "artillery" => {
-                Some(Self::ExplosionMortar)
-            }
+            "explosion_mortar" | "mortar" => Some(Self::ExplosionMortar),
+            "explosion_artillery" | "artillery" => Some(Self::ExplosionArtillery),
             "explosion_airstrike" | "airstrike" => Some(Self::ExplosionAirstrike),
             "smoke_grenade" | "smoke_bomb" | "covert_smoke" => Some(Self::SmokeGrenade),
             "smoke_marker_axis" | "smoke_marker" => Some(Self::SmokeMarkerAxis),
@@ -294,6 +295,7 @@ impl BuiltinSceneEffect {
             Self::ExplosionSatchel => "explosion_satchel",
             Self::ExplosionDynamite => "explosion_dynamite",
             Self::ExplosionMortar => "explosion_mortar",
+            Self::ExplosionArtillery => "explosion_artillery",
             Self::ExplosionAirstrike => "explosion_airstrike",
             Self::SmokeGrenade => "smoke_grenade",
             Self::SmokeMarkerAxis => "smoke_marker_axis",

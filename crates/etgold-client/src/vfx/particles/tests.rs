@@ -112,8 +112,10 @@ fn combat_bursts_apply_vfx_quality_density_and_soft_particles() {
             .resource_mut::<Messages<SpawnVfxEvent>>()
             .write(SpawnVfxEvent::Explosion {
                 pos: Vec3::ZERO,
+                normal: Vec3::Y,
                 radius: 128.0,
                 kind: ExplosionKind::Grenade,
+                surface: ImpactSurface::Dirt,
             });
         app.update();
     }
@@ -442,8 +444,10 @@ fn map_change_clears_pooled_bursts_and_transient_vfx() {
         let mut msgs = app.world_mut().resource_mut::<Messages<SpawnVfxEvent>>();
         msgs.write(SpawnVfxEvent::Explosion {
             pos: Vec3::ZERO,
+            normal: Vec3::Y,
             radius: 128.0,
             kind: ExplosionKind::Grenade,
+            surface: ImpactSurface::Dirt,
         });
         msgs.write(SpawnVfxEvent::ShellCasing {
             pos: Vec3::ZERO,
@@ -474,8 +478,10 @@ fn map_change_clears_pooled_bursts_and_transient_vfx() {
         .resource_mut::<Messages<SpawnVfxEvent>>()
         .write(SpawnVfxEvent::Explosion {
             pos: Vec3::ZERO,
+            normal: Vec3::Y,
             radius: 128.0,
             kind: ExplosionKind::Grenade,
+            surface: ImpactSurface::Dirt,
         });
     app.update();
     assert!(count_with::<PooledBurstEffect>(&mut app) > 0);
@@ -553,8 +559,10 @@ fn soft_particles_use_depth_variants_on_every_quality_and_keep_smoke_fair() {
             let mut msgs = app.world_mut().resource_mut::<Messages<SpawnVfxEvent>>();
             msgs.write(SpawnVfxEvent::Explosion {
                 pos: Vec3::ZERO,
+                normal: Vec3::Y,
                 radius: 128.0,
                 kind: ExplosionKind::Grenade,
+                surface: ImpactSurface::Dirt,
             });
             msgs.write(SpawnVfxEvent::FlamethrowerJet {
                 pos: Vec3::ZERO,
@@ -571,7 +579,7 @@ fn soft_particles_use_depth_variants_on_every_quality_and_keep_smoke_fair() {
         app.update();
         let presets = app.world().resource::<VfxEffectPresets>();
         let presets = (
-            presets.explosion_fireball_soft_depth.clone(),
+            presets.explosion_flash_soft_depth.clone(),
             presets.flamethrower_jet_soft_depth.clone(),
         );
         let mut q = app.world_mut().query::<(
@@ -627,8 +635,10 @@ fn soft_particles_use_depth_variants_on_every_quality_and_keep_smoke_fair() {
         .resource_mut::<Messages<SpawnVfxEvent>>()
         .write(SpawnVfxEvent::Explosion {
             pos: Vec3::ZERO,
+            normal: Vec3::Y,
             radius: 128.0,
             kind: ExplosionKind::Grenade,
+            surface: ImpactSurface::Dirt,
         });
     app.update();
     assert_eq!(count_with::<SoftDepthParticle>(&mut app), 0);
@@ -647,11 +657,13 @@ fn pooled_bursts_drop_the_depth_material_when_soft_particles_turn_off() {
     enable_visual_lab(&mut app, true, false, true);
     let explode = |app: &mut App| {
         let mut msgs = app.world_mut().resource_mut::<Messages<SpawnVfxEvent>>();
-        for i in 0..BurstArchetype::ExplosionFireball.ring_capacity() {
+        for i in 0..BurstArchetype::ExplosionFlash.ring_capacity() {
             msgs.write(SpawnVfxEvent::Explosion {
                 pos: Vec3::new(i as f32, 0.0, 0.0),
+                normal: Vec3::Y,
                 radius: 128.0,
                 kind: ExplosionKind::Grenade,
+                surface: ImpactSurface::Dirt,
             });
         }
     };
@@ -666,16 +678,16 @@ fn pooled_bursts_drop_the_depth_material_when_soft_particles_turn_off() {
     explode(&mut app);
     app.update();
     app.update();
-    let fireball = app
+    let flash = app
         .world()
         .resource::<VfxEffectPresets>()
-        .explosion_fireball
+        .explosion_flash
         .clone();
     let mut q = app
         .world_mut()
         .query_filtered::<(&ParticleEffect, Option<&EffectMaterial>), With<PooledBurstEffect>>();
     for (pe, mat) in q.iter(app.world()) {
-        if pe.handle == fireball {
+        if pe.handle == flash {
             assert!(
                 mat.is_none_or(|m| m.images.len() <= 1),
                 "recycled hard burst kept the depth material"
@@ -698,11 +710,13 @@ fn pooled_bursts_respawn_instead_of_swapping_the_effect_variant_in_place() {
     enable_visual_lab(&mut app, false, false, false);
     let explode = |app: &mut App| {
         let mut msgs = app.world_mut().resource_mut::<Messages<SpawnVfxEvent>>();
-        for i in 0..BurstArchetype::ExplosionFireball.ring_capacity() {
+        for i in 0..BurstArchetype::ExplosionFlash.ring_capacity() {
             msgs.write(SpawnVfxEvent::Explosion {
                 pos: Vec3::new(i as f32, 0.0, 0.0),
+                normal: Vec3::Y,
                 radius: 128.0,
                 kind: ExplosionKind::Grenade,
+                surface: ImpactSurface::Dirt,
             });
         }
     };
@@ -870,23 +884,37 @@ fn major_blasts_add_shockwave_smoke_and_dirt_stages() {
         .resource_mut::<Messages<SpawnVfxEvent>>()
         .write(SpawnVfxEvent::Explosion {
             pos: Vec3::ZERO,
+            normal: Vec3::Y,
             radius: 128.0,
             kind: ExplosionKind::Dynamite,
+            surface: ImpactSurface::Dirt,
         });
     app.update();
-    let fx = app.world().resource::<VfxEffectPresets>().fx.clone();
+    let presets = app.world().resource::<VfxEffectPresets>().clone();
     let handles = effect_handles(&mut app);
-    for stage in [fx.shockwave, fx.blast_dirt] {
+    for stage in [presets.explosion_flash, presets.fx.blast_dirt] {
         assert!(handles.contains(&stage));
     }
-    let mut blast_smoke = app
+    let mut staged = app
         .world_mut()
         .query::<&crate::vfx::sorted_smoke::SortedSmokeEmitter>();
+    let emitter = staged
+        .iter(app.world())
+        .find(|e| e.kind == crate::vfx::sorted_smoke::SortedSmokeEmitterKind::StagedBurst)
+        .expect("major blasts must spawn depth-sorted staged blast layers");
     assert!(
-        blast_smoke
-            .iter(app.world())
-            .any(|e| e.kind == crate::vfx::sorted_smoke::SortedSmokeEmitterKind::BlastSmoke),
-        "major blasts must spawn depth-sorted blast smoke"
+        emitter
+            .staged
+            .iter()
+            .any(|p| p.atlas == crate::vfx::sorted_smoke::SmokeAtlas::Explosion),
+        "staged blast must include sorted hero fireball lobes"
+    );
+    assert!(
+        emitter
+            .staged
+            .iter()
+            .any(|p| p.atlas == crate::vfx::sorted_smoke::SmokeAtlas::Cloud),
+        "staged blast must include sorted shockwave dust & smoke"
     );
 }
 
@@ -1097,7 +1125,10 @@ fn ordnance_snaps_to_the_nearest_cgame_multiplier() {
     for kind in ExplosionKind::ALL {
         assert_eq!(ExplosionKind::from_cgame_scale(kind.scale_factor()), kind);
     }
-    assert_eq!(ExplosionKind::from_cgame_scale(0.2), ExplosionKind::Grenade);
+    assert_eq!(
+        ExplosionKind::from_cgame_scale(0.2),
+        ExplosionKind::SmokeMarkerPop
+    );
     assert_eq!(
         ExplosionKind::from_cgame_scale(9.0),
         ExplosionKind::Airstrike

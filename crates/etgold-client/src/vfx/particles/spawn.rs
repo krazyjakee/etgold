@@ -177,18 +177,27 @@ pub fn handle_spawn_vfx_events(
             continue;
         }
         match event {
-            SpawnVfxEvent::Explosion { pos, radius, kind } => combat::spawn_explosion(
+            SpawnVfxEvent::Explosion {
+                pos,
+                normal,
+                radius,
+                kind,
+                surface,
+            } => combat::spawn_explosion(
                 &mut commands,
                 &mut bursts,
                 rings,
                 presets,
                 *quality,
-                eff_quality,
                 depth_material.as_ref(),
                 &mut light_writer,
+                decor_seq,
+                &mut debris_count,
                 *pos,
+                *normal,
                 *radius,
                 *kind,
+                *surface,
             ),
             SpawnVfxEvent::UnderwaterExplosion {
                 pos,
