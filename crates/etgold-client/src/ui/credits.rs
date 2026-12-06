@@ -42,6 +42,16 @@ pub const CREDITS: &[(&str, &[&str])] = &[
 /// Built-in changelog: `(version, entries)`, newest first.
 pub const CHANGELOG: &[(&str, &[&str])] = &[
     (
+        "0.2.2",
+        &[
+            "Major macOS Metal, physical r_scale, Classic mode, and low-end .egw perf upgrades",
+            "Prevented false Connection Interrupted / antiwarp lag and fixed pmove_fixed sub-tick",
+            "Added realistic gunfire water splashes, underwater explosions, and CC0 PBR upgrades",
+            "Added built-in server XP save (24h expiry), Omni-Bot syscalls, and bot config parity",
+            "Fixed r_scale target sizing, first-run auto-config after wizard, and tank MG tracers",
+        ],
+    ),
+    (
         "0.2.1",
         &[
             "Fixed macOS ETGold.app AMFI launch crash by removing restricted entitlements",
