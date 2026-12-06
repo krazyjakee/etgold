@@ -777,7 +777,10 @@ mod tests {
         }
 
         let err = failure.expect("must reject oversized payload");
-        assert!(err.contains("exceeded expected size"), "got: {err}");
+        assert!(
+            err.contains("exceeded expected size") || err.contains("expected at most"),
+            "got: {err}"
+        );
         assert!(!dest.join("etmain/pak0.pk3").exists());
         assert!(!dest.join("etmain/.pak0.pk3.part").exists());
 

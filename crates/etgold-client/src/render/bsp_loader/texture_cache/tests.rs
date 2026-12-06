@@ -296,6 +296,9 @@ fn disk_cache_roundtrip_serves_diffuse_and_pbr_byte_identically_without_source_r
         Rgba([v, v.saturating_sub(20), v.saturating_sub(40), 255])
     });
     write_png(&tex_path, &hd);
+    let orig_meta = std::fs::metadata(&tex_path).expect("source png metadata");
+    let orig_len = orig_meta.len() as usize;
+    let orig_mtime = orig_meta.modified().expect("source png mtime");
     let vfs = Arc::new(empty_vfs(&dir));
 
     let mut cold_images = Assets::<Image>::default();
@@ -354,8 +357,15 @@ fn disk_cache_roundtrip_serves_diffuse_and_pbr_byte_identically_without_source_r
         .expect("demoted image from disk cache");
     assert_eq!(tail_img.data, cold_images.get(&cold_d).unwrap().data);
 
-    // Remove the source PNG so any warm-cache miss cannot re-decode from VFS.
-    std::fs::remove_file(&tex_path).expect("remove source png");
+    // Overwrite the source PNG with invalid bytes while preserving length and mtime so the
+    // loose-file source fingerprint stays identical, yet any warm-cache miss cannot re-decode.
+    {
+        use std::io::Write as _;
+        let mut f = std::fs::File::create(&tex_path).expect("overwrite source png");
+        f.write_all(&vec![0xFFu8; orig_len])
+            .expect("write invalid png bytes");
+        f.set_modified(orig_mtime).expect("restore source mtime");
+    }
 
     let mut warm_images = Assets::<Image>::default();
     let mut warm = TextureCache::default();
