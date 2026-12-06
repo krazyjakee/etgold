@@ -9,10 +9,6 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use etgold_bsp::{EgwInstance, EgwManifest};
 
-use super::scatter_chunks::{
-    ScatterBatchAccum, ScatterBatchKey, finalize_scatter_batches, scatter_chunk_visibility_ranges,
-    scatter_lod1_spec,
-};
 use super::super::prefabs::{
     load_bsp_prefab_parts, read_glb_scene, scene_needs_embedded_alpha_images,
 };
@@ -20,6 +16,10 @@ use super::super::{
     EgwBspPrefabEntity, EgwHlodClusterEntity, EgwImpostorChunkEntity, EgwImpostorQuad,
     EgwInstanceEntity, EgwInstanceLodTable, EgwLodMeshPart, EgwWorldEntity, EgwWorldRenderState,
     PreparedEgwAssets, gpu_culling, impostor, instance_level_model_path, lod, probes, props, stock,
+};
+use super::scatter_chunks::{
+    ScatterBatchAccum, ScatterBatchKey, finalize_scatter_batches, scatter_chunk_visibility_ranges,
+    scatter_lod1_spec,
 };
 use crate::hardware_profile::HardwareTier;
 use crate::render::coords::et_to_bevy_pos;

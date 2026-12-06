@@ -11,8 +11,8 @@ use crate::i18n::tr;
 use crate::input::KeyBindTable;
 use crate::ui::CvarStore;
 use crate::ui::theme::{
-    egui_colors, et_button, et_cancel_button, et_close_x_button, et_ingame_frame, et_primary_button,
-    et_titlebar,
+    egui_colors, et_button, et_cancel_button, et_close_x_button, et_ingame_frame,
+    et_primary_button, et_titlebar,
 };
 
 pub(super) fn open_profile_manager_system(

@@ -475,9 +475,8 @@ pub fn spawn_map_pipeline_warmup_system(
         // AsyncComputeTaskPool during map commit on Classic / Low / <=4-thread CPUs; weather
         // particles still warm when active on the map.
         let combat_key = hanabi_combat_key(&hanabi);
-        let need_combat = !low_tier_or_few_cores
-            && !is_classic
-            && state.hanabi_combat_warmed != Some(combat_key);
+        let need_combat =
+            !low_tier_or_few_cores && !is_classic && state.hanabi_combat_warmed != Some(combat_key);
         let vfx_spawned = spawn_hanabi_warmup_proxies(
             &mut commands,
             &hanabi,

@@ -174,12 +174,7 @@ fn gather_4x4_block(src: &[u8], w: usize, h: usize, bx: usize, by: usize) -> [[u
         for dx in 0..4 {
             let x = (bx + dx).min(w - 1);
             let base = (row + x) * 4;
-            block[dy * 4 + dx] = [
-                src[base],
-                src[base + 1],
-                src[base + 2],
-                src[base + 3],
-            ];
+            block[dy * 4 + dx] = [src[base], src[base + 1], src[base + 2], src[base + 3]];
         }
     }
     block
@@ -370,12 +365,18 @@ mod tests {
         img.data = Some(vec![180u8; (64 + 16 + 4 + 1) * 4]);
 
         let bc1 = compress_rgba8_mip_image_bcn(img.clone(), false);
-        assert_eq!(bc1.texture_descriptor.format, TextureFormat::Bc1RgbaUnormSrgb);
+        assert_eq!(
+            bc1.texture_descriptor.format,
+            TextureFormat::Bc1RgbaUnormSrgb
+        );
         // (4 + 1 + 1 + 1) blocks * 8 bytes = 56 bytes
         assert_eq!(bc1.data.as_ref().unwrap().len(), 56);
 
         let bc3 = compress_rgba8_mip_image_bcn(img, true);
-        assert_eq!(bc3.texture_descriptor.format, TextureFormat::Bc3RgbaUnormSrgb);
+        assert_eq!(
+            bc3.texture_descriptor.format,
+            TextureFormat::Bc3RgbaUnormSrgb
+        );
         // (4 + 1 + 1 + 1) blocks * 16 bytes = 112 bytes
         assert_eq!(bc3.data.as_ref().unwrap().len(), 112);
     }

@@ -552,9 +552,7 @@ fn redact_rcon_command(command: &str) -> String {
             }
             let cmd = args.argv(0);
             let cmd_norm = cmd.trim_start_matches('/');
-            if is_set_command(cmd_norm)
-                && args.argc() >= 3
-                && is_sensitive_rcon_cvar(args.argv(1))
+            if is_set_command(cmd_norm) && args.argc() >= 3 && is_sensitive_rcon_cvar(args.argv(1))
             {
                 return format!("{cmd} {} [REDACTED]", args.argv(1));
             }

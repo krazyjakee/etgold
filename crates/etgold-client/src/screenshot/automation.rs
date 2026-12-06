@@ -319,9 +319,8 @@ pub fn current_peak_rss_mib() -> Option<f64> {
         };
         // SAFETY: `counters` is initialized with `cb == size_of::<ProcessMemoryCounters>()` and
         // remains valid for the synchronous Win32 call.
-        let ok = unsafe {
-            K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb)
-        };
+        let ok =
+            unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
         if ok != 0 && counters.peak_working_set_size > 0 {
             Some(counters.peak_working_set_size as f64 / (1024.0 * 1024.0))
         } else {
