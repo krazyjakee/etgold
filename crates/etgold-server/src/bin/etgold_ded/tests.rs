@@ -252,6 +252,29 @@ fn effective_sv_fps_tracks_classic_cvars_and_native_mode() {
 }
 
 #[test]
+fn default_sv_max_rate_is_unlimited_and_cli_or_console_override_is_enforced() {
+    let default_parsed = parse_cli_args(&s(&["+map", "ironvalley"])).expect("parse default args");
+    assert_eq!(
+        default_parsed.config.sv_max_rate,
+        etgold_server::DEFAULT_SV_MAX_RATE
+    );
+    assert_eq!(default_parsed.config.sv_max_rate, 0);
+
+    let capped_parsed = parse_cli_args(&s(&["+set", "sv_maxRate", "25000", "+map", "oasis"]))
+        .expect("parse capped sv_maxRate");
+    assert_eq!(capped_parsed.config.sv_max_rate, 25_000);
+
+    let dir = unique_temp_dir("sv-maxrate");
+    let mut server = bind_test_server(&dir);
+    assert_eq!(server.cvars().get_i32("sv_maxRate"), Some(0));
+
+    let _ = server.execute_console_command("set sv_maxRate 25000", Instant::now());
+    assert_eq!(server.cvars().get_i32("sv_maxRate"), Some(25_000));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn non_blocking_log_writer_flushes_on_clean_exit_and_drops_when_full() {
     use std::sync::Mutex;
 

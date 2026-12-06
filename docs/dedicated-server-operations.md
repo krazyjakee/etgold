@@ -81,7 +81,7 @@ Startup `+` commands execute in exact Quake command-buffer order before the tick
 | `sv_privateClients` | Reserved private slots | `0` |
 | `sv_privatePassword` | Password for reserved private slots | `""` |
 | `g_password` | Server join password (`""` = public) | `""` |
-| `sv_maxRate` | Max downstream bytes/sec per client (`0` = unlimited) | `25000` |
+| `sv_maxRate` | Max downstream bytes/sec per client (`0` = unlimited) | `0` |
 | `sv_quicDownload` | Serve ETGold clients' `.pk3` downloads over QUIC on the game port (`0`/`1`) | `1` |
 | `sv_dlRate` | `.pk3` download bandwidth in KB/s, shared by all QUIC downloads and separately by all UDP downloads (`0` = unlimited) | `10240` |
 | `sv_minPing` / `sv_maxPing` | Enforced/advertised client ping bounds in ms (`0` = disabled) | `0` |

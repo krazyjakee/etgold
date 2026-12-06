@@ -422,7 +422,6 @@ fn swarm_server_config(root: PathBuf, max_clients: usize) -> ServerConfig {
         max_clients,
         max_entities: etgold_net::NATIVE_MAX_GENTITIES,
         sv_max_clients_per_ip: 0,
-        sv_max_rate: 0,
         sv_pure: false,
         client_timeout: Duration::from_secs(600),
         zombie_timeout: Duration::from_secs(10),

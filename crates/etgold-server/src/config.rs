@@ -38,8 +38,13 @@ pub const DEFAULT_SV_TIMEOUT_SECS: u64 = 240;
 pub const DEFAULT_SV_ZOMBIETIME_SECS: u64 = 2;
 /// Default per-IP concurrent client cap (`sv_maxClientsPerIp`; `0` disables the cap).
 pub const DEFAULT_SV_MAX_CLIENTS_PER_IP: usize = 8;
-/// Default maximum per-client downstream rate (`sv_maxRate`, bytes/sec; `0` = unlimited).
-pub const DEFAULT_SV_MAX_RATE: u32 = 25_000;
+/// Default maximum per-client downstream rate (`sv_maxRate`, bytes/sec; `0` = unlimited,
+/// capped at [`crate::client::MAX_UNBOUNDED_CLIENT_RATE_BPS`]).
+///
+/// Matches Quake 3 / ET:Legacy (`sv_maxRate 0`) so modern broadband clients and 64–128 player
+/// Native `.egw` matches are not throttled at 25 KB/s out of the box. Operators on constrained
+/// uplinks can still set an explicit byte/sec cap (e.g. `25000`).
+pub const DEFAULT_SV_MAX_RATE: u32 = 0;
 /// Default server-wide UDP `.pk3` download bandwidth (`sv_dlRate`, KB/s; `0` = unlimited).
 ///
 /// ET:Legacy defaults to `100`. ETGold allows 10 MiB/s so a single downloader is only bounded by
@@ -682,5 +687,139 @@ mod tests {
         cfg.sv_fog_dist = -100.0;
         assert_eq!(cfg.effective_sv_min_view_dist(), None);
         assert_eq!(cfg.effective_sv_fog_dist(), None);
+    }
+
+    #[test]
+    fn default_sv_max_rate_allows_modern_clients_and_enforces_explicit_caps() {
+        use etgold_cvar::InfoString;
+
+        use crate::client::{
+            DEFAULT_CLIENT_RATE_BPS, MAX_UNBOUNDED_CLIENT_RATE_BPS, MIN_CLIENT_RATE_BPS,
+            parse_client_rate,
+        };
+
+        let cfg = ServerConfig::default();
+        assert_eq!(DEFAULT_SV_MAX_RATE, 0);
+        assert_eq!(cfg.sv_max_rate, DEFAULT_SV_MAX_RATE);
+
+        let clamped = |rate: Option<&str>, cap: u32| {
+            let mut info = InfoString::new();
+            if let Some(val) = rate {
+                info.set("rate", val).unwrap();
+            }
+            parse_client_rate(&info, cap)
+        };
+
+        // Under default `sv_maxRate 0`, clients receive their requested rate up to
+        // `MAX_UNBOUNDED_CLIENT_RATE_BPS` (90 KB/s) instead of being clamped to 25 KB/s.
+        assert_eq!(clamped(Some("45000"), cfg.sv_max_rate), 45_000);
+        assert_eq!(clamped(Some("90000"), cfg.sv_max_rate), 90_000);
+        assert_eq!(
+            clamped(Some("500000"), cfg.sv_max_rate),
+            MAX_UNBOUNDED_CLIENT_RATE_BPS
+        );
+        assert_eq!(clamped(Some("25000"), cfg.sv_max_rate), 25_000);
+        assert_eq!(clamped(None, cfg.sv_max_rate), DEFAULT_CLIENT_RATE_BPS);
+        assert_eq!(clamped(Some("10"), cfg.sv_max_rate), MIN_CLIENT_RATE_BPS);
+
+        // Explicit operator caps remain strictly enforced.
+        assert_eq!(clamped(Some("45000"), 25_000), 25_000);
+        assert_eq!(clamped(Some("90000"), 25_000), 25_000);
+        assert_eq!(clamped(Some("15000"), 25_000), 15_000);
+        assert_eq!(clamped(Some("45000"), 500), MIN_CLIENT_RATE_BPS);
+    }
+
+    #[test]
+    fn default_sv_max_rate_sustains_20hz_large_match_snapshots_without_throttling() {
+        use std::time::Instant;
+
+        use etgold_cvar::InfoString;
+
+        use crate::client::ServerClient;
+
+        // Simulate the exact 20 Hz (50 ms tick) Netchan fragment-pacing loop from
+        // `DedicatedServer::send_client_messages_with_entries` for a 64-bot / 128-player match:
+        // a 17 KB initial non-delta burst followed by 1 second of ~1.5 KB (~30 KB/s) delta snaps.
+        let simulate_stream = |client_rate: &str, sv_max_rate: u32| -> (u32, u64, u32) {
+            let t0 = Instant::now();
+            let mut userinfo = InfoString::new();
+            userinfo.set("name", "IronValleyPlayer").unwrap();
+            userinfo.set("rate", client_rate).unwrap();
+            let mut client = ServerClient::new_connected(
+                0,
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 27961),
+                27961,
+                0x1234_5678,
+                userinfo,
+                t0,
+            );
+            client.update_rate_from_userinfo(sv_max_rate);
+
+            let mut tx_buf = Vec::with_capacity(1400);
+            let initial_non_delta = vec![0xA5_u8; 17_000];
+            let delta_snap = vec![0x5A_u8; 1_500];
+
+            // Phase 1: initial 17 KB non-delta snapshot burst.
+            let mut now = t0;
+            client
+                .netchan
+                .transmit_into(&initial_non_delta, &mut tx_buf)
+                .unwrap();
+            client.advance_rate_budget(tx_buf.len(), now);
+            let mut burst_ms = 0_u64;
+            while client.has_unsent_fragments() {
+                burst_ms += 50;
+                now = t0 + Duration::from_millis(burst_ms);
+                let _ = client.poll_next_fragment_into(now, &mut tx_buf);
+                assert!(burst_ms <= 5_000, "initial burst stalled unexpectedly");
+            }
+
+            // Phase 2: steady-state 1.5 KB delta snapshots over 1 second (20 Hz = 50 ms/tick).
+            let phase2_start = now;
+            let mut completed_snaps = 0_u32;
+            for tick in 0..=20_u64 {
+                let tick_now = phase2_start + Duration::from_millis(tick * 50);
+                if client.has_unsent_fragments()
+                    && client.poll_next_fragment_into(tick_now, &mut tx_buf)
+                    && !client.has_unsent_fragments()
+                {
+                    completed_snaps += 1;
+                }
+                if !client.has_unsent_fragments() {
+                    let fragmented = client
+                        .netchan
+                        .transmit_into(&delta_snap, &mut tx_buf)
+                        .unwrap();
+                    client.advance_rate_budget(tx_buf.len(), tick_now);
+                    if !fragmented {
+                        completed_snaps += 1;
+                    }
+                }
+            }
+
+            (client.rate_bps, burst_ms, completed_snaps)
+        };
+
+        let default_cap = ServerConfig::default().sv_max_rate;
+
+        // Default `etgold-client` (`rate 45000`) and Fibre/LAN (`rate 90000`) under default server
+        // config finish the 17 KB non-delta burst under the 1000 ms Connection Interrupted
+        // threshold and sustain the full 20 Hz delta snapshot stream (~30 KB/s).
+        let (rate_45k, burst_45k, snaps_45k) = simulate_stream("45000", default_cap);
+        assert_eq!(rate_45k, 45_000);
+        assert_eq!(burst_45k, 650);
+        assert_eq!(snaps_45k, 20);
+
+        let (rate_90k, burst_90k, snaps_90k) = simulate_stream("90000", default_cap);
+        assert_eq!(rate_90k, 90_000);
+        assert_eq!(burst_90k, 650);
+        assert_eq!(snaps_90k, 20);
+
+        // Explicit operator cap (`sv_maxRate 25000`) is still enforced even if the client asks for
+        // `45000`, pacing fragments past the 50 ms tick boundary (1308 B / 25 KB/s = 52 ms).
+        let (rate_capped, burst_capped, snaps_capped) = simulate_stream("45000", 25_000);
+        assert_eq!(rate_capped, 25_000);
+        assert_eq!(burst_capped, 1_300);
+        assert_eq!(snaps_capped, 10);
     }
 }
