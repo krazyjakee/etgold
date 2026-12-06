@@ -45,6 +45,10 @@ pub const ET_MENU_SMALL_FONT_DAT: &str = "fonts/courbd_21.dat";
 #[must_use]
 pub fn et_egui_font_definitions() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
+    // Drop unused built-in text fonts so Frame-1 egui font parsing & glyph atlas upload only
+    // processes our bundled Noto Sans/Mono faces (plus emoji/symbol fallbacks).
+    fonts.font_data.remove("Ubuntu-Light");
+    fonts.font_data.remove("Hack");
     fonts.font_data.insert(
         EGUI_SANS.to_owned(),
         std::sync::Arc::new(egui::FontData::from_static(BUNDLED_SANS_BOLD)),
@@ -58,7 +62,9 @@ pub fn et_egui_font_definitions() -> egui::FontDefinitions {
         .families
         .entry(egui::FontFamily::Proportional)
         .or_default();
-    proportional.retain(|name| name != EGUI_SANS && name != EGUI_MONO);
+    proportional.retain(|name| {
+        name != EGUI_SANS && name != EGUI_MONO && name != "Ubuntu-Light" && name != "Hack"
+    });
     // Mono second: it carries the shapes / arrows (`■ ● ▲ ▼ ←`) Noto Sans lacks.
     proportional.insert(0, EGUI_MONO.to_owned());
     proportional.insert(0, EGUI_SANS.to_owned());
@@ -67,7 +73,9 @@ pub fn et_egui_font_definitions() -> egui::FontDefinitions {
         .families
         .entry(egui::FontFamily::Monospace)
         .or_default();
-    monospace.retain(|name| name != EGUI_SANS && name != EGUI_MONO);
+    monospace.retain(|name| {
+        name != EGUI_SANS && name != EGUI_MONO && name != "Ubuntu-Light" && name != "Hack"
+    });
     monospace.insert(0, EGUI_SANS.to_owned());
     monospace.insert(0, EGUI_MONO.to_owned());
     fonts

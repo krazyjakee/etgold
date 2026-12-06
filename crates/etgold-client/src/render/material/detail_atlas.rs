@@ -19,6 +19,10 @@ use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::tasks::{AsyncComputeTaskPool, Task};
+
+use crate::render::bsp_loader::{LoadedMapAssets, MapLoadState};
+use crate::render::presets::{RenderSettings, VisualPreset};
 
 use super::extension::{
     Q3_SURF_CLOTH, Q3_SURF_DIRT, Q3_SURF_FOLIAGE, Q3_SURF_METAL, Q3_SURF_NEUTRAL, Q3_SURF_SNOW,
@@ -433,15 +437,95 @@ pub fn build_q3_detail_atlas_image() -> Image {
     image
 }
 
-/// Registers the shared close-up detail atlas under [`Q3_DETAIL_ATLAS_TEXTURE_HANDLE`] so every
-/// [`super::Q3EnhancedMaterial`] samples the same zero-mean tiled detail normals and grain.
-pub fn register_q3_detail_atlas_texture(app: &mut App) {
-    if let Some(mut images) = app.world_mut().get_resource_mut::<Assets<Image>>() {
+/// Tracks lazy background generation of the `1024×512` close-up detail atlas so startup never
+/// blocks `Plugin::build()` on 4M+ procedural Worley/noise evaluations, and Classic/Low SDR
+/// sessions never pay for it at all.
+#[derive(Resource, Default)]
+struct Q3DetailAtlasState {
+    ready: bool,
+    task: Option<Task<Image>>,
+}
+
+/// Builds a tiny 1×1 neutral (`[128, 128, 128, 128]`) placeholder for
+/// [`Q3_DETAIL_ATLAS_TEXTURE_HANDLE`] registered instantaneously during startup.
+fn build_q3_detail_atlas_placeholder() -> Image {
+    let mut image = Image::new_fill(
+        Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        &[128, 128, 128, 128],
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        label: Some("q3_detail_atlas_placeholder_sampler".into()),
+        address_mode_u: ImageAddressMode::ClampToEdge,
+        address_mode_v: ImageAddressMode::ClampToEdge,
+        address_mode_w: ImageAddressMode::ClampToEdge,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        ..Default::default()
+    });
+    image
+}
+
+/// Lazily synthesizes the full `1024×512` detail atlas on [`AsyncComputeTaskPool`] once an
+/// `ET Gold` map starts loading (never running on Main Menu or Classic/Low SDR).
+fn sync_q3_detail_atlas_system(
+    mut state: ResMut<Q3DetailAtlasState>,
+    settings: Option<Res<RenderSettings>>,
+    map_load: Option<Res<MapLoadState>>,
+    loaded_map: Option<Res<LoadedMapAssets>>,
+    mut images: Option<ResMut<Assets<Image>>>,
+) {
+    if state.ready {
+        return;
+    }
+    if let Some(task) = state.task.as_mut() {
+        let Some(atlas) = bevy::tasks::futures::check_ready(task) else {
+            return;
+        };
+        state.task = None;
+        state.ready = true;
+        if let Some(images) = images.as_deref_mut() {
+            let _ = images.insert(&Q3_DETAIL_ATLAS_TEXTURE_HANDLE, atlas);
+        }
+        return;
+    }
+    let needs_atlas = settings
+        .as_deref()
+        .is_some_and(|s| s.preset == VisualPreset::EtGold)
+        && (map_load.as_deref().is_some_and(MapLoadState::is_loading)
+            || loaded_map.as_deref().is_some_and(|m| m.bsp.is_some()));
+    if !needs_atlas {
+        return;
+    }
+    if let Some(pool) = AsyncComputeTaskPool::try_get() {
+        state.task = Some(pool.spawn(async { build_q3_detail_atlas_image() }));
+    } else if let Some(images) = images.as_deref_mut() {
         let _ = images.insert(
             &Q3_DETAIL_ATLAS_TEXTURE_HANDLE,
             build_q3_detail_atlas_image(),
         );
+        state.ready = true;
     }
+}
+
+/// Registers the shared close-up detail atlas placeholder under [`Q3_DETAIL_ATLAS_TEXTURE_HANDLE`]
+/// and wires lazy async synthesis so `Plugin::build()` stays instantaneous.
+pub fn register_q3_detail_atlas_texture(app: &mut App) {
+    if let Some(mut images) = app.world_mut().get_resource_mut::<Assets<Image>>() {
+        let _ = images.insert(
+            &Q3_DETAIL_ATLAS_TEXTURE_HANDLE,
+            build_q3_detail_atlas_placeholder(),
+        );
+    }
+    app.init_resource::<Q3DetailAtlasState>()
+        .add_systems(Update, sync_q3_detail_atlas_system);
 }
 
 #[cfg(test)]

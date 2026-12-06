@@ -641,14 +641,18 @@ pub fn animate_characters_system(
     }
     scratch.pose_jobs = pose_jobs;
 
-    if let Some(atlas) = bone_atlas.as_deref_mut() {
-        if atlas.active_slot_count() > 0 {
-            atlas.reclaim_dead_slots(|root| rigs.contains(root));
-        }
-        if let Some(images) = images.as_deref_mut() {
-            atlas.flush_to_image(images);
-        }
+    // Reclaim dead GPU bone-palette slots periodically (every 30 frames) instead of allocating a
+    // scratch Vec every frame; actual 1.64 MB image upload is coalesced once per frame inside
+    // `sync_mdm_skinned_lightgrid_system` (which runs right after in `PostUpdate`), eliminating
+    // duplicate 1.64 MB copies and `Assets<Image>` mutation churn.
+    let should_reclaim = scratch.frame_counter.is_multiple_of(30);
+    if should_reclaim
+        && bone_atlas.as_deref().is_some_and(|a| a.active_slot_count() > 0)
+        && let Some(atlas) = bone_atlas.as_deref_mut()
+    {
+        atlas.reclaim_dead_slots(|root| rigs.contains(root));
     }
+    let _ = &images;
 
     if !scratch.impostor_entities.is_empty() {
         scratch

@@ -117,11 +117,16 @@ impl EgwGrassState {
 /// Whether `.egw` chunked ground grass is enabled for `tier` and `ETGOLD_EGW_GRASS`.
 #[must_use]
 pub fn grass_enabled(tier: Option<HardwareTier>, env_value: Option<&str>) -> bool {
-    let disabled = env_value.is_some_and(|v| {
-        let v = v.trim();
-        v == "0" || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("off")
-    });
-    !disabled && tier != Some(HardwareTier::Software)
+    if let Some(raw) = env_value {
+        let v = raw.trim();
+        if v == "0" || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("off") {
+            return false;
+        }
+        if v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on") {
+            return tier != Some(HardwareTier::Software);
+        }
+    }
+    !matches!(tier, Some(HardwareTier::Software | HardwareTier::Low))
 }
 
 #[must_use]

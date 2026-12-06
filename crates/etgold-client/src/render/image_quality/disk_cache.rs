@@ -27,10 +27,15 @@ use super::*;
 pub const TEXTURE_CACHE_SUBDIR: &str = "cache/textures";
 /// Binary magic header of versioned `.etx` processed-texture cache files.
 pub const TEXTURE_CACHE_MAGIC: [u8; 8] = *b"ETGTX001";
-/// Binary format & processing version (bump whenever mip/PBR generation changes).
-pub const TEXTURE_CACHE_FORMAT_VERSION: u32 = 1;
+/// Binary format & processing version (bump whenever mip/PBR generation or integrity tag changes).
+/// v2 switches the payload integrity tag from full-body SHA-256 to `crc32fast` (20–50× faster on
+/// CPUs without SHA-NI) and stores GPU BCn-compressed mips by default.
+pub const TEXTURE_CACHE_FORMAT_VERSION: u32 = 2;
 /// Hard byte cap (32 MiB) when reading or writing any `.etx` cache file on disk.
 pub const MAX_TEXTURE_CACHE_FILE_BYTES: usize = 32 * 1024 * 1024;
+/// Hard total on-disk cache budget (768 MiB) enforced via asynchronous LRU pruning so
+/// `<fs_homepath>/cache/textures/` never grows unbounded across maps and presets.
+pub const MAX_TEXTURE_CACHE_TOTAL_BYTES: u64 = 768 * 1024 * 1024;
 
 const TEXTURE_CACHE_HEADER_BYTES: usize = 64;
 const TEXTURE_CACHE_CHECKSUM_BYTES: usize = 8;
@@ -339,6 +344,15 @@ impl CachedTextureEntry {
     }
 }
 
+fn fast_integrity_tag(body: &[u8]) -> [u8; TEXTURE_CACHE_CHECKSUM_BYTES] {
+    let crc = crc32fast::hash(body);
+    let inv = !crc;
+    let mut tag = [0u8; TEXTURE_CACHE_CHECKSUM_BYTES];
+    tag[0..4].copy_from_slice(&crc.to_le_bytes());
+    tag[4..8].copy_from_slice(&inv.to_le_bytes());
+    tag
+}
+
 #[allow(clippy::too_many_arguments)]
 fn encode_cached_texture_slice(
     key_digest: [u8; 16],
@@ -384,8 +398,8 @@ fn encode_cached_texture_slice(
     buf.extend_from_slice(&payload_len_u32.to_le_bytes());
     debug_assert_eq!(buf.len(), TEXTURE_CACHE_HEADER_BYTES);
     buf.extend_from_slice(data);
-    let digest = Sha256::digest(&buf);
-    buf.extend_from_slice(&digest[..TEXTURE_CACHE_CHECKSUM_BYTES]);
+    let tag = fast_integrity_tag(&buf);
+    buf.extend_from_slice(&tag);
     Some(buf)
 }
 
@@ -425,8 +439,8 @@ pub fn decode_cached_texture(
         return None;
     }
     let (body, trailing_sum) = bytes.split_at(bytes.len() - TEXTURE_CACHE_CHECKSUM_BYTES);
-    let digest = Sha256::digest(body);
-    if trailing_sum != &digest[..TEXTURE_CACHE_CHECKSUM_BYTES] {
+    let expected_tag = fast_integrity_tag(body);
+    if trailing_sum != expected_tag {
         return None;
     }
     if body.get(0..8)? != TEXTURE_CACHE_MAGIC {
@@ -566,6 +580,97 @@ pub fn save_cached_texture_slice(
         return Err(err);
     }
     Ok(path)
+}
+
+/// Prunes `<cache_dir>/*/*.etx` oldest-mtime-first until total disk usage is at or below
+/// `max_bytes` (also removing any stray `.etx.tmp.*` files). Returns `(removed_files,
+/// freed_bytes)`. Never panics on I/O errors.
+pub fn prune_texture_cache_to_budget(cache_dir: &Path, max_bytes: u64) -> (usize, u64) {
+    let Ok(shards) = std::fs::read_dir(cache_dir) else {
+        return (0, 0);
+    };
+    let mut entries: Vec<(PathBuf, u64, u64)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+
+    for shard in shards.flatten() {
+        let shard_path = shard.path();
+        let Ok(files) = std::fs::read_dir(&shard_path) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let path = file.path();
+            let Ok(meta) = file.metadata() else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let name = file.file_name();
+            let name_str = name.to_string_lossy();
+            if name_str.contains(".etx.tmp.") {
+                let _ = std::fs::remove_file(&path);
+                continue;
+            }
+            let len = meta.len();
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs());
+            total_bytes = total_bytes.saturating_add(len);
+            entries.push((path, len, mtime));
+        }
+    }
+
+    if total_bytes <= max_bytes {
+        return (0, 0);
+    }
+    // Evict oldest-modified entries first until we drop below 85% of budget (hysteresis prevents
+    // repeated directory walks on every map load).
+    let target_bytes = (max_bytes / 100).saturating_mul(85);
+    entries.sort_by_key(|(_, _, mtime)| *mtime);
+
+    let mut removed = 0usize;
+    let mut freed = 0u64;
+    for (path, len, _) in entries {
+        if total_bytes <= target_bytes {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total_bytes = total_bytes.saturating_sub(len);
+            freed = freed.saturating_add(len);
+            removed += 1;
+        }
+    }
+    (removed, freed)
+}
+
+/// Spawns a single debounced background thread to prune `cache_dir` down to
+/// [`MAX_TEXTURE_CACHE_TOTAL_BYTES`] without blocking map loading or rendering.
+pub fn schedule_texture_cache_prune(cache_dir: PathBuf) {
+    static PRUNE_IN_FLIGHT: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    if PRUNE_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("etgold-texcache-prune".to_owned())
+        .spawn(move || {
+            let (removed, freed) =
+                prune_texture_cache_to_budget(&cache_dir, MAX_TEXTURE_CACHE_TOTAL_BYTES);
+            if removed > 0 {
+                tracing::info!(
+                    removed_files = removed,
+                    freed_mib = format_args!("{:.1}", freed as f64 / (1024.0 * 1024.0)),
+                    budget_mib = MAX_TEXTURE_CACHE_TOTAL_BYTES / (1024 * 1024),
+                    "Pruned texture disk cache to budget"
+                );
+            }
+            PRUNE_IN_FLIGHT.store(false, Ordering::Release);
+        });
 }
 
 /// Atomically writes a processed texture mip chain to `cache_dir` using a unique temp file +

@@ -26,6 +26,7 @@ pub fn prewarm_stock_models_on_startup_system(
     vfs_res: Option<Res<MapVfsResource>>,
     map_load: Res<MapLoadState>,
     loaded_map: Res<LoadedMapAssets>,
+    hw_profile: Option<Res<crate::hardware_profile::HardwareProfileState>>,
     mut state: ResMut<StartupModelPrewarmState>,
     mut characters: Option<ResMut<CharacterCache>>,
     mut weapons: Option<ResMut<WeaponAssetCache>>,
@@ -45,6 +46,17 @@ pub fn prewarm_stock_models_on_startup_system(
         return;
     }
     if map_load.is_loading() || loaded_map.bsp.is_some() {
+        return;
+    }
+    // Skip eager front-end parsing of all 30 stock characters and 63 weapons on Low/Software
+    // tiers or <=4-thread CPUs so menu startup doesn't contend with disk & shader warmup.
+    if hw_profile.as_deref().is_some_and(|hp| {
+        matches!(
+            hp.recommendation.tier,
+            crate::hardware_profile::HardwareTier::Low
+                | crate::hardware_profile::HardwareTier::Software
+        ) || hp.snapshot.host.cpu_threads <= 4
+    }) {
         return;
     }
     let Some(vfs_res) = vfs_res.as_deref() else {

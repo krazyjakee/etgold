@@ -35,10 +35,13 @@ use crate::vfx::{VfxQuality, vfx_quality_from_particle_cvar};
 use classify::classify_hardware;
 pub use classify::{HardwareRecommendation, HardwareTier};
 pub use compat::{
-    GpuAdapterCandidate, GpuCompatibilityDecision, GpuIncompatibilityReason, PRIMARY_GPU_BACKENDS,
-    UNSUPPORTED_GPU_DIALOG_TEXT, UNSUPPORTED_GPU_DIALOG_TITLE, enforce_startup_gpu_compatibility,
-    evaluate_gpu_compatibility, is_primary_backend_label, primary_wgpu_settings,
-    probe_startup_gpu_compatibility, resolve_primary_backends,
+    ALLOW_SOFTWARE_GPU_ENV, GpuAdapterCandidate, GpuCompatibilityDecision,
+    GpuIncompatibilityReason, PRIMARY_GPU_BACKENDS, UNSUPPORTED_GPU_DIALOG_TEXT,
+    UNSUPPORTED_GPU_DIALOG_TITLE, allow_software_gpu_from_env,
+    enforce_and_take_startup_render_resources, enforce_startup_gpu_compatibility,
+    evaluate_gpu_compatibility, evaluate_gpu_compatibility_with_policy, is_primary_backend_label,
+    primary_wgpu_settings, probe_startup_gpu_compatibility,
+    probe_startup_gpu_compatibility_with_resources, resolve_primary_backends,
 };
 use snapshot::{
     DisplaySnapshot, GpuAdapterSnapshot, GpuDeviceLimits, GpuDeviceType, HardwareSnapshot,
@@ -73,6 +76,9 @@ pub const MANAGED_GRAPHICS_CVARS: &[&str] = &[
     "r_expLightmapAo",
     "r_expHybridSun",
     "r_expAerialPerspective",
+    "r_expNightLighting",
+    "r_ext_max_anisotropy",
+    "r_picmip",
     "r_textureStreaming",
     "r_textureVramBudgetMb",
 ];
@@ -105,6 +111,12 @@ pub fn apply_recommendation_to_cvars(rec: &HardwareRecommendation, cvars: &mut C
         "r_textureVramBudgetMb",
         &rec.texture_vram_budget_mb.to_string(),
     );
+    set_or_archive(
+        cvars,
+        "r_ext_max_anisotropy",
+        &rec.recommended_max_anisotropy().to_string(),
+    );
+    set_or_archive(cvars, "r_picmip", &rec.recommended_picmip().to_string());
     rec.graduated.write_to_cvars(cvars);
 
     let scale = rec.clamped_render_scale();
@@ -228,11 +240,15 @@ pub fn latest_version_summary() -> Option<HardwareVersionSummary> {
     LATEST_SUMMARY.lock().ok().and_then(|slot| slot.clone())
 }
 
-/// Startup CLI policy telling [`HardwareProfilePlugin`] whether `--preset` was passed explicitly.
-#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Startup CLI policy telling [`HardwareProfilePlugin`] whether `--preset` or
+/// `--hardware-tier` was passed explicitly.
+#[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
 pub struct HardwareAutoConfigPolicy {
     /// `true` when the user explicitly passed `--preset <value>` on the command line.
     pub explicit_preset_override: bool,
+    /// Optional `--hardware-tier <high|mid|low|low-classic|software>` override for reproducible
+    /// cross-tier benchmarking and testing without mutating `etconfig.cfg`.
+    pub cli_tier_override: Option<String>,
 }
 
 /// Shared one-shot channel delivering the [`GpuAdapterSnapshot`] from `RenderApp` (`RenderStartup`)
@@ -258,6 +274,12 @@ impl HardwareProfileState {
     #[must_use]
     pub fn is_metal_backend(&self) -> bool {
         self.snapshot.gpu.backend.eq_ignore_ascii_case("metal")
+    }
+
+    /// Returns `true` when the probed primary GPU adapter is an integrated GPU.
+    #[must_use]
+    pub const fn is_integrated_gpu(&self) -> bool {
+        matches!(self.snapshot.gpu.device_type, GpuDeviceType::IntegratedGpu)
     }
 }
 
@@ -379,10 +401,12 @@ fn current_display_snapshot(
 /// [`HardwareProfileState`], only mutating when the snapshot actually changes.
 pub fn sync_hardware_profile_system(
     slot: Option<Res<HardwareProbeSlot>>,
+    policy: Option<Res<HardwareAutoConfigPolicy>>,
     mut state: ResMut<HardwareProfileState>,
     windows: Query<&Window, With<PrimaryWindow>>,
     monitors: Query<(&Monitor, Has<PrimaryMonitor>)>,
     mut gpu_applied: Local<bool>,
+    mut override_applied: Local<bool>,
 ) {
     let mut changed = false;
     if !*gpu_applied && let Some(gpu) = slot.as_deref().and_then(|s| s.0.get()) {
@@ -399,8 +423,18 @@ pub fn sync_hardware_profile_system(
         changed = true;
     }
 
+    let cli_override = policy
+        .as_deref()
+        .and_then(|p| p.cli_tier_override.as_deref());
+    if cli_override.is_some() && !*override_applied {
+        *override_applied = true;
+        changed = true;
+    }
+
     if changed {
-        state.recommendation = classify_hardware(&state.snapshot);
+        state.recommendation = cli_override
+            .and_then(|mode| HardwareRecommendation::for_cli_override(mode, &state.snapshot.display))
+            .unwrap_or_else(|| classify_hardware(&state.snapshot));
         if state.snapshot.gpu.probed {
             set_latest_version_summary(Some(HardwareVersionSummary {
                 adapter: state.snapshot.gpu.adapter_summary(),
@@ -438,6 +472,35 @@ pub fn apply_first_run_auto_config_system(
     };
 
     state.auto_config_evaluated = true;
+
+    if let Some(mode) = policy
+        .as_deref()
+        .and_then(|p| p.cli_tier_override.as_deref())
+    {
+        if let Some(rec) = HardwareRecommendation::for_cli_override(mode, &state.snapshot.display) {
+            state.recommendation = rec.clone();
+            apply_recommendation_to_cvars(&rec, &mut cvars.0);
+            if let Some(settings) = render_settings.as_deref_mut() {
+                apply_recommendation_to_render_settings(&rec, settings);
+            }
+            if let Some(vfx) = vfx_quality.as_deref_mut() {
+                *vfx = vfx_quality_from_particle_cvar(rec.particle_quality);
+            }
+            crate::vfx::gore::apply_gore_preset(
+                &mut cvars.0,
+                rec.graphics_preset() == GraphicsPreset::Classic,
+            );
+            state.applied_on_first_run = true;
+            info!(
+                cli_tier = mode,
+                tier = rec.tier.label(),
+                preset = rec.graphics_preset().label(),
+                render_scale = rec.render_scale,
+                "Applied CLI --hardware-tier recommendation"
+            );
+            return;
+        }
+    }
 
     let inputs = AutoConfigInputs {
         auto_config_version: cvars.0.get_i32(AUTO_CONFIG_VERSION_CVAR).unwrap_or(0),

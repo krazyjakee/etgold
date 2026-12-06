@@ -23,21 +23,21 @@ use crate::audio::reverb::{reverb_send, spawn_reverb_bus};
 /// Threshold below which linear gain is treated as digital silence.
 const SILENCE_EPSILON: f32 = 1e-6;
 
-/// Minimum pre-allocated voices for [`EffectsSpatialPool`].
-pub const EFFECTS_SPATIAL_POOL_MIN_VOICES: usize = 8;
+    /// Minimum pre-allocated voices for [`EffectsSpatialPool`].
+pub const EFFECTS_SPATIAL_POOL_MIN_VOICES: usize = 2;
 
 /// Maximum simultaneous voices for [`EffectsSpatialPool`] (one-shot and entity combat SFX).
 pub const EFFECTS_SPATIAL_POOL_MAX_VOICES: usize = 64;
 
 /// Minimum pre-allocated voices for [`VehicleSpatialPool`].
-pub const VEHICLE_SPATIAL_POOL_MIN_VOICES: usize = 8;
+pub const VEHICLE_SPATIAL_POOL_MIN_VOICES: usize = 1;
 
 /// Maximum simultaneous voices for [`VehicleSpatialPool`] (engine / turret / track loops plus
 /// start, stop, rev and suspension one-shots of every vehicle within earshot).
 pub const VEHICLE_SPATIAL_POOL_MAX_VOICES: usize = 32;
 
 /// Minimum pre-allocated voices for [`DistantSpatialPool`].
-pub const DISTANT_SPATIAL_POOL_MIN_VOICES: usize = 4;
+pub const DISTANT_SPATIAL_POOL_MIN_VOICES: usize = 1;
 
 /// Maximum simultaneous voices for [`DistantSpatialPool`] (far gunfire, explosions and far
 /// engine loops of native servers).
@@ -296,7 +296,7 @@ pub fn setup_audio_buses(mut commands: Commands, volumes: Res<AudioBusVolumes>) 
     commands
         .spawn((
             SamplerPool(EffectsBusPool),
-            PoolSize(4..=32),
+            PoolSize(2..=32),
             sample_effects![VolumeNode::default(), reverb_send()],
         ))
         .connect(EffectsBusNode);
@@ -336,7 +336,7 @@ pub fn setup_audio_buses(mut commands: Commands, volumes: Res<AudioBusVolumes>) 
     commands
         .spawn((
             SamplerPool(AmbientSpatialPool),
-            PoolSize(4..=32),
+            PoolSize(1..=32),
             sample_effects![reverb_send(), SpatialBasicNode::default()],
         ))
         .connect(EffectsBusNode);
@@ -348,7 +348,7 @@ pub fn setup_audio_buses(mut commands: Commands, volumes: Res<AudioBusVolumes>) 
     commands
         .spawn((
             SamplerPool(VoiceBusPool),
-            PoolSize(4..=32),
+            PoolSize(1..=32),
             sample_effects![VolumeNode::default(), reverb_send()],
         ))
         .connect(VoiceBusNode);
@@ -356,7 +356,7 @@ pub fn setup_audio_buses(mut commands: Commands, volumes: Res<AudioBusVolumes>) 
     commands
         .spawn((
             SamplerPool(VoiceSpatialPool),
-            PoolSize(4..=16),
+            PoolSize(1..=16),
             sample_effects![
                 reverb_send(),
                 SpatialBasicNode::default(),

@@ -1,5 +1,6 @@
 //! Main + Render schedule phase timings for `com_speeds` hitch logs and `--benchmark-frames`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bevy::platform::time::Instant;
@@ -64,8 +65,27 @@ struct RenderPhaseMarks {
 }
 
 /// Marks shared between the main world and the `RenderApp` sub-app.
-#[derive(Resource, Debug, Clone, Default)]
-struct RenderPhaseShared(Arc<Mutex<RenderPhaseMarks>>);
+#[derive(Resource, Debug, Clone)]
+struct RenderPhaseShared {
+    marks: Arc<Mutex<RenderPhaseMarks>>,
+    enabled: Arc<AtomicBool>,
+}
+
+impl Default for RenderPhaseShared {
+    fn default() -> Self {
+        Self {
+            marks: Arc::new(Mutex::new(RenderPhaseMarks::default())),
+            enabled: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+impl RenderPhaseShared {
+    #[inline]
+    fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+}
 
 /// Aggregated mean/max phase timings over a telemetry window.
 #[derive(Debug, Clone, Copy, Default)]
@@ -202,6 +222,20 @@ pub struct FramePhaseTelemetry {
 }
 
 impl FramePhaseTelemetry {
+    /// Enables or disables per-frame phase timing marks across Main and Render worlds.
+    /// Disabled by default in normal play so normal gameplay pays zero `Instant::now()` / `Mutex`
+    /// overhead; enabled automatically for `--benchmark-frames` and `com_speeds != 0`.
+    pub fn set_enabled(&self, enabled: bool) {
+        self.render_shared.enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Returns `true` when phase timing capture is currently active.
+    #[inline]
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        self.render_shared.is_enabled()
+    }
+
     /// Resets the running averages/peaks (called when benchmark warmup completes).
     pub fn reset_window(&mut self) {
         self.window = FramePhaseSummary::default();
@@ -215,7 +249,10 @@ impl FramePhaseTelemetry {
 
     /// Closes the main-world frame at `now` (`Last`) and folds in the latest render frame.
     pub(super) fn finish_main_frame(&mut self, now: Instant) {
-        let r = lock(&self.render_shared.0).last;
+        if !self.is_enabled() {
+            return;
+        }
+        let r = lock(&self.render_shared.marks).last;
         self.last_render = r;
         let Some(first) = self.first_at else {
             self.prev_last_at = Some(now);
@@ -329,11 +366,17 @@ fn mark(
     slot: fn(&mut RenderPhaseMarks) -> &mut Option<Instant>,
 ) -> impl FnMut(Res<RenderPhaseShared>) {
     move |shared: Res<RenderPhaseShared>| {
-        *slot(&mut lock(&shared.0)) = Some(Instant::now());
+        if !shared.is_enabled() {
+            return;
+        }
+        *slot(&mut lock(&shared.marks)) = Some(Instant::now());
     }
 }
 
 fn phase_mark_first_system(mut telemetry: ResMut<FramePhaseTelemetry>) {
+    if !telemetry.is_enabled() {
+        return;
+    }
     telemetry.first_at = Some(Instant::now());
     telemetry.update_at = None;
     telemetry.post_update_at = None;
@@ -342,27 +385,38 @@ fn phase_mark_first_system(mut telemetry: ResMut<FramePhaseTelemetry>) {
 }
 
 fn phase_mark_update_start_system(mut telemetry: ResMut<FramePhaseTelemetry>) {
-    if telemetry.update_at.is_none() {
-        telemetry.update_at = Some(Instant::now());
+    if !telemetry.is_enabled() || telemetry.update_at.is_some() {
+        return;
     }
+    telemetry.update_at = Some(Instant::now());
 }
 
 fn phase_mark_post_update_start_system(mut telemetry: ResMut<FramePhaseTelemetry>) {
-    if telemetry.post_update_at.is_none() {
-        telemetry.post_update_at = Some(Instant::now());
+    if !telemetry.is_enabled() || telemetry.post_update_at.is_some() {
+        return;
     }
+    telemetry.post_update_at = Some(Instant::now());
 }
 
 fn phase_mark_post_xform_system(mut telemetry: ResMut<FramePhaseTelemetry>) {
+    if !telemetry.is_enabled() {
+        return;
+    }
     telemetry.post_xform_at = Some(Instant::now());
 }
 
 fn phase_mark_post_vis_system(mut telemetry: ResMut<FramePhaseTelemetry>) {
+    if !telemetry.is_enabled() {
+        return;
+    }
     telemetry.post_vis_at = Some(Instant::now());
 }
 
 fn render_phase_mark_start(shared: Res<RenderPhaseShared>) {
-    let mut m = lock(&shared.0);
+    if !shared.is_enabled() {
+        return;
+    }
+    let mut m = lock(&shared.marks);
     m.t_start = Some(Instant::now());
     m.c3d_prepass_ms = 0.0;
     m.c3d_main_ms = 0.0;
@@ -370,8 +424,11 @@ fn render_phase_mark_start(shared: Res<RenderPhaseShared>) {
 }
 
 fn c3d_mark_main(shared: Res<RenderPhaseShared>) {
+    if !shared.is_enabled() {
+        return;
+    }
     let now = Instant::now();
-    let mut m = lock(&shared.0);
+    let mut m = lock(&shared.marks);
     if let Some(t0) = m.c3d_t0.take() {
         m.c3d_prepass_ms += ms_between(t0, now);
     }
@@ -379,8 +436,11 @@ fn c3d_mark_main(shared: Res<RenderPhaseShared>) {
 }
 
 fn c3d_mark_post(shared: Res<RenderPhaseShared>) {
+    if !shared.is_enabled() {
+        return;
+    }
     let now = Instant::now();
-    let mut m = lock(&shared.0);
+    let mut m = lock(&shared.marks);
     if let Some(t1) = m.c3d_t1.take() {
         m.c3d_main_ms += ms_between(t1, now);
     }
@@ -388,16 +448,22 @@ fn c3d_mark_post(shared: Res<RenderPhaseShared>) {
 }
 
 fn c3d_mark_end(shared: Res<RenderPhaseShared>) {
+    if !shared.is_enabled() {
+        return;
+    }
     let now = Instant::now();
-    let mut m = lock(&shared.0);
+    let mut m = lock(&shared.marks);
     if let Some(t2) = m.c3d_t2.take() {
         m.c3d_post_ms += ms_between(t2, now);
     }
 }
 
 fn render_phase_mark_end(shared: Res<RenderPhaseShared>) {
+    if !shared.is_enabled() {
+        return;
+    }
     let now = Instant::now();
-    let mut m = lock(&shared.0);
+    let mut m = lock(&shared.marks);
     let Some(t0) = m.t_start.take() else {
         return;
     };

@@ -11,17 +11,16 @@
 
 use std::collections::HashMap;
 
-use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 use etgold_bsp::{EgwManifest, EgwProbeCell, EgwProbeGrid, EgwSunLight};
 
 use super::spawn::sanitize_linear_rgb;
 use crate::render::coords::{bevy_to_et_pos, et_to_bevy_normal};
-use crate::render::lighting::{LightgridLit, LightgridTemplate, quantize_lightgrid_color};
-use crate::render::material::{
-    LightgridVariantKey, ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations,
+use crate::render::lighting::{
+    LightgridLit, LightgridMaterialAssets, LightgridTargetData, LightgridTemplate,
+    quantize_lightgrid_color,
 };
-use crate::render::models::ModelMaterial;
+use crate::render::material::LightgridVariantKey;
 use crate::render::presets::RenderSettings;
 
 /// Minimum fraction of outdoor sky ambient retained inside fully enclosed (`sky_visibility = 0`)
@@ -413,14 +412,6 @@ pub fn update_egw_camera_interior_probe_system(
     }
 }
 
-/// Mesh material handles and optional per-instance [`MeshTag`] of a probe-lit entity.
-type ProbeTargetData = (
-    Option<&'static LightgridTemplate>,
-    Option<&'static mut MeshMaterial3d<StandardMaterial>>,
-    Option<&'static mut MeshMaterial3d<Q3EnhancedMaterial>>,
-    Option<&'static mut MeshTag>,
-);
-
 /// All dynamic (`LightgridLit`) and sheltered static (`EgwProbeLit`) probe-lit roots.
 type ProbeAllRootsQuery<'w, 's> =
     Query<'w, 's, (Entity, &'static GlobalTransform), Or<(With<LightgridLit>, With<EgwProbeLit>)>>;
@@ -440,70 +431,6 @@ type ProbeChangedRootsQuery<'w, 's> = Query<
     ),
 >;
 
-/// Asset bundle for [`update_egw_dynamic_probes_system`] (keeps parameter count compact).
-#[derive(bevy::ecs::system::SystemParam)]
-pub struct ProbeMaterialAssets<'w> {
-    cache: ResMut<'w, ModelMaterialCache>,
-    animations: ResMut<'w, Q3MaterialAnimations>,
-    std_materials: ResMut<'w, Assets<StandardMaterial>>,
-    q3_materials: ResMut<'w, Assets<Q3EnhancedMaterial>>,
-    images: Option<ResMut<'w, Assets<Image>>>,
-}
-
-impl ProbeMaterialAssets<'_> {
-    #[allow(clippy::too_many_arguments)]
-    fn apply(
-        &mut self,
-        commands: &mut Commands,
-        entity: Entity,
-        template: &ModelMaterial,
-        flat_key: LightgridVariantKey,
-        q3_key: LightgridVariantKey,
-        instanced_slot: Option<u16>,
-        std_mat: Option<Mut<MeshMaterial3d<StandardMaterial>>>,
-        q3_mat: Option<Mut<MeshMaterial3d<Q3EnhancedMaterial>>>,
-        mesh_tag: Option<Mut<MeshTag>>,
-    ) {
-        match (template, std_mat, q3_mat) {
-            (ModelMaterial::Standard(h), Some(mut mat), _) => {
-                let handle = self
-                    .cache
-                    .standard_variant(h, flat_key, &mut self.std_materials);
-                if mat.0 != handle {
-                    mat.0 = handle;
-                }
-            }
-            (ModelMaterial::Enhanced(h), _, Some(mut mat)) => {
-                if let Some(slot) = instanced_slot
-                    && let Some(instanced) = self.cache.q3_instanced_variant(
-                        h,
-                        &mut self.q3_materials,
-                        &mut self.animations,
-                    )
-                {
-                    if mat.0 != instanced {
-                        mat.0 = instanced;
-                    }
-                    let desired = MeshTag::new(u32::from(slot));
-                    if let Some(mut tag) = mesh_tag {
-                        tag.set_if_neq(desired);
-                    } else {
-                        commands.entity(entity).insert(desired);
-                    }
-                    return;
-                }
-                let handle =
-                    self.cache
-                        .q3_variant(h, q3_key, &mut self.q3_materials, &mut self.animations);
-                if mat.0 != handle {
-                    mat.0 = handle;
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn apply_probe_to_root(
     commands: &mut Commands,
@@ -515,9 +442,9 @@ fn apply_probe_to_root(
     sun_dir_et: Vec3,
     force_refresh: bool,
     applied_cache: &mut HashMap<Entity, ([u8; 3], u8)>,
-    assets: &mut ProbeMaterialAssets<'_>,
+    assets: &mut LightgridMaterialAssets<'_>,
     children: &Query<&Children>,
-    targets: &mut Query<ProbeTargetData>,
+    targets: &mut Query<LightgridTargetData>,
 ) {
     let et_pos =
         bevy_to_et_pos(global_tf.translation()) + Vec3::new(0.0, 0.0, ENTITY_PROBE_Z_OFFSET);
@@ -532,62 +459,29 @@ fn apply_probe_to_root(
     }
     applied_cache.insert(root, bucket);
 
-    let flat_key = LightgridVariantKey::Flat(flat_q);
-    let q3_key = LightgridVariantKey::directional(ambient_lin, directed_lin, dir_bevy);
-    let instanced_slot = assets.cache.upsert_lightgrid_slot(
-        root,
-        ambient_lin,
-        directed_lin,
-        dir_bevy,
-        Vec3::ZERO,
-        0.0,
+    let keys = (
+        LightgridVariantKey::Flat(flat_q),
+        LightgridVariantKey::directional(ambient_lin, directed_lin, dir_bevy),
     );
+    let instanced_slot =
+        assets.upsert_lightgrid_slot(root, ambient_lin, directed_lin, dir_bevy);
 
-    if let Ok((Some(template), std_mat, q3_mat, mesh_tag)) = targets.get_mut(root) {
-        let template = template.0.clone();
-        assets.apply(
-            commands,
-            root,
-            &template,
-            flat_key,
-            q3_key,
-            instanced_slot,
-            std_mat,
-            q3_mat,
-            mesh_tag,
-        );
-    }
-    for child in children.iter_descendants(root) {
-        if let Ok((Some(template), std_mat, q3_mat, mesh_tag)) = targets.get_mut(child) {
-            let template = template.0.clone();
-            assets.apply(
-                commands,
-                child,
-                &template,
-                flat_key,
-                q3_key,
-                instanced_slot,
-                std_mat,
-                q3_mat,
-                mesh_tag,
-            );
-        }
-    }
+    assets.apply_to_hierarchy(commands, root, keys, instanced_slot, children, targets);
 }
 
 /// `PostUpdate` (after [`crate::render::update_dynamic_lightgrid_system`], before
 /// `apply_model_fade_system`): applies `EPV1` volumetric interior probe lighting to dynamic
-/// [`LightgridLit`] entities and sheltered [`EgwProbeLit`] static props on `.egw` maps (#154).
+/// [`LightgridLit`] entities and sheltered [`EgwProbeLit`] static props on `.egw` maps.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_egw_dynamic_probes_system(
     mut commands: Commands,
     probe_state: Res<EgwProbeGridState>,
-    mut assets: ProbeMaterialAssets,
+    mut assets: LightgridMaterialAssets,
     mut root_sets: ParamSet<(ProbeAllRootsQuery, ProbeChangedRootsQuery)>,
     added_templates: Query<Entity, Added<LightgridTemplate>>,
     children: Query<&Children>,
     parents: Query<&ChildOf>,
-    mut targets: Query<ProbeTargetData>,
+    mut targets: Query<LightgridTargetData>,
     mut applied_cache: Local<HashMap<Entity, ([u8; 3], u8)>>,
     mut frames: Local<u32>,
 ) {
@@ -667,17 +561,12 @@ pub fn update_egw_dynamic_probes_system(
                 outdoor_sun_lin,
                 sun_dir_et,
             );
-            let flat_key = LightgridVariantKey::Flat(quantize_lightgrid_color(flat_tint));
-            let q3_key = LightgridVariantKey::directional(ambient_lin, directed_lin, dir_bevy);
-            let instanced_slot = assets.cache.lightgrid_slot_for(root).or_else(|| {
-                assets.cache.upsert_lightgrid_slot(
-                    root,
-                    ambient_lin,
-                    directed_lin,
-                    dir_bevy,
-                    Vec3::ZERO,
-                    0.0,
-                )
+            let keys = (
+                LightgridVariantKey::Flat(quantize_lightgrid_color(flat_tint)),
+                LightgridVariantKey::directional(ambient_lin, directed_lin, dir_bevy),
+            );
+            let instanced_slot = assets.lightgrid_slot_for(root).or_else(|| {
+                assets.upsert_lightgrid_slot(root, ambient_lin, directed_lin, dir_bevy)
             });
             if let Ok((Some(template), std_mat, q3_mat, mesh_tag)) = targets.get_mut(entity) {
                 let template = template.0.clone();
@@ -685,8 +574,7 @@ pub fn update_egw_dynamic_probes_system(
                     &mut commands,
                     entity,
                     &template,
-                    flat_key,
-                    q3_key,
+                    keys,
                     instanced_slot,
                     std_mat,
                     q3_mat,
@@ -696,15 +584,17 @@ pub fn update_egw_dynamic_probes_system(
         }
     }
 
-    assets
-        .cache
-        .flush_lightgrid_table_image(assets.images.as_deref_mut());
+    assets.flush_lightgrid_table();
 }
 
 #[cfg(test)]
 mod tests {
+    use bevy::mesh::MeshTag;
+
     use super::*;
     use crate::render::coords::et_to_bevy_pos;
+    use crate::render::material::{ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations};
+    use crate::render::models::ModelMaterial;
 
     fn bunker_probe_grid() -> EgwProbeGrid {
         // 2x1x1 grid covering x in [0, 256], y in [0, 128], z in [0, 128]:

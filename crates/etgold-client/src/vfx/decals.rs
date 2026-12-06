@@ -379,12 +379,21 @@ pub fn handle_spawn_decal_events(
         &mut bevy::camera::primitives::Aabb,
     )>,
 ) {
+    let vfs_changed = vfs.as_ref().is_some_and(Res::is_changed);
+    if events.is_empty() && !vfs_changed {
+        return;
+    }
     let Some(assets) = assets.as_deref_mut() else {
         events.clear();
         return;
     };
-    if let (Some(imgs), Some(mats)) = (images.as_deref_mut(), materials.as_deref_mut()) {
+    if vfs_changed
+        && let (Some(imgs), Some(mats)) = (images.as_deref_mut(), materials.as_deref_mut())
+    {
         assets.sync_vfs(vfs.as_deref(), imgs, mats);
+    }
+    if events.is_empty() {
+        return;
     }
     let gore = gore.map(|g| *g).unwrap_or_default();
     let now = crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);

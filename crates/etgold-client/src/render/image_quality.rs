@@ -11,6 +11,7 @@
 //! windowed mode (ET:Legacy's shader-based gamma): HDR presets grade in Bevy's tonemapping post
 //! pass, SDR presets (Classic) grade in-shader so they keep the no-post-pass fast path.
 
+mod bcn_encode;
 mod cvars;
 mod dds;
 mod disk_cache;
@@ -22,6 +23,7 @@ mod streaming;
 #[cfg(test)]
 mod tests;
 
+pub use bcn_encode::{compress_normal_mip_image_bc5, compress_rgba8_mip_image_bcn};
 pub use cvars::{
     BrightnessSettings, LATCHED_RENDER_CVARS, MipFilterMode, RENDER_CVAR_DEFAULTS, RenderCvarState,
     TextureFilterMode, TextureLoadFlags, TextureQuality, apply_brightness_system,
@@ -33,11 +35,12 @@ pub use dds::{CompressedDdsImage, parse_compressed_dds};
 pub use disk_cache::{
     CACHED_TEX_FLAG_COMPRESSED_DDS, CACHED_TEX_FLAG_COSMETIC_SIDECAR, CACHED_TEX_FLAG_HAS_ALPHA,
     CACHED_TEX_FLAG_HAS_AUTHORED_METALLIC, CACHED_TEX_FLAG_ORM_OCCLUSION, CachedTextureEntry,
-    CachedTextureKind, MAX_TEXTURE_CACHE_FILE_BYTES, TEXTURE_CACHE_FORMAT_VERSION,
-    TEXTURE_CACHE_MAGIC, TEXTURE_CACHE_SUBDIR, TextureDiskCacheKey, decode_cached_texture,
-    disk_cache_entry_exists, encode_cached_texture, hash_file_metadata_sig, hash_pbr_params,
-    load_cached_texture, load_cached_texture_at_path, save_cached_texture,
-    save_cached_texture_slice, texture_disk_cache_dir, texture_disk_cache_path,
+    CachedTextureKind, MAX_TEXTURE_CACHE_FILE_BYTES, MAX_TEXTURE_CACHE_TOTAL_BYTES,
+    TEXTURE_CACHE_FORMAT_VERSION, TEXTURE_CACHE_MAGIC, TEXTURE_CACHE_SUBDIR, TextureDiskCacheKey,
+    decode_cached_texture, disk_cache_entry_exists, encode_cached_texture, hash_file_metadata_sig,
+    hash_pbr_params, load_cached_texture, load_cached_texture_at_path,
+    prune_texture_cache_to_budget, save_cached_texture, save_cached_texture_slice,
+    schedule_texture_cache_prune, texture_disk_cache_dir, texture_disk_cache_path,
 };
 pub use downsample::{
     build_downsampled_normal_mip_image, build_downsampled_orm_mip_image,

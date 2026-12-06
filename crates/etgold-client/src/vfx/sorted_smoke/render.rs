@@ -283,6 +283,16 @@ pub fn build_sorted_smoke_meshes_system(
     if meshes.is_none() || materials.is_none() {
         return;
     }
+    // Fast path: when no smoke particles are alive and every bucket is already empty/hidden,
+    // skip mut-derefing `buffers`, `pool`, and `renderer` so change detection stays clean.
+    if pool.particles.is_empty()
+        && renderer
+            .buckets
+            .iter()
+            .all(|b| b.as_ref().is_none_or(|b| !b.visible))
+    {
+        return;
+    }
     let Some(buffers) = buffers.as_deref_mut() else {
         return;
     };

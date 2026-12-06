@@ -234,21 +234,77 @@ fn probe_system_memory_mib() -> Option<u64> {
     }
     #[cfg(target_os = "macos")]
     {
-        let output = std::process::Command::new("sysctl")
-            .args(["-n", "hw.memsize"])
-            .output()
-            .ok()?;
-        if !output.status.success() {
-            return None;
+        let mut bytes: u64 = 0;
+        let mut len = std::mem::size_of::<u64>();
+        // SAFETY: `sysctlbyname` is a standard macOS libc export; `"hw.memsize\0"` is a valid
+        // NUL-terminated C string, `bytes` is a valid writable `u64` buffer of size `len`, and
+        // `newp` is null with `newlen = 0` for a read-only query.
+        unsafe extern "C" {
+            fn sysctlbyname(
+                name: *const core::ffi::c_char,
+                oldp: *mut core::ffi::c_void,
+                oldlenp: *mut usize,
+                newp: *mut core::ffi::c_void,
+                newlen: usize,
+            ) -> core::ffi::c_int;
         }
-        let bytes = std::str::from_utf8(&output.stdout)
-            .ok()?
-            .trim()
-            .parse::<u64>()
-            .ok()?;
-        Some(bytes / (1024 * 1024))
+        // SAFETY: See above; `bytes` and `len` remain valid for the duration of the call.
+        let rc = unsafe {
+            sysctlbyname(
+                c"hw.memsize".as_ptr(),
+                (&mut bytes as *mut u64).cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc == 0 && len == std::mem::size_of::<u64>() && bytes > 0 {
+            Some(bytes / (1024 * 1024))
+        } else {
+            None
+        }
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        struct MemoryStatusEx {
+            dw_length: u32,
+            dw_memory_load: u32,
+            ull_total_phys: u64,
+            ull_avail_phys: u64,
+            ull_total_page_file: u64,
+            ull_avail_page_file: u64,
+            ull_total_virtual: u64,
+            ull_avail_virtual: u64,
+            ull_avail_extended_virtual: u64,
+        }
+        // SAFETY: `GlobalMemoryStatusEx` is a standard Win32 `kernel32.dll` export with the
+        // `system` ABI taking a pointer to `MEMORYSTATUSEX`.
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+        }
+        let mut status = MemoryStatusEx {
+            dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            dw_memory_load: 0,
+            ull_total_phys: 0,
+            ull_avail_phys: 0,
+            ull_total_page_file: 0,
+            ull_avail_page_file: 0,
+            ull_total_virtual: 0,
+            ull_avail_virtual: 0,
+            ull_avail_extended_virtual: 0,
+        };
+        // SAFETY: `status` is properly initialized with `dw_length == size_of::<MemoryStatusEx>()`
+        // and remains valid for the synchronous `GlobalMemoryStatusEx` call.
+        let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
+        if ok != 0 && status.ull_total_phys > 0 {
+            Some(status.ull_total_phys / (1024 * 1024))
+        } else {
+            None
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         None
     }

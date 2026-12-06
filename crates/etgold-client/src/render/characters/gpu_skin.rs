@@ -790,6 +790,12 @@ impl MdmBonePaletteAtlas {
         handle
     }
 
+    /// Returns `true` when CPU staging bytes have unuploaded edits for `Assets<Image>`.
+    #[must_use]
+    pub const fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
     /// Flush dirty bone-palette / lightgrid edits into [`MDM_BONE_PALETTE_TEXTURE_HANDLE`] once
     /// per frame (in-place copy when the GPU image already exists).
     pub fn flush_to_image(&mut self, images: &mut Assets<Image>) {
@@ -848,6 +854,12 @@ pub fn sync_mdm_skinned_lightgrid_system(
     mut images: Option<ResMut<Assets<Image>>>,
     mut rigs: Query<(&mut CharacterRig, &GlobalTransform, Option<&LightgridLit>)>,
 ) {
+    let Some(atlas_ref) = bone_atlas.as_deref() else {
+        return;
+    };
+    if rigs.is_empty() && !atlas_ref.is_dirty() {
+        return;
+    }
     let Some(atlas) = bone_atlas.as_deref_mut() else {
         return;
     };
@@ -881,7 +893,9 @@ pub fn sync_mdm_skinned_lightgrid_system(
             rig.last_sky_shelter_q = shelter_q;
         }
     }
-    if let Some(images) = images.as_deref_mut() {
+    if atlas.is_dirty()
+        && let Some(images) = images.as_deref_mut()
+    {
         atlas.flush_to_image(images);
     }
 }

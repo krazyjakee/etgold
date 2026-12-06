@@ -110,7 +110,9 @@ pub fn gpu_occlusion_supported_for_platform(
             return true;
         }
     }
-    !is_metal
+    // Disable DepthPrepass + two-phase Hi-Z occlusion culling on `HardwareTier::Low` by default
+    // so weak iGPUs and 1 GB dGPUs stay on the single-pass direct path without prepass/Hi-Z cost.
+    !is_metal && tier != Some(HardwareTier::Low)
 }
 
 /// Whether `.egw` GPU indirect drawing and Hi-Z occlusion culling should be enabled on `tier`
@@ -362,7 +364,9 @@ mod tests {
     #[test]
     fn gpu_occlusion_gated_on_software_tier_metal_and_env_switch() {
         assert!(gpu_occlusion_supported(Some(HardwareTier::High), None));
-        assert!(gpu_occlusion_supported(Some(HardwareTier::Low), None));
+        assert!(gpu_occlusion_supported(Some(HardwareTier::Mid), None));
+        assert!(!gpu_occlusion_supported(Some(HardwareTier::Low), None));
+        assert!(gpu_occlusion_supported(Some(HardwareTier::Low), Some("1")));
         assert!(!gpu_occlusion_supported(Some(HardwareTier::Software), None));
         assert!(!gpu_occlusion_supported(
             Some(HardwareTier::High),

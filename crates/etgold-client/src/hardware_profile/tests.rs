@@ -137,6 +137,7 @@ fn classifies_older_intel_mac_and_uhd_igpus_as_low() {
     );
     let rec_mac = classify_hardware(&intel_mac);
     assert_eq!(rec_mac.tier, HardwareTier::Low);
+    assert_eq!(rec_mac.base_preset, VisualPreset::Classic);
     assert!(!rec_mac.ssao);
     assert_eq!(rec_mac.shadow_quality, 1);
     assert_eq!(rec_mac.water_quality, 0);
@@ -147,6 +148,7 @@ fn classifies_older_intel_mac_and_uhd_igpus_as_low() {
     assert!((rec_mac.render_scale - 0.5).abs() < 1e-4);
     assert!(rec_mac.summary.contains("50% scale"));
     assert_eq!(rec_mac.graduated, GraduatedEnhancements::lightweight_low());
+    assert_eq!(rec_mac.graduated.night_lighting_pct, 0);
 
     // 2019 MacBook Air: UHD 617 on a 2560x1600 Retina panel stays near one megapixel of 3D.
     let air_2019 = snapshot_with(
@@ -193,6 +195,7 @@ fn classifies_older_intel_mac_and_uhd_igpus_as_low() {
     assert_eq!(rec_scaled.tier, HardwareTier::Low);
     assert!((rec_scaled.render_scale - 0.70).abs() < 1e-4);
 
+    // Standard 1080p exceeds the 1.1M Low-tier pixel budget -> auto-scales to 0.70.
     let uhd_1080p = snapshot_with(
         "Intel(R) UHD Graphics 630",
         GpuDeviceType::IntegratedGpu,
@@ -207,25 +210,52 @@ fn classifies_older_intel_mac_and_uhd_igpus_as_low() {
     );
     let rec_uhd = classify_hardware(&uhd_1080p);
     assert_eq!(rec_uhd.tier, HardwareTier::Low);
-    assert!((rec_uhd.render_scale - 1.0).abs() < 1e-4);
+    assert_eq!(rec_uhd.base_preset, VisualPreset::Classic);
+    assert!((rec_uhd.render_scale - 0.70).abs() < 1e-4);
 
-    // Very old / severely constrained iGPU steps all the way down to Classic SDR.
-    let legacy = snapshot_with(
-        "Intel(R) HD Graphics 4000",
+    // 720p stays at native 1.0 on Low tier.
+    let uhd_720p = snapshot_with(
+        "Intel(R) UHD Graphics 630",
         GpuDeviceType::IntegratedGpu,
         0x8086,
         "Vulkan",
-        standard_1080p(),
+        DisplaySnapshot {
+            physical_width: 1280,
+            physical_height: 720,
+            scale_factor: 1.0,
+        },
         HostCapacitySnapshot {
-            cpu_threads: 2,
-            system_memory_mib: Some(4_096),
+            cpu_threads: 8,
+            system_memory_mib: Some(16_384),
         },
         GpuDeviceLimits::default(),
     );
-    let rec_legacy = classify_hardware(&legacy);
-    assert_eq!(rec_legacy.tier, HardwareTier::Low);
-    assert_eq!(rec_legacy.base_preset, VisualPreset::Classic);
-    assert_eq!(rec_legacy.graphics_preset(), GraphicsPreset::Classic);
+    assert!((classify_hardware(&uhd_720p).render_scale - 1.0).abs() < 1e-4);
+
+    // Ivy Bridge / Haswell integrated GPUs step straight to Classic SDR even with 8+ GB RAM.
+    for legacy_name in [
+        "Intel(R) HD Graphics 4000",
+        "Intel(R) HD Graphics 4400",
+        "Intel(R) HD Graphics 4600",
+    ] {
+        let legacy = snapshot_with(
+            legacy_name,
+            GpuDeviceType::IntegratedGpu,
+            0x8086,
+            "Vulkan",
+            standard_1080p(),
+            desktop_host(),
+            GpuDeviceLimits::default(),
+        );
+        let rec_legacy = classify_hardware(&legacy);
+        assert_eq!(rec_legacy.tier, HardwareTier::Low, "{legacy_name}");
+        assert_eq!(rec_legacy.base_preset, VisualPreset::Classic, "{legacy_name}");
+        assert_eq!(
+            rec_legacy.graphics_preset(),
+            GraphicsPreset::Classic,
+            "{legacy_name}"
+        );
+    }
 }
 
 #[test]
@@ -269,17 +299,23 @@ fn classifies_mid_tier_igpus_and_modest_discrete_with_hidpi_scaling() {
     assert_eq!(rec_4k.tier, HardwareTier::Mid);
     assert!((rec_4k.render_scale - 0.75).abs() < 1e-4);
 
-    // Older Polaris RX 580 is modest discrete -> Mid (must not confuse 580 with RX 5000+).
-    let rx580 = snapshot_with(
+    // Polaris 10 RX 470 / 480 / 580 are modest discrete -> Mid (must not be swept into Low).
+    for mid_rx in [
+        "AMD Radeon RX 470 Graphics",
+        "AMD Radeon RX 480 Graphics",
         "AMD Radeon RX 580 Series",
-        GpuDeviceType::DiscreteGpu,
-        0x1002,
-        "Vulkan",
-        standard_1080p(),
-        desktop_host(),
-        GpuDeviceLimits::default(),
-    );
-    assert_eq!(classify_hardware(&rx580).tier, HardwareTier::Mid);
+    ] {
+        let rx = snapshot_with(
+            mid_rx,
+            GpuDeviceType::DiscreteGpu,
+            0x1002,
+            "Vulkan",
+            standard_1080p(),
+            desktop_host(),
+            GpuDeviceLimits::default(),
+        );
+        assert_eq!(classify_hardware(&rx).tier, HardwareTier::Mid, "{mid_rx}");
+    }
 }
 
 #[test]
@@ -618,6 +654,7 @@ fn explicit_preset_cli_policy_prevents_first_run_override() {
     app.add_plugins(HardwareProfilePlugin)
         .insert_resource(HardwareAutoConfigPolicy {
             explicit_preset_override: true,
+            ..Default::default()
         })
         .init_resource::<CvarStore>()
         .init_resource::<ConfigState>()
@@ -977,7 +1014,7 @@ fn evaluate_gpu_compatibility_enforces_primary_backend_and_compute_shaders() {
         )
     ));
 
-    // 2012 baseline GPUs and headless lavapipe (Vulkan + compute) pass.
+    // 2012 baseline hardware GPUs pass.
     for ok in [
         candidate(
             "NVIDIA GeForce GTX 650",
@@ -991,17 +1028,28 @@ fn evaluate_gpu_compatibility_enforces_primary_backend_and_compute_shaders() {
             GpuDeviceType::IntegratedGpu,
         ),
         candidate("Apple M1", "Metal", GpuDeviceType::IntegratedGpu),
-        candidate(
-            "llvmpipe (LLVM 20.1.2, 256 bits)",
-            "Vulkan",
-            GpuDeviceType::Cpu,
-        ),
     ] {
         assert_eq!(
             evaluate_gpu_compatibility(std::slice::from_ref(&ok), None),
             GpuCompatibilityDecision::Compatible(Box::new(ok))
         );
     }
+
+    // CPU software rasterizers (WARP / llvmpipe) are rejected by default, allowed only with
+    // explicit software opt-in (`ETGOLD_ALLOW_SOFTWARE_GPU=1`).
+    let llvmpipe = candidate(
+        "llvmpipe (LLVM 20.1.2, 256 bits)",
+        "Vulkan",
+        GpuDeviceType::Cpu,
+    );
+    assert!(matches!(
+        evaluate_gpu_compatibility(std::slice::from_ref(&llvmpipe), None),
+        GpuCompatibilityDecision::Unsupported(GpuIncompatibilityReason::SoftwareRasterizerOnly { .. })
+    ));
+    assert_eq!(
+        evaluate_gpu_compatibility_with_policy(std::slice::from_ref(&llvmpipe), None, true),
+        GpuCompatibilityDecision::Compatible(Box::new(llvmpipe))
+    );
 
     // Mixed list picks the compatible primary-backend adapter over an OpenGL adapter.
     let gtx650 = candidate(

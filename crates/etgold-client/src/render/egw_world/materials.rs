@@ -104,7 +104,13 @@ pub(super) fn build_egw_image(
 ) -> Image {
     let width = rgba.width();
     let height = rgba.height();
-    let mut img = build_texture_image_from_raw(width, height, rgba.into_raw(), format, true);
+    let raw = rgba.into_raw();
+    let has_alpha = format == TextureFormat::Rgba8UnormSrgb
+        && raw.chunks_exact(4).any(|px| px[3] < 255);
+    let mut img = build_texture_image_from_raw(width, height, raw, format, true);
+    if format == TextureFormat::Rgba8UnormSrgb {
+        img = crate::render::image_quality::compress_rgba8_mip_image_bcn(img, has_alpha);
+    }
     img.asset_usage = RenderAssetUsages::RENDER_WORLD;
     let mode = if repeat {
         ImageAddressMode::Repeat

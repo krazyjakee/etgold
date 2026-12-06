@@ -9,13 +9,16 @@ use etgold_vfs::Vfs;
 use super::{TextureCache, vfs_content_signature};
 use crate::render::image_quality::{
     STREAMING_COLD_TAIL_BUDGET_BYTES, StreamedMipTail, TextureDiskCacheKey,
-    save_cached_texture_slice,
+    save_cached_texture_slice, schedule_texture_cache_prune,
 };
 
 impl TextureCache {
     /// Explicitly configures (or disables with `None`) the persistent on-disk processed-texture
     /// cache directory (`<fs_homepath>/cache/textures`).
     pub fn set_disk_cache_dir(&mut self, dir: Option<std::path::PathBuf>) {
+        if let Some(ref cache_dir) = dir {
+            schedule_texture_cache_prune(cache_dir.clone());
+        }
         self.disk_cache_dir = dir;
         self.disk_cache_override = true;
     }

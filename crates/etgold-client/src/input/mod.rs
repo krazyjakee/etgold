@@ -40,7 +40,7 @@ pub use gamepad::PadKeyInput;
 pub use kbutton::{KBUTTON_NAMES, KButtons, bind_press_commands, bind_release_commands};
 pub use keyboard::BindKeyInput;
 pub use movement::{DoubleTapState, JoystickSettings, MouseFilter};
-pub use pacing::FramePhaseTelemetry;
+pub use pacing::{FramePhaseSummary, FramePhaseTelemetry};
 pub use settings::{DEFAULT_SENSITIVITY, InputSettings};
 pub use state::InputState;
 

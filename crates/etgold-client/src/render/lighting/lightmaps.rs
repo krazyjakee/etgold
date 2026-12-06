@@ -57,6 +57,29 @@ const LIGHTMAP_HDR_OVERBRIGHT_KNEE: f32 = 1.25;
 /// overflows `255` (`#11`).
 ///
 /// Below the `255` overflow point (shadows and midtones), this is identical to
+#[inline]
+fn gamma_22_lut() -> &'static [f32; 256] {
+    static LUT: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| std::array::from_fn(|i| (i as f32 / 255.0).powf(2.2)))
+}
+
+#[inline]
+fn gamma_22_fast(unit: f32) -> f32 {
+    let clamped = unit.clamp(0.0, 1.0);
+    let scaled = clamped * 255.0;
+    let idx = scaled as usize;
+    let lut = gamma_22_lut();
+    if idx >= 255 {
+        return lut[255];
+    }
+    let frac = scaled - idx as f32;
+    if frac <= 1e-6 {
+        lut[idx]
+    } else {
+        lut[idx] + (lut[idx + 1] - lut[idx]) * frac
+    }
+}
+
 /// [`lightmap_texel_to_linear_hdr`]. Above `255`, the hue-normalized SDR base color is scaled by
 /// a smooth monotonic factor in `(1.0, LIGHTMAP_HDR_MAX_PEAK)` so sunlit snow and sandstone keep
 /// real HDR dynamic range in `ET Gold`, while `Classic` (`Q3_FLAG_ET_GAMMA_LIGHT`) divides out
@@ -76,10 +99,10 @@ pub fn lightmap_texel_to_linear_hdr_unclamped(rgb: [u8; 3], overbright_scale: f3
     ];
     let max = c[0].max(c[1]).max(c[2]);
     if max <= 255.0 {
-        return c.map(|v| (v / 255.0).clamp(0.0, 1.0).powf(2.2));
+        return c.map(|v| gamma_22_fast(v / 255.0));
     }
     let norm = 255.0 / max;
-    let base = c.map(|v| ((v * norm) / 255.0).clamp(0.0, 1.0).powf(2.2));
+    let base = c.map(|v| gamma_22_fast((v * norm) / 255.0));
     let excess = (max / 255.0 - 1.0).max(0.0);
     let headroom =
         1.0 + (LIGHTMAP_HDR_MAX_PEAK - 1.0) * (excess / (excess + LIGHTMAP_HDR_OVERBRIGHT_KNEE));

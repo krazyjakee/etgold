@@ -88,9 +88,9 @@ pub fn sync_dynamic_motion_vectors_system(
     loaded_map: Res<LoadedMapAssets>,
     cached_eff: Option<Res<CachedEffectiveVisualLab>>,
     (live_frame, session): (Option<Res<LiveFrame>>, Option<Res<ClientGameSession>>),
-    live_roots: Query<(Entity, &LiveEntity, Ref<LiveEntity>)>,
+    live_roots: Query<(Entity, &LiveEntity, Ref<LiveEntity>, Ref<GlobalTransform>)>,
     brush_roots: Query<
-        (Entity, Option<&LiveBrushInstance>, Ref<Visibility>),
+        (Entity, Option<&LiveBrushInstance>, Ref<Visibility>, Ref<GlobalTransform>),
         (
             Or<(With<InlineBrushModel>, With<LiveBrushInstance>)>,
             Without<LiveEntity>,
@@ -151,8 +151,13 @@ pub fn sync_dynamic_motion_vectors_system(
     }
 
     // 1. Dynamic `LiveEntity` hierarchies (characters, projectiles, items, props, vehicles).
-    for (root, live, live_ref) in &live_roots {
+    // Skip stationary roots whose `GlobalTransform` didn't change and didn't teleport so we
+    // don't allocate a `DescendantIter` `VecDeque` per root every frame.
+    for (root, live, live_ref, root_gt) in &live_roots {
         let force_snap = live_ref.is_added() || state.teleported_nums.contains(&live.entity_num);
+        if !force_snap && !root_gt.is_changed() {
+            continue;
+        }
         if let Ok((gt, prev_gt, has_mesh)) = meshes.get_mut(root)
             && has_mesh
         {
@@ -168,11 +173,14 @@ pub fn sync_dynamic_motion_vectors_system(
     }
 
     // 2. Inline BSP brush movers (`ET_MOVER`, doors, elevators, tanks, constructibles).
-    for (root, brush_inst, vis) in &brush_roots {
+    for (root, brush_inst, vis, root_gt) in &brush_roots {
         let unhidden_or_new = vis.is_changed() && *vis != Visibility::Hidden;
         let teleported =
             brush_inst.is_some_and(|inst| state.teleported_nums.contains(&inst.entity_num));
         let force_snap = unhidden_or_new || teleported;
+        if !force_snap && !root_gt.is_changed() {
+            continue;
+        }
         if let Ok((gt, prev_gt, has_mesh)) = meshes.get_mut(root)
             && has_mesh
         {

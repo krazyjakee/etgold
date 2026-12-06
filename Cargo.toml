@@ -69,7 +69,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 serde = { version = "1.0.229", features = ["derive"] }
 winnow = "1.0.5"
-# Already in the lock graph; parses mod pack manifests (etgold-modkit).
+# Already in the lock graph; used by etgold-bsp, etgold-physics, etgold-cgame, and etgold-modkit.
 toml = { version = "1.2.3", default-features = false, features = ["std", "serde", "parse"] }
 zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
@@ -82,12 +82,55 @@ socket2 = "0.6.5"
 ureq = "3.5.2"
 gltf = { version = "1.4.1", default-features = false, features = ["utils"] }
 image = { version = "0.25.10", default-features = false, features = ["tga", "jpeg", "png", "dds"] }
-winit = { version = "0.30.13", default-features = false }
 
 # Bevy 0.20 ecosystem (ONLY for etgold-client)
-bevy = "0.20.1"
+# Explicit feature set drops unused default subsystems (`bevy_audio`, `vorbis`, `bevy_gltf`,
+# `gltf_animation`, `bevy_animation`, `bevy_scene`, `bevy_picking`, `bevy_ui_widgets`,
+# `default_font`) to shrink binary size and cold HDD launch time.
+bevy = { version = "0.20.1", default-features = false, features = [
+    "default_app",
+    "std",
+    "multi_threaded",
+    "bevy_winit",
+    "bevy_gilrs",
+    "bevy_clipboard",
+    "x11",
+    "wayland",
+    "custom_cursor",
+    "sysinfo_plugin",
+    "bevy_camera",
+    "bevy_color",
+    "bevy_gizmos",
+    "bevy_image",
+    "bevy_mesh",
+    "bevy_shader",
+    "bevy_material",
+    "bevy_text",
+    "bevy_window",
+    "hdr",
+    "png",
+    "bevy_sprite",
+    "bevy_sprite_render",
+    "bevy_ui",
+    "bevy_ui_render",
+    "bevy_input_focus",
+    "bevy_light",
+    "bevy_mikktspace",
+    "ktx2",
+    "smaa_luts",
+    "tonemapping_luts",
+    "zstd_rust",
+    "bevy_render",
+    "bevy_core_pipeline",
+    "bevy_gizmos_render",
+    "bevy_anti_alias",
+    "bevy_pbr",
+    "bevy_post_process",
+] }
 bevy_egui = "0.43.1"
 bevy_hanabi = "0.20.0"
 bevy_seedling = "0.9.0"
 # Same Firewheel as bevy_seedling; only adds the Freeverb node (environmental reverb).
 firewheel = { version = "0.15.0", default-features = false, features = ["freeverb_node"] }
+# Tracks bevy_winit; client-only window/monitor integration.
+winit = { version = "0.30.13", default-features = false }

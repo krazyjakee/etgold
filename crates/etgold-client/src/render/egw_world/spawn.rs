@@ -3,6 +3,7 @@
 //! IBSP prefabs.
 
 mod layers;
+mod scatter_chunks;
 mod world;
 
 use std::sync::Arc;

@@ -59,10 +59,68 @@ impl MountCollector {
     ) {
         // Reverse lexicographical order (case-insensitive, matching W:ET Q_stricmp).
         sort_pk3_paths_desc(&mut paths);
-        for pk3_path in paths {
-            if !self.seen_paks.insert(canonical_or_owned(&pk3_path)) {
-                continue;
+        let unique_paths: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|pk3_path| self.seen_paks.insert(canonical_or_owned(pk3_path)))
+            .collect();
+        if unique_paths.is_empty() {
+            return;
+        }
+        let workers = std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(1)
+            .min(4);
+        if unique_paths.len() >= 4 && workers > 1 {
+            // Parse ZIP central directories and MD4 checksums concurrently across worker threads,
+            // then push in the exact deterministic reverse-lexicographical order.
+            let intern_pool = &self.all_pk3_paths;
+            let chunk_size = unique_paths.len().div_ceil(workers);
+            let mut results = Vec::with_capacity(workers);
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = unique_paths
+                    .chunks(chunk_size)
+                    .map(|chunk| {
+                        scope.spawn(move || {
+                            chunk
+                                .iter()
+                                .map(|pk3_path| {
+                                    let res = index_pk3(
+                                        pk3_path,
+                                        game_name,
+                                        pk3_tier,
+                                        0,
+                                        quarantined,
+                                        false,
+                                        intern_pool,
+                                    );
+                                    (pk3_path.clone(), res)
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                for handle in handles {
+                    if let Ok(chunk_res) = handle.join() {
+                        results.push(chunk_res);
+                    }
+                }
+            });
+            for chunk_res in results {
+                for (pk3_path, res) in chunk_res {
+                    match res {
+                        Ok((layer, open_archive)) => self.push_pk3(layer, open_archive),
+                        Err(err) => tracing::warn!(
+                            path = %pk3_path.display(),
+                            error = %err,
+                            quarantined,
+                            "skipping unreadable PK3 archive during VFS mount"
+                        ),
+                    }
+                }
             }
+            return;
+        }
+        for pk3_path in unique_paths {
             match index_pk3(
                 &pk3_path,
                 game_name,

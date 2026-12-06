@@ -641,7 +641,6 @@ pub fn update_held_weapons_system(
     if rigs.is_empty() {
         return;
     }
-    let mut ctx = asset_params.ctx(&vfs);
     let scratch = &mut *scratch;
     let active_frame = frame.as_deref().filter(|f| f.active);
     let use_recorded_shooters = active_frame.is_some()
@@ -769,6 +768,9 @@ pub fn update_held_weapons_system(
                     );
                     let local_tf = third_person_weapon_local_transform(effective_weapon);
                     if let Some(model) = assets.third_person_model().map(str::to_owned) {
+                        // Construct `Q3ModelAssetCtx` lazily only when actually spawning/rebuilding
+                        // a held weapon so steady gameplay frames never mut-deref 7 `Assets<*>` stores.
+                        let mut ctx = asset_params.ctx(&vfs);
                         let (right, left) = held_weapon_sockets(effective_weapon);
                         held.akimbo = right && left;
                         let sockets = [

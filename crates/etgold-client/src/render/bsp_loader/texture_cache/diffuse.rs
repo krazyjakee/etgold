@@ -20,7 +20,8 @@ use crate::render::image_quality::{
     MipFilterMode, NormalMipLengths, PendingStreamRegistration, StreamedMipTail,
     TextureDiskCacheKey, TextureLoadFlags, apply_picmip, build_downsampled_rgba_mip_image,
     build_normal_texture_image_from_raw, build_orm_texture_image_from_raw,
-    build_texture_image_with_filter, build_texture_image_with_options, load_cached_texture,
+    build_texture_image_with_filter, build_texture_image_with_options,
+    compress_normal_mip_image_bc5, compress_rgba8_mip_image_bcn, load_cached_texture,
     max_dim_cap_skips, parse_compressed_dds, streaming_base_mip_skip, texture_disk_cache_path,
 };
 
@@ -118,8 +119,32 @@ impl TextureCache {
         self.finish_image(image, clamped)
     }
 
+    /// Resolves a per-file source provenance hash for `texture_path` so stock textures from
+    /// `pak0.pk3` share one `.etx` cache entry across every custom map instead of duplicating
+    /// whenever per-map VFS scoping changes `active_layer_signature()`.
+    pub(super) fn texture_source_checksum(&self, vfs: &Vfs, texture_path: &str) -> u64 {
+        let trimmed = texture_path.trim().trim_start_matches('/');
+        if !trimmed.is_empty() {
+            if let Some(sig) = vfs.file_source_fingerprint(trimmed) {
+                return sig;
+            }
+            let stem = trimmed
+                .rsplit_once('.')
+                .filter(|(_, ext)| !ext.contains('/'))
+                .map_or(trimmed, |(s, _)| s);
+            for ext in ["dds", "tga", "jpg", "jpeg", "png", "webp"] {
+                let candidate = format!("{stem}.{ext}");
+                if let Some(sig) = vfs.file_source_fingerprint(&candidate) {
+                    return sig;
+                }
+            }
+        }
+        self.effective_vfs_sig(vfs)
+    }
+
     /// Builds a GPU-only linear tangent-space normal map, renormalizing mip vectors and returning
-    /// [`NormalMipLengths`] in `ET Gold` for Toksvig roughness folding.
+    /// [`NormalMipLengths`] in `ET Gold` for Toksvig roughness folding. Compresses to `Bc5RgUnorm`
+    /// (4× smaller on disk and in VRAM) when GPU BCn compression is supported.
     pub(super) fn make_normal_image_with_lengths(
         &self,
         width: u32,
@@ -128,6 +153,11 @@ impl TextureCache {
     ) -> (Image, Option<NormalMipLengths>) {
         if self.mip_filter == MipFilterMode::LinearHighQuality {
             let (image, lengths) = build_normal_texture_image_from_raw(width, height, raw, true);
+            let image = if self.supports_bc_compression {
+                compress_normal_mip_image_bc5(image)
+            } else {
+                image
+            };
             (self.finish_image(image, false), Some(lengths))
         } else {
             let flags = TextureLoadFlags::default();
@@ -139,6 +169,11 @@ impl TextureCache {
                 false,
                 flags,
             );
+            let image = if self.supports_bc_compression {
+                compress_normal_mip_image_bc5(image)
+            } else {
+                image
+            };
             (image, None)
         }
     }
@@ -367,7 +402,7 @@ impl TextureCache {
                 0
             };
         let diffuse_cache_key = self.disk_cache_dir.as_ref().map(|_| TextureDiskCacheKey {
-            source_checksum: self.effective_vfs_sig(vfs),
+            source_checksum: self.texture_source_checksum(vfs, texture_path),
             entry_path: normalized_key.clone(),
             kind: CachedTextureKind::Diffuse,
             picmip: flags.picmip_levels(&self.quality),
@@ -548,6 +583,14 @@ impl TextureCache {
                 } else {
                     self.make_image(&rgba, TextureFormat::Rgba8UnormSrgb, clamped, flags)
                 };
+                // GPU BC1 (8× smaller, opaque) / BC3 (4× smaller, alpha) compression cuts both
+                // `.etx` disk cache size and GPU VRAM/bandwidth dramatically on older hardware.
+                let image = if self.supports_bc_compression {
+                    compress_rgba8_mip_image_bcn(image, has_alpha)
+                } else {
+                    image
+                };
+                let uploaded_format = image.texture_descriptor.format;
                 let cache_flags = if has_alpha {
                     CACHED_TEX_FLAG_HAS_ALPHA
                 } else {
@@ -569,7 +612,7 @@ impl TextureCache {
                     normalized_key,
                     full_width: full_w,
                     full_height: full_h,
-                    format: TextureFormat::Rgba8UnormSrgb,
+                    format: uploaded_format,
                     clamped,
                     flags,
                     mip_filter: self.mip_filter,

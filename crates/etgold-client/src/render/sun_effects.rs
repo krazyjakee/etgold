@@ -278,6 +278,7 @@ fn sync_sun_effects_post_system(
     loaded_map: Res<LoadedMapAssets>,
     cached_eff: Option<Res<CachedEffectiveVisualLab>>,
     runtime: Option<Res<VisualLabRuntimeAssets>>,
+    hw_profile: Option<Res<crate::hardware_profile::HardwareProfileState>>,
     night: Option<Res<NightLighting>>,
     fog: Option<Res<GlobalFogState>>,
     mut cameras: Query<
@@ -303,15 +304,29 @@ fn sync_sun_effects_post_system(
             (r.has_sun, r.sun_is_moon, r.sun_dir_bevy, r.sun_color_linear)
         });
     let underwater = fog.as_deref().is_some_and(|f| f.underwater);
-    let strength = resolve_sun_effects_strength(
-        &settings,
-        eff.sky_atmosphere,
-        eff.mood_preset,
-        has_sun && sun_dir.is_finite(),
-        sun_is_moon,
-        night.as_deref().map_or(0.0, |n| n.night_factor),
-        underwater,
-    );
+    // Skip the 3-pass radial depth+HDR raymarch on Low/Software tiers and Mid-tier integrated
+    // GPUs (e.g. Iris Xe / Radeon 780M laptops) where bandwidth-heavy post passes hurt outdoor FPS.
+    let skip_for_hardware = hw_profile.as_deref().is_some_and(|hp| {
+        matches!(
+            hp.recommendation.tier,
+            crate::hardware_profile::HardwareTier::Low
+                | crate::hardware_profile::HardwareTier::Software
+        ) || (hp.recommendation.tier == crate::hardware_profile::HardwareTier::Mid
+            && hp.is_integrated_gpu())
+    });
+    let strength = if skip_for_hardware {
+        0.0
+    } else {
+        resolve_sun_effects_strength(
+            &settings,
+            eff.sky_atmosphere,
+            eff.mood_preset,
+            has_sun && sun_dir.is_finite(),
+            sun_is_moon,
+            night.as_deref().map_or(0.0, |n| n.night_factor),
+            underwater,
+        )
+    };
     let shaft_scale = if fog.as_deref().is_some_and(|f| f.map.is_some()) {
         SUN_SHAFT_FOG_BOOST
     } else {

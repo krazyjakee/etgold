@@ -165,7 +165,10 @@ pub fn scene_layers(main: bool, portal: bool, multiview: bool) -> RenderLayers {
 
 /// Map each face index in `0..bsp.faces.len()` to the set of PVS clusters whose leaves reference it.
 pub(super) fn build_face_cluster_map(bsp: &BspMap) -> Vec<BTreeSet<i32>> {
-    let mut face_clusters = vec![BTreeSet::new(); bsp.faces.len()];
+    // Gather `(face_idx, cluster)` into one contiguous buffer, sort + dedup once, and build
+    // per-face sets in linear face order (avoids tens of thousands of random heap B-tree churns).
+    let mut pairs: Vec<(u32, i32)> = Vec::with_capacity(bsp.leaf_faces.len());
+    let num_faces = bsp.faces.len();
 
     for leaf in &bsp.leaves {
         if leaf.cluster < 0 {
@@ -186,13 +189,20 @@ pub(super) fn build_face_cluster_map(bsp: &BspMap) -> Vec<BTreeSet<i32>> {
 
         for &face_num in slice {
             if let Ok(face_idx) = usize::try_from(face_num)
-                && let Some(set) = face_clusters.get_mut(face_idx)
+                && face_idx < num_faces
             {
-                set.insert(leaf.cluster);
+                pairs.push((face_idx as u32, leaf.cluster));
             }
         }
     }
 
+    pairs.sort_unstable();
+    pairs.dedup();
+
+    let mut face_clusters = vec![BTreeSet::new(); num_faces];
+    for (face_idx, cluster) in pairs {
+        face_clusters[face_idx as usize].insert(cluster);
+    }
     face_clusters
 }
 

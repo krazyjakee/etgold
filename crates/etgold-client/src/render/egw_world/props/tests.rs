@@ -1,3 +1,4 @@
+use etgold_bsp::EgwCollisionBrush;
 use etgold_models::GlbMaterial;
 
 use super::*;
