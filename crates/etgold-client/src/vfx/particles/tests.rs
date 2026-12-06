@@ -171,13 +171,35 @@ fn blood_and_gibs_spawn_crimson_effects_respecting_gore_and_never_orange_sparks(
         .resource::<VfxEffectPresets>()
         .blood_droplets
         .clone();
+    let charred_bits_handle = app
+        .world()
+        .resource::<VfxEffectPresets>()
+        .blood_charred_bits
+        .clone();
     let gib_handle = app.world().resource::<VfxEffectPresets>().gib_burst.clone();
+    let gib_burnt_bits_handle = app
+        .world()
+        .resource::<VfxEffectPresets>()
+        .gib_burnt_bits
+        .clone();
+    let gib_burnt_soot_handle = app
+        .world()
+        .resource::<VfxEffectPresets>()
+        .gib_burnt_soot
+        .clone();
 
-    // Blood mist, droplets, and gib bursts declare scene-lighting properties so they react
-    // naturally to map shadows instead of glowing flat red in dark rooms.
+    // Blood mist, droplets, gib bursts, and burnt/charred bits declare scene-lighting properties
+    // so they react naturally to map shadows instead of glowing flat red in dark rooms.
     {
         let effects = app.world().resource::<Assets<EffectAsset>>();
-        for h in [&blood_handle, &droplets_handle, &gib_handle] {
+        for h in [
+            &blood_handle,
+            &droplets_handle,
+            &charred_bits_handle,
+            &gib_handle,
+            &gib_burnt_bits_handle,
+            &gib_burnt_soot_handle,
+        ] {
             let asset = effects.get(h).expect("blood/gib effect asset");
             assert!(
                 asset
@@ -217,7 +239,10 @@ fn blood_and_gibs_spawn_crimson_effects_respecting_gore_and_never_orange_sparks(
     let handles: Vec<_> = q.iter(app.world()).map(|e| e.handle.clone()).collect();
     assert!(handles.contains(&blood_handle));
     assert!(handles.contains(&droplets_handle));
+    assert!(handles.contains(&charred_bits_handle));
     assert!(handles.contains(&gib_handle));
+    assert!(handles.contains(&gib_burnt_bits_handle));
+    assert!(handles.contains(&gib_burnt_soot_handle));
     assert!(
         !handles.contains(&sparks_handle),
         "flesh/blood/gibs must NEVER emit orange metallic impact sparks"

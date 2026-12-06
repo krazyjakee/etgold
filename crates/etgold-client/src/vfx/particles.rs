@@ -11,6 +11,7 @@ use crate::vfx::decals::DecalKind;
 use crate::vfx::effects::EffectLibrary;
 use crate::vfx::sprites::VfxSpriteTextures;
 
+mod gib_meshes;
 mod gibs;
 mod pools;
 mod presets;
@@ -537,9 +538,12 @@ pub struct VfxEffectPresets {
     pub blood_puff: Handle<EffectAsset>,
     pub blood_puff_classic: Handle<EffectAsset>,
     pub blood_droplets: Handle<EffectAsset>,
+    pub blood_charred_bits: Handle<EffectAsset>,
     pub gib_burst: Handle<EffectAsset>,
     pub gib_burst_classic: Handle<EffectAsset>,
     pub gib_droplets: Handle<EffectAsset>,
+    pub gib_burnt_bits: Handle<EffectAsset>,
+    pub gib_burnt_soot: Handle<EffectAsset>,
     pub gib_junction_blood: Handle<EffectAsset>,
     pub gib_junction_blood_classic: Handle<EffectAsset>,
     pub flamethrower_jet: Handle<EffectAsset>,
@@ -559,6 +563,8 @@ pub struct VfxEffectPresets {
     pub bubble_material: Handle<StandardMaterial>,
     pub gib_chunk_mesh: Handle<Mesh>,
     pub gib_chunk_material: Handle<StandardMaterial>,
+    /// Procedural anatomical bloody-stump and charred-scrap meshes for player gibs.
+    pub gib_stumps: gib_meshes::GibStumpMeshes,
     pub tracer_mesh: Handle<Mesh>,
     pub tracer_materials: TracerMaterialCache,
     /// Surface impacts, explosion stages, puffs, trails, fire and bubbles.

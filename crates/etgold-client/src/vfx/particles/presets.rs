@@ -3,6 +3,7 @@
 use bevy::prelude::*;
 use bevy_hanabi::EffectAsset;
 
+use super::gib_meshes::GibStumpMeshes;
 use super::{TracerMaterialCache, VfxEffectPresets, VfxQuality};
 use crate::vfx::effects::{DEFAULT_SPEC, EffectLibrary, FxSpec, Size, Velocity, build_with_depth};
 use crate::vfx::soft_particles::SoftDepthParams;
@@ -97,9 +98,12 @@ pub fn init_vfx_presets(
     let blood_puff = fx(&BLOOD_PUFF);
     let blood_puff_classic = fx(&BLOOD_PUFF_CLASSIC);
     let blood_droplets = fx(&BLOOD_DROPLETS);
+    let blood_charred_bits = fx(&BLOOD_CHARRED_BITS);
     let gib_burst = fx(&GIB_BURST);
     let gib_burst_classic = fx(&GIB_BURST_CLASSIC);
     let gib_droplets = fx(&GIB_DROPLETS);
+    let gib_burnt_bits = fx(&GIB_BURNT_BITS);
+    let gib_burnt_soot = fx(&GIB_BURNT_SOOT);
     let gib_junction_blood = fx(&GIB_JUNCTION_BLOOD);
     let gib_junction_blood_classic = fx(&GIB_JUNCTION_BLOOD_CLASSIC);
     let flamethrower_jet = fx(&FLAMETHROWER_JET);
@@ -142,13 +146,9 @@ pub fn init_vfx_presets(
         unlit: true,
         ..default()
     });
-    let gib_chunk_mesh = meshes.add(Cuboid::new(3.2, 2.4, 3.8));
-    let gib_chunk_material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.13, 0.010, 0.010),
-        perceptual_roughness: 0.88,
-        reflectance: 0.08,
-        ..default()
-    });
+    let gib_stumps = GibStumpMeshes::build(&mut meshes, &mut materials);
+    let gib_chunk_mesh = gib_stumps.leg_stump.clone();
+    let gib_chunk_material = gib_stumps.flesh_material.clone();
     let tracer_mesh = meshes.add(Cuboid::new(0.45, 0.45, 1.0));
 
     commands.insert_resource(VfxEffectPresets {
@@ -160,9 +160,12 @@ pub fn init_vfx_presets(
         blood_puff,
         blood_puff_classic,
         blood_droplets,
+        blood_charred_bits,
         gib_burst,
         gib_burst_classic,
         gib_droplets,
+        gib_burnt_bits,
+        gib_burnt_soot,
         gib_junction_blood,
         gib_junction_blood_classic,
         flamethrower_jet,
@@ -181,6 +184,7 @@ pub fn init_vfx_presets(
         bubble_material,
         gib_chunk_mesh,
         gib_chunk_material,
+        gib_stumps,
         tracer_mesh,
         tracer_materials: TracerMaterialCache::default(),
         fx: EffectLibrary::new(&mut effects),
@@ -297,17 +301,18 @@ const TOOL_SPARKS: FxSpec = FxSpec {
     ..DEFAULT_SPEC
 };
 
-/// Deep arterial-crimson blood mist for flesh impacts. Linear RGB darkening as the mist
-/// disperses (avoids neon-pink sRGB blow-out in Bevy's linear pipeline).
+/// Deep venous-crimson blood mist for flesh impacts. Linear RGB values are calibrated low so
+/// even under sunlit `LitParticleEmitter` gain (`~1.5x`) the mist stays dark, rich blood instead
+/// of washing out pink over bright backgrounds.
 const BLOOD_PUFF: FxSpec = FxSpec {
     name: "et_blood_puff",
     capacity: 96,
     burst: 18.0,
     colors: &[
-        (0.0, [0.22, 0.006, 0.006, 0.0]),
-        (0.10, [0.19, 0.005, 0.005, 0.78]),
-        (0.52, [0.10, 0.003, 0.003, 0.46]),
-        (1.0, [0.04, 0.001, 0.001, 0.0]),
+        (0.0, [0.068, 0.0012, 0.0012, 0.0]),
+        (0.10, [0.058, 0.0010, 0.0010, 0.86]),
+        (0.52, [0.028, 0.0005, 0.0005, 0.56]),
+        (1.0, [0.010, 0.0002, 0.0002, 0.0]),
     ],
     size: Size::Gradient(&[
         (0.0, [3.4, 3.4, 3.4]),
@@ -328,23 +333,23 @@ const BLOOD_PUFF: FxSpec = FxSpec {
 const BLOOD_PUFF_CLASSIC: FxSpec = FxSpec {
     name: "et_blood_puff_classic",
     colors: &[
-        (0.0, [0.22, 0.006, 0.006, 0.0]),
-        (0.10, [0.19, 0.005, 0.005, 0.86]),
-        (0.52, [0.10, 0.003, 0.003, 0.60]),
-        (1.0, [0.04, 0.001, 0.001, 0.0]),
+        (0.0, [0.068, 0.0012, 0.0012, 0.0]),
+        (0.10, [0.058, 0.0010, 0.0010, 0.92]),
+        (0.52, [0.028, 0.0005, 0.0005, 0.68]),
+        (1.0, [0.010, 0.0002, 0.0002, 0.0]),
     ],
     ..BLOOD_PUFF
 };
 
-/// Fast, velocity-aligned arterial droplets spraying out of flesh impacts and gibs.
+/// Fast, velocity-aligned dark arterial droplets spraying out of flesh impacts.
 const BLOOD_DROPLETS: FxSpec = FxSpec {
     name: "et_blood_droplets",
     capacity: 128,
     burst: 22.0,
     colors: &[
-        (0.0, [0.25, 0.007, 0.007, 0.96]),
-        (0.55, [0.12, 0.003, 0.003, 0.84]),
-        (1.0, [0.055, 0.001, 0.001, 0.0]),
+        (0.0, [0.085, 0.0015, 0.0015, 0.98]),
+        (0.55, [0.036, 0.0007, 0.0007, 0.88]),
+        (1.0, [0.014, 0.0003, 0.0003, 0.0]),
     ],
     size: Size::Gradient(&[
         (0.0, [3.2, 1.8, 1.0]),
@@ -363,23 +368,63 @@ const BLOOD_DROPLETS: FxSpec = FxSpec {
     ..DEFAULT_SPEC
 };
 
+/// Base count of black/burnt coagulated bits supplementing a flesh blood impact.
+pub(super) const BLOOD_CHARRED_BITS_COUNT: f32 = 10.0;
+/// Particle capacity of flesh-impact black/burnt bits.
+pub(super) const BLOOD_CHARRED_BITS_CAPACITY: u32 = 64;
+
+/// Dark blackened/burnt tissue clots and scorched flecks supplementing flesh blood hits.
+const BLOOD_CHARRED_BITS: FxSpec = FxSpec {
+    name: "et_blood_charred_bits",
+    capacity: BLOOD_CHARRED_BITS_CAPACITY,
+    burst: BLOOD_CHARRED_BITS_COUNT,
+    colors: &[
+        (0.0, [0.015, 0.005, 0.004, 0.96]),
+        (0.55, [0.007, 0.0035, 0.003, 0.88]),
+        (1.0, [0.003, 0.002, 0.002, 0.0]),
+    ],
+    size: Size::Gradient(&[
+        (0.0, [2.8, 2.0, 1.0]),
+        (0.5, [2.1, 1.5, 1.0]),
+        (1.0, [1.3, 1.0, 1.0]),
+    ]),
+    pos_radius: 1.8,
+    velocity: Velocity::Box(Vec3::new(-85.0, 28.0, -85.0), Vec3::new(85.0, 165.0, 85.0)),
+    lifetime: (0.24, 0.55),
+    accel: Vec3::new(0.0, -580.0, 0.0),
+    drag: 0.65,
+    along_velocity: true,
+    alpha_discard: false,
+    lit: true,
+    sprite: Some(VfxSpriteKind::BloodSplat),
+    ..DEFAULT_SPEC
+};
+
 /// Particle capacity of the gib gore cloud.
 pub(super) const GIB_BURST_CAPACITY: u32 = 320;
 /// Base particle count of the gib gore cloud (before quality density scaling).
 pub(super) const GIB_BURST_COUNT: f32 = 110.0;
 /// Base arterial droplet count thrown with a gib gore cloud.
 pub(super) const GIB_DROPLET_COUNT: f32 = 110.0;
+/// Particle capacity of the black/burnt bits bursting out of a gibbed player.
+pub(super) const GIB_BURNT_BITS_CAPACITY: u32 = 192;
+/// Base count of black/burnt bits thrown with a gib gore cloud.
+pub(super) const GIB_BURNT_BITS_COUNT: f32 = 68.0;
+/// Particle capacity of dark burnt soot puffs interleaved into a gib gore cloud.
+pub(super) const GIB_BURNT_SOOT_CAPACITY: u32 = 160;
+/// Base count of dark burnt soot puffs thrown with a gib gore cloud.
+pub(super) const GIB_BURNT_SOOT_COUNT: f32 = 48.0;
 
-/// Heavier dark-crimson gore cloud for player gibbing (`EV_GIB_PLAYER`).
+/// Heavy, dark coagulated-crimson gore cloud for player gibbing (`EV_GIB_PLAYER`).
 const GIB_BURST: FxSpec = FxSpec {
     name: "et_gib_burst",
     capacity: GIB_BURST_CAPACITY,
     burst: GIB_BURST_COUNT,
     colors: &[
-        (0.0, [0.14, 0.004, 0.004, 0.0]),
-        (0.08, [0.12, 0.003, 0.003, 0.88]),
-        (0.52, [0.06, 0.002, 0.002, 0.56]),
-        (1.0, [0.022, 0.001, 0.001, 0.0]),
+        (0.0, [0.044, 0.0008, 0.0008, 0.0]),
+        (0.08, [0.038, 0.0007, 0.0007, 0.92]),
+        (0.52, [0.018, 0.0004, 0.0004, 0.66]),
+        (1.0, [0.007, 0.0002, 0.0002, 0.0]),
     ],
     size: Size::Gradient(&[
         (0.0, [18.0, 18.0, 18.0]),
@@ -400,21 +445,21 @@ const GIB_BURST: FxSpec = FxSpec {
 const GIB_BURST_CLASSIC: FxSpec = FxSpec {
     name: "et_gib_burst_classic",
     colors: &[
-        (0.0, [0.14, 0.004, 0.004, 0.0]),
-        (0.08, [0.12, 0.003, 0.003, 0.94]),
-        (0.52, [0.06, 0.002, 0.002, 0.72]),
-        (1.0, [0.022, 0.001, 0.001, 0.0]),
+        (0.0, [0.044, 0.0008, 0.0008, 0.0]),
+        (0.08, [0.038, 0.0007, 0.0007, 0.96]),
+        (0.52, [0.018, 0.0004, 0.0004, 0.78]),
+        (1.0, [0.007, 0.0002, 0.0002, 0.0]),
     ],
     ..GIB_BURST
 };
 
-/// Larger, darker arterial droplets sprayed out during player gibbing (`EV_GIB_PLAYER`).
+/// Larger, dark coagulated blood droplets sprayed out during player gibbing (`EV_GIB_PLAYER`).
 const GIB_DROPLETS: FxSpec = FxSpec {
     name: "et_gib_droplets",
     colors: &[
-        (0.0, [0.16, 0.004, 0.004, 0.96]),
-        (0.55, [0.078, 0.002, 0.002, 0.84]),
-        (1.0, [0.035, 0.001, 0.001, 0.0]),
+        (0.0, [0.056, 0.0010, 0.0010, 0.98]),
+        (0.55, [0.024, 0.0004, 0.0004, 0.88]),
+        (1.0, [0.010, 0.0002, 0.0002, 0.0]),
     ],
     size: Size::Gradient(&[
         (0.0, [6.4, 3.6, 1.0]),
@@ -424,14 +469,68 @@ const GIB_DROPLETS: FxSpec = FxSpec {
     ..BLOOD_DROPLETS
 };
 
-/// Larger, darker blood mist emitted at torn limb junctions during player gibbing.
+/// Ballistic black/burnt charred bits and scorched flesh flecks supplementing gib blood sprays.
+const GIB_BURNT_BITS: FxSpec = FxSpec {
+    name: "et_gib_burnt_bits",
+    capacity: GIB_BURNT_BITS_CAPACITY,
+    burst: GIB_BURNT_BITS_COUNT,
+    colors: &[
+        (0.0, [0.016, 0.006, 0.0045, 0.98]),
+        (0.55, [0.008, 0.004, 0.0035, 0.92]),
+        (1.0, [0.003, 0.002, 0.002, 0.0]),
+    ],
+    size: Size::Gradient(&[
+        (0.0, [6.4, 4.4, 1.0]),
+        (0.5, [4.8, 3.3, 1.0]),
+        (1.0, [2.8, 2.0, 1.0]),
+    ]),
+    pos_radius: 10.0,
+    velocity: Velocity::Sphere(110.0, 380.0),
+    lifetime: (0.45, 1.05),
+    accel: Vec3::new(0.0, -640.0, 0.0),
+    drag: 0.7,
+    along_velocity: true,
+    alpha_discard: false,
+    lit: true,
+    sprite: Some(VfxSpriteKind::BloodSplat),
+    ..DEFAULT_SPEC
+};
+
+/// Dark black/burnt soot wisps interleaved with the crimson gib cloud for scorched contrast.
+const GIB_BURNT_SOOT: FxSpec = FxSpec {
+    name: "et_gib_burnt_soot",
+    capacity: GIB_BURNT_SOOT_CAPACITY,
+    burst: GIB_BURNT_SOOT_COUNT,
+    colors: &[
+        (0.0, [0.014, 0.006, 0.005, 0.0]),
+        (0.10, [0.012, 0.006, 0.005, 0.88]),
+        (0.55, [0.006, 0.004, 0.004, 0.58]),
+        (1.0, [0.002, 0.002, 0.002, 0.0]),
+    ],
+    size: Size::Gradient(&[
+        (0.0, [14.0, 14.0, 14.0]),
+        (0.45, [42.0, 42.0, 42.0]),
+        (1.0, [64.0, 64.0, 64.0]),
+    ]),
+    pos_radius: 11.0,
+    velocity: Velocity::Sphere(80.0, 300.0),
+    lifetime: (0.50, 1.15),
+    accel: Vec3::new(0.0, -240.0, 0.0),
+    drag: 2.6,
+    alpha_discard: false,
+    lit: true,
+    sprite: Some(VfxSpriteKind::BloodCloud),
+    ..DEFAULT_SPEC
+};
+
+/// Larger, very dark blood mist emitted at torn limb junctions during player gibbing.
 const GIB_JUNCTION_BLOOD: FxSpec = FxSpec {
     name: "et_gib_junction_blood",
     colors: &[
-        (0.0, [0.145, 0.004, 0.004, 0.0]),
-        (0.10, [0.125, 0.003, 0.003, 0.78]),
-        (0.52, [0.065, 0.002, 0.002, 0.46]),
-        (1.0, [0.025, 0.001, 0.001, 0.0]),
+        (0.0, [0.046, 0.0008, 0.0008, 0.0]),
+        (0.10, [0.040, 0.0007, 0.0007, 0.86]),
+        (0.52, [0.020, 0.0004, 0.0004, 0.56]),
+        (1.0, [0.008, 0.0002, 0.0002, 0.0]),
     ],
     size: Size::Gradient(&[
         (0.0, [6.8, 6.8, 6.8]),
@@ -444,10 +543,10 @@ const GIB_JUNCTION_BLOOD: FxSpec = FxSpec {
 const GIB_JUNCTION_BLOOD_CLASSIC: FxSpec = FxSpec {
     name: "et_gib_junction_blood_classic",
     colors: &[
-        (0.0, [0.145, 0.004, 0.004, 0.0]),
-        (0.10, [0.125, 0.003, 0.003, 0.86]),
-        (0.52, [0.065, 0.002, 0.002, 0.60]),
-        (1.0, [0.025, 0.001, 0.001, 0.0]),
+        (0.0, [0.046, 0.0008, 0.0008, 0.0]),
+        (0.10, [0.040, 0.0007, 0.0007, 0.92]),
+        (0.52, [0.020, 0.0004, 0.0004, 0.68]),
+        (1.0, [0.008, 0.0002, 0.0002, 0.0]),
     ],
     ..GIB_JUNCTION_BLOOD
 };

@@ -6,7 +6,10 @@ use bevy_hanabi::{
 };
 
 use super::pools::{BurstArchetype, BurstEmitter, TransientVfxRings, track_capped};
-use super::presets::{GIB_BURST_CAPACITY, GIB_BURST_COUNT, GIB_DROPLET_COUNT};
+use super::presets::{
+    GIB_BURNT_BITS_CAPACITY, GIB_BURNT_BITS_COUNT, GIB_BURNT_SOOT_CAPACITY, GIB_BURNT_SOOT_COUNT,
+    GIB_BURST_CAPACITY, GIB_BURST_COUNT, GIB_DROPLET_COUNT,
+};
 use super::*;
 use crate::render::coords::bevy_to_et_pos;
 use crate::render::models::ModelMaterial;
@@ -20,7 +23,8 @@ use crate::vfx::routing::next_roll;
 /// Scale of the central gore cloud thrown when a player is gibbed (`EV_GIB_PLAYER`).
 pub(super) const GIB_SPRAY_SCALE: f32 = 1.8;
 
-/// Emits the gib gore cloud plus a dense arterial droplet spray at `tf`.
+/// Emits the dark gib gore cloud, interleaved black/burnt soot, arterial droplet spray, and
+/// ballistic charred/burnt bits at `tf`.
 pub(super) fn emit_gore_spray(
     commands: &mut Commands,
     bursts: &mut BurstEmitter<'_, '_, '_>,
@@ -37,10 +41,26 @@ pub(super) fn emit_gore_spray(
     );
     bursts.emit(
         commands,
+        BurstArchetype::GibBurntSoot,
+        presets.gib_burnt_soot.clone(),
+        GIB_BURNT_SOOT_COUNT,
+        GIB_BURNT_SOOT_CAPACITY,
+        tf,
+    );
+    bursts.emit(
+        commands,
         BurstArchetype::GibDroplets,
         presets.gib_droplets.clone(),
         GIB_DROPLET_COUNT,
         128,
+        tf,
+    );
+    bursts.emit(
+        commands,
+        BurstArchetype::GibBurntBits,
+        presets.gib_burnt_bits.clone(),
+        GIB_BURNT_BITS_COUNT,
+        GIB_BURNT_BITS_CAPACITY,
         tf,
     );
 }
@@ -84,42 +104,59 @@ pub(super) fn spawn_gib_chunk(
         },
         FragmentFade::new(FRAGMENT_FADE_SECS),
     );
-    let entity = match gib_cache.and_then(|cache| cache.lookup(&chunk.model)) {
-        Some(Some(parts)) if !parts.is_empty() => match parts.as_slice() {
-            [(mesh, ModelMaterial::Standard(mat))] => commands
-                .spawn((base, Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone())))
-                .id(),
-            [(mesh, ModelMaterial::Enhanced(mat))] => commands
-                .spawn((base, Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone())))
-                .id(),
-            parts => {
-                let root = commands.spawn(base).id();
-                for (mesh, material) in parts {
-                    material
-                        .spawn_mesh(commands, mesh.clone(), Transform::IDENTITY, root)
-                        .insert(NotShadowCaster);
+    let entity = if !chunk.is_main_chunk {
+        let scrap_seed = chunk
+            .pos
+            .x
+            .to_bits()
+            .wrapping_mul(31)
+            .wrapping_add(chunk.velocity.x.to_bits().wrapping_mul(17))
+            .wrapping_add(chunk.velocity.z.to_bits().wrapping_mul(13))
+            .wrapping_add(chunk.scale.to_bits());
+        let (mesh, mat) = presets.gib_stumps.scrap_for(scrap_seed, on_fire);
+        commands
+            .spawn((base, Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone())))
+            .id()
+    } else {
+        match gib_cache.and_then(|cache| cache.lookup(&chunk.model)) {
+            Some(Some(parts)) if !parts.is_empty() => match parts.as_slice() {
+                [(mesh, ModelMaterial::Standard(mat))] => commands
+                    .spawn((base, Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone())))
+                    .id(),
+                [(mesh, ModelMaterial::Enhanced(mat))] => commands
+                    .spawn((base, Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone())))
+                    .id(),
+                parts => {
+                    let root = commands.spawn(base).id();
+                    for (mesh, material) in parts {
+                        material
+                            .spawn_mesh(commands, mesh.clone(), Transform::IDENTITY, root)
+                            .insert(NotShadowCaster);
+                    }
+                    root
                 }
-                root
+            },
+            Some(_) => {
+                let (mesh, mat) = presets.gib_stumps.main_chunk_for_model(&chunk.model);
+                commands
+                    .spawn((base, Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone())))
+                    .id()
             }
-        },
-        Some(_) => commands
-            .spawn((
-                base,
-                Mesh3d(presets.gib_chunk_mesh.clone()),
-                MeshMaterial3d(presets.gib_chunk_material.clone()),
-            ))
-            .id(),
-        None => commands
-            .spawn((
-                base,
-                Mesh3d(presets.gib_chunk_mesh.clone()),
-                MeshMaterial3d(presets.gib_chunk_material.clone()),
-                FragmentModel {
-                    path: chunk.model.clone(),
-                    skin: None,
-                },
-            ))
-            .id(),
+            None => {
+                let (mesh, mat) = presets.gib_stumps.main_chunk_for_model(&chunk.model);
+                commands
+                    .spawn((
+                        base,
+                        Mesh3d(mesh.clone()),
+                        MeshMaterial3d(mat.clone()),
+                        FragmentModel {
+                            path: chunk.model.clone(),
+                            skin: None,
+                        },
+                    ))
+                    .id()
+            }
+        }
     };
 
     if chunk.is_main_chunk {

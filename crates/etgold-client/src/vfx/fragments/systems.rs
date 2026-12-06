@@ -8,7 +8,7 @@ use etgold_net::ProtocolProfile;
 
 use super::caches::{
     BrassModelCache, FragmentFade, FragmentModel, FragmentModelResolved, GibModelCache,
-    LostHatRing, STOCK_GIB_MODELS,
+    LostHatRing, STOCK_GIB_MODELS, darken_gib_model_parts,
 };
 use super::math::{
     ClientEventHistory, FRAGMENT_FADE_SECS, GIB_JUMP, GIB_JUNCTIONS, GORE_BLAST_MEMORY_MS,
@@ -473,7 +473,15 @@ pub fn attach_fragment_models_system(
     }
     for (entity, fragment, is_gib) in &pending {
         commands.entity(entity).insert(FragmentModelResolved);
-        let parts = cache.static_parts(&fragment.path, fragment.skin.as_deref(), &mut ctx);
+        let parts = cache
+            .static_parts(&fragment.path, fragment.skin.as_deref(), &mut ctx)
+            .map(|parts| {
+                if is_gib {
+                    darken_gib_model_parts(&parts, &mut ctx)
+                } else {
+                    parts
+                }
+            });
         if is_gib
             && fragment.skin.is_none()
             && let Some(gibs) = gibs.as_deref_mut()

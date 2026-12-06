@@ -6,9 +6,56 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use etgold_vfs::Vfs;
 
-use crate::render::models::Q3ModelAssetCtx;
+use crate::render::lighting::multiply_srgb_colors;
+use crate::render::models::{ModelMaterial, Q3ModelAssetCtx};
 use crate::render::weapons::{ModelParts, WeaponAssetCache};
 use crate::vfx::particles::{BrassModel, VfxEntityRing};
+
+/// Deep dark-crimson blood grading applied to VFS-loaded gib models (`models/gibs/*.md3` / `.mdc`)
+/// so pale pinkish stock textures (e.g. ET:Legacy `gibs.jpg`) read as dark, blood-drenched,
+/// scorched stumps instead of bright pink under Bevy's PBR lighting.
+pub const GIB_VFS_BLOOD_TINT: Color = Color::srgb(0.44, 0.14, 0.12);
+
+/// Clones the materials in `parts` and grades them with [`GIB_VFS_BLOOD_TINT`] plus low
+/// dielectric reflectance so VFS gib models never mutate shared templates and never wash out pink
+/// in direct sunlight.
+pub(crate) fn darken_gib_model_parts(
+    parts: &ModelParts,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+) -> ModelParts {
+    let graded = parts
+        .iter()
+        .map(|(mesh, material)| {
+            let next_mat = match material {
+                ModelMaterial::Standard(h) => {
+                    if let Some(mut mat) = ctx.materials.get(h).cloned() {
+                        mat.base_color = multiply_srgb_colors(mat.base_color, GIB_VFS_BLOOD_TINT);
+                        mat.perceptual_roughness = mat.perceptual_roughness.max(0.80);
+                        mat.reflectance = mat.reflectance.min(0.05);
+                        ModelMaterial::Standard(ctx.materials.add(mat))
+                    } else {
+                        material.clone()
+                    }
+                }
+                ModelMaterial::Enhanced(h) => {
+                    if let Some(mut mat) = ctx.q3_materials.get(h).cloned() {
+                        mat.base.base_color =
+                            multiply_srgb_colors(mat.base.base_color, GIB_VFS_BLOOD_TINT);
+                        mat.base.perceptual_roughness = mat.base.perceptual_roughness.max(0.80);
+                        mat.base.reflectance = mat.base.reflectance.min(0.05);
+                        let new_h = ctx.q3_materials.add(mat);
+                        ctx.material_animations.clone_entry(h, &new_h);
+                        ModelMaterial::Enhanced(new_h)
+                    } else {
+                        material.clone()
+                    }
+                }
+            };
+            (mesh.clone(), next_mat)
+        })
+        .collect();
+    Arc::new(graded)
+}
 
 /// Concurrent flying helmet cap (`CG_LoseHat` from `EV_LOSE_HAT` / `CG_GibPlayer`).
 pub const MAX_LOST_HATS: usize = 16;
@@ -116,9 +163,11 @@ impl GibModelCache {
         self.parts.clear();
         for path in STOCK_GIB_MODELS {
             let key = path.to_ascii_lowercase();
-            self.parts
-                .entry(key)
-                .or_insert_with(|| cache.static_parts(path, None, ctx));
+            self.parts.entry(key).or_insert_with(|| {
+                cache
+                    .static_parts(path, None, ctx)
+                    .map(|parts| darken_gib_model_parts(&parts, ctx))
+            });
         }
     }
 

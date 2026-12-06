@@ -51,10 +51,12 @@ fn enhance_blood_decal_rgba(rgba: &mut RgbaImage) {
         }
         let r_norm = (f32::from(p[0]) / norm_denom).clamp(0.0, 1.0);
         let a_norm = f32::from(p[3]) / 255.0;
-        let r = (36.0 + r_norm.powf(0.82) * 70.0).clamp(0.0, 255.0) as u8;
-        let g = (f32::from(p[1]) * 0.25).clamp(0.0, 6.0) as u8;
-        let b = (f32::from(p[2]) * 0.25).clamp(0.0, 6.0) as u8;
-        let a = (a_norm.powf(0.88) * 255.0).round().clamp(0.0, 255.0) as u8;
+        // Deep coagulated crimson: lifts pitch-black stock TGAs into readable dark blood without
+        // washing bright pixels into ketchup/pink under Bevy PBR.
+        let r = (30.0 + r_norm.powf(0.55) * 54.0).clamp(0.0, 84.0) as u8;
+        let g = (f32::from(p[1]) * 0.15).clamp(0.0, 4.0) as u8;
+        let b = (f32::from(p[2]) * 0.15).clamp(0.0, 4.0) as u8;
+        let a = (a_norm.powf(0.86) * 255.0).round().clamp(0.0, 255.0) as u8;
         p.0 = [r, g, b, a];
     }
 }
@@ -78,7 +80,7 @@ pub(super) fn prepare_decal_rgba(rgba: &mut RgbaImage, kind: DecalKind) {
         DecalKind::BulletHoleGlass => [200, 210, 220],
         DecalKind::ScorchMark => [14, 12, 10],
         DecalKind::Footprint => [36, 32, 28],
-        DecalKind::Blood => [142, 12, 12],
+        DecalKind::Blood => [76, 5, 5],
     };
     for pixel in rgba.pixels_mut() {
         let lum = ((u16::from(pixel[0]) * 77
@@ -320,18 +322,20 @@ pub(super) fn procedural_blood_decal_image(variant: usize) -> Image {
                 continue;
             }
 
-            // Organic liquid shading: dark coagulated core, rich wet arterial mid-body, slightly
-            // brighter wet meniscus rim and satellite droplets, subtle internal mottling.
+            // Organic liquid shading: very dark coagulated core with scorched/clotted flecks,
+            // deep venous crimson mid-body, and restrained dark-wet outer droplets (never pink).
             let mottle = 0.5
                 + 0.25 * (dx * 13.0 + p1).sin() * (dy * 11.0 + p2).cos()
                 + 0.25 * ((dx + dy) * 19.0 + p3).sin();
+            let char_speck = ((dx * 29.0 + p2).sin() * (dy * 23.0 - p1).cos()).max(0.0);
+            let char_darken = smoothstep(0.68, 0.92, char_speck) * 0.52;
             let core_depth = (1.0 - smoothstep(0.0, 0.48, r)) * pool_mask;
             let rim_factor = (1.0 - core_depth).clamp(0.0, 1.0);
-            let red = (64.0 + rim_factor * 84.0 + drop_mask * 18.0 + (mottle - 0.5) * 20.0)
-                .clamp(42.0, 182.0) as u8;
-            let green = (4.0 + rim_factor * 9.0 + drop_mask * 4.0).clamp(2.0, 22.0) as u8;
-            let blue = (5.0 + rim_factor * 7.0 + drop_mask * 3.0).clamp(3.0, 18.0) as u8;
-            let alpha = (coverage * (232.0 + core_depth * 18.0)).clamp(0.0, 248.0) as u8;
+            let base_red = 46.0 + rim_factor * 38.0 + drop_mask * 10.0 + (mottle - 0.5) * 14.0;
+            let red = (base_red * (1.0 - char_darken)).clamp(18.0, 96.0) as u8;
+            let green = (2.0 + rim_factor * 3.0 + drop_mask * 1.5).clamp(1.0, 6.0) as u8;
+            let blue = (2.0 + rim_factor * 2.5 + drop_mask * 1.0).clamp(1.0, 5.0) as u8;
+            let alpha = (coverage * (238.0 + core_depth * 14.0)).clamp(0.0, 252.0) as u8;
             data.extend_from_slice(&[red, green, blue, alpha]);
         }
     }

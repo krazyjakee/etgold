@@ -6,6 +6,9 @@ use super::super::gibs::{
     GIB_SPRAY_SCALE, emit_gore_spray, launch_gib_burst_chunks, nearest_gib_models, spawn_gib_chunk,
 };
 use super::super::pools::{BurstArchetype, BurstEmitter, TransientVfxRings, track_capped};
+use super::super::presets::{
+    BLOOD_CHARRED_BITS_CAPACITY, BLOOD_CHARRED_BITS_COUNT, GIB_BURNT_BITS_CAPACITY,
+};
 use super::super::water::{WaterDrips, spawn_water_drips};
 use super::super::{FollowPlayerVfx, ImpactSurface, PlayerGibChunk, VfxEffectPresets, VfxQuality};
 use super::{impact_bursts, spawn_impact_chips};
@@ -136,6 +139,14 @@ pub(super) fn spawn_impact_sparks(
             128,
             tf,
         );
+        bursts.emit(
+            commands,
+            BurstArchetype::BloodCharredBits,
+            presets.blood_charred_bits.clone(),
+            BLOOD_CHARRED_BITS_COUNT,
+            BLOOD_CHARRED_BITS_CAPACITY,
+            tf,
+        );
         return;
     }
     // Surface-matched impact particles (`CG_AddCommonImpact` per sound surface): only metal sparks;
@@ -191,6 +202,14 @@ pub(super) fn spawn_blood_puff(
         128,
         tf,
     );
+    bursts.emit(
+        commands,
+        BurstArchetype::BloodCharredBits,
+        presets.blood_charred_bits.clone(),
+        BLOOD_CHARRED_BITS_COUNT,
+        BLOOD_CHARRED_BITS_CAPACITY,
+        tf,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -227,6 +246,14 @@ pub(super) fn spawn_gib_blood_cloud(
         presets.gib_droplets.clone(),
         22.0,
         128,
+        tf,
+    );
+    bursts.emit(
+        commands,
+        BurstArchetype::GibBurntBits,
+        presets.gib_burnt_bits.clone(),
+        14.0,
+        GIB_BURNT_BITS_CAPACITY,
         tf,
     );
 }

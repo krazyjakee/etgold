@@ -23,8 +23,11 @@ pub(super) enum BurstArchetype {
     ToolSparks,
     BloodPuff,
     BloodDroplets,
+    BloodCharredBits,
     GibBurst,
     GibDroplets,
+    GibBurntBits,
+    GibBurntSoot,
     GibJunctionBlood,
     FlamethrowerJet,
     ImpactDust,
@@ -58,11 +61,14 @@ impl BurstArchetype {
             | Self::WaterBulletPlume => 16,
             Self::BloodPuff
             | Self::BloodDroplets
+            | Self::BloodCharredBits
             | Self::GibDroplets
+            | Self::GibBurntBits
             | Self::GibJunctionBlood
             | Self::FlamethrowerJet => 12,
             Self::ImpactDirt | Self::ImpactWood | Self::ImpactSnow | Self::ImpactGlass => 12,
             Self::GibBurst
+            | Self::GibBurntSoot
             | Self::Shockwave
             | Self::BlastDirt
             | Self::WaterBlastPlume
@@ -80,8 +86,11 @@ impl BurstArchetype {
             | Self::ImpactSnow
             | Self::BloodPuff
             | Self::BloodDroplets
+            | Self::BloodCharredBits
             | Self::GibBurst
             | Self::GibDroplets
+            | Self::GibBurntBits
+            | Self::GibBurntSoot
             | Self::GibJunctionBlood
             | Self::WaterSpray
             | Self::WaterColumn
@@ -104,8 +113,14 @@ impl BurstArchetype {
             Self::ExplosionFireball => Some(&sprites.explosion_fire),
             Self::FlamethrowerJet => Some(&sprites.flame_fire),
             Self::ExplosionEmbers | Self::ImpactSparks | Self::ToolSparks => Some(&sprites.spark),
-            Self::BloodPuff | Self::GibBurst | Self::GibJunctionBlood => Some(&sprites.blood_cloud),
-            Self::BloodDroplets | Self::GibDroplets => Some(&sprites.blood_splat),
+            Self::BloodPuff
+            | Self::GibBurst
+            | Self::GibBurntSoot
+            | Self::GibJunctionBlood => Some(&sprites.blood_cloud),
+            Self::BloodDroplets
+            | Self::BloodCharredBits
+            | Self::GibDroplets
+            | Self::GibBurntBits => Some(&sprites.blood_splat),
             Self::ImpactDust
             | Self::ImpactSnow
             | Self::Shockwave
@@ -130,10 +145,13 @@ impl BurstArchetype {
             Self::ExplosionEmbers => 1.5,
             Self::ImpactSparks => 0.55,
             Self::ToolSparks => 0.4,
-            Self::BloodPuff | Self::BloodDroplets | Self::GibDroplets | Self::GibJunctionBlood => {
-                0.65
-            }
-            Self::GibBurst => 1.25,
+            Self::BloodPuff
+            | Self::BloodDroplets
+            | Self::BloodCharredBits
+            | Self::GibDroplets
+            | Self::GibJunctionBlood => 0.65,
+            Self::GibBurntBits => 1.15,
+            Self::GibBurst | Self::GibBurntSoot => 1.25,
             Self::FlamethrowerJet => 0.8,
             Self::ImpactDust => 1.2,
             Self::ImpactDirt => 1.1,
