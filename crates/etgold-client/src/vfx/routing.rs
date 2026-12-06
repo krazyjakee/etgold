@@ -37,11 +37,11 @@ use etgold_physics::contents::{
 };
 
 use brass::{EjectedBrass, brass_shot, brass_shot_for_hand, eject_brass};
-pub use muzzle::{clamp_first_person_tracer_start, fallback_local_muzzle_pose};
 use muzzle::{
     TRACER_TAG_SNAP, resolve_flash_shooter, resolve_muzzle_pose, resolve_muzzle_pose_for_hand,
     snap_to_muzzle, tool_spark_pose,
 };
+pub use muzzle::{clamp_first_person_tracer_start, fallback_local_muzzle_pose};
 use water::{
     route_blast_water_splash, route_water_transition, underwater_blast_probe, water_surface_above,
     water_surface_below,
@@ -639,11 +639,7 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                             .anchors
                             .is_some_and(|a| a.akimbo_fire(ctx.local.client_num));
                         local_muzzle_hand = Some(left_hand);
-                        clamp_first_person_tracer_start(
-                            et_to_bevy_pos(ctx.local.eye),
-                            muzzle,
-                            end,
-                        )
+                        clamp_first_person_tracer_start(et_to_bevy_pos(ctx.local.eye), muzzle, end)
                     } else {
                         snap_to_muzzle(ctx.anchors, pos)
                     }

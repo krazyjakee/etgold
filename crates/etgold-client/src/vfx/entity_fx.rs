@@ -354,9 +354,12 @@ pub fn sync_entity_fx_system(
                 post_fire_barrel_smoke_window(shot.weapon)
             {
                 let candidate_end = now + f64::from(duration_secs);
-                let replace = state.barrel_smoke.get(&shot.shooter_entity_num).is_none_or(
-                    |cur| candidate_end >= cur.start_secs + f64::from(cur.duration_secs),
-                );
+                let replace = state
+                    .barrel_smoke
+                    .get(&shot.shooter_entity_num)
+                    .is_none_or(|cur| {
+                        candidate_end >= cur.start_secs + f64::from(cur.duration_secs)
+                    });
                 if replace {
                     state.barrel_smoke.insert(
                         shot.shooter_entity_num,
@@ -534,7 +537,9 @@ pub fn sync_entity_fx_system(
                 smoke.life = w.life;
                 smoke.dir = Vec3::Y * 22.0;
                 smoke.tint = Color::srgba(0.68, 0.68, 0.68, w.max_alpha * frac);
-                state.wanted.insert((ent.number, EntityFxKind::BarrelSmoke), smoke);
+                state
+                    .wanted
+                    .insert((ent.number, EntityFxKind::BarrelSmoke), smoke);
             }
         }
         // `.weap`-configured `missileDlight` when the missile emitted no trail desire carrying it.
@@ -706,7 +711,10 @@ pub fn sync_entity_fx_system(
                             smoke.active = should_emit;
                         }
                     }
-                    if matches!(d.kind, EntityFxKind::MarkerSmoke | EntityFxKind::RocketTrail) {
+                    if matches!(
+                        d.kind,
+                        EntityFxKind::MarkerSmoke | EntityFxKind::RocketTrail
+                    ) {
                         // Spread this frame's puffs back along the path the emitter just flew.
                         smoke.streak = pyro_streak(prev_pos, d.pos);
                     }

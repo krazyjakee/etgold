@@ -157,6 +157,7 @@ pub(super) fn local_flamethrower_loaded(ps: &etgold_net::PlayerState) -> bool {
 
 /// `CG_EntOnFire` looping sounds (`cg_ents.c:288-294`): crackling `flame_burn.wav` plus
 /// movement-modulated `flame_pilot.wav` on burning players and corpses.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn burning_entity_loop_sounds(
     e_type: i32,
     on_fire_start: i32,
@@ -211,8 +212,8 @@ pub(super) fn smoke_bomb_loop_sound<'a>(
         .overheat_sound(WeaponId::SmokeGrenade)
         .filter(|s| !s.is_empty())?;
     let frac = (ent.state.effect1_time as f32 / SMOKEBOMB_FINALRADIUS).clamp(0.0, 1.0);
-    let volume = (SMOKEBOMB_STARTRADIUS as f32 + frac * (100.0 - SMOKEBOMB_STARTRADIUS as f32))
-        / 255.0;
+    let volume =
+        (SMOKEBOMB_STARTRADIUS as f32 + frac * (100.0 - SMOKEBOMB_STARTRADIUS as f32)) / 255.0;
     Some((sound, volume))
 }
 
