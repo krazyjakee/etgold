@@ -22,9 +22,13 @@ env:
   # Never contact the public release repository from automated runs.
   ETGOLD_NO_UPDATE: "1"
 
+# Lint and the two test jobs run in parallel, each with its own dependency cache
+# (Swatinem/rust-cache keys on job, rustc, lockfile and manifests; workspace crates are never
+# cached, so they always rebuild from the checked-out sources). Together `test-domain` and
+# `test-client` run exactly what `cargo test --workspace` runs.
 jobs:
-  check:
-    name: Format, Lint & Test
+  lint:
+    name: Format, Lint & Static Checks
     runs-on: ubuntu-latest
     env:
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
@@ -35,16 +39,19 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
           rustup default stable
+      # Formatting needs no system headers or build artifacts: fail in seconds, before anything else.
+      - name: Check formatting
+        run: cargo fmt --all -- --check
       - name: Install Linux audio/window dev headers
         run: |
           sudo apt-get update
           sudo apt-get install -y lld pkg-config libasound2-dev libudev-dev libx11-dev libwayland-dev libxkbcommon-dev
-      - name: Check formatting
-        run: cargo fmt --all -- --check
+      - name: Cache cargo registry and dependency builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Run workspace unit and integration tests
-        run: cargo test --workspace
       - name: Verify Bevy-free domain crates
         run: |
           for crate in etgold-cvar etgold-vfs etgold-bsp etgold-models etgold-shader etgold-net etgold-physics etgold-cgame etgold-update etgold-mirror-pack etgold-modkit etgold-server; do
@@ -84,6 +91,48 @@ jobs:
             echo "ERROR: x86_64-unknown-linux-gnu rustc default cfg enables AVX2/AVX-512."
             exit 1
           fi
+
+  # The 13 Bevy-free crates: no Bevy/wgpu in the dependency graph and no system dev headers, so
+  # this job never pays for the client's dependency tree.
+  test-domain:
+    name: Test (Bevy-free crates)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - name: Cache cargo registry and dependency builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Run unit and integration tests (all crates except etgold-client)
+        run: cargo test --workspace --exclude etgold-client
+
+  test-client:
+    name: Test (client)
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - name: Install Linux audio/window dev headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lld pkg-config libasound2-dev libudev-dev libx11-dev libwayland-dev libxkbcommon-dev
+      - name: Cache cargo registry and dependency builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Run etgold-client unit and integration tests
+        run: cargo test -p etgold-client
 
   mod-packs:
     name: Build mod packs
