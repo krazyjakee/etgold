@@ -301,19 +301,19 @@ impl SortedSmokePool {
             SortedSmokeEmitterKind::PyroSmoke => {
                 let jitter = self
                     .rng
-                    .vec3_box(Vec3::new(-6.0, -2.0, -6.0), Vec3::new(6.0, 6.0, 6.0));
+                    .vec3_box(Vec3::new(-4.0, -2.0, -4.0), Vec3::new(4.0, 4.0, 4.0));
                 let along = emitter.streak * self.rng.f32_01();
                 let billow = self
                     .rng
-                    .vec3_box(Vec3::new(-14.0, -4.0, -14.0), Vec3::new(14.0, 10.0, 14.0));
+                    .vec3_box(Vec3::new(-7.0, -2.0, -7.0), Vec3::new(7.0, 6.0, 7.0));
                 let white_mix = self.rng.f32_01();
                 let base_rgb = Vec3::new(
                     emitter.tint.x + (1.0 - emitter.tint.x) * white_mix,
                     emitter.tint.y + (1.0 - emitter.tint.y) * white_mix,
                     emitter.tint.z + (1.0 - emitter.tint.z) * white_mix,
                 );
-                let start_size = 16.0 * emitter.size.max(0.25);
-                let end_size = self.rng.range(50.0, 270.0) * emitter.size.max(0.05);
+                let start_size = 12.0 * emitter.size.max(0.25);
+                let end_size = self.rng.range(36.0, 104.0) * emitter.size.max(0.05);
                 SmokeParticle {
                     spawn_id,
                     atlas,
@@ -321,11 +321,11 @@ impl SortedSmokePool {
                     emitter: Some(entity),
                     pos: origin + jitter + along,
                     vel: billow + emitter.drift,
-                    accel: Vec3::new(0.0, 3.0, 0.0),
-                    drag: 0.35,
+                    accel: Vec3::new(0.0, 2.0, 0.0),
+                    drag: 0.42,
                     drag_first: false,
                     age: 0.0,
-                    lifetime: self.rng.range(4.8, 7.6) * emitter.life_scale.max(0.05),
+                    lifetime: self.rng.range(2.6, 4.2) * emitter.life_scale.max(0.05),
                     start_size,
                     end_size,
                     scale: 1.0,
@@ -344,32 +344,48 @@ impl SortedSmokePool {
                 }
             }
             SortedSmokeEmitterKind::CovertSmoke { particle_size, .. } => {
-                let offset =
-                    self.rng.unit_sphere_volume() * (COVERT_SMOKE_DEFAULT_RADIUS * 0.55 * scale);
-                let vel_dir = offset.normalize_or_zero();
+                // Keep Covert Ops smoke compact and ground-hugging like W:ET's
+                // `CG_SpawnSmokeSprite` instead of compounding `scale` (up to 3.0 at max
+                // `effect1_time`) across spawn radius, puff diameter, and outward speed (#212).
+                let spread_scale = scale.clamp(0.35, 1.60);
+                let puff_scale = (0.72 + 0.22 * scale).clamp(0.60, 1.20);
+                let raw_offset = self.rng.unit_sphere_volume();
+                let offset = Vec3::new(
+                    raw_offset.x * (COVERT_SMOKE_DEFAULT_RADIUS * 0.44 * spread_scale),
+                    raw_offset.y.abs() * (COVERT_SMOKE_DEFAULT_RADIUS * 0.16 * spread_scale) - 8.0,
+                    raw_offset.z * (COVERT_SMOKE_DEFAULT_RADIUS * 0.44 * spread_scale),
+                );
+                let horiz = Vec3::new(offset.x, 0.0, offset.z);
+                let vel_dir = horiz.normalize_or_zero();
                 let vel_dir = if vel_dir.length_squared() > 1e-6 {
                     vel_dir
                 } else {
-                    self.rng.unit_sphere_surface()
+                    let s = self.rng.unit_sphere_surface();
+                    Vec3::new(s.x, 0.0, s.z).normalize_or(Vec3::X)
                 };
-                let speed = self.rng.range(14.0, 38.0) * scale;
+                let speed = self.rng.range(10.0, 22.0) * spread_scale.sqrt();
+                let vel = Vec3::new(
+                    vel_dir.x * speed,
+                    self.rng.range(2.0, 8.0),
+                    vel_dir.z * speed,
+                );
                 SmokeParticle {
                     spawn_id,
                     atlas,
                     kind: emitter.kind,
                     emitter: Some(entity),
                     pos: origin + offset,
-                    vel: vel_dir * speed,
-                    accel: Vec3::new(0.0, 12.0, 0.0),
-                    drag: 1.8,
+                    vel,
+                    accel: Vec3::new(0.0, 2.5, 0.0),
+                    drag: 2.2,
                     drag_first: false,
                     age: 0.0,
-                    lifetime: self.rng.range(2.4, 3.6),
-                    start_size: particle_size * 0.45 * scale,
-                    end_size: particle_size * 1.15 * scale,
-                    scale,
+                    lifetime: self.rng.range(1.9, 2.9),
+                    start_size: particle_size * 0.45 * puff_scale,
+                    end_size: particle_size * 1.05 * puff_scale,
+                    scale: puff_scale,
                     roll_phase: self.rng.range(0.0, std::f32::consts::TAU),
-                    spin_rate: self.rng.range(-0.25, 0.25),
+                    spin_rate: self.rng.range(-0.22, 0.22),
                     spin_start_age: 0.0,
                     frame_offset,
                     base_color: Vec4::ONE,

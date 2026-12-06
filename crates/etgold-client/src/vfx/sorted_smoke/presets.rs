@@ -152,9 +152,8 @@ impl SortedSmokeEmitterKind {
     #[must_use]
     pub const fn atlas(self) -> SmokeAtlas {
         match self {
-            Self::BurningTank | Self::RocketTrail => SmokeAtlas::Wispy,
-            Self::PyroSmoke
-            | Self::CovertSmoke { .. }
+            Self::BurningTank | Self::RocketTrail | Self::PyroSmoke => SmokeAtlas::Wispy,
+            Self::CovertSmoke { .. }
             | Self::Smoker
             | Self::SmokeColumn
             | Self::BlastSmoke
@@ -500,8 +499,8 @@ impl SmokeParticle {
             SortedSmokeEmitterKind::CovertSmoke { particle_size, .. } => {
                 let keys = [
                     (0.0, particle_size * 0.45),
-                    (0.3, particle_size),
-                    (1.0, particle_size * 1.15),
+                    (0.3, particle_size * 0.95),
+                    (1.0, particle_size * 1.05),
                 ];
                 sample_f32_gradient(&keys, t) * self.scale
             }
@@ -556,8 +555,8 @@ impl SmokeParticle {
             SortedSmokeEmitterKind::PyroSmoke => {
                 let keys = [
                     (0.0, [1.0, 1.0, 1.0, 0.0]),
-                    (0.06, [1.0, 1.0, 1.0, 1.0]),
-                    (0.45, [1.0, 1.0, 1.0, 0.7]),
+                    (0.08, [1.0, 1.0, 1.0, 0.62]),
+                    (0.45, [1.0, 1.0, 1.0, 0.38]),
                     (1.0, [1.0, 1.0, 1.0, 0.0]),
                 ];
                 self.base_color * lit * sample_vec4_gradient(&keys, t)

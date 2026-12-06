@@ -419,24 +419,27 @@ pub fn entity_fx_desires(
                             // trails use slimmer puffs than a resting canister's plume.
                             let mut d = FxDesire::new(EntityFxKind::MarkerSmoke, pos);
                             let speed = if moving { ent.velocity.length() } else { 0.0 };
-                            d.rate = pyro_rate_for_speed(speed);
+                            // Resting canisters emit airy rising wisps rather than dense opaque
+                            // walls; moving spotter/arty trails stay continuous in flight (#212).
+                            let rate_scale = if moving { 0.72 } else { 0.52 };
+                            d.rate = pyro_rate_for_speed(speed) * rate_scale;
                             d.size = if is_landmine {
-                                0.6
+                                0.52
                             } else if moving {
-                                0.55
+                                0.48
                             } else {
-                                1.0
+                                0.78
                             };
                             d.life = 1.0;
                             d.dir = if is_landmine {
                                 Vec3::new(12.5, 29.0, 4.2)
                             } else {
-                                Vec3::new(18.0, 42.0, 6.0)
+                                Vec3::new(14.0, 38.0, 5.0)
                             };
                             d.tint = if s.team_num == TEAM_ALLIES {
-                                Color::srgba(0.5, 0.5, 1.0, 0.5)
+                                Color::srgba(0.5, 0.5, 1.0, 0.42)
                             } else {
-                                Color::srgba(1.0, 0.5, 0.5, 0.5)
+                                Color::srgba(1.0, 0.5, 0.5, 0.42)
                             };
                             d.light = missile_light.take();
                             out.push(d);
