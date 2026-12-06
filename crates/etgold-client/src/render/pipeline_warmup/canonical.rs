@@ -232,15 +232,7 @@ fn build_canonical_q3_specs(
 
     let shadows = !classic_mode;
     let mut specs = vec![
-        spec(
-            true,
-            true,
-            want_pbr,
-            false,
-            true,
-            false,
-            fog_opaque_mat,
-        ),
+        spec(true, true, want_pbr, false, true, false, fog_opaque_mat),
         spec(
             true,
             true,
@@ -628,10 +620,7 @@ pub fn prepare_canonical_pipeline_warmup_system(
     // Defer front-end warmup while the Settings overlay is open so switching between ET Gold and
     // Classic in Options never triggers synchronous Metal pipeline compilation freezes mid-click.
     let in_settings_overlay = ctx.overlays.as_deref().is_some_and(|o| o.show_settings);
-    let config_settled = ctx
-        .config
-        .as_deref()
-        .is_none_or(ConfigState::is_loaded);
+    let config_settled = ctx.config.as_deref().is_none_or(ConfigState::is_loaded);
     let auto_config_settled = ctx
         .hw_profile
         .as_deref()

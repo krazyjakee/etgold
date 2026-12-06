@@ -570,6 +570,9 @@ mod tests {
 
         let small = grid(0.0);
         let oversized_verts = tessellate_patch(&small, 3, 3, 1_000);
-        assert!(matches!(oversized_verts, Err(BspError::InvalidPatch { .. })));
+        assert!(matches!(
+            oversized_verts,
+            Err(BspError::InvalidPatch { .. })
+        ));
     }
 }

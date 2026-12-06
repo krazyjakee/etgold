@@ -105,8 +105,8 @@ pub(super) fn build_egw_image(
     let width = rgba.width();
     let height = rgba.height();
     let raw = rgba.into_raw();
-    let has_alpha = format == TextureFormat::Rgba8UnormSrgb
-        && raw.chunks_exact(4).any(|px| px[3] < 255);
+    let has_alpha =
+        format == TextureFormat::Rgba8UnormSrgb && raw.chunks_exact(4).any(|px| px[3] < 255);
     let mut img = build_texture_image_from_raw(width, height, raw, format, true);
     if format == TextureFormat::Rgba8UnormSrgb {
         img = crate::render::image_quality::compress_rgba8_mip_image_bcn(img, has_alpha);

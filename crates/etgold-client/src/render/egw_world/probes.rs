@@ -463,8 +463,7 @@ fn apply_probe_to_root(
         LightgridVariantKey::Flat(flat_q),
         LightgridVariantKey::directional(ambient_lin, directed_lin, dir_bevy),
     );
-    let instanced_slot =
-        assets.upsert_lightgrid_slot(root, ambient_lin, directed_lin, dir_bevy);
+    let instanced_slot = assets.upsert_lightgrid_slot(root, ambient_lin, directed_lin, dir_bevy);
 
     assets.apply_to_hierarchy(commands, root, keys, instanced_slot, children, targets);
 }

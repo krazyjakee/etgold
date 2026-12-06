@@ -249,7 +249,11 @@ fn classifies_older_intel_mac_and_uhd_igpus_as_low() {
         );
         let rec_legacy = classify_hardware(&legacy);
         assert_eq!(rec_legacy.tier, HardwareTier::Low, "{legacy_name}");
-        assert_eq!(rec_legacy.base_preset, VisualPreset::Classic, "{legacy_name}");
+        assert_eq!(
+            rec_legacy.base_preset,
+            VisualPreset::Classic,
+            "{legacy_name}"
+        );
         assert_eq!(
             rec_legacy.graphics_preset(),
             GraphicsPreset::Classic,
@@ -1044,7 +1048,9 @@ fn evaluate_gpu_compatibility_enforces_primary_backend_and_compute_shaders() {
     );
     assert!(matches!(
         evaluate_gpu_compatibility(std::slice::from_ref(&llvmpipe), None),
-        GpuCompatibilityDecision::Unsupported(GpuIncompatibilityReason::SoftwareRasterizerOnly { .. })
+        GpuCompatibilityDecision::Unsupported(
+            GpuIncompatibilityReason::SoftwareRasterizerOnly { .. }
+        )
     ));
     assert_eq!(
         evaluate_gpu_compatibility_with_policy(std::slice::from_ref(&llvmpipe), None, true),

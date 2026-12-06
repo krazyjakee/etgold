@@ -23,7 +23,7 @@ use crate::audio::reverb::{reverb_send, spawn_reverb_bus};
 /// Threshold below which linear gain is treated as digital silence.
 const SILENCE_EPSILON: f32 = 1e-6;
 
-    /// Minimum pre-allocated voices for [`EffectsSpatialPool`].
+/// Minimum pre-allocated voices for [`EffectsSpatialPool`].
 pub const EFFECTS_SPATIAL_POOL_MIN_VOICES: usize = 2;
 
 /// Maximum simultaneous voices for [`EffectsSpatialPool`] (one-shot and entity combat SFX).

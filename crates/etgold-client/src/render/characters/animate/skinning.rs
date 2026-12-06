@@ -76,6 +76,8 @@ pub struct CharacterSkinScratch {
     pub(super) impostor_entities: HashMap<Entity, (Entity, i32)>,
     /// Rig root entities currently displaying their impostor quad with `rig.pivot` hidden.
     pub(super) impostor_active: HashSet<Entity>,
+    /// Monotonic frame counter driving periodic dead GPU bone-palette slot reclamation.
+    frame_counter: u64,
 }
 
 impl Default for CharacterSkinScratch {
@@ -99,6 +101,7 @@ impl Default for CharacterSkinScratch {
             impostor_mat_neutral: None,
             impostor_entities: HashMap::new(),
             impostor_active: HashSet::new(),
+            frame_counter: 0,
         }
     }
 }
@@ -645,9 +648,12 @@ pub fn animate_characters_system(
     // scratch Vec every frame; actual 1.64 MB image upload is coalesced once per frame inside
     // `sync_mdm_skinned_lightgrid_system` (which runs right after in `PostUpdate`), eliminating
     // duplicate 1.64 MB copies and `Assets<Image>` mutation churn.
+    scratch.frame_counter = scratch.frame_counter.wrapping_add(1);
     let should_reclaim = scratch.frame_counter.is_multiple_of(30);
     if should_reclaim
-        && bone_atlas.as_deref().is_some_and(|a| a.active_slot_count() > 0)
+        && bone_atlas
+            .as_deref()
+            .is_some_and(|a| a.active_slot_count() > 0)
         && let Some(atlas) = bone_atlas.as_deref_mut()
     {
         atlas.reclaim_dead_slots(|root| rigs.contains(root));

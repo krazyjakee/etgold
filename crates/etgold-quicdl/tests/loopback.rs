@@ -462,7 +462,14 @@ fn rejects_mismatched_fingerprint_and_closes_unauthorized_connection() {
         client_num: CLIENT_NUM,
         challenge: CHALLENGE,
     };
-    match download_pk3(&bad_fp_offer, &target, &home, 64 << 20, &cancel, &mut |_| {}) {
+    match download_pk3(
+        &bad_fp_offer,
+        &target,
+        &home,
+        64 << 20,
+        &cancel,
+        &mut |_| {},
+    ) {
         Err(QuicDlError::Connection(_)) => {}
         other => panic!("expected Connection error for mismatched fingerprint, got {other:?}"),
     }

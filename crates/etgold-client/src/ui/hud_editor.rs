@@ -13,8 +13,8 @@ use crate::ui::console::ConsolePrintEvent;
 use crate::ui::hud_layout::{AnchorPoint, HudComponent, HudLayout, save_huds};
 use crate::ui::state::{CvarStore, HudViewModel, UiScreen};
 use crate::ui::theme::{
-    egui_colors, et_button, et_cancel_button, et_close_x_button, et_ingame_frame, et_primary_button,
-    et_subwindow, et_titlebar,
+    egui_colors, et_button, et_cancel_button, et_close_x_button, et_ingame_frame,
+    et_primary_button, et_subwindow, et_titlebar,
 };
 use crate::ui::virtual_screen::VirtualScreen;
 

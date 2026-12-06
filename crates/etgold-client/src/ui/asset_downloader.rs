@@ -789,7 +789,9 @@ mod tests {
         assert!(is_loopback_url("http://127.0.0.1:8080/pak0.pk3"));
         assert!(is_loopback_url("http://localhost/pak0.pk3"));
         assert!(is_loopback_url("http://[::1]:9000/pak0.pk3"));
-        assert!(!is_loopback_url("http://mirror.etlegacy.com/etmain/pak0.pk3"));
+        assert!(!is_loopback_url(
+            "http://mirror.etlegacy.com/etmain/pak0.pk3"
+        ));
         assert!(!is_loopback_url("http://127.0.0.1@evil.example/pak0.pk3"));
         assert!(!is_loopback_url("https://127.0.0.1:8080/pak0.pk3"));
     }

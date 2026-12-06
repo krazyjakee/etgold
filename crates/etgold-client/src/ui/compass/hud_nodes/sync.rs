@@ -404,7 +404,8 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
                     set_centered_box(&mut node, 0.0, 0.0, pulse_d, pulse_d);
                 }
                 if let Ok(mut border) = ui.borders.get_mut(slot.pulse_ring) {
-                    let target_border = BorderColor::all(accent.with_alpha(pulse_a.clamp(0.0, 1.0)));
+                    let target_border =
+                        BorderColor::all(accent.with_alpha(pulse_a.clamp(0.0, 1.0)));
                     border.set_if_neq(target_border);
                 }
             }

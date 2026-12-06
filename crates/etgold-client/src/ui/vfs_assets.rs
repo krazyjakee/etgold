@@ -6,7 +6,7 @@
 //! and the procedural `bevy_ui` / egui fallback visible.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
@@ -490,7 +490,7 @@ pub fn ensure_ui_image(
     ui_images: &mut UiVfsImages,
 ) -> Option<UiVfsImage> {
     if is_menu_ui_image_path(path) {
-        if ui_images.source != Some(Arc::as_ptr(&vfs.vfs) as usize) {
+        if ui_images.source != Some(vfs.vfs.active_layer_signature()) {
             return load_vfs_image_with(&vfs.vfs, path, images, false, true);
         }
         if let Some(image) = ui_images.get(path) {
@@ -509,7 +509,7 @@ pub fn ensure_ui_image(
 
     let shader_filter = shader_uses_filter_mask(vfs, path);
     let known_filter_fallback = is_known_filter_reticle_path(path);
-    if ui_images.source != Some(Arc::as_ptr(&vfs.vfs) as usize) {
+    if ui_images.source != Some(vfs.vfs.active_layer_signature()) {
         // The cache belongs to another mount and is about to be reset: load standalone, with
         // an eager egui copy since this image cannot be materialized through the cache.
         return load_vfs_ui_image_for_shader(
@@ -677,11 +677,15 @@ pub fn load_ui_vfs_assets_system(
     user_textures: Option<Res<EguiUserTextures>>,
 ) {
     let source = vfs.as_ref().map(|v| v.vfs.active_layer_signature());
-    let need_hud_stage = screen
-        .as_deref()
-        .is_none_or(|s| !matches!(*s.get(), crate::ui::UiScreen::MainMenu | crate::ui::UiScreen::FirstLaunchWizard))
-        || overlays.as_deref().is_some_and(|o| o.show_settings)
-        || map_load.as_deref().is_some_and(crate::render::MapLoadState::is_loading);
+    let need_hud_stage = screen.as_deref().is_none_or(|s| {
+        !matches!(
+            *s.get(),
+            crate::ui::UiScreen::MainMenu | crate::ui::UiScreen::FirstLaunchWizard
+        )
+    }) || overlays.as_deref().is_some_and(|o| o.show_settings)
+        || map_load
+            .as_deref()
+            .is_some_and(crate::render::MapLoadState::is_loading);
 
     if source == ui_images.source {
         if need_hud_stage

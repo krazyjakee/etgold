@@ -82,7 +82,10 @@ const SCREENSHOT_MAX_FRAMES: u32 = 1800;
 pub(super) fn configure(app: &mut App) {
     let launch = app.world().resource::<LaunchArgs>();
     let enable_bench_telemetry = launch.benchmark_frames.is_some() || launch.benchmark_startup;
-    if let Some(telemetry) = app.world().get_resource::<crate::input::FramePhaseTelemetry>() {
+    if let Some(telemetry) = app
+        .world()
+        .get_resource::<crate::input::FramePhaseTelemetry>()
+    {
         telemetry.set_enabled(enable_bench_telemetry);
     }
     if let Some(workload) = app

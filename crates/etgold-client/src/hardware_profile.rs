@@ -433,7 +433,9 @@ pub fn sync_hardware_profile_system(
 
     if changed {
         state.recommendation = cli_override
-            .and_then(|mode| HardwareRecommendation::for_cli_override(mode, &state.snapshot.display))
+            .and_then(|mode| {
+                HardwareRecommendation::for_cli_override(mode, &state.snapshot.display)
+            })
             .unwrap_or_else(|| classify_hardware(&state.snapshot));
         if state.snapshot.gpu.probed {
             set_latest_version_summary(Some(HardwareVersionSummary {

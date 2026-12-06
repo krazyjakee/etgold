@@ -318,7 +318,7 @@ fn egui_copy_is_created_lazily_on_first_egui_use() {
     let (root, res, glow) = temp_ui_vfs("lazy");
     let mut assets = Assets::<Image>::default();
     let mut ui = UiVfsImages {
-        source: Some(Arc::as_ptr(&res.vfs) as usize),
+        source: Some(res.vfs.active_layer_signature()),
         ..default()
     };
 
@@ -368,7 +368,7 @@ fn ensure_ui_image_dedupes_cross_module_loads() {
     let (root, res, _) = temp_ui_vfs("dedupe");
     let mut assets = Assets::<Image>::default();
     let mut ui = UiVfsImages {
-        source: Some(Arc::as_ptr(&res.vfs) as usize),
+        source: Some(res.vfs.active_layer_signature()),
         ..default()
     };
     let first = ensure_ui_image(&res, "gfx/solid", &mut assets, &mut ui).unwrap();
@@ -539,7 +539,7 @@ fn shader_aliased_image_materializes_egui_copy_from_target_path() {
     let res = MapVfsResource::new(vfs);
     let mut assets = Assets::<Image>::default();
     let mut ui = UiVfsImages {
-        source: Some(Arc::as_ptr(&res.vfs) as usize),
+        source: Some(res.vfs.active_layer_signature()),
         ..default()
     };
 
@@ -651,7 +651,7 @@ fn filter_blend_reticle_masks_convert_white_center_to_transparent_alpha() {
     let res = MapVfsResource::new(vfs);
     let mut assets = Assets::<Image>::default();
     let mut ui = UiVfsImages {
-        source: Some(Arc::as_ptr(&res.vfs) as usize),
+        source: Some(res.vfs.active_layer_signature()),
         ..default()
     };
 
@@ -728,7 +728,7 @@ fn menu_ui_images_ignore_mods_while_hud_images_allow_mod_overrides() {
     let res = MapVfsResource::new(vfs);
     let mut assets = Assets::<Image>::default();
     let mut ui = UiVfsImages {
-        source: Some(Arc::as_ptr(&res.vfs) as usize),
+        source: Some(res.vfs.active_layer_signature()),
         ..default()
     };
 

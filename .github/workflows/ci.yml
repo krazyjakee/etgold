@@ -185,10 +185,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build fuzz targets
         working-directory: fuzz
-        run: cargo +nightly fuzz build
+        run: cargo +nightly fuzz build --target x86_64-unknown-linux-gnu
       - name: Replay committed seed corpus (fuzz_net_packets)
         working-directory: fuzz
-        run: cargo +nightly fuzz run fuzz_net_packets corpus/fuzz_net_packets -- -runs=0
+        run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu fuzz_net_packets corpus/fuzz_net_packets -- -runs=0
       - name: Replay committed seed corpus (fuzz_etgfx)
         working-directory: fuzz
-        run: cargo +nightly fuzz run fuzz_etgfx corpus/fuzz_etgfx -- -runs=0
+        run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu fuzz_etgfx corpus/fuzz_etgfx -- -runs=0

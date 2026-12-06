@@ -90,7 +90,12 @@ pub fn sync_dynamic_motion_vectors_system(
     (live_frame, session): (Option<Res<LiveFrame>>, Option<Res<ClientGameSession>>),
     live_roots: Query<(Entity, &LiveEntity, Ref<LiveEntity>, Ref<GlobalTransform>)>,
     brush_roots: Query<
-        (Entity, Option<&LiveBrushInstance>, Ref<Visibility>, Ref<GlobalTransform>),
+        (
+            Entity,
+            Option<&LiveBrushInstance>,
+            Ref<Visibility>,
+            Ref<GlobalTransform>,
+        ),
         (
             Or<(With<InlineBrushModel>, With<LiveBrushInstance>)>,
             Without<LiveEntity>,
