@@ -1,0 +1,638 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Server Guide — Run an ETGold Dedicated Server (etgold-ded)</title>
+  <meta name="description" content="How to install, configure, and tune the ETGold dedicated server (etgold-ded) using Docker (GHCR) or Linux binaries for Classic Protocol 84 and 128-player ETGold Native battles." />
+  <meta name="theme-color" content="#131712" />
+  <meta property="og:title" content="Server Guide — Run an ETGold Dedicated Server (etgold-ded)" />
+  <meta property="og:description" content="Deploy etgold-ded via Docker (GHCR) or Linux tarballs with automatic Classic/128p Native mode switching, built-in QUIC map downloads, XP save, bots, and server-side anti-cheat." />
+  <meta property="og:type" content="website" />
+  <meta property="og:image" content="https://etgold.app/assets/etgold-512.png" />
+  <link rel="icon" href="assets/favicon.ico" sizes="any" />
+  <link rel="icon" type="image/svg+xml" href="assets/etgold.svg" />
+  <link rel="apple-touch-icon" href="assets/etgold-256.png" />
+  <link rel="stylesheet" href="styles.css?v=ee477588ff" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a href="index.html" class="brand" aria-label="ETGold Home">
+        <img src="assets/etgold.svg" alt="" width="34" height="34" />
+        <span class="brand-title">ET<span>GOLD</span></span>
+      </a>
+
+      <nav class="topnav" aria-label="Primary">
+        <a href="index.html#downloads">Download</a>
+        <a href="index.html#gallery">Gallery</a>
+        <a href="index.html#features">Features</a>
+        <a href="server.html" aria-current="page">Server Guide</a>
+        <a href="manual.html">Player Guide</a>
+      </nav>
+
+      <a class="nav-cta" href="https://github.com/krazyjakee/etgold" target="_blank" rel="noopener noreferrer">GitHub</a>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container">
+        <div class="hero-card">
+          <span class="corner tl" aria-hidden="true"></span>
+          <span class="corner tr" aria-hidden="true"></span>
+          <span class="corner bl" aria-hidden="true"></span>
+          <span class="corner br" aria-hidden="true"></span>
+
+          <div class="hero-head">
+            <img class="hero-emblem" src="assets/etgold.svg" alt="ETGold emblem" width="76" height="76" />
+            <div>
+              <h1>Dedicated <span class="gold">Server Guide</span></h1>
+              <p class="hero-lead">
+                Run <code>etgold-ded</code>—ETGold&rsquo;s pure-Rust, Bevy-free dedicated server—as a drop-in replacement for <code>etlded</code> on Classic ET 2.60b / ET:Legacy servers, or host <strong>128-player ETGold Native battles</strong> with <code>.egw</code> worlds, vehicles, built-in QUIC map downloads, XP save, bots, and server-side anti-cheat.
+              </p>
+            </div>
+          </div>
+
+          <div class="doc-btn-row">
+            <a class="doc-btn doc-btn-gold" href="#docker">Quick Start: Docker (GHCR)</a>
+            <a class="doc-btn doc-btn-subtle" href="#binary">Linux Binary &amp; systemd</a>
+            <a class="doc-btn doc-btn-subtle" href="https://github.com/krazyjakee/etgold/releases/latest/download/etgold-ded-linux-x86_64.tgz">Linux x86_64 .tgz</a>
+            <a class="doc-btn doc-btn-subtle" href="https://github.com/krazyjakee/etgold/releases/latest/download/etgold-ded-linux-aarch64.tgz">Linux ARM64 .tgz</a>
+          </div>
+
+          <ul class="doc-points">
+            <li>Automatic Classic / 128p Native switching per map</li>
+            <li>Built-in QUIC map downloads on the game UDP port</li>
+            <li>GHCR container images (<code>amd64</code> &amp; <code>arm64</code>)</li>
+            <li>Built-in XP save, bots &amp; replay anti-cheat</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <div class="container">
+      <nav class="doc-toc" aria-label="Server Guide Contents">
+        <span class="doc-toc-label">Jump to:</span>
+        <ul class="doc-toc-list">
+          <li><a href="#docker">1. Docker (GHCR)</a></li>
+          <li><a href="#binary">2. Linux Binary &amp; systemd</a></li>
+          <li><a href="#modes">3. Classic vs. Native</a></li>
+          <li><a href="#config">4. Config, XP Save &amp; Bots</a></li>
+          <li><a href="#downloads">5. Map Downloads (QUIC / HTTP)</a></li>
+          <li><a href="#tuning">6. 128p Linux Tuning</a></li>
+          <li><a href="#anticheat">7. Anti-Cheat &amp; Fingerprinting</a></li>
+        </ul>
+      </nav>
+    </div>
+
+    <section class="doc-section" id="docker">
+      <div class="container">
+        <div class="doc-card">
+          <h2>1. Quick Start: <span class="gold">Docker (GHCR)</span></h2>
+          <p class="doc-lead">
+            Official server container images are published on GitHub Container Registry for every tagged release. Both images bundle <code>ironvalley.pk3</code> and expose UDP port <code>27960</code> (used for both gameplay and QUIC map downloads).
+          </p>
+
+          <div class="doc-grid-2">
+            <article class="doc-panel is-featured">
+              <div class="doc-tag-row">
+                <span class="doc-tag">Recommended</span>
+                <span class="doc-tag">linux/amd64</span>
+              </div>
+              <h3>Default Image (ET:Legacy Expanded)</h3>
+              <p><code>ghcr.io/krazyjakee/etgold-server:latest</code></p>
+              <ul>
+                <li>Expands pinned <code>etlegacy/server:v2.86.2</code> with <code>etgold-ded</code> replacing <code>etlded</code>.</li>
+                <li>Pre-bundles <code>legacy/qagame.mp.x86_64.so</code>, <code>legacy_v2.86.2.pk3</code>, Omni-Bot 0.93, WolfAdmin 1.2.1, and <code>ironvalley.pk3</code>.</li>
+                <li>Paths: <code>/legacy/server</code> (basepath), <code>/legacy/homepath</code> (homepath), UID/GID <code>1000:1000</code>.</li>
+              </ul>
+            </article>
+
+            <article class="doc-panel">
+              <div class="doc-tag-row">
+                <span class="doc-tag">linux/amd64</span>
+                <span class="doc-tag">linux/arm64</span>
+              </div>
+              <h3>Minimal Standalone Image</h3>
+              <p><code>ghcr.io/krazyjakee/etgold-server:minimal</code></p>
+              <ul>
+                <li>Bare Debian 13 (Trixie) image containing only <code>etgold-ded</code> and <code>ironvalley.pk3</code>.</li>
+                <li>Ideal for ARM64 hosts or Native-only <code>.egw</code> servers without ET:Legacy&rsquo;s <code>legacy</code> mod binaries.</li>
+                <li>Paths: <code>/etgold/server</code> (basepath), <code>/etgold/homepath</code> (homepath), UID/GID <code>1000:1000</code>.</li>
+              </ul>
+            </article>
+          </div>
+
+          <div class="doc-callout">
+            <strong>Base Game Assets Required:</strong> ETGold does not redistribute copyrighted Wolfenstein: Enemy Territory base files. Place the free official <code>pak0.pk3</code>, <code>pak1.pk3</code>, and <code>pak2.pk3</code> files in a host directory (for example <code>/srv/etgold/etmain</code>) and mount it into <code>/legacy/server/etmain</code> (default image) or <code>/etgold/server/etmain</code> (minimal image). Ensure your mounted homepath folder is writable by UID/GID <code>1000:1000</code>.
+          </div>
+
+          <h3>Run a Classic ET:Legacy-Compatible Server</h3>
+          <pre class="doc-pre"><code>docker run -d --name etgold-classic \
+  -p 27960:27960/udp \
+  -v /srv/etgold/etmain:/legacy/server/etmain:ro \
+  -v /srv/etgold/homepath:/legacy/homepath \
+  -e FS_GAME=legacy \
+  -e SERVER_CONFIG=etl_server.cfg \
+  ghcr.io/krazyjakee/etgold-server:latest \
+  +set sv_hostname "My ETGold Classic Server" \
+  +map oasis</code></pre>
+
+          <h3>Run a 128-Player Iron Valley Native Server</h3>
+          <pre class="doc-pre"><code>docker run -d --name etgold-ironvalley \
+  -p 27960:27960/udp \
+  -v /srv/etgold/etmain:/etgold/server/etmain:ro \
+  -v /srv/etgold/homepath:/etgold/homepath \
+  -e SERVER_CONFIG=native_128.cfg \
+  ghcr.io/krazyjakee/etgold-server:minimal \
+  +set sv_maxclients 128 \
+  +set g_gametype 7 \
+  +map ironvalley</code></pre>
+
+          <h3>Container Environment Variables</h3>
+          <div class="doc-table-wrap">
+            <table class="doc-table">
+              <thead>
+                <tr>
+                  <th>Variable</th>
+                  <th>Purpose</th>
+                  <th>Default</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>NET_PORT</code></td>
+                  <td>UDP listen port passed via <code>--port</code></td>
+                  <td><code>27960</code></td>
+                </tr>
+                <tr>
+                  <td><code>FS_GAME</code></td>
+                  <td>Mod directory passed via <code>--fs-game</code> (e.g. <code>legacy</code>, <code>etmain</code>)</td>
+                  <td>Unset (auto-discovers or <code>etmain</code>)</td>
+                </tr>
+                <tr>
+                  <td><code>SERVER_CONFIG</code></td>
+                  <td>Config file passed via <code>+exec</code> (set empty to skip)</td>
+                  <td><code>etl_server.cfg</code> (default) / unset (minimal)</td>
+                </tr>
+                <tr>
+                  <td><code>SV_MASTER1</code></td>
+                  <td>Primary master server hostname (set <code>""</code> to disable)</td>
+                  <td><code>master.etlegacy.com</code></td>
+                </tr>
+                <tr>
+                  <td><code>FS_BASEPATH</code></td>
+                  <td>Read-only base directory containing <code>etmain/</code></td>
+                  <td><code>/legacy/server</code> or <code>/etgold/server</code></td>
+                </tr>
+                <tr>
+                  <td><code>FS_HOMEPATH</code></td>
+                  <td>Writable state, logs, clips, XP save, and fingerprint DB path</td>
+                  <td><code>/legacy/homepath</code> or <code>/etgold/homepath</code></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="doc-section" id="binary">
+      <div class="container">
+        <div class="doc-card">
+          <h2>2. Quick Start: <span class="gold">Linux Binary &amp; systemd</span></h2>
+          <p class="doc-lead">
+            Download a pre-built server archive from <a href="https://github.com/krazyjakee/etgold/releases/latest" target="_blank" rel="noopener noreferrer">GitHub Releases</a> (<code>etgold-ded-linux-x86_64.tgz</code> or <code>etgold-ded-linux-aarch64.tgz</code>) and verify it with <code>SHA256SUMS.txt</code>, or compile from source with <code>cargo build --release -p etgold-server --bin etgold-ded</code>.
+          </p>
+
+          <h3>Drop-In Replacement for <code>etlded</code></h3>
+          <p>
+            Point <code>etgold-ded</code> at your existing <code>fs_basepath</code> (containing <code>etmain/</code> and any mod folders such as <code>legacy/</code>) and a writable <code>fs_homepath</code>. When <code>--qagame</code> is omitted on Classic maps, <code>etgold-ded</code> automatically discovers <code>qagame.mp.*</code> or falls back to its built-in Classic host.
+          </p>
+          <pre class="doc-pre"><code>etgold-ded \
+  --basepath /opt/et \
+  --homepath /var/lib/etgold \
+  --fs-game legacy \
+  +set net_ip 0.0.0.0 \
+  +set net_port 27960 \
+  +set dedicated 2 \
+  +set sv_master1 master.etlegacy.com \
+  +exec server.cfg \
+  +map oasis</code></pre>
+
+          <h3>CLI Flags &amp; Startup Commands</h3>
+          <div class="doc-table-wrap">
+            <table class="doc-table">
+              <thead>
+                <tr>
+                  <th>Flag / Command</th>
+                  <th>Description</th>
+                  <th>Default</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>--port &lt;PORT&gt;</code></td>
+                  <td>UDP listen port (<code>net_port</code>)</td>
+                  <td><code>27960</code></td>
+                </tr>
+                <tr>
+                  <td><code>--basepath &lt;DIR&gt;</code></td>
+                  <td>Base directory containing <code>etmain/</code> (<code>fs_basepath</code>)</td>
+                  <td>Current working directory</td>
+                </tr>
+                <tr>
+                  <td><code>--homepath &lt;DIR&gt;</code></td>
+                  <td>Writable server data directory (<code>fs_homepath</code>)</td>
+                  <td><code>$XDG_DATA_HOME/etgold</code> or <code>~/.local/share/etgold</code></td>
+                </tr>
+                <tr>
+                  <td><code>--fs-game &lt;MOD&gt;</code></td>
+                  <td>Active mod directory (<code>fs_game</code>)</td>
+                  <td><code>etmain</code></td>
+                </tr>
+                <tr>
+                  <td><code>--qagame &lt;PATH&gt;</code></td>
+                  <td>Explicit path to <code>qagame.mp.*</code> for Classic maps</td>
+                  <td>Auto-discovered, else built-in host</td>
+                </tr>
+                <tr>
+                  <td><code>--allow-empty-world</code></td>
+                  <td>Boot an empty world if <code>+map</code> fails to load (smoke testing)</td>
+                  <td>Off (fails fast)</td>
+                </tr>
+                <tr>
+                  <td><code>+set[a|s|u|l] &lt;k&gt; &lt;v&gt;</code></td>
+                  <td>Seed an initial cvar before <code>GAME_INIT</code></td>
+                  <td>&mdash;</td>
+                </tr>
+                <tr>
+                  <td><code>+exec &lt;file.cfg&gt;</code> / <code>+vstr</code></td>
+                  <td>Execute a config script or <code>vstr</code> command chain in order</td>
+                  <td>&mdash;</td>
+                </tr>
+                <tr>
+                  <td><code>+map &lt;name&gt;</code> / <code>+devmap</code></td>
+                  <td>Load a map from VFS (falls back to first entry in <code>sv_mapRotation</code>)</td>
+                  <td>&mdash;</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h3>Production <code>systemd</code> Service</h3>
+          <p>
+            <code>etgold-ded</code> handles <code>SIGINT</code> and <code>SIGTERM</code> cleanly: it drops connected clients with <code>"Server quit"</code>, atomically persists XP save and fingerprint stores, flushes logs, and sends <code>heartbeat flatline</code> to every configured master server. Save as <code>/etc/systemd/system/etgold-ded.service</code>:
+          </p>
+          <pre class="doc-pre"><code>[Unit]
+Description=ETGold Dedicated Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=etgold
+Group=etgold
+ExecStart=/usr/local/bin/etgold-ded \
+  --basepath /opt/etgold \
+  --homepath /var/lib/etgold \
+  --fs-game legacy \
+  +exec native_128.cfg \
+  +map ironvalley
+KillSignal=SIGTERM
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="doc-section" id="modes">
+      <div class="container">
+        <div class="doc-card">
+          <h2>3. Automatic <span class="gold">Classic vs. 128-Player Native Mode</span></h2>
+          <p class="doc-lead">
+            No mode flag is needed. At every map load, <code>etgold-ded</code> inspects the map and selects <strong>Classic</strong> or <strong>Native</strong> automatically.
+          </p>
+
+          <div class="doc-grid-2">
+            <article class="doc-panel is-featured">
+              <h3>When Native Mode Activates</h3>
+              <p>A map enters <strong>ETGold Native</strong> mode if any of the following hold:</p>
+              <ul>
+                <li>The map uses the ETGold World (<code>.egw</code>) format instead of IBSP v47 (<code>.bsp</code>).</li>
+                <li><code>sv_maxclients &gt; 64</code> (supports up to <strong>128 players</strong>).</li>
+                <li>Entity ceiling exceeds stock (<code>&gt; 1024</code>, up to <code>8192</code>).</li>
+                <li>The map spawns drivable vehicles (<code>vehicle_spawn</code> entities).</li>
+                <li><code>g_gametype &gt; 6</code> (Native territory, frontline, and conquest modes).</li>
+              </ul>
+            </article>
+
+            <article class="doc-panel">
+              <h3>Legacy Client Handling</h3>
+              <ul>
+                <li>Classic maps stay wire-compatible with <strong>ET 2.60b</strong>, <strong>ET:Legacy</strong>, and <strong>ETGold</strong> clients.</li>
+                <li>Native servers still answer <code>getinfo</code> with <code>protocol 84</code> and <code>etgold_mode = native</code> so legacy browsers list them cleanly.</li>
+                <li>Legacy clients attempting to join a Native server receive an <code>[err_dialog]</code> prompt directing them to <code>https://etgold.app</code>.</li>
+                <li>Customize via <code>sv_etgoldRequiredMessage</code> (max 256 printable 7-bit ASCII characters, no control chars or double quotes).</li>
+              </ul>
+            </article>
+          </div>
+
+          <div class="doc-callout is-warn">
+            <strong>Avoid Mixed Map Rotations:</strong> Transitioning from a Classic map to a Native map disconnects all legacy ET 2.60b and ET:Legacy clients. Run separate server instances (distinct UDP ports and <code>fs_homepath</code> directories) for Classic 64-player rotations and Native 128-player rotations.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="doc-section" id="config">
+      <div class="container">
+        <div class="doc-card">
+          <h2>4. Configuration, <span class="gold">XP Save &amp; Bots</span></h2>
+          <p class="doc-lead">
+            <code>etgold-ded</code> accepts standard Quake / ET config scripts alongside built-in XP persistence and autonomous bot support.
+          </p>
+
+          <h3>Core Network, Slot &amp; Path Cvars</h3>
+          <div class="doc-table-wrap">
+            <table class="doc-table">
+              <thead>
+                <tr>
+                  <th>Cvar</th>
+                  <th>Description</th>
+                  <th>Default</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>net_ip</code> / <code>net_port</code></td>
+                  <td>Bind IP (<code>0.0.0.0</code>, <code>::</code>, <code>127.0.0.1</code>) and UDP port</td>
+                  <td><code>0.0.0.0</code> / <code>27960</code></td>
+                </tr>
+                <tr>
+                  <td><code>dedicated</code></td>
+                  <td><code>1</code> = LAN only, <code>2</code> = internet server announcing to master servers</td>
+                  <td><code>2</code></td>
+                </tr>
+                <tr>
+                  <td><code>sv_master1</code> .. <code>sv_master5</code></td>
+                  <td>Master server hostnames (e.g. <code>master.etlegacy.com</code>)</td>
+                  <td>Unset on binary; <code>master.etlegacy.com</code> in Docker</td>
+                </tr>
+                <tr>
+                  <td><code>sv_hostname</code></td>
+                  <td>Server name shown in the server browser</td>
+                  <td><code>"ETGold Dedicated Server"</code></td>
+                </tr>
+                <tr>
+                  <td><code>rconPassword</code></td>
+                  <td>Remote console password (empty disables RCON)</td>
+                  <td><code>""</code></td>
+                </tr>
+                <tr>
+                  <td><code>sv_maxclients</code></td>
+                  <td>Maximum player slots (<code>1..=128</code>)</td>
+                  <td><code>32</code></td>
+                </tr>
+                <tr>
+                  <td><code>sv_maxClientsPerIp</code></td>
+                  <td>Max concurrent connections per IP (<code>0</code> disables)</td>
+                  <td><code>8</code></td>
+                </tr>
+                <tr>
+                  <td><code>sv_privateClients</code> / <code>sv_privatePassword</code></td>
+                  <td>Reserved private slots and password</td>
+                  <td><code>0</code> / <code>""</code></td>
+                </tr>
+                <tr>
+                  <td><code>g_password</code></td>
+                  <td>Server join password (empty = public)</td>
+                  <td><code>""</code></td>
+                </tr>
+                <tr>
+                  <td><code>sv_maxRate</code></td>
+                  <td>Max downstream bytes/sec per client (<code>0</code> = unlimited)</td>
+                  <td><code>25000</code></td>
+                </tr>
+                <tr>
+                  <td><code>sv_pure</code></td>
+                  <td>Enforce pure <code>.pk3</code> checksum verification (<code>1</code> recommended)</td>
+                  <td><code>1</code></td>
+                </tr>
+                <tr>
+                  <td><code>sv_timeout</code> / <code>sv_zombietime</code></td>
+                  <td>Client inactivity timeout and disconnect linger duration (seconds)</td>
+                  <td><code>240</code> / <code>2</code></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="doc-grid-2">
+            <article class="doc-panel is-featured">
+              <h3>Built-In XP Save</h3>
+              <p>
+                Persists human player XP by normalized <code>cl_guid</code> to <code>&lt;fs_homepath&gt;/etgold-xpsave.dat</code> (outside VFS mod folders, SHA-256 verified, checkpointed every 60s and on shutdown). Expiration only ticks while disconnected.
+              </p>
+              <ul>
+                <li><code>sv_xpSave 1</code> &mdash; enable built-in XP save and restore (default <code>1</code>).</li>
+                <li><code>sv_xpSaveMaxAge 86400</code> &mdash; offline retention in seconds (default 24 hours).</li>
+                <li>Console / RCON: <code>xpsave_list</code>, <code>xpsave_purge</code>, <code>xpsave_reset &lt;all|slot|guid&gt;</code>.</li>
+              </ul>
+            </article>
+
+            <article class="doc-panel">
+              <h3>Built-In Bots &amp; Omni-Bot Parity</h3>
+              <p>
+                <code>etgold-ded</code> includes native AI bots (all 5 W:ET classes, objectives, fireteams, and multi-crew vehicles) and honors existing <code>omnibot_enable</code> / <code>omnibot_path</code> configs.
+              </p>
+              <ul>
+                <li><code>bot_enable 1</code>, <code>bot_minplayers 16</code>, <code>bot_maxbots 64</code>.</li>
+                <li><code>bot_difficulty 2</code> (<code>0..=4</code>, alias <code>bot_skill</code>) and <code>bot_fill_mode</code> (<code>minplayers</code>, <code>fixed</code>, <code>off</code>).</li>
+                <li>Console / RCON: <code>addbot [axis|allies] [class] [name]</code> and <code>kickbots [team]</code>.</li>
+              </ul>
+            </article>
+          </div>
+
+          <h3>Example 128-Player Native Config (<code>native_128.cfg</code>)</h3>
+          <pre class="doc-pre"><code>set sv_hostname "ETGold Iron Valley 128p [EU]"
+set dedicated 2
+set sv_master1 "master.etlegacy.com"
+
+// Native 128-player settings
+set sv_maxclients 128
+set sv_maxClientsPerIp 6
+set sv_maxRate 45000
+set g_gametype 7
+
+// Pure &amp; map downloads (QUIC is on by default for ETGold clients)
+set sv_pure 1
+set sv_allowDownload 1
+set sv_quicDownload 1
+set sv_dlRate 10240
+
+// Built-in XP save (24h disconnect expiry)
+set sv_xpSave 1
+set sv_xpSaveMaxAge 86400
+
+// Optional bots to seed low-population hours
+set bot_enable 1
+set bot_minplayers 24
+set bot_difficulty 2
+
+// Anti-cheat &amp; passive fingerprinting
+set sv_demoRecord 1
+set sv_demoMaxMiB 128
+set sv_fingerprintEnabled 1
+set sv_fingerprintAutoKick 0
+
+// Legacy client redirect message (&lt;= 256 ASCII chars)
+set sv_etgoldRequiredMessage "This server runs ETGold 128p Iron Valley and needs the free ETGold client. Get it at https://etgold.app"
+
+set sv_mapRotation "ironvalley"</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="doc-section" id="downloads">
+      <div class="container">
+        <div class="doc-card">
+          <h2>5. Map &amp; Mod Downloads: <span class="gold">QUIC, HTTP &amp; UDP</span></h2>
+          <p class="doc-lead">
+            When a connecting client is missing a referenced <code>.pk3</code>, <code>etgold-ded</code> serves it across three automatic tiers:
+          </p>
+
+          <div class="doc-grid-3">
+            <article class="doc-panel is-featured">
+              <div class="doc-tag-row"><span class="doc-tag">Default On</span></div>
+              <h3>1. Built-In QUIC</h3>
+              <p>
+                Enabled by default (<code>sv_quicDownload 1</code>) for ETGold clients on the <strong>same UDP port</strong> as the game&mdash;no extra port, reverse proxy, or web server required. TLS 1.3 encrypted, congestion-controlled, resumable, and checksum-verified.
+              </p>
+            </article>
+
+            <article class="doc-panel">
+              <div class="doc-tag-row"><span class="doc-tag">Classic Clients</span></div>
+              <h3>2. HTTP FastDL</h3>
+              <p>
+                Set <code>sv_wwwDownload 1</code> and <code>sv_wwwBaseURL</code> for ET:Legacy and ET 2.60b clients on Classic servers. Mirror <code>&lt;fs_game&gt;/*.pk3</code> over HTTPS and set <code>sv_wwwDlDisconnected 1</code> to free slots during downloads.
+              </p>
+            </article>
+
+            <article class="doc-panel">
+              <div class="doc-tag-row"><span class="doc-tag">Fallback</span></div>
+              <h3>3. In-Band UDP</h3>
+              <p>
+                Last-resort fallback keeping up to 48 blocks in flight (~1 MiB/s per client at low ping). Shared bandwidth for QUIC and for UDP downloads is capped separately by <code>sv_dlRate</code> (KB/s, default <code>10240</code>, <code>0</code> = unlimited).
+              </p>
+            </article>
+          </div>
+
+          <pre class="doc-pre"><code>set sv_pure 1
+set sv_allowDownload 1
+set sv_quicDownload 1
+set sv_dlRate 10240
+
+// Optional HTTP FastDL for ET:Legacy / ET 2.60b clients on Classic servers:
+set sv_wwwDownload 1
+set sv_wwwBaseURL "https://dl.example.com/etgold"
+set sv_wwwDlDisconnected 1
+set sv_wwwFallbackURL "https://example.com/maps"</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="doc-section" id="tuning">
+      <div class="container">
+        <div class="doc-card">
+          <h2>6. Tuning a <span class="gold">128-Player Linux Host</span></h2>
+          <p class="doc-lead">
+            Native mode locks deterministic tick rates and uses batched UDP I/O plus parallel line-of-sight filtering to keep 128-player CPU and bandwidth predictable.
+          </p>
+
+          <ul>
+            <li><strong>Locked simulation rates:</strong> Native mode forces <code>sv_fps 20</code> (50 ms server tick) and <code>pmove_fixed 1</code> / <code>pmove_msec 8</code> (deterministic 125 Hz <code>bg_pmove</code> infantry and <code>bg_vmove</code> vehicle physics).</li>
+            <li><strong>Firewall:</strong> Allow inbound UDP on <code>net_port</code> (default <code>27960/udp</code>). No TCP port is required; QUIC map downloads share the game UDP port.</li>
+            <li><strong>Anti-ESP interest management:</strong> A persistent worker pool (up to 8 threads) culls occluded enemy infantry and vehicles via padded LOS ray traces while keeping snapshots within a 1200-byte MTU target.</li>
+            <li><strong>Raise Linux UDP socket buffers:</strong> <code>etgold-ded</code> requests 4 MiB <code>SO_RCVBUF</code> and 8 MiB <code>SO_SNDBUF</code> with batched <code>recvmmsg</code>/<code>sendmmsg</code>, which Linux clamps by default (~208 KiB). Raise the kernel ceiling in <code>/etc/sysctl.d/99-etgold.conf</code>:</li>
+          </ul>
+
+          <pre class="doc-pre"><code># /etc/sysctl.d/99-etgold.conf
+net.core.rmem_max = 8388608
+net.core.wmem_max = 8388608
+net.core.rmem_default = 4194304</code></pre>
+          <pre class="doc-pre"><code>sudo sysctl --system</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="doc-section" id="anticheat">
+      <div class="container">
+        <div class="doc-card">
+          <h2>7. Server-Side <span class="gold">Anti-Cheat &amp; Fingerprinting</span></h2>
+          <p class="doc-lead">
+            ETGold&rsquo;s anti-cheat is <strong>100% server-side</strong> with zero client probing and no player accounts. Hard protocol violations drop immediately; statistical suspicion signals only flag players for human admin review and never auto-ban.
+          </p>
+
+          <div class="doc-grid-2">
+            <article class="doc-panel is-featured">
+              <h3>Rolling Demo Buffer &amp; Review Queue</h3>
+              <ul>
+                <li><code>sv_demoRecord 1</code> / <code>sv_demoMaxMiB 64</code> keeps a rolling 3-minute in-memory buffer and records 30-second <code>.egcl</code> evidence clips on flags or <code>/report</code>.</li>
+                <li>Players can run <code>/report &lt;slot|name&gt; [reason]</code> or suspicion-scaled <code>/callvote kick &lt;slot|name&gt;</code>.</li>
+                <li>Admin RCON loop: <code>review</code> &rarr; <code>spectate_flag &lt;admin_slot&gt; next</code> &rarr; <code>review_clip &lt;id&gt; save</code> &rarr; <code>fp_ban</code> or <code>review_clear &lt;slot&gt;</code>.</li>
+              </ul>
+            </article>
+
+            <article class="doc-panel">
+              <h3>Passive Fingerprinting &amp; Shared Bans</h3>
+              <ul>
+                <li><code>sv_fingerprintEnabled 1</code> (default on) &amp; <code>sv_fingerprintAutoKick 0</code> (flags for review by default; set <code>1</code> to auto-kick high-confidence ban matches).</li>
+                <li>High-confidence matches strictly require at least one hard signal (clock skew or input step signature) to prevent false positives on shared networks.</li>
+                <li>Stored in <code>&lt;fs_homepath&gt;/etgold-fingerprints.dat</code> (90-day retention). RCON: <code>fp_list</code>, <code>fp_ban</code>, <code>fp_unban</code>, <code>fp_export</code>, <code>fp_purge</code>.</li>
+              </ul>
+            </article>
+          </div>
+
+          <div class="doc-callout">
+            <strong>Privacy Disclosure Notice:</strong> <code>etgold-ded</code> automatically publishes <code>sv_privacyNotice</code> in server info responses and connection notices explaining passive fingerprint retention (up to 90 days or ban expiry) and keyed-hash-only ban sharing. Keep this disclosure enabled on public servers, and honor appeals using <code>fp_unban &lt;record_id&gt;</code> and <code>fp_purge</code>.
+          </div>
+
+          <div class="doc-btn-row">
+            <a class="doc-btn doc-btn-gold" href="https://github.com/krazyjakee/etgold/blob/main/docs/dedicated-server-operations.md" target="_blank" rel="noopener noreferrer">Full Operations Reference on GitHub</a>
+            <a class="doc-btn doc-btn-subtle" href="index.html#downloads">Download ETGold Client</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-row">
+        <div class="footer-brand">
+          <img src="assets/etgold.svg" alt="" width="24" height="24" />
+          <span class="brand-title">ET<span>GOLD</span></span>
+        </div>
+        <div class="footer-links">
+          <a href="index.html">Home</a>
+          <a href="server.html">Server Guide</a>
+          <a href="manual.html">Player Guide</a>
+          <a href="https://github.com/krazyjakee/etgold" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a href="https://github.com/krazyjakee/etgold/issues" target="_blank" rel="noopener noreferrer">Report a Bug</a>
+          <a href="https://github.com/krazyjakee/etgold/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">GPL-3.0</a>
+        </div>
+      </div>
+      <p class="legal">
+        Free &amp; open-source software (GPL-3.0). ETGold does not bundle copyrighted game files; official base files are downloaded only after accepting id Software's free license inside the app. Wolfenstein: Enemy Territory is a trademark of id Software / ZeniMax Media.
+      </p>
+    </div>
+  </footer>
+</body>
+</html>

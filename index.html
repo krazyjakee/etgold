@@ -13,7 +13,7 @@
   <link rel="icon" href="assets/favicon.ico" sizes="any" />
   <link rel="icon" type="image/svg+xml" href="assets/etgold.svg" />
   <link rel="apple-touch-icon" href="assets/etgold-256.png" />
-  <link rel="stylesheet" href="styles.css?v=1c27fa132e" />
+  <link rel="stylesheet" href="styles.css?v=ee477588ff" />
 </head>
 <body>
   <header class="topbar">
@@ -27,6 +27,7 @@
         <a href="#downloads">Download</a>
         <a href="#gallery">Gallery</a>
         <a href="#features">Features</a>
+        <a href="server.html">Server Guide</a>
         <a href="manual.html">Player Guide</a>
       </nav>
 
@@ -146,6 +147,8 @@
               <a id="all-releases-link" href="https://github.com/krazyjakee/etgold/releases" target="_blank" rel="noopener noreferrer">All Releases</a>
               <span aria-hidden="true">·</span>
               <a data-asset="SHA256SUMS.txt" href="https://github.com/krazyjakee/etgold/releases/latest/download/SHA256SUMS.txt">Checksums</a>
+              <span aria-hidden="true">·</span>
+              <a href="server.html">Server Guide</a>
               <span aria-hidden="true">·</span>
               <a href="manual.html">Player Guide</a>
             </div>
@@ -270,8 +273,36 @@
             </div>
           </div>
           <p class="compat-note">
-            Supports vanilla (<code>etmain</code>) and <strong>ET:Legacy</strong> servers. Closed-source mods (ETPro, Jaymod, SilEnT, N!tmod) and PunkBuster are not supported.
+            Supports vanilla (<code>etmain</code>), <strong>ET:Legacy</strong>, and <strong>ETGold Native</strong> servers. Closed-source mods (ETPro, Jaymod, SilEnT, N!tmod) and PunkBuster are not supported.
           </p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="server">
+      <div class="container">
+        <div class="server-card">
+          <div class="server-card-head">
+            <div>
+              <h2>Host a Dedicated <span class="gold">Server</span></h2>
+              <p class="server-card-lead">
+                Run <code>etgold-ded</code> via Docker (<code>ghcr.io/krazyjakee/etgold-server:latest</code>) or standalone Linux binaries. Drop-in Classic ET:Legacy compatibility plus automatic 128-player Native mode, built-in QUIC map downloads on port <code>27960/udp</code>, XP save, and bots.
+              </p>
+            </div>
+          </div>
+
+          <pre class="doc-pre"><code>docker run -d --name etgold-server \
+  -p 27960:27960/udp \
+  -v /srv/etgold/etmain:/legacy/server/etmain:ro \
+  -v /srv/etgold/homepath:/legacy/homepath \
+  -e FS_GAME=legacy \
+  ghcr.io/krazyjakee/etgold-server:latest +map oasis</code></pre>
+
+          <div class="doc-btn-row">
+            <a class="doc-btn doc-btn-gold" href="server.html">Read the Server Guide</a>
+            <a class="doc-btn doc-btn-subtle" data-asset="etgold-ded-linux-x86_64.tgz" href="https://github.com/krazyjakee/etgold/releases/latest/download/etgold-ded-linux-x86_64.tgz">Linux x86_64 Binary</a>
+            <a class="doc-btn doc-btn-subtle" data-asset="etgold-ded-linux-aarch64.tgz" href="https://github.com/krazyjakee/etgold/releases/latest/download/etgold-ded-linux-aarch64.tgz">Linux ARM64 Binary</a>
+          </div>
         </div>
       </div>
     </section>
@@ -285,6 +316,7 @@
           <span class="brand-title">ET<span>GOLD</span></span>
         </div>
         <div class="footer-links">
+          <a href="server.html">Server Guide</a>
           <a href="manual.html">Player Guide</a>
           <a id="footer-repo" href="https://github.com/krazyjakee/etgold" target="_blank" rel="noopener noreferrer">GitHub</a>
           <a id="footer-issues" href="https://github.com/krazyjakee/etgold/issues" target="_blank" rel="noopener noreferrer">Report a Bug</a>
