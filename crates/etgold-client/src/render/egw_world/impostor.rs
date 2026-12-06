@@ -357,10 +357,7 @@ pub fn resolve_impostor_bake_textures(
             {
                 let is_foliage = alpha_cutoff.is_some()
                     && mat.double_sided
-                    && mat
-                        .name
-                        .as_deref()
-                        .is_some_and(looks_like_foliage_material);
+                    && mat.name.as_deref().is_some_and(looks_like_foliage_material);
                 out.push(Some(ImpostorBakeTexture {
                     rgba,
                     alpha_cutoff,

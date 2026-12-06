@@ -62,7 +62,7 @@ pub fn handle_spawn_vfx_events(
         Option<Res<MapCollision>>,
         Option<Res<crate::ui::CvarStore>>,
     ),
-    existing_debris: Query<(), (With<ExpCombatDebris>, Without<PooledShellCasing>)>,
+    existing_debris: Query<Entity, (With<ExpCombatDebris>, Without<PooledShellCasing>)>,
     alive: Query<
         (),
         Or<(
@@ -89,6 +89,7 @@ pub fn handle_spawn_vfx_events(
             .chain(state.tracers.drain_entities())
             .chain(state.shells.drain_entities())
             .chain(state.rings.drain_all())
+            .chain(existing_debris.iter())
         {
             commands.entity(entity).try_despawn();
         }
@@ -139,15 +140,11 @@ pub fn handle_spawn_vfx_events(
         .as_deref()
         .filter(|_| eff_vl.soft_particles)
         .and_then(SoftParticleDepth::material);
-    let mut debris_count = if eff_vl.combat_debris {
-        existing_debris.iter().count()
-            + pooled_shells
-                .iter()
-                .filter(|(_, _, _, _, pooled, debris, _)| pooled.active && debris.is_some())
-                .count()
-    } else {
-        0
-    };
+    let mut debris_count = existing_debris.iter().count()
+        + pooled_shells
+            .iter()
+            .filter(|(_, _, _, _, pooled, debris, _)| pooled.active && debris.is_some())
+            .count();
     let brass_cache = brass_cache.as_deref();
     let gib_cache = gib_cache.as_deref();
     let brass_vfs_id = brass_cache.map_or(0, crate::vfx::fragments::BrassModelCache::vfs_id);

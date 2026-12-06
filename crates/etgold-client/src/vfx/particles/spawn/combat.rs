@@ -73,10 +73,8 @@ pub(super) fn spawn_explosion(
     // 1. Order-independent additive HDR ignition flash (0–90 ms).
     if profile.flash_scale > 0.0 {
         let flash_scale = profile.flash_scale * radius_scale;
-        let flash_tf =
-            Transform::from_translation(pos + up * (10.0 * radius_scale)).with_scale(Vec3::splat(
-                flash_scale,
-            ));
+        let flash_tf = Transform::from_translation(pos + up * (10.0 * radius_scale))
+            .with_scale(Vec3::splat(flash_scale));
         bursts.emit_with(
             commands,
             BurstArchetype::ExplosionFlash,
@@ -135,9 +133,7 @@ pub(super) fn spawn_explosion(
 
     // 4. Order-independent additive shrapnel / glowing embers aligned to the struck surface.
     let ember_count = profile.embers_count * palette.spark_mult;
-    if ember_count >= 1.0
-        && (quality != VfxQuality::Classic || kind.is_major())
-    {
+    if ember_count >= 1.0 && (quality != VfxQuality::Classic || kind.is_major()) {
         let ember_tf = Transform::from_translation(pos + up * 4.0)
             .with_rotation(rot)
             .with_scale(Vec3::splat(profile.embers_scale * radius_scale.sqrt()));
@@ -155,7 +151,9 @@ pub(super) fn spawn_explosion(
     if profile.clods_count >= 1.0 && (kind.is_major() || quality != VfxQuality::Classic) {
         let dirt_tf = Transform::from_translation(pos + up * 3.0)
             .with_rotation(rot)
-            .with_scale(Vec3::splat((0.75 + 0.35 * kind.scale_factor()) * radius_scale.sqrt()));
+            .with_scale(Vec3::splat(
+                (0.75 + 0.35 * kind.scale_factor()) * radius_scale.sqrt(),
+            ));
         bursts.emit(
             commands,
             BurstArchetype::BlastDirt,
@@ -181,7 +179,8 @@ pub(super) fn spawn_explosion(
             }
             let a = (i as f32) * 2.399_963_2 + (seq as f32) * 0.73;
             let spread = (tangent * a.cos() + bitangent * a.sin()) * (0.28 + 0.14 * (i % 3) as f32);
-            let launch = (up + spread).normalize_or(up) * (speed_base * (0.75 + 0.12 * (i % 4) as f32));
+            let launch =
+                (up + spread).normalize_or(up) * (speed_base * (0.75 + 0.12 * (i % 4) as f32));
             let chunk_scale = (0.9 + 0.45 * kind.scale_factor()) * (0.75 + 0.2 * (i % 3) as f32);
             commands.spawn((
                 Mesh3d(mesh.clone()),

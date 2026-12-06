@@ -441,8 +441,7 @@ impl BlastRng {
                 0
             }
         };
-        let seed = q(pos.x)
-            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        let seed = q(pos.x).wrapping_mul(0x9E37_79B9_7F4A_7C15)
             ^ q(pos.y).wrapping_mul(0xBF58_476D_1CE4_E5B9)
             ^ q(pos.z).wrapping_mul(0x94D0_49BB_1331_11EB)
             ^ ((kind as u64).wrapping_mul(0x517C_C1B7_2722_0A95))
@@ -720,9 +719,7 @@ pub fn build_staged_explosion_particles(
                 SmokeAtlas::Wispy
             },
             delay_sec: delay,
-            pos: pos
-                + up * rng.range(8.0, 22.0)
-                + radial_dir * (base_diam * rng.range(0.02, 0.14)),
+            pos: pos + up * rng.range(8.0, 22.0) + radial_dir * (base_diam * rng.range(0.02, 0.14)),
             vel: launch_dir * (speed * center_boost * if is_core_chunk { 0.56 } else { 0.96 }),
             accel: Vec3::new(0.0, 2.0, 0.0),
             drag: if is_core_chunk { 3.8 } else { 3.0 },
@@ -746,7 +743,10 @@ pub fn build_staged_explosion_particles(
                 frame_start: f_start,
                 frame_end: f_start + 24.0,
                 color_keys: [
-                    (0.00, [sr * shade, sg * shade, sb * shade, alpha_peak * 0.55]),
+                    (
+                        0.00,
+                        [sr * shade, sg * shade, sb * shade, alpha_peak * 0.55],
+                    ),
                     (0.08, [sr * shade, sg * shade, sb * shade, alpha_peak]),
                     (0.45, [dr * 0.72, dg * 0.72, db * 0.72, alpha_peak * 0.50]),
                     (1.00, [dr, dg, db, 0.0]),

@@ -358,9 +358,12 @@ pub fn apply_render_settings_system(
     // daylight/snow maps (Fuel Dump 2156, Oasis 1954, Battery 1549) stay at 0.0; moonlit/stormy
     // night maps (Gold Rush 739 -> 0.39, Radar 233 -> 1.0) receive calibrated EV lift so dark
     // maps stay competitively readable without milky pre-tonemap gamma washout.
-    let night_factor = sun_lights.iter().next().map_or(0.0_f32, |(_, _, meta, _, _)| {
-        night::night_factor_from_sun_illuminance(meta.base_illuminance)
-    });
+    let night_factor = sun_lights
+        .iter()
+        .next()
+        .map_or(0.0_f32, |(_, _, meta, _, _)| {
+            night::night_factor_from_sun_illuminance(meta.base_illuminance)
+        });
     let grading_dirty = applied.contrast_delta_bits != eff_vl.contrast_delta.to_bits()
         || applied.saturation_delta_bits != eff_vl.saturation_delta.to_bits()
         || applied.night_factor_bits != night_factor.to_bits()

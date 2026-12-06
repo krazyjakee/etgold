@@ -263,7 +263,11 @@ fn extract_static_point_lights_with_fixtures(
         let Ok(count) = usize::try_from(face.num_verts) else {
             continue;
         };
-        if count == 0 || first.checked_add(count).is_none_or(|end| end > bsp.draw_verts.len()) {
+        if count == 0
+            || first
+                .checked_add(count)
+                .is_none_or(|end| end > bsp.draw_verts.len())
+        {
             continue;
         }
 

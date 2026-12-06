@@ -787,7 +787,8 @@ pub fn simulate_sorted_smoke_system(
 
     // 3. Spawn new particles from active emitters in deterministic order when seeded.
     let mut spawn_list: Vec<(Entity, GlobalTransform, u32)> = Vec::new();
-    let mut staged_spawns: Vec<(Entity, GlobalTransform, Vec3, Vec<StagedParticleSpec>)> = Vec::new();
+    let mut staged_spawns: Vec<(Entity, GlobalTransform, Vec3, Vec<StagedParticleSpec>)> =
+        Vec::new();
     for (entity, mut em, gtf, tf, inh_vis) in &mut emitters {
         let hidden = inh_vis.is_some_and(|v| !v.get());
         if hidden && !em.simulate_when_culled {

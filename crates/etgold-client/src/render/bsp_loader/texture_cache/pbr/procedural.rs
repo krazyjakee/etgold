@@ -348,10 +348,12 @@ impl TextureCache {
                     },
                 );
             }
-            let is_jpeg = self.cached_diffuse_is_jpeg(texture_path).unwrap_or_else(|| {
-                let lower = texture_path.trim().to_ascii_lowercase();
-                lower.ends_with(".jpg") || lower.ends_with(".jpeg")
-            });
+            let is_jpeg = self
+                .cached_diffuse_is_jpeg(texture_path)
+                .unwrap_or_else(|| {
+                    let lower = texture_path.trim().to_ascii_lowercase();
+                    lower.ends_with(".jpg") || lower.ends_with(".jpeg")
+                });
             let src_max_side = pyramid.max_side();
             // Never emboss 8×8 JPEG DCT macroblocks from tiny fallback textures (<= 64px, e.g.
             // `models/mapobjects/light/pendant_sd.jpg`) into visible 3D squares (#213).

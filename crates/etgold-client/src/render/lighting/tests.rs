@@ -957,5 +957,8 @@ fn surfacelight_fixtures_spawn_clustered_bunker_lights_without_duplicating_entit
         1,
         "two nearby faces on one pendant fixture should merge into one point light"
     );
-    assert!(extracted[0].origin_et.z < 128.0, "offset downward along normal");
+    assert!(
+        extracted[0].origin_et.z < 128.0,
+        "offset downward along normal"
+    );
 }

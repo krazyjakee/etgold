@@ -120,15 +120,15 @@ fn combat_bursts_apply_vfx_quality_density_and_soft_particles() {
         app.update();
     }
 
-    let classic_expected = classic_app
+    let classic_flash_expected = classic_app
         .world()
         .resource::<VfxEffectPresets>()
-        .explosion_fireball_classic
+        .explosion_flash
         .clone();
-    let ultra_expected = ultra_app
+    let ultra_flash_expected = ultra_app
         .world()
         .resource::<VfxEffectPresets>()
-        .explosion_fireball
+        .explosion_flash
         .clone();
 
     let mut q_classic = classic_app
@@ -136,22 +136,88 @@ fn combat_bursts_apply_vfx_quality_density_and_soft_particles() {
         .query::<(&ParticleEffect, &EffectSpawner)>();
     let classic_effects: Vec<_> = q_classic.iter(classic_app.world()).collect();
     assert_eq!(classic_effects.len(), 1);
-    assert_eq!(classic_effects[0].0.handle, classic_expected);
+    assert_eq!(classic_effects[0].0.handle, classic_flash_expected);
     assert_eq!(
         classic_effects[0].1.settings.count(),
-        scaled_burst_count(72.0, VfxQuality::Classic, 256).into()
+        scaled_burst_count(2.0, VfxQuality::Classic, 16).into()
     );
 
     let mut q_ultra = ultra_app
         .world_mut()
         .query::<(&ParticleEffect, &EffectSpawner)>();
-    let ultra_fireball = q_ultra
-        .iter(ultra_app.world())
-        .find(|(pe, _)| pe.handle == ultra_expected)
-        .expect("ultra fireball uses soft preset");
+    let ultra_effects: Vec<_> = q_ultra.iter(ultra_app.world()).collect();
+    assert!(
+        ultra_effects.len() > 1,
+        "ultra explosions add embers and clods beyond the flash"
+    );
+    let ultra_flash = ultra_effects
+        .iter()
+        .find(|(pe, _)| pe.handle == ultra_flash_expected)
+        .expect("ultra explosion emits flash burst");
     assert_eq!(
-        ultra_fireball.1.settings.count(),
-        scaled_burst_count(72.0, VfxQuality::Ultra, 256).into()
+        ultra_flash.1.settings.count(),
+        scaled_burst_count(2.0, VfxQuality::Ultra, 16).into()
+    );
+
+    let staged_count = |app: &mut App| -> usize {
+        app.world_mut()
+            .query::<&crate::vfx::sorted_smoke::SortedSmokeEmitter>()
+            .iter(app.world())
+            .find(|e| e.kind == crate::vfx::sorted_smoke::SortedSmokeEmitterKind::StagedBurst)
+            .expect("explosion spawns staged volumetric burst")
+            .staged
+            .len()
+    };
+    let classic_staged = staged_count(&mut classic_app);
+    let ultra_staged = staged_count(&mut ultra_app);
+    assert!(
+        ultra_staged > classic_staged,
+        "ultra staged blast ({ultra_staged}) must scale above classic ({classic_staged})"
+    );
+
+    // Soft-particle preset selection: Classic picks the hard-edge blood puff asset while Ultra
+    // picks the soft-faded variant and scales burst density.
+    for app in [&mut classic_app, &mut ultra_app] {
+        app.world_mut()
+            .resource_mut::<Messages<SpawnVfxEvent>>()
+            .write(SpawnVfxEvent::BloodPuff {
+                pos: Vec3::ZERO,
+                normal: Vec3::Y,
+                scale: 1.0,
+            });
+        app.update();
+    }
+    let classic_blood_expected = classic_app
+        .world()
+        .resource::<VfxEffectPresets>()
+        .blood_puff_classic
+        .clone();
+    let ultra_blood_expected = ultra_app
+        .world()
+        .resource::<VfxEffectPresets>()
+        .blood_puff
+        .clone();
+    let mut q_classic = classic_app
+        .world_mut()
+        .query::<(&ParticleEffect, &EffectSpawner)>();
+    let classic_blood = q_classic
+        .iter(classic_app.world())
+        .find(|(pe, _)| pe.handle == classic_blood_expected)
+        .expect("classic blood puff uses hard-edge preset");
+    assert_eq!(
+        classic_blood.1.settings.count(),
+        scaled_burst_count(18.0, VfxQuality::Classic, 96).into()
+    );
+    let mut q_ultra = ultra_app
+        .world_mut()
+        .query::<(&ParticleEffect, &EffectSpawner)>();
+    let ultra_blood = q_ultra
+        .iter(ultra_app.world())
+        .find(|(pe, _)| pe.handle == ultra_blood_expected)
+        .expect("ultra blood puff uses soft preset");
+    assert_eq!(
+        ultra_blood.1.settings.count(),
+        scaled_burst_count(18.0, VfxQuality::Ultra, 96).into()
     );
 }
 
@@ -463,13 +529,17 @@ fn map_change_clears_pooled_bursts_and_transient_vfx() {
     }
     app.update();
     assert!(count_with::<PooledBurstEffect>(&mut app) > 0);
-    assert_eq!(count_with::<ShellCasingPhysics>(&mut app), 1);
+    assert_eq!(count_with::<PooledShellCasing>(&mut app), 1);
+    assert!(count_with::<ExpCombatDebris>(&mut app) > 0);
+    assert!(count_with::<ShellCasingPhysics>(&mut app) > 1);
     assert_eq!(count_with::<ActiveSmokePlume>(&mut app), 1);
 
     // Loading a different BSP releases every pooled emitter and transient entity.
     app.world_mut().resource_mut::<LoadedMapAssets>().bsp = Some(std::sync::Arc::new(empty_bsp()));
     app.update();
     assert_eq!(count_with::<PooledBurstEffect>(&mut app), 0);
+    assert_eq!(count_with::<PooledShellCasing>(&mut app), 0);
+    assert_eq!(count_with::<ExpCombatDebris>(&mut app), 0);
     assert_eq!(count_with::<ShellCasingPhysics>(&mut app), 0);
     assert_eq!(count_with::<ActiveSmokePlume>(&mut app), 0);
 
