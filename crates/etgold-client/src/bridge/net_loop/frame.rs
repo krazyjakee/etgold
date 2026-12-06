@@ -6,9 +6,10 @@ use bevy::window::PrimaryWindow;
 use etgold_cgame::{CGameFrameInput, CGameModule, CGameOutput};
 use etgold_net::pacing::{DEFAULT_MAX_PACKETS, UserCmdPacing};
 use etgold_net::{
-    ConnectionState, INTERRUPTED_PROBE_INTERVAL, UserCmd, create_new_usercmds_with_interval,
-    send_packet_if_ready,
+    ConnectionState, INTERRUPTED_PROBE_INTERVAL, NetClient, UserCmd,
+    create_new_usercmds_with_interval, send_packet_if_ready,
 };
+use etgold_physics::PmFlags;
 use glam::Vec2;
 use tracing::{debug, warn};
 
@@ -31,7 +32,7 @@ pub fn net_frame_system(
     mut cbuf: MessageWriter<ConsoleCommandEvent>,
     mut frame: ResMut<LiveFrame>,
     hud: Res<HudViewModel>,
-    mut frame_scratch: Local<CGameOutput>,
+    (mut frame_scratch, mut last_interrupt_log_secs): (Local<CGameOutput>, Local<Option<f64>>),
 ) {
     if frame.active
         || frame.synthetic
@@ -94,7 +95,16 @@ pub fn net_frame_system(
     let sub_ms = (elapsed_ms_f64 - elapsed_ms_f64.floor()).clamp(0.0, 0.9999) as f32;
     // `com_timescale` (`CVAR_CHEAT`: forced back to 1 unless the server allows cheats).
     let timescale = cvars.0.get_f32("timescale").unwrap_or(1.0);
-    let clock = match net.set_cgame_time(realtime_ms, tick_msec, timescale) {
+    // Pass the actual render frame delta (`cls.frametime`) to `ServerClock` so
+    // `CL_FindIncrementThreshold` computes the true server/client cadence recovery threshold
+    // rather than pinning it to `tick_msec` (8 ms -> 48 ms threshold against `sv_fps 20`).
+    let raw_frame_ms = time.delta_secs_f64() * 1000.0;
+    let clock_frame_msec = if raw_frame_ms > 0.0 && raw_frame_ms.is_finite() {
+        raw_frame_ms.round().clamp(1.0, 200.0) as i32
+    } else {
+        tick_msec
+    };
+    let clock = match net.set_cgame_time(realtime_ms, clock_frame_msec, timescale) {
         Ok(clock) => clock,
         Err(err) => {
             let _ = net.disconnect();
@@ -109,21 +119,37 @@ pub fn net_frame_system(
 
     let in_intermission = cgame_in_intermission(&session.cgame);
     let server_unresponsive = cgame_running && net.is_server_unresponsive();
-    let interrupted = cgame_running
-        && cg_time.is_some()
-        && (server_unresponsive
-            || (!in_intermission && cg_time.is_some_and(|t| net.connection_interrupted(t))));
-
-    if interrupted && let Some(live_cg_time) = cg_time {
+    // Only freeze movement and send neutral `MoveNoDelta` probes when the server has actually
+    // stopped sending valid packets (`>= INTERRUPTED_SILENCE_THRESHOLD`). Transient `CMD_BACKUP`
+    // rollover while the server is still answering (e.g. lag spike, `SNAPFLAG_RATE_DELAYED`, or
+    // `g_antiwarp`) must keep streaming real usercmds and delta `Move` packets (matching
+    // ET:Legacy `CG_DrawDisconnect`), otherwise injecting zero-input `MoveNoDelta` probes every
+    // 100 ms brakes the player and triggers a self-sustaining uncompressed-snapshot rate storm.
+    if server_unresponsive && let Some(live_cg_time) = cg_time {
+        let now_secs = time.elapsed_secs_f64();
+        let max_packets = cvars
+            .0
+            .get_i32("cl_maxpackets")
+            .unwrap_or(DEFAULT_MAX_PACKETS);
+        log_connection_interrupted(
+            &mut last_interrupt_log_secs,
+            now_secs,
+            "server_unresponsive",
+            net,
+            live_cg_time,
+            max_fps,
+            tick_msec,
+            max_packets,
+        );
         let viewport = windows
             .single()
             .ok()
             .map(|w| (w.physical_width() as f32, w.physical_height() as f32));
         run_interrupted_frame(
-            time.elapsed_secs_f64(),
+            now_secs,
             live_cg_time,
             tick_msec,
-            server_unresponsive,
+            true,
             cvars.0.get_f32("cg_fov").unwrap_or(90.0),
             viewport,
             &mut input,
@@ -258,10 +284,87 @@ pub fn net_frame_system(
     frame.cg_time_ms = cg_time;
     frame.cg_time_sub_ms = sub_ms;
     frame.local_client_num = session.cgame.state.local_client_num;
-    // `CG_DrawDisconnect` skips intermission: the server stops running `Pmove`, so
-    // `ps.commandTime` freezes and the usercmd-ack check would always trip.
-    frame.interrupted = !in_intermission && net.connection_interrupted(cg_time);
+    // `CG_DrawDisconnect` skips intermission (the server stops running `Pmove`, so `ps.commandTime`
+    // freezes) and follow-cam (`PMF_FOLLOW`, where `ps.commandTime` belongs to the followed player
+    // rather than our own usercmds).
+    let following = session.cgame.interpolator.snap().is_some_and(|s| {
+        PmFlags::from_bits_truncate(s.player_state.pm_flags as u32).contains(PmFlags::FOLLOW)
+    });
+    let cmd_interrupted = !in_intermission && !following && net.connection_interrupted(cg_time);
+    frame.interrupted = cmd_interrupted;
     frame.interrupted_remaining_secs = None;
+    if cmd_interrupted {
+        log_connection_interrupted(
+            &mut last_interrupt_log_secs,
+            time.elapsed_secs_f64(),
+            "unacked_usercmds",
+            net,
+            cg_time,
+            max_fps,
+            tick_msec,
+            max_packets,
+        );
+    } else {
+        *last_interrupt_log_secs = None;
+    }
+}
+
+/// Rate-limited diagnostic log emitted on `Connection Interrupted` entry and every 2 s while
+/// active so packet silence, `CMD_BACKUP` rollover, antiwarp lag, or packet loss are immediately
+/// distinguishable from client logs.
+#[allow(clippy::too_many_arguments)]
+fn log_connection_interrupted(
+    last_log_secs: &mut Option<f64>,
+    now_secs: f64,
+    reason: &'static str,
+    net: &NetClient,
+    cg_time: i32,
+    com_maxfps: i32,
+    tick_msec: i32,
+    cl_maxpackets: i32,
+) {
+    const LOG_INTERVAL_SECS: f64 = 2.0;
+    if last_log_secs.is_some_and(|prev| now_secs - prev < LOG_INTERVAL_SECS) {
+        return;
+    }
+    *last_log_secs = Some(now_secs);
+    if let Some(d) = net.interruption_diagnostics(cg_time) {
+        warn!(
+            reason,
+            cg_time = d.cg_time,
+            snap_msg = d.snap_message_num,
+            snap_delta = d.snap_delta_num,
+            snap_time = d.snap_server_time,
+            ps_cmd_time = d.ps_command_time,
+            cmd_lag_ms = d.cmd_lag_ms,
+            oldest_cmd_time = d.oldest_cmd_time,
+            newest_cmd_time = d.newest_cmd_time,
+            cmd_number = d.cmd_number,
+            pm_type = d.pm_type,
+            pm_flags = format_args!("{:#x}", d.pm_flags),
+            client_num = d.client_num,
+            since_last_pkt_ms = d.since_last_pkt_ms,
+            since_last_send_ms = d.since_last_send_ms,
+            ping_ms = ?d.ping_ms,
+            dropped_packets = ?d.dropped_packets,
+            rate_delayed = ?d.rate_delayed,
+            com_maxfps,
+            tick_msec,
+            cl_maxpackets,
+            "Connection Interrupted active"
+        );
+    } else {
+        warn!(
+            reason,
+            cg_time,
+            since_last_pkt_ms = net.time_since_last_packet().as_millis() as u64,
+            since_last_send_ms = net.ms_since_last_send(),
+            com_maxfps,
+            tick_msec,
+            cl_maxpackets,
+            "Connection Interrupted active (no snapshot)"
+        );
+    }
 }
 
 /// Holds local movement, view angles, and world interpolation frozen while the connection is
@@ -292,11 +395,7 @@ fn run_interrupted_frame(
             weapon: cmd_value.weapon,
             last_probe_secs: None,
         });
-        let probe_interval = if server_unresponsive {
-            INTERRUPTED_PROBE_INTERVAL.as_secs_f64()
-        } else {
-            0.1
-        };
+        let probe_interval = INTERRUPTED_PROBE_INTERVAL.as_secs_f64();
         let probe_due = frozen
             .last_probe_secs
             .is_none_or(|last| now_secs - last >= probe_interval);

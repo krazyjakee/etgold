@@ -52,6 +52,11 @@ pub const DEFAULT_ACTIVE_TIMEOUT: Duration = Duration::from_secs(10);
 /// connection as interrupted (catches server hangs/restarts even during intermission or at
 /// low frame rates before `CMD_BACKUP` rolls over).
 pub const INTERRUPTED_SILENCE_THRESHOLD: Duration = Duration::from_secs(1);
+/// Minimum unacknowledged `usercmd` lag (`cg_time - snap.ps.command_time`, ms) required before
+/// [`NetClient::connection_interrupted`] trips on `CMD_BACKUP` rollover. Matches the classic
+/// `64 * 8 ms = 512 ms` window at `com_maxfps 125` so high tick rates (`com_maxfps 250/333/0`,
+/// where 64 commands span only 64–256 ms) do not false-trigger on normal RTT + `sv_fps 20`.
+pub const INTERRUPTED_CMD_LAG_MS: i32 = 500;
 /// Interval between neutral `MoveNoDelta` keepalive probe packets while the connection is
 /// interrupted, testing whether the server is still reachable and ready to resume.
 pub const INTERRUPTED_PROBE_INTERVAL: Duration = Duration::from_millis(500);
@@ -206,6 +211,46 @@ pub struct SnapshotStats {
     pub rate_delayed: bool,
     /// Server packets missing between the previous snapshot and this one.
     pub dropped_packets: i32,
+}
+
+/// Diagnostic snapshot captured when `Connection Interrupted` triggers so logs immediately show
+/// whether the cause was packet silence, `CMD_BACKUP` rollover, antiwarp lag, or packet drops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InterruptionDiagnostics {
+    /// Current client `cg_time` (ms).
+    pub cg_time: i32,
+    /// Sequence number of the latest valid snapshot.
+    pub snap_message_num: i32,
+    /// Delta reference sequence of the latest valid snapshot (`-1` if uncompressed).
+    pub snap_delta_num: i32,
+    /// Server time of the latest valid snapshot.
+    pub snap_server_time: i32,
+    /// Authoritative `ps.command_time` in the latest valid snapshot.
+    pub ps_command_time: i32,
+    /// `cg_time - ps_command_time` (ms).
+    pub cmd_lag_ms: i32,
+    /// `server_time` of the oldest command in the `CMD_BACKUP` ring.
+    pub oldest_cmd_time: i32,
+    /// `server_time` of the newest pushed command.
+    pub newest_cmd_time: i32,
+    /// Current monotonic `cl.cmdNumber`.
+    pub cmd_number: i32,
+    /// `ps.pm_type` in the latest valid snapshot.
+    pub pm_type: i32,
+    /// `ps.pm_flags` in the latest valid snapshot.
+    pub pm_flags: i32,
+    /// `ps.client_num` in the latest valid snapshot.
+    pub client_num: i32,
+    /// Elapsed wall-clock ms since the last valid sequenced server packet.
+    pub since_last_pkt_ms: u64,
+    /// Elapsed ms since the last outgoing client packet.
+    pub since_last_send_ms: u64,
+    /// Latest measured snapshot ping (`cl.snap.ping`), if available.
+    pub ping_ms: Option<i32>,
+    /// Packets dropped before the latest snapshot, if available.
+    pub dropped_packets: Option<i32>,
+    /// Whether the latest snapshot carried `SNAPFLAG_RATE_DELAYED`.
+    pub rate_delayed: Option<bool>,
 }
 
 /// Events produced by [`NetClient::poll`].
@@ -602,6 +647,15 @@ impl NetClient {
             && self.last_packet_recv.elapsed() >= INTERRUPTED_SILENCE_THRESHOLD
     }
 
+    /// Backdates the last valid server packet timestamp for deterministic integration tests
+    /// verifying unresponsive-server timeout/freeze behavior without wall-clock sleeps.
+    #[doc(hidden)]
+    pub fn simulate_server_silence(&mut self, elapsed: Duration) {
+        if let Some(earlier) = self.last_packet_recv.checked_sub(elapsed) {
+            self.last_packet_recv = earlier;
+        }
+    }
+
     /// Remaining time before [`Self::effective_timeout`] drops the connection, or `None` when
     /// not connected (`< ConnectionState::Connected`).
     #[must_use]
@@ -616,8 +670,9 @@ impl NetClient {
     }
 
     /// `true` when the server has not acknowledged any of our last `CMD_BACKUP` usercmds
-    /// (`CG_DrawDisconnect` phone-jack check). `cg_time` is the current cgame time (`cg.time`),
-    /// used to ignore commands from before a `map_restart`.
+    /// (`CG_DrawDisconnect` phone-jack check) and `ps.command_time` is at least
+    /// [`INTERRUPTED_CMD_LAG_MS`] behind `cg_time`. `cg_time` is the current cgame time
+    /// (`cg.time`), used to ignore commands from before a `map_restart`.
     #[must_use]
     pub fn connection_interrupted(&self, cg_time: i32) -> bool {
         if self.state != ConnectionState::Active {
@@ -626,12 +681,53 @@ impl NetClient {
         let Some(snap) = self.snapshot_history.latest() else {
             return false;
         };
+        if cg_time.wrapping_sub(snap.player_state.command_time) < INTERRUPTED_CMD_LAG_MS {
+            return false;
+        }
         let cmd_num = self.cmd_number - CMD_BACKUP as i32 + 1;
         if cmd_num <= 0 {
             return false;
         }
         let cmd = self.usercmds[(cmd_num as usize) & CMD_MASK];
         !(cmd.server_time <= snap.player_state.command_time || cmd.server_time > cg_time)
+    }
+
+    /// Snapshot of current clock / snapshot / usercmd timing for `Connection Interrupted` logs.
+    #[must_use]
+    pub fn interruption_diagnostics(&self, cg_time: i32) -> Option<InterruptionDiagnostics> {
+        let snap = self.snapshot_history.latest()?;
+        let oldest_num = (self.cmd_number - CMD_BACKUP as i32 + 1).max(1);
+        let oldest_cmd_time = if self.cmd_number > 0 {
+            self.usercmds[(oldest_num as usize) & CMD_MASK].server_time
+        } else {
+            0
+        };
+        let newest_cmd_time = if self.cmd_number > 0 {
+            self.usercmds[(self.cmd_number as usize) & CMD_MASK].server_time
+        } else {
+            0
+        };
+        let stats = self.snapshot_stats.back();
+        Some(InterruptionDiagnostics {
+            cg_time,
+            snap_message_num: snap.message_num,
+            snap_delta_num: snap.delta_num,
+            snap_server_time: snap.server_time,
+            ps_command_time: snap.player_state.command_time,
+            cmd_lag_ms: cg_time.wrapping_sub(snap.player_state.command_time),
+            oldest_cmd_time,
+            newest_cmd_time,
+            cmd_number: self.cmd_number,
+            pm_type: snap.player_state.pm_type,
+            pm_flags: snap.player_state.pm_flags,
+            client_num: snap.player_state.client_num,
+            since_last_pkt_ms: u64::try_from(self.last_packet_recv.elapsed().as_millis())
+                .unwrap_or(u64::MAX),
+            since_last_send_ms: self.ms_since_last_send(),
+            ping_ms: stats.map(|s| s.ping_ms),
+            dropped_packets: stats.map(|s| s.dropped_packets),
+            rate_delayed: stats.map(|s| s.rate_delayed),
+        })
     }
 
     /// Initiate a Protocol 84 connection handshake to `server_addr`, re-binding the socket to the
@@ -908,7 +1004,13 @@ impl NetClient {
                     let process_res = self.handle_datagram(from, &buf[..len], &mut events);
                     self.recv_buf = buf;
                     if let Err(err) = process_res {
-                        debug!(%err, %from, len, "dropping bad datagram");
+                        if self.state >= ConnectionState::Connected
+                            && self.server_addr == Some(from)
+                        {
+                            warn!(%err, %from, len, "dropping bad server datagram");
+                        } else {
+                            debug!(%err, %from, len, "dropping bad datagram");
+                        }
                     }
                 }
                 Ok(None) => {

@@ -510,17 +510,27 @@ impl ClientTimingGuard {
 
         let prev_effective = self.last_effective_cmd_time_ms.unwrap_or(cmd.server_time);
         let gap_ms = i64::from(cmd.server_time.wrapping_sub(prev_effective)).max(0);
-        let desired_delta = if gap_ms > raw_delta_ms {
-            let catchup = (raw_delta_ms / 2).max(1);
-            raw_delta_ms.saturating_add(catchup).min(gap_ms)
-        } else {
-            gap_ms.min(raw_delta_ms)
-        };
-        let clamped_delta = desired_delta.min(max_allowed);
+        // A single command jumping across a >`MAX_SINGLE_CMD_MSEC` silence means the client froze
+        // (hitch/alt-tab) rather than dumping a buffered burst: bound the accounted movement delta
+        // to `max_allowed` while advancing `effective_server_time` to `cmd.server_time` so
+        // `ps.command_time` stays synced instead of lagging hundreds of ms behind and tripping
+        // client `Connection Interrupted` / `CMD_BACKUP` overflow during slow catch-up.
+        let (clamped_delta, effective_server_time) =
+            if raw_delta_ms > i64::from(MAX_SINGLE_CMD_MSEC) {
+                let delta = raw_delta_ms.min(max_allowed);
+                (delta, cmd.server_time)
+            } else {
+                let desired_delta = if gap_ms > raw_delta_ms {
+                    let catchup = (raw_delta_ms / 2).max(1);
+                    raw_delta_ms.saturating_add(catchup).min(gap_ms)
+                } else {
+                    gap_ms.min(raw_delta_ms)
+                };
+                let delta = desired_delta.min(max_allowed);
+                (delta, prev_effective.wrapping_add(delta as i32))
+            };
         self.antiwarp_budget_ms -= clamped_delta;
         self.last_raw_cmd_time_ms = Some(cmd.server_time);
-
-        let effective_server_time = prev_effective.wrapping_add(clamped_delta as i32);
         self.last_effective_cmd_time_ms = Some(effective_server_time);
         self.accumulated_cmd_time_ms = self.accumulated_cmd_time_ms.saturating_add(clamped_delta);
 
@@ -931,6 +941,33 @@ mod tests {
             1_800 + 40 * 50,
             "effective_server_time must fully re-converge to server time"
         );
+    }
+
+    #[test]
+    fn single_post_hitch_command_stays_synced_to_client_clock_while_clamping_delta() {
+        let mut guard = ClientTimingGuard::new(1_000);
+        for i in 1..=25_i32 {
+            let t = 1_000 + i * 8;
+            assert!(matches!(
+                guard.validate_usercmd(&cmd_at(t), t),
+                CommandTimingVerdict::Accept { .. }
+            ));
+        }
+
+        // Client freezes for 900 ms and resumes with one up-to-date command at t = 2100.
+        match guard.validate_usercmd(&cmd_at(2_100), 2_100) {
+            CommandTimingVerdict::Accept {
+                effective_server_time,
+                clamped_delta_ms,
+            } => {
+                assert_eq!(effective_server_time, 2_100);
+                assert!(
+                    clamped_delta_ms > 0 && clamped_delta_ms <= 100,
+                    "clamped_delta_ms was {clamped_delta_ms}"
+                );
+            }
+            other => panic!("single post-hitch command should be accepted: {other:?}"),
+        }
     }
 
     #[test]

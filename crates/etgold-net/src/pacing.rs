@@ -42,9 +42,19 @@ pub struct UserCmdPacing {
     held_up: i8,
 }
 
-/// Maximum number of fixed-interval usercmds emitted during a single slow render frame (e.g.
-/// 60 Hz VSync with `com_maxfps 125` emits 2 ticks/frame; caps catch-up after hitches).
+/// Maximum number of fixed-interval usercmds emitted during a single slow render frame (used by
+/// offline stepping and as an upper bound on decoupled catch-up).
 pub const MAX_USERCMDS_PER_FRAME: usize = 8;
+
+/// Maximum multi-tick catch-up burst emitted in one render frame for live `usercmd` pacing
+/// (e.g. 60 Hz VSync at `com_maxfps 125` emits 2 × 8 ms ticks; 40 FPS emits 3 × 8 ms ticks).
+///
+/// Slower frames (< ~30 FPS) or frame hitches exceed this window and fall back to emitting one
+/// fresh `usercmd` stamped at `target_server_time` (matching ET:Legacy `CL_CreateNewCommands`)
+/// instead of bursting 5–8 identical-input commands in one packet (which trips ET:Legacy
+/// `g_antiwarp`, burns through `CMD_BACKUP = 64`, and used to leave `last_server_time` lagging
+/// behind `target_server_time` on 65–200 ms hitches).
+const MAX_FIXED_INTERVAL_BURST: usize = 4;
 
 /// Maximum elapsed catch-up window (ms) before resyncing the fixed-tick accumulator after a hitch.
 const MAX_TICK_CATCHUP_MS: i32 = 200;
@@ -152,13 +162,24 @@ impl UserCmdPacing {
             self.latch_skipped(&base_cmd);
             return 0;
         }
-        if elapsed > MAX_TICK_CATCHUP_MS {
-            // Large hitch: snap the grid forward rather than bursting stale catch-up ticks.
-            last = target_server_time.wrapping_sub(interval);
+        let max_burst_cmds = MAX_FIXED_INTERVAL_BURST.min(MAX_USERCMDS_PER_FRAME);
+        let max_catchup_ms = (max_burst_cmds as i32)
+            .saturating_mul(interval)
+            .min(MAX_TICK_CATCHUP_MS);
+        if elapsed > max_catchup_ms {
+            // Slow render frame (< ~30 FPS at `com_maxfps 125`) or hitch: emit one up-to-date
+            // usercmd at `target_server_time` rather than bursting stale catch-up ticks or letting
+            // `last_server_time` lag behind `target_server_time`.
+            let mut cmd = base_cmd;
+            cmd.server_time = target_server_time;
+            self.merge_latched(&mut cmd);
+            self.last_server_time = Some(target_server_time);
+            emit(cmd);
+            return 1;
         }
 
         let mut emitted = 0usize;
-        while emitted < MAX_USERCMDS_PER_FRAME {
+        while emitted < max_burst_cmds {
             let next_time = last.wrapping_add(interval);
             if target_server_time.wrapping_sub(next_time) < 0 {
                 break;
@@ -167,16 +188,14 @@ impl UserCmdPacing {
             cmd.server_time = next_time;
             if emitted == 0 {
                 self.merge_latched(&mut cmd);
+            } else {
+                // One-shot impulses belong to the first tick of this render frame only.
+                cmd.double_tap = 0;
             }
             self.last_server_time = Some(next_time);
             emit(cmd);
             last = next_time;
             emitted += 1;
-        }
-        if emitted == MAX_USERCMDS_PER_FRAME
-            && target_server_time.wrapping_sub(last) > MAX_TICK_CATCHUP_MS
-        {
-            self.last_server_time = Some(target_server_time);
         }
         emitted
     }
@@ -464,6 +483,21 @@ mod tests {
             slow_times,
             vec![2000, 2008, 2016, 2024, 2032, 2040, 2048, 2056, 2064]
         );
+
+        // Hitch (65..=200 ms) or sustained low FPS (< ~30 FPS) emits one up-to-date command
+        // at `target_server_time` with zero stale lag behind the clock.
+        let mut hitched = UserCmdPacing::default();
+        let mut hitch_times = Vec::new();
+        hitched.emit_fixed_interval(5_000, 8, UserCmd::default(), |c| {
+            hitch_times.push(c.server_time);
+        });
+        hitched.emit_fixed_interval(5_100, 8, UserCmd::default(), |c| {
+            hitch_times.push(c.server_time);
+        });
+        hitched.emit_fixed_interval(5_108, 8, UserCmd::default(), |c| {
+            hitch_times.push(c.server_time);
+        });
+        assert_eq!(hitch_times, vec![5_000, 5_100, 5_108]);
     }
 
     #[test]
