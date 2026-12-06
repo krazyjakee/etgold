@@ -21,6 +21,7 @@ use crate::audio::buses::EffectsBusPool;
 use crate::audio::{MENU_MUSIC_TRACK, MusicCommand, is_menu_music_screen};
 use crate::cmd::{CommandRegistry, LocalCommandEvent};
 use crate::config::ConfigState;
+use crate::demo_play::{DemoPhase, DemoPlayback, VideoCapture};
 use crate::render::MapVfsResource;
 use crate::ui::menu_backdrop::MenuFadeTrigger;
 use crate::ui::vfs_assets::register_egui_image;
@@ -30,7 +31,7 @@ use crate::ui::{ConsoleState, CvarStore, UiOverlays, UiScreen};
 const DEFAULT_INTRO_CINEMATIC: &str = "video/etintro.roq";
 
 /// Launch flags governing whether the startup intro cinematic is suppressed (`--screenshot`,
-/// `--map`, or direct `+map` / `+connect`).
+/// `--map`, or direct `+map` / `+devmap` / `+connect` / `+demo` / `+democlip`).
 #[derive(Resource, Debug, Clone, Copy)]
 pub struct CinematicLaunchConfig {
     /// When `true`, skip the automatic `com_introplayed` startup intro.
@@ -40,7 +41,14 @@ pub struct CinematicLaunchConfig {
 impl Default for CinematicLaunchConfig {
     fn default() -> Self {
         let suppress = crate::ui::wizard::is_screenshot_launch()
-            || std::env::args_os().any(|a| a == "--map" || a == "+map" || a == "+devmap");
+            || std::env::args_os().any(|a| {
+                a == "--map"
+                    || a.eq_ignore_ascii_case("+map")
+                    || a.eq_ignore_ascii_case("+devmap")
+                    || a.eq_ignore_ascii_case("+connect")
+                    || a.eq_ignore_ascii_case("+demo")
+                    || a.eq_ignore_ascii_case("+democlip")
+            });
         Self {
             suppress_intro: suppress,
         }
@@ -84,6 +92,51 @@ impl CinematicPlayerState {
     }
 }
 
+#[cfg(test)]
+impl CinematicPlayerState {
+    pub(super) fn seed_active_for_test(
+        &mut self,
+        decoder: RoqDecoder,
+        image_handle: Handle<Image>,
+        audio_entity: Option<Entity>,
+        from_startup_intro: bool,
+        paused_menu_music: bool,
+    ) {
+        self.active = Some(ActiveCinematic {
+            name: DEFAULT_INTRO_CINEMATIC.to_owned(),
+            next_frame_time: decoder.frame_step(),
+            decoder,
+            image_handle,
+            elapsed_secs: 0.0,
+            frames_presented: 1,
+            audio_pcm: None,
+            audio_entity,
+            from_startup_intro,
+        });
+        self.paused_menu_music = paused_menu_music;
+    }
+
+    pub(super) fn seed_pending_for_test(&mut self, decoder: RoqDecoder, from_startup_intro: bool) {
+        self.pending = Some(PendingCinematic {
+            task: None,
+            ready: Some(Ok(PreparedCinematic {
+                name: DEFAULT_INTRO_CINEMATIC.to_owned(),
+                decoder,
+                audio_pcm: None,
+            })),
+            from_startup_intro,
+        });
+    }
+
+    pub(super) fn intro_checked(&self) -> bool {
+        self.intro_checked
+    }
+
+    pub(super) fn intro_played(&self) -> bool {
+        self.intro_played
+    }
+}
+
 /// `.roq` read, all audio decoded and the first video frame decoded (#211).
 struct PreparedCinematic {
     name: String,
@@ -110,6 +163,31 @@ pub(super) fn should_play_startup_intro(
         return false;
     }
     cvars.get_i32("com_introplayed").unwrap_or(0) == 0
+}
+
+/// Returns `true` when demo playback (`Loading` / `Playing`) or video capture (`recording` or a
+/// queued `democlip`) should suppress or abort the startup intro cinematic.
+pub(super) fn demo_or_capture_suppresses_intro(
+    demo: Option<&DemoPlayback>,
+    capture: Option<&VideoCapture>,
+) -> bool {
+    let demo_active = matches!(
+        demo.map(|d| &d.phase),
+        Some(DemoPhase::Loading { .. } | DemoPhase::Playing)
+    );
+    let capture_active = capture.is_some_and(|c| c.recording() || c.clip.is_some());
+    demo_active || capture_active
+}
+
+/// Returns `true` when the active cinematic should be painted over the 3D scene and UI.
+pub(super) fn should_render_active_cinematic(
+    state: &CinematicPlayerState,
+    demo: Option<&DemoPlayback>,
+    capture: Option<&VideoCapture>,
+) -> bool {
+    state.active.as_ref().is_some_and(|active| {
+        !(active.from_startup_intro && demo_or_capture_suppresses_intro(demo, capture))
+    })
 }
 
 /// Returns `true` when user input should skip the active cinematic.
@@ -349,6 +427,22 @@ fn stop_active_cinematic(
     );
 }
 
+/// Aborts any pending or active startup intro cinematic without fading in the menu or restarting
+/// menu music (used when demo playback or video capture takes over).
+fn stop_startup_intro_cinematic(
+    commands: &mut Commands,
+    state: &mut CinematicPlayerState,
+    music_writer: &mut MessageWriter<MusicCommand>,
+) {
+    if state.pending.as_ref().is_some_and(|p| p.from_startup_intro) {
+        state.pending = None;
+    }
+    if state.active.as_ref().is_some_and(|a| a.from_startup_intro) {
+        state.paused_menu_music = false;
+        stop_active_cinematic(commands, state, music_writer, None, false, None);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn handle_cinematic_commands_system(
     mut commands: Commands,
@@ -406,6 +500,8 @@ pub(super) fn startup_intro_cinematic_system(
     mut cvars: ResMut<CvarStore>,
     vfs: Option<Res<MapVfsResource>>,
     config_state: Option<Res<ConfigState>>,
+    demo: Option<Res<DemoPlayback>>,
+    capture: Option<Res<VideoCapture>>,
 ) {
     if state.intro_played {
         state.intro_played = false;
@@ -414,7 +510,9 @@ pub(super) fn startup_intro_cinematic_system(
     if state.intro_checked || state.is_playing() {
         return;
     }
-    if launch_cfg.suppress_intro {
+    if launch_cfg.suppress_intro
+        || demo_or_capture_suppresses_intro(demo.as_deref(), capture.as_deref())
+    {
         state.intro_checked = true;
         return;
     }
@@ -461,8 +559,14 @@ pub(super) fn update_cinematic_playback_system(
     screen: Option<Res<State<UiScreen>>>,
     mut music_writer: MessageWriter<MusicCommand>,
     mut fade_trigger: Option<ResMut<MenuFadeTrigger>>,
+    demo: Option<Res<DemoPlayback>>,
+    capture: Option<Res<VideoCapture>>,
 ) {
     let cur_screen = screen.as_deref().map(|s| *s.get());
+    if demo_or_capture_suppresses_intro(demo.as_deref(), capture.as_deref()) {
+        state.intro_checked = true;
+        stop_startup_intro_cinematic(&mut commands, &mut state, &mut music_writer);
+    }
     if state.pending.is_some() {
         poll_pending_cinematic(
             &mut commands,
@@ -545,7 +649,12 @@ pub(super) fn update_cinematic_playback_system(
 pub(super) fn render_cinematic_overlay_system(
     mut contexts: EguiContexts,
     state: Res<CinematicPlayerState>,
+    demo: Option<Res<DemoPlayback>>,
+    capture: Option<Res<VideoCapture>>,
 ) {
+    if !should_render_active_cinematic(&state, demo.as_deref(), capture.as_deref()) {
+        return;
+    }
     let Some(active) = state.active.as_ref() else {
         return;
     };

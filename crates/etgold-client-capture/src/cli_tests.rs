@@ -545,3 +545,40 @@ fn task_pool_sizing_reserves_compute_and_scales_async_across_core_counts() {
             < compute_task_pool_sizing(32).async_compute_threads
     );
 }
+
+#[test]
+fn launches_map_or_demo_recognizes_democlip_and_other_launch_commands() {
+    let democlip = parse(&[
+        "--et-dir",
+        "/opt/et",
+        "--width",
+        "1920",
+        "--height",
+        "1080",
+        "+set",
+        "fs_homepath",
+        "/tmp/fresh_home",
+        "+set",
+        "fs_game",
+        "legacy",
+        "+democlip",
+        "mydemo",
+        "0.5",
+        "5.0",
+        "out_clip",
+        "60",
+    ]);
+    assert_eq!(democlip.early_action, None);
+    assert!(democlip.launches_map_or_demo());
+
+    assert!(parse(&["+DEMOCLIP", "mydemo", "0", "1", "clip"]).launches_map_or_demo());
+    assert!(parse(&["+demo", "mydemo"]).launches_map_or_demo());
+    assert!(parse(&["+map", "oasis"]).launches_map_or_demo());
+    assert!(parse(&["+devmap", "goldrush"]).launches_map_or_demo());
+    assert!(parse(&["+connect", "127.0.0.1:27960"]).launches_map_or_demo());
+
+    // Non-launch console commands and bare `+democlip` without args do not launch a map or demo.
+    assert!(!parse(&["+set", "fs_homepath", "/tmp/fresh_home"]).launches_map_or_demo());
+    assert!(!parse(&["+exec", "autoexec.cfg"]).launches_map_or_demo());
+    assert!(!parse(&["+democlip"]).launches_map_or_demo());
+}

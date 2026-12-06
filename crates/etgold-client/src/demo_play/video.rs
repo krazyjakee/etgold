@@ -393,6 +393,26 @@ impl VideoCapture {
             None => false,
         }
     }
+
+    /// Marks this capture state as actively recording without spawning a worker thread or
+    /// touching disk (for unit tests in sibling modules).
+    #[cfg(test)]
+    pub(crate) fn set_recording_for_test(&mut self) {
+        self.session = Some(VideoSession {
+            fps: DEFAULT_AVI_FRAME_RATE,
+            avidemo: false,
+            requested: 0,
+            received: Arc::new(AtomicU64::new(0)),
+            written: Arc::new(AtomicU64::new(0)),
+            tx: None,
+            closed: Arc::new(AtomicBool::new(true)),
+            worker: None,
+            wav: None,
+            scheduled: 0,
+            started: Instant::now(),
+            stopping_since: None,
+        });
+    }
 }
 
 /// Next free `<dir>/<stem>_NNNN<suffix>` (`CL_StartVideoRecording` without a name).

@@ -11,8 +11,17 @@ use super::decoder::{
     ROQ_DEFAULT_FPS, ROQ_FILE, ROQ_INFO, ROQ_QUAD_CODEBOOK, ROQ_QUAD_VQ, ROQ_SOUND_STEREO,
     RoqDecoder, RoqError, RoqStep, clear_opaque_black,
 };
-use super::player::{should_play_startup_intro, should_skip_cinematic};
+use super::player::{
+    CinematicLaunchConfig, CinematicPlayerState, demo_or_capture_suppresses_intro,
+    should_play_startup_intro, should_render_active_cinematic, should_skip_cinematic,
+    startup_intro_cinematic_system, update_cinematic_playback_system,
+};
 use super::{create_roq_bevy_image, resolve_roq_candidates};
+use crate::audio::MusicCommand;
+use crate::demo_play::video::ClipJob;
+use crate::demo_play::{DemoPhase, DemoPlayback, VideoCapture};
+use crate::ui::menu_backdrop::MenuFadeTrigger;
+use crate::ui::{CvarStore, UiScreen};
 
 fn push_chunk(out: &mut Vec<u8>, id: u16, arg: u16, payload: &[u8]) {
     out.extend_from_slice(&id.to_le_bytes());
@@ -400,4 +409,210 @@ fn roq_bevy_image_sampler_repeats_only_for_world_videomaps() {
     assert_eq!(cine_desc.address_mode_v, ImageAddressMode::ClampToEdge);
     assert_eq!(cine_desc.mag_filter, ImageFilterMode::Linear);
     assert_eq!(cine_desc.min_filter, ImageFilterMode::Linear);
+}
+
+fn minimal_roq_decoder() -> RoqDecoder {
+    let mut stream = roq_header(30);
+    push_chunk(&mut stream, ROQ_INFO, 0, &[8, 0, 8, 0, 8, 4]);
+    push_chunk(&mut stream, ROQ_QUAD_VQ, 0, &[0, 0]);
+    let mut dec = RoqDecoder::new(Arc::from(stream)).expect("valid RoQ");
+    assert!(dec.advance_to_next_video_frame());
+    dec
+}
+
+fn sample_clip_job() -> ClipJob {
+    ClipJob {
+        start_time: Some(1000),
+        start_ms: 500,
+        frames: 300,
+        name: "out_clip".to_owned(),
+        fps: 60,
+        images: false,
+        recording: false,
+    }
+}
+
+#[test]
+fn demo_or_capture_suppresses_intro_predicate_and_overlay_gate() {
+    let suppressed = demo_or_capture_suppresses_intro;
+    let renders = should_render_active_cinematic;
+
+    let idle = DemoPlayback::default();
+    let idle_cap = VideoCapture::default();
+    assert!(!suppressed(None, None));
+    assert!(!suppressed(Some(&idle), Some(&idle_cap)));
+
+    let loading = DemoPlayback {
+        phase: DemoPhase::Loading {
+            map: "oasis".to_owned(),
+        },
+        ..DemoPlayback::default()
+    };
+    let playing = DemoPlayback {
+        phase: DemoPhase::Playing,
+        ..DemoPlayback::default()
+    };
+    let mut recording = VideoCapture::default();
+    recording.set_recording_for_test();
+    let queued_clip = VideoCapture {
+        clip: Some(sample_clip_job()),
+        ..VideoCapture::default()
+    };
+
+    assert!(suppressed(Some(&loading), None));
+    assert!(suppressed(Some(&playing), None));
+    assert!(suppressed(None, Some(&recording)));
+    assert!(suppressed(None, Some(&queued_clip)));
+
+    // Startup intro overlay renders while idle, but is suppressed during demo/capture.
+    let mut images = Assets::<Image>::default();
+    let dec = minimal_roq_decoder();
+    let handle = create_roq_bevy_image(
+        &mut images,
+        dec.width() as u32,
+        dec.height() as u32,
+        dec.current_frame_rgba(),
+        false,
+    );
+    let mut intro = CinematicPlayerState::default();
+    intro.seed_active_for_test(dec, handle.clone(), None, true, false);
+    assert!(renders(&intro, Some(&idle), Some(&idle_cap)));
+    assert!(!renders(&intro, Some(&loading), None));
+    assert!(!renders(&intro, Some(&playing), None));
+    assert!(!renders(&intro, None, Some(&recording)));
+    assert!(!renders(&intro, None, Some(&queued_clip)));
+
+    // Explicit `cinematic <file>` playback is not blocked by the startup-intro guard.
+    let mut user = CinematicPlayerState::default();
+    user.seed_active_for_test(minimal_roq_decoder(), handle, None, false, false);
+    assert!(renders(&user, Some(&playing), Some(&recording)));
+}
+
+#[test]
+fn startup_intro_system_is_suppressed_during_demo_or_video_capture() {
+    let run_case = |demo: DemoPlayback, capture: VideoCapture| {
+        let mut cvars = CvarRegistry::new();
+        cvars
+            .register("com_introplayed", "0", CvarFlags::ARCHIVE)
+            .unwrap();
+        cvars
+            .register("fs_basepath", "/nonexistent", CvarFlags::NONE)
+            .unwrap();
+
+        let mut app = App::new();
+        app.insert_resource(CinematicLaunchConfig {
+            suppress_intro: false,
+        })
+        .init_resource::<CinematicPlayerState>()
+        .insert_resource(CvarStore(cvars))
+        .insert_resource(demo)
+        .insert_resource(capture)
+        .add_systems(Update, startup_intro_cinematic_system);
+
+        app.update();
+        let state = app.world().resource::<CinematicPlayerState>();
+        (state.intro_checked(), state.is_playing())
+    };
+
+    let loading = DemoPlayback {
+        phase: DemoPhase::Loading {
+            map: "oasis".to_owned(),
+        },
+        ..DemoPlayback::default()
+    };
+    assert_eq!(run_case(loading, VideoCapture::default()), (true, false));
+
+    let playing = DemoPlayback {
+        phase: DemoPhase::Playing,
+        ..DemoPlayback::default()
+    };
+    assert_eq!(run_case(playing, VideoCapture::default()), (true, false));
+
+    let mut rec = VideoCapture::default();
+    rec.set_recording_for_test();
+    assert_eq!(run_case(DemoPlayback::default(), rec), (true, false));
+
+    let clip = VideoCapture {
+        clip: Some(sample_clip_job()),
+        ..VideoCapture::default()
+    };
+    assert_eq!(run_case(DemoPlayback::default(), clip), (true, false));
+}
+
+#[test]
+fn update_cinematic_stops_active_and_pending_startup_intro_for_demo_and_capture() {
+    // Active startup intro stops cleanly when DemoPlayback enters Loading: audio entity is
+    // despawned, menu music is NOT restarted over demo audio, and MenuFadeTrigger stays false.
+    let mut app = App::new();
+    app.add_plugins(bevy::state::app::StatesPlugin)
+        .init_state::<UiScreen>()
+        .init_resource::<Time<Real>>()
+        .init_resource::<CinematicPlayerState>()
+        .init_resource::<Assets<Image>>()
+        .init_resource::<MenuFadeTrigger>()
+        .insert_resource(DemoPlayback {
+            phase: DemoPhase::Loading {
+                map: "oasis".to_owned(),
+            },
+            ..DemoPlayback::default()
+        })
+        .init_resource::<VideoCapture>()
+        .add_message::<MusicCommand>()
+        .add_systems(Update, update_cinematic_playback_system);
+
+    let audio_entity = app.world_mut().spawn_empty().id();
+    let dec = minimal_roq_decoder();
+    let handle = {
+        let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+        create_roq_bevy_image(
+            &mut images,
+            dec.width() as u32,
+            dec.height() as u32,
+            dec.current_frame_rgba(),
+            false,
+        )
+    };
+    app.world_mut()
+        .resource_mut::<CinematicPlayerState>()
+        .seed_active_for_test(dec, handle.clone(), Some(audio_entity), true, true);
+
+    app.update();
+
+    let state = app.world().resource::<CinematicPlayerState>();
+    assert!(!state.is_playing());
+    assert!(state.intro_checked());
+    assert!(app.world().get_entity(audio_entity).is_err());
+    assert!(!app.world().resource::<MenuFadeTrigger>().pending);
+    assert_eq!(
+        app.world()
+            .resource::<Messages<MusicCommand>>()
+            .iter_current_update_messages()
+            .count(),
+        0
+    );
+
+    // Pending startup intro is aborted before activation when VideoCapture begins recording.
+    app.world_mut().resource_mut::<DemoPlayback>().phase = DemoPhase::Idle;
+    app.world_mut()
+        .resource_mut::<VideoCapture>()
+        .set_recording_for_test();
+    app.world_mut()
+        .resource_mut::<CinematicPlayerState>()
+        .seed_pending_for_test(minimal_roq_decoder(), true);
+
+    app.update();
+
+    let state = app.world().resource::<CinematicPlayerState>();
+    assert!(!state.is_playing());
+    assert!(!state.intro_played());
+
+    // Non-startup `cinematic <file>` playback is left alone when a demo plays.
+    app.world_mut().resource_mut::<DemoPlayback>().phase = DemoPhase::Playing;
+    app.world_mut()
+        .resource_mut::<CinematicPlayerState>()
+        .seed_active_for_test(minimal_roq_decoder(), handle, None, false, false);
+
+    app.update();
+
+    assert!(app.world().resource::<CinematicPlayerState>().is_playing());
 }

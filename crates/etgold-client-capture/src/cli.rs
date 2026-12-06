@@ -115,7 +115,7 @@ impl LaunchArgs {
                 let Some((command, _)) = line.trim_start().split_once(' ') else {
                     return false;
                 };
-                ["map", "devmap", "connect", "demo"]
+                ["map", "devmap", "connect", "demo", "democlip"]
                     .iter()
                     .any(|name| command.eq_ignore_ascii_case(name))
             })
