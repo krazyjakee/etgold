@@ -345,6 +345,14 @@ impl Vfs {
         active_map_bsp: Option<&str>,
     ) -> Vec<bool> {
         let map_scoping = active_map_bsp.is_some() || !referenced_paks.is_empty();
+        // When the server already references a mounted pak supplying `active_map_bsp` (including a
+        // freshly downloaded `dlcache` copy), never let an unreferenced local custom-map pak for
+        // the same map stem stay active and shadow the server's revision.
+        let referenced_has_map = active_map_bsp.is_some_and(|bsp| {
+            self.pk3_layers
+                .iter()
+                .any(|pk3| referenced_paks.contains(&pk3.info.checksum) && pk3.has_map(bsp))
+        });
         let regular_has_map = active_map_bsp.is_some_and(|bsp| {
             let egw = bsp.strip_suffix(".bsp").map(|stem| format!("{stem}.egw"));
             self.dir_layers.iter().any(|dir| {
@@ -363,7 +371,8 @@ impl Vfs {
             let active = if pk3.quarantined {
                 if referenced_paks.contains(&pk3.info.checksum) {
                     true
-                } else if !regular_has_map
+                } else if !referenced_has_map
+                    && !regular_has_map
                     && !activated_quarantined_map
                     && active_map_bsp.is_some_and(|bsp| pk3.has_map(bsp))
                 {
@@ -374,7 +383,7 @@ impl Vfs {
                 }
             } else if map_scoping && pk3.is_custom_map_pak {
                 referenced_paks.contains(&pk3.info.checksum)
-                    || active_map_bsp.is_some_and(|bsp| pk3.has_map(bsp))
+                    || (!referenced_has_map && active_map_bsp.is_some_and(|bsp| pk3.has_map(bsp)))
             } else {
                 true
             };
@@ -423,11 +432,19 @@ impl Vfs {
         let Ok(pure) = self.pure.read() else {
             return;
         };
+        let sv_paks = pure.sv_paks();
         let sv_referenced = pure.sv_referenced_paks();
         let filter_map_paks = !sv_referenced.is_empty() || self.active_map_bsp.is_some();
+        let referenced_has_map = self.active_map_bsp.as_deref().is_some_and(|bsp| {
+            self.pk3_layers.iter().any(|pk3| {
+                sv_paks.contains(&pk3.info.checksum)
+                    && sv_referenced.contains(&pk3.info.checksum)
+                    && pk3.has_map(bsp)
+            })
+        });
         self.pure_pk3_mask.resize(self.pk3_layers.len(), false);
 
-        for &pak_checksum in pure.sv_paks() {
+        for &pak_checksum in sv_paks {
             for (idx, pk3) in self.pk3_layers.iter().enumerate() {
                 if pk3.info.checksum != pak_checksum || self.pure_all_pk3_indices.contains(&idx) {
                     continue;
@@ -436,10 +453,11 @@ impl Vfs {
                 let excluded_map_pak = filter_map_paks
                     && pk3.is_custom_map_pak
                     && !sv_referenced.contains(&pak_checksum)
-                    && !self
-                        .active_map_bsp
-                        .as_deref()
-                        .is_some_and(|bsp| pk3.has_map(bsp));
+                    && (referenced_has_map
+                        || !self
+                            .active_map_bsp
+                            .as_deref()
+                            .is_some_and(|bsp| pk3.has_map(bsp)));
                 if excluded_map_pak {
                     tracing::debug!(
                         pak = %pk3.info.name,
