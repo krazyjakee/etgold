@@ -131,11 +131,11 @@ pub const fn profile_for(kind: ExplosionKind) -> ExplosionProfile {
             smoke_alpha: 0.62,
         },
         ExplosionKind::Grenade => ExplosionProfile {
-            flash_scale: 0.62,
+            flash_scale: 0.66,
             pressure_ring_scale: 0.0,
             fireball_lobes: 3,
-            fireball_diameter: 68.0,
-            fireball_life: (0.24, 0.34),
+            fireball_diameter: 72.0,
+            fireball_life: (0.28, 0.40),
             fireball_stagger_sec: 0.025,
             fireball_rise_speed: 55.0,
             flame_tongues: 0,
@@ -186,14 +186,14 @@ pub const fn profile_for(kind: ExplosionKind) -> ExplosionProfile {
             smoke_alpha: 0.74,
         },
         ExplosionKind::Panzerfaust => ExplosionProfile {
-            flash_scale: 0.86,
+            flash_scale: 0.90,
             pressure_ring_scale: 0.0,
             fireball_lobes: 4,
-            fireball_diameter: 94.0,
-            fireball_life: (0.30, 0.42),
+            fireball_diameter: 98.0,
+            fireball_life: (0.35, 0.48),
             fireball_stagger_sec: 0.035,
             fireball_rise_speed: 85.0,
-            flame_tongues: 0,
+            flame_tongues: 1,
             base_delay_sec: 0.0,
             dirt_spears: 14,
             dirt_cone_rad: 0.36,
@@ -213,14 +213,14 @@ pub const fn profile_for(kind: ExplosionKind) -> ExplosionProfile {
             smoke_alpha: 0.74,
         },
         ExplosionKind::Satchel => ExplosionProfile {
-            flash_scale: 1.08,
+            flash_scale: 1.12,
             pressure_ring_scale: 0.72,
             fireball_lobes: 5,
-            fireball_diameter: 124.0,
-            fireball_life: (0.36, 0.50),
+            fireball_diameter: 128.0,
+            fireball_life: (0.42, 0.58),
             fireball_stagger_sec: 0.05,
             fireball_rise_speed: 95.0,
-            flame_tongues: 0,
+            flame_tongues: 2,
             base_delay_sec: 0.0,
             dirt_spears: 16,
             dirt_cone_rad: 0.42,
@@ -240,14 +240,14 @@ pub const fn profile_for(kind: ExplosionKind) -> ExplosionProfile {
             smoke_alpha: 0.78,
         },
         ExplosionKind::Dynamite => ExplosionProfile {
-            flash_scale: 1.35,
+            flash_scale: 1.40,
             pressure_ring_scale: 0.92,
             fireball_lobes: 7,
-            fireball_diameter: 162.0,
-            fireball_life: (0.44, 0.62),
+            fireball_diameter: 168.0,
+            fireball_life: (0.50, 0.70),
             fireball_stagger_sec: 0.08,
             fireball_rise_speed: 120.0,
-            flame_tongues: 0,
+            flame_tongues: 2,
             base_delay_sec: 0.0,
             dirt_spears: 20,
             dirt_cone_rad: 0.42,
@@ -295,14 +295,14 @@ pub const fn profile_for(kind: ExplosionKind) -> ExplosionProfile {
             smoke_alpha: 0.88,
         },
         ExplosionKind::Mortar => ExplosionProfile {
-            flash_scale: 1.18,
+            flash_scale: 1.24,
             pressure_ring_scale: 0.80,
-            fireball_lobes: 4,
-            fireball_diameter: 116.0,
-            fireball_life: (0.28, 0.40),
+            fireball_lobes: 5,
+            fireball_diameter: 124.0,
+            fireball_life: (0.34, 0.48),
             fireball_stagger_sec: 0.045,
-            fireball_rise_speed: 125.0,
-            flame_tongues: 0,
+            fireball_rise_speed: 120.0,
+            flame_tongues: 2,
             base_delay_sec: 0.0,
             // Signature WWII steep-arc mortar: towering narrow dark earth spear above compact fire.
             dirt_spears: 26,
@@ -323,14 +323,14 @@ pub const fn profile_for(kind: ExplosionKind) -> ExplosionProfile {
             smoke_alpha: 0.82,
         },
         ExplosionKind::Artillery => ExplosionProfile {
-            flash_scale: 1.50,
+            flash_scale: 1.56,
             pressure_ring_scale: 1.05,
             fireball_lobes: 7,
-            fireball_diameter: 178.0,
-            fireball_life: (0.40, 0.58),
+            fireball_diameter: 184.0,
+            fireball_life: (0.46, 0.66),
             fireball_stagger_sec: 0.07,
-            fireball_rise_speed: 135.0,
-            flame_tongues: 0,
+            fireball_rise_speed: 130.0,
+            flame_tongues: 3,
             base_delay_sec: 0.0,
             // Heavy 105mm/155mm shell: wide violent earth fountain & dark smoke column.
             dirt_spears: 26,
@@ -351,14 +351,14 @@ pub const fn profile_for(kind: ExplosionKind) -> ExplosionProfile {
             smoke_alpha: 0.86,
         },
         ExplosionKind::Airstrike => ExplosionProfile {
-            flash_scale: 1.85,
+            flash_scale: 1.92,
             pressure_ring_scale: 1.25,
             fireball_lobes: 9,
-            fireball_diameter: 210.0,
-            fireball_life: (0.46, 0.66),
+            fireball_diameter: 218.0,
+            fireball_life: (0.52, 0.74),
             fireball_stagger_sec: 0.095,
-            fireball_rise_speed: 150.0,
-            flame_tongues: 0,
+            fireball_rise_speed: 142.0,
+            flame_tongues: 3,
             base_delay_sec: 0.0,
             // 250-500lb aerial carpet bomb: towering earth geyser, massive dust skirt, thick soot.
             dirt_spears: 28,
@@ -603,22 +603,23 @@ pub fn build_staged_explosion_particles(
                 mid_t: 0.26,
                 frame_start,
                 frame_end: 24.0,
-                // Blinding HDR white-gold ignition -> turbulent fire -> dense black carbon soot.
+                // Blinding HDR white-gold ignition -> sustained orange-amber fire core -> warm
+                // ember-to-soot cooling so hillside blasts stay unmistakably fiery in day (#215).
                 color_keys: [
                     (
                         0.00,
                         if is_core {
-                            [3.8, 3.0, 1.85, 0.98]
+                            [4.6, 3.5, 1.95, 0.98]
                         } else {
-                            [2.9, 2.35, 1.45, 0.96]
+                            [3.4, 2.55, 1.40, 0.96]
                         },
                     ),
-                    (0.20, [1.65, 1.25, 0.85, 0.98]),
-                    (0.54, [0.76, 0.74, 0.72, 0.88]),
-                    (1.00, [0.52, 0.52, 0.52, 0.0]),
+                    (0.28, [2.35, 1.55, 0.72, 0.98]),
+                    (0.62, [0.85, 0.62, 0.46, 0.82]),
+                    (1.00, [0.46, 0.44, 0.44, 0.0]),
                 ],
-                lit_start_t: 0.40,
-                lit_end_t: 0.76,
+                lit_start_t: 0.48,
+                lit_end_t: 0.82,
                 lit_max: 0.75,
             },
         });
@@ -696,17 +697,21 @@ pub fn build_staged_explosion_particles(
         // spears.
         let is_core_chunk = i % 5 < 2;
         let delay = profile.base_delay_sec + rng.range(0.0, 0.028);
-        let life = rng.range(0.68, 1.25);
+        let life = if is_core_chunk {
+            rng.range(0.52, 0.95)
+        } else {
+            rng.range(0.62, 1.12)
+        };
         let size = profile.dirt_size
             * radius_scale
             * if is_core_chunk {
-                rng.range(0.70, 1.12)
+                rng.range(0.68, 1.04)
             } else {
-                rng.range(0.82, 1.32)
+                rng.range(0.80, 1.24)
             };
         let f_start = rng.range(0.0, 64.0);
         let shade = rng.range(0.76, 1.12);
-        let alpha_peak = if is_core_chunk { 0.84 } else { 0.90 };
+        let alpha_peak = if is_core_chunk { 0.80 } else { 0.88 };
         max_end_sec = max_end_sec.max(delay + life);
         out.push(StagedParticleSpec {
             atlas: if is_core_chunk {
@@ -718,13 +723,13 @@ pub fn build_staged_explosion_particles(
             pos: pos
                 + up * rng.range(8.0, 22.0)
                 + radial_dir * (base_diam * rng.range(0.02, 0.14)),
-            vel: launch_dir * (speed * center_boost * if is_core_chunk { 0.62 } else { 1.04 }),
-            accel: Vec3::new(0.0, 10.0, 0.0),
-            drag: if is_core_chunk { 3.3 } else { 2.5 },
+            vel: launch_dir * (speed * center_boost * if is_core_chunk { 0.56 } else { 0.96 }),
+            accel: Vec3::new(0.0, 2.0, 0.0),
+            drag: if is_core_chunk { 3.8 } else { 3.0 },
             drag_first: true,
             lifetime: life,
             start_size: size * 0.42,
-            end_size: size * 1.75,
+            end_size: size * if is_core_chunk { 1.35 } else { 1.55 },
             stretch: if is_core_chunk {
                 rng.range(1.25, 1.65)
             } else {
@@ -736,14 +741,14 @@ pub fn build_staged_explosion_particles(
             spin_rate: rng.range(-0.25, 0.25),
             soft_fade_dist: soft_dust,
             curve: StagedParticleCurve {
-                mid_size: size * 1.08,
+                mid_size: size * 1.02,
                 mid_t: 0.30,
                 frame_start: f_start,
                 frame_end: f_start + 24.0,
                 color_keys: [
                     (0.00, [sr * shade, sg * shade, sb * shade, alpha_peak * 0.55]),
                     (0.08, [sr * shade, sg * shade, sb * shade, alpha_peak]),
-                    (0.55, [dr * 0.72, dg * 0.72, db * 0.72, alpha_peak * 0.60]),
+                    (0.45, [dr * 0.72, dg * 0.72, db * 0.72, alpha_peak * 0.50]),
                     (1.00, [dr, dg, db, 0.0]),
                 ],
                 lit_start_t: 0.0,
@@ -846,13 +851,15 @@ pub fn build_staged_explosion_particles(
                 profile.smoke_buoyancy * 0.22,
             )
         } else {
+            // Keep rising column puffs cohesive and attached to the stem instead of detaching into
+            // isolated grey dots against bright overcast skies (#215).
             (
-                pos + up * (base_diam * rng.range(0.14, 0.40))
-                    + radial_dir * (base_diam * rng.range(0.03, 0.22)),
-                up * rng.range(42.0, 130.0)
-                    + radial_dir * rng.range(18.0, 72.0)
-                    + Vec3::new(rng.range(-12.0, 12.0), 26.0, rng.range(-12.0, 12.0)),
-                profile.smoke_buoyancy,
+                pos + up * (base_diam * rng.range(0.12, 0.34))
+                    + radial_dir * (base_diam * rng.range(0.03, 0.20)),
+                up * rng.range(28.0, 78.0)
+                    + radial_dir * rng.range(16.0, 58.0)
+                    + Vec3::new(rng.range(-10.0, 10.0), 16.0, rng.range(-10.0, 10.0)),
+                profile.smoke_buoyancy * 0.68,
             )
         };
         let smoke_stretch = if is_wispy { rng.range(1.05, 1.35) } else { 1.0 };
@@ -866,8 +873,8 @@ pub fn build_staged_explosion_particles(
             delay_sec: delay,
             pos: spawn_pos,
             vel,
-            accel: Vec3::new(7.0, buoyancy, 4.0),
-            drag: if is_base_stem { 1.45 } else { 1.05 },
+            accel: Vec3::new(6.0, buoyancy, 3.5),
+            drag: if is_base_stem { 1.55 } else { 1.35 },
             drag_first: true,
             lifetime: life,
             start_size: start_s,
@@ -886,7 +893,7 @@ pub fn build_staged_explosion_particles(
                 color_keys: [
                     (0.00, [soot, soot * 0.96, soot * 0.92, 0.0]),
                     (0.14, [soot, soot * 0.98, soot * 0.96, alpha]),
-                    (0.60, [late_r, late_g, late_b, alpha * 0.62]),
+                    (0.50, [late_r, late_g, late_b, alpha * 0.50]),
                     (1.00, [late_r * 1.15, late_g * 1.15, late_b * 1.15, 0.0]),
                 ],
                 lit_start_t: 0.0,

@@ -9,7 +9,7 @@ use super::{
 };
 use crate::render::bsp_loader::{LoadedMapAssets, MapVfsResource, TextureCache};
 use crate::render::fog::GlobalFogState;
-use crate::render::lighting::sun_base_illuminance_from_intensity;
+use crate::render::lighting::{low_sun_hybrid_scale, sun_base_illuminance_from_intensity};
 use crate::render::material::{
     Q3_EXP_AERIAL_PERSPECTIVE, Q3_EXP_FOLIAGE_BACKLIGHT, Q3_EXP_FOLIAGE_SWAY, Q3_EXP_HYBRID_SUN,
     Q3_EXP_IBL, Q3_EXP_LIGHTMAP_AO, Q3_EXP_MATERIAL_REALISM, Q3_EXP_MICRO_DETAIL, Q3_EXP_POM,
@@ -478,12 +478,13 @@ pub fn sync_visual_lab_materials_system(
         0.0
     };
     let sun_ratio = ((sun_base_lux - 300.0) / 1100.0).clamp(0.0, 1.0);
+    let low_sun = low_sun_hybrid_scale(runtime.sun_dir_bevy.y);
     let hybrid_sun_eff = if is_egw {
         0.0
     } else {
-        (eff.hybrid_sun * sun_ratio).clamp(0.0, 1.0)
+        (eff.hybrid_sun * sun_ratio * low_sun).clamp(0.0, 1.0)
     };
-    let fog_clear_factor = (1.0 - map_fog_ext / 0.0012).clamp(0.0, 1.0);
+    let fog_clear_factor = (1.0 - map_fog_ext / 0.0018).clamp(0.35, 1.0);
     let aerial_eff = if is_egw {
         0.0
     } else {

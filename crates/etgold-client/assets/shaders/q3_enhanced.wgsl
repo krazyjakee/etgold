@@ -1924,25 +1924,25 @@ fn q3_detail_plane_2d(
     var f1 = 1.0 / 16.0;
     var rotate_fine = true;
     if cat == Q3_SURF_STONE {
-        f0 = 1.0 / 36.0;
-        f1 = 1.0 / 15.0;
+        f0 = 1.0 / 24.0;
+        f1 = 1.0 / 10.0;
     } else if cat == Q3_SURF_WOOD {
-        f0 = 1.0 / 40.0;
-        f1 = 1.0 / 17.0;
-        rotate_fine = false;
-    } else if cat == Q3_SURF_DIRT {
-        f0 = 1.0 / 36.0;
-        f1 = 1.0 / 14.0;
-    } else if cat == Q3_SURF_SNOW {
-        f0 = 1.0 / 44.0;
-        f1 = 1.0 / 18.0;
-    } else if cat == Q3_SURF_METAL {
         f0 = 1.0 / 34.0;
         f1 = 1.0 / 14.0;
         rotate_fine = false;
-    } else if cat == Q3_SURF_CLOTH {
+    } else if cat == Q3_SURF_DIRT {
+        f0 = 1.0 / 18.0;
+        f1 = 1.0 / 7.5;
+    } else if cat == Q3_SURF_SNOW {
+        f0 = 1.0 / 36.0;
+        f1 = 1.0 / 15.0;
+    } else if cat == Q3_SURF_METAL {
         f0 = 1.0 / 22.0;
-        f1 = 1.0 / 10.0;
+        f1 = 1.0 / 9.5;
+        rotate_fine = false;
+    } else if cat == Q3_SURF_CLOTH {
+        f0 = 1.0 / 20.0;
+        f1 = 1.0 / 9.0;
         rotate_fine = false;
     }
 
@@ -1992,32 +1992,34 @@ fn q3_micro_detail(
     let tw_raw = an2 * an2 * an2;
     let tw = tw_raw / max(tw_raw.x + tw_raw.y + tw_raw.z, 1e-5);
 
-    var amp_n = 0.62;
-    var amp_a = 0.24;
+    // Keep normal/roughness micro-relief crisp while restraining albedo modulation (#213) so
+    // close-up beach sand, stone, concrete, and timber never turn muddy or blotchy.
+    var amp_n = 0.68;
+    var amp_a = 0.12;
     var amp_r = 0.16;
     if cat == Q3_SURF_WOOD {
-        amp_n = 0.92;
-        amp_a = 0.34;
+        amp_n = 0.94;
+        amp_a = 0.15;
         amp_r = 0.20;
     } else if cat == Q3_SURF_STONE {
-        amp_n = 0.90;
-        amp_a = 0.30;
-        amp_r = 0.20;
+        amp_n = 0.94;
+        amp_a = 0.14;
+        amp_r = 0.22;
     } else if cat == Q3_SURF_DIRT {
-        amp_n = 0.85;
-        amp_a = 0.32;
-        amp_r = 0.18;
+        amp_n = 0.88;
+        amp_a = 0.12;
+        amp_r = 0.20;
     } else if cat == Q3_SURF_SNOW {
         amp_n = 0.72;
-        amp_a = 0.16;
+        amp_a = 0.10;
         amp_r = 0.22;
     } else if cat == Q3_SURF_METAL {
-        amp_n = 0.52;
-        amp_a = 0.18;
-        amp_r = 0.24;
+        amp_n = 0.56;
+        amp_a = 0.10;
+        amp_r = 0.26;
     } else if cat == Q3_SURF_CLOTH {
-        amp_n = 0.50;
-        amp_a = 0.20;
+        amp_n = 0.52;
+        amp_a = 0.12;
         amp_r = 0.16;
     }
 
@@ -3212,15 +3214,15 @@ fn fragment(
                         (*q3).exp_sun_dir.w > 0.5,
                     );
                     let relief = clamp(
-                        (dot(n_micro, micro_l) - dot(pbr_input.N, micro_l)) * 1.15,
-                        -0.34,
-                        0.34,
+                        (dot(n_micro, micro_l) - dot(pbr_input.N, micro_l)) * 0.95,
+                        -0.18,
+                        0.18,
                     );
                     micro_gain += relief;
                 }
                 pbr_input.material.base_color = vec4<f32>(
                     clamp(
-                        pbr_input.material.base_color.rgb * clamp(micro_gain, 0.52, 1.48),
+                        pbr_input.material.base_color.rgb * clamp(micro_gain, 0.84, 1.16),
                         vec3<f32>(0.0),
                         vec3<f32>(1.0),
                     ),
@@ -4089,22 +4091,57 @@ fn fragment(
             (*q3).exp_sun_dir.w > 0.5,
         );
         let hemi_diff = dot(n_detail, hemi_dir) - dot(n_geom, hemi_dir);
-        let hemi_mod = clamp(1.0 + hemi_diff * 0.48, 0.74, 1.26);
+        let hemi_mod = clamp(1.0 + hemi_diff * 0.62, 0.68, 1.32);
         pbr_input.lightmap_light *= hemi_mod;
     }
 }
 
+    // Hue-preserving interior shadow-toe lift (#214): matches ET:Legacy's sRGB `r_gamma 1.3`
+    // readability inside dim bunker corridors, stairwells, and behind-bar alcoves without shifting
+    // color palettes or washing out sunlit midtones and highlights. Weighted strongest under solid
+    // roofs (`cached_shelter == 0`) so moonlit night streets stay atmospheric.
+    if is_pbr_lit
+        && ((*q3).flags & (Q3_FLAG_HAS_LIGHTMAP | Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS | Q3_FLAG_FULLBRIGHT | Q3_FLAG_VERTEX_LIGHT)) == Q3_FLAG_HAS_LIGHTMAP
+    {
+        let toe_w = 1.0 - smoothstep(0.015, 0.28, baked_texel_lum);
+        if toe_w > 0.001 {
+            if cached_shelter < 0.0 {
+                if q3_ensure_ceiling_taps(
+                    &cached_ceiling_taps,
+                    &cached_ceiling_loaded,
+                    in.world_position.xyz,
+                    pbr_input.world_normal,
+                ) {
+                    cached_shelter = q3_ibl_shelter_factor(
+                        cached_ceiling_taps,
+                        in.world_position.xyz,
+                        pbr_input.world_normal,
+                    );
+                }
+            }
+            let shelter_w = select(0.75, mix(1.0, 0.30, cached_shelter), cached_shelter >= 0.0);
+            let lift_w = toe_w * shelter_w;
+            let toe_gain = 1.0 + 0.58 * lift_w;
+            let min_bounce = vec3<f32>(0.014 * lift_w)
+                * ((*q3).light_params.x * (*q3).runtime.y * overbright_lin);
+            pbr_input.lightmap_light = pbr_input.lightmap_light * toe_gain + min_bounce;
+        }
+    }
+
     // Opt-in Lightmapped SSAO + ORM Cavity AO (`r_expLightmapAo`): Bevy's `apply_pbr_lighting`
     // adds `lightmap_light * diffuse_color` without multiplying by `diffuse_occlusion`, so GPU
     // SSAO and procedural cavity AO otherwise have zero diffuse effect on lightmapped worldspawn.
+    // Fade AO smoothly on dim baked lightmap texels and cap minimum occlusion at `0.65` so already
+    // shadowed bunker corners and alcoves are never double-darkened into crushed black (#214).
     if is_pbr_lit
         && ((*q3).flags & Q3_FLAG_HAS_LIGHTMAP) != 0u
         && (exp_flags & Q3_EXP_LIGHTMAP_AO) != 0u
     {
-        let ao_strength = clamp((*q3).fade_params.w, 0.0, 1.0);
+        let ao_lum_gate = smoothstep(0.05, 0.30, baked_texel_lum);
+        let ao_strength = clamp((*q3).fade_params.w, 0.0, 1.0) * ao_lum_gate;
         let lm_ao = mix(
             vec3<f32>(1.0),
-            clamp(pbr_input.diffuse_occlusion, vec3<f32>(0.30), vec3<f32>(1.0)),
+            clamp(pbr_input.diffuse_occlusion, vec3<f32>(0.65), vec3<f32>(1.0)),
             ao_strength,
         );
         pbr_input.lightmap_light *= lm_ao;
@@ -4143,10 +4180,11 @@ fn fragment(
             * q3_hybrid_baked_sun_weight(baked_texel_lum);
         let n_geom = q3_safe_normalize(pbr_input.world_normal, vec3<f32>(0.0, 1.0, 0.0));
         let sun_facing = clamp(dot(n_geom, (*q3).exp_sun_dir.xyz), 0.0, 1.0);
-        // Keep ~74% of a sunlit texel on faces turned away from the sun while attenuating
-        // sun-facing slopes down to ~48% so real-time 2048px CSM sun leads direct lighting.
-        let gi_retain = 1.0 - h * (0.34 + 0.40 * sun_facing);
-        let sky_shadow_tint = mix(vec3<f32>(1.0), vec3<f32>(0.88, 0.94, 1.10), h * 0.55);
+        // Keep generous sky-lit indirect GI on shadowed / grazing faces while attenuating direct
+        // sun-facing slopes so real-time CSM sun leads direct lighting without crushing beach sand
+        // or low-angle shadows into flat dark mud (#215).
+        let gi_retain = 1.0 - h * (0.28 + 0.42 * sun_facing);
+        let sky_shadow_tint = mix(vec3<f32>(1.0), vec3<f32>(0.90, 0.96, 1.12), h * 0.60);
         pbr_input.lightmap_light *= gi_retain * sky_shadow_tint;
     }
 }

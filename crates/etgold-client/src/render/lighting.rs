@@ -29,8 +29,8 @@ pub use lightmaps::{
 /// in `R_ColorShiftLightingBytes`, i.e. `x4`, normalising by colour instead of saturating.
 pub const DEFAULT_LIGHTMAP_OVERBRIGHT: f32 = 4.0;
 
-/// Maximum number of static world point lights spawned from BSP entities at Ultra quality.
-pub const MAX_STATIC_POINT_LIGHTS: usize = 32;
+/// Maximum number of static world point lights spawned from BSP entities and lamp fixtures (#214).
+pub const MAX_STATIC_POINT_LIGHTS: usize = 64;
 
 /// Render layer seen by no camera, only by the map sun's CSM cascades: the merged depth-only
 /// world shadow casters ([`super::bsp_loader::SunShadowCasterBatch`], #213) live here, so the
@@ -226,6 +226,133 @@ fn extract_static_point_lights(bsp: &BspMap, max_lights: usize) -> Vec<StaticLig
     candidates
 }
 
+/// Extract clustered static point lights from interior `q3map_surfacelight` lamp fixture faces
+/// (pendant bulbs, caged stairwell lamps, recessed wall light panels) so bunkers whose `light`
+/// entities were stripped by `q3map2` still emit warm real-time PBR diffuse/specular pools (#214).
+fn extract_static_point_lights_with_fixtures(
+    bsp: &BspMap,
+    shaders: &ShaderLibrary,
+    max_lights: usize,
+) -> Vec<StaticLightCandidate> {
+    let mut candidates = extract_static_point_lights(bsp, max_lights);
+    let mut fixture_clusters: Vec<(glam::Vec3, f32, [f32; 3], u32)> = Vec::new();
+    const CLUSTER_RADIUS_SQ: f32 = 72.0 * 72.0;
+
+    for face in &bsp.faces {
+        let Ok(shader_idx) = usize::try_from(face.shader_num) else {
+            continue;
+        };
+        let Some(bsp_shader) = bsp.shaders.get(shader_idx) else {
+            continue;
+        };
+        let Some(def) = shaders.get(&bsp_shader.name) else {
+            continue;
+        };
+        if def.is_sky() || def.pbr_hint.is_water || def.pbr_hint.is_glass {
+            continue;
+        }
+        let Some(sl) = def.surface_light else {
+            continue;
+        };
+        if !sl.is_finite() || sl < 800.0 {
+            continue;
+        }
+        let Ok(first) = usize::try_from(face.first_vert) else {
+            continue;
+        };
+        let Ok(count) = usize::try_from(face.num_verts) else {
+            continue;
+        };
+        if count == 0 || first.checked_add(count).is_none_or(|end| end > bsp.draw_verts.len()) {
+            continue;
+        }
+
+        let mut min_p = glam::Vec3::splat(f32::INFINITY);
+        let mut max_p = glam::Vec3::splat(f32::NEG_INFINITY);
+        let mut pos_sum = glam::Vec3::ZERO;
+        let mut nrm_sum = glam::Vec3::ZERO;
+        let mut valid_n = 0u32;
+        for v in &bsp.draw_verts[first..first + count] {
+            if !v.position.is_finite() {
+                continue;
+            }
+            min_p = min_p.min(v.position);
+            max_p = max_p.max(v.position);
+            pos_sum += v.position;
+            if v.normal.is_finite() {
+                nrm_sum += v.normal;
+            }
+            valid_n += 1;
+        }
+        if valid_n == 0 {
+            continue;
+        }
+        let extent = max_p - min_p;
+        // Skip oversized architectural glowing sheets (lava pools, giant sky portals); keep real
+        // lamp fixtures, hanging cages, and wall light panels.
+        if extent.max_element() > 160.0 {
+            continue;
+        }
+        let centroid = pos_sum / (valid_n as f32);
+        let normal = if nrm_sum.length_squared() > 1e-4 {
+            nrm_sum.normalize()
+        } else {
+            glam::Vec3::NEG_Z
+        };
+        let origin_et = centroid + normal * 10.0;
+        if !origin_et.is_finite() {
+            continue;
+        }
+        // Avoid duplicating an explicit BSP light/corona already placed inside the fixture.
+        if candidates
+            .iter()
+            .any(|c| c.origin_et.distance_squared(origin_et) < CLUSTER_RADIUS_SQ)
+        {
+            continue;
+        }
+
+        let lower = bsp_shader.name.to_ascii_lowercase();
+        let color = if lower.contains("red") {
+            [1.0, 0.36, 0.24]
+        } else if lower.contains("blue") {
+            [0.62, 0.80, 1.0]
+        } else if lower.contains("green") {
+            [0.64, 0.96, 0.68]
+        } else {
+            [1.0, 0.90, 0.74]
+        };
+
+        if let Some(cluster) = fixture_clusters
+            .iter_mut()
+            .find(|c| c.0.distance_squared(origin_et) < CLUSTER_RADIUS_SQ)
+        {
+            let n = cluster.3 as f32;
+            cluster.0 = (cluster.0 * n + origin_et) / (n + 1.0);
+            cluster.1 = cluster.1.max(sl);
+            cluster.3 += 1;
+        } else {
+            fixture_clusters.push((origin_et, sl, color, 1));
+        }
+    }
+
+    for (origin_et, sl, color_rgb, _) in fixture_clusters {
+        let radius_et = (195.0 + (sl / 1000.0).sqrt() * 52.0).clamp(210.0, 420.0);
+        // Priority below bright explicit fires/coronas while still filling bunker rooms cleanly.
+        let priority = (160.0 + (sl / 100.0).min(400.0)).min(100_000.0);
+        candidates.push(StaticLightCandidate {
+            origin_et,
+            color_rgb,
+            radius_et,
+            priority,
+            is_fire: false,
+        });
+    }
+
+    candidates.sort_by(|a, b| b.priority.total_cmp(&a.priority));
+    candidates.truncate(max_lights);
+    candidates
+}
+
 fn parse_entity_light_color(ent: &BspEntity, warm_default: bool) -> [f32; 3] {
     if let Some(c) = ent
         .get_vec3("_color")
@@ -259,6 +386,20 @@ const REFERENCE_SUN_INTENSITY: f32 = 150.0;
 
 /// Calibrated base directional sun illuminance (lux) at [`REFERENCE_SUN_INTENSITY`] (`#317`).
 const REFERENCE_SUN_BASE_LUX: f32 = 1_650.0;
+
+/// Smooth attenuation applied to hybrid real-time CSM sun strength at grazing sun elevations
+/// (`pitch < 18°`, e.g. Battery's `8°` coastal sun). Keeps high-angle maps (`oasis`, `fueldump`)
+/// at `1.0` while blending low-angle grazing shadows softly into Q3Map2's baked penumbras
+/// instead of carving razor-sharp diagonal shadow walls across beach sand (#215).
+#[must_use]
+pub fn low_sun_hybrid_scale(sun_dir_y: f32) -> f32 {
+    if !sun_dir_y.is_finite() || sun_dir_y <= 1e-3 {
+        return 1.0;
+    }
+    let t = ((sun_dir_y - 0.05) / (0.30 - 0.05)).clamp(0.0, 1.0);
+    let smooth = t * t * (3.0 - 2.0 * t);
+    0.45 + 0.55 * smooth
+}
 
 /// Maps a sky shader's raw `q3map_sun` / `q3map_sunExt` `intensity` to a calibrated base
 /// directional illuminance in lux before preset / mood multipliers (`#11`).
@@ -370,8 +511,9 @@ pub fn spawn_map_lighting(
         .id();
     spawned.push(sun_entity);
 
-    // 2. Budgeted pool of subtle atmospheric PointLights from BSP entities.
-    let candidates = extract_static_point_lights(bsp, MAX_STATIC_POINT_LIGHTS);
+    // 2. Budgeted pool of subtle atmospheric PointLights from BSP entities and lamp fixtures.
+    let candidates =
+        extract_static_point_lights_with_fixtures(bsp, shaders, MAX_STATIC_POINT_LIGHTS);
     for (rank, light) in candidates.into_iter().enumerate() {
         let vis = if rank < profile.max_point_lights {
             Visibility::Inherited

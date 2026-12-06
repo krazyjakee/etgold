@@ -18,7 +18,7 @@ use super::{PresetProfile, RenderSettings, VisualPreset};
 use crate::hardware_profile::HardwareProfileState;
 use crate::render::bsp_loader::LoadedMapAssets;
 use crate::render::image_quality::{BrightnessSettings, RenderCvarState};
-use crate::render::lighting::{MapPointLight, MapSunLight};
+use crate::render::lighting::{MapPointLight, MapSunLight, low_sun_hybrid_scale};
 use crate::render::night::{self, NightLighting};
 use crate::render::sky::SkyPortalCamera;
 use crate::render::visual_lab::camera::early_z_depth_prepass_enabled_for_backend;
@@ -274,6 +274,7 @@ pub fn apply_render_settings_system(
         &mut DirectionalLight,
         Ref<MapSunLight>,
         Option<&mut CascadeShadowConfig>,
+        Option<&Transform>,
     )>,
     mut point_lights: Query<(&MapPointLight, &mut Visibility)>,
     night: Option<Res<NightLighting>>,
@@ -292,7 +293,7 @@ pub fn apply_render_settings_system(
         .as_deref()
         .map_or(0.0, NightLighting::effective_amount);
     let has_new_camera = cameras.iter().any(|(_, cam)| cam.is_added());
-    let has_new_sun = sun_lights.iter().any(|(entity, _, meta, _)| {
+    let has_new_sun = sun_lights.iter().any(|(entity, _, meta, _, _)| {
         meta.is_changed() || !applied.sun_base_colors.contains_key(&entity)
     });
     let large_world_dirty = applied.large_world != Some(large_world);
@@ -357,7 +358,7 @@ pub fn apply_render_settings_system(
     // daylight/snow maps (Fuel Dump 2156, Oasis 1954, Battery 1549) stay at 0.0; moonlit/stormy
     // night maps (Gold Rush 739 -> 0.39, Radar 233 -> 1.0) receive calibrated EV lift so dark
     // maps stay competitively readable without milky pre-tonemap gamma washout.
-    let night_factor = sun_lights.iter().next().map_or(0.0_f32, |(_, _, meta, _)| {
+    let night_factor = sun_lights.iter().next().map_or(0.0_f32, |(_, _, meta, _, _)| {
         night::night_factor_from_sun_illuminance(meta.base_illuminance)
     });
     let grading_dirty = applied.contrast_delta_bits != eff_vl.contrast_delta.to_bits()
@@ -432,7 +433,7 @@ pub fn apply_render_settings_system(
         let mood_sun_scale = mood_params(mood).map_or(1.0, |p| p.sun_illuminance_scale);
         let cascades_dirty = settings_changed || has_new_sun || large_world_dirty;
         let wanted_cascades = cascades_dirty.then(|| sun_cascade_config(&profile));
-        for (sun_entity, mut dir_light, sun_meta, cascade_cfg) in &mut sun_lights {
+        for (sun_entity, mut dir_light, sun_meta, cascade_cfg, sun_tf) in &mut sun_lights {
             let base_color = if sun_meta.is_changed() {
                 applied.sun_base_colors.insert(sun_entity, dir_light.color);
                 dir_light.color
@@ -442,16 +443,19 @@ pub fn apply_render_settings_system(
                     .entry(sun_entity)
                     .or_insert(dir_light.color)
             };
-            // Scale hybrid real-time sun automatically by the map's sun intensity so stormy night
-            // maps (Radar) keep 100% rich night lightmaps while sunny maps (Fuel Dump, Oasis,
-            // Battery) get full crisp 2048px CSM shadows and PBR sunlight. Large `.egw` worlds have
-            // no baked BSP lightmaps — their `EgwSunLight` is already full real-time direct sun,
-            // so `hybrid_lux_boost` must never stack on top of it.
+            // Scale hybrid real-time sun automatically by the map's sun intensity and elevation so
+            // stormy night maps (Radar) keep 100% rich night lightmaps, low-angle grazing suns
+            // (Battery 8°) blend softly with Q3Map2's baked penumbras (#215), and high-angle sunny
+            // maps (Fuel Dump, Oasis) get full crisp 2048px CSM shadows and PBR sunlight. Large
+            // `.egw` worlds have no baked BSP lightmaps — their `EgwSunLight` is already full
+            // real-time direct sun, so `hybrid_lux_boost` must never stack on top of it.
+            let sun_dir_y = sun_tf.map_or(0.5, |tf| -tf.forward().y);
+            let low_sun = low_sun_hybrid_scale(sun_dir_y);
             let sun_ratio = ((sun_meta.base_illuminance - 300.0) / 1100.0).clamp(0.0, 1.0);
             let hybrid_eff = if large_world {
                 0.0
             } else {
-                eff_vl.hybrid_sun * sun_ratio
+                eff_vl.hybrid_sun * sun_ratio * low_sun
             };
             let hybrid_on = hybrid_eff > 0.005 && profile.directional_shadows;
             let hybrid_lux_boost = if hybrid_on {
@@ -464,15 +468,20 @@ pub fn apply_render_settings_system(
                 * mood_sun_scale
                 * hybrid_lux_boost;
             let color = apply_mood_to_sun_color(base_color, mood);
+            // Slightly increase normal bias at grazing sun angles (< 18°) to avoid shadow acne
+            // across long coastal slopes without detaching high-angle contact shadows.
+            let normal_bias = 2.5 + (1.0 - low_sun) * 1.6;
             if dir_light.shadow_maps_enabled != profile.directional_shadows
                 || dir_light.illuminance != illuminance
                 || dir_light.color != color
                 || dir_light.affects_lightmapped_mesh_diffuse != hybrid_on
+                || (dir_light.shadow_normal_bias - normal_bias).abs() > 1e-3
             {
                 dir_light.shadow_maps_enabled = profile.directional_shadows;
                 dir_light.illuminance = illuminance;
                 dir_light.color = color;
                 dir_light.affects_lightmapped_mesh_diffuse = hybrid_on;
+                dir_light.shadow_normal_bias = normal_bias;
             }
             if let Some(wanted) = wanted_cascades.as_ref()
                 && let Some(mut cfg) = cascade_cfg

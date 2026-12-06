@@ -879,3 +879,83 @@ fn lightgrid_irradiance_volume_computes_spatial_hull_gradient_and_skips_solid_wa
     );
     assert_eq!(params.exp_lg_grad, Vec4::ZERO);
 }
+
+#[test]
+fn low_sun_hybrid_scale_softens_grazing_suns_and_preserves_high_angle_maps() {
+    // High-angle sun maps (Oasis ~35°, Fuel Dump ~40°) stay at full hybrid strength.
+    assert!((low_sun_hybrid_scale(35.0_f32.to_radians().sin()) - 1.0).abs() < 1e-5);
+    assert!((low_sun_hybrid_scale(40.0_f32.to_radians().sin()) - 1.0).abs() < 1e-5);
+    // Battery's 8° coastal sun softens cleanly so CSM shadows blend into baked penumbras.
+    let battery = low_sun_hybrid_scale(8.0_f32.to_radians().sin());
+    assert!(
+        (0.50..0.75).contains(&battery),
+        "expected gentle grazing attenuation at 8°, got {battery}"
+    );
+    // Degenerate / unrotated test transforms stay at 1.0.
+    assert_eq!(low_sun_hybrid_scale(0.0), 1.0);
+    assert_eq!(low_sun_hybrid_scale(f32::NAN), 1.0);
+}
+
+#[test]
+fn surfacelight_fixtures_spawn_clustered_bunker_lights_without_duplicating_entities() {
+    let mut bsp = two_cell_lightgrid_bsp();
+    bsp.shaders.push(etgold_bsp::BspShader {
+        name: "models/mapobjects/light/pendant10k".to_owned(),
+        surface_flags: 0,
+        content_flags: 0,
+    });
+    // Two nearby lamp faces belonging to the same bunker pendant fixture.
+    let v = |x: f32, y: f32, z: f32| etgold_bsp::BspDrawVert {
+        position: glam::Vec3::new(x, y, z),
+        uv0: glam::Vec2::ZERO,
+        uv1: glam::Vec2::ZERO,
+        normal: glam::Vec3::NEG_Z,
+        color: [255; 4],
+    };
+    bsp.draw_verts = vec![
+        v(100.0, 100.0, 128.0),
+        v(116.0, 100.0, 128.0),
+        v(116.0, 116.0, 128.0),
+        v(104.0, 104.0, 124.0),
+        v(120.0, 104.0, 124.0),
+        v(120.0, 120.0, 124.0),
+    ];
+    let face = |first_vert: i32| etgold_bsp::BspFace {
+        shader_num: 0,
+        fog_num: -1,
+        face_type: etgold_bsp::FaceType::Polygon,
+        first_vert,
+        num_verts: 3,
+        first_index: 0,
+        num_indexes: 0,
+        lightmap_num: -1,
+        lightmap_x: 0,
+        lightmap_y: 0,
+        lightmap_width: 0,
+        lightmap_height: 0,
+        lightmap_origin: glam::Vec3::ZERO,
+        lightmap_vecs: [glam::Vec3::ZERO; 3],
+        patch_width: 0,
+        patch_height: 0,
+    };
+    bsp.faces = vec![face(0), face(3)];
+
+    let mut shaders = ShaderLibrary::new();
+    shaders.add_script(
+        r#"
+        models/mapobjects/light/pendant10k
+        {
+            q3map_surfacelight 10000
+            { map models/mapobjects/light/pendant_sd.jpg }
+        }
+        "#,
+    );
+
+    let extracted = extract_static_point_lights_with_fixtures(&bsp, &shaders, 16);
+    assert_eq!(
+        extracted.len(),
+        1,
+        "two nearby faces on one pendant fixture should merge into one point light"
+    );
+    assert!(extracted[0].origin_et.z < 128.0, "offset downward along normal");
+}
