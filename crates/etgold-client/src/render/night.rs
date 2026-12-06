@@ -255,7 +255,7 @@ pub struct NightLampBudgetState {
 /// `r_expInteriorLights` is active, so nearby visible bunker lamps and street lamps drive real-time
 /// diffuse spill & specular glints rather than distant static-rank lights; restores static priority
 /// ranking once both are off (#214).
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn night_lamp_budget_system(
     (time, clock): (Res<Time>, Option<Res<super::PresentationClock>>),
     night: Res<NightLighting>,

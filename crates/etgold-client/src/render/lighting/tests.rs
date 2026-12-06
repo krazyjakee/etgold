@@ -923,7 +923,7 @@ fn surfacelight_fixtures_spawn_clustered_bunker_lights_without_duplicating_entit
     let face = |first_vert: i32| etgold_bsp::BspFace {
         shader_num: 0,
         fog_num: -1,
-        face_type: etgold_bsp::FaceType::Polygon,
+        face_type: etgold_bsp::FaceType::Planar,
         first_vert,
         num_verts: 3,
         first_index: 0,
