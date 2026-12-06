@@ -159,9 +159,13 @@ fn allocate_scaled_target(images: &mut Assets<Image>, size: UVec2) -> Handle<Ima
 }
 
 /// `PostUpdate` (after `update_world_view_occlusion_system`, before
-/// `sync_classic_sdr_ui_camera_system` and `TransformSystems::Propagate`): keeps the primary 3D
-/// world camera's [`RenderTarget`] and [`WorldUpscaleCamera`] synchronized with
-/// [`RenderSettings::render_scale`] and the primary window's physical size.
+/// `sync_classic_sdr_ui_camera_system`, `CameraUpdateSystems`, and `TransformSystems::Propagate`):
+/// keeps the primary 3D world camera's [`RenderTarget`] and [`WorldUpscaleCamera`] synchronized
+/// with [`RenderSettings::render_scale`] and the primary window's physical size.
+///
+/// Running before `CameraUpdateSystems` (and mutating existing [`RenderTarget`]s in place)
+/// guarantees Bevy recomputes `Camera::computed.target_info.physical_size` on the same frame the
+/// target changes, preventing a 1-frame mismatch between depth and color attachment extents.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync_world_render_scale_system(
     mut commands: Commands,
@@ -173,8 +177,13 @@ pub fn sync_world_render_scale_system(
     mut meshes: Option<ResMut<Assets<Mesh>>>,
     mut materials: Option<ResMut<Assets<ColorMaterial>>>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    primary_cameras: Query<
-        (Entity, &Camera, Option<&RenderTarget>),
+    mut primary_cameras: Query<
+        (
+            Entity,
+            &Camera,
+            Option<&mut RenderTarget>,
+            Option<&mut Projection>,
+        ),
         (
             With<Camera3d>,
             With<FreeCamController>,
@@ -203,11 +212,29 @@ pub fn sync_world_render_scale_system(
     let Some(wanted_size) = desired_size else {
         // Native 100% scale: restore direct primary-window rendering and release off-screen target.
         if state.target_image.is_some() {
-            for (cam_ent, _, target) in &primary_cameras {
-                if !matches!(target, None | Some(RenderTarget::Window(WindowRef::Primary))) {
-                    commands
-                        .entity(cam_ent)
-                        .insert(RenderTarget::Window(WindowRef::Primary));
+            for (cam_ent, _, target, proj) in &mut primary_cameras {
+                let mut changed_target = false;
+                match target {
+                    Some(mut rt) => {
+                        if !matches!(*rt, RenderTarget::Window(WindowRef::Primary)) {
+                            *rt = RenderTarget::Window(WindowRef::Primary);
+                            changed_target = true;
+                        }
+                    }
+                    None => {
+                        commands
+                            .entity(cam_ent)
+                            .insert(RenderTarget::Window(WindowRef::Primary));
+                        changed_target = true;
+                    }
+                }
+                // Work around a Bevy 0.20 `camera_system` gap: it only recomputes
+                // `Camera::computed.target_info` on `WindowResized` / `AssetEvent<Image>` /
+                // `Projection` change, NOT on `RenderTarget` replacement (`Image -> Window`).
+                // Without marking `Projection` changed, `physical_target_size` stays stuck at the
+                // old scaled image extent and wgpu aborts on depth/color attachment size mismatch.
+                if changed_target && let Some(mut proj) = proj {
+                    proj.set_changed();
                 }
             }
             if let Some(old_handle) = state.target_image.take() {
@@ -279,16 +306,29 @@ pub fn sync_world_render_scale_system(
 
     // Route every primary 3D camera into the scaled off-screen image.
     let mut any_primary_active = false;
-    for (cam_ent, cam, current_target) in &primary_cameras {
+    for (cam_ent, cam, current_target, proj) in &mut primary_cameras {
         any_primary_active |= cam.is_active;
-        let matches_target = matches!(
-            current_target,
-            Some(RenderTarget::Image(img_ref)) if img_ref.handle == target_handle
-        );
-        if !matches_target {
-            commands
-                .entity(cam_ent)
-                .insert(RenderTarget::Image(target_handle.clone().into()));
+        let mut changed_target = false;
+        match current_target {
+            Some(mut rt) => {
+                let matches_target = matches!(
+                    &*rt,
+                    RenderTarget::Image(img_ref) if img_ref.handle == target_handle
+                );
+                if !matches_target {
+                    *rt = RenderTarget::Image(target_handle.clone().into());
+                    changed_target = true;
+                }
+            }
+            None => {
+                commands
+                    .entity(cam_ent)
+                    .insert(RenderTarget::Image(target_handle.clone().into()));
+                changed_target = true;
+            }
+        }
+        if changed_target && let Some(mut proj) = proj {
+            proj.set_changed();
         }
     }
 
