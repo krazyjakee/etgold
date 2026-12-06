@@ -1,4 +1,4 @@
-//! Bevy + egui HUD overlay for Native drivable multi-crew vehicles (issue #58 / plan §7b.3).
+//! Bevy + egui HUD overlay for Native drivable multi-crew vehicles.
 //!
 //! Matches ETGold's authentic Wolfenstein: Enemy Territory / ET:Legacy visual language:
 //! - Translucent olive-charcoal HUD container (`CornerRadius::ZERO`, 1px `ET_BORDER` hairline)
@@ -16,13 +16,17 @@
 //!   cluster, and hides cleanly under Limbo, Scoreboard, Console, Settings, In-Game Menu,
 //!   Debriefing, and `cg_draw2D 0`.
 
+mod paint;
+
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
-use etgold_cgame::{
-    VehicleCameraMode, VehicleHudSeat, VehicleHudState, build_vehicle_hud_with_registry,
-};
+use etgold_cgame::{VehicleCameraMode, VehicleHudState, build_vehicle_hud_with_registry};
 use etgold_net::{ET_VEHICLE, VehicleNetState, decode_entity_vehicle_def_id};
 use etgold_physics::{PERS_TEAM, STAT_HEALTH, SeatRole, VehicleDefId};
+use paint::{
+    paint_tactical_gauge, paint_tank_orientation_schematic, render_crew_seat_row,
+    render_tank_optic_reticle,
+};
 
 use crate::bridge::ClientGameSession;
 use crate::input::KeyBindTable;
@@ -63,59 +67,130 @@ pub struct VehicleHudResource {
     pub camera_mode: VehicleCameraMode,
 }
 
+/// Per-system cache gating snapshot-derived vehicle HUD rebuilds and proximity scans.
+#[derive(Default)]
+pub struct VehicleHudSyncCache {
+    last_snap: Option<(i32, i32, u64, usize)>,
+    snap_has_vehicles: bool,
+    last_nearby_key: Option<((i32, i32, u64, usize), [u32; 3], bool, i32)>,
+}
+
 /// Sync [`VehicleHudResource`] from the latest interpolated network snapshot.
 pub fn sync_vehicle_hud_system(
     session: Option<Res<ClientGameSession>>,
     mut hud: ResMut<VehicleHudResource>,
+    mut cache: Local<VehicleHudSyncCache>,
 ) {
     let Some(session) = session else {
-        hud.state = None;
-        hud.nearby = None;
+        cache.last_snap = None;
+        cache.snap_has_vehicles = false;
+        cache.last_nearby_key = None;
+        if hud.state.is_some() {
+            hud.state = None;
+        }
+        if hud.nearby.is_some() {
+            hud.nearby = None;
+        }
         return;
     };
     let Some(snap) = session.cgame.interpolator.snap() else {
-        hud.state = None;
-        hud.nearby = None;
+        cache.last_snap = None;
+        cache.snap_has_vehicles = false;
+        cache.last_nearby_key = None;
+        if hud.state.is_some() {
+            hud.state = None;
+        }
+        if hud.nearby.is_some() {
+            hud.nearby = None;
+        }
         return;
     };
-    hud.state = build_vehicle_hud_with_registry(
-        &snap.player_state,
-        &snap.entities,
+    let snap_key = (
         snap.server_time,
-        &session.cgame.state.vehicle_defs,
+        snap.message_num,
+        session.cgame.state.vehicle_defs_revision,
+        std::ptr::from_ref(snap) as usize,
     );
+    if cache.last_snap != Some(snap_key) {
+        cache.last_snap = Some(snap_key);
+        cache.snap_has_vehicles = snap.entities.iter().any(|es| es.e_type == ET_VEHICLE);
+        let new_state = build_vehicle_hud_with_registry(
+            &snap.player_state,
+            &snap.entities,
+            snap.server_time,
+            &session.cgame.state.vehicle_defs,
+        );
+        if new_state.is_some() || hud.state.is_some() {
+            hud.state = new_state;
+        }
+    }
     let seated = session.cgame.prediction.seated_vehicle();
     let third_person_cvar = session.cgame.view.settings.third_person != 0;
-    hud.camera_mode = match seated {
+    let camera_mode = match seated {
         Some(s) => s.camera_mode(third_person_cvar, session.cgame.vehicle_driver_first_person),
         None if third_person_cvar => VehicleCameraMode::ThirdPerson,
         None => VehicleCameraMode::FirstPerson,
     };
+    if hud.camera_mode != camera_mode {
+        hud.camera_mode = camera_mode;
+    }
 
     // When seated, sync predicted hull/turret yaw and speed into the HUD so the schematic and
     // speedometer respond at full frame rate without snapshot quantization lag.
-    if let (Some(state), Some(local)) = (hud.state.as_mut(), seated)
+    if let (Some(state), Some(local)) = (hud.state.as_ref(), seated)
         && local.vehicle_entity_num == state.vehicle_entity_num
     {
-        state.hull_yaw_deg = local.state.hull_angles.y;
-        state.turret_yaw_deg = local.state.turret_yaw;
-        state.turret_rel_yaw_deg =
-            etgold_physics::shortest_deg_delta(local.state.hull_angles.y, local.state.turret_yaw);
-        state.speed_kmh = local.state.forward_speed() * (3.6 / 32.0);
+        let hull_yaw = local.state.hull_angles.y;
+        let turret_yaw = local.state.turret_yaw;
+        let turret_rel = etgold_physics::shortest_deg_delta(hull_yaw, turret_yaw);
+        let speed_kmh = local.state.forward_speed() * (3.6 / 32.0);
+        if (state.hull_yaw_deg != hull_yaw
+            || state.turret_yaw_deg != turret_yaw
+            || state.turret_rel_yaw_deg != turret_rel
+            || state.speed_kmh != speed_kmh)
+            && let Some(state) = hud.state.as_mut()
+        {
+            state.hull_yaw_deg = hull_yaw;
+            state.turret_yaw_deg = turret_yaw;
+            state.turret_rel_yaw_deg = turret_rel;
+            state.speed_kmh = speed_kmh;
+        }
     }
 
     // When on foot and alive, check for a nearby boardable vehicle to show the interact prompt.
     if hud.state.is_some() {
-        hud.nearby = None;
+        cache.last_nearby_key = None;
+        if hud.nearby.is_some() {
+            hud.nearby = None;
+        }
+        return;
+    }
+    if !cache.snap_has_vehicles {
+        cache.last_nearby_key = None;
+        if hud.nearby.is_some() {
+            hud.nearby = None;
+        }
         return;
     }
     let ps = session.cgame.prediction.predicted_player_state();
-    let health = ps.stats.get(STAT_HEALTH).copied().map_or(0, i32::from);
-    if health <= 0 {
-        hud.nearby = None;
+    let alive = ps.stats.get(STAT_HEALTH).copied().map_or(0, i32::from) > 0;
+    let player_team = i32::from(ps.persistant[PERS_TEAM]);
+    let origin_bits = [
+        ps.origin.x.to_bits(),
+        ps.origin.y.to_bits(),
+        ps.origin.z.to_bits(),
+    ];
+    let nearby_key = (snap_key, origin_bits, alive, player_team);
+    if cache.last_nearby_key == Some(nearby_key) {
         return;
     }
-    let player_team = i32::from(ps.persistant[PERS_TEAM]);
+    cache.last_nearby_key = Some(nearby_key);
+    if !alive {
+        if hud.nearby.is_some() {
+            hud.nearby = None;
+        }
+        return;
+    }
     let mut best: Option<(f32, NearbyBoardableVehicle)> = None;
     for es in &snap.entities {
         if es.e_type != ET_VEHICLE {
@@ -159,7 +234,10 @@ pub fn sync_vehicle_hud_system(
             ));
         }
     }
-    hud.nearby = best.map(|(_, v)| v);
+    let new_nearby = best.map(|(_, v)| v);
+    if hud.nearby != new_nearby {
+        hud.nearby = new_nearby;
+    }
 }
 
 /// Optional UI/modal guards checked to hide the vehicle HUD whenever menus or `cg_draw2D 0` cover
@@ -231,327 +309,6 @@ const fn team_accent_color(team_num: i32) -> egui::Color32 {
         2 => egui_colors::ACCENT_ALLIES,
         _ => egui_colors::ACCENT_GOLD,
     }
-}
-
-/// Sharp-cornered recessed W:ET tactical gauge bar (`ET_FLAP_BG` track, 1px `ET_BORDER` frame,
-/// centered bold monospace readout).
-fn paint_tactical_gauge(
-    ui: &mut egui::Ui,
-    fraction: f32,
-    height: f32,
-    fill: egui::Color32,
-    label: &str,
-    font_size: f32,
-) {
-    let width = ui.available_width().max(80.0);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, egui::CornerRadius::ZERO, egui_colors::ET_FLAP_BG);
-
-    let clamped = fraction.clamp(0.0, 1.0);
-    if clamped > 0.0 {
-        let fill_rect = egui::Rect::from_min_size(
-            rect.min + egui::vec2(1.0, 1.0),
-            egui::vec2(
-                (rect.width() - 2.0) * clamped,
-                (rect.height() - 2.0).max(1.0),
-            ),
-        );
-        painter.rect_filled(fill_rect, egui::CornerRadius::ZERO, fill);
-        // Subtle top bevel sheen matching W:ET steel plates.
-        painter.line_segment(
-            [fill_rect.left_top(), fill_rect.right_top()],
-            egui::Stroke::new(
-                1.0,
-                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 42),
-            ),
-        );
-    }
-
-    painter.rect_stroke(
-        rect,
-        egui::CornerRadius::ZERO,
-        egui::Stroke::new(1.0, egui_colors::ET_BORDER),
-        egui::StrokeKind::Inside,
-    );
-
-    let font = egui::FontId::monospace(font_size);
-    let shadow_pos = rect.center() + egui::vec2(1.0, 1.0);
-    painter.text(
-        shadow_pos,
-        egui::Align2::CENTER_CENTER,
-        label,
-        font.clone(),
-        egui::Color32::from_rgba_unmultiplied(0, 0, 0, 185),
-    );
-    painter.text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        label,
-        font,
-        egui_colors::ET_TEXT_HOVER,
-    );
-}
-
-/// Top-down tactical Tank hull-vs-turret orientation schematic.
-///
-/// Up (`-Y` on screen) is always the current turret/gun direction; the hull box and tracks rotate
-/// by `turret_rel_yaw_deg` so the driver can tell at a glance where the chassis will move when
-/// pressing W/S.
-fn paint_tank_orientation_schematic(
-    ui: &mut egui::Ui,
-    turret_rel_yaw_deg: f32,
-    turret_yaw_limits_deg: Option<(f32, f32)>,
-    cannon_ready: bool,
-    size: f32,
-) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, egui::CornerRadius::ZERO, egui_colors::ET_FLAP_BG);
-    painter.rect_stroke(
-        rect,
-        egui::CornerRadius::ZERO,
-        egui::Stroke::new(1.0, egui_colors::ET_BORDER),
-        egui::StrokeKind::Inside,
-    );
-
-    let center = rect.center();
-    // Subtle cross-ticks on the bezel.
-    let tick = egui::Stroke::new(1.0, egui_colors::BORDER_GUNMETAL);
-    painter.line_segment(
-        [
-            egui::pos2(center.x, rect.top() + 2.0),
-            egui::pos2(center.x, rect.top() + 6.0),
-        ],
-        tick,
-    );
-    painter.line_segment(
-        [
-            egui::pos2(center.x, rect.bottom() - 2.0),
-            egui::pos2(center.x, rect.bottom() - 6.0),
-        ],
-        tick,
-    );
-
-    // If turret is rotated +theta left of hull, hull points +theta right (clockwise) on screen.
-    let rad = turret_rel_yaw_deg.to_radians();
-    let (sin_a, cos_a) = rad.sin_cos();
-    let rot = |x: f32, y: f32| -> egui::Pos2 {
-        egui::pos2(
-            center.x + x * cos_a - y * sin_a,
-            center.y + x * sin_a + y * cos_a,
-        )
-    };
-
-    let hw = size * 0.21;
-    let hl = size * 0.32;
-    let hull_pts = vec![rot(-hw, -hl), rot(hw, -hl), rot(hw, hl), rot(-hw, hl)];
-    painter.add(egui::Shape::convex_polygon(
-        hull_pts,
-        egui::Color32::from_rgba_unmultiplied(62, 74, 65, 190),
-        egui::Stroke::new(1.2, egui_colors::ET_TEXT_HEADER),
-    ));
-
-    // Left & right track rails.
-    let track_stroke = egui::Stroke::new(2.2, egui_colors::TEXT_MUTED);
-    painter.line_segment([rot(-hw - 2.0, -hl), rot(-hw - 2.0, hl)], track_stroke);
-    painter.line_segment([rot(hw + 2.0, -hl), rot(hw + 2.0, hl)], track_stroke);
-
-    // Front glacis chevron showing hull forward direction.
-    let front_stroke = egui::Stroke::new(1.4, egui_colors::TEXT_PARCHMENT);
-    painter.line_segment(
-        [rot(-hw * 0.55, -hl + 4.0), rot(0.0, -hl - 1.5)],
-        front_stroke,
-    );
-    painter.line_segment(
-        [rot(hw * 0.55, -hl + 4.0), rot(0.0, -hl - 1.5)],
-        front_stroke,
-    );
-
-    // Traverse-limit sector rays anchored to the hull when the main cannon has limited arc.
-    if let Some((yaw_min, yaw_max)) = turret_yaw_limits_deg {
-        let arc_r = size * 0.44;
-        let arc_stroke = egui::Stroke::new(
-            1.0,
-            egui::Color32::from_rgba_unmultiplied(0xd4, 0xb0, 0x5c, 130),
-        );
-        for limit_deg in [yaw_min, yaw_max] {
-            let (s, c) = limit_deg.to_radians().sin_cos();
-            let tip = rot(-arc_r * s, -arc_r * c);
-            painter.line_segment([center, tip], arc_stroke);
-        }
-    }
-
-    // Fixed turret silhouette & cannon barrel pointing straight up (aim direction).
-    let turret_color = if cannon_ready {
-        egui_colors::ACCENT_GOLD
-    } else {
-        egui::Color32::from_rgb(0xb8, 0x86, 0x3b)
-    };
-    let turret_r = size * 0.13;
-    painter.circle_filled(center, turret_r, egui_colors::ET_LIMBO_PLATE);
-    painter.circle_stroke(center, turret_r, egui::Stroke::new(1.3, turret_color));
-    painter.line_segment(
-        [
-            egui::pos2(center.x, center.y - turret_r),
-            egui::pos2(center.x, rect.top() + 5.0),
-        ],
-        egui::Stroke::new(2.2, turret_color),
-    );
-}
-
-/// Render one W:ET field-dossier crew seat row with square seat badge, status LED, label, and
-/// exposed/weapons pill.
-fn render_crew_seat_row(ui: &mut egui::Ui, seat: &VehicleHudSeat, row_idx: usize, ts: f32) {
-    let row_bg = if seat.is_local_player {
-        egui_colors::ET_SCOREBOARD_SELF_ROW
-    } else if row_idx.is_multiple_of(2) {
-        egui_colors::ET_ROW_DARK
-    } else {
-        egui_colors::ET_ROW_ALT
-    };
-    let row_border = if seat.is_local_player {
-        egui_colors::ACCENT_GOLD.gamma_multiply(0.55)
-    } else {
-        egui::Color32::TRANSPARENT
-    };
-
-    egui::Frame::new()
-        .fill(row_bg)
-        .stroke(egui::Stroke::new(1.0, row_border))
-        .corner_radius(egui::CornerRadius::ZERO)
-        .inner_margin(egui::Margin::symmetric(5, 2))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0 * ts;
-
-                // Square seat number badge matching W:ET keycap style.
-                let badge_sz = (15.0 * ts).clamp(13.0, 20.0);
-                let (badge_rect, _) =
-                    ui.allocate_exact_size(egui::vec2(badge_sz, badge_sz), egui::Sense::hover());
-                let bp = ui.painter();
-                bp.rect_filled(
-                    badge_rect,
-                    egui::CornerRadius::ZERO,
-                    if seat.is_local_player {
-                        egui::Color32::from_rgb(0x2d, 0x34, 0x28)
-                    } else {
-                        egui_colors::ET_FLAP_BG
-                    },
-                );
-                bp.rect_stroke(
-                    badge_rect,
-                    egui::CornerRadius::ZERO,
-                    egui::Stroke::new(
-                        1.0,
-                        if seat.is_local_player {
-                            egui_colors::ACCENT_GOLD
-                        } else {
-                            egui_colors::ET_BORDER
-                        },
-                    ),
-                    egui::StrokeKind::Inside,
-                );
-                bp.text(
-                    badge_rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    format!("{}", seat.index + 1),
-                    egui::FontId::monospace(10.0 * ts),
-                    if seat.is_local_player {
-                        egui_colors::ACCENT_GOLD
-                    } else if seat.occupied {
-                        egui_colors::TEXT_PARCHMENT
-                    } else {
-                        egui_colors::TEXT_MUTED
-                    },
-                );
-
-                // Recessed LED status indicator (`et_led_lamp` visual vocabulary).
-                let led_sz = (8.0 * ts).clamp(7.0, 11.0);
-                let (led_rect, _) =
-                    ui.allocate_exact_size(egui::vec2(led_sz, led_sz), egui::Sense::hover());
-                let lp = ui.painter();
-                let c = led_rect.center();
-                let r = led_sz * 0.45;
-                lp.circle_filled(c, r + 0.8, egui_colors::ET_LIMBO_BEVEL_DARK);
-                let led_color = if seat.is_local_player {
-                    egui_colors::ET_LED_GREEN_ON
-                } else if seat.occupied {
-                    egui_colors::ACCENT_GOLD
-                } else {
-                    egui::Color32::from_rgb(0x2c, 0x31, 0x2d)
-                };
-                lp.circle_filled(c, r, led_color);
-
-                let name_color = if seat.is_local_player {
-                    egui_colors::ET_TEXT_HOVER
-                } else if seat.occupied {
-                    egui_colors::TEXT_PARCHMENT
-                } else {
-                    egui_colors::TEXT_MUTED
-                };
-                let mut label_text = egui::RichText::new(seat.label.to_ascii_uppercase())
-                    .size(10.5 * ts)
-                    .color(name_color);
-                if seat.is_local_player {
-                    label_text = label_text.strong();
-                }
-                ui.label(label_text);
-
-                if seat.exposed {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        egui::Frame::new()
-                            .fill(egui::Color32::from_rgba_unmultiplied(0xb8, 0x22, 0x1e, 48))
-                            .stroke(egui::Stroke::new(
-                                1.0,
-                                egui_colors::ACCENT_CRIMSON.gamma_multiply(0.8),
-                            ))
-                            .corner_radius(egui::CornerRadius::ZERO)
-                            .inner_margin(egui::Margin::symmetric(4, 0))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    egui::RichText::new("EXPOSED")
-                                        .size(8.5 * ts)
-                                        .strong()
-                                        .color(egui::Color32::from_rgb(0xe8, 0x7c, 0x74)),
-                                );
-                            });
-                    });
-                }
-            });
-        });
-}
-
-/// First-Person Tank Gunner Optic overlay: just the cannon reload caption under the standard
-/// crosshair (no stadia lines, so the circle crosshair alone marks the shell's flat trajectory).
-fn render_tank_optic_reticle(ctx: &egui::Context, state: &VehicleHudState, ts: f32) {
-    let rect = ctx.content_rect();
-    let center = rect.center();
-    let painter = ctx.layer_painter(egui::LayerId::new(
-        egui::Order::Background,
-        egui::Id::new("etgold_tank_optic_reticle"),
-    ));
-    let span = 92.0 * ts;
-
-    // Compact reload caption.
-    let status = if state.cannon_ready {
-        "READY".to_owned()
-    } else {
-        format!("{:.1}S", state.cannon_reload_remaining_secs)
-    };
-    let status_color = if state.cannon_ready {
-        egui_colors::ACCENT_GOLD
-    } else {
-        egui_colors::ACCENT_CRIMSON
-    };
-    painter.text(
-        egui::pos2(center.x, center.y + span * 0.85),
-        egui::Align2::CENTER_TOP,
-        status,
-        egui::FontId::monospace(10.5 * ts),
-        status_color,
-    );
 }
 
 /// Render the vehicle status panel, crew roster, 1P gunner optic reticle, and on-foot boarding

@@ -87,7 +87,7 @@ fn spawn_surfaces(
 /// Spawns `parts` under `root` at `local`: one child per surface, or one level entity per LOD
 /// driven by [`ModelLods`] (`render::gamemodels::update_model_lods_system`). Lit surfaces carry
 /// their template and share one [`LightgridLit`] on `root`. A model that failed to load gets
-/// the "ERROR" marker (#27). Returns `false` when the model loaded but has no drawable surface.
+/// the "ERROR" marker. Returns `false` when the model loaded but has no drawable surface.
 pub(super) fn spawn_model_children(
     commands: &mut Commands,
     root: Entity,
@@ -134,7 +134,7 @@ pub(super) fn spawn_model_children(
 }
 
 /// Spawns a cabinet stand and up to `stock` supply packs placed on the stand's resolved tags
-/// (`CG_Cabinet`, #380). Always spawns the stand even when supply art is missing, and bounds
+/// (`CG_Cabinet`). Always spawns the stand even when supply art is missing, and bounds
 /// spawned packs to the available tag poses.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_cabinet_parts(
@@ -182,7 +182,7 @@ pub(super) fn spawn_cabinet_parts(
 }
 
 /// Conservative Bevy Y-up [`Aabb`](bevy::camera::primitives::Aabb) enclosing every finite ET-space
-/// `(mins, maxs)` frame box (`None` when all frames are missing or degenerate, #356).
+/// `(mins, maxs)` frame box (`None` when all frames are missing or degenerate).
 pub(super) fn union_et_frame_bounds(
     frames: impl IntoIterator<Item = (glam::Vec3, glam::Vec3)>,
 ) -> Option<bevy::camera::primitives::Aabb> {
@@ -205,7 +205,7 @@ pub(super) fn union_et_frame_bounds(
 }
 
 /// Exact Bevy-space [`Aabb`](bevy::camera::primitives::Aabb) from a mesh's `ATTRIBUTE_POSITION`
-/// vertices, used as a fallback when model frame bounds are degenerate (#356).
+/// vertices, used as a fallback when model frame bounds are degenerate.
 fn bevy_mesh_aabb(mesh: &Mesh) -> Option<bevy::camera::primitives::Aabb> {
     let bevy::mesh::VertexAttributeValues::Float32x3(positions) =
         mesh.attribute(Mesh::ATTRIBUTE_POSITION)?
@@ -352,7 +352,7 @@ pub(super) fn spawn_visual(
                         .add(Capsule3d::new(PLAYER_RADIUS, PLAYER_CAPSULE_LENGTH))
                 })
                 .clone();
-            // One shared material per team (#206), lit through the capsule's own template.
+            // One shared material per team, lit through the capsule's own template.
             let material = player_capsule_material(ctx, team_key(*team), team_color(*team));
             material.spawn_child(
                 commands,
@@ -362,7 +362,7 @@ pub(super) fn spawn_visual(
                 true,
                 Some(LightgridLit::new()),
             );
-            // The capsule stands in for a `.char` that failed to load (#27): flag it just above
+            // The capsule stands in for a `.char` that failed to load: flag it just above
             // the standing bbox top.
             if fallback_from_character {
                 let head = glam::Vec3::new(0.0, 0.0, STAND_MAXS.z + 4.0);
@@ -409,7 +409,7 @@ pub(super) fn spawn_visual(
             let (skin, shader) = (skin.as_deref(), shader.as_deref());
             // Static frame-0 entities share cached LOD meshes (`model_parts_q3`) instead of
             // allocating per-entity vertex buffers; only actively animated models allocate a
-            // `VertexModelInstance` (#356).
+            // `VertexModelInstance`.
             if !(*animated
                 && spawn_animated_model(
                     commands,
@@ -449,7 +449,7 @@ pub(super) fn spawn_visual(
                         lit,
                     );
                     // Conservative multi-frame union AABB + `NoAutoAabb` keeps skinned `.mds`
-                    // models from sticking on stale frame-0 bounds across poses (#356).
+                    // models from sticking on stale frame-0 bounds across poses.
                     if let Some(aabb) =
                         frame_aabb.or_else(|| ctx.meshes.get(&mesh).and_then(bevy_mesh_aabb))
                     {
@@ -674,9 +674,9 @@ pub(super) fn spawn_visual(
         LiveVisual::Corona { color_rgb } => {
             // `CG_Corona`: the shared flare pipeline (`render/flares.rs`) sizes, cone-tests,
             // traces (`MASK_SOLID` + smoke), fades (`r_flareFade`) and gates it with
-            // `cg_coronas` / `cg_coronafardist` from `root`'s pose and scale (#286). Spawned as a
+            // `cg_coronas` / `cg_coronafardist` from `root`'s pose and scale. Spawned as a
             // root entity with `FlareFollowsParent(root)` instead of `ChildOf(root)` so
-            // `TransformSystems::Propagate` does not double-transform the billboard (#372).
+            // `TransformSystems::Propagate` does not double-transform the billboard.
             let quad = assets
                 .corona_quad_mesh
                 .get_or_insert_with(|| ctx.meshes.add(Rectangle::new(2.0, 2.0)))

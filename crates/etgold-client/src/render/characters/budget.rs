@@ -509,7 +509,7 @@ pub(super) fn character_pose_key_with_smooth(
     character_pose_key_for_tier(legs, torso, torso_offset, view, tier)
 }
 
-/// Distance-based character animation LOD tier decision (plan §6.2).
+/// Distance-based character animation LOD tier decision.
 ///
 /// Players are **never** culled or hidden by animation LOD: beyond `freeze_distance` they remain
 /// visible as frozen silhouettes at their exact networked world position, preserving visibility

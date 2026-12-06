@@ -10,6 +10,7 @@ use image::RgbaImage;
 use super::DecalKind;
 use super::assets::PROCEDURAL_BLOOD_VARIANTS;
 use crate::render::MapVfsResource;
+use crate::render::coords::smoothstep;
 use crate::render::image_quality::{
     linear_to_srgb_u8, mip_chain_total_bytes, mip_level_count, srgb_u8_to_linear,
 };
@@ -97,13 +98,8 @@ fn blood_hash(mut x: u32) -> f32 {
     (x & 0x00ff_ffff) as f32 / (1u32 << 24) as f32
 }
 
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
 /// Builds a GPU-only sRGB decal [`Image`] with a full alpha-weighted linear-space mipmap chain
-/// (preventing dark halos along transparent margins) and 4× anisotropic trilinear filtering (#371).
+/// (preventing dark halos along transparent margins) and 4× anisotropic trilinear filtering.
 fn build_decal_image(width: u32, height: u32, level0_srgba: Vec<u8>) -> Image {
     let w = width.max(1);
     let h = height.max(1);

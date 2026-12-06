@@ -54,9 +54,7 @@ const MAX_CHUNKS_PER_FRAME: usize = 6;
 
 /// Marker on spawned grass chunk root entities.
 #[derive(Component, Debug, Clone, Copy)]
-pub struct EgwGrassChunkEntity {
-    pub chunk_key: (i32, i32),
-}
+pub struct EgwGrassChunkEntity;
 
 #[derive(Default)]
 struct GrassScratch {
@@ -428,12 +426,7 @@ pub fn update_egw_grass_system(
                     .push((meshes.add(mesh), layer.material.clone(), aabb));
             }
         }
-        let root = spawn_grass_chunk(
-            &mut commands,
-            (cx, cy),
-            origin_bevy,
-            &mut grass.scratch.children,
-        );
+        let root = spawn_grass_chunk(&mut commands, origin_bevy, &mut grass.scratch.children);
         grass.chunks.insert((cx, cy), (root, frame));
     }
 }
@@ -445,7 +438,6 @@ pub fn update_egw_grass_system(
 /// `(0, 0, 0)` for a single frame before transform propagation catches up.
 fn spawn_grass_chunk(
     commands: &mut Commands,
-    chunk_key: (i32, i32),
     origin_bevy: Vec3,
     children: &mut Vec<(Handle<Mesh>, Handle<EgwGrassMaterial>, Aabb)>,
 ) -> Entity {
@@ -457,7 +449,7 @@ fn spawn_grass_chunk(
             chunk_global_transform,
             Visibility::default(),
             EgwWorldEntity,
-            EgwGrassChunkEntity { chunk_key },
+            EgwGrassChunkEntity,
             crate::render::lighting::MapEntity,
         ))
         .with_children(|parent| {

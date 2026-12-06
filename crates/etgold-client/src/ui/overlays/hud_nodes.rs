@@ -468,7 +468,7 @@ pub(super) fn update_hud_overlays_system(
     let ps = session.as_deref().and_then(ps_view);
     let image_of = |paths: &[&'static str]| paths.iter().copied().find(|p| ui_images.contains(p));
 
-    // --- Cursor hints (driven from single ResolvedCursorHint) --------------------------------
+    // Cursor hints (driven from single ResolvedCursorHint).
     let hint_live = cursor_hint.visible;
     let hint_alpha = cursor_hint.alpha;
     let active_hint_path = if hint_live {
@@ -530,7 +530,7 @@ pub(super) fn update_hud_overlays_system(
         }
     }
 
-    // --- Powerups / objective carried --------------------------------------------------------
+    // Powerups / objective carried.
     let powerup = ps.and_then(|p| powerup_icon(&p.powerups, p.team, p.pm_flags));
     for (mut image, mut vis) in &mut powerup_q {
         let resolved = powerup.filter(|(path, _)| ui_images.contains(path));
@@ -552,7 +552,7 @@ pub(super) fn update_hud_overlays_system(
         }
     }
 
-    // --- Breath bar ---------------------------------------------------------------------------
+    // Breath bar.
     let breath = ps.filter(|p| breath_visible(p.team, p.health, p.air));
     for mut vis in &mut breath_q {
         vis.set_if_neq(visible_if(breath.is_some()));
@@ -576,7 +576,7 @@ pub(super) fn update_hud_overlays_system(
         }
     }
 
-    // --- Weapon icon flash --------------------------------------------------------------------
+    // Weapon icon flash.
     let (style, main) = layout.placement("weaponicon").map_or((1, [1.0; 4]), |p| {
         (p.component.style, p.component.main_color)
     });

@@ -323,7 +323,7 @@ impl RenderSettings {
     /// `large_world` (an ETGold World `.egw` map is loaded) stretches High / Ultra sun shadows
     /// to [`LARGE_WORLD_SHADOW_CASCADES`] cascades over [`LARGE_WORLD_HIGH_SHADOW_MAX_DISTANCE`]
     /// / [`LARGE_WORLD_ULTRA_SHADOW_MAX_DISTANCE`] units; Low shadows keep their 2012-hardware
-    /// budget (#54). A positive [`Self::shadow_distance`] (`r_shadowDistance`) then overrides the
+    /// budget. A positive [`Self::shadow_distance`] (`r_shadowDistance`) then overrides the
     /// far bound on every map.
     #[must_use]
     pub fn profile_for_world(&self, large_world: bool) -> PresetProfile {
@@ -465,8 +465,7 @@ impl RenderSettings {
         self.brightness_graded && !(profile.hdr_enabled && profile.tonemapping.is_enabled())
     }
 
-    /// Resolve per-tier Native large-map performance budgets on top of the active visual preset
-    /// (plan §6.1–§6.2, #54).
+    /// Resolve per-tier Native large-map performance budgets on top of the active visual preset.
     #[must_use]
     pub fn native_tier_settings(
         &self,
@@ -486,8 +485,7 @@ impl RenderSettings {
     }
 }
 
-/// Per-tier Native large-map performance budgets layered on top of [`VisualPreset`]
-/// (plan §6.1–§6.2, #54).
+/// Per-tier Native large-map performance budgets layered on top of [`VisualPreset`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NativeTierSettings {
     /// Hardware tier these budgets were calibrated for.
@@ -511,7 +509,7 @@ pub struct NativeTierSettings {
 }
 
 impl NativeTierSettings {
-    /// Calibrated Native large-map budgets for `tier` (plan §6.1–§6.2, #54).
+    /// Calibrated Native large-map budgets for `tier`.
     #[must_use]
     pub const fn for_tier(tier: crate::hardware_profile::HardwareTier) -> Self {
         use crate::hardware_profile::HardwareTier;
@@ -539,7 +537,7 @@ const DEFAULT_SHADOW_MAX_DISTANCE: f32 = 4096.0;
 /// Far bound of the last CSM cascade for Ultra / `r_shadowQuality 3`.
 pub const ULTRA_SHADOW_MAX_DISTANCE: f32 = 3072.0;
 
-/// Sun CSM cascade count for High / Ultra shadows on large ETGold Worlds (`.egw`, #183).
+/// Sun CSM cascade count for High / Ultra shadows on large ETGold Worlds (`.egw`).
 pub const LARGE_WORLD_SHADOW_CASCADES: usize = 4;
 /// Far bound of the last CSM cascade for `r_shadowQuality 2` (High) on large ETGold Worlds.
 pub const LARGE_WORLD_HIGH_SHADOW_MAX_DISTANCE: f32 = 8192.0;
@@ -642,7 +640,7 @@ mod native_tier_tests {
             LARGE_WORLD_HIGH_SHADOW_MAX_DISTANCE
         );
 
-        // Low shadows keep the 2012-hardware budget (#54); Off and Classic stay off.
+        // Low shadows keep the 2012-hardware budget; Off and Classic stay off.
         let low = with_quality(Some(1));
         assert_eq!(low.profile_for_world(true), low.profile());
         let off = with_quality(Some(0)).profile_for_world(true);
@@ -697,7 +695,7 @@ mod native_tier_tests {
         let unscaled = defaults.native_tier_settings(HardwareTier::High).egw;
         assert_eq!(unscaled, base);
 
-        // High / Mid push switches out further than Low, which keeps its 2012 budget (#54).
+        // High / Mid push switches out further than Low, which keeps its 2012 budget.
         let mid = NativeTierSettings::for_tier(HardwareTier::Mid).egw;
         let low = NativeTierSettings::for_tier(HardwareTier::Low).egw;
         assert!(base.impostor_switch_distance > mid.impostor_switch_distance);

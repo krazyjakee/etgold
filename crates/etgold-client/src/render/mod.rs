@@ -1,13 +1,13 @@
 //! ETGold Bevy 0.20 rendering subsystem:
-//! - Coordinate bridge (`coords`, Issue #9)
-//! - IBSP v47 scene loader, batching, texture decoding & PVS culling (`bsp_loader`, Issue #9)
-//! - Hybrid lighting pipeline (`lighting`, Issue #10)
-//! - `Q3EnhancedMaterial`, PBR enrichment & reflective water (`material`, Issue #11)
-//! - Visual presets, HDR post-processing & free-cam Map Viewer (`presets`, `freecam`, Issue #12)
-//! - Mip chains, `r_picmip`, filtering/anisotropy & brightness cvars (`image_quality`, #64)
-//! - Skyboxes, cloud domes, `skyfogvars`, `r_fastsky` and sky portals (`sky`, #38 / #66)
-//! - `fogvars` / `waterfogvars` / server fog (`fog`, #66), flares & coronas (`flares`, #66)
-//! - Runtime shader remaps (`shader_remap`, #63)
+//! - Coordinate bridge (`coords`)
+//! - IBSP v47 scene loader, batching, texture decoding & PVS culling (`bsp_loader`)
+//! - Hybrid lighting pipeline (`lighting`)
+//! - `Q3EnhancedMaterial`, PBR enrichment & reflective water (`material`)
+//! - Visual presets, HDR post-processing & free-cam Map Viewer (`presets`, `freecam`)
+//! - Mip chains, `r_picmip`, filtering/anisotropy & brightness cvars (`image_quality`)
+//! - Skyboxes, cloud domes, `skyfogvars`, `r_fastsky` and sky portals (`sky`)
+//! - `fogvars` / `waterfogvars` / server fog (`fog`), flares & coronas (`flares`)
+//! - Runtime shader remaps (`shader_remap`)
 
 pub mod bsp_loader;
 pub mod capture_points;
@@ -33,6 +33,7 @@ pub mod night;
 pub mod occlusion;
 pub mod overhead;
 pub mod pipeline_warmup;
+pub(crate) mod post_process;
 pub mod presets;
 pub mod ragdoll;
 pub mod render_scale;
@@ -154,7 +155,7 @@ pub(crate) fn register_core_render_shaders(app: &mut App) {
             compose: visual_lab::foliage_sway_shader_source_with_body,
         },
     );
-    // Foliage sway vertex stage (#195), sharing `q3_enhanced.wgsl`'s uniform structs.
+    // Foliage sway vertex stage, sharing `q3_enhanced.wgsl`'s uniform structs.
     shader_reload::register_composed_shader(
         app,
         &visual_lab::Q3_FOLIAGE_SWAY_SHADER_HANDLE,
@@ -168,7 +169,7 @@ pub(crate) fn register_core_render_shaders(app: &mut App) {
             compose: visual_lab::foliage_sway_shader_source_with_body,
         },
     );
-    // GPU water surface waves vertex stage (#95), sharing `q3_enhanced.wgsl`'s uniform structs.
+    // GPU water surface waves vertex stage, sharing `q3_enhanced.wgsl`'s uniform structs.
     shader_reload::register_composed_shader(
         app,
         &visual_lab::Q3_WATER_WAVES_SHADER_HANDLE,
@@ -414,7 +415,6 @@ impl Plugin for EtRenderPlugin {
             .add_systems(
                 Update,
                 (
-                    night::sync_night_corona_gain_system.after(night::update_night_lighting_system),
                     night::night_lamp_budget_system
                         .after(night::update_night_lighting_system)
                         .after(apply_render_settings_system)
@@ -425,7 +425,7 @@ impl Plugin for EtRenderPlugin {
                         .after(visual_lab::apply_visual_lab_camera_system),
                 ),
             )
-            // Camera-relative world systems (#214): after every camera writer of the frame
+            // Camera-relative world systems: after every camera writer of the frame
             // (free-cam in `Update`, live / offline / multiview cameras in `PostUpdate`).
             // Sky, sky-portal and underwater systems write transforms / cameras, so they run
             // before transform propagation and read the (root) cameras' `Transform`s; the
@@ -455,7 +455,7 @@ impl Plugin for EtRenderPlugin {
                     .before(TransformSystems::Propagate),
             )
             // PVS, sky visibility / portal activation, flares and model LODs read propagated
-            // camera / entity transforms and feed `Visibility` before it is propagated (#214, #365).
+            // camera / entity transforms and feed `Visibility` before it is propagated.
             .add_systems(
                 PostUpdate,
                 (
@@ -466,10 +466,10 @@ impl Plugin for EtRenderPlugin {
                     flares::update_flares_system,
                     // Skips models the PVS pass just hid.
                     gamemodels::update_model_lods_system.after(pvs_visibility_system),
-                    // Distance/PVS-aware HD texture mip streaming & smooth LOD transitions (#18).
+                    // Distance/PVS-aware HD texture mip streaming & smooth LOD transitions.
                     image_quality::update_texture_streaming_system.after(pvs_visibility_system),
                     // Dynamic ETGold World GPU occlusion culling, CDLOD tile streaming, HLOD &
-                    // impostor LOD (#52, #54, #139).
+                    // impostor LOD.
                     egw_world::gpu_culling::sync_egw_gpu_occlusion_system.before(
                         bevy::light::SimulationLightSystems::UpdateDirectionalLightCascades,
                     ),
@@ -513,7 +513,7 @@ impl Plugin for EtRenderPlugin {
                 PostUpdate,
                 (
                     animate_characters_system.before(TransformSystems::Propagate),
-                    // #27: turn "ERROR" markers to the camera before transforms propagate.
+                    // Turn "ERROR" markers to the camera before transforms propagate.
                     missing_model::face_missing_model_markers_system
                         .after(crate::bridge::world::sync_live_entities_system)
                         .before(TransformSystems::Propagate),
@@ -597,7 +597,7 @@ pub fn apply_wireframe_debug_config(
 }
 
 /// Synchronises renderer debug cvars (`r_wireframe`, `r_showtris`, `r_showbboxes`, `r_lockpvs`,
-/// `r_lightmap`) with [`WireframeConfig`] and [`crate::ui::DevToolsState`] (#124).
+/// `r_lightmap`) with [`WireframeConfig`] and [`crate::ui::DevToolsState`].
 pub fn sync_dev_debug_cvars_system(
     cvars: Option<Res<crate::ui::CvarStore>>,
     mut devtools: Option<ResMut<crate::ui::DevToolsState>>,
@@ -650,8 +650,7 @@ pub fn sync_dev_debug_cvars_system(
     }
 }
 
-/// First-person viewmodel, third-person held weapons, muzzle anchors and water splashes
-/// (#109, #110).
+/// First-person viewmodel, third-person held weapons, muzzle anchors and water splashes.
 #[derive(Debug, Default)]
 struct LiveWeaponsPlugin;
 

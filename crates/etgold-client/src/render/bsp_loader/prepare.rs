@@ -39,7 +39,6 @@ use crate::audio::cache::{
 use crate::render::deluxemap::{MapDeluxemaps, build_map_deluxemaps};
 use crate::render::shader_remap::{
     ScriptShaderRemap, resolve_script_remap_targets, scan_map_script_remaps,
-    stash_prepared_map_remaps,
 };
 use crate::render::visual_lab::adaptive_patch_subdivisions;
 
@@ -293,7 +292,6 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
     drop(shader_defs);
 
     let prewarm_remap_count = prewarm_remaps.targets.len();
-    stash_prepared_map_remaps(Arc::as_ptr(&bsp) as usize, prewarm_remaps);
 
     tracing::debug!(
         map = %map_name,
@@ -341,5 +339,6 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         script_initial_state,
         stream_bounds,
         egw,
+        prewarm_remaps: Some(prewarm_remaps),
     })
 }

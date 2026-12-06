@@ -11,7 +11,7 @@ use etgold_shader::{ShaderDef, ShaderLibrary, normalize_shader_name};
 
 use super::script_scan::{
     PreparedMapRemaps, PrewarmedRemapWarmupEntry, resolve_script_remap_targets_from_usage,
-    scan_map_script_remaps, take_prepared_map_remaps,
+    scan_map_script_remaps,
 };
 use super::table::{
     RemapBaseKey, RemapTargetKey, ShaderRemapEvent, ShaderRemapState, StagedRemapTextures,
@@ -281,16 +281,16 @@ fn prewarm_map_remap_targets(
     state.prewarmed_bsp_ptr = current_bsp_ptr;
     state.prewarmed_targets.clear();
     state.prewarmed_warmup.clear();
-    let Some(bsp_ptr) = current_bsp_ptr else {
+    if current_bsp_ptr.is_none() {
         return;
-    };
+    }
     let Some(vfs_res) = build.vfs_res.as_ref() else {
-        let _ = take_prepared_map_remaps(bsp_ptr);
+        let _ = state.pending_prepared_remaps.take();
         return;
     };
     let vfs = Arc::clone(&vfs_res.vfs);
     let shaders = Arc::clone(&vfs_res.shaders);
-    let prepared = take_prepared_map_remaps(bsp_ptr).unwrap_or_else(|| {
+    let prepared = state.pending_prepared_remaps.take().unwrap_or_else(|| {
         let Some(map_name) = build
             .loaded_map
             .as_deref()

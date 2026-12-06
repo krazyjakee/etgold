@@ -18,11 +18,7 @@ use crate::render::weapons::WeaponAssetCache;
 /// the same VFS before trimming back to the current map's active set.
 const MAX_RETAINED_CPU_MODELS: usize = 512;
 
-#[inline]
-fn ends_with_ignore_ascii_case(s: &str, suffix: &str) -> bool {
-    s.len() >= suffix.len()
-        && s.as_bytes()[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
-}
+use crate::render::coords::ends_with_ignore_ascii_case;
 
 #[inline]
 fn is_vertex_model_path(path: &str) -> bool {

@@ -38,7 +38,7 @@ pub const Q3_PREPASS_SHADER_HANDLE: Handle<Shader> =
 pub(crate) const Q3_PREPASS_SHADER_BODY: &str =
     include_str!("../../../assets/shaders/q3_prepass.wgsl");
 
-/// Stable UUID handle for the shared `64×1` `Rgba16Float` scene-global uniform texture (#96).
+/// Stable UUID handle for the shared `64×1` `Rgba16Float` scene-global uniform texture.
 ///
 /// Holds view-global state (`night`, `r_overBrightBits`, `underwater_medium`, `water_surface_y` /
 /// `valid`, global wetness scalar, and localized BSP `fog_volumes`) updated in-place via
@@ -92,12 +92,12 @@ pub const Q3_FLAG_ET_GAMMA_LIGHT: u32 = 1 << 15;
 pub const Q3_FLAG_BAKED_LIGHT: u32 = 1 << 16;
 /// Uniform flag: base stage or at least one active extra layer uses `tcGen environment`.
 pub const Q3_FLAG_NEEDS_ENV_UV: u32 = 1 << 17;
-/// Uniform flag (#208): the camera renders SDR (Classic) with non-neutral `r_gamma` /
+/// Uniform flag: the camera renders SDR (Classic) with non-neutral `r_gamma` /
 /// `r_intensity`, so the shader applies the camera `ColorGrading` itself (Bevy only grades in
 /// the HDR tonemapping post pass). See [`RenderSettings::sdr_shader_grading`].
 pub const Q3_FLAG_SDR_GRADING: u32 = 1 << 18;
 /// Uniform flag: base stage `alphaFunc LT128` (pass `alpha < 0.5`): the shader inverts the
-/// alpha fed to the `AlphaMode::Mask(0.5)` test (#278).
+/// alpha fed to the `AlphaMode::Mask(0.5)` test.
 pub const Q3_FLAG_ALPHA_LT128: u32 = 1 << 19;
 /// Uniform flag (pipeline key): a translucent surface writes depth (explicit `depthWrite`).
 pub const Q3_FLAG_DEPTH_WRITE_ON: u32 = 1 << 20;
@@ -106,11 +106,11 @@ pub const Q3_FLAG_DEPTH_WRITE_OFF: u32 = 1 << 21;
 /// Uniform flag (pipeline key): first stage `depthFunc equal`.
 pub const Q3_FLAG_DEPTH_EQUAL: u32 = 1 << 22;
 /// Uniform flag: the surface receives ET's brush fog pass (`RB_FogPass`: `fogPass` set, i.e.
-/// sort `<= seeThrough` or `surfaceparm fog`, and no `nofog`) inside localized fog volumes
-/// (#279). Volumes live in the shared scene texture ([`Q3_GLOBAL_SCENE_TEXTURE_HANDLE`], #96).
+/// sort `<= seeThrough` or `surfaceparm fog`, and no `nofog`) inside localized fog volumes.
+/// Volumes live in the shared scene texture ([`Q3_GLOBAL_SCENE_TEXTURE_HANDLE`]).
 pub const Q3_FLAG_FOG_PASS: u32 = 1 << 23;
-/// Uniform flag (pipeline key): draw nothing (`remapShader` to a `surfaceparm nodraw` shader,
-/// #286): every pass fails the depth test and writes no colour.
+/// Uniform flag (pipeline key): draw nothing (`remapShader` to a `surfaceparm nodraw` shader):
+/// every pass fails the depth test and writes no colour.
 pub const Q3_FLAG_NODRAW: u32 = 1 << 24;
 /// Uniform flag: stageless `fogparms` shader (the fog brush's own surfaces): ET draws only its
 /// fog pass, so the surface shows the projected fog colour / alpha and is otherwise invisible.
@@ -138,7 +138,7 @@ pub const Q3_FLAG_ADDITIVE_FOG: u32 = 1 << 29;
 pub const Q3_FLAG_LAYER_COVERAGE: u32 = 1 << 30;
 /// Uniform flag: surface receives ET's global display-space, view-forward-Z fog blend in
 /// `q3_enhanced.wgsl` (for BSP `_fog` `fogParms`, `fogvars`, `CS_FOGVARS`, `CS_GLOBALFOGVARS`,
-/// and underwater fog, #1). `StandardMaterial::fog_enabled` is kept `false` on
+/// and underwater fog). `StandardMaterial::fog_enabled` is kept `false` on
 /// [`Q3EnhancedMaterial`] so Bevy's `main_pass_post_lighting_processing` never double-applies
 /// linear radial `DistanceFog`.
 pub const Q3_FLAG_GLOBAL_FOG: u32 = 1 << 31;
@@ -167,28 +167,28 @@ pub const Q3_WAVE_SAWTOOTH: u32 = 4;
 /// GPU wave code: `inversesawtooth`.
 pub const Q3_WAVE_INVERSE_SAWTOOTH: u32 = 5;
 
-/// Visual Lab (`#188`) experimental uniform flag: use map-derived sky reflection tint.
+/// Visual Lab experimental uniform flag: use map-derived sky reflection tint.
 pub const Q3_EXP_IBL: u32 = 1 << 0;
-/// Visual Lab (`#189`) experimental uniform flag: directional BSP lightgrid shading.
+/// Visual Lab experimental uniform flag: directional BSP lightgrid shading.
 pub const Q3_EXP_DIR_LIGHTGRID: u32 = 1 << 1;
-/// Visual Lab (`#192`) experimental uniform flag: close-up procedural micro-detail.
+/// Visual Lab experimental uniform flag: close-up procedural micro-detail.
 pub const Q3_EXP_MICRO_DETAIL: u32 = 1 << 2;
-/// Visual Lab (`#193`) experimental uniform flag: lightweight Parallax Occlusion Mapping.
+/// Visual Lab experimental uniform flag: lightweight Parallax Occlusion Mapping.
 pub const Q3_EXP_POM: u32 = 1 << 3;
-/// Visual Lab (`#194`) experimental uniform flag: `SkyCeilingMap`-masked rain wetness & ripples.
+/// Visual Lab experimental uniform flag: `SkyCeilingMap`-masked rain wetness & ripples.
 pub const Q3_EXP_WEATHER_RAIN: u32 = 1 << 4;
-/// Visual Lab (`#194`) experimental uniform flag: `SkyCeilingMap`-masked snow frost glint.
+/// Visual Lab experimental uniform flag: `SkyCeilingMap`-masked snow frost glint.
 pub const Q3_EXP_WEATHER_SNOW: u32 = 1 << 5;
-/// Visual Lab (`#195`) experimental uniform flag: vertex-stage foliage / banner wind sway
+/// Visual Lab experimental uniform flag: vertex-stage foliage / banner wind sway
 /// (`q3_foliage_sway.wgsl`; the sway vector is `exp_wind.xz`).
 pub const Q3_EXP_FOLIAGE_SWAY: u32 = 1 << 6;
-/// Visual Lab (`#195`) experimental uniform flag: foliage backlight translucency.
+/// Visual Lab experimental uniform flag: foliage backlight translucency.
 pub const Q3_EXP_FOLIAGE_BACKLIGHT: u32 = 1 << 7;
-/// Visual Lab (`#196`) experimental uniform flag: depth-aware water foam & absorption.
+/// Visual Lab experimental uniform flag: depth-aware water foam & absorption.
 pub const Q3_EXP_WATER_DEPTH: u32 = 1 << 8;
-/// Visual Lab (`#196`) experimental uniform flag: procedural underwater caustics.
+/// Visual Lab experimental uniform flag: procedural underwater caustics.
 pub const Q3_EXP_UNDERWATER_CAUSTICS: u32 = 1 << 9;
-/// Visual Lab (`#308`) experimental uniform flag: vertex-animated & enhanced surface waves.
+/// Visual Lab experimental uniform flag: vertex-animated & enhanced surface waves.
 pub const Q3_EXP_WATER_WAVES: u32 = 1 << 10;
 /// Visual Lab experimental uniform flag: modulate `lightmap_light` by SSAO + ORM cavity AO.
 pub const Q3_EXP_LIGHTMAP_AO: u32 = 1 << 11;
@@ -201,28 +201,28 @@ pub const Q3_EXP_AERIAL_PERSPECTIVE: u32 = 1 << 14;
 /// Visual Lab experimental uniform flag: in-shader water screen-space reflections (`r_expSsr`).
 pub const Q3_EXP_WATER_SSR: u32 = 1 << 15;
 
-/// Deluxemap flag in [`Q3EnhancedUniform::exp_info`] `.w` (Issue #9): `deluxemap_texture` holds a
+/// Deluxemap flag in [`Q3EnhancedUniform::exp_info`] `.w`: `deluxemap_texture` holds a
 /// valid directional baked-light atlas page matching this surface's lightmap UVs.
 pub const Q3_DELUXE_ACTIVE: u32 = 1 << 0;
 
-/// Eligibility metadata: material may receive close-up procedural micro-detail (`#192`).
+/// Eligibility metadata: material may receive close-up procedural micro-detail.
 pub const Q3_META_ALLOW_MICRO_DETAIL: u32 = 1 << 0;
-/// Eligibility metadata: opaque static architectural wall eligible for POM (`#193`).
+/// Eligibility metadata: opaque static architectural wall eligible for POM.
 pub const Q3_META_ALLOW_POM: u32 = 1 << 1;
-/// Eligibility metadata: explicitly non-solid / alpha-masked foliage or banner (`#195`).
+/// Eligibility metadata: explicitly non-solid / alpha-masked foliage or banner.
 pub const Q3_META_ALLOW_FOLIAGE_SWAY: u32 = 1 << 2;
-/// Eligibility metadata: foliage/banner eligible for sun backlight wrap (`#195`).
+/// Eligibility metadata: foliage/banner eligible for sun backlight wrap.
 pub const Q3_META_ALLOW_FOLIAGE_BACKLIGHT: u32 = 1 << 3;
-/// Eligibility metadata: dynamic model (character/weapon/prop) receiving BSP lightgrid (`#189`).
+/// Eligibility metadata: dynamic model (character/weapon/prop) receiving BSP lightgrid.
 pub const Q3_META_IS_DYNAMIC_MODEL: u32 = 1 << 4;
-/// Eligibility metadata: baked-lit surface whose original PBR hint was metallic (`#188`).
+/// Eligibility metadata: baked-lit surface whose original PBR hint was metallic.
 pub const Q3_META_BAKED_METAL: u32 = 1 << 5;
 /// Eligibility metadata: architectural stone/brick/concrete/wood surface that receives
 /// calibrated subtle close-range tiled micro-detail (preserving authored mortar and plank seams).
 pub const Q3_META_SUBTLE_MICRO_DETAIL: u32 = 1 << 6;
 
 /// `exp_lg_ambient.w` of a flat-tinted lightgrid variant: `exp_lg_ambient.rgb` holds the linear
-/// flat tint as the local-brightness hint of the Visual Lab IBL weight (`#188`). Directional
+/// flat tint as the local-brightness hint of the Visual Lab IBL weight. Directional
 /// lightgrid data uses `w = 1.0`; `w = 0.0` means no lightgrid data.
 pub const Q3_LG_FLAT_HINT: f32 = 0.25;
 
@@ -267,7 +267,7 @@ pub const Q3_EXT_ALPHA_NORMALZFADE: u32 = 1 << 6;
 /// Stage extension flag: post-light layer blended against the lit colour with its full
 /// `(src, dst)` factors in ET gamma space (instead of plain additive accumulation).
 pub const Q3_EXT_POST_BLEND: u32 = 1 << 7;
-/// Stage extension flag: `rgbGen entity` (entity `shaderRGBA` from the [`MeshTag`], #278).
+/// Stage extension flag: `rgbGen entity` (entity `shaderRGBA` from the [`MeshTag`]).
 pub const Q3_EXT_RGB_ENTITY: u32 = 1 << 8;
 /// Stage extension flag: `rgbGen oneMinusEntity`.
 pub const Q3_EXT_RGB_ONE_MINUS_ENTITY: u32 = 1 << 9;
@@ -323,7 +323,7 @@ impl Q3StageLayerUniform {
 }
 
 /// Per-stage parameters beyond [`Q3StageLayerUniform`] (whose layout the sky shader shares):
-/// `tcGen vector`, `tcMod stretch` and the per-fragment `rgbGen` / `alphaGen` modes (#278).
+/// `tcGen vector`, `tcMod stretch` and the per-fragment `rgbGen` / `alphaGen` modes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect, ShaderType)]
 pub struct Q3StageExtUniform {
     /// `x`: `Q3_EXT_*` flags, `y`: `tcMod stretch` `Q3_WAVE_*` code, `zw`: reserved.
@@ -338,7 +338,7 @@ pub struct Q3StageExtUniform {
     pub gen_params: Vec4,
 }
 
-/// One localized BSP fog volume projected onto surfaces (`RB_CalcFogTexCoords`, #279), in
+/// One localized BSP fog volume projected onto surfaces (`RB_CalcFogTexCoords`), in
 /// id Tech 3 Z-up world space.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect, ShaderType)]
 pub struct Q3FogVolumeUniform {
@@ -391,7 +391,7 @@ pub struct Q3EnhancedUniform {
     pub flags: u32,
     /// Non-zero when the active map has localized BSP fog volumes (`LUMP_FOGS`) and this material
     /// receives `RB_FogPass` ([`Q3_FLAG_FOG_PASS`]). Drives [`Q3EnhancedKey::FOG_VOLUMES`] without
-    /// duplicating volume data per material (#96).
+    /// duplicating volume data per material.
     pub fog_volumes_active: u32,
     /// Water diagnostic view mode (`0` = off, `1` = body, `2` = reflection, `3` = depth,
     /// `4` = foam; read by `q3_enhanced.wgsl`).
@@ -402,48 +402,48 @@ pub struct Q3EnhancedUniform {
     pub base_color_mod: Vec4,
     /// `x`: "ET unit light" scale (preset lightmap exposure) for baked vertex lighting and
     /// additive post-light layers, `y`: active layer count, `z`: reserved (`r_overBrightBits`
-    /// lives in the shared scene texture, #96), `w`: stage clock offset in seconds (`remapShader`
-    /// `timeOffset`, #286).
+    /// lives in the shared scene texture), `w`: stage clock offset in seconds (`remapShader`
+    /// `timeOffset`).
     pub light_params: Vec4,
     /// `distanceCull` fade: `x` = outer distance, `y` = `1 / (outer - inner)`, `z` = alpha
     /// threshold, `w` reserved.
     pub fade_params: Vec4,
     /// Extra composited stage layers.
     pub layers: [Q3StageLayerUniform; Q3_MAX_STAGE_LAYERS],
-    /// Visual Lab (M7) & deluxemap (`#9`): `x` = active `Q3_EXP_*` flags, `y` = `Q3_SURF_*`
+    /// Visual Lab & deluxemap: `x` = active `Q3_EXP_*` flags, `y` = `Q3_SURF_*`
     /// category, `z` = `Q3_META_*` eligibility bits, `w` = `Q3_DELUXE_*` deluxemap flags.
     pub exp_info: UVec4,
-    /// Visual Lab (M7): `x` = micro_detail_strength, `y` = pom_scale, `z` = weather_intensity,
+    /// Visual Lab: `x` = micro_detail_strength, `y` = pom_scale, `z` = weather_intensity,
     /// `w` = ibl_strength.
     pub exp_params: Vec4,
-    /// Visual Lab (M7): `rgb` = linear map sky reflection tint, `a` = camera underwater (`0`/`1`).
+    /// Visual Lab: `rgb` = linear map sky reflection tint, `a` = camera underwater (`0`/`1`).
     pub exp_sky_tint: Vec4,
-    /// Visual Lab (M7): `xyz` = Bevy normalized direction toward sun, `w` = has `q3map_sun` (`0`/`1`).
+    /// Visual Lab: `xyz` = Bevy normalized direction toward sun, `w` = has `q3map_sun` (`0`/`1`).
     pub exp_sun_dir: Vec4,
-    /// Visual Lab (M7): `xyz` = wind vector, `w` = water depth absorption scale.
+    /// Visual Lab: `xyz` = wind vector, `w` = water depth absorption scale.
     pub exp_wind: Vec4,
-    /// Visual Lab (M7): `rgb` = linear map water fog tint, `a` = water fog valid/density.
+    /// Visual Lab: `rgb` = linear map water fog tint, `a` = water fog valid/density.
     pub exp_water_fog: Vec4,
-    /// Visual Lab (M7): `rgb` = directional lightgrid ambient linear, `a` = valid (`0`/`1`).
+    /// Visual Lab: `rgb` = directional lightgrid ambient linear, `a` = valid (`0`/`1`).
     pub exp_lg_ambient: Vec4,
-    /// Visual Lab (M7): `rgb` = directional lightgrid directed linear, `a` = original metallic hint.
+    /// Visual Lab: `rgb` = directional lightgrid directed linear, `a` = original metallic hint.
     pub exp_lg_directed: Vec4,
-    /// Visual Lab (M7): `xyz` = directional lightgrid incoming direction (Bevy space), `w` = `1.0`
+    /// Visual Lab: `xyz` = directional lightgrid incoming direction (Bevy space), `w` = `1.0`
     /// when per-instance lightgrid samples are loaded from the shared `64×64` `Rgba16Float` table
-    /// bound at `deluxemap_texture` (`@binding(108)`) indexed by `MeshTag` (#97).
+    /// bound at `deluxemap_texture` (`@binding(108)`) indexed by `MeshTag`.
     pub exp_lg_dir: Vec4,
-    /// Visual Lab (M7): `SkyCeilingMap` bounds `(origin_x, origin_z, inv_width, inv_depth)`.
+    /// Visual Lab: `SkyCeilingMap` bounds `(origin_x, origin_z, inv_width, inv_depth)`.
     pub exp_ceiling_bounds: Vec4,
-    /// Issue #10: `rgb` = linear map-derived interior reflection probe radiance for sheltered
+    /// `rgb` = linear map-derived interior reflection probe radiance for sheltered
     /// bunkers/interiors, `a` = `SkyCeilingMap` valid flag (`1.0` when `ceiling_texture` holds
     /// valid shelter heights for IBL masking, `0.0` otherwise).
     pub exp_interior_probe: Vec4,
-    /// Issue #12: `xyz` = Bevy-space 3D relative BSP lightgrid irradiance gradient per Quake unit
+    /// `xyz` = Bevy-space 3D relative BSP lightgrid irradiance gradient per Quake unit
     /// for smooth spatial shading across large dynamic model hulls, `w` = hull clamp radius in
     /// Quake units (`0.0` = disabled for viewmodels and merged static batches).
     pub exp_lg_grad: Vec4,
     /// GPU `rgbGen wave` generators `(base, amplitude, phase, freq)`: `[0]` = base stage,
-    /// `[1..=3]` = composited layers 0..2 (#203).
+    /// `[1..=3]` = composited layers 0..2.
     pub rgb_waves: [Vec4; Q3_MAX_STAGE_LAYERS + 1],
     /// GPU `alphaGen wave` generators, laid out like [`Self::rgb_waves`].
     pub alpha_waves: [Vec4; Q3_MAX_STAGE_LAYERS + 1],
@@ -515,7 +515,7 @@ impl Q3EnhancedUniform {
     }
 }
 
-/// Compact pipeline specialization key of [`Q3EnhancedExtension`] (#203, #117).
+/// Compact pipeline specialization key of [`Q3EnhancedExtension`].
 ///
 /// Carries true pipeline-state differences (`depthWrite` / `depthFunc`, `nodraw`, `polygonOffset`)
 /// plus five high-impact shader-def gates (`Q3_DISTANCE_CULL`, `Q3_WATER`, `Q3_MULTI_LAYER`,
@@ -666,24 +666,23 @@ pub struct Q3EnhancedExtension {
     #[texture(105)]
     #[sampler(106)]
     pub layer2_texture: Option<Handle<Image>>,
-    /// Visual Lab (`#194`): `SkyCeilingMap` `Rgba16Float` texture for rain wetness / snow glint.
+    /// Visual Lab: `SkyCeilingMap` `Rgba16Float` texture for rain wetness / snow glint.
     /// Read via `textureLoad` at mip 0 (no sampler binding; avoids bilinear sentinel bleed and
-    /// saves a sampler slot under Metal/WebGPU's 16-sampler limit, `#343`).
+    /// saves a sampler slot under Metal/WebGPU's 16-sampler limit).
     #[texture(107)]
     pub ceiling_texture: Option<Handle<Image>>,
-    /// Baked directional deluxemap atlas page (`Rgba8Unorm`, linear, Issue #9) on lightmapped
+    /// Baked directional deluxemap atlas page (`Rgba8Unorm`, linear) on lightmapped
     /// surfaces (`Q3_DELUXE_ACTIVE`), or the shared `64×64` `Rgba16Float` per-instance lightgrid
     /// table (`ModelMaterialCache::LIGHTGRID_TABLE_TEXTURE_HANDLE`) on instanced dynamic models
-    /// (`exp_lg_dir.w > 0.5`, #97). Shares `pbr_bindings::base_color_sampler` (or `textureLoad`
-    /// for lightgrid slots) to stay within Metal/WebGPU's 16-sampler limit (`#343`).
+    /// (`exp_lg_dir.w > 0.5`). Shares `pbr_bindings::base_color_sampler` (or `textureLoad`
+    /// for lightgrid slots) to stay within Metal/WebGPU's 16-sampler limit.
     #[texture(108)]
     pub deluxemap_texture: Option<Handle<Image>>,
-    /// Visual Lab (`#193` / `#202`): height map for optional Parallax Occlusion Mapping.
-    /// Shares `pbr_bindings::base_color_sampler` (repeating linear) to save a sampler slot
-    /// (`#343`).
+    /// Visual Lab: height map for optional Parallax Occlusion Mapping.
+    /// Shares `pbr_bindings::base_color_sampler` (repeating linear) to save a sampler slot.
     #[texture(109)]
     pub height_texture: Option<Handle<Image>>,
-    /// Shared `64×1` `Rgba16Float` scene-global uniform texture (#96) holding view-global state
+    /// Shared `64×1` `Rgba16Float` scene-global uniform texture holding view-global state
     /// (`night`, `r_overBrightBits`, `underwater_medium`, `water_surface_y/valid`, wetness scalar,
     /// and localized BSP `fog_volumes`). Read via `textureLoad` at mip 0 (no sampler slot,
     /// in-place `write_texture` updates without mutating per-material assets).
@@ -746,7 +745,7 @@ impl MaterialExtension for Q3EnhancedExtension {
 
     /// Depth / normal prepass and shadow passes run the dedicated minimal `q3_prepass.wgsl`
     /// shader so alpha-tested surfaces cut out with the main pass's base `tcMod`, `alphaGen`,
-    /// and `alphaFunc LT128` without compiling the full 4k-line `q3_enhanced.wgsl` (#278).
+    /// and `alphaFunc LT128` without compiling the full 4k-line `q3_enhanced.wgsl`.
     fn prepass_fragment_shader() -> ShaderRef {
         Q3_PREPASS_SHADER_HANDLE.into()
     }
@@ -759,8 +758,8 @@ impl MaterialExtension for Q3EnhancedExtension {
     ) -> Result<(), SpecializedMeshPipelineError> {
         let mesh_key = key.mesh_key;
         let key = key.bind_group_data;
-        // Foliage / banner batches with a sway weight attribute (#195) or GPU water-wave meshes
-        // with a shoreline damping attribute (#95) swap Bevy's mesh vertex stage (forward, prepass
+        // Foliage / banner batches with a sway weight attribute or GPU water-wave meshes
+        // with a shoreline damping attribute swap Bevy's mesh vertex stage (forward, prepass
         // and shadow passes) for the corresponding vertex shader.
         if let Some(sway_weight) = foliage_sway_vertex_attribute(layout)
             && let Some(buffer) = descriptor.vertex.buffers.first_mut()
@@ -830,7 +829,7 @@ impl MaterialExtension for Q3EnhancedExtension {
                 //   fetches, TBN math, and pipeline splits across opaque world/model batches.
                 //   (Visual Lab SSR uses `DeferredPrepass`, where `main_pass == true`.)
                 // Keep `VERTEX_UVS_B` so `distanceCull` radix (`UV_1.x`) and `tcGen lightmap`
-                // work in depth and shadow prepasses (#345).
+                // work in depth and shadow prepasses.
                 fragment.shader_defs.retain(|d| {
                     !matches!(
                         d,
@@ -887,7 +886,7 @@ impl MaterialExtension for Q3EnhancedExtension {
                 }
             }
         }
-        // Stage `depthWrite` / `depthFunc` (#278, #345): main / deferred passes apply the full
+        // Stage `depthWrite` / `depthFunc`: main / deferred passes apply the full
         // depth state; camera depth prepasses also honour `DEPTH_WRITE_OFF` so non-depth-writing
         // opaque surfaces never pollute the scene depth buffer, while shadow passes keep Bevy's
         // depth state.

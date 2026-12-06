@@ -34,10 +34,10 @@ use bevy::render::render_resource::binding_types::{
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId,
     CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d, FilterMode, FragmentState,
-    Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
-    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureDescriptor,
-    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureViewId,
+    PipelineCache, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
+    ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines,
+    TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
+    TextureViewId,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::texture::{CachedTexture, TextureCache};
@@ -49,6 +49,7 @@ use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSy
 use super::bsp_loader::LoadedMapAssets;
 use super::fog::GlobalFogState;
 use super::night::NightLighting;
+use super::post_process::draw_fullscreen_post_pass;
 use super::presets::{RenderSettings, VisualPreset};
 use super::sky::SkyPortalCamera;
 use super::visual_lab::{
@@ -885,67 +886,36 @@ fn sun_effects_pass(
     };
 
     let dynamic_offset = &[uniform_index.index()];
-    let encoder = ctx.command_encoder();
 
     // Pass 1: 1×1 solar visibility and cloud-veiled sky brightness (once per frame).
-    {
-        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-            label: Some("etgold_sun_effects_visibility"),
-            color_attachments: &[Some(RenderPassColorAttachment {
-                view: vis_view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: Operations::default(),
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_pipeline(visibility_pipeline);
-        pass.set_bind_group(0, &bind_groups.visibility, dynamic_offset);
-        pass.draw(0..3, 0..1);
-    }
+    draw_fullscreen_post_pass(
+        &mut ctx,
+        "etgold_sun_effects_visibility",
+        vis_view,
+        visibility_pipeline,
+        &bind_groups.visibility,
+        dynamic_offset,
+    );
 
     // Pass 2: half-resolution crepuscular raymarch + log2 depth key.
-    {
-        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-            label: Some("etgold_sun_effects_shafts"),
-            color_attachments: &[Some(RenderPassColorAttachment {
-                view: shafts_view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: Operations::default(),
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_pipeline(shafts_pipeline);
-        pass.set_bind_group(0, &bind_groups.shafts, dynamic_offset);
-        pass.draw(0..3, 0..1);
-    }
+    draw_fullscreen_post_pass(
+        &mut ctx,
+        "etgold_sun_effects_shafts",
+        shafts_view,
+        shafts_pipeline,
+        &bind_groups.shafts,
+        dynamic_offset,
+    );
 
     // Pass 3: full-resolution bilateral shaft upsample + veiling glare + lens ghosts.
-    {
-        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-            label: Some("etgold_sun_effects_composite"),
-            color_attachments: &[Some(RenderPassColorAttachment {
-                view: post.destination,
-                depth_slice: None,
-                resolve_target: None,
-                ops: Operations::default(),
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_pipeline(composite_pipeline);
-        pass.set_bind_group(0, &bind_groups.composite, dynamic_offset);
-        pass.draw(0..3, 0..1);
-    }
+    draw_fullscreen_post_pass(
+        &mut ctx,
+        "etgold_sun_effects_composite",
+        post.destination,
+        composite_pipeline,
+        &bind_groups.composite,
+        dynamic_offset,
+    );
 }
 
 #[cfg(test)]

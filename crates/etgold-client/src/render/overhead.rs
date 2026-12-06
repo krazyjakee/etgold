@@ -49,7 +49,6 @@ const EF_TALK: i32 = EntityFlags::TALK.bits() as i32;
 /// `EF_CONNECTION`: connection trouble sprite.
 const EF_CONNECTION: i32 = 0x0000_0400;
 
-/// `cgs.media.medicIcon`.
 const VOICE_MEDIC_SHADER: &str = "sprites/voiceMedic";
 /// `RT_SPRITE` radius used by `CG_PlayerFloatSprite`.
 const FLOAT_SPRITE_RADIUS: f32 = 6.66;
@@ -63,11 +62,8 @@ const HEAD_HEIGHT: f32 = 40.0;
 /// The viewing (local / predicted) player.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SpriteViewer {
-    /// `ps.persistant[PERS_TEAM]`.
     pub team: Team,
-    /// `ps.stats[STAT_PLAYER_CLASS]`.
     pub class: Option<PlayerClass>,
-    /// `ps.stats[STAT_HEALTH]`.
     pub health: i32,
 }
 
@@ -253,15 +249,10 @@ fn player_max_health(team_medics: usize, battle_sense_level: u8, is_medic: bool)
 /// Dynamic icon cvars (`cg_dynamicIcons*`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct DynamicIconCvars {
-    /// `cg_dynamicIcons`.
     pub enabled: bool,
-    /// `cg_dynamicIconsDistance`.
     pub distance: i32,
-    /// `cg_dynamicIconsSize`.
     pub size: i32,
-    /// `cg_dynamicIconsMinScale`.
     pub min_scale: f32,
-    /// `cg_dynamicIconsMaxScale`.
     pub max_scale: f32,
 }
 

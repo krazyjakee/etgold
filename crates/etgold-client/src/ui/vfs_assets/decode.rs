@@ -6,11 +6,7 @@ use super::*;
 pub use crate::render::bsp_loader::decode_rgba;
 use crate::render::image_quality::{linear_to_srgb_u8_exact, srgb_u8_to_linear};
 
-#[inline]
-pub(super) fn smoothstep_f32(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
+pub(super) use crate::render::coords::smoothstep as smoothstep_f32;
 
 /// `PREMUL_SRGB[a * 256 + c]`: channel `c` premultiplied by alpha `a` in linear space and
 /// re-encoded to sRGB. Built once with the same formula the per-pixel path used, so the output

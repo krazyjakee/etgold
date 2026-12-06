@@ -28,10 +28,7 @@ pub fn additive_to_alpha(mut rgba: Vec<u8>) -> Vec<u8> {
     }
     rgba
 }
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
+use crate::render::coords::smoothstep;
 
 fn splat_hash(mut x: u32) -> f32 {
     x ^= x >> 16;

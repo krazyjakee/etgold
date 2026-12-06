@@ -47,23 +47,16 @@ use scope_material::{
 };
 
 const TEAM_AXIS: i32 = 1;
-/// `CURSORHINT_SCALE`.
 const CURSORHINT_SCALE: f32 = 10.0;
-/// `CH_DIST` (`bg_public.h`): max local cursor-hint fallback trace distance.
+/// Max local cursor-hint fallback trace distance (`bg_public.h` `CH_DIST`).
 const CH_DIST: f32 = 100.0;
-/// `CH_LADDER_DIST` (`bg_public.h`).
 const CH_LADDER_DIST: f32 = 100.0;
-/// `CH_WATER_DIST` (`bg_public.h`).
 const CH_WATER_DIST: f32 = 100.0;
-/// `CH_KNIFE_DIST` (`bg_public.h`).
 const CH_KNIFE_DIST: f32 = 48.0;
 /// `CG_CheckForCursorHints` knife-hint fade lifetime in ms.
 const CH_KNIFE_FADE_MS: i32 = 100;
-/// `STATE_INVISIBLE` (`entState_t`).
 const STATE_INVISIBLE: i32 = 1;
-/// `STATE_UNDERCONSTRUCTION` (`entState_t`).
 const STATE_UNDERCONSTRUCTION: i32 = 2;
-/// `PMF_LADDER`.
 const PMF_LADDER: i32 = PmFlags::LADDER.bits() as i32;
 
 /// Linear RGBA interpolation (`BAR_LERP_COLOR`).

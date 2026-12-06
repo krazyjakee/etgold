@@ -242,14 +242,6 @@ pub fn update_night_lighting_system(
     }
 }
 
-/// Pushes the night corona HDR boost into the flare materials' global gain.
-pub fn sync_night_corona_gain_system(night: Res<NightLighting>) {
-    if !night.is_changed() {
-        return;
-    }
-    super::flares::set_corona_night_multiplier(1.0 + night.effective_amount() * NIGHT_CORONA_BOOST);
-}
-
 /// Persistent state of [`night_lamp_budget_system`].
 #[derive(Default)]
 pub struct NightLampBudgetState {

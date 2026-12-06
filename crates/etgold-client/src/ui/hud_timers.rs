@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 use std::fmt::Write as _;
 
 use bevy::prelude::*;
-use etgold_cvar::{CvarFlags, EtColor, parse_color_spans};
+use etgold_cvar::CvarFlags;
 
 use crate::cmd::{CommandRegistry, LocalCommandEvent};
 use crate::input::ConsoleCommandEvent;
@@ -461,54 +461,6 @@ fn spawn_timer_readouts_system(mut commands: Commands, root: Query<Entity, With<
     });
 }
 
-fn try_update_quake_lines_in_place(
-    root: Entity,
-    text: &str,
-    children_q: &Query<&Children>,
-    spans_q: &mut Query<(&mut TextSpan, &mut TextColor)>,
-) -> bool {
-    if text.is_empty() {
-        return false;
-    }
-    let Ok(line_children) = children_q.get(root) else {
-        return false;
-    };
-    let line_entities: &[Entity] = line_children;
-    if text.split('\n').count() != line_entities.len() {
-        return false;
-    }
-    // Single pass: each line's colour spans are parsed once. On a structure mismatch the caller
-    // respawns every line, so spans already updated here are simply replaced.
-    for (line, &line_ent) in text.split('\n').zip(line_entities) {
-        let Ok(span_children) = children_q.get(line_ent) else {
-            return false;
-        };
-        let span_entities: &[Entity] = span_children;
-        let parsed = parse_color_spans(line);
-        if span_entities.len() != parsed.len()
-            || !span_entities.iter().all(|e| spans_q.contains(*e))
-        {
-            return false;
-        }
-        for (&span_ent, span) in span_entities.iter().zip(parsed) {
-            if let Ok((mut text_span, mut text_color)) = spans_q.get_mut(span_ent) {
-                if text_span.0 != span.text {
-                    text_span.0 = span.text;
-                }
-                let color = if span.color == EtColor::WHITE {
-                    theme::TEXT_PARCHMENT
-                } else {
-                    theme::et_color_to_bevy(span.color)
-                };
-                if text_color.0 != color {
-                    text_color.0 = color;
-                }
-            }
-        }
-    }
-    true
-}
-
 /// `cg_drawFPS` readout refresh period (~5 Hz): the averaged value is re-shaped at most this
 /// often instead of every frame.
 const FPS_REFRESH_MS: f64 = 200.0;
@@ -737,7 +689,14 @@ fn update_timer_readouts_system(
                 if children_q.get(entity).is_ok() {
                     commands.entity(entity).despawn_related::<Children>();
                 }
-            } else if !try_update_quake_lines_in_place(entity, text, &children_q, &mut spans_q) {
+            } else if !theme::try_update_quake_lines_in_place(
+                entity,
+                text,
+                1.0,
+                &children_q,
+                None,
+                &mut spans_q,
+            ) {
                 commands.entity(entity).despawn_related::<Children>();
                 let px = et_textscale_to_virtual_px(readout.textscale());
                 commands.entity(entity).with_children(|p| {

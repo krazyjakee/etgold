@@ -34,17 +34,6 @@ const fn water_tessellation_target_edge(tier: u8) -> Option<f32> {
     }
 }
 
-/// Smooth Hermite interpolation in `[0.0, 1.0]`.
-#[inline]
-#[must_use]
-pub(super) fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    if (edge1 - edge0).abs() <= 1e-6 {
-        return if x >= edge1 { 1.0 } else { 0.0 };
-    }
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
 /// Returns `true` if the triangle `(p0, p1, p2)` with vertex normals `(n0, n1, n2)` in Bevy Y-up
 /// space is horizontal (`|normal.y| > WATER_HORIZONTAL_NORMAL_Y_MIN`).
 #[inline]

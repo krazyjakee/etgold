@@ -3,6 +3,7 @@
 use bevy::prelude::*;
 use bevy_egui::egui;
 use etgold_cgame::{Team as CgTeam, TerritoryRegionView};
+use etgold_net::{TERRITORY_FORWARD_SPAWN_ID_BASE, TERRITORY_RALLY_SPAWN_ID_BASE};
 
 use crate::audio::{UiAudioCue, queue_egui_ui_audio};
 use crate::ui::command_map::{
@@ -17,13 +18,8 @@ use super::panels::spawn_chip_button;
 use super::selection::{grid_col_label, grid_row_label, map_norm_to_screen, team_egui_color};
 use super::{GRID_COL_LABELS, GRID_ROW_LABELS, LiveMap, SpawnFeedback};
 
-/// Spawn ID offset reserved for engineer-constructed forward spawns (`65..=128`, fits in `u8`).
-pub(super) const TERRITORY_FORWARD_SPAWN_ID_BASE: u32 = 65;
-/// Spawn ID offset reserved for squad rally points (`129..=192`, fits in `u8`).
-pub(super) const TERRITORY_RALLY_SPAWN_ID_BASE: u32 = 129;
-
 /// Formats the server `setspawnpt` command for a territory spawn ID (`0` = auto, `1..=64` =
-/// region id/index, `65..=128` = `forward`, `129..=192` = `rally`) (#167).
+/// region id/index, `65..=128` = `forward`, `129..=192` = `rally`).
 #[must_use]
 pub(super) fn format_territory_setspawnpt_command(
     regions: &[TerritoryRegionView],
@@ -32,10 +28,10 @@ pub(super) fn format_territory_setspawnpt_command(
     if spawn_id == 0 {
         return "setspawnpt 0".to_owned();
     }
-    if spawn_id >= TERRITORY_RALLY_SPAWN_ID_BASE {
+    if spawn_id >= u32::from(TERRITORY_RALLY_SPAWN_ID_BASE) {
         return "setspawnpt rally".to_owned();
     }
-    if spawn_id >= TERRITORY_FORWARD_SPAWN_ID_BASE {
+    if spawn_id >= u32::from(TERRITORY_FORWARD_SPAWN_ID_BASE) {
         return "setspawnpt forward".to_owned();
     }
     let idx = (spawn_id - 1) as usize;
@@ -148,7 +144,8 @@ pub(super) fn collect_territory_spawn_chips(
         });
 
         if region.has_forward_spawn {
-            let fwd_id = (TERRITORY_FORWARD_SPAWN_ID_BASE + region.index as u32).min(128);
+            let fwd_id =
+                (u32::from(TERRITORY_FORWARD_SPAWN_ID_BASE) + region.index as u32).min(128);
             chips.push(TerritorySpawnChip {
                 spawn_id: fwd_id,
                 region_index: region.index,
@@ -164,7 +161,8 @@ pub(super) fn collect_territory_spawn_chips(
         }
 
         if region.has_rally_point {
-            let rally_id = (TERRITORY_RALLY_SPAWN_ID_BASE + region.index as u32).min(192);
+            let rally_id =
+                (u32::from(TERRITORY_RALLY_SPAWN_ID_BASE) + region.index as u32).min(192);
             chips.push(TerritorySpawnChip {
                 spawn_id: rally_id,
                 region_index: region.index,

@@ -583,21 +583,12 @@ destruction = "effects/sdkfz_boom.etgfx"
     let intact = resolve_vehicle_render_paths(&def, 1, false);
     assert_eq!(intact.legacy_stock_type, None);
     assert_eq!(intact.custom_md3_hull, None);
-    assert_eq!(
-        intact.glb_lod0.as_deref(),
-        Some("models/vehicles/sdkfz_222_lod0.glb")
-    );
-    assert_eq!(
-        intact.glb_lod1.as_deref(),
-        Some("models/vehicles/sdkfz_222_lod1.glb")
-    );
+    assert_eq!(intact.glb_lod0, Some("models/vehicles/sdkfz_222_lod0.glb"));
+    assert_eq!(intact.glb_lod1, Some("models/vehicles/sdkfz_222_lod1.glb"));
     assert!(intact.distinct_damaged_model);
 
     let wreck = resolve_vehicle_render_paths(&def, 1, true);
-    assert_eq!(
-        wreck.glb_lod0.as_deref(),
-        Some("models/vehicles/sdkfz_222_wreck.glb")
-    );
+    assert_eq!(wreck.glb_lod0, Some("models/vehicles/sdkfz_222_wreck.glb"));
     assert_eq!(wreck.glb_lod1, None);
     assert_eq!(
         vehicle_glb_path_for_def(&def, VehicleGlbLod::Lod1, false),
@@ -685,12 +676,12 @@ fn stock_team_vehicles_resolve_distinct_allied_and_axis_models() {
     let tank = reg.get(VehicleDefId::TANK).expect("tank def");
     let axis_tank_paths = resolve_vehicle_render_paths(tank, 1, false);
     assert_eq!(
-        axis_tank_paths.stock_rig_hull.as_deref(),
+        axis_tank_paths.stock_rig_hull,
         Some("models/mapobjects/tanks_sd/churchhill_oasis.md3")
     );
     let wreck = resolve_vehicle_render_paths(tank, 1, true);
     assert_eq!(
-        wreck.stock_rig_hull.as_deref(),
+        wreck.stock_rig_hull,
         Some("models/mapobjects/tanks_sd/churchhill_broken_oasis.md3")
     );
 
@@ -698,7 +689,7 @@ fn stock_team_vehicles_resolve_distinct_allied_and_axis_models() {
     let allied_tank = resolve_vehicle_render_paths(def("allied_tank"), 2, false);
     assert_eq!(allied_tank.legacy_stock_type, Some(VehicleType::Tank));
     assert_eq!(
-        allied_tank.stock_rig_hull.as_deref(),
+        allied_tank.stock_rig_hull,
         Some("models/mapobjects/tanks_sd/churchhill.md3")
     );
 
@@ -706,16 +697,16 @@ fn stock_team_vehicles_resolve_distinct_allied_and_axis_models() {
     let axis_tank = resolve_vehicle_render_paths(def("axis_tank"), 1, false);
     assert_eq!(axis_tank.legacy_stock_type, None);
     assert_eq!(
-        axis_tank.custom_md3_hull.as_deref(),
+        axis_tank.custom_md3_hull,
         Some("models/mapobjects/tanks_sd/jagdpanther_africa_body.md3")
     );
     assert_eq!(
-        axis_tank.custom_md3_turret.as_deref(),
+        axis_tank.custom_md3_turret,
         Some("models/mapobjects/tanks_sd/jagdpanther_africa_turret.md3")
     );
     let jagd_wreck = resolve_vehicle_render_paths(def("axis_tank"), 1, true);
     assert_eq!(
-        jagd_wreck.custom_md3_hull.as_deref(),
+        jagd_wreck.custom_md3_hull,
         Some("models/mapobjects/tanks_sd/jagdpanther_damaged_body.md3")
     );
 
@@ -726,11 +717,11 @@ fn stock_team_vehicles_resolve_distinct_allied_and_axis_models() {
         assert_eq!(paths.legacy_stock_type, Some(VehicleType::TransportTruck));
     }
     assert_eq!(
-        allied_truck.stock_rig_hull.as_deref(),
+        allied_truck.stock_rig_hull,
         Some("models/mapobjects/blitz_sd/blitzbody2.md3")
     );
     assert_eq!(
-        axis_truck.stock_rig_hull.as_deref(),
+        axis_truck.stock_rig_hull,
         Some("models/mapobjects/blitz_sd/blitzbody.md3")
     );
 }
