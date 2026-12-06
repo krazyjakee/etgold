@@ -49,8 +49,9 @@ pub use browser::{
 };
 pub use client::{
     ClientEvent, ConnectionState, DEFAULT_ACTIVE_TIMEOUT, DEFAULT_RETRANSMIT_INTERVAL,
-    DEFAULT_TIMEOUT, INTERRUPTED_PROBE_INTERVAL, INTERRUPTED_SILENCE_THRESHOLD, NetClient,
-    NetClientConfig, SnapshotStats, TIMEOUT_MESSAGE,
+    DEFAULT_TIMEOUT, INTERRUPTED_CMD_LAG_MS, INTERRUPTED_PROBE_INTERVAL,
+    INTERRUPTED_SILENCE_THRESHOLD, InterruptionDiagnostics, NetClient, NetClientConfig,
+    SnapshotStats, TIMEOUT_MESSAGE,
 };
 pub use clock::{
     ClockError, ClockFrame, MASK_CGAMEFLAGS_SERVERTIMEDELTA,

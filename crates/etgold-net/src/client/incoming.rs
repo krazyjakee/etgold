@@ -66,22 +66,25 @@ impl NetClient {
             |rel_ack| reliable_cmds[(rel_ack as usize) & (MAX_RELIABLE_COMMANDS - 1)].as_str(),
         )?;
 
-        // Only an accepted, in-order, decodable packet proves the server is alive: runts,
-        // duplicates and incomplete fragments must not extend `cl_timeout` or the OOB
-        // `disconnect` anti-spoof window.
-        self.last_packet_recv = Instant::now();
-        self.server_message_sequence = sequence;
-
+        let mut next_server_command_sequence = self.server_command_sequence;
         let parsed = {
             let mut reader = MsgReader::new(&self.rx_payload_buf);
             parse_server_message_shared(
                 &mut reader,
                 sequence,
-                &mut self.server_command_sequence,
+                &mut next_server_command_sequence,
                 &mut self.snapshot_history,
                 self.config.profile,
             )?
         };
+
+        // Only an accepted, in-order, fully parsed packet proves the server is alive and advances
+        // sequence / command-ack state: runts, duplicates, incomplete fragments, and malformed
+        // payloads must neither extend `cl_timeout` nor desync `server_command_sequence` from
+        // `server_commands[]`.
+        self.last_packet_recv = Instant::now();
+        self.server_message_sequence = sequence;
+        self.server_command_sequence = next_server_command_sequence;
 
         // A server can never acknowledge more than we sent; clamping also keeps the
         // retransmit range in `build_client_packet_in_scratch` bounded.

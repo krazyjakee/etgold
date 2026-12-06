@@ -5,9 +5,10 @@ use etgold_physics::bg_classes;
 use etgold_physics::weapon::{ANIM_TOGGLEBIT, WEAP_RAISE};
 use etgold_physics::{
     Buttons, CONTENTS_BODY, CollisionWorld, CollisionWorldPmoveAdapter, ENTITYNUM_NONE,
-    EntityFlags, MASK_PLAYERSOLID, PmFlags, PmType, PmoveInput, STAND_MAXS, STAND_MINS,
-    STAT_HEALTH, SeatRole, VehicleMoveInput, WButtons, WeaponState, normalize_deg_360, owns_weapon,
-    pmove, shortest_deg_delta, vehicle_seat_world_transform_with_spec, vmove_with_spec,
+    EntityFlags, MASK_PLAYERSOLID, PmFlags, PmType, PmoveInput, PmovePlayerState, STAND_MAXS,
+    STAND_MINS, STAT_HEALTH, SeatRole, VehicleMoveInput, WButtons, WeaponState, normalize_deg_360,
+    owns_weapon, pmove, shortest_deg_delta, vehicle_seat_world_transform_with_spec,
+    vmove_with_spec,
 };
 use glam::Vec3;
 
@@ -15,6 +16,7 @@ use super::{NativeVehicleGameHost, anim};
 use crate::error::ServerError;
 use crate::game_abi::GameEngineBridge;
 use crate::interest::EntityTeam;
+use crate::timing::MAX_SINGLE_CMD_MSEC;
 use crate::vehicles::combat::{DamageCause, FiredShot, HullPose, MOD_SWITCHTEAM};
 use crate::vehicles::ordnance::PW_INVULNERABLE;
 use crate::vehicles::player::{
@@ -32,6 +34,15 @@ use super::world_effects::is_fall_damage_event;
 const DEAD_BODYHEIGHT_BBOX: f32 = 0.0;
 /// `statIndex_t::STAT_DEAD_YAW`.
 const STAT_DEAD_YAW: usize = 2;
+
+/// Bounds a single command's simulated `pmove` step to [`MAX_SINGLE_CMD_MSEC`] (`200 ms`, matching
+/// `g_active.c:ClientThink_real`) by fast-forwarding `ps.command_time` past dead stall silence so
+/// a hitched client neither warps nor lags behind `cmd.server_time`.
+fn clamp_pmove_stall_gap(pm_ps: &mut PmovePlayerState, cmd_server_time: i32) {
+    if cmd_server_time.wrapping_sub(pm_ps.command_time) > MAX_SINGLE_CMD_MSEC {
+        pm_ps.command_time = cmd_server_time.wrapping_sub(MAX_SINGLE_CMD_MSEC);
+    }
+}
 
 impl NativeVehicleGameHost {
     pub(super) fn pick_spawn_for(&self, client_num: i32, team: EntityTeam) -> (Vec3, f32) {
@@ -512,6 +523,7 @@ impl NativeVehicleGameHost {
                 weapon: 0,
             };
             p.pm_ps.pm_type = PmType::Noclip;
+            clamp_pmove_stall_gap(&mut p.pm_ps, cmd.server_time);
             let world_adapter =
                 CollisionWorldPmoveAdapter::new(engine.collision_world(), ENTITYNUM_NONE);
             pmove(&mut p.pm_ps, &input, &world_adapter, &self.pmove_config);
@@ -556,6 +568,7 @@ impl NativeVehicleGameHost {
                     weapon: sanitize_weapon(i32::from(cmd.weapon)),
                 };
                 let old_event_sequence = p.pm_ps.event_sequence;
+                clamp_pmove_stall_gap(&mut p.pm_ps, cmd.server_time);
                 let world_adapter =
                     CollisionWorldPmoveAdapter::new(engine.collision_world(), ENTITYNUM_NONE);
                 pmove(&mut p.pm_ps, &input, &world_adapter, &self.pmove_config);
@@ -903,6 +916,7 @@ impl NativeVehicleGameHost {
             let solid_world = PlayerSolidPmoveWorld::new(&world_adapter, &solid_bodies);
             let mut config = self.objective_host.team_pm(&self.pmove_config, player.team);
             config.skills = player.stats.skill_levels;
+            clamp_pmove_stall_gap(&mut player.pm_ps, cmd.server_time);
             pmove(&mut player.pm_ps, &input, &solid_world, &config);
             player.wire_ps.command_time = player.pm_ps.command_time;
             player.wire_ps.origin = player.pm_ps.origin;

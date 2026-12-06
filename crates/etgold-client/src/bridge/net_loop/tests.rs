@@ -833,9 +833,10 @@ fn interrupted_frame_freezes_player_and_sends_neutral_probe() {
     poll_until(&mut net, |n| n.state() == ConnectionState::Active);
     drain(&server);
 
-    // Start the server clock at realtime 0 -> server_time 1000 and fill `CMD_BACKUP` with
-    // unacknowledged commands so `connection_interrupted` trips.
+    // Start the server clock at realtime 0 -> server_time 1000 and simulate >1 s of server
+    // silence so the unresponsive-server freeze path engages.
     net.set_cgame_time(0, 8, 1.0).unwrap();
+    net.simulate_server_silence(Duration::from_secs(2));
     for i in 0..CMD_BACKUP as i32 {
         net.push_usercmd(UserCmd {
             server_time: 1008 + i * 8,

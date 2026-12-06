@@ -572,6 +572,32 @@ fn connection_interrupted_when_no_usercmd_in_backup_was_acknowledged() {
 }
 
 #[test]
+fn connection_interrupted_does_not_false_trigger_at_high_tick_rate_with_normal_lag() {
+    let server = SocketAddr::from(([127, 0, 0, 1], 27960));
+    let mut client = connected_client(server, ConnectionState::Active);
+    client.snapshot_history.record(Snapshot {
+        message_num: 1,
+        server_time: 1050,
+        player_state: PlayerState {
+            command_time: 1000,
+            ..PlayerState::default()
+        },
+        valid: true,
+        ..Snapshot::default()
+    });
+    // `com_maxfps 0` / high FPS: 64 commands spaced 2 ms apart only span 128 ms (< normal RTT +
+    // sv_fps lag), so rolling over `CMD_BACKUP` with only 160 ms total lag must not false-trigger.
+    for i in 0..CMD_BACKUP as i32 {
+        client.push_usercmd(UserCmd {
+            server_time: 1034 + i * 2,
+            ..UserCmd::default()
+        });
+    }
+    assert!(!client.connection_interrupted(1160));
+    assert!(client.connection_interrupted(1500));
+}
+
+#[test]
 fn qport_is_randomised() {
     let ports: Vec<u16> = (0..4).map(|_| NetClientConfig::default().qport).collect();
     assert!(ports.windows(2).any(|w| w[0] != w[1]), "{ports:?}");
