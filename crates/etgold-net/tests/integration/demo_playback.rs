@@ -788,7 +788,11 @@ fn mid_demo_gamestate_transitions_between_classic_and_native() {
     let native = ProtocolProfile::EtGoldNative;
     let seg_snaps = 250;
 
-    let gs0 = gamestate();
+    let mut gs0 = gamestate();
+    gs0.configstrings.insert(
+        0,
+        r"\mapname\oasis\sv_hostname\Gold\version\ET Legacy v2.83.2 linux-x86_64".to_owned(),
+    );
     let gs1 = native_gamestate("ironvalley");
     // Segment 2 reverts to Classic with `etgold_profile` omitted from `CS_SYSTEMINFO`.
     let gs2 = second_map();
