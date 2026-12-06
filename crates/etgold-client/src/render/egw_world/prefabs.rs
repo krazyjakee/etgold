@@ -378,7 +378,7 @@ pub fn glb_scene_parts(
     let mats: Vec<Handle<StandardMaterial>> = scene
         .materials
         .iter()
-        .map(|m| materials.add(glb_standard_material(m)))
+        .map(|m| materials.add(build_glb_standard_material(m, |_, _| None).0))
         .collect();
     let default_mat = materials.add(StandardMaterial::default());
     scene
@@ -422,24 +422,5 @@ pub fn read_glb_scene(vfs: &etgold_vfs::Vfs, path: &str) -> Option<etgold_models
             tracing::warn!(%path, %err, "failed to parse glb");
             None
         }
-    }
-}
-
-/// Untextured PBR material from a glTF material's factors.
-#[must_use]
-pub fn glb_standard_material(m: &etgold_models::GlbMaterial) -> StandardMaterial {
-    let c = m.base_color_factor;
-    StandardMaterial {
-        base_color: Color::srgba(c[0], c[1], c[2], c[3]),
-        metallic: m.metallic_factor,
-        perceptual_roughness: m.roughness_factor,
-        reflectance: crate::render::models::glb_dielectric_reflectance(
-            m.metallic_factor,
-            m.roughness_factor,
-            false,
-        ),
-        double_sided: m.double_sided,
-        cull_mode: (!m.double_sided).then_some(bevy::render::render_resource::Face::Back),
-        ..default()
     }
 }

@@ -3,7 +3,7 @@
 use super::*;
 
 /// Fallback MOTD line displayed before a master MOTD reply arrives.
-pub(super) const DEFAULT_MOTD: &str = "Coming soon";
+pub(super) const DEFAULT_MOTD: &str = "No message of the day.";
 
 /// One installed mod folder (`FS_GetModList`).
 #[derive(Debug, Clone, PartialEq, Eq)]

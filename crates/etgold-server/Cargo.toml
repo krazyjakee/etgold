@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme.workspace = true
 description = "Bevy-free Protocol 84 / ETGold dedicated server engine and etgold-ded binary"
 
 [[bin]]

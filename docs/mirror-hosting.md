@@ -34,8 +34,8 @@ index, and its `Com_BlockChecksum` matches the value the game server lists in
 `sv_referencedPaks`. Compressed mirror objects (section 2) are unpacked first, and both checks
 run on the unpacked `.pk3`. A malicious or broken mirror can only waste bandwidth. It cannot get a pak
 loaded that the server did not ask for. Files are saved exactly as with server downloads
-(`<fs_homepath>/<mod>/<name>.pk3`, or `<name>.<checksum>.pk3` when a different file with that
-name already exists), so `sv_pure 1` servers work unchanged.
+(`<fs_homepath>/<mod>/dlcache/<name>.pk3`, or `<fs_homepath>/<mod>/dlcache/<name>.<checksum>.pk3`
+when a different file with that name already exists), so `sv_pure 1` servers work unchanged.
 
 Mirror URLs must be `http://` or `https://` without user names, queries or fragments. Like
 server FastDL, mirrors on loopback, private, or link-local addresses are only reachable while
@@ -414,7 +414,8 @@ missing from every index goes straight to the server's UDP download without a si
 
 Test from the client:
 
-1. Delete one custom pak from `<fs_homepath>/<mod>/` that your mirror hosts.
+1. Delete one custom pak that your mirror hosts from both `<fs_homepath>/<mod>/dlcache/` and
+   `<fs_homepath>/<mod>/` (if present in either).
 2. In the ETGold console run:
 
    ```text

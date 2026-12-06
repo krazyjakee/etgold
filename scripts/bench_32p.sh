@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # 32-Player Combat Performance Benchmark (#133):
 # Replays a busy 12-32 player Omni-Bot `.dm_84` demo (or falls back to a live local `etlded`
-# Omni-Bot match) through `etgold-client --benchmark-frames <N> --preset enhanced|classic`
+# Omni-Bot match) through `etgold-client --benchmark-frames <N> --preset etgold|classic`
 # using an isolated temporary `fs_homepath`, logging p50, p95, p99, mean, and min FPS against
-# v1.0 product targets (>= 144 FPS Enhanced, >= 250 FPS Classic).
+# v1.0 product targets (>= 144 FPS ETGold, >= 250 FPS Classic).
 #
 # MANUAL / GPU-REQUIRED: needs a display (X11 / Wayland) and Vulkan/OpenGL GPU.
 # Usage: scripts/bench_32p.sh [DEMO.dm_84] [OUT_DIR]
@@ -112,10 +112,10 @@ json_field() {
 
 BELOW_TARGET=0
 
-for preset in enhanced classic; do
+for preset in etgold classic; do
   out_json="$OUT/bench_${preset}.json"
   log_file="$OUT/bench_${preset}.log"
-  target=$([[ "$preset" == "enhanced" ]] && echo "$TARGET_ENHANCED_FPS" || echo "$TARGET_CLASSIC_FPS")
+  target=$([[ "$preset" == "etgold" ]] && echo "$TARGET_ENHANCED_FPS" || echo "$TARGET_CLASSIC_FPS")
 
   echo "==> Running preset=$preset ($FRAMES frames @ ${WIDTH}x${HEIGHT})..."
   timeout --signal=TERM --kill-after=10 180 \

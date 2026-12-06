@@ -536,7 +536,31 @@ pub(super) fn render_hd_textures_step(
     ui.add_space(10.0);
     let can_continue = !pack.is_busy()
         || (pack.is_cancelling() && wizard.skip_hd_textures && status != PackStatus::Enabled);
-    if can_continue && et_primary_button(ui, "NEXT", egui::vec2(120.0, 28.0)).clicked() {
+    let mut go_back = false;
+    let mut go_next = false;
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled_ui(!pack.is_busy(), |ui| {
+                et_cancel_button(ui, "BACK", egui::vec2(100.0, 28.0))
+            })
+            .inner
+            .clicked()
+        {
+            go_back = true;
+        }
+        if can_continue {
+            ui.add_space(10.0);
+            if et_primary_button(ui, "NEXT", egui::vec2(120.0, 28.0)).clicked() {
+                go_next = true;
+            }
+        }
+    });
+    if go_back {
+        wizard.hd_textures_pending = None;
+        wizard.step = OnboardingStep::Welcome;
+        return;
+    }
+    if go_next {
         if !can_install_or_toggle {
             wizard.hd_textures_pending = None;
             wizard.step = OnboardingStep::ProfileSetup;

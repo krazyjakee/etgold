@@ -44,10 +44,10 @@ cargo run -p etgold-modkit -- build --loose /tmp/etgold_dev/etmain ./my_first_ma
 cargo run -p etgold-modkit -- build --loose /tmp/etgold_dev/etmain --watch ./my_first_map
 ```
 
-Test locally in `etgold-client` using an isolated `fs_homepath` (never touch your production install):
+Test locally in `etgold-client` using an isolated `fs_homepath` (never touch your production install); pass `--et-dir <path>` to point at a base W:ET installation containing `etmain/pak0.pk3` if it is not auto-detected:
 
 ```sh
-cargo run -p etgold-client -- +set fs_homepath /tmp/etgold_dev --map my_first_map
+cargo run -p etgold-client -- --et-dir /path/to/et +set fs_homepath /tmp/etgold_dev --map my_first_map
 ```
 
 ---
@@ -649,8 +649,8 @@ The ETGold client draws inactive regions hatched and labelled "(inactive)" on th
 leaves them out of links, deploy targets, spawn chips, the next-objective hint and the sector counts
 on the HUD, scoreboard and debriefing.
 
-Iron Valley sets `min_players "20"` on `radar_hill` and `rail_depot` and on their links, so small
-servers fight over the 7-region core.
+For example, a 9-region map can set `min_players "20"` on two outer flank sectors and their links
+so small servers fight over the 7-region core before opening the full lattice.
 
 ### Iron Valley `light_car`
 

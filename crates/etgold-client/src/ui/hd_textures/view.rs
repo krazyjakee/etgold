@@ -128,7 +128,13 @@ fn render_pbr_options(
                     ui.label("Installed · Disabled");
                 }
                 PackStatus::Enabled => {
-                    ui.colored_label(egui_colors::ACCENT_COMPATIBLE, "Installed · Enabled");
+                    // PBR sidecar `.pk3` packs stay strictly outside `Vfs` (`sv_pure 1` safe) and
+                    // are discovered on map load by `CosmeticSidecarPacks`, so no VFS mount check
+                    // or restart is required.
+                    ui.colored_label(
+                        egui_colors::ACCENT_COMPATIBLE,
+                        "Installed · Enabled · Active on map load",
+                    );
                 }
             }
         }

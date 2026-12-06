@@ -21,8 +21,8 @@ use crate::input::{
     bind_press_commands,
 };
 use crate::ui::theme::{
-    egui_colors, et_button, et_cancel_button, et_ingame_frame, et_primary_button, et_subwindow,
-    et_tab_button, et_titlebar,
+    egui_colors, et_button, et_cancel_button, et_close_x_button, et_ingame_frame, et_primary_button,
+    et_subwindow, et_tab_button, et_titlebar,
 };
 use crate::ui::{CvarStore, UiOverlays};
 
@@ -511,7 +511,7 @@ pub fn demo_browser_system(
         .max_size(egui::vec2(win_w, win_h))
         .show(ctx, |ui| {
             et_titlebar(ui, "REPLAYS / DEMOS", |ui| {
-                if et_cancel_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
+                if et_close_x_button(ui).clicked() {
                     open = false;
                 }
             });

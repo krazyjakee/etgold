@@ -78,14 +78,17 @@
     <section id="overview">
       <h2>1. Overview &amp; Supported Servers</h2>
       <p>
-        <strong>ETGold</strong> is a standalone Wolfenstein: Enemy Territory desktop client built in Rust and Bevy.
+        <strong>ETGold</strong> is a standalone Wolfenstein: Enemy Territory desktop client (and
+        <code>etgold-ded</code> dedicated server) built in Rust and Bevy.
         It connects over standard UDP <strong>Protocol 84</strong> with exact <code>bg_pmove</code> movement physics,
-        <code>sv_pure 1</code> checksum validation, HTTP / mirror / UDP custom map autodownloads, spatial 3D audio,
-        and <code>.dm_84</code> demo recording and playback.
+        <code>sv_pure 1</code> checksum validation, QUIC / HTTP / mirror / UDP custom map autodownloads, spatial 3D audio,
+        and <code>.dm_84</code> demo recording and playback, plus 128-player <strong>ETGold Native</strong> servers
+        (<code>.egw</code> worlds such as Iron Valley, drivable vehicles, and territory control).
       </p>
       <div class="notice warn">
         <strong>Supported vs. Unsupported Servers:</strong>
-        ETGold supports vanilla <code>etmain</code> and ET:Legacy (<code>legacy</code>) servers.
+        ETGold supports vanilla <code>etmain</code>, ET:Legacy (<code>legacy</code>), and 128-player
+        ETGold Native servers (hosted with <code>etgold-ded</code>).
         Closed-source native binary mods (<code>etpro</code>, <code>jaymod</code>, <code>silent</code>, <code>nitmod</code>)
         and PunkBuster are <strong>not supported</strong>.
       </div>
@@ -93,22 +96,31 @@
 
     <section id="setup">
       <h2>2. First-Run Setup &amp; Game Assets</h2>
-      <p>On first launch, the in-app setup configures your base game data and player profile:</p>
+      <p>On first launch, the 5-step onboarding wizard configures your base game data and player profile:</p>
       <ol>
         <li>
-          <strong>Use an existing installation:</strong> ETGold automatically detects existing Wolfenstein: Enemy Territory
+          <strong>Welcome:</strong> ETGold automatically detects existing Wolfenstein: Enemy Territory
           and ET:Legacy installations (including Steam, GOG, and Flatpak). Click <strong>Use Detected Installation</strong>
-          to reuse your existing <code>etmain</code> archives without re-downloading.
+          to reuse your existing <code>etmain</code> archives without re-downloading, or continue to download them.
         </li>
         <li>
-          <strong>Or download the free official base files:</strong> Review and accept the official id Software
-          Limited Use Software License Agreement (EULA) inside the app. ETGold then downloads and SHA-256-verifies
-          <code>pak0.pk3</code>, <code>pak1.pk3</code>, and <code>pak2.pk3</code> before installing them.
+          <strong>License:</strong> Review and accept the official id Software Limited Use Software License Agreement
+          (EULA) inside the app before downloading the free base files.
         </li>
         <li>
-          <strong>Create your player profile:</strong> Enter your player name (Quake color codes such as
-          <code>^1Red ^3Gold</code> are supported), optionally import an existing <code>etkey</code> file to retain
-          your server XP/GUID, and enter the main menu.
+          <strong>Game Assets (Download):</strong> ETGold automatically downloads and SHA-256-verifies
+          <code>pak0.pk3</code>, <code>pak1.pk3</code>, and <code>pak2.pk3</code> before installing them
+          (skipped automatically if you reused a detected installation).
+        </li>
+        <li>
+          <strong>HD Textures (Optional):</strong> Optionally download and enable the free community HD texture pack,
+          or skip and toggle it later under <strong>Options &rarr; SYSTEM &rarr; Graphics</strong>.
+        </li>
+        <li>
+          <strong>Profile &amp; Keys:</strong> Enter your player name (Quake color codes such as
+          <code>^1Red ^3Gold</code> are supported), choose the <strong>Modern</strong> or <strong>Classic</strong>
+          control scheme, optionally import an existing <code>etkey</code> or <code>etconfig.cfg</code> to retain
+          your server XP/GUID and binds, and enter ETGold.
         </li>
       </ol>
     </section>
@@ -130,7 +142,7 @@
           <tr><td>Binoculars / Zoom</td><td><kbd>B</kbd> or <kbd>Mouse 3</kbd> (<kbd>=</kbd> / <kbd>-</kbd> adjust zoom)</td></tr>
           <tr><td>Weapon Banks / Next &amp; Prev</td><td><kbd>1</kbd>&ndash;<kbd>0</kbd> / <kbd>Mouse Wheel</kbd></td></tr>
           <tr><td>Limbo Menu (Team / Class / Spawn)</td><td><kbd>L</kbd></td></tr>
-          <tr><td>Command Map</td><td><kbd>G</kbd> (<kbd>,</kbd> / <kbd>.</kbd> map zoom)</td></tr>
+          <tr><td>Command Map</td><td><kbd>M</kbd> or <kbd>G</kbd> (<kbd>G</kbd> in Classic; <kbd>,</kbd> / <kbd>.</kbd> map zoom)</td></tr>
           <tr><td>Scoreboard / Objectives</td><td><kbd>Tab</kbd> / <kbd>O</kbd></td></tr>
           <tr><td>Weapon Stats / Topshots</td><td><kbd>Left Alt</kbd> / <kbd>Right Ctrl</kbd></td></tr>
           <tr><td>Voice Quick-Chat (<code>vsay</code>)</td><td><kbd>V</kbd></td></tr>
@@ -155,7 +167,7 @@
         <tbody>
           <tr>
             <td><strong>ET Gold</strong> <span class="muted">(Default)</span></td>
-            <td>HDR with hybrid PBR + BSP lightmaps, tighter 3&times;2048px CSM directional shadows (3072u reach; 4 cascades over 10,240u on large ETGold Worlds), SSAO, FXAA, TonyMcMapface tonemapping, bloom, dual-octave reflective water, and full 32-light pool.</td>
+            <td>HDR with hybrid PBR + BSP lightmaps, TonyMcMapface tonemapping, tighter 3&times;2048px CSM directional shadows (3072u reach; 4 cascades over 10,240u on large ETGold Worlds), FXAA, dual-octave reflective water, full particle effects, and an 8 static point-light pool. SSAO and bloom are opt-in toggles under <strong>Options &rarr; SYSTEM &rarr; Graphics</strong> (switching to <strong>Custom</strong>).</td>
           </tr>
           <tr>
             <td><strong>Classic</strong></td>
@@ -170,11 +182,13 @@
 
       <h3>Visual Lab (Opt-In Experimental Enhancements)</h3>
       <p>
-        Open <strong>Options &rarr; SYSTEM &rarr; Visual Lab</strong> to test opt-in rendering features (IBL,
-        directional lightgrid, volumetric fog, parallax occlusion mapping, water depth/waves, SSR, SMAA/TAA,
-        soft particles, mood grading, and more). Visual Lab is off by default (<code>r_expEnabled 0</code>),
-        includes live per-feature status and frame-time delta diagnostics, supports per-map opt-out via
-        <code>r_expDisabledMaps</code>, and is automatically bypassed whenever the <strong>Classic</strong> preset is active.
+        Open <strong>Options &rarr; SYSTEM &rarr; Visual Lab</strong> to test opt-in experimental rendering features
+        (volumetric fog, water depth/waves, SSR, soft particles, mood grading, CRT mode, and more; graduated
+        enhancements such as sky IBL, directional lightgrid, foliage sway, and night lighting run by default under
+        <strong>ET Gold</strong>). Experimental Visual Lab features are off by default (<code>r_expEnabled 0</code>),
+        include live per-feature status and frame-time delta diagnostics, support per-map opt-out via
+        <code>r_expDisabledMaps</code>, and every graduated and experimental hook is automatically bypassed whenever
+        the <strong>Classic</strong> preset is active.
       </p>
     </section>
 

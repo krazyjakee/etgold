@@ -810,9 +810,11 @@ unsafe fn dispatch_game_import(
         }
         game_import::G_MEMCPY => {
             if a0 != 0 && a1 != 0 && a2 > 0 {
-                // SAFETY: Caller provides valid non-overlapping pointers per `G_MEMCPY`.
+                // SAFETY: Caller provides valid readable `a1` and writable `a0` buffers of `a2`
+                // bytes per `G_MEMCPY`; `ptr::copy` (`memmove` semantics) also avoids UB if a
+                // legacy `qagame` module passes overlapping ranges.
                 unsafe {
-                    std::ptr::copy_nonoverlapping(a1 as *const u8, a0 as *mut u8, a2 as usize);
+                    std::ptr::copy(a1 as *const u8, a0 as *mut u8, a2 as usize);
                 }
             }
             a0

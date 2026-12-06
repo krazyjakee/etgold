@@ -12,6 +12,9 @@ Public releases are built by `.github/workflows/release.yml` on `v*` tag pushes 
 | `etgold-macos-*.zip` | `ETGold.app` (Developer ID signed, notarized, stapled) zipped with `ditto` for in-place in-app updates | Same as the DMG | macOS leg fails |
 | `etgold-windows-x86_64-setup.exe` & `.zip` (`etgold.exe`) | Authenticode (SHA-256, RFC-3161 timestamped) | `SIMPLYSIGN_USER` + `SIMPLYSIGN_TOTP_SECRET` (Certum cloud), **or** `WINDOWS_CERT_PFX_BASE64` + `WINDOWS_CERT_PASSWORD` | Windows leg fails |
 | `etgold-linux-*.tgz` | Covered by `SHA256SUMS.txt` + GPG (includes `install.sh`, `.desktop`, AppStream `metainfo.xml`, hicolor icons) | — | Always built |
+| `etgold-ded-linux-*.tgz` | Dedicated server archives (`x86_64` & `aarch64`), covered by `SHA256SUMS.txt` + GPG | — | Always built |
+| Mod & world `.pk3` packs (`ironvalley.pk3`, `zz_etgold_xmas_v3.pk3`) | Covered by `SHA256SUMS.txt` + GPG | — | Always built |
+| GHCR server images (`ghcr.io/krazyjakee/etgold-server`) | Multi-tag container images (`:latest`, `:minimal`, `:<version>`) pushed on tagged releases | `GITHUB_TOKEN` (`packages: write`) | Built locally; push skipped without publish trigger |
 | `SHA256SUMS.txt` | Always generated post-signing, verified with `sha256sum --check --strict`, and attached to the release; the in-app updater refuses any download it does not match | None | Always present |
 | `checksums.asc` | Detached OpenPGP signature over `SHA256SUMS.txt` | `GPG_PRIVATE_KEY`, `GPG_PASSPHRASE` | Checksums ship unsigned |
 

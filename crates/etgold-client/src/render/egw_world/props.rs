@@ -103,8 +103,8 @@ pub struct EgwPropModelInfo {
     pub bounds_min: Vec3,
     /// Model-space (id Tech 3 Z-up) maximum corner of the drawable primitives.
     pub bounds_max: Vec3,
-    /// Surface-area-weighted average base colour, in the same sRGB-encoded convention
-    /// [`super::glb_standard_material`] gives the glTF factor.
+    /// Surface-area-weighted average base colour derived from each glTF material's base factor
+    /// (paired with [`crate::render::models::build_glb_standard_material`]).
     pub average_srgb: Vec3,
 }
 

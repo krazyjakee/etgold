@@ -249,6 +249,34 @@ impl OfficialAssetDownloader {
     }
 }
 
+/// Returns `true` only for plain `http://` URLs targeting a loopback host (`127.0.0.1`, `[::1]`,
+/// or `localhost`), used by local mock servers in tests. All other mirrors enforce HTTPS-only.
+fn is_loopback_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.contains('@') {
+        return false;
+    }
+    if let Some(after_bracket) = authority.strip_prefix("[::1]") {
+        return after_bracket.is_empty()
+            || after_bracket
+                .strip_prefix(':')
+                .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    }
+    let host = match authority.split_once(':') {
+        Some((h, port)) => {
+            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                return false;
+            }
+            h
+        }
+        None => authority,
+    };
+    host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost")
+}
+
 fn run_download_job(
     dest_base: &Path,
     mirrors: &[String],
@@ -275,12 +303,6 @@ fn run_download_job(
     let overall_total: u64 = specs.iter().map(|s| s.expected_bytes).sum();
     let mut completed_bytes: u64 = 0;
     let mut completed_files: Vec<String> = Vec::new();
-
-    let agent = ureq::Agent::config_builder()
-        .timeout_connect(Some(Duration::from_secs(15)))
-        .timeout_recv_body(Some(Duration::from_secs(600)))
-        .build()
-        .new_agent();
 
     for (idx, spec) in specs.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
@@ -324,6 +346,14 @@ fn run_download_job(
             }
 
             let url = format!("{}/{}", mirror.trim_end_matches('/'), spec.filename);
+            let agent = ureq::Agent::config_builder()
+                .https_only(!is_loopback_url(&url))
+                .max_redirects(5)
+                .timeout_connect(Some(Duration::from_secs(15)))
+                .timeout_recv_response(Some(Duration::from_secs(30)))
+                .timeout_recv_body(Some(Duration::from_secs(600)))
+                .build()
+                .new_agent();
             match download_single_pak(
                 &agent,
                 &url,
@@ -406,6 +436,12 @@ fn download_single_pak(
         .and_then(|s| s.parse::<u64>().ok())
         .filter(|&n| n > 0)
         .unwrap_or(spec.expected_bytes);
+    if content_len > spec.expected_bytes {
+        return Err(DownloadFileError::Failed(format!(
+            "Download for {} advertised {} bytes (expected at most {}).",
+            spec.filename, content_len, spec.expected_bytes
+        )));
+    }
 
     let mut out_file = File::create(part_path).map_err(|e| {
         DownloadFileError::Failed(format!(
@@ -431,11 +467,19 @@ fn download_single_pak(
         if n == 0 {
             break;
         }
+        downloaded = downloaded.saturating_add(n as u64);
+        if downloaded > spec.expected_bytes {
+            drop(out_file);
+            let _ = fs::remove_file(part_path);
+            return Err(DownloadFileError::Failed(format!(
+                "Download for {} exceeded expected size of {} bytes.",
+                spec.filename, spec.expected_bytes
+            )));
+        }
         out_file
             .write_all(&buf[..n])
             .map_err(|e| DownloadFileError::Failed(format!("Disk write error: {e}")))?;
         hasher.update(&buf[..n]);
-        downloaded = downloaded.saturating_add(n as u64);
 
         if last_emit.elapsed() >= Duration::from_millis(80) {
             let elapsed = started.elapsed().as_secs_f64().max(0.001);
@@ -702,5 +746,51 @@ mod tests {
         assert!(!dest.join("etmain/.pak0.pk3.part").exists());
 
         let _ = fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn oversized_download_aborts_and_leaves_no_partial_file() {
+        let oversized = vec![b'x'; 4096];
+        let specs = vec![OfficialPakSpec {
+            filename: "pak0.pk3".to_owned(),
+            expected_bytes: 128,
+            sha256_hex: etgold_vfs::sha256_hex(&oversized[..128]),
+        }];
+
+        let (mirror, _server) = spawn_mock_mirror(vec![("pak0.pk3".to_owned(), oversized)]);
+        let dest = std::env::temp_dir().join(format!("etgold-dl-big-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dest);
+
+        let dl = OfficialAssetDownloader::start_with_specs(dest.clone(), vec![mirror], specs);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut failure = None;
+        while Instant::now() < deadline {
+            for ev in dl.poll() {
+                if let DownloadUpdate::Failed(msg) = ev {
+                    failure = Some(msg);
+                }
+            }
+            if failure.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        let err = failure.expect("must reject oversized payload");
+        assert!(err.contains("exceeded expected size"), "got: {err}");
+        assert!(!dest.join("etmain/pak0.pk3").exists());
+        assert!(!dest.join("etmain/.pak0.pk3.part").exists());
+
+        let _ = fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn loopback_url_check_enforces_https_for_non_loopback_hosts() {
+        assert!(is_loopback_url("http://127.0.0.1:8080/pak0.pk3"));
+        assert!(is_loopback_url("http://localhost/pak0.pk3"));
+        assert!(is_loopback_url("http://[::1]:9000/pak0.pk3"));
+        assert!(!is_loopback_url("http://mirror.etlegacy.com/etmain/pak0.pk3"));
+        assert!(!is_loopback_url("http://127.0.0.1@evil.example/pak0.pk3"));
+        assert!(!is_loopback_url("https://127.0.0.1:8080/pak0.pk3"));
     }
 }

@@ -14,6 +14,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 export CARGO_TARGET_DIR="${ETGOLD_VALIDATE_TARGET_DIR:-$ROOT_DIR/target/validate}"
+export ETGOLD_NO_UPDATE=1
 if command -v ld.lld >/dev/null 2>&1; then
   export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:--C link-arg=-fuse-ld=lld}"
 fi
@@ -38,7 +39,7 @@ else
   cargo test --workspace --no-fail-fast
 fi
 step "Bevy-free domain crates"
-for crate in etgold-cvar etgold-vfs etgold-bsp etgold-models etgold-shader etgold-net etgold-physics etgold-cgame etgold-update etgold-mirror-pack; do
+for crate in etgold-cvar etgold-vfs etgold-bsp etgold-models etgold-shader etgold-net etgold-physics etgold-cgame etgold-update etgold-mirror-pack etgold-modkit etgold-server etgold-quicdl; do
   if cargo tree -p "$crate" | grep -q "bevy "; then
     echo "ERROR: $crate must not depend on bevy" >&2
     exit 1
@@ -47,7 +48,8 @@ done
 if (( FUZZ )); then
   step "fuzz build + seed corpus"
   (cd fuzz && cargo fmt -- --check && cargo +nightly fuzz build && \
-    cargo +nightly fuzz run fuzz_net_packets corpus/fuzz_net_packets -- -runs=0)
+    cargo +nightly fuzz run fuzz_net_packets corpus/fuzz_net_packets -- -runs=0 && \
+    cargo +nightly fuzz run fuzz_etgfx corpus/fuzz_etgfx -- -runs=0)
 fi
 if (( LIVE )); then
   step "live etlded suites"

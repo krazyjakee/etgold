@@ -425,3 +425,83 @@ fn direct_demux_downloads_without_taking_over_socket() {
     let _ = std::fs::remove_dir_all(&server_dir);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn rejects_mismatched_fingerprint_and_closes_unauthorized_connection() {
+    let server_dir = temp_dir("auth-server");
+    let home = temp_dir("auth-home");
+    let pak_path = server_dir.join("test_map.pk3");
+    write_pak(&pak_path, 64 * 1024);
+    let checksum = pk3_file_checksum(&pak_path).unwrap();
+
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    socket.set_nonblocking(true).unwrap();
+    let server_addr = socket.local_addr().unwrap();
+    let quicdl = QuicDlServer::start(&socket, Arc::new(TestPolicy { pak: pak_path })).unwrap();
+    let fingerprint = *quicdl.fingerprint();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let game = Arc::new(Mutex::new(Vec::new()));
+    let game_loop = run_game_loop(socket, quicdl, Arc::clone(&stop), game);
+
+    let target = Pk3DownloadTarget {
+        remote: PAK,
+        local: "etmain/dlcache/auth_test.pk3",
+        expected_size: None,
+        expected_checksum: Some(checksum),
+    };
+    let cancel = AtomicBool::new(false);
+
+    // Mismatched SHA-256 certificate fingerprint must fail handshake without leaving `.tmp` or
+    // the destination file behind.
+    let mut bad_fingerprint = fingerprint;
+    bad_fingerprint[0] ^= 0xFF;
+    let bad_fp_offer = QuicDlOffer {
+        server: server_addr,
+        fingerprint: bad_fingerprint,
+        client_num: CLIENT_NUM,
+        challenge: CHALLENGE,
+    };
+    match download_pk3(&bad_fp_offer, &target, &home, 64 << 20, &cancel, &mut |_| {}) {
+        Err(QuicDlError::Connection(_)) => {}
+        other => panic!("expected Connection error for mismatched fingerprint, got {other:?}"),
+    }
+    assert!(!home.join("etmain/dlcache/auth_test.pk3").exists());
+    assert!(!home.join("etmain/dlcache/auth_test.pk3.tmp").exists());
+
+    // An unauthorized request must be refused and the server must close the QUIC connection so a
+    // subsequent request cannot reuse the same connection ID.
+    let unauth_offer = QuicDlOffer {
+        server: server_addr,
+        fingerprint,
+        client_num: CLIENT_NUM,
+        challenge: CHALLENGE ^ 1,
+    };
+    let mut session = QuicDlSession::new(unauth_offer).expect("create unauthorized session");
+    match session.download_pk3(&target, &home, 64 << 20, &cancel, &mut |_| {}) {
+        Err(QuicDlError::Refused { status, .. }) => {
+            assert_eq!(status, ResponseStatus::Unauthorized);
+        }
+        other => panic!("expected Unauthorized, got {other:?}"),
+    }
+    let first_conn_id = session.connection_id();
+    thread::sleep(Duration::from_millis(400));
+    match session.download_pk3(&target, &home, 64 << 20, &cancel, &mut |_| {}) {
+        Err(QuicDlError::Refused { status, .. }) => {
+            assert_eq!(status, ResponseStatus::Unauthorized);
+        }
+        other => panic!("expected Unauthorized on retry, got {other:?}"),
+    }
+    assert!(
+        session.connection_id() != first_conn_id || first_conn_id.is_none(),
+        "server must close unauthorized QUIC connections instead of allowing reuse"
+    );
+    assert!(!home.join("etmain/dlcache/auth_test.pk3").exists());
+    assert!(!home.join("etmain/dlcache/auth_test.pk3.tmp").exists());
+
+    drop(session);
+    stop.store(true, Ordering::Relaxed);
+    assert!(game_loop.join().unwrap());
+    let _ = std::fs::remove_dir_all(&server_dir);
+    let _ = std::fs::remove_dir_all(&home);
+}

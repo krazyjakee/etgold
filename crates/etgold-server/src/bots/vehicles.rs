@@ -292,24 +292,6 @@ pub fn oriented_hull_surface_distance(
     )
 }
 
-/// Computes the shortest distance from `point` to any data-driven vehicle's oriented collision
-/// hull surface and the closest point on that hull surface in native Z-up Quake units.
-#[must_use]
-pub fn oriented_hull_surface_distance_with_spec(
-    point: Vec3,
-    vehicle_origin: Vec3,
-    hull_angles_deg: Vec3,
-    spec: &DynamicVehicleSpec,
-) -> (f32, Vec3) {
-    oriented_hull_surface_distance_for_bounds(
-        point,
-        vehicle_origin,
-        hull_angles_deg,
-        spec.hull_mins,
-        spec.hull_maxs,
-    )
-}
-
 fn oriented_hull_surface_distance_for_bounds(
     point: Vec3,
     vehicle_origin: Vec3,

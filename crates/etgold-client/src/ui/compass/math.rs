@@ -261,7 +261,7 @@ pub const fn bevy_team_color(team: CgTeam) -> Color {
 #[must_use]
 pub const fn bevy_priority_accent_color(priority: MapIconPriority) -> Color {
     match priority {
-        MapIconPriority::Urgent => Color::srgb_u8(0xe8, 0x5c, 0x3f),
+        MapIconPriority::Urgent => theme::ACCENT_URGENT,
         MapIconPriority::Primary => theme::ACCENT_GOLD,
         MapIconPriority::Normal => theme::TEXT_PARCHMENT,
     }

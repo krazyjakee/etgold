@@ -46,7 +46,7 @@ Script options:
 Environment variables:
   ETGOLD_ET_DIR        Base ET / ET:Legacy install dir (auto-detected at ~/etlegacy if valid)
   ETGOLD_MAP           Default map (--map in offline mode, server map with --server)
-  ETGOLD_PRESET        Default visual preset (classic | enhanced | ultra)
+  ETGOLD_PRESET        Default visual preset (etgold | classic)
   ETGOLD_PORT          Local etlded UDP port with --server (default: 27969)
   ETGOLD_MOD           Local etlded fs_game mod with --server (default: legacy)
   ETGOLD_SHADER_DIR    Override watched shader folder when --hot-reload is active
@@ -62,7 +62,7 @@ Binary paths:
 
 Examples:
   ./scripts/run_dev.sh
-  ./scripts/run_dev.sh --map oasis --preset enhanced
+  ./scripts/run_dev.sh --map oasis --preset etgold
   ./scripts/run_dev.sh --hot-reload --fast-link --map oasis
   ./scripts/run_dev.sh --release --map goldrush
   ./scripts/run_dev.sh --server

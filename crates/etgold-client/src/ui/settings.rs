@@ -36,8 +36,8 @@ use crate::ui::state::{
     CvarStore, GraphicsPreset, GraphicsPresetChangedEvent, HudViewModel, UiOverlays, UiScreen,
 };
 use crate::ui::theme::{
-    egui_colors, et_button, et_cancel_button, et_ingame_frame, et_primary_button, et_subwindow,
-    et_subwindow_with_header, et_tab_button, et_titlebar, label_quake_colored,
+    egui_colors, et_button, et_cancel_button, et_close_x_button, et_ingame_frame, et_primary_button,
+    et_subwindow, et_subwindow_with_header, et_tab_button, et_titlebar, label_quake_colored,
 };
 use crate::ui::video::{
     self, VideoSettings, VideoState, mode_label, parse_window_location, snapshot_video_cvars,

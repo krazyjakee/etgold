@@ -65,10 +65,10 @@ needed.
 ```text
 maps/<map_name>/props/<prop_name>/
 ├── prop.toml               # Manifest: map, dimensions, materials (vfs vs original), collision/LOD flags
-├── reference.png           # Multi-view concept/turnaround sheet (from agy or codex CLI)
+├── reference.png           # Multi-view concept/turnaround sheet (from agy or codex CLI; local, gitignored)
 ├── build.py                # Deterministic Blender Python script (geometry, UVs, col_*, LOD1, preview, GLB)
 ├── textures/               # OPTIONAL: 100% original generated textures only (albedo, _n, _orm)
-├── preview.png             # 2x2 Blender headless verification render (3/4, front, side, collision/top)
+├── preview.png             # 2x2 Blender headless verification render (3/4, front, side, collision/top; local, gitignored)
 ├── <prop_name>.glb         # Exported LOD0 GLB (no copyrighted images embedded)
 └── <prop_name>_lod1.glb    # Exported LOD1 GLB (recommended for buildings, trees, rocks, large props)
 ```

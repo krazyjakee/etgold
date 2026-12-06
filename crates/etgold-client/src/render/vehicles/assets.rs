@@ -12,7 +12,7 @@ use etgold_physics::{
 use super::articulation::{AnimatedTrackSurface, ResolvedVehicleRenderPaths, VehicleGlbLod};
 use super::wreck::VehicleWreckKit;
 use crate::render::coords::et_to_bevy_pos;
-use crate::render::egw_world::{glb_standard_material, read_glb_scene};
+use crate::render::egw_world::read_glb_scene;
 use crate::render::material::{Q3EnhancedMaterial, plain_q3_material};
 use crate::render::models::{
     ModelMaterial, Q3ModelAssetCtx, build_glb_standard_material, decode_glb_texture,
@@ -1341,7 +1341,7 @@ impl VehicleGlbModel {
                     .name
                     .as_deref()
                     .is_some_and(|n| n.ends_with("_armor") || n.ends_with("_body"));
-                let mut std_mat = glb_standard_material(m);
+                let (mut std_mat, _) = build_glb_standard_material(m, |_, _| None);
                 if destroyed && !body {
                     scorch_textured_material(&mut std_mat);
                 }

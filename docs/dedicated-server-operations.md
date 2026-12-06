@@ -28,10 +28,12 @@ If `--qagame` is omitted on Classic maps, `etgold-ded` automatically discovers `
 
 Tagged releases publish server container images to GitHub Container Registry (`dist/docker/`):
 
-- **`ghcr.io/krazyjakee/etgold-server:latest`** (and `:<version>`, `:<major>.<minor>`, `linux/amd64`) — default ETGold dedicated server expanding pinned `etlegacy/server:v2.86.2` (`/legacy/server`, `/legacy/homepath`, UID/GID `1000:1000`), bundling `legacy/qagame.mp.x86_64.so`, `legacy_v2.86.2.pk3`, Omni-Bot 0.93, and WolfAdmin 1.2.1 while running `etgold-ded`.
-- **`ghcr.io/krazyjakee/etgold-server:minimal`** (and `:<version>-minimal`, `linux/amd64` + `linux/arm64`) — bare Debian 13 `etgold-ded` image (`/etgold/server`, `/etgold/homepath`, UID/GID `1000:1000`) for ARM64 hosts or Native-only `.egw` servers.
+- **`ghcr.io/krazyjakee/etgold-server:latest`** (and `:<version>`, `:<major>.<minor>`, `linux/amd64`) — default ETGold dedicated server expanding pinned `etlegacy/server:v2.86.2` (`/legacy/server`, `/legacy/homepath`, UID/GID `1000:1000`), bundling `legacy/qagame.mp.x86_64.so`, `legacy_v2.86.2.pk3`, Omni-Bot 0.93, WolfAdmin 1.2.1, and `ironvalley.pk3` (at `/legacy/server/legacy/ironvalley.pk3`) while running `etgold-ded`.
+- **`ghcr.io/krazyjakee/etgold-server:minimal`** (and `:<version>-minimal`, `linux/amd64` + `linux/arm64`) — bare Debian 13 `etgold-ded` image (`/etgold/server`, `/etgold/homepath`, UID/GID `1000:1000`) bundling `ironvalley.pk3` (at `/etgold/server/etmain/ironvalley.pk3`), intended for ARM64 hosts or Native-only `.egw` servers.
 
-Both images default `SV_MASTER1` to `master.etlegacy.com` (set `SV_MASTER1=""` to disable) and support `FS_GAME`, `SERVER_CONFIG`, `NET_PORT`, `FS_BASEPATH`, and `FS_HOMEPATH`.
+Both images bundle `ironvalley.pk3` and default `SV_MASTER1` to `master.etlegacy.com` (set `SV_MASTER1=""` to disable), supporting `FS_GAME`, `SERVER_CONFIG`, `NET_PORT`, `FS_BASEPATH`, and `FS_HOMEPATH`.
+
+> **Volume mount note:** Mounting a host directory directly onto `/etgold/server/etmain` in `:minimal` (or onto `/legacy/server/legacy` in `:latest`) shadows the image's bundled `ironvalley.pk3`. On `:minimal`, bind-mount `pak0.pk3`, `pak1.pk3`, and `pak2.pk3` individually into `/etgold/server/etmain/` (read-only) and place custom `.pk3` packs under `/etgold/homepath/etmain`—or copy `ironvalley.pk3` into your mounted `etmain/` directory. On `:latest`, mounting `/legacy/server/etmain` for stock `pak0..2.pk3` leaves `/legacy/server/legacy/ironvalley.pk3` intact.
 
 ### 1.2 CLI Options
 
@@ -358,6 +360,27 @@ As a server operator, you remain the data controller for your server instance:
 
 ---
 
+## 6b. Built-in Bots & Omni-Bot
+
+On ETGold Native maps (`.egw` worlds, vehicles, or `> 64`-player servers), `etgold-ded` runs its built-in Rust bot AI covering all 5 W:ET classes, objectives, fireteams, and multi-crew vehicles. Classic maps continue to use `qagame`'s Omni-Bot integration, and existing `omnibot_enable` / `omnibot_path` configs (including `<omnibot_path>/et/user/omni-bot.cfg`) are honored across both modes.
+
+| Cvar | Description | Default |
+| :--- | :--- | :--- |
+| `bot_enable` | Master toggle for built-in Native bots (`1` = on, `0` = off) | `1` |
+| `bot_minplayers` | Target minimum total players (or fixed bot count when `bot_fill_mode fixed`); `0` disables automatic backfill | `0` |
+| `bot_maxbots` | Hard upper cap on simultaneous built-in bots | `64` |
+| `bot_difficulty` / `bot_skill` | Bot skill tier (`0`–`4`; `bot_skill` is synced as an alias) | `2` |
+| `bot_fill_mode` | Backfill strategy: `minplayers` (maintain at least `bot_minplayers` total), `fixed` (keep `bot_minplayers` bots regardless of humans), or `off` (manual `addbot` only) | `minplayers` |
+| `omnibot_enable` | Enable Omni-Bot (`qagame` on Classic maps; maps `omni-bot.cfg` settings onto Native bots on `.egw` maps) | `0` |
+| `omnibot_path` | Path to the Omni-Bot directory (absolute, or relative to `fs_homepath` / `fs_basepath`) | `""` |
+
+| Command | Usage | Purpose |
+| :--- | :--- | :--- |
+| `addbot` | `addbot [axis\|allies] [class] [name]` | Spawn a bot (auto-balances team and rotates class when omitted; classes: `soldier`, `medic`, `engineer`, `fieldops`, `covertops`) |
+| `kickbots` | `kickbots [axis\|allies]` | Kick all built-in bots, or only bots on the specified team |
+
+---
+
 ## 7. Example 128-Player Native Configuration (`native_128.cfg`)
 
 ```cfg
@@ -371,9 +394,11 @@ set sv_maxClientsPerIp 6
 set sv_maxRate 45000
 set g_gametype 7
 
-// Pure & HTTP downloads
+// Pure & downloads (QUIC is on by default for ETGold clients; HTTP FastDL optional)
 set sv_pure 1
 set sv_allowDownload 1
+set sv_quicDownload 1
+set sv_dlRate 10240
 set sv_wwwDownload 1
 set sv_wwwBaseURL "https://dl.example.com/etgold"
 set sv_wwwDlDisconnected 1

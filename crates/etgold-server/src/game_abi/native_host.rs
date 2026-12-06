@@ -38,6 +38,8 @@ type VmMainFn = unsafe extern "C" fn(
     c_int,
 ) -> isize;
 
+// SAFETY: `etgold_qagame_syscall` and `etgold_vm_call_guarded` are C ABI symbols compiled into
+// this crate from `src/qagame_trampoline.c` by `build.rs` with these exact signatures.
 unsafe extern "C" {
     /// True C variadic syscall trampoline compiled from `src/qagame_trampoline.c`.
     pub fn etgold_qagame_syscall(cmd: isize, ...) -> isize;

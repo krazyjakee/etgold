@@ -681,6 +681,10 @@ const PROFILES: usize = 2;
 const DEMOS: usize = 3;
 const CREDITS: usize = 4;
 const CHANGELOG: usize = 5;
+const MODS: usize = 6;
+const CONFIRM_QUIT: usize = 7;
+const UPDATE: usize = 8;
+const FRONTEND_MODAL_COUNT: usize = 9;
 
 fn open_modals(
     overlays: &UiOverlays,
@@ -688,7 +692,9 @@ fn open_modals(
     profiles: Option<&crate::profile::ProfileManagerState>,
     demos: Option<&crate::demo_play::DemoUiState>,
     credits: Option<&credits::CreditsUiState>,
-) -> [bool; 6] {
+    pregame: Option<&browser::PregameMenuState>,
+    update: Option<&crate::diagnostics::UpdateState>,
+) -> [bool; FRONTEND_MODAL_COUNT] {
     [
         overlays.show_settings,
         map_explorer.is_some_and(|m| m.open),
@@ -696,14 +702,18 @@ fn open_modals(
         demos.is_some_and(|d| d.show_browser),
         credits.is_some_and(|c| c.show_credits),
         credits.is_some_and(|c| c.show_changelog),
+        pregame.is_some_and(|p| p.mods_open),
+        pregame.is_some_and(|p| p.confirm_quit),
+        update.is_some_and(|u| u.dialog_open),
     ]
 }
 
 /// Coordinates centered front-end modals on `UiScreen::MainMenu`:
-/// 1. Enforces mutual exclusion so Options, Explore Map, Profiles, Replays, Credits, and Changelog
-///    never stack on top of each other.
+/// 1. Enforces mutual exclusion so Options, Explore Map, Profiles, Replays, Credits, Changelog,
+///    Mods, Quit Confirmation, and Update Dialog never stack on top of each other.
 /// 2. Closes any open Main Menu modal when genuinely leaving `UiScreen::MainMenu` for another
 ///    screen (e.g., `ServerBrowser` or `InGame`), without misfiring on same-state transitions.
+#[allow(clippy::too_many_arguments)]
 fn coordinate_frontend_modals_system(
     screen: Res<State<UiScreen>>,
     mut overlays: ResMut<UiOverlays>,
@@ -711,13 +721,15 @@ fn coordinate_frontend_modals_system(
     mut profiles: Option<ResMut<crate::profile::ProfileManagerState>>,
     mut demos: Option<ResMut<crate::demo_play::DemoUiState>>,
     mut credits: Option<ResMut<credits::CreditsUiState>>,
-    mut prev: Local<(Option<UiScreen>, [bool; 6])>,
+    mut pregame: Option<ResMut<browser::PregameMenuState>>,
+    mut update: Option<ResMut<crate::diagnostics::UpdateState>>,
+    mut prev: Local<(Option<UiScreen>, [bool; FRONTEND_MODAL_COUNT])>,
 ) {
     let current_screen = *screen.get();
-    let mut close = [false; 6];
+    let mut close = [false; FRONTEND_MODAL_COUNT];
     if current_screen != UiScreen::MainMenu {
         if prev.0 == Some(UiScreen::MainMenu) {
-            close = [true; 6];
+            close = [true; FRONTEND_MODAL_COUNT];
         }
     } else {
         let open = open_modals(
@@ -726,13 +738,15 @@ fn coordinate_frontend_modals_system(
             profiles.as_deref(),
             demos.as_deref(),
             credits.as_deref(),
+            pregame.as_deref(),
+            update.as_deref(),
         );
         if open.iter().filter(|&&o| o).count() > 1 {
             // Keep whichever modal was newly opened this frame, else the highest-priority one.
-            let keep = (0..6)
+            let keep = (0..FRONTEND_MODAL_COUNT)
                 .find(|&i| open[i] && !prev.1[i])
-                .or_else(|| (0..6).find(|&i| open[i]))
-                .unwrap_or(CHANGELOG);
+                .or_else(|| (0..FRONTEND_MODAL_COUNT).find(|&i| open[i]))
+                .unwrap_or(UPDATE);
             close = std::array::from_fn(|i| i != keep);
         }
     }
@@ -763,6 +777,19 @@ fn coordinate_frontend_modals_system(
             c.show_changelog = false;
         }
     }
+    if let Some(p) = pregame.as_deref_mut() {
+        if close[MODS] {
+            p.mods_open = false;
+        }
+        if close[CONFIRM_QUIT] {
+            p.confirm_quit = false;
+        }
+    }
+    if close[UPDATE]
+        && let Some(u) = update.as_deref_mut()
+    {
+        u.dialog_open = false;
+    }
 
     let open_now = if current_screen == UiScreen::MainMenu {
         open_modals(
@@ -771,9 +798,11 @@ fn coordinate_frontend_modals_system(
             profiles.as_deref(),
             demos.as_deref(),
             credits.as_deref(),
+            pregame.as_deref(),
+            update.as_deref(),
         )
     } else {
-        [false; 6]
+        [false; FRONTEND_MODAL_COUNT]
     };
     *prev = (Some(current_screen), open_now);
 }

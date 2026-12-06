@@ -7,6 +7,10 @@ use crate::types::BspDrawVert;
 
 /// Default subdivision level per 3×3 biquadratic Bezier sub-patch.
 pub const DEFAULT_PATCH_SUBDIVISIONS: usize = 6;
+/// Maximum control-point grid dimension along either axis (matching `etgold-physics` bounds).
+pub const MAX_PATCH_DIM: usize = 65;
+/// Maximum number of tessellated vertices permitted for a single Bezier patch.
+pub const MAX_PATCH_TESSELLATED_VERTS: usize = 262_144;
 
 /// A tessellated Bezier patch vertex with smooth normal, tangent, dual UVs, and RGBA8 color.
 ///
@@ -132,6 +136,13 @@ fn validate_patch(
             reason: format!("patch dimensions must be odd and >= 3, got {width}x{height}"),
         });
     }
+    if width > MAX_PATCH_DIM || height > MAX_PATCH_DIM {
+        return Err(BspError::InvalidPatch {
+            reason: format!(
+                "patch dimensions {width}x{height} exceed maximum {MAX_PATCH_DIM}x{MAX_PATCH_DIM}"
+            ),
+        });
+    }
     let expected_verts = width
         .checked_mul(height)
         .ok_or_else(|| BspError::InvalidPatch {
@@ -213,6 +224,14 @@ fn tessellate_with_levels(
     u_levels: &[usize],
     v_levels: &[usize],
 ) -> Result<TessellatedPatch, BspError> {
+    let height = v_levels.len().saturating_mul(2).saturating_add(1);
+    if width > MAX_PATCH_DIM || height > MAX_PATCH_DIM {
+        return Err(BspError::InvalidPatch {
+            reason: format!(
+                "patch dimensions {width}x{height} exceed maximum {MAX_PATCH_DIM}x{MAX_PATCH_DIM}"
+            ),
+        });
+    }
     let sum_levels = |levels: &[usize], axis: &str| {
         levels
             .iter()
@@ -230,11 +249,22 @@ fn tessellate_with_levels(
             .ok_or_else(|| BspError::InvalidPatch {
                 reason: "tessellated vertex count overflow".to_owned(),
             })?;
-    if total_verts > u32::MAX as usize {
+    if total_verts > MAX_PATCH_TESSELLATED_VERTS {
         return Err(BspError::InvalidPatch {
-            reason: format!("tessellated vertex count {total_verts} exceeds u32::MAX"),
+            reason: format!(
+                "patch vertex count {total_verts} exceeds max {MAX_PATCH_TESSELLATED_VERTS}"
+            ),
         });
     }
+
+    let quads_x = grid_width - 1;
+    let quads_y = grid_height - 1;
+    let index_count = quads_x
+        .checked_mul(quads_y)
+        .and_then(|q| q.checked_mul(6))
+        .ok_or_else(|| BspError::InvalidPatch {
+            reason: "tessellated index count overflow".to_owned(),
+        })?;
 
     let mut vertices = vec![TessellatedVertex::default(); total_verts];
 
@@ -268,9 +298,7 @@ fn tessellate_with_levels(
         gy_base += sub_y;
     }
 
-    let quads_x = grid_width - 1;
-    let quads_y = grid_height - 1;
-    let mut indices = Vec::with_capacity(quads_x * quads_y * 6);
+    let mut indices = Vec::with_capacity(index_count);
 
     for row in 0..quads_y {
         for col in 0..quads_x {
@@ -533,5 +561,15 @@ mod tests {
             "grid width follows per-column levels"
         );
         assert_eq!(patch.grid_height, 7);
+    }
+
+    #[test]
+    fn oversized_patch_is_rejected_without_allocating() {
+        let oversized_dim = tessellate_patch(&[], MAX_PATCH_DIM + 2, 3, DEFAULT_PATCH_SUBDIVISIONS);
+        assert!(matches!(oversized_dim, Err(BspError::InvalidPatch { .. })));
+
+        let small = grid(0.0);
+        let oversized_verts = tessellate_patch(&small, 3, 3, 1_000);
+        assert!(matches!(oversized_verts, Err(BspError::InvalidPatch { .. })));
     }
 }

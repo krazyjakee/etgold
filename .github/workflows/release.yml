@@ -580,7 +580,6 @@ jobs:
 
       - name: Sign checksums (GPG)
         if: env.GPG_AVAILABLE == 'true'
-        continue-on-error: true
         env:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
@@ -593,8 +592,8 @@ jobs:
           printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --quiet --import
           KEY=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/ {print $10; exit}')
           if [ -z "$KEY" ]; then
-            echo "::warning::GPG_PRIVATE_KEY imported no secret key — publishing unsigned checksums."
-            exit 0
+            echo "::error::GPG_PRIVATE_KEY imported no secret key."
+            exit 1
           fi
           echo "Signing SHA256SUMS.txt with key $KEY"
           printf '%s' "${GPG_PASSPHRASE:-}" | gpg --batch --yes --pinentry-mode loopback \
