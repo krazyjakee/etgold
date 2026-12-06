@@ -123,14 +123,19 @@ def add_gate_collision() -> None:
 
 
 def main() -> None:
+    import bpy
+
     args = hedge.parse_args()
     manifest = prop_lib.load_preview_manifest(args.preview_manifest)
     build(manifest, lod1=False)
     if not args.skip_preview:
-        prop_lib.render_preview_sheet(PROP_DIR / "preview.png", panel_size=384, samples=12)
-    prop_lib.export_glb(PROP_DIR / "hedgerow_gap.glb", include_collision=True)
+        bpy.context.scene.cycles.transparent_max_bounces = 48
+        prop_lib.render_preview_sheet(PROP_DIR / "preview.png", panel_size=384, samples=14)
+    lod0_path = prop_lib.export_glb(PROP_DIR / "hedgerow_gap.glb", include_collision=True)
+    hedge.ensure_glb_foliage_alpha_mask(lod0_path)
     build(manifest, lod1=True)
-    prop_lib.export_glb(PROP_DIR / "hedgerow_gap_lod1.glb", include_collision=False)
+    lod1_path = prop_lib.export_glb(PROP_DIR / "hedgerow_gap_lod1.glb", include_collision=False)
+    hedge.ensure_glb_foliage_alpha_mask(lod1_path)
 
 
 if __name__ == "__main__":
