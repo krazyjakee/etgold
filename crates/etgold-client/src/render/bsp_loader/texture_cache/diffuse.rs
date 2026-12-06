@@ -30,12 +30,18 @@ pub(super) struct CachedDiffuse {
     pub(super) handle: Handle<Image>,
     pub(super) found: bool,
     pub(super) has_alpha: bool,
+    pub(super) is_jpeg: bool,
     pub(super) dims: Option<(u32, u32)>,
     /// [`TextureCache::generation`] of the last lookup.
     pub(super) generation: u32,
     /// Streaming metadata retained so map switches sharing an HD texture re-register it with the
     /// new map's spatial surface bounds.
     pub(super) stream_reg: Option<PendingStreamRegistration>,
+}
+
+fn path_is_jpeg(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".jpg") || lower.ends_with(".jpeg")
 }
 
 fn rgba_has_alpha(rgba: &RgbaImage) -> bool {
@@ -73,6 +79,18 @@ impl TextureCache {
             .get(&key)
             .filter(|c| c.found)
             .map(|c| c.has_alpha)
+    }
+
+    /// Returns whether a cached diffuse texture resolved from a lossy `.jpg`/`.jpeg` source.
+    #[must_use]
+    pub(super) fn cached_diffuse_is_jpeg(&self, texture_path: &str) -> Option<bool> {
+        let stem = normalize_shader_name(texture_path);
+        for ((key_stem, _, _), entry) in &self.diffuse {
+            if key_stem == &stem && entry.found {
+                return Some(entry.is_jpeg);
+            }
+        }
+        None
     }
 
     /// Applies the active quality's sampler and marks `image` GPU-only.
@@ -469,6 +487,7 @@ impl TextureCache {
                     handle: handle.clone(),
                     found: true,
                     has_alpha,
+                    is_jpeg: path_is_jpeg(texture_path),
                     dims: Some((full_w, full_h)),
                     generation,
                     stream_reg,
@@ -542,6 +561,7 @@ impl TextureCache {
                             handle: handle.clone(),
                             found: true,
                             has_alpha: dds.has_alpha,
+                            is_jpeg: false,
                             dims: Some((dds.width, dds.height)),
                             generation,
                             stream_reg,
@@ -552,6 +572,9 @@ impl TextureCache {
             }
         }
 
+        let resolved_is_jpeg = raw_vfs
+            .as_ref()
+            .is_some_and(|(resolved, _)| path_is_jpeg(resolved));
         let decoded_rgba = raw_vfs.and_then(|(resolved, bytes)| {
             self.decode_read_vfs_bytes(vfs, texture_path, &resolved, &bytes)
         });
@@ -630,6 +653,7 @@ impl TextureCache {
                         handle,
                         found: true,
                         has_alpha,
+                        is_jpeg: resolved_is_jpeg,
                         dims,
                         generation,
                         stream_reg,
@@ -647,6 +671,7 @@ impl TextureCache {
                         handle: self.missing_fallback(images),
                         found: false,
                         has_alpha: false,
+                        is_jpeg: false,
                         dims: None,
                         generation,
                         stream_reg: None,
@@ -696,6 +721,7 @@ impl TextureCache {
                     handle: images.add_image(image),
                     found: true,
                     has_alpha,
+                    is_jpeg: path_is_jpeg(texture_path),
                     dims: Some((w, h)),
                     generation,
                     stream_reg: None,
@@ -705,6 +731,7 @@ impl TextureCache {
                 handle: self.missing_fallback(images),
                 found: false,
                 has_alpha: false,
+                is_jpeg: false,
                 dims: None,
                 generation,
                 stream_reg: None,

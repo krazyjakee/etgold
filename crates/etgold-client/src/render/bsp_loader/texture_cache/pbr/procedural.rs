@@ -348,7 +348,23 @@ impl TextureCache {
                     },
                 );
             }
-            let (w, h, raw) = pyramid.normal_rgba(material_class.normal_strength());
+            let is_jpeg = self.cached_diffuse_is_jpeg(texture_path).unwrap_or_else(|| {
+                let lower = texture_path.trim().to_ascii_lowercase();
+                lower.ends_with(".jpg") || lower.ends_with(".jpeg")
+            });
+            let src_max_side = pyramid.max_side();
+            // Never emboss 8×8 JPEG DCT macroblocks from tiny fallback textures (<= 64px, e.g.
+            // `models/mapobjects/light/pendant_sd.jpg`) into visible 3D squares (#213).
+            if is_jpeg && src_max_side <= 64 {
+                return None;
+            }
+            let (w, h, raw) = if is_jpeg && src_max_side <= 128 {
+                pyramid.deblocked_normal_rgba(material_class.normal_strength() * 0.35)
+            } else if src_max_side <= 64 {
+                pyramid.deblocked_normal_rgba(material_class.normal_strength() * 0.55)
+            } else {
+                pyramid.normal_rgba(material_class.normal_strength())
+            };
             let (img, lengths) = self.make_normal_image_with_lengths(w, h, raw);
             let nw = img.texture_descriptor.size.width;
             let nh = img.texture_descriptor.size.height;

@@ -193,14 +193,16 @@ fn synthesize_detail_tile(cat: u32) -> Vec<[u8; 4]> {
                     (h, r)
                 }
                 Q3_SURF_DIRT => {
-                    // Granular pebbles + crisp sand/gravel aggregate.
-                    let (w1, _) = periodic_worley(u, v, 18, 18, 0x601);
-                    let (w2, _) = periodic_worley(u, v, 40, 40, 0x607);
-                    let pebble1 = (1.0 - (w1 * 1.45).min(1.0)).powf(1.5);
-                    let pebble2 = (1.0 - (w2 * 1.60).min(1.0)).powf(1.6);
-                    let sand = periodic_value(u, v, 96, 96, 0x60d) - 0.5;
-                    let h = pebble1 * 0.55 + pebble2 * 0.45 + sand * 0.34;
-                    let r = -pebble1 * 0.35 + sand * 0.25;
+                    // Crisp fine sand grains & tight mineral gravel aggregate (avoids large
+                    // low-frequency Worley blotches up close on beach sand, #213).
+                    let (w1, _) = periodic_worley(u, v, 32, 32, 0x601);
+                    let (w2, _) = periodic_worley(u, v, 64, 64, 0x607);
+                    let pebble1 = (1.0 - (w1 * 1.55).min(1.0)).powf(1.6);
+                    let pebble2 = (1.0 - (w2 * 1.65).min(1.0)).powf(1.6);
+                    let sand0 = periodic_value(u, v, 84, 84, 0x60d) - 0.5;
+                    let sand1 = periodic_value(u, v, 140, 140, 0x613) - 0.5;
+                    let h = pebble1 * 0.34 + pebble2 * 0.36 + sand0 * 0.42 + sand1 * 0.34;
+                    let r = -pebble2 * 0.35 + sand1 * 0.30;
                     (h, r)
                 }
                 Q3_SURF_METAL => {

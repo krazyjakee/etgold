@@ -199,6 +199,58 @@ impl MultiscaleLuma {
         (self.width, self.height, normal_bytes)
     }
 
+    /// Deblocked tangent-space RGBA8 normal pixels that omit fine 1-pixel differences so
+    /// 8×8 JPEG DCT macroblocks on low-resolution fallback textures (`<= 128px`) are never
+    /// embossed into square 3D bumps (`#213`).
+    pub(crate) fn deblocked_normal_rgba(&self, strength: f32) -> (u32, u32, Vec<u8>) {
+        let w = self.width as usize;
+        let h = self.height as usize;
+        let scale = strength.max(0.0);
+
+        let xm1 = wrap_indices(w, -1);
+        let xp1 = wrap_indices(w, 1);
+        let xm2 = wrap_indices(w, -2);
+        let xp2 = wrap_indices(w, 2);
+        let ym1 = wrap_indices(h, -1);
+        let yp1 = wrap_indices(h, 1);
+        let ym2 = wrap_indices(h, -2);
+        let yp2 = wrap_indices(h, 2);
+
+        let mut normal_bytes = Vec::with_capacity(mip_chain_total_bytes(self.width, self.height));
+        normal_bytes.resize(w * h * 4, 0);
+        for y in 0..h {
+            let row = y * w;
+            let row_m1 = ym1[y] * w;
+            let row_p1 = yp1[y] * w;
+            let row_m2 = ym2[y] * w;
+            let row_p2 = yp2[y] * w;
+            for x in 0..w {
+                let gx_m = self.med[row + xp1[x]] - self.med[row + xm1[x]];
+                let gy_m = self.med[row_p1 + x] - self.med[row_m1 + x];
+                let gx_b = self.broad[row + xp2[x]] - self.broad[row + xm2[x]];
+                let gy_b = self.broad[row_p2 + x] - self.broad[row_m2 + x];
+
+                let nx = -(gx_m * 0.40 + gx_b * 0.85) * scale;
+                let ny = -(gy_m * 0.40 + gy_b * 0.85) * scale;
+                let nz = 1.0_f32;
+                let inv_len = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt();
+
+                let base = (row + x) * 4;
+                normal_bytes[base] = ((nx * inv_len * 0.5 + 0.5) * 255.0)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                normal_bytes[base + 1] = ((ny * inv_len * 0.5 + 0.5) * 255.0)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                normal_bytes[base + 2] = ((nz * inv_len * 0.5 + 0.5) * 255.0)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                normal_bytes[base + 3] = 255;
+            }
+        }
+        (self.width, self.height, normal_bytes)
+    }
+
     fn normal_map(&self) -> Image {
         let (width, height, normal_bytes) = self.normal_rgba(1.0);
         single_level_image(

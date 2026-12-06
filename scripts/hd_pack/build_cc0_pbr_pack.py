@@ -29,7 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_hd_pbr_pack as pipe
@@ -252,6 +252,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = json.loads(args.map_config.read_text(encoding="utf-8"))
     mappings: dict[str, dict] = cfg["mappings"]
     neutral_details: list[str] = cfg.get("neutral_detail_textures", [])
+    deblock_props: dict[str, dict] = cfg.get("deblock_upscale_pbr", {})
     extra_ai: dict[str, str] = (
         json.loads(args.extra_ai_json.read_text(encoding="utf-8"))
         if args.extra_ai_json and args.extra_ai_json.is_file()
@@ -286,6 +287,7 @@ def main(argv: list[str] | None = None) -> int:
             Image.new("RGB", (64, 64), (128, 128, 128)).save(out_d, quality=95)
 
         cc0_built = 0
+        deblock_built = 0
         ai_built = 0
         sheet_rows: list[Image.Image] = []
 
@@ -382,6 +384,85 @@ def main(argv: list[str] | None = None) -> int:
                     draw.text((ci * S + 4, 4), lbl, fill=(235, 238, 245))
                 sheet_rows.append(row)
 
+        # Deblocked, palette-locked high-res upgrades + enamel/metal PBR sidecars for tiny
+        # UV-mapped stock props & bunker lights (e.g. 64x64 JPEG pendant_sd, cage_lightn, #213).
+        for rel_key, spec in sorted(deblock_props.items()):
+            if rel_key in mappings or rel_key in extra_ai:
+                continue
+            stock_im = load_stock_image(pak0, stem_index, rel_key)
+            if stock_im is None:
+                continue
+            sw, sh = stock_im.size
+            target_dim = min(int(spec.get("target_dim", 512)), args.max_dim)
+            scale = max(2, int(round(target_dim / max(1, max(sw, sh)))))
+            tw = pipe.nearest_pot(sw * scale, args.max_dim)
+            th = pipe.nearest_pot(sh * scale, args.max_dim)
+
+            stock_rgba = np.asarray(stock_im, dtype=np.uint8)
+            has_alpha = bool((stock_rgba[..., 3] < 250).any())
+            # Suppress 8x8 JPEG DCT block seams at native resolution before Lanczos upscaling,
+            # then re-apply subtle zero-mean micro-grain + OKLab palette lock.
+            src_rgb_pil = stock_im.convert("RGB")
+            if max(sw, sh) <= 128:
+                src_rgb_pil = src_rgb_pil.filter(ImageFilter.MedianFilter(size=3))
+                src_rgb_pil = src_rgb_pil.filter(ImageFilter.GaussianBlur(radius=0.65))
+            up_rgb = np.asarray(
+                src_rgb_pil.resize((tw, th), Image.Resampling.LANCZOS), dtype=np.uint8
+            )
+            prof_name = str(spec.get("profile", "generic"))
+            prof = pipe.PROFILES.get(prof_name, pipe.PROFILES["generic"])
+            cand_rgba = np.dstack((up_rgb, np.full((th, tw), 255, dtype=np.uint8)))
+            locked_rgba, _ = pipe.color_lock_oklab(
+                stock_rgba=stock_rgba,
+                cand_rgba=cand_rgba,
+                scale=max(1, round(tw / max(1, sw))),
+                profile=prof,
+                chroma_lock=0.98,
+                detail_gain=1.08,
+                add_micro_grain=True,
+                seed=(hash(rel_key) & 0xFFFF_FFFF) ^ 0xE760_2130,
+            )
+            diff_out = locked_rgba[..., :3]
+
+            if has_alpha:
+                alpha_arr = np.asarray(
+                    stock_im.getchannel("A").resize((tw, th), Image.Resampling.LANCZOS),
+                    dtype=np.uint8,
+                ).copy()
+                sa_nn = np.asarray(
+                    stock_im.getchannel("A").resize((tw, th), Image.Resampling.NEAREST),
+                    dtype=np.uint8,
+                )
+                alpha_arr[sa_nn == 0] = 0
+                alpha_arr[sa_nn == 255] = 255
+                out_d = args.out_hd_dir / f"{rel_key}.png"
+                out_d.parent.mkdir(parents=True, exist_ok=True)
+                Image.fromarray(np.dstack((diff_out, alpha_arr)), mode="RGBA").save(
+                    out_d, compress_level=4
+                )
+            else:
+                out_d = args.out_hd_dir / f"{rel_key}.jpg"
+                out_d.parent.mkdir(parents=True, exist_ok=True)
+                Image.fromarray(diff_out, mode="RGB").save(out_d, quality=94, subsampling=0)
+
+            custom_prof = pipe.MaterialProfile(
+                name=prof.name,
+                rough_min=max(0.08, float(spec.get("roughness", prof.base_rough)) - 0.14),
+                rough_max=min(0.98, float(spec.get("roughness", prof.base_rough)) + 0.14),
+                base_rough=float(spec.get("roughness", prof.base_rough)),
+                base_metallic=float(spec.get("metallic", prof.base_metallic)),
+                normal_strength=float(spec.get("normal_strength", 0.35)),
+                cavity_ao=min(prof.cavity_ao, 0.25),
+                emit_height=False,
+                detail_grain=prof.detail_grain,
+                prompt_hint=prof.prompt_hint,
+            )
+            n_rgb, orm_rgba, _ = pipe.generate_pbr_sidecars(locked_rgba, custom_prof)
+            pbr_stem = args.out_pbr_dir / rel_key
+            pbr_stem.parent.mkdir(parents=True, exist_ok=True)
+            save_pbr_maps(pbr_stem, n_rgb, orm_rgba[..., :3], None, args.pbr_format)
+            deblock_built += 1
+
         # Overlay any high-detail AI remasters for non-CC0 UV-specific textures (e.g. doors, windows, carpets, wood slats)
         for rel_key, ai_path_str in sorted(extra_ai.items()):
             if rel_key in mappings:
@@ -444,7 +525,7 @@ def main(argv: list[str] | None = None) -> int:
         n = pipe.pack_deterministic_pk3(args.out_pbr_dir, args.pack_pbr_pk3)
         print(f"Packed PBR sidecar archive: {args.pack_pbr_pk3} ({n} files)")
 
-    print(f"Done: CC0_scanned={cc0_built}, extra_AI_props={ai_built}")
+    print(f"Done: CC0_scanned={cc0_built}, deblocked_props={deblock_built}, extra_AI_props={ai_built}")
     return 0
 
 

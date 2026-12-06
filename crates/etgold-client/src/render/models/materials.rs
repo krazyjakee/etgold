@@ -342,6 +342,23 @@ pub fn model_material_q3(ctx: &mut Q3ModelAssetCtx<'_>, shader: &str) -> Option<
     Some(material)
 }
 
+/// Returns `true` when an unscripted texture path belongs to world architecture or static map
+/// props whose PBR hints, procedural maps, and cosmetic PBR sidecars should be synthesized via
+/// [`ShaderLibrary::default_for_texture`] (while leaving unscripted player/character skins on the
+/// matte cloth fallback).
+fn is_synthetic_pbr_model_texture(path: &str) -> bool {
+    const PREFIXES: [&str; 4] = [
+        "textures/",
+        "models/mapobjects/",
+        "models/furniture/",
+        "models/props/",
+    ];
+    PREFIXES.iter().any(|prefix| {
+        path.get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    })
+}
+
 /// Decodes (on a background map-load worker) every texture [`model_material_q3`] would
 /// load for the model surface `shader`, into `textures` / `images`.
 pub fn prewarm_model_shader_textures(
@@ -361,6 +378,10 @@ pub fn prewarm_model_shader_textures(
         Some(def) => {
             load_shader_textures(def, false, true, vfs, settings, textures, images);
         }
+        None if is_synthetic_pbr_model_texture(shader_trimmed) => {
+            let def = ShaderLibrary::default_for_texture(shader_trimmed);
+            load_shader_textures(&def, false, true, vfs, settings, textures, images);
+        }
         None => {
             textures.load_diffuse(vfs, images, shader_trimmed, false);
         }
@@ -377,15 +398,11 @@ fn build_model_material_q3(
     let shader_def = if let Some(def) = ctx.shaders.and_then(|lib| lib.get(shader_trimmed)) {
         is_synthetic_world_tex = false;
         Some(def)
-    } else if shader_trimmed
-        .get(..9)
-        .is_some_and(|p| p.eq_ignore_ascii_case("textures/"))
-    {
-        // Unscripted world textures (`textures/...`, e.g. `textures/miltary_wall/concrete_c05`,
-        // `textures/metals_sd/detail_b`, `textures/town_wall/town_c38a`) placed on `.glb`/`.md3`
-        // architectural props should derive `PbrSurfaceHint` + procedural normals/ORM just like
-        // BSP faces (`ShaderLibrary::default_for_texture`) instead of falling back to flat matte
-        // quads with mismatched reflectance next to scripted walls on the same building.
+    } else if is_synthetic_pbr_model_texture(shader_trimmed) {
+        // Unscripted world textures (`textures/...`) and map props (`models/mapobjects/...`,
+        // `models/furniture/...`, `models/props/...`) derive `PbrSurfaceHint`, cosmetic PBR
+        // sidecars, and deblocked procedural maps just like BSP faces instead of falling back
+        // to flat matte chalk (`#213`, `#215`).
         synthetic_world_tex = ShaderLibrary::default_for_texture(shader_trimmed);
         is_synthetic_world_tex = true;
         Some(&synthetic_world_tex)

@@ -145,6 +145,25 @@
     "textures/metal_misc/ametal_m01": { "asset": "rusty_metal_02", "normal_boost": 1.35 },
     "textures/metal_misc/ametal_m02": { "asset": "rusty_metal_02", "normal_boost": 1.35 },
     "textures/metal_misc/ametal_m03": { "asset": "rusty_metal_02", "normal_boost": 1.35 },
-    "textures/metal_misc/metal_m06": { "asset": "rusty_metal_02", "normal_boost": 1.35 }
+    "textures/metal_misc/ametal_m03_slick": { "asset": "rusty_metal_02", "normal_boost": 1.30 },
+    "textures/metal_misc/metal_m06": { "asset": "rusty_metal_02", "normal_boost": 1.35 },
+
+    "textures/battery/rock_graynoise": { "asset": "rock_face_03", "normal_boost": 1.45 },
+    "models/mapobjects/seawall_rocks/rocks": { "asset": "rock_face_03", "normal_boost": 1.45 }
+  },
+  "deblock_upscale_pbr": {
+    "models/mapobjects/light/pendant_sd": { "target_dim": 512, "profile": "painted_armor", "roughness": 0.34, "metallic": 0.25, "normal_strength": 0.28 },
+    "models/mapobjects/light/cage_lightn": { "target_dim": 512, "profile": "bare_metal", "roughness": 0.38, "metallic": 0.65, "normal_strength": 0.32 },
+    "models/mapobjects/light/cage_light.blendn": { "target_dim": 512, "profile": "glass_water", "roughness": 0.16, "metallic": 0.0, "normal_strength": 0.12 },
+    "textures/lights/light_m15_small": { "target_dim": 512, "profile": "bare_metal", "roughness": 0.36, "metallic": 0.45, "normal_strength": 0.28 },
+    "textures/lights/light_c01_2k": { "target_dim": 512, "profile": "bare_metal", "roughness": 0.36, "metallic": 0.45, "normal_strength": 0.28 },
+    "textures/lights/light_xlight_2500": { "target_dim": 512, "profile": "bare_metal", "roughness": 0.32, "metallic": 0.35, "normal_strength": 0.24 },
+    "textures/lights/light_m16_10k": { "target_dim": 512, "profile": "bare_metal", "roughness": 0.36, "metallic": 0.45, "normal_strength": 0.28 },
+    "textures/lights/light_c02_10000": { "target_dim": 512, "profile": "bare_metal", "roughness": 0.36, "metallic": 0.45, "normal_strength": 0.28 },
+    "textures/lights/light_m5_red": { "target_dim": 512, "profile": "bare_metal", "roughness": 0.34, "metallic": 0.40, "normal_strength": 0.25 },
+    "models/mapobjects/blitz_sd/blitz_body": { "target_dim": 1024, "profile": "painted_armor", "roughness": 0.64, "metallic": 0.08, "normal_strength": 0.42 },
+    "models/mapobjects/blitz_sd/blitz_body2": { "target_dim": 1024, "profile": "painted_armor", "roughness": 0.64, "metallic": 0.08, "normal_strength": 0.42 },
+    "models/mapobjects/blitz_sd/blitz_tarp": { "target_dim": 1024, "profile": "cloth", "roughness": 0.90, "metallic": 0.0, "normal_strength": 0.48 },
+    "models/mapobjects/blitz_sd/blitz_wheel": { "target_dim": 512, "profile": "generic", "roughness": 0.78, "metallic": 0.12, "normal_strength": 0.50 }
   }
 }
