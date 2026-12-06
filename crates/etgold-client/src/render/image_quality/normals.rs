@@ -13,10 +13,6 @@ use super::*;
 /// recorded during tangent-space normal mip generation for Toksvig roughness-variance folding.
 #[derive(Debug, Clone, Default)]
 pub struct NormalMipLengths {
-    /// Width of mip level 0.
-    pub base_width: u32,
-    /// Height of mip level 0.
-    pub base_height: u32,
     /// Mip levels `1..mip_level_count`: `(width, height, quantized |avg_n| bytes)`.
     pub levels: Vec<(u32, u32, Vec<u8>)>,
 }
@@ -153,11 +149,7 @@ pub fn build_normal_texture_image_from_raw(
         TextureFormat::Rgba8Unorm,
         RenderAssetUsages::default(),
     );
-    let mut lengths = NormalMipLengths {
-        base_width: w,
-        base_height: h,
-        levels: Vec::new(),
-    };
+    let mut lengths = NormalMipLengths::default();
 
     if mipmaps {
         let levels = mip_level_count(w, h);

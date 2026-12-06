@@ -217,7 +217,7 @@ fn characters_follow_team_class_disguise_and_corpse_state() {
 
 #[test]
 fn static_character_files_match_the_models_crate_table() {
-    // #218: the allocation-free table must agree with `etgold_models::character_file`.
+    // The allocation-free table must agree with `etgold_models::character_file`.
     for axis in [false, true] {
         for class in 0..8 {
             assert_eq!(
@@ -1038,7 +1038,7 @@ fn horizontal_fov_converts_to_vertical() {
 fn mine_flag_rotation_stands_upright_along_ground_normal() {
     use crate::render::et_to_bevy_normal;
 
-    // #318 item 19: flat ground encodes `vectoangles((0, 0, 1)) = (-90 / 270, yaw, 0)`.
+    // Flat ground encodes `vectoangles((0, 0, 1)) = (-90 / 270, yaw, 0)`.
     // `model_rotation` laid the flag sideways; `mine_flag_rotation` stands local +Y upright.
     let flat_rot = mine_flag_rotation(glam::Vec3::new(270.0, 0.0, 0.0));
     let flat_up = flat_rot * Vec3::Y;
@@ -1285,7 +1285,7 @@ fn mounted_tank_player_stays_visible_and_resolves_tag_attachments() {
 
 #[test]
 fn union_frame_bounds_and_static_model_promotion() {
-    // #356: multi-frame ET Z-up bounds convert to conservative Bevy Y-up AABB (with -Y flip)
+    // Multi-frame ET Z-up bounds convert to conservative Bevy Y-up AABB (with -Y flip)
     // and exceed the old hardcoded [-96, 96] box for large animated props/vehicles.
     let aabb = union_et_frame_bounds([
         (
@@ -1518,7 +1518,7 @@ fn dynamic_motion_vectors_snaps_teleports_non_finite_and_preserves_smooth_motion
 fn health_and_ammo_cabinets_track_stock_tags_and_missing_item_art() {
     use bevy::ecs::world::CommandQueue;
 
-    // #380: verify full, partial, empty, refill, infinite-stock, and untrusted values.
+    // Verify full, partial, empty, refill, infinite-stock, and untrusted values.
     assert_eq!(cabinet_stock_count(100, 100), MAX_CABINET_TAGS);
     assert_eq!(cabinet_stock_count(50, 100), 3);
     assert_eq!(cabinet_stock_count(1, 100), 1);
@@ -2424,7 +2424,7 @@ fn dropped_item_stand_tag_spinning_and_modelindex2_weapon_rules() {
 
 #[test]
 fn spectator_barrel_tracking_uses_ps_client_num_and_mounted_flashes_attach() {
-    // #399: spectating a mounted MG42 / AA gunner (local_client_num != ps.client_num)
+    // Spectating a mounted MG42 / AA gunner (local_client_num != ps.client_num)
     // tracks `ps.viewangles` whenever `other_entity_num == ps.client_num && viewlocked != 0`.
     let lerp = glam::Vec3::new(0.0, 10.0, 0.0);
     let view = glam::Vec3::new(-5.0, 135.0, 0.0);
@@ -2449,7 +2449,7 @@ fn spectator_barrel_tracking_uses_ps_client_num_and_mounted_flashes_attach() {
         "other gunner's barrel stays on lerpAngles"
     );
 
-    // #399: `ET_MG42_BARREL` attaches `mg42muzzleflash` + `MuzzleAnchor` at +40 forward
+    // `ET_MG42_BARREL` attaches `mg42muzzleflash` + `MuzzleAnchor` at +40 forward
     // (scale 0.45 in 1P, 0.9 in 3P) owned by its gunner (or barrel when unmanned).
     let mg_1p = mounted_flash_spec(80, ET_MG42_BARREL, 0, 7, 0, 7, false).expect("1P MG42");
     assert_eq!((mg_1p.anchor_entity, mg_1p.shooter_entity), (7, 7));
@@ -2556,7 +2556,7 @@ fn tank_bits_chain_follows_cg_attach_bits_to_tank() {
 
 #[test]
 fn dropped_ammo_pack_with_density_2_uses_mod_model_0_shader() {
-    // #395: `CG_Item` (`cg_ents.c:922-928`) applies `modModels[0]` to dropped `WP_AMMO`
+    // `CG_Item` (`cg_ents.c:922-928`) applies `modModels[0]` to dropped `WP_AMMO`
     // pickups with `density == 2` when `modelindex2 == 0`.
     let mut ammo = WeaponFile::default();
     ammo.mod_models[0] = Some("models/multiplayer/ammopack/ammopack_2".to_owned());

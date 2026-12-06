@@ -147,7 +147,7 @@ pub const fn cursor_hint_scan_due(last_scan_ms: Option<i32>, now_ms: i32) -> boo
 const CH_VEHICLE_DIST: f32 = 180.0;
 
 /// Registry-aware local vehicle boarding cursor hint (`HINT_ACTIVATE`) supporting custom
-/// data-driven vehicle definitions (#168).
+/// data-driven vehicle definitions.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_local_vehicle_cursor_hint_with_registry(

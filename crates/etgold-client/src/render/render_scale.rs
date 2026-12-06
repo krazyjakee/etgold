@@ -81,16 +81,6 @@ impl WorldRenderScaleState {
     pub fn is_active(&self) -> bool {
         self.target_image.is_some()
     }
-
-    /// Physical dimensions of the active scaled 3D render target, if any.
-    #[must_use]
-    pub const fn target_size(&self) -> Option<UVec2> {
-        if self.target_image.is_some() {
-            Some(self.target_size)
-        } else {
-            None
-        }
-    }
 }
 
 /// Returns `true` when `render_scale` should use an off-screen scaled 3D target rather than

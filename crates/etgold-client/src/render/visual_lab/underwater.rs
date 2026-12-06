@@ -18,14 +18,10 @@ use bevy::render::extract_component::{
     ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin,
     UniformComponentPlugin,
 };
-use bevy::render::render_resource::binding_types::{sampler, texture_2d, uniform_buffer};
 use bevy::render::render_resource::{
-    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId,
-    CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode, FragmentState, Operations,
-    PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor,
-    Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType,
-    SpecializedRenderPipeline, SpecializedRenderPipelines, TextureFormat, TextureSampleType,
-    TextureViewId,
+    BindGroupLayoutDescriptor, CachedRenderPipelineId, FilterMode, PipelineCache,
+    RenderPipelineDescriptor, Sampler, SamplerDescriptor, ShaderType, SpecializedRenderPipeline,
+    SpecializedRenderPipelines, TextureFormat,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::view::{ExtractedView, ViewTarget};
@@ -39,6 +35,10 @@ use crate::render::coords::bevy_to_et_pos;
 use crate::render::fog::{
     GlobalFogState, MAX_SUBMERSION_PROBE_DEPTH, MapCollision, SubmersionMedium,
     estimate_submersion_depth,
+};
+use crate::render::post_process::{
+    SimplePostBindGroupCache, run_simple_post_pass, simple_post_layout,
+    simple_post_pipeline_descriptor,
 };
 use crate::render::presets::RenderSettings;
 use crate::render::sky::SkyPortalCamera;
@@ -471,17 +471,7 @@ fn init_underwater_ripple_pipeline(
     render_device: Res<RenderDevice>,
     fullscreen_shader: Res<FullscreenShader>,
 ) {
-    let layout = BindGroupLayoutDescriptor::new(
-        "etgold_underwater_ripple_layout",
-        &BindGroupLayoutEntries::sequential(
-            ShaderStages::FRAGMENT,
-            (
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                uniform_buffer::<UnderwaterLensRipple>(true),
-            ),
-        ),
-    );
+    let layout = simple_post_layout::<UnderwaterLensRipple>("etgold_underwater_ripple_layout");
     let sampler = render_device.create_sampler(&SamplerDescriptor {
         mag_filter: FilterMode::Linear,
         min_filter: FilterMode::Linear,
@@ -498,21 +488,13 @@ impl SpecializedRenderPipeline for UnderwaterRipplePipeline {
     type Key = TextureFormat;
 
     fn specialize(&self, format: Self::Key) -> RenderPipelineDescriptor {
-        RenderPipelineDescriptor {
-            label: Some("etgold_underwater_ripple".into()),
-            layout: vec![self.layout.clone()],
-            vertex: self.fullscreen_shader.to_vertex_state(),
-            fragment: Some(FragmentState {
-                shader: UNDERWATER_RIPPLE_SHADER_HANDLE,
-                targets: vec![Some(ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: ColorWrites::ALL,
-                })],
-                ..default()
-            }),
-            ..default()
-        }
+        simple_post_pipeline_descriptor(
+            "etgold_underwater_ripple",
+            self.layout.clone(),
+            &self.fullscreen_shader,
+            UNDERWATER_RIPPLE_SHADER_HANDLE,
+            format,
+        )
     }
 }
 
@@ -549,54 +531,22 @@ fn underwater_ripple_pass(
     pipeline_cache: Res<PipelineCache>,
     uniforms: Res<ComponentUniforms<UnderwaterLensRipple>>,
     mut ctx: RenderContext,
-    mut cached: Local<Option<(BufferId, TextureViewId, BindGroup)>>,
+    mut cached: Local<SimplePostBindGroupCache>,
 ) {
     let (target, pipeline, uniform_index) = view.into_inner();
-    let Some(pipeline) = pipeline_cache.get_render_pipeline(pipeline.0) else {
-        return;
-    };
-    let Some(buffer) = uniforms.buffer() else {
-        return;
-    };
-    let Some(uniform_binding) = uniforms.binding() else {
-        return;
-    };
-    let buffer_id = buffer.id();
-
-    let post = target.post_process_write();
-    let bind_group = match &mut *cached {
-        Some((b, t, bg)) if *b == buffer_id && *t == post.source.id() => bg,
-        slot => {
-            let bg = ctx.render_device().create_bind_group(
-                "etgold_underwater_ripple_bind_group",
-                &pipeline_cache.get_bind_group_layout(&ripple_pipeline.layout),
-                &BindGroupEntries::sequential((
-                    post.source,
-                    &ripple_pipeline.sampler,
-                    uniform_binding,
-                )),
-            );
-            &mut slot.insert((buffer_id, post.source.id(), bg)).2
-        }
-    };
-
-    let pass_descriptor = RenderPassDescriptor {
-        label: Some("etgold_underwater_ripple"),
-        color_attachments: &[Some(RenderPassColorAttachment {
-            view: post.destination,
-            depth_slice: None,
-            resolve_target: None,
-            ops: Operations::default(),
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    };
-    let mut pass = ctx.command_encoder().begin_render_pass(&pass_descriptor);
-    pass.set_pipeline(pipeline);
-    pass.set_bind_group(0, bind_group, &[uniform_index.index()]);
-    pass.draw(0..3, 0..1);
+    run_simple_post_pass(
+        &mut ctx,
+        target,
+        pipeline.0,
+        uniform_index,
+        &ripple_pipeline.layout,
+        &ripple_pipeline.sampler,
+        &pipeline_cache,
+        &uniforms,
+        &mut cached,
+        "etgold_underwater_ripple_bind_group",
+        "etgold_underwater_ripple",
+    );
 }
 
 #[cfg(test)]

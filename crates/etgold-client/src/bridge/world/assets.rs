@@ -43,8 +43,8 @@ pub(super) enum LiveVisual {
         shader: Option<&'static str>,
     },
     /// Vertex model (`.md3` / `.mdc`) with an optional `customSkin` (`CS_SKINS`),
-    /// `customShader` ([`CONSTRUCTION_SHADER`] or `WP_AMMO` upgraded pickup shader, #395), and
-    /// whether the entity requires per-entity frame animation (`VertexModelInstance`, #356) rather
+    /// `customShader` ([`CONSTRUCTION_SHADER`] or `WP_AMMO` upgraded pickup shader), and
+    /// whether the entity requires per-entity frame animation (`VertexModelInstance`) rather
     /// than shared static LOD meshes.
     Model {
         path: String,
@@ -61,7 +61,7 @@ pub(super) enum LiveVisual {
         stand_frame: i32,
     },
     /// Health (`true`) or ammo (`false`) supply cabinet stand plus `0..=6` stocked packs
-    /// attached to the stand's tags (`CG_Cabinet`, #380). `stand` is `false` when the stand model
+    /// attached to the stand's tags (`CG_Cabinet`). `stand` is `false` when the stand model
     /// is part of the static `.egw` world and only the packs are drawn.
     Cabinet {
         health: bool,
@@ -75,7 +75,7 @@ pub(super) enum LiveVisual {
         color_rgb: [u8; 3],
         tile_u: u16,
     },
-    /// `ET_EF_SPOTLIGHT` volumetric light cone + optional dynamic spotlight emitter (#366).
+    /// `ET_EF_SPOTLIGHT` volumetric light cone + optional dynamic spotlight emitter.
     Spotlight {
         color_rgb: [u8; 3],
         radius_q: u16,
@@ -325,11 +325,11 @@ impl<'a> LiveVisualRef<'a> {
 #[derive(Default)]
 pub(super) struct LiveAssets {
     vfs_id: usize,
-    /// Active-layer content signature of the synced [`Vfs`] (`0` until first sync, #108).
+    /// Active-layer content signature of the synced [`Vfs`] (`0` until first sync).
     vfs_sig: u64,
-    /// Address of the loaded map's `BspMap` (0 = none); a change drops map-scoped models (#204).
+    /// Address of the loaded map's `BspMap` (0 = none); a change drops map-scoped models.
     pub(super) map_id: usize,
-    /// Last observed [`TextureCache::epoch`] (`vid_restart` GPU handle invalidation, #372).
+    /// Last observed [`TextureCache::epoch`] (`vid_restart` GPU handle invalidation).
     texture_epoch: u64,
     pub(super) player_mesh: Option<Handle<Mesh>>,
     pub(super) missile_mesh: Option<Handle<Mesh>>,
@@ -341,12 +341,12 @@ pub(super) struct LiveAssets {
     pub(super) spotlight_materials: HashMap<[u8; 3], Handle<StandardMaterial>>,
     pub(super) corona_quad_mesh: Option<Handle<Mesh>>,
     pub(super) corona_texture: Option<Handle<Image>>,
-    /// Shared full-intensity [`StandardMaterial`] cache for dynamic `ET_CORONA` billboards (#372).
+    /// Shared full-intensity [`StandardMaterial`] cache for dynamic `ET_CORONA` billboards.
     pub(super) corona_materials: FlareMaterials,
     mds_models: HashMap<String, Option<Arc<MdsModel>>>,
     /// Parsed `.md3` / `.mdc` models whose tags carry `CS_TAGCONNECTS` children.
     tag_models: HashMap<String, Option<Arc<Md3Model>>>,
-    /// Parsed `.glb` scenes used only as a `tag_*` fallback when no `.md3`/`.mdc` exists (#36).
+    /// Parsed `.glb` scenes used only as a `tag_*` fallback when no `.md3`/`.mdc` exists.
     glb_tag_scenes: HashMap<String, Option<Arc<GlbScene>>>,
     /// Parsed `.tag` files carrying `CS_TAGCONNECTS` vehicle tags (e.g. `churchhill.tag`).
     tag_files: HashMap<String, Option<Arc<TagFile>>>,
@@ -354,14 +354,14 @@ pub(super) struct LiveAssets {
     /// `(lowercase_model_path, lowercase_skin_path)`.
     static_models: HashMap<(String, String), Arc<LiveModelParts>>,
     /// Map-load prefetched `Md3LodSet`s keyed by lowercase VFS path so live `CS_MODELS` spawns
-    /// avoid main-thread VFS reads and MD3 parsing (#111).
+    /// avoid main-thread VFS reads and MD3 parsing.
     prefetched_gamemodels: HashMap<String, Arc<etgold_models::Md3LodSet>>,
     /// Cached per-VFS availability of external `.md3` / `.mdc` / `.mds` models with drawable
-    /// surfaces (#382 graceful fallback on missing art).
+    /// surfaces (graceful fallback on missing art).
     model_available: HashMap<String, bool>,
-    /// Last observed `cl_modelOverrides` setting (`None` = default enabled, #36).
+    /// Last observed `cl_modelOverrides` setting (`None` = default enabled).
     model_overrides: Option<bool>,
-    /// Cached frame-0 tank-top MG nest tag poses indexed by `usize::from(browning)` (#123).
+    /// Cached frame-0 tank-top MG nest tag poses indexed by `usize::from(browning)`.
     pub(super) tank_bits_tags: [Option<TankBitsTags>; 2],
 }
 
@@ -373,7 +373,7 @@ pub(super) struct LiveModelParts {
     /// Unscaled frame-0 bounding radius of the full-detail model (`R_ComputeLOD`).
     pub(super) radius: f32,
     /// The model file failed to load (missing or unparsable): spawners draw the "ERROR"
-    /// marker instead (#27). `false` for a loaded model with no drawable surface.
+    /// marker instead. `false` for a loaded model with no drawable surface.
     pub(super) missing: bool,
 }
 
@@ -404,7 +404,7 @@ impl LiveAssets {
     }
 
     /// Drops cached map-scoped models and effect materials when the map changes or unloads, so
-    /// their meshes and materials can be freed with the old map (#204, #372).
+    /// their meshes and materials can be freed with the old map.
     pub(super) fn sync_map(&mut self, bsp: Option<&Arc<etgold_bsp::BspMap>>) {
         let id = bsp.map_or(0, |b| Arc::as_ptr(b) as usize);
         if id != self.map_id {
@@ -420,8 +420,7 @@ impl LiveAssets {
         }
     }
 
-    /// Refreshes the map-load prefetched `Md3LodSet` table when a newly prepared map is active
-    /// (#111).
+    /// Refreshes the map-load prefetched `Md3LodSet` table when a newly prepared map is active.
     pub(super) fn sync_prefetched_gamemodels(
         &mut self,
         prefetched: &HashMap<String, Arc<etgold_models::Md3LodSet>>,
@@ -431,7 +430,7 @@ impl LiveAssets {
         }
     }
 
-    /// Drops cached GPU handles whenever [`TextureCache::epoch`] bumps (`vid_restart`, #372).
+    /// Drops cached GPU handles whenever [`TextureCache::epoch`] bumps (`vid_restart`).
     pub(super) fn sync_texture_epoch(&mut self, epoch: u64) {
         if epoch != self.texture_epoch {
             self.texture_epoch = epoch;
@@ -444,14 +443,14 @@ impl LiveAssets {
         }
     }
 
-    /// Whether optional `.glb` static-prop overrides (`cl_modelOverrides`, #36) are enabled.
+    /// Whether optional `.glb` static-prop overrides (`cl_modelOverrides`) are enabled.
     #[must_use]
     pub(super) fn model_overrides_enabled(&self) -> bool {
         self.model_overrides.unwrap_or(true)
     }
 
     /// Updates the active `cl_modelOverrides` setting and clears cached static prop parts when it
-    /// flips (#36). Returns `true` when already-spawned live static props should respawn.
+    /// flips. Returns `true` when already-spawned live static props should respawn.
     pub(super) fn sync_model_overrides(&mut self, enabled: bool) -> bool {
         if self.model_overrides == Some(enabled) {
             return false;
@@ -558,11 +557,7 @@ fn cached_by_path<T>(
         .clone()
 }
 
-#[inline]
-fn ends_with_ignore_ascii_case(s: &str, suffix: &str) -> bool {
-    s.len() >= suffix.len()
-        && s.as_bytes()[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
-}
+use crate::render::coords::ends_with_ignore_ascii_case;
 
 /// Whether a server model path is a vertex model the bridge can load (`.md3`, or `.mdc`
 /// which `Md3Model::load_from_vfs` falls back to).
@@ -609,7 +604,7 @@ pub fn entity_model_scale(scale: glam::Vec3) -> Vec3 {
 /// Static frame-0 meshes of `path` and its LODs (`Md3LodSet`) routed through
 /// [`Q3EnhancedMaterial`] when scripted in `ShaderLibrary`, cached per `(model_path, skin_path)`
 /// in [`LiveAssets`] so projectiles, pickups, and props share GPU vertex buffers and the shared
-/// [`ModelMaterialCache`] template materials (#206). Lightgrid lighting swaps in shared variants
+/// [`ModelMaterialCache`] template materials. Lightgrid lighting swaps in shared variants
 /// from one [`LightgridLit`] on the entity root, so templates are never cloned per instance.
 pub(super) fn model_parts_q3(
     assets: &mut LiveAssets,
@@ -659,7 +654,7 @@ pub(super) fn model_parts_q3(
 }
 
 /// Single resolved visual representation for a non-constructible model or brush entity
-/// (`CG_Mover` / `CG_Explosive` / `CG_General`, #382).
+/// (`CG_Mover` / `CG_Explosive` / `CG_General`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntityRenderModel<'a> {
     /// No drawable model (missing art or non-renderable entity).
@@ -671,7 +666,7 @@ pub enum EntityRenderModel<'a> {
 }
 
 /// Returns `true` when `path` (`.md3`/`.mdc`) has a priority-eligible sibling `.glb` override
-/// in `vfs`, using O(1) VFS priority metadata without reading or parsing the `.glb` bytes (#122).
+/// in `vfs`, using O(1) VFS priority metadata without reading or parsing the `.glb` bytes.
 #[must_use]
 pub(super) fn glb_override_available_in_vfs(vfs: &etgold_vfs::Vfs, path: &str) -> bool {
     let Some(glb_path) = glb_override_path(path) else {
@@ -692,7 +687,7 @@ pub(super) fn glb_override_available_in_vfs(vfs: &etgold_vfs::Vfs, path: &str) -
 
 /// Whether `path` resolves to a loadable `.md3` / `.mdc` / `.mds` model with at least one
 /// drawable surface (or an active sibling `.glb` override in VFS), cached per VFS in
-/// [`LiveAssets::model_available`] (#382, #122).
+/// [`LiveAssets::model_available`].
 pub(super) fn external_model_available(
     assets: &mut LiveAssets,
     weapons: &mut WeaponAssetCache,
@@ -724,7 +719,7 @@ pub(super) fn external_model_available(
 }
 
 /// Resolves the single visual model for a non-constructible model/brush entity (`CG_Mover` /
-/// `CG_Explosive` / `CG_General`, #382).
+/// `CG_Explosive` / `CG_General`).
 ///
 /// Ordinary movers and breakables draw either their visible secondary external model
 /// (`modelindex2`) OR their primary inline BSP brush / model — never both at once. If a

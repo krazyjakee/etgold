@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use etgold_cvar::{EtColor, parse_color_spans};
 
 use crate::input::KeyBindTable;
 use crate::render::MapVfsResource;
@@ -425,70 +424,6 @@ pub(super) fn update_hud_extras_nodes_system(
     }
 }
 
-/// Updates existing Quake-coloured text lines and spans in place (including fade alpha),
-/// returning `false` when the line/span structure changed so the caller can fall back to respawn.
-#[allow(clippy::type_complexity)]
-fn try_update_quake_lines_in_place(
-    root: Entity,
-    text: &str,
-    alpha: f32,
-    children_q: &Query<&Children>,
-    line_styles_q: &mut Query<(&mut TextColor, &mut TextShadow), Without<TextSpan>>,
-    spans_q: &mut Query<(&mut TextSpan, &mut TextColor), Without<TextShadow>>,
-) -> bool {
-    if text.is_empty() {
-        return false;
-    }
-    let Ok(line_children) = children_q.get(root) else {
-        return false;
-    };
-    let line_entities: &[Entity] = line_children;
-    if text.split('\n').count() != line_entities.len() {
-        return false;
-    }
-    let a = alpha.clamp(0.0, 1.0);
-    let line_color = theme::TEXT_PARCHMENT.with_alpha(a);
-    let shadow_color = Color::srgba(0.0, 0.0, 0.0, 0.8 * a);
-    for (line, &line_ent) in text.split('\n').zip(line_entities) {
-        let Ok(span_children) = children_q.get(line_ent) else {
-            return false;
-        };
-        let span_entities: &[Entity] = span_children;
-        let parsed = parse_color_spans(line);
-        if span_entities.len() != parsed.len()
-            || !line_styles_q.contains(line_ent)
-            || !span_entities.iter().all(|e| spans_q.contains(*e))
-        {
-            return false;
-        }
-        if let Ok((mut root_color, mut shadow)) = line_styles_q.get_mut(line_ent) {
-            if root_color.0 != line_color {
-                root_color.0 = line_color;
-            }
-            if shadow.color != shadow_color {
-                shadow.color = shadow_color;
-            }
-        }
-        for (&span_ent, span) in span_entities.iter().zip(parsed) {
-            if let Ok((mut text_span, mut text_color)) = spans_q.get_mut(span_ent) {
-                if text_span.0 != span.text {
-                    text_span.0 = span.text;
-                }
-                let base = if span.color == EtColor::WHITE {
-                    theme::TEXT_PARCHMENT
-                } else {
-                    theme::et_color_to_bevy(span.color)
-                };
-                let color = base.with_alpha(base.alpha() * a);
-                if text_color.0 != color {
-                    text_color.0 = color;
-                }
-            }
-        }
-    }
-    true
-}
-
 /// Text components (`banner`, `ranktext`, `cursorhintstext`, `sprinttext`, `breathtext`,
 /// `weaponchargetext`).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -559,12 +494,12 @@ pub(super) fn update_extra_texts_system(
         text.clone_into(&mut cache.0);
         cache.1 = alpha_step;
         let a = f32::from(alpha_step) / 15.0;
-        if try_update_quake_lines_in_place(
+        if theme::try_update_quake_lines_in_place(
             entity,
             text,
             a,
             &children_q,
-            &mut line_styles_q,
+            Some(&mut line_styles_q),
             &mut spans_q,
         ) {
             continue;

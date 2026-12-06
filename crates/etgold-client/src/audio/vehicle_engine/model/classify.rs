@@ -1,6 +1,6 @@
 //! Vehicle audio path classification, canonical stock paths, and archetype descriptors.
 
-use etgold_physics::{DynamicVehicleSpec, VehicleAudioProfile, VehicleDefinition, VehicleType};
+use etgold_physics::{DynamicVehicleSpec, VehicleAudioProfile, VehicleDefinition};
 
 use crate::audio::cache::normalize_sound_path_cow;
 
@@ -11,7 +11,6 @@ pub const SOUND_TANK_REVUP: &str = "sound/vehicles/tank/tank_revup.wav";
 pub const SOUND_TANK_REVDOWN: &str = "sound/vehicles/tank/tank_revdown.wav";
 pub const SOUND_TANK_START: &str = "sound/vehicles/tank/tank_start.wav";
 pub const SOUND_TANK_STOP: &str = "sound/vehicles/tank/tank_stop.wav";
-pub const SOUND_TANK_TURRET_START: &str = "sound/vehicles/tank/turret_end.wav";
 pub const SOUND_TANK_TURRET_SPIN: &str = "sound/vehicles/tank/turret_spin.wav";
 pub const SOUND_TANK_TURRET_STOP: &str = "sound/vehicles/tank/turret_end.wav";
 
@@ -113,45 +112,6 @@ impl VehicleLoopSpec {
         match self.archetype {
             VehicleAudioArchetype::Tank => SOUND_TANK_REVDOWN,
             VehicleAudioArchetype::Truck | VehicleAudioArchetype::Generic => SOUND_TRUCK_REVDOWN,
-        }
-    }
-
-    /// Canonical loop spec for a built-in Native drivable vehicle archetype.
-    #[must_use]
-    pub fn for_native(vtype: VehicleType) -> Self {
-        match vtype {
-            VehicleType::Tank => Self {
-                archetype: VehicleAudioArchetype::Tank,
-                idle_path: SOUND_TANK_IDLE.to_owned(),
-                move_path: Some(SOUND_TANK_MOVE.to_owned()),
-                revup_path: Some(SOUND_TANK_REVUP.to_owned()),
-                revdown_path: Some(SOUND_TANK_REVDOWN.to_owned()),
-                start_path: Some(SOUND_TANK_START.to_owned()),
-                stop_path: Some(SOUND_TANK_STOP.to_owned()),
-                track_or_tyre_path: None,
-                turret_spin_path: Some(SOUND_TANK_TURRET_SPIN.to_owned()),
-                turret_stop_path: Some(SOUND_TANK_TURRET_STOP.to_owned()),
-                suspension_thump_path: Some(SOUND_VEHICLE_SUSPENSION_THUMP.to_owned()),
-                horn_path: None,
-                weapon_fire_path: None,
-                is_move_hint: false,
-            },
-            VehicleType::TransportTruck => Self {
-                archetype: VehicleAudioArchetype::Truck,
-                idle_path: SOUND_TRUCK_IDLE.to_owned(),
-                move_path: Some(SOUND_TRUCK_MOVE.to_owned()),
-                revup_path: Some(SOUND_TRUCK_REVUP.to_owned()),
-                revdown_path: Some(SOUND_TRUCK_REVDOWN.to_owned()),
-                start_path: Some(SOUND_TRUCK_START.to_owned()),
-                stop_path: Some(SOUND_TRUCK_STOP.to_owned()),
-                track_or_tyre_path: None,
-                turret_spin_path: None,
-                turret_stop_path: None,
-                suspension_thump_path: Some(SOUND_VEHICLE_SUSPENSION_THUMP.to_owned()),
-                horn_path: None,
-                weapon_fire_path: None,
-                is_move_hint: false,
-            },
         }
     }
 
@@ -393,12 +353,6 @@ pub fn classify_vehicle_engine_loop(path: &str) -> Option<VehicleLoopSpec> {
             is_move_hint: false,
         })
     }
-}
-
-/// Returns `true` when `path` is a vehicle engine loop handled by `VehicleEngineAudio`.
-#[must_use]
-pub fn is_vehicle_engine_loop_path(path: &str) -> bool {
-    classify_vehicle_engine_loop(path).is_some()
 }
 
 /// Identifies a classic map script `revup` or `revdown` one-shot under `sound/vehicles/`.

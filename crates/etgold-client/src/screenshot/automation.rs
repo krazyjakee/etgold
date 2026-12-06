@@ -210,7 +210,7 @@ pub struct BenchmarkSummary {
     pub mean_fps: f64,
     /// Minimum FPS (`1000.0 / max_ms`).
     pub min_fps: f64,
-    /// 1% low FPS across the slowest 1% of measured frames (plan §6.1 `Low` target >= 40).
+    /// 1% low FPS across the slowest 1% of measured frames.
     pub p1_low_fps: f64,
     /// Median FPS (`1000.0 / p50_ms`).
     pub p50_fps: f64,

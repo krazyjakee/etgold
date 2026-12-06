@@ -4,6 +4,7 @@
 use etgold_net::far_noise::{FarNoise, FarNoiseKind};
 
 use crate::audio::channels::NO_MUFFLE_CUTOFF_HZ;
+use crate::render::coords::smoothstep;
 
 /// Speed of sound in Quake units per second (1 unit ~ 1 inch: 343 m/s ~ 13,500 in/s).
 pub const SPEED_OF_SOUND_UPS: f32 = 13_500.0;
@@ -66,16 +67,6 @@ pub enum SourceView {
     Player,
     /// The source is a vehicle in our snapshot.
     Vehicle,
-}
-
-/// Smooth `0..1` step between `edge0` and `edge1`.
-#[must_use]
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    if edge1 <= edge0 {
-        return if x >= edge1 { 1.0 } else { 0.0 };
-    }
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 /// Far-field distance gain: flat inside `reference`, then a gentle inverse-distance rolloff that

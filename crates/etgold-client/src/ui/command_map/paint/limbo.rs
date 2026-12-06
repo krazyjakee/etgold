@@ -1,5 +1,4 @@
-//! Interactive Limbo command map (`limbo_command_map` / `limbo_command_map_with_territory` /
-//! `limbo_command_map_interactive`).
+//! Interactive Limbo command map (`limbo_command_map_interactive`).
 
 use bevy_egui::egui;
 use etgold_cgame::territory::TerritoryMapOverlayRef;
@@ -68,53 +67,6 @@ pub struct LimboMapFeedback<'a> {
     pub selected_spawn_id: u8,
     /// Optional recent click confirmation/rejection animation and banner.
     pub recent_click: Option<LimboRecentClick<'a>>,
-}
-
-/// Limbo command map (`CG_DrawMap` interactive): whole map north-up, objectives, spawn flags and
-/// teammates, with primary-objective animations and hover feedback. Returns the clicked spawn id
-/// (`setspawnpt N`).
-pub fn limbo_command_map(
-    ui: &mut egui::Ui,
-    size: egui::Vec2,
-    coords: Option<&MapCoords>,
-    textures: &MapTextures,
-    icons: &[MapIcon],
-    now_secs: f64,
-    scratch: &mut MapPaintScratch,
-) -> Option<u8> {
-    limbo_command_map_with_territory(
-        ui, size, coords, textures, icons, None, None, now_secs, scratch,
-    )
-}
-
-/// Limbo command map with optional [`TerritoryMapOverlayRef`] and [`ActiveCaptureZoneHud`] bar.
-#[allow(clippy::too_many_arguments)]
-pub fn limbo_command_map_with_territory(
-    ui: &mut egui::Ui,
-    size: egui::Vec2,
-    coords: Option<&MapCoords>,
-    textures: &MapTextures,
-    icons: &[MapIcon],
-    territory: Option<TerritoryMapOverlayRef<'_>>,
-    active_zone: Option<&ActiveCaptureZoneHud>,
-    now_secs: f64,
-    scratch: &mut MapPaintScratch,
-) -> Option<u8> {
-    match limbo_command_map_interactive(
-        ui,
-        size,
-        coords,
-        textures,
-        icons,
-        territory,
-        active_zone,
-        now_secs,
-        LimboMapFeedback::default(),
-        scratch,
-    ) {
-        Some(LimboMapClick::Selected { spawn_id, .. }) => Some(spawn_id),
-        _ => None,
-    }
 }
 
 /// Limbo command map with territory overlay, full-area click/hover selection, clear selected-spawn

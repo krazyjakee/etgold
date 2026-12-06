@@ -174,7 +174,7 @@ pub fn extract_q3_uniform(
     }
 
     // Give water a gentle default scroll/turbulence if the stock shader did not specify tcMod
-    // (only genuinely see-through water: see `derive_pbr_hint`, #278).
+    // (only genuinely see-through water: see `derive_pbr_hint`).
     if shader.pbr_hint.is_water
         && (u.flags & Q3_FLAG_HAS_TC_TURB) == 0
         && u.tc_mod_a.x.abs() < 1e-6
@@ -286,7 +286,7 @@ pub fn is_fog_only_shader(shader: &ShaderDef) -> bool {
 
 /// Whether Bevy's distance fog (ET's GL fog of `fogvars` / `CS_FOGVARS`) applies to `shader`:
 /// `nofog` shaders are only fogged through stages with `fog on` (`R_FogOn` per stage in
-/// `RB_IterateStagesGeneric`; `fog off` only matters on `nofog` shaders, #279).
+/// `RB_IterateStagesGeneric`; `fog off` only matters on `nofog` shaders).
 #[must_use]
 pub fn shader_uses_global_fog(shader: &ShaderDef) -> bool {
     !shader.no_fog || primary_diffuse_stage(shader).is_some_and(|stage| stage.fog == Some(true))
@@ -384,7 +384,7 @@ pub fn plain_q3_material(base: StandardMaterial, settings: &RenderSettings) -> Q
     }
 }
 
-/// Classifies `shader` into a [`Q3_SURF_*`] micro-detail category (`#192`).
+/// Classifies `shader` into a [`Q3_SURF_*`] micro-detail category.
 #[must_use]
 pub fn classify_surface_category(shader: &ShaderDef) -> u32 {
     let parms = shader.surface_parms;
@@ -457,7 +457,7 @@ pub fn classify_surface_category(shader: &ShaderDef) -> u32 {
     }
 }
 
-/// Computes custom-map-safe eligibility bitflags (`Q3_META_*`) for Visual Lab features (`#192`, `#193`, `#195`).
+/// Computes custom-map-safe eligibility bitflags (`Q3_META_*`) for Visual Lab features.
 #[must_use]
 pub fn compute_exp_meta_flags(
     shader: &ShaderDef,
@@ -520,7 +520,7 @@ pub fn compute_exp_meta_flags(
         || lower.contains("tile")
         || lower.contains("shutter");
 
-    // #192 / #18 World-space triplanar close-up micro-detail (zero-mean tiled detail atlas):
+    // World-space triplanar close-up micro-detail (zero-mean tiled detail atlas):
     // - Natural organic surfaces (bark/trunks, rocks/cliffs, snow, dirt/terrain) receive full
     //   triplanar micro-detail where 2003 map UVs stretch heavily up close.
     // - Architectural stone, concrete, brick, and wood surfaces receive calibrated subtle tactile
@@ -536,7 +536,7 @@ pub fn compute_exp_meta_flags(
         }
     }
 
-    // #193 POM: strictly opaque, static, non-deformed, non-scrolling architectural surfaces.
+    // POM: strictly opaque, static, non-deformed, non-scrolling architectural surfaces.
     let has_tc_anim = primary_diffuse_stage(shader).is_some_and(|st| {
         st.tc_gen == TcGen::Environment
             || st.tc_mods.iter().any(|m| {
@@ -561,7 +561,7 @@ pub fn compute_exp_meta_flags(
         meta |= Q3_META_ALLOW_POM;
     }
 
-    // #195 Foliage sway: STRICTLY non-solid / alpha-masked / distanceCull / double-sided upright
+    // Foliage sway: STRICTLY non-solid / alpha-masked / distanceCull / double-sided upright
     // foliage or banners — NEVER opaque single-sided solid brushwork (even if named "grass" or
     // "tree") and NEVER fallen ground litter lying flat on the floor (e.g. Oasis `floorpalmleaf`,
     // `floor_leaf1`, `deadbranch*`).
@@ -620,7 +620,7 @@ pub struct Q3MaterialBuildInputs<'a> {
     pub layer_textures: [Option<Handle<Image>>; Q3_MAX_STAGE_LAYERS],
 }
 
-/// Optional authored PBR sidecar inputs layered onto [`Q3MaterialBuildInputs`] (`#14`).
+/// Optional authored PBR sidecar inputs layered onto [`Q3MaterialBuildInputs`].
 #[derive(Default, Clone)]
 pub struct Q3PbrSidecarInputs {
     /// Indirect ambient occlusion map (`_ao` or `_orm` R-channel) bound to
@@ -650,7 +650,7 @@ pub fn material_is_unlit(shader: &ShaderDef, has_lightmap: bool) -> bool {
 /// When `has_authored_metallic_map` is `true` (an authored `_m` or `_orm` sidecar supplies the
 /// glTF metallic channel), the pre-damping metallic scalar is forced to `1.0` regardless of
 /// `shader.pbr_hint.metallic` so bare metal rivets/hinges on heuristic-dielectric textures are
-/// never zeroed out (`#14`). `VisualPreset::Classic` always forces `metallic = 0.0`.
+/// never zeroed out. `VisualPreset::Classic` always forces `metallic = 0.0`.
 #[must_use]
 pub fn standard_pbr_scalars(
     shader: &ShaderDef,
@@ -680,7 +680,7 @@ pub fn standard_pbr_scalars(
 
     // Classic reproduces ET's `texture * light` exactly: PBR hints would darken lightmapped
     // "metal" surfaces (Bevy scales lightmap diffuse by `1 - metallic`) and add sun specular.
-    // Issue #10: ET Gold restores full authored/hinted `metallic` values (`0.8–1.0` on bare
+    // ET Gold restores full authored/hinted `metallic` values (`0.8–1.0` on bare
     // metal, `0.0` on painted armor / stone / wood / dirt) paired with HDR Sky IBL + interior
     // reflection bounce.
     if settings.preset == VisualPreset::Classic {
@@ -733,7 +733,7 @@ pub(super) fn muzzle_flash_additive_gain(shader_name: &str, preset: VisualPreset
 }
 
 /// [`build_q3_enhanced_material`] with optional authored PBR sidecar metadata (`_ao`/`_orm`
-/// indirect occlusion and authored `_m`/`_orm` metallic scalar gating, `#14`).
+/// indirect occlusion and authored `_m`/`_orm` metallic scalar gating).
 #[must_use]
 pub fn build_q3_enhanced_material_with_pbr(
     inputs: Q3MaterialBuildInputs<'_>,
@@ -833,7 +833,7 @@ pub fn build_q3_enhanced_material_with_pbr(
         // `main_pass_post_lighting_processing` never double-fogs; `q3_enhanced.wgsl` blends
         // global fog in display (sRGB gamma) space with view-forward Z depth via
         // `Q3_FLAG_GLOBAL_FOG` (and black attenuation on additive stages via
-        // `Q3_FLAG_ADDITIVE_FOG`, #1).
+        // `Q3_FLAG_ADDITIVE_FOG`).
         fog_enabled: false,
         unlit,
         ..default()
@@ -868,7 +868,7 @@ pub fn build_q3_enhanced_material_with_pbr(
     ExtendedMaterial { base, extension }
 }
 
-/// Attaches (or clears) a baked directional deluxemap atlas page on `material` (Issue #9).
+/// Attaches (or clears) a baked directional deluxemap atlas page on `material`.
 ///
 /// Sets [`Q3_DELUXE_ACTIVE`] in `extension.params.exp_info.w` only when `deluxemap` is `Some`,
 /// the material is PBR-lit (`!base.unlit`), lightmapped (`Q3_FLAG_HAS_LIGHTMAP`), and not

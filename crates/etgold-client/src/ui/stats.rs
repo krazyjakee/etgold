@@ -96,15 +96,7 @@ pub const WEAPON_STATS_INFO_ETMAIN: [(&str, &str, bool); 22] = [
 pub const WS_SYRINGE_ETMAIN: usize = 14;
 
 /// `skillNames[SK_NUM_SKILLS]`.
-pub const SKILL_NAMES: [&str; 7] = [
-    "Battle Sense",
-    "Engineering",
-    "First Aid",
-    "Signals",
-    "Light Weapons",
-    "Heavy Weapons",
-    "Covert Ops",
-];
+pub use etgold_cgame::SKILL_NAMES;
 
 /// `hits / shots` as a percentage (`0` without shots).
 fn hit_percent(hits: i32, shots: i32) -> f32 {

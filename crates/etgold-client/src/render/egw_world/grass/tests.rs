@@ -61,7 +61,7 @@ fn spawned_chunk_seeds_global_transform_before_propagation() {
 
     let mut queue = CommandQueue::default();
     let mut commands = Commands::new(&mut queue, &world);
-    let root = spawn_grass_chunk(&mut commands, (3, 2), origin, &mut pending_children);
+    let root = spawn_grass_chunk(&mut commands, origin, &mut pending_children);
     queue.apply(&mut world);
 
     assert!(pending_children.is_empty());

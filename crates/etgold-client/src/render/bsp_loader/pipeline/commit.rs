@@ -112,6 +112,7 @@ pub(super) fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderP
         script_initial_state,
         stream_bounds,
         egw,
+        prewarm_remaps,
     } = prepared;
     let tinted_glass_surfaces = tinted_glass.surface_count;
     // Despawn all entities belonging to the previously loaded map.
@@ -165,6 +166,7 @@ pub(super) fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderP
         }
     }
     params.shader_remaps.reset_map_materials();
+    params.shader_remaps.set_prepared_remaps(prewarm_remaps);
 
     let mut material_cache: HashMap<(usize, bool, Option<usize>), Handle<Q3EnhancedMaterial>> =
         HashMap::new();

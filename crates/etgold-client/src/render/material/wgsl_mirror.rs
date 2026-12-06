@@ -126,13 +126,7 @@ fn q3_water_fbm_cpu(mut p: Vec2) -> f32 {
     acc.clamp(0.0, 1.0)
 }
 
-/// Smooth Hermite interpolation mirroring WGSL `smoothstep`.
-#[inline]
-#[must_use]
-fn smoothstep_cpu(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0).max(1e-6)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
+use crate::render::coords::smoothstep as smoothstep_cpu;
 
 /// CPU mirror of `Q3WaterWaveSample` in `q3_enhanced.wgsl`.
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -378,7 +378,7 @@ pub(super) fn halve_to_max_texture_dim(
 /// Returns `(all_transparent, all_black)` for the 1-pixel outer perimeter of an RGBA8 image.
 /// Used for `clampmap` mip chains so decals/ripples with pure transparent or pure black edges
 /// never bleed bright interior pixels into clamped outer border texels across lower mip levels.
-fn clamped_rgba_border_kind(src: &[u8], w: usize, h: usize) -> (bool, bool) {
+pub(super) fn clamped_rgba_border_kind(src: &[u8], w: usize, h: usize) -> (bool, bool) {
     if w < 4 || h < 4 || src.len() < w.saturating_mul(h).saturating_mul(4) {
         return (false, false);
     }
@@ -405,7 +405,7 @@ fn clamped_rgba_border_kind(src: &[u8], w: usize, h: usize) -> (bool, bool) {
 }
 
 /// Preserves a clean transparent or black 1-pixel outer perimeter on a downsampled `clampmap` mip.
-fn enforce_clamped_rgba_border(
+pub(super) fn enforce_clamped_rgba_border(
     dst: &mut [u8],
     w: usize,
     h: usize,

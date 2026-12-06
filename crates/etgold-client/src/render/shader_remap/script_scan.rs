@@ -1,20 +1,17 @@
 //! Parsing and pre-staging resolution for `maps/<map>.script` `remapshader` commands.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::Mutex;
 
 use bevy::prelude::Handle;
 use etgold_bsp::BspMap;
 use etgold_shader::{ShaderLibrary, normalize_shader_name};
 use etgold_vfs::Vfs;
 
+use crate::render::map_script::{split_tokens, strip_comments};
 use crate::render::material::{Q3EnhancedMaterial, shader_uses_lightmap};
 
 /// Maximum `.script` size scanned for `remapshader` commands (4 MiB, matches `map_script`).
 const MAX_SCRIPT_BYTES: usize = 4 * 1024 * 1024;
-
-/// Maximum number of concurrent background-prepared map remap lists kept before commit.
-const MAX_STASHED_PREPARED_MAPS: usize = 4;
 
 /// One parsed `remapshader <from> <to>` command from a `maps/<map>.script` file.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -59,29 +56,6 @@ pub(crate) struct PrewarmedRemapWarmupEntry {
     pub casts_shadows: bool,
 }
 
-static PREPARED_MAP_REMAPS: Mutex<Vec<(usize, PreparedMapRemaps)>> = Mutex::new(Vec::new());
-
-/// Hands off `.script` remap targets resolved during background `prepare_map` to the commit pass
-/// keyed by `Arc::as_ptr(&bsp) as usize`.
-pub(crate) fn stash_prepared_map_remaps(bsp_ptr: usize, remaps: PreparedMapRemaps) {
-    let mut guard = PREPARED_MAP_REMAPS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    guard.retain(|(ptr, _)| *ptr != bsp_ptr);
-    if guard.len() >= MAX_STASHED_PREPARED_MAPS {
-        guard.remove(0);
-    }
-    guard.push((bsp_ptr, remaps));
-}
-
-pub(super) fn take_prepared_map_remaps(bsp_ptr: usize) -> Option<PreparedMapRemaps> {
-    let mut guard = PREPARED_MAP_REMAPS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let idx = guard.iter().position(|(ptr, _)| *ptr == bsp_ptr)?;
-    Some(guard.swap_remove(idx).1)
-}
-
 /// Normalized map stem (e.g. `"maps/goldrush.bsp"` -> `"goldrush"`).
 fn normalize_map_stem(map_name: &str) -> &str {
     let trimmed = map_name.trim().trim_matches(['/', '\\']);
@@ -94,84 +68,6 @@ fn normalize_map_stem(map_name: &str) -> &str {
         .unwrap_or(without_dir)
 }
 
-/// Strips `//` line comments and `/* ... */` block comments while preserving newlines and quoted
-/// strings.
-fn strip_script_comments(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    let mut in_quotes = false;
-    while let Some(c) = chars.next() {
-        if in_quotes {
-            out.push(c);
-            if c == '"' || c == '\n' {
-                in_quotes = false;
-            }
-            continue;
-        }
-        if c == '"' {
-            in_quotes = true;
-            out.push(c);
-        } else if c == '/' && chars.peek() == Some(&'/') {
-            chars.next();
-            for nc in chars.by_ref() {
-                if nc == '\n' {
-                    out.push('\n');
-                    break;
-                }
-            }
-        } else if c == '/' && chars.peek() == Some(&'*') {
-            chars.next();
-            while let Some(nc) = chars.next() {
-                if nc == '\n' {
-                    out.push('\n');
-                } else if nc == '*' && chars.peek() == Some(&'/') {
-                    chars.next();
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-/// Splits one script statement into whitespace-separated tokens, respecting `"quoted strings"`.
-fn split_script_tokens(segment: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut chars = segment.chars().peekable();
-    while let Some(&c) = chars.peek() {
-        if c.is_whitespace() {
-            chars.next();
-            continue;
-        }
-        if c == '"' {
-            chars.next();
-            let mut tok = String::new();
-            for nc in chars.by_ref() {
-                if nc == '"' {
-                    break;
-                }
-                tok.push(nc);
-            }
-            tokens.push(tok);
-        } else {
-            let mut tok = String::new();
-            while let Some(&nc) = chars.peek() {
-                if nc.is_whitespace() || nc == '"' {
-                    break;
-                }
-                tok.push(nc);
-                chars.next();
-            }
-            if !tok.is_empty() {
-                tokens.push(tok);
-            }
-        }
-    }
-    tokens
-}
-
 /// Parses deduplicated `remapshader <from> <to>` pairs from a W:ET `.script` file.
 ///
 /// Command matching is ASCII case-insensitive, ignores `remapshaderflush`, self-remaps, empty
@@ -179,7 +75,7 @@ fn split_script_tokens(segment: &str) -> Vec<String> {
 /// `"quoted tokens"`.
 #[must_use]
 pub fn parse_script_remap_pairs(script: &str) -> Vec<ScriptShaderRemap> {
-    let cleaned = strip_script_comments(script);
+    let cleaned = strip_comments(script);
     let mut out = Vec::new();
     let mut seen: HashSet<ScriptShaderRemap> = HashSet::new();
 
@@ -199,7 +95,7 @@ pub fn parse_script_remap_pairs(script: &str) -> Vec<ScriptShaderRemap> {
             if is_brace || i == bytes.len() {
                 let seg = raw_line[seg_start..i].trim();
                 if !seg.is_empty() {
-                    let tokens = split_script_tokens(seg);
+                    let tokens = split_tokens(seg);
                     if tokens.len() >= 3 && tokens[0].eq_ignore_ascii_case("remapshader") {
                         let from = normalize_shader_name(&tokens[1]);
                         let to = normalize_shader_name(&tokens[2]);

@@ -109,7 +109,7 @@ impl ParsedMapScript {
 }
 
 /// Strips `//` line comments and `/* ... */` block comments while preserving newlines and strings.
-fn strip_comments(input: &str) -> String {
+pub(crate) fn strip_comments(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
     let mut in_quotes = false;
@@ -150,7 +150,7 @@ fn strip_comments(input: &str) -> String {
 }
 
 /// Splits a statement line into whitespace-separated tokens, respecting `"quoted strings"`.
-fn split_tokens(line: &str) -> Vec<String> {
+pub(crate) fn split_tokens(line: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut chars = line.chars().peekable();
     while let Some(&c) = chars.peek() {

@@ -8,7 +8,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use bevy::camera::primitives::Frustum;
 use bevy::prelude::*;
 use etgold_bsp::{
     BspMap, EgwHeightfieldCutoutMask, EgwHeightfieldTile, EgwHeightfieldTileData, EgwInstance,
@@ -17,7 +16,6 @@ use etgold_bsp::{
 use etgold_net::systeminfo::ServerViewLimits;
 
 use crate::hardware_profile::HardwareTier;
-use crate::render::coords::bevy_to_et_pos;
 use crate::render::presets::{RenderSettings, VisualPreset};
 
 pub mod async_terrain;
@@ -316,27 +314,6 @@ pub struct EgwFrustumPlanes {
 }
 
 impl EgwFrustumPlanes {
-    /// Convert a Bevy Y-up camera [`Frustum`] into normalized id Tech 3 Z-up half-space planes.
-    ///
-    /// Returns `None` if any half-space is degenerate or non-finite (e.g. an uninitialized
-    /// frustum before camera update systems have populated it).
-    #[must_use]
-    pub fn from_bevy_frustum(frustum: &Frustum) -> Option<Self> {
-        let mut planes = [(Vec3::ZERO, 0.0); 6];
-        for (slot, half_space) in planes.iter_mut().zip(frustum.half_spaces.iter()) {
-            let nd = half_space.normal_d();
-            let n_bevy = Vec3::new(nd.x, nd.y, nd.z);
-            let len = n_bevy.length();
-            if !len.is_finite() || len <= 1e-6 || !nd.w.is_finite() {
-                return None;
-            }
-            // Orthogonal basis change `bevy_to_et_pos` preserves unit length and inner products.
-            let n_et = bevy_to_et_pos(n_bevy / len);
-            *slot = (n_et, nd.w / len);
-        }
-        Some(Self { planes })
-    }
-
     /// Test whether a Z-up sphere `(center, radius)` intersects or lies inside the frustum.
     #[must_use]
     pub fn intersects_sphere(&self, center: Vec3, radius: f32) -> bool {

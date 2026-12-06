@@ -1,6 +1,7 @@
 //! `PostUpdate` vehicle engine, turret traverse, and suspension audio system.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy_seedling::pool::Sampler;
@@ -18,8 +19,7 @@ use super::model::{
     SUSPENSION_THUMP_RANGE, VehicleLoopSpec, doppler_pitch_factor,
 };
 use super::state::{
-    ActiveVehicleEngine, ClassicEngineObservation, VehicleAudioKey, VehicleEngineAudio,
-    VehicleEngineFeed,
+    ActiveVehicleEngine, FrameVehicleSample, VehicleAudioKey, VehicleEngineAudio, VehicleEngineFeed,
 };
 use crate::audio::channels::{NO_MUFFLE_CUTOFF_HZ, effective_range};
 use crate::audio::playback::SoundLoader;
@@ -103,30 +103,6 @@ fn voice_state(
     }
 }
 
-/// One frame's sampled kinematic snapshot for either a Native `ET_VEHICLE` or classic `ET_MOVER`.
-struct FrameVehicleSample {
-    key: VehicleAudioKey,
-    is_classic: bool,
-    spec: VehicleLoopSpec,
-    tuning: EngineTuning,
-    has_turret: bool,
-    origin_et: glam::Vec3,
-    vel_et: glam::Vec3,
-    speed_qu: f32,
-    hull_yaw: Option<f32>,
-    turret_yaw: Option<f32>,
-    vel_z: Option<f32>,
-    active_demand: bool,
-    /// Occupied seats reported by the server (diagnostics; `0` for classic movers).
-    occupied: usize,
-    destroyed: bool,
-    server_move_hint: Option<bool>,
-    volume_scale: f32,
-    range: f32,
-    enclosed_first_person: bool,
-    is_local_vehicle: bool,
-}
-
 /// `PostUpdate` system driving continuous spatial engine, turret traverse, and suspension audio
 /// for both Native drivable vehicles (`ET_VEHICLE`) and original W:ET scripted vehicles
 /// (`ET_MOVER`).
@@ -190,9 +166,12 @@ pub fn update_vehicle_engine_audio(
     }
 
     // Track explicit `StopEntity` requests for classic movers.
-    let stopped_classic: HashSet<i32> = feed.classic_stops.drain(..).collect();
+    audio.stopped_classic_scratch.clear();
+    audio
+        .stopped_classic_scratch
+        .extend(feed.classic_stops.drain(..));
 
-    let mut samples: Vec<FrameVehicleSample> = Vec::new();
+    audio.samples_scratch.clear();
     let interpolated = session
         .as_deref()
         .map(|s| s.cgame.interpolated_entities())
@@ -202,9 +181,18 @@ pub fn update_vehicle_engine_audio(
     if let Some(session) = session.as_deref()
         && session.cgame.interpolator.snap().is_some()
     {
-        let registry = client_defs
-            .as_deref()
-            .map_or(&session.cgame.state.vehicle_defs, |d| &d.registry);
+        let (registry, revision) = match client_defs.as_deref() {
+            Some(d) => (&d.registry, d.revision),
+            None => (
+                &session.cgame.state.vehicle_defs,
+                session.cgame.state.vehicle_defs_revision,
+            ),
+        };
+        let registry_key = (Arc::as_ptr(registry) as usize, revision);
+        if audio.def_cache_registry_key != registry_key {
+            audio.def_cache.clear();
+            audio.def_cache_registry_key = registry_key;
+        }
         let seated = session.cgame.prediction.seated_vehicle();
         let third_person_cvar = session.cgame.view.settings.third_person != 0;
         let chase = match seated {
@@ -312,13 +300,22 @@ pub fn update_vehicle_engine_audio(
             // server's occupied-seat bitmask catches up with local seat prediction.
             let occupied = net.occupied_count();
             let active_demand = !destroyed && (is_local || occupied > 0 || speed_qu > 8.0);
-            let spec = VehicleLoopSpec::for_definition(def, veh_spec);
-            let tuning = EngineTuning::for_definition(def, veh_spec);
+            let tuning = audio
+                .def_cache
+                .entry(def_id)
+                .or_insert_with(|| {
+                    (
+                        VehicleLoopSpec::for_definition(def, veh_spec),
+                        EngineTuning::for_definition(def, veh_spec),
+                    )
+                })
+                .1;
             let has_turret = veh_spec.turret_slew_deg_per_sec > 0.0;
-            samples.push(FrameVehicleSample {
+            audio.samples_scratch.push(FrameVehicleSample {
                 key: VehicleAudioKey::Native(net.entity_num),
                 is_classic: false,
-                spec,
+                native_def_id: Some(def_id),
+                classic_spec: None,
                 tuning,
                 has_turret,
                 origin_et,
@@ -341,13 +338,25 @@ pub fn update_vehicle_engine_audio(
 
     // 2. Collect classic W:ET scripted vehicles (`ET_MOVER`) fed from `route_cgame_output_system`.
     // Deduplicate per entity (last observation wins if both server + TankEngineAudio wrote one).
-    let mut classic_by_ent: HashMap<i32, ClassicEngineObservation> = HashMap::new();
+    audio.classic_by_ent_scratch.clear();
     for obs in feed.classic_loops.drain(..) {
-        if !stopped_classic.contains(&obs.entity_num) && obs.origin_et.is_finite() {
-            classic_by_ent.insert(obs.entity_num, obs);
+        if !audio.stopped_classic_scratch.contains(&obs.entity_num) && obs.origin_et.is_finite() {
+            audio.classic_by_ent_scratch.insert(obs.entity_num, obs);
         }
     }
-    for (ent_num, obs) in classic_by_ent {
+    let VehicleEngineAudio {
+        vehicles,
+        def_cache,
+        def_cache_registry_key,
+        seen_scratch,
+        remove_scratch,
+        stopped_classic_scratch,
+        classic_by_ent_scratch,
+        samples_scratch,
+        ..
+    } = &mut *audio;
+
+    for (ent_num, obs) in classic_by_ent_scratch.drain() {
         let interp = interpolated.iter().find(|e| e.number == ent_num);
         let origin_et = interp
             .map(|e| e.origin)
@@ -357,10 +366,11 @@ pub fn update_vehicle_engine_audio(
 
         let is_move_hint = obs.spec.is_move_hint;
         let tuning = obs.spec.archetype.tuning();
-        samples.push(FrameVehicleSample {
+        samples_scratch.push(FrameVehicleSample {
             key: VehicleAudioKey::Classic(ent_num),
             is_classic: true,
-            spec: obs.spec,
+            native_def_id: None,
+            classic_spec: Some(obs.spec),
             tuning,
             has_turret: false,
             origin_et,
@@ -388,79 +398,104 @@ pub fn update_vehicle_engine_audio(
         tracing::debug!(
             session = session.is_some(),
             et_vehicles = interpolated.iter().filter(|e| e.e_type == ET_VEHICLE).count(),
-            samples = samples.len(),
-            tracked = audio.vehicles.len(),
+            samples = samples_scratch.len(),
+            tracked = vehicles.len(),
             listener = ?listener_et,
             "vehicle audio summary"
         );
     }
 
     // Fast path when no vehicles are active or fading.
-    if samples.is_empty() && audio.vehicles.is_empty() {
+    if samples_scratch.is_empty() && vehicles.is_empty() {
         return;
     }
-
-    let VehicleEngineAudio {
-        vehicles,
-        seen_scratch,
-        remove_scratch,
-        ..
-    } = &mut *audio;
 
     seen_scratch.clear();
     remove_scratch.clear();
 
+    let (registry_ptr, registry_rev) = *def_cache_registry_key;
+
     // 3. Process all vehicles seen this frame.
-    for sample in samples {
+    for sample in samples_scratch.drain(..) {
         seen_scratch.insert(sample.key);
+        let native_key = sample
+            .native_def_id
+            .map(|id| (id, registry_ptr, registry_rev));
+        let mut newly_created = false;
         let entry = vehicles.entry(sample.key).or_insert_with(|| {
+            newly_created = true;
+            let spec = match sample.classic_spec.clone() {
+                Some(spec) => spec,
+                None => sample
+                    .native_def_id
+                    .and_then(|id| def_cache.get(&id))
+                    .map(|(spec, _)| spec.clone())
+                    .expect("native vehicle def cached"),
+            };
             tracing::debug!(
                 key = ?sample.key,
                 local = sample.is_local_vehicle,
-                idle = %sample.spec.idle_path,
-                move_path = ?sample.spec.move_path,
+                idle = %spec.idle_path,
+                move_path = ?spec.move_path,
                 range = sample.range,
                 "vehicle audio: tracking vehicle"
             );
-            ActiveVehicleEngine::new(
-                sample.spec.clone(),
+            let mut active = ActiveVehicleEngine::new(
+                spec,
                 sample.tuning,
                 sample.is_classic,
                 sample.key.entity_num(),
                 sample.origin_et,
                 sample.range,
                 sample.volume_scale,
-            )
+            );
+            active.cached_def_key = native_key;
+            active
         });
 
-        // Keep spec, tuning, and looping layer paths updated when definitions or classic loops
-        // change.
-        entry.model.set_tuning(sample.spec.archetype, sample.tuning);
-        let engine_layers_changed = entry.spec.idle_path != sample.spec.idle_path
-            || entry.spec.move_path != sample.spec.move_path
-            || entry.spec.track_or_tyre_path != sample.spec.track_or_tyre_path;
-        let turret_layer_changed = entry.spec.turret_spin_path != sample.spec.turret_spin_path;
-        if engine_layers_changed || turret_layer_changed {
-            entry.spec = sample.spec;
-            if engine_layers_changed {
-                entry.handles.idle_missing = false;
-                entry.handles.move_missing = false;
-                entry.handles.track_or_tyre_missing = false;
-                entry.handles.despawn_engine(&mut commands);
+        // Keep spec, tuning, and looping layer paths updated only when a vehicle definition
+        // changes or a classic scripted loop reports a different spec.
+        if !newly_created {
+            let updated_spec = if let Some(spec) = sample.classic_spec {
+                Some(spec)
+            } else if native_key.is_some() && entry.cached_def_key != native_key {
+                entry.cached_def_key = native_key;
+                sample
+                    .native_def_id
+                    .and_then(|id| def_cache.get(&id))
+                    .map(|(spec, _)| spec.clone())
+            } else {
+                None
+            };
+            if let Some(new_spec) = updated_spec {
+                entry.model.set_tuning(new_spec.archetype, sample.tuning);
+                let engine_layers_changed = entry.spec.idle_path != new_spec.idle_path
+                    || entry.spec.move_path != new_spec.move_path
+                    || entry.spec.track_or_tyre_path != new_spec.track_or_tyre_path;
+                let turret_layer_changed = entry.spec.turret_spin_path != new_spec.turret_spin_path;
+                if engine_layers_changed || turret_layer_changed {
+                    entry.spec = new_spec;
+                    if engine_layers_changed {
+                        entry.handles.idle_missing = false;
+                        entry.handles.move_missing = false;
+                        entry.handles.track_or_tyre_missing = false;
+                        entry.handles.despawn_engine(&mut commands);
+                    }
+                    if turret_layer_changed {
+                        entry.handles.turret_missing = false;
+                        entry.handles.despawn_turret(&mut commands);
+                    }
+                } else {
+                    entry.spec.revup_path = new_spec.revup_path;
+                    entry.spec.revdown_path = new_spec.revdown_path;
+                    entry.spec.start_path = new_spec.start_path;
+                    entry.spec.stop_path = new_spec.stop_path;
+                    entry.spec.turret_stop_path = new_spec.turret_stop_path;
+                    entry.spec.suspension_thump_path = new_spec.suspension_thump_path;
+                    entry.spec.horn_path = new_spec.horn_path;
+                    entry.spec.weapon_fire_path = new_spec.weapon_fire_path;
+                }
             }
-            if turret_layer_changed {
-                entry.handles.turret_missing = false;
-                entry.handles.despawn_turret(&mut commands);
-            }
-        } else {
-            entry.spec.revup_path = sample.spec.revup_path;
-            entry.spec.revdown_path = sample.spec.revdown_path;
-            entry.spec.start_path = sample.spec.start_path;
-            entry.spec.stop_path = sample.spec.stop_path;
-            entry.spec.turret_stop_path = sample.spec.turret_stop_path;
-            entry.spec.suspension_thump_path = sample.spec.suspension_thump_path;
-            entry.spec.horn_path = sample.spec.horn_path;
-            entry.spec.weapon_fire_path = sample.spec.weapon_fire_path;
         }
         entry.last_range = sample.range;
         entry.diag_local = sample.is_local_vehicle;
@@ -710,7 +745,7 @@ pub fn update_vehicle_engine_audio(
         }
         let pos_bevy = et_to_bevy_pos(entry.last_origin_et);
         let explicit_stop =
-            matches!(key, VehicleAudioKey::Classic(n) if stopped_classic.contains(&n));
+            matches!(key, VehicleAudioKey::Classic(n) if stopped_classic_scratch.contains(&n));
         if explicit_stop {
             // Explicit `StopEntity`: skip handoff grace and begin smooth fade-out immediately.
             entry.model.force_stop();

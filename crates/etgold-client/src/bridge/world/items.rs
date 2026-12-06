@@ -32,12 +32,7 @@ const CABINET_HEALTH_ITEM_MODEL: &str = "models/multiplayer/supplies/healthbox_w
 const CABINET_AMMO_ITEM_MODEL: &str = "models/multiplayer/supplies/ammobox_wm.md3";
 /// Number of supply pack attachment tags on a health or ammo cabinet (`MAX_CABINET_TAGS`).
 pub const MAX_CABINET_TAGS: usize = 6;
-/// Sentinel `onFireStart` value for an infinite-stock supply cabinet (`CG_Cabinet`).
-pub const CABINET_INFINITE_STOCK: i32 = -9999;
-/// Native-only `entityState_t.density` marker on an `ET_CABINET_H` / `ET_CABINET_A` entity from
-/// the native host (`etgold_server::objectives::NATIVE_CABINET_STATIC_STAND_DENSITY`): the stand
-/// model is baked into the static `.egw` world, so only the supply packs are drawn.
-pub const NATIVE_CABINET_STATIC_STAND_DENSITY: i32 = 0x2B6;
+pub use etgold_net::{CABINET_INFINITE_STOCK, NATIVE_CABINET_STATIC_STAND_DENSITY};
 /// `cabinetInfo[CT_HEALTH].tagsnames`.
 const CABINET_HEALTH_TAGS: [&str; MAX_CABINET_TAGS] = [
     "tag_Medikit_01",
@@ -59,7 +54,7 @@ const CABINET_AMMO_TAGS: [&str; MAX_CABINET_TAGS] = [
 /// `EF_SPINNING` (`CG_Item` auto-rotating items).
 pub const EF_SPINNING: i32 = 0x0000_0100;
 
-/// Custom shader override for a dropped `ET_ITEM` (`CG_Item`, `cg_ents.c:912-929`, #395):
+/// Custom shader override for a dropped `ET_ITEM` (`CG_Item`, `cg_ents.c:912-929`):
 /// Field Ops Signals Lv1 ammo packs (`item->giWeapon == WP_AMMO`, `density == 2`, no alternate
 /// `modelindex2`) apply `cg_weapons[WP_AMMO].modModels[0]`.
 #[must_use]

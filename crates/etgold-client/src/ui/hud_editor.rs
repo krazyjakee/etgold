@@ -104,7 +104,7 @@ pub fn render_hud_editor_system(
     let gold = egui_colors::ACCENT_GOLD;
     let dim = egui::Color32::from_rgba_unmultiplied(160, 160, 160, 120);
 
-    // --- Canvas: outlines + drag ----------------------------------------------------------
+    // Canvas: outlines and drag handles.
     let mut boxes: Vec<(String, egui::Rect, bool)> = layout
         .active_hud()
         .components
@@ -208,7 +208,7 @@ pub fn render_hud_editor_system(
         });
     }
 
-    // --- Side panel -------------------------------------------------------------------------
+    // Side panel.
     let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let mut save = false;
     let panel_w = (content.width() - 24.0).clamp(300.0, 380.0);

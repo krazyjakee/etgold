@@ -57,8 +57,7 @@ pub use scripts::{AudioRng, SoundScripts};
 pub use speakers::{ScriptSpeakerCommand, ScriptSpeakers, SpeakerAction, SpeakerScriptLoad};
 pub use vehicle_engine::{
     ClassicEngineObservation, VehicleAudioKey, VehicleEngineAudio, VehicleEngineFeed,
-    classify_vehicle_engine_loop, classify_vehicle_rev_cue, is_vehicle_engine_loop_path,
-    update_vehicle_engine_audio,
+    classify_vehicle_engine_loop, classify_vehicle_rev_cue, update_vehicle_engine_audio,
 };
 pub use voice::{VoiceChatEvent, VoiceChatLists, VoiceSpriteTimers};
 
