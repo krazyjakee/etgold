@@ -170,7 +170,7 @@ pub fn animate_characters_system(
     ),
     cached_vl: Option<Res<CachedEffectiveVisualLab>>,
     session: Option<Res<ClientGameSession>>,
-    (mut commands, mut meshes, mut materials, mut images, mut mdm_materials, mut bone_atlas): (
+    (mut commands, mut meshes, mut materials, images, mut mdm_materials, mut bone_atlas): (
         Commands,
         ResMut<Assets<Mesh>>,
         Option<ResMut<Assets<StandardMaterial>>>,

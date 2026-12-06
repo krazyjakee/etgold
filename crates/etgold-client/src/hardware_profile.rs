@@ -478,30 +478,29 @@ pub fn apply_first_run_auto_config_system(
     if let Some(mode) = policy
         .as_deref()
         .and_then(|p| p.cli_tier_override.as_deref())
+        && let Some(rec) = HardwareRecommendation::for_cli_override(mode, &state.snapshot.display)
     {
-        if let Some(rec) = HardwareRecommendation::for_cli_override(mode, &state.snapshot.display) {
-            state.recommendation = rec.clone();
-            apply_recommendation_to_cvars(&rec, &mut cvars.0);
-            if let Some(settings) = render_settings.as_deref_mut() {
-                apply_recommendation_to_render_settings(&rec, settings);
-            }
-            if let Some(vfx) = vfx_quality.as_deref_mut() {
-                *vfx = vfx_quality_from_particle_cvar(rec.particle_quality);
-            }
-            crate::vfx::gore::apply_gore_preset(
-                &mut cvars.0,
-                rec.graphics_preset() == GraphicsPreset::Classic,
-            );
-            state.applied_on_first_run = true;
-            info!(
-                cli_tier = mode,
-                tier = rec.tier.label(),
-                preset = rec.graphics_preset().label(),
-                render_scale = rec.render_scale,
-                "Applied CLI --hardware-tier recommendation"
-            );
-            return;
+        state.recommendation = rec.clone();
+        apply_recommendation_to_cvars(&rec, &mut cvars.0);
+        if let Some(settings) = render_settings.as_deref_mut() {
+            apply_recommendation_to_render_settings(&rec, settings);
         }
+        if let Some(vfx) = vfx_quality.as_deref_mut() {
+            *vfx = vfx_quality_from_particle_cvar(rec.particle_quality);
+        }
+        crate::vfx::gore::apply_gore_preset(
+            &mut cvars.0,
+            rec.graphics_preset() == GraphicsPreset::Classic,
+        );
+        state.applied_on_first_run = true;
+        info!(
+            cli_tier = mode,
+            tier = rec.tier.label(),
+            preset = rec.graphics_preset().label(),
+            render_scale = rec.render_scale,
+            "Applied CLI --hardware-tier recommendation"
+        );
+        return;
     }
 
     let inputs = AutoConfigInputs {

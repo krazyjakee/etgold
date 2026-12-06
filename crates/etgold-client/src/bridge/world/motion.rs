@@ -26,6 +26,8 @@ pub struct DynamicMotionHistoryState {
     last_teleport_bits: HashMap<i32, i32>,
     active_nums: HashSet<i32>,
     teleported_nums: HashSet<i32>,
+    /// Reusable DFS stack so hierarchy walks never allocate a `DescendantIter` `VecDeque`.
+    desc_stack: Vec<Entity>,
 }
 
 /// Sanitizes or snaps a single mesh entity's [`PreviousGlobalTransform`] to its current finite
@@ -88,14 +90,9 @@ pub fn sync_dynamic_motion_vectors_system(
     loaded_map: Res<LoadedMapAssets>,
     cached_eff: Option<Res<CachedEffectiveVisualLab>>,
     (live_frame, session): (Option<Res<LiveFrame>>, Option<Res<ClientGameSession>>),
-    live_roots: Query<(Entity, &LiveEntity, Ref<LiveEntity>, Ref<GlobalTransform>)>,
+    live_roots: Query<(Entity, &LiveEntity, Ref<LiveEntity>)>,
     brush_roots: Query<
-        (
-            Entity,
-            Option<&LiveBrushInstance>,
-            Ref<Visibility>,
-            Ref<GlobalTransform>,
-        ),
+        (Entity, Option<&LiveBrushInstance>, Ref<Visibility>),
         (
             Or<(With<InlineBrushModel>, With<LiveBrushInstance>)>,
             Without<LiveEntity>,
@@ -156,46 +153,41 @@ pub fn sync_dynamic_motion_vectors_system(
     }
 
     // 1. Dynamic `LiveEntity` hierarchies (characters, projectiles, items, props, vehicles).
-    // Skip stationary roots whose `GlobalTransform` didn't change and didn't teleport so we
-    // don't allocate a `DescendantIter` `VecDeque` per root every frame.
-    for (root, live, live_ref, root_gt) in &live_roots {
+    // Walk hierarchies with a reusable scratch stack instead of `iter_descendants` (which
+    // allocates a `VecDeque` per root) while still sanitizing newly enabled motion vectors
+    // and moving/teleported child meshes under stationary roots.
+    for (root, live, live_ref) in &live_roots {
         let force_snap = live_ref.is_added() || state.teleported_nums.contains(&live.entity_num);
-        if !force_snap && !root_gt.is_changed() {
-            continue;
-        }
-        if let Ok((gt, prev_gt, has_mesh)) = meshes.get_mut(root)
-            && has_mesh
-        {
-            sanitize_or_snap_previous_transform(root, gt, prev_gt, force_snap, &mut commands);
-        }
-        for desc in children_q.iter_descendants(root) {
-            if let Ok((gt, prev_gt, has_mesh)) = meshes.get_mut(desc)
+        state.desc_stack.clear();
+        state.desc_stack.push(root);
+        while let Some(ent) = state.desc_stack.pop() {
+            if let Ok((gt, prev_gt, has_mesh)) = meshes.get_mut(ent)
                 && has_mesh
             {
-                sanitize_or_snap_previous_transform(desc, gt, prev_gt, force_snap, &mut commands);
+                sanitize_or_snap_previous_transform(ent, gt, prev_gt, force_snap, &mut commands);
+            }
+            if let Ok(children) = children_q.get(ent) {
+                state.desc_stack.extend_from_slice(children);
             }
         }
     }
 
     // 2. Inline BSP brush movers (`ET_MOVER`, doors, elevators, tanks, constructibles).
-    for (root, brush_inst, vis, root_gt) in &brush_roots {
+    for (root, brush_inst, vis) in &brush_roots {
         let unhidden_or_new = vis.is_changed() && *vis != Visibility::Hidden;
         let teleported =
             brush_inst.is_some_and(|inst| state.teleported_nums.contains(&inst.entity_num));
         let force_snap = unhidden_or_new || teleported;
-        if !force_snap && !root_gt.is_changed() {
-            continue;
-        }
-        if let Ok((gt, prev_gt, has_mesh)) = meshes.get_mut(root)
-            && has_mesh
-        {
-            sanitize_or_snap_previous_transform(root, gt, prev_gt, force_snap, &mut commands);
-        }
-        for desc in children_q.iter_descendants(root) {
-            if let Ok((gt, prev_gt, has_mesh)) = meshes.get_mut(desc)
+        state.desc_stack.clear();
+        state.desc_stack.push(root);
+        while let Some(ent) = state.desc_stack.pop() {
+            if let Ok((gt, prev_gt, has_mesh)) = meshes.get_mut(ent)
                 && has_mesh
             {
-                sanitize_or_snap_previous_transform(desc, gt, prev_gt, force_snap, &mut commands);
+                sanitize_or_snap_previous_transform(ent, gt, prev_gt, force_snap, &mut commands);
+            }
+            if let Ok(children) = children_q.get(ent) {
+                state.desc_stack.extend_from_slice(children);
             }
         }
     }
@@ -252,9 +244,13 @@ pub fn sync_dynamic_motion_vectors_system(
         }
     };
     for root in &viewmodel_roots {
-        update_viewmodel_mesh(root);
-        for desc in children_q.iter_descendants(root) {
-            update_viewmodel_mesh(desc);
+        state.desc_stack.clear();
+        state.desc_stack.push(root);
+        while let Some(ent) = state.desc_stack.pop() {
+            update_viewmodel_mesh(ent);
+            if let Ok(children) = children_q.get(ent) {
+                state.desc_stack.extend_from_slice(children);
+            }
         }
     }
 }

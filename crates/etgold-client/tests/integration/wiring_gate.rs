@@ -1314,6 +1314,9 @@ fn tests_and_scripts_isolate_fs_homepath() {
             let mentions_client =
                 active.contains("$ETGOLD_BIN") || active.contains("etgold-client");
             let is_non_launch = active.contains("cargo build")
+                || active.contains("cargo test")
+                || active.contains("cargo nextest")
+                || active.contains("cargo clippy")
                 || active.contains("--example")
                 || active.starts_with("cp ")
                 || active.starts_with("echo ")
