@@ -459,7 +459,7 @@ pub fn unload_world_on_menu_return_system(
 /// a non-gameplay screen or cinematic starts, or (at native resolution) the preset leaves pure SDR
 /// (`Hdr`, `Msaa`, `Tonemapping`, `Fxaa`, or `Bloom`), [`IsDefaultUiCamera`] and
 /// [`UiOverlayCamera`] are restored.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync_classic_sdr_ui_camera_system(
     mut commands: Commands,
     render_settings: Option<Res<super::presets::RenderSettings>>,

@@ -310,10 +310,8 @@ fn downsample_tile_2x(src: &[[u8; 4]], size: usize) -> Vec<[u8; 4]> {
             let p11 = src[y1 * size + x1];
             let mut out = [0_u8; 4];
             for (c, ch) in out.iter_mut().enumerate() {
-                let sum = u32::from(p00[c])
-                    + u32::from(p10[c])
-                    + u32::from(p01[c])
-                    + u32::from(p11[c]);
+                let sum =
+                    u32::from(p00[c]) + u32::from(p10[c]) + u32::from(p01[c]) + u32::from(p11[c]);
                 *ch = ((sum + 2) / 4) as u8;
             }
             dst[y * next + x] = out;

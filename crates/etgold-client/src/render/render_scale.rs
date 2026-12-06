@@ -105,7 +105,11 @@ pub fn is_scaled_render(render_scale: f32) -> bool {
 ///
 /// Returns `None` when `render_scale` is effectively `1.0` or window dimensions are zero.
 #[must_use]
-pub fn scaled_target_size(window_width: u32, window_height: u32, render_scale: f32) -> Option<UVec2> {
+pub fn scaled_target_size(
+    window_width: u32,
+    window_height: u32,
+    render_scale: f32,
+) -> Option<UVec2> {
     if window_width == 0 || window_height == 0 || !is_scaled_render(render_scale) {
         return None;
     }
@@ -199,9 +203,11 @@ pub fn sync_world_render_scale_system(
     let Ok(window) = windows.single() else {
         return;
     };
-    let (Some(images), Some(meshes), Some(materials)) =
-        (images.as_deref_mut(), meshes.as_deref_mut(), materials.as_deref_mut())
-    else {
+    let (Some(images), Some(meshes), Some(materials)) = (
+        images.as_deref_mut(),
+        meshes.as_deref_mut(),
+        materials.as_deref_mut(),
+    ) else {
         return;
     };
 
@@ -332,7 +338,9 @@ pub fn sync_world_render_scale_system(
         }
     }
 
-    let occluded = occlusion.as_deref().is_some_and(WorldViewOcclusion::is_occluded);
+    let occluded = occlusion
+        .as_deref()
+        .is_some_and(WorldViewOcclusion::is_occluded);
     let upscale_active = !occluded && any_primary_active;
 
     let logical_w = window.width().max(1.0);

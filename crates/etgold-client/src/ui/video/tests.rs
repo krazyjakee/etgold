@@ -323,7 +323,10 @@ fn reapplying_unchanged_settings_leaves_the_window_untouched() {
     app.update();
     assert_eq!(app.world().resource::<WindowChanges>().0, 1);
     let window = app.world().get::<Window>(win).unwrap();
-    assert_eq!((window.physical_width(), window.physical_height()), (800, 600));
+    assert_eq!(
+        (window.physical_width(), window.physical_height()),
+        (800, 600)
+    );
 }
 
 #[test]

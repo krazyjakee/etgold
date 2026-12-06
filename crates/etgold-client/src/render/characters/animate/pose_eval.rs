@@ -123,8 +123,7 @@ fn run_pose_eval_job(job: &mut PoseEvalJob) {
 /// worker threads for large ones ([`PARALLEL_POSE_EVAL_THRESHOLD`] rigs, or
 /// [`PARALLEL_CPU_SKIN_THRESHOLD`] when CPU-fallback skinning is involved).
 pub(in crate::render::characters) fn evaluate_pose_jobs(jobs: &mut [PoseEvalJob]) {
-    let cores = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get);
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     let workers = cores.min(MAX_POSE_EVAL_WORKERS).min(jobs.len());
     let cpu_skinning = jobs.iter().any(|job| !job.cpu_surface_indices.is_empty());
     let threshold = if cpu_skinning {

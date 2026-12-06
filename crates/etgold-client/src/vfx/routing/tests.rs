@@ -1044,7 +1044,11 @@ fn bullet_shooting_water_produces_plume_ripples_bubbles_and_handles_riverbed_and
     let styles: Vec<SplashStyle> = routed.splashes.iter().map(|s| s.style).collect();
     assert_eq!(
         styles,
-        [SplashStyle::Foam, SplashStyle::Ripples, SplashStyle::Ripples]
+        [
+            SplashStyle::Foam,
+            SplashStyle::Ripples,
+            SplashStyle::Ripples
+        ]
     );
 
     // 2. Pass-through shot across the water volume from dry air to dry air on the far side.
