@@ -16,6 +16,10 @@ pub(super) struct LocalTickInterp {
     curr_origin: Option<Vec3>,
     prev_time_ms: i32,
     curr_time_ms: i32,
+    /// Positive quantization lead (`curr_time_ms - render_time_ms`, clamped `>= 0`) recorded when
+    /// `pmove_fixed 1` rounds `ps.command_time` ahead of `render_time_ms`. Adding it back keeps
+    /// sub-tick `alpha` sweeping smoothly across `[0, 1]` instead of clamping to `0.0`.
+    curr_lead_ms: i32,
     last_eflags: i32,
     last_client_num: i32,
     /// Last emitted `"You are near <objective>"` trigger `(objective_index, name_hash, time_ms)`
@@ -91,6 +95,7 @@ impl LocalTickInterp {
         self.curr_origin = Some(ps.origin);
         self.prev_time_ms = ps.command_time;
         self.curr_time_ms = ps.command_time;
+        self.curr_lead_ms = 0;
         self.last_eflags = ps.e_flags;
         self.last_client_num = ps.client_num;
     }
@@ -163,6 +168,7 @@ impl LocalTickInterp {
             self.curr_origin = Some(raw_origin);
             self.prev_time_ms = cmd_time;
             self.curr_time_ms = cmd_time;
+            self.curr_lead_ms = cmd_time.saturating_sub(render_time_ms).clamp(0, 64);
             return raw_origin;
         }
 
@@ -186,6 +192,10 @@ impl LocalTickInterp {
             }
             self.curr_origin = Some(raw_origin);
             self.curr_time_ms = cmd_time;
+            // Under `pmove_fixed 1`, `ps.command_time` rounds up by `0..pmove_msec` ahead of
+            // `render_time_ms`; record that positive lead so `alpha` still sweeps `[0, 1]`
+            // continuously instead of pinning at `0.0` until `render_time_ms` catches up.
+            self.curr_lead_ms = cmd_time.saturating_sub(render_time_ms).clamp(0, 64);
         } else {
             // Same tick (intermediate render frame or server reconciliation): keep latest origin.
             self.curr_origin = Some(raw_origin);
@@ -206,7 +216,8 @@ impl LocalTickInterp {
         // Subtract in integer milliseconds first: server times on a long-running server are
         // ~1e9 ms, where `f32` resolution is 64 ms, which collapsed `alpha` to 0 / 1 (the view
         // froze for a frame then jumped a whole tick while moving).
-        let since_tick = render_time_ms.saturating_sub(self.curr_time_ms) as f32 + sub;
+        let effective_render_ms = render_time_ms.saturating_add(self.curr_lead_ms);
+        let since_tick = effective_render_ms.saturating_sub(self.curr_time_ms) as f32 + sub;
         let alpha = (since_tick / span as f32).clamp(0.0, 1.0);
         prev.lerp(curr, alpha)
     }
