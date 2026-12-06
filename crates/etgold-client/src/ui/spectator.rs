@@ -333,6 +333,12 @@ pub const fn effective_mv_allowed(server_native: bool, cast_mv_allowed: bool) ->
     !server_native && cast_mv_allowed
 }
 
+/// Whether 2D spectator HUD elements are enabled (`cg_draw2D != 0`, matching `CG_Draw2D`).
+#[must_use]
+pub fn spectator_draw_2d_enabled(cvars: &CvarRegistry) -> bool {
+    cvars.get_i32("cg_draw2D").unwrap_or(1) != 0
+}
+
 fn decode_view(
     session: &ClientGameSession,
     cg_time_ms: i32,
@@ -558,6 +564,7 @@ fn render_spectator_hud_system(
         // `CG_Draw2D` draws only the intermission UI: no wounded / limbo / follow banners
         // behind a closed debriefing window.
         || session.in_intermission()
+        || !spectator_draw_2d_enabled(&cvars.0)
     {
         return;
     }
@@ -875,5 +882,20 @@ mod native_tests {
             .iter()
             .any(|l| l.to_ascii_lowercase().contains("multiview"));
         assert!(!has_mv);
+    }
+
+    #[test]
+    fn cg_draw2d_gates_spectator_hud_rendering() {
+        let mut reg = CvarRegistry::new();
+        assert!(spectator_draw_2d_enabled(&reg));
+
+        assert!(reg.register_i32("cg_draw2D", 1, CvarFlags::ARCHIVE).is_ok());
+        assert!(spectator_draw_2d_enabled(&reg));
+
+        assert!(reg.set_i32("cg_draw2D", 0).is_ok());
+        assert!(!spectator_draw_2d_enabled(&reg));
+
+        assert!(reg.set_i32("cg_draw2D", 1).is_ok());
+        assert!(spectator_draw_2d_enabled(&reg));
     }
 }
