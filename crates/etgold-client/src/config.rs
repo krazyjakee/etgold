@@ -211,6 +211,7 @@ pub struct ConfigState {
     mounted: Option<VfsConfig>,
     mount_values: Vec<(String, String)>,
     startup_commands_queued: bool,
+    seen_first_launch_wizard: bool,
     had_existing_config: bool,
     last_written: Option<String>,
     next_write_check: f64,
@@ -427,7 +428,10 @@ impl ConfigState {
         let rel = self.config_rel_path();
         self.last_written =
             home_game_dir(cvars).and_then(|dir| std::fs::read_to_string(dir.join(rel)).ok());
-        if self.last_written.is_some() {
+        // A profile `etconfig.cfg` freshly written by the first-launch onboarding wizard only
+        // carries name/sensitivity/binds and must not mask first-run hardware auto-configuration
+        // (`has_user_graphics_overrides` still protects any explicit graphics cvars).
+        if self.last_written.is_some() && !self.seen_first_launch_wizard {
             self.had_existing_config = true;
         }
     }
@@ -638,6 +642,7 @@ fn config_startup_system(
     let data_ready = match state.phase {
         ConfigPhase::WaitingForData => {
             if *screen.get() == UiScreen::FirstLaunchWizard {
+                state.seen_first_launch_wizard = true;
                 false
             } else {
                 state.frames_waiting = state.frames_waiting.saturating_add(1);
