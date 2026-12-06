@@ -390,11 +390,13 @@ pub fn night_auto_exposure(curve: Handle<AutoExposureCompensationCurve>) -> Auto
 }
 
 /// Attaches the narrow night [`AutoExposure`] to HDR main cameras while night lighting is active
-/// (requires `AutoExposurePlugin`; silently skipped without it).
+/// (requires `AutoExposurePlugin`; silently skipped without it, and skipped on constrained
+/// Low/Software GPUs or Metal Mid-tier GPUs to avoid a per-frame compute luminance histogram pass).
 #[allow(clippy::type_complexity)]
 pub fn sync_night_auto_exposure_system(
     mut commands: Commands,
     night: Res<NightLighting>,
+    hw_profile: Option<Res<crate::hardware_profile::HardwareProfileState>>,
     curves: Option<ResMut<Assets<AutoExposureCompensationCurve>>>,
     cameras: Query<
         (Entity, Has<Hdr>, Has<AutoExposure>),
@@ -409,8 +411,16 @@ pub fn sync_night_auto_exposure_system(
     let Some(mut curves) = curves else {
         return;
     };
+    let allow_auto_exposure = hw_profile.as_deref().is_none_or(|hp| {
+        use crate::hardware_profile::HardwareTier;
+        match hp.recommendation.tier {
+            HardwareTier::High => true,
+            HardwareTier::Mid => !hp.is_metal_backend(),
+            HardwareTier::Low | HardwareTier::Software => false,
+        }
+    });
     for (entity, hdr, has) in &cameras {
-        let want = night.active() && hdr;
+        let want = night.active() && hdr && allow_auto_exposure;
         if want && !has {
             let handle = match curve.as_ref() {
                 Some(h) if curves.contains(h) => h.clone(),

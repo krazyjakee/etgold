@@ -41,6 +41,13 @@ pub(in crate::render::bsp_loader) fn prepare_world(
 /// Coarse spatial cell of static opaque and alpha-masked world batches (and their merged
 /// `SunShadowCasterBatch`es). Keeps draw-call count compact while ensuring PVS culling,
 /// view frustum culling, and CSM directional shadow cascades reject distant or occluded rooms.
+///
+/// On Metal (`NoIndirectDrawing` + 64-resource bindless argument-buffer slabs), a 4096u cell
+/// cuts per-frame CPU draw-call encoding and bindless slab transitions roughly in half on large
+/// outdoor/courtyard BSP maps while preserving PVS cluster and frustum culling.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+const OPAQUE_WORLD_CELL_SIZE: f32 = 4096.0;
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 const OPAQUE_WORLD_CELL_SIZE: f32 = 2048.0;
 /// Spatial cell of foliage, transparent/blended, water and CPU-deformed world batches.
 const WORLD_BATCH_CELL_SIZE: f32 = 4096.0;

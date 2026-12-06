@@ -253,6 +253,14 @@ pub struct HardwareProfileState {
     pub applied_on_first_run: bool,
 }
 
+impl HardwareProfileState {
+    /// Returns `true` when the probed primary GPU adapter uses the Metal backend.
+    #[must_use]
+    pub fn is_metal_backend(&self) -> bool {
+        self.snapshot.gpu.backend.eq_ignore_ascii_case("metal")
+    }
+}
+
 impl Default for HardwareProfileState {
     fn default() -> Self {
         let snapshot = HardwareSnapshot {

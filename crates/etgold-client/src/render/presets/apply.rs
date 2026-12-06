@@ -21,7 +21,7 @@ use crate::render::image_quality::{BrightnessSettings, RenderCvarState};
 use crate::render::lighting::{MapPointLight, MapSunLight};
 use crate::render::night::{self, NightLighting};
 use crate::render::sky::SkyPortalCamera;
-use crate::render::visual_lab::camera::early_z_depth_prepass_enabled;
+use crate::render::visual_lab::camera::early_z_depth_prepass_enabled_for_backend;
 use crate::render::visual_lab::mood::{
     apply_mood_to_sun_color, compose_color_grading, compose_etgold_hdr_color_grading, mood_params,
 };
@@ -336,12 +336,19 @@ pub fn apply_render_settings_system(
         );
     }
     let hw_tier = hw_profile.as_deref().map(|hp| hp.recommendation.tier);
+    let is_metal = hw_profile
+        .as_deref()
+        .is_some_and(HardwareProfileState::is_metal_backend);
     let bsp_clusters = loaded_map
         .as_deref()
         .and_then(|m| m.bsp.as_deref())
         .map_or(0, |b| usize::try_from(b.vis_data.num_vecs).unwrap_or(0));
-    let early_z_depth_prepass =
-        early_z_depth_prepass_enabled(settings.preset, hw_tier, bsp_clusters);
+    let early_z_depth_prepass = early_z_depth_prepass_enabled_for_backend(
+        settings.preset,
+        hw_tier,
+        bsp_clusters,
+        is_metal,
+    );
     let camera_key = CameraPresetKey::from_profile(&profile, early_z_depth_prepass);
     let preset_dirty = applied.camera != Some(camera_key);
     let brightness_dirty = applied.brightness != Some(brightness);

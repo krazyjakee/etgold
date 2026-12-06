@@ -382,63 +382,56 @@ impl SnowDriftModifier {
         format!(
             "    // SnowDriftModifier (terminal fall, coherent eddies, flutter & viewer-volume wrap)
     {{
-        let sd_time = sim_params.time;
-        let sd_wind = {wind_expr};
-        let sd_class = clamp((particle.size - {size_min:.2}) * {inv_size_span:.5}, 0.0, 1.0);
-        // Stronger wind breaks into stronger turbulence.
-        let sd_turb = 1.0 + clamp(length(sd_wind.xz) / 48.0, 0.0, 1.5);
-        // Large eddies (~20 m across) that slowly evolve, shared by every flake inside them.
-        let sd_p = particle.position * 0.0058;
-        let sd_eddy = vec3<f32>(
-            sin(sd_p.z * 1.31 + sd_time * 0.29)
-                + 0.55 * sin(sd_p.y * 2.17 - sd_time * 0.43 + sd_p.x * 0.9),
-            0.35 * sin(sd_p.x * 1.7 + sd_p.z * 1.4 + sd_time * 0.33),
-            cos(sd_p.x * 1.19 - sd_time * 0.25)
-                + 0.55 * sin(sd_p.y * 1.93 + sd_time * 0.37 - sd_p.z * 0.8),
-        );
-        // Smaller, faster swirls (~5 m) riding on the eddies.
-        let sd_q = particle.position * 0.031;
-        let sd_swirl = vec3<f32>(
-            sin(sd_q.z + sd_q.y * 0.7 + sd_time * 0.9),
-            0.5 * sin(sd_q.x * 0.8 - sd_q.z * 0.6 + sd_time * 0.7),
-            cos(sd_q.x - sd_q.y * 0.6 - sd_time * 0.8),
-        );
-        // Each flake rocks from side to side at its own pace; big clumps swing wider and slower,
-        // and every flake sinks a little faster through the middle of a swing.
-        let sd_swing = particle.age * mix(2.6, 1.5, sd_class) + particle.f32_0 * 6.2831853;
-        let sd_flutter = vec3<f32>(
-            sin(sd_swing),
-            0.0,
-            cos(sd_swing * 0.77 + particle.f32_0 * 11.0),
-        ) * mix(7.0, 13.0, sd_class);
-        let sd_fall = mix({fall_min:.1}, {fall_max:.1}, sd_class)
-            * (1.0 - 0.14 * sin(sd_swing * 2.0 + 1.3));
-        let sd_target = sd_wind
-            + sd_eddy * (7.0 * sd_turb)
-            + sd_swirl * (4.0 * sd_turb)
-            + sd_flutter
-            - vec3<f32>(0.0, sd_fall, 0.0);
-        // Flakes weigh almost nothing: they take up the air's motion within a fraction of a
-        // second.
-        particle.velocity = mix(
-            sd_target,
-            particle.velocity,
-            exp(-3.5 * sim_params.delta_time),
-        );
-        particle.f32_2 = {light_expr};
-
         let sd_center = {center_expr};
-        let sd_half = max({half_extent_expr}, 32.0);
-        let sd_rel = particle.position.xz - sd_center.xz;
-        if (abs(sd_rel.x) > sd_half || abs(sd_rel.y) > sd_half) {{
-            let sd_span = 2.0 * sd_half;
-            let sd_wrapped = sd_rel - sd_span * floor((sd_rel + vec2<f32>(sd_half)) / sd_span);
-            particle.position.x = sd_center.x + sd_wrapped.x;
-            particle.position.z = sd_center.z + sd_wrapped.y;
-        }}
         let sd_floor_y = sd_center.y - {kill_half_size_expr}.y;
         if (particle.position.y < sd_floor_y || abs(particle.f32_1 - {epoch_expr}) > 0.5) {{
             is_alive = false;
+        }} else {{
+            let sd_time = sim_params.time;
+            let sd_wind = {wind_expr};
+            let sd_class = clamp((particle.size - {size_min:.2}) * {inv_size_span:.5}, 0.0, 1.0);
+            // Stronger wind breaks into stronger turbulence.
+            let sd_turb = 1.0 + clamp(length(sd_wind.xz) / 48.0, 0.0, 1.5);
+            // Vectorized large eddies (~20 m) + faster swirls (~5 m) shared by nearby flakes.
+            let sd_p = particle.position * 0.0058;
+            let sd_eddy_a = sin(vec3<f32>(
+                sd_p.z * 1.31 + sd_time * 0.29,
+                sd_p.x * 1.7 + sd_p.z * 1.4 + sd_time * 0.33,
+                sd_p.x * 1.19 - sd_time * 0.25 + 1.5707963,
+            ));
+            let sd_q = particle.position * 0.031;
+            let sd_swirl = sin(vec3<f32>(
+                sd_q.z + sd_q.y * 0.7 + sd_time * 0.9,
+                sd_q.x * 0.8 - sd_q.z * 0.6 + sd_time * 0.7,
+                sd_q.x - sd_q.y * 0.6 - sd_time * 0.8 + 1.5707963,
+            )) * vec3<f32>(1.0, 0.5, 1.0);
+            let sd_eddy = sd_eddy_a * vec3<f32>(1.0, 0.35, 1.0);
+            // Each flake rocks from side to side at its own pace; big clumps swing wider and slower,
+            // and every flake sinks a little faster through the middle of a swing.
+            let sd_swing = particle.age * mix(2.6, 1.5, sd_class) + particle.f32_0 * 6.2831853;
+            let sd_sc = vec2<f32>(sin(sd_swing), cos(sd_swing * 0.77 + particle.f32_0 * 11.0));
+            let sd_flutter = vec3<f32>(sd_sc.x, 0.0, sd_sc.y) * mix(7.0, 13.0, sd_class);
+            let sd_fall = mix({fall_min:.1}, {fall_max:.1}, sd_class)
+                * (1.0 - 0.14 * (2.0 * sd_sc.x * sd_sc.y));
+            let sd_target = sd_wind
+                + sd_eddy * (9.0 * sd_turb)
+                + sd_swirl * (4.0 * sd_turb)
+                + sd_flutter
+                - vec3<f32>(0.0, sd_fall, 0.0);
+            // Flakes weigh almost nothing: rational 1/(1 + 3.5*dt) matches exp(-3.5*dt) for
+            // normal frame steps without a transcendental exp() per flake.
+            let sd_drag = 1.0 / (1.0 + 3.5 * max(sim_params.delta_time, 0.0));
+            particle.velocity = mix(sd_target, particle.velocity, sd_drag);
+            particle.f32_2 = {light_expr};
+
+            let sd_half = max({half_extent_expr}, 32.0);
+            let sd_rel = particle.position.xz - sd_center.xz;
+            if (abs(sd_rel.x) > sd_half || abs(sd_rel.y) > sd_half) {{
+                let sd_span = 2.0 * sd_half;
+                let sd_wrapped = sd_rel - sd_span * floor((sd_rel + vec2<f32>(sd_half)) / sd_span);
+                particle.position.x = sd_center.x + sd_wrapped.x;
+                particle.position.z = sd_center.z + sd_wrapped.y;
+            }}
         }}
     }}
 "

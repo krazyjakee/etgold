@@ -185,17 +185,36 @@ pub(crate) const INTERIOR_DEPTH_PREPASS_MIN_CLUSTERS: usize = 256;
 ///   `MeshPipelineKey::DEPTH_PREPASS` at map commit.
 /// - [`VisualPreset::EtGold`] with no probed hardware tier (`None`): `true` on interior-heavy
 ///   BSP maps (`bsp_clusters >= INTERIOR_DEPTH_PREPASS_MIN_CLUSTERS`).
+#[cfg(test)]
 #[must_use]
 pub(crate) const fn early_z_depth_prepass_enabled(
     preset: VisualPreset,
     tier: Option<HardwareTier>,
     bsp_clusters: usize,
 ) -> bool {
+    early_z_depth_prepass_enabled_for_backend(preset, tier, bsp_clusters, false)
+}
+
+/// Backend-aware early-Z [`DepthPrepass`] policy.
+///
+/// On Metal (`NoIndirectDrawing` + 64-resource bindless slabs), an unrequested early-Z prepass
+/// doubles CPU draw-call submission across every world batch and entity, which hurts `Mid`-tier
+/// GPUs (e.g. Radeon Pro 5500M) more than the fragment overdraw it saves. Depth-dependent
+/// features (SSAO, SSR, TAA, motion blur, contact shadows, `r_waterQuality 2`) still enable
+/// `DepthPrepass` independently.
+#[must_use]
+pub(crate) const fn early_z_depth_prepass_enabled_for_backend(
+    preset: VisualPreset,
+    tier: Option<HardwareTier>,
+    bsp_clusters: usize,
+    is_metal: bool,
+) -> bool {
     if !matches!(preset, VisualPreset::EtGold) {
         return false;
     }
     match tier {
-        Some(HardwareTier::High | HardwareTier::Mid) => true,
+        Some(HardwareTier::High) => true,
+        Some(HardwareTier::Mid) => !is_metal,
         Some(HardwareTier::Low | HardwareTier::Software) => false,
         None => bsp_clusters >= INTERIOR_DEPTH_PREPASS_MIN_CLUSTERS,
     }
@@ -211,11 +230,12 @@ pub(crate) fn camera_needs_depth_prepass(
     tier: Option<HardwareTier>,
     bsp_clusters: usize,
     contact_shadows_on: bool,
+    is_metal: bool,
 ) -> bool {
     let taa = eff.aa_mode == VisualLabAaMode::Taa;
     let motion_blur_on = eff.motion_blur.is_finite() && eff.motion_blur > 0.001;
     let water_needs_depth = profile.water_quality >= 0.9;
-    let early_z = early_z_depth_prepass_enabled(preset, tier, bsp_clusters);
+    let early_z = early_z_depth_prepass_enabled_for_backend(preset, tier, bsp_clusters, is_metal);
     eff.water_depth
         || eff.soft_particles
         || eff.ssr
@@ -413,12 +433,19 @@ pub fn apply_visual_lab_camera_system(
     };
 
     let hw_tier = hw_profile.as_deref().map(|hp| hp.recommendation.tier);
+    let is_metal = hw_profile
+        .as_deref()
+        .is_some_and(HardwareProfileState::is_metal_backend);
     let bsp_clusters = loaded_map
         .bsp
         .as_deref()
         .map_or(0, |b| usize::try_from(b.vis_data.num_vecs).unwrap_or(0));
-    let early_z_depth_prepass =
-        early_z_depth_prepass_enabled(settings.preset, hw_tier, bsp_clusters);
+    let early_z_depth_prepass = early_z_depth_prepass_enabled_for_backend(
+        settings.preset,
+        hw_tier,
+        bsp_clusters,
+        is_metal,
+    );
 
     let state_key = (
         eff,
@@ -714,6 +741,7 @@ pub fn apply_visual_lab_camera_system(
             hw_tier,
             bsp_clusters,
             contact_shadows_on,
+            is_metal,
         ) {
             if !depth_inserted {
                 ec.insert(DepthPrepass);
