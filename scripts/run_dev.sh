@@ -13,7 +13,13 @@ DEBUG_LOG=0
 DRY_RUN=0
 HOT_RELOAD=0
 FAST_LINK=0
+FAST_MODE=0
+CRANELIFT=0
 SERVER_LOG=""
+EXPLICIT_TARGET_DIR=0
+if [[ -n "${CARGO_TARGET_DIR:-}" ]]; then
+  EXPLICIT_TARGET_DIR=1
+fi
 
 CLIENT_ARGS=()
 HAS_ET_DIR=0
@@ -33,6 +39,11 @@ Script options:
   --release            Build and run with Cargo's release profile (faster 3D FPS)
   --hot-reload         Enable dev-hot-reload (live-reload assets/shaders/*.wgsl on edit)
   --fast-link          Enable dev-fast-link (bevy/dynamic_linking; dev profile only)
+  --fast               Shorthand for --fast-link --hot-reload with auto wild/mold linker
+                       and an isolated target/dev-fast dir (preserves IDE/default caches)
+  --cranelift          Nightly fast loop: Cranelift codegen for workspace crates + LLVM opt=3
+                       for Bevy/deps, -Zthreads=8, --fast-link, --hot-reload, wild/mold,
+                       and an isolated target/dev-cranelift dir (requires nightly + cranelift)
   --server             Also start a local etlded server (scripts/etlded/run_test_server.sh)
   --with-server        Alias for --server
   --no-connect         With --server, do not auto-pass +connect 127.0.0.1:<port>
@@ -98,6 +109,19 @@ while [[ $# -gt 0 ]]; do
       ;;
     --fast-link)
       FAST_LINK=1
+      shift
+      ;;
+    --fast)
+      FAST_MODE=1
+      FAST_LINK=1
+      HOT_RELOAD=1
+      shift
+      ;;
+    --cranelift)
+      CRANELIFT=1
+      FAST_MODE=1
+      FAST_LINK=1
+      HOT_RELOAD=1
       shift
       ;;
     --server|--with-server)
@@ -181,8 +205,62 @@ if [[ "${#CLIENT_ARGS[@]}" -gt 0 ]]; then
 fi
 
 if [[ "$FAST_LINK" -eq 1 && "$PROFILE" == "release" ]]; then
-  echo "ERROR: --fast-link (dev-fast-link / bevy/dynamic_linking) is for dev builds only; omit --release" >&2
+  echo "ERROR: --fast-link/--fast/--cranelift are for dev builds only; omit --release" >&2
   exit 2
+fi
+
+if [[ "$EXPLICIT_TARGET_DIR" -eq 0 ]]; then
+  if [[ "$CRANELIFT" -eq 1 ]]; then
+    TARGET_DIR="$ROOT_DIR/target/dev-cranelift"
+  elif [[ "$FAST_MODE" -eq 1 ]]; then
+    TARGET_DIR="$ROOT_DIR/target/dev-fast"
+  fi
+fi
+
+# Optional fast linker auto-detection for --fast / --cranelift on Linux x86_64.
+EXTRA_RUSTFLAGS=()
+EXTRA_CARGO_ENV=()
+CARGO_TOOLCHAIN=()
+EXTRA_CARGO_ARGS=()
+
+if [[ "$FAST_MODE" -eq 1 && "$(uname -s)" == "Linux" && "$(uname -m)" == "x86_64" ]]; then
+  if command -v clang >/dev/null 2>&1; then
+    if command -v wild >/dev/null 2>&1; then
+      EXTRA_CARGO_ENV+=(CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang)
+      EXTRA_RUSTFLAGS+=(-Clinker-features=-lld "-Clink-arg=--ld-path=$(command -v wild)")
+    elif command -v mold >/dev/null 2>&1; then
+      EXTRA_CARGO_ENV+=(CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang)
+      EXTRA_RUSTFLAGS+=(-Clinker-features=-lld "-Clink-arg=--ld-path=$(command -v mold)")
+    fi
+  fi
+fi
+
+if [[ "$CRANELIFT" -eq 1 ]]; then
+  if ! rustup toolchain list 2>/dev/null | grep -q '^nightly'; then
+    echo "ERROR: --cranelift requires the nightly toolchain: rustup toolchain install nightly" >&2
+    exit 2
+  fi
+  if ! rustup component list --toolchain nightly --installed 2>/dev/null | grep -q 'rustc-codegen-cranelift'; then
+    echo "ERROR: --cranelift requires rustc-codegen-cranelift: rustup component add --toolchain nightly rustc-codegen-cranelift" >&2
+    exit 2
+  fi
+  CARGO_TOOLCHAIN=(+nightly)
+  EXTRA_RUSTFLAGS+=("-Zthreads=${ETGOLD_RUSTC_THREADS:-8}")
+  EXTRA_CARGO_ARGS+=(
+    -Z codegen-backend
+    --config 'profile.dev.codegen-backend="cranelift"'
+    --config 'profile.dev.opt-level=0'
+    --config 'profile.dev.debug=0'
+    --config 'profile.dev.package."*".codegen-backend="llvm"'
+  )
+fi
+
+if [[ "${#EXTRA_RUSTFLAGS[@]}" -gt 0 ]]; then
+  JOINED_RUSTFLAGS="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:-}"
+  for flag in "${EXTRA_RUSTFLAGS[@]}"; do
+    JOINED_RUSTFLAGS="${JOINED_RUSTFLAGS:+$JOINED_RUSTFLAGS }$flag"
+  done
+  EXTRA_CARGO_ENV+=(CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="$JOINED_RUSTFLAGS")
 fi
 
 FEATURES=()
@@ -210,9 +288,23 @@ fi
 if [[ -n "$FEATURES_CSV" ]]; then
   CARGO_FLAGS+=(--features "$FEATURES_CSV")
 fi
+if [[ "${#EXTRA_CARGO_ARGS[@]}" -gt 0 ]]; then
+  CARGO_FLAGS+=("${EXTRA_CARGO_ARGS[@]}")
+fi
+
+run_cargo() {
+  if [[ "${#EXTRA_CARGO_ENV[@]}" -gt 0 ]]; then
+    env "${EXTRA_CARGO_ENV[@]}" cargo "${CARGO_TOOLCHAIN[@]}" "$@"
+  else
+    cargo "${CARGO_TOOLCHAIN[@]}" "$@"
+  fi
+}
 
 print_cmd() {
-  printf '%q ' "$@"
+  if [[ "${#EXTRA_CARGO_ENV[@]}" -gt 0 ]]; then
+    printf '%q ' env "${EXTRA_CARGO_ENV[@]}"
+  fi
+  printf '%q ' cargo "${CARGO_TOOLCHAIN[@]}" "$@"
   printf '\n'
 }
 
@@ -227,13 +319,13 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   if [[ "$WITH_SERVER" -eq 1 ]]; then
     echo "Server: $ROOT_DIR/scripts/etlded/run_test_server.sh (port=$SERVER_PORT, mod=${ETGOLD_MOD:-legacy}, map=${ETGOLD_MAP:-oasis})"
     printf 'Build:  '
-    print_cmd cargo build "${CARGO_FLAGS[@]}"
+    print_cmd build "${CARGO_FLAGS[@]}"
   fi
   printf 'Run:    '
   if [[ "${#FINAL_CLIENT_ARGS[@]}" -gt 0 ]]; then
-    print_cmd cargo run "${CARGO_FLAGS[@]}" -- "${FINAL_CLIENT_ARGS[@]}"
+    print_cmd run "${CARGO_FLAGS[@]}" -- "${FINAL_CLIENT_ARGS[@]}"
   else
-    print_cmd cargo run "${CARGO_FLAGS[@]}"
+    print_cmd run "${CARGO_FLAGS[@]}"
   fi
   exit 0
 fi
@@ -248,9 +340,17 @@ fi
 
 if [[ "$WITH_SERVER" -eq 0 ]]; then
   if [[ "${#FINAL_CLIENT_ARGS[@]}" -gt 0 ]]; then
-    exec cargo run "${CARGO_FLAGS[@]}" -- "${FINAL_CLIENT_ARGS[@]}"
+    if [[ "${#EXTRA_CARGO_ENV[@]}" -gt 0 ]]; then
+      exec env "${EXTRA_CARGO_ENV[@]}" cargo "${CARGO_TOOLCHAIN[@]}" run "${CARGO_FLAGS[@]}" -- "${FINAL_CLIENT_ARGS[@]}"
+    else
+      exec cargo "${CARGO_TOOLCHAIN[@]}" run "${CARGO_FLAGS[@]}" -- "${FINAL_CLIENT_ARGS[@]}"
+    fi
   else
-    exec cargo run "${CARGO_FLAGS[@]}"
+    if [[ "${#EXTRA_CARGO_ENV[@]}" -gt 0 ]]; then
+      exec env "${EXTRA_CARGO_ENV[@]}" cargo "${CARGO_TOOLCHAIN[@]}" run "${CARGO_FLAGS[@]}"
+    else
+      exec cargo "${CARGO_TOOLCHAIN[@]}" run "${CARGO_FLAGS[@]}"
+    fi
   fi
 fi
 
@@ -262,7 +362,7 @@ if [[ ! -x "$SERVER_SCRIPT" ]]; then
 fi
 
 echo "==> Building etgold-client ($PROFILE)..."
-cargo build "${CARGO_FLAGS[@]}"
+run_cargo build "${CARGO_FLAGS[@]}"
 
 CREATED_HOMEPATH=0
 if [[ -z "${ETGOLD_HOMEPATH:-}" ]]; then
@@ -328,7 +428,7 @@ fi
 
 echo "==> Launching etgold-client..."
 if [[ "${#FINAL_CLIENT_ARGS[@]}" -gt 0 ]]; then
-  cargo run "${CARGO_FLAGS[@]}" -- "${FINAL_CLIENT_ARGS[@]}"
+  run_cargo run "${CARGO_FLAGS[@]}" -- "${FINAL_CLIENT_ARGS[@]}"
 else
-  cargo run "${CARGO_FLAGS[@]}"
+  run_cargo run "${CARGO_FLAGS[@]}"
 fi
