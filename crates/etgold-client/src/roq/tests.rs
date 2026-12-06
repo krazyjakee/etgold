@@ -496,7 +496,7 @@ fn startup_intro_system_is_suppressed_during_demo_or_video_capture() {
             .register("com_introplayed", "0", CvarFlags::ARCHIVE)
             .unwrap();
         cvars
-            .register("fs_basepath", "/nonexistent", CvarFlags::NONE)
+            .register("fs_basepath", "/nonexistent", CvarFlags::empty())
             .unwrap();
 
         let mut app = App::new();
