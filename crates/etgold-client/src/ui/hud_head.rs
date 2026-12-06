@@ -354,6 +354,7 @@ pub fn sync_hud_head_system(
     screen: Option<Res<State<UiScreen>>>,
     overlays: Option<Res<crate::ui::state::UiOverlays>>,
     cvars: Option<Res<crate::ui::state::CvarStore>>,
+    hw_profile: Option<Res<crate::hardware_profile::HardwareProfileState>>,
     hud: Res<HudViewModel>,
     time: Res<Time<Real>>,
     mut preview: ResMut<HudHeadPreview>,
@@ -362,15 +363,24 @@ pub fn sync_hud_head_system(
     mut roots: Query<&mut Transform, With<HudHeadRigRoot>>,
     mut acc_transforms: Query<&mut Transform, Without<HudHeadRigRoot>>,
 ) {
-    let preview = &mut *preview;
-    let in_game = screen.is_some_and(|s| *s.get() == UiScreen::InGame);
+    // Auto-disable the secondary 20 Hz 3D HUD head portrait camera on Low/Software tiers or
+    // <=4-thread CPUs (the HUD cleanly shows the 2D class fallback icon instead).
+    let low_end = hw_profile.as_deref().is_some_and(|hp| {
+        matches!(
+            hp.recommendation.tier,
+            crate::hardware_profile::HardwareTier::Low
+                | crate::hardware_profile::HardwareTier::Software
+        ) || hp.snapshot.host.cpu_threads <= 4
+    });
+    let in_game = !low_end && screen.is_some_and(|s| *s.get() == UiScreen::InGame);
     let wanted = if in_game { hud_head_key(&hud) } else { None };
     let Some(wanted) = wanted else {
         if preview.camera.is_some() || preview.image.is_some() {
-            teardown_hud_head(&mut commands, preview, assets.images.as_deref_mut());
+            teardown_hud_head(&mut commands, &mut preview, assets.images.as_deref_mut());
         }
         return;
     };
+    let preview = &mut *preview;
 
     let draw_2d = cvars
         .as_deref()

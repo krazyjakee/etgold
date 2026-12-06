@@ -76,8 +76,13 @@ pub struct UiVfsImages {
     images: HashMap<String, UiVfsImage>,
     /// Keys already looked up on demand and absent from the current VFS mount.
     missing: HashSet<String>,
-    /// Address of the mounted `Arc<Vfs>` the images were loaded from (remount detection).
-    source: Option<usize>,
+    /// Active layer signature of the mounted VFS the images were loaded from (avoids full UI
+    /// asset reloads when per-map local VFS scoping preserves the same active pak stack).
+    source: Option<u64>,
+    /// `true` once Stage-2 (in-game HUD, weapon/rank/mod icons, crosshairs, HUD fonts) has been
+    /// decoded for the current [`Self::source`]. Deferred past Main Menu launch so cold startup
+    /// doesn't decode 125+ HUD images and 17×512px crosshairs (~23 MB) before Frame 1.
+    hud_loaded: bool,
     /// Separate egui handles whose premultiplied texture is built on first egui use, with the
     /// image key to re-decode from the VFS.
     egui_queue: HashMap<AssetId<Image>, String>,
@@ -654,17 +659,37 @@ pub fn load_base_vfs_font(
     Some(LoadedEtFont { info, pages })
 }
 
-/// (Re)loads every stock UI image and the HUD glyph font whenever the mounted VFS changes, and
-/// builds the premultiplied egui copies of cached images the first time egui registers them.
+/// (Re)loads stock UI images and glyph fonts whenever the mounted VFS changes:
+/// - **Stage 1 (immediate):** Front-end menu art (`clouds`, `background_mask`, logos) and menu
+///   fonts so cold launch -> interactive Main Menu skips decoding 125+ HUD images & 17×512px
+///   crosshairs (~23 MB VRAM).
+/// - **Stage 2 (deferred):** In-game HUD/weapon/rank/mod/crosshair images and HUD fonts load once
+///   leaving `MainMenu`, opening Settings, or starting a map load.
+#[allow(clippy::too_many_arguments)]
 pub fn load_ui_vfs_assets_system(
     vfs: Option<Res<MapVfsResource>>,
+    screen: Option<Res<State<crate::ui::UiScreen>>>,
+    overlays: Option<Res<crate::ui::UiOverlays>>,
+    map_load: Option<Res<crate::render::MapLoadState>>,
     mut images: ResMut<Assets<Image>>,
     mut ui_images: ResMut<UiVfsImages>,
     mut fonts: ResMut<EtVfsFonts>,
     user_textures: Option<Res<EguiUserTextures>>,
 ) {
-    let source = vfs.as_ref().map(|v| Arc::as_ptr(&v.vfs) as usize);
+    let source = vfs.as_ref().map(|v| v.vfs.active_layer_signature());
+    let need_hud_stage = screen
+        .as_deref()
+        .is_none_or(|s| !matches!(*s.get(), crate::ui::UiScreen::MainMenu | crate::ui::UiScreen::FirstLaunchWizard))
+        || overlays.as_deref().is_some_and(|o| o.show_settings)
+        || map_load.as_deref().is_some_and(crate::render::MapLoadState::is_loading);
+
     if source == ui_images.source {
+        if need_hud_stage
+            && !ui_images.hud_loaded
+            && let Some(vfs) = vfs.as_deref()
+        {
+            load_hud_stage_assets(vfs, &mut images, &mut ui_images, &mut fonts);
+        }
         // `EguiUserTextures` only changes when egui registers a new texture.
         if let (Some(vfs), Some(user)) = (vfs.as_deref(), user_textures.as_ref())
             && user.is_changed()
@@ -689,6 +714,7 @@ pub fn load_ui_vfs_assets_system(
     ui_images.egui_queue.clear();
     ui_images.levelshot_order.clear();
     ui_images.source = source;
+    ui_images.hud_loaded = false;
     fonts.hud = None;
     fonts.hud_small = None;
     fonts.menu = None;
@@ -697,20 +723,54 @@ pub fn load_ui_vfs_assets_system(
     let Some(vfs) = vfs else {
         return;
     };
+    // Stage 1: front-end menu textures & menu fonts only.
     for path in UI_VFS_IMAGE_PATHS {
         let loaded = match *path {
             "textures/skies_sd/wurzburg_clouds" | "ui/assets/clouds" => {
                 load_et_clouds_image(&vfs.vfs, path, true, &mut images)
             }
             "ui/assets/background_mask" => load_et_clouds_image(&vfs.vfs, path, false, &mut images),
-            p if is_crosshair_image_path(p) => load_crosshair_image(&vfs.vfs, path, &mut images),
             p if is_menu_ui_image_path(p) => load_base_vfs_image(&vfs.vfs, p, &mut images),
+            _ => continue,
+        };
+        if let Some(image) = loaded {
+            ui_images.insert(path, image);
+        }
+    }
+    fonts.menu = load_base_vfs_font(&vfs.vfs, ET_MENU_FONT_DAT, &mut images);
+    fonts.menu_small = load_base_vfs_font(&vfs.vfs, ET_MENU_SMALL_FONT_DAT, &mut images);
+
+    if need_hud_stage {
+        load_hud_stage_assets(&vfs, &mut images, &mut ui_images, &mut fonts);
+    } else {
+        info!(
+            "UI: loaded {} front-end menu images from VFS (HUD/crosshairs deferred; menu fonts: courbd30={}, courbd21={})",
+            ui_images.len(),
+            fonts.menu.is_some(),
+            fonts.menu_small.is_some(),
+        );
+    }
+}
+
+fn load_hud_stage_assets(
+    vfs: &MapVfsResource,
+    images: &mut Assets<Image>,
+    ui_images: &mut UiVfsImages,
+    fonts: &mut EtVfsFonts,
+) {
+    for path in UI_VFS_IMAGE_PATHS {
+        let loaded = match *path {
+            "textures/skies_sd/wurzburg_clouds"
+            | "ui/assets/clouds"
+            | "ui/assets/background_mask" => continue,
+            p if is_menu_ui_image_path(p) => continue,
+            p if is_crosshair_image_path(p) => load_crosshair_image(&vfs.vfs, path, images),
             _ => load_vfs_ui_image_for_shader(
-                &vfs,
+                vfs,
                 path,
-                shader_uses_filter_mask(&vfs, path),
+                shader_uses_filter_mask(vfs, path),
                 is_known_filter_reticle_path(path),
-                &mut images,
+                images,
                 true,
             ),
         };
@@ -718,10 +778,9 @@ pub fn load_ui_vfs_assets_system(
             ui_images.insert(path, image);
         }
     }
-    fonts.hud = load_vfs_font(&vfs.vfs, ET_HUD_FONT_DAT, &mut images);
-    fonts.hud_small = load_vfs_font(&vfs.vfs, ET_HUD_SMALL_FONT_DAT, &mut images);
-    fonts.menu = load_base_vfs_font(&vfs.vfs, ET_MENU_FONT_DAT, &mut images);
-    fonts.menu_small = load_base_vfs_font(&vfs.vfs, ET_MENU_SMALL_FONT_DAT, &mut images);
+    fonts.hud = load_vfs_font(&vfs.vfs, ET_HUD_FONT_DAT, images);
+    fonts.hud_small = load_vfs_font(&vfs.vfs, ET_HUD_SMALL_FONT_DAT, images);
+    ui_images.hud_loaded = true;
     info!(
         "UI: loaded {}/{} stock HUD/menu images from VFS (glyph fonts: ariblk27={}, \
          ariblk16={}, courbd30={}, courbd21={})",

@@ -311,7 +311,7 @@ impl ModelMaterialCache {
     /// texture. Bound at `Q3EnhancedExtension::deluxemap_texture` (`@binding(108)`) on
     /// [`Self::q3_instanced_variant`] materials and indexed by each mesh's `MeshTag` slot.
     pub const LIGHTGRID_TABLE_TEXTURE_HANDLE: Handle<Image> =
-        uuid_handle!("e7601d00-93a1-4b22-8f64-000000001107");
+        uuid_handle!("e7601d00-93a1-4b22-8f64-000000001109");
     /// Width (in `Rgba16Float` texels) of [`Self::LIGHTGRID_TABLE_TEXTURE_HANDLE`] (`16` slots/row).
     pub const LIGHTGRID_TABLE_WIDTH: u32 = 64;
     /// Height (in rows) of [`Self::LIGHTGRID_TABLE_TEXTURE_HANDLE`].
@@ -567,6 +567,12 @@ impl ModelMaterialCache {
                 self.lightgrid_free_slots.push(idx as u16);
             }
         }
+    }
+
+    /// Returns `true` when [`Self::lightgrid_table_bytes`] has unuploaded edits.
+    #[must_use]
+    pub const fn is_lightgrid_table_dirty(&self) -> bool {
+        self.lightgrid_table_dirty
     }
 
     /// Uploads dirty per-instance lightgrid table edits into `Assets<Image>` at

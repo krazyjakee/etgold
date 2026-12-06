@@ -885,15 +885,23 @@ fn update_overhead_sprites_system(
             let transform = Transform::from_translation(pos)
                 .with_rotation(camera.rotation)
                 .with_scale(Vec3::splat(2.0 * FLOAT_SPRITE_RADIUS * scale));
-            let material = icon_material(
-                state,
-                icon,
-                voice_sprite,
-                vfs.as_deref(),
-                assets.textures.as_deref_mut(),
-                &mut assets.images,
-                &mut assets.materials,
-            );
+            // Fast path: reuse cached static icon material without mut-derefing `Assets<Image>`
+            // or `Assets<StandardMaterial>` on steady gameplay frames.
+            let material = if let Some(idx) = icon.static_index()
+                && let Some(cached) = &state.static_materials[idx]
+            {
+                cached.clone()
+            } else {
+                icon_material(
+                    state,
+                    icon,
+                    voice_sprite,
+                    vfs.as_deref(),
+                    assets.textures.as_deref_mut(),
+                    &mut assets.images,
+                    &mut assets.materials,
+                )
+            };
             scratch
                 .wanted
                 .insert((ent.number, slot), (transform, material));

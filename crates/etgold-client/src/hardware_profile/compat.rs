@@ -12,11 +12,15 @@ use std::panic::{self, AssertUnwindSafe};
 
 use bevy::render::render_resource::DownlevelFlags;
 use bevy::render::renderer::initialize_renderer;
-use bevy::render::settings::{Backends, RenderResources, WgpuSettings};
+use bevy::render::settings::{Backends, PowerPreference, RenderResources, WgpuSettings};
 use bevy::tasks::block_on;
 use tracing::{error, info};
 
 use super::GpuDeviceType;
+
+/// Environment opt-in allowing CPU software rasterizers (e.g. `llvmpipe`/`lavapipe`/WARP) to
+/// pass the startup GPU minimum-spec check (used for headless CI/automation only).
+pub const ALLOW_SOFTWARE_GPU_ENV: &str = "ETGOLD_ALLOW_SOFTWARE_GPU";
 
 /// Native dialog title shown when no compatible GPU is detected at startup.
 pub const UNSUPPORTED_GPU_DIALOG_TITLE: &str = "ETGold — Unsupported Graphics Card";
@@ -45,13 +49,24 @@ pub fn resolve_primary_backends(env_override: Option<Backends>) -> Backends {
 }
 
 /// Builds [`WgpuSettings`] configured strictly for primary desktop backends (Vulkan, DirectX 12,
-/// Metal) so the OpenGL backend is never chosen on older hardware.
+/// Metal) and high-performance adapter preference so hybrid laptops pick discrete GPUs and the
+/// OpenGL backend is never chosen on older hardware.
 #[must_use]
 pub fn primary_wgpu_settings() -> WgpuSettings {
     WgpuSettings {
         backends: Some(resolve_primary_backends(Backends::from_env())),
+        power_preference: PowerPreference::HighPerformance,
         ..WgpuSettings::default()
     }
+}
+
+/// Returns `true` when [`ALLOW_SOFTWARE_GPU_ENV`] explicitly allows CPU software rasterizers.
+#[must_use]
+pub fn allow_software_gpu_from_env() -> bool {
+    std::env::var(ALLOW_SOFTWARE_GPU_ENV).is_ok_and(|raw| {
+        let v = raw.trim();
+        v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes")
+    })
 }
 
 /// Returns `true` when `backend` names one of the supported primary desktop wgpu backends
@@ -108,6 +123,20 @@ impl GpuAdapterCandidate {
             && self.max_compute_invocations_per_workgroup > 0
             && self.max_storage_buffers_per_shader_stage > 0
     }
+    /// Returns `true` when the adapter is a CPU software rasterizer (e.g. Windows DX12 WARP or
+    /// Mesa `llvmpipe`/`lavapipe`).
+    #[must_use]
+    pub fn is_software_rasterizer(&self) -> bool {
+        if self.device_type == GpuDeviceType::Cpu {
+            return true;
+        }
+        let lower = self.name.to_ascii_lowercase();
+        lower.contains("llvmpipe")
+            || lower.contains("lavapipe")
+            || lower.contains("swiftshader")
+            || lower.contains("microsoft basic render")
+            || lower.contains("softpipe")
+    }
 }
 
 /// Reason why the host system failed the 2012 minimum-spec GPU gate.
@@ -117,6 +146,11 @@ pub enum GpuIncompatibilityReason {
     NoPrimaryBackendAdapter {
         /// Diagnostic detail from adapter enumeration or renderer initialization.
         detail: String,
+    },
+    /// Only a CPU software rasterizer (e.g. Windows DX12 WARP or `llvmpipe`) was found.
+    SoftwareRasterizerOnly {
+        /// Software adapter rejected by the minimum-spec hardware gate.
+        adapter: Box<GpuAdapterCandidate>,
     },
     /// A primary-backend adapter was found, but it lacks compute shader / storage buffer support.
     NoComputeShaderSupport {
@@ -134,18 +168,33 @@ pub enum GpuCompatibilityDecision {
     Unsupported(GpuIncompatibilityReason),
 }
 
-/// Pure minimum-spec gate over probed adapters: requires a primary backend (Vulkan, DX12, Metal)
-/// and compute shader + storage buffer support.
+/// Pure minimum-spec gate over probed adapters: requires a primary backend (Vulkan, DX12, Metal),
+/// hardware acceleration (unless `allow_software` is set), and compute shader + storage buffer
+/// support.
 #[must_use]
-pub fn evaluate_gpu_compatibility(
+pub fn evaluate_gpu_compatibility_with_policy(
     candidates: &[GpuAdapterCandidate],
     init_error: Option<&str>,
+    allow_software: bool,
 ) -> GpuCompatibilityDecision {
-    if let Some(compatible) = candidates
-        .iter()
-        .find(|candidate| candidate.is_primary_backend() && candidate.has_compute_support())
-    {
+    if let Some(compatible) = candidates.iter().find(|candidate| {
+        candidate.is_primary_backend()
+            && candidate.has_compute_support()
+            && (allow_software || !candidate.is_software_rasterizer())
+    }) {
         return GpuCompatibilityDecision::Compatible(Box::new(compatible.clone()));
+    }
+
+    if !allow_software
+        && let Some(software) = candidates
+            .iter()
+            .find(|c| c.is_primary_backend() && c.is_software_rasterizer())
+    {
+        return GpuCompatibilityDecision::Unsupported(
+            GpuIncompatibilityReason::SoftwareRasterizerOnly {
+                adapter: Box::new(software.clone()),
+            },
+        );
     }
 
     if let Some(no_compute) = candidates.iter().find(|c| c.is_primary_backend()) {
@@ -180,6 +229,16 @@ pub fn evaluate_gpu_compatibility(
     })
 }
 
+/// Pure minimum-spec gate over probed adapters (hardware GPUs only; rejects CPU software
+/// rasterizers such as Windows DX12 WARP or `llvmpipe`).
+#[must_use]
+pub fn evaluate_gpu_compatibility(
+    candidates: &[GpuAdapterCandidate],
+    init_error: Option<&str>,
+) -> GpuCompatibilityDecision {
+    evaluate_gpu_compatibility_with_policy(candidates, init_error, false)
+}
+
 fn panic_payload_message(payload: &(dyn Any + Send)) -> String {
     if let Some(msg) = payload.downcast_ref::<&str>() {
         (*msg).to_owned()
@@ -190,10 +249,13 @@ fn panic_payload_message(payload: &(dyn Any + Send)) -> String {
     }
 }
 
-/// Probes primary wgpu backends (Vulkan, DirectX 12, Metal) before Bevy starts and evaluates
-/// compute shader support.
+/// Probes primary wgpu backends (Vulkan, DirectX 12, Metal) before Bevy starts, evaluates
+/// compute shader and hardware acceleration support, and returns the initialized
+/// [`RenderResources`] alongside the decision so `main` can hand them directly to Bevy's
+/// `RenderCreation::Manual` without initializing the graphics driver twice.
 #[must_use]
-pub fn probe_startup_gpu_compatibility() -> GpuCompatibilityDecision {
+pub fn probe_startup_gpu_compatibility_with_resources()
+-> (GpuCompatibilityDecision, Option<RenderResources>) {
     let settings = primary_wgpu_settings();
     let backends = settings.backends.unwrap_or(PRIMARY_GPU_BACKENDS);
 
@@ -209,7 +271,7 @@ pub fn probe_startup_gpu_compatibility() -> GpuCompatibilityDecision {
 
     match probe_result {
         Ok(resources) => {
-            let RenderResources(device, _queue, adapter_info, adapter, _instance, ..) = resources;
+            let RenderResources(ref device, _, ref adapter_info, ref adapter, ..) = resources;
             let limits = device.limits();
             let downlevel = adapter.get_downlevel_capabilities();
             let device_type =
@@ -229,13 +291,33 @@ pub fn probe_startup_gpu_compatibility() -> GpuCompatibilityDecision {
                 max_compute_invocations_per_workgroup: limits.max_compute_invocations_per_workgroup,
                 max_storage_buffers_per_shader_stage: limits.max_storage_buffers_per_shader_stage,
             };
-            evaluate_gpu_compatibility(&[candidate], None)
+            let decision = evaluate_gpu_compatibility_with_policy(
+                &[candidate],
+                None,
+                allow_software_gpu_from_env(),
+            );
+            let keep = matches!(decision, GpuCompatibilityDecision::Compatible(_));
+            (decision, keep.then_some(resources))
         }
         Err(payload) => {
             let detail = panic_payload_message(payload.as_ref());
-            evaluate_gpu_compatibility(&[], Some(&detail))
+            (
+                evaluate_gpu_compatibility_with_policy(
+                    &[],
+                    Some(&detail),
+                    allow_software_gpu_from_env(),
+                ),
+                None,
+            )
         }
     }
+}
+
+/// Probes primary wgpu backends (Vulkan, DirectX 12, Metal) before Bevy starts and evaluates
+/// compute shader support.
+#[must_use]
+pub fn probe_startup_gpu_compatibility() -> GpuCompatibilityDecision {
+    probe_startup_gpu_compatibility_with_resources().0
 }
 
 fn with_startup_tracing<T>(f: impl FnOnce() -> T) -> T {
@@ -248,6 +330,79 @@ fn with_startup_tracing<T>(f: impl FnOnce() -> T) -> T {
     tracing::subscriber::with_default(subscriber, f)
 }
 
+/// Runs the startup 2012 minimum-spec GPU check before Bevy initializes and returns the
+/// already-created [`RenderResources`] so Bevy does not initialize wgpu a second time.
+#[must_use]
+pub fn enforce_and_take_startup_render_resources() -> Option<RenderResources> {
+    with_startup_tracing(|| {
+        let (decision, resources) = probe_startup_gpu_compatibility_with_resources();
+        match decision {
+            GpuCompatibilityDecision::Compatible(adapter) => {
+                info!(
+                    adapter = %adapter.name,
+                    backend = %adapter.backend,
+                    device_type = adapter.device_type.label(),
+                    vendor = format_args!("0x{:04x}", adapter.vendor),
+                    device = format_args!("0x{:04x}", adapter.device),
+                    driver = %adapter.driver,
+                    driver_info = %adapter.driver_info,
+                    max_compute_workgroups_per_dimension =
+                        adapter.max_compute_workgroups_per_dimension,
+                    max_compute_invocations_per_workgroup =
+                        adapter.max_compute_invocations_per_workgroup,
+                    max_storage_buffers_per_shader_stage =
+                        adapter.max_storage_buffers_per_shader_stage,
+                    "Startup GPU minimum-spec check passed"
+                );
+                resources
+            }
+            GpuCompatibilityDecision::Unsupported(reason) => {
+                match &reason {
+                    GpuIncompatibilityReason::NoPrimaryBackendAdapter { detail } => {
+                        error!(
+                            requested_backends = ?PRIMARY_GPU_BACKENDS,
+                            detail = %detail,
+                            "{UNSUPPORTED_GPU_DIALOG_TEXT}"
+                        );
+                    }
+                    GpuIncompatibilityReason::SoftwareRasterizerOnly { adapter } => {
+                        error!(
+                            adapter = %adapter.name,
+                            backend = %adapter.backend,
+                            device_type = adapter.device_type.label(),
+                            driver = %adapter.driver,
+                            driver_info = %adapter.driver_info,
+                            env_override = ALLOW_SOFTWARE_GPU_ENV,
+                            "Only a CPU software rasterizer was detected; rejecting software GPU fallback. {UNSUPPORTED_GPU_DIALOG_TEXT}"
+                        );
+                    }
+                    GpuIncompatibilityReason::NoComputeShaderSupport { adapter } => {
+                        error!(
+                            adapter = %adapter.name,
+                            backend = %adapter.backend,
+                            device_type = adapter.device_type.label(),
+                            vendor = format_args!("0x{:04x}", adapter.vendor),
+                            device = format_args!("0x{:04x}", adapter.device),
+                            driver = %adapter.driver,
+                            driver_info = %adapter.driver_info,
+                            supports_compute_shaders = adapter.supports_compute_shaders,
+                            max_compute_workgroups_per_dimension =
+                                adapter.max_compute_workgroups_per_dimension,
+                            max_compute_invocations_per_workgroup =
+                                adapter.max_compute_invocations_per_workgroup,
+                            max_storage_buffers_per_shader_stage =
+                                adapter.max_storage_buffers_per_shader_stage,
+                            "{UNSUPPORTED_GPU_DIALOG_TEXT}"
+                        );
+                    }
+                }
+                show_native_error_dialog(UNSUPPORTED_GPU_DIALOG_TITLE, UNSUPPORTED_GPU_DIALOG_TEXT);
+                None
+            }
+        }
+    })
+}
+
 /// Runs the startup 2012 minimum-spec GPU check before Bevy initializes.
 ///
 /// Logs adapter details via `tracing`. When no compatible primary-backend GPU with compute
@@ -255,57 +410,7 @@ fn with_startup_tracing<T>(f: impl FnOnce() -> T) -> T {
 /// OS dialog (when a GUI session is present), and returns `false` so `main` can exit cleanly.
 #[must_use]
 pub fn enforce_startup_gpu_compatibility() -> bool {
-    with_startup_tracing(|| match probe_startup_gpu_compatibility() {
-        GpuCompatibilityDecision::Compatible(adapter) => {
-            info!(
-                adapter = %adapter.name,
-                backend = %adapter.backend,
-                device_type = adapter.device_type.label(),
-                vendor = format_args!("0x{:04x}", adapter.vendor),
-                device = format_args!("0x{:04x}", adapter.device),
-                driver = %adapter.driver,
-                driver_info = %adapter.driver_info,
-                max_compute_workgroups_per_dimension = adapter.max_compute_workgroups_per_dimension,
-                max_compute_invocations_per_workgroup =
-                    adapter.max_compute_invocations_per_workgroup,
-                max_storage_buffers_per_shader_stage = adapter.max_storage_buffers_per_shader_stage,
-                "Startup GPU minimum-spec check passed"
-            );
-            true
-        }
-        GpuCompatibilityDecision::Unsupported(reason) => {
-            match &reason {
-                GpuIncompatibilityReason::NoPrimaryBackendAdapter { detail } => {
-                    error!(
-                        requested_backends = ?PRIMARY_GPU_BACKENDS,
-                        detail = %detail,
-                        "{UNSUPPORTED_GPU_DIALOG_TEXT}"
-                    );
-                }
-                GpuIncompatibilityReason::NoComputeShaderSupport { adapter } => {
-                    error!(
-                        adapter = %adapter.name,
-                        backend = %adapter.backend,
-                        device_type = adapter.device_type.label(),
-                        vendor = format_args!("0x{:04x}", adapter.vendor),
-                        device = format_args!("0x{:04x}", adapter.device),
-                        driver = %adapter.driver,
-                        driver_info = %adapter.driver_info,
-                        supports_compute_shaders = adapter.supports_compute_shaders,
-                        max_compute_workgroups_per_dimension =
-                            adapter.max_compute_workgroups_per_dimension,
-                        max_compute_invocations_per_workgroup =
-                            adapter.max_compute_invocations_per_workgroup,
-                        max_storage_buffers_per_shader_stage =
-                            adapter.max_storage_buffers_per_shader_stage,
-                        "{UNSUPPORTED_GPU_DIALOG_TEXT}"
-                    );
-                }
-            }
-            show_native_error_dialog(UNSUPPORTED_GPU_DIALOG_TITLE, UNSUPPORTED_GPU_DIALOG_TEXT);
-            false
-        }
-    })
+    enforce_and_take_startup_render_resources().is_some()
 }
 
 #[cfg(target_os = "windows")]
@@ -316,6 +421,8 @@ fn show_native_error_dialog(title: &str, message: &str) {
     const MB_OK: u32 = 0x0000_0000;
     const MB_ICONERROR: u32 = 0x0000_0010;
 
+    // SAFETY: `MessageBoxW` is a standard Win32 `user32.dll` export with the `system`
+    // (`stdcall`) ABI and this exact four-parameter signature.
     #[link(name = "user32")]
     unsafe extern "system" {
         fn MessageBoxW(

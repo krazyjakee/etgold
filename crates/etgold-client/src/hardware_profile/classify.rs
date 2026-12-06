@@ -184,6 +184,63 @@ impl HardwareRecommendation {
         }
     }
 
+    /// Recommended `r_ext_max_anisotropy` for this recommendation (`16` High, `8` Mid, `4` Low
+    /// SDR Lean, `2` Classic-Low / Software).
+    #[must_use]
+    pub const fn recommended_max_anisotropy(&self) -> i32 {
+        match self.tier {
+            HardwareTier::High => 16,
+            HardwareTier::Mid => 8,
+            HardwareTier::Low => {
+                if self.shadow_quality > 0 {
+                    4
+                } else {
+                    2
+                }
+            }
+            HardwareTier::Software => 2,
+        }
+    }
+
+    /// Recommended `r_picmip` (`0` full-res on High/Mid/Low-lightweight, `1` half-res on
+    /// constrained Classic-Low / Software GPUs to stay well inside 1 GB VRAM).
+    #[must_use]
+    pub const fn recommended_picmip(&self) -> i32 {
+        match self.tier {
+            HardwareTier::High | HardwareTier::Mid => 0,
+            HardwareTier::Low => {
+                if self.shadow_quality > 0 {
+                    0
+                } else {
+                    1
+                }
+            }
+            HardwareTier::Software => 1,
+        }
+    }
+
+    /// Builds a deterministic [`HardwareRecommendation`] for a CLI `--hardware-tier` override
+    /// (`high`, `mid`, `low`, `low-classic`, `software`).
+    #[must_use]
+    pub fn for_cli_override(mode: &str, display: &DisplaySnapshot) -> Option<Self> {
+        let hidpi = display.is_hidpi_or_4k();
+        let low_scale = low_tier_render_scale(display);
+        match mode.trim().to_ascii_lowercase().as_str() {
+            "high" => Some(Self::high("CLI --hardware-tier=high override.")),
+            "mid" => Some(Self::mid(hidpi, "CLI --hardware-tier=mid override.")),
+            "low" => Some(Self::low_lightweight(
+                low_scale,
+                "CLI --hardware-tier=low override.",
+            )),
+            "low-classic" | "low_classic" | "potato" => Some(Self::low_classic(
+                low_scale,
+                "CLI --hardware-tier=low-classic override.",
+            )),
+            "software" => Some(Self::software("CLI --hardware-tier=software override.")),
+            _ => None,
+        }
+    }
+
     fn high(reason: impl Into<String>) -> Self {
         Self {
             tier: HardwareTier::High,
@@ -232,15 +289,17 @@ impl HardwareRecommendation {
     fn low_lightweight(render_scale: f32, reason: impl Into<String>) -> Self {
         let summary = if render_scale < 0.995 {
             format!(
-                "Lightweight Custom (Low shadows, no SSAO/bloom, Classic water, {}% scale)",
+                "Lightweight SDR (Low shadows, no HDR/bloom/SSAO, Classic water, {}% scale)",
                 scale_percent(render_scale)
             )
         } else {
-            "Lightweight Custom (Low shadows, no SSAO/bloom, Classic water)".to_owned()
+            "Lightweight SDR (Low shadows, no HDR/bloom/SSAO, Classic water)".to_owned()
         };
         Self {
             tier: HardwareTier::Low,
-            base_preset: VisualPreset::EtGold,
+            // SDR Lean fast path: skips Rgba16Float HDR, tonemapping, procedural normals, and
+            // unlocks the merged SDR UI composite while keeping optional 2×1024 shadows.
+            base_preset: VisualPreset::Classic,
             shadow_quality: 1,
             ssao: false,
             bloom_intensity: 0.0,
@@ -303,24 +362,23 @@ impl HardwareRecommendation {
     }
 }
 
-/// 3D pixel budget for [`HardwareTier::Low`] GPUs on HiDPI / 4K panels (about 1280x860): an
-/// Intel UHD 617-class iGPU shading a 2560x1600 Retina panel at the old flat 75% scale still
-/// filled 2.3 megapixels, more than double what its fill rate sustains on a large `.egw` map.
-const LOW_TIER_HIDPI_PIXEL_BUDGET: f64 = 1_100_000.0;
+/// 3D pixel budget for [`HardwareTier::Low`] GPUs (~1280×860): keeps weak iGPUs and 1 GB cards
+/// within fill-rate budget on 1080p, HiDPI, and 4K displays while leaving 720p at native `1.0`.
+const LOW_TIER_PIXEL_BUDGET: f64 = 1_100_000.0;
 
-/// Recommended `r_scale` for a [`HardwareTier::Low`] GPU: `1.0` on standard-density displays
-/// (sub-native 3D is visibly soft there), otherwise the largest 5% step in `0.5..=0.75` whose
-/// scaled 3D target fits [`LOW_TIER_HIDPI_PIXEL_BUDGET`] (`0.5` = exact 2x pixel doubling on
-/// Retina panels). Menus and HUD always stay at native resolution (`render::render_scale`).
+/// Recommended `r_scale` for a [`HardwareTier::Low`] GPU: `1.0` when the physical viewport is
+/// already within [`LOW_TIER_PIXEL_BUDGET`] (e.g. 1280×720), otherwise the largest 5% step in
+/// `0.5..=0.75` whose scaled 3D target fits [`LOW_TIER_PIXEL_BUDGET`] (`0.70` on 1080p, `0.50`
+/// on Retina/4K). Menus and HUD always stay at native resolution (`render::render_scale`).
 fn low_tier_render_scale(display: &DisplaySnapshot) -> f32 {
-    if !display.is_hidpi_or_4k() {
-        return 1.0;
-    }
     let pixels = f64::from(display.physical_width) * f64::from(display.physical_height);
     if pixels < 1.0 {
-        return 0.75;
+        return if display.is_hidpi_or_4k() { 0.75 } else { 1.0 };
     }
-    let ideal = (LOW_TIER_HIDPI_PIXEL_BUDGET / pixels).sqrt();
+    if !display.is_hidpi_or_4k() && pixels <= LOW_TIER_PIXEL_BUDGET {
+        return 1.0;
+    }
+    let ideal = (LOW_TIER_PIXEL_BUDGET / pixels).sqrt();
     let stepped = (ideal * 20.0 + 1e-6).floor() / 20.0;
     (stepped as f32).clamp(0.5, 0.75)
 }
@@ -443,7 +501,9 @@ fn is_high_discrete_gpu(lower: &str) -> bool {
 /// served by `HardwareTier::Low` settings (Kepler GeForce 600/700, GCN 1.0 Radeon HD 7000/8000
 /// and R7/R9 200 rebrands, Polaris entry-level RX 460/550/560, mobile GT/MX).
 fn is_low_discrete_gpu(lower: &str) -> bool {
-    if lower.contains("geforce gt ") || contains_word(lower, "gt") {
+    if lower.contains("geforce gt ")
+        || ((lower.contains("nvidia") || lower.contains("geforce")) && contains_word(lower, "gt"))
+    {
         return true;
     }
     if extract_model_number_after(lower, "geforce ").is_some_and(|n| (600..800).contains(&n)) {
@@ -457,8 +517,10 @@ fn is_low_discrete_gpu(lower: &str) -> bool {
     {
         return true;
     }
+    // Entry-level Polaris (RX 460 / 540 / 550 / 560) are Low; Polaris 10 RX 470 / 480 / 570 / 580
+    // stay Mid.
     if let Some(rx) = extract_model_number_after(lower, "rx ")
-        && (400..=560).contains(&rx)
+        && matches!(rx, 400..=469 | 500..=569)
     {
         return true;
     }
@@ -521,16 +583,21 @@ fn is_capable_integrated_gpu(lower: &str) -> bool {
     CAPABLE_TOKENS.iter().any(|t| lower.contains(t))
 }
 
-/// Returns `true` for very old integrated GPUs that should default straight to Classic SDR.
+/// Returns `true` for very old integrated GPUs (Sandy/Ivy Bridge, Haswell, Broadwell, Skylake
+/// HD 5xx, GMA, Radeon HD/R2-R5) that should default straight to Classic SDR.
 fn is_legacy_integrated_gpu(lower: &str) -> bool {
-    if lower.contains("gma") || lower.contains("radeon hd") || lower.contains("radeon r2") {
-        return true;
-    }
-    if lower.contains("radeon r3") || lower.contains("radeon r4") || lower.contains("radeon r5") {
+    if lower.contains("gma")
+        || lower.contains("radeon hd")
+        || lower.contains("radeon r2")
+        || lower.contains("radeon r3")
+        || lower.contains("radeon r4")
+        || lower.contains("radeon r5")
+        || is_2012_haswell_igpu(lower)
+    {
         return true;
     }
     if let Some(hd) = extract_model_number_after(lower, "hd graphics ")
-        && hd < 600
+        && (hd < 600 || (2000..=5999).contains(&hd))
     {
         return true;
     }

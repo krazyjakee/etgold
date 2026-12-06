@@ -34,7 +34,7 @@ use crate::diagnostics::RenderWorkloadStats;
 use crate::render::MapLoadState;
 use crate::ui::{ConsoleState, CvarStore, UiScreen};
 
-pub use self::telemetry::FramePhaseTelemetry;
+pub use self::telemetry::{FramePhaseSummary, FramePhaseTelemetry};
 
 /// `com_maxfpsMinimized -1`: 10 fps while minimized.
 const DEFAULT_MINIMIZED_MSEC: u32 = 100;
@@ -395,7 +395,13 @@ impl PaceInputs<'_, '_> {
         } else {
             target_us
         };
-        let spin_margin = if focused && !pacer.minimized && !zero_size && in_game {
+        // Avoid busy-spinning on <=4-thread CPUs where Main, Render, and Audio threads compete
+        // for the same 2 physical cores.
+        let allow_spin = std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(1)
+            > 4;
+        let spin_margin = if allow_spin && focused && !pacer.minimized && !zero_size && in_game {
             SPIN_MARGIN
         } else {
             Duration::ZERO
@@ -434,8 +440,17 @@ impl PaceRecorder<'_> {
         }
 
         // `com_speeds`: once a second, summarize frame msec and time split.
-        if cvar_i32(self.cvars.as_deref(), "com_speeds", 0) == 0 {
+        let speeds_on = cvar_i32(self.cvars.as_deref(), "com_speeds", 0) != 0;
+        if !speeds_on {
             return;
+        }
+        if let Some(t) = telemetry.as_deref()
+            && !t.is_enabled()
+        {
+            t.set_enabled(true);
+        }
+        if let Some(w) = self.workload.as_deref() {
+            w.set_enabled(true);
         }
         let true_frame_msec = telemetry
             .as_deref()

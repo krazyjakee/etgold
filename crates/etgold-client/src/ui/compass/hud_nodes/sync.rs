@@ -256,11 +256,9 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
         }
     };
 
-    // Update GPU compass map material (levelshot, rotation, zoom, FOV cone, circle/square mask).
-    if let (Some(mat_handle), Some(materials)) =
-        (entities.material.as_ref(), materials.as_deref_mut())
-        && let Some(mut mat) = materials.get_mut(mat_handle)
-    {
+    // Update GPU compass map material ONLY when uniforms or levelshot handle actually changed
+    // (avoids `materials.get_mut` emitting `AssetEvent::Modified` and re-extracting every frame).
+    if let Some(mat_handle) = entities.material.as_ref() {
         let levelshot_handle = params
             .data
             .coords
@@ -276,10 +274,15 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
             Some(live.yaw),
             1.0,
         );
-        if mat.params != new_params {
+        let needs_update = materials
+            .as_deref()
+            .and_then(|mats| mats.get(mat_handle))
+            .is_some_and(|mat| mat.params != new_params || mat.levelshot != levelshot_handle);
+        if needs_update
+            && let Some(mats) = materials.as_deref_mut()
+            && let Some(mut mat) = mats.get_mut(mat_handle)
+        {
             mat.params = new_params;
-        }
-        if mat.levelshot != levelshot_handle {
             mat.levelshot = levelshot_handle;
         }
     }
@@ -357,11 +360,14 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
         if highlighted {
             let urgent = icon.priority == MapIconPriority::Urgent;
             let accent = bevy_priority_accent_color(icon.priority);
-            let breathe = objective_breathe_alpha(now_secs, urgent);
+            // Quantize highlight & pulse animation to 20 Hz so steady gameplay at 125–250 FPS
+            // doesn't invalidate Taffy layout on every single frame.
+            let anim_secs = (now_secs * 20.0).floor() / 20.0;
+            let breathe = objective_breathe_alpha(anim_secs, urgent);
             let rim_tight = coords.is_some()
                 && !compass_shape_contains_disc(inner_local, square, p, size * PULSE_RING_MAX);
             let compact = clamped || rim_tight;
-            let (ring_r, ring_a) = compass_pulse_ring_sample(now_secs, urgent);
+            let (ring_r, ring_a) = compass_pulse_ring_sample(anim_secs, urgent);
 
             let disc_d = size * 1.12 * inv;
             if let Ok(mut node) = ui.nodes.get_mut(slot.highlight_disc) {
@@ -376,7 +382,8 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
                 set_centered_box(&mut node, 0.0, 0.0, inner_d, inner_d);
             }
             if let Ok(mut border) = ui.borders.get_mut(slot.highlight_ring) {
-                *border = BorderColor::all(accent.with_alpha(breathe.clamp(0.0, 1.0)));
+                let target_border = BorderColor::all(accent.with_alpha(breathe.clamp(0.0, 1.0)));
+                border.set_if_neq(target_border);
             }
             if let Ok(mut vis) = ui.vis.get_mut(slot.highlight_ring) {
                 vis.set_if_neq(Visibility::Inherited);
@@ -397,7 +404,8 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
                     set_centered_box(&mut node, 0.0, 0.0, pulse_d, pulse_d);
                 }
                 if let Ok(mut border) = ui.borders.get_mut(slot.pulse_ring) {
-                    *border = BorderColor::all(accent.with_alpha(pulse_a.clamp(0.0, 1.0)));
+                    let target_border = BorderColor::all(accent.with_alpha(pulse_a.clamp(0.0, 1.0)));
+                    border.set_if_neq(target_border);
                 }
             }
         } else {

@@ -77,6 +77,78 @@ impl Vfs {
             .unwrap_or(usize::MAX)
     }
 
+    /// Returns a stable, per-file source provenance hash for `path` based strictly on the winning
+    /// `.pk3` archive checksum + entry index (or loose file path + size + mtime), independent of
+    /// unrelated active `.pk3` layers.
+    ///
+    /// Disk texture caches use this instead of [`Self::active_layer_signature`] so stock textures
+    /// from `pak0.pk3` share a single cache entry across every custom map instead of duplicating
+    /// per-map.
+    #[must_use]
+    pub fn file_source_fingerprint(&self, path: &str) -> Option<u64> {
+        fn fnv1a_update(mut h: u64, bytes: &[u8]) -> u64 {
+            for &b in bytes {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0000_0100_0000_01B3);
+            }
+            h
+        }
+        fn hash_pk3_entry(checksum: i32, zip_index: usize, key: &str) -> u64 {
+            let mut h = 0xcbf2_9ce4_8422_2325_u64;
+            h = fnv1a_update(h, b"P");
+            h = fnv1a_update(h, &checksum.to_le_bytes());
+            h = fnv1a_update(h, &(zip_index as u64).to_le_bytes());
+            h = fnv1a_update(h, key.as_bytes());
+            h | 1
+        }
+        fn hash_loose_file(disk_path: &Path, key: &str) -> Option<u64> {
+            let meta = fs::metadata(disk_path).ok()?;
+            let len = meta.len();
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0u64, |d| d.as_secs());
+            let mut h = 0xcbf2_9ce4_8422_2325_u64;
+            h = fnv1a_update(h, b"L");
+            h = fnv1a_update(h, &len.to_le_bytes());
+            h = fnv1a_update(h, &mtime.to_le_bytes());
+            h = fnv1a_update(h, key.as_bytes());
+            Some(h | 1)
+        }
+
+        let normalized = normalize_vfs_path_cow(path).ok()?;
+        let key: &str = &normalized;
+
+        if self.is_pure {
+            if let Some(&(idx, zip_index)) = self.pure_pk3_index.get(key) {
+                let pk3 = &self.pk3_layers[idx];
+                return Some(hash_pk3_entry(pk3.info.checksum, zip_index, key));
+            }
+            if let Some((_, disk_path)) = self.pure_exempt_loose_file(key) {
+                return hash_loose_file(disk_path.as_ref(), key);
+            }
+            return None;
+        }
+
+        let pk3_hit = self.pk3_index.get(key).copied();
+        for dir in &self.dir_layers {
+            if let Some((pk3_idx, _)) = pk3_hit
+                && dir.tier > self.pk3_layers[pk3_idx].tier
+            {
+                break;
+            }
+            if let Some(disk_path) = resolve_loose_file(dir, key) {
+                return hash_loose_file(disk_path.as_ref(), key);
+            }
+        }
+        if let Some((pk3_idx, zip_index)) = pk3_hit {
+            let pk3 = &self.pk3_layers[pk3_idx];
+            return Some(hash_pk3_entry(pk3.info.checksum, zip_index, key));
+        }
+        None
+    }
+
     /// Read a file's raw bytes from the highest-precedence active layer.
     ///
     /// When `sv_pure 1` is active, non-pure `.pk3` archives (except client-managed texture

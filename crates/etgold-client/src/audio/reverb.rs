@@ -322,16 +322,22 @@ pub fn reverb_send() -> SendNode {
     SendNode::new(SeedlingVolume::SILENT, ReverbBusNode)
 }
 
-/// Per frame: probe/cache enclosures, blend the listener room into the reverb, and set every
-/// spatial voice's send level from its own surroundings.
+/// Minimum wall-clock interval between environmental reverb raycast/voice updates (~15 Hz).
+const REVERB_UPDATE_INTERVAL_SECS: f32 = 1.0 / 15.0;
+
+/// Per frame (throttled to ~15 Hz): probe/cache enclosures, blend the listener room into the
+/// reverb, and set every spatial voice's send level from its own surroundings.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_environmental_reverb(
     time: Res<Time>,
     collision: Option<Res<MapCollision>>,
     cvars: Option<Res<CvarStore>>,
+    hw_profile: Option<Res<crate::hardware_profile::HardwareProfileState>>,
     session: Option<Res<ClientGameSession>>,
     mut cache: ResMut<EnclosureCache>,
     mut state: ResMut<ReverbState>,
+    mut throttle_accum: Local<f32>,
+    mut was_active: Local<bool>,
     listeners: Query<
         &GlobalTransform,
         (
@@ -350,12 +356,27 @@ pub fn update_environmental_reverb(
     )>,
     spatial: Query<&SpatialBasicNode>,
 ) {
-    let amount = cvars
+    let low_end = hw_profile.as_deref().is_some_and(|hp| {
+        matches!(
+            hp.recommendation.tier,
+            crate::hardware_profile::HardwareTier::Low
+                | crate::hardware_profile::HardwareTier::Software
+        )
+    });
+    let user_modified_reverb = cvars
         .as_ref()
-        .and_then(|c| c.0.get_f32(REVERB_CVAR))
-        .filter(|v| v.is_finite())
-        .unwrap_or(1.0)
-        .clamp(0.0, 2.0);
+        .and_then(|c| c.0.get(REVERB_CVAR))
+        .is_some_and(|c| c.modification_count() > 0);
+    let amount = if low_end && !user_modified_reverb {
+        0.0
+    } else {
+        cvars
+            .as_ref()
+            .and_then(|c| c.0.get_f32(REVERB_CVAR))
+            .filter(|v| v.is_finite())
+            .unwrap_or(1.0)
+            .clamp(0.0, 2.0)
+    };
     let clip = collision.as_ref().and_then(|c| c.clip.clone());
     let listener_pos = listeners.iter().next().map(GlobalTransform::translation);
 
@@ -363,6 +384,20 @@ pub fn update_environmental_reverb(
     let active = amount > 0.0 && clip.is_some() && listener_pos.is_some() && !intermission;
     let teleported =
         active && listener_pos.is_some_and(|p| listener_teleported(state.last_listener_pos, p));
+    let active_toggled = active != *was_active;
+    if !active_toggled && !teleported {
+        if !active {
+            return;
+        }
+        *throttle_accum += time.delta_secs();
+        if *throttle_accum < REVERB_UPDATE_INTERVAL_SECS {
+            return;
+        }
+        *throttle_accum = 0.0;
+    } else {
+        *was_active = active;
+        *throttle_accum = 0.0;
+    }
     for mut node in &mut reverb {
         if node.pause == active {
             node.pause = !active;

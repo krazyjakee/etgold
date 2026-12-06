@@ -396,14 +396,14 @@ impl LightgridLit {
 pub struct LightgridTemplate(pub ModelMaterial);
 
 /// Mesh material handles and optional per-instance [`MeshTag`] of a lightgrid-lit entity.
-type LightgridTargetData = (
+pub(crate) type LightgridTargetData = (
     Option<&'static LightgridTemplate>,
     Option<&'static mut MeshMaterial3d<StandardMaterial>>,
     Option<&'static mut MeshMaterial3d<Q3EnhancedMaterial>>,
     Option<&'static mut MeshTag>,
 );
 
-/// Asset access of [`update_dynamic_lightgrid_system`].
+/// Asset access shared by dynamic lightgrid and EGW probe lighting systems.
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct LightgridMaterialAssets<'w> {
     cache: ResMut<'w, ModelMaterialCache>,
@@ -414,12 +414,34 @@ pub struct LightgridMaterialAssets<'w> {
 }
 
 impl LightgridMaterialAssets<'_> {
+    pub(crate) fn upsert_lightgrid_slot(
+        &mut self,
+        root: Entity,
+        ambient: Vec3,
+        directed: Vec3,
+        dir_bevy: Vec3,
+    ) -> Option<u16> {
+        self.cache
+            .upsert_lightgrid_slot(root, ambient, directed, dir_bevy, Vec3::ZERO, 0.0)
+    }
+
+    pub(crate) fn lightgrid_slot_for(&self, root: Entity) -> Option<u16> {
+        self.cache.lightgrid_slot_for(root)
+    }
+
+    pub(crate) fn flush_lightgrid_table(&mut self) {
+        if self.cache.is_lightgrid_table_dirty() {
+            self.cache
+                .flush_lightgrid_table_image(self.images.as_deref_mut());
+        }
+    }
+
     /// Points `std_mat` / `q3_mat` at `template`'s lightgrid material: when `instanced_slot` is
     /// `Some(slot)` and `template` is a compatible [`Q3EnhancedMaterial`], uses the single shared
     /// per-template instanced material and sets `MeshTag(slot)` so moving entities never clone
-    /// per-bucket material variants (#97). Otherwise swaps to the cached keyed variant.
+    /// per-bucket material variants. Otherwise swaps to the cached keyed variant.
     #[allow(clippy::too_many_arguments)]
-    fn apply(
+    pub(crate) fn apply(
         &mut self,
         commands: &mut Commands,
         entity: Entity,
@@ -466,6 +488,35 @@ impl LightgridMaterialAssets<'_> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Applies `keys` / `instanced_slot` to every entity in `root`'s hierarchy (including `root`
+    /// itself) that carries a [`LightgridTemplate`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn apply_to_hierarchy(
+        &mut self,
+        commands: &mut Commands,
+        root: Entity,
+        keys: (LightgridVariantKey, LightgridVariantKey),
+        instanced_slot: Option<u16>,
+        children: &Query<&Children>,
+        targets: &mut Query<LightgridTargetData>,
+    ) {
+        for entity in std::iter::once(root).chain(children.iter_descendants(root)) {
+            if let Ok((Some(template), std_mat, q3_mat, mesh_tag)) = targets.get_mut(entity) {
+                let template = template.0.clone();
+                self.apply(
+                    commands,
+                    entity,
+                    &template,
+                    keys,
+                    instanced_slot,
+                    std_mat,
+                    q3_mat,
+                    mesh_tag,
+                );
+            }
         }
     }
 }
@@ -733,9 +784,11 @@ pub fn update_dynamic_lightgrid_system(
         }
     }
 
-    assets
-        .cache
-        .flush_lightgrid_table_image(assets.images.as_deref_mut());
+    if assets.cache.is_lightgrid_table_dirty() {
+        assets
+            .cache
+            .flush_lightgrid_table_image(assets.images.as_deref_mut());
+    }
 }
 
 /// `Update` (after the map loader, before map-scoped model spawners): drops every

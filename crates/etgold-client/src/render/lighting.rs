@@ -13,6 +13,7 @@ use super::presets::RenderSettings;
 
 mod lightgrid;
 mod lightmaps;
+pub(crate) use lightgrid::{LightgridMaterialAssets, LightgridTargetData};
 pub use lightgrid::{
     LIGHTGRID_DEFAULT_HULL_RADIUS, LightgridLit, LightgridTemplate,
     clear_model_material_cache_on_map_change_system, lightgrid_et_tint, multiply_srgb_colors,

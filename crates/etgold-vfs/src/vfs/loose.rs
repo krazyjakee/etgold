@@ -62,7 +62,13 @@ pub(super) fn index_loose_dir(game_path: &Path) -> Result<LooseDirIndex, std::io
         };
         let lower_name = name.to_ascii_lowercase();
         if file_type.is_dir() {
-            if lower_name == DLCACHE_DIR {
+            // Skip quarantined downloads and client-generated output/cache directories that are
+            // never read as loose VFS assets (avoids walking thousands of screenshots/cache files
+            // synchronously during startup mount).
+            if matches!(
+                lower_name.as_str(),
+                DLCACHE_DIR | "cache" | "etgold_cache" | "screenshots" | "videos" | "crash"
+            ) {
                 continue;
             }
             subdirs_sets

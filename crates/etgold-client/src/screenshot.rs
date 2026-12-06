@@ -29,8 +29,8 @@ use crate::ui::{ConsoleState, CvarStore};
 mod automation;
 
 pub use automation::{
-    BenchmarkRecorder, LogoLayoutMeta, ScreenshotMeta, ScreenshotScreen, json_escape,
-    write_json_string,
+    BenchmarkRecorder, BenchmarkReportV2Extra, BenchmarkSummary, LogoLayoutMeta, ScreenshotMeta,
+    ScreenshotScreen, current_peak_rss_mib, json_escape, write_json_string,
 };
 
 /// Screenshot folder under `<fs_game>/`.

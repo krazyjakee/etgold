@@ -20,7 +20,7 @@
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 
-const RAY_STEPS: u32 = 24u;
+const RAY_STEPS: u32 = 16u;
 const VIS_TAPS: u32 = 12u;
 const GOLDEN_ANGLE: f32 = 2.3999632;
 const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);

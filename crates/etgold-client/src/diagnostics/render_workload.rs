@@ -42,7 +42,7 @@ impl RenderWorkload {
 }
 
 /// Latest and peak [`RenderWorkload`] (peaks reset by [`RenderWorkloadStats::reset_peak`]).
-#[derive(Resource, Debug, Clone, Default)]
+#[derive(Resource, Debug, Clone)]
 pub struct RenderWorkloadStats {
     /// This frame's workload.
     pub last: RenderWorkload,
@@ -50,11 +50,32 @@ pub struct RenderWorkloadStats {
     pub peak: RenderWorkload,
     /// Render-world draw-command count, written by the render app.
     phase_draws: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    /// Fast-path gate shared with the render world (disabled in normal play to avoid walking 7
+    /// render phases and all shadow visibility lists every frame).
+    enabled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Default for RenderWorkloadStats {
+    fn default() -> Self {
+        Self {
+            last: RenderWorkload::default(),
+            peak: RenderWorkload::default(),
+            phase_draws: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            enabled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        }
+    }
 }
 
 impl RenderWorkloadStats {
+    /// Enables or disables per-frame workload counting across Main and Render worlds.
+    pub fn set_enabled(&self, enabled: bool) {
+        self.enabled
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Clears the peak (e.g. once a benchmark's warm-up ends).
     pub fn reset_peak(&mut self) {
+        self.set_enabled(true);
         self.peak = self.last;
     }
 }
@@ -83,6 +104,9 @@ pub fn count_render_workload_system(
     spot_lights: Query<(&SpotLight, &bevy::camera::visibility::VisibleMeshEntities)>,
     mut active: Local<Vec<Entity>>,
 ) {
+    if !stats.enabled.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let mesh = std::any::TypeId::of::<Mesh3d>();
     let mut w = RenderWorkload::default();
     active.clear();
@@ -195,6 +219,9 @@ fn count_phase_draws_system(
         Res<bevy::render::render_phase::ViewSortedRenderPhases<bevy::pbr::Transmissive3d>>,
     >,
 ) {
+    if !shared.enabled.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let sorted = transparent.map_or(0, |p| {
         p.values().map(|p| p.iter_entities().count()).sum::<usize>()
     }) + transmissive.map_or(0, |p| {
@@ -206,12 +233,17 @@ fn count_phase_draws_system(
         + binned_draw_commands(alpha_mask_prepass)
         + binned_draw_commands(shadow)
         + sorted as u32;
-    shared.0.store(total, std::sync::atomic::Ordering::Relaxed);
+    shared
+        .draws
+        .store(total, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Render-app handle of [`RenderWorkloadStats`]' draw-command counter.
 #[derive(Resource, Clone)]
-struct RenderPhaseDrawCounter(std::sync::Arc<std::sync::atomic::AtomicU32>);
+struct RenderPhaseDrawCounter {
+    draws: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    enabled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
 
 /// Registers [`RenderWorkloadStats`] and its main- / render-world counters.
 pub struct RenderWorkloadPlugin;
@@ -219,7 +251,10 @@ pub struct RenderWorkloadPlugin;
 impl Plugin for RenderWorkloadPlugin {
     fn build(&self, app: &mut App) {
         let stats = RenderWorkloadStats::default();
-        let shared = RenderPhaseDrawCounter(std::sync::Arc::clone(&stats.phase_draws));
+        let shared = RenderPhaseDrawCounter {
+            draws: std::sync::Arc::clone(&stats.phase_draws),
+            enabled: std::sync::Arc::clone(&stats.enabled),
+        };
         app.insert_resource(stats).add_systems(
             PostUpdate,
             count_render_workload_system

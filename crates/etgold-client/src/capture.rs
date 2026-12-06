@@ -1,34 +1,27 @@
 //! Scripted screenshots and frame benchmarks driven by launch arguments.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-
-use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::view::window::screenshot::{Screenshot, save_to_disk};
 use bevy::window::PrimaryWindow;
-use etgold_cgame::{GameStateKind, PlayerInfo, Team as CgTeam};
 use tracing::{info, warn};
 
-use crate::bridge::{ClientGameSession, net_loop::LiveFrame};
+use crate::bridge::net_loop::LiveFrame;
 use crate::render::{self, FreeCamController, LoadedMapAssets};
-use crate::screenshot::{BenchmarkRecorder, LogoLayoutMeta, ScreenshotMeta, ScreenshotScreen};
-use crate::ui::debriefing::{DebriefingState, KillStats, MapVoteEntry};
-use crate::ui::ingame_menu::{IngameMenuState, IngamePage};
+use crate::screenshot::{
+    BenchmarkRecorder, BenchmarkReportV2Extra, BenchmarkSummary, ScreenshotMeta, ScreenshotScreen,
+    current_peak_rss_mib,
+};
 use crate::ui::menu_backdrop::BackdropLayer;
 use crate::ui::vfs_assets::{UiVfsImages, VfsImageSlot};
-use crate::ui::wizard::WizardIdentity;
-use crate::ui::{
-    ChatChannel, ChatEntry, CvarStore, HudViewModel, JoinFlowState, KillFeedEntry, LimboViewModel,
-    MapExplorerState, MapMarker, MapMarkerKind, ModCompatibility, PlayerClass, ScoreboardPlayer,
-    ScoreboardViewModel, ServerBrowserState, ServerEntry, SpawnPointPin, Team, UiOverlays,
-    UiScreen, WizardState,
-};
+use crate::ui::{CvarStore, JoinFlowState, UiOverlays, UiScreen};
 
-use super::LaunchArgs;
+use super::{LaunchArgs, ProcessLaunchTiming};
 
+mod sample_ui;
 mod scene;
 mod synthetic;
 mod watch;
+use sample_ui::{apply_screenshot_screen_system, measure_logo_layout};
 pub(crate) use scene::SceneLaunchConfig;
 pub(crate) use watch::WatchControlChannel;
 
@@ -48,16 +41,20 @@ struct ScreenshotCaptureState {
     frames_after_capture: u32,
 }
 
-/// Internal state machine for `--benchmark-frames <N>` performance measurement.
+/// Internal state machine for `--benchmark-frames <N>` / `--benchmark-startup` measurement.
 #[derive(Resource, Debug)]
 struct BenchmarkState {
     recorder: BenchmarkRecorder,
     idle_frames: u32,
     ready: bool,
+    first_frame_ms: Option<f64>,
+    map_commit_ms: Option<f64>,
+    pipelines_idle_ms: Option<f64>,
+    total_to_ready_ms: Option<f64>,
 }
 
 /// Warmup frames skipped before recording `--benchmark-frames` frame times.
-const BENCHMARK_WARMUP_FRAMES: u32 = 16;
+const BENCHMARK_WARMUP_FRAMES: u32 = 30;
 
 /// Set by the render world when its pipeline cache has nothing left to compile. Bevy compiles
 /// pipelines asynchronously and skips draws until they are ready, so automated screenshots
@@ -84,23 +81,58 @@ const SCREENSHOT_MAX_FRAMES: u32 = 1800;
 
 pub(super) fn configure(app: &mut App) {
     let launch = app.world().resource::<LaunchArgs>();
+    let enable_bench_telemetry = launch.benchmark_frames.is_some() || launch.benchmark_startup;
+    if let Some(telemetry) = app.world().get_resource::<crate::input::FramePhaseTelemetry>() {
+        telemetry.set_enabled(enable_bench_telemetry);
+    }
+    if let Some(workload) = app
+        .world()
+        .get_resource::<crate::diagnostics::RenderWorkloadStats>()
+    {
+        workload.set_enabled(enable_bench_telemetry);
+    }
+    let launch = app.world().resource::<LaunchArgs>();
+    if !launch.has_automation_mode() {
+        // Normal interactive play: skip registering the 11 capture/automation systems entirely.
+        app.init_resource::<ScreenshotCaptureState>();
+        app.init_resource::<synthetic::SyntheticSceneState>();
+        app.insert_resource(PipelinesIdle::default());
+        return;
+    }
     let track_pipelines_idle = launch.screenshot_path.is_some()
         || launch.benchmark_frames.is_some()
+        || launch.benchmark_startup
         || launch.scene.is_some()
         || launch.watch;
     let benchmark_frames = launch.benchmark_frames;
+    let benchmark_startup = launch.benchmark_startup;
+    let warmup_frames = launch.benchmark_warmup.unwrap_or(BENCHMARK_WARMUP_FRAMES);
     let scene_cfg = launch.scene.clone();
     let watch_mode = launch.watch;
     if let Some(frames) = benchmark_frames {
         app.insert_resource(BenchmarkState {
-            recorder: BenchmarkRecorder::new(frames, BENCHMARK_WARMUP_FRAMES),
+            recorder: BenchmarkRecorder::new(frames, warmup_frames),
             idle_frames: 0,
             ready: false,
+            first_frame_ms: None,
+            map_commit_ms: None,
+            pipelines_idle_ms: None,
+            total_to_ready_ms: None,
         });
         // Per-render-pass GPU timestamps for the `Benchmark GPU passes` report line (Vulkan /
         // DX12 only; other backends record nothing). Benchmark runs only: the queries are not
         // free.
         app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin);
+    } else if benchmark_startup {
+        app.insert_resource(BenchmarkState {
+            recorder: BenchmarkRecorder::new(1, 0),
+            idle_frames: 0,
+            ready: false,
+            first_frame_ms: None,
+            map_commit_ms: None,
+            pipelines_idle_ms: None,
+            total_to_ready_ms: None,
+        });
     }
     if let Some(scene_cfg) = scene_cfg {
         app.insert_resource(scene::SceneRunnerState::new(scene_cfg, watch_mode));
@@ -181,457 +213,6 @@ fn apply_options_tab_system(
     if let Some(tab) = launch.options_tab {
         tab.open_in(&mut draft);
     }
-}
-
-#[derive(SystemParam)]
-struct ScreenshotUiState<'w> {
-    next_screen: ResMut<'w, NextState<UiScreen>>,
-    overlays: ResMut<'w, UiOverlays>,
-    ingame_menu: ResMut<'w, IngameMenuState>,
-    map_explorer: ResMut<'w, MapExplorerState>,
-    wizard: ResMut<'w, WizardState>,
-    cvars: Res<'w, CvarStore>,
-    browser: ResMut<'w, ServerBrowserState>,
-    limbo: ResMut<'w, LimboViewModel>,
-    hud: ResMut<'w, HudViewModel>,
-    scoreboard: ResMut<'w, ScoreboardViewModel>,
-    debrief: ResMut<'w, DebriefingState>,
-    session: ResMut<'w, ClientGameSession>,
-}
-
-fn populate_sample_browser(browser: &mut ServerBrowserState) {
-    if !browser.servers.is_empty() {
-        return;
-    }
-    let samples = [
-        (
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 10)), 27960),
-            "^3ETGold ^7Official Oasis #1",
-            "oasis",
-            "legacy",
-            18,
-            6,
-            32,
-            24,
-        ),
-        (
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 11)), 27960),
-            "^1Axis ^7vs ^4Allies ^7Goldrush",
-            "goldrush",
-            "etmain",
-            14,
-            4,
-            24,
-            37,
-        ),
-        (
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 12)), 27960),
-            "^2Competitive ^7Radar Stopwatch",
-            "radar",
-            "legacy",
-            12,
-            0,
-            16,
-            19,
-        ),
-        (
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 13)), 27960),
-            "^6Fueldump ^724/7 Campaign",
-            "fueldump",
-            "legacy",
-            22,
-            2,
-            32,
-            48,
-        ),
-    ];
-    for (address, hostname, map_name, fs_game, humans, bots, max_players, ping_ms) in samples {
-        browser.servers.push(ServerEntry {
-            address,
-            hostname: hostname.to_owned(),
-            map_name: map_name.to_owned(),
-            fs_game: fs_game.to_owned(),
-            human_players: humans,
-            bot_players: bots,
-            max_players,
-            ping_ms,
-            pure: true,
-            needs_password: false,
-            compatibility: ModCompatibility::classify(fs_game),
-            etgold_mode: None,
-            etgold_min: None,
-        });
-    }
-    browser.selected = browser.servers.first().map(|s| s.address);
-    browser.status_message = "4 servers listed (deterministic preview)".to_owned();
-}
-
-fn populate_sample_hud(hud: &mut HudViewModel) {
-    if hud.health > 0 {
-        return;
-    }
-    hud.health = 112;
-    hud.max_health = 125;
-    hud.stamina = 0.82;
-    hud.ammo_clip = 28;
-    hud.ammo_reserve = 96;
-    hud.weapon_name = "MP40".to_owned();
-    hud.charge_fraction = 0.75;
-    hud.xp = 240;
-    hud.rank = 3;
-    hud.rank_name = "Sergeant".to_owned();
-    hud.team = Team::Axis;
-    hud.player_class = PlayerClass::Medic;
-    hud.yaw_deg = 45.0;
-    hud.reinforce_secs = 14;
-    hud.round_time_secs = 412;
-    hud.round_limit_secs = 1800;
-    hud.feedback.playing = true;
-    hud.feedback.free_spectating = false;
-    hud.feedback.time_limit_ms = 1_800_000;
-    hud.feedback.level_elapsed_ms = 412_000;
-    hud.kill_feed.push(KillFeedEntry {
-        attacker: "^1Hans".to_owned(),
-        victim: "^4Miller".to_owned(),
-        weapon: "MP40".to_owned(),
-        ttl_secs: 8.0,
-    });
-    hud.chat_log.push(ChatEntry {
-        channel: ChatChannel::Team,
-        sender: "^1Klara".to_owned(),
-        message: "Hold the Garrison courtyard!".to_owned(),
-        ttl_secs: 10.0,
-    });
-}
-
-fn populate_sample_limbo(limbo: &mut LimboViewModel, map_name: &str) {
-    if !limbo.map_name.is_empty() {
-        return;
-    }
-    limbo.selected_team = Team::Allies;
-    limbo.selected_class = PlayerClass::Engineer;
-    limbo.selected_weapon = "Thompson".to_owned();
-    limbo.selected_spawn_id = 1;
-    limbo.map_name = map_name.to_owned();
-    limbo.map_briefing = "Breach the Old City Wall and destroy both Pak 75mm guns.".to_owned();
-    limbo.spawn_points = vec![
-        SpawnPointPin {
-            id: 1,
-            name: "Allied Camp".to_owned(),
-            norm_pos: [0.22, 0.78],
-            team: Team::Allies,
-        },
-        SpawnPointPin {
-            id: 2,
-            name: "Old City".to_owned(),
-            norm_pos: [0.48, 0.52],
-            team: Team::Allies,
-        },
-        SpawnPointPin {
-            id: 3,
-            name: "Axis Garrison".to_owned(),
-            norm_pos: [0.78, 0.25],
-            team: Team::Axis,
-        },
-    ];
-    limbo.markers = vec![
-        MapMarker {
-            label: "North Pak 75mm Gun".to_owned(),
-            norm_pos: [0.68, 0.30],
-            kind: MapMarkerKind::Objective,
-            team: Team::Axis,
-        },
-        MapMarker {
-            label: "Old City Wall".to_owned(),
-            norm_pos: [0.54, 0.48],
-            kind: MapMarkerKind::Hazard,
-            team: Team::Allies,
-        },
-    ];
-}
-
-fn populate_sample_scoreboard(scoreboard: &mut ScoreboardViewModel, map_name: &str) {
-    if !scoreboard.axis_players.is_empty() || !scoreboard.allies_players.is_empty() {
-        return;
-    }
-    scoreboard.server_name = "^3ETGold ^7Official Oasis".to_owned();
-    scoreboard.map_name = map_name.to_owned();
-    scoreboard.campaign_name = "North Africa (Map 1/3)".to_owned();
-    scoreboard.gametype = "Objective".to_owned();
-    scoreboard.axis_score = 1;
-    scoreboard.allies_score = 2;
-    scoreboard.axis_players = vec![
-        ScoreboardPlayer {
-            name: "^1Otto".to_owned(),
-            class: PlayerClass::Soldier,
-            xp: 310,
-            kills: 18,
-            deaths: 7,
-            ping_ms: 28,
-            ready: true,
-            is_bot: false,
-        },
-        ScoreboardPlayer {
-            name: "^1Klara".to_owned(),
-            class: PlayerClass::Medic,
-            xp: 265,
-            kills: 9,
-            deaths: 6,
-            ping_ms: 34,
-            ready: true,
-            is_bot: false,
-        },
-        ScoreboardPlayer {
-            name: "^7[BOT]Weber".to_owned(),
-            class: PlayerClass::Engineer,
-            xp: 180,
-            kills: 5,
-            deaths: 9,
-            ping_ms: 0,
-            ready: true,
-            is_bot: true,
-        },
-    ];
-    scoreboard.allies_players = vec![
-        ScoreboardPlayer {
-            name: "^4Miller".to_owned(),
-            class: PlayerClass::Engineer,
-            xp: 340,
-            kills: 14,
-            deaths: 5,
-            ping_ms: 21,
-            ready: true,
-            is_bot: false,
-        },
-        ScoreboardPlayer {
-            name: "^4Carter".to_owned(),
-            class: PlayerClass::FieldOps,
-            xp: 225,
-            kills: 11,
-            deaths: 8,
-            ping_ms: 42,
-            ready: true,
-            is_bot: false,
-        },
-        ScoreboardPlayer {
-            name: "^7[BOT]Hayes".to_owned(),
-            class: PlayerClass::CovertOps,
-            xp: 195,
-            kills: 8,
-            deaths: 8,
-            ping_ms: 0,
-            ready: true,
-            is_bot: true,
-        },
-    ];
-    scoreboard.spectators = vec!["^3Observer".to_owned()];
-}
-
-fn populate_sample_debrief(
-    debrief: &mut DebriefingState,
-    session: &mut ClientGameSession,
-    map_name: &str,
-) {
-    let st = &mut session.cgame.state;
-    if st.match_info.map_name.is_empty() {
-        st.match_info.map_name = map_name.to_owned();
-    }
-    st.match_info.game_state = GameStateKind::Intermission;
-    st.match_info.winner = Some(CgTeam::Allies);
-    if st.players.is_empty() {
-        for (cid, raw) in [
-            (0, r"\n\^4Miller\t\2\c\2\r\5\w\8"),
-            (1, r"\n\^1Otto\t\1\c\0\r\4\w\3"),
-            (2, r"\n\^4Carter\t\2\c\3\r\3\w\8"),
-            (3, r"\n\^1Klara\t\1\c\1\r\4\w\3"),
-        ] {
-            if let Some(info) = PlayerInfo::parse_configstring(cid, raw) {
-                st.players.insert(cid, info);
-            }
-        }
-    }
-    if debrief.kills.is_empty() {
-        debrief.kills.insert(
-            0,
-            KillStats {
-                kills: 24,
-                assists: 7,
-                deaths: 11,
-                gibs: 9,
-                ..KillStats::default()
-            },
-        );
-        debrief.kills.insert(
-            1,
-            KillStats {
-                kills: 21,
-                assists: 4,
-                deaths: 14,
-                gibs: 6,
-                ..KillStats::default()
-            },
-        );
-        debrief.accuracies.insert(0, (38.5, 22.0));
-        debrief.accuracies.insert(1, (34.2, 18.5));
-        debrief.times.insert(0, (0, 620, 620));
-        debrief.times.insert(1, (620, 0, 620));
-        debrief.selected_client = 0;
-        debrief.map_vote.maps = vec![
-            MapVoteEntry {
-                bsp: "goldrush".to_owned(),
-                id: 0,
-                last_played: 2,
-                times_played: 5,
-            },
-            MapVoteEntry {
-                bsp: "radar".to_owned(),
-                id: 1,
-                last_played: 4,
-                times_played: 3,
-            },
-            MapVoteEntry {
-                bsp: "fueldump".to_owned(),
-                id: 2,
-                last_played: 0,
-                times_played: 1,
-            },
-        ];
-        debrief.map_vote.votes = vec![5, 3, 2];
-        debrief.map_vote.voters = (10, 12);
-    }
-    debrief.intermission = true;
-    debrief.show = true;
-}
-
-/// Deterministically sets UI screens, overlays, and representative view-model state when
-/// `--screenshot-screen` is active.
-fn apply_screenshot_screen_system(
-    launch: Res<LaunchArgs>,
-    mut state: ResMut<ScreenshotCaptureState>,
-    mut ui: ScreenshotUiState,
-) {
-    let Some(screen) = launch.screenshot_screen else {
-        return;
-    };
-    let map_name = launch.map.as_deref().unwrap_or("oasis");
-
-    // `update_debriefing_system` resets `db.intermission` when offline; re-assert every frame.
-    if screen == ScreenshotScreen::Debrief {
-        populate_sample_debrief(&mut ui.debrief, &mut ui.session, map_name);
-    }
-    if screen == ScreenshotScreen::Explore && launch.map.is_none() {
-        ui.map_explorer.open_modal();
-        ui.map_explorer.scan_if_needed(ui.session.vfs.as_ref());
-    }
-
-    if state.screen_configured {
-        return;
-    }
-    state.screen_configured = true;
-
-    *ui.overlays = UiOverlays::default();
-    ui.ingame_menu.open = false;
-    ui.ingame_menu.page = IngamePage::Main;
-    ui.map_explorer.close_modal();
-    if screen != ScreenshotScreen::Debrief {
-        ui.debrief.intermission = false;
-        ui.debrief.show = false;
-    }
-
-    match screen {
-        ScreenshotScreen::Wizard => {
-            ui.next_screen.set(UiScreen::FirstLaunchWizard);
-            if ui.wizard.detected.is_empty() {
-                ui.wizard.rescan_for_home(&launch.home_path);
-            }
-            if ui.wizard.identity.is_none() {
-                ui.wizard.identity = Some(WizardIdentity::from_cvars(&ui.cvars.0));
-            }
-        }
-        ScreenshotScreen::Main => {
-            ui.next_screen.set(UiScreen::MainMenu);
-        }
-        ScreenshotScreen::Browser => {
-            ui.next_screen.set(UiScreen::ServerBrowser);
-            populate_sample_browser(&mut ui.browser);
-        }
-        ScreenshotScreen::Options => {
-            ui.next_screen.set(UiScreen::MainMenu);
-            ui.overlays.show_settings = true;
-        }
-        ScreenshotScreen::Explore => {
-            if launch.map.is_some() {
-                ui.next_screen.set(UiScreen::InGame);
-            } else {
-                ui.next_screen.set(UiScreen::MainMenu);
-                ui.map_explorer.open_modal();
-                ui.map_explorer.scan_if_needed(ui.session.vfs.as_ref());
-            }
-        }
-        ScreenshotScreen::Limbo => {
-            ui.next_screen.set(UiScreen::InGame);
-            ui.overlays.show_limbo = true;
-            populate_sample_limbo(&mut ui.limbo, map_name);
-        }
-        ScreenshotScreen::Hud => {
-            ui.next_screen.set(UiScreen::InGame);
-            populate_sample_hud(&mut ui.hud);
-        }
-        ScreenshotScreen::Scoreboard => {
-            ui.next_screen.set(UiScreen::InGame);
-            ui.overlays.show_scoreboard = true;
-            populate_sample_scoreboard(&mut ui.scoreboard, map_name);
-        }
-        ScreenshotScreen::Esc => {
-            ui.next_screen.set(UiScreen::InGame);
-            ui.ingame_menu.open = true;
-            ui.ingame_menu.page = IngamePage::Main;
-        }
-        ScreenshotScreen::Debrief => {
-            ui.next_screen.set(UiScreen::InGame);
-            populate_sample_debrief(&mut ui.debrief, &mut ui.session, map_name);
-        }
-    }
-}
-
-fn measure_logo_layout(
-    logos: &Query<(&BackdropLayer, &VfsImageSlot, &Node, &Visibility)>,
-    ui_images: &UiVfsImages,
-    ui_scale: f32,
-) -> Option<LogoLayoutMeta> {
-    let scale = ui_scale.max(0.01);
-    for (layer, slot, node, vis) in logos {
-        if *layer != BackdropLayer::Logo || *vis == Visibility::Hidden {
-            continue;
-        }
-        let px = |val: Val| match val {
-            Val::Px(v) => v * scale,
-            _ => 0.0,
-        };
-        let rect_x = px(node.left);
-        let rect_y = px(node.top);
-        let rect_w = px(node.width);
-        let rect_h = px(node.height);
-        let Some(img) = ui_images.get(&slot.path) else {
-            continue;
-        };
-        let texture_width = img.size.x;
-        let texture_height = img.size.y;
-        let texture_aspect = texture_width as f32 / texture_height.max(1) as f32;
-        let rendered_aspect = if rect_h > 1e-4 { rect_w / rect_h } else { 0.0 };
-        return Some(LogoLayoutMeta {
-            path: slot.path.clone(),
-            texture_width,
-            texture_height,
-            texture_aspect,
-            rect_x,
-            rect_y,
-            rect_w,
-            rect_h,
-            rendered_aspect,
-        });
-    }
-    None
 }
 
 /// Keeps clean 3D world screenshots (`--screenshot` without `--screenshot-screen` and with
@@ -861,10 +442,9 @@ const GPU_PASS_DIAGNOSTIC_SUFFIX: &str = "/elapsed_gpu";
 /// Most render passes listed in the `Benchmark GPU passes` report line.
 const GPU_PASS_REPORT_LIMIT: usize = 12;
 
-/// `name=ms` averages of every recorded render pass GPU time in `store`, slowest first
-/// (empty when the backend records no GPU timestamps).
-fn gpu_pass_report(store: &bevy::diagnostic::DiagnosticsStore) -> String {
-    let mut passes: Vec<(&str, f64)> = store
+/// All recorded render pass GPU times `(pass_name, avg_ms)` in `store`, slowest first.
+fn gpu_pass_entries(store: &bevy::diagnostic::DiagnosticsStore) -> Vec<(String, f64)> {
+    let mut passes: Vec<(String, f64)> = store
         .iter()
         .filter_map(|diagnostic| {
             let name = diagnostic
@@ -872,11 +452,17 @@ fn gpu_pass_report(store: &bevy::diagnostic::DiagnosticsStore) -> String {
                 .as_str()
                 .strip_suffix(GPU_PASS_DIAGNOSTIC_SUFFIX)?;
             let average_ms = diagnostic.average().filter(|ms| ms.is_finite())?;
-            Some((name, average_ms))
+            Some((name.to_owned(), average_ms))
         })
         .collect();
     passes.sort_by(|a, b| b.1.total_cmp(&a.1));
     passes
+}
+
+/// `name=ms` averages of every recorded render pass GPU time in `store`, slowest first
+/// (empty when the backend records no GPU timestamps).
+fn gpu_pass_report(store: &bevy::diagnostic::DiagnosticsStore) -> String {
+    gpu_pass_entries(store)
         .iter()
         .take(GPU_PASS_REPORT_LIMIT)
         .map(|(name, ms)| format!("{name}={ms:.3}"))
@@ -887,8 +473,13 @@ fn gpu_pass_report(store: &bevy::diagnostic::DiagnosticsStore) -> String {
 #[allow(clippy::too_many_arguments)]
 fn benchmark_frames_system(
     launch: Res<LaunchArgs>,
+    launch_timing: Option<Res<ProcessLaunchTiming>>,
     time: Res<Time<Real>>,
     loaded: Res<LoadedMapAssets>,
+    egw_state: Option<Res<render::egw_world::EgwWorldRenderState>>,
+    hw_profile: Option<Res<crate::hardware_profile::HardwareProfileState>>,
+    render_settings: Option<Res<render::RenderSettings>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
     pipelines_idle: Res<PipelinesIdle>,
     bench: Option<ResMut<BenchmarkState>>,
     mut workload: Option<ResMut<crate::diagnostics::RenderWorkloadStats>>,
@@ -903,9 +494,61 @@ fn benchmark_frames_system(
         return;
     }
 
-    let needs_map = launch.launches_map_or_demo();
-    if needs_map && loaded.bsp.is_none() {
+    let elapsed_ms = launch_timing
+        .as_deref()
+        .map(|t| t.started_at.elapsed().as_secs_f64() * 1000.0);
+    if bench.first_frame_ms.is_none() {
+        bench.first_frame_ms = elapsed_ms;
+    }
+
+    // `--benchmark-startup`: exit once the first interactive menu frame has been reached.
+    if launch.benchmark_startup && launch.benchmark_frames.is_none() {
+        let delta_ms = time.delta_secs_f64() * 1000.0;
+        let summary = BenchmarkSummary::from_frame_times_ms(&[delta_ms.max(0.001)]);
+        let preset = render_settings
+            .as_deref()
+            .map_or_else(|| launch.preset.cvar_value(), |s| s.preset.cvar_value());
+        let extra = build_benchmark_v2_extra(
+            &launch,
+            launch_timing.as_deref(),
+            &bench,
+            hw_profile.as_deref(),
+            render_settings.as_deref(),
+            &windows,
+            workload.as_deref(),
+            phase_telemetry.as_deref(),
+            gpu_diagnostics.as_deref(),
+            elapsed_ms,
+        );
+        info!(
+            first_frame_ms = format_args!("{:.1}", bench.first_frame_ms.unwrap_or(0.0)),
+            gpu_probe_ms = format_args!("{:.1}", launch_timing.map_or(0.0, |t| t.gpu_probe_ms)),
+            rss_peak_mib = format_args!("{:.1}", extra.process_rss_peak_mib.unwrap_or(0.0)),
+            "Startup benchmark complete"
+        );
+        if let Some(out_path) = &launch.benchmark_out {
+            if let Err(err) = summary.write_json_v2(out_path, preset, None, None, &extra) {
+                warn!(path = %out_path.display(), %err, "Failed to write startup benchmark JSON");
+            } else {
+                info!(path = %out_path.display(), "Startup benchmark JSON written");
+            }
+        }
+        let _ = bench.recorder.record_frame(delta_ms.max(0.001));
+        exit_writer.write(AppExit::Success);
         return;
+    }
+
+    let needs_map = launch.launches_map_or_demo();
+    if needs_map {
+        if loaded.bsp.is_none() {
+            return;
+        }
+        if loaded.egw.is_some() && egw_state.as_deref().is_none_or(|s| s.manifest.is_none()) {
+            return;
+        }
+        if bench.map_commit_ms.is_none() {
+            bench.map_commit_ms = elapsed_ms;
+        }
     }
     if !bench.ready {
         if pipelines_idle.0.load(std::sync::atomic::Ordering::Relaxed) {
@@ -917,6 +560,12 @@ fn benchmark_frames_system(
             return;
         }
         bench.ready = true;
+        bench.total_to_ready_ms = elapsed_ms;
+        bench.pipelines_idle_ms = match (elapsed_ms, bench.map_commit_ms) {
+            (Some(now), Some(commit)) => Some((now - commit).max(0.0)),
+            (Some(now), None) => Some(now),
+            _ => None,
+        };
         if let Some(workload) = workload.as_deref_mut() {
             workload.reset_peak();
         }
@@ -927,7 +576,9 @@ fn benchmark_frames_system(
 
     let delta_ms = time.delta_secs_f64() * 1000.0;
     if let Some(summary) = bench.recorder.record_frame(delta_ms) {
-        let preset = launch.preset.cvar_value();
+        let preset = render_settings
+            .as_deref()
+            .map_or_else(|| launch.preset.cvar_value(), |s| s.preset.cvar_value());
         let map = loaded.map_name.as_deref().or(launch.map.as_deref());
         let demo = launch.console_lines.iter().find_map(|l| {
             let trimmed = l.trim_start();
@@ -948,6 +599,8 @@ fn benchmark_frames_system(
             p50_ms = format_args!("{:.2}", summary.p50_ms),
             p95_ms = format_args!("{:.2}", summary.p95_ms),
             p99_ms = format_args!("{:.2}", summary.p99_ms),
+            map_commit_ms = format_args!("{:.1}", bench.map_commit_ms.unwrap_or(0.0)),
+            pipelines_idle_ms = format_args!("{:.1}", bench.pipelines_idle_ms.unwrap_or(0.0)),
             "Benchmark complete"
         );
         // GPU time per render pass (fill-rate / shader cost, which frame times under a software
@@ -1011,12 +664,82 @@ fn benchmark_frames_system(
             );
         }
         if let Some(out_path) = &launch.benchmark_out {
-            if let Err(err) = summary.write_json(out_path, preset, map, demo) {
+            let extra = build_benchmark_v2_extra(
+                &launch,
+                launch_timing.as_deref(),
+                &bench,
+                hw_profile.as_deref(),
+                render_settings.as_deref(),
+                &windows,
+                workload.as_deref(),
+                phase_telemetry.as_deref(),
+                gpu_diagnostics.as_deref(),
+                bench.total_to_ready_ms,
+            );
+            if let Err(err) = summary.write_json_v2(out_path, preset, map, demo, &extra) {
                 warn!(path = %out_path.display(), %err, "Failed to write benchmark JSON");
             } else {
                 info!(path = %out_path.display(), "Benchmark JSON written");
             }
         }
         exit_writer.write(AppExit::Success);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_benchmark_v2_extra(
+    launch: &LaunchArgs,
+    launch_timing: Option<&ProcessLaunchTiming>,
+    bench: &BenchmarkState,
+    hw_profile: Option<&crate::hardware_profile::HardwareProfileState>,
+    render_settings: Option<&render::RenderSettings>,
+    windows: &Query<&Window, With<PrimaryWindow>>,
+    workload: Option<&crate::diagnostics::RenderWorkloadStats>,
+    phase_telemetry: Option<&crate::input::FramePhaseTelemetry>,
+    gpu_diagnostics: Option<&bevy::diagnostic::DiagnosticsStore>,
+    total_to_ready_ms: Option<f64>,
+) -> BenchmarkReportV2Extra {
+    let window_size = windows
+        .single()
+        .ok()
+        .map(|w| (w.physical_width(), w.physical_height()));
+    let (adapter, backend, device_type, cpu_threads, system_ram_mib, effective_tier) =
+        match hw_profile {
+            Some(hp) => (
+                (!hp.snapshot.gpu.name.is_empty()).then(|| hp.snapshot.gpu.name.clone()),
+                (!hp.snapshot.gpu.backend.is_empty()).then(|| hp.snapshot.gpu.backend.clone()),
+                Some(hp.snapshot.gpu.device_type.label().to_owned()),
+                hp.snapshot.host.cpu_threads,
+                hp.snapshot.host.system_memory_mib,
+                Some(hp.recommendation.tier.label().to_owned()),
+            ),
+            None => (
+                None,
+                None,
+                None,
+                std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
+                None,
+                None,
+            ),
+        };
+    BenchmarkReportV2Extra {
+        adapter,
+        backend,
+        device_type,
+        cpu_threads,
+        system_ram_mib,
+        effective_tier,
+        tier_override: launch.hardware_tier.clone(),
+        window_size,
+        render_scale: render_settings.map(|s| s.render_scale),
+        exec_to_gpu_probe_ms: launch_timing.map(|t| t.gpu_probe_ms),
+        exec_to_first_frame_ms: bench.first_frame_ms,
+        exec_to_map_commit_ms: bench.map_commit_ms,
+        pipelines_idle_ms: bench.pipelines_idle_ms,
+        total_to_ready_ms,
+        cpu_phases: phase_telemetry.map(|pt| pt.summary()),
+        workload: workload.map(|w| (w.last, w.peak)),
+        gpu_passes_ms: gpu_diagnostics.map_or_else(Vec::new, gpu_pass_entries),
+        process_rss_peak_mib: current_peak_rss_mib(),
     }
 }

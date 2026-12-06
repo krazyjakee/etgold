@@ -369,7 +369,8 @@ pub(super) fn spawn_terrain_tiles(
             .as_deref(),
     );
     let pbr_maps = !is_classic && terrain_material::terrain_pbr_maps_enabled(tier);
-    let coarse_mix = if is_classic {
+    let coarse_mix = if is_classic || matches!(tier, Some(HardwareTier::Low | HardwareTier::Software))
+    {
         0.0
     } else {
         terrain_material::EGW_TERRAIN_COARSE_MIX

@@ -15,6 +15,7 @@ use super::state::{
     PipelineWarmupProxy, PipelineWarmupState, RenderPipelinesReady, WarmupPlaceholderFog,
     WarmupPlaceholderIbl, cached_pixel_image, should_retire_warmup_proxies,
 };
+use crate::hardware_profile::{HardwareProfileState, HardwareTier};
 use crate::render::bsp_loader::{LoadedMapAssets, MapLoadState};
 use crate::render::material::{Q3EnhancedKey, Q3EnhancedMaterial};
 use crate::render::multiview::MultiviewCamera;
@@ -69,11 +70,12 @@ pub struct MapWarmupCameras<'w, 's> {
     >,
 }
 
-/// Optional render-settings / occlusion resources for post-process warmup.
+/// Optional render-settings / occlusion / hardware-profile resources for post-process warmup.
 #[derive(SystemParam)]
 pub struct PostPassWarmupInputs<'w> {
     settings: Option<Res<'w, RenderSettings>>,
     occlusion: Option<Res<'w, WorldViewOcclusion>>,
+    hw_profile: Option<Res<'w, HardwareProfileState>>,
 }
 
 /// Optional shader-remap and image resources for warming pre-built `.script` remap targets.
@@ -439,29 +441,49 @@ pub fn spawn_map_pipeline_warmup_system(
             }
         }
 
-        // Include pre-built `.script` `remapshader` target materials so objective-driven remaps
-        // never stall mid-match on an uncompiled pipeline key.
-        let remap_spawned = spawn_remap_target_proxies(
-            &mut commands,
-            &loaded_map,
-            &mut state,
-            &mut meshes,
-            &q3_materials,
-            remap_state,
-            remap_inputs.images.as_deref_mut(),
-            &mut seen,
-            &tracked_sources,
-        );
+        let low_tier_or_few_cores = post_pass.hw_profile.as_deref().is_some_and(|hp| {
+            matches!(
+                hp.recommendation.tier,
+                HardwareTier::Low | HardwareTier::Software
+            ) || hp.snapshot.host.cpu_threads <= 4
+        });
+        let is_classic = post_pass
+            .settings
+            .as_deref()
+            .is_some_and(|s| s.preset == VisualPreset::Classic);
+
+        // Include pre-built `.script` `remapshader` target materials on Mid/High multi-core
+        // hardware; skip eager remap warming on Low/<=4T to keep commit pipeline tails short.
+        let remap_spawned = if low_tier_or_few_cores {
+            0
+        } else {
+            spawn_remap_target_proxies(
+                &mut commands,
+                &loaded_map,
+                &mut state,
+                &mut meshes,
+                &q3_materials,
+                remap_state,
+                remap_inputs.images.as_deref_mut(),
+                &mut seen,
+                &tracked_sources,
+            )
+        };
         spawned += remap_spawned;
 
+        // Avoid dumping 30 combat `bevy_hanabi` effects (~90 GPU pipelines) onto the 2-thread
+        // AsyncComputeTaskPool during map commit on Classic / Low / <=4-thread CPUs; weather
+        // particles still warm when active on the map.
         let combat_key = hanabi_combat_key(&hanabi);
-        let need_combat = state.hanabi_combat_warmed != Some(combat_key);
+        let need_combat = !low_tier_or_few_cores
+            && !is_classic
+            && state.hanabi_combat_warmed != Some(combat_key);
         let vfx_spawned = spawn_hanabi_warmup_proxies(
             &mut commands,
             &hanabi,
             remap_inputs.images.as_deref(),
             need_combat,
-            true,
+            !is_classic,
         );
         if need_combat && vfx_spawned > 0 {
             state.hanabi_combat_warmed = Some(combat_key);

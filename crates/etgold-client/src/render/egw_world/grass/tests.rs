@@ -4,7 +4,9 @@ use super::*;
 #[test]
 fn grass_enable_respects_software_tier_and_env() {
     assert!(grass_enabled(Some(HardwareTier::High), None));
-    assert!(grass_enabled(Some(HardwareTier::Low), None));
+    assert!(grass_enabled(Some(HardwareTier::Mid), None));
+    assert!(!grass_enabled(Some(HardwareTier::Low), None));
+    assert!(grass_enabled(Some(HardwareTier::Low), Some("1")));
     assert!(!grass_enabled(Some(HardwareTier::Software), None));
     assert!(!grass_enabled(Some(HardwareTier::High), Some("0")));
     assert!(!grass_enabled(None, Some("off")));

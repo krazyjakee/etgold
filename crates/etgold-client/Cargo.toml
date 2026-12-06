@@ -25,6 +25,7 @@ bevy.workspace = true
 bevy_egui.workspace = true
 bevy_hanabi.workspace = true
 bevy_seedling.workspace = true
+crc32fast.workspace = true
 etgold-bsp.workspace = true
 etgold-cgame.workspace = true
 etgold-cvar.workspace = true

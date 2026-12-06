@@ -309,6 +309,8 @@ fn merge_static_gamemodel_meshes(
     let mut normals: Vec<[f32; 3]> = Vec::new();
     let mut uvs: Vec<[f32; 2]> = Vec::new();
     let mut colors: Vec<[f32; 4]> = Vec::new();
+    let mut tangents: Vec<[f32; 4]> = Vec::new();
+    let mut all_have_tangents = needs_tangents;
     let mut indices: Vec<u32> = Vec::new();
     let mut clusters: BTreeSet<i32> = BTreeSet::new();
 
@@ -332,6 +334,18 @@ fn merge_static_gamemodel_meshes(
             Some(VertexAttributeValues::Float32x4(c)) if c.len() == src_pos.len() => Some(c),
             _ => None,
         };
+        let src_tan = if all_have_tangents {
+            match mesh.attribute(Mesh::ATTRIBUTE_TANGENT) {
+                Some(VertexAttributeValues::Float32x4(t)) if t.len() == src_pos.len() => Some(t),
+                _ => {
+                    all_have_tangents = false;
+                    tangents.clear();
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let src_indices = mesh.indices()?;
         let base = u32::try_from(positions.len()).ok()?;
         let added = u32::try_from(src_pos.len()).ok()?;
@@ -353,6 +367,12 @@ fn merge_static_gamemodel_meshes(
             normals.push(wn.to_array());
             uvs.push(src_uv[i]);
             colors.push(src_col.map_or([1.0; 4], |c| c[i]));
+            if let Some(t_arr) = src_tan {
+                let t = t_arr[i];
+                let wt = (affine.matrix3 * Vec3::new(t[0], t[1], t[2])).normalize_or_zero();
+                let handedness = if flip_winding { -t[3] } else { t[3] };
+                tangents.push([wt.x, wt.y, wt.z, handedness]);
+            }
         }
 
         let mut iter = src_indices.iter();
@@ -382,7 +402,13 @@ fn merge_static_gamemodel_meshes(
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     mesh.insert_indices(build_compact_indices(indices, vert_count));
     if needs_tangents {
-        ensure_valid_mesh_tangents(&mut mesh);
+        // Reuse transformed per-part tangents when present, avoiding a second MikkTSpace pass
+        // synchronously on the main thread during map commit.
+        if all_have_tangents && tangents.len() == vert_count {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
+        } else {
+            ensure_valid_mesh_tangents(&mut mesh);
+        }
     }
     Some((
         mesh,

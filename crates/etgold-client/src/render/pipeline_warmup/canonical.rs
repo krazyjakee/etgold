@@ -19,14 +19,16 @@ use super::state::{
     RenderPipelinesReady, STARTUP_WARMUP_COOLDOWN_RENDER_FRAMES, STARTUP_WARMUP_ITEMS_PER_BATCH,
     StartupWarmupItem, WarmupPlaceholderIbl, cached_pixel_image,
 };
+use crate::config::ConfigState;
+use crate::hardware_profile::{HardwareProfileState, HardwareTier};
 use crate::render::bsp_loader::{LoadedMapAssets, MapLoadState};
 use crate::render::fog::inert_distance_fog;
 use crate::render::light_beams::LightBeamMaterial;
 use crate::render::lighting::SUN_SHADOW_CASTER_LAYER;
 use crate::render::material::{
     Q3_DETAIL_ATLAS_TEXTURE_HANDLE, Q3_EXP_POM, Q3_FLAG_BAKED_LIGHT, Q3_FLAG_ET_GAMMA_LIGHT,
-    Q3_FLAG_FULLBRIGHT, Q3_FLAG_HAS_LIGHTMAP, Q3_FLAG_IS_WATER, Q3_GLOBAL_SCENE_TEXTURE_HANDLE,
-    Q3EnhancedExtension, Q3EnhancedMaterial, Q3EnhancedUniform,
+    Q3_FLAG_FOG_PASS, Q3_FLAG_FULLBRIGHT, Q3_FLAG_HAS_LIGHTMAP, Q3_FLAG_IS_WATER,
+    Q3_GLOBAL_SCENE_TEXTURE_HANDLE, Q3EnhancedExtension, Q3EnhancedMaterial, Q3EnhancedUniform,
 };
 use crate::render::multiview::MultiviewCamera;
 use crate::render::occlusion::WorldViewOcclusion;
@@ -60,6 +62,8 @@ pub struct CanonicalWarmupContext<'w> {
     cinematic: Option<Res<'w, CinematicPlayerState>>,
     occlusion: Option<Res<'w, WorldViewOcclusion>>,
     pipelines_ready: Res<'w, RenderPipelinesReady>,
+    config: Option<Res<'w, ConfigState>>,
+    hw_profile: Option<Res<'w, HardwareProfileState>>,
 }
 
 type PrimaryWarmupCameras<'w, 's> = Query<
@@ -215,8 +219,28 @@ fn build_canonical_q3_specs(
         water_mat.base.specular_transmission = 1.0;
     }
 
+    let mut fog_opaque_mat = make_q3(
+        AlphaMode::Opaque,
+        Some(Face::Back),
+        false,
+        false,
+        want_pbr,
+        true,
+    );
+    fog_opaque_mat.extension.params.flags |= Q3_FLAG_FOG_PASS;
+    fog_opaque_mat.extension.params.fog_volumes_active = 1;
+
     let shadows = !classic_mode;
     let mut specs = vec![
+        spec(
+            true,
+            true,
+            want_pbr,
+            false,
+            true,
+            false,
+            fog_opaque_mat,
+        ),
         spec(
             true,
             true,
@@ -604,12 +628,22 @@ pub fn prepare_canonical_pipeline_warmup_system(
     // Defer front-end warmup while the Settings overlay is open so switching between ET Gold and
     // Classic in Options never triggers synchronous Metal pipeline compilation freezes mid-click.
     let in_settings_overlay = ctx.overlays.as_deref().is_some_and(|o| o.show_settings);
+    let config_settled = ctx
+        .config
+        .as_deref()
+        .is_none_or(ConfigState::is_loaded);
+    let auto_config_settled = ctx
+        .hw_profile
+        .as_deref()
+        .is_none_or(|hp| hp.auto_config_evaluated || !hp.snapshot.gpu.probed);
     let frames_rendered = ctx.pipelines_ready.frames_rendered();
     let startup_trigger = !map_loading
         && !has_loaded_map
         && !cinematic_playing
         && !in_first_launch_wizard
         && !in_settings_overlay
+        && config_settled
+        && auto_config_settled
         && frames_rendered > 0
         && state.startup_done_preset != Some(ctx.settings.preset);
 
@@ -678,6 +712,14 @@ pub fn prepare_canonical_pipeline_warmup_system(
             }
             state.reset_startup_warmup();
         }
+        let low_tier_or_few_cores = ctx.hw_profile.as_deref().is_some_and(|hp| {
+            matches!(
+                hp.recommendation.tier,
+                HardwareTier::Low | HardwareTier::Software
+            ) || hp.snapshot.host.cpu_threads <= 4
+        });
+        let warm_hanabi_on_map_load =
+            !low_tier_or_few_cores && ctx.settings.preset == VisualPreset::EtGold;
         state.canonical_active = true;
         populate_canonical_warmup_queue(
             &mut state,
@@ -686,7 +728,7 @@ pub fn prepare_canonical_pipeline_warmup_system(
             &hanabi,
             eff.foliage,
             eff.pom,
-            true,
+            warm_hanabi_on_map_load,
         );
         let total = state.startup_queue.len();
         drain_warmup_queue(
@@ -711,10 +753,17 @@ pub fn prepare_canonical_pipeline_warmup_system(
     }
 
     if !state.startup_active {
-        // On macOS, Bevy's `PipelineCache` compiles every pipeline synchronously (`block_on`), so
-        // warming all 26 `bevy_hanabi` combat effects on front-end menus repeatedly stalls UI input
-        // and mode switches; keep Hanabi warmup behind the loading screen (`map_loading`) there.
-        let warm_hanabi_on_frontend = !cfg!(any(target_os = "macos", target_os = "ios"));
+        // Defer the 30 `bevy_hanabi` combat VFX pipelines (~90 GPU pipelines) on macOS (sync
+        // Metal compiles) and on Low/Software tiers or <=4-thread CPUs so menu startup stays
+        // snappy and map loads don't contend with combat VFX shader compilation.
+        let low_tier_or_few_cores = ctx.hw_profile.as_deref().is_some_and(|hp| {
+            matches!(
+                hp.recommendation.tier,
+                HardwareTier::Low | HardwareTier::Software
+            ) || hp.snapshot.host.cpu_threads <= 4
+        });
+        let warm_hanabi_on_frontend =
+            !cfg!(any(target_os = "macos", target_os = "ios")) && !low_tier_or_few_cores;
         populate_canonical_warmup_queue(
             &mut state,
             &ctx,

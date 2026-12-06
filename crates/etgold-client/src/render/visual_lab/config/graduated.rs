@@ -53,6 +53,8 @@ pub struct GraduatedEnhancements {
     pub aerial_perspective_pct: u8,
     /// `r_expInteriorLights`: Warm real-time interior point-light diffuse spill.
     pub interior_lights: bool,
+    /// `r_expNightLighting`: Night lighting realism & bloom strength in percent (`0..=100`).
+    pub night_lighting_pct: u8,
 }
 
 impl Default for GraduatedEnhancements {
@@ -88,6 +90,7 @@ impl GraduatedEnhancements {
             material_realism: false,
             aerial_perspective_pct: 28,
             interior_lights: false,
+            night_lighting_pct: 100,
         }
     }
 
@@ -116,6 +119,7 @@ impl GraduatedEnhancements {
             material_realism: false,
             aerial_perspective_pct: 0,
             interior_lights: false,
+            night_lighting_pct: 0,
         }
     }
 
@@ -179,6 +183,7 @@ impl GraduatedEnhancements {
             ("r_expLightmapAo", &mut self.lightmap_ao_pct),
             ("r_expHybridSun", &mut self.hybrid_sun_pct),
             ("r_expAerialPerspective", &mut self.aerial_perspective_pct),
+            ("r_expNightLighting", &mut self.night_lighting_pct),
         ] {
             if let Some(v) = read_clamped_f32(reg, name, 0.0, 1.0) {
                 *dst = (v * 100.0).round() as u8;
@@ -234,6 +239,10 @@ impl GraduatedEnhancements {
             &hundredths(f32::from(self.aerial_perspective_pct)),
         );
         let _ = reg.set_bool("r_expInteriorLights", self.interior_lights);
+        let _ = reg.set(
+            "r_expNightLighting",
+            &hundredths(f32::from(self.night_lighting_pct)),
+        );
     }
 }
 
