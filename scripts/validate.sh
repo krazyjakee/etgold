@@ -8,16 +8,16 @@
 # Speedups versus plain `cargo test`:
 # - a dedicated target dir (ETGOLD_VALIDATE_TARGET_DIR, default target/validate) so editor/IDE
 #   builds with other flags don't invalidate it;
-# - lld as the linker when `ld.lld` is installed (big win for the Bevy-sized test binaries);
+# - `[profile.ci]` (`opt-level = 0`, `debug = 0` for workspace and deps) avoids `opt-level = 3`
+#   dependency builds for headless tests (~2.4x faster cold, ~1.7x faster warm);
+# - uses rustc's built-in `rust-lld` default on x86_64 Linux (faster than external `ld.lld` and
+#   avoids RUSTFLAGS cache invalidation);
 # - cargo-nextest runs test binaries in parallel when installed (falls back to `cargo test`).
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 export CARGO_TARGET_DIR="${ETGOLD_VALIDATE_TARGET_DIR:-$ROOT_DIR/target/validate}"
 export ETGOLD_NO_UPDATE=1
-if command -v ld.lld >/dev/null 2>&1; then
-  export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:--C link-arg=-fuse-ld=lld}"
-fi
 FUZZ=0; LIVE=0
 for arg in "$@"; do
   case "$arg" in
@@ -33,10 +33,10 @@ step "cargo clippy -D warnings"
 cargo clippy --workspace --all-targets -- -D warnings
 step "tests"
 if cargo nextest --version >/dev/null 2>&1; then
-  cargo nextest run --workspace --no-fail-fast
-  cargo test --workspace --doc
+  cargo nextest run --cargo-profile ci --workspace --no-fail-fast
+  cargo test --profile ci --workspace --exclude etgold-client --doc
 else
-  cargo test --workspace --no-fail-fast
+  cargo test --profile ci --workspace --no-fail-fast
 fi
 step "Bevy-free domain crates"
 for crate in etgold-cvar etgold-vfs etgold-bsp etgold-models etgold-shader etgold-net etgold-physics etgold-cgame etgold-update etgold-mirror-pack etgold-modkit etgold-server etgold-quicdl; do

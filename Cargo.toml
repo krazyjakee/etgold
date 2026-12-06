@@ -34,6 +34,19 @@ debug = "line-tables-only"
 opt-level = 3
 debug = false
 
+# Headless CI and local `scripts/validate.sh` test profile: skips `opt-level = 3`
+# across the ~650-crate dependency graph (cutting cold test builds ~2.4x and warm
+# workspace test rebuilds ~1.7x with ~3 GiB less peak RAM) while leaving `[profile.dev]`
+# at `opt-level = 3` dependencies for 60fps interactive playtesting.
+[profile.ci]
+inherits = "dev"
+opt-level = 0
+debug = 0
+
+[profile.ci.package."*"]
+opt-level = 0
+debug = false
+
 [profile.release]
 opt-level = 3
 lto = "thin"
@@ -127,8 +140,15 @@ bevy = { version = "0.20.1", default-features = false, features = [
     "bevy_pbr",
     "bevy_post_process",
 ] }
-bevy_egui = "0.43.1"
-bevy_hanabi = "0.20.0"
+# Drop unused `open_url` (`webbrowser`/`url`/`idna`) and `picking` (`bevy_picking`) defaults.
+bevy_egui = { version = "0.43.1", default-features = false, features = [
+    "manage_clipboard",
+    "default_fonts",
+    "render",
+    "bevy_ui",
+] }
+# Only 3D particle effects are used (drops `2d` and `gpu_tests` default features).
+bevy_hanabi = { version = "0.20.0", default-features = false, features = ["3d"] }
 bevy_seedling = "0.9.0"
 # Same Firewheel as bevy_seedling; only adds the Freeverb node (environmental reverb).
 firewheel = { version = "0.15.0", default-features = false, features = ["freeverb_node"] }

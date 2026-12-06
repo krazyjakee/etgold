@@ -2,6 +2,11 @@
 //! `etgold.exe` on Windows builds (#139).
 
 fn main() {
+    // Emit an explicit rerun directive on all platforms so Cargo does not watch the entire
+    // `crates/etgold-client/` tree on Linux/macOS and recompile the library on `main.rs` or
+    // integration-test edits.
+    println!("cargo:rerun-if-changed=build.rs");
+
     #[cfg(target_os = "windows")]
     {
         println!("cargo:rerun-if-changed=../../dist/icons/etgold.ico");
