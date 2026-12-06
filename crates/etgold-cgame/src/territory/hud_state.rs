@@ -321,12 +321,6 @@ impl TerritoryHudState {
         Some((i64::from(self.hold_duration_ms) * left_pct / 100) as i32)
     }
 
-    /// Non-HQ regions a team must hold to start the dominance countdown (`None` if unknown).
-    #[must_use]
-    pub fn dominance_regions_needed(&self) -> Option<usize> {
-        (self.hold_regions_needed > 0).then_some(self.hold_regions_needed)
-    }
-
     /// `true` while `team`'s own HQ region is contested (enemy pressure on its capture point).
     #[must_use]
     pub fn hq_under_attack(&self, team: Team) -> bool {

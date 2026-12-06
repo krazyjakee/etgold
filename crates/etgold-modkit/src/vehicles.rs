@@ -1,5 +1,4 @@
-//! Original glTF 2.0 (`.glb`) vehicle model generators for ETGold Native drivable vehicles
-//! (issue #58 / plan §7b.3, §9).
+//! Original glTF 2.0 (`.glb`) vehicle model generators for ETGold Native drivable vehicles.
 //!
 //! Produces 100% original, self-contained binary glTF 2.0 assets (LOD0 + LOD1) with named
 //! articulation hierarchy nodes (`hull`, `turret`, `barrel`, `top_mg_mount`, `tread_left`,

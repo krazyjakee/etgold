@@ -12,20 +12,15 @@
 use etgold_bsp::{
     EGW_HARD_COORD_BOUND, EgwBrushPlane, EgwCollisionBrush, EgwManifest, MAX_EGW_BRUSHES,
 };
+pub use etgold_bsp::{
+    WORLDSPAWN_BOUNDS_MAXS_KEY, WORLDSPAWN_BOUNDS_MINS_KEY, WORLDSPAWN_BOUNDS_MODE_KEY,
+    WORLDSPAWN_BOUNDS_RETURN_SECS_KEY, WorldBoundsMode,
+};
 use etgold_physics::{
     CONTENTS_PLAYERCLIP, CONTENTS_SOLID, SURF_NODRAW, SURF_NOIMPACT, SURF_NOMARKS,
 };
 
-use crate::manifest::{WorldBoundsConfig, WorldBoundsMode};
-
-/// `worldspawn` key storing the boundary mode (`"clip_wall"`, `"out_of_bounds"`, or `"both"`).
-pub const WORLDSPAWN_BOUNDS_MODE_KEY: &str = "egw_bounds_mode";
-/// `worldspawn` key storing playable XY minimum coordinates (`"min_x min_y"`).
-pub const WORLDSPAWN_BOUNDS_MINS_KEY: &str = "egw_bounds_mins";
-/// `worldspawn` key storing playable XY maximum coordinates (`"max_x max_y"`).
-pub const WORLDSPAWN_BOUNDS_MAXS_KEY: &str = "egw_bounds_maxs";
-/// `worldspawn` key storing the return-to-battlefield grace period in seconds.
-pub const WORLDSPAWN_BOUNDS_RETURN_SECS_KEY: &str = "egw_bounds_return_secs";
+use crate::manifest::WorldBoundsConfig;
 
 /// Thickness (Quake units) of each generated invisible perimeter clip wall brush.
 pub const PERIMETER_WALL_THICKNESS: f32 = 256.0;

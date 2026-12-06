@@ -133,8 +133,6 @@ impl<'a> Parser<'a, '_> {
         }
     }
 
-    // ---- effect ---------------------------------------------------------------------------
-
     fn effect_block(&mut self, header: &Stmt<'a>, file: &mut EtgfxFile) {
         let Some(&raw_name) = header.args.first() else {
             self.reject_header(header.line, "`effect` needs a name");
@@ -318,8 +316,6 @@ impl<'a> Parser<'a, '_> {
         Ok(())
     }
 
-    // ---- on <event> -------------------------------------------------------------------------
-
     fn binding_block(&mut self, header: &Stmt<'a>, file: &mut EtgfxFile) {
         let Some(&event_word) = header.args.first() else {
             self.reject_header(header.line, "`on` needs an event");
@@ -410,8 +406,6 @@ impl<'a> Parser<'a, '_> {
         Ok(())
     }
 
-    // ---- atmosphere -------------------------------------------------------------------------
-
     fn atmosphere_block(&mut self, header: &Stmt<'a>, file: &mut EtgfxFile) {
         self.extra_args(header, 0);
         let mut atmo = AtmosphereDef {
@@ -490,8 +484,6 @@ impl<'a> Parser<'a, '_> {
         }
         Ok(())
     }
-
-    // ---- block machinery --------------------------------------------------------------------
 
     /// Parses statements until the closing `}` (the opening one is already consumed). Returns
     /// `false` when the block is malformed or unterminated, after warning once.
@@ -593,8 +585,6 @@ impl<'a> Parser<'a, '_> {
         self.warn(&format!("drop:{msg}"), line, msg.to_owned());
     }
 
-    // ---- argument helpers -------------------------------------------------------------------
-
     fn one_arg(&mut self, st: &Stmt<'a>) -> Result<&'a str, StmtError> {
         let Some(&arg) = st.args.first() else {
             return Err(StmtError::Malformed("missing argument".into()));
@@ -644,8 +634,6 @@ impl<'a> Parser<'a, '_> {
             );
         }
     }
-
-    // ---- diagnostics ------------------------------------------------------------------------
 
     fn warn(&mut self, key: &str, line: u32, msg: String) {
         let src = self.src;

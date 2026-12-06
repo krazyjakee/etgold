@@ -158,7 +158,7 @@ pub(in crate::showcase) struct Crater {
     pub(in crate::showcase) depth: f32,
 }
 
-/// Minor fortified position on a long hop between capture sites (flat pad, dressed by M5).
+/// Minor fortified position on a long hop between capture sites.
 #[derive(Debug, Clone)]
 pub(in crate::showcase) struct Strongpoint {
     pub(in crate::showcase) id: &'static str,

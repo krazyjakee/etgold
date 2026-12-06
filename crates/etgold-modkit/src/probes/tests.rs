@@ -95,7 +95,7 @@ fn roofed_bunker_interior_has_dramatically_lower_sky_visibility_than_outdoor_cel
         ..ProbeBakeConfig::default()
     };
     let (grid, volume) = bake_probe_grid(&manifest, &[], &config).expect("bake probe grid");
-    assert!(grid.cell_count() <= MAX_EGW_PROBE_CELLS);
+    assert!(grid.cells.len() <= MAX_EGW_PROBE_CELLS);
     assert_eq!(volume.mins, grid.mins);
 
     let indoor = sample_probe_grid(&grid, Vec3::new(0.0, 0.0, 64.0));
@@ -155,8 +155,8 @@ fn probe_baker_auto_coarsens_to_respect_max_egw_probe_cells() {
         ..ProbeBakeConfig::default()
     };
     let (grid, volume) = bake_probe_grid(&manifest, &[], &config).expect("coarsened bake");
-    assert!(grid.cell_count() <= 4_096);
-    assert!(grid.cell_count() <= MAX_EGW_PROBE_CELLS);
+    assert!(grid.cells.len() <= 4_096);
+    assert!(grid.cells.len() <= MAX_EGW_PROBE_CELLS);
     assert!(volume.cell_size[0] > 64.0);
 }
 

@@ -96,9 +96,7 @@ fn write_loose(root: &Path, rel: &str, data: &[u8]) {
     fs::write(full, data).expect("write loose file");
 }
 
-// ============================================================================
-// Issue #3: Layered PK3 VFS, Path Normalization, Precedence, Hot-Mount
-// ============================================================================
+// Layered PK3 VFS, path normalization, precedence, and hot-mount.
 
 #[test]
 fn normalize_vfs_path_handles_case_slashes_and_rejects_traversal() {
@@ -609,9 +607,7 @@ fn vfs_fs_basegame_layer_sits_between_fs_game_and_etmain() {
     assert_eq!(vfs.read_bytes("a.txt").unwrap(), b"fs_game-pak");
 }
 
-// ============================================================================
-// Issue #4: sv_pure 1 MD4/CRC32 Checksums, PureState, Read Filtering, `cp`
-// ============================================================================
+// sv_pure 1 MD4/CRC32 checksums, PureState, read filtering, and `cp`.
 
 #[test]
 fn com_block_checksum_and_keyed_match_md4_xor_vectors() {
@@ -1028,9 +1024,7 @@ fn pure_server_still_reads_loose_cfg_files_from_every_search_dir() {
     assert!(vfs.referenced_paks().is_empty());
 }
 
-// ============================================================================
-// Download Path Sanitization, HTTP Autodownload, UDP Reassembly
-// ============================================================================
+// Download path sanitization, HTTP autodownload, and UDP reassembly.
 
 #[test]
 fn sanitize_download_path_accepts_community_pak_names() {
@@ -1736,9 +1730,7 @@ fn forged_entry_size_is_refused_instead_of_allocated() {
     ));
 }
 
-// ============================================================================
-// Optional Real-Asset Sanity Check (runs only if local ET:Legacy pak0.pk3 exists)
-// ============================================================================
+// Optional real-asset sanity check (runs only if local ET:Legacy pak0.pk3 exists).
 
 /// The user's install (`ETGOLD_ET_DIR`, default `~/etlegacy`), like the live harness.
 fn local_et_dir() -> PathBuf {

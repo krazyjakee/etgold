@@ -37,7 +37,7 @@ pub use motion::{
     lerp_vehicle_state, smooth_damp, suspension_tuning, suspension_tuning_for_spec,
 };
 pub use predictor::{
-    ClientVehiclePredictor, LocalSeatedVehicle, VEHICLE_ERROR_DECAY_MS, interpolated_vehicle_move,
+    ClientVehiclePredictor, LocalSeatedVehicle, VEHICLE_ERROR_DECAY_MS,
     interpolated_vehicle_move_with_registry, net_state_to_vehicle_move,
     net_state_to_vehicle_move_with_registry, net_state_to_vehicle_move_with_spec,
 };

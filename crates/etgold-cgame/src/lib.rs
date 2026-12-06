@@ -31,7 +31,7 @@ pub mod weapons;
 
 pub use bg_public::{EF_TAGCONNECT, EF_TELEPORT_BIT, ET_GAMEMANAGER, ET_VEHICLE};
 pub use classes::{
-    ClassChargeConfig, NUM_RANKS, PlayerClass, RANK_XP_THRESHOLDS, SK_NUM_SKILLS,
+    ClassChargeConfig, NUM_RANKS, PlayerClass, RANK_XP_THRESHOLDS, SK_NUM_SKILLS, SKILL_NAMES,
     SKILL_XP_THRESHOLDS, SkillCategory, Team, adrenaline_fov_boost_deg, calculate_charge_fraction,
     class_recharge_time_ms, cursor_hints, primary_weapons_for, rank_for_xp, rank_title,
     sidearm_for, skill_level_for_xp,
@@ -130,11 +130,11 @@ pub use vehicles::{
     ClientVehiclePredictor, LocalSeatedVehicle, VehicleCameraMode, VehicleCameraPose,
     VehicleHudSeat, VehicleHudState, build_vehicle_hud, build_vehicle_hud_with_registry,
     builtin_vehicle_registry, compute_vehicle_camera, compute_vehicle_camera_with_spec,
-    decode_vehicle_def_id, fallback_vehicle_type_for_spec, interpolated_vehicle_move,
-    interpolated_vehicle_move_with_registry, local_vehicle_view, net_state_to_vehicle_move,
-    net_state_to_vehicle_move_with_registry, net_state_to_vehicle_move_with_spec,
-    resolve_seated_entity_pose, resolve_seated_entity_pose_with_registry, seated_crew_pose,
-    seated_crew_pose_with_registry, suspension_tuning_for_spec,
+    decode_vehicle_def_id, fallback_vehicle_type_for_spec, interpolated_vehicle_move_with_registry,
+    local_vehicle_view, net_state_to_vehicle_move, net_state_to_vehicle_move_with_registry,
+    net_state_to_vehicle_move_with_spec, resolve_seated_entity_pose,
+    resolve_seated_entity_pose_with_registry, seated_crew_pose, seated_crew_pose_with_registry,
+    suspension_tuning_for_spec,
 };
 pub use view::{
     DUCK_TIME, PRONE_TIME, ViewHeightEvent, ViewInput, ViewOutput, ViewSettings, ViewState,
