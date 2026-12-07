@@ -1,12 +1,14 @@
 //! Cursor hints (`CG_DrawCursorhint`, `CG_CheckForCursorHints`): `hintType_t` icons, fades and
 //! the local trace fallback when the server sends no hint.
 
+use std::collections::BTreeMap;
+
 use bevy::prelude::*;
 use etgold_cgame::bg_public::ET_PLAYER;
 use etgold_cgame::cursor_hints::{
     HINT_ACTIVATE, HINT_FORCENONE, HINT_KNIFE, HINT_LADDER, HINT_NONE, HINT_WATER,
 };
-use etgold_cgame::{InterpolatedEntity, MAX_CLIENTS};
+use etgold_cgame::{InterpolatedEntity, MAX_CLIENTS, PlayerInfo};
 use etgold_net::{ET_VEHICLE, NATIVE_MAX_CLIENTS, VehicleNetState, decode_entity_vehicle_def_id};
 use etgold_physics::contents::{CONTENTS_WATER, MASK_PLAYERSOLID, SURF_LADDER};
 use etgold_physics::pmove::TEAM_SPECTATOR;
@@ -17,6 +19,7 @@ use etgold_physics::{
 };
 
 use crate::bridge::viewmodels::CrosshairView;
+use crate::ui::vehicle_hud::vehicle_blocked_by_enemy_crew;
 
 use super::{
     CH_DIST, CH_KNIFE_DIST, CH_KNIFE_FADE_MS, CH_LADDER_DIST, CH_WATER_DIST, CURSORHINT_SCALE,
@@ -159,6 +162,7 @@ pub fn resolve_local_vehicle_cursor_hint_with_registry(
     entities: &[InterpolatedEntity],
     colliders: &[DynamicEntityCollider],
     vehicle_defs: &VehicleDefRegistry,
+    players: &BTreeMap<i32, PlayerInfo>,
 ) -> Option<(i32, i32)> {
     if view.third_person {
         return None;
@@ -190,7 +194,7 @@ pub fn resolve_local_vehicle_cursor_hint_with_registry(
     if net.destroyed {
         return None;
     }
-    if net.team_num != 0 && player_team != 0 && net.team_num != player_team {
+    if vehicle_blocked_by_enemy_crew(&net, player_team, players) {
         return None;
     }
     let def_id = decode_entity_vehicle_def_id(&ent.state)?;

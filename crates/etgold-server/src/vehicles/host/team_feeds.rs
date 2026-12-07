@@ -332,8 +332,8 @@ impl NativeVehicleGameHost {
         }
     }
 
-    /// Whether vehicle `idx` is an intact, non-dormant enemy vehicle for `viewer_team` (owned by
-    /// the opposing team, or neutral and occupied by an opposing player).
+    /// Whether vehicle `idx` is an intact, non-dormant enemy vehicle for `viewer_team` (crewed by
+    /// the opposing team, or unoccupied and belonging to the opposing team).
     fn is_enemy_vehicle(&self, idx: usize, viewer_team: EntityTeam) -> bool {
         let Some(v) = self.vehicles.get(idx) else {
             return false;
@@ -341,19 +341,7 @@ impl NativeVehicleGameHost {
         if v.dormant || v.is_destroyed() {
             return false;
         }
-        if v.team.is_enemy_of(viewer_team) {
-            return true;
-        }
-        v.team == EntityTeam::Neutral
-            && v.occupants
-                .iter()
-                .take(v.seat_count())
-                .flatten()
-                .any(|cid| {
-                    self.players
-                        .get(cid)
-                        .is_some_and(|p| p.team.is_enemy_of(viewer_team))
-                })
+        self.vehicle_effective_team(v).is_enemy_of(viewer_team)
     }
 
     /// Eye origin and view angles of living player `p` for LOS / spotting checks.

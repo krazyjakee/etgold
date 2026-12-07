@@ -18,9 +18,13 @@
 
 mod paint;
 
+use std::collections::BTreeMap;
+
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
-use etgold_cgame::{VehicleCameraMode, VehicleHudState, build_vehicle_hud_with_registry};
+use etgold_cgame::{
+    PlayerInfo, VehicleCameraMode, VehicleHudState, build_vehicle_hud_with_registry,
+};
 use etgold_net::{ET_VEHICLE, VehicleNetState, decode_entity_vehicle_def_id};
 use etgold_physics::{PERS_TEAM, STAT_HEALTH, SeatRole, VehicleDefId};
 use paint::{
@@ -42,6 +46,37 @@ const BOARD_PROMPT_RADIUS: f32 = 220.0;
 
 /// Translucent olive-charcoal HUD panel fill matching `fireteam/overlay.rs` and `HUD_BG`.
 const VEHICLE_HUD_BG: egui::Color32 = egui::Color32::from_rgba_premultiplied(28, 34, 29, 212);
+
+/// Returns `true` when `player_team` may not board `net` because spectators cannot board or an
+/// opposing-team occupant is currently aboard. Unoccupied enemy vehicles remain boardable.
+#[must_use]
+pub(crate) fn vehicle_blocked_by_enemy_crew(
+    net: &VehicleNetState,
+    player_team: i32,
+    players: &BTreeMap<i32, PlayerInfo>,
+) -> bool {
+    if player_team == 3 {
+        return true;
+    }
+    if player_team != 1 && player_team != 2 {
+        return false;
+    }
+    let mut saw_occupant = false;
+    let mut saw_known_team = false;
+    for &cid in net.occupants.iter().flatten() {
+        saw_occupant = true;
+        if let Some(info) = players.get(&i32::from(cid)) {
+            let occ_team = info.team as i32;
+            if occ_team == 1 || occ_team == 2 {
+                saw_known_team = true;
+                if occ_team != player_team {
+                    return true;
+                }
+            }
+        }
+    }
+    saw_occupant && !saw_known_team && net.team_num != 0 && net.team_num != player_team
+}
 
 /// Nearest boardable vehicle detected while the local player is on foot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,7 +237,7 @@ pub fn sync_vehicle_hud_system(
         if net.destroyed {
             continue;
         }
-        if net.team_num != 0 && player_team != 0 && net.team_num != player_team {
+        if vehicle_blocked_by_enemy_crew(&net, player_team, &session.cgame.state.players) {
             continue;
         }
         let Some(def_id) = decode_entity_vehicle_def_id(es) else {
@@ -700,5 +735,43 @@ impl Plugin for VehicleHudPlugin {
         app.init_resource::<VehicleHudResource>()
             .add_systems(Update, sync_vehicle_hud_system)
             .add_systems(EguiPrimaryContextPass, render_vehicle_hud_system);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn player_on_team(client_num: i32, team: i32) -> PlayerInfo {
+        PlayerInfo::parse_configstring(client_num, &format!(r"n\P{client_num}\t\{team}"))
+            .expect("player info")
+    }
+
+    #[test]
+    fn enemy_vehicle_boarding_is_allowed_unless_enemy_crew_is_aboard() {
+        let mut players = BTreeMap::new();
+        players.insert(0, player_on_team(0, 1));
+        players.insert(1, player_on_team(1, 2));
+
+        let mut axis_tank = VehicleNetState {
+            team_num: 1,
+            seat_count: 2,
+            ..Default::default()
+        };
+
+        // Unoccupied Axis tank is boardable by Allies (2) and Axis (1), never by spectators (3).
+        assert!(!vehicle_blocked_by_enemy_crew(&axis_tank, 2, &players));
+        assert!(!vehicle_blocked_by_enemy_crew(&axis_tank, 1, &players));
+        assert!(vehicle_blocked_by_enemy_crew(&axis_tank, 3, &players));
+
+        // Occupied by an Axis driver: blocked for Allies, allowed for Axis.
+        axis_tank.occupants[0] = Some(0);
+        assert!(vehicle_blocked_by_enemy_crew(&axis_tank, 2, &players));
+        assert!(!vehicle_blocked_by_enemy_crew(&axis_tank, 1, &players));
+
+        // Commandeered by an Allied driver: allowed for Allies, blocked for Axis.
+        axis_tank.occupants[0] = Some(1);
+        assert!(!vehicle_blocked_by_enemy_crew(&axis_tank, 2, &players));
+        assert!(vehicle_blocked_by_enemy_crew(&axis_tank, 1, &players));
     }
 }

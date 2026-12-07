@@ -3,10 +3,13 @@
 //! direct missile impact damage, mortar shells re-entering through the sky, and the per-team
 //! airstrike / artillery budgets with their HQ refusals.
 
+use etgold_bsp::{
+    EGW_FORMAT_VERSION, EgwHeightfieldTile, EgwHeightfieldTileData, EgwManifest, EgwSunLight,
+};
 use etgold_physics::bg_classes::{
     PC_FIELDOPS, WP_GPG40, WP_GRENADE_LAUNCHER, WP_MORTAR_SET, WP_PANZERFAUST, WP_SMOKE_MARKER,
 };
-use etgold_physics::{SURF_NOIMPACT, SURF_SKY};
+use etgold_physics::{EgwCollisionWorld, EgwHeightfieldData, SURF_NOIMPACT, SURF_SKY};
 use glam::Vec3;
 
 use super::super::combat::{Blast, DamageCause, GIB_HEALTH};
@@ -297,6 +300,91 @@ fn spent_fire_support_budgets_refuse_with_et_messages_and_the_canister_still_goe
     host.call_artillery(0, t + 50, bridge.collision_world());
     assert_eq!(host.ordnance.strikes.len(), 5);
     assert!(host.ordnance.fire_support.axis_artillery > 0);
+    assert!(host.ordnance.server_commands.iter().any(|(c, text)| *c == 0
+        && text == "gamechat \"Fire Mission: ^3Firing for effect!\" 1"));
+}
+
+fn sized_flat_world(entity_string: &str, half_extent: f32) -> EgwCollisionWorld {
+    let res = 17u32;
+    let tile = EgwHeightfieldTile {
+        origin_xy: [-half_extent, -half_extent],
+        tile_size: half_extent * 2.0,
+        resolution: res,
+        min_z: -64.0,
+        max_z: 64.0,
+        height_path: "maps/artillery_range_test/tile_0.ehf".to_owned(),
+        splat_path: None,
+        surface_flags: 0,
+        material_layers: Vec::new(),
+        layer_surface_flags: Vec::new(),
+    };
+    let data = EgwHeightfieldTileData {
+        width: res,
+        height: res,
+        min_z: -64.0,
+        max_z: 64.0,
+        samples: vec![u16::MAX / 2; (res * res) as usize],
+    };
+    let manifest = EgwManifest {
+        version: EGW_FORMAT_VERSION,
+        name: "artillery_range_test".to_owned(),
+        world_mins: [-half_extent, -half_extent, -64.0],
+        world_maxs: [half_extent, half_extent, 4_096.0],
+        navmesh_path: None,
+        grass_mask_path: None,
+        entity_string: entity_string.to_owned(),
+        territory_links: Vec::new(),
+        interior_lightmaps: Vec::new(),
+        sun: EgwSunLight::default(),
+        probe_volume: None,
+        command_map: None,
+        tiles: vec![tile.clone()],
+        instances: Vec::new(),
+        collision_brushes: Vec::new(),
+        inline_models: Vec::new(),
+        portal_areas: Vec::new(),
+        bsp_prefabs: Vec::new(),
+        territories: Vec::new(),
+        materials: Vec::new(),
+        grass_layers: Vec::new(),
+    };
+    EgwCollisionWorld::from_manifest(&manifest, vec![EgwHeightfieldData::new(tile, data)])
+}
+
+#[test]
+fn artillery_designation_range_scales_for_large_worlds_like_iron_valley() {
+    let ents = r#"
+{ "classname" "team_CTF_redspawn" "origin" "-10000 0 400" "angle" "0" }
+{ "classname" "team_CTF_bluespawn" "origin" "10000 0 400" "angle" "180" }
+"#;
+    let compact = sized_flat_world(ents, 1_024.0);
+    assert_eq!(crate::vehicles::artillery_range(&compact), 8_192.0);
+
+    let iron_valley_sized = sized_flat_world(ents, 24_576.0);
+    assert!(
+        crate::vehicles::artillery_range(&iron_valley_sized) > 60_000.0,
+        "large open maps must extend binocular artillery range past stock 8192u"
+    );
+
+    let mut bridge = TestBridge::new(iron_valley_sized);
+    let mut host = test_host();
+    host.init(0, 1, false, &mut bridge).expect("init");
+    host.client_begin(0, &mut bridge).expect("axis");
+    if let Some(p) = host.players.get_mut(&0) {
+        p.player_class = PC_FIELDOPS;
+        p.pm_ps.class_weapon_time = -999_999;
+        p.wire_ps.class_weapon_time = -999_999;
+    }
+    place(&mut host, 0, Vec3::new(-10_000.0, 0.0, 400.0));
+    // From z ~= 440 looking down 1.5 deg hits flat z = 0 ground ~16,800 units ahead (> 8,192u).
+    aim(&mut host, 0, Vec3::new(1.5, 0.0, 0.0));
+    host.call_artillery(0, 1_000, bridge.collision_world());
+    assert_eq!(host.ordnance.strikes.len(), 5);
+    let spotter = host.ordnance.strikes[0].origin;
+    assert!(
+        spotter.distance(Vec3::new(-10_000.0, 0.0, 400.0)) > 12_000.0,
+        "artillery target must land beyond 8192u on large worlds, got {spotter:?}"
+    );
     assert!(host.ordnance.server_commands.iter().any(|(c, text)| *c == 0
         && text == "gamechat \"Fire Mission: ^3Firing for effect!\" 1"));
 }

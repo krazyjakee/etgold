@@ -2018,3 +2018,121 @@ fn client_observer_eyes_returns_chase_camera_for_tank_driver_only() {
     );
     assert!(chase4.is_none(), "on-foot player has no chase camera");
 }
+
+#[test]
+fn unoccupied_enemy_vehicle_can_be_driven_and_fights_for_its_crew() {
+    let ents = r#"
+{ "classname" "team_CTF_redspawn" "origin" "-680 0 32" "angle" "0" }
+{ "classname" "team_CTF_bluespawn" "origin" "-380 0 32" "angle" "180" }
+{ "classname" "vehicle_spawn" "vehicle_type" "transport_truck" "team" "axis" "origin" "-520 0 16" "angle" "0" }
+"#;
+    let mut bridge = TestBridge::new(custom_test_world(ents, Vec::new()));
+    let mut host = test_host();
+    host.init(0, 1, false, &mut bridge).expect("init");
+    // Even clients are Axis (0, 2); odd clients are Allies (1, 3, 5).
+    for cid in [0, 1, 2, 3, 5] {
+        host.client_begin(cid, &mut bridge).expect("begin");
+    }
+
+    // Place Axis 0 and Allies 1/3 right beside the Axis truck, and shooters 2/5 fore and aft.
+    for (cid, pos) in [
+        (0, Vec3::new(-520.0, -140.0, 24.0)),
+        (1, Vec3::new(-520.0, 140.0, 24.0)),
+        (3, Vec3::new(-440.0, 140.0, 24.0)),
+        (2, Vec3::new(-320.0, 0.0, 48.0)),
+        (5, Vec3::new(-720.0, 0.0, 48.0)),
+    ] {
+        if let Some(p) = host.players.get_mut(&cid) {
+            p.pm_ps.origin = pos;
+            p.wire_ps.origin = pos;
+        }
+    }
+
+    // Allies 1 commandeers the unoccupied Axis truck.
+    let stolen = host
+        .try_enter_nearest_vehicle(1, bridge.collision_world())
+        .expect("allies player boards unoccupied axis truck");
+    assert_eq!(stolen.seat_index, 0);
+    assert_eq!(
+        host.vehicle_effective_team(&host.vehicles[0]),
+        EntityTeam::Allies
+    );
+
+    // Axis 0 cannot climb into the truck while Allies 1 is driving it,
+    // while Allied teammate 3 can join the passenger seat.
+    assert!(
+        host.try_enter_nearest_vehicle(0, bridge.collision_world())
+            .is_none(),
+        "enemy must not board an occupied vehicle"
+    );
+    let passenger = host
+        .try_enter_nearest_vehicle(3, bridge.collision_world())
+        .expect("teammate joins stolen vehicle");
+    assert_eq!(passenger.seat_index, 1);
+
+    // Friendly fire is blocked for Allied shooters, while Axis weapons damage the stolen truck.
+    assert!(host.is_occupied_friendly_vehicle(0, EntityTeam::Allies));
+    assert!(!host.is_occupied_friendly_vehicle(0, EntityTeam::Axis));
+    let hp_before = host.vehicles[0].health;
+    host.apply_hitscan_ray(
+        5,
+        2,
+        Vec3::new(-720.0, 0.0, 48.0),
+        Vec3::X,
+        40,
+        100,
+        bridge.collision_world(),
+    );
+    assert_eq!(
+        host.vehicles[0].health, hp_before,
+        "allied teammates must not damage a friendly-crewed stolen truck"
+    );
+    host.apply_hitscan_ray(
+        2,
+        2,
+        Vec3::new(-320.0, 0.0, 48.0),
+        -Vec3::X,
+        40,
+        100,
+        bridge.collision_world(),
+    );
+    assert!(
+        host.vehicles[0].health < hp_before,
+        "axis shooters must damage an allied-crewed stolen axis truck"
+    );
+
+    // Allied engineer can repair the commandeered truck; Axis engineer cannot while Allied-crewed.
+    host.vehicles[0].health = 200;
+    bridge.set_argv(&["class", "engineer"]);
+    host.client_command(0, &mut bridge).expect("axis eng");
+    host.client_command(5, &mut bridge).expect("allies eng");
+    if let Some(p0) = host.players.get_mut(&0) {
+        p0.pm_ps.origin = Vec3::new(-520.0, -130.0, 24.0);
+        p0.wire_ps.origin = p0.pm_ps.origin;
+    }
+    if let Some(p5) = host.players.get_mut(&5) {
+        p5.pm_ps.origin = Vec3::new(-520.0, 130.0, 24.0);
+        p5.wire_ps.origin = p5.pm_ps.origin;
+    }
+    assert!(
+        host.repair_nearest_vehicle(0, 1.0, 200, bridge.collision_world())
+            .is_none(),
+        "axis engineer must not repair a truck currently crewed by allies"
+    );
+    let repaired = host
+        .repair_nearest_vehicle(5, 1.0, 200, bridge.collision_world())
+        .expect("allied engineer repairs stolen truck");
+    assert!(repaired > 200);
+
+    // Once both Allied occupants exit, Axis 0 can reclaim the truck.
+    assert!(host.exit_vehicle(1, bridge.collision_world()));
+    assert!(host.exit_vehicle(3, bridge.collision_world()));
+    assert_eq!(
+        host.vehicle_effective_team(&host.vehicles[0]),
+        EntityTeam::Axis
+    );
+    let reclaimed = host
+        .try_enter_nearest_vehicle(0, bridge.collision_world())
+        .expect("axis reclaims unoccupied truck");
+    assert_eq!(reclaimed.seat_index, 0);
+}

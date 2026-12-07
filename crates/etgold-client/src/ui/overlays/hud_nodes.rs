@@ -361,6 +361,7 @@ pub(super) fn resolve_cursor_hint_system(
                                         entities,
                                         active_colliders,
                                         &session.cgame.state.vehicle_defs,
+                                        &session.cgame.state.players,
                                     )
                                 })
                                 .flatten()

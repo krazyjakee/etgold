@@ -332,31 +332,58 @@ impl ServerVehicle {
             .map(|i| i as u8)
     }
 
+    /// Team of the vehicle's current occupants, if any non-neutral crew is aboard.
     #[must_use]
-    pub fn can_team_enter(&self, team: EntityTeam) -> bool {
+    pub fn occupant_team(
+        &self,
+        mut team_of: impl FnMut(i32) -> Option<EntityTeam>,
+    ) -> Option<EntityTeam> {
+        self.occupants
+            .iter()
+            .take(self.seat_count())
+            .flatten()
+            .filter_map(|&cid| team_of(cid))
+            .find(|&t| t != EntityTeam::Neutral)
+    }
+
+    /// Whether a player on `team` may board this vehicle given its current active crew's team.
+    ///
+    /// Any team may board an intact unoccupied vehicle (including commandeering an enemy vehicle);
+    /// once occupied, only teammates of the active crew may join remaining seats.
+    #[must_use]
+    pub fn can_team_enter_with_crew(
+        &self,
+        team: EntityTeam,
+        crew_team: Option<EntityTeam>,
+    ) -> bool {
         if self.is_destroyed() {
             return false;
         }
-        if self.team != EntityTeam::Neutral && team != EntityTeam::Neutral && self.team != team {
+        if let Some(crew) = crew_team
+            && crew != EntityTeam::Neutral
+            && team != EntityTeam::Neutral
+            && crew != team
+        {
             return false;
         }
         true
     }
 
-    /// Effective team of the vehicle (team lock if set, otherwise derived from active crew).
+    /// Whether an unoccupied intact vehicle may be boarded by `team`.
+    ///
+    /// Callers with player state should prefer [`Self::can_team_enter_with_crew`] so occupied
+    /// vehicles reject opposing-team boarders.
+    #[must_use]
+    pub fn can_team_enter(&self, team: EntityTeam) -> bool {
+        self.can_team_enter_with_crew(team, None)
+    }
+
+    /// Effective team of the vehicle: the active crew's team while occupied (so a commandeered
+    /// enemy vehicle fights, spots, and registers as its crew's team), otherwise the spawn team.
     #[must_use]
     pub fn effective_team(&self, player_teams: &HashMap<i32, EntityTeam>) -> EntityTeam {
-        if self.team != EntityTeam::Neutral {
-            return self.team;
-        }
-        for occ in self.occupants.iter().take(self.seat_count()).flatten() {
-            if let Some(&t) = player_teams.get(occ)
-                && t != EntityTeam::Neutral
-            {
-                return t;
-            }
-        }
-        EntityTeam::Neutral
+        self.occupant_team(|cid| player_teams.get(&cid).copied())
+            .unwrap_or(self.team)
     }
 
     /// Client numbers of currently exposed occupants (mounted gunners, open passengers).

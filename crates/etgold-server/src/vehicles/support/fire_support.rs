@@ -61,8 +61,26 @@ const ARTILLERY_SPOTTER_EXTRA_MS: i32 = 3_950;
 const ARTILLERY_JITTER_MS: f32 = 800.0;
 /// Bombs fall from the sky to the ground in 750 ms (`(ground - sky) / 0.75`).
 const ARTILLERY_FALL_MS: i32 = 750;
-/// Binocular target designation range.
-const ARTILLERY_RANGE: f32 = 8192.0;
+/// Stock W:ET binocular target designation range (`g_weapon.c:Weapon_Artillery`).
+const ARTILLERY_RANGE: f32 = 8_192.0;
+/// Upper bound on binocular target designation range for large open ETGold Worlds (`.egw`),
+/// matching the client's crosshair scan ceiling across the `±40 000`-unit precision band.
+const NATIVE_ARTILLERY_RANGE_MAX: f32 = 131_072.0;
+
+/// Binocular artillery ("Fire for effect") designation range for `world`: stock `8192` units on
+/// compact BSP maps, scaled up to the world diagonal on large open ETGold Worlds (such as Iron
+/// Valley) so Field Ops can call artillery anywhere they have binocular line of sight.
+#[must_use]
+pub(crate) fn artillery_range(world: &dyn CollisionWorld) -> f32 {
+    let diagonal = world
+        .inline_model_bounds(0)
+        .map_or(f32::NAN, |(mins, maxs)| (maxs - mins).length());
+    if diagonal.is_finite() {
+        diagonal.clamp(ARTILLERY_RANGE, NATIVE_ARTILLERY_RANGE_MAX)
+    } else {
+        ARTILLERY_RANGE
+    }
+}
 
 /// The red / blue smoke spotter shown at an artillery target until the barrage is over.
 const ARTILLERY_SPOTTER: OrdnanceSpec = OrdnanceSpec {
@@ -592,7 +610,7 @@ impl NativeVehicleGameHost {
         }
         let tr = world.trace_world_and_entities(
             eye,
-            eye + forward * ARTILLERY_RANGE,
+            eye + forward * artillery_range(world),
             Vec3::ZERO,
             Vec3::ZERO,
             owner,

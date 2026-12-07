@@ -528,6 +528,28 @@ impl NativeVehicleGameHost {
         (total_rewind, now_ms.saturating_sub(total_rewind))
     }
 
+    pub(in crate::vehicles) fn vehicle_occupant_team(
+        &self,
+        vehicle: &ServerVehicle,
+    ) -> Option<EntityTeam> {
+        vehicle.occupant_team(|cid| self.players.get(&cid).map(|p| p.team))
+    }
+
+    pub(in crate::vehicles) fn vehicle_effective_team(
+        &self,
+        vehicle: &ServerVehicle,
+    ) -> EntityTeam {
+        self.vehicle_occupant_team(vehicle).unwrap_or(vehicle.team)
+    }
+
+    pub(in crate::vehicles) fn can_team_enter_vehicle(
+        &self,
+        vehicle: &ServerVehicle,
+        team: EntityTeam,
+    ) -> bool {
+        vehicle.can_team_enter_with_crew(team, self.vehicle_occupant_team(vehicle))
+    }
+
     pub(in crate::vehicles) fn is_friendly_vehicle(
         &self,
         vehicle_idx: usize,
@@ -539,18 +561,7 @@ impl NativeVehicleGameHost {
         let Some(v) = self.vehicles.get(vehicle_idx) else {
             return false;
         };
-        if v.team != EntityTeam::Neutral {
-            return v.team == shooter_team;
-        }
-        v.occupants
-            .iter()
-            .take(v.seat_count())
-            .flatten()
-            .any(|cid| {
-                self.players
-                    .get(cid)
-                    .is_some_and(|p| p.team == shooter_team)
-            })
+        self.vehicle_effective_team(v) == shooter_team
     }
 
     /// Returns `true` when `vehicle_idx` belongs to `shooter_team` AND currently has at least one

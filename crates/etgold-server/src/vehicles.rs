@@ -38,6 +38,8 @@ pub use vehicle_state::{
     VEHICLE_WEAPON_MAX_RANGE, VehicleAntilagSample, VehicleSoundEvent, VehicleSoundKind,
 };
 
+pub(crate) use support::fire_support::artillery_range;
+
 pub(in crate::vehicles) use etgold_bsp::parse_vec3;
 #[cfg(test)]
 pub(in crate::vehicles) use host::CS_CHARGETIMES;

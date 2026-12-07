@@ -95,7 +95,7 @@ impl NativeVehicleGameHost {
 
         let mut best: Option<(usize, f32, u8)> = None;
         for (idx, vehicle) in self.vehicles.iter().enumerate() {
-            if !vehicle.can_team_enter(team) {
+            if !self.can_team_enter_vehicle(vehicle, team) {
                 continue;
             }
             let Some(surface) = hull_closest_point(vehicle, origin) else {
@@ -421,7 +421,7 @@ impl NativeVehicleGameHost {
         let mut best_idx = None;
         let mut best_dist = VEHICLE_REPAIR_REACH;
         for (idx, v) in self.vehicles.iter().enumerate() {
-            if v.is_destroyed() || !v.can_team_enter(team) {
+            if v.is_destroyed() || !self.can_team_enter_vehicle(v, team) {
                 continue;
             }
             if v.health >= v.spec.max_health {
@@ -534,7 +534,7 @@ impl NativeVehicleGameHost {
                     && weapon == WP_PLIERS
                     && !v.is_destroyed()
                     && v.health < v.spec.max_health
-                    && v.can_team_enter(team)
+                    && self.can_team_enter_vehicle(v, team)
                     && within_repair
                 {
                     hint = HINT_BUILD;
@@ -542,7 +542,7 @@ impl NativeVehicleGameHost {
                         .round()
                         .clamp(1.0, 255.0) as i32;
                 } else if !v.is_destroyed()
-                    && v.can_team_enter(team)
+                    && self.can_team_enter_vehicle(v, team)
                     && v.first_free_seat().is_some()
                     && within_enter
                 {

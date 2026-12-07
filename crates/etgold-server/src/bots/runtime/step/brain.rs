@@ -44,15 +44,17 @@ fn class_charge_ready(
 }
 
 /// Checks whether a Field Ops at `eye` can designate `target_pos` with binoculars (`call_artillery`
-/// traces `MASK_SHOT` out to 8192 units and requires open sky above the hit point).
+/// traces `MASK_SHOT` out to [`crate::vehicles::artillery_range`] and requires open sky above the
+/// hit point).
 fn can_designate_artillery(world: &dyn CollisionWorld, eye: Vec3, target_pos: Vec3) -> bool {
     let dir = (target_pos - eye).normalize_or_zero();
     if dir == Vec3::ZERO || !eye.is_finite() || !target_pos.is_finite() {
         return false;
     }
+    let range = crate::vehicles::artillery_range(world);
     let tr = world.trace_world_and_entities(
         eye,
-        eye + dir * 8_192.0,
+        eye + dir * range,
         Vec3::ZERO,
         Vec3::ZERO,
         ENTITYNUM_NONE,
