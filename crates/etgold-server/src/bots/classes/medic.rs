@@ -13,6 +13,10 @@ pub const MEDIC_REVIVE_STANDOFF: f32 = 40.0;
 /// player width plus a margin, so the bot stops beside the patient instead of walking into them.
 pub const MEDIC_HEAL_STANDOFF: f32 = 48.0;
 
+/// Maximum distance (Quake units) a Medic bot will detour from its objective to revive a downed
+/// teammate (~5 s sprint, keeping Medics from abandoning objectives to cross a 49k-unit map).
+pub const MEDIC_REVIVE_SEARCH_RADIUS: f32 = 1_400.0;
+
 /// Syringe trigger distance. Path following stops within [`WAYPOINT_REACH_RADIUS`] of the
 /// standoff point, so the medic may halt up to that much farther out; the native syringe still
 /// reaches the body from there (72 units from the eye to a ±24 body box).
@@ -84,10 +88,15 @@ impl MedicBrain {
             return ClassAction::ActivateAdrenaline;
         }
 
+        let max_revive_sq = MEDIC_REVIVE_SEARCH_RADIUS * MEDIC_REVIVE_SEARCH_RADIUS;
         let closest_downed = input
             .allies
             .iter()
-            .filter(|a| a.is_downed && a.pos.is_finite())
+            .filter(|a| {
+                a.is_downed
+                    && a.pos.is_finite()
+                    && a.pos.distance_squared(input.origin) <= max_revive_sq
+            })
             .min_by(|a, b| {
                 a.pos
                     .distance_squared(input.origin)

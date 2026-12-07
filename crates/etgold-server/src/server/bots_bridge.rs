@@ -321,6 +321,10 @@ impl super::DedicatedServer {
         let pickups = self.hosts.active().bot_world_pickups();
         let armed_dynamite = self.hosts.active().bot_armed_dynamite();
         let map_objectives = self.hosts.active().bot_map_objectives();
+        let dynamic_bridges = self.hosts.active().bot_dynamic_bridges();
+        if let Some(nav) = self.state.world.navmesh() {
+            self.bot_runtime.sync_dynamic_bridges(nav, &dynamic_bridges);
+        }
         let mg42_emplacements = self.hosts.active().bot_mg42_emplacements();
         let team_landmines = (
             self.hosts

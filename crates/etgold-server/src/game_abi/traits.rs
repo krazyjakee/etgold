@@ -482,6 +482,11 @@ pub trait GameHost {
     fn bot_map_objectives(&self) -> Vec<crate::objectives::BotMapObjective> {
         Vec::new()
     }
+    /// Export live `effect "bridge"` objectives so bot dynamic navmesh gating toggles spans as
+    /// they are built or destroyed.
+    fn bot_dynamic_bridges(&self) -> Vec<crate::objectives::BotDynamicBridge> {
+        Vec::new()
+    }
     /// Export Native `misc_mg42` emplacements (pose, arc, team lock, damage, gunner) for bot
     /// gunners (R4).
     fn bot_mg42_emplacements(&self) -> Vec<crate::bots::mg42::BotMg42Emplacement> {

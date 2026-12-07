@@ -249,11 +249,11 @@ impl Default for AreaCostWeights {
     fn default() -> Self {
         Self {
             walkable: 1.0,
-            road_vehicle: 0.9,
+            road_vehicle: 0.85,
             stair: 1.15,
             doorway: 1.1,
             crouch: 1.5,
-            water: 2.0,
+            water: 12.0,
             ladder: 2.2,
             drop: 1.4,
         }
@@ -380,8 +380,8 @@ impl PathFilter {
             team,
             disguised_covert: false,
             costs: AreaCostWeights {
-                road_vehicle: 0.75,
-                walkable: 1.25,
+                road_vehicle: 1.0,
+                walkable: 1.65,
                 ..AreaCostWeights::default()
             },
             max_expansions: DEFAULT_MAX_PATH_EXPANSIONS,

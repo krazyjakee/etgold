@@ -33,8 +33,8 @@ pub use config::{
 use offmesh::{collect_ladder_offmesh_links, collect_step_and_drop_offmesh_links};
 use poly_builder::{build_portal_links, build_tiles_from_spans, compute_nav_world_bounds};
 use voxelizer::{
-    collect_doorway_volumes, compute_clearance_and_vehicle_flags, compute_tile_grid,
-    connect_span_neighbors, index_brushes_by_tile, sample_column,
+    collect_bridge_objective_brushes, collect_doorway_volumes, compute_clearance_and_vehicle_flags,
+    compute_tile_grid, connect_span_neighbors, index_brushes_by_tile, sample_column,
 };
 
 use crate::{EntrySource, MANIFEST_FILE, ModkitError, io_err};
@@ -58,16 +58,26 @@ pub fn bake_navmesh(
         ));
     }
 
-    let paired_tiles: Vec<EgwHeightfieldData> = manifest
+    let bridge_brushes = collect_bridge_objective_brushes(manifest);
+    let owned_bake_manifest = if bridge_brushes.is_empty() {
+        None
+    } else {
+        let mut cloned = manifest.clone();
+        cloned.collision_brushes.extend(bridge_brushes);
+        Some(cloned)
+    };
+    let bake_manifest = owned_bake_manifest.as_ref().unwrap_or(manifest);
+
+    let paired_tiles: Vec<EgwHeightfieldData> = bake_manifest
         .tiles
         .iter()
         .cloned()
         .zip(heightfields.iter().cloned())
         .map(|(tile, data)| EgwHeightfieldData::new(tile, data))
         .collect();
-    let world = EgwCollisionWorld::from_manifest(manifest, paired_tiles);
+    let world = EgwCollisionWorld::from_manifest(bake_manifest, paired_tiles);
 
-    let Some(grid) = compute_tile_grid(manifest, config) else {
+    let Some(grid) = compute_tile_grid(bake_manifest, config) else {
         let empty = EgwNavMesh {
             version: ENAV_FORMAT_VERSION,
             origin_xy: [manifest.world_mins[0], manifest.world_mins[1]],
@@ -90,8 +100,9 @@ pub fn bake_navmesh(
     let global_rows = grid.rows * grid.cells_per_tile;
     let total_cells = global_cols * global_rows;
 
-    let tile_brushes = index_brushes_by_tile(manifest, &grid, config.agent_radius + grid.cell_size);
-    let door_volumes = collect_doorway_volumes(manifest);
+    let tile_brushes =
+        index_brushes_by_tile(bake_manifest, &grid, config.agent_radius + grid.cell_size);
+    let door_volumes = collect_doorway_volumes(bake_manifest);
 
     let mut columns: Vec<Vec<CellSpan>> = Vec::with_capacity(total_cells);
     for gy in 0..global_rows {
@@ -103,7 +114,7 @@ pub fn bake_navmesh(
             let brushes_in_tile = &tile_brushes[ty * grid.cols + tx];
             let spans = sample_column(
                 &world,
-                manifest,
+                bake_manifest,
                 heightfields,
                 brushes_in_tile,
                 &door_volumes,
@@ -119,7 +130,7 @@ pub fn bake_navmesh(
 
     connect_span_neighbors(
         &world,
-        manifest,
+        bake_manifest,
         &tile_brushes,
         &grid,
         global_cols,
@@ -128,7 +139,22 @@ pub fn bake_navmesh(
         &mut columns,
     );
 
-    compute_clearance_and_vehicle_flags(&grid, global_cols, global_rows, config, &mut columns);
+    let road_surface: Option<&dyn Fn(f32, f32, f32) -> bool> = if manifest
+        .name
+        .eq_ignore_ascii_case(crate::showcase::IRON_VALLEY_MAP_NAME)
+    {
+        Some(&crate::showcase::is_iron_valley_road_or_bridge)
+    } else {
+        None
+    };
+    compute_clearance_and_vehicle_flags(
+        &grid,
+        global_cols,
+        global_rows,
+        config,
+        road_surface,
+        &mut columns,
+    );
 
     let (mut tiles, poly_rects, rect_spans) =
         build_tiles_from_spans(&grid, global_cols, config, &mut columns);

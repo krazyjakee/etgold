@@ -19,8 +19,10 @@ use crate::bots::path::PathFilter;
 use crate::bots::perception::{BotPosture, evaluate_hazard_avoidance};
 use crate::bots::runtime::observation::{BotPlayerObservation, BotStepAction, BotWorldContext};
 use crate::bots::runtime::vfs_load::{direct_fallback_path, directive_target_pos};
-use crate::bots::runtime::{BOARD_MIN_GOAL_DIST, BotRuntime, FOOT_DIRECT_PATH_DIST};
-use crate::bots::scheduler::PathQueryRequest;
+use crate::bots::runtime::{
+    BOARD_MIN_GOAL_DIST, BotRuntime, FOOT_DIRECT_PATH_DIST, HUMAN_VEHICLE_BOARD_DIST,
+};
+use crate::bots::scheduler::{GoalReservationPhase, PathQueryRequest, blackboard_goal_id};
 use crate::bots::squad::{SustainNeed, select_sustain_pickup};
 use crate::bots::vehicles::{
     find_vehicle_repair_directive, select_vehicle_to_board, select_waiting_ride,
@@ -44,6 +46,9 @@ impl BotRuntime {
 
         let agent_team = self.manager.agent(slot)?.team;
         let agent_class = self.manager.agent(slot)?.class;
+        if !obs.alive {
+            self.release_vehicle_seat_reservation(slot);
+        }
         let mut extra_cmds: Vec<String> = Vec::new();
 
         let hazard_avoid = evaluate_hazard_avoidance(obs.origin, ctx.hazards);
@@ -118,16 +123,39 @@ impl BotRuntime {
         });
         let board_decision =
             if obs.alive && !ctx.vehicles.is_empty() && self.mg42.job_gun(slot).is_none() {
-                select_vehicle_to_board(obs.origin, agent_team, agent_class, ctx.vehicles, 900.0)
-                    .filter(|b| {
-                        bailed_vehicle != Some(b.vehicle_entity)
-                            && (goal_far || b.role == SeatRole::Gunner)
-                    })
+                select_vehicle_to_board(
+                    obs.origin,
+                    agent_team,
+                    agent_class,
+                    ctx.vehicles,
+                    HUMAN_VEHICLE_BOARD_DIST,
+                )
+                .filter(|b| {
+                    let gid = blackboard_goal_id(&format!(
+                        "veh_seat:{}:{}",
+                        b.vehicle_entity, b.seat_index
+                    ));
+                    bailed_vehicle != Some(b.vehicle_entity)
+                        && (goal_far || b.role == SeatRole::Gunner)
+                        && self.is_convenient_vehicle_board(
+                            obs.origin,
+                            travel_goal,
+                            b,
+                            ctx.vehicles,
+                        )
+                        && self.blackboard.can_reserve(
+                            agent_team,
+                            slot,
+                            gid,
+                            GoalReservationPhase::InProgress,
+                            now_u64,
+                        )
+                })
             } else {
                 None
             };
-        // A crewed vehicle stopped right here with free seats is waiting for riders: take it even
-        // for a medium trip. The tactical pass doesn't plan this, so the foot step walks to it.
+        // A crewed vehicle stopped right here with free seats is waiting for riders: take it only
+        // when it is conveniently close and heading roughly toward our objective.
         let waiting_ride = if obs.alive
             && board_decision.is_none()
             && !ctx.vehicles.is_empty()
@@ -135,6 +163,9 @@ impl BotRuntime {
             && let Some(goal) = travel_goal
         {
             select_waiting_ride(obs.origin, agent_team, goal, ctx.vehicles, bailed_vehicle)
+                .filter(|b| {
+                    self.is_convenient_vehicle_board(obs.origin, travel_goal, b, ctx.vehicles)
+                })
         } else {
             None
         };

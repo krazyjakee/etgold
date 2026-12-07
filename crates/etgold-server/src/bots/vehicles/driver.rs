@@ -12,8 +12,9 @@ use super::{
     BotVehicleSnapshot, TANK_NAV_CLEARANCE, TANK_STANDOFF_MAX, TANK_STANDOFF_MIN,
     TRUCK_DISMOUNT_DIST, TRUCK_NAV_CLEARANCE, TRUCK_PICKUP_GRACE_MS, TRUCK_PICKUP_RADIUS,
     TRUCK_PICKUP_REARM_DIST, TRUCK_PICKUP_REHONK_MS, VEHICLE_NO_PROGRESS_ABANDON_STRIKES,
-    VEHICLE_PROGRESS_GOAL_EPS, VEHICLE_PROGRESS_MIN_DISPLACEMENT, VEHICLE_PROGRESS_WINDOW_MS,
-    VEHICLE_REVERSE_MANEUVER_MS, VEHICLE_STUCK_TRIGGER_MS, WHEELED_FULL_STEER_SPEED,
+    VEHICLE_PICKUP_MAX_START_SPEED, VEHICLE_PROGRESS_GOAL_EPS, VEHICLE_PROGRESS_MIN_DISPLACEMENT,
+    VEHICLE_PROGRESS_WINDOW_MS, VEHICLE_REVERSE_MANEUVER_MS, VEHICLE_STUCK_TRIGGER_MS,
+    WHEELED_FULL_STEER_SPEED,
 };
 
 /// Net displacement must also be at least this fraction of the distance actually driven in the
@@ -127,8 +128,8 @@ pub fn vehicle_path_filter_for_spec(team: BotTeam, spec: &DynamicVehicleSpec) ->
 fn vehicle_path_filter_with_clearance(team: BotTeam, clearance: f32) -> PathFilter {
     let mut filter = PathFilter::vehicle(team, clearance);
     filter.costs = AreaCostWeights {
-        road_vehicle: 0.65,
-        walkable: 1.35,
+        road_vehicle: 1.0,
+        walkable: 1.65,
         ..AreaCostWeights::default()
     };
     filter
@@ -428,7 +429,10 @@ pub fn step_vehicle_driver_with_context(
             state.pickup_pause_ms = 0;
         }
     }
+    let speed_ok_for_pickup = state.pickup_pausing
+        || vehicle.move_state.forward_speed().abs() <= VEHICLE_PICKUP_MAX_START_SPEED;
     let pickup_allowed = state.pickup_done_pos.is_none()
+        && speed_ok_for_pickup
         && !enemy_visible
         && dist_to_goal > TRUCK_DISMOUNT_DIST + TRUCK_PICKUP_RADIUS;
     let in_grace = state.pickup_pause_ms < TRUCK_PICKUP_GRACE_MS;

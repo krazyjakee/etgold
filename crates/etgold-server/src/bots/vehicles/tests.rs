@@ -851,8 +851,8 @@ fn bot_driver_honks_and_waits_only_for_allies_heading_aboard() {
     });
     let wp = Vec3::new(1000.0, 0.0, 0.0);
     let goal = Vec3::new(3000.0, 0.0, 0.0);
-    let idle_ally = (Vec3::new(0.0, 300.0, 0.0), Vec3::ZERO);
-    let walking_ally = (Vec3::new(0.0, 300.0, 0.0), Vec3::new(0.0, -120.0, 0.0));
+    let idle_ally = (Vec3::new(0.0, 230.0, 0.0), Vec3::ZERO);
+    let walking_ally = (Vec3::new(0.0, 230.0, 0.0), Vec3::new(0.0, -120.0, 0.0));
     let heading = |(o, v): (Vec3, Vec3)| ally_heading_for_vehicle(&truck, o, v);
     assert!(!heading(idle_ally));
     assert!(heading(walking_ally));
@@ -931,6 +931,25 @@ fn bot_driver_honks_and_waits_only_for_allies_heading_aboard() {
     let rehonk_tick = (TRUCK_PICKUP_REHONK_MS / 50 - 1) as i32;
     assert_eq!(honk_ticks, vec![0, rehonk_tick]);
     assert_eq!(paused_ticks, (TRUCK_PICKUP_PAUSE_MS / 50) as usize);
+
+    // No pickup stop when already cruising at speed: pickups are convenient only, not sudden stops.
+    let mut cruising = truck.clone();
+    cruising.move_state.velocity = Vec3::new(360.0, 0.0, 0.0);
+    let mut drv = VehicleDriverState::new();
+    let cruise_out = step_vehicle_driver(
+        &mut drv,
+        &cruising,
+        1_000,
+        50,
+        wp,
+        goal,
+        false,
+        &[walking_ally],
+        Vec3::ZERO,
+        false,
+    );
+    assert!(!cruise_out.holding_position);
+    assert!(!cruise_out.sound_horn);
 
     // No pickup stop (or horn) with an enemy in view, or for an armed tank.
     let mut drv = VehicleDriverState::new();
@@ -1029,15 +1048,22 @@ fn infantry_take_a_ride_on_a_waiting_crewed_vehicle() {
     let no_seat = select_waiting_ride(bot, team, far_goal, &[full], None);
     assert!(no_seat.is_none());
 
-    // Boarding scores a waiting truck's passenger seat above a moving one's.
+    // Boarding scores a waiting truck's passenger seat above a slowly creeping one, and ignores a
+    // fast-moving bot truck so infantry never chase vehicles off-road.
     let class = BotClass::Soldier;
     let waiting = select_vehicle_to_board(bot, team, class, &[truck.clone()], 900.0);
     let waiting_score = waiting.expect("board waiting truck").score;
+    let mut creeping = truck.clone();
+    creeping.move_state.velocity = Vec3::new(60.0, 0.0, 0.0);
+    let creeping = select_vehicle_to_board(bot, team, class, &[creeping], 900.0);
+    let creeping_score = creeping.expect("board slowly creeping truck").score;
+    assert!(waiting_score > creeping_score);
     let mut rolling = truck;
     rolling.move_state.velocity = Vec3::new(200.0, 0.0, 0.0);
-    let rolling = select_vehicle_to_board(bot, team, class, &[rolling], 900.0);
-    let rolling_score = rolling.expect("board rolling truck").score;
-    assert!(waiting_score > rolling_score);
+    assert!(
+        select_vehicle_to_board(bot, team, class, &[rolling], 900.0).is_none(),
+        "infantry must not chase a fast-moving bot truck off-road"
+    );
 }
 
 #[test]

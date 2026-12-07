@@ -11,9 +11,9 @@ use crate::bots::runtime::vfs_load::directive_target_pos;
 use crate::bots::scheduler::PathQueryRequest;
 use crate::bots::vehicles::{
     BailoutReason, BotVehicleSnapshot, TRUCK_DISMOUNT_DIST, TRUCK_PICKUP_RADIUS,
-    VEHICLE_IMMOBILIZED_PROGRESS_EPS, VehicleDriveContext, compute_tank_cannon_aim,
-    compute_tank_top_mg_aim, should_bail_out, step_vehicle_driver_with_context,
-    vehicle_path_filter_for_spec,
+    VEHICLE_IMMOBILIZED_PROGRESS_EPS, VehicleDriveContext, WAITING_RIDE_MIN_GOAL_DIST,
+    compute_tank_cannon_aim, compute_tank_top_mg_aim, should_bail_out,
+    step_vehicle_driver_with_context, vehicle_path_filter_for_spec,
 };
 
 /// How long (ms) a bot avoids re-boarding a vehicle it just bailed out of.
@@ -36,6 +36,7 @@ impl BotRuntime {
         ctx: &BotWorldContext<'_>,
     ) -> BotStepAction {
         let difficulty = self.manager.config.difficulty;
+        self.release_vehicle_seat_reservation(slot);
         let spec = &vehicle.spec;
         let seat_spec = spec.seats.get(usize::from(seat.seat_index));
         let role = seat_spec.map(|s| s.role);
@@ -159,36 +160,44 @@ impl BotRuntime {
                 let lookahead = (fwd_speed.abs() * 0.55).clamp(reach * 1.15, 380.0);
                 let preview = (fwd_speed.abs() * 1.1).clamp(360.0, 720.0);
 
-                let (next_wp, upcoming_corner, awaiting_path) =
+                let (next_wp, upcoming_corner, awaiting_path, continue_partial) =
                     if let Some(agent) = self.manager.agent_mut(slot) {
-                        if agent.locomotion.path().is_some() {
+                        if let Some(is_partial) = agent.locomotion.path().map(|p| p.partial) {
+                            let need_cont =
+                                agent.locomotion.take_partial_continuation(ctx.level_time_ms);
                             if agent
                                 .locomotion
                                 .advance_vehicle_waypoints(veh_origin, reach)
                             {
-                                (veh_origin, None, false)
+                                // Reached the end of a partial path before the real goal: request
+                                // the next leg instead of parking forever at a riverbank/stub.
+                                let far_from_goal =
+                                    veh_origin.truncate().distance(final_goal.truncate()) > reach;
+                                let wait = is_partial && far_from_goal && ctx.navmesh.is_some();
+                                (veh_origin, None, wait, wait || need_cont)
                             } else if let Some((pt, corner)) = agent
                                 .locomotion
                                 .vehicle_lookahead_and_corner(veh_origin, lookahead, preview)
                             {
-                                (pt, corner, false)
+                                (pt, corner, false, need_cont)
                             } else {
-                                (veh_origin, None, ctx.navmesh.is_some())
+                                (veh_origin, None, ctx.navmesh.is_some(), need_cont)
                             }
                         } else if ctx.navmesh.is_some() {
-                            (veh_origin, None, true)
+                            (veh_origin, None, true, false)
                         } else {
-                            (final_goal, None, false)
+                            (final_goal, None, false, false)
                         }
                     } else if ctx.navmesh.is_some() {
-                        (veh_origin, None, true)
+                        (veh_origin, None, true, false)
                     } else {
-                        (final_goal, None, false)
+                        (final_goal, None, false, false)
                     };
 
-                // When awaiting a vehicle route on a navmesh map, immediately enqueue a path query
-                // from the hull's exact origin instead of waiting for the next 4 Hz tactical pass.
-                if awaiting_path
+                // When awaiting a vehicle route (or approaching the end of a partial leg) on a
+                // navmesh map, immediately enqueue a path query from the hull's exact origin
+                // instead of waiting for the next 4 Hz tactical pass.
+                if (awaiting_path || continue_partial)
                     && ctx.navmesh.is_some()
                     && veh_origin.truncate().distance(final_goal.truncate()) > reach
                 {
@@ -206,15 +215,57 @@ impl BotRuntime {
 
                 let hull_reach = spec.hull_maxs.length().max(spec.hull_mins.length());
                 let ally_scan_radius = TRUCK_PICKUP_RADIUS + hull_reach;
+                let driver_dir_xy = (final_goal - veh_origin).truncate().normalize_or_zero();
                 let nearby_allies: Vec<(Vec3, Vec3)> = ctx
                     .players
                     .iter()
                     .filter(|p| {
-                        p.slot_idx != slot
-                            && p.alive
-                            && p.team == obs.team
-                            && p.seat.is_none()
-                            && p.origin.distance(veh_origin) <= ally_scan_radius
+                        if p.slot_idx == slot
+                            || !p.alive
+                            || p.team != obs.team
+                            || p.seat.is_some()
+                            || p.origin.distance(veh_origin) > ally_scan_radius
+                        {
+                            return false;
+                        }
+                        if !p.is_bot {
+                            return true;
+                        }
+                        if self.mg42.job_gun(p.slot_idx).is_some() {
+                            return false;
+                        }
+                        let Some(ally_brain) = self.brains.get(&p.slot_idx) else {
+                            return false;
+                        };
+                        if ally_brain.bailed_vehicle.is_some_and(|(ent, until)| {
+                            ent == vehicle.entity_num && ctx.level_time_ms < until
+                        }) {
+                            return false;
+                        }
+                        // Only pause for bot teammates whose objective is far away and roughly
+                        // along the driver's travel direction (never stop for defenders, short
+                        // errands, or bots heading the opposite way).
+                        let Some(ally_goal) = ally_brain
+                            .territory_assignment
+                            .as_ref()
+                            .map(|a| directive_target_pos(&a.directive))
+                            .or_else(|| {
+                                ally_brain
+                                    .objective_assignment
+                                    .as_ref()
+                                    .map(|a| a.directive.target_pos())
+                            })
+                            .or_else(|| ally_brain.classic_decision.map(|d| d.target_pos))
+                        else {
+                            return false;
+                        };
+                        if ally_goal.distance(p.origin) < WAITING_RIDE_MIN_GOAL_DIST {
+                            return false;
+                        }
+                        let ally_dir_xy = (ally_goal - p.origin).truncate().normalize_or_zero();
+                        driver_dir_xy == Vec2::ZERO
+                            || ally_dir_xy == Vec2::ZERO
+                            || driver_dir_xy.dot(ally_dir_xy) >= 0.35
                     })
                     .map(|p| (p.origin, p.velocity))
                     .collect();
@@ -517,7 +568,9 @@ fn probe_vehicle_surroundings(
         }
     }
 
-    // Yield and steer gently around living friendly infantry ahead to avoid crushing teammates.
+    // Yield smoothly for living friendly infantry directly ahead without swerving hard off-road
+    // or off bridges into water/circles.
+    let mut infantry_bias = 0.0_f32;
     for p in ctx.players {
         if p.slot_idx == driver_slot || !p.alive || p.team != driver_team || p.seat.is_some() {
             continue;
@@ -525,18 +578,19 @@ fn probe_vehicle_surroundings(
         let rel = (p.origin - origin).truncate();
         let fwd_d = rel.dot(fwd2);
         let lat_d = rel.dot(left2);
-        let max_fwd = half_len + 200.0;
-        if fwd_d > 0.0 && fwd_d < max_fwd && lat_d.abs() < half_w + 42.0 {
+        let max_fwd = half_len + 160.0;
+        if fwd_d > 0.0 && fwd_d < max_fwd && lat_d.abs() < half_w + 26.0 {
             let away_right = if lat_d >= 0.0 { 1.0 } else { -1.0 };
             let prox = (1.0 - fwd_d / max_fwd).clamp(0.0, 1.0);
-            steer_bias += away_right * (0.35 + prox * 0.55);
-            if fwd_d < half_len + 76.0 && lat_d.abs() < half_w + 22.0 {
+            infantry_bias += away_right * (0.12 + prox * 0.13);
+            if fwd_d < half_len + 72.0 && lat_d.abs() < half_w + 16.0 {
                 speed_cap = Some(0.0);
             } else {
-                speed_cap = Some(speed_cap.map_or(130.0, |prev| prev.min(130.0)));
+                speed_cap = Some(speed_cap.map_or(160.0, |prev| prev.min(160.0)));
             }
         }
     }
+    steer_bias += infantry_bias.clamp(-0.25, 0.25);
 
     // Choose the clearer side for unstuck reversing (accounting for wheeled reverse steer flip).
     let clear_reverse_steer = if left_clear > right_clear + 0.08 {
@@ -559,7 +613,10 @@ fn probe_vehicle_surroundings(
         } else {
             hull_yaw
         };
-        let fwd_water = water_ahead_for_vehicle(vehicle, ctx.world, probe_yaw, fwd_speed);
+        let mut fwd_water = water_ahead_for_vehicle(vehicle, ctx.world, probe_yaw, fwd_speed);
+        if fwd_water.is_none() && shortest_deg_delta(hull_yaw, probe_yaw).abs() > 6.0 {
+            fwd_water = water_ahead_for_vehicle(vehicle, ctx.world, hull_yaw, fwd_speed);
+        }
         let back_water = water_behind_for_vehicle(vehicle, ctx.world);
         (fwd_water.is_some(), fwd_water.unwrap_or(0), back_water)
     };
@@ -600,15 +657,21 @@ fn water_ahead_for_vehicle(
 
     let speed = fwd_speed.max(0.0);
     let brake = vehicle.spec.brake_decel.max(200.0);
-    let stop_dist = ((speed * speed) / (2.0 * brake) + 48.0).clamp(72.0, 220.0);
-    let mid_dist = (stop_dist * 0.55).max(44.0);
+    // Cover the full stopping distance of fast cars (672 u/s -> ~360u) so hulls brake before
+    // skidding off riverbanks into water.
+    let stop_dist = ((speed * speed) / (2.0 * brake) + 64.0).clamp(80.0, 460.0);
+    let mid_dist = (stop_dist * 0.5).max(48.0);
+    let far_mid = (stop_dist * 0.8).max(mid_dist + 24.0);
 
     let probes = [
         (half_len + 44.0, 0.0, 0i8),
         (half_len + mid_dist, 0.0, 0i8),
-        (half_len + mid_dist, half_w * 0.75, -127i8),
-        (half_len + mid_dist, -half_w * 0.75, 127i8),
+        (half_len + mid_dist, half_w * 0.85, -127i8),
+        (half_len + mid_dist, -half_w * 0.85, 127i8),
+        (half_len + far_mid, 0.0, 0i8),
         (half_len + stop_dist, 0.0, 0i8),
+        (half_len + stop_dist, half_w * 0.85, -127i8),
+        (half_len + stop_dist, -half_w * 0.85, 127i8),
     ];
 
     let mut hit = false;
@@ -648,7 +711,9 @@ fn probe_ground_is_water(
     pass_entity_num: i32,
 ) -> bool {
     let start = Vec3::new(xy.x, xy.y, origin_z + 72.0);
-    let end = Vec3::new(xy.x, xy.y, origin_z - 192.0);
+    // Trace far enough below elevated riverbanks/embankments (e.g. Z = 220..350 over Z = 64 water)
+    // to detect unbridged river surfaces before the hull drives over the bank.
+    let end = Vec3::new(xy.x, xy.y, origin_z - 512.0);
     let tr = world.trace_world_and_entities(
         start,
         end,

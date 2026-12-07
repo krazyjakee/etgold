@@ -30,7 +30,14 @@ fn can_merge_span(
     if (cand.z - expected_z).abs() > config.merge_max_height_err {
         return false;
     }
-    (cand.clearance_radius - seed.clearance_radius).abs() <= cell_size * 2.0
+    // Preserve exact clearance bands in narrow corridors and bridge lanes (< 160u) so wide
+    // vehicle-passable center cells are never merged into wall-adjacent edge cells and crushed
+    // down to infantry-only clearance.
+    if seed.clearance_radius < 160.0 || cand.clearance_radius < 160.0 {
+        (cand.clearance_radius - seed.clearance_radius).abs() <= 1.0
+    } else {
+        (cand.clearance_radius - seed.clearance_radius).abs() <= cell_size * 2.0
+    }
 }
 
 pub(super) fn build_tiles_from_spans(

@@ -782,6 +782,10 @@ impl GameHost for NativeVehicleGameHost {
         self.objectives.bot_targets()
     }
 
+    fn bot_dynamic_bridges(&self) -> Vec<crate::objectives::BotDynamicBridge> {
+        self.objectives.bot_dynamic_bridges()
+    }
+
     fn bot_mg42_emplacements(&self) -> Vec<crate::bots::mg42::BotMg42Emplacement> {
         self.mg42_bot_emplacements()
     }

@@ -34,17 +34,19 @@ pub use self::driver::{
 use crate::interest::EntityTeam;
 
 /// Minimum hull clearance radius (Quake units) for Tank navmesh routing.
-pub const TANK_NAV_CLEARANCE: f32 = 92.0;
+/// Sized so 3-cell (~200u) bridge lanes on 64u-cell terrain worlds (`18 + 64 = 82u`) stay passable
+/// while narrow doorways and footbridges (`18u`) remain excluded.
+pub const TANK_NAV_CLEARANCE: f32 = 80.0;
 
 /// Minimum hull clearance radius (Quake units) for Transport Truck navmesh routing.
-pub const TRUCK_NAV_CLEARANCE: f32 = 76.0;
+pub const TRUCK_NAV_CLEARANCE: f32 = 72.0;
 
 /// Maximum duration (ms) a bot Transport Truck driver pauses to let nearby allies board.
-pub const TRUCK_PICKUP_PAUSE_MS: u32 = 3_500;
+pub const TRUCK_PICKUP_PAUSE_MS: u32 = 2_000;
 
 /// Radius (Quake units) within which an unseated ally triggers a brief Transport Truck pickup
 /// pause.
-pub const TRUCK_PICKUP_RADIUS: f32 = 280.0;
+pub const TRUCK_PICKUP_RADIUS: f32 = 200.0;
 
 /// Standoff distance (Quake units) at which a Transport Truck halts near cover to dismount
 /// infantry passengers outside the immediate capture-point crossfire.
@@ -102,13 +104,17 @@ pub const VEHICLE_NO_PROGRESS_ABANDON_STRIKES: u8 = 3;
 
 /// For the first part of a pickup pause every nearby ally counts (bots need a tactical tick to
 /// decide to ride); after that only allies close to or heading for the vehicle keep it waiting.
-pub const TRUCK_PICKUP_GRACE_MS: u32 = 1_200;
+pub const TRUCK_PICKUP_GRACE_MS: u32 = 700;
 
 /// Pickup-pause time (ms) at which a still-waiting bot driver sounds the horn a second time.
-pub const TRUCK_PICKUP_REHONK_MS: u32 = 2_000;
+pub const TRUCK_PICKUP_REHONK_MS: u32 = 1_400;
 
 /// Distance (Quake units) a bot driver must cover after a pickup pause before it pauses again.
-pub const TRUCK_PICKUP_REARM_DIST: f32 = 1_500.0;
+pub const TRUCK_PICKUP_REARM_DIST: f32 = 4_000.0;
+
+/// Maximum hull speed (Quake units/sec) at which a bot driver will initiate a new convenient
+/// passenger pickup pause; faster cruising vehicles keep rolling to their objective.
+pub const VEHICLE_PICKUP_MAX_START_SPEED: f32 = 260.0;
 
 /// Crewed vehicles slower than this (Quake units/sec) count as waiting for passengers.
 pub const WAITING_VEHICLE_MAX_SPEED: f32 = 50.0;
@@ -118,7 +124,7 @@ pub const WAITING_VEHICLE_MAX_SPEED: f32 = 50.0;
 pub const WAITING_RIDE_MIN_GOAL_DIST: f32 = 1_200.0;
 
 /// Hull-surface distance (Quake units) within which infantry bots notice a waiting vehicle.
-pub const WAITING_RIDE_SEARCH_DIST: f32 = TRUCK_PICKUP_RADIUS + 120.0;
+pub const WAITING_RIDE_SEARCH_DIST: f32 = TRUCK_PICKUP_RADIUS + 40.0;
 
 /// Occupant descriptor for one seat in a [`BotVehicleSnapshot`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

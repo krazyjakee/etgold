@@ -762,6 +762,101 @@ impl MapObjectives {
             })
             .collect()
     }
+
+    /// Live state of every `effect "bridge"` objective for dynamic navmesh gating.
+    #[must_use]
+    pub fn bot_dynamic_bridges(&self) -> Vec<BotDynamicBridge> {
+        self.objectives
+            .iter()
+            .filter(|o| o.def.effect == ObjectiveEffect::Bridge && !o.def.solid_boxes.is_empty())
+            .map(|o| BotDynamicBridge {
+                origin: o.def.origin,
+                yaw_deg: o.def.yaw_deg,
+                solid_boxes: o.def.solid_boxes.clone(),
+                built: o.state == ObjectiveState::Built,
+            })
+            .collect()
+    }
+}
+
+/// Live state of one constructible/destructible bridge objective used to toggle baked navmesh
+/// bridge deck polygons in [`crate::bots::DynamicNavState`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct BotDynamicBridge {
+    /// Bridge objective origin in Z-up world coordinates.
+    pub origin: Vec3,
+    /// Bridge yaw angle in degrees.
+    pub yaw_deg: f32,
+    /// Local-space solid boxes of the intact bridge span.
+    pub solid_boxes: Vec<(Vec3, Vec3)>,
+    /// `true` when the bridge span is currently standing and passable.
+    pub built: bool,
+}
+
+impl BotDynamicBridge {
+    /// Conservative world-space AABB enclosing all solid boxes of this bridge.
+    #[must_use]
+    pub fn world_aabb(&self) -> Option<(Vec3, Vec3)> {
+        if self.solid_boxes.is_empty() {
+            return None;
+        }
+        let (s, c) = self.yaw_deg.to_radians().sin_cos();
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = Vec3::splat(f32::NEG_INFINITY);
+        for &(mins, maxs) in &self.solid_boxes {
+            for corner in 0..8 {
+                let p = Vec3::new(
+                    if corner & 1 == 0 { mins.x } else { maxs.x },
+                    if corner & 2 == 0 { mins.y } else { maxs.y },
+                    if corner & 4 == 0 { mins.z } else { maxs.z },
+                );
+                let w = self.origin + Vec3::new(p.x * c - p.y * s, p.x * s + p.y * c, p.z);
+                lo = lo.min(w);
+                hi = hi.max(w);
+            }
+        }
+        (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
+    }
+
+    /// Returns `true` when a navmesh polygon with bounds `[poly_mins, poly_maxs]` and centroid
+    /// `poly_center` rests on this bridge's deck span (not on the riverbed or abutment stubs).
+    #[must_use]
+    pub fn overlaps_deck_poly(&self, poly_mins: Vec3, poly_maxs: Vec3, poly_center: Vec3) -> bool {
+        let (s, c) = self.yaw_deg.to_radians().sin_cos();
+        let p_center = (poly_mins + poly_maxs) * 0.5;
+        let p_half = ((poly_maxs - poly_mins) * 0.5).max(Vec3::ZERO);
+        let ax = glam::Vec2::new(c, s);
+        let ay = glam::Vec2::new(-s, c);
+
+        for &(bmins, bmaxs) in &self.solid_boxes {
+            let deck_top_z = self.origin.z + bmaxs.z;
+            if (poly_center.z - deck_top_z).abs() > 28.0 {
+                continue;
+            }
+            let bcenter_local = (bmins + bmaxs) * 0.5;
+            // Slightly inset along the span's local X so permanent abutment stubs touching the
+            // ends stay open for engineers repairing a destroyed bridge.
+            let bhalf_x = ((bmaxs.x - bmins.x) * 0.5 - 4.0).max(1.0);
+            let bhalf_y = ((bmaxs.y - bmins.y) * 0.5).max(1.0);
+            let bcenter = self.origin
+                + Vec3::new(
+                    bcenter_local.x * c - bcenter_local.y * s,
+                    bcenter_local.x * s + bcenter_local.y * c,
+                    bcenter_local.z,
+                );
+            let d = glam::Vec2::new(bcenter.x - p_center.x, bcenter.y - p_center.y);
+            let axes = [glam::Vec2::X, glam::Vec2::Y, ax, ay];
+            let separated = axes.iter().any(|&axis| {
+                let ra = p_half.x * axis.x.abs() + p_half.y * axis.y.abs();
+                let rb = bhalf_x * ax.dot(axis).abs() + bhalf_y * ay.dot(axis).abs();
+                d.dot(axis).abs() > ra + rb
+            });
+            if !separated {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 /// Map objective work available to engineer bots.

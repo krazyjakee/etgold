@@ -8,7 +8,9 @@ use super::*;
 use crate::bots::lifecycle::BotClass;
 use crate::bots::path::BotTeam;
 
-use super::medic::{MEDIC_HEAL_STANDOFF, MEDIC_REVIVE_STANDOFF, medic_standoff_point};
+use super::medic::{
+    MEDIC_HEAL_STANDOFF, MEDIC_REVIVE_SEARCH_RADIUS, MEDIC_REVIVE_STANDOFF, medic_standoff_point,
+};
 
 #[test]
 fn team_class_and_heavy_weapon_balancer_respects_humans_caps_and_lv4_unlocks() {
@@ -136,6 +138,28 @@ fn medic_preempts_for_closer_downed_ally_and_heals_after_revive() {
             ..
         } if weapon_id == WP_MEDKIT as u8
     ));
+
+    // Downed allies beyond `MEDIC_REVIVE_SEARCH_RADIUS` must not pull Medics off objectives.
+    let cross_map_downed = MedicAllyInfo {
+        entity_id: 9,
+        pos: Vec3::new(MEDIC_REVIVE_SEARCH_RADIUS + 400.0, 0.0, 0.0),
+        health: 0,
+        max_health: 100,
+        is_downed: true,
+    };
+    let mut far_medic = MedicBrain::new();
+    let far_act = far_medic.step(&MedicTickInput {
+        origin: Vec3::ZERO,
+        health: 100,
+        max_health: 100,
+        has_adrenaline_unlock: false,
+        adrenaline_active: false,
+        pack_charge_ready: true,
+        under_heavy_fire_or_push: false,
+        enemy_nearby: false,
+        allies: &[cross_map_downed],
+    });
+    assert_eq!(far_act, ClassAction::None);
 }
 
 /// #176: a medic paths to a standoff point beside the patient (one player width plus a margin,

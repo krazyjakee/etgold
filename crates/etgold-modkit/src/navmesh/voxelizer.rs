@@ -4,9 +4,12 @@ use etgold_bsp::navmesh::{
     MAX_NAV_TILES, NAV_AREA_CROUCH, NAV_AREA_DOORWAY, NAV_AREA_ROAD_VEHICLE, NAV_AREA_WALKABLE,
     NAV_AREA_WATER,
 };
-use etgold_bsp::{EgwHeightfieldTileData, EgwManifest, parse_entities};
+use etgold_bsp::{
+    EgwBrushPlane, EgwCollisionBrush, EgwHeightfieldTileData, EgwManifest, parse_entities,
+};
 use etgold_physics::{
-    CONTENTS_DONOTENTER, CONTENTS_WATER, CollisionWorld, EgwCollisionWorld, SURF_SKY,
+    CONTENTS_DONOTENTER, CONTENTS_SOLID, CONTENTS_WATER, CollisionWorld, EgwCollisionWorld,
+    SURF_SKY,
 };
 use glam::Vec3;
 
@@ -196,6 +199,163 @@ pub(super) fn collect_doorway_volumes(manifest: &EgwManifest) -> Vec<(Vec3, Vec3
         volumes.push((lo, hi));
     }
     volumes
+}
+
+/// Synthesize temporary `CONTENTS_SOLID` collision brushes for every `egw_objective` with
+/// `"effect" "bridge"` and `"solid_boxes"` (e.g. destructible highway spans and constructible
+/// assault footbridges) so the offline navmesh bakes walkable/vehicle bridge decks over water.
+/// Runtime dynamic bridge gating (`DynamicNavState::set_bridge_built`) toggles these polygons
+/// when bridges are built or destroyed.
+pub(super) fn collect_bridge_objective_brushes(manifest: &EgwManifest) -> Vec<EgwCollisionBrush> {
+    let Ok(entities) = parse_entities(&manifest.entity_string) else {
+        return Vec::new();
+    };
+    let mut brushes = Vec::new();
+    for ent in &entities {
+        let Some(classname) = ent.classname() else {
+            continue;
+        };
+        if !classname.eq_ignore_ascii_case("egw_objective") {
+            continue;
+        }
+        let is_bridge = ent
+            .get("effect")
+            .is_some_and(|e| e.trim().eq_ignore_ascii_case("bridge"));
+        if !is_bridge {
+            continue;
+        }
+        let Some(raw_boxes) = ent.get("solid_boxes") else {
+            continue;
+        };
+        let origin = ent.origin().unwrap_or(Vec3::ZERO);
+        let yaw_deg = ent
+            .get("angle")
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0);
+        for part in raw_boxes.split(';') {
+            let nums: Vec<f32> = part
+                .split_whitespace()
+                .filter_map(|t| t.parse::<f32>().ok())
+                .filter(|v| v.is_finite())
+                .collect();
+            if nums.len() != 6 {
+                continue;
+            }
+            let a = Vec3::new(nums[0], nums[1], nums[2]);
+            let b = Vec3::new(nums[3], nums[4], nums[5]);
+            let local_mins = a.min(b);
+            let local_maxs = a.max(b);
+            if (local_maxs - local_mins).min_element() <= 0.1 {
+                continue;
+            }
+            brushes.push(oriented_box_brush(origin, yaw_deg, local_mins, local_maxs));
+        }
+    }
+    brushes
+}
+
+fn oriented_box_brush(
+    origin: Vec3,
+    yaw_deg: f32,
+    local_mins: Vec3,
+    local_maxs: Vec3,
+) -> EgwCollisionBrush {
+    let (s, c) = yaw_deg.to_radians().sin_cos();
+    let u = Vec3::new(c, s, 0.0);
+    let v = Vec3::new(-s, c, 0.0);
+    let local_center = (local_mins + local_maxs) * 0.5;
+    let half = (local_maxs - local_mins) * 0.5;
+    let center = origin + u * local_center.x + v * local_center.y + Vec3::Z * local_center.z;
+
+    let mut wmins = Vec3::splat(f32::INFINITY);
+    let mut wmaxs = Vec3::splat(f32::NEG_INFINITY);
+    for corner in 0..8 {
+        let p = Vec3::new(
+            if corner & 1 == 0 {
+                local_mins.x
+            } else {
+                local_maxs.x
+            },
+            if corner & 2 == 0 {
+                local_mins.y
+            } else {
+                local_maxs.y
+            },
+            if corner & 4 == 0 {
+                local_mins.z
+            } else {
+                local_maxs.z
+            },
+        );
+        let w = origin + u * p.x + v * p.y + Vec3::Z * p.z;
+        wmins = wmins.min(w);
+        wmaxs = wmaxs.max(w);
+    }
+
+    let mut planes = vec![
+        EgwBrushPlane {
+            normal: u.to_array(),
+            dist: u.dot(center) + half.x,
+            surface_flags: 0,
+        },
+        EgwBrushPlane {
+            normal: (-u).to_array(),
+            dist: (-u).dot(center) + half.x,
+            surface_flags: 0,
+        },
+        EgwBrushPlane {
+            normal: v.to_array(),
+            dist: v.dot(center) + half.y,
+            surface_flags: 0,
+        },
+        EgwBrushPlane {
+            normal: (-v).to_array(),
+            dist: (-v).dot(center) + half.y,
+            surface_flags: 0,
+        },
+        EgwBrushPlane {
+            normal: [0.0, 0.0, 1.0],
+            dist: wmaxs.z,
+            surface_flags: 0,
+        },
+        EgwBrushPlane {
+            normal: [0.0, 0.0, -1.0],
+            dist: -wmins.z,
+            surface_flags: 0,
+        },
+    ];
+    // Add axial XY bevel planes for non-axis-aligned yaws so Q3 box traces stay exact.
+    if s.abs() > 1e-4 && c.abs() > 1e-4 {
+        planes.extend([
+            EgwBrushPlane {
+                normal: [1.0, 0.0, 0.0],
+                dist: wmaxs.x,
+                surface_flags: 0,
+            },
+            EgwBrushPlane {
+                normal: [-1.0, 0.0, 0.0],
+                dist: -wmins.x,
+                surface_flags: 0,
+            },
+            EgwBrushPlane {
+                normal: [0.0, 1.0, 0.0],
+                dist: wmaxs.y,
+                surface_flags: 0,
+            },
+            EgwBrushPlane {
+                normal: [0.0, -1.0, 0.0],
+                dist: -wmins.y,
+                surface_flags: 0,
+            },
+        ]);
+    }
+    EgwCollisionBrush {
+        mins: wmins.to_array(),
+        maxs: wmaxs.to_array(),
+        contents: CONTENTS_SOLID,
+        planes,
+    }
 }
 
 fn sample_terrain_height_at(
@@ -649,6 +809,7 @@ pub(super) fn compute_clearance_and_vehicle_flags(
     global_cols: usize,
     global_rows: usize,
     config: &NavBakeConfig,
+    road_surface: Option<&dyn Fn(f32, f32, f32) -> bool>,
     columns: &mut [Vec<CellSpan>],
 ) {
     let mut dist_steps: Vec<Vec<u16>> = columns
@@ -688,21 +849,28 @@ pub(super) fn compute_clearance_and_vehicle_flags(
         }
     }
 
-    for (col, steps_col) in columns.iter_mut().zip(&dist_steps) {
-        for (span, &steps) in col.iter_mut().zip(steps_col) {
-            let extra = if steps == u16::MAX {
-                MAX_CLEARANCE_RADIUS
-            } else {
-                f32::from(steps) * grid.cell_size
-            };
-            let clearance = (config.agent_radius + extra).min(MAX_CLEARANCE_RADIUS);
-            span.clearance_radius = clearance;
+    for gy in 0..global_rows {
+        let wy = grid.origin_xy[1] + (gy as f32 + 0.5) * grid.cell_size;
+        for gx in 0..global_cols {
+            let wx = grid.origin_xy[0] + (gx as f32 + 0.5) * grid.cell_size;
+            let idx = gy * global_cols + gx;
+            for (span, &steps) in columns[idx].iter_mut().zip(&dist_steps[idx]) {
+                let extra = if steps == u16::MAX {
+                    MAX_CLEARANCE_RADIUS
+                } else {
+                    f32::from(steps) * grid.cell_size
+                };
+                let clearance = (config.agent_radius + extra).min(MAX_CLEARANCE_RADIUS);
+                span.clearance_radius = clearance;
 
-            let vehicle_ok = (span.area_flags & (NAV_AREA_CROUCH | NAV_AREA_WATER)) == 0
-                && span.normal.z >= config.vehicle_min_normal
-                && clearance >= config.vehicle_clearance_radius;
-            if vehicle_ok {
-                span.area_flags |= NAV_AREA_ROAD_VEHICLE;
+                let on_road = road_surface.is_none_or(|is_road| is_road(wx, wy, span.z));
+                let vehicle_ok = on_road
+                    && (span.area_flags & (NAV_AREA_CROUCH | NAV_AREA_WATER)) == 0
+                    && span.normal.z >= config.vehicle_min_normal
+                    && clearance >= config.vehicle_clearance_radius;
+                if vehicle_ok {
+                    span.area_flags |= NAV_AREA_ROAD_VEHICLE;
+                }
             }
         }
     }

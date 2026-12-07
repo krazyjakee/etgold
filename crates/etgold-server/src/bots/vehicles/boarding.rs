@@ -18,6 +18,18 @@ const RIDE_CLOSE_DIST: f32 = 128.0;
 /// Closing speed (Quake units/sec) toward the hull that counts as heading for the vehicle.
 const RIDE_HEADING_SPEED: f32 = 60.0;
 
+/// Maximum horizontal vehicle speed (Quake units/sec) at which an infantry bot will attempt to
+/// board a bot-driven passenger seat (bots on foot must not chase fast-moving vehicles off-road).
+const BOT_PASSENGER_MAX_VEHICLE_SPEED: f32 = 100.0;
+
+/// Maximum horizontal vehicle speed (Quake units/sec) at which an infantry bot outside enter reach
+/// will run to mount a bot-driven gunner seat.
+const BOT_GUNNER_MAX_VEHICLE_SPEED: f32 = 140.0;
+
+/// Maximum horizontal speed (Quake units/sec) at which an infantry bot outside close range will
+/// run to board a human-driven vehicle's passenger seat.
+const HUMAN_PASSENGER_MAX_VEHICLE_SPEED: f32 = 160.0;
+
 /// Decision to approach and board an eligible open seat on a friendly/neutral vehicle.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VehicleBoardDecision {
@@ -77,6 +89,7 @@ pub fn select_vehicle_to_board(
         }
         let in_enter_reach =
             surface_dist <= VEHICLE_ENTER_REACH || center_dist <= VEHICLE_ENTER_RADIUS;
+        let horiz_speed = Vec2::new(v.move_state.velocity.x, v.move_state.velocity.y).length();
 
         // Pick the highest-value open seat in this vehicle (never an occupied seat).
         let open_seat = spec
@@ -84,6 +97,30 @@ pub fn select_vehicle_to_board(
             .iter()
             .enumerate()
             .filter(|(idx, _)| v.seats.get(*idx).copied().flatten().is_none())
+            .filter(|(_, seat)| {
+                let human_driver = v.is_human_in_seat(0);
+                match seat.role {
+                    SeatRole::Passenger => {
+                        if human_driver {
+                            in_enter_reach
+                                || horiz_speed <= HUMAN_PASSENGER_MAX_VEHICLE_SPEED
+                                || surface_dist <= 320.0
+                        } else {
+                            // Only board a bot-driven vehicle as passenger when it is conveniently
+                            // close and slow/stopped — never chase moving vehicles off-road.
+                            surface_dist <= WAITING_RIDE_SEARCH_DIST
+                                && (in_enter_reach
+                                    || horiz_speed <= BOT_PASSENGER_MAX_VEHICLE_SPEED)
+                        }
+                    }
+                    SeatRole::Gunner => {
+                        human_driver
+                            || in_enter_reach
+                            || horiz_speed <= BOT_GUNNER_MAX_VEHICLE_SPEED
+                    }
+                    SeatRole::Driver | SeatRole::DriverGunner => true,
+                }
+            })
             .max_by(|(idx_a, seat_a), (idx_b, seat_b)| {
                 let sa = seat_utility(v, *idx_a, seat_a.role, bot_class);
                 let sb = seat_utility(v, *idx_b, seat_b.role, bot_class);

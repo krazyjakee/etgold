@@ -10,7 +10,7 @@
 //! them and neither the navmesh nor the wall-follow probe knows a parked tank is there.
 //! [`find_vehicle_detour`] routes around their oriented hull footprints instead.
 
-use etgold_physics::{CollisionWorld, MASK_PLAYERSOLID};
+use etgold_physics::{CollisionWorld, MASK_PLAYERSOLID, MASK_WATER};
 use glam::{Vec2, Vec3};
 
 use crate::bots::runtime::observation::{BotPlayerObservation, BotWorldContext};
@@ -57,6 +57,12 @@ fn walk_with_drop(
         MASK_PLAYERSOLID,
     );
     if down.start_solid || down.fraction >= 1.0 {
+        return None;
+    }
+    let from_wet = (world.point_contents(from + Vec3::new(0.0, 0.0, 4.0), 0) & MASK_WATER) != 0;
+    if !from_wet
+        && (world.point_contents(down.end_pos + Vec3::new(0.0, 0.0, 4.0), 0) & MASK_WATER) != 0
+    {
         return None;
     }
     Some(down.end_pos)

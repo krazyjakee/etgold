@@ -91,6 +91,34 @@ pub fn iron_valley_height(x: f32, y: f32) -> f32 {
     iron_valley_terrain().height.sample(x, y)
 }
 
+/// Returns `true` when world `(x, y, z)` lies on a graded Iron Valley carriageway or road bridge
+/// deck (excluding towpaths and riverbeds underneath bridges), used during offline navmesh baking
+/// so `NAV_AREA_ROAD_VEHICLE` marks actual roads and vehicle bridges rather than off-road fields.
+#[must_use]
+pub(crate) fn is_iron_valley_road_or_bridge(x: f32, y: f32, z: f32) -> bool {
+    let t = iron_valley_terrain();
+    let p = Vec2::new(x, y);
+    for b in &t.bridges {
+        let span = b.b - b.a;
+        let len = span.length();
+        if len < 1.0 {
+            continue;
+        }
+        let dir = span / len;
+        let rel = p - b.a;
+        let along = rel.dot(dir);
+        let lat = dir.perp_dot(rel).abs();
+        if along >= -64.0
+            && along <= len + 64.0
+            && lat <= b.half_width + 32.0
+            && (z - b.deck_top).abs() <= 48.0
+        {
+            return true;
+        }
+    }
+    t.road_core.sample(x, y) >= 0.25 && (z - t.height.sample(x, y)).abs() <= 48.0
+}
+
 /// Compile the original 128-player **Iron Valley** showcase world (`.egw`).
 pub fn compile_iron_valley() -> Result<CompiledWorld, String> {
     compile_iron_valley_from(None)

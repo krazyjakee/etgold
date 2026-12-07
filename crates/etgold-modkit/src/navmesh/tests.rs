@@ -342,3 +342,91 @@ fn crouch_tunnel_sets_crouch_flag_and_rejects_impassable_low_ceiling() {
     let blocked = mesh.find_nearest_poly(Vec3::new(384.0, 128.0, 0.0), 24.0);
     assert!(blocked.is_none(), "32u low gap must be rejected");
 }
+
+#[test]
+fn bakes_bridge_objective_span_over_water_and_preserves_lane_clearance() {
+    use etgold_bsp::navmesh::NAV_AREA_ROAD_VEHICLE;
+    use etgold_physics::CONTENTS_WATER;
+
+    let tiles = vec![EgwHeightfieldTile {
+        origin_xy: [0.0, 0.0],
+        tile_size: 1024.0,
+        resolution: 5,
+        min_z: -64.0,
+        max_z: 64.0,
+        height_path: "maps/bridge_obj/t0.ehf".to_owned(),
+        splat_path: None,
+        surface_flags: 0,
+        material_layers: Vec::new(),
+        layer_surface_flags: Vec::new(),
+    }];
+    let heightfields = vec![EgwHeightfieldTileData {
+        width: 5,
+        height: 5,
+        min_z: -64.0,
+        max_z: 64.0,
+        samples: vec![0; 25], // riverbed at z = -64
+    }];
+    let water = axis_box_brush(
+        [0.0, 0.0, -64.0],
+        [1024.0, 1024.0, 16.0],
+        CONTENTS_WATER,
+        [0; 6],
+    );
+    // 256u-wide bridge span (3+ 64u cells clear between parapets) authored as an `egw_objective`.
+    let entity_string = r#"{
+"classname" "egw_objective"
+"objective_id" "test_bridge"
+"effect" "bridge"
+"origin" "512 512 96"
+"angle" "0"
+"solid_boxes" "-384 -160 -32 384 160 0;-384 160 -32 384 192 48;-384 -192 -32 384 -160 48"
+}"#
+    .to_owned();
+    let manifest = EgwManifest {
+        version: EGW_FORMAT_VERSION,
+        name: "bridge_obj".to_owned(),
+        world_mins: [0.0, 0.0, -64.0],
+        world_maxs: [1024.0, 1024.0, 256.0],
+        navmesh_path: None,
+        grass_mask_path: None,
+        entity_string,
+        territory_links: Vec::new(),
+        interior_lightmaps: Vec::new(),
+        sun: EgwSunLight::default(),
+        probe_volume: None,
+        command_map: None,
+        tiles,
+        instances: Vec::new(),
+        collision_brushes: vec![water],
+        inline_models: Vec::new(),
+        portal_areas: Vec::new(),
+        bsp_prefabs: Vec::new(),
+        territories: Vec::new(),
+        materials: Vec::new(),
+        grass_layers: Vec::new(),
+    };
+    let config = NavBakeConfig {
+        cell_size: 64.0,
+        ..NavBakeConfig::default()
+    };
+    let mesh = bake_navmesh(&manifest, &heightfields, &config).expect("bake bridge objective");
+    let (deck_ref, deck_pt, _) = mesh
+        .find_nearest_poly(Vec3::new(512.0, 512.0, 96.0), 48.0)
+        .expect("bridge objective deck must be baked into navmesh");
+    assert!(
+        (deck_pt.z - 96.0).abs() < 4.0,
+        "expected bridge deck at z=96, got {deck_pt:?}"
+    );
+    let (_, deck_poly) = mesh.get_poly(deck_ref).expect("deck poly");
+    assert!(
+        deck_poly.clearance_radius >= 80.0,
+        "bridge center lane clearance must not be crushed by parapet-edge cells, got {}",
+        deck_poly.clearance_radius
+    );
+    assert_ne!(
+        deck_poly.area_flags & NAV_AREA_ROAD_VEHICLE,
+        0,
+        "vehicle-wide bridge deck must receive NAV_AREA_ROAD_VEHICLE"
+    );
+}

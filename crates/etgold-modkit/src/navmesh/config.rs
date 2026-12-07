@@ -29,7 +29,8 @@ pub const DEFAULT_MAX_CELLS_PER_TILE_AXIS: usize = 64;
 /// smeared whole revetment walls and building sides into walkable polygons).
 pub const DEFAULT_MAX_AUTO_TILE_SIZE: f32 = 4096.0;
 /// Default minimum horizontal obstacle clearance (Quake units) for `NAV_AREA_ROAD_VEHICLE`.
-pub const DEFAULT_VEHICLE_CLEARANCE: f32 = 96.0;
+/// Sized so 3-cell (~200u) bridge lanes on 64u-cell terrain worlds (`18 + 64 = 82u`) still qualify.
+pub const DEFAULT_VEHICLE_CLEARANCE: f32 = 80.0;
 /// Default minimum surface normal Z for `NAV_AREA_ROAD_VEHICLE`.
 pub const DEFAULT_VEHICLE_MIN_NORMAL: f32 = 0.85;
 /// Default maximum safe ledge drop height emitted as a one-way `NAV_AREA_DROP` off-mesh link.

@@ -10,6 +10,7 @@ mod vfs_load;
 
 use std::collections::HashMap;
 
+use etgold_bsp::{EgwNavMesh, NavPolyRef};
 use etgold_cvar::{CvarFlags, CvarRegistry};
 use etgold_net::PlayerVehicleSeat;
 use etgold_vfs::Vfs;
@@ -67,6 +68,13 @@ const FOOT_DIRECT_PATH_DIST: f32 = 192.0;
 /// Bots only board a vehicle when their travel goal is at least this far away (Quake units).
 const BOARD_MIN_GOAL_DIST: f32 = 2_500.0;
 
+/// Maximum hull-surface distance (Quake units) a foot bot will walk off its path to claim an
+/// unmanned vehicle (human-crewed vehicles allow a wider search radius).
+pub(super) const UNMANNED_VEHICLE_BOARD_DIST: f32 = 520.0;
+
+/// Maximum hull-surface distance (Quake units) a foot bot will walk to crew a human vehicle.
+pub(super) const HUMAN_VEHICLE_BOARD_DIST: f32 = 750.0;
+
 /// Minimum spacing (ms) between wall-detour probes for one stuck bot.
 const WALL_DETOUR_INTERVAL_MS: i32 = 1_000;
 /// Cadence (ms) for proactive wall lookahead probes before a bot hits a thin wall.
@@ -105,6 +113,9 @@ struct BotBrainState {
     objective_assignment: Option<EgwObjectiveAssignment>,
     classic_decision: Option<ClassicActionDecision>,
     reserved_goal_id: Option<u64>,
+    /// Blackboard goal ID of the vehicle seat this foot bot currently reserved (`veh_seat:*`),
+    /// preventing dozens of bots from abandoning objectives to mob the exact same open seat.
+    reserved_vehicle_seat_goal: Option<(BotTeam, u64)>,
     pending_human_assist: Option<(Vec3, i32)>,
     last_spawn_cmd: Option<String>,
     last_health: i32,
@@ -147,6 +158,7 @@ impl Default for BotBrainState {
             objective_assignment: None,
             classic_decision: None,
             reserved_goal_id: None,
+            reserved_vehicle_seat_goal: None,
             pending_human_assist: None,
             last_spawn_cmd: None,
             last_health: 100,
@@ -160,6 +172,15 @@ impl Default for BotBrainState {
             last_proactive_wall_ms: i32::MIN / 2,
         }
     }
+}
+
+/// Cached navmesh polygon sets belonging to each live dynamic bridge objective so steady-state
+/// per-tick gating never re-scans the full navmesh.
+#[derive(Debug, Clone)]
+struct CachedBridgePolys {
+    nav_ptr: usize,
+    tile_count: usize,
+    bridge_polys: Vec<Vec<NavPolyRef>>,
 }
 
 /// Unified server-side Bot AI runtime coordinating all bot subsystems inside
@@ -193,6 +214,7 @@ pub struct BotRuntime {
     pending_human_requests: Vec<(BotTeam, HumanSquadRequest)>,
     spatial_scratch: Vec<SpatialEntry>,
     offmesh_index: Option<CachedOffMeshIndex>,
+    bridge_gate_cache: Option<CachedBridgePolys>,
     pub last_quota_check_ms: i32,
     pub quota_dirty: bool,
 }
@@ -230,6 +252,7 @@ impl BotRuntime {
             pending_human_requests: Vec::new(),
             spatial_scratch: Vec::with_capacity(64),
             offmesh_index: None,
+            bridge_gate_cache: None,
             last_quota_check_ms: i32::MIN / 2,
             quota_dirty: true,
         }
@@ -300,6 +323,7 @@ impl BotRuntime {
         self.pending_human_requests.clear();
         self.mg42.clear();
         self.offmesh_index = None;
+        self.bridge_gate_cache = None;
         self.vehicle_dismount_until_ms.clear();
         for brain in self.brains.values_mut() {
             *brain = BotBrainState::default();
@@ -341,6 +365,7 @@ impl BotRuntime {
         self.pending_human_requests.clear();
         self.mg42.clear();
         self.offmesh_index = None;
+        self.bridge_gate_cache = None;
         self.vehicle_dismount_until_ms.clear();
         self.brains.clear();
         self.egw_objective_map = None;
@@ -359,6 +384,7 @@ impl BotRuntime {
         self.pending_human_requests.clear();
         self.mg42.clear();
         self.offmesh_index = None;
+        self.bridge_gate_cache = None;
         self.vehicle_dismount_until_ms.clear();
         for brain in self.brains.values_mut() {
             *brain = BotBrainState::default();
@@ -383,10 +409,164 @@ impl BotRuntime {
         self.mg42.forget_bot(slot_idx);
     }
 
+    /// Release any vehicle-seat reservation currently held by `slot` on [`Self::blackboard`].
+    pub(super) fn release_vehicle_seat_reservation(&mut self, slot: usize) {
+        if let Some((team, gid)) = self
+            .brains
+            .get_mut(&slot)
+            .and_then(|b| b.reserved_vehicle_seat_goal.take())
+        {
+            self.blackboard.release(team, slot, gid);
+        }
+    }
+
+    /// Returns the bot's primary tactical travel goal (territory, EGW objective, or classic goal).
+    pub(super) fn bot_travel_goal(&self, slot: usize) -> Option<Vec3> {
+        self.brains.get(&slot).and_then(|b| {
+            b.territory_assignment
+                .as_ref()
+                .map(|a| vfs_load::directive_target_pos(&a.directive))
+                .or_else(|| {
+                    b.objective_assignment
+                        .as_ref()
+                        .map(|a| a.directive.target_pos())
+                })
+                .or_else(|| b.classic_decision.map(|d| d.target_pos))
+        })
+    }
+
+    /// Returns `true` when `decision` is a convenient vehicle boarding opportunity for `slot`
+    /// heading toward `travel_goal` — preventing bots from wandering off-road across the map
+    /// toward distant unmanned vehicles or hopping into bot-driven rides heading the wrong way.
+    pub(super) fn is_convenient_vehicle_board(
+        &self,
+        origin: Vec3,
+        travel_goal: Option<Vec3>,
+        decision: &super::vehicles::VehicleBoardDecision,
+        vehicles: &[super::vehicles::BotVehicleSnapshot],
+    ) -> bool {
+        let Some(veh) = vehicles
+            .iter()
+            .find(|v| v.entity_num == decision.vehicle_entity)
+        else {
+            return false;
+        };
+        let surf_dist = origin.distance(decision.approach_pos);
+        if veh.has_human_crew() {
+            return surf_dist <= HUMAN_VEHICLE_BOARD_DIST;
+        }
+        match decision.role {
+            etgold_physics::SeatRole::Driver | etgold_physics::SeatRole::DriverGunner => {
+                surf_dist <= UNMANNED_VEHICLE_BOARD_DIST
+            }
+            etgold_physics::SeatRole::Gunner => surf_dist <= UNMANNED_VEHICLE_BOARD_DIST,
+            etgold_physics::SeatRole::Passenger => {
+                // Only hop into a bot-driven passenger seat when it is close AND the bot driver's
+                // destination lies roughly in the same direction as our own objective.
+                let Some(bot_goal) = travel_goal else {
+                    return false;
+                };
+                let Some(driver) = veh.seats.first().and_then(|s| *s) else {
+                    return false;
+                };
+                if driver.is_human {
+                    return surf_dist <= HUMAN_VEHICLE_BOARD_DIST;
+                }
+                let Ok(driver_slot) = usize::try_from(driver.client_num) else {
+                    return false;
+                };
+                let Some(driver_goal) = self.bot_travel_goal(driver_slot) else {
+                    return false;
+                };
+                let veh_pos = veh.move_state.origin;
+                let driver_dir = (driver_goal - veh_pos).truncate().normalize_or_zero();
+                let bot_dir = (bot_goal - origin).truncate().normalize_or_zero();
+                driver_dir != glam::Vec2::ZERO
+                    && bot_dir != glam::Vec2::ZERO
+                    && driver_dir.dot(bot_dir) >= 0.35
+            }
+        }
+    }
+
     /// Record a sensory event (gunfire, explosion, footstep, incoming damage) for perception.
     pub fn record_sensory_event(&mut self, event: SensoryEvent) {
         if self.sensory_events.len() < MAX_SENSORY_EVENTS {
             self.sensory_events.push(event);
+        }
+    }
+
+    /// Synchronize [`BotManager::dynamic_nav`] bridge gates with live `effect "bridge"` objectives
+    /// (e.g. `millford_bridge`, `assault_footbridge_*`). Polygons overlapping each bridge span are
+    /// cached once per loaded navmesh, so steady-state updates only toggle changed states.
+    pub fn sync_dynamic_bridges(
+        &mut self,
+        nav: &EgwNavMesh,
+        bridges: &[crate::objectives::BotDynamicBridge],
+    ) {
+        if bridges.is_empty() {
+            return;
+        }
+        let nav_ptr = std::ptr::from_ref(nav) as usize;
+        let tile_count = nav.tiles.len();
+        let stale = self.bridge_gate_cache.as_ref().is_none_or(|c| {
+            c.nav_ptr != nav_ptr
+                || c.tile_count != tile_count
+                || c.bridge_polys.len() != bridges.len()
+        });
+        if stale {
+            let mut bridge_polys = Vec::with_capacity(bridges.len());
+            for bridge in bridges {
+                let mut polys = Vec::new();
+                if let Some((bmins, bmaxs)) = bridge.world_aabb() {
+                    let pad = Vec3::new(16.0, 16.0, 32.0);
+                    let qmins = bmins - pad;
+                    let qmaxs = bmaxs + pad;
+                    for (tile_idx, tile) in nav.tiles.iter().enumerate() {
+                        if tile.polys.is_empty()
+                            || tile.maxs.x < qmins.x
+                            || tile.mins.x > qmaxs.x
+                            || tile.maxs.y < qmins.y
+                            || tile.mins.y > qmaxs.y
+                            || tile.maxs.z < qmins.z
+                            || tile.mins.z > qmaxs.z
+                        {
+                            continue;
+                        }
+                        let Ok(tile_u16) = u16::try_from(tile_idx) else {
+                            break;
+                        };
+                        for (poly_idx, poly) in tile.polys.iter().enumerate() {
+                            if poly.maxs.x < qmins.x
+                                || poly.mins.x > qmaxs.x
+                                || poly.maxs.y < qmins.y
+                                || poly.mins.y > qmaxs.y
+                            {
+                                continue;
+                            }
+                            if bridge.overlaps_deck_poly(poly.mins, poly.maxs, poly.center)
+                                && let Ok(poly_u16) = u16::try_from(poly_idx)
+                            {
+                                polys.push(NavPolyRef::new(tile_u16, poly_u16));
+                            }
+                        }
+                    }
+                }
+                bridge_polys.push(polys);
+            }
+            self.bridge_gate_cache = Some(CachedBridgePolys {
+                nav_ptr,
+                tile_count,
+                bridge_polys,
+            });
+        }
+        if let Some(cache) = self.bridge_gate_cache.as_ref() {
+            for (polys, bridge) in cache.bridge_polys.iter().zip(bridges) {
+                for &poly_ref in polys {
+                    self.manager
+                        .dynamic_nav
+                        .set_bridge_built(poly_ref, bridge.built);
+                }
+            }
         }
     }
 
