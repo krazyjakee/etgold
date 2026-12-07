@@ -158,10 +158,12 @@ pub(super) fn render_server_info_modal(
                     .color(egui_colors::TEXT_MUTED),
                 );
                 ui.add_space(8.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if et_button(ui, &tr("CLOSE"), egui::vec2(96.0, 24.0)).clicked() {
-                        close = true;
-                    }
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if et_button(ui, &tr("CLOSE"), egui::vec2(96.0, 24.0)).clicked() {
+                            close = true;
+                        }
+                    });
                 });
             }
         });
@@ -248,10 +250,12 @@ pub(super) fn render_download_modal(
             }
 
             ui.add_space(10.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if et_button(ui, &tr("CANCEL DOWNLOAD"), egui::vec2(148.0, 24.0)).clicked() {
-                    cancel = true;
-                }
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if et_button(ui, &tr("CANCEL DOWNLOAD"), egui::vec2(148.0, 24.0)).clicked() {
+                        cancel = true;
+                    }
+                });
             });
         });
     if cancel {
