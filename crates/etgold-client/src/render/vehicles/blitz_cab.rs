@@ -4,7 +4,7 @@
 //! authored `blitz_cab_interior.glb` (painted-steel liner with the glass cut out, dashboard and
 //! gauges, raked steering column and wheel, pedals, gear/handbrake levers, door furniture and a
 //! buttoned leather bench seat; source + Blender build script in
-//! `crates/etgold-client/assets/vehicles/blitz_cab_interior/`). Stock W:ET textures are
+//! `tools/blitz_cab_interior/`). Stock W:ET textures are
 //! referenced by VFS path through the Q3 material pipeline; only original textures are embedded.
 //! Wrecks get an inward liner of the crushed shell instead.
 

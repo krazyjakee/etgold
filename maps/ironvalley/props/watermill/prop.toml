@@ -11,10 +11,6 @@ dimensions_et = [628.0, 480.0, 498.0]
 forward_axis = "-Y"
 description = "Enterable two-storey Central European watermill: rubble-stone meal floor with ashlar quoins, cream-plaster Fachwerk stone floor, steep red clay-tile roof, an overshot water wheel (R 136u) on the local +X river side turning in a stone mill race fed by a timber flume on trestles, interior stair, upper partition, pit-wheel casing, upright shaft, grain bins and two millstone tuns with hoppers as cover. Place with local +X toward the river."
 
-[reference]
-backend = "concept_art"
-file = "../../concept_art/09_ingame_wet_millford_crossing.jpg"
-
 [[material]]
 slot = "stone"
 source = "vfs"

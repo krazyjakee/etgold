@@ -20,6 +20,7 @@ normal = "textures/straw_n.png"
 orm = "textures/straw_orm.png"
 roughness = 0.92
 metallic = 0.0
+license = "Original / ETGold"
 
 [[material]]
 slot = "center_pole"

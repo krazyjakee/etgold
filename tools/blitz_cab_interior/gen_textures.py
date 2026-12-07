@@ -9,7 +9,7 @@ One tile carries a 2x2 diamond button grid, so `build.py` maps it at 24 u/tile f
 (~37 cm) button pitch. Pure numpy + Pillow, fixed seed, no external inputs.
 
 Usage:
-    python3 crates/etgold-client/assets/vehicles/blitz_cab_interior/gen_textures.py
+    python3 tools/blitz_cab_interior/gen_textures.py
 """
 
 from __future__ import annotations

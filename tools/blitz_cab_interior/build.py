@@ -21,13 +21,13 @@ The driver (left-hand drive) sits at y = +18; eye (52, 18, 88.5) per
 is the hub and whose local +Z is the steering column axis (rotate about local Z to animate).
 
 Usage:
-    python3 crates/etgold-client/assets/vehicles/blitz_cab_interior/gen_textures.py
+    python3 tools/blitz_cab_interior/gen_textures.py
     python3 .agents/skills/etgold-prop-pipeline/scripts/et_textures.py extract \
       textures/metals_sd/wall_b textures/metals_sd/duct_a2 textures/metal_misc/diamond_m03 \
       textures/props/controlpanel_c02 --hd auto \
       --out-dir /tmp/etgold-prop-cache/blitz_cab_interior \
       --manifest /tmp/etgold-prop-cache/blitz_cab_interior/textures.json
-    blender --background --python crates/etgold-client/assets/vehicles/blitz_cab_interior/build.py -- \
+    blender --background --python tools/blitz_cab_interior/build.py -- \
       --preview-manifest /tmp/etgold-prop-cache/blitz_cab_interior/textures.json \
       [--shell-obj /tmp/blitzcab/blitzbody.md3.obj --shell-texture /tmp/.../blitz_sd.png]
 
@@ -59,6 +59,15 @@ import blender_prop_lib as prop_lib  # noqa: E402
 import blender_mesh_kit as kit  # noqa: E402
 
 TEX_DIR = PROP_DIR / "textures"
+OUT_GLB = (
+    REPO_ROOT
+    / "crates"
+    / "etgold-client"
+    / "assets"
+    / "vehicles"
+    / "blitz_cab_interior"
+    / "blitz_cab_interior.glb"
+)
 
 # Cab centreline (the stock body is modelled 1.31 u off-axis).
 CY = 1.31
@@ -870,8 +879,9 @@ def main() -> None:
 
     if args.skip_export:
         return
-    prop_lib.export_glb(PROP_DIR / "blitz_cab_interior.glb", include_collision=False)
-    print("[blitz_cab_interior] exported", PROP_DIR / "blitz_cab_interior.glb")
+    OUT_GLB.parent.mkdir(parents=True, exist_ok=True)
+    prop_lib.export_glb(OUT_GLB, include_collision=False)
+    print("[blitz_cab_interior] exported", OUT_GLB)
 
 
 if __name__ == "__main__":
