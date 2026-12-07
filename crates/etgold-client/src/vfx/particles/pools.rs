@@ -10,6 +10,7 @@ use bevy_hanabi::{
 
 use super::*;
 use crate::vfx::VfxResetWatch;
+use crate::vfx::effects::WATERLINE_Y_PROP;
 use crate::vfx::particle_lighting::{LitParticleEmitter, LitParticleKind, PARTICLE_LIGHT_PROP};
 use crate::vfx::smoke::MAX_ACTIVE_SMOKE_PLUMES;
 use crate::vfx::soft_particles::SoftDepthParticle;
@@ -115,14 +116,23 @@ impl BurstArchetype {
             | Self::GibBurntBits => Some(&sprites.blood_splat),
             Self::ImpactDust | Self::ImpactSnow | Self::WaterMist => Some(&sprites.smoke_puff),
             Self::ImpactDirt | Self::BlastDirt => Some(&sprites.ground_splash),
-            Self::ImpactWood
-            | Self::ImpactGlass
-            | Self::Bubbles
-            | Self::WaterSpray
-            | Self::WaterColumn
-            | Self::WaterBulletPlume
-            | Self::WaterBlastPlume => None,
+            Self::WaterSpray => Some(&sprites.water_droplet),
+            Self::WaterColumn | Self::WaterBulletPlume | Self::WaterBlastPlume => {
+                Some(&sprites.water_sheet)
+            }
+            Self::ImpactWood | Self::ImpactGlass | Self::Bubbles => None,
         }
+    }
+
+    /// Whether falling particles from this archetype clip cleanly upon re-entering the waterline.
+    const fn clips_at_waterline(self) -> bool {
+        matches!(
+            self,
+            Self::WaterSpray
+                | Self::WaterColumn
+                | Self::WaterBulletPlume
+                | Self::WaterBlastPlume
+        )
     }
 
     /// Maximum particle lifetime (with a small margin) before the pooled burst emitter becomes
@@ -382,6 +392,7 @@ pub(super) type PooledBurstQuery<'w, 's> = Query<
         &'static mut PooledBurstEffect,
         &'static mut Visibility,
         Option<&'static mut LocalMuzzleFollow>,
+        Option<&'static mut EffectProperties>,
     ),
     (Without<TracerBeam>, Without<PooledShellCasing>),
 >;
@@ -488,7 +499,7 @@ impl BurstEmitter<'_, '_, '_> {
             // fresh entity instead: swapping `ParticleEffect::handle` in place while the deferred
             // `EffectMaterial` insert / remove lands a frame apart let Hanabi dispatch the old
             // pipeline with the new material's bind group (wgpu validation error, client quits).
-            if let Ok((pe, mut spawner, mut tf, mut burst, mut vis, existing_follow)) =
+            if let Ok((pe, mut spawner, mut tf, mut burst, mut vis, existing_follow, props)) =
                 self.query.get_mut(entity)
                 && pe.handle == handle
             {
@@ -500,6 +511,12 @@ impl BurstEmitter<'_, '_, '_> {
                 *tf = transform;
                 burst.expires_at_secs = expires_at_secs;
                 vis.set_if_neq(Visibility::Inherited);
+                if archetype.clips_at_waterline()
+                    && let Some(props) = props
+                {
+                    let water_y = transform.translation.y - 1.5;
+                    let _ = EffectProperties::set_if_changed(props, WATERLINE_Y_PROP, water_y.into());
+                }
                 if let Some(follow) = muzzle_follow {
                     if let Some(mut existing) = existing_follow {
                         *existing = follow;
@@ -530,11 +547,19 @@ impl BurstEmitter<'_, '_, '_> {
             ec.insert(SoftDepthParticle);
         }
         if let Some(lit_kind) = archetype.lit_kind() {
-            ec.insert((
-                EffectProperties::default()
-                    .with_properties([(PARTICLE_LIGHT_PROP.to_owned(), Vec4::ONE.into())]),
-                LitParticleEmitter::new(lit_kind),
-            ));
+            let mut props = EffectProperties::default()
+                .with_properties([(PARTICLE_LIGHT_PROP.to_owned(), Vec4::ONE.into())]);
+            if archetype.clips_at_waterline() {
+                props.set(WATERLINE_Y_PROP, (transform.translation.y - 1.5).into());
+            }
+            ec.insert((props, LitParticleEmitter::new(lit_kind)));
+        } else if archetype.clips_at_waterline() {
+            ec.insert(
+                EffectProperties::default().with_properties([(
+                    WATERLINE_Y_PROP.to_owned(),
+                    (transform.translation.y - 1.5).into(),
+                )]),
+            );
         }
         let entity = ec.id();
         match slot {

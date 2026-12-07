@@ -5,6 +5,7 @@
 //! (`bevy::prelude::Vec3`). Callers holding native id Tech 3 / W:ET **Z-up**
 //! coordinates (`glam::Vec3`) convert them with [`et_to_bevy_pos`].
 
+pub mod ambient;
 pub mod arty_flight;
 pub mod decals;
 pub mod effects;
@@ -383,6 +384,7 @@ impl Plugin for EtVfxPlugin {
             .add_plugins(ExtractResourcePlugin::<HanabiTextureBindGeneration>::default());
 
         app.init_resource::<HanabiTextureBindGeneration>()
+            .init_resource::<ambient::AmbientParticlesState>()
             .init_resource::<sorted_smoke::SortedSmokePool>()
             .init_resource::<sorted_smoke::SortedSmokeRenderer>()
             .init_resource::<VfxQuality>()
@@ -411,6 +413,7 @@ impl Plugin for EtVfxPlugin {
                         .after(particles::init_vfx_presets),
                     decals::init_decal_assets,
                     weather::init_weather_assets,
+                    ambient::init_ambient_particle_assets,
                     gore::register_gore_cvars_system,
                     weather::register_weather_cvars_system,
                     modfx::register_mod_fx_cvars_system,
@@ -475,6 +478,10 @@ impl Plugin for EtVfxPlugin {
                         .after(modfx::reload_mod_fx_system)
                         .before(weather::tick_weather_particles),
                     weather::tick_weather_particles,
+                    ambient::tick_ambient_particles_system
+                        .after(weather::update_atmosphere_system)
+                        .after(crate::render::visual_lab::refresh_effective_visual_lab_system)
+                        .after(crate::render::visual_lab::refresh_visual_lab_map_assets_system),
                 ),
             )
             .add_systems(

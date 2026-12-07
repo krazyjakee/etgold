@@ -1,12 +1,15 @@
 //! Declarative [`FxSpec`] effect descriptions and their `bevy_hanabi` asset builder.
 
+use std::borrow::Cow;
+
 use bevy::prelude::*;
 use bevy_hanabi::{
     AccelModifier, AlphaMode as HanabiAlphaMode, Attribute, ColorBlendMask, ColorBlendMode,
-    ColorOverLifetimeModifier, EffectAsset, ExprWriter, Gradient, LinearDragModifier, OrientMode,
-    OrientModifier, SetAttributeModifier, SetPositionCircleModifier, SetPositionSphereModifier,
-    SetVelocityCircleModifier, SetVelocitySphereModifier, ShapeDimension, SimulationSpace,
-    SizeOverLifetimeModifier, SpawnerSettings, WriterExpr,
+    ColorOverLifetimeModifier, EffectAsset, EvalContext, ExprError, ExprHandle, ExprWriter,
+    Gradient, LinearDragModifier, Modifier, ModifierContext, Module, OrientMode, OrientModifier,
+    SetAttributeModifier, SetPositionCircleModifier, SetPositionSphereModifier,
+    SetVelocityCircleModifier, SetVelocitySphereModifier, ShaderWriter, ShapeDimension,
+    SimulationSpace, SizeOverLifetimeModifier, SpawnerSettings, WriterExpr,
 };
 
 use crate::vfx::soft_particles::{AlphaDiscardModifier, SoftDepthParams};
@@ -41,6 +44,54 @@ pub(crate) enum Edge {
     /// Feathered `smokePuff`-like falloff starting at the given inner radius fraction.
     SoftPuff(f32),
 }
+
+/// `bevy_hanabi` update modifier killing descending splash droplets once they fall back below
+/// the water plane (`water_y`), preventing airborne spray from passing straight through the
+/// water surface into underwater or underground space.
+#[derive(Debug, Clone, Copy, PartialEq, Reflect)]
+pub(crate) struct WaterlineClipModifier {
+    /// `f32` property expression holding the Bevy-space Y elevation of the water surface.
+    pub(crate) water_y: ExprHandle,
+}
+
+impl WaterlineClipModifier {
+    #[must_use]
+    pub(crate) fn update_code(water_y_expr: &str) -> String {
+        format!(
+            "    // WaterlineClipModifier (kill descending droplets upon re-entering water)
+    {{
+        let wl_y = {water_y_expr};
+        if (particle.velocity.y < 0.0 && particle.position.y < wl_y) {{
+            is_alive = false;
+        }}
+    }}
+"
+        )
+    }
+}
+
+impl Modifier for WaterlineClipModifier {
+    fn context(&self) -> ModifierContext {
+        ModifierContext::Update
+    }
+
+    fn attributes(&self) -> Cow<'_, [Attribute]> {
+        Cow::Borrowed(&[Attribute::POSITION, Attribute::VELOCITY])
+    }
+
+    fn boxed_clone(&self) -> Box<dyn Modifier> {
+        Box::new(*self)
+    }
+
+    fn apply(&self, module: &mut Module, context: &mut ShaderWriter) -> Result<(), ExprError> {
+        let water_y_expr = context.eval(module, self.water_y)?;
+        context.main_code += &Self::update_code(&water_y_expr);
+        Ok(())
+    }
+}
+
+/// Property name carrying the water-surface Y elevation for [`WaterlineClipModifier`].
+pub(crate) const WATERLINE_Y_PROP: &str = "water_y";
 
 /// Declarative description of one effect asset.
 #[derive(Debug, Clone, Copy)]
@@ -84,6 +135,8 @@ pub(crate) struct FxSpec {
     pub(crate) lit: bool,
     /// Bind a stock W:ET particle sprite texture via [`crate::vfx::sprites::attach_sprite_slot`].
     pub(crate) sprite: Option<VfxSpriteKind>,
+    /// Kill descending droplets when `particle.position.y < water_y` (property [`WATERLINE_Y_PROP`]).
+    pub(crate) waterline_clip: bool,
 }
 
 pub(crate) const DEFAULT_SPEC: FxSpec = FxSpec {
@@ -111,6 +164,7 @@ pub(crate) const DEFAULT_SPEC: FxSpec = FxSpec {
     life_prop: false,
     lit: false,
     sprite: None,
+    waterline_clip: false,
 };
 
 pub(super) fn build(spec: &FxSpec) -> EffectAsset {
@@ -141,6 +195,9 @@ pub(crate) fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) ->
     let life = spec
         .life_prop
         .then(|| writer.add_property("life", 1.0_f32.into()));
+    let water_y = spec
+        .waterline_clip
+        .then(|| writer.add_property(WATERLINE_Y_PROP, (-1.0e6_f32).into()));
 
     let ring = matches!(spec.velocity, Velocity::Ring(..) | Velocity::Crown { .. });
     let init_pos_sphere = (!ring).then(|| SetPositionSphereModifier {
@@ -265,6 +322,9 @@ pub(crate) fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) ->
     let accel =
         (spec.accel != Vec3::ZERO).then(|| AccelModifier::new(writer.lit(spec.accel).expr()));
     let drag = (spec.drag > 0.0).then(|| LinearDragModifier::new(writer.lit(spec.drag).expr()));
+    let waterline_clip = water_y.map(|prop| WaterlineClipModifier {
+        water_y: writer.prop(prop).expr(),
+    });
 
     let spawner = spec.spawner_rate.map_or_else(
         || SpawnerSettings::once(spec.burst.into()),
@@ -342,6 +402,9 @@ pub(crate) fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) ->
         asset = asset.update(m);
     }
     if let Some(m) = flipbook_update {
+        asset = asset.update(m);
+    }
+    if let Some(m) = waterline_clip {
         asset = asset.update(m);
     }
     asset = asset.render(ColorOverLifetimeModifier {

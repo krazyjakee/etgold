@@ -55,6 +55,12 @@ pub struct GraduatedEnhancements {
     pub interior_lights: bool,
     /// `r_expNightLighting`: Night lighting realism & bloom strength in percent (`0..=100`).
     pub night_lighting_pct: u8,
+    /// `r_expWaterSplashes`: Realistic shader-driven ripples, lacy foam & 3D liquid splash crowns.
+    pub water_splashes: bool,
+    /// `r_expAmbientParticles`: Camera-local biome-aware ambient spindrift, dust motes, mist & embers.
+    pub ambient_particles: bool,
+    /// `r_expThermalShimmer`: Depth-aware heat haze above fires/blasts & sunlit desert horizons.
+    pub thermal_shimmer: bool,
 }
 
 impl Default for GraduatedEnhancements {
@@ -91,6 +97,9 @@ impl GraduatedEnhancements {
             aerial_perspective_pct: 28,
             interior_lights: true,
             night_lighting_pct: 100,
+            water_splashes: true,
+            ambient_particles: true,
+            thermal_shimmer: true,
         }
     }
 
@@ -120,6 +129,9 @@ impl GraduatedEnhancements {
             aerial_perspective_pct: 0,
             interior_lights: false,
             night_lighting_pct: 0,
+            water_splashes: false,
+            ambient_particles: false,
+            thermal_shimmer: false,
         }
     }
 
@@ -175,6 +187,9 @@ impl GraduatedEnhancements {
             ("r_expContactShadows", &mut self.contact_shadows),
             ("r_expMaterialRealism", &mut self.material_realism),
             ("r_expInteriorLights", &mut self.interior_lights),
+            ("r_expWaterSplashes", &mut self.water_splashes),
+            ("r_expAmbientParticles", &mut self.ambient_particles),
+            ("r_expThermalShimmer", &mut self.thermal_shimmer),
         ] {
             read_bool(reg, name, dst);
         }
@@ -243,6 +258,9 @@ impl GraduatedEnhancements {
             "r_expNightLighting",
             &hundredths(f32::from(self.night_lighting_pct)),
         );
+        let _ = reg.set_bool("r_expWaterSplashes", self.water_splashes);
+        let _ = reg.set_bool("r_expAmbientParticles", self.ambient_particles);
+        let _ = reg.set_bool("r_expThermalShimmer", self.thermal_shimmer);
     }
 }
 

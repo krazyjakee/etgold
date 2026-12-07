@@ -15,7 +15,9 @@ use crate::vfx::sprites::VfxSpriteKind;
 mod spec;
 
 use spec::build;
-pub(crate) use spec::{DEFAULT_SPEC, Edge, FxSpec, Size, Velocity, build_with_depth};
+pub(crate) use spec::{
+    DEFAULT_SPEC, Edge, FxSpec, Size, Velocity, WATERLINE_Y_PROP, build_with_depth,
+};
 
 /// Stone / concrete / plaster bullet dust puff (`CG_ParticleImpactSmokePuff`).
 const IMPACT_DUST: FxSpec = FxSpec {
@@ -298,22 +300,24 @@ const WATER_SPRAY: FxSpec = FxSpec {
     name: "et_water_spray",
     capacity: 256,
     colors: &[
-        (0.0, [0.88, 0.93, 0.98, 0.0]),
-        (0.08, [0.88, 0.93, 0.98, 0.8]),
-        (0.7, [0.82, 0.89, 0.96, 0.6]),
-        (1.0, [0.80, 0.87, 0.95, 0.0]),
+        (0.0, [0.90, 0.95, 0.99, 0.0]),
+        (0.08, [0.90, 0.95, 0.99, 0.85]),
+        (0.68, [0.84, 0.91, 0.97, 0.62]),
+        (1.0, [0.80, 0.88, 0.95, 0.0]),
     ],
-    size: Size::Gradient(&[(0.0, [3.6, 0.9, 1.0]), (1.0, [2.2, 0.6, 1.0])]),
+    size: Size::Gradient(&[(0.0, [5.2, 1.5, 1.0]), (1.0, [3.4, 0.95, 1.0])]),
     pos_radius: 9.0,
     velocity: Velocity::Crown {
-        out: (25.0, 110.0),
-        up: (90.0, 250.0),
+        out: (28.0, 120.0),
+        up: (95.0, 265.0),
     },
-    lifetime: (0.4, 0.8),
+    lifetime: (0.42, 0.85),
     accel: Vec3::new(0.0, -800.0, 0.0),
     drag: 0.3,
     along_velocity: true,
     lit: true,
+    sprite: Some(VfxSpriteKind::WaterDroplet),
+    waterline_clip: true,
     ..DEFAULT_SPEC
 };
 
@@ -322,19 +326,21 @@ const WATER_COLUMN: FxSpec = FxSpec {
     name: "et_water_column",
     capacity: 96,
     colors: &[
-        (0.0, [0.90, 0.94, 0.98, 0.0]),
-        (0.1, [0.90, 0.94, 0.98, 0.85]),
-        (0.75, [0.84, 0.90, 0.96, 0.6]),
+        (0.0, [0.92, 0.96, 1.0, 0.0]),
+        (0.1, [0.92, 0.96, 1.0, 0.88]),
+        (0.72, [0.85, 0.91, 0.97, 0.62]),
         (1.0, [0.80, 0.87, 0.95, 0.0]),
     ],
-    size: Size::Gradient(&[(0.0, [4.4, 1.7, 1.0]), (1.0, [2.6, 1.0, 1.0])]),
-    pos_radius: 4.0,
-    velocity: Velocity::Box(Vec3::new(-24.0, 190.0, -24.0), Vec3::new(24.0, 420.0, 24.0)),
+    size: Size::Gradient(&[(0.0, [8.0, 4.4, 1.0]), (1.0, [11.5, 5.8, 1.0])]),
+    pos_radius: 4.5,
+    velocity: Velocity::Box(Vec3::new(-26.0, 195.0, -26.0), Vec3::new(26.0, 430.0, 26.0)),
     lifetime: (0.5, 0.95),
     accel: Vec3::new(0.0, -800.0, 0.0),
-    drag: 0.2,
+    drag: 0.22,
     along_velocity: true,
     lit: true,
+    sprite: Some(VfxSpriteKind::WaterSheet),
+    waterline_clip: true,
     ..DEFAULT_SPEC
 };
 
@@ -366,11 +372,11 @@ const WATER_DRIPS: FxSpec = FxSpec {
     spawner_rate: Some(30.0),
     colors: &[
         (0.0, [0.88, 0.93, 0.98, 0.0]),
-        (0.15, [0.88, 0.93, 0.98, 0.7]),
+        (0.15, [0.88, 0.93, 0.98, 0.72]),
         (0.8, [0.82, 0.89, 0.96, 0.55]),
         (1.0, [0.80, 0.87, 0.95, 0.0]),
     ],
-    size: Size::Gradient(&[(0.0, [2.2, 0.6, 1.0]), (1.0, [3.4, 0.5, 1.0])]),
+    size: Size::Gradient(&[(0.0, [3.2, 0.95, 1.0]), (1.0, [4.4, 0.85, 1.0])]),
     pos_radius: 9.0,
     velocity: Velocity::Box(Vec3::new(-16.0, -40.0, -16.0), Vec3::new(16.0, 25.0, 16.0)),
     lifetime: (0.3, 0.6),
@@ -378,6 +384,7 @@ const WATER_DRIPS: FxSpec = FxSpec {
     along_velocity: true,
     drift: true,
     lit: true,
+    sprite: Some(VfxSpriteKind::WaterDroplet),
     ..DEFAULT_SPEC
 };
 
@@ -387,18 +394,20 @@ const WATER_BULLET_PLUME: FxSpec = FxSpec {
     capacity: 96,
     colors: &[
         (0.0, [0.92, 0.96, 1.0, 0.0]),
-        (0.07, [0.92, 0.96, 1.0, 0.88]),
-        (0.7, [0.84, 0.91, 0.97, 0.62]),
+        (0.07, [0.92, 0.96, 1.0, 0.9]),
+        (0.68, [0.84, 0.91, 0.97, 0.64]),
         (1.0, [0.80, 0.88, 0.96, 0.0]),
     ],
-    size: Size::Gradient(&[(0.0, [3.2, 0.85, 1.0]), (1.0, [1.8, 0.5, 1.0])]),
-    pos_radius: 1.5,
-    velocity: Velocity::Box(Vec3::new(-28.0, 175.0, -28.0), Vec3::new(28.0, 395.0, 28.0)),
-    lifetime: (0.38, 0.72),
+    size: Size::Gradient(&[(0.0, [6.4, 2.8, 1.0]), (1.0, [8.2, 3.6, 1.0])]),
+    pos_radius: 1.8,
+    velocity: Velocity::Box(Vec3::new(-28.0, 180.0, -28.0), Vec3::new(28.0, 405.0, 28.0)),
+    lifetime: (0.38, 0.74),
     accel: Vec3::new(0.0, -800.0, 0.0),
     drag: 0.35,
     along_velocity: true,
     lit: true,
+    sprite: Some(VfxSpriteKind::WaterSheet),
+    waterline_clip: true,
     ..DEFAULT_SPEC
 };
 
@@ -408,22 +417,24 @@ const WATER_BLAST_PLUME: FxSpec = FxSpec {
     capacity: 192,
     colors: &[
         (0.0, [0.93, 0.96, 1.0, 0.0]),
-        (0.08, [0.93, 0.96, 1.0, 0.9]),
-        (0.72, [0.84, 0.91, 0.97, 0.68]),
+        (0.08, [0.93, 0.96, 1.0, 0.92]),
+        (0.7, [0.84, 0.91, 0.97, 0.70]),
         (1.0, [0.78, 0.87, 0.95, 0.0]),
     ],
     size: Size::Gradient(&[
-        (0.0, [6.8, 2.6, 1.0]),
-        (0.5, [5.6, 2.2, 1.0]),
-        (1.0, [3.4, 1.3, 1.0]),
+        (0.0, [13.0, 7.0, 1.0]),
+        (0.5, [17.5, 9.2, 1.0]),
+        (1.0, [21.0, 10.8, 1.0]),
     ]),
-    pos_radius: 14.0,
-    velocity: Velocity::Box(Vec3::new(-68.0, 260.0, -68.0), Vec3::new(68.0, 620.0, 68.0)),
-    lifetime: (0.65, 1.35),
+    pos_radius: 15.0,
+    velocity: Velocity::Box(Vec3::new(-72.0, 270.0, -72.0), Vec3::new(72.0, 640.0, 72.0)),
+    lifetime: (0.65, 1.40),
     accel: Vec3::new(0.0, -780.0, 0.0),
     drag: 0.25,
     along_velocity: true,
     lit: true,
+    sprite: Some(VfxSpriteKind::WaterSheet),
+    waterline_clip: true,
     ..DEFAULT_SPEC
 };
 

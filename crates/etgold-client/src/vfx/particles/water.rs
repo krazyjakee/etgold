@@ -503,6 +503,9 @@ pub(super) fn spawn_water_drips(
     let mut ec = commands.spawn((
         ParticleEffect::new(presets.fx.water_drips.clone()),
         EffectSpawner::new(&spawner),
+        EffectMaterial {
+            images: vec![presets.sprites.water_droplet.clone()],
+        },
         props,
         Transform::from_translation(drips.at).with_scale(Vec3::new(1.0, DRIP_VOLUME_STRETCH, 1.0)),
         EphemeralVfx {

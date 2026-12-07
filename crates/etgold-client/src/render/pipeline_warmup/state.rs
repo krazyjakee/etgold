@@ -58,6 +58,8 @@ pub(super) enum StartupWarmupItem {
     Sky,
     /// `LightBeamMaterial` proxy (`ET Gold` preset).
     LightBeam,
+    /// `WaterSplashMaterial` proxy (`ET Gold` preset).
+    WaterSplash,
     /// Merged depth-only sun shadow-caster proxy.
     ShadowCaster,
     /// One dormant `bevy_hanabi` combat particle effect.

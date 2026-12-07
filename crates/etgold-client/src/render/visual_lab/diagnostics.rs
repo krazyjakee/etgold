@@ -318,6 +318,14 @@ fn update_diagnostics_frame_timing(
     }
 }
 
+/// Optional live effect telemetry resources read by [`update_visual_lab_diagnostics_system`].
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct DiagnosticsEffectStates<'w> {
+    night: Option<Res<'w, crate::render::night::NightLighting>>,
+    ambient: Option<Res<'w, crate::vfx::ambient::AmbientParticlesState>>,
+    thermal: Option<Res<'w, super::thermal_shimmer::ThermalShimmerState>>,
+}
+
 /// Updates smoothed FPS / frame-time, the measured Visual Lab frame-time delta, and live
 /// per-feature bypass notes for the Visual Lab Options screen.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -334,7 +342,7 @@ pub fn update_visual_lab_diagnostics_system(
     ui_overlays: Option<Res<crate::ui::UiOverlays>>,
     point_lights: Query<(&MapPointLight, &PointLight)>,
     foliage: Query<(), With<VisualLabFoliageSway>>,
-    night: Option<Res<crate::render::night::NightLighting>>,
+    fx_states: DiagnosticsEffectStates<'_>,
     mut diag: ResMut<VisualLabDiagnostics>,
     mut tracker: Local<DiagnosticsTracker>,
 ) {
@@ -361,7 +369,7 @@ pub fn update_visual_lab_diagnostics_system(
         || portal_state.is_changed()
         || fog_state.as_ref().is_some_and(|f| f.is_changed())
         || cached_eff.as_ref().is_some_and(|c| c.is_changed())
-        || night.as_ref().is_some_and(|n| n.is_changed());
+        || fx_states.night.as_ref().is_some_and(|n| n.is_changed());
 
     if !eff.active && !state_changed {
         // Visual Lab is off and no diagnostic inputs changed: avoid mutating
@@ -450,7 +458,20 @@ pub fn update_visual_lab_diagnostics_system(
         rt_supported: runtime.rt_supported,
         vrr_status: runtime.vrr_status,
         loaded_with: tracker.loaded_with,
-        night_amount: night.as_ref().map_or(0.0, |n| n.effective_amount()),
+        night_amount: fx_states.night.as_ref().map_or(0.0, |n| n.effective_amount()),
+        ambient_biome: fx_states
+            .ambient
+            .as_deref()
+            .map_or(crate::vfx::ambient::AmbientBiome::None, |a| a.active_biome),
+        ambient_embers: fx_states
+            .ambient
+            .as_deref()
+            .map_or(0, |a| a.active_ember_sources),
+        thermal_plumes: fx_states.thermal.as_deref().map_or(0, |t| t.active_plumes),
+        thermal_desert_horizon: fx_states
+            .thermal
+            .as_deref()
+            .is_some_and(|t| t.desert_horizon_active),
     };
     let key = (inputs, config.last_changed());
     if tracker.last_inputs != Some(key) {

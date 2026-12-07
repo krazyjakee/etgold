@@ -57,6 +57,9 @@ fn graduated_et_gold_defaults_enable_core_winners_and_classic_bypasses_all() {
     assert!(eff_gold.aerial_perspective > 0.0);
     assert!(eff_gold.interior_lights);
     assert!(eff_gold.foliage);
+    assert!(eff_gold.water_splashes);
+    assert!(eff_gold.ambient_particles);
+    assert!(eff_gold.thermal_shimmer);
     // Deprecated features default Off and require r_expEnabled = 1.
     assert!(!eff_gold.multi_scale_normals);
     assert!(!eff_gold.pom);
@@ -140,9 +143,12 @@ fn graduated_et_gold_defaults_enable_core_winners_and_classic_bypasses_all() {
         tonemap: VisualLabTonemap::AgX,
         contrast: 1.05,
         saturation: 1.15,
+        water_splashes: true,
+        ambient_particles: true,
+        thermal_shimmer: true,
         ..Default::default()
     };
-    assert_eq!(all_on.enabled_feature_count(), 45);
+    assert_eq!(all_on.enabled_feature_count(), 48);
     assert!(all_on.effective(VisualPreset::EtGold, Some("oasis")).active);
     assert_eq!(
         all_on.effective(VisualPreset::Classic, Some("oasis")),
@@ -169,6 +175,9 @@ fn graduated_et_gold_defaults_enable_core_winners_and_classic_bypasses_all() {
             && eff_no_exp.foliage
             && eff_no_exp.hybrid_sun > 0.0
             && eff_no_exp.interior_lights
+            && eff_no_exp.water_splashes
+            && eff_no_exp.ambient_particles
+            && eff_no_exp.thermal_shimmer
     );
     assert!(
         !eff_no_exp.contact_shadows
@@ -651,6 +660,9 @@ fn all_on_config() -> VisualLabConfig {
         saturation: 1.15,
         night_lighting: 1.0,
         lamp_shadows: true,
+        water_splashes: true,
+        ambient_particles: true,
+        thermal_shimmer: true,
         ..Default::default()
     }
 }

@@ -420,6 +420,30 @@ pub(super) fn render_visual_lab_tab(
                     let _ = cvars.set_bool("r_expFoliage", cfg.foliage);
                 }
                 ui.end_row();
+
+                ui.label("Ambient Biome Particles (r_expAmbientParticles)");
+                if ui
+                    .checkbox(
+                        &mut cfg.ambient_particles,
+                        "Snow spindrift, sunlit dust motes, low mist wisps & fire embers",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expAmbientParticles", cfg.ambient_particles);
+                }
+                ui.end_row();
+
+                ui.label("Thermal Shimmer (r_expThermalShimmer)");
+                if ui
+                    .checkbox(
+                        &mut cfg.thermal_shimmer,
+                        "Depth-aware heat haze above fires/blasts & sunlit desert horizons",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expThermalShimmer", cfg.thermal_shimmer);
+                }
+                ui.end_row();
             });
     });
 
@@ -430,6 +454,17 @@ pub(super) fn render_visual_lab_tab(
             .num_columns(2)
             .spacing([20.0, 6.0])
             .show(ui, |ui| {
+                ui.label("Realistic Water Splashes (r_expWaterSplashes)");
+                if ui
+                    .checkbox(
+                        &mut cfg.water_splashes,
+                        "Specular ripples, lacy churning foam & 3D liquid splash crowns",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expWaterSplashes", cfg.water_splashes);
+                }
+                ui.end_row();
                 ui.label("Depth-Aware Water (r_expWaterDepth)");
                 if ui
                     .checkbox(

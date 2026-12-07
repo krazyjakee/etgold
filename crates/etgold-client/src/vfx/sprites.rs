@@ -78,11 +78,15 @@ pub enum VfxSpriteKind {
     BlastFlash,
     /// Procedural feathered air-condensation / pressure shockwave ring (additive).
     ShockwaveRing,
+    /// Procedural tapered water droplet / beaded spray streak (`AlongVelocity`).
+    WaterDroplet,
+    /// Procedural frothy breaking-water sheet & droplet cluster for plumes and columns.
+    WaterSheet,
 }
 
 impl VfxSpriteKind {
-    /// All ten distinct sprite categories.
-    pub const ALL: [Self; 10] = [
+    /// All twelve distinct sprite categories.
+    pub const ALL: [Self; 12] = [
         Self::BloodCloud,
         Self::BloodSplat,
         Self::SmokePuff,
@@ -93,6 +97,8 @@ impl VfxSpriteKind {
         Self::FlameFire,
         Self::BlastFlash,
         Self::ShockwaveRing,
+        Self::WaterDroplet,
+        Self::WaterSheet,
     ];
 
     /// Unique `bevy_hanabi` texture slot name for this sprite so every sprite produces a distinct
@@ -110,6 +116,8 @@ impl VfxSpriteKind {
             Self::FlameFire => "etgold_vfx_flame_fire",
             Self::BlastFlash => "etgold_vfx_blast_flash",
             Self::ShockwaveRing => "etgold_vfx_shockwave_ring",
+            Self::WaterDroplet => "etgold_vfx_water_droplet",
+            Self::WaterSheet => "etgold_vfx_water_sheet",
         }
     }
 
@@ -125,7 +133,9 @@ impl VfxSpriteKind {
             | Self::GroundSplash
             | Self::Spark
             | Self::BlastFlash
-            | Self::ShockwaveRing => None,
+            | Self::ShockwaveRing
+            | Self::WaterDroplet
+            | Self::WaterSheet => None,
         }
     }
 
@@ -252,6 +262,10 @@ pub struct VfxSpriteTextures {
     pub blast_flash: Handle<Image>,
     /// Procedural feathered shockwave pressure ring for heavy ordnance concussions.
     pub shockwave_ring: Handle<Image>,
+    /// Procedural tapered water droplet / beaded spray streak (`AlongVelocity`).
+    pub water_droplet: Handle<Image>,
+    /// Procedural frothy breaking-water sheet & droplet cluster for plumes and columns.
+    pub water_sheet: Handle<Image>,
 }
 
 impl VfxSpriteTextures {
@@ -270,6 +284,8 @@ impl VfxSpriteTextures {
             flame_fire: images.add(load_embedded_flipbook(FLAME_FLIPBOOK_PNG, 0.25)),
             blast_flash: images.add(procedural_blast_flash_sprite()),
             shockwave_ring: images.add(procedural_shockwave_ring_sprite()),
+            water_droplet: images.add(procedural_water_droplet_sprite()),
+            water_sheet: images.add(procedural_water_sheet_sprite()),
         }
     }
 
@@ -287,6 +303,8 @@ impl VfxSpriteTextures {
             VfxSpriteKind::FlameFire => &self.flame_fire,
             VfxSpriteKind::BlastFlash => &self.blast_flash,
             VfxSpriteKind::ShockwaveRing => &self.shockwave_ring,
+            VfxSpriteKind::WaterDroplet => &self.water_droplet,
+            VfxSpriteKind::WaterSheet => &self.water_sheet,
         }
     }
 
@@ -409,6 +427,141 @@ fn procedural_shockwave_ring_sprite() -> Image {
         }
     }
     build_sprite_image(SIZE, SIZE, data).expect("valid procedural 128x128 shockwave ring sprite")
+}
+
+/// Deterministic smooth 2D value noise in `[0, 1]` used for procedural water sprite breakup.
+fn sprite_value_noise(x: f32, y: f32) -> f32 {
+    let hash = |ix: i32, iy: i32| -> f32 {
+        let mut h = (ix.wrapping_mul(374_761_393)) ^ (iy.wrapping_mul(668_265_263));
+        h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+        ((h ^ (h >> 16)) as u32 & 0xFFFF) as f32 / 65_535.0
+    };
+    let ix = x.floor() as i32;
+    let iy = y.floor() as i32;
+    let fx = x - x.floor();
+    let fy = y - y.floor();
+    let ux = fx * fx * (3.0 - 2.0 * fx);
+    let uy = fy * fy * (3.0 - 2.0 * fy);
+    let a = hash(ix, iy);
+    let b = hash(ix + 1, iy);
+    let c = hash(ix, iy + 1);
+    let d = hash(ix + 1, iy + 1);
+    let ab = a + (b - a) * ux;
+    let cd = c + (d - c) * ux;
+    ab + (cd - ab) * uy
+}
+
+/// Generates a tapered teardrop water droplet with trailing spray beads (`128x128`, oriented along
+/// `+X` to match `OrientMode::AlongVelocity`).
+fn procedural_water_droplet_sprite() -> Image {
+    const SIZE: u32 = VFX_SPRITE_SIZE;
+    let mut data = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for y in 0..SIZE {
+        let v = (y as f32 + 0.5) / SIZE as f32;
+        let dv = (v - 0.5) * 2.0;
+        for x in 0..SIZE {
+            let u = (x as f32 + 0.5) / SIZE as f32;
+            // Leading rounded teardrop head at u = 0.74.
+            let hu = (u - 0.74) / 0.19;
+            let hv = dv / 0.52;
+            let head_d = (hu * hu + hv * hv).sqrt();
+            let head = (1.0 - head_d).clamp(0.0, 1.0);
+            let head = head * head * (3.0 - 2.0 * head);
+
+            // Tapered liquid tail stretching back from the head to u = 0.08.
+            let tail_t = ((u - 0.08) / 0.66).clamp(0.0, 1.0);
+            let tail_half_w = 0.08 + 0.34 * tail_t.powf(1.35);
+            let tail_v = (1.0 - (dv.abs() / tail_half_w)).clamp(0.0, 1.0);
+            let tail_u = if u <= 0.74 {
+                tail_t.sqrt()
+            } else {
+                ((0.92 - u) / 0.18).clamp(0.0, 1.0)
+            };
+            let tail = tail_v * tail_v * tail_u * 0.68;
+
+            // Two subtle detached satellite beads in the wake for organic breakup.
+            let bead1 = {
+                let bu = (u - 0.38) / 0.10;
+                let bv = (dv - 0.16) / 0.24;
+                let d = (bu * bu + bv * bv).sqrt();
+                (1.0 - d).clamp(0.0, 1.0).powi(2) * 0.55
+            };
+            let bead2 = {
+                let bu = (u - 0.20) / 0.08;
+                let bv = (dv + 0.14) / 0.20;
+                let d = (bu * bu + bv * bv).sqrt();
+                (1.0 - d).clamp(0.0, 1.0).powi(2) * 0.42
+            };
+
+            let edge_u = ((u / 0.06).min((1.0 - u) / 0.06)).clamp(0.0, 1.0);
+            let edge_v = ((1.0 - dv.abs()) / 0.12).clamp(0.0, 1.0);
+            let alpha = (head.max(tail).max(bead1).max(bead2) * edge_u * edge_v).clamp(0.0, 1.0);
+
+            // Specular gleam concentrated near the upper-front rim of the leading bead.
+            let gleam_u = (u - 0.78) / 0.10;
+            let gleam_v = (dv + 0.14) / 0.20;
+            let gleam = (1.0 - (gleam_u * gleam_u + gleam_v * gleam_v).sqrt())
+                .clamp(0.0, 1.0)
+                .powi(2);
+            let rgb = (234.0 + 21.0 * gleam.max(head * 0.5)).clamp(0.0, 255.0) as u8;
+            let a = (alpha * 255.0).round() as u8;
+            data.extend_from_slice(&[rgb, rgb.saturating_add(2), 255, a]);
+        }
+    }
+    build_sprite_image(SIZE, SIZE, data).expect("valid procedural 128x128 water droplet sprite")
+}
+
+/// Generates an organic frothy breaking-water spray sheet & droplet cluster (`128x128`) for
+/// vertical water columns, bullet plumes, and underwater blast geysers.
+fn procedural_water_sheet_sprite() -> Image {
+    const SIZE: u32 = VFX_SPRITE_SIZE;
+    // Clustered liquid lobes `(cx, cy, rx, ry, weight)` oriented with denser head toward +X.
+    const LOBES: &[(f32, f32, f32, f32, f32)] = &[
+        (0.64, 0.50, 0.24, 0.27, 1.00),
+        (0.46, 0.42, 0.22, 0.24, 0.88),
+        (0.42, 0.61, 0.20, 0.22, 0.82),
+        (0.28, 0.50, 0.19, 0.20, 0.68),
+        (0.75, 0.36, 0.13, 0.14, 0.64),
+        (0.72, 0.66, 0.14, 0.15, 0.60),
+        (0.18, 0.38, 0.11, 0.12, 0.45),
+        (0.22, 0.65, 0.10, 0.11, 0.42),
+    ];
+    let mut data = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for y in 0..SIZE {
+        let v = (y as f32 + 0.5) / SIZE as f32;
+        for x in 0..SIZE {
+            let u = (x as f32 + 0.5) / SIZE as f32;
+            let mut density = 0.0_f32;
+            for &(cx, cy, rx, ry, weight) in LOBES {
+                let du = (u - cx) / rx;
+                let dv = (v - cy) / ry;
+                let d2 = du * du + dv * dv;
+                if d2 < 1.0 {
+                    let s = 1.0 - d2;
+                    density += s * s * weight;
+                }
+            }
+            // Two octaves of organic lacy breakup so the water sheet tears into frothy strands.
+            let n1 = sprite_value_noise(u * 10.0 + 3.1, v * 10.0 + 1.7);
+            let n2 = sprite_value_noise(u * 23.0 + 11.4, v * 23.0 + 7.9);
+            let lace = 0.58 + 0.52 * n1 + 0.28 * n2;
+            let shaped = ((density * lace - 0.16) / 0.82).clamp(0.0, 1.0);
+
+            // Smooth fade to zero before the quad edges so sprites never show square seams.
+            let border_u = ((u / 0.08).min((1.0 - u) / 0.08)).clamp(0.0, 1.0);
+            let border_v = ((v / 0.08).min((1.0 - v) / 0.08)).clamp(0.0, 1.0);
+            let alpha = (shaped * shaped * (3.0 - 2.0 * shaped) * border_u * border_v).clamp(0.0, 1.0);
+
+            // Frothy white highlights on thicker crests, cooler translucent tint in thin mist.
+            let froth = (shaped * 0.7 + n2 * 0.3).clamp(0.0, 1.0);
+            let r = (224.0 + 31.0 * froth).clamp(0.0, 255.0) as u8;
+            let g = (236.0 + 19.0 * froth).clamp(0.0, 255.0) as u8;
+            let b = 255u8;
+            let a = (alpha * 255.0).round() as u8;
+            data.extend_from_slice(&[r, g, b, a]);
+        }
+    }
+    build_sprite_image(SIZE, SIZE, data).expect("valid procedural 128x128 water sheet sprite")
 }
 
 fn validate_sprite_dims(width: u32, height: u32, byte_len: usize) -> bool {

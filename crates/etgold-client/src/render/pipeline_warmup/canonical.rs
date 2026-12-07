@@ -34,6 +34,7 @@ use crate::render::multiview::MultiviewCamera;
 use crate::render::occlusion::WorldViewOcclusion;
 use crate::render::presets::{RenderSettings, VisualPreset};
 use crate::render::sky::{SKY_MAIN_LAYER, SkyMaterial, SkyPortalCamera};
+use crate::render::splash::WaterSplashMaterial;
 use crate::render::visual_lab::VisualLabConfig;
 use crate::render::visual_lab::underwater::UnderwaterLensRipple;
 use crate::roq::CinematicPlayerState;
@@ -48,6 +49,7 @@ pub struct CanonicalWarmupAssets<'w> {
     std_materials: ResMut<'w, Assets<StandardMaterial>>,
     sky_materials: ResMut<'w, Assets<SkyMaterial>>,
     beam_materials: Option<ResMut<'w, Assets<LightBeamMaterial>>>,
+    water_splash_materials: Option<ResMut<'w, Assets<WaterSplashMaterial>>>,
 }
 
 /// Front-end / map-load context read by [`prepare_canonical_pipeline_warmup_system`].
@@ -403,6 +405,11 @@ fn populate_canonical_warmup_queue(
     if !classic_mode && assets.beam_materials.is_some() {
         state.startup_queue.push_back(StartupWarmupItem::LightBeam);
     }
+    if !classic_mode && assets.water_splash_materials.is_some() {
+        state
+            .startup_queue
+            .push_back(StartupWarmupItem::WaterSplash);
+    }
     if profile.directional_shadows {
         state
             .startup_queue
@@ -504,6 +511,25 @@ fn spawn_warmup_item(
                     PipelineWarmupProxy,
                     Mesh3d(sky_mesh),
                     MeshMaterial3d(beam_mat),
+                    Transform::IDENTITY,
+                    Visibility::Inherited,
+                    NoFrustumCulling,
+                    NotShadowCaster,
+                    NotShadowReceiver,
+                    RenderLayers::layer(0),
+                ));
+            }
+        }
+        StartupWarmupItem::WaterSplash => {
+            if let Some(splash_materials) = assets.water_splash_materials.as_deref_mut() {
+                let splash_mesh =
+                    state.degenerate_mesh(&mut assets.meshes, false, false, false, false);
+                let splash_mat = splash_materials.add(WaterSplashMaterial::default());
+                commands.spawn((
+                    Name::new("PipelineWarmupWaterSplash"),
+                    PipelineWarmupProxy,
+                    Mesh3d(splash_mesh),
+                    MeshMaterial3d(splash_mat),
                     Transform::IDENTITY,
                     Visibility::Inherited,
                     NoFrustumCulling,

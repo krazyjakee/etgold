@@ -25,6 +25,7 @@ pub mod lights;
 pub mod materials;
 pub mod mood;
 pub mod ray_tracing;
+pub mod thermal_shimmer;
 pub mod tinted_glass;
 pub mod underwater;
 pub mod water_waves;
@@ -62,6 +63,10 @@ pub use foliage::{
 pub use lights::{MAX_DYNAMIC_SHADOW_LIGHTS, update_visual_lab_lights_system};
 pub use materials::sync_visual_lab_materials_system;
 pub use ray_tracing::sync_ray_tracing_capability_system;
+pub use thermal_shimmer::{
+    MAX_THERMAL_SOURCES, ThermalShimmerPlugin, ThermalShimmerPost, ThermalShimmerState,
+    sync_thermal_shimmer_system,
+};
 pub use tinted_glass::{TintedGlassProjections, update_tinted_glass_shadows_system};
 pub(crate) use water_waves::Q3_WATER_WAVES_SHADER_BODY;
 pub use water_waves::{

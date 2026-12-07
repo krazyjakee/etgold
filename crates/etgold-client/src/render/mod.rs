@@ -199,6 +199,14 @@ pub(crate) fn register_core_render_shaders(app: &mut App) {
         shader_reload::ShaderKind::Wesl,
         light_beams::LIGHT_BEAM_SHADER_SOURCE,
     );
+    shader_reload::register_embedded_shader(
+        app,
+        &splash::WATER_SPLASH_SHADER_HANDLE,
+        "water_splash.wgsl",
+        "embedded://etgold_client/water_splash.wesl",
+        shader_reload::ShaderKind::Wesl,
+        splash::WATER_SPLASH_SHADER_SOURCE,
+    );
 }
 
 impl Plugin for EtRenderPlugin {
@@ -215,11 +223,13 @@ impl Plugin for EtRenderPlugin {
             MaterialPlugin::<Q3EnhancedMaterial>::default(),
             MaterialPlugin::<SkyMaterial>::default(),
             MaterialPlugin::<light_beams::LightBeamMaterial>::default(),
+            MaterialPlugin::<splash::WaterSplashMaterial>::default(),
             overhead::OverheadSpritesPlugin,
             occlusion::WorldOcclusionPlugin,
             pipeline_warmup::PipelineWarmupPlugin,
             visual_lab::underwater::UnderwaterLensRipplePlugin,
             visual_lab::contact_shadows::ContactShadowsPlugin,
+            visual_lab::thermal_shimmer::ThermalShimmerPlugin,
             visual_lab::crt::CrtMonitorPlugin,
             visual_lab::ray_tracing::RayTracingProbePlugin,
             night::NightLightingPlugin,
@@ -491,6 +501,7 @@ impl Plugin for EtRenderPlugin {
                         .before(sky::update_sky_system)
                         .before(visual_lab::sync_visual_lab_materials_system)
                         .before(visual_lab::underwater::sync_underwater_lens_ripple_system)
+                        .before(visual_lab::thermal_shimmer::sync_thermal_shimmer_system)
                         .before(visual_lab::crt::sync_crt_monitor_system)
                         .before(TransformSystems::Propagate),
                     visual_lab::sync_visual_lab_materials_system

@@ -10,6 +10,8 @@ use bevy_hanabi::{
 };
 
 use super::PipelineWarmupProxy;
+use crate::render::visual_lab::VisualLabRuntimeAssets;
+use crate::vfx::ambient::{AMBIENT_CEILING_SLOT, AmbientParticleAssets};
 use crate::vfx::particles::{VfxEffectPresets, VfxQuality};
 use crate::vfx::soft_particles::{SOFT_DEPTH_SLOT, SoftParticleDepth};
 use crate::vfx::sprites::VfxSpriteKind;
@@ -21,6 +23,8 @@ use crate::vfx::weather::{
 #[derive(SystemParam)]
 pub struct HanabiWarmupAssets<'w, 's> {
     vfx_presets: Option<Res<'w, VfxEffectPresets>>,
+    ambient_assets: Option<Res<'w, AmbientParticleAssets>>,
+    visual_lab_runtime: Option<Res<'w, VisualLabRuntimeAssets>>,
     weather_assets: Option<Res<'w, WeatherAssets>>,
     weather_config: Option<Res<'w, WeatherConfig>>,
     vfx_quality: Option<Res<'w, VfxQuality>>,
@@ -34,12 +38,16 @@ fn resolve_hanabi_slot_image(
     presets: Option<&VfxEffectPresets>,
     soft_depth: Option<&SoftParticleDepth>,
     weather_ceiling: Option<&Handle<Image>>,
+    ambient_ceiling: Option<&Handle<Image>>,
 ) -> Option<Handle<Image>> {
     if slot_name == SOFT_DEPTH_SLOT {
         return soft_depth.and_then(|d| d.image.clone());
     }
     if slot_name == WEATHER_CEILING_SLOT {
         return weather_ceiling.cloned();
+    }
+    if slot_name == AMBIENT_CEILING_SLOT {
+        return ambient_ceiling.cloned();
     }
     let sprites = &presets?.sprites;
     VfxSpriteKind::ALL
@@ -65,6 +73,11 @@ fn resolve_hanabi_material_images(
     weather_ceiling: Option<&Handle<Image>>,
 ) -> Option<Vec<Handle<Image>>> {
     let slots = &asset.module().texture_layout().layout;
+    let ambient_ceiling = hanabi.visual_lab_runtime.as_deref().and_then(|rt| {
+        rt.ceiling_texture
+            .as_ref()
+            .or(rt.neutral_fallback.as_ref())
+    });
     let mut material_images = Vec::with_capacity(slots.len());
     for slot in slots {
         let img = resolve_hanabi_slot_image(
@@ -72,6 +85,7 @@ fn resolve_hanabi_material_images(
             hanabi.vfx_presets.as_deref(),
             hanabi.soft_depth.as_deref(),
             weather_ceiling,
+            ambient_ceiling,
         )?;
         if let Some(images) = images
             && !images.contains(&img)
@@ -162,6 +176,15 @@ pub(super) fn collect_hanabi_warmup_handles(
             WeatherKind::Snow => handles.push(weather.snow_effect.clone()),
             WeatherKind::None => {}
         }
+    }
+    if include_weather && let Some(ambient) = hanabi.ambient_assets.as_deref() {
+        handles.extend([
+            ambient.spindrift.clone(),
+            ambient.desert_dust.clone(),
+            ambient.sunlit_motes.clone(),
+            ambient.mist_wisps.clone(),
+            ambient.fire_embers.clone(),
+        ]);
     }
 
     let mut seen: HashSet<AssetId<EffectAsset>> = HashSet::new();
