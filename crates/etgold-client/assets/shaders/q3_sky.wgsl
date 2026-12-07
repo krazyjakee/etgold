@@ -244,6 +244,18 @@ fn sky_wave(func: u32, wave: vec4<f32>, time_sec: f32) -> f32 {
     return clamp(wave.x + wave.y * v, 0.0, 1.0);
 }
 
+// Fast sRGB -> linear decode (mirrors `q3_srgb_decode_fast` in `q3_enhanced.wgsl`) so Q3 sky
+// stage `rgbGen` values authored in display space (e.g. `sd_batterysky`'s `rgbGen const (0.4 0.4 0.4)`
+// horizon mask) match display-space global fog (`sd_batteryfog` `fogparms (0.4 0.4 0.4)`).
+fn sky_srgb_decode(c: vec3<f32>) -> vec3<f32> {
+    let y = max(c, vec3<f32>(0.0));
+    let mid = y * (y * (y * 0.305306011 + vec3<f32>(0.682171111)) + vec3<f32>(0.012522878));
+    let u = vec3<f32>(1.0) + (y - vec3<f32>(1.0)) * (1.2 / 1.055);
+    let hi = u * u;
+    let curve = select(mid, hi, y > vec3<f32>(1.0));
+    return select(curve, y / 12.92, y <= vec3<f32>(0.04045));
+}
+
 // Layer `rgbGen` / `alphaGen` multiplier: CPU-baked constant / noise terms, GPU waves.
 fn sky_layer_color(
     layer: SkyLayer,
@@ -261,7 +273,7 @@ fn sky_layer_color(
     if alpha_func != 0u {
         c.a = sky_wave(alpha_func, alpha_wave, time_sec);
     }
-    return c;
+    return vec4<f32>(sky_srgb_decode(c.rgb), c.a);
 }
 
 // `r_gamma` / `r_intensity` for SDR (Classic) cameras: the exact grading of `q3_sdr_grade` in
@@ -734,21 +746,26 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         // #201 Opt-in Visual Lab sky-to-fog horizon blending & cloud-veiled q3map_sun Mie halo.
         if (sky.flags & SKY_FLAG_EXP_ATMOSPHERE) != 0u {
             let cloud_luma = dot(color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-            let horizon_band = pow(1.0 - clamp(abs(dir.z) / 0.36, 0.0, 1.0), 2.1) * sky.exp_horizon.a;
+            let horizon_band = pow(1.0 - clamp(max(dir.z, 0.0) / 0.36, 0.0, 1.0), 2.1) * sky.exp_horizon.a;
             color = vec4<f32>(mix(color.rgb, sky.exp_horizon.rgb, clamp(horizon_band, 0.0, 0.78)), 1.0);
 
             if sky.exp_sun.w > 0.001 {
                 let sun_dir = normalize(sky.exp_sun.xyz);
+                let above_horizon = smoothstep(-0.02, 0.06, dir.z);
                 if (sky.flags & SKY_FLAG_MOON) != 0u {
-                    color = vec4<f32>(
-                        sky_eval_moon(dir, sun_dir, sky.exp_sun_color.rgb, color.rgb, sky.exp_sun.w),
-                        1.0,
+                    let moon_rgb = sky_eval_moon(
+                        dir,
+                        sun_dir,
+                        sky.exp_sun_color.rgb,
+                        color.rgb,
+                        sky.exp_sun.w,
                     );
+                    color = vec4<f32>(mix(color.rgb, moon_rgb, above_horizon), 1.0);
                 } else {
                     color = vec4<f32>(
                         color.rgb
                             + sky_eval_sun(dir, sun_dir, sky.exp_sun_color.rgb, cloud_luma)
-                                * sky.exp_sun.w,
+                                * (sky.exp_sun.w * above_horizon),
                         1.0,
                     );
                 }

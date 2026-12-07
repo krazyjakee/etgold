@@ -257,6 +257,51 @@ fn live_session_despawns_offline_scripted_previews() {
 }
 
 #[test]
+fn offline_preview_beams_resolve_railgun_crane_cables() {
+    let entities = vec![
+        ent(&[
+            ("classname", "script_mover"),
+            ("targetname", "crane"),
+            ("origin", "1216 1256 652"),
+        ]),
+        ent(&[
+            ("classname", "script_mover"),
+            ("targetname", "crane_hook"),
+            ("origin", "1216 1256 411"),
+        ]),
+        ent(&[
+            ("classname", "misc_beam"),
+            ("shader", "textures/mp_railgun/cable"),
+            ("message", "crane"),
+            ("target", "crane_hook"),
+            ("origin", "1216 1256 652"),
+        ]),
+        ent(&[
+            ("classname", "misc_beam"),
+            ("shader", "textures/mp_railgun/cable"),
+            ("target", "crane_hook"),
+            ("origin", "1000 1256 652"),
+        ]),
+    ];
+
+    let beams = extract_offline_preview_beams_from_entities(&entities, None);
+    assert_eq!(beams.len(), 2);
+    assert_eq!(beams[0].start, glam::Vec3::new(1216.0, 1256.0, 652.0));
+    assert_eq!(beams[0].end, glam::Vec3::new(1216.0, 1256.0, 411.0));
+    assert_eq!(beams[0].shader, "textures/mp_railgun/cable");
+    // Without `message`, falls back to the beam entity's own origin.
+    assert_eq!(beams[1].start, glam::Vec3::new(1000.0, 1256.0, 652.0));
+    assert_eq!(beams[1].end, glam::Vec3::new(1216.0, 1256.0, 411.0));
+
+    // If the target endpoint is hidden by map script at spawn, the beam is skipped.
+    let hidden_state = crate::render::map_script::resolve_map_script_initial_state(
+        &entities,
+        "crane_hook { spawn { setstate crane_hook invisible } }",
+    );
+    assert!(extract_offline_preview_beams_from_entities(&entities, Some(&hidden_state)).is_empty());
+}
+
+#[test]
 fn stock_goldrush_misc_gamemodels_resolve_when_present() {
     let Some(root) = local_et_dir() else {
         return;

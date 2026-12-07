@@ -6,15 +6,18 @@ use glam::Vec3;
 
 /// Server entity visibility flag: never send entity to clients (`SVF_NOCLIENT`).
 pub const SVF_NOCLIENT: i32 = 0x0000_0001;
+/// Server entity visibility flag: filter visibility via client bitmask (`SVF_CLIENTMASK`,
+/// Q3A bit `0x0000_0002`, unused by W:ET / ET:Legacy `qagame` so it never collides with
+/// `SVF_NOTSINGLECLIENT`).
+pub const SVF_CLIENTMASK: i32 = 0x0000_0002;
 /// Server entity visibility flag: send entity to all clients regardless of PVS (`SVF_BROADCAST`).
 pub const SVF_BROADCAST: i32 = 0x0000_0020;
-/// Server entity visibility flag: send entity only to `single_client` (`SVF_SINGLECLIENT`).
-pub const SVF_SINGLECLIENT: i32 = 0x0000_0100;
+/// Server entity visibility flag: send entity only to `single_client` (`SVF_SINGLECLIENT`,
+/// W:ET / ET:Legacy `q_shared.h` `0x0000_0800`; `0x0000_0100` is `SVF_NOFOOTSTEPS`).
+pub const SVF_SINGLECLIENT: i32 = 0x0000_0800;
 /// Server entity visibility flag: send to all clients except `single_client`
-/// (`SVF_NOTSINGLECLIENT`).
-pub const SVF_NOTSINGLECLIENT: i32 = 0x0000_0800;
-/// Server entity visibility flag: filter visibility via client bitmask (`SVF_CLIENTMASK`).
-pub const SVF_CLIENTMASK: i32 = 0x0000_2000;
+/// (`SVF_NOTSINGLECLIENT`, W:ET / ET:Legacy `q_shared.h` `0x0000_2000`).
+pub const SVF_NOTSINGLECLIENT: i32 = 0x0000_2000;
 
 /// Encode an ET:Legacy `etLegacyVersion` integer matching `ETL_VERSION_INT`
 /// (`(major << 24) | (minor << 16) | (patch << 8) | commit`).

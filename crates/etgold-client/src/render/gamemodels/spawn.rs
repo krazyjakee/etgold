@@ -13,9 +13,11 @@ use tracing::debug;
 
 use super::extract::{
     OfflineScriptedPreview, OfflineScriptedPreviewConfig, extract_misc_gamemodels,
-    extract_offline_scripted_preview_models, extract_offline_scripted_preview_models_with_state,
+    extract_offline_preview_beams, extract_offline_scripted_preview_models,
+    extract_offline_scripted_preview_models_with_state,
 };
 use super::lod::ModelLods;
+use crate::bridge::world::{beam_ribbon_mesh, beam_tile_u_bucket};
 use crate::render::bsp_loader::{LoadedMapAssets, MapVfsResource, PvsCluster, all_scene_layers};
 use crate::render::coords::et_to_bevy_pos;
 use crate::render::image_quality::RenderCvarState;
@@ -28,7 +30,7 @@ use crate::render::missing_model::{MARKER_WIDTH, spawn_missing_model_marker};
 use crate::render::models::{
     ModelMaterial, Q3ModelAssetCtx, Q3ModelAssetParams, ResolvedStaticModel, build_compact_indices,
     ensure_valid_mesh_tangents, et_axis_to_bevy_rotation, et_scale_to_bevy,
-    load_static_model_parts, tag_model_deform_entity,
+    load_static_model_parts, model_material_q3, tag_model_deform_entity,
 };
 
 /// Marker for client-side `misc_gamemodel` roots.
@@ -497,6 +499,9 @@ pub fn spawn_misc_gamemodels_system(
         for entity in &existing_gamemodels {
             commands.entity(entity).try_despawn();
         }
+        for entity in &offline_preview.existing {
+            commands.entity(entity).try_despawn();
+        }
     }
     *last_bsp = Some(ptr);
     *last_model_overrides = Some(model_overrides);
@@ -510,7 +515,12 @@ pub fn spawn_misc_gamemodels_system(
     } else {
         Vec::new()
     };
-    if spawns.is_empty() && preview_spawns.is_empty() {
+    let preview_beams = if allow_offline_preview {
+        extract_offline_preview_beams(bsp, loaded_map.script_initial_state.as_deref())
+    } else {
+        Vec::new()
+    };
+    if spawns.is_empty() && preview_spawns.is_empty() && preview_beams.is_empty() {
         return;
     }
     let mut ctx = assets.ctx(vfs_res.as_deref(), Some(&mut material_cache));
@@ -724,8 +734,59 @@ pub fn spawn_misc_gamemodels_system(
         offline_previews += 1;
     }
 
+    let mut offline_beams = 0usize;
+    let mut beam_meshes: HashMap<u16, Handle<Mesh>> = HashMap::new();
+    for beam in &preview_beams {
+        let start = et_to_bevy_pos(beam.start);
+        let end = et_to_bevy_pos(beam.end);
+        let delta = end - start;
+        let len = delta.length();
+        if len < 0.5 || !delta.is_finite() {
+            continue;
+        }
+        let Some(mat) = model_material_q3(&mut ctx, &beam.shader) else {
+            continue;
+        };
+        let tile_u = beam_tile_u_bucket(len, 8.0);
+        let mesh = beam_meshes
+            .entry(tile_u)
+            .or_insert_with(|| ctx.meshes.add(beam_ribbon_mesh(tile_u)))
+            .clone();
+        let transform = Transform::from_translation((start + end) * 0.5)
+            .with_rotation(Quat::from_rotation_arc(Vec3::Y, delta / len))
+            .with_scale(Vec3::new(2.0, len, 2.0));
+        let lit = mat.receives_lightgrid(ctx.materials, ctx.q3_materials);
+        let root = commands
+            .spawn((
+                Name::new(format!("OfflineBeam_{}", beam.shader)),
+                MapEntity,
+                OfflineScriptedPreview,
+                transform,
+                Visibility::Inherited,
+                all_scene_layers(),
+            ))
+            .id();
+        if lit {
+            commands.entity(root).insert(LightgridLit::new());
+        }
+        let child = mat.spawn_lightgrid_child(
+            &mut commands,
+            mesh,
+            Transform::IDENTITY,
+            root,
+            false,
+            lit,
+        );
+        commands.entity(child).insert(all_scene_layers());
+        offline_beams += 1;
+    }
+
     debug!(
         count = spawns.len(),
-        merged_instances, merged_batches, offline_previews, "spawned client-side misc_gamemodels"
+        merged_instances,
+        merged_batches,
+        offline_previews,
+        offline_beams,
+        "spawned client-side misc_gamemodels"
     );
 }

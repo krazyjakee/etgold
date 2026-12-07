@@ -44,7 +44,7 @@ pub use table::{
     EntityEvent, MeansOfDeath, et_events_base,
 };
 
-type TempEventKey = (i32, i32, i32, i32, i32);
+type TempEventKey = (i32, i32, i32, i32, i32, i32);
 
 /// A fired temp event: its key and the snapshot server time it was first seen at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -403,6 +403,7 @@ impl EventDispatcher {
                 ent.other_entity_num,
                 ent.other_entity_num2,
                 ent.modelindex,
+                ent.density,
             );
             let now = self.snapshot_time;
             self.last_single_event.set(ent.number, None);

@@ -1297,6 +1297,46 @@ fn snapshot_entities_with_meta_exposes_sv_flags_bounds_and_client_masks() {
 }
 
 #[test]
+fn svf_singleclient_matches_wet_wire_bits_for_arty_and_airstrike_messages() {
+    // W:ET / ET:Legacy `q_shared.h` (`G_GlobalClientEvent` sets `SVF_BROADCAST | SVF_SINGLECLIENT`
+    // = `0x0820` on `EV_ARTYMESSAGE` / `EV_AIRSTRIKEMESSAGE`, while `0x0100` is `SVF_NOFOOTSTEPS`).
+    assert_eq!(SVF_NOCLIENT, 0x0000_0001);
+    assert_eq!(SVF_BROADCAST, 0x0000_0020);
+    assert_eq!(SVF_SINGLECLIENT, 0x0000_0800);
+    assert_eq!(SVF_NOTSINGLECLIENT, 0x0000_2000);
+    assert_eq!(SVF_BROADCAST | SVF_SINGLECLIENT, 0x0000_0820);
+
+    let mut ents = [zeroed_shared_entity(), zeroed_shared_entity()];
+    ents[1].s.number = 1;
+    ents[1].r.linked = 1;
+    ents[1].r.sv_flags = 0x0820; // `G_GlobalClientEvent` (`SVF_BROADCAST | SVF_SINGLECLIENT`)
+    ents[1].r.single_client = 2;
+
+    let host = NativeGameHost {
+        path: PathBuf::new(),
+        loaded: None,
+        host_ctx: NativeHostContext {
+            located: LocatedGameData {
+                gentities: ents.as_ptr() as usize,
+                num_gentities: ents.len(),
+                gentity_size: std::mem::size_of::<CSharedEntity>(),
+                clients: 0,
+                client_size: 0,
+            },
+            ..NativeHostContext::default()
+        },
+        fatal_error: None,
+    };
+
+    let for_caller = host.snapshot_entities_for_client(2, Vec3::ZERO, None);
+    assert_eq!(for_caller.len(), 1);
+    assert_eq!(for_caller[0].number, 1);
+
+    let for_other = host.snapshot_entities_for_client(0, Vec3::ZERO, None);
+    assert!(for_other.is_empty());
+}
+
+#[test]
 fn qagame_library_candidates_contains_primary_name() {
     let candidates = qagame_library_candidates();
     assert!(!candidates.is_empty());

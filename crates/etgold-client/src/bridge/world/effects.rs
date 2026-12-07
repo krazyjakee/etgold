@@ -58,7 +58,7 @@ pub(super) fn beam_color_rgb(angles2: glam::Vec3) -> [u8; 3] {
 
 /// Quantize `DoRailCore`'s lengthwise UV repeat (`len / tile_period`) to a power-of-two bucket in
 /// `1..=64` so beams share a tiny set of ribbon meshes without respawning as lengths vary.
-pub(super) fn beam_tile_u_bucket(len: f32, tile_period: f32) -> u16 {
+pub(crate) fn beam_tile_u_bucket(len: f32, tile_period: f32) -> u16 {
     let raw = (len / tile_period.max(1.0)).clamp(1.0, 64.0);
     let pow2 = 1_u16 << (raw.log2().round() as u32).min(6);
     pow2.clamp(1, 64)
@@ -69,7 +69,7 @@ pub(super) fn beam_tile_u_bucket(len: f32, tile_period: f32) -> u16 {
 /// shaders with default backface culling stay visible from every angle. UV matches
 /// `RB_SurfaceRailCore` (`DoRailCore`): `u` runs `0..tile_u` along the beam length (`Y`) and `v`
 /// runs `0..1` across the ribbon width.
-pub(super) fn beam_ribbon_mesh(tile_u: u16) -> Mesh {
+pub(crate) fn beam_ribbon_mesh(tile_u: u16) -> Mesh {
     let tu = f32::from(tile_u.max(1));
     let positions: Vec<[f32; 3]> = vec![
         // +Z quad

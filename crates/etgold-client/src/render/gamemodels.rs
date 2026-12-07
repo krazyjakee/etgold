@@ -9,7 +9,8 @@ mod tests;
 
 #[cfg(test)]
 use extract::{
-    DEFAULT_MG42_MODEL, misc_gamemodel_from_entity, offline_scripted_preview_from_entity,
+    DEFAULT_MG42_MODEL, extract_offline_preview_beams_from_entities, misc_gamemodel_from_entity,
+    offline_scripted_preview_from_entity,
 };
 pub use extract::{
     MiscGameModelSpawn, OfflineScriptedPreview, OfflineScriptedPreviewConfig,

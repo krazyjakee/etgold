@@ -174,3 +174,102 @@ pub(super) fn extract_offline_scripted_preview_models_with_state(
         })
         .collect()
 }
+
+/// An offline-only initial-state preview of a `misc_beam` (`ET_BEAM_2`, e.g. `railgun`'s crane
+/// cables connecting `crane` -> `crane_hook` and `crane2` -> `crane2_hook`).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct OfflineBeamPreview {
+    /// Start point in ET Z-up world space (resolved from `message`, falling back to `origin`).
+    pub start: glam::Vec3,
+    /// End point in ET Z-up world space (resolved from `target`).
+    pub end: glam::Vec3,
+    /// Beam shader name (`shader` key, leading `*` stripped).
+    pub shader: String,
+}
+
+fn resolve_beam_endpoint(
+    entities: &[BspEntity],
+    initial_state: Option<&crate::render::map_script::MapScriptInitialState>,
+    targetname: &str,
+) -> Option<glam::Vec3> {
+    let targetname = targetname.trim();
+    if targetname.is_empty() {
+        return None;
+    }
+    let (idx, target) = entities.iter().enumerate().find(|(_, e)| {
+        e.get("targetname")
+            .is_some_and(|t| t.trim().eq_ignore_ascii_case(targetname))
+    })?;
+    if let Some(resolved) = initial_state.and_then(|s| s.entity(idx)) {
+        if !resolved.visible {
+            return None;
+        }
+        return resolved.origin.is_finite().then_some(resolved.origin);
+    }
+    target.origin().filter(|o| o.is_finite())
+}
+
+/// Extracts offline-only initial-state `misc_beam` (`ET_BEAM_2`) previews from `entities`,
+/// applying resolved initial-state positions and visibility from `initial_state` when available.
+#[must_use]
+pub(super) fn extract_offline_preview_beams_from_entities(
+    entities: &[BspEntity],
+    initial_state: Option<&crate::render::map_script::MapScriptInitialState>,
+) -> Vec<OfflineBeamPreview> {
+    let mut beams = Vec::new();
+    for ent in entities {
+        if !ent
+            .classname()
+            .is_some_and(|c| c.eq_ignore_ascii_case("misc_beam"))
+        {
+            continue;
+        }
+        let Some(shader) = ent
+            .get("shader")
+            .map(|s| s.trim().strip_prefix('*').unwrap_or(s.trim()).trim())
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let Some(end) = ent
+            .get("target")
+            .and_then(|name| resolve_beam_endpoint(entities, initial_state, name))
+        else {
+            continue;
+        };
+        let start = match ent.get("message").map(str::trim).filter(|m| !m.is_empty()) {
+            Some(msg) => {
+                let Some(pos) = resolve_beam_endpoint(entities, initial_state, msg) else {
+                    continue;
+                };
+                pos
+            }
+            None => {
+                let Some(origin) = ent.origin().filter(|o| o.is_finite()) else {
+                    continue;
+                };
+                origin
+            }
+        };
+        if start.distance(end) < 0.5 {
+            continue;
+        }
+        beams.push(OfflineBeamPreview {
+            start,
+            end,
+            shader: shader.to_owned(),
+        });
+    }
+    beams
+}
+
+/// Extracts offline-only initial-state `misc_beam` (`ET_BEAM_2`) previews from the BSP entity
+/// lump, applying resolved initial-state positions and visibility from `initial_state` when
+/// available. Never spawned during live sessions or demos (the server sends `ET_BEAM_2`).
+#[must_use]
+pub(super) fn extract_offline_preview_beams(
+    bsp: &BspMap,
+    initial_state: Option<&crate::render::map_script::MapScriptInitialState>,
+) -> Vec<OfflineBeamPreview> {
+    extract_offline_preview_beams_from_entities(&bsp.entities, initial_state)
+}

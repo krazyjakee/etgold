@@ -42,6 +42,7 @@ pub use self::brushes::spin_offline_brushes_system;
 pub use self::camera::{ZoomOverlayState, sync_live_camera_system};
 pub use self::characters::player_character;
 pub use self::devtools::{draw_entity_bboxes_system, populate_devtools_inspector_system};
+pub(crate) use self::effects::{beam_ribbon_mesh, beam_tile_u_bucket};
 use self::missiles::RifleGrenadeDirState;
 pub use self::motion::sync_dynamic_motion_vectors_system;
 use self::mounted::{MountedFlashState, TankBitsNodes};
