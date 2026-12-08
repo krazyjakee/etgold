@@ -57,8 +57,6 @@ pub struct GraduatedEnhancements {
     pub night_lighting_pct: u8,
     /// `r_expWaterSplashes`: Realistic shader-driven ripples, lacy foam & 3D liquid splash crowns.
     pub water_splashes: bool,
-    /// `r_expAmbientParticles`: Camera-local biome-aware ambient spindrift, dust motes, mist & embers.
-    pub ambient_particles: bool,
     /// `r_expThermalShimmer`: Depth-aware heat haze above fires/blasts & sunlit desert horizons.
     pub thermal_shimmer: bool,
 }
@@ -98,7 +96,6 @@ impl GraduatedEnhancements {
             interior_lights: true,
             night_lighting_pct: 100,
             water_splashes: true,
-            ambient_particles: true,
             thermal_shimmer: true,
         }
     }
@@ -130,7 +127,6 @@ impl GraduatedEnhancements {
             interior_lights: false,
             night_lighting_pct: 0,
             water_splashes: false,
-            ambient_particles: false,
             thermal_shimmer: false,
         }
     }
@@ -188,7 +184,6 @@ impl GraduatedEnhancements {
             ("r_expMaterialRealism", &mut self.material_realism),
             ("r_expInteriorLights", &mut self.interior_lights),
             ("r_expWaterSplashes", &mut self.water_splashes),
-            ("r_expAmbientParticles", &mut self.ambient_particles),
             ("r_expThermalShimmer", &mut self.thermal_shimmer),
         ] {
             read_bool(reg, name, dst);
@@ -259,7 +254,6 @@ impl GraduatedEnhancements {
             &hundredths(f32::from(self.night_lighting_pct)),
         );
         let _ = reg.set_bool("r_expWaterSplashes", self.water_splashes);
-        let _ = reg.set_bool("r_expAmbientParticles", self.ambient_particles);
         let _ = reg.set_bool("r_expThermalShimmer", self.thermal_shimmer);
     }
 }

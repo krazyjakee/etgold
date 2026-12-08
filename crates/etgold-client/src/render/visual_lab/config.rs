@@ -119,8 +119,6 @@ pub const VISUAL_LAB_CVARS: &[(&str, &str)] = &[
     ("r_expLampShadows", "0"),
     // Realistic shader-driven water splashes, lacy foam & 3D liquid crowns (graduated into ET Gold).
     ("r_expWaterSplashes", "1"),
-    // Camera-local biome-aware ambient spindrift, dust motes, mist & embers (graduated into ET Gold).
-    ("r_expAmbientParticles", "1"),
     // Depth-aware screen-space thermal shimmer above fires/blasts & desert horizons (graduated).
     ("r_expThermalShimmer", "1"),
 ];
@@ -142,7 +140,6 @@ pub const GRADUATED_VISUAL_LAB_CVARS: &[(&str, &str, &str)] = &[
     ("r_expAerialPerspective", "0.28", "0.00"),
     ("r_expInteriorLights", "1", "0"),
     ("r_expWaterSplashes", "1", "0"),
-    ("r_expAmbientParticles", "1", "0"),
     ("r_expThermalShimmer", "1", "0"),
 ];
 
@@ -271,8 +268,6 @@ pub struct VisualLabConfig {
     pub lamp_shadows: bool,
     /// Realistic shader-driven water splashes, lacy foam & 3D crowns (`r_expWaterSplashes`, graduated).
     pub water_splashes: bool,
-    /// Camera-local biome-aware ambient particles (`r_expAmbientParticles`, graduated).
-    pub ambient_particles: bool,
     /// Depth-aware screen-space thermal shimmer (`r_expThermalShimmer`, graduated).
     pub thermal_shimmer: bool,
 }
@@ -338,7 +333,6 @@ impl VisualLabConfig {
             night_lighting: 0.0,
             lamp_shadows: false,
             water_splashes: false,
-            ambient_particles: false,
             thermal_shimmer: false,
         }
     }
@@ -373,7 +367,6 @@ impl Default for VisualLabConfig {
             interior_lights: g.interior_lights,
             night_lighting: 1.0,
             water_splashes: g.water_splashes,
-            ambient_particles: g.ambient_particles,
             thermal_shimmer: g.thermal_shimmer,
             ..Self::all_off()
         }
@@ -457,7 +450,6 @@ impl VisualLabConfig {
             ("r_expDeluxemaps", &mut cfg.deluxemaps),
             ("r_expLampShadows", &mut cfg.lamp_shadows),
             ("r_expWaterSplashes", &mut cfg.water_splashes),
-            ("r_expAmbientParticles", &mut cfg.ambient_particles),
             ("r_expThermalShimmer", &mut cfg.thermal_shimmer),
         ] {
             read_bool(reg, name, dst);
@@ -570,7 +562,6 @@ impl VisualLabConfig {
             || self.interior_lights
             || self.night_lighting > 0.001
             || self.water_splashes
-            || self.ambient_particles
             || self.thermal_shimmer
     }
 
@@ -613,7 +604,6 @@ impl VisualLabConfig {
             interior_lights: self.interior_lights,
             night_lighting: self.night_lighting,
             water_splashes: self.water_splashes,
-            ambient_particles: self.ambient_particles,
             thermal_shimmer: self.thermal_shimmer,
             // Deprecated high-cost / low-payoff features: strictly gated behind `r_expEnabled == 1`.
             multi_scale_normals: exp && self.multi_scale_normals,
@@ -685,7 +675,6 @@ impl VisualLabConfig {
             + usize::from(self.aerial_perspective > 0.001)
             + usize::from(self.interior_lights)
             + usize::from(self.water_splashes)
-            + usize::from(self.ambient_particles)
             + usize::from(self.thermal_shimmer)
     }
 
@@ -797,8 +786,6 @@ pub struct EffectiveVisualLab {
     pub lamp_shadows: bool,
     /// Realistic shader-driven water splashes (`r_expWaterSplashes`, graduated).
     pub water_splashes: bool,
-    /// Camera-local biome-aware ambient particles (`r_expAmbientParticles`, graduated).
-    pub ambient_particles: bool,
     /// Depth-aware screen-space thermal shimmer (`r_expThermalShimmer`, graduated).
     pub thermal_shimmer: bool,
 }

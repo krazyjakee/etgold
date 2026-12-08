@@ -322,7 +322,6 @@ fn update_diagnostics_frame_timing(
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct DiagnosticsEffectStates<'w> {
     night: Option<Res<'w, crate::render::night::NightLighting>>,
-    ambient: Option<Res<'w, crate::vfx::ambient::AmbientParticlesState>>,
     thermal: Option<Res<'w, super::thermal_shimmer::ThermalShimmerState>>,
 }
 
@@ -459,14 +458,6 @@ pub fn update_visual_lab_diagnostics_system(
         vrr_status: runtime.vrr_status,
         loaded_with: tracker.loaded_with,
         night_amount: fx_states.night.as_ref().map_or(0.0, |n| n.effective_amount()),
-        ambient_biome: fx_states
-            .ambient
-            .as_deref()
-            .map_or(crate::vfx::ambient::AmbientBiome::None, |a| a.active_biome),
-        ambient_embers: fx_states
-            .ambient
-            .as_deref()
-            .map_or(0, |a| a.active_ember_sources),
         thermal_plumes: fx_states.thermal.as_deref().map_or(0, |t| t.active_plumes),
         thermal_desert_horizon: fx_states
             .thermal

@@ -12,6 +12,8 @@
 //! underwater, or menu-occluded views), [`ThermalShimmerPost`] is detached cleanly so the pass
 //! costs zero GPU time.
 
+use std::sync::Arc;
+
 use bevy::asset::uuid_handle;
 use bevy::core_pipeline::FullscreenShader;
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
@@ -38,6 +40,7 @@ use bevy::render::view::{
     ExtractedView, Msaa, ViewDepthStencilTexture, ViewTarget, prepare_view_targets,
 };
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
+use etgold_bsp::BspMap;
 
 use super::{
     CachedEffectiveVisualLab, VisualLabConfig, VisualLabRuntimeAssets,
@@ -54,7 +57,6 @@ use crate::render::occlusion::WorldViewOcclusion;
 use crate::render::post_process::draw_fullscreen_post_pass;
 use crate::render::presets::RenderSettings;
 use crate::render::sky::SkyPortalCamera;
-use crate::vfx::ambient::AmbientParticlesState;
 use crate::vfx::entity_fx::{EntityFx, EntityFxKind};
 use crate::vfx::{CombatLightKind, CombatLightPool, WeatherConfig, WeatherKind};
 
@@ -86,6 +88,36 @@ const DESERT_HORIZON_STRENGTH: f32 = 0.26;
 pub struct ThermalShimmerState {
     pub active_plumes: usize,
     pub desert_horizon_active: bool,
+}
+
+/// Cached desert-detection state so `bsp.shaders` is scanned at most once per loaded map.
+#[derive(Default)]
+pub struct DesertMapCache {
+    last_bsp_ptr: Option<usize>,
+    is_desert: bool,
+}
+
+/// Scans `bsp.shaders` for desert/sand material tokens so hot dry maps (*Oasis*, desert custom
+/// maps) automatically receive subtle horizon mirage shimmer.
+#[must_use]
+fn detect_desert_map(bsp: &BspMap) -> bool {
+    const DESERT_TOKENS: &[&str] = &["sand", "desert", "oasis", "dune", "siwa", "egypt", "cairo"];
+    const SNOW_TOKENS: &[&str] = &["snow", "ice", "glacier", "frost", "winter"];
+    let mut desert_hits = 0usize;
+    let mut snow_hits = 0usize;
+    let total = bsp.shaders.len().max(1);
+    for shader in &bsp.shaders {
+        let lower = shader.name.to_ascii_lowercase();
+        if DESERT_TOKENS.iter().any(|tok| lower.contains(tok)) {
+            desert_hits += 1;
+        }
+        if SNOW_TOKENS.iter().any(|tok| lower.contains(tok)) {
+            snow_hits += 1;
+        }
+    }
+    desert_hits >= 3
+        && desert_hits > snow_hits
+        && (desert_hits * 100 / total >= 4 || desert_hits >= 8)
 }
 
 /// Camera component & GPU uniform driving the thermal shimmer post-process pass.
@@ -248,7 +280,6 @@ pub struct ThermalShimmerContext<'w> {
     fog: Option<Res<'w, GlobalFogState>>,
     weather: Option<Res<'w, WeatherConfig>>,
     night: Option<Res<'w, NightLighting>>,
-    ambient: Option<Res<'w, AmbientParticlesState>>,
     combat_lights: Option<Res<'w, CombatLightPool>>,
     occlusion: Option<Res<'w, WorldViewOcclusion>>,
     hw_profile: Option<Res<'w, HardwareProfileState>>,
@@ -277,6 +308,7 @@ pub fn sync_thermal_shimmer_system(
             Without<MultiviewCamera>,
         ),
     >,
+    mut desert_cache: Local<DesertMapCache>,
 ) {
     let eff = CachedEffectiveVisualLab::resolve(
         ctx.cached_eff.as_deref(),
@@ -294,6 +326,15 @@ pub fn sync_thermal_shimmer_system(
         .as_deref()
         .is_some_and(WorldViewOcclusion::is_occluded);
     let bsp = ctx.loaded_map.bsp.as_deref();
+    let bsp_ptr = ctx
+        .loaded_map
+        .bsp
+        .as_ref()
+        .map(|b| Arc::as_ptr(b) as usize);
+    if desert_cache.last_bsp_ptr != bsp_ptr {
+        desert_cache.last_bsp_ptr = bsp_ptr;
+        desert_cache.is_desert = bsp.is_some_and(detect_desert_map);
+    }
 
     if !eff.thermal_shimmer || skip_sw || underwater || occluded || bsp.is_none() {
         for (entity, _, _, _, current) in &mut cameras {
@@ -306,7 +347,7 @@ pub fn sync_thermal_shimmer_system(
         return;
     }
 
-    let desert_horizon = ctx.ambient.as_deref().is_some_and(|a| a.is_desert_map)
+    let desert_horizon = desert_cache.is_desert
         && ctx.runtime.has_sun
         && !ctx.runtime.sun_is_moon
         && ctx

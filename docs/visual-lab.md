@@ -5,7 +5,7 @@ The **Visual Lab** (`Options -> SYSTEM -> Visual Lab`) exposes 100% copyright-sa
 ## Guardrails & Defaults
 
 - **Two-Tier Activation:**
-  - **Graduated `ET Gold` Defaults:** Calibrated core features (`r_expIbl`, `r_expDirLightgrid`, `r_expMicroDetail`, `r_expWeatherSurfaces`, `r_expFoliage`, `r_expSkyAtmosphere`, `r_expPbrSidecars`, `r_expAlphaShadows`, `r_expShadowFilter`, `r_expLightmapAo`, `r_expHybridSun`, `r_expAerialPerspective`, `r_expNightLighting`, `r_expWaterSplashes`, `r_expAmbientParticles`, `r_expThermalShimmer`) default **On** under `VisualPreset::EtGold` and run even while `r_expEnabled 0`. Each can still be overridden individually via console cvars or Custom graphics settings.
+  - **Graduated `ET Gold` Defaults:** Calibrated core features (`r_expIbl`, `r_expDirLightgrid`, `r_expMicroDetail`, `r_expWeatherSurfaces`, `r_expFoliage`, `r_expSkyAtmosphere`, `r_expPbrSidecars`, `r_expAlphaShadows`, `r_expShadowFilter`, `r_expLightmapAo`, `r_expHybridSun`, `r_expAerialPerspective`, `r_expNightLighting`, `r_expWaterSplashes`, `r_expThermalShimmer`) default **On** under `VisualPreset::EtGold` and run even while `r_expEnabled 0`. Each can still be overridden individually via console cvars or Custom graphics settings.
   - **Experimental & Deprecated Opt-Ins:** Every non-graduated `r_exp*` feature defaults **Off** (or neutral: `inherit`, `map`, `0.00`, `1.00`) and only takes effect when `r_expEnabled 1`.
 - **Master Experimental Switch:** Toggle `r_expEnabled 0/1` to enable or bypass all experimental and deprecated hooks at once without affecting graduated `ET Gold` defaults.
 - **Classic / Competitive Parity:** Selecting `VisualPreset::Classic` automatically bypasses **every** `r_exp*` hook—both graduated `ET Gold` features and experimental/deprecated opt-ins.
@@ -39,7 +39,6 @@ The **Visual Lab** (`Options -> SYSTEM -> Visual Lab`) exposes 100% copyright-sa
 | `r_expAerialPerspective` | `0.28` | Yes | Physical distance/height aerial perspective haze (`0.0..=1.0`) |
 | `r_expNightLighting` | `1.00` | Yes | Night lighting realism (`0.0..=1.0`): night-only HDR lamp/window glow + bloom, scotopic (Purkinje) night vision, shadow-lift grading, nearest-lamp specular budget, in-air lamp scattering, and narrow eye adaptation |
 | `r_expWaterSplashes` | `1` | Yes | Realistic shader-driven water splashes (`water_splash.wgsl`): dispersive specular ripples, organic lacy whitewater foam, 3D flaring liquid splash crowns, shoreline clamping, water-body tinting, and procedural droplet/sheet sprites clipped at the waterline |
-| `r_expAmbientParticles` | `1` | Yes | Camera-local biome-aware `bevy_hanabi` ambient micro-atmosphere: wind-driven snow spindrift, desert sand wisps, sunlit dust motes, low mist wisps (`SkyCeilingMap`-clamped outdoors), and rising fire embers; respects `cg_atmosphericEffects` and pauses underwater |
 | `r_expThermalShimmer` | `1` | Yes | Depth-aware screen-space heat haze (`thermal_shimmer.wgsl`) above visible flames, flamethrowers, burning wrecks, and explosions plus subtle distant mirage on sunlit desert maps; excludes viewmodels/foreground geometry and detaches for zero cost when idle |
 
 ## Experimental Opt-In Cvars (Gated Behind `r_expEnabled 1`)

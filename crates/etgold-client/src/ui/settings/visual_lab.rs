@@ -421,18 +421,6 @@ pub(super) fn render_visual_lab_tab(
                 }
                 ui.end_row();
 
-                ui.label("Ambient Biome Particles (r_expAmbientParticles)");
-                if ui
-                    .checkbox(
-                        &mut cfg.ambient_particles,
-                        "Snow spindrift, sunlit dust motes, low mist wisps & fire embers",
-                    )
-                    .changed()
-                {
-                    let _ = cvars.set_bool("r_expAmbientParticles", cfg.ambient_particles);
-                }
-                ui.end_row();
-
                 ui.label("Thermal Shimmer (r_expThermalShimmer)");
                 if ui
                     .checkbox(

@@ -39,7 +39,6 @@ use crate::bridge::offline::OfflinePlayer;
 use crate::demo_play::DemoPlayback;
 use crate::roq::CinematicPlayerState;
 use crate::ui::state::UiScreen;
-use crate::vfx::ambient::AmbientParticleEmitter;
 use crate::vfx::weather::WeatherEmitter;
 use crate::vfx::{ActiveSmokePlume, SkyCeilingMap, WeatherConfig};
 
@@ -335,7 +334,6 @@ pub struct WorldUnloadState<'w, 's> {
         Entity,
         Or<(
             With<WeatherEmitter>,
-            With<AmbientParticleEmitter>,
             With<ActiveSmokePlume>,
             With<WaterSplash>,
         )>,

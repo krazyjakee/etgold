@@ -8,7 +8,6 @@ use crate::render::visual_lab::{
     is_graduated_visual_lab_cvar,
 };
 use crate::vfx::WeatherKind;
-use crate::vfx::ambient::AmbientBiome;
 use crate::vfx::particles::MAX_EXP_COMBAT_DEBRIS;
 
 /// Status of one Visual Lab feature on the current map.
@@ -112,10 +111,6 @@ pub struct FeatureNoteInputs {
     ///
     /// [`NightLighting::effective_amount`]: crate::render::night::NightLighting::effective_amount
     pub night_amount: f32,
-    /// Active ambient micro-atmosphere biome on this map.
-    pub ambient_biome: AmbientBiome,
-    /// Active nearby fire/torch ambient ember emitters.
-    pub ambient_embers: usize,
     /// Active visible screen-space thermal shimmer plumes.
     pub thermal_plumes: usize,
     /// Whether subtle distant desert horizon shimmer is active.
@@ -945,25 +940,6 @@ pub fn compute_feature_notes(
                 )
             } else {
                 (Idle, "No water surfaces detected on this map".to_owned())
-            }
-        },
-    );
-    push(
-        cfg.ambient_particles,
-        "Ambient Biome Particles",
-        "r_expAmbientParticles",
-        &|| {
-            if inp.underwater {
-                (Idle, "Paused while submerged underwater".to_owned())
-            } else if inp.ambient_biome != AmbientBiome::None {
-                let embers = if inp.ambient_embers > 0 {
-                    format!(" + {} fire ember source(s)", inp.ambient_embers)
-                } else {
-                    String::new()
-                };
-                (Active, format!("{}{embers}", inp.ambient_biome.label()))
-            } else {
-                (Idle, "Waiting for map traits / SkyCeilingMap".to_owned())
             }
         },
     );
