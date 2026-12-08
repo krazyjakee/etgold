@@ -102,11 +102,15 @@ const SKY_FLAG_CLEAR_FOG: u32 = 1 << 9;
 /// occlusion, and cool lunar corona) instead of a flat solar halo on night/moonlit maps.
 const SKY_FLAG_MOON: u32 = 1 << 10;
 
+/// Render layer of `.egw` / `sky_camera` standalone 3D vista meshes and portal sunlight,
+/// isolated from [`SKY_PORTAL_SCENE_LAYER`] so playable `.egw` brushes, cabinets, and flags
+/// (which have no BSP PVS to cull them from layer 23) never leak into the 3D skybox vista.
+pub const SKY_PORTAL_VISTA_LAYER: usize = 19;
 /// Render layer of the main view's sky (seen only by non-portal cameras).
 pub const SKY_MAIN_LAYER: usize = 21;
 /// Render layer of the portal scene's sky (seen only by the portal camera).
 const SKY_PORTAL_LAYER: usize = 22;
-/// Render layer of world content inside the sky portal camera's PVS.
+/// Render layer of world content inside a classic BSP `props_skyportal` camera's PVS.
 pub const SKY_PORTAL_SCENE_LAYER: usize = 23;
 /// Render layer of the multiview PIP cameras' sky.
 pub const SKY_MULTIVIEW_LAYER: usize = 25;
