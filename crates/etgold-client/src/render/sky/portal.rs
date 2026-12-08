@@ -617,9 +617,10 @@ pub fn update_sky_portal_camera_system(
     mut images: ResMut<Assets<Image>>,
     mut state: ResMut<SkyRenderState>,
 ) {
-    let active_vista = portal_state
-        .server
-        .is_none()
+    // An explicit non-empty server `CS_SKYBOXORG` (`Some(Some(_))`) overrides a map vista; an
+    // empty configstring (`Some(None)`, standard on `.egw` servers) must not suppress `.egwsky`.
+    let server_has_portal = matches!(portal_state.server, Some(Some(_)));
+    let active_vista = (!server_has_portal)
         .then(|| vista_state.as_deref().and_then(|v| v.active.as_ref()))
         .flatten();
     let portal = portal_state

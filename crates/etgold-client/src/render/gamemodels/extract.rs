@@ -101,6 +101,40 @@ pub(super) fn offline_scripted_preview_from_entity(ent: &BspEntity) -> Option<Mi
     offline_scripted_preview_from_entity_inner(ent, true)
 }
 
+/// Stock health/ammo supply stand models shown for `misc_cabinet_*` in offline Explore Map mode.
+const DEFAULT_CABINET_HEALTH_MODEL: &str = "models/mapobjects/supplystands/stand_health.md3";
+const DEFAULT_CABINET_AMMO_MODEL: &str = "models/mapobjects/supplystands/stand_ammo.md3";
+
+fn offline_capture_flag_model(ent: &BspEntity) -> Option<String> {
+    let raw_team = ent
+        .get("initial_team")
+        .or_else(|| ent.get("team"))
+        .map(str::trim)
+        .unwrap_or("");
+    let spawnflags = ent
+        .get("spawnflags")
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(0);
+    let key = if raw_team.eq_ignore_ascii_case("allies")
+        || raw_team.eq_ignore_ascii_case("blue")
+        || raw_team == "2"
+        || (raw_team.is_empty() && (spawnflags & 2) != 0)
+    {
+        "model_allies"
+    } else if raw_team.eq_ignore_ascii_case("neutral")
+        || raw_team.eq_ignore_ascii_case("none")
+        || raw_team == "0"
+    {
+        "model_neutral"
+    } else {
+        "model_axis"
+    };
+    non_inline_model(ent.get(key))
+        .or_else(|| non_inline_model(ent.get("model_axis")))
+        .or_else(|| non_inline_model(ent.get("model_allies")))
+        .or_else(|| non_inline_model(ent.get("model_neutral")))
+}
+
 fn offline_scripted_preview_from_entity_inner(
     ent: &BspEntity,
     respect_trigger_spawn: bool,
@@ -129,6 +163,34 @@ fn offline_scripted_preview_from_entity_inner(
         non_inline_model(ent.get("model2"))?
     } else if class.eq_ignore_ascii_case("misc_mg42") {
         non_inline_model(ent.get("model")).unwrap_or_else(|| DEFAULT_MG42_MODEL.to_owned())
+    } else if class.eq_ignore_ascii_case("egw_objective") {
+        // Show each objective in its starting match state (`model_unbuilt` for constructibles,
+        // `model_built` for destructibles) so Explore Map mirrors live match start.
+        let is_constructible = ent
+            .get("kind")
+            .is_some_and(|k| k.trim().eq_ignore_ascii_case("constructible"));
+        let key = if is_constructible {
+            "model_unbuilt"
+        } else {
+            "model_built"
+        };
+        non_inline_model(ent.get(key))?
+    } else if class.eq_ignore_ascii_case("egw_capture_flag")
+        || class.eq_ignore_ascii_case("team_WOLF_checkpoint")
+    {
+        offline_capture_flag_model(ent)?
+    } else if class.eq_ignore_ascii_case("egw_carryable") {
+        non_inline_model(ent.get("model"))?
+    } else if class.eq_ignore_ascii_case("misc_cabinet_health") {
+        if ent.get("static_stand").is_some_and(|s| s.trim() == "1") {
+            return None;
+        }
+        DEFAULT_CABINET_HEALTH_MODEL.to_owned()
+    } else if class.eq_ignore_ascii_case("misc_cabinet_supply") {
+        if ent.get("static_stand").is_some_and(|s| s.trim() == "1") {
+            return None;
+        }
+        DEFAULT_CABINET_AMMO_MODEL.to_owned()
     } else {
         return None;
     };

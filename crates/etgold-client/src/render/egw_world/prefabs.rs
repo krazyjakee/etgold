@@ -351,6 +351,40 @@ pub(super) fn load_glb_textured_parts(
                 .map_or_else(|| (default_mat.clone(), false), |(h, n)| (h.clone(), *n));
             let mut mesh =
                 crate::render::models::glb_primitive_to_bevy_mesh_with_tangents(prim, has_normal);
+            // `StandardMaterial` vista meshes (`.egwsky` horizon oceans, distant islands, ships)
+            // use glTF `COLOR_0` as linear vertex colours rather than foliage wind-sway weights.
+            if let Some(cols) = prim.colors.as_ref()
+                && cols.len() == prim.positions.len()
+            {
+                let sanitized: Vec<[f32; 4]> = cols
+                    .iter()
+                    .map(|c| {
+                        [
+                            if c[0].is_finite() {
+                                c[0].clamp(0.0, 1.0)
+                            } else {
+                                1.0
+                            },
+                            if c[1].is_finite() {
+                                c[1].clamp(0.0, 1.0)
+                            } else {
+                                1.0
+                            },
+                            if c[2].is_finite() {
+                                c[2].clamp(0.0, 1.0)
+                            } else {
+                                1.0
+                            },
+                            if c[3].is_finite() {
+                                c[3].clamp(0.0, 1.0)
+                            } else {
+                                1.0
+                            },
+                        ]
+                    })
+                    .collect();
+                mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, sanitized);
+            }
             mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
             (meshes.add(mesh), mat)
         })

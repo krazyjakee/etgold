@@ -549,7 +549,10 @@ pub fn update_sky_system(
     (time, clock): (Res<Time>, Option<Res<super::PresentationClock>>),
     cvars: Res<RenderCvarState>,
     state: Res<SkyRenderState>,
-    portal_state: Option<Res<SkyPortalState>>,
+    (portal_state, vista_state): (
+        Option<Res<SkyPortalState>>,
+        Option<Res<Skybox3dVistaState>>,
+    ),
     visual_lab: Option<Res<super::visual_lab::VisualLabConfig>>,
     cached_vl: Option<Res<super::visual_lab::CachedEffectiveVisualLab>>,
     vl_runtime: Option<Res<super::visual_lab::VisualLabRuntimeAssets>>,
@@ -623,9 +626,18 @@ pub fn update_sky_system(
                 Some(srgb_to_linear_rgba(spec.color))
             })
         });
+    let server_has_portal = portal_state
+        .as_deref()
+        .is_some_and(|p| matches!(p.server, Some(Some(_))));
     let portal_fog_linear = portal_state
         .as_deref()
         .and_then(SkyPortalState::effective)
+        .or_else(|| {
+            (!server_has_portal)
+                .then(|| vista_state.as_deref().and_then(|v| v.active.as_ref()))
+                .flatten()
+                .map(EgwSkybox3dVista::as_sky_portal)
+        })
         .and_then(|p| p.fog)
         .map(|f| srgb_to_linear_rgba(f.color));
 
