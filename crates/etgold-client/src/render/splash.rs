@@ -422,6 +422,7 @@ impl WaterSplashAssets {
             .clone()
     }
 
+    #[allow(clippy::approx_constant)]
     fn next_seed(&mut self) -> f32 {
         self.seed_seq = self.seed_seq.wrapping_add(1);
         (self.seed_seq as f32 * 1.618_034) % 97.0

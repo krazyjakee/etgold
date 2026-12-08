@@ -124,9 +124,14 @@ fn cell_is_cutout_in_mask(
 }
 
 /// Build a hierarchical `4×4` `max_z` mip-pyramid over `(width - 1) × (height - 1)` quads.
+///
+/// Each block's `max_z` includes the exact `SURFACE_CLIP_EPSILON / n_top.z` vertical pullback
+/// upper bound for every non-cutout quad it covers so coarse Z-culling in `trace_mip_region`
+/// cannot skip a steeper neighbor block after an adjacent hit.
 fn build_max_z_pyramid(
     width: usize,
     height: usize,
+    inv_cell_sum: f32,
     data: &EgwHeightfieldTileData,
     cutout_mask: Option<&EgwHeightfieldCutoutMask>,
 ) -> Vec<MaxZMipLevel> {
@@ -149,24 +154,21 @@ fn build_max_z_pyramid(
             let gx0 = bc * HF_MIP_FACTOR;
             let gx1 = (gx0 + HF_MIP_FACTOR).min(quad_w);
             let mut m = f32::NEG_INFINITY;
-            if let Some(mask) = cutout_mask {
-                for gy in gy0..gy1 {
-                    for gx in gx0..gx1 {
-                        if cell_is_cutout_in_mask(mask, quad_w, quad_h, gx, gy) {
-                            continue;
-                        }
-                        m = m
-                            .max(data.grid_height(gx, gy))
-                            .max(data.grid_height(gx + 1, gy))
-                            .max(data.grid_height(gx, gy + 1))
-                            .max(data.grid_height(gx + 1, gy + 1));
+            for gy in gy0..gy1 {
+                for gx in gx0..gx1 {
+                    if let Some(mask) = cutout_mask
+                        && cell_is_cutout_in_mask(mask, quad_w, quad_h, gx, gy)
+                    {
+                        continue;
                     }
-                }
-            } else {
-                for gy in gy0..=gy1 {
-                    for gx in gx0..=gx1 {
-                        m = m.max(data.grid_height(gx, gy));
-                    }
+                    let z00 = data.grid_height(gx, gy);
+                    let z10 = data.grid_height(gx + 1, gy);
+                    let z01 = data.grid_height(gx, gy + 1);
+                    let z11 = data.grid_height(gx + 1, gy + 1);
+                    let q_max = z00.max(z10).max(z01).max(z11);
+                    let q_min = z00.min(z10).min(z01).min(z11);
+                    let clip_z_pad = SURFACE_CLIP_EPSILON * (1.0 + (q_max - q_min) * inv_cell_sum);
+                    m = m.max(q_max + clip_z_pad);
                 }
             }
             max_z0.push(m);
@@ -353,8 +355,16 @@ impl EgwHeightfieldCollider {
         }
         let diag_a_signbits = ClipPlane::new(diag_a_normal, 0.0).signbits;
         let diag_b_signbits = ClipPlane::new(-diag_a_normal, 0.0).signbits;
+        let inv_cell_dx = 1.0 / cell_dx;
+        let inv_cell_dy = 1.0 / cell_dy;
         let cutout_mask = entry.cutout_mask.filter(|m| !m.is_empty());
-        let mip_levels = build_max_z_pyramid(width, height, &entry.data, cutout_mask.as_ref());
+        let mip_levels = build_max_z_pyramid(
+            width,
+            height,
+            inv_cell_dx + inv_cell_dy,
+            &entry.data,
+            cutout_mask.as_ref(),
+        );
         let all_surface_flags = layer_surface_flags
             .iter()
             .fold(entry.tile.surface_flags, |acc, &f| acc | f);
@@ -368,8 +378,8 @@ impl EgwHeightfieldCollider {
             bottom_z: min_z - TERRAIN_THICKNESS,
             cell_dx,
             cell_dy,
-            inv_cell_dx: 1.0 / cell_dx,
-            inv_cell_dy: 1.0 / cell_dy,
+            inv_cell_dx,
+            inv_cell_dy,
             inv_tile_size: 1.0 / entry.tile.tile_size,
             diag_a_normal,
             diag_a_signbits,
