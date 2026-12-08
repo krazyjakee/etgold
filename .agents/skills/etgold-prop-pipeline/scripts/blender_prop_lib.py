@@ -197,6 +197,10 @@ def make_original_material(
     albedo_img.colorspace_settings.name = "sRGB"
     tex_albedo = nt.nodes.new("ShaderNodeTexImage")
     tex_albedo.image = albedo_img
+    if alpha_mode in ("MASK", "BLEND"):
+        # Export glTF CLAMP_TO_EDGE so alpha leaf/foliage cards never wrap opposite-edge pixels
+        # across the opposite quad border as stray thin lines.
+        tex_albedo.extension = "EXTEND"
     nt.links.new(tex_albedo.outputs["Color"], bsdf.inputs["Base Color"])
     if alpha_mode in ("MASK", "BLEND"):
         nt.links.new(tex_albedo.outputs["Alpha"], bsdf.inputs["Alpha"])
@@ -254,8 +258,15 @@ def strip_preview_only_textures() -> int:
     return removed
 
 
-def _link_mesh_object(name: str, bm: bmesh.BMesh, material: bpy.types.Material | None = None) -> bpy.types.Object:
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+def _link_mesh_object(
+    name: str,
+    bm: bmesh.BMesh,
+    material: bpy.types.Material | None = None,
+    *,
+    recalc_normals: bool = True,
+) -> bpy.types.Object:
+    if recalc_normals:
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     mesh = bpy.data.meshes.new(name)
     bm.to_mesh(mesh)
     bm.free()
@@ -641,6 +652,16 @@ def render_preview_sheet(
             show_collision_panel,
         ),
     ]
+
+    # Enforce backface culling on all single-sided materials during preview rendering so inverted
+    # normals (e.g. inside-out tree trunks) show up immediately in preview.png instead of hiding
+    # behind Blender's default double-sided shading.
+    for mat in bpy.data.materials:
+        if mat is not None and not getattr(mat, "use_backface_culling", False):
+            # Only force culling on opaque single-sided materials (leave alpha-masked/blended
+            # double-sided foliage cards alone).
+            if getattr(mat, "blend_method", "OPAQUE") == "OPAQUE":
+                mat.use_backface_culling = True
 
     panels: list[np.ndarray] = []
     with tempfile.TemporaryDirectory(prefix="etgold_preview_") as td:

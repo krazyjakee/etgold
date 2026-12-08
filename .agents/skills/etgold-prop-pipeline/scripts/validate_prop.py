@@ -63,6 +63,276 @@ CLIP_KEYWORD = "clip"
 SEE_THROUGH_WARN = 0.25
 SEE_THROUGH_ERROR = 0.35
 SEE_THROUGH_RAYS = 400
+# glTF sampler wrap constants.
+GLTF_WRAP_CLAMP_TO_EDGE = 33071
+GLTF_WRAP_REPEAT = 10497
+
+
+def check_inverted_winding(
+    node_name: str,
+    tris: list[tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]],
+) -> list[str]:
+    """Detect inside-out single-sided shells (negative signed volume on closed components, or
+    strongly inward-facing normals on open tubes like tree trunks)."""
+    if len(tris) < 4:
+        return []
+    # Quantize vertex positions to weld shared edges.
+    def qv(p: tuple[float, float, float]) -> tuple[int, int, int]:
+        return (round(p[0] * 32.0), round(p[1] * 32.0), round(p[2] * 32.0))
+
+    edge_tris: dict[tuple[tuple[int, int, int], tuple[int, int, int]], list[int]] = {}
+    qtris: list[tuple[tuple[int, int, int], tuple[int, int, int], tuple[int, int, int]]] = []
+    for ti, (a, b, c) in enumerate(tris):
+        qa, qb, qc = qv(a), qv(b), qv(c)
+        qtris.append((qa, qb, qc))
+        for u, v in ((qa, qb), (qb, qc), (qc, qa)):
+            key = (u, v) if u <= v else (v, u)
+            edge_tris.setdefault(key, []).append(ti)
+
+    # Split into edge-connected components.
+    visited = [False] * len(tris)
+    errs: list[str] = []
+    for start in range(len(tris)):
+        if visited[start]:
+            continue
+        comp: list[int] = []
+        q = [start]
+        visited[start] = True
+        while q:
+            cur = q.pop()
+            comp.append(cur)
+            qa, qb, qc = qtris[cur]
+            for u, v in ((qa, qb), (qb, qc), (qc, qa)):
+                key = (u, v) if u <= v else (v, u)
+                for nxt in edge_tris.get(key, ()):
+                    if not visited[nxt]:
+                        visited[nxt] = True
+                        q.append(nxt)
+        if len(comp) < 4:
+            continue
+
+        # Check whether component is closed (every edge shared by 2 triangles).
+        comp_edges: dict[tuple[tuple[int, int, int], tuple[int, int, int]], int] = {}
+        for ti in comp:
+            qa, qb, qc = qtris[ti]
+            for u, v in ((qa, qb), (qb, qc), (qc, qa)):
+                key = (u, v) if u <= v else (v, u)
+                comp_edges[key] = comp_edges.get(key, 0) + 1
+        boundary_edges = sum(1 for cnt in comp_edges.values() if cnt == 1)
+
+        if boundary_edges == 0:
+            # Closed manifold shell: signed volume must be positive for outward normals!
+            vol6 = 0.0
+            for ti in comp:
+                a, b, c = tris[ti]
+                cx = b[1] * c[2] - b[2] * c[1]
+                cy = b[2] * c[0] - b[0] * c[2]
+                cz = b[0] * c[1] - b[1] * c[0]
+                vol6 += a[0] * cx + a[1] * cy + a[2] * cz
+            if vol6 < -6.0:
+                errs.append(
+                    f"INVERTED NORMALS: closed single-sided shell in '{node_name}' has negative "
+                    f"signed volume ({vol6 / 6.0:.1f} u^3, {len(comp)} tris) — players will see "
+                    "the inside! Run bmesh.ops.recalc_face_normals and verify with backface culling."
+                )
+        elif len(comp) >= 12:
+            # Open single-sided tube/shell (e.g. open-bottom curved tree trunk): compare face
+            # normals radially against local Z-slice centroids so tall curved trunks get ~-1.0
+            # when inverted instead of being diluted by the global Z centroid.
+            xs = [p[0] for ti in comp for p in tris[ti]]
+            ys = [p[1] for ti in comp for p in tris[ti]]
+            zs = [p[2] for ti in comp for p in tris[ti]]
+            z_min_c, z_max_c = min(zs), max(zs)
+            span_xy = max(max(xs) - min(xs), max(ys) - min(ys))
+            span_z = z_max_c - z_min_c
+            if span_xy > 4.0 and span_z > 8.0:
+                n_bins = max(1, min(16, int(span_z // 24.0)))
+                bin_sum_x = [0.0] * n_bins
+                bin_sum_y = [0.0] * n_bins
+                bin_cnt = [0] * n_bins
+                for ti in comp:
+                    for p in tris[ti]:
+                        b = min(n_bins - 1, max(0, int((p[2] - z_min_c) / max(span_z, 1e-4) * n_bins)))
+                        bin_sum_x[b] += p[0]
+                        bin_sum_y[b] += p[1]
+                        bin_cnt[b] += 1
+                cx_all = sum(xs) / len(xs)
+                cy_all = sum(ys) / len(ys)
+                weighted_dot = 0.0
+                total_area = 0.0
+                for ti in comp:
+                    a, b, c = tris[ti]
+                    ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+                    vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+                    nx = uy * vz - uz * vy
+                    ny = uz * vx - ux * vz
+                    nz = ux * vy - uy * vx
+                    n_xy = math.hypot(nx, ny)
+                    if n_xy < 1e-4:
+                        continue
+                    tx = (a[0] + b[0] + c[0]) / 3.0
+                    ty = (a[1] + b[1] + c[1]) / 3.0
+                    tz = (a[2] + b[2] + c[2]) / 3.0
+                    bi = min(n_bins - 1, max(0, int((tz - z_min_c) / max(span_z, 1e-4) * n_bins)))
+                    bx = bin_sum_x[bi] / bin_cnt[bi] if bin_cnt[bi] else cx_all
+                    by = bin_sum_y[bi] / bin_cnt[bi] if bin_cnt[bi] else cy_all
+                    rx, ry = tx - bx, ty - by
+                    r_xy = math.hypot(rx, ry)
+                    if r_xy < 1e-3:
+                        continue
+                    dot = (nx * rx + ny * ry) / (n_xy * r_xy)
+                    weighted_dot += dot * n_xy
+                    total_area += n_xy
+                if total_area > 1e-3 and (weighted_dot / total_area) < -0.25:
+                    errs.append(
+                        f"INVERTED NORMALS: open single-sided shell in '{node_name}' faces inward "
+                        f"(avg radial outward dot = {weighted_dot / total_area:.2f}, {len(comp)} tris) — "
+                        "check tube/lathe winding order and re-verify with backface culling enabled."
+                    )
+    return errs
+
+
+def check_coplanar_zfighting(
+    prim_tris: list[tuple[str, int, list[tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]]]],
+) -> list[str]:
+    """Detect overlapping coplanar faces from different materials/primitives (classic windowsill
+    and wall-trim Z-fighting flicker)."""
+    buckets: dict[tuple[int, int, int, int], list[tuple[str, int, tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]]] = {}
+    for nname, mat_idx, tris in prim_tris:
+        for a, b, c in tris:
+            ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+            vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+            nx = uy * vz - uz * vy
+            ny = uz * vx - ux * vz
+            nz = ux * vy - uy * vx
+            nlen = math.sqrt(nx * nx + ny * ny + nz * nz)
+            if nlen < 4.0:
+                continue
+            nx, ny, nz = nx / nlen, ny / nlen, nz / nlen
+            d = nx * a[0] + ny * a[1] + nz * a[2]
+            # Canonicalize sign so same-facing coplanar faces share bucket.
+            key = (round(nx * 20), round(ny * 20), round(nz * 20), round(d * 2))
+            buckets.setdefault(key, []).append((nname, mat_idx, a, b, c))
+
+    conflicts = 0
+    examples: list[str] = []
+    for entries in buckets.values():
+        if len(entries) < 2 or len(entries) > 400:
+            continue
+        # Only flag cross-material / cross-primitive coplanar overlap.
+        mats_present = {e[1] for e in entries}
+        if len(mats_present) < 2:
+            continue
+        # Project onto dominant 2D axes.
+        _, _, a0, b0, c0 = entries[0]
+        ux, uy, uz = b0[0] - a0[0], b0[1] - a0[1], b0[2] - a0[2]
+        vx, vy, vz = c0[0] - a0[0], c0[1] - a0[1], c0[2] - a0[2]
+        an = (abs(uy * vz - uz * vy), abs(uz * vx - ux * vz), abs(ux * vy - uy * vx))
+        drop_axis = an.index(max(an))
+        axes = [i for i in range(3) if i != drop_axis]
+
+        def bbox2d(a, b, c):
+            xs = (a[axes[0]], b[axes[0]], c[axes[0]])
+            ys = (a[axes[1]], b[axes[1]], c[axes[1]])
+            return (min(xs), max(xs), min(ys), max(ys))
+
+        boxes = [bbox2d(e[2], e[3], e[4]) for e in entries]
+        for i in range(len(entries)):
+            ni, mi, ai, bi, ci = entries[i]
+            x0i, x1i, y0i, y1i = boxes[i]
+            for j in range(i + 1, len(entries)):
+                nj, mj, aj, bj, cj = entries[j]
+                if mi == mj:
+                    continue
+                x0j, x1j, y0j, y1j = boxes[j]
+                ox = min(x1i, x1j) - max(x0i, x0j)
+                oy = min(y1i, y1j) - max(y0i, y0j)
+                if ox > 1.5 and oy > 1.5:
+                    # Check true plane distance < 0.25u
+                    ux, uy, uz = bi[0] - ai[0], bi[1] - ai[1], bi[2] - ai[2]
+                    vx, vy, vz = ci[0] - ai[0], ci[1] - ai[1], ci[2] - ai[2]
+                    nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+                    nlen = math.sqrt(nx * nx + ny * ny + nz * nz)
+                    if nlen < 1e-6:
+                        continue
+                    dist = abs(((aj[0] - ai[0]) * nx + (aj[1] - ai[1]) * ny + (aj[2] - ai[2]) * nz) / nlen)
+                    if dist < 0.25:
+                        conflicts += 1
+                        if len(examples) < 3:
+                            examples.append(f"{ni}(mat {mi}) vs {nj}(mat {mj}) overlap ~{ox:.1f}x{oy:.1f}u")
+                        break
+            if conflicts >= 12:
+                break
+    if conflicts:
+        return [
+            f"Z-FIGHTING: detected {conflicts}+ coplanar overlapping face pair(s) across different "
+            f"materials ({'; '.join(examples)}). Offset trims/sills/frames >= 1.5u proud of walls "
+            "or recess openings cleanly so faces never share the same plane."
+        ]
+    return []
+
+
+def check_alpha_card_edges(gltf: dict[str, Any], bin_chunk: bytes) -> list[str]:
+    """Flag alpha-masked textures whose opaque pixels touch the 1px border while using REPEAT
+    wrap mode (causes visible lines sticking out of leaves in-engine)."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return []
+    materials = gltf.get("materials", [])
+    textures = gltf.get("textures", [])
+    samplers = gltf.get("samplers", [])
+    images = gltf.get("images", [])
+    warns: list[str] = []
+    checked_imgs: set[int] = set()
+    for mat in materials:
+        if mat.get("alphaMode") != "MASK":
+            continue
+        bct = (mat.get("pbrMetallicRoughness") or {}).get("baseColorTexture")
+        if not bct:
+            continue
+        tex_idx = bct.get("index")
+        if tex_idx is None or tex_idx >= len(textures):
+            continue
+        tex = textures[tex_idx]
+        samp_idx = tex.get("sampler")
+        wrap_s = GLTF_WRAP_REPEAT
+        wrap_t = GLTF_WRAP_REPEAT
+        if samp_idx is not None and samp_idx < len(samplers):
+            wrap_s = samplers[samp_idx].get("wrapS", GLTF_WRAP_REPEAT)
+            wrap_t = samplers[samp_idx].get("wrapT", GLTF_WRAP_REPEAT)
+        if wrap_s == GLTF_WRAP_CLAMP_TO_EDGE and wrap_t == GLTF_WRAP_CLAMP_TO_EDGE:
+            continue
+        src_idx = tex.get("source")
+        if src_idx is None or src_idx >= len(images) or src_idx in checked_imgs:
+            continue
+        checked_imgs.add(src_idx)
+        bv_idx = images[src_idx].get("bufferView")
+        if bv_idx is None:
+            continue
+        bv = gltf["bufferViews"][bv_idx]
+        off = bv.get("byteOffset", 0)
+        raw = bin_chunk[off : off + bv["byteLength"]]
+        try:
+            im = Image.open(io.BytesIO(raw)).convert("RGBA")
+        except Exception:
+            continue
+        w, h = im.size
+        px = im.load()
+        top_hit = any(px[x, 0][3] > 32 for x in range(w))
+        bot_hit = any(px[x, h - 1][3] > 32 for x in range(w))
+        left_hit = any(px[0, y][3] > 32 for y in range(h))
+        right_hit = any(px[w - 1, y][3] > 32 for y in range(h))
+        if (wrap_t != GLTF_WRAP_CLAMP_TO_EDGE and (top_hit or bot_hit)) or (
+            wrap_s != GLTF_WRAP_CLAMP_TO_EDGE and (left_hit or right_hit)
+        ):
+            mname = mat.get("name", f"image_{src_idx}")
+            warns.append(
+                f"ALPHA CARD EDGE BLEED: material '{mname}' uses REPEAT wrap with opaque pixels on "
+                "the texture border — this creates visible thin lines sticking out of leaves! Set "
+                "tex.extension='EXTEND' (CLAMP_TO_EDGE) and leave a >=2px transparent border margin."
+            )
+    return warns
 
 
 def split_col_name(nname: str) -> tuple[str, bool]:
@@ -421,6 +691,8 @@ def validate_glb(
     col_nodes: list[dict[str, Any]] = []
     col_points: list[tuple[str, bool, list]] = []
     render_tris: list = []
+    single_sided_prims: list[tuple[str, list]] = []
+    zfight_prims: list[tuple[str, int, list]] = []
     sway_prims = 0
     sway_min = float("inf")
     sway_max = float("-inf")
@@ -503,11 +775,18 @@ def validate_glb(
                         if "indices" in prim
                         else list(range(vcount))
                     )
-                    render_tris.extend(
+                    prim_tri_list = [
                         (et_pts[tri_idx[k]], et_pts[tri_idx[k + 1]], et_pts[tri_idx[k + 2]])
                         for k in range(0, len(tri_idx) - 2, 3)
                         if max(tri_idx[k : k + 3]) < vcount
-                    )
+                    ]
+                    render_tris.extend(prim_tri_list)
+                    mat_idx = prim.get("material", -1)
+                    mat_obj = materials[mat_idx] if 0 <= mat_idx < len(materials) else {}
+                    if not mat_obj.get("doubleSided", False):
+                        single_sided_prims.append((nname, prim_tri_list))
+                    if mat_obj.get("alphaMode", "OPAQUE") == "OPAQUE":
+                        zfight_prims.append((nname, mat_idx, prim_tri_list))
                     attrs = prim.get("attributes", {})
                     if "TEXCOORD_0" not in attrs:
                         warnings.append(f"render node '{nname}' missing TEXCOORD_0 UVs")
@@ -537,6 +816,11 @@ def validate_glb(
         errors.append(f"collision pieces {len(col_nodes)} exceed cap ({MAX_COL_PIECES})")
     if render_prims == 0:
         errors.append("no drawable non-collision triangle primitives found")
+    if not is_lod1:
+        for sname, stris in single_sided_prims:
+            errors.extend(check_inverted_winding(sname, stris))
+        warnings.extend(check_coplanar_zfighting(zfight_prims))
+        warnings.extend(check_alpha_card_edges(gltf, bin_chunk))
     see_through: list[dict[str, Any]] = []
     if not is_lod1 and col_points and render_tris:
         try:
@@ -622,6 +906,7 @@ def main() -> int:
     prop_name = prop_dir.name
     expect_solid = True
     expect_wind_sway = False
+    expect_enterable = False
     allowed_original_mats: set[str] = set()
     manifest_path = prop_dir / "prop.toml"
     all_errors: list[str] = []
@@ -634,6 +919,7 @@ def main() -> int:
             prop_name = str(prop_tbl["name"])
         expect_solid = bool(prop_tbl.get("solid", True))
         expect_wind_sway = bool(prop_tbl.get("wind_sway", False))
+        expect_enterable = bool(prop_tbl.get("enterable", False))
         for mat_cfg in manifest.get("material", []):
             if mat_cfg.get("source") == "original" and mat_cfg.get("name"):
                 allowed_original_mats.add(str(mat_cfg["name"]).lower())
@@ -657,6 +943,14 @@ def main() -> int:
     )
     all_errors.extend(f"[LOD0] {e}" for e in errs0)
     all_warnings.extend(f"[LOD0] {w}" for w in warns0)
+    if expect_enterable:
+        b0 = sum0.get("bounds")
+        if b0 and b0["mins_et_zup"][2] > -16.0:
+            all_warnings.append(
+                f"[LOD0] enterable building min_z is {b0['mins_et_zup'][2]:.1f}u; extend a solid "
+                "foundation skirt down to z <= -24u and raise the interior floor slab >= +12u so "
+                "buildings never float on slopes or let terrain clip through the ground floor"
+            )
     report["lod0"] = sum0
 
     if lod1.is_file():

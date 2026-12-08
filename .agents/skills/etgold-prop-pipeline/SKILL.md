@@ -59,6 +59,33 @@ needed.
      in `prop.toml` and per-vertex weights baked into `COLOR_0` on LOD0 only.
 5. **Isolated paths:** Never write to `~/.etgold`. Read `pak0.pk3` and
    `z_etgold_hd_v1.pk3` strictly read-only.
+6. **Mandatory Reference-First & Visual QA Gate (NEVER SKIP):**
+   - **Never skip `reference.png`.** Even when historical photos exist, generate a
+     dedicated prop turnaround `reference.png` (Step 2) BEFORE writing `build.py`.
+   - **Never batch-approve props without inspecting every `preview.png`.** Open both
+     `reference.png` and `preview.png` via `read_file` for EVERY prop and verify
+     silhouette, proportion, texel sharpness, palette harmony, and zero artifacts.
+7. **Geometry & Material Quality Guards (Zero Flicker, Zero Inside-Out Meshes, Zero Leaf Lines):**
+   - **No inverted normals:** Always call `bmesh.ops.recalc_face_normals(bm, faces=bm.faces)`
+     on every closed or tubular mesh (especially procedural tree trunks/branches).
+     `blender_prop_lib.py` forces `use_backface_culling = True` on opaque materials during
+     preview renders, and `validate_prop.py` rejects negative-volume or inward-facing shells.
+   - **No coplanar Z-fighting:** Never place window frames, sills, lintels, trims, or decals
+     on the exact same plane as wall/floor faces. Offset all proud trim `>= 1.5 u` outside
+     the wall face (or cut clean non-overlapping jambs).
+   - **No alpha-card edge lines:** Alpha-masked foliage/leaf cards MUST use
+     `tex.extension = "EXTEND"` (`CLAMP_TO_EDGE` in glTF) AND keep a `>= 2 px` transparent
+     border on all non-stem edges so mipmapping/UV edge sampling never draws lines out of leaves.
+   - **Enterable buildings (`enterable = true` in `prop.toml`):** Always author an explicit
+     solid ground-floor slab raised `+12..+24 u` above `z = 0` (with entry steps/ramps) AND a
+     solid foundation skirt extending down to `z = -24..-32 u` so buildings never float on mild
+     terrain slopes and terrain never pokes through the interior floor!
+   - **Consistent biome palette for foliage/nature:** All trees, bushes, ferns, and ground
+     plants on a map MUST share one documented biome color palette (consistent hue/value/
+     saturation range for greens and bark; reserve higher saturation strictly for small
+     flower/accent details). Never author foliage textures using crude uniform procedural
+     dots/blobs — use `image-generator` or painterly high-detail botanical textures and inspect
+     tiled previews before embedding.
 
 ## Prop Directory Layout
 
@@ -107,10 +134,11 @@ Start from [starter_prop.toml](./examples/starter_prop.toml) and
      power-of-two (`256`, `512`, or `1024`) original albedo + optional `_n` /
      `_orm` under `maps/<map_name>/props/<prop_name>/textures/`.
 
-### Step 2: Generate Reference Image (`agy` or `codex` CLI)
+### Step 2: Generate Reference Image (`agy` or `codex` CLI) — MANDATORY GATE
 
-Generate a clean orthographic + 3/4 turnaround reference image saved to
-`maps/<map_name>/props/<prop_name>/reference.png` **before** modeling.
+**Do NOT skip this step.** Generate a clean orthographic + 3/4 turnaround reference image saved to
+`maps/<map_name>/props/<prop_name>/reference.png` **before** writing any Blender geometry. Historical
+photos are great context for your prompt, NOT a substitute for a clean multi-view prop turnaround.
 
 - **Option A — Inside an active Antigravity session (preferred when available):**
   Build the exact prompt using `--prompt-only`, then invoke the `image-generator`
@@ -222,13 +250,18 @@ blender --background --python maps/<map_name>/props/<prop_name>/build.py -- \
    python3 .agents/skills/etgold-prop-pipeline/scripts/validate_prop.py \
      maps/<map_name>/props/<prop_name>
    ```
-   Confirm exit code `0`:
+   Confirm exit code `0` and **zero warnings** on:
    - Zero copyrighted textures embedded in `.glb`
    - All `GlbLimits::runtime_prop()` caps satisfied
    - Valid convex `col_*` hulls in LOD0 and zero `col_*` in LOD1
-   - Grounded bounds (`min_z` near `0`) and expected dimensions in id Tech 3 Z-up
-2. Open both `reference.png` and `preview.png` (`read_file`) and compare
-   silhouette, proportions, UV alignment, material contrast, and collision hulls.
+   - **Zero inverted normals / inside-out closed or tubular shells**
+   - **Zero coplanar Z-fighting warnings** (windowsills, door frames, trims)
+   - **Zero alpha-card edge-bleed warnings** (`CLAMP_TO_EDGE` + clean transparent margins)
+   - Grounded bounds (`min_z` near `0`, or `<= -24u` foundation skirt + raised floor slab on
+     `enterable = true` buildings) and expected dimensions in id Tech 3 Z-up
+2. Open **BOTH** `reference.png` and `preview.png` (`read_file`) for EVERY prop and compare
+   silhouette, proportions, biome color-palette harmony, UV alignment, material contrast,
+   backface-culled solidity (no see-through trunks!), and collision hulls.
    Iterate on `build.py` until the Blender preview matches the reference and W:ET
    aesthetic cleanly.
 3. Share both `reference.png` and `preview.png` inline in chat using Markdown
