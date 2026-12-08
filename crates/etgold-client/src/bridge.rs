@@ -150,8 +150,11 @@ impl Plugin for EtBridgePlugin {
             )
             .add_systems(
                 PostUpdate,
+                net_loop::net_frame_system.in_set(net_loop::LiveFrameSet::Produce),
+            )
+            .add_systems(
+                PostUpdate,
                 (
-                    net_loop::net_frame_system,
                     net_loop::route_cgame_output_system,
                     viewmodels::sync_view_models_system,
                     world::sync_live_entities_system,
@@ -159,6 +162,7 @@ impl Plugin for EtBridgePlugin {
                     world::sync_live_camera_system,
                 )
                     .chain()
+                    .after(net_loop::LiveFrameSet::Produce)
                     .before(crate::render::animate_characters_system)
                     .before(TransformSystems::Propagate),
             )

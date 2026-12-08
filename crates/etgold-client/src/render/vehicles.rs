@@ -75,7 +75,7 @@ impl Plugin for VehicleRenderPlugin {
             .add_systems(
                 PostUpdate,
                 sync_vehicle_entities_system
-                    .after(crate::bridge::net_loop::net_frame_system)
+                    .after(crate::bridge::net_loop::LiveFrameSet::Produce)
                     .after(crate::bridge::world::sync_live_entities_system)
                     .before(TransformSystems::Propagate),
             );

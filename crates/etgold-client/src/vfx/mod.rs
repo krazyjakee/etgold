@@ -498,14 +498,14 @@ impl Plugin for EtVfxPlugin {
                     // `cent->akimboFire` of this frame's shooters, before the VFX routing and
                     // the held / first-person weapons place their flashes and brass.
                     crate::render::weapons::record_fire_hands_system
-                        .after(crate::bridge::net_loop::net_frame_system)
+                        .after(crate::bridge::net_loop::LiveFrameSet::Produce)
                         .before(crate::bridge::net_loop::route_cgame_output_system),
                     fragments::spawn_lost_hats_system
-                        .after(crate::bridge::net_loop::net_frame_system)
+                        .after(crate::bridge::net_loop::LiveFrameSet::Produce)
                         .before(crate::bridge::world::sync_live_entities_system)
                         .before(fragments::attach_fragment_models_system),
                     fragments::spawn_player_gibs_system
-                        .after(crate::bridge::net_loop::net_frame_system)
+                        .after(crate::bridge::net_loop::LiveFrameSet::Produce)
                         .before(crate::bridge::world::sync_live_entities_system)
                         .before(fragments::attach_fragment_models_system),
                     fragments::attach_fragment_models_system,

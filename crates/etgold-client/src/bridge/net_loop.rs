@@ -47,6 +47,14 @@ pub use self::receive::{
     music_command_for_server_command, net_receive_system, sync_cgame_vehicle_defs,
 };
 
+/// `PostUpdate` ordering boundary between systems that populate [`LiveFrame`]
+/// (`net_frame_system`, `demo_frame_system`) and every system that consumes it.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LiveFrameSet {
+    /// Populates [`LiveFrame`] for the current tick (live network frame or demo playback frame).
+    Produce,
+}
+
 /// Seconds allowed for the renderer to load the server's map before giving up.
 pub const MAP_LOAD_TIMEOUT_SECS: f64 = 60.0;
 

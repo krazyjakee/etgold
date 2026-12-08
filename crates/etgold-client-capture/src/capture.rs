@@ -169,7 +169,7 @@ pub fn configure(app: &mut App) {
         PostUpdate,
         (
             synthetic::inject_synthetic_scene_system
-                .after(crate::bridge::net_loop::net_frame_system)
+                .after(crate::bridge::net_loop::LiveFrameSet::Produce)
                 .before(crate::render::weapons::record_fire_hands_system)
                 .before(crate::bridge::net_loop::route_cgame_output_system)
                 .before(crate::vfx::fragments::spawn_lost_hats_system)

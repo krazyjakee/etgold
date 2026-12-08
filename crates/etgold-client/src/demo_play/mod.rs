@@ -134,8 +134,8 @@ impl Plugin for EtDemoPlaybackPlugin {
                 PostUpdate,
                 (
                     player::demo_frame_system
-                        .after(net_loop::net_frame_system)
-                        .before(net_loop::route_cgame_output_system),
+                        .in_set(net_loop::LiveFrameSet::Produce)
+                        .after(net_loop::net_frame_system),
                     player::demo_freecam_system.after(world::sync_live_camera_system),
                     video::video_frame_system
                         .after(player::demo_frame_system)
