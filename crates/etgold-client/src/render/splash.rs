@@ -888,7 +888,7 @@ pub fn animate_water_splashes_system(
                     transform.scale = Vec3::splat(scale);
                 }
             }
-            if let Some(mat) = water_mats.get_mut(&water_mat.0) {
+            if let Some(mut mat) = water_mats.get_mut(&water_mat.0) {
                 mat.params.params.x = t.clamp(0.0, 1.0);
             }
             continue;

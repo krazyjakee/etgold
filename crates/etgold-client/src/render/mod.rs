@@ -234,11 +234,11 @@ impl Plugin for EtRenderPlugin {
             visual_lab::ray_tracing::RayTracingProbePlugin,
             night::NightLightingPlugin,
             sun_effects::SunEffectsPlugin,
+        ));
+        app.add_plugins((
             vehicles::VehicleRenderPlugin,
             characters::MdmGpuSkinningPlugin,
             egw_world::terrain_material::EgwTerrainMaterialPlugin,
-        ));
-        app.add_plugins((
             egw_world::impostor::EgwImpostorMaterialPlugin,
             egw_world::grass::EgwGrassMaterialPlugin,
             capture_points::CapturePointsRenderPlugin,
