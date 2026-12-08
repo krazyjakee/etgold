@@ -416,6 +416,7 @@ fn filename_stem(path: &str) -> &str {
                 || ext.eq_ignore_ascii_case("jpg")
                 || ext.eq_ignore_ascii_case("jpeg")
                 || ext.eq_ignore_ascii_case("png")
+                || ext.eq_ignore_ascii_case("webp")
                 || ext.eq_ignore_ascii_case("dds")
                 || ext.eq_ignore_ascii_case("bmp") =>
         {

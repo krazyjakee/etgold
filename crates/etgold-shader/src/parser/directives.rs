@@ -484,10 +484,12 @@ fn parse_map_source(arg: &str, clamp: bool) -> MapSource {
 /// Returns `true` if `token` is a texture path with an image extension (`.tga`, `.jpg`, ...).
 fn looks_like_image_path(token: &str) -> bool {
     let bytes = token.as_bytes();
-    [".tga", ".jpg", ".jpeg", ".png", ".dds"].iter().any(|ext| {
-        bytes.len() > ext.len()
-            && bytes[bytes.len() - ext.len()..].eq_ignore_ascii_case(ext.as_bytes())
-    })
+    [".tga", ".jpg", ".jpeg", ".png", ".webp", ".dds"]
+        .iter()
+        .any(|ext| {
+            bytes.len() > ext.len()
+                && bytes[bytes.len() - ext.len()..].eq_ignore_ascii_case(ext.as_bytes())
+        })
 }
 
 fn resolve_implicit_texture(arg: Option<&str>, shader_name: &str) -> String {

@@ -13,9 +13,9 @@ pub(crate) const PBR_PAK_FILENAME: &str = "z_etgold_pbr_v1.pk3";
 /// Override with `ETGOLD_HD_PACK_URL` at runtime for local/staging testing.
 pub(super) const HOSTED_DOWNLOAD_URL: Option<&str> =
     Some("https://mirror.etgold.app/packs/z_etgold_hd_v1.pk3");
-pub(super) const HOSTED_PACK_BYTES: Option<u64> = Some(540_418_257);
+pub(super) const HOSTED_PACK_BYTES: Option<u64> = Some(370_168_011);
 pub(super) const HOSTED_PACK_SHA256: Option<&str> =
-    Some("f61c4d2474169f825d2e5f91749430a128545bf624bd9ad433f51ff0cd450e9f");
+    Some("af62bdc8342e62731ecf7f3fb08f5505306d613f82e680c7884895c2787a4ed9");
 
 /// Optional hosted HTTPS URL for `z_etgold_pbr_v1.pk3` (unconfigured until pilot sign-off).
 /// Override with `ETGOLD_PBR_PACK_URL` / `ETGOLD_PBR_PACK_BYTES` / `ETGOLD_PBR_PACK_SHA256`.
