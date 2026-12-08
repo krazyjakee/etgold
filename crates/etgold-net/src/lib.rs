@@ -118,9 +118,9 @@ pub use protocol::{
     NetFieldSpec, PACKET_BACKUP, PACKET_MASK, PLAYER_STATE_FIELDS, POSITION_COARSE_STEP,
     POSITION_FULL_DISTANCE_SQ, POSITION_MEDIUM_DISTANCE_SQ, POSITION_MEDIUM_STEP, PROTOCOL_VERSION,
     PlayerState, PositionPrecision, ProtocolProfile, SvcOp, Trajectory, TrajectoryType, UserCmd,
-    buttons, player_configstring_index, quantize_position, read_delta_entity,
-    read_delta_playerstate, read_delta_usercmd_key, select_position_precision, write_delta_entity,
-    write_delta_playerstate, write_delta_usercmd_key,
+    buttons, delta_entity_bit_len, player_configstring_index, quantize_position,
+    read_delta_entity, read_delta_playerstate, read_delta_usercmd_key, select_position_precision,
+    write_delta_entity, write_delta_playerstate, write_delta_usercmd_key,
 };
 pub use server_cmd::{
     ERR_BCS_OVERFLOW, ERR_CS_RANGE, ERR_RELIABLE_CYCLED_OUT, ServerCommandAction,

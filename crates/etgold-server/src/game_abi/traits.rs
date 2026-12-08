@@ -322,6 +322,11 @@ pub trait GameHost {
     fn console_command(&mut self, engine: &mut dyn GameEngineBridge) -> Result<bool, ServerError>;
     /// Build the current `PlayerState` for `client_num` to embed in an `svc_snapshot`.
     fn client_player_state(&self, client_num: i32) -> PlayerState;
+    /// Borrow `client_num`'s current `PlayerState` without cloning when the host stores it in
+    /// Rust memory (returns `None` for FFI hosts that materialize on demand).
+    fn client_player_state_ref(&self, _client_num: i32) -> Option<&PlayerState> {
+        None
+    }
     /// The `PlayerState` `client_num`'s own snapshot carries. Game logic keeps reading
     /// [`Self::client_player_state`]; hosts with a chase cam return the followed client's state
     /// here (g_active.c:SpectatorClientEndFrame copies it with `PMF_FOLLOW`).
@@ -468,6 +473,11 @@ pub trait GameHost {
     }
     /// Return a player's active vehicle seat binding for multi-crew bot AI.
     fn bot_player_seat(&self, _client_num: i32) -> Option<etgold_net::PlayerVehicleSeat> {
+        None
+    }
+    /// Return a player's current `pmove` water level (`0..=3`) when tracked by the host so bot
+    /// observations avoid redundant `point_contents` collision queries.
+    fn bot_player_water_level(&self, _client_num: i32) -> Option<i32> {
         None
     }
     /// Count active landmines owned by `team` for Engineer `team_maxLandmines` capping.

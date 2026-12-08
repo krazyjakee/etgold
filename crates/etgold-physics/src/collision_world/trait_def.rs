@@ -253,4 +253,26 @@ pub trait CollisionWorld: Send + Sync {
     /// Return combined `CONTENTS_*` flags at `point` from the static world and all linked
     /// entities except `pass_entity_num` (`SV_PointContents`).
     fn point_contents_world_and_entities(&self, point: Vec3, pass_entity_num: i32) -> u32;
+
+    /// Fast opaque line-of-sight query for a zero-extent ray from `start` to `end`.
+    ///
+    /// Returns:
+    /// - `Some(true)` when no surface matching `content_mask` blocks the ray before
+    ///   `clear_fraction` (and the ray does not start in solid).
+    /// - `Some(false)` when an opaque surface (neither `translucent_contents` nor
+    ///   `translucent_surface_flags`) blocks the ray before `clear_fraction`, or starts/remains in
+    ///   opaque solid.
+    /// - `None` when no fast path is available or a translucent surface was encountered and the
+    ///   caller should fall back to full step-through penetration tracing.
+    fn los_ray_clear(
+        &self,
+        _start: Vec3,
+        _end: Vec3,
+        _content_mask: u32,
+        _translucent_contents: u32,
+        _translucent_surface_flags: u32,
+        _clear_fraction: f32,
+    ) -> Option<bool> {
+        None
+    }
 }

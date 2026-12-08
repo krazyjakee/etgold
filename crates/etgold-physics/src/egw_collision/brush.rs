@@ -115,12 +115,17 @@ impl EgwClipModel {
 pub(super) struct EgwTraceWork {
     pub(super) start: Vec3,
     pub(super) end: Vec3,
+    pub(super) delta: Vec3,
+    pub(super) inv_delta_x: f32,
+    pub(super) inv_delta_y: f32,
     pub(super) half_ext: Vec3,
     pub(super) bounds_mins: Vec3,
     pub(super) bounds_maxs: Vec3,
     offsets: [Vec3; 8],
     pub(super) brush_mask: u32,
     sphere: Option<TraceSphere>,
+    /// `true` when tracing a zero-extent point ray (`mins == maxs == ZERO`, no capsule sphere).
+    pub(super) is_point: bool,
 }
 
 impl EgwTraceWork {
@@ -132,49 +137,73 @@ impl EgwTraceWork {
         brush_mask: u32,
         sphere: Option<TraceSphere>,
     ) -> Self {
+        let is_point = sphere.is_none() && size_mins == Vec3::ZERO && size_maxs == Vec3::ZERO;
         let mut offsets = [Vec3::ZERO; 8];
-        for (bits, slot) in offsets.iter_mut().enumerate() {
-            *slot = Vec3::new(
-                if (bits & 1) != 0 {
-                    size_maxs.x
-                } else {
-                    size_mins.x
-                },
-                if (bits & 2) != 0 {
-                    size_maxs.y
-                } else {
-                    size_mins.y
-                },
-                if (bits & 4) != 0 {
-                    size_maxs.z
-                } else {
-                    size_mins.z
-                },
-            );
+        if !is_point {
+            for (bits, slot) in offsets.iter_mut().enumerate() {
+                *slot = Vec3::new(
+                    if (bits & 1) != 0 {
+                        size_maxs.x
+                    } else {
+                        size_mins.x
+                    },
+                    if (bits & 2) != 0 {
+                        size_maxs.y
+                    } else {
+                        size_mins.y
+                    },
+                    if (bits & 4) != 0 {
+                        size_maxs.z
+                    } else {
+                        size_mins.z
+                    },
+                );
+            }
         }
 
-        let half_ext = if let Some(s) = sphere {
+        let half_ext = if is_point {
+            // 4x SURFACE_CLIP_EPSILON keeps grazing hits safe without pulling 1u neighbor cells.
+            Vec3::splat(0.125)
+        } else if let Some(s) = sphere {
             s.offset.abs() + Vec3::splat(s.radius) + Vec3::ONE
         } else {
             size_mins.abs().max(size_maxs.abs()) + Vec3::ONE
         };
         let bounds_mins = start.min(end) - half_ext;
         let bounds_maxs = start.max(end) + half_ext;
+        let delta = end - start;
+        let inv_delta_x = if delta.x.abs() > 1e-12 {
+            1.0 / delta.x
+        } else {
+            0.0
+        };
+        let inv_delta_y = if delta.y.abs() > 1e-12 {
+            1.0 / delta.y
+        } else {
+            0.0
+        };
 
         Self {
             start,
             end,
+            delta,
+            inv_delta_x,
+            inv_delta_y,
             half_ext,
             bounds_mins,
             bounds_maxs,
             offsets,
             brush_mask,
             sphere,
+            is_point,
         }
     }
 
     #[inline]
     pub(super) fn clip_plane(&self, plane: &ClipPlane) -> (f32, Vec3, Vec3) {
+        if self.is_point {
+            return (plane.dist, self.start, self.end);
+        }
         if let Some(s) = self.sphere {
             let dist = plane.dist + s.radius;
             let t = plane.normal.dot(s.offset);

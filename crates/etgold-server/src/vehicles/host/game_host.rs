@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use etgold_net::{EntityState, PlayerState, PlayerVehicleSeat, player_configstring_index};
@@ -450,6 +449,7 @@ impl GameHost for NativeVehicleGameHost {
         let voters = self.voting_clients();
         self.votes.tick(level_time, voters, engine);
         self.flush_territory_events(engine);
+        self.solid_cache.invalidate();
         Ok(())
     }
 
@@ -465,6 +465,14 @@ impl GameHost for NativeVehicleGameHost {
                 client_num,
                 ..Default::default()
             })
+    }
+
+    fn client_player_state_ref(&self, client_num: i32) -> Option<&PlayerState> {
+        self.players.get(&client_num).map(|p| &p.wire_ps)
+    }
+
+    fn bot_player_water_level(&self, client_num: i32) -> Option<i32> {
+        self.players.get(&client_num).map(|p| p.pm_ps.water_level)
     }
 
     fn client_view_state(&self, client_num: i32) -> PlayerState {
@@ -652,16 +660,18 @@ impl GameHost for NativeVehicleGameHost {
         is_human_client: &dyn Fn(i32) -> bool,
     ) -> Vec<crate::bots::BotVehicleSnapshot> {
         let now = self.last_frame_time;
-        let player_teams: HashMap<i32, EntityTeam> = self
-            .players
-            .iter()
-            .filter(|(_, p)| !p.spectator)
-            .map(|(&cid, p)| (cid, p.team))
-            .collect();
         self.vehicles
             .iter()
             .filter(|v| v.is_present())
             .map(|v| {
+                let team = v
+                    .occupant_team(|cid| {
+                        self.players
+                            .get(&cid)
+                            .filter(|p| !p.spectator)
+                            .map(|p| p.team)
+                    })
+                    .unwrap_or(v.team);
                 let seats = v
                     .occupants
                     .iter()
@@ -688,7 +698,7 @@ impl GameHost for NativeVehicleGameHost {
                     vehicle_type: v.move_state.vehicle_type,
                     def_id: v.def_id,
                     spec: Arc::clone(&v.spec),
-                    team: v.effective_team(&player_teams),
+                    team,
                     move_state: v.move_state.clone(),
                     health: v.health,
                     max_health: v.spec.max_health,

@@ -149,6 +149,20 @@ impl BotPlayerObservation {
         seat: Option<PlayerVehicleSeat>,
         world: &dyn CollisionWorld,
     ) -> Self {
+        Self::from_player_state_with_water_level(slot_idx, is_bot, ps, seat, None, world)
+    }
+
+    /// Derive a [`BotPlayerObservation`] using an optional host-provided `water_level` (`0..=3`)
+    /// so Native hosts avoid 1–3 redundant `point_contents` queries per player per tick.
+    #[must_use]
+    pub fn from_player_state_with_water_level(
+        slot_idx: usize,
+        is_bot: bool,
+        ps: PlayerState,
+        seat: Option<PlayerVehicleSeat>,
+        host_water_level: Option<i32>,
+        world: &dyn CollisionWorld,
+    ) -> Self {
         let pm_flags = PmFlags::from_bits_truncate(ps.pm_flags as u32);
         let e_flags = EntityFlags::from_bits_truncate(ps.e_flags as u32);
         let team = BotTeam::from_et_team(i32::from(ps.persistant[PERS_TEAM]));
@@ -204,7 +218,8 @@ impl BotPlayerObservation {
         } else {
             air_raw.clamp(0, HOLDBREATHTIME)
         };
-        let water_level = sample_water_level(world, ps.origin, posture);
+        let water_level =
+            host_water_level.unwrap_or_else(|| sample_water_level(world, ps.origin, posture));
         let deployed_heavy = matches!(
             ps.weapon,
             WP_MOBILE_MG42_SET | WP_MOBILE_BROWNING_SET | WP_MORTAR_SET | WP_MORTAR2_SET

@@ -26,8 +26,8 @@ use crate::bots::perception::{
     BotPosture, CollisionWorldLos, LosChecker, PerceptionObserver, VisibleCandidate,
 };
 use crate::bots::scheduler::{
-    GoalReservationPhase, GoalSlotCaps, PathQueryRequest, SpatialEntry, blackboard_goal_id,
-    spatial_flags,
+    GoalReservationPhase, GoalSlotCaps, PathQueryRequest, SpatialEntry, blackboard_goal_id_i_u,
+    blackboard_goal_id_i1, blackboard_goal_id_str_usize, blackboard_goal_id_u2, spatial_flags,
 };
 use crate::bots::squad::{
     FireteamSyncStatus, HumanRequestAction, VoiceMacro, evaluate_human_request_response,
@@ -654,10 +654,11 @@ impl BotRuntime {
                     .and_then(|b| b.objective_assignment.as_ref())
             {
                 let pos = assign.directive.target_pos();
-                let gid = blackboard_goal_id(&format!(
-                    "egw_obj:{}:{slot}",
-                    assign.directive.target_label()
-                ));
+                let gid = blackboard_goal_id_str_usize(
+                    "egw_obj",
+                    assign.directive.target_label(),
+                    slot,
+                );
                 desired_goal = Some((pos, Some(gid)));
             } else if territory_engine.is_none()
                 && let Some(goals) = self.classic_goals.as_ref()
@@ -707,7 +708,7 @@ impl BotRuntime {
                 .and_then(|b| b.territory_assignment.as_ref())
             {
                 let pos = directive_target_pos(&assign.directive);
-                let gid = blackboard_goal_id(&format!("terr:{}:{}", assign.region_index, slot));
+                let gid = blackboard_goal_id_u2("terr", assign.region_index, slot);
                 desired_goal = Some((pos, Some(gid)));
             }
 
@@ -727,7 +728,7 @@ impl BotRuntime {
                     ctx.vehicles,
                     1_200.0,
                 ) {
-                    let gid = blackboard_goal_id(&format!("veh_rep:{}", rep.vehicle_entity));
+                    let gid = blackboard_goal_id_i1("veh_rep", rep.vehicle_entity);
                     if self.blackboard.can_reserve(
                         agent_team,
                         slot,
@@ -759,10 +760,11 @@ impl BotRuntime {
                         })
                     })
                 {
-                    let gid = blackboard_goal_id(&format!(
-                        "veh_seat:{}:{}",
-                        board.vehicle_entity, board.seat_index
-                    ));
+                    let gid = blackboard_goal_id_i_u(
+                        "veh_seat",
+                        board.vehicle_entity,
+                        board.seat_index,
+                    );
                     self.blackboard
                         .set_goal_caps(agent_team, gid, GoalSlotCaps::new(1, 1));
                     let prev_seat_gid = self

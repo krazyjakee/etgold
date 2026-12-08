@@ -1,7 +1,8 @@
+use std::net::SocketAddr;
 use std::time::Instant;
 
 use etgold_net::{
-    DownloadMessage, EtGoldServerMode, InlineAreaMask, MAX_BATCH_SIZE, PlayerState,
+    DownloadMessage, EtGoldServerMode, InlineAreaMask, MAX_BATCH_SIZE, NetError, PlayerState,
     ProtocolProfile, SNAPFLAG_NOT_ACTIVE, Snapshot,
 };
 use etgold_physics::{CollisionWorld, MAX_MAP_AREA_BYTES, PERS_TEAM};
@@ -9,6 +10,7 @@ use glam::Vec3;
 
 use super::engine_bridge::ServerState;
 use super::{DEFAULT_NATIVE_VIEW_DISTANCE, MAX_SNAPSHOT_ENTITIES};
+use crate::anticheat::DemoPlayerPose;
 use crate::client::{ClientSlotState, ServerClient};
 use crate::config::NATIVE_MAX_CLIENTS;
 use crate::game_abi::{
@@ -18,8 +20,25 @@ use crate::game_abi::{
 use crate::interest::{
     AssembledSnapshotEntities, ClientInterestState, DEFAULT_MTU_PAYLOAD_LIMIT,
     DEFAULT_MTU_TRAILER_RESERVE, DynamicMtuBudget, EntityTeam, ObserverChaseCamera, ObserverView,
+    TrackedEntity,
 };
 use crate::pure::{ClientDownload, MAX_DOWNLOAD_WINDOW};
+
+#[derive(Clone, Copy)]
+struct SyncMutPtr<T>(*mut T);
+
+impl<T> SyncMutPtr<T> {
+    #[inline]
+    unsafe fn add(self, count: usize) -> *mut T {
+        // SAFETY: Caller guarantees `count` is in-bounds of the backing slice.
+        unsafe { self.0.add(count) }
+    }
+}
+
+// SAFETY: Workers only dereference strictly disjoint element indices partitioned atomically by
+// `InterestEngine::par_for_each_with_writer`, and `T: Send` permits exclusive mutable access on
+// any worker thread.
+unsafe impl<T: Send> Sync for SyncMutPtr<T> {}
 
 /// Per-tick precomputed BSP leaf `(cluster, area)` slice inside `DedicatedServer::pvs_leaves_scratch`
 /// so `send_client_messages_with_entries` computes `box_leafnums` once per entity instead of once
@@ -32,24 +51,43 @@ pub(super) struct EntryPvsCache {
 }
 
 impl super::DedicatedServer {
+    fn collect_demo_player_poses(&mut self) {
+        self.demo_players_scratch.clear();
+        for client in self.state.clients.iter().flatten() {
+            if client.state == ClientSlotState::Active {
+                let cid = client.client_num as i32;
+                let pose = if let Some(ps) = self.hosts.active().client_player_state_ref(cid) {
+                    DemoPlayerPose::from_player_state(ps)
+                } else {
+                    let owned = self.hosts.active().client_player_state(cid);
+                    DemoPlayerPose::from_player_state(&owned)
+                };
+                self.demo_players_scratch.push(pose);
+            }
+        }
+    }
+
     pub(super) fn record_demo_frame(&mut self, snapshot_entries: &[SnapshotEntityEntry]) {
         if !self.demo_buffer.is_enabled() || self.state.active_client_count() == 0 {
             return;
         }
-        self.demo_players_scratch.clear();
-        for client in self.state.clients.iter().flatten() {
-            if client.state == ClientSlotState::Active {
-                self.demo_players_scratch.push(
-                    self.hosts
-                        .active()
-                        .client_player_state(client.client_num as i32),
-                );
-            }
-        }
-        self.demo_buffer.record_snapshot_iter(
+        self.collect_demo_player_poses();
+        self.demo_buffer.record_snapshot_poses_iter(
             self.state.level_time_ms,
-            self.demo_players_scratch.iter(),
+            self.demo_players_scratch.iter().copied(),
             snapshot_entries.iter().map(|entry| &entry.entity),
+        );
+    }
+
+    pub(super) fn record_demo_frame_from_tracked(&mut self, tracked: &[TrackedEntity]) {
+        if !self.demo_buffer.is_enabled() || self.state.active_client_count() == 0 {
+            return;
+        }
+        self.collect_demo_player_poses();
+        self.demo_buffer.record_snapshot_poses_iter(
+            self.state.level_time_ms,
+            self.demo_players_scratch.iter().copied(),
+            tracked.iter().map(|entry| &entry.state),
         );
     }
 
@@ -65,13 +103,14 @@ impl super::DedicatedServer {
         } else {
             Vec::new()
         };
-        self.send_client_messages_with_entries(now, &snapshot_entries);
+        self.send_client_messages_with_entries(now, &snapshot_entries, None);
     }
 
     pub(super) fn send_client_messages_with_entries(
         &mut self,
         now: Instant,
         snapshot_entries: &[SnapshotEntityEntry],
+        precomputed_tracked: Option<&[TrackedEntity]>,
     ) {
         // Deferred `donedl` gamestates whose fragments drained last frame.
         self.send_requested_gamestates(now);
@@ -197,10 +236,14 @@ impl super::DedicatedServer {
         let mut snapshots: Vec<Option<Snapshot>> = (0..ready_clients.len()).map(|_| None).collect();
 
         if !snap_ready_indices.is_empty() {
-            let tracked = if self.state.mode == EtGoldServerMode::Native {
-                self.hosts.active().tracked_entities()
+            let owned_tracked;
+            let tracked: &[TrackedEntity] = if let Some(pre) = precomputed_tracked {
+                pre
+            } else if self.state.mode == EtGoldServerMode::Native {
+                owned_tracked = self.hosts.active().tracked_entities();
+                &owned_tracked
             } else {
-                Vec::new()
+                &[]
             };
             // In Native mode `server.rs` skips `snapshot_entities_with_meta()` unless demo
             // recording needs it; fetch lazily only when `tracked` is empty so hosts/tests
@@ -221,7 +264,7 @@ impl super::DedicatedServer {
 
             if use_interest_engine {
                 let sound_events = self.hosts.active().last_sound_events();
-                self.interest_engine.rebuild_grid(&tracked);
+                self.interest_engine.rebuild_grid(tracked);
 
                 let mut observer_views = Vec::with_capacity(snap_ready_indices.len());
                 let mut observer_states = Vec::with_capacity(snap_ready_indices.len());
@@ -296,14 +339,16 @@ impl super::DedicatedServer {
                             }
                         })
                         .collect();
-                    self.interest_engine.evaluate_batch_with_mtu_into(
-                        self.state.world.collision(),
-                        &tracked,
-                        &observer_views,
-                        &budgets,
-                        &mut observer_states,
-                        &mut assembled_list,
-                    );
+                    self.interest_engine
+                        .evaluate_batch_with_mtu_and_baselines_into(
+                            self.state.world.collision(),
+                            tracked,
+                            &observer_views,
+                            &budgets,
+                            &self.state.flat_baselines,
+                            &mut observer_states,
+                            &mut assembled_list,
+                        );
                 }
 
                 let mut sparse_delays_scratch = Vec::new();
@@ -373,8 +418,16 @@ impl super::DedicatedServer {
                         .as_ref()
                         .is_some_and(|c| c.state == ClientSlotState::Active)
                     {
-                        let other_ps = self.hosts.active().client_player_state(slot_idx as i32);
-                        player_teams[slot_idx] = team_from_player_state(&other_ps);
+                        let cid = slot_idx as i32;
+                        let owned;
+                        let other_ps =
+                            if let Some(ps) = self.hosts.active().client_player_state_ref(cid) {
+                                ps
+                            } else {
+                                owned = self.hosts.active().client_player_state(cid);
+                                &owned
+                            };
+                        player_teams[slot_idx] = team_from_player_state(other_ps);
                     }
                 }
 
@@ -547,108 +600,174 @@ impl super::DedicatedServer {
             }
         }
 
-        // Encode outbound messages reusing `self.msg_writer` and `self.state.flat_baselines`,
-        // sending datagrams via batched `UdpTransport::send_batch`.
+        // Encode outbound messages in parallel across the persistent worker pool (each worker
+        // reuses its own `MAX_MSGLEN` `MsgWriter` and reads `self.state.flat_baselines`), then
+        // submit completed datagrams via batched `UdpTransport::send_batch`.
+        type SnapshotDebugInfo = (
+            i32,
+            i32,
+            i32,
+            i16,
+            i16,
+            Vec3,
+            usize,
+            i32,
+            i32,
+            i32,
+            i32,
+            i32,
+        );
+        struct TxWorkItem {
+            slot_idx: usize,
+            dl_msg: Option<DownloadMessage>,
+            snap: Option<Snapshot>,
+            tx_dgram: Vec<u8>,
+            addr: SocketAddr,
+            res: Result<(), NetError>,
+            debug_info: Option<SnapshotDebugInfo>,
+            has_more_fragments: bool,
+            encoded: bool,
+        }
+
+        let mut tx_jobs: Vec<TxWorkItem> = Vec::with_capacity(ready_clients.len());
         for (rc, snap) in ready_clients.into_iter().zip(snapshots) {
             let slot_idx = rc.slot_idx;
-            let should_send = self.state.clients[slot_idx].as_ref().is_some_and(|client| {
-                matches!(
+            let Some(addr) = self.state.clients[slot_idx].as_ref().and_then(|client| {
+                (matches!(
                     client.state,
                     ClientSlotState::Primed | ClientSlotState::Active
                 ) && (rc.dl_msg.is_some()
                     || snap.is_some()
-                    || client.reliable_sent != client.reliable_sequence)
-            });
-            if !should_send {
+                    || client.reliable_sent != client.reliable_sequence))
+                .then_some(client.addr)
+            }) else {
                 continue;
-            }
-
-            let mut tx_dgram = self.pop_tx_buf();
-            let send_outcome = self.state.clients[slot_idx].as_mut().map(|client| {
-                let addr = client.addr;
-                let debug_info = (self.frame_count.is_multiple_of(20)).then(|| {
-                    snap.as_ref().map(|s| {
-                        (
-                            s.player_state.command_time,
-                            s.player_state.pm_type,
-                            s.player_state.pm_flags,
-                            s.player_state.stats[0],
-                            s.player_state.persistant[3],
-                            s.player_state.origin,
-                            s.entities.len(),
-                            client.last_raw_usercmd_time,
-                            client.netchan.outgoing_sequence,
-                            client.delta_message,
-                            client.reliable_sequence,
-                            client.reliable_acknowledge,
-                        )
-                    })
-                });
-                let res = client.build_paced_outbound_datagram_into(
-                    &mut self.msg_writer,
-                    None,
-                    rc.dl_msg.as_ref(),
-                    snap,
-                    &self.state.flat_baselines,
-                    now,
-                    &mut tx_dgram,
-                );
-                let has_more_fragments = client.has_unsent_fragments();
-                (res, addr, debug_info, has_more_fragments)
+            };
+            let tx_dgram = self.pop_tx_buf();
+            tx_jobs.push(TxWorkItem {
+                slot_idx,
+                dl_msg: rc.dl_msg,
+                snap,
+                tx_dgram,
+                addr,
+                res: Ok(()),
+                debug_info: None,
+                has_more_fragments: false,
+                encoded: false,
             });
+        }
 
-            match send_outcome {
-                Some((Ok(()), addr, debug_info, has_more_fragments)) => {
-                    if let Some(Some((
-                        cmd_time,
-                        pm_type,
-                        pm_flags,
-                        health,
-                        team,
-                        origin,
-                        ents,
-                        last_ucmd,
-                        out_seq,
-                        delta_msg,
-                        rel_seq,
-                        rel_ack,
-                    ))) = debug_info
-                    {
-                        tracing::debug!(
-                            client_num = slot_idx,
-                            level_time = self.state.level_time_ms,
+        if !tx_jobs.is_empty() {
+            debug_assert!(tx_jobs.windows(2).all(|w| w[0].slot_idx < w[1].slot_idx));
+            debug_assert!(tx_jobs.iter().all(|j| j.slot_idx < self.state.clients.len()));
+
+            let log_heartbeat = self.frame_count.is_multiple_of(20);
+            let clients_ptr = SyncMutPtr(self.state.clients.as_mut_ptr());
+            let jobs_ptr = SyncMutPtr(tx_jobs.as_mut_ptr());
+            let flat_baselines = self.state.flat_baselines.as_slice();
+
+            self.interest_engine
+                .par_for_each_with_writer(tx_jobs.len(), 8, |job_idx, writer| {
+                    // SAFETY: `par_for_each_with_writer` partitions `0..tx_jobs.len()` into
+                    // strictly disjoint indices, and every `tx_jobs[i].slot_idx` is strictly
+                    // ascending and in-bounds of `self.state.clients`, so each worker gets
+                    // exclusive access to its own `TxWorkItem` and `Option<ServerClient>`.
+                    let (job, client_slot) = unsafe {
+                        let job = &mut *jobs_ptr.add(job_idx);
+                        let client_slot = &mut *clients_ptr.add(job.slot_idx);
+                        (job, client_slot)
+                    };
+                    let Some(client) = client_slot.as_mut() else {
+                        return;
+                    };
+                    job.debug_info = if log_heartbeat {
+                        job.snap.as_ref().map(|s| {
+                            (
+                                s.player_state.command_time,
+                                s.player_state.pm_type,
+                                s.player_state.pm_flags,
+                                s.player_state.stats[0],
+                                s.player_state.persistant[3],
+                                s.player_state.origin,
+                                s.entities.len(),
+                                client.last_raw_usercmd_time,
+                                client.netchan.outgoing_sequence,
+                                client.delta_message,
+                                client.reliable_sequence,
+                                client.reliable_acknowledge,
+                            )
+                        })
+                    } else {
+                        None
+                    };
+                    job.res = client.build_paced_outbound_datagram_into(
+                        writer,
+                        None,
+                        job.dl_msg.as_ref(),
+                        job.snap.take(),
+                        flat_baselines,
+                        now,
+                        &mut job.tx_dgram,
+                    );
+                    job.has_more_fragments = client.has_unsent_fragments();
+                    job.encoded = true;
+                });
+
+            for job in tx_jobs {
+                if !job.encoded {
+                    self.recycle_tx_buf(job.tx_dgram);
+                    continue;
+                }
+                match job.res {
+                    Ok(()) => {
+                        if let Some((
                             cmd_time,
                             pm_type,
                             pm_flags,
                             health,
                             team,
-                            origin = ?origin.to_array(),
+                            origin,
+                            ents,
                             last_ucmd,
                             out_seq,
                             delta_msg,
                             rel_seq,
                             rel_ack,
-                            ents,
-                            fragmented = has_more_fragments,
-                            "snapshot heartbeat"
+                        )) = job.debug_info
+                        {
+                            tracing::debug!(
+                                client_num = job.slot_idx,
+                                level_time = self.state.level_time_ms,
+                                cmd_time,
+                                pm_type,
+                                pm_flags,
+                                health,
+                                team,
+                                origin = ?origin.to_array(),
+                                last_ucmd,
+                                out_seq,
+                                delta_msg,
+                                rel_seq,
+                                rel_ack,
+                                ents,
+                                fragmented = job.has_more_fragments,
+                                "snapshot heartbeat"
+                            );
+                        }
+                        self.tx_batch.push((job.tx_dgram, job.addr));
+                        if self.tx_batch.len() >= MAX_BATCH_SIZE {
+                            self.flush_tx_batch();
+                        }
+                    }
+                    Err(err) => {
+                        self.recycle_tx_buf(job.tx_dgram);
+                        tracing::warn!(
+                            client_num = job.slot_idx,
+                            addr = %job.addr,
+                            %err,
+                            "failed to build outbound snapshot datagram"
                         );
                     }
-                    self.tx_batch.push((tx_dgram, addr));
-                    if self.tx_batch.len() >= MAX_BATCH_SIZE {
-                        self.flush_tx_batch();
-                    }
-                }
-                Some((Err(err), addr, _, _)) => {
-                    self.recycle_tx_buf(tx_dgram);
-                    tracing::warn!(
-                        client_num = slot_idx,
-                        %addr,
-                        %err,
-                        "failed to build outbound snapshot datagram"
-                    );
-                }
-                None => {
-                    self.recycle_tx_buf(tx_dgram);
                 }
             }
         }

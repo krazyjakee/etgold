@@ -210,8 +210,10 @@ pub(super) fn trace_through_heightfield_triangle(
     }
 
     // Axial `+Z` top bevel and slanted edge bevels eliminate phantom solid wedges over convex
-    // hilltops, spikes, and sloped diagonal/axial ridges.
-    if n_top.z < 0.9999 {
+    // hilltops, spikes, and sloped diagonal/axial ridges when sweeping a non-zero box or capsule.
+    // A zero-extent point ray (`tw.is_point`) has no Minkowski expansion so the prism's top plane
+    // and vertical XY planes are already exact.
+    if !tw.is_point && n_top.z < 0.9999 {
         let tri_max_z = a.z.max(b.z).max(c.z);
         let bevel_plane = ClipPlane {
             normal: Vec3::Z,

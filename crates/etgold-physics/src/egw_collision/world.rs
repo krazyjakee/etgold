@@ -170,7 +170,7 @@ impl EgwCollisionWorld {
     #[must_use]
     pub fn terrain_surface_flags_at(&self, px: f32, py: f32) -> Option<u32> {
         let cell_idx = self.grid.point_cell(px, py)?;
-        for &raw_t in &self.grid.tile_cells[cell_idx] {
+        for &raw_t in self.grid.tile_slice(cell_idx) {
             if let Some(tile) = self.heightfields.get(raw_t as usize)
                 && (tile.min_x..=tile.max_x).contains(&px)
                 && (tile.min_y..=tile.max_y).contains(&py)
@@ -184,13 +184,10 @@ impl EgwCollisionWorld {
 
     /// Attach a placed IBSP interior prefab collider to this world.
     pub fn add_bsp_prefab(&mut self, prefab: EgwBspPrefabCollider) {
-        let idx = self.bsp_prefabs.len();
         let fits_existing = self.grid.contains_prefab_bounds(&prefab);
         self.bsp_prefabs.push(prefab);
         if fits_existing {
-            if let Ok(idx_u32) = u32::try_from(idx) {
-                self.grid.insert_prefab(idx_u32, &self.bsp_prefabs[idx]);
-            }
+            self.grid.rebuild_prefabs(&self.bsp_prefabs);
         } else {
             self.grid = SpatialGrid2D::build(
                 self.world_mins,
@@ -217,11 +214,7 @@ impl EgwCollisionWorld {
             .iter()
             .all(|prefab| self.grid.contains_prefab_bounds(prefab));
         if all_fit {
-            for (offset, prefab) in self.bsp_prefabs[start_idx..].iter().enumerate() {
-                if let Ok(idx_u32) = u32::try_from(start_idx + offset) {
-                    self.grid.insert_prefab(idx_u32, prefab);
-                }
-            }
+            self.grid.rebuild_prefabs(&self.bsp_prefabs);
         } else {
             self.grid = SpatialGrid2D::build(
                 self.world_mins,
@@ -476,6 +469,25 @@ impl CollisionWorld for EgwCollisionWorld {
 
     fn point_contents_world_and_entities(&self, point: Vec3, pass_entity_num: i32) -> u32 {
         point_contents_world_and_linked_entities(self, &self.entities, point, pass_entity_num)
+    }
+
+    fn los_ray_clear(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        content_mask: u32,
+        translucent_contents: u32,
+        translucent_surface_flags: u32,
+        clear_fraction: f32,
+    ) -> Option<bool> {
+        self.los_ray_clear_internal(
+            start,
+            end,
+            content_mask,
+            translucent_contents,
+            translucent_surface_flags,
+            clear_fraction,
+        )
     }
 }
 

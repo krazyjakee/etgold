@@ -38,8 +38,15 @@ impl super::DedicatedServer {
             if client.is_bot || !ServerState::is_live_client_state(client.state) {
                 continue;
             }
-            let ps = self.hosts.active().client_player_state(slot_idx as i32);
-            match team_from_player_state(&ps) {
+            let cid = slot_idx as i32;
+            let owned;
+            let ps = if let Some(ps) = self.hosts.active().client_player_state_ref(cid) {
+                ps
+            } else {
+                owned = self.hosts.active().client_player_state(cid);
+                &owned
+            };
+            match team_from_player_state(ps) {
                 EntityTeam::Axis => axis += 1,
                 EntityTeam::Allies => allies += 1,
                 EntityTeam::Neutral => {}
@@ -144,11 +151,13 @@ impl super::DedicatedServer {
                 }
             }
             let seat = self.hosts.active().bot_player_seat(cid);
-            out.push(BotPlayerObservation::from_player_state(
+            let water_level = self.hosts.active().bot_player_water_level(cid);
+            out.push(BotPlayerObservation::from_player_state_with_water_level(
                 slot_idx,
                 is_bot,
                 ps,
                 seat,
+                water_level,
                 self.state.world.collision(),
             ));
         }

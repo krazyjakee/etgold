@@ -109,9 +109,16 @@ impl super::DedicatedServer {
             if client.state != ClientSlotState::Active {
                 continue;
             }
-            let ps = self.hosts.active().client_player_state(slot_idx as i32);
-            let team = team_from_player_state(&ps);
-            let alive = is_player_alive_for_territory(&ps);
+            let cid = slot_idx as i32;
+            let owned;
+            let ps = if let Some(ps) = self.hosts.active().client_player_state_ref(cid) {
+                ps
+            } else {
+                owned = self.hosts.active().client_player_state(cid);
+                &owned
+            };
+            let team = team_from_player_state(ps);
+            let alive = is_player_alive_for_territory(ps);
             let (last_input_ms, _) = *self
                 .territory_last_input
                 .entry(slot_idx)
@@ -143,8 +150,18 @@ impl super::DedicatedServer {
             connected += 1;
             // g_main.c:CheckIntermissionExit: only playing humans vote with `imready`;
             // spectators and bots never hold the debriefing up.
-            let ps = self.hosts.active().client_player_state(slot_idx as i32);
-            if client.is_bot || team_from_player_state(&ps) == EntityTeam::Neutral {
+            if client.is_bot {
+                continue;
+            }
+            let cid = slot_idx as i32;
+            let owned;
+            let ps = if let Some(ps) = self.hosts.active().client_player_state_ref(cid) {
+                ps
+            } else {
+                owned = self.hosts.active().client_player_state(cid);
+                &owned
+            };
+            if team_from_player_state(ps) == EntityTeam::Neutral {
                 continue;
             }
             active_humans += 1;
@@ -250,9 +267,15 @@ impl super::DedicatedServer {
                 continue;
             }
             let cid = slot_idx as i32;
-            let ps = self.hosts.active().client_player_state(cid);
-            let spectator = is_player_spectator(&ps);
-            let alive = !spectator && is_player_alive_for_territory(&ps);
+            let owned;
+            let ps = if let Some(ps) = self.hosts.active().client_player_state_ref(cid) {
+                ps
+            } else {
+                owned = self.hosts.active().client_player_state(cid);
+                &owned
+            };
+            let spectator = is_player_spectator(ps);
+            let alive = !spectator && is_player_alive_for_territory(ps);
             self.world_bounds_players_scratch
                 .push(BoundsPlayerObservation {
                     client_num: cid,

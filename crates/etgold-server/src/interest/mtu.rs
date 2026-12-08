@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use etgold_net::{
     EntityState, FRAGMENT_SIZE, MsgWriter, ProtocolProfile, Snapshot, TrajectoryType,
-    write_delta_entity,
+    delta_entity_bit_len,
 };
 use glam::Vec3;
 
@@ -121,20 +121,18 @@ pub fn extrapolated_carry_state(state: &EntityState, fresh_time_ms: i32) -> Opti
 }
 
 /// Measure the exact Protocol 84 bitstream cost (in bits) of delta-encoding `new_state` relative
-/// to `from_state` using a reusable scratch [`MsgWriter`].
+/// to `from_state`.
 ///
-/// Returns `None` if `new_state.number` is outside `0..profile.max_gentities()` or encoding fails.
+/// Returns `None` if `new_state.number` is outside `0..profile.max_gentities()`.
 #[must_use]
 pub fn measure_delta_entity_bits(
-    scratch: &mut MsgWriter,
+    _scratch: &mut MsgWriter,
     from_state: &EntityState,
     new_state: &EntityState,
     force: bool,
     profile: ProtocolProfile,
 ) -> Option<usize> {
-    scratch.reset();
-    write_delta_entity(scratch, from_state, Some(new_state), force, profile).ok()?;
-    Some(scratch.bit_pos())
+    delta_entity_bit_len(from_state, new_state, force, profile)
 }
 
 /// Merge fresh `updated_entities` (sorted ascending by `number`) with carried-forward `old_snap`

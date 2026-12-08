@@ -232,7 +232,7 @@ fn ray_min_z_in_xy_box(
     let mut t0 = 0.0_f32;
     let mut t1 = max_frac.clamp(0.0, 1.0);
 
-    let dx = tw.end.x - tw.start.x;
+    let dx = tw.delta.x;
     let ex_min_x = min_x - tw.half_ext.x;
     let ex_max_x = max_x + tw.half_ext.x;
     if dx.abs() <= 1e-12 {
@@ -240,7 +240,7 @@ fn ray_min_z_in_xy_box(
             return None;
         }
     } else {
-        let inv = 1.0 / dx;
+        let inv = tw.inv_delta_x;
         let a = (ex_min_x - tw.start.x) * inv;
         let b = (ex_max_x - tw.start.x) * inv;
         let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
@@ -251,7 +251,7 @@ fn ray_min_z_in_xy_box(
         }
     }
 
-    let dy = tw.end.y - tw.start.y;
+    let dy = tw.delta.y;
     let ex_min_y = min_y - tw.half_ext.y;
     let ex_max_y = max_y + tw.half_ext.y;
     if dy.abs() <= 1e-12 {
@@ -259,7 +259,7 @@ fn ray_min_z_in_xy_box(
             return None;
         }
     } else {
-        let inv = 1.0 / dy;
+        let inv = tw.inv_delta_y;
         let a = (ex_min_y - tw.start.y) * inv;
         let b = (ex_max_y - tw.start.y) * inv;
         let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
@@ -270,7 +270,7 @@ fn ray_min_z_in_xy_box(
         }
     }
 
-    let dz = tw.end.z - tw.start.z;
+    let dz = tw.delta.z;
     let z_a = tw.start.z + t0.min(t1) * dz;
     let z_b = tw.start.z + t1.max(t0) * dz;
     Some(z_a.min(z_b) - tw.half_ext.z)
@@ -301,6 +301,8 @@ pub(super) struct EgwHeightfieldCollider {
     height: usize,
     surface_flags: u32,
     layer_surface_flags: Vec<u32>,
+    /// Bitwise OR of `surface_flags` and all `layer_surface_flags` for `O(1)` LOS opacity checks.
+    pub(super) all_surface_flags: u32,
     pub(super) splat_layers: Option<EgwTileSplatLayers>,
     cutout_mask: Option<EgwHeightfieldCutoutMask>,
     pub(super) mip_levels: Vec<MaxZMipLevel>,
@@ -353,6 +355,9 @@ impl EgwHeightfieldCollider {
         let diag_b_signbits = ClipPlane::new(-diag_a_normal, 0.0).signbits;
         let cutout_mask = entry.cutout_mask.filter(|m| !m.is_empty());
         let mip_levels = build_max_z_pyramid(width, height, &entry.data, cutout_mask.as_ref());
+        let all_surface_flags = layer_surface_flags
+            .iter()
+            .fold(entry.tile.surface_flags, |acc, &f| acc | f);
 
         Some(Self {
             min_x,
@@ -373,6 +378,7 @@ impl EgwHeightfieldCollider {
             height,
             surface_flags: entry.tile.surface_flags,
             layer_surface_flags,
+            all_surface_flags,
             splat_layers: entry.splat_layers,
             cutout_mask,
             mip_levels,
@@ -608,6 +614,21 @@ impl EgwHeightfieldCollider {
     }
 
     pub(super) fn trace(&self, tw: &EgwTraceWork, trace: &mut TraceResult) {
+        self.trace_internal(tw, trace, 0.0);
+    }
+
+    /// Fast LOS terrain trace that aborts DDA traversal immediately once `trace` records
+    /// `start_solid`, `all_solid`, or `fraction < early_exit_frac`.
+    pub(super) fn trace_early_exit(
+        &self,
+        tw: &EgwTraceWork,
+        trace: &mut TraceResult,
+        early_exit_frac: f32,
+    ) {
+        self.trace_internal(tw, trace, early_exit_frac);
+    }
+
+    fn trace_internal(&self, tw: &EgwTraceWork, trace: &mut TraceResult, early_exit_frac: f32) {
         if (CONTENTS_SOLID & tw.brush_mask) == 0 || !tw.start.is_finite() || !tw.end.is_finite() {
             return;
         }
@@ -624,13 +645,30 @@ impl EgwHeightfieldCollider {
         let prev_frac = trace.fraction;
         if let Some(top_idx) = self.mip_levels.len().checked_sub(1) {
             let top = &self.mip_levels[top_idx];
-            self.trace_mip_region(top_idx, 0, top.cols, 0, top.rows, tw, trace);
+            self.trace_mip_region(
+                top_idx,
+                0,
+                top.cols,
+                0,
+                top.rows,
+                tw,
+                trace,
+                early_exit_frac,
+            );
         } else {
-            self.trace_fine_region(0, self.width - 1, 0, self.height - 1, tw, trace);
+            self.trace_fine_region(
+                0,
+                self.width - 1,
+                0,
+                self.height - 1,
+                tw,
+                trace,
+                early_exit_frac,
+            );
         }
         if trace.fraction < prev_frac && self.has_per_layer_surface_flags() {
-            let hit_x = tw.start.x + (tw.end.x - tw.start.x) * trace.fraction;
-            let hit_y = tw.start.y + (tw.end.y - tw.start.y) * trace.fraction;
+            let hit_x = tw.start.x + tw.delta.x * trace.fraction;
+            let hit_y = tw.start.y + tw.delta.y * trace.fraction;
             trace.surface_flags = self.surface_flags_at_xy(hit_x, hit_y);
         }
     }
@@ -645,6 +683,7 @@ impl EgwHeightfieldCollider {
         r1: usize,
         tw: &EgwTraceWork,
         trace: &mut TraceResult,
+        early_exit_frac: f32,
     ) {
         let level = &self.mip_levels[level_idx];
         let sub_cols = c1.saturating_sub(c0);
@@ -701,17 +740,31 @@ impl EgwHeightfieldCollider {
                     let qc1 = (qc0 + block_quads).min(self.width - 1);
                     let qr0 = br * block_quads;
                     let qr1 = (qr0 + block_quads).min(self.height - 1);
-                    self.trace_fine_region(qc0, qc1, qr0, qr1, tw, trace);
+                    self.trace_fine_region(qc0, qc1, qr0, qr1, tw, trace, early_exit_frac);
                 } else {
                     let child = &self.mip_levels[level_idx - 1];
                     let cc0 = bc * HF_MIP_FACTOR;
                     let cc1 = (cc0 + HF_MIP_FACTOR).min(child.cols);
                     let cr0 = br * HF_MIP_FACTOR;
                     let cr1 = (cr0 + HF_MIP_FACTOR).min(child.rows);
-                    self.trace_mip_region(level_idx - 1, cc0, cc1, cr0, cr1, tw, trace);
+                    self.trace_mip_region(
+                        level_idx - 1,
+                        cc0,
+                        cc1,
+                        cr0,
+                        cr1,
+                        tw,
+                        trace,
+                        early_exit_frac,
+                    );
                 }
 
-                if trace.fraction == 0.0 {
+                if trace.fraction == 0.0
+                    || (early_exit_frac > 0.0
+                        && (trace.all_solid
+                            || trace.start_solid
+                            || trace.fraction < early_exit_frac))
+                {
                     -1.0
                 } else {
                     trace.fraction
@@ -729,6 +782,7 @@ impl EgwHeightfieldCollider {
         qr1: usize,
         tw: &EgwTraceWork,
         trace: &mut TraceResult,
+        early_exit_frac: f32,
     ) {
         let sub_cols = qc1.saturating_sub(qc0);
         let sub_rows = qr1.saturating_sub(qr0);
@@ -758,15 +812,38 @@ impl EgwHeightfieldCollider {
                 if self.is_cell_cutout(cx, cy) {
                     return trace.fraction;
                 }
-                let v00 = self.vertex(cx, cy);
-                let v10 = self.vertex(cx + 1, cy);
-                let v01 = self.vertex(cx, cy + 1);
-                let v11 = self.vertex(cx + 1, cy + 1);
+                let z00 = self.data.grid_height(cx, cy);
+                let z10 = self.data.grid_height(cx + 1, cy);
+                let z01 = self.data.grid_height(cx, cy + 1);
+                let z11 = self.data.grid_height(cx + 1, cy + 1);
 
-                let quad_max_z = v00.z.max(v10.z).max(v01.z).max(v11.z);
+                let quad_max_z = z00.max(z10).max(z01).max(z11);
                 if tw.bounds_mins.z > quad_max_z {
                     return trace.fraction;
                 }
+
+                let x0 = self.min_x + (cx as f32) * self.cell_dx;
+                let x1 = x0 + self.cell_dx;
+                let y0 = self.min_y + (cy as f32) * self.cell_dy;
+                let y1 = y0 + self.cell_dy;
+
+                // For sloped rays, cull fine quads whose max Z lies strictly below the ray segment
+                // while passing over `[x0, x1] x [y0, y1]`.
+                if tw.delta.z.abs() > 1e-3 {
+                    let Some(local_min_z) =
+                        ray_min_z_in_xy_box(tw, x0, y0, x1, y1, trace.fraction)
+                    else {
+                        return trace.fraction;
+                    };
+                    if local_min_z > quad_max_z {
+                        return trace.fraction;
+                    }
+                }
+
+                let v00 = Vec3::new(x0, y0, z00);
+                let v10 = Vec3::new(x1, y0, z10);
+                let v01 = Vec3::new(x0, y1, z01);
+                let v11 = Vec3::new(x1, y1, z11);
 
                 let mut xy_planes = self.quad_xy_planes_a(v00, v11);
                 trace_through_heightfield_triangle(
@@ -779,7 +856,12 @@ impl EgwHeightfieldCollider {
                     tw,
                     trace,
                 );
-                if trace.fraction == 0.0 {
+                if trace.fraction == 0.0
+                    || (early_exit_frac > 0.0
+                        && (trace.all_solid
+                            || trace.start_solid
+                            || trace.fraction < early_exit_frac))
+                {
                     return -1.0;
                 }
                 xy_planes[4] = self.diag_b_plane(xy_planes[4].dist);
@@ -793,7 +875,12 @@ impl EgwHeightfieldCollider {
                     tw,
                     trace,
                 );
-                if trace.fraction == 0.0 {
+                if trace.fraction == 0.0
+                    || (early_exit_frac > 0.0
+                        && (trace.all_solid
+                            || trace.start_solid
+                            || trace.fraction < early_exit_frac))
+                {
                     -1.0
                 } else {
                     trace.fraction

@@ -3,8 +3,10 @@
 mod cadence;
 mod state;
 
+use std::collections::BTreeMap;
+
 use etgold_net::far_noise::{is_far_noise_entity, profile_accepts_far_noise};
-use etgold_net::{EntityState, MsgWriter, ProtocolProfile};
+use etgold_net::{EntityState, MAX_MSGLEN, MsgWriter, ProtocolProfile};
 use etgold_physics::CollisionWorld;
 use glam::Vec3;
 
@@ -132,7 +134,11 @@ pub(super) struct WorkerScratch {
     relevant_nums: Vec<i32>,
     eligible: Vec<(f32, usize, bool)>,
     all_visible_enemy_indices: Vec<usize>,
+    updated_entities: Vec<EntityState>,
+    emitted_enemies: Vec<i32>,
+    deferred_enemies: Vec<i32>,
     delta_writer: MsgWriter,
+    tx_msg_writer: Option<MsgWriter>,
 }
 
 impl WorkerScratch {
@@ -146,8 +152,17 @@ impl WorkerScratch {
             relevant_nums: Vec::new(),
             eligible: Vec::new(),
             all_visible_enemy_indices: Vec::new(),
+            updated_entities: Vec::new(),
+            emitted_enemies: Vec::new(),
+            deferred_enemies: Vec::new(),
             delta_writer: MsgWriter::new(DELTA_MEASURE_BUFFER_BYTES),
+            tx_msg_writer: None,
         }
+    }
+
+    pub(super) fn snapshot_writer(&mut self) -> &mut MsgWriter {
+        self.tx_msg_writer
+            .get_or_insert_with(|| MsgWriter::new(MAX_MSGLEN))
     }
 
     fn begin_observer(&mut self, entity_count: usize) {
@@ -159,6 +174,9 @@ impl WorkerScratch {
         self.relevant_nums.clear();
         self.eligible.clear();
         self.all_visible_enemy_indices.clear();
+        self.updated_entities.clear();
+        self.emitted_enemies.clear();
+        self.deferred_enemies.clear();
     }
 }
 
@@ -280,25 +298,17 @@ fn evaluate_relevancy_and_priority(
             }
 
             let visible = if let (Some(ctx), Some(obs_i)) = (tick_ctx, observer_idx) {
-                let target_obs_idx = ctx
+                let sym_probe = ctx
                     .entity_to_observer
                     .get(idx)
                     .copied()
                     .filter(|&v| v != u32::MAX)
-                    .map(|v| v as usize);
-                let sym_clear = target_obs_idx.and_then(|other_i| {
-                    ctx.sym_cache
-                        .test_eye_pair(world, obs_i, other_i, ctx.observer_peeks)
-                });
-                let other_eye = target_obs_idx
-                    .and_then(|other_i| ctx.observer_peeks.get(other_i))
-                    .map(|p| p.eye);
+                    .map(|other_i| (ctx.sym_cache, obs_i, other_i as usize, ctx.observer_peeks));
                 let primary_vis = is_enemy_visible_precomputed(
                     world,
                     &ctx.observer_peeks[obs_i],
                     &ctx.target_samples[idx],
-                    sym_clear,
-                    other_eye,
+                    sym_probe,
                 );
                 primary_vis
                     || ctx
@@ -311,7 +321,6 @@ fn evaluate_relevancy_and_priority(
                                 chase_peeks,
                                 &ctx.target_samples[idx],
                                 None,
-                                None,
                             )
                         })
             } else {
@@ -319,7 +328,7 @@ fn evaluate_relevancy_and_priority(
                 let obs_peeks = local_obs_peeks
                     .get_or_insert_with(|| PrecomputedObserverPeeks::compute(world, observer));
                 let primary_vis =
-                    is_enemy_visible_precomputed(world, obs_peeks, &target_samples, None, None);
+                    is_enemy_visible_precomputed(world, obs_peeks, &target_samples, None);
                 primary_vis
                     || local_chase_peeks
                         .get_or_insert_with(|| {
@@ -327,13 +336,7 @@ fn evaluate_relevancy_and_priority(
                         })
                         .as_ref()
                         .is_some_and(|chase_peeks| {
-                            is_enemy_visible_precomputed(
-                                world,
-                                chase_peeks,
-                                &target_samples,
-                                None,
-                                None,
-                            )
+                            is_enemy_visible_precomputed(world, chase_peeks, &target_samples, None)
                         })
             };
 
@@ -590,6 +593,25 @@ pub(super) fn evaluate_observer_with_context(
     }
 }
 
+#[inline]
+fn lookup_baseline<'a>(
+    num: i32,
+    flat_baselines: Option<&'a [EntityState]>,
+    baselines: &'a BTreeMap<u16, EntityState>,
+    default_baseline: &'a EntityState,
+) -> &'a EntityState {
+    if let Some(flat) = flat_baselines {
+        return usize::try_from(num)
+            .ok()
+            .and_then(|idx| flat.get(idx))
+            .unwrap_or(default_baseline);
+    }
+    u16::try_from(num)
+        .ok()
+        .and_then(|k| baselines.get(&k))
+        .unwrap_or(default_baseline)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
     world: &dyn CollisionWorld,
@@ -599,6 +621,7 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
     observer_idx: Option<usize>,
     interest_state: &mut ClientInterestState,
     budget: &DynamicMtuBudget<'_>,
+    flat_baselines: Option<&[EntityState]>,
     tick_ctx: Option<&TickContext<'_>>,
     scratch: &mut WorkerScratch,
     recycled_entities: Vec<EntityState>,
@@ -635,10 +658,20 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
         old_ents_opt.is_some_and(|ents| ents.windows(2).all(|w| w[0].number < w[1].number));
 
     let track_sparse_cadence = budget.profile == ProtocolProfile::EtGoldNative;
-    let mut updated_entities = Vec::with_capacity(scratch.eligible.len().min(budget.max_entities));
-    let mut emitted_enemies = Vec::new();
+    let WorkerScratch {
+        eligible,
+        relevant_nums,
+        all_visible_enemy_indices,
+        updated_entities,
+        emitted_enemies,
+        deferred_enemies,
+        delta_writer,
+        ..
+    } = scratch;
+    updated_entities.clear();
+    emitted_enemies.clear();
 
-    for &(_score, idx, is_enemy) in &scratch.eligible {
+    for &(_score, idx, is_enemy) in eligible.iter() {
         if updated_entities.len() >= budget.max_entities {
             break;
         }
@@ -666,15 +699,12 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
         let (from_state, force) = if let Some(old) = old_state {
             (old, false)
         } else {
-            let base = u16::try_from(num)
-                .ok()
-                .and_then(|k| budget.baselines.get(&k))
-                .unwrap_or(&default_baseline);
+            let base = lookup_baseline(num, flat_baselines, budget.baselines, &default_baseline);
             (base, true)
         };
 
         let Some(delta_bits) = measure_delta_entity_bits(
-            &mut scratch.delta_writer,
+            delta_writer,
             from_state,
             &entity.state,
             force,
@@ -717,7 +747,7 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
         let fresh_count = updated_entities.len();
         let last_sent = std::mem::take(&mut interest_state.last_sent_entities);
         let last_sent_sorted = last_sent.windows(2).all(|w| w[0].number < w[1].number);
-        for &num in &scratch.relevant_nums {
+        for &num in relevant_nums.iter() {
             if updated_entities.len() >= budget.max_entities {
                 break;
             }
@@ -747,20 +777,13 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
                 Some(prev) if *prev == carry => continue,
                 Some(prev) => (prev, false),
                 None => (
-                    u16::try_from(num)
-                        .ok()
-                        .and_then(|k| budget.baselines.get(&k))
-                        .unwrap_or(&default_baseline),
+                    lookup_baseline(num, flat_baselines, budget.baselines, &default_baseline),
                     true,
                 ),
             };
-            let Some(delta_bits) = measure_delta_entity_bits(
-                &mut scratch.delta_writer,
-                from_state,
-                &carry,
-                force,
-                budget.profile,
-            ) else {
+            let Some(delta_bits) =
+                measure_delta_entity_bits(delta_writer, from_state, &carry, force, budget.profile)
+            else {
                 continue;
             };
             if acked && delta_bits > available_bits {
@@ -780,8 +803,8 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
     emitted_enemies.sort_unstable();
     emitted_enemies.dedup();
 
-    let mut deferred_enemies = Vec::new();
-    for &idx in &scratch.all_visible_enemy_indices {
+    deferred_enemies.clear();
+    for &idx in all_visible_enemy_indices.iter() {
         let num = entities[idx].state.number;
         if emitted_enemies.binary_search(&num).is_err() {
             deferred_enemies.push(num);
@@ -792,16 +815,16 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
 
     let wire_bytes_used = (used_delta_bits + removal_overhead_bits).div_ceil(8);
     let mut assembled = merge_carry_forward_entities(
-        &updated_entities,
-        &scratch.relevant_nums,
-        &emitted_enemies,
-        &deferred_enemies,
+        updated_entities,
+        relevant_nums,
+        emitted_enemies,
+        deferred_enemies,
         budget.old_snap,
         budget.max_entities,
         wire_bytes_used,
         recycled_entities,
     );
-    assembled.relevant_entity_nums = scratch.relevant_nums.clone();
+    assembled.relevant_entity_nums = relevant_nums.clone();
     interest_state.set_visible_enemies(&assembled.visible_enemies);
     if track_sparse_cadence {
         interest_state.retain_cadence_tracks_by_entities(&assembled.entities);
@@ -893,6 +916,7 @@ pub fn select_entities_with_dynamic_mtu(
         None,
         interest_state,
         budget,
+        None,
         None,
         &mut scratch,
         Vec::new(),

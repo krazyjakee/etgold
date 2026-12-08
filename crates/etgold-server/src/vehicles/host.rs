@@ -150,6 +150,8 @@ pub struct NativeVehicleGameHost {
     pub(in crate::vehicles) xp_stats: xp_stats::XpStatsState,
     /// Reusable scratch buffer populated per `client_think` for `PlayerSolidPmoveWorld`.
     pub(in crate::vehicles) solid_bodies_scratch: Vec<player_solid::PlayerBody>,
+    /// L1-resident cache of living on-foot solid player bodies rebuilt at most once per tick.
+    pub(in crate::vehicles) solid_cache: player_solid::PlayerSolidCache,
 }
 
 impl Default for NativeVehicleGameHost {
@@ -200,6 +202,7 @@ impl NativeVehicleGameHost {
             round: round::RoundState::default(),
             xp_stats: xp_stats::XpStatsState::default(),
             solid_bodies_scratch: Vec::new(),
+            solid_cache: player_solid::PlayerSolidCache::default(),
         }
     }
 
@@ -434,7 +437,9 @@ impl NativeVehicleGameHost {
     pub fn set_client_sparse_interp_delays(&mut self, viewer_client: i32, delays: &[(i32, i32)]) {
         let has_nonzero = delays.iter().any(|&(_, ms)| ms > 0);
         if !has_nonzero {
-            self.sparse_interp_delays.remove(&viewer_client);
+            if !self.sparse_interp_delays.is_empty() {
+                self.sparse_interp_delays.remove(&viewer_client);
+            }
             return;
         }
         let entry = self.sparse_interp_delays.entry(viewer_client).or_default();
@@ -623,8 +628,6 @@ impl NativeVehicleGameHost {
 
     #[must_use]
     pub fn tracked_entities(&self, level_time: i32) -> Vec<TrackedEntity> {
-        let player_teams: HashMap<i32, EntityTeam> =
-            self.players.iter().map(|(&c, p)| (c, p.team)).collect();
         let mut out = Vec::with_capacity(self.players.len() + self.vehicles.len());
 
         for (&client_num, player) in &self.players {
@@ -644,7 +647,7 @@ impl NativeVehicleGameHost {
 
         for vehicle in self.vehicles.iter().filter(|v| v.is_present()) {
             let es = vehicle.to_entity_state(level_time);
-            let team = vehicle.effective_team(&player_teams);
+            let team = self.vehicle_effective_team(vehicle);
             let tracked = TrackedEntity::new(
                 es,
                 team,

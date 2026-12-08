@@ -434,6 +434,8 @@ pub(in crate::vehicles) struct NativePlayer {
     pub burn: PlayerBurn,
     /// Match XP, skills, rank, medals, and combat statistics (`host/xp_stats.rs`).
     pub stats: PlayerXpStats,
+    /// Server frame time at which HUD cursor hints were last evaluated for this player.
+    pub last_cursor_hint_frame_ms: i32,
 }
 
 impl NativePlayer {
@@ -485,6 +487,7 @@ impl NativePlayer {
             drown_damage: super::host::UNDERWATER_DAMAGE,
             burn: PlayerBurn::default(),
             stats: PlayerXpStats::default(),
+            last_cursor_hint_frame_ms: i32::MIN,
         }
     }
 

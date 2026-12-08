@@ -451,9 +451,9 @@ impl NativeVehicleGameHost {
         // Mounted `misc_mg42` gunners: gun arcs into `pmext` before pmove.
         self.mg42_prepare_pmove(client_num, engine.collision_world());
         // Other living players block this player's pmove (`CONTENTS_BODY`), reusing the scratch
-        // buffer on the host instead of allocating a fresh `Vec` per usercmd.
+        // buffer and L1-resident solid body cache instead of scanning all players per usercmd.
         let mut solid_bodies = std::mem::take(&mut self.solid_bodies_scratch);
-        self.collect_solid_player_bodies(client_num, &mut solid_bodies);
+        self.collect_solid_player_bodies_cached(client_num, &mut solid_bodies);
         if let Some(player) = self.players.get_mut(&client_num) {
             player.last_aim_angles = aim_angles;
             player.last_cmd_time = cmd.server_time;
@@ -557,6 +557,7 @@ impl NativeVehicleGameHost {
                     || weaponstate == WeaponState::Firing as i32);
         }
         self.solid_bodies_scratch = solid_bodies;
+        self.sync_solid_player_cache(client_num);
         // `ClientEvents`: `G_FallDamage` for the landing events (they precede this command's
         // weapon events in the ring, which `PM_Weapon` raises after `PM_CrashLand`).
         for event in falls {
@@ -592,22 +593,35 @@ impl NativeVehicleGameHost {
             self.fire_infantry_weapon(client_num, shot, server_time, world);
         }
 
-        // Bots never consume HUD cursor hints unless a human spectator is currently following them.
-        let needs_cursor_hint = !self.votes.is_bot_client(client_num)
-            || self.round.follow.iter().any(|(&follower, state)| {
-                state.target == Some(client_num) && !self.votes.is_bot_client(follower)
-            });
-        if needs_cursor_hint {
-            let world = engine.collision_world();
-            self.update_player_cursor_hint(client_num, world);
-            self.ordnance_cursor_hint(client_num, world);
-            self.apply_objective_cursor_hint(client_num);
-            self.mg42_cursor_hint(client_num, world);
-            self.world_ents_cursor_hint(client_num, world);
-            self.revive_cursor_hint(client_num, world);
-        } else if let Some(p) = self.players.get_mut(&client_num) {
-            p.wire_ps.server_cursor_hint = HINT_NONE;
-            p.wire_ps.server_cursor_hint_val = 0;
+        // Cursor hints are only transmitted in 20 Hz snapshots: evaluate at most once per server
+        // tick per player unless `+activate` or pliers just fired. Bots never consume HUD cursor
+        // hints unless a human spectator is currently following them.
+        let run_cursor_hint = activate_pressed
+            || pliers_active
+            || self
+                .players
+                .get(&client_num)
+                .is_some_and(|p| p.last_cursor_hint_frame_ms != server_time);
+        if run_cursor_hint {
+            if let Some(p) = self.players.get_mut(&client_num) {
+                p.last_cursor_hint_frame_ms = server_time;
+            }
+            let needs_cursor_hint = !self.votes.is_bot_client(client_num)
+                || self.round.follow.iter().any(|(&follower, state)| {
+                    state.target == Some(client_num) && !self.votes.is_bot_client(follower)
+                });
+            if needs_cursor_hint {
+                let world = engine.collision_world();
+                self.update_player_cursor_hint(client_num, world);
+                self.ordnance_cursor_hint(client_num, world);
+                self.apply_objective_cursor_hint(client_num);
+                self.mg42_cursor_hint(client_num, world);
+                self.world_ents_cursor_hint(client_num, world);
+                self.revive_cursor_hint(client_num, world);
+            } else if let Some(p) = self.players.get_mut(&client_num) {
+                p.wire_ps.server_cursor_hint = HINT_NONE;
+                p.wire_ps.server_cursor_hint_val = 0;
+            }
         }
         self.flush_territory_events(engine);
 

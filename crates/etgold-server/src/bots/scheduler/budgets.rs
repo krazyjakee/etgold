@@ -794,14 +794,84 @@ fn select_round_robin(items: &[usize], cursor: &mut usize, count: usize) -> Vec<
     out
 }
 
+const FNV1A_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV1A_PRIME: u64 = 0x0100_0000_01b3;
+
+#[inline]
+fn fnv1a_feed_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(FNV1A_PRIME);
+    }
+    hash
+}
+
+#[inline]
+fn fnv1a_feed_u64(hash: u64, mut val: u64) -> u64 {
+    let mut buf = [0u8; 20];
+    let mut pos = buf.len();
+    if val == 0 {
+        pos -= 1;
+        buf[pos] = b'0';
+    } else {
+        while val > 0 {
+            pos -= 1;
+            buf[pos] = b'0' + (val % 10) as u8;
+            val /= 10;
+        }
+    }
+    fnv1a_feed_bytes(hash, &buf[pos..])
+}
+
+#[inline]
+fn fnv1a_feed_i32(mut hash: u64, val: i32) -> u64 {
+    if val < 0 {
+        hash = fnv1a_feed_bytes(hash, b"-");
+    }
+    fnv1a_feed_u64(hash, u64::from(val.unsigned_abs()))
+}
+
 /// Stable 64-bit FNV-1a hash helper to derive compact [`super::TeamBlackboard`] goal IDs from
 /// entity or objective names without per-tick `String` allocations.
 #[must_use]
 pub fn blackboard_goal_id(name: &str) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for byte in name.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
+    fnv1a_feed_bytes(FNV1A_OFFSET_BASIS, name.as_bytes())
+}
+
+/// Zero-allocation equivalent of `blackboard_goal_id(&format!("{prefix}:{mid}:{tail}"))`.
+#[must_use]
+pub fn blackboard_goal_id_str_usize(prefix: &str, mid: &str, tail: usize) -> u64 {
+    let h = fnv1a_feed_bytes(FNV1A_OFFSET_BASIS, prefix.as_bytes());
+    let h = fnv1a_feed_bytes(h, b":");
+    let h = fnv1a_feed_bytes(h, mid.as_bytes());
+    let h = fnv1a_feed_bytes(h, b":");
+    fnv1a_feed_u64(h, tail as u64)
+}
+
+/// Zero-allocation equivalent of `blackboard_goal_id(&format!("{prefix}:{a}:{b}"))`.
+#[must_use]
+pub fn blackboard_goal_id_u2(prefix: &str, a: usize, b: usize) -> u64 {
+    let h = fnv1a_feed_bytes(FNV1A_OFFSET_BASIS, prefix.as_bytes());
+    let h = fnv1a_feed_bytes(h, b":");
+    let h = fnv1a_feed_u64(h, a as u64);
+    let h = fnv1a_feed_bytes(h, b":");
+    fnv1a_feed_u64(h, b as u64)
+}
+
+/// Zero-allocation equivalent of `blackboard_goal_id(&format!("{prefix}:{a}"))`.
+#[must_use]
+pub fn blackboard_goal_id_i1(prefix: &str, a: i32) -> u64 {
+    let h = fnv1a_feed_bytes(FNV1A_OFFSET_BASIS, prefix.as_bytes());
+    let h = fnv1a_feed_bytes(h, b":");
+    fnv1a_feed_i32(h, a)
+}
+
+/// Zero-allocation equivalent of `blackboard_goal_id(&format!("{prefix}:{a}:{b}"))`.
+#[must_use]
+pub fn blackboard_goal_id_i_u(prefix: &str, a: i32, b: u8) -> u64 {
+    let h = fnv1a_feed_bytes(FNV1A_OFFSET_BASIS, prefix.as_bytes());
+    let h = fnv1a_feed_bytes(h, b":");
+    let h = fnv1a_feed_i32(h, a);
+    let h = fnv1a_feed_bytes(h, b":");
+    fnv1a_feed_u64(h, u64::from(b))
 }

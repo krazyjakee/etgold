@@ -14,10 +14,13 @@
 //!
 //! [`CollisionWorld`]: etgold_physics::CollisionWorld
 
+use std::collections::HashMap;
+
 use etgold_physics::{CONTENTS_BODY, ClipMap, PmFlags, PmType, PmoveWorld, TraceResult};
 use glam::Vec3;
 
 use super::NativeVehicleGameHost;
+use crate::config::NATIVE_MAX_CLIENTS;
 use crate::vehicles::player::NativePlayer;
 
 /// Base search radius (units) for bodies that can block one `pmove` command.
@@ -54,6 +57,7 @@ pub(in crate::vehicles) fn has_solid_body(p: &NativePlayer) -> bool {
 /// Populate `out` with solid bodies of every player except `mover_num` within reach of a mover at
 /// `origin` moving at `velocity`. The live, stance-aware `pm_ps.mins/maxs` are used (crouch /
 /// prone / standing) and `out`'s existing allocation is reused.
+#[cfg(test)]
 fn collect_solid_bodies_into<'a>(
     players: impl IntoIterator<Item = (i32, &'a NativePlayer)>,
     mover_num: i32,
@@ -89,9 +93,171 @@ fn collect_solid_bodies_into<'a>(
     );
 }
 
+/// Compact, L1-resident cache of living on-foot player bodies rebuilt at most once per server
+/// tick and updated in `O(1)` after each `pmove`, avoiding `O(N)` `HashMap<i32, NativePlayer>`
+/// traversals on every incoming 60–125 Hz usercmd.
+#[derive(Debug, Clone)]
+pub(in crate::vehicles) struct PlayerSolidCache {
+    valid_frame: Option<i32>,
+    player_count: usize,
+    bodies: Vec<PlayerBody>,
+    slot_index: [u16; NATIVE_MAX_CLIENTS],
+}
+
+impl Default for PlayerSolidCache {
+    fn default() -> Self {
+        Self {
+            valid_frame: None,
+            player_count: 0,
+            bodies: Vec::new(),
+            slot_index: [u16::MAX; NATIVE_MAX_CLIENTS],
+        }
+    }
+}
+
+impl PlayerSolidCache {
+    #[inline]
+    pub(in crate::vehicles) fn invalidate(&mut self) {
+        self.valid_frame = None;
+    }
+
+    fn rebuild(&mut self, players: &HashMap<i32, NativePlayer>, frame_time: i32) {
+        self.bodies.clear();
+        self.slot_index.fill(u16::MAX);
+        for (&num, p) in players {
+            if !has_solid_body(p) {
+                continue;
+            }
+            let idx = self.bodies.len();
+            self.bodies.push(PlayerBody {
+                entity_num: num,
+                origin: p.pm_ps.origin,
+                mins: p.pm_ps.mins,
+                maxs: p.pm_ps.maxs,
+            });
+            if let Ok(slot) = usize::try_from(num)
+                && slot < self.slot_index.len()
+                && idx < usize::from(u16::MAX)
+            {
+                self.slot_index[slot] = idx as u16;
+            }
+        }
+        self.valid_frame = Some(frame_time);
+        self.player_count = players.len();
+    }
+
+    fn update_player(&mut self, client_num: i32, player: &NativePlayer) {
+        if self.valid_frame.is_none() {
+            return;
+        }
+        let Ok(slot) = usize::try_from(client_num) else {
+            self.invalidate();
+            return;
+        };
+        if slot >= self.slot_index.len() {
+            self.invalidate();
+            return;
+        }
+        let existing = self.slot_index[slot];
+        if has_solid_body(player) {
+            let body = PlayerBody {
+                entity_num: client_num,
+                origin: player.pm_ps.origin,
+                mins: player.pm_ps.mins,
+                maxs: player.pm_ps.maxs,
+            };
+            if existing != u16::MAX {
+                self.bodies[usize::from(existing)] = body;
+            } else {
+                let idx = self.bodies.len();
+                self.bodies.push(body);
+                if idx < usize::from(u16::MAX) {
+                    self.slot_index[slot] = idx as u16;
+                } else {
+                    self.invalidate();
+                }
+            }
+        } else if existing != u16::MAX {
+            let idx = usize::from(existing);
+            self.slot_index[slot] = u16::MAX;
+            self.bodies.swap_remove(idx);
+            if let Some(moved) = self.bodies.get(idx) {
+                if let Ok(moved_slot) = usize::try_from(moved.entity_num)
+                    && moved_slot < self.slot_index.len()
+                {
+                    self.slot_index[moved_slot] = idx as u16;
+                } else {
+                    self.invalidate();
+                }
+            }
+        }
+    }
+
+    fn collect_near(
+        &self,
+        mover_num: i32,
+        origin: Vec3,
+        velocity: Vec3,
+        out: &mut Vec<PlayerBody>,
+    ) {
+        out.clear();
+        if !origin.is_finite() {
+            return;
+        }
+        let speed = if velocity.is_finite() {
+            velocity.length()
+        } else {
+            0.0
+        };
+        let radius = BODY_QUERY_RADIUS + speed * BODY_QUERY_CMD_SECONDS;
+        let radius_sq = radius * radius;
+        for &body in &self.bodies {
+            if body.entity_num != mover_num
+                && body.origin.distance_squared(origin) <= radius_sq
+            {
+                out.push(body);
+            }
+        }
+    }
+}
+
 impl NativeVehicleGameHost {
+    /// Populate `out` using the L1-resident [`PlayerSolidCache`] (rebuilt at most once per server
+    /// tick), avoiding per-usercmd `HashMap` scans of all players.
+    pub(in crate::vehicles) fn collect_solid_player_bodies_cached(
+        &mut self,
+        client_num: i32,
+        out: &mut Vec<PlayerBody>,
+    ) {
+        let Some((origin, velocity)) = self
+            .players
+            .get(&client_num)
+            .map(|p| (p.pm_ps.origin, p.pm_ps.velocity))
+        else {
+            out.clear();
+            return;
+        };
+        if self.solid_cache.valid_frame != Some(self.last_frame_time)
+            || self.solid_cache.player_count != self.players.len()
+        {
+            self.solid_cache.rebuild(&self.players, self.last_frame_time);
+        }
+        self.solid_cache
+            .collect_near(client_num, origin, velocity, out);
+    }
+
+    /// Update a single player's cached solid body in `O(1)` after `pmove`.
+    pub(in crate::vehicles) fn sync_solid_player_cache(&mut self, client_num: i32) {
+        if let Some(player) = self.players.get(&client_num) {
+            self.solid_cache.update_player(client_num, player);
+        } else {
+            self.solid_cache.invalidate();
+        }
+    }
+
     /// Populate `out` with other players' solid bodies that can block `client_num`'s next `pmove`,
     /// for [`PlayerSolidPmoveWorld`]. Clears `out` when `client_num` is unknown.
+    #[cfg(test)]
     pub(in crate::vehicles) fn collect_solid_player_bodies(
         &self,
         client_num: i32,

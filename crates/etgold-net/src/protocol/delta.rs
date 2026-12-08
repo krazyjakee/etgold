@@ -1,6 +1,7 @@
 //! Delta compression of `usercmd_t`, `entityState_t` and `playerState_t` (`qcommon/msg.c`).
 
 use crate::error::NetError;
+use crate::huffman::{StaticHuffCodec, msg_huffman_codec};
 use crate::msg::{MsgReader, MsgWriter};
 
 use super::{EntityState, FLOAT_INT_BIAS, FLOAT_INT_BITS, PlayerState, ProtocolProfile, UserCmd};
@@ -137,7 +138,7 @@ pub fn write_delta_entity(
         )));
     }
 
-    // Fast path for unchanged entities: avoid 71×2 `get_field_raw` match dispatches.
+    // Fast path for unchanged entities: avoid copying/scanning 71 fields.
     if from == to {
         if !force {
             return Ok(());
@@ -148,9 +149,11 @@ pub fn write_delta_entity(
         return Ok(());
     }
 
+    let from_raw = from.to_raw_fields();
+    let to_raw = to.to_raw_fields();
     let mut lc = 0usize;
     for i in (0..fields.len()).rev() {
-        if from.get_field_raw(i) != to.get_field_raw(i) {
+        if from_raw[i] != to_raw[i] {
             lc = i + 1;
             break;
         }
@@ -172,15 +175,15 @@ pub fn write_delta_entity(
     writer.write_byte(lc as u8)?;
 
     for (i, field) in fields[..lc].iter().enumerate() {
-        let from_raw = from.get_field_raw(i);
-        let to_raw = to.get_field_raw(i);
-        if from_raw == to_raw {
+        let fv = from_raw[i];
+        let tv = to_raw[i];
+        if fv == tv {
             writer.write_bit(false)?;
             continue;
         }
         writer.write_bit(true)?;
         if field.bits == 0 {
-            let full = f32::from_bits(to_raw);
+            let full = f32::from_bits(tv);
             if full == 0.0 {
                 writer.write_bit(false)?;
             } else {
@@ -190,18 +193,123 @@ pub fn write_delta_entity(
                     writer.write_bits(biased, FLOAT_INT_BITS)?;
                 } else {
                     writer.write_bit(true)?;
-                    writer.write_bits(to_raw as i32, 32)?;
+                    writer.write_bits(tv as i32, 32)?;
                 }
             }
-        } else if to_raw == 0 {
+        } else if tv == 0 {
             writer.write_bit(false)?;
         } else {
             writer.write_bit(true)?;
-            writer.write_bits(to_raw as i32, field.bits)?;
+            writer.write_bits(tv as i32, field.bits)?;
         }
     }
 
     Ok(())
+}
+
+/// Exact Protocol 84 bitstream cost (in bits) of [`write_delta_entity`] for `from -> Some(to)`
+/// computed directly from static Huffman code lengths with zero buffer writes.
+///
+/// Returns `None` if `to.number` is outside `0..profile.max_gentities()`.
+#[must_use]
+pub fn delta_entity_bit_len(
+    from: &EntityState,
+    to: &EntityState,
+    force: bool,
+    profile: ProtocolProfile,
+) -> Option<usize> {
+    let fields = profile.entity_state_fields();
+    let entity_num_bits = profile.entity_num_bits();
+    let max_gentities = profile.max_gentities() as i32;
+    if to.number < 0 || to.number >= max_gentities {
+        return None;
+    }
+
+    let huff = msg_huffman_codec();
+
+    if from == to {
+        if !force {
+            return Some(0);
+        }
+        return Some(huff_bits_len(huff, to.number, entity_num_bits) + 2);
+    }
+
+    let from_raw = from.to_raw_fields();
+    let to_raw = to.to_raw_fields();
+    let mut lc = 0usize;
+    for i in (0..fields.len()).rev() {
+        if from_raw[i] != to_raw[i] {
+            lc = i + 1;
+            break;
+        }
+    }
+
+    if lc == 0 {
+        if !force {
+            return Some(0);
+        }
+        return Some(huff_bits_len(huff, to.number, entity_num_bits) + 2);
+    }
+
+    let mut bits = huff_bits_len(huff, to.number, entity_num_bits) + 2 + huff.bit_len(lc as u8);
+    for (i, field) in fields[..lc].iter().enumerate() {
+        let fv = from_raw[i];
+        let tv = to_raw[i];
+        if fv == tv {
+            bits += 1;
+            continue;
+        }
+        bits += 1;
+        if field.bits == 0 {
+            let full = f32::from_bits(tv);
+            if full == 0.0 {
+                bits += 1;
+            } else {
+                bits += 1;
+                if let Some(biased) = quantize_small_float(full) {
+                    bits += 1 + huff_bits_len(huff, biased, FLOAT_INT_BITS);
+                } else {
+                    bits += 1 + huff_bits_len(huff, tv as i32, 32);
+                }
+            }
+        } else if tv == 0 {
+            bits += 1;
+        } else {
+            bits += 1 + huff_bits_len(huff, tv as i32, field.bits);
+        }
+    }
+
+    Some(bits)
+}
+
+#[inline]
+fn huff_bits_len(huff: &StaticHuffCodec, value: i32, bits: i32) -> usize {
+    let mut width: usize = if bits == 0 {
+        32
+    } else if bits < 0 {
+        (-bits) as usize
+    } else {
+        bits as usize
+    };
+    let mask: u32 = if width == 32 {
+        u32::MAX
+    } else {
+        (1u32 << width) - 1
+    };
+    let mut uval = (value as u32) & mask;
+    let mut total = 0usize;
+    if (width & 7) != 0 {
+        let nbits = width & 7;
+        total += nbits;
+        uval >>= nbits;
+        width -= nbits;
+    }
+    while width > 0 {
+        total += huff.bit_len((uval & 0xff) as u8);
+        uval >>= 8;
+        width -= 8;
+    }
+    total
 }
 
 /// Read a delta-compressed `entityState_t` (`MSG_ReadDeltaEntity`) after `number` has already been
@@ -299,9 +407,11 @@ pub fn write_delta_playerstate(
     let from = from.unwrap_or(&dummy);
     let fields = profile.player_state_fields();
 
+    let from_raw = from.to_raw_fields();
+    let to_raw = to.to_raw_fields();
     let mut lc = 0usize;
     for i in (0..fields.len()).rev() {
-        if from.get_field_raw(i) != to.get_field_raw(i) {
+        if from_raw[i] != to_raw[i] {
             lc = i + 1;
             break;
         }
@@ -310,24 +420,24 @@ pub fn write_delta_playerstate(
     writer.write_byte(lc as u8)?;
 
     for (i, field) in fields[..lc].iter().enumerate() {
-        let from_raw = from.get_field_raw(i);
-        let to_raw = to.get_field_raw(i);
-        if from_raw == to_raw {
+        let fv = from_raw[i];
+        let tv = to_raw[i];
+        if fv == tv {
             writer.write_bit(false)?;
             continue;
         }
         writer.write_bit(true)?;
         if field.bits == 0 {
-            let full = f32::from_bits(to_raw);
+            let full = f32::from_bits(tv);
             if let Some(biased) = quantize_small_float(full) {
                 writer.write_bit(false)?;
                 writer.write_bits(biased, FLOAT_INT_BITS)?;
             } else {
                 writer.write_bit(true)?;
-                writer.write_bits(to_raw as i32, 32)?;
+                writer.write_bits(tv as i32, 32)?;
             }
         } else {
-            writer.write_bits(to_raw as i32, field.bits)?;
+            writer.write_bits(tv as i32, field.bits)?;
         }
     }
 

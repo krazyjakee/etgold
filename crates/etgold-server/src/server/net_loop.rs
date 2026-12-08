@@ -11,7 +11,6 @@ use super::MAX_DATAGRAMS_PER_FRAME;
 use super::engine_bridge::ServerState;
 use super::io_helpers::current_unix_epoch_secs;
 use crate::client::ClientSlotState;
-use crate::quicdl::QuicDlPlayer;
 
 impl super::DedicatedServer {
     /// Idempotently disconnect and zombie a single client slot, capturing a final fingerprint
@@ -166,25 +165,23 @@ impl super::DedicatedServer {
             config.sv_quic_download && config.sv_allow_download,
             config.sv_dl_rate,
         );
-        let players: Vec<QuicDlPlayer> = self
-            .state
-            .clients
-            .iter()
-            .enumerate()
-            .filter_map(|(slot, client)| {
-                let client = client
-                    .as_ref()
-                    .filter(|c| !c.is_bot && ServerState::is_live_client_state(c.state))?;
-                Some((
-                    u16::try_from(slot).ok()?,
-                    client.addr.ip(),
-                    client.challenge,
-                ))
-            })
-            .collect();
-        if players != self.quicdl_players {
-            self.quicdl_policy.set_players(&players);
-            self.quicdl_players = players;
+        self.quicdl_players_scratch.clear();
+        for (slot, client) in self.state.clients.iter().enumerate() {
+            let Some(client) = client
+                .as_ref()
+                .filter(|c| !c.is_bot && ServerState::is_live_client_state(c.state))
+            else {
+                continue;
+            };
+            let Ok(slot_u16) = u16::try_from(slot) else {
+                continue;
+            };
+            self.quicdl_players_scratch
+                .push((slot_u16, client.addr.ip(), client.challenge));
+        }
+        if self.quicdl_players_scratch != self.quicdl_players {
+            self.quicdl_policy.set_players(&self.quicdl_players_scratch);
+            std::mem::swap(&mut self.quicdl_players, &mut self.quicdl_players_scratch);
         }
         if self.quicdl_server_id != Some(self.state.server_id) {
             self.quicdl_policy

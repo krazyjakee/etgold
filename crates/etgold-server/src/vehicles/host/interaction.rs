@@ -157,6 +157,7 @@ impl NativeVehicleGameHost {
             player.wire_ps.cur_weap_heat = top_mg_heat;
             encode_player_vehicle_seat(&mut player.wire_ps, Some(binding));
         }
+        self.solid_cache.invalidate();
 
         Some(binding)
     }
@@ -204,6 +205,7 @@ impl NativeVehicleGameHost {
             player.wire_ps.cur_weap_heat = 0;
             encode_player_vehicle_seat(&mut player.wire_ps, None);
         }
+        self.solid_cache.invalidate();
         true
     }
 

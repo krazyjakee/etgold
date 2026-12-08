@@ -25,7 +25,7 @@ use etgold_bsp::{EgwManifest, EgwNavMesh};
 use etgold_cvar::{CmdArgs, CvarFlags, CvarRegistry};
 use etgold_net::{
     ClientMessage, EtGoldServerMode, MAX_BATCH_SIZE, MAX_MSGLEN, MAX_PACKETLEN, MsgWriter,
-    PlayerState, UdpTransport, UdpTransportConfig,
+    UdpTransport, UdpTransportConfig,
 };
 use etgold_physics::VehicleDefRegistry;
 use etgold_quicdl::QuicDlServer;
@@ -33,7 +33,8 @@ use etgold_vfs::{Vfs, VfsConfig};
 use glam::Vec3;
 
 use crate::anticheat::{
-    AdminReviewState, DEFAULT_DEMO_BUFFER_MAX_BYTES, RollingDemoBuffer, SuspicionTracker,
+    AdminReviewState, DEFAULT_DEMO_BUFFER_MAX_BYTES, DemoPlayerPose, RollingDemoBuffer,
+    SuspicionTracker,
 };
 use crate::bots::{BotCvarOverrides, BotRuntime};
 use crate::challenge::ChallengeTable;
@@ -202,6 +203,8 @@ pub struct DedicatedServer {
     quicdl_policy: Arc<ServerQuicDlPolicy>,
     /// Players last published to [`Self::quicdl_policy`].
     quicdl_players: Vec<QuicDlPlayer>,
+    /// Reusable scratch buffer for diffing `quicdl_players` without per-tick allocation.
+    quicdl_players_scratch: Vec<QuicDlPlayer>,
     /// `server_id` whose pure manifest [`Self::quicdl_policy`] serves.
     quicdl_server_id: Option<i32>,
     rx_batch_bufs: Vec<Vec<u8>>,
@@ -209,7 +212,7 @@ pub struct DedicatedServer {
     reassembled_buf: Vec<u8>,
     client_msg_scratch: ClientMessage,
     client_new_commands_scratch: Vec<String>,
-    demo_players_scratch: Vec<PlayerState>,
+    demo_players_scratch: Vec<DemoPlayerPose>,
     visible_enemies_scratch: Vec<i32>,
     pvs_entries_scratch: Vec<EntryPvsCache>,
     pvs_leaves_scratch: Vec<(i32, i32)>,
@@ -374,7 +377,7 @@ impl DedicatedServer {
             (store, Some(path))
         };
 
-        let interest_threads = thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 8));
+        let interest_threads = thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 16));
         let now = Instant::now();
 
         let mut state = ServerState {
@@ -484,6 +487,7 @@ impl DedicatedServer {
             quicdl,
             quicdl_policy,
             quicdl_players: Vec::new(),
+            quicdl_players_scratch: Vec::new(),
             quicdl_server_id: None,
             rx_batch_bufs: (0..MAX_BATCH_SIZE)
                 .map(|_| vec![0u8; MAX_PACKETLEN * 2])
@@ -790,26 +794,52 @@ impl DedicatedServer {
         self.expire_zombies_and_timeouts(now);
         self.sync_quicdl_policy();
 
-        // Fetch `snapshot_entities_with_meta()` ONCE per tick when demo recording or Classic
-        // snapshot assembly needs it. Native mode uses `tracked_entities()` via `InterestEngine`
-        // (and falls back lazily inside `send_client_messages_with_entries` only if `tracked` is
-        // empty).
+        // Fetch entity snapshots ONCE per tick:
+        // - In Native mode, `tracked_entities()` feeds both demo recording and `InterestEngine`
+        //   without double-serializing via `snapshot_entities_with_meta()` (falling back only if
+        //   the active host returns no tracked entities).
+        // - In Classic mode, `snapshot_entities_with_meta()` feeds both demo recording and PVS
+        //   snapshot assembly.
         let has_snapshot_clients = self.state.clients.iter().flatten().any(|c| {
             !c.is_bot
                 && matches!(c.state, ClientSlotState::Primed | ClientSlotState::Active)
                 && !c.has_unsent_fragments()
         });
         let need_demo = self.demo_buffer.is_enabled() && self.state.active_client_count() > 0;
-        let snapshot_entries =
-            if need_demo || (has_snapshot_clients && self.state.mode != EtGoldServerMode::Native) {
+        if self.state.mode == EtGoldServerMode::Native {
+            let tracked = if need_demo || has_snapshot_clients {
+                self.hosts.active().tracked_entities()
+            } else {
+                Vec::new()
+            };
+            let snapshot_entries = if tracked.is_empty() && (need_demo || has_snapshot_clients) {
                 self.hosts.active().snapshot_entities_with_meta()
             } else {
                 Vec::new()
             };
-        if need_demo {
-            self.record_demo_frame(&snapshot_entries);
+            if need_demo {
+                if !tracked.is_empty() {
+                    self.record_demo_frame_from_tracked(&tracked);
+                } else {
+                    self.record_demo_frame(&snapshot_entries);
+                }
+            }
+            self.send_client_messages_with_entries(
+                now,
+                &snapshot_entries,
+                (!tracked.is_empty()).then_some(tracked.as_slice()),
+            );
+        } else {
+            let snapshot_entries = if need_demo || has_snapshot_clients {
+                self.hosts.active().snapshot_entities_with_meta()
+            } else {
+                Vec::new()
+            };
+            if need_demo {
+                self.record_demo_frame(&snapshot_entries);
+            }
+            self.send_client_messages_with_entries(now, &snapshot_entries, None);
         }
-        self.send_client_messages_with_entries(now, &snapshot_entries);
 
         self.sync_master_if_dirty();
         for (target, pkt) in self.master.poll_due(now) {

@@ -109,6 +109,17 @@ fn ray_reaches(world: &dyn CollisionWorld, start: Vec3, end: Vec3) -> bool {
         return !tr.all_solid && !tr.start_solid && tr.fraction >= LOS_CLEAR_FRACTION;
     }
 
+    if let Some(clear) = world.los_ray_clear(
+        start,
+        end,
+        LOS_OPAQUE_MASK,
+        CONTENTS_TRANSLUCENT,
+        LOS_TRANSLUCENT_SURFACE_FLAGS,
+        LOS_CLEAR_FRACTION,
+    ) {
+        return clear;
+    }
+
     let dir = delta / total_dist;
     let mut cur = start;
 
@@ -377,8 +388,7 @@ pub(super) fn is_enemy_visible_precomputed(
     world: &dyn CollisionWorld,
     observer_peeks: &PrecomputedObserverPeeks,
     target_samples: &PrecomputedTargetSamples,
-    sym_eye_clear: Option<bool>,
-    other_eye: Option<Vec3>,
+    sym_probe: Option<(&SymmetricRayCache, usize, usize, &[PrecomputedObserverPeeks])>,
 ) -> bool {
     if !observer_peeks.valid || !target_samples.valid {
         return false;
@@ -391,6 +401,15 @@ pub(super) fn is_enemy_visible_precomputed(
         || points_in_pvs(world, eye, target_samples.center);
 
     if eye_in_pvs {
+        let (sym_eye_clear, other_eye) =
+            if let Some((sym_cache, obs_i, other_i, all_peeks)) = sym_probe {
+                (
+                    sym_cache.test_eye_pair(world, obs_i, other_i, all_peeks),
+                    all_peeks.get(other_i).map(|p| p.eye),
+                )
+            } else {
+                (None, None)
+            };
         if sym_eye_clear == Some(true) {
             return true;
         }
@@ -560,7 +579,7 @@ pub fn is_enemy_visible(
     }
 
     if let Some(chase_peeks) = PrecomputedObserverPeeks::compute_chase(world, observer)
-        && is_enemy_visible_precomputed(world, &chase_peeks, &target_samples, None, None)
+        && is_enemy_visible_precomputed(world, &chase_peeks, &target_samples, None)
     {
         return true;
     }

@@ -131,6 +131,13 @@ impl StaticHuffCodec {
         }
     }
 
+    /// Encoded bit length for symbol `ch` in this static Huffman table.
+    #[inline]
+    #[must_use]
+    pub const fn bit_len(&self, ch: u8) -> usize {
+        self.encode[ch as usize].1 as usize
+    }
+
     /// Transmit symbol `ch` into `out` at bit cursor `*offset`, producing bit-for-bit identical
     /// output to [`HuffTree::offset_transmit`].
     #[inline]

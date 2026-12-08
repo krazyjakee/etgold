@@ -126,6 +126,7 @@ impl NativeVehicleGameHost {
         world: &dyn CollisionWorld,
     ) {
         self.exit_vehicle(client_num, world);
+        self.solid_cache.invalidate();
         if let Some(p) = self.players.get_mut(&client_num) {
             // `G_DamageExt` leaves the (possibly negative) health of the killing blow; a
             // scripted kill of a living player lands at 0.

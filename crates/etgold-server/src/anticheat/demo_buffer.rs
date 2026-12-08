@@ -315,6 +315,134 @@ fn encode_demo_frame(bytes: &mut Vec<u8>, frame: &ServerDemoFrame) {
     }
 }
 
+/// Maximum dense slot index tracked in flat arrays inside [`DensePoseTrack`] (covers all
+/// Protocol 84 Classic `0..1024` and Native `0..8192` IDs without hashing).
+const MAX_DENSE_TRACK_ID: usize = 8192;
+
+#[derive(Debug)]
+struct DensePoseTrack<T> {
+    active: Vec<u16>,
+    slots: Vec<Option<T>>,
+    seen_gen: Vec<u32>,
+    current_gen: u32,
+    overflow: HashMap<i16, T>,
+    overflow_seen: HashSet<i16>,
+}
+
+impl<T: Copy + PartialEq> Default for DensePoseTrack<T> {
+    fn default() -> Self {
+        Self {
+            active: Vec::new(),
+            slots: Vec::new(),
+            seen_gen: Vec::new(),
+            current_gen: 0,
+            overflow: HashMap::new(),
+            overflow_seen: HashSet::new(),
+        }
+    }
+}
+
+impl<T: Copy + PartialEq> DensePoseTrack<T> {
+    fn clear(&mut self) {
+        for &idx in &self.active {
+            self.slots[usize::from(idx)] = None;
+        }
+        self.active.clear();
+        self.overflow.clear();
+        self.overflow_seen.clear();
+    }
+
+    #[inline]
+    fn begin_delta(&mut self) {
+        self.current_gen = self.current_gen.wrapping_add(1);
+        if self.current_gen == 0 {
+            self.seen_gen.fill(0);
+            self.current_gen = 1;
+        }
+        if !self.overflow_seen.is_empty() {
+            self.overflow_seen.clear();
+        }
+    }
+
+    #[inline]
+    fn ensure_dense(&mut self, idx: usize) {
+        if idx >= self.slots.len() {
+            let new_len = idx + 1;
+            self.slots.resize(new_len, None);
+            self.seen_gen.resize(new_len, 0);
+        }
+    }
+
+    #[inline]
+    fn insert_keyframe(&mut self, id: i16, pose: T) {
+        if id >= 0 && (id as usize) < MAX_DENSE_TRACK_ID {
+            let idx = id as usize;
+            self.ensure_dense(idx);
+            if self.slots[idx].is_none() {
+                self.active.push(idx as u16);
+            }
+            self.slots[idx] = Some(pose);
+        } else {
+            self.overflow.insert(id, pose);
+        }
+    }
+
+    #[inline]
+    fn upsert_delta(&mut self, id: i16, pose: T) -> bool {
+        if id >= 0 && (id as usize) < MAX_DENSE_TRACK_ID {
+            let idx = id as usize;
+            self.ensure_dense(idx);
+            self.seen_gen[idx] = self.current_gen;
+            match self.slots[idx] {
+                Some(prev) if prev == pose => false,
+                Some(_) => {
+                    self.slots[idx] = Some(pose);
+                    true
+                }
+                None => {
+                    self.slots[idx] = Some(pose);
+                    self.active.push(idx as u16);
+                    true
+                }
+            }
+        } else {
+            self.overflow_seen.insert(id);
+            if self.overflow.get(&id) != Some(&pose) {
+                self.overflow.insert(id, pose);
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    fn collect_removed(&mut self, out: &mut Vec<i16>) {
+        let stamp = self.current_gen;
+        let mut i = 0;
+        while i < self.active.len() {
+            let idx = usize::from(self.active[i]);
+            if self.seen_gen[idx] != stamp {
+                self.slots[idx] = None;
+                out.push(idx as i16);
+                self.active.swap_remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        if !self.overflow.is_empty() {
+            let seen = &self.overflow_seen;
+            self.overflow.retain(|&id, _| {
+                if seen.contains(&id) {
+                    true
+                } else {
+                    out.push(id);
+                    false
+                }
+            });
+        }
+    }
+}
+
 /// Bounded rolling server demo buffer retaining compact keyframe + delta-compressed frames under a
 /// hard byte budget.
 #[derive(Debug)]
@@ -325,10 +453,12 @@ pub struct RollingDemoBuffer {
     current_bytes: usize,
     keyframe_interval: usize,
     frames_since_keyframe: usize,
-    last_players: HashMap<i16, DemoPlayerPose>,
-    last_entities: HashMap<i16, DemoEntityPose>,
-    seen_players: HashSet<i16>,
-    seen_entities: HashSet<i16>,
+    last_players: DensePoseTrack<DemoPlayerPose>,
+    last_entities: DensePoseTrack<DemoEntityPose>,
+    scratch_players: Vec<DemoPlayerPose>,
+    scratch_removed_players: Vec<i16>,
+    scratch_entities: Vec<DemoEntityPose>,
+    scratch_removed_entities: Vec<i16>,
     enabled: bool,
     next_clip_id: u64,
 }
@@ -358,10 +488,12 @@ impl RollingDemoBuffer {
             current_bytes: 0,
             keyframe_interval: DEFAULT_DEMO_KEYFRAME_INTERVAL,
             frames_since_keyframe: 0,
-            last_players: HashMap::new(),
-            last_entities: HashMap::new(),
-            seen_players: HashSet::new(),
-            seen_entities: HashSet::new(),
+            last_players: DensePoseTrack::default(),
+            last_entities: DensePoseTrack::default(),
+            scratch_players: Vec::new(),
+            scratch_removed_players: Vec::new(),
+            scratch_entities: Vec::new(),
+            scratch_removed_entities: Vec::new(),
             enabled: true,
             next_clip_id: 1,
         }
@@ -411,8 +543,10 @@ impl RollingDemoBuffer {
         self.frames_since_keyframe = 0;
         self.last_players.clear();
         self.last_entities.clear();
-        self.seen_players.clear();
-        self.seen_entities.clear();
+        self.scratch_players.clear();
+        self.scratch_removed_players.clear();
+        self.scratch_entities.clear();
+        self.scratch_removed_entities.clear();
     }
 
     /// Record a tick directly from borrowed [`PlayerState`] and [`EntityState`] slices without
@@ -432,98 +566,98 @@ impl RollingDemoBuffer {
         P: IntoIterator<Item = &'a PlayerState>,
         E: IntoIterator<Item = &'a EntityState>,
     {
+        self.record_snapshot_poses_iter(
+            server_time_ms,
+            players.into_iter().map(DemoPlayerPose::from_player_state),
+            entities,
+        );
+    }
+
+    /// Record a tick from pre-extracted [`DemoPlayerPose`]s and borrowed [`EntityState`]s without
+    /// cloning full [`PlayerState`]s or performing per-tick `HashMap` / `shrink_to_fit` churn.
+    pub fn record_snapshot_poses_iter<'a, P, E>(
+        &mut self,
+        server_time_ms: i32,
+        players: P,
+        entities: E,
+    ) where
+        P: IntoIterator<Item = DemoPlayerPose>,
+        E: IntoIterator<Item = &'a EntityState>,
+    {
         if !self.enabled {
             return;
         }
         let is_keyframe =
             self.frames.is_empty() || self.frames_since_keyframe >= self.keyframe_interval;
 
+        self.scratch_players.clear();
+        self.scratch_removed_players.clear();
+        self.scratch_entities.clear();
+        self.scratch_removed_entities.clear();
+
         if is_keyframe {
             self.last_players.clear();
             self.last_entities.clear();
-            let mut kf_players = Vec::new();
-            for ps in players {
-                let pose = DemoPlayerPose::from_player_state(ps);
-                self.last_players.insert(pose.client_num, pose);
-                kf_players.push(pose);
+            for pose in players {
+                self.last_players.insert_keyframe(pose.client_num, pose);
+                self.scratch_players.push(pose);
             }
-            let mut kf_entities = Vec::new();
             for es in entities {
                 let pose = DemoEntityPose::from_entity_state(es);
-                self.last_entities.insert(pose.number, pose);
-                kf_entities.push(pose);
+                self.last_entities.insert_keyframe(pose.number, pose);
+                self.scratch_entities.push(pose);
             }
             self.frames_since_keyframe = 1;
-            self.push_frame_internal(ServerDemoFrame {
+            let frame = ServerDemoFrame {
                 server_time_ms,
                 is_keyframe: true,
-                players: kf_players,
+                players: self.scratch_players.clone(),
                 removed_players: Vec::new(),
-                entities: kf_entities,
+                entities: self.scratch_entities.clone(),
                 removed_entities: Vec::new(),
-            });
+            };
+            self.push_frame_internal(frame);
             return;
         }
 
-        self.seen_players.clear();
-        let mut delta_players = Vec::new();
-        for ps in players {
-            let pose = DemoPlayerPose::from_player_state(ps);
-            self.seen_players.insert(pose.client_num);
-            if self.last_players.get(&pose.client_num) != Some(&pose) {
-                self.last_players.insert(pose.client_num, pose);
-                delta_players.push(pose);
+        self.last_players.begin_delta();
+        for pose in players {
+            if self.last_players.upsert_delta(pose.client_num, pose) {
+                self.scratch_players.push(pose);
             }
         }
-        let mut removed_players = Vec::new();
-        let seen_players = &self.seen_players;
-        self.last_players.retain(|&id, _| {
-            if seen_players.contains(&id) {
-                true
-            } else {
-                removed_players.push(id);
-                false
-            }
-        });
+        self.last_players
+            .collect_removed(&mut self.scratch_removed_players);
 
-        self.seen_entities.clear();
-        let mut delta_entities = Vec::new();
+        self.last_entities.begin_delta();
         for es in entities {
             let pose = DemoEntityPose::from_entity_state(es);
-            self.seen_entities.insert(pose.number);
-            if self.last_entities.get(&pose.number) != Some(&pose) {
-                self.last_entities.insert(pose.number, pose);
-                delta_entities.push(pose);
+            if self.last_entities.upsert_delta(pose.number, pose) {
+                self.scratch_entities.push(pose);
             }
         }
-        let mut removed_entities = Vec::new();
-        let seen_entities = &self.seen_entities;
-        self.last_entities.retain(|&id, _| {
-            if seen_entities.contains(&id) {
-                true
-            } else {
-                removed_entities.push(id);
-                false
-            }
-        });
+        self.last_entities
+            .collect_removed(&mut self.scratch_removed_entities);
 
         self.frames_since_keyframe = self.frames_since_keyframe.saturating_add(1);
-        self.push_frame_internal(ServerDemoFrame {
+        let frame = ServerDemoFrame {
             server_time_ms,
             is_keyframe: false,
-            players: delta_players,
-            removed_players,
-            entities: delta_entities,
-            removed_entities,
-        });
+            players: self.scratch_players.clone(),
+            removed_players: self.scratch_removed_players.clone(),
+            entities: self.scratch_entities.clone(),
+            removed_entities: self.scratch_removed_entities.clone(),
+        };
+        self.push_frame_internal(frame);
     }
 
     /// Append a pre-built compact [`ServerDemoFrame`], evicting oldest frames when over frame or
     /// byte budget.
-    pub fn push_frame(&mut self, frame: ServerDemoFrame) {
+    pub fn push_frame(&mut self, mut frame: ServerDemoFrame) {
         if !self.enabled {
             return;
         }
+        frame.shrink_to_fit();
         if frame.is_keyframe {
             self.frames_since_keyframe = 1;
         } else {
@@ -532,8 +666,7 @@ impl RollingDemoBuffer {
         self.push_frame_internal(frame);
     }
 
-    fn push_frame_internal(&mut self, mut frame: ServerDemoFrame) {
-        frame.shrink_to_fit();
+    fn push_frame_internal(&mut self, frame: ServerDemoFrame) {
         let frame_bytes = frame.estimated_bytes();
         if frame_bytes > self.max_bytes {
             return;

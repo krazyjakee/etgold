@@ -15,6 +15,82 @@ const MAX_GRID_DIM: usize = 128;
 /// Minimum spatial broadphase cell width in Quake units.
 const MIN_GRID_CELL_SIZE: f32 = 256.0;
 
+/// Flat Compressed Sparse Row (CSR) cell index storing contiguous slices per 2D grid cell with
+/// zero per-cell heap allocations.
+#[derive(Debug, Clone, Default)]
+pub(super) struct CsrCells<T> {
+    offsets: Vec<u32>,
+    data: Vec<T>,
+}
+
+impl<T: Copy + Default> CsrCells<T> {
+    fn from_counts_and_ranges<I, R>(cell_count: usize, cols: usize, items: I) -> Self
+    where
+        I: Clone + IntoIterator<Item = (T, R)>,
+        R: Into<Option<(usize, usize, usize, usize)>>,
+    {
+        if cell_count == 0 {
+            return Self {
+                offsets: Vec::new(),
+                data: Vec::new(),
+            };
+        }
+        let mut counts = vec![0_u32; cell_count];
+        let mut total = 0_usize;
+        for (_, range) in items.clone() {
+            if let Some((c0, c1, r0, r1)) = range.into() {
+                for r in r0..=r1 {
+                    let row_base = r * cols;
+                    for c in c0..=c1 {
+                        counts[row_base + c] = counts[row_base + c].saturating_add(1);
+                        total += 1;
+                    }
+                }
+            }
+        }
+
+        let mut offsets = Vec::with_capacity(cell_count + 1);
+        let mut cursors = Vec::with_capacity(cell_count);
+        let mut acc = 0_u32;
+        for count in counts {
+            offsets.push(acc);
+            cursors.push(acc);
+            acc = acc.saturating_add(count);
+        }
+        offsets.push(acc);
+
+        let mut data = vec![T::default(); total];
+        for (val, range) in items {
+            if let Some((c0, c1, r0, r1)) = range.into() {
+                for r in r0..=r1 {
+                    let row_base = r * cols;
+                    for c in c0..=c1 {
+                        let slot = row_base + c;
+                        let pos = cursors[slot] as usize;
+                        if pos < data.len() {
+                            data[pos] = val;
+                            cursors[slot] += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        Self { offsets, data }
+    }
+
+    #[inline]
+    pub(super) fn slice(&self, cell_idx: usize) -> &[T] {
+        let Some(&start) = self.offsets.get(cell_idx) else {
+            return &[];
+        };
+        let Some(&end) = self.offsets.get(cell_idx + 1) else {
+            return &[];
+        };
+        &self.data[start as usize..end as usize]
+    }
+}
+
 /// Uniform 2D XY spatial grid broadphase over static world brushes, heightfield tiles, and
 /// embedded IBSP interior prefabs.
 #[derive(Debug, Clone, Default)]
@@ -26,14 +102,29 @@ pub(super) struct SpatialGrid2D {
     inv_cell_size: f32,
     pub(super) cols: usize,
     pub(super) rows: usize,
-    pub(super) brush_cells: Vec<Vec<u32>>,
-    pub(super) tile_cells: Vec<Vec<u16>>,
-    pub(super) prefab_cells: Vec<Vec<u32>>,
+    brush_cells: CsrCells<u32>,
+    tile_cells: CsrCells<u16>,
+    prefab_cells: CsrCells<u32>,
     pub(super) unbounded_prefabs: Vec<u32>,
     pub(super) has_rotated_prefabs: bool,
 }
 
 impl SpatialGrid2D {
+    #[inline]
+    pub(super) fn brush_slice(&self, cell_idx: usize) -> &[u32] {
+        self.brush_cells.slice(cell_idx)
+    }
+
+    #[inline]
+    pub(super) fn tile_slice(&self, cell_idx: usize) -> &[u16] {
+        self.tile_cells.slice(cell_idx)
+    }
+
+    #[inline]
+    pub(super) fn prefab_slice(&self, cell_idx: usize) -> &[u32] {
+        self.prefab_cells.slice(cell_idx)
+    }
+
     pub(super) fn build(
         world_mins: Vec3,
         world_maxs: Vec3,
@@ -117,78 +208,71 @@ impl SpatialGrid2D {
             inv_cell_size,
             cols,
             rows,
-            brush_cells: vec![Vec::new(); cell_count],
-            tile_cells: vec![Vec::new(); cell_count],
-            prefab_cells: vec![Vec::new(); cell_count],
+            brush_cells: CsrCells::default(),
+            tile_cells: CsrCells::default(),
+            prefab_cells: CsrCells::default(),
             unbounded_prefabs: Vec::new(),
             has_rotated_prefabs: false,
         };
 
-        for (idx, brush) in brushes.iter().enumerate() {
-            let Ok(idx_u32) = u32::try_from(idx) else {
-                break;
-            };
-            if let Some((c0, c1, r0, r1)) =
-                grid.cell_range(brush.mins.x, brush.mins.y, brush.maxs.x, brush.maxs.y)
-            {
-                for r in r0..=r1 {
-                    let row_base = r * grid.cols;
-                    for c in c0..=c1 {
-                        grid.brush_cells[row_base + c].push(idx_u32);
-                    }
-                }
-            }
-        }
+        let brush_ranges: Vec<(u32, Option<(usize, usize, usize, usize)>)> = brushes
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, brush)| {
+                let idx_u32 = u32::try_from(idx).ok()?;
+                Some((
+                    idx_u32,
+                    grid.cell_range(brush.mins.x, brush.mins.y, brush.maxs.x, brush.maxs.y),
+                ))
+            })
+            .collect();
+        grid.brush_cells = CsrCells::from_counts_and_ranges(cell_count, cols, brush_ranges);
 
-        for (idx, tile) in tiles.iter().enumerate() {
-            let Ok(idx_u16) = u16::try_from(idx) else {
-                break;
-            };
-            if let Some((c0, c1, r0, r1)) =
-                grid.cell_range(tile.min_x, tile.min_y, tile.max_x, tile.max_y)
-            {
-                for r in r0..=r1 {
-                    let row_base = r * grid.cols;
-                    for c in c0..=c1 {
-                        grid.tile_cells[row_base + c].push(idx_u16);
-                    }
-                }
-            }
-        }
+        let tile_ranges: Vec<(u16, Option<(usize, usize, usize, usize)>)> = tiles
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, tile)| {
+                let idx_u16 = u16::try_from(idx).ok()?;
+                Some((
+                    idx_u16,
+                    grid.cell_range(tile.min_x, tile.min_y, tile.max_x, tile.max_y),
+                ))
+            })
+            .collect();
+        grid.tile_cells = CsrCells::from_counts_and_ranges(cell_count, cols, tile_ranges);
 
+        grid.rebuild_prefabs(prefabs);
+        grid
+    }
+
+    pub(super) fn rebuild_prefabs(&mut self, prefabs: &[EgwBspPrefabCollider]) {
+        self.unbounded_prefabs.clear();
+        self.has_rotated_prefabs = false;
+        let cell_count = self.cols * self.rows;
+        let mut prefab_ranges = Vec::with_capacity(prefabs.len());
         for (idx, prefab) in prefabs.iter().enumerate() {
             let Ok(idx_u32) = u32::try_from(idx) else {
                 break;
             };
-            grid.insert_prefab(idx_u32, prefab);
-        }
-
-        grid
-    }
-
-    pub(super) fn insert_prefab(&mut self, idx: u32, prefab: &EgwBspPrefabCollider) {
-        if prefab.is_rotated {
-            self.has_rotated_prefabs = true;
-        }
-        if !prefab.has_bounds {
-            self.unbounded_prefabs.push(idx);
-            return;
-        }
-        if let Some((c0, c1, r0, r1)) = self.cell_range(
-            prefab.world_mins.x,
-            prefab.world_mins.y,
-            prefab.world_maxs.x,
-            prefab.world_maxs.y,
-        ) {
-            for r in r0..=r1 {
-                let row_base = r * self.cols;
-                for c in c0..=c1 {
-                    self.prefab_cells[row_base + c].push(idx);
-                }
+            if prefab.is_rotated {
+                self.has_rotated_prefabs = true;
             }
-        } else {
-            self.unbounded_prefabs.push(idx);
+            if !prefab.has_bounds {
+                self.unbounded_prefabs.push(idx_u32);
+                continue;
+            }
+            if let Some(range) = self.cell_range(
+                prefab.world_mins.x,
+                prefab.world_mins.y,
+                prefab.world_maxs.x,
+                prefab.world_maxs.y,
+            ) {
+                prefab_ranges.push((idx_u32, Some(range)));
+            } else {
+                self.unbounded_prefabs.push(idx_u32);
+            }
         }
+        self.prefab_cells = CsrCells::from_counts_and_ranges(cell_count, self.cols, prefab_ranges);
     }
 
     #[inline]

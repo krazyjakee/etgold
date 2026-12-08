@@ -22,7 +22,7 @@ use crate::bots::runtime::vfs_load::{direct_fallback_path, directive_target_pos}
 use crate::bots::runtime::{
     BOARD_MIN_GOAL_DIST, BotRuntime, FOOT_DIRECT_PATH_DIST, HUMAN_VEHICLE_BOARD_DIST,
 };
-use crate::bots::scheduler::{GoalReservationPhase, PathQueryRequest, blackboard_goal_id};
+use crate::bots::scheduler::{GoalReservationPhase, PathQueryRequest, blackboard_goal_id_i_u};
 use crate::bots::squad::{SustainNeed, select_sustain_pickup};
 use crate::bots::vehicles::{
     find_vehicle_repair_directive, select_vehicle_to_board, select_waiting_ride,
@@ -131,10 +131,7 @@ impl BotRuntime {
                     HUMAN_VEHICLE_BOARD_DIST,
                 )
                 .filter(|b| {
-                    let gid = blackboard_goal_id(&format!(
-                        "veh_seat:{}:{}",
-                        b.vehicle_entity, b.seat_index
-                    ));
+                    let gid = blackboard_goal_id_i_u("veh_seat", b.vehicle_entity, b.seat_index);
                     bailed_vehicle != Some(b.vehicle_entity)
                         && (goal_far || b.role == SeatRole::Gunner)
                         && self.is_convenient_vehicle_board(

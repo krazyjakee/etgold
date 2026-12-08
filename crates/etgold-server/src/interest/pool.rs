@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 
-use etgold_net::EntityState;
+use etgold_net::{EntityState, MsgWriter};
 use etgold_physics::CollisionWorld;
 
 use super::grid::{DEFAULT_CELL_SIZE, ObserverView, SpatialGrid, TrackedEntity};
@@ -21,8 +21,14 @@ use super::priority::{
 /// Observer count threshold below which batch evaluation stays single-threaded.
 const PARALLEL_OBSERVER_THRESHOLD: usize = 8;
 
+/// Combined entity + observer threshold below which LOS sample precompute stays single-threaded.
+const PARALLEL_PRECOMPUTE_THRESHOLD: usize = 16;
+
 /// Number of observers claimed per atomic work-stealing batch on the persistent worker pool.
 const WORK_STEAL_BATCH_SIZE: usize = 4;
+
+/// Number of precompute items claimed per atomic work-stealing batch.
+const PRECOMPUTE_STEAL_BATCH_SIZE: usize = 8;
 
 /// Maximum worker threads provisioned for the process-global fallback pool.
 const MAX_GLOBAL_POOL_THREADS: usize = 32;
@@ -333,6 +339,106 @@ unsafe fn run_batch_eval_job(ctx_ptr: *const (), scratch: &mut WorkerScratch) {
     }
 }
 
+struct BatchPrecomputeJob<'a> {
+    next_item: AtomicUsize,
+    entity_count: usize,
+    total_items: usize,
+    world: &'a dyn CollisionWorld,
+    entities: &'a [TrackedEntity],
+    observers: &'a [ObserverView],
+    target_samples_ptr: *mut PrecomputedTargetSamples,
+    observer_peeks_ptr: *mut PrecomputedObserverPeeks,
+    observer_chase_peeks_ptr: *mut Option<PrecomputedObserverPeeks>,
+}
+
+unsafe fn run_batch_precompute_job(ctx_ptr: *const (), _scratch: &mut WorkerScratch) {
+    // SAFETY: `ctx_ptr` points to a live `BatchPrecomputeJob` on the dispatching thread's stack
+    // for the entire duration of `InterestWorkerPool::dispatch`.
+    let job = unsafe { &*ctx_ptr.cast::<BatchPrecomputeJob<'_>>() };
+
+    loop {
+        let start = job
+            .next_item
+            .fetch_add(PRECOMPUTE_STEAL_BATCH_SIZE, Ordering::Relaxed);
+        if start >= job.total_items {
+            break;
+        }
+        let end = (start + PRECOMPUTE_STEAL_BATCH_SIZE).min(job.total_items);
+        for item in start..end {
+            if item < job.entity_count {
+                let entity = &job.entities[item];
+                let sample = if entity.is_player || entity.is_vehicle {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        PrecomputedTargetSamples::compute(job.world, entity)
+                    }))
+                    .unwrap_or_default()
+                } else {
+                    PrecomputedTargetSamples::default()
+                };
+                // SAFETY: `fetch_add` partitions `0..job.total_items` into strictly disjoint
+                // ranges and `item < job.entity_count == target_samples.len()`.
+                unsafe {
+                    *job.target_samples_ptr.add(item) = sample;
+                }
+            } else {
+                let obs_idx = item - job.entity_count;
+                let obs = &job.observers[obs_idx];
+                let (peeks, chase) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    (
+                        PrecomputedObserverPeeks::compute(job.world, obs),
+                        PrecomputedObserverPeeks::compute_chase(job.world, obs),
+                    )
+                }))
+                .unwrap_or((PrecomputedObserverPeeks::default(), None));
+                // SAFETY: `fetch_add` partitions `0..job.total_items` into strictly disjoint
+                // ranges and `obs_idx < observers.len()`.
+                unsafe {
+                    *job.observer_peeks_ptr.add(obs_idx) = peeks;
+                    *job.observer_chase_peeks_ptr.add(obs_idx) = chase;
+                }
+            }
+        }
+    }
+}
+
+struct ParForEachWriterJob<'a, F> {
+    next_idx: AtomicUsize,
+    count: usize,
+    f: &'a F,
+}
+
+unsafe fn run_par_for_each_writer_job<F>(ctx_ptr: *const (), scratch: &mut WorkerScratch)
+where
+    F: Fn(usize, &mut MsgWriter) + Sync,
+{
+    // SAFETY: `ctx_ptr` points to a live `ParForEachWriterJob<F>` on the dispatching thread's
+    // stack for the entire duration of `InterestWorkerPool::dispatch`.
+    let job = unsafe { &*ctx_ptr.cast::<ParForEachWriterJob<'_, F>>() };
+    let writer = scratch.snapshot_writer();
+
+    loop {
+        let start = job
+            .next_idx
+            .fetch_add(WORK_STEAL_BATCH_SIZE, Ordering::Relaxed);
+        if start >= job.count {
+            break;
+        }
+        let end = (start + WORK_STEAL_BATCH_SIZE).min(job.count);
+        for idx in start..end {
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                (job.f)(idx, writer);
+            }))
+            .is_err();
+            if panicked {
+                tracing::error!(
+                    item_idx = idx,
+                    "worker panicked during parallel writer dispatch"
+                );
+            }
+        }
+    }
+}
+
 struct BatchMtuEvalJob<'a> {
     next_observer: AtomicUsize,
     count: usize,
@@ -341,6 +447,7 @@ struct BatchMtuEvalJob<'a> {
     entities: &'a [TrackedEntity],
     observers: &'a [ObserverView],
     budgets: &'a [DynamicMtuBudget<'a>],
+    flat_baselines: Option<&'a [EntityState]>,
     tick_ctx: &'a TickContext<'a>,
     states_ptr: *mut ClientInterestState,
     results_ptr: *mut AssembledSnapshotEntities,
@@ -378,6 +485,7 @@ unsafe fn run_batch_mtu_eval_job(ctx_ptr: *const (), scratch: &mut WorkerScratch
                     Some(idx),
                     state,
                     &job.budgets[idx],
+                    job.flat_baselines,
                     Some(job.tick_ctx),
                     scratch,
                     recycled,
@@ -413,32 +521,54 @@ struct TickPrecomputeBuffers {
 impl TickPrecomputeBuffers {
     fn prepare(
         &mut self,
+        pool: &mut InterestWorkerPool,
         world: &dyn CollisionWorld,
         grid: &SpatialGrid,
         entities: &[TrackedEntity],
         observers: &[ObserverView],
     ) {
-        self.target_samples.clear();
-        self.target_samples.reserve(entities.len());
-        for entity in entities {
-            if entity.is_player || entity.is_vehicle {
-                self.target_samples
-                    .push(PrecomputedTargetSamples::compute(world, entity));
-            } else {
-                self.target_samples
-                    .push(PrecomputedTargetSamples::default());
-            }
-        }
+        self.target_samples
+            .resize(entities.len(), PrecomputedTargetSamples::default());
+        self.observer_peeks
+            .resize(observers.len(), PrecomputedObserverPeeks::default());
+        self.observer_chase_peeks.resize(observers.len(), None);
 
-        self.observer_peeks.clear();
-        self.observer_peeks.reserve(observers.len());
-        self.observer_chase_peeks.clear();
-        self.observer_chase_peeks.reserve(observers.len());
-        for obs in observers {
-            self.observer_peeks
-                .push(PrecomputedObserverPeeks::compute(world, obs));
-            self.observer_chase_peeks
-                .push(PrecomputedObserverPeeks::compute_chase(world, obs));
+        let total_items = entities.len() + observers.len();
+        if total_items > PARALLEL_PRECOMPUTE_THRESHOLD && pool.background_worker_count() > 0 {
+            let job = BatchPrecomputeJob {
+                next_item: AtomicUsize::new(0),
+                entity_count: entities.len(),
+                total_items,
+                world,
+                entities,
+                observers,
+                target_samples_ptr: self.target_samples.as_mut_ptr(),
+                observer_peeks_ptr: self.observer_peeks.as_mut_ptr(),
+                observer_chase_peeks_ptr: self.observer_chase_peeks.as_mut_ptr(),
+            };
+            // SAFETY: `job` lives on our stack until `dispatch` completes at the epoch barrier;
+            // each output slice has length matching `entities.len()` / `observers.len()` and is
+            // written at strictly disjoint indices.
+            unsafe {
+                pool.dispatch((&raw const job).cast::<()>(), run_batch_precompute_job);
+            }
+        } else {
+            for (slot, entity) in self.target_samples.iter_mut().zip(entities.iter()) {
+                *slot = if entity.is_player || entity.is_vehicle {
+                    PrecomputedTargetSamples::compute(world, entity)
+                } else {
+                    PrecomputedTargetSamples::default()
+                };
+            }
+            for ((peek_slot, chase_slot), obs) in self
+                .observer_peeks
+                .iter_mut()
+                .zip(self.observer_chase_peeks.iter_mut())
+                .zip(observers.iter())
+            {
+                *peek_slot = PrecomputedObserverPeeks::compute(world, obs);
+                *chase_slot = PrecomputedObserverPeeks::compute_chase(world, obs);
+            }
         }
 
         self.entity_to_observer.clear();
@@ -567,9 +697,69 @@ impl InterestEngine {
             entities,
             observers,
             budgets,
+            None,
             states,
             out,
         );
+    }
+
+    /// Variant of [`Self::evaluate_batch_with_mtu_into`] that uses a pre-flattened
+    /// `O(1)`-indexed baseline slice instead of per-entity `BTreeMap` baseline lookups.
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_batch_with_mtu_and_baselines_into(
+        &mut self,
+        world: &dyn CollisionWorld,
+        entities: &[TrackedEntity],
+        observers: &[ObserverView],
+        budgets: &[DynamicMtuBudget<'_>],
+        flat_baselines: &[EntityState],
+        states: &mut [ClientInterestState],
+        out: &mut [AssembledSnapshotEntities],
+    ) {
+        evaluate_batch_with_mtu_into_inner(
+            &mut self.pool,
+            &mut self.precompute,
+            world,
+            &self.grid,
+            entities,
+            observers,
+            budgets,
+            Some(flat_baselines),
+            states,
+            out,
+        );
+    }
+
+    /// Execute `f(idx, writer)` for every `idx` in `0..count` using this engine's persistent
+    /// worker pool and per-worker reusable [`MsgWriter`] (`MAX_MSGLEN` capacity).
+    ///
+    /// Runs sequentially on the calling thread when `count <= min_parallel` or the pool has no
+    /// background workers.
+    pub fn par_for_each_with_writer<F>(&mut self, count: usize, min_parallel: usize, f: F)
+    where
+        F: Fn(usize, &mut MsgWriter) + Sync,
+    {
+        if count == 0 {
+            return;
+        }
+        if count <= min_parallel || self.pool.background_worker_count() == 0 {
+            let writer = self.pool.caller_scratch.snapshot_writer();
+            for idx in 0..count {
+                f(idx, writer);
+            }
+            return;
+        }
+        let job = ParForEachWriterJob {
+            next_idx: AtomicUsize::new(0),
+            count,
+            f: &f,
+        };
+        // SAFETY: `job` lives on our stack until `dispatch` completes and synchronizes all
+        // workers at the epoch barrier; `F: Sync` permits concurrent calls across workers.
+        unsafe {
+            self.pool
+                .dispatch((&raw const job).cast::<()>(), run_par_for_each_writer_job::<F>);
+        }
     }
 }
 
@@ -587,7 +777,7 @@ fn evaluate_batch_inner(
         return Vec::new();
     }
 
-    precompute.prepare(world, grid, entities, &observers[..count]);
+    precompute.prepare(pool, world, grid, entities, &observers[..count]);
     let tick_ctx = precompute.as_context();
     let mut results = vec![InterestResult::default(); count];
 
@@ -649,6 +839,7 @@ fn evaluate_batch_with_mtu_into_inner(
     entities: &[TrackedEntity],
     observers: &[ObserverView],
     budgets: &[DynamicMtuBudget<'_>],
+    flat_baselines: Option<&[EntityState]>,
     states: &mut [ClientInterestState],
     results: &mut [AssembledSnapshotEntities],
 ) {
@@ -661,7 +852,7 @@ fn evaluate_batch_with_mtu_into_inner(
         return;
     }
 
-    precompute.prepare(world, grid, entities, &observers[..count]);
+    precompute.prepare(pool, world, grid, entities, &observers[..count]);
     let tick_ctx = precompute.as_context();
 
     if count <= PARALLEL_OBSERVER_THRESHOLD || pool.background_worker_count() == 0 {
@@ -676,6 +867,7 @@ fn evaluate_batch_with_mtu_into_inner(
                     Some(idx),
                     &mut states[idx],
                     &budgets[idx],
+                    flat_baselines,
                     Some(&tick_ctx),
                     &mut pool.caller_scratch,
                     recycled,
@@ -703,6 +895,7 @@ fn evaluate_batch_with_mtu_into_inner(
         entities,
         observers: &observers[..count],
         budgets: &budgets[..count],
+        flat_baselines,
         tick_ctx: &tick_ctx,
         states_ptr: states.as_mut_ptr(),
         results_ptr: results.as_mut_ptr(),

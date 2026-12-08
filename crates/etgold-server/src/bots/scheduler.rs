@@ -17,6 +17,8 @@ pub use budgets::{
     DEFAULT_MAX_LOS_TRACES_PER_TICK, DEFAULT_MAX_PATH_QUERIES_PER_TICK, DEFAULT_PERCEPTION_HZ,
     DEFAULT_SCHEDULER_SV_FPS, DEFAULT_STRATEGIC_HZ, DEFAULT_STUCK_LOG_CAPACITY,
     DEFAULT_TACTICAL_HZ, PathQueryRequest, ScheduledPathResult, StuckEventLog, blackboard_goal_id,
+    blackboard_goal_id_i_u, blackboard_goal_id_i1, blackboard_goal_id_str_usize,
+    blackboard_goal_id_u2,
 };
 pub use path_cache::{DEFAULT_SECTOR_CACHE_CAPACITY, DEFAULT_SECTOR_SIZE, SectorPathCache};
 pub use spatial_grid::{
