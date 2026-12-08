@@ -626,3 +626,88 @@ fn texture_cache_retains_entries_across_rescoped_vfs_and_clears_on_layer_change(
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn disk_cache_key_respects_layer_precedence_for_webp_override_of_stock_jpg() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    let dir = temp_dir("webp_override_disk_cache");
+    let etmain = dir.join("etmain");
+    std::fs::create_dir_all(&etmain).unwrap();
+
+    let jpg_bytes = {
+        let img = image::RgbImage::from_pixel(16, 16, image::Rgb([40, 40, 200]));
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut cursor, ImageFormat::Jpeg).unwrap();
+        cursor.into_inner()
+    };
+    let webp_bytes = {
+        let img = RgbaImage::from_pixel(32, 32, Rgba([220, 60, 40, 255]));
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut cursor, ImageFormat::WebP).unwrap();
+        cursor.into_inner()
+    };
+
+    let write_pk3 = |path: &std::path::Path, entries: &[(&str, &[u8])]| {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let file = std::fs::File::create(path).unwrap();
+        let mut writer = ZipWriter::new(file);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for &(entry, bytes) in entries {
+            writer.start_file(entry, opts).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap();
+    };
+
+    write_pk3(
+        &etmain.join("pak0.pk3"),
+        &[("textures/broken_castle/wall_c03d.jpg", &jpg_bytes)],
+    );
+
+    // First run without the HD pack populates the persistent `.etx` disk cache from `pak0.pk3`.
+    let stock_vfs = Arc::new(Vfs::mount(VfsConfig::new(&dir, &dir, "etmain")).unwrap());
+    let mut stock_images = Assets::<Image>::default();
+    let mut stock_cache = TextureCache::default();
+    stock_cache.sync_vfs(&stock_vfs);
+    stock_cache.configure_mip_and_streaming(MipFilterMode::ClassicBox, false, 256, false);
+    let (stock_h, _) = stock_cache.load_diffuse(
+        &stock_vfs,
+        &mut stock_images,
+        "textures/broken_castle/wall_c03d",
+        false,
+    );
+    assert_eq!(stock_images.get(&stock_h).unwrap().width(), 16);
+
+    // Mount a higher-precedence `.webp` override pack; disk cache MUST miss the stale `.jpg`
+    // entry and decode the 32x32 `.webp` override instead.
+    let hd_pak = dir.join("etgold-hd/z_etgold_hd_v1.pk3");
+    write_pk3(
+        &hd_pak,
+        &[("textures/broken_castle/wall_c03d.webp", &webp_bytes)],
+    );
+    let hd_vfs = Arc::new(
+        Vfs::mount_with_home_etmain_paks(
+            VfsConfig::new(&dir, &dir, "etmain"),
+            std::slice::from_ref(&hd_pak),
+        )
+        .unwrap(),
+    );
+    let mut hd_images = Assets::<Image>::default();
+    let mut hd_cache = TextureCache::default();
+    hd_cache.sync_vfs(&hd_vfs);
+    hd_cache.configure_mip_and_streaming(MipFilterMode::ClassicBox, false, 256, false);
+    let (hd_h, _) = hd_cache.load_diffuse(
+        &hd_vfs,
+        &mut hd_images,
+        "textures/broken_castle/wall_c03d",
+        false,
+    );
+    assert_eq!(hd_images.get(&hd_h).unwrap().width(), 32);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

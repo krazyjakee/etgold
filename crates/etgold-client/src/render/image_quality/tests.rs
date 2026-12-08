@@ -734,7 +734,7 @@ fn texture_streaming_cvars_and_budget_sanitization() {
     // Auto budget (`0`) resolves from hardware tier; out-of-range values clamp cleanly.
     assert_eq!(
         effective_texture_vram_budget_mb(0, HardwareTier::High),
-        1024
+        3072
     );
     assert_eq!(effective_texture_vram_budget_mb(0, HardwareTier::Mid), 512);
     assert_eq!(effective_texture_vram_budget_mb(0, HardwareTier::Low), 256);
@@ -753,6 +753,8 @@ fn texture_streaming_cvars_and_budget_sanitization() {
     );
     assert_eq!(streaming_base_dim_for_budget_mb(256), 256);
     assert_eq!(streaming_base_dim_for_budget_mb(512), 512);
+    assert_eq!(streaming_base_dim_for_budget_mb(1024), 512);
+    assert_eq!(streaming_base_dim_for_budget_mb(3072), 1024);
     assert_eq!(streaming_base_mip_skip(2048, 2048, 512), 2);
     assert_eq!(streaming_base_mip_skip(1024, 1024, 512), 1);
     assert_eq!(streaming_base_mip_skip(512, 512, 512), 0);

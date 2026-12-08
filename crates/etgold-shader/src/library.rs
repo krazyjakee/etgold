@@ -14,7 +14,7 @@ use crate::pbr::{PbrSurfaceHint, derive_pbr_hint};
 #[inline]
 fn strip_image_ext(s: &str) -> &str {
     let bytes = s.as_bytes();
-    for ext in [".tga", ".jpg", ".jpeg", ".png", ".dds"] {
+    for ext in [".tga", ".jpg", ".jpeg", ".png", ".webp", ".dds"] {
         if bytes.len() >= ext.len()
             && bytes[bytes.len() - ext.len()..].eq_ignore_ascii_case(ext.as_bytes())
         {

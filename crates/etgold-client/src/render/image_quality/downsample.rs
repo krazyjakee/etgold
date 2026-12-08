@@ -91,7 +91,13 @@ pub const fn effective_texture_vram_budget_mb(cvar_mb: u32, tier: HardwareTier) 
 /// Reduced resident base mip dimension cap for distant/off-PVS HD textures under `budget_mb`.
 #[must_use]
 pub const fn streaming_base_dim_for_budget_mb(budget_mb: u32) -> u32 {
-    if budget_mb <= 256 { 256 } else { 512 }
+    if budget_mb <= 256 {
+        256
+    } else if budget_mb < 2048 {
+        512
+    } else {
+        1024
+    }
 }
 
 /// Maximum procedural PBR map dimension (`_n` / `_orm` / `_h`) for a VRAM budget in MiB.

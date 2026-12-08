@@ -289,6 +289,58 @@ pub fn compress_rgba8_mip_image_bcn(mut image: Image, has_alpha: bool) -> Image 
     image
 }
 
+/// Attempts to GPU-block-compress a linear `Rgba8Unorm` glTF ORM / metallic-roughness mip-chain
+/// [`Image`] into `Bc1RgbaUnorm` (8× smaller on disk and in VRAM). Returns the original image
+/// unchanged if dimensions aren't `>= 4` multiples of 4 or the format isn't `Rgba8Unorm`.
+#[must_use]
+pub fn compress_orm_mip_image_bc1(mut image: Image) -> Image {
+    let w0 = image.texture_descriptor.size.width;
+    let h0 = image.texture_descriptor.size.height;
+    let mips = image.texture_descriptor.mip_level_count.max(1);
+    if image.texture_descriptor.format != TextureFormat::Rgba8Unorm
+        || w0 < 4
+        || h0 < 4
+        || !w0.is_multiple_of(4)
+        || !h0.is_multiple_of(4)
+    {
+        return image;
+    }
+    let Some(src) = image.data.as_deref() else {
+        return image;
+    };
+
+    let mut expected_src = 0usize;
+    let mut expected_dst = 0usize;
+    let mut w = w0 as usize;
+    let mut h = h0 as usize;
+    for _ in 0..mips {
+        expected_src += w * h * 4;
+        expected_dst += w.div_ceil(4) * h.div_ceil(4) * 8;
+        w = (w / 2).max(1);
+        h = (h / 2).max(1);
+    }
+    if src.len() != expected_src {
+        return image;
+    }
+
+    let mut dst = Vec::with_capacity(expected_dst);
+    let mut offset = 0usize;
+    w = w0 as usize;
+    h = h0 as usize;
+    for _ in 0..mips {
+        let level_len = w * h * 4;
+        let slice = &src[offset..offset + level_len];
+        encode_mip_level_bc1(slice, w, h, &mut dst);
+        offset += level_len;
+        w = (w / 2).max(1);
+        h = (h / 2).max(1);
+    }
+
+    image.texture_descriptor.format = TextureFormat::Bc1RgbaUnorm;
+    image.data = Some(dst);
+    image
+}
+
 /// Attempts to GPU-block-compress a tangent-space linear `Rgba8Unorm` normal map [`Image`] into
 /// 2-channel `Bc5RgUnorm` (4× smaller). Returns the original image unchanged if dimensions aren't
 /// `>= 4` multiples of 4 or the format isn't `Rgba8Unorm`.
@@ -401,5 +453,27 @@ mod tests {
         assert_eq!(bc5.texture_descriptor.format, TextureFormat::Bc5RgUnorm);
         // (4 + 1) blocks * 16 bytes = 80 bytes
         assert_eq!(bc5.data.as_ref().unwrap().len(), 80);
+    }
+
+    #[test]
+    fn bc1_compress_orm_mip_chain_with_exact_byte_size() {
+        let mut img = Image::new_fill(
+            Extent3d {
+                width: 8,
+                height: 8,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            &[255, 180, 0, 255],
+            TextureFormat::Rgba8Unorm,
+            RenderAssetUsages::default(),
+        );
+        img.texture_descriptor.mip_level_count = 2;
+        img.data = Some(vec![200u8; (64 + 16) * 4]);
+
+        let bc1 = compress_orm_mip_image_bc1(img);
+        assert_eq!(bc1.texture_descriptor.format, TextureFormat::Bc1RgbaUnorm);
+        // (4 + 1) blocks * 8 bytes = 40 bytes
+        assert_eq!(bc1.data.as_ref().unwrap().len(), 40);
     }
 }

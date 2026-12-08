@@ -469,7 +469,7 @@ pub fn derive_sidecar_candidates(base_path: &str, suffix: &str) -> Vec<String> {
     {
         out.push(format!("{stem}{suffix}.{ext}"));
     }
-    for ext in ["png", "tga", "jpg"] {
+    for ext in ["png", "tga", "webp", "jpg"] {
         if orig_ext.is_some_and(|e| e.eq_ignore_ascii_case(ext)) {
             continue;
         }

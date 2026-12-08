@@ -26,6 +26,7 @@ use crate::render::image_quality::{
     MipFilterMode, RenderCvarState, TextureDiskCacheKey, TextureLoadFlags, TextureQuality,
     apply_picmip, build_downsampled_normal_mip_image, build_downsampled_orm_mip_image,
     build_downsampled_r8_mip_image, build_downsampled_rgba_mip_image,
+    compress_normal_mip_image_bc5, compress_orm_mip_image_bc1, compress_rgba8_mip_image_bcn,
     effective_texture_vram_budget_mb, hash_file_metadata_sig, load_cached_texture,
     parse_compressed_dds, save_cached_texture_slice, streaming_base_dim_for_budget_mb,
     texture_disk_cache_dir,
@@ -48,13 +49,25 @@ fn build_streamed_pbr_rgba_image(
     quality: TextureQuality,
     mip_filter: MipFilterMode,
     target_skip: u32,
+    supports_bc: bool,
 ) -> Image {
     let image = match kind {
         SidecarMapKind::Normal => {
             let (img, _) = build_downsampled_normal_mip_image(rgba, mip_filter, target_skip);
-            img
+            if supports_bc {
+                compress_normal_mip_image_bc5(img)
+            } else {
+                img
+            }
         }
-        SidecarMapKind::Orm => build_downsampled_orm_mip_image(rgba, mip_filter, target_skip, None),
+        SidecarMapKind::Orm => {
+            let img = build_downsampled_orm_mip_image(rgba, mip_filter, target_skip, None);
+            if supports_bc {
+                compress_orm_mip_image_bc1(img)
+            } else {
+                img
+            }
+        }
         SidecarMapKind::SingleChannelR8 => build_downsampled_r8_mip_image(rgba, target_skip),
     };
     finish_streamed_image(image, quality, false)
@@ -81,6 +94,7 @@ fn build_streamed_mip_image(
     clamped: bool,
     mip_filter: MipFilterMode,
     compressed_dds: bool,
+    supports_bc: bool,
     target_skip: u32,
     full_width: u32,
     full_height: u32,
@@ -122,7 +136,7 @@ fn build_streamed_mip_image(
             clamped,
             base_dim: 0,
             target_skip,
-            supports_bc: compressed_dds,
+            supports_bc: compressed_dds || supports_bc,
             pbr_params_hash: 0,
         })
     });
@@ -143,6 +157,7 @@ fn build_streamed_mip_image(
         clamped,
         mip_filter,
         compressed_dds,
+        supports_bc,
         target_skip,
         picmip,
     )?;
@@ -185,6 +200,7 @@ fn build_streamed_mip_image_uncached(
     clamped: bool,
     mip_filter: MipFilterMode,
     compressed_dds: bool,
+    supports_bc: bool,
     target_skip: u32,
     picmip: u32,
 ) -> Option<Image> {
@@ -217,6 +233,7 @@ fn build_streamed_mip_image_uncached(
                 quality,
                 mip_filter,
                 target_skip,
+                supports_bc,
             ));
         }
         Some(StreamReloadSource::SidecarPack {
@@ -233,6 +250,7 @@ fn build_streamed_mip_image_uncached(
                 quality,
                 mip_filter,
                 target_skip,
+                supports_bc,
             ));
         }
         Some(StreamReloadSource::VfsPbr {
@@ -262,6 +280,7 @@ fn build_streamed_mip_image_uncached(
                 quality,
                 mip_filter,
                 target_skip,
+                supports_bc,
             ));
         }
         None => {}
@@ -282,6 +301,7 @@ fn build_streamed_mip_image_uncached(
     }
 
     let rgba = decode_rgba_from_vfs(vfs, vfs_path)?;
+    let has_alpha = rgba.pixels().any(|p| p.0[3] < 255);
     let rgba = apply_picmip(rgba, picmip);
     let image = build_downsampled_rgba_mip_image(
         &rgba,
@@ -291,6 +311,11 @@ fn build_streamed_mip_image_uncached(
         mip_filter,
         target_skip,
     );
+    let image = if supports_bc {
+        compress_rgba8_mip_image_bcn(image, has_alpha)
+    } else {
+        image
+    };
     Some(finish_streamed_image(image, quality, clamped))
 }
 
@@ -584,17 +609,37 @@ pub fn update_texture_streaming_system(
                 if needs_vfs && vfs.is_none() {
                     continue;
                 }
-                let (vfs_path, flags, clamped, mip_filter, compressed_dds, full_w, full_h) = {
+                let (
+                    vfs_path,
+                    flags,
+                    clamped,
+                    mip_filter,
+                    compressed_dds,
+                    supports_bc,
+                    full_w,
+                    full_h,
+                ) = {
                     let Some(entry) = streaming.entries.get_mut(&asset_id) else {
                         continue;
                     };
                     entry.in_flight_target_skip = Some(target_skip);
+                    let supports_bc = matches!(
+                        entry.format,
+                        TextureFormat::Bc1RgbaUnorm
+                            | TextureFormat::Bc1RgbaUnormSrgb
+                            | TextureFormat::Bc3RgbaUnorm
+                            | TextureFormat::Bc3RgbaUnormSrgb
+                            | TextureFormat::Bc5RgUnorm
+                            | TextureFormat::Bc7RgbaUnorm
+                            | TextureFormat::Bc7RgbaUnormSrgb
+                    );
                     (
                         entry.vfs_path.clone(),
                         entry.flags,
                         entry.clamped,
                         entry.mip_filter,
                         entry.compressed_dds,
+                        supports_bc,
                         entry.full_width,
                         entry.full_height,
                     )
@@ -611,6 +656,7 @@ pub fn update_texture_streaming_system(
                         clamped,
                         mip_filter,
                         compressed_dds,
+                        supports_bc,
                         target_skip,
                         full_w,
                         full_h,

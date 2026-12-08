@@ -533,6 +533,14 @@ fn rank_tables_and_read_first_by_layer_precedence_match_exact_et_order() {
         .unwrap();
     assert_eq!(chosen, "textures/wall.jpg");
     assert_eq!(bytes, b"mod-jpg");
+    assert_eq!(
+        vfs.fingerprint_first_by_layer_precedence(&["textures/wall.tga", "textures/wall.jpg"]),
+        vfs.file_source_fingerprint("textures/wall.jpg"),
+    );
+    assert_ne!(
+        vfs.fingerprint_first_by_layer_precedence(&["textures/wall.tga", "textures/wall.jpg"]),
+        vfs.file_source_fingerprint("textures/wall.tga"),
+    );
 
     // Ties within the same pak break by candidate order.
     let (chosen, bytes) = vfs
@@ -540,6 +548,10 @@ fn rank_tables_and_read_first_by_layer_precedence_match_exact_et_order() {
         .unwrap();
     assert_eq!(chosen, "textures/tie.tga");
     assert_eq!(bytes, b"pak0-tie-tga");
+    assert_eq!(
+        vfs.fingerprint_first_by_layer_precedence(&["textures/tie.tga", "textures/tie.jpg"]),
+        vfs.file_source_fingerprint("textures/tie.tga"),
+    );
 
     // Higher-precedence loose dir beats lower-precedence pk3.
     let (chosen, bytes) = vfs
@@ -547,6 +559,10 @@ fn rank_tables_and_read_first_by_layer_precedence_match_exact_et_order() {
         .unwrap();
     assert_eq!(chosen, "textures/loose.jpg");
     assert_eq!(bytes, b"home-loose-jpg");
+    assert_eq!(
+        vfs.fingerprint_first_by_layer_precedence(&["textures/loose.tga", "textures/loose.jpg"]),
+        vfs.file_source_fingerprint("textures/loose.jpg"),
+    );
 
     // Pure server flips precedence to [pak0, zzz_mod]: pak0's .tga now wins over zzz_mod's .jpg.
     vfs.set_pure_server_with_referenced(
@@ -564,6 +580,10 @@ fn rank_tables_and_read_first_by_layer_precedence_match_exact_et_order() {
         .unwrap();
     assert_eq!(chosen, "textures/wall.tga");
     assert_eq!(bytes, b"pak0-tga");
+    assert_eq!(
+        vfs.fingerprint_first_by_layer_precedence(&["textures/wall.jpg", "textures/wall.tga"]),
+        vfs.file_source_fingerprint("textures/wall.tga"),
+    );
 
     // Unpure pk3_index rebuild is skipped while `is_pure == true` and lazily rebuilt on clear.
     assert!(vfs.pk3_index.is_empty());

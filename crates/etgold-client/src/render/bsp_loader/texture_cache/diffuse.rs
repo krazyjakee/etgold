@@ -13,7 +13,7 @@ use image::RgbaImage;
 use super::TextureCache;
 use crate::render::bsp_loader::{
     ImageSink, create_missing_texture_image, decode_rgba, decode_rgba_from_vfs,
-    read_vfs_texture_bytes,
+    fingerprint_vfs_texture, read_vfs_texture_bytes,
 };
 use crate::render::image_quality::{
     CACHED_TEX_FLAG_COMPRESSED_DDS, CACHED_TEX_FLAG_HAS_ALPHA, CachedTextureKind, MAX_TEXTURE_DIM,
@@ -21,7 +21,8 @@ use crate::render::image_quality::{
     TextureDiskCacheKey, TextureLoadFlags, apply_picmip, build_downsampled_rgba_mip_image,
     build_normal_texture_image_from_raw, build_orm_texture_image_from_raw,
     build_texture_image_with_filter, build_texture_image_with_options,
-    compress_normal_mip_image_bc5, compress_rgba8_mip_image_bcn, load_cached_texture,
+    compress_normal_mip_image_bc5, compress_orm_mip_image_bc1, compress_rgba8_mip_image_bcn,
+    load_cached_texture,
     max_dim_cap_skips, parse_compressed_dds, streaming_base_mip_skip, texture_disk_cache_path,
 };
 
@@ -137,25 +138,14 @@ impl TextureCache {
         self.finish_image(image, clamped)
     }
 
-    /// Resolves a per-file source provenance hash for `texture_path` so stock textures from
-    /// `pak0.pk3` share one `.etx` cache entry across every custom map instead of duplicating
-    /// whenever per-map VFS scoping changes `active_layer_signature()`.
+    /// Resolves a per-file source provenance hash for `texture_path` using the exact same
+    /// layer-precedence candidate resolution as [`read_vfs_texture_bytes`], so stock textures from
+    /// `pak0.pk3` share one `.etx` cache entry across custom maps while higher-precedence HD
+    /// overrides (e.g. `.webp`/`.png` overriding stock `.jpg`/`.tga`) never hit stale stock cache
+    /// entries.
     pub(super) fn texture_source_checksum(&self, vfs: &Vfs, texture_path: &str) -> u64 {
-        let trimmed = texture_path.trim().trim_start_matches('/');
-        if !trimmed.is_empty() {
-            if let Some(sig) = vfs.file_source_fingerprint(trimmed) {
-                return sig;
-            }
-            let stem = trimmed
-                .rsplit_once('.')
-                .filter(|(_, ext)| !ext.contains('/'))
-                .map_or(trimmed, |(s, _)| s);
-            for ext in ["dds", "tga", "jpg", "jpeg", "png", "webp"] {
-                let candidate = format!("{stem}.{ext}");
-                if let Some(sig) = vfs.file_source_fingerprint(&candidate) {
-                    return sig;
-                }
-            }
+        if let Some(sig) = fingerprint_vfs_texture(vfs, texture_path) {
+            return sig;
         }
         self.effective_vfs_sig(vfs)
     }
@@ -207,10 +197,27 @@ impl TextureCache {
     ) -> Image {
         if self.mip_filter == MipFilterMode::LinearHighQuality {
             let image = build_orm_texture_image_from_raw(width, height, raw, true, normal_lengths);
+            let image = if self.supports_bc_compression {
+                compress_orm_mip_image_bc1(image)
+            } else {
+                image
+            };
             self.finish_image(image, false)
         } else {
             let flags = TextureLoadFlags::default();
-            self.make_image_from_raw(width, height, raw, TextureFormat::Rgba8Unorm, false, flags)
+            let image = self.make_image_from_raw(
+                width,
+                height,
+                raw,
+                TextureFormat::Rgba8Unorm,
+                false,
+                flags,
+            );
+            if self.supports_bc_compression {
+                compress_orm_mip_image_bc1(image)
+            } else {
+                image
+            }
         }
     }
 
@@ -229,6 +236,7 @@ impl TextureCache {
         images: &mut Assets<Image>,
         rgba: RgbaImage,
     ) -> Handle<Image> {
+        let has_alpha = rgba_has_alpha(&rgba);
         let rgba = self.picmip(rgba);
         let image = self.make_image(
             &rgba,
@@ -236,6 +244,11 @@ impl TextureCache {
             false,
             TextureLoadFlags::default(),
         );
+        let image = if self.supports_bc_compression {
+            compress_rgba8_mip_image_bcn(image, has_alpha)
+        } else {
+            image
+        };
         images.add(image)
     }
 
@@ -271,7 +284,7 @@ impl TextureCache {
     #[inline]
     pub(super) fn missing_path_key(path: &str) -> String {
         let lower = path.trim().replace('\\', "/").to_ascii_lowercase();
-        for ext in [".tga", ".jpg", ".jpeg", ".png", ".dds"] {
+        for ext in [".tga", ".jpg", ".jpeg", ".png", ".webp", ".dds"] {
             if let Some(stem) = lower.strip_suffix(ext) {
                 return stem.to_owned();
             }

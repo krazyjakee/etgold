@@ -12,7 +12,7 @@ use crate::render::image_quality::MAX_TEXTURE_DIM;
 use crate::render::material::repeating_linear_sampler;
 
 /// Supported texture extensions searched in Q3/W:ET priority order.
-const TEXTURE_EXTENSIONS: [&str; 5] = ["tga", "jpg", "jpeg", "png", "dds"];
+const TEXTURE_EXTENSIONS: [&str; 6] = ["tga", "jpg", "jpeg", "png", "webp", "dds"];
 
 /// Destination of decoded texture images: [`Assets<Image>`] on the main thread, or
 /// [`StagedImages`] on a background map-load worker.
@@ -185,12 +185,21 @@ fn vfs_texture_candidates(path: &str) -> Option<Vec<String>> {
 }
 
 /// Reads the raw bytes of the highest-precedence VFS texture file matching `path` (`.tga`, `.jpg`,
-/// `.jpeg`, `.png`, `.dds`), returning `(resolved_vfs_path, bytes)`.
+/// `.jpeg`, `.png`, `.webp`, `.dds`), returning `(resolved_vfs_path, bytes)`.
 pub(crate) fn read_vfs_texture_bytes(vfs: &Vfs, path: &str) -> Option<(String, Vec<u8>)> {
     let candidates = vfs_texture_candidates(path)?;
     vfs.read_first_by_layer_precedence(&candidates)
         .ok()
         .map(|(resolved, bytes)| (resolved.to_owned(), bytes))
+}
+
+/// Returns the per-file provenance fingerprint of the highest-precedence VFS texture file
+/// matching `path`, using the exact same candidate list and layer-precedence resolution as
+/// [`read_vfs_texture_bytes`].
+#[must_use]
+pub(crate) fn fingerprint_vfs_texture(vfs: &Vfs, path: &str) -> Option<u64> {
+    let candidates = vfs_texture_candidates(path)?;
+    vfs.fingerprint_first_by_layer_precedence(&candidates)
 }
 
 /// Attempt to read and decode an image (`.tga`, `.jpg`, `.jpeg`, `.png`, `.dds`) from `Vfs`.

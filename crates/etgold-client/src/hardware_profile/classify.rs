@@ -46,7 +46,7 @@ impl HardwareTier {
     #[must_use]
     pub const fn auto_texture_vram_budget_mb(self) -> u32 {
         match self {
-            Self::High => 1024,
+            Self::High => 3072,
             Self::Mid => 512,
             Self::Low | Self::Software => 256,
         }
@@ -81,7 +81,7 @@ impl HardwareTier {
     #[must_use]
     pub const fn total_vram_budget_mb(self) -> u32 {
         match self {
-            Self::High => 2048,
+            Self::High => 4096,
             Self::Mid => 1536,
             Self::Low => Self::LOW_MAX_TOTAL_VRAM_MB,
             Self::Software => 512,

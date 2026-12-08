@@ -708,7 +708,7 @@ fn explicit_preset_cli_policy_prevents_first_run_override() {
 
 #[test]
 fn hardware_tiers_auto_tune_texture_streaming_and_vram_budget() {
-    assert_eq!(HardwareTier::High.auto_texture_vram_budget_mb(), 1024);
+    assert_eq!(HardwareTier::High.auto_texture_vram_budget_mb(), 3072);
     assert_eq!(HardwareTier::Mid.auto_texture_vram_budget_mb(), 512);
     assert_eq!(HardwareTier::Low.auto_texture_vram_budget_mb(), 256);
     assert_eq!(HardwareTier::Software.auto_texture_vram_budget_mb(), 256);

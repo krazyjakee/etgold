@@ -11,7 +11,8 @@ use crate::render::image_quality::{
     CACHED_TEX_FLAG_COMPRESSED_DDS, CACHED_TEX_FLAG_COSMETIC_SIDECAR, CompressedDdsImage,
     NormalMipLengths, PendingStreamRegistration, SidecarMapKind, StreamReloadSource,
     StreamedMipTail, TextureDiskCacheKey, TextureLoadFlags, build_downsampled_normal_mip_image,
-    build_downsampled_orm_mip_image, build_downsampled_r8_mip_image, load_cached_texture,
+    build_downsampled_orm_mip_image, build_downsampled_r8_mip_image,
+    compress_normal_mip_image_bc5, compress_orm_mip_image_bc1, load_cached_texture,
     max_dim_cap_skips, streaming_base_mip_skip, texture_disk_cache_path,
 };
 
@@ -189,12 +190,29 @@ impl TextureCache {
         };
         let (img, out_lengths) = match kind {
             SidecarMapKind::Normal => {
-                build_downsampled_normal_mip_image(&rgba, self.mip_filter, base_skip)
+                let (img, lengths) =
+                    build_downsampled_normal_mip_image(&rgba, self.mip_filter, base_skip);
+                let img = if self.supports_bc_compression {
+                    compress_normal_mip_image_bc5(img)
+                } else {
+                    img
+                };
+                (img, lengths)
             }
-            SidecarMapKind::Orm => (
-                build_downsampled_orm_mip_image(&rgba, self.mip_filter, base_skip, normal_lengths),
-                None,
-            ),
+            SidecarMapKind::Orm => {
+                let img = build_downsampled_orm_mip_image(
+                    &rgba,
+                    self.mip_filter,
+                    base_skip,
+                    normal_lengths,
+                );
+                let img = if self.supports_bc_compression {
+                    compress_orm_mip_image_bc1(img)
+                } else {
+                    img
+                };
+                (img, None)
+            }
             SidecarMapKind::SingleChannelR8 => {
                 (build_downsampled_r8_mip_image(&rgba, base_skip), None)
             }

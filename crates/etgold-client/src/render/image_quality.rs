@@ -23,7 +23,9 @@ mod streaming;
 #[cfg(test)]
 mod tests;
 
-pub use bcn_encode::{compress_normal_mip_image_bc5, compress_rgba8_mip_image_bcn};
+pub use bcn_encode::{
+    compress_normal_mip_image_bc5, compress_orm_mip_image_bc1, compress_rgba8_mip_image_bcn,
+};
 pub use cvars::{
     BrightnessSettings, LATCHED_RENDER_CVARS, MipFilterMode, RENDER_CVAR_DEFAULTS, RenderCvarState,
     TextureFilterMode, TextureLoadFlags, TextureQuality, apply_brightness_system,

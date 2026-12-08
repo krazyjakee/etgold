@@ -33,7 +33,7 @@ use etgold_vfs::Vfs;
 
 pub use deforms::{EtViewAxes, Q3DeformedSurface, Q3ModelDeform, update_q3_deforms_system};
 pub use images::{ImageSink, StagedImages, create_missing_texture_image, decode_rgba};
-pub(crate) use images::{decode_rgba_from_vfs, read_vfs_texture_bytes};
+pub(crate) use images::{decode_rgba_from_vfs, fingerprint_vfs_texture, read_vfs_texture_bytes};
 pub use inline_models::spawn_inline_model_part;
 use inline_models::{inline_brush_rotation, placed_bounds_et};
 pub use mesh_builder::foliage_radix;

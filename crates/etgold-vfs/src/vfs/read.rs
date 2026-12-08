@@ -37,6 +37,41 @@ impl LayerPriority {
     }
 }
 
+#[inline]
+fn fnv1a_update(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    h
+}
+
+#[inline]
+fn hash_pk3_entry(checksum: i32, zip_index: usize, key: &str) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    h = fnv1a_update(h, b"P");
+    h = fnv1a_update(h, &checksum.to_le_bytes());
+    h = fnv1a_update(h, &(zip_index as u64).to_le_bytes());
+    h = fnv1a_update(h, key.as_bytes());
+    h | 1
+}
+
+fn hash_loose_file(disk_path: &Path, key: &str) -> Option<u64> {
+    let meta = fs::metadata(disk_path).ok()?;
+    let len = meta.len();
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0u64, |d| d.as_secs());
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    h = fnv1a_update(h, b"L");
+    h = fnv1a_update(h, &len.to_le_bytes());
+    h = fnv1a_update(h, &mtime.to_le_bytes());
+    h = fnv1a_update(h, key.as_bytes());
+    Some(h | 1)
+}
+
 impl Vfs {
     /// Loose `.cfg` file (and its `dir_layers` index) for `normalized` while `sv_pure 1` is active
     /// (`FS_FOpenFileReadDir` lets config files come from the directory tree on pure servers,
@@ -86,37 +121,6 @@ impl Vfs {
     /// per-map.
     #[must_use]
     pub fn file_source_fingerprint(&self, path: &str) -> Option<u64> {
-        fn fnv1a_update(mut h: u64, bytes: &[u8]) -> u64 {
-            for &b in bytes {
-                h ^= u64::from(b);
-                h = h.wrapping_mul(0x0000_0100_0000_01B3);
-            }
-            h
-        }
-        fn hash_pk3_entry(checksum: i32, zip_index: usize, key: &str) -> u64 {
-            let mut h = 0xcbf2_9ce4_8422_2325_u64;
-            h = fnv1a_update(h, b"P");
-            h = fnv1a_update(h, &checksum.to_le_bytes());
-            h = fnv1a_update(h, &(zip_index as u64).to_le_bytes());
-            h = fnv1a_update(h, key.as_bytes());
-            h | 1
-        }
-        fn hash_loose_file(disk_path: &Path, key: &str) -> Option<u64> {
-            let meta = fs::metadata(disk_path).ok()?;
-            let len = meta.len();
-            let mtime = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0u64, |d| d.as_secs());
-            let mut h = 0xcbf2_9ce4_8422_2325_u64;
-            h = fnv1a_update(h, b"L");
-            h = fnv1a_update(h, &len.to_le_bytes());
-            h = fnv1a_update(h, &mtime.to_le_bytes());
-            h = fnv1a_update(h, key.as_bytes());
-            Some(h | 1)
-        }
-
         let normalized = normalize_vfs_path_cow(path).ok()?;
         let key: &str = &normalized;
 
@@ -146,6 +150,83 @@ impl Vfs {
             let pk3 = &self.pk3_layers[pk3_idx];
             return Some(hash_pk3_entry(pk3.info.checksum, zip_index, key));
         }
+        None
+    }
+
+    /// Returns the per-file source provenance hash of the highest-precedence match among
+    /// `candidates` (evaluating layers in exact [`Self::read_first_by_layer_precedence`] order,
+    /// breaking ties within the same layer by `candidates` order).
+    ///
+    /// Disk texture caches use this alongside [`Self::read_first_by_layer_precedence`] so a
+    /// higher-precedence pack overriding e.g. stock `.jpg`/`.tga` with `.webp`/`.png` never
+    /// hits a stale cache entry fingerprinted from the lower-precedence stock file.
+    #[must_use]
+    pub fn fingerprint_first_by_layer_precedence<S: AsRef<str>>(
+        &self,
+        candidates: &[S],
+    ) -> Option<u64> {
+        let normalized = normalize_candidates(candidates).ok()?;
+
+        if self.is_pure {
+            let mut best_pk3: Option<(usize, usize, usize, usize)> = None;
+            for (norm_idx, (_, key)) in normalized.iter().enumerate() {
+                if let Some(&(pk3_idx, zip_index)) = self.pure_pk3_index.get(key.as_ref()) {
+                    let rank = self.pure_pk3_rank(pk3_idx);
+                    if best_pk3.is_none_or(|(best_rank, _, _, _)| rank < best_rank) {
+                        best_pk3 = Some((rank, norm_idx, pk3_idx, zip_index));
+                        if rank == 0 {
+                            break;
+                        }
+                    }
+                }
+            }
+            if let Some((_, norm_idx, pk3_idx, zip_index)) = best_pk3 {
+                let (_, ref key) = normalized[norm_idx];
+                let pk3 = &self.pk3_layers[pk3_idx];
+                return Some(hash_pk3_entry(pk3.info.checksum, zip_index, key.as_ref()));
+            }
+            if normalized.iter().any(|(_, key)| key.ends_with(".cfg")) {
+                for dir in &self.dir_layers {
+                    for (_, key) in &normalized {
+                        if key.ends_with(".cfg")
+                            && let Some(disk_path) = resolve_loose_file(dir, key.as_ref())
+                        {
+                            return hash_loose_file(disk_path.as_ref(), key.as_ref());
+                        }
+                    }
+                }
+            }
+            return None;
+        }
+
+        let mut best_pk3: Option<(usize, usize, usize, usize)> = None;
+        for (norm_idx, (_, key)) in normalized.iter().enumerate() {
+            if let Some(&(pk3_idx, zip_index)) = self.pk3_index.get(key.as_ref()) {
+                let rank = self.ordered_pk3_rank(pk3_idx);
+                if best_pk3.is_none_or(|(best_rank, _, _, _)| rank < best_rank) {
+                    best_pk3 = Some((rank, norm_idx, pk3_idx, zip_index));
+                }
+            }
+        }
+
+        let pk3_rank_limit = best_pk3.map_or(usize::MAX, |(rank, _, _, _)| rank);
+        for (dir_idx, dir) in self.dir_layers.iter().enumerate() {
+            if self.ordered_dir_rank(dir_idx) >= pk3_rank_limit {
+                break;
+            }
+            for (_, key) in &normalized {
+                if let Some(disk_path) = resolve_loose_file(dir, key.as_ref()) {
+                    return hash_loose_file(disk_path.as_ref(), key.as_ref());
+                }
+            }
+        }
+
+        if let Some((_, norm_idx, pk3_idx, zip_index)) = best_pk3 {
+            let (_, ref key) = normalized[norm_idx];
+            let pk3 = &self.pk3_layers[pk3_idx];
+            return Some(hash_pk3_entry(pk3.info.checksum, zip_index, key.as_ref()));
+        }
+
         None
     }
 

@@ -98,7 +98,7 @@ crc32fast = "1.5.6"
 socket2 = "0.6.5"
 ureq = "3.5.2"
 gltf = { version = "1.4.1", default-features = false, features = ["utils"] }
-image = { version = "0.25.10", default-features = false, features = ["tga", "jpeg", "png", "dds"] }
+image = { version = "0.25.10", default-features = false, features = ["tga", "jpeg", "png", "dds", "webp"] }
 
 # Bevy 0.20 ecosystem (ONLY for etgold-client)
 # Explicit feature set drops unused default subsystems (`bevy_audio`, `vorbis`, `bevy_gltf`,

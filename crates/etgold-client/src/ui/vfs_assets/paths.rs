@@ -3,7 +3,7 @@
 use super::*;
 
 /// Image extensions searched (in Q3 / W:ET priority order) for extension-less shader names.
-pub const IMAGE_EXTENSIONS: [&str; 4] = ["tga", "jpg", "jpeg", "png"];
+pub const IMAGE_EXTENSIONS: [&str; 5] = ["tga", "jpg", "jpeg", "png", "webp"];
 
 /// Every stock HUD / menu image the UI may display (extension-less, like shader names).
 pub const UI_VFS_IMAGE_PATHS: &[&str] = &[

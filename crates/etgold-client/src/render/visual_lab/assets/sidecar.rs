@@ -25,7 +25,7 @@ pub const ALLOWED_PBR_SIDECAR_SUFFIXES: [&str; 6] = ["_n", "_r", "_m", "_h", "_a
 pub const PBR_SIDECAR_SUBDIR: &str = "etgold_pbr";
 
 /// Supported cosmetic PBR sidecar image extensions in precedence order.
-pub(crate) const SIDECAR_IMAGE_EXTS: [&str; 4] = ["png", "tga", "jpg", "dds"];
+pub(crate) const SIDECAR_IMAGE_EXTS: [&str; 5] = ["png", "tga", "webp", "jpg", "dds"];
 
 /// Normalized sidecar base path, rejecting empty, absolute, drive-qualified and `..` traversal
 /// paths.

@@ -24,12 +24,13 @@ fn candidates_try_exact_then_all_extensions() {
             "gfx/2d/compass.tga",
             "gfx/2d/compass.jpg",
             "gfx/2d/compass.jpeg",
-            "gfx/2d/compass.png"
+            "gfx/2d/compass.png",
+            "gfx/2d/compass.webp"
         ]
     );
     let with_ext = candidate_image_paths("ui/assets/clouds.jpg");
     assert_eq!(with_ext[0], "ui/assets/clouds.jpg");
-    assert_eq!(with_ext.len(), 4);
+    assert_eq!(with_ext.len(), 5);
     assert!(with_ext.contains(&"ui/assets/clouds.tga".to_owned()));
     assert!(candidate_image_paths("  ").is_empty());
 }
