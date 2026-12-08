@@ -1,0 +1,50 @@
+# Dublon Island tunnel kit piece. Built by ../build_tunnel_kit.py (Blender) into
+# src/models/dublon/tunnels/cave_portal_basalt.glb (+ _lod1.glb). See the kit docstring for sockets.
+
+[prop]
+map = "dublon_island"
+name = "cave_portal_basalt"
+category = "tunnel_kit"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [128.0, 160.0, 152.0]
+forward_axis = "+X"
+description = "Rough-hewn volcanic basalt cave mouth with heavy timber shoring sets and overhead logs."
+
+[[material]]
+slot = "concrete_board"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_m01"
+
+[[material]]
+slot = "concrete"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"
+
+[[material]]
+slot = "basalt"
+source = "vfs"
+vfs_path = "textures/stone/mxrock3_a"
+
+[[material]]
+slot = "timber"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"
+
+[[material]]
+slot = "rusty_steel"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m06"
+
+[[material]]
+slot = "dark_steel"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "algae_concrete"
+name = "dublon_concrete_algae"
+source = "original"
+albedo = "../../textures/concrete_algae_albedo.jpg"
+license = "Original / ETGold"

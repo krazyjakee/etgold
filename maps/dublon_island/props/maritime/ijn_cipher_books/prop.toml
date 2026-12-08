@@ -1,0 +1,33 @@
+# Dublon Island maritime / flag / objective prop. Built by ../build_maritime.py.
+
+[prop]
+map = "dublon_island"
+name = "ijn_cipher_books"
+category = "prop"
+solid = false
+has_lod1 = true
+wind_sway = false
+dimensions_et = [28.0, 20.0, 14.0]
+forward_axis = "+X"
+description = "Two bound IJN 4th Fleet codebooks stamped 機密 tied with string, with a brass dispatch case (carryable, no collision)."
+
+[[material]]
+slot = "dublon_book_pages"
+name = "dublon_book_pages"
+source = "factor"
+
+[[material]]
+slot = "dublon_book_string"
+name = "dublon_book_string"
+source = "factor"
+
+[[material]]
+slot = "dublon_brass"
+name = "dublon_brass"
+source = "factor"
+
+[[material]]
+slot = "dublon_cipher_cover"
+name = "dublon_cipher_cover"
+source = "original"
+license = "Original / ETGold"

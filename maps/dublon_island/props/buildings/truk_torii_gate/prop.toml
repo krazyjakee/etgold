@@ -1,0 +1,23 @@
+# Dublon Island enterable building. Built by ../build_buildings.py (Blender, bkit.py) into
+# src/models/dublon/buildings/truk_torii_gate.glb (+ _lod1.glb). Front faces -Y unless noted.
+
+[prop]
+map = "dublon_island"
+name = "truk_torii_gate"
+category = "building"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [160.0, 48.0, 192.0]
+forward_axis = "+X"
+description = "Concrete torii gate: two columns on bases, nuki tie beam, gakuzuka strut with name tablet, shimaki and upswept kasagi; 92 u clear walk-through."
+
+[[material]]
+slot = "ametal_m04a"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "concrete_c05"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"

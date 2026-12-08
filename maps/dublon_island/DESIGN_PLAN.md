@@ -11,8 +11,8 @@ All coordinates follow id Tech 3 right-handed **`+Z`-up** (`+X` = East, `+Y` = N
 - **World Footprint:** `65,536 × 65,536` Quake units (`X ∈ [-32,768, +32,768]`, `Y ∈ [-32,768, +32,768]` = **2.048 km × 2.048 km**), centered on Mwanon Bay / Nemwanom (`~7.376° N, 151.886° E`).
 - **Precision Safety:** Strictly inside ETGold's `±40,000` recommended `f32` precision band (`docs/modding/world-authoring.md` §3).
 - **Tiled Terrain (`EHF1`):** `4 × 4` seamless heightfield tiles (`16` tiles total, `16,384 × 16,384` u per tile) at **`257 × 257` samples per tile** (`64`-unit horizontal sample spacing — identical vertex resolution to Iron Valley).
-- **Height Range:** `min_z = -512.0` u (`-16 m`, deep anchorage/bay floor) to `max_z = +4,608.0` u (`+144 m`, western volcanic mountain rim).
-- **Sea Level (`Z = 0.0`):** `CONTENTS_WATER` brushes covering Truk Lagoon and Mwanon Bay.
+- **Height Range:** `min_z = -512.0` u (`-16 m`, deep anchorage/bay floor) to `max_z = +3,584.0` u (`+112 m`, central-west volcanic peaks of Mt. Tonomwan & Mt. Tonofefan rising inside the island).
+- **360° Circumnavigable Island-in-the-Sea:** All island landmass fits inside `X ∈ [-20,500, +20,500]`, `Y ∈ [-19,500, +20,500]`, surrounded on all four sides (North, South, East, and West) by `12,000+ u` (~375 m) of open navigable ocean (`Z = 0.0` `CONTENTS_WATER`), seamlessly extended to the far horizon on every side by `[world.skybox_3d]` (`models/dublon/skybox_horizon.glb`). See [`COORDINATES.md`](./COORDINATES.md) for the full coordinate master plan.
 
 ### Elevation Bands (Z-Up Quake Units)
 

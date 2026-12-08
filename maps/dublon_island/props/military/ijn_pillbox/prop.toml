@@ -1,0 +1,55 @@
+# Dublon Island military prop. Built by ../build_military.py (Blender) into
+# src/models/dublon/props/ijn_pillbox.glb (+ _lod1.glb). See the script docstring for alignment.
+
+[prop]
+map = "dublon_island"
+name = "ijn_pillbox"
+category = "military"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [144.0, 144.0, 88.0]
+forward_axis = "+X"
+description = "Shoreline concrete MG casemate: 18 u algae-stained walls, chamfered roof slab, two 64 x 18 firing slits (z 48..66) with splayed frames on +X and +Y, MG shelves, rear door behind an internal blast baffle."
+
+[[material]]
+slot = "concrete"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"
+
+[[material]]
+slot = "concrete_board"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_m01"
+
+[[material]]
+slot = "rusty_steel"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m06"
+
+[[material]]
+slot = "painted_steel"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m04g2"
+
+[[material]]
+slot = "dark_steel_scorch"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "rubble"
+source = "vfs"
+vfs_path = "textures/stone/mxrock1aa"
+
+[[material]]
+slot = "burnt_floor"
+source = "vfs"
+vfs_path = "textures/rubble/burn_flr_m01"
+
+[[material]]
+slot = "algae_concrete"
+name = "dublon_concrete_algae"
+source = "original"
+albedo = "../../textures/concrete_algae_albedo.jpg"
+license = "Original / ETGold"

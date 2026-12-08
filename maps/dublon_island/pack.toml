@@ -1,0 +1,556 @@
+# Dublon Island (Natsushima / Tonoas, Truk Lagoon) — ETGold World Pack
+#
+# 3-Stage Dynamic Multi-Objective Assault map on a 360-degree circumnavigable
+# South Pacific fortress island (65,536 x 65,536 Quake units, 4x4 terrain tiles).
+
+[pack]
+name = "dublon_island"
+version = 1
+
+[world]
+map = "dublon_island"
+trenchbroom_map = "maps/dublon_island.map"
+title = "Dublon Island"
+description = "Large-scale 3-stage Pacific island assault across Nukan Seaplane Base, Dublon Town, Nenengua AA Battery, Mwanon Bay, the 100 m Flooded Comms Tunnel, Roro Underground HQ, 4th Fleet Citadel, and Kuchua Naval Hospital."
+gametypes = ["wolfmp", "wolfsw"]
+axis_respawntime = 20
+allied_respawntime = 15
+timelimit = 35
+command_map = "auto"
+include_vehicles = true
+allow_stock_models = true
+allow_stock_paths = ["textures/", "models/", "sound/"]
+grass_mask = "maps/dublon_island/grass_mask.png"
+
+# Late-morning tropical South Pacific sun (~56 deg elevation, ESE azimuth)
+[world.sun]
+direction = [-0.46, 0.30, -0.835]
+color = [1.0, 0.96, 0.88]
+intensity = 3.2
+ambient = [0.22, 0.30, 0.36]
+
+# Full 360-degree navigable ocean ring around the island with soft OOB countdown + hard outer clip
+[world.bounds]
+mode = "both"
+inset = 768.0
+return_timeout_secs = 10.0
+
+# 360-degree Truk Lagoon horizon sea + distant Eten / Moen / Fefan silhouettes + Fourth Fleet anchorage
+[world.skybox_3d]
+model = "models/dublon/skybox_horizon.glb"
+scale = 0.0625
+world_origin = [0.0, 0.0, 0.0]
+portal_origin = [0.0, 0.0, 0.0]
+rotation_deg = [0.0, 0.0, 0.0]
+clip_near = 1.0
+clip_far = 24000.0
+
+[world.skybox_3d.fog]
+color = [0.56, 0.74, 0.84]
+near = 1600.0
+far = 16000.0
+
+# Primary 360-degree Truk Lagoon ocean & Mwanon Bay water plane (Z = 0.0)
+[[world.water]]
+name = "truk_lagoon_ocean"
+mins_xy = [-32768.0, -32768.0]
+maxs_xy = [32768.0, 32768.0]
+water_z = 0.0
+bottom_z = -512.0
+shader = "textures/dublon/lagoon_water"
+fog_color = [0.04, 0.24, 0.30]
+fog_density = 0.0022
+tile_size = 512.0
+uv_scale = 1.0
+
+# Custom Pacific Watercraft, Amphibious Tractor & Recon Car
+[[world.vehicles]]
+definition = "vehicles/motor_dinghy.vehicle.toml"
+
+[[world.vehicles]]
+definition = "vehicles/troop_launch.vehicle.toml"
+
+[[world.vehicles]]
+definition = "vehicles/gunboat_carrier.vehicle.toml"
+
+[[world.vehicles]]
+definition = "vehicles/amtrac_lvt.vehicle.toml"
+
+[[world.vehicles]]
+definition = "vehicles/light_car.vehicle.toml"
+
+# ==============================================================================
+# 4x4 Seamless Heightfield Tile Grid (65,536 x 65,536 u, 16,384 u / tile, 257^2)
+# ==============================================================================
+# Row 0 (Y = -32768..-16384)
+[[world.tiles]]
+origin_xy = [-32768.0, -32768.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_00_height.png"
+min_z = -512.0
+max_z = 3584.0
+surface_flags = "sand"
+splat_path = "maps/dublon_island/splat_0.png"
+material_layers = ["terrain/coral_sand", "terrain/tropical_jungle", "terrain/volcanic_basalt", "terrain/laterite_mud"]
+
+[[world.tiles]]
+origin_xy = [-16384.0, -32768.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_10_height.png"
+min_z = -512.0
+max_z = 3584.0
+surface_flags = "sand"
+splat_path = "maps/dublon_island/splat_1.png"
+material_layers = ["terrain/coral_sand", "terrain/tropical_jungle", "terrain/volcanic_basalt", "terrain/laterite_mud"]
+
+[[world.tiles]]
+origin_xy = [0.0, -32768.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_20_height.png"
+min_z = -512.0
+max_z = 3584.0
+surface_flags = "sand"
+splat_path = "maps/dublon_island/splat_2.png"
+material_layers = ["terrain/coral_sand", "terrain/tropical_jungle", "terrain/volcanic_basalt", "terrain/laterite_mud"]
+
+[[world.tiles]]
+origin_xy = [16384.0, -32768.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_30_height.png"
+min_z = -512.0
+max_z = 3584.0
+surface_flags = "sand"
+splat_path = "maps/dublon_island/splat_3.png"
+material_layers = ["terrain/coral_sand", "terrain/tropical_jungle", "terrain/volcanic_basalt", "terrain/laterite_mud"]
+
+# Row 1 (Y = -16384..0)
+[[world.tiles]]
+origin_xy = [-32768.0, -16384.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_01_height.png"
+min_z = -512.0
+max_z = 3584.0
+surface_flags = "sand"
+splat_path = "maps/dublon_island/splat_4.png"
+material_layers = ["terrain/coral_sand", "terrain/tropical_jungle", "terrain/volcanic_basalt", "terrain/laterite_mud"]
+
+[[world.tiles]]
+origin_xy = [-16384.0, -16384.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_11_height.png"
+min_z = -512.0
+max_z = 3584.0
+surface_flags = "grass|landmine"
+splat_path = "maps/dublon_island/splat_5.png"
+material_layers = ["terrain/coral_sand", "terrain/tropical_jungle", "terrain/volcanic_basalt", "terrain/laterite_mud"]
+
+[[world.tiles]]
+origin_xy = [0.0, -16384.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_21_height.png"
+min_z = -512.0
+max_z = 3584.0
+surface_flags = "grass|landmine"
+splat_path = "maps/dublon_island/splat_6.png"
+material_layers = ["terrain/coral_sand", "terrain/tropical_jungle", "terrain/volcanic_basalt", "terrain/laterite_mud"]
+
+[[world.tiles]]
+origin_xy = [16384.0, -16384.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_31_height.png"
+min_z = -512.0
+max_z = 3584.0
+surface_flags = "rock"
+splat_path = "maps/dublon_island/splat_7.png"
+material_layers = ["terrain/coral_sand", "terrain/tropical_jungle", "terrain/volcanic_basalt", "terrain/laterite_mud"]
+
+# Row 2 (Y = 0..16384)
+[[world.tiles]]
+origin_xy = [-32768.0, 0.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_02_height.png"
+min_z = -512.0
+max_z = 3584.0
+surface_flags = "sand"
+splat_path = "maps/dublon_island/splat_8.png"
+material_layers = ["terrain/coral_sand", "terrain/tropical_jungle", "terrain/volcanic_basalt", "terrain/laterite_mud"]
+
+[[world.tiles]]
+origin_xy = [-16384.0, 0.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_12_height.png"
+min_z = -512.0
+max_z = 3584.0
+surface_flags = "grass|landmine"
+splat_path = "maps/dublon_island/splat_9.png"
+material_layers = ["terrain/coral_sand", "terrain/tropical_jungle", "terrain/volcanic_basalt", "terrain/laterite_mud"]
+
+[[world.tiles]]
+origin_xy = [0.0, 0.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_22_height.png"
+min_z = -512.0
+max_z = 3584.0
+surface_flags = "sand"
+splat_path = "maps/dublon_island/splat_10.png"
+material_layers = ["terrain/coral_sand", "terrain/tropical_jungle", "terrain/volcanic_basalt", "terrain/laterite_mud"]
+
+[[world.tiles]]
+origin_xy = [16384.0, 0.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_32_height.png"
+min_z = -512.0
+max_z = 3584.0
+surface_flags = "sand"
+splat_path = "maps/dublon_island/splat_11.png"
+material_layers = ["terrain/coral_sand", "terrain/tropical_jungle", "terrain/volcanic_basalt", "terrain/laterite_mud"]
+
+# Row 3 (Y = 16384..32768)
+[[world.tiles]]
+origin_xy = [-32768.0, 16384.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_03_height.png"
+min_z = -512.0
+max_z = 3584.0
+surface_flags = "sand"
+splat_path = "maps/dublon_island/splat_12.png"
+material_layers = ["terrain/coral_sand", "terrain/tropical_jungle", "terrain/volcanic_basalt", "terrain/laterite_mud"]
+
+[[world.tiles]]
+origin_xy = [-16384.0, 16384.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_13_height.png"
+min_z = -512.0
+max_z = 3584.0
+surface_flags = "grass|landmine"
+splat_path = "maps/dublon_island/splat_13.png"
+material_layers = ["terrain/coral_sand", "terrain/tropical_jungle", "terrain/volcanic_basalt", "terrain/laterite_mud"]
+
+[[world.tiles]]
+origin_xy = [0.0, 16384.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_23_height.png"
+min_z = -512.0
+max_z = 3584.0
+surface_flags = "grass|landmine"
+splat_path = "maps/dublon_island/splat_14.png"
+material_layers = ["terrain/coral_sand", "terrain/tropical_jungle", "terrain/volcanic_basalt", "terrain/laterite_mud"]
+
+[[world.tiles]]
+origin_xy = [16384.0, 16384.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_33_height.png"
+min_z = -512.0
+max_z = 3584.0
+surface_flags = "sand"
+splat_path = "maps/dublon_island/splat_15.png"
+material_layers = ["terrain/coral_sand", "terrain/tropical_jungle", "terrain/volcanic_basalt", "terrain/laterite_mud"]
+
+# ==============================================================================
+# Pacific Island PBR Terrain Materials (1024^2 Albedo + Normal + ORM)
+# ==============================================================================
+[[world.materials]]
+name = "terrain/coral_sand"
+fallback_path = "textures/dublon/coral_sand_albedo.png"
+normal_fallback_path = "textures/dublon/coral_sand_normal.png"
+orm_fallback_path = "textures/dublon/coral_sand_orm.png"
+surface_flags = "sand"
+uv_world_size = 384.0
+
+[[world.materials]]
+name = "terrain/tropical_jungle"
+fallback_path = "textures/dublon/tropical_jungle_albedo.png"
+normal_fallback_path = "textures/dublon/tropical_jungle_normal.png"
+orm_fallback_path = "textures/dublon/tropical_jungle_orm.png"
+surface_flags = "grass|landmine"
+uv_world_size = 384.0
+
+[[world.materials]]
+name = "terrain/volcanic_basalt"
+fallback_path = "textures/dublon/volcanic_basalt_albedo.png"
+normal_fallback_path = "textures/dublon/volcanic_basalt_normal.png"
+orm_fallback_path = "textures/dublon/volcanic_basalt_orm.png"
+surface_flags = "rock"
+uv_world_size = 448.0
+
+[[world.materials]]
+name = "terrain/laterite_mud"
+fallback_path = "textures/dublon/laterite_mud_albedo.png"
+normal_fallback_path = "textures/dublon/laterite_mud_normal.png"
+orm_fallback_path = "textures/dublon/laterite_mud_orm.png"
+surface_flags = "gravel"
+uv_world_size = 256.0
+
+# ==============================================================================
+# GPU Tropical Ground Grass Layers
+# ==============================================================================
+[[world.grass]]
+name = "tropical_sword_fern"
+texture = "textures/dublon/grass_sword_fern.png"
+material_weights = { "terrain/tropical_jungle" = 1.0, "terrain/laterite_mud" = 0.15 }
+density = 5.5
+min_z = 48.0
+max_z = 2600.0
+min_normal_z = 0.72
+height_range = [24.0, 42.0]
+width_range = [36.0, 56.0]
+patch_scale = 1400.0
+patch_threshold = -0.3
+edge_bias = 0.4
+moisture_bias = 0.5
+max_distance = 3800.0
+tint_base = [0.22, 0.36, 0.16]
+tint_tip = [0.42, 0.62, 0.26]
+wind_strength = 0.85
+seed = 101
+cards = 3
+alpha_cutoff = 0.35
+
+[[world.grass]]
+name = "coastal_beach_grass"
+texture = "textures/dublon/grass_coastal_sedge.png"
+material_weights = { "terrain/coral_sand" = 0.85, "terrain/tropical_jungle" = 0.35 }
+density = 4.0
+min_z = 16.0
+max_z = 180.0
+min_normal_z = 0.82
+height_range = [18.0, 32.0]
+width_range = [26.0, 42.0]
+patch_scale = 900.0
+patch_threshold = -0.1
+edge_bias = 0.7
+moisture_bias = -0.2
+max_distance = 3200.0
+tint_base = [0.44, 0.48, 0.26]
+tint_tip = [0.68, 0.72, 0.42]
+wind_strength = 1.25
+seed = 202
+cards = 3
+alpha_cutoff = 0.34
+
+[[world.grass]]
+name = "jungle_broadleaf_undergrowth"
+texture = "textures/dublon/grass_broadleaf.png"
+material_weights = { "terrain/tropical_jungle" = 1.0, "terrain/volcanic_basalt" = 0.1 }
+density = 3.2
+min_z = 80.0
+max_z = 2200.0
+min_normal_z = 0.74
+height_range = [28.0, 48.0]
+width_range = [40.0, 64.0]
+patch_scale = 1100.0
+patch_threshold = 0.05
+edge_bias = 0.25
+moisture_bias = 0.6
+max_distance = 3400.0
+tint_base = [0.16, 0.30, 0.14]
+tint_tip = [0.34, 0.54, 0.22]
+wind_strength = 0.65
+seed = 303
+cards = 3
+alpha_cutoff = 0.38
+
+[[world.grass]]
+name = "mangrove_marsh_reeds"
+texture = "textures/dublon/grass_mangrove_reeds.png"
+material_weights = { "terrain/laterite_mud" = 0.9, "terrain/coral_sand" = 0.4 }
+density = 5.0
+min_z = -12.0
+max_z = 56.0
+min_normal_z = 0.85
+height_range = [32.0, 56.0]
+width_range = [30.0, 48.0]
+patch_scale = 750.0
+patch_threshold = 0.0
+edge_bias = 0.5
+moisture_bias = 0.9
+max_distance = 3200.0
+tint_base = [0.20, 0.32, 0.16]
+tint_tip = [0.40, 0.52, 0.26]
+wind_strength = 1.1
+seed = 404
+cards = 3
+alpha_cutoff = 0.35
+
+# ==============================================================================
+# Declarative Micronesian Tropical Foliage & Coastal Scatter (Batch 3A)
+# ==============================================================================
+[[world.scatter]]
+name = "coastal_coconut_palms"
+seed = 194401
+splat_channel = 0
+min_spacing = 240.0
+density = 0.75
+max_count = 1600
+min_slope_deg = 0.0
+max_slope_deg = 22.0
+min_z = 24.0
+max_z = 260.0
+scale_range = [0.85, 1.20]
+z_offset = -10.0
+clearance = 200.0
+
+[[world.scatter.props]]
+model = "models/dublon/foliage/palm_coconut_tall_a.glb"
+weight = 3.0
+lod1_model = "models/dublon/foliage/palm_coconut_tall_a_lod1.glb"
+lod1_dist = 3584.0
+gameplay_occluder = true
+
+[[world.scatter.props]]
+model = "models/dublon/foliage/palm_coconut_tall_b.glb"
+weight = 2.5
+lod1_model = "models/dublon/foliage/palm_coconut_tall_b_lod1.glb"
+lod1_dist = 3584.0
+gameplay_occluder = true
+
+[[world.scatter.props]]
+model = "models/dublon/foliage/palm_coconut_short.glb"
+weight = 2.0
+lod1_model = "models/dublon/foliage/palm_coconut_short_lod1.glb"
+lod1_dist = 3072.0
+gameplay_occluder = true
+
+[[world.scatter.props]]
+model = "models/dublon/foliage/pandanus_screwpine.glb"
+weight = 1.5
+lod1_model = "models/dublon/foliage/pandanus_screwpine_lod1.glb"
+lod1_dist = 2560.0
+gameplay_occluder = false
+
+[[world.scatter]]
+name = "tropical_jungle_canopy"
+seed = 194402
+splat_channel = 1
+min_spacing = 260.0
+density = 0.85
+max_count = 4200
+min_slope_deg = 0.0
+max_slope_deg = 34.0
+min_z = 80.0
+max_z = 2600.0
+scale_range = [0.85, 1.25]
+z_offset = -12.0
+clearance = 224.0
+
+[[world.scatter.props]]
+model = "models/dublon/foliage/tree_breadfruit.glb"
+weight = 3.5
+lod1_model = "models/dublon/foliage/tree_breadfruit_lod1.glb"
+lod1_dist = 4096.0
+gameplay_occluder = true
+
+[[world.scatter.props]]
+model = "models/dublon/foliage/tree_banyan_jungle.glb"
+weight = 2.5
+lod1_model = "models/dublon/foliage/tree_banyan_jungle_lod1.glb"
+lod1_dist = 4096.0
+gameplay_occluder = true
+
+[[world.scatter.props]]
+model = "models/dublon/foliage/palm_coconut_tall_a.glb"
+weight = 1.8
+lod1_model = "models/dublon/foliage/palm_coconut_tall_a_lod1.glb"
+lod1_dist = 3584.0
+gameplay_occluder = true
+
+[[world.scatter.props]]
+model = "models/dublon/foliage/palm_coconut_tall_b.glb"
+weight = 1.2
+lod1_model = "models/dublon/foliage/palm_coconut_tall_b_lod1.glb"
+lod1_dist = 3584.0
+gameplay_occluder = true
+
+[[world.scatter.props]]
+model = "models/dublon/foliage/palm_coconut_short.glb"
+weight = 1.5
+lod1_model = "models/dublon/foliage/palm_coconut_short_lod1.glb"
+lod1_dist = 3072.0
+gameplay_occluder = true
+
+[[world.scatter]]
+name = "jungle_understory_cover"
+seed = 194403
+splat_channel = 1
+min_spacing = 176.0
+density = 0.70
+max_count = 2800
+min_slope_deg = 0.0
+max_slope_deg = 32.0
+min_z = 64.0
+max_z = 2200.0
+scale_range = [0.85, 1.20]
+z_offset = -6.0
+clearance = 160.0
+
+[[world.scatter.props]]
+model = "models/dublon/foliage/tropical_bush_hibiscus.glb"
+weight = 4.0
+lod1_model = "models/dublon/foliage/tropical_bush_hibiscus_lod1.glb"
+lod1_dist = 2048.0
+gameplay_occluder = false
+
+[[world.scatter.props]]
+model = "models/dublon/foliage/banana_plant_clump.glb"
+weight = 2.5
+lod1_model = "models/dublon/foliage/banana_plant_clump_lod1.glb"
+lod1_dist = 2048.0
+gameplay_occluder = false
+
+[[world.scatter.props]]
+model = "models/dublon/foliage/jungle_bamboo_hedge.glb"
+weight = 1.2
+lod1_model = "models/dublon/foliage/jungle_bamboo_hedge_lod1.glb"
+lod1_dist = 2560.0
+gameplay_occluder = true
+
+[[world.scatter.props]]
+model = "models/dublon/foliage/pandanus_screwpine.glb"
+weight = 1.0
+lod1_model = "models/dublon/foliage/pandanus_screwpine_lod1.glb"
+lod1_dist = 2048.0
+gameplay_occluder = false
+
+[[world.scatter]]
+name = "mwanon_mangrove_belt"
+seed = 194404
+splat_channel = 3
+min_spacing = 200.0
+density = 0.80
+max_count = 900
+min_slope_deg = 0.0
+max_slope_deg = 20.0
+min_z = -20.0
+max_z = 48.0
+scale_range = [0.85, 1.25]
+z_offset = -12.0
+clearance = 192.0
+
+[[world.scatter.props]]
+model = "models/dublon/foliage/mangrove_cluster.glb"
+weight = 1.0
+lod1_model = "models/dublon/foliage/mangrove_cluster_lod1.glb"
+lod1_dist = 3072.0
+gameplay_occluder = true
+
+[[world.scatter]]
+name = "volcanic_basalt_outcrops"
+seed = 194405
+splat_channel = 2
+min_spacing = 300.0
+density = 0.65
+max_count = 900
+min_slope_deg = 12.0
+max_slope_deg = 52.0
+min_z = 48.0
+max_z = 2900.0
+scale_range = [0.80, 1.35]
+z_offset = -16.0
+clearance = 192.0
+
+[[world.scatter.props]]
+model = "models/dublon/foliage/basalt_outcrop_cliff.glb"
+weight = 1.0
+lod1_model = "models/dublon/foliage/basalt_outcrop_cliff_lod1.glb"
+lod1_dist = 3584.0
+gameplay_occluder = true

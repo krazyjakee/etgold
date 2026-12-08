@@ -1,0 +1,104 @@
+# Motorized Dinghy: fast 2-man shallow-draft outboard skiff for reef raids and Cipher extraction.
+schema_version = 1
+name = "motor_dinghy"
+display_name = "Motorized Dinghy"
+class = "watercraft"
+
+[hull]
+mins = [-64.0, -28.0, 0.0]
+maxs = [64.0, 28.0, 36.0]
+mass_kg = 420.0
+ground_clearance = 8.0
+deck_height = 24.0
+superstructure_half_length = 0.0
+collision_boxes = [
+    { mins = [-60.0, -26.0, 4.0], maxs = [60.0, 26.0, 32.0] },
+]
+
+[handling]
+max_forward_speed = 420.0
+max_reverse_speed = 120.0
+acceleration = 320.0
+brake_decel = 300.0
+rolling_drag = 1.4
+lateral_grip = 6.0
+turn_rate_deg_per_sec = 92.0
+max_steer_angle_deg = 0.0
+wheel_radius = 10.0
+step_height = 12.0
+max_climb_deg = 15.0
+
+[buoyancy]
+draft = 12.0
+water_max_speed = 420.0
+water_accel = 290.0
+water_turn_rate = 90.0
+water_drag = 1.4
+buoyancy_stiffness = 22.0
+
+[suspension]
+probes = [
+    [46.0, 20.0],
+    [46.0, -20.0],
+    [-46.0, 20.0],
+    [-46.0, -20.0],
+]
+sag = 4.0
+travel = 8.0
+droop = 8.0
+damping = 0.45
+tilt_rate = 10.0
+body_pitch_per_g = 6.0
+body_roll_per_g = 7.0
+
+[health]
+max_health = 120
+default_respawn_ms = 18000
+
+[health.damage_multipliers]
+bullet = 0.35
+explosive = 1.0
+anti_tank = 1.5
+satchel = 1.5
+landmine = 1.5
+airstrike = 1.0
+artillery = 1.0
+flamethrower = 1.0
+
+[[seats]]
+label = "Helmsman"
+role = "driver"
+attach_tag = "tag_seat_driver"
+local_offset = [-36.0, 0.0, 24.0]
+eye_offset = [0.0, 0.0, 20.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = false
+pitch_min_deg = -45.0
+pitch_max_deg = 45.0
+exit_local_offset = [-36.0, 56.0, 12.0]
+
+[[seats]]
+label = "Bow Scout"
+role = "passenger"
+attach_tag = "tag_seat_pass_1"
+local_offset = [24.0, 0.0, 24.0]
+eye_offset = [0.0, 0.0, 20.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = true
+pitch_min_deg = -65.0
+pitch_max_deg = 55.0
+exit_local_offset = [24.0, -56.0, 12.0]
+
+[render]
+model_lod0 = "models/vehicles/motor_dinghy_lod0.glb"
+model_lod1 = "models/vehicles/motor_dinghy_lod1.glb"
+hull_node = "hull"
+
+[audio]
+engine_profile = "generic"
+idle_loop = "sound/vehicles/truck/truck_idle.wav"
+move_loop = "sound/vehicles/truck/truck_move.wav"
+destruction = "sound/weapons/artillery/artillery_expl_1.wav"
+has_gears = false

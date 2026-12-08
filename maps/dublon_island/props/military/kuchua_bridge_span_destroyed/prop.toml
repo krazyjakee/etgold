@@ -1,0 +1,55 @@
+# Dublon Island military prop. Built by ../build_military.py (Blender) into
+# src/models/dublon/props/kuchua_bridge_span_destroyed.glb (+ _lod1.glb). See the script docstring for alignment.
+
+[prop]
+map = "dublon_island"
+name = "kuchua_bridge_span_destroyed"
+category = "military"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [1024.0, 224.0, 260.0]
+forward_axis = "+X"
+description = "Demolished Kuchua span: both halves hinged at the abutments drooping into the bay, jagged ends with rebar, collapsed slabs on the bay bed."
+
+[[material]]
+slot = "concrete"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"
+
+[[material]]
+slot = "concrete_board"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_m01"
+
+[[material]]
+slot = "rusty_steel"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m06"
+
+[[material]]
+slot = "painted_steel"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m04g2"
+
+[[material]]
+slot = "dark_steel_scorch"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "rubble"
+source = "vfs"
+vfs_path = "textures/stone/mxrock1aa"
+
+[[material]]
+slot = "burnt_floor"
+source = "vfs"
+vfs_path = "textures/rubble/burn_flr_m01"
+
+[[material]]
+slot = "algae_concrete"
+name = "dublon_concrete_algae"
+source = "original"
+albedo = "../../textures/concrete_algae_albedo.jpg"
+license = "Original / ETGold"

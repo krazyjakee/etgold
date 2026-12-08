@@ -1,0 +1,38 @@
+# Dublon Island maritime / flag / objective prop. Built by ../build_maritime.py.
+
+[prop]
+map = "dublon_island"
+name = "flagpole_neutral"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = true
+dimensions_et = [48.0, 48.0, 160.0]
+forward_axis = "+X"
+description = "Capture-flag pole: octagonal concrete plinth, steel pole, weathered white/tan neutral banner (wind sway)."
+
+[[material]]
+slot = "dublon_flag_neutral"
+name = "dublon_flag_neutral"
+source = "original"
+license = "Original / ETGold"
+
+[[material]]
+slot = "ametal_m04a"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "metal_m04g2"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m04g2"
+
+[[material]]
+slot = "metal_m06"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m06"
+
+[[material]]
+slot = "concrete_c05"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"

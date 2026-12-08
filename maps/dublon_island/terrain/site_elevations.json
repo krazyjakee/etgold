@@ -1,0 +1,1647 @@
+{
+  "map": "dublon_island",
+  "generator": "maps/dublon_island/scripts/generate_terrain.py",
+  "height_range": {
+    "min_z": -512.0,
+    "max_z": 3584.0,
+    "sea_level_uint16": 8192
+  },
+  "grid": {
+    "tiles": "4x4",
+    "tile_res": 257,
+    "spacing": 64.0,
+    "master_res": 1025
+  },
+  "sites": [
+    {
+      "name": "Oil Tank Farm Plateau",
+      "center": [
+        -6400,
+        -9600
+      ],
+      "sampled_z": 192.01,
+      "target_z": 192,
+      "max_abs_dev_over_pad": 0.011,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          -6400,
+          -9600
+        ],
+        "z": 192,
+        "radius": 1600
+      }
+    },
+    {
+      "name": "Dublon Town Center (flag_dublon_town)",
+      "center": [
+        1400.0,
+        -4800.0
+      ],
+      "sampled_z": 96.01,
+      "target_z": 96,
+      "max_abs_dev_over_pad": 0.009,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          1400,
+          -4800
+        ],
+        "z": 96,
+        "radius": "2200 x 1500 (half extents)"
+      }
+    },
+    {
+      "name": "Harbor Seawall (seawall_breach)",
+      "center": [
+        5200,
+        -5400
+      ],
+      "sampled_z": 64.01,
+      "target_z": 64,
+      "max_abs_dev_over_pad": 0.009,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          5200,
+          -5400
+        ],
+        "z": 64,
+        "radius": 512
+      }
+    },
+    {
+      "name": "1928 Chuuk Civil Hospital",
+      "center": [
+        6200,
+        -1600
+      ],
+      "sampled_z": 224.01,
+      "target_z": 224,
+      "max_abs_dev_over_pad": 0.011,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          6200,
+          -1600
+        ],
+        "z": 224,
+        "radius": 640
+      }
+    },
+    {
+      "name": "Truk Shinto Shrine",
+      "center": [
+        9200,
+        -2800
+      ],
+      "sampled_z": 480.02,
+      "target_z": 480,
+      "max_abs_dev_over_pad": 0.015,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          9200,
+          -2800
+        ],
+        "z": 480,
+        "radius": 512
+      },
+      "shares_edge_with": [
+        "Truk Shrine Grand Stairs corridor"
+      ]
+    },
+    {
+      "name": "Nenengua AA Battery (aa_battery_sabotage)",
+      "center": [
+        15600,
+        -1200
+      ],
+      "sampled_z": 1280.03,
+      "target_z": 1280,
+      "max_abs_dev_over_pad": 0.027,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          15600,
+          -1200
+        ],
+        "z": 1280,
+        "radius": 1500
+      },
+      "adjustment": "flat radius 1500 -> 900: the Tunnel 5 road end (+14200,-1400,+1050) lies 1414 u from the battery centre, inside the 1500 u pad; 900 u keeps all 4 gun pits + fire control (360 u off-centre) flat and leaves a 514 u hairpin to climb 230 u"
+    },
+    {
+      "name": "Comms Ridge (flag_comms_ridge)",
+      "center": [
+        -1000,
+        800
+      ],
+      "sampled_z": 256.01,
+      "target_z": 256,
+      "max_abs_dev_over_pad": 0.012,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          -1000,
+          800
+        ],
+        "z": 256,
+        "radius": 1000
+      },
+      "adjustment": "flat radius 1000 -> 700: a 1000 u pad reaches Y=+1800 at the causeway line (X=-1600), i.e. the causeway's south head; 700 u leaves a graded approach ramp from +256 down to the +80 causeway deck"
+    },
+    {
+      "name": "Roro IJA 52nd Div HQ Courtyard (cp_roro)",
+      "center": [
+        -11800,
+        5800
+      ],
+      "sampled_z": 384.01,
+      "target_z": 384,
+      "max_abs_dev_over_pad": 0.014,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          -11800,
+          5800
+        ],
+        "z": 384,
+        "radius": 1100
+      },
+      "adjustment": "flat radius 1100 -> 950: the Underground HQ (-13400,+5600) needs >= +768 surface only 1612 u from the courtyard centre; 950 u leaves a ~45 deg basalt cliff (cave-portal headwall) instead of a ~60 deg one"
+    },
+    {
+      "name": "4th Fleet Naval HQ (cipher_books)",
+      "center": [
+        -2000,
+        13200
+      ],
+      "sampled_z": 256.01,
+      "target_z": 256,
+      "max_abs_dev_over_pad": 0.012,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          -2000,
+          13200
+        ],
+        "z": 256,
+        "radius": 1200
+      },
+      "adjustment": "flat radius 1200 -> 750: the Radio Mast pad (-2800,+14200,+448) is only 1281 u away, so a 1200 u pad would bury it; 750 u still clears the 832x448 u HQ footprint plus forecourt and leaves a 275 u basalt bluff up to the mast"
+    },
+    {
+      "name": "Axis HQ Command Citadel",
+      "center": [
+        -4400,
+        17400
+      ],
+      "sampled_z": 720.02,
+      "target_z": 720,
+      "max_abs_dev_over_pad": 0.019,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          -4400,
+          17400
+        ],
+        "z": 720,
+        "radius": 1500
+      }
+    },
+    {
+      "name": "4th Fleet Naval Hospital (flag_hospital)",
+      "center": [
+        10400.0,
+        15200.0
+      ],
+      "sampled_z": 320.01,
+      "target_z": 320,
+      "max_abs_dev_over_pad": 0.013,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          10400,
+          15200
+        ],
+        "z": 320,
+        "radius": "2400 x 1800 (full extents)"
+      },
+      "adjustment": "interpreted as full extents (X 9200..11600, Y 14300..16100): as half extents the plateau would overhang the Hospital Pier seabed zone (-160) with a 480 u cliff"
+    },
+    {
+      "name": "Hospital Munitions Rail Depot (hospital_munitions_dump)",
+      "center": [
+        13200,
+        16800
+      ],
+      "sampled_z": 320.01,
+      "target_z": 320,
+      "max_abs_dev_over_pad": 0.013,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          13200,
+          16800
+        ],
+        "z": 320,
+        "radius": 768
+      }
+    },
+    {
+      "name": "West Submarine Cove & Landing Beach",
+      "center": [
+        -17800,
+        4200
+      ],
+      "sampled_z": -55.99,
+      "target_z": "+48 -> -160",
+      "max_abs_dev_over_pad": 0.027,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          -17800,
+          4200
+        ],
+        "z": "+48 -> -160",
+        "radius": 900
+      },
+      "gradient": {
+        "axis": "x",
+        "start": [
+          -16900,
+          48.0
+        ],
+        "end": [
+          -18700,
+          -160.0
+        ]
+      },
+      "sampled_gradient_ends": [
+        47.57,
+        -158.88
+      ],
+      "adjustment": "graded west-facing: +48 at X=-16900 to -160 at X=-18700 (1:8.7), waterline X~=-17315"
+    },
+    {
+      "name": "Main Fuel Dock",
+      "center": [
+        -3600,
+        -11000
+      ],
+      "sampled_z": -159.99,
+      "target_z": -160,
+      "max_abs_dev_over_pad": 0.005,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          -3600,
+          -11000
+        ],
+        "z": -160,
+        "radius": 1000
+      }
+    },
+    {
+      "name": "Axis North Pier",
+      "center": [
+        -4600,
+        12400
+      ],
+      "sampled_z": -159.99,
+      "target_z": -160,
+      "max_abs_dev_over_pad": 0.005,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          -4600,
+          12400
+        ],
+        "z": -160,
+        "radius": 900
+      }
+    },
+    {
+      "name": "Mwanon Bay Signal Pier (cipher_extraction)",
+      "center": [
+        1400,
+        9800
+      ],
+      "sampled_z": -159.99,
+      "target_z": -160,
+      "max_abs_dev_over_pad": 0.005,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          1400,
+          9800
+        ],
+        "z": -160,
+        "radius": 768
+      }
+    },
+    {
+      "name": "Hospital Pier",
+      "center": [
+        8600,
+        12600
+      ],
+      "sampled_z": -159.99,
+      "target_z": -160,
+      "max_abs_dev_over_pad": 0.005,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          8600,
+          12600
+        ],
+        "z": -160,
+        "radius": 768
+      }
+    },
+    {
+      "name": "Seaplane Central Pier",
+      "center": [
+        -8600.0,
+        -19200.0
+      ],
+      "sampled_z": -159.99,
+      "target_z": -160,
+      "max_abs_dev_over_pad": 0.005,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          -8600,
+          -19200
+        ],
+        "z": -160,
+        "radius": "600 x 2000 (full)"
+      }
+    },
+    {
+      "name": "Kokuso Crane & Coal Docks",
+      "center": [
+        -4600.0,
+        -18000.0
+      ],
+      "sampled_z": -159.99,
+      "target_z": -160,
+      "max_abs_dev_over_pad": 0.005,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          -4600,
+          -18000
+        ],
+        "z": -160,
+        "radius": "1400 x 1200 (full)"
+      }
+    },
+    {
+      "name": "Bay Footbridge West channel (bay_footbridge_w)",
+      "center": [
+        -6800.0,
+        5200.0
+      ],
+      "sampled_z": -63.99,
+      "target_z": -64,
+      "max_abs_dev_over_pad": 0.007,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          -6800,
+          5200
+        ],
+        "z": -64,
+        "radius": 640
+      },
+      "adjustment": "640 u N-S gap between two mangrove mud spits (X -7050..-6550, +12 u)"
+    },
+    {
+      "name": "Bay Footbridge East channel (bay_footbridge_e)",
+      "center": [
+        5200.0,
+        6400.0
+      ],
+      "sampled_z": -63.99,
+      "target_z": -64,
+      "max_abs_dev_over_pad": 0.007,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          5200,
+          6400
+        ],
+        "z": -64,
+        "radius": 640
+      },
+      "adjustment": "640 u N-S gap in a wadeable coral sandbar (crest Z=-16) spanning the bay at X=5200"
+    },
+    {
+      "name": "West Seaplane Ramp",
+      "center": [
+        -10000.0,
+        -18300.0
+      ],
+      "sampled_z": -20.0,
+      "target_z": "+56 -> -96",
+      "max_abs_dev_over_pad": 0.031,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          -10000,
+          -18200
+        ],
+        "z": "+56 -> -96",
+        "radius": "1280 x 1600"
+      },
+      "shares_edge_with": [
+        "Seaplane Apron (Main)"
+      ],
+      "gradient": {
+        "axis": "y",
+        "start": [
+          -17600,
+          56.0
+        ],
+        "end": [
+          -19000,
+          -96.0
+        ]
+      },
+      "sampled_gradient_ends": [
+        64.01,
+        -95.24
+      ],
+      "adjustment": "ramp starts at the apron's south edge (Y=-17600) and ends at Y=-19000 (1400 u, 1:9.2) so it doesn't overlap the +64 apron"
+    },
+    {
+      "name": "East Seaplane Ramp",
+      "center": [
+        -7200.0,
+        -18300.0
+      ],
+      "sampled_z": -20.0,
+      "target_z": "+56 -> -96",
+      "max_abs_dev_over_pad": 0.031,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          -7200,
+          -18200
+        ],
+        "z": "+56 -> -96",
+        "radius": "1280 x 1600"
+      },
+      "shares_edge_with": [
+        "Seaplane Apron (Main)"
+      ],
+      "gradient": {
+        "axis": "y",
+        "start": [
+          -17600,
+          56.0
+        ],
+        "end": [
+          -19000,
+          -96.0
+        ]
+      },
+      "sampled_gradient_ends": [
+        64.01,
+        -95.24
+      ],
+      "adjustment": "same as west ramp (1:9.2)"
+    },
+    {
+      "name": "Truk Shrine Grand Stairs corridor",
+      "center": [
+        8350.0,
+        -2800.0
+      ],
+      "sampled_z": 359.98,
+      "target_z": "+240 -> +480",
+      "max_abs_dev_over_pad": 0.029,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          8000,
+          -2800
+        ],
+        "z": "+240 -> +480",
+        "radius": "stair corridor"
+      },
+      "gradient": {
+        "axis": "x",
+        "start": [
+          8000,
+          240.0
+        ],
+        "end": [
+          8700,
+          480.0
+        ]
+      },
+      "sampled_gradient_ends": [
+        240.01,
+        478.73
+      ],
+      "adjustment": "320 u wide graded corridor from the stair base (+8000,-2800,+240) to the shrine pad edge (+8700,+480), 19 deg; stairs themselves are brushes"
+    },
+    {
+      "name": "Tunnel 2: Aircraft Cavern Portal",
+      "center": [
+        -9200,
+        -14400
+      ],
+      "sampled_z": 72.01,
+      "target_z": 72,
+      "max_abs_dev_over_pad": 0.009,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          -9200,
+          -14400
+        ],
+        "z": 72,
+        "radius": 448
+      },
+      "shares_edge_with": [
+        "Seaplane Apron (Main)"
+      ],
+      "adjustment": "pad overlaps the apron (+64) by 48 u at Y<-14800; the apron wins there (8 u lip at the portal threshold)"
+    },
+    {
+      "name": "Tunnel 2: Diesel Vault Exit",
+      "center": [
+        -7000,
+        -13200
+      ],
+      "sampled_z": 160.01,
+      "target_z": 160,
+      "max_abs_dev_over_pad": 0.01,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          -7000,
+          -13200
+        ],
+        "z": 160,
+        "radius": 320
+      }
+    },
+    {
+      "name": "Seaplane Apron (Main)",
+      "center": [
+        -8700.0,
+        -16200.0
+      ],
+      "sampled_z": 64.01,
+      "target_z": 64,
+      "max_abs_dev_over_pad": 0.009,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          -8800,
+          -16200
+        ],
+        "z": 64,
+        "radius": "X -11600..-5800, Y -17600..-14800"
+      },
+      "shares_edge_with": [
+        "Seaplane HQ Building"
+      ]
+    },
+    {
+      "name": "Seaplane HQ Building",
+      "center": [
+        -11600,
+        -16200
+      ],
+      "sampled_z": 64.01,
+      "target_z": 64,
+      "max_abs_dev_over_pad": 0.009,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          -11600,
+          -16200
+        ],
+        "z": 64,
+        "radius": 512
+      }
+    },
+    {
+      "name": "Tunnel 1: Comms Tunnel South Portal",
+      "center": [
+        -3400,
+        900
+      ],
+      "sampled_z": 128.01,
+      "target_z": 128,
+      "max_abs_dev_over_pad": 0.01,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          -3400,
+          900
+        ],
+        "z": 128,
+        "radius": 288
+      }
+    },
+    {
+      "name": "Tunnel 1: Comms Tunnel North Portal",
+      "center": [
+        -6200,
+        2900
+      ],
+      "sampled_z": 128.01,
+      "target_z": 128,
+      "max_abs_dev_over_pad": 0.01,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          -6200,
+          2900
+        ],
+        "z": 128,
+        "radius": 288
+      }
+    },
+    {
+      "name": "4th Fleet Radio Mast (Event #6)",
+      "center": [
+        -2800,
+        14200
+      ],
+      "sampled_z": 448.01,
+      "target_z": 448,
+      "max_abs_dev_over_pad": 0.015,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          -2800,
+          14200
+        ],
+        "z": 448,
+        "radius": 256
+      }
+    },
+    {
+      "name": "AA Cliff Landslide Chokepoint (Event #3)",
+      "center": [
+        13800,
+        400
+      ],
+      "sampled_z": 960.02,
+      "target_z": 960,
+      "max_abs_dev_over_pad": 0.022,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          13800,
+          400
+        ],
+        "z": 960,
+        "radius": 288
+      }
+    },
+    {
+      "name": "4th Fleet Stone Gatehouse (causeway_gatehouse)",
+      "center": [
+        -1600,
+        10400
+      ],
+      "sampled_z": 128.01,
+      "target_z": 128,
+      "max_abs_dev_over_pad": 0.01,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          -1600,
+          10400
+        ],
+        "z": 128,
+        "radius": 640
+      },
+      "adjustment": "pad edge reaches Y=+9760, 40 u past the causeway's north end (Y=+9800, deck +80): the causeway deck needs a 48 u ramp up onto the gatehouse apron"
+    },
+    {
+      "name": "NE Shoreline Pillbox",
+      "center": [
+        15200,
+        17800
+      ],
+      "sampled_z": 96.01,
+      "target_z": 96,
+      "max_abs_dev_over_pad": 0.009,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          15200,
+          17800
+        ],
+        "z": 96,
+        "radius": "pillbox"
+      },
+      "adjustment": "192 u pad for the pillbox footprint on the NE shore"
+    },
+    {
+      "name": "Footbridge W south jetty head",
+      "center": [
+        -6800,
+        4630
+      ],
+      "sampled_z": 24.01,
+      "target_z": 24,
+      "max_abs_dev_over_pad": 0.008,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          -6800,
+          4630
+        ],
+        "z": 24,
+        "radius": 150
+      }
+    },
+    {
+      "name": "Footbridge W north jetty head",
+      "center": [
+        -6800,
+        5770
+      ],
+      "sampled_z": 24.01,
+      "target_z": 24,
+      "max_abs_dev_over_pad": 0.008,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          -6800,
+          5770
+        ],
+        "z": 24,
+        "radius": 150
+      }
+    },
+    {
+      "name": "Footbridge E south jetty head",
+      "center": [
+        5200,
+        5830
+      ],
+      "sampled_z": 24.01,
+      "target_z": 24,
+      "max_abs_dev_over_pad": 0.008,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          5200,
+          5830
+        ],
+        "z": 24,
+        "radius": 150
+      }
+    },
+    {
+      "name": "Footbridge E north jetty head",
+      "center": [
+        5200,
+        6970
+      ],
+      "sampled_z": 24.01,
+      "target_z": 24,
+      "max_abs_dev_over_pad": 0.008,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          5200,
+          6970
+        ],
+        "z": 24,
+        "radius": 150
+      }
+    }
+  ],
+  "tunnels": [
+    {
+      "name": "Tunnel 1: 100 m Comms Tunnel / Generator Hall (floor +128, req >= +448)",
+      "floor_z": 128.0,
+      "required_surface_z": 448.0,
+      "min_surface_z_over_interior": 496.0,
+      "min_overburden_u": 368.0,
+      "overburden_ok": true
+    },
+    {
+      "name": "Tunnel 2: Aircraft Cavern + Diesel Vault (floor +72..+160, req >= +480)",
+      "floor_z": 160.0,
+      "required_surface_z": 480.0,
+      "min_surface_z_over_interior": 537.6,
+      "min_overburden_u": 377.6,
+      "overburden_ok": true
+    },
+    {
+      "name": "Tunnel 3: Roro Underground HQ (floor +384, req >= +768)",
+      "floor_z": 384.0,
+      "required_surface_z": 768.0,
+      "min_surface_z_over_interior": 816.0,
+      "min_overburden_u": 432.0,
+      "overburden_ok": true
+    },
+    {
+      "name": "Tunnel 4: Hilltop Bunker chamber (floor +512, req >= +832)",
+      "floor_z": 512.0,
+      "required_surface_z": 832.0,
+      "min_surface_z_over_interior": 880.0,
+      "min_overburden_u": 368.0,
+      "overburden_ok": true
+    }
+  ],
+  "roads": {
+    "south_ring": {
+      "points": [
+        [
+          -12400,
+          -14900
+        ],
+        [
+          -11000,
+          -14500
+        ],
+        [
+          -9200,
+          -14050
+        ],
+        [
+          -8000,
+          -13850
+        ],
+        [
+          -7000,
+          -13200
+        ],
+        [
+          -6700,
+          -12100
+        ],
+        [
+          -6400,
+          -10400
+        ],
+        [
+          -6400,
+          -9600
+        ],
+        [
+          -5000,
+          -8600
+        ],
+        [
+          -3600,
+          -8250
+        ],
+        [
+          -2200,
+          -7600
+        ],
+        [
+          -800,
+          -6000
+        ],
+        [
+          1400,
+          -4800
+        ],
+        [
+          3600,
+          -4500
+        ],
+        [
+          4700,
+          -5100
+        ],
+        [
+          5200,
+          -5400
+        ]
+      ],
+      "max_grade": 0.13,
+      "length": 22782.7
+    },
+    "fuel_dock_spur": {
+      "points": [
+        [
+          -6400,
+          -9600
+        ],
+        [
+          -5300,
+          -10050
+        ],
+        [
+          -5050,
+          -10500
+        ]
+      ],
+      "max_grade": 0.13,
+      "length": 1703.3
+    },
+    "nenengua_climb": {
+      "points": [
+        [
+          3600,
+          -4500
+        ],
+        [
+          5000,
+          -3200
+        ],
+        [
+          6200,
+          -1600
+        ],
+        [
+          7200,
+          -2300
+        ],
+        [
+          7700,
+          -3200
+        ],
+        [
+          8600,
+          -3900
+        ],
+        [
+          9800,
+          -3950
+        ],
+        [
+          10800,
+          -3000
+        ],
+        [
+          11600,
+          -2200
+        ],
+        [
+          12900,
+          -1700
+        ],
+        [
+          14200,
+          -1400
+        ],
+        [
+          14500,
+          -2300
+        ],
+        [
+          15100,
+          -2500
+        ],
+        [
+          15500,
+          -2100
+        ],
+        [
+          15600,
+          -1200
+        ]
+      ],
+      "max_grade": 0.13,
+      "length": 16792.0
+    },
+    "battery_north_switchback": {
+      "points": [
+        [
+          15600,
+          -1200
+        ],
+        [
+          15200,
+          -300
+        ],
+        [
+          15600,
+          300
+        ],
+        [
+          14600,
+          700
+        ],
+        [
+          13800,
+          400
+        ],
+        [
+          12200,
+          550
+        ],
+        [
+          10600,
+          250
+        ],
+        [
+          9400,
+          450
+        ],
+        [
+          8000,
+          700
+        ],
+        [
+          6600,
+          650
+        ],
+        [
+          5200,
+          750
+        ]
+      ],
+      "max_grade": 0.13,
+      "length": 12315.5
+    },
+    "bay_south_shore": {
+      "points": [
+        [
+          5200,
+          750
+        ],
+        [
+          3600,
+          800
+        ],
+        [
+          2000,
+          850
+        ],
+        [
+          600,
+          800
+        ],
+        [
+          -1000,
+          800
+        ]
+      ],
+      "max_grade": 0.104,
+      "length": 6202.5
+    },
+    "causeway_south_approach": {
+      "points": [
+        [
+          -1000,
+          800
+        ],
+        [
+          -200,
+          1400
+        ],
+        [
+          -600,
+          2000
+        ],
+        [
+          -1600,
+          2150
+        ]
+      ],
+      "max_grade": 0.13,
+      "length": 2732.3
+    },
+    "comms_to_tunnel1": {
+      "points": [
+        [
+          -1000,
+          800
+        ],
+        [
+          -2600,
+          800
+        ],
+        [
+          -3400,
+          900
+        ]
+      ],
+      "max_grade": 0.13,
+      "length": 2406.2
+    },
+    "comms_to_town": {
+      "points": [
+        [
+          -1000,
+          800
+        ],
+        [
+          -700,
+          -1200
+        ],
+        [
+          -200,
+          -3300
+        ],
+        [
+          1400,
+          -4800
+        ]
+      ],
+      "max_grade": 0.061,
+      "length": 6374.2
+    },
+    "roro_coastal": {
+      "points": [
+        [
+          -6200,
+          2900
+        ],
+        [
+          -7200,
+          3050
+        ],
+        [
+          -8600,
+          2850
+        ],
+        [
+          -9800,
+          3600
+        ],
+        [
+          -10800,
+          4600
+        ],
+        [
+          -11800,
+          5800
+        ]
+      ],
+      "max_grade": 0.097,
+      "length": 6816.8
+    },
+    "roro_west_pass": {
+      "points": [
+        [
+          -11800,
+          5800
+        ],
+        [
+          -12600,
+          4600
+        ],
+        [
+          -13900,
+          4250
+        ],
+        [
+          -14800,
+          3500
+        ],
+        [
+          -15800,
+          4600
+        ],
+        [
+          -16800,
+          4200
+        ]
+      ],
+      "max_grade": 0.13,
+      "length": 6523.7
+    },
+    "west_coast": {
+      "points": [
+        [
+          -16800,
+          4200
+        ],
+        [
+          -17200,
+          2400
+        ],
+        [
+          -18100,
+          1000
+        ],
+        [
+          -18300,
+          -2000
+        ],
+        [
+          -18400,
+          -6000
+        ],
+        [
+          -17700,
+          -10000
+        ],
+        [
+          -15900,
+          -13200
+        ],
+        [
+          -14000,
+          -14900
+        ],
+        [
+          -12400,
+          -14900
+        ]
+      ],
+      "max_grade": 0.13,
+      "length": 22398.0
+    },
+    "roro_north": {
+      "points": [
+        [
+          -11800,
+          5800
+        ],
+        [
+          -10300,
+          6600
+        ],
+        [
+          -9700,
+          8200
+        ],
+        [
+          -9100,
+          9900
+        ],
+        [
+          -7600,
+          10650
+        ],
+        [
+          -6200,
+          11000
+        ],
+        [
+          -6300,
+          12600
+        ],
+        [
+          -5500,
+          14000
+        ],
+        [
+          -4100,
+          14200
+        ],
+        [
+          -3500,
+          13500
+        ],
+        [
+          -2000,
+          13200
+        ]
+      ],
+      "max_grade": 0.13,
+      "length": 15413.2
+    },
+    "hq_gatehouse": {
+      "points": [
+        [
+          -2000,
+          13200
+        ],
+        [
+          -1700,
+          11800
+        ],
+        [
+          -1600,
+          10400
+        ]
+      ],
+      "max_grade": 0.13,
+      "length": 2835.3
+    },
+    "citadel_road": {
+      "points": [
+        [
+          -2000,
+          13200
+        ],
+        [
+          -1000,
+          14200
+        ],
+        [
+          -1400,
+          15600
+        ],
+        [
+          -2400,
+          16600
+        ],
+        [
+          -3300,
+          17300
+        ],
+        [
+          -4400,
+          17400
+        ]
+      ],
+      "max_grade": 0.13,
+      "length": 6529.2
+    },
+    "north_shore_east": {
+      "points": [
+        [
+          -2000,
+          13200
+        ],
+        [
+          0,
+          12900
+        ],
+        [
+          2500,
+          12300
+        ],
+        [
+          5000,
+          12100
+        ],
+        [
+          6600,
+          13400
+        ],
+        [
+          7400,
+          14500
+        ],
+        [
+          8600,
+          14800
+        ],
+        [
+          9800,
+          15200
+        ]
+      ],
+      "max_grade": 0.13,
+      "length": 13024.9
+    },
+    "hospital_depot": {
+      "points": [
+        [
+          11000,
+          15600
+        ],
+        [
+          12000,
+          16300
+        ],
+        [
+          13200,
+          16800
+        ],
+        [
+          14400,
+          17400
+        ],
+        [
+          15200,
+          17800
+        ]
+      ],
+      "max_grade": 0.18,
+      "length": 4756.7
+    }
+  },
+  "peaks": [
+    {
+      "name": "Mt. Tonomwan",
+      "contract_xy": [
+        -12800,
+        -4400
+      ],
+      "max_z_within_1600u": 2800.0,
+      "at": [
+        -12736.0,
+        -4416.0
+      ]
+    },
+    {
+      "name": "Mt. Tonofefan",
+      "contract_xy": [
+        -12200,
+        9200
+      ],
+      "max_z_within_1600u": 2400.0,
+      "at": [
+        -12288.0,
+        9216.0
+      ]
+    }
+  ],
+  "checks": {
+    "land_cells_outside_island_box": 0,
+    "perimeter_edge_z_range": [
+      -317.3,
+      -286.1
+    ],
+    "global_z_range": [
+      -318.3,
+      2800.0
+    ],
+    "pads_all_flat_within_2u": true,
+    "tile_seam_mismatched_samples": 0,
+    "max_slope_deg": 65.0
+  },
+  "probes": [
+    {
+      "name": "Oil tank inferno objective",
+      "xy": [
+        -6000,
+        -9600
+      ],
+      "target": 192,
+      "sampled_z": 192.01
+    },
+    {
+      "name": "Fire-Control (AA battery)",
+      "xy": [
+        15900,
+        -1000
+      ],
+      "target": 1280,
+      "sampled_z": 1280.03
+    },
+    {
+      "name": "Tunnel 1 Generator Hall surface (overburden >= 448)",
+      "xy": [
+        -4800,
+        1900
+      ],
+      "target": ">=448",
+      "sampled_z": 496.02
+    },
+    {
+      "name": "Tunnel 3 Roro Underground HQ surface (overburden >= 768)",
+      "xy": [
+        -13400,
+        5600
+      ],
+      "target": ">=768",
+      "sampled_z": 866.87
+    },
+    {
+      "name": "Tunnel 4 bunker chamber surface (overburden >= 832)",
+      "xy": [
+        -3600,
+        15000
+      ],
+      "target": ">=832",
+      "sampled_z": 880.02
+    },
+    {
+      "name": "Tunnel 2 south ridge at Y=-12800",
+      "xy": [
+        -9200,
+        -12800
+      ],
+      "target": ">=480",
+      "sampled_z": 610.06
+    },
+    {
+      "name": "Tunnel 5 road start",
+      "xy": [
+        11600,
+        -2200
+      ],
+      "target": 700,
+      "sampled_z": 698.99
+    },
+    {
+      "name": "Tunnel 5 road end",
+      "xy": [
+        14200,
+        -1400
+      ],
+      "target": 1050,
+      "sampled_z": 1050.14
+    },
+    {
+      "name": "Shrine stair base",
+      "xy": [
+        8000,
+        -2800
+      ],
+      "target": 240,
+      "sampled_z": 240.01
+    },
+    {
+      "name": "Anti-Boat Boom Channel (relocated, bay mouth)",
+      "xy": [
+        14000,
+        3450
+      ],
+      "target": -224,
+      "sampled_z": -224.0
+    },
+    {
+      "name": "Anti-Boat Boom Channel (contract coordinate)",
+      "xy": [
+        7800,
+        -2800
+      ],
+      "target": -224,
+      "sampled_z": 251.99
+    },
+    {
+      "name": "Kuchua causeway centre span (bay floor)",
+      "xy": [
+        -1600,
+        5800
+      ],
+      "target": -192,
+      "sampled_z": -192.0
+    },
+    {
+      "name": "Kuchua causeway south head (graded approach, pinned)",
+      "xy": [
+        -1600,
+        2150
+      ],
+      "target": 80,
+      "sampled_z": 80.06
+    },
+    {
+      "name": "Kuchua causeway north head",
+      "xy": [
+        -1600,
+        9800
+      ],
+      "target": 80,
+      "sampled_z": 128.01
+    },
+    {
+      "name": "Mwanon Bay basin sample W",
+      "xy": [
+        -4000,
+        6000
+      ],
+      "target": "-256..-128",
+      "sampled_z": -184.95
+    },
+    {
+      "name": "Mwanon Bay basin sample E",
+      "xy": [
+        9000,
+        6000
+      ],
+      "target": "-256..-128",
+      "sampled_z": -199.38
+    },
+    {
+      "name": "Mangrove lagoon sample",
+      "xy": [
+        -8000,
+        7000
+      ],
+      "target": -40,
+      "sampled_z": -39.66
+    },
+    {
+      "name": "E sandbar crest sample",
+      "xy": [
+        5200,
+        4000
+      ],
+      "target": -16,
+      "sampled_z": -15.99
+    }
+  ],
+  "boom_channel": {
+    "path": [
+      [
+        10500,
+        3450
+      ],
+      [
+        13000,
+        3450
+      ],
+      [
+        17000,
+        3450
+      ],
+      [
+        21500,
+        3500
+      ]
+    ],
+    "half_width": 750,
+    "floor": -224,
+    "note": "Contract centre (+7800,-2800) is 200 u from the shrine stair base (+8000,-2800,+240) and inside the civil-hospital/shrine hillside, so a -224 seabed cannot exist there. Implemented as the deep entry channel of Mwanon Bay's east mouth (Y +2700..+4200, X +10500 -> open East Sea), the only deep-water entry into the bay; the rest of the east side is Kuchua land."
+  }
+}

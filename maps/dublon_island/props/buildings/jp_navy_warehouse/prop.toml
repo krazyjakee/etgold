@@ -1,0 +1,43 @@
+# Dublon Island enterable building. Built by ../build_buildings.py (Blender, bkit.py) into
+# src/models/dublon/buildings/jp_navy_warehouse.glb (+ _lod1.glb). Front faces -Y unless noted.
+
+[prop]
+map = "dublon_island"
+name = "jp_navy_warehouse"
+category = "building"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [768.0, 320.0, 208.0]
+forward_axis = "+X"
+description = "Kinchubu naval supply warehouse / seaplane hangar: corrugated walls and gable roof with clerestory ridge monitor, 160 x 144 drive-through openings at both ends with sliding doors parked open, timber posts clear of the drive lane, crate stacks."
+
+[[material]]
+slot = "ametal_m04a"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "concrete_c05"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"
+
+[[material]]
+slot = "mroof_m01a"
+source = "vfs"
+vfs_path = "textures/miltary_wall/mroof_m01a"
+
+[[material]]
+slot = "tobruk_shutterbrown"
+source = "vfs"
+vfs_path = "textures/tobruk_windows_sd/tobruk_shutterbrown"
+
+[[material]]
+slot = "wood_c01"
+source = "vfs"
+vfs_path = "textures/town_wood/wood_c01"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"
