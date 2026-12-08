@@ -508,3 +508,29 @@ def peg_rail(acc: Acc, pegs: Acc, *, width: float, z: float, back_y: float, n: i
         pegs.sphere((x, back_y - 1.2 - peg_len, z + 0.65), 0.7, seg=6, rings=4)
         tips.append((x, back_y - 1.2 - peg_len * 0.5, z))
     return tips
+
+
+def col_hull(label: str, points, *, surface: str = "", clip: bool = False) -> None:
+    prop_lib.add_col_hull(label, points, surface=surface, clip=clip)
+
+
+def col_from_height(label: str, height: Callable[[float, float], float], x0: float, x1: float, y0: float, y1: float, *,
+                    nx: int = 4, ny: int = 3, surface: str = "", inset: float = 0.5) -> None:
+    """Convex hull under a heightfield region (top samples + their floor footprint), shrunk by `inset` in Z."""
+    pts = []
+    for i in range(nx):
+        for j in range(ny):
+            x = x0 + (x1 - x0) * i / (nx - 1)
+            y = y0 + (y1 - y0) * j / (ny - 1)
+            pts.append((x, y, max(1.0, height(x, y) - inset)))
+    pts += [(x0, y0, 0.0), (x1, y0, 0.0), (x0, y1, 0.0), (x1, y1, 0.0)]
+    prop_lib.add_col_hull(label, pts, surface=surface)
+
+
+def arg(name: str, default: float) -> float:
+    """Numeric build parameter from `blender ... -- --name value`."""
+    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    flag = f"--{name}"
+    if flag in argv:
+        return float(argv[argv.index(flag) + 1])
+    return default
