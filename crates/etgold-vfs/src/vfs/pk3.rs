@@ -13,6 +13,7 @@ use crate::checksum::{com_block_checksum, compute_pak_checksums_from_bytes};
 use crate::error::VfsError;
 use crate::path::normalize_vfs_path;
 use crate::pure::PakInfo;
+use crate::zip_guard::open_guarded_zip;
 
 use super::LayerTier;
 
@@ -374,10 +375,7 @@ impl ArchivePool {
         // Open and parse the central directory outside the pool lock so concurrent reads on other
         // archives never block on disk I/O.
         let reader = PositionalFileReader::open(&pk3.info.path)?;
-        let opened = ZipArchive::new(reader).map_err(|source| VfsError::Zip {
-            path: pk3.info.path.clone(),
-            source,
-        })?;
+        let opened = open_guarded_zip(reader, &pk3.info.path)?;
         // Store a clean zero-buffer clone in the pool while returning an independent clone to
         // this caller.
         let pooled = opened.clone();
@@ -443,6 +441,11 @@ fn intern_path(existing_paths: &HashSet<Arc<str>>, normalized: String) -> Arc<st
     Arc::from(normalized)
 }
 
+/// Maximum number of ZIP central-directory entries accepted in a single `.pk3` archive.
+/// Bounds in-memory index, CRC table, and central-directory scan allocations against
+/// million-entry archive OOM bombs.
+pub const MAX_PK3_ENTRIES: usize = 65_536;
+
 pub(super) fn index_pk3(
     path: &Path,
     game_dir: &str,
@@ -453,17 +456,23 @@ pub(super) fn index_pk3(
     existing_paths: &HashSet<Arc<str>>,
 ) -> Result<(Pk3Layer, Option<Pk3ZipArchive>), VfsError> {
     let reader = PositionalFileReader::open(path)?;
-    let archive = ZipArchive::new(reader).map_err(|source| VfsError::Zip {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let archive = open_guarded_zip(reader, path)?;
+    if archive.len() > MAX_PK3_ENTRIES {
+        return Err(VfsError::CorruptArchive {
+            path: path.to_path_buf(),
+            reason: format!(
+                "archive has {} entries (limit {MAX_PK3_ENTRIES})",
+                archive.len()
+            ),
+        });
+    }
 
     let has_duplicate_names = archive.has_duplicate_names();
     let mut crc_bytes = if has_duplicate_names {
         let mut cd_reader = archive.clone().into_inner();
         collect_central_dir_crc_bytes(&mut cd_reader, archive.central_directory_start())?
     } else {
-        Vec::with_capacity(archive.len() * 4)
+        Vec::with_capacity(archive.len().saturating_mul(4))
     };
     let mut entries = HashMap::with_capacity(archive.len());
     let mut entry_count = 0usize;
@@ -487,6 +496,15 @@ pub(super) fn index_pk3(
             crc_bytes.extend_from_slice(&entry.crc32().to_le_bytes());
         }
         entry_count += 1;
+
+        if entry.is_symlink() {
+            tracing::warn!(
+                archive = %path.display(),
+                index = i,
+                "skipping symlink entry in PK3 archive"
+            );
+            continue;
+        }
 
         let raw_name = match entry.name() {
             Ok(name) => name,
@@ -617,9 +635,21 @@ fn read_bounded<R: Read>(
     }
     let capacity = usize::try_from(declared.min(PK3_ENTRY_INITIAL_CAPACITY)).unwrap_or(0);
     let mut buf = Vec::with_capacity(capacity);
-    reader.take(limit.saturating_add(1)).read_to_end(&mut buf)?;
-    if buf.len() as u64 > limit {
-        return Err(too_large(buf.len() as u64));
+    let mut limited = reader.take(limit.saturating_add(1));
+    let mut chunk = [0u8; 32 * 1024];
+    loop {
+        match limited.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let next_len = (buf.len() as u64).saturating_add(n as u64);
+                if next_len > limit {
+                    return Err(too_large(next_len));
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err.into()),
+        }
     }
     Ok(buf)
 }
@@ -651,6 +681,8 @@ fn collect_central_dir_crc_bytes<R: Read + Seek>(
     let mut fixed = [0u8; 42];
     let mut scratch = Vec::new();
 
+    let mut seen_entries = 0usize;
+
     loop {
         match reader.read_exact(&mut sig) {
             Ok(()) => {}
@@ -659,6 +691,13 @@ fn collect_central_dir_crc_bytes<R: Read + Seek>(
         }
         if sig != ZIP_CDFH_SIGNATURE {
             break;
+        }
+        seen_entries += 1;
+        if seen_entries > MAX_PK3_ENTRIES {
+            return Err(VfsError::CorruptArchive {
+                path: std::path::PathBuf::from("<central-directory>"),
+                reason: format!("central directory exceeds {MAX_PK3_ENTRIES} entries"),
+            });
         }
         reader.read_exact(&mut fixed)?;
 
@@ -731,13 +770,22 @@ pub fn pk3_file_checksum(path: &Path) -> Result<i32, VfsError> {
         source,
     };
     let reader = PositionalFileReader::open(path)?;
-    let archive = ZipArchive::new(reader).map_err(zip_err)?;
+    let archive = open_guarded_zip(reader, path)?;
+    if archive.len() > MAX_PK3_ENTRIES {
+        return Err(VfsError::CorruptArchive {
+            path: path.to_path_buf(),
+            reason: format!(
+                "archive has {} entries (limit {MAX_PK3_ENTRIES})",
+                archive.len()
+            ),
+        });
+    }
     let crc_bytes = if archive.has_duplicate_names() {
         let cd_start = archive.central_directory_start();
         let mut reader = archive.into_inner();
         collect_central_dir_crc_bytes(&mut reader, cd_start)?
     } else {
-        let mut crc_bytes = Vec::with_capacity(archive.len() * 4);
+        let mut crc_bytes = Vec::with_capacity(archive.len().saturating_mul(4));
         for i in 0..archive.len() {
             let entry = archive.by_index_data(i).map_err(zip_err)?;
             if counts_toward_checksum(entry.is_dir(), entry.size()) {
@@ -747,6 +795,46 @@ pub fn pk3_file_checksum(path: &Path) -> Result<i32, VfsError> {
         crc_bytes
     };
     Ok(com_block_checksum(&crc_bytes) as i32)
+}
+
+/// Reads `entry` from the one `.pk3` archive at `pk3_path`, bypassing VFS layering.
+///
+/// Use this where provenance matters: native module extraction must take bytes from a named
+/// trusted archive, never from whichever mounted pak wins search precedence (a community map pak
+/// sorting above `mp_bin.pk3` could otherwise supply its own `qagame` library). Matching uses the
+/// same normalized, case-insensitive paths as layered reads (the last duplicate wins, as in
+/// [`index_pk3`]) and the same [`MAX_PK3_ENTRY_BYTES`] bound. Returns `Ok(None)` when the archive
+/// has no such file entry.
+pub fn read_pk3_archive_entry(pk3_path: &Path, entry: &str) -> Result<Option<Vec<u8>>, VfsError> {
+    let zip_err = |source| VfsError::Zip {
+        path: pk3_path.to_path_buf(),
+        source,
+    };
+    let wanted = normalize_vfs_path(entry)?;
+    let reader = PositionalFileReader::open(pk3_path)?;
+    let mut archive = open_guarded_zip(reader, pk3_path)?;
+    let mut found = None;
+    for i in 0..archive.len() {
+        let data = archive.by_index_data(i).map_err(zip_err)?;
+        if data.is_dir() {
+            continue;
+        }
+        let Ok(raw_name) = data.name() else {
+            continue;
+        };
+        if normalize_vfs_path(&raw_name).is_ok_and(|name| name == wanted) {
+            found = Some(i);
+        }
+    }
+    let Some(index) = found else {
+        return Ok(None);
+    };
+    let mut file = archive.by_index(index).map_err(zip_err)?;
+    let declared = file.size();
+    read_bounded(&mut file, declared, MAX_PK3_ENTRY_BYTES, || {
+        format!("{}#{wanted}", pk3_path.display())
+    })
+    .map(Some)
 }
 
 #[cfg(test)]

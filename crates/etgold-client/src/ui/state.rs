@@ -123,9 +123,18 @@ impl Default for CvarStore {
             CvarFlags::ARCHIVE | CvarFlags::PROTECTED,
         );
 
-        // Filesystem paths & startup intro cinematic
-        let _ = reg.register("fs_basepath", "", CvarFlags::ARCHIVE | CvarFlags::PROTECTED);
-        let _ = reg.register("fs_homepath", "", CvarFlags::ARCHIVE | CvarFlags::PROTECTED);
+        // Filesystem paths & startup intro cinematic (`INIT` so console/configs cannot redirect
+        // filesystem writes or desktop openers at runtime).
+        let _ = reg.register(
+            "fs_basepath",
+            "",
+            CvarFlags::ARCHIVE | CvarFlags::INIT | CvarFlags::PROTECTED,
+        );
+        let _ = reg.register(
+            "fs_homepath",
+            "",
+            CvarFlags::ARCHIVE | CvarFlags::INIT | CvarFlags::PROTECTED,
+        );
         // `SYSTEMINFO`: a server's `fs_game` switches the game folder (`CL_SystemInfoChanged`).
         let _ = reg.register("fs_game", "etmain", CvarFlags::INIT | CvarFlags::SYSTEMINFO);
         let _ = reg.register(

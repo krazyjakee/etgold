@@ -505,10 +505,11 @@ impl LightGrid {
         let max_z = safe_size.z * (world_maxs.z / safe_size.z).floor();
 
         let count = |min_v: f32, max_v: f32, step: f32| -> usize {
-            if max_v < min_v {
+            let span = (max_v - min_v) / step;
+            if !span.is_finite() || max_v < min_v {
                 0
             } else {
-                ((max_v - min_v) / step).round().max(0.0) as usize + 1
+                (span.round().max(0.0) as usize).saturating_add(1)
             }
         };
 

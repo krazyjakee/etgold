@@ -15,6 +15,11 @@ const MAX_GRID_DIM: usize = 128;
 /// Minimum spatial broadphase cell width in Quake units.
 const MIN_GRID_CELL_SIZE: f32 = 256.0;
 
+/// Maximum grid cells an individual brush or prefab may be replicated into before it is placed in
+/// the corresponding unbounded fallback list (prevents 4–8 GiB OOM amplification when many
+/// world-spanning brushes cover all `128 * 128` cells).
+const MAX_CELLS_PER_ITEM: usize = 64;
+
 /// Flat Compressed Sparse Row (CSR) cell index storing contiguous slices per 2D grid cell with
 /// zero per-cell heap allocations.
 #[derive(Debug, Clone, Default)]
@@ -103,6 +108,7 @@ pub(super) struct SpatialGrid2D {
     pub(super) cols: usize,
     pub(super) rows: usize,
     brush_cells: CsrCells<u32>,
+    pub(super) unbounded_brushes: Vec<u32>,
     tile_cells: CsrCells<u16>,
     prefab_cells: CsrCells<u32>,
     pub(super) unbounded_prefabs: Vec<u32>,
@@ -209,23 +215,31 @@ impl SpatialGrid2D {
             cols,
             rows,
             brush_cells: CsrCells::default(),
+            unbounded_brushes: Vec::new(),
             tile_cells: CsrCells::default(),
             prefab_cells: CsrCells::default(),
             unbounded_prefabs: Vec::new(),
             has_rotated_prefabs: false,
         };
 
-        let brush_ranges: Vec<(u32, Option<(usize, usize, usize, usize)>)> = brushes
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, brush)| {
-                let idx_u32 = u32::try_from(idx).ok()?;
-                Some((
-                    idx_u32,
-                    grid.cell_range(brush.mins.x, brush.mins.y, brush.maxs.x, brush.maxs.y),
-                ))
-            })
-            .collect();
+        let mut brush_ranges = Vec::with_capacity(brushes.len());
+        for (idx, brush) in brushes.iter().enumerate() {
+            let Ok(idx_u32) = u32::try_from(idx) else {
+                break;
+            };
+            if let Some((c0, c1, r0, r1)) =
+                grid.cell_range(brush.mins.x, brush.mins.y, brush.maxs.x, brush.maxs.y)
+            {
+                let covered = (c1 - c0 + 1).saturating_mul(r1 - r0 + 1);
+                if covered > MAX_CELLS_PER_ITEM {
+                    grid.unbounded_brushes.push(idx_u32);
+                } else {
+                    brush_ranges.push((idx_u32, Some((c0, c1, r0, r1))));
+                }
+            } else {
+                grid.unbounded_brushes.push(idx_u32);
+            }
+        }
         grid.brush_cells = CsrCells::from_counts_and_ranges(cell_count, cols, brush_ranges);
 
         let tile_ranges: Vec<(u16, Option<(usize, usize, usize, usize)>)> = tiles
@@ -261,13 +275,18 @@ impl SpatialGrid2D {
                 self.unbounded_prefabs.push(idx_u32);
                 continue;
             }
-            if let Some(range) = self.cell_range(
+            if let Some((c0, c1, r0, r1)) = self.cell_range(
                 prefab.world_mins.x,
                 prefab.world_mins.y,
                 prefab.world_maxs.x,
                 prefab.world_maxs.y,
             ) {
-                prefab_ranges.push((idx_u32, Some(range)));
+                let covered = (c1 - c0 + 1).saturating_mul(r1 - r0 + 1);
+                if covered > MAX_CELLS_PER_ITEM {
+                    self.unbounded_prefabs.push(idx_u32);
+                } else {
+                    prefab_ranges.push((idx_u32, Some((c0, c1, r0, r1))));
+                }
             } else {
                 self.unbounded_prefabs.push(idx_u32);
             }

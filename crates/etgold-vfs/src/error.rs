@@ -102,6 +102,17 @@ pub enum VfsError {
         limit: u64,
     },
 
+    /// A ZIP archive declares more central-directory entries than allowed (metadata OOM guard).
+    #[error("archive '{path}' declares {count} entries (limit {limit})")]
+    TooManyZipEntries {
+        /// Archive path.
+        path: PathBuf,
+        /// Declared entry count.
+        count: u64,
+        /// Maximum allowed entry count.
+        limit: u64,
+    },
+
     /// A download's size differs from the size announced by the server or `Content-Length`.
     #[error("download size mismatch: got {received} bytes, expected {expected}")]
     IncompleteDownload {

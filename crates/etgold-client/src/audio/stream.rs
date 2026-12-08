@@ -69,7 +69,7 @@ pub fn parse_wav_header(bytes: &[u8]) -> Option<WavInfo> {
             fmt = Some((channels, sample_rate, bits));
         } else if id == b"data" {
             let (channels, sample_rate, bits) = fmt?;
-            if sample_rate == 0 {
+            if !(4_000..=192_000).contains(&sample_rate) {
                 return None;
             }
             return Some(WavInfo {
@@ -80,7 +80,11 @@ pub fn parse_wav_header(bytes: &[u8]) -> Option<WavInfo> {
                 data_len: len.min(bytes.len().saturating_sub(body)),
             });
         }
-        pos = body + len + (len & 1);
+        let next = body.checked_add(len)?.checked_add(len & 1)?;
+        if next <= pos {
+            break;
+        }
+        pos = next;
     }
     None
 }

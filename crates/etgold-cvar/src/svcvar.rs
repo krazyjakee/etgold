@@ -312,7 +312,10 @@ impl SvCvarEnforcer {
     /// `CG_ProcessCvars`: forces every restricted cvar into range (`Cvar_SetSafe`). Returns the
     /// writes made.
     pub fn apply(&self, cvars: &mut CvarRegistry) -> Vec<(String, String)> {
-        let blocked = CvarFlags::PROTECTED | CvarFlags::ROM | CvarFlags::INIT;
+        // `USER_CREATED` cvars have no engine meaning (nothing to enforce) but are the player's
+        // `vstr` aliases, so a forced value would be a server-chosen console command.
+        let blocked =
+            CvarFlags::PROTECTED | CvarFlags::ROM | CvarFlags::INIT | CvarFlags::USER_CREATED;
         let writes = self.violations(cvars);
         let mut applied = Vec::with_capacity(writes.len());
         for (name, value) in writes {

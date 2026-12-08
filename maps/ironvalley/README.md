@@ -83,6 +83,14 @@ deterministically by `etgold_modkit::showcase`.
   military / rural dressing (`tarp_cargo_stack`, `supply_crate`, `fuel_drum`, `field_generator`,
   `road_signpost`, `timber_log_pile`, `wooden_fence`, `haystack`, `stone_wall_ruined`). Buildings
   and boxcars are HLOD-clustered per site and marked `gameplay_occluder`.
+- **Interior dressing:** every enterable building is furnished from its own `col_*` hulls
+  (`showcase/compounds/interiors.rs`) and then dressed by story (family home, billet, company HQ,
+  aid post, sniper's nest): pictures, maps, signs and clocks on the walls, lamps and chain hoists
+  from the ceilings, meals and field kit on the tables, rugs and debris on the floor, and
+  wall-hugging story props. Everything is non-solid or stands against a wall, so doorways, window
+  bays, stairs and walking lines stay clear. Plan and prop list:
+  [`props/INTERIOR_DRESSING.md`](./props/INTERIOR_DRESSING.md); authored decor `.glb`s are
+  optional and load when present (`showcase/compounds/decor.rs`).
 - **Set dressing (stock models):** `sandbag1_45.md3` walls, `dragon_teeth_wils.md3` lines,
   `supplystands/stand_ammo` / `stand_health` at every cabinet, `portable_radar_sd` field stations
   at both HQs, `barbwire.mdc` and `pak75_sd/pak75.md3` at bunkers, `debris/rubble*` / `brick6`,

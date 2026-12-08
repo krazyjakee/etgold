@@ -1067,6 +1067,49 @@ fn write_stored_pk3_file(path: &Path, entry_name: &str, data: &[u8]) {
 }
 
 #[test]
+fn qagame_extraction_ignores_community_and_dlcache_paks() {
+    let root = std::env::temp_dir().join(format!(
+        "etgold-server-qagame-trust-test-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let basepath = root.join("base");
+    let homepath = root.join("home");
+    let candidate = qagame_library_candidates()[0];
+
+    // Community paks that would win VFS precedence over `mp_bin.pk3` must never supply native
+    // code: a map pak sorting after `mp_bin`, a `dlcache` download, and a lookalike name.
+    write_stored_pk3_file(&basepath.join("etmain/zzz_map.pk3"), candidate, b"EVIL_MAP");
+    write_stored_pk3_file(
+        &homepath.join("etmain/dlcache/zz.pk3"),
+        candidate,
+        b"EVIL_DL",
+    );
+    write_stored_pk3_file(
+        &basepath.join("etmain/legacy_v9.pk3"),
+        candidate,
+        b"EVIL_NAME",
+    );
+
+    let mut cfg = test_server_config();
+    cfg.fs_basepath = basepath.clone();
+    cfg.fs_homepath = homepath.clone();
+    assert!(
+        discover_qagame_library(&cfg, true).is_none(),
+        "untrusted paks alone must not yield a qagame library"
+    );
+    assert!(!homepath.join("etmain").join(candidate).exists());
+
+    let payload = b"OFFICIAL_QAGAME_BYTES";
+    write_stored_pk3_file(&basepath.join("etmain/mp_bin.pk3"), candidate, payload);
+    let (extracted, _) = discover_qagame_library(&cfg, true).expect("extract from mp_bin.pk3");
+    assert_eq!(extracted, homepath.join("etmain").join(candidate));
+    assert_eq!(fs::read(&extracted).unwrap(), payload);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn trap_get_value_wav_sound_length_and_pk3_qagame_extraction() {
     let root = std::env::temp_dir().join(format!("etgold-server-p68-test-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);

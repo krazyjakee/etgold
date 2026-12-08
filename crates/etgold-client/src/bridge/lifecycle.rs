@@ -213,7 +213,10 @@ fn decode_levelshot(bytes: &[u8], format: image::ImageFormat) -> Option<image::D
     limits.max_alloc = Some(LEVELSHOT_MAX_ALLOC);
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
     reader.limits(limits);
-    reader.decode().ok()
+    reader
+        .decode()
+        .ok()
+        .filter(|img| img.width() > 0 && img.height() > 0)
 }
 
 fn load_levelshot(vfs: &Vfs, map: &str) -> Option<LevelshotImage> {

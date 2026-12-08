@@ -53,6 +53,78 @@ pub(super) fn shown(path: &Path, base: &Path) -> String {
         .replace('\\', "/")
 }
 
+/// Encoder flags allowed in `cl_aviPipeFormat`. Every flag takes a single safe scalar value;
+/// input/output, filter, protocol, and arbitrary path flags (`-i`, `-f`, `-vf`, `-af`,
+/// `-filter_complex`, `-protocol_whitelist`, positional paths/URLs) are rejected.
+const ALLOWED_FFMPEG_PIPE_FLAGS: &[&str] = &[
+    "-preset",
+    "-tune",
+    "-crf",
+    "-qp",
+    "-vcodec",
+    "-c:v",
+    "-codec:v",
+    "-acodec",
+    "-c:a",
+    "-codec:a",
+    "-b:v",
+    "-b:a",
+    "-maxrate",
+    "-bufsize",
+    "-pix_fmt",
+    "-profile:v",
+    "-level",
+    "-bf",
+    "-g",
+    "-keyint_min",
+    "-flags",
+    "-movflags",
+    "-strict",
+    "-threads",
+    "-color_primaries",
+    "-color_trc",
+    "-colorspace",
+    "-color_range",
+    "-x264-params",
+    "-x265-params",
+    "-rc",
+    "-cq",
+];
+
+fn is_safe_ffmpeg_value(flag: &str, val: &str) -> bool {
+    if val.is_empty() || val.len() > 128 {
+        return false;
+    }
+    if val.starts_with('-') {
+        // `-strict -2` / `-strict -1` is used by stock ET:Legacy `DEFAULT_PIPE_FORMAT`.
+        return flag == "-strict" && matches!(val, "-2" | "-1");
+    }
+    if val.contains("://") || val.contains(['/', '\\', '\0']) {
+        return false;
+    }
+    val.bytes().all(|b| {
+        b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'+' | b'=' | b',' | b'-')
+    })
+}
+
+fn sanitize_ffmpeg_pipe_format(format: &str) -> Option<Vec<String>> {
+    let tokens: Vec<&str> = format.split_whitespace().collect();
+    if tokens.is_empty() || !tokens.len().is_multiple_of(2) || tokens.len() > 64 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(tokens.len());
+    for pair in tokens.as_chunks::<2>().0 {
+        let flag = pair[0];
+        let val = pair[1];
+        if !ALLOWED_FFMPEG_PIPE_FLAGS.contains(&flag) || !is_safe_ffmpeg_value(flag, val) {
+            return None;
+        }
+        out.push(flag.to_owned());
+        out.push(val.to_owned());
+    }
+    Some(out)
+}
+
 /// The `ffmpeg` command line for raw RGBA frames on stdin (`CL_OpenAVIForWriting` pipe).
 #[must_use]
 pub fn ffmpeg_pipe_args(
@@ -80,7 +152,19 @@ pub fn ffmpeg_pipe_args(
     .iter()
     .map(ToString::to_string)
     .collect();
-    args.extend(format.split_whitespace().map(str::to_owned));
+    if let Some(safe_opts) = sanitize_ffmpeg_pipe_format(format) {
+        args.extend(safe_opts);
+    } else {
+        warn!(
+            format,
+            "cl_aviPipeFormat contains disallowed ffmpeg arguments; falling back to default"
+        );
+        args.extend(
+            super::DEFAULT_PIPE_FORMAT
+                .split_whitespace()
+                .map(str::to_owned),
+        );
+    }
     args.push(out.to_string_lossy().into_owned());
     args
 }

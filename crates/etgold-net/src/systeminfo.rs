@@ -3,10 +3,13 @@
 //! `etVersion` (`cl_cvars.c`), `etlegacy/etlegacy@9a1318e`, and `etgold` (ETGold capability
 //! handshake).
 //!
-//! The server's systeminfo may only set cvars flagged `SYSTEMINFO`, `SERVER_CREATED` or
-//! `USER_CREATED` (plus the engine allowlist `g_synchronousClients`, `pmove_fixed`,
-//! `pmove_msec`); unknown keys become `SERVER_CREATED | ROM` cvars and `PROTECTED` cvars are
-//! never touched. `sv_cheats 0` locks every `CHEAT` cvar back to its default.
+//! The server's systeminfo may only set cvars flagged `SYSTEMINFO` or `SERVER_CREATED` (plus
+//! the engine allowlist `g_synchronousClients`, `pmove_fixed`, `pmove_msec`); unknown keys
+//! become `SERVER_CREATED | ROM` cvars and `PROTECTED` cvars are never touched. Unlike
+//! ET:Legacy, player-created (`USER_CREATED`) cvars are off limits too: they are the player's
+//! `vstr` aliases (`bind x "vstr nextrot"`), so a server rewriting them could run arbitrary
+//! console commands with local trust the next time the key is pressed.
+//! `sv_cheats 0` locks every `CHEAT` cvar back to its default.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -545,15 +548,54 @@ fn info_i32(info: &InfoString, key: &str) -> i32 {
 
 /// `FS_InvalidGameDir`: `.`/`..` or a path with separators, hardened against anything else
 /// that could escape or alias the homepath when the value is used as a directory name: drive /
-/// stream separators (`:`), embedded `..`, NUL and other control bytes, and whitespace.
-/// The empty string (base game) is valid.
+/// stream separators (`:`), leading/trailing `.` (Windows `etmain.` aliasing), embedded `..`,
+/// Windows reserved device names, ETGold internal homepath directories, NUL/control bytes,
+/// whitespace, and Windows-forbidden characters. The empty string (base game) is valid.
 #[must_use]
 pub fn invalid_game_dir(dir: &str) -> bool {
-    dir == "."
-        || dir == ".."
+    if dir.is_empty() {
+        return false;
+    }
+    if dir.len() > 64
+        || dir.starts_with('.')
+        || dir.ends_with('.')
         || dir.contains("..")
-        || dir.contains(['/', '\\', ':'])
+        || dir.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
         || dir.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return true;
+    }
+    let stem = dir.split('.').next().unwrap_or(dir);
+    let is_windows_device = matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    let is_internal_dir = matches!(
+        dir.to_ascii_lowercase().as_str(),
+        "dlcache" | "etgold-packs" | "etgold-cache" | "cache" | "screenshots" | "videos" | "crash"
+    );
+    is_windows_device || is_internal_dir
 }
 
 /// `CL_SystemInfoChanged`: applies `system_info` (`CS_SYSTEMINFO`) to `cvars`.
@@ -586,8 +628,8 @@ pub fn apply_system_info(cvars: &mut CvarRegistry, system_info: &str) -> SystemI
                 .register(key, value, CvarFlags::SERVER_CREATED | CvarFlags::ROM)
                 .map(|_| ()),
             Some(flags) => {
-                let settable =
-                    CvarFlags::SYSTEMINFO | CvarFlags::SERVER_CREATED | CvarFlags::USER_CREATED;
+                // Not `USER_CREATED`: see the module docs (server-written `vstr` aliases).
+                let settable = CvarFlags::SYSTEMINFO | CvarFlags::SERVER_CREATED;
                 if flags.intersects(settable)
                     || SERVER_SETTABLE_CVARS
                         .iter()

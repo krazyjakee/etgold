@@ -335,18 +335,61 @@ pub fn home_base_dir(cvars: &CvarRegistry) -> Option<std::path::PathBuf> {
     Some(Path::new(home).join("etmain"))
 }
 
-/// Reads a script for `exec`: `fs_homepath/<fs_game>/<filename>` first, then the VFS.
+/// Maximum `.cfg` script size accepted by `exec` (4 MiB).
+const MAX_CONFIG_SCRIPT_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Reads a regular file (never a FIFO/device/symlink) bounded to `max_bytes`.
+fn read_bounded_regular_file(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > max_bytes {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let cap = usize::try_from(meta.len().min(64 * 1024)).unwrap_or(0);
+    let mut buf = Vec::with_capacity(cap);
+    file.take(max_bytes + 1).read_to_end(&mut buf).ok()?;
+    if (buf.len() as u64) > max_bytes {
+        return None;
+    }
+    Some(buf)
+}
+
+/// Reads a script for `exec`: `fs_homepath/<fs_game>/<filename>` first, then loose files in
+/// the VFS game folders, then the stock base paks.
+///
+/// Executed scripts run with full local console trust (binds, `seta`, update feed, rcon), so
+/// they may only come from the player's own files ([`Vfs::read_loose_bytes`]) or the
+/// stock/client-managed base paks ([`Vfs::read_base_bytes`]). Community map paks installed in
+/// `etmain/` and server-referenced `dlcache` downloads would otherwise win pak precedence and
+/// run their own `default.cfg` / `autoexec.cfg` on every launch. Only `.cfg` files of at most
+/// [`MAX_CONFIG_SCRIPT_BYTES`] are accepted, so `exec` cannot read other files (for example
+/// `etkey.`, which Windows resolves to `etkey`) and echo them to a server, nor block on a FIFO.
 #[must_use]
 pub fn read_script(cvars: &CvarRegistry, vfs: Option<&Vfs>, filename: &str) -> Option<String> {
-    // Reject traversal, absolute paths and drive prefixes.
-    etgold_vfs::normalize_vfs_path(filename).ok()?;
+    // Reject traversal, absolute paths, control chars, and drive prefixes.
+    let normalized = etgold_vfs::normalize_vfs_path(filename).ok()?;
+    if !normalized.ends_with(".cfg") {
+        return None;
+    }
     let rel = filename.replace('\\', "/");
+    if rel.ends_with(['.', ' ']) {
+        return None;
+    }
     if let Some(dir) = home_game_dir(cvars)
-        && let Ok(bytes) = std::fs::read(dir.join(&rel))
+        && let Some(bytes) = read_bounded_regular_file(&dir.join(&rel), MAX_CONFIG_SCRIPT_BYTES)
     {
         return Some(etgold_vfs::decode_et_text_owned(bytes));
     }
-    vfs.and_then(|v| v.read_text(&rel).ok())
+    let bytes = vfs.and_then(|v| {
+        v.read_loose_bytes(&rel)
+            .or_else(|_| v.read_base_bytes(&rel))
+            .ok()
+    })?;
+    if (bytes.len() as u64) > MAX_CONFIG_SCRIPT_BYTES {
+        return None;
+    }
+    Some(etgold_vfs::decode_et_text_owned(bytes))
 }
 
 /// Registers the built-in commands, `+`/`-` buttons and local subsystem commands.

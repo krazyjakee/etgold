@@ -159,6 +159,18 @@ impl BspMap {
             Some(strides::LIGHT_GRID),
         )?);
         let vis_data = parse_vis_data(lump_slice(data, &header, LumpKind::VisData, None)?)?;
+        validate_node_tree(&nodes)?;
+        validate_index_ranges(
+            &leaves,
+            leaf_faces.len(),
+            leaf_brushes.len(),
+            &faces,
+            draw_verts.len(),
+            draw_indexes.len(),
+            &models,
+            &brushes,
+            brush_sides.len(),
+        )?;
 
         let grid_size = entities
             .iter()
@@ -540,6 +552,127 @@ fn resolve_map_vfs_path(map_name: &str) -> String {
     } else {
         format!("maps/{trimmed}.bsp")
     }
+}
+
+/// Deepest BSP node tree accepted (`q3map2` trees on the largest W:ET maps stay below ~100).
+const MAX_NODE_TREE_DEPTH: u32 = 1024;
+
+/// Rejects node lumps that are not a proper tree rooted at node 0.
+///
+/// `q3map2`/`q3map` emit nodes in pre-order, so every node child index is greater than its
+/// parent's and every node is referenced by exactly one parent. Untrusted maps that break this
+/// can form cycles (infinite recursion in collision traces, hanging iterative walks), shared
+/// subtrees (exponential traversal), or million-deep chains (stack overflow), which would take
+/// down both the client and the dedicated server; refusing them here protects every consumer.
+fn validate_node_tree(nodes: &[BspNode]) -> Result<(), BspError> {
+    let invalid = |reason: String| Err(BspError::InvalidStructure { reason });
+    let mut depth = vec![0u32; nodes.len()];
+    let mut referenced = vec![false; nodes.len()];
+    for (parent, node) in nodes.iter().enumerate() {
+        for &child in &node.children {
+            let Ok(child) = usize::try_from(child) else {
+                continue; // `-(leaf + 1)`: leaf indices are bounds-checked by every consumer.
+            };
+            if child <= parent || child >= nodes.len() {
+                return invalid(format!(
+                    "node {parent} has out-of-order child node {child} ({} nodes)",
+                    nodes.len()
+                ));
+            }
+            if std::mem::replace(&mut referenced[child], true) {
+                return invalid(format!("node {child} is shared by several parents"));
+            }
+            depth[child] = depth[parent] + 1;
+            if depth[child] > MAX_NODE_TREE_DEPTH {
+                return invalid(format!(
+                    "node tree deeper than {MAX_NODE_TREE_DEPTH} levels"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Slack allowed when summing per-element index ranges against their target lump.
+///
+/// `q3map2` gives each leaf, face, model, and brush its own disjoint range (draw indexes aside,
+/// see [`validate_index_ranges`]), so real maps sum to at most the lump length. Overlapping
+/// ranges let a few-MB map make loaders that copy every range (collision leaf brushes, render
+/// face vertices, patch control grids) allocate gigabytes.
+const MAX_RANGE_OVERLAP_FACTOR: u64 = 4;
+const RANGE_OVERLAP_GRACE: u64 = 65_536;
+
+/// Rejects maps whose summed index ranges vastly exceed their target lumps (see
+/// [`MAX_RANGE_OVERLAP_FACTOR`]).
+#[allow(clippy::too_many_arguments)]
+fn validate_index_ranges(
+    leaves: &[BspLeaf],
+    leaf_faces_len: usize,
+    leaf_brushes_len: usize,
+    faces: &[BspFace],
+    draw_verts_len: usize,
+    draw_indexes_len: usize,
+    models: &[BspModel],
+    brushes: &[BspBrush],
+    brush_sides_len: usize,
+) -> Result<(), BspError> {
+    fn check(
+        what: &str,
+        counts: impl Iterator<Item = i32>,
+        target_len: usize,
+    ) -> Result<(), BspError> {
+        let total: u64 = counts.map(|n| u64::try_from(n).unwrap_or(0)).sum();
+        let budget = (target_len as u64)
+            .saturating_mul(MAX_RANGE_OVERLAP_FACTOR)
+            .saturating_add(RANGE_OVERLAP_GRACE);
+        if total > budget {
+            return Err(BspError::InvalidStructure {
+                reason: format!(
+                    "{what} ranges reference {total} elements of a {target_len}-element lump"
+                ),
+            });
+        }
+        Ok(())
+    }
+    check(
+        "leaf face",
+        leaves.iter().map(|l| l.num_leaf_faces),
+        leaf_faces_len,
+    )?;
+    check(
+        "leaf brush",
+        leaves.iter().map(|l| l.num_leaf_brushes),
+        leaf_brushes_len,
+    )?;
+    check(
+        "face vertex",
+        faces.iter().map(|f| f.num_verts),
+        draw_verts_len,
+    )?;
+    // `q3map2` (`FindDrawIndexes`) deliberately shares identical surface-relative index
+    // sequences between faces, so index ranges overlap in real maps; bound them by the vertex
+    // count instead (a surface needs a few indexes per vertex, never dozens).
+    check(
+        "face index",
+        faces.iter().map(|f| f.num_indexes),
+        draw_indexes_len.max(draw_verts_len.saturating_mul(4)),
+    )?;
+    check(
+        "model face",
+        models.iter().map(|m| m.num_faces),
+        faces.len(),
+    )?;
+    check(
+        "model brush",
+        models.iter().map(|m| m.num_brushes),
+        brushes.len(),
+    )?;
+    check(
+        "brush side",
+        brushes.iter().map(|b| b.num_sides),
+        brush_sides_len,
+    )?;
+    Ok(())
 }
 
 fn validated_range(first: i32, count: i32, total_len: usize) -> Option<std::ops::Range<usize>> {

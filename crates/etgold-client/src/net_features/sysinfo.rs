@@ -246,7 +246,7 @@ pub(crate) fn mount_for_demo_gamestate(
     let game = info
         .get("fs_game")
         .map(str::trim)
-        .filter(|g| !g.is_empty())
+        .filter(|g| !g.is_empty() && !etgold_net::invalid_game_dir(g))
         .map(str::to_owned)
         .unwrap_or_else(|| current.config().fs_game.clone());
     match rescope_or_build_vfs(current, &game, false) {
@@ -311,7 +311,13 @@ pub(crate) fn mount_for_gamestate(
     gamestate: &etgold_net::Gamestate,
 ) {
     let info = gamestate.system_info();
-    let game = target_game_dir(info.get("fs_game").unwrap_or_default());
+    let raw_game = info.get("fs_game").unwrap_or_default();
+    let game = if etgold_net::invalid_game_dir(raw_game.trim()) {
+        warn!(value = raw_game, "ignoring invalid fs_game in gamestate");
+        "etmain"
+    } else {
+        target_game_dir(raw_game)
+    };
     let manifest = vfs_manifest_for_gamestate(gamestate);
     let pure = manifest.as_ref().is_some_and(|m| m.pure);
     let game_changed = vfs_slot

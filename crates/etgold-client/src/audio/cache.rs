@@ -34,6 +34,22 @@ const MAX_PRECACHE_SOUND_FILE_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum total raw bytes read across one background map sound precache batch (64 MiB).
 const MAX_PRECACHE_SOUND_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 
+/// Maximum size of a single sound file read on demand (64 MiB). Larger than
+/// [`MAX_PRECACHE_SOUND_FILE_BYTES`] so legitimate long PCM music tracks (~6 min of 44.1 kHz
+/// stereo) still play, while a hostile `.pk3` cannot make the client retain arbitrarily large
+/// buffers.
+const MAX_SOUND_FILE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Maximum decoded PCM footprint (128 MiB of interleaved `f32` samples at the output rate, about
+/// 5.8 minutes of 48 kHz stereo, so long custom-map music still plays) of one compressed sound
+/// (`.ogg`, non-PCM `.wav`). `bevy_seedling`'s Symphonia loader decodes whole files up front with
+/// `symphonium`'s default 1 GB cap, so a few hundred KiB of near-silent Vorbis from an untrusted
+/// `.pk3` could otherwise expand to ~1 GB of RAM.
+const MAX_DECODED_SOUND_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Output rate assumed by the decode budget before the audio stream publishes one.
+const DECODE_BUDGET_FALLBACK_RATE: u64 = 48_000;
+
 /// Resource holding a shared mounted [`Vfs`] handle so [`SoundCache`] can load `.wav` and
 /// `.ogg` byte buffers lazily from `.pk3` archives and mod directories.
 #[derive(Resource, Clone, Debug)]
@@ -119,6 +135,117 @@ pub(crate) fn read_sound_bytes(vfs: &Vfs, path: &str) -> Result<Vec<u8>, VfsErro
         vfs.read_bytes(path)
     };
     read.or_else(|err| bundled_sound_bytes(path).map(<[u8]>::to_vec).ok_or(err))
+}
+
+/// [`read_sound_bytes`] for on-demand loads: rejects (with a warning) files larger than
+/// [`MAX_SOUND_FILE_BYTES`].
+fn read_sound_bytes_capped(vfs: &Vfs, path: &str) -> Option<Vec<u8>> {
+    let bytes = read_sound_bytes(vfs, path).ok()?;
+    if bytes.len() > MAX_SOUND_FILE_BYTES {
+        tracing::warn!(
+            path = %path,
+            bytes = bytes.len(),
+            max = MAX_SOUND_FILE_BYTES,
+            "sound file exceeds size cap; ignoring"
+        );
+        return None;
+    }
+    Some(bytes)
+}
+
+/// Interleaved `f32` byte size of `frames` source frames with `channels` channels once
+/// resampled from `src_rate` (when known) to `out_rate`, rounded up and saturating.
+fn decoded_f32_bytes(frames: u64, channels: u64, src_rate: Option<u32>, out_rate: u64) -> u64 {
+    let frames = u128::from(frames);
+    let out_frames = match src_rate {
+        Some(src) if src > 0 => (frames * u128::from(out_rate)).div_ceil(u128::from(src)),
+        _ => frames,
+    };
+    let bytes = out_frames
+        .saturating_mul(u128::from(channels))
+        .saturating_mul(4);
+    u64::try_from(bytes).unwrap_or(u64::MAX)
+}
+
+/// Checks that compressed sound `bytes` decode to at most [`MAX_DECODED_SOUND_BYTES`] before they
+/// are handed to `bevy_seedling`'s whole-file decoder. Only container/codec headers and packet
+/// durations are read (no decoding); a malformed stream that panics inside Symphonia is rejected.
+pub(crate) fn check_encoded_sound_decode_budget(
+    path: &str,
+    bytes: &[u8],
+    out_rate: Option<NonZeroU32>,
+) -> Result<(), &'static str> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        probe_encoded_sound_budget(path, bytes, out_rate)
+    }))
+    .unwrap_or(Err("audio probe panicked on malformed data"))
+}
+
+/// Probe behind [`check_encoded_sound_decode_budget`]: the header frame count is checked first,
+/// then every packet duration of the audio track is summed (cheap demux only), because a hostile
+/// file can under-report its header length while still decoding far more frames.
+fn probe_encoded_sound_budget(
+    path: &str,
+    bytes: &[u8],
+    out_rate: Option<NonZeroU32>,
+) -> Result<(), &'static str> {
+    use symphonia::core::formats::probe::Hint;
+    use symphonia::core::formats::{FormatOptions, TrackType};
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+
+    const OVER_BUDGET: &str = "decoded audio would exceed the per-sound memory budget";
+    let out_rate = out_rate.map_or(DECODE_BUDGET_FALLBACK_RATE, |rate| u64::from(rate.get()));
+    let mut hint = Hint::new();
+    if let Some((_, ext)) = path.rsplit_once('.') {
+        hint.with_extension(ext);
+    }
+    let mss = MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes)), Default::default());
+    let mut reader = symphonia::default::get_probe()
+        .probe(
+            &hint,
+            mss,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .map_err(|_| "unrecognised compressed audio stream")?;
+    let track = reader
+        .default_track(TrackType::Audio)
+        .ok_or("no audio track")?;
+    let track_id = track.id;
+    let header_frames = track.num_frames;
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(|params| params.audio())
+        .ok_or("no audio codec parameters")?;
+    let channels = params.channels.as_ref().map_or(0, |ch| ch.count()) as u64;
+    let src_rate = params.sample_rate;
+    if channels == 0 {
+        return Err("unknown audio channel count");
+    }
+    let over_budget = |frames: u64| {
+        decoded_f32_bytes(frames, channels, src_rate, out_rate) > MAX_DECODED_SOUND_BYTES
+    };
+    if let Some(frames) = header_frames
+        && over_budget(frames)
+    {
+        return Err(OVER_BUDGET);
+    }
+    let mut packet_frames = 0u64;
+    while let Ok(Some(packet)) = reader.next_packet() {
+        if packet.track_id != track_id {
+            continue;
+        }
+        packet_frames = packet_frames.saturating_add(packet.dur.get());
+        if over_budget(packet_frames) {
+            return Err(OVER_BUDGET);
+        }
+    }
+    if header_frames.is_none() && packet_frames == 0 {
+        return Err("unknown audio frame count");
+    }
+    Ok(())
 }
 
 /// Candidate VFS paths to probe for a requested sound path: `.wav` / `.ogg` names first as
@@ -671,9 +798,18 @@ impl SoundCache {
                     self.missing.remove(&key);
                     if !self.loaded.contains_key(&key) {
                         if let (Some(embedded), Some(asset_server)) = (embedded, asset_server) {
-                            let handle =
-                                self.stage_embedded(&vfs_path, bytes, embedded, asset_server);
-                            self.loaded.insert(key, handle);
+                            match self.stage_embedded(
+                                &vfs_path,
+                                bytes,
+                                out_rate,
+                                embedded,
+                                asset_server,
+                            ) {
+                                Ok(handle) => {
+                                    self.loaded.insert(key, handle);
+                                }
+                                Err(reason) => self.record_missing(&key, reason),
+                            }
                         } else {
                             self.prefetched_encoded.insert(key, (vfs_path, bytes));
                         }
@@ -710,7 +846,7 @@ impl SoundCache {
             self.insert_duration_ms(wav_path.as_ref(), dur);
             return Some(dur);
         }
-        let bytes = read_sound_bytes(vfs?, &wav_path).ok()?;
+        let bytes = read_sound_bytes_capped(vfs?, &wav_path)?;
         let dur = parse_wav_header(&bytes)?.duration_ms();
         let arc_bytes: Arc<[u8]> = Arc::from(bytes);
         self.insert_duration_ms(wav_path.as_ref(), dur);
@@ -810,7 +946,7 @@ impl SoundCache {
             if let Some((cached, dur)) = self.wav_bytes.get(wav_path.as_ref()) {
                 (Arc::clone(cached), Some(*dur))
             } else {
-                let bytes = read_sound_bytes(vfs?, &wav_path).ok()?;
+                let bytes = read_sound_bytes_capped(vfs?, &wav_path)?;
                 let dur = parse_wav_header(&bytes).map(|info| info.duration_ms());
                 let arc: Arc<[u8]> = Arc::from(bytes);
                 if let Some(dur) = dur {
@@ -891,9 +1027,22 @@ impl SoundCache {
         // Hit background-prefetched non-PCM bytes before touching the VFS.
         if let Some((candidate, bytes)) = self.prefetched_encoded.remove(key) {
             if let (Some(embedded), Some(asset_server)) = (embedded, asset_server) {
-                let handle = self.stage_embedded(&candidate, bytes, embedded, asset_server);
-                self.loaded.insert(key.to_owned(), handle.clone());
-                return Some(handle);
+                return match self.stage_embedded(
+                    &candidate,
+                    bytes,
+                    out_rate,
+                    embedded,
+                    asset_server,
+                ) {
+                    Ok(handle) => {
+                        self.loaded.insert(key.to_owned(), handle.clone());
+                        Some(handle)
+                    }
+                    Err(reason) => {
+                        self.record_missing(key, reason);
+                        None
+                    }
+                };
             }
             self.prefetched_encoded
                 .insert(key.to_owned(), (candidate, bytes));
@@ -908,6 +1057,10 @@ impl SoundCache {
 
         for candidate in candidate_vfs_paths(key) {
             match read_sound_bytes(vfs, &candidate) {
+                Ok(bytes) if bytes.len() > MAX_SOUND_FILE_BYTES => {
+                    self.record_missing(key, "audio file exceeds size cap");
+                    return None;
+                }
                 Ok(bytes) if !bytes.is_empty() => {
                     if candidate.ends_with(".wav")
                         && let Some(info) = parse_wav_header(&bytes)
@@ -940,9 +1093,22 @@ impl SoundCache {
                         );
                         return None;
                     };
-                    let handle = self.stage_embedded(&candidate, bytes, embedded, asset_server);
-                    self.loaded.insert(key.to_owned(), handle.clone());
-                    return Some(handle);
+                    return match self.stage_embedded(
+                        &candidate,
+                        bytes,
+                        out_rate,
+                        embedded,
+                        asset_server,
+                    ) {
+                        Ok(handle) => {
+                            self.loaded.insert(key.to_owned(), handle.clone());
+                            Some(handle)
+                        }
+                        Err(reason) => {
+                            self.record_missing(key, reason);
+                            None
+                        }
+                    };
                 }
                 Ok(_) => {
                     self.record_missing(key, "audio file in VFS is empty");
@@ -957,14 +1123,23 @@ impl SoundCache {
     }
 
     /// Stages non-PCM audio bytes into [`EmbeddedAssetRegistry`] and schedules them for automatic
-    /// removal once decoding finishes.
+    /// removal once decoding finishes. Streams whose decoded size exceeds
+    /// [`MAX_DECODED_SOUND_BYTES`] (or that cannot be probed) are rejected with the reason.
     fn stage_embedded(
         &mut self,
         candidate: &str,
         bytes: Vec<u8>,
+        out_rate: Option<NonZeroU32>,
         embedded: &EmbeddedAssetRegistry,
         asset_server: &AssetServer,
-    ) -> Handle<AudioSample> {
+    ) -> Result<Handle<AudioSample>, &'static str> {
+        check_encoded_sound_decode_budget(candidate, &bytes, out_rate)?;
+        // `#` and `?` would be parsed as an asset label / query in the embedded asset path.
+        let candidate: String = candidate
+            .chars()
+            .map(|c| if matches!(c, '#' | '?') { '_' } else { c })
+            .collect();
+        let candidate = candidate.as_str();
         let rel_embedded = format!(
             "{EMBEDDED_VFS_PREFIX}/g{}/{candidate}",
             self.embedded_generation
@@ -974,7 +1149,7 @@ impl SoundCache {
         let asset_uri = format!("embedded://{rel_embedded}");
         let handle: Handle<AudioSample> = asset_server.load(asset_uri);
         self.pending_embedded.push((rel_path, handle.id()));
-        handle
+        Ok(handle)
     }
 
     /// Records a missing path once and emits a single deduplicated warning.

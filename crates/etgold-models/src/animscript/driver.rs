@@ -24,6 +24,11 @@ pub const DEFAULT_ANIMATION_SCRIPT: &str = "animations/scripts/human_base.script
 
 const MAX_INCLUDE_DEPTH: usize = 8;
 
+/// Maximum `#include` lines expanded for one top-level animation group. Depth alone does not
+/// bound work: each nested file of an untrusted `.anim` / `.aninc` may include the same file many
+/// times, so the expansion would otherwise grow exponentially (N includes per file → N⁸ copies).
+const MAX_TOTAL_INCLUDES: usize = 64;
+
 /// `IMPACTPOINT_LEGS` (`ANIM_COND_IMPACT_POINT` for fall damage).
 const IMPACTPOINT_LEGS: i32 = 9;
 /// `POSITION_BEHIND` (`ANIM_COND_ENEMY_POSITION`).
@@ -61,7 +66,7 @@ impl PlayerAnimSet {
             .unwrap_or_else(|| DEFAULT_ANIMATION_SCRIPT.to_owned());
         let group_text =
             read(group_path.as_str()).ok_or_else(|| format!("{group_path}: not found"))?;
-        let expanded = expand_includes(&group_text, &mut read, 0)?;
+        let expanded = expand_includes(&group_text, &mut read, &mut Vec::new(), &mut 0)?;
         let group = AnimGroup::parse(&expanded, None).map_err(|e| format!("{group_path}: {e}"))?;
         let mut animations = CharacterAnimations::from_group(&group);
         if animations.is_empty() {
@@ -75,22 +80,36 @@ impl PlayerAnimSet {
     }
 }
 
-/// Inline `#include "file"` lines (the `.aninc` files of an `.anim` group).
+/// Inline `#include "file"` lines (the `.aninc` files of an `.anim` group). `stack` holds the
+/// normalised paths currently being expanded (cycles are rejected) and `total` counts every
+/// expansion of this top-level load against [`MAX_TOTAL_INCLUDES`].
 fn expand_includes(
     text: &str,
     read: &mut dyn FnMut(&str) -> Option<String>,
-    depth: usize,
+    stack: &mut Vec<String>,
+    total: &mut usize,
 ) -> Result<String, String> {
     let mut out = String::with_capacity(text.len());
     for line in text.lines() {
         if let Some(rest) = line.trim_start().strip_prefix("#include") {
-            if depth >= MAX_INCLUDE_DEPTH {
+            if stack.len() >= MAX_INCLUDE_DEPTH {
                 return Err("maximum #include nesting depth exceeded".to_owned());
             }
             let path = rest.trim().trim_matches('"').trim();
             if !path.is_empty() {
+                let key = path.replace('\\', "/").to_ascii_lowercase();
+                if stack.contains(&key) {
+                    return Err(format!("{path}: recursive #include"));
+                }
+                if *total >= MAX_TOTAL_INCLUDES {
+                    return Err(format!("{path}: too many #include directives"));
+                }
+                *total += 1;
                 let included = read(path).ok_or_else(|| format!("{path}: not found"))?;
-                out.push_str(&expand_includes(&included, read, depth + 1)?);
+                stack.push(key);
+                let expanded = expand_includes(&included, read, stack, total);
+                stack.pop();
+                out.push_str(&expanded?);
             }
         } else {
             out.push_str(line);
@@ -651,6 +670,30 @@ revive
         })
         .expect("stock paths");
         assert_eq!(stock.animations.len(), 9);
+    }
+
+    #[test]
+    fn include_expansion_rejects_cycles_and_fan_out() {
+        let mut total = 0;
+        let mut self_include = |_: &str| Some("#include \"loop.aninc\"".to_owned());
+        let cyclic = expand_includes(
+            "#include \"loop.aninc\"",
+            &mut self_include,
+            &mut Vec::new(),
+            &mut total,
+        );
+        assert!(cyclic.is_err_and(|e| e.contains("recursive")));
+
+        // Eight `mid` includes, each including `leaf` eight times: 72 expansions > budget.
+        let mut fan = |path: &str| match path {
+            "leaf" => Some("idle".to_owned()),
+            _ => Some("#include \"leaf\"\n".repeat(8)),
+        };
+        let mut total = 0;
+        let text = "#include \"mid\"\n".repeat(8);
+        let fanned = expand_includes(&text, &mut fan, &mut Vec::new(), &mut total);
+        assert!(fanned.is_err_and(|e| e.contains("too many")));
+        assert_eq!(total, MAX_TOTAL_INCLUDES);
     }
 
     #[test]

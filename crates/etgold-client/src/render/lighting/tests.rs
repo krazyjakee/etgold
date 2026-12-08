@@ -151,6 +151,18 @@ fn external_lightmap_atlas_packs_mixed_sizes_and_spills_pages() {
 }
 
 #[test]
+fn external_lightmap_total_pixel_budget_stops_after_sixteen_full_pages() {
+    let dim = MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM;
+    let mut used = 0u64;
+    for _ in 0..16 {
+        used = add_external_lightmap_pixels(used, dim, dim).expect("within budget");
+    }
+    assert_eq!(used, MAX_EXTERNAL_LIGHTMAP_TOTAL_PIXELS);
+    assert_eq!(add_external_lightmap_pixels(used, 1, 1), None);
+    assert_eq!(add_external_lightmap_pixels(u64::MAX, 1, 1), None);
+}
+
+#[test]
 fn non_finite_entity_lights_and_sun_directions_are_sanitized() {
     let mut bsp = two_cell_lightgrid_bsp();
     bsp.entities = etgold_bsp::parse_entities(

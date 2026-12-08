@@ -689,6 +689,126 @@ def render_preview_sheet(
     return out_path
 
 
+# Separation (id units) between coplanar faces of different materials after
+# `separate_coplanar_faces`: enough for the in-game depth buffer at long view distances.
+COPLANAR_SEPARATION = 0.3
+
+
+def _clip_convex(subject: list[tuple[float, float]], clipper: list[tuple[float, float]]):
+    """Sutherland-Hodgman: `subject` polygon clipped by convex counter-clockwise `clipper`."""
+
+    def inside(p, a, b):
+        return (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) >= 0.0
+
+    def cross_point(p, q, a, b):
+        x1, y1 = p
+        x2, y2 = q
+        x3, y3 = a
+        x4, y4 = b
+        den = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4)
+        if abs(den) < 1e-12:
+            return q
+        t = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / den
+        return (x1 + t * (x2 - x1), y1 + t * (y2 - y1))
+
+    out = subject
+    for i in range(len(clipper)):
+        a, b = clipper[i], clipper[(i + 1) % len(clipper)]
+        src, out = out, []
+        if not src:
+            break
+        prev = src[-1]
+        for cur in src:
+            if inside(cur, a, b):
+                if not inside(prev, a, b):
+                    out.append(cross_point(prev, cur, a, b))
+                out.append(cur)
+            elif inside(prev, a, b):
+                out.append(cross_point(prev, cur, a, b))
+            prev = cur
+    return out
+
+
+def _poly_area(poly) -> float:
+    n = len(poly)
+    if n < 3:
+        return 0.0
+    return 0.5 * sum(poly[i][0] * poly[(i + 1) % n][1] - poly[(i + 1) % n][0] * poly[i][1] for i in range(n))
+
+
+def separate_coplanar_faces(min_overlap: float = 0.25, max_gap: float = 0.1) -> int:
+    """Push apart coplanar overlapping faces of different materials (z-fighting in game).
+
+    Faces facing the same way, lying within `max_gap` of the same plane and overlapping by more
+    than `min_overlap` square units (trim flush with a wall, timber framing flush with plaster,
+    a label card on a crate) are separated: the smaller face (the trim / label) moves outward
+    along its normal so it sits `COPLANAR_SEPARATION` in front of the larger one. Collision
+    nodes are ignored. Returns the number of faces moved.
+    """
+    faces = []  # (obj, face index, material name, world normal, plane d, world verts, area)
+    for obj in bpy.context.scene.objects:
+        if obj.type != "MESH" or is_collision_obj(obj) or not obj.data.polygons:
+            continue
+        mw = obj.matrix_world
+        nm = mw.to_3x3().inverted_safe().transposed()
+        mats = obj.data.materials
+        verts = obj.data.vertices
+        for poly in obj.data.polygons:
+            n = (nm @ poly.normal)
+            if n.length < 1e-6:
+                continue
+            n.normalize()
+            pts = [mw @ verts[i].co for i in poly.vertices]
+            area = poly.area
+            if area < min_overlap:
+                continue
+            mat = mats[poly.material_index].name if mats and poly.material_index < len(mats) and mats[poly.material_index] else ""
+            faces.append((obj, poly.index, mat, n, n.dot(pts[0]), pts, area))
+    # Bucket by direction (and coarse plane offset; neighbours checked too).
+    buckets: dict[tuple, list[int]] = {}
+    for i, f in enumerate(faces):
+        n, d = f[3], f[4]
+        key = (round(n.x * 50), round(n.y * 50), round(n.z * 50), round(d / 0.5))
+        buckets.setdefault(key, []).append(i)
+    moves: dict[int, float] = {}  # face -> outward distance
+    for (kx, ky, kz, kd), idxs in buckets.items():
+        cand = list(idxs)
+        for dd in (-1, 1):
+            cand += buckets.get((kx, ky, kz, kd + dd), [])
+        for a in idxs:
+            fa = faces[a]
+            for b in cand:
+                if b <= a and b in idxs:
+                    continue
+                fb = faces[b]
+                if fa[2] == fb[2] or abs(fa[4] - fb[4]) > max_gap or fa[3].dot(fb[3]) < 0.999:
+                    continue
+                n = fa[3]
+                u = n.cross((0.0, 0.0, 1.0) if abs(n.z) < 0.9 else (1.0, 0.0, 0.0)).normalized()
+                v = n.cross(u)
+                pa = [(p.dot(u), p.dot(v)) for p in fa[5]]
+                pb = [(p.dot(u), p.dot(v)) for p in fb[5]]
+                if _poly_area(pa) < 0:
+                    pa.reverse()
+                if _poly_area(pb) < 0:
+                    pb.reverse()
+                if abs(_poly_area(_clip_convex(pa, pb))) < min_overlap:
+                    continue
+                # Move the smaller face in front of the larger one.
+                small, big = (a, b) if fa[6] <= fb[6] else (b, a)
+                need = faces[big][4] + COPLANAR_SEPARATION - faces[small][4]
+                if need > 0.0:
+                    moves[small] = max(moves.get(small, 0.0), need)
+    for i, dist in moves.items():
+        obj, pidx, _, n_world, _, _, _ = faces[i]
+        local = obj.matrix_world.to_3x3().inverted_safe() @ (n_world * dist)
+        for vi in obj.data.polygons[pidx].vertices:
+            obj.data.vertices[vi].co += local
+    for obj in {faces[i][0] for i in moves}:
+        obj.data.update()
+    return len(moves)
+
+
 def export_glb(
     filepath: str | Path,
     *,
@@ -696,6 +816,9 @@ def export_glb(
 ) -> Path:
     """Strip any temporary stock/HD preview textures and export an ETGold-compliant binary `.glb`."""
     strip_preview_only_textures()
+    moved = separate_coplanar_faces()
+    if moved:
+        print(f"separate_coplanar_faces: moved {moved} coplanar face(s) to stop z-fighting")
 
     out_path = Path(filepath).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)

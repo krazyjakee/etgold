@@ -983,6 +983,37 @@ fn mds_parse_pose_skin_and_tag() {
 }
 
 #[test]
+fn animation_includes_reject_cycles_and_exponential_fan_out() {
+    let root = std::env::temp_dir().join(format!("etgold_anim_incl_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let etmain = root.join("etmain");
+    let write = |rel: &str, text: &str| {
+        let path = etmain.join(rel);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, text).expect("write");
+    };
+    write("anim/leaf.aninc", "idle 0 10 0 20\n");
+    write(
+        "anim/ok.cfg",
+        "#include \"anim/leaf.aninc\"\nrun 10 5 5 15\n",
+    );
+    write("anim/self.aninc", "#include \"anim/self.aninc\"\n");
+    // 8 includes of `mid`, each including `leaf` 8 times: 72 expansions > budget.
+    write(
+        "anim/mid.aninc",
+        &"#include \"anim/leaf.aninc\"\n".repeat(8),
+    );
+    write("anim/fan.cfg", &"#include \"anim/mid.aninc\"\n".repeat(8));
+    let vfs = Vfs::mount(VfsConfig::new(&root, "", "etmain")).expect("mount temp VFS");
+
+    let ok = AnimationTable::load_from_vfs(&vfs, "anim/ok.cfg").expect("normal include");
+    assert_eq!(ok.animations.len(), 2);
+    assert!(AnimationTable::load_from_vfs(&vfs, "anim/self.aninc").is_err());
+    assert!(AnimationTable::load_from_vfs(&vfs, "anim/fan.cfg").is_err());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn animation_config_parses_wet_named_and_q3_numeric_tables() {
     let cfg = "\
 // Mixed test config\n\

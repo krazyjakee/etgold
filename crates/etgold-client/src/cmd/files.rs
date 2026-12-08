@@ -42,19 +42,38 @@ pub fn config_text(cvars: &CvarRegistry, binds: &KeyBindTable, nodefaults: bool)
     out
 }
 
-/// Writes `contents` to `dir/<rel>` (creating parent directories) through a temporary file
-/// and rename, so an interrupted write never truncates an existing config.
+/// Writes `contents` to `dir/<rel>` (creating parent directories) through a freshly-created
+/// temporary file (`O_EXCL`/`create_new`, preventing symlink overwrites) and atomic rename, so an
+/// interrupted write never truncates an existing config.
 pub fn write_file_in(dir: &Path, rel: &str, contents: &str) -> io::Result<PathBuf> {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
     etgold_vfs::normalize_vfs_path(rel)
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))?;
     let path = dir.join(rel.replace('\\', "/"));
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let mut tmp = path.clone().into_os_string();
-    tmp.push(".tmp");
-    std::fs::write(&tmp, contents)?;
-    std::fs::rename(&tmp, &path)?;
+    tmp.push(format!(".tmp.{}.{seq}", std::process::id()));
+    let tmp_path = PathBuf::from(tmp);
+    let write_res = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+        .and_then(|mut file| file.write_all(contents.as_bytes()));
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp_path, &path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
     Ok(path)
 }
 

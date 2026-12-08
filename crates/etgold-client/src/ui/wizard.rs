@@ -643,8 +643,12 @@ pub fn init_wizard_scan_system(
     let is_screenshot = is_screenshot_launch();
 
     if let Some(dir) = launch_override {
-        let _ = cvars.0.set("fs_basepath", &dir.0.display().to_string());
-        let _ = cvars.0.set("fs_homepath", &home_path.display().to_string());
+        let _ = cvars
+            .0
+            .force_set("fs_basepath", &dir.0.display().to_string());
+        let _ = cvars
+            .0
+            .force_set("fs_homepath", &home_path.display().to_string());
         if should_prompt_initial_profile(&home_path, &fs_game, startup.as_deref(), is_screenshot) {
             wizard.resolved_base_path = Some(dir.0.clone());
             wizard.step = OnboardingStep::HdTextures;
@@ -664,15 +668,19 @@ pub fn init_wizard_scan_system(
         || wizard.offers_etkey_import_in(&home_path)
         || should_prompt_initial_profile(&home_path, &fs_game, startup.as_deref(), is_screenshot)
     {
-        let _ = cvars.0.set("fs_homepath", &home_path.display().to_string());
+        let _ = cvars
+            .0
+            .force_set("fs_homepath", &home_path.display().to_string());
         next_screen.set(UiScreen::FirstLaunchWizard);
         return;
     }
 
     if let Some(base_path) = wizard.resolved_base_path.clone() {
         let base_str = base_path.display().to_string();
-        let _ = cvars.0.set("fs_basepath", &base_str);
-        let _ = cvars.0.set("fs_homepath", &home_path.display().to_string());
+        let _ = cvars.0.force_set("fs_basepath", &base_str);
+        let _ = cvars
+            .0
+            .force_set("fs_homepath", &home_path.display().to_string());
         let base_game = cvars
             .0
             .get_str("fs_basegame")
@@ -684,7 +692,9 @@ pub fn init_wizard_scan_system(
         apply_player_identity(&mut cvars.0, &home_path, None);
         next_screen.set(UiScreen::MainMenu);
     } else {
-        let _ = cvars.0.set("fs_homepath", &home_path.display().to_string());
+        let _ = cvars
+            .0
+            .force_set("fs_homepath", &home_path.display().to_string());
         next_screen.set(UiScreen::FirstLaunchWizard);
     }
 }
@@ -702,9 +712,9 @@ pub fn complete_onboarding(
 ) {
     let import = wizard.selected_etkey().map(Path::to_path_buf);
     apply_player_identity(cvars, home_path, import.as_deref());
-    let _ = cvars.set("fs_homepath", &home_path.display().to_string());
+    let _ = cvars.force_set("fs_homepath", &home_path.display().to_string());
     if let Some(base_path) = &wizard.resolved_base_path {
-        let _ = cvars.set("fs_basepath", &base_path.display().to_string());
+        let _ = cvars.force_set("fs_basepath", &base_path.display().to_string());
     }
     if let Some(identity) = &wizard.identity {
         apply_wizard_profile(cvars, identity);

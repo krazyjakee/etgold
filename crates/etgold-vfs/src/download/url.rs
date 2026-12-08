@@ -47,6 +47,8 @@ fn is_public_ipv4(ip: Ipv4Addr) -> bool {
         || (a == 172 && (16..32).contains(&b))
         || (a == 192 && b == 0 && c == 0)
         || (a == 192 && b == 0 && c == 2)
+        // 6to4 relay anycast 192.88.99.0/24.
+        || (a == 192 && b == 88 && c == 99)
         || (a == 192 && b == 168)
         || (a == 198 && (b == 18 || b == 19))
         || (a == 198 && b == 51 && c == 100)
@@ -65,11 +67,30 @@ fn is_public_ipv6(ip: Ipv6Addr) -> bool {
         let v4 = Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8);
         return is_public_ipv4(v4);
     }
+    // 6to4 2002::/16 embeds an IPv4 address in seg[1..3].
+    if seg[0] == 0x2002 {
+        let v4 = Ipv4Addr::new(
+            (seg[1] >> 8) as u8,
+            seg[1] as u8,
+            (seg[2] >> 8) as u8,
+            seg[2] as u8,
+        );
+        return is_public_ipv4(v4);
+    }
     !(ip.is_unspecified()
         || ip.is_loopback()
         || ip.is_multicast()
         // Deprecated IPv4-compatible ::a.b.c.d.
         || seg[..6].iter().all(|&s| s == 0)
+        // IPv4-translated ::ffff:0:0:0/96.
+        || (seg[..4].iter().all(|&s| s == 0) && seg[4] == 0xffff && seg[5] == 0)
+        // NAT64 local-use 64:ff9b:1::/48.
+        || (seg[0] == 0x64 && seg[1] == 0xff9b && seg[2] == 1)
+        // Discard-only 100::/64.
+        || (seg[0] == 0x0100 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0)
+        // Teredo 2001::/32, IETF protocol assignments 2001::/23 (covers benchmarking 2001:2::/48
+        // and ORCHIDv2 2001:20::/28).
+        || (seg[0] == 0x2001 && (seg[1] & 0xfe00) == 0)
         // Unique local fc00::/7.
         || (seg[0] & 0xfe00) == 0xfc00
         // Link-local fe80::/10 and deprecated site-local fec0::/10.
@@ -81,19 +102,19 @@ fn is_public_ipv6(ip: Ipv6Addr) -> bool {
 
 /// Components of a validated `http(s)://` URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ParsedUrl {
-    pub(super) https: bool,
+pub(crate) struct ParsedUrl {
+    pub(crate) https: bool,
     /// `host[:port]` as written (IPv6 hosts keep their brackets).
-    pub(super) authority: String,
+    pub(crate) authority: String,
     /// Lowercase host without IPv6 brackets.
-    pub(super) host: String,
+    pub(crate) host: String,
     /// Path (and query, when allowed) after the authority; may be empty.
-    pub(super) path: String,
+    pub(crate) path: String,
 }
 
 /// Strict `http(s)://host[:port][/path]` parser. `allow_query` permits a `?query` (redirect
 /// targets such as signed CDN URLs); fragments and userinfo are always rejected.
-pub(super) fn parse_http_url(url: &str, allow_query: bool) -> Result<ParsedUrl, &'static str> {
+pub(crate) fn parse_http_url(url: &str, allow_query: bool) -> Result<ParsedUrl, &'static str> {
     let url = url.trim();
     if url.is_empty() {
         return Err("URL is empty");

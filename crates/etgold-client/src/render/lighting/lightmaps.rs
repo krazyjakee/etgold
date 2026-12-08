@@ -223,6 +223,20 @@ const MAX_EXTERNAL_LIGHTMAP_SOURCE_DIM: u32 = MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM * 
 /// Decoder allocation cap (64 MiB) for a single untrusted external lightmap.
 const MAX_EXTERNAL_LIGHTMAP_DECODE_ALLOC: u64 = 64 * 1024 * 1024;
 
+/// Total decoded-pixel budget across all external lightmaps of one map: sixteen full
+/// 2048² atlas pages (≈512 MiB as `Rgba16Float`). Each file is capped individually, but a
+/// malicious `.pk3` can ship up to [`MAX_EXTERNAL_LIGHTMAPS`] tiny, highly-compressible
+/// 2048² images (≈32 GiB decoded), so loading stops once this running total is exceeded.
+pub const MAX_EXTERNAL_LIGHTMAP_TOTAL_PIXELS: u64 =
+    16 * (MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM as u64) * (MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM as u64);
+
+/// Adds a `width × height` lightmap to the running external-lightmap pixel total, returning
+/// the new total, or `None` once [`MAX_EXTERNAL_LIGHTMAP_TOTAL_PIXELS`] would be exceeded.
+pub(super) fn add_external_lightmap_pixels(used: u64, width: u32, height: u32) -> Option<u64> {
+    used.checked_add(u64::from(width) * u64::from(height))
+        .filter(|&total| total <= MAX_EXTERNAL_LIGHTMAP_TOTAL_PIXELS)
+}
+
 /// Ensures an external lightmap does not exceed [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`] on either axis,
 /// downscaling proportionally when oversized.
 fn cap_external_lightmap_rgba(rgba: RgbaImage) -> RgbaImage {
@@ -593,6 +607,7 @@ fn decode_external_map_lightmap_buffers(
         .unwrap_or(normalized.strip_prefix("maps/").unwrap_or(&normalized));
 
     let mut buffers = Vec::new();
+    let mut used_pixels = 0u64;
     for idx in 0..=max_idx {
         let mut decoded = None;
         for (ext, fmt) in [
@@ -608,11 +623,21 @@ fn decode_external_map_lightmap_buffers(
                 break;
             }
         }
-        if let Some(rgba) = decoded {
-            buffers.push(rgba_lightmap_f16_bytes(rgba, overbright_scale));
-        } else {
+        let Some(rgba) = decoded else {
             break;
-        }
+        };
+        let (w, h) = rgba.dimensions();
+        let Some(total) = add_external_lightmap_pixels(used_pixels, w, h) else {
+            tracing::warn!(
+                map = %stem,
+                lightmap = idx,
+                budget_pixels = MAX_EXTERNAL_LIGHTMAP_TOTAL_PIXELS,
+                "external lightmaps exceed total pixel budget; skipping remaining lightmaps"
+            );
+            break;
+        };
+        used_pixels = total;
+        buffers.push(rgba_lightmap_f16_bytes(rgba, overbright_scale));
     }
     buffers
 }

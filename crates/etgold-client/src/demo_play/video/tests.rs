@@ -367,3 +367,27 @@ fn numbered_video_names_skip_existing() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn pipe_format_allowlist_blocks_injected_inputs_and_outputs() {
+    validate_pipe_format(DEFAULT_PIPE_FORMAT).unwrap();
+    validate_pipe_format("").unwrap();
+    validate_pipe_format("-c:v libx265 -crf 20 -an -x264-params keyint=60:min-keyint=60").unwrap();
+    for hostile in [
+        "-i https://evil.example/x",
+        "-attach /home/u/.ssh/id_rsa",
+        "-vf movie=/etc/passwd",
+        "-crf 23 /home/u/.bashrc",
+        "-crf",
+        "-preset -i",
+        "-f data",
+        "-c:v ..\\..\\x",
+    ] {
+        assert!(validate_pipe_format(hostile).is_err(), "{hostile}");
+    }
+    assert!(valid_pipe_extension(DEFAULT_PIPE_EXTENSION));
+    assert!(valid_pipe_extension("mkv"));
+    for bad in ["", "mp4/../../x", "..", "m.p4", "toolongext", "mp 4"] {
+        assert!(!valid_pipe_extension(bad), "{bad}");
+    }
+}

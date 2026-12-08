@@ -178,6 +178,12 @@ pub struct MapLocation {
     pub name: String,
 }
 
+/// Maximum location entries parsed from a `_loc*.dat` file (bounds `@`-repeat amplification).
+const MAX_LOCATION_ENTRIES: usize = 4_096;
+
+/// Maximum length in characters of a single location description.
+const MAX_LOCATION_NAME_CHARS: usize = 256;
+
 /// Parses an ET:Legacy `maps/<map>_loc*.dat` file (`CG_LoadLocations`): `x y z description`
 /// lines, `//` and `/* */` comments at line starts, and `@` to repeat the previous name.
 #[must_use]
@@ -186,6 +192,9 @@ pub fn parse_location_file(text: &str) -> Vec<MapLocation> {
     let mut message = String::new();
     let mut in_block = false;
     for line in text.lines() {
+        if out.len() >= MAX_LOCATION_ENTRIES {
+            break;
+        }
         if in_block {
             in_block = !line.contains("*/");
             continue;
@@ -205,6 +214,7 @@ pub fn parse_location_file(text: &str) -> Vec<MapLocation> {
             .unwrap_or("")
             .chars()
             .filter(|&c| c != '"')
+            .take(MAX_LOCATION_NAME_CHARS)
             .collect();
         if desc != "@" {
             message = desc;

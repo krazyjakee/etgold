@@ -8,6 +8,20 @@ use crate::error::ModelError;
 
 const MAX_INCLUDE_DEPTH: usize = 8;
 
+/// Maximum `#include` directives expanded for one top-level animation file. Depth alone does not
+/// bound work: every level of an untrusted `.aninc` can include the same file many times, so
+/// expansion would otherwise grow exponentially (N includes per file → N⁸ parses).
+const MAX_TOTAL_INCLUDES: usize = 64;
+
+/// `#include` expansion state shared across one top-level animation parse.
+#[derive(Debug, Default)]
+struct IncludeState {
+    /// Includes expanded so far, bounded by [`MAX_TOTAL_INCLUDES`].
+    total: usize,
+    /// Normalised paths of the includes currently being expanded, used to reject cycles.
+    stack: Vec<String>,
+}
+
 /// Single animation clip definition parsed from `character.cfg`, `animation.cfg`, or `.aninc`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnimationDef {
@@ -58,7 +72,7 @@ impl AnimationTable {
     /// - Classic Q3A numeric rows: `<first_frame> <num_frames> <looping_frames> <fps> // <NAME>`
     pub fn parse(text: &str) -> Result<Self, ModelError> {
         let mut table = Self::default();
-        parse_animation_lines(text, &mut table, None, 0)?;
+        parse_animation_lines(text, &mut table, None, &mut IncludeState::default())?;
         Ok(table)
     }
 
@@ -67,7 +81,7 @@ impl AnimationTable {
         let bytes = vfs.read_bytes(path)?;
         let text = String::from_utf8_lossy(&bytes);
         let mut table = Self::default();
-        parse_animation_lines(&text, &mut table, Some(vfs), 0)?;
+        parse_animation_lines(&text, &mut table, Some(vfs), &mut IncludeState::default())?;
         Ok(table)
     }
 
@@ -116,6 +130,8 @@ impl AnimGroup {
         let mut current_table = AnimationTable::default();
         let mut in_animfile_block = false;
         let mut in_block_comment = false;
+        // One include budget for the whole group, not per line.
+        let mut includes = IncludeState::default();
 
         for (line_idx, raw_line) in text.lines().enumerate() {
             let line_no = line_idx + 1;
@@ -174,7 +190,7 @@ impl AnimGroup {
                 } else {
                     format!("{trimmed} //{comment}")
                 };
-                parse_animation_lines(&reconstructed, &mut current_table, vfs, 0)?;
+                parse_animation_lines(&reconstructed, &mut current_table, vfs, &mut includes)?;
             }
         }
 
@@ -278,7 +294,7 @@ fn parse_animation_lines(
     text: &str,
     table: &mut AnimationTable,
     vfs: Option<&Vfs>,
-    depth: usize,
+    includes: &mut IncludeState,
 ) -> Result<(), ModelError> {
     let mut in_block_comment = false;
 
@@ -293,18 +309,30 @@ fn parse_animation_lines(
         // Handle `#include "path/to/file.aninc"`
         if let Some(rest) = trimmed.strip_prefix("#include") {
             if let Some(vfs) = vfs {
-                if depth >= MAX_INCLUDE_DEPTH {
-                    return Err(ModelError::ParseText {
-                        format: "animation.cfg",
-                        line: line_no,
-                        message: "maximum #include nesting depth exceeded".to_owned(),
-                    });
+                let include_error = |message: &str| ModelError::ParseText {
+                    format: "animation.cfg",
+                    line: line_no,
+                    message: message.to_owned(),
+                };
+                if includes.stack.len() >= MAX_INCLUDE_DEPTH {
+                    return Err(include_error("maximum #include nesting depth exceeded"));
                 }
                 let include_path = strip_quotes(rest.trim());
                 if !include_path.is_empty() {
+                    let key = include_path.replace('\\', "/").to_ascii_lowercase();
+                    if includes.stack.contains(&key) {
+                        return Err(include_error("recursive #include"));
+                    }
+                    if includes.total >= MAX_TOTAL_INCLUDES {
+                        return Err(include_error("too many #include directives"));
+                    }
+                    includes.total += 1;
                     let bytes = vfs.read_bytes(include_path)?;
                     let included = String::from_utf8_lossy(&bytes);
-                    parse_animation_lines(&included, table, Some(vfs), depth + 1)?;
+                    includes.stack.push(key);
+                    let result = parse_animation_lines(&included, table, Some(vfs), includes);
+                    includes.stack.pop();
+                    result?;
                 }
             }
             continue;

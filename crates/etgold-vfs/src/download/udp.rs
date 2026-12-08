@@ -4,7 +4,10 @@ use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use super::{DownloadProgress, sanitized_to_forward_slash, temp_path_for, verify_and_commit};
+use super::{
+    DownloadProgress, create_exclusive_temp_file, sanitized_to_forward_slash, temp_path_for,
+    verify_and_commit,
+};
 use crate::error::VfsError;
 use crate::path::sanitize_local_download_path;
 
@@ -77,7 +80,7 @@ impl UdpDownloadSession {
             fs::create_dir_all(parent)?;
         }
         let tmp_path = temp_path_for(&target_path);
-        let file = File::create(&tmp_path)?;
+        let file = create_exclusive_temp_file(&tmp_path)?;
 
         Ok(Self {
             rel_display,
@@ -177,11 +180,14 @@ impl UdpDownloadSession {
         }
 
         let new_total = self.bytes_received.saturating_add(data.len() as u64);
-        if new_total > self.max_bytes {
+        let stream_limit = self
+            .expected_size
+            .map_or(self.max_bytes, |exp| exp.min(self.max_bytes));
+        if new_total > stream_limit {
             self.abort();
             return Err(VfsError::DownloadTooLarge {
                 received: new_total,
-                limit: self.max_bytes,
+                limit: stream_limit,
             });
         }
 

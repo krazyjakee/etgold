@@ -16,6 +16,7 @@ pub mod path;
 pub mod pure;
 pub mod text;
 pub mod vfs;
+mod zip_guard;
 
 pub use checksum::{
     com_block_checksum, com_block_checksum_key, compute_pak_checksums_from_bytes, crc32_bytes,
@@ -52,5 +53,6 @@ pub use text::{
     windows_1252_char,
 };
 pub use vfs::{
-    LayerPriority, MAX_PK3_ENTRY_BYTES, Vfs, VfsConfig, disk_pak_fingerprint, pk3_file_checksum,
+    LayerPriority, MAX_PK3_ENTRIES, MAX_PK3_ENTRY_BYTES, Vfs, VfsConfig, disk_pak_fingerprint,
+    pk3_file_checksum, read_pk3_archive_entry,
 };

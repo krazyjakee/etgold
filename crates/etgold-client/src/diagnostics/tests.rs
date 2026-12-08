@@ -144,7 +144,7 @@ fn update_app(feed: &str) -> App {
     app.world_mut()
         .resource_mut::<CvarStore>()
         .0
-        .set("com_updatefeed", feed)
+        .force_set("com_updatefeed", feed)
         .unwrap();
     app
 }
@@ -306,7 +306,7 @@ fn headless_update_command_reports_up_to_date_and_unreachable_repositories() {
     app.world_mut()
         .resource_mut::<CvarStore>()
         .0
-        .set("com_updatefeed", &format!("{closed}/o/r"))
+        .force_set("com_updatefeed", &format!("{closed}/o/r"))
         .unwrap();
     app.world_mut()
         .write_message(LocalCommandEvent(CmdArgs::tokenize("update")));
@@ -316,7 +316,7 @@ fn headless_update_command_reports_up_to_date_and_unreachable_repositories() {
     app.world_mut()
         .resource_mut::<CvarStore>()
         .0
-        .set("com_updatefeed", "not a url")
+        .force_set("com_updatefeed", "not a url")
         .unwrap();
     app.world_mut()
         .write_message(LocalCommandEvent(CmdArgs::tokenize("update")));

@@ -9,10 +9,10 @@ use flate2::read::MultiGzDecoder;
 use ruzstd::decoding::errors::FrameDecoderError;
 use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
 use sha2::{Digest, Sha256};
-use zip::ZipArchive;
 
 use crate::download::hex_lower;
 use crate::error::VfsError;
+use crate::zip_guard::open_guarded_zip;
 
 use super::{
     MAX_DECOMPRESSION_RATIO, MAX_WRAPPER_ENTRIES, MAX_WRAPPER_OVERHEAD_BYTES, RATIO_GRACE_BYTES,
@@ -226,8 +226,11 @@ impl Limits {
         self.received.get()
     }
 
-    /// Maps a read error: the transfer limit, a corrupt compressed layer, or plain I/O.
-    fn fail(&self, err: io::Error, layers: &[&'static str]) -> VfsError {
+    /// Maps a read error: cancellation, transfer limit, corrupt compressed layer, or plain I/O.
+    fn fail(&self, err: io::Error, layers: &[&'static str], cancel: &AtomicBool) -> VfsError {
+        if cancel.load(Ordering::Relaxed) {
+            return VfsError::DownloadCancelled;
+        }
         let received = self.received();
         if received > self.max_bytes {
             return VfsError::DownloadTooLarge {
@@ -262,7 +265,7 @@ fn decode_stream<'a, R, F>(
     out_path: &Path,
     expected_size: Option<u64>,
     limits: &Limits,
-    cancel: &AtomicBool,
+    cancel: &'a AtomicBool,
     mut on_progress: F,
 ) -> Result<DecodedStream, VfsError>
 where
@@ -274,12 +277,13 @@ where
         inner: reader,
         count: Rc::clone(&limits.received),
         limit: limits.max_bytes,
+        cancel,
     });
     if http == HttpCoding::Zstd {
         layers.push("zstd (Content-Encoding)");
-        source = zstd_reader(source).map_err(|e| limits.fail(e, &layers))?;
+        source = zstd_reader(source).map_err(|e| limits.fail(e, &layers, cancel))?;
     }
-    let (magic, source) = peek(source).map_err(|e| limits.fail(e, &layers))?;
+    let (magic, source) = peek(source).map_err(|e| limits.fail(e, &layers, cancel))?;
     let outer = sniff(&magic);
     let mut decoded = match outer {
         Sniffed::Gzip => {
@@ -288,7 +292,7 @@ where
         }
         Sniffed::Zstd => {
             layers.push("zstd");
-            zstd_reader(source).map_err(|e| limits.fail(e, &layers))?
+            zstd_reader(source).map_err(|e| limits.fail(e, &layers, cancel))?
         }
         Sniffed::Xz => {
             return Err(VfsError::UnsupportedEncoding(
@@ -297,7 +301,7 @@ where
         }
         Sniffed::Zip | Sniffed::Unknown => source,
     };
-    let (magic, rest) = peek(decoded).map_err(|e| limits.fail(e, &layers))?;
+    let (magic, rest) = peek(decoded).map_err(|e| limits.fail(e, &layers, cancel))?;
     decoded = rest;
     let inner = sniff(&magic);
     let object_layer = matches!(outer, Sniffed::Gzip | Sniffed::Zstd);
@@ -315,6 +319,12 @@ where
     let size_cap = size_cap.min(limits.max_bytes);
     let compressed = !layers.is_empty();
 
+    if fs::symlink_metadata(out_path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(VfsError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing to write through symlink",
+        )));
+    }
     let mut writer = BufWriter::new(File::create(out_path)?);
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
@@ -326,7 +336,7 @@ where
         let n = match decoded.read(&mut buf) {
             Ok(n) => n,
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            Err(err) => return Err(limits.fail(err, &layers)),
+            Err(err) => return Err(limits.fail(err, &layers, cancel)),
         };
         if n == 0 {
             break;
@@ -354,7 +364,7 @@ where
     })
 }
 
-pub(super) fn check_ratio(decoded: u64, packed: u64) -> Result<(), VfsError> {
+pub(crate) fn check_ratio(decoded: u64, packed: u64) -> Result<(), VfsError> {
     if decoded > RATIO_GRACE_BYTES && decoded / packed.max(1) > MAX_DECOMPRESSION_RATIO {
         return Err(VfsError::CompressedObject(format!(
             "decompression ratio exceeds {MAX_DECOMPRESSION_RATIO}:1 \
@@ -432,7 +442,17 @@ fn classify_zip(path: &Path) -> Result<ZipKind, VfsError> {
         path: path.to_path_buf(),
         source,
     };
-    let archive = ZipArchive::new(BufReader::new(File::open(path)?)).map_err(zip_err)?;
+    let archive = open_guarded_zip(BufReader::new(File::open(path)?), path)?;
+    if archive.len() > crate::vfs::MAX_PK3_ENTRIES {
+        return Err(VfsError::CorruptArchive {
+            path: path.to_path_buf(),
+            reason: format!(
+                "archive has {} entries (limit {})",
+                archive.len(),
+                crate::vfs::MAX_PK3_ENTRIES
+            ),
+        });
+    }
     let mut pk3s = Vec::new();
     let mut problem = None;
     for i in 0..archive.len() {
@@ -445,7 +465,7 @@ fn classify_zip(path: &Path) -> Result<ZipKind, VfsError> {
             let escapes = entry.enclosed_name().is_none();
             problem = wrapper_entry_problem(&name, escapes, entry.is_symlink(), entry.encrypted());
         }
-        if !entry.is_dir() && extension(&name).as_deref() == Some("pk3") {
+        if !entry.is_dir() && extension(&name).as_deref() == Some("pk3") && pk3s.len() < 2 {
             pk3s.push((i, name));
         }
     }
@@ -492,7 +512,7 @@ where
         path: wrapper.to_path_buf(),
         source,
     };
-    let mut archive = ZipArchive::new(BufReader::new(File::open(wrapper)?)).map_err(zip_err)?;
+    let mut archive = open_guarded_zip(BufReader::new(File::open(wrapper)?), wrapper)?;
     let mut entry = archive.by_index(index).map_err(zip_err)?;
     let declared = entry.size();
     let packed = entry.compressed_size();
@@ -504,6 +524,12 @@ where
     }
     check_ratio(declared, packed)?;
 
+    if fs::symlink_metadata(out).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(VfsError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing to extract wrapper through symlink",
+        )));
+    }
     let mut writer = BufWriter::new(File::create(out)?);
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
@@ -590,16 +616,20 @@ fn zstd_reader<'a>(source: Box<dyn Read + 'a>) -> io::Result<Box<dyn Read + 'a>>
     Ok(Box::new(ZstdReader::new(BufReader::new(source))?))
 }
 
-/// Counts bytes taken from the network and stops reading past `limit` (so a decoder that
-/// consumes input without producing output cannot read forever).
-struct CountingReader<R> {
+/// Counts bytes taken from the network and stops reading past `limit` or on cancellation (so a
+/// decoder that consumes input without producing output cannot spin forever).
+struct CountingReader<'a, R> {
     inner: R,
     count: Rc<Cell<u64>>,
     limit: u64,
+    cancel: &'a AtomicBool,
 }
 
-impl<R: Read> Read for CountingReader<R> {
+impl<R: Read> Read for CountingReader<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(io::Error::other("download cancelled"));
+        }
         if self.count.get() > self.limit {
             return Err(io::Error::other("transfer size limit exceeded"));
         }
@@ -609,15 +639,25 @@ impl<R: Read> Read for CountingReader<R> {
     }
 }
 
+/// Maximum total zstd frames accepted in a single stream (bounds empty-frame CPU spin).
+const MAX_ZSTD_FRAMES: usize = 4_096;
+
+/// Maximum consecutive empty zstd frames accepted without producing output.
+const MAX_EMPTY_ZSTD_FRAMES: usize = 64;
+
 /// Multi-frame zstd decoder (`ruzstd` decodes one frame per [`StreamingDecoder`]).
 pub(super) struct ZstdReader<R: BufRead> {
     decoder: Option<StreamingDecoder<R, FrameDecoder>>,
+    frames: usize,
+    empty_run: usize,
 }
 
 impl<R: BufRead> ZstdReader<R> {
     pub(super) fn new(source: R) -> io::Result<Self> {
         Ok(Self {
             decoder: Some(zstd_frame(source)?),
+            frames: 1,
+            empty_run: 0,
         })
     }
 }
@@ -642,6 +682,7 @@ impl<R: BufRead> Read for ZstdReader<R> {
             };
             let n = decoder.read(buf)?;
             if n > 0 {
+                self.empty_run = 0;
                 return Ok(n);
             }
             // Frame complete: continue with the next frame, if any.
@@ -651,6 +692,14 @@ impl<R: BufRead> Read for ZstdReader<R> {
             let mut source = finished.into_inner();
             if source.fill_buf()?.is_empty() {
                 return Ok(0);
+            }
+            self.frames += 1;
+            self.empty_run += 1;
+            if self.frames > MAX_ZSTD_FRAMES || self.empty_run > MAX_EMPTY_ZSTD_FRAMES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "too many zstd frames in stream",
+                ));
             }
             self.decoder = Some(zstd_frame(source)?);
         }

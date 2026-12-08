@@ -88,6 +88,14 @@ pub enum BspError {
         reason: String,
     },
 
+    /// Lump contents are individually well-formed but structurally hostile (cyclic or shared BSP
+    /// node tree, or index ranges that overlap enough to multiply loader allocations).
+    #[error("invalid BSP structure: {reason}")]
+    InvalidStructure {
+        /// Description of the validation failure.
+        reason: String,
+    },
+
     /// Underlying virtual filesystem error when loading a map via [`etgold_vfs::Vfs`].
     #[error("VFS error loading BSP: {0}")]
     Vfs(#[from] etgold_vfs::VfsError),

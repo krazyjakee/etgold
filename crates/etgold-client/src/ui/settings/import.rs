@@ -229,7 +229,7 @@ pub(super) fn is_safe_import_cvar(
         "net_",
         "sv_",
         "password",
-        "rconpassword",
+        "rcon",
         "g_password",
         "cl_guid",
         "cl_profile",
@@ -241,6 +241,9 @@ pub(super) fn is_safe_import_cvar(
         "com_crashed",
         "com_ignorecrash",
         "com_pid",
+        "com_update",
+        "cl_avi",
+        "cl_mirror",
     ];
     if BLOCKED_PREFIXES.iter().any(|p| lower.starts_with(p)) {
         return false;
@@ -249,10 +252,16 @@ pub(super) fn is_safe_import_cvar(
     if let Some(cvar) = cvars.get(name)
         && !cvar.flags().contains(CvarFlags::USER_CREATED)
     {
-        // A live ETGold cvar: import unless it is not the player's to set.
-        return !cvar
-            .flags()
-            .intersects(CvarFlags::ROM | CvarFlags::INIT | CvarFlags::CHEAT | CvarFlags::TEMP);
+        // A live ETGold cvar: import unless it is not the player's to set. `PROTECTED` cvars
+        // (update feed, ffmpeg pipe options, mirror URLs) steer code paths that must never be
+        // taken over by an imported config.
+        return !cvar.flags().intersects(
+            CvarFlags::ROM
+                | CvarFlags::INIT
+                | CvarFlags::CHEAT
+                | CvarFlags::TEMP
+                | CvarFlags::PROTECTED,
+        );
     }
     // User `vstr` scripts the imported binds / scripts call.
     if scripts.contains(&lower) {

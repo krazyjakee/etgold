@@ -18,6 +18,7 @@
 //! instances. Walls and pieces are pushed into `Terrain::obstacles` so scatter, dressing and
 //! spawns avoid them.
 
+mod decor;
 mod furniture;
 mod interiors;
 mod planner;
@@ -28,6 +29,8 @@ use std::fmt::Write as _;
 use etgold_bsp::{EgwInstance, EgwLodEntry};
 use glam::Vec2;
 
+use self::decor::Decor;
+pub(super) use self::decor::load_decor_glbs;
 pub(super) use self::furniture::{Gen, generated_glbs};
 use self::interiors::furnish_interiors;
 use self::planner::Plan;
@@ -271,7 +274,11 @@ fn r1(v: f32) -> f32 {
 }
 
 /// Every compound piece instance plus furnished interiors.
-pub(super) fn compound_instances(t: &Terrain, prop_glbs: &[(String, Vec<u8>)]) -> Vec<EgwInstance> {
+pub(super) fn compound_instances(
+    t: &Terrain,
+    prop_glbs: &[(String, Vec<u8>)],
+    decor: &std::collections::BTreeSet<Decor>,
+) -> Vec<EgwInstance> {
     let mut out = Vec::new();
     for c in &t.compounds {
         for piece in &c.pieces {
@@ -345,6 +352,6 @@ pub(super) fn compound_instances(t: &Terrain, prop_glbs: &[(String, Vec<u8>)]) -
             }
         }
     }
-    out.extend(furnish_interiors(t, prop_glbs));
+    out.extend(furnish_interiors(t, prop_glbs, decor));
     out
 }

@@ -152,7 +152,10 @@ pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld
     // Capture-site compound cover pieces + furnished interiors (generated `cmp_*` models).
     let compound_glbs = compounds::generated_glbs()?;
     model_sources.extend(compound_glbs.iter().cloned());
-    instances.extend(compounds::compound_instances(t, &prop_glbs));
+    // Authored interior dressing: whichever decor `.glb`s exist are packed and placed.
+    let (decor_glbs, decor) = compounds::load_decor_glbs(pack_dir);
+    model_sources.extend(decor_glbs.iter().cloned());
+    instances.extend(compounds::compound_instances(t, &prop_glbs, &decor));
     clear_clutter_around_mg42s(&mut instances, &layout.gameplay);
 
     let layer_names: Vec<String> = textures::LAYERS
@@ -301,6 +304,7 @@ pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld
         .extend(crate::vehicles::iron_valley_vehicle_files(pack_dir)?);
     compiled.extra_files.extend(prop_glbs);
     compiled.extra_files.extend(compound_glbs);
+    compiled.extra_files.extend(decor_glbs);
     compiled
         .extra_files
         .extend(river::bridge_objective_glbs(t)?);

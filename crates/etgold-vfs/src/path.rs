@@ -5,14 +5,65 @@ use std::path::PathBuf;
 
 use crate::error::VfsError;
 
+/// Maximum length of a single game directory name (`fs_game` / `fs_basegame`).
+const MAX_GAME_DIR_LEN: usize = 64;
+
+/// Maximum length of a single download path segment (`<mod>` or `<file>.pk3`).
+const MAX_DOWNLOAD_SEGMENT_LEN: usize = 128;
+
+/// Returns `true` if `segment` (ignoring any `.ext` suffix) matches a Windows DOS reserved
+/// device name (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM0..9`, `LPT0..9`). A
+/// server-chosen download name like `COM1.pk3` would otherwise stream bytes to a serial port.
+pub(crate) fn is_windows_reserved_name(segment: &str) -> bool {
+    let stem = segment.split('.').next().unwrap_or(segment);
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
+            | "COM0"
+            | "LPT0"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// Returns `true` if `name` collides with an ETGold internal `fs_homepath` directory that must
+/// never be mounted or targeted as a server/mod `fs_game`.
+fn is_reserved_home_dir(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "dlcache" | "etgold-packs" | "etgold-cache" | "cache" | "screenshots" | "videos" | "crash"
+    )
+}
+
 /// Normalize a virtual filesystem file path to lowercase forward-slash form, borrowing the
 /// input without allocating when it is already canonical.
 ///
 /// Enforces W:ET VFS path invariants:
-/// - Rejects empty paths and null bytes (`\0`).
+/// - Rejects empty paths, null bytes (`\0`), and ASCII control characters (`\r`, `\n`, etc.).
 /// - Normalizes backslashes (`\`) to forward slashes (`/`).
 /// - Strictly rejects leading slashes (`/`, `\`), trailing slashes, `..` traversal components,
-///   and Windows drive prefixes (e.g. `C:...`).
+///   Windows drive prefixes (`C:...`), and colons (`:`, blocking NTFS Alternate Data Streams).
 /// - Collapses redundant internal `/` and `.` segments.
 /// - Lowercases ASCII characters for case-insensitive lookups.
 pub fn normalize_vfs_path_cow(path: &str) -> Result<Cow<'_, str>, VfsError> {
@@ -23,10 +74,12 @@ pub fn normalize_vfs_path_cow(path: &str) -> Result<Cow<'_, str>, VfsError> {
             reason: "path is empty",
         });
     }
-    if bytes.contains(&0) {
+    // A pk3 entry named `demos/x\nseta …\n.dm_84` would otherwise smuggle a newline into console
+    // command lines (`demo "<name>"`) that UI code builds from VFS listings.
+    if bytes.iter().any(|&b| b < 0x20 || b == 0x7F) {
         return Err(VfsError::InvalidPath {
             path: path.to_owned(),
-            reason: "path contains null byte",
+            reason: "path contains control character",
         });
     }
     if matches!(bytes[0], b'/' | b'\\') {
@@ -41,10 +94,10 @@ pub fn normalize_vfs_path_cow(path: &str) -> Result<Cow<'_, str>, VfsError> {
             reason: "trailing slash is not allowed for file paths",
         });
     }
-    if has_drive_prefix(path) {
+    if has_drive_prefix(path) || bytes.contains(&b':') {
         return Err(VfsError::InvalidPath {
             path: path.to_owned(),
-            reason: "drive letter prefix is not allowed",
+            reason: "drive letter or colon is not allowed",
         });
     }
 
@@ -116,10 +169,10 @@ pub fn normalize_vfs_dir(dir: &str) -> Result<String, VfsError> {
     if bytes.is_empty() {
         return Ok(String::new());
     }
-    if bytes.contains(&0) {
+    if bytes.iter().any(|&b| b < 0x20 || b == 0x7F) {
         return Err(VfsError::InvalidPath {
             path: dir.to_owned(),
-            reason: "directory path contains null byte",
+            reason: "directory path contains control character",
         });
     }
     if matches!(bytes[0], b'/' | b'\\') {
@@ -128,10 +181,10 @@ pub fn normalize_vfs_dir(dir: &str) -> Result<String, VfsError> {
             reason: "leading slash is not allowed",
         });
     }
-    if has_drive_prefix(dir) {
+    if has_drive_prefix(dir) || bytes.contains(&b':') {
         return Err(VfsError::InvalidPath {
             path: dir.to_owned(),
-            reason: "drive letter prefix is not allowed",
+            reason: "drive letter or colon is not allowed",
         });
     }
 
@@ -166,22 +219,30 @@ pub(crate) fn validate_game_dir(game_dir: &str) -> Result<String, VfsError> {
     if trimmed.is_empty() {
         return Ok("etmain".to_owned());
     }
-    if trimmed.as_bytes().contains(&0) {
+    if trimmed.len() > MAX_GAME_DIR_LEN {
         return Err(VfsError::InvalidPath {
             path: game_dir.to_owned(),
-            reason: "fs_game contains null byte",
+            reason: "fs_game exceeds maximum length",
         });
     }
-    if trimmed.contains('/') || trimmed.contains('\\') || trimmed == "." || trimmed == ".." {
+    if trimmed.starts_with('.') || trimmed.ends_with('.') || trimmed.contains("..") {
         return Err(VfsError::InvalidPath {
             path: game_dir.to_owned(),
-            reason: "fs_game must be a single directory name without separators or '..'",
+            reason: "fs_game must not start/end with '.' or contain '..'",
         });
     }
-    if has_drive_prefix(trimmed) {
+    if trimmed.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
         return Err(VfsError::InvalidPath {
             path: game_dir.to_owned(),
-            reason: "fs_game must not contain a drive prefix",
+            reason: "fs_game contains disallowed path characters",
+        });
+    }
+    if is_windows_reserved_name(trimmed) || is_reserved_home_dir(trimmed) {
+        return Err(VfsError::InvalidPath {
+            path: game_dir.to_owned(),
+            reason: "fs_game uses a reserved directory name",
         });
     }
     Ok(trimmed.to_owned())
@@ -308,16 +369,34 @@ fn validate_download_segment(
             },
         });
     }
-    if segment.starts_with('.') {
+    if segment.len() > MAX_DOWNLOAD_SEGMENT_LEN {
         return Err(VfsError::UnsafeDownloadPath {
             path: full_path.to_owned(),
-            reason: "path segments must not start with '.'",
+            reason: "path segment exceeds maximum length",
+        });
+    }
+    if segment.starts_with('.') || segment.ends_with('.') {
+        return Err(VfsError::UnsafeDownloadPath {
+            path: full_path.to_owned(),
+            reason: "path segments must not start or end with '.'",
         });
     }
     if segment.contains("..") {
         return Err(VfsError::UnsafeDownloadPath {
             path: full_path.to_owned(),
             reason: "path segments must not contain '..'",
+        });
+    }
+    if is_windows_reserved_name(segment) {
+        return Err(VfsError::UnsafeDownloadPath {
+            path: full_path.to_owned(),
+            reason: "path segment uses a reserved Windows device name",
+        });
+    }
+    if label == "mod directory" && is_reserved_home_dir(segment) {
+        return Err(VfsError::UnsafeDownloadPath {
+            path: full_path.to_owned(),
+            reason: "mod directory uses a reserved ETGold directory name",
         });
     }
     if !segment.bytes().all(is_download_name_byte) {
@@ -361,8 +440,11 @@ fn is_download_name_byte(b: u8) -> bool {
 #[must_use]
 pub fn is_valid_download_segment(segment: &str) -> bool {
     !segment.is_empty()
+        && segment.len() <= MAX_DOWNLOAD_SEGMENT_LEN
         && !segment.starts_with('.')
+        && !segment.ends_with('.')
         && !segment.contains("..")
+        && !is_windows_reserved_name(segment)
         && segment.bytes().all(is_download_name_byte)
 }
 
@@ -429,6 +511,25 @@ mod tests {
                 normalize_vfs_path_cow(invalid).is_err(),
                 "expected Err for {invalid:?}"
             );
+        }
+    }
+
+    #[test]
+    fn hostile_names_are_rejected() {
+        for bad in ["demos/x\nseta foo 1\n.dm_84", "a\tb.cfg", "x\u{7f}.tga"] {
+            assert!(normalize_vfs_path(bad).is_err(), "{bad:?}");
+        }
+        for bad in [
+            "etmain/dlcache/COM1.pk3",
+            "etmain/dlcache/nul.pk3",
+            "etmain/dlcache/LPT9.foo.pk3",
+            "etmain/dlcache/CONOUT$.pk3",
+            "etmain./x.pk3",
+        ] {
+            assert!(sanitize_local_download_path(bad).is_err(), "{bad}");
+        }
+        for good in ["etmain/dlcache/com10.pk3", "etmain/dlcache/console.pk3"] {
+            assert!(sanitize_local_download_path(good).is_ok(), "{good}");
         }
     }
 }

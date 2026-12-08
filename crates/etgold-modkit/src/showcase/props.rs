@@ -295,7 +295,7 @@ impl PropKind {
 }
 
 /// Resolve the `maps/ironvalley/props` directory on disk.
-fn resolve_props_dir(pack_dir: Option<&Path>) -> Result<PathBuf, String> {
+pub(super) fn resolve_props_dir(pack_dir: Option<&Path>) -> Result<PathBuf, String> {
     let mut candidates = Vec::new();
     if let Some(dir) = pack_dir {
         candidates.push(dir.join("props"));

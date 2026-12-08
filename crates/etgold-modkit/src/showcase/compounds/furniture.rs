@@ -34,6 +34,21 @@ pub(in crate::showcase) enum Gen {
     Headstone,
     Rubble,
     Stall,
+    // Interior dressing (see `maps/ironvalley/props/INTERIOR_DRESSING.md`). All but `Desk` and
+    // `FilingCabinet` are non-solid decor ([`Gen::is_decor`]).
+    Picture,
+    NoticeBoard,
+    WallMap,
+    SignNoSmoking,
+    SignAmmo,
+    SignIssue,
+    Crucifix,
+    WallShelf,
+    Rug,
+    Bedroll,
+    PlasterScatter,
+    Desk,
+    FilingCabinet,
 }
 
 const WOOD: &str = "textures/wood/wood_m02";
@@ -49,6 +64,17 @@ const MATTRESS: &str = "textures/props/bags_m01";
 const RUBBLE: &str = "textures/rubble/debri_m01";
 const HAY: &str = "textures/props/hay";
 const CRATE: &str = "textures/props/box_m01";
+// Face-mapped stock artwork (each face shows the whole texture once).
+const PAINTING: &str = "textures/chat/picture_05";
+const PAPERS_BOARD: &str = "textures/props/board_c03";
+const MAP_BOARD: &str = "textures/props_sd/board_cl01m";
+const SIGN_NO_SMOKING: &str = "textures/props/sign_m2dm";
+const SIGN_AMMO: &str = "textures/props/sign_c18";
+const SIGN_ISSUE: &str = "textures/props/sign_c27";
+const CARPET: &str = "textures/chat/carpet_c03";
+const BEDLINEN: &str = "textures/chat/bedlinen_c02";
+const DESK_FRONT: &str = "textures/chat/desk1";
+const FILE_CABINET: &str = "textures/props/file_cab_m01";
 
 /// Fallback base colour (sRGB average) of each stock material.
 fn base_color(mat: &str) -> [f32; 4] {
@@ -64,13 +90,21 @@ fn base_color(mat: &str) -> [f32; 4] {
         RUBBLE => [0.38, 0.35, 0.31],
         HAY => [0.62, 0.52, 0.30],
         CRATE => [0.36, 0.28, 0.18],
+        PAINTING => [0.34, 0.33, 0.24],
+        PAPERS_BOARD | MAP_BOARD => [0.42, 0.36, 0.28],
+        SIGN_NO_SMOKING | SIGN_AMMO => [0.45, 0.12, 0.10],
+        SIGN_ISSUE => [0.40, 0.34, 0.27],
+        CARPET => [0.30, 0.24, 0.17],
+        BEDLINEN => [0.20, 0.24, 0.20],
+        DESK_FRONT => [0.14, 0.11, 0.08],
+        FILE_CABINET => [0.18, 0.19, 0.20],
         _ => [0.5, 0.5, 0.5],
     };
     [c[0], c[1], c[2], 1.0]
 }
 
 impl Gen {
-    pub(in crate::showcase) const ALL: [Self; 18] = [
+    pub(in crate::showcase) const ALL: [Self; 31] = [
         Self::Table,
         Self::Bed,
         Self::Wardrobe,
@@ -89,6 +123,19 @@ impl Gen {
         Self::Headstone,
         Self::Rubble,
         Self::Stall,
+        Self::Picture,
+        Self::NoticeBoard,
+        Self::WallMap,
+        Self::SignNoSmoking,
+        Self::SignAmmo,
+        Self::SignIssue,
+        Self::Crucifix,
+        Self::WallShelf,
+        Self::Rug,
+        Self::Bedroll,
+        Self::PlasterScatter,
+        Self::Desk,
+        Self::FilingCabinet,
     ];
 
     pub(in crate::showcase) const fn stem(self) -> &'static str {
@@ -111,6 +158,19 @@ impl Gen {
             Self::Headstone => "cmp_headstone",
             Self::Rubble => "cmp_rubble",
             Self::Stall => "cmp_stall",
+            Self::Picture => "cmp_picture",
+            Self::NoticeBoard => "cmp_notice_board",
+            Self::WallMap => "cmp_wall_map",
+            Self::SignNoSmoking => "cmp_sign_no_smoking",
+            Self::SignAmmo => "cmp_sign_ammo",
+            Self::SignIssue => "cmp_sign_issue",
+            Self::Crucifix => "cmp_crucifix",
+            Self::WallShelf => "cmp_wall_shelf",
+            Self::Rug => "cmp_rug",
+            Self::Bedroll => "cmp_bedroll",
+            Self::PlasterScatter => "cmp_plaster_scatter",
+            Self::Desk => "cmp_desk",
+            Self::FilingCabinet => "cmp_filing_cabinet",
         }
     }
 
@@ -139,7 +199,73 @@ impl Gen {
             Self::Headstone => Vec2::new(14.0, 4.0),
             Self::Rubble => Vec2::new(56.0, 40.0),
             Self::Stall => Vec2::new(64.0, 34.0),
+            Self::Picture => Vec2::new(12.0, 1.0),
+            Self::NoticeBoard => Vec2::new(20.0, 1.0),
+            Self::WallMap => Vec2::new(26.0, 1.0),
+            Self::SignNoSmoking | Self::SignAmmo => Vec2::new(16.0, 0.5),
+            Self::SignIssue => Vec2::new(12.0, 0.5),
+            Self::Crucifix => Vec2::new(5.0, 1.0),
+            Self::WallShelf => Vec2::new(24.0, 5.0),
+            Self::Rug => Vec2::new(44.0, 30.0),
+            Self::Bedroll => Vec2::new(14.0, 34.0),
+            Self::PlasterScatter => Vec2::new(22.0, 14.0),
+            Self::Desk => Vec2::new(28.0, 13.0),
+            Self::FilingCabinet => Vec2::new(12.0, 10.0),
         }
+    }
+
+    /// Model height above its origin (`Z = 0`).
+    pub(in crate::showcase) const fn height(self) -> f32 {
+        match self {
+            Self::Table => 30.0,
+            Self::Bed => 38.0,
+            Self::Wardrobe => 92.0,
+            Self::Dresser => 41.0,
+            Self::Bookshelf => 84.0,
+            Self::Stove => 110.0,
+            Self::Bench => 18.0,
+            Self::Pew => 40.0,
+            Self::Altar => 44.0,
+            Self::Workbench => 46.0,
+            Self::Rack => 97.0,
+            Self::Cart => 60.0,
+            Self::Well => 140.0,
+            Self::Trough => 30.0,
+            Self::Tomb => 36.0,
+            Self::Headstone => 38.0,
+            Self::Rubble => 40.0,
+            Self::Stall => 96.0,
+            Self::Picture => 24.0,
+            Self::NoticeBoard => 40.0,
+            Self::WallMap => 26.0,
+            Self::SignNoSmoking | Self::SignAmmo => 16.0,
+            Self::SignIssue => 24.0,
+            Self::Crucifix => 18.0,
+            Self::WallShelf => 12.0,
+            Self::Rug => 0.6,
+            Self::Bedroll => 5.0,
+            Self::PlasterScatter => 3.0,
+            Self::Desk => 31.0,
+            Self::FilingCabinet => 52.0,
+        }
+    }
+
+    /// Non-solid interior dressing: no `col_*` hulls, never affects movement, shots or sight.
+    pub(in crate::showcase) const fn is_decor(self) -> bool {
+        matches!(
+            self,
+            Self::Picture
+                | Self::NoticeBoard
+                | Self::WallMap
+                | Self::SignNoSmoking
+                | Self::SignAmmo
+                | Self::SignIssue
+                | Self::Crucifix
+                | Self::WallShelf
+                | Self::Rug
+                | Self::Bedroll
+                | Self::PlasterScatter
+        )
     }
 
     /// Whether the model stops bullets and players well enough to count as hard cover.
@@ -406,6 +532,59 @@ impl Gen {
                 m.col("wood", [-56.0, 24.0, 0.0], [-52.0, 28.0, 96.0]);
                 m.col("wood", [52.0, 24.0, 0.0], [56.0, 28.0, 96.0]);
             }
+            // Wall-hung boards and signs: back flush with the wall at `+Y`, face at `-Y`.
+            Self::Picture => m.face(PAINTING, [-12.0, -1.0, 0.0], [12.0, 1.0, 24.0]),
+            Self::NoticeBoard => {
+                m.bx(WOOD, [-20.0, -0.5, 0.0], [20.0, 1.0, 40.0]);
+                m.face(PAPERS_BOARD, [-19.0, -1.0, 1.0], [19.0, -0.5, 39.0]);
+            }
+            Self::WallMap => m.face(MAP_BOARD, [-26.0, -1.0, 0.0], [26.0, 1.0, 26.0]),
+            Self::SignNoSmoking => m.face(SIGN_NO_SMOKING, [-16.0, -0.5, 0.0], [16.0, 0.5, 16.0]),
+            Self::SignAmmo => m.face(SIGN_AMMO, [-16.0, -0.5, 0.0], [16.0, 0.5, 16.0]),
+            Self::SignIssue => m.face(SIGN_ISSUE, [-12.0, -0.5, 0.0], [12.0, 0.5, 24.0]),
+            Self::Crucifix => {
+                m.bx(DESK, [-1.0, -1.0, 0.0], [1.0, 1.0, 18.0]);
+                m.bx(DESK, [-5.0, -1.0, 11.0], [5.0, 1.0, 13.0]);
+            }
+            Self::WallShelf => {
+                m.bx(PLANK, [-24.0, -5.0, 0.0], [24.0, 5.0, 1.5]);
+                for x in [-18.0f32, 18.0] {
+                    m.bx(WOOD, [x - 1.0, 3.0, -6.0], [x + 1.0, 5.0, 0.0]);
+                }
+                m.bx(BOOKS, [-22.0, -3.0, 1.5], [-4.0, 4.0, 10.5]);
+                m.bx(CRATE, [2.0, -3.0, 1.5], [10.0, 4.0, 7.5]);
+                m.bx(METAL, [14.0, -2.0, 1.5], [19.0, 3.0, 9.5]);
+            }
+            // Floor cards: flat, non-solid.
+            Self::Rug => m.face(CARPET, [-44.0, -30.0, 0.0], [44.0, 30.0, 0.6]),
+            Self::Bedroll => {
+                m.face(BEDLINEN, [-14.0, -34.0, 0.0], [14.0, 26.0, 3.0]);
+                m.face(BEDLINEN, [-12.0, 24.0, 0.0], [12.0, 34.0, 5.0]);
+            }
+            Self::PlasterScatter => {
+                for (x, y, w, d, h) in [
+                    (-14.0f32, -6.0f32, 9.0f32, 6.0f32, 3.0f32),
+                    (4.0, 4.0, 7.0, 5.0, 2.5),
+                    (12.0, -8.0, 5.0, 4.0, 2.0),
+                    (-4.0, 9.0, 4.0, 3.0, 1.5),
+                    (-20.0, 8.0, 3.0, 3.0, 1.5),
+                    (18.0, 6.0, 4.0, 3.0, 1.5),
+                ] {
+                    m.bx(RUBBLE, [x - w, y - d, 0.0], [x + w, y + d, h]);
+                }
+            }
+            // Office furniture (solid, against a wall).
+            Self::Desk => {
+                m.bx(WOOD, [-27.0, -12.0, 0.0], [27.0, 13.0, 28.0]);
+                m.face(DESK_FRONT, [-26.0, -12.5, 2.0], [26.0, -12.0, 27.0]);
+                m.bx(DESK, [-28.0, -13.0, 28.0], [28.0, 13.0, 31.0]);
+                m.col("wood", [-28.0, -13.0, 0.0], [28.0, 13.0, 31.0]);
+            }
+            Self::FilingCabinet => {
+                m.bx(METAL, [-12.0, -9.5, 0.0], [12.0, 10.0, 52.0]);
+                m.face(FILE_CABINET, [-11.5, -10.0, 1.0], [11.5, -9.5, 51.0]);
+                m.col("metal", [-12.0, -10.0, 0.0], [12.0, 10.0, 52.0]);
+            }
         }
         m.finish(self.stem())
     }
@@ -424,6 +603,8 @@ struct ColBox {
 #[derive(Default)]
 struct Model {
     parts: BTreeMap<&'static str, GeoAccum>,
+    /// Face-mapped parts: every box face shows the whole texture once (signs, boards, rugs).
+    faces: BTreeMap<&'static str, GeoAccum>,
     cols: Vec<ColBox>,
 }
 
@@ -436,6 +617,14 @@ impl Model {
 
     fn bx(&mut self, mat: &'static str, lo: [f32; 3], hi: [f32; 3]) {
         self.geo(mat)
+            .push_box(Vec3::from_array(lo), Vec3::from_array(hi));
+    }
+
+    /// Box whose faces each map the whole texture (`0..1` UVs).
+    fn face(&mut self, mat: &'static str, lo: [f32; 3], hi: [f32; 3]) {
+        self.faces
+            .entry(mat)
+            .or_default()
             .push_box(Vec3::from_array(lo), Vec3::from_array(hi));
     }
 
@@ -478,7 +667,7 @@ impl Model {
     fn finish(self, stem: &str) -> Result<Vec<u8>, String> {
         let mut b = GlbBuilder::new();
         let mut nodes = Vec::new();
-        for (i, (mat, geo)) in self.parts.iter().enumerate() {
+        for (i, (mat, geo)) in self.parts.iter().chain(self.faces.iter()).enumerate() {
             let m = b.add_material(mat, base_color(mat), 0.0, 0.9);
             let mesh = b.add_mesh(&format!("{stem}_{i}"), geo, m)?;
             nodes.push(b.add_node(&format!("{stem}_{i}"), Some(mesh), Vec3::ZERO, Vec::new()));

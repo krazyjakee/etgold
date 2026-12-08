@@ -196,6 +196,38 @@ fn is_excluded_loose_path(normalized_path: &str) -> bool {
 /// (`base_path`) are read-only and never invoke `stat` or `fs::read_dir` on misses; only
 /// `fs_homepath` directories fall back to live filesystem lookups for runtime-written files
 /// (such as `.cfg` scripts written by `writeconfig`).
+/// Returns `true` if `path` exists as a regular file without following symlinks.
+#[inline]
+fn is_regular_file_nofollow(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+}
+
+/// Returns `true` if `path` exists as a real directory without following symlinks.
+#[inline]
+fn is_dir_nofollow(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+}
+
+/// Verify that no intermediate component between `root` and `rel` is a symlink and that the final
+/// target satisfies `check_last`.
+fn no_symlink_in_rel(root: &Path, rel: &str, expect_dir: bool) -> bool {
+    let mut current = root.to_path_buf();
+    let mut parts = rel.split('/').peekable();
+    while let Some(part) = parts.next() {
+        current.push(part);
+        let is_last = parts.peek().is_none();
+        let ok = if is_last && !expect_dir {
+            is_regular_file_nofollow(&current)
+        } else {
+            is_dir_nofollow(&current)
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
 pub(super) fn resolve_loose_file<'a>(
     dir: &'a DirLayer,
     normalized_path: &str,
@@ -207,7 +239,7 @@ pub(super) fn resolve_loose_file<'a>(
         return None;
     }
     let direct = dir.root.join(normalized_path);
-    if direct.is_file() {
+    if no_symlink_in_rel(&dir.root, normalized_path, false) {
         return Some(Cow::Owned(direct));
     }
     if normalized_path.ends_with(".cfg")
@@ -224,7 +256,7 @@ fn resolve_loose_file_ci(root: &Path, normalized_path: &str) -> Option<PathBuf> 
     while let Some(segment) = segments.next() {
         let is_last = segments.peek().is_none();
         let exact = current.join(segment);
-        if (is_last && exact.is_file()) || (!is_last && exact.is_dir()) {
+        if (is_last && is_regular_file_nofollow(&exact)) || (!is_last && is_dir_nofollow(&exact)) {
             current = exact;
             continue;
         }
@@ -238,7 +270,7 @@ fn resolve_loose_file_ci(root: &Path, normalized_path: &str) -> Option<PathBuf> 
                 && name.eq_ignore_ascii_case(segment)
             {
                 let p = entry.path();
-                if (is_last && p.is_file()) || (!is_last && p.is_dir()) {
+                if (is_last && is_regular_file_nofollow(&p)) || (!is_last && is_dir_nofollow(&p)) {
                     found = Some(p);
                     break;
                 }
@@ -246,7 +278,7 @@ fn resolve_loose_file_ci(root: &Path, normalized_path: &str) -> Option<PathBuf> 
         }
         current = found?;
     }
-    current.is_file().then_some(current)
+    is_regular_file_nofollow(&current).then_some(current)
 }
 
 /// Resolve a normalized VFS directory inside a loose directory root (case-insensitively).
@@ -255,7 +287,7 @@ fn resolve_loose_dir(root: &Path, norm_dir: &str) -> Option<PathBuf> {
         return root.is_dir().then(|| root.to_path_buf());
     }
     let direct = root.join(norm_dir);
-    if direct.is_dir() {
+    if no_symlink_in_rel(root, norm_dir, true) {
         return Some(direct);
     }
 
@@ -266,7 +298,7 @@ fn resolve_loose_dir(root: &Path, norm_dir: &str) -> Option<PathBuf> {
         for entry in entries.flatten() {
             if let Some(name) = entry.file_name().to_str()
                 && name.eq_ignore_ascii_case(segment)
-                && entry.path().is_dir()
+                && is_dir_nofollow(&entry.path())
             {
                 found = Some(entry.path());
                 break;
@@ -275,7 +307,7 @@ fn resolve_loose_dir(root: &Path, norm_dir: &str) -> Option<PathBuf> {
         current = found?;
     }
 
-    current.is_dir().then_some(current)
+    is_dir_nofollow(&current).then_some(current)
 }
 
 pub(super) fn collect_loose_dir_files(

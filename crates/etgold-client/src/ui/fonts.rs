@@ -154,27 +154,41 @@ fn read_cstr(bytes: &[u8]) -> String {
     String::from_utf8_lossy(&bytes[..end]).replace('\\', "/")
 }
 
+/// Maximum unique bitmap atlas pages accepted from a single Q3 `.dat` font file.
+const MAX_ET_FONT_PAGES: usize = 8;
+
+/// Maximum scalable custom font file size accepted by `cg_customFont1/2` (16 MiB).
+const MAX_CUSTOM_FONT_BYTES: u64 = 16 * 1024 * 1024;
+
 /// Parses a little-endian Q3 `fontInfo_t` dump (`R_RegisterFont` `.dat` file).
 #[must_use]
 pub fn parse_et_font_dat(bytes: &[u8]) -> Option<EtFontInfo> {
     if bytes.len() < ET_FONT_DAT_LEN {
         return None;
     }
+    let clamp_metric = |v: i32| v.clamp(-4096, 4096);
+    let clamp_uv = |v: f32| {
+        if v.is_finite() {
+            v.clamp(-4.0, 4.0)
+        } else {
+            0.0
+        }
+    };
     let glyphs = (0..ET_FONT_GLYPHS)
         .map(|i| {
             let o = i * ET_GLYPH_RECORD_LEN;
             EtGlyph {
-                height: read_i32(bytes, o),
-                top: read_i32(bytes, o + 4),
-                bottom: read_i32(bytes, o + 8),
-                x_skip: read_i32(bytes, o + 16),
-                image_width: read_i32(bytes, o + 20),
-                image_height: read_i32(bytes, o + 24),
+                height: clamp_metric(read_i32(bytes, o)),
+                top: clamp_metric(read_i32(bytes, o + 4)),
+                bottom: clamp_metric(read_i32(bytes, o + 8)),
+                x_skip: clamp_metric(read_i32(bytes, o + 16)),
+                image_width: read_i32(bytes, o + 20).clamp(0, 4096),
+                image_height: read_i32(bytes, o + 24).clamp(0, 4096),
                 uv: [
-                    read_f32(bytes, o + 28),
-                    read_f32(bytes, o + 32),
-                    read_f32(bytes, o + 36),
-                    read_f32(bytes, o + 40),
+                    clamp_uv(read_f32(bytes, o + 28)),
+                    clamp_uv(read_f32(bytes, o + 32)),
+                    clamp_uv(read_f32(bytes, o + 36)),
+                    clamp_uv(read_f32(bytes, o + 40)),
                 ],
                 page: read_cstr(&bytes[o + 48..o + ET_GLYPH_RECORD_LEN]),
             }
@@ -182,7 +196,7 @@ pub fn parse_et_font_dat(bytes: &[u8]) -> Option<EtFontInfo> {
         .collect();
     let tail = ET_FONT_GLYPHS * ET_GLYPH_RECORD_LEN;
     let glyph_scale = read_f32(bytes, tail);
-    let glyph_scale = if glyph_scale.is_finite() && glyph_scale > 0.0 {
+    let glyph_scale = if glyph_scale.is_finite() && glyph_scale > 0.0 && glyph_scale <= 64.0 {
         glyph_scale
     } else {
         1.0
@@ -195,13 +209,17 @@ pub fn parse_et_font_dat(bytes: &[u8]) -> Option<EtFontInfo> {
 }
 
 impl EtFontInfo {
-    /// Unique atlas pages referenced by the glyphs, in first-use order.
+    /// Unique atlas pages referenced by the glyphs, in first-use order (capped at
+    /// [`MAX_ET_FONT_PAGES`] to prevent `.dat` font atlas OOM bombs).
     #[must_use]
     pub fn pages(&self) -> Vec<String> {
         let mut pages: Vec<String> = Vec::new();
         for glyph in &self.glyphs {
             if !glyph.page.is_empty() && !pages.iter().any(|p| p.eq_ignore_ascii_case(&glyph.page))
             {
+                if pages.len() >= MAX_ET_FONT_PAGES {
+                    break;
+                }
                 pages.push(glyph.page.clone());
             }
         }
@@ -362,6 +380,15 @@ pub fn is_scalable_font(bytes: &[u8]) -> bool {
     })
 }
 
+/// `true` when `bytes` pass [`is_scalable_font`] *and* parse as face 0 with `skrifa`, the parser
+/// `epaint` uses. A custom font comes from untrusted `.pk3` / home files, and `epaint` panics
+/// when [`egui::Context::set_fonts`] receives data it cannot parse, so malformed files must be
+/// rejected before install (callers then fall back to the bundled default font).
+#[must_use]
+pub fn is_valid_scalable_font(bytes: &[u8]) -> bool {
+    is_scalable_font(bytes) && skrifa::FontRef::from_index(bytes, 0).is_ok()
+}
+
 /// VFS lookups tried for a `cg_customFont*` value (`fonts/` prefix and `.ttf` / `.otf`
 /// extensions added when missing).
 #[must_use]
@@ -426,6 +453,24 @@ impl EtVfsFonts {
     }
 }
 
+fn read_bounded_font_file(path: &std::path::Path) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_CUSTOM_FONT_BYTES {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let cap = usize::try_from(meta.len().min(64 * 1024)).unwrap_or(0);
+    let mut buf = Vec::with_capacity(cap);
+    file.take(MAX_CUSTOM_FONT_BYTES + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if (buf.len() as u64) > MAX_CUSTOM_FONT_BYTES {
+        return None;
+    }
+    Some(buf)
+}
+
 fn read_custom_font(
     value: &str,
     vfs: Option<&MapVfsResource>,
@@ -435,11 +480,12 @@ fn read_custom_font(
     let candidates = custom_font_candidates(value);
     let from_vfs = vfs.and_then(|v| {
         candidates.iter().find_map(|c| {
-            if base_only {
-                v.vfs.read_base_bytes(c).ok()
+            let bytes = if base_only {
+                v.vfs.read_base_bytes(c).ok()?
             } else {
-                v.vfs.read_bytes(c).ok()
-            }
+                v.vfs.read_bytes(c).ok()?
+            };
+            ((bytes.len() as u64) <= MAX_CUSTOM_FONT_BYTES).then_some(bytes)
         })
     });
     let from_fs = || {
@@ -447,18 +493,28 @@ fn read_custom_font(
             crate::cmd::home_base_dir(cvars)
         } else {
             crate::cmd::home_game_dir(cvars)
-        };
+        }?;
         candidates.iter().find_map(|c| {
+            // The player may name a font file anywhere by absolute path (the cvar is `PROTECTED`,
+            // so servers cannot force it); relative names stay inside `fs_homepath/<game>/`
+            // without `..` traversal. Either way only bounded regular files are read (no FIFOs
+            // or devices).
             let p = std::path::Path::new(c);
-            let path = if p.is_absolute() {
-                p.to_path_buf()
-            } else {
-                home.as_ref()?.join(c)
-            };
-            std::fs::read(path).ok()
+            if p.is_absolute() {
+                return read_bounded_font_file(p);
+            }
+            etgold_vfs::normalize_vfs_path(c).ok()?;
+            let rel = c.replace('\\', "/");
+            read_bounded_font_file(&home.join(rel))
         })
     };
-    from_vfs.or_else(from_fs).filter(|b| is_scalable_font(b))
+    let font = from_vfs.or_else(from_fs)?;
+    if is_valid_scalable_font(&font) {
+        Some(font)
+    } else {
+        warn!("UI: custom font \"{value}\" failed to parse; using the default font");
+        None
+    }
 }
 
 /// (Re)loads `cg_customFont1/2` when the cvars or the mounted VFS change.
@@ -591,7 +647,11 @@ pub struct CustomFontPlugin;
 impl Plugin for CustomFontPlugin {
     fn build(&self, app: &mut App) {
         if let Some(mut cvars) = app.world_mut().get_resource_mut::<CvarStore>() {
-            let _ = cvars.0.register("cg_customFont1", "", CvarFlags::ARCHIVE);
+            let _ = cvars.0.register(
+                "cg_customFont1",
+                "",
+                CvarFlags::ARCHIVE | CvarFlags::PROTECTED,
+            );
             let _ = cvars.0.register(
                 "cg_customFont2",
                 "",
@@ -631,6 +691,10 @@ mod tests {
         assert!(is_scalable_font(BUNDLED_SANS_BOLD));
         assert!(is_scalable_font(b"OTTO...."));
         assert!(!is_scalable_font(b"\x89PNG"));
+        assert!(is_valid_scalable_font(BUNDLED_SANS_BOLD));
+        // Correct magic but truncated / garbage tables must be rejected, not handed to epaint.
+        assert!(!is_valid_scalable_font(b"\x00\x01\x00\x00garbage"));
+        assert!(!is_valid_scalable_font(b"OTTO...."));
     }
 
     fn synthetic_font() -> Vec<u8> {

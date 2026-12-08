@@ -141,15 +141,28 @@ fn cmd_version_info(ctx: &mut CmdContext<'_>, _args: &CmdArgs) {
 
 fn cmd_open_homepath(ctx: &mut CmdContext<'_>, _args: &CmdArgs) {
     let Some(home) = ctx
-        .cvars
-        .get_str("fs_homepath")
-        .map(str::trim)
-        .filter(|h| !h.is_empty())
-        .map(str::to_owned)
+        .vfs
+        .map(|v| v.config().home_path.display().to_string())
+        .filter(|h| !h.trim().is_empty())
+        .or_else(|| {
+            ctx.cvars
+                .get_str("fs_homepath")
+                .map(str::trim)
+                .filter(|h| !h.is_empty())
+                .map(str::to_owned)
+        })
     else {
         ctx.print("^1open_homepath: fs_homepath is not set");
         return;
     };
+    if cfg!(target_os = "macos")
+        && std::path::Path::new(&home)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+    {
+        ctx.print("^1open_homepath: refusing to open macOS application bundle");
+        return;
+    }
     if let Err(err) = std::fs::create_dir_all(&home).and_then(|()| open_external(&home)) {
         ctx.print(format!("^1open_homepath: couldn't open {home}: {err}"));
     } else {
@@ -182,10 +195,12 @@ pub fn register_update_cvars(reg: &mut CvarRegistry) {
         "0",
         CvarFlags::ARCHIVE | CvarFlags::PROTECTED,
     );
+    // `INIT | PROTECTED` (never archived) so configs, console scripts, and settings imports
+    // cannot hijack the self-updater repository URL; only CLI `+set com_updatefeed` may override.
     let _ = reg.register(
         "com_updatefeed",
         DEFAULT_REPOSITORY_URL,
-        CvarFlags::ARCHIVE | CvarFlags::PROTECTED,
+        CvarFlags::INIT | CvarFlags::PROTECTED,
     );
     let _ = reg.register("com_updateavailable", "", CvarFlags::ROM);
 }
@@ -204,6 +219,19 @@ pub fn releases_from_feed(value: &str) -> Result<Releases, String> {
         .map_or(value, |(base, _)| base);
     let base = base.strip_suffix("/releases").unwrap_or(base);
     Releases::from_url(base, CLIENT_VERSION).map_err(|err| format!("com_updatefeed: {err}"))
+}
+
+/// Set (to anything but `0`) to let `com_updatefeed` name a release repository other than
+/// [`DEFAULT_REPOSITORY_URL`] (forks, Gitea rehearsals, local test servers). Without it a
+/// custom feed is ignored, so config text alone can never redirect self-updates.
+pub const CUSTOM_UPDATE_FEED_ENV: &str = "ETGOLD_ALLOW_CUSTOM_UPDATE_FEED";
+
+/// Whether [`CUSTOM_UPDATE_FEED_ENV`] opts in to a non-canonical `com_updatefeed` (always in unit
+/// tests, which rehearse updates against local servers).
+#[must_use]
+pub fn custom_update_feed_allowed() -> bool {
+    cfg!(test)
+        || std::env::var_os(CUSTOM_UPDATE_FEED_ENV).is_some_and(|v| !v.is_empty() && v != "0")
 }
 
 /// Whether the automatic check and startup cleanup may run: never in unit tests, and never when
@@ -289,7 +317,17 @@ impl UpdateState {
         if self.feed.as_deref() == Some(value.as_str()) {
             return Ok(());
         }
-        let releases = releases_from_feed(&value)?;
+        let mut releases = releases_from_feed(&value)?;
+        if releases.repository_url() != DEFAULT_REPOSITORY_URL && !custom_update_feed_allowed() {
+            // The feed's own SHA256SUMS is the only integrity check on Windows/Linux, so a
+            // repository planted in the config (by a hostile cfg or settings import) would be
+            // one "Update" click from running its binary.
+            tracing::warn!(
+                feed = %value,
+                "ignoring custom com_updatefeed; set {CUSTOM_UPDATE_FEED_ENV}=1 to allow it"
+            );
+            releases = Releases::github(CLIENT_VERSION);
+        }
         let platform = self.updater.releases().platform();
         self.updater.set_releases(releases.with_platform(platform));
         self.feed = Some(value);

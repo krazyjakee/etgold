@@ -39,6 +39,10 @@ pub(super) struct VideoMapStreams {
     vfs_ptr: Option<usize>,
 }
 
+/// Maximum concurrent shader `videoMap` RoQ streams (bounds RAM/VRAM/CPU DoS from shaders
+/// declaring hundreds of distinct `videoMap` clips).
+const MAX_VIDEO_MAP_STREAMS: usize = 16;
+
 impl VideoMapStreams {
     /// Opens (or returns the cached) dynamic image streaming frames from `path`.
     fn get_or_open(
@@ -54,6 +58,15 @@ impl VideoMapStreams {
         }
         if let Some(stream) = self.streams.get(&key) {
             return Some(stream.image.clone());
+        }
+        if self.streams.len() >= MAX_VIDEO_MAP_STREAMS {
+            warn!(
+                path,
+                limit = MAX_VIDEO_MAP_STREAMS,
+                "videoMap stream limit reached; skipping additional RoQ stream"
+            );
+            self.missing.insert(key);
+            return None;
         }
         let Some((_, bytes)) = load_roq_bytes(path, vfs, cvars, false) else {
             debug!(path, "videoMap RoQ asset not found");

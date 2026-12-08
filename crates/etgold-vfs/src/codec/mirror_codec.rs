@@ -7,10 +7,11 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use ruzstd::encoding::{CompressionLevel, compress};
 use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, DateTime, System, ZipArchive, ZipWriter};
+use zip::{CompressionMethod, DateTime, System, ZipWriter};
 
 use crate::error::VfsError;
 use crate::mirror::is_sha256_hex;
+use crate::zip_guard::open_guarded_zip;
 
 /// Fixed chunk size for streaming multi-frame zstd encoding (512 KiB).
 ///
@@ -241,7 +242,7 @@ pub fn probe_pk3_compressibility(source: &Path, min_saving_percent: u64) -> Resu
         path: source.to_path_buf(),
         source: err,
     };
-    let mut archive = ZipArchive::new(BufReader::new(file)).map_err(zip_err)?;
+    let mut archive = open_guarded_zip(BufReader::new(file), source)?;
     let mut deflated_bytes = 0u64;
     let mut stored_bytes = 0u64;
     let mut stored_entries: Vec<(u64, usize)> = Vec::new();

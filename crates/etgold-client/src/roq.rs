@@ -88,6 +88,27 @@ fn resolve_roq_candidates(raw: &str) -> Vec<String> {
     out
 }
 
+/// Hard byte cap on `.roq` cinematic / `videoMap` files (64 MiB).
+const MAX_ROQ_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+fn read_bounded_roq_disk_file(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_ROQ_FILE_BYTES {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let cap = usize::try_from(meta.len().min(64 * 1024)).unwrap_or(0);
+    let mut buf = Vec::with_capacity(cap);
+    file.take(MAX_ROQ_FILE_BYTES + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if (buf.len() as u64) > MAX_ROQ_FILE_BYTES {
+        return None;
+    }
+    Some(buf)
+}
+
 /// Loads `.roq` bytes from the mounted VFS first, then `<fs_basepath>/<fs_game>/` and
 /// `<fs_basepath>/etmain/`. `base_only` restricts both to base `etmain` layers so game mods
 /// cannot override the file. Returns the resolved relative path with the bytes.
@@ -109,7 +130,9 @@ fn load_roq_bytes(
             } else {
                 vfs.read_bytes(cand)
             };
-            if let Ok(bytes) = read {
+            if let Ok(bytes) = read
+                && (bytes.len() as u64) <= MAX_ROQ_FILE_BYTES
+            {
                 return Some((cand.clone(), bytes));
             }
         }
@@ -143,7 +166,7 @@ fn load_roq_bytes(
                 continue;
             }
             let disk_path = Path::new(base_path).join(game).join(cand);
-            if let Ok(bytes) = std::fs::read(&disk_path) {
+            if let Some(bytes) = read_bounded_roq_disk_file(&disk_path) {
                 return Some((cand.clone(), bytes));
             }
         }

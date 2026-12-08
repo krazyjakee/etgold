@@ -171,14 +171,17 @@ impl AnimScript {
                         }
                         None => return Err(err(line, "expected '=', found end of line")),
                     }
+                    const MAX_DEFINES_PER_CONDITION: usize = 512;
                     if ty == cond::ENEMY_WEAPON && weapon_defines_dirty {
                         script.defines[cond::ENEMY_WEAPON] = script.defines[cond::WEAPON].clone();
                         weapon_defines_dirty = false;
                     }
                     let bits = script.parse_condition_bits(&mut p, ty)?;
-                    script.defines[ty].push((name, bits));
-                    if ty == cond::WEAPON {
-                        weapon_defines_dirty = true;
+                    if script.defines[ty].len() < MAX_DEFINES_PER_CONDITION {
+                        script.defines[ty].push((name, bits));
+                        if ty == cond::WEAPON {
+                            weapon_defines_dirty = true;
+                        }
                     }
                 }
                 Mode::Animation | Mode::Canned | Mode::Events => {
