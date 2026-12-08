@@ -702,6 +702,34 @@ impl<'a> RoomFiller<'a> {
         false
     }
 
+    /// Small iron stove against a wall with its flue pipe stacked up to the ceiling (no pipe
+    /// where the room has no ceiling slab above the stove).
+    fn stove(&mut self, rng: &mut SplitMix64) {
+        let Some((p, yaw)) = self.floor(Decor::IronStoveSmall, rng) else {
+            return;
+        };
+        let Some(pipe) = self.has(Decor::StoveFluePipe) else {
+            return;
+        };
+        // Socket at (0, +4.7, 36) in stove space.
+        let q = p + rot(Vec2::new(0.0, 4.7), yaw);
+        let Some(ceiling) = self
+            .room
+            .ceilings
+            .iter()
+            .filter(|(c, _)| c.contains(q))
+            .map(|&(_, z)| z - self.room.z)
+            .reduce(f32::min)
+        else {
+            return;
+        };
+        let mut z = 36.0;
+        while z < ceiling && z < 260.0 {
+            self.on_top(pipe, q, z, yaw);
+            z += 32.0;
+        }
+    }
+
     /// Non-solid `fit` resting on top of something at height `z_top` above the floor.
     fn on_top(&mut self, fit: Fit, p: Vec2, z_top: f32, yaw_deg: f32) {
         self.out.push(Placed {
@@ -1189,10 +1217,10 @@ fn furnish_room(
                 Decor::SackTruck,
                 Decor::JerryCan,
                 Decor::JerryCan,
-                Decor::IronStoveSmall,
             ] {
                 let _ = f.floor(d, rng);
             }
+            f.stove(rng);
             if let Some((p, yaw)) = f.against_wall(G(Gen::Desk), rng) {
                 f.on_top(
                     S(stock::BOOKS),
@@ -1266,13 +1294,13 @@ fn furnish_room(
             );
             for d in [
                 Decor::FoldBunk,
-                Decor::IronStoveSmall,
                 Decor::AmmoBoxMg,
                 Decor::AmmoBoxMg,
                 Decor::HelmetAxis,
             ] {
                 let _ = f.floor(d, rng);
             }
+            f.stove(rng);
             f.hang_items(&[G(Gen::WallMap), G(Gen::SignAmmo)], rng);
         }
         PropKind::HqGarage => {

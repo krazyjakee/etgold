@@ -81,29 +81,32 @@ decor! {
     Armchair => "armchair", [32.5, 28.0, 39.5], Floor;
     MilkChurn => "milk_churn", [14.0, 11.5, 28.0], Floor;
     // Batch 2: building stories.
-    StretcherLeaning => "stretcher_leaning", [24.0, 8.0, 80.0], Floor;
-    StretcherFloor => "stretcher_floor", [24.0, 80.0, 8.0], Floor;
-    SpinningWheel => "spinning_wheel", [36.0, 20.0, 40.0], Floor;
-    ButterChurn => "butter_churn", [14.0, 14.0, 36.0], Floor;
-    TelephoneSwitchboard => "telephone_switchboard", [30.0, 16.0, 40.0], Floor;
-    CableReelSmall => "cable_reel_small", [16.0, 12.0, 16.0], Floor;
-    DetonatorBox => "detonator_box", [10.0, 8.0, 10.0], Top;
-    ExplosiveCrateStack => "explosive_crate_stack", [40.0, 20.0, 32.0], Floor;
-    TarpMotorcycle => "tarp_motorcycle", [90.0, 40.0, 44.0], Floor;
-    ShellCrateStack => "shell_crate_stack", [48.0, 24.0, 32.0], Floor;
-    SackPallet => "sack_pallet", [48.0, 24.0, 36.0], Floor;
-    TankSpareParts => "tank_spare_parts", [48.0, 16.0, 40.0], Floor;
-    SackTruck => "sack_truck", [20.0, 12.0, 48.0], Floor;
-    PlatformScale => "platform_scale", [30.0, 24.0, 44.0], Floor;
-    ChainHoist => "chain_hoist", [16.0, 16.0, 96.0], Ceiling;
-    OrganCase => "organ_case", [64.0, 24.0, 96.0], Floor;
-    VotiveCandleStand => "votive_candle_stand", [24.0, 12.0, 40.0], Floor;
-    SpareMillstone => "spare_millstone", [48.0, 12.0, 48.0], Floor;
-    EngineStand => "engine_stand", [32.0, 24.0, 40.0], Floor;
-    FoldBunk => "fold_bunk", [72.0, 24.0, 56.0], Floor;
-    IronStoveSmall => "iron_stove_small", [20.0, 18.0, 36.0], Floor;
-    SewingMachineTreadle => "sewing_machine_treadle", [32.0, 16.0, 36.0], Floor;
-    Crib => "crib", [40.0, 20.0, 32.0], Floor;
+    StretcherLeaning => "stretcher_leaning", [22.5, 8.5, 80.0], Floor;
+    StretcherFloor => "stretcher_floor", [24.0, 80.0, 6.5], Floor;
+    SpinningWheel => "spinning_wheel", [40.0, 18.0, 39.0], Floor;
+    ButterChurn => "butter_churn", [13.5, 14.0, 36.0], Floor;
+    TelephoneSwitchboard => "telephone_switchboard", [31.5, 16.5, 40.5], Floor;
+    CableReelSmall => "cable_reel_small", [16.0, 12.0, 15.5], Floor;
+    DetonatorBox => "detonator_box", [8.5, 7.5, 9.5], Top;
+    ExplosiveCrateStack => "explosive_crate_stack", [41.0, 19.5, 30.5], Floor;
+    TarpMotorcycle => "tarp_motorcycle", [90.5, 39.0, 42.0], Floor;
+    ShellCrateStack => "shell_crate_stack", [48.5, 23.5, 28.5], Floor;
+    SackPallet => "sack_pallet", [48.0, 24.5, 34.0], Floor;
+    TankSpareParts => "tank_spare_parts", [48.5, 12.0, 38.8], Floor;
+    SackTruck => "sack_truck", [19.0, 15.0, 47.5], Floor;
+    PlatformScale => "platform_scale", [32.0, 24.0, 41.0], Floor;
+    ChainHoist => "chain_hoist", [14.0, 7.0, 96.0], Ceiling;
+    OrganCase => "organ_case", [65.0, 24.5, 96.0], Floor;
+    VotiveCandleStand => "votive_candle_stand", [24.0, 12.0, 40.5], Floor;
+    SpareMillstone => "spare_millstone", [47.5, 12.0, 48.5], Floor;
+    EngineStand => "engine_stand", [28.0, 23.0, 38.5], Floor;
+    FoldBunk => "fold_bunk", [72.0, 24.5, 55.0], Floor;
+    IronStoveSmall => "iron_stove_small", [20.0, 17.5, 36.0], Floor;
+    SewingMachineTreadle => "sewing_machine_treadle", [32.0, 15.5, 36.5], Floor;
+    Crib => "crib", [40.5, 20.5, 32.0], Floor;
+    // Stove pipe segment: origin at the bottom centre (not recentred), stacked at a 32 u pitch
+    // on the `iron_stove_small` socket up to the ceiling.
+    StoveFluePipe => "stove_flue_pipe", [6.0, 6.0, 32.0], Top;
 }
 
 impl Decor {
