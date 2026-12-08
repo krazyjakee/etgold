@@ -135,7 +135,7 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
 name = "etgold-bsp"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "etgold-vfs",
  "glam",
@@ -145,7 +145,7 @@ dependencies = [
 
 [[package]]
 name = "etgold-cgame"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "etgold-cvar",
  "etgold-models",
@@ -160,7 +160,7 @@ dependencies = [
 
 [[package]]
 name = "etgold-cvar"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "bitflags",
  "serde",
@@ -186,7 +186,7 @@ dependencies = [
 
 [[package]]
 name = "etgold-models"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "etgold-vfs",
  "glam",
@@ -195,7 +195,7 @@ dependencies = [
 
 [[package]]
 name = "etgold-net"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "etgold-cvar",
  "etgold-vfs",
@@ -209,7 +209,7 @@ dependencies = [
 
 [[package]]
 name = "etgold-physics"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "bitflags",
  "etgold-bsp",
@@ -220,7 +220,7 @@ dependencies = [
 
 [[package]]
 name = "etgold-shader"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "bitflags",
  "etgold-vfs",
@@ -231,7 +231,7 @@ dependencies = [
 
 [[package]]
 name = "etgold-vfs"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "crc32fast",
  "flate2",

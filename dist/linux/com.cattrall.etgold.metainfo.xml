@@ -35,6 +35,11 @@
     <content_attribute id="social-chat">intense</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.2.3" date="2026-12-08">
+      <description>
+        <p>Security hardening against untrusted community pk3s, maps, and servers; major 128-player server tick, LOS, delta encoding, and client performance optimizations; Iron Valley interior dressing with 42 authored props and upgraded foliage; WebP/BCn HD textures, multi-layer explosions, W:ET flamethrower VFX, and lighting refinements; Native 128p demo support, drivable enemy vehicles, overhauled bot vehicle pathing, and Freeverb/UI/VFX fixes.</p>
+      </description>
+    </release>
     <release version="0.2.2" date="2026-12-06">
       <description>
         <p>Major macOS Metal, physical r_scale, Classic mode, snow VFX, and low-end .egw performance improvements; realistic water splashes, underwater explosions, and CC0 PBR texture/Iron Valley upgrades; built-in server XP save, Omni-Bot syscalls, and bot config parity; and fixes for false Connection Interrupted warnings, pmove_fixed sub-tick interpolation, r_scale target extents, first-run auto-config after the wizard, and tank MG muzzle alignment.</p>

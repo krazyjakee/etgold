@@ -42,6 +42,16 @@ pub const CREDITS: &[(&str, &[&str])] = &[
 /// Built-in changelog: `(version, entries)`, newest first.
 pub const CHANGELOG: &[(&str, &[&str])] = &[
     (
+        "0.2.3",
+        &[
+            "Hardened client & server against untrusted community .pk3s, maps, and servers",
+            "Optimized 128-player server tick, LOS traces, delta encoding, and client startup",
+            "Added Iron Valley interior dressing (42 authored props) and upgraded foliage",
+            "Added WebP/BCn HD textures, multi-layer explosions, and W:ET flamethrower VFX",
+            "Overhauled bot vehicle pathing, enabled enemy vehicle driving, and 128p demos",
+        ],
+    ),
+    (
         "0.2.2",
         &[
             "Major macOS Metal, physical r_scale, Classic mode, and low-end .egw perf upgrades",

@@ -3,6 +3,28 @@
 All notable changes to **ETGold** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.2.3]
+
+### Security
+
+- **Community `.pk3`, Map & Server Hardening:** Locked `etgold-ded` `qagame` extraction to official `etmain`/`legacy` archives, blocked map-script cvar takeover and unsafe file writes, restricted `exec` to local/stock `.cfg` files, hardened `systeminfo`/`sv_cvar`/ffmpeg/update-feed/download-path validation, and added ZIP64 bomb guards plus strict memory/recursion budgets across BSP, EGW collision grids, shaders, models, and audio loaders.
+
+### Added
+
+- **Iron Valley Interiors & Foliage:** Added story-driven interior dressing across enterable buildings with 42 newly authored props, upgraded tree/bush/hedgerow foliage geometry with double-sided canopy shading, added sweeping SpotLights to volumetric lighthouse beams, and gave barn straw bales an original straw texture.
+- **WebP / BCn HD Assets & VFX:** Added WebP texture loading with full BCn PBR/streaming compression and 2K hero vehicle/prop atlases, data-driven multi-layer explosion profiles with sorted volumetric fire/smoke, W:ET-accurate flamethrower pilot/stream/audio, bloody stump gibs, and thermal shimmer.
+- **Gameplay & Demos:** Enabled driving enemy vehicles, extended artillery range on large worlds, and added Native 128-player (`.egw`) demo support in `DemoReader` and `DemoPlayback`.
+
+### Changed
+
+- **128-Player Server & Client Performance:** Optimized 128-player server ticks, flat-CSR spatial grids, early-exit opaque LOS rays, delta encoding, and parallel snapshot TX; defaulted `sv_maxRate` to `0` (unlimited); and sped up client startup, map loading, Low-tier SDR rendering, and workspace builds.
+- **Rendering & Lighting:** Refined EGW terrain shading, GLB ORM reflectance, stock-shader impostor albedo baking, low-angle sun shadow softness, interior lamp pool falloff, and bunker AO.
+
+### Fixed
+
+- **Bots, Audio & Networking:** Overhauled bot vehicle pathing, bridge routing, water avoidance, and bailout logic; prevented Freeverb feedback howling in enclosed areas; matched ET:Legacy `SVC_Info` keys with default `sv_master2`; and fixed `SVF_SINGLECLIENT` bits.
+- **VFX, UI & World Polish:** Fixed z-fighting/clipping in Iron Valley props and interiors, anchored first-person tracers to the live viewmodel muzzle, calibrated Covert Ops/airstrike marker smoke, respected `cg_draw2D 0` in spectator HUD, suppressed startup intro during `+democlip`, and restored quick-chat fallback outside fireteams.
+
 ## [0.2.2]
 
 ### Added
