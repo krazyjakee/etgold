@@ -102,6 +102,8 @@
         etgold: "assets/gallery/oasis-etgold.webp",
         etgoldThumb: "assets/gallery/oasis-etgold-thumb.webp",
         etlegacy: "assets/gallery/oasis-etlegacy.webp",
+        video: "assets/gallery/oasis-compare.mp4",
+        videoLayout: "stacked-vertical",
       },
       {
         id: "goldrush",
@@ -111,6 +113,8 @@
         etgold: "assets/gallery/goldrush-etgold.webp",
         etgoldThumb: "assets/gallery/goldrush-etgold-thumb.webp",
         etlegacy: "assets/gallery/goldrush-etlegacy.webp",
+        video: "assets/gallery/goldrush-compare.mp4",
+        videoLayout: "stacked-vertical",
       },
       {
         id: "radar",
@@ -120,6 +124,8 @@
         etgold: "assets/gallery/radar-etgold.webp",
         etgoldThumb: "assets/gallery/radar-etgold-thumb.webp",
         etlegacy: "assets/gallery/radar-etlegacy.webp",
+        video: "assets/gallery/radar-compare.mp4",
+        videoLayout: "stacked-vertical",
       },
       {
         id: "fueldump",
@@ -129,6 +135,8 @@
         etgold: "assets/gallery/fueldump-etgold.webp",
         etgoldThumb: "assets/gallery/fueldump-etgold-thumb.webp",
         etlegacy: "assets/gallery/fueldump-etlegacy.webp",
+        video: "assets/gallery/fueldump-compare.mp4",
+        videoLayout: "stacked-vertical",
       },
       {
         id: "battery",
@@ -138,6 +146,8 @@
         etgold: "assets/gallery/battery-etgold.webp",
         etgoldThumb: "assets/gallery/battery-etgold-thumb.webp",
         etlegacy: "assets/gallery/battery-etlegacy.webp",
+        video: "assets/gallery/battery-compare.mp4",
+        videoLayout: "stacked-vertical",
       },
       {
         id: "railgun",
@@ -147,6 +157,8 @@
         etgold: "assets/gallery/railgun-etgold.webp",
         etgoldThumb: "assets/gallery/railgun-etgold-thumb.webp",
         etlegacy: "assets/gallery/railgun-etlegacy.webp",
+        video: "assets/gallery/railgun-compare.mp4",
+        videoLayout: "stacked-vertical",
       },
     ],
   };
@@ -158,6 +170,7 @@
 
     const imgEtGold = document.getElementById("gallery-img-etgold");
     const imgEtLegacy = document.getElementById("gallery-img-etlegacy");
+    const stageCanvas = document.getElementById("gallery-canvas");
     const tagEtGold = document.getElementById("gallery-tag-etgold");
     const tagEtLegacy = document.getElementById("gallery-tag-etlegacy");
     const titleEl = document.getElementById("gallery-title");
@@ -173,6 +186,7 @@
     const lbStage = document.getElementById("lightbox-stage");
     const lbImgEtGold = document.getElementById("lightbox-img-etgold");
     const lbImgEtLegacy = document.getElementById("lightbox-img-etlegacy");
+    const lbCanvas = document.getElementById("lightbox-canvas");
     const lbTagEtGold = document.getElementById("lightbox-tag-etgold");
     const lbTagEtLegacy = document.getElementById("lightbox-tag-etlegacy");
     const lbTitle = document.getElementById("lightbox-title");
@@ -183,11 +197,23 @@
     const lbClose = document.getElementById("lightbox-close");
     const lbModeBtns = Array.from(document.querySelectorAll("[data-lb-mode]"));
 
+    const stageCtx = stageCanvas ? stageCanvas.getContext("2d", { alpha: false }) : null;
+    const lbCtx = lbCanvas ? lbCanvas.getContext("2d", { alpha: false }) : null;
+
     let items = FALLBACK_GALLERY.items;
     let presetLabel = FALLBACK_GALLERY.presetLabel;
     let activeIndex = 0;
     let splitPct = 50;
     let viewMode = "split";
+
+    // Lazy frame-locked MP4 comparison playback (WebP images stay as placeholders until interacted with).
+    let videoActivated = false;
+    let videoEl = null;
+    let loadedVideoUrl = "";
+    let videoReadyForActive = false;
+    let stageInView = true;
+    let rvfcId = 0;
+    let rafId = 0;
 
     const galleryVersion = (() => {
       const scriptEl = document.querySelector("script[data-gallery-v]");
@@ -201,6 +227,200 @@
 
     function clampPct(val) {
       return Math.max(0, Math.min(100, val));
+    }
+
+    function isLightboxOpen() {
+      return Boolean(lightbox && !lightbox.hidden);
+    }
+
+    function getEffectivePct(item) {
+      const hasCompare = Boolean(item && item.etlegacy);
+      const effectiveMode = hasCompare ? viewMode : "etgold";
+      return effectiveMode === "etgold" ? 100 : effectiveMode === "etlegacy" ? 0 : clampPct(splitPct);
+    }
+
+    function setVideoActiveClass(active) {
+      stage.classList.toggle("is-video-active", active);
+      if (lbStage) lbStage.classList.toggle("is-video-active", active);
+    }
+
+    function drawCompareTo(canvas, ctx) {
+      if (!canvas || !ctx || !videoEl || !videoReadyForActive) return;
+      const vw = videoEl.videoWidth;
+      const vh = videoEl.videoHeight;
+      if (vw <= 0 || vh < 2) return;
+
+      const halfH = Math.floor(vh / 2);
+      if (canvas.width !== vw || canvas.height !== halfH) {
+        canvas.width = vw;
+        canvas.height = halfH;
+      }
+
+      const item = items[activeIndex];
+      const effectivePct = getEffectivePct(item);
+      const splitX = Math.round((effectivePct / 100) * vw);
+
+      if (splitX > 0) {
+        ctx.drawImage(videoEl, 0, 0, splitX, halfH, 0, 0, splitX, halfH);
+      }
+      if (splitX < vw) {
+        ctx.drawImage(videoEl, splitX, halfH, vw - splitX, halfH, splitX, 0, vw - splitX, halfH);
+      }
+    }
+
+    function drawCompareFrame() {
+      if (!videoReadyForActive) return;
+      if (isLightboxOpen() && lbCanvas && lbCtx) {
+        drawCompareTo(lbCanvas, lbCtx);
+      } else if (stageCanvas && stageCtx) {
+        drawCompareTo(stageCanvas, stageCtx);
+      }
+    }
+
+    function stopFramePump() {
+      if (videoEl && rvfcId && typeof videoEl.cancelVideoFrameCallback === "function") {
+        videoEl.cancelVideoFrameCallback(rvfcId);
+      }
+      rvfcId = 0;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    }
+
+    function startFramePump() {
+      stopFramePump();
+      if (!videoEl || !videoReadyForActive || videoEl.paused) return;
+
+      if (typeof videoEl.requestVideoFrameCallback === "function") {
+        const onFrame = () => {
+          rvfcId = 0;
+          if (!videoEl || !videoReadyForActive || videoEl.paused) return;
+          drawCompareFrame();
+          rvfcId = videoEl.requestVideoFrameCallback(onFrame);
+        };
+        rvfcId = videoEl.requestVideoFrameCallback(onFrame);
+      } else {
+        const onRaf = () => {
+          rafId = 0;
+          if (!videoEl || !videoReadyForActive || videoEl.paused) return;
+          drawCompareFrame();
+          rafId = requestAnimationFrame(onRaf);
+        };
+        rafId = requestAnimationFrame(onRaf);
+      }
+    }
+
+    function shouldPlayVideo() {
+      return videoActivated && !document.hidden && (stageInView || isLightboxOpen());
+    }
+
+    function updatePlaybackState() {
+      if (!videoEl || !loadedVideoUrl) return;
+      if (shouldPlayVideo()) {
+        if (videoEl.paused) {
+          const p = videoEl.play();
+          if (p && typeof p.then === "function") {
+            p.then(() => {
+              if (videoReadyForActive) startFramePump();
+            }).catch(() => {});
+          }
+        } else if (videoReadyForActive) {
+          startFramePump();
+        }
+      } else {
+        stopFramePump();
+        if (!videoEl.paused) videoEl.pause();
+      }
+    }
+
+    function ensureVideoElement() {
+      if (videoEl) return videoEl;
+      const el = document.createElement("video");
+      el.muted = true;
+      el.defaultMuted = true;
+      el.loop = true;
+      el.playsInline = true;
+      el.preload = "auto";
+      el.setAttribute("muted", "");
+      el.setAttribute("playsinline", "");
+
+      const onFrameReady = () => {
+        if (el !== videoEl || !loadedVideoUrl) return;
+        if (el.videoWidth <= 0 || el.videoHeight < 2) return;
+        videoReadyForActive = true;
+        drawCompareFrame();
+        setVideoActiveClass(true);
+        if (shouldPlayVideo()) {
+          const p = el.play();
+          if (p && typeof p.then === "function") {
+            p.then(() => startFramePump()).catch(() => {});
+          } else {
+            startFramePump();
+          }
+        }
+      };
+
+      el.addEventListener("loadeddata", onFrameReady);
+      el.addEventListener("playing", () => {
+        if (videoReadyForActive) {
+          drawCompareFrame();
+          startFramePump();
+        }
+      });
+      el.addEventListener("error", () => {
+        videoReadyForActive = false;
+        stopFramePump();
+        setVideoActiveClass(false);
+      });
+
+      videoEl = el;
+      return el;
+    }
+
+    function syncVideoForActive() {
+      if (!videoActivated || (!stageCanvas && !lbCanvas)) return;
+      const item = items[activeIndex];
+      const nextUrl = item && item.video ? versionedUrl(item.video) : "";
+
+      if (!nextUrl) {
+        loadedVideoUrl = "";
+        videoReadyForActive = false;
+        stopFramePump();
+        setVideoActiveClass(false);
+        if (videoEl && !videoEl.paused) videoEl.pause();
+        return;
+      }
+
+      if (nextUrl === loadedVideoUrl && videoEl) {
+        if (videoReadyForActive) {
+          drawCompareFrame();
+          setVideoActiveClass(true);
+        }
+        updatePlaybackState();
+        return;
+      }
+
+      const el = ensureVideoElement();
+      loadedVideoUrl = nextUrl;
+      videoReadyForActive = false;
+      stopFramePump();
+      setVideoActiveClass(false);
+
+      el.pause();
+      el.src = nextUrl;
+      el.load();
+      if (shouldPlayVideo()) {
+        const p = el.play();
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      }
+    }
+
+    function activateVideo() {
+      if (!videoActivated) {
+        videoActivated = true;
+      }
+      syncVideoForActive();
     }
 
     function applySplitTo(stageEl, leftTag, rightTag, pct, hasCompare) {
@@ -238,6 +458,7 @@
         applySplitTo(lbStage, lbTagEtGold, lbTagEtLegacy, splitPct, hasCompare);
       }
       syncViewModeButtons();
+      drawCompareFrame();
     }
 
     function setMode(nextMode) {
@@ -246,6 +467,7 @@
         splitPct = 50;
       }
       syncSplit();
+      activateVideo();
     }
 
     function preloadItem(item) {
@@ -299,6 +521,7 @@
       });
 
       syncSplit();
+      syncVideoForActive();
       preloadItem(items[(activeIndex + 1) % items.length]);
     }
 
@@ -328,6 +551,7 @@
         btn.appendChild(label);
         btn.addEventListener("click", () => {
           activeIndex = idx;
+          videoActivated = true;
           renderActive();
         });
         thumbsEl.appendChild(btn);
@@ -351,8 +575,10 @@
 
       stageEl.addEventListener("pointerdown", (ev) => {
         const item = items[activeIndex];
-        if (!item || !item.etlegacy) return;
+        if (!item) return;
         if (ev.button !== 0 && ev.pointerType === "mouse") return;
+        activateVideo();
+        if (!item.etlegacy) return;
         dragging = true;
         stageEl.setPointerCapture(ev.pointerId);
         updateFromClientX(ev.clientX);
@@ -383,27 +609,32 @@
           viewMode = "split";
           splitPct = clampPct(splitPct - step);
           syncSplit();
+          activateVideo();
         } else if (ev.key === "ArrowRight") {
           ev.preventDefault();
           viewMode = "split";
           splitPct = clampPct(splitPct + step);
           syncSplit();
+          activateVideo();
         } else if (ev.key === "Home") {
           ev.preventDefault();
           viewMode = "split";
           splitPct = 0;
           syncSplit();
+          activateVideo();
         } else if (ev.key === "End") {
           ev.preventDefault();
           viewMode = "split";
           splitPct = 100;
           syncSplit();
+          activateVideo();
         }
       });
     }
 
     function stepMap(delta) {
       activeIndex = (activeIndex + delta + items.length) % items.length;
+      videoActivated = true;
       renderActive();
     }
 
@@ -411,6 +642,7 @@
       if (!lightbox) return;
       lightbox.hidden = false;
       document.body.style.overflow = "hidden";
+      activateVideo();
       syncSplit();
       if (lbStage) lbStage.focus();
     }
@@ -419,8 +651,25 @@
       if (!lightbox || lightbox.hidden) return;
       lightbox.hidden = true;
       document.body.style.overflow = "";
+      drawCompareFrame();
+      updatePlaybackState();
       if (expandBtn) expandBtn.focus();
     }
+
+    if (typeof IntersectionObserver === "function") {
+      const io = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            stageInView = entry.isIntersecting;
+          }
+          updatePlaybackState();
+        },
+        { threshold: 0.05 }
+      );
+      io.observe(stage);
+    }
+
+    document.addEventListener("visibilitychange", updatePlaybackState);
 
     bindCompareDrag(stage);
     bindCompareDrag(lbStage);

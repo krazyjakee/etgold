@@ -25,42 +25,44 @@
       },
       "metrics": {
         "etgold": {
-          "mean": 99.37,
-          "std": 42.64,
-          "p10": 47.0,
-          "p50": 103.0,
-          "p90": 155.0,
-          "shadowMean": 39.46,
-          "shadowFrac": 0.018,
-          "skyMean": 105.92,
-          "skyP90": 149.0
+          "mean": 101.28,
+          "std": 41.85,
+          "p10": 50.0,
+          "p50": 105.0,
+          "p90": 157.0,
+          "shadowMean": 40.4,
+          "shadowFrac": 0.0188,
+          "skyMean": 104.39,
+          "skyP90": 148.0
         },
         "etlegacy": {
-          "mean": 114.24,
-          "std": 46.26,
-          "p10": 61.0,
+          "mean": 112.43,
+          "std": 46.69,
+          "p10": 59.0,
           "p50": 107.0,
-          "p90": 176.0,
-          "shadowMean": 51.34,
-          "shadowFrac": 0.0096,
-          "skyMean": 123.73,
-          "skyP90": 172.0
+          "p90": 174.0,
+          "shadowMean": 49.32,
+          "shadowFrac": 0.0115,
+          "skyMean": 121.63,
+          "skyP90": 170.0
         },
         "etgoldVsEtlegacy": {
-          "deltaMean": -14.87,
-          "deltaStd": -3.62,
-          "stdRatio": 0.922,
-          "deltaP10": -14.0,
-          "deltaP50": -4.0,
-          "deltaP90": -21.0,
-          "deltaSkyMean": -17.81,
-          "deltaSkyP90": -23.0,
-          "deltaShadowMean": -11.88,
+          "deltaMean": -11.15,
+          "deltaStd": -4.84,
+          "stdRatio": 0.896,
+          "deltaP10": -9.0,
+          "deltaP50": -2.0,
+          "deltaP90": -17.0,
+          "deltaSkyMean": -17.24,
+          "deltaSkyP90": -22.0,
+          "deltaShadowMean": -8.92,
           "warnings": []
         }
       },
       "etlegacy": "assets/gallery/oasis-etlegacy.webp",
-      "etlegacyThumb": "assets/gallery/oasis-etlegacy-thumb.webp"
+      "etlegacyThumb": "assets/gallery/oasis-etlegacy-thumb.webp",
+      "video": "assets/gallery/oasis-compare.mp4",
+      "videoLayout": "stacked-vertical"
     },
     {
       "id": "goldrush",
@@ -83,42 +85,44 @@
       },
       "metrics": {
         "etgold": {
-          "mean": 42.15,
-          "std": 17.59,
-          "p10": 22.0,
-          "p50": 40.0,
-          "p90": 66.0,
-          "shadowMean": 18.68,
-          "shadowFrac": 0.3065,
-          "skyMean": 44.06,
-          "skyP90": 70.0
+          "mean": 45.21,
+          "std": 18.17,
+          "p10": 24.0,
+          "p50": 43.0,
+          "p90": 69.0,
+          "shadowMean": 19.93,
+          "shadowFrac": 0.2516,
+          "skyMean": 47.03,
+          "skyP90": 75.0
         },
         "etlegacy": {
-          "mean": 47.52,
-          "std": 16.69,
-          "p10": 30.0,
-          "p50": 45.0,
-          "p90": 70.0,
-          "shadowMean": 25.69,
-          "shadowFrac": 0.1391,
-          "skyMean": 45.79,
-          "skyP90": 72.0
+          "mean": 46.24,
+          "std": 17.15,
+          "p10": 28.0,
+          "p50": 43.0,
+          "p90": 69.0,
+          "shadowMean": 23.31,
+          "shadowFrac": 0.189,
+          "skyMean": 44.29,
+          "skyP90": 71.0
         },
         "etgoldVsEtlegacy": {
-          "deltaMean": -5.37,
-          "deltaStd": 0.9,
-          "stdRatio": 1.054,
-          "deltaP10": -8.0,
-          "deltaP50": -5.0,
-          "deltaP90": -4.0,
-          "deltaSkyMean": -1.73,
-          "deltaSkyP90": -2.0,
-          "deltaShadowMean": -7.01,
+          "deltaMean": -1.03,
+          "deltaStd": 1.02,
+          "stdRatio": 1.059,
+          "deltaP10": -4.0,
+          "deltaP50": 0.0,
+          "deltaP90": 0.0,
+          "deltaSkyMean": 2.74,
+          "deltaSkyP90": 4.0,
+          "deltaShadowMean": -3.38,
           "warnings": []
         }
       },
       "etlegacy": "assets/gallery/goldrush-etlegacy.webp",
-      "etlegacyThumb": "assets/gallery/goldrush-etlegacy-thumb.webp"
+      "etlegacyThumb": "assets/gallery/goldrush-etlegacy-thumb.webp",
+      "video": "assets/gallery/goldrush-compare.mp4",
+      "videoLayout": "stacked-vertical"
     },
     {
       "id": "radar",
@@ -141,42 +145,44 @@
       },
       "metrics": {
         "etgold": {
-          "mean": 46.1,
-          "std": 10.25,
-          "p10": 36.0,
-          "p50": 45.0,
+          "mean": 44.07,
+          "std": 10.59,
+          "p10": 32.0,
+          "p50": 44.0,
           "p90": 57.0,
-          "shadowMean": 28.24,
-          "shadowFrac": 0.0551,
-          "skyMean": 44.27,
-          "skyP90": 48.0
+          "shadowMean": 24.55,
+          "shadowFrac": 0.0907,
+          "skyMean": 43.23,
+          "skyP90": 46.0
         },
         "etlegacy": {
-          "mean": 43.53,
-          "std": 10.06,
-          "p10": 36.0,
-          "p50": 42.0,
+          "mean": 41.58,
+          "std": 8.17,
+          "p10": 34.0,
+          "p50": 40.0,
           "p90": 51.0,
-          "shadowMean": 30.62,
-          "shadowFrac": 0.0459,
-          "skyMean": 42.32,
-          "skyP90": 44.0
+          "shadowMean": 28.3,
+          "shadowFrac": 0.0631,
+          "skyMean": 40.22,
+          "skyP90": 42.0
         },
         "etgoldVsEtlegacy": {
-          "deltaMean": 2.57,
-          "deltaStd": 0.19,
-          "stdRatio": 1.019,
-          "deltaP10": 0.0,
-          "deltaP50": 3.0,
+          "deltaMean": 2.49,
+          "deltaStd": 2.42,
+          "stdRatio": 1.296,
+          "deltaP10": -2.0,
+          "deltaP50": 4.0,
           "deltaP90": 6.0,
-          "deltaSkyMean": 1.95,
+          "deltaSkyMean": 3.01,
           "deltaSkyP90": 4.0,
-          "deltaShadowMean": -2.38,
+          "deltaShadowMean": -3.75,
           "warnings": []
         }
       },
       "etlegacy": "assets/gallery/radar-etlegacy.webp",
-      "etlegacyThumb": "assets/gallery/radar-etlegacy-thumb.webp"
+      "etlegacyThumb": "assets/gallery/radar-etlegacy-thumb.webp",
+      "video": "assets/gallery/radar-compare.mp4",
+      "videoLayout": "stacked-vertical"
     },
     {
       "id": "fueldump",
@@ -199,42 +205,44 @@
       },
       "metrics": {
         "etgold": {
-          "mean": 101.92,
-          "std": 50.41,
-          "p10": 35.0,
-          "p50": 106.0,
+          "mean": 101.89,
+          "std": 49.57,
+          "p10": 36.0,
+          "p50": 104.0,
           "p90": 178.0,
-          "shadowMean": 26.95,
-          "shadowFrac": 0.078,
-          "skyMean": 100.6,
-          "skyP90": 140.0
+          "shadowMean": 26.92,
+          "shadowFrac": 0.0742,
+          "skyMean": 100.73,
+          "skyP90": 139.0
         },
         "etlegacy": {
-          "mean": 95.84,
-          "std": 48.11,
-          "p10": 37.0,
-          "p50": 100.0,
-          "p90": 171.0,
-          "shadowMean": 27.73,
-          "shadowFrac": 0.0643,
-          "skyMean": 88.73,
-          "skyP90": 123.0
+          "mean": 94.01,
+          "std": 48.15,
+          "p10": 36.0,
+          "p50": 98.0,
+          "p90": 169.0,
+          "shadowMean": 26.93,
+          "shadowFrac": 0.0745,
+          "skyMean": 86.71,
+          "skyP90": 120.0
         },
         "etgoldVsEtlegacy": {
-          "deltaMean": 6.08,
-          "deltaStd": 2.3,
-          "stdRatio": 1.048,
-          "deltaP10": -2.0,
+          "deltaMean": 7.88,
+          "deltaStd": 1.42,
+          "stdRatio": 1.029,
+          "deltaP10": 0.0,
           "deltaP50": 6.0,
-          "deltaP90": 7.0,
-          "deltaSkyMean": 11.87,
-          "deltaSkyP90": 17.0,
-          "deltaShadowMean": -0.78,
+          "deltaP90": 9.0,
+          "deltaSkyMean": 14.02,
+          "deltaSkyP90": 19.0,
+          "deltaShadowMean": -0.01,
           "warnings": []
         }
       },
       "etlegacy": "assets/gallery/fueldump-etlegacy.webp",
-      "etlegacyThumb": "assets/gallery/fueldump-etlegacy-thumb.webp"
+      "etlegacyThumb": "assets/gallery/fueldump-etlegacy-thumb.webp",
+      "video": "assets/gallery/fueldump-compare.mp4",
+      "videoLayout": "stacked-vertical"
     },
     {
       "id": "battery",
@@ -257,42 +265,44 @@
       },
       "metrics": {
         "etgold": {
-          "mean": 109.87,
-          "std": 27.76,
-          "p10": 70.0,
-          "p50": 115.0,
-          "p90": 140.0,
-          "shadowMean": 57.13,
-          "shadowFrac": 0.0078,
-          "skyMean": 135.17,
-          "skyP90": 144.0
+          "mean": 107.06,
+          "std": 25.93,
+          "p10": 68.0,
+          "p50": 112.0,
+          "p90": 136.0,
+          "shadowMean": 54.94,
+          "shadowFrac": 0.0061,
+          "skyMean": 130.55,
+          "skyP90": 139.0
         },
         "etlegacy": {
-          "mean": 118.54,
-          "std": 30.59,
-          "p10": 80.0,
-          "p50": 119.0,
-          "p90": 156.0,
-          "shadowMean": 64.98,
-          "shadowFrac": 0.0041,
-          "skyMean": 150.45,
-          "skyP90": 160.0
+          "mean": 115.6,
+          "std": 30.81,
+          "p10": 78.0,
+          "p50": 111.0,
+          "p90": 155.0,
+          "shadowMean": 63.37,
+          "shadowFrac": 0.0049,
+          "skyMean": 148.11,
+          "skyP90": 158.0
         },
         "etgoldVsEtlegacy": {
-          "deltaMean": -8.67,
-          "deltaStd": -2.83,
-          "stdRatio": 0.907,
+          "deltaMean": -8.54,
+          "deltaStd": -4.88,
+          "stdRatio": 0.842,
           "deltaP10": -10.0,
-          "deltaP50": -4.0,
-          "deltaP90": -16.0,
-          "deltaSkyMean": -15.28,
-          "deltaSkyP90": -16.0,
-          "deltaShadowMean": -7.85,
+          "deltaP50": 1.0,
+          "deltaP90": -19.0,
+          "deltaSkyMean": -17.56,
+          "deltaSkyP90": -19.0,
+          "deltaShadowMean": -8.43,
           "warnings": []
         }
       },
       "etlegacy": "assets/gallery/battery-etlegacy.webp",
-      "etlegacyThumb": "assets/gallery/battery-etlegacy-thumb.webp"
+      "etlegacyThumb": "assets/gallery/battery-etlegacy-thumb.webp",
+      "video": "assets/gallery/battery-compare.mp4",
+      "videoLayout": "stacked-vertical"
     },
     {
       "id": "railgun",
@@ -315,44 +325,46 @@
       },
       "metrics": {
         "etgold": {
-          "mean": 116.51,
-          "std": 40.72,
-          "p10": 48.0,
-          "p50": 136.0,
+          "mean": 116.01,
+          "std": 40.32,
+          "p10": 50.0,
+          "p50": 132.0,
           "p90": 150.0,
-          "shadowMean": 36.2,
-          "shadowFrac": 0.0314,
-          "skyMean": 140.64,
+          "shadowMean": 35.7,
+          "shadowFrac": 0.0341,
+          "skyMean": 141.15,
           "skyP90": 150.0
         },
         "etlegacy": {
-          "mean": 135.3,
-          "std": 44.96,
-          "p10": 62.0,
-          "p50": 156.0,
-          "p90": 174.0,
-          "shadowMean": 52.05,
-          "shadowFrac": 0.0001,
-          "skyMean": 163.67,
-          "skyP90": 172.0
+          "mean": 133.78,
+          "std": 44.73,
+          "p10": 61.0,
+          "p50": 155.0,
+          "p90": 172.0,
+          "shadowMean": 51.05,
+          "shadowFrac": 0.0002,
+          "skyMean": 161.81,
+          "skyP90": 170.0
         },
         "etgoldVsEtlegacy": {
-          "deltaMean": -18.79,
-          "deltaStd": -4.24,
-          "stdRatio": 0.906,
-          "deltaP10": -14.0,
-          "deltaP50": -20.0,
-          "deltaP90": -24.0,
-          "deltaSkyMean": -23.03,
-          "deltaSkyP90": -22.0,
-          "deltaShadowMean": -15.85,
+          "deltaMean": -17.77,
+          "deltaStd": -4.41,
+          "stdRatio": 0.901,
+          "deltaP10": -11.0,
+          "deltaP50": -23.0,
+          "deltaP90": -22.0,
+          "deltaSkyMean": -20.66,
+          "deltaSkyP90": -20.0,
+          "deltaShadowMean": -15.35,
           "warnings": [
-            "sky_shift(dSky=-23.0)"
+            "sky_shift(dSky=-20.7)"
           ]
         }
       },
       "etlegacy": "assets/gallery/railgun-etlegacy.webp",
-      "etlegacyThumb": "assets/gallery/railgun-etlegacy-thumb.webp"
+      "etlegacyThumb": "assets/gallery/railgun-etlegacy-thumb.webp",
+      "video": "assets/gallery/railgun-compare.mp4",
+      "videoLayout": "stacked-vertical"
     }
   ],
   "metricsSummary": {
@@ -368,7 +380,7 @@
         "id": "railgun",
         "column": "ETGold ET Gold",
         "warnings": [
-          "sky_shift(dSky=-23.0)"
+          "sky_shift(dSky=-20.7)"
         ]
       }
     ]
@@ -381,19 +393,23 @@
     ],
     "width": 1920,
     "height": 1080,
+    "fps": 30,
+    "loopDurationSecs": 6.0,
+    "loopCrossfadeSecs": 0.8,
+    "videoLayout": "stacked-vertical",
     "fov": 90.0,
     "etlegacyMod": "legacy",
-    "settleSecs": 1.5,
-    "weatherSettleSecs": 9.0,
+    "settleSecs": 5.5,
+    "weatherSettleSecs": 6.0,
     "weatherMaps": [
+      "fueldump",
       "radar",
-      "railgun",
-      "fueldump"
+      "railgun"
     ],
     "hdPack": {
       "enabled": true,
       "name": "z_etgold_hd_v1.pk3",
-      "bytes": 540418257,
+      "bytes": 345765728,
       "mountedStatus": "Active"
     },
     "pbrSidecars": {

@@ -13,7 +13,7 @@
   <link rel="icon" href="assets/favicon.ico" sizes="any" />
   <link rel="icon" type="image/svg+xml" href="assets/etgold.svg" />
   <link rel="apple-touch-icon" href="assets/etgold-256.png" />
-  <link rel="stylesheet" href="styles.css?v=ee477588ff" />
+  <link rel="stylesheet" href="styles.css?v=3f100d6507" />
 </head>
 <body>
   <header class="topbar">
@@ -185,8 +185,9 @@
           </div>
 
           <div class="compare-stage" id="gallery-stage" style="--split: 50%;" tabindex="0" role="slider" aria-label="Compare ETGold and ET:Legacy" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
-            <img class="compare-img compare-img-base" id="gallery-img-etlegacy" src="assets/gallery/oasis-etlegacy.webp?v=5d39529d51" alt="Siwa Oasis in stock ET:Legacy" width="1920" height="1080" draggable="false" />
-            <img class="compare-img compare-img-top" id="gallery-img-etgold" src="assets/gallery/oasis-etgold.webp?v=5d39529d51" alt="Siwa Oasis in ETGold" width="1920" height="1080" draggable="false" />
+            <img class="compare-img compare-img-base" id="gallery-img-etlegacy" src="assets/gallery/oasis-etlegacy.webp?v=3f5b74a790" alt="Siwa Oasis in stock ET:Legacy" width="1920" height="1080" draggable="false" />
+            <img class="compare-img compare-img-top" id="gallery-img-etgold" src="assets/gallery/oasis-etgold.webp?v=3f5b74a790" alt="Siwa Oasis in ETGold" width="1920" height="1080" draggable="false" />
+            <canvas class="compare-canvas" id="gallery-canvas" width="1920" height="1080" aria-hidden="true"></canvas>
 
             <span class="compare-tag compare-tag-left" id="gallery-tag-etgold">ET Gold</span>
             <span class="compare-tag compare-tag-right" id="gallery-tag-etlegacy">ET:Legacy</span>
@@ -350,8 +351,9 @@
       </div>
 
       <div class="compare-stage compare-stage-lightbox" id="lightbox-stage" style="--split: 50%;" tabindex="0" role="slider" aria-label="Fullscreen compare ETGold and ET:Legacy" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
-        <img class="compare-img compare-img-base" id="lightbox-img-etlegacy" src="assets/gallery/oasis-etlegacy.webp?v=5d39529d51" alt="" width="1920" height="1080" draggable="false" />
-        <img class="compare-img compare-img-top" id="lightbox-img-etgold" src="assets/gallery/oasis-etgold.webp?v=5d39529d51" alt="" width="1920" height="1080" draggable="false" />
+        <img class="compare-img compare-img-base" id="lightbox-img-etlegacy" src="assets/gallery/oasis-etlegacy.webp?v=3f5b74a790" alt="" width="1920" height="1080" draggable="false" />
+        <img class="compare-img compare-img-top" id="lightbox-img-etgold" src="assets/gallery/oasis-etgold.webp?v=3f5b74a790" alt="" width="1920" height="1080" draggable="false" />
+        <canvas class="compare-canvas" id="lightbox-canvas" width="1920" height="1080" aria-hidden="true"></canvas>
         <span class="compare-tag compare-tag-left" id="lightbox-tag-etgold">ET Gold</span>
         <span class="compare-tag compare-tag-right" id="lightbox-tag-etlegacy">ET:Legacy</span>
         <div class="compare-divider" aria-hidden="true">
@@ -367,6 +369,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=8a3c6ebf2d" data-gallery-v="5d39529d51"></script>
+  <script src="app.js?v=cf970111e0" data-gallery-v="3f5b74a790"></script>
 </body>
 </html>
