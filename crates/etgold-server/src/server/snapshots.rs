@@ -24,8 +24,15 @@ use crate::interest::{
 };
 use crate::pure::{ClientDownload, MAX_DOWNLOAD_WINDOW};
 
-#[derive(Clone, Copy)]
 struct SyncMutPtr<T>(*mut T);
+
+impl<T> Clone for SyncMutPtr<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for SyncMutPtr<T> {}
 
 impl<T> SyncMutPtr<T> {
     #[inline]
@@ -639,7 +646,7 @@ impl super::DedicatedServer {
                 ) && (rc.dl_msg.is_some()
                     || snap.is_some()
                     || client.reliable_sent != client.reliable_sequence))
-                .then_some(client.addr)
+                    .then_some(client.addr)
             }) else {
                 continue;
             };
@@ -659,7 +666,11 @@ impl super::DedicatedServer {
 
         if !tx_jobs.is_empty() {
             debug_assert!(tx_jobs.windows(2).all(|w| w[0].slot_idx < w[1].slot_idx));
-            debug_assert!(tx_jobs.iter().all(|j| j.slot_idx < self.state.clients.len()));
+            debug_assert!(
+                tx_jobs
+                    .iter()
+                    .all(|j| j.slot_idx < self.state.clients.len())
+            );
 
             let log_heartbeat = self.frame_count.is_multiple_of(20);
             let clients_ptr = SyncMutPtr(self.state.clients.as_mut_ptr());

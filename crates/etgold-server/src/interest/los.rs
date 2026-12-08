@@ -388,7 +388,12 @@ pub(super) fn is_enemy_visible_precomputed(
     world: &dyn CollisionWorld,
     observer_peeks: &PrecomputedObserverPeeks,
     target_samples: &PrecomputedTargetSamples,
-    sym_probe: Option<(&SymmetricRayCache, usize, usize, &[PrecomputedObserverPeeks])>,
+    sym_probe: Option<(
+        &SymmetricRayCache,
+        usize,
+        usize,
+        &[PrecomputedObserverPeeks],
+    )>,
 ) -> bool {
     if !observer_peeks.valid || !target_samples.valid {
         return false;

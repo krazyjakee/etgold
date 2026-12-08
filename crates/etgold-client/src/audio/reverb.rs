@@ -573,7 +573,8 @@ mod tests {
         assert!(open.1 > cave.1, "open air tail is darker");
         for (r, d) in [closet, cave, open] {
             assert!(
-                (0.0..=REVERB_ROOM_MAX).contains(&r) && (REVERB_DAMPING_ENCLOSED..=1.0).contains(&d)
+                (0.0..=REVERB_ROOM_MAX).contains(&r)
+                    && (REVERB_DAMPING_ENCLOSED..=1.0).contains(&d)
             );
         }
     }

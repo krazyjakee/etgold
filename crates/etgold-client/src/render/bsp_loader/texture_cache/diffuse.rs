@@ -22,8 +22,8 @@ use crate::render::image_quality::{
     build_normal_texture_image_from_raw, build_orm_texture_image_from_raw,
     build_texture_image_with_filter, build_texture_image_with_options,
     compress_normal_mip_image_bc5, compress_orm_mip_image_bc1, compress_rgba8_mip_image_bcn,
-    load_cached_texture,
-    max_dim_cap_skips, parse_compressed_dds, streaming_base_mip_skip, texture_disk_cache_path,
+    load_cached_texture, max_dim_cap_skips, parse_compressed_dds, streaming_base_mip_skip,
+    texture_disk_cache_path,
 };
 
 #[derive(Clone)]

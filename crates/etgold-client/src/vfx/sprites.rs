@@ -550,7 +550,8 @@ fn procedural_water_sheet_sprite() -> Image {
             // Smooth fade to zero before the quad edges so sprites never show square seams.
             let border_u = ((u / 0.08).min((1.0 - u) / 0.08)).clamp(0.0, 1.0);
             let border_v = ((v / 0.08).min((1.0 - v) / 0.08)).clamp(0.0, 1.0);
-            let alpha = (shaped * shaped * (3.0 - 2.0 * shaped) * border_u * border_v).clamp(0.0, 1.0);
+            let alpha =
+                (shaped * shaped * (3.0 - 2.0 * shaped) * border_u * border_v).clamp(0.0, 1.0);
 
             // Frothy white highlights on thicker crests, cooler translucent tint in thin mist.
             let froth = (shaped * 0.7 + n2 * 0.3).clamp(0.0, 1.0);

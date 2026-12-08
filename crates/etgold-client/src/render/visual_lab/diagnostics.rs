@@ -457,7 +457,10 @@ pub fn update_visual_lab_diagnostics_system(
         rt_supported: runtime.rt_supported,
         vrr_status: runtime.vrr_status,
         loaded_with: tracker.loaded_with,
-        night_amount: fx_states.night.as_ref().map_or(0.0, |n| n.effective_amount()),
+        night_amount: fx_states
+            .night
+            .as_ref()
+            .map_or(0.0, |n| n.effective_amount()),
         thermal_plumes: fx_states.thermal.as_deref().map_or(0, |t| t.active_plumes),
         thermal_desert_horizon: fx_states
             .thermal

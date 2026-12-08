@@ -128,10 +128,7 @@ impl BurstArchetype {
     const fn clips_at_waterline(self) -> bool {
         matches!(
             self,
-            Self::WaterSpray
-                | Self::WaterColumn
-                | Self::WaterBulletPlume
-                | Self::WaterBlastPlume
+            Self::WaterSpray | Self::WaterColumn | Self::WaterBulletPlume | Self::WaterBlastPlume
         )
     }
 
@@ -515,7 +512,8 @@ impl BurstEmitter<'_, '_, '_> {
                     && let Some(props) = props
                 {
                     let water_y = transform.translation.y - 1.5;
-                    let _ = EffectProperties::set_if_changed(props, WATERLINE_Y_PROP, water_y.into());
+                    let _ =
+                        EffectProperties::set_if_changed(props, WATERLINE_Y_PROP, water_y.into());
                 }
                 if let Some(follow) = muzzle_follow {
                     if let Some(mut existing) = existing_follow {
@@ -554,12 +552,10 @@ impl BurstEmitter<'_, '_, '_> {
             }
             ec.insert((props, LitParticleEmitter::new(lit_kind)));
         } else if archetype.clips_at_waterline() {
-            ec.insert(
-                EffectProperties::default().with_properties([(
-                    WATERLINE_Y_PROP.to_owned(),
-                    (transform.translation.y - 1.5).into(),
-                )]),
-            );
+            ec.insert(EffectProperties::default().with_properties([(
+                WATERLINE_Y_PROP.to_owned(),
+                (transform.translation.y - 1.5).into(),
+            )]));
         }
         let entity = ec.id();
         match slot {

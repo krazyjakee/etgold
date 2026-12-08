@@ -654,11 +654,8 @@ impl BotRuntime {
                     .and_then(|b| b.objective_assignment.as_ref())
             {
                 let pos = assign.directive.target_pos();
-                let gid = blackboard_goal_id_str_usize(
-                    "egw_obj",
-                    assign.directive.target_label(),
-                    slot,
-                );
+                let gid =
+                    blackboard_goal_id_str_usize("egw_obj", assign.directive.target_label(), slot);
                 desired_goal = Some((pos, Some(gid)));
             } else if territory_engine.is_none()
                 && let Some(goals) = self.classic_goals.as_ref()
@@ -753,18 +750,13 @@ impl BotRuntime {
                             b,
                             ctx.vehicles,
                         )
-                })
-                    && !self.brains.get(&slot).is_some_and(|b| {
-                        b.bailed_vehicle.is_some_and(|(ent, until)| {
-                            ent == board.vehicle_entity && ctx.level_time_ms < until
-                        })
+                }) && !self.brains.get(&slot).is_some_and(|b| {
+                    b.bailed_vehicle.is_some_and(|(ent, until)| {
+                        ent == board.vehicle_entity && ctx.level_time_ms < until
                     })
-                {
-                    let gid = blackboard_goal_id_i_u(
-                        "veh_seat",
-                        board.vehicle_entity,
-                        board.seat_index,
-                    );
+                }) {
+                    let gid =
+                        blackboard_goal_id_i_u("veh_seat", board.vehicle_entity, board.seat_index);
                     self.blackboard
                         .set_goal_caps(agent_team, gid, GoalSlotCaps::new(1, 1));
                     let prev_seat_gid = self
@@ -782,8 +774,10 @@ impl BotRuntime {
                         now_u64,
                     ) {
                         claimed_seat_goal = Some(gid);
-                        self.brains.entry(slot).or_default().reserved_vehicle_seat_goal =
-                            Some((agent_team, gid));
+                        self.brains
+                            .entry(slot)
+                            .or_default()
+                            .reserved_vehicle_seat_goal = Some((agent_team, gid));
                         // Path to the vehicle itself: `approach_pos` is the hull point closest
                         // to the bot, so it slides as the bot walks and re-planned the path (and
                         // discarded any wall detour) every tactical tick. Reaching the hull puts

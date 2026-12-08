@@ -830,8 +830,7 @@ impl EgwHeightfieldCollider {
                 // For sloped rays, cull fine quads whose max Z lies strictly below the ray segment
                 // while passing over `[x0, x1] x [y0, y1]`.
                 if tw.delta.z.abs() > 1e-3 {
-                    let Some(local_min_z) =
-                        ray_min_z_in_xy_box(tw, x0, y0, x1, y1, trace.fraction)
+                    let Some(local_min_z) = ray_min_z_in_xy_box(tw, x0, y0, x1, y1, trace.fraction)
                     else {
                         return trace.fraction;
                     };

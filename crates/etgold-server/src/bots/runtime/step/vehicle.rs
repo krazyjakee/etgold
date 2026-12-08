@@ -163,8 +163,9 @@ impl BotRuntime {
                 let (next_wp, upcoming_corner, awaiting_path, continue_partial) =
                     if let Some(agent) = self.manager.agent_mut(slot) {
                         if let Some(is_partial) = agent.locomotion.path().map(|p| p.partial) {
-                            let need_cont =
-                                agent.locomotion.take_partial_continuation(ctx.level_time_ms);
+                            let need_cont = agent
+                                .locomotion
+                                .take_partial_continuation(ctx.level_time_ms);
                             if agent
                                 .locomotion
                                 .advance_vehicle_waypoints(veh_origin, reach)

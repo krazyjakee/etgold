@@ -730,23 +730,22 @@ impl NativeVehicleGameHost {
                         }
                         // Check center and head before feet so enemies behind waist-high cover
                         // resolve on the first trace.
-                        let seen = [target.origin, target.head, target.feet]
-                            .into_iter()
-                            .any(|pt| {
-                                pt.is_finite()
-                                    && frustum.contains_point(pt)
-                                    && visible_point_player(
-                                        world, viewer.cid, target.cid, viewer.eye, pt,
-                                    )
-                            });
+                        let seen =
+                            [target.origin, target.head, target.feet]
+                                .into_iter()
+                                .any(|pt| {
+                                    pt.is_finite()
+                                        && frustum.contains_point(pt)
+                                        && visible_point_player(
+                                            world, viewer.cid, target.cid, viewer.eye, pt,
+                                        )
+                                });
                         if seen {
                             TeamSighting::record_slot(
                                 &mut player_sightings[slot][t_idx],
                                 viewer.cid,
                             );
-                            if player_sightings[slot][t_idx]
-                                .is_some_and(|s| s.is_saturated(sole))
-                            {
+                            if player_sightings[slot][t_idx].is_some_and(|s| s.is_saturated(sole)) {
                                 player_saturated[slot][t_idx] = true;
                                 remaining_players[slot] -= 1;
                             }
@@ -769,8 +768,7 @@ impl NativeVehicleGameHost {
                                 &mut vehicle_sightings[slot][v_idx],
                                 viewer.cid,
                             );
-                            if vehicle_sightings[slot][v_idx]
-                                .is_some_and(|s| s.is_saturated(sole))
+                            if vehicle_sightings[slot][v_idx].is_some_and(|s| s.is_saturated(sole))
                             {
                                 vehicle_saturated[slot][v_idx] = true;
                                 remaining_vehicles[slot] -= 1;

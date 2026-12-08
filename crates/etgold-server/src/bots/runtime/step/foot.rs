@@ -121,36 +121,33 @@ impl BotRuntime {
                 .filter(|&(_, until)| ctx.level_time_ms < until)
                 .map(|(ent, _)| ent)
         });
-        let board_decision =
-            if obs.alive && !ctx.vehicles.is_empty() && self.mg42.job_gun(slot).is_none() {
-                select_vehicle_to_board(
-                    obs.origin,
-                    agent_team,
-                    agent_class,
-                    ctx.vehicles,
-                    HUMAN_VEHICLE_BOARD_DIST,
-                )
-                .filter(|b| {
-                    let gid = blackboard_goal_id_i_u("veh_seat", b.vehicle_entity, b.seat_index);
-                    bailed_vehicle != Some(b.vehicle_entity)
-                        && (goal_far || b.role == SeatRole::Gunner)
-                        && self.is_convenient_vehicle_board(
-                            obs.origin,
-                            travel_goal,
-                            b,
-                            ctx.vehicles,
-                        )
-                        && self.blackboard.can_reserve(
-                            agent_team,
-                            slot,
-                            gid,
-                            GoalReservationPhase::InProgress,
-                            now_u64,
-                        )
-                })
-            } else {
-                None
-            };
+        let board_decision = if obs.alive
+            && !ctx.vehicles.is_empty()
+            && self.mg42.job_gun(slot).is_none()
+        {
+            select_vehicle_to_board(
+                obs.origin,
+                agent_team,
+                agent_class,
+                ctx.vehicles,
+                HUMAN_VEHICLE_BOARD_DIST,
+            )
+            .filter(|b| {
+                let gid = blackboard_goal_id_i_u("veh_seat", b.vehicle_entity, b.seat_index);
+                bailed_vehicle != Some(b.vehicle_entity)
+                    && (goal_far || b.role == SeatRole::Gunner)
+                    && self.is_convenient_vehicle_board(obs.origin, travel_goal, b, ctx.vehicles)
+                    && self.blackboard.can_reserve(
+                        agent_team,
+                        slot,
+                        gid,
+                        GoalReservationPhase::InProgress,
+                        now_u64,
+                    )
+            })
+        } else {
+            None
+        };
         // A crewed vehicle stopped right here with free seats is waiting for riders: take it only
         // when it is conveniently close and heading roughly toward our objective.
         let waiting_ride = if obs.alive
@@ -159,10 +156,9 @@ impl BotRuntime {
             && self.mg42.job_gun(slot).is_none()
             && let Some(goal) = travel_goal
         {
-            select_waiting_ride(obs.origin, agent_team, goal, ctx.vehicles, bailed_vehicle)
-                .filter(|b| {
-                    self.is_convenient_vehicle_board(obs.origin, travel_goal, b, ctx.vehicles)
-                })
+            select_waiting_ride(obs.origin, agent_team, goal, ctx.vehicles, bailed_vehicle).filter(
+                |b| self.is_convenient_vehicle_board(obs.origin, travel_goal, b, ctx.vehicles),
+            )
         } else {
             None
         };

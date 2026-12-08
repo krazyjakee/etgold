@@ -757,8 +757,10 @@ impl InterestEngine {
         // SAFETY: `job` lives on our stack until `dispatch` completes and synchronizes all
         // workers at the epoch barrier; `F: Sync` permits concurrent calls across workers.
         unsafe {
-            self.pool
-                .dispatch((&raw const job).cast::<()>(), run_par_for_each_writer_job::<F>);
+            self.pool.dispatch(
+                (&raw const job).cast::<()>(),
+                run_par_for_each_writer_job::<F>,
+            );
         }
     }
 }

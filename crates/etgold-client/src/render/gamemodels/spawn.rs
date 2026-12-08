@@ -769,14 +769,8 @@ pub fn spawn_misc_gamemodels_system(
         if lit {
             commands.entity(root).insert(LightgridLit::new());
         }
-        let child = mat.spawn_lightgrid_child(
-            &mut commands,
-            mesh,
-            Transform::IDENTITY,
-            root,
-            false,
-            lit,
-        );
+        let child =
+            mat.spawn_lightgrid_child(&mut commands, mesh, Transform::IDENTITY, root, false, lit);
         commands.entity(child).insert(all_scene_layers());
         offline_beams += 1;
     }
