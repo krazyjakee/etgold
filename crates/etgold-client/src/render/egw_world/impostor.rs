@@ -208,6 +208,46 @@ fn linear_to_srgb_channel(v: f32) -> f32 {
     }
 }
 
+/// Convert an sRGB channel `[0, 1]` to linear.
+fn srgb_to_linear_channel(v: f32) -> f32 {
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Environment override for [`IMPOSTOR_Q3_ALBEDO_SCALE`] (linear multiplier, clamped to
+/// `0.05..=2.0`), for calibrating impostors against their meshes without a rebuild.
+pub const EGW_IMPOSTOR_Q3_ALBEDO_SCALE_ENV: &str = "ETGOLD_EGW_IMPOSTOR_Q3_ALBEDO_SCALE";
+
+/// Linear-light scale applied to stock (Q3-shader) textures baked into impostor atlases.
+///
+/// Stock shaders render through `q3_enhanced.wgsl`'s ET gamma-light path, while impostors light
+/// the raw texture colour with plain Bevy PBR, so stock-foliage impostors (Iron Valley's
+/// `leaves_temperate*` canopies) drew about 2x brighter in linear light than the meshes they
+/// replace: a pale, almost white band of distant trees. Measured on an Iron Valley high view
+/// (impostors on vs off, same pixels): 2.22 / 2.05 / 1.76 (R / G / B).
+pub const IMPOSTOR_Q3_ALBEDO_SCALE: f32 = 0.5;
+
+/// [`IMPOSTOR_Q3_ALBEDO_SCALE`], or its [`EGW_IMPOSTOR_Q3_ALBEDO_SCALE_ENV`] override.
+fn q3_albedo_scale() -> f32 {
+    static SCALE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *SCALE.get_or_init(|| {
+        std::env::var(EGW_IMPOSTOR_Q3_ALBEDO_SCALE_ENV)
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite())
+            .map_or(IMPOSTOR_Q3_ALBEDO_SCALE, |v| v.clamp(0.05, 2.0))
+    })
+}
+
+/// Scale an sRGB colour by `scale` in linear light.
+fn scale_srgb_in_linear(c: Vec3, scale: f32) -> Vec3 {
+    let f = |v: f32| linear_to_srgb_channel((srgb_to_linear_channel(v) * scale).clamp(0.0, 1.0));
+    Vec3::new(f(c.x), f(c.y), f(c.z))
+}
+
 fn srgb_for_primitive(scene: &GlbScene, prim: &GlbPrimitive) -> Vec3 {
     let factor = prim
         .material
@@ -456,6 +496,7 @@ pub fn bake_hemi_octahedral_atlas_with_textures(
     let grid = grid.clamp(2, 12);
     let cell_px = cell_px.clamp(8, 128);
     let atlas_dim = grid * cell_px;
+    let q3_scale = q3_albedo_scale();
 
     // Collect Bevy Y-up triangles `(p, n, uv, srgb, factor_tint, mat_idx)` once.
     struct Tri {
@@ -633,7 +674,7 @@ pub fn bake_hemi_octahedral_atlas_with_textures(
                                 f32::from(px_rgba[2]) / 255.0,
                             );
                             if tex.q3_shader_source {
-                                sample_rgb
+                                scale_srgb_in_linear(sample_rgb, q3_scale)
                             } else {
                                 sample_rgb * tri.factor_tint
                             }
