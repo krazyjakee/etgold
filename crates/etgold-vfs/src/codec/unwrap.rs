@@ -364,7 +364,7 @@ where
     })
 }
 
-pub(super) fn check_ratio(decoded: u64, packed: u64) -> Result<(), VfsError> {
+pub(crate) fn check_ratio(decoded: u64, packed: u64) -> Result<(), VfsError> {
     if decoded > RATIO_GRACE_BYTES && decoded / packed.max(1) > MAX_DECOMPRESSION_RATIO {
         return Err(VfsError::CompressedObject(format!(
             "decompression ratio exceeds {MAX_DECOMPRESSION_RATIO}:1 \
