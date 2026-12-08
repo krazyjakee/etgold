@@ -303,6 +303,34 @@ impl EgwCollisionWorld {
                 });
             }
 
+            if !self.grid.unbounded_brushes.is_empty() && !trace.all_solid && trace.fraction > 0.0 {
+                for &raw_b in &self.grid.unbounded_brushes {
+                    let Some(brush) = self.brushes.get(raw_b as usize) else {
+                        continue;
+                    };
+                    if (brush.contents & tw.brush_mask) == 0 {
+                        continue;
+                    }
+                    if is_position_test {
+                        test_box_in_brush(brush, &tw, &mut trace);
+                        if trace.all_solid {
+                            break;
+                        }
+                    } else {
+                        let old_frac = trace.fraction;
+                        trace_through_brush(brush, &tw, &mut trace);
+                        if trace.fraction == 0.0 {
+                            break;
+                        }
+                        if trace.fraction < old_frac
+                            && let Some(pq) = &mut prefab_query
+                        {
+                            pq.tighten(trace.fraction);
+                        }
+                    }
+                }
+            }
+
             if !self.grid.unbounded_prefabs.is_empty()
                 && !trace.all_solid
                 && trace.fraction > 0.0
@@ -407,6 +435,13 @@ impl EgwCollisionWorld {
                 if let Some(prefab) = self.bsp_prefabs.get(raw_p as usize) {
                     contents |= prefab.point_contents(point);
                 }
+            }
+        }
+        for &raw_b in &self.grid.unbounded_brushes {
+            if let Some(brush) = self.brushes.get(raw_b as usize)
+                && brush.contains_point(point)
+            {
+                contents |= brush.contents;
             }
         }
         for &raw_p in &self.grid.unbounded_prefabs {

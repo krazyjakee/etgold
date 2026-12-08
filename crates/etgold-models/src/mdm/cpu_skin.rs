@@ -263,34 +263,75 @@ pub fn lod_indices_into(surface: &MdmSurface, render_count: usize, out: &mut Vec
         out.extend_from_slice(surface.triangles.as_flattened());
         return;
     }
+    let resolved = build_collapse_lut(render_count, &surface.collapse_map);
+    let fallback = render_count.saturating_sub(1) as u32;
+    let map_vert = |idx: u32| -> u32 {
+        let u = idx as usize;
+        if u < render_count {
+            idx
+        } else {
+            resolved.get(u).copied().unwrap_or(fallback)
+        }
+    };
     for &[i0, i1, i2] in &surface.triangles {
-        let i0 = collapse_vertex(i0, render_count, &surface.collapse_map);
-        let i1 = collapse_vertex(i1, render_count, &surface.collapse_map);
-        let i2 = collapse_vertex(i2, render_count, &surface.collapse_map);
+        let i0 = map_vert(i0);
+        let i1 = map_vert(i1);
+        let i2 = map_vert(i2);
         if i0 != i1 && i1 != i2 && i0 != i2 {
             out.extend_from_slice(&[i0, i1, i2]);
         }
     }
 }
 
-fn collapse_vertex(mut idx: u32, max_verts: usize, collapse_map: &[u32]) -> u32 {
-    // Guard against malformed cycles in collapse_map with a bounded iteration count.
-    let mut guard = collapse_map.len();
-    while (idx as usize) >= max_verts && guard > 0 {
-        let Some(&next) = collapse_map.get(idx as usize) else {
-            break;
-        };
-        if next == idx {
-            break;
+/// Resolves every vertex in `collapse_map` to its final target `< max_verts` in strict `O(V)`
+/// time with cycle detection, preventing `O(T * V)` CPU DoS on cyclic collapse maps.
+fn build_collapse_lut(max_verts: usize, collapse_map: &[u32]) -> Vec<u32> {
+    const UNVISITED: u32 = u32::MAX;
+    const IN_PROGRESS: u32 = u32::MAX - 1;
+
+    let n = collapse_map.len();
+    let fallback = max_verts.saturating_sub(1) as u32;
+    let mut resolved = vec![UNVISITED; n];
+    let mut path = Vec::new();
+
+    for start in 0..n {
+        if resolved[start] != UNVISITED {
+            continue;
         }
-        idx = next;
-        guard -= 1;
+        if start < max_verts {
+            resolved[start] = start as u32;
+            continue;
+        }
+        path.clear();
+        let mut cur = start;
+        let target = loop {
+            if cur < max_verts {
+                break cur as u32;
+            }
+            if cur >= n {
+                break fallback;
+            }
+            let state = resolved[cur];
+            if state == IN_PROGRESS {
+                // Malformed cycle in collapse_map.
+                break fallback;
+            }
+            if state != UNVISITED {
+                break state;
+            }
+            resolved[cur] = IN_PROGRESS;
+            path.push(cur);
+            let next = collapse_map[cur] as usize;
+            if next == cur {
+                break fallback;
+            }
+            cur = next;
+        };
+        for &node in &path {
+            resolved[node] = target;
+        }
     }
-    if (idx as usize) >= max_verts && max_verts > 0 {
-        (max_verts - 1) as u32
-    } else {
-        idx
-    }
+    resolved
 }
 
 /// Evaluate a bone-attached [`MdmTag`] into an allocation-free [`TagPose`] using `pose`.

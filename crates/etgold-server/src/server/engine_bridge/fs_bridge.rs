@@ -201,6 +201,22 @@ impl ServerState {
         if self.open_files.len() >= MAX_GAME_FILE_HANDLES {
             return None;
         }
+        if is_forbidden_game_write(path) {
+            tracing::warn!(path, "refused qagame write to executable or archive file");
+            return None;
+        }
+        // Game logs (`g_log`) open in append mode; pointing one at `server.cfg` (settable from a
+        // community map script's `cvar` action) would turn player chat containing `;` into
+        // server console commands on the next start. Mod configs are rewritten, never appended.
+        if append
+            && path
+                .to_ascii_lowercase()
+                .trim_end_matches(['.', ' '])
+                .ends_with(".cfg")
+        {
+            tracing::warn!(path, "refused qagame append to a config file");
+            return None;
+        }
         let disk_path = self.resolve_home_file_path(path)?;
         if let Some(parent) = disk_path.parent()
             && let Err(err) = fs::create_dir_all(parent)
@@ -296,6 +312,14 @@ impl ServerState {
     }
 
     pub(super) fn fs_rename_impl(&mut self, from: &str, to: &str) -> bool {
+        if is_forbidden_game_write(from) || is_forbidden_game_write(to) {
+            tracing::warn!(
+                from,
+                to,
+                "refused qagame rename of executable or archive file"
+            );
+            return false;
+        }
         let Some(from_path) = self.resolve_home_file_path(from) else {
             return false;
         };
@@ -387,6 +411,58 @@ impl ServerState {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+/// `FS_CheckFilenameIsNotAllowed`: `true` for paths a game module must never create or rename.
+///
+/// The writable `fs_homepath/<fs_game>` folder is also where `discover_qagame_library` looks
+/// for the native module first and where `.pk3`s mount from, so a module (or a Lua script or
+/// community map script driving it) writing `qagame.mp.x86_64.so` or a `.pk3` there would
+/// plant native code or untrusted content that loads on the next start.
+#[must_use]
+pub(in crate::server) fn is_forbidden_game_write(path: &str) -> bool {
+    const FORBIDDEN_EXTENSIONS: &[&str] = &[
+        ".so", ".dll", ".dylib", ".bundle", ".exe", ".qvm", ".pk3", ".bat", ".cmd", ".sh",
+    ];
+    path.to_ascii_lowercase().split(['/', '\\']).any(|segment| {
+        let segment = segment.trim_end_matches(['.', ' ']);
+        ["qagame.mp.", "qagame_mp_", "qagame_mac"]
+            .iter()
+            .any(|module| segment.starts_with(module))
+            || FORBIDDEN_EXTENSIONS
+                .iter()
+                .any(|ext| segment.ends_with(ext))
+            || segment.contains(".so.")
+    })
+}
+
+#[cfg(test)]
+mod forbidden_write_tests {
+    use super::is_forbidden_game_write;
+
+    #[test]
+    fn game_modules_cannot_plant_native_code_or_paks() {
+        for path in [
+            "qagame.mp.x86_64.so",
+            "QAGAME_MP_X64.DLL",
+            "qagame_mac.bundle/Contents/MacOS/qagame_mac",
+            "lua/evil.so",
+            "x.so.1",
+            "zz_map.pk3",
+            "run.exe.",
+            "sub\\dir\\x.dll",
+        ] {
+            assert!(is_forbidden_game_write(path), "{path}");
+        }
+        for path in [
+            "etconsole.log",
+            "qagame.log",
+            "shrubbot.cfg",
+            "stats/match.json",
+        ] {
+            assert!(!is_forbidden_game_write(path), "{path}");
         }
     }
 }

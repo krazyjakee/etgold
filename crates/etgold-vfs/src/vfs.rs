@@ -19,7 +19,7 @@ mod scope;
 
 pub use fingerprint::disk_pak_fingerprint;
 use pk3::{ArchivePool, Pk3Layer};
-pub use pk3::{MAX_PK3_ENTRY_BYTES, pk3_file_checksum};
+pub use pk3::{MAX_PK3_ENTRIES, MAX_PK3_ENTRY_BYTES, pk3_file_checksum, read_pk3_archive_entry};
 pub use read::LayerPriority;
 
 /// Configuration for mounting a Wolfenstein: Enemy Territory virtual filesystem.

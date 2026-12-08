@@ -9,6 +9,13 @@ use super::{
 };
 use crate::patch_collide::PatchCollide;
 
+/// Maximum patch control points, summed over every patch face, turned into collision structures
+/// for one map. Each patch is subdivided by [`PatchCollide::generate`], so an untrusted BSP with
+/// an enormous number of patch faces could otherwise stall map load on client and server alike
+/// (stock maps use well under 100k). Patch faces past the budget are skipped (not solid); both
+/// sides build the same clip map deterministically, so prediction stays consistent.
+const MAX_TOTAL_PATCH_CONTROL_POINTS: usize = 4 * 1024 * 1024;
+
 impl ClipMap {
     /// Build a [`ClipMap`] the way a client connected to a server with the given patch-plane
     /// mode does: `vanilla_patch_planes` is `CM_UseVanillaOptimization()`, i.e. the server's
@@ -89,6 +96,7 @@ impl ClipMap {
         let mut patches = Vec::new();
         let mut face_to_patch: Vec<Option<usize>> = vec![None; bsp.faces.len()];
         let mut points: Vec<Vec3> = Vec::new();
+        let mut patch_control_points = 0usize;
 
         for (face_idx, face) in bsp.faces.iter().enumerate() {
             if face.face_type != FaceType::Patch {
@@ -120,6 +128,18 @@ impl ClipMap {
             else {
                 continue;
             };
+            let Some(total_points) = patch_control_points
+                .checked_add(control_verts.len())
+                .filter(|&total| total <= MAX_TOTAL_PATCH_CONTROL_POINTS)
+            else {
+                tracing::warn!(
+                    face = face_idx,
+                    budget = MAX_TOTAL_PATCH_CONTROL_POINTS,
+                    "patch control-point budget exceeded; skipping remaining patch collision"
+                );
+                break;
+            };
+            patch_control_points = total_points;
             points.clear();
             points.extend(control_verts.iter().map(|v| v.position));
 
@@ -138,8 +158,13 @@ impl ClipMap {
             }
         }
 
+        // Maximum total flattened leaf/model brush or patch reference entries (bounds quadratic
+        // OOM amplification from crafted IBSP leaves referencing overlapping full-lump slices).
+        const MAX_FLATTENED_LEAF_REFS: usize = 2_000_000;
+
         // Flatten per-leaf and per-model brush/patch indices into contiguous arrays.
-        let mut leaf_brushes: Vec<u32> = Vec::with_capacity(bsp.leaf_brushes.len());
+        let mut leaf_brushes: Vec<u32> =
+            Vec::with_capacity(bsp.leaf_brushes.len().min(MAX_FLATTENED_LEAF_REFS));
         let mut leaf_patches: Vec<u32> = Vec::new();
 
         // Populate BSP leaves with their referenced brushes and patches.
@@ -147,37 +172,49 @@ impl ClipMap {
             .leaves
             .iter()
             .map(|leaf| {
-                let first_brush = leaf_brushes.len() as u32;
+                let first_brush = u32::try_from(leaf_brushes.len()).unwrap_or(u32::MAX);
                 if let (Ok(first), Ok(count)) = (
                     usize::try_from(leaf.first_leaf_brush),
                     usize::try_from(leaf.num_leaf_brushes),
                 ) {
                     let end = first.saturating_add(count).min(bsp.leaf_brushes.len());
                     for &raw_idx in bsp.leaf_brushes.get(first..end).unwrap_or_default() {
+                        if leaf_brushes.len() >= MAX_FLATTENED_LEAF_REFS {
+                            break;
+                        }
                         if let Ok(idx) = usize::try_from(raw_idx)
                             && idx < brushes.len()
+                            && let Ok(idx_u32) = u32::try_from(idx)
                         {
-                            leaf_brushes.push(idx as u32);
+                            leaf_brushes.push(idx_u32);
                         }
                     }
                 }
-                let num_brushes = (leaf_brushes.len() as u32) - first_brush;
+                let num_brushes = u32::try_from(leaf_brushes.len())
+                    .unwrap_or(u32::MAX)
+                    .saturating_sub(first_brush);
 
-                let first_patch = leaf_patches.len() as u32;
+                let first_patch = u32::try_from(leaf_patches.len()).unwrap_or(u32::MAX);
                 if let (Ok(first), Ok(count)) = (
                     usize::try_from(leaf.first_leaf_face),
                     usize::try_from(leaf.num_leaf_faces),
                 ) {
                     let end = first.saturating_add(count).min(bsp.leaf_faces.len());
                     for &raw_face in bsp.leaf_faces.get(first..end).unwrap_or_default() {
+                        if leaf_patches.len() >= MAX_FLATTENED_LEAF_REFS {
+                            break;
+                        }
                         if let Ok(face_idx) = usize::try_from(raw_face)
                             && let Some(Some(patch_idx)) = face_to_patch.get(face_idx)
+                            && let Ok(patch_u32) = u32::try_from(*patch_idx)
                         {
-                            leaf_patches.push(*patch_idx as u32);
+                            leaf_patches.push(patch_u32);
                         }
                     }
                 }
-                let num_patches = (leaf_patches.len() as u32) - first_patch;
+                let num_patches = u32::try_from(leaf_patches.len())
+                    .unwrap_or(u32::MAX)
+                    .saturating_sub(first_patch);
 
                 ClipLeaf {
                     first_brush,
@@ -193,28 +230,42 @@ impl ClipMap {
             .models
             .iter()
             .map(|m| {
-                let first_brush = leaf_brushes.len() as u32;
+                let first_brush = u32::try_from(leaf_brushes.len()).unwrap_or(u32::MAX);
                 if let (Ok(first), Ok(count)) = (
                     usize::try_from(m.first_brush),
                     usize::try_from(m.num_brushes),
                 ) {
                     let end = first.saturating_add(count).min(brushes.len());
-                    leaf_brushes.extend((first..end).map(|idx| idx as u32));
+                    let room = MAX_FLATTENED_LEAF_REFS.saturating_sub(leaf_brushes.len());
+                    leaf_brushes.extend(
+                        (first..end)
+                            .take(room)
+                            .filter_map(|idx| u32::try_from(idx).ok()),
+                    );
                 }
-                let num_brushes = (leaf_brushes.len() as u32) - first_brush;
+                let num_brushes = u32::try_from(leaf_brushes.len())
+                    .unwrap_or(u32::MAX)
+                    .saturating_sub(first_brush);
 
-                let first_patch = leaf_patches.len() as u32;
+                let first_patch = u32::try_from(leaf_patches.len()).unwrap_or(u32::MAX);
                 if let (Ok(first), Ok(count)) =
                     (usize::try_from(m.first_face), usize::try_from(m.num_faces))
                 {
                     let end = first.saturating_add(count).min(face_to_patch.len());
                     for slot in face_to_patch.get(first..end).unwrap_or_default() {
-                        if let Some(patch_idx) = *slot {
-                            leaf_patches.push(patch_idx as u32);
+                        if leaf_patches.len() >= MAX_FLATTENED_LEAF_REFS {
+                            break;
+                        }
+                        if let Some(patch_idx) = *slot
+                            && let Ok(patch_u32) = u32::try_from(patch_idx)
+                        {
+                            leaf_patches.push(patch_u32);
                         }
                     }
                 }
-                let num_patches = (leaf_patches.len() as u32) - first_patch;
+                let num_patches = u32::try_from(leaf_patches.len())
+                    .unwrap_or(u32::MAX)
+                    .saturating_sub(first_patch);
 
                 let bounds_valid = m.mins.cmple(m.maxs).all();
                 let radius = if bounds_valid {

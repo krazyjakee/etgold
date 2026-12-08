@@ -119,7 +119,10 @@ pub(super) fn apply_surface_directive(
             }
         }
         "deformvertexes" => {
-            if let Some(deform) = parse_deform_vertexes(args, warned) {
+            const MAX_DEFORMS_PER_SHADER: usize = 16;
+            if builder.deform_vertexes.len() < MAX_DEFORMS_PER_SHADER
+                && let Some(deform) = parse_deform_vertexes(args, warned)
+            {
                 builder.deform_vertexes.push(deform);
             }
         }
@@ -420,7 +423,10 @@ pub(super) fn apply_stage_directive(
             }
         }
         "tcmod" => {
-            if let Some(tm) = parse_tc_mod(args, warned) {
+            const MAX_TCMODS_PER_STAGE: usize = 16;
+            if stage.tc_mods.len() < MAX_TCMODS_PER_STAGE
+                && let Some(tm) = parse_tc_mod(args, warned)
+            {
                 stage.tc_mods.push(tm);
             }
         }
@@ -830,6 +836,10 @@ pub(super) fn normalize_texture_path(raw: &str) -> String {
 }
 
 pub(super) fn warn_once(warned: &mut HashSet<String>, key: &str, message: &str) {
+    const MAX_WARNED_KEYS: usize = 256;
+    if warned.len() >= MAX_WARNED_KEYS {
+        return;
+    }
     if !warned.contains(key) {
         warned.insert(key.to_owned());
         tracing::warn!(directive = %key, "{message}");

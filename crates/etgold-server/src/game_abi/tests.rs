@@ -1238,6 +1238,42 @@ fn pc_tokenizer_supports_hex_octal_punctuation_and_preprocessor() {
 }
 
 #[test]
+fn pc_preprocessor_bounds_include_fan_out_cycles_and_macro_bombs() {
+    use super::pc_lexer::preprocess_and_tokenize_pc_source;
+
+    let texts = |toks: &[super::pc_lexer::PcTokenEntry]| -> Vec<String> {
+        toks.iter().map(|t| t.text.clone()).collect()
+    };
+    // Mutual include cycle: each file is expanded once, then the back-edge is skipped.
+    let mut cyclic = |name: &str| match name {
+        "a.h" => Some("#include \"b.h\"\nA\n".to_owned()),
+        "b.h" => Some("#include \"a.h\"\nB\n".to_owned()),
+        _ => None,
+    };
+    let toks = preprocess_and_tokenize_pc_source("top", "#include \"a.h\"\n", &mut cyclic);
+    assert_eq!(texts(&toks), ["B", "A"]);
+
+    // 32 × 16 token-free include fan-out stops at the total include budget (15 full `mid`s).
+    let mut fan = |name: &str| match name {
+        "mid.h" => Some("#include \"leaf.h\"\n".repeat(16)),
+        "leaf.h" => Some("x\n".to_owned()),
+        _ => None,
+    };
+    let top = "#include \"mid.h\"\n".repeat(32);
+    let toks = preprocess_and_tokenize_pc_source("top", &top, &mut fan);
+    assert_eq!(toks.len(), 15 * 16);
+
+    // Empty-bodied macros nested 8-wide, 10 deep (~10⁹ steps) stop at the expansion budget.
+    let mut bomb = String::from("#define L0\n");
+    for level in 1..=10 {
+        let body = format!("L{} ", level - 1).repeat(8);
+        bomb.push_str(&format!("#define L{level} {body}\n"));
+    }
+    bomb.push_str("L10 end\n");
+    assert!(tokenize_pc_source(&bomb).is_empty());
+}
+
+#[test]
 fn snapshot_entities_with_meta_exposes_sv_flags_bounds_and_client_masks() {
     let mut ents = [
         zeroed_shared_entity(),

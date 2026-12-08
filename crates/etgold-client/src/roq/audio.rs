@@ -52,6 +52,10 @@ pub(super) fn decode_dpcm_stereo(payload: &[u8], chunk_arg: u16) -> Vec<i16> {
     out
 }
 
+/// Maximum total `i16` PCM samples extracted from a RoQ audio track (~64 MiB, >12 min stereo at
+/// 22050 Hz), bounding DPCM mono->stereo upmix amplification bombs.
+const MAX_ROQ_AUDIO_SAMPLES: usize = 32 * 1024 * 1024;
+
 /// Scans a whole RoQ stream and extracts its 22050 Hz PCM audio track as `(channels, pcm)`,
 /// skipping video/codebook payloads. Mono chunks are upmixed once any stereo chunk appears.
 /// Returns `None` when there is no audio.
@@ -79,20 +83,33 @@ pub(super) fn extract_roq_audio(data: &[u8]) -> Option<(u16, Vec<i16>)> {
             ROQ_SOUND_MONO => {
                 let decoded = decode_dpcm_mono(payload, carg);
                 if channels == 2 {
-                    pcm.extend(decoded.into_iter().flat_map(|s| [s, s]));
+                    let room = MAX_ROQ_AUDIO_SAMPLES.saturating_sub(pcm.len()) / 2;
+                    pcm.extend(decoded.into_iter().take(room).flat_map(|s| [s, s]));
                 } else {
                     channels = 1;
-                    pcm.extend_from_slice(&decoded);
+                    let room = MAX_ROQ_AUDIO_SAMPLES.saturating_sub(pcm.len());
+                    pcm.extend_from_slice(&decoded[..decoded.len().min(room)]);
                 }
             }
             ROQ_SOUND_STEREO => {
                 if channels == 1 {
-                    pcm = pcm.into_iter().flat_map(|s| [s, s]).collect();
+                    let keep = pcm.len().min(MAX_ROQ_AUDIO_SAMPLES / 2);
+                    let mut stereo = Vec::with_capacity(keep * 2);
+                    for &s in &pcm[..keep] {
+                        stereo.push(s);
+                        stereo.push(s);
+                    }
+                    pcm = stereo;
                 }
                 channels = 2;
-                pcm.extend_from_slice(&decode_dpcm_stereo(payload, carg));
+                let decoded = decode_dpcm_stereo(payload, carg);
+                let room = MAX_ROQ_AUDIO_SAMPLES.saturating_sub(pcm.len());
+                pcm.extend_from_slice(&decoded[..decoded.len().min(room)]);
             }
             _ => {}
+        }
+        if pcm.len() >= MAX_ROQ_AUDIO_SAMPLES {
+            break;
         }
         pos = body_end;
     }

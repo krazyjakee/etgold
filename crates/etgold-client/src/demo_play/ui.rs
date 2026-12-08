@@ -222,9 +222,16 @@ fn home_demo_exists(home_demos: &std::path::Path, name: &str) -> bool {
     })
 }
 
-/// Quotes a demo name for the command line.
+/// Quotes a demo name for the command line, stripping quotes and line breaks so a crafted `.pk3`
+/// entry name cannot split the console command buffer.
 fn quoted(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', ""))
+    // Quotes and control characters (a newline ends the command line even inside quotes) are
+    // dropped so a hostile demo file name cannot append its own console commands.
+    let clean: String = name
+        .chars()
+        .filter(|&c| c != '"' && !c.is_control())
+        .collect();
+    format!("\"{clean}\"")
 }
 
 /// `Update`, after [`crate::input::InputSets::Gate`]: ET:Legacy demo keys while a demo plays,

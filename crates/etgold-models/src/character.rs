@@ -594,12 +594,21 @@ impl LoadedCharacter {
                 subset = skel.ancestor_bone_order(&[foot_l_bone, foot_r_bone]);
                 cached_mdx = Some(mdx_index);
             }
+            let Ok(first_frame) = usize::try_from(anim.first_frame) else {
+                continue;
+            };
+            let Ok(num_frames) = usize::try_from(anim.num_frames) else {
+                continue;
+            };
+            if num_frames == 0 || first_frame.saturating_add(num_frames) > skel.frames.len() {
+                continue;
+            }
             let ladder = anim.flags & ANIMFL_LADDERANIM != 0;
             let mut old = [Vec3::ZERO; 2];
             let mut total = 0.0f32;
             let mut ok = true;
-            for j in 0..anim.num_frames {
-                let f = (anim.first_frame + j).max(0) as usize;
+            for j in 0..num_frames {
+                let f = first_frame + j;
                 if skel
                     .evaluate_bone_subset_into(f, &subset, &mut bone_matrices)
                     .is_err()

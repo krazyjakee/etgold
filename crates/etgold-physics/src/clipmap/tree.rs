@@ -237,6 +237,10 @@ impl IbspClipData {
         contents
     }
 
+    /// Maximum BSP tree recursion depth for `trace_through_tree` and `position_test_tree`,
+    /// preventing stack overflows from cyclic or pathologically deep untrusted `.bsp` node graphs.
+    const MAX_BSP_TREE_DEPTH: usize = 1024;
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn trace_through_tree(
         &self,
@@ -250,7 +254,35 @@ impl IbspClipData {
         check_counts: &mut TraceCheckCounts,
         checkcount: u32,
     ) {
-        if trace.fraction <= p1f {
+        self.trace_through_tree_depth(
+            num,
+            p1f,
+            p2f,
+            p1,
+            p2,
+            tw,
+            trace,
+            check_counts,
+            checkcount,
+            0,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn trace_through_tree_depth(
+        &self,
+        num: i32,
+        p1f: f32,
+        p2f: f32,
+        p1: Vec3,
+        p2: Vec3,
+        tw: &TraceWork,
+        trace: &mut TraceResult,
+        check_counts: &mut TraceCheckCounts,
+        checkcount: u32,
+        depth: usize,
+    ) {
+        if trace.fraction <= p1f || depth >= Self::MAX_BSP_TREE_DEPTH {
             return;
         }
 
@@ -285,7 +317,7 @@ impl IbspClipData {
 
         // Entire segment lies strictly on one side of the splitting plane.
         if t1 >= offset + 1.0 && t2 >= offset + 1.0 {
-            self.trace_through_tree(
+            self.trace_through_tree_depth(
                 node.children[0],
                 p1f,
                 p2f,
@@ -295,11 +327,12 @@ impl IbspClipData {
                 trace,
                 check_counts,
                 checkcount,
+                depth + 1,
             );
             return;
         }
         if t1 < -offset - 1.0 && t2 < -offset - 1.0 {
-            self.trace_through_tree(
+            self.trace_through_tree_depth(
                 node.children[1],
                 p1f,
                 p2f,
@@ -309,6 +342,7 @@ impl IbspClipData {
                 trace,
                 check_counts,
                 checkcount,
+                depth + 1,
             );
             return;
         }
@@ -341,7 +375,7 @@ impl IbspClipData {
             p1.y + frac * (p2.y - p1.y),
             p1.z + frac * (p2.z - p1.z),
         );
-        self.trace_through_tree(
+        self.trace_through_tree_depth(
             node.children[side],
             p1f,
             midf,
@@ -351,6 +385,7 @@ impl IbspClipData {
             trace,
             check_counts,
             checkcount,
+            depth + 1,
         );
 
         let midf2 = p1f + (p2f - p1f) * frac2;
@@ -359,7 +394,7 @@ impl IbspClipData {
             p1.y + frac2 * (p2.y - p1.y),
             p1.z + frac2 * (p2.z - p1.z),
         );
-        self.trace_through_tree(
+        self.trace_through_tree_depth(
             node.children[side ^ 1],
             midf2,
             p2f,
@@ -369,6 +404,7 @@ impl IbspClipData {
             trace,
             check_counts,
             checkcount,
+            depth + 1,
         );
     }
 
@@ -380,7 +416,19 @@ impl IbspClipData {
         check_counts: &mut TraceCheckCounts,
         checkcount: u32,
     ) {
-        if trace.all_solid {
+        self.position_test_tree_depth(num, tw, trace, check_counts, checkcount, 0);
+    }
+
+    fn position_test_tree_depth(
+        &self,
+        num: i32,
+        tw: &TraceWork,
+        trace: &mut TraceResult,
+        check_counts: &mut TraceCheckCounts,
+        checkcount: u32,
+        depth: usize,
+    ) {
+        if trace.all_solid || depth >= Self::MAX_BSP_TREE_DEPTH {
             return;
         }
 
@@ -409,10 +457,24 @@ impl IbspClipData {
         };
 
         if dist >= -offset - 1.0 {
-            self.position_test_tree(node.children[0], tw, trace, check_counts, checkcount);
+            self.position_test_tree_depth(
+                node.children[0],
+                tw,
+                trace,
+                check_counts,
+                checkcount,
+                depth + 1,
+            );
         }
         if !trace.all_solid && dist <= offset + 1.0 {
-            self.position_test_tree(node.children[1], tw, trace, check_counts, checkcount);
+            self.position_test_tree_depth(
+                node.children[1],
+                tw,
+                trace,
+                check_counts,
+                checkcount,
+                depth + 1,
+            );
         }
     }
 

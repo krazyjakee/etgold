@@ -114,7 +114,16 @@ fn expected_pak_bytes() -> Option<u64> {
 }
 
 fn is_local_dev_http_url(url: &str) -> bool {
-    url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:")
+    let Some(rest) = url
+        .strip_prefix("http://127.0.0.1:")
+        .or_else(|| url.strip_prefix("http://localhost:"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !authority.is_empty()
+        && !authority.contains('@')
+        && authority.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Configuration and lifecycle helpers for the optional cosmetic PBR sidecar pack

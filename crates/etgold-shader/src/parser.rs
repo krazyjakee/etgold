@@ -72,6 +72,12 @@ pub(crate) fn parse_shader_script_for_library(
     parse_shader_script_inner(source, warned, false)
 }
 
+/// Maximum shader definitions parsed from a single `.shader` script.
+const MAX_SHADERS_PER_SCRIPT: usize = 8_192;
+
+/// Maximum render stages accepted per shader definition.
+pub(crate) const MAX_STAGES_PER_SHADER: usize = 64;
+
 fn parse_shader_script_inner(
     source: &str,
     warned: &mut HashSet<String>,
@@ -82,6 +88,9 @@ fn parse_shader_script_inner(
     let mut tokens: Vec<&str> = Vec::with_capacity(16);
 
     loop {
+        if shaders.len() >= MAX_SHADERS_PER_SCRIPT {
+            break;
+        }
         skip_ws_and_comments(&mut input);
         if input.is_empty() {
             break;
@@ -448,7 +457,9 @@ fn parse_shader_body<'i>(
         if input.starts_with('{') {
             consume_any(input);
             let stage = parse_stage_body(&builder.name, input, warned, tokens);
-            builder.stages.push(stage);
+            if builder.stages.len() < MAX_STAGES_PER_SHADER {
+                builder.stages.push(stage);
+            }
             continue;
         }
 

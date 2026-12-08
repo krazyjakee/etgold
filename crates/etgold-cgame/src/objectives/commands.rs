@@ -79,13 +79,19 @@ pub struct MapEntityInfo {
     pub data: i32,
 }
 
+/// Maximum map entities accepted in a single `entnfo` server command.
+const MAX_ENTNFO_ENTITIES: usize = 256;
+
 /// Parse `entnfo <axis_count> <allied_count> <entities...>`; `layers` mirrors `cgs.ccLayers`
 /// (an extra `z` per entity).
 #[must_use]
 pub fn parse_map_entities(args: &[String], layers: bool) -> Vec<MapEntityInfo> {
     let num = |i: usize| args.get(i).map_or(0, |s| atoi(s));
-    let axis = num(1).max(0) as usize;
-    let allies = num(2).max(0) as usize;
+    let min_fields_per_entity = if layers { 4 } else { 3 };
+    let max_possible =
+        (args.len().saturating_sub(3) / min_fields_per_entity).min(MAX_ENTNFO_ENTITIES);
+    let axis = (num(1).max(0) as usize).min(max_possible);
+    let allies = (num(2).max(0) as usize).min(max_possible.saturating_sub(axis));
     let mut offset = 3usize;
     let mut out = Vec::with_capacity(axis + allies);
     for (team, count) in [(Team::Axis, axis), (Team::Allies, allies)] {
@@ -95,12 +101,12 @@ pub fn parse_map_entities(args: &[String], layers: bool) -> Vec<MapEntityInfo> {
             }
             let kind = num(offset);
             offset += 1;
-            let x = num(offset) * 128;
-            let y = num(offset + 1) * 128;
+            let x = num(offset).saturating_mul(128);
+            let y = num(offset + 1).saturating_mul(128);
             offset += 2;
             let z = if layers {
                 offset += 1;
-                num(offset - 1) * 128
+                num(offset - 1).saturating_mul(128)
             } else {
                 0
             };

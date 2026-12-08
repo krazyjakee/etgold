@@ -410,6 +410,19 @@ impl GameEngineBridge for ServerState {
     }
 
     fn cvar_set(&mut self, name: &str, value: &str) {
+        // `Cvar_SetSafe` refuses `CVAR_PROTECTED`. The server's own secrets and security
+        // settings are off limits too: a community map's `.script` can run `cvar rconPassword
+        // set 1337` (`G_ScriptAction_Cvar` -> `trap_Cvar_Set`) and so take over rcon, or relax
+        // `sv_pure` / downloads, on every server that hosts the map.
+        let protected = self
+            .cvars
+            .get(name)
+            .is_some_and(|cv| cv.flags().contains(CvarFlags::PROTECTED))
+            || is_engine_security_cvar(name);
+        if protected {
+            tracing::warn!(cvar = name, "game module may not set protected cvar");
+            return;
+        }
         let prev_val = self.cvars.get_str(name).map(str::to_owned);
         // Match ET:Legacy `G_CVAR_SET` (`Cvar_SetSafe` -> `Cvar_Set`): game modules drive their
         // own `CVAR_ROM` state cvars (e.g. `gamestate`, `omnibot_playing`, `g_restarted`,
@@ -976,4 +989,17 @@ impl GameEngineBridge for ServerState {
     fn fatal_error(&self) -> Option<&str> {
         self.fatal_game_error.as_deref()
     }
+}
+
+/// Engine-owned secrets and security settings a game module (or the map scripts it runs) may
+/// never change through `trap_Cvar_Set`.
+fn is_engine_security_cvar(name: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "rconPassword",
+        "sv_privatePassword",
+        "sv_pure",
+        "sv_allowDownload",
+    ];
+    NAMES.iter().any(|n| n.eq_ignore_ascii_case(name))
+        || name.to_ascii_lowercase().starts_with("sv_www")
 }

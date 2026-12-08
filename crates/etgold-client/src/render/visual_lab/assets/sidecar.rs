@@ -186,13 +186,26 @@ impl CosmeticSidecarPacks {
                     continue;
                 }
             };
+            if archive.len() > etgold_vfs::MAX_PK3_ENTRIES {
+                tracing::warn!(
+                    archive = %path.display(),
+                    entries = archive.len(),
+                    limit = etgold_vfs::MAX_PK3_ENTRIES,
+                    "skipping oversized cosmetic PBR sidecar .pk3"
+                );
+                continue;
+            }
             let archive_idx = archives.len();
             let mut added_any = false;
             for entry_idx in 0..archive.len() {
                 let Ok(meta) = archive.by_index_data(entry_idx) else {
                     continue;
                 };
-                if meta.is_dir() || meta.size() == 0 || meta.size() > MAX_SIDECAR_FILE_BYTES {
+                if meta.is_dir()
+                    || meta.is_symlink()
+                    || meta.size() == 0
+                    || meta.size() > MAX_SIDECAR_FILE_BYTES
+                {
                     continue;
                 }
                 let Ok(raw_name) = meta.name() else {

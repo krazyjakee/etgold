@@ -155,6 +155,17 @@ bevy_egui = { version = "0.43.1", default-features = false, features = [
 # Only 3D particle effects are used (drops `2d` and `gpu_tests` default features).
 bevy_hanabi = { version = "0.20.0", default-features = false, features = ["3d"] }
 bevy_seedling = "0.9.0"
+# Already in the lock graph via bevy_seedling/symphonium (same features); used directly only to
+# probe compressed sounds' decoded size before handing them to the seedling loader.
+symphonia = { version = "0.6.1", default-features = false, features = [
+    "ogg",
+    "wav",
+    "pcm",
+    "vorbis",
+] }
+# Already in the lock graph via epaint; validates untrusted custom UI fonts with the same parser
+# epaint uses (it panics on fonts it cannot parse).
+skrifa = { version = "0.44.0", default-features = false, features = ["std"] }
 # Same Firewheel as bevy_seedling; only adds the Freeverb node (environmental reverb).
 firewheel = { version = "0.15.0", default-features = false, features = ["freeverb_node"] }
 # Tracks bevy_winit; client-only window/monitor integration.

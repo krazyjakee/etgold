@@ -127,6 +127,38 @@ pub mod pc_token {
 const PC_MAX_INCLUDE_DEPTH: usize = 16;
 const PC_MAX_MACRO_DEPTH: usize = 16;
 const PC_MAX_TOKENS: usize = 262_144;
+/// Maximum `#include` files expanded for one `PC_LoadSource`. Depth alone does not bound work:
+/// an untrusted file can include the same header many times per level, and include-only files
+/// add no tokens so [`PC_MAX_TOKENS`] never stops them (N includes per file → N¹⁶ loads).
+/// Generous so include-guarded headers pulled in repeatedly by real scripts still load.
+const PC_MAX_TOTAL_INCLUDES: usize = 256;
+/// Maximum tokens visited by `#define` expansion for one `PC_LoadSource`. Macros whose bodies
+/// expand to nothing (or to other such macros) emit no tokens, so [`PC_MAX_TOKENS`] alone cannot
+/// stop exponential expansion through [`PC_MAX_MACRO_DEPTH`] levels.
+const PC_MAX_MACRO_EXPANSION_STEPS: usize = 4 * PC_MAX_TOKENS;
+
+/// Preprocessing budgets shared by one top-level source and every file it `#include`s.
+#[derive(Debug, Default)]
+struct PcPreprocessBudget {
+    /// `#include` files expanded so far, bounded by [`PC_MAX_TOTAL_INCLUDES`].
+    includes: usize,
+    /// Normalised names of the included files currently being preprocessed (cycle detection).
+    include_stack: Vec<String>,
+    /// Tokens visited by macro expansion so far, bounded by [`PC_MAX_MACRO_EXPANSION_STEPS`].
+    macro_steps: usize,
+    /// Whether an exhausted-budget warning has already been logged for this source.
+    warned: bool,
+}
+
+impl PcPreprocessBudget {
+    /// Logs a single warning per top-level source when a budget stops preprocessing.
+    fn warn_once(&mut self, filename: &str, what: &str) {
+        if !self.warned {
+            self.warned = true;
+            tracing::warn!(file = %filename, "PC source preprocessing truncated: {what}");
+        }
+    }
+}
 
 impl PcSourceTable {
     pub(super) fn load_with_includes<F>(
@@ -227,7 +259,15 @@ where
 {
     let mut defines: HashMap<String, Vec<PcTokenEntry>> = HashMap::new();
     let mut out = Vec::new();
-    preprocess_pc_file(filename, input, 0, &mut defines, read_include, &mut out);
+    let mut budget = PcPreprocessBudget::default();
+    preprocess_pc_file(
+        filename,
+        input,
+        &mut budget,
+        &mut defines,
+        read_include,
+        &mut out,
+    );
     out
 }
 
@@ -762,11 +802,13 @@ fn emit_pc_token_with_macros(
     line: i32,
     defines: &HashMap<String, Vec<PcTokenEntry>>,
     expanding: &mut Vec<String>,
+    macro_steps: &mut usize,
     out: &mut Vec<PcTokenEntry>,
 ) {
-    if out.len() >= PC_MAX_TOKENS {
+    if out.len() >= PC_MAX_TOKENS || *macro_steps >= PC_MAX_MACRO_EXPANSION_STEPS {
         return;
     }
+    *macro_steps += 1;
     if tok.token_type == pc_token::TT_NAME
         && expanding.len() < PC_MAX_MACRO_DEPTH
         && !expanding.iter().any(|n| n == &tok.text)
@@ -776,7 +818,7 @@ fn emit_pc_token_with_macros(
         for rep in replacement {
             let mut rep_tok = rep.clone();
             rep_tok.line = line;
-            emit_pc_token_with_macros(rep_tok, line, defines, expanding, out);
+            emit_pc_token_with_macros(rep_tok, line, defines, expanding, macro_steps, out);
         }
         expanding.pop();
         return;
@@ -787,7 +829,7 @@ fn emit_pc_token_with_macros(
 fn preprocess_pc_file<F>(
     current_file: &str,
     input: &str,
-    depth: usize,
+    budget: &mut PcPreprocessBudget,
     defines: &mut HashMap<String, Vec<PcTokenEntry>>,
     read_include: &mut F,
     out: &mut Vec<PcTokenEntry>,
@@ -803,6 +845,10 @@ fn preprocess_pc_file<F>(
     let mut expanding: Vec<String> = Vec::new();
 
     while i < len && out.len() < PC_MAX_TOKENS {
+        if budget.macro_steps >= PC_MAX_MACRO_EXPANSION_STEPS {
+            budget.warn_once(current_file, "macro expansion budget exhausted");
+            break;
+        }
         let b = bytes[i];
         if b == b'\n' {
             line += 1;
@@ -920,9 +966,19 @@ fn preprocess_pc_file<F>(
                     }
                 }
                 "include" if pc_cond_is_active(&cond_stack) => {
-                    if depth < PC_MAX_INCLUDE_DEPTH
+                    if budget.include_stack.len() < PC_MAX_INCLUDE_DEPTH
                         && let Some(inc_name) = parse_include_path(rest)
                     {
+                        let key = inc_name.replace('\\', "/").to_ascii_lowercase();
+                        if budget.include_stack.contains(&key) {
+                            // Include cycle: skip it, as the depth limit used to (eventually).
+                            continue;
+                        }
+                        if budget.includes >= PC_MAX_TOTAL_INCLUDES {
+                            budget.warn_once(current_file, "too many #include directives");
+                            continue;
+                        }
+                        budget.includes += 1;
                         let loaded = read_include(&inc_name).or_else(|| {
                             let dir = current_file.rsplit_once('/').map_or("", |(d, _)| d);
                             if dir.is_empty() {
@@ -932,14 +988,16 @@ fn preprocess_pc_file<F>(
                             }
                         });
                         if let Some(inc_content) = loaded {
+                            budget.include_stack.push(key);
                             preprocess_pc_file(
                                 &inc_name,
                                 &inc_content,
-                                depth + 1,
+                                budget,
                                 defines,
                                 read_include,
                                 out,
                             );
+                            budget.include_stack.pop();
                         }
                     }
                 }
@@ -975,6 +1033,13 @@ fn preprocess_pc_file<F>(
         at_line_start = false;
         let tok_line = line;
         let tok = lex_one_pc_token(bytes, &mut i, &mut line);
-        emit_pc_token_with_macros(tok, tok_line, defines, &mut expanding, out);
+        emit_pc_token_with_macros(
+            tok,
+            tok_line,
+            defines,
+            &mut expanding,
+            &mut budget.macro_steps,
+            out,
+        );
     }
 }

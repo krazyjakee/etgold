@@ -419,8 +419,13 @@ impl CharacterAnimations {
         for (mdx_index, file) in group.files.iter().enumerate() {
             out.mdx_paths.push(file.mdx_path.clone());
             for def in &file.animations {
-                let mut pseudo_dec = (def.fps * 100.0).round() as i32;
-                if pseudo_dec == 0 {
+                let safe_fps = if def.fps.is_finite() && def.fps > 0.0 {
+                    def.fps.clamp(0.1, 1000.0)
+                } else {
+                    1.0
+                };
+                let mut pseudo_dec = (safe_fps * 100.0).round() as i32;
+                if pseudo_dec <= 0 {
                     pseudo_dec = 100;
                 }
                 let lerp = 100_000 / pseudo_dec;
@@ -440,27 +445,34 @@ impl CharacterAnimations {
                 if name.contains("reload") {
                     flags |= ANIMFL_RELOADINGANIM;
                 }
-                let num_frames = def.num_frames as i32;
-                let anim_blend = def.transition_frames as i32;
+                let first_frame = def.first_frame.min(65_536) as i32;
+                let num_frames = def.num_frames.min(65_536) as i32;
+                let anim_blend = def.transition_frames.min(65_536) as i32;
                 out.animations.push(CharacterAnimation {
                     name,
                     mdx_index,
-                    first_frame: def.first_frame as i32,
+                    first_frame,
                     num_frames,
                     loop_frames: if def.loops_all_frames {
                         -1
                     } else {
-                        def.looping_frames as i32
+                        def.looping_frames.min(65_536) as i32
                     },
                     frame_lerp: lerp,
                     initial_lerp,
-                    move_speed: def.move_speed as i32,
+                    move_speed: if def.move_speed.is_finite() {
+                        def.move_speed.clamp(-10_000.0, 10_000.0) as i32
+                    } else {
+                        0
+                    },
                     anim_blend,
                     priority: def.priority,
                     flags,
                     movetype: 0,
                     // duration uses the parse-time initialLerp (before the firing override).
-                    duration: lerp + lerp * num_frames + anim_blend,
+                    duration: lerp
+                        .saturating_add(lerp.saturating_mul(num_frames))
+                        .saturating_add(anim_blend),
                 });
             }
         }
@@ -699,7 +711,7 @@ impl PlayerAnimState {
         let duration = if force_duration != 0 {
             force_duration
         } else {
-            new.duration + 50
+            new.duration.saturating_add(50)
         };
         let anim_i = anim as i32;
         let mut was_set = false;
@@ -751,7 +763,7 @@ impl PlayerAnimState {
         // ET uses animDuration[0] for both parts.
         let first_duration = command.parts[0].map(|p| p.duration);
         for part in command.parts.iter().flatten() {
-            let d = first_duration.unwrap_or(part.duration) + 50;
+            let d = first_duration.unwrap_or(part.duration).saturating_add(50);
             duration = d;
             let r = self.play_anim(
                 anims,

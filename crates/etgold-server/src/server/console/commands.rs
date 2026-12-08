@@ -389,7 +389,11 @@ impl DedicatedServer {
                 .resolve_home_file_path(&cfg_name)
                 .filter(|p| p.is_file())
                 .and_then(|p| fs::read(p).ok())
-                .or_else(|| self.state.vfs.read_discoverable_bytes(&cfg_name).ok());
+                // Configs run with full server-console trust (`rconPassword`, `map`, ...): only
+                // loose files and the stock paks may supply them, never a community map pak
+                // that happens to ship `autoexec.cfg` or `mapconfigs/<map>.cfg`.
+                .or_else(|| self.state.vfs.read_loose_bytes(&cfg_name).ok())
+                .or_else(|| self.state.vfs.read_base_bytes(&cfg_name).ok());
             let Some(bytes) = bytes else {
                 return format!("couldn't exec {cfg_name}\n");
             };

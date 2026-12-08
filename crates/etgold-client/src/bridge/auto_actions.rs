@@ -512,7 +512,7 @@ mod tests {
         app.world_mut()
             .resource_mut::<CvarStore>()
             .0
-            .set("fs_homepath", &dir.to_string_lossy())
+            .force_set("fs_homepath", &dir.to_string_lossy())
             .unwrap();
         app.world_mut()
             .resource_mut::<ClientGameSession>()

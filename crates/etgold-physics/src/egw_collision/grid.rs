@@ -15,6 +15,11 @@ const MAX_GRID_DIM: usize = 128;
 /// Minimum spatial broadphase cell width in Quake units.
 const MIN_GRID_CELL_SIZE: f32 = 256.0;
 
+/// Maximum grid cells an individual brush or prefab may be replicated into before it is placed in
+/// the corresponding unbounded fallback list (prevents 4–8 GiB OOM amplification when many
+/// world-spanning brushes cover all `128 * 128` cells).
+const MAX_CELLS_PER_ITEM: usize = 64;
+
 /// Uniform 2D XY spatial grid broadphase over static world brushes, heightfield tiles, and
 /// embedded IBSP interior prefabs.
 #[derive(Debug, Clone, Default)]
@@ -27,6 +32,7 @@ pub(super) struct SpatialGrid2D {
     pub(super) cols: usize,
     pub(super) rows: usize,
     pub(super) brush_cells: Vec<Vec<u32>>,
+    pub(super) unbounded_brushes: Vec<u32>,
     pub(super) tile_cells: Vec<Vec<u16>>,
     pub(super) prefab_cells: Vec<Vec<u32>>,
     pub(super) unbounded_prefabs: Vec<u32>,
@@ -118,6 +124,7 @@ impl SpatialGrid2D {
             cols,
             rows,
             brush_cells: vec![Vec::new(); cell_count],
+            unbounded_brushes: Vec::new(),
             tile_cells: vec![Vec::new(); cell_count],
             prefab_cells: vec![Vec::new(); cell_count],
             unbounded_prefabs: Vec::new(),
@@ -131,12 +138,19 @@ impl SpatialGrid2D {
             if let Some((c0, c1, r0, r1)) =
                 grid.cell_range(brush.mins.x, brush.mins.y, brush.maxs.x, brush.maxs.y)
             {
-                for r in r0..=r1 {
-                    let row_base = r * grid.cols;
-                    for c in c0..=c1 {
-                        grid.brush_cells[row_base + c].push(idx_u32);
+                let covered = (c1 - c0 + 1).saturating_mul(r1 - r0 + 1);
+                if covered > MAX_CELLS_PER_ITEM {
+                    grid.unbounded_brushes.push(idx_u32);
+                } else {
+                    for r in r0..=r1 {
+                        let row_base = r * grid.cols;
+                        for c in c0..=c1 {
+                            grid.brush_cells[row_base + c].push(idx_u32);
+                        }
                     }
                 }
+            } else {
+                grid.unbounded_brushes.push(idx_u32);
             }
         }
 
@@ -180,10 +194,15 @@ impl SpatialGrid2D {
             prefab.world_maxs.x,
             prefab.world_maxs.y,
         ) {
-            for r in r0..=r1 {
-                let row_base = r * self.cols;
-                for c in c0..=c1 {
-                    self.prefab_cells[row_base + c].push(idx);
+            let covered = (c1 - c0 + 1).saturating_mul(r1 - r0 + 1);
+            if covered > MAX_CELLS_PER_ITEM {
+                self.unbounded_prefabs.push(idx);
+            } else {
+                for r in r0..=r1 {
+                    let row_base = r * self.cols;
+                    for c in c0..=c1 {
+                        self.prefab_cells[row_base + c].push(idx);
+                    }
                 }
             }
         } else {

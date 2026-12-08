@@ -15,13 +15,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
+use crate::codec::check_ratio;
 use crate::download::{
-    DownloadProgress, HttpDownloader, hex_lower, sanitized_to_forward_slash, temp_path_for,
-    validate_http_url, verify_and_commit,
+    DownloadProgress, HttpDownloader, create_exclusive_temp_file, hex_lower, parse_http_url,
+    sanitized_to_forward_slash, temp_path_for, validate_http_url, verify_and_commit,
 };
 use crate::error::VfsError;
 use crate::mirror::is_sha256_hex;
 use crate::path::sanitize_local_download_path;
+use crate::vfs::MAX_PK3_ENTRIES;
 
 /// Official ET:Legacy website base URL hosting release listings and `etlegacy-mod-v*.zip` archives.
 pub const ETLEGACY_OFFICIAL_BASE_URL: &str = "https://www.etlegacy.com";
@@ -72,18 +74,33 @@ pub fn parse_official_etlegacy_pk3(remote: &str) -> Option<String> {
     }
 }
 
-/// Resolves a relative or absolute HTML link against `base_url`.
-fn resolve_base_link(base_url: &str, href: &str) -> String {
+/// Resolves a relative or absolute HTML link against `base_url`, rejecting cross-origin links
+/// and `https://` -> `http://` scheme downgrades.
+fn resolve_base_link(base_url: &str, href: &str) -> Option<String> {
     let href = href.trim();
-    if href.starts_with("http://") || href.starts_with("https://") {
+    if href.is_empty() {
+        return None;
+    }
+    let resolved = if href.starts_with("http://") || href.starts_with("https://") {
         href.to_owned()
+    } else if href.starts_with("//") || href.contains("://") {
+        return None;
     } else {
         format!(
             "{}/{}",
             base_url.trim().trim_end_matches('/'),
             href.trim_start_matches('/')
         )
+    };
+    let base_parsed = parse_http_url(base_url.trim(), false).ok()?;
+    let target_parsed = parse_http_url(&resolved, true).ok()?;
+    if base_parsed.https && !target_parsed.https {
+        return None;
     }
+    if !base_parsed.host.eq_ignore_ascii_case(&target_parsed.host) {
+        return None;
+    }
+    Some(resolved)
 }
 
 /// Extracts the release page URL for `version` (e.g. `"2.84.0"`) from the HTML of
@@ -103,8 +120,10 @@ pub fn parse_release_list_url(html: &str, version: &str, base_url: &str) -> Opti
             let after = &prefix[href_pos + 6..];
             if let Some(end) = after.find('"') {
                 let href = &after[..end];
-                if href.contains("/download/release/") {
-                    return Some(resolve_base_link(base_url, href));
+                if href.contains("/download/release/")
+                    && let Some(resolved) = resolve_base_link(base_url, href)
+                {
+                    return Some(resolved);
                 }
             }
         }
@@ -144,8 +163,9 @@ pub fn parse_release_mod_archive(
         if let Some(raw) =
             extract_html_attr(tag, "data-href").or_else(|| extract_html_attr(tag, "href"))
             && raw.contains("/download/file/")
+            && let Some(resolved) = resolve_base_link(base_url, raw)
         {
-            download_url = Some(resolve_base_link(base_url, raw));
+            download_url = Some(resolved);
             break;
         }
         search_from = abs_pos + title_needle.len();
@@ -274,10 +294,17 @@ impl HttpDownloader {
                 });
             }
 
+            let expected_sha256 = archive.sha256.as_deref().ok_or_else(|| {
+                VfsError::DownloadProtocol(format!(
+                    "{} release page did not publish a SHA-256 digest",
+                    archive.filename
+                ))
+            })?;
+
             // Stream the official mod archive to a temporary zip while hashing SHA-256.
             let mut reader = response.into_body().into_reader();
-            let mut writer = BufWriter::new(File::create(&zip_tmp_path)?);
-            let mut hasher = archive.sha256.as_ref().map(|_| Sha256::new());
+            let mut writer = BufWriter::new(create_exclusive_temp_file(&zip_tmp_path)?);
+            let mut hasher = Sha256::new();
             let mut buf = [0u8; 32 * 1024];
             let mut bytes_received = 0u64;
             loop {
@@ -295,9 +322,7 @@ impl HttpDownloader {
                         limit: max_bytes,
                     });
                 }
-                if let Some(h) = hasher.as_mut() {
-                    h.update(&buf[..n]);
-                }
+                hasher.update(&buf[..n]);
                 writer.write_all(&buf[..n])?;
                 on_progress(&DownloadProgress {
                     file: rel_display.clone(),
@@ -308,15 +333,13 @@ impl HttpDownloader {
             writer.flush()?;
             drop(writer);
 
-            if let (Some(expected), Some(h)) = (archive.sha256.as_deref(), hasher) {
-                let actual = hex_lower(&h.finalize());
-                if !expected.eq_ignore_ascii_case(&actual) {
-                    return Err(VfsError::Sha256Mismatch {
-                        path: archive.filename.clone(),
-                        expected: expected.to_ascii_lowercase(),
-                        actual,
-                    });
-                }
+            let actual = hex_lower(&hasher.finalize());
+            if !expected_sha256.eq_ignore_ascii_case(&actual) {
+                return Err(VfsError::Sha256Mismatch {
+                    path: archive.filename.clone(),
+                    expected: expected_sha256.to_ascii_lowercase(),
+                    actual,
+                });
             }
 
             // Extract `legacy_v<version>.pk3` from the official mod archive.
@@ -327,10 +350,22 @@ impl HttpDownloader {
                     path: zip_tmp_path.clone(),
                     source,
                 })?;
+            if zip.len() > MAX_PK3_ENTRIES {
+                return Err(VfsError::CorruptArchive {
+                    path: zip_tmp_path.clone(),
+                    reason: format!(
+                        "archive has {} entries (limit {MAX_PK3_ENTRIES})",
+                        zip.len()
+                    ),
+                });
+            }
             let entry_idx = (0..zip.len())
                 .find(|&i| {
                     zip.by_index_data(i).ok().is_some_and(|e| {
                         !e.is_dir()
+                            && !e.is_symlink()
+                            && !e.encrypted()
+                            && e.enclosed_name().is_some()
                             && e.name().ok().is_some_and(|name| {
                                 name.rsplit(['/', '\\'])
                                     .next()
@@ -349,7 +384,17 @@ impl HttpDownloader {
                 path: zip_tmp_path.clone(),
                 source,
             })?;
-            let mut out_writer = BufWriter::new(File::create(&pk3_tmp_path)?);
+            let declared = entry.size();
+            let packed = entry.compressed_size();
+            if declared > max_bytes {
+                return Err(VfsError::DownloadTooLarge {
+                    received: declared,
+                    limit: max_bytes,
+                });
+            }
+            check_ratio(declared, packed)?;
+
+            let mut out_writer = BufWriter::new(create_exclusive_temp_file(&pk3_tmp_path)?);
             let mut extracted = 0u64;
             loop {
                 if cancel.load(Ordering::Relaxed) {
@@ -366,7 +411,14 @@ impl HttpDownloader {
                         limit: max_bytes,
                     });
                 }
+                check_ratio(extracted, packed)?;
                 out_writer.write_all(&buf[..n])?;
+            }
+            if extracted != declared {
+                return Err(VfsError::IncompleteDownload {
+                    received: extracted,
+                    expected: declared,
+                });
             }
             out_writer.flush()?;
             drop(out_writer);

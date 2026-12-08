@@ -53,6 +53,88 @@ pub const DEFAULT_PIPE_FORMAT: &str = "-preset medium -crf 23 -vcodec libx264 -f
      -pix_fmt yuvj420p -bf 2 -codec:a aac -strict -2 -b:a 160k -movflags faststart";
 /// Default `cl_aviPipeExtension`.
 pub const DEFAULT_PIPE_EXTENSION: &str = "mp4";
+/// ffmpeg encoder options `cl_aviPipeFormat` may use, each followed by one value.
+///
+/// The cvar is archived, so a hostile config could otherwise inject extra inputs (`-i
+/// https://…`, `-attach ~/.ssh/id_rsa`), filters that read files (`-vf movie=…`), or extra
+/// positional output paths that overwrite arbitrary files the next time a video is recorded.
+const PIPE_FORMAT_VALUE_OPTIONS: &[&str] = &[
+    "preset",
+    "crf",
+    "qp",
+    "cq",
+    "vcodec",
+    "c:v",
+    "codec:v",
+    "pix_fmt",
+    "b:v",
+    "maxrate",
+    "minrate",
+    "bufsize",
+    "profile:v",
+    "level",
+    "tune",
+    "g",
+    "bf",
+    "flags",
+    "movflags",
+    "strict",
+    "acodec",
+    "c:a",
+    "codec:a",
+    "b:a",
+    "ar",
+    "ac",
+    "threads",
+    "rc",
+    "row-mt",
+    "cpu-used",
+    "deadline",
+    "quality",
+    "x264-params",
+    "x265-params",
+    "svtav1-params",
+    "vtag",
+    "tag:v",
+];
+/// Value-less ffmpeg flags `cl_aviPipeFormat` may use.
+const PIPE_FORMAT_FLAG_OPTIONS: &[&str] = &["an", "sn", "dn"];
+
+/// Validates `cl_aviPipeFormat` against [`PIPE_FORMAT_VALUE_OPTIONS`] and
+/// [`PIPE_FORMAT_FLAG_OPTIONS`]: every token is an allowlisted option or that option's value,
+/// and no value names a path or URL.
+pub fn validate_pipe_format(format: &str) -> Result<(), String> {
+    let mut tokens = format.split_whitespace();
+    while let Some(token) = tokens.next() {
+        let Some(option) = token.strip_prefix('-') else {
+            return Err(format!("unexpected cl_aviPipeFormat argument '{token}'"));
+        };
+        if PIPE_FORMAT_FLAG_OPTIONS.contains(&option) {
+            continue;
+        }
+        if !PIPE_FORMAT_VALUE_OPTIONS.contains(&option) {
+            return Err(format!("cl_aviPipeFormat option '{token}' is not allowed"));
+        }
+        let Some(value) = tokens.next() else {
+            return Err(format!("cl_aviPipeFormat option '{token}' has no value"));
+        };
+        let negative_number = value.parse::<i64>().is_ok_and(|n| n < 0);
+        if (value.starts_with('-') && !negative_number) || value.contains(['/', '\\']) {
+            return Err(format!(
+                "cl_aviPipeFormat value '{value}' for '{token}' is not allowed"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `true` when `cl_aviPipeExtension` is a plain extension (1-8 ASCII letters/digits), so it
+/// cannot add path separators or `..` to the output file name.
+#[must_use]
+pub fn valid_pipe_extension(ext: &str) -> bool {
+    (1..=8).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
 /// Video folder under `<fs_game>/`.
 pub const VIDEO_DIR: &str = "videos";
 /// `wav_record` folder under `<fs_game>/`.
@@ -503,6 +585,9 @@ pub fn start_video(
         .filter(|e| !e.is_empty())
         .unwrap_or(DEFAULT_PIPE_EXTENSION)
         .to_owned();
+    if pipe && !valid_pipe_extension(&ext) {
+        return Err(format!("^1invalid cl_aviPipeExtension: {ext}"));
+    }
     let suffix = if pipe {
         format!(".{ext}")
     } else {
@@ -524,6 +609,7 @@ pub fn start_video(
             .get_str("cl_aviPipeFormat")
             .unwrap_or(DEFAULT_PIPE_FORMAT)
             .to_owned();
+        validate_pipe_format(&format).map_err(|err| format!("^1{err}"))?;
         let wav = target.with_extension("tmp.wav");
         (
             SinkKind::Pipe {

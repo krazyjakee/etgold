@@ -60,8 +60,8 @@ pub fn part_frame(
         .take(anim)
         .filter(|a| a.animates_part(part))
         .map(|a| a.num_frames)
-        .sum();
-    offset + hands_frame.saturating_sub(current.first_frame)
+        .fold(0usize, usize::saturating_add);
+    offset.saturating_add(hands_frame.saturating_sub(current.first_frame))
 }
 
 /// Parse `weapon.cfg` (`CG_ParseWeaponConfig`). Lenient: returns every animation line found
@@ -99,17 +99,37 @@ pub fn parse_weapon_config(text: &str) -> Result<Vec<WeaponAnimation>, ModelErro
             *slot = num(tok.text, tok.line)?;
         }
         idx += fields;
-        let num_frames = v[1].max(0.0) as usize;
-        let fps = if v[2] == 0.0 { 1.0 } else { v[2] };
-        let loop_frames = (v[3].max(0.0) as usize).min(num_frames);
+        const MAX_WEAPON_FRAMES: f32 = 65_536.0;
+        let clamp_frames = |raw: f32| -> usize {
+            if raw.is_finite() {
+                raw.clamp(0.0, MAX_WEAPON_FRAMES) as usize
+            } else {
+                0
+            }
+        };
+        let num_frames = clamp_frames(v[1]);
+        let fps = if v[2].is_finite() && v[2] > 0.0 {
+            v[2].clamp(0.1, 1000.0)
+        } else {
+            1.0
+        };
+        let loop_frames = clamp_frames(v[3]).min(num_frames);
         anims.push(WeaponAnimation {
-            first_frame: v[0].max(0.0) as usize,
+            first_frame: clamp_frames(v[0]),
             num_frames,
-            frame_lerp_ms: (1000.0 / fps) as i32,
+            frame_lerp_ms: (1000.0 / fps).clamp(1.0, 10_000.0) as i32,
             loop_frames,
-            part_anim_bits: if newfmt { v[4] as u32 } else { 0 },
+            part_anim_bits: if newfmt && v[4].is_finite() {
+                v[4].clamp(0.0, u32::MAX as f32) as u32
+            } else {
+                0
+            },
             animated_weapon: newfmt && v[5] != 0.0,
-            hide_bits: if newfmt { v[6] as u32 } else { 0 },
+            hide_bits: if newfmt && v[6].is_finite() {
+                v[6].clamp(0.0, u32::MAX as f32) as u32
+            } else {
+                0
+            },
         });
     }
     Ok(anims)
@@ -151,7 +171,9 @@ impl WeapLerpFrame {
         let idx = (number & !WEAP_TOGGLEBIT).max(0) as usize;
         let idx = if idx < anims.len() { idx } else { 0 };
         self.animation = Some(idx);
-        self.animation_time = self.frame_time + anims.get(idx).map_or(0, |a| a.frame_lerp_ms);
+        self.animation_time = self
+            .frame_time
+            .saturating_add(anims.get(idx).map_or(0, |a| a.frame_lerp_ms));
     }
 
     fn clear(&mut self, anims: &[WeaponAnimation], number: i32, now_ms: i32) {
@@ -193,10 +215,10 @@ impl WeapLerpFrame {
             if now_ms < self.animation_time {
                 self.frame_time = self.animation_time;
             } else {
-                self.frame_time = self.old_frame_time + anim.frame_lerp_ms;
+                self.frame_time = self.old_frame_time.saturating_add(anim.frame_lerp_ms);
             }
-            let mut f =
-                ((self.frame_time - self.animation_time) / anim.frame_lerp_ms).max(0) as usize;
+            let mut f = (self.frame_time.saturating_sub(self.animation_time) / anim.frame_lerp_ms)
+                .max(0) as usize;
             if f >= anim.num_frames {
                 f -= anim.num_frames;
                 if anim.loop_frames > 0 {
@@ -207,12 +229,12 @@ impl WeapLerpFrame {
                     self.frame_time = now_ms;
                 }
             }
-            self.frame = anim.first_frame + f;
+            self.frame = anim.first_frame.saturating_add(f);
             if now_ms > self.frame_time {
                 self.frame_time = now_ms;
             }
         }
-        if self.frame_time > now_ms + 200 {
+        if self.frame_time > now_ms.saturating_add(200) {
             self.frame_time = now_ms;
         }
         if self.old_frame_time > now_ms {

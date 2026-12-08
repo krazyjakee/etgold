@@ -531,6 +531,56 @@ mod tests {
     }
 
     #[test]
+    fn rejects_hostile_node_trees_and_overlapping_ranges() {
+        let node_lump = |children: &[[i32; 2]]| {
+            let mut nodes = Vec::new();
+            for pair in children {
+                nodes.extend_from_slice(&0_i32.to_le_bytes());
+                nodes.extend_from_slice(&pair[0].to_le_bytes());
+                nodes.extend_from_slice(&pair[1].to_le_bytes());
+                push_ivec3(&mut nodes, [0, 0, 0]);
+                push_ivec3(&mut nodes, [0, 0, 0]);
+            }
+            nodes
+        };
+        let parse_nodes = |children: &[[i32; 2]]| {
+            let mut b = SyntheticBspBuilder::new();
+            b.set_lump(LumpKind::Nodes, node_lump(children));
+            BspMap::parse(&b.build())
+        };
+
+        // Cycle (stack overflow in recursive collision traces), shared subtree (exponential
+        // walks), out-of-range child, and a chain far deeper than any compiled map.
+        let deep: Vec<[i32; 2]> = (0..2000).map(|i| [-1, i + 1]).chain([[-1, -1]]).collect();
+        for hostile in [
+            vec![[0, -1]],
+            vec![[1, -1], [0, -1]],
+            vec![[1, 1], [-1, -1]],
+            vec![[5, -1]],
+            deep,
+        ] {
+            let err =
+                parse_nodes(hostile.as_slice()).expect_err("hostile node tree must be rejected");
+            assert!(matches!(err, BspError::InvalidStructure { .. }), "{err}");
+        }
+        // A proper pre-order tree still parses.
+        parse_nodes(&[[1, 2], [-1, -2], [-3, -4]]).expect("pre-order tree parses");
+
+        // 10k leaves all referencing the same 10k-brush range: 100M copied indices from ~520 KB.
+        let mut b = SyntheticBspBuilder::new();
+        let mut leaves = Vec::new();
+        for _ in 0..10_000 {
+            for v in [0_i32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10_000] {
+                leaves.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        b.set_lump(LumpKind::Leaves, leaves);
+        b.set_lump(LumpKind::LeafBrushes, vec![0_u8; 10_000 * 4]);
+        let err = BspMap::parse(&b.build()).expect_err("overlapping ranges must be rejected");
+        assert!(matches!(err, BspError::InvalidStructure { .. }), "{err}");
+    }
+
+    #[test]
     fn tessellates_multi_subpatch_bezier_with_smooth_normals_and_attributes() {
         // 5x3 control grid (2x1 sub-patches) curved smoothly along X in an arch.
         let width = 5;

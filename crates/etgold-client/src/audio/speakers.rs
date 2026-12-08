@@ -117,8 +117,17 @@ impl SpeakerDef {
 /// Parses `speakerScript { speakerDef { ... } ... }`.
 ///
 /// # Errors
+/// Maximum speaker script byte length accepted (2 MiB).
+const MAX_SPEAKER_SCRIPT_BYTES: usize = 2 * 1024 * 1024;
+
+/// Maximum `speakerDef` entries accepted from a single `.sps` file.
+const MAX_SPEAKER_DEFS: usize = 2_048;
+
 /// Returns a description of the first syntax error, like `BG_SS_ParseError`.
 pub fn parse_speaker_script(text: &str) -> Result<Vec<SpeakerDef>, String> {
+    if text.len() > MAX_SPEAKER_SCRIPT_BYTES {
+        return Err("speaker script exceeds maximum size".into());
+    }
     let tokens: Vec<String> = tokenize_script(text).into_iter().map(|t| t.text).collect();
     let mut it = tokens.iter().map(String::as_str);
     if !it
@@ -135,7 +144,10 @@ pub fn parse_speaker_script(text: &str) -> Result<Vec<SpeakerDef>, String> {
         match it.next() {
             None | Some("}") => break,
             Some(t) if t.eq_ignore_ascii_case("speakerDef") => {
-                speakers.push(parse_speaker_def(&mut it)?);
+                let def = parse_speaker_def(&mut it)?;
+                if speakers.len() < MAX_SPEAKER_DEFS {
+                    speakers.push(def);
+                }
             }
             Some(t) => return Err(format!("unknown token '{t}'")),
         }
@@ -163,10 +175,14 @@ fn parse_speaker_def<'a>(it: &mut impl Iterator<Item = &'a str>) -> Result<Speak
             "origin" => {
                 let mut v = [0.0f32; 3];
                 for c in &mut v {
-                    *c = it
+                    let parsed: f32 = it
                         .next()
                         .and_then(|s| s.parse().ok())
                         .ok_or("expected origin vector")?;
+                    if !parsed.is_finite() {
+                        return Err("non-finite speaker origin".into());
+                    }
+                    *c = parsed;
                 }
                 def.origin = glam::Vec3::from_array(v);
             }
@@ -389,9 +405,10 @@ impl ScriptSpeakers {
             if s.def.looped == SpeakerLoop::No {
                 if now_ms >= s.next_activate_ms && (s.def.wait > 0 || s.def.random > 0) {
                     s.active = true;
-                    s.next_activate_ms = now_ms
-                        + f64::from(s.def.wait)
-                        + f64::from(s.def.random) * f64::from(crandom());
+                    let delay = (f64::from(s.def.wait)
+                        + f64::from(s.def.random) * f64::from(crandom()))
+                    .max(50.0);
+                    s.next_activate_ms = now_ms + delay;
                 }
                 if s.active {
                     if audible {

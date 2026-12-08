@@ -532,6 +532,22 @@ impl Vfs {
         Err(VfsError::NotFound(normalized.into_owned()))
     }
 
+    /// Reads `path` from unpacked directory layers only (the `fs_homepath` / `fs_basepath` game
+    /// folders in search order), never from `.pk3` archives and regardless of `sv_pure`.
+    ///
+    /// For files that run with local trust, such as configs executed by `exec`: any mounted
+    /// archive (community map paks included) could otherwise supply them. Never mutates
+    /// `referenced_paks`.
+    pub fn read_loose_bytes(&self, path: &str) -> Result<Vec<u8>, VfsError> {
+        let normalized = normalize_vfs_path_cow(path)?;
+        for dir in &self.dir_layers {
+            if let Some(disk_path) = resolve_loose_file(dir, &normalized) {
+                return Ok(fs::read(disk_path.as_ref())?);
+            }
+        }
+        Err(VfsError::NotFound(normalized.into_owned()))
+    }
+
     /// Read a UTF-8 text file from base `etmain` layers only (excluding game mods and third-party
     /// `.pk3` archives).
     pub fn read_base_string(&self, path: &str) -> Result<String, VfsError> {

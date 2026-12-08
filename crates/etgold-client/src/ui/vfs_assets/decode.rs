@@ -216,12 +216,23 @@ pub(super) fn bleed_transparent_rgb(img: &mut RgbaImage, passes: usize) {
 /// while keeping thin strokes, circles, dots, and baked dark outlines sharp).
 #[must_use]
 pub fn enhance_crosshair_rgba(mut rgba: RgbaImage) -> RgbaImage {
-    let (w, h) = rgba.dimensions();
+    let (mut w, mut h) = rgba.dimensions();
     if w == 0 || h == 0 {
         return rgba;
     }
+    let mut max_dim = w.max(h);
+    if max_dim > CROSSHAIR_TARGET_DIM {
+        // Clamp oversized untrusted crosshair overrides down to 512px BEFORE running the 6-pass
+        // edge-bleed filter so a 4096×4096 PNG cannot stall the main thread or bloat VRAM.
+        let scale = CROSSHAIR_TARGET_DIM as f32 / max_dim as f32;
+        let nw = ((w as f32 * scale).round() as u32).clamp(1, CROSSHAIR_TARGET_DIM);
+        let nh = ((h as f32 * scale).round() as u32).clamp(1, CROSSHAIR_TARGET_DIM);
+        rgba = image::imageops::resize(&rgba, nw, nh, image::imageops::FilterType::Triangle);
+        w = nw;
+        h = nh;
+        max_dim = w.max(h);
+    }
     bleed_transparent_rgb(&mut rgba, 6);
-    let max_dim = w.max(h);
     if max_dim >= CROSSHAIR_TARGET_DIM {
         return rgba;
     }

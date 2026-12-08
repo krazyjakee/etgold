@@ -4,7 +4,10 @@ use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use super::{Pk3DownloadTarget, sanitized_to_forward_slash, temp_path_for, verify_and_commit};
+use super::{
+    Pk3DownloadTarget, create_exclusive_temp_file, sanitized_to_forward_slash, temp_path_for,
+    verify_and_commit,
+};
 use crate::error::VfsError;
 use crate::path::sanitize_local_download_path;
 
@@ -47,7 +50,7 @@ impl Pk3DownloadSink {
             fs::create_dir_all(parent)?;
         }
         let tmp_path = temp_path_for(&target_path);
-        let file = File::create(&tmp_path)?;
+        let file = create_exclusive_temp_file(&tmp_path)?;
         Ok(Self {
             target_path,
             tmp_path,

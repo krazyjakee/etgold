@@ -229,7 +229,9 @@ pub fn resolve_target(
 ) -> Option<(String, ScreenshotFormat)> {
     if req.levelshot {
         let map = if map.is_empty() { "unknown" } else { map };
-        return Some((format!("{LEVELSHOT_DIR}/{map}.tga"), ScreenshotFormat::Tga));
+        let rel = format!("{LEVELSHOT_DIR}/{map}.tga");
+        etgold_vfs::normalize_vfs_path(&rel).ok()?;
+        return Some((rel, ScreenshotFormat::Tga));
     }
     let mut format = req.format.unwrap_or(default_format);
     let rel = match &req.name {
@@ -386,7 +388,7 @@ fn current_map(loaded: &LoadedMapAssets) -> String {
         .map_name
         .as_deref()
         .map(|m| {
-            m.rsplit('/')
+            m.rsplit(['/', '\\'])
                 .next()
                 .unwrap_or(m)
                 .trim_end_matches(".bsp")

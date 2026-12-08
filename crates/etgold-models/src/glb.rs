@@ -333,7 +333,24 @@ impl GlbScene {
             .or_else(|| gltf.scenes().next())
             .ok_or(GlbError::NoScene)?;
 
+        const MAX_GLB_IMAGES: usize = 512;
+        const MAX_GLB_MATERIALS: usize = 1_024;
+
         let mut out = Self::default();
+        if gltf.images().len() > MAX_GLB_IMAGES {
+            return Err(GlbError::LimitExceeded {
+                what: "images",
+                count: gltf.images().len(),
+                max: MAX_GLB_IMAGES,
+            });
+        }
+        if gltf.materials().len() > MAX_GLB_MATERIALS {
+            return Err(GlbError::LimitExceeded {
+                what: "materials",
+                count: gltf.materials().len(),
+                max: MAX_GLB_MATERIALS,
+            });
+        }
         let mut image_bytes_total = 0usize;
         for image in gltf.images() {
             let encoded = match image.source() {
@@ -424,7 +441,15 @@ impl GlbScene {
         }
 
         let mut totals = Totals::default();
+        let mut skipped_primitives = 0usize;
         let mut visits = 0usize;
+        if scene.nodes().len() > limits.max_nodes {
+            return Err(GlbError::LimitExceeded {
+                what: "root scene nodes",
+                count: scene.nodes().len(),
+                max: limits.max_nodes,
+            });
+        }
         let mut stack: Vec<(gltf::Node<'_>, Mat4)> =
             scene.nodes().map(|n| (n, Mat4::IDENTITY)).collect();
         stack.reverse();
@@ -459,11 +484,23 @@ impl GlbScene {
             if let Some(mesh) = node.mesh() {
                 for primitive in mesh.primitives() {
                     if primitive.mode() != gltf::mesh::Mode::Triangles {
-                        tracing::warn!(
-                            mesh = mesh.name().unwrap_or(""),
-                            mode = ?primitive.mode(),
-                            "skipping non-triangle glTF primitive"
-                        );
+                        skipped_primitives += 1;
+                        if skipped_primitives.saturating_add(totals.primitives)
+                            > limits.max_primitives
+                        {
+                            return Err(GlbError::LimitExceeded {
+                                what: "primitives",
+                                count: skipped_primitives.saturating_add(totals.primitives),
+                                max: limits.max_primitives,
+                            });
+                        }
+                        if skipped_primitives <= 8 {
+                            tracing::warn!(
+                                mesh = mesh.name().unwrap_or(""),
+                                mode = ?primitive.mode(),
+                                "skipping non-triangle glTF primitive"
+                            );
+                        }
                         continue;
                     }
                     let prim = read_primitive(&primitive, blob, &out.materials, world, limits)?;
@@ -476,14 +513,15 @@ impl GlbScene {
                 }
             }
 
-            let children: Vec<_> = node.children().collect();
-            if stack.len().saturating_add(children.len()) > limits.max_nodes {
+            let child_count = node.children().len();
+            if stack.len().saturating_add(child_count) > limits.max_nodes {
                 return Err(GlbError::LimitExceeded {
                     what: "pending nodes",
-                    count: stack.len().saturating_add(children.len()),
+                    count: stack.len().saturating_add(child_count),
                     max: limits.max_nodes,
                 });
             }
+            let children: Vec<_> = node.children().collect();
             for child in children.into_iter().rev() {
                 stack.push((child, world));
             }

@@ -223,18 +223,33 @@ impl SoundScripts {
 
     /// Loads `sound/scripts/filelist.txt` entries plus `<map>.sounds` (`CG_SoundLoadSoundFiles`).
     pub fn load_for_map(&mut self, vfs: &Vfs, map: &str) {
+        const MAX_SOUND_SCRIPT_BYTES: usize = 2 * 1024 * 1024;
+        const MAX_SOUND_SCRIPT_FILES: usize = 128;
+
         self.scripts.clear();
         let mut files: Vec<String> = vfs
             .read_string("sound/scripts/filelist.txt")
+            .ok()
+            .filter(|t| t.len() <= MAX_SOUND_SCRIPT_BYTES)
             .map(|t| tokenize_script(&t).into_iter().map(|t| t.text).collect())
             .unwrap_or_default();
         if !map.is_empty() {
             files.push(format!("{map}.sounds"));
         }
+        let mut seen = std::collections::HashSet::new();
         for file in files {
+            if seen.len() >= MAX_SOUND_SCRIPT_FILES {
+                break;
+            }
+            if !seen.insert(file.to_ascii_lowercase()) {
+                continue;
+            }
             let path = format!("sound/scripts/{file}");
             match vfs.read_string(&path) {
-                Ok(text) => self.extend(parse_sound_scripts(&text)),
+                Ok(text) if text.len() <= MAX_SOUND_SCRIPT_BYTES => {
+                    self.extend(parse_sound_scripts(&text));
+                }
+                Ok(_) => tracing::warn!(%path, "skipping oversized sound script"),
                 Err(_) => tracing::debug!(%path, "script sound file not found"),
             }
         }

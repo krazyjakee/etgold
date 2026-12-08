@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use etgold_bsp::EgwManifest;
 use etgold_models::TagFile;
 use etgold_net::ETGOLD_CLIENT_VERSION;
-use etgold_vfs::{Vfs, VfsConfig};
+use etgold_vfs::read_pk3_archive_entry;
 
 use super::ASYNC_APPEND_CHANNEL_CAPACITY;
 use crate::config::ServerConfig;
@@ -262,11 +262,66 @@ pub(super) fn server_version_string() -> String {
     )
 }
 
+/// Official engine binary archives that may supply an extracted native `qagame` library, in
+/// search order: `game`, then `fs_basegame`, then `etmain` (the same game-dir layering as the
+/// VFS), each directory's `fs_homepath` copy before its `fs_basepath` copy, and archives within a
+/// directory in reverse lexicographical order like W:ET pak precedence.
+///
+/// Only `etmain/mp_bin.pk3` (W:ET 2.60b) and `legacy/legacy_v<version>.pk3` (ET:Legacy) count.
+/// Every other archive (community maps, `dlcache` downloads, mod data paks) is untrusted content
+/// and must never be a source of native code; custom mods ship their `qagame` as a loose file,
+/// which the earlier discovery steps already find.
+fn trusted_qagame_paks(config: &ServerConfig, game: &str) -> Vec<PathBuf> {
+    let mut game_dirs: Vec<&str> = vec![game];
+    for extra in config.fs_basegame.as_deref().into_iter().chain(["etmain"]) {
+        let extra = extra.trim();
+        if !extra.is_empty() && !game_dirs.iter().any(|g| g.eq_ignore_ascii_case(extra)) {
+            game_dirs.push(extra);
+        }
+    }
+    let mut paks = Vec::new();
+    for game_dir in game_dirs {
+        for root in [&config.fs_homepath, &config.fs_basepath] {
+            if root.as_os_str().is_empty() {
+                continue;
+            }
+            let Ok(entries) = fs::read_dir(root.join(game_dir)) else {
+                continue;
+            };
+            let mut dir_paks: Vec<(String, PathBuf)> = entries
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_type().is_ok_and(|ty| ty.is_file()))
+                .filter_map(|entry| {
+                    let name = entry.file_name().to_str()?.to_ascii_lowercase();
+                    is_trusted_qagame_pak(game_dir, &name).then(|| (name, entry.path()))
+                })
+                .collect();
+            dir_paks.sort_by(|a, b| b.0.cmp(&a.0));
+            paks.extend(dir_paks.into_iter().map(|(_, path)| path));
+        }
+    }
+    paks
+}
+
+/// `true` when the lowercase archive `lower_name` inside `game_dir` is an official engine binary
+/// archive allowed to supply a native `qagame` library.
+fn is_trusted_qagame_pak(game_dir: &str, lower_name: &str) -> bool {
+    if game_dir.eq_ignore_ascii_case("etmain") {
+        return lower_name == "mp_bin.pk3";
+    }
+    game_dir.eq_ignore_ascii_case("legacy")
+        && lower_name
+            .strip_prefix("legacy_v")
+            .and_then(|rest| rest.strip_suffix(".pk3"))
+            .is_some_and(|version| version.starts_with(|c: char| c.is_ascii_digit()))
+}
+
 /// Discover a native `qagame` shared library for Classic maps from `config`.
 ///
 /// Probes all platform-specific [`qagame_library_candidates`] (including macOS `qagame_mac` and
 /// `.bundle` layouts) as loose files first, then falls back to extracting a matching candidate
-/// from mounted `.pk3` archives into `fs_homepath/<fs_game>/<candidate>` matching `Sys_LoadDll`.
+/// from the official binary archives ([`trusted_qagame_paks`]) into
+/// `fs_homepath/<fs_game>/<candidate>` matching `Sys_LoadDll`.
 ///
 /// Returns `(library_path, inferred_fs_game)` where `inferred_fs_game` is `Some("legacy")` when
 /// `fs_game_explicit` is `false`, `config.fs_game` is still `"etmain"`, and `qagame` was found in
@@ -322,8 +377,8 @@ pub fn discover_qagame_library(
         return Some((p, None));
     }
 
-    // 5. Fallback: extract a matching candidate from mounted `.pk3` archives (e.g. `mp_bin.pk3`,
-    //    `legacy_*.pk3`) into `fs_homepath/<fs_game>/<candidate>`.
+    // 5. Fallback: extract a matching candidate from the official binary archives
+    //    (`mp_bin.pk3`, `legacy_*.pk3`) into `fs_homepath/<fs_game>/<candidate>`.
     if config.fs_homepath.as_os_str().is_empty() {
         return None;
     }
@@ -346,15 +401,10 @@ pub fn discover_qagame_library(
         ) {
             continue;
         }
-        let vfs_cfg = VfsConfig {
-            base_path: config.fs_basepath.clone(),
-            home_path: config.fs_homepath.clone(),
-            fs_game: trimmed_game.to_owned(),
-            fs_basegame: config.fs_basegame.clone(),
-        };
-        let Ok(vfs) = Vfs::mount(vfs_cfg) else {
-            continue;
-        };
+        // Only official engine binary archives may supply native code. A layered VFS read would
+        // take whichever mounted pak wins precedence, so any community map pak sorting above
+        // `mp_bin.pk3` (or a `dlcache` download) could plant its own `qagame` library.
+        let trusted_paks = trusted_qagame_paks(config, trimmed_game);
         for &rel in candidates {
             let rel_path = Path::new(rel);
             if !rel_path
@@ -363,15 +413,14 @@ pub fn discover_qagame_library(
             {
                 continue;
             }
-            let Ok(bytes) = vfs
-                .read_bytes(rel)
-                .or_else(|_| vfs.read_discoverable_bytes(rel))
-            else {
+            let Some(bytes) = trusted_paks.iter().find_map(|pak| {
+                read_pk3_archive_entry(pak, rel)
+                    .ok()
+                    .flatten()
+                    .filter(|bytes| !bytes.is_empty())
+            }) else {
                 continue;
             };
-            if bytes.is_empty() {
-                continue;
-            }
             let dest = config.fs_homepath.join(trimmed_game).join(rel_path);
             if let Some(parent) = dest.parent()
                 && fs::create_dir_all(parent).is_err()
@@ -379,14 +428,22 @@ pub fn discover_qagame_library(
                 continue;
             }
             let tmp_name = format!(
-                ".{}.tmp.{}",
+                ".{}.tmp.{}.{:x}",
                 dest.file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("qagame"),
-                std::process::id()
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos())
             );
             let tmp_path = dest.with_file_name(tmp_name);
-            if fs::write(&tmp_path, &bytes).is_err() {
+            let write_res = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp_path)
+                .and_then(|mut file| std::io::Write::write_all(&mut file, &bytes));
+            if write_res.is_err() {
                 let _ = fs::remove_file(&tmp_path);
                 continue;
             }

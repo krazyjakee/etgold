@@ -91,10 +91,15 @@ impl IndexCache {
 }
 
 fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
-    let mut tmp = path.as_os_str().to_os_string();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    fs::write(&tmp, data)?;
+    use std::io::Write as _;
+
+    let tmp = temp_path_for(path);
+    let write_res =
+        crate::download::create_exclusive_temp_file(&tmp).and_then(|mut file| file.write_all(data));
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
     fs::rename(&tmp, path).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
     })

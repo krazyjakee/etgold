@@ -198,6 +198,7 @@ impl ShaderLibrary {
     /// unset values, so calling it repeatedly is idempotent.
     pub fn resolve_base_shaders(&mut self) {
         const MAX_CHAIN_DEPTH: usize = 8;
+        const MAX_INHERITED_STAGES_TOTAL: usize = 131_072;
 
         let derived: Vec<String> = self
             .shaders
@@ -207,6 +208,7 @@ impl ShaderLibrary {
             .collect();
 
         let mut chain_keys: Vec<String> = Vec::with_capacity(MAX_CHAIN_DEPTH);
+        let mut inherited_stages_total = 0usize;
         for key in derived {
             // Collect ancestor keys (nearest base first) without cloning ancestor `ShaderDef`s.
             chain_keys.clear();
@@ -239,7 +241,11 @@ impl ShaderLibrary {
             if let Some(mut def) = self.shaders.remove(&key) {
                 for base_key in &chain_keys {
                     if let Some(base) = self.shaders.get(base_key) {
-                        inherit_from_base(&mut def, base);
+                        let clone_stages = inherited_stages_total < MAX_INHERITED_STAGES_TOTAL;
+                        let before = def.stages.len();
+                        inherit_from_base(&mut def, base, clone_stages);
+                        inherited_stages_total = inherited_stages_total
+                            .saturating_add(def.stages.len().saturating_sub(before));
                     }
                 }
                 def.pbr_hint = derive_pbr_hint(&def);
@@ -250,13 +256,21 @@ impl ShaderLibrary {
 
     /// Inserts (or replaces) a single [`ShaderDef`] keyed by its normalized name.
     pub fn insert(&mut self, shader: ShaderDef) {
+        const MAX_LIBRARY_SHADERS: usize = 32_768;
         let key = normalize_shader_name(&shader.name);
+        if self.shaders.len() >= MAX_LIBRARY_SHADERS && !self.shaders.contains_key(&key) {
+            return;
+        }
         self.shaders.insert(key, shader);
     }
 
     /// Inserts `shader` unless a shader with the same normalized name is already present
     /// (first definition wins). Returns `true` if it was inserted.
     pub fn insert_if_absent(&mut self, shader: ShaderDef) -> bool {
+        const MAX_LIBRARY_SHADERS: usize = 32_768;
+        if self.shaders.len() >= MAX_LIBRARY_SHADERS {
+            return false;
+        }
         let key = normalize_shader_name(&shader.name);
         match self.shaders.entry(key) {
             std::collections::hash_map::Entry::Occupied(_) => false,
@@ -375,10 +389,10 @@ impl ShaderLibrary {
 
 /// Fills properties `derived` does not declare itself from `base` (see
 /// [`ShaderLibrary::resolve_base_shaders`]).
-fn inherit_from_base(derived: &mut ShaderDef, base: &ShaderDef) {
+fn inherit_from_base(derived: &mut ShaderDef, base: &ShaderDef, allow_stage_clone: bool) {
     derived.surface_parms |= base.surface_parms;
 
-    if derived.stages.is_empty() && !base.stages.is_empty() {
+    if allow_stage_clone && derived.stages.is_empty() && !base.stages.is_empty() {
         derived.stages.clone_from(&base.stages);
         derived.sort = base.sort;
         derived.cull = base.cull;

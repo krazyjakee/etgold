@@ -310,7 +310,10 @@ impl VoteOption {
 }
 
 fn quote_if_needed(arg: &str) -> String {
-    let arg = arg.replace('"', "");
+    let arg: String = arg
+        .chars()
+        .filter(|c| !matches!(c, '"' | '\r' | '\n' | '\0'))
+        .collect();
     if arg.is_empty() || arg.chars().any(|c| c.is_whitespace() || c == ';') {
         format!("\"{arg}\"")
     } else {

@@ -72,7 +72,11 @@ pub fn sharetimer_command(
             .replace("${nextspawn}", &format!("{next_spawn:02}"))
             .replace("${enemylimbotime}", &format!("{enemy_limbo_s:02}"))
     };
-    format!("{cmd} {nol}{text}")
+    let safe_text: String = text
+        .chars()
+        .filter(|c| !matches!(c, ';' | '\r' | '\n' | '\0'))
+        .collect();
+    format!("{cmd} {nol}{safe_text}")
 }
 
 /// Formats `CG_DrawSpeed` text for `cg_drawUnit` (`0` ups, `1` km/h, `2` mph) into `out`.

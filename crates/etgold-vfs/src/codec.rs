@@ -27,7 +27,7 @@ pub use mirror_codec::{
     MirrorEncoding, encode_object, parse_object_name, probe_pk3_compressibility,
 };
 pub use unwrap::{UnwrappedPk3, unwrap_pk3_archive};
-pub(crate) use unwrap::{decode_mirror_object, http_content_coding};
+pub(crate) use unwrap::{check_ratio, decode_mirror_object, http_content_coding};
 
 /// Largest accepted ratio of decoded bytes to received (compressed) bytes, enforced once
 /// [`RATIO_GRACE_BYTES`] have been decoded.

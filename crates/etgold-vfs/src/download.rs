@@ -21,7 +21,8 @@ mod url;
 
 pub use sink::Pk3DownloadSink;
 pub use udp::{UdpBlockStatus, UdpDownloadSession};
-use url::{DestinationResolver, ParsedUrl, parse_http_url, percent_encode_path, resolve_redirect};
+pub(crate) use url::parse_http_url;
+use url::{DestinationResolver, ParsedUrl, percent_encode_path, resolve_redirect};
 pub use url::{is_public_ip, validate_http_url};
 
 /// Default maximum size for a single downloaded `.pk3` (512 MiB).
@@ -133,7 +134,15 @@ impl HttpDownloader {
     #[must_use]
     pub fn new(config: HttpDownloadConfig) -> Self {
         // Redirects are followed manually so every hop can be validated.
-        let agent_config = ureq::Agent::config_builder()
+        let mut builder = ureq::Agent::config_builder();
+        if !config.allow_private_hosts {
+            // An environment proxy (`HTTP(S)_PROXY`) resolves host names itself, so
+            // `DestinationResolver` would never see the address and a server-supplied URL such
+            // as `http://intranet.corp/` could reach the player's LAN. Game traffic is direct
+            // UDP anyway, so server-chosen downloads connect directly too.
+            builder = builder.proxy(None);
+        }
+        let agent_config = builder
             .timeout_connect(Some(config.connect_timeout))
             .timeout_per_read(Some(config.read_timeout))
             .max_redirects(0)
@@ -371,7 +380,7 @@ impl HttpDownloader {
         let tmp_path = temp_path_for(&target_path);
 
         let stream_result = (|| -> Result<(u64, Option<String>), VfsError> {
-            let file = File::create(&tmp_path)?;
+            let file = create_exclusive_temp_file(&tmp_path)?;
             let mut writer = BufWriter::new(file);
             let mut buf = [0u8; 16 * 1024];
             let mut bytes_received = 0u64;
@@ -483,9 +492,34 @@ pub(crate) fn verify_and_commit(
 }
 
 pub(crate) fn temp_path_for(target_path: &Path) -> PathBuf {
-    let mut os = target_path.as_os_str().to_os_string();
-    os.push(".tmp");
-    PathBuf::from(os)
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+
+    let name = target_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("download");
+    let unique = if let Some(stem) = name
+        .strip_suffix(".pk3")
+        .or_else(|| name.strip_suffix(".PK3"))
+    {
+        format!("{stem}.{pid}.{seq}.pk3.tmp")
+    } else {
+        format!("{name}.{pid}.{seq}.tmp")
+    };
+    target_path.with_file_name(unique)
+}
+
+/// Atomically creates a brand-new temporary file (`O_EXCL` / `create_new`), refusing to follow
+/// pre-existing symlinks or overwrite an existing sibling file.
+pub(crate) fn create_exclusive_temp_file(path: &Path) -> std::io::Result<File> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
 }
 
 /// Lowercase hexadecimal encoding of `bytes` (e.g. a streamed SHA-256 digest).

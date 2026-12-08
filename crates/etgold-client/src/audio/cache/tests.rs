@@ -429,3 +429,18 @@ fn bundled_truck_horn_is_a_pcm_wav_used_only_when_no_pack_provides_it() {
     assert!(read_sound_bytes(&vfs, "sound/etgold/vehicles/missing.wav").is_err());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn compressed_sound_decode_budget_scales_with_resampling_and_rejects_garbage() {
+    // 1 s of 24 kHz stereo resampled to 48 kHz = 48 000 frames × 2 ch × 4 B.
+    assert_eq!(decoded_f32_bytes(24_000, 2, Some(24_000), 48_000), 384_000);
+    assert_eq!(decoded_f32_bytes(10, 1, None, 48_000), 40);
+    assert_eq!(decoded_f32_bytes(u64::MAX, 8, Some(1), 48_000), u64::MAX);
+
+    assert!(check_encoded_sound_decode_budget("sound/x.ogg", b"not audio", None).is_err());
+    let wav = test_pcm_wav(1, 22_050, &[0; 2_205]);
+    assert_eq!(
+        check_encoded_sound_decode_budget("sound/x.wav", &wav, NonZeroU32::new(48_000)),
+        Ok(())
+    );
+}

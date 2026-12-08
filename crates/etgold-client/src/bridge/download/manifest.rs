@@ -125,6 +125,10 @@ impl DownloadHistory {
 /// this connection: one verified in the still-running batch counts as present (it is mounted with
 /// the rest of the batch), while needing a pak again after its batch was mounted means the
 /// server's checksum never matched, which is reported as an error instead of looping forever.
+/// Maximum number of `.pk3` downloads queued from a single server `CS_SYSTEMINFO`, preventing
+/// unbounded `dlcache` disk exhaustion from malicious servers listing hundreds of missing paks.
+const MAX_DOWNLOAD_QUEUE_FILES: usize = 64;
+
 pub fn missing_downloads(
     referenced: &[(i32, String)],
     have: &HashSet<i32>,
@@ -154,6 +158,11 @@ pub fn missing_downloads(
         } else {
             local
         };
+        if out.len() >= MAX_DOWNLOAD_QUEUE_FILES {
+            return Err(format!(
+                "Server requested more than {MAX_DOWNLOAD_QUEUE_FILES} missing .pk3 downloads."
+            ));
+        }
         out.push(PendingDownload {
             remote,
             local,

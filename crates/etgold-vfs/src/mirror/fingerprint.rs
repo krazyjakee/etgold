@@ -10,7 +10,11 @@ use zip::ZipArchive;
 use crate::checksum::com_block_checksum;
 use crate::download::hex_lower;
 use crate::error::VfsError;
-use crate::vfs::MAX_PK3_ENTRY_BYTES;
+use crate::vfs::{MAX_PK3_ENTRIES, MAX_PK3_ENTRY_BYTES};
+
+/// Maximum cumulative uncompressed bytes decompressed across all entries of a single `.pk3`
+/// during [`inspect_pk3`] (2 GiB), bounding multi-entry / overlapping-entry ZIP bombs.
+const MAX_TOTAL_UNCOMPRESSED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 /// Raw 32-byte SHA-256 digest of `bytes`.
 #[must_use]
@@ -74,18 +78,25 @@ pub fn inspect_pk3(path: &Path) -> Result<Pk3Fingerprint, VfsError> {
         Rc::clone(&catchup),
     );
     let mut archive = ZipArchive::new(reader).map_err(zip_err)?;
+    if archive.len() > MAX_PK3_ENTRIES {
+        return Err(corrupt(format!(
+            "archive has {} entries (limit {MAX_PK3_ENTRIES})",
+            archive.len()
+        )));
+    }
     let has_duplicate_names = archive.has_duplicate_names();
     let cd_start = archive.central_directory_start();
 
     // Walk the in-memory central directory once to collect ET checksum CRCs (in central-directory
-    // order), reject out-of-bounds sizes early, and sort entries by `header_start` so the
-    // decompression + SHA-256 pass streams the file sequentially from byte 0.
+    // order), reject out-of-bounds sizes and overlapping-entry ZIP bombs early, and sort entries
+    // by `header_start` so the decompression + SHA-256 pass streams the file sequentially.
     let mut crc_bytes = if has_duplicate_names {
         Vec::new()
     } else {
-        Vec::with_capacity(archive.len() * 4)
+        Vec::with_capacity(archive.len().saturating_mul(4))
     };
-    let mut entries: Vec<(u64, usize, u64)> = Vec::with_capacity(archive.len());
+    let mut entries: Vec<(u64, u64, usize, u64)> = Vec::with_capacity(archive.len());
+    let mut total_declared = 0u64;
     for i in 0..archive.len() {
         let entry = archive.by_index_data(i).map_err(zip_err)?;
         if entry.is_dir() {
@@ -102,18 +113,38 @@ pub fn inspect_pk3(path: &Path) -> Result<Pk3Fingerprint, VfsError> {
                 limit: MAX_PK3_ENTRY_BYTES,
             });
         }
-        if entry.compressed_size() > file_len {
+        total_declared = total_declared.saturating_add(declared);
+        if total_declared > MAX_TOTAL_UNCOMPRESSED_BYTES {
             return Err(corrupt(format!(
-                "entry {i} claims {} compressed bytes in a {file_len}-byte file",
-                entry.compressed_size()
+                "archive total uncompressed size exceeds {MAX_TOTAL_UNCOMPRESSED_BYTES} bytes"
             )));
         }
-        entries.push((entry.header_start(), i, declared));
+        let compressed = entry.compressed_size();
+        if compressed > file_len {
+            return Err(corrupt(format!(
+                "entry {i} claims {compressed} compressed bytes in a {file_len}-byte file"
+            )));
+        }
+        entries.push((entry.header_start(), compressed, i, declared));
     }
-    entries.sort_by_key(|&(header_start, idx, _)| (header_start, idx));
+    entries.sort_by_key(|&(header_start, _, idx, _)| (header_start, idx));
+
+    // Reject overlapping compressed byte ranges (classic non-recursive ZIP bomb technique where
+    // many central-directory headers point at the same compressed payload).
+    let mut prev_end = 0u64;
+    for &(header_start, compressed, i, _) in &entries {
+        if header_start < prev_end {
+            return Err(corrupt(format!(
+                "entry {i} overlaps a previous entry (header at {header_start} < {prev_end})"
+            )));
+        }
+        // Minimum local file header is 30 bytes + compressed payload.
+        prev_end = header_start.saturating_add(30).saturating_add(compressed);
+    }
 
     catchup.set(true);
-    for (_, i, declared) in entries {
+    let mut total_read = 0u64;
+    for (_, _, i, declared) in entries {
         let mut entry = archive.by_index(i).map_err(zip_err)?;
         let read = io::copy(
             &mut (&mut entry).take(MAX_PK3_ENTRY_BYTES + 1),
@@ -123,6 +154,12 @@ pub fn inspect_pk3(path: &Path) -> Result<Pk3Fingerprint, VfsError> {
         if read != declared {
             return Err(corrupt(format!(
                 "entry {i} decompresses to {read} bytes, but declares {declared}"
+            )));
+        }
+        total_read = total_read.saturating_add(read);
+        if total_read > MAX_TOTAL_UNCOMPRESSED_BYTES {
+            return Err(corrupt(format!(
+                "archive total decompressed size exceeds {MAX_TOTAL_UNCOMPRESSED_BYTES} bytes"
             )));
         }
     }

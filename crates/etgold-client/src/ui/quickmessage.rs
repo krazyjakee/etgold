@@ -179,6 +179,37 @@ fn first_quoted(s: &str) -> Option<(&str, usize)> {
     Some((&s[a + 1..b], b + 1))
 }
 
+/// Commands permitted in `.menu` quick-message `exec "..."` actions.
+const ALLOWED_QM_EXEC_VERBS: &[&str] = &[
+    "voicechat",
+    "voiceteamchat",
+    "voicefireteamchat",
+    "wm_sayplayerclass",
+    "wm_ftsayplayerclass",
+    "vsay",
+    "vsay_team",
+    "vsay_buddy",
+    "say",
+    "say_team",
+    "say_buddy",
+    "fireteam",
+    "mp_fireteamadmin",
+    "mp_quickmessage",
+    "mp_fireteammsg",
+];
+
+fn is_allowed_qm_exec(cmd: &str) -> bool {
+    if cmd.is_empty() || cmd.contains([';', '\r', '\n', '\0']) {
+        return false;
+    }
+    let verb = cmd
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    ALLOWED_QM_EXEC_VERBS.contains(&verb.as_str())
+}
+
 fn parse_actions(raw: &str) -> Vec<QmAction> {
     raw.split(';')
         .filter_map(|part| {
@@ -189,7 +220,10 @@ fn parse_actions(raw: &str) -> Vec<QmAction> {
                 "open" => Some(QmAction::Open(rest.trim_matches('"').to_owned())),
                 "close" => Some(QmAction::Close(rest.trim_matches('"').to_owned())),
                 "closeall" => Some(QmAction::CloseAll),
-                "exec" => Some(QmAction::Exec(rest.trim_matches('"').to_owned())),
+                "exec" => {
+                    let cmd = rest.trim_matches('"').trim();
+                    is_allowed_qm_exec(cmd).then(|| QmAction::Exec(cmd.to_owned()))
+                }
                 _ => None,
             }
         })
@@ -197,7 +231,9 @@ fn parse_actions(raw: &str) -> Vec<QmAction> {
 }
 
 fn parse_item(line: &str, team: bool) -> Option<QmItem> {
-    let inner = &line[line.find('(')? + 1..line.rfind(')')?];
+    let start = line.find('(')? + 1;
+    let end = line.rfind(')')?;
+    let inner = line.get(start..end)?;
     let mut parts = inner.rsplitn(3, ',');
     let _pos = parts.next()?;
     let key = parts.next()?.trim().trim_matches('"').to_ascii_lowercase();
