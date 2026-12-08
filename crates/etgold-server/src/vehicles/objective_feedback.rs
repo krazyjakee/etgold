@@ -265,6 +265,21 @@ impl NativeVehicleGameHost {
                     self.team_voice(team, &script, level_time, engine);
                 }
             }
+            ObjectiveEvent::CaptureFlagCaptured { team, .. }
+            | ObjectiveEvent::CaptureFlagLocked { team, .. }
+                if team != EntityTeam::Neutral =>
+            {
+                let own = voice_prefix(team);
+                let other_team = enemy_of(team);
+                let other = voice_prefix(other_team);
+                self.team_voice(team, &format!("{own}_hq_objective_secure"), level_time, engine);
+                self.team_voice(
+                    other_team,
+                    &format!("{other}_hq_objective_lost"),
+                    level_time,
+                    engine,
+                );
+            }
             _ => {}
         }
     }
@@ -518,6 +533,7 @@ fn oid_strings(objectives: &MapObjectives, index: usize) -> (String, String) {
     }
 
     let drop_idx = carry_idx.saturating_sub(carry_len);
+    let drop_len = objectives.dropoff_zones().len();
     if let Some(z) = objectives.dropoff_zones().get(drop_idx) {
         let name = if z.def.required_count > 1 {
             format!(
@@ -541,6 +557,27 @@ fn oid_strings(objectives: &MapObjectives, index: usize) -> (String, String) {
         let origin = z.center();
         let data = format!(
             "\\e\\0\\s\\{flags}\\n\\{name}\\x\\{}\\y\\{}\\z\\{}",
+            origin.x as i32, origin.y as i32, origin.z as i32
+        );
+        return (name, data);
+    }
+
+    let flag_idx = drop_idx.saturating_sub(drop_len);
+    if let Some(f) = objectives.capture_flags().get(flag_idx) {
+        let name = f.def.name.clone();
+        let mut flags = OID_IS_OBJECTIVE;
+        flags |= match f.owner {
+            EntityTeam::Axis => OID_AXIS_OBJECTIVE,
+            EntityTeam::Allies => OID_ALLIED_OBJECTIVE,
+            EntityTeam::Neutral => 0,
+        };
+        if !objectives.capture_flag_unlocked(flag_idx) || f.locked {
+            flags |= OID_OBJECTIVE_DESTROYED;
+        }
+        let entity = f.entity.unwrap_or(0);
+        let origin = f.def.origin;
+        let data = format!(
+            "\\e\\{entity}\\s\\{flags}\\n\\{name}\\x\\{}\\y\\{}\\z\\{}",
             origin.x as i32, origin.y as i32, origin.z as i32
         );
         return (name, data);

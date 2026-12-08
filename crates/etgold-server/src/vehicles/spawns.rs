@@ -73,6 +73,8 @@ pub struct VehicleSpawnDef {
     /// Optional territory region the pad belongs to (`region_id` key). A region disabled by the
     /// small-population layout disables the pad.
     pub region_id: Option<String>,
+    /// Optional forward capture flag (`flag_id` key) whose current owner controls this pad.
+    pub flag_id: Option<String>,
     /// Optional `egw_objective` gate (`objective_id` key): the pad only (re)spawns while
     /// `MapObjectives::is_operational(id)`.
     pub objective_id: Option<String>,
@@ -88,6 +90,7 @@ impl VehicleSpawnDef {
     pub fn is_gated(&self) -> bool {
         self.team_owner
             || self.region_id.is_some()
+            || self.flag_id.is_some()
             || self.objective_id.is_some()
             || !self.requires_objectives.is_empty()
     }
@@ -105,13 +108,19 @@ impl VehicleSpawnDef {
     }
 }
 
-/// Parse the `vehicle_spawn` pad-gating keys (`team "owner"`, `region_id`, `objective_id`,
-/// `requires_objectives`).
+/// Parse the `vehicle_spawn` pad-gating keys (`team "owner"`, `region_id`, `flag_id`,
+/// `objective_id`, `requires_objectives`).
 fn parse_vehicle_pad_keys(
     props: &HashMap<String, String>,
     origin: Vec3,
     warn: bool,
-) -> (bool, Option<String>, Option<String>, Vec<String>) {
+) -> (
+    bool,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Vec<String>,
+) {
     let non_empty = |key: &str| {
         props
             .get(key)
@@ -123,15 +132,22 @@ fn parse_vehicle_pad_keys(
         .get("team")
         .is_some_and(|t| t.trim().eq_ignore_ascii_case("owner"));
     let region_id = non_empty("region_id");
+    let flag_id = non_empty("flag_id");
     let objective_id = non_empty("objective_id");
     let requires_objectives = parse_objective_id_list(props.get("requires_objectives"));
-    if warn && team_owner && region_id.is_none() {
+    if warn && team_owner && region_id.is_none() && flag_id.is_none() {
         tracing::warn!(
             ?origin,
-            "vehicle_spawn with team \"owner\" has no region_id; the pad will never spawn"
+            "vehicle_spawn with team \"owner\" has no region_id or flag_id; the pad will never spawn"
         );
     }
-    (team_owner, region_id, objective_id, requires_objectives)
+    (
+        team_owner,
+        region_id,
+        flag_id,
+        objective_id,
+        requires_objectives,
+    )
 }
 
 /// Parsed player spawn point from the map entity lump.
@@ -143,6 +159,12 @@ pub struct PlayerSpawnDef {
     /// Optional `requires_objectives` gate: every listed `objective_id` must be complete before
     /// this spawn point activates.
     pub requires_objectives: Vec<String>,
+    /// Optional forward capture flag (`flag_id` key): spawn is active for `team` only while `team`
+    /// owns this flag (shared `info_player_deathmatch` spawns follow whichever team holds it).
+    pub flag_id: Option<String>,
+    /// Optional explicit stage priority (`stage` / `spawn_priority` key, `0` = infer from
+    /// `requires_objectives.len()`).
+    pub stage_priority: i32,
 }
 
 impl PlayerSpawnDef {
@@ -152,7 +174,34 @@ impl PlayerSpawnDef {
         objectives.are_objectives_complete(&self.requires_objectives)
     }
 
-    /// All active spawns for `team` whose `requires_objectives` are satisfied.
+    /// `true` when this spawn is currently usable by `team` (checks `requires_objectives` and any
+    /// attached `flag_id`).
+    #[must_use]
+    pub fn is_active_for_team(&self, team: EntityTeam, objectives: &MapObjectives) -> bool {
+        if team == EntityTeam::Neutral || !self.is_active(objectives) {
+            return false;
+        }
+        if let Some(flag_id) = self.flag_id.as_deref() {
+            let owner = objectives.capture_flag_owner(flag_id);
+            if self.team == EntityTeam::Neutral {
+                return owner == Some(team);
+            }
+            return self.team == team && owner == Some(team);
+        }
+        self.team == team
+    }
+
+    /// Effective stage priority tier (explicit `stage` if `> 0`, else `requires_objectives.len()`).
+    #[must_use]
+    fn effective_stage_priority(&self) -> i32 {
+        if self.stage_priority > 0 {
+            self.stage_priority
+        } else {
+            self.requires_objectives.len() as i32
+        }
+    }
+
+    /// All active spawns for `team` whose `requires_objectives` and `flag_id` ownership allow use.
     #[must_use]
     pub fn all_active_for_team<'a>(
         spawns: &'a [Self],
@@ -161,13 +210,13 @@ impl PlayerSpawnDef {
     ) -> Vec<&'a Self> {
         spawns
             .iter()
-            .filter(|s| s.team == team && s.is_active(objectives))
+            .filter(|s| s.is_active_for_team(team, objectives))
             .collect()
     }
 
-    /// Preferred active spawns for `team`: if any stage-gated spawns (`requires_objectives`
-    /// non-empty) are unlocked, prefer the deepest unlocked stage (largest prerequisite count);
-    /// otherwise return all active ungated team spawns.
+    /// Preferred active spawns for `team`: prefers the deepest unlocked stage (explicit `stage` or
+    /// `requires_objectives.len()`), and within a stage prefers held forward `flag_id` spawns over
+    /// rear HQ spawns.
     #[must_use]
     pub fn select_active_for_team<'a>(
         spawns: &'a [Self],
@@ -175,17 +224,16 @@ impl PlayerSpawnDef {
         objectives: &MapObjectives,
     ) -> Vec<&'a Self> {
         let active = Self::all_active_for_team(spawns, team, objectives);
-        let max_depth = active
+        let Some(best_tier) = active
             .iter()
-            .map(|s| s.requires_objectives.len())
+            .map(|s| (s.effective_stage_priority(), s.flag_id.is_some()))
             .max()
-            .unwrap_or(0);
-        if max_depth == 0 {
+        else {
             return active;
-        }
+        };
         active
             .into_iter()
-            .filter(|s| s.requires_objectives.len() == max_depth)
+            .filter(|s| (s.effective_stage_priority(), s.flag_id.is_some()) == best_tier)
             .collect()
     }
 }
@@ -236,7 +284,7 @@ pub fn parse_vehicle_spawns(entity_string: &str) -> Vec<VehicleSpawnDef> {
             .map_or(vehicle_spec(vtype).default_respawn_ms, |secs| {
                 (secs * 1000.0).round() as i32
             });
-        let (team_owner, region_id, objective_id, requires_objectives) =
+        let (team_owner, region_id, flag_id, objective_id, requires_objectives) =
             parse_vehicle_pad_keys(&props, origin, false);
 
         spawns.push(VehicleSpawnDef {
@@ -250,6 +298,7 @@ pub fn parse_vehicle_spawns(entity_string: &str) -> Vec<VehicleSpawnDef> {
             respawn_ms,
             team_owner,
             region_id,
+            flag_id,
             objective_id,
             requires_objectives,
         });
@@ -300,7 +349,7 @@ pub fn parse_vehicle_spawns_with_registry(
             .map_or(spec.default_respawn_ms, |secs| {
                 (secs * 1000.0).round() as i32
             });
-        let (team_owner, region_id, objective_id, requires_objectives) =
+        let (team_owner, region_id, flag_id, objective_id, requires_objectives) =
             parse_vehicle_pad_keys(&props, origin, true);
 
         spawns.push(VehicleSpawnDef {
@@ -314,6 +363,7 @@ pub fn parse_vehicle_spawns_with_registry(
             respawn_ms,
             team_owner,
             region_id,
+            flag_id,
             objective_id,
             requires_objectives,
         });
@@ -429,11 +479,23 @@ pub fn parse_player_spawns(entity_string: &str) -> Vec<PlayerSpawnDef> {
             .filter(|v| v.is_finite())
             .unwrap_or(0.0);
         let requires_objectives = parse_objective_id_list(props.get("requires_objectives"));
+        let flag_id = props
+            .get("flag_id")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(64).collect::<String>());
+        let stage_priority = props
+            .get("stage")
+            .or_else(|| props.get("spawn_priority"))
+            .and_then(|s| s.trim().parse::<i32>().ok())
+            .map_or(0, |v| v.clamp(0, 64));
         out.push(PlayerSpawnDef {
             team,
             origin,
             yaw_deg,
             requires_objectives,
+            flag_id,
+            stage_priority,
         });
     }
     out
@@ -590,5 +652,65 @@ mod tests {
             PlayerSpawnDef::select_active_for_team(&player_spawns, EntityTeam::Allies, &objectives);
         assert_eq!(stage3.len(), 1);
         assert_eq!(stage3[0].origin, Vec3::new(1000.0, 0.0, 32.0));
+    }
+
+    #[test]
+    fn forward_capture_flag_flips_spawns_and_locks_on_stage_objectives() {
+        let ents = r#"
+{ "classname" "egw_objective" "objective_id" "s1_a" "kind" "destructible" "team" "axis" "origin" "0 0 0" }
+{ "classname" "egw_objective" "objective_id" "s1_b" "kind" "destructible" "team" "axis" "origin" "100 0 0" }
+{ "classname" "egw_capture_flag" "flag_id" "flag_town" "flag_name" "Dublon Town"
+  "initial_team" "axis" "lock_on_objectives" "s1_a;s1_b" "origin" "500 0 32" "radius" "96" }
+{ "classname" "team_CTF_bluespawn" "origin" "-500 0 32" }
+{ "classname" "info_player_deathmatch" "origin" "520 0 32" "flag_id" "flag_town" }
+{ "classname" "team_CTF_bluespawn" "origin" "1500 0 32" "requires_objectives" "s1_a;s1_b" "stage" "2" }
+"#;
+        let mut objectives = MapObjectives::from_entity_string(ents);
+        let spawns = parse_player_spawns(ents);
+        assert_eq!(
+            objectives.capture_flag_owner("flag_town"),
+            Some(EntityTeam::Axis)
+        );
+        // Initially Allies spawn at rear HQ while Axis hold the forward town flag.
+        let allies = PlayerSpawnDef::select_active_for_team(&spawns, EntityTeam::Allies, &objectives);
+        assert_eq!(allies.len(), 1);
+        assert_eq!(allies[0].origin, Vec3::new(-500.0, 0.0, 32.0));
+
+        // Allies capture the forward flag -> Allies spawn at town square.
+        assert!(
+            objectives
+                .try_touch_capture_flag(1, EntityTeam::Allies, Vec3::new(500.0, 10.0, 32.0))
+                .is_some()
+        );
+        let allies = PlayerSpawnDef::select_active_for_team(&spawns, EntityTeam::Allies, &objectives);
+        assert_eq!(allies.len(), 1);
+        assert_eq!(allies[0].origin, Vec3::new(520.0, 0.0, 32.0));
+
+        // Axis recapture before Stage 1 completes -> Allies drop back to HQ.
+        assert!(
+            objectives
+                .try_touch_capture_flag(2, EntityTeam::Axis, Vec3::new(500.0, 0.0, 32.0))
+                .is_some()
+        );
+        let allies = PlayerSpawnDef::select_active_for_team(&spawns, EntityTeam::Allies, &objectives);
+        assert_eq!(allies[0].origin, Vec3::new(-500.0, 0.0, 32.0));
+
+        // Complete both Stage 1 objectives -> flag locks permanently to Allies and Stage 2 unlocks.
+        assert!(objectives.destroy(0, EntityTeam::Allies));
+        assert!(objectives.destroy(1, EntityTeam::Allies));
+        assert_eq!(objectives.tick_capture_flag_locks(), vec![0]);
+        assert_eq!(
+            objectives.capture_flag_owner("flag_town"),
+            Some(EntityTeam::Allies)
+        );
+        // Axis can no longer recapture a locked flag.
+        assert!(
+            objectives
+                .try_touch_capture_flag(2, EntityTeam::Axis, Vec3::new(500.0, 0.0, 32.0))
+                .is_none()
+        );
+        let allies = PlayerSpawnDef::select_active_for_team(&spawns, EntityTeam::Allies, &objectives);
+        assert_eq!(allies.len(), 1);
+        assert_eq!(allies[0].origin, Vec3::new(1500.0, 0.0, 32.0));
     }
 }

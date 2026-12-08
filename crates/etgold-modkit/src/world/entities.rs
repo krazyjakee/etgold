@@ -55,7 +55,11 @@ pub(crate) struct MapInspection {
 
 fn is_scatter_exclusion_entity(classname: &str) -> bool {
     let lower = classname.to_ascii_lowercase();
-    lower.starts_with("info_player_") || lower.starts_with("team_ctf_") || lower == "vehicle_spawn"
+    lower.starts_with("info_player_")
+        || lower.starts_with("team_ctf_")
+        || lower == "vehicle_spawn"
+        || lower == "egw_capture_flag"
+        || lower == "team_wolf_checkpoint"
 }
 
 fn is_non_solid_brush_entity(classname: &str) -> bool {

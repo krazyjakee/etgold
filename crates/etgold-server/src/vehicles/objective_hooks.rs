@@ -122,6 +122,7 @@ impl NativeVehicleGameHost {
             cabinets = self.objectives.cabinets().len(),
             carryables = self.objectives.carryables().len(),
             dropoff_zones = self.objectives.dropoff_zones().len(),
+            capture_flags = self.objectives.capture_flags().len(),
             "loaded map objectives"
         );
     }
@@ -217,6 +218,7 @@ impl NativeVehicleGameHost {
             }
         }
         self.tick_carryables(level_time, engine.collision_world());
+        self.tick_capture_flags();
         for event in self.objectives.drain_events() {
             self.announce_objective_event(&event, engine);
             self.objective_event_feedback(&event, level_time, engine);

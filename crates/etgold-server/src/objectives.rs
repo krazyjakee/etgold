@@ -27,6 +27,7 @@
 //! Everything is parsed from untrusted map data: bad values fall back to defaults with a warning,
 //! and counts / sizes are capped.
 
+mod capture_flags;
 mod carryable_ops;
 mod carryables;
 mod parse;
@@ -39,6 +40,10 @@ use std::collections::HashMap;
 use etgold_net::EntityState;
 use glam::Vec3;
 
+pub use capture_flags::{
+    CaptureFlag, CaptureFlagDef, DEFAULT_CAPTURE_FLAG_RADIUS, MAX_CAPTURE_FLAGS,
+};
+use capture_flags::parse_capture_flag;
 pub use carryables::{
     Carryable, CarryableDef, CarryableState, CarryableTouchResult, DEFAULT_CARRYABLE_RADIUS,
     DEFAULT_CARRYABLE_RETURN_MS, DEFAULT_DROPOFF_RADIUS, DROP_REPICKUP_COOLDOWN_MS, DeliveryResult,
@@ -64,6 +69,8 @@ pub struct MapObjectives {
     carryable_by_id: HashMap<String, usize>,
     dropoff_zones: Vec<DropoffZone>,
     dropoff_by_id: HashMap<String, usize>,
+    capture_flags: Vec<CaptureFlag>,
+    capture_flag_by_id: HashMap<String, usize>,
     regions: RegionView,
     /// Distinct model paths.
     models: Vec<String>,
@@ -167,6 +174,30 @@ impl MapObjectives {
                     delivered: 0,
                     completed_by: None,
                 });
+            } else if classname.eq_ignore_ascii_case("egw_capture_flag")
+                || classname.eq_ignore_ascii_case("team_WOLF_checkpoint")
+            {
+                if out.capture_flags.len() >= MAX_CAPTURE_FLAGS {
+                    tracing::warn!("too many capture flags; extra ones ignored");
+                    continue;
+                }
+                let Some(def) = parse_capture_flag(&ent) else {
+                    continue;
+                };
+                if out.capture_flag_by_id.contains_key(&def.id) {
+                    tracing::warn!(flag = %def.id, "duplicate capture flag id; skipped");
+                    continue;
+                }
+                let owner = def.initial_team;
+                out.capture_flag_by_id
+                    .insert(def.id.clone(), out.capture_flags.len());
+                out.capture_flags.push(CaptureFlag {
+                    def,
+                    owner,
+                    locked: false,
+                    entity: None,
+                    model_indices: [0; 3],
+                });
             }
         }
         out.assign_slots();
@@ -235,6 +266,22 @@ impl MapObjectives {
                 continue;
             }
             c.entity = Some(next_ent);
+            next_ent += 1;
+        }
+        for f in &mut self.capture_flags {
+            f.model_indices = [
+                model_index(&f.def.model_axis, &mut models),
+                model_index(&f.def.model_allies, &mut models),
+                model_index(&f.def.model_neutral, &mut models),
+            ];
+            if next_ent >= OBJECTIVE_ENTITY_END {
+                tracing::warn!(
+                    flag = %f.def.id,
+                    "out of objective entity slots; remaining capture flags are logic-only"
+                );
+                continue;
+            }
+            f.entity = Some(next_ent);
             next_ent += 1;
         }
         self.models = models;
@@ -338,13 +385,15 @@ impl MapObjectives {
         &self.regions
     }
 
-    /// `true` when the map has no objectives, cabinets, carryables, or dropoff zones.
+    /// `true` when the map has no objectives, cabinets, carryables, dropoff zones, or capture
+    /// flags.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.objectives.is_empty()
             && self.cabinets.is_empty()
             && self.carryables.is_empty()
             && self.dropoff_zones.is_empty()
+            && self.capture_flags.is_empty()
     }
 
     /// Resolve a team rule.
@@ -729,6 +778,31 @@ impl MapObjectives {
             es.pos.tr_base = origin;
             es.apos.tr_base = angles;
             out.push((es, item_mins, item_maxs));
+        }
+        // Forward capture flags (`egw_capture_flag` / `team_WOLF_checkpoint`): networked as
+        // `ET_GENERAL` when a model is configured for the current owning team.
+        let flag_mins = Vec3::new(-24.0, -24.0, 0.0);
+        let flag_maxs = Vec3::new(24.0, 24.0, 128.0);
+        for f in &self.capture_flags {
+            let Some(number) = f.entity else {
+                continue;
+            };
+            let modelindex = self.model_cs(f.active_model_slot());
+            if modelindex <= 0 {
+                continue;
+            }
+            let angles = Vec3::new(0.0, f.def.yaw_deg, 0.0);
+            let mut es = EntityState {
+                number,
+                e_type: ET_GENERAL,
+                modelindex,
+                origin: f.def.origin,
+                angles,
+                ..Default::default()
+            };
+            es.pos.tr_base = f.def.origin;
+            es.apos.tr_base = angles;
+            out.push((es, flag_mins, flag_maxs));
         }
         out
     }

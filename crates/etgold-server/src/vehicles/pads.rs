@@ -17,6 +17,7 @@
 
 use crate::game_abi::GameEngineBridge;
 use crate::interest::EntityTeam;
+use crate::objectives::MapObjectives;
 use crate::territory::{TerritoryWireRegion, decode_wire_regions};
 
 use super::defs::legacy_vehicle_type_for_spec;
@@ -63,8 +64,20 @@ impl VehiclePadSync {
     }
 
     /// Team the pad currently spawns for, or `None` when the pad is disabled (inactive region,
-    /// neutral owner region, unknown region, or ownership not known yet).
-    fn pad_team(&self, spawn: &VehicleSpawnDef, level_time: i32) -> Option<EntityTeam> {
+    /// neutral owner region/flag, unknown region/flag, or ownership not known yet).
+    fn pad_team(
+        &self,
+        spawn: &VehicleSpawnDef,
+        objectives: &MapObjectives,
+        level_time: i32,
+    ) -> Option<EntityTeam> {
+        if let Some(flag_id) = spawn.flag_id.as_deref() {
+            let owner = objectives.capture_flag_owner(flag_id)?;
+            if spawn.team_owner {
+                return (owner != EntityTeam::Neutral).then_some(owner);
+            }
+            return (owner == spawn.team).then_some(spawn.team);
+        }
         let region = spawn.region_id.as_deref().and_then(|id| self.region(id));
         if region.is_some_and(|r| !r.active) {
             return None;
@@ -95,7 +108,8 @@ impl NativeVehicleGameHost {
         if !spawn.objectives_allow(&self.objectives) {
             return None;
         }
-        self.vehicle_pads.pad_team(spawn, level_time)
+        self.vehicle_pads
+            .pad_team(spawn, &self.objectives, level_time)
     }
 
     /// Switch vehicle `idx` to its pad's definition for `team` (#172: `vehicle_role` /
@@ -162,15 +176,17 @@ impl NativeVehicleGameHost {
             if !self.vehicles[idx].spawn.team_owner {
                 continue;
             }
-            // Ownership is unknown until the territory configstrings arrive (or the fallback).
-            if self.vehicle_pads.regions.is_empty()
+            // Ownership is unknown until the territory configstrings arrive (or the fallback),
+            // except for `flag_id`-controlled pads which read live capture-flag ownership directly.
+            if self.vehicles[idx].spawn.flag_id.is_none()
+                && self.vehicle_pads.regions.is_empty()
                 && level_time < self.vehicle_pads.fallback_after_ms
             {
                 continue;
             }
             let owner = self
                 .vehicle_pads
-                .pad_team(&self.vehicles[idx].spawn, level_time)
+                .pad_team(&self.vehicles[idx].spawn, &self.objectives, level_time)
                 .unwrap_or(EntityTeam::Neutral);
             let respawn_ms = self.vehicles[idx].spawn.respawn_ms.max(0);
             let respawn_at = level_time.saturating_add(respawn_ms).max(1);
