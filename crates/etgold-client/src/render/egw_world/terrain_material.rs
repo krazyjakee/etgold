@@ -501,6 +501,8 @@ mod tests {
         }
         assert!(EGW_TERRAIN_SHADER_SOURCE.contains("fn vertex("));
         assert!(EGW_TERRAIN_SHADER_SOURCE.contains("fn fragment("));
+        assert!(EGW_TERRAIN_SHADER_SOURCE.contains("fn egw_hex_lattice("));
+        assert!(EGW_TERRAIN_SHADER_SOURCE.contains("fn egw_macro_variation("));
         assert!(EGW_TERRAIN_SHADER_SOURCE.contains("fn egw_layer_normal_grad("));
         assert!(EGW_TERRAIN_SHADER_SOURCE.contains("fn egw_layer_orm_grad("));
     }

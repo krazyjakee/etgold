@@ -12,10 +12,11 @@
 // Fragment stage:
 // - Precomputes world-XY gradients once and gates `textureSampleGrad` on splat weight `> 0.001`
 //   so inactive layers cost zero texture bandwidth.
-// - Smoothly fades out the fine high-frequency layer tap beyond `detail_params.x..y` so distant
-//   terrain only samples the coarse anti-tiling tap (no far shimmer, half texture bandwidth).
-// - Ramps the coarse anti-tiling tap in with distance (`EGW_COARSE_RAMP_*`) so ground at eye
-//   level samples only the sharp fine tap.
+// - Applies derivative-exact 3-vertex stochastic Hex-Tiling (per-cell random UV offset + rotation
+//   with sharpened barycentric weights) whenever anti-tiling is enabled (`info.y > 0`), removing
+//   grid repetition at all distances without blurring eye-level detail.
+// - Ramps subtle multi-octave world-space macro tonal variation in over `EGW_COARSE_RAMP_*` so
+//   wide open yards and meadows read organically from elevated viewpoints.
 // - Applies precomputed sun horizon self-shadowing (`detail_params.z..w`) beyond CSM range so
 //   distant ridges retain crisp relief all the way across a 49k fog-free valley.
 
@@ -229,37 +230,147 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     return out;
 }
 
+// Stochastic Hex-Tiling lattice scale in layer-UV space (> 1.0 so each hex cell spans less than
+// one full texture repeat, preventing large blotches or streaks from repeating inside a cell).
+const EGW_HEX_GRID_SCALE: f32 = 1.65;
+
+struct EgwHexLattice {
+    v1: vec2<f32>,
+    v2: vec2<f32>,
+    v3: vec2<f32>,
+    w: vec3<f32>,
+}
+
+// Deterministic 2D integer hash -> 3 independent uniform values in `[0, 1)`.
+fn egw_hex_hash(cell: vec2<f32>) -> vec3<f32> {
+    let p = vec2<u32>(bitcast<u32>(i32(cell.x)), bitcast<u32>(i32(cell.y)));
+    var h = p.x * 374761393u + p.y * 668265263u + 1442695041u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    let h1 = h ^ (h >> 16u);
+    let h2 = (h1 * 2246822519u) ^ (h1 >> 15u);
+    let h3 = (h2 * 3266489917u) ^ (h2 >> 13u);
+    let inv = 1.0 / 16777216.0;
+    return vec3<f32>(
+        f32(h1 & 0xFFFFFFu) * inv,
+        f32(h2 & 0xFFFFFFu) * inv,
+        f32(h3 & 0xFFFFFFu) * inv,
+    );
+}
+
+// Compute the 3 enclosing equilateral-triangle lattice vertices and sharpened C0-continuous
+// barycentric weights for layer UV `uv`.
+fn egw_hex_lattice(uv: vec2<f32>) -> EgwHexLattice {
+    let p = uv * EGW_HEX_GRID_SCALE;
+    let s = vec2<f32>(p.x - 0.57735027 * p.y, 1.15470054 * p.y);
+    let base = floor(s);
+    let f = fract(s);
+
+    var out: EgwHexLattice;
+    if f.x > f.y {
+        out.v1 = base;
+        out.v2 = base + vec2<f32>(1.0, 0.0);
+        out.v3 = base + vec2<f32>(1.0, 1.0);
+        out.w = vec3<f32>(1.0 - f.x, f.x - f.y, f.y);
+    } else {
+        out.v1 = base;
+        out.v2 = base + vec2<f32>(0.0, 1.0);
+        out.v3 = base + vec2<f32>(1.0, 1.0);
+        out.w = vec3<f32>(1.0 - f.y, f.y - f.x, f.x);
+    }
+    // Sharpen weights so hex interiors stay razor-sharp (zero ghosting / contrast washout) while
+    // cell borders cross-fade smoothly.
+    let wp = pow(max(out.w, vec3<f32>(1e-4)), vec3<f32>(6.0));
+    out.w = wp / max(wp.x + wp.y + wp.z, 1e-5);
+    return out;
+}
+
+// Rotate layer UV around lattice vertex `v` by its hashed angle and add its hashed UV offset.
+fn egw_hex_vertex_uv(uv: vec2<f32>, v: vec2<f32>, h: vec3<f32>, cs: vec2<f32>) -> vec2<f32> {
+    let center = vec2<f32>(v.x + 0.5 * v.y, 0.86602540 * v.y) / EGW_HEX_GRID_SCALE;
+    let rel = uv - center;
+    return vec2<f32>(rel.x * cs.x - rel.y * cs.y, rel.x * cs.y + rel.y * cs.x) + h.xy;
+}
+
+fn egw_rot_grad(g: vec2<f32>, cs: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(g.x * cs.x - g.y * cs.y, g.x * cs.y + g.y * cs.x);
+}
+
+fn egw_value_noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = egw_hex_hash(i).x;
+    let b = egw_hex_hash(i + vec2<f32>(1.0, 0.0)).x;
+    let c = egw_hex_hash(i + vec2<f32>(0.0, 1.0)).x;
+    let d = egw_hex_hash(i + vec2<f32>(1.0, 1.0)).x;
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// Subtle zero-mean multi-octave macro ground variation (~780u + ~2650u) so large open fields and
+// dirt yards retain organic soil/moisture variation from elevated viewpoints.
+fn egw_macro_variation(et_xy: vec2<f32>) -> vec3<f32> {
+    let n1 = egw_value_noise(et_xy * (1.0 / 780.0));
+    let n2 = egw_value_noise(et_xy * (1.0 / 2650.0) + vec2<f32>(17.3, 41.9));
+    let combined = (n1 * 0.62 + n2 * 0.38) * 2.0 - 1.0;
+    let luma = 1.0 + combined * 0.11;
+    let tint = vec3<f32>(1.0 + combined * 0.02, 1.0, 1.0 - combined * 0.025);
+    return luma * tint;
+}
+
 // Layer colour at world position `et_xy` using precomputed screen-space derivatives so gated
-// calls stay derivative-exact, and smoothly dropping the fine tap at long distance (#139).
+// calls stay derivative-exact, with stochastic Hex-Tiling when `anti_tile` is enabled.
 fn egw_layer_color_grad(
     tex: texture_2d<f32>,
     et_xy: vec2<f32>,
     dx_xy: vec2<f32>,
     dy_xy: vec2<f32>,
     scale: f32,
-    coarse_mix: f32,
-    detail_fade: f32,
+    anti_tile: bool,
 ) -> vec3<f32> {
     let inv_s = 1.0 / max(scale, 1.0);
     let uv = et_xy * inv_s;
     let duv_dx = dx_xy * inv_s;
     let duv_dy = dy_xy * inv_s;
 
-    let r_uv = vec2<f32>(uv.x * 0.8 - uv.y * 0.6, uv.x * 0.6 + uv.y * 0.8) * 0.21
-        + vec2<f32>(0.37, 0.11);
-    let r_dx = vec2<f32>(duv_dx.x * 0.8 - duv_dx.y * 0.6, duv_dx.x * 0.6 + duv_dx.y * 0.8) * 0.21;
-    let r_dy = vec2<f32>(duv_dy.x * 0.8 - duv_dy.y * 0.6, duv_dy.x * 0.6 + duv_dy.y * 0.8) * 0.21;
+    if !anti_tile {
+        return textureSampleGrad(tex, egw_layer_sampler, uv, duv_dx, duv_dy).rgb;
+    }
 
-    if detail_fade <= 0.02 {
-        return textureSampleGrad(tex, egw_layer_sampler, r_uv, r_dx, r_dy).rgb;
+    let hex = egw_hex_lattice(uv);
+    var acc = vec3<f32>(0.0);
+    var w_sum = 0.0;
+
+    if hex.w.x > 0.005 {
+        let h = egw_hex_hash(hex.v1);
+        let ang = h.z * 6.2831853;
+        let cs = vec2<f32>(cos(ang), sin(ang));
+        let u = egw_hex_vertex_uv(uv, hex.v1, h, cs);
+        acc += textureSampleGrad(
+            tex, egw_layer_sampler, u, egw_rot_grad(duv_dx, cs), egw_rot_grad(duv_dy, cs),
+        ).rgb * hex.w.x;
+        w_sum += hex.w.x;
     }
-    let near = textureSampleGrad(tex, egw_layer_sampler, uv, duv_dx, duv_dy).rgb;
-    let eff_coarse = mix(1.0, coarse_mix, detail_fade);
-    if eff_coarse <= 0.001 {
-        return near;
+    if hex.w.y > 0.005 {
+        let h = egw_hex_hash(hex.v2);
+        let ang = h.z * 6.2831853;
+        let cs = vec2<f32>(cos(ang), sin(ang));
+        let u = egw_hex_vertex_uv(uv, hex.v2, h, cs);
+        acc += textureSampleGrad(
+            tex, egw_layer_sampler, u, egw_rot_grad(duv_dx, cs), egw_rot_grad(duv_dy, cs),
+        ).rgb * hex.w.y;
+        w_sum += hex.w.y;
     }
-    let coarse = textureSampleGrad(tex, egw_layer_sampler, r_uv, r_dx, r_dy).rgb;
-    return mix(near, coarse, eff_coarse);
+    if hex.w.z > 0.005 {
+        let h = egw_hex_hash(hex.v3);
+        let ang = h.z * 6.2831853;
+        let cs = vec2<f32>(cos(ang), sin(ang));
+        let u = egw_hex_vertex_uv(uv, hex.v3, h, cs);
+        acc += textureSampleGrad(
+            tex, egw_layer_sampler, u, egw_rot_grad(duv_dx, cs), egw_rot_grad(duv_dy, cs),
+        ).rgb * hex.w.z;
+        w_sum += hex.w.z;
+    }
+    return acc / max(w_sum, 1e-5);
 }
 
 // Reconstruct a unit tangent-space normal from linear RG channels (supports both RGB8 and BC5).
@@ -269,77 +380,122 @@ fn unpack_tangent_normal(sample_rg: vec2<f32>) -> vec3<f32> {
     return vec3<f32>(xy, z);
 }
 
-// Per-layer tangent-space normal with matching anti-tiling rotation (`R^T` aligns the rotated
-// coarse tap back into unrotated world-XY tangent space, #153).
+// Per-layer tangent-space normal with matching Hex-Tiling rotation (`R^T` aligns each rotated
+// hex sample back into unrotated world-XY tangent space, #153).
 fn egw_layer_normal_grad(
     tex: texture_2d<f32>,
     et_xy: vec2<f32>,
     dx_xy: vec2<f32>,
     dy_xy: vec2<f32>,
     scale: f32,
-    coarse_mix: f32,
-    detail_fade: f32,
+    anti_tile: bool,
 ) -> vec3<f32> {
     let inv_s = 1.0 / max(scale, 1.0);
     let uv = et_xy * inv_s;
     let duv_dx = dx_xy * inv_s;
     let duv_dy = dy_xy * inv_s;
 
-    let r_uv = vec2<f32>(uv.x * 0.8 - uv.y * 0.6, uv.x * 0.6 + uv.y * 0.8) * 0.21
-        + vec2<f32>(0.37, 0.11);
-    let r_dx = vec2<f32>(duv_dx.x * 0.8 - duv_dx.y * 0.6, duv_dx.x * 0.6 + duv_dx.y * 0.8) * 0.21;
-    let r_dy = vec2<f32>(duv_dy.x * 0.8 - duv_dy.y * 0.6, duv_dy.x * 0.6 + duv_dy.y * 0.8) * 0.21;
-
-    if detail_fade <= 0.02 {
-        let cn = unpack_tangent_normal(
-            textureSampleGrad(tex, egw_layer_sampler, r_uv, r_dx, r_dy).rg,
+    if !anti_tile {
+        return unpack_tangent_normal(
+            textureSampleGrad(tex, egw_layer_sampler, uv, duv_dx, duv_dy).rg,
         );
-        return normalize(vec3<f32>(cn.x * 0.8 + cn.y * 0.6, -cn.x * 0.6 + cn.y * 0.8, cn.z));
     }
-    let near_n = unpack_tangent_normal(
-        textureSampleGrad(tex, egw_layer_sampler, uv, duv_dx, duv_dy).rg,
-    );
-    let eff_coarse = mix(1.0, coarse_mix, detail_fade);
-    if eff_coarse <= 0.001 {
-        return near_n;
+
+    let hex = egw_hex_lattice(uv);
+    var acc = vec3<f32>(0.0);
+
+    if hex.w.x > 0.005 {
+        let h = egw_hex_hash(hex.v1);
+        let ang = h.z * 6.2831853;
+        let cs = vec2<f32>(cos(ang), sin(ang));
+        let u = egw_hex_vertex_uv(uv, hex.v1, h, cs);
+        let tn = unpack_tangent_normal(
+            textureSampleGrad(
+                tex, egw_layer_sampler, u, egw_rot_grad(duv_dx, cs), egw_rot_grad(duv_dy, cs),
+            ).rg,
+        );
+        acc += vec3<f32>(tn.x * cs.x + tn.y * cs.y, -tn.x * cs.y + tn.y * cs.x, tn.z) * hex.w.x;
     }
-    let cn = unpack_tangent_normal(
-        textureSampleGrad(tex, egw_layer_sampler, r_uv, r_dx, r_dy).rg,
-    );
-    let coarse_n = vec3<f32>(cn.x * 0.8 + cn.y * 0.6, -cn.x * 0.6 + cn.y * 0.8, cn.z);
-    return normalize(mix(near_n, coarse_n, eff_coarse));
+    if hex.w.y > 0.005 {
+        let h = egw_hex_hash(hex.v2);
+        let ang = h.z * 6.2831853;
+        let cs = vec2<f32>(cos(ang), sin(ang));
+        let u = egw_hex_vertex_uv(uv, hex.v2, h, cs);
+        let tn = unpack_tangent_normal(
+            textureSampleGrad(
+                tex, egw_layer_sampler, u, egw_rot_grad(duv_dx, cs), egw_rot_grad(duv_dy, cs),
+            ).rg,
+        );
+        acc += vec3<f32>(tn.x * cs.x + tn.y * cs.y, -tn.x * cs.y + tn.y * cs.x, tn.z) * hex.w.y;
+    }
+    if hex.w.z > 0.005 {
+        let h = egw_hex_hash(hex.v3);
+        let ang = h.z * 6.2831853;
+        let cs = vec2<f32>(cos(ang), sin(ang));
+        let u = egw_hex_vertex_uv(uv, hex.v3, h, cs);
+        let tn = unpack_tangent_normal(
+            textureSampleGrad(
+                tex, egw_layer_sampler, u, egw_rot_grad(duv_dx, cs), egw_rot_grad(duv_dy, cs),
+            ).rg,
+        );
+        acc += vec3<f32>(tn.x * cs.x + tn.y * cs.y, -tn.x * cs.y + tn.y * cs.x, tn.z) * hex.w.z;
+    }
+    return normalize(acc);
 }
 
-// Per-layer packed ORM (`R = AO`, `G = perceptual roughness`) with matching anti-tiling (#153).
+// Per-layer packed ORM (`R = AO`, `G = perceptual roughness`) with matching Hex-Tiling (#153).
 fn egw_layer_orm_grad(
     tex: texture_2d<f32>,
     et_xy: vec2<f32>,
     dx_xy: vec2<f32>,
     dy_xy: vec2<f32>,
     scale: f32,
-    coarse_mix: f32,
-    detail_fade: f32,
+    anti_tile: bool,
 ) -> vec2<f32> {
     let inv_s = 1.0 / max(scale, 1.0);
     let uv = et_xy * inv_s;
     let duv_dx = dx_xy * inv_s;
     let duv_dy = dy_xy * inv_s;
 
-    let r_uv = vec2<f32>(uv.x * 0.8 - uv.y * 0.6, uv.x * 0.6 + uv.y * 0.8) * 0.21
-        + vec2<f32>(0.37, 0.11);
-    let r_dx = vec2<f32>(duv_dx.x * 0.8 - duv_dx.y * 0.6, duv_dx.x * 0.6 + duv_dx.y * 0.8) * 0.21;
-    let r_dy = vec2<f32>(duv_dy.x * 0.8 - duv_dy.y * 0.6, duv_dy.x * 0.6 + duv_dy.y * 0.8) * 0.21;
+    if !anti_tile {
+        return textureSampleGrad(tex, egw_layer_sampler, uv, duv_dx, duv_dy).rg;
+    }
 
-    if detail_fade <= 0.02 {
-        return textureSampleGrad(tex, egw_layer_sampler, r_uv, r_dx, r_dy).rg;
+    let hex = egw_hex_lattice(uv);
+    var acc = vec2<f32>(0.0);
+    var w_sum = 0.0;
+
+    if hex.w.x > 0.005 {
+        let h = egw_hex_hash(hex.v1);
+        let ang = h.z * 6.2831853;
+        let cs = vec2<f32>(cos(ang), sin(ang));
+        let u = egw_hex_vertex_uv(uv, hex.v1, h, cs);
+        acc += textureSampleGrad(
+            tex, egw_layer_sampler, u, egw_rot_grad(duv_dx, cs), egw_rot_grad(duv_dy, cs),
+        ).rg * hex.w.x;
+        w_sum += hex.w.x;
     }
-    let near = textureSampleGrad(tex, egw_layer_sampler, uv, duv_dx, duv_dy).rg;
-    let eff_coarse = mix(1.0, coarse_mix, detail_fade);
-    if eff_coarse <= 0.001 {
-        return near;
+    if hex.w.y > 0.005 {
+        let h = egw_hex_hash(hex.v2);
+        let ang = h.z * 6.2831853;
+        let cs = vec2<f32>(cos(ang), sin(ang));
+        let u = egw_hex_vertex_uv(uv, hex.v2, h, cs);
+        acc += textureSampleGrad(
+            tex, egw_layer_sampler, u, egw_rot_grad(duv_dx, cs), egw_rot_grad(duv_dy, cs),
+        ).rg * hex.w.y;
+        w_sum += hex.w.y;
     }
-    let coarse = textureSampleGrad(tex, egw_layer_sampler, r_uv, r_dx, r_dy).rg;
-    return mix(near, coarse, eff_coarse);
+    if hex.w.z > 0.005 {
+        let h = egw_hex_hash(hex.v3);
+        let ang = h.z * 6.2831853;
+        let cs = vec2<f32>(cos(ang), sin(ang));
+        let u = egw_hex_vertex_uv(uv, hex.v3, h, cs);
+        acc += textureSampleGrad(
+            tex, egw_layer_sampler, u, egw_rot_grad(duv_dx, cs), egw_rot_grad(duv_dy, cs),
+        ).rg * hex.w.z;
+        w_sum += hex.w.z;
+    }
+    return acc / max(w_sum, 1e-5);
 }
 
 @if(!PREPASS_PIPELINE || PREPASS_FRAGMENT)
@@ -366,12 +522,15 @@ fn fragment(
     let dx_xy = dpdx(et_xy);
     let dy_xy = dpdy(et_xy);
 
-    // The rotated coarse anti-tiling tap is ~5x larger than the fine one, so mixing it in right at
-    // the camera only smears the ground at eye level. Ramp it in from 0 near the camera to the full
-    // `info.y` by `EGW_COARSE_RAMP_END`, where repeats start to be visible as a pattern.
+    // Enable stochastic Hex-Tiling at all distances when `info.y > 0` (ETGold preset), and ramp
+    // subtle macro soil/pasture variation in across `EGW_COARSE_RAMP_START..END`.
     let frag_dist = length(view.world_position - in.world_position.xyz);
-    let coarse_mix = clamp(egw_terrain.info.y, 0.0, 1.0)
-        * smoothstep(EGW_COARSE_RAMP_START, EGW_COARSE_RAMP_END, frag_dist);
+    let anti_tile = egw_terrain.info.y > 0.001;
+    let macro_mix = select(
+        0.0,
+        smoothstep(EGW_COARSE_RAMP_START, EGW_COARSE_RAMP_END, frag_dist),
+        anti_tile,
+    );
     var horizon_factor = 1.0;
     var cam_dist = frag_dist;
 @if(VERTEX_UVS_B) {
@@ -407,19 +566,19 @@ fn fragment(
 
     if nw.x > 0.001 {
         let c0 = egw_layer_color_grad(
-            egw_layer0_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.x, coarse_mix, detail_fade,
+            egw_layer0_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.x, anti_tile,
         ) * egw_terrain.layer_tint[0].rgb;
         albedo += c0 * nw.x;
         if (pbr_bits & 1u) != 0u {
             blended_ts_n += egw_layer_normal_grad(
-                egw_normal0_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.x, coarse_mix, detail_fade,
+                egw_normal0_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.x, anti_tile,
             ) * nw.x;
         } else {
             blended_ts_n.z += nw.x;
         }
         if (pbr_bits & 16u) != 0u {
             let orm0 = egw_layer_orm_grad(
-                egw_orm0_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.x, coarse_mix, detail_fade,
+                egw_orm0_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.x, anti_tile,
             );
             blended_ao += orm0.x * nw.x;
             blended_roughness += orm0.y * nw.x;
@@ -430,19 +589,19 @@ fn fragment(
     }
     if nw.y > 0.001 {
         let c1 = egw_layer_color_grad(
-            egw_layer1_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.y, coarse_mix, detail_fade,
+            egw_layer1_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.y, anti_tile,
         ) * egw_terrain.layer_tint[1].rgb;
         albedo += c1 * nw.y;
         if (pbr_bits & 2u) != 0u {
             blended_ts_n += egw_layer_normal_grad(
-                egw_normal1_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.y, coarse_mix, detail_fade,
+                egw_normal1_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.y, anti_tile,
             ) * nw.y;
         } else {
             blended_ts_n.z += nw.y;
         }
         if (pbr_bits & 32u) != 0u {
             let orm1 = egw_layer_orm_grad(
-                egw_orm1_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.y, coarse_mix, detail_fade,
+                egw_orm1_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.y, anti_tile,
             );
             blended_ao += orm1.x * nw.y;
             blended_roughness += orm1.y * nw.y;
@@ -453,19 +612,19 @@ fn fragment(
     }
     if nw.z > 0.001 {
         let c2 = egw_layer_color_grad(
-            egw_layer2_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.z, coarse_mix, detail_fade,
+            egw_layer2_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.z, anti_tile,
         ) * egw_terrain.layer_tint[2].rgb;
         albedo += c2 * nw.z;
         if (pbr_bits & 4u) != 0u {
             blended_ts_n += egw_layer_normal_grad(
-                egw_normal2_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.z, coarse_mix, detail_fade,
+                egw_normal2_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.z, anti_tile,
             ) * nw.z;
         } else {
             blended_ts_n.z += nw.z;
         }
         if (pbr_bits & 64u) != 0u {
             let orm2 = egw_layer_orm_grad(
-                egw_orm2_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.z, coarse_mix, detail_fade,
+                egw_orm2_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.z, anti_tile,
             );
             blended_ao += orm2.x * nw.z;
             blended_roughness += orm2.y * nw.z;
@@ -476,19 +635,19 @@ fn fragment(
     }
     if nw.w > 0.001 {
         let c3 = egw_layer_color_grad(
-            egw_layer3_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.w, coarse_mix, detail_fade,
+            egw_layer3_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.w, anti_tile,
         ) * egw_terrain.layer_tint[3].rgb;
         albedo += c3 * nw.w;
         if (pbr_bits & 8u) != 0u {
             blended_ts_n += egw_layer_normal_grad(
-                egw_normal3_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.w, coarse_mix, detail_fade,
+                egw_normal3_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.w, anti_tile,
             ) * nw.w;
         } else {
             blended_ts_n.z += nw.w;
         }
         if (pbr_bits & 128u) != 0u {
             let orm3 = egw_layer_orm_grad(
-                egw_orm3_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.w, coarse_mix, detail_fade,
+                egw_orm3_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.w, anti_tile,
             );
             blended_ao += orm3.x * nw.w;
             blended_roughness += orm3.y * nw.w;
@@ -496,6 +655,10 @@ fn fragment(
             blended_ao += nw.w;
             blended_roughness += base_roughness * nw.w;
         }
+    }
+
+    if macro_mix > 0.001 {
+        albedo *= mix(vec3<f32>(1.0), egw_macro_variation(et_xy), macro_mix);
     }
 
     // Apply blended per-layer tangent-space normal via analytical world-XY terrain TBN (#153).

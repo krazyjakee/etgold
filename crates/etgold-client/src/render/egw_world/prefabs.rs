@@ -357,12 +357,16 @@ pub(super) fn load_glb_textured_parts(
         .collect()
 }
 
+/// Whether `scene` had its embedded glTF images stripped (and `base_color_texture` cleared by
+/// [`stock::bake_embedded_base_color_averages`]) while still referencing non-Q3 materials on
+/// drawable primitives, so the original `.glb` must be reloaded from VFS before baking a
+/// hemi-octahedral impostor atlas.
 pub(super) fn scene_needs_embedded_alpha_images(scene: &etgold_models::GlbScene) -> bool {
     scene.images.is_empty()
-        && scene.materials.iter().any(|m| {
-            m.base_color_texture.is_some()
-                && m.alpha_mode != etgold_models::GlbAlphaMode::Opaque
-                && !m.name.as_deref().is_some_and(stock::is_q3_material_name)
+        && scene.primitives.iter().any(|prim| {
+            prim.material
+                .and_then(|idx| scene.materials.get(idx))
+                .is_some_and(|m| !m.name.as_deref().is_some_and(stock::is_q3_material_name))
         })
 }
 
@@ -422,5 +426,82 @@ pub fn read_glb_scene(vfs: &etgold_vfs::Vfs, path: &str) -> Option<etgold_models
             tracing::warn!(%path, %err, "failed to parse glb");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use etgold_models::{
+        GlbAlphaMode, GlbImage, GlbMaterial, GlbPrimitive, GlbScene, GlbTextureRef,
+    };
+
+    use super::*;
+
+    fn dummy_prim(material: Option<usize>) -> GlbPrimitive {
+        GlbPrimitive {
+            node_name: None,
+            mesh_name: None,
+            material,
+            positions: Vec::new(),
+            normals: Vec::new(),
+            uvs: Vec::new(),
+            colors: None,
+            indices: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn scene_needs_embedded_alpha_images_stays_true_after_base_color_average_bake() {
+        let mut img = image::RgbaImage::new(2, 2);
+        for p in img.pixels_mut() {
+            *p = image::Rgba([45, 70, 30, 255]);
+        }
+        let mut png = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("encode png");
+
+        let mut scene = GlbScene {
+            primitives: vec![dummy_prim(Some(0))],
+            materials: vec![GlbMaterial {
+                name: Some("iv_oak_foliage".to_owned()),
+                alpha_mode: GlbAlphaMode::Mask,
+                double_sided: true,
+                base_color_texture: Some(GlbTextureRef {
+                    image: 0,
+                    tex_coord: 0,
+                }),
+                ..GlbMaterial::default()
+            }],
+            images: vec![GlbImage {
+                name: Some("oak".to_owned()),
+                mime_type: "image/png".to_owned(),
+                bytes: png,
+            }],
+            ..GlbScene::default()
+        };
+
+        stock::bake_embedded_base_color_averages(&mut scene);
+        scene.images.clear();
+
+        assert!(
+            scene_needs_embedded_alpha_images(&scene),
+            "masked embedded-texture GLBs must reload from VFS for impostor baking even after bake_embedded_base_color_averages clears base_color_texture"
+        );
+    }
+
+    #[test]
+    fn scene_needs_embedded_alpha_images_is_false_for_q3_shader_only_scenes() {
+        let scene = GlbScene {
+            primitives: vec![dummy_prim(Some(0))],
+            materials: vec![GlbMaterial {
+                name: Some("models/mapobjects/tree_temperate_sd/leaves_temperate2".to_owned()),
+                alpha_mode: GlbAlphaMode::Mask,
+                ..GlbMaterial::default()
+            }],
+            images: Vec::new(),
+            ..GlbScene::default()
+        };
+
+        assert!(!scene_needs_embedded_alpha_images(&scene));
     }
 }

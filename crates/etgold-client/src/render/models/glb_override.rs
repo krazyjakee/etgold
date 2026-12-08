@@ -232,18 +232,27 @@ fn resolve_glb_skin_shader<'a>(
 /// Roughness-calibrated dielectric reflectance for glTF materials (vehicles, props, tarps,
 /// foliage, painted military steel). Prevents Bevy's unshadowed HDR Sky IBL grazing Fresnel from
 /// overwhelming dark shadowed matte albedos while keeping smooth dielectrics and metals responsive.
+///
+/// When a `metallicRoughnessTexture` (ORM) is bound, glTF 2.0 defaults `metallicFactor = 1.0` so
+/// the texture's blue channel selects per-texel metallic (`0.0` for dielectrics, `1.0` for
+/// metals). Genuine metallic texels ignore `reflectance` (`F0 = mix(0.16 * r^2, base_color, m)`),
+/// so ORM-textured materials must stay on the matte dielectric reflectance curve instead of
+/// returning `0.50` (which otherwise coats matte foliage canopies in milky white Sky IBL haze).
 #[must_use]
 fn glb_dielectric_reflectance(
     metallic_factor: f32,
     roughness_factor: f32,
     has_mr_texture: bool,
+    is_foliage: bool,
 ) -> f32 {
-    if metallic_factor >= 0.5 {
-        0.50
+    if is_foliage {
+        0.08
     } else if has_mr_texture {
         let t = ((roughness_factor - 0.35) / (0.85 - 0.35)).clamp(0.0, 1.0);
         let smooth = t * t * (3.0 - 2.0 * t);
         (0.32 + (0.14 - 0.32) * smooth).min(0.18)
+    } else if metallic_factor >= 0.5 {
+        0.50
     } else {
         let t = ((roughness_factor - 0.35) / (0.85 - 0.35)).clamp(0.0, 1.0);
         let smooth = t * t * (3.0 - 2.0 * t);
@@ -282,6 +291,7 @@ pub(crate) fn build_glb_standard_material(
         mat.metallic_factor,
         mat.roughness_factor,
         metallic_roughness_texture.is_some(),
+        glb_material_is_foliage(mat),
     );
 
     let std_mat = StandardMaterial {
@@ -502,4 +512,22 @@ pub fn load_static_model_parts(
         fallback_bounds: None,
         used_glb_override: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn orm_foliage_and_dielectrics_keep_matte_reflectance_with_default_metallic_factor() {
+        // glTF 2.0 defaults metallicFactor = 1.0 and roughnessFactor = 1.0 whenever an ORM
+        // texture is bound; foliage and ORM-textured dielectrics must not receive 0.50
+        // reflectance (which causes white Sky IBL haze on dark matte canopies).
+        assert!(glb_dielectric_reflectance(1.0, 1.0, true, true) <= 0.10);
+        assert!(glb_dielectric_reflectance(1.0, 1.0, true, false) <= 0.18);
+        // Untextured metallic materials keep full 0.50 dielectric fallback.
+        assert!((glb_dielectric_reflectance(1.0, 0.4, false, false) - 0.50).abs() < 1e-6);
+        // Untextured matte dielectrics stay low-reflectance.
+        assert!(glb_dielectric_reflectance(0.0, 0.9, false, false) <= 0.12);
+    }
 }

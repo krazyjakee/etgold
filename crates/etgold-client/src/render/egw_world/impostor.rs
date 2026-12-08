@@ -650,7 +650,7 @@ pub fn bake_hemi_octahedral_atlas_with_textures(
                         let is_foliage = mat_tex.is_some_and(|t| t.is_foliage);
                         let h_frac = w0 * vy[0] + w1 * vy[1] + w2 * vy[2];
                         let ao = if is_foliage {
-                            0.94 + 0.06 * h_frac
+                            0.86 + 0.14 * h_frac
                         } else {
                             0.82 + 0.18 * h_frac
                         };
@@ -812,8 +812,8 @@ pub fn create_impostor_material(
         base: StandardMaterial {
             base_color: Color::WHITE,
             alpha_mode: AlphaMode::Mask(IMPOSTOR_ALPHA_CUTOFF),
-            perceptual_roughness: 0.86,
-            reflectance: 0.14,
+            perceptual_roughness: 0.88,
+            reflectance: 0.08,
             double_sided: true,
             cull_mode: None,
             ..default()
