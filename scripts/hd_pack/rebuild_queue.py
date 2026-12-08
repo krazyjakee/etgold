@@ -384,11 +384,28 @@ def cas_sharpen_luma(L: np.ndarray, sharpness: float = 0.60) -> np.ndarray:
     return np.clip(num / (1.0 + 4.0 * wt), 0.0, 1.0)
 
 
+def transparent_rgb_has_content(rgba: np.ndarray, mean_floor: float = 0.06, std_floor: float = 0.04) -> bool:
+    """Whether the stock artist painted real colour under the transparent (alpha <= 12) pixels.
+
+    Many stock textures carry a mask in alpha while their RGB is a complete image drawn opaque by
+    some shader: `textures/props/hay` (`implicitMap -`), weapon skins with reflection masks, and
+    foliage / grille cards painted edge to edge. Replacing that RGB with the nearest opaque pixel
+    turns it into faceted Voronoi shards (the scrambled Iron Valley barn bales). Only empty
+    (near-black, flat) transparent RGB needs the dark-fringe fill.
+    """
+    transparent = rgba[..., 3] <= 12
+    if not transparent.any():
+        return False
+    lum = rgba[..., :3][transparent].astype(np.float32) @ np.array([0.2126, 0.7152, 0.0722], np.float32) / 255.0
+    return bool(lum.mean() > mean_floor or lum.std() > std_floor)
+
+
 def dilate_rgb_into_transparent(rgba: np.ndarray) -> np.ndarray:
-    """Fills alpha==0 pixels with nearest opaque RGB color so AI never creates dark cutout fringes."""
+    """Fills empty alpha==0 pixels with nearest opaque RGB color so AI never creates dark cutout
+    fringes. RGB painted under the alpha (see `transparent_rgb_has_content`) is kept as authored."""
     rgb = rgba[..., :3].copy()
     opaque = rgba[..., 3] > 12
-    if opaque.all() or not opaque.any():
+    if opaque.all() or not opaque.any() or transparent_rgb_has_content(rgba):
         return rgb
     _, indices = ndimage.distance_transform_edt(~opaque, return_indices=True)
     return rgb[indices[0], indices[1]]
