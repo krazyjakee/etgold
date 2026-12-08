@@ -1,7 +1,7 @@
 """Iron Valley interior: hand chain hoist hanging from a truss (top hook, gear block, chains, load hook).
 
-Ceiling-hung, non-solid. 16 x 16 x 96u by default; origin at the TOP hook, hangs down along -Z.
-The total drop is a parameter:  blender -b --python maps/ironvalley/props/chain_hoist/build.py -- --drop 96
+Ceiling-hung, non-solid. 16 x 16 x 64u by default; origin at the TOP hook, hangs down along -Z.
+The total drop is a parameter:  blender -b --python maps/ironvalley/props/chain_hoist/build.py -- --drop 64
 (the load hook bottom is at z = -drop; keep it >= 88 above the floor when placing).
 """
 
@@ -12,7 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "_interior"))
 import interior_kit as ik  # noqa: E402
 
-DROP = ik.arg("drop", 96.0)
+DROP = ik.arg("drop", 64.0)
 SPEC = {
     "dims": (16, 16, DROP),
     "solid": False,

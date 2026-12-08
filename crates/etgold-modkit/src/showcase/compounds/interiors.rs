@@ -78,8 +78,10 @@ struct Room {
     blockers: Vec<Rect>,
     /// Stair hulls (kept clear with a wide margin).
     stairs: Vec<Rect>,
-    /// Points just outside the inner rect where the wall is open at floor level.
+    /// Points just outside the inner rect where the wall is open at floor level (doorways).
     doors: Vec<Vec2>,
+    /// Open points of window bays (wall below a sill): kept clear in front, not 64 u around.
+    windows: Vec<Vec2>,
     /// Contiguous runs of `doors` along the perimeter (doorways and window bays).
     openings: Vec<Opening>,
     /// Overhead slabs (upper floors, decks, attic ceilings): XY rect and underside height.
@@ -179,6 +181,7 @@ fn analyze(bytes: &[u8]) -> Vec<Room> {
             .map(|(_, b)| b.rect)
             .collect();
         let mut doors = Vec::new();
+        let mut windows = Vec::new();
         let mut openings = Vec::new();
         // Wall below a window sill: a low hull rising from the floor, under full-wall height.
         let sill_at = |q: Vec2| {
@@ -193,32 +196,37 @@ fn analyze(bytes: &[u8]) -> Vec<Room> {
         let (lo, hi) = (inner.lo - Vec2::splat(10.0), inner.hi + Vec2::splat(10.0));
         let mut push_edge = |a: Vec2, b: Vec2, inward: Vec2| {
             let n = ((b - a).length() / 12.0).ceil().max(1.0) as usize;
-            // Current run of open points: (first, last, sill samples, samples).
-            let mut run: Option<(Vec2, Vec2, usize, usize)> = None;
-            let close = |run: (Vec2, Vec2, usize, usize)| Opening {
-                a: run.0,
-                b: run.1,
-                inward,
-                window: run.2 * 2 > run.3,
+            // Current run of open points and how many of them sit over a sill.
+            let mut run: Vec<Vec2> = Vec::new();
+            let mut sills = 0usize;
+            let mut close = |run: &mut Vec<Vec2>, sills: &mut usize| {
+                let (Some(&ra), Some(&rb)) = (run.first(), run.last()) else {
+                    return;
+                };
+                let window = *sills * 2 > run.len();
+                if window {
+                    windows.append(run);
+                } else {
+                    doors.append(run);
+                }
+                *sills = 0;
+                openings.push(Opening {
+                    a: ra,
+                    b: rb,
+                    inward,
+                    window,
+                });
             };
             for k in 0..=n {
                 let q = a + (b - a) * (k as f32 / n as f32);
                 if wall_at(q) {
-                    if let Some(r) = run.take() {
-                        openings.push(close(r));
-                    }
+                    close(&mut run, &mut sills);
                 } else {
-                    doors.push(q);
-                    let sill = usize::from(sill_at(q));
-                    run = Some(match run {
-                        Some((ra, _, sills, len)) => (ra, q, sills + sill, len + 1),
-                        None => (q, q, sill, 1),
-                    });
+                    sills += usize::from(sill_at(q));
+                    run.push(q);
                 }
             }
-            if let Some(r) = run {
-                openings.push(close(r));
-            }
+            close(&mut run, &mut sills);
         };
         push_edge(Vec2::new(lo.x, lo.y), Vec2::new(hi.x, lo.y), Vec2::Y);
         push_edge(Vec2::new(hi.x, lo.y), Vec2::new(hi.x, hi.y), Vec2::NEG_X);
@@ -242,6 +250,7 @@ fn analyze(bytes: &[u8]) -> Vec<Room> {
             blockers,
             stairs,
             doors,
+            windows,
             openings,
             ceilings,
             walls: boxes
@@ -292,6 +301,16 @@ impl Fit {
         }
     }
 
+    /// Short name for diagnostics.
+    fn label(self) -> String {
+        match self {
+            Self::Gen(g) => g.stem().to_owned(),
+            Self::Decor(d) => d.stem().to_owned(),
+            Self::Prop(k) => k.stem().to_owned(),
+            Self::Stock(m) => m.path.rsplit('/').next().unwrap_or(m.path).to_owned(),
+        }
+    }
+
     /// Bottom edge above the floor when hung on a wall.
     fn wall_bottom(self) -> f32 {
         match self {
@@ -335,8 +354,7 @@ impl Story {
         let r = rng.next_f32();
         match kind {
             PropKind::House if r < 0.55 => Self::Billet,
-            PropKind::Farmhouse if r < 0.6 => Self::Hq,
-            PropKind::Farmhouse => Self::Billet,
+            PropKind::Farmhouse => Self::Hq,
             PropKind::Cottage if r < 0.34 => Self::AidPost,
             _ => Self::Home,
         }
@@ -425,7 +443,14 @@ impl<'a> RoomFiller<'a> {
             lo: r.lo - Vec2::splat(door_clear),
             hi: r.hi + Vec2::splat(door_clear),
         };
+        // Window bays stay clear in front (furniture stands 16 u off the wall line there) and
+        // a little to either side; doorways keep the full `door_clear`.
+        let beside = Rect {
+            lo: r.lo - Vec2::splat(door_clear.min(20.0)),
+            hi: r.hi + Vec2::splat(door_clear.min(20.0)),
+        };
         !room.doors.iter().any(|&d| grown.contains(d))
+            && !room.windows.iter().any(|&w| beside.contains(w))
     }
 
     fn put(&mut self, fit: Fit, p: Vec2, yaw_deg: f32, r: Rect) {
@@ -517,9 +542,10 @@ impl<'a> RoomFiller<'a> {
     /// Room for wall-hung dressing spanning `bottom..top` above the floor at rect `r`.
     fn wall_free(&self, r: &Rect, bottom: f32, door_clear: f32) -> bool {
         let room = self.room;
+        // Wall dressing sits 0.5 u off the wall face.
         let shrunk = Rect {
-            lo: room.inner.lo + Vec2::splat(1.0),
-            hi: room.inner.hi - Vec2::splat(1.0),
+            lo: room.inner.lo + Vec2::splat(0.25),
+            hi: room.inner.hi - Vec2::splat(0.25),
         };
         if r.lo.x < shrunk.lo.x
             || r.lo.y < shrunk.lo.y
@@ -545,7 +571,11 @@ impl<'a> RoomFiller<'a> {
             lo: r.lo - Vec2::splat(door_clear),
             hi: r.hi + Vec2::splat(door_clear),
         };
-        !room.doors.iter().any(|&d| grown.contains(d))
+        !room
+            .doors
+            .iter()
+            .chain(&room.windows)
+            .any(|&d| grown.contains(d))
     }
 
     /// Hang non-solid `fit` flat on a wall (bottom edge [`Fit::wall_bottom`] above the floor),
@@ -1063,15 +1093,6 @@ fn furnish_room(
         }
         PropKind::Cottage => {
             f.dining(story, rng);
-            f.wall_items(
-                &[
-                    G(Gen::Stove),
-                    G(Gen::Bed),
-                    G(Gen::Dresser),
-                    S(stock::BARREL),
-                ],
-                rng,
-            );
             if story == Story::AidPost {
                 let _ = f.floor(Decor::StretcherLeaning, rng);
                 let _ = f.floor(Decor::StretcherLeaning, rng);
@@ -1082,6 +1103,15 @@ fn furnish_room(
                 let _ = f.floor(Decor::SpinningWheel, rng);
                 let _ = f.floor(Decor::MilkChurn, rng);
             }
+            f.wall_items(
+                &[
+                    G(Gen::Stove),
+                    G(Gen::Bed),
+                    G(Gen::Dresser),
+                    S(stock::BARREL),
+                ],
+                rng,
+            );
             f.hang_items(&[G(Gen::Crucifix), G(Gen::Picture), G(Gen::WallShelf)], rng);
             for d in [Decor::WallClock, Decor::CoatPegRailCivilian] {
                 if let Some(fit) = f.has(d) {
@@ -1094,17 +1124,6 @@ fn furnish_room(
         }
         PropKind::House | PropKind::Farmhouse => {
             f.dining(story, rng);
-            f.wall_items(
-                &[
-                    G(Gen::Stove),
-                    G(Gen::Bookshelf),
-                    G(Gen::Dresser),
-                    G(Gen::Bench),
-                    S(stock::VASE),
-                    S(stock::BARREL),
-                ],
-                rng,
-            );
             let _ = f.floor(Decor::Armchair, rng);
             if kind == PropKind::Farmhouse {
                 let _ = f.floor(Decor::MilkChurn, rng);
@@ -1141,6 +1160,17 @@ fn furnish_room(
                     f.hang_items(&[G(Gen::WallShelf)], rng);
                 }
             }
+            f.wall_items(
+                &[
+                    G(Gen::Stove),
+                    G(Gen::Bookshelf),
+                    G(Gen::Dresser),
+                    G(Gen::Bench),
+                    S(stock::VASE),
+                    S(stock::BARREL),
+                ],
+                rng,
+            );
             let military = [Decor::RifleRackWall, Decor::CoatPegRailMilitary];
             let civilian = [Decor::CoatPegRailCivilian, Decor::WallClock];
             let rails = if story.military() { military } else { civilian };
@@ -1161,6 +1191,17 @@ fn furnish_room(
             }
         }
         PropKind::Barn => {
+            for d in [
+                Decor::TarpMotorcycle,
+                Decor::ShellCrateStack,
+                Decor::SackPallet,
+                Decor::MilkChurn,
+                Decor::MilkChurn,
+                Decor::JerryCan,
+                Decor::JerryCan,
+            ] {
+                let _ = f.floor(d, rng);
+            }
             f.wall_items(
                 &[
                     P(PropKind::Haystack),
@@ -1174,17 +1215,6 @@ fn furnish_room(
                 ],
                 rng,
             );
-            for d in [
-                Decor::TarpMotorcycle,
-                Decor::ShellCrateStack,
-                Decor::SackPallet,
-                Decor::MilkChurn,
-                Decor::MilkChurn,
-                Decor::JerryCan,
-                Decor::JerryCan,
-            ] {
-                let _ = f.floor(d, rng);
-            }
             f.hang_items(&[G(Gen::WallShelf)], rng);
             if let Some(rail) = f.has(Decor::CoatPegRailCivilian) {
                 let _ = f.on_wall(rail, rng);
@@ -1194,20 +1224,6 @@ fn furnish_room(
             }
         }
         PropKind::Warehouse => {
-            f.wall_items(
-                &[
-                    G(Gen::Rack),
-                    G(Gen::Rack),
-                    P(PropKind::TarpCargoStack),
-                    G(Gen::Rack),
-                    G(Gen::Workbench),
-                    P(PropKind::SupplyCrate),
-                    P(PropKind::FuelDrum),
-                    P(PropKind::FuelDrum),
-                    P(PropKind::SupplyCrate),
-                ],
-                rng,
-            );
             for d in [
                 Decor::SackPallet,
                 Decor::ShellCrateStack,
@@ -1230,6 +1246,20 @@ fn furnish_room(
                 );
             }
             let _ = f.against_wall(G(Gen::FilingCabinet), rng);
+            f.wall_items(
+                &[
+                    G(Gen::Rack),
+                    G(Gen::Rack),
+                    P(PropKind::TarpCargoStack),
+                    G(Gen::Rack),
+                    G(Gen::Workbench),
+                    P(PropKind::SupplyCrate),
+                    P(PropKind::FuelDrum),
+                    P(PropKind::FuelDrum),
+                    P(PropKind::SupplyCrate),
+                ],
+                rng,
+            );
             f.hang_items(
                 &[
                     G(Gen::SignNoSmoking),
@@ -1248,6 +1278,9 @@ fn furnish_room(
             }
         }
         PropKind::Watermill if !room.upper => {
+            for d in [Decor::PlatformScale, Decor::SackPallet] {
+                let _ = f.floor(d, rng);
+            }
             f.wall_items(
                 &[
                     P(PropKind::SupplyCrate),
@@ -1258,20 +1291,6 @@ fn furnish_room(
                 ],
                 rng,
             );
-            // Engineers have wired the mill and the bridge for demolition.
-            if let Some((p, yaw)) = f.floor(Decor::ExplosiveCrateStack, rng)
-                && let Some(det) = f.has(Decor::DetonatorBox)
-            {
-                f.on_top(det, p + rot(Vec2::new(-8.0, 0.0), yaw), 32.0, yaw - 15.0);
-            }
-            for d in [
-                Decor::CableReelSmall,
-                Decor::SpareMillstone,
-                Decor::PlatformScale,
-                Decor::SackPallet,
-            ] {
-                let _ = f.floor(d, rng);
-            }
             f.hang_items(&[G(Gen::NoticeBoard), G(Gen::WallShelf)], rng);
             for d in [Decor::ChainHoist, Decor::OilLampHanging] {
                 if let Some(fit) = f.has(d) {
@@ -1280,6 +1299,15 @@ fn furnish_room(
             }
         }
         PropKind::Watermill => {
+            // Stone floor over the crossing: engineers have wired the bridge for demolition.
+            if let Some((p, yaw)) = f.floor(Decor::ExplosiveCrateStack, rng)
+                && let Some(det) = f.has(Decor::DetonatorBox)
+            {
+                f.on_top(det, p + rot(Vec2::new(-8.0, 0.0), yaw), 30.5, yaw - 15.0);
+            }
+            for d in [Decor::CableReelSmall, Decor::SpareMillstone] {
+                let _ = f.floor(d, rng);
+            }
             f.wall_items(&[G(Gen::Rack), P(PropKind::SupplyCrate), G(Gen::Bed)], rng);
             let _ = f.floor(Decor::AmmoBoxMg, rng);
             f.hang_items(&[G(Gen::WallMap)], rng);
@@ -1288,10 +1316,6 @@ fn furnish_room(
             let _ = f.under_window(G(Gen::PlasterScatter), rng);
         }
         PropKind::Bunker => {
-            f.wall_items(
-                &[G(Gen::Bench), P(PropKind::SupplyCrate), G(Gen::Table)],
-                rng,
-            );
             for d in [
                 Decor::FoldBunk,
                 Decor::AmmoBoxMg,
@@ -1301,13 +1325,17 @@ fn furnish_room(
                 let _ = f.floor(d, rng);
             }
             f.stove(rng);
+            f.wall_items(
+                &[G(Gen::Bench), P(PropKind::SupplyCrate), G(Gen::Table)],
+                rng,
+            );
             f.hang_items(&[G(Gen::WallMap), G(Gen::SignAmmo)], rng);
         }
         PropKind::HqGarage => {
-            f.wall_items(&[G(Gen::Workbench), G(Gen::Rack)], rng);
             for d in [Decor::EngineStand, Decor::JerryCan, Decor::JerryCan] {
                 let _ = f.floor(d, rng);
             }
+            f.wall_items(&[G(Gen::Workbench), G(Gen::Rack)], rng);
             f.hang_items(&[G(Gen::SignNoSmoking), G(Gen::NoticeBoard)], rng);
         }
         _ => {}
@@ -1357,9 +1385,18 @@ pub(in crate::showcase) fn furnish_interiors(
         for room in rooms.iter() {
             let this_sniper = sniper && room.upper;
             sniper &= !this_sniper;
-            for placed in furnish_room(plot.kind, room, story, this_sniper, avail, &mut rng) {
-                out.push(world_instance(plot, &placed));
-            }
+            let placed = furnish_room(plot.kind, room, story, this_sniper, avail, &mut rng);
+            tracing::debug!(
+                kind = ?plot.kind,
+                ?story,
+                upper = room.upper,
+                windows = room.openings.iter().filter(|o| o.window).count(),
+                ceilings = room.ceilings.len(),
+                doors = room.doors.len(),
+                items = ?placed.iter().map(|p| p.fit.label()).collect::<Vec<_>>(),
+                "furnished room"
+            );
+            out.extend(placed.iter().map(|p| world_instance(plot, p)));
         }
     }
     tracing::info!(pieces = out.len(), "ironvalley furnished interiors");

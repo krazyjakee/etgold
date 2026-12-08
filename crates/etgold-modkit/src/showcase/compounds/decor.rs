@@ -95,7 +95,7 @@ decor! {
     TankSpareParts => "tank_spare_parts", [48.5, 12.0, 38.8], Floor;
     SackTruck => "sack_truck", [19.0, 15.0, 47.5], Floor;
     PlatformScale => "platform_scale", [32.0, 24.0, 41.0], Floor;
-    ChainHoist => "chain_hoist", [14.0, 7.0, 96.0], Ceiling;
+    ChainHoist => "chain_hoist", [14.0, 7.0, 64.0], Ceiling;
     OrganCase => "organ_case", [65.0, 24.5, 96.0], Floor;
     VotiveCandleStand => "votive_candle_stand", [24.0, 12.0, 40.5], Floor;
     SpareMillstone => "spare_millstone", [47.5, 12.0, 48.5], Floor;
