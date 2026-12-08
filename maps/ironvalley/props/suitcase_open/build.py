@@ -52,10 +52,20 @@ def build(k: ik.Kit) -> None:
     k["linen_stripe"].box_minmax((-11.0, BY0 + 1.6, 4.2), (-2.4, hinge_y - 1.8, 5.6), bevel=0.5)
     ik.drape(k["wool_shawl"], 0.0, 12.2, BY0 + 0.8, hinge_y - 0.8,
              lambda x, y: 4.0 + 1.6 * math.sin(x * 0.7) * math.cos(y * 0.9) + 1.2 * math.sin(x * 0.25), nx=8, ny=6, z0=1.0)
-    # shirt spilling over the front wall onto the floor
-    ik.drape(k["linen_white"], -6.0, 4.0, BY0 - 6.0, BY0 + 3.0,
-             lambda x, y: (6.8 if y > BY0 + 0.6 else max(0.35, 6.8 - (BY0 + 0.6 - y) * 2.2))
-             + 0.35 * math.sin(x * 1.3 + y), nx=8, ny=10)
+    # shirt spilling over the front wall onto the floor, in three pieces so no cloth passes
+    # through the case wall: inside on the packed clothes, a thin fold over the rim (wall top at
+    # z 6.4), and the part hanging down the outside of the front face (y < BY0).
+    def ripple(x, y):
+        return 0.35 * math.sin(x * 1.3 + y)
+
+    shirt = k["linen_white"]
+    ik.drape(shirt, -6.0, 4.0, BY0 + 0.6, BY0 + 3.0, lambda x, y: 6.9 + ripple(x, y),
+             nx=8, ny=3, z0=4.0)
+    ik.drape(shirt, -6.0, 4.0, BY0 - 0.15, BY0 + 0.6, lambda x, y: 6.9 + ripple(x, y),
+             nx=8, ny=2, z0=6.45)
+    gap = BY0 - 0.15  # outer face of the front wall, plus clearance
+    ik.drape(shirt, -6.0, 4.0, BY0 - 6.0, gap,
+             lambda x, y: max(0.35, 6.9 - (gap - y) * 2.2) + ripple(x, y), nx=8, ny=10)
     # stocking trailing on the floor
     k["wool_brown"].prism((6.0, BY0 - 1.0, 0.4), (11.0, BY0 - 5.0, 0.4), 1.4, 0.7)
 

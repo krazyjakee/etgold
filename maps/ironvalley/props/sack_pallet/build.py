@@ -25,15 +25,21 @@ def sack(k, cx, cy, z, length, along_x, stencil, seed):
     h = 7.6
     sx, sy = (length, w) if along_x else (w, length)
     a = k["burlap_plain"]
-    a.box((cx, cy, z + h / 2), (sx, sy, h), bevel=2.6, rot=(0.0, 0.0, (seed - 0.5) * 6.0))
-    # tied ears at both ends
+    # Bevel 1.6 leaves a 9.3 x 4.4 flat end face for the stencil (a heavier bevel let the
+    # card float in front of the rounded edges).
+    a.box((cx, cy, z + h / 2), (sx, sy, h), bevel=1.6, rot=(0.0, 0.0, (seed - 0.5) * 6.0))
+    # Tied ears: both ends of crosswise sacks; only the back (+Y) end of end-facing sacks, whose
+    # sewn front end carries the stencil.
     for s in (-1.0, 1.0):
+        if not along_x and s < 0.0:
+            continue
         p = (cx + s * (sx / 2 + 0.4), cy, z + h / 2) if along_x else (cx, cy + s * (sy / 2 + 0.4), z + h / 2)
         a.sphere(p, 1.4, scale=(0.8, 1.6, 0.9) if along_x else (1.6, 0.8, 0.9), seg=6, rings=4)
-    if not along_x:  # end faces -Y: stencil
-        k.decal(stencil, (cx, cy - sy / 2 - 0.2, z + h / 2), (1, 0, 0), (0, 0, 1), 9.0, 6.0, uv_rect=(0.15, 0.25, 0.85, 0.75))
-    else:
-        k.decal(stencil, (cx, cy - sy / 2 - 0.2, z + h / 2), (1, 0, 0), (0, 0, 1), 12.0, 6.0, uv_rect=(0.05, 0.25, 0.95, 0.75))
+    # Stencil cards sit 0.45 u proud so the +-3 deg sack jitter never buries their corners.
+    if not along_x:  # end faces -Y
+        k.decal(stencil, (cx, cy - sy / 2 - 0.45, z + h / 2), (1, 0, 0), (0, 0, 1), 8.0, 4.2, uv_rect=(0.12, 0.28, 0.88, 0.72))
+    elif cy < 0.0:  # front crosswise sack only (the back one's long face is hidden)
+        k.decal(stencil, (cx, cy - sy / 2 - 0.45, z + h / 2), (1, 0, 0), (0, 0, 1), 9.5, 4.2, uv_rect=(0.03, 0.30, 0.97, 0.72))
 
 
 def build(k: ik.Kit) -> None:

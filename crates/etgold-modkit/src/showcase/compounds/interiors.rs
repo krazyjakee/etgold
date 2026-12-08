@@ -86,6 +86,8 @@ struct Room {
     openings: Vec<Opening>,
     /// Overhead slabs (upper floors, decks, attic ceilings): XY rect and underside height.
     ceilings: Vec<(Rect, f32)>,
+    /// Every non-stair hull: XY rect and `z0..z1` (to check a wall is solid behind dressing).
+    hulls: Vec<(Rect, f32, f32)>,
     /// Full-height wall hulls inside the room (partitions) that furniture can back onto.
     walls: Vec<Rect>,
     upper: bool,
@@ -253,6 +255,11 @@ fn analyze(bytes: &[u8]) -> Vec<Room> {
             windows,
             openings,
             ceilings,
+            hulls: boxes
+                .iter()
+                .filter(|(_, b)| !b.stairs)
+                .map(|(_, b)| (b.rect, b.z0, b.z1))
+                .collect(),
             walls: boxes
                 .iter()
                 .filter(|(_, b)| {
@@ -497,6 +504,39 @@ impl<'a> RoomFiller<'a> {
         faces
     }
 
+    /// Whether solid wall stands behind wall dressing at `p` over its whole height
+    /// (`bottom..top` above the floor): no window, vent or opening anywhere behind it.
+    fn wall_behind(
+        &self,
+        p: Vec2,
+        half: Vec2,
+        along: Vec2,
+        inward: Vec2,
+        bottom: f32,
+        top: f32,
+    ) -> bool {
+        let (lo, hi) = (self.room.z + bottom + 1.0, self.room.z + top - 1.0);
+        [-0.95f32, -0.5, 0.0, 0.5, 0.95].iter().all(|&f| {
+            let q = p - inward * (half.y + 4.0) + along * (half.x * f);
+            let mut spans: Vec<(f32, f32)> = self
+                .room
+                .hulls
+                .iter()
+                .filter(|(r, z0, z1)| r.contains(q) && *z1 > lo && *z0 < hi)
+                .map(|&(_, z0, z1)| (z0, z1))
+                .collect();
+            spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut reach = lo;
+            for (z0, z1) in spans {
+                if z0 > reach + 0.5 {
+                    break;
+                }
+                reach = reach.max(z1);
+            }
+            reach >= hi
+        })
+    }
+
     /// Whether a footprint at `p` (front toward `inward`) has a wall behind its whole back.
     fn backed(&self, p: Vec2, half: Vec2, along: Vec2, inward: Vec2, samples: &[f32]) -> bool {
         samples.iter().all(|&f| {
@@ -590,7 +630,8 @@ impl<'a> RoomFiller<'a> {
         }
         let half = fit.half();
         let bottom = fit.wall_bottom();
-        if bottom + fit.height() > 140.0 {
+        let top = bottom + fit.height();
+        if top > 140.0 {
             return false;
         }
         let faces = self.faces();
@@ -609,6 +650,7 @@ impl<'a> RoomFiller<'a> {
                 let p = base + along * t + inward * (half.y + 0.5);
                 let r = aabb(p, half, yaw);
                 if self.backed(p, half, along, inward, &[-1.0, -0.5, 0.0, 0.5, 1.0])
+                    && self.wall_behind(p, half, along, inward, bottom, top)
                     && self.wall_free(&r, bottom, 14.0)
                 {
                     self.hung.push(r);
@@ -660,6 +702,7 @@ impl<'a> RoomFiller<'a> {
                 let yaw = facing(w.inward);
                 let r = aabb(p, half, yaw);
                 if self.backed(p, half, along, w.inward, &[-1.0, 0.0, 1.0])
+                    && self.wall_behind(p, half, along, w.inward, bottom, bottom + fit.height())
                     && self.wall_free(&r, bottom, 2.0)
                 {
                     self.hung.push(r);
