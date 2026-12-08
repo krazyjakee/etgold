@@ -113,7 +113,7 @@ fn sanitize_ffmpeg_pipe_format(format: &str) -> Option<Vec<String>> {
         return None;
     }
     let mut out = Vec::with_capacity(tokens.len());
-    for pair in tokens.chunks_exact(2) {
+    for pair in tokens.as_chunks::<2>().0 {
         let flag = pair[0];
         let val = pair[1];
         if !ALLOWED_FFMPEG_PIPE_FLAGS.contains(&flag) || !is_safe_ffmpeg_value(flag, val) {

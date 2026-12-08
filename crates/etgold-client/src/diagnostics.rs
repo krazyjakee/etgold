@@ -226,10 +226,12 @@ pub fn releases_from_feed(value: &str) -> Result<Releases, String> {
 /// custom feed is ignored, so config text alone can never redirect self-updates.
 pub const CUSTOM_UPDATE_FEED_ENV: &str = "ETGOLD_ALLOW_CUSTOM_UPDATE_FEED";
 
-/// Whether [`CUSTOM_UPDATE_FEED_ENV`] opts in to a non-canonical `com_updatefeed`.
+/// Whether [`CUSTOM_UPDATE_FEED_ENV`] opts in to a non-canonical `com_updatefeed` (always in unit
+/// tests, which rehearse updates against local servers).
 #[must_use]
 pub fn custom_update_feed_allowed() -> bool {
-    std::env::var_os(CUSTOM_UPDATE_FEED_ENV).is_some_and(|v| !v.is_empty() && v != "0")
+    cfg!(test)
+        || std::env::var_os(CUSTOM_UPDATE_FEED_ENV).is_some_and(|v| !v.is_empty() && v != "0")
 }
 
 /// Whether the automatic check and startup cleanup may run: never in unit tests, and never when
