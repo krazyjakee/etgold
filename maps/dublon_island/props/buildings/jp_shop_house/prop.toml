@@ -8,9 +8,10 @@ category = "building"
 solid = true
 has_lod1 = true
 wind_sway = false
-dimensions_et = [320.0, 256.0, 248.0]
+enterable = true
+dimensions_et = [320.0, 256.0, 264.0]
 forward_axis = "+X"
-description = "Two-story Dublon Town machiya shop house: open timber storefront, counter and shelves, interior stair to the 2nd floor (walking surface z 116), plaster upper floor with street balcony doubling as the awning, corrugated gable roof."
+description = "Two-story Dublon Town machiya shop house: open timber storefront, counter and shelves, raised ground floor (z 16) on a solid foundation, interior stair to the 2nd floor (walking surface z 132), plaster upper floor with street balcony doubling as the awning, corrugated gable roof."
 
 [[material]]
 slot = "wood_c13"

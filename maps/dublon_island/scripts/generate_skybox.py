@@ -5,10 +5,15 @@ Used by pack.toml [world.skybox_3d] (scale = 0.0625, world_origin = portal_origi
 skybox unit = 16 world units and the playable +-32768 footprint maps to +-2048 here.
 
 Contents (all visual-only, vertex coloured, 100% original procedural geometry):
-  * 360 deg horizon ocean ring at Z = 0 with a square +-2048 cutout (the real [[world.water]]
-    covers the playable footprint) out to radius 14000 (~224,000 world u, ~7 km), shading from
-    the deep lagoon blue at the map edge to horizon haze, with turquoise reef flats around the
-    distant islands.
+  * Endless 360 deg horizon ocean ring at Z = 0 starting exactly on the square +-2048 cutout
+    (the real [[world.water]] covers the playable +-32768 footprint) out to radius 28000
+    (~448,000 world u), so the sea reaches the horizon from the beach AND from Mt. Tonomwan.
+    PALETTE.md sec. 2 colours (sRGB -> linear vertex colours): lagoon teal #2A8791 exactly at the
+    cutout (= lagoon_water.png mean, no hue step) -> #1C7FA6 tropical blue-teal -> #0E4D78 deep
+    Pacific -> smooth atmospheric blend into the #A8D8F5 horizon haze
+    (= [world.skybox_3d.fog] colour) at the rim, turquoise #2BA6A8 reef flats around the
+    distant islands. Normals are exactly +Z; planar UVs carry an embedded tileable ripple
+    albedo + normal map (subtle swell / chop detail, sun glints) so the sea never reads flat.
   * Distant islands of Truk Lagoon: Eten (SE, flattened airfield island with runway),
     Moen/Weno (N, high volcanic), Fefan (W), Parem (NE, low) and far Tol (SW, tallest).
   * Fourth Fleet anchorage silhouettes: cruisers, a destroyer, Maru transports, one burning
@@ -27,16 +32,30 @@ import math
 import struct
 from pathlib import Path
 
+import io
+
 import numpy as np
+from PIL import Image
 
 MAP_DIR = Path(__file__).resolve().parent.parent
 OUT = MAP_DIR / "src" / "models" / "dublon" / "skybox_horizon.glb"
 
-HOLE = 2048.0
-R_OUT = 14000.0
-HAZE = np.array([0.56, 0.74, 0.84])
-DEEP = np.array([0.045, 0.20, 0.30])
-REEF = np.array([0.20, 0.55, 0.56])
+HOLE = 2048.0  # 32768 * 0.0625: the playable [[world.water]] edge in skybox units
+R_OUT = 28000.0
+RIPPLE_TILE = 96.0  # skybox units per ripple texture repeat (1536 world u)
+
+
+def srgb_hex(h):
+    """'#RRGGBB' -> linear RGB (glTF COLOR_0 is linear)."""
+    c = np.array([int(h[i:i + 2], 16) for i in (1, 3, 5)], float) / 255.0
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+EDGE = srgb_hex("#2A8791")  # lagoon_water.png mean teal: matches the playable water at the cutout
+SHORE = srgb_hex("#1C7FA6")  # tropical blue-teal just past the playable water edge
+DEEP = srgb_hex("#0E4D78")  # deep Pacific
+HAZE = srgb_hex("#A8D8F5")  # horizon haze == [world.skybox_3d.fog] colour
+REEF = srgb_hex("#2BA6A8")  # shallow coral lagoon turquoise
 
 # Islands: name, centre (x, y), radii (rx, ry), rotation deg, peak height, profile power,
 # seed, kind
@@ -64,13 +83,17 @@ SHIPS = [
 
 class Mesh:
     def __init__(self):
-        self.p, self.c, self.i = [], [], []
+        self.p, self.c, self.i, self.uv = [], [], [], []
+        self.up_normals = False
 
-    def add(self, pts, cols, tris):
+    def add(self, pts, cols, tris, uv=None, up_normals=False):
         base = sum(len(a) for a in self.p)
         self.p.append(np.asarray(pts, np.float32))
         self.c.append(np.asarray(cols, np.float32))
         self.i.append(np.asarray(tris, np.uint32) + base)
+        if uv is not None:
+            self.uv.append(np.asarray(uv, np.float32))
+        self.up_normals = self.up_normals or up_normals
 
     def arrays(self):
         p = np.concatenate(self.p)
@@ -78,6 +101,17 @@ class Mesh:
         i = np.concatenate(self.i).reshape(-1)
         used, inv = np.unique(i, return_inverse=True)  # drop unreferenced vertices
         return p[used], c[used], inv.astype(np.uint32)
+
+    def uv_array(self):
+        if not self.uv:
+            return None
+        p = np.concatenate(self.p)
+        uv = np.concatenate(self.uv)
+        if len(uv) != len(p):
+            return None
+        i = np.concatenate(self.i).reshape(-1)
+        used = np.unique(i)
+        return uv[used]
 
 
 def smoothstep(e0, e1, x):
@@ -113,28 +147,29 @@ def island_shape(x, y, isl):
 
 # --------------------------------------------------------------------------------------------
 def build_ocean(m: Mesh):
-    nseg, nring = 256, 56
+    nseg, nring = 384, 96
     angs = np.linspace(0, 2 * math.pi, nseg, endpoint=False)
-    # inner boundary: the +-HOLE square, as a function of angle
+    # inner boundary: exactly the +-HOLE square (every square corner is a ring vertex)
     c, s = np.cos(angs), np.sin(angs)
     t_sq = HOLE / np.maximum(np.abs(c), np.abs(s))
     rings = []
     for k in range(nring):
-        f = (k / (nring - 1)) ** 1.8
+        f = (k / (nring - 1)) ** 2.0
         rings.append(t_sq + (R_OUT - t_sq) * f)
     rings = np.array(rings)  # (nring, nseg)
     xs = rings * c[None, :]
     ys = rings * s[None, :]
     pts = np.stack([xs, ys, np.zeros_like(xs)], -1).reshape(-1, 3)
-    # colour: deep lagoon -> haze; reef flats near islands
+    # colour: tropical blue-teal at the map edge -> deep Pacific -> horizon haze
     rr = np.hypot(pts[:, 0], pts[:, 1])
-    col = DEEP + (np.array([0.08, 0.30, 0.42]) - DEEP) * smoothstep(2048, 6000, rr)[:, None]
+    col = EDGE + (SHORE - EDGE) * smoothstep(2048, 3400, rr)[:, None]
+    col = col + (DEEP - col) * smoothstep(3000, 8000, rr)[:, None]
     reef = np.zeros(len(pts))
     for isl in ISLANDS:
         d, _, _ = island_shape(pts[:, 0], pts[:, 1], isl)
         reef = np.maximum(reef, 1 - smoothstep(1.0, 1.45, d))
     col = col + (REEF - col) * (0.85 * reef)[:, None]
-    col = col + (HAZE - col) * smoothstep(7000, R_OUT, rr)[:, None] ** 1.3
+    col = col + (HAZE - col) * smoothstep(9000, R_OUT * 0.97, rr)[:, None] ** 1.6
     tris = []
     for k in range(nring - 1):
         for j in range(nseg):
@@ -142,8 +177,44 @@ def build_ocean(m: Mesh):
             b = k * nseg + (j + 1) % nseg
             cc = (k + 1) * nseg + (j + 1) % nseg
             d = (k + 1) * nseg + j
-            tris += [(a, b, cc), (a, cc, d)]  # CCW seen from +Z
-    m.add(pts, np.c_[col, np.ones(len(col))], tris)
+            # CCW seen from +Z (a -> d is radially outward, a -> b counter-clockwise), so the
+            # single-sided sea faces UP; the old (a, b, cc) order faced down and was culled,
+            # which is why the horizon read as a flat grey fog wall in-game.
+            tris += [(a, cc, b), (a, d, cc)]
+    uv = np.stack([pts[:, 0] / RIPPLE_TILE, -pts[:, 1] / RIPPLE_TILE], -1)
+    m.add(pts, np.c_[col, np.ones(len(col))], tris, uv=uv, up_normals=True)
+
+
+def ripple_textures(size=512, seed=4242):
+    """Tileable (periodic FFT noise) wind-swell + chop height -> (albedo PNG, normal PNG)."""
+    rng = np.random.default_rng(seed)
+    fy = np.fft.fftfreq(size)[:, None] * size
+    fx = np.fft.rfftfreq(size)[None, :] * size
+    f = np.hypot(fx, fy)
+    ang = np.arctan2(fy, fx)
+    wind = 0.35 + 0.65 * np.cos(ang - 0.5) ** 2  # anisotropic: crests across the trade wind
+    amp = np.where(f >= 2, wind / np.maximum(f, 1e-6) ** 1.45, 0.0) * np.exp(-(f / 90.0) ** 2)
+    spec = amp * (rng.standard_normal(f.shape) + 1j * rng.standard_normal(f.shape))
+    h = np.fft.irfft2(spec, s=(size, size))
+    h = (h - h.mean()) / (np.abs(h).max() + 1e-9)
+    dx = (np.roll(h, -1, 1) - np.roll(h, 1, 1)) * 0.5
+    dy = (np.roll(h, 1, 0) - np.roll(h, -1, 0)) * 0.5
+    k = 9.0
+    n = np.stack([-dx * k, -dy * k, np.ones_like(h)], -1)
+    n /= np.linalg.norm(n, axis=-1, keepdims=True)
+    nrm = ((n * 0.5 + 0.5) * 255 + 0.5).astype(np.uint8)
+    # albedo: near-white multiplier (vertex colour carries the hue): troughs slightly deeper,
+    # crests slightly lighter / greener
+    t = np.clip(0.5 + 0.5 * h, 0, 1)[..., None]
+    alb = np.array([0.86, 0.88, 0.90]) * (1 - t) + np.array([1.0, 1.0, 0.98]) * t
+    alb = (np.clip(alb, 0, 1) * 255 + 0.5).astype(np.uint8)
+
+    def png(a):
+        buf = io.BytesIO()
+        Image.fromarray(a, "RGB").save(buf, "PNG", optimize=True)
+        return buf.getvalue()
+
+    return png(alb), png(nrm)
 
 
 def build_island(m: Mesh, isl):
@@ -331,22 +402,47 @@ def write_glb(meshes, path):
         offset += len(data) + pad
         return len(accessors) - 1
 
+    def push_image(data):
+        nonlocal offset
+        pad = (-len(data)) % 4
+        views.append(dict(buffer=0, byteOffset=offset, byteLength=len(data)))
+        bin_chunks.append(data + b"\0" * pad)
+        offset += len(data) + pad
+        return len(views) - 1
+
     for name, mesh, mat in meshes:
         p, c, i = mesh.arrays()
         gp = to_gltf_space(p)
-        nrm = vertex_normals(gp, i)
+        if mesh.up_normals:  # flat sea: every normal exactly +Z (glTF +Y)
+            nrm = np.tile(np.array([0.0, 1.0, 0.0], np.float32), (len(gp), 1))
+        else:
+            nrm = vertex_normals(gp, i)
         ap = push(gp, 34962, 5126, "VEC3", True)
         an = push(nrm, 34962, 5126, "VEC3")
-        c8 = np.clip(np.round(c * 255), 0, 255).astype(np.uint8)
-        ac = push(c8, 34962, 5121, "VEC4")
+        c16 = np.clip(np.round(c * 65535), 0, 65535).astype(np.uint16)  # 16-bit: no banding
+        ac = push(c16, 34962, 5123, "VEC4")
         accessors[ac]["normalized"] = True
+        attrs = dict(POSITION=ap, NORMAL=an, COLOR_0=ac)
+        uv = mesh.uv_array()
+        if uv is not None:
+            attrs["TEXCOORD_0"] = push(uv, 34962, 5126, "VEC2")
         ai = push(i.astype(np.uint32), 34963, 5125, "SCALAR")
         gmeshes.append(dict(name=name, primitives=[dict(
-            attributes=dict(POSITION=ap, NORMAL=an, COLOR_0=ac), indices=ai, material=mat)]))
+            attributes=attrs, indices=ai, material=mat)]))
         nodes.append(dict(name=name, mesh=len(gmeshes) - 1))
+    alb_png, nrm_png = ripple_textures()
+    images = [dict(name="dublon_sky_ocean_ripple", bufferView=push_image(alb_png),
+                   mimeType="image/png"),
+              dict(name="dublon_sky_ocean_ripple_n", bufferView=push_image(nrm_png),
+                   mimeType="image/png")]
+    samplers = [dict(magFilter=9729, minFilter=9987, wrapS=10497, wrapT=10497)]
+    textures = [dict(sampler=0, source=0), dict(sampler=0, source=1)]
     materials = [
-        dict(name="dublon_sky_ocean", pbrMetallicRoughness=dict(
-            baseColorFactor=[1, 1, 1, 1], metallicFactor=0.0, roughnessFactor=0.32)),
+        dict(name="dublon_sky_ocean",
+             normalTexture=dict(index=1, scale=0.55),
+             pbrMetallicRoughness=dict(
+                 baseColorFactor=[1, 1, 1, 1], baseColorTexture=dict(index=0),
+                 metallicFactor=0.0, roughnessFactor=0.26)),
         dict(name="dublon_sky_land", pbrMetallicRoughness=dict(
             baseColorFactor=[1, 1, 1, 1], metallicFactor=0.0, roughnessFactor=0.95)),
         dict(name="dublon_sky_ships", doubleSided=True, pbrMetallicRoughness=dict(
@@ -356,7 +452,8 @@ def write_glb(meshes, path):
     gltf = dict(asset=dict(version="2.0", generator="dublon_island generate_skybox.py"),
                 scene=0, scenes=[dict(name="dublon_skybox_horizon",
                                       nodes=list(range(len(nodes))))],
-                nodes=nodes, meshes=gmeshes, materials=materials, accessors=accessors,
+                nodes=nodes, meshes=gmeshes, materials=materials, images=images,
+                samplers=samplers, textures=textures, accessors=accessors,
                 bufferViews=views, buffers=[dict(byteLength=len(binary))])
     js = json.dumps(gltf, separators=(",", ":")).encode()
     js += b" " * ((-len(js)) % 4)
@@ -378,6 +475,10 @@ def main():
         build_ship(ships, *s)
     size = write_glb([("horizon_ocean", ocean, 0), ("lagoon_islands", land, 1),
                       ("fourth_fleet_anchorage", ships, 2)], OUT)
+    p, _, i = ocean.arrays()
+    tri = i.reshape(-1, 3)
+    fz = np.cross(p[tri[:, 1]] - p[tri[:, 0]], p[tri[:, 2]] - p[tri[:, 0]])[:, 2]
+    assert (fz > 0).all(), "horizon ocean triangles must face +Z"
     for nm, m in (("ocean", ocean), ("islands", land), ("ships", ships)):
         p, _, i = m.arrays()
         print(f"  {nm}: {len(p)} verts, {len(i)//3} tris")

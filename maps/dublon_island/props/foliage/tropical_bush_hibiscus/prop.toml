@@ -1,5 +1,5 @@
 # Dublon Island foliage kit piece. Built by ../build_foliage.py (Blender) into
-# src/models/dublon/foliage/tropical_bush_hibiscus.glb (+ _lod1.glb).
+# src/models/dublon/foliage/tropical_bush_hibiscus.glb (+ _lod1.glb). Reference: reference.png.
 
 [prop]
 map = "dublon_island"
@@ -8,9 +8,9 @@ category = "foliage"
 solid = false
 has_lod1 = true
 wind_sway = true
-dimensions_et = [96.0, 96.0, 64.0]
+dimensions_et = [96.0, 96.0, 70.0]
 forward_axis = "+X"
-description = "Low dense hibiscus bush with red flowers for crouch concealment (non-solid)."
+description = "Low dense dome hibiscus bush with a few red and gold flowers for crouch concealment (non-solid)."
 
 [[material]]
 slot = "hibiscus_bush"
@@ -20,3 +20,10 @@ albedo = "../textures/hibiscus_bush.png"
 license = "Original / ETGold"
 alpha_mode = "MASK"
 double_sided = true
+
+[[material]]
+slot = "tree_bark"
+name = "dublon_tree_bark"
+source = "original"
+albedo = "../textures/tree_bark_albedo.jpg"
+license = "Original / ETGold"

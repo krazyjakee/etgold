@@ -8,6 +8,7 @@ category = "building"
 solid = true
 has_lod1 = true
 wind_sway = false
+enterable = true
 dimensions_et = [512.0, 288.0, 320.0]
 forward_axis = "+X"
 description = "Whitewashed gable church: front bell tower with entrance, belfry and spire with cross, enterable nave with pews, altar platform and communion rail, pointed window heads."

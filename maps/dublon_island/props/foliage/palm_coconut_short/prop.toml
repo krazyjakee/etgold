@@ -1,5 +1,5 @@
 # Dublon Island foliage kit piece. Built by ../build_foliage.py (Blender) into
-# src/models/dublon/foliage/palm_coconut_short.glb (+ _lod1.glb).
+# src/models/dublon/foliage/palm_coconut_short.glb (+ _lod1.glb). Reference: reference.png.
 
 [prop]
 map = "dublon_island"
@@ -8,9 +8,9 @@ category = "tree"
 solid = true
 has_lod1 = true
 wind_sway = true
-dimensions_et = [144.0, 144.0, 320.0]
+dimensions_et = [300.0, 300.0, 330.0]
 forward_axis = "+X"
-description = "Young mid-story coconut palm breaking sightlines along coastal roads."
+description = "Young mid-story coconut palm: short stout ringed trunk and a big low crown of arching fronds breaking sightlines along coastal roads."
 
 [[material]]
 slot = "coconut"

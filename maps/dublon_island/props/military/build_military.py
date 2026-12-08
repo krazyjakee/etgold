@@ -182,7 +182,7 @@ def col_revolve(label, prof, a0, a1, surface=""):
 def link_all(*accs, sharp=35.0):
     for a in accs:
         if a is not None:
-            K.link_acc(a, recalc=False, sharp_deg=sharp)
+            K.link_acc(a, outward=True, sharp_deg=sharp)
 
 
 # =============================================================================================
@@ -250,9 +250,8 @@ def tank_foundation(c, collide, burnt=False):
         prop_lib.add_col_hull("foundation", pts)
     if burnt:
         fl = Acc("burnt_floor", c.burnt, units_per_tile=128.0)
-        n = 24
-        fl.poly([Vector((math.cos(2 * math.pi * k / n) * (TR - 4), math.sin(2 * math.pi * k / n) * (TR - 4), 4.2))
-                 for k in range(n)])
+        # thin closed disc (a lone n-gon has no inside/outside and could end up facing down)
+        revolve(fl, [(0.0, 4.6), (TR - 6, 4.6), (TR - 6, 6.0), (0.0, 6.0)], 0, 2 * math.pi, 24, caps=False)
         link_all(fl)
 
 
@@ -268,8 +267,12 @@ def build_oil_tank(c: MM, collide):
         rim0 = Vector((math.cos(a0) * TR, math.sin(a0) * TR, TH))
         rim1 = Vector((math.cos(a1) * TR, math.sin(a1) * TR, TH))
         apex = Vector((0, 0, T_APEX))
+        dn = Vector((0, 0, 2))
         opoly(roof, [rim0, rim1, apex], (0, 0, 1))
-        opoly(roof, [rim0 - Vector((0, 0, 2)), rim1 - Vector((0, 0, 2)), apex - Vector((0, 0, 2))], (0, 0, -1))
+        opoly(roof, [rim0 - dn, rim1 - dn, apex - dn], (0, 0, -1))
+        # 2 u rim band closes the roof plate into a solid (no single-sided inward ceiling)
+        mid = (a0 + a1) / 2
+        opoly(roof, [rim0, rim1, rim1 - dn, rim0 - dn], (math.cos(mid), math.sin(mid), 0))
     det = Acc("details", c.dark, units_per_tile=64.0)
     lip = Acc("roof_lip", c.rust, box_uv=False)
     for i in range(n):  # low steel lip around the roof rim
@@ -283,7 +286,8 @@ def build_oil_tank(c: MM, collide):
         for course, (z0, z1) in enumerate(((4, 58), (58, 114), (114, 170), (170, TH))):
             for k in range(24):  # staggered vertical plate seams
                 a = 2 * math.pi * (k + 0.5 * (course % 2)) / 24
-                det.box((math.cos(a) * (TR + 0.6), math.sin(a) * (TR + 0.6), (z0 + z1) / 2), (1.6, 3.0, z1 - z0),
+                # seams stop 2 u short of the course bands / shell rim so no faces share a plane
+                det.box((math.cos(a) * (TR + 0.6), math.sin(a) * (TR + 0.6), (z0 + z1) / 2), (1.6, 3.0, z1 - z0 - 4),
                         rot=(0, 0, math.degrees(a)))
         # roof hatches, apex vent, gauge
         for a, r in ((0.6, 200), (3.4, 160)):
@@ -362,7 +366,7 @@ def build_oil_tank_damaged(c: MM, collide):
     rust = Acc("shell_rust", c.rust, box_uv=False)
     burnt = Acc("shell_scorched", c.dark, box_uv=False)
     breach = {0, 31, 15, 16}  # 2 segments centred on +X and on -X
-    steps = 3 if c.lod1 else 6
+    steps = 3 if c.lod1 else 12  # short rows keep buckled triangles close to the curved surface
     for i in range(n):
         a0, a1 = 2 * math.pi * i / n, 2 * math.pi * (i + 1) / n
         zt0, zt1 = top_z(a0), top_z(a1)
@@ -372,14 +376,16 @@ def build_oil_tank_damaged(c: MM, collide):
         else:
             zb0 = zb1 = 4.0
         rows = [(zb0 + (zt0 - zb0) * j / steps, zb1 + (zt1 - zb1) * j / steps) for j in range(steps + 1)]
-        split = 3 if not c.lod1 else 2
+        split = 6 if not c.lod1 else 2
         lo_rows = rows[:split + 1] if i not in breach else []
         hi_rows = rows[split:] if i not in breach else rows
         pts = []
         if lo_rows:
             pts += cyl_uv_wall(rust, TR, 4.0, a0, a1, lo_rows, buckle, top=False,
                                caps=(i + 1) % n in breach or (i - 1) % n in breach)
-        pts += cyl_uv_wall(burnt, TR, 4.0, a0, a1, hi_rows, buckle, bottom=i in breach,
+        # scorched upper courses are lapped 4 u proud of the rusty lower courses on both faces
+        # (riveted lap joint) so the two materials never share a plane at the transition
+        pts += cyl_uv_wall(burnt, TR + 4.0, 12.0, a0, a1, hi_rows, buckle, bottom=True,
                            caps=(i + 1) % n in breach or (i - 1) % n in breach or i in breach)
         if collide:
             prop_lib.add_col_hull(f"wall_{i}", pts, surface="metal")
@@ -444,7 +450,7 @@ def pump_details(c, acc_pipe, acc_conc, acc_dark, broken=False):
             acc_pipe.cyl((x0, y, 18), (x1, y, 18), 7, seg=10 if not c.lod1 else 6)
             acc_pipe.cyl((x1, y, 18), (x1, y, -4), 7, seg=10 if not c.lod1 else 6)
             if not c.lod1:
-                for xf in range(int(abs(x0)) + 16, int(abs(x1)), 28):
+                for xf in range(int(abs(x0)) + 22, int(abs(x1)), 28):  # clear of plinth faces
                     acc_pipe.cyl((side * xf, y, 18), (side * (xf + 2), y, 18), 9.5, seg=10)
                 if not broken or yi != 0:
                     xv = side * 120
@@ -566,9 +572,11 @@ def build_pumps_destroyed(c: MM, collide):
 # =============================================================================================
 def span_parts(c, x0, x1, m: Matrix, accs, lod1, cols, tag):
     deck, para, dark = accs
+    # parapet face 1.5 u proud of the deck edge, coping 2 u proud of the parapet, so no two
+    # materials share a side plane (even once the destroyed halves are tilted)
     parts = [("deck", deck, (x0, -112, -24), (x1, 112, 0)),
-             ("para_l", para, (x0, 96, 0), (x1, 112, 32)), ("para_r", para, (x0, -112, 0), (x1, -96, 32)),
-             ("cope_l", deck, (x0, 94, 32), (x1, 112, 36)), ("cope_r", deck, (x0, -112, 32), (x1, -94, 36)),
+             ("para_l", para, (x0, 96, 0), (x1, 113.5, 32)), ("para_r", para, (x0, -113.5, 0), (x1, -96, 32)),
+             ("cope_l", deck, (x0, 94, 32), (x1, 115.5, 36)), ("cope_r", deck, (x0, -115.5, 32), (x1, -94, 36)),
              ("curb_l", deck, (x0, 84, 0), (x1, 96, 6)), ("curb_r", deck, (x0, -96, 0), (x1, -84, 6))]
     for y in (-64.0, 0.0, 64.0):
         parts.append((f"girder_{int(y)}", deck, (x0, y - 10, -60), (x1, y + 10, -24)))
@@ -579,13 +587,14 @@ def span_parts(c, x0, x1, m: Matrix, accs, lod1, cols, tag):
     if not lod1:
         for x in range(int(x0) + 64, int(x1) - 16, 128):  # pilasters & diaphragms
             for s in (1, -1):
-                mbox(para, (x - 6, s * 92 - 2 if s > 0 else -112, 0), (x + 6, 112 if s > 0 else -92 + 2, 36), m)
+                # pilasters stand 2 u proud of the coping (sides & top), footing buried in the curb
+                mbox(para, (x - 6, 90 if s > 0 else -117.5, 2), (x + 6, 117.5 if s > 0 else -90, 38), m)
             mbox(deck, (x - 4, -74, -50), (x + 4, 74, -24), m)
         for x in range(int(x0) + 128, int(x1), 256):  # expansion joints
-            mbox(dark, (x - 2, -84, 0), (x + 2, 84, 0.4), m)
+            mbox(dark, (x - 2, -84, -2), (x + 2, 84, 1.5), m)
         for x in range(int(x0) + 32, int(x1), 64):  # scuppers
             for s in (1, -1):
-                mbox(dark, (x - 4, s * 112 - 0.6 if s > 0 else -112.6, 2), (x + 4, s * 112.6 if s > 0 else -112 + 0.6, 8), m)
+                mbox(dark, (x - 4, 111.0 if s > 0 else -115.0, 2), (x + 4, 115.0 if s > 0 else -111.0, 8), m)
 
 
 def build_bridge(c: MM, collide):
@@ -597,8 +606,8 @@ def build_bridge(c: MM, collide):
     link_all(deck, para, dark)
     if collide:
         col_box("deck", (-512, -112, -24), (512, 112, 0))
-        col_box("parapet_l", (-512, 96, 0), (512, 112, 36))
-        col_box("parapet_r", (-512, -112, 0), (512, -96, 36))
+        col_box("parapet_l", (-512, 96, 0), (512, 113.5, 36))
+        col_box("parapet_r", (-512, -113.5, 0), (512, -96, 36))
         col_box("curb_l", (-512, 84, 0), (512, 96, 6))
         col_box("curb_r", (-512, -96, 0), (512, -84, 6))
         for y in (-64.0, 0.0, 64.0):
@@ -715,8 +724,8 @@ def build_revetment(c: MM, collide):
             a = math.radians(n)
             for j in range(3):
                 off = (j - 1) * 7
-                p = Vector((math.cos(a) * (RV_IN + 8) - math.sin(a) * off, math.sin(a) * (RV_IN + 8) + math.cos(a) * off, -8))
-                sh.cyl(p, p + Vector((0, 0, 20)), 2.4, seg=8)
+                p = Vector((math.cos(a) * (RV_IN + 8) - math.sin(a) * off, math.sin(a) * (RV_IN + 8) + math.cos(a) * off, -9))
+                sh.cyl(p, p + Vector((0, 0, 21)), 2.4, seg=8)  # base sunk 1 u into the niche sill
         link_all(sh)
     link_all(wall, floor, ring)
     if collide:
@@ -867,26 +876,26 @@ def build_fire_control(c: MM, collide, destroyed=False):
     conc = Acc("pedestal", c.conc, units_per_tile=64.0)
     extra_cols = []
     if not destroyed:
-        conc.cyl((0, 0, 0), (0, 0, 40), 16, seg=12)
+        conc.cyl((0, 0, -2), (0, 0, 40), 16, seg=12)  # bases sunk 2 u into the floor slab
         st.cyl((0, 0, 40), (0, 0, 58), 6, seg=10)
         obox(st, (-8, -8, 56), (8, 8, 62))  # yoke
         st.cyl((0, -74, 68), (0, 74, 68), 5, seg=12)  # rangefinder tube
         for s in (1, -1):
             obox(st, (-7, s * 74 - 6, 60), (7, s * 74 + 6, 76))  # end prisms
-            dk.box((6, s * 74, 68), (2, 8, 8))  # objective windows
+            dk.box((7.5, s * 74, 68), (2, 8, 8))  # objective windows (1.5 u proud of the prisms)
         obox(st, (-13, -11, 60), (13, 11, 78))  # centre body
         for s in (1, -1):
             dk.cyl((-13, s * 5, 70), (-22, s * 5, 70), 2.0, seg=8)  # eyepieces
         dk.cyl((-6, 12, 62), (-6, 22, 62), 1.5, seg=6)
         dk.cyl((-6, 22, 58), (-6, 22, 66), 4, seg=10)  # hand crank
         mast_top = MAST + Vector((0, 0, 200))
-        dk.cyl(MAST, mast_top, 3.0, 2.2, seg=8)
+        dk.cyl(MAST - Vector((0, 0, 2)), mast_top, 3.0, 2.2, seg=8)
         dk.prism(MAST + Vector((0, -30, 184)), MAST + Vector((0, 30, 184)), 2.0)
         if not c.lod1:
             for p in (oct_pts(FC_R - 6, 2), oct_pts(FC_R - 6, 5), oct_pts(FC_R - 6, 7)):
                 dk.prism(MAST + Vector((0, 0, 194)), p + Vector((0, 0, FC_H)), 0.5)
             obox(dk, (-96, -20, 24), (-90, -4, 40))  # telephone box
-            obox(st, (40, -70, 0), (64, -40, 28))  # plotting table
+            obox(st, (40, -70, -2), (64, -40, 28))  # plotting table
         if collide:
             tube_pts = [(5 * math.cos(a), y, 68 + 5 * math.sin(a)) for y in (-80, 80) for a in (j * math.pi / 4 for j in range(8))]
             extra_cols += [("rangefinder_tube", tube_pts, "metal"),
@@ -908,7 +917,7 @@ def build_fire_control(c: MM, collide, destroyed=False):
         mbox(scorch, (-13, -11, -9), (13, 11, 9), m)
         extra_cols.append(("body", box_corners((-13, -11, -9), (13, 11, 9), m), "metal"))
         # snapped mast: stub + fallen upper section across the pit
-        dk.cyl(MAST, MAST + Vector((0, 0, 70)), 3.0, seg=8)
+        dk.cyl(MAST - Vector((0, 0, 2)), MAST + Vector((0, 0, 70)), 3.0, seg=8)
         top = MAST + Vector((0, 0, 70))
         far = Vector((52, -64, FC_H + 4))
         dk.cyl(top, far, 2.6, seg=8)
@@ -988,7 +997,7 @@ def build_pillbox(c: MM, collide):
         obox(det, (-73, -56, 62), (-71.5, -12, 66))
         for y in (-20.0, 20.0):  # MG pintle sockets on the shelf
             det.cyl((47, y, 46), (47, y, 50), 2.5, seg=8)
-        det.cyl((0, 0, 70), (0, 0, 72), 6, seg=10)  # vent hole collar
+        det.cyl((0, 0, 68), (0, 0, 71), 6, seg=10)  # vent collar, 2 u proud of the ceiling
         link_all(det)
     link_all(walls, inner)
     if collide:

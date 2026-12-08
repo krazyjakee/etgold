@@ -263,7 +263,8 @@ def build_gate_pillars(b: BB, lod1=False):
     plaque = b.m.original("dublon_plaque_kanji", TEX / "plaque_kanji.jpg", rough=0.8)
     for side in (-1, 1):
         cx = side * 128.0
-        b.box(T_CONC, (cx - 20, -24, 0), (cx + 20, 24, 12), col="")
+        # plinth carries a solid foundation skirt to z = -16 so the posts never float on slopes
+        b.box(T_CONC, (cx - 20, -24, -16), (cx + 20, 24, 12), col="")
         b.box(T_CONC, (cx - 16, -20, 12), (cx + 16, 20, 84), col="")
         b.box(T_CONC, (cx - 20, -24, 84), (cx + 20, 24, 92), col="")
         b.hull(T_CONC, [(cx + x, y, 92) for x in (-16, 16) for y in (-20, 20)] + [(cx + x, y, 96) for x in (-10, 10) for y in (-14, 14)], col="")
@@ -272,11 +273,19 @@ def build_gate_pillars(b: BB, lod1=False):
             b.box(T_CONC, (cx + k - 1.5, 20, 16), (cx + k + 1.5, 21.5, 80), col=None, lod="lod0")
             b.box(T_CONC, (cx - 17.5 if side < 0 else cx + 16, k - 1.5, 16), (cx - 16 if side < 0 else cx + 17.5, k + 1.5, 80),
                   col=None, lod="lod0")
+    # plaque sits 2 u proud of the fluting ribs inside a raised concrete border that overlaps its
+    # edges (no coplanar faces, no visible gap behind the plaque)
+    x0, x1, z0, z1, y = -128 - 11, -128 + 11, 22, 78, -23.5
+    for lo, hi in (((x0 - 2, -25, z0 - 2), (x0 + 1, -20, z1 + 3)), ((x1 - 1, -25, z0 - 2), (x1 + 2, -20, z1 + 3)),
+                   ((x0 - 2, -25, z0 - 2), (x1 + 2, -20, z0 + 1)), ((x0 - 2, -25, z1 - 1), (x1 + 2, -20, z1 + 3))):
+        b.box(T_CONC, lo, hi, col=None, lod="lod0")
     b.emit(collide=not lod1)
     pl = Acc("plaque", plaque, box_uv=False)
-    x0, x1, z0, z1, y = -128 - 11, -128 + 11, 22, 78, -21.6
     pl.poly([Vector((x0, y, z0)), Vector((x1, y, z0)), Vector((x1, y, z1)), Vector((x0, y, z1))], [(0, 0), (1, 0), (1, 1), (0, 1)])
-    K.link_acc(pl, recalc=True)
+    obj = K.link_acc(pl, recalc=False)
+    if obj is not None and obj.data.polygons[0].normal.y > 0:  # face the -Y front explicitly
+        obj.data.flip_normals()
+        obj.data.update()
 
 
 # =============================================================================================

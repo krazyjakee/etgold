@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import bkit as B  # noqa: E402
 import dublon_kit as K  # noqa: E402
-from bkit import (BB, T_BOARD, T_CONC, T_CORRUGATED, T_DARK, T_FLOOR, T_LOUVER, T_RUST,  # noqa: E402
+from bkit import (BB, SKIRT_Z, T_BOARD, T_CONC, T_CORRUGATED, T_DARK, T_FLOOR, T_LOUVER, T_RUST,  # noqa: E402
                   T_SHINGLE, T_SIDING, T_STEEL, T_STEEL_DOOR, T_STONE, T_STUCCO, T_STUCCO_CREAM,
                   T_TILE, T_TIMBER, T_WOOD_DOOR)
 from dublon_kit import Vector, prop_lib  # noqa: E402
@@ -74,18 +74,20 @@ def cot(b, x, y, z, along="y"):
 # 1. Naval hospital ward pavilion (NIDS blueprint, 32.4 x 12.6 m)
 # =============================================================================================
 def build_hospital_ward(b: BB):
-    FL, CE = 29.0, 149.0
+    FL, CE = 24.0, 149.0
     OX, OY = 518.5, 201.5          # outer footprint (veranda edge)
     BX, BY = 460.5, 143.5          # enclosed block (58 u veranda all round)
     t = 6.0
-    # raised floor on concrete piers behind a timber skirt
-    b.box(T_FLOOR, (-OX, -OY, 21), (OX, OY, FL), col="wood")
-    for (lo, hi) in (((-OX, -OY, 0), (OX, -OY + 4, 21)), ((-OX, OY - 4, 0), (OX, OY, 21)),
-                     ((-OX, -OY, 0), (-OX + 4, OY, 21)), ((OX - 4, -OY, 0), (OX, OY, 21))):
+    # raised floor on concrete piers behind a timber skirt, on a solid concrete foundation
+    FB = FL - 8.0  # floor slab underside
+    b.foundation(T_CONC, -OX, OX, -OY, OY, 0.0)
+    b.box(T_FLOOR, (-OX, -OY, FB), (OX, OY, FL), col="wood")
+    for (lo, hi) in (((-OX, -OY, 0), (OX, -OY + 4, FB)), ((-OX, OY - 4, 0), (OX, OY, FB)),
+                     ((-OX, -OY, 0), (-OX + 4, OY, FB)), ((OX - 4, -OY, 0), (OX, OY, FB))):
         b.box(T_SIDING, lo, hi, col="wood")
     for x in range(-480, 481, 96):
         for y in (-OY + 12, OY - 12):
-            b.box(T_CONC, (x - 8, y - 8, 0), (x + 8, y + 8, 21), col=None, lod="lod0")
+            b.box(T_CONC, (x - 8, y - 8, 0), (x + 8, y + 8, FB), col=None, lod="lod0")
     # exterior walls: wainscot + continuous window strip + transom band
     WZ0, WZ1 = 56.0, 112.0
     d_s = door(100, 96, FL, 116)   # -Y wall into the sick bay
@@ -97,7 +99,7 @@ def build_hospital_ward(b: BB):
         for (w0, w1, z0, _z1) in wins:  # top-hung louvered awnings propped open
             s = -1 if yc < 0 else 1
             m = Matrix.Translation(((w0 + w1) / 2, yc + s * 4, WZ1 + 4)) @ Matrix.Rotation(math.radians(-s * 55), 4, "X")
-            b.mbox(T_LOUVER, (-28, -1, -26), (28, 1, 0), m, col=None, lod="lod0")
+            b.mbox(T_LOUVER, (-26, -1, -26), (26, 1, 0), m, col=None, lod="lod0")  # inset 2 u from the jambs
     b.wall(T_STUCCO_CREAM, "y", -BY, BY, -BX, t, FL, CE, [d_w] + windows_along(-BY, BY, WZ0, WZ1, 56, 96, doors=[d_w]),
            frame=T_TIMBER)
     b.wall(T_STUCCO_CREAM, "y", -BY, BY, BX, t, FL, CE, windows_along(-BY, BY, WZ0, WZ1, 56, 72), frame=T_TIMBER)
@@ -142,7 +144,7 @@ def build_hospital_ward(b: BB):
 # =============================================================================================
 def build_seaplane_hq(b: BB):
     FL, WT = 24.0, 152.0
-    b.box(T_CONC, (-288, -192, 0), (288, 192, FL), col="")  # raised plinth incl. verandas
+    b.foundation(T_CONC, -288, 288, -192, 192, FL)  # raised plinth incl. verandas, skirt to -32
     x0, x1, y0, y1, t = -288.0, 192.0, -96.0, 192.0, 16.0
     dfront = door(-40, 88, FL, 112)
     drear = door(-40, 88, FL, 112)
@@ -184,13 +186,16 @@ def build_seaplane_hq(b: BB):
 # 3. 4th Fleet Naval HQ (2 stories, wrap-around balcony at z = 144)
 # =============================================================================================
 def build_4th_fleet_hq(b: BB):
-    G0, F2, CE2 = 8.0, 144.0, 264.0
+    # G0 = raised ground-floor slab; F2 = 144 operations floor / balcony and the chart table
+    # top at F2 + 30 = 174 are fixed (map places the balcony MG42s at z + 144, cipher books
+    # at z + 176).
+    G0, F2, CE2 = 16.0, 144.0, 264.0
     OX, OY, BX, BY = 416.0, 224.0, 352.0, 128.0
-    b.box(T_CONC, (-OX, -OY, 0), (OX, OY, G0), col="")
+    b.foundation(T_CONC, -OX, OX, -OY, OY, G0)
     t1, t2 = 16.0, 8.0
     # ground floor (board-formed concrete)
     win1 = lambda cs: [(c - 32, c + 32, 48, 112) for c in cs]  # noqa: E731
-    d1f, d1r = door(0, 112, G0, 120), door(0, 96, G0, 116)
+    d1f, d1r = door(0, 112, G0, 112), door(0, 96, G0, 112)
     b.wall(T_BOARD, "x", -BX, BX, -BY + t1 / 2, t1, G0, F2 - 8, [d1f] + win1((-296, -200, -104, 104, 200, 296)), frame=T_DARK)
     b.wall(T_BOARD, "x", -BX, BX, BY - t1 / 2, t1, G0, F2 - 8, [d1r] + win1((-296, -200, 200, 296)), frame=T_DARK)
     for xc in (-BX + t1 / 2, BX - t1 / 2):
@@ -244,8 +249,8 @@ def build_4th_fleet_hq(b: BB):
 def build_civil_hospital(b: BB):
     FL, WT = 16.0, 144.0
     X0, X1, Y0, Y1, t = -368.0, 368.0, -40.0, 160.0, 8.0
-    b.box(T_CONC, (X0 - 8, Y0 - 8, 0), (X1 + 8, Y1 + 8, FL), col="")
-    b.box(T_CONC, (-96, -176, 0), (96, Y0 - 8, FL), col="")
+    b.foundation(T_CONC, X0 - 8, X1 + 8, Y0 - 8, Y1 + 8, FL)
+    b.foundation(T_CONC, -96, 96, -176, Y0 - 8, FL)  # portico platform
     win = lambda cs: [(c - 24, c + 24, 40, 120) for c in cs]  # noqa: E731
     dmain = door(0, 96, FL, 120)
     b.wall(T_STUCCO, "x", X0, X1, Y0 + t / 2, t, FL, WT, [dmain] + win((-320, -256, -192, 192, 256, 320)), frame=T_TIMBER)
@@ -288,21 +293,27 @@ def build_civil_hospital(b: BB):
 # =============================================================================================
 def build_warehouse(b: BB):
     X, Y, WT, t = 384.0, 160.0, 144.0, 6.0
-    b.box(T_CONC, (-X, -Y, -8), (X, Y, 0), col="")
+    FL = 16.0  # raised concrete floor slab on a solid foundation (skirt to -32)
+    b.foundation(T_CONC, -X, X, -Y, Y, FL)
     hi_win = lambda: windows_along(-X + 40, X - 40, 100, 128, 64, 128)  # noqa: E731
-    pdoor = door(-200, 88, 0, 116)
-    b.wall(T_CORRUGATED, "x", -X, X, -Y + t / 2, t, 0, WT, hi_win(), frame=T_TIMBER)
-    b.wall(T_CORRUGATED, "x", -X, X, Y - t / 2, t, 0, WT, [pdoor] + [w for w in hi_win() if not (w[1] > -260 and w[0] < -140)],
+    pdoor = door(-200, 88, FL, 112)
+    b.wall(T_CORRUGATED, "x", -X, X, -Y + t / 2, t, FL, WT, hi_win(), frame=T_TIMBER)
+    b.wall(T_CORRUGATED, "x", -X, X, Y - t / 2, t, FL, WT, [pdoor] + [w for w in hi_win() if not (w[1] > -260 and w[0] < -140)],
            frame=T_TIMBER)
-    for xc in (-X + t / 2, X - t / 2):  # drive-through 160 x 144 openings on both ends
-        b.wall(T_CORRUGATED, "y", -Y + t, Y - t, xc, t, 0, WT, [(-80, 80, 0, WT)])
+    for xc in (-X + t / 2, X - t / 2):  # drive-through 160 x 128 openings on both ends
+        b.wall(T_CORRUGATED, "y", -Y + t, Y - t, xc, t, FL, WT, [(-80, 80, FL, WT)])
         s = 1 if xc > 0 else -1
         for side in (-1, 1):  # sliding doors parked open beside the openings
-            b.box(T_SIDING, (xc + s * 4 - 2, side * 84, 0), (xc + s * 4 + 2, side * 156, 140), col="wood")
+            b.box(T_SIDING, (xc + s * 4 - 2, side * 84, FL), (xc + s * 4 + 2, side * 156, 140), col="wood")
         b.box(T_DARK, (xc + s * 4 - 2, -156, 140), (xc + s * 4 + 2, 156, 146), col=None, lod="lod0")  # door rail
+        # solid concrete vehicle ramp (1:4) from the slab edge down to grade, skirted to -32
+        xe, xr = s * X, s * (X + 64)
+        b.hull(T_CONC, [(xx, yy, zz) for yy in (-88, 88) for (xx, zz) in
+                        ((xe, FL), (xe, SKIRT_Z), (xr, 0.0), (xr, SKIRT_Z))], col="")
+    b.entry_steps(T_CONC, -200, Y, FL, "+y", 96)  # rear personnel door
     for x in (-192.0, 0.0, 192.0):  # timber posts clear of the centre drive lane
         for y in (-100.0, 100.0):
-            b.post(T_TIMBER, x, y, 0, WT, w=12)
+            b.post(T_TIMBER, x, y, FL, WT, w=12)
         b.box(T_TIMBER, (x - 6, -Y, WT - 12), (x + 6, Y, WT - 2), col=None, lod="lod0")  # tie beams
     b.gable_roof(T_CORRUGATED, -X - 8, X + 8, -Y - 8, Y + 8, WT, 184.0, axis="x", end_mat=T_SIDING)
     # clerestory ridge monitor with louvers
@@ -313,7 +324,7 @@ def build_warehouse(b: BB):
     b.gable_roof(T_CORRUGATED, -308, 308, -36, 36, 200, 208.0, axis="x")
     for (x, y, n) in ((-300, -110, 3), (-260, -120, 2), (280, 110, 3), (240, 120, 2), (100, -120, 2)):  # crates
         for k in range(n):
-            b.box(T_TIMBER, (x - 20, y - 20, k * 40), (x + 20, y + 20, k * 40 + 40), col="wood", lod="lod0")
+            b.box(T_TIMBER, (x - 20, y - 20, FL + k * 40), (x + 20, y + 20, FL + k * 40 + 40), col="wood", lod="lod0")
 
 
 # =============================================================================================
@@ -321,41 +332,45 @@ def build_warehouse(b: BB):
 # =============================================================================================
 def build_shop_house(b: BB):
     X, Y0, Y1, t = 160.0, -80.0, 128.0, 8.0
-    F2, CE2 = 116.0, 228.0
-    b.box(T_CONC, (-X, -128, -8), (X, Y1, 0), col="")
+    G = 16.0                         # raised ground-floor slab (walking surface)
+    F2, CE2 = G + 116.0, G + 228.0   # 2nd-floor walking surface z 132, ceiling 244
+    b.foundation(T_CONC, -X, X, Y0, Y1, G)
+    b.box(T_CONC, (-X, -128, SKIRT_Z), (X, Y0, 0), col="")  # street-side pavement under the balcony
+    b.entry_steps(T_CONC, -16, Y0, G, "-y", 192)            # storefront step
+    b.entry_steps(T_CONC, -80, Y1, G, "+y", 80)             # rear door step
     # ground floor: open storefront + rear door
-    b.wall(T_SIDING, "x", -X, X, Y0 + t / 2, t, 0, 112, [(-112, 80, 0, 112)], frame=T_TIMBER)
-    b.wall(T_SIDING, "x", -X, X, Y1 - t / 2, t, 0, 112, [door(-80, 80, 0, 112), (40, 96, 48, 92)], frame=T_TIMBER)
+    b.wall(T_SIDING, "x", -X, X, Y0 + t / 2, t, G, G + 112, [(-112, 80, G, G + 112)], frame=T_TIMBER)
+    b.wall(T_SIDING, "x", -X, X, Y1 - t / 2, t, G, G + 112, [door(-80, 80, G, 112), (40, 96, G + 48, G + 92)], frame=T_TIMBER)
     for xc in (-X + t / 2, X - t / 2):
-        b.wall(T_SIDING, "y", Y0 + t, Y1 - t, xc, t, 0, 112, [(0, 56, 48, 92)] if xc < 0 else [], frame=T_TIMBER)
+        b.wall(T_SIDING, "y", Y0 + t, Y1 - t, xc, t, G, G + 112, [(0, 56, G + 48, G + 92)] if xc < 0 else [], frame=T_TIMBER)
     for k in range(3):  # sliding lattice shop doors parked to the side
-        b.box(T_TIMBER, (84 + k * 2, Y0 - 6 - k * 3, 0), (156, Y0 - 4 - k * 3, 108), col=None, lod="lod0")
+        b.box(T_TIMBER, (84 + k * 2, Y0 - 6 - k * 3, G), (156, Y0 - 4 - k * 3, G + 108), col=None, lod="lod0")
     # stair to the 2nd floor along the +X wall
     sx = 128.0
-    _, y_end = b.stairs(T_FLOOR, sx, -40, 0, F2, "+y", 48, tread=18.0)
+    _, y_end = b.stairs(T_FLOOR, sx, -40, G, F2, "+y", 48, tread=18.0)
     hole = (104, 152, -40, y_end - 18)
-    b.slab(T_FLOOR, -X, X, Y0, Y1, 112, F2, holes=[hole])
+    b.slab(T_FLOOR, -X, X, Y0, Y1, F2 - 4, F2, holes=[hole])
     b.rail(T_TIMBER, (hole[0], hole[2]), (hole[0], hole[3]), F2, 34, post_every=32)
     b.rail(T_TIMBER, (hole[0], hole[2]), (hole[1], hole[2]), F2, 34, post_every=32)
     # 2nd floor: plaster walls, balcony door, windows
-    b.wall(T_STUCCO_CREAM, "x", -X, X, Y0 + t / 2, t, F2, CE2, [door(-8, 96, F2, 112), (-136, -64, 140, 196), (64, 136, 140, 196)],
-           frame=T_TIMBER)
-    b.wall(T_STUCCO_CREAM, "x", -X, X, Y1 - t / 2, t, F2, CE2, [(-60, 20, 140, 196)], frame=T_TIMBER)
+    b.wall(T_STUCCO_CREAM, "x", -X, X, Y0 + t / 2, t, F2, CE2,
+           [door(-8, 96, F2, 112), (-136, -64, F2 + 24, F2 + 80), (64, 136, F2 + 24, F2 + 80)], frame=T_TIMBER)
+    b.wall(T_STUCCO_CREAM, "x", -X, X, Y1 - t / 2, t, F2, CE2, [(-60, 20, F2 + 24, F2 + 80)], frame=T_TIMBER)
     for xc in (-X + t / 2, X - t / 2):
-        b.wall(T_STUCCO_CREAM, "y", Y0 + t, Y1 - t, xc, t, F2, CE2, [(-20, 60, 140, 196)], frame=T_TIMBER)
+        b.wall(T_STUCCO_CREAM, "y", Y0 + t, Y1 - t, xc, t, F2, CE2, [(-20, 60, F2 + 24, F2 + 80)], frame=T_TIMBER)
     # balcony over the street (doubles as the shop awning) on corner posts
-    b.box(T_FLOOR, (-X, -128, 108), (X, Y0, F2), col="wood")
+    b.box(T_FLOOR, (-X, -128, F2 - 8), (X, Y0, F2), col="wood")
     for x in (-X + 6, X - 6):
-        b.post(T_TIMBER, x, -122, 0, 108, w=10)
+        b.post(T_TIMBER, x, -122, 0, F2 - 8, w=10)
     b.rail(T_TIMBER, (-X + 4, -124), (X - 4, -124), F2, 34, post_every=24)
     b.rail(T_TIMBER, (-X + 4, -124), (-X + 4, Y0), F2, 34, post_every=24)
     b.rail(T_TIMBER, (X - 4, -124), (X - 4, Y0), F2, 34, post_every=24)
-    b.box(T_CORRUGATED, (-X - 4, -132, 96), (X + 4, -126, 112), col=None, lod="lod0")  # awning fascia
+    b.box(T_CORRUGATED, (-X - 4, -132, F2 - 20), (X + 4, -126, F2 - 4), col=None, lod="lod0")  # awning fascia
     # shop counter and shelves
-    b.box(T_TIMBER, (-130, 10, 0), (40, 34, 36), col="wood", lod="lod0")
-    b.box(T_TIMBER, (-150, 96, 0), (60, 112, 84), col="wood", lod="lod0")
+    b.box(T_TIMBER, (-130, 10, G), (40, 34, G + 36), col="wood", lod="lod0")
+    b.box(T_TIMBER, (-150, 96, G), (60, 112, G + 84), col="wood", lod="lod0")
     b.box(T_FLOOR, (-X, Y0, CE2 - 2), (X, Y1, CE2 - 1), col=None, lod="lod0")
-    b.gable_roof(T_CORRUGATED, -X - 8, X + 8, -136, Y1 + 8, CE2, 248.0, axis="x", end_mat=T_STUCCO_CREAM)
+    b.gable_roof(T_CORRUGATED, -X - 8, X + 8, -136, Y1 + 8, CE2, CE2 + 20.0, axis="x", end_mat=T_STUCCO_CREAM)
 
 
 # =============================================================================================
@@ -364,7 +379,7 @@ def build_shop_house(b: BB):
 def build_school(b: BB):
     FL, WT = 24.0, 152.0
     X, Y0, Y1, t = 304.0, -80.0, 128.0, 8.0
-    b.box(T_CONC, (-X, -144, 0), (X, Y1, FL), col="")
+    b.foundation(T_CONC, -X, X, -144, Y1, FL)
     doors = [door(c, 80, FL, 116) for c in (-200, 0, 200)]
     fw = [(c - 48, c + 48, 64, 128) for c in (-264, -100, 100, 264)]
     b.wall(T_SIDING, "x", -X, X, Y0 + t / 2, t, FL, WT, doors + fw, frame=T_TIMBER)
@@ -391,9 +406,9 @@ def build_school(b: BB):
 # 8. Dublon Catholic church
 # =============================================================================================
 def build_church(b: BB):
-    FL, WT = 8.0, 176.0
+    FL, WT = 16.0, 176.0
     NX0, NX1, Y, t = -144.0, 256.0, 128.0, 12.0
-    b.box(T_CONC, (-256, -Y, 0), (NX1, Y, FL), col="")
+    b.foundation(T_CONC, -256, NX1, -Y, Y, FL)
     win = [(c - 20, c + 20, 48, 152) for c in (-80, 0, 80, 160)]
     b.wall(T_STUCCO, "x", NX0, NX1, -Y + t / 2, t, FL, WT, win, frame=T_TIMBER)
     b.wall(T_STUCCO, "x", NX0, NX1, Y - t / 2, t, FL, WT, win[:-1] + [door(200, 80, FL, 116)], frame=T_TIMBER)
@@ -401,8 +416,9 @@ def build_church(b: BB):
     b.wall(T_STUCCO, "y", -Y + t, Y - t, NX0 + t / 2, t, FL, WT, [door(0, 88, FL, 128)])
     for c in (-80, 0, 80, 160):  # pointed window heads (visual)
         for s in (-1, 1):
-            p = [(c + dx, s * (Y + 1), 152 + h) for dx, h in ((-22, 0), (22, 0), (0, 18))] + \
-                [(c + dx, s * (Y - 3), 152 + h) for dx, h in ((-22, 0), (22, 0), (0, 18))]
+            # base 2 u below the opening head (flush with the resolved timber header, not the wall)
+            p = [(c + dx, s * (Y + 1), 150 + h) for dx, h in ((-22, 0), (22, 0), (0, 20))] + \
+                [(c + dx, s * (Y - 3), 150 + h) for dx, h in ((-22, 0), (22, 0), (0, 20))]
             b.hull(T_TIMBER, p, col=None, lod="lod0")
     # bell tower with the main entrance, belfry and spire
     TX0, TX1, TY, tt = -256.0, -144.0, 56.0, 12.0
@@ -410,7 +426,8 @@ def build_church(b: BB):
     b.wall(T_STUCCO, "y", -TY, TY, TX0 + tt / 2, tt, FL, 240, [door(0, 80, FL, 128)] + belfry, frame=T_TIMBER)
     for yc in (-TY + tt / 2, TY - tt / 2):
         b.wall(T_STUCCO, "x", TX0 + tt, TX1, yc, tt, FL, 240, [(-224, -176, 200, 236)])
-    b.wall(T_STUCCO, "y", -TY + tt, TY - tt, TX1 - tt / 2, tt, WT, 240, [(-24, 24, 200, 236)])
+    # tower east wall above the nave roof (starts 4 u below the roof underside: no shared plane)
+    b.wall(T_STUCCO, "y", -TY + tt, TY - tt, TX1 - tt / 2, tt, WT - 4, 240, [(-24, 24, 200, 236)])
     b.box(T_FLOOR, (TX0 + tt, -TY + tt, 188), (TX1 - tt, TY - tt, 196), col="wood")
     b.cyl(T_RUST, (-200, 0, 232), (-200, 0, 206), 4, 14, seg=12, col=None)
     b.hull(T_CORRUGATED, [(x, y, 240) for x in (TX0 - 4, TX1 + 4) for y in (-TY - 4, TY + 4)] + [(-200, 0, 306)], col="")
@@ -425,7 +442,7 @@ def build_church(b: BB):
     b.box(T_STUCCO, (226, -40, FL + 12), (244, 40, FL + 52), col="", lod="lod0")
     b.box(T_TIMBER, (190, -96, FL), (194, 96, FL + 32), col=None, lod="lod0")
     b.box(T_STUCCO, (NX0, -Y, WT - 2), (NX1, Y, WT - 1), col=None, lod="lod0")
-    b.entry_steps(T_CONC, -256, 0, FL + 8, "-x", 112)
+    b.entry_steps(T_CONC, -256, 0, FL, "-x", 112)
     b.gable_roof(T_CORRUGATED, NX0 - 8, NX1 + 8, -Y - 16, Y + 16, WT, 272.0, axis="x", end_mat=T_STUCCO)
 
 
@@ -434,8 +451,8 @@ def build_church(b: BB):
 # =============================================================================================
 def build_shrine(b: BB):
     X, Y = 144.0, 118.5
-    PL = 24.0
-    b.box(T_STONE, (-X, -Y, 0), (X, Y, PL), col="")
+    PL = 20.0  # stone plinth; timber floor walking surface at PL + 4 = 24
+    b.foundation(T_STONE, -X, X, -Y, Y, PL)
     b.entry_steps(T_STONE, 0, -Y, PL, "-y", 96)
     b.box(T_FLOOR, (-104, -100, PL), (104, 104, PL + 4), col="wood")
     F = PL + 4
@@ -463,7 +480,7 @@ def build_shrine(b: BB):
 def build_torii(b: BB):
     for x in (-56.0, 56.0):
         b.cyl(T_CONC, (x, 0, 0), (x, 0, 172), 11, 9.5, seg=16, col="")
-        b.box(T_CONC, (x - 14, -14, 0), (x + 14, 14, 8), col="", lod="lod0")
+        b.box(T_CONC, (x - 14, -14, -16), (x + 14, 14, 8), col="")  # base + -16 u skirt
     b.box(T_CONC, (-74, -6, 138), (74, 6, 150), col="")  # nuki
     b.box(T_CONC, (-6, -5, 150), (6, 5, 172), col=None)  # gakuzuka strut
     b.box(T_CONC, (-74, -8, 172), (74, 8, 178), col="")  # shimaki
@@ -475,26 +492,30 @@ def build_torii(b: BB):
 # =============================================================================================
 PROPS = {
     "ijn_hospital_ward": (build_hospital_ward, (1037, 403, 208),
-        "4th Fleet Naval Hospital ward pavilion (NIDS blueprint 32.4 x 12.6 m): 29 u raised floor on piers behind a skirt, 58 u wrap-around veranda on timber posts, continuous window strip with propped louvered awnings, open sick bay (518 x 230) with cots and screens, west corridor with 6 rooms, 3 entrance stairs, tiled hip roof."),
+        "4th Fleet Naval Hospital ward pavilion (NIDS blueprint 32.4 x 12.6 m): 24 u raised floor slab on piers behind a timber skirt over a solid concrete foundation (skirt to -32 u), 58 u wrap-around veranda on timber posts, continuous window strip with propped louvered awnings, open sick bay (518 x 230) with cots and screens, west corridor with 6 rooms, 3 entrance stairs, tiled hip roof."),
     "ijn_seaplane_hq": (build_seaplane_hq, (576, 384, 176),
         "Nukan seaplane base HQ: board-formed concrete block on a raised plinth, cantilevered colonnade veranda on square piers (front and +X), low concrete gable roof, recessed riveted blast doors swung open (88 x 112 doorways front and rear), storm shutters, radio room."),
     "ijn_4th_fleet_hq": (build_4th_fleet_hq, (832, 448, 288),
-        "Two-story 4th Fleet command HQ: concrete colonnade ground floor (z 0..144), central staircase (9 x 15.1 u risers), timber/stucco operations floor at z 144 with chart table, wrap-around balcony at z 144 on all sides (incl. +Y), tiled hip roof."),
+        "Two-story 4th Fleet command HQ: concrete colonnade ground floor (raised slab z 16, solid foundation to -32 u), central staircase (9 x 15.1 u risers), timber/stucco operations floor at z 144 with chart table, wrap-around balcony at z 144 on all sides (incl. +Y), tiled hip roof."),
     "chuuk_civil_hospital": (build_civil_hospital, (768, 352, 192),
         "1928 Nanyo-cho Truk Hospital: whitewashed stucco wing with tall casement windows and rain hoods, projecting gabled portico on twin tapered columns with an arched entry, reception hall and two ward wings, corrugated hip + gable roof with attic louver."),
     "jp_navy_warehouse": (build_warehouse, (768, 320, 208),
-        "Kinchubu naval supply warehouse / seaplane hangar: corrugated walls and gable roof with clerestory ridge monitor, 160 x 144 drive-through openings at both ends with sliding doors parked open, timber posts clear of the drive lane, crate stacks."),
-    "jp_shop_house": (build_shop_house, (320, 256, 248),
-        "Two-story Dublon Town machiya shop house: open timber storefront, counter and shelves, interior stair to the 2nd floor (walking surface z 116), plaster upper floor with street balcony doubling as the awning, corrugated gable roof."),
+        "Kinchubu naval supply warehouse / seaplane hangar: raised concrete floor (z 16) on a solid foundation, corrugated walls and gable roof with clerestory ridge monitor, 160 x 128 drive-through openings with 1:4 vehicle ramps at both ends, sliding doors parked open, timber posts clear of the drive lane, crate stacks."),
+    "jp_shop_house": (build_shop_house, (320, 256, 264),
+        "Two-story Dublon Town machiya shop house: open timber storefront, counter and shelves, raised ground floor (z 16) on a solid foundation, interior stair to the 2nd floor (walking surface z 132), plaster upper floor with street balcony doubling as the awning, corrugated gable roof."),
     "jp_school_municipal": (build_school, (640, 288, 192),
         "Natsushima school / municipal office: raised concrete verandah with posts, three classrooms with desks and wide window banks, end door, corrugated hipped roof."),
     "dublon_catholic_church": (build_church, (512, 288, 320),
         "Whitewashed gable church: front bell tower with entrance, belfry and spire with cross, enterable nave with pews, altar platform and communion rail, pointed window heads."),
     "truk_shinto_shrine": (build_shrine, (288, 237, 196),
-        "Truk Shrine honden (9.0 x 7.4 m) on a stone plinth: timber sanctuary with open front veranda, sliding lattice doors parked aside, altar and mirror, swept shingle gable roof with katsuogi and chigi."),
+        "Truk Shrine honden (9.0 x 7.4 m) on a stone plinth (floor z 24, foundation to -32 u): timber sanctuary with open front veranda, sliding lattice doors parked aside, altar and mirror, swept shingle gable roof with katsuogi and chigi."),
     "truk_torii_gate": (build_torii, (160, 48, 192),
-        "Concrete torii gate: two columns on bases, nuki tie beam, gakuzuka strut with name tablet, shimaki and upswept kasagi; 92 u clear walk-through."),
+        "Concrete torii gate: two columns on bases with -16 u foundation skirts, nuki tie beam, gakuzuka strut with name tablet, shimaki and upswept kasagi; 92 u clear walk-through."),
 }
+
+# Every other building is enterable: raised +12..+24 u ground-floor slab with entry steps and a
+# solid foundation skirt to -32 u (validate_prop.py checks `enterable = true` props).
+NOT_ENTERABLE = {"truk_torii_gate"}
 
 PROP_TOML = """# Dublon Island enterable building. Built by ../build_buildings.py (Blender, bkit.py) into
 # src/models/dublon/buildings/{name}.glb (+ _lod1.glb). Front faces -Y unless noted.
@@ -506,6 +527,7 @@ category = "building"
 solid = true
 has_lod1 = true
 wind_sway = false
+enterable = {enterable}
 dimensions_et = [{dx:.1f}, {dy:.1f}, {dz:.1f}]
 forward_axis = "+X"
 description = "{desc}"
@@ -538,8 +560,9 @@ def main() -> None:
                 K.render_preview(pdir / "preview.png", samples=10)
             out = OUT_DIR / (f"{name}_lod1.glb" if lod1 else f"{name}.glb")
             K.export_prop_glb(out, include_collision=not lod1)
-        (pdir / "prop.toml").write_text(PROP_TOML.format(name=name, dx=dims[0], dy=dims[1], dz=dims[2], desc=desc,
-                                                        mats=mats_toml(used)))
+        (pdir / "prop.toml").write_text(PROP_TOML.format(
+            name=name, dx=dims[0], dy=dims[1], dz=dims[2], desc=desc, mats=mats_toml(used),
+            enterable="false" if name in NOT_ENTERABLE else "true"))
 
 
 if __name__ == "__main__":

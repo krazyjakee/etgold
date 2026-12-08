@@ -1,5 +1,5 @@
 # Dublon Island foliage kit piece. Built by ../build_foliage.py (Blender) into
-# src/models/dublon/foliage/palm_coconut_tall_a.glb (+ _lod1.glb).
+# src/models/dublon/foliage/palm_coconut_tall_a.glb (+ _lod1.glb). Reference: reference.png.
 
 [prop]
 map = "dublon_island"
@@ -8,9 +8,9 @@ category = "tree"
 solid = true
 has_lod1 = true
 wind_sway = true
-dimensions_et = [160.0, 160.0, 560.0]
+dimensions_et = [360.0, 360.0, 600.0]
 forward_axis = "+X"
-description = "Tall gently leaning coastal coconut palm: ringed grey trunk with root flare, crown shaft, 14 arching V-folded pinnate fronds, dead hanging fronds and a coconut cluster."
+description = "Tall coastal coconut palm: gently S-curved ringed grey trunk on a flared root bulb, crown shaft, 18 multi-tier arching V-folded pinnate fronds, dead hanging fronds and a coconut cluster."
 
 [[material]]
 slot = "coconut"

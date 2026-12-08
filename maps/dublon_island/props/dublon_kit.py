@@ -300,12 +300,120 @@ def finish_object(obj: bpy.types.Object, units_per_tile=128.0, sharp_deg=35.0) -
     return obj
 
 
-def link_acc(acc: Acc, *, recalc=True, sharp_deg=35.0) -> bpy.types.Object | None:
+def orient_outward(bm: bmesh.types.BMesh, *, weld_q: float = 32.0, closed_only: bool = False) -> int:
+    """Make every shell in `bm` face OUTWARD, even when its faces share no vertices.
+
+    `Acc.poly()` / `Acc._append()` create unwelded vertices, so `bmesh.ops.recalc_face_normals`
+    sees every face as its own region and leaves the authored winding (often inside-out swept
+    rings). This welds positions on a 1/`weld_q` u grid (the same weld `validate_prop.py`
+    uses), propagates a consistent winding across manifold edges, then flips each patch whose
+    signed volume about its own centroid is negative. Closed solids (vault rings, hulls, boxes)
+    end up with positive volume, so a tunnel ring's inner wall faces the tunnel axis and its
+    outer wall faces the rock. Flat single-face patches (zero volume) are never touched.
+    `closed_only=True` restricts flipping to watertight patches. Returns faces flipped."""
+    faces = list(bm.faces)
+    if not faces:
+        return 0
+
+    def q(v):
+        c = v.co
+        return (round(c.x * weld_q), round(c.y * weld_q), round(c.z * weld_q))
+
+    fverts = [[q(v) for v in f.verts] for f in faces]
+    edge_faces: dict = {}
+    for fi, vs in enumerate(fverts):
+        for a, b in zip(vs, vs[1:] + vs[:1]):
+            if a == b:
+                continue
+            edge_faces.setdefault((a, b) if a <= b else (b, a), []).append((fi, a, b))
+    flip = [False] * len(faces)
+    patch = [-1] * len(faces)
+    patches: list[list[int]] = []
+    for seed in range(len(faces)):
+        if patch[seed] >= 0:
+            continue
+        pid = len(patches)
+        members = [seed]
+        patch[seed] = pid
+        stack = [seed]
+        while stack:
+            cur = stack.pop()
+            vs = fverts[cur]
+            for a, b in zip(vs, vs[1:] + vs[:1]):
+                if a == b:
+                    continue
+                key = (a, b) if a <= b else (b, a)
+                users = edge_faces[key]
+                if len(users) != 2:
+                    continue  # boundary / non-manifold: no winding constraint
+                for (nf, na, nb) in users:
+                    if nf == cur or patch[nf] >= 0:
+                        continue
+                    # cur traverses a->b (after its own flip); a consistent neighbour runs b->a
+                    cur_dir = (a, b) if not flip[cur] else (b, a)
+                    same = (na, nb) == cur_dir
+                    flip[nf] = same
+                    patch[nf] = pid
+                    members.append(nf)
+                    stack.append(nf)
+        patches.append(members)
+
+    flipped = 0
+    for members in patches:
+        pts = [v.co for fi in members for v in faces[fi].verts]
+        cen = sum(pts, Vector()) / len(pts)
+        vol = 0.0
+        scale = 0.0
+        closed = True
+        for fi in members:
+            vs = [v.co - cen for v in faces[fi].verts]
+            if flip[fi]:
+                vs = vs[::-1]
+            for k in range(1, len(vs) - 1):
+                t = vs[0].dot(vs[k].cross(vs[k + 1]))
+                vol += t
+                scale += abs(t)
+        if closed_only:
+            for fi in members:
+                vs = fverts[fi]
+                for a, b in zip(vs, vs[1:] + vs[:1]):
+                    if a != b and len(edge_faces[(a, b) if a <= b else (b, a)]) < 2:
+                        closed = False
+                        break
+                if not closed:
+                    break
+        outward = vol >= -1e-3 * max(scale, 1e-9)
+        for fi in members:
+            want_flip = flip[fi] != (not outward and closed)
+            if want_flip:
+                faces[fi].normal_flip()
+                flipped += 1
+    bm.normal_update()
+    return flipped
+
+
+def orient_object_outward(obj: bpy.types.Object, **kw) -> int:
+    """`orient_outward` applied to a linked mesh object (e.g. boolean results, prism solids)."""
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    n = orient_outward(bm, **kw)
+    bm.to_mesh(obj.data)
+    bm.free()
+    obj.data.update()
+    return n
+
+
+def link_acc(acc: Acc, *, recalc=True, sharp_deg=35.0, outward=False) -> bpy.types.Object | None:
+    """Link an accumulator as a mesh object. `outward=True` runs `orient_outward` (robust on
+    unwelded `Acc.poly` geometry) AFTER linking, because `prop_lib._link_mesh_object` always
+    re-runs Blender's region-based `recalc_face_normals`, which scrambles unwelded faces."""
     if acc.is_empty():
         return None
-    if recalc:
+    if recalc and not outward:
         bmesh.ops.recalc_face_normals(acc.bm, faces=acc.bm.faces)
     obj = acc.link()
+    if obj is not None and outward:
+        orient_object_outward(obj)
     if obj is not None:
         me = obj.data
         if hasattr(me, "set_sharp_from_angle"):

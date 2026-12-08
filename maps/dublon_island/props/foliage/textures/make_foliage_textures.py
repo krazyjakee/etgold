@@ -1,18 +1,30 @@
 #!/usr/bin/env python3
 """Original (100% procedural) Micronesian foliage textures for the Dublon Island foliage kit.
 
-Alpha cards (RGBA PNG, clean alpha, colours bled under transparent texels; card base = bottom):
+Every colour comes from maps/dublon_island/PALETTE.md sec. 3 (one cohesive olive-emerald band
+for ALL species: #1F3316 deep shade -> #385723 / #496B2B mid leaf -> #5C7D34 / #6E8F3E sunlit
+tip; dead fronds #87774B - #9E8D5C; bark #5B4E3F - #756857; hibiscus blossoms #D93B3B /
+#E8A838 kept under 5% of the card).
+
+Alpha cards (RGBA PNG) are painted with maps/dublon_island/scripts/leaf_painter.py: every
+blade / lobe / leaflet is a closed polygon and every rib or vein is computed inside it (no
+stray strokes can stick out of a leaf), alpha is cleanly downsampled (exact premultiplied box
+filter), every non-root edge keeps a >= 3 px alpha = 0 margin, and the nearest leaf colour is
+bled under every transparent texel (no black / white mip fringe). The GLBs sample them with
+CLAMP_TO_EDGE (blender_prop_lib sets EXTEND on MASK textures).
+
   palm_frond.png (256x1024)       pinnate coconut frond, rachis on the centre line, base at v=0
-  palm_frond_dead.png (256x1024)  dried brown hanging frond
+  palm_frond_dead.png (256x1024)  dried brown hanging frond, collapsed leaflets
   broadleaf_cluster.png (512^2)   deeply lobed breadfruit leaves radiating from the bottom centre
-  jungle_cluster.png (512^2)      dense small-leaf banyan/fig foliage clump
-  mangrove_cluster.png (512^2)    leathery oval mangrove leaf rosettes
-  banana_leaf.png (256x1024)      single paddle banana leaf with midrib and wind tears
-  pandanus_rosette.png (512^2)    serrated strap leaves fanning from the bottom centre
+  jungle_cluster.png (512^2)      dense small-leaf banyan / fig foliage clump on twigs
+  mangrove_cluster.png (512^2)    leathery elliptic mangrove leaf rosettes
+  banana_leaf.png (256x1024)      single paddle banana leaf with midrib, parallel veins, tears
+  banana_leaf_dead.png (256x1024) dry brown shredded hanging banana leaf
+  pandanus_rosette.png (512^2)    long drooping strap leaves fanning from the bottom centre
   bamboo_leaves.png (512^2)       lanceolate bamboo leaf sprays on twigs
-  hibiscus_bush.png (512^2)       dense serrate hibiscus leaves with red flowers
+  hibiscus_bush.png (512^2)       dense ovate hibiscus leaves with a few red / gold flowers
   fern_cap.png (512^2)            fern fronds for mossy rock caps
-Opaque tileable (albedo JPG + normal PNG):
+Opaque tileable (albedo JPG + normal PNG), graded to the palette:
   palm_bark, tree_bark, bamboo_culm, banana_stem, moss
 
 Usage:  python3 -I maps/dublon_island/props/foliage/textures/make_foliage_textures.py
@@ -21,14 +33,29 @@ Usage:  python3 -I maps/dublon_island/props/foliage/textures/make_foliage_textur
 from __future__ import annotations
 
 import math
+import sys
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image
 from scipy import ndimage
 
 OUT = Path(__file__).resolve().parent
-SS = 4  # supersampling for cards
+sys.path.insert(0, str(OUT.parents[2] / "scripts"))
+import leaf_painter as lp  # noqa: E402
+
+DEEP = lp.hexc("#1F3316")
+DEEP2 = lp.hexc("#2B421D")
+MID = lp.hexc("#385723")
+MID2 = lp.hexc("#496B2B")
+SUN = lp.hexc("#5C7D34")
+TIP = lp.hexc("#6E8F3E")
+DEAD = lp.hexc("#87774B")
+DEAD2 = lp.hexc("#9E8D5C")
+DEAD_DARK = lp.hexc("#6B5C3A")
+FLOWER_RED = lp.hexc("#D93B3B")
+FLOWER_GOLD = lp.hexc("#E8A838")
+CARDS: dict[str, dict] = {}
 
 
 # --------------------------------------------------------------------------------------------
@@ -47,292 +74,263 @@ def spectral(shape, seed, beta=2.0, fmin=1.0, fmax=None):
     return out / (np.abs(out).max() + 1e-9)
 
 
-def finish_card(img: Image.Image, size, name):
-    a = np.asarray(img).astype(float) / 255.0
-    pm = np.concatenate([a[..., :3] * a[..., 3:4], a[..., 3:4]], -1)
-    small = Image.fromarray((pm * 255).astype(np.uint8), "RGBA").resize(size, Image.BOX)
-    s = np.asarray(small).astype(float) / 255.0
-    alpha = s[..., 3]
-    rgb = np.where(alpha[..., None] > 1e-3, s[..., :3] / np.maximum(alpha[..., None], 1e-3), 0)
-    solid = alpha > 0.5
-    if solid.any():
-        _, (iy, ix) = ndimage.distance_transform_edt(~solid, return_indices=True)
-        rgb = np.where(solid[..., None], rgb, rgb[iy, ix])
-    alpha = np.where(alpha < 0.08, 0.0, alpha)
-    out = np.concatenate([np.clip(rgb, 0, 1), alpha[..., None]], -1)
-    Image.fromarray((out * 255 + 0.5).astype(np.uint8), "RGBA").save(OUT / name, optimize=True)
-    print(f"  {name}: coverage {float((alpha > 0.5).mean()):.2f}")
-
-
-def col(c, k=1.0, rng=None, var=0.0):
-    if rng is not None and var:
-        k *= 1 + rng.uniform(-var, var)
-    return tuple(int(max(0, min(255, v * k))) for v in c) + (255,)
-
-
-def leaf_poly(base, tip, width, shape="lance", n=16, bend=0.0):
-    """Leaf outline from base to tip (pixel coords)."""
-    b, t = np.array(base, float), np.array(tip, float)
-    d = t - b
-    L = np.linalg.norm(d) + 1e-9
-    u = d / L
-    nrm = np.array([-u[1], u[0]])
-    left, right = [], []
-    for k in range(n + 1):
-        s = k / n
-        if shape == "lance":
-            w = math.sin(math.pi * min(1, s * 1.05)) ** 0.8 * (1 - 0.5 * s)
-        elif shape == "oval":
-            w = math.sin(math.pi * s) ** 0.6
-        elif shape == "strap":
-            w = (1 - s) ** 0.35 * min(1, s * 8)
-        else:
-            w = math.sin(math.pi * s)
-        p = b + d * s + nrm * bend * L * math.sin(math.pi * s)
-        left.append(tuple(p + nrm * w * width / 2))
-        right.append(tuple(p - nrm * w * width / 2))
-    return left + right[::-1]
-
-
 # --------------------------------------------------------------------------------------------
-# Cards
+# Alpha cards
 # --------------------------------------------------------------------------------------------
+def save_card(cv, name, root_edge):
+    info = cv.finish(OUT / name, margin=3, root_edge=root_edge)
+    CARDS[name] = info
+    return info
+
+
 def palm_frond(name, dead=False, seed=1):
-    W, H = 256 * SS, 1024 * SS
-    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
+    """Pinnate coconut frond: rachis up the centre (base at the bottom edge = v 0), ~40 long
+    narrow leaflets per side angled toward the tip, tapering at both ends."""
     rng = np.random.default_rng(seed)
-    base_c = (150, 120, 70) if dead else (96, 132, 44)
-    tip_c = (176, 150, 96) if dead else (132, 164, 58)
-    cx = W / 2
-    n = 70
-    for k in range(4, n):
-        t = k / n
-        y = H * (1 - t)  # v up the card
-        length = W * 0.49 * math.sin(math.pi * min(1.0, 0.12 + t * 0.95)) ** 0.7 * (1.05 - 0.35 * t)
+    W, H = 256, 1024
+    cv = lp.Canvas(W, H, 4)
+    pts = lp.bezier([(W / 2, H + 2), (W / 2 + 4, H * 0.5), (W / 2, 18)], 80)
+    if dead:
+        cv.pinnate(pts, 116, 11.0, DEAD_DARK, DEAD2, rachis_w=6.5, start=0.05, count=50,
+                   angle=0.42, droop=0.0, fold_dark=0.82, taper=0.4, rng=rng, gaps=0.15)
+    else:
+        cv.pinnate(pts, 132, 15.0, MID * 0.9, TIP, rachis_w=7.0, start=0.05, count=62,
+                   angle=1.0, droop=0.1, fold_dark=0.74, taper=0.5, rng=rng, gaps=0.02)
+    return save_card(cv, name, "bottom")
+
+
+def lobed_leaf(cv, base, tip, width, c0, c1, lobes=3, rng=None):
+    """Deeply pinnatifid breadfruit leaf: a narrow central blade plus `lobes` finger lobes per
+    side, each with its own midrib (all strictly inside the lobe polygons)."""
+    base, tip = np.asarray(base, float), np.asarray(tip, float)
+    axis = tip - base
+    L = np.linalg.norm(axis)
+    u = axis / L
+    perp = np.array([-u[1], u[0]])
+    cv.broad_leaf(base, tip, width * 0.42, c0, c1, shape="lance", veins=0)
+    for k in range(lobes):
+        t = 0.2 + 0.62 * k / max(1, lobes - 1)
+        reach = width * 0.52 * (1.0 - 0.45 * abs(t - 0.45))
         for s in (-1, 1):
-            ang = math.radians(58 + rng.normal(0, 4))  # leaflets sweep toward the tip
-            droop = rng.uniform(0.0, 0.12)
-            tip = (cx + s * length * math.sin(ang), y - length * math.cos(ang) * 0.75 + droop * length)
-            c = tuple(np.array(base_c) * (1 - t) + np.array(tip_c) * t)
-            poly = leaf_poly((cx + s * 3 * SS, y), tip, 13 * SS * (1 - 0.4 * t), "lance", n=10,
-                             bend=s * 0.06)
-            d.polygon(poly, fill=col(c, 1.0, rng, 0.12))
-            d.line([(cx + s * 3 * SS, y), tip], fill=col(c, 1.25), width=max(1, SS))
-            if not dead and rng.random() < 0.18:  # browned leaflet tip
-                p = np.array(tip)
-                q = np.array((cx, y)) + (p - np.array((cx, y))) * 0.82
-                d.line([tuple(q), tuple(p)], fill=(150, 126, 70, 255), width=3 * SS)
-    d.line([(cx, H), (cx, H * 0.03)], fill=col(base_c, 1.25), width=6 * SS)
-    d.line([(cx, H), (cx, H * 0.6)], fill=col(base_c, 1.1), width=9 * SS)
-    finish_card(img, (256, 1024), name)
+            j = 1.0 if rng is None else rng.uniform(0.9, 1.1)
+            lb = base + axis * t
+            lt = base + axis * (t + 0.17) + perp * s * reach * j
+            cv.broad_leaf(lb, lt, width * 0.3, c0 * (0.92 if s < 0 else 1.0),
+                          c1 * (0.92 if s < 0 else 1.0), shape="lance", veins=0, fold_dark=0.88)
 
 
 def broadleaf_cluster(name="broadleaf_cluster.png", seed=2):
-    S = 512 * SS
-    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
     rng = np.random.default_rng(seed)
-    base = np.array((S / 2, S * 0.98))
-    for i in range(7):
-        ang = math.radians(-75 + i * 25 + rng.normal(0, 6))
-        L = S * rng.uniform(0.48, 0.6)
-        tip = base + np.array((math.sin(ang), -math.cos(ang))) * L
-        u = (tip - base) / L
-        nrm = np.array((-u[1], u[0]))
-        c = np.array((44, 82, 30)) * rng.uniform(0.85, 1.15)
-        # pinnatifid outline: deep lobes along both sides
-        pts_l, pts_r = [], []
-        for k in range(41):
-            s = k / 40
-            env = math.sin(math.pi * min(1, s * 1.1)) ** 0.7
-            lobe = 0.55 + 0.45 * abs(math.sin(s * math.pi * 4.5))
-            w = L * 0.32 * env * lobe
-            p = base + u * L * s
-            pts_l.append(tuple(p + nrm * w))
-            pts_r.append(tuple(p - nrm * w))
-        d.polygon(pts_l + pts_r[::-1], fill=col(c))
-        d.polygon(pts_l[:30] + [tuple(base + u * L * 0.74)], fill=col(c, 1.12))
-        d.line([tuple(base), tuple(tip)], fill=col(c, 1.6), width=3 * SS)
-        for k in range(1, 5):
-            s = k / 5.0 - 0.06
-            p = base + u * L * s
-            for sg in (-1, 1):
-                q = p + nrm * sg * L * 0.26 + u * L * 0.1
-                d.line([tuple(p), tuple(q)], fill=col(c, 1.4), width=2 * SS)
-    finish_card(img, (512, 512), name)
+    cv = lp.Canvas(512, 512, 4)
+    c = np.array([256.0, 480.0])
+    leaves = [(-2.45, 255, 175), (-0.69, 255, 175), (-2.0, 300, 190), (-1.14, 300, 190),
+              (-1.57, 345, 200), (-2.8, 230, 150), (-0.34, 230, 150)]
+    for i, (ang, L, W) in enumerate(leaves):
+        d = np.array([math.cos(ang), math.sin(ang)])
+        base = c + d * 18
+        tip = c + d * L
+        k = rng.uniform(0.9, 1.05)
+        shade = 0.8 if i < 2 or i > 4 else 1.0
+        lobed_leaf(cv, base, tip, W, DEEP2 * k * shade + MID * 0.0, SUN * k * shade, lobes=3, rng=rng)
+        cv.blade(lp.bezier([c, (c + base) / 2, base], 6), np.full(6, 6.0), DEEP2, MID)
+    return save_card(cv, name, None)
 
 
-def blob_cluster(name, seed, leaf_c, n_leaves, leaf_len, shape, flowers=0, width_k=0.45,
-                 fill_c=None):
-    S = 512 * SS
-    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
+def twig_cluster(name, seed, n_twigs, leaves_per, leaf_len, leaf_w, dome=(0.46, 0.40),
+                 flowers=0, c_lo=DEEP, c_hi=SUN, twig_c=DEEP2):
+    """Dense leafy clump: twigs fan out from the bottom centre into a dome; leaves alternate
+    along each twig, painted back (dark, small) to front (lighter). Optional 5-petal flowers."""
     rng = np.random.default_rng(seed)
-    if fill_c is not None:  # dark under-layer of shadowed leaves so the clump reads solid
-        for k in range(n_leaves // 2):
-            r = abs(rng.normal(0, 0.16)) * S
-            a = rng.uniform(0, 2 * math.pi)
-            cx = S / 2 + r * math.cos(a)
-            cy = S * 0.52 + r * math.sin(a) * 0.85
-            ang = rng.uniform(0, 2 * math.pi)
-            L = leaf_len * SS * rng.uniform(0.9, 1.4)
-            base = (cx - math.cos(ang) * L / 2, cy - math.sin(ang) * L / 2)
-            tip = (cx + math.cos(ang) * L / 2, cy + math.sin(ang) * L / 2)
-            d.polygon(leaf_poly(base, tip, L * width_k * 1.2, shape, n=8),
-                      fill=col(fill_c, 1.0, rng, 0.2))
-    for i in range(n_leaves):
-        r = abs(rng.normal(0, 0.24)) * S
+    S = 512
+    cv = lp.Canvas(S, S, 4)
+    cen = np.array([S / 2, S * 0.52])
+    # back fill: dark shaded inner leaves so the clump reads dense (no see-through twig fan)
+    for k in range(int(n_twigs * leaves_per * 0.45)):
         a = rng.uniform(0, 2 * math.pi)
-        cx = S / 2 + r * math.cos(a)
-        cy = S * 0.52 + r * math.sin(a) * 0.85
-        if not (0.06 * S < cx < 0.94 * S and 0.06 * S < cy < 0.96 * S):
-            continue
-        ang = rng.uniform(0, 2 * math.pi)
-        L = leaf_len * SS * rng.uniform(0.7, 1.2)
-        base = (cx - math.cos(ang) * L / 2, cy - math.sin(ang) * L / 2)
-        tip = (cx + math.cos(ang) * L / 2, cy + math.sin(ang) * L / 2)
-        shade = 0.75 + 0.5 * (1 - cy / S) + rng.uniform(-0.12, 0.12)
-        c = col(leaf_c, shade)
-        d.polygon(leaf_poly(base, tip, L * width_k, shape, n=10), fill=c)
-        d.line([base, tip], fill=col(leaf_c, shade * 1.25), width=max(1, SS))
-    for i in range(flowers):
-        cx, cy = S / 2 + rng.normal(0, S * 0.2), S * 0.45 + rng.normal(0, S * 0.18)
-        R = S * rng.uniform(0.035, 0.05)
+        r = math.sqrt(rng.random()) * 0.7
+        p0 = cen + np.array([math.cos(a) * S * dome[0] * r, math.sin(a) * S * dome[1] * r])
+        d = np.array([math.cos(a), math.sin(a)]) * 0.7 + np.array([0, -0.3])
+        d /= np.linalg.norm(d)
+        L = leaf_len * rng.uniform(0.8, 1.1)
+        cv.broad_leaf(p0 - d * L * 0.5, p0 + d * L * 0.5, leaf_w, c_lo * 0.7, c_lo * 1.1,
+                      shape="ovate", veins=0, n=12)
+    items = []
+    for t in range(n_twigs):
+        a = rng.uniform(0, 2 * math.pi)
+        r = rng.uniform(0.62, 1.0) * (0.8 if math.sin(a) > 0.3 else 1.0)  # flatter underside
+        end = np.array([S / 2 + math.cos(a) * S * dome[0] * r,
+                        S * 0.52 + math.sin(a) * S * dome[1] * r])
+        start = cen + (end - cen) * rng.uniform(0.15, 0.4) + rng.uniform(-14, 14, 2)
+        depth = rng.random()
+        items.append((depth, start, end))
+    items.sort(key=lambda it: it[0])
+    for depth, c, end in items:
+        mid = (c + end) / 2 + np.array([rng.uniform(-14, 14), rng.uniform(-14, 6)])
+        twig = lp.bezier([c, mid, end], 16)
+        cv.blade(twig, np.linspace(2.4, 1.2, 16), twig_c * 0.8, twig_c)
+        nrm, tang = lp.normals_2d(twig)
+        for k in range(leaves_per):
+            t = 0.05 + 0.95 * (k + 0.5) / leaves_per
+            i = min(15, int(t * 15))
+            s = 1 if k % 2 else -1
+            dirv = tang[i] * 0.55 + nrm[i] * s * 0.85 + np.array([0, rng.uniform(-0.2, 0.3)])
+            dirv /= np.linalg.norm(dirv)
+            L = leaf_len * rng.uniform(0.8, 1.15)
+            base = twig[i]
+            tip = base + dirv * L
+            shade = 0.72 + 0.4 * depth + rng.uniform(-0.06, 0.06)
+            cv.broad_leaf(base, tip, leaf_w * rng.uniform(0.85, 1.1), c_lo * shade,
+                          lp.lerp(c_lo, c_hi, 0.55 + 0.45 * depth) * shade * 1.05,
+                          shape="ovate", bend=s * rng.uniform(0.0, 0.12), veins=3 if L > 40 else 0,
+                          n=14, vein_k=0.12)
+        # terminal leaf
+        cv.broad_leaf(end - (end - c) / np.linalg.norm(end - c) * 4, end + (end - c) / np.linalg.norm(end - c) * leaf_len * 0.9,
+                      leaf_w, c_lo * (0.75 + 0.35 * depth), c_hi * (0.8 + 0.3 * depth), n=14, veins=0)
+    for f in range(flowers):
+        a = -math.pi / 2 + rng.uniform(-1.0, 1.0)
+        r = rng.uniform(0.35, 0.8)
+        fc = np.array([S / 2 + math.cos(a) * S * dome[0] * r * 0.9,
+                       S * 0.52 + math.sin(a) * S * dome[1] * r * 0.9])
+        R = rng.uniform(11, 14)
+        petal_c = FLOWER_RED if f % 3 else FLOWER_GOLD
+        rot = rng.uniform(0, 2 * math.pi)
         for p in range(5):
-            a = p * 2 * math.pi / 5 + rng.uniform(0, 0.4)
-            d.ellipse([cx + math.cos(a) * R * 0.8 - R * 0.6, cy + math.sin(a) * R * 0.8 - R * 0.6,
-                       cx + math.cos(a) * R * 0.8 + R * 0.6, cy + math.sin(a) * R * 0.8 + R * 0.6],
-                      fill=col((200, 30, 34), 1.0, rng, 0.15))
-        d.ellipse([cx - R * 0.25, cy - R * 0.25, cx + R * 0.25, cy + R * 0.25], fill=(230, 200, 60, 255))
-        d.line([(cx, cy), (cx + R * 0.9, cy - R * 1.1)], fill=(240, 220, 90, 255), width=SS * 2)
-    finish_card(img, (512, 512), name)
+            pa = rot + 2 * math.pi * p / 5
+            d = np.array([math.cos(pa), math.sin(pa)])
+            cv.broad_leaf(fc, fc + d * R, R * 0.95, petal_c * 0.78, petal_c, shape="ovate",
+                          veins=0, n=10, fold_dark=0.9)
+        cv.ellipse(fc, R * 0.22, R * 0.22, lp.rgba(FLOWER_GOLD * 0.9 if f % 3 else FLOWER_RED * 0.7))
+    return save_card(cv, name, None)
 
 
-def banana_leaf(name="banana_leaf.png", seed=4):
-    W, H = 256 * SS, 1024 * SS
-    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
+def banana_leaf(name="banana_leaf.png", seed=4, dead=False):
+    """Paddle banana leaf filling the card: base (petiole) at the bottom, light midrib,
+    fine parallel lateral veins (inside the blade), wind tears cut cleanly to alpha 0."""
     rng = np.random.default_rng(seed)
-    cx = W / 2
-    pts_l, pts_r = [], []
-    for k in range(61):
-        s = k / 60
-        env = min(1.0, s * 6) * (1 - s ** 6) ** 0.6
-        w = W * 0.47 * env
-        y = H * (1 - s)
-        pts_l.append((cx - w, y))
-        pts_r.append((cx + w, y))
-    c = np.array((82, 136, 48))
-    d.polygon(pts_l + pts_r[::-1], fill=col(c))
-    d.polygon(pts_l + [(cx, 0), (cx, H)], fill=col(c, 0.88))
-    for k in range(70):  # parallel lateral veins
-        y = H * (0.04 + 0.94 * k / 70)
+    W, H = 256, 1024
+    cv = lp.Canvas(W, H, 4)
+    pet = lp.bezier([(W / 2, H + 2), (W / 2, H - 40), (W / 2, H - 80)], 8)
+    c_lo, c_hi, c_rib = (DEAD_DARK, DEAD2, DEAD2 * 1.05) if dead else (MID * 0.95, SUN, None)
+    cv.blade(pet, np.linspace(14, 11, 8), DEAD_DARK if dead else DEEP2, c_lo)
+    pts = lp.bezier([(W / 2, H - 80), (W / 2 + 3, H * 0.5), (W / 2, 10)], 60)
+    t = np.linspace(0, 1, 60)
+    prof = np.clip(np.minimum(t / 0.08, 1) * np.minimum((1 - t) / 0.1, 1), 0, 1) ** 0.55
+    widths = (W - 14) * prof
+    p, nrm, w = cv.blade(pts, widths, c_lo, c_hi, fold_dark=0.82, rib=0.0)
+    # lateral veins: thin quads from the midrib angled toward the tip, ending inside the edge
+    for k in range(6, 58, 2):
         for s in (-1, 1):
-            d.line([(cx, y), (cx + s * W * 0.47, y - W * 0.12)], fill=col(c, 1.1), width=SS)
-    # wind tears: thin transparent cuts from the edge toward the midrib
-    for k in range(9):
-        y = H * rng.uniform(0.15, 0.85)
-        s = rng.choice((-1, 1))
-        depth = W * rng.uniform(0.2, 0.42)
-        d.polygon([(cx + s * W * 0.5, y - 2 * SS), (cx + s * W * 0.5, y + 2 * SS),
-                   (cx + s * (W * 0.5 - depth), y - W * 0.06)], fill=(0, 0, 0, 0))
-    # browned edge
-    d.line(pts_l[10:], fill=(150, 130, 70, 255), width=3 * SS)
-    d.line([(cx, H), (cx, H * 0.01)], fill=col(c, 1.45), width=8 * SS)
-    finish_card(img, (256, 1024), name)
+            hw = 0.9 * min(w[k], w[min(59, k + 3)])
+            if hw < 6:
+                continue
+            a = p[k]
+            b = p[min(59, k + 3)] + nrm[min(59, k + 3)] * s * hw
+            dvec = b - a
+            off = np.array([-dvec[1], dvec[0]]) / (np.linalg.norm(dvec) + 1e-9) * 0.45
+            c = lp.lerp(c_lo, c_hi, k / 60) * (1.1 if s > 0 else 0.92)
+            cv.poly([a + off, b + off, b - off, a - off], lp.rgba(c))
+    # midrib on top (inside: narrower than the blade everywhere it is drawn)
+    rib_w = np.minimum(np.linspace(9, 2.5, 60), widths * 0.25)
+    if dead:
+        cv.blade(pts[:56], rib_w[:56], c_rib, c_rib, fold_dark=0.95)
+    else:
+        cv.blade(pts[:56], rib_w[:56], lp.lerp(MID2, TIP, 0.5) * 1.15, TIP * 1.1, fold_dark=0.95)
+    # wind tears: transparent slits from the margin toward the midrib along the vein direction
+    for _ in range(22 if dead else 9):
+        k = int(rng.integers(10, 52))
+        s = rng.choice([-1, 1])
+        hw = w[k]
+        depth = rng.uniform(0.45, 0.85)
+        a = p[k] + nrm[k] * s * (hw * (1 - depth))
+        b = p[min(59, k + 3)] + nrm[min(59, k + 3)] * s * (w[min(59, k + 3)] + 6)
+        dvec = b - a
+        off = np.array([-dvec[1], dvec[0]]) / (np.linalg.norm(dvec) + 1e-9) * rng.uniform(0.8, 1.6)
+        cv.poly([a, b + off, b - off], (0, 0, 0, 0))
+    return save_card(cv, name, "bottom")
 
 
-def strap_rosette(name, seed, c, n, spread_deg, length, width_px, serrate=True, drooping=0.3):
-    S = 512 * SS
-    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
+def strap_rosette(name, seed, n, length, width, c0, c1, droop=0.5, spread=1.25):
+    """Long strap leaves fanning (and drooping) from the bottom centre."""
     rng = np.random.default_rng(seed)
-    base = np.array((S / 2, S * 0.99))
-    for i in range(n):
-        ang = math.radians(rng.uniform(-spread_deg, spread_deg))
-        L = S * length * rng.uniform(0.7, 1.0)
-        mid = base + np.array((math.sin(ang), -math.cos(ang))) * L * 0.55
-        droop = drooping * abs(math.sin(ang))
-        tip = base + np.array((math.sin(ang) * 1.15, -math.cos(ang) + droop)) * L
-        ctrl = [base, mid, tip]
-        # quadratic curve outline
-        pts = [ctrl[0] * (1 - t) ** 2 + 2 * ctrl[1] * (1 - t) * t + ctrl[2] * t * t
-               for t in np.linspace(0, 1, 24)]
-        left, right = [], []
-        for k, p in enumerate(pts):
-            t = k / 23
-            q = pts[min(k + 1, 23)] - pts[max(k - 1, 0)]
-            q = q / (np.linalg.norm(q) + 1e-9)
-            nn = np.array((-q[1], q[0]))
-            w = width_px * SS * (1 - t) ** 0.6 * 0.5
-            jag = (1.6 if (serrate and k % 2) else 1.0)
-            left.append(tuple(p + nn * w * jag))
-            right.append(tuple(p - nn * w))
-        cc = np.array(c) * rng.uniform(0.8, 1.15)
-        d.polygon(left + right[::-1], fill=col(cc))
-        d.line([tuple(p) for p in pts], fill=col(cc, 1.3), width=max(1, SS))
-    finish_card(img, (512, 512), name)
+    S = 512
+    cv = lp.Canvas(S, S, 4)
+    c = np.array([S / 2, S + 2.0])
+    order = sorted(range(n), key=lambda i: -abs(i - (n - 1) / 2))
+    for i in order:
+        f = (i - (n - 1) / 2) / ((n - 1) / 2)
+        a = -math.pi / 2 + f * spread + rng.uniform(-0.05, 0.05)
+        L = length * rng.uniform(0.85, 1.05) * (1 - 0.25 * abs(f))
+        d = np.array([math.cos(a), math.sin(a)])
+        tip = c + d * L + np.array([0.0, droop * L * abs(f) ** 1.2])
+        ctrl = c + d * L * 0.6
+        pts = lp.bezier([c, ctrl, tip], 24)
+        tt = np.linspace(0, 1, 24)
+        wid = width * (1 - tt ** 1.5) + 0.3
+        k = 0.8 + 0.25 * (1 - abs(f))
+        cv.blade(pts, wid, c0 * k, c1 * k, fold_dark=0.78, rib=0.12, rib_frac=0.14)
+    return save_card(cv, name, "bottom")
 
 
 def bamboo_leaves(name="bamboo_leaves.png", seed=6):
-    S = 512 * SS
-    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
     rng = np.random.default_rng(seed)
-    for spray in range(17):
-        x0 = S * rng.uniform(0.1, 0.9)
-        y0 = S * rng.uniform(0.25, 0.95)
-        tw_ang = rng.uniform(-2.4, -0.7)
-        twig = [(x0, y0)]
-        for k in range(5):
-            x0 += math.cos(tw_ang) * S * 0.05
-            y0 += math.sin(tw_ang) * S * 0.05
-            twig.append((x0, y0))
-        d.line(twig, fill=(120, 116, 60, 255), width=2 * SS)
-        for (px, py) in twig[1:]:
-            for k in range(3):
-                a = tw_ang + rng.uniform(-1.4, 1.4) + math.pi * 0.15
-                L = S * rng.uniform(0.09, 0.15)
-                tip = (px + math.cos(a) * L, py + math.sin(a) * L + L * 0.25)
-                c = np.array((92, 140, 50)) * rng.uniform(0.75, 1.15)
-                d.polygon(leaf_poly((px, py), tip, L * 0.17, "lance", n=10), fill=col(c))
-    finish_card(img, (512, 512), name)
+    S = 512
+    cv = lp.Canvas(S, S, 4)
+    for sp in range(17):
+        x0 = rng.uniform(60, 450)
+        y0 = rng.uniform(40, 120)
+        x1 = x0 + rng.uniform(-60, 60)
+        y1 = rng.uniform(360, 470)
+        twig = lp.bezier([(x0, y0), ((x0 + x1) / 2 + rng.uniform(-30, 30), (y0 + y1) / 2), (x1, y1)], 20)
+        cv.blade(twig, np.linspace(2.6, 1.4, 20), DEEP2, MID)
+        nrm, tang = lp.normals_2d(twig)
+        for k in range(14):
+            i = int(2 + 17 * k / 13)
+            s = 1 if k % 2 else -1
+            dirv = nrm[i] * s * 0.75 + tang[i] * 0.65 + np.array([0, 0.25])
+            dirv /= np.linalg.norm(dirv)
+            L = rng.uniform(55, 85)
+            depth = rng.random()
+            cv.broad_leaf(twig[i], twig[i] + dirv * L, rng.uniform(10, 14),
+                          MID * (0.8 + 0.25 * depth), lp.lerp(SUN, TIP, depth) * (0.85 + 0.2 * depth),
+                          shape="lance", bend=s * 0.08, veins=0, n=14)
+    return save_card(cv, name, None)
 
 
 def fern_cap(name="fern_cap.png", seed=7):
-    S = 512 * SS
-    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
     rng = np.random.default_rng(seed)
-    base = np.array((S / 2, S * 0.99))
-    for i in range(11):
-        ang = math.radians(-80 + 160 * i / 10 + rng.normal(0, 5))
-        L = S * rng.uniform(0.55, 0.85)
-        tip = base + np.array((math.sin(ang) * 1.1, -math.cos(ang) * 0.9 + 0.25 * abs(math.sin(ang)))) * L
-        mid = base + (tip - base) * 0.5 + np.array((0, -L * 0.15))
-        pts = [base * (1 - t) ** 2 + 2 * mid * (1 - t) * t + tip * t * t for t in np.linspace(0, 1, 30)]
-        c = np.array((58, 104, 34)) * rng.uniform(0.85, 1.15)
-        d.line([tuple(p) for p in pts], fill=col(c, 0.8), width=2 * SS)
-        for k in range(3, 29):
-            t = k / 29
-            p = pts[k]
-            q = pts[k + 1] - pts[k - 1]
-            q = q / (np.linalg.norm(q) + 1e-9)
-            nn = np.array((-q[1], q[0]))
-            ll = L * 0.12 * math.sin(math.pi * min(1, t * 1.1)) ** 0.7
-            for sg in (-1, 1):
-                tipp = p + (nn * sg * 0.85 + q * 0.4) * ll
-                d.polygon(leaf_poly(tuple(p), tuple(tipp), ll * 0.35, "lance", n=6), fill=col(c, 1.0 + 0.2 * t))
-    finish_card(img, (512, 512), name)
+    S = 512
+    cv = lp.Canvas(S, S, 4)
+    n = 9
+    order = sorted(range(n), key=lambda i: -abs(i - (n - 1) / 2))
+    for i in order:
+        f = (i - (n - 1) / 2) / ((n - 1) / 2)
+        root = np.array([S / 2 + f * 8, S + 2.0])
+        tip = np.array([S * (0.5 + 0.43 * f), S * (0.1 + 0.48 * abs(f) ** 1.3)])
+        ctrl = np.array([S * (0.5 + 0.28 * f), S * (0.12 + 0.12 * abs(f))])
+        pts = lp.bezier([root, ctrl, tip], 40)
+        k = 0.8 + 0.3 * (1 - abs(f))
+        cv.pinnate(pts, S * 0.085, S * 0.022, DEEP2 * k, SUN * k, rachis_w=2.4, start=0.12,
+                   count=26, angle=1.05, droop=0.15, fold_dark=0.78, taper=0.55, rng=rng)
+    return save_card(cv, name, "bottom")
 
 
-# --------------------------------------------------------------------------------------------
-# Opaque tileables
-# --------------------------------------------------------------------------------------------
+# PALETTE.md sec. 3 mean targets (sRGB) for the tileable bark / stem / moss textures
+OPAQUE_TARGET = {
+    "palm_bark": (104, 92, 76),  # weathered fibrous grey-brown (#5B4E3F - #756857)
+    "tree_bark": (100, 89, 75),  # same bark band for breadfruit / banyan / mangrove / pandanus
+    "bamboo_culm": (98, 104, 60),  # olive-yellow culms (sat <= 52%)
+    "banana_stem": (80, 96, 54),
+    "moss": (54, 70, 36),
+}
+
+
 def save_opaque(name, rgb, height, strength=3.0):
-    Image.fromarray((np.clip(rgb, 0, 1) * 255).astype(np.uint8)).save(OUT / f"{name}_albedo.jpg",
-                                                                       quality=90)
+    rgb = np.clip(rgb, 0, 1) * 255.0
+    tgt = OPAQUE_TARGET.get(name)
+    if tgt is not None:  # grade the mean onto the shared biome palette
+        rgb = rgb * (np.array(tgt, float) / np.maximum(rgb.reshape(-1, 3).mean(0), 1e-3))
+    Image.fromarray(np.clip(rgb, 0, 255).astype(np.uint8)).save(OUT / f"{name}_albedo.jpg",
+                                                                quality=90)
     dx = (np.roll(height, -1, 1) - np.roll(height, 1, 1)) * 0.5
     dy = (np.roll(height, 1, 0) - np.roll(height, -1, 0)) * 0.5
     n = np.stack([-dx * strength, -dy * strength, np.ones_like(height)], -1)
@@ -414,15 +412,19 @@ def main():
     palm_frond("palm_frond.png", dead=False, seed=1)
     palm_frond("palm_frond_dead.png", dead=True, seed=9)
     broadleaf_cluster()
-    blob_cluster("jungle_cluster.png", 3, (48, 88, 32), 520, 34, "oval", fill_c=(28, 52, 20))
-    blob_cluster("mangrove_cluster.png", 5, (70, 104, 40), 300, 46, "oval", width_k=0.5,
-                 fill_c=(34, 58, 24))
+    twig_cluster("jungle_cluster.png", 3, 34, 9, 30, 15, dome=(0.44, 0.42))
+    twig_cluster("mangrove_cluster.png", 5, 26, 7, 44, 20, dome=(0.45, 0.40), c_lo=DEEP2,
+                 c_hi=SUN)
     banana_leaf()
-    strap_rosette("pandanus_rosette.png", 8, (78, 116, 46), 34, 85, 0.62, 16, drooping=0.55)
+    banana_leaf("banana_leaf_dead.png", seed=12, dead=True)
+    strap_rosette("pandanus_rosette.png", 8, 30, 430, 17, MID * 0.9, TIP, droop=0.55, spread=1.15)
     bamboo_leaves()
-    blob_cluster("hibiscus_bush.png", 10, (56, 98, 36), 420, 40, "oval", flowers=9, width_k=0.6,
-                 fill_c=(30, 56, 22))
+    twig_cluster("hibiscus_bush.png", 10, 30, 8, 34, 20, dome=(0.45, 0.42), flowers=4,
+                 c_lo=DEEP2, c_hi=SUN)
     fern_cap()
+    bad = {k: v for k, v in CARDS.items() if not v["ok"]}
+    if bad:
+        raise SystemExit(f"alpha card margin / fringe check failed: {bad}")
     print("tileables")
     palm_bark()
     tree_bark()

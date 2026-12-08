@@ -8,6 +8,7 @@ category = "building"
 solid = true
 has_lod1 = true
 wind_sway = false
+enterable = true
 dimensions_et = [640.0, 288.0, 192.0]
 forward_axis = "+X"
 description = "Natsushima school / municipal office: raised concrete verandah with posts, three classrooms with desks and wide window banks, end door, corrugated hipped roof."

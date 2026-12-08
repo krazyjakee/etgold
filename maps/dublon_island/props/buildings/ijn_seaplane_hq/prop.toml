@@ -8,6 +8,7 @@ category = "building"
 solid = true
 has_lod1 = true
 wind_sway = false
+enterable = true
 dimensions_et = [576.0, 384.0, 176.0]
 forward_axis = "+X"
 description = "Nukan seaplane base HQ: board-formed concrete block on a raised plinth, cantilevered colonnade veranda on square piers (front and +X), low concrete gable roof, recessed riveted blast doors swung open (88 x 112 doorways front and rear), storm shutters, radio room."

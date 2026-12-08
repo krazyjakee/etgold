@@ -1,5 +1,5 @@
 # Dublon Island foliage kit piece. Built by ../build_foliage.py (Blender) into
-# src/models/dublon/foliage/tree_breadfruit.glb (+ _lod1.glb).
+# src/models/dublon/foliage/tree_breadfruit.glb (+ _lod1.glb). Reference: reference.png.
 
 [prop]
 map = "dublon_island"
@@ -8,9 +8,14 @@ category = "tree"
 solid = true
 has_lod1 = true
 wind_sway = true
-dimensions_et = [320.0, 320.0, 448.0]
+dimensions_et = [420.0, 420.0, 520.0]
 forward_axis = "+X"
-description = "Broad dark-green Micronesian breadfruit tree: flared grey trunk, five spreading limbs and a dome of deeply lobed leaf cluster cards."
+description = "Micronesian breadfruit tree: flared grey trunk forking low into four limbs with clumped crowns of deeply lobed leaves and green breadfruits."
+
+[[material]]
+slot = "breadfruit"
+name = "dublon_breadfruit"
+source = "factor"
 
 [[material]]
 slot = "broadleaf_cluster"

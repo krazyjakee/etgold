@@ -5,14 +5,20 @@
 src/textures/dublon/:
 
   {coral_sand,tropical_jungle,volcanic_basalt,laterite_mud}_{albedo,normal,orm}.png  (1024^2)
-      seamless (all noise is periodic), ORM = R ambient occlusion, G roughness, B metallic (0),
-      normals in glTF/OpenGL convention (+X right, +Y up the image, +Z out).
+      from original agy-generated top-down ground photos (reference/texture_sources/), made
+      exactly seamless, low-frequency flattened and graded to PALETTE.md sec. 2; ORM = R ambient
+      occlusion, G roughness, B metallic (0), normals in glTF/OpenGL convention
+      (+X right, +Y up the image, +Z out).
+  sky_env/sky_{rt,bk,lf,ft,up,dn}.png (1024^2 RGB) + sky_env/clouds.png (1024^2 RGBA seamless):
+      sunny tropical sky (PALETTE.md sec. 1) evaluated per view direction in the ETGold farbox
+      orientation (zero seams by construction), sun glow aligned with pack.toml [world.sun].
   grass_{sword_fern,coastal_sedge,broadleaf,mangrove_reeds}.png  (512^2 RGBA alpha cards;
       root at the bottom edge, colours bled under transparent texels so mips don't fringe;
       light, fairly neutral greens because [[world.grass]] tint_base/tint_tip multiply them)
   lagoon_water.png (1024^2 RGBA, seamless) + src/scripts/dublon_water.shader
 
-Usage:  python3 -I scripts/generate_textures.py
+Usage:  python3 -I scripts/generate_textures.py [terrain] [grass] [sky] [water] [qa]   (default: all)
+        QA contact sheets go to reference/qa/preview_*.png (gitignored).
 """
 
 from __future__ import annotations
@@ -297,274 +303,434 @@ def smoothstep_np(e0, e1, x):
     return t * t * (3 - 2 * t)
 
 
-def laterite_mud():
-    macro = spectral(S, 41, beta=2.5, fmin=2, fmax=22)
-    mid = spectral(S, 42, beta=1.6, fmin=10, fmax=160)
-    fine = spectral(S, 43, beta=0.8, fmin=60)
-    tone = norm01(0.5 * macro + 0.35 * mid + 0.15 * fine)
-    albedo = ramp(tone, [(0.0, (92, 46, 26)), (0.35, (124, 64, 34)), (0.65, (148, 82, 44)),
-                         (1.0, (172, 108, 62))])
-    # damp darker patches / shallow puddles
-    damp = np.clip(spectral(S, 44, 2.6, 2, 14) * 1.5 - 0.2, 0, 1)
-    puddle = smoothstep_np(0.55, 0.75, damp)
-    albedo *= (1 - 0.35 * damp)[..., None]
-    albedo = albedo * (1 - 0.35 * puddle[..., None]) + np.array([70, 54, 40]) * 0.35 * puddle[..., None]
-    # gravel: mixed basalt / coral / ironstone pebbles
-    f1, f2, cid = worley(S, 70, 45, jitter=0.95)
-    rsz = 0.25 + 0.3 * h01(cid, 7)
-    peb = smooth_cell(f1, rsz) * (h01(cid, 8) < 0.6) * (1 - puddle)
-    kind = h01(cid, 9) * 7
-    pcol = np.select([kind[..., None] < 3, kind[..., None] < 5],
-                     [np.array([70, 64, 60]), np.array([186, 170, 140])],
-                     np.array([112, 54, 30]))
-    pshade = (0.75 + 0.5 * h01(cid, 10))[..., None]
-    pk = np.clip(peb * 2.5, 0, 1)[..., None]
-    albedo = albedo * (1 - pk) + pcol * pshade * pk
-    f1b, _, cidb = worley(S, 28, 46)
-    stones = smooth_cell(f1b, 0.18) * (h01(cidb, 11) < 0.12)
-    sk = np.clip(stones * 2.5, 0, 1)[..., None]
-    albedo = albedo * (1 - sk) + np.array([84, 74, 66]) * sk
-    height = 0.3 * macro + 0.25 * mid + 0.08 * fine + 0.55 * peb + 0.8 * stones - 0.3 * puddle
-    ao = ao_from_height(height, 3.0, 1.4)
-    albedo *= (0.75 + 0.25 * ao)[..., None]
-    rough = 0.86 - 0.5 * puddle - 0.15 * damp + 0.05 * fine
-    save_set("laterite_mud", albedo, height * 10.0, 1.0, rough, 0.5 + 0.5 * ao)
+# --------------------------------------------------------------------------------------------
+# Photographic terrain sets (agy image-generator sources -> seamless PBR)
+# --------------------------------------------------------------------------------------------
+# Original 1024^2 top-down ground photos generated with the `agy` CLI image generator for this
+# map (no stock / third-party pixels) live in reference/texture_sources/<name>_source.jpg.
+# They are made exactly periodic with a contrast-preserving offset blend, low-frequency
+# lighting is flattened (so no macro blotch repeats across a slope), the colours are graded to
+# PALETTE.md sec. 2, and height / normal / ORM are derived from the albedo.
+SRC_DIR = MAP_DIR / "reference" / "texture_sources"
+
+# name: (palette mean sRGB, low-frequency flatten amount, normal strength, roughness base,
+#        roughness from darkness, AO strength, per-texel HSV saturation cap)
+PHOTO_SETS = {
+    # muted damp volcanic earth / compacted clay roadbed (#7A5638 -> #5E422B), never orange
+    "laterite_mud": ((101, 76, 53), 0.9, 2.4, 0.88, -0.22, 0.55, 0.50),
+    # dark damp olive-moss jungle floor (#3A4E26 -> #2B3D1C, soil, fallen leaves)
+    "tropical_jungle": ((52, 65, 33), 0.85, 2.8, 0.86, -0.10, 0.6, 0.52),
+    # sun-bleached crushed coral sand with wind ripples (#D4C6A8 -> #BFB08F)
+    "coral_sand": ((203, 188, 156), 0.7, 1.8, 0.93, 0.0, 0.45, 0.30),
+    # weathered charcoal-brown basalt with damp moss creases (#3F3D39 -> #2C2B29)
+    "volcanic_basalt": ((56, 54, 50), 0.55, 3.2, 0.78, -0.18, 0.7, 0.35),
+}
 
 
-# --------------------------------------------------------------------------------------------
-# Grass cards (512^2 RGBA, drawn 4x supersampled)
-# --------------------------------------------------------------------------------------------
+def make_seamless(img, band=0.22):
+    """Exactly periodic copy of `img` (H, W, C float): blend with its half-period roll so the
+    borders come from the (continuous) interior, using a variance-preserving blend
+    (a*w + b*(1-w) - mean) / sqrt(w^2 + (1-w)^2) so the blend band keeps full contrast."""
+    h, w = img.shape[:2]
+    rolled = np.roll(np.roll(img, h // 2, 0), w // 2, 1)
+
+    def edge_w(n):
+        x = (np.arange(n) + 0.5) / n
+        d = np.minimum(x, 1 - x) / band  # 0 at the border, 1 at `band` inside
+        return smoothstep_np(0.0, 1.0, d)
+
+    wgt = np.minimum(edge_w(h)[:, None], edge_w(w)[None, :])[..., None]
+    mean = img.reshape(-1, img.shape[2]).mean(0)
+    out = mean + ((img - mean) * wgt + (rolled - mean) * (1 - wgt)) / np.sqrt(
+        wgt * wgt + (1 - wgt) * (1 - wgt))
+    return out
+
+
+def flatten_low_freq(img, sigma, amount):
+    """Remove `amount` of the very-low-frequency brightness variation (macro blotches that
+    would visibly repeat when tiled) while keeping hue / fine detail."""
+    lum = img.mean(-1)
+    low = blur_wrap(lum, sigma)
+    gain = (low.mean() / np.maximum(low, 1e-3)) ** amount
+    return img * gain[..., None]
+
+
+def destreak(img, amount=0.85, sigma=6.0):
+    """Even out row / column brightness streaks (photo lighting falloff, rut bands) that would
+    read as regular stripes once the tile repeats."""
+    lum = img.mean(-1)
+    g = lum.mean()
+    col = ndimage.gaussian_filter1d(lum.mean(0), sigma, mode="wrap")
+    row = ndimage.gaussian_filter1d(lum.mean(1), sigma, mode="wrap")
+    gain = (g / np.maximum(col, 1e-3))[None, :] ** amount * (g / np.maximum(row, 1e-3))[:, None] ** amount
+    return img * gain[..., None]
+
+
+def grade_to(img, target):
+    """Per-channel multiplicative grade so the image mean equals the palette target mean."""
+    mean = img.reshape(-1, 3).mean(0)
+    return img * (np.array(target, float) / np.maximum(mean, 1e-3))
+
+
+def cap_saturation(img, max_s):
+    """Clamp HSV saturation per texel (keeps value / hue): no neon greens or orange flecks."""
+    mx = img.max(-1, keepdims=True)
+    mn = img.min(-1, keepdims=True)
+    sat = (mx - mn) / np.maximum(mx, 1e-3)
+    k = np.where(sat > max_s, max_s / np.maximum(sat, 1e-6), 1.0)
+    return mx - (mx - img) * k
+
+
+def photo_terrain(name):
+    target, flat, nstr, rough0, rough_dark, ao_k, max_s = PHOTO_SETS[name]
+    src = SRC_DIR / f"{name}_source.jpg"
+    img = np.asarray(Image.open(src).convert("RGB").resize((S, S), Image.LANCZOS)).astype(float)
+    img = make_seamless(img)
+    img = flatten_low_freq(img, S / 10, flat)
+    img = destreak(img)
+    img = grade_to(img, target)
+    img = cap_saturation(img, max_s)
+    img = grade_to(img, target)
+    albedo = np.clip(img, 0, 255)
+    lum = albedo.mean(-1) / 255.0
+    # height: mid/high-frequency luminance (dark joints, ruts and crevices are low)
+    height = blur_wrap(lum, 1.0) - blur_wrap(lum, 22.0)
+    height = height / (np.abs(height).max() + 1e-6)
+    ao = np.clip(ao_from_height(height, 6.0, 1.2), 0, 1)
+    ao = 1.0 - ao_k * (1.0 - ao)
+    dark = 1.0 - norm01(blur_wrap(lum, 2.0))
+    rough = np.clip(rough0 + rough_dark * (dark - 0.5), 0.3, 1.0)
+    save_set(name, albedo, height * 6.0, nstr, rough, ao)
+
+
+# Grass cards (512^2 RGBA, 4x supersampled) for the 4 stratified [[world.grass]] bands.
+# Tintable neutral-olive values: pack.toml tint_base / tint_tip multiply these, landing in
+# PALETTE.md sec. 3. Root at the bottom edge, >= 3 px alpha-0 margin on top / left / right,
+# every rib/vein kept inside its blade (leaf_painter), colour bled under transparent texels.
 CARD = 512
 SUP = 4
-CS = CARD * SUP
+G_DEEP = np.array([118, 132, 98])  # shaded base / inner blades
+G_MID = np.array([168, 184, 136])  # main blade
+G_TIP = np.array([206, 216, 168])  # sunlit tip
+G_DRY = np.array([222, 208, 158])  # sun-bleached sedge tips
 
 
-def bezier(p0, p1, p2, n):
-    t = np.linspace(0, 1, n)[:, None]
-    return (1 - t) ** 2 * np.array(p0) + 2 * (1 - t) * t * np.array(p1) + t ** 2 * np.array(p2)
+def _lp():
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import leaf_painter
+    return leaf_painter
 
 
-def finish_card(img, name):
-    """Downsample with premultiplied alpha, bleed colours into transparent texels, save."""
-    a = np.asarray(img).astype(float) / 255.0
-    pm = a[..., :3] * a[..., 3:4]
-    small = Image.fromarray((np.concatenate([pm, a[..., 3:4]], -1) * 255).astype(np.uint8),
-                            "RGBA").resize((CARD, CARD), Image.BOX)
-    s = np.asarray(small).astype(float) / 255.0
-    alpha = s[..., 3]
-    rgb = np.where(alpha[..., None] > 1e-3, s[..., :3] / np.maximum(alpha[..., None], 1e-3), 0)
-    # colour bleed: nearest opaque texel colour for every transparent texel
-    solid = alpha > 0.5
-    if solid.any():
-        _, (iy, ix) = ndimage.distance_transform_edt(~solid, return_indices=True)
-        bleed = rgb[iy, ix]
-        rgb = np.where(solid[..., None], rgb, bleed)
-    # clean alpha: crush near-zero dust, keep AA edges
-    alpha = np.where(alpha < 0.06, 0.0, alpha)
-    out = np.concatenate([np.clip(rgb, 0, 1), alpha[..., None]], -1)
-    Image.fromarray((out * 255 + 0.5).astype(np.uint8), "RGBA").save(TEX_DIR / name, optimize=True)
-    print(f"  {name}: coverage {float((alpha > 0.5).mean()):.2f}")
-
-
-def shade(c, k):
-    return tuple(int(max(0, min(255, v * k))) for v in c) + (255,)
-
-
-def card_sword_fern():
-    rng = np.random.default_rng(501)
-    img = Image.new("RGBA", (CS, CS), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    root = (CS * 0.5, CS * 0.995)
-    nf = 9
-    for i in range(nf):
-        side = -1 if i % 2 else 1
-        spread = (i - (nf - 1) / 2) / ((nf - 1) / 2)
-        tip = (CS * (0.5 + 0.46 * spread + rng.uniform(-0.03, 0.03)),
-               CS * (0.06 + 0.22 * abs(spread) ** 1.6 + rng.uniform(0, 0.05)))
-        ctrl = (CS * (0.5 + 0.18 * spread), CS * (0.25 + 0.1 * rng.random()))
-        pts = bezier(root, ctrl, tip, 60)
-        base_col = np.array([150, 186, 112]) * rng.uniform(0.85, 1.08)
-        lw = int(CS * 0.007)
-        d.line([tuple(p) for p in pts], fill=shade(base_col, 0.62), width=lw)
-        n = 46
-        for k in range(4, n):
-            t = k / n
-            j = int(t * 59)
-            p = pts[j]
-            tang = pts[min(j + 1, 59)] - pts[max(j - 1, 0)]
-            tang /= np.linalg.norm(tang) + 1e-9
-            nrm = np.array([-tang[1], tang[0]])
-            length = CS * 0.085 * math.sin(math.pi * min(1.0, t * 1.15)) ** 0.7 * (1.08 - 0.5 * t)
-            width = length * 0.2
-            for s_ in (-1, 1):
-                dirv = (nrm * s_ * 0.8 + tang * 0.55)
-                dirv /= np.linalg.norm(dirv)
-                tipp = p + dirv * length
-                side_v = np.array([-dirv[1], dirv[0]]) * width * 0.5
-                poly = [tuple(p + side_v), tuple(p + dirv * length * 0.45 + side_v * 1.1),
-                        tuple(tipp), tuple(p + dirv * length * 0.45 - side_v * 1.1),
-                        tuple(p - side_v)]
-                c = base_col * (0.9 + 0.25 * t) * rng.uniform(0.92, 1.08)
-                d.polygon(poly, fill=shade(c, 1.0))
-                d.line([tuple(p), tuple(tipp)], fill=shade(c, 0.8), width=max(1, lw // 3))
-    finish_card(img, "grass_sword_fern.png")
+def grass_blade(cv, rng, x0, h, lean, w0, c0, c1, flop=False):
+    lp = _lp()
+    base = np.array([x0, CARD + 2.0])
+    tip = np.array([x0 + lean * h, CARD - h])
+    if flop:  # arching blade falling over to one side
+        tip = np.array([x0 + np.sign(lean + 1e-3) * h * 0.75, CARD - h * 0.45])
+        ctrl = np.array([x0 + lean * h * 0.3, CARD - h * 0.95])
+    else:
+        ctrl = np.array([x0 + lean * h * 0.25, CARD - h * 0.6])
+    pts = lp.bezier([base, ctrl, tip], 22)
+    t = np.linspace(0, 1, 22)
+    widths = w0 * (1 - t) ** 0.7 + 0.15
+    cv.blade(pts, widths, c0, c1, fold_dark=0.84, rib=0.08, rib_frac=0.18)
 
 
 def card_coastal_sedge():
+    """Low coastal tuft (10-22 u): dense short arching sedge, sun-bleached straw tips."""
+    lp = _lp()
     rng = np.random.default_rng(502)
-    img = Image.new("RGBA", (CS, CS), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    for i in range(110):
-        x0 = CS * (0.5 + rng.normal(0, 0.11))
-        root = (x0, CS * 0.998)
-        lean = rng.normal(0, 0.22)
-        h = CS * rng.uniform(0.45, 0.95)
-        tip = (x0 + lean * CS * 0.55, CS - h)
-        if rng.random() < 0.25:  # a few blades flop over
-            tip = (x0 + np.sign(lean + 1e-3) * CS * rng.uniform(0.3, 0.45), CS * rng.uniform(0.35, 0.6))
-        ctrl = (x0 + lean * CS * 0.12, CS - h * 0.6)
-        pts = bezier(root, ctrl, tip, 40)
-        w0 = CS * rng.uniform(0.006, 0.012)
-        left, right = [], []
-        for k, p in enumerate(pts):
-            t = k / 39
-            tang = pts[min(k + 1, 39)] - pts[max(k - 1, 0)]
-            tang /= np.linalg.norm(tang) + 1e-9
-            nrm = np.array([-tang[1], tang[0]]) * w0 * (1 - t) ** 0.8
-            left.append(tuple(p + nrm))
-            right.append(tuple(p - nrm))
-        c0 = np.array([188, 206, 140]) * rng.uniform(0.82, 1.06)
-        d.polygon(left + right[::-1], fill=shade(c0, 1.0))
-        # straw tip
-        tip_pts = left[30:] + right[30:][::-1]
-        d.polygon(tip_pts, fill=shade(np.array([226, 214, 160]) * rng.uniform(0.9, 1.05), 1.0))
-    for i in range(7):  # seed heads
-        x = CS * (0.5 + rng.normal(0, 0.12))
-        top = CS * rng.uniform(0.08, 0.3)
-        d.line([(x, CS), (x + rng.normal(0, CS * 0.02), top)], fill=(176, 170, 120, 255),
-               width=int(CS * 0.004))
-        d.ellipse([x - CS * 0.008, top - CS * 0.03, x + CS * 0.008, top + CS * 0.03],
-                  fill=(196, 176, 120, 255))
-    finish_card(img, "grass_coastal_sedge.png")
+    cv = lp.Canvas(CARD, CARD, SUP)
+    for i in range(140):
+        x0 = CARD * (0.5 + np.clip(rng.normal(0, 0.12), -0.3, 0.3))
+        h = CARD * rng.uniform(0.35, 0.9)
+        lean = rng.normal(0, 0.28)
+        dry = rng.random() < 0.35
+        c0 = G_DEEP * rng.uniform(0.85, 1.05)
+        c1 = (G_DRY if dry else G_TIP) * rng.uniform(0.9, 1.04)
+        grass_blade(cv, rng, x0, h, lean, CARD * rng.uniform(0.010, 0.018), c0, c1,
+                    flop=rng.random() < 0.2)
+    return cv.finish(TEX_DIR / "grass_coastal_sedge.png", margin=3)
 
 
-def heart_leaf(cx, cy, size, angle, droop):
-    pts = []
-    for k in range(60):
-        t = k / 59 * 2 * math.pi
-        # sagittate (arrow-head) taro leaf outline
-        x = 16 * math.sin(t) ** 3
-        y = 13 * math.cos(t) - 5 * math.cos(2 * t) - 2 * math.cos(3 * t) - math.cos(4 * t)
-        x, y = x / 17.0, -y / 17.0
-        y += droop * x * x
-        pts.append((x, y))
-    ca, sa = math.cos(angle), math.sin(angle)
-    return [(cx + size * (x * ca - y * sa), cy + size * (x * sa + y * ca)) for x, y in pts]
+def card_sword_fern():
+    """Tropical fern frond clump (26-58 u): arching pinnate sword-fern fronds."""
+    lp = _lp()
+    rng = np.random.default_rng(501)
+    cv = lp.Canvas(CARD, CARD, SUP)
+    nf = 9
+    order = sorted(range(nf), key=lambda i: abs(i - (nf - 1) / 2), reverse=True)
+    for i in order:  # outer (lower, darker) fronds first, upright centre fronds on top
+        spread = (i - (nf - 1) / 2) / ((nf - 1) / 2)
+        root = np.array([CARD * 0.5 + spread * 6, CARD + 2.0])
+        a = abs(spread)
+        tip = np.array([CARD * (0.5 + 0.43 * spread), CARD * (0.12 + 0.50 * a ** 1.3)])
+        ctrl = np.array([CARD * (0.5 + 0.30 * spread), CARD * (0.12 + 0.12 * a + 0.05 * rng.random())])
+        pts = lp.bezier([root, ctrl, tip], 40)
+        k = 0.8 + 0.25 * (1 - abs(spread))
+        cv.pinnate(pts, CARD * 0.085, CARD * 0.022, G_DEEP * k, G_TIP * k, rachis_w=2.2,
+                   start=0.12, count=26, angle=1.05, droop=0.15, fold_dark=0.8, taper=0.55,
+                   rng=rng)
+    return cv.finish(TEX_DIR / "grass_sword_fern.png", margin=3)
 
 
 def card_broadleaf():
+    """Chest-high broad-leaf jungle plant (54-108 u): heliconia / wild-ginger style broad
+    ovate leaves on long petioles + a few lance leaves at the base."""
+    lp = _lp()
     rng = np.random.default_rng(503)
-    img = Image.new("RGBA", (CS, CS), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    leaves = [(-0.26, 0.42, 0.20), (0.27, 0.40, 0.21), (0.0, 0.22, 0.24), (-0.12, 0.58, 0.16),
-              (0.15, 0.62, 0.15)]
-    for lx, ly, ls in leaves:
-        cx, cy = CS * (0.5 + lx), CS * ly
-        size = CS * ls
-        ang = math.pi + lx * 1.4 + rng.normal(0, 0.1)  # tips point down & outward
-        stem_top = (cx, cy - size * 0.55)
-        d.line([(CS * 0.5 + lx * CS * 0.1, CS), (cx, cy + size * 0.2), stem_top],
-               fill=(124, 150, 82, 255), width=int(CS * 0.012))
-        c = np.array([150, 196, 104]) * rng.uniform(0.85, 1.05)
-        poly = heart_leaf(cx, cy, size, ang, droop=0.25)
-        d.polygon(poly, fill=shade(c, 1.0))
-        # lighter half for a fold highlight
-        d.polygon([poly[i] for i in range(0, 31)] + [(cx, cy)], fill=shade(c, 1.12))
-        # veins: midrib from the petiole junction to the leaf tip, paired laterals
-        vc = shade(c, 1.25)
-        tipp = np.array(poly[30])
-        notch = np.array(poly[0])
-        junc = notch + (tipp - notch) * 0.22
-        veins = Image.new("RGBA", (CS, CS), (0, 0, 0, 0))
-        dv = ImageDraw.Draw(veins)
-        dv.line([tuple(junc), tuple(tipp)], fill=vc, width=int(CS * 0.006))
-        axis = tipp - junc
-        perp = np.array([-axis[1], axis[0]])
-        for k in range(1, 7):
-            t = k / 7.0
-            base_pt = junc + axis * t * 0.85
-            for sgn in (-1, 1):
-                end = base_pt + perp * sgn * 0.6 * (1.0 - 0.5 * t) + axis * 0.18
-                dv.line([tuple(base_pt), tuple(end)], fill=vc, width=max(2, int(CS * 0.003)))
-        leaf_mask = Image.new("L", (CS, CS), 0)
-        ImageDraw.Draw(leaf_mask).polygon(poly, fill=255)
-        leaf_mask = leaf_mask.filter(ImageFilter.MinFilter(9))  # keep veins inside the rim
-        va = np.minimum(np.asarray(veins)[..., 3], np.asarray(leaf_mask))
-        veins.putalpha(Image.fromarray(va.astype(np.uint8)))
-        img.alpha_composite(veins)
-    # wild ginger lance leaves around the base
-    for i in range(10):
-        x0 = CS * (0.5 + rng.normal(0, 0.14))
-        tip = (x0 + rng.normal(0, CS * 0.18), CS * rng.uniform(0.45, 0.7))
-        pts = bezier((x0, CS), (x0, CS * 0.8), tip, 30)
-        left, right = [], []
-        for k, p in enumerate(pts):
-            t = k / 29
-            tang = pts[min(k + 1, 29)] - pts[max(k - 1, 0)]
-            tang /= np.linalg.norm(tang) + 1e-9
-            w = CS * 0.03 * math.sin(math.pi * t) ** 0.8 + CS * 0.002
-            nrm = np.array([-tang[1], tang[0]]) * w
-            left.append(tuple(p + nrm))
-            right.append(tuple(p - nrm))
-        d.polygon(left + right[::-1], fill=shade(np.array([140, 178, 96]) * rng.uniform(0.8, 1.0), 1))
-    finish_card(img, "grass_broadleaf.png")
+    cv = lp.Canvas(CARD, CARD, SUP)
+    for i in range(8):  # basal lance leaves
+        x0 = CARD * (0.5 + rng.normal(0, 0.08))
+        side = -1 if i % 2 else 1
+        base = (x0, CARD + 2.0)
+        tip = (x0 + side * CARD * rng.uniform(0.12, 0.3), CARD * rng.uniform(0.5, 0.7))
+        cv.broad_leaf(base, tip, CARD * 0.06, G_DEEP * 0.9, G_MID * 0.95, shape="lance",
+                      bend=side * 0.08, veins=0)
+    leaves = [(-0.30, 0.40, 0.20, -1), (0.30, 0.36, 0.21, 1), (-0.06, 0.12, 0.22, -1),
+              (0.12, 0.20, 0.20, 1), (-0.18, 0.62, 0.16, -1), (0.2, 0.62, 0.15, 1)]
+    for lx, ly, ls, side in leaves:
+        junc = np.array([CARD * (0.5 + lx * 0.45), CARD * (ly + 0.22)])
+        tip = np.array([CARD * (0.5 + lx * 1.15 + side * 0.06), CARD * (ly + 0.02)])
+        # petiole from the root to the leaf junction (drawn first, under the blade)
+        pet = lp.bezier([(CARD * 0.5 + lx * 30, CARD + 2.0), (CARD * (0.5 + lx * 0.3), CARD * 0.8), junc], 16)
+        cv.blade(pet, np.linspace(CARD * 0.016, CARD * 0.008, 16), G_DEEP, G_MID * 0.9)
+        k = rng.uniform(0.92, 1.06)
+        cv.broad_leaf(junc, tip, CARD * ls * 0.62, G_MID * k * 0.95, G_TIP * k,
+                      shape="ovate", bend=side * 0.06, veins=8, n=30)
+    return cv.finish(TEX_DIR / "grass_broadleaf.png", margin=3)
 
 
 def card_mangrove_reeds():
+    """Tall marsh cluster (48-112 u): reeds + young elephant-ear (taro) and palm shoots."""
+    lp = _lp()
     rng = np.random.default_rng(504)
-    img = Image.new("RGBA", (CS, CS), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    for i in range(80):
-        x0 = CS * (0.5 + rng.normal(0, 0.15))
-        h = CS * rng.uniform(0.6, 0.99)
-        lean = rng.normal(0, 0.07)
-        tip = (x0 + lean * CS, CS - h)
-        pts = bezier((x0, CS), (x0 + lean * CS * 0.2, CS - h * 0.5), tip, 40)
-        w0 = CS * rng.uniform(0.005, 0.01)
-        left, right = [], []
-        for k, p in enumerate(pts):
-            t = k / 39
-            tang = pts[min(k + 1, 39)] - pts[max(k - 1, 0)]
-            tang /= np.linalg.norm(tang) + 1e-9
-            nrm = np.array([-tang[1], tang[0]]) * w0 * (1 - 0.85 * t)
-            left.append(tuple(p + nrm))
-            right.append(tuple(p - nrm))
-        c = np.array([150, 184, 112]) * rng.uniform(0.72, 1.0)
-        d.polygon(left + right[::-1], fill=shade(c, 1.0))
-        if rng.random() < 0.16:  # brown seed plume
-            px, py = tip
-            for k in range(14):
-                a = -math.pi / 2 + rng.normal(0, 0.35)
-                L = CS * rng.uniform(0.02, 0.05)
-                d.line([(px, py + CS * 0.03), (px + L * math.cos(a), py + CS * 0.03 + L * math.sin(a))],
-                       fill=(170, 136, 92, 255), width=int(CS * 0.004))
-    # a few broad sedge leaves arching outward at the base
-    for i in range(12):
-        x0 = CS * (0.5 + rng.normal(0, 0.1))
-        side = 1 if i % 2 else -1
-        tip = (x0 + side * CS * rng.uniform(0.2, 0.4), CS * rng.uniform(0.35, 0.6))
-        pts = bezier((x0, CS), (x0 + side * CS * 0.05, CS * 0.45), tip, 40)
-        w0 = CS * 0.014
-        left, right = [], []
-        for k, p in enumerate(pts):
-            t = k / 39
-            tang = pts[min(k + 1, 39)] - pts[max(k - 1, 0)]
-            tang /= np.linalg.norm(tang) + 1e-9
-            nrm = np.array([-tang[1], tang[0]]) * w0 * (1 - t) ** 0.7
-            left.append(tuple(p + nrm))
-            right.append(tuple(p - nrm))
-        d.polygon(left + right[::-1], fill=shade(np.array([132, 168, 100]) * rng.uniform(0.85, 1.0), 1))
-    finish_card(img, "grass_mangrove_reeds.png")
+    cv = lp.Canvas(CARD, CARD, SUP)
+    for i in range(70):  # tall reeds behind
+        x0 = CARD * (0.5 + np.clip(rng.normal(0, 0.15), -0.4, 0.4))
+        grass_blade(cv, rng, x0, CARD * rng.uniform(0.6, 0.95), rng.normal(0, 0.08),
+                    CARD * rng.uniform(0.008, 0.013), G_DEEP * rng.uniform(0.85, 1.0),
+                    (G_DRY if rng.random() < 0.2 else G_TIP) * rng.uniform(0.9, 1.0))
+    for side in (-1, 1):  # young palm shoots: narrow pinnate fans
+        root = np.array([CARD * (0.5 + side * 0.12), CARD + 2.0])
+        tip = np.array([CARD * (0.5 + side * 0.36), CARD * 0.16])
+        pts = lp.bezier([root, (CARD * (0.5 + side * 0.16), CARD * 0.35), tip], 30)
+        cv.pinnate(pts, CARD * 0.07, CARD * 0.016, G_DEEP, G_TIP, rachis_w=2.0, start=0.2,
+                   count=18, angle=0.6, droop=0.35, taper=0.4, rng=rng)
+    for lx, ly, ls, side in ((-0.14, 0.34, 0.2, -1), (0.1, 0.24, 0.22, 1), (0.0, 0.52, 0.17, 1)):
+        junc = np.array([CARD * (0.5 + lx), CARD * (ly + 0.16)])
+        tip = np.array([CARD * (0.5 + lx + side * 0.2), CARD * (ly + 0.2)])
+        pet = lp.bezier([(CARD * 0.5, CARD + 2.0), (CARD * (0.5 + lx * 0.5), CARD * 0.7), junc], 16)
+        cv.blade(pet, np.linspace(CARD * 0.018, CARD * 0.009, 16), G_DEEP, G_MID)
+        cv.broad_leaf(junc, tip, CARD * ls * 0.75, G_MID, G_TIP, shape="sagittate", lobe=0.32,
+                      bend=-side * 0.05, veins=6)
+    return cv.finish(TEX_DIR / "grass_mangrove_reeds.png", margin=3)
+
+
+# --------------------------------------------------------------------------------------------
+# Sunny tropical sky: 6 cubemap faces + drifting trade-wind cloud layer
+# --------------------------------------------------------------------------------------------
+SKY_DIR = TEX_DIR / "sky_env"
+SKY_N = 1024
+SKY_ZENITH = "#1E6FD9"
+SKY_MID = "#4FA3E8"
+SKY_HORIZON = "#A8D8F5"
+CLOUD_TOP = "#F5F8FC"
+CLOUD_UNDER = "#C7DDF0"
+
+
+def srgb_to_lin(c):
+    c = np.asarray(c, float) / 255.0
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+def lin_to_srgb8(c):
+    c = np.clip(c, 0, 1)
+    s = np.where(c <= 0.0031308, c * 12.92, 1.055 * np.power(c, 1 / 2.4) - 0.055)
+    return (s * 255 + 0.5).astype(np.uint8)
+
+
+def hex_lin(h):
+    return srgb_to_lin([int(h[i:i + 2], 16) for i in (1, 3, 5)])
+
+
+def sun_dir_from_pack():
+    """Direction TOWARD the sun (id Tech 3 Z-up) = -[world.sun].direction from pack.toml."""
+    import tomllib
+    pk = tomllib.loads((MAP_DIR / "pack.toml").read_text())
+    d = -np.array(pk["world"]["sun"]["direction"], float)
+    return d / np.linalg.norm(d)
+
+
+def face_dirs(face, n):
+    """Unit view directions for every texel of one farbox face, matching the ETGold client
+    (q3_sky.wgsl sky_farbox_uv / visual_lab sky_probe sample_et_farbox, incl. sky_texorder):
+    u = (s + 1) / 2, v = 1 - (t + 1) / 2 per face."""
+    v, u = (np.mgrid[0:n, 0:n] + 0.5) / n
+    s = 2 * u - 1
+    t = 1 - 2 * v
+    one = np.ones_like(s)
+    d = {"rt": (one, -s, t), "lf": (-one, s, t), "bk": (s, one, t), "ft": (-s, -one, t),
+         "up": (-t, -s, one), "dn": (t, -s, -one)}[face]
+    d = np.stack(d, -1)
+    return d / np.linalg.norm(d, axis=-1, keepdims=True)
+
+
+def _periodic_sample(tex, x, y):
+    """Bilinear wrap sample of a periodic 2D field at float texel coords."""
+    n = tex.shape[0]
+    return ndimage.map_coordinates(tex, [np.mod(y, n), np.mod(x, n)], order=1, mode="grid-wrap")
+
+
+def cloud_field(n, seed, cells=7):
+    """Seamless puffy cumulus density in [0, 1]: a low-frequency 'where clouds are' mask times
+    rounded billows (periodic Worley puffs + FFT noise), softly blurred (all periodic)."""
+    mask = norm01(spectral(n, seed, beta=3.2, fmin=2, fmax=10))
+    f1, _, _ = worley(n, cells * 3, seed + 3, jitter=0.9)
+    puffs = np.clip(1.0 - f1 / 0.75, 0, 1) ** 0.8  # rounded cauliflower lobes
+    f1b, _, _ = worley(n, cells * 7, seed + 4, jitter=0.9)
+    small = np.clip(1.0 - f1b / 0.8, 0, 1) ** 0.9
+    billow = norm01(spectral(n, seed + 1, beta=2.4, fmin=3, fmax=n / 12))
+    d = 0.55 * mask + 0.2 * puffs * mask + 0.1 * small * mask + 0.25 * billow * mask
+    return norm01(blur_wrap(d, 1.5))
+
+
+def sky_color(d, sun):
+    """Linear RGB of the clear sky (gradient + warm sun glow + soft disc) for directions d."""
+    zen, mid, hor = hex_lin(SKY_ZENITH), hex_lin(SKY_MID), hex_lin(SKY_HORIZON)
+    elev = np.degrees(np.arcsin(np.clip(d[..., 2], -1, 1)))
+    stops = [(-90, hor * 0.93), (0, hor), (4, hor * 0.82 + mid * 0.18), (14, mid * 0.75 + hor * 0.25),
+             (30, mid), (55, mid * 0.45 + zen * 0.55), (90, zen)]
+    col = np.zeros(d.shape)
+    xs = [s[0] for s in stops]
+    for c in range(3):
+        col[..., c] = np.interp(elev, xs, [s[1][c] for s in stops])
+    cosang = np.clip((d * sun).sum(-1), -1, 1)
+    warm = np.array([1.0, 0.93, 0.80])
+    # broad aureole brightening the horizon on the sun side + tight warm glow + disc
+    aureole = 0.22 * np.exp((cosang - 1) * 3.0) * (0.6 + 0.4 * np.exp(-np.maximum(elev, 0) / 25))
+    glow = 0.55 * np.exp((cosang - 1) * 40.0)
+    disc = np.clip((cosang - math.cos(math.radians(1.1))) / (math.cos(math.radians(0.6))
+                                                         - math.cos(math.radians(1.1))), 0, 1)
+    col = col + warm * (aureole + glow)[..., None]
+    col = col * (1 - disc[..., None]) + np.array([1.0, 0.99, 0.95]) * 3.0 * disc[..., None]
+    return col
+
+
+def sky_faces():
+    SKY_DIR.mkdir(parents=True, exist_ok=True)
+    sun = sun_dir_from_pack()
+    print(f"  sun toward {sun.round(3)} (elev {math.degrees(math.asin(sun[2])):.1f} deg, "
+          f"az {math.degrees(math.atan2(sun[1], sun[0])):.1f} deg)")
+    field = cloud_field(1024, 911, cells=6)
+    top_c, und_c = hex_lin(CLOUD_TOP), hex_lin(CLOUD_UNDER)
+    hor = hex_lin(SKY_HORIZON)
+    sun_xy = sun[:2] / (np.linalg.norm(sun[:2]) + 1e-9)
+    for face in ("rt", "bk", "lf", "ft", "up", "dn"):
+        d = face_dirs(face, SKY_N)
+        col = sky_color(d, sun)
+        # low trade-wind cumulus band baked on the far horizon (overhead clouds come from the
+        # scrolling clouds.png stage): project onto a cloud deck, thin out toward the zenith
+        e = d[..., 2]
+        above = e > 0.0
+        k = 1.0 / np.maximum(e + 0.045, 1e-3)
+        px = d[..., 0] * k * 75.0
+        py = d[..., 1] * k * 75.0
+        dens = _periodic_sample(field, px, py)
+        dens_s = _periodic_sample(field, px + sun_xy[0] * 6, py + sun_xy[1] * 6)
+        band = np.clip(1.0 - (e - 0.02) / 0.40, 0, 1) * np.clip(e / 0.010, 0, 1)
+        cov = np.clip((dens - 0.50) / 0.14, 0, 1) ** 1.2 * band * above
+        lit = np.clip(0.6 + (dens - dens_s) * 5.0 - 0.25 * np.clip((dens - 0.6) / 0.3, 0, 1), 0, 1)
+        ccol = und_c + (top_c - und_c) * lit[..., None]
+        haze = np.clip(np.exp(-np.maximum(e, 0) / 0.05), 0, 1)[..., None]  # distant -> haze
+        ccol = ccol * (1 - 0.55 * haze) + hor * 0.55 * haze
+        col = col * (1 - cov[..., None] * 0.92) + ccol * (cov[..., None] * 0.92)
+        Image.fromarray(lin_to_srgb8(col), "RGB").save(SKY_DIR / f"sky_{face}.png", optimize=True)
+        print(f"  sky_env/sky_{face}.png")
+
+
+def sky_clouds():
+    """clouds.png: 1024^2 seamless RGBA sunlit cumulus with clean alpha (alpha = 0 clear sky,
+    RGB bled everywhere so the blend never fringes)."""
+    n = 1024
+    dens = cloud_field(n, 4243, cells=5)
+    cov = np.clip((dens - 0.46) / 0.16, 0, 1) ** 1.1
+    shift = np.roll(np.roll(dens, 7, 0), -6, 1)
+    lit = np.clip(0.65 + (dens - shift) * 5.0 - 0.3 * np.clip((dens - 0.62) / 0.3, 0, 1), 0, 1)
+    top_c, und_c = hex_lin(CLOUD_TOP), hex_lin(CLOUD_UNDER)
+    rgb = und_c + (top_c - und_c) * lit[..., None]
+    alpha = np.where(cov < 0.02, 0.0, np.clip(cov * 0.95, 0, 0.95))
+    out = np.concatenate([lin_to_srgb8(rgb), (alpha * 255 + 0.5).astype(np.uint8)[..., None]], -1)
+    Image.fromarray(out, "RGBA").save(SKY_DIR / "clouds.png", optimize=True)
+    print(f"  sky_env/clouds.png coverage {float((alpha > 0.3).mean()):.2f}")
+
+
+# --------------------------------------------------------------------------------------------
+# QA contact sheets (gitignored preview_*.png under reference/qa/)
+# --------------------------------------------------------------------------------------------
+QA_DIR = MAP_DIR / "reference" / "qa"
+
+
+def qa_sheets():
+    QA_DIR.mkdir(parents=True, exist_ok=True)
+    names = ["coral_sand", "tropical_jungle", "volcanic_basalt", "laterite_mud"]
+    T = 256
+    sheet = Image.new("RGB", (T * 3 * 2 + 16, T * 3 * 2 + 16), (0, 0, 0))
+    for i, n in enumerate(names):
+        im = Image.open(TEX_DIR / f"{n}_albedo.png").convert("RGB").resize((T, T), Image.LANCZOS)
+        ox, oy = (i % 2) * (T * 3 + 16), (i // 2) * (T * 3 + 16)
+        for y in range(3):
+            for x in range(3):
+                sheet.paste(im, (ox + x * T, oy + y * T))
+    sheet.save(QA_DIR / "preview_terrain_3x3.png")
+    # full-res 2x2 tile seam check of every set (albedo | normal)
+    for n in names:
+        a = Image.open(TEX_DIR / f"{n}_albedo.png").convert("RGB")
+        nm = Image.open(TEX_DIR / f"{n}_normal.png").convert("RGB")
+        s2 = Image.new("RGB", (1024, 512))
+        for k, im in enumerate((a, nm)):
+            t = im.resize((256, 256), Image.LANCZOS)
+            for y in range(2):
+                for x in range(2):
+                    s2.paste(t, (k * 512 + x * 256, y * 256))
+        s2.save(QA_DIR / f"preview_terrain_{n}.png")
+    # sky cross (horizontal: lf ft rt bk around, up / dn above / below ft... id-style strip)
+    F = 256
+    faces = {f: Image.open(SKY_DIR / f"sky_{f}.png").convert("RGB").resize((F, F), Image.LANCZOS)
+             for f in ("rt", "bk", "lf", "ft", "up", "dn")}
+    cross = Image.new("RGB", (F * 4, F * 3), (0, 0, 0))
+    # walking +X(rt) -> -Y(ft) -> -X(lf) -> +Y(bk) keeps right edge -> next left edge seams
+    for k, f in enumerate(("rt", "ft", "lf", "bk")):
+        cross.paste(faces[f], (k * F, F))
+    cross.save(QA_DIR / "preview_sky_strip.png")
+    up = Image.new("RGB", (F * 3, F), (0, 0, 0))
+    for k, f in enumerate(("ft", "up", "clouds")):
+        if f == "clouds":
+            c = Image.open(SKY_DIR / "clouds.png").convert("RGBA").resize((F, F), Image.LANCZOS)
+            bg = Image.new("RGBA", (F, F), (79, 163, 232, 255))
+            bg.alpha_composite(c)
+            up.paste(bg.convert("RGB"), (k * F, 0))
+        else:
+            up.paste(faces[f], (k * F, 0))
+    up.save(QA_DIR / "preview_sky_faces.png")
+    # grass cards over a neutral + a tinted (pack.toml tint) backdrop
+    cards = ["grass_coastal_sedge", "grass_sword_fern", "grass_broadleaf", "grass_mangrove_reeds"]
+    gs = Image.new("RGB", (256 * 4, 512), (0, 0, 0))
+    tints = [(0.50, 0.56, 0.30), (0.36, 0.51, 0.22), (0.30, 0.45, 0.19), (0.34, 0.47, 0.22)]
+    for i, n in enumerate(cards):
+        im = Image.open(TEX_DIR / f"{n}.png").convert("RGBA").resize((256, 256), Image.LANCZOS)
+        bg = Image.new("RGBA", (256, 256), (128, 134, 140, 255))
+        bg.alpha_composite(im)
+        gs.paste(bg.convert("RGB"), (i * 256, 0))
+        arr = np.asarray(im).astype(float)
+        arr[..., :3] *= np.array(tints[i]) * 1.6
+        tim = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), "RGBA")
+        bg2 = Image.new("RGBA", (256, 256), (96, 80, 60, 255))
+        bg2.alpha_composite(tim)
+        gs.paste(bg2.convert("RGB"), (i * 256, 256))
+    gs.save(QA_DIR / "preview_grass_cards.png")
+    print(f"  QA sheets -> {QA_DIR}")
 
 
 # --------------------------------------------------------------------------------------------
@@ -622,22 +788,35 @@ textures/dublon/lagoon_water
 
 
 def main():
+    import sys
+    want = set(sys.argv[1:]) or {"terrain", "grass", "sky", "water", "qa"}
     TEX_DIR.mkdir(parents=True, exist_ok=True)
     SHADER_DIR.mkdir(parents=True, exist_ok=True)
-    print("terrain materials")
-    coral_sand()
-    tropical_jungle()
-    volcanic_basalt()
-    laterite_mud()
-    print("grass cards")
-    card_sword_fern()
-    card_coastal_sedge()
-    card_broadleaf()
-    card_mangrove_reeds()
-    print("water")
-    lagoon_water()
-    (SHADER_DIR / "dublon_water.shader").write_text(WATER_SHADER)
-    print("  dublon_water.shader")
+    if "terrain" in want:
+        print("terrain materials (photographic sources -> seamless PBR)")
+        for name in PHOTO_SETS:
+            if (SRC_DIR / f"{name}_source.jpg").is_file():
+                photo_terrain(name)
+            else:  # procedural fallbacks (laterite_mud has none: its source is required)
+                {"coral_sand": coral_sand, "tropical_jungle": tropical_jungle,
+                 "volcanic_basalt": volcanic_basalt}[name]()
+    if "grass" in want:
+        print("grass cards")
+        for fn in (card_coastal_sedge, card_sword_fern, card_broadleaf, card_mangrove_reeds):
+            info = fn()
+            if not info["ok"]:
+                raise SystemExit(f"grass card failed margin/fringe check: {info}")
+    if "sky" in want:
+        print("sky")
+        sky_faces()
+        sky_clouds()
+    if "water" in want:
+        print("water")
+        lagoon_water()
+        (SHADER_DIR / "dublon_water.shader").write_text(WATER_SHADER)
+        print("  dublon_water.shader")
+    if "qa" in want:
+        qa_sheets()
 
 
 if __name__ == "__main__":

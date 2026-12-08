@@ -1,5 +1,5 @@
 # Dublon Island foliage kit piece. Built by ../build_foliage.py (Blender) into
-# src/models/dublon/foliage/palm_coconut_tall_b.glb (+ _lod1.glb).
+# src/models/dublon/foliage/palm_coconut_tall_b.glb (+ _lod1.glb). Reference: reference.png.
 
 [prop]
 map = "dublon_island"
@@ -8,9 +8,9 @@ category = "tree"
 solid = true
 has_lod1 = true
 wind_sway = true
-dimensions_et = [160.0, 160.0, 620.0]
+dimensions_et = [380.0, 380.0, 620.0]
 forward_axis = "+X"
-description = "Tall seaside coconut palm with a strong curved lean, 16 fronds, dead fronds and a heavy coconut cluster."
+description = "Tallest seaside coconut palm with a strong curved lean, 17 arching fronds, a dead frond and a heavy coconut cluster."
 
 [[material]]
 slot = "coconut"

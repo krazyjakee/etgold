@@ -1,5 +1,5 @@
 # Dublon Island foliage kit piece. Built by ../build_foliage.py (Blender) into
-# src/models/dublon/foliage/tree_banyan_jungle.glb (+ _lod1.glb).
+# src/models/dublon/foliage/tree_banyan_jungle.glb (+ _lod1.glb). Reference: reference.png.
 
 [prop]
 map = "dublon_island"
@@ -8,9 +8,9 @@ category = "tree"
 solid = true
 has_lod1 = true
 wind_sway = true
-dimensions_et = [384.0, 384.0, 480.0]
+dimensions_et = [500.0, 500.0, 540.0]
 forward_axis = "+X"
-description = "Buttress-rooted jungle banyan: fused trunk, six plank buttresses, aerial prop roots dropping to the ground and a broad dense canopy."
+description = "Buttress-rooted jungle banyan: fused twisting trunk, six plank buttresses, eight spreading limbs, sixteen aerial prop roots and a broad umbrella canopy."
 
 [[material]]
 slot = "jungle_cluster"

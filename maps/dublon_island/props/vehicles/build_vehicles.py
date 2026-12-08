@@ -66,6 +66,37 @@ def opoly(acc: Acc, pts, hint) -> None:
     acc.poly(clean)
 
 
+def link_v(acc: Acc, *, closed=False, sharp_deg=35.0):
+    """Link an accumulator KEEPING its authored winding (`opoly` hints, cube/cone/hull
+    primitives). `prop_lib._link_mesh_object` re-runs Blender's region-based
+    `recalc_face_normals`, which scrambles unwelded open skins (e.g. turns an inner transom to
+    face the outer plate), so every face is restored to its pre-link normal. `closed=True`
+    additionally orients watertight solids outward (track loops)."""
+    if acc.is_empty():
+        return None
+    acc.bm.normal_update()
+    want = [f.normal.copy() for f in acc.bm.faces]
+    obj = acc.link()
+    import bmesh
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    bm.faces.ensure_lookup_table()
+    for f, w in zip(bm.faces, want):
+        if w.length > 1e-6 and f.normal.dot(w) < 0:
+            f.normal_flip()
+    bm.to_mesh(obj.data)
+    bm.free()
+    if closed:
+        K.orient_object_outward(obj, closed_only=True)
+    me = obj.data
+    for p in me.polygons:
+        p.use_smooth = True
+    if hasattr(me, "set_sharp_from_angle"):
+        me.set_sharp_from_angle(angle=math.radians(sharp_deg))
+    me.update()
+    return obj
+
+
 def obox(acc: Acc, lo, hi, matrix=None, bevel=0.0):
     c = [(a + b) / 2 for a, b in zip(lo, hi)]
     s = [abs(b - a) for a, b in zip(lo, hi)]
@@ -175,13 +206,15 @@ class VM:
         m = K.Mats(vehicle=True)
         self.m = m
         self.planks = m.vfs(K.TEX_PLANKS, tint=(1.0, 0.95, 0.88), rough=0.8)
-        self.deck = m.vfs(K.TEX_DECK, tint=(0.95, 0.92, 0.86), rough=0.85)
+        # thin hull skins are viewed from inside the boat AND outside: the skin materials are
+        # double-sided so no culled face can ever leave a see-through gap in a 1.5-2 u plank
+        self.deck = m.vfs(K.TEX_DECK, tint=(0.95, 0.92, 0.86), rough=0.85, double_sided=True)
         self.dark = m.vfs(K.TEX_DARK, tint=(1.0, 1.0, 1.0), rough=0.6)
         self.rust = m.vfs(K.TEX_RUST, tint=(0.9, 0.9, 0.9), rough=0.7)
         self.timber = m.vfs(K.TEX_TIMBER, tint=(1.0, 1.0, 1.0), rough=0.85)
 
-    def steel(self, key, tint, rough=0.55):
-        return self.m.vfs(K.TEX_STEEL, tint=tint, rough=rough, key=key)
+    def steel(self, key, tint, rough=0.55, double_sided=False):
+        return self.m.vfs(K.TEX_STEEL, tint=tint, rough=rough, key=key, double_sided=double_sided)
 
 
 def seg(c, hi, lo):
@@ -244,11 +277,11 @@ def build_dinghy(c: VM) -> None:
         for s in (1, -1):
             fit.cyl((-4, s * 27.4, 28.0), (-4, s * 27.4, 31.5), 0.9, seg=6)
         fit.box((57, 0, 33.6), (6, 2, 1.4))
-        fit.cyl((63.4, 0, 27), (64.0, 0, 27), 1.6, seg=8)
+        fit.cyl((63.0, 0, 27), (65.5, 0, 27), 1.6, seg=8)  # painter ring 1.5 u proud of the stem
         fuel = Acc("fuel_can", c.steel("dinghy_motor", (0.42, 0.46, 0.36), rough=0.45), units_per_tile=24.0)
         obox(fuel, (-52, 8, 5), (-44, 18, 16), bevel=0.6)
         fit.cyl((-48, 13, 16), (-48, 13, 18), 1.2, seg=6)
-        K.link_acc(fuel)
+        link_v(fuel)
     # outboard motor on the transom (stern = -X)
     motor = Acc("outboard", c.steel("dinghy_motor", (0.42, 0.46, 0.36), rough=0.45), units_per_tile=24.0)
     motor.box((-60.5, 0, 31.0), (7.0, 10.0, 9.0), bevel=0 if c.lod1 else 1.2)  # powerhead cowling
@@ -264,8 +297,9 @@ def build_dinghy(c: VM) -> None:
     fit.box((-56.6, 0, 28.0), (2.0, 8.0, 4.0))  # transom clamp bracket
     fit.prism((-57.5, 0, 31.5), (-42.0, 0, 30.0), 1.6)  # tiller arm toward the helmsman
     fit.cyl((-43.5, 0, 30.1), (-40.0, 0, 30.0), 1.4, seg=6)
+    CLOSED = ()
     for a in (outer, inner, cap, fore, fit, wood, motor):
-        K.link_acc(a, recalc=False)
+        link_v(a, closed=a in CLOSED)
     hull = K.join([o for o in bpy.context.scene.objects if o.type == "MESH"], "hull")
     tags({"tag_seat_driver": (-36.0, 0.0, 24.0), "tag_seat_pass_1": (24.0, 0.0, 24.0)})
     del hull
@@ -290,14 +324,14 @@ def launch_section(x):
 def build_launch(c: VM) -> None:
     xs = [-140, -120, -90, -40, 20, 80, 104, 122, 134] if not c.lod1 else [-140, -90, 20, 80, 122, 134]
     h = Hull(xs, launch_section, t=2.0, z_mid=26.0)
-    grey = c.steel("launch_hull", (0.78, 0.82, 0.8))
+    grey = c.steel("launch_hull", (0.78, 0.82, 0.8), double_sided=True)
     outer = Acc("hull_outer", grey, units_per_tile=96.0)
     inner = Acc("hull_inner", grey, units_per_tile=96.0)
     cap = Acc("hull_cap", c.dark, units_per_tile=64.0)
     h.build(outer, inner, cap, blunt_bow=True)
     deck = Acc("well_deck", c.deck, units_per_tile=64.0)
     obox(deck, (-84, -42, 22.0), (124, 42, 24.0))  # well floor
-    obox(deck, (-140, -40, 30.0), (-84, 40, 32.0))  # raised aft deck over the engine
+    obox(deck, (-138, -40, 30.0), (-84, 40, 32.0))  # raised aft deck (ends at the inner transom)
     obox(deck, (-86, -42, 22.0), (-84, 42, 32.0))  # step face
     wood = Acc("benches", c.timber, units_per_tile=48.0)
     for x in (64.0, 6.0, -48.0):  # athwartships squad benches
@@ -310,7 +344,7 @@ def build_launch(c: VM) -> None:
     ramp = Acc("bow_ramp", grey, units_per_tile=64.0)
     hinge_x, top_x = 120.0, 138.0
     bw = launch_section(124)[-1][0] - 2.5
-    ramp.hull([(hinge_x, y, 22.0) for y in (-bw, bw)] + [(hinge_x + 4, y, 22.0) for y in (-bw, bw)] +
+    ramp.hull([(hinge_x, y, 23.0) for y in (-bw, bw)] + [(hinge_x + 4, y, 23.0) for y in (-bw, bw)] +
               [(top_x, y, 60.0) for y in (-bw, bw)] + [(top_x - 4, y, 61.0) for y in (-bw, bw)])
     if not c.lod1:
         for t in (0.25, 0.5, 0.75):  # external stiffeners
@@ -344,8 +378,9 @@ def build_launch(c: VM) -> None:
             band_along(wood, pts, 3.0, 3.0)
         fit.cyl((-144, 0, 4), (-140, 0, 4), 3.5, seg=8)  # rudder post
         obox(fit, (-147, -1, 0), (-141, 1, 14))  # rudder
+    CLOSED = (ramp,)
     for a in (outer, inner, cap, deck, wood, fit, ramp):
-        K.link_acc(a, recalc=a is ramp)
+        link_v(a, closed=a in CLOSED)
     K.join([o for o in bpy.context.scene.objects if o.type == "MESH"], "hull")
     tags({"tag_seat_driver": (-102.0, 0.0, 36.0), "tag_seat_pass_1": (64.0, 22.0, 32.0),
           "tag_seat_pass_2": (64.0, -22.0, 32.0), "tag_seat_pass_3": (6.0, 22.0, 32.0),
@@ -377,7 +412,7 @@ def gunboat_section(x):
 def build_gunboat(c: VM) -> None:
     xs = ([-160, -140, -110, -60, 0, 40, 80, 110, 136, 154, 164, 168] if not c.lod1
           else [-160, -110, 0, 80, 136, 168])
-    navy = c.steel("gunboat_hull", (0.6, 0.64, 0.68), rough=0.5)
+    navy = c.steel("gunboat_hull", (0.6, 0.64, 0.68), rough=0.5, double_sided=True)
     h = Hull(xs, gunboat_section, t=2.0, z_mid=30.0)
     outer = Acc("hull_outer", navy, units_per_tile=96.0)
     inner = Acc("hull_inner", navy, units_per_tile=96.0)
@@ -387,7 +422,7 @@ def build_gunboat(c: VM) -> None:
     deck = Acc("decks", c.dark, units_per_tile=64.0)
     # forecastle gun deck at z 52 (turret platform), troop well floor z 28, aft deck z 38
     bw = lambda x: gunboat_section(x)[-1][0] - 2.5  # noqa: E731
-    deck.hull([(x, s * bw(x), z) for x in (80, 150) for s in (1, -1) for z in (50, 52)])
+    deck.hull([(x, s * bw(x), z) for x in (78, 150) for s in (1, -1) for z in (50, 52)])  # rests on the bulkhead
     obox(deck, (-64, -46, 26.0), (80, 46, 28.0))
     obox(deck, (-158, -44, 36.0), (-64, 44, 38.0))
     obox(deck, (78, -48, 28.0), (80, 48, 52.0))  # forecastle bulkhead
@@ -430,9 +465,10 @@ def build_gunboat(c: VM) -> None:
             fit.box((-166, 5 * math.cos(a), 6 + 5 * math.sin(a)), (1.2, 2.4, 7), rot=(math.degrees(a), 0, 0))
         # ammunition lockers in the well
         obox(c_box := Acc("lockers", navy, units_per_tile=32.0), (-58, -10, 28), (-40, 10, 40))
-        K.link_acc(c_box)
+        link_v(c_box)
+    CLOSED = (deck, arm)
     for a in (outer, inner, cap, fore, deck, arm, fit):
-        K.link_acc(a, recalc=a in (deck, arm))
+        link_v(a, closed=a in CLOSED)
     K.join([o for o in bpy.context.scene.objects if o.type == "MESH"], "hull")
 
     # ---- turret_bow node: pedestal, cradle, heavy MG, curved gun shield ----
@@ -471,8 +507,8 @@ def build_gunboat(c: VM) -> None:
             sh.hull(pts)
     if not c.lod1:
         sh.box((P.x + 21.5, 0, 80), (2, 20, 2))  # shield top lip
-    K.link_acc(sh)
-    K.link_acc(gun)
+    link_v(sh)
+    link_v(gun)
     tur = K.join([sh_o for sh_o in bpy.context.scene.objects
                   if sh_o.type == "MESH" and sh_o.name.startswith("turret_")], "turret_bow")
     K.set_origin(tur, P)
@@ -572,7 +608,7 @@ def build_amtrac(c: VM) -> None:
                 x = -78 + k * 7.5
                 gr.box((x, s * 44.5, 0.6), (3.0, 15.0, 2.4))
                 gr.box((x + 1, s * 44.5, 57.8), (3.0, 15.0, 2.4))
-            K.link_acc(gr)
+            link_v(gr)
         # fender / sponson top over the track
         body.hull([(x, s * yy, z) for x in (-118, 116) for yy in (36, 53) for z in (56, 58)])
     if not c.lod1:
@@ -584,9 +620,10 @@ def build_amtrac(c: VM) -> None:
             fit.box((-128.6, -24 + k * 16, 48), (1.6, 10, 14), rot=(0, 25, 0))
         fit.prism((-60, 40.8, 50), (-10, 40.8, 50), 2.0, 1.0)
         obox(Acc_tmp := Acc("cab_plates", od, units_per_tile=64.0), (36, -40, 60), (38, 40, 66))
-        K.link_acc(Acc_tmp)
+        link_v(Acc_tmp)
+    CLOSED = (body, trk)
     for a in (body, well, wood, fit, trk):
-        K.link_acc(a, recalc=a is body)
+        link_v(a, closed=a in CLOSED)
     K.join([o for o in bpy.context.scene.objects if o.type == "MESH"], "hull")
 
     # ---- pintle_mg node ----
@@ -603,8 +640,8 @@ def build_amtrac(c: VM) -> None:
     if not c.lod1:
         shield = Acc("pintle_shield", c.steel("lvt_hull", (0.5, 0.56, 0.4)), units_per_tile=32.0)
         shield.box((P.x + 6, P.y, P.z + 4), (1.2, 16, 12))
-        K.link_acc(shield)
-    K.link_acc(gun)
+        link_v(shield)
+    link_v(gun)
     g = K.join([o for o in bpy.context.scene.objects if o.type == "MESH" and o.name.startswith("pintle_")],
                "pintle_mg")
     K.set_origin(g, P)

@@ -8,9 +8,10 @@ category = "building"
 solid = true
 has_lod1 = true
 wind_sway = false
+enterable = true
 dimensions_et = [288.0, 237.0, 196.0]
 forward_axis = "+X"
-description = "Truk Shrine honden (9.0 x 7.4 m) on a stone plinth: timber sanctuary with open front veranda, sliding lattice doors parked aside, altar and mirror, swept shingle gable roof with katsuogi and chigi."
+description = "Truk Shrine honden (9.0 x 7.4 m) on a stone plinth (floor z 24, foundation to -32 u): timber sanctuary with open front veranda, sliding lattice doors parked aside, altar and mirror, swept shingle gable roof with katsuogi and chigi."
 
 [[material]]
 slot = "wood_c13"

@@ -8,9 +8,10 @@ category = "building"
 solid = true
 has_lod1 = true
 wind_sway = false
+enterable = false
 dimensions_et = [160.0, 48.0, 192.0]
 forward_axis = "+X"
-description = "Concrete torii gate: two columns on bases, nuki tie beam, gakuzuka strut with name tablet, shimaki and upswept kasagi; 92 u clear walk-through."
+description = "Concrete torii gate: two columns on bases with -16 u foundation skirts, nuki tie beam, gakuzuka strut with name tablet, shimaki and upswept kasagi; 92 u clear walk-through."
 
 [[material]]
 slot = "ametal_m04a"

@@ -49,8 +49,29 @@ RIB_IN_HW, RIB_OUT_HW = 68.0, 84.0
 SLAB = 8.0
 
 
-def vprof(hw, n):
-    return K.vault_profile(hw, V_SPRING, 0.0, n)
+RIB_FLOOR = -2.0  # rib bottoms sink 2 u into the floor slab (never coplanar with shell bottoms)
+
+
+def vprof(hw, n, floor=0.0):
+    return K.vault_profile(hw, V_SPRING, floor, n)
+
+
+def link(acc: Acc, **kw):
+    """Link with robust outward orientation: closed ring solids get positive volume, so the
+    inner vault wall faces the tunnel axis and the outer wall faces the rock."""
+    kw.pop("recalc", None)
+    obj = K.link_acc(acc, outward=True, **kw)
+    if obj is not None:
+        # prop_lib._link_mesh_object re-runs recalc_face_normals on the unwelded mesh, so
+        # re-orient the linked object
+        K.orient_object_outward(obj)
+    return obj
+
+
+def solid(obj):
+    """Outward-orient a boolean / prism object (headwalls, bulkheads)."""
+    K.orient_object_outward(obj)
+    return obj
 
 
 class Ctx:
@@ -71,7 +92,7 @@ class Ctx:
 # Vault family
 # =============================================================================================
 def vault_ribs(c: Ctx, acc: Acc, frames_list) -> None:
-    rin, rout = vprof(RIB_IN_HW, c.n_arch), vprof(RIB_OUT_HW, c.n_arch)
+    rin, rout = vprof(RIB_IN_HW, c.n_arch, RIB_FLOOR), vprof(RIB_OUT_HW, c.n_arch, RIB_FLOOR)
     for fr in frames_list:
         K.sweep_ring(acc, rin, rout, fr)
 
@@ -104,22 +125,23 @@ def vault_details(c: Ctx, x0: float, x1: float, frame=Matrix.Identity(4)) -> Non
         ang = a * math.pi / 2
         tray.prism(frame @ Vector((xc + 4 * math.cos(ang), 4 * math.sin(ang), top - 6)),
                    frame @ Vector((xc + 4 * math.cos(ang), 4 * math.sin(ang), top - 13)), 0.6)
-    K.link_acc(tray)
-    K.link_acc(cab)
+    link(tray)
+    link(cab)
 
 
 def build_vault_straight(c: Ctx, collide: bool) -> None:
     fr = K.straight_frames(-128, 128)
     shell = Acc("shell", c.board, units_per_tile=128.0)
-    K.sweep_ring(shell, vprof(V_IN_HW, c.n_arch), vprof(V_OUT_HW, c.n_arch), fr)
-    K.link_acc(shell)
+    # end caps are buried inside the end ribs (rib annulus 68..84 contains shell 70..80)
+    K.sweep_ring(shell, vprof(V_IN_HW, c.n_arch), vprof(V_OUT_HW, c.n_arch), fr, cap0=False, cap1=False)
+    link(shell)
     ribs = Acc("ribs", c.conc, units_per_tile=128.0)
     vault_ribs(c, ribs, [K.straight_frames(-128, -116), K.straight_frames(-12, 12),
                          K.straight_frames(116, 128)])
-    K.link_acc(ribs)
+    link(ribs)
     floor = Acc("floor", c.conc, units_per_tile=128.0)
     K.sweep_slab(floor, V_OUT_HW, -SLAB, 0.0, fr)
-    K.link_acc(floor)
+    link(floor)
     vault_details(c, -128, 128)
     if collide:
         K.col_sweep_ring("vault", vprof(V_IN_HW, 12), vprof(V_OUT_HW, 12), fr, group=2)
@@ -133,8 +155,8 @@ def build_vault_curve45(c: Ctx, collide: bool) -> None:
     steps = 4 if c.lod1 else 10
     fr = K.arc_frames(CURVE_R, 45.0, steps, start=(-128.0, 0.0))
     shell = Acc("shell", c.board, units_per_tile=128.0)
-    K.sweep_ring(shell, vprof(V_IN_HW, c.n_arch), vprof(V_OUT_HW, c.n_arch), fr)
-    K.link_acc(shell)
+    K.sweep_ring(shell, vprof(V_IN_HW, c.n_arch), vprof(V_OUT_HW, c.n_arch), fr, cap0=False, cap1=False)
+    link(shell)
     ribs = Acc("ribs", c.conc, units_per_tile=128.0)
     d_end = math.degrees(12.0 / CURVE_R)
     d_mid = math.degrees(12.0 / CURVE_R)
@@ -149,18 +171,18 @@ def build_vault_curve45(c: Ctx, collide: bool) -> None:
     rib_frames.append(arc_sub(45.0 - d_end, 45.0))
     del allf
     vault_ribs(c, ribs, rib_frames)
-    K.link_acc(ribs)
+    link(ribs)
     floor = Acc("floor", c.conc, units_per_tile=128.0)
     K.sweep_slab(floor, V_OUT_HW, -SLAB, 0.0, fr)
-    K.link_acc(floor)
+    link(floor)
     if not c.lod1:
         f_mid = arc_sub(0.0, 0.0)[0] if False else K.arc_frames(CURVE_R, 22.5, 1, start=(-128.0, 0.0))[-1]
         lamp = Acc("lamp", c.rust, units_per_tile=32.0)
         bulb = Acc("bulb", c.dark, units_per_tile=32.0)
         lamp.cyl(f_mid @ Vector((0, 0, 124)), f_mid @ Vector((0, 0, 130)), 3.0, seg=8)
         bulb.sphere(f_mid @ Vector((0, 0, 121)), 3.0, seg=8, rings=5)
-        K.link_acc(lamp)
-        K.link_acc(bulb)
+        link(lamp)
+        link(bulb)
     if collide:
         cf = K.arc_frames(CURVE_R, 45.0, 3, start=(-128.0, 0.0))
         K.col_sweep_ring("vault", vprof(V_IN_HW, 12), vprof(V_OUT_HW, 12), cf, group=2)
@@ -187,22 +209,22 @@ def build_vault_t_junction(c: Ctx, collide: bool) -> None:
     n = c.n_arch
     inner, outer = vprof(V_IN_HW, n), vprof(V_OUT_HW, n)
     main = Acc("shell_main", c.board, units_per_tile=128.0)
-    K.sweep_ring(main, inner, outer, K.straight_frames(-128, 128, 4))
+    K.sweep_ring(main, inner, outer, K.straight_frames(-128, 128, 4), cap0=False, cap1=False)
     clip_wedge(main, lambda p: not (p.y > abs(p.x) + 1e-3))
     br = Acc("shell_branch", c.board, units_per_tile=128.0)
-    K.sweep_ring(br, inner, outer, K.yaw_frames(K.straight_frames(0, 128, 4), 90.0))
+    K.sweep_ring(br, inner, outer, K.yaw_frames(K.straight_frames(0, 128, 4), 90.0), cap1=False)
     clip_wedge(br, lambda p: p.y > abs(p.x) - 1e-3)
-    K.link_acc(main, recalc=False)
-    K.link_acc(br, recalc=False)
+    link(main, recalc=False)
+    link(br, recalc=False)
     floor = Acc("floor", c.conc, units_per_tile=128.0)
     floor.box((0, 0, -SLAB / 2), (256, 160, SLAB))
     floor.box((0, 104, -SLAB / 2), (160, 48, SLAB))
-    K.link_acc(floor)
+    link(floor)
     ribs = Acc("ribs", c.conc, units_per_tile=128.0)
     vault_ribs(c, ribs, [K.straight_frames(-128, -116), K.straight_frames(116, 128),
                          K.yaw_frames(K.straight_frames(116, 128), 90.0),
                          K.straight_frames(-96, -84), K.straight_frames(84, 96)])
-    K.link_acc(ribs)
+    link(ribs)
     vault_details(c, -128, -84)
     vault_details(c, 84, 128)
     if collide:
@@ -230,10 +252,10 @@ def build_blast_baffle(c: Ctx, collide: bool) -> None:
     # chamfered cap
     a.hull([(x, y, z) for x in (-12, 12) for y in (-64, 64) for z in (120,)] +
            [(x, y, 128) for x in (-8, 8) for y in (-60, 60)])
-    K.link_acc(a)
+    link(a)
     f = Acc("footing", c.conc, units_per_tile=128.0)
     f.box((0, 0, -2), (36, 136, 8))
-    K.link_acc(f)
+    link(f)
     if not c.lod1:
         r = Acc("rebar", c.rust, units_per_tile=32.0)
         for y in (-48, -24, 0, 24, 48):
@@ -242,12 +264,12 @@ def build_blast_baffle(c: Ctx, collide: bool) -> None:
         # steel lifting eyes on the face
         for y in (-40, 40):
             r.box((12.5, y, 96), (1.5, 8, 8))
-        K.link_acc(r)
+        link(r)
         sp = Acc("spall", c.conc, units_per_tile=64.0)
         for y, z in ((-60, 118), (58, 30), (-30, 8)):
             sp.hull([(12.4, y + dy, z + dz) for dy in (-6, 6) for dz in (-5, 5)] +
                     [(9.0, y, z)])
-        K.link_acc(sp)
+        link(sp)
     if collide:
         prop_lib.add_col_box("wall", (0, 0, 64), (24, 128, 128))
         prop_lib.add_col_box("footing", (0, 0, -2), (36, 136, 8))
@@ -257,9 +279,13 @@ def build_blast_baffle(c: Ctx, collide: bool) -> None:
 # Portals
 # =============================================================================================
 def headwall_with_opening(c, name, mat, x0, x1, half_y, z0, z1, opening):
+    """Headwall box with `opening` cut clean through, including below z = 0 (the vault slab
+    provides the floor inside the opening, so no headwall floor face sits on the slab top)."""
     wall = K.box_object(name, (x0, -half_y, z0), (x1, half_y, z1), mat)
-    cut = K.prism_object(name + "_cut", opening, K.straight_frames(x0 - 4, x1 + 4), mat)
+    deep = [(y, z0 - 4.0 if z <= 1e-6 else z) for (y, z) in opening]
+    cut = K.prism_object(name + "_cut", deep, K.straight_frames(x0 - 4, x1 + 4), mat)
     K.boolean(wall, [cut], "DIFFERENCE")
+    solid(wall)
     return K.finish_object(wall, 128.0)
 
 
@@ -291,32 +317,35 @@ def build_portal_med(c: Ctx, collide: bool) -> None:
     inner, throat_o = vprof(V_IN_HW, n), vprof(88.0, n)
     # throat ring (vault continues to the headwall)
     th = Acc("throat", c.board, units_per_tile=128.0)
-    K.sweep_ring(th, inner, throat_o, K.straight_frames(-80, -16))
-    K.sweep_slab(th, 88.0, -SLAB, 0.0, K.straight_frames(-80, 48))
-    K.link_acc(th)
+    # cap at x = -16 is buried in the headwall; slab 2 u narrower than the headwall sides
+    K.sweep_ring(th, inner, throat_o, K.straight_frames(-80, -16), cap1=False)
+    K.sweep_slab(th, 86.0, -SLAB, 0.0, K.straight_frames(-80, 48))
+    link(th)
     # headwall (algae concrete) with the vault opening
     opening = vprof(V_IN_HW, n)
-    headwall_with_opening(c, "headwall", c.algae, -16, 8, 88, -SLAB, 152, opening)
+    headwall_with_opening(c, "headwall", c.algae, -16, 8, 88, -SLAB - 2, 152, opening)
     cap = Acc("coping", c.conc, units_per_tile=128.0)
     cap.box((-4, 0, 156), (32, 184, 8), bevel=0 if c.lod1 else 1.0)
     # voussoir band around the opening, proud of the face
     K.sweep_ring(cap, vprof(V_IN_HW, n), vprof(82.0, n), K.straight_frames(8, 12))
-    K.link_acc(cap)
+    link(cap)
     wings = Acc("wings", c.algae, units_per_tile=128.0)
     for s in (1, -1):
-        p = [(8, s * 76, -SLAB), (8, s * 88, -SLAB), (48, s * 104, -SLAB), (48, s * 92, -SLAB)]
-        top = [(8, s * 76, 150), (8, s * 88, 150), (48, s * 104, 40), (48, s * 92, 40)]
+        # back face buried 2 u inside the headwall, footing 2 u below the slab underside
+        zb = -SLAB - 2
+        p = [(6, s * 76, zb), (6, s * 88, zb), (48, s * 104, zb), (48, s * 92, zb)]
+        top = [(6, s * 76, 150), (6, s * 88, 150), (48, s * 104, 40), (48, s * 92, 40)]
         wings.hull(p + top)
-    K.link_acc(wings)
+    link(wings)
     if not c.lod1:
         # name plaque & drainage weep pipes
         d = Acc("plaque", c.conc, units_per_tile=32.0)
         d.box((9.5, 0, 140), (3, 40, 12))
-        K.link_acc(d)
+        link(d)
         r = Acc("weep", c.rust, units_per_tile=32.0)
-        for y in (-80, 80):
-            r.cyl((4, y, 12), (14, y, 12), 2.5, seg=6, caps=False)
-        K.link_acc(r)
+        for s in (1, -1):  # weep pipes poking out of the wing walls' inner faces
+            r.cyl((30, s * 90, 12), (30, s * 80, 12), 2.5, seg=6, caps=False)
+        link(r)
     vault_details(c, -80, -24) if not c.lod1 else None
     if collide:
         K.col_sweep_ring("throat", vprof(V_IN_HW, 12), vprof(88.0, 12), K.straight_frames(-80, -16), group=2)
@@ -349,7 +378,8 @@ def door_leaf(c: Ctx, s: float) -> None:
     rot = Matrix.Translation(hinge) @ Matrix.Rotation(ang, 4, "Z")
     leaf = Acc(f"door_{'l' if s > 0 else 'r'}", c.rust, units_per_tile=64.0)
     # closed-pose coordinates: leaf spans local y from 0 to -s*120 (toward centre), x = -3..3
-    leaf.box((0, -s * DOOR_HW / 2, DOOR_H / 2), (DOOR_T, DOOR_HW - 2, DOOR_H), matrix=rot)
+    # leaf hangs 2 u off the floor and stops 2 u under the frame header
+    leaf.box((0, -s * DOOR_HW / 2, DOOR_H / 2), (DOOR_T, DOOR_HW - 2, DOOR_H - 4), matrix=rot)
     if not c.lod1:
         for z in (24, 80, 136):  # horizontal stiffeners on the cavern-side face (+X closed)
             leaf.box((DOOR_T / 2 + 1.5, -s * DOOR_HW / 2, z), (3, DOOR_HW - 10, 8), matrix=rot)
@@ -361,11 +391,11 @@ def door_leaf(c: Ctx, s: float) -> None:
         p0 = rot @ Vector((DOOR_T / 2 + 1.5, -s * 8, 30))
         p1 = rot @ Vector((DOOR_T / 2 + 1.5, -s * (DOOR_HW - 10), 128))
         leaf.prism(p0, p1, 6, 3, up=rot.to_3x3() @ Vector((1, 0, 0)))
-    K.link_acc(leaf)
+    link(leaf)
     hinges = Acc(f"hinge_{'l' if s > 0 else 'r'}", c.dark, units_per_tile=32.0)
     for z in (20, 80, 140):
         hinges.cyl((hinge.x - 4, hinge.y + s * 2, z - 8), (hinge.x - 4, hinge.y + s * 2, z + 8), 4, seg=8)
-    K.link_acc(hinges)
+    link(hinges)
 
 
 def door_col(s: float) -> None:
@@ -382,27 +412,31 @@ def build_portal_large(c: Ctx, collide: bool) -> None:
     n = c.n_arch
     inner, outer = lp_prof(LP_HW, LP_RISE, n), lp_prof(LP_OUT_HW, LP_OUT_RISE, n)
     hood = Acc("hood", c.board, units_per_tile=128.0)
-    K.sweep_ring(hood, inner, outer, K.straight_frames(-80, 60))
+    K.sweep_ring(hood, inner, outer, K.straight_frames(-80, 60), cap1=False)  # x=60 cap is in the headwall
     K.sweep_slab(hood, LP_HW, -SLAB, 0.0, K.straight_frames(-96, 96))
-    K.link_acc(hood)
-    headwall_with_opening(c, "headwall", c.algae, 60, 92, 192, -SLAB, 256, inner)
+    link(hood)
+    headwall_with_opening(c, "headwall", c.algae, 60, 92, 192, -SLAB - 2, 256, inner)
     band = Acc("band", c.conc, units_per_tile=128.0)
     K.sweep_ring(band, inner, lp_prof(LP_HW + 18, LP_RISE + 18, n), K.straight_frames(92, 96))
-    band.box((76, 0, 252), (40, 384, 8), bevel=0 if c.lod1 else 1.5)
+    # coping cap proud of the headwall top / sides / face (never coplanar with them)
+    band.box((77, 0, 256), (42, 392, 8), bevel=0 if c.lod1 else 1.5)
     if not c.lod1:  # pilaster strips flanking the arch
         for s in (1, -1):
             band.box((94, s * 176, 120), (4, 16, 240))
-    K.link_acc(band)
+    link(band)
     # bulkhead with the rectangular door opening at the back of the hood
     bh = K.prism_object("bulkhead", inner, K.straight_frames(-96, -80), c.board)
     cut = K.box_object("bulkhead_cut", (-100, -DOOR_HW, -1), (-76, DOOR_HW, DOOR_H), c.board)
     K.boolean(bh, [cut], "DIFFERENCE")
+    solid(bh)
     K.finish_object(bh, 128.0)
+    # steel door frame: jambs 2 u proud into the opening, header 2 u below the lintel, back
+    # face buried 2 u in the bulkhead (no face shares the bulkhead's cut planes)
     frame = Acc("door_frame", c.dark, units_per_tile=64.0)
     for s in (1, -1):
-        frame.box((-78, s * (DOOR_HW + 3), DOOR_H / 2), (4, 6, DOOR_H))
-    frame.box((-78, 0, DOOR_H + 3), (4, DOOR_HW * 2 + 12, 6))
-    K.link_acc(frame)
+        frame.box((-79, s * (DOOR_HW + 1), (DOOR_H - 1) / 2), (6, 6, DOOR_H + 3))  # z -2..161
+    frame.box((-79, 0, DOOR_H + 1), (6, DOOR_HW * 2 + 8, 6))
+    link(frame)
     for s in (1, -1):
         door_leaf(c, s)
     if not c.lod1:
@@ -411,11 +445,11 @@ def build_portal_large(c: Ctx, collide: bool) -> None:
             for k in range(7):
                 g.box((70 + k * 3.2, s * 120, 0.3), (1.2, 40, 1.0))
             g.box((79.6, s * 120, 0.2), (22, 2, 0.8))
-        K.link_acc(g)
+        link(g)
         lamp = Acc("lamp", c.rust, units_per_tile=32.0)
         lamp.box((40, 0, 204), (16, 10, 6))
         lamp.cyl((40, 0, 201), (40, 0, 196), 5, 6, seg=8)
-        K.link_acc(lamp)
+        link(lamp)
     if collide:
         cin, cout = lp_prof(LP_HW, LP_RISE, 12), lp_prof(LP_OUT_HW, LP_OUT_RISE, 12)
         K.col_sweep_ring("hood", cin, cout, K.straight_frames(-80, 60), group=2)
@@ -506,7 +540,7 @@ def build_cave_drift(c: Ctx, collide: bool) -> None:
     rock = Acc("rock", c.rock, units_per_tile=128.0)
     sweep_varying(rock, xs, lambda x: cave_profiles(x, amp=4.0 if c.lod1 else 7.0))
     rock.box((0, 0, -SLAB / 2), (192, 124, SLAB))
-    K.link_acc(rock, sharp_deg=50.0)
+    link(rock, sharp_deg=50.0)
     t = Acc("timber", c.timber, units_per_tile=64.0)
     for x in (-48.0, 48.0):
         timber_set(c, t, x, lod1=c.lod1)
@@ -516,12 +550,12 @@ def build_cave_drift(c: Ctx, collide: bool) -> None:
             t.box((0, y, 110.5), (110, 12, 3))
         # rough floor boards & a fallen lagging plank
         t.box((70, 20, 1.5), (40, 10, 3), rot=(0, 0, 25))
-    K.link_acc(t)
+    link(t)
     if not c.lod1:
         lamp = Acc("lantern", c.dark, units_per_tile=32.0)
         lamp.cyl((48, 0, 96), (48, 0, 90), 3.0, seg=8)
         lamp.box((48, 0, 86), (5, 5, 7))
-        K.link_acc(lamp)
+        link(lamp)
     if collide:
         cx = [-96.0, -32.0, 32.0, 96.0]
         for i, (x0, x1) in enumerate(zip(cx[:-1], cx[1:])):
@@ -577,7 +611,7 @@ def build_cave_portal(c: Ctx, collide: bool) -> None:
                             max(0.0, min(144, z + rr * math.sin(b) * 0.7))))
             rock.hull(pts)
     rock.box((-12, 0, -SLAB / 2), (104, 150, SLAB))
-    K.link_acc(rock, sharp_deg=50.0)
+    link(rock, sharp_deg=50.0)
     t = Acc("timber", c.timber, units_per_tile=64.0)
     timber_set(c, t, 24.0, hw=52.0, h=104.0, lod1=c.lod1)
     timber_set(c, t, -32.0, hw=50.0, h=100.0, lod1=c.lod1)
@@ -587,7 +621,7 @@ def build_cave_portal(c: Ctx, collide: bool) -> None:
     if not c.lod1:
         t.cyl((-20, -58, 112), (-18, 58, 112), 5.0, seg=8)
         t.box((-4, 0, 111), (60, 100, 3))
-    K.link_acc(t)
+    link(t)
     if collide:
         cx = [-64.0, -12.0, 40.0]
         for i, (x0, x1) in enumerate(zip(cx[:-1], cx[1:])):
@@ -616,7 +650,7 @@ def build_fuel_tank(c: Ctx, collide: bool) -> None:
     for s in (1, -1):  # shallow dished heads
         tank.cyl((s * L / 2, 0, ZC), (s * (L / 2 + 6), 0, ZC), R, R * 0.55, seg=seg)
         tank.cyl((s * (L / 2 + 6), 0, ZC), (s * (L / 2 + 8), 0, ZC), R * 0.55, R * 0.2, seg=seg)
-    K.link_acc(tank, sharp_deg=60.0)
+    link(tank, sharp_deg=60.0)
     d = Acc("fittings", c.dark, units_per_tile=32.0)
     if not c.lod1:
         for x in (-L / 2 + 4, -30.0, 30.0, L / 2 - 4):  # riveted girth seams
@@ -638,7 +672,7 @@ def build_fuel_tank(c: Ctx, collide: bool) -> None:
         d.box((-L / 2 - 4, -20, ZC), (3, 3, 40))
     for x in (-56.0, 56.0):  # steel hold-down straps
         d.cyl((x - 2.5, 0, ZC), (x + 2.5, 0, ZC), R + 1.6, seg=seg, caps=False)
-    K.link_acc(d)
+    link(d)
     cr = Acc("cradles", c.conc, units_per_tile=64.0)
     for x in (-56.0, 56.0):
         pts = []
@@ -647,7 +681,7 @@ def build_fuel_tank(c: Ctx, collide: bool) -> None:
                 pts += [(xx, y, 0.0), (xx, y, 30.0)]
         cr.hull(pts)
         cr.box((x, 0, -2), (36, 92, 4))
-    K.link_acc(cr)
+    link(cr)
     if collide:
         pts = []
         for x in (-L / 2 - 6, L / 2 + 6):

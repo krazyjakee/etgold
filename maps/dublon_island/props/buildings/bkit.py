@@ -45,6 +45,12 @@ UV_TILE = {T_STUCCO: 128.0, T_STUCCO_CREAM: 128.0, T_CORRUGATED: 96.0, T_TILE: 9
            T_WOOD_DOOR: 112.0, T_STONE: 128.0, T_BOARD: 128.0, T_CONC: 128.0, T_DARK: 64.0,
            T_RUST: 64.0, T_STEEL: 64.0}
 
+# Enterable-building foundation skirt depth (validate_prop.py wants <= -16 u, |min_z| <= 32 u).
+SKIRT_Z = -32.0
+# Distance a lower-priority face is pushed proud when two differently-textured box faces would
+# otherwise share a plane (validate_prop.py flags coplanar overlaps within 0.25 u).
+COPLANAR_OFFSET = 2.0
+
 
 class BB:
     """Declarative building accumulator."""
@@ -110,9 +116,10 @@ class BB:
                     self.box(mat, (cross - t / 2, u0, za), (cross + t / 2, u1, zb), col=col, lod=lod)
         if frame:
             for (b0, b1, zl, zh) in openings:
-                self.opening_frame(frame, axis, b0, b1, zl, zh, cross, t, sill=zl > z0 + 1, lod=frame_lod)
+                self.opening_frame(frame, axis, b0, b1, zl, zh, cross, t, sill=zl > z0 + 1, lod=frame_lod,
+                                   header=zh < z1 - 0.25)
 
-    def opening_frame(self, mat, axis, b0, b1, zl, zh, cross, t, sill=True, lod="lod0", w=4.0):
+    def opening_frame(self, mat, axis, b0, b1, zl, zh, cross, t, sill=True, lod="lod0", w=4.0, header=True):
         def B(u0, u1, za, zb, d=t + 2.0):
             if axis == "x":
                 self.box(mat, (u0, cross - d / 2, za), (u1, cross + d / 2, zb), col=None, lod=lod)
@@ -120,7 +127,8 @@ class BB:
                 self.box(mat, (cross - d / 2, u0, za), (cross + d / 2, u1, zb), col=None, lod=lod)
         B(b0 - w, b0, zl, zh)
         B(b1, b1 + w, zl, zh)
-        B(b0 - w, b1 + w, zh, zh + w)
+        if header:  # (no header when the opening runs up to the wall top / roof underside)
+            B(b0 - w, b1 + w, zh, zh + w)
         if sill:
             B(b0 - w - 2, b1 + w + 2, zl - 3, zl, d=t + 6.0)
 
@@ -165,8 +173,9 @@ class BB:
         return (x if ax == "y" else x + sgn * n * tread), (y if ax == "x" else y + sgn * n * tread)
 
     def entry_steps(self, mat, x, y, z_floor, direction, width, tread=16.0, col="", lod="both"):
-        """Steps descending from a raised floor edge at (x, y) outward along `direction`
-        (risers <= 15.5 u). Block k (k = 0 next to the floor) has its top at z_floor - r(k+1)."""
+        """Solid steps descending from a raised floor edge at (x, y) outward along `direction`
+        (risers <= 15.5 u). Block k (k = 0 next to the floor) has its top at z_floor - r(k+1);
+        every block runs down to the foundation skirt depth so steps never float on slopes."""
         n = max(1, math.ceil(z_floor / 15.5))
         r = z_floor / n
         sgn = 1 if direction[0] == "+" else -1
@@ -175,9 +184,15 @@ class BB:
             a0, a1 = sgn * k * tread, sgn * (k + 1) * tread
             top = z_floor - r * (k + 1)
             if ax == "x":
-                self.box(mat, (x + min(a0, a1), y - width / 2, -2), (x + max(a0, a1), y + width / 2, top), col=col, lod=lod)
+                self.box(mat, (x + min(a0, a1), y - width / 2, SKIRT_Z), (x + max(a0, a1), y + width / 2, top), col=col, lod=lod)
             else:
-                self.box(mat, (x - width / 2, y + min(a0, a1), -2), (x + width / 2, y + max(a0, a1), top), col=col, lod=lod)
+                self.box(mat, (x - width / 2, y + min(a0, a1), SKIRT_Z), (x + width / 2, y + max(a0, a1), top), col=col, lod=lod)
+
+    def foundation(self, mat, x0, x1, y0, y1, z_top, z_bot=None, col=""):
+        """Solid opaque plinth/foundation block from the skirt depth (default -32 u) up to
+        `z_top` under the whole footprint (matching solid collision): the building never floats
+        on sloped terrain and terrain can never poke up through the raised ground floor."""
+        self.box(mat, (x0, y0, SKIRT_Z if z_bot is None else z_bot), (x1, y1, z_top), col=col)
 
     def hip_roof(self, mat, x0, x1, y0, y1, z_eave, z_ridge, col="", gable_mat=None):
         """Solid convex hip roof (ridge along the longer axis)."""
@@ -204,13 +219,15 @@ class BB:
             e = end_inset
             if axis == "x":
                 for xe, s in ((x0 + e, -1), (x1 - e, 1)):
-                    self.hull(end_mat, [(xe + s * 0.6, y0 + 6, z_eave), (xe + s * 0.6, y1 - 6, z_eave), (xe + s * 0.6, ym, z_ridge - 6),
-                                        (xe - s * 2, y0 + 6, z_eave), (xe - s * 2, y1 - 6, z_eave), (xe - s * 2, ym, z_ridge - 6)],
+                    zb = z_eave + COPLANAR_OFFSET  # base lifted off the roof underside plane
+                    self.hull(end_mat, [(xe + s * 0.6, y0 + 6, zb), (xe + s * 0.6, y1 - 6, zb), (xe + s * 0.6, ym, z_ridge - 6),
+                                        (xe - s * 2, y0 + 6, zb), (xe - s * 2, y1 - 6, zb), (xe - s * 2, ym, z_ridge - 6)],
                               col=None, lod="lod0")
             else:
                 for ye, s in ((y0 + e, -1), (y1 - e, 1)):
-                    self.hull(end_mat, [(x0 + 6, ye + s * 0.6, z_eave), (x1 - 6, ye + s * 0.6, z_eave), (xm, ye + s * 0.6, z_ridge - 6),
-                                        (x0 + 6, ye - s * 2, z_eave), (x1 - 6, ye - s * 2, z_eave), (xm, ye - s * 2, z_ridge - 6)],
+                    zb = z_eave + COPLANAR_OFFSET
+                    self.hull(end_mat, [(x0 + 6, ye + s * 0.6, zb), (x1 - 6, ye + s * 0.6, zb), (xm, ye + s * 0.6, z_ridge - 6),
+                                        (x0 + 6, ye - s * 2, zb), (x1 - 6, ye - s * 2, zb), (xm, ye - s * 2, z_ridge - 6)],
                               col=None, lod="lod0")
 
     def rail(self, mat, p0, p1, z0, h, post_every=48.0, col_clip=True, lod="both", post_w=4.0):
@@ -235,10 +252,70 @@ class BB:
     def post(self, mat, x, y, z0, z1, w=8.0, col="wood", lod="both", bevel=0.0):
         self.box(mat, (x - w / 2, y - w / 2, z0), (x + w / 2, y + w / 2, z1), col=col, lod=lod, bevel=bevel)
 
+    # ---------------- anti Z-fighting ----------------
+    def _resolve_coplanar(self) -> dict[int, tuple[list[float], list[float]]]:
+        """Visual-only box extents with zero coplanar cross-material overlaps.
+
+        Two boxes of different materials whose same-facing faces lie on one plane (a jamb in
+        the wall's cut face, a header under the wall above an opening, a sill on the wall below,
+        a plinth flush with the wall face, a trim on a slab edge...) flicker in-engine. For each
+        such pair the lower-priority box (visual-only detail before structure, then the smaller
+        face) has that face pushed COPLANAR_OFFSET proud (grown outward); bottom faces that
+        would drop below the skirt depth are pulled in instead. Iterates until stable.
+        Collision keeps the authored extents (items are not modified)."""
+        idxs = [i for i, it in enumerate(self.items)
+                if it[1] == "box" and not (self.lod1 and it[5] == "lod0")]
+        vis = {i: [list(self.items[i][2][0]), list(self.items[i][2][1])] for i in idxs}
+        prio = {i: (0 if self.items[i][3] is None else 1) for i in idxs}
+        oth = {0: (1, 2), 1: (0, 2), 2: (0, 1)}
+        for _ in range(12):
+            planes: dict[tuple[int, int, int], list[int]] = {}
+            for i in idxs:
+                lo, hi = vis[i]
+                for a in range(3):
+                    planes.setdefault((a, -1, round(lo[a] * 2)), []).append(i)
+                    planes.setdefault((a, 1, round(hi[a] * 2)), []).append(i)
+            moves: set[tuple[int, int, int]] = set()
+            for (a, s, k), members in planes.items():
+                cand = members + planes.get((a, s, k + 1), [])
+                if len({self.items[i][0] for i in cand}) < 2:
+                    continue
+                b0, b1 = oth[a]
+                for ii, i in enumerate(cand):
+                    for j in cand[ii + 1:]:
+                        if i == j or self.items[i][0] == self.items[j][0]:
+                            continue
+                        lo_i, hi_i = vis[i]
+                        lo_j, hi_j = vis[j]
+                        fi = lo_i[a] if s < 0 else hi_i[a]
+                        fj = lo_j[a] if s < 0 else hi_j[a]
+                        if abs(fi - fj) > 0.3:
+                            continue
+                        o0 = min(hi_i[b0], hi_j[b0]) - max(lo_i[b0], lo_j[b0])
+                        o1 = min(hi_i[b1], hi_j[b1]) - max(lo_i[b1], lo_j[b1])
+                        if o0 <= 1.0 or o1 <= 1.0:
+                            continue
+                        area_i = (hi_i[b0] - lo_i[b0]) * (hi_i[b1] - lo_i[b1])
+                        area_j = (hi_j[b0] - lo_j[b0]) * (hi_j[b1] - lo_j[b1])
+                        victim = i if (prio[i], area_i, -i) < (prio[j], area_j, -j) else j
+                        moves.add((victim, a, s))
+            if not moves:
+                break
+            for (v, a, s) in moves:
+                lo, hi = vis[v]
+                if s > 0:
+                    hi[a] += COPLANAR_OFFSET
+                elif a == 2 and lo[a] - COPLANAR_OFFSET < SKIRT_Z - 0.01:
+                    lo[a] += COPLANAR_OFFSET  # never sink below the foundation skirt depth
+                else:
+                    lo[a] -= COPLANAR_OFFSET
+        return vis
+
     # ---------------- emission ----------------
     def emit(self, collide: bool):
         accs: dict[str, Acc] = {}
         manifest = self.m
+        vis = self._resolve_coplanar()
 
         def acc_for(mat):
             if mat not in accs:
@@ -249,7 +326,7 @@ class BB:
                 accs[mat] = Acc(mat.replace("/", "_"), material, units_per_tile=UV_TILE.get(mat, 96.0))
             return accs[mat]
 
-        for (mat, kind, g, col, clip, lod) in self.items:
+        for idx, (mat, kind, g, col, clip, lod) in enumerate(self.items):
             if self.lod1 and lod == "lod0":
                 continue
             if kind == "colbox":
@@ -260,7 +337,8 @@ class BB:
             a = acc_for(mat)
             if kind == "box":
                 lo, hi, bevel = g
-                a.box([(p + q) / 2 for p, q in zip(lo, hi)], [q - p for p, q in zip(lo, hi)],
+                vlo, vhi = vis[idx]
+                a.box([(p + q) / 2 for p, q in zip(vlo, vhi)], [q - p for p, q in zip(vlo, vhi)],
                       bevel=0.0 if self.lod1 else bevel)
                 if collide and col is not None and not self.lod1:
                     self._col_box(lo, hi, col, clip)
@@ -285,7 +363,7 @@ class BB:
                 p0, p1, w, d = g
                 a.prism(p0, p1, w, d)
         for a in accs.values():
-            K.link_acc(a, recalc=True, sharp_deg=30.0)
+            K.link_acc(a, sharp_deg=30.0, outward=True)
 
     def _col_box(self, lo, hi, col, clip):
         self.ncol += 1

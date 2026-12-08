@@ -43,12 +43,12 @@ world_origin = [0.0, 0.0, 0.0]
 portal_origin = [0.0, 0.0, 0.0]
 rotation_deg = [0.0, 0.0, 0.0]
 clip_near = 1.0
-clip_far = 24000.0
+clip_far = 36000.0
 
 [world.skybox_3d.fog]
-color = [0.56, 0.74, 0.84]
-near = 1600.0
-far = 16000.0
+color = [0.64, 0.84, 0.96]
+near = 4200.0
+far = 26000.0
 
 # Primary 360-degree Truk Lagoon ocean & Mwanon Bay water plane (Z = 0.0)
 [[world.water]]
@@ -282,70 +282,71 @@ surface_flags = "gravel"
 uv_world_size = 256.0
 
 # ==============================================================================
-# GPU Tropical Ground Grass Layers
+# GPU Tropical Ground Grass Layers (Multi-Tier Vertical Jungle Stratification)
+# Follows PALETTE.md cohesive olive-emerald greens across 4 distinct height bands
 # ==============================================================================
+[[world.grass]]
+name = "coastal_beach_grass"
+texture = "textures/dublon/grass_coastal_sedge.png"
+material_weights = { "terrain/coral_sand" = 0.70, "terrain/tropical_jungle" = 0.45 }
+density = 4.5
+min_z = 16.0
+max_z = 260.0
+min_normal_z = 0.80
+height_range = [10.0, 22.0]
+width_range = [18.0, 34.0]
+patch_scale = 850.0
+patch_threshold = -0.15
+edge_bias = 0.75
+moisture_bias = -0.15
+max_distance = 3200.0
+tint_base = [0.28, 0.36, 0.18]
+tint_tip = [0.50, 0.56, 0.30]
+wind_strength = 1.15
+seed = 202
+cards = 3
+alpha_cutoff = 0.34
+
 [[world.grass]]
 name = "tropical_sword_fern"
 texture = "textures/dublon/grass_sword_fern.png"
-material_weights = { "terrain/tropical_jungle" = 1.0, "terrain/laterite_mud" = 0.15 }
-density = 5.5
+material_weights = { "terrain/tropical_jungle" = 1.0, "terrain/laterite_mud" = 0.10 }
+density = 5.0
 min_z = 48.0
 max_z = 2600.0
-min_normal_z = 0.72
-height_range = [24.0, 42.0]
-width_range = [36.0, 56.0]
-patch_scale = 1400.0
-patch_threshold = -0.3
-edge_bias = 0.4
+min_normal_z = 0.70
+height_range = [26.0, 58.0]
+width_range = [36.0, 72.0]
+patch_scale = 1200.0
+patch_threshold = -0.05
+edge_bias = 0.45
 moisture_bias = 0.5
 max_distance = 3800.0
-tint_base = [0.22, 0.36, 0.16]
-tint_tip = [0.42, 0.62, 0.26]
+tint_base = [0.18, 0.29, 0.13]
+tint_tip = [0.36, 0.51, 0.22]
 wind_strength = 0.85
 seed = 101
 cards = 3
 alpha_cutoff = 0.35
 
 [[world.grass]]
-name = "coastal_beach_grass"
-texture = "textures/dublon/grass_coastal_sedge.png"
-material_weights = { "terrain/coral_sand" = 0.85, "terrain/tropical_jungle" = 0.35 }
-density = 4.0
-min_z = 16.0
-max_z = 180.0
-min_normal_z = 0.82
-height_range = [18.0, 32.0]
-width_range = [26.0, 42.0]
-patch_scale = 900.0
-patch_threshold = -0.1
-edge_bias = 0.7
-moisture_bias = -0.2
-max_distance = 3200.0
-tint_base = [0.44, 0.48, 0.26]
-tint_tip = [0.68, 0.72, 0.42]
-wind_strength = 1.25
-seed = 202
-cards = 3
-alpha_cutoff = 0.34
-
-[[world.grass]]
 name = "jungle_broadleaf_undergrowth"
 texture = "textures/dublon/grass_broadleaf.png"
-material_weights = { "terrain/tropical_jungle" = 1.0, "terrain/volcanic_basalt" = 0.1 }
-density = 3.2
-min_z = 80.0
+material_weights = { "terrain/tropical_jungle" = 1.0, "terrain/volcanic_basalt" = 0.10 }
+density = 2.8
+min_z = 72.0
 max_z = 2200.0
 min_normal_z = 0.74
-height_range = [28.0, 48.0]
-width_range = [40.0, 64.0]
-patch_scale = 1100.0
-patch_threshold = 0.05
-edge_bias = 0.25
-moisture_bias = 0.6
-max_distance = 3400.0
-tint_base = [0.16, 0.30, 0.14]
-tint_tip = [0.34, 0.54, 0.22]
-wind_strength = 0.65
+height_range = [54.0, 108.0]
+width_range = [64.0, 112.0]
+patch_scale = 950.0
+patch_threshold = 0.18
+edge_bias = 0.20
+moisture_bias = 0.65
+max_distance = 3600.0
+tint_base = [0.14, 0.24, 0.11]
+tint_tip = [0.30, 0.45, 0.19]
+wind_strength = 0.60
 seed = 303
 cards = 3
 alpha_cutoff = 0.38
@@ -353,21 +354,21 @@ alpha_cutoff = 0.38
 [[world.grass]]
 name = "mangrove_marsh_reeds"
 texture = "textures/dublon/grass_mangrove_reeds.png"
-material_weights = { "terrain/laterite_mud" = 0.9, "terrain/coral_sand" = 0.4 }
-density = 5.0
+material_weights = { "terrain/laterite_mud" = 0.90, "terrain/coral_sand" = 0.35 }
+density = 4.8
 min_z = -12.0
 max_z = 56.0
 min_normal_z = 0.85
-height_range = [32.0, 56.0]
-width_range = [30.0, 48.0]
-patch_scale = 750.0
-patch_threshold = 0.0
-edge_bias = 0.5
+height_range = [48.0, 112.0]
+width_range = [36.0, 68.0]
+patch_scale = 700.0
+patch_threshold = 0.05
+edge_bias = 0.55
 moisture_bias = 0.9
-max_distance = 3200.0
-tint_base = [0.20, 0.32, 0.16]
-tint_tip = [0.40, 0.52, 0.26]
-wind_strength = 1.1
+max_distance = 3400.0
+tint_base = [0.17, 0.28, 0.13]
+tint_tip = [0.34, 0.47, 0.22]
+wind_strength = 1.05
 seed = 404
 cards = 3
 alpha_cutoff = 0.35
@@ -379,16 +380,16 @@ alpha_cutoff = 0.35
 name = "coastal_coconut_palms"
 seed = 194401
 splat_channel = 0
-min_spacing = 240.0
+min_spacing = 300.0
 density = 0.75
-max_count = 1600
+max_count = 1400
 min_slope_deg = 0.0
 max_slope_deg = 22.0
 min_z = 24.0
 max_z = 260.0
-scale_range = [0.85, 1.20]
+scale_range = [0.85, 1.15]
 z_offset = -10.0
-clearance = 200.0
+clearance = 240.0
 
 [[world.scatter.props]]
 model = "models/dublon/foliage/palm_coconut_tall_a.glb"
@@ -422,16 +423,16 @@ gameplay_occluder = false
 name = "tropical_jungle_canopy"
 seed = 194402
 splat_channel = 1
-min_spacing = 260.0
+min_spacing = 360.0
 density = 0.85
-max_count = 4200
+max_count = 3200
 min_slope_deg = 0.0
 max_slope_deg = 34.0
 min_z = 80.0
 max_z = 2600.0
-scale_range = [0.85, 1.25]
+scale_range = [0.85, 1.18]
 z_offset = -12.0
-clearance = 224.0
+clearance = 288.0
 
 [[world.scatter.props]]
 model = "models/dublon/foliage/tree_breadfruit.glb"
@@ -472,16 +473,16 @@ gameplay_occluder = true
 name = "jungle_understory_cover"
 seed = 194403
 splat_channel = 1
-min_spacing = 176.0
+min_spacing = 224.0
 density = 0.70
-max_count = 2800
+max_count = 2400
 min_slope_deg = 0.0
 max_slope_deg = 32.0
 min_z = 64.0
 max_z = 2200.0
-scale_range = [0.85, 1.20]
+scale_range = [0.85, 1.15]
 z_offset = -6.0
-clearance = 160.0
+clearance = 200.0
 
 [[world.scatter.props]]
 model = "models/dublon/foliage/tropical_bush_hibiscus.glb"
@@ -515,16 +516,16 @@ gameplay_occluder = false
 name = "mwanon_mangrove_belt"
 seed = 194404
 splat_channel = 3
-min_spacing = 200.0
+min_spacing = 260.0
 density = 0.80
-max_count = 900
+max_count = 750
 min_slope_deg = 0.0
 max_slope_deg = 20.0
 min_z = -20.0
 max_z = 48.0
-scale_range = [0.85, 1.25]
+scale_range = [0.85, 1.20]
 z_offset = -12.0
-clearance = 192.0
+clearance = 224.0
 
 [[world.scatter.props]]
 model = "models/dublon/foliage/mangrove_cluster.glb"

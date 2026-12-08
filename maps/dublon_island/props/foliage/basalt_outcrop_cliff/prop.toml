@@ -1,5 +1,5 @@
 # Dublon Island foliage kit piece. Built by ../build_foliage.py (Blender) into
-# src/models/dublon/foliage/basalt_outcrop_cliff.glb (+ _lod1.glb).
+# src/models/dublon/foliage/basalt_outcrop_cliff.glb (+ _lod1.glb). Reference: reference.png.
 
 [prop]
 map = "dublon_island"
@@ -10,7 +10,7 @@ has_lod1 = true
 wind_sway = true
 dimensions_et = [256.0, 192.0, 160.0]
 forward_axis = "+X"
-description = "Jagged columnar volcanic basalt boulder cluster with moss-covered tops and fern caps; each block is its own solid hull."
+description = "Stepped columnar volcanic basalt outcrop: hexagonal chamfered columns, fallen column segments, moss pads and fern caps; each column is its own solid hull."
 
 [[material]]
 slot = "fern_cap"

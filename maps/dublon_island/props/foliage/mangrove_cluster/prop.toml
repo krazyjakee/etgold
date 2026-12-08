@@ -1,5 +1,5 @@
 # Dublon Island foliage kit piece. Built by ../build_foliage.py (Blender) into
-# src/models/dublon/foliage/mangrove_cluster.glb (+ _lod1.glb).
+# src/models/dublon/foliage/mangrove_cluster.glb (+ _lod1.glb). Reference: reference.png.
 
 [prop]
 map = "dublon_island"
@@ -8,9 +8,9 @@ category = "foliage"
 solid = true
 has_lod1 = true
 wind_sway = true
-dimensions_et = [256.0, 256.0, 160.0]
+dimensions_et = [300.0, 300.0, 220.0]
 forward_axis = "+X"
-description = "Four interlocking stilt-rooted mangroves for Mwanon Bay mudflats; movement-only clip volumes over roots and canopies."
+description = "Four multi-trunk stilt-rooted mangroves for Mwanon Bay mudflats; movement-only clip volumes over roots and canopies."
 
 [[material]]
 slot = "mangrove_cluster"
