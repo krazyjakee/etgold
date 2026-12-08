@@ -1154,17 +1154,23 @@ fn browser_telemetry_passwords_private_slots_version_and_master_slots() {
         server.cvars().get_str("version"),
         Some(expected_ver.as_str())
     );
-    assert_eq!(
-        server.state.build_serverinfo().get("version"),
-        Some(expected_ver.as_str())
-    );
+    let serverinfo = server.state.build_serverinfo();
+    assert_eq!(serverinfo.get("version"), Some(expected_ver.as_str()));
+    assert_eq!(serverinfo.get("clients"), None);
+    let _ = server
+        .state
+        .cvars
+        .register("URL", "", CvarFlags::SERVERINFO);
+    assert_eq!(server.state.build_serverinfo().get("URL"), None);
+
     let info = server.state.build_info_response_info(Some("chal"));
     assert_eq!(info.get("version"), Some(expected_ver.as_str()));
-    assert_eq!(info.get("g_needpass"), Some("1"));
+    assert_eq!(info.get("needpass"), Some("1"));
+    assert_eq!(info.get("sv_maxclients"), Some("1"));
     assert_eq!(info.get("sv_privateClients"), Some("1"));
-    assert_eq!(info.get("g_humanplayers"), Some("0"));
-    assert_eq!(info.get("sv_minPing"), Some("10"));
-    assert_eq!(info.get("sv_maxPing"), Some("250"));
+    assert_eq!(info.get("humans"), Some("0"));
+    assert_eq!(info.get("minPing"), Some("10"));
+    assert_eq!(info.get("maxPing"), Some("250"));
     assert_eq!(info.get("sv_allowAnonymous"), Some("1"));
 
     // Master manager respects `dedicated = 1` and syncs live `sv_master1` changes.
@@ -3172,7 +3178,7 @@ fn bots_addbot_kickbots_status_debug_and_oob_reporting() {
     // OOB getinfo distinguishes total clients, humans (0), and bots (2).
     let info = server.state.build_info_response_info(Some("chal123"));
     assert_eq!(info.get("clients"), Some("2"));
-    assert_eq!(info.get("g_humanplayers"), Some("0"));
+    assert_eq!(info.get("humans"), Some("0"));
     assert_eq!(info.get("bots"), Some("2"));
 
     // Console `status`, `bot_status`, and `bot_debug` report bots with ping 0 / BOT address.
@@ -3382,7 +3388,7 @@ fn classic_maps_disable_native_bots_and_delegate_to_omnibot() {
     let info = server.state.build_info_response_info(Some("chal"));
     assert_eq!(info.get("clients"), Some("1"));
     assert_eq!(info.get("bots"), Some("1"));
-    assert_eq!(info.get("g_humanplayers"), Some("0"));
+    assert_eq!(info.get("humans"), Some("0"));
     let console_status = server.execute_console_command("status", now);
     assert!(console_status.contains("OmniBot"));
     assert!(console_status.contains("BOT"));

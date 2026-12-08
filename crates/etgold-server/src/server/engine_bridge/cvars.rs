@@ -25,7 +25,6 @@ impl ServerState {
         let _ = info.set("sv_hostname", &self.config.hostname);
         let _ = info.set("mapname", &self.world.map_name);
         let _ = info.set("protocol", &PROTOCOL_VERSION.to_string());
-        let _ = info.set("clients", &self.active_client_count().to_string());
         let _ = info.set("sv_maxclients", &self.effective_max_clients().to_string());
         let _ = info.set("g_gametype", &self.config.gametype.to_string());
         let _ = info.set("gamename", &self.config.fs_game);
@@ -78,6 +77,11 @@ impl ServerState {
                 && cvar.name().eq_ignore_ascii_case("omnibot_playing")
             {
                 let _ = info.set(cvar.name(), &self.active_bot_count().to_string());
+                continue;
+            }
+            // Match Quake 3 / ET:Legacy `Info_SetValueForKey`: omit empty values so
+            // `CS_SERVERINFO` / `statusResponse` never emits empty `\\` pairs (e.g. `\URL\\`).
+            if cvar.value().is_empty() {
                 continue;
             }
             let _ = info.set(cvar.name(), cvar.value());
@@ -147,6 +151,11 @@ impl ServerState {
                 continue;
             }
             if info.contains_key(cvar.name()) {
+                continue;
+            }
+            // Match Quake 3 / ET:Legacy `Info_SetValueForKey_Big`: omit empty `CS_SYSTEMINFO`
+            // values so serialized systeminfo never contains empty `\\` pairs.
+            if cvar.value().is_empty() {
                 continue;
             }
             let _ = info.set(cvar.name(), cvar.value());
@@ -266,27 +275,32 @@ impl ServerState {
         let active_clients = self.active_client_count();
         let human_clients = self.human_client_count();
         let bot_clients = self.active_bot_count();
+        let public_max_clients = self
+            .effective_max_clients()
+            .saturating_sub(self.config.sv_private_clients);
+        let _ = info.set("version", &server_version_string());
         let _ = info.set("protocol", &PROTOCOL_VERSION.to_string());
         let _ = info.set("hostname", &self.config.hostname);
+        let _ = info.set("serverload", "0");
         let _ = info.set("mapname", &self.world.map_name);
         let _ = info.set("clients", &active_clients.to_string());
-        let _ = info.set("g_humanplayers", &human_clients.to_string());
+        // Match ET:Legacy `SVC_Info` (`humans`) so both ET:Legacy and ETGold browsers
+        // distinguish human players from bots.
+        let _ = info.set("humans", &human_clients.to_string());
         let _ = info.set("bots", &bot_clients.to_string());
-        let _ = info.set("sv_maxclients", &self.effective_max_clients().to_string());
+        let _ = info.set("sv_maxclients", &public_max_clients.to_string());
         let _ = info.set(
             "sv_privateClients",
             &self.config.sv_private_clients.to_string(),
         );
-        let _ = info.set(
-            "g_needpass",
-            if self.config.g_password.is_empty() {
-                "0"
-            } else {
-                "1"
-            },
-        );
-        let _ = info.set("sv_minPing", &self.config.sv_min_ping.to_string());
-        let _ = info.set("sv_maxPing", &self.config.sv_max_ping.to_string());
+        let _ = info.set("gametype", &self.config.gametype.to_string());
+        let _ = info.set("pure", if self.config.sv_pure { "1" } else { "0" });
+        if self.config.sv_min_ping != 0 {
+            let _ = info.set("minPing", &self.config.sv_min_ping.to_string());
+        }
+        if self.config.sv_max_ping != 0 {
+            let _ = info.set("maxPing", &self.config.sv_max_ping.to_string());
+        }
         let _ = info.set(
             "sv_allowAnonymous",
             if self.config.sv_allow_anonymous {
@@ -295,13 +309,44 @@ impl ServerState {
                 "0"
             },
         );
-        let _ = info.set("gametype", &self.config.gametype.to_string());
-        let _ = info.set("game", &self.config.fs_game);
+        if !self.config.fs_game.is_empty() {
+            let _ = info.set("game", &self.config.fs_game);
+        }
+        let friendly_fire = self
+            .cvars
+            .get_i32("g_friendlyFire")
+            .unwrap_or(1)
+            .to_string();
+        let _ = info.set("friendlyFire", &friendly_fire);
+        let maxlives = if self.cvars.get_i32("g_maxlives").unwrap_or(0) != 0 {
+            "1"
+        } else {
+            "0"
+        };
+        let _ = info.set("maxlives", maxlives);
+        let _ = info.set(
+            "needpass",
+            if self.config.g_password.is_empty() {
+                "0"
+            } else {
+                "1"
+            },
+        );
         // ET:Legacy clients (`CL_ServerInfoPacketCheck`) refuse to connect unless the
         // `infoResponse` carries `gamename` = GAMENAME_STRING ("et"), as `SVC_Info` sends.
         let _ = info.set("gamename", "et");
-        let _ = info.set("pure", if self.config.sv_pure { "1" } else { "0" });
-        let _ = info.set("version", &server_version_string());
+        for (cvar_name, info_key) in [
+            ("g_antilag", "g_antilag"),
+            ("g_heavyWeaponRestriction", "weaprestrict"),
+            ("g_balancedteams", "balancedteams"),
+            ("g_oss", "oss"),
+        ] {
+            if let Some(val) = self.cvars.get_str(cvar_name)
+                && !val.is_empty()
+            {
+                let _ = info.set(info_key, val);
+            }
+        }
         if self.config.advertise_etgold_info {
             let _ = set_etgold_server_info(&mut info, self.mode, self.config.etgold_min_version);
         }

@@ -1,9 +1,9 @@
 use std::net::SocketAddr;
 use std::time::Instant;
 
-use etgold_cvar::{CmdArgs, InfoString};
+use etgold_cvar::{CmdArgs, InfoString, MAX_INFO_STRING};
 use etgold_net::{
-    EtGoldCapabilities, EtGoldServerMode, MAX_PACKETLEN, OOB_HEADER, PROTOCOL_VERSION,
+    EtGoldCapabilities, EtGoldServerMode, MAX_MSGLEN, MAX_PACKETLEN, OOB_HEADER, PROTOCOL_VERSION,
     ServerOobRequest, build_challenge_response, build_connect_response, build_oob_error_dialog,
     build_oob_print_reply, parse_server_oob_packet, parse_userinfo_etgold, satisfies_etgold_min,
 };
@@ -49,17 +49,20 @@ impl DedicatedServer {
         let info_start = self.tx_buf.len();
         self.tx_buf
             .extend_from_slice(self.state.oob_cache.status_info.as_bytes());
+        let info_max = info_start + MAX_INFO_STRING;
         if let Some(ch) = challenge.filter(|c| is_valid_oob_challenge(c)) {
             let suffix_len = 11 + ch.len();
-            if self.tx_buf.len() + suffix_len < MAX_PACKETLEN {
+            if self.tx_buf.len() + suffix_len <= info_max {
                 self.tx_buf.extend_from_slice(b"\\challenge\\");
                 self.tx_buf.extend_from_slice(ch.as_bytes());
             }
         }
-        truncate_oob_infostring(&mut self.tx_buf, info_start, MAX_PACKETLEN - 1);
+        truncate_oob_infostring(&mut self.tx_buf, info_start, info_max);
         self.tx_buf.push(b'\n');
+        // Match ET:Legacy `SVC_Status` (`MAX_MSGLEN` player buffer) so 64+ player servers do
+        // not truncate player lines at `MAX_PACKETLEN`.
         for line in self.state.oob_cache.status_players.split_inclusive('\n') {
-            if self.tx_buf.len() + line.len() > MAX_PACKETLEN {
+            if self.tx_buf.len() + line.len() > MAX_MSGLEN {
                 break;
             }
             self.tx_buf.extend_from_slice(line.as_bytes());
