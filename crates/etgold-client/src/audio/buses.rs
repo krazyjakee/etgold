@@ -249,8 +249,9 @@ pub fn setup_audio_buses(mut commands: Commands, volumes: Res<AudioBusVolumes>) 
         .spawn((VoiceUnderwaterFilter, UnderwaterLowpassNode::default()))
         .connect(MainBus);
 
-    // Shared environmental reverb, fed by per-voice sends on the spatial pools below.
-    spawn_reverb_bus(&mut commands, EffectsUnderwaterFilter);
+    // Shared environmental reverb, fed by per-voice sends on combat/vehicle/voice pools and
+    // returned through EffectsBusNode so it obeys s_sfxVolume and the underwater lowpass.
+    spawn_reverb_bus(&mut commands, EffectsBusNode);
 
     // Sub-bus volume nodes into MainBus (Effects and Voice pass through underwater filters).
     commands
@@ -325,19 +326,23 @@ pub fn setup_audio_buses(mut commands: Commands, volumes: Res<AudioBusVolumes>) 
         ))
         .connect(EffectsBusNode);
 
+    // Distant far-field samples already carry baked outdoor echoes and distance rolloff;
+    // keep them dry so they never excite the local room reverb.
     commands
         .spawn((
             SamplerPool(DistantSpatialPool),
             PoolSize(DISTANT_SPATIAL_POOL_MIN_VOICES..=DISTANT_SPATIAL_POOL_MAX_VOICES),
-            sample_effects![reverb_send(), SpatialBasicNode::default()],
+            sample_effects![SpatialBasicNode::default()],
         ))
         .connect(EffectsBusNode);
 
+    // Map `.sps` ambient loops (wind, water, hum, transformers, crickets) stay dry so continuous
+    // steady-state tones never drive Freeverb's comb filters into feedback-like ringing.
     commands
         .spawn((
             SamplerPool(AmbientSpatialPool),
             PoolSize(1..=32),
-            sample_effects![reverb_send(), SpatialBasicNode::default()],
+            sample_effects![SpatialBasicNode::default()],
         ))
         .connect(EffectsBusNode);
 

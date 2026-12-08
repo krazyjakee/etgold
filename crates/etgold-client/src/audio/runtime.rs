@@ -310,12 +310,19 @@ pub fn tick_script_speakers(
                         looping,
                     )
                 } else if looping {
+                    let phase = loader
+                        .duration_ms(&def.noise)
+                        .filter(|ms| ms.is_finite() && *ms > 50.0)
+                        .map_or(0.0, |ms| {
+                            ms * 0.001 * 0.9 * f64::from(rng.next_u32() % 10_000) / 10_000.0
+                        });
                     spawn_ambient_spatial_player(
                         &mut commands,
                         handle,
                         et_to_bevy_pos(def.origin),
                         def.gain(),
                         range,
+                        phase,
                     )
                 } else {
                     let priority = listener

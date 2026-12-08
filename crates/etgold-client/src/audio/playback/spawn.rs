@@ -7,9 +7,10 @@ use bevy::asset::io::embedded::EmbeddedAssetRegistry;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy_seedling::context::SampleRate;
+use bevy_seedling::firewheel::nodes::sampler::PlayFrom;
 use bevy_seedling::prelude::{
-    AudioSample, RandomPitch, SamplePlayer, SamplePriority, SpatialScale, Volume as SeedlingVolume,
-    VolumeNode,
+    AudioSample, PlaybackSettings, RandomPitch, SamplePlayer, SamplePriority, SpatialScale,
+    Volume as SeedlingVolume, VolumeNode,
 };
 use bevy_seedling::sample_effects;
 
@@ -305,20 +306,26 @@ pub(crate) fn spawn_spatial_player(
 }
 
 /// Spawns a positional looping map `.sps` ambient emitter on [`AmbientSpatialPool`] so ambient
-/// loops are isolated from spatial combat SFX voices.
+/// loops are isolated from spatial combat SFX voices. Optional `start_offset_secs` desynchronizes
+/// nearby speakers sharing the same `.wav` so they do not comb-filter against each other.
 pub(crate) fn spawn_ambient_spatial_player(
     commands: &mut Commands,
     handle: Handle<AudioSample>,
     pos: Vec3,
     volume: f32,
     range: f32,
+    start_offset_secs: f64,
 ) -> Entity {
     let player = SamplePlayer::new(handle)
         .with_volume(SeedlingVolume::UNITY_GAIN)
         .looping();
+    let mut settings = PlaybackSettings::default();
+    if start_offset_secs > 0.0 && start_offset_secs.is_finite() {
+        settings = settings.with_play_from(PlayFrom::Seconds(start_offset_secs));
+    }
     let transform = Transform::from_translation(pos);
     let effects = sample_effects![(et_spatial_node(range, volume), SpatialScale(Vec3::ONE))];
     commands
-        .spawn((AmbientSpatialPool, transform, player, effects))
+        .spawn((AmbientSpatialPool, transform, player, settings, effects))
         .id()
 }

@@ -1,7 +1,8 @@
 //! Cheap environmental reverb: caves, bunkers and halls ring, open ground stays dry.
 //!
-//! - One shared [`FreeverbNode`] ([`ReverbBusNode`]) fed by a per-voice [`SendNode`] on every
-//!   spatial sampler pool, returning into the effects underwater filter.
+//! - One shared [`FreeverbNode`] ([`ReverbBusNode`]) fed by a per-voice [`SendNode`] on combat,
+//!   vehicle, and proximity-voice pools, damped through a post-reverb lowpass before returning into
+//!   the effects bus (map `.sps` ambient loops and distant baked-echo layers stay dry).
 //! - "How enclosed" a point is comes from a handful of BSP ray probes (sky / unobstructed rays
 //!   count as open), cached on a coarse grid so repeat sounds from the same area cost a lookup.
 //! - Each voice's send level follows the enclosure **at the sound** (a shot inside a bunker rings
@@ -33,6 +34,7 @@ use etgold_cgame::bg_public::PM_INTERMISSION;
 use etgold_physics::{ClipMap, MASK_SOLID, SURF_SKY};
 use firewheel::nodes::freeverb::FreeverbNode;
 
+use crate::audio::buses::UnderwaterLowpassNode;
 use crate::bridge::ClientGameSession;
 use crate::render::coords::bevy_to_et_pos;
 use crate::render::multiview::MultiviewCamera;
@@ -66,7 +68,26 @@ const MAX_PROBES_PER_FRAME: usize = 6;
 /// The cache is dropped wholesale past this many cells (a few hundred KB at most).
 const MAX_CACHED_CELLS: usize = 16_384;
 /// Send gain of a fully enclosed, full-volume, point-blank source.
-const REVERB_SEND_MAX: f32 = 0.4;
+///
+/// Firewheel's Freeverb applies `SCALE_WET = 3.0` on top of eight parallel combs and four
+/// non-unitary Jezard allpasses (~2x broadband RMS gain), so keeping the send around `0.14`
+/// yields a natural wet/dry balance (~-15 dB RMS) without saturating or howling when multiple
+/// spatial voices play together.
+const REVERB_SEND_MAX: f32 = 0.14;
+/// Maximum `FreeverbNode::room_size` for large enclosed caves/halls.
+///
+/// Firewheel's Freeverb maps `room_size` to comb feedback `0.70 + 0.28 * room_size`; above
+/// `~0.75` with light damping, its comb resonances spike past +25 dB in the 1.3–4.2 kHz band and
+/// ring like microphone feedback.
+const REVERB_ROOM_MAX: f32 = 0.72;
+/// Minimum `FreeverbNode::damping` in enclosed spaces (higher = stronger comb HF damping;
+/// Firewheel scales `damping` by `0.4`, so low values leave upper-mid comb harmonics undamped).
+const REVERB_DAMPING_ENCLOSED: f32 = 0.60;
+/// `FreeverbNode::damping` in open air (darker, faster-decaying tail).
+const REVERB_DAMPING_OPEN: f32 = 0.85;
+/// Post-reverb 2-pole Butterworth lowpass cutoff (Hz) taming Freeverb's metallic upper-mid comb
+/// ringing before returning into the effects bus.
+const REVERB_OUTPUT_LOWPASS_HZ: f32 = 2_800.0;
 /// Time constant (seconds) of the listener room-size / damping blend.
 const ROOM_SMOOTH_SECONDS: f32 = 0.4;
 /// Listener moves farther than this (world units) in one frame count as a teleport: the room
@@ -183,9 +204,13 @@ pub fn reverb_room(enc: Enclosure) -> (f32, f32) {
     let d = enc.mean_distance.clamp(NEAR, FAR);
     let t = (d / NEAR).ln() / (FAR / NEAR).ln();
     let enclosed = enc.enclosed.clamp(0.0, 1.0);
-    let room = 0.3 + (0.35 + 0.55 * t - 0.3) * enclosed;
-    let damping = 0.25 + 0.35 * (1.0 - enclosed);
-    (room.clamp(0.0, 0.9), damping.clamp(0.0, 1.0))
+    let room = 0.25 + (0.35 + (REVERB_ROOM_MAX - 0.35) * t - 0.25) * enclosed;
+    let damping = REVERB_DAMPING_ENCLOSED
+        + (REVERB_DAMPING_OPEN - REVERB_DAMPING_ENCLOSED) * (1.0 - enclosed);
+    (
+        room.clamp(0.0, REVERB_ROOM_MAX),
+        damping.clamp(REVERB_DAMPING_ENCLOSED, 1.0),
+    )
 }
 
 /// Linear gain of a voice's reverb send. The reverb falls off slower than the direct sound
@@ -299,7 +324,8 @@ fn in_intermission(session: &ClientGameSession) -> bool {
                 .is_some_and(|s| s.player_state.pm_type == PM_INTERMISSION))
 }
 
-/// Spawns the shared reverb, returning into `output` (the effects underwater filter).
+/// Spawns the shared reverb and its post-reverb damping lowpass, returning into `output` (the
+/// effects bus).
 pub fn spawn_reverb_bus(commands: &mut Commands, output: impl NodeLabel + Clone) {
     use bevy_seedling::prelude::Connect;
     let (room_size, damping) = reverb_room(Enclosure::OPEN);
@@ -313,6 +339,9 @@ pub fn spawn_reverb_bus(commands: &mut Commands, output: impl NodeLabel + Clone)
                 ..FreeverbNode::default()
             },
         ))
+        .chain_node(UnderwaterLowpassNode {
+            cutoff_hz: REVERB_OUTPUT_LOWPASS_HZ,
+        })
         .connect(output);
 }
 
@@ -385,7 +414,7 @@ pub fn update_environmental_reverb(
     let teleported =
         active && listener_pos.is_some_and(|p| listener_teleported(state.last_listener_pos, p));
     let active_toggled = active != *was_active;
-    if !active_toggled && !teleported {
+    let elapsed_dt = if !active_toggled && !teleported {
         if !active {
             return;
         }
@@ -393,11 +422,13 @@ pub fn update_environmental_reverb(
         if *throttle_accum < REVERB_UPDATE_INTERVAL_SECS {
             return;
         }
-        *throttle_accum = 0.0;
+        std::mem::take(&mut *throttle_accum)
     } else {
         *was_active = active;
+        let dt = *throttle_accum + time.delta_secs();
         *throttle_accum = 0.0;
-    }
+        dt
+    };
     for mut node in &mut reverb {
         if node.pause == active {
             node.pause = !active;
@@ -433,7 +464,7 @@ pub fn update_environmental_reverb(
     let k = if teleported {
         1.0
     } else {
-        1.0 - (-time.delta_secs() / ROOM_SMOOTH_SECONDS).exp()
+        1.0 - (-elapsed_dt / ROOM_SMOOTH_SECONDS).exp()
     };
     state.room_size += (room_target - state.room_size) * k;
     state.damping += (damping_target - state.damping) * k;
@@ -541,7 +572,9 @@ mod tests {
         assert!(closet.0 >= open.0);
         assert!(open.1 > cave.1, "open air tail is darker");
         for (r, d) in [closet, cave, open] {
-            assert!((0.0..=0.9).contains(&r) && (0.0..=1.0).contains(&d));
+            assert!(
+                (0.0..=REVERB_ROOM_MAX).contains(&r) && (REVERB_DAMPING_ENCLOSED..=1.0).contains(&d)
+            );
         }
     }
 
