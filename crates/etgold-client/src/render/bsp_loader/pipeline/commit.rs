@@ -328,10 +328,12 @@ pub(super) fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderP
         let model_idx = placement.model_idx;
         for (part_idx, part) in parts.iter().enumerate() {
             // A spinning mover's fake light shafts (Battery's lighthouse) become volumetric
-            // beams; they keep the mover's markers so the same systems pose and hide them.
+            // beams; they keep the mover's markers so the same systems pose and hide them, and
+            // each beam parents a subtle real SpotLight so the sweep reflects onto nearby walls.
             if let Some(spin) = placement.spin
                 && !part.light_beams.is_empty()
             {
+                let spot_shadows = params.settings.profile().directional_shadows;
                 for (beam_idx, cone) in part.light_beams.iter().enumerate() {
                     let beam = crate::render::light_beams::light_beam_bundle(
                         *cone,
@@ -339,23 +341,36 @@ pub(super) fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderP
                         &mut params.meshes,
                         &mut params.beam_materials,
                     );
+                    let beam_entity = params
+                        .commands
+                        .spawn((
+                            Name::new(format!(
+                                "InlineModel_{model_idx}_beam_{part_idx}_{beam_idx}"
+                            )),
+                            MapEntity,
+                            beam,
+                            placement.transform,
+                            if placement.initially_visible {
+                                Visibility::Inherited
+                            } else {
+                                Visibility::Hidden
+                            },
+                            all_scene_layers(),
+                            InlineBrushModel {
+                                model_index: model_idx,
+                            },
+                            spin,
+                        ))
+                        .id();
                     params.commands.spawn((
                         Name::new(format!(
-                            "InlineModel_{model_idx}_beam_{part_idx}_{beam_idx}"
+                            "InlineModel_{model_idx}_beam_spot_{part_idx}_{beam_idx}"
                         )),
-                        MapEntity,
-                        beam,
-                        placement.transform,
-                        if placement.initially_visible {
-                            Visibility::Inherited
-                        } else {
-                            Visibility::Hidden
-                        },
-                        all_scene_layers(),
-                        InlineBrushModel {
-                            model_index: model_idx,
-                        },
-                        spin,
+                        crate::render::light_beams::light_beam_spotlight_bundle(
+                            *cone,
+                            spot_shadows,
+                        ),
+                        ChildOf(beam_entity),
                     ));
                 }
                 continue;

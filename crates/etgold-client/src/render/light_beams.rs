@@ -10,9 +10,13 @@
 //! scattering). The Classic preset keeps the stock quads.
 //!
 //! The replacement entities carry the mover's [`InlineBrushModel`](super::InlineBrushModel)
-//! marker, so live snapshots and the offline spin drive them exactly like the stock parts.
+//! marker, so live snapshots and the offline spin drive them exactly like the stock parts. Each
+//! volumetric beam also parents a subtle [`SpotLight`] ([`LightBeamSpotLight`]) aligned with its
+//! shaft so rotating lighthouse beams actually cast and reflect warm light onto nearby cliffs and
+//! structures (such as Battery's seawall base).
 
 use bevy::asset::{RenderAssetUsages, uuid_handle};
+use bevy::camera::visibility::RenderLayers;
 use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, MeshTag, PrimitiveTopology};
 use bevy::prelude::*;
@@ -21,7 +25,9 @@ use bevy::shader::ShaderRef;
 use etgold_shader::{CullMode, ShaderDef};
 
 use super::fog::{GlobalFogState, global_fog_alpha};
-use super::multiview::MultiviewCamera;
+use super::lighting::SUN_SHADOW_CASTER_LAYER;
+use super::multiview::{MultiviewCamera, dynamic_scene_layers};
+use super::presets::{RenderSettings, VisualPreset};
 use super::sky::SkyPortalCamera;
 
 /// Stable handle of the embedded `light_beam.wgsl` shader.
@@ -41,6 +47,36 @@ const BEAM_STRENGTH: f32 = 0.4;
 const BEAM_PEAK: f32 = 1.25;
 /// Linear lamp tint (the warm white of stock `textures/sfx/beam_1`).
 const BEAM_COLOR: Vec3 = Vec3::new(1.0, 0.93, 0.8);
+
+/// How far past the volumetric shaft the accompanying [`SpotLight`] reaches (Battery's lighthouse
+/// sits ~2 000–4 500 u from the seawall bunker and cliffs).
+const SPOT_RANGE_MULT: f32 = 3.5;
+/// Floor/ceiling (Quake units) on [`SpotLight::range`] for volumetric beam spotlights.
+const SPOT_MIN_RANGE: f32 = 2000.0;
+const SPOT_MAX_RANGE: f32 = 7500.0;
+/// Luminous power per `range^2` (lumens / u²): yields a subtle ~10–23% diffuse bounce plus gentle
+/// PBR specular glints across `0.32..0.55 * range` under Bevy's default `EV100 = 9.7` exposure
+/// without washing out cliffs or bunker concrete.
+const SPOT_INTENSITY_PER_RANGE_SQ: f32 = 1_150.0;
+/// Minimum spotlight inner/outer half-angles (radians): wider than the tight volumetric core
+/// (`~2.3°` on Battery) so the Fresnel spill sweeps smoothly across bunker facades below lamp
+/// elevation with a soft penumbra instead of a hard flashlight circle.
+const SPOT_MIN_INNER_ANGLE: f32 = 0.14;
+const SPOT_MIN_OUTER_ANGLE: f32 = 0.38;
+const SPOT_MAX_OUTER_ANGLE: f32 = 0.75;
+/// Gentle downward pitch (radians, ~5°) applied to near-horizontal lighthouse beams so their
+/// horizontal azimuth stays locked to the volumetric shaft while the lower core reaches cliffs and
+/// bunker walls below lantern elevation.
+const SPOT_HORIZONTAL_PITCH_DOWN: f32 = 0.09;
+/// Forward offset (Quake units) placing the spotlight outside the lighthouse lantern enclosure and
+/// balcony so close-range glass/mullions neither blow out nor self-shadow the beam.
+const SPOT_ORIGIN_OFFSET: f32 = 104.0;
+/// Shadow-map near plane (Quake units) beyond the offset spotlight origin for strong reverse-Z
+/// depth precision across multi-thousand-unit sweeps.
+const SPOT_SHADOW_NEAR_Z: f32 = 64.0;
+/// Quake-unit depth bias (~5.5 cm) and texel-scaled normal bias for distant bunker/cliff shadows.
+const SPOT_SHADOW_DEPTH_BIAS: f32 = 2.0;
+const SPOT_SHADOW_NORMAL_BIAS: f32 = 2.0;
 
 /// Largest beam part (vertices) analysed; bigger meshes keep their stock look.
 const MAX_FIT_VERTICES: usize = 4096;
@@ -100,6 +136,10 @@ pub struct LightBeam {
     /// The drawn cone (already extended by the beam reach).
     pub cone: BeamCone,
 }
+
+/// Marker on the real [`SpotLight`] child paired with a spinning volumetric [`LightBeam`].
+#[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LightBeamSpotLight;
 
 /// Whether `def` is a fake light-shaft shader: a two-sided additive `*beam*` glow with no
 /// vertex deformation (stock `textures/sfx/beam_dusty2` and friends).
@@ -440,14 +480,83 @@ pub fn light_beam_bundle(
     )
 }
 
+/// Render layers of a [`LightBeamSpotLight`]: main + multiview scene views (never skybox portal
+/// rooms), plus [`SUN_SHADOW_CASTER_LAYER`] while shadow maps are enabled so merged static world
+/// geometry blocks the beam from bleeding through bunker walls and cliffs.
+#[must_use]
+pub fn light_beam_spotlight_layers(shadows_enabled: bool) -> RenderLayers {
+    if shadows_enabled {
+        dynamic_scene_layers().with(SUN_SHADOW_CASTER_LAYER)
+    } else {
+        dynamic_scene_layers()
+    }
+}
+
+/// Subtle [`SpotLight`] and local [`Transform`] spawned as a child of a spinning volumetric
+/// [`LightBeam`] so the rotating shaft reflects warmly across nearby cliffs, bunkers, and water
+/// while keeping the volumetric beam mesh unchanged.
+pub fn light_beam_spotlight_bundle(stock: BeamCone, shadows_enabled: bool) -> impl Bundle {
+    let cone = stock.extended(BEAM_REACH);
+    let axis = cone.axis.normalize_or(Vec3::X);
+    let spot_dir = if axis.y.abs() < 0.25 {
+        axis.cross(Vec3::Y)
+            .try_normalize()
+            .map_or(axis, |pitch_axis| {
+                (Quat::from_axis_angle(pitch_axis, -SPOT_HORIZONTAL_PITCH_DOWN) * axis)
+                    .normalize_or(axis)
+            })
+    } else {
+        axis
+    };
+    let up = if spot_dir.y.abs() > 0.98 {
+        Vec3::X
+    } else {
+        Vec3::Y
+    };
+    let origin_offset = (cone.length * 0.06).min(SPOT_ORIGIN_OFFSET);
+    let local_transform =
+        Transform::from_translation(cone.origin + axis * origin_offset).looking_to(spot_dir, up);
+
+    let range = (cone.length * SPOT_RANGE_MULT).clamp(SPOT_MIN_RANGE, SPOT_MAX_RANGE);
+    let intensity = range * range * SPOT_INTENSITY_PER_RANGE_SQ;
+    let cone_half_angle = cone.slope.atan();
+    let outer_angle = (cone_half_angle * 1.4).clamp(SPOT_MIN_OUTER_ANGLE, SPOT_MAX_OUTER_ANGLE);
+    let inner_angle = cone_half_angle
+        .max(SPOT_MIN_INNER_ANGLE)
+        .min(outer_angle * 0.6);
+
+    (
+        LightBeamSpotLight,
+        SpotLight {
+            color: Color::linear_rgb(BEAM_COLOR.x, BEAM_COLOR.y, BEAM_COLOR.z),
+            intensity,
+            range,
+            radius: cone.radius.clamp(8.0, 32.0),
+            inner_angle,
+            outer_angle,
+            shadow_maps_enabled: shadows_enabled,
+            affects_lightmapped_mesh_diffuse: true,
+            shadow_depth_bias: SPOT_SHADOW_DEPTH_BIAS,
+            shadow_normal_bias: SPOT_SHADOW_NORMAL_BIAS,
+            shadow_map_near_z: SPOT_SHADOW_NEAR_Z,
+            ..default()
+        },
+        local_transform,
+        Visibility::Inherited,
+        light_beam_spotlight_layers(shadows_enabled),
+    )
+}
+
 /// `PostUpdate` (after the brush movers are posed): packs each beam's global fog opacity at its
 /// two ends into per-instance [`MeshTag`] for the main camera, leaving [`LightBeamMaterial`]
 /// untouched as the camera moves or the beam spins (#97). Only global fog colour changes touch the
-/// material uniform.
+/// material uniform. Also keeps child [`LightBeamSpotLight`] visibility and shadow layers synced
+/// with live [`RenderSettings`] preset / shadow-quality changes.
 #[allow(clippy::type_complexity)]
 pub fn update_light_beams_system(
     mut commands: Commands,
     fog: Res<GlobalFogState>,
+    settings: Option<Res<RenderSettings>>,
     cameras: Query<
         &GlobalTransform,
         (
@@ -463,8 +572,34 @@ pub fn update_light_beams_system(
         &MeshMaterial3d<LightBeamMaterial>,
         Option<&mut MeshTag>,
     )>,
+    mut spotlights: Query<
+        (Entity, &mut SpotLight, &mut Visibility, Option<&RenderLayers>),
+        With<LightBeamSpotLight>,
+    >,
     mut materials: ResMut<Assets<LightBeamMaterial>>,
 ) {
+    if beams.is_empty() && spotlights.is_empty() {
+        return;
+    }
+    if let Some(settings) = settings.as_deref() {
+        let want_visible = settings.preset == VisualPreset::EtGold;
+        let want_shadows = want_visible && settings.profile().directional_shadows;
+        let target_vis = if want_visible {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        let target_layers = light_beam_spotlight_layers(want_shadows);
+        for (entity, mut spot, mut vis, layers) in &mut spotlights {
+            vis.set_if_neq(target_vis);
+            if spot.shadow_maps_enabled != want_shadows {
+                spot.shadow_maps_enabled = want_shadows;
+            }
+            if layers.is_none_or(|current| *current != target_layers) {
+                commands.entity(entity).insert(target_layers.clone());
+            }
+        }
+    }
     if beams.is_empty() {
         return;
     }
@@ -740,5 +875,125 @@ mod tests {
             moved_tag, initial_tag,
             "per-instance MeshTag must reflect the new camera depth"
         );
+    }
+
+    #[test]
+    fn spotlight_bundle_is_subtle_aligned_and_reaches_battery_base() {
+        let (positions, indices) = lighthouse_frusta();
+        let cones = fit_beam_cones(&positions, &indices);
+        assert_eq!(cones.len(), 2);
+
+        let mut world = World::new();
+        for cone in cones {
+            let ent = world.spawn(light_beam_spotlight_bundle(cone, true)).id();
+            let spot = world.get::<SpotLight>(ent).expect("SpotLight");
+            let tf = world.get::<Transform>(ent).expect("Transform");
+            let layers = world.get::<RenderLayers>(ent).expect("RenderLayers");
+
+            // Must reach across the bay to the Battery base (~2000–4500u) and light baked walls.
+            assert!(spot.range >= 5000.0 && spot.range <= SPOT_MAX_RANGE);
+            assert!(spot.affects_lightmapped_mesh_diffuse);
+            assert!(spot.shadow_maps_enabled);
+            assert!(spot.shadow_map_near_z >= 32.0);
+            assert!(spot.inner_angle >= SPOT_MIN_INNER_ANGLE);
+            assert!(spot.outer_angle > spot.inner_angle);
+            assert!(
+                layers.intersects(&RenderLayers::layer(SUN_SHADOW_CASTER_LAYER)),
+                "shadow-casting beam spotlight must include SUN_SHADOW_CASTER_LAYER"
+            );
+
+            // Offset forward past the lighthouse lantern enclosure.
+            let forward_shift = (tf.translation - cone.origin).dot(cone.axis);
+            assert!(
+                (forward_shift - SPOT_ORIGIN_OFFSET).abs() < 1e-2,
+                "forward_shift={forward_shift}"
+            );
+
+            // Horizontal azimuth stays aligned with the beam while pitching gently downward.
+            let dir = tf.forward().as_vec3();
+            assert!(dir.y < -0.05 && dir.y > -0.20, "dir.y={}", dir.y);
+            let dir_xz = Vec2::new(dir.x, dir.z).normalize();
+            let axis_xz = Vec2::new(cone.axis.x, cone.axis.z).normalize();
+            assert!(
+                dir_xz.dot(axis_xz) > 0.999,
+                "spotlight azimuth must match volumetric shaft"
+            );
+
+            // Subtle diffuse lift (~0.06..0.20 linear on diffuse_color) at 2500u under EV100=9.7.
+            let d = 2500.0_f32;
+            let rf = (d * d) / (spot.range * spot.range);
+            let smooth = (1.0 - rf * rf).clamp(0.0, 1.0);
+            let atten = (smooth * smooth) / (d * d);
+            let exposure = 2.0_f32.powf(-9.7) / 1.2;
+            let diffuse_lift =
+                (spot.intensity / (4.0 * std::f32::consts::PI * std::f32::consts::PI))
+                    * atten
+                    * exposure;
+            assert!(
+                (0.08..0.30).contains(&diffuse_lift),
+                "expected subtle diffuse lift at 2500u, got {diffuse_lift}"
+            );
+        }
+    }
+
+    #[test]
+    fn update_light_beams_syncs_spotlight_visibility_and_shadow_layers_with_settings() {
+        let mut app = App::new();
+        app.init_resource::<Assets<LightBeamMaterial>>()
+            .init_resource::<GlobalFogState>()
+            .insert_resource(RenderSettings::default())
+            .add_systems(Update, update_light_beams_system);
+
+        let cone = BeamCone {
+            origin: Vec3::new(19.0, 0.0, 0.0),
+            axis: Vec3::X,
+            length: 449.0,
+            radius: 14.0,
+            slope: 0.04,
+        };
+        let spot_ent = app
+            .world_mut()
+            .spawn(light_beam_spotlight_bundle(cone, true))
+            .id();
+
+        app.update();
+        assert_eq!(
+            *app.world().get::<Visibility>(spot_ent).unwrap(),
+            Visibility::Inherited
+        );
+        assert!(app.world().get::<SpotLight>(spot_ent).unwrap().shadow_maps_enabled);
+        assert!(
+            app.world()
+                .get::<RenderLayers>(spot_ent)
+                .unwrap()
+                .intersects(&RenderLayers::layer(SUN_SHADOW_CASTER_LAYER))
+        );
+
+        // Disabling shadows via r_shadowQuality 0 drops shadow casting + SUN_SHADOW_CASTER_LAYER.
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .overrides
+            .shadow_quality = Some(0);
+        app.update();
+        assert_eq!(
+            *app.world().get::<Visibility>(spot_ent).unwrap(),
+            Visibility::Inherited
+        );
+        assert!(!app.world().get::<SpotLight>(spot_ent).unwrap().shadow_maps_enabled);
+        assert!(
+            !app.world()
+                .get::<RenderLayers>(spot_ent)
+                .unwrap()
+                .intersects(&RenderLayers::layer(SUN_SHADOW_CASTER_LAYER))
+        );
+
+        // Switching to Classic hides the spotlight and keeps shadows off.
+        app.world_mut().resource_mut::<RenderSettings>().preset = VisualPreset::Classic;
+        app.update();
+        assert_eq!(
+            *app.world().get::<Visibility>(spot_ent).unwrap(),
+            Visibility::Hidden
+        );
+        assert!(!app.world().get::<SpotLight>(spot_ent).unwrap().shadow_maps_enabled);
     }
 }
