@@ -68,6 +68,10 @@ maps/**/reference.png
 maps/**/preview.png
 maps/**/preview_*.png
 maps/**/concept_art/
+maps/**/reference/aerials/
+maps/**/reference/buildings/
+maps/**/reference/maps/
+maps/**/reference/*.json
 crates/**/reference.png
 crates/**/preview.png
 crates/**/preview_*.png
