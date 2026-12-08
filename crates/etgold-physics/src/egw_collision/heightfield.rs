@@ -14,7 +14,7 @@ use super::brush::EgwTraceWork;
 use super::splat::EgwTileSplatLayers;
 use crate::clipmap::{ClipPlane, TraceResult};
 use crate::collision_world::dda_traverse_2d;
-use crate::contents::CONTENTS_SOLID;
+use crate::contents::{CONTENTS_SOLID, SURFACE_CLIP_EPSILON};
 
 /// Solid depth below a heightfield tile's `min_z` treated as solid ground for `point_contents`
 /// and start-in-solid checks.
@@ -818,14 +818,20 @@ impl EgwHeightfieldCollider {
                 let z11 = self.data.grid_height(cx + 1, cy + 1);
 
                 let quad_max_z = z00.max(z10).max(z01).max(z11);
-                if tw.bounds_mins.z > quad_max_z {
+                let quad_min_z = z00.min(z10).min(z01).min(z11);
+                // `SURFACE_CLIP_EPSILON` pulls hits back along the triangle top normal by up to
+                // `SURFACE_CLIP_EPSILON / n_top.z`, which can exceed `quad_max_z` on steeper quads
+                // sharing a vertex with an already-hit neighbor.
+                let clip_z_pad = SURFACE_CLIP_EPSILON
+                    * (1.0 + (quad_max_z - quad_min_z) * (self.inv_cell_dx + self.inv_cell_dy));
+                if tw.bounds_mins.z > quad_max_z + clip_z_pad {
                     return trace.fraction;
                 }
 
                 let x0 = self.min_x + (cx as f32) * self.cell_dx;
-                let x1 = x0 + self.cell_dx;
+                let x1 = self.min_x + ((cx + 1) as f32) * self.cell_dx;
                 let y0 = self.min_y + (cy as f32) * self.cell_dy;
-                let y1 = y0 + self.cell_dy;
+                let y1 = self.min_y + ((cy + 1) as f32) * self.cell_dy;
 
                 // For sloped rays, cull fine quads whose max Z lies strictly below the ray segment
                 // while passing over `[x0, x1] x [y0, y1]`.
@@ -834,7 +840,7 @@ impl EgwHeightfieldCollider {
                     else {
                         return trace.fraction;
                     };
-                    if local_min_z > quad_max_z {
+                    if local_min_z > quad_max_z + clip_z_pad {
                         return trace.fraction;
                     }
                 }

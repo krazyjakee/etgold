@@ -293,13 +293,14 @@ fn streaming_system_rebinds_materials_once_on_deferred_frame_only() {
         .count();
 
     // Register `img_target` as currently promoted (`current_mip_skip = 0`) with a cached
-    // reduced demotion tail so fast zero-I/O demotion triggers immediately at distance 5000u.
+    // reduced demotion tail matching `HardwareTier::High`'s `base_dim = 1024` (`mip_skip = 1`
+    // for a 2048×2048 texture) so fast zero-I/O demotion triggers immediately at distance 5000u.
     let tail = StreamedMipTail::from_shared_bytes(
         4,
         4,
         1,
         TextureFormat::Rgba8UnormSrgb,
-        2,
+        1,
         Arc::from(vec![128; 64]),
     );
     let mut entry = make_entry(
