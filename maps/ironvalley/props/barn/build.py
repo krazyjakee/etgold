@@ -33,6 +33,7 @@ import bpy
 from mathutils import Euler, Matrix, Vector
 
 PROP_DIR = Path(__file__).resolve().parent
+SHARED_TEX = PROP_DIR.parent / "_shared" / "textures"
 REPO_ROOT = PROP_DIR
 for candidate in [PROP_DIR, *PROP_DIR.parents, Path.cwd()]:
     if (candidate / ".agents" / "skills" / "etgold-prop-pipeline" / "scripts").is_dir():
@@ -480,7 +481,7 @@ class MaterialMeshAccumulator:
 
 
 # ---------------------------------------------------------------------------
-# Material factory (strictly stock/HD VFS references, 0 embedded images)
+# Material factory (stock/HD VFS references; the straw bales embed an original texture)
 # ---------------------------------------------------------------------------
 def make_materials(preview_manifest: dict[str, dict]) -> dict[str, bpy.types.Material]:
     return {
@@ -521,13 +522,15 @@ def make_materials(preview_manifest: dict[str, dict]) -> dict[str, bpy.types.Mat
             metallic=0.0,
             preview_manifest=preview_manifest,
         ),
-        # Stock W:ET straw bales (`implicitMap -`, drawn opaque)
-        "hay": prop_lib.make_vfs_material(
-            "textures/props/hay",
-            fallback_srgb=(0.19, 0.17, 0.11),
+        # Straw bales: 100% original compressed-straw texture (`../_shared/gen_straw_texture.py`).
+        # The stock `textures/props/hay` is a 128x128 dark tangle meant for alpha blending and
+        # read as scrambled noise on solid bales.
+        "hay": prop_lib.make_original_material(
+            "iv_straw_bale",
+            SHARED_TEX / "straw_bale_albedo.jpg",
+            normal_path=SHARED_TEX / "straw_bale_n.jpg",
             roughness=0.95,
             metallic=0.0,
-            preview_manifest=preview_manifest,
         ),
     }
 
