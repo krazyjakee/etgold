@@ -517,7 +517,7 @@ pub(super) fn render_hd_textures_step(
     let can_install_or_toggle =
         has_download || matches!(status, PackStatus::Disabled | PackStatus::Enabled);
 
-    et_subwindow(ui, "OPTIONAL HD TEXTURES", |ui| {
+    et_subwindow(ui, "HD TEXTURES (ENABLED BY DEFAULT)", |ui| {
         hd_textures::render_pack_info(ui);
         if can_install_or_toggle {
             ui.add_enabled_ui(!pack.is_busy() || pack.is_cancelling(), |ui| {

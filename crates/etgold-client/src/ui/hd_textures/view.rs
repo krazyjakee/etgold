@@ -15,8 +15,10 @@ use crate::ui::theme::{
 };
 
 pub(in crate::ui) fn render_pack_info(ui: &mut egui::Ui) {
-    ui.label("ETGold AI HD Texture Pack");
-    ui.label("Seamless AI-upscaled textures for stock Wolf:ET maps, models, and HUD.");
+    ui.label("ETGold HD Texture & PBR Pack");
+    ui.label(
+        "Unified WebP HD diffuse and PBR textures for stock Wolf:ET maps, vehicles, models, and HUD.",
+    );
     if let Some(release) = configured_release() {
         ui.label(format!(
             "Download size · {:.1} MiB",

@@ -516,16 +516,16 @@ def build_remaster_prompt(
         else ""
     )
     return (
-        f"Remaster this 2003 WWII Wolfenstein: Enemy Territory game texture (`{stem}`) into a crisp, "
+        f"Upscale and enhance the attached low-resolution UV texture into a modern, ultra-crisp, "
         f"photorealistic high-resolution (1024x1024, 1:1 square) flat orthographic PBR diffuse albedo texture. "
         f"Material feel: {mat_hint}.{subtile_note} "
         f"{layout_note} {tiling_note}{alpha_note} "
-        f"STRICT COLOR & LIGHTING LOCK: preserve the EXACT original 2003 color palette, darkness, hue, "
+        f"STRICT COLOR & LIGHTING LOCK: preserve the EXACT original color palette, value/darkness, hue, "
         f"and exact scuff/stain/seam positions of the input. Do NOT brighten or darken the image, do NOT shift hue, "
         f"do NOT add dramatic directional lighting, spotlights, vignettes, or extra cast shadows. "
-        f"Synthesize crisp, realistic high-frequency and mid-frequency physical surface detail (woven cloth fibers, "
-        f"natural wood grain, fine painted metal micro-scratches, chipped wear, rivets, rubber tread, mortar grit) "
-        f"accurately matching each distinct material region in the input."
+        f"Synthesize sharp, modern photorealistic high-frequency and mid-frequency physical surface detail "
+        f"(fine woven cloth fibers, natural wood grain, painted metal micro-scratches, chipped paint, crisp rivets, "
+        f"vulcanized rubber tread, mortar grit) accurately matching each distinct material region in the input."
     )
 
 
@@ -1706,16 +1706,31 @@ def cmd_pack(args: argparse.Namespace) -> int:
     staging_hd.mkdir(parents=True)
     staging_pbr.mkdir(parents=True)
 
+    def clear_stem_variants(root: Path, rel_no_ext: str | Path) -> None:
+        base = root / rel_no_ext
+        for ext in (".jpg", ".jpeg", ".png", ".tga", ".webp"):
+            old = base.with_name(f"{base.name}{ext}")
+            if old.is_file():
+                old.unlink()
+
     # Layer 1 (lowest priority): optional baseline HD pk3 (for skipped FX/HUD & not-yet-rebuilt items)
     baseline_pk3 = args.baseline_hd_pk3 or (
         Path(manifest["meta"]["baseline_hd_pk3"]) if manifest["meta"].get("baseline_hd_pk3") else None
     )
     if baseline_pk3 and baseline_pk3.is_file() and not args.rebuilt_only:
         with zipfile.ZipFile(baseline_pk3) as zf:
+            all_stems = {amc.stem_of(n) for n in zf.namelist() if not n.endswith("/")}
             for name in zf.namelist():
                 if name.endswith("/"):
                     continue
-                dst = staging_hd / name
+                st = amc.stem_of(name)
+                is_pbr_entry = (
+                    (st.endswith("_n") and st[:-2] in all_stems)
+                    or (st.endswith("_orm") and st[:-4] in all_stems)
+                    or (st.endswith("_h") and st[:-2] in all_stems)
+                )
+                dst_root = staging_pbr if is_pbr_entry else staging_hd
+                dst = dst_root / name
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.write_bytes(zf.read(name))
 
@@ -1724,6 +1739,7 @@ def cmd_pack(args: argparse.Namespace) -> int:
         for fp in args.cc0_hd_dir.rglob("*"):
             if fp.is_file():
                 rel = fp.relative_to(args.cc0_hd_dir)
+                clear_stem_variants(staging_hd, rel.with_suffix(""))
                 dst = staging_hd / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(fp, dst)
@@ -1731,6 +1747,7 @@ def cmd_pack(args: argparse.Namespace) -> int:
         for fp in args.cc0_pbr_dir.rglob("*"):
             if fp.is_file():
                 rel = fp.relative_to(args.cc0_pbr_dir)
+                clear_stem_variants(staging_pbr, rel.with_suffix(""))
                 dst = staging_pbr / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(fp, dst)
@@ -1739,14 +1756,22 @@ def cmd_pack(args: argparse.Namespace) -> int:
     rebuilt_count = 0
     for stem, rec in progress.items():
         if rec.get("status") not in ("done", "done_procedural"):
+            # Preserve any existing PBR sidecars on disk for upgraded items awaiting 2K AI re-run
+            for sfx in ("_n.jpg", "_orm.jpg", "_h.jpg", "_n.png", "_orm.png"):
+                pf = work_dir / "pbr" / f"{stem}{sfx}"
+                if pf.is_file():
+                    rel = pf.relative_to(work_dir / "pbr")
+                    dst = staging_pbr / rel
+                    if not any(
+                        (staging_pbr / rel.with_suffix(e)).is_file()
+                        for e in (".jpg", ".jpeg", ".png", ".tga", ".webp")
+                    ):
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(pf, dst)
             continue
         f_hd = Path(rec["final_hd"])
         if f_hd.is_file():
-            # Remove any conflicting extension from baseline (e.g. .jpg vs .png)
-            for ext in (".jpg", ".jpeg", ".png", ".tga"):
-                old = staging_hd / f"{stem}{ext}"
-                if old.is_file():
-                    old.unlink()
+            clear_stem_variants(staging_hd, stem)
             dst = staging_hd / f"{stem}{f_hd.suffix.lower()}"
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(f_hd, dst)
@@ -1755,6 +1780,7 @@ def cmd_pack(args: argparse.Namespace) -> int:
             pf = Path(p_str)
             if pf.is_file():
                 rel = pf.relative_to(work_dir / "pbr")
+                clear_stem_variants(staging_pbr, rel.with_suffix(""))
                 dst = staging_pbr / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(pf, dst)

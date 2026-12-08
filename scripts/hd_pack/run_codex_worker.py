@@ -86,14 +86,13 @@ def claim_one(work_dir: Path, tier: int, retry_failed: bool, reclaim: bool) -> d
 
 
 def build_codex_prompt(item: dict[str, Any], subtile: dict[str, Any] | None = None) -> str:
-    stem = item["stem"]
     base_prompt = (subtile.get("prompt") if subtile else None) or item.get("prompt") or ""
     if base_prompt:
         return (
-            f"Edit/remaster the attached 2003 game texture (`{stem}`) using your built-in "
-            f"`image_generation` tool in ONE single 1024x1024 square call. Do NOT inspect repository files, "
-            f"do NOT run imagemagick/resize, and do NOT do multi-pass retries. Immediately copy the generated "
-            f"image to `./out.png` (or print its full path) and finish.\n\n"
+            "Upscale and enhance the surface detail of the attached low-resolution PBR diffuse albedo UV sheet "
+            "using your built-in `image_generation` tool in ONE single 1024x1024 square call. Do NOT inspect "
+            "repository files, do NOT run imagemagick/resize, and do NOT do multi-pass retries. Immediately copy "
+            "the generated image to `./out.png` (or print its full path) and finish.\n\n"
             f"PROMPT REQUIREMENTS:\n{base_prompt}"
         )
 
@@ -120,16 +119,16 @@ def build_codex_prompt(item: dict[str, Any], subtile: dict[str, Any] | None = No
     )
 
     return (
-        f"Edit/remaster the attached 2003 game texture (`{stem}`, material class: `{mat_class}`) using your "
-        f"built-in `image_generation` tool in ONE single 1024x1024 square call. Do NOT inspect repository files, "
-        f"do NOT run imagemagick/resize, and do NOT do multi-pass retries. Immediately copy the generated image "
-        f"to `./out.png` (or print its full path) and finish.\n\n"
+        f"Upscale and enhance the surface detail of the attached low-resolution PBR diffuse albedo texture "
+        f"(material class: `{mat_class}`) using your built-in `image_generation` tool in ONE single 1024x1024 "
+        f"square call. Do NOT inspect repository files, do NOT run imagemagick/resize, and do NOT do multi-pass "
+        f"retries. Immediately copy the generated image to `./out.png` (or print its full path) and finish.\n\n"
         f"STRICT RULES:\n"
         f"- {layout_rule} {tiling_rule}{alpha_rule}\n"
-        f"- Preserve the EXACT original 2003 color palette, darkness, hue, and exact scuff/seam/stain locations. "
+        f"- Preserve the EXACT original color palette, value/darkness, hue, and exact scuff/seam/stain locations. "
         f"Do NOT brighten or darken, do NOT shift hue, do NOT add spotlights, vignettes, or cast shadows.\n"
-        f"- Only synthesize realistic, crisp high-frequency physical surface micro-detail (grain, pores, fibers, "
-        f"weathered metal scratches, rust flecks, rivets, mortar grit) matching the original painted features."
+        f"- Synthesize sharp, modern photorealistic physical surface micro-detail (grain, pores, fibers, "
+        f"weathered metal scratches, rust flecks, rivets, mortar grit) matching the original features."
     )
 
 
