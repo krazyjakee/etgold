@@ -283,7 +283,9 @@ def build_civil_hospital(b: BB):
     b.box(T_TIMBER, (-60, 80, FL), (60, 104, FL + 30), col="wood", lod="lod0")  # reception counter
     b.box(T_STUCCO, (X0, Y0, WT - 2), (X1, Y1, WT - 1), col=None, lod="lod0")
     b.hip_roof(T_CORRUGATED, X0 - 16, X1 + 16, Y0 - 16, Y1 + 16, WT, 192.0)
-    b.gable_roof(T_CORRUGATED, -104, 104, -184, Y0 + 40, WT, 184.0, axis="y", end_mat=T_STUCCO)
+    # portico gable eave 3 u below the hip roof eave (no shared underside plane; clears the
+    # 142..143 ceiling too)
+    b.gable_roof(T_CORRUGATED, -104, 104, -184, Y0 + 40, WT - 3, 184.0, axis="y", end_mat=T_STUCCO)
     m = Matrix.Translation((0, -186, 164))  # attic louver vent in the portico gable
     b.mbox(T_LOUVER, (-16, -1, -12), (16, 1, 12), m, col=None, lod="lod0")
 
@@ -416,9 +418,10 @@ def build_church(b: BB):
     b.wall(T_STUCCO, "y", -Y + t, Y - t, NX0 + t / 2, t, FL, WT, [door(0, 88, FL, 128)])
     for c in (-80, 0, 80, 160):  # pointed window heads (visual)
         for s in (-1, 1):
-            # base 2 u below the opening head (flush with the resolved timber header, not the wall)
-            p = [(c + dx, s * (Y + 1), 150 + h) for dx, h in ((-22, 0), (22, 0), (0, 20))] + \
-                [(c + dx, s * (Y - 3), 150 + h) for dx, h in ((-22, 0), (22, 0), (0, 20))]
+            # base 1 u below the opening head: clear of both the wall (152) and the timber header
+            # underside (150), so no shared horizontal plane with either
+            p = [(c + dx, s * (Y + 1), 151 + h) for dx, h in ((-22, 0), (22, 0), (0, 19))] + \
+                [(c + dx, s * (Y - 3), 151 + h) for dx, h in ((-22, 0), (22, 0), (0, 19))]
             b.hull(T_TIMBER, p, col=None, lod="lod0")
     # bell tower with the main entrance, belfry and spire
     TX0, TX1, TY, tt = -256.0, -144.0, 56.0, 12.0

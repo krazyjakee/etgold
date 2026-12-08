@@ -66,7 +66,12 @@ class FM:
                                rough=rough)
 
     def rock(self):
-        return self.m.vfs(K.TEX_ROCK, rough=0.9)
+        # the terrain's own volcanic_basalt set (textures/basalt_rock_*), so outcrops match the
+        # ground palette exactly (PALETTE.md sec. 2 B channel)
+        key = "dublon_basalt_rock"
+        self.used[key] = ("tile", "textures/basalt_rock_albedo.jpg")
+        return self.m.original(key, TEX / "basalt_rock_albedo.jpg", normal=TEX / "basalt_rock_n.png",
+                               orm=TEX / "basalt_rock_orm.png", rough=0.85)
 
     def factor(self, name, srgb, rough=0.6):
         self.used[name] = ("factor", None)
@@ -872,6 +877,10 @@ def hex_loop(cx, cy, r, z, rot, rnd=None, jit=0.0):
     return pts
 
 
+BASALT_SKIRT_Z = -56.0  # column + col_rock hull bottoms (pack.toml sinks scatter z_offset -48)
+BASALT_UV = 448.0  # == pack.toml terrain/volcanic_basalt uv_world_size: same texel scale as ground
+
+
 def build_basalt(c: FM, collide):
     rnd = random.Random(113)
     rock = Acc("basalt", c.rock(), box_uv=False)
@@ -896,13 +905,13 @@ def build_basalt(c: FM, collide):
     for i, (x, y, r, h) in enumerate(cols):
         rot = math.pi / 6 + rnd.uniform(-0.04, 0.04)
         tilt_x, tilt_y = rnd.uniform(-0.1, 0.1), rnd.uniform(-0.1, 0.1)
-        bottom = hex_loop(x, y, r, -14, rot)
+        bottom = hex_loop(x, y, r, BASALT_SKIRT_Z, rot)  # deep root skirt: never hovers on slopes
         ch = min(6.0, h * 0.08)  # chamfer at the top rim
         mid = [Vector((p.x, p.y, h + (p.x - x) * tilt_x + (p.y - y) * tilt_y - ch))
                for p in hex_loop(x, y, r, 0, rot, rnd, 0.0)]
         top = [Vector((x + (p.x - x) * 0.82, y + (p.y - y) * 0.82, p.z + ch)) for p in mid]
         if c.lod1:  # LOD1: plain prism to the chamfer-top height, no chamfer ring
-            closed_prism(rock, bottom, [Vector((q.x, q.y, q.z + ch)) for q in mid], uv_scale=128.0)
+            closed_prism(rock, bottom, [Vector((q.x, q.y, q.z + ch)) for q in mid], uv_scale=BASALT_UV)
             hulls.append(bottom + mid)
             continue
         # closed: bottom -> mid prism, plus chamfer ring + top cap (one welded shell)
@@ -923,7 +932,7 @@ def build_basalt(c: FM, collide):
             ax = max(range(3), key=lambda k: abs(nrm[k]))
             a, b = [k for k in range(3) if k != ax]
             for loop in f.loops:
-                loop[uvl].uv = (loop.vert.co[a] / 128.0, loop.vert.co[b] / 128.0)
+                loop[uvl].uv = (loop.vert.co[a] / BASALT_UV, loop.vert.co[b] / BASALT_UV)
         rock._append(bm, Matrix.Identity(4))
         # moss pad: separate closed slab sunk 2u into the top (never coplanar with the rock)
         if not c.lod1 and rnd.random() < 0.45:
@@ -932,19 +941,6 @@ def build_basalt(c: FM, collide):
             closed_prism(moss, mb, mt, uv_scale=64.0)
         hulls.append(bottom + mid + top)
         del top_face
-    # a couple of fallen column segments at the foot
-    if not c.lod1:
-        for k, (x, y, a) in enumerate([(132, 34, 0.4), (124, -46, -0.6), (40, -102, 1.3)]):
-            d = Vector((math.cos(a), math.sin(a), 0))
-            loop0 = []
-            loop1 = []
-            for j in range(6):
-                ang = math.pi / 3 * j + 0.2
-                off = Vector((-d.y, d.x, 0)) * math.cos(ang) * 14 + Vector((0, 0, math.sin(ang) * 14 + 10))
-                loop0.append(Vector((x, y, 0)) - d * 26 + off)
-                loop1.append(Vector((x, y, 0)) + d * 26 + off)
-            closed_prism(rock, loop0, loop1, uv_scale=128.0)
-            hulls.append(loop0 + loop1)
     link_solid(rock, sharp=30.0)
     link_solid(moss, sharp=30.0)
     fern = Acc("fern_cap", c.leaf("fern_cap"), box_uv=False)
@@ -985,7 +981,7 @@ PROPS = {
     "tropical_bush_hibiscus": (build_hibiscus, (96, 96, 70), False, True, "foliage",
                                "Low dense dome hibiscus bush with a few red and gold flowers for crouch concealment (non-solid)."),
     "basalt_outcrop_cliff": (build_basalt, (256, 192, 160), True, True, "rock",
-                             "Stepped columnar volcanic basalt outcrop: hexagonal chamfered columns, fallen column segments, moss pads and fern caps; each column is its own solid hull."),
+                             "Stepped columnar volcanic basalt outcrop textured with the terrain volcanic_basalt set: hexagonal chamfered columns rooted to z = -56 (never hover on slopes), moss pads and fern caps; each column is its own solid hull."),
 }
 
 
@@ -1006,8 +1002,6 @@ def write_prop_toml(name, dims, solid, sway_on, cat, desc, used):
         if kind == "card":
             lines += ['alpha_mode = "MASK"', "double_sided = true"]
         lines.append("")
-    if name == "basalt_outcrop_cliff":
-        lines += ["[[material]]", 'slot = "basalt"', 'source = "vfs"', f'vfs_path = "{K.TEX_ROCK}"', ""]
     (HERE / name / "prop.toml").write_text("\n".join(lines))
 
 

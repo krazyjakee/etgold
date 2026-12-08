@@ -10,7 +10,14 @@ has_lod1 = true
 wind_sway = true
 dimensions_et = [256.0, 192.0, 160.0]
 forward_axis = "+X"
-description = "Stepped columnar volcanic basalt outcrop: hexagonal chamfered columns, fallen column segments, moss pads and fern caps; each column is its own solid hull."
+description = "Stepped columnar volcanic basalt outcrop textured with the terrain volcanic_basalt set: hexagonal chamfered columns rooted to z = -56 (never hover on slopes), moss pads and fern caps; each column is its own solid hull."
+
+[[material]]
+slot = "basalt_rock"
+name = "dublon_basalt_rock"
+source = "original"
+albedo = "../textures/basalt_rock_albedo.jpg"
+license = "Original / ETGold"
 
 [[material]]
 slot = "fern_cap"
@@ -27,8 +34,3 @@ name = "dublon_moss"
 source = "original"
 albedo = "../textures/moss_albedo.jpg"
 license = "Original / ETGold"
-
-[[material]]
-slot = "basalt"
-source = "vfs"
-vfs_path = "textures/stone/mxrock3_a"

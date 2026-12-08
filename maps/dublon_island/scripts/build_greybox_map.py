@@ -230,6 +230,88 @@ def tunnel_box_segment(
     return out
 
 
+def tunnel_room_with_doors(
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    floor_z: float,
+    clear_h: float = 128.0,
+    wall_t: float = 24.0,
+    doors: Iterable[tuple[str, float, float, float]] = (),
+    tex: str = TEX_CONCRETE_ALT,
+) -> list[str]:
+    """Enclosed subterranean chamber with explicit rectangular doorways punched through walls.
+
+    `doors`: list of `(side, a0, a1, door_h)` where `side` is 'south'|'north'|'west'|'east',
+    `a0..a1` is the opening span along the wall axis (X for south/north, Y for west/east), and
+    `door_h` is the opening clear height from `floor_z`.
+    """
+    x0, x1 = min(x0, x1), max(x0, x1)
+    y0, y1 = min(y0, y1), max(y0, y1)
+    z0, z1 = floor_z, floor_z + clear_h
+    out = [
+        box_brush(x0 - wall_t, y0 - wall_t, z0 - wall_t, x1 + wall_t, y1 + wall_t, z0, tex),  # Floor
+        box_brush(x0 - wall_t, y0 - wall_t, z1, x1 + wall_t, y1 + wall_t, z1 + wall_t, tex),  # Roof
+    ]
+    by_side: dict[str, list[tuple[float, float, float]]] = {"south": [], "north": [], "west": [], "east": []}
+    for side, a0, a1, dh in doors:
+        by_side[side].append((min(a0, a1), max(a0, a1), min(dh, clear_h)))
+
+    def emit_wall(axis: str, span0: float, span1: float, w0: float, w1: float, ops: list[tuple[float, float, float]]) -> None:
+        cuts = sorted({span0, span1, *[max(span0, min(span1, o[0])) for o in ops], *[max(span0, min(span1, o[1])) for o in ops]})
+        for u0, u1 in zip(cuts[:-1], cuts[1:]):
+            if u1 - u0 < 1.0:
+                continue
+            mid = 0.5 * (u0 + u1)
+            hit = [o for o in ops if o[0] <= mid <= o[1]]
+            if not hit:
+                if axis == "x":
+                    out.append(box_brush(u0, w0, z0, u1, w1, z1, tex))
+                else:
+                    out.append(box_brush(w0, u0, z0, w1, u1, z1, tex))
+            else:
+                dh = max(o[2] for o in hit)
+                if dh < clear_h - 1.0:
+                    if axis == "x":
+                        out.append(box_brush(u0, w0, z0 + dh, u1, w1, z1, tex))
+                    else:
+                        out.append(box_brush(w0, u0, z0 + dh, w1, u1, z1, tex))
+
+    emit_wall("x", x0, x1, y0 - wall_t, y0, by_side["south"])
+    emit_wall("x", x0, x1, y1, y1 + wall_t, by_side["north"])
+    emit_wall("y", y0 - wall_t, y1 + wall_t, x0 - wall_t, x0, by_side["west"])
+    emit_wall("y", y0 - wall_t, y1 + wall_t, x1, x1 + wall_t, by_side["east"])
+    return out
+
+
+def add_sealed_cutout(
+    world_brushes: list[str],
+    entities: list[str],
+    name: str,
+    x0: float,
+    y0: float,
+    z0: float,
+    x1: float,
+    y1: float,
+    z1: float,
+    collar_tex: str = TEX_CONCRETE_ALT,
+) -> None:
+    """Emit a tight `func_terrain_cutout` plus a wide anti-void collar floor spanning 128 u
+    past the snapped 64 u terrain quad edges so no player can ever see or fall into the void."""
+    x0, x1 = min(x0, x1), max(x0, x1)
+    y0, y1 = min(y0, y1), max(y0, y1)
+    z0, z1 = min(z0, z1), max(z0, z1)
+    # Anti-void floor apron beneath cutout (+128 u margin >= 2 terrain quads on every side)
+    world_brushes.append(box_brush(x0 - 128, y0 - 128, z0 - 48, x1 + 128, y1 + 128, z0, collar_tex))
+    entities.append(
+        entity_block(
+            {"classname": "func_terrain_cutout", "targetname": name},
+            brushes=[box_brush(x0, y0, z0 - 4, x1, y1, z1, TEX_TRIGGER)],
+        )
+    )
+
+
 def load_site_elevations() -> dict[str, float]:
     if not ELEV_JSON.exists():
         return {}
@@ -253,13 +335,14 @@ def add_spawn_cluster(
     classname: str,
     cx: float,
     cy: float,
-    z: float,
+    z: float | None,
     yaw: float,
     count: int = 8,
     spacing: float = 72.0,
     cols: int = 4,
     extra: dict[str, object] | None = None,
     comment: str = "",
+    ground_fn=None,
 ) -> None:
     """Place a tidy grid of player spawn points with zero overlap."""
     rows = math.ceil(count / cols)
@@ -270,9 +353,10 @@ def add_spawn_cluster(
                 break
             ox = cx + (c - (cols - 1) / 2.0) * spacing
             oy = cy + (r - (rows - 1) / 2.0) * spacing
+            sz = z if z is not None else (ground_fn(ox, oy, 64.0) if ground_fn is not None else 64.0)
             props: dict[str, object] = {
                 "classname": classname,
-                "origin": f"{fmt(ox)} {fmt(oy)} {fmt(z + 28)}",
+                "origin": f"{fmt(ox)} {fmt(oy)} {fmt(sz + 28)}",
                 "angle": fmt(yaw),
             }
             if extra:
@@ -337,6 +421,16 @@ def build_map() -> str:
         ]
         return min(sampler(px, py) for px, py in pts)
 
+    def footprint_max_z(cx: float, cy: float, half_x: float, half_y: float, fallback: float = 64.0) -> float:
+        if sampler is None:
+            return fallback
+        zs = [
+            sampler(cx + dx, cy + dy)
+            for dx in (-half_x, 0.0, half_x)
+            for dy in (-half_y, 0.0, half_y)
+        ]
+        return max(zs)
+
     def site_z(x: float, y: float, default_z: float) -> float:
         return ground_z(x, y, default_z)
 
@@ -347,22 +441,47 @@ def build_map() -> str:
     # 1. ALLIES HQ: NUKAN SEAPLANE BASE (South Peninsula)
     # ------------------------------------------------------------------
     z_apron = site_z(-8800, -16200, 64.0)
-    # West & East Concrete Seaplane Ramps (apron south edge Y=-17600 down to Y=-19000, +56 -> -96)
-    world_brushes.append(ramp_south_brush(-10640, -9360, -19000, -17600, -96, 56, 32, TEX_CONCRETE))
-    world_brushes.append(ramp_south_brush(-7840, -6560, -19000, -17600, -96, 56, 32, TEX_CONCRETE))
+    # West & East Concrete Seaplane Ramps (strictly +8..+16 u above beach slope -> ZERO sand Z-fighting!)
+    for rx0, rx1 in ((-10640, -9360), (-7840, -6560)):
+        world_brushes.append(ramp_south_brush(rx0, rx1, -19000, -17600, -76, 74, 32, TEX_CONCRETE))
+        # Gentle apron lip down from +74 to +65 (+1 u above flat +64 apron -> ZERO grazing!)
+        world_brushes.append(ramp_south_brush(rx0, rx1, -17600, -17440, 74, 65, 32, TEX_CONCRETE))
     # Seaplane Central Pier & Kokuso Crane / Coal Docks
     world_brushes.extend(pier_brushes(-8600, -18700, 256, 2200, 64, -224))
     world_brushes.extend(pier_brushes(-4600, -17900, 320, 1800, 64, -224))
     world_brushes.extend(pier_brushes(-3600, -17600, 256, 1400, 64, -224))
     # Seaplane HQ & Hangar use authored ijn_seaplane_hq.glb + jp_navy_warehouse.glb below
 
-    # Tunnel 2: Seaplane Underground Aircraft Storage Cavern (960x960x224u) + Diesel Vault Flank
-    z_cav = site_z(-9200, -14400, 72.0)
-    z_t2_exit = site_z(-7000, -13200, 160.0)
-    world_brushes.extend(tunnel_box_segment(-9680, -14400, -8720, -13440, z_cav, 224, 32, open_ends="y"))
-    # Rear service drift heading East to Diesel Vault & Hillside Exit (continuous end-to-end)
-    world_brushes.extend(tunnel_box_segment(-8720, -13720, -7000, -13520, z_cav, 144, 24, open_ends="x"))
-    world_brushes.extend(stairs_brushes_x(-7400, -7000, -13720, -13520, z_cav, z_t2_exit, 8, TEX_CONCRETE))
+    # Tunnel 2: Seaplane Underground Aircraft Storage Cavern — tucked strictly UNDER the 422..686u cliff
+    # (Y = -13880..-12960) with 3 wide exits (South main doors, East Diesel Vault exit, SW Apron flank)
+    # so Allies HQ can NEVER be spawn-camped and ZERO concrete sticks out of the hillside!
+    z_cav = 72.0
+    z_t2_exit = 160.0
+    world_brushes.extend(
+        tunnel_room_with_doors(
+            -9640, -13880, -8760, -12960, z_cav, clear_h=200, wall_t=32,
+            doors=[
+                ("south", -9360, -9040, 192),   # Main South Hangar Doors onto Seaplane Apron
+                ("east", -13320, -13120, 144),  # East Diesel Vault Flank Exit
+                ("west", -13800, -13600, 144),  # SW Apron Flank Exit
+            ],
+            tex=TEX_CONCRETE_ALT,
+        )
+    )
+    # East Diesel Vault flank drift + stairs up to hillside exit at (-6960, -13220, z=160)
+    world_brushes.extend(tunnel_box_segment(-8760, -13320, -7000, -13120, z_cav, 144, 24, open_ends="x"))
+    world_brushes.extend(stairs_brushes_x(-7400, -7000, -13320, -13120, z_cav, z_t2_exit, 8, TEX_CONCRETE))
+    # SW Apron flank drift turning south out onto flat West Seaplane Apron at (-9840, -14320, z=72)
+    world_brushes.extend(
+        tunnel_room_with_doors(
+            -9960, -14280, -9640, -13600, z_cav, clear_h=144, wall_t=24,
+            doors=[
+                ("east", -13800, -13600, 144),
+                ("south", -9940, -9740, 144),
+            ],
+            tex=TEX_CONCRETE_ALT,
+        )
+    )
 
     # ------------------------------------------------------------------
     # 2. STAGE 1: OIL TANK FARM, DUBLON TOWN, HARBOR SEAWALL, NENENGUA AA
@@ -377,25 +496,23 @@ def build_map() -> str:
         world_brushes.append(box_brush(tx - 512, ty - 512, tz - 16, tx - 480, ty + 512, tz + 48, TEX_CONCRETE))
         world_brushes.append(box_brush(tx + 480, ty - 512, tz - 16, tx + 512, ty + 512, tz + 48, TEX_CONCRETE))
 
-    # Dublon Town Waterfront Quay (buildings use authored jp_shop_house, jp_navy_warehouse, jp_school_municipal, dublon_catholic_church below)
+    # Dublon Town Waterfront Quay (cleanly south of town slope, +4u above z_town -> ZERO sand Z-fighting!)
     z_town = site_z(1400, -4800, 96.0)
-    world_brushes.append(box_brush(-400, -5600, -64, 5000, -5400, z_town, TEX_STONE))
+    world_brushes.append(box_brush(-400, -5620, -64, 5000, -5460, z_town + 4, TEX_STONE))
 
-    # 1928 Chuuk Civil Hospital (chuuk_civil_hospital.glb) & Truk Shinto Shrine Grand Staircase (truk_shinto_shrine.glb + truk_torii_gate.glb)
+    # 1928 Chuuk Civil Hospital (chuuk_civil_hospital.glb) & Truk Shinto Shrine Grand Staircase
     z_civil = site_z(6200, -1600, 224.0)
     z_shrine = site_z(9200, -2800, 480.0)
     world_brushes.extend(stairs_brushes_x(8000, 8700, -2864, -2736, ground_z(8000, -2800, 240.0), z_shrine, 16, TEX_STONE))
 
-    # Tunnel 5: Nenengua Road Seven Shelter Caves (recessed alcoves grounded directly to terrain along switchback)
+    # Tunnel 5: Nenengua Road Seven Shelter Caves — embedded into the UPHILL (-Y) rock slope
+    # facing North (+Y, yaw=90) onto the switchback road (ZERO floating downhill concrete boxes!)
     cave_coords: list[tuple[float, float, float]] = []
     for i in range(7):
         cx_cave = 11600 + i * 420
         cy_cave = -2200 + i * 130
-        cz_cave = ground_z(cx_cave, cy_cave, 700 + i * 58)
-        cave_coords.append((cx_cave, cy_cave, cz_cave))
-        world_brushes.extend(tunnel_box_segment(cx_cave - 64, cy_cave + 64, cx_cave + 64, cy_cave + 256, cz_cave, 112, 20, open_ends="y", tex=TEX_STONE))
-        # Seal rear wall of each cliff shelter alcove so none open into the void
-        world_brushes.append(box_brush(cx_cave - 84, cy_cave + 256, cz_cave - 20, cx_cave + 84, cy_cave + 280, cz_cave + 132, TEX_STONE))
+        cz_cave = ground_z(cx_cave, cy_cave - 48, 700 + i * 58)
+        cave_coords.append((cx_cave, cy_cave - 64, cz_cave))
 
     # Nenengua Hilltop 12.7 cm Type 89 AA Battery uses authored aa_gun_revetment.glb + gun_type89_127mm.glb below
     z_aa = site_z(15600, -1200, 1280.0)
@@ -408,9 +525,11 @@ def build_map() -> str:
     world_brushes.append(box_brush(-1712, 6312, -224, -1488, 9600, 80, TEX_STONE, top_tex=TEX_CONCRETE))
     # Smooth 48u ramp up from north causeway deck (+80) onto 4th Fleet Gatehouse apron (+128)
     world_brushes.append(ramp_south_brush(-1712, -1488, 9600, 9840, 80, 128, 32, TEX_CONCRETE))
-    # Passing bays & waist-high sandbag cover along the Causeway
+    # Passing bays & waist-high sandbag cover along the Causeway — split into non-overlapping West/East wings!
+    # (Zero overlapping Z=80 top faces with the center concrete roadbed -> ZERO bridge Z-fighting!)
     for py in (2600, 3800, 4800, 6800, 8000, 9000):
-        world_brushes.append(box_brush(-1776, py - 128, 64, -1424, py + 128, 80, TEX_STONE))
+        world_brushes.append(box_brush(-1776, py - 128, 64, -1712, py + 128, 80, TEX_STONE))
+        world_brushes.append(box_brush(-1488, py - 128, 64, -1424, py + 128, 80, TEX_STONE))
         world_brushes.append(box_brush(-1776, py - 128, 80, -1752, py + 128, 120, TEX_SANDBAG))
         world_brushes.append(box_brush(-1448, py - 128, 80, -1424, py + 128, 120, TEX_SANDBAG))
 
@@ -420,20 +539,49 @@ def build_map() -> str:
     world_brushes.append(box_brush(5136, 5800, -128, 5264, 6100, 32, TEX_STONE))
     world_brushes.append(box_brush(5136, 6700, -128, 5264, 7000, 32, TEX_STONE))
 
-    # Tunnel 1: 100 m+ Flooded Communications Tunnel — custom Central Generator Hall + N-S connector
-    # (East-West straight galleries use modular tunnel_vault_straight.glb + tunnel_arch_portal_med.glb!)
-    z_t1 = site_z(-3400, 900, 128.0)
-    world_brushes.extend(tunnel_box_segment(-4928, 900, -4672, 2900, z_t1, 136, 24, open_ends="y"))
-    # Seal south & north end caps of N-S Generator Hall cleanly beyond E-W vault junctions
-    world_brushes.append(box_brush(-4952, 876, z_t1 - 24, -4648, 900, z_t1 + 160, TEX_CONCRETE_ALT))
-    world_brushes.append(box_brush(-4952, 2900, z_t1 - 24, -4648, 2924, z_t1 + 160, TEX_CONCRETE_ALT))
+    # Tunnel 1: 100 m+ Flooded Communications Tunnel — strictly UNDER the 280..496u ridge (Y=900..2500)
+    # with punched East & West doorways connecting seamlessly into both E-W vaulted galleries!
+    z_t1 = 128.0
+    world_brushes.extend(
+        tunnel_room_with_doors(
+            -4928, 900, -4672, 2500, z_t1, clear_h=136, wall_t=24,
+            doors=[
+                ("east", 900, 1036, 136),   # Connects to South E-W gallery (Y=968)
+                ("west", 2364, 2500, 136),  # Connects to North E-W gallery (Y=2432)
+            ],
+            tex=TEX_CONCRETE_ALT,
+        )
+    )
 
-    # Tunnel 3: Roro IJA 52nd Division Underground HQ — custom subterranean War Room
-    # (East, South & North drifts use modular cave_drift_straight.glb + cave_portal_basalt.glb!)
-    z_roro = site_z(-11800, 5800, 384.0)
-    world_brushes.extend(tunnel_box_segment(-13700, 5360, -13100, 5840, z_roro, 128, 24, open_ends="x", tex=TEX_STONE))
-    # Seal west end wall of Roro War Room
-    world_brushes.append(box_brush(-13724, 5336, z_roro - 24, -13700, 5864, z_roro + 152, TEX_STONE))
+    # Tunnel 3: Roro IJA 52nd Division Underground HQ — subterranean War Room with 3 real contour-matched exits!
+    z_roro = 384.0
+    z_roro_west = 324.0
+    world_brushes.extend(
+        tunnel_room_with_doors(
+            -13700, 5360, -13100, 5840, z_roro, clear_h=128, wall_t=24,
+            doors=[
+                ("east", 5520, 5680, 128),    # East Main Entry to Roro Village (-12136, 5600, z=384)
+                ("south", -13480, -13320, 128),  # South/SE Flank Drift to (-12600, 4440, z=384)
+                ("west", 5520, 5680, 128),    # West Sea-Cove Flank Drift to (-14520, 5600, z=324)
+            ],
+            tex=TEX_STONE,
+        )
+    )
+    # SE Flank connector from War Room south doorway turning East to the z=384 contour at (-12600, 4440)
+    world_brushes.extend(
+        tunnel_room_with_doors(
+            -13480, 4360, -13320, 5360, z_roro, clear_h=128, wall_t=24,
+            doors=[
+                ("north", -13480, -13320, 128),
+                ("east", 4360, 4520, 128),
+            ],
+            tex=TEX_STONE,
+        )
+    )
+    world_brushes.extend(tunnel_box_segment(-13320, 4360, -12600, 4520, z_roro, 128, 24, open_ends="x", tex=TEX_STONE))
+    # West Sea-Cove Flank drift + stairs down from z=384 to z=324 emerging at (-14620, 5600)
+    world_brushes.extend(tunnel_box_segment(-14620, 5520, -13700, 5680, z_roro_west, 188, 24, open_ends="x", tex=TEX_STONE))
+    world_brushes.extend(stairs_brushes_x(-14100, -13700, 5520, 5680, z_roro_west, z_roro, 5, TEX_STONE))
 
     # West Submarine Cove Pier (360-degree West Sea boat flank!)
     world_brushes.extend(pier_brushes(-18200, 4200, 1400, 256, 64, -224))
@@ -441,7 +589,6 @@ def build_map() -> str:
     # ------------------------------------------------------------------
     # 4. STAGE 3: 4TH FLEET CITADEL, CIPHER HEIST & NAVAL HOSPITAL
     # ------------------------------------------------------------------
-    # 4th Fleet Naval HQ uses authored 2-story ijn_4th_fleet_hq.glb below (2nd floor at z_hq + 144 = 400)
     z_hq = site_z(-2000, 13200, 256.0)
 
     # Mwanon Bay Signal Pier (Cipher Books Extraction Zone — accessible by foot, jeep & all 3 boat classes!)
@@ -450,13 +597,22 @@ def build_map() -> str:
     world_brushes.extend(pier_brushes(-4600, 12400, 288, 1500, 64, -224))
     world_brushes.extend(pier_brushes(8600, 12600, 288, 1500, 64, -224))
 
-    # Tunnel 4: 4th Fleet Hilltop Air-Raid Bunker — staircase climbing to Axis Citadel
-    # (Main vaulted gallery uses modular tunnel_vault_straight.glb + tunnel_arch_portal_med.glb!)
+    # Tunnel 4: 4th Fleet Hilltop Air-Raid Bunker — flush South entry (-3600, 14580, z=512)
+    # climbing cleanly up to flush Citadel plateau exit (-4400, 15820, z=720, terrain=720.7!)
     z_t4 = 512.0
-    z_citadel = site_z(-4400, 17400, 720.0)
-    world_brushes.extend(stairs_brushes_x(-4400, -3680, 15400, 15600, z_t4, z_citadel, 13, TEX_CONCRETE))
-    # Seal north end wall of Tunnel 4 vault behind the Citadel stairs
-    world_brushes.append(box_brush(-3704, 15624, z_t4 - 24, -3496, 15648, z_t4 + 160, TEX_CONCRETE_ALT))
+    z_citadel = 720.0
+    world_brushes.extend(
+        tunnel_room_with_doors(
+            -3700, 15640, -3500, 15920, z_t4, clear_h=144, wall_t=24,
+            doors=[
+                ("south", -3680, -3520, 144),
+                ("west", 15720, 15900, 144),
+            ],
+            tex=TEX_CONCRETE_ALT,
+        )
+    )
+    world_brushes.extend(tunnel_box_segment(-4400, 15720, -3700, 15900, z_t4, 344, 24, open_ends="x", tex=TEX_CONCRETE_ALT))
+    world_brushes.extend(stairs_brushes_x(-4400, -3700, 15720, 15900, z_citadel, z_t4, 14, TEX_CONCRETE))
 
     # 4th Fleet Naval Hospital uses 3x authored NIDS-blueprint ijn_hospital_ward.glb below
     z_hosp = site_z(10400, 15200, 320.0)
@@ -468,7 +624,32 @@ def build_map() -> str:
     world_brushes.append(box_brush(15128, 17854, z_pb + 16, 15272, 17872, z_pb + 88, TEX_CONCRETE))  # North sea face
     world_brushes.append(box_brush(15254, 17728, z_pb + 16, 15272, 17854, z_pb + 88, TEX_CONCRETE))  # East face
 
-    # Worldspawn entity
+    # ------------------------------------------------------------------
+    # 5. TERRAIN CUTOUTS WITH ANTI-VOID COLLARS & INTERIOR PROBES
+    # Every cutout is strictly narrower than its portal mouth AND backed by a
+    # +128 u anti-void floor apron so players can NEVER see or fall through terrain!
+    # ------------------------------------------------------------------
+    cutout_specs = [
+        # Tunnel 1 (100 m Comms Tunnel: South & North hillside mouths)
+        ("cutout_t1_south", -3408, 912, z_t1, -3312, 1024, z_t1 + 136, TEX_CONCRETE_ALT),
+        ("cutout_t1_north", -6288, 2376, z_t1, -6192, 2488, z_t1 + 136, TEX_CONCRETE_ALT),
+        # Tunnel 2 (Allies HQ Cavern: South main doors + East Diesel exit + SW Apron flank)
+        ("cutout_t2_cavern", -9312, -13952, z_cav, -9088, -13856, z_cav + 196, TEX_CONCRETE_ALT),
+        ("cutout_t2_exit", -7024, -13276, z_t2_exit, -6928, -13164, z_t2_exit + 136, TEX_CONCRETE_ALT),
+        ("cutout_t2_west", -9920, -14344, z_cav, -9760, -14248, z_cav + 136, TEX_CONCRETE_ALT),
+        # Tunnel 3 (Roro Underground HQ: East, SE Flank & West Sea-Cove mouths — all on exact terrain contours!)
+        ("cutout_t3_east", -12224, 5552, z_roro, -12128, 5648, z_roro + 120, TEX_STONE),
+        ("cutout_t3_se", -12648, 4392, z_roro, -12552, 4488, z_roro + 120, TEX_STONE),
+        ("cutout_t3_west", -14668, 5552, z_roro_west, -14572, 5648, z_roro_west + 120, TEX_STONE),
+        # Tunnel 4 (4th Fleet Citadel Bunker: South & Citadel Plateau mouths — both flush!)
+        ("cutout_t4_south", -3656, 14536, z_t4, -3544, 14632, z_t4 + 136, TEX_CONCRETE_ALT),
+        ("cutout_t4_citadel_exit", -4464, 15764, z_citadel, -4368, 15876, z_citadel + 136, TEX_CONCRETE_ALT),
+    ]
+    cutout_entities: list[str] = []
+    for name, x0, y0, z0, x1, y1, z1, ctex in cutout_specs:
+        add_sealed_cutout(world_brushes, cutout_entities, name, x0, y0, z0, x1, y1, z1, ctex)
+
+    # Worldspawn entity (emitted AFTER anti-void cutout collars are appended to world_brushes!)
     entities.append(
         entity_block(
             {
@@ -484,43 +665,16 @@ def build_map() -> str:
                 "egw_win_objectives": "citadel_bunker_collapse;hospital_munitions_dump;cipher_extraction",
             },
             brushes=world_brushes,
-            comment="Worldspawn: Dublon Island permanent docks, ramps, causeway, greybox structures & 5 tunnels",
+            comment="Worldspawn: Dublon Island permanent docks, ramps, causeway, anti-void collars & 5 tunnels",
         )
     )
-
-    # ------------------------------------------------------------------
-    # 5. TERRAIN CUTOUTS & INTERIOR PROBES (STRICTLY INSIDE PORTAL COLLARS!)
-    # Every cutout AABB is strictly narrower than its sealing portal headwall/wing-walls
-    # so zero terrain holes or void gaps are ever visible outside a portal mouth.
-    # ------------------------------------------------------------------
-    cutouts = [
-        # Tunnel 1 (medium concrete portals 208u wide -> 112x96u cutout strictly inside mouth)
-        ("cutout_t1_south", -3408, 912, z_t1 - 8, -3312, 1024, z_t1 + 136),
-        ("cutout_t1_north", -6288, 2776, z_t1 - 8, -6192, 2888, z_t1 + 136),
-        # Tunnel 2 (large 384u cavern portal -> 224x112u cutout strictly inside steel blast door arch)
-        ("cutout_t2_cavern", -9312, -14480, z_cav - 8, -9088, -14368, z_cav + 208),
-        ("cutout_t2_exit", -7024, -13676, z_t2_exit - 8, -6928, -13564, z_t2_exit + 136),
-        # Tunnel 3 (basalt cave portals 160u wide -> 96x96u cutout strictly inside rock headwall)
-        ("cutout_t3_east", -12224, 5552, z_roro - 8, -12128, 5648, z_roro + 120),
-        ("cutout_t3_south", -13448, 4544, z_roro - 8, -13352, 4640, z_roro + 120),
-        ("cutout_t3_north", -13448, 6464, z_roro - 8, -13352, 6560, z_roro + 120),
-        # Tunnel 4 (medium concrete portals at both South HQ entry AND Upper Citadel exit!)
-        ("cutout_t4_south", -3656, 14512, z_t4 - 8, -3544, 14608, z_t4 + 136),
-        ("cutout_t4_citadel_exit", -4480, 15444, z_citadel - 8, -4384, 15556, z_citadel + 136),
-    ]
-    for name, x0, y0, z0, x1, y1, z1 in cutouts:
-        entities.append(
-            entity_block(
-                {"classname": "func_terrain_cutout", "targetname": name},
-                brushes=[box_brush(x0, y0, z0, x1, y1, z1, TEX_TRIGGER)],
-            )
-        )
+    entities.extend(cutout_entities)
     # Subterranean lighting probes inside main tunnels
     probes = [
-        ("probe_t1_comms", -6200, 900, z_t1, -3400, 2900, z_t1 + 160),
-        ("probe_t2_cavern", -9680, -14400, z_cav, -7000, -13440, z_cav + 240),
-        ("probe_t3_roro", -13700, 4600, z_roro, -12200, 6500, z_roro + 144),
-        ("probe_t4_citadel", -4400, 14600, z_t4, -3400, 15800, 848),
+        ("probe_t1_comms", -6200, 900, z_t1, -3400, 2500, z_t1 + 160),
+        ("probe_t2_cavern", -9960, -14000, z_cav, -7000, -12960, z_cav + 220),
+        ("probe_t3_roro", -14520, 4360, z_roro_west, -12200, 5840, z_roro + 144),
+        ("probe_t4_citadel", -4400, 14600, z_t4, -3400, 15920, 864),
     ]
     for name, x0, y0, z0, x1, y1, z1 in probes:
         entities.append(
@@ -552,38 +706,35 @@ def build_map() -> str:
     add_prop("models/dublon/tunnels/tunnel_blast_baffle.glb", -3560, 968, z_t1, yaw=0)
     for vx in (-3656, -3912, -4168, -4424, -4680):
         add_prop("models/dublon/tunnels/tunnel_vault_straight.glb", vx, 968, z_t1, yaw=0)
-    add_prop("models/dublon/tunnels/tunnel_vault_t_junction.glb", -4800, 1900, z_t1, yaw=90)
+    add_prop("models/dublon/tunnels/tunnel_vault_t_junction.glb", -4800, 1700, z_t1, yaw=90)
     for vx in (-4928, -5184, -5440, -5696, -5952):
-        add_prop("models/dublon/tunnels/tunnel_vault_straight.glb", vx, 2832, z_t1, yaw=0)
-    add_prop("models/dublon/tunnels/tunnel_blast_baffle.glb", -6040, 2832, z_t1, yaw=180)
-    add_prop("models/dublon/tunnels/tunnel_arch_portal_med.glb", -6280, 2832, z_t1, yaw=180)
+        add_prop("models/dublon/tunnels/tunnel_vault_straight.glb", vx, 2432, z_t1, yaw=0)
+    add_prop("models/dublon/tunnels/tunnel_blast_baffle.glb", -6040, 2432, z_t1, yaw=180)
+    add_prop("models/dublon/tunnels/tunnel_arch_portal_med.glb", -6280, 2432, z_t1, yaw=180)
 
-    # Tunnel 2 (Seaplane Underground Aircraft Storage Cavern): giant steel-door arch portal + diesel tanks + hillside exit
-    add_prop("models/dublon/tunnels/tunnel_arch_portal_large.glb", -9200, -14496, z_cav, yaw=270, lod1_dist=4096)
-    add_prop("models/dublon/tunnels/underground_fuel_tank.glb", -8100, -13620, z_cav, yaw=0)
-    add_prop("models/dublon/tunnels/underground_fuel_tank.glb", -7800, -13620, z_cav, yaw=0)
-    add_prop("models/dublon/tunnels/tunnel_arch_portal_med.glb", -6920, -13620, 160, yaw=0)
+    # Tunnel 2 (Seaplane Underground Aircraft Storage Cavern): 3 exits (Main South, East Diesel Vault, SW Apron)
+    add_prop("models/dublon/tunnels/tunnel_arch_portal_large.glb", -9200, -13920, z_cav, yaw=270, lod1_dist=4096)
+    add_prop("models/dublon/tunnels/underground_fuel_tank.glb", -8100, -13220, z_cav, yaw=0)
+    add_prop("models/dublon/tunnels/underground_fuel_tank.glb", -7800, -13220, z_cav, yaw=0)
+    add_prop("models/dublon/tunnels/tunnel_arch_portal_med.glb", -6960, -13220, z_t2_exit, yaw=0)
+    add_prop("models/dublon/tunnels/tunnel_arch_portal_med.glb", -9840, -14320, z_cav, yaw=270)
 
-    # Tunnel 3 (Roro IJA 52nd Div Underground HQ): 3 basalt portals + timber-shored drifts
+    # Tunnel 3 (Roro IJA 52nd Div Underground HQ): 3 flush contour-matched basalt portals + timber-shored drifts
     add_prop("models/dublon/tunnels/cave_portal_basalt.glb", -12136, 5600, z_roro, yaw=0)
     for dx in (-12328, -12520, -12712, -12904):
         add_prop("models/dublon/tunnels/cave_drift_straight.glb", dx, 5600, z_roro, yaw=0)
-    add_prop("models/dublon/tunnels/cave_portal_basalt.glb", -13400, 4536, z_roro, yaw=270)
-    for dy in (4728, 4920, 5112):
-        add_prop("models/dublon/tunnels/cave_drift_straight.glb", -13400, dy, z_roro, yaw=90)
-    add_prop("models/dublon/tunnels/cave_portal_basalt.glb", -13400, 6564, z_roro, yaw=90)
-    for dy in (6000, 6192, 6384):
-        add_prop("models/dublon/tunnels/cave_drift_straight.glb", -13400, dy, z_roro, yaw=90)
+    add_prop("models/dublon/tunnels/cave_portal_basalt.glb", -12560, 4440, z_roro, yaw=0)
+    add_prop("models/dublon/tunnels/cave_portal_basalt.glb", -14640, 5600, z_roro_west, yaw=180)
 
-    # Tunnel 4 (4th Fleet Hilltop Air-Raid Bunker): vaulted concrete portals at BOTH south & Citadel exits
-    add_prop("models/dublon/tunnels/tunnel_arch_portal_med.glb", -3600, 14520, z_t4, yaw=270)
-    for vy in (14728, 14984, 15240, 15496):
+    # Tunnel 4 (4th Fleet Hilltop Air-Raid Bunker): flush South & Citadel Plateau portals!
+    add_prop("models/dublon/tunnels/tunnel_arch_portal_med.glb", -3600, 14560, z_t4, yaw=270)
+    for vy in (14768, 15024, 15280, 15536):
         add_prop("models/dublon/tunnels/tunnel_vault_straight.glb", -3600, vy, z_t4, yaw=90)
-    add_prop("models/dublon/tunnels/tunnel_arch_portal_med.glb", -4460, 15500, z_citadel, yaw=180)
+    add_prop("models/dublon/tunnels/tunnel_arch_portal_med.glb", -4420, 15820, z_citadel, yaw=180)
 
-    # Tunnel 5 (Nenengua Road Seven Shelter Caves): 7 basalt portals grounded directly to switchback terrain
+    # Tunnel 5 (Nenengua Road Seven Shelter Caves): embedded into UPHILL (-Y) cliff facing North (+Y, yaw=90)
     for cx_cave, cy_cave, cz_cave in cave_coords:
-        add_prop("models/dublon/tunnels/cave_portal_basalt.glb", cx_cave, cy_cave + 16, cz_cave, yaw=270)
+        add_prop("models/dublon/tunnels/cave_portal_basalt.glb", cx_cave, cy_cave, cz_cave, yaw=90)
 
     # ------------------------------------------------------------------
     # 5c. BATCH 3B MILITARY FORTIFICATIONS & LANDMARK STRUCTURES (DIRECT TERRAIN GROUNDING)
@@ -609,7 +760,7 @@ def build_map() -> str:
 
     # Coastal IJN Concrete Pillboxes guarding strategic landing beaches, piers & approaches
     pillboxes = [
-        (-4800, -17200, 270),   # Seaplane East Pier / Crane overlook
+        (-5700, -16200, 270),   # Seaplane East Shoreline bluff (moved off underwater seabed onto land!)
         (4900, -5500, 225),     # Dublon Harbor Seawall west flank
         (5500, -5300, 315),     # Dublon Harbor Seawall east flank
         (-1350, 10250, 225),    # 4th Fleet Gatehouse east casemate
@@ -625,7 +776,7 @@ def build_map() -> str:
     # Tactical Military Dressing (grounded directly to terrain/decks!)
     add_prop("models/dublon/props/radio_mast.glb", -1450, 1050, ground_z(-1450, 1050, 256), yaw=0, lod1_dist=4096)
     add_prop("models/dublon/props/radio_mast.glb", -650, 1050, ground_z(-650, 1050, 256), yaw=45, lod1_dist=4096)
-    add_prop("models/dublon/props/field_generator.glb", -4720, 1960, z_t1, yaw=90, lod1_dist=2048)
+    add_prop("models/dublon/props/field_generator.glb", -4720, 1700, z_t1, yaw=90, lod1_dist=2048)
     add_prop("models/dublon/props/field_generator.glb", 15900, -1400, ground_z(15900, -1400, z_aa), yaw=0, lod1_dist=2048)
     for cx, cy, cyaw in (
         (-10600, -15500, 0),
@@ -646,10 +797,12 @@ def build_map() -> str:
         add_prop("models/dublon/props/fuel_drum.glb", sx + 72, sy + 24, sz_d, yaw=syaw, lod1_dist=2048)
 
     # ------------------------------------------------------------------
-    # 5d. BATCH 4A & 4B ENTERABLE SIGNATURE BUILDINGS & MARITIME PROPS (4-CORNER GROUNDED!)
+    # 5d. BATCH 4A & 4B ENTERABLE SIGNATURE BUILDINGS & MARITIME PROPS (MAX-Z GROUNDED!)
+    # Every enterable building has a -32 u solid foundation skirt and +16..+24 u raised floor:
+    # placing at footprint_max_z ensures terrain NEVER pokes through a floor while the skirt seals slopes!
     # ------------------------------------------------------------------
     def add_building(model: str, bx: float, by: float, hx: float, hy: float, yaw: float = 0.0, lod1_dist: float = 4096.0) -> float:
-        bz = footprint_min_z(bx, by, hx, hy, 64.0)
+        bz = footprint_max_z(bx, by, hx, hy, 64.0)
         add_prop(model, bx, by, bz, yaw=yaw, lod1_dist=lod1_dist)
         return bz
 
@@ -670,7 +823,7 @@ def build_map() -> str:
         add_building("models/dublon/buildings/jp_shop_house.glb", bx, by, 160, 128, yaw=byaw, lod1_dist=3584)
     add_building("models/dublon/buildings/jp_school_municipal.glb", 0, -4600, 320, 144, yaw=0)
     add_building("models/dublon/buildings/dublon_catholic_church.glb", 3000, -4800, 256, 144, yaw=0)
-    add_building("models/dublon/buildings/jp_navy_warehouse.glb", 4000, -5100, 384, 160, yaw=0)
+    add_building("models/dublon/buildings/jp_navy_warehouse.glb", 3600, -5220, 384, 160, yaw=0)
 
     # 1928 Chuuk Civil Hospital + Gate Pillars + Truk Shinto Shrine + Torii Gate
     add_building("models/dublon/buildings/chuuk_civil_hospital.glb", 6200, -1600, 384, 176, yaw=0)
@@ -1025,7 +1178,7 @@ def build_map() -> str:
     entities.append(
         entity_block(
             {"classname": "func_explosive", "targetname": "ev1_oil_blast", "health": "9999", "dmg": "350", "radius": "512", "target": "ev1_oil_fire"},
-            brushes=[box_brush(-6200, -9720, z_oil, -5800, -9480, z_oil + 128, TEX_METAL_DARK)],
+            brushes=[box_brush(-6060, -9640, z_oil, -5940, -9560, z_oil + 64, TEX_METAL_DARK)],
         )
     )
     entities.append(
@@ -1068,8 +1221,8 @@ def build_map() -> str:
             {"classname": "func_door", "targetname": "ev4_flood_water", "angle": "-1", "speed": "18", "wait": "-1", "lip": "0"},
             brushes=[
                 box_brush(-4800, 900, z_t1 - 54, -3400, 1036, z_t1 + 10, TEX_WATER),
-                box_brush(-4928, 1036, z_t1 - 54, -4672, 2764, z_t1 + 10, TEX_WATER),
-                box_brush(-6200, 2764, z_t1 - 54, -4800, 2900, z_t1 + 10, TEX_WATER),
+                box_brush(-4928, 1036, z_t1 - 54, -4672, 2364, z_t1 + 10, TEX_WATER),
+                box_brush(-6200, 2364, z_t1 - 54, -4800, 2500, z_t1 + 10, TEX_WATER),
             ],
         )
     )
@@ -1147,25 +1300,25 @@ def build_map() -> str:
     # ------------------------------------------------------------------
     # 8. 128-PLAYER SPAWN NETWORK (HQ + FORWARD FLAGS + STAGE LOCK-INS)
     # ------------------------------------------------------------------
-    # Allies Stage 1 Rear HQ (bomb-proof Aircraft Storage Cavern + Seaplane Apron)
-    add_spawn_cluster(entities, "team_CTF_bluespawn", -9200, -13920, z_cav, 270, count=16, spacing=80, cols=4, extra={"stage": "1"}, comment="Allies HQ Spawns (Aircraft Cavern)")
-    add_spawn_cluster(entities, "team_CTF_bluespawn", -10200, -16200, z_apron, 90, count=8, spacing=96, cols=4, extra={"stage": "1"})
+    # Allies Stage 1 Rear HQ (3-exit bomb-proof Aircraft Storage Cavern + Seaplane Apron)
+    add_spawn_cluster(entities, "team_CTF_bluespawn", -9200, -13420, z_cav, 270, count=12, spacing=80, cols=4, extra={"stage": "1"}, comment="Allies HQ Spawns (3-Exit Aircraft Cavern)")
+    add_spawn_cluster(entities, "team_CTF_bluespawn", -10200, -16200, None, 90, count=12, spacing=96, cols=4, extra={"stage": "1"}, ground_fn=ground_z)
     # Stage 1 Contested Forward Flag Spawns (Dublon Town Square)
-    add_spawn_cluster(entities, "info_player_deathmatch", 1400, -4600, z_town, 90, count=12, spacing=88, cols=4, extra={"flag_id": "flag_dublon_town", "stage": "1"}, comment="Dublon Town Flag Forward Spawns")
-    # Stage 2 Allies Permanent Forward Spawns (Main Fuel Dock / South Town)
-    add_spawn_cluster(entities, "team_CTF_bluespawn", -4200, -9600, z_oil, 90, count=16, spacing=88, cols=4, extra={"requires_objectives": s1_reqs, "stage": "2"}, comment="Allies Stage 2 Permanent Forward Spawns")
+    add_spawn_cluster(entities, "info_player_deathmatch", 1400, -4600, None, 90, count=12, spacing=88, cols=4, extra={"flag_id": "flag_dublon_town", "stage": "1"}, comment="Dublon Town Flag Forward Spawns", ground_fn=ground_z)
+    # Stage 2 Allies Permanent Forward Spawns (Oil Depot Plateau)
+    add_spawn_cluster(entities, "team_CTF_bluespawn", -5900, -9400, None, 90, count=16, spacing=88, cols=4, extra={"requires_objectives": s1_reqs, "stage": "2"}, comment="Allies Stage 2 Permanent Forward Spawns", ground_fn=ground_z)
     # Stage 2 Contested Forward Flag Spawns (Comms Ridge Courtyard)
-    add_spawn_cluster(entities, "info_player_deathmatch", -1000, 560, 256, 90, count=12, spacing=88, cols=4, extra={"flag_id": "flag_comms_ridge", "requires_objectives": s1_reqs, "stage": "2"}, comment="Comms Ridge Flag Forward Spawns")
+    add_spawn_cluster(entities, "info_player_deathmatch", -1000, 560, None, 90, count=12, spacing=88, cols=4, extra={"flag_id": "flag_comms_ridge", "requires_objectives": s1_reqs, "stage": "2"}, comment="Comms Ridge Flag Forward Spawns", ground_fn=ground_z)
     # Stage 3 Allies Permanent Forward Spawns (4th Fleet Bridgehead & Roro West Bypass)
-    add_spawn_cluster(entities, "team_CTF_bluespawn", -1600, 10800, 128, 90, count=12, spacing=88, cols=4, extra={"requires_objectives": s2_reqs, "stage": "3"}, comment="Allies Stage 3 North Bridgehead Spawns")
-    add_spawn_cluster(entities, "team_CTF_bluespawn", -11800, 6200, z_roro, 45, count=8, spacing=88, cols=4, extra={"requires_objectives": s2_reqs, "stage": "3"})
+    add_spawn_cluster(entities, "team_CTF_bluespawn", -1600, 10800, None, 90, count=12, spacing=88, cols=4, extra={"requires_objectives": s2_reqs, "stage": "3"}, comment="Allies Stage 3 North Bridgehead Spawns", ground_fn=ground_z)
+    add_spawn_cluster(entities, "team_CTF_bluespawn", -11800, 6200, None, 45, count=8, spacing=88, cols=4, extra={"requires_objectives": s2_reqs, "stage": "3"}, ground_fn=ground_z)
     # Stage 3 Contested Forward Flag Spawns (Naval Hospital Courtyard)
-    add_spawn_cluster(entities, "info_player_deathmatch", 10400, 14900, z_hosp, 180, count=12, spacing=88, cols=4, extra={"flag_id": "flag_hospital", "requires_objectives": s2_reqs, "stage": "3"}, comment="Naval Hospital Flag Forward Spawns")
+    add_spawn_cluster(entities, "info_player_deathmatch", 10400, 14900, None, 180, count=12, spacing=88, cols=4, extra={"flag_id": "flag_hospital", "requires_objectives": s2_reqs, "stage": "3"}, comment="Naval Hospital Flag Forward Spawns", ground_fn=ground_z)
 
     # Axis Defense Spawns (Stage 1 Forward + Axis HQ Citadel & Hospital Bastion)
-    add_spawn_cluster(entities, "team_CTF_redspawn", -4400, 17400, 720, 270, count=24, spacing=96, cols=6, extra={"stage": "1"}, comment="Axis HQ Command Citadel Spawns")
-    add_spawn_cluster(entities, "team_CTF_redspawn", 15400, -1100, z_aa, 225, count=8, spacing=96, cols=4, extra={"stage": "1"}, comment="Axis Nenengua AA Garrison Spawns")
-    add_spawn_cluster(entities, "team_CTF_redspawn", 10800, 15800, z_hosp, 225, count=8, spacing=96, cols=4, extra={"stage": "1"}, comment="Axis Naval Hospital Garrison Spawns")
+    add_spawn_cluster(entities, "team_CTF_redspawn", -4400, 17400, None, 270, count=24, spacing=96, cols=6, extra={"stage": "1"}, comment="Axis HQ Command Citadel Spawns", ground_fn=ground_z)
+    add_spawn_cluster(entities, "team_CTF_redspawn", 15400, -1100, None, 225, count=8, spacing=96, cols=4, extra={"stage": "1"}, comment="Axis Nenengua AA Garrison Spawns", ground_fn=ground_z)
+    add_spawn_cluster(entities, "team_CTF_redspawn", 10800, 15800, None, 225, count=8, spacing=96, cols=4, extra={"stage": "1"}, comment="Axis Naval Hospital Garrison Spawns", ground_fn=ground_z)
 
     # Intermission Scenic Camera (overlooking Mwanon Bay, Causeway & Island-in-the-Sea)
     entities.append(
@@ -1233,36 +1386,36 @@ def build_map() -> str:
         entities.append(entity_block(props))
 
     # ------------------------------------------------------------------
-    # 10. FIXED MG42 EMPLACEMENTS (38 — EXACT FLOOR/TERRAIN Z + 24!) & CABINET PAIRS (20 PAIRS)
+    # 10. FIXED MG42 EMPLACEMENTS (38 — CLEAR OF WALLS/ROADS, FLOOR Z + 24!) & CABINET PAIRS (20 PAIRS)
     # ------------------------------------------------------------------
     # Tuple: (x, y, explicit_floor_z_or_None_for_terrain, yaw)
     mg_sites: list[tuple[float, float, float | None, float]] = [
-        # Seaplane perimeter & Oil Depot approaches
-        (-11200, -16600, None, 90), (-6400, -16600, None, 90),
+        # Seaplane perimeter & Oil Depot approaches (open apron flanks)
+        (-11000, -16800, None, 90), (-6200, -16800, None, 90),
         (-6600, -9900, None, 240), (-5800, -9900, None, 270),
         (-6000, -9100, None, 180), (-3600, -10400, 64.0, 225),
-        # Dublon Town & Harbor Seawall
-        (400, -5200, None, 270), (1400, -5200, None, 270),
-        (2400, -5200, None, 270), (3400, -5000, None, 225),
-        (5000, -5300, None, 225), (5400, -5300, None, 315),
-        # Civil Hospital, Truk Shrine & Nenengua AA Battery
-        (6000, -1800, None, 225), (9000, -2800, None, 180),
+        # Dublon Town & Harbor Seawall (clear of shop-house walls & church steps!)
+        (360, -5340, None, 270), (1400, -5340, None, 270),
+        (2560, -5340, None, 270), (3360, -5340, None, 225),
+        (5000, -5360, None, 225), (5400, -5360, None, 315),
+        # Civil Hospital, Truk Shrine & Nenengua AA Battery (clear of entry steps & torii!)
+        (6200, -1960, None, 270), (8880, -2640, None, 180),
         (14900, -1600, None, 225), (15600, -1700, None, 270),
         (16100, -1200, None, 0), (15300, -600, None, 135),
-        # Comms Ridge, 100m Tunnel Portals & Kuchua Causeway
-        (-1200, 600, None, 270), (-800, 600, None, 270),
-        (-3450, 968, z_t1, 0), (-6150, 2832, z_t1, 180),
-        (-1600, 2600, 80.0, 270), (-1600, 4800, 80.0, 270),
-        (-1600, 6800, 80.0, 270), (-1600, 9000, 80.0, 270),
+        # Comms Ridge, 100m Tunnel Approaches (flanking mouths, NOT blocking!) & Kuchua Causeway Passing Bays
+        (-1280, 620, None, 270), (-720, 620, None, 270),
+        (-3220, 820, None, 0), (-6380, 2280, None, 180),
+        (-1736, 2600, 80.0, 270), (-1464, 4800, 80.0, 270),
+        (-1736, 6800, 80.0, 270), (-1464, 9000, 80.0, 270),
         # Roro HQ & West Submarine Cove
-        (-11600, 5400, None, 270), (-12400, 5600, None, 0),
+        (-11600, 5400, None, 270), (-12400, 5400, None, 0),
         (-17600, 4200, 64.0, 180),
-        # 4th Fleet Gatehouse, HQ 2nd-floor balcony, Citadel & Naval Hospital verandas
-        (-1720, 10360, None, 270), (-1480, 10360, None, 270),
-        (-2360, 13410, z_hq_actual + 144.0, 270), (-1640, 13410, z_hq_actual + 144.0, 270),
+        # 4th Fleet Gatehouse (flanking clear of gatehouse box!), HQ 2nd-floor SOUTH front balcony, Citadel & Naval Hospital
+        (-1840, 10200, None, 270), (-1360, 10200, None, 270),
+        (-2280, 12996, z_hq_actual + 144.0, 270), (-1720, 12996, z_hq_actual + 144.0, 270),
         (-4200, 17000, None, 270), (-4800, 17000, None, 270),
-        (9800, 14600, None, 270), (11200, 14600, None, 270),
-        (15200, 17800, z_pb + 16.0, 45),
+        (9800, 14380, None, 270), (11000, 14380, None, 270),
+        (15190, 17810, z_pb + 16.0, 225),
     ]
     for mx, my, floor_z, ma in mg_sites:
         fz = floor_z if floor_z is not None else ground_z(mx, my, 64.0)
@@ -1278,24 +1431,40 @@ def build_map() -> str:
             )
         )
 
-    # 20 Health + Ammo Cabinet Pairs (40 entities — grounded directly to floor/terrain!)
-    cabinet_pairs: list[tuple[float, float, float | None]] = [
-        (-9400, -14100, z_cav), (-9000, -14100, z_cav),  # Allies Cavern HQ
-        (-11400, -16200, None), (-6400, -9400, None),
-        (-3600, -10400, 64.0), (1200, -4700, None),
-        (2800, -4700, None), (6200, -1400, None),
-        (9200, -2600, None), (15600, -1200, None),
-        (-1000, 1000, None), (-4800, 1840, z_t1),
-        (-1600, 10560, None), (-11800, 5600, None),
-        (-17600, 4000, None), (-2000, 13000, None),
-        (-4400, 17200, None), (-4000, 17200, None),
-        (10400, 15200, None), (13000, 16600, None),
+    # 20 Health + Ammo Cabinet Pairs (40 entities — strictly ON floors/courtyards, clear of raised slabs, facing AWAY from walls!)
+    # Tuple: (cx, cy, explicit_floor_z_or_None_for_terrain, facing_yaw)
+    # Stand front faces +X at angle=0; pair sits side-by-side perpendicular to facing direction.
+    cabinet_pairs: list[tuple[float, float, float | None, float]] = [
+        (-9400, -13020, z_cav, 270), (-9000, -13020, z_cav, 270),  # Allies Cavern HQ north wall -> face South (270)
+        (-11280, -16200, None, 0),       # East of Seaplane HQ exterior -> face East (0, away from HQ wall)
+        (-6400, -9400, None, 270),       # Oil Depot courtyard -> face South
+        (-3600, -10400, 64.0, 270),      # Main Fuel Dock pier -> face South
+        (1200, -4700, None, 270),        # Dublon Town Square -> face South
+        (2640, -4780, None, 180),        # West exterior of Catholic Church -> face West (180, away from church wall)
+        (6200, -1340, None, 90),         # North exterior of Civil Hospital -> face North (90, away from hospital wall)
+        (9200, -2580, None, 90),         # North exterior of Shinto Shrine -> face North (90, away from shrine)
+        (15600, -1200, None, 180),       # Nenengua AA courtyard -> face West
+        (-1000, 960, None, 270),         # South exterior of Comms Ridge HQ -> face South (270, away from HQ wall)
+        (-4800, 1700, z_t1, 0),          # 100m Tunnel Generator Hall west wall -> face East (0)
+        (-1600, 10620, None, 90),        # North side of 4th Fleet Gatehouse -> face North (90)
+        (-11800, 5600, None, 270),       # Roro Village courtyard -> face South
+        (-17700, 4200, 64.0, 180),       # West Submarine Cove Pier deck (ON pier at Y=4200, z=64!) -> face West
+        (-2000, 12880, None, 270),       # South exterior courtyard of 4th Fleet HQ -> face South (270, away from HQ!)
+        (-4400, 17200, None, 270),       # Axis Citadel south courtyard -> face South
+        (-4000, 17200, None, 270),       # Axis Citadel east courtyard -> face South
+        (10400, 15200, None, 270),       # Naval Hospital central courtyard -> face South
+        (13000, 16600, None, 180),       # Hospital Munitions Depot -> face West
     ]
-    for cx, cy, floor_z in cabinet_pairs:
-        cz_h = floor_z if floor_z is not None else ground_z(cx - 32, cy, 64.0)
-        cz_a = floor_z if floor_z is not None else ground_z(cx + 32, cy, 64.0)
-        entities.append(entity_block({"classname": "misc_cabinet_health", "origin": f"{fmt(cx - 32)} {fmt(cy)} {fmt(cz_h)}", "angle": "0"}))
-        entities.append(entity_block({"classname": "misc_cabinet_supply", "origin": f"{fmt(cx + 32)} {fmt(cy)} {fmt(cz_a)}", "angle": "0"}))
+    for cx, cy, floor_z, yaw in cabinet_pairs:
+        # Place health & ammo side-by-side perpendicular to facing direction (28 u apart from center)
+        rad = math.radians(yaw)
+        tx, ty = -math.sin(rad) * 28.0, math.cos(rad) * 28.0
+        hx, hy = cx - tx, cy - ty
+        ax, ay = cx + tx, cy + ty
+        cz_h = floor_z if floor_z is not None else ground_z(hx, hy, 64.0)
+        cz_a = floor_z if floor_z is not None else ground_z(ax, ay, 64.0)
+        entities.append(entity_block({"classname": "misc_cabinet_health", "origin": f"{fmt(hx)} {fmt(hy)} {fmt(cz_h)}", "angle": fmt(yaw)}))
+        entities.append(entity_block({"classname": "misc_cabinet_supply", "origin": f"{fmt(ax)} {fmt(ay)} {fmt(cz_a)}", "angle": fmt(yaw)}))
 
     # Tactical Location Callouts
     locations = [

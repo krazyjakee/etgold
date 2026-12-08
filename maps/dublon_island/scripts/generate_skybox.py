@@ -8,16 +8,16 @@ Contents (all visual-only, vertex coloured, 100% original procedural geometry):
   * Endless 360 deg horizon ocean ring at Z = 0 starting exactly on the square +-2048 cutout
     (the real [[world.water]] covers the playable +-32768 footprint) out to radius 28000
     (~448,000 world u), so the sea reaches the horizon from the beach AND from Mt. Tonomwan.
-    PALETTE.md sec. 2 colours (sRGB -> linear vertex colours): lagoon teal #2A8791 exactly at the
-    cutout (= lagoon_water.png mean, no hue step) -> #1C7FA6 tropical blue-teal -> #0E4D78 deep
-    Pacific -> smooth atmospheric blend into the #A8D8F5 horizon haze
+    Vertex colours (sRGB -> linear) calibrated so the ring renders exactly like the playable
+    water's far field at the cutout (no tonal step), lightening into the #A8D8F5 horizon haze
     (= [world.skybox_3d.fog] colour) at the rim, turquoise #2BA6A8 reef flats around the
     distant islands. Normals are exactly +Z; planar UVs carry an embedded tileable ripple
     albedo + normal map (subtle swell / chop detail, sun glints) so the sea never reads flat.
   * Distant islands of Truk Lagoon: Eten (SE, flattened airfield island with runway),
     Moen/Weno (N, high volcanic), Fefan (W), Parem (NE, low) and far Tol (SW, tallest).
-  * Fourth Fleet anchorage silhouettes: cruisers, a destroyer, Maru transports, one burning
-    ship with a leaning smoke column.
+  * Fourth Fleet anchorage silhouettes (PALETTE naval greys): cruisers, a destroyer, Maru
+    transports, one burning ship with a soft alpha-blended rising smoke column (crossed twisted
+    billow ribbons + embedded procedural smoke texture, soot at the deck fading to alpha 0).
 
 Authored in id Tech 3 Z-up skybox units; written as glTF Y-up via (x, y, z) -> (x, z, -y),
 matching etgold-models' gltf_to_id_tech inverse (same as Blender export_yup=True).
@@ -51,11 +51,16 @@ def srgb_hex(h):
     return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
 
 
-EDGE = srgb_hex("#2A8791")  # lagoon_water.png mean teal: matches the playable water at the cutout
-SHORE = srgb_hex("#1C7FA6")  # tropical blue-teal just past the playable water edge
-DEEP = srgb_hex("#0E4D78")  # deep Pacific
-HAZE = srgb_hex("#A8D8F5")  # horizon haze == [world.skybox_3d.fog] colour
-REEF = srgb_hex("#2BA6A8")  # shallow coral lagoon turquoise
+# Ocean ALBEDO (vertex colour), calibrated against headless in-engine captures (2026-12-08,
+# release client, reference/qa/preview_ingame_*.png): the portal sun + ambient render the vista
+# at roughly 1.9x its linear albedo, and the playable [[world.water]] near the +-32768 edge reads
+# as a Fresnel-lit slate teal (~#4A6E7E on screen, brightening toward the horizon). These
+# albedos land the ring on that same on-screen colour at the cutout and then lighten it toward
+# the haze, where [world.skybox_3d.fog] (#A3D6F5) takes over and blends into the #A8D8F5 sky band.
+SHORE = srgb_hex("#1C3D48")  # == playable water's far-field slate teal on screen at the cutout
+DEEP = srgb_hex("#274B58")  # open Pacific mid-field (grazing Fresnel already lightening it)
+HAZE = srgb_hex("#788C9A")  # albedo that renders as the #A8D8F5-ish horizon haze before fog
+REEF = srgb_hex("#2A5D5E")  # shallow coral lagoon turquoise around the distant islands
 
 # Islands: name, centre (x, y), radii (rx, ry), rotation deg, peak height, profile power,
 # seed, kind
@@ -162,14 +167,13 @@ def build_ocean(m: Mesh):
     pts = np.stack([xs, ys, np.zeros_like(xs)], -1).reshape(-1, 3)
     # colour: tropical blue-teal at the map edge -> deep Pacific -> horizon haze
     rr = np.hypot(pts[:, 0], pts[:, 1])
-    col = EDGE + (SHORE - EDGE) * smoothstep(2048, 3400, rr)[:, None]
-    col = col + (DEEP - col) * smoothstep(3000, 8000, rr)[:, None]
+    col = SHORE + (DEEP - SHORE) * smoothstep(2048, 7000, rr)[:, None]
     reef = np.zeros(len(pts))
     for isl in ISLANDS:
         d, _, _ = island_shape(pts[:, 0], pts[:, 1], isl)
         reef = np.maximum(reef, 1 - smoothstep(1.0, 1.45, d))
     col = col + (REEF - col) * (0.85 * reef)[:, None]
-    col = col + (HAZE - col) * smoothstep(9000, R_OUT * 0.97, rr)[:, None] ** 1.6
+    col = col + (HAZE - col) * smoothstep(6000, R_OUT * 0.9, rr)[:, None] ** 1.3
     tris = []
     for k in range(nring - 1):
         for j in range(nseg):
@@ -234,10 +238,11 @@ def build_island(m: Mesh, isl):
         h = peak * prof * (0.85 + ridge) + 18 * smoothstep(1.05, 0.9, d)
     h = np.where(d > 1.0, -30.0 * smoothstep(1.0, 1.15, d), h)
     # colours
-    jungle = np.array([0.16, 0.30, 0.13])
-    dark = np.array([0.11, 0.20, 0.10])
-    rock = np.array([0.30, 0.29, 0.26])
-    sand = np.array([0.80, 0.76, 0.62])
+    # PALETTE.md sec. 2-3 (sRGB -> linear; glTF COLOR_0 is linear, raw floats read ~4x too bright)
+    jungle = srgb_hex("#345222")  # mid jungle canopy
+    dark = srgb_hex("#243B1B")  # deep canopy on the high slopes
+    rock = srgb_hex("#4A433C")  # volcanic basalt crowns
+    sand = srgb_hex("#C9BEA0")  # muted coral sand beaches
     hn = np.clip(h / max(peak, 1), 0, 1)[..., None]
     col = jungle + (dark - jungle) * hn
     if kind == "volcanic":
@@ -247,9 +252,9 @@ def build_island(m: Mesh, isl):
     if kind == "airfield":
         runway = (np.abs(v) < 0.18) & (np.abs(u) < 0.86)
         apron = (np.abs(v + 0.32) < 0.12) & (np.abs(u - 0.2) < 0.35)
-        col = np.where((runway | apron)[..., None], np.array([0.62, 0.61, 0.57]), col)
+        col = np.where((runway | apron)[..., None], srgb_hex("#8E887C"), col)
         col = np.where(((d < 0.95) & ~runway & ~apron)[..., None],
-                       col * 0.9 + np.array([0.42, 0.40, 0.30]) * 0.1, col)
+                       col * 0.85 + srgb_hex("#6B6450") * 0.15, col)
     pts = np.stack([X, Y, h], -1).reshape(-1, 3)
     cols = np.c_[col.reshape(-1, 3), np.ones(n * n)]
     tris = []
@@ -298,10 +303,10 @@ def hull(m: Mesh, cx, cy, heading, length, beam, freeboard, col):
     m.add(pts, [tuple(col) + (1.0,)] * len(pts), tris)
 
 
-def build_ship(m: Mesh, x, y, hd, L, kind):
-    grey = np.array([0.34, 0.36, 0.38])
-    dark = np.array([0.20, 0.21, 0.22])
-    rust = np.array([0.30, 0.22, 0.17])
+def build_ship(m: Mesh, x, y, hd, L, kind, smoke=None):
+    grey = srgb_hex("#4A5056")  # weathered IJN naval grey
+    dark = srgb_hex("#32363A")  # funnels, masts, barrels
+    rust = srgb_hex("#5A4232")  # rust-streaked Maru hull paint
     a = math.radians(hd)
     fx, fy = math.cos(a), math.sin(a)
 
@@ -331,38 +336,86 @@ def build_ship(m: Mesh, x, y, hd, L, kind):
         box(m, *at(0.35), L * 0.05, L * 0.1, beam * 0.9, L * 0.03, hd, col)
     if kind == "maru_burning":
         px, py = at(-0.05)
-        plume(m, px, py, L * 0.08, height=L * 2.6, r0=L * 0.035, r1=L * 0.42,
-              drift=(L * 0.9, L * 0.25))
+        if smoke is not None:  # alpha-blended rising smoke (separate primitive, see smoke_column)
+            smoke_column(smoke, px, py, L * 0.02, height=L * 3.0, w0=L * 0.24, w1=L * 2.0,
+                         drift=(L * 0.55, L * 0.18), ribbons=4)
         box(m, *at(-0.05), L * 0.03, L * 0.2, beam * 0.9, L * 0.03, hd,
-            np.array([0.9, 0.42, 0.12]))  # fire glow on deck
+            srgb_hex("#B0521C"))  # fire glow on deck
 
 
-def plume(m: Mesh, x, y, z0, height, r0, r1, drift, rings=16, sides=10):
-    """Leaning smoke column: stacked rings widening with height, dark base, ashen top."""
-    pts, cols, tris = [], [], []
-    for k in range(rings):
-        t = k / (rings - 1)
-        cx = x + drift[0] * t ** 1.6
-        cy = y + drift[1] * t ** 1.6
-        cz = z0 + height * t
-        r = r0 + (r1 - r0) * t ** 0.8
-        c = np.array([0.09, 0.085, 0.08]) * (1 - t) + np.array([0.50, 0.50, 0.50]) * t
-        for j in range(sides):
-            a = 2 * math.pi * j / sides
-            wob = 1 + 0.12 * math.sin(3 * a + 5 * t)
-            pts.append((cx + r * wob * math.cos(a), cy + r * wob * math.sin(a), cz))
-            cols.append(tuple(c) + (1.0,))
-    for k in range(rings - 1):
-        for j in range(sides):
-            a0, a1 = k * sides + j, k * sides + (j + 1) % sides
-            tris += [(a0, a1, a1 + sides), (a0, a1 + sides, a0 + sides)]
-    top = len(pts)
-    pts.append((x + drift[0], y + drift[1], z0 + height + r1 * 0.4))
-    cols.append((0.52, 0.52, 0.52, 1.0))
-    for j in range(sides):
-        a0, a1 = (rings - 1) * sides + j, (rings - 1) * sides + (j + 1) % sides
-        tris.append((a0, a1, top))
-    m.add(pts, cols, tris)
+def smoke_column(m: Mesh, x, y, z0, height, w0, w1, drift, ribbons=5, segs=14):
+    """Distant battle smoke: crossed, slightly twisted vertical billow ribbons (alpha-blended,
+    double-sided) following a downwind-leaning path. u spans the ribbon width (two texture
+    variants side by side); the deck samples the soot at the image bottom, the dissipated top
+    samples the image top (glTF UV origin is the top-left corner)."""
+    for k in range(ribbons):
+        az0 = math.pi * k / ribbons + 0.3
+        u0 = 0.0 if k % 2 == 0 else 0.5
+        off = np.array([math.cos(az0 * 3.1), math.sin(az0 * 2.3), 0.0]) * w0 * 0.25
+        pts, uvs, tris = [], [], []
+        for j in range(segs + 1):
+            t = j / segs
+            c = np.array([x + drift[0] * t ** 1.6, y + drift[1] * t ** 1.6, z0 + height * t]) + off * t
+            w = w0 + (w1 - w0) * t ** 0.85
+            az = az0 + 0.6 * t  # gentle twist so the column never reads as flat cards
+            side = np.array([math.cos(az), math.sin(az), 0.0]) * w * 0.5
+            pts += [c - side, c + side]
+            uvs += [(u0 + 0.01, 1.0 - t), (u0 + 0.49, 1.0 - t)]  # glTF v=0 is the image TOP
+        for j in range(segs):
+            a, b, cc, d = 2 * j, 2 * j + 1, 2 * j + 3, 2 * j + 2
+            tris += [(a, b, cc), (a, cc, d)]
+        # up-facing normals: the sun / ambient light the soft column evenly from every side
+        # instead of shading the crossed vertical cards dark
+        m.add(pts, [(1.0, 1.0, 1.0, 1.0)] * len(pts), tris, uv=uvs, up_normals=True)
+
+
+def smoke_texture(w=512, h=1024, seed=777):
+    """Two 256 x 1024 billowy smoke variants (side by side). Each column is built from ~90
+    overlapping soft gaussian puffs that grow and spread with height along a meandering
+    downwind path: thick oily black soot at the burning deck (bottom), lit ash-grey billows
+    higher up, fading smoothly to alpha 0 at the top and sides (RGB defined everywhere)."""
+    from scipy import ndimage
+    rng = np.random.default_rng(seed)
+    out = np.zeros((h, w, 4))
+    W = w // 2
+    yy, xx = np.mgrid[0:h, 0:W].astype(float)
+    for v in range(2):
+        dens = np.zeros((h, W))
+        for k in range(90):
+            t = (k + rng.uniform(0, 1)) / 90.0  # 0 = deck (bottom row), 1 = top
+            cy = (h - 8) - t * (h - 60)
+            cx = W / 2 + 22 * math.sin(t * 4.2 + v * 1.7) * t + rng.normal(0, 6 + 18 * t)
+            r = 10 + 38 * t ** 0.8 * rng.uniform(0.7, 1.15)
+            amp = rng.uniform(0.5, 1.0) * (1.5 - 0.95 * t)
+            dens += amp * np.exp(-((xx - cx) ** 2 + ((yy - cy) * 1.1) ** 2) / (2 * r * r))
+        dens += 0.18 * ndimage.gaussian_filter(rng.standard_normal((h, W)), 3) * (dens > 0.05)
+        t_row = 1.0 - yy / h
+        alpha = 1.0 - np.exp(-np.clip(dens, 0, None) * 1.9)
+        alpha *= np.clip(t_row / 0.015, 0, 1) * np.clip((1.0 - t_row) / 0.7, 0, 1) ** 1.8
+        alpha *= 0.62 - 0.22 * t_row  # each of the crossed ribbons stays translucent
+        # soft side / top margins -> exactly 0 at the card edges
+        ex = np.clip(np.minimum(xx, W - 1 - xx) / 48.0, 0, 1)
+        edge = ex * ex * (3 - 2 * ex)
+        alpha *= edge
+        alpha[:4, :] = 0.0
+        # self-shadowing: density toward the sun (up-left) darkens the underside of billows
+        sh = ndimage.shift(dens, (10, 8), order=1, mode="nearest")
+        lit = np.clip(0.75 - (sh - dens) * 1.6, 0.0, 1.0)
+        soot = srgb_hex("#3A3634")
+        ash = srgb_hex("#A6A49F")
+        hi = srgb_hex("#DAD8D2")
+        k = np.clip(t_row ** 0.55, 0, 1)[..., None]
+        col = soot * (1 - k) + ash * k
+        col = col * (0.75 + 0.25 * lit[..., None]) + (hi - col) * (lit[..., None] * 0.45 * k)
+        out[:, v * W:(v + 1) * W, :3] = col
+        out[:, v * W:(v + 1) * W, 3] = alpha
+    rgb = np.where(out[..., :3] <= 0.0031308, out[..., :3] * 12.92,
+                   1.055 * np.power(np.clip(out[..., :3], 0, 1), 1 / 2.4) - 0.055)
+    img = np.concatenate([rgb, out[..., 3:4]], -1)
+    buf = io.BytesIO()
+    Image.fromarray((np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8), "RGBA").save(buf, "PNG",
+                                                                                   optimize=True)
+    return buf.getvalue()
 
 
 # --------------------------------------------------------------------------------------------
@@ -434,19 +487,26 @@ def write_glb(meshes, path):
     images = [dict(name="dublon_sky_ocean_ripple", bufferView=push_image(alb_png),
                    mimeType="image/png"),
               dict(name="dublon_sky_ocean_ripple_n", bufferView=push_image(nrm_png),
+                   mimeType="image/png"),
+              dict(name="dublon_sky_smoke", bufferView=push_image(smoke_texture()),
                    mimeType="image/png")]
-    samplers = [dict(magFilter=9729, minFilter=9987, wrapS=10497, wrapT=10497)]
-    textures = [dict(sampler=0, source=0), dict(sampler=0, source=1)]
+    samplers = [dict(magFilter=9729, minFilter=9987, wrapS=10497, wrapT=10497),
+                dict(magFilter=9729, minFilter=9987, wrapS=33071, wrapT=33071)]
+    textures = [dict(sampler=0, source=0), dict(sampler=0, source=1), dict(sampler=1, source=2)]
     materials = [
         dict(name="dublon_sky_ocean",
-             normalTexture=dict(index=1, scale=0.55),
+             normalTexture=dict(index=1, scale=0.4),
              pbrMetallicRoughness=dict(
                  baseColorFactor=[1, 1, 1, 1], baseColorTexture=dict(index=0),
-                 metallicFactor=0.0, roughnessFactor=0.26)),
+                 metallicFactor=0.0, roughnessFactor=0.42)),
         dict(name="dublon_sky_land", pbrMetallicRoughness=dict(
             baseColorFactor=[1, 1, 1, 1], metallicFactor=0.0, roughnessFactor=0.95)),
         dict(name="dublon_sky_ships", doubleSided=True, pbrMetallicRoughness=dict(
             baseColorFactor=[1, 1, 1, 1], metallicFactor=0.0, roughnessFactor=0.75)),
+        dict(name="dublon_sky_smoke", doubleSided=True, alphaMode="BLEND",
+             pbrMetallicRoughness=dict(baseColorFactor=[1, 1, 1, 1],
+                                       baseColorTexture=dict(index=2),
+                                       metallicFactor=0.0, roughnessFactor=1.0)),
     ]
     binary = b"".join(bin_chunks)
     gltf = dict(asset=dict(version="2.0", generator="dublon_island generate_skybox.py"),
@@ -467,19 +527,20 @@ def write_glb(meshes, path):
 
 def main():
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    ocean, land, ships = Mesh(), Mesh(), Mesh()
+    ocean, land, ships, smoke = Mesh(), Mesh(), Mesh(), Mesh()
     build_ocean(ocean)
     for isl in ISLANDS:
         build_island(land, isl)
     for s in SHIPS:
-        build_ship(ships, *s)
+        build_ship(ships, *s, smoke=smoke)
     size = write_glb([("horizon_ocean", ocean, 0), ("lagoon_islands", land, 1),
-                      ("fourth_fleet_anchorage", ships, 2)], OUT)
+                      ("fourth_fleet_anchorage", ships, 2), ("burning_ship_smoke", smoke, 3)],
+                     OUT)
     p, _, i = ocean.arrays()
     tri = i.reshape(-1, 3)
     fz = np.cross(p[tri[:, 1]] - p[tri[:, 0]], p[tri[:, 2]] - p[tri[:, 0]])[:, 2]
     assert (fz > 0).all(), "horizon ocean triangles must face +Z"
-    for nm, m in (("ocean", ocean), ("islands", land), ("ships", ships)):
+    for nm, m in (("ocean", ocean), ("islands", land), ("ships", ships), ("smoke", smoke)):
         p, _, i = m.arrays()
         print(f"  {nm}: {len(p)} verts, {len(i)//3} tris")
     print(f"wrote {OUT} ({size/1024:.0f} KiB)")

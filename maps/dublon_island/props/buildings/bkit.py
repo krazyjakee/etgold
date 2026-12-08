@@ -241,8 +241,11 @@ class BB:
             p = p0 + d * (k / n)
             self.box(mat, (p.x - post_w / 2, p.y - post_w / 2, z0), (p.x + post_w / 2, p.y + post_w / 2, z0 + h), col=None, lod=lod)
         up = Vector((0, 0, 1))
+        # rails butt into the end posts (trimmed by half a post width) so perpendicular runs
+        # meeting at a corner post never overlap on the same horizontal plane
+        trim = d.normalized() * (post_w / 2)
         for zz in (h - 2, h * 0.5):
-            a, b = p0 + up * zz, p1 + up * zz
+            a, b = p0 + trim + up * zz, p1 - trim + up * zz
             self.items.append((mat, "prism", (tuple(a), tuple(b), 4.0, 3.0), None, False, lod))
         if col_clip:
             lo = (min(p0.x, p1.x) - 3, min(p0.y, p1.y) - 3, z0)
@@ -253,7 +256,7 @@ class BB:
         self.box(mat, (x - w / 2, y - w / 2, z0), (x + w / 2, y + w / 2, z1), col=col, lod=lod, bevel=bevel)
 
     # ---------------- anti Z-fighting ----------------
-    def _resolve_coplanar(self) -> dict[int, tuple[list[float], list[float]]]:
+    def _resolve_coplanar(self) -> dict[int, list[tuple[list[float], list[float]]]]:
         """Visual-only box extents with zero coplanar cross-material overlaps.
 
         Two boxes of different materials whose same-facing faces lie on one plane (a jamb in
@@ -309,7 +312,84 @@ class BB:
                     lo[a] += COPLANAR_OFFSET  # never sink below the foundation skirt depth
                 else:
                     lo[a] -= COPLANAR_OFFSET
-        return vis
+        return self._split_floor_planes(vis, prio)
+
+    def _split_floor_planes(self, vis, prio) -> dict[int, list[tuple[list[float], list[float]]]]:
+        """Zero overlapping boxes on any horizontal plane, SAME material included.
+
+        Two boxes whose tops (or bottoms) lie within 0.5 u of each other and overlap in XY by
+        more than 1 u (a floor slab over a plinth, the top stair tread under the landing slab,
+        a porch over a foundation...) render two coincident floor surfaces that flicker even
+        when they share a texture. The lower-priority box (visual-only detail first, then the
+        smaller footprint) is cut into butt-jointed pieces: full-height pieces outside the
+        other box's footprint, and inside it only the part below (top conflict) / above (bottom
+        conflict) the other box. Floors stay flush (no proud lips), UVs are world-space so the
+        cuts are seamless, and collision keeps the authored extents. Returns per-item pieces."""
+        pieces = {i: [(list(lo), list(hi))] for i, (lo, hi) in vis.items()}
+
+        def xy_area(lo, hi):
+            return (hi[0] - lo[0]) * (hi[1] - lo[1])
+
+        def split(piece, other, s):
+            (plo, phi), (olo, ohi) = piece, other
+            out = []
+            ix0, ix1 = max(plo[0], olo[0]), min(phi[0], ohi[0])
+            iy0, iy1 = max(plo[1], olo[1]), min(phi[1], ohi[1])
+            # full-height remainder outside the other box's footprint (up to 4 rectangles)
+            for (x0, x1, y0, y1) in ((plo[0], ix0, plo[1], phi[1]), (ix1, phi[0], plo[1], phi[1]),
+                                     (ix0, ix1, plo[1], iy0), (ix0, ix1, iy1, phi[1])):
+                if x1 - x0 >= 0.25 and y1 - y0 >= 0.25:
+                    out.append(([x0, y0, plo[2]], [x1, y1, phi[2]]))
+            # inside the footprint: keep only what the other box does not occupy
+            if s > 0:
+                z0, z1 = plo[2], min(phi[2], olo[2])
+            else:
+                z0, z1 = max(plo[2], ohi[2]), phi[2]
+            if z1 - z0 >= 0.25:
+                out.append(([ix0, iy0, z0], [ix1, iy1, z1]))
+            return out
+
+        for _ in range(24):
+            planes: dict[tuple[int, int], list[tuple[int, int]]] = {}
+            for i, plist in pieces.items():
+                for pi, (lo, hi) in enumerate(plist):
+                    planes.setdefault((-1, round(lo[2] * 2)), []).append((i, pi))
+                    planes.setdefault((1, round(hi[2] * 2)), []).append((i, pi))
+            cuts: dict[tuple[int, int], tuple] = {}
+            for (s, k), members in planes.items():
+                cand = members + planes.get((s, k + 1), [])
+                for ci, (i, pi) in enumerate(cand):
+                    for (j, pj) in cand[ci + 1:]:
+                        if i == j:
+                            continue
+                        lo_i, hi_i = pieces[i][pi]
+                        lo_j, hi_j = pieces[j][pj]
+                        fi = lo_i[2] if s < 0 else hi_i[2]
+                        fj = lo_j[2] if s < 0 else hi_j[2]
+                        if abs(fi - fj) >= 0.5:
+                            continue
+                        ox = min(hi_i[0], hi_j[0]) - max(lo_i[0], lo_j[0])
+                        oy = min(hi_i[1], hi_j[1]) - max(lo_i[1], lo_j[1])
+                        if ox <= 0.25 or oy <= 0.25 or ox * oy <= 0.5:
+                            continue
+                        if (prio[i], xy_area(lo_i, hi_i), -i) < (prio[j], xy_area(lo_j, hi_j), -j):
+                            vic, oth_box = (i, pi), (lo_j, hi_j)
+                        else:
+                            vic, oth_box = (j, pj), (lo_i, hi_i)
+                        if vic not in cuts:
+                            cuts[vic] = (oth_box, s)
+            if not cuts:
+                break
+            for i in {v[0] for v in cuts}:
+                new_list = []
+                for pi, piece in enumerate(pieces[i]):
+                    if (i, pi) in cuts:
+                        oth_box, s = cuts[(i, pi)]
+                        new_list.extend(split(piece, oth_box, s))
+                    else:
+                        new_list.append(piece)
+                pieces[i] = new_list
+        return pieces
 
     # ---------------- emission ----------------
     def emit(self, collide: bool):
@@ -337,9 +417,10 @@ class BB:
             a = acc_for(mat)
             if kind == "box":
                 lo, hi, bevel = g
-                vlo, vhi = vis[idx]
-                a.box([(p + q) / 2 for p, q in zip(vlo, vhi)], [q - p for p, q in zip(vlo, vhi)],
-                      bevel=0.0 if self.lod1 else bevel)
+                parts = vis[idx]
+                for (vlo, vhi) in parts:  # split pieces butt edge-to-edge: no bevel seams
+                    a.box([(p + q) / 2 for p, q in zip(vlo, vhi)], [q - p for p, q in zip(vlo, vhi)],
+                          bevel=0.0 if (self.lod1 or len(parts) > 1) else bevel)
                 if collide and col is not None and not self.lod1:
                     self._col_box(lo, hi, col, clip)
             elif kind == "hull":

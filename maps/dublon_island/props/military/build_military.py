@@ -6,7 +6,7 @@ props/military/<name>/prop.toml (+ preview.png). Stock W:ET textures by VFS path
 kit's original algae-stained concrete. id Tech 3 Z-up, 32 u = 1 m, origin on the ground.
 
   oil_tank_10000t (+ _damaged)      riveted 704 u steel tank on a 768 u foundation, helical
-                                    exterior stair (15 x 15 u risers), roof handrail; damaged:
+                                    56 u wide helical stair (13 x 15.2 u risers, 64 u pad, 80 u roof landing), 36 u rails; damaged:
                                     buckled scorched shell, collapsed roof, two walk-through
                                     breaches on the X axis (138 u wide x ~120 u high).
   oil_depot_pumps (+ _destroyed)    pump house core exactly inside solid_boxes
@@ -189,52 +189,136 @@ def link_all(*accs, sharp=35.0):
 # Oil tanks
 # =============================================================================================
 TR, TH, T_APEX = 352.0, 224.0, 248.0
-STAIR_R0, STAIR_R1 = 356.0, 384.0
-N_TREAD, RISER = 15, 14.94
+# Wide climbable helical stair (playtest #2): 56 u clear between stringers, inner stringer
+# >= 2 u outside both the intact shell hull (24-gon, r <= 355.0) and the damaged buckled wall
+# (r <= ~359 below the break). Entry pad top z 12, 13 treads + top landing at 15.21 u risers
+# (W:ET STEPSIZE 18), treads 26 u deep at the inner edge, 30 u at the rail.
+ST_IN0, ST_IN1 = 362.0, 366.0        # inner stringer
+ST_OUT0, ST_OUT1 = 422.0, 426.0      # outer stringer / handrail line
+ST_RC = (ST_IN1 + ST_OUT0) / 2       # walking-line radius (394)
+ST_TH0 = math.radians(-112.0)        # start of the entry pad
+PAD_TOP, PAD_LEN = 12.0, 64.0
+N_TREAD = 13
+LAND_TOP = TH + 1.0                  # landing 1 u proud of the roof rim (225)
+RISER = (LAND_TOP - PAD_TOP) / (N_TREAD + 1)   # 15.21
+TREAD_D = 28.0 / ST_RC               # angular tread depth (28 u on the walking line)
+TREAD_T = 4.0                        # tread plate thickness
+LAND_R0, LAND_LEN = TR - 6.0, 80.0   # landing laps 6 u over the roof rim; 80 u long
+RAIL_H = 36.0
+TH_S = ST_TH0 + PAD_LEN / ST_RC      # first tread
+TH_T = TH_S + N_TREAD * TREAD_D      # top landing start
+TH_E = TH_T + LAND_LEN / ST_RC       # top landing end
+SHELL_COL_N = 24
 
 
-def stair_angle(k):
-    rs = (STAIR_R0 + STAIR_R1) / 2
-    return math.radians(-110) + k * 30.0 / rs
+def tread_z(k):
+    """Top of tread k (1..N_TREAD); k = 0 is the entry pad, k = N_TREAD + 1 the landing."""
+    return PAD_TOP + RISER * k
 
 
-def build_stairs(c, acc_tread, acc_rail, collide, upto=N_TREAD, fallen=0):
-    rs = (STAIR_R0 + STAIR_R1) / 2
-    width = STAIR_R1 - STAIR_R0
-    post_tops = []
-    for k in range(upto):
-        th = stair_angle(k)
-        z = RISER * (k + 1)
-        ctr = (math.cos(th) * rs, math.sin(th) * rs, z - 2)
-        acc_tread.box(ctr, (width, 30, 4), rot=(0, 0, math.degrees(th)))
+def nosing_z(th):
+    """Stair pitch line through the leading edge of every tread."""
+    return tread_z(1) + RISER * (th - TH_S) / TREAD_D
+
+
+def polar(r, th, z):
+    return Vector((math.cos(th) * r, math.sin(th) * r, z))
+
+
+def sector_pts(r0, r1, th0, th1, z0, z1):
+    return [polar(r, th, z) for r in (r0, r1) for th in (th0, th1) for z in (z0, z1)]
+
+
+def in_arc(a, a0, a1, pad=0.0):
+    """Angle a inside [a0 - pad, a1 + pad] (mod 2 pi)."""
+    d = (a - (a0 - pad)) % (2 * math.pi)
+    return d <= (a1 - a0) + 2 * pad
+
+
+def sweep_stringer(acc, r0, r1, th0, th1, steps, z_lo, z_hi):
+    """Closed swept channel between radii r0..r1 following z_lo(th)..z_hi(th)."""
+    ths = [th0 + (th1 - th0) * j / steps for j in range(steps + 1)]
+    rings = [[polar(r0, t, z_lo(t)), polar(r1, t, z_lo(t)), polar(r1, t, z_hi(t)), polar(r0, t, z_hi(t))]
+             for t in ths]
+    for q0, q1, t in zip(rings[:-1], rings[1:], ths):
+        for j in range(4):
+            acc.poly([q0[j], q0[(j + 1) % 4], q1[(j + 1) % 4], q1[j]])
+    acc.poly(rings[0])
+    acc.poly(rings[-1][::-1])
+
+
+def build_stairs(c, acc_tread, acc_rail, acc_pad, collide, upto=N_TREAD, fallen=0):
+    """Wide helical stair: entry pad, `upto` treads (all N_TREAD + top landing when intact),
+    inner/outer swept stringers, waist-high outer handrail. Every tread / pad / landing has a
+    solid convex `col_metal` hull; the outer rail is movement-only `col_clip_metal`."""
+    full = upto >= N_TREAD
+    # entry pad (concrete, sunk into the ground, top z 12): 64 x 64 u
+    pad = sector_pts(ST_IN0, ST_OUT1, ST_TH0, TH_S, -8.0, PAD_TOP)
+    acc_pad.hull(pad)
+    if collide:
+        prop_lib.add_col_hull("stair_pad", pad)
+    for k in range(1, upto + 1):
+        th0 = TH_S + (k - 1) * TREAD_D
+        z = tread_z(k)
+        pts = sector_pts(ST_IN1, ST_OUT0, th0, th0 + TREAD_D, z - TREAD_T, z)
+        acc_tread.hull(pts)
         if collide:
-            prop_lib.add_col_box(f"tread_{k}", ctr, (width, 30, 4), surface="metal",
-                                 rotation_deg=(0, 0, math.degrees(th)))
-        if not c.lod1 and k % 2 == 0:
-            p = Vector((math.cos(th) * (STAIR_R1 - 2), math.sin(th) * (STAIR_R1 - 2), z))
-            acc_rail.prism(p, p + Vector((0, 0, 36)), 2.0)
-            post_tops.append(p + Vector((0, 0, 36)))
-            # outer stringer
-            th2 = stair_angle(k + 2) if k + 2 <= upto else th
-            q = Vector((math.cos(th2) * (STAIR_R1 - 1), math.sin(th2) * (STAIR_R1 - 1), RISER * (k + 3) - 8))
-            acc_rail.prism(p - Vector((0, 0, 8)), q, 2.0, 6.0)
-    for a, b in zip(post_tops[:-1], post_tops[1:]):
-        acc_rail.prism(a, b, 2.0)
-    if collide and upto > 0:
-        for k0 in range(0, upto, 4):
-            k1 = min(k0 + 4, upto)
-            pts = []
-            for k in (k0, k1 - 1):
-                th = stair_angle(k)
-                z = RISER * (k + 1)
-                for r in (STAIR_R1 - 4, STAIR_R1):
-                    pts += [(math.cos(th) * r, math.sin(th) * r, z), (math.cos(th) * r, math.sin(th) * r, z + 40)]
-            prop_lib.add_col_hull(f"stair_rail_{k0}", pts, surface="metal", clip=True)
+            prop_lib.add_col_hull(f"tread_{k}", pts, surface="metal")
+    th_end = TH_S + upto * TREAD_D
+    if full:
+        land = sector_pts(LAND_R0, ST_OUT1, TH_T, TH_E, LAND_TOP - TREAD_T, LAND_TOP)
+        acc_tread.hull(land)
+        if collide:
+            prop_lib.add_col_hull("landing", land, surface="metal")
+    # stringers (visual): channel from 16 u below to 2 u above the pitch line
+    steps = max(1, upto)
+    for (r0, r1) in ((ST_IN0, ST_IN1), (ST_OUT0, ST_OUT1)):
+        sweep_stringer(acc_rail, r0, r1, TH_S, th_end, steps,
+                       lambda t: nosing_z(t) - 16.0, lambda t: nosing_z(t) + 2.0)
+    # outer handrail: posts every 2 treads, top + mid rails (LOD1: top rail only)
+    rr = (ST_OUT0 + ST_OUT1) / 2
+    ths = [TH_S + j * TREAD_D for j in range(0, upto + 1, 2 if not c.lod1 else 4)]
+    if ths[-1] < th_end - 1e-6:
+        ths.append(th_end)
+    tops, mids = [], []
+    for t in ths:
+        zb = nosing_z(t)
+        p = polar(rr, t, zb)
+        acc_rail.prism(p, p + Vector((0, 0, RAIL_H + 2)), 2.5)
+        tops.append(p + Vector((0, 0, RAIL_H + 2)))
+        mids.append(p + Vector((0, 0, RAIL_H * 0.5 + 2)))
+    for line in ((tops, mids) if not c.lod1 else (tops,)):
+        for a, b in zip(line[:-1], line[1:]):
+            acc_rail.prism(a, b, 2.0)
+    if full:  # landing rails: outer edge + the far end (roof side stays open)
+        n_l = 3
+        lt = [polar(rr, TH_T + (TH_E - TH_T) * j / n_l, LAND_TOP) for j in range(n_l + 1)]
+        end_r = [ST_OUT0 - 24.0, ST_OUT0 - 48.0, TR + 4.0]
+        le = [polar(r, TH_E - 0.01, LAND_TOP) for r in end_r]
+        for p in lt[1:] + le:
+            acc_rail.prism(p, p + Vector((0, 0, RAIL_H)), 2.5)
+        top = [p + Vector((0, 0, RAIL_H)) for p in [tops[-1] - Vector((0, 0, 2))] + lt[1:] + le]
+        for a, b in zip(top[:-1], top[1:]):
+            acc_rail.prism(a, b, 2.0)
+    if collide:
+        # movement-only clip rail along the outer edge, chunked so each hull stays convex
+        bounds = [TH_S + j * TREAD_D for j in range(0, upto + 1, 3)]
+        if bounds[-1] < th_end - 1e-6:
+            bounds.append(th_end)
+        for j, (t0, t1) in enumerate(zip(bounds[:-1], bounds[1:])):
+            pts = [polar(r, t, nosing_z(t) + dz) for t in (t0, t1) for r in (ST_OUT0, ST_OUT1)
+                   for dz in (-2.0, RAIL_H + 6.0)]
+            prop_lib.add_col_hull(f"stair_rail_{j}", pts, surface="metal", clip=True)
+        if full:
+            pts = sector_pts(ST_OUT0, ST_OUT1, TH_T, TH_E, LAND_TOP, LAND_TOP + RAIL_H + 4)
+            prop_lib.add_col_hull("landing_rail_out", pts, surface="metal", clip=True)
+            pts = sector_pts(TR + 2.0, ST_OUT1, TH_E - 0.02, TH_E, LAND_TOP, LAND_TOP + RAIL_H + 4)
+            prop_lib.add_col_hull("landing_rail_end", pts, surface="metal", clip=True)
     rnd = random.Random(5)
-    for f in range(fallen):  # twisted treads lying at the stair foot
-        th = stair_angle(0) + rnd.uniform(-0.15, 0.25)
-        ctr = (math.cos(th) * (STAIR_R1 + 2 - 20), math.sin(th) * (STAIR_R1 - 18), 6 + 4 * f)
-        acc_tread.box(ctr, (width, 30, 4), rot=(rnd.uniform(-25, 25), rnd.uniform(-20, 20), math.degrees(th) + 40 * f))
+    for f in range(fallen):  # twisted treads lying at the foot of the broken stair
+        th = TH_S + rnd.uniform(0.0, 0.25)
+        ctr = polar(ST_OUT1 + 30 + 14 * f, th, 3 + 5 * f)
+        acc_tread.box(ctr, (56, 28, 4), rot=(rnd.uniform(-25, 25), rnd.uniform(-20, 20), math.degrees(th) + 40 * f))
 
 
 def tank_foundation(c, collide, burnt=False):
@@ -275,9 +359,11 @@ def build_oil_tank(c: MM, collide):
         opoly(roof, [rim0, rim1, rim1 - dn, rim0 - dn], (math.cos(mid), math.sin(mid), 0))
     det = Acc("details", c.dark, units_per_tile=64.0)
     lip = Acc("roof_lip", c.rust, box_uv=False)
-    for i in range(n):  # low steel lip around the roof rim
-        a0, a1 = 2 * math.pi * i / n, 2 * math.pi * (i + 1) / n
-        cyl_uv_wall(lip, TR + 1.5, 2.5, a0, a1, [(TH - 2, TH - 2), (TH + 10, TH + 10)])
+    gap0, gap1 = TH_E, TH_T + 2 * math.pi  # low steel lip around the rim, open at the landing
+    for i in range(n):
+        a0, a1 = gap0 + (gap1 - gap0) * i / n, gap0 + (gap1 - gap0) * (i + 1) / n
+        cyl_uv_wall(lip, TR + 1.5, 2.5, a0, a1, [(TH - 2, TH - 2), (TH + 10, TH + 10)],
+                    caps=i in (0, n - 1))
     if not c.lod1:
         for z in (58.0, 114.0, 170.0):  # riveted course bands
             for i in range(n):
@@ -298,49 +384,41 @@ def build_oil_tank(c: MM, collide):
         det.box((TR + 3, -60, 110), (3, 6, 180))
         # base pipe connections (+X) with flanges and valve wheel
         for y in (-40.0, 40.0):
-            det.cyl((TR - 2, y, 22), (STAIR_R1 - 2, y, 22), 10, seg=12)
+            det.cyl((TR - 2, y, 22), (382.0, y, 22), 10, seg=12)
             det.cyl((TR + 12, y, 22), (TR + 15, y, 22), 14, seg=12)
             det.cyl((TR + 22, y, 34), (TR + 22, y, 44), 1.5, seg=6)
             det.cyl((TR + 22, y, 44), (TR + 22, y, 45.5), 9, seg=12)
-    # roof handrail (gap at the stair landing)
+    # waist-high roof-rim handrail (36 u above the rim walkway), open across the stair landing
     rail = Acc("handrail", c.dark, units_per_tile=64.0)
-    land = stair_angle(N_TREAD) + 0.04
+    n_post = 48 if not c.lod1 else 16
+    walk = TH + 10.0  # rim walkway height on the shell collision hull
     posts = []
-    for k in range(48 if not c.lod1 else 16):
-        a = 2 * math.pi * k / (48 if not c.lod1 else 16)
-        if abs(math.atan2(math.sin(a - land), math.cos(a - land))) < 0.07:
-            posts.append(None)
-            continue
-        z = TH + 10
-        p = Vector((math.cos(a) * (TR - 4), math.sin(a) * (TR - 4), z))
-        rail.prism(p, p + Vector((0, 0, 22)), 2.0)
-        posts.append(p + Vector((0, 0, 22)))
-    for a, b in zip(posts, posts[1:] + posts[:1]):
-        if a is not None and b is not None:
+    for k in range(n_post + 1):
+        a = gap0 + (gap1 - gap0) * k / n_post
+        p = polar(TR - 4, a, TH - 1.0)
+        rail.prism(p, p + Vector((0, 0, walk + RAIL_H - TH + 1.0)), 2.0)
+        posts.append(p + Vector((0, 0, walk + RAIL_H - TH + 1.0)))
+    for zoff in ((0.0, -RAIL_H * 0.5) if not c.lod1 else (0.0,)):
+        line = [q + Vector((0, 0, zoff)) for q in posts]
+        for a, b in zip(line[:-1], line[1:]):
             rail.prism(a, b, 2.0)
     treads = Acc("stairs", c.rust, units_per_tile=64.0)
-    build_stairs(c, treads, rail, collide)
-    rs = (STAIR_R0 + STAIR_R1) / 2
-    lctr = (math.cos(land) * rs, math.sin(land) * rs, TH - 2)
-    treads.box(lctr, (STAIR_R1 - STAIR_R0 + 6, 56, 4), rot=(0, 0, math.degrees(land)))
-    link_all(shell, roof, det, lip, rail, treads)
+    pad = Acc("stair_pad", c.conc, units_per_tile=128.0)
+    build_stairs(c, treads, rail, pad, collide)
+    link_all(shell, roof, det, lip, rail, treads, pad)
     tank_foundation(c, collide)
     if collide:
         pts = []
-        rc = TR / math.cos(math.pi / 16)
-        for k in range(16):
-            a = 2 * math.pi * (k + 0.5) / 16
+        rc = TR / math.cos(math.pi / SHELL_COL_N)  # 24-gon: corners at r 355.0 (stair at 362)
+        for k in range(SHELL_COL_N):
+            a = 2 * math.pi * (k + 0.5) / SHELL_COL_N
             pts += [(rc * math.cos(a), rc * math.sin(a), z) for z in (0.0, TH + 10)]
         pts.append((0, 0, T_APEX))
         prop_lib.add_col_hull("shell", pts, surface="metal")
-        prop_lib.add_col_box("landing", lctr, (STAIR_R1 - STAIR_R0 + 6, 56, 4), surface="metal",
-                             rotation_deg=(0, 0, math.degrees(land)))
-        for k in range(8):
-            a0, a1 = 2 * math.pi * k / 8, 2 * math.pi * (k + 1) / 8
-            if any(abs(math.atan2(math.sin(a - land), math.cos(a - land))) < 0.1 for a in (a0, a1, (a0 + a1) / 2)):
-                continue
+        for k in range(8):  # roof rail clip, in 8 arcs around the rim (landing gap excluded)
+            a0, a1 = gap0 + (gap1 - gap0) * k / 8, gap0 + (gap1 - gap0) * (k + 1) / 8
             pts = [(math.cos(a) * r, math.sin(a) * r, z) for a in (a0, (a0 + a1) / 2, a1)
-                   for r in (TR - 6, TR - 2) for z in (TH + 10, TH + 34)]
+                   for r in (TR - 6, TR - 2) for z in (walk, walk + RAIL_H + 4)]
             prop_lib.add_col_hull(f"roof_rail_{k}", pts, surface="metal", clip=True)
 
 
@@ -420,8 +498,9 @@ def build_oil_tank_damaged(c: MM, collide):
         plates.append(pts)
     det = Acc("details", c.dark, units_per_tile=64.0)
     treads = Acc("stairs", c.rust, units_per_tile=64.0)
-    build_stairs(c, treads, det, collide, upto=7, fallen=0 if c.lod1 else 3)
-    link_all(rust, burnt, roof, det, treads)
+    pad = Acc("stair_pad", c.conc, units_per_tile=128.0)
+    build_stairs(c, treads, det, pad, collide, upto=7, fallen=0 if c.lod1 else 3)
+    link_all(rust, burnt, roof, det, treads, pad)
     tank_foundation(c, collide, burnt=True)
     if collide:
         for k, pts in enumerate(plates):
@@ -1010,9 +1089,9 @@ def build_pillbox(c: MM, collide):
 # =============================================================================================
 PROPS = {
     "oil_tank_10000t": (build_oil_tank, (768, 768, 256),
-        "Riveted 10,000-ton cylindrical steel fuel-oil tank on a concrete ring foundation: staggered plate seams and course bands, conical roof with low lip, handrail, hatches and apex vent, helical exterior stairway with landing, base pipe connections."),
+        "Riveted 10,000-ton cylindrical steel fuel-oil tank on a concrete ring foundation: staggered plate seams and course bands, conical roof with low lip, handrail, hatches and apex vent, climbable 56 u wide helical exterior stairway (concrete entry pad, 13 x 15.2 u risers, 80 x 70 u roof landing) with 36 u outer handrail, 36 u roof-rim rail, base pipe connections."),
     "oil_tank_10000t_damaged": (build_oil_tank_damaged, (768, 768, 240),
-        "Bomb-buckled scorched 10,000-ton oil tank: sagging buckled shell, collapsed roof plates, burnt floor, broken stair, two walk-through breaches on the X axis."),
+        "Bomb-buckled scorched 10,000-ton oil tank: sagging buckled shell, collapsed roof plates, burnt floor, broken 56 u wide stair (pad + 7 climbable treads), two walk-through breaches on the X axis."),
     "oil_depot_pumps": (build_pumps, (320, 192, 128),
         "Concrete fuel manifold pump house (core inside solid_boxes -96 -64 0 96 64 96) with steel door, barred window, three-pipe manifold with flanges and gate valves, two motor pumps on plinths."),
     "oil_depot_pumps_destroyed": (lambda c, collide: build_pumps_destroyed(c, collide), (320, 192, 128),
