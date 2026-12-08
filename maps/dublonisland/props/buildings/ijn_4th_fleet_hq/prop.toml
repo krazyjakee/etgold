@@ -1,0 +1,54 @@
+# Dublon Island enterable building. Built by ../build_buildings.py (Blender, bkit.py) into
+# src/models/dublonisland/buildings/ijn_4th_fleet_hq.glb (+ _lod1.glb). Front faces -Y unless noted.
+
+[prop]
+map = "dublonisland"
+name = "ijn_4th_fleet_hq"
+category = "building"
+solid = true
+has_lod1 = true
+wind_sway = false
+enterable = true
+dimensions_et = [832.0, 448.0, 288.0]
+forward_axis = "+X"
+description = "Two-story 4th Fleet command HQ: concrete colonnade ground floor (raised slab z 16, solid foundation to -32 u), central staircase (9 x 15.1 u risers), timber/stucco operations floor at z 144 with chart table, wrap-around balcony at z 144 on all sides (incl. +Y), tiled hip roof."
+
+[[material]]
+slot = "wood_c13"
+source = "vfs"
+vfs_path = "textures/egypt_floor_sd/wood_c13"
+
+[[material]]
+slot = "stucco01"
+source = "vfs"
+vfs_path = "textures/egypt_walls_sd/stucco01"
+
+[[material]]
+slot = "stucco02"
+source = "vfs"
+vfs_path = "textures/egypt_walls_sd/stucco02"
+
+[[material]]
+slot = "ametal_m04a"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "concrete_c05"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"
+
+[[material]]
+slot = "concrete_m01"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_m01"
+
+[[material]]
+slot = "tobruk_roof2"
+source = "vfs"
+vfs_path = "textures/tobruk_roof_sd/tobruk_roof2"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

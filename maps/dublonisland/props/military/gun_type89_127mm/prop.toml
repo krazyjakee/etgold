@@ -1,0 +1,55 @@
+# Dublon Island military prop. Built by ../build_military.py (Blender) into
+# src/models/dublonisland/props/gun_type89_127mm.glb (+ _lod1.glb). See the script docstring for alignment.
+
+[prop]
+map = "dublonisland"
+name = "gun_type89_127mm"
+category = "military"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [224.0, 128.0, 128.0]
+forward_axis = "+X"
+description = "Twin 12.7 cm/40 Type 89 dual-purpose naval gun mount: pedestal, carriage, curved ribbed shield hood with embrasure, twin barrels with recoil cylinders, handwheels, fuze setter, sights."
+
+[[material]]
+slot = "concrete"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"
+
+[[material]]
+slot = "concrete_board"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_m01"
+
+[[material]]
+slot = "rusty_steel"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m06"
+
+[[material]]
+slot = "painted_steel"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m04g2"
+
+[[material]]
+slot = "dark_steel_scorch"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "rubble"
+source = "vfs"
+vfs_path = "textures/stone/mxrock1aa"
+
+[[material]]
+slot = "burnt_floor"
+source = "vfs"
+vfs_path = "textures/rubble/burn_flr_m01"
+
+[[material]]
+slot = "algae_concrete"
+name = "dublon_concrete_algae"
+source = "original"
+albedo = "../../textures/concrete_algae_albedo.jpg"
+license = "Original / ETGold"

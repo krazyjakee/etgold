@@ -84,7 +84,7 @@ maps/ironvalley/props/_shared/textures/clay_roof_*.jpg
 maps/ironvalley/props/_shared/textures/straw_bale_*.jpg
 maps/ironvalley/vehicles/light_car/textures/
 maps/ironvalley/props/_interior/textures/
-maps/dublon_island/props/**/textures/*.jpg
-maps/dublon_island/props/**/textures/*.png
-maps/dublon_island/props/textures/*.jpg
-maps/dublon_island/props/textures/*.png
+maps/dublonisland/props/**/textures/*.jpg
+maps/dublonisland/props/**/textures/*.png
+maps/dublonisland/props/textures/*.jpg
+maps/dublonisland/props/textures/*.png

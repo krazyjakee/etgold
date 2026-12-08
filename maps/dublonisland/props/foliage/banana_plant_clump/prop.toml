@@ -1,0 +1,43 @@
+# Dublon Island foliage kit piece. Built by ../build_foliage.py (Blender) into
+# src/models/dublonisland/foliage/banana_plant_clump.glb (+ _lod1.glb). Reference: reference.png.
+
+[prop]
+map = "dublonisland"
+name = "banana_plant_clump"
+category = "foliage"
+solid = true
+has_lod1 = true
+wind_sway = true
+dimensions_et = [220.0, 220.0, 200.0]
+forward_axis = "+X"
+description = "Four banana pseudostems with huge arching paddle leaves, a dry hanging leaf and a fruit bunch; movement-only core."
+
+[[material]]
+slot = "banana_bunch"
+name = "dublon_banana_bunch"
+source = "factor"
+
+[[material]]
+slot = "banana_leaf"
+name = "dublon_banana_leaf"
+source = "original"
+albedo = "../textures/banana_leaf.png"
+license = "Original / ETGold"
+alpha_mode = "MASK"
+double_sided = true
+
+[[material]]
+slot = "banana_leaf_dead"
+name = "dublon_banana_leaf_dead"
+source = "original"
+albedo = "../textures/banana_leaf_dead.png"
+license = "Original / ETGold"
+alpha_mode = "MASK"
+double_sided = true
+
+[[material]]
+slot = "banana_stem"
+name = "dublon_banana_stem"
+source = "original"
+albedo = "../textures/banana_stem_albedo.jpg"
+license = "Original / ETGold"

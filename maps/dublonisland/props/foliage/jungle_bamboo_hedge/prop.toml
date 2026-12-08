@@ -1,0 +1,29 @@
+# Dublon Island foliage kit piece. Built by ../build_foliage.py (Blender) into
+# src/models/dublonisland/foliage/jungle_bamboo_hedge.glb (+ _lod1.glb). Reference: reference.png.
+
+[prop]
+map = "dublonisland"
+name = "jungle_bamboo_hedge"
+category = "foliage"
+solid = true
+has_lod1 = true
+wind_sway = true
+dimensions_et = [256.0, 72.0, 250.0]
+forward_axis = "+X"
+description = "Dense sight-blocking bamboo hedge wall: 44 tall culms, a solid leaf-lattice core (solid col_wood box) and feathery outer sprays."
+
+[[material]]
+slot = "bamboo_culm"
+name = "dublon_bamboo_culm"
+source = "original"
+albedo = "../textures/bamboo_culm_albedo.jpg"
+license = "Original / ETGold"
+
+[[material]]
+slot = "bamboo_leaves"
+name = "dublon_bamboo_leaves"
+source = "original"
+albedo = "../textures/bamboo_leaves.png"
+license = "Original / ETGold"
+alpha_mode = "MASK"
+double_sided = true

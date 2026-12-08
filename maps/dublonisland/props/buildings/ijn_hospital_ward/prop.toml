@@ -1,0 +1,59 @@
+# Dublon Island enterable building. Built by ../build_buildings.py (Blender, bkit.py) into
+# src/models/dublonisland/buildings/ijn_hospital_ward.glb (+ _lod1.glb). Front faces -Y unless noted.
+
+[prop]
+map = "dublonisland"
+name = "ijn_hospital_ward"
+category = "building"
+solid = true
+has_lod1 = true
+wind_sway = false
+enterable = true
+dimensions_et = [1037.0, 403.0, 208.0]
+forward_axis = "+X"
+description = "4th Fleet Naval Hospital ward pavilion (NIDS blueprint 32.4 x 12.6 m): 24 u raised floor slab on piers behind a timber skirt over a solid concrete foundation (skirt to -32 u), 58 u wrap-around veranda on timber posts, continuous window strip with propped louvered awnings, open sick bay (518 x 230) with cots and screens, west corridor with 6 rooms, 3 entrance stairs, tiled hip roof."
+
+[[material]]
+slot = "wood_c13"
+source = "vfs"
+vfs_path = "textures/egypt_floor_sd/wood_c13"
+
+[[material]]
+slot = "stucco01"
+source = "vfs"
+vfs_path = "textures/egypt_walls_sd/stucco01"
+
+[[material]]
+slot = "stucco02"
+source = "vfs"
+vfs_path = "textures/egypt_walls_sd/stucco02"
+
+[[material]]
+slot = "ametal_m04a"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "concrete_c05"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"
+
+[[material]]
+slot = "tobruk_roof2"
+source = "vfs"
+vfs_path = "textures/tobruk_roof_sd/tobruk_roof2"
+
+[[material]]
+slot = "tobruk_shutterbrown"
+source = "vfs"
+vfs_path = "textures/tobruk_windows_sd/tobruk_shutterbrown"
+
+[[material]]
+slot = "wood_c01"
+source = "vfs"
+vfs_path = "textures/town_wood/wood_c01"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"
