@@ -34,7 +34,8 @@ def gallery_hash(gallery_dir: Path) -> str | None:
     files = sorted(
         p
         for p in gallery_dir.iterdir()
-        if p.is_file() and (p.name == "gallery.json" or p.suffix.lower() == ".webp")
+        if p.is_file()
+        and (p.name == "gallery.json" or p.suffix.lower() in (".webp", ".mp4"))
     )
     if not files:
         return None
@@ -42,7 +43,9 @@ def gallery_hash(gallery_dir: Path) -> str | None:
     for p in files:
         h.update(p.name.encode("utf-8"))
         h.update(b"\0")
-        h.update(p.read_bytes())
+        with p.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                h.update(chunk)
         h.update(b"\0")
     return h.hexdigest()[:HASH_LEN]
 
