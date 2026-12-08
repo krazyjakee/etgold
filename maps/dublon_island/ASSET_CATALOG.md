@@ -123,6 +123,12 @@ Iron Valley's European pines/oaks cannot be used for Truk Lagoon. We need a tigh
 | `tunnel_switchboard_desk` | Interior | Military field telephone switchboard, radio transceivers & map table inside the 100 m Comms Tunnel & Roro IJA HQ |
 | `hospital_iron_bed` & `medical_screen` | Interior | Wrought-iron naval hospital cots & canvas ward dividers inside the Surgical Ward (`ijn_hospital_ward`) |
 | `coastal_barge_wreck` | Maritime Cover | Half-submerged rusted steel lighter / fishing boat resting on the Mwanon Bay reef flat as cover for amphibious crossings |
+| `harbor_boom_chains` | Dynamic Event #2 | Floating steel anti-boat boom buoys & heavy chains spanning Dublon Harbor (`func_door` sinking below `Z = -128 u` on `seawall_breach`) |
+| `comms_sluice_gate` | Dynamic Event #4 | Heavy riveted iron tidal drainage valve & concrete retaining bulkhead in the 100 m Comms Tunnel Generator Hall (`comms_sluice_valve`) |
+| `cavein_rubble_slabs` | Dynamic Events #5–6 | Modular collapsed concrete ceiling slabs & jagged volcanic basalt cave-in boulder clusters (`func_static` Start Invisible) for Roro HQ & Citadel collapses |
+| `radio_mast_topple` | Dynamic Event #6 | Hinged 4th Fleet steel truss radio mast with flat walkable spine deck (`func_door_rotating`, `85°` fall into HQ balcony ramp!) |
+| `ordnance_minecart` | Dynamic Event #7 | Narrow-gauge steel minecart loaded with naval shells (`func_explosive` chain along the Naval Hospital rock-crusher rail!) |
+| `ijn_cipher_books` | Stage 3 Carryable | Bound Imperial Japanese Navy 4th Fleet codebooks & brass dispatch case (`egw_carryable`, `count_target "2"`) |
 
 ---
 
@@ -146,7 +152,7 @@ Dublon Island ships **3 distinct `watercraft` boat classes** (plus an amphibious
 
 1. **Phase 0 — Real-Elevation Heightfield & Greybox Playtest (`pack.toml` + `EHF1` + TrenchBroom `.map`):**
    - Generate the `65,536 × 65,536` u (`4×4` @ `257²`) heightfield sculpted directly from Dublon's real eastern contour map (`05_dublon_topo_full_z15.jpg`) with Mwanon Bay, Kuchua Causeway, Seaplane ramps, and western Mt. Tonomwan rim.
-   - Greybox all 9 territories, 13 links, 5 tunnel cutouts (`func_terrain_cutout`), roads, docks, spawns, and objectives; validate with `etgold-modkit validate` and playtest pacing on foot, by car, and by amphibious craft!
+   - Greybox all 3 assault stages, parallel `requires_objectives` gates, recapturable forward flags, 5 tunnel cutouts (`func_terrain_cutout`), all 7 dynamic trigger-graph events (flooding tunnel, bunker cave-ins, toppling radio mast, harbor boom, oil inferno), roads, docks, spawns, and `egw_win_objectives`; playtest pacing on foot, by vehicle, and by boat!
 2. **Phase 1 — Core Architecture, Tunnels & Objectives:**
    - Author the 10 P1 landmark buildings (`ijn_hospital_ward`, `ijn_seaplane_hq`, `ijn_4th_fleet_hq`, `chuuk_civil_hospital`, `jp_navy_warehouse`, `jp_shop_house`, `oil_tank_10000t` intact+damaged, `gun_type89_127mm` + `aa_gun_revetment`, `ijn_pillbox`) + the 8-piece Modular Tunnel Kit + `kuchua_bridge_span` & `aa_fire_control` objectives.
 3. **Phase 2 — Tropical Biome, Terrain Materials & Boats / Amphibious Vehicles:**

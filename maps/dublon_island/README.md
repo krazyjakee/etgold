@@ -1,7 +1,7 @@
 # Dublon Island (`dublon_island`) — Large-Scale Pacific Fortress `.egw` Map Plan
 
 > **Working Title:** Dublon Island (*Natsushima* / modern **Tonoas Island**, Truk / Chuuk Lagoon, Micronesia)
-> **Target Format:** ETGold World (`.egw` + `.egwbin`), 128-player combined-arms territory & objective map (scalable to smaller lobbies via `min_players`)
+> **Target Format:** ETGold World (`.egw` + `.egwbin`), 128-player **3-Stage Dynamic Multi-Objective Assault** map (classic Wolfenstein: Enemy Territory asymmetric attack/defend progression with parallel multi-objective stages, recapturable forward flags, permanent spawn unlocks, and 7 world-changing dynamic events)
 > **Recommended World Footprint:** `65,536 × 65,536` Quake units (`±32,768`, **2.048 km × 2.048 km** at 32 u/m — ~33% wider per axis than Iron Valley's `49,152` u, well inside ETGold's `±40,000` precision band)
 
 ---
@@ -48,7 +48,7 @@ Real Dublon Island spans **4.68 km × 3.21 km (~8.9 km²)**, dominated on its we
 **Why this works so well:**
 1. **Zero empty mountain bloat:** Mount Tonomwan and Mount Tonofefan form the dramatic impassable jungle mountain wall along the western map edge—just like Iron Valley's alpine rim—putting 100% of the playable budget into dense military installations, Mwanon Bay, and coastal fortifications.
 2. **True 1:1 architecture & tunnels:** Every building, pier, seaplane ramp, fuel tank, gun pit, and underground tunnel uses authentic human-scale dimensions derived from real WWII blueprints and archaeological surveys.
-3. **Three-dimensional combined arms:** Road/jungle surface combat + **5 subterranean tunnel/bunker complexes** (`func_terrain_cutout`) + **3 distinct `watercraft` boat classes** (2-man motorized dinghy, 6-man squad launch, and 6-man bow-turret gunboat carrier) plus amphibious tractors flanking across Mwanon Bay and the coastal reefs.
+3. **Dynamic multi-objective combined arms:** Classic W:ET stage-by-stage progression (3 parallel Stage 1 targets → 2 parallel Stage 2 bay/ridge breaches → 3 parallel Stage 3 finale targets including a 2-item Cipher Book extraction heist), recapturable forward area flags that lock permanently on stage completion, **7 dramatic world-changing events** (flooding the 100 m Communications Tunnel, collapsing underground bunkers with lethal cave-ins, toppling the 4th Fleet Radio Mast into a walkable bridge, igniting the Oil Tank Farm inferno, sinking the harbor anti-boat boom chains), **5 subterranean tunnels**, and **3 distinct `watercraft` boat classes** (2-man motorized dinghy, 6-man squad launch, and 6-man bow-turret gunboat carrier) plus amphibious tractors.
 
 ---
 
@@ -56,7 +56,7 @@ Real Dublon Island spans **4.68 km × 3.21 km (~8.9 km²)**, dominated on its we
 
 | Document | Purpose |
 | --- | --- |
-| [`DESIGN_PLAN.md`](./DESIGN_PLAN.md) | Coordinate grid, heightfield & elevation zones, 9-sector / 13-link territory lattice, objectives, spawns, land & amphibious vehicles, fieldcraft/sightlines, atmosphere, and engine budget projection |
+| [`DESIGN_PLAN.md`](./DESIGN_PLAN.md) | Coordinate grid, heightfield & elevation zones, **3-stage multi-objective assault campaign**, recapturable forward flags, **7 dynamic world-changing events** (flooding tunnel, bunker cave-ins, falling radio mast bridge, oil inferno, harbor boom), 3 boat classes + land/amphibious vehicles, and engine budget projection |
 | [`BUILDINGS_AND_TUNNELS.md`](./BUILDINGS_AND_TUNNELS.md) | Architectural schematics, real-to-Quake dimensions, ASCII floorplans, `col_*` collision specs, and `func_terrain_cutout` tunnel blueprints for all signature buildings, docks, batteries, and underground complexes |
 | [`ASSET_CATALOG.md`](./ASSET_CATALOG.md) | Complete production inventory of props, modular buildings, tunnel kit pieces, tropical foliage, terrain materials, GPU grass, vehicles/watercraft, and stock `pak0.pk3` / Iron Valley reuse |
 | [`reference/SOURCES.md`](./reference/SOURCES.md) | Master index, licenses, and descriptions of all **100+ downloaded real maps, 1944–1945 US Navy aerials, satellite/topo composites, NIDS blueprints, and building/tunnel photographs** |

@@ -19,8 +19,8 @@ ETGold natively supports true underground interiors carved through heightfield t
   - Length: **~110 m** → **`3,520 u`** main bore (+ two dogleg side galleries)
   - Clear Width: **4.2 m** → **`136 u`** (wide enough for 3 abreast, blocks tanks/trucks)
   - Crown Height: **3.35 m** → **`108 u`** (raised slightly to **`128 u`** clear inside ETGold for comfortable jumping & grenade arcs!)
-  - Floor Water: **~0.25–0.35 m** (`8–12 u` shallow ankle-deep `CONTENTS_WATER` / `SURF_SPLASH` layer over flooded concrete floor for atmospheric reflections & splash footsteps!)
-- **Architectural Detail:** Board-formed concrete barrel vault with ribbed expansion joints every `128 u`, lime/emerald tropical algae streaks near portals, square recessed concrete wall pilasters, corroded steel cable trays, rusted generator plinths in the central chamber, and staggered concrete blast baffle walls (`96 u` overlap) inside both portals to stop exterior tank HE splash!
+  - Floor Water: Starts at **~0.25–0.35 m** (`8–12 u` ankle-deep `CONTENTS_WATER` layer), **dynamically floodable to `+74 u` (chest/neck-deep!)** via **Dynamic Event #4 (`comms_sluice_valve`)**: blowing the tidal sluice wall in the central Generator Hall triggers a 4-second klaxon warning, sweeps MG campers with a surge `trigger_hurt`, smoothly raises a full-length `func_door` `CONTENTS_WATER` plane by `+64 u`, and shorts lower tunnel lights into emergency red!
+- **Architectural Detail:** Board-formed concrete barrel vault with ribbed expansion joints every `128 u`, lime/emerald tropical algae streaks near portals, square recessed concrete wall pilasters, corroded steel cable trays, rusted generator plinths + **tidal drainage sluice gate** in the central chamber, and staggered concrete blast baffle walls (`96 u` overlap) inside both portals to stop exterior tank HE splash!
 
 ```text
   [SOUTH PORTAL: Comms Ridge / Dublon Town]
@@ -78,7 +78,7 @@ ETGold natively supports true underground interiors carved through heightfield t
   - **U-shaped multi-portal hillside drift network** (`~1,800 u` total corridor length, `112 u` wide × `112 u` high rough-hewn volcanic basalt rock with timber shoring frames & poured concrete command bays).
   - **3 Portals:** East portal (facing Mwanon Bay & Akaba Hill), South portal (facing the Oil Depot jungle trail), and North portal (exiting behind the IJA HQ courtyard).
   - **Interior Rooms:** Operations War Room (map table, chalkboards, lantern/bulb lighting), Print Shop / Comms Alcove, Clinic Alcove, and Ammo Magazine.
-- **Gameplay Role:** Classic multi-exit Pacific cave fortress—lets infantry flank right underneath armor holding the Roro bypass road!
+- **Gameplay Role & Dynamic Cave-In Event #5 (`roro_hq_collapse`):** Classic multi-exit Pacific cave fortress—lets infantry flank right underneath armor holding the Roro bypass road. In **Stage 2**, Allied engineers plant dynamite on the central concrete support pillars inside the subterranean War Room: after a **5-second seismic rumble siren**, an instant-kill `trigger_hurt` (`dmg 999`) crushes everyone still trapped inside while `func_static` basalt boulder and concrete ceiling slabs permanently collapse the chamber, sealing Axis's tunnel flank and opening a blasted hillside crater path above it!
 
 ---
 
@@ -87,7 +87,7 @@ ETGold natively supports true underground interiors carved through heightfield t
 - **References:** [`11_navy_hq_hilltop_bunkers_1.jpg`](./reference/buildings/11_navy_hq_hilltop_bunkers_1.jpg) · [`_2.jpg`](./reference/buildings/11_navy_hq_hilltop_bunkers_2.jpg) · [`_3.jpg`](./reference/buildings/11_navy_hq_hilltop_bunkers_3.jpg)
 - **Schematic & Dimensions:**
   - Twin arched concrete portals (`96 × 112 u`) entering the steep bluff behind the 4th Fleet HQ plaza, linked internally by an L-shaped reinforced concrete gallery (`1,100 u` total length) with a stairway emerging inside the upper **Axis HQ Command Citadel**!
-- **Gameplay Role:** Sheltered Axis HQ egress into `navy_hq_hills` + intense late-round CQB fighting if Allies push the 4th Fleet HQ.
+- **Gameplay Role & Dynamic Event #6 (`citadel_bunker_collapse`):** Sheltered Axis HQ egress + **Stage 3 Final Objective**. Destroying the subterranean command chamber collapses the bunker roof (lethal `trigger_hurt` + `func_static` rubble collapse) and triggers the giant **4th Fleet Steel Radio Mast** (`func_door_rotating`, `85°` pitch) to topple across the courtyard onto the upper **4th Fleet Naval HQ** balcony—forging a brand-new walkable steel truss ramp straight into the 2nd-floor **Cipher Books** room!
 
 ---
 
