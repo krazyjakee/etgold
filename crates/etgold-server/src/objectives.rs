@@ -40,10 +40,10 @@ use std::collections::HashMap;
 use etgold_net::EntityState;
 use glam::Vec3;
 
+use capture_flags::parse_capture_flag;
 pub use capture_flags::{
     CaptureFlag, CaptureFlagDef, DEFAULT_CAPTURE_FLAG_RADIUS, MAX_CAPTURE_FLAGS,
 };
-use capture_flags::parse_capture_flag;
 pub use carryables::{
     Carryable, CarryableDef, CarryableState, CarryableTouchResult, DEFAULT_CARRYABLE_RADIUS,
     DEFAULT_CARRYABLE_RETURN_MS, DEFAULT_DROPOFF_RADIUS, DROP_REPICKUP_COOLDOWN_MS, DeliveryResult,

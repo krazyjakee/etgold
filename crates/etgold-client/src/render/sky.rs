@@ -559,10 +559,7 @@ pub fn update_sky_system(
     (time, clock): (Res<Time>, Option<Res<super::PresentationClock>>),
     cvars: Res<RenderCvarState>,
     state: Res<SkyRenderState>,
-    (portal_state, vista_state): (
-        Option<Res<SkyPortalState>>,
-        Option<Res<Skybox3dVistaState>>,
-    ),
+    (portal_state, vista_state): (Option<Res<SkyPortalState>>, Option<Res<Skybox3dVistaState>>),
     visual_lab: Option<Res<super::visual_lab::VisualLabConfig>>,
     cached_vl: Option<Res<super::visual_lab::CachedEffectiveVisualLab>>,
     vl_runtime: Option<Res<super::visual_lab::VisualLabRuntimeAssets>>,

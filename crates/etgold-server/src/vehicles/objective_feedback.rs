@@ -272,7 +272,12 @@ impl NativeVehicleGameHost {
                 let own = voice_prefix(team);
                 let other_team = enemy_of(team);
                 let other = voice_prefix(other_team);
-                self.team_voice(team, &format!("{own}_hq_objective_secure"), level_time, engine);
+                self.team_voice(
+                    team,
+                    &format!("{own}_hq_objective_secure"),
+                    level_time,
+                    engine,
+                );
                 self.team_voice(
                     other_team,
                     &format!("{other}_hq_objective_lost"),

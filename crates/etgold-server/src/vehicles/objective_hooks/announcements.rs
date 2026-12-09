@@ -308,11 +308,7 @@ impl NativeVehicleGameHost {
                     EntityTeam::Neutral => None,
                 };
                 let msg = custom.unwrap_or_else(|| {
-                    format!(
-                        "The {} have captured the {}!",
-                        team_label(team),
-                        f.def.name
-                    )
+                    format!("The {} have captured the {}!", team_label(team), f.def.name)
                 });
                 (msg, None, true, false, "^3")
             }
