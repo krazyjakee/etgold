@@ -129,7 +129,9 @@ fn vehicle_path_filter_with_clearance(team: BotTeam, clearance: f32) -> PathFilt
     let mut filter = PathFilter::vehicle(team, clearance);
     filter.costs = AreaCostWeights {
         road_vehicle: 1.0,
-        walkable: 1.65,
+        // Strongly prefer tagged roads & bridges while still allowing genuine major (>2.6x)
+        // drivable off-road shortcuts when terrain clearance and slope allow.
+        walkable: 2.6,
         ..AreaCostWeights::default()
     };
     filter

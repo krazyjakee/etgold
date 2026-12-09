@@ -49,6 +49,20 @@ pub fn bake_navmesh(
     heightfields: &[EgwHeightfieldTileData],
     config: &NavBakeConfig,
 ) -> Result<EgwNavMesh, String> {
+    bake_navmesh_with_road_mask(manifest, heightfields, config, None)
+}
+
+/// Same as [`bake_navmesh`] with an optional world-aligned grayscale road mask (`>= 128` marks
+/// paved/graded roads and vehicle bridge decks for `NAV_AREA_ROAD_VEHICLE` tagging).
+///
+/// # Errors
+/// Returns an error string if the configuration or inputs are invalid or fail navmesh validation.
+pub fn bake_navmesh_with_road_mask(
+    manifest: &EgwManifest,
+    heightfields: &[EgwHeightfieldTileData],
+    config: &NavBakeConfig,
+    road_mask: Option<&image::GrayImage>,
+) -> Result<EgwNavMesh, String> {
     config.validate()?;
     if manifest.tiles.len() != heightfields.len() {
         return Err(format!(
@@ -139,7 +153,35 @@ pub fn bake_navmesh(
         &mut columns,
     );
 
-    let road_surface: Option<&dyn Fn(f32, f32, f32) -> bool> = if manifest
+    let mask_bounds = if road_mask.is_some() && !manifest.tiles.is_empty() {
+        let mut lo = [f32::INFINITY; 2];
+        let mut hi = [f32::NEG_INFINITY; 2];
+        for t in &manifest.tiles {
+            lo[0] = lo[0].min(t.origin_xy[0]);
+            lo[1] = lo[1].min(t.origin_xy[1]);
+            hi[0] = hi[0].max(t.origin_xy[0] + t.tile_size);
+            hi[1] = hi[1].max(t.origin_xy[1] + t.tile_size);
+        }
+        Some((lo, hi))
+    } else {
+        None
+    };
+    let mask_sampler = road_mask.zip(mask_bounds).map(|(img, (lo, hi))| {
+        let w = img.width().max(1);
+        let h = img.height().max(1);
+        let span_x = (hi[0] - lo[0]).max(1.0);
+        let span_y = (hi[1] - lo[1]).max(1.0);
+        move |wx: f32, wy: f32, _z: f32| -> bool {
+            let u = ((wx - lo[0]) / span_x).clamp(0.0, 1.0);
+            let v = ((wy - lo[1]) / span_y).clamp(0.0, 1.0);
+            let px = ((u * (w - 1) as f32).round() as u32).min(w - 1);
+            let py = ((v * (h - 1) as f32).round() as u32).min(h - 1);
+            img.get_pixel(px, py).0[0] >= 128
+        }
+    });
+    let road_surface: Option<&dyn Fn(f32, f32, f32) -> bool> = if let Some(ref f) = mask_sampler {
+        Some(f)
+    } else if manifest
         .name
         .eq_ignore_ascii_case(crate::showcase::IRON_VALLEY_MAP_NAME)
     {
@@ -213,6 +255,19 @@ pub fn bake_nav_for_compiled_world(
     heightfield_files: &[(String, Vec<u8>)],
     config: &NavBakeConfig,
 ) -> Result<(String, Vec<u8>), ModkitError> {
+    bake_nav_for_compiled_world_with_road_mask(manifest, heightfield_files, config, None)
+}
+
+/// Same as [`bake_nav_for_compiled_world`] with an optional world-aligned grayscale road mask.
+///
+/// # Errors
+/// Returns [`ModkitError::Content`] if heightfield decoding, baking, or encoding fails.
+pub fn bake_nav_for_compiled_world_with_road_mask(
+    manifest: &mut EgwManifest,
+    heightfield_files: &[(String, Vec<u8>)],
+    config: &NavBakeConfig,
+    road_mask: Option<&image::GrayImage>,
+) -> Result<(String, Vec<u8>), ModkitError> {
     let mut heightfields = Vec::with_capacity(manifest.tiles.len());
     for tile in &manifest.tiles {
         let target_lower = tile.height_path.to_ascii_lowercase();
@@ -231,7 +286,8 @@ pub fn bake_nav_for_compiled_world(
         heightfields.push(decoded);
     }
 
-    let mesh = bake_navmesh(manifest, &heightfields, config).map_err(ModkitError::Content)?;
+    let mesh = bake_navmesh_with_road_mask(manifest, &heightfields, config, road_mask)
+        .map_err(ModkitError::Content)?;
     let bytes = mesh
         .encode()
         .map_err(|e| ModkitError::Content(format!("encode navmesh: {e}")))?;

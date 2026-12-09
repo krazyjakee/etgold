@@ -426,6 +426,10 @@ pub struct WorldSpec {
     /// Optional world-aligned grayscale PNG terrain cutout mask relative to the pack root.
     #[serde(default)]
     pub cutout_mask: Option<PathBuf>,
+    /// Optional world-aligned grayscale PNG road mask (`>= 128` marks paved/graded roads and
+    /// vehicle bridges for `NAV_AREA_ROAD_VEHICLE` navmesh tagging) relative to the pack root.
+    #[serde(default)]
+    pub road_mask: Option<PathBuf>,
     /// Procedural GPU grass / ground-cover layers (`[[world.grass]]`).
     #[serde(default)]
     pub grass: Vec<WorldGrassSpec>,

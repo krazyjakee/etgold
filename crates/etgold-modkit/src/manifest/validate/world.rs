@@ -128,6 +128,20 @@ pub(super) fn validate_world(world: &WorldSpec) -> Result<(), String> {
             ));
         }
     }
+    if let Some(road_path) = &world.road_mask {
+        if !is_relative_inside(road_path) {
+            return Err(format!(
+                "[world] road_mask '{}' must be a relative path inside the pack",
+                road_path.display()
+            ));
+        }
+        if !has_extension_ci(road_path, "png") {
+            return Err(format!(
+                "[world] road_mask '{}' must end in .png",
+                road_path.display()
+            ));
+        }
+    }
     validate_world_materials(&world.materials)?;
     validate_world_instances(&world.instances)?;
     validate_world_scatter(&world.scatter)?;

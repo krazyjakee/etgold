@@ -10,7 +10,9 @@ use etgold_bsp::{
     EgwTerritoryRegion, MAX_EGW_BRUSHES, MAX_EGW_INSTANCES, MAX_EGW_MATERIAL_LAYERS_PER_TILE,
     MAX_EGW_PLANES_PER_BRUSH, parse_vec3,
 };
-use etgold_physics::{CONTENTS_PLAYERCLIP, CONTENTS_SOLID, CONTENTS_WATER, SURF_NODRAW};
+use etgold_physics::{
+    CONTENTS_PLAYERCLIP, CONTENTS_SOLID, CONTENTS_WATER, SURF_LADDER, SURF_NODRAW,
+};
 use glam::Vec3;
 
 use super::entities::{
@@ -823,6 +825,14 @@ fn is_player_clip_shader(shader: &str) -> bool {
     matches!(lower.rsplit('/').next(), Some("clip" | "playerclip"))
 }
 
+fn is_ladder_shader(shader: &str) -> bool {
+    let lower = shader.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "common/ladder" | "textures/common/ladder" | "common/clip_ladder" | "textures/common/clip_ladder"
+    )
+}
+
 fn map_brush_to_egw(brush: &MapBrush) -> EgwCollisionBrush {
     map_brush_to_egw_shifted(brush, Vec3::ZERO)
 }
@@ -833,14 +843,20 @@ fn map_brush_to_egw_shifted(brush: &MapBrush, origin_offset: Vec3) -> EgwCollisi
     let mut planes: Vec<EgwBrushPlane> = brush
         .planes
         .iter()
-        .map(|p| EgwBrushPlane {
-            normal: p.normal.to_array(),
-            dist: p.dist - p.normal.dot(origin_offset),
-            surface_flags: if is_nodraw_brush_shader(&p.shader) {
+        .map(|p| {
+            let mut flags = if is_nodraw_brush_shader(&p.shader) {
                 SURF_NODRAW
             } else {
                 0
-            },
+            };
+            if is_ladder_shader(&p.shader) {
+                flags |= SURF_LADDER | SURF_NODRAW;
+            }
+            EgwBrushPlane {
+                normal: p.normal.to_array(),
+                dist: p.dist - p.normal.dot(origin_offset),
+                surface_flags: flags,
+            }
         })
         .collect();
     let all_nodraw = !brush.planes.is_empty()
@@ -848,13 +864,15 @@ fn map_brush_to_egw_shifted(brush: &MapBrush, origin_offset: Vec3) -> EgwCollisi
             .planes
             .iter()
             .all(|p| is_nodraw_brush_shader(&p.shader));
+    let any_ladder = brush.planes.iter().any(|p| is_ladder_shader(&p.shader));
     let contents = if brush.planes.iter().any(|p| is_water_shader(&p.shader)) {
         CONTENTS_WATER
-    } else if !brush.planes.is_empty()
-        && brush
-            .planes
-            .iter()
-            .all(|p| is_player_clip_shader(&p.shader))
+    } else if any_ladder
+        || (!brush.planes.is_empty()
+            && brush
+                .planes
+                .iter()
+                .all(|p| is_player_clip_shader(&p.shader)))
     {
         CONTENTS_PLAYERCLIP
     } else {

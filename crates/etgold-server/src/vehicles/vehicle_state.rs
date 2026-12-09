@@ -792,15 +792,46 @@ pub(in crate::vehicles) fn settle_vehicle_on_ground(
     vehicle: &mut ServerVehicle,
     world: &dyn CollisionWorld,
 ) {
-    if vehicle.spec.class.can_float()
-        && (world.point_contents_world_and_entities(
-            vehicle.move_state.origin + Vec3::new(0.0, 0.0, 2.0),
+    if vehicle.spec.class.can_float() {
+        let origin = vehicle.move_state.origin;
+        let draft = vehicle.spec.buoyancy.map_or(16.0, |b| b.draft.max(1.0));
+        // Probe slightly below the keel so watercraft spawned right at `origin.z == water_z`
+        // (e.g. `z = 0.0` on a sea-level ocean plane) detect `CONTENTS_WATER` instead of
+        // probing `+2 u` above the waterline into air and dropping onto the seabed.
+        let probe_z = origin.z + vehicle.spec.hull_mins.z - 4.0;
+        if (world.point_contents_world_and_entities(
+            Vec3::new(origin.x, origin.y, probe_z),
             vehicle.entity_num,
         ) & CONTENTS_WATER)
             != 0
-    {
-        vehicle.move_state.grounded = true;
-        return;
+        {
+            let mut lo = probe_z;
+            let mut hi = (origin.z + vehicle.spec.hull_maxs.z + 128.0).max(lo + draft + 16.0);
+            if (world.point_contents_world_and_entities(
+                Vec3::new(origin.x, origin.y, hi),
+                vehicle.entity_num,
+            ) & CONTENTS_WATER)
+                == 0
+            {
+                for _ in 0..12 {
+                    let mid = 0.5 * (lo + hi);
+                    if (world.point_contents_world_and_entities(
+                        Vec3::new(origin.x, origin.y, mid),
+                        vehicle.entity_num,
+                    ) & CONTENTS_WATER)
+                        != 0
+                    {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+            }
+            let water_z = lo;
+            vehicle.move_state.origin.z = water_z - draft - vehicle.spec.hull_mins.z;
+            vehicle.move_state.grounded = true;
+            return;
+        }
     }
     let start = vehicle.move_state.origin + Vec3::new(0.0, 0.0, 16.0);
     let end = vehicle.move_state.origin - Vec3::new(0.0, 0.0, 256.0);

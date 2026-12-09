@@ -348,6 +348,69 @@ pub(crate) fn assemble_world_pack(
             .points
             .push([inst.origin[0], inst.origin[1]]);
     }
+    // Exclude the full rotated XY collision footprint of every manually placed `.glb` prop
+    // (especially large enterable buildings like hospitals, HQs, and warehouses) so declarative
+    // foliage scatter never spawns trees or bushes inside building interiors.
+    {
+        let mut glb_xy_cache: BTreeMap<String, Option<([f32; 2], [f32; 2])>> = BTreeMap::new();
+        let all_placed: Vec<(&str, [f32; 3], f32, f32)> = map_instances
+            .iter()
+            .map(|i| (i.model_path.as_str(), i.origin, i.angles_deg[1], i.scale))
+            .chain(
+                world
+                    .instances
+                    .iter()
+                    .map(|i| (i.model.as_str(), i.origin, i.angles_deg[1], i.scale)),
+            )
+            .collect();
+        for (model_path, origin, yaw_deg, scale) in all_placed {
+            if !model_path.to_ascii_lowercase().ends_with(".glb") {
+                continue;
+            }
+            let key = model_path.to_ascii_lowercase();
+            let bounds = *glb_xy_cache.entry(key.clone()).or_insert_with(|| {
+                let bytes = if let Some(b) = model_sources.get(model_path) {
+                    b.clone()
+                } else {
+                    let disk = src_disk_by_lower
+                        .get(&key)
+                        .cloned()
+                        .unwrap_or_else(|| src_root.join(model_path));
+                    read_bounded_file(&disk, MAX_WORLD_SOURCE_BYTES).ok()?
+                };
+                let hulls = crate::prop_collision::collision_hulls_from_glb(&bytes).ok()?;
+                let mut lo = [f32::INFINITY; 2];
+                let mut hi = [f32::NEG_INFINITY; 2];
+                for hull in &hulls {
+                    for v in &hull.vertices {
+                        lo[0] = lo[0].min(v.x);
+                        lo[1] = lo[1].min(v.y);
+                        hi[0] = hi[0].max(v.x);
+                        hi[1] = hi[1].max(v.y);
+                    }
+                }
+                (lo[0].is_finite() && hi[0].is_finite()).then_some((lo, hi))
+            });
+            if let Some((bmin, bmax)) = bounds {
+                let (sin_y, cos_y) = yaw_deg.to_radians().sin_cos();
+                let mut wlo = [f32::INFINITY; 2];
+                let mut whi = [f32::NEG_INFINITY; 2];
+                for &lx in &[bmin[0] * scale, bmax[0] * scale] {
+                    for &ly in &[bmin[1] * scale, bmax[1] * scale] {
+                        let wx = origin[0] + lx * cos_y - ly * sin_y;
+                        let wy = origin[1] + lx * sin_y + ly * cos_y;
+                        wlo[0] = wlo[0].min(wx);
+                        wlo[1] = wlo[1].min(wy);
+                        whi[0] = whi[0].max(wx);
+                        whi[1] = whi[1].max(wy);
+                    }
+                }
+                if wlo[0].is_finite() && whi[0].is_finite() {
+                    scatter_exclusions.brush_aabbs.push((wlo, whi));
+                }
+            }
+        }
+    }
     let remaining_instances =
         MAX_EGW_INSTANCES.saturating_sub(world.instances.len() + map_instances.len());
     let scattered_instances = compile_world_scatter(
@@ -497,10 +560,21 @@ pub(crate) fn assemble_world_pack(
     package_pack_skybox_3d(pack_dir, world, &parsed_entities, &mut contents)?;
 
     if !compiled.manifest.tiles.is_empty() || !compiled.manifest.collision_brushes.is_empty() {
-        let (nav_path, nav_bytes) = crate::navmesh::bake_nav_for_compiled_world(
+        let road_mask_img = if let Some(rel) = &world.road_mask {
+            let full = pack_dir.join(rel);
+            let bytes = read_bounded_file(&full, MAX_WORLD_SOURCE_BYTES)?;
+            Some(
+                crate::scatter::decode_gray_mask(&bytes, &full)
+                    .map_err(|e| ModkitError::Content(format!("world.road_mask: {e}")))?,
+            )
+        } else {
+            None
+        };
+        let (nav_path, nav_bytes) = crate::navmesh::bake_nav_for_compiled_world_with_road_mask(
             &mut compiled.manifest,
             &compiled.heightfield_files,
             &crate::navmesh::NavBakeConfig::default(),
+            road_mask_img.as_ref(),
         )?;
         manifest_dirty = true;
         contents.add(nav_path, nav_bytes, "baked navmesh")?;
