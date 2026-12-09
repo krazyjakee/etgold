@@ -352,7 +352,8 @@ pub(crate) fn assemble_world_pack(
     // (especially large enterable buildings like hospitals, HQs, and warehouses) so declarative
     // foliage scatter never spawns trees or bushes inside building interiors.
     {
-        let mut glb_xy_cache: BTreeMap<String, Option<([f32; 2], [f32; 2])>> = BTreeMap::new();
+        type XyBounds = ([f32; 2], [f32; 2]);
+        let mut glb_xy_cache: BTreeMap<String, Option<XyBounds>> = BTreeMap::new();
         let all_placed: Vec<(&str, [f32; 3], f32, f32)> = map_instances
             .iter()
             .map(|i| (i.model_path.as_str(), i.origin, i.angles_deg[1], i.scale))

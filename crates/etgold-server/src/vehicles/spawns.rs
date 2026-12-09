@@ -108,19 +108,21 @@ impl VehicleSpawnDef {
     }
 }
 
+struct VehiclePadKeys {
+    team_owner: bool,
+    region_id: Option<String>,
+    flag_id: Option<String>,
+    objective_id: Option<String>,
+    requires_objectives: Vec<String>,
+}
+
 /// Parse the `vehicle_spawn` pad-gating keys (`team "owner"`, `region_id`, `flag_id`,
 /// `objective_id`, `requires_objectives`).
 fn parse_vehicle_pad_keys(
     props: &HashMap<String, String>,
     origin: Vec3,
     warn: bool,
-) -> (
-    bool,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Vec<String>,
-) {
+) -> VehiclePadKeys {
     let non_empty = |key: &str| {
         props
             .get(key)
@@ -141,13 +143,13 @@ fn parse_vehicle_pad_keys(
             "vehicle_spawn with team \"owner\" has no region_id or flag_id; the pad will never spawn"
         );
     }
-    (
+    VehiclePadKeys {
         team_owner,
         region_id,
         flag_id,
         objective_id,
         requires_objectives,
-    )
+    }
 }
 
 /// Parsed player spawn point from the map entity lump.
@@ -284,8 +286,7 @@ pub fn parse_vehicle_spawns(entity_string: &str) -> Vec<VehicleSpawnDef> {
             .map_or(vehicle_spec(vtype).default_respawn_ms, |secs| {
                 (secs * 1000.0).round() as i32
             });
-        let (team_owner, region_id, flag_id, objective_id, requires_objectives) =
-            parse_vehicle_pad_keys(&props, origin, false);
+        let pad = parse_vehicle_pad_keys(&props, origin, false);
 
         spawns.push(VehicleSpawnDef {
             vehicle_type: vtype,
@@ -296,11 +297,11 @@ pub fn parse_vehicle_spawns(entity_string: &str) -> Vec<VehicleSpawnDef> {
             origin,
             yaw_deg,
             respawn_ms,
-            team_owner,
-            region_id,
-            flag_id,
-            objective_id,
-            requires_objectives,
+            team_owner: pad.team_owner,
+            region_id: pad.region_id,
+            flag_id: pad.flag_id,
+            objective_id: pad.objective_id,
+            requires_objectives: pad.requires_objectives,
         });
     }
     spawns
@@ -349,8 +350,7 @@ pub fn parse_vehicle_spawns_with_registry(
             .map_or(spec.default_respawn_ms, |secs| {
                 (secs * 1000.0).round() as i32
             });
-        let (team_owner, region_id, flag_id, objective_id, requires_objectives) =
-            parse_vehicle_pad_keys(&props, origin, true);
+        let pad = parse_vehicle_pad_keys(&props, origin, true);
 
         spawns.push(VehicleSpawnDef {
             vehicle_type: vtype,
@@ -361,11 +361,11 @@ pub fn parse_vehicle_spawns_with_registry(
             origin,
             yaw_deg,
             respawn_ms,
-            team_owner,
-            region_id,
-            flag_id,
-            objective_id,
-            requires_objectives,
+            team_owner: pad.team_owner,
+            region_id: pad.region_id,
+            flag_id: pad.flag_id,
+            objective_id: pad.objective_id,
+            requires_objectives: pad.requires_objectives,
         });
     }
     spawns
