@@ -84,6 +84,7 @@ class Brush:
     top_tex: str
     bottom_tex: str
     side_texs: list[str]
+    face_texs: dict[tuple[int, int], str]  # (axis 0/1/2, sign -1/+1) -> tex
     entity_class: str
     entity_targetname: str
     is_axial: bool
@@ -144,6 +145,7 @@ def _parse_brush(lines: list[str], ent_props: dict[str, str]) -> Brush | None:
     top_tex = ""
     bot_tex = ""
     side_texs = []
+    face_texs: dict[tuple[int, int], str] = {}
     axial = True
     for line in lines:
         m = PLANE_RE.match(line)
@@ -162,10 +164,16 @@ def _parse_brush(lines: list[str], ent_props: dict[str, str]) -> Brush | None:
             if abs(n[2]) > 0.99:
                 if n[2] > 0:
                     top_tex = tex
+                    face_texs[(2, 1)] = tex
                 else:
                     bot_tex = tex
-            elif abs(n[0]) > 0.99 or abs(n[1]) > 0.99:
+                    face_texs[(2, -1)] = tex
+            elif abs(n[0]) > 0.99:
                 side_texs.append(tex)
+                face_texs[(0, 1 if n[0] > 0 else -1)] = tex
+            elif abs(n[1]) > 0.99:
+                side_texs.append(tex)
+                face_texs[(1, 1 if n[1] > 0 else -1)] = tex
             else:
                 axial = False
                 side_texs.append(tex)
@@ -180,6 +188,7 @@ def _parse_brush(lines: list[str], ent_props: dict[str, str]) -> Brush | None:
         top_tex=top_tex,
         bottom_tex=bot_tex,
         side_texs=side_texs,
+        face_texs=face_texs,
         entity_class=ent_props.get("classname", ""),
         entity_targetname=ent_props.get("targetname", ""),
         is_axial=axial,
@@ -187,8 +196,28 @@ def _parse_brush(lines: list[str], ent_props: dict[str, str]) -> Brush | None:
 
 
 # ---------------------------------------------------------------------------
-# GLB bounds + top-floor extractor (id Tech 3 Z-up)
+# GLB bounds + exact planar face extractor (id Tech 3 Z-up)
 # ---------------------------------------------------------------------------
+def _read_glb_accessor(g: dict, bin_buf: bytes, acc_idx: int) -> np.ndarray | None:
+    acc = g["accessors"][acc_idx]
+    bv = g["bufferViews"][acc["bufferView"]]
+    off = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
+    ctype = acc["componentType"]
+    dtype_map = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
+    dt = dtype_map.get(ctype)
+    if dt is None:
+        return None
+    type_counts = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
+    nc = type_counts.get(acc["type"], 1)
+    count = acc["count"]
+    stride = bv.get("byteStride")
+    if stride and stride != np.dtype(dt).itemsize * nc:
+        raw = np.frombuffer(bin_buf, dtype=np.uint8, count=count * stride, offset=off).reshape(count, stride)
+        return np.frombuffer(raw[:, : np.dtype(dt).itemsize * nc].tobytes(), dtype=dt).reshape(count, nc) if nc > 1 else np.frombuffer(raw[:, : np.dtype(dt).itemsize].tobytes(), dtype=dt)
+    arr = np.frombuffer(bin_buf, dtype=dt, count=count * nc, offset=off)
+    return arr.reshape(count, nc) if nc > 1 else arr
+
+
 def inspect_glb(glb_path: Path) -> dict | None:
     if not glb_path.is_file():
         return None
@@ -197,16 +226,21 @@ def inspect_glb(glb_path: Path) -> dict | None:
         return None
     jlen = struct.unpack("<I", data[12:16])[0]
     g = json.loads(data[20 : 20 + jlen])
+    bin_buf = data[20 + jlen + 8 :] if len(data) > 20 + jlen + 8 else b""
     mats = [m.get("name", "") for m in g.get("materials", [])]
     all_min = np.array([1e9, 1e9, 1e9])
     all_max = np.array([-1e9, -1e9, -1e9])
     floor_boxes: list[tuple[tuple[float, float, float], tuple[float, float, float], str]] = []
+    # Axis-aligned planar faces extracted from visible meshes:
+    # (axis 0/1/2, sign -1/+1, plane_coord, u0, v0, u1, v1, mat_name)
+    planar_faces: list[tuple[int, int, float, float, float, float, float, str]] = []
 
     for node in g.get("nodes", []):
         if "mesh" not in node:
             continue
         mesh = g["meshes"][node["mesh"]]
         name = node.get("name", mesh.get("name", ""))
+        is_col = name.lower().startswith("col_")
         for prim in mesh.get("primitives", []):
             acc = g["accessors"][prim["attributes"]["POSITION"]]
             if "min" not in acc or "max" not in acc:
@@ -215,7 +249,7 @@ def inspect_glb(glb_path: Path) -> dict | None:
             # glTF Y-up (x, y, z) -> ET Z-up (x, -z, y)
             et_mn = np.array([mn[0], -mx[2], mn[1]], dtype=float)
             et_mx = np.array([mx[0], -mn[2], mx[1]], dtype=float)
-            if not name.startswith("col_"):
+            if not is_col:
                 all_min = np.minimum(all_min, et_mn)
                 all_max = np.maximum(all_max, et_mx)
                 if "floor" in name.lower():
@@ -223,11 +257,101 @@ def inspect_glb(glb_path: Path) -> dict | None:
             elif "floor" in name.lower() and not floor_boxes:
                 floor_boxes.append((tuple(et_mn), tuple(et_mx), name))
 
+            if is_col or not bin_buf:
+                continue
+            pos = _read_glb_accessor(g, bin_buf, prim["attributes"]["POSITION"])
+            if pos is None or len(pos) < 3:
+                continue
+            # Convert glTF Y-up -> ET Z-up: (x, -z, y)
+            et_pts = np.empty_like(pos, dtype=np.float64)
+            et_pts[:, 0] = pos[:, 0]
+            et_pts[:, 1] = -pos[:, 2]
+            et_pts[:, 2] = pos[:, 1]
+            if "indices" in prim:
+                idx = _read_glb_accessor(g, bin_buf, prim["indices"])
+                if idx is None or len(idx) < 3:
+                    continue
+                tris = idx.reshape(-1, 3)
+            else:
+                tris = np.arange(len(et_pts) - (len(et_pts) % 3)).reshape(-1, 3)
+            mi = prim.get("material")
+            mname = mats[mi] if mi is not None and mi < len(mats) else name
+            v0 = et_pts[tris[:, 0]]
+            v1 = et_pts[tris[:, 1]]
+            v2 = et_pts[tris[:, 2]]
+            cross = np.cross(v1 - v0, v2 - v0)
+            areas = 0.5 * np.linalg.norm(cross, axis=1)
+            valid = areas > 4.0
+            if not np.any(valid):
+                continue
+            v0, v1, v2, cross, areas = v0[valid], v1[valid], v2[valid], cross[valid], areas[valid]
+            norms = cross / (2.0 * areas[:, None])
+            # Group coplanar axis-aligned triangles by (axis, sign, quantized_d) and split into
+            # connected spatial clusters so separate walls/window mullions on the same plane never
+            # merge into one giant false-positive bounding box!
+            groups: dict[tuple[int, int, int], list[tuple[float, float, float, float, float]]] = defaultdict(list)
+            for k in range(len(norms)):
+                nx, ny, nz = norms[k]
+                ax = -1
+                sgn = 0
+                if abs(nz) > 0.995:
+                    ax, sgn = 2, (1 if nz > 0 else -1)
+                elif abs(nx) > 0.995:
+                    ax, sgn = 0, (1 if nx > 0 else -1)
+                elif abs(ny) > 0.995:
+                    ax, sgn = 1, (1 if ny > 0 else -1)
+                if ax < 0:
+                    continue
+                d = float((v0[k, ax] + v1[k, ax] + v2[k, ax]) / 3.0)
+                u_ax, v_ax = (1, 2) if ax == 0 else ((0, 2) if ax == 1 else (0, 1))
+                us = (v0[k, u_ax], v1[k, u_ax], v2[k, u_ax])
+                ws = (v0[k, v_ax], v1[k, v_ax], v2[k, v_ax])
+                groups[(ax, sgn, int(round(d * 2.0)))].append(
+                    (d, float(min(us)), float(min(ws)), float(max(us)), float(max(ws)))
+                )
+            for (ax, sgn, _qd), rects in groups.items():
+                # Merge touching/overlapping rectangles only (tolerance 1.0 u)
+                merged: list[list[float]] = []
+                for d, u0, w0, u1, w1 in rects:
+                    merged.append([d, u0, w0, u1, w1])
+                changed = True
+                while changed:
+                    changed = False
+                    out: list[list[float]] = []
+                    for r in merged:
+                        hit = False
+                        for o in out:
+                            if (
+                                r[1] <= o[3] + 1.0 and r[3] >= o[1] - 1.0
+                                and r[2] <= o[4] + 1.0 and r[4] >= o[2] - 1.0
+                            ):
+                                nu0, nw0 = min(o[1], r[1]), min(o[2], r[2])
+                                nu1, nw1 = max(o[3], r[3]), max(o[4], r[4])
+                                area_sum = (o[3] - o[1]) * (o[4] - o[2]) + (r[3] - r[1]) * (r[4] - r[2])
+                                area_new = (nu1 - nu0) * (nw1 - nw0)
+                                # Never collapse an L-shape or hollow balcony railing loop into a filled rectangle
+                                if area_new <= area_sum * 1.15 + 4.0:
+                                    o[0] = 0.5 * (o[0] + r[0])
+                                    o[1], o[2], o[3], o[4] = nu0, nw0, nu1, nw1
+                                    hit = True
+                                    changed = True
+                                    break
+                        if not hit:
+                            out.append(r)
+                    merged = out
+                for d, u0, w0, u1, w1 in merged:
+                    # Skip bottom -Z footprints at local z == 0 (hidden undersides sitting on floor)
+                    if ax == 2 and sgn == -1 and abs(d) < 0.5:
+                        continue
+                    if (u1 - u0) * (w1 - w0) >= 48.0:
+                        planar_faces.append((ax, sgn, d, u0, w0, u1, w1, f"{glb_path.name}:{mname}"))
+
     return {
         "materials": mats,
         "mins": tuple(all_min) if all_min[0] < 1e8 else (0.0, 0.0, 0.0),
         "maxs": tuple(all_max) if all_max[0] > -1e8 else (0.0, 0.0, 0.0),
         "floor_boxes": floor_boxes,
+        "planar_faces": planar_faces,
     }
 
 
@@ -300,17 +424,38 @@ def audit_map(map_dir: Path) -> tuple[list[str], list[str]]:
             f"at ({caulk_undersides[0].mins[0]:.0f},{caulk_undersides[0].mins[1]:.0f})."
         )
 
-    # ---- 2. Coplanar competing textures / Z-fighting (top +Z faces: brush-vs-brush & brush-vs-GLB) ----
-    # Each entry: (z, x0, y0, x1, y1, tex_or_label, kind)
-    top_faces: list[tuple[float, float, float, float, float, str, str]] = []
-    for b in ws_brushes:
+    # ---- 2. Full 6-face coplanar Z-fighting detector (brush-vs-brush, brush-vs-GLB, GLB-vs-GLB) ----
+    # Each entry: (axis 0/1/2, sign -1/+1, plane_coord, u0, v0, u1, v1, label, owner_id)
+    faces: list[tuple[int, int, float, float, float, float, float, str, str]] = []
+    # Include worldspawn AND visible solid inline brushes (func_door, func_static, func_explosive)
+    visible_brushes = [
+        b for b in brushes
+        if b.entity_class in ("worldspawn", "func_door", "func_static", "func_explosive")
+        and not b.top_tex.startswith("textures/common/")
+    ]
+    for b_idx, b in enumerate(visible_brushes):
         if not b.is_axial:
             continue
-        top_faces.append((b.maxs[2], b.mins[0], b.mins[1], b.maxs[0], b.maxs[1], b.top_tex, "brush"))
+        owner = f"brush:{b_idx}:{b.entity_class}"
+        x0, y0, z0 = b.mins
+        x1, y1, z1 = b.maxs
+        for (ax, sgn), (d, u0, v0, u1, v1) in (
+            ((0, -1), (x0, y0, z0, y1, z1)),
+            ((0,  1), (x1, y0, z0, y1, z1)),
+            ((1, -1), (y0, x0, z0, x1, z1)),
+            ((1,  1), (y1, x0, z0, x1, z1)),
+            ((2, -1), (z0, x0, y0, x1, y1)),
+            ((2,  1), (z1, x0, y0, x1, y1)),
+        ):
+            tex = b.face_texs.get((ax, sgn), b.top_tex)
+            if "common/" in tex.lower() or "liquids" in tex.lower():
+                continue
+            if (u1 - u0) * (v1 - v0) >= 32.0:
+                faces.append((ax, sgn, d, u0, v0, u1, v1, tex, owner))
 
     glb_cache: dict[str, dict | None] = {}
     placed_props: list[tuple[str, tuple[float, float, float], float, dict]] = []
-    for ent in entities:
+    for p_idx, ent in enumerate(entities):
         if ent.get("classname") != "misc_gltf_prop":
             continue
         model = ent.get("model", "")
@@ -325,55 +470,82 @@ def audit_map(map_dir: Path) -> tuple[list[str], list[str]]:
         if info is None:
             continue
         placed_props.append((model, orig, yaw, info))
-        seen_prop_floors: set[tuple[int, int, int, int, int]] = set()
-        for fmn, fmx, fname in info["floor_boxes"]:
-            wmn, wmx = transform_aabb_yaw(fmn, fmx, orig, yaw)
-            fkey = (round(wmx[2]), round(wmn[0]), round(wmn[1]), round(wmx[0]), round(wmx[1]))
-            if fkey in seen_prop_floors:
-                continue
-            seen_prop_floors.add(fkey)
-            top_faces.append((wmx[2], wmn[0], wmn[1], wmx[0], wmx[1], f"{Path(model).name}:{fname}", "glb"))
+        # Transform axis-aligned GLB planar faces for 90-degree yaw placements (and +Z/-Z for any yaw)
+        yaw_mod = round(yaw) % 360
+        is_cardinal_yaw = min(abs(yaw_mod % 90), 90 - abs(yaw_mod % 90)) < 1.0
+        owner = f"glb:{p_idx}:{Path(model).name}"
+        for ax, sgn, d, u0, v0, u1, v1, label in info["planar_faces"]:
+            if ax == 2:
+                wmn, wmx = transform_aabb_yaw((u0, v0, d), (u1, v1, d), orig, yaw)
+                faces.append((2, sgn, wmn[2], wmn[0], wmn[1], wmx[0], wmx[1], label, owner))
+            elif is_cardinal_yaw:
+                # Reconstruct local rectangle corners and rotate by yaw
+                if ax == 0:
+                    c0, c1 = (d, u0, v0), (d, u1, v1)
+                    lnorm = (sgn, 0, 0)
+                else:
+                    c0, c1 = (u0, d, v0), (u1, d, v1)
+                    lnorm = (0, sgn, 0)
+                a = math.radians(yaw)
+                ca, sa = round(math.cos(a)), round(math.sin(a))
+                wnx = int(round(lnorm[0] * ca - lnorm[1] * sa))
+                wny = int(round(lnorm[0] * sa + lnorm[1] * ca))
+                wax = 0 if abs(wnx) == 1 else 1
+                wsgn = wnx if wax == 0 else wny
+                wmn, wmx = transform_aabb_yaw(c0, c1, orig, yaw)
+                if wax == 0:
+                    faces.append((0, wsgn, wmn[0], wmn[1], wmn[2], wmx[1], wmx[2], label, owner))
+                else:
+                    faces.append((1, wsgn, wmn[1], wmn[0], wmn[2], wmx[0], wmx[2], label, owner))
 
-    buckets: dict[int, list[int]] = defaultdict(list)
-    for idx, f in enumerate(top_faces):
-        bz = int(round(f[0] / 2.0))
-        for dz in (-1, 0, 1):
-            buckets[bz + dz].append(idx)
+    buckets: dict[tuple[int, int, int], list[int]] = defaultdict(list)
+    for idx, f in enumerate(faces):
+        ax, sgn, d = f[0], f[1], f[2]
+        bd = int(round(d / 2.0))
+        for dd in (-1, 0, 1):
+            buckets[(ax, sgn, bd + dd)].append(idx)
 
     seen_pairs: set[tuple[int, int]] = set()
     zfight_hits: list[str] = []
+    axis_name = {0: "X", 1: "Y", 2: "Z"}
     for idxs in buckets.values():
         n = len(idxs)
         for ii in range(n):
             i = idxs[ii]
-            fi = top_faces[i]
+            fi = faces[i]
             for jj in range(ii + 1, n):
                 j = idxs[jj]
-                if i == j:
+                if i == j or fi[8] == faces[j][8]:
                     continue
                 pair = (min(i, j), max(i, j))
                 if pair in seen_pairs:
                     continue
-                fj = top_faces[j]
-                if abs(fi[0] - fj[0]) > 1.25:
+                fj = faces[j]
+                if abs(fi[2] - fj[2]) > 0.75:
                     continue
-                area = overlap_area_2d((fi[1], fi[2]), (fi[3], fi[4]), (fj[1], fj[2]), (fj[3], fj[4]))
+                area = overlap_area_2d((fi[3], fi[4]), (fi[5], fi[6]), (fj[3], fj[4]), (fj[5], fj[6]))
                 if area < 64.0:
                     continue
                 seen_pairs.add(pair)
-                # Flag brush-vs-GLB coplanar floors and differing-material brush-vs-brush overlap
-                if fi[6] != fj[6] or fi[5] != fj[5]:
-                    cx = 0.5 * (max(fi[1], fj[1]) + min(fi[3], fj[3]))
-                    cy = 0.5 * (max(fi[2], fj[2]) + min(fi[4], fj[4]))
+                # Ignore identical-material butt-jointed worldspawn brushes only if different owners don't overlap
+                # Wait: two distinct brushes or a brush+GLB sharing the exact same outward face WILL Z-fight
+                # whenever UVs or textures differ! Flag ALL brush-vs-GLB, GLB-vs-GLB, and differing-tex or
+                # large (>256 u^2) brush-vs-brush coplanar overlaps!
+                is_diff = (fi[7] != fj[7]) or (fi[8].split(":")[0] != fj[8].split(":")[0]) or (
+                    fi[8].startswith("glb:") and fj[8].startswith("glb:")
+                )
+                if is_diff or area >= 256.0:
+                    cu = 0.5 * (max(fi[3], fj[3]) + min(fi[5], fj[5]))
+                    cv = 0.5 * (max(fi[4], fj[4]) + min(fi[6], fj[6]))
+                    sign_ch = "+" if fi[1] > 0 else "-"
                     zfight_hits.append(
-                        f"Z={fi[0]:.1f}/{fj[0]:.1f} ({cx:.0f},{cy:.0f}) area={area:.0f}u^2: "
-                        f"{fi[5]} vs {fj[5]}"
+                        f"{sign_ch}{axis_name[fi[0]]}={fi[2]:.1f}/{fj[2]:.1f} ({cu:.0f},{cv:.0f}) "
+                        f"area={area:.0f}u^2: {fi[7]} vs {fj[7]}"
                     )
     if zfight_hits:
-        sample = "; ".join(zfight_hits[:6])
+        sample = "; ".join(zfight_hits[:12])
         errors.append(
-            f"[COPLANAR_ZFIGHT] {len(zfight_hits)} coplanar horizontal surface overlap(s) "
-            f"(competing textures): {sample}"
+            f"[COPLANAR_ZFIGHT] {len(zfight_hits)} coplanar face overlap(s) (Z-fighting / flickering): {sample}"
         )
 
     # ---- 3. Terrain cutout sealing & vertical cliff-gap check ----
@@ -496,6 +668,114 @@ def audit_map(map_dir: Path) -> tuple[list[str], list[str]]:
                             f"does not overlap >= 256 u inside playable water edge ({water_half:.0f} u); "
                             f"sub-pixel sky slits will appear along the horizon seam."
                         )
+
+    # ---- 6. Subterranean arched GLB vault sky-leak / unenclosed casing check ----
+    # Terrain heightfields are single-sided (backface-culled from underneath). Every buried arched
+    # `tunnel_vault_*` / `cave_drift_*` GLB segment must be completely enclosed above & on both
+    # sides by solid worldspawn brushwork so rectangular chamber doorways / spandrel corners NEVER
+    # leak line-of-sight to the sky above the curved vault exterior!
+    for model, orig, yaw, info in placed_props:
+        lower = model.lower()
+        if not any(k in lower for k in ("tunnel_vault_", "cave_drift_")):
+            continue
+        wmn, wmx = transform_aabb_yaw(info["mins"], info["maxs"], orig, yaw)
+        cx, cy = 0.5 * (wmn[0] + wmx[0]), 0.5 * (wmn[1] + wmx[1])
+        z_crown = wmx[2]
+        # Verify solid worldspawn roof spans over the entire vault footprint (both ends + center)
+        uncovered_pts = []
+        for tx in (wmn[0] + 16.0, cx, wmx[0] - 16.0):
+            for ty in (wmn[1] + 16.0, cy, wmx[1] - 16.0):
+                has_roof = any(
+                    b.mins[0] <= tx + 1.0 and b.maxs[0] >= tx - 1.0
+                    and b.mins[1] <= ty + 1.0 and b.maxs[1] >= ty - 1.0
+                    and b.mins[2] >= z_crown - 12.0 and b.mins[2] <= z_crown + 48.0
+                    for b in ws_brushes
+                )
+                if not has_roof:
+                    uncovered_pts.append((round(tx), round(ty)))
+        if uncovered_pts:
+            errors.append(
+                f"[TUNNEL_SKY_LEAK] '{Path(model).name}' at ({orig[0]:.0f},{orig[1]:.0f},{orig[2]:.0f}) "
+                f"is not fully enclosed by a solid worldspawn roof casing above Z={z_crown:.0f} "
+                f"(uncovered at {uncovered_pts[:3]}): spandrel corners will leak straight to open sky!"
+            )
+
+    # ---- 7. Terrain heightfield vs GLB building/prop & worldspawn brush surface grazing / poke-through ----
+    # Samples the actual heightfield across every +Z planar face of buildings/props and brushes
+    # (outside func_terrain_cutout cells). Flags:
+    #   * [TERRAIN_ZFIGHT]: a visible +Z slab/apron/floor grazes the terrain (|face_z - tz| < 2.5 u)
+    #   * [TERRAIN_THROUGH_FLOOR]: terrain pokes through a building's raised floor or apron (tz > face_z + 2.5 u)
+    def in_cutout(px: float, py: float) -> bool:
+        return any(sx0 - 4 <= px <= sx1 + 4 and sy0 - 4 <= py <= sy1 + 4 for _, sx0, sy0, sx1, sy1, _, _ in cutout_rects)
+
+    terrain_zfight_hits: list[str] = []
+    terrain_poke_hits: list[str] = []
+
+    # Check placed building & landmark GLBs
+    for model, orig, yaw, info in placed_props:
+        lower = model.lower()
+        if any(k in lower for k in ("foliage/", "tunnels/", "skybox")):
+            continue
+        is_building = "/buildings/" in lower
+        # Collect visible +Z faces in the lowest 40 u above model origin (pavements, foundations, ground floors)
+        for ax, sgn, d, u0, v0, u1, v1, label in info["planar_faces"]:
+            if ax != 2 or sgn != 1:
+                continue
+            if d < -2.0 or d > 36.0:
+                continue
+            # Skip hidden foundation tops strictly beneath a raised veranda/floor (e.g. hospital_ward z=0 under z=24 floor)
+            has_covering_floor_above = any(
+                oax == 2 and osgn == 1 and od > d + 6.0 and od <= 40.0
+                and ou0 <= u0 + 4.0 and ou1 >= u1 - 4.0 and ov0 <= v0 + 4.0 and ov1 >= v1 - 4.0
+                for oax, osgn, od, ou0, ov0, ou1, ov1, _ in info["planar_faces"]
+            )
+            if has_covering_floor_above:
+                continue
+            wmn, wmx = transform_aabb_yaw((u0, v0, d), (u1, v1, d), orig, yaw)
+            face_z = wmn[2]
+            sx_len = wmx[0] - wmn[0]
+            sy_len = wmx[1] - wmn[1]
+            if sx_len * sy_len < 512.0:
+                continue
+            nx = max(3, min(11, int(sx_len / 48.0) + 1))
+            ny = max(3, min(11, int(sy_len / 48.0) + 1))
+            graze = 0
+            poke = 0
+            max_poke_tz = -1e9
+            for px in np.linspace(wmn[0] + 6.0, wmx[0] - 6.0, nx):
+                for py in np.linspace(wmn[1] + 6.0, wmx[1] - 6.0, ny):
+                    if in_cutout(float(px), float(py)):
+                        continue
+                    tz = terrain.sample(float(px), float(py))
+                    if tz is None:
+                        continue
+                    diff = tz - face_z
+                    if abs(diff) < 2.5:
+                        graze += 1
+                    elif diff >= 2.5 and is_building:
+                        poke += 1
+                        max_poke_tz = max(max_poke_tz, tz)
+            if poke >= 2:
+                terrain_poke_hits.append(
+                    f"{Path(model).name} at ({orig[0]:.0f},{orig[1]:.0f},{orig[2]:.0f}) "
+                    f"face_z={face_z:.1f} (local +{d:.1f}) buried by terrain up to {max_poke_tz:.1f} ({poke} pts)"
+                )
+            elif graze >= 2:
+                terrain_zfight_hits.append(
+                    f"{Path(model).name} at ({orig[0]:.0f},{orig[1]:.0f},{orig[2]:.0f}) "
+                    f"face_z={face_z:.1f} (local +{d:.1f}) grazes terrain within 2.5u ({graze} pts)"
+                )
+
+    if terrain_poke_hits:
+        errors.append(
+            f"[TERRAIN_THROUGH_FLOOR] {len(terrain_poke_hits)} building floor/apron surface(s) penetrated by terrain: "
+            + "; ".join(terrain_poke_hits[:8])
+        )
+    if terrain_zfight_hits:
+        errors.append(
+            f"[TERRAIN_ZFIGHT] {len(terrain_zfight_hits)} building/prop slab surface(s) coplanar/grazing terrain: "
+            + "; ".join(terrain_zfight_hits[:8])
+        )
 
     return errors, warnings
 
