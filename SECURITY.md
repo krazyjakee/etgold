@@ -1,11 +1,20 @@
 # Security Policy
 
+## Supported Versions
+
+Security fixes are released on the latest minor release line:
+
+| Version | Supported |
+| :--- | :---: |
+| `0.2.x` (latest) | :white_check_mark: |
+| `< 0.2.0` | :x: |
+
 ## Reporting a Vulnerability
 
 If you discover a security issue in ETGold—such as a memory-safety bug, path traversal in PK3/VFS extraction or HTTP autodownload, network packet crash/DoS in `etgold-net`, or release-signing integrity issue—please report it responsibly:
 
 1. **Do not** disclose exploitable details publicly before a fix is available.
-2. Open a private security report or contact the project maintainer directly via the repository host.
+2. Submit a [private GitHub Security Advisory](https://github.com/krazyjakee/etgold/security/advisories/new) directly on this repository.
 3. Include a minimal reproduction (packet capture, crafted file, or steps), affected ETGold version, and platform.
 
 ## Security Measures Built Into ETGold
