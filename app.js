@@ -728,5 +728,28 @@
       });
   }
 
+  function initDevlogChapters() {
+    const iframe = document.getElementById("devlog-iframe");
+    if (!iframe) return;
+    const videoId = iframe.getAttribute("data-video-id");
+    if (!videoId) return;
+
+    const links = Array.from(document.querySelectorAll("#devlog [data-devlog-start]"));
+    if (links.length === 0) return;
+
+    links.forEach((link) => {
+      link.addEventListener("click", (ev) => {
+        if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;
+        const start = parseInt(link.getAttribute("data-devlog-start") || "0", 10);
+        if (!Number.isFinite(start) || start < 0) return;
+
+        ev.preventDefault();
+        iframe.src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(videoId)}?start=${start}&autoplay=1&rel=0`;
+        links.forEach((el) => el.classList.toggle("is-active", el === link));
+      });
+    });
+  }
+
+  initDevlogChapters();
   initGallery();
 })();

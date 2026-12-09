@@ -13,7 +13,7 @@
   <link rel="icon" href="assets/favicon.ico" sizes="any" />
   <link rel="icon" type="image/svg+xml" href="assets/etgold.svg" />
   <link rel="apple-touch-icon" href="assets/etgold-256.png" />
-  <link rel="stylesheet" href="styles.css?v=2a75248dc7" />
+  <link rel="stylesheet" href="styles.css?v=bc5b8a53ba" />
 </head>
 <body>
   <header class="topbar">
@@ -25,6 +25,7 @@
 
       <nav class="topnav" aria-label="Primary">
         <a href="#downloads">Download</a>
+        <a href="#devlog">Devlog</a>
         <a href="#video">Video</a>
         <a href="#gallery">Gallery</a>
         <a href="#features">Features</a>
@@ -154,6 +155,113 @@
               <a href="manual.html">Player Guide</a>
             </div>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="devlog" aria-labelledby="devlog-heading">
+      <div class="container">
+        <div class="video-card devlog-card">
+          <span class="corner tl" aria-hidden="true"></span>
+          <span class="corner tr" aria-hidden="true"></span>
+          <span class="corner bl" aria-hidden="true"></span>
+          <span class="corner br" aria-hidden="true"></span>
+
+          <div class="video-head">
+            <div>
+              <div class="devlog-meta">
+                <span class="devlog-badge">Devlog #1</span>
+                <time datetime="2026-12-09">Dec 9, 2026</time>
+                <span aria-hidden="true">·</span>
+                <span>16:53</span>
+              </div>
+              <h2 id="devlog-heading">I Rebuilt a Free 2003 Shooter <span class="gold">From Scratch</span></h2>
+              <p class="video-lead">
+                How and why ETGold rebuilt Wolfenstein: Enemy Territory&rsquo;s client and dedicated server from scratch in Rust&mdash;covering classic Protocol 84 compatibility, modern controls &amp; UI, spatial 3D audio, HDR/PBR visuals, and 128-player ETGold Native worlds.
+              </p>
+            </div>
+            <a class="video-ext-link" href="https://www.youtube.com/watch?v=pAy6WoPRrx0" target="_blank" rel="noopener noreferrer">
+              Watch on YouTube
+              <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+                <path fill="currentColor" d="M14 3h7v7h-2V6.41l-9.29 9.3-1.42-1.42 9.3-9.29H14V3zM5 5h6v2H7v10h10v-4h2v6H5V5z"/>
+              </svg>
+            </a>
+          </div>
+
+          <div class="video-stage">
+            <iframe
+              id="devlog-iframe"
+              data-video-id="pAy6WoPRrx0"
+              src="https://www.youtube-nocookie.com/embed/pAy6WoPRrx0?rel=0"
+              title="I Rebuilt a Free 2003 Shooter From Scratch — ETGold Devlog #1"
+              loading="lazy"
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+              referrerpolicy="strict-origin-when-cross-origin"
+              allowfullscreen></iframe>
+          </div>
+
+          <details class="devlog-chapters">
+            <summary>
+              <span class="devlog-chapters-label">Chapters</span>
+              <span class="devlog-chapters-count">9 timestamps</span>
+            </summary>
+            <ol class="devlog-chapter-list">
+              <li>
+                <a class="devlog-chapter-link" href="https://www.youtube.com/watch?v=pAy6WoPRrx0&amp;t=0s" data-devlog-start="0" target="_blank" rel="noopener noreferrer">
+                  <span class="devlog-chapter-time">00:00</span>
+                  <span class="devlog-chapter-title">The Sound That Brings It All Back</span>
+                </a>
+              </li>
+              <li>
+                <a class="devlog-chapter-link" href="https://www.youtube.com/watch?v=pAy6WoPRrx0&amp;t=43s" data-devlog-start="43" target="_blank" rel="noopener noreferrer">
+                  <span class="devlog-chapter-time">00:43</span>
+                  <span class="devlog-chapter-title">When Fun Was the Centerpiece (2003)</span>
+                </a>
+              </li>
+              <li>
+                <a class="devlog-chapter-link" href="https://www.youtube.com/watch?v=pAy6WoPRrx0&amp;t=183s" data-devlog-start="183" target="_blank" rel="noopener noreferrer">
+                  <span class="devlog-chapter-time">03:03</span>
+                  <span class="devlog-chapter-title">What Modern Shooters Lost &amp; STRAFTAT</span>
+                </a>
+              </li>
+              <li>
+                <a class="devlog-chapter-link" href="https://www.youtube.com/watch?v=pAy6WoPRrx0&amp;t=308s" data-devlog-start="308" target="_blank" rel="noopener noreferrer">
+                  <span class="devlog-chapter-time">05:08</span>
+                  <span class="devlog-chapter-title">The Game That Refused to Die (ET:Legacy &amp; Community)</span>
+                </a>
+              </li>
+              <li>
+                <a class="devlog-chapter-link" href="https://www.youtube.com/watch?v=pAy6WoPRrx0&amp;t=369s" data-devlog-start="369" target="_blank" rel="noopener noreferrer">
+                  <span class="devlog-chapter-time">06:09</span>
+                  <span class="devlog-chapter-title">The Elephant in the Room: AI, Craft &amp; Rebuilding From Scratch</span>
+                </a>
+              </li>
+              <li>
+                <a class="devlog-chapter-link" href="https://www.youtube.com/watch?v=pAy6WoPRrx0&amp;t=493s" data-devlog-start="493" target="_blank" rel="noopener noreferrer">
+                  <span class="devlog-chapter-time">08:13</span>
+                  <span class="devlog-chapter-title">Introducing ETGold (Free, Open Source &amp; Classic Compatibility)</span>
+                </a>
+              </li>
+              <li>
+                <a class="devlog-chapter-link" href="https://www.youtube.com/watch?v=pAy6WoPRrx0&amp;t=537s" data-devlog-start="537" target="_blank" rel="noopener noreferrer">
+                  <span class="devlog-chapter-time">08:57</span>
+                  <span class="devlog-chapter-title">Controls, Guided UI, Spatial 3D Audio &amp; Upgraded Graphics</span>
+                </a>
+              </li>
+              <li>
+                <a class="devlog-chapter-link" href="https://www.youtube.com/watch?v=pAy6WoPRrx0&amp;t=776s" data-devlog-start="776" target="_blank" rel="noopener noreferrer">
+                  <span class="devlog-chapter-time">12:56</span>
+                  <span class="devlog-chapter-title">ETGold Native: Iron Valley, Drivable Vehicles &amp; Mod Kit</span>
+                </a>
+              </li>
+              <li>
+                <a class="devlog-chapter-link" href="https://www.youtube.com/watch?v=pAy6WoPRrx0&amp;t=940s" data-devlog-start="940" target="_blank" rel="noopener noreferrer">
+                  <span class="devlog-chapter-time">15:40</span>
+                  <span class="devlog-chapter-title">Taking the Original Ingredients Further</span>
+                </a>
+              </li>
+            </ol>
+          </details>
         </div>
       </div>
     </section>
@@ -406,6 +514,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=cf970111e0" data-gallery-v="3f5b74a790"></script>
+  <script src="app.js?v=0624ec454c" data-gallery-v="3f5b74a790"></script>
 </body>
 </html>
