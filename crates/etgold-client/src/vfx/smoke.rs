@@ -17,12 +17,43 @@ use crate::vfx::sorted_smoke::SortedSmokeEmitter;
 /// with a fixed `MAX_SMOKESPRITES = 512` sprite pool).
 pub const MAX_ACTIVE_SMOKE_PLUMES: usize = 8;
 
-/// Default Covert Ops smoke cloud occlusion radius in id Tech 3 / W:ET world units.
+/// Default Covert Ops smoke cloud occlusion radius in id Tech 3 / W:ET world units (used when a
+/// plume is spawned without an explicit `effect1Time`-derived radius).
 pub const COVERT_SMOKE_DEFAULT_RADIUS: f32 = 160.0;
 
+/// W:ET `SMOKEBOMB_FINALRADIUS` (`g_weapon.c` / `cg_effects.c`): peak `effect1Time` value.
+pub const SMOKEBOMB_FINAL_RADIUS: f32 = 640.0;
+
+/// W:ET `CG_AddSmokeSprites` max sprite travel distance at peak (`SMOKEBOMB_FINALRADIUS * 0.5`).
+pub const SMOKEBOMB_MAX_TRAVEL_RADIUS: f32 = SMOKEBOMB_FINAL_RADIUS * 0.5;
+
+/// Horizontal occlusion radius as a fraction of wire `effect1Time` (`640 * 0.60 = 384 u`),
+/// matching W:ET's visible opaque smoke dome outer radius (`~380–400 u` at `effect1Time = 640`).
+pub const SMOKEBOMB_OCCLUSION_RATIO: f32 = 0.60;
+
+/// Ratio of horizontal occlusion radius to W:ET sprite travel radius (`0.60 / 0.50 = 1.20`).
+pub const SMOKEBOMB_OCCLUSION_TO_TRAVEL_RATIO: f32 = SMOKEBOMB_OCCLUSION_RATIO / 0.5;
+
+/// Vertical-to-horizontal occlusion ratio for Covert Ops smoke (W:ET flattens `dir[2] *= 0.5`,
+/// forming an oblate dome ~0.6× as tall above the `+32 u` emission point as it is wide).
+pub const COVERT_SMOKE_VERTICAL_RATIO: f32 = 0.60;
+
+/// W:ET `SMOKEBOMB_SMOKEVELOCITY` (`((640 - 16) / 8)` units/sec = `78.0 u/s`).
+pub const SMOKEBOMB_SMOKE_VELOCITY: f32 = (SMOKEBOMB_FINAL_RADIUS - 16.0) / 8.0;
+
+/// W:ET `CG_SpawnSmokeSprite` initial sprite diameter (`16.0 u`).
+pub const SMOKEBOMB_START_SIZE: f32 = 16.0;
+
+/// W:ET `CG_SmokeSpritePhysics` billboard diameter growth per unit travelled (`1.25`).
+pub const SMOKEBOMB_GROWTH_PER_UNIT: f32 = 1.25;
+
+/// W:ET `CG_SmokeSpritePhysics` minimum travel distance before a solid hit stops rather than kills
+/// a newly spawned smoke puff (`24.0 u`).
+pub const SMOKEBOMB_MIN_HIT_DIST: f32 = 24.0;
+
 /// Guaranteed identical core visibility opacity for Covert Ops smoke across all
-/// [`VfxQuality`] presets (`Ultra`, `Enhanced`, and `Classic`).
-pub const COVERT_SMOKE_CORE_OPACITY: f32 = 0.94;
+/// [`VfxQuality`] presets (`Ultra`, `Enhanced`, and `Classic`), matching W:ET's `0.8` sprite alpha.
+pub const COVERT_SMOKE_CORE_OPACITY: f32 = 0.80;
 
 /// Strictly uniform occlusion radius multiplier for Covert Ops smoke across all presets.
 pub const COVERT_SMOKE_RADIUS_RATIO: f32 = 1.0;
@@ -72,22 +103,22 @@ pub const fn smoke_fairness_spec(quality: VfxQuality, kind: SmokeKind) -> SmokeF
                 occlusion_radius_scale: COVERT_SMOKE_RADIUS_RATIO,
                 core_opacity: COVERT_SMOKE_CORE_OPACITY,
                 soft_edge_fade: true,
-                spawn_rate: 30.0,
-                particle_size: 108.0,
+                spawn_rate: 11.0,
+                particle_size: 110.0,
             },
             VfxQuality::Enhanced => SmokeFairnessSpec {
                 occlusion_radius_scale: COVERT_SMOKE_RADIUS_RATIO,
                 core_opacity: COVERT_SMOKE_CORE_OPACITY,
                 soft_edge_fade: true,
-                spawn_rate: 24.0,
+                spawn_rate: 10.0,
                 particle_size: 114.0,
             },
             VfxQuality::Classic => SmokeFairnessSpec {
                 occlusion_radius_scale: COVERT_SMOKE_RADIUS_RATIO,
                 core_opacity: COVERT_SMOKE_CORE_OPACITY,
                 soft_edge_fade: false,
-                spawn_rate: 16.0,
-                particle_size: 122.0,
+                spawn_rate: 9.0,
+                particle_size: 120.0,
             },
         },
         SmokeKind::BurningTank => match quality {
@@ -140,27 +171,42 @@ impl ActiveSmokePlume {
         self.core_opacity * fade_in.min(fade_out)
     }
 
-    /// Returns `true` if `point` lies inside this smoke plume's occlusion sphere.
+    #[inline]
+    fn to_occlusion_metric(&self, delta: Vec3) -> Vec3 {
+        if self.kind == SmokeKind::CovertSmoke {
+            Vec3::new(delta.x, delta.y / COVERT_SMOKE_VERTICAL_RATIO, delta.z)
+        } else {
+            delta
+        }
+    }
+
+    /// Returns `true` if `point` lies inside this smoke plume's occlusion volume (oblate dome for
+    /// [`SmokeKind::CovertSmoke`], sphere for [`SmokeKind::BurningTank`]).
     #[must_use]
     pub fn occludes_point(&self, point: Vec3) -> bool {
         self.current_opacity() > 0.25
-            && self.center.distance_squared(point) <= self.occlusion_radius * self.occlusion_radius
+            && self.to_occlusion_metric(point - self.center).length_squared()
+                <= self.occlusion_radius * self.occlusion_radius
     }
 
     /// Returns `true` if the line segment `start..=end` (Bevy Y-up) passes through or terminates
-    /// inside this smoke plume's occlusion sphere.
+    /// inside this smoke plume's occlusion volume.
     #[must_use]
     pub fn occludes_segment(&self, start: Vec3, end: Vec3) -> bool {
         if self.current_opacity() <= 0.25 {
             return false;
         }
-        let seg = end - start;
+        let a = self.to_occlusion_metric(start - self.center);
+        let b = self.to_occlusion_metric(end - self.center);
+        let seg = b - a;
         let len_sq = seg.length_squared();
-        if len_sq <= 1e-6 {
-            return self.occludes_point(start);
-        }
-        let t = ((self.center - start).dot(seg) / len_sq).clamp(0.0, 1.0);
-        self.occludes_point(start + seg * t)
+        let closest = if len_sq <= 1e-6 {
+            a
+        } else {
+            let t = (-a.dot(seg) / len_sq).clamp(0.0, 1.0);
+            a + seg * t
+        };
+        closest.length_squared() <= self.occlusion_radius * self.occlusion_radius
     }
 }
 
@@ -242,7 +288,7 @@ pub fn spawn_smoke_plume_with(
     };
     let effective_radius =
         if radius > 0.0 { radius } else { base_radius } * spec.occlusion_radius_scale;
-    let scale = (effective_radius / base_radius).clamp(0.25, 4.0);
+    let scale = (effective_radius / base_radius).clamp(0.05, 4.0);
 
     let (lit_kind, emitter) = match kind {
         SmokeKind::CovertSmoke => (

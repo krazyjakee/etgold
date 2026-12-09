@@ -108,7 +108,9 @@ impl NativeVehicleGameHost {
             OrdnanceKind::Satchel => (None, 300_000),
             // Smoke marker calls the bomber at 1.5 s and burns through warning + run + tail.
             OrdnanceKind::SmokeMarker => (Some(1_500), 10_000),
-            OrdnanceKind::SmokeBomb => (None, 30_000),
+            // W:ET `weapFireTable` / `weapon_smokeBombExplode`: 2.5 s fuse, then 1 s grow + 15 s
+            // smoke + 2 s post-smoke tail.
+            OrdnanceKind::SmokeBomb => (Some(2_500), 21_000),
             OrdnanceKind::Spotter
             | OrdnanceKind::SpotterShell
             | OrdnanceKind::ArtilleryShell
@@ -442,12 +444,9 @@ impl NativeVehicleGameHost {
                         }
                     }
                     OrdnanceKind::SmokeBomb => {
-                        if o.smoke_since_ms.is_none()
-                            && (!o.path.is_moving()
-                                || level_time.saturating_sub(o.spawned_ms) >= 1_500)
-                        {
+                        if o.smoke_since_ms.is_none() && fuse_due {
                             o.smoke_since_ms = Some(level_time);
-                            o.expire_at_ms = level_time.saturating_add(20_000);
+                            o.expire_at_ms = level_time.saturating_add(18_000);
                         }
                     }
                     OrdnanceKind::Landmine => {

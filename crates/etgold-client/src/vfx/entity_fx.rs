@@ -692,7 +692,7 @@ pub fn sync_entity_fx_system(
                     if d.radius > 0.0 {
                         plume.occlusion_radius = d.radius;
                         tf.scale =
-                            Vec3::splat((d.radius / COVERT_SMOKE_DEFAULT_RADIUS).clamp(0.25, 4.0));
+                            Vec3::splat((d.radius / COVERT_SMOKE_DEFAULT_RADIUS).clamp(0.05, 4.0));
                     }
                     // Keep the cloud alive (and emitting) while the canister reports smoke.
                     plume.duration_sec = plume.elapsed_sec + COVERT_SMOKE_FADE_OUT_SEC + 0.5;

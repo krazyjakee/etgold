@@ -11,7 +11,7 @@ use etgold_cgame::{InterpolatedEntity, WeaponId};
 use etgold_models::WeaponFile;
 use etgold_net::TrajectoryType;
 use etgold_physics::ClipMap;
-use etgold_physics::contents::{CONTENTS_WATER, MASK_WATER};
+use etgold_physics::contents::{CONTENTS_SOLID, CONTENTS_WATER, MASK_WATER};
 
 use crate::bridge::world::{ET_FIRE_COLUMN_SMOKE, ET_FLAMETHROWER_CHUNK};
 use crate::render::characters::{EF_DEAD, EF_FIRING};
@@ -19,6 +19,7 @@ use crate::render::coords::et_to_bevy_pos;
 use crate::render::weapons::{EF_PRONE_MOVING, WP_FLAMETHROWER};
 use crate::vfx::lights::CombatLightKind;
 use crate::vfx::pyro_smoke::pyro_rate_for_speed;
+use crate::vfx::smoke::{SMOKEBOMB_FINAL_RADIUS, SMOKEBOMB_OCCLUSION_RATIO};
 
 pub(super) const EF_SMOKINGBLACK: i32 = 0x0000_0800;
 const EF_SMOKING: i32 = 0x0000_2000;
@@ -66,8 +67,6 @@ const LANDMINE_WARNING_SMOKE_MS: i32 = 1000;
 
 /// `SMOKEBOMB_STARTRADIUS`: the canister only smokes once its radius grows past this.
 const SMOKEBOMB_START_RADIUS: i32 = 16;
-/// Fraction of the `effect1Time` sprite radius that is opaque enough to block sight.
-const SMOKEBOMB_OCCLUSION_RATIO: f32 = 0.75;
 
 /// Kind of continuous effect attached to an entity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -411,11 +410,33 @@ pub fn entity_fx_desires(
                 && weapon == WP_SMOKE_BOMB
                 && s.effect1_time > SMOKEBOMB_START_RADIUS
             {
-                // Sprites start 32 units above the canister (`origin2[2] += 32`).
-                let mut d = FxDesire::new(EntityFxKind::CovertSmoke, pos + Vec3::Y * 32.0);
-                d.radius = (s.effect1_time as f32 * SMOKEBOMB_OCCLUSION_RATIO).min(480.0);
-                d.light = missile_light.take();
-                out.push(d);
+                // `CG_RenderSmokeGrenadeSmoke` (`cg_effects.c`): trace `+32 u` above the canister
+                // against `CONTENTS_SOLID` and suppress emission when embedded in solid geometry.
+                let emit_pos = if let Some(clip) = clip {
+                    let top_et = ent.origin + glam::Vec3::Z * 32.0;
+                    let tr = clip.box_trace(
+                        ent.origin,
+                        top_et,
+                        glam::Vec3::ZERO,
+                        glam::Vec3::ZERO,
+                        0,
+                        CONTENTS_SOLID,
+                    );
+                    if tr.start_solid {
+                        None
+                    } else {
+                        Some(et_to_bevy_pos(tr.end_pos))
+                    }
+                } else {
+                    Some(pos + Vec3::Y * 32.0)
+                };
+                if let Some(emit_pos) = emit_pos {
+                    let mut d = FxDesire::new(EntityFxKind::CovertSmoke, emit_pos);
+                    d.radius = (s.effect1_time as f32 * SMOKEBOMB_OCCLUSION_RATIO)
+                        .min(SMOKEBOMB_FINAL_RADIUS * SMOKEBOMB_OCCLUSION_RATIO);
+                    d.light = missile_light.take();
+                    out.push(d);
+                }
             } else {
                 let trail = if ent.e_type != ET_MISSILE {
                     Some(MissileTrail::Rocket)
