@@ -505,11 +505,12 @@ jobs:
         with:
           key: release-mod-packs
 
-      # Every mods/*/pack.toml -> <name>_v<version>.pk3 (mods/README.md); none is fine.
-      - name: Build every mods/*/pack.toml
+      # Every mods/*/pack.toml and release-ready world under maps/* -> *.pk3
+      # (mods/README.md); work-in-progress worlds (e.g. dublonisland) are skipped.
+      - name: Build release mod & world packs
         env:
           CARGO_INCREMENTAL: "0"
-        run: scripts/build_mod_packs.sh dist/mods
+        run: scripts/build_mod_packs.sh --release dist/mods
 
       # Named etgold-* so the release job's artifact download picks the pk3s up: they are
       # checksummed in SHA256SUMS.txt and attached to the release with the client builds.
