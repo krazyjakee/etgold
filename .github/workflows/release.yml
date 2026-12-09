@@ -148,7 +148,7 @@ jobs:
 
       - name: Import Developer ID certificate (macOS)
         if: matrix.platform == 'macos' && env.DEVID_AVAILABLE == 'true'
-        uses: apple-actions/import-codesign-certs@5142e029c445c10ffc7149d172e540235a065466 # v7.0.0
+        uses: apple-actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c # v7.2.0
         with:
           p12-file-base64: ${{ secrets.DEVELOPER_ID_CERT_P12 }}
           p12-password: ${{ secrets.CERT_P12_PASSWORD }}
@@ -288,7 +288,7 @@ jobs:
           tar -czf "${{ matrix.artifact }}.tgz" -C dist "${{ matrix.artifact }}"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact }}
           path: |
@@ -355,13 +355,13 @@ jobs:
           tar -czf "${{ matrix.artifact }}.tgz" -C dist "${{ matrix.artifact }}"
 
       - name: Upload server tarball artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact }}.tgz
 
       - name: Upload raw server binary for container images
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: server-bin-linux-${{ matrix.docker_arch }}
           path: target/${{ matrix.target }}/release/etgold-ded
@@ -393,19 +393,19 @@ jobs:
           echo "IMAGE_REPO=ghcr.io/${OWNER}/etgold-server" >> "$GITHUB_OUTPUT"
 
       - name: Download amd64 server binary
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: server-bin-linux-amd64
           path: docker-ctx/bin/linux-amd64
 
       - name: Download arm64 server binary
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: server-bin-linux-arm64
           path: docker-ctx/bin/linux-arm64
 
       - name: Download world & mod packs (ironvalley.pk3)
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: etgold-mod-packs
           path: docker-ctx/packs
@@ -514,7 +514,7 @@ jobs:
       # Named etgold-* so the release job's artifact download picks the pk3s up: they are
       # checksummed in SHA256SUMS.txt and attached to the release with the client builds.
       - name: Upload mod pack artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: etgold-mod-packs
           path: dist/mods/*.pk3
@@ -552,7 +552,7 @@ jobs:
           fi
 
       - name: Download all artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
           pattern: etgold-*
@@ -635,7 +635,7 @@ jobs:
           done
 
       - name: Upload checksums artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-checksums
           path: |
