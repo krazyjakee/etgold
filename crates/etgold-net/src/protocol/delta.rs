@@ -149,8 +149,8 @@ pub fn write_delta_entity(
         return Ok(());
     }
 
-    let from_raw = from.to_raw_fields();
-    let to_raw = to.to_raw_fields();
+    let from_raw = from.raw_fields();
+    let to_raw = to.raw_fields();
     let mut lc = 0usize;
     for i in (0..fields.len()).rev() {
         if from_raw[i] != to_raw[i] {
@@ -234,8 +234,8 @@ pub fn delta_entity_bit_len(
         return Some(huff_bits_len(huff, to.number, entity_num_bits) + 2);
     }
 
-    let from_raw = from.to_raw_fields();
-    let to_raw = to.to_raw_fields();
+    let from_raw = from.raw_fields();
+    let to_raw = to.raw_fields();
     let mut lc = 0usize;
     for i in (0..fields.len()).rev() {
         if from_raw[i] != to_raw[i] {
@@ -407,8 +407,8 @@ pub fn write_delta_playerstate(
     let from = from.unwrap_or(&dummy);
     let fields = profile.player_state_fields();
 
-    let from_raw = from.to_raw_fields();
-    let to_raw = to.to_raw_fields();
+    let from_raw = from.raw_fields();
+    let to_raw = to.raw_fields();
     let mut lc = 0usize;
     for i in (0..fields.len()).rev() {
         if from_raw[i] != to_raw[i] {

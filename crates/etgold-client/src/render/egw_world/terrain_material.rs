@@ -563,6 +563,7 @@ mod tests {
             vec![
                 "textures/terrain/grass_n.tga",
                 "textures/terrain/grass_n.png",
+                "textures/terrain/grass_n.webp",
                 "textures/terrain/grass_n.jpg",
             ]
         );
@@ -573,6 +574,7 @@ mod tests {
             vec![
                 "textures/temperate_sd/grass_dense1_orm.png",
                 "textures/temperate_sd/grass_dense1_orm.tga",
+                "textures/temperate_sd/grass_dense1_orm.webp",
                 "textures/temperate_sd/grass_dense1_orm.jpg",
             ]
         );

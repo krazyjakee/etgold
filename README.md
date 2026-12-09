@@ -12,6 +12,7 @@ Play on vanilla `etmain`, [ET:Legacy](https://www.etlegacy.com/), and 128-player
 <br />
 
 [![Latest Release](https://img.shields.io/github/v/release/krazyjakee/etgold?style=for-the-badge&logo=github&logoColor=white&label=Release&color=d8ae48)](https://github.com/krazyjakee/etgold/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/krazyjakee/etgold/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI)](https://github.com/krazyjakee/etgold/actions/workflows/ci.yml)
 [![Downloads](https://img.shields.io/github/downloads/krazyjakee/etgold/total?style=for-the-badge&label=Downloads&color=8f6b1e)](https://github.com/krazyjakee/etgold/releases)
 [![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20Windows%20%7C%20macOS-252e22?style=for-the-badge)](#how-to-install)
 [![License](https://img.shields.io/github/license/krazyjakee/etgold?style=for-the-badge&color=b8221e)](LICENSE)
@@ -142,7 +143,7 @@ Run locally or build a release package:
 ```
 
 Technical documentation:
-- [Contributing Guide](CONTRIBUTING.md) &amp; [Architecture Diagram](docs/assets/architecture.svg)
+- [Contributing Guide](CONTRIBUTING.md), [Code of Conduct](CODE_OF_CONDUCT.md) &amp; [Architecture Diagram](docs/assets/architecture.svg)
 - [Dedicated Server Operations](docs/dedicated-server-operations.md)
 - [World &amp; Mod Authoring (`etgold-modkit`)](docs/modding/world-authoring.md)
 - [Server Particle Effects (`.etgfx`)](docs/modding/etgfx.md) &amp; [GLB Prop Overrides](docs/modding/glb-overrides.md)
@@ -169,7 +170,9 @@ Technical documentation:
   <br />
   <sub>
     <a href="https://github.com/krazyjakee/etgold/releases">Releases</a> &nbsp;&middot;&nbsp;
+    <a href="https://github.com/krazyjakee/etgold/discussions">Discussions</a> &nbsp;&middot;&nbsp;
     <a href="https://github.com/krazyjakee/etgold/issues">Report an Issue</a> &nbsp;&middot;&nbsp;
-    <a href="CONTRIBUTING.md">Contribute</a>
+    <a href="CONTRIBUTING.md">Contribute</a> &nbsp;&middot;&nbsp;
+    <a href="SECURITY.md">Security</a>
   </sub>
 </div>

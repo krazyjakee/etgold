@@ -21,8 +21,8 @@ use crate::input::{
     bind_press_commands,
 };
 use crate::ui::theme::{
-    egui_colors, et_button, et_cancel_button, et_close_x_button, et_ingame_frame,
-    et_primary_button, et_subwindow, et_tab_button, et_titlebar,
+    egui_colors, et_button, et_cancel_button, et_close_x_button, et_danger_button, et_ingame_frame,
+    et_modal_scrim, et_primary_button, et_subwindow, et_tab_button, et_titlebar,
 };
 use crate::ui::{CvarStore, UiOverlays};
 
@@ -501,6 +501,7 @@ pub fn demo_browser_system(
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
+    et_modal_scrim(ctx, "etgold_demo_browser_scrim");
     let mut open = !ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let mut out: Vec<String> = Vec::new();
     let viewport = ctx.content_rect().size();
@@ -511,6 +512,7 @@ pub fn demo_browser_system(
         .id(egui::Id::new("etgold_demo_browser"))
         .title_bar(false)
         .frame(et_ingame_frame())
+        .order(egui::Order::Foreground)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
@@ -602,7 +604,7 @@ pub fn demo_browser_system(
                 });
                 if ui
                     .add_enabled_ui(can_delete, |ui| {
-                        et_cancel_button(ui, "DELETE", egui::vec2(88.0, 24.0))
+                        et_danger_button(ui, "DELETE", egui::vec2(88.0, 24.0))
                     })
                     .inner
                     .on_disabled_hover_text("Only replays in your homepath demos/ can be deleted")
@@ -620,9 +622,9 @@ pub fn demo_browser_system(
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new(format!("Delete \"{name}\" permanently?"))
-                            .color(egui_colors::ACCENT_GOLD),
+                            .color(egui_colors::ET_TEXT_HOVER),
                     );
-                    if et_primary_button(ui, "YES", egui::vec2(56.0, 22.0)).clicked() {
+                    if et_danger_button(ui, "YES", egui::vec2(56.0, 22.0)).clicked() {
                         state.confirm_delete = None;
                         match home_demos.as_deref().map(|h| delete_home_demo(h, &name)) {
                             Some(Ok(())) => {

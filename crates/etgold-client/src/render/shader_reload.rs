@@ -33,8 +33,8 @@ use bevy::render::{Render, RenderApp, RenderSystems};
 #[cfg(feature = "dev-hot-reload")]
 use bevy::shader::ShaderCacheError;
 
-/// All 19 WGSL/WESL shader files under `crates/etgold-client/assets/shaders/`.
-pub const ALL_CLIENT_SHADER_FILES: [&str; 19] = [
+/// All 21 WGSL/WESL shader files under `crates/etgold-client/assets/shaders/`.
+pub const ALL_CLIENT_SHADER_FILES: [&str; 21] = [
     "contact_shadows.wgsl",
     "crosshair.wgsl",
     "crt_monitor.wgsl",
@@ -53,7 +53,9 @@ pub const ALL_CLIENT_SHADER_FILES: [&str; 19] = [
     "soft_particle_depth.wgsl",
     "sorted_smoke.wgsl",
     "sun_effects.wgsl",
+    "thermal_shimmer.wgsl",
     "underwater_ripple.wgsl",
+    "water_splash.wgsl",
 ];
 
 /// Environment variable overriding the watched shader directory in `dev-hot-reload` builds.

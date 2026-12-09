@@ -242,7 +242,7 @@ impl SpatialGrid2D {
         }
         grid.brush_cells = CsrCells::from_counts_and_ranges(cell_count, cols, brush_ranges);
 
-        let tile_ranges: Vec<(u16, Option<(usize, usize, usize, usize)>)> = tiles
+        let tile_ranges: Vec<_> = tiles
             .iter()
             .enumerate()
             .filter_map(|(idx, tile)| {

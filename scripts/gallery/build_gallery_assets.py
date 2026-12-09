@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import shutil
 import sys
 import textwrap
 from pathlib import Path
@@ -527,6 +528,8 @@ def main() -> int:
     parser.add_argument("--etgold-dir", type=Path, default=None)
     parser.add_argument("--classic-dir", type=Path, default=None)
     parser.add_argument("--etlegacy-dir", type=Path, default=None)
+    parser.add_argument("--videos-dir", type=Path, default=None)
+    parser.add_argument("--video-layout", default="stacked-vertical")
     parser.add_argument("--out-dir", type=Path, default=None)
     parser.add_argument("--asset-prefix", default="assets/gallery")
     parser.add_argument("--preset", default="etgold")
@@ -666,6 +669,18 @@ def main() -> int:
             item["etlegacy"] = f"{prefix}/{etl_name}"
             item["etlegacyThumb"] = f"{prefix}/{etl_thumb_name}"
 
+        video_bytes = 0
+        if args.videos_dir is not None and args.videos_dir.is_dir():
+            video_cand = args.videos_dir / f"{shot_id}-compare.mp4"
+            if video_cand.is_file() and video_cand.stat().st_size > 0:
+                video_name = video_cand.name
+                video_dest = args.out_dir / video_name
+                if video_cand.resolve() != video_dest.resolve():
+                    shutil.copy2(video_cand, video_dest)
+                video_bytes = video_dest.stat().st_size
+                item["video"] = f"{prefix}/{video_name}"
+                item["videoLayout"] = args.video_layout
+
         items.append(item)
         review_rows.append(
             {
@@ -683,7 +698,8 @@ def main() -> int:
         )
         classic_info = f", classic={classic_bytes / 1024:.0f} KB" if classic_bytes else ""
         etl_info = f", etlegacy={etl_bytes / 1024:.0f} KB" if etl_bytes else ""
-        print(f"  [ok] {shot_id}: etgold={etg_bytes / 1024:.0f} KB{classic_info}{etl_info}")
+        video_info = f", video={video_bytes / (1024 * 1024):.2f} MB" if video_bytes else ""
+        print(f"  [ok] {shot_id}: etgold={etg_bytes / 1024:.0f} KB{classic_info}{etl_info}{video_info}")
 
     if not items:
         sys.exit(f"ERROR: no screenshots converted (missing: {', '.join(missing)})")

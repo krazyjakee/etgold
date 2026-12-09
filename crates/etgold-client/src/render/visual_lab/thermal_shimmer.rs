@@ -32,8 +32,8 @@ use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId,
     CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode, FragmentState,
     PipelineCache, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
-    ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines,
-    TextureFormat, TextureSampleType, TextureUsages, TextureViewId,
+    ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureFormat,
+    TextureSampleType, TextureUsages, TextureViewId,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::view::{
@@ -42,9 +42,7 @@ use bevy::render::view::{
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use etgold_bsp::BspMap;
 
-use super::{
-    CachedEffectiveVisualLab, VisualLabConfig, VisualLabRuntimeAssets,
-};
+use super::{CachedEffectiveVisualLab, VisualLabConfig, VisualLabRuntimeAssets};
 use crate::hardware_profile::{HardwareProfileState, HardwareTier};
 use crate::render::PresentationClock;
 use crate::render::bsp_loader::LoadedMapAssets;
@@ -184,10 +182,7 @@ fn project_heat_plume(
     let view_pos = camera_tf.affine().inverse().transform_point3(anchor);
     // Bevy camera looks down `-Z`; reject sources behind or inside the near plane.
     let linear_depth = -view_pos.z;
-    if !linear_depth.is_finite()
-        || linear_depth < 24.0
-        || linear_depth > MAX_THERMAL_PLUME_DIST
-    {
+    if !linear_depth.is_finite() || linear_depth < 24.0 || linear_depth > MAX_THERMAL_PLUME_DIST {
         return None;
     }
 
@@ -203,8 +198,8 @@ fn project_heat_plume(
     let focal_x = clip_from_view.x_axis.x.abs().max(0.1);
     let focal_y = clip_from_view.y_axis.y.abs().max(0.1);
     let half_u = ((candidate.world_radius * focal_x) / (2.0 * linear_depth)).clamp(0.012, 0.34);
-    let half_v = ((candidate.world_height * 0.55 * focal_y) / (2.0 * linear_depth))
-        .clamp(0.022, 0.46);
+    let half_v =
+        ((candidate.world_height * 0.55 * focal_y) / (2.0 * linear_depth)).clamp(0.022, 0.46);
 
     // Frustum cull with plume radius margin.
     if u + half_u < -0.05 || u - half_u > 1.05 || v + half_v < -0.05 || v - half_v > 1.05 {
@@ -226,7 +221,12 @@ fn project_heat_plume(
     Some((
         score,
         Vec4::new(u, v, half_u, half_v),
-        Vec4::new(linear_depth, candidate.world_radius, eff_strength, candidate.speed),
+        Vec4::new(
+            linear_depth,
+            candidate.world_radius,
+            eff_strength,
+            candidate.speed,
+        ),
     ))
 }
 
@@ -326,11 +326,7 @@ pub fn sync_thermal_shimmer_system(
         .as_deref()
         .is_some_and(WorldViewOcclusion::is_occluded);
     let bsp = ctx.loaded_map.bsp.as_deref();
-    let bsp_ptr = ctx
-        .loaded_map
-        .bsp
-        .as_ref()
-        .map(|b| Arc::as_ptr(b) as usize);
+    let bsp_ptr = ctx.loaded_map.bsp.as_ref().map(|b| Arc::as_ptr(b) as usize);
     if desert_cache.last_bsp_ptr != bsp_ptr {
         desert_cache.last_bsp_ptr = bsp_ptr;
         desert_cache.is_desert = bsp.is_some_and(detect_desert_map);
@@ -350,11 +346,7 @@ pub fn sync_thermal_shimmer_system(
     let desert_horizon = desert_cache.is_desert
         && ctx.runtime.has_sun
         && !ctx.runtime.sun_is_moon
-        && ctx
-            .weather
-            .as_deref()
-            .map_or(WeatherKind::None, |w| w.kind)
-            == WeatherKind::None
+        && ctx.weather.as_deref().map_or(WeatherKind::None, |w| w.kind) == WeatherKind::None
         && ctx.night.as_deref().map_or(0.0, |n| n.night_factor) < 0.25;
     let horizon_strength = if desert_horizon {
         DESERT_HORIZON_STRENGTH
@@ -424,13 +416,15 @@ pub fn sync_thermal_shimmer_system(
                 strength: 0.88,
                 speed: 1.10,
             }),
-            EntityFxKind::FlameChunk | EntityFxKind::FlameStream => candidates.push(HeatCandidate {
-                pos,
-                world_radius: 44.0,
-                world_height: 98.0,
-                strength: 0.92,
-                speed: 1.50,
-            }),
+            EntityFxKind::FlameChunk | EntityFxKind::FlameStream => {
+                candidates.push(HeatCandidate {
+                    pos,
+                    world_radius: 44.0,
+                    world_height: 98.0,
+                    strength: 0.92,
+                    speed: 1.50,
+                })
+            }
             EntityFxKind::BodyFire => candidates.push(HeatCandidate {
                 pos,
                 world_radius: 26.0,
@@ -467,8 +461,7 @@ pub fn sync_thermal_shimmer_system(
         let mut count = 0usize;
 
         let mut push_candidate = |cand: HeatCandidate| {
-            let Some((score, uv, depth)) =
-                project_heat_plume(cand, cam_tf, clip_from_view, aspect)
+            let Some((score, uv, depth)) = project_heat_plume(cand, cam_tf, clip_from_view, aspect)
             else {
                 return;
             };
@@ -836,6 +829,8 @@ fn thermal_shimmer_pass(
 
 #[cfg(test)]
 mod tests {
+    use bevy::camera::CameraProjection;
+
     use super::*;
 
     #[test]

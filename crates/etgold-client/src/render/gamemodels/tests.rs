@@ -266,6 +266,7 @@ fn offline_preview_beams_resolve_railgun_crane_cables() {
         ]),
         ent(&[
             ("classname", "script_mover"),
+            ("scriptname", "crane_hook"),
             ("targetname", "crane_hook"),
             ("origin", "1216 1256 411"),
         ]),
@@ -294,9 +295,10 @@ fn offline_preview_beams_resolve_railgun_crane_cables() {
     assert_eq!(beams[1].end, glam::Vec3::new(1216.0, 1256.0, 411.0));
 
     // If the target endpoint is hidden by map script at spawn, the beam is skipped.
-    let hidden_state = crate::render::map_script::resolve_map_script_initial_state(
+    let hidden_state = crate::render::map_script::evaluate_entities_initial_state(
         &entities,
-        "crane_hook { spawn { setstate crane_hook invisible } }",
+        Some("crane_hook { spawn { setstate crane_hook invisible } }"),
+        None,
     );
     assert!(extract_offline_preview_beams_from_entities(&entities, Some(&hidden_state)).is_empty());
 }

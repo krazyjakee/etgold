@@ -1,0 +1,3044 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ETGold — Modernized W:ET Menu Preview</title>
+<style>
+  /* ==========================================================================
+     Authentic Wolfenstein: Enemy Territory Color Scheme
+     Grounded in ui/menumacros.h, ui/global.menu, and crates/etgold-client/src/ui/theme.rs:
+       - Warm khaki-parchment storm-cloud backdrop (.70 .63 .49)
+       - Translucent smoke-glass front-end windows (0 0 0 .25–.38)
+       - Sage-olive horizontal gradient titlebars (.16 .20 .17 .85 -> fade)
+       - Monochrome steel-grey glass buttons (.3 .3 .3 .4 -> .5 .5 .5 .4)
+       - Crisp 1px silver hairlines (.5 .5 .5 .5) & recessed dark button borders
+       - Cool silver resting text (.75) -> crisp near-white active text (.94)
+       - Classic W:ET crimson (#b8221e) reserved for version stamp, danger & warnings
+     ========================================================================== */
+  :root {
+    /* Surfaces */
+    --bg-fui:           rgba(10, 12, 10, 0.44);     /* Front-end translucent smoke glass */
+    --bg-fui-dense:     rgba(12, 14, 12, 0.68);     /* Browser glass over bright clouds */
+    --bg-ingame:        rgba(10, 12, 11, 0.88);     /* In-game / modal dark glass */
+    --bg-sub:           rgba(0, 0, 0, 0.24);        /* SUBWINDOW inset */
+    --bg-input:         rgba(8, 10, 9, 0.66);       /* Recessed text/select well */
+    --bg-row-dark:      rgba(0, 0, 0, 0.48);        /* Server browser zebra dark */
+    --bg-row-alt:       rgba(52, 54, 52, 0.40);     /* Server browser zebra alt */
+    --bg-row-hover:     rgba(118, 122, 118, 0.34);  /* Neutral smoke hover */
+    --bg-row-selected:  rgba(86, 102, 89, 0.56);    /* W:ET sage-olive active row */
+
+    /* Signature W:ET sage-olive titlebar & active steel */
+    --olive-hdr:        rgba(56, 70, 59, 0.88);
+    --olive-hdr-mid:    rgba(56, 70, 59, 0.54);
+    --olive-hdr-fade:   rgba(56, 70, 59, 0.06);
+    --olive-active:     rgba(72, 88, 76, 0.72);
+    --olive-active-hi:  rgba(96, 116, 100, 0.82);
+    --olive-solid:      #4d5f51;
+    --olive-bright:     #738c78;
+
+    /* Borders (ui/menumacros.h .5 .5 .5 .5 & .1 .1 .1 .5) */
+    --border:           rgba(156, 158, 154, 0.54);
+    --border-subtle:    rgba(146, 150, 144, 0.30);
+    --border-hover:     rgba(218, 220, 214, 0.82);
+    --border-recess:    rgba(20, 20, 20, 0.68);
+    --border-title:     rgba(18, 20, 18, 0.55);
+
+    /* Monochrome steel buttons */
+    --btn-bg:           rgba(78, 80, 78, 0.44);
+    --btn-bg-hover:     rgba(128, 130, 126, 0.52);
+    --btn-bg-active:    rgba(158, 160, 156, 0.58);
+    --btn-primary-bg:   rgba(74, 92, 78, 0.74);
+    --btn-primary-hov:  rgba(96, 118, 100, 0.84);
+
+    /* Authentic W:ET semantic colors */
+    --crimson:          #b8221e;
+    --crimson-bright:   #dc3a34;
+    --crimson-bg:       rgba(154, 28, 24, 0.32);
+    --crimson-bg-hover: rgba(184, 34, 30, 0.48);
+    --crimson-stroke:   rgba(202, 58, 52, 0.72);
+
+    --compat-green:     #58b058;
+    --compat-bg:        rgba(52, 92, 54, 0.48);
+    --warn-amber:       #c9a64c;
+
+    /* Text (ui/menumacros.h .6 .6 .6 -> .9 .9 .9) */
+    --text-bright:      #f0f0ec;
+    --text-primary:     #deded8;
+    --text-button:      #c6c8c2;
+    --text-header:      #cfd3cc;
+    --text-muted:       #9ea49b;
+    --text-dim:         #787e76;
+
+    /* Typography */
+    --font-display:     "Bahnschrift", "DIN Alternate", "Arial Narrow", "Liberation Sans Narrow", "Noto Sans", system-ui, sans-serif;
+    --font-sans:        "Noto Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --font-mono:        "JetBrains Mono", "Noto Sans Mono", "Courier New", ui-monospace, monospace;
+  }
+
+  * {
+    box-sizing: border-box;
+    user-select: none;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #141714;
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ==========================================================================
+     Preview Harness Bar (outside game UI)
+     ========================================================================== */
+  .preview-bar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 34px;
+    z-index: 900;
+    background: #111412;
+    border-bottom: 1px solid var(--border-subtle);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 14px;
+    gap: 12px;
+    font-size: 11.5px;
+  }
+  .preview-bar-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .preview-tag {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--text-bright);
+    background: var(--olive-solid);
+    border: 1px solid var(--border);
+    padding: 2px 7px;
+    text-transform: uppercase;
+  }
+  .preview-tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .preview-tab {
+    background: rgba(54, 56, 54, 0.35);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-button);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    padding: 4px 10px;
+    cursor: pointer;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  .preview-tab:hover {
+    color: var(--text-bright);
+    border-color: var(--border-hover);
+    background: rgba(110, 114, 110, 0.38);
+  }
+  .preview-tab.active {
+    color: var(--text-bright);
+    border-color: var(--border-hover);
+    background: var(--olive-active);
+  }
+  .preview-bar-right {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    color: var(--text-muted);
+    font-size: 11px;
+  }
+  .preview-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    color: var(--text-button);
+  }
+  .preview-toggle input {
+    accent-color: var(--olive-bright);
+  }
+
+  /* ==========================================================================
+     Game Viewport & Authentic W:ET Animated Storm Backdrop
+     Matches ui/global.menu background_1 (.70 .63 .49) + ui/assets/et_clouds
+     ========================================================================== */
+  .viewport {
+    position: fixed;
+    top: 34px;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    overflow: hidden;
+    background: #b2a07d;
+  }
+
+  .backdrop-menu {
+    position: absolute;
+    inset: 0;
+    background:
+      radial-gradient(ellipse 84% 76% at 50% 48%, rgba(190, 173, 138, 0.96) 0%, rgba(154, 138, 108, 0.94) 44%, rgba(78, 72, 58, 0.96) 100%);
+    transition: opacity 0.25s ease;
+  }
+  .backdrop-clouds {
+    position: absolute;
+    inset: -20%;
+    opacity: 0.46;
+    background-image:
+      radial-gradient(ellipse 46% 28% at 24% 34%, rgba(44, 42, 36, 0.85) 0%, transparent 72%),
+      radial-gradient(ellipse 52% 34% at 72% 28%, rgba(36, 36, 32, 0.80) 0%, transparent 70%),
+      radial-gradient(ellipse 44% 30% at 62% 72%, rgba(46, 44, 38, 0.82) 0%, transparent 68%),
+      radial-gradient(ellipse 38% 26% at 18% 76%, rgba(40, 38, 34, 0.78) 0%, transparent 70%),
+      radial-gradient(ellipse 34% 22% at 48% 52%, rgba(238, 226, 198, 0.36) 0%, transparent 65%);
+    animation: driftClouds 38s linear infinite alternate;
+    pointer-events: none;
+  }
+  .backdrop-clouds-fast {
+    position: absolute;
+    inset: -20%;
+    opacity: 0.28;
+    background-image:
+      radial-gradient(ellipse 35% 18% at 38% 22%, rgba(244, 234, 208, 0.36) 0%, transparent 70%),
+      radial-gradient(ellipse 40% 24% at 80% 60%, rgba(30, 30, 26, 0.82) 0%, transparent 72%),
+      radial-gradient(ellipse 32% 20% at 15% 48%, rgba(34, 34, 30, 0.78) 0%, transparent 70%);
+    animation: driftCloudsFast 22s ease-in-out infinite alternate;
+    pointer-events: none;
+  }
+  @keyframes driftClouds {
+    from { transform: translate3d(-2%, -1%, 0) scale(1.04); }
+    to   { transform: translate3d(3%, 2%, 0) scale(1.08); }
+  }
+  @keyframes driftCloudsFast {
+    from { transform: translate3d(3%, -2%, 0); }
+    to   { transform: translate3d(-4%, 2%, 0); }
+  }
+  .backdrop-lightning {
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(ellipse 50% 45% at 66% 34%, rgba(255, 248, 232, 0.28) 0%, transparent 68%);
+    opacity: 0;
+    animation: stormFlash 11s infinite;
+    pointer-events: none;
+  }
+  @keyframes stormFlash {
+    0%, 72%, 75%, 78%, 100% { opacity: 0; }
+    73% { opacity: 0.85; }
+    74% { opacity: 0.2; }
+    76% { opacity: 0.55; }
+  }
+  /* W:ET background_mask + top/bottom blackgrad bands */
+  .backdrop-vignette {
+    position: absolute;
+    inset: 0;
+    background:
+      linear-gradient(to bottom, rgba(0, 0, 0, 0.54) 0%, transparent 10%, transparent 89%, rgba(0, 0, 0, 0.62) 100%),
+      radial-gradient(ellipse 76% 76% at 50% 50%, transparent 48%, rgba(16, 14, 11, 0.54) 100%);
+    pointer-events: none;
+  }
+
+  /* Centered Classic W:ET Stone & Steel Emblem (no gold!) */
+  .backdrop-emblem {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    transition: opacity 0.22s ease, transform 0.25s ease;
+  }
+  .backdrop-emblem.dimmed {
+    opacity: 0.14;
+    transform: scale(0.985);
+  }
+  .backdrop-emblem.hidden {
+    opacity: 0;
+  }
+  .emblem-svg {
+    width: min(390px, 35vw);
+    height: auto;
+    filter: drop-shadow(0 8px 22px rgba(0, 0, 0, 0.48));
+  }
+
+  /* Simulated In-Game Scene Backdrop (for Pause Menu) */
+  .backdrop-ingame {
+    position: absolute;
+    inset: 0;
+    display: none;
+    background: linear-gradient(180deg, #52595e 0%, #737771 38%, #4d4f46 56%, #2b2f28 100%);
+  }
+  .backdrop-ingame.visible { display: block; }
+  .ingame-scene-art { position: absolute; inset: 0; opacity: 0.85; }
+  .ingame-scrim {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, rgba(6, 8, 7, 0.68) 0%, rgba(6, 8, 7, 0.30) 44%, rgba(6, 8, 7, 0.18) 100%);
+  }
+  .ingame-hud-ghost {
+    position: absolute;
+    right: 22px;
+    top: 18px;
+    width: 146px;
+    height: 146px;
+    border: 1px solid rgba(180, 180, 180, 0.40);
+    background: rgba(40, 51, 43, 0.45);
+    opacity: 0.50;
+    pointer-events: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-primary);
+    letter-spacing: 0.08em;
+  }
+  .ingame-hud-bottom {
+    position: absolute;
+    left: 24px;
+    right: 24px;
+    bottom: 18px;
+    display: flex;
+    justify-content: space-between;
+    opacity: 0.40;
+    pointer-events: none;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-bright);
+  }
+
+  /* ==========================================================================
+     W:ET Tactical Window & Widget Primitives
+     ========================================================================== */
+  .et-window {
+    background: var(--bg-fui);
+    backdrop-filter: blur(2px);
+    border: 1px solid var(--border);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+    display: flex;
+    flex-direction: column;
+  }
+  .et-window-browser {
+    background: var(--bg-fui-dense);
+    backdrop-filter: blur(3px);
+  }
+  .et-window-solid {
+    background: var(--bg-ingame);
+    backdrop-filter: blur(4px);
+  }
+
+  /* Iconic W:ET olive-slate horizontal gradient titlebar */
+  .et-titlebar {
+    height: 28px;
+    min-height: 28px;
+    padding: 0 9px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: linear-gradient(
+      90deg,
+      var(--olive-hdr) 0%,
+      var(--olive-hdr) 38%,
+      var(--olive-hdr-mid) 68%,
+      var(--olive-hdr-fade) 100%
+    );
+    border-bottom: 1px solid var(--border-title);
+  }
+  .et-titlebar-title {
+    font-family: var(--font-display);
+    font-size: 14.5px;
+    font-weight: 700;
+    letter-spacing: 0.10em;
+    text-transform: uppercase;
+    color: var(--text-header);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .et-titlebar-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  /* Clean W:ET SUBWINDOW section */
+  .et-section {
+    background: var(--bg-sub);
+    border: 1px solid var(--border-subtle);
+    padding: 10px 12px;
+  }
+  .et-section-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: -10px -12px 10px;
+    padding: 4px 10px;
+    background: linear-gradient(
+      90deg,
+      rgba(56, 70, 59, 0.72) 0%,
+      rgba(56, 70, 59, 0.42) 48%,
+      rgba(56, 70, 59, 0.04) 100%
+    );
+    border-bottom: 1px solid var(--border-title);
+  }
+  .et-section-title {
+    font-family: var(--font-display);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.10em;
+    text-transform: uppercase;
+    color: var(--text-header);
+  }
+
+  /* Authentic W:ET rectangular steel-glass buttons */
+  .et-btn {
+    appearance: none;
+    border-radius: 0;
+    background: var(--btn-bg);
+    border: 1px solid var(--border-recess);
+    box-shadow: inset 0 0 0 1px rgba(170, 174, 168, 0.14);
+    color: var(--text-button);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    height: 29px;
+    padding: 0 13px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    transition: background 0.09s ease, border-color 0.09s ease, color 0.09s ease;
+    white-space: nowrap;
+  }
+  .et-btn:hover:not(:disabled) {
+    background: var(--btn-bg-hover);
+    border-color: var(--border-hover);
+    color: var(--text-bright);
+  }
+  .et-btn:active:not(:disabled) {
+    background: var(--btn-bg-active);
+  }
+  .et-btn:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+  }
+
+  /* Primary CTA — Authentic W:ET sage-olive steel with crisp silver edge */
+  .et-btn-primary {
+    background: var(--btn-primary-bg);
+    border: 1px solid var(--border);
+    box-shadow: inset 0 1px 0 rgba(210, 224, 212, 0.18);
+    color: var(--text-bright);
+  }
+  .et-btn-primary:hover:not(:disabled) {
+    background: var(--btn-primary-hov);
+    border-color: var(--border-hover);
+    color: #fff;
+  }
+
+  /* Danger / Exit — W:ET crimson */
+  .et-btn-danger {
+    background: var(--crimson-bg);
+    border: 1px solid var(--crimson-stroke);
+    color: #f0d0ce;
+  }
+  .et-btn-danger:hover:not(:disabled) {
+    background: var(--crimson-bg-hover);
+    border-color: var(--crimson-bright);
+    color: #fff;
+  }
+
+  .et-btn-sm {
+    height: 23px;
+    padding: 0 9px;
+    font-size: 10.5px;
+  }
+  .et-btn-lg {
+    height: 35px;
+    font-size: 13px;
+    letter-spacing: 0.09em;
+  }
+  .et-btn-close {
+    width: 22px;
+    height: 20px;
+    padding: 0;
+    font-size: 11px;
+  }
+
+  /* Inputs & Selects */
+  .et-input, .et-select {
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: 0;
+    color: var(--text-bright);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    height: 27px;
+    padding: 0 8px;
+    outline: none;
+  }
+  .et-input:focus, .et-select:focus {
+    border-color: var(--border-hover);
+    background: rgba(14, 18, 15, 0.86);
+  }
+  .et-input::placeholder { color: var(--text-dim); }
+  .et-select option { background: #171b18; color: var(--text-bright); }
+
+  /* Segmented Control (W:ET steel tab strip) */
+  .et-segmented {
+    display: inline-flex;
+    border: 1px solid var(--border);
+    background: rgba(10, 12, 10, 0.62);
+  }
+  .et-seg-btn {
+    background: transparent;
+    border: none;
+    border-right: 1px solid var(--border-subtle);
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 5px 10px;
+    cursor: pointer;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .et-seg-btn:last-child { border-right: none; }
+  .et-seg-btn:hover { color: var(--text-bright); background: rgba(255,255,255,0.06); }
+  .et-seg-btn.active {
+    background: var(--olive-active);
+    color: var(--text-bright);
+    box-shadow: inset 0 -2px 0 var(--text-bright);
+  }
+
+  /* Filter Chip */
+  .et-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    padding: 0 8px;
+    background: rgba(22, 24, 22, 0.56);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-button);
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .et-chip:hover {
+    border-color: var(--border-hover);
+    color: var(--text-bright);
+  }
+  .et-chip.active {
+    background: var(--olive-active);
+    border-color: var(--border-hover);
+    color: var(--text-bright);
+  }
+  .et-chip .dot {
+    width: 7px;
+    height: 7px;
+    border: 1px solid var(--border);
+    background: transparent;
+  }
+  .et-chip.active .dot {
+    background: var(--compat-green);
+    border-color: #9be69b;
+  }
+
+  /* Range slider */
+  input[type="range"].et-slider {
+    -webkit-appearance: none;
+    appearance: none;
+    height: 4px;
+    background: #272d28;
+    border: 1px solid var(--border-subtle);
+    outline: none;
+    width: 168px;
+  }
+  input[type="range"].et-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 11px;
+    height: 16px;
+    background: var(--olive-bright);
+    border: 1px solid var(--text-bright);
+    cursor: pointer;
+  }
+
+  /* Tactical Rocker Toggle */
+  .et-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    font-size: 12px;
+    color: var(--text-primary);
+  }
+  .et-toggle-box {
+    width: 34px;
+    height: 17px;
+    background: rgba(12, 14, 12, 0.85);
+    border: 1px solid var(--border);
+    position: relative;
+    transition: all 0.12s ease;
+  }
+  .et-toggle-box::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 11px;
+    height: 11px;
+    background: var(--text-muted);
+    transition: transform 0.12s ease, background 0.12s ease;
+  }
+  .et-toggle.on .et-toggle-box {
+    border-color: var(--border-hover);
+    background: var(--olive-active);
+  }
+  .et-toggle.on .et-toggle-box::after {
+    transform: translateX(17px);
+    background: var(--text-bright);
+  }
+
+  /* Keybind hint footer strip */
+  .et-hints {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+  .et-key {
+    display: inline-block;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--text-bright);
+    background: rgba(44, 48, 44, 0.82);
+    border: 1px solid var(--border);
+    padding: 1px 5px;
+    margin-right: 4px;
+  }
+
+  /* Canonical Quake ^1–^8 color codes */
+  .q1 { color: #e64540; }
+  .q2 { color: #54c854; }
+  .q3 { color: #ebd456; }
+  .q4 { color: #4d90e8; }
+  .q5 { color: #4ed0dc; }
+  .q7 { color: #f0f0ec; }
+  .q8 { color: #e2903c; }
+
+  .cvar-tag {
+    display: none;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-dim);
+    margin-left: 6px;
+  }
+  body.show-cvars .cvar-tag { display: inline; }
+
+  /* ==========================================================================
+     SCREEN 1: MAIN MENU (Classic Top-Left W:ET Smoke-Glass Panel)
+     ========================================================================== */
+  .screen {
+    position: absolute;
+    inset: 0;
+    display: none;
+  }
+  .screen.active { display: block; }
+
+  .main-rail {
+    position: absolute;
+    top: 22px;
+    left: 24px;
+    width: 248px;
+  }
+  .main-rail-body {
+    padding: 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .profile-card {
+    background: rgba(0, 0, 0, 0.28);
+    border: 1px solid var(--border-subtle);
+    padding: 7px 9px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    cursor: pointer;
+    margin-bottom: 3px;
+  }
+  .profile-card:hover {
+    border-color: var(--border-hover);
+    background: rgba(56, 70, 59, 0.42);
+  }
+  .profile-avatar {
+    width: 30px;
+    height: 30px;
+    background: var(--olive-hdr);
+    border: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--text-bright);
+    flex-shrink: 0;
+  }
+  .profile-info { min-width: 0; flex: 1; }
+  .profile-name {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .profile-sub { font-size: 10.5px; color: var(--text-muted); margin-top: 1px; }
+  .profile-switch-hint {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    color: var(--text-button);
+    letter-spacing: 0.05em;
+  }
+
+  /* Quick Rejoin strip under PLAY */
+  .rejoin-strip {
+    background: rgba(0, 0, 0, 0.30);
+    border: 1px solid var(--border-subtle);
+    border-left: 2px solid var(--compat-green);
+    padding: 6px 8px;
+    cursor: pointer;
+    margin-bottom: 3px;
+  }
+  .rejoin-strip:hover {
+    background: rgba(56, 70, 59, 0.48);
+    border-color: var(--border-hover);
+    border-left-color: var(--compat-green);
+  }
+  .rejoin-label {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    letter-spacing: 0.07em;
+    color: var(--compat-green);
+    text-transform: uppercase;
+    font-weight: 700;
+  }
+  .rejoin-server {
+    font-size: 11.5px;
+    color: var(--text-bright);
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .rejoin-meta {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-muted);
+    margin-top: 1px;
+  }
+
+  .menu-divider {
+    height: 1px;
+    background: var(--border-subtle);
+    margin: 4px 0;
+  }
+
+  .nav-btn {
+    width: 100%;
+    justify-content: flex-start;
+    padding: 0 11px;
+    position: relative;
+  }
+  .nav-btn .nav-meta {
+    margin-left: auto;
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--text-muted);
+  }
+  .nav-btn-play {
+    height: 36px;
+    font-size: 13.5px;
+    letter-spacing: 0.10em;
+    justify-content: space-between;
+  }
+  .nav-btn-play::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 3px;
+    background: var(--text-bright);
+  }
+
+  /* Classic W:ET bottom-left crimson version string + subtle utility bar */
+  .main-bottom-left {
+    position: absolute;
+    left: 24px;
+    bottom: 14px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .version-stamp {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--crimson-bright);
+    background: rgba(0, 0, 0, 0.36);
+    border: 1px solid rgba(156, 158, 154, 0.38);
+    padding: 4px 9px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .version-stamp:hover {
+    border-color: var(--border-hover);
+    background: rgba(56, 70, 59, 0.56);
+    color: var(--text-bright);
+  }
+  .update-pill {
+    font-size: 9.5px;
+    color: var(--text-bright);
+    background: var(--olive-solid);
+    border: 1px solid var(--border);
+    padding: 1px 5px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+  }
+
+  .main-bottom-right {
+    position: absolute;
+    right: 24px;
+    bottom: 14px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .utility-strip {
+    background: rgba(0, 0, 0, 0.36);
+    border: 1px solid var(--border);
+    padding: 4px 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    color: var(--text-button);
+  }
+  .utility-strip select {
+    background: transparent;
+    border: none;
+    color: var(--text-bright);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    cursor: pointer;
+    outline: none;
+  }
+  .utility-strip select option { background: #161a17; color: var(--text-bright); }
+  .utility-link {
+    background: none;
+    border: none;
+    color: var(--text-button);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    padding: 2px 4px;
+    text-transform: uppercase;
+  }
+  .utility-link:hover { color: var(--text-bright); }
+
+  /* ==========================================================================
+     SCREEN 2: SERVER BROWSER (Authentic W:ET Play Online Glass + Inspector)
+     ========================================================================== */
+  .browser-shell {
+    position: absolute;
+    inset: 18px 24px;
+    max-width: 1260px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .motd-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 5px 10px;
+    background: rgba(0, 0, 0, 0.38);
+    border-bottom: 1px solid var(--border-subtle);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-primary);
+  }
+  .motd-strip.hidden { display: none; }
+  .motd-label {
+    color: var(--text-bright);
+    background: var(--olive-hdr);
+    padding: 1px 5px;
+    font-weight: 700;
+    margin-right: 7px;
+  }
+
+  .browser-toolbar {
+    padding: 8px 11px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: rgba(0, 0, 0, 0.24);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .toolbar-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .source-tabs {
+    display: inline-flex;
+    border: 1px solid var(--border);
+    background: rgba(0, 0, 0, 0.36);
+  }
+  .source-tab {
+    background: transparent;
+    border: none;
+    border-right: 1px solid var(--border-subtle);
+    color: var(--text-button);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    padding: 6px 13px;
+    cursor: pointer;
+    text-transform: uppercase;
+  }
+  .source-tab:last-child { border-right: none; }
+  .source-tab:hover { color: var(--text-bright); background: rgba(120, 124, 120, 0.25); }
+  .source-tab.active {
+    background: var(--olive-active);
+    color: var(--text-bright);
+    box-shadow: inset 0 -2px 0 var(--text-bright);
+  }
+
+  .toolbar-controls {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1;
+    justify-content: flex-end;
+  }
+  .search-wrap {
+    position: relative;
+    flex: 1;
+    max-width: 280px;
+    min-width: 160px;
+  }
+  .search-wrap input { width: 100%; padding-left: 25px; }
+  .search-icon {
+    position: absolute;
+    left: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--text-muted);
+    font-size: 12px;
+    pointer-events: none;
+  }
+
+  .quick-filters {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .filter-badge {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    background: var(--text-bright);
+    color: #121513;
+    padding: 0 5px;
+    font-weight: 700;
+  }
+
+  .adv-filters-popover {
+    display: none;
+    margin-top: 4px;
+    padding: 10px 12px;
+    background: rgba(12, 15, 13, 0.94);
+    border: 1px solid var(--border);
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.65);
+  }
+  .adv-filters-popover.open { display: block; }
+  .adv-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(140px, 1fr));
+    gap: 7px 14px;
+    margin-bottom: 10px;
+  }
+  .tri-item {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11.5px;
+    color: var(--text-button);
+    cursor: pointer;
+    padding: 3px 4px;
+  }
+  .tri-item:hover { color: var(--text-bright); background: rgba(255,255,255,0.04); }
+  .tri-box {
+    width: 14px;
+    height: 14px;
+    border: 1px solid var(--border);
+    background: rgba(8, 10, 9, 0.85);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+  .tri-item[data-state="with"] .tri-box {
+    border-color: var(--compat-green);
+    background: var(--compat-bg);
+    color: #b4f0b4;
+  }
+  .tri-item[data-state="without"] .tri-box {
+    border-color: var(--crimson);
+    background: var(--crimson-bg);
+    color: #f6a4a0;
+  }
+
+  .browser-split {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 1fr 312px;
+  }
+
+  .server-table-wrap {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    border-right: 1px solid var(--border);
+  }
+  .server-table-hdr {
+    display: grid;
+    grid-template-columns: 1fr 124px 86px 52px 66px 86px 36px;
+    background: rgba(22, 26, 23, 0.78);
+    border-bottom: 1px solid var(--border);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: var(--text-header);
+    text-transform: uppercase;
+  }
+  .th-cell {
+    padding: 6px 8px;
+    cursor: pointer;
+    border-right: 1px solid rgba(156, 158, 154, 0.18);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .th-cell:last-child { border-right: none; justify-content: center; cursor: default; }
+  .th-cell:hover:not(:last-child) { color: var(--text-bright); background: rgba(120, 124, 120, 0.25); }
+  .th-cell.sorted { color: var(--text-bright); background: var(--olive-active); }
+
+  .server-rows {
+    flex: 1;
+    overflow-y: auto;
+    min-height: 0;
+  }
+  .server-row {
+    display: grid;
+    grid-template-columns: 1fr 124px 86px 52px 66px 86px 36px;
+    align-items: center;
+    height: 29px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.03);
+    background: var(--bg-row-dark);
+    cursor: pointer;
+  }
+  .server-row:nth-child(even) { background: var(--bg-row-alt); }
+  .server-row:hover { background: var(--bg-row-hover); }
+  .server-row.selected {
+    background: var(--bg-row-selected);
+    box-shadow: inset 3px 0 0 var(--text-bright), inset 0 1px 0 var(--border), inset 0 -1px 0 var(--border);
+  }
+  .td-cell {
+    padding: 0 8px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .srv-name-cell { display: flex; align-items: center; gap: 6px; }
+  .badge-etg {
+    font-size: 9px;
+    font-weight: 700;
+    padding: 1px 4px;
+    border: 1px solid var(--border);
+    background: rgba(56, 70, 59, 0.72);
+    color: var(--text-bright);
+    letter-spacing: 0.04em;
+    flex-shrink: 0;
+  }
+  .badge-etg.native {
+    background: rgba(74, 96, 78, 0.90);
+    border-color: var(--border-hover);
+  }
+  .badge-lock { font-size: 10px; color: var(--text-bright); flex-shrink: 0; }
+  .badge-pure { font-size: 9.5px; color: var(--compat-green); font-weight: 700; flex-shrink: 0; }
+  .ping-good { color: #72cf72; }
+  .ping-mid  { color: var(--warn-amber); }
+  .ping-bad  { color: var(--crimson-bright); }
+  .mod-ok    { color: #7fd47f; }
+  .mod-bad   { color: var(--crimson-bright); }
+  .star-btn {
+    background: none;
+    border: none;
+    cursor: pointer;
+    font-size: 14px;
+    color: var(--text-dim);
+    padding: 0;
+    width: 100%;
+    height: 100%;
+  }
+  .star-btn:hover { color: var(--text-bright); }
+  .star-btn.fav { color: #e2d488; }
+
+  /* Right-hand Unified Server Inspector */
+  .inspector {
+    display: flex;
+    flex-direction: column;
+    background: rgba(10, 12, 11, 0.52);
+    min-height: 0;
+  }
+  .inspector-hero {
+    position: relative;
+    height: 148px;
+    background: #0d100e;
+    border-bottom: 1px solid var(--border);
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+  .inspector-hero svg { width: 100%; height: 100%; display: block; }
+  .inspector-hero-overlay {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(180deg, rgba(0,0,0,0.22) 0%, rgba(10,12,11,0.30) 45%, rgba(10,12,11,0.90) 100%);
+    padding: 9px 11px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .hero-top-badges { display: flex; justify-content: space-between; align-items: flex-start; }
+  .hero-pill {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 6px;
+    background: rgba(10, 12, 11, 0.78);
+    border: 1px solid var(--border);
+    color: var(--text-bright);
+  }
+  .hero-map-title {
+    font-family: var(--font-display);
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-bright);
+    line-height: 1.1;
+  }
+  .hero-srv-name {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .inspector-meta {
+    padding: 8px 11px;
+    border-bottom: 1px solid var(--border-subtle);
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 5px 10px;
+    font-size: 11px;
+    background: rgba(0, 0, 0, 0.22);
+  }
+  .meta-k { color: var(--text-muted); font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; }
+  .meta-v { font-family: var(--font-mono); color: var(--text-bright); font-size: 11px; }
+
+  .inspector-tabs {
+    display: flex;
+    border-bottom: 1px solid var(--border);
+  }
+  .insp-tab {
+    flex: 1;
+    background: rgba(0, 0, 0, 0.34);
+    border: none;
+    border-right: 1px solid var(--border-subtle);
+    color: var(--text-button);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 6px 6px;
+    cursor: pointer;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  .insp-tab:last-child { border-right: none; }
+  .insp-tab:hover { color: var(--text-bright); }
+  .insp-tab.active {
+    color: var(--text-bright);
+    background: var(--olive-active);
+    box-shadow: inset 0 -2px 0 var(--text-bright);
+  }
+
+  .inspector-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 6px 10px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    min-height: 0;
+  }
+  .player-row, .rule-row {
+    display: flex;
+    justify-content: space-between;
+    padding: 4px 4px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  }
+  .player-row:nth-child(even), .rule-row:nth-child(even) { background: rgba(255, 255, 255, 0.03); }
+
+  .inspector-footer {
+    padding: 9px 11px;
+    border-top: 1px solid var(--border);
+    background: rgba(0, 0, 0, 0.42);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .inspector-secondary-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr 32px;
+    gap: 6px;
+  }
+
+  .browser-footer {
+    height: 34px;
+    padding: 0 11px;
+    border-top: 1px solid var(--border);
+    background: rgba(0, 0, 0, 0.44);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  /* ==========================================================================
+     SCREEN 3: OPTIONS (Consolidated 6 Categories + Search)
+     ========================================================================== */
+  .options-shell {
+    position: absolute;
+    inset: 22px 24px;
+    max-width: 980px;
+    max-height: 680px;
+    margin: auto;
+    display: flex;
+    flex-direction: column;
+  }
+  .options-body {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 218px 1fr;
+  }
+  .options-sidebar {
+    background: rgba(0, 0, 0, 0.34);
+    border-right: 1px solid var(--border);
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .options-search { margin-bottom: 7px; }
+  .options-search input { width: 100%; padding-left: 25px; }
+
+  .opt-cat-btn {
+    background: rgba(62, 66, 62, 0.22);
+    border: 1px solid transparent;
+    color: var(--text-button);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    text-align: left;
+    padding: 8px 10px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .opt-cat-btn:hover {
+    background: rgba(112, 116, 110, 0.28);
+    border-color: var(--border-subtle);
+    color: var(--text-bright);
+  }
+  .opt-cat-btn.active {
+    background: var(--olive-active);
+    border-color: var(--border);
+    box-shadow: inset 3px 0 0 var(--text-bright);
+    color: var(--text-bright);
+  }
+  .opt-cat-sub {
+    font-family: var(--font-sans);
+    font-size: 10px;
+    font-weight: 400;
+    color: var(--text-muted);
+    text-transform: none;
+    letter-spacing: 0;
+    display: block;
+    margin-top: 2px;
+  }
+
+  .options-content-wrap { display: flex; flex-direction: column; min-height: 0; }
+  .options-content {
+    flex: 1;
+    overflow-y: auto;
+    padding: 13px 15px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+  .opt-page { display: none; flex-direction: column; gap: 11px; }
+  .opt-page.active { display: flex; }
+
+  /* Preset cards */
+  .preset-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .preset-card {
+    background: rgba(46, 50, 47, 0.36);
+    border: 1px solid var(--border-subtle);
+    padding: 9px 10px;
+    cursor: pointer;
+  }
+  .preset-card:hover { border-color: var(--border-hover); background: rgba(74, 80, 74, 0.42); }
+  .preset-card.active {
+    background: var(--olive-active);
+    border-color: var(--border-hover);
+    box-shadow: inset 0 2px 0 var(--text-bright);
+  }
+  .preset-title {
+    font-family: var(--font-display);
+    font-size: 13.5px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--text-bright);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .preset-desc { font-size: 11px; color: var(--text-primary); opacity: 0.82; margin-top: 4px; line-height: 1.35; }
+
+  .opt-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 7px 0;
+    border-bottom: 1px solid rgba(146, 150, 144, 0.14);
+  }
+  .opt-row:last-child { border-bottom: none; padding-bottom: 0; }
+  .opt-row.hidden-search { display: none; }
+  .opt-label-col { min-width: 0; }
+  .opt-label { font-size: 12.5px; font-weight: 500; color: var(--text-bright); }
+  .opt-help { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+  .opt-ctrl { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .val-readout {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--text-bright);
+    min-width: 46px;
+    text-align: right;
+  }
+
+  /* Sticky dirty display bar */
+  .dirty-banner {
+    display: none;
+    padding: 8px 14px;
+    background: rgba(56, 70, 59, 0.94);
+    border-top: 1px solid var(--border-hover);
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 12px;
+    color: var(--text-bright);
+  }
+  .dirty-banner.visible { display: flex; }
+
+  .quake-swatches { display: flex; gap: 4px; margin-top: 5px; }
+  .q-swatch {
+    width: 18px;
+    height: 18px;
+    border: 1px solid rgba(255,255,255,0.34);
+    cursor: pointer;
+    font-family: var(--font-mono);
+    font-size: 9px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #111;
+  }
+  .q-swatch:hover { transform: scale(1.1); border-color: #fff; }
+
+  .options-footer {
+    height: 42px;
+    padding: 0 12px;
+    border-top: 1px solid var(--border);
+    background: rgba(0, 0, 0, 0.44);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  /* ==========================================================================
+     SCREEN 4: IN-GAME PAUSE MENU (Authentic W:ET Dark Glass + Match Header)
+     ========================================================================== */
+  .ingame-rail {
+    position: absolute;
+    top: 24px;
+    left: 26px;
+    width: 268px;
+  }
+  .match-header-card {
+    background: rgba(0, 0, 0, 0.36);
+    border: 1px solid var(--border-subtle);
+    padding: 8px 10px;
+    margin-bottom: 6px;
+  }
+  .match-map-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .match-map-name {
+    font-family: var(--font-display);
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--text-bright);
+    text-transform: uppercase;
+  }
+  .match-srv-name {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-primary);
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .match-meta-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 5px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-muted);
+  }
+  .pause-group-label {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    letter-spacing: 0.10em;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    margin: 6px 0 3px 2px;
+  }
+
+  /* ==========================================================================
+     UNIFIED SINGLE-MODAL LAYER + DIMMED SCRIM
+     ========================================================================== */
+  .modal-scrim {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.56);
+    backdrop-filter: blur(2px);
+    z-index: 400;
+    display: none;
+    align-items: center;
+    justify-content: center;
+  }
+  .modal-scrim.open { display: flex; }
+  .modal-box { display: none; width: 440px; max-width: calc(100% - 32px); }
+  .modal-box.open { display: flex; }
+  .modal-box.modal-wide { width: 680px; }
+  .modal-body { padding: 13px; display: flex; flex-direction: column; gap: 10px; }
+  .modal-footer {
+    padding: 9px 13px;
+    border-top: 1px solid var(--border);
+    background: rgba(0, 0, 0, 0.36);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .map-picker-grid { display: grid; grid-template-columns: 220px 1fr; gap: 12px; }
+  .map-list {
+    height: 228px;
+    overflow-y: auto;
+    border: 1px solid var(--border);
+    background: rgba(0, 0, 0, 0.42);
+  }
+  .map-item {
+    padding: 7px 10px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-button);
+    cursor: pointer;
+    border-bottom: 1px solid rgba(255,255,255,0.03);
+    display: flex;
+    justify-content: space-between;
+  }
+  .map-item:hover { background: var(--bg-row-hover); color: var(--text-bright); }
+  .map-item.selected {
+    background: var(--bg-row-selected);
+    color: var(--text-bright);
+    box-shadow: inset 3px 0 0 var(--text-bright);
+  }
+
+  .toast {
+    position: fixed;
+    right: 22px;
+    bottom: 20px;
+    z-index: 950;
+    background: rgba(14, 17, 15, 0.94);
+    border: 1px solid var(--border-hover);
+    border-left: 3px solid var(--olive-bright);
+    padding: 8px 13px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--text-bright);
+    box-shadow: 0 8px 22px rgba(0,0,0,0.6);
+    opacity: 0;
+    transform: translateY(8px);
+    pointer-events: none;
+    transition: all 0.16s ease;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+
+  ::-webkit-scrollbar { width: 7px; height: 7px; }
+  ::-webkit-scrollbar-track { background: rgba(0, 0, 0, 0.45); }
+  ::-webkit-scrollbar-thumb { background: rgba(146, 150, 144, 0.45); }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(196, 200, 194, 0.70); }
+</style>
+</head>
+<body>
+
+<!-- ========================================================================
+     PREVIEW HARNESS BAR
+     ======================================================================== -->
+<div class="preview-bar">
+  <div class="preview-bar-left">
+    <span class="preview-tag">W:ET Palette</span>
+    <div class="preview-tabs">
+      <button class="preview-tab active" data-screen="main">1. Main Menu</button>
+      <button class="preview-tab" data-screen="browser">2. Play Online</button>
+      <button class="preview-tab" data-screen="options">3. Options (6 Tabs)</button>
+      <button class="preview-tab" data-screen="ingame">4. In-Game Esc</button>
+    </div>
+  </div>
+  <div class="preview-bar-right">
+    <label class="preview-toggle" title="Toggle raw engine cvar names in Options">
+      <input type="checkbox" id="toggleCvars" /> Show raw cvars
+    </label>
+    <span><strong style="color:var(--text-bright)">ESC</strong> closes modals / goes back</span>
+  </div>
+</div>
+
+<!-- ========================================================================
+     GAME VIEWPORT
+     ======================================================================== -->
+<div class="viewport">
+
+  <!-- Authentic W:ET Warm Khaki-Parchment Storm Backdrop -->
+  <div class="backdrop-menu" id="backdropMenu">
+    <div class="backdrop-clouds"></div>
+    <div class="backdrop-clouds-fast"></div>
+    <div class="backdrop-lightning"></div>
+    <div class="backdrop-vignette"></div>
+
+    <!-- Classic W:ET Monochrome Steel & Crimson Center Emblem -->
+    <div class="backdrop-emblem" id="backdropEmblem">
+      <svg class="emblem-svg" viewBox="0 0 420 230" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="gunmetal" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#606460"/>
+            <stop offset="48%" stop-color="#303431"/>
+            <stop offset="100%" stop-color="#171917"/>
+          </linearGradient>
+          <linearGradient id="silver" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#ecece6"/>
+            <stop offset="55%" stop-color="#aeb2aa"/>
+            <stop offset="100%" stop-color="#686c66"/>
+          </linearGradient>
+        </defs>
+        <!-- Wing chevrons -->
+        <path d="M36 74 L148 74 L164 90 L70 90 Z" fill="url(#gunmetal)" stroke="#aeb2aa" stroke-opacity="0.45"/>
+        <path d="M58 98 L156 98 L168 112 L88 112 Z" fill="url(#gunmetal)" stroke="#aeb2aa" stroke-opacity="0.38"/>
+        <path d="M384 74 L272 74 L256 90 L350 90 Z" fill="url(#gunmetal)" stroke="#aeb2aa" stroke-opacity="0.45"/>
+        <path d="M362 98 L264 98 L252 112 L332 112 Z" fill="url(#gunmetal)" stroke="#aeb2aa" stroke-opacity="0.38"/>
+
+        <!-- Center W:ET Steel Shield + Crimson Core Accent -->
+        <polygon points="210,18 266,44 266,116 210,152 154,116 154,44" fill="url(#gunmetal)" stroke="url(#silver)" stroke-width="2.2"/>
+        <polygon points="210,28 256,50 256,110 210,141 164,110 164,50" fill="#181a18" stroke="#b8221e" stroke-opacity="0.72" stroke-width="1.3"/>
+        <line x1="210" y1="42" x2="210" y2="126" stroke="#c8ccc4" stroke-opacity="0.22" stroke-width="1"/>
+        <line x1="172" y1="84" x2="248" y2="84" stroke="#c8ccc4" stroke-opacity="0.22" stroke-width="1"/>
+        <text x="210" y="99" text-anchor="middle" font-family="Bahnschrift, Arial Narrow, sans-serif" font-weight="800" font-size="44" letter-spacing="4" fill="url(#silver)">ET</text>
+
+        <!-- Stenciled title plate -->
+        <rect x="78" y="160" width="264" height="40" fill="rgba(14,16,14,0.74)" stroke="rgba(182,186,180,0.65)" stroke-width="1.2"/>
+        <rect x="78" y="160" width="264" height="3" fill="#b8221e" opacity="0.88"/>
+        <text x="210" y="187" text-anchor="middle" font-family="Bahnschrift, Arial Narrow, sans-serif" font-weight="700" font-size="24" letter-spacing="8" fill="#ecece6">ETGOLD</text>
+        <text x="210" y="216" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" letter-spacing="3.5" fill="#1e1b16" font-weight="700">WOLFENSTEIN: ENEMY TERRITORY</text>
+      </svg>
+    </div>
+  </div>
+
+  <!-- Simulated In-Game Scene (for Pause Menu) -->
+  <div class="backdrop-ingame" id="backdropIngame">
+    <svg class="ingame-scene-art" viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice">
+      <rect width="1280" height="720" fill="#464d4b"/>
+      <polygon points="0,420 210,360 390,395 620,310 890,365 1110,295 1280,340 1280,720 0,720" fill="#2f3530"/>
+      <polygon points="780,450 780,235 838,228 848,450" fill="#232824"/>
+      <rect x="880" y="340" width="220" height="160" fill="#282e29"/>
+      <rect x="920" y="375" width="38" height="58" fill="#131714"/>
+      <rect x="984" y="375" width="38" height="58" fill="#131714"/>
+      <polygon points="0,490 1280,450 1280,720 0,720" fill="#1e221e"/>
+    </svg>
+    <div class="ingame-scrim"></div>
+    <div class="ingame-hud-ghost">COMPASS / RADAR</div>
+    <div class="ingame-hud-bottom">
+      <span>HP 100 &nbsp;|&nbsp; STAMINA █████</span>
+      <span>MP40 &nbsp; 32 / 96</span>
+    </div>
+  </div>
+
+  <!-- ======================================================================
+       SCREEN 1: MAIN MENU
+       ====================================================================== -->
+  <section class="screen active" id="screen-main">
+    <div class="et-window main-rail">
+      <div class="et-titlebar">
+        <span class="et-titlebar-title">WELCOME</span>
+        <span class="et-titlebar-meta" style="font-family:var(--font-mono);font-size:10px;color:var(--text-header)">ONLINE</span>
+      </div>
+
+      <div class="main-rail-body">
+        <!-- Clickable Profile Identity -->
+        <div class="profile-card" onclick="openModal('profile')" title="Click to switch or manage profiles">
+          <div class="profile-avatar">ET</div>
+          <div class="profile-info">
+            <div class="profile-name" id="mainPlayerName"><span class="q1">ET</span><span class="q7">Gold</span><span class="q3">Player</span></div>
+            <div class="profile-sub">Profile: <span id="mainProfileName">krazy</span></div>
+          </div>
+          <span class="profile-switch-hint">SWITCH ▸</span>
+        </div>
+
+        <!-- Primary CTA (W:ET sage-olive steel, higher visual weight than secondary steel) -->
+        <button class="et-btn et-btn-primary nav-btn nav-btn-play" onclick="switchScreen('browser')">
+          <span>PLAY ONLINE</span>
+          <span style="font-size:10.5px;color:var(--text-header)">142 ▸</span>
+        </button>
+
+        <!-- One-click Quick Rejoin -->
+        <div class="rejoin-strip" onclick="showToast('Connecting to [ETG] Iron Valley 128p (198.51.100.42:27960)...')">
+          <div class="rejoin-label">↻ QUICK REJOIN</div>
+          <div class="rejoin-server"><span class="q3">[ETG]</span> Iron Valley 128p Native</div>
+          <div class="rejoin-meta">ironvalley · 64/128 · <span class="ping-good">28 ms</span></div>
+        </div>
+
+        <div class="menu-divider"></div>
+
+        <!-- Secondary Nav -->
+        <button class="et-btn nav-btn" onclick="openModal('mapExplorer')">
+          <span>EXPLORE MAP</span>
+          <span class="nav-meta">OFFLINE</span>
+        </button>
+        <button class="et-btn nav-btn" onclick="showToast('Replays / Demo Browser (14 recorded demos)')">
+          <span>REPLAYS</span>
+          <span class="nav-meta">14</span>
+        </button>
+        <button class="et-btn nav-btn" onclick="switchScreen('options')">
+          <span>OPTIONS</span>
+        </button>
+        <button class="et-btn nav-btn" onclick="showToast('Mods Switcher — Current: etmain')">
+          <span>MODS</span>
+          <span class="nav-meta">etmain</span>
+        </button>
+
+        <div class="menu-divider"></div>
+
+        <button class="et-btn et-btn-danger nav-btn" onclick="openModal('quit')">
+          <span>EXIT</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Classic W:ET bottom-left crimson version stamp -->
+    <div class="main-bottom-left">
+      <button class="version-stamp" onclick="openModal('about')" title="View Changelog, Updates & Credits">
+        <span>ETGold 0.2.3</span>
+        <span class="update-pill">UPDATE 0.2.4</span>
+      </button>
+    </div>
+
+    <!-- Quiet bottom-right utility bar -->
+    <div class="main-bottom-right">
+      <div class="utility-strip">
+        <button class="utility-link" onclick="openModal('about')">CHANGELOG</button>
+        <span style="opacity:0.35">|</span>
+        <button class="utility-link" onclick="openModal('about', 'credits')">CREDITS</button>
+        <span style="opacity:0.35">|</span>
+        <select aria-label="Language" onchange="showToast('UI Language set to ' + this.value)">
+          <option>EN · English</option>
+          <option>DE · Deutsch</option>
+          <option>FR · Français</option>
+          <option>PL · Polski</option>
+        </select>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================================
+       SCREEN 2: PLAY ONLINE / SERVER BROWSER
+       ====================================================================== -->
+  <section class="screen" id="screen-browser">
+    <div class="et-window et-window-browser browser-shell">
+      <div class="et-titlebar">
+        <span class="et-titlebar-title">
+          PLAY ONLINE
+          <span style="font-family:var(--font-mono);font-size:11px;font-weight:500;color:var(--text-muted);letter-spacing:0.04em" id="browserCountLabel">7 / 7 SERVERS</span>
+        </span>
+        <div class="et-titlebar-meta">
+          <span style="font-family:var(--font-mono);font-size:11px">Updated 12s ago</span>
+          <button class="et-btn et-btn-sm" onclick="switchScreen('main')">← BACK</button>
+        </div>
+      </div>
+
+      <!-- Conditional 1-line dismissible MOTD -->
+      <div class="motd-strip" id="motdStrip">
+        <div>
+          <span class="motd-label">MOTD</span>
+          <span>ETGold 0.2.3 live — Try <span class="q3">Iron Valley 128p</span> on official ETG Native servers!</span>
+        </div>
+        <button class="et-btn et-btn-close" onclick="document.getElementById('motdStrip').classList.add('hidden')" title="Dismiss MOTD">×</button>
+      </div>
+
+      <!-- Slim Toolbar -->
+      <div class="browser-toolbar">
+        <div class="toolbar-row">
+          <div class="source-tabs" id="sourceTabs">
+            <button class="source-tab active" data-source="internet">Internet</button>
+            <button class="source-tab" data-source="favorites">Favorites</button>
+            <button class="source-tab" data-source="local">Local</button>
+            <button class="source-tab" data-source="recent">Recent</button>
+          </div>
+
+          <div class="toolbar-controls">
+            <div class="search-wrap">
+              <span class="search-icon">⌕</span>
+              <input class="et-input" id="serverSearch" type="text" placeholder="Search server, map, mod..." />
+            </div>
+            <button class="et-btn et-btn-sm" id="advFilterBtn" onclick="toggleAdvFilters()">
+              FILTERS <span class="filter-badge" id="advFilterCount" style="display:none">0</span>
+            </button>
+            <button class="et-btn et-btn-sm" onclick="openModal('connectIp')">CONNECT IP</button>
+            <button class="et-btn et-btn-sm" onclick="showToast('Refreshing master server list...')">↻ REFRESH</button>
+          </div>
+        </div>
+
+        <!-- Inline Quick Filter Chips -->
+        <div class="quick-filters">
+          <button class="et-chip active" data-qfilter="compatible"><span class="dot"></span>Compatible only</button>
+          <button class="et-chip" data-qfilter="nonEmpty"><span class="dot"></span>Has players</button>
+          <button class="et-chip" data-qfilter="notFull"><span class="dot"></span>Not full</button>
+          <button class="et-chip" data-qfilter="lowPing"><span class="dot"></span>Ping ≤ 100 ms</button>
+          <button class="et-chip" data-qfilter="etgoldOnly"><span class="dot"></span>ETGold servers</button>
+        </div>
+
+        <!-- Expandable Advanced Tri-State Filters -->
+        <div class="adv-filters-popover" id="advFilters">
+          <div class="et-section-hdr" style="margin:-10px -12px 10px">
+            <span class="et-section-title">ADVANCED FILTERS (CLICK TO CYCLE: ANY / WITH / WITHOUT)</span>
+            <button class="et-btn et-btn-sm" style="height:20px" onclick="resetAdvFilters()">RESET</button>
+          </div>
+          <div class="adv-grid" id="triGrid">
+            <div class="tri-item" data-state="any"><span class="tri-box"></span>Password</div>
+            <div class="tri-item" data-state="any"><span class="tri-box"></span>Friendly Fire</div>
+            <div class="tri-item" data-state="any"><span class="tri-box"></span>Pure Server</div>
+            <div class="tri-item" data-state="any"><span class="tri-box"></span>Antilag</div>
+            <div class="tri-item" data-state="any"><span class="tri-box"></span>Team Balance</div>
+            <div class="tri-item" data-state="any"><span class="tri-box"></span>Weapon Limits</div>
+            <div class="tri-item" data-state="any"><span class="tri-box"></span>Max Lives</div>
+            <div class="tri-item" data-state="any"><span class="tri-box"></span>Humans Only</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;border-top:1px solid var(--border-subtle);padding-top:8px">
+            <span style="font-size:11px;color:var(--text-muted)">Game Type:</span>
+            <select class="et-select" style="height:24px;font-size:11.5px">
+              <option>All Game Types</option>
+              <option>Campaign</option>
+              <option>Objective</option>
+              <option>Stopwatch</option>
+              <option>Territory / Conquest</option>
+            </select>
+            <span style="font-size:11px;color:var(--text-muted);margin-left:8px">Map+:</span>
+            <input class="et-input" style="height:24px;width:130px;font-size:11.5px" placeholder="oasis, radar..." />
+            <span style="font-size:11px;color:var(--text-muted)">Map-:</span>
+            <input class="et-input" style="height:24px;width:130px;font-size:11.5px" placeholder="baserace..." />
+          </div>
+        </div>
+      </div>
+
+      <!-- Table + Unified Right-Hand Inspector -->
+      <div class="browser-split">
+        <div class="server-table-wrap">
+          <div class="server-table-hdr">
+            <div class="th-cell" data-sort="name">Server Name</div>
+            <div class="th-cell" data-sort="map">Map</div>
+            <div class="th-cell sorted" data-sort="players">Players ▼</div>
+            <div class="th-cell" data-sort="type">Type</div>
+            <div class="th-cell" data-sort="ping">Ping</div>
+            <div class="th-cell" data-sort="mod">Mod</div>
+            <div class="th-cell">★</div>
+          </div>
+          <div class="server-rows" id="serverRows"></div>
+        </div>
+
+        <aside class="inspector" id="serverInspector">
+          <div class="inspector-hero">
+            <svg id="inspectorArt" viewBox="0 0 320 156" preserveAspectRatio="xMidYMid slice"></svg>
+            <div class="inspector-hero-overlay">
+              <div class="hero-top-badges">
+                <span class="hero-pill" id="inspModBadge">etmain</span>
+                <span class="hero-pill ping-good" id="inspPingBadge">28 ms</span>
+              </div>
+              <div>
+                <div class="hero-map-title" id="inspMapTitle">IRONVALLEY</div>
+                <div class="hero-srv-name" id="inspSrvName"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="inspector-meta">
+            <div><div class="meta-k">Players</div><div class="meta-v" id="inspPlayers">64 / 128</div></div>
+            <div><div class="meta-k">Game Type</div><div class="meta-v" id="inspType">Territory</div></div>
+            <div><div class="meta-k">Address</div><div class="meta-v" id="inspAddr">198.51.100.42:27960</div></div>
+            <div><div class="meta-k">Protocol</div><div class="meta-v" id="inspProto">ETGold Native</div></div>
+          </div>
+
+          <div class="inspector-tabs">
+            <button class="insp-tab active" data-insptab="players" onclick="setInspectorTab('players')">Players (<span id="inspPlayerCount">0</span>)</button>
+            <button class="insp-tab" data-insptab="rules" onclick="setInspectorTab('rules')">Server Rules</button>
+          </div>
+
+          <div class="inspector-list" id="inspectorList"></div>
+
+          <div class="inspector-footer">
+            <button class="et-btn et-btn-primary et-btn-lg" id="joinServerBtn" style="width:100%" onclick="joinSelectedServer()">
+              JOIN SERVER
+            </button>
+            <div class="inspector-secondary-actions">
+              <button class="et-btn et-btn-sm" id="inspFavBtn" onclick="toggleSelectedFav()">☆ FAVORITE</button>
+              <button class="et-btn et-btn-sm" onclick="copySelectedIp()">COPY IP</button>
+              <button class="et-btn et-btn-sm" style="padding:0" onclick="showToast('Queried server status')" title="Refresh selected server">↻</button>
+            </div>
+          </div>
+        </aside>
+      </div>
+
+      <div class="browser-footer">
+        <span id="browserStatus">Ready — double-click any server to join immediately.</span>
+        <div class="et-hints">
+          <span><span class="et-key">ENTER</span>Join</span>
+          <span><span class="et-key">F</span>Favorite</span>
+          <span><span class="et-key">ESC</span>Main Menu</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================================
+       SCREEN 3: OPTIONS (Consolidated 6 Categories + Search)
+       ====================================================================== -->
+  <section class="screen" id="screen-options">
+    <div class="et-window et-window-solid options-shell">
+      <div class="et-titlebar">
+        <span class="et-titlebar-title">OPTIONS</span>
+        <div class="et-titlebar-meta">
+          <span id="optBreadcrumb" style="font-family:var(--font-mono);font-size:11px;color:var(--text-bright)">VIDEO &amp; GRAPHICS</span>
+          <button class="et-btn et-btn-close" onclick="switchScreen('main')" title="Close Options">×</button>
+        </div>
+      </div>
+
+      <div class="options-body">
+        <nav class="options-sidebar">
+          <div class="search-wrap options-search">
+            <span class="search-icon">⌕</span>
+            <input class="et-input" id="optionsSearch" type="text" placeholder="Search settings..." />
+          </div>
+          <button class="opt-cat-btn active" data-opttab="video">
+            <div>Video &amp; Graphics<span class="opt-cat-sub">Display, Presets, Quality, HD</span></div>
+          </button>
+          <button class="opt-cat-btn" data-opttab="audio">
+            <div>Audio<span class="opt-cat-sub">5-Bus Mixer, Output Device</span></div>
+          </button>
+          <button class="opt-cat-btn" data-opttab="controls">
+            <div>Controls<span class="opt-cat-sub">Mouse, Keybinds, Controller</span></div>
+          </button>
+          <button class="opt-cat-btn" data-opttab="gameplay">
+            <div>Gameplay &amp; HUD<span class="opt-cat-sub">Name, FOV, Crosshair, Chat</span></div>
+          </button>
+          <button class="opt-cat-btn" data-opttab="network">
+            <div>Network &amp; Updates<span class="opt-cat-sub">Bandwidth, Downloads, Updates</span></div>
+          </button>
+          <button class="opt-cat-btn" data-opttab="advanced">
+            <div>Advanced<span class="opt-cat-sub">Console, Visual Lab, Import</span></div>
+          </button>
+        </nav>
+
+        <div class="options-content-wrap">
+          <div class="options-content" id="optionsContent">
+
+            <!-- TAB 1: VIDEO & GRAPHICS -->
+            <div class="opt-page active" id="opt-video">
+              <div class="et-section">
+                <div class="et-section-hdr">
+                  <span class="et-section-title">VISUAL PRESET</span>
+                  <button class="et-btn et-btn-sm" style="height:20px" onclick="showToast('Hardware Auto-Detect: High Tier applied (RTX 4070)')">AUTO-DETECT</button>
+                </div>
+                <div class="preset-cards">
+                  <div class="preset-card active" onclick="selectPreset(this, 'ET Gold')">
+                    <div class="preset-title">ET GOLD <span style="font-size:10px;color:var(--compat-green)">● ACTIVE</span></div>
+                    <div class="preset-desc">Enhanced lighting, water, sky IBL, foliage sway &amp; shadows.</div>
+                  </div>
+                  <div class="preset-card" onclick="selectPreset(this, 'Classic')">
+                    <div class="preset-title">CLASSIC</div>
+                    <div class="preset-desc">Pure SDR 2003 W:ET stock parity for maximum FPS &amp; clarity.</div>
+                  </div>
+                  <div class="preset-card" onclick="selectPreset(this, 'Custom')">
+                    <div class="preset-title">CUSTOM</div>
+                    <div class="preset-desc">Individually tuned visual enhancements and quality tiers.</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="et-section">
+                <div class="et-section-hdr">
+                  <span class="et-section-title">DISPLAY &amp; FRAME PACING</span>
+                  <span style="font-size:10.5px;font-family:var(--font-mono);color:var(--text-muted)">RTX 4070 · 2560×1440</span>
+                </div>
+                <div class="opt-row" data-search="window mode fullscreen borderless windowed r_fullscreen r_noborder">
+                  <div class="opt-label-col"><div class="opt-label">Window Mode<span class="cvar-tag">r_fullscreen / r_noborder</span></div></div>
+                  <div class="opt-ctrl">
+                    <div class="et-segmented" data-dirty-display="true">
+                      <button class="et-seg-btn">Windowed</button>
+                      <button class="et-seg-btn active">Borderless</button>
+                      <button class="et-seg-btn">Fullscreen</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="opt-row" data-search="resolution monitor size r_mode">
+                  <div class="opt-label-col"><div class="opt-label">Resolution<span class="cvar-tag">r_mode</span></div></div>
+                  <div class="opt-ctrl">
+                    <select class="et-select" style="width:190px" onchange="markDisplayDirty()">
+                      <option>2560 × 1440 (Native)</option>
+                      <option>1920 × 1080</option>
+                      <option>3840 × 2160</option>
+                      <option>1280 × 720</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="opt-row" data-search="fps cap frame rate limit r_maxfps com_maxfps">
+                  <div class="opt-label-col">
+                    <div class="opt-label">Render FPS Cap<span class="cvar-tag">r_maxfps</span></div>
+                    <div class="opt-help">Physics tick rate stays locked at 125 Hz (decoupled).</div>
+                  </div>
+                  <div class="opt-ctrl">
+                    <div class="et-segmented">
+                      <button class="et-seg-btn">120</button>
+                      <button class="et-seg-btn active">144</button>
+                      <button class="et-seg-btn">240</button>
+                      <button class="et-seg-btn">Uncapped</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="opt-row" data-search="ui scale menu zoom ui_scale">
+                  <div class="opt-label-col"><div class="opt-label">Menu Scale<span class="cvar-tag">ui_scale</span></div></div>
+                  <div class="opt-ctrl">
+                    <input type="range" class="et-slider" min="80" max="160" value="100" oninput="this.nextElementSibling.textContent=this.value+'%'" />
+                    <span class="val-readout">100%</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="et-section">
+                <div class="et-section-hdr"><span class="et-section-title">QUALITY &amp; LIGHTING</span></div>
+                <div class="opt-row" data-search="shadows quality dynamic r_shadowQuality">
+                  <div class="opt-label-col"><div class="opt-label">Dynamic Shadows<span class="cvar-tag">r_shadowQuality</span></div></div>
+                  <div class="opt-ctrl">
+                    <div class="et-segmented">
+                      <button class="et-seg-btn">Off</button>
+                      <button class="et-seg-btn">Low</button>
+                      <button class="et-seg-btn">High</button>
+                      <button class="et-seg-btn active">Ultra</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="opt-row" data-search="anti aliasing aa fxaa msaa r_antialiasing">
+                  <div class="opt-label-col"><div class="opt-label">Anti-Aliasing<span class="cvar-tag">r_antialiasing</span></div></div>
+                  <div class="opt-ctrl">
+                    <div class="et-segmented">
+                      <button class="et-seg-btn">Off</button>
+                      <button class="et-seg-btn active">FXAA</button>
+                      <button class="et-seg-btn">MSAA 4x</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="opt-row" data-search="water shader quality r_waterQuality">
+                  <div class="opt-label-col"><div class="opt-label">Water Quality<span class="cvar-tag">r_waterQuality</span></div></div>
+                  <div class="opt-ctrl">
+                    <div class="et-segmented">
+                      <button class="et-seg-btn">Classic</button>
+                      <button class="et-seg-btn">Reflective</button>
+                      <button class="et-seg-btn active">High</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="opt-row" data-search="hd textures streaming pack r_textureStreaming">
+                  <div class="opt-label-col">
+                    <div class="opt-label">HD Textures &amp; Streaming<span class="cvar-tag">r_textureStreaming</span></div>
+                    <div class="opt-help">Installed (Splatterladder HD Pack · Enabled)</div>
+                  </div>
+                  <div class="opt-ctrl">
+                    <div class="et-toggle on" onclick="this.classList.toggle('on')"><div class="et-toggle-box"></div></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- TAB 2: AUDIO -->
+            <div class="opt-page" id="opt-audio">
+              <div class="et-section">
+                <div class="et-section-hdr"><span class="et-section-title">AUDIO MIXER</span></div>
+                <div class="opt-row" data-search="master volume audio s_masterVolume">
+                  <div class="opt-label-col"><div class="opt-label">Master Volume<span class="cvar-tag">s_masterVolume</span></div></div>
+                  <div class="opt-ctrl"><input type="range" class="et-slider" min="0" max="100" value="85" oninput="this.nextElementSibling.textContent=this.value+'%'" /><span class="val-readout">85%</span></div>
+                </div>
+                <div class="opt-row" data-search="sfx effects combat sound s_sfxVolume">
+                  <div class="opt-label-col"><div class="opt-label">Combat &amp; World SFX<span class="cvar-tag">s_sfxVolume</span></div></div>
+                  <div class="opt-ctrl"><input type="range" class="et-slider" min="0" max="100" value="90" oninput="this.nextElementSibling.textContent=this.value+'%'" /><span class="val-readout">90%</span></div>
+                </div>
+                <div class="opt-row" data-search="voice vsay announcer s_voiceVolume">
+                  <div class="opt-label-col"><div class="opt-label">Voice &amp; Announcer<span class="cvar-tag">s_voiceVolume</span></div></div>
+                  <div class="opt-ctrl"><input type="range" class="et-slider" min="0" max="100" value="100" oninput="this.nextElementSibling.textContent=this.value+'%'" /><span class="val-readout">100%</span></div>
+                </div>
+                <div class="opt-row" data-search="music volume s_musicVolume">
+                  <div class="opt-label-col"><div class="opt-label">Music<span class="cvar-tag">s_musicVolume</span></div></div>
+                  <div class="opt-ctrl"><input type="range" class="et-slider" min="0" max="100" value="45" oninput="this.nextElementSibling.textContent=this.value+'%'" /><span class="val-readout">45%</span></div>
+                </div>
+                <div class="opt-row" data-search="output device speaker headphones s_device">
+                  <div class="opt-label-col"><div class="opt-label">Output Device<span class="cvar-tag">s_device</span></div></div>
+                  <div class="opt-ctrl">
+                    <select class="et-select" style="width:220px"><option>System Default</option><option>PipeWire · Headphones</option><option>HDMI Audio</option></select>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- TAB 3: CONTROLS -->
+            <div class="opt-page" id="opt-controls">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <div class="et-segmented">
+                  <button class="et-seg-btn active" onclick="showToast('Keyboard & Mouse bindings')">Keyboard &amp; Mouse</button>
+                  <button class="et-seg-btn" onclick="showToast('Controller layout & schematic')">Controller</button>
+                </div>
+                <button class="et-btn et-btn-sm" onclick="showToast('Default W:ET keybinds restored')">RESET BINDS</button>
+              </div>
+              <div class="et-section">
+                <div class="et-section-hdr"><span class="et-section-title">MOUSE INPUT</span></div>
+                <div class="opt-row" data-search="mouse sensitivity aim sensitivity">
+                  <div class="opt-label-col">
+                    <div class="opt-label">Mouse Sensitivity<span class="cvar-tag">sensitivity</span></div>
+                    <div class="opt-help">0.0440° / count · Raw input enabled</div>
+                  </div>
+                  <div class="opt-ctrl">
+                    <input type="range" class="et-slider" min="5" max="100" value="22" oninput="this.nextElementSibling.textContent=(this.value/10).toFixed(2)" />
+                    <span class="val-readout">2.20</span>
+                  </div>
+                </div>
+                <div class="opt-row" data-search="invert y mouse pitch m_pitch">
+                  <div class="opt-label-col"><div class="opt-label">Invert Y-Axis<span class="cvar-tag">m_pitch</span></div></div>
+                  <div class="opt-ctrl"><div class="et-toggle" onclick="this.classList.toggle('on')"><div class="et-toggle-box"></div></div></div>
+                </div>
+              </div>
+              <div class="et-section">
+                <div class="et-section-hdr"><span class="et-section-title">KEYBINDINGS — COMBAT</span></div>
+                <div class="opt-row" data-search="fire shoot attack keybind"><div class="opt-label">Fire Weapon</div><div class="opt-ctrl"><button class="et-btn et-btn-sm" style="width:92px">MOUSE1</button><button class="et-btn et-btn-sm" style="width:76px;color:var(--text-dim)">—</button></div></div>
+                <div class="opt-row" data-search="limbo menu loadout keybind"><div class="opt-label">Limbo / Loadout</div><div class="opt-ctrl"><button class="et-btn et-btn-sm" style="width:92px">L</button><button class="et-btn et-btn-sm" style="width:76px;color:var(--text-dim)">—</button></div></div>
+                <div class="opt-row" data-search="quick chat voice vsay keybind"><div class="opt-label">Quick Voice Chat</div><div class="opt-ctrl"><button class="et-btn et-btn-sm" style="width:92px">V</button><button class="et-btn et-btn-sm" style="width:76px;color:var(--text-dim)">—</button></div></div>
+              </div>
+            </div>
+
+            <!-- TAB 4: GAMEPLAY & HUD -->
+            <div class="opt-page" id="opt-gameplay">
+              <div class="et-section">
+                <div class="et-section-hdr"><span class="et-section-title">PLAYER IDENTITY</span></div>
+                <div class="opt-row" data-search="player name color quake name">
+                  <div class="opt-label-col">
+                    <div class="opt-label">Player Name<span class="cvar-tag">name</span></div>
+                    <div class="quake-swatches">
+                      <span class="q-swatch" style="background:#e64540" title="Insert ^1 Red" onclick="appendColor('^1')">1</span>
+                      <span class="q-swatch" style="background:#54c854" title="Insert ^2 Green" onclick="appendColor('^2')">2</span>
+                      <span class="q-swatch" style="background:#ebd456" title="Insert ^3 Yellow" onclick="appendColor('^3')">3</span>
+                      <span class="q-swatch" style="background:#4d90e8" title="Insert ^4 Blue" onclick="appendColor('^4')">4</span>
+                      <span class="q-swatch" style="background:#4ed0dc" title="Insert ^5 Cyan" onclick="appendColor('^5')">5</span>
+                      <span class="q-swatch" style="background:#f0f0ec" title="Insert ^7 White" onclick="appendColor('^7')">7</span>
+                      <span class="q-swatch" style="background:#e2903c" title="Insert ^8 Orange" onclick="appendColor('^8')">8</span>
+                    </div>
+                  </div>
+                  <div class="opt-ctrl">
+                    <input class="et-input" id="playerNameInput" style="width:190px;font-family:var(--font-mono)" value="^1ET^7Gold^3Player" />
+                  </div>
+                </div>
+              </div>
+              <div class="et-section">
+                <div class="et-section-hdr">
+                  <span class="et-section-title">VIEW, CROSSHAIR &amp; HUD</span>
+                  <button class="et-btn et-btn-sm" style="height:20px" disabled title="Available while in-game">EDIT HUD</button>
+                </div>
+                <div class="opt-row" data-search="fov field of view cg_fov">
+                  <div class="opt-label-col"><div class="opt-label">Field of View<span class="cvar-tag">cg_fov</span></div></div>
+                  <div class="opt-ctrl"><input type="range" class="et-slider" min="75" max="120" value="95" oninput="this.nextElementSibling.textContent=this.value+'°'" /><span class="val-readout">95°</span></div>
+                </div>
+                <div class="opt-row" data-search="hud scale cg_hudScale">
+                  <div class="opt-label-col"><div class="opt-label">HUD Scale<span class="cvar-tag">cg_hudScale</span></div></div>
+                  <div class="opt-ctrl"><input type="range" class="et-slider" min="50" max="150" value="100" oninput="this.nextElementSibling.textContent=this.value+'%'" /><span class="val-readout">100%</span></div>
+                </div>
+                <div class="opt-row" data-search="auto reload weapon cg_autoReload">
+                  <div class="opt-label-col"><div class="opt-label">Auto Reload<span class="cvar-tag">cg_autoReload</span></div></div>
+                  <div class="opt-ctrl"><div class="et-toggle on" onclick="this.classList.toggle('on')"><div class="et-toggle-box"></div></div></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- TAB 5: NETWORK & UPDATES -->
+            <div class="opt-page" id="opt-network">
+              <div class="et-section">
+                <div class="et-section-hdr"><span class="et-section-title">CONNECTION &amp; AUTODOWNLOADS</span></div>
+                <div class="opt-row" data-search="network preset bandwidth rate snaps cl_maxpackets">
+                  <div class="opt-label-col">
+                    <div class="opt-label">Bandwidth Preset<span class="cvar-tag">rate / snaps / cl_maxpackets</span></div>
+                    <div class="opt-help">Modern defaults — replaces legacy Modem / ISDN presets.</div>
+                  </div>
+                  <div class="opt-ctrl">
+                    <div class="et-segmented">
+                      <button class="et-seg-btn">Low</button>
+                      <button class="et-seg-btn">Standard</button>
+                      <button class="et-seg-btn active">Fiber / Comp</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="opt-row" data-search="downloads http mirror pk3 cl_allowDownload cl_wwwDownload">
+                  <div class="opt-label-col">
+                    <div class="opt-label">Server Map Autodownloads<span class="cvar-tag">cl_allowDownload</span></div>
+                    <div class="opt-help">Download missing custom maps via HTTP &amp; community mirrors.</div>
+                  </div>
+                  <div class="opt-ctrl"><div class="et-toggle on" onclick="this.classList.toggle('on')"><div class="et-toggle-box"></div></div></div>
+                </div>
+                <div class="opt-row" data-search="updates check startup com_updatecheck">
+                  <div class="opt-label-col">
+                    <div class="opt-label">Check for ETGold Updates on Startup<span class="cvar-tag">com_updatecheck</span></div>
+                    <div class="opt-help">Version 0.2.4 is available.</div>
+                  </div>
+                  <div class="opt-ctrl">
+                    <button class="et-btn et-btn-primary et-btn-sm" onclick="openModal('about', 'updates')">VIEW UPDATE</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- TAB 6: ADVANCED -->
+            <div class="opt-page" id="opt-advanced">
+              <div class="et-section">
+                <div class="et-section-hdr"><span class="et-section-title">POWER USER &amp; DIAGNOSTICS</span></div>
+                <div class="opt-row" data-search="show cvars raw labels">
+                  <div class="opt-label-col">
+                    <div class="opt-label">Show Engine Cvar Names</div>
+                    <div class="opt-help">Displays raw cvar keys inline next to setting labels.</div>
+                  </div>
+                  <div class="opt-ctrl">
+                    <div class="et-toggle" id="advCvarToggle" onclick="toggleCvarDisplay()"><div class="et-toggle-box"></div></div>
+                  </div>
+                </div>
+                <div class="opt-row" data-search="import etconfig cfg legacy">
+                  <div class="opt-label-col">
+                    <div class="opt-label">Import Legacy etconfig.cfg</div>
+                    <div class="opt-help">Migrate binds, sensitivity, and HUD cvars from ET 2.60b / ET:Legacy.</div>
+                  </div>
+                  <div class="opt-ctrl">
+                    <button class="et-btn et-btn-sm" onclick="showToast('Opened etconfig.cfg importer')">IMPORT CONFIG...</button>
+                  </div>
+                </div>
+                <div class="opt-row" data-search="visual lab experimental renderer r_expEnabled">
+                  <div class="opt-label-col">
+                    <div class="opt-label">Visual Lab (Experimental)<span class="cvar-tag">r_expEnabled</span></div>
+                    <div class="opt-help">Opt-in renderer experiments &amp; custom-map diagnostics.</div>
+                  </div>
+                  <div class="opt-ctrl">
+                    <button class="et-btn et-btn-sm" onclick="showToast('Opened Visual Lab diagnostic drawer')">OPEN LAB ▸</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+          </div>
+
+          <div class="dirty-banner" id="dirtyDisplayBanner">
+            <span>Display settings modified — changes revert after 15s unless confirmed.</span>
+            <div style="display:flex;gap:6px">
+              <button class="et-btn et-btn-sm" onclick="clearDisplayDirty(false)">REVERT</button>
+              <button class="et-btn et-btn-primary et-btn-sm" onclick="clearDisplayDirty(true)">APPLY DISPLAY</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="options-footer">
+        <button class="et-btn" onclick="switchScreen('main')">← BACK</button>
+        <div class="et-hints">
+          <span style="color:var(--text-muted)">All other settings save automatically</span>
+          <span><span class="et-key">ESC</span>Close</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================================
+       SCREEN 4: IN-GAME PAUSE MENU
+       ====================================================================== -->
+  <section class="screen" id="screen-ingame">
+    <div class="et-window et-window-solid ingame-rail">
+      <div class="et-titlebar">
+        <span class="et-titlebar-title">MENU</span>
+        <span class="et-titlebar-meta" style="font-family:var(--font-mono);font-size:10.5px;color:var(--compat-green)">28 ms</span>
+      </div>
+      <div class="main-rail-body">
+        <div class="match-header-card">
+          <div class="match-map-row">
+            <span class="match-map-name">IRON VALLEY</span>
+            <button class="et-btn et-btn-sm" style="height:20px;padding:0 6px" onclick="showToast('Server favorited ★')" title="Toggle Favorite">★ FAV</button>
+          </div>
+          <div class="match-srv-name"><span class="q3">[ETG]</span> Iron Valley 128p Native</div>
+          <div class="match-meta-row">
+            <span>ALLIES · MEDIC</span>
+            <span>64 / 128 PLAYERS</span>
+          </div>
+        </div>
+
+        <button class="et-btn et-btn-primary nav-btn nav-btn-play" onclick="showToast('Resumed match')">
+          <span>RESUME</span>
+          <span style="font-size:10px;color:var(--text-header)">ESC</span>
+        </button>
+        <button class="et-btn nav-btn" onclick="showToast('Opened Limbo / Loadout Menu')">
+          <span>LIMBO MENU</span>
+          <span class="nav-meta">L</span>
+        </button>
+        <button class="et-btn nav-btn" onclick="showToast('Opened Fireteam Panel')">
+          <span>FIRETEAM</span>
+        </button>
+
+        <div class="pause-group-label">MATCH &amp; SYSTEM</div>
+        <button class="et-btn nav-btn" onclick="showToast('Opened Call Vote menu')">
+          <span>CALL VOTE</span>
+        </button>
+        <button class="et-btn nav-btn" onclick="showToast('Opened Server Info')">
+          <span>SERVER INFO</span>
+        </button>
+        <button class="et-btn nav-btn" onclick="switchScreen('options')">
+          <span>OPTIONS</span>
+        </button>
+        <button class="et-btn nav-btn" onclick="showToast('Opened Referee / RCON panel')">
+          <span>REFEREE / RCON</span>
+        </button>
+
+        <div class="menu-divider" style="margin-top:6px"></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
+          <button class="et-btn" onclick="switchScreen('main')">DISCONNECT</button>
+          <button class="et-btn et-btn-danger" onclick="openModal('quit')">EXIT</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="ingame-rail" style="top:auto;bottom:16px;background:none;border:none;box-shadow:none">
+      <div style="display:flex;align-items:center;gap:10px">
+        <span style="font-family:var(--font-mono);font-size:12px;font-weight:700;color:var(--crimson-bright)">ETGold 0.2.3</span>
+        <span style="font-family:var(--font-mono);font-size:10.5px;color:var(--text-muted)">Protocol 84 Native</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================================
+       SINGLE UNIFIED MODAL LAYER + DIMMED SCRIM
+       ====================================================================== -->
+  <div class="modal-scrim" id="modalScrim" onclick="if(event.target===this) closeModal()">
+
+    <!-- MODAL: PROFILES -->
+    <div class="et-window et-window-solid modal-box" id="modal-profile">
+      <div class="et-titlebar">
+        <span class="et-titlebar-title">PROFILES</span>
+        <button class="et-btn et-btn-close" onclick="closeModal()">×</button>
+      </div>
+      <div class="modal-body">
+        <div style="font-size:12px;color:var(--text-muted)">Select a profile to switch configs, binds, and favorites.</div>
+        <div class="map-list" style="height:150px" id="profileList">
+          <div class="map-item selected" onclick="selectProfileRow(this, 'krazy')"><span>krazy</span><span style="color:var(--compat-green);font-size:10.5px">ACTIVE · DEFAULT</span></div>
+          <div class="map-item" onclick="selectProfileRow(this, 'competitive_125')"><span>competitive_125</span><span style="color:var(--text-dim);font-size:10.5px">etmain</span></div>
+          <div class="map-item" onclick="selectProfileRow(this, 'lan_party')"><span>lan_party</span><span style="color:var(--text-dim);font-size:10.5px">etmain</span></div>
+        </div>
+        <div style="display:flex;gap:6px">
+          <input class="et-input" id="newProfileInput" style="flex:1" placeholder="New profile name..." />
+          <button class="et-btn et-btn-sm" style="height:27px" onclick="showToast('Created new profile')">CREATE</button>
+        </div>
+        <div id="profileDeleteConfirm" style="display:none;background:var(--crimson-bg);border:1px solid var(--crimson-stroke);padding:8px 10px;align-items:center;justify-content:space-between;font-size:11.5px">
+          <span>Delete selected profile permanently?</span>
+          <div style="display:flex;gap:6px">
+            <button class="et-btn et-btn-sm" onclick="document.getElementById('profileDeleteConfirm').style.display='none'">NO</button>
+            <button class="et-btn et-btn-danger et-btn-sm" onclick="document.getElementById('profileDeleteConfirm').style.display='none';showToast('Profile deleted')">YES, DELETE</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <div style="display:flex;gap:6px">
+          <button class="et-btn et-btn-sm" onclick="closeModal()">CANCEL</button>
+          <button class="et-btn et-btn-danger et-btn-sm" onclick="document.getElementById('profileDeleteConfirm').style.display='flex'">DELETE</button>
+        </div>
+        <button class="et-btn et-btn-primary et-btn-sm" onclick="applyProfile()">LOAD PROFILE</button>
+      </div>
+    </div>
+
+    <!-- MODAL: EXPLORE MAP -->
+    <div class="et-window et-window-solid modal-box modal-wide" id="modal-mapExplorer">
+      <div class="et-titlebar">
+        <span class="et-titlebar-title">EXPLORE MAP (OFFLINE)</span>
+        <button class="et-btn et-btn-close" onclick="closeModal()">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="map-picker-grid">
+          <div style="display:flex;flex-direction:column;gap:6px">
+            <input class="et-input" placeholder="Filter maps..." oninput="filterMaps(this.value)" />
+            <div class="map-list" id="exploreMapList">
+              <div class="map-item selected" onclick="selectExploreMap(this, 'ironvalley', 'ETGold Showcase · Territory')"><span>ironvalley</span><span style="color:var(--text-bright);font-size:10px">ETG</span></div>
+              <div class="map-item" onclick="selectExploreMap(this, 'oasis', 'North Africa · Siwa Oasis')"><span>oasis</span><span style="color:var(--text-dim);font-size:10px">STOCK</span></div>
+              <div class="map-item" onclick="selectExploreMap(this, 'goldrush', 'North Africa · Bank Heist')"><span>goldrush</span><span style="color:var(--text-dim);font-size:10px">STOCK</span></div>
+              <div class="map-item" onclick="selectExploreMap(this, 'radar', 'Wurzburg · Rain Assault')"><span>radar</span><span style="color:var(--text-dim);font-size:10px">STOCK</span></div>
+              <div class="map-item" onclick="selectExploreMap(this, 'fueldump', 'Alpine · Snow Siege')"><span>fueldump</span><span style="color:var(--text-dim);font-size:10px">STOCK</span></div>
+              <div class="map-item" onclick="selectExploreMap(this, 'battery', 'Atlantic Wall · Seawall')"><span>battery</span><span style="color:var(--text-dim);font-size:10px">STOCK</span></div>
+              <div class="map-item" onclick="selectExploreMap(this, 'railgun', 'Central Europe · Dora')"><span>railgun</span><span style="color:var(--text-dim);font-size:10px">STOCK</span></div>
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <div style="height:212px;border:1px solid var(--border);background:#0d100e;position:relative;overflow:hidden">
+              <svg id="exploreMapArt" viewBox="0 0 420 212" style="width:100%;height:100%;display:block"></svg>
+              <div style="position:absolute;bottom:0;left:0;right:0;padding:10px 12px;background:linear-gradient(transparent, rgba(10,12,11,0.90))">
+                <div id="exploreMapName" style="font-family:var(--font-display);font-size:19px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase">IRONVALLEY</div>
+                <div id="exploreMapDesc" style="font-size:11.5px;color:var(--text-muted)">ETGold Showcase · Territory</div>
+              </div>
+            </div>
+            <div style="font-family:var(--font-mono);font-size:11px;color:var(--text-muted)">
+              Path: <span id="exploreMapPath" style="color:var(--text-primary)">maps/ironvalley.bsp</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="et-btn" onclick="closeModal()">CANCEL</button>
+        <button class="et-btn et-btn-primary" onclick="closeModal();switchScreen('ingame');showToast('Loaded offline map!')">LOAD MAP</button>
+      </div>
+    </div>
+
+    <!-- MODAL: CONNECT TO IP -->
+    <div class="et-window et-window-solid modal-box" id="modal-connectIp" style="width:380px">
+      <div class="et-titlebar">
+        <span class="et-titlebar-title">CONNECT TO IP</span>
+        <button class="et-btn et-btn-close" onclick="closeModal()">×</button>
+      </div>
+      <div class="modal-body">
+        <div>
+          <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:4px">Server Address (ip:port)</div>
+          <input class="et-input" id="ipInput" style="width:100%;font-family:var(--font-mono)" placeholder="198.51.100.42:27960" />
+        </div>
+        <div>
+          <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:4px">Password (optional)</div>
+          <input class="et-input" type="password" style="width:100%" placeholder="••••••••" />
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="et-btn" onclick="closeModal()">CANCEL</button>
+        <button class="et-btn et-btn-primary" onclick="closeModal();showToast('Connecting to direct IP...')">CONNECT</button>
+      </div>
+    </div>
+
+    <!-- MODAL: UNIFIED ABOUT / CHANGELOG / UPDATES -->
+    <div class="et-window et-window-solid modal-box" id="modal-about" style="width:520px">
+      <div class="et-titlebar">
+        <span class="et-titlebar-title">ETGOLD 0.2.3</span>
+        <button class="et-btn et-btn-close" onclick="closeModal()">×</button>
+      </div>
+      <div style="display:flex;border-bottom:1px solid var(--border)">
+        <button class="insp-tab active" data-abouttab="changelog" onclick="setAboutTab('changelog')">Changelog</button>
+        <button class="insp-tab" data-abouttab="updates" onclick="setAboutTab('updates')">Updates (1)</button>
+        <button class="insp-tab" data-abouttab="credits" onclick="setAboutTab('credits')">Credits</button>
+      </div>
+      <div class="modal-body" id="aboutBody" style="min-height:210px"></div>
+      <div class="modal-footer">
+        <span style="font-family:var(--font-mono);font-size:10.5px;color:var(--text-muted)">Protocol 84 · Rust + Bevy 0.20</span>
+        <button class="et-btn" onclick="closeModal()">CLOSE</button>
+      </div>
+    </div>
+
+    <!-- MODAL: EXIT CONFIRMATION -->
+    <div class="et-window et-window-solid modal-box" id="modal-quit" style="width:360px">
+      <div class="et-titlebar">
+        <span class="et-titlebar-title">EXIT</span>
+        <button class="et-btn et-btn-close" onclick="closeModal()">×</button>
+      </div>
+      <div class="modal-body">
+        <div style="font-size:13px;color:var(--text-bright)">Exit Wolfenstein: Enemy Territory?</div>
+        <div style="font-size:11.5px;color:var(--text-muted)">Your profile and configuration changes are saved automatically.</div>
+      </div>
+      <div class="modal-footer">
+        <button class="et-btn" onclick="closeModal()">CANCEL</button>
+        <button class="et-btn et-btn-danger" onclick="closeModal();showToast('AppExit triggered cleanly')">EXIT GAME</button>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+  const SERVERS = [
+    {
+      id: 1,
+      nameHtml: '<span class="q3">[ETG]</span> Iron Valley 128p Native',
+      namePlain: '[ETG] Iron Valley 128p Native',
+      map: 'ironvalley',
+      players: 64, bots: 12, max: 128,
+      type: 'CONQ', typeFull: 'Territory / Conquest',
+      ping: 28, mod: 'etmain', compatible: true,
+      etgMode: 'NATIVE', pure: true, locked: false, fav: true, recent: true, local: false,
+      addr: '198.51.100.42:27960',
+      palette: ['#2e3b31', '#4f5d4b', '#8d9b7e'],
+      playerList: [
+        { name: '<span class="q3">FieldMarshal</span>', score: 2480, ping: 24 },
+        { name: '<span class="q1">Panzer</span><span class="q7">Kraut</span>', score: 1920, ping: 31 },
+        { name: '<span class="q4">Doc</span><span class="q7">Holiday</span>', score: 1750, ping: 42 },
+        { name: '<span class="q2">Sapper</span>99', score: 1410, ping: 19 },
+        { name: 'CovertGhost', score: 1180, ping: 58 },
+        { name: 'Bot_Hans', score: 640, ping: 0 },
+      ],
+      rules: [
+        ['sv_maxclients', '128'],
+        ['etgold_mode', 'native'],
+        ['g_friendlyFire', '1'],
+        ['sv_pure', '1'],
+        ['g_antilag', '1'],
+        ['timelimit', '30'],
+      ],
+    },
+    {
+      id: 2,
+      nameHtml: '<span class="q4">EU</span> Classic 6-Map Campaign <span class="q2">| XP Save</span>',
+      namePlain: 'EU Classic 6-Map Campaign | XP Save',
+      map: 'oasis',
+      players: 22, bots: 0, max: 24,
+      type: 'CMP', typeFull: 'Campaign',
+      ping: 36, mod: 'legacy', compatible: true,
+      etgMode: 'ETG', pure: true, locked: false, fav: true, recent: true, local: false,
+      addr: '203.0.113.18:27960',
+      palette: ['#6d5b3e', '#9a8055', '#ceb381'],
+      playerList: [
+        { name: '<span class="q8">Oasis</span>King', score: 3120, ping: 34 },
+        { name: '<span class="q5">Valkyrie</span>', score: 2790, ping: 29 },
+        { name: 'MedicPls', score: 2240, ping: 48 },
+        { name: 'Browning30', score: 1640, ping: 52 },
+      ],
+      rules: [
+        ['sv_maxclients', '24'],
+        ['g_xpSave', '24h'],
+        ['g_friendlyFire', '1'],
+        ['sv_pure', '1'],
+        ['g_balancedTeams', '1'],
+      ],
+    },
+    {
+      id: 3,
+      nameHtml: '<span class="q1">WURZBURG</span> Stopwatch 6v6 Comp',
+      namePlain: 'WURZBURG Stopwatch 6v6 Comp',
+      map: 'radar',
+      players: 12, bots: 0, max: 12,
+      type: 'SW', typeFull: 'Stopwatch',
+      ping: 44, mod: 'etmain', compatible: true,
+      etgMode: 'ETG', pure: true, locked: true, fav: false, recent: false, local: false,
+      addr: '192.0.2.88:27960',
+      palette: ['#252e34', '#3d4c52', '#64777c'],
+      playerList: [
+        { name: '<span class="q3">cpt</span>.Wolf', score: 890, ping: 41 },
+        { name: 'm0rtaR', score: 810, ping: 38 },
+        { name: 'EngyPro', score: 745, ping: 51 },
+      ],
+      rules: [
+        ['g_needpass', '1'],
+        ['g_gametype', '3 (Stopwatch)'],
+        ['g_heavyWeaponRestriction', '20%'],
+        ['sv_pure', '1'],
+      ],
+    },
+    {
+      id: 4,
+      nameHtml: '<span class="q7">Goldrush 24/7</span> <span class="q3">Fast Respawn</span>',
+      namePlain: 'Goldrush 24/7 Fast Respawn',
+      map: 'goldrush',
+      players: 18, bots: 4, max: 32,
+      type: 'OBJ', typeFull: 'Objective',
+      ping: 72, mod: 'etmain', compatible: true,
+      etgMode: null, pure: true, locked: false, fav: false, recent: false, local: false,
+      addr: '198.51.100.91:27960',
+      palette: ['#5e4d37', '#866e4c', '#b79c6d'],
+      playerList: [
+        { name: 'TankEscort', score: 1520, ping: 68 },
+        { name: '<span class="q2">Gold</span>Digger', score: 1290, ping: 74 },
+      ],
+      rules: [
+        ['sv_maxclients', '32'],
+        ['g_userAlliedRespawnTime', '10'],
+        ['g_userAxisRespawnTime', '10'],
+      ],
+    },
+    {
+      id: 5,
+      nameHtml: '<span class="q5">Alpine</span> Fueldump &amp; Railgun',
+      namePlain: 'Alpine Fueldump & Railgun',
+      map: 'fueldump',
+      players: 9, bots: 6, max: 28,
+      type: 'CMP', typeFull: 'Campaign',
+      ping: 118, mod: 'legacy', compatible: true,
+      etgMode: null, pure: false, locked: false, fav: false, recent: false, local: false,
+      addr: '203.0.113.77:27961',
+      palette: ['#3d4a54', '#6b7c87', '#aebdc6'],
+      playerList: [
+        { name: 'SnowSniper', score: 940, ping: 114 },
+        { name: 'BridgeBuilder', score: 620, ping: 122 },
+      ],
+      rules: [
+        ['sv_maxclients', '28'],
+        ['sv_pure', '0'],
+      ],
+    },
+    {
+      id: 6,
+      nameHtml: 'Local Dedicated Dev Server',
+      namePlain: 'Local Dedicated Dev Server',
+      map: 'battery',
+      players: 0, bots: 8, max: 32,
+      type: 'OBJ', typeFull: 'Objective',
+      ping: 4, mod: 'etmain', compatible: true,
+      etgMode: 'NATIVE', pure: false, locked: false, fav: false, recent: true, local: true,
+      addr: '127.0.0.1:27960',
+      palette: ['#343e3a', '#53615b', '#87958d'],
+      playerList: [
+        { name: 'Bot_Miller', score: 120, ping: 0 },
+        { name: 'Bot_Weber', score: 95, ping: 0 },
+      ],
+      rules: [
+        ['sv_maxclients', '32'],
+        ['etgold_mode', 'native'],
+        ['bot_minplayers', '8'],
+      ],
+    },
+    {
+      id: 7,
+      nameHtml: '<span class="q1">[MOD]</span> Legacy Jaymod Fun House',
+      namePlain: '[MOD] Legacy Jaymod Fun House',
+      map: 'oasis',
+      players: 14, bots: 0, max: 32,
+      type: 'CMP', typeFull: 'Campaign',
+      ping: 152, mod: 'jaymod', compatible: false,
+      etgMode: null, pure: true, locked: false, fav: false, recent: false, local: false,
+      addr: '192.0.2.144:27960',
+      palette: ['#4a3532', '#6e4942', '#9b6c61'],
+      playerList: [],
+      rules: [
+        ['fs_game', 'jaymod'],
+        ['compatibility', 'Unsupported native mod binary'],
+      ],
+    },
+  ];
+
+  let activeScreen = 'main';
+  let activeModal = null;
+  let browserSource = 'internet';
+  let selectedServerId = 1;
+  let inspectorTab = 'players';
+  let quickFilters = { compatible: true, nonEmpty: false, notFull: false, lowPing: false, etgoldOnly: false };
+  let sortCol = 'players';
+  let sortAsc = false;
+  let selectedProfile = 'krazy';
+
+  function makeLevelshotSvg(mapName, [c1, c2, c3]) {
+    return `
+      <defs>
+        <linearGradient id="sky_${mapName}" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="${c3}"/>
+          <stop offset="58%" stop-color="${c2}"/>
+          <stop offset="100%" stop-color="${c1}"/>
+        </linearGradient>
+      </defs>
+      <rect width="100%" height="100%" fill="url(#sky_${mapName})"/>
+      <polygon points="0,118 74,78 148,96 226,64 320,88 420,76 420,212 0,212" fill="${c1}" opacity="0.88"/>
+      <polygon points="0,145 110,118 240,132 420,108 420,212 0,212" fill="#131714" opacity="0.72"/>
+      <path d="M0 40 H420 M0 80 H420 M0 120 H420 M80 0 V212 M160 0 V212 M240 0 V212 M320 0 V212"
+            stroke="rgba(235,235,228,0.10)" stroke-width="1"/>
+      <circle cx="195" cy="78" r="15" stroke="#ecece6" stroke-opacity="0.60" stroke-width="1.2" fill="none"/>
+      <circle cx="195" cy="78" r="3" fill="#b8221e"/>
+    `;
+  }
+
+  function switchScreen(name) {
+    closeModal();
+    activeScreen = name;
+    document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+    document.getElementById('screen-' + name).classList.add('active');
+    document.querySelectorAll('.preview-tab').forEach(t => {
+      t.classList.toggle('active', t.dataset.screen === name);
+    });
+    const isIngame = name === 'ingame';
+    document.getElementById('backdropMenu').style.opacity = isIngame ? '0' : '1';
+    document.getElementById('backdropIngame').classList.toggle('visible', isIngame);
+    updateEmblemVisibility();
+  }
+
+  function updateEmblemVisibility() {
+    const emblem = document.getElementById('backdropEmblem');
+    emblem.classList.remove('dimmed', 'hidden');
+    if (activeScreen === 'browser' || activeScreen === 'ingame') {
+      emblem.classList.add('hidden');
+    } else if (activeScreen === 'options' || activeModal) {
+      emblem.classList.add('dimmed');
+    }
+  }
+
+  function openModal(id, subtab) {
+    activeModal = id;
+    document.getElementById('modalScrim').classList.add('open');
+    document.querySelectorAll('.modal-box').forEach(m => m.classList.remove('open'));
+    const box = document.getElementById('modal-' + id);
+    if (box) box.classList.add('open');
+    if (id === 'about') setAboutTab(subtab || 'changelog');
+    if (id === 'mapExplorer') {
+      document.getElementById('exploreMapArt').innerHTML = makeLevelshotSvg('ironvalley', ['#2e3b31', '#4f5d4b', '#8d9b7e']);
+    }
+    updateEmblemVisibility();
+  }
+
+  function closeModal() {
+    activeModal = null;
+    document.getElementById('modalScrim').classList.remove('open');
+    document.querySelectorAll('.modal-box').forEach(m => m.classList.remove('open'));
+    updateEmblemVisibility();
+  }
+
+  function getFilteredServers() {
+    const q = document.getElementById('serverSearch').value.trim().toLowerCase();
+    return SERVERS.filter(s => {
+      if (browserSource === 'favorites' && !s.fav) return false;
+      if (browserSource === 'local' && !s.local) return false;
+      if (browserSource === 'recent' && !s.recent) return false;
+      if (quickFilters.compatible && !s.compatible) return false;
+      if (quickFilters.nonEmpty && s.players === 0) return false;
+      if (quickFilters.notFull && s.players >= s.max) return false;
+      if (quickFilters.lowPing && s.ping > 100) return false;
+      if (quickFilters.etgoldOnly && !s.etgMode) return false;
+      if (q && !(s.namePlain.toLowerCase().includes(q) || s.map.includes(q) || s.mod.includes(q))) return false;
+      return true;
+    }).sort((a, b) => {
+      let cmp = 0;
+      if (sortCol === 'name') cmp = a.namePlain.localeCompare(b.namePlain);
+      else if (sortCol === 'map') cmp = a.map.localeCompare(b.map);
+      else if (sortCol === 'players') cmp = a.players - b.players;
+      else if (sortCol === 'type') cmp = a.type.localeCompare(b.type);
+      else if (sortCol === 'ping') cmp = a.ping - b.ping;
+      else if (sortCol === 'mod') cmp = a.mod.localeCompare(b.mod);
+      return sortAsc ? cmp : -cmp;
+    });
+  }
+
+  function renderServerBrowser() {
+    const list = getFilteredServers();
+    document.getElementById('browserCountLabel').textContent = `${list.length} / ${SERVERS.length} SERVERS`;
+    const container = document.getElementById('serverRows');
+    if (list.length === 0) {
+      container.innerHTML = `<div style="padding:28px;text-align:center;color:var(--text-muted)">No servers match the active filters.</div>`;
+    } else {
+      if (!list.some(s => s.id === selectedServerId)) selectedServerId = list[0].id;
+      container.innerHTML = list.map(s => {
+        const pingCls = s.ping < 60 ? 'ping-good' : s.ping < 130 ? 'ping-mid' : 'ping-bad';
+        const modCls = s.compatible ? 'mod-ok' : 'mod-bad';
+        const etg = s.etgMode
+          ? `<span class="badge-etg ${s.etgMode === 'NATIVE' ? 'native' : ''}">${s.etgMode === 'NATIVE' ? 'ETG NATIVE' : 'ETG'}</span>`
+          : '';
+        const lock = s.locked ? `<span class="badge-lock" title="Password required">🔒</span>` : '';
+        const pure = s.pure ? `<span class="badge-pure" title="Pure server">P</span>` : '';
+        const playersStr = s.bots > 0 ? `${s.players}(+${s.bots}b)/${s.max}` : `${s.players}/${s.max}`;
+        return `
+          <div class="server-row ${s.id === selectedServerId ? 'selected' : ''}" onclick="selectServer(${s.id})" ondblclick="joinSelectedServer()">
+            <div class="td-cell srv-name-cell">${lock}${pure}${etg}<span>${s.nameHtml}</span></div>
+            <div class="td-cell">${s.map}</div>
+            <div class="td-cell">${playersStr}</div>
+            <div class="td-cell" style="color:var(--text-muted)">${s.type}</div>
+            <div class="td-cell ${pingCls}">${s.ping} ms</div>
+            <div class="td-cell ${modCls}">${s.compatible ? '●' : '✖'} ${s.mod}</div>
+            <div class="td-cell" style="padding:0"><button class="star-btn ${s.fav ? 'fav' : ''}" onclick="event.stopPropagation();toggleFav(${s.id})">${s.fav ? '★' : '☆'}</button></div>
+          </div>`;
+      }).join('');
+    }
+    renderInspector();
+  }
+
+  function selectServer(id) {
+    selectedServerId = id;
+    renderServerBrowser();
+  }
+
+  function renderInspector() {
+    const s = SERVERS.find(x => x.id === selectedServerId) || SERVERS[0];
+    document.getElementById('inspectorArt').innerHTML = makeLevelshotSvg(s.map, s.palette);
+    document.getElementById('inspModBadge').textContent = s.mod;
+    const pingEl = document.getElementById('inspPingBadge');
+    pingEl.textContent = `${s.ping} ms`;
+    pingEl.className = 'hero-pill ' + (s.ping < 60 ? 'ping-good' : s.ping < 130 ? 'ping-mid' : 'ping-bad');
+    document.getElementById('inspMapTitle').textContent = s.map.toUpperCase();
+    document.getElementById('inspSrvName').innerHTML = s.nameHtml;
+    document.getElementById('inspPlayers').textContent = s.bots > 0 ? `${s.players} (+${s.bots} bots) / ${s.max}` : `${s.players} / ${s.max}`;
+    document.getElementById('inspType').textContent = s.typeFull;
+    document.getElementById('inspAddr').textContent = s.addr;
+    document.getElementById('inspProto').textContent = s.etgMode === 'NATIVE' ? 'ETGold Native' : s.etgMode ? 'ETGold Classic' : 'Protocol 84';
+    document.getElementById('inspPlayerCount').textContent = s.playerList.length;
+    document.getElementById('inspFavBtn').textContent = s.fav ? '★ FAVORITED' : '☆ FAVORITE';
+
+    const joinBtn = document.getElementById('joinServerBtn');
+    joinBtn.disabled = !s.compatible;
+    joinBtn.textContent = s.compatible ? (s.locked ? 'JOIN (PASSWORD)' : 'JOIN SERVER') : 'UNSUPPORTED MOD';
+
+    const listEl = document.getElementById('inspectorList');
+    if (inspectorTab === 'players') {
+      if (s.playerList.length === 0) {
+        listEl.innerHTML = `<div style="padding:14px 4px;color:var(--text-muted)">No active players reported.</div>`;
+      } else {
+        listEl.innerHTML = s.playerList.map(p => `
+          <div class="player-row">
+            <span>${p.name}</span>
+            <span style="color:var(--text-muted)">${p.score} &nbsp;·&nbsp; ${p.ping === 0 ? 'BOT' : p.ping + 'ms'}</span>
+          </div>`).join('');
+      }
+    } else {
+      listEl.innerHTML = s.rules.map(([k, v]) => `
+        <div class="rule-row">
+          <span style="color:var(--text-muted)">${k}</span>
+          <span style="color:var(--text-bright)">${v}</span>
+        </div>`).join('');
+    }
+  }
+
+  function setInspectorTab(tab) {
+    inspectorTab = tab;
+    document.querySelectorAll('.inspector-tabs .insp-tab').forEach(b => b.classList.toggle('active', b.dataset.insptab === tab));
+    renderInspector();
+  }
+
+  function toggleFav(id) {
+    const s = SERVERS.find(x => x.id === id);
+    if (s) {
+      s.fav = !s.fav;
+      showToast(s.fav ? `Added ${s.namePlain} to Favorites` : `Removed from Favorites`);
+      renderServerBrowser();
+    }
+  }
+  function toggleSelectedFav() { toggleFav(selectedServerId); }
+  function copySelectedIp() {
+    const s = SERVERS.find(x => x.id === selectedServerId);
+    if (s) showToast(`Copied ${s.addr} to clipboard`);
+  }
+  function joinSelectedServer() {
+    const s = SERVERS.find(x => x.id === selectedServerId);
+    if (!s || !s.compatible) return;
+    showToast(`Connecting to ${s.namePlain} (${s.addr})...`);
+  }
+
+  function toggleAdvFilters() { document.getElementById('advFilters').classList.toggle('open'); }
+  function updateAdvFilterBadge() {
+    const count = document.querySelectorAll('#triGrid .tri-item:not([data-state="any"])').length;
+    const badge = document.getElementById('advFilterCount');
+    badge.textContent = count;
+    badge.style.display = count > 0 ? 'inline-block' : 'none';
+  }
+  function resetAdvFilters() {
+    document.querySelectorAll('#triGrid .tri-item').forEach(el => {
+      el.dataset.state = 'any';
+      el.querySelector('.tri-box').textContent = '';
+    });
+    updateAdvFilterBadge();
+    showToast('Reset advanced filters');
+  }
+
+  const OPT_TITLES = {
+    video: 'VIDEO & GRAPHICS',
+    audio: 'AUDIO',
+    controls: 'CONTROLS',
+    gameplay: 'GAMEPLAY & HUD',
+    network: 'NETWORK & UPDATES',
+    advanced: 'ADVANCED',
+  };
+
+  function selectPreset(el, name) {
+    el.parentElement.querySelectorAll('.preset-card').forEach(c => c.classList.remove('active'));
+    el.classList.add('active');
+    showToast(`Graphics preset: ${name}`);
+  }
+  function markDisplayDirty() { document.getElementById('dirtyDisplayBanner').classList.add('visible'); }
+  function clearDisplayDirty(applied) {
+    document.getElementById('dirtyDisplayBanner').classList.remove('visible');
+    showToast(applied ? 'Display settings applied (confirm within 15s)' : 'Reverted pending display changes');
+  }
+  function appendColor(code) {
+    const inp = document.getElementById('playerNameInput');
+    inp.value += code;
+    inp.focus();
+  }
+  function toggleCvarDisplay() {
+    document.body.classList.toggle('show-cvars');
+    const on = document.body.classList.contains('show-cvars');
+    document.getElementById('toggleCvars').checked = on;
+    document.getElementById('advCvarToggle').classList.toggle('on', on);
+  }
+
+  function setAboutTab(tab) {
+    document.querySelectorAll('#modal-about .insp-tab').forEach(b => b.classList.toggle('active', b.dataset.abouttab === tab));
+    const body = document.getElementById('aboutBody');
+    if (tab === 'changelog') {
+      body.innerHTML = `
+        <div style="font-family:var(--font-mono);color:var(--text-bright);font-weight:700;margin-bottom:4px">ETGold 0.2.3</div>
+        <ul style="margin:0 0 12px 16px;padding:0;line-height:1.55;color:var(--text-primary);font-size:12px">
+          <li>Hardened client &amp; server against untrusted community .pk3s and maps</li>
+          <li>Optimized 128-player server tick, LOS traces, and client startup</li>
+          <li>Added Iron Valley interior dressing (42 authored props) and foliage upgrades</li>
+          <li>Added WebP/BCn HD textures, multi-layer explosions, and W:ET flamethrower VFX</li>
+        </ul>
+        <div style="font-family:var(--font-mono);color:var(--text-header);font-weight:700;margin-bottom:4px">ETGold 0.2.2</div>
+        <ul style="margin:0 0 0 16px;padding:0;line-height:1.55;color:var(--text-muted);font-size:12px">
+          <li>Major macOS Metal, physical r_scale, Classic mode, and low-end perf upgrades</li>
+          <li>Added built-in server XP save (24h expiry) and Omni-Bot syscalls</li>
+        </ul>`;
+    } else if (tab === 'updates') {
+      body.innerHTML = `
+        <div class="et-section">
+          <div style="font-family:var(--font-mono);color:var(--text-bright);font-weight:700;margin-bottom:6px">ETGold 0.2.4 is available</div>
+          <div style="font-size:12px;color:var(--text-primary);line-height:1.5;margin-bottom:10px">
+            Downloads the signed release, verifies SHA-256 checksums, and restarts cleanly without touching your profiles or configs.
+          </div>
+          <button class="et-btn et-btn-primary" onclick="showToast('Downloading ETGold 0.2.4 (SHA-256 verified)...')">DOWNLOAD &amp; INSTALL</button>
+        </div>`;
+    } else {
+      body.innerHTML = `
+        <div style="text-align:center;padding:8px 0">
+          <div style="font-family:var(--font-display);font-size:22px;font-weight:700;letter-spacing:0.12em;color:var(--text-bright)">ETGOLD</div>
+          <div style="font-size:11.5px;color:var(--text-muted);margin:6px 0 12px">Built on Wolfenstein: Enemy Territory (Splash Damage / id Software), ET:Legacy reference, Rust, Bevy, and wgpu.</div>
+          <div style="font-size:11px;color:var(--text-dim)">Wolfenstein: Enemy Territory is a trademark of id Software. ETGold ships no copyrighted game assets.</div>
+        </div>`;
+    }
+  }
+
+  function selectProfileRow(el, name) {
+    selectedProfile = name;
+    document.querySelectorAll('#profileList .map-item').forEach(i => i.classList.remove('selected'));
+    el.classList.add('selected');
+  }
+  function applyProfile() {
+    document.getElementById('mainProfileName').textContent = selectedProfile;
+    closeModal();
+    showToast(`Switched active profile to "${selectedProfile}"`);
+  }
+  function selectExploreMap(el, map, desc) {
+    document.querySelectorAll('#exploreMapList .map-item').forEach(i => i.classList.remove('selected'));
+    el.classList.add('selected');
+    const palettes = {
+      ironvalley: ['#2e3b31', '#4f5d4b', '#8d9b7e'],
+      oasis: ['#6d5b3e', '#9a8055', '#ceb381'],
+      goldrush: ['#5e4d37', '#866e4c', '#b79c6d'],
+      radar: ['#252e34', '#3d4c52', '#64777c'],
+      fueldump: ['#3d4a54', '#6b7c87', '#aebdc6'],
+      battery: ['#343e3a', '#53615b', '#87958d'],
+      railgun: ['#3a3c38', '#5c6059', '#8a9187'],
+    };
+    document.getElementById('exploreMapArt').innerHTML = makeLevelshotSvg(map, palettes[map] || palettes.oasis);
+    document.getElementById('exploreMapName').textContent = map.toUpperCase();
+    document.getElementById('exploreMapDesc').textContent = desc;
+    document.getElementById('exploreMapPath').textContent = `maps/${map}.bsp`;
+  }
+  function filterMaps(val) {
+    const q = val.trim().toLowerCase();
+    document.querySelectorAll('#exploreMapList .map-item').forEach(item => {
+      item.style.display = item.textContent.toLowerCase().includes(q) ? 'flex' : 'none';
+    });
+  }
+
+  let toastTimer = null;
+  function showToast(msg) {
+    const t = document.getElementById('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
+  }
+
+  document.querySelectorAll('.preview-tab').forEach(btn => {
+    btn.addEventListener('click', () => switchScreen(btn.dataset.screen));
+  });
+  document.getElementById('toggleCvars').addEventListener('change', toggleCvarDisplay);
+
+  document.querySelectorAll('#sourceTabs .source-tab').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#sourceTabs .source-tab').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      browserSource = btn.dataset.source;
+      renderServerBrowser();
+    });
+  });
+  document.querySelectorAll('.et-chip[data-qfilter]').forEach(chip => {
+    chip.addEventListener('click', () => {
+      const k = chip.dataset.qfilter;
+      quickFilters[k] = !quickFilters[k];
+      chip.classList.toggle('active', quickFilters[k]);
+      renderServerBrowser();
+    });
+  });
+  document.getElementById('serverSearch').addEventListener('input', renderServerBrowser);
+
+  document.querySelectorAll('.th-cell[data-sort]').forEach(th => {
+    th.addEventListener('click', () => {
+      const col = th.dataset.sort;
+      if (sortCol === col) sortAsc = !sortAsc;
+      else { sortCol = col; sortAsc = col === 'name' || col === 'map' || col === 'ping'; }
+      document.querySelectorAll('.th-cell[data-sort]').forEach(c => {
+        c.classList.remove('sorted');
+        c.textContent = c.textContent.replace(/ [▲▼]$/, '');
+      });
+      th.classList.add('sorted');
+      th.textContent += sortAsc ? ' ▲' : ' ▼';
+      renderServerBrowser();
+    });
+  });
+
+  document.querySelectorAll('#triGrid .tri-item').forEach(item => {
+    item.addEventListener('click', () => {
+      const next = item.dataset.state === 'any' ? 'with' : item.dataset.state === 'with' ? 'without' : 'any';
+      item.dataset.state = next;
+      item.querySelector('.tri-box').textContent = next === 'with' ? '✓' : next === 'without' ? '×' : '';
+      updateAdvFilterBadge();
+    });
+  });
+
+  document.querySelectorAll('.opt-cat-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const tab = btn.dataset.opttab;
+      document.querySelectorAll('.opt-cat-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      document.querySelectorAll('.opt-page').forEach(p => p.classList.toggle('active', p.id === 'opt-' + tab));
+      document.getElementById('optBreadcrumb').textContent = OPT_TITLES[tab];
+      document.getElementById('optionsSearch').value = '';
+      document.querySelectorAll('.opt-row').forEach(r => r.classList.remove('hidden-search'));
+    });
+  });
+
+  document.getElementById('optionsSearch').addEventListener('input', e => {
+    const q = e.target.value.trim().toLowerCase();
+    const pages = document.querySelectorAll('.opt-page');
+    if (!q) {
+      const activeTab = document.querySelector('.opt-cat-btn.active').dataset.opttab;
+      pages.forEach(p => p.classList.toggle('active', p.id === 'opt-' + activeTab));
+      document.querySelectorAll('.opt-row').forEach(r => r.classList.remove('hidden-search'));
+      return;
+    }
+    pages.forEach(p => p.classList.add('active'));
+    document.querySelectorAll('.opt-row').forEach(r => {
+      const hay = (r.dataset.search || '') + ' ' + r.textContent.toLowerCase();
+      r.classList.toggle('hidden-search', !hay.includes(q));
+    });
+  });
+
+  document.querySelectorAll('.et-segmented').forEach(group => {
+    group.querySelectorAll('.et-seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        group.querySelectorAll('.et-seg-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        if (group.dataset.dirtyDisplay === 'true') markDisplayDirty();
+      });
+    });
+  });
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      if (activeModal) closeModal();
+      else if (activeScreen !== 'main') switchScreen('main');
+    }
+  });
+
+  renderServerBrowser();
+</script>
+</body>
+</html>

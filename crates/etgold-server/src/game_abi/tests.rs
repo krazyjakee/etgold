@@ -1364,11 +1364,12 @@ fn svf_singleclient_matches_wet_wire_bits_for_arty_and_airstrike_messages() {
         fatal_error: None,
     };
 
-    let for_caller = host.snapshot_entities_for_client(2, Vec3::ZERO, None);
+    let world = IbspCollisionWorld::empty();
+    let for_caller = host.snapshot_entities_for_client(2, Vec3::ZERO, &world);
     assert_eq!(for_caller.len(), 1);
     assert_eq!(for_caller[0].number, 1);
 
-    let for_other = host.snapshot_entities_for_client(0, Vec3::ZERO, None);
+    let for_other = host.snapshot_entities_for_client(0, Vec3::ZERO, &world);
     assert!(for_other.is_empty());
 }
 

@@ -32,9 +32,10 @@ use crate::ui::state::{
     ServerBrowserState, ServerEntry, ServerSortColumn, UiOverlays, UiScreen,
 };
 use crate::ui::theme::{
-    egui_colors, et_button, et_close_x_button, et_compact_titlebar, et_ingame_frame, et_menu_frame,
-    et_primary_button, et_progress_bar, et_subwindow, et_subwindow_with_header, et_tab_button,
-    et_titlebar, label_quake_colored, quake_colored_layout_job,
+    egui_colors, et_box_frame, et_button, et_cancel_button, et_close_x_button, et_compact_titlebar,
+    et_danger_button, et_filter_chip, et_ingame_frame, et_menu_divider, et_menu_frame,
+    et_modal_scrim, et_primary_button, et_progress_bar, et_subwindow, et_subwindow_with_header,
+    et_tab_button, et_titlebar, label_quake_colored, quake_colored_layout_job,
 };
 use crate::ui::vfs_assets::{UiVfsImages, egui_texture, ensure_levelshot_loaded, mod_icon_path};
 
@@ -299,7 +300,9 @@ pub fn render_main_menu_and_browser_system(
     match current_screen {
         UiScreen::MainMenu => {
             let overlays_before = *overlays;
-            let credits_before = credits.as_deref().map(|c| c.show_credits);
+            let credits_before = credits
+                .as_deref()
+                .map(|c| (c.show_credits, c.show_changelog));
             let map_explorer_open_before = assets.map_explorer.open;
             let pregame_before = (assets.pregame.confirm_quit, assets.pregame.mods_open);
             let overlays_mut = overlays.bypass_change_detection();
@@ -309,18 +312,20 @@ pub fn render_main_menu_and_browser_system(
             render_main_menu(
                 ctx,
                 &cvars,
+                &extras,
                 credits_mut,
                 map_explorer_mut,
                 pregame_mut,
                 &mut next_screen,
                 overlays_mut,
+                &mut browser_actions,
                 &mut console_cmds,
             );
             if *overlays_mut != overlays_before {
                 overlays.set_changed();
             }
             if let (Some(credits_res), Some(before)) = (credits.as_mut(), credits_before)
-                && credits_res.show_credits != before
+                && (credits_res.show_credits, credits_res.show_changelog) != before
             {
                 credits_res.set_changed();
             }

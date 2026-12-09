@@ -102,6 +102,7 @@ pub(super) fn render_map_explorer_modal(
     load_map: &mut MessageWriter<LoadMapRequest>,
     next_screen: &mut NextState<UiScreen>,
 ) {
+    et_modal_scrim(ctx, "etgold_map_explorer_scrim");
     let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let mut trigger_load = map_explorer.selected_map.is_some()
         && ctx.input(|i| i.key_pressed(egui::Key::Enter))
@@ -287,7 +288,7 @@ pub(super) fn render_map_explorer_modal(
             let btn_w = ((ui.available_width() - btn_gap) / 2.0).max(110.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = btn_gap;
-                if et_button(ui, &tr("CANCEL"), egui::vec2(btn_w, 26.0)).clicked() {
+                if et_cancel_button(ui, &tr("CANCEL"), egui::vec2(btn_w, 26.0)).clicked() {
                     close = true;
                 }
                 let can_load = map_explorer.selected_map.is_some();

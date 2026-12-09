@@ -21,7 +21,7 @@ pub fn render_server_details(
         cols[0].label(
             egui::RichText::new(format!("PLAYERS ({})", players.len()))
                 .strong()
-                .color(egui_colors::ACCENT_GOLD),
+                .color(egui_colors::ET_TEXT_HOVER),
         );
         if players.is_empty() {
             cols[0].label(egui::RichText::new("No players.").color(egui_colors::TEXT_MUTED));
@@ -58,7 +58,7 @@ pub fn render_server_details(
         cols[1].label(
             egui::RichText::new("SERVER INFO")
                 .strong()
-                .color(egui_colors::ACCENT_GOLD),
+                .color(egui_colors::ET_TEXT_HOVER),
         );
         match info.filter(|i| !i.is_empty()) {
             None => {
@@ -112,14 +112,21 @@ pub fn fit_rect_preserving_aspect(bounds: egui::Rect, natural_size: egui::Vec2) 
     egui::Rect::from_center_size(bounds.center(), size)
 }
 
-pub(super) fn render_preview_pane(
+/// Unified right-hand Server Inspector: levelshot preview, metadata, tabbed `PLAYERS` / `RULES`
+/// list, and sticky bottom `JOIN SERVER` + Favorite / Copy IP / Refresh controls.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub(super) fn render_server_inspector(
     ui: &mut egui::Ui,
     textures: &BrowserTextures,
     selected_entry: Option<&ServerEntry>,
+    browser: &ServerBrowserState,
+    extras: &mut BrowserExtras,
+    intents: &mut BrowserIntents,
+    inspector_height: f32,
 ) {
-    et_subwindow(ui, &tr("PREVIEW"), |ui| {
-        let preview_w = ui.available_width().max(120.0);
-        let preview_h = (preview_w * 0.62).clamp(84.0, 124.0);
+    et_subwindow(ui, &tr("SERVER INSPECTOR"), |ui| {
+        let preview_w = ui.available_width().max(160.0);
+        let preview_h = (preview_w * 0.50).clamp(96.0, 134.0);
         let (rect, _) =
             ui.allocate_exact_size(egui::vec2(preview_w, preview_h), egui::Sense::hover());
         ui.painter().rect_filled(
@@ -155,46 +162,289 @@ pub(super) fn render_preview_pane(
             egui::StrokeKind::Inside,
         );
 
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         if let Some(srv) = selected_entry {
             let fs_game = if srv.fs_game.is_empty() {
                 "etmain"
             } else {
                 srv.fs_game.as_str()
             };
-            ui.label(
-                egui::RichText::new(format!("Map: {}", srv.map_name))
-                    .size(11.5)
-                    .strong()
-                    .color(egui_colors::TEXT_PARCHMENT),
-            );
-            ui.label(
-                egui::RichText::new(format!(
-                    "Mod: {fs_game}  •  {}/{}",
-                    srv.human_players, srv.max_players
+            ui.add(
+                egui::Label::new(quake_colored_layout_job(
+                    &srv.hostname,
+                    egui::FontId::monospace(11.5),
+                    egui_colors::ET_TEXT_HOVER,
                 ))
-                .size(11.0)
-                .color(egui_colors::ET_TEXT_BUTTON),
+                .truncate(),
             );
+            ui.add_space(3.0);
+
+            let gametype = extras.parsed_info(srv.address).gametype;
+            let ping_text = if srv.ping_ms >= crate::bridge::master::UNREACHABLE_PING_MS {
+                "---".to_owned()
+            } else {
+                format!("{} ms", srv.ping_ms)
+            };
+            let players_text = if srv.bot_players > 0 {
+                format!(
+                    "{} (+{} bots) / {}",
+                    srv.human_players, srv.bot_players, srv.max_players
+                )
+            } else {
+                format!("{} / {}", srv.human_players, srv.max_players)
+            };
+            egui::Grid::new("browser_inspector_meta")
+                .num_columns(2)
+                .spacing([8.0, 2.0])
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new("Map:")
+                            .size(10.5)
+                            .color(egui_colors::TEXT_MUTED),
+                    );
+                    ui.label(
+                        egui::RichText::new(&srv.map_name)
+                            .monospace()
+                            .size(11.0)
+                            .color(egui_colors::ET_TEXT_HOVER),
+                    );
+                    ui.end_row();
+
+                    ui.label(
+                        egui::RichText::new("Players:")
+                            .size(10.5)
+                            .color(egui_colors::TEXT_MUTED),
+                    );
+                    ui.label(
+                        egui::RichText::new(players_text)
+                            .monospace()
+                            .size(11.0)
+                            .color(egui_colors::ET_TEXT_HOVER),
+                    );
+                    ui.end_row();
+
+                    ui.label(
+                        egui::RichText::new("Mode:")
+                            .size(10.5)
+                            .color(egui_colors::TEXT_MUTED),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{}  •  {fs_game}  •  {ping_text}",
+                            gametype_label(gametype)
+                        ))
+                        .size(10.5)
+                        .color(egui_colors::ET_TEXT_BUTTON),
+                    );
+                    ui.end_row();
+
+                    ui.label(
+                        egui::RichText::new("Address:")
+                            .size(10.5)
+                            .color(egui_colors::TEXT_MUTED),
+                    );
+                    ui.label(
+                        egui::RichText::new(srv.address.to_string())
+                            .monospace()
+                            .size(10.5)
+                            .color(egui_colors::TEXT_MUTED),
+                    );
+                    ui.end_row();
+                });
+
             if let Some(mode) = srv.etgold_mode {
                 let (_, tooltip) = etgold_server_badge(mode, srv.etgold_min);
                 ui.label(
                     egui::RichText::new(tooltip)
+                        .monospace()
                         .size(10.5)
-                        .color(egui_colors::ACCENT_GOLD),
+                        .color(egui_colors::ET_TEXT_HOVER),
                 );
             }
-            ui.label(
-                egui::RichText::new(srv.address.to_string())
-                    .size(10.5)
-                    .monospace()
-                    .color(egui_colors::TEXT_MUTED),
-            );
+
+            ui.add_space(6.0);
+            // Inline Players / Rules tabs (eliminates separate Server Info modal hop).
+            let tab_w = ((ui.available_width() - 4.0) * 0.5).max(60.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let players_label =
+                    format!("{} ({})", tr("PLAYERS"), browser.selected_players.len());
+                if et_tab_button(
+                    ui,
+                    &players_label,
+                    extras.inspector_tab == BrowserInspectorTab::Players,
+                    egui::vec2(tab_w, 22.0),
+                )
+                .clicked()
+                {
+                    extras.inspector_tab = BrowserInspectorTab::Players;
+                }
+                if et_tab_button(
+                    ui,
+                    &tr("RULES"),
+                    extras.inspector_tab == BrowserInspectorTab::Rules,
+                    egui::vec2(tab_w, 22.0),
+                )
+                .clicked()
+                {
+                    extras.inspector_tab = BrowserInspectorTab::Rules;
+                }
+            });
+            ui.add_space(4.0);
+
+            let list_h = (inspector_height - preview_h - 242.0).max(68.0);
+            let info = extras
+                .status_infos
+                .get(&srv.address)
+                .or_else(|| extras.infos.get(&srv.address));
+            egui::ScrollArea::vertical()
+                .id_salt(("browser_inspector_scroll", extras.inspector_tab as u8))
+                .min_scrolled_height(list_h)
+                .max_height(list_h)
+                .auto_shrink([false, false])
+                .show(ui, |ui| match extras.inspector_tab {
+                    BrowserInspectorTab::Players => {
+                        if browser.selected_players.is_empty() {
+                            ui.label(
+                                egui::RichText::new(tr("No active players reported."))
+                                    .size(11.0)
+                                    .color(egui_colors::TEXT_MUTED),
+                            );
+                        } else {
+                            let mut sorted: Vec<&StatusPlayer> =
+                                browser.selected_players.iter().collect();
+                            sorted.sort_by_key(|p| std::cmp::Reverse(p.score));
+                            egui::Grid::new("browser_inspector_players")
+                                .num_columns(3)
+                                .striped(true)
+                                .spacing([8.0, 2.0])
+                                .show(ui, |ui| {
+                                    for p in sorted {
+                                        ui.add(
+                                            egui::Label::new(quake_colored_layout_job(
+                                                &p.name,
+                                                egui::FontId::monospace(11.0),
+                                                egui_colors::ET_TEXT_HOVER,
+                                            ))
+                                            .truncate(),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(p.score.to_string())
+                                                .monospace()
+                                                .size(10.5)
+                                                .color(egui_colors::ET_TEXT_BUTTON),
+                                        );
+                                        let ping = if p.ping == 0 {
+                                            "BOT".to_owned()
+                                        } else {
+                                            format!("{}ms", p.ping)
+                                        };
+                                        ui.label(
+                                            egui::RichText::new(ping)
+                                                .monospace()
+                                                .size(10.5)
+                                                .color(egui_colors::TEXT_MUTED),
+                                        );
+                                        ui.end_row();
+                                    }
+                                });
+                        }
+                    }
+                    BrowserInspectorTab::Rules => match info.filter(|i| !i.is_empty()) {
+                        None => {
+                            ui.label(
+                                egui::RichText::new(tr("Waiting for reply..."))
+                                    .size(11.0)
+                                    .color(egui_colors::TEXT_MUTED),
+                            );
+                        }
+                        Some(info) => {
+                            let mut pairs: Vec<(&str, &str)> = info.iter().collect();
+                            pairs.sort_unstable_by(|(a, _), (b, _)| cmp_ascii_ignore_case(a, b));
+                            egui::Grid::new("browser_inspector_rules")
+                                .num_columns(2)
+                                .striped(true)
+                                .spacing([8.0, 2.0])
+                                .show(ui, |ui| {
+                                    for (k, v) in pairs {
+                                        ui.label(
+                                            egui::RichText::new(k)
+                                                .monospace()
+                                                .size(10.5)
+                                                .color(egui_colors::TEXT_MUTED),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(quake_colored_layout_job(
+                                                v,
+                                                egui::FontId::monospace(10.5),
+                                                egui_colors::ET_TEXT_HOVER,
+                                            ))
+                                            .truncate(),
+                                        );
+                                        ui.end_row();
+                                    }
+                                });
+                        }
+                    },
+                });
+
+            ui.add_space(6.0);
+            // Primary Join CTA + Secondary Actions.
+            let full_w = ui.available_width().max(140.0);
+            let can_join = srv.compatibility.is_compatible();
+            let join_label = if can_join {
+                if srv.needs_password {
+                    tr("JOIN (PASSWORD)")
+                } else {
+                    tr("JOIN SERVER")
+                }
+            } else {
+                tr("UNSUPPORTED MOD")
+            };
+            let join_resp = ui
+                .add_enabled_ui(can_join, |ui| {
+                    et_primary_button(ui, &join_label, egui::vec2(full_w, 32.0))
+                })
+                .inner;
+            if let ModCompatibility::Unsupported { reason, .. } = &srv.compatibility {
+                let _ = join_resp.on_disabled_hover_text(reason);
+            } else if join_resp.clicked() {
+                intents.join_entry = Some(srv.clone());
+            }
+
+            ui.add_space(4.0);
+            let gap = 4.0;
+            let refresh_w = 32.0;
+            let half_w = ((full_w - refresh_w - 2.0 * gap) * 0.5).max(56.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                let fav_label = if browser.is_favorite(srv.address) {
+                    tr("UNFAVORITE")
+                } else {
+                    tr("FAVORITE")
+                };
+                if et_button(ui, &fav_label, egui::vec2(half_w, 24.0)).clicked() {
+                    intents.toggle_fav = Some(srv.address);
+                }
+                if et_button(ui, &tr("COPY IP"), egui::vec2(half_w, 24.0)).clicked() {
+                    ui.ctx().copy_text(srv.address.to_string());
+                    intents.copied_ip = Some(srv.address);
+                }
+                if et_button(ui, "R", egui::vec2(refresh_w, 24.0))
+                    .on_hover_text(tr("Refresh selected server"))
+                    .clicked()
+                {
+                    intents.refresh_one = Some(srv.address);
+                }
+            });
         } else {
+            ui.add_space(8.0);
             ui.label(
-                egui::RichText::new(tr("Select a server"))
-                    .size(11.5)
-                    .color(egui_colors::TEXT_MUTED),
+                egui::RichText::new(tr(
+                    "Select a server to inspect players, rules, and map preview.",
+                ))
+                .size(11.5)
+                .color(egui_colors::TEXT_MUTED),
             );
         }
     });
@@ -208,6 +458,7 @@ pub(super) struct BrowserIntents {
     pub(super) select: Option<SocketAddr>,
     pub(super) refresh_one: Option<SocketAddr>,
     pub(super) join_entry: Option<ServerEntry>,
+    pub(super) copied_ip: Option<SocketAddr>,
     pub(super) refresh_list: bool,
     pub(super) switched_source: Option<BrowserSource>,
 }
@@ -243,17 +494,41 @@ pub(super) fn render_server_browser(
             .unwrap_or_else(|| placeholder_entry(sel, extras.known_name(sel)))
     });
 
+    if !ctx.egui_wants_keyboard_input()
+        && !extras.show_connect_to_ip
+        && !extras.show_server_info
+        && connection.dialog.is_none()
+        && ctx.input(|i| i.key_pressed(egui::Key::Enter))
+        && let Some(entry) = selected_entry
+            .as_ref()
+            .filter(|s| s.compatibility.is_compatible())
+    {
+        intents.join_entry = Some(entry.clone());
+    }
+
+    let active_motd = motd_text
+        .map(str::trim)
+        .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case(DEFAULT_MOTD))
+        .filter(|_| !extras.motd_dismissed);
+
+    let browser_frame =
+        et_menu_frame().fill(egui::Color32::from_rgba_premultiplied(10, 12, 10, 152));
     egui::Window::new("etgold_server_browser")
         .id(egui::Id::new("etgold_server_browser"))
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
         .title_bar(false)
-        .frame(et_menu_frame())
+        .frame(browser_frame)
         .fixed_size(win_size)
         .show(ctx, |ui| {
-            et_titlebar(ui, &tr("PLAY"), |ui| {
+            et_titlebar(ui, &tr("PLAY ONLINE"), |ui| {
+                if et_cancel_button(ui, &tr("BACK"), egui::vec2(64.0, 18.0)).clicked() {
+                    extras.close_modals();
+                    next_screen.set(UiScreen::MainMenu);
+                }
                 if let Some(at) = extras.last_refresh {
+                    ui.add_space(6.0);
                     ui.label(
                         egui::RichText::new(format!("Updated {}", format_ago(at)))
                             .size(11.0)
@@ -261,66 +536,117 @@ pub(super) fn render_server_browser(
                     );
                 }
             });
+            ui.add_space(4.0);
+
+            // Conditional 1-line dismissible MOTD strip (only shown when a real MOTD arrived).
+            if let Some(motd) = active_motd {
+                et_box_frame(
+                    egui::Color32::from_rgba_premultiplied(0, 0, 0, 92),
+                    egui_colors::ET_BORDER,
+                    egui::Margin::symmetric(8, 3),
+                )
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("MOTD")
+                                .monospace()
+                                .size(10.5)
+                                .strong()
+                                .color(egui_colors::ET_TEXT_HOVER),
+                        );
+                        ui.add(
+                            egui::Label::new(quake_colored_layout_job(
+                                motd,
+                                egui::FontId::monospace(11.0),
+                                egui_colors::ET_TEXT_BUTTON,
+                            ))
+                            .truncate(),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if et_close_x_button(ui).clicked() {
+                                extras.motd_dismissed = true;
+                            }
+                        });
+                    });
+                });
+                ui.add_space(4.0);
+            }
+
+            // Slim 2-row toolbar + collapsible advanced rules drawer.
+            render_filters_panel(ui, textures, browser, extras, pings, &mut intents);
             ui.add_space(5.0);
 
-            // Top split: ~75% left (MOTD + FILTERS) / ~25% right (PREVIEW)
+            // Full-height split: Left Server Table (~71%) + Right Unified Inspector (~29%).
+            let footer_reserved = 30.0;
+            let split_h = (ui.available_height() - footer_reserved).max(180.0);
             let total_w = ui.available_width();
             let gap = 6.0;
-            let left_w = ((total_w - gap) * 0.75).floor().max(260.0);
-            let right_w = (total_w - gap - left_w).max(160.0);
+            let right_w = (total_w * 0.29).clamp(250.0, 316.0).floor();
+            let left_w = (total_w - gap - right_w).max(340.0);
 
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-
-                // Left column: MOTD + FILTERS
                 ui.allocate_ui_with_layout(
-                    egui::vec2(left_w, 0.0),
+                    egui::vec2(left_w, split_h),
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
                         ui.set_width(left_w);
-                        et_subwindow(ui, &tr("MESSAGE OF THE DAY"), |ui| {
-                            let text = motd_text
-                                .map(str::trim)
-                                .filter(|t| !t.is_empty())
-                                .unwrap_or(DEFAULT_MOTD);
-                            ui.label(quake_colored_layout_job(
-                                text,
-                                egui::FontId::monospace(11.5),
-                                egui_colors::ET_TEXT_HOVER,
-                            ));
-                        });
-                        ui.add_space(4.0);
-
-                        render_filters_panel(ui, textures, browser, extras, pings, &mut intents);
+                        render_server_table(
+                            ui,
+                            textures,
+                            rows,
+                            browser,
+                            extras,
+                            &mut intents,
+                            split_h,
+                        );
                     },
                 );
 
                 ui.add_space(gap);
 
-                // Right column: PREVIEW
                 ui.allocate_ui_with_layout(
-                    egui::vec2(right_w, 0.0),
+                    egui::vec2(right_w, split_h),
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
                         ui.set_width(right_w);
-                        render_preview_pane(ui, textures, selected_entry.as_ref());
+                        render_server_inspector(
+                            ui,
+                            textures,
+                            selected_entry.as_ref(),
+                            browser,
+                            extras,
+                            &mut intents,
+                            split_h,
+                        );
                     },
                 );
             });
 
-            ui.add_space(5.0);
-
-            render_server_table(ui, textures, rows, browser, extras, &mut intents);
-
-            render_action_bar(
-                ui,
-                selected_entry.as_ref(),
-                next_screen,
-                browser,
-                extras,
-                actions,
-                &mut intents,
-            );
+            ui.add_space(4.0);
+            // Clean 1-line bottom footer.
+            ui.horizontal(|ui| {
+                if et_cancel_button(ui, &tr("BACK"), egui::vec2(84.0, 22.0)).clicked() {
+                    extras.close_modals();
+                    next_screen.set(UiScreen::MainMenu);
+                }
+                ui.add_space(6.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&browser.status_message)
+                            .size(11.0)
+                            .color(egui_colors::TEXT_MUTED),
+                    )
+                    .truncate(),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    crate::ui::input_hints::render_input_hint_row(
+                        ui,
+                        &[("ENTER", "Join"), ("ESCAPE", "Back")],
+                        10.5,
+                    );
+                });
+            });
         });
 
     if extras.show_connect_to_ip {
@@ -390,6 +716,9 @@ pub(super) fn render_server_browser(
             with_status: true,
         });
     }
+    if let Some(addr) = intents.copied_ip {
+        browser.status_message = format!("Copied {addr} to clipboard.");
+    }
     if let Some(srv) = intents.join_entry {
         browser.selected = Some(srv.address);
         if srv.needs_password {
@@ -407,77 +736,4 @@ pub(super) fn render_server_browser(
         browser.status_message = format!("Connecting to {addr_str}...");
         actions.write(ServerBrowserActionEvent::ConnectTo(addr_str));
     }
-}
-
-/// Bottom two-row action bar (`ui/playonline.menu`).
-fn render_action_bar(
-    ui: &mut egui::Ui,
-    selected_entry: Option<&ServerEntry>,
-    next_screen: &mut NextState<UiScreen>,
-    browser: &mut ServerBrowserState,
-    extras: &mut BrowserExtras,
-    actions: &mut MessageWriter<ServerBrowserActionEvent>,
-    intents: &mut BrowserIntents,
-) {
-    let row_gap = 6.0;
-    let w4 = ((ui.available_width() - 3.0 * row_gap) / 4.0).max(80.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = row_gap;
-        if et_button(ui, &tr("REFRESH LIST"), egui::vec2(w4, 24.0)).clicked() {
-            intents.refresh_list = true;
-        }
-        if et_button(ui, &tr("CONNECT TO IP"), egui::vec2(w4, 24.0)).clicked() {
-            extras.toggle_connect_to_ip();
-        }
-        if et_button(ui, &tr("SERVER INFO"), egui::vec2(w4, 24.0)).clicked() {
-            extras.toggle_server_info();
-            if extras.show_server_info
-                && let Some(sel) = browser.selected
-                && browser.selected_players.is_empty()
-            {
-                actions.write(ServerBrowserActionEvent::RequestStatus(sel));
-            }
-        }
-        let fav_btn_label = match browser.selected {
-            Some(sel) if browser.is_favorite(sel) => tr("UNFAVOURITE"),
-            _ => tr("FAVOURITE"),
-        };
-        if et_button(ui, &fav_btn_label, egui::vec2(w4, 24.0)).clicked() {
-            if let Some(sel) = browser.selected {
-                intents.toggle_fav = Some(sel);
-            } else if extras.source != BrowserSource::Favourites {
-                extras.source = BrowserSource::Favourites;
-                intents.switched_source = Some(BrowserSource::Favourites);
-            }
-        }
-    });
-
-    ui.add_space(4.0);
-    let w2 = ((ui.available_width() - row_gap) / 2.0).max(120.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = row_gap;
-        if et_button(ui, &tr("BACK"), egui::vec2(w2, 26.0)).clicked() {
-            extras.close_modals();
-            next_screen.set(UiScreen::MainMenu);
-        }
-        let can_join = selected_entry
-            .as_ref()
-            .is_some_and(|s| s.compatibility.is_compatible());
-        let join_resp = ui
-            .add_enabled_ui(can_join, |ui| {
-                et_primary_button(ui, &tr("JOIN SERVER"), egui::vec2(w2, 26.0))
-            })
-            .inner;
-        if let Some(ServerEntry {
-            compatibility: ModCompatibility::Unsupported { reason, .. },
-            ..
-        }) = selected_entry
-        {
-            let _ = join_resp.on_disabled_hover_text(reason);
-        } else if join_resp.clicked()
-            && let Some(entry) = selected_entry.cloned()
-        {
-            intents.join_entry = Some(entry);
-        }
-    });
 }

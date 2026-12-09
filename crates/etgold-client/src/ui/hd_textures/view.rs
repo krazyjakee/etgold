@@ -5,10 +5,10 @@ use std::time::Duration;
 use bevy_egui::egui;
 use etgold_vfs::Vfs;
 
-use super::installer::{HdTextures, InstallProgress, PackSlot};
+use super::installer::{HdTextures, InstallProgress};
 use super::state::{
-    ActivePackState, MIB, PackEdit, PackKind, PackStatus, PbrPackConfig, active_pack_state,
-    configured_release, has_configured_release, has_outdated_installed_pak, pack_status,
+    ActivePackState, MIB, PackEdit, PackStatus, active_pack_state, configured_release,
+    has_configured_release, has_outdated_installed_pak, pack_status,
 };
 use crate::ui::theme::{
     egui_colors, et_button, et_cancel_button, et_primary_button, et_progress_bar, et_subwindow,
@@ -32,23 +32,8 @@ pub(in crate::ui) fn render_pack_info(ui: &mut egui::Ui) {
     }
 }
 
-fn render_pbr_pack_info(ui: &mut egui::Ui, config: &PbrPackConfig) {
-    ui.label("ETGold Authored PBR Sidecar Pack");
-    ui.label("Normal, roughness, metallic, height, and AO maps for stock Wolf:ET maps.");
-    if let Some(release) = &config.release {
-        ui.label(format!(
-            "Download size · {:.1} MiB",
-            release.bytes as f64 / MIB
-        ));
-    } else {
-        ui.colored_label(
-            egui_colors::TEXT_MUTED,
-            "Hosted PBR pack URL not configured yet (manual .pk3 install supported).",
-        );
-    }
-}
-
-fn render_slot_install_status(ui: &mut egui::Ui, slot: &PackSlot, kind: PackKind) {
+pub(in crate::ui) fn render_install_status(ui: &mut egui::Ui, pack: &HdTextures) {
+    let slot = &pack.hd;
     if let Some(job) = &slot.job {
         ui.ctx().request_repaint_after(Duration::from_millis(100));
         if job.cancel.load(Ordering::Relaxed) {
@@ -76,7 +61,7 @@ fn render_slot_install_status(ui: &mut egui::Ui, slot: &PackSlot, kind: PackKind
                     ui.label("Verifying download…");
                 }
                 InstallProgress::Installing => {
-                    ui.label(kind.installing_label());
+                    ui.label("Installing HD texture & PBR pack…");
                 }
             }
             if et_cancel_button(ui, "CANCEL DOWNLOAD", egui::vec2(160.0, 24.0)).clicked() {
@@ -84,99 +69,11 @@ fn render_slot_install_status(ui: &mut egui::Ui, slot: &PackSlot, kind: PackKind
             }
         }
     } else if slot.pending_edit.is_some() {
-        ui.label(kind.pending_label());
+        ui.label("Finishing texture pack changes…");
     }
     if let Some(error) = &slot.error {
         ui.colored_label(egui_colors::ACCENT_CRIMSON, error);
     }
-}
-
-pub(in crate::ui) fn render_install_status(ui: &mut egui::Ui, pack: &HdTextures) {
-    render_slot_install_status(ui, &pack.hd, PackKind::Hd);
-}
-
-fn render_pbr_options(
-    ui: &mut egui::Ui,
-    pack: &mut HdTextures,
-    home: Option<&Path>,
-    can_manage: bool,
-) {
-    let config = PbrPackConfig::from_env();
-    et_subwindow(ui, "PBR SIDECAR PACK", |ui| {
-        render_pbr_pack_info(ui, &config);
-        ui.label("Strictly cosmetic — safe on sv_pure 1 servers.");
-        let Some(home) = home else {
-            ui.label("Set up the base game to manage PBR sidecars.");
-            return;
-        };
-
-        let status = config.status(home);
-        let outdated = config.has_outdated_installed_pak(home);
-        let has_download = config.is_configured();
-        if pack.pbr.job.is_none() {
-            match status {
-                PackStatus::Missing => {
-                    ui.label("Not installed");
-                }
-                PackStatus::Incomplete => {
-                    let msg = if outdated {
-                        "Update available — re-download required to activate latest PBR pack"
-                    } else {
-                        "Installation incomplete"
-                    };
-                    ui.colored_label(egui_colors::ACCENT_GOLD, msg);
-                }
-                PackStatus::Disabled => {
-                    ui.label("Installed · Disabled");
-                }
-                PackStatus::Enabled => {
-                    // PBR sidecar `.pk3` packs stay strictly outside `Vfs` (`sv_pure 1` safe) and
-                    // are discovered on map load by `CosmeticSidecarPacks`, so no VFS mount check
-                    // or restart is required.
-                    ui.colored_label(
-                        egui_colors::ACCENT_COMPATIBLE,
-                        "Installed · Enabled · Active on map load",
-                    );
-                }
-            }
-        }
-        render_slot_install_status(ui, &pack.pbr, PackKind::Pbr);
-        if !can_manage {
-            ui.label("Return to the main menu to manage PBR sidecars.");
-        }
-        ui.add_enabled_ui(can_manage && !pack.pbr.is_busy(), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let size = egui::vec2(152.0, 24.0);
-                match status {
-                    PackStatus::Missing | PackStatus::Incomplete => {
-                        let label = if outdated {
-                            "UPDATE & ENABLE"
-                        } else {
-                            "INSTALL & ENABLE"
-                        };
-                        ui.add_enabled_ui(has_download, |ui| {
-                            if et_primary_button(ui, label, size).clicked() {
-                                pack.start_pbr_install(home);
-                            }
-                        });
-                    }
-                    PackStatus::Disabled => {
-                        if et_primary_button(ui, "ENABLE", size).clicked() {
-                            pack.pbr_request_edit(home, PackEdit::Enable);
-                        }
-                    }
-                    PackStatus::Enabled => {
-                        if et_button(ui, "DISABLE", size).clicked() {
-                            pack.pbr_request_edit(home, PackEdit::Disable);
-                        }
-                    }
-                }
-                if status != PackStatus::Missing && et_cancel_button(ui, "REMOVE", size).clicked() {
-                    pack.pbr_request_edit(home, PackEdit::Remove);
-                }
-            });
-        });
-    });
 }
 
 pub(in crate::ui) fn render_options(
@@ -186,11 +83,11 @@ pub(in crate::ui) fn render_options(
     vfs: Option<&Vfs>,
     can_manage: bool,
 ) {
-    et_subwindow(ui, "HD TEXTURES", |ui| {
+    et_subwindow(ui, "HD TEXTURE & PBR PACK", |ui| {
         render_pack_info(ui);
-        ui.label("Also works on pure servers.");
+        ui.label("Strictly cosmetic — safe on sv_pure 1 servers.");
         let Some(home) = home else {
-            ui.label("Set up the base game to manage HD textures.");
+            ui.label("Set up the base game to manage the HD texture & PBR pack.");
             return;
         };
 
@@ -204,7 +101,7 @@ pub(in crate::ui) fn render_options(
                 }
                 PackStatus::Incomplete => {
                     let msg = if outdated {
-                        "Update available — re-download required to activate latest HD pack"
+                        "Update available — re-download required to activate latest HD & PBR pack"
                     } else {
                         "Installation incomplete"
                     };
@@ -234,7 +131,7 @@ pub(in crate::ui) fn render_options(
         }
         render_install_status(ui, pack);
         if !can_manage {
-            ui.label("Return to the main menu to manage HD textures.");
+            ui.label("Return to the main menu to manage the HD texture & PBR pack.");
         }
         ui.add_enabled_ui(can_manage && !pack.is_busy(), |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -269,7 +166,4 @@ pub(in crate::ui) fn render_options(
             });
         });
     });
-
-    ui.add_space(6.0);
-    render_pbr_options(ui, pack, home, can_manage);
 }

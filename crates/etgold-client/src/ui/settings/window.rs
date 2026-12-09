@@ -77,20 +77,23 @@ pub fn render_settings_window_system(
     };
 
     let viewport = ctx.content_rect().size();
-    let win_w = (viewport.x - 24.0).min((viewport.x * 0.88).clamp(640.0, 860.0));
-    let win_h = (viewport.y - 116.0).clamp(420.0, 600.0);
+    let win_w = (viewport.x - 24.0).min((viewport.x * 0.90).clamp(680.0, 920.0));
+    let win_h = (viewport.y - 96.0).clamp(440.0, 640.0);
     let esc_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let mut close_requested = escape_closes_options(&mut draft, esc_pressed);
+
+    et_modal_scrim(ctx, "etgold_options_scrim");
 
     // Always use a dark, high-contrast tactical panel backdrop so text never washes out
     // over the bright main-menu Wolfenstein emblem.
     let options_frame =
-        et_ingame_frame().fill(egui::Color32::from_rgba_premultiplied(12, 15, 13, 240));
+        et_ingame_frame().fill(egui::Color32::from_rgba_premultiplied(12, 15, 13, 242));
 
     egui::Window::new("OPTIONS")
         .id(egui::Id::new("etgold_options_window"))
         .title_bar(false)
         .frame(options_frame)
+        .order(egui::Order::Foreground)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
@@ -100,14 +103,23 @@ pub fn render_settings_window_system(
             ui.set_min_width(inner_w);
             ui.set_max_width(inner_w);
 
-            let breadcrumb = draft.active_tab.breadcrumb();
+            let active_section = OptionsSection::from_tab(draft.active_tab);
+            let breadcrumb = if active_section.tabs().len() > 1 {
+                format!(
+                    "{}  >  {}",
+                    active_section.label(),
+                    draft.active_tab.label().to_ascii_uppercase()
+                )
+            } else {
+                active_section.label().to_owned()
+            };
             et_titlebar(ui, "OPTIONS", |ui| {
                 if et_close_x_button(ui).clicked() {
                     close_requested = true;
                 }
                 ui.add_space(6.0);
                 ui.label(
-                    egui::RichText::new(breadcrumb)
+                    egui::RichText::new(&breadcrumb)
                         .monospace()
                         .size(11.0)
                         .strong()
@@ -118,9 +130,9 @@ pub fn render_settings_window_system(
 
             let footer_h = 34.0;
             let body_h = (ui.available_height() - footer_h).max(200.0);
-            let sidebar_w = 176.0;
-            let col_gap = 6.0;
-            let content_w = (inner_w - sidebar_w - col_gap).max(240.0);
+            let sidebar_w = 200.0;
+            let col_gap = 8.0;
+            let content_w = (inner_w - sidebar_w - col_gap).max(260.0);
             let default_spacing_x = ui.spacing().item_spacing.x;
 
             ui.allocate_ui_with_layout(
@@ -128,7 +140,7 @@ pub fn render_settings_window_system(
                 egui::Layout::left_to_right(egui::Align::Min),
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    // Left grouped category navigation sidebar.
+                    // Left 6-section sidebar with live search.
                     ui.allocate_ui_with_layout(
                         egui::vec2(sidebar_w, body_h),
                         egui::Layout::top_down(egui::Align::Min),
@@ -141,8 +153,7 @@ pub fn render_settings_window_system(
                     );
                     ui.add_space(col_gap);
 
-                    // Right content area (scrollable, strictly bounded to `content_w` so no page
-                    // can widen the window past the top titlebar).
+                    // Right content area: optional inline section sub-tabs + scrollable page.
                     ui.allocate_ui_with_layout(
                         egui::vec2(content_w, body_h),
                         egui::Layout::top_down(egui::Align::Min),
@@ -150,6 +161,37 @@ pub fn render_settings_window_system(
                             ui.spacing_mut().item_spacing.x = default_spacing_x;
                             ui.set_min_width(content_w);
                             ui.set_max_width(content_w);
+
+                            let sub_tabs = OptionsSection::from_tab(draft.active_tab).tabs();
+                            if sub_tabs.len() > 1 {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    for &tab in sub_tabs {
+                                        let active = draft.active_tab == tab;
+                                        let resp = et_tab_button(
+                                            ui,
+                                            &tab.label().to_ascii_uppercase(),
+                                            active,
+                                            egui::vec2(106.0, 24.0),
+                                        );
+                                        if active {
+                                            let r = resp.rect;
+                                            ui.painter().line_segment(
+                                                [
+                                                    egui::pos2(r.left() + 1.0, r.bottom() - 1.5),
+                                                    egui::pos2(r.right() - 1.0, r.bottom() - 1.5),
+                                                ],
+                                                egui::Stroke::new(2.0, egui_colors::ET_TEXT_HOVER),
+                                            );
+                                        }
+                                        if resp.clicked() && !active {
+                                            switch_tab(&mut draft, tab, &cvars.0);
+                                        }
+                                    }
+                                });
+                                ui.add_space(6.0);
+                            }
+
                             egui::ScrollArea::vertical()
                                 .id_salt("etgold_options_content_scroll")
                                 .max_width(content_w)
@@ -219,8 +261,15 @@ pub fn render_settings_window_system(
                     close_requested = true;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    crate::ui::input_hints::render_input_hint_row(ui, &[("ESCAPE", "Close")], 10.5);
+                    ui.add_space(10.0);
+                    let footer_note = if draft.active_tab == SettingsTab::Display {
+                        "Click APPLY for window/resolution changes"
+                    } else {
+                        "Changes save automatically"
+                    };
                     ui.label(
-                        egui::RichText::new("Changes save automatically")
+                        egui::RichText::new(footer_note)
                             .size(11.0)
                             .color(egui_colors::TEXT_MUTED),
                     );
@@ -241,6 +290,7 @@ pub fn render_settings_window_system(
         overlays.show_settings = false;
         draft.listening_for_command = None;
         draft.controller.cancel_listening();
+        draft.search_query.clear();
         *was_open = false;
     }
 }
@@ -250,55 +300,128 @@ pub(super) fn render_category_sidebar(
     draft: &mut SettingsDraft,
     cvars: &CvarRegistry,
 ) {
-    let active_cat = draft.active_tab.category();
-    et_subwindow(ui, "CATEGORIES", |ui| {
-        let full_w = ui.available_width().max(120.0);
-        let sub_w = (full_w - 14.0).max(100.0);
-        for cat in [
-            SettingsCategory::Game,
-            SettingsCategory::ViewHud,
-            SettingsCategory::Controls,
-            SettingsCategory::System,
-            SettingsCategory::ImportConfig,
-        ] {
-            let selected = active_cat == cat;
-            if et_tab_button(ui, cat.label(), selected, egui::vec2(full_w, 24.0)).clicked() {
-                let target = cat.default_tab(draft.last_system_tab, draft.last_controls_tab);
-                switch_tab(draft, target, cvars);
-            }
-            if cat == SettingsCategory::Controls && active_cat == SettingsCategory::Controls {
-                ui.add_space(2.0);
-                for sub in SettingsTab::CONTROLS_TABS {
-                    ui.horizontal(|ui| {
-                        ui.add_space(12.0);
-                        let sub_active = draft.active_tab == sub;
-                        if et_tab_button(ui, sub.label(), sub_active, egui::vec2(sub_w, 20.0))
-                            .clicked()
-                        {
-                            switch_tab(draft, sub, cvars);
-                        }
-                    });
+    let active_section = OptionsSection::from_tab(draft.active_tab);
+    et_box_frame(
+        egui_colors::ET_SUBWINDOW_BG,
+        egui_colors::ET_BORDER,
+        egui::Margin::same(6),
+    )
+    .show(ui, |ui| {
+        let full_w = ui.available_width().max(150.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut draft.search_query)
+                .desired_width(full_w)
+                .hint_text("Search settings..."),
+        );
+        ui.add_space(6.0);
+
+        let searching = !draft.search_query.trim().is_empty();
+        if searching {
+            let query = draft.search_query.clone();
+            let mut matched = 0usize;
+            for tab in SettingsTab::ALL {
+                if !tab.matches_search(&query) {
+                    continue;
                 }
-                ui.add_space(2.0);
-            }
-            if cat == SettingsCategory::System && active_cat == SettingsCategory::System {
-                ui.add_space(2.0);
-                for sub in SettingsTab::SYSTEM_TABS {
-                    ui.horizontal(|ui| {
-                        ui.add_space(12.0);
-                        let sub_active = draft.active_tab == sub;
-                        if et_tab_button(ui, sub.label(), sub_active, egui::vec2(sub_w, 20.0))
-                            .clicked()
-                        {
-                            switch_tab(draft, sub, cvars);
-                        }
-                    });
+                matched += 1;
+                let active = draft.active_tab == tab;
+                let resp = render_sidebar_item(
+                    ui,
+                    full_w,
+                    &tab.label().to_ascii_uppercase(),
+                    OptionsSection::from_tab(tab).label(),
+                    active,
+                );
+                if resp.clicked() {
+                    switch_tab(draft, tab, cvars);
                 }
-                ui.add_space(2.0);
+                ui.add_space(3.0);
             }
-            ui.add_space(2.0);
+            if matched == 0 {
+                ui.label(
+                    egui::RichText::new("No matching settings.")
+                        .size(11.0)
+                        .color(egui_colors::TEXT_MUTED),
+                );
+            }
+        } else {
+            for section in OptionsSection::ALL {
+                let active = active_section == section;
+                let resp =
+                    render_sidebar_item(ui, full_w, section.label(), section.subtitle(), active);
+                if resp.clicked() && !active {
+                    let target = section.tabs()[0];
+                    switch_tab(draft, target, cvars);
+                }
+                ui.add_space(4.0);
+            }
         }
     });
+}
+
+fn render_sidebar_item(
+    ui: &mut egui::Ui,
+    width: f32,
+    title: &str,
+    subtitle: &str,
+    active: bool,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 38.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let hovered = resp.hovered();
+        let fill = if active {
+            if hovered {
+                egui_colors::ET_OLIVE_ACTIVE_HOVER
+            } else {
+                egui_colors::ET_OLIVE_ACTIVE
+            }
+        } else if hovered {
+            egui_colors::ET_TAB_HOVER
+        } else {
+            egui_colors::ET_TAB_BG
+        };
+        let stroke = if active || hovered {
+            egui_colors::ET_BORDER_HOVER
+        } else {
+            egui_colors::ET_BUTTON_BORDER
+        };
+        let painter = ui.painter();
+        painter.rect_filled(rect, egui::CornerRadius::ZERO, fill);
+        painter.rect_stroke(
+            rect,
+            egui::CornerRadius::ZERO,
+            egui::Stroke::new(1.0, stroke),
+            egui::StrokeKind::Inside,
+        );
+        if active {
+            painter.rect_filled(
+                egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + 3.0, rect.bottom())),
+                egui::CornerRadius::ZERO,
+                egui_colors::ET_TEXT_HOVER,
+            );
+        }
+        let title_col = if active || hovered {
+            egui_colors::ET_TEXT_HOVER
+        } else {
+            egui_colors::ET_TEXT_BUTTON
+        };
+        painter.text(
+            egui::pos2(rect.left() + 9.0, rect.top() + 7.0),
+            egui::Align2::LEFT_TOP,
+            title,
+            egui::FontId::monospace(11.5),
+            title_col,
+        );
+        painter.text(
+            egui::pos2(rect.left() + 9.0, rect.top() + 22.0),
+            egui::Align2::LEFT_TOP,
+            subtitle,
+            egui::FontId::proportional(9.5),
+            egui_colors::TEXT_MUTED,
+        );
+    }
+    crate::ui::theme::wire_ui_button_audio(ui, &resp, crate::audio::UiAudioCue::Select);
+    resp
 }
 
 pub(super) fn switch_tab(draft: &mut SettingsDraft, tab: SettingsTab, cvars: &CvarRegistry) {
@@ -346,7 +469,6 @@ pub(super) fn render_active_settings_page(
             let monitor_names = monitor_names(monitors);
             render_display_tab(ui, draft, cvars, video, now, &monitor_names);
         }
-        SettingsTab::Network => render_network_tab(ui, cvars),
         SettingsTab::Game => render_game_tab(ui, draft, cvars),
         SettingsTab::Downloads => render_downloads_tab(ui, cvars),
         SettingsTab::Screenshots => render_screenshots_tab(ui, cvars),

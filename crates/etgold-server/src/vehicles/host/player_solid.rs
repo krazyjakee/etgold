@@ -212,9 +212,7 @@ impl PlayerSolidCache {
         let radius = BODY_QUERY_RADIUS + speed * BODY_QUERY_CMD_SECONDS;
         let radius_sq = radius * radius;
         for &body in &self.bodies {
-            if body.entity_num != mover_num
-                && body.origin.distance_squared(origin) <= radius_sq
-            {
+            if body.entity_num != mover_num && body.origin.distance_squared(origin) <= radius_sq {
                 out.push(body);
             }
         }
@@ -240,7 +238,8 @@ impl NativeVehicleGameHost {
         if self.solid_cache.valid_frame != Some(self.last_frame_time)
             || self.solid_cache.player_count != self.players.len()
         {
-            self.solid_cache.rebuild(&self.players, self.last_frame_time);
+            self.solid_cache
+                .rebuild(&self.players, self.last_frame_time);
         }
         self.solid_cache
             .collect_near(client_num, origin, velocity, out);

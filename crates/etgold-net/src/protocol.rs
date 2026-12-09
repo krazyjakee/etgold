@@ -499,7 +499,7 @@ pub struct EntityState {
 
 impl EntityState {
     #[inline]
-    fn to_raw_fields(&self) -> [u32; 71] {
+    fn raw_fields(&self) -> [u32; 71] {
         [
             self.e_type as u32,
             self.e_flags as u32,
@@ -890,7 +890,7 @@ impl Default for PlayerState {
 
 impl PlayerState {
     #[inline]
-    fn to_raw_fields(&self) -> [u32; 77] {
+    fn raw_fields(&self) -> [u32; 77] {
         [
             self.command_time as u32,
             self.pm_type as u32,

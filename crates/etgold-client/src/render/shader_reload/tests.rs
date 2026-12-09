@@ -107,6 +107,7 @@ fn all_client_shaders_register_cleanly_with_embedded_sources() {
     crate::render::visual_lab::crt::register_crt_monitor_shader(&mut app);
     crate::render::visual_lab::underwater::register_underwater_ripple_shader(&mut app);
     crate::render::visual_lab::contact_shadows::register_contact_shadows_shader(&mut app);
+    crate::render::visual_lab::thermal_shimmer::register_thermal_shimmer_shader(&mut app);
     crate::vfx::soft_particles::register_soft_particle_depth_shader(&mut app);
     crate::vfx::sorted_smoke::register_sorted_smoke_shader(&mut app);
     crate::ui::overlays::register_scope_reticle_shader(&mut app);
@@ -120,6 +121,7 @@ fn all_client_shaders_register_cleanly_with_embedded_sources() {
         &crate::render::visual_lab::Q3_FOLIAGE_SWAY_SHADER_HANDLE,
         &crate::render::sky::Q3_SKY_SHADER_HANDLE,
         &crate::render::light_beams::LIGHT_BEAM_SHADER_HANDLE,
+        &crate::render::splash::WATER_SPLASH_SHADER_HANDLE,
         &crate::render::characters::MDM_SKINNED_SHADER_HANDLE,
         &crate::render::egw_world::terrain_material::EGW_TERRAIN_SHADER_HANDLE,
         &crate::render::egw_world::impostor::EGW_IMPOSTOR_SHADER_HANDLE,
@@ -128,6 +130,7 @@ fn all_client_shaders_register_cleanly_with_embedded_sources() {
         &crate::render::visual_lab::crt::CRT_MONITOR_SHADER_HANDLE,
         &crate::render::visual_lab::underwater::UNDERWATER_RIPPLE_SHADER_HANDLE,
         &crate::render::visual_lab::contact_shadows::CONTACT_SHADOWS_SHADER_HANDLE,
+        &crate::render::visual_lab::thermal_shimmer::THERMAL_SHIMMER_SHADER_HANDLE,
         &crate::vfx::soft_particles::SOFT_PARTICLE_DEPTH_SHADER_HANDLE,
         &crate::vfx::sorted_smoke::SORTED_SMOKE_SHADER_HANDLE,
     ];

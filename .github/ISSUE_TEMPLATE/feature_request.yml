@@ -1,0 +1,51 @@
+name: Feature Request / Parity Task
+description: Propose a new feature, improvement, or W:ET / ET:Legacy parity task
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea or a W:ET / ET:Legacy parity feature you'd like to see in ETGold? For open-ended questions or brainstorming, consider starting a [GitHub Discussion](https://github.com/krazyjakee/etgold/discussions).
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Client / Gameplay / UX
+        - Rendering / Visuals / Graphics
+        - Audio
+        - Networking / Protocol 84
+        - Dedicated Server (etgold-ded)
+        - Modding / Worlds / Tooling
+        - Documentation / Accessibility
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Motivation
+      description: What player-facing or server-operator need does this solve? Include W:ET or ET:Legacy reference behavior if applicable.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution & Acceptance Criteria
+      description: Describe the desired behavior, affected crates (if known), and what "done" looks like.
+      value: |
+        - [ ] ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Optional notes on alternative approaches or trade-offs.
+    validations:
+      required: false

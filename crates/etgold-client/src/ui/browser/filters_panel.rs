@@ -140,19 +140,9 @@ pub(super) fn tri_filter_row(
     }
 }
 
-pub(super) fn bool_check_toggle(ui: &mut egui::Ui, label: &str, checked: &mut bool) {
-    let state = if *checked {
-        CheckboxVisual::Checked
-    } else {
-        CheckboxVisual::Unchecked
-    };
-    if et_filter_checkbox(ui, label, state, None).clicked() {
-        *checked = !*checked;
-    }
-}
-
-/// FILTERS subwindow: source tabs, the three-column ET:Legacy filter grid and the expanded
-/// include/exclude and add-favourite rows.
+/// Slim 2-row browser toolbar (source tabs, search, quick-filter chips) plus the collapsible
+/// advanced W:ET tri-state rules drawer and add-favorite bar.
+#[allow(clippy::too_many_lines)]
 pub(super) fn render_filters_panel(
     ui: &mut egui::Ui,
     textures: &BrowserTextures,
@@ -162,50 +152,40 @@ pub(super) fn render_filters_panel(
     intents: &mut BrowserIntents,
 ) {
     let mut reset_filters = false;
-    et_subwindow_with_header(
-        ui,
-        &tr("FILTERS"),
-        |ui| {
-            let reset_resp = crate::ui::theme::et_styled_button(
-                ui,
-                &tr("RESET"),
-                10.5,
-                egui::vec2(48.0, 15.0),
-                crate::ui::theme::EtButtonPalette::STANDARD,
-                None,
-            );
-            crate::ui::theme::wire_ui_button_audio(
-                ui,
-                &reset_resp,
-                crate::audio::UiAudioCue::Cancel,
-            );
-            if reset_resp.clicked() {
-                reset_filters = true;
-            }
-        },
-        |ui| {
-            // 4 equal source buttons: INTERNET, FAVORITES, LOCAL, RECENT
+    let adv_count = extras.filters.active_advanced_count();
+    let has_any_non_default = adv_count > 0
+        || extras.filters.humans != TriFilter::Any
+        || browser.filter_non_empty
+        || browser.filter_not_full
+        || !browser.filter_compatible_only
+        || browser.max_ping_ms != 250
+        || !browser.search_text.trim().is_empty();
+
+    et_box_frame(
+        egui_colors::ET_SUBWINDOW_BG,
+        egui_colors::ET_BORDER,
+        egui::Margin::symmetric(8, 6),
+    )
+    .show(ui, |ui| {
+        // Row 1: Source tabs on left, Search + Filters toggle + Connect IP + Refresh on right.
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
             let sources = [
                 (BrowserSource::Internet, "INTERNET"),
                 (BrowserSource::Favourites, "FAVORITES"),
                 (BrowserSource::Lan, "LOCAL"),
                 (BrowserSource::Recent, "RECENT"),
             ];
-            let src_gap = 4.0;
-            let src_w = ((ui.available_width() - 3.0 * src_gap) / 4.0).max(56.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = src_gap;
-                for (source, label) in sources {
-                    let active = extras.source == source;
-                    let size = egui::vec2(src_w, 22.0);
-                    if et_tab_button(ui, &tr(label), active, size).clicked()
-                        && extras.source != source
-                    {
-                        extras.source = source;
-                        intents.switched_source = Some(source);
-                    }
+            for (source, label) in sources {
+                let active = extras.source == source;
+                if et_tab_button(ui, &tr(label), active, egui::vec2(82.0, 24.0)).clicked()
+                    && extras.source != source
+                {
+                    extras.source = source;
+                    intents.switched_source = Some(source);
                 }
-            });
+            }
+
             let want_lan = extras.source == BrowserSource::Lan;
             if browser.lan_mode != want_lan {
                 browser.lan_mode = want_lan;
@@ -214,161 +194,172 @@ pub(super) fn render_filters_panel(
                 browser.filter_favorites_only = false;
             }
 
-            ui.add_space(4.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                if et_button(ui, &tr("REFRESH"), egui::vec2(78.0, 24.0)).clicked() {
+                    intents.refresh_list = true;
+                }
+                if et_button(ui, &tr("CONNECT IP"), egui::vec2(94.0, 24.0)).clicked() {
+                    extras.toggle_connect_to_ip();
+                }
+                let filters_label = if adv_count > 0 {
+                    format!("{} ({adv_count})", tr("FILTERS"))
+                } else {
+                    tr("FILTERS")
+                };
+                if et_tab_button(
+                    ui,
+                    &filters_label,
+                    extras.show_filters || adv_count > 0,
+                    egui::vec2(86.0, 24.0),
+                )
+                .clicked()
+                {
+                    extras.show_filters = !extras.show_filters;
+                }
 
-            // Compact 3-column ET:Legacy filter grid
-            ui.columns(3, |cols| {
-                // Col 1: Game Type, Compatible-only, Max Ping, Search
-                cols[0].horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(tr("Type:"))
-                            .size(11.5)
-                            .color(egui_colors::ET_TEXT_BUTTON),
-                    );
-                    let current = extras
-                        .filters
-                        .gametype
-                        .and_then(|g| usize::try_from(g).ok())
-                        .and_then(|g| GAMETYPES.get(g))
-                        .map_or("All", |(name, _)| *name);
-                    egui::ComboBox::from_id_salt("browser_gametype_filter")
-                        .width((ui.available_width() - 4.0).max(90.0))
-                        .selected_text(current)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut extras.filters.gametype, None, "All");
-                            for (i, (name, _)) in GAMETYPES.iter().enumerate() {
-                                ui.selectable_value(
-                                    &mut extras.filters.gametype,
-                                    i32::try_from(i).ok(),
-                                    *name,
-                                );
-                            }
-                        });
-                });
-                bool_check_toggle(
-                    &mut cols[0],
-                    &tr("Compatible only"),
-                    &mut browser.filter_compatible_only,
+                let search_w = (ui.available_width() - 8.0).clamp(110.0, 240.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut browser.search_text)
+                        .desired_width(search_w)
+                        .hint_text(tr("Search server, map, mod...")),
                 );
-                cols[0].horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(tr("Ping:"))
-                            .size(11.5)
-                            .color(egui_colors::ET_TEXT_BUTTON),
-                    );
-                    ui.add(egui::Slider::new(&mut browser.max_ping_ms, 0..=500).suffix(" ms"));
-                });
-                cols[0].horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    if let Some(tex) = textures.get("ui/assets/filter_map") {
-                        draw_icon(ui, tex, 14.0);
-                    } else {
+            });
+        });
+
+        ui.add_space(5.0);
+
+        // Row 2: Compact inline quick-filter chips + Max Ping + Reset.
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if et_filter_chip(ui, &tr("Compatible only"), browser.filter_compatible_only).clicked()
+            {
+                browser.filter_compatible_only = !browser.filter_compatible_only;
+            }
+            if et_filter_chip(ui, &tr("Has players"), browser.filter_non_empty).clicked() {
+                browser.filter_non_empty = !browser.filter_non_empty;
+            }
+            if et_filter_chip(ui, &tr("Not full"), browser.filter_not_full).clicked() {
+                browser.filter_not_full = !browser.filter_not_full;
+            }
+            let humans_only = extras.filters.humans == TriFilter::With;
+            if et_filter_chip(ui, &tr("Humans only"), humans_only).clicked() {
+                extras.filters.humans = if humans_only {
+                    TriFilter::Any
+                } else {
+                    TriFilter::With
+                };
+            }
+
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new(tr("Max ping:"))
+                    .size(11.0)
+                    .color(egui_colors::TEXT_MUTED),
+            );
+            ui.spacing_mut().slider_width = 96.0;
+            ui.add(egui::Slider::new(&mut browser.max_ping_ms, 0..=500).suffix(" ms"));
+
+            if has_any_non_default {
+                ui.add_space(4.0);
+                if et_cancel_button(ui, &tr("RESET"), egui::vec2(58.0, 22.0)).clicked() {
+                    reset_filters = true;
+                }
+            }
+        });
+
+        // Collapsible Advanced W:ET Rules Drawer.
+        if extras.show_filters {
+            ui.add_space(6.0);
+            et_subwindow(ui, &tr("ADVANCED RULES FILTERS"), |ui| {
+                ui.columns(3, |cols| {
+                    cols[0].horizontal(|ui| {
                         ui.label(
-                            egui::RichText::new(tr("Search:"))
+                            egui::RichText::new(tr("Type:"))
                                 .size(11.5)
                                 .color(egui_colors::ET_TEXT_BUTTON),
                         );
-                    }
-                    ui.add(
-                        egui::TextEdit::singleline(&mut browser.search_text)
-                            .desired_width((ui.available_width() - 4.0).max(80.0))
-                            .hint_text("name / map / mod"),
-                    );
-                });
-
-                // Col 2: Empty/Full, Password, Friendly Fire, Max Lives
-                cols[1].horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    if let Some(tex) = textures.get("ui/assets/filter_emptyfull") {
-                        draw_icon(ui, tex, 14.0);
-                    } else {
-                        ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
-                    }
-                    bool_check_toggle(ui, &tr("Non-empty"), &mut browser.filter_non_empty);
-                    ui.add_space(4.0);
-                    bool_check_toggle(ui, &tr("Not full"), &mut browser.filter_not_full);
-                });
-                tri_filter_row(
-                    &mut cols[1],
-                    textures,
-                    "ui/assets/filter_pass",
-                    &tr("Password"),
-                    &mut extras.filters.password,
-                );
-                tri_filter_row(
-                    &mut cols[1],
-                    textures,
-                    "ui/assets/filter_ff",
-                    &tr("Friendly Fire"),
-                    &mut extras.filters.friendly_fire,
-                );
-                tri_filter_row(
-                    &mut cols[1],
-                    textures,
-                    "ui/assets/filter_lives",
-                    &tr("Max Lives"),
-                    &mut extras.filters.maxlives,
-                );
-                tri_filter_row(
-                    &mut cols[1],
-                    textures,
-                    "ui/assets/filter_pure",
-                    &tr("Pure"),
-                    &mut extras.filters.pure,
-                );
-
-                // Col 3: Weapon Limits, Antilag, Team Balance, Humans + More...
-                tri_filter_row(
-                    &mut cols[2],
-                    textures,
-                    "ui/assets/filter_weap",
-                    &tr("Weapon Limits"),
-                    &mut extras.filters.weapons_restricted,
-                );
-                tri_filter_row(
-                    &mut cols[2],
-                    textures,
-                    "ui/assets/filter_antilag",
-                    &tr("Antilag"),
-                    &mut extras.filters.antilag,
-                );
-                tri_filter_row(
-                    &mut cols[2],
-                    textures,
-                    "ui/assets/filter_balance",
-                    &tr("Team Balance"),
-                    &mut extras.filters.balanced_teams,
-                );
-                cols[2].horizontal(|ui| {
+                        let current = extras
+                            .filters
+                            .gametype
+                            .and_then(|g| usize::try_from(g).ok())
+                            .and_then(|g| GAMETYPES.get(g))
+                            .map_or("All", |(name, _)| *name);
+                        egui::ComboBox::from_id_salt("browser_gametype_filter")
+                            .width((ui.available_width() - 4.0).max(96.0))
+                            .selected_text(current)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut extras.filters.gametype, None, "All");
+                                for (i, (name, _)) in GAMETYPES.iter().enumerate() {
+                                    ui.selectable_value(
+                                        &mut extras.filters.gametype,
+                                        i32::try_from(i).ok(),
+                                        *name,
+                                    );
+                                }
+                            });
+                    });
                     tri_filter_row(
-                        ui,
+                        &mut cols[0],
                         textures,
                         "ui/assets/filter_bots",
                         &tr("Humans"),
                         &mut extras.filters.humans,
                     );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let more_label = if extras.show_filters {
-                            tr("Less")
-                        } else {
-                            tr("More...")
-                        };
-                        if ui
-                            .selectable_label(
-                                extras.show_filters,
-                                egui::RichText::new(more_label).size(11.0),
-                            )
-                            .clicked()
-                        {
-                            extras.show_filters = !extras.show_filters;
-                        }
-                    });
-                });
-            });
+                    tri_filter_row(
+                        &mut cols[0],
+                        textures,
+                        "ui/assets/filter_pure",
+                        &tr("Pure"),
+                        &mut extras.filters.pure,
+                    );
 
-            // Expanded "More..." include/exclude lists and add-favourite bar
-            if extras.show_filters {
-                ui.add_space(4.0);
+                    tri_filter_row(
+                        &mut cols[1],
+                        textures,
+                        "ui/assets/filter_pass",
+                        &tr("Password"),
+                        &mut extras.filters.password,
+                    );
+                    tri_filter_row(
+                        &mut cols[1],
+                        textures,
+                        "ui/assets/filter_ff",
+                        &tr("Friendly Fire"),
+                        &mut extras.filters.friendly_fire,
+                    );
+                    tri_filter_row(
+                        &mut cols[1],
+                        textures,
+                        "ui/assets/filter_lives",
+                        &tr("Max Lives"),
+                        &mut extras.filters.maxlives,
+                    );
+
+                    tri_filter_row(
+                        &mut cols[2],
+                        textures,
+                        "ui/assets/filter_weap",
+                        &tr("Weapon Limits"),
+                        &mut extras.filters.weapons_restricted,
+                    );
+                    tri_filter_row(
+                        &mut cols[2],
+                        textures,
+                        "ui/assets/filter_antilag",
+                        &tr("Antilag"),
+                        &mut extras.filters.antilag,
+                    );
+                    tri_filter_row(
+                        &mut cols[2],
+                        textures,
+                        "ui/assets/filter_balance",
+                        &tr("Team Balance"),
+                        &mut extras.filters.balanced_teams,
+                    );
+                });
+
+                ui.add_space(5.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     for (label, text) in [
@@ -384,55 +375,55 @@ pub(super) fn render_filters_panel(
                         );
                         ui.add(
                             egui::TextEdit::singleline(text)
-                                .desired_width(96.0)
+                                .desired_width(108.0)
                                 .hint_text("a, b, c"),
                         );
                     }
                 });
-            }
+            });
+        }
 
-            if extras.show_filters || extras.source == BrowserSource::Favourites {
-                ui.add_space(3.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
+        if extras.show_filters || extras.source == BrowserSource::Favourites {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(
+                    egui::RichText::new(tr("Add favorite:"))
+                        .size(11.0)
+                        .color(egui_colors::TEXT_MUTED),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut extras.add_favourite_input)
+                        .desired_width(160.0)
+                        .hint_text("ip[:port]"),
+                );
+                if et_button(ui, &tr("ADD"), egui::vec2(52.0, 22.0)).clicked() {
+                    match parse_server_address(&extras.add_favourite_input) {
+                        Some(addr) => {
+                            browser.favorites.insert(addr);
+                            pings.write(BrowserPingRequest {
+                                addresses: vec![addr],
+                                with_status: false,
+                            });
+                            extras.add_favourite_input.clear();
+                            extras.add_favourite_status = format!("Added {addr}.");
+                        }
+                        None => {
+                            extras.add_favourite_status =
+                                "Enter IP[:port], e.g. 192.0.2.1:27960".to_owned();
+                        }
+                    }
+                }
+                if !extras.add_favourite_status.is_empty() {
                     ui.label(
-                        egui::RichText::new(tr("Add favourite:"))
+                        egui::RichText::new(&extras.add_favourite_status)
                             .size(11.0)
                             .color(egui_colors::TEXT_MUTED),
                     );
-                    ui.add(
-                        egui::TextEdit::singleline(&mut extras.add_favourite_input)
-                            .desired_width(150.0)
-                            .hint_text("ip[:port]"),
-                    );
-                    if et_button(ui, &tr("ADD"), egui::vec2(48.0, 20.0)).clicked() {
-                        match parse_server_address(&extras.add_favourite_input) {
-                            Some(addr) => {
-                                browser.favorites.insert(addr);
-                                pings.write(BrowserPingRequest {
-                                    addresses: vec![addr],
-                                    with_status: false,
-                                });
-                                extras.add_favourite_input.clear();
-                                extras.add_favourite_status = format!("Added {addr}.");
-                            }
-                            None => {
-                                extras.add_favourite_status =
-                                    "Enter IP[:port], e.g. 192.0.2.1:27960".to_owned();
-                            }
-                        }
-                    }
-                    if !extras.add_favourite_status.is_empty() {
-                        ui.label(
-                            egui::RichText::new(&extras.add_favourite_status)
-                                .size(11.0)
-                                .color(egui_colors::TEXT_MUTED),
-                        );
-                    }
-                });
-            }
-        },
-    );
+                }
+            });
+        }
+    });
 
     if reset_filters {
         extras.filters = BrowserFilters::default();

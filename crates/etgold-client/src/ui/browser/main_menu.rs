@@ -177,7 +177,8 @@ pub(super) fn render_pregame_dialogs(
         return;
     }
     if pregame.confirm_quit {
-        let modal_w = 320.0;
+        et_modal_scrim(ctx, "etgold_quit_confirm_scrim");
+        let modal_w = 340.0;
         let modal_frame =
             et_ingame_frame().fill(egui::Color32::from_rgba_premultiplied(12, 15, 13, 246));
         egui::Window::new("etgold_quit_confirm")
@@ -193,24 +194,35 @@ pub(super) fn render_pregame_dialogs(
             .max_width(modal_w)
             .show(ctx, |ui| {
                 ui.set_width(modal_w - 14.0);
-                et_titlebar(ui, &tr("EXIT"), |_| {});
-                ui.add_space(8.0);
+                et_titlebar(ui, &tr("EXIT"), |ui| {
+                    if et_close_x_button(ui).clicked() {
+                        pregame.confirm_quit = false;
+                    }
+                });
+                ui.add_space(10.0);
                 ui.vertical_centered(|ui| {
                     ui.label(
                         egui::RichText::new(tr("Exit Wolfenstein: Enemy Territory?"))
-                            .monospace()
-                            .size(12.0)
+                            .size(13.0)
                             .color(egui_colors::ET_TEXT_HOVER),
                     );
+                    ui.add_space(3.0);
+                    ui.label(
+                        egui::RichText::new(tr(
+                            "Your profile and settings are saved automatically.",
+                        ))
+                        .size(11.0)
+                        .color(egui_colors::TEXT_MUTED),
+                    );
                 });
-                ui.add_space(10.0);
-                let btn_w = ((ui.available_width() - 8.0) * 0.5).clamp(100.0, 148.0);
+                ui.add_space(12.0);
+                let btn_w = ((ui.available_width() - 8.0) * 0.5).clamp(100.0, 156.0);
                 ui.horizontal(|ui| {
-                    if et_button(ui, &tr("YES"), egui::vec2(btn_w, 24.0)).clicked() {
-                        app_exit.write(AppExit::Success);
+                    if et_cancel_button(ui, &tr("CANCEL"), egui::vec2(btn_w, 26.0)).clicked() {
                         pregame.confirm_quit = false;
                     }
-                    if et_button(ui, &tr("NO"), egui::vec2(btn_w, 24.0)).clicked() {
+                    if et_danger_button(ui, &tr("EXIT"), egui::vec2(btn_w, 26.0)).clicked() {
+                        app_exit.write(AppExit::Success);
                         pregame.confirm_quit = false;
                     }
                 });
@@ -218,6 +230,7 @@ pub(super) fn render_pregame_dialogs(
         return;
     }
 
+    et_modal_scrim(ctx, "etgold_mods_menu_scrim");
     let current = cvars
         .get_str("fs_game")
         .map(str::trim)
@@ -229,13 +242,14 @@ pub(super) fn render_pregame_dialogs(
         .id(egui::Id::new("etgold_mods_menu"))
         .title_bar(false)
         .frame(et_ingame_frame())
+        .order(egui::Order::Foreground)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
-        .fixed_size(egui::vec2(360.0, 300.0))
+        .fixed_size(egui::vec2(380.0, 316.0))
         .show(ctx, |ui| {
             et_titlebar(ui, &tr("MODS"), |ui| {
-                if et_button(ui, &tr("BACK"), egui::vec2(64.0, 18.0)).clicked() {
+                if et_close_x_button(ui).clicked() {
                     pregame.mods_open = false;
                 }
             });
@@ -249,7 +263,7 @@ pub(super) fn render_pregame_dialogs(
             et_subwindow(ui, &tr("INSTALLED MODS"), |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("etgold_mods_list")
-                    .max_height(180.0)
+                    .max_height(186.0)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         let font_id = egui::TextStyle::Button.resolve(ui.style());
@@ -288,12 +302,16 @@ pub(super) fn render_pregame_dialogs(
                         }
                     });
             });
-            ui.add_space(6.0);
+            ui.add_space(8.0);
+            let btn_w = ((ui.available_width() - 8.0) * 0.5).clamp(90.0, 176.0);
             ui.horizontal(|ui| {
+                if et_cancel_button(ui, &tr("CANCEL"), egui::vec2(btn_w, 26.0)).clicked() {
+                    pregame.mods_open = false;
+                }
                 let target = mod_fs_game(pregame.selected_mod.as_deref()).to_owned();
                 let can_load = !target.eq_ignore_ascii_case(&current);
                 let resp = ui.add_enabled_ui(can_load, |ui| {
-                    et_primary_button(ui, &tr("LOAD"), egui::vec2(100.0, 24.0))
+                    et_primary_button(ui, &tr("LOAD"), egui::vec2(btn_w, 26.0))
                 });
                 if resp.inner.clicked() {
                     load = Some(target);
@@ -308,93 +326,239 @@ pub(super) fn render_pregame_dialogs(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(super) fn render_main_menu(
     ctx: &egui::Context,
     cvars: &CvarStore,
+    extras: &BrowserExtras,
     mut credits: Option<&mut CreditsUiState>,
     map_explorer: &mut MapExplorerState,
     pregame: &mut PregameMenuState,
     next_screen: &mut NextState<UiScreen>,
     overlays: &mut UiOverlays,
+    browser_actions: &mut MessageWriter<ServerBrowserActionEvent>,
     console_cmds: &mut MessageWriter<crate::input::ConsoleCommandEvent>,
 ) {
     let profile_label = main_menu_profile_label(&cvars.0);
+    let player_name = cvars
+        .0
+        .get_str("name")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("ETPlayer")
+        .to_owned();
+    let recent_server = extras.recent.first().cloned();
 
     egui::Window::new("etgold_main_menu")
         .id(egui::Id::new("etgold_main_menu"))
-        .anchor(egui::Align2::LEFT_TOP, egui::vec2(16.0, 16.0))
+        .anchor(egui::Align2::LEFT_TOP, egui::vec2(20.0, 20.0))
         .collapsible(false)
         .resizable(false)
         .title_bar(false)
         .frame(et_menu_frame())
-        .default_width(192.0)
-        .min_width(192.0)
-        .max_width(192.0)
+        .default_width(244.0)
+        .min_width(244.0)
+        .max_width(244.0)
         .show(ctx, |ui| {
             et_compact_titlebar(ui, &tr("WELCOME"), |_| {});
-            if let Some(label) = profile_label.as_deref() {
-                ui.add_space(4.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(quake_colored_layout_job(
-                        label,
-                        egui::FontId::monospace(12.0),
-                        egui_colors::ET_TEXT_HOVER,
-                    ));
-                });
-            }
-            ui.add_space(5.0);
+            ui.add_space(6.0);
 
-            let btn_size = egui::vec2(ui.available_width().max(168.0), 23.0);
-            if et_button(ui, &tr("PLAY"), btn_size).clicked() {
+            // Clickable player identity card (replaces separate PROFILE button in the stack).
+            let card_w = ui.available_width().max(210.0);
+            let card_frame = et_box_frame(
+                egui::Color32::from_rgba_premultiplied(0, 0, 0, 74),
+                egui_colors::ET_BORDER,
+                egui::Margin::symmetric(8, 6),
+            );
+            let card_resp = card_frame
+                .show(ui, |ui| {
+                    ui.set_width((card_w - 18.0).max(160.0));
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.add(
+                                egui::Label::new(quake_colored_layout_job(
+                                    &player_name,
+                                    egui::FontId::monospace(12.0),
+                                    egui_colors::ET_TEXT_HOVER,
+                                ))
+                                .truncate(),
+                            );
+                            if let Some(prof) = profile_label.as_deref() {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(format!("Profile: {prof}"))
+                                            .size(10.5)
+                                            .color(egui_colors::TEXT_MUTED),
+                                    )
+                                    .truncate(),
+                                );
+                            }
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                egui::RichText::new(tr("PROFILE >"))
+                                    .monospace()
+                                    .size(10.0)
+                                    .strong()
+                                    .color(egui_colors::ET_TEXT_BUTTON),
+                            );
+                        });
+                    });
+                })
+                .response
+                .interact(egui::Sense::click())
+                .on_hover_text(tr("Switch or manage player profiles"));
+            if card_resp.hovered() {
+                ui.painter().rect_stroke(
+                    card_resp.rect,
+                    egui::CornerRadius::ZERO,
+                    egui::Stroke::new(1.0, egui_colors::ET_BORDER_HOVER),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            crate::ui::theme::wire_ui_button_audio(
+                ui,
+                &card_resp,
+                crate::audio::UiAudioCue::Select,
+            );
+            if card_resp.clicked() {
+                console_cmds.write(crate::input::ConsoleCommandEvent("profiles".to_owned()));
+            }
+
+            ui.add_space(7.0);
+
+            // Primary CTA: PLAY ONLINE (W:ET sage-olive steel with crisp left bar).
+            let play_resp = et_primary_button(ui, &tr("PLAY"), egui::vec2(card_w, 34.0));
+            let pr = play_resp.rect;
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(pr.min, egui::pos2(pr.left() + 3.0, pr.bottom())),
+                egui::CornerRadius::ZERO,
+                egui_colors::ET_TEXT_HOVER,
+            );
+            if play_resp.clicked() {
                 next_screen.set(UiScreen::ServerBrowser);
             }
-            ui.add_space(3.0);
+
+            // One-click Quick Rejoin strip for the most recently joined server.
+            if let Some((addr, hostname)) = recent_server {
+                ui.add_space(4.0);
+                let display_name = if hostname.trim().is_empty() {
+                    addr.to_string()
+                } else {
+                    hostname
+                };
+                let rejoin_resp = et_box_frame(
+                    egui::Color32::from_rgba_premultiplied(0, 0, 0, 78),
+                    egui_colors::ET_BORDER,
+                    egui::Margin::symmetric(8, 5),
+                )
+                .show(ui, |ui| {
+                    ui.set_width((card_w - 18.0).max(160.0));
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(
+                        egui::RichText::new(tr("QUICK REJOIN"))
+                            .monospace()
+                            .size(9.5)
+                            .strong()
+                            .color(egui_colors::ACCENT_COMPATIBLE),
+                    );
+                    ui.add(
+                        egui::Label::new(quake_colored_layout_job(
+                            &display_name,
+                            egui::FontId::monospace(11.0),
+                            egui_colors::ET_TEXT_HOVER,
+                        ))
+                        .truncate(),
+                    );
+                    ui.label(
+                        egui::RichText::new(addr.to_string())
+                            .monospace()
+                            .size(10.0)
+                            .color(egui_colors::TEXT_MUTED),
+                    );
+                })
+                .response
+                .interact(egui::Sense::click())
+                .on_hover_text(format!("Reconnect to {addr}"));
+                let rr = rejoin_resp.rect;
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_max(rr.min, egui::pos2(rr.left() + 2.5, rr.bottom())),
+                    egui::CornerRadius::ZERO,
+                    egui_colors::ACCENT_COMPATIBLE,
+                );
+                if rejoin_resp.hovered() {
+                    ui.painter().rect_stroke(
+                        rr,
+                        egui::CornerRadius::ZERO,
+                        egui::Stroke::new(1.0, egui_colors::ET_BORDER_HOVER),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                crate::ui::theme::wire_ui_button_audio(
+                    ui,
+                    &rejoin_resp,
+                    crate::audio::UiAudioCue::Select,
+                );
+                if rejoin_resp.clicked() {
+                    browser_actions.write(ServerBrowserActionEvent::ConnectTo(addr.to_string()));
+                }
+            }
+
+            et_menu_divider(ui);
+
+            let btn_size = egui::vec2(card_w, 27.0);
             if et_button(ui, &tr("EXPLORE MAP"), btn_size).clicked() {
                 map_explorer.open_modal();
             }
-            ui.add_space(3.0);
+            ui.add_space(4.0);
             if et_button(ui, &tr("REPLAYS"), btn_size).clicked() {
                 console_cmds.write(crate::input::ConsoleCommandEvent("demobrowser".to_owned()));
             }
-            ui.add_space(3.0);
+            ui.add_space(4.0);
             if et_button(ui, &tr("OPTIONS"), btn_size).clicked() {
                 overlays.show_settings = true;
             }
-            ui.add_space(3.0);
-            if et_button(ui, &tr("PROFILE"), btn_size).clicked() {
-                console_cmds.write(crate::input::ConsoleCommandEvent("profiles".to_owned()));
-            }
-            ui.add_space(3.0);
+            ui.add_space(4.0);
             if et_button(ui, &tr("MODS"), btn_size).clicked() {
                 pregame.open_mods(&cvars.0);
             }
-            ui.add_space(3.0);
+            ui.add_space(4.0);
             if et_button(ui, &tr("CREDITS"), btn_size).clicked()
                 && let Some(credits) = credits.as_mut()
             {
                 credits.show_credits = !credits.show_credits;
             }
-            ui.add_space(7.0);
-            if et_button(ui, &tr("EXIT"), btn_size).clicked() {
+
+            et_menu_divider(ui);
+
+            if et_danger_button(ui, &tr("EXIT"), btn_size).clicked() {
                 pregame.confirm_quit = true;
                 pregame.mods_open = false;
             }
         });
 
-    // Classic ET:Legacy bottom-left crimson version string (`^1` look), cleanly below `logo_sd`.
+    // Classic W:ET bottom-left crimson version stamp (`^1` look), clickable to view Changelog.
     egui::Area::new(egui::Id::new("etgold_version_label"))
         .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(16.0, -4.0))
-        .interactable(false)
+        .interactable(true)
         .show(ctx, |ui| {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(format!("ETGold {}", env!("CARGO_PKG_VERSION")))
-                        .size(12.0)
-                        .strong()
-                        .color(egui_colors::ACCENT_CRIMSON),
+            let resp = ui
+                .add(
+                    egui::Label::new(
+                        egui::RichText::new(format!("ETGold {}", env!("CARGO_PKG_VERSION")))
+                            .size(12.0)
+                            .strong()
+                            .color(egui_colors::ACCENT_CRIMSON),
+                    )
+                    .sense(egui::Sense::click())
+                    .extend(),
                 )
-                .extend(),
-            );
+                .on_hover_text(tr("View Changelog"));
+            if resp.clicked()
+                && let Some(credits) = credits.as_mut()
+            {
+                credits.show_changelog = !credits.show_changelog;
+            }
         });
 }

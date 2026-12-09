@@ -14,7 +14,8 @@ use crate::bridge::ClientGameSession;
 use crate::cmd::{CmdContext, CmdSystems, CommandRegistry, LocalCommandEvent};
 use crate::i18n::{self, tr};
 use crate::ui::theme::{
-    egui_colors, et_button, et_close_x_button, et_ingame_frame, et_menu_frame, et_titlebar,
+    egui_colors, et_button, et_cancel_button, et_close_x_button, et_ingame_frame, et_menu_frame,
+    et_modal_scrim, et_titlebar,
 };
 use crate::ui::{CvarStore, UiScreen};
 
@@ -251,12 +252,14 @@ fn render_credits_windows_system(mut contexts: EguiContexts, mut state: ResMut<C
     let escape_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let viewport = ctx.content_rect().size();
     if state.show_credits {
+        et_modal_scrim(ctx, "etgold_credits_scrim");
         let mut close = escape_pressed;
         let win_w = (viewport.x - 24.0).clamp(320.0, 480.0);
         egui::Window::new(tr("CREDITS"))
             .id(egui::Id::new("etgold_credits"))
             .title_bar(false)
             .frame(et_ingame_frame())
+            .order(egui::Order::Foreground)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -272,9 +275,9 @@ fn render_credits_windows_system(mut contexts: EguiContexts, mut state: ResMut<C
                 ui.vertical_centered(|ui| {
                     ui.label(
                         egui::RichText::new("ETGOLD")
-                            .size(26.0)
+                            .size(24.0)
                             .strong()
-                            .color(egui_colors::ACCENT_GOLD),
+                            .color(egui_colors::ET_TEXT_HOVER),
                     );
                     ui.label(
                         egui::RichText::new(crate::crash::version_string())
@@ -285,7 +288,7 @@ fn render_credits_windows_system(mut contexts: EguiContexts, mut state: ResMut<C
                         ui.label(
                             egui::RichText::new(tr(heading))
                                 .strong()
-                                .color(egui_colors::ACCENT_GOLD),
+                                .color(egui_colors::ET_TEXT_HEADER),
                         );
                         for line in *lines {
                             ui.label(*line);
@@ -301,7 +304,7 @@ fn render_credits_windows_system(mut contexts: EguiContexts, mut state: ResMut<C
                         .color(egui_colors::TEXT_MUTED),
                     );
                     ui.add_space(10.0);
-                    if et_button(ui, &tr("BACK"), egui::vec2(140.0, 24.0)).clicked() {
+                    if et_cancel_button(ui, &tr("CLOSE"), egui::vec2(140.0, 26.0)).clicked() {
                         close = true;
                     }
                 });
@@ -311,6 +314,7 @@ fn render_credits_windows_system(mut contexts: EguiContexts, mut state: ResMut<C
         }
     }
     if state.show_changelog {
+        et_modal_scrim(ctx, "etgold_changelog_scrim");
         let mut close = escape_pressed;
         let win_w = (viewport.x - 24.0).clamp(340.0, 520.0);
         let win_h = (viewport.y - 80.0).clamp(260.0, 380.0);
@@ -318,6 +322,7 @@ fn render_credits_windows_system(mut contexts: EguiContexts, mut state: ResMut<C
             .id(egui::Id::new("etgold_changelog"))
             .title_bar(false)
             .frame(et_ingame_frame())
+            .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
             .resizable(false)
@@ -337,7 +342,7 @@ fn render_credits_windows_system(mut contexts: EguiContexts, mut state: ResMut<C
                             ui.label(
                                 egui::RichText::new(format!("ETGold {version}"))
                                     .strong()
-                                    .color(egui_colors::ACCENT_GOLD),
+                                    .color(egui_colors::ET_TEXT_HOVER),
                             );
                             for entry in *entries {
                                 ui.label(format!("• {entry}"));
@@ -347,7 +352,7 @@ fn render_credits_windows_system(mut contexts: EguiContexts, mut state: ResMut<C
                     });
                 ui.add_space(6.0);
                 ui.vertical_centered(|ui| {
-                    if et_button(ui, &tr("BACK"), egui::vec2(140.0, 24.0)).clicked() {
+                    if et_cancel_button(ui, &tr("CLOSE"), egui::vec2(140.0, 26.0)).clicked() {
                         close = true;
                     }
                 });

@@ -2074,10 +2074,12 @@ fn unoccupied_enemy_vehicle_can_be_driven_and_fights_for_its_crew() {
     assert!(host.is_occupied_friendly_vehicle(0, EntityTeam::Allies));
     assert!(!host.is_occupied_friendly_vehicle(0, EntityTeam::Axis));
     let hp_before = host.vehicles[0].health;
+    // Aim at the lower truck chassis (`y = -24, z = 32`), clear of the exposed Allied crew
+    // seated above `z = 45` on the left side (`y >= 0`).
     host.apply_hitscan_ray(
         5,
         2,
-        Vec3::new(-720.0, 0.0, 48.0),
+        Vec3::new(-720.0, -24.0, 32.0),
         Vec3::X,
         40,
         100,
@@ -2090,7 +2092,7 @@ fn unoccupied_enemy_vehicle_can_be_driven_and_fights_for_its_crew() {
     host.apply_hitscan_ray(
         2,
         2,
-        Vec3::new(-320.0, 0.0, 48.0),
+        Vec3::new(-320.0, -24.0, 32.0),
         -Vec3::X,
         40,
         100,

@@ -30,7 +30,7 @@ use crate::input::ConsoleCommandEvent;
 use crate::render::LoadMapRequest;
 use crate::ui::browser::BrowserExtras;
 use crate::ui::state::{CvarStore, ServerBrowserState, UiOverlays, UiScreen};
-use crate::ui::theme::{et_button, et_ingame_frame, et_titlebar};
+use crate::ui::theme::{et_button, et_ingame_frame, et_modal_scrim, et_titlebar};
 use crate::ui::vfs_assets::{
     UiVfsImages, egui_texture, ensure_levelshot_loaded, preferred_small_logo,
 };
@@ -225,6 +225,7 @@ fn render_subpage_window(
         et_ingame_frame().fill(egui::Color32::from_rgba_premultiplied(12, 15, 13, 246));
     let mut go_back = false;
 
+    et_modal_scrim(ctx, "ingame_menu_subpage_scrim");
     egui::Window::new(title)
         .id(egui::Id::new(("ingame_menu_subpage", title)))
         .title_bar(false)
@@ -270,6 +271,8 @@ fn render_subpage_window(
                     ui,
                     menu,
                     "Return to the main menu?",
+                    "DISCONNECT",
+                    false,
                     "disconnect",
                     local,
                     close,
@@ -278,6 +281,8 @@ fn render_subpage_window(
                     ui,
                     menu,
                     "Exit Wolfenstein: Enemy Territory?",
+                    "EXIT",
+                    true,
                     "quit",
                     local,
                     close,

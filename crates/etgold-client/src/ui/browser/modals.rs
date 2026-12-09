@@ -8,6 +8,7 @@ pub(super) fn render_connect_to_ip_modal(
     extras: &mut BrowserExtras,
     connect_to: &mut Option<String>,
 ) {
+    et_modal_scrim(ctx, "etgold_connect_to_ip_scrim");
     let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let modal_w = (ctx.content_rect().width() - 24.0).clamp(300.0, 360.0);
     egui::Window::new("etgold_connect_to_ip")
@@ -56,13 +57,13 @@ pub(super) fn render_connect_to_ip_modal(
             ui.add_space(10.0);
             let btn_w = ((ui.available_width() - 6.0) / 2.0).max(80.0);
             ui.horizontal(|ui| {
-                if et_button(ui, &tr("CANCEL"), egui::vec2(btn_w, 24.0)).clicked() {
+                if et_cancel_button(ui, &tr("CANCEL"), egui::vec2(btn_w, 26.0)).clicked() {
                     close = true;
                 }
                 let can_connect = !browser.direct_connect_addr.trim().is_empty();
                 let clicked = ui
                     .add_enabled_ui(can_connect, |ui| {
-                        et_primary_button(ui, &tr("CONNECT"), egui::vec2(btn_w, 24.0))
+                        et_primary_button(ui, &tr("CONNECT"), egui::vec2(btn_w, 26.0))
                     })
                     .inner
                     .clicked();
@@ -87,6 +88,7 @@ pub(super) fn render_server_info_modal(
     refresh_one: &mut Option<SocketAddr>,
     toggle_fav: &mut Option<SocketAddr>,
 ) {
+    et_modal_scrim(ctx, "etgold_server_info_scrim");
     let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let modal_w = (ctx.content_rect().width() - 24.0).clamp(360.0, 600.0);
     egui::Window::new("etgold_server_info_modal")
@@ -137,15 +139,15 @@ pub(super) fn render_server_info_modal(
                     }
                     let is_fav = browser.is_favorite(sel);
                     let fav_label = if is_fav {
-                        tr("UNFAVOURITE")
+                        tr("UNFAVORITE")
                     } else {
-                        tr("FAVOURITE")
+                        tr("FAVORITE")
                     };
                     if et_button(ui, &fav_label, egui::vec2(110.0, 24.0)).clicked() {
                         *toggle_fav = Some(sel);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if et_button(ui, &tr("CLOSE"), egui::vec2(96.0, 24.0)).clicked() {
+                        if et_cancel_button(ui, &tr("CLOSE"), egui::vec2(96.0, 24.0)).clicked() {
                             close = true;
                         }
                     });

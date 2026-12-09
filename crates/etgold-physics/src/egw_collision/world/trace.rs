@@ -604,10 +604,10 @@ impl EgwCollisionWorld {
                                         return -1.0;
                                     }
                                     if cand.fraction < clear_fraction {
-                                        let is_translucent =
-                                            (cand.contents & translucent_contents) != 0
-                                                || (cand.surface_flags & translucent_surface_flags)
-                                                    != 0;
+                                        let is_translucent = (cand.contents & translucent_contents)
+                                            != 0
+                                            || (cand.surface_flags & translucent_surface_flags)
+                                                != 0;
                                         if !is_translucent {
                                             opaque_blocked = true;
                                             return -1.0;

@@ -573,7 +573,12 @@ pub fn update_light_beams_system(
         Option<&mut MeshTag>,
     )>,
     mut spotlights: Query<
-        (Entity, &mut SpotLight, &mut Visibility, Option<&RenderLayers>),
+        (
+            Entity,
+            &mut SpotLight,
+            &mut Visibility,
+            Option<&RenderLayers>,
+        ),
         With<LightBeamSpotLight>,
     >,
     mut materials: ResMut<Assets<LightBeamMaterial>>,
@@ -925,10 +930,10 @@ mod tests {
             let smooth = (1.0 - rf * rf).clamp(0.0, 1.0);
             let atten = (smooth * smooth) / (d * d);
             let exposure = 2.0_f32.powf(-9.7) / 1.2;
-            let diffuse_lift =
-                (spot.intensity / (4.0 * std::f32::consts::PI * std::f32::consts::PI))
-                    * atten
-                    * exposure;
+            let diffuse_lift = (spot.intensity
+                / (4.0 * std::f32::consts::PI * std::f32::consts::PI))
+                * atten
+                * exposure;
             assert!(
                 (0.08..0.30).contains(&diffuse_lift),
                 "expected subtle diffuse lift at 2500u, got {diffuse_lift}"
@@ -961,7 +966,12 @@ mod tests {
             *app.world().get::<Visibility>(spot_ent).unwrap(),
             Visibility::Inherited
         );
-        assert!(app.world().get::<SpotLight>(spot_ent).unwrap().shadow_maps_enabled);
+        assert!(
+            app.world()
+                .get::<SpotLight>(spot_ent)
+                .unwrap()
+                .shadow_maps_enabled
+        );
         assert!(
             app.world()
                 .get::<RenderLayers>(spot_ent)
@@ -979,7 +989,12 @@ mod tests {
             *app.world().get::<Visibility>(spot_ent).unwrap(),
             Visibility::Inherited
         );
-        assert!(!app.world().get::<SpotLight>(spot_ent).unwrap().shadow_maps_enabled);
+        assert!(
+            !app.world()
+                .get::<SpotLight>(spot_ent)
+                .unwrap()
+                .shadow_maps_enabled
+        );
         assert!(
             !app.world()
                 .get::<RenderLayers>(spot_ent)
@@ -994,6 +1009,11 @@ mod tests {
             *app.world().get::<Visibility>(spot_ent).unwrap(),
             Visibility::Hidden
         );
-        assert!(!app.world().get::<SpotLight>(spot_ent).unwrap().shadow_maps_enabled);
+        assert!(
+            !app.world()
+                .get::<SpotLight>(spot_ent)
+                .unwrap()
+                .shadow_maps_enabled
+        );
     }
 }

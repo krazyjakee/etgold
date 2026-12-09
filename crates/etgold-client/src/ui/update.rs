@@ -19,7 +19,7 @@ use crate::diagnostics::{CLIENT_VERSION, UpdateState, open_external, start_updat
 use crate::i18n::{tr, tr_fmt};
 use crate::ui::theme::{
     egui_colors, et_button, et_cancel_button, et_close_x_button, et_ingame_frame, et_menu_frame,
-    et_primary_button, et_progress_bar, et_subwindow, et_titlebar,
+    et_modal_scrim, et_primary_button, et_progress_bar, et_subwindow, et_titlebar,
 };
 use crate::ui::{ConsoleState, CvarStore, UiOverlays, UiScreen};
 
@@ -332,6 +332,7 @@ pub fn render_update_menu_system(
     }
 
     if state.dialog_open {
+        et_modal_scrim(ctx, "etgold_update_dialog_scrim");
         let page = state.release_page();
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             actions.push(MenuAction::Close);

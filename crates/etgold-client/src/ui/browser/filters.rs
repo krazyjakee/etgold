@@ -101,6 +101,15 @@ pub fn gametype_short(gametype: Option<i32>) -> &'static str {
         .map_or("?", |(_, short)| *short)
 }
 
+/// Full display label for a `gametype` info value.
+#[must_use]
+pub fn gametype_label(gametype: Option<i32>) -> &'static str {
+    gametype
+        .and_then(|g| usize::try_from(g).ok())
+        .and_then(|g| GAMETYPES.get(g))
+        .map_or("Unknown", |(name, _)| *name)
+}
+
 /// Extra ET:Legacy browser filters applied on top of [`ServerBrowserState`]'s base filters.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BrowserFilters {
@@ -130,6 +139,41 @@ pub struct BrowserFilters {
     pub name_include: String,
     /// Comma-separated server-name substrings; matching servers are hidden.
     pub name_exclude: String,
+}
+
+impl BrowserFilters {
+    /// Counts how many advanced rule/pattern filters are actively constraining the server list.
+    #[must_use]
+    pub fn active_advanced_count(&self) -> usize {
+        let mut count = 0;
+        if self.gametype.is_some() {
+            count += 1;
+        }
+        for tri in [
+            self.password,
+            self.friendly_fire,
+            self.antilag,
+            self.maxlives,
+            self.weapons_restricted,
+            self.balanced_teams,
+            self.pure,
+        ] {
+            if tri != TriFilter::Any {
+                count += 1;
+            }
+        }
+        for text in [
+            &self.map_include,
+            &self.map_exclude,
+            &self.name_include,
+            &self.name_exclude,
+        ] {
+            if !text.trim().is_empty() {
+                count += 1;
+            }
+        }
+        count
+    }
 }
 
 /// Pre-parsed `getinfo` filter/sort fields for one server so filtering and sorting never

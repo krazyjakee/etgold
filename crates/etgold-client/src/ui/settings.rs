@@ -1,5 +1,5 @@
 //! ET:Legacy-styled Options UI: grouped category navigation
-//! (**GAME**, **VIEW / HUD**, **CONTROLS**, **SYSTEM** [Graphics, Display, Audio, Network,
+//! (**GAME**, **VIEW / HUD**, **CONTROLS**, **SYSTEM** [Graphics, Display, Audio,
 //! Downloads, Screenshots, Console], **IMPORT CONFIG**), live two-way `CvarStore` sync without
 //! clobbering unrelated cvars, 5-bus audio mixer with output device & focus-mute controls,
 //! `m_pitch` single-source-of-truth Invert-Y, primary/secondary keybind remapper, stock & custom
@@ -36,9 +36,9 @@ use crate::ui::state::{
     CvarStore, GraphicsPreset, GraphicsPresetChangedEvent, HudViewModel, UiOverlays, UiScreen,
 };
 use crate::ui::theme::{
-    egui_colors, et_button, et_cancel_button, et_close_x_button, et_ingame_frame,
-    et_primary_button, et_subwindow, et_subwindow_with_header, et_tab_button, et_titlebar,
-    label_quake_colored,
+    egui_colors, et_box_frame, et_button, et_cancel_button, et_close_x_button, et_ingame_frame,
+    et_modal_scrim, et_primary_button, et_segmented_control, et_subwindow,
+    et_subwindow_with_header, et_tab_button, et_titlebar, label_quake_colored,
 };
 use crate::ui::video::{
     self, VideoSettings, VideoState, mode_label, parse_window_location, snapshot_video_cvars,
@@ -70,6 +70,96 @@ use system_tabs::*;
 use widgets::*;
 use window::*;
 
+/// Simplified 6-section Options sidebar grouping that maps cleanly onto [`SettingsTab`] while
+/// preserving [`SettingsCategory`] and CLI `--options-tab` compatibility.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionsSection {
+    /// Graphics presets, quality, HD textures, display resolution & frame pacing.
+    Video,
+    /// 5-bus audio mixer, output device, and focus mute.
+    Audio,
+    /// Mouse & keyboard bindings plus controller layout.
+    Controls,
+    /// Player identity, gameplay preferences, HUD scale, crosshair, and language.
+    Gameplay,
+    /// Server autodownloads, community mirrors, and client updates.
+    Network,
+    /// Console, screenshots, legacy `etconfig.cfg` import, and experimental Visual Lab.
+    Advanced,
+}
+
+impl OptionsSection {
+    /// Ordered sidebar sections.
+    pub const ALL: [Self; 6] = [
+        Self::Video,
+        Self::Audio,
+        Self::Controls,
+        Self::Gameplay,
+        Self::Network,
+        Self::Advanced,
+    ];
+
+    /// Primary uppercase sidebar heading.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Video => "VIDEO & GRAPHICS",
+            Self::Audio => "AUDIO",
+            Self::Controls => "CONTROLS",
+            Self::Gameplay => "GAMEPLAY & HUD",
+            Self::Network => "DOWNLOADS & UPDATES",
+            Self::Advanced => "ADVANCED",
+        }
+    }
+
+    /// Compact descriptor shown under the sidebar heading.
+    #[must_use]
+    pub const fn subtitle(self) -> &'static str {
+        match self {
+            Self::Video => "Display, Presets, Quality, HD",
+            Self::Audio => "5-Bus Mixer, Output Device",
+            Self::Controls => "Mouse, Keybinds, Controller",
+            Self::Gameplay => "Name, FOV, Crosshair, Chat",
+            Self::Network => "Server Downloads, Updates",
+            Self::Advanced => "Console, Shots, Import, Lab",
+        }
+    }
+
+    /// Sub-tabs hosted inside this section (rendered as an inline segmented bar when `len() > 1`).
+    #[must_use]
+    pub const fn tabs(self) -> &'static [SettingsTab] {
+        match self {
+            Self::Video => &[SettingsTab::Graphics, SettingsTab::Display],
+            Self::Audio => &[SettingsTab::Audio],
+            Self::Controls => &[SettingsTab::Controls, SettingsTab::Controller],
+            Self::Gameplay => &[SettingsTab::Game, SettingsTab::Hud],
+            Self::Network => &[SettingsTab::Downloads],
+            Self::Advanced => &[
+                SettingsTab::Console,
+                SettingsTab::Screenshots,
+                SettingsTab::ConfigImport,
+                SettingsTab::VisualLab,
+            ],
+        }
+    }
+
+    /// Maps any [`SettingsTab`] to its owning consolidated [`OptionsSection`].
+    #[must_use]
+    pub const fn from_tab(tab: SettingsTab) -> Self {
+        match tab {
+            SettingsTab::Graphics | SettingsTab::Display => Self::Video,
+            SettingsTab::Audio => Self::Audio,
+            SettingsTab::Controls | SettingsTab::Controller => Self::Controls,
+            SettingsTab::Game | SettingsTab::Hud => Self::Gameplay,
+            SettingsTab::Downloads => Self::Network,
+            SettingsTab::Console
+            | SettingsTab::Screenshots
+            | SettingsTab::ConfigImport
+            | SettingsTab::VisualLab => Self::Advanced,
+        }
+    }
+}
+
 /// Top-level grouped Options navigation categories matching W:ET / ET:Legacy `options*.menu`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsCategory {
@@ -79,7 +169,7 @@ pub enum SettingsCategory {
     ViewHud,
     /// Mouse sensitivity, raw input, Invert-Y (`m_pitch`), and keybind remapper.
     Controls,
-    /// Graphics, Display, Audio, Network, Downloads, Screenshots, Console.
+    /// Graphics, Display, Audio, Downloads, Screenshots, Console.
     #[default]
     System,
     /// Legacy `etconfig.cfg` importer & summary report.
@@ -134,8 +224,6 @@ pub enum SettingsTab {
     Controller,
     /// HUD scale and stock/custom crosshair customization.
     Hud,
-    /// `rate` / `snaps` / `cl_maxpackets` / `cl_timeNudge` presets.
-    Network,
     /// Player name, `cl_run`, weapon autoswitch / autoreload, `cg_autoAction`.
     Game,
     /// `cl_allowDownload` / `cl_wwwDownload`.
@@ -153,12 +241,11 @@ impl SettingsTab {
     pub const CONTROLS_TABS: [Self; 2] = [Self::Controls, Self::Controller];
 
     /// Sub-pages grouped under [`SettingsCategory::System`].
-    pub const SYSTEM_TABS: [Self; 8] = [
+    pub const SYSTEM_TABS: [Self; 7] = [
         Self::Graphics,
         Self::VisualLab,
         Self::Display,
         Self::Audio,
-        Self::Network,
         Self::Downloads,
         Self::Screenshots,
         Self::Console,
@@ -176,7 +263,6 @@ impl SettingsTab {
             | Self::VisualLab
             | Self::Display
             | Self::Audio
-            | Self::Network
             | Self::Downloads
             | Self::Screenshots
             | Self::Console => SettingsCategory::System,
@@ -195,7 +281,6 @@ impl SettingsTab {
             Self::Controller => "Controller",
             Self::Hud => "View / HUD",
             Self::Game => "Game",
-            Self::Network => "Network",
             Self::Downloads => "Downloads",
             Self::Screenshots => "Screenshots",
             Self::Console => "Console",
@@ -215,7 +300,6 @@ impl SettingsTab {
             Self::VisualLab => "SYSTEM  >  VISUAL LAB (EXPERIMENTAL)",
             Self::Display => "SYSTEM  >  DISPLAY",
             Self::Audio => "SYSTEM  >  AUDIO",
-            Self::Network => "SYSTEM  >  NETWORK",
             Self::Downloads => "SYSTEM  >  DOWNLOADS",
             Self::Screenshots => "SYSTEM  >  SCREENSHOTS",
             Self::Console => "SYSTEM  >  CONSOLE",
@@ -232,6 +316,9 @@ impl SettingsTab {
             .filter(|c| !matches!(c, ' ' | '-' | '_' | '/'))
             .collect::<String>()
             .to_ascii_lowercase();
+        if key == "network" {
+            return Some(Self::Downloads);
+        }
         let all = [
             Self::Display,
             Self::Graphics,
@@ -240,7 +327,6 @@ impl SettingsTab {
             Self::Controls,
             Self::Controller,
             Self::Hud,
-            Self::Network,
             Self::Game,
             Self::Downloads,
             Self::Screenshots,
@@ -255,6 +341,81 @@ impl SettingsTab {
                 .collect::<String>()
                 .to_ascii_lowercase();
             label == key || format!("{tab:?}").to_ascii_lowercase() == key
+        })
+    }
+
+    /// All selectable tabs in display order (used for live settings search).
+    pub const ALL: [Self; 12] = [
+        Self::Graphics,
+        Self::Display,
+        Self::Audio,
+        Self::Controls,
+        Self::Controller,
+        Self::Game,
+        Self::Hud,
+        Self::Downloads,
+        Self::Console,
+        Self::Screenshots,
+        Self::ConfigImport,
+        Self::VisualLab,
+    ];
+
+    /// Search keywords matched by the Options sidebar filter.
+    #[must_use]
+    pub const fn search_keywords(self) -> &'static str {
+        match self {
+            Self::Graphics => {
+                "graphics preset etgold classic custom shadows ssao bloom anti-aliasing fxaa msaa water particles fov hd textures streaming vram ibl foliage pbr r_shadowquality r_ssao cg_fov"
+            }
+            Self::Display => {
+                "display resolution monitor fullscreen borderless windowed vsync fps cap maxfps gamma intensity ui scale render scale vid_restart r_mode r_scale ui_scale com_maxfps r_maxfps"
+            }
+            Self::Audio => {
+                "audio sound volume master sfx music voice ui announcer vsay output device mute unfocused minimized reinforce warning s_volume s_device"
+            }
+            Self::Controls => {
+                "controls mouse sensitivity raw input invert y pitch keybinds keys remap bind movement combat weapon m_pitch"
+            }
+            Self::Controller => {
+                "controller gamepad stick deadzone aim assist rumble vibration layout preset"
+            }
+            Self::Game => {
+                "game player name color always run autoswitch autoreload autoaction chat quick message language cl_lang cg_autoswitch"
+            }
+            Self::Hud => {
+                "view hud scale profile edit crosshair scope reticle optics fps speed timer lagometer gun muzzle flash cg_hudscale cg_althud"
+            }
+            Self::Downloads => {
+                "downloads autodownload http mirror pk3 updates check version network cl_allowdownload cl_wwwdownload com_updatecheck"
+            }
+            Self::Screenshots => {
+                "screenshots demos format png jpeg tga quality autofolders r_screenshotformat"
+            }
+            Self::Console => {
+                "console dropdown text scale height speed notify lines autoclear autochat con_scale"
+            }
+            Self::ConfigImport => "import config etconfig.cfg migrate legacy binds cvars",
+            Self::VisualLab => {
+                "visual lab experimental renderer diagnostics crt mood lighting shadows r_expenabled"
+            }
+        }
+    }
+
+    /// Returns `true` when this tab matches the user's Options search query.
+    #[must_use]
+    pub fn matches_search(self, query: &str) -> bool {
+        let q = query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return true;
+        }
+        let haystack = self.search_keywords();
+        q.split_whitespace().all(|token| {
+            haystack.contains(token)
+                || self.label().to_ascii_lowercase().contains(token)
+                || OptionsSection::from_tab(self)
+                    .label()
+                    .to_ascii_lowercase()
+                    .contains(token)
         })
     }
 
@@ -350,6 +511,8 @@ pub struct SettingsDraft {
     pub open_hud_editor: bool,
     /// `cl_lang` codes offered by the Game page language selector (refreshed on open).
     pub languages: Vec<String>,
+    /// Live search query typed in the Options sidebar.
+    pub search_query: String,
 }
 
 impl Default for SettingsDraft {
@@ -392,6 +555,7 @@ impl Default for SettingsDraft {
             hud_editor_available: false,
             open_hud_editor: false,
             languages: Vec::new(),
+            search_query: String::new(),
         }
     }
 }

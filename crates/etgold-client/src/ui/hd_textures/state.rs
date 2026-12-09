@@ -5,31 +5,20 @@ use std::path::{Path, PathBuf};
 use etgold_vfs::Vfs;
 
 pub(super) const PACK_DIR_NAME: &str = "etgold-hd";
-pub(crate) const PBR_PACK_DIR_NAME: &str = "etgold-pbr";
+pub(super) const PBR_PACK_DIR_NAME: &str = "etgold-pbr";
 pub(super) const PAK_FILENAME: &str = "z_etgold_hd_v1.pk3";
-pub(crate) const PBR_PAK_FILENAME: &str = "z_etgold_pbr_v1.pk3";
 
-/// Hosted HTTPS URL for `z_etgold_hd_v1.pk3` on ETGold's Cloudflare R2 mirror.
-/// Override with `ETGOLD_HD_PACK_URL` at runtime for local/staging testing.
+/// Hosted HTTPS URL for the unified `z_etgold_hd_v1.pk3` (HD diffuse + PBR sidecars) on ETGold's
+/// Cloudflare R2 mirror. Override with `ETGOLD_HD_PACK_URL` at runtime for local/staging testing.
 pub(super) const HOSTED_DOWNLOAD_URL: Option<&str> =
     Some("https://mirror.etgold.app/packs/z_etgold_hd_v1.pk3");
 pub(super) const HOSTED_PACK_BYTES: Option<u64> = Some(344_220_801);
 pub(super) const HOSTED_PACK_SHA256: Option<&str> =
     Some("9acb4de2bf15e0657584c0c2ad85850ded9ac430f28e8f5f2689edef8c55937b");
 
-/// Optional hosted HTTPS URL for `z_etgold_pbr_v1.pk3` (unconfigured until pilot sign-off).
-/// Override with `ETGOLD_PBR_PACK_URL` / `ETGOLD_PBR_PACK_BYTES` / `ETGOLD_PBR_PACK_SHA256`.
-const HOSTED_PBR_DOWNLOAD_URL: Option<&str> = None;
-const HOSTED_PBR_PACK_BYTES: Option<u64> = None;
-const HOSTED_PBR_PACK_SHA256: Option<&str> = None;
-
 pub(super) const ENV_DOWNLOAD_URL: &str = "ETGOLD_HD_PACK_URL";
 pub(super) const ENV_PACK_BYTES: &str = "ETGOLD_HD_PACK_BYTES";
 pub(super) const ENV_PACK_SHA256: &str = "ETGOLD_HD_PACK_SHA256";
-
-const ENV_PBR_DOWNLOAD_URL: &str = "ETGOLD_PBR_PACK_URL";
-const ENV_PBR_PACK_BYTES: &str = "ETGOLD_PBR_PACK_BYTES";
-const ENV_PBR_PACK_SHA256: &str = "ETGOLD_PBR_PACK_SHA256";
 
 pub(super) const MIB: f64 = 1024.0 * 1024.0;
 
@@ -126,149 +115,6 @@ fn is_local_dev_http_url(url: &str) -> bool {
         && authority.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Configuration and lifecycle helpers for the optional cosmetic PBR sidecar pack
-/// (`z_etgold_pbr_v1.pk3`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PbrPackConfig {
-    pub(crate) dir_name: &'static str,
-    pub(crate) pak_filename: &'static str,
-    pub(crate) release: Option<PackRelease>,
-    pub(crate) allow_local_http: bool,
-}
-
-impl Default for PbrPackConfig {
-    fn default() -> Self {
-        Self::with_release(None, false)
-    }
-}
-
-impl PbrPackConfig {
-    /// Builds a [`PbrPackConfig`] with an explicit optional release (useful for offline or
-    /// deterministic testing).
-    #[must_use]
-    pub(crate) fn with_release(release: Option<PackRelease>, allow_local_http: bool) -> Self {
-        Self {
-            dir_name: PBR_PACK_DIR_NAME,
-            pak_filename: PBR_PAK_FILENAME,
-            release,
-            allow_local_http,
-        }
-    }
-
-    /// Reads the PBR pack download configuration from environment overrides or compiled defaults,
-    /// returning an unconfigured `release: None` when no mirror URL is set.
-    #[must_use]
-    pub(crate) fn from_env() -> Self {
-        match read_release_from_env(
-            ENV_PBR_DOWNLOAD_URL,
-            ENV_PBR_PACK_BYTES,
-            ENV_PBR_PACK_SHA256,
-            HOSTED_PBR_DOWNLOAD_URL,
-            HOSTED_PBR_PACK_BYTES,
-            HOSTED_PBR_PACK_SHA256,
-        ) {
-            Some((release, allow_local_http)) => {
-                Self::with_release(Some(release), allow_local_http)
-            }
-            None => Self::default(),
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn is_configured(&self) -> bool {
-        self.release.is_some()
-    }
-
-    fn root(&self, home: &Path) -> PathBuf {
-        pack_root_for(home, self.dir_name)
-    }
-
-    fn expected_bytes(&self) -> Option<u64> {
-        self.release
-            .as_ref()
-            .map(|release| release.bytes)
-            .or(HOSTED_PBR_PACK_BYTES)
-    }
-
-    /// Inspects the on-disk state of the cosmetic PBR sidecar pack under `home`.
-    ///
-    /// Unlike `etgold-hd`, manually placed `.pk3` packs under `etgold-pbr/installed/` are active
-    /// by default unless a `disabled` marker file exists.
-    #[must_use]
-    pub(crate) fn status(&self, home: &Path) -> PackStatus {
-        let root = self.root(home);
-        let installed = root.join("installed");
-        if !installed.exists() {
-            return if root.join("staging").exists() {
-                PackStatus::Incomplete
-            } else {
-                PackStatus::Missing
-            };
-        }
-        let expected = self.expected_bytes();
-        let managed_pak = installed.join(self.pak_filename);
-        let pak_valid = if managed_pak.exists() {
-            managed_pak.metadata().is_ok_and(|meta| {
-                meta.is_file() && expected.map_or(meta.len() > 0, |size| meta.len() == size)
-            })
-        } else if expected.is_none() {
-            !list_pk3s_descending(&installed).is_empty()
-        } else {
-            false
-        };
-        if !pak_valid {
-            return PackStatus::Incomplete;
-        }
-        if root.join("disabled").is_file() {
-            PackStatus::Disabled
-        } else {
-            PackStatus::Enabled
-        }
-    }
-
-    /// Returns `true` when an older or size-mismatched `z_etgold_pbr_v1.pk3` is present in
-    /// `installed/` and needs to be re-downloaded to match the configured release.
-    #[must_use]
-    pub(crate) fn has_outdated_installed_pak(&self, home: &Path) -> bool {
-        !home.as_os_str().is_empty()
-            && self.status(home) == PackStatus::Incomplete
-            && self
-                .root(home)
-                .join("installed")
-                .join(self.pak_filename)
-                .is_file()
-    }
-
-    pub(crate) fn apply_edit(&self, home: &Path, edit: PackEdit) -> io::Result<()> {
-        let root = self.root(home);
-        let _lock = lock_pack(&root)?;
-        let disabled = root.join("disabled");
-        let enabled = root.join("enabled");
-        match edit {
-            PackEdit::Enable => match self.status(home) {
-                PackStatus::Enabled | PackStatus::Disabled => missing_ok(fs::remove_file(disabled)),
-                _ => Err(io::Error::other(
-                    "The PBR sidecar pack must be installed first.",
-                )),
-            },
-            PackEdit::Disable => {
-                if root.join("installed").exists() {
-                    missing_ok(fs::remove_file(enabled))?;
-                    File::create(disabled).map(drop)
-                } else {
-                    Ok(())
-                }
-            }
-            PackEdit::Remove => {
-                missing_ok(fs::remove_file(disabled))?;
-                missing_ok(fs::remove_file(enabled))?;
-                missing_ok(fs::remove_dir_all(root.join("installed")))?;
-                missing_ok(fs::remove_dir_all(root.join("staging")))
-            }
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PackStatus {
     Missing,
@@ -277,12 +123,8 @@ pub(crate) enum PackStatus {
     Enabled,
 }
 
-pub(super) fn pack_root_for(home: &Path, dir_name: &str) -> PathBuf {
-    home.join("etgold-packs").join(dir_name)
-}
-
-fn pack_root(home: &Path) -> PathBuf {
-    pack_root_for(home, PACK_DIR_NAME)
+pub(super) fn pack_root(home: &Path) -> PathBuf {
+    home.join("etgold-packs").join(PACK_DIR_NAME)
 }
 
 pub(crate) fn pack_status(home: &Path) -> PackStatus {
@@ -440,42 +282,6 @@ impl PackEdit {
                 missing_ok(fs::remove_dir_all(root.join("installed")))?;
                 missing_ok(fs::remove_dir_all(root.join("staging")))
             }
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum PackKind {
-    Hd,
-    Pbr,
-}
-
-impl PackKind {
-    pub(super) const fn worker_name(self) -> &'static str {
-        match self {
-            Self::Hd => "etgold-hd-textures",
-            Self::Pbr => "etgold-pbr-sidecars",
-        }
-    }
-
-    pub(super) const fn install_fail_msg(self) -> &'static str {
-        match self {
-            Self::Hd => "Could not install HD textures",
-            Self::Pbr => "Could not install PBR sidecar pack",
-        }
-    }
-
-    pub(super) const fn installing_label(self) -> &'static str {
-        match self {
-            Self::Hd => "Installing HD textures…",
-            Self::Pbr => "Installing PBR sidecar pack…",
-        }
-    }
-
-    pub(super) const fn pending_label(self) -> &'static str {
-        match self {
-            Self::Hd => "Finishing texture pack changes…",
-            Self::Pbr => "Finishing PBR pack changes…",
         }
     }
 }

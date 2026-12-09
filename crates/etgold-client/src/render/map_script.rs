@@ -151,7 +151,7 @@ pub fn evaluate_map_initial_state(
 /// Evaluates initial states for `entities` given an optional map script and an optional VFS (for
 /// reading parent `.md3`/`.mdc`/`.tag` attachment poses).
 #[must_use]
-fn evaluate_entities_initial_state(
+pub(crate) fn evaluate_entities_initial_state(
     entities: &[BspEntity],
     script_text: Option<&str>,
     vfs: Option<&Vfs>,

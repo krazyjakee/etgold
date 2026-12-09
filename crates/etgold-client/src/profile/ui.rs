@@ -11,8 +11,8 @@ use crate::i18n::tr;
 use crate::input::KeyBindTable;
 use crate::ui::CvarStore;
 use crate::ui::theme::{
-    egui_colors, et_button, et_cancel_button, et_close_x_button, et_ingame_frame,
-    et_primary_button, et_titlebar,
+    egui_colors, et_box_frame, et_button, et_cancel_button, et_close_x_button, et_danger_button,
+    et_ingame_frame, et_modal_scrim, et_primary_button, et_titlebar,
 };
 
 pub(super) fn open_profile_manager_system(
@@ -48,6 +48,7 @@ pub(super) fn render_crash_prompt_system(
         })
         .clone();
     let mut answer = None;
+    et_modal_scrim(ctx, "etgold_crash_prompt_scrim");
     egui::Window::new(tr("ETGOLD CRASHED LAST TIME"))
         .id(egui::Id::new("etgold_crash_prompt"))
         .title_bar(false)
@@ -132,10 +133,12 @@ pub(super) fn render_profile_manager_system(
     let win_w = (viewport.x - 24.0).clamp(360.0, 460.0);
     let win_h = (viewport.y - 80.0).clamp(280.0, 360.0);
 
+    et_modal_scrim(ctx, "etgold_profile_manager_scrim");
     egui::Window::new(tr("PROFILES"))
         .id(egui::Id::new("etgold_profile_manager"))
         .title_bar(false)
         .frame(et_ingame_frame())
+        .order(egui::Order::Foreground)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
@@ -149,7 +152,7 @@ pub(super) fn render_profile_manager_system(
             });
             ui.add_space(6.0);
             egui::ScrollArea::vertical()
-                .max_height((win_h - 165.0).max(110.0))
+                .max_height((win_h - 178.0).max(110.0))
                 .show(ui, |ui| {
                     if profiles.is_empty() {
                         ui.label(
@@ -179,10 +182,12 @@ pub(super) fn render_profile_manager_system(
                         if resp.clicked() {
                             state.selected = Some(name.clone());
                             state.name_input.clone_from(name);
+                            state.confirm_delete = None;
                         }
                         if resp.double_clicked() && !is_active {
                             state.selected = Some(name.clone());
                             state.name_input.clone_from(name);
+                            state.confirm_delete = None;
                             action = Some("load");
                         }
                     }
@@ -214,9 +219,11 @@ pub(super) fn render_profile_manager_system(
                     .inner
                     .clicked()
                 {
+                    state.confirm_delete = None;
                     action = Some("load");
                 }
                 if et_button(ui, &tr("CREATE"), btn).clicked() {
+                    state.confirm_delete = None;
                     action = Some("create");
                 }
                 if ui
@@ -224,24 +231,54 @@ pub(super) fn render_profile_manager_system(
                     .inner
                     .clicked()
                 {
+                    state.confirm_delete = None;
                     action = Some("rename");
                 }
                 let del_resp = ui
-                    .add_enabled_ui(can_delete, |ui| et_button(ui, &tr("DELETE"), btn))
+                    .add_enabled_ui(can_delete, |ui| et_danger_button(ui, &tr("DELETE"), btn))
                     .inner;
                 if !can_delete && sel_is_active && profiles.len() <= 1 {
                     let _ = del_resp.on_disabled_hover_text("Cannot delete the only profile.");
                 } else if del_resp.clicked() {
-                    action = Some("delete");
+                    let selected = state.selected.clone();
+                    state.confirm_delete = selected;
                 }
                 if ui
                     .add_enabled_ui(has_sel, |ui| et_button(ui, &tr("DEFAULT"), btn))
                     .inner
                     .clicked()
                 {
+                    state.confirm_delete = None;
                     action = Some("default");
                 }
             });
+            if let Some(pending) = state.confirm_delete.clone() {
+                ui.add_space(6.0);
+                et_box_frame(
+                    egui_colors::ET_BUTTON_DANGER,
+                    egui_colors::ET_BORDER_DANGER,
+                    egui::Margin::symmetric(8, 5),
+                )
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!("Delete \"{pending}\" permanently?"))
+                                .size(11.5)
+                                .color(egui_colors::ET_TEXT_HOVER),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if et_danger_button(ui, &tr("YES"), egui::vec2(54.0, 22.0)).clicked() {
+                                state.selected = Some(pending.clone());
+                                state.confirm_delete = None;
+                                action = Some("delete");
+                            }
+                            if et_cancel_button(ui, &tr("NO"), egui::vec2(54.0, 22.0)).clicked() {
+                                state.confirm_delete = None;
+                            }
+                        });
+                    });
+                });
+            }
             if let Some((text, error)) = &state.status {
                 ui.add_space(6.0);
                 let color = if *error {
@@ -253,11 +290,14 @@ pub(super) fn render_profile_manager_system(
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if et_cancel_button(ui, &tr("BACK"), egui::vec2(96.0, 24.0)).clicked() {
+                if et_cancel_button(ui, &tr("CLOSE"), egui::vec2(96.0, 24.0)).clicked() {
                     open = false;
                 }
             });
         });
+    if !open {
+        state.confirm_delete = None;
+    }
     state.open = open;
 
     let Some(action) = action else {

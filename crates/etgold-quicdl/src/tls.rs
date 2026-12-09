@@ -44,6 +44,8 @@ pub(crate) fn fingerprint(cert: &[u8]) -> [u8; 32] {
     out
 }
 
+// Ephemeral self-signed P-256 cert pinned by SHA-256; keep the `ring` provider.
+#[allow(deprecated)]
 fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }

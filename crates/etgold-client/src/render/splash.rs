@@ -33,8 +33,7 @@ pub const WATER_SPLASH_SHADER_HANDLE: Handle<Shader> =
     uuid_handle!("e7601d00-93a1-4b22-8f64-000000001401");
 
 /// Embedded WESL source for [`WaterSplashMaterial`].
-pub const WATER_SPLASH_SHADER_SOURCE: &str =
-    include_str!("../../assets/shaders/water_splash.wgsl");
+pub const WATER_SPLASH_SHADER_SOURCE: &str = include_str!("../../assets/shaders/water_splash.wgsl");
 
 /// Default linear water body absorption tint when the map defines no `waterfogvars`.
 const DEFAULT_WATER_BODY_TINT: Vec3 = Vec3::new(0.14, 0.28, 0.34);
@@ -383,8 +382,7 @@ fn map_water_body_tint(fog: Option<&GlobalFogState>) -> Vec3 {
     )
     .to_linear();
     // Keep water tint rich without collapsing to pitch black in murky tunnels.
-    Vec3::new(lin.red, lin.green, lin.blue)
-        .clamp(Vec3::splat(0.04), Vec3::splat(0.65))
+    Vec3::new(lin.red, lin.green, lin.blue).clamp(Vec3::splat(0.04), Vec3::splat(0.65))
 }
 
 impl WaterSplashAssets {
@@ -424,6 +422,7 @@ impl WaterSplashAssets {
             .clone()
     }
 
+    #[allow(clippy::approx_constant)]
     fn next_seed(&mut self) -> f32 {
         self.seed_seq = self.seed_seq.wrapping_add(1);
         (self.seed_seq as f32 * 1.618_034) % 97.0
@@ -606,20 +605,20 @@ pub fn spawn_water_splashes_system(
                 eff.water_splashes
             });
     let water_body = map_water_body_tint(ctx.fog.as_deref());
-    let (sun_dir, sun_strength) = ctx.vl_runtime.as_deref().map_or(
-        (Vec3::new(0.35, 0.85, 0.35).normalize(), 0.55),
-        |rt| {
-            let dir = rt.sun_dir_bevy.normalize_or(Vec3::Y);
-            let strength = if !rt.has_sun {
-                0.25
-            } else if rt.sun_is_moon {
-                0.35
-            } else {
-                0.85
-            };
-            (dir, strength)
-        },
-    );
+    let (sun_dir, sun_strength) =
+        ctx.vl_runtime
+            .as_deref()
+            .map_or((Vec3::new(0.35, 0.85, 0.35).normalize(), 0.55), |rt| {
+                let dir = rt.sun_dir_bevy.normalize_or(Vec3::Y);
+                let strength = if !rt.has_sun {
+                    0.25
+                } else if rt.sun_is_moon {
+                    0.35
+                } else {
+                    0.85
+                };
+                (dir, strength)
+            });
     let cam_pose = cameras.iter().next().copied();
     let active_fog = ctx
         .fog
@@ -694,8 +693,13 @@ pub fn spawn_water_splashes_system(
             };
             let disc = assets.disc_mesh(&mut meshes);
             let seed = assets.next_seed();
-            let base_alpha = (color[3] * if kind == EnhancedSplashKind::Foam { 1.35 } else { 1.25 })
-                .clamp(0.0, 1.0);
+            let base_alpha = (color[3]
+                * if kind == EnhancedSplashKind::Foam {
+                    1.35
+                } else {
+                    1.25
+                })
+            .clamp(0.0, 1.0);
             let (scale, _) = splash_style_curve(ev.style, 0.0, radius, base_alpha);
             let mat = water_mats.add(WaterSplashMaterial {
                 params: WaterSplashUniform {

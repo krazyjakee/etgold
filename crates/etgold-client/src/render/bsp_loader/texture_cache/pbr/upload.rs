@@ -11,9 +11,9 @@ use crate::render::image_quality::{
     CACHED_TEX_FLAG_COMPRESSED_DDS, CACHED_TEX_FLAG_COSMETIC_SIDECAR, CompressedDdsImage,
     NormalMipLengths, PendingStreamRegistration, SidecarMapKind, StreamReloadSource,
     StreamedMipTail, TextureDiskCacheKey, TextureLoadFlags, build_downsampled_normal_mip_image,
-    build_downsampled_orm_mip_image, build_downsampled_r8_mip_image,
-    compress_normal_mip_image_bc5, compress_orm_mip_image_bc1, load_cached_texture,
-    max_dim_cap_skips, streaming_base_mip_skip, texture_disk_cache_path,
+    build_downsampled_orm_mip_image, build_downsampled_r8_mip_image, compress_normal_mip_image_bc5,
+    compress_orm_mip_image_bc1, load_cached_texture, max_dim_cap_skips, streaming_base_mip_skip,
+    texture_disk_cache_path,
 };
 
 pub(super) struct UploadedPbr {
