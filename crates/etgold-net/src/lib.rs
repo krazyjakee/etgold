@@ -73,8 +73,11 @@ pub use demo_reader::{
 };
 pub use error::NetError;
 pub use etkey::{
-    ETKEY_FILE, ETKEY_SIZE, ensure_cl_guid, etkey_path, guid_from_etkey, import_etkey, load_guid,
-    register_cl_guid, userinfo_from_cvars,
+    ETKEY_FILE, ETKEY_SIZE, ETPRO_GUID_CVAR, N_GUID_CVAR, NITMOD_DAT_FILE, SIL_GUID_CVAR,
+    SILENT_DAT_FILE, derive_etpro_guid, ensure_cl_guid, etkey_path, guid_from_etkey,
+    guid_from_mod_secret, import_etkey, load_guid, load_or_generate_nitmod_guid,
+    load_or_generate_silent_guid, nitmod_dat_path, register_cl_guid, register_mod_guid,
+    silent_dat_path, userinfo_from_cvars,
 };
 pub use huffman::{
     HMAX, HuffTree, INTERNAL_NODE, MAX_HUFF_NODES, MSG_HDATA, NYT, StaticHuffCodec,
@@ -93,14 +96,15 @@ pub use netchan::{
 pub use netsim::PacketSimulator;
 pub use oob::{
     CONNECT_HUFFMAN_OFFSET, ChallengeResponse, ETGOLD_MIN_KEY, ETGOLD_MODE_KEY, EtGoldServerMode,
-    OOB_HEADER, OobPacket, PROTOCOL_MISMATCH_ERROR_LONG, ServerInfo, ServerListKind,
-    ServerListResponse, ServerPrint, ServerStatus, StatusPlayer, build_connect_packet,
-    build_get_blocked_servers, build_getchallenge, build_getinfo, build_getservers_84,
-    build_getservers_ext_query, build_getservers_query, build_getstatus, build_info_response,
-    build_oob_print, build_rcon, build_status_response, is_oob_packet, parse_challenge_response,
-    parse_connect_packet, parse_connect_response, parse_disconnect, parse_etgold_server_info,
-    parse_getservers_response, parse_info_response, parse_oob_packet, parse_server_list,
-    parse_status_response, set_etgold_server_info,
+    MAX_PB_PAYLOAD_LEN, OOB_HEADER, OobPacket, PB_OOB_PREFIX, PROTOCOL_MISMATCH_ERROR_LONG,
+    PunkBusterPacket, ServerInfo, ServerListKind, ServerListResponse, ServerPrint, ServerStatus,
+    StatusPlayer, build_connect_packet, build_get_blocked_servers, build_getchallenge,
+    build_getinfo, build_getservers_84, build_getservers_ext_query, build_getservers_query,
+    build_getstatus, build_info_response, build_oob_print, build_pb_oob_packet, build_rcon,
+    build_status_response, is_oob_packet, parse_challenge_response, parse_connect_packet,
+    parse_connect_response, parse_disconnect, parse_etgold_server_info, parse_getservers_response,
+    parse_info_response, parse_oob_packet, parse_pb_oob_packet, parse_punkbuster_flag,
+    parse_server_list, parse_status_response, set_etgold_server_info,
 };
 pub use pacing::{
     DEFAULT_MAX_PACKETS, MAX_MAX_PACKETS, MAX_USERCMDS_PER_FRAME, MIN_MAX_PACKETS, NewUserCmd,

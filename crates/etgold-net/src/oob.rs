@@ -26,6 +26,56 @@ pub const CONNECT_HUFFMAN_OFFSET: usize = 12;
 pub const ETGOLD_MODE_KEY: &str = "etgold_mode";
 /// `infoResponse` / `statusResponse` key advertising the minimum ETGold client semver.
 pub const ETGOLD_MIN_KEY: &str = "etgold_min";
+/// Connectionless PunkBuster OOB packet prefix immediately following `0xFFFFFFFF` (`"PB_"`).
+pub const PB_OOB_PREFIX: &[u8] = b"PB_";
+/// Maximum accepted payload length (excluding the 8-byte `0xFFFFFFFF PB_<tag>` header) for a
+/// PunkBuster OOB packet (anti-OOM bound for untrusted UDP input).
+pub const MAX_PB_PAYLOAD_LEN: usize = 2048;
+
+/// Decoded PunkBuster OOB packet (`0xFFFFFFFF PB_<tag><payload>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PunkBusterPacket {
+    /// Single ASCII routing tag byte following `"PB_"` (e.g. `b'C'`, `b'S'`, `b'I'`, `b'O'`,
+    /// `b'P'`, `b'U'`, `b'Y'`).
+    pub tag: u8,
+    /// Raw binary payload bytes following `PB_<tag>` (bounded by [`MAX_PB_PAYLOAD_LEN`]).
+    pub payload: Vec<u8>,
+}
+
+impl PunkBusterPacket {
+    /// Returns the ASCII routing tag character if printable ASCII.
+    #[must_use]
+    pub const fn tag_char(&self) -> Option<char> {
+        if self.tag.is_ascii_graphic() {
+            Some(self.tag as char)
+        } else {
+            None
+        }
+    }
+
+    /// Returns `true` for client-destined PunkBuster tags (`'C'`, `'I'`, `'O'`, `'U'`, `'Y'`).
+    #[must_use]
+    pub const fn is_client_bound(&self) -> bool {
+        matches!(self.tag, b'C' | b'I' | b'O' | b'U' | b'Y')
+    }
+
+    /// Returns `true` for server-destined PunkBuster tags (`'S'`, `'P'`, `'I'`, `'O'`, `'U'`).
+    #[must_use]
+    pub const fn is_server_bound(&self) -> bool {
+        matches!(self.tag, b'S' | b'P' | b'I' | b'O' | b'U')
+    }
+}
+
+/// Returns `true` when `info` advertises PunkBuster enabled (`punkbuster` or `sv_punkbuster`
+/// is non-zero).
+#[must_use]
+pub fn parse_punkbuster_flag(info: &InfoString) -> bool {
+    let check = |key: &str| {
+        info.get(key)
+            .is_some_and(|v| v.trim().parse::<i32>().unwrap_or(0) != 0)
+    };
+    check("punkbuster") || check("sv_punkbuster")
+}
 
 /// Operating mode advertised by an ETGold server in `infoResponse` / `statusResponse`
 /// (`etgold_mode`).
@@ -126,6 +176,9 @@ pub struct ServerStatus {
     /// Parsed minimum ETGold client version (`etgold_min`), if advertised and valid.
     #[serde(default)]
     pub etgold_min: Option<SemVer>,
+    /// Whether the server advertises PunkBuster enabled (`sv_punkbuster` / `punkbuster`).
+    #[serde(default)]
+    pub punkbuster: bool,
 }
 
 /// Parsed server `infoResponse` OOB packet (`getinfo` reply).
@@ -143,6 +196,9 @@ pub struct ServerInfo {
     /// Parsed minimum ETGold client version (`etgold_min`), if advertised and valid.
     #[serde(default)]
     pub etgold_min: Option<SemVer>,
+    /// Whether the server advertises PunkBuster enabled (`punkbuster` / `sv_punkbuster`).
+    #[serde(default)]
+    pub punkbuster: bool,
 }
 
 /// Parsed `challengeResponse` OOB packet from a game server.
@@ -175,6 +231,8 @@ pub enum OobPacket {
     Print(String),
     /// `echo <payload>`
     Echo(String),
+    /// PunkBuster OOB packet (`0xFFFFFFFF PB_<tag><payload>`).
+    PunkBuster(PunkBusterPacket),
     /// Unrecognized OOB command and raw payload after `0xFFFFFFFF`.
     Unknown {
         /// First command token.
@@ -427,6 +485,7 @@ pub fn parse_status_response(
         .trim_end_matches(['\r', '\0']);
     let info = InfoString::parse(info_line);
     let (etgold_mode, etgold_min) = parse_etgold_server_info(&info);
+    let punkbuster = parse_punkbuster_flag(&info);
 
     let mut players = Vec::new();
     for raw_line in lines {
@@ -446,6 +505,7 @@ pub fn parse_status_response(
         ping_ms,
         etgold_mode,
         etgold_min,
+        punkbuster,
     })
 }
 
@@ -486,6 +546,7 @@ pub fn parse_info_response(
         .trim_end_matches(['\r', '\0']);
     let info = InfoString::parse(info_line);
     let (etgold_mode, etgold_min) = parse_etgold_server_info(&info);
+    let punkbuster = parse_punkbuster_flag(&info);
 
     Ok(ServerInfo {
         address,
@@ -493,6 +554,7 @@ pub fn parse_info_response(
         ping_ms,
         etgold_mode,
         etgold_min,
+        punkbuster,
     })
 }
 
@@ -652,6 +714,61 @@ pub fn parse_motd_response(packet: &[u8], challenge: &str) -> Option<String> {
     (info.get("challenge") == Some(challenge)).then(|| info.get("motd").unwrap_or("").to_owned())
 }
 
+/// Build a PunkBuster OOB packet (`0xFFFFFFFF` + `"PB_"` + `tag` + `payload`).
+///
+/// Rejects non-ASCII-graphic routing tags and payloads exceeding [`MAX_PB_PAYLOAD_LEN`].
+pub fn build_pb_oob_packet(tag: u8, payload: &[u8]) -> Result<Vec<u8>, NetError> {
+    if !tag.is_ascii_graphic() {
+        return Err(NetError::InvalidOob(format!(
+            "invalid PunkBuster tag byte 0x{tag:02x}"
+        )));
+    }
+    if payload.len() > MAX_PB_PAYLOAD_LEN {
+        return Err(NetError::InvalidOob(format!(
+            "PunkBuster payload length {} exceeds max {MAX_PB_PAYLOAD_LEN}",
+            payload.len()
+        )));
+    }
+    let mut out = Vec::with_capacity(OOB_HEADER.len() + PB_OOB_PREFIX.len() + 1 + payload.len());
+    out.extend_from_slice(&OOB_HEADER);
+    out.extend_from_slice(PB_OOB_PREFIX);
+    out.push(tag);
+    out.extend_from_slice(payload);
+    Ok(out)
+}
+
+/// Parse a PunkBuster OOB packet (`0xFFFFFFFF PB_<tag><payload>`).
+pub fn parse_pb_oob_packet(packet: &[u8]) -> Result<PunkBusterPacket, NetError> {
+    if !is_oob_packet(packet) {
+        return Err(NetError::InvalidOob(
+            "missing 0xFFFFFFFF OOB header".to_owned(),
+        ));
+    }
+    let body = &packet[4..];
+    if body.len() < PB_OOB_PREFIX.len() + 1 || !body.starts_with(PB_OOB_PREFIX) {
+        return Err(NetError::InvalidOob(
+            "expected 'PB_<tag>' PunkBuster OOB prefix".to_owned(),
+        ));
+    }
+    let tag = body[PB_OOB_PREFIX.len()];
+    if !tag.is_ascii_graphic() {
+        return Err(NetError::InvalidOob(format!(
+            "invalid PunkBuster tag byte 0x{tag:02x}"
+        )));
+    }
+    let payload = &body[PB_OOB_PREFIX.len() + 1..];
+    if payload.len() > MAX_PB_PAYLOAD_LEN {
+        return Err(NetError::InvalidOob(format!(
+            "PunkBuster payload length {} exceeds max {MAX_PB_PAYLOAD_LEN}",
+            payload.len()
+        )));
+    }
+    Ok(PunkBusterPacket {
+        tag,
+        payload: payload.to_vec(),
+    })
+}
+
 /// Parse any connectionless OOB packet (`0xFFFFFFFF` prefix) into [`OobPacket`].
 pub fn parse_oob_packet(
     packet: &[u8],
@@ -665,6 +782,9 @@ pub fn parse_oob_packet(
     }
 
     let body = &packet[4..];
+    if body.starts_with(PB_OOB_PREFIX) {
+        return Ok(OobPacket::PunkBuster(parse_pb_oob_packet(packet)?));
+    }
     if body.starts_with(b"getserversResponse")
         || body.starts_with(b"getserversExtResponse")
         || body.starts_with(b"getBlockedServersResponse")

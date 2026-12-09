@@ -1115,3 +1115,41 @@ fn primed_client_stamps_usercmds_before_the_clock_starts() {
     assert_eq!(r.read_byte().unwrap(), ClcOp::MoveNoDelta as u8);
     assert_eq!(r.read_byte().unwrap(), 1);
 }
+
+#[test]
+fn cl_punkbuster_syncs_userinfo_and_routes_pb_oob_packets() {
+    let mut cvars = CvarRegistry::new();
+    cvars
+        .register("cl_punkbuster", "1", etgold_cvar::CvarFlags::ARCHIVE)
+        .unwrap();
+    let cfg = NetClientConfig::from_cvars(&cvars);
+    assert!(cfg.punkbuster_enabled());
+    assert_eq!(cfg.userinfo.get("cl_punkbuster"), Some("1"));
+
+    let server = loopback_server();
+    let server_addr = server.local_addr();
+    let mut client = connected_client(server_addr, ConnectionState::Connected);
+    client
+        .send_pb_packet(b'S', &[0x01, 0x02, 0xff], None)
+        .unwrap();
+    let (wire, _) = recv(&server).expect("server should receive PB_S datagram");
+    let OobPacket::PunkBuster(pb) =
+        crate::oob::parse_oob_packet(&wire, client.local_addr(), 0).unwrap()
+    else {
+        panic!("expected OobPacket::PunkBuster");
+    };
+    assert_eq!(pb.tag, b'S');
+    assert_eq!(pb.payload, vec![0x01, 0x02, 0xff]);
+
+    // Server -> Client PB_C datagram surfaces as ClientEvent::Oob(OobPacket::PunkBuster(..)).
+    let reply = crate::oob::build_pb_oob_packet(b'C', b"challenge").unwrap();
+    server.send_to(&reply, client.local_addr()).unwrap();
+    let events = poll_until(&mut client, |evs| {
+        evs.iter()
+            .any(|ev| matches!(ev, ClientEvent::Oob(OobPacket::PunkBuster(_))))
+    });
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        ClientEvent::Oob(OobPacket::PunkBuster(p)) if p.tag == b'C' && p.payload == b"challenge"
+    )));
+}

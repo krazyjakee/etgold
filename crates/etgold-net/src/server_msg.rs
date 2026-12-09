@@ -12,7 +12,10 @@ use etgold_cvar::InfoString;
 use crate::error::NetError;
 use crate::msg::{MAX_MSGLEN, MsgReader, MsgWriter, msg_hash_key};
 use crate::netchan::{netchan_decode_from_header, netchan_encode_from_header};
-use crate::oob::{build_oob_print, is_oob_packet, parse_connect_packet};
+use crate::oob::{
+    PB_OOB_PREFIX, PunkBusterPacket, build_oob_print, is_oob_packet, parse_connect_packet,
+    parse_pb_oob_packet,
+};
 use crate::protocol::{
     ClcOp, EntityState, MAX_PACKET_USERCMDS, ProtocolProfile, SvcOp, UserCmd,
     read_delta_usercmd_key,
@@ -58,6 +61,8 @@ pub enum ServerOobRequest {
     },
     /// Connectionless `disconnect` notification.
     Disconnect,
+    /// PunkBuster connectionless OOB packet (`0xFFFFFFFF PB_<tag><payload>`).
+    PunkBuster(PunkBusterPacket),
     /// Unrecognized OOB command and raw text body after `0xFFFFFFFF`.
     Unknown {
         /// First command token.
@@ -82,6 +87,9 @@ pub fn parse_server_oob_packet(packet: &[u8]) -> Result<ServerOobRequest, NetErr
     }
 
     let raw_body = &packet[4..];
+    if raw_body.starts_with(PB_OOB_PREFIX) {
+        return parse_pb_oob_packet(packet).map(ServerOobRequest::PunkBuster);
+    }
     if raw_body
         .get(..8)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"connect "))
