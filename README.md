@@ -15,6 +15,7 @@ Play on vanilla `etmain`, [ET:Legacy](https://www.etlegacy.com/), and 128-player
 [![CI](https://img.shields.io/github/actions/workflow/status/krazyjakee/etgold/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI)](https://github.com/krazyjakee/etgold/actions/workflows/ci.yml)
 [![Downloads](https://img.shields.io/github/downloads/krazyjakee/etgold/total?style=for-the-badge&label=Downloads&color=8f6b1e)](https://github.com/krazyjakee/etgold/releases)
 [![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20Windows%20%7C%20macOS-252e22?style=for-the-badge)](#how-to-install)
+[![Discord](https://img.shields.io/discord/1089846386566111322?style=for-the-badge&logo=discord&logoColor=white&label=Discord&color=5865F2)](https://discord.gg/3bRsXswsfv)
 [![License](https://img.shields.io/github/license/krazyjakee/etgold?style=for-the-badge&color=b8221e)](LICENSE)
 
 <p>
@@ -170,6 +171,7 @@ Technical documentation:
   <br />
   <sub>
     <a href="https://github.com/krazyjakee/etgold/releases">Releases</a> &nbsp;&middot;&nbsp;
+    <a href="https://discord.gg/3bRsXswsfv">Discord</a> &nbsp;&middot;&nbsp;
     <a href="https://github.com/krazyjakee/etgold/discussions">Discussions</a> &nbsp;&middot;&nbsp;
     <a href="https://github.com/krazyjakee/etgold/issues">Report an Issue</a> &nbsp;&middot;&nbsp;
     <a href="CONTRIBUTING.md">Contribute</a> &nbsp;&middot;&nbsp;
