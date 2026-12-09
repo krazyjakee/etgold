@@ -603,6 +603,10 @@ net.core.rmem_default = 4194304</code></pre>
           </div>
 
           <div class="doc-callout">
+            <strong>PunkBuster (<code>sv_punkbuster</code>):</strong> <code>etgold-ded</code> does not run PunkBuster and gives no PunkBuster anti-cheat. <code>sv_punkbuster 1</code> is a compatibility gate only: clients must send <code>cl_punkbuster 1</code> and a valid <code>cl_guid</code>, which any client can do. <code>PB_*</code> packets are logged but not answered, and a user-supplied <code>pb/pbsv</code> library is detected but not loaded. RCON: <code>pb_sv_enable</code>, <code>pb_sv_disable</code>, <code>pb_sv_guidrelax &lt;0-7&gt;</code>, <code>pb_sv_status</code>.
+          </div>
+
+          <div class="doc-callout">
             <strong>Privacy Disclosure Notice:</strong> <code>etgold-ded</code> automatically publishes <code>sv_privacyNotice</code> in server info responses and connection notices explaining passive fingerprint retention (up to 90 days or ban expiry) and keyed-hash-only ban sharing. Keep this disclosure enabled on public servers, and honor appeals using <code>fp_unban &lt;record_id&gt;</code> and <code>fp_purge</code>.
           </div>
 
