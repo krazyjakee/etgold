@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use bevy::prelude::*;
+use etgold_physics::contents::CONTENTS_SOLID;
 
 use super::presets::{
     SmokeParticle, SortedSmokeEmitter, SortedSmokeEmitterKind, StagedParticleSpec,
@@ -10,8 +11,14 @@ use super::presets::{
 use crate::bridge::ClientGameSession;
 use crate::render::PresentationClock;
 use crate::render::bsp_loader::LoadedMapAssets;
+use crate::render::coords::{bevy_to_et_pos, et_to_bevy_pos};
+use crate::render::fog::MapCollision;
 use crate::vfx::VfxResetWatch;
-use crate::vfx::smoke::COVERT_SMOKE_DEFAULT_RADIUS;
+use crate::vfx::smoke::{
+    COVERT_SMOKE_DEFAULT_RADIUS, SMOKEBOMB_GROWTH_PER_UNIT, SMOKEBOMB_MAX_TRAVEL_RADIUS,
+    SMOKEBOMB_MIN_HIT_DIST, SMOKEBOMB_OCCLUSION_TO_TRAVEL_RATIO, SMOKEBOMB_SMOKE_VELOCITY,
+    SMOKEBOMB_START_SIZE,
+};
 
 /// Hard global cap on concurrent depth-sorted smoke/blast particles so untrusted server entity
 /// spam can never cause unbounded memory growth or OOM (`6144 * 4 = 24576 <= u16::MAX`).
@@ -151,6 +158,9 @@ pub struct SortedSmokePool {
     emitter_light_cache: HashMap<Entity, Vec3>,
     /// Emitters whose `light_rgb` changed this frame (reused scratch map).
     pub(super) changed_emitter_lights: HashMap<Entity, Vec3>,
+    /// Live W:ET sprite travel radius (`effect1Time * 0.5`, max `320 u`) per active `CovertSmoke`
+    /// emitter so puffs expire dynamically at `dist > travel_radius` (`CG_AddSmokeSprites`).
+    covert_travel_radii: HashMap<Entity, f32>,
 }
 
 impl SortedSmokePool {
@@ -180,6 +190,7 @@ impl SortedSmokePool {
         self.tactical_fifo = ParticleFifo::EMPTY;
         self.emitter_light_cache.clear();
         self.changed_emitter_lights.clear();
+        self.covert_travel_radii.clear();
     }
 
     #[inline]
@@ -291,7 +302,7 @@ impl SortedSmokePool {
     ) {
         let origin = gtf.translation();
         let (scale_vec, rot, _) = gtf.to_scale_rotation_translation();
-        let scale = scale_vec.x.abs().clamp(0.1, 8.0);
+        let scale = scale_vec.x.abs().clamp(0.05, 8.0);
         let atlas = emitter.kind.atlas();
         let frame_offset = self.rng.range(0.0, atlas.frame_count());
         let spawn_id = self.next_spawn_id;
@@ -344,48 +355,40 @@ impl SortedSmokePool {
                 }
             }
             SortedSmokeEmitterKind::CovertSmoke { particle_size, .. } => {
-                // Keep Covert Ops smoke compact and ground-hugging like W:ET's
-                // `CG_SpawnSmokeSprite` instead of compounding `scale` (up to 3.0 at max
-                // `effect1_time`) across spawn radius, puff diameter, and outward speed (#212).
-                let spread_scale = scale.clamp(0.35, 1.60);
-                let puff_scale = (0.72 + 0.22 * scale).clamp(0.60, 1.20);
-                let raw_offset = self.rng.unit_sphere_volume();
-                let offset = Vec3::new(
-                    raw_offset.x * (COVERT_SMOKE_DEFAULT_RADIUS * 0.44 * spread_scale),
-                    raw_offset.y.abs() * (COVERT_SMOKE_DEFAULT_RADIUS * 0.16 * spread_scale) - 8.0,
-                    raw_offset.z * (COVERT_SMOKE_DEFAULT_RADIUS * 0.44 * spread_scale),
-                );
-                let horiz = Vec3::new(offset.x, 0.0, offset.z);
-                let vel_dir = horiz.normalize_or_zero();
-                let vel_dir = if vel_dir.length_squared() > 1e-6 {
-                    vel_dir
-                } else {
-                    let s = self.rng.unit_sphere_surface();
-                    Vec3::new(s.x, 0.0, s.z).normalize_or(Vec3::X)
-                };
-                let speed = self.rng.range(10.0, 22.0) * spread_scale.sqrt();
-                let vel = Vec3::new(
-                    vel_dir.x * speed,
-                    self.rng.range(2.0, 8.0),
-                    vel_dir.z * speed,
-                );
+                // Match W:ET `CG_SpawnSmokeSprite` + `CG_SmokeSpritePhysics` (`cg_effects.c`):
+                // emit from `origin` (`canister + 32 u`), travel outward at `78 u/s` along a
+                // unit-sphere direction with `dir.y *= 0.44` (matching W:ET's flattened oblate
+                // dome after accounting for `Cloud01`'s fuller top edge vs `smokepuff.tga`), grow
+                // linearly `16 + 1.25 * dist`, and expire at `dist = effect1Time * 0.5` (`320 u`
+                // peak). `puff_scale` (`~0.79–0.86`, equal-area ratio `sqrt(0.290 / 0.435)`)
+                // calibrates `Cloud01`'s fuller alpha mask to match `smokepuff.tga`'s visual area.
+                let travel_radius = (scale * COVERT_SMOKE_DEFAULT_RADIUS
+                    / SMOKEBOMB_OCCLUSION_TO_TRAVEL_RATIO)
+                    .clamp(8.0, SMOKEBOMB_MAX_TRAVEL_RADIUS);
+                let lifetime = (travel_radius / SMOKEBOMB_SMOKE_VELOCITY).max(0.1);
+                let puff_scale = (particle_size / 140.0).clamp(0.70, 0.95);
+                let mut dir = self.rng.unit_sphere_surface();
+                dir.y *= 0.44;
+                let vel = dir * SMOKEBOMB_SMOKE_VELOCITY;
+                let end_size =
+                    (SMOKEBOMB_START_SIZE + SMOKEBOMB_GROWTH_PER_UNIT * travel_radius) * puff_scale;
                 SmokeParticle {
                     spawn_id,
                     atlas,
                     kind: emitter.kind,
                     emitter: Some(entity),
-                    pos: origin + offset,
+                    pos: origin,
                     vel,
-                    accel: Vec3::new(0.0, 2.5, 0.0),
-                    drag: 2.2,
+                    accel: Vec3::ZERO,
+                    drag: 0.0,
                     drag_first: false,
                     age: 0.0,
-                    lifetime: self.rng.range(1.9, 2.9),
-                    start_size: particle_size * 0.45 * puff_scale,
-                    end_size: particle_size * 1.05 * puff_scale,
+                    lifetime,
+                    start_size: SMOKEBOMB_START_SIZE * puff_scale,
+                    end_size,
                     scale: puff_scale,
                     roll_phase: self.rng.range(0.0, std::f32::consts::TAU),
-                    spin_rate: self.rng.range(-0.22, 0.22),
+                    spin_rate: self.rng.range(-0.18, 0.18),
                     spin_start_age: 0.0,
                     frame_offset,
                     base_color: Vec4::ONE,
@@ -657,7 +660,11 @@ impl SortedSmokePool {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn simulate_sorted_smoke_system(
     (time, clock): (Res<Time>, Option<Res<PresentationClock>>),
-    (loaded_map, session): (Option<Res<LoadedMapAssets>>, Option<Res<ClientGameSession>>),
+    (loaded_map, session, collision): (
+        Option<Res<LoadedMapAssets>>,
+        Option<Res<ClientGameSession>>,
+        Option<Res<MapCollision>>,
+    ),
     mut pool: ResMut<SortedSmokePool>,
     mut emitters: Query<(
         Entity,
@@ -693,13 +700,15 @@ pub fn simulate_sorted_smoke_system(
         &time,
     ));
 
-    // 1. Refresh per-emitter lighting once per frame in O(E) so the particle loop performs zero
-    //    ECS `emitters.get(...)` lookups.
+    // 1. Refresh per-emitter lighting and live `CovertSmoke` travel radii once per frame in O(E)
+    //    so the particle loop performs zero ECS `emitters.get(...)` lookups.
     let pool = &mut *pool;
+    let clip = collision.as_deref().and_then(|c| c.clip.as_deref());
     pool.changed_emitter_lights.clear();
+    pool.covert_travel_radii.clear();
     if !pool.particles.is_empty() {
         let mut emitter_count = 0usize;
-        for (entity, em, _, _, _) in &emitters {
+        for (entity, em, gtf, tf, _) in &emitters {
             emitter_count += 1;
             let changed = pool
                 .emitter_light_cache
@@ -708,6 +717,18 @@ pub fn simulate_sorted_smoke_system(
             if changed {
                 pool.emitter_light_cache.insert(entity, em.light_rgb);
                 pool.changed_emitter_lights.insert(entity, em.light_rgb);
+            }
+            if matches!(em.kind, SortedSmokeEmitterKind::CovertSmoke { .. }) && em.active {
+                let scale_x = gtf
+                    .map(|g| g.to_scale_rotation_translation().0.x)
+                    .or_else(|| tf.map(|t| t.scale.x))
+                    .unwrap_or(1.0)
+                    .abs()
+                    .clamp(0.05, 4.0);
+                let travel_radius = (scale_x * COVERT_SMOKE_DEFAULT_RADIUS
+                    / SMOKEBOMB_OCCLUSION_TO_TRAVEL_RATIO)
+                    .clamp(8.0, SMOKEBOMB_MAX_TRAVEL_RADIUS);
+                pool.covert_travel_radii.insert(entity, travel_radius);
             }
         }
         if pool.emitter_light_cache.len() > emitter_count.saturating_mul(2) + 16 {
@@ -721,58 +742,108 @@ pub fn simulate_sorted_smoke_system(
     if dt > 0.0 {
         let mut i = 0;
         while i < pool.particles.len() {
+            let is_covert = matches!(
+                pool.particles[i].kind,
+                SortedSmokeEmitterKind::CovertSmoke { .. }
+            );
+            // Sync live `CovertSmoke` expiry distance with `effect1Time * 0.5`
+            // (`CG_AddSmokeSprites`: unlinked / fading canisters fall back to `320 u`).
+            if is_covert && let Some(emitter_ent) = pool.particles[i].emitter {
+                let travel_radius = pool
+                    .covert_travel_radii
+                    .get(&emitter_ent)
+                    .copied()
+                    .unwrap_or(SMOKEBOMB_MAX_TRAVEL_RADIUS);
+                pool.particles[i].lifetime = (travel_radius / SMOKEBOMB_SMOKE_VELOCITY).max(0.1);
+            }
             if pool.particles[i].age + dt >= pool.particles[i].lifetime {
                 pool.swap_remove_particle(i);
                 continue;
             }
-            let p = &mut pool.particles[i];
-            if p.age < 0.0 {
-                let next_age = p.age + dt;
-                if next_age <= 0.0 {
-                    p.age = next_age;
-                    if has_light_updates
-                        && let Some(emitter_ent) = p.emitter
-                        && let Some(&rgb) = pool.changed_emitter_lights.get(&emitter_ent)
-                    {
-                        p.light_rgb = rgb;
-                    }
-                    i += 1;
-                    continue;
-                }
-                let active_dt = next_age;
-                p.age = active_dt;
-                if p.drag_first {
-                    if p.drag > 0.0 {
-                        p.vel *= (1.0 - p.drag * active_dt).max(0.0);
-                    }
-                    p.vel += p.accel * active_dt;
-                } else {
-                    p.vel += p.accel * active_dt;
-                    if p.drag > 0.0 {
-                        p.vel *= (1.0 - p.drag * active_dt).max(0.0);
-                    }
-                }
-                p.pos += p.vel * active_dt;
-            } else {
-                p.age += dt;
-                if p.drag_first {
-                    if p.drag > 0.0 {
-                        p.vel *= (1.0 - p.drag * dt).max(0.0);
-                    }
-                    p.vel += p.accel * dt;
-                } else {
-                    p.vel += p.accel * dt;
-                    if p.drag > 0.0 {
-                        p.vel *= (1.0 - p.drag * dt).max(0.0);
-                    }
-                }
-                p.pos += p.vel * dt;
-            }
-            if has_light_updates
-                && let Some(emitter_ent) = p.emitter
-                && let Some(&rgb) = pool.changed_emitter_lights.get(&emitter_ent)
+            let mut killed_by_solid = false;
             {
-                p.light_rgb = rgb;
+                let p = &mut pool.particles[i];
+                if p.age < 0.0 {
+                    let next_age = p.age + dt;
+                    if next_age <= 0.0 {
+                        p.age = next_age;
+                        if has_light_updates
+                            && let Some(emitter_ent) = p.emitter
+                            && let Some(&rgb) = pool.changed_emitter_lights.get(&emitter_ent)
+                        {
+                            p.light_rgb = rgb;
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    let active_dt = next_age;
+                    p.age = active_dt;
+                    if p.drag_first {
+                        if p.drag > 0.0 {
+                            p.vel *= (1.0 - p.drag * active_dt).max(0.0);
+                        }
+                        p.vel += p.accel * active_dt;
+                    } else {
+                        p.vel += p.accel * active_dt;
+                        if p.drag > 0.0 {
+                            p.vel *= (1.0 - p.drag * active_dt).max(0.0);
+                        }
+                    }
+                    p.pos += p.vel * active_dt;
+                } else {
+                    p.age += dt;
+                    if is_covert {
+                        if p.vel.length_squared() > 0.0 {
+                            let next_pos = p.pos + p.vel * dt;
+                            if let Some(clip) = clip {
+                                let tr = clip.box_trace(
+                                    bevy_to_et_pos(p.pos),
+                                    bevy_to_et_pos(next_pos),
+                                    glam::Vec3::ZERO,
+                                    glam::Vec3::ZERO,
+                                    0,
+                                    CONTENTS_SOLID,
+                                );
+                                if tr.fraction < 1.0 {
+                                    if p.age * SMOKEBOMB_SMOKE_VELOCITY < SMOKEBOMB_MIN_HIT_DIST {
+                                        killed_by_solid = true;
+                                    } else {
+                                        p.pos = et_to_bevy_pos(tr.end_pos);
+                                        p.vel = Vec3::ZERO;
+                                    }
+                                } else {
+                                    p.pos = next_pos;
+                                }
+                            } else {
+                                p.pos = next_pos;
+                            }
+                        }
+                    } else {
+                        if p.drag_first {
+                            if p.drag > 0.0 {
+                                p.vel *= (1.0 - p.drag * dt).max(0.0);
+                            }
+                            p.vel += p.accel * dt;
+                        } else {
+                            p.vel += p.accel * dt;
+                            if p.drag > 0.0 {
+                                p.vel *= (1.0 - p.drag * dt).max(0.0);
+                            }
+                        }
+                        p.pos += p.vel * dt;
+                    }
+                }
+                if !killed_by_solid
+                    && has_light_updates
+                    && let Some(emitter_ent) = p.emitter
+                    && let Some(&rgb) = pool.changed_emitter_lights.get(&emitter_ent)
+                {
+                    p.light_rgb = rgb;
+                }
+            }
+            if killed_by_solid {
+                pool.swap_remove_particle(i);
+                continue;
             }
             i += 1;
         }

@@ -560,17 +560,24 @@ impl LiveOrdnance {
         self.event_sequence = (self.event_sequence + 1) & 0xff;
     }
 
-    /// Current smoke radius of a smoking canister (`effect1Time`), `0` when not smoking.
+    /// Current `effect1Time` of a Covert Ops smoke canister (`weapon_smokeBombExplode`,
+    /// `g_weapon.c`): `16` (`SMOKEBOMB_STARTRADIUS`) before fuse, ramps `16 -> 640` over `1000 ms`
+    /// (`SMOKEBOMB_GROWTIME`), holds `640` (`SMOKEBOMB_FINALRADIUS`) for `15000 ms`
+    /// (`SMOKEBOMB_SMOKETIME`), then `-1` for `2000 ms` (`SMOKEBOMB_POSTSMOKETIME`).
     pub(in crate::vehicles) fn smoke_radius(&self, now: i32) -> i32 {
         let Some(since) = self.smoke_since_ms else {
-            return 0;
+            return 16;
         };
-        let age = now.saturating_sub(since).max(0) as f32;
-        // Grows 16 -> 640 over 2 s, holds, then thins out over the last 4 s of its life.
-        let grow = (16.0 + age / 2_000.0 * 624.0).min(640.0);
-        let left = self.expire_at_ms.saturating_sub(now).max(0) as f32;
-        let fade = (left / 4_000.0).min(1.0);
-        ((grow * fade) as i32).max(if fade > 0.0 { 17 } else { 0 })
+        let lived = now.saturating_sub(since).max(0);
+        if lived < 1_000 {
+            16 + ((lived as f32) * ((640.0 - 16.0) / 1_000.0)) as i32
+        } else if lived < 16_000 {
+            640
+        } else if lived < 18_000 {
+            -1
+        } else {
+            0
+        }
     }
 
     /// `s.density - 1`: the covert ops spotting this landmine, until `G_LandmineThink` (200 ms) or

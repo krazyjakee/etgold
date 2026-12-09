@@ -2,7 +2,10 @@
 
 use bevy::prelude::*;
 
-use crate::vfx::smoke::{BURNING_TANK_CORE_OPACITY, SMOKE_GREY, SmokeFairnessSpec};
+use crate::vfx::smoke::{
+    BURNING_TANK_CORE_OPACITY, SMOKE_GREY, SMOKEBOMB_GROWTH_PER_UNIT, SMOKEBOMB_SMOKE_VELOCITY,
+    SMOKEBOMB_START_SIZE, SmokeFairnessSpec,
+};
 use crate::vfx::soft_particles::{COVERT_SMOKE_SOFT_FADE_DISTANCE, SOFT_PARTICLE_FADE_DISTANCE};
 use crate::vfx::sprites::VfxSpriteKind;
 
@@ -496,13 +499,11 @@ impl SmokeParticle {
                 let ease = t * (2.0 - t);
                 self.start_size + (self.end_size - self.start_size) * ease
             }
-            SortedSmokeEmitterKind::CovertSmoke { particle_size, .. } => {
-                let keys = [
-                    (0.0, particle_size * 0.45),
-                    (0.3, particle_size * 0.95),
-                    (1.0, particle_size * 1.05),
-                ];
-                sample_f32_gradient(&keys, t) * self.scale
+            SortedSmokeEmitterKind::CovertSmoke { .. } => {
+                // W:ET `CG_SmokeSpritePhysics`: `size = 16 + 1.25 * dist` (`dist = 78 u/s * age`),
+                // scaled by `self.scale` to match `smokepuff.tga`'s visible radius on `Cloud01`.
+                let dist = self.age.max(0.0) * SMOKEBOMB_SMOKE_VELOCITY;
+                (SMOKEBOMB_START_SIZE + SMOKEBOMB_GROWTH_PER_UNIT * dist) * self.scale
             }
             SortedSmokeEmitterKind::BurningTank => {
                 let keys = [(0.0, 22.0), (0.5, 56.0), (1.0, 94.0)];
@@ -573,7 +574,7 @@ impl SmokeParticle {
                             [SMOKE_GREY + 0.04, SMOKE_GREY + 0.04, SMOKE_GREY + 0.05, 0.0],
                         ),
                         (
-                            0.18,
+                            0.05,
                             [
                                 SMOKE_GREY + 0.02,
                                 SMOKE_GREY + 0.02,
@@ -581,8 +582,10 @@ impl SmokeParticle {
                                 core_opacity,
                             ],
                         ),
+                        // W:ET `CG_AddSmokeSprites`: full opacity through 80% of travel distance,
+                        // then linear fadeout over the outer 20% (`dist in 0.8..1.0 * radius*0.5`).
                         (
-                            0.78,
+                            0.80,
                             [SMOKE_GREY, SMOKE_GREY, SMOKE_GREY + 0.01, core_opacity],
                         ),
                         (
@@ -603,7 +606,7 @@ impl SmokeParticle {
                             ],
                         ),
                         (
-                            0.12,
+                            0.05,
                             [
                                 SMOKE_GREY + 0.01,
                                 SMOKE_GREY + 0.01,
@@ -612,7 +615,7 @@ impl SmokeParticle {
                             ],
                         ),
                         (
-                            0.85,
+                            0.80,
                             [
                                 SMOKE_GREY - 0.01,
                                 SMOKE_GREY - 0.01,

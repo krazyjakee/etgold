@@ -51,10 +51,10 @@ pub const SYNTHETIC_EFFECT_BASE_ENTITY: i32 = 256;
 pub const SYNTHETIC_DLIGHT_BASE_ENTITY: i32 = 512;
 /// `ENTITYNUM_WORLD` (`MAX_GENTITIES - 2 = 1022`), used as `ground_entity_num` for grounded rigs.
 pub(super) const ENTITYNUM_WORLD: i32 = MAX_GENTITIES as i32 - 2;
-/// Default Covert Ops smoke grenade `effect1Time` starting radius (units before `0.75` ratio).
+/// Default Covert Ops smoke grenade `effect1Time` starting radius (units before `0.60` ratio).
 pub(super) const SMOKE_GRENADE_INITIAL_RAW_RADIUS: i32 = 160;
-/// Peak Covert Ops smoke grenade `effect1Time` radius (`SMOKEBOMB_FINALRADIUS` scale).
-pub(super) const SMOKE_GRENADE_MAX_RAW_RADIUS: i32 = 320;
+/// Peak Covert Ops smoke grenade `effect1Time` radius (`SMOKEBOMB_FINALRADIUS = 640`).
+pub(super) const SMOKE_GRENADE_MAX_RAW_RADIUS: i32 = 640;
 
 /// Scene-level precipitation override (`[weather] kind = "rain" | "snow" | "none"`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

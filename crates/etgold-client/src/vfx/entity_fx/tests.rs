@@ -53,7 +53,7 @@ fn smoke_bomb_grows_a_tactical_cloud_from_effect1time() {
     let live = entity(ET_MISSILE, WP_SMOKE_BOMB, |s| s.effect1_time = 400);
     let d = desires_for(&live, 0);
     assert_eq!(kinds(&d), vec![EntityFxKind::CovertSmoke]);
-    assert!((d[0].radius - 300.0).abs() < 1e-3);
+    assert!((d[0].radius - 240.0).abs() < 1e-3);
     assert!(d[0].pos.y > et_to_bevy_pos(live.origin).y + 31.0);
 }
 

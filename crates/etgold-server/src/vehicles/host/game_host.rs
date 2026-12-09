@@ -719,10 +719,19 @@ impl GameHost for NativeVehicleGameHost {
             .iter()
             .filter(|o| o.spec.kind == OrdnanceKind::SmokeBomb)
             .filter_map(|o| {
-                let radius = o.smoke_radius(now);
-                (radius > 0).then_some(crate::bots::SmokeCloud {
-                    center: o.origin,
-                    radius: radius as f32,
+                let raw = o.smoke_radius(now);
+                // Match W:ET / ETGold client opaque dome radius (`effect1Time * 0.60`, peak 384 u
+                // centered +32 u above the canister; half-radius during the 2 s `-1` tail).
+                let radius = if raw > 16 {
+                    (raw as f32 * 0.60).min(384.0)
+                } else if raw == -1 {
+                    192.0
+                } else {
+                    0.0
+                };
+                (radius > 0.0).then_some(crate::bots::SmokeCloud {
+                    center: o.origin + Vec3::Z * 32.0,
+                    radius,
                 })
             })
             .collect()
