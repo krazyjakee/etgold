@@ -118,13 +118,18 @@ pub(crate) fn inspect_trenchbroom_map(map_text: &str) -> Result<MapInspection, S
                 .push([inst.origin[0], inst.origin[1]]);
             inspection.instances.push(inst);
         } else {
-            if !ent.brushes.is_empty() && !is_non_solid_brush_entity(classname) {
+            let is_cutout = classname.eq_ignore_ascii_case("func_terrain_cutout")
+                || classname.eq_ignore_ascii_case("trigger_terrain_cutout");
+            if !ent.brushes.is_empty() && (!is_non_solid_brush_entity(classname) || is_cutout) {
                 for brush in &ent.brushes {
                     if brush.mins.is_finite() && brush.maxs.is_finite() {
-                        inspection
-                            .exclusions
-                            .brush_aabbs
-                            .push(([brush.mins.x, brush.mins.y], [brush.maxs.x, brush.maxs.y]));
+                        // Pad terrain cutouts by one 64 u heightfield cell so scattered foliage
+                        // never spawns floating over punched tunnel/cavern holes.
+                        let pad = if is_cutout { 64.0 } else { 0.0 };
+                        inspection.exclusions.brush_aabbs.push((
+                            [brush.mins.x - pad, brush.mins.y - pad],
+                            [brush.maxs.x + pad, brush.maxs.y + pad],
+                        ));
                     }
                 }
             }

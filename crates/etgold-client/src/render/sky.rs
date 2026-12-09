@@ -39,6 +39,7 @@ use super::lighting::MapEntity;
 use super::material::{Q3_LAYER_ACTIVE, is_cpu_wave, stage_color_mod};
 
 mod material;
+mod ocean_material;
 mod portal;
 #[cfg(test)]
 mod tests;
@@ -50,6 +51,11 @@ use material::{
 pub use material::{
     PrefetchedSkyFarbox, SkyMaterial, SkyUniform, prefetch_sky_farbox, select_sky_shader,
     sky_cloud_stages,
+};
+pub use ocean_material::{
+    SKY_OCEAN_SHADER_HANDLE, SKY_OCEAN_SHADER_SOURCE, SkyOceanExtension, SkyOceanMaterial,
+    SkyOceanMaterialPlugin, SkyOceanUniform, is_skybox_ocean_material_name,
+    spawn_sky_portal_ocean_mesh, sync_sky_ocean_materials_system,
 };
 pub use portal::{
     DEFAULT_SKYBOX_3D_CLIP_FAR, DEFAULT_SKYBOX_3D_CLIP_NEAR, EgwSkybox3dVista,
