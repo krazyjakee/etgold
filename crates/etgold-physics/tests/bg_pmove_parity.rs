@@ -2005,16 +2005,17 @@ fn slick_knockback_pushes_along_the_movement_forward_vector() {
 }
 
 #[test]
-fn mod_double_jump_boosts_second_jump_on_jaymod_silent_nitmod_only() {
+fn mod_profiles_keep_the_stock_ground_jump_delay() {
+    // Mod double-jump (`g_misc & 32`) is an in-air jump whose exact rules are not yet verified
+    // (#248), so prediction must not invent a boosted ground re-jump that bypasses the delay.
     let cm = floor_map(0);
     for profile in [
+        GameProfile::Etpro,
         GameProfile::Jaymod,
         GameProfile::Silent,
         GameProfile::Nitmod,
     ] {
-        let mut cfg = game_config(profile);
-        cfg.double_jump = true;
-        cfg.double_jump_height = 1.4;
+        let cfg = game_config(profile);
         let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
         ps.ext.jump_time = BASE_TIME;
         ps.command_time = BASE_TIME + 392;
@@ -2025,33 +2026,11 @@ fn mod_double_jump_boosts_second_jump_on_jaymod_silent_nitmod_only() {
         };
         pmove(&mut ps, &input, &cm, &cfg);
         assert!(
-            ps.velocity.z > cfg.jump_velocity * 1.3,
-            "{profile:?} expected double-jump velocity boost, got {}",
+            ps.velocity.z <= 0.0,
+            "{profile:?} must honor jump_delay_ms, got {}",
             ps.velocity.z
         );
-        assert!(
-            ps.ext.double_jump_used,
-            "{profile:?} should mark double_jump_used"
-        );
     }
-
-    // ETPro does not support double-jump even if `double_jump` is set.
-    let mut cfg = game_config(GameProfile::Etpro);
-    cfg.double_jump = true;
-    let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
-    ps.ext.jump_time = BASE_TIME;
-    ps.command_time = BASE_TIME + 392;
-    let input = PmoveInput {
-        server_time: BASE_TIME + 400,
-        up_move: 127,
-        ..PmoveInput::default()
-    };
-    pmove(&mut ps, &input, &cm, &cfg);
-    assert!(
-        ps.velocity.z <= 0.0,
-        "ETPro should honor jump_delay_ms and not double-jump, got {}",
-        ps.velocity.z
-    );
 }
 
 #[test]

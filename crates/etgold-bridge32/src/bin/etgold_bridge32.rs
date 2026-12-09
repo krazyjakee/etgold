@@ -1,6 +1,6 @@
-//! `etgold-bridge32` out-of-process sandboxed native module worker binary (#247).
+//! `etgold-bridge32` out-of-process native module worker binary (#247).
 
-use std::io;
+use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -9,8 +9,7 @@ use etgold_bridge32::{SandboxConfig, WorkerConfig, run_stdio_worker};
 fn parse_args() -> Result<WorkerConfig, String> {
     let mut cfg = WorkerConfig {
         mod_name: "etmain".to_owned(),
-        module_path: None,
-        sandbox: None,
+        ..WorkerConfig::default()
     };
     let mut enable_sandbox = false;
     let mut work_dir: Option<PathBuf> = None;
@@ -28,6 +27,12 @@ fn parse_args() -> Result<WorkerConfig, String> {
                     .next()
                     .ok_or_else(|| "--module requires a path".to_owned())?;
                 cfg.module_path = Some(PathBuf::from(p));
+            }
+            "--expect-sha256" => {
+                cfg.module_sha256 = Some(
+                    args.next()
+                        .ok_or_else(|| "--expect-sha256 requires a digest".to_owned())?,
+                );
             }
             "--work-dir" => {
                 let p = args
@@ -53,11 +58,16 @@ fn parse_args() -> Result<WorkerConfig, String> {
     Ok(cfg)
 }
 
+/// Diagnostics go to stderr, which the host reads and logs; stdout carries IPC frames only.
+fn report_error(err: &dyn std::fmt::Display) {
+    let _ = writeln!(io::stderr(), "etgold-bridge32: {err}");
+}
+
 fn main() -> ExitCode {
     let cfg = match parse_args() {
         Ok(cfg) => cfg,
         Err(err) => {
-            eprintln!("etgold-bridge32: {err}");
+            report_error(&err);
             return ExitCode::from(2);
         }
     };
@@ -66,7 +76,7 @@ fn main() -> ExitCode {
     let mut reader = stdin.lock();
     let mut writer = stdout.lock();
     if let Err(err) = run_stdio_worker(&cfg, &mut reader, &mut writer) {
-        eprintln!("etgold-bridge32: {err}");
+        report_error(&err);
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS

@@ -1,8 +1,10 @@
-//! Optional sandboxed 32-bit native `cgame` module bridge protocol and host abstraction (#241).
+//! Optional out-of-process 32-bit native `cgame` module bridge protocol and host abstraction
+//! (#241). Experimental: the worker does not implement the engine trap table yet, so real mod
+//! binaries cannot run on it (see `etgold-bridge32`).
 //!
 //! Legacy closed-source W:ET mods (`etpro`, `jaymod`, `silent`, `nitmod`) distribute 32-bit x86
 //! (`i386` / `x86`) native binaries that cannot be `dlopen`ed inside a 64-bit ETGold process and
-//! should never execute unsandboxed in-process. This module defines:
+//! should never execute in-process. This module defines:
 //!
 //! - [`BinaryArch`] and pure-Rust ELF/PE header inspection ([`inspect_binary_arch`]) so the host
 //!   can detect 32-bit vs 64-bit module binaries before attempting execution.
@@ -211,6 +213,12 @@ pub enum BridgeError {
     /// Worker exceeded [`MAX_ENGINE_CALLBACKS_PER_CALL`].
     #[error("bridge worker exceeded engine callback limit ({MAX_ENGINE_CALLBACKS_PER_CALL})")]
     CallbackLimitExceeded,
+    /// Worker did not reply in time (hung native module) and was terminated.
+    #[error("bridge worker did not reply within {ms} ms and was terminated")]
+    Timeout {
+        /// Reply deadline that expired, in milliseconds.
+        ms: u64,
+    },
 }
 
 /// Host -> worker IPC request message.

@@ -73,11 +73,11 @@ pub use demo_reader::{
 };
 pub use error::NetError;
 pub use etkey::{
-    ETKEY_FILE, ETKEY_SIZE, ETPRO_GUID_CVAR, N_GUID_CVAR, NITMOD_DAT_FILE, SIL_GUID_CVAR,
-    SILENT_DAT_FILE, derive_etpro_guid, ensure_cl_guid, etkey_path, guid_from_etkey,
+    ETKEY_FILE, ETKEY_SIZE, ETPRO_GUID_CVAR, MOD_GUID_CVARS, N_GUID_CVAR, NITMOD_DAT_FILE,
+    SIL_GUID_CVAR, SILENT_DAT_FILE, derive_etpro_guid, ensure_cl_guid, etkey_path, guid_from_etkey,
     guid_from_mod_secret, import_etkey, load_guid, load_or_generate_nitmod_guid,
     load_or_generate_silent_guid, nitmod_dat_path, register_cl_guid, register_mod_guid,
-    silent_dat_path, userinfo_from_cvars,
+    silent_dat_path, sync_mod_guid_cvars, userinfo_from_cvars,
 };
 pub use huffman::{
     HMAX, HuffTree, INTERNAL_NODE, MAX_HUFF_NODES, MSG_HDATA, NYT, StaticHuffCodec,

@@ -6,7 +6,7 @@ Welcome to **ETGold**, a desktop client and dedicated server (`etgold-ded`) for 
 
 ## Compatibility & Limitations
 
-ETGold supports vanilla `etmain`, ET:Legacy (`legacy`), 128-player ETGold Native Protocol 84 servers (`.egw` worlds such as Iron Valley, drivable vehicles, territory control, and built-in QUIC `.pk3` downloads), and native mod profiles for community mods (`etpro`, `jaymod`, `silent`, `nitmod` / `n!tmod`). PunkBuster protocol routing/gating (`cl_punkbuster`, `sv_punkbuster`) and an optional sandboxed worker bridge (`etgold-bridge32`) are also supported for user-supplied local `pb/` or 32-bit mod binaries (proprietary third-party binaries are never bundled).
+ETGold supports vanilla `etmain`, ET:Legacy (`legacy`), 128-player ETGold Native Protocol 84 servers (`.egw` worlds such as Iron Valley, drivable vehicles, territory control, and built-in QUIC `.pk3` downloads), and native mod profiles for community mods (`etpro`, `jaymod`, `silent`, `nitmod` / `n!tmod`). PunkBuster protocol routing/gating (`cl_punkbuster`, `sv_punkbuster`) is also supported for user-supplied local `pb/` binaries. An experimental worker for 32-bit mod binaries (`etgold-bridge32`) is in progress but cannot run real mod binaries yet. Proprietary third-party binaries are never bundled.
 
 ---
 

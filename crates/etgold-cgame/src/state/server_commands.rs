@@ -68,6 +68,21 @@ fn clean_chat(text: &str) -> String {
         .collect()
 }
 
+/// Most candidates accepted in a silEnT / N!tmod map-vote list.
+const MAX_MAP_VOTE_CANDIDATES: usize = 32;
+
+/// One map-vote candidate; `index` is its position in the server's list, which is what
+/// `mapvote <index>` sends back. `None` for an empty map name.
+fn map_vote_candidate(index: usize, raw: &str, votes: u32) -> Option<super::MapVoteCandidate> {
+    let name = raw.trim();
+    (!name.is_empty()).then(|| super::MapVoteCandidate {
+        index,
+        map_name: name.to_owned(),
+        display_name: name.to_owned(),
+        votes,
+    })
+}
+
 impl CGameState {
     /// Process a reliable `svc_serverCommand` string (`cs`, `scores`, `sc0`/`sc1`, `cp`, `cpm`,
     /// `print`, `bp`, `chat`, `tchat`, `gamechat`, `vchat` family, `tinfo`, `entnfo`,
@@ -342,12 +357,18 @@ impl CGameState {
                 let client_num = Some(client_num).filter(|&n| n >= 0);
                 push_chat(out, client_num, text, true, tchat.origin, location);
             }
-            "mapvote" | "mv" => {
-                // silEnT / N!tmod intermission map vote list:
-                // `mapvote <map0> <map1> ...` or `mv <count> <map0> <votes0> ...`.
-                self.parse_mod_map_vote(args);
+            // Map voting is a silEnT / N!tmod feature: other servers' `mapvote` text is ignored
+            // so they cannot pop a vote window (ETGold's own vote uses `immaplist`).
+            "mapvote" | "mv" if !self.game_profile.capabilities().supports_map_voting => {}
+            "mapvote" => {
+                // Intermission map vote list: `mapvote <map0> <map1> ...`.
+                self.parse_mod_map_vote_names(args);
             }
-            "mvt" | "mapvotetally" => {
+            "mv" => {
+                // Intermission map vote list with tallies: `mv <count> <map0> <votes0> ...`.
+                self.parse_mod_map_vote_pairs(args);
+            }
+            "mvt" | "mapvotetally" if self.game_profile.capabilities().supports_map_voting => {
                 // silEnT / N!tmod live vote tally update: `mvt <votes0> <votes1> ...`.
                 for (idx, tok) in args.tokens().iter().skip(1).enumerate() {
                     if let Some(cand) = self.map_vote.candidates.get_mut(idx)
@@ -368,30 +389,44 @@ impl CGameState {
         }
     }
 
-    /// Parse silEnT / N!tmod intermission map-vote candidate lists (`mapvote` / `mv`).
-    fn parse_mod_map_vote(&mut self, args: &CmdArgs) {
-        const MAX_MAP_VOTE_CANDIDATES: usize = 32;
-        let toks = &args.tokens()[1..];
-        if toks.is_empty() {
-            self.map_vote.active = false;
-            self.map_vote.candidates.clear();
-            self.map_vote.local_vote = None;
+    /// `mapvote <map0> <map1> ...`: silEnT / N!tmod intermission map-vote candidates. An empty
+    /// list closes the vote.
+    fn parse_mod_map_vote_names(&mut self, args: &CmdArgs) {
+        let toks = args.tokens().get(1..).unwrap_or_default();
+        let candidates = toks
+            .iter()
+            .take(MAX_MAP_VOTE_CANDIDATES)
+            .enumerate()
+            .filter_map(|(index, raw)| map_vote_candidate(index, raw, 0))
+            .collect();
+        self.set_map_vote_candidates(candidates);
+    }
+
+    /// `mv <count> (<map> <votes>){count}`: candidates with their current tallies. A count of
+    /// `0` closes the vote; a malformed list is ignored rather than shown with wrong indices.
+    fn parse_mod_map_vote_pairs(&mut self, args: &CmdArgs) {
+        let toks = args.tokens().get(1..).unwrap_or_default();
+        let Some(count) = toks.first().and_then(|c| c.trim().parse::<usize>().ok()) else {
+            return;
+        };
+        let pairs = toks.get(1..).unwrap_or_default();
+        if count > MAX_MAP_VOTE_CANDIDATES || pairs.len() < count * 2 {
             return;
         }
-        let mut candidates = Vec::new();
-        for raw in toks.iter().take(MAX_MAP_VOTE_CANDIDATES) {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let idx = candidates.len();
-            candidates.push(super::MapVoteCandidate {
-                index: idx,
-                map_name: trimmed.to_owned(),
-                display_name: trimmed.to_owned(),
-                votes: 0,
-            });
+        let mut candidates = Vec::with_capacity(count);
+        for (index, pair) in pairs.chunks_exact(2).take(count).enumerate() {
+            let Ok(votes) = pair[1].trim().parse::<u32>() else {
+                return;
+            };
+            let Some(cand) = map_vote_candidate(index, &pair[0], votes) else {
+                return;
+            };
+            candidates.push(cand);
         }
+        self.set_map_vote_candidates(candidates);
+    }
+
+    fn set_map_vote_candidates(&mut self, candidates: Vec<super::MapVoteCandidate>) {
         self.map_vote.active = !candidates.is_empty();
         self.map_vote.candidates = candidates;
         self.map_vote.local_vote = None;

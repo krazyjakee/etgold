@@ -463,7 +463,7 @@ pub fn any_egui_overlay_visible(params: EguiOverlayGateParams<'_>) -> bool {
         || core
             .session
             .as_deref()
-            .is_some_and(|s| s.cgame.state.map_vote.active)
+            .is_some_and(mod_compat_ui::map_vote_overlay_visible)
         || aux
             .demo_playback
             .as_deref()
@@ -829,9 +829,18 @@ pub(crate) fn sync_gameplay_input_capture_system(
     connection: Option<Res<connection::ConnectionUiState>>,
     video: Option<Res<video::VideoState>>,
     prompts: Option<Res<server_prompts::ServerPromptState>>,
+    (session, bridge_consent): (
+        Option<Res<crate::bridge::ClientGameSession>>,
+        Option<Res<mod_compat_ui::NativeBridgeConsentState>>,
+    ),
     mut input_state: ResMut<InputState>,
 ) {
     let extra_modal_open = profiles.as_deref().is_some_and(|p| p.open)
+        // Clickable mod overlays need a free cursor.
+        || session
+            .as_deref()
+            .is_some_and(mod_compat_ui::map_vote_overlay_visible)
+        || bridge_consent.as_deref().is_some_and(|b| b.pending.is_some())
         || demos.as_deref().is_some_and(|d| d.show_browser)
         || credits
             .as_deref()

@@ -446,22 +446,11 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
 
     /// `PM_CheckJump`.
     fn check_jump(&mut self) -> bool {
-        /// Jaymod / silEnT / N!tmod double-jump window in milliseconds.
-        const PM_DOUBLE_JUMP_WINDOW_MS: i32 = 1000;
-
         if self.ps.eflags.contains(EntityFlags::PRONE) {
             return false;
         }
-        let since_last_jump = self.cmd.server_time - self.ps.ext.jump_time;
-        let is_double_jump = self.config.double_jump
-            && self.config.game.capabilities().supports_double_jump
-            && !self.ps.ext.double_jump_used
-            && self.ps.ext.jump_time > 0
-            && (0..PM_DOUBLE_JUMP_WINDOW_MS).contains(&since_last_jump);
-
-        if !is_double_jump
-            && self.config.jump_delay_ms > 0
-            && since_last_jump < self.config.jump_delay_ms
+        if self.config.jump_delay_ms > 0
+            && self.cmd.server_time - self.ps.ext.jump_time < self.config.jump_delay_ms
         {
             return false;
         }
@@ -481,16 +470,8 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
         self.pml.walking = false;
         self.ps.pm_flags.insert(PmFlags::JUMP_HELD);
         self.ps.ground_entity_num = ENTITYNUM_NONE;
-        if is_double_jump {
-            let mult = self.config.double_jump_height.clamp(1.0, 2.0);
-            self.ps.velocity.z = self.config.jump_velocity * mult;
-            self.ps.ext.double_jump_used = true;
-        } else {
-            self.ps.velocity.z = self.config.jump_velocity;
-            self.ps.ext.double_jump_used = false;
-        }
-        // Vanilla `etmain` (and its derived mods) announces the jump (`PM_AddEvent(EV_JUMP)`);
-        // ET:Legacy dropped it.
+        self.ps.velocity.z = self.config.jump_velocity;
+        // Vanilla `etmain` announces the jump (`PM_AddEvent(EV_JUMP)`); ET:Legacy dropped it.
         if !self.config.game.is_legacy() {
             bg_add_predictable_event(self.ps, EV_JUMP, 0);
         }

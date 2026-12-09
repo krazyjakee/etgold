@@ -358,6 +358,47 @@ pub fn register_mod_guid(
     Ok(())
 }
 
+/// Every mod-specific GUID userinfo cvar managed by [`sync_mod_guid_cvars`].
+pub const MOD_GUID_CVARS: [&str; 3] = [SIL_GUID_CVAR, N_GUID_CVAR, ETPRO_GUID_CVAR];
+
+/// Exposes at most one mod GUID in userinfo: `active` (the connected server's
+/// `ModCapabilities::custom_guid_cvar`). Every other mod GUID cvar is removed so its value is
+/// never sent to a server running a different mod, where an admin could replay it to
+/// impersonate the player. The persistent secret behind `active` (`silent.dat` / `nitmod.dat`)
+/// is only created on first use, so players who never join that mod get no file.
+///
+/// Returns the registered GUID, or `None` when `active` is `None` or not a known mod GUID cvar.
+pub fn sync_mod_guid_cvars(
+    cvars: &mut CvarRegistry,
+    home_path: &Path,
+    active: Option<&str>,
+) -> Result<Option<String>, NetError> {
+    let active = active.and_then(|a| {
+        MOD_GUID_CVARS
+            .into_iter()
+            .find(|name| name.eq_ignore_ascii_case(a))
+    });
+    for name in MOD_GUID_CVARS {
+        if Some(name) != active && cvars.get(name).is_some() {
+            let _ = cvars.remove(name);
+        }
+    }
+    let Some(active) = active else {
+        return Ok(None);
+    };
+    let guid = match active {
+        SIL_GUID_CVAR => load_or_generate_silent_guid(home_path)?,
+        N_GUID_CVAR => load_or_generate_nitmod_guid(home_path)?,
+        _ => {
+            let key = read_etkey_file(&etkey_path(home_path))?;
+            derive_etpro_guid(&key)
+                .ok_or(NetError::InvalidState("etkey too short for etpro_guid"))?
+        }
+    };
+    register_mod_guid(cvars, active, &guid)?;
+    Ok(Some(guid))
+}
+
 /// Build the connect/`userinfo` string from all `USERINFO` cvars (`Cvar_InfoString(CVAR_USERINFO)`),
 /// falling back to `defaults` for keys the registry does not define.
 #[must_use]
@@ -579,6 +620,42 @@ mod tests {
         assert_eq!(cvars.get_str(N_GUID_CVAR), Some(nit1.as_str()));
         assert_eq!(cvars.get_str(ETPRO_GUID_CVAR), Some(etpro.as_str()));
         assert!(cvars.set_safe(SIL_GUID_CVAR, "SPOOFED").is_err());
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn sync_mod_guid_cvars_exposes_only_the_active_mod_guid() {
+        let home = temp_home("mod_guid_sync");
+        let mut cvars = CvarRegistry::new();
+        let defaults = InfoString::new();
+
+        // Not on a GUID mod: nothing registered and no mod secret files created.
+        assert_eq!(sync_mod_guid_cvars(&mut cvars, &home, None).unwrap(), None);
+        assert!(!silent_dat_path(&home).exists());
+        assert!(!nitmod_dat_path(&home).exists());
+
+        // silEnT server: only `sil_guid` is in userinfo, and only `silent.dat` exists.
+        let sil = sync_mod_guid_cvars(&mut cvars, &home, Some(SIL_GUID_CVAR))
+            .unwrap()
+            .unwrap();
+        let info = userinfo_from_cvars(&cvars, &defaults);
+        assert_eq!(info.get(SIL_GUID_CVAR), Some(sil.as_str()));
+        assert_eq!(info.get(N_GUID_CVAR), None);
+        assert_eq!(info.get(ETPRO_GUID_CVAR), None);
+        assert!(silent_dat_path(&home).exists());
+        assert!(!nitmod_dat_path(&home).exists());
+
+        // N!tmod server: `sil_guid` is withdrawn, `n_guid` takes its place.
+        sync_mod_guid_cvars(&mut cvars, &home, Some(N_GUID_CVAR)).unwrap();
+        let info = userinfo_from_cvars(&cvars, &defaults);
+        assert_eq!(info.get(SIL_GUID_CVAR), None);
+        assert!(info.get(N_GUID_CVAR).is_some());
+
+        // Leaving the mod server removes every mod GUID.
+        sync_mod_guid_cvars(&mut cvars, &home, None).unwrap();
+        let info = userinfo_from_cvars(&cvars, &defaults);
+        assert!(MOD_GUID_CVARS.iter().all(|n| info.get(n).is_none()));
 
         let _ = fs::remove_dir_all(&home);
     }

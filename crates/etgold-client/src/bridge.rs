@@ -115,6 +115,7 @@ impl Plugin for EtBridgePlugin {
                 ),
             )
             .add_systems(PreUpdate, net_loop::net_receive_system)
+            .add_systems(Update, sync_mod_guid_userinfo_system)
             .add_systems(
                 Update,
                 (
@@ -734,6 +735,50 @@ pub fn server_game(session: &ClientGameSession, cvars: Option<&CvarRegistry>) ->
     let serverinfo = configstrings.and_then(|cs| cs.get(&CS_SERVERINFO));
     let gamename = serverinfo.map(|info| etgold_cvar::info_value_for_key(info, "gamename"));
     ServerGame::detect(gamename, cvars.and_then(|c| c.get_str("fs_game")))
+}
+
+/// Keeps exactly one community-mod GUID (`sil_guid`, `n_guid` or `etpro_guid`) in userinfo: the
+/// one the connected server's mod reads (`ModCapabilities::custom_guid_cvar`), and none while
+/// disconnected or on any other mod, so no server learns another mod's identity GUID.
+fn sync_mod_guid_userinfo_system(
+    mut session: ResMut<ClientGameSession>,
+    mut cvars: ResMut<CvarStore>,
+    mut last_active: Local<Option<Option<&'static str>>>,
+) {
+    let active = session
+        .net
+        .as_ref()
+        .filter(|n| n.gamestate().is_some())
+        .and_then(|_| session.cgame.game_profile().capabilities().custom_guid_cvar);
+    if *last_active == Some(active) {
+        return;
+    }
+    let home = cvars
+        .0
+        .get_str("fs_homepath")
+        .filter(|h| !h.is_empty())
+        .map(std::path::PathBuf::from);
+    let Some(home) = home else {
+        return;
+    };
+    *last_active = Some(active);
+    if let Err(err) = etgold_net::sync_mod_guid_cvars(&mut cvars.0, &home, active) {
+        warn!(%err, guid_cvar = ?active, "failed to set up mod GUID");
+    }
+    if let Some(net) = session.net.as_mut() {
+        // `userinfo_from_cvars` keeps keys missing from the registry, so withdraw stale mod
+        // GUIDs from the base first; the server then gets a userinfo without them.
+        let mut base = net.config().userinfo.clone();
+        for name in etgold_net::MOD_GUID_CVARS {
+            if Some(name) != active {
+                let _ = base.remove(name);
+            }
+        }
+        let info = etgold_net::userinfo_from_cvars(&cvars.0, &base);
+        if let Err(err) = net.update_userinfo(info) {
+            warn!(%err, "failed to queue mod GUID userinfo update");
+        }
+    }
 }
 
 /// Keeps the limbo weapon lists on the connected server's game tables.

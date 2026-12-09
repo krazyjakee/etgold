@@ -34,6 +34,12 @@ pub fn ensure_client<'a>(
         let mut config = NetClientConfig::from_cvars(cvars);
         // The bridge sends `cp` itself once the map is loaded (loading state).
         config.auto_send_cp = false;
+        // A new connection never carries a previous server's mod GUID: the server's mod is
+        // unknown until its gamestate, after which `sync_mod_guid_userinfo_system` adds the one
+        // GUID that mod reads.
+        for name in etgold_net::MOD_GUID_CVARS {
+            let _ = config.userinfo.remove(name);
+        }
         session.net = Some(NetClient::bind_ephemeral(config).map_err(|e| e.to_string())?);
     }
     session

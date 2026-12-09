@@ -132,9 +132,9 @@ pub const CGAME_CVARS: &[CGameCvarDef] = &[
     systeminfo_cvar("pmove_fixed", "0"),
     systeminfo_cvar("pmove_msec", "8"),
     cheat_cvar("cg_errordecay", "100"),
-    // Mod-compatibility client cvars (ETPro / silEnT / N!tmod).
+    // Mod-compatibility client cvars (ETPro / silEnT / N!tmod). Fixed physics is server-side
+    // only (`b_fixedphysics` in `CS_SERVERINFO`), so there is no client cvar for it.
     cvar("b_hitsounds", "1"),
-    cvar("b_fixedphysics", "1"),
     CGameCvarDef {
         name: "cg_uinfo",
         default: "0",

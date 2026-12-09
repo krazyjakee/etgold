@@ -41,7 +41,7 @@ pub struct PendingBridgeConsent {
     pub sha256_hex: String,
 }
 
-/// Resource managing fail-closed consent and pinned SHA-256 trust for the sandboxed 32-bit
+/// Resource managing fail-closed consent and pinned SHA-256 trust for the out-of-process 32-bit
 /// native module bridge (#241, #250).
 #[derive(Resource, Debug, Clone)]
 pub struct NativeBridgeConsentState {
@@ -279,7 +279,22 @@ fn sync_client_pb_cvars_system(
     pb_status.refresh_from_cvars(&cvars.0);
 }
 
-/// Render silEnT / N!tmod intermission map-vote overlay when `CGameState::map_vote.active` is set.
+/// Whether the silEnT / N!tmod map-vote window is shown: an open vote with candidates, during
+/// intermission, on a server whose mod has map voting. The cursor is freed while it is shown.
+#[must_use]
+pub fn map_vote_overlay_visible(session: &ClientGameSession) -> bool {
+    let map_vote = &session.cgame.state.map_vote;
+    map_vote.active
+        && !map_vote.candidates.is_empty()
+        && session
+            .cgame
+            .game_profile()
+            .capabilities()
+            .supports_map_voting
+        && session.in_intermission()
+}
+
+/// Render the silEnT / N!tmod intermission map-vote overlay (see [`map_vote_overlay_visible`]).
 fn render_mod_map_vote_overlay_system(
     mut contexts: EguiContexts,
     screen: Res<State<UiScreen>>,
@@ -292,15 +307,16 @@ fn render_mod_map_vote_overlay_system(
     let Some(ref mut session) = session else {
         return;
     };
-    let map_vote = &mut session.cgame.state.map_vote;
-    if !map_vote.active || map_vote.candidates.is_empty() {
+    if !map_vote_overlay_visible(session) {
         return;
     }
+    let map_vote = &mut session.cgame.state.map_vote;
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
 
     let mut chosen: Option<usize> = None;
+    let mut close = false;
     egui::Window::new("mod_intermission_map_vote")
         .title_bar(false)
         .resizable(false)
@@ -330,11 +346,19 @@ fn render_mod_map_vote_overlay_system(
                 }
                 ui.add_space(3.0);
             }
+            ui.add_space(4.0);
+            if et_cancel_button(ui, "CLOSE", egui::vec2(316.0, 24.0)).clicked() {
+                close = true;
+            }
         });
 
     if let Some(idx) = chosen {
         map_vote.local_vote = Some(idx);
         server_cmds.write(ForwardToServerCommand(format!("mapvote {idx}")));
+    }
+    if close {
+        // Hides the window until the server sends a new list; votes already cast stand.
+        map_vote.active = false;
     }
 }
 
@@ -363,7 +387,9 @@ fn render_bridge_consent_modal_system(
             ui.add_space(6.0);
             ui.label(
                 egui::RichText::new(format!(
-                    "Server '{}' requests executing a sandboxed native '{}' module via etgold-bridge32:",
+                    "Server '{}' requests running a native '{}' module in a separate \
+                     etgold-bridge32 process. It runs with your account's permissions and can \
+                     read and write your files, so only allow modules you trust:",
                     req.server_address, req.mod_name
                 ))
                 .size(11.5)

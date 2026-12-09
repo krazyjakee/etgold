@@ -16,9 +16,12 @@ use crate::sandbox::{SandboxConfig, apply_worker_sandbox};
 pub struct WorkerConfig {
     /// Target mod identifier (`"etpro"`, `"jaymod"`, `"silent"`, `"nitmod"`, ...).
     pub mod_name: String,
-    /// Optional path to a native `cgame` `.so`/`.dll` to `dlopen` after sandboxing.
+    /// Optional path to a native `cgame` `.so`/`.dll` to load after hardening.
     pub module_path: Option<PathBuf>,
-    /// Optional OS sandbox configuration.
+    /// Lowercase hex SHA-256 the host approved for `module_path`. Required whenever
+    /// `module_path` is set: the worker loads only bytes that hash to it.
+    pub module_sha256: Option<String>,
+    /// Optional OS hardening configuration.
     pub sandbox: Option<SandboxConfig>,
 }
 
@@ -59,13 +62,20 @@ pub fn run_stdio_worker<R: Read, W: Write>(
     reader: &mut R,
     writer: &mut W,
 ) -> Result<(), BridgeError> {
+    // Fails closed when any requested hardening could not be applied.
     if let Some(ref sb) = cfg.sandbox {
         apply_worker_sandbox(sb).map_err(BridgeError::Disconnected)?;
     }
 
-    let loaded_module = match cfg.module_path {
-        Some(ref path) => Some(LoadedNativeCGame::load(path)?),
-        None => None,
+    let loaded_module = match (&cfg.module_path, &cfg.module_sha256) {
+        (Some(path), Some(sha256)) => Some(LoadedNativeCGame::load(path, sha256)?),
+        (Some(path), None) => {
+            return Err(BridgeError::Disconnected(format!(
+                "refusing to load {} without an approved SHA-256",
+                path.display()
+            )));
+        }
+        (None, _) => None,
     };
 
     let mut cmd_counter: i32 = 0;
@@ -91,8 +101,8 @@ pub fn run_stdio_worker<R: Read, W: Write>(
                 )?;
             }
             BridgeIpcRequest::Init => {
-                // Demonstrate a live round-trip engine callback (`get_cvar("b_hitsounds")`)
-                // during `Init` so host <-> worker syscall routing is exercised on startup.
+                // Exercise one host engine callback (`get_cvar("b_hitsounds")`) during `Init` so
+                // host <-> worker callback routing is covered on startup.
                 write_frame(
                     writer,
                     &BridgeIpcResponse::EngineCallback(BridgeEngineCallback::GetCvar {
@@ -127,19 +137,9 @@ pub fn run_stdio_worker<R: Read, W: Write>(
             | BridgeIpcRequest::OnSnapshot { .. } => {
                 write_frame(writer, &BridgeIpcResponse::Ok)?;
             }
-            BridgeIpcRequest::OnServerCommand { command } => {
+            BridgeIpcRequest::OnServerCommand { .. } => {
                 if let Some(ref module) = loaded_module {
-                    // Forward `CG_CONSOLE_COMMAND` with a sentinel arg when testing crash
-                    // containment (`__etgold_bridge_crash` -> code 9999).
-                    let arg = if command == "__etgold_bridge_crash" {
-                        9999
-                    } else {
-                        0
-                    };
-                    let _ = module.call(cgame_export::CG_CONSOLE_COMMAND, arg, 0, 0, 0);
-                } else if command == "__etgold_bridge_crash" {
-                    // Explicit crash-containment test hook when running without an external `.so`.
-                    std::process::abort();
+                    let _ = module.call(cgame_export::CG_CONSOLE_COMMAND, 0, 0, 0, 0);
                 }
                 write_frame(
                     writer,

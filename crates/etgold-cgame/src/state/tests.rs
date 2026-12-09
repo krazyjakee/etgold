@@ -1222,4 +1222,67 @@ fn community_mod_serverinfo_flags_and_mapvote_commands_wire_cleanly() {
     assert_eq!(rt.state.mod_flags.b_fixedphysics, Some(true));
     assert_eq!(rt.state.mod_flags.b_fixedphysics_fps, Some(125));
     assert!(rt.state.mod_flags.b_sv_hitsounds);
+    let cfg = rt.prediction.pmove_config;
+    assert!(cfg.fixed_physics);
+    assert_eq!(cfg.fixed_physics_fps, 125);
+}
+
+#[test]
+fn etpro_without_fixed_physics_flag_predicts_stock_physics() {
+    use crate::objectives::CS_SERVERINFO;
+
+    let mut rt = CGameRuntime::default();
+    let mut gs = Gamestate::default();
+    gs.configstrings.insert(
+        CS_SERVERINFO,
+        r"\gamename\etpro\etpro_version\3.2.6\mapname\oasis".to_owned(),
+    );
+    rt.on_gamestate(&gs).unwrap();
+    assert_eq!(rt.game_profile(), GameProfile::Etpro);
+    assert!(!rt.prediction.pmove_config.fixed_physics);
+
+    // No client cvar can switch prediction into a physics mode the server did not advertise.
+    rt.update_cvars(&|name| (name == "b_fixedphysics").then(|| "1".to_owned()));
+    assert!(!rt.prediction.pmove_config.fixed_physics);
+}
+
+#[test]
+fn mod_map_vote_lists_parse_pairs_and_only_open_on_map_voting_mods() {
+    use crate::objectives::CS_SERVERINFO;
+
+    let mut rt = CGameRuntime::default();
+    let mut out = CGameOutput::default();
+
+    // A server whose mod has no map voting cannot open the vote window.
+    rt.state.apply_server_command("mapvote a b c", &mut out);
+    rt.state.apply_server_command("mv 1 oasis 3", &mut out);
+    assert!(!rt.state.map_vote.active);
+    assert!(rt.state.map_vote.candidates.is_empty());
+
+    let mut gs = Gamestate::default();
+    gs.configstrings
+        .insert(CS_SERVERINFO, r"\gamename\nitmod\mapname\oasis".to_owned());
+    rt.on_gamestate(&gs).unwrap();
+    assert_eq!(rt.game_profile(), GameProfile::Nitmod);
+
+    // `mv <count> (<map> <votes>)*`: indices follow the pair order.
+    rt.state
+        .apply_server_command("mv 2 oasis 3 goldrush 5", &mut out);
+    let names: Vec<_> = rt
+        .state
+        .map_vote
+        .candidates
+        .iter()
+        .map(|c| (c.index, c.map_name.as_str(), c.votes))
+        .collect();
+    assert_eq!(names, [(0, "oasis", 3), (1, "goldrush", 5)]);
+
+    // Malformed lists (short, non-numeric tallies) leave the current vote untouched.
+    rt.state.apply_server_command("mv 3 radar 1", &mut out);
+    rt.state.apply_server_command("mv 1 radar x", &mut out);
+    assert_eq!(rt.state.map_vote.candidates.len(), 2);
+
+    // `mv 0` closes the vote.
+    rt.state.apply_server_command("mv 0", &mut out);
+    assert!(!rt.state.map_vote.active);
 }
