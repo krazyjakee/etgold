@@ -116,8 +116,8 @@ impl Default for NetClientConfig {
     fn default() -> Self {
         let mut userinfo = InfoString::new();
         let _ = userinfo.set("name", "ETGoldPlayer");
-        let _ = userinfo.set("rate", "25000");
-        let _ = userinfo.set("snaps", "20");
+        let _ = userinfo.set("rate", "90000");
+        let _ = userinfo.set("snaps", "40");
         let _ = userinfo.set("cl_punkbuster", "0");
         let _ = userinfo.set("cl_anonymous", "0");
         let _ = userinfo.set("cl_wwwDownload", "1");

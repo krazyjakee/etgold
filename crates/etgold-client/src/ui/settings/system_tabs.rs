@@ -1,63 +1,6 @@
-//! GAME page and the SYSTEM > Network / Downloads / Screenshots / Console pages.
+//! GAME page and the SYSTEM > Downloads / Screenshots / Console pages.
 
 use super::*;
-
-/// Connection presets: `(label, rate, snaps, cl_maxpackets)`.
-pub const NETWORK_PRESETS: &[(&str, i32, i32, i32)] = &[
-    ("Modem", 5000, 20, 30),
-    ("ISDN", 10000, 20, 40),
-    ("DSL / Cable", 25000, 20, 60),
-    ("Fibre / LAN", 90000, 40, 125),
-];
-
-/// Applies a [`NETWORK_PRESETS`] entry.
-pub fn apply_network_preset(reg: &mut CvarRegistry, index: usize) {
-    if let Some(&(_, rate, snaps, maxpackets)) = NETWORK_PRESETS.get(index) {
-        let _ = reg.set_i32("rate", rate);
-        let _ = reg.set_i32("snaps", snaps);
-        let _ = reg.set_i32("cl_maxpackets", maxpackets);
-    }
-}
-
-pub(super) fn render_network_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
-    et_subwindow(ui, "CONNECTION PRESETS", |ui| {
-        ui.horizontal_wrapped(|ui| {
-            for (i, (label, ..)) in NETWORK_PRESETS.iter().enumerate() {
-                if et_button(ui, label, egui::vec2(106.0, 22.0)).clicked() {
-                    apply_network_preset(cvars, i);
-                }
-            }
-        });
-    });
-    ui.add_space(6.0);
-    et_subwindow(ui, "NETWORK TUNING", |ui| {
-        egui::Grid::new("settings_net_grid")
-            .num_columns(2)
-            .spacing([20.0, 8.0])
-            .show(ui, |ui| {
-                ui.label("Rate (bytes/s)");
-                cvar_slider_i32(ui, cvars, "rate", 4000..=90000);
-                ui.end_row();
-                ui.label("Snapshots (snaps)");
-                cvar_slider_i32(ui, cvars, "snaps", 10..=40);
-                ui.end_row();
-                ui.label("Max packets (cl_maxpackets)");
-                cvar_slider_i32(ui, cvars, "cl_maxpackets", 15..=125);
-                ui.end_row();
-                ui.label("Time nudge (cl_timeNudge)");
-                cvar_slider_i32(ui, cvars, "cl_timeNudge", -50..=50);
-                ui.end_row();
-                ui.label("Packet duplication (cl_packetdup)");
-                cvar_choice(
-                    ui,
-                    cvars,
-                    "cl_packetdup",
-                    &[("No", 0), ("x1", 1), ("x2", 2)],
-                );
-                ui.end_row();
-            });
-    });
-}
 
 pub(super) fn render_game_tab(ui: &mut egui::Ui, draft: &SettingsDraft, cvars: &mut CvarRegistry) {
     et_subwindow(ui, "PLAYER IDENTITY", |ui| {

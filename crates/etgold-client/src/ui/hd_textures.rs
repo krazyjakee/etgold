@@ -1,5 +1,5 @@
-//! Optional ETGold AI-upscaled HD texture pack and authored PBR sidecar pack, downloaded from a
-//! configured release host.
+//! Optional ETGold unified HD texture and PBR sidecar pack, downloaded from a configured release
+//! host.
 
 mod installer;
 mod state;

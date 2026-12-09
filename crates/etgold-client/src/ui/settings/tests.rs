@@ -282,8 +282,19 @@ fn primary_secondary_rebind_and_clear() {
 }
 
 #[test]
-fn import_keeps_display_cvars_and_presets_apply() {
+fn import_keeps_display_cvars_and_modern_network_defaults() {
     let mut cvars = CvarStore::default().0;
+    assert_eq!(
+        (
+            cvars.get_i32("rate"),
+            cvars.get_i32("snaps"),
+            cvars.get_i32("cl_maxpackets"),
+            cvars.get_i32("cl_timeNudge"),
+            cvars.get_i32("cl_packetdup"),
+        ),
+        (Some(90000), Some(40), Some(125), Some(0), Some(1))
+    );
+
     let mut binds = KeyBindTable::default_et();
     let report = import_etconfig_cfg(
         "seta r_mode \"-2\"\nseta r_noborder \"1\"\nseta r_customwidth \"1600\"\n",
@@ -293,16 +304,6 @@ fn import_keeps_display_cvars_and_presets_apply() {
     assert_eq!(report.imported_cvars, 3);
     assert_eq!(cvars.get_i32("r_mode"), Some(-2));
     assert_eq!(cvars.get_i32("r_noborder"), Some(1));
-
-    apply_network_preset(&mut cvars, 3);
-    assert_eq!(
-        (
-            cvars.get_i32("rate"),
-            cvars.get_i32("snaps"),
-            cvars.get_i32("cl_maxpackets")
-        ),
-        (Some(90000), Some(40), Some(125))
-    );
 
     video::register_video_cvars(&mut cvars);
     let draft = DisplayDraft {
@@ -500,6 +501,8 @@ fn grouped_categories_map_all_tabs_cleanly() {
     for sub in SettingsTab::SYSTEM_TABS {
         assert_eq!(sub.category(), SettingsCategory::System);
     }
+    assert_eq!(OptionsSection::Network.tabs(), &[SettingsTab::Downloads]);
+    assert_eq!(SettingsTab::from_arg("network"), Some(SettingsTab::Downloads));
 }
 
 #[test]
