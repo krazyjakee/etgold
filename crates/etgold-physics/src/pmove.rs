@@ -158,6 +158,10 @@ pub struct PmoveExt {
     /// `client->currentAimSpreadScale` used by `Bullet_Fire` / `CalcMuzzlePoints`).
     #[serde(default)]
     pub fire_aim_spread_scale: i32,
+    /// Whether the player's last jump was already a boosted mod double-jump (`jaymod` /
+    /// `silent` / `nitmod` `g_misc` double-jump) so consecutive jumps do not chain infinitely.
+    #[serde(default)]
+    pub double_jump_used: bool,
 }
 
 fn default_ext_sprint_time() -> f32 {
@@ -195,6 +199,7 @@ impl Default for PmoveExt {
             sprint_time: default_ext_sprint_time(),
             air_left: default_ext_air_left(),
             fire_aim_spread_scale: 0,
+            double_jump_used: false,
         }
     }
 }
@@ -763,6 +768,17 @@ pub struct PmoveConfig {
     /// Mods such as ETJump set this to `0` to allow continuous bunny hopping.
     #[serde(default = "default_jump_delay_ms")]
     pub jump_delay_ms: i32,
+    /// Enable Jaymod / silEnT / N!tmod double-jump boost (`g_misc` double-jump flag).
+    /// Disabled by default so `etmain` / `legacy` / `etpro` physics are unaffected.
+    #[serde(default)]
+    pub double_jump: bool,
+    /// Velocity multiplier for a boosted double-jump (`g_doubleJumpHeight`, default `1.4`).
+    #[serde(default = "default_double_jump_height")]
+    pub double_jump_height: f32,
+}
+
+fn default_double_jump_height() -> f32 {
+    1.4
 }
 
 fn default_fixed_physics_fps() -> i32 {
@@ -828,6 +844,8 @@ impl Default for PmoveConfig {
             activate_lean: false,
             game: GameProfile::Legacy,
             jump_delay_ms: PM_JUMP_DELAY,
+            double_jump: false,
+            double_jump_height: default_double_jump_height(),
         }
     }
 }

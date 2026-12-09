@@ -49,12 +49,16 @@ pub use pm_events::{
 };
 pub use weapon::{
     AIMSPREAD_MAXSPREAD, ETMAIN_WEAPON_TABLE, WEAPON_TABLE, WP_DUMMY_MG42, WP_NUM_WEAPONS,
-    WeaponState, WeaponTableEntry, bg_is_skill_available, is_valid_weapon, owns_weapon,
-    pm_adjust_aim_spread_scale, pm_cool_weapons, pm_weapon, pm_weapon_ammo_available, weapon_entry,
-    weapon_entry_for, weapon_has_all_types, weapon_has_type,
+    WeaponState, WeaponTableEntry, bg_is_skill_available, is_valid_weapon, is_valid_weapon_for,
+    owns_weapon, pm_adjust_aim_spread_scale, pm_cool_weapons, pm_weapon, pm_weapon_ammo_available,
+    weapon_entry, weapon_entry_for, weapon_has_all_types, weapon_has_type,
 };
 
-pub use game_profile::GameProfile;
+pub use game_profile::{
+    GameProfile, MOD_MOD_GOOMBA, MOD_MOD_POISON, MOD_MOD_PPSH, MOD_MOD_SHOTGUN,
+    MOD_MOD_THROWING_KNIFE, MOD_MOD_TRIPMINE, ModCapabilities, WP_MOD_ARTILLERY,
+    WP_MOD_POISON_SYRINGE, WP_MOD_PPSH, WP_MOD_SHOTGUN, WP_MOD_THROWING_KNIFE, WP_MOD_TRIPMINE,
+};
 
 pub use clipmap::{
     ClipMap, ClipPlane, RADIUS_EPSILON, TraceResult, TraceSphere, angle_vectors,

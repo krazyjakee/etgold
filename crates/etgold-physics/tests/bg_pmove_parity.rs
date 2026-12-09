@@ -2003,3 +2003,81 @@ fn slick_knockback_pushes_along_the_movement_forward_vector() {
     );
     assert!(ps.pm_flags.contains(PmFlags::TIME_KNOCKBACK));
 }
+
+#[test]
+fn mod_double_jump_boosts_second_jump_on_jaymod_silent_nitmod_only() {
+    let cm = floor_map(0);
+    for profile in [
+        GameProfile::Jaymod,
+        GameProfile::Silent,
+        GameProfile::Nitmod,
+    ] {
+        let mut cfg = game_config(profile);
+        cfg.double_jump = true;
+        cfg.double_jump_height = 1.4;
+        let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+        ps.ext.jump_time = BASE_TIME;
+        ps.command_time = BASE_TIME + 392;
+        let input = PmoveInput {
+            server_time: BASE_TIME + 400,
+            up_move: 127,
+            ..PmoveInput::default()
+        };
+        pmove(&mut ps, &input, &cm, &cfg);
+        assert!(
+            ps.velocity.z > cfg.jump_velocity * 1.3,
+            "{profile:?} expected double-jump velocity boost, got {}",
+            ps.velocity.z
+        );
+        assert!(
+            ps.ext.double_jump_used,
+            "{profile:?} should mark double_jump_used"
+        );
+    }
+
+    // ETPro does not support double-jump even if `double_jump` is set.
+    let mut cfg = game_config(GameProfile::Etpro);
+    cfg.double_jump = true;
+    let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    ps.ext.jump_time = BASE_TIME;
+    ps.command_time = BASE_TIME + 392;
+    let input = PmoveInput {
+        server_time: BASE_TIME + 400,
+        up_move: 127,
+        ..PmoveInput::default()
+    };
+    pmove(&mut ps, &input, &cm, &cfg);
+    assert!(
+        ps.velocity.z <= 0.0,
+        "ETPro should honor jump_delay_ms and not double-jump, got {}",
+        ps.velocity.z
+    );
+}
+
+#[test]
+fn mod_weapon_tables_expose_custom_weapons_only_for_supporting_mods() {
+    use etgold_physics::{
+        WP_MOD_POISON_SYRINGE, WP_MOD_PPSH, WP_MOD_SHOTGUN, WP_MOD_TRIPMINE, is_valid_weapon_for,
+        weapon_entry_for,
+    };
+
+    assert!(is_valid_weapon_for(GameProfile::Jaymod, WP_MOD_SHOTGUN));
+    assert!(!is_valid_weapon_for(GameProfile::Silent, WP_MOD_SHOTGUN));
+    assert!(!is_valid_weapon_for(GameProfile::Legacy, WP_MOD_SHOTGUN));
+    assert_eq!(
+        weapon_entry_for(GameProfile::Jaymod, WP_MOD_SHOTGUN).max_clip,
+        6
+    );
+
+    assert!(is_valid_weapon_for(GameProfile::Silent, WP_MOD_PPSH));
+    assert_eq!(
+        weapon_entry_for(GameProfile::Silent, WP_MOD_PPSH).max_clip,
+        71
+    );
+
+    assert!(is_valid_weapon_for(GameProfile::Nitmod, WP_MOD_TRIPMINE));
+    assert!(is_valid_weapon_for(
+        GameProfile::Nitmod,
+        WP_MOD_POISON_SYRINGE
+    ));
+}
