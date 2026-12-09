@@ -24,8 +24,16 @@ use crate::interest::{
 };
 use crate::pure::{ClientDownload, MAX_DOWNLOAD_WINDOW};
 
-#[derive(Clone, Copy)]
 struct SyncMutPtr<T>(*mut T);
+
+impl<T> Clone for SyncMutPtr<T> {
+    #[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for SyncMutPtr<T> {}
 
 impl<T> SyncMutPtr<T> {
     #[inline]
