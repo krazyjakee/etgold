@@ -142,6 +142,7 @@ pub(super) fn placeholder_entry(addr: SocketAddr, name: Option<&str>) -> ServerE
         ping_ms: crate::bridge::master::UNREACHABLE_PING_MS,
         pure: false,
         needs_password: false,
+        punkbuster: false,
         compatibility: ModCompatibility::Compatible,
         etgold_mode: None,
         etgold_min: None,

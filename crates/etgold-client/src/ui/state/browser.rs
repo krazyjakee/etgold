@@ -11,9 +11,20 @@ use super::*;
 /// Mod compatibility classification for a discovered server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModCompatibility {
-    /// Supported `etmain` or `legacy` server.
+    /// Supported stock `etmain` or `legacy` server.
     Compatible,
-    /// Unsupported binary mod (e.g. `etpro`, `jaymod`, `silent`, `nitmod`).
+    /// Supported community mod (`etpro`, `jaymod`, `silent`, `nitmod`) via ETGold's native Rust
+    /// mod profile (servers enforcing closed-source binary checks such as ETPro `b_anticheat 1`
+    /// may additionally require the optional 32-bit native bridge).
+    CommunityMod {
+        /// Server's reported `fs_game` / mod name.
+        mod_name: String,
+        /// Detected [`etgold_cgame::GameProfile`].
+        profile: etgold_cgame::GameProfile,
+        /// Informative tooltip shown in the server browser.
+        note: String,
+    },
+    /// Unsupported unrecognized binary mod.
     Unsupported {
         /// Server's reported `fs_game` / mod name.
         mod_name: String,
@@ -26,22 +37,43 @@ impl ModCompatibility {
     /// Returns `true` if ETGold can join and play on this server mod.
     #[must_use]
     pub const fn is_compatible(&self) -> bool {
-        matches!(self, Self::Compatible)
+        matches!(self, Self::Compatible | Self::CommunityMod { .. })
     }
 
     /// Classifies a server's `fs_game` / `gamename` string into [`ModCompatibility`].
     #[must_use]
     pub fn classify(fs_game: &str) -> Self {
-        let normalized = fs_game.trim().to_ascii_lowercase();
+        let trimmed = fs_game.trim();
+        let normalized = trimmed.to_ascii_lowercase();
         if normalized.is_empty() || normalized == "etmain" || normalized == "legacy" {
             Self::Compatible
         } else {
-            Self::Unsupported {
-                mod_name: fs_game.trim().to_owned(),
-                reason: format!(
-                    "This server runs the '{}' mod, which is not yet supported by ETGold. Filter by 'Compatible' in the server browser to see playable etmain/legacy servers.",
-                    fs_game.trim()
-                ),
+            let detected = etgold_cgame::GameProfile::detect(Some(trimmed), None);
+            if detected.is_community_mod() {
+                let caps = detected.capabilities();
+                let note = if caps.may_require_native_bridge {
+                    format!(
+                        "{} server (supported via ETGold native profile; servers enforcing closed-source anti-cheat may require the optional 32-bit bridge).",
+                        caps.display_name
+                    )
+                } else {
+                    format!(
+                        "{} server (supported via ETGold native mod profile).",
+                        caps.display_name
+                    )
+                };
+                Self::CommunityMod {
+                    mod_name: trimmed.to_owned(),
+                    profile: detected,
+                    note,
+                }
+            } else {
+                Self::Unsupported {
+                    mod_name: trimmed.to_owned(),
+                    reason: format!(
+                        "This server runs the '{trimmed}' mod, which is not yet supported by ETGold. Filter by 'Compatible' in the server browser to see playable servers."
+                    ),
+                }
             }
         }
     }
@@ -88,6 +120,8 @@ pub struct ServerEntry {
     pub pure: bool,
     /// Whether the server requires a password.
     pub needs_password: bool,
+    /// Whether the server advertises PunkBuster (`punkbuster` / `sv_punkbuster`).
+    pub punkbuster: bool,
     /// Computed compatibility classification.
     pub compatibility: ModCompatibility,
     /// ETGold server operating mode (`etgold_mode`: `classic` | `native`), if advertised.
@@ -136,6 +170,7 @@ impl ServerEntry {
 
         let compatibility = ModCompatibility::classify(&fs_game);
         let (parsed_mode, parsed_min) = parse_etgold_server_info(&status.info);
+        let punkbuster = status.punkbuster || etgold_net::parse_punkbuster_flag(&status.info);
         Self {
             address: status.address,
             hostname,
@@ -147,6 +182,7 @@ impl ServerEntry {
             ping_ms: status.ping_ms,
             pure,
             needs_password,
+            punkbuster,
             compatibility,
             etgold_mode: status.etgold_mode.or(parsed_mode),
             etgold_min: status.etgold_min.or(parsed_min),
@@ -173,6 +209,7 @@ impl ServerEntry {
         let humans = num("humans").unwrap_or(clients).min(clients);
         let compatibility = ModCompatibility::classify(&fs_game);
         let (etgold_mode, etgold_min) = parse_etgold_server_info(info);
+        let punkbuster = etgold_net::parse_punkbuster_flag(info);
         Self {
             address,
             hostname: info
@@ -188,6 +225,7 @@ impl ServerEntry {
             ping_ms,
             pure: flag("pure"),
             needs_password: flag("needpass") || flag("g_needpass"),
+            punkbuster,
             compatibility,
             etgold_mode,
             etgold_min,
@@ -260,8 +298,10 @@ pub struct ServerBrowserState {
     pub(crate) structural_generation: u64,
     /// Whether a master/LAN refresh or ping sweep is actively running.
     pub(crate) refreshing: bool,
-    /// Show only compatible (`etmain` / `legacy`) servers.
+    /// Show only compatible (`etmain` / `legacy` / supported community mod) servers.
     pub filter_compatible_only: bool,
+    /// Hide servers that require PunkBuster (`sv_punkbuster 1`).
+    pub filter_hide_punkbuster: bool,
     /// Hide empty servers (0 total players).
     pub filter_non_empty: bool,
     /// Hide completely full servers.
@@ -301,6 +341,7 @@ impl Default for ServerBrowserState {
             structural_generation: 0,
             refreshing: false,
             filter_compatible_only: true,
+            filter_hide_punkbuster: false,
             filter_non_empty: false,
             filter_not_full: false,
             filter_favorites_only: false,
@@ -471,6 +512,9 @@ impl ServerBrowserState {
             return false;
         }
         if self.filter_compatible_only && !srv.compatibility.is_compatible() {
+            return false;
+        }
+        if self.filter_hide_punkbuster && srv.punkbuster {
             return false;
         }
         if self.filter_non_empty && srv.total_players() == 0 {

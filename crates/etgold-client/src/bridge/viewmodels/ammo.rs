@@ -9,7 +9,7 @@ use etgold_physics::weapon::{
     ATTRIBUT_AKIMBO, WEAPON_TYPE_GRENADE, WEAPON_TYPE_PISTOL, WEAPON_TYPE_RIFLE,
     WEAPON_TYPE_RIFLENADE, WEAPON_TYPE_SCOPABLE, WEAPON_TYPE_SCOPED, WEAPON_TYPE_SMG,
 };
-use etgold_physics::{GameProfile, is_valid_weapon, weapon_entry_for};
+use etgold_physics::{GameProfile, is_valid_weapon_for, weapon_entry_for};
 
 use super::hud::is_mounted_gun;
 use super::{PERS_TEAM, STAT_PLAYER_CLASS};
@@ -143,7 +143,7 @@ pub fn player_ammo_value_for(
     max_landmines: i32,
 ) -> PlayerAmmoValue {
     let weapon = ps.weapon;
-    if !is_valid_weapon(weapon) || is_mounted_gun(ps.e_flags) {
+    if !is_valid_weapon_for(game, weapon) || is_mounted_gun(ps.e_flags) {
         return PlayerAmmoValue::HIDDEN;
     }
     let wd = weapon_entry_for(game, weapon);

@@ -41,7 +41,7 @@ ETGold keeps the exact movement, gunplay, maps, classes, and server compatibilit
 | **Modern Hardware &amp; OS** | Aging 32-bit binaries and legacy display quirks | Native builds for Windows, macOS (Apple Silicon &amp; Intel), and Linux (X11 &amp; Wayland), full widescreen &amp; HiDPI scaling, smooth crouch/prone/stair camera motion, native gamepad/controller support, modern 3D audio with per-category volume sliders, multi-language UI (`EN` / `DE` / `ES` / `FR` / `PL`), and built-in update checks |
 
 > [!NOTE]
-> **Server Compatibility:** ETGold supports vanilla `etmain`, ET:Legacy (`legacy`), and 128-player ETGold Native servers (hosted with `etgold-ded`). Closed-source binary mods (`etpro`, `jaymod`, `silent`, `nitmod`) and PunkBuster are not supported.
+> **Server Compatibility:** ETGold supports vanilla `etmain`, ET:Legacy (`legacy`), 128-player ETGold Native servers (hosted with `etgold-ded`), and native mod profiles for community mods (`etpro`, `jaymod`, `silent`, `nitmod` / `n!tmod`), plus PunkBuster OOB/gating plumbing (`cl_punkbuster` / `sv_punkbuster`) and an optional sandboxed out-of-process worker bridge (`etgold-bridge32`) for user-supplied 32-bit binaries. Proprietary third-party mod and Even Balance PunkBuster binaries are never bundled.
 
 ---
 

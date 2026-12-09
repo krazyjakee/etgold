@@ -23,7 +23,9 @@ use bevy_egui::{EguiContexts, egui};
 use etgold_cvar::CvarRegistry;
 use etgold_net::NetError;
 use etgold_net::etkey::{
-    ETKEY_GAME_DIR, ensure_cl_guid, etkey_path, import_etkey, read_etkey_guid,
+    ETKEY_GAME_DIR, ETPRO_GUID_CVAR, N_GUID_CVAR, SIL_GUID_CVAR, derive_etpro_guid, ensure_cl_guid,
+    etkey_path, import_etkey, load_or_generate_nitmod_guid, load_or_generate_silent_guid,
+    read_etkey_guid, register_mod_guid,
 };
 use etgold_vfs::VfsConfig;
 
@@ -336,7 +338,21 @@ pub fn finalize_player_identity(
     {
         import_etkey(source, home_path, false)?;
     }
-    ensure_cl_guid(cvars, home_path)
+    let guid = ensure_cl_guid(cvars, home_path)?;
+    // Also persist and register community-mod GUIDs (`sil_guid`, `n_guid`, `etpro_guid`) under
+    // `home_path` so silEnT / N!tmod / ETPro servers receive stable identity without extra setup.
+    if let Ok(sil) = load_or_generate_silent_guid(home_path) {
+        let _ = register_mod_guid(cvars, SIL_GUID_CVAR, &sil);
+    }
+    if let Ok(nit) = load_or_generate_nitmod_guid(home_path) {
+        let _ = register_mod_guid(cvars, N_GUID_CVAR, &nit);
+    }
+    if let Ok(raw_key) = std::fs::read(etkey_path(home_path))
+        && let Some(etpro) = derive_etpro_guid(&raw_key)
+    {
+        let _ = register_mod_guid(cvars, ETPRO_GUID_CVAR, &etpro);
+    }
+    Ok(guid)
 }
 
 fn apply_player_identity(cvars: &mut CvarRegistry, home_path: &Path, import: Option<&Path>) {

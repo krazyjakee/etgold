@@ -406,6 +406,14 @@ pub(super) fn render_server_inspector(
                     et_primary_button(ui, &join_label, egui::vec2(full_w, 32.0))
                 })
                 .inner;
+            if srv.punkbuster {
+                ui.label(
+                    egui::RichText::new(tr("PunkBuster enabled on server (cl_punkbuster 1)"))
+                        .size(10.5)
+                        .color(egui_colors::ET_TEXT_HOVER),
+                );
+                ui.add_space(4.0);
+            }
             if let ModCompatibility::Unsupported { reason, .. } = &srv.compatibility {
                 let _ = join_resp.on_disabled_hover_text(reason);
             } else if join_resp.clicked() {

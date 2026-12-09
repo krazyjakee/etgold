@@ -214,7 +214,12 @@ pub(super) fn render_server_table(
                             .on_hover_ui(|ui| {
                                 let hover_tip = match &srv.compatibility {
                                     ModCompatibility::Compatible => {
-                                        format!("{}  (double-click to join)", srv.address)
+                                        let pb = if srv.punkbuster { " [PB]" } else { "" };
+                                        format!("{}{pb}  (double-click to join)", srv.address)
+                                    }
+                                    ModCompatibility::CommunityMod { note, .. } => {
+                                        let pb = if srv.punkbuster { " [PB]" } else { "" };
+                                        format!("{}{pb}  — {note}", srv.address)
                                     }
                                     ModCompatibility::Unsupported { reason, .. } => {
                                         format!("{}  — {reason}", srv.address)
@@ -471,6 +476,30 @@ pub(super) fn render_server_table(
                                         .on_hover_text(
                                             "Supported etmain / ET:Legacy Protocol 84 server.",
                                         );
+                                    }
+                                }
+                                ModCompatibility::CommunityMod { mod_name, note, .. } => {
+                                    let display = if srv.punkbuster {
+                                        format!("{mod_name} [PB]")
+                                    } else {
+                                        mod_name.clone()
+                                    };
+                                    if let Some(tex) = icon_tex {
+                                        draw_icon(&mut cell, tex, 14.0).on_hover_text(note);
+                                        cell.label(
+                                            egui::RichText::new(&display)
+                                                .size(11.0)
+                                                .color(egui_colors::ACCENT_COMPATIBLE),
+                                        )
+                                        .on_hover_text(note);
+                                    } else {
+                                        cell.label(
+                                            egui::RichText::new(format!("◆ {display}"))
+                                                .size(11.0)
+                                                .strong()
+                                                .color(egui_colors::ACCENT_COMPATIBLE),
+                                        )
+                                        .on_hover_text(note);
                                     }
                                 }
                                 ModCompatibility::Unsupported { mod_name, reason } => {

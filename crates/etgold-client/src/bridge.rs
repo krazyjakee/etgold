@@ -338,6 +338,17 @@ pub fn register_cgame_cvars(reg: &mut CvarRegistry) {
         "1",
         CvarFlags::ARCHIVE | CvarFlags::USERINFO | CvarFlags::PROTECTED,
     );
+    // PunkBuster client cvars (#246): opt-in (`0` by default) and propagated in userinfo when set.
+    let _ = reg.register(
+        "cl_punkbuster",
+        "0",
+        CvarFlags::ARCHIVE | CvarFlags::USERINFO,
+    );
+    let _ = reg.register("pb_cl_enable", "0", CvarFlags::ARCHIVE);
+    let _ = reg.register("pb_system", "1", CvarFlags::ARCHIVE);
+    let _ = reg.register("pb_sleep", "500", CvarFlags::ARCHIVE);
+    let _ = reg.register("pb_security", "0", CvarFlags::ARCHIVE);
+    let _ = reg.register("pb_lan", "0", CvarFlags::ARCHIVE);
 }
 
 /// Applies `r_visualPreset` cvar changes (console, cfg, settings) to the renderer and VFX.
