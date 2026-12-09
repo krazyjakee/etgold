@@ -212,19 +212,24 @@ pub(super) fn render_server_table(
                                 egui::Sense::click(),
                             )
                             .on_hover_ui(|ui| {
-                                let hover_tip = match &srv.compatibility {
+                                let pb = if srv.punkbuster { " [PB]" } else { "" };
+                                let mut hover_tip = match &srv.compatibility {
                                     ModCompatibility::Compatible => {
-                                        let pb = if srv.punkbuster { " [PB]" } else { "" };
                                         format!("{}{pb}  (double-click to join)", srv.address)
                                     }
                                     ModCompatibility::CommunityMod { note, .. } => {
-                                        let pb = if srv.punkbuster { " [PB]" } else { "" };
                                         format!("{}{pb}  — {note}", srv.address)
                                     }
                                     ModCompatibility::Unsupported { reason, .. } => {
                                         format!("{}  — {reason}", srv.address)
                                     }
                                 };
+                                if srv.punkbuster {
+                                    hover_tip.push_str(
+                                        "\nPunkBuster server: ETGold does not run PunkBuster, so \
+                                         servers that enforce it may refuse the connection.",
+                                    );
+                                }
                                 ui.label(hover_tip);
                             });
 

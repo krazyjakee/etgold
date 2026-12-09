@@ -15,7 +15,7 @@ pub enum ModCompatibility {
     Compatible,
     /// Supported community mod (`etpro`, `jaymod`, `silent`, `nitmod`) via ETGold's native Rust
     /// mod profile (servers enforcing closed-source binary checks such as ETPro `b_anticheat 1`
-    /// may additionally require the optional 32-bit native bridge).
+    /// may still refuse ETGold: the 32-bit native bridge cannot run mod binaries yet).
     CommunityMod {
         /// Server's reported `fs_game` / mod name.
         mod_name: String,
@@ -53,7 +53,7 @@ impl ModCompatibility {
                 let caps = detected.capabilities();
                 let note = if caps.may_require_native_bridge {
                     format!(
-                        "{} server (supported via ETGold native profile; servers enforcing closed-source anti-cheat may require the optional 32-bit bridge).",
+                        "{} server (supported via ETGold native mod profile; servers that enforce the mod's closed-source client checks may refuse the connection).",
                         caps.display_name
                     )
                 } else {
