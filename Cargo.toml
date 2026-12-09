@@ -79,7 +79,7 @@ etgold-client-lib = { path = "crates/etgold-client" }
 etgold-client-capture = { path = "crates/etgold-client-capture" }
 
 # Core / Pure-Rust dependencies
-glam = { version = "0.33.2", features = ["serde"] }
+glam = { version = "0.34.3", features = ["serde"] }
 bitflags = { version = "2.13.2", features = ["serde"] }
 thiserror = "2.0.21"
 tracing = "0.1.44"

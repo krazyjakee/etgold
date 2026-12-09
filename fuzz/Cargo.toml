@@ -12,7 +12,7 @@ members = ["."]
 
 [dependencies]
 libfuzzer-sys = "0.4"
-glam = "0.33.2"
+glam = "0.34.3"
 zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 etgold-bsp = { path = "../crates/etgold-bsp" }
