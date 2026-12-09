@@ -2,14 +2,6 @@
 
 use super::*;
 
-const fn anti_aliasing_label(mode: RenderAntiAliasing) -> &'static str {
-    match mode {
-        RenderAntiAliasing::Off => "Off",
-        RenderAntiAliasing::Fxaa => "FXAA",
-        RenderAntiAliasing::Msaa4x => "MSAA 4x",
-    }
-}
-
 pub(super) fn render_graphics_tab(
     ui: &mut egui::Ui,
     draft: &mut SettingsDraft,
@@ -19,40 +11,95 @@ pub(super) fn render_graphics_tab(
     mut render_settings: Option<&mut ResMut<'_, RenderSettings>>,
 ) {
     et_subwindow(ui, "GRAPHICS PRESETS", |ui| {
-        ui.horizontal_wrapped(|ui| {
-            let size = egui::vec2(148.0, 24.0);
-            for preset in [GraphicsPreset::EtGold, GraphicsPreset::Classic] {
+        let gap = 6.0;
+        let card_w = ((ui.available_width() - 2.0 * gap) / 3.0).max(110.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for (preset, desc) in [
+                (
+                    GraphicsPreset::EtGold,
+                    "Enhanced lighting, water, sky IBL, shadows & foliage.",
+                ),
+                (
+                    GraphicsPreset::Classic,
+                    "Pure SDR 2003 W:ET stock parity for maximum FPS.",
+                ),
+                (
+                    GraphicsPreset::Custom,
+                    "Individually tuned visual quality and enhancements.",
+                ),
+            ] {
                 let selected = draft.preset == preset;
-                let resp = if selected {
-                    et_primary_button(ui, preset.label(), size)
+                let clickable = preset != GraphicsPreset::Custom;
+                let fill = if selected {
+                    egui_colors::ET_OLIVE_ACTIVE
                 } else {
-                    et_button(ui, preset.label(), size)
+                    egui_colors::ET_TAB_BG
                 };
-                if resp.clicked() {
-                    draft.apply_preset(preset, cvars);
-                    preset_writer.write(GraphicsPresetChangedEvent(preset));
+                let stroke = if selected {
+                    egui_colors::ET_BORDER_HOVER
+                } else {
+                    egui_colors::ET_BORDER
+                };
+                let resp = et_box_frame(fill, stroke, egui::Margin::symmetric(8, 6))
+                    .show(ui, |ui| {
+                        ui.set_width((card_w - 18.0).max(90.0));
+                        ui.set_min_height(46.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(preset.label().to_ascii_uppercase())
+                                    .monospace()
+                                    .size(11.5)
+                                    .strong()
+                                    .color(if selected {
+                                        egui_colors::ET_TEXT_HOVER
+                                    } else {
+                                        egui_colors::ET_TEXT_BUTTON
+                                    }),
+                            );
+                            if selected {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            egui::RichText::new("ACTIVE")
+                                                .monospace()
+                                                .size(9.5)
+                                                .strong()
+                                                .color(egui_colors::ACCENT_COMPATIBLE),
+                                        );
+                                    },
+                                );
+                            }
+                        });
+                        ui.add_space(2.0);
+                        ui.label(
+                            egui::RichText::new(desc)
+                                .size(10.0)
+                                .color(egui_colors::TEXT_MUTED),
+                        );
+                    })
+                    .response;
+                if selected {
+                    let r = resp.rect;
+                    ui.painter().rect_filled(
+                        egui::Rect::from_min_max(r.min, egui::pos2(r.right(), r.top() + 2.0)),
+                        egui::CornerRadius::ZERO,
+                        egui_colors::ET_TEXT_HOVER,
+                    );
                 }
-            }
-            if draft.preset == GraphicsPreset::Custom {
-                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                ui.painter().rect_filled(
-                    rect,
-                    egui::CornerRadius::ZERO,
-                    egui_colors::ET_BUTTON_PRIMARY,
-                );
-                ui.painter().rect_stroke(
-                    rect,
-                    egui::CornerRadius::ZERO,
-                    egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD),
-                    egui::StrokeKind::Inside,
-                );
-                ui.painter().text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    GraphicsPreset::Custom.label(),
-                    egui::FontId::monospace(12.0),
-                    egui_colors::ET_TEXT_HOVER,
-                );
+                if clickable {
+                    let click_resp = resp.interact(egui::Sense::click());
+                    crate::ui::theme::wire_ui_button_audio(
+                        ui,
+                        &click_resp,
+                        crate::audio::UiAudioCue::Select,
+                    );
+                    if click_resp.clicked() && !selected {
+                        draft.apply_preset(preset, cvars);
+                        preset_writer.write(GraphicsPresetChangedEvent(preset));
+                    }
+                }
             }
         });
     });
@@ -191,66 +238,64 @@ pub(super) fn render_graphics_tab(
                     }
                     ui.end_row();
 
-                    ui.label("Dynamic Shadows (r_shadowQuality)");
+                    ui.label("Dynamic Shadows").on_hover_text("r_shadowQuality");
                     let mut shadow = draft.shadow_quality;
-                    if ui
-                        .add(egui::Slider::new(&mut shadow, 0..=3).text("0=Off .. 3=Ultra"))
-                        .changed()
-                    {
+                    if et_segmented_control(
+                        ui,
+                        &mut shadow,
+                        &[("OFF", 0), ("LOW", 1), ("HIGH", 2), ("ULTRA", 3)],
+                    ) {
                         draft.set_shadow_quality(shadow, cvars);
                     }
                     ui.end_row();
 
-                    ui.label("Ambient Occlusion (r_ssao)");
+                    ui.label("Ambient Occlusion").on_hover_text("r_ssao");
                     let mut ssao = draft.ssao_enabled;
                     if ui.checkbox(&mut ssao, "Enabled").changed() {
                         draft.set_ssao(ssao, cvars);
                     }
                     ui.end_row();
 
-                    ui.label("HDR Bloom Intensity (r_bloomIntensity)");
+                    ui.label("HDR Bloom Intensity").on_hover_text("r_bloomIntensity");
                     let mut bloom = draft.bloom_intensity;
                     if ui.add(egui::Slider::new(&mut bloom, 0.0..=1.0)).changed() {
                         draft.set_bloom_intensity(bloom, cvars);
                     }
                     ui.end_row();
 
-                    ui.label("Anti-Aliasing (r_antialiasing)");
+                    ui.label("Anti-Aliasing").on_hover_text("r_antialiasing");
                     let mut aa = draft.anti_aliasing;
-                    egui::ComboBox::from_id_salt("settings_aa_combo")
-                        .selected_text(anti_aliasing_label(aa))
-                        .show_ui(ui, |ui| {
-                            for mode in [
-                                RenderAntiAliasing::Off,
-                                RenderAntiAliasing::Fxaa,
-                                RenderAntiAliasing::Msaa4x,
-                            ] {
-                                if ui
-                                    .selectable_value(&mut aa, mode, anti_aliasing_label(mode))
-                                    .changed()
-                                {
-                                    draft.set_anti_aliasing(aa, cvars);
-                                }
-                            }
-                        });
+                    if et_segmented_control(
+                        ui,
+                        &mut aa,
+                        &[
+                            ("OFF", RenderAntiAliasing::Off),
+                            ("FXAA", RenderAntiAliasing::Fxaa),
+                            ("MSAA 4X", RenderAntiAliasing::Msaa4x),
+                        ],
+                    ) {
+                        draft.set_anti_aliasing(aa, cvars);
+                    }
                     ui.end_row();
 
-                    ui.label("Water Shader Quality (r_waterQuality)");
+                    ui.label("Water Shader Quality").on_hover_text("r_waterQuality");
                     let mut water = draft.water_quality;
-                    if ui
-                        .add(egui::Slider::new(&mut water, 0..=2).text("0=Classic .. 2=High"))
-                        .changed()
-                    {
+                    if et_segmented_control(
+                        ui,
+                        &mut water,
+                        &[("CLASSIC", 0), ("REFLECT", 1), ("HIGH", 2)],
+                    ) {
                         draft.set_water_quality(water, cvars);
                     }
                     ui.end_row();
 
-                    ui.label("GPU Particle Quality (r_particleQuality)");
+                    ui.label("GPU Particle Quality").on_hover_text("r_particleQuality");
                     let mut particle = draft.particle_quality;
-                    if ui
-                        .add(egui::Slider::new(&mut particle, 0..=3).text("0=Low .. 3=Ultra"))
-                        .changed()
-                    {
+                    if et_segmented_control(
+                        ui,
+                        &mut particle,
+                        &[("LOW", 0), ("MED", 1), ("HIGH", 2), ("ULTRA", 3)],
+                    ) {
                         draft.set_particle_quality(particle, cvars);
                     }
                     ui.end_row();
@@ -551,24 +596,16 @@ pub(super) fn render_display_tab(
                 let is_borderless = display.window_mode == DisplayWindowMode::Borderless;
                 let borderless_tip = "Borderless Fullscreen always fills the selected monitor.";
 
-                ui.label("Window mode");
-                ui.horizontal(|ui| {
-                    ui.radio_value(
-                        &mut display.window_mode,
-                        DisplayWindowMode::Windowed,
-                        "Windowed",
-                    );
-                    ui.radio_value(
-                        &mut display.window_mode,
-                        DisplayWindowMode::Borderless,
-                        "Borderless Fullscreen",
-                    );
-                    ui.radio_value(
-                        &mut display.window_mode,
-                        DisplayWindowMode::Fullscreen,
-                        "Fullscreen",
-                    );
-                });
+                ui.label("Window mode").on_hover_text("r_fullscreen / r_noborder");
+                et_segmented_control(
+                    ui,
+                    &mut display.window_mode,
+                    &[
+                        ("WINDOWED", DisplayWindowMode::Windowed),
+                        ("BORDERLESS", DisplayWindowMode::Borderless),
+                        ("FULLSCREEN", DisplayWindowMode::Fullscreen),
+                    ],
+                );
                 ui.end_row();
 
                 ui.label("Resolution (r_mode)");
@@ -630,34 +667,61 @@ pub(super) fn render_display_tab(
             });
 
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let changed = *display != DisplayDraft::from_cvars(cvars);
-            ui.add_enabled_ui(changed, |ui| {
-                if et_primary_button(ui, "APPLY", egui::vec2(92.0, 24.0)).clicked() {
-                    let previous = snapshot_video_cvars(cvars);
-                    display.write_cvars(cvars);
-                    if let Some(video) = video.as_deref_mut() {
-                        video.begin_change(cvars, previous, now);
-                    }
-                }
+        let changed = *display != DisplayDraft::from_cvars(cvars);
+        if changed {
+            et_box_frame(
+                egui_colors::ET_OLIVE_ACTIVE,
+                egui_colors::ET_BORDER_HOVER,
+                egui::Margin::symmetric(8, 6),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Unsaved display changes — revert after {} s unless confirmed.",
+                            video::CONFIRM_SECONDS
+                        ))
+                        .size(11.0)
+                        .color(egui_colors::ET_TEXT_HOVER),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if et_primary_button(ui, "APPLY", egui::vec2(88.0, 24.0)).clicked() {
+                            let previous = snapshot_video_cvars(cvars);
+                            display.write_cvars(cvars);
+                            if let Some(video) = video.as_deref_mut() {
+                                video.begin_change(cvars, previous, now);
+                            }
+                        }
+                        if et_cancel_button(ui, "REVERT", egui::vec2(76.0, 24.0)).clicked() {
+                            *display = DisplayDraft::from_cvars(cvars);
+                        }
+                    });
+                });
             });
+            ui.add_space(4.0);
+        }
+        ui.horizontal(|ui| {
+            if !changed {
+                ui.add_enabled_ui(false, |ui| {
+                    let _ = et_primary_button(ui, "APPLY", egui::vec2(92.0, 24.0));
+                });
+            }
             if et_button(ui, "VID_RESTART", egui::vec2(110.0, 24.0)).clicked()
                 && let Some(video) = video
             {
                 video.request_vid_restart(cvars);
             }
-            if et_cancel_button(ui, "RESET", egui::vec2(82.0, 24.0)).clicked() {
-                *display = DisplayDraft::from_cvars(cvars);
+            if !changed {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Display edits revert after {} s unless you keep them.",
+                        video::CONFIRM_SECONDS
+                    ))
+                    .size(11.0)
+                    .color(egui_colors::TEXT_MUTED),
+                );
             }
         });
-        ui.label(
-            egui::RichText::new(format!(
-                "Changes revert after {} s unless you keep them.",
-                video::CONFIRM_SECONDS
-            ))
-            .size(11.5)
-            .color(egui_colors::TEXT_MUTED),
-        );
     });
 
     ui.add_space(6.0);

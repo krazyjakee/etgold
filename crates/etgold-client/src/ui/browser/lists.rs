@@ -75,6 +75,16 @@ pub fn push_recent(recent: &mut Vec<(SocketAddr, String)>, addr: SocketAddr, nam
     recent.truncate(MAX_RECENT);
 }
 
+/// Active tab inside the Server Browser's right-hand unified server inspector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BrowserInspectorTab {
+    /// Live player list (sorted by score).
+    #[default]
+    Players,
+    /// Server info / rules key-value table.
+    Rules,
+}
+
 /// Browser state not held by [`ServerBrowserState`]: tabs, ET:Legacy filters, per-server info
 /// and the persisted favourites / recents.
 #[derive(Resource, Debug, Default)]
@@ -85,6 +95,10 @@ pub struct BrowserExtras {
     pub filters: BrowserFilters,
     /// Whether the advanced filter panel is expanded.
     pub show_filters: bool,
+    /// Active tab in the right-hand server inspector (`Players` or `Rules`).
+    pub inspector_tab: BrowserInspectorTab,
+    /// Whether the user dismissed the 1-line MOTD strip for this session.
+    pub motd_dismissed: bool,
     /// Latest `getinfo` reply per server.
     pub infos: HashMap<SocketAddr, InfoString>,
     /// Pre-parsed filter/sort flags extracted from [`Self::infos`] on insert/update.

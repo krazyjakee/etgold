@@ -61,18 +61,62 @@ pub(super) fn render_network_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
 
 pub(super) fn render_game_tab(ui: &mut egui::Ui, draft: &SettingsDraft, cvars: &mut CvarRegistry) {
     et_subwindow(ui, "PLAYER IDENTITY", |ui| {
+        let mut name = cvars.get_str("name").unwrap_or_default().to_owned();
+        let mut name_changed = false;
         ui.horizontal(|ui| {
             ui.label("Name");
-            let mut name = cvars.get_str("name").unwrap_or_default().to_owned();
             if ui
                 .add(egui::TextEdit::singleline(&mut name).desired_width(220.0))
                 .changed()
             {
-                let _ = cvars.set("name", &name);
+                name_changed = true;
             }
             ui.label("Preview:");
             label_quake_colored(ui, &name);
         });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(
+                egui::RichText::new("Colors:")
+                    .size(11.0)
+                    .color(egui_colors::TEXT_MUTED),
+            );
+            for (code, swatch) in [
+                ("^1", egui::Color32::from_rgb(0xe6, 0x45, 0x40)),
+                ("^2", egui::Color32::from_rgb(0x54, 0xc8, 0x54)),
+                ("^3", egui::Color32::from_rgb(0xeb, 0xd4, 0x56)),
+                ("^4", egui::Color32::from_rgb(0x4d, 0x90, 0xe8)),
+                ("^5", egui::Color32::from_rgb(0x4e, 0xd0, 0xdc)),
+                ("^7", egui::Color32::from_rgb(0xf0, 0xf0, 0xec)),
+                ("^8", egui::Color32::from_rgb(0xe2, 0x90, 0x3c)),
+            ] {
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+                ui.painter()
+                    .rect_filled(rect, egui::CornerRadius::ZERO, swatch);
+                ui.painter().rect_stroke(
+                    rect,
+                    egui::CornerRadius::ZERO,
+                    egui::Stroke::new(
+                        1.0,
+                        if resp.hovered() {
+                            egui::Color32::WHITE
+                        } else {
+                            egui_colors::ET_BUTTON_BORDER
+                        },
+                    ),
+                    egui::StrokeKind::Inside,
+                );
+                if resp.on_hover_text(format!("Append {code}")).clicked() {
+                    name.push_str(code);
+                    name_changed = true;
+                }
+            }
+        });
+        if name_changed {
+            let _ = cvars.set("name", &name);
+        }
     });
     ui.add_space(6.0);
     et_subwindow(ui, "GAMEPLAY & WEAPONS", |ui| {

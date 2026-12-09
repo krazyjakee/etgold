@@ -548,6 +548,8 @@ pub struct BackdropModalState<'w> {
     profile_manager: Option<Res<'w, crate::profile::ProfileManagerState>>,
     credits: Option<Res<'w, crate::ui::credits::CreditsUiState>>,
     demo_ui: Option<Res<'w, crate::demo_play::DemoUiState>>,
+    pregame: Option<Res<'w, crate::ui::browser::PregameMenuState>>,
+    update: Option<Res<'w, crate::diagnostics::UpdateState>>,
 }
 
 impl BackdropModalState<'_> {
@@ -560,6 +562,11 @@ impl BackdropModalState<'_> {
                 .as_deref()
                 .is_some_and(|c| c.show_credits || c.show_changelog)
             || self.demo_ui.as_deref().is_some_and(|d| d.show_browser)
+            || self
+                .pregame
+                .as_deref()
+                .is_some_and(|p| p.mods_open || p.confirm_quit)
+            || self.update.as_deref().is_some_and(|u| u.dialog_open)
     }
 }
 

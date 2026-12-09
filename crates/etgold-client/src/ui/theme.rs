@@ -92,12 +92,29 @@ pub mod egui_colors {
     pub const ET_BUTTON_HOVER: Color32 = rgba(132, 132, 132, 128);
     /// Original W:ET `BUTTON` active/pressed fill (crisp neutral silver press, no red flash).
     pub const ET_BUTTON_ACTIVE: Color32 = rgba(156, 156, 156, 148);
-    /// Restrained primary action fill (slightly brighter neutral steel, matching W:ET uniformity).
-    pub const ET_BUTTON_PRIMARY: Color32 = rgba(96, 100, 96, 128);
-    /// Restrained primary action hover fill.
-    pub const ET_BUTTON_PRIMARY_HOVER: Color32 = rgba(144, 148, 142, 146);
+    /// Restrained W:ET primary action fill (authentic sage-olive steel, clearly leading secondary
+    /// neutral buttons without breaking W:ET's monochrome tactical aesthetic).
+    pub const ET_BUTTON_PRIMARY: Color32 = rgba(74, 92, 78, 198);
+    /// Restrained W:ET primary action hover fill.
+    pub const ET_BUTTON_PRIMARY_HOVER: Color32 = rgba(96, 118, 100, 222);
+    /// W:ET destructive / exit button resting fill (muted crimson glass).
+    pub const ET_BUTTON_DANGER: Color32 = rgba(146, 28, 24, 96);
+    /// W:ET destructive / exit button hover fill.
+    pub const ET_BUTTON_DANGER_HOVER: Color32 = rgba(180, 36, 30, 146);
+    /// W:ET destructive / exit button active fill.
+    pub const ET_BUTTON_DANGER_ACTIVE: Color32 = rgba(196, 44, 38, 176);
+    /// W:ET destructive button border.
+    pub const ET_BORDER_DANGER: Color32 = rgba(196, 56, 50, 178);
+    /// W:ET sage-olive active tab / selected row highlight.
+    pub const ET_OLIVE_ACTIVE: Color32 = rgba(72, 88, 76, 188);
+    /// W:ET sage-olive active tab hover highlight.
+    pub const ET_OLIVE_ACTIVE_HOVER: Color32 = rgba(94, 114, 98, 212);
+    /// Subtle modal backdrop scrim darkening the scene behind centered dialogs.
+    pub const ET_MODAL_SCRIM: Color32 = rgba(0, 0, 0, 132);
+    /// Subtle hairline divider inside menus and sections.
+    pub const ET_DIVIDER: Color32 = rgba(146, 150, 144, 72);
     /// Highlight border used on hovered primary / active buttons (crisp light silver).
-    pub const ET_BORDER_GOLD_HOVER: Color32 = Color32::from_rgb(0xc8, 0xcc, 0xc4);
+    pub const ET_BORDER_GOLD_HOVER: Color32 = Color32::from_rgb(0xd8, 0xdc, 0xd4);
     /// ET:Legacy titlebar text (`.6 .6 .6 1` lifted for `r_gamma 1.3` -> cool muted silver).
     pub const ET_TEXT_HEADER: Color32 = Color32::from_rgb(0xb6, 0xba, 0xb4);
     /// ET:Legacy button label text (`.6 .6 .6 1` lifted for `r_gamma 1.3` -> cool muted silver).
@@ -650,15 +667,26 @@ impl EtButtonPalette {
         text_hover: egui::Color32::WHITE,
     };
 
+    /// Destructive / exit action button palette (`EXIT`, `DELETE`): authentic W:ET crimson glass.
+    pub const DANGER: Self = Self {
+        bg: egui_colors::ET_BUTTON_DANGER,
+        bg_hover: egui_colors::ET_BUTTON_DANGER_HOVER,
+        bg_active: egui_colors::ET_BUTTON_DANGER_ACTIVE,
+        stroke: egui_colors::ET_BORDER_DANGER,
+        stroke_hover: egui_colors::ACCENT_CRIMSON,
+        text: egui::Color32::from_rgb(0xf0, 0xd0, 0xce),
+        text_hover: egui::Color32::WHITE,
+    };
+
     /// Resting / active tab or column header palette (`ui/playonline.menu` `grpTabs`).
     #[must_use]
     pub const fn tab(active: bool) -> Self {
         if active {
             Self {
-                bg: egui_colors::ET_COLUMN_ACTIVE,
-                bg_hover: egui_colors::ET_COLUMN_ACTIVE_HOVER,
+                bg: egui_colors::ET_OLIVE_ACTIVE,
+                bg_hover: egui_colors::ET_OLIVE_ACTIVE_HOVER,
                 bg_active: egui_colors::ET_BUTTON_ACTIVE,
-                stroke: egui_colors::ET_BORDER,
+                stroke: egui_colors::ET_BORDER_HOVER,
                 stroke_hover: egui_colors::ET_BORDER_GOLD_HOVER,
                 text: egui_colors::ET_TEXT_HOVER,
                 text_hover: egui::Color32::WHITE,
@@ -784,6 +812,171 @@ pub fn et_primary_button(ui: &mut egui::Ui, label: &str, size: egui::Vec2) -> eg
     let response = et_styled_button(ui, label, 12.5, size, EtButtonPalette::PRIMARY, None);
     wire_ui_button_audio(ui, &response, UiAudioCue::Select);
     response
+}
+
+/// Draws a destructive W:ET button (`EXIT`, `DELETE`) styled with muted crimson glass and wired
+/// to `sound/menu/cancel.wav`.
+pub fn et_danger_button(ui: &mut egui::Ui, label: &str, size: egui::Vec2) -> egui::Response {
+    let response = et_styled_button(ui, label, 12.5, size, EtButtonPalette::DANGER, None);
+    wire_ui_button_audio(ui, &response, UiAudioCue::Cancel);
+    response
+}
+
+/// Draws a full-viewport translucent W:ET backdrop scrim behind centered modals so dialogs have
+/// crisp visual separation and pointer events do not leak into controls underneath.
+pub fn et_modal_scrim(ctx: &egui::Context, id: impl std::hash::Hash) {
+    let screen_rect = ctx.content_rect();
+    egui::Area::new(egui::Id::new(id))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen_rect.min)
+        .interactable(true)
+        .show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(screen_rect.size(), egui::Sense::click());
+            ui.painter()
+                .rect_filled(rect, egui::CornerRadius::ZERO, egui_colors::ET_MODAL_SCRIM);
+        });
+}
+
+/// Draws a subtle horizontal hairline divider separating menu button groups.
+pub fn et_menu_divider(ui: &mut egui::Ui) {
+    ui.add_space(4.0);
+    let width = ui.available_width().max(24.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 1.0), egui::Sense::hover());
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::ZERO, egui_colors::ET_DIVIDER);
+    ui.add_space(4.0);
+}
+
+/// Draws a compact uppercase W:ET group label inside stacked menus.
+pub fn et_section_label(ui: &mut egui::Ui, label: &str) {
+    ui.add_space(3.0);
+    ui.label(
+        egui::RichText::new(label)
+            .monospace()
+            .size(9.5)
+            .strong()
+            .color(egui_colors::TEXT_MUTED),
+    );
+    ui.add_space(1.0);
+}
+
+/// Draws a compact W:ET inline toggle chip (used for quick filters in the Server Browser).
+pub fn et_filter_chip(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
+    let dot_size = 7.0;
+    let pad_x = 8.0;
+    let gap = 6.0;
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        egui::FontId::proportional(11.5),
+        egui::Color32::PLACEHOLDER,
+    );
+    let desired = egui::vec2(
+        pad_x * 2.0 + dot_size + gap + galley.size().x,
+        23.0_f32.max(galley.size().y + 6.0),
+    );
+    let (rect, response) = ui.allocate_exact_size(desired, egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let hovered = response.hovered();
+        let fill = if active {
+            if hovered {
+                egui_colors::ET_OLIVE_ACTIVE_HOVER
+            } else {
+                egui_colors::ET_OLIVE_ACTIVE
+            }
+        } else if hovered {
+            egui_colors::ET_TAB_HOVER
+        } else {
+            egui_colors::ET_TAB_BG
+        };
+        let stroke = if active || hovered {
+            egui_colors::ET_BORDER_HOVER
+        } else {
+            egui_colors::ET_BORDER
+        };
+        let painter = ui.painter();
+        painter.rect_filled(rect, egui::CornerRadius::ZERO, fill);
+        painter.rect_stroke(
+            rect,
+            egui::CornerRadius::ZERO,
+            egui::Stroke::new(1.0, stroke),
+            egui::StrokeKind::Inside,
+        );
+        let dot_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + pad_x, rect.center().y - dot_size * 0.5),
+            egui::vec2(dot_size, dot_size),
+        );
+        let dot_fill = if active {
+            egui_colors::ACCENT_COMPATIBLE
+        } else {
+            egui::Color32::TRANSPARENT
+        };
+        painter.rect_filled(dot_rect, egui::CornerRadius::ZERO, dot_fill);
+        painter.rect_stroke(
+            dot_rect,
+            egui::CornerRadius::ZERO,
+            egui::Stroke::new(
+                1.0,
+                if active {
+                    egui_colors::ET_TEXT_HOVER
+                } else {
+                    egui_colors::ET_BORDER
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        let text_color = if active || hovered {
+            egui_colors::ET_TEXT_HOVER
+        } else {
+            egui_colors::ET_TEXT_BUTTON
+        };
+        let text_pos = egui::pos2(
+            dot_rect.right() + gap,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        painter.galley(text_pos, galley, text_color);
+    }
+    wire_ui_button_audio(ui, &response, UiAudioCue::Select);
+    response
+}
+
+/// Draws a horizontal W:ET segmented selector (`OFF | LOW | HIGH | ULTRA`) returning `true` when
+/// `value` changes.
+pub fn et_segmented_control<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    options: &[(&str, T)],
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for &(label, opt) in options {
+            let active = *value == opt;
+            let resp = et_styled_button(
+                ui,
+                label,
+                11.0,
+                egui::vec2(54.0, 22.0),
+                EtButtonPalette::tab(active),
+                None,
+            );
+            if active {
+                let r = resp.rect;
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(r.left() + 1.0, r.bottom() - 1.5),
+                        egui::pos2(r.right() - 1.0, r.bottom() - 1.5),
+                    ],
+                    egui::Stroke::new(2.0, egui_colors::ET_TEXT_HOVER),
+                );
+            }
+            wire_ui_button_audio(ui, &resp, UiAudioCue::Select);
+            if resp.clicked() && !active {
+                *value = opt;
+                changed = true;
+            }
+        }
+    });
+    changed
 }
 
 /// Draws an ET:Legacy tab button with automatic W:ET hover and selection UI audio cues.

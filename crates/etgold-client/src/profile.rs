@@ -337,6 +337,8 @@ pub struct ProfileManagerState {
     pub name_input: String,
     /// Last result line (errors in red).
     pub status: Option<(String, bool)>,
+    /// Profile awaiting inline delete confirmation.
+    pub confirm_delete: Option<String>,
 }
 
 /// `fs_homepath/<fs_game>` from a profile folder (`<fs_game>/profiles/<name>`), where crash

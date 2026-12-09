@@ -56,7 +56,8 @@ pub(super) fn column_header_tab(
     resp
 }
 
-/// SERVER BROWSER subwindow: sortable column headers, the server table and the status line.
+/// SERVER BROWSER subwindow: sortable column headers and the server table filling `list_height`.
+#[allow(clippy::too_many_lines)]
 pub(super) fn render_server_table(
     ui: &mut egui::Ui,
     textures: &BrowserTextures,
@@ -64,31 +65,14 @@ pub(super) fn render_server_table(
     browser: &mut ServerBrowserState,
     extras: &BrowserExtras,
     intents: &mut BrowserIntents,
+    list_height: f32,
 ) {
-    let bottom_reserved = 82.0;
-    let browser_list_h = (ui.available_height() - bottom_reserved - 56.0).max(110.0);
+    let browser_list_h = (list_height - 58.0).max(120.0);
     let total_servers = browser.servers.len();
     et_subwindow_with_header(
         ui,
-        &tr("SERVER BROWSER"),
+        &tr("SERVERS"),
         |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let refresh_resp = crate::ui::theme::et_styled_button(
-                ui,
-                &tr("REFRESH"),
-                10.5,
-                egui::vec2(58.0, 15.0),
-                crate::ui::theme::EtButtonPalette::STANDARD,
-                None,
-            );
-            crate::ui::theme::wire_ui_button_audio(
-                ui,
-                &refresh_resp,
-                crate::audio::UiAudioCue::Select,
-            );
-            if refresh_resp.clicked() {
-                intents.refresh_list = true;
-            }
             ui.label(
                 egui::RichText::new(format!("{} / {}", rows.len(), total_servers))
                     .size(11.0)
@@ -97,14 +81,14 @@ pub(super) fn render_server_table(
             );
         },
         |ui| {
-            let table_w = (ui.available_width() - 12.0).max(460.0);
-            let w_fav = 38.0;
-            let w_mod = 84.0;
-            let w_ping = 58.0;
-            let w_type = 46.0;
-            let w_players = 84.0;
-            let w_map = 128.0;
-            let w_name = (table_w - w_fav - w_mod - w_ping - w_type - w_players - w_map).max(120.0);
+            let table_w = (ui.available_width() - 10.0).max(400.0);
+            let w_fav = 34.0;
+            let w_mod = 78.0;
+            let w_ping = 54.0;
+            let w_type = 42.0;
+            let w_players = 76.0;
+            let w_map = 112.0;
+            let w_name = (table_w - w_fav - w_mod - w_ping - w_type - w_players - w_map).max(110.0);
 
             // Clickable column header tabs
             ui.horizontal(|ui| {
@@ -208,7 +192,7 @@ pub(super) fn render_server_table(
                     ui.label(egui::RichText::new(hint).color(egui_colors::TEXT_MUTED));
                 });
             } else {
-                let row_h = 21.0;
+                let row_h = 25.0;
                 scroll.show_rows(ui, row_h, rows.len(), |ui, row_range| {
                     for idx in row_range {
                         let Some(srv) = rows[idx].resolve(&browser.servers) else {
@@ -243,7 +227,15 @@ pub(super) fn render_server_table(
                             ui.painter().rect_filled(
                                 row_rect,
                                 egui::CornerRadius::ZERO,
-                                egui_colors::ET_COLUMN_ACTIVE_HOVER,
+                                egui_colors::ET_OLIVE_ACTIVE,
+                            );
+                            ui.painter().rect_filled(
+                                egui::Rect::from_min_max(
+                                    row_rect.min,
+                                    egui::pos2(row_rect.left() + 3.0, row_rect.bottom()),
+                                ),
+                                egui::CornerRadius::ZERO,
+                                egui_colors::ET_TEXT_HOVER,
                             );
                             ui.painter().rect_stroke(
                                 row_rect,
@@ -322,17 +314,21 @@ pub(super) fn render_server_table(
                             }
                             if let Some(mode) = srv.etgold_mode {
                                 let (label, tooltip) = etgold_server_badge(mode, srv.etgold_min);
-                                let (fill, text_color) = match mode {
-                                    EtGoldServerMode::Classic => {
-                                        (egui_colors::BG_ELEVATED, egui_colors::ACCENT_GOLD)
-                                    }
-                                    EtGoldServerMode::Native => {
-                                        (egui_colors::ET_HEADER_OLIVE, egui_colors::TEXT_PARCHMENT)
-                                    }
+                                let (fill, stroke_col, text_color) = match mode {
+                                    EtGoldServerMode::Classic => (
+                                        egui_colors::ET_HEADER_OLIVE,
+                                        egui_colors::ET_BORDER,
+                                        egui_colors::ET_TEXT_HOVER,
+                                    ),
+                                    EtGoldServerMode::Native => (
+                                        egui_colors::ET_OLIVE_ACTIVE,
+                                        egui_colors::ET_BORDER_HOVER,
+                                        egui_colors::ET_TEXT_HOVER,
+                                    ),
                                 };
                                 egui::Frame::new()
                                     .fill(fill)
-                                    .stroke(egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD))
+                                    .stroke(egui::Stroke::new(1.0, stroke_col))
                                     .corner_radius(egui::CornerRadius::ZERO)
                                     .inner_margin(egui::Margin::symmetric(4, 0))
                                     .show(&mut cell, |ui| {
@@ -528,9 +524,9 @@ pub(super) fn render_server_table(
                                     .frame(false),
                                 )
                                 .on_hover_text(if is_fav {
-                                    "Remove favourite"
+                                    "Remove favorite"
                                 } else {
-                                    "Add favourite"
+                                    "Add favorite"
                                 })
                                 .clicked()
                             {
@@ -542,12 +538,4 @@ pub(super) fn render_server_table(
             }
         },
     );
-
-    ui.add_space(4.0);
-    ui.label(
-        egui::RichText::new(&browser.status_message)
-            .size(11.0)
-            .color(egui_colors::TEXT_MUTED),
-    );
-    ui.add_space(4.0);
 }
