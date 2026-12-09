@@ -17,6 +17,7 @@ members = [
     "crates/etgold-modkit",
     "crates/etgold-server",
     "crates/etgold-quicdl",
+    "crates/etgold-bridge32",
 ]
 
 [workspace.package]
@@ -75,6 +76,7 @@ etgold-physics = { path = "crates/etgold-physics" }
 etgold-cgame = { path = "crates/etgold-cgame" }
 etgold-update = { path = "crates/etgold-update" }
 etgold-quicdl = { path = "crates/etgold-quicdl" }
+etgold-bridge32 = { path = "crates/etgold-bridge32" }
 etgold-client-lib = { path = "crates/etgold-client" }
 etgold-client-capture = { path = "crates/etgold-client-capture" }
 
