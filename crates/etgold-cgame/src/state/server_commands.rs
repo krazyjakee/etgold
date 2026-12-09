@@ -414,11 +414,12 @@ impl CGameState {
             return;
         }
         let mut candidates = Vec::with_capacity(count);
-        for (index, pair) in pairs.chunks_exact(2).take(count).enumerate() {
-            let Ok(votes) = pair[1].trim().parse::<u32>() else {
+        let (pairs, _) = pairs.as_chunks::<2>();
+        for (index, [map, votes]) in pairs.iter().take(count).enumerate() {
+            let Ok(votes) = votes.trim().parse::<u32>() else {
                 return;
             };
-            let Some(cand) = map_vote_candidate(index, &pair[0], votes) else {
+            let Some(cand) = map_vote_candidate(index, map, votes) else {
                 return;
             };
             candidates.push(cand);
