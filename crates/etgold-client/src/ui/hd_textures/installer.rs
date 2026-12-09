@@ -11,8 +11,8 @@ use zip::ZipArchive;
 
 use super::state::{
     ENV_DOWNLOAD_URL, ENV_PACK_BYTES, ENV_PACK_SHA256, HOSTED_DOWNLOAD_URL, HOSTED_PACK_BYTES,
-    HOSTED_PACK_SHA256, PACK_DIR_NAME, PAK_FILENAME, PackEdit, PackKind, PackRelease, PackStatus,
-    PbrPackConfig, lock_pack, missing_ok, pack_root_for, pack_status, read_release_from_env,
+    HOSTED_PACK_SHA256, PAK_FILENAME, PackEdit, PackRelease, PackStatus, lock_pack, missing_ok,
+    pack_root, pack_status, read_release_from_env,
 };
 use crate::bridge::ClientGameSession;
 use crate::render::TextureCache;
@@ -66,15 +66,7 @@ impl PackSlot {
         self.pending_edit = Some((home.to_path_buf(), edit));
     }
 
-    fn start_install(
-        &mut self,
-        kind: PackKind,
-        home: &Path,
-        dir_name: &'static str,
-        pak_filename: &'static str,
-        release: PackRelease,
-        allow_local_http: bool,
-    ) {
+    fn start_install(&mut self, home: &Path, release: PackRelease, allow_local_http: bool) {
         if self.is_busy() {
             return;
         }
@@ -86,13 +78,10 @@ impl PackSlot {
         let worker_home = home.clone();
         let total = release.bytes;
         let worker = std::thread::Builder::new()
-            .name(kind.worker_name().into())
+            .name("etgold-hd-textures".into())
             .spawn(move || {
                 let result = install_pack(
-                    kind,
                     &worker_home,
-                    dir_name,
-                    pak_filename,
                     &release,
                     allow_local_http,
                     &worker_cancel,
@@ -113,7 +102,7 @@ impl PackSlot {
         }
     }
 
-    fn poll_install(&mut self, kind: PackKind) {
+    fn poll_install(&mut self) {
         let Some(job) = self.job.as_mut() else {
             return;
         };
@@ -136,7 +125,7 @@ impl PackSlot {
         if !cancelled {
             match result {
                 Ok(()) => self.request_edit(&home, PackEdit::Enable),
-                Err(err) => self.report_error(kind.install_fail_msg(), &err),
+                Err(err) => self.report_error("Could not install HD texture & PBR pack", &err),
             }
         }
     }
@@ -147,11 +136,10 @@ impl PackSlot {
     }
 }
 
-/// Shared installation state for onboarding and Options (both HD textures and PBR sidecars).
+/// Shared installation state for onboarding and Options for the unified HD texture & PBR pack.
 #[derive(Resource, Default)]
 pub struct HdTextures {
     pub(super) hd: PackSlot,
-    pub(super) pbr: PackSlot,
 }
 
 impl HdTextures {
@@ -182,38 +170,7 @@ impl HdTextures {
             self.hd.error = Some("HD texture pack download URL is not configured yet.".to_owned());
             return;
         };
-        self.hd.start_install(
-            PackKind::Hd,
-            home,
-            PACK_DIR_NAME,
-            PAK_FILENAME,
-            release,
-            allow_local_http,
-        );
-    }
-
-    pub(in crate::ui) fn pbr_request_edit(&mut self, home: &Path, edit: PackEdit) {
-        self.pbr.request_edit(home, edit);
-    }
-
-    pub(in crate::ui) fn start_pbr_install(&mut self, home: &Path) {
-        if self.pbr.is_busy() {
-            return;
-        }
-        let config = PbrPackConfig::from_env();
-        let Some(release) = config.release else {
-            self.pbr.error =
-                Some("PBR sidecar pack download URL is not configured yet.".to_owned());
-            return;
-        };
-        self.pbr.start_install(
-            PackKind::Pbr,
-            home,
-            config.dir_name,
-            config.pak_filename,
-            release,
-            config.allow_local_http,
-        );
+        self.hd.start_install(home, release, allow_local_http);
     }
 }
 
@@ -256,30 +213,19 @@ fn copy_exact(
     output.sync_all()
 }
 
-#[allow(clippy::too_many_arguments)]
 fn install_pack(
-    kind: PackKind,
     home: &Path,
-    dir_name: &str,
-    pak_filename: &str,
     release: &PackRelease,
     allow_local_http: bool,
     cancel: &AtomicBool,
     tx: &mpsc::Sender<InstallUpdate>,
 ) -> io::Result<()> {
-    let root = pack_root_for(home, dir_name);
+    let root = pack_root(home);
     let _lock = lock_pack(&root)?;
-    let already_installed = match kind {
-        PackKind::Hd => matches!(
-            pack_status(home),
-            PackStatus::Enabled | PackStatus::Disabled
-        ),
-        PackKind::Pbr => matches!(
-            PbrPackConfig::from_env().status(home),
-            PackStatus::Enabled | PackStatus::Disabled
-        ),
-    };
-    if already_installed {
+    if matches!(
+        pack_status(home),
+        PackStatus::Enabled | PackStatus::Disabled
+    ) {
         return Ok(());
     }
     let staging = root.join("staging");
@@ -288,7 +234,7 @@ fn install_pack(
     let result = (|| {
         download_and_verify(
             &staging,
-            pak_filename,
+            PAK_FILENAME,
             release,
             allow_local_http,
             cancel,
@@ -298,7 +244,6 @@ fn install_pack(
         let _ = tx.send(InstallUpdate::Progress(InstallProgress::Installing));
         let installed = root.join("installed");
         missing_ok(fs::remove_file(root.join("enabled")))?;
-        missing_ok(fs::remove_file(root.join("disabled")))?;
         missing_ok(fs::remove_dir_all(&installed))?;
         fs::rename(&staging, installed)
     })();
@@ -380,10 +325,7 @@ pub(in crate::ui) fn update_hd_textures_system(
     mut texture_cache: Option<ResMut<TextureCache>>,
 ) {
     if pack.hd.job.is_some() {
-        pack.hd.poll_install(PackKind::Hd);
-    }
-    if pack.pbr.job.is_some() {
-        pack.pbr.poll_install(PackKind::Pbr);
+        pack.hd.poll_install();
     }
     if !can_manage(*screen.get(), session.as_deref()) {
         return;
@@ -393,7 +335,7 @@ pub(in crate::ui) fn update_hd_textures_system(
         && let Some((home, edit)) = pack.hd.pending_edit.take()
     {
         let was_enabled = pack_status(&home) == PackStatus::Enabled;
-        // Release the mounted archive handles before removing the files.
+        // Release the mounted archive and cached PBR sidecar handles before removing the files.
         let remove_after_reload = was_enabled && matches!(edit, PackEdit::Remove);
         let current_edit = if remove_after_reload {
             PackEdit::Disable
@@ -402,7 +344,8 @@ pub(in crate::ui) fn update_hd_textures_system(
         };
         let result = current_edit.apply(&home);
         if let Err(err) = &result {
-            pack.hd.report_error("Could not update HD textures", err);
+            pack.hd
+                .report_error("Could not update HD texture & PBR pack", err);
         }
         if was_enabled != (pack_status(&home) == PackStatus::Enabled)
             && *screen.get() != UiScreen::FirstLaunchWizard
@@ -414,6 +357,7 @@ pub(in crate::ui) fn update_hd_textures_system(
             if crate::config::mount_vfs(&mut commands, session, &config) {
                 if let Some(cache) = texture_cache.as_deref_mut() {
                     cache.clear();
+                    cache.configure_visual_lab(false, None);
                 }
             } else {
                 pack.hd.report_error(
@@ -425,33 +369,6 @@ pub(in crate::ui) fn update_hd_textures_system(
         }
         if remove_after_reload && result.is_ok() {
             pack.request_edit(&home, PackEdit::Remove);
-        }
-    }
-
-    if pack.pbr.job.is_none()
-        && let Some((home, edit)) = pack.pbr.pending_edit.take()
-    {
-        let config = PbrPackConfig::from_env();
-        let was_enabled = config.status(&home) == PackStatus::Enabled;
-        // Drop cached ZipArchive file handles before deleting installed `.pk3` files.
-        let remove_after_clear = was_enabled && matches!(edit, PackEdit::Remove);
-        let current_edit = if remove_after_clear {
-            PackEdit::Disable
-        } else {
-            edit
-        };
-        let result = config.apply_edit(&home, current_edit);
-        if let Err(err) = &result {
-            pack.pbr
-                .report_error("Could not update PBR sidecar pack", err);
-        } else if was_enabled != (config.status(&home) == PackStatus::Enabled)
-            && let Some(cache) = texture_cache.as_deref_mut()
-        {
-            cache.clear();
-            cache.configure_visual_lab(false, None);
-        }
-        if remove_after_clear && result.is_ok() {
-            pack.pbr_request_edit(&home, PackEdit::Remove);
         }
     }
 }

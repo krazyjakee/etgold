@@ -469,7 +469,6 @@ pub(super) fn render_active_settings_page(
             let monitor_names = monitor_names(monitors);
             render_display_tab(ui, draft, cvars, video, now, &monitor_names);
         }
-        SettingsTab::Network => render_network_tab(ui, cvars),
         SettingsTab::Game => render_game_tab(ui, draft, cvars),
         SettingsTab::Downloads => render_downloads_tab(ui, cvars),
         SettingsTab::Screenshots => render_screenshots_tab(ui, cvars),

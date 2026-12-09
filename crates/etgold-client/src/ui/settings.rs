@@ -1,5 +1,5 @@
 //! ET:Legacy-styled Options UI: grouped category navigation
-//! (**GAME**, **VIEW / HUD**, **CONTROLS**, **SYSTEM** [Graphics, Display, Audio, Network,
+//! (**GAME**, **VIEW / HUD**, **CONTROLS**, **SYSTEM** [Graphics, Display, Audio,
 //! Downloads, Screenshots, Console], **IMPORT CONFIG**), live two-way `CvarStore` sync without
 //! clobbering unrelated cvars, 5-bus audio mixer with output device & focus-mute controls,
 //! `m_pitch` single-source-of-truth Invert-Y, primary/secondary keybind remapper, stock & custom
@@ -82,7 +82,7 @@ pub enum OptionsSection {
     Controls,
     /// Player identity, gameplay preferences, HUD scale, crosshair, and language.
     Gameplay,
-    /// Bandwidth presets, server autodownloads, and client updates.
+    /// Server autodownloads, community mirrors, and client updates.
     Network,
     /// Console, screenshots, legacy `etconfig.cfg` import, and experimental Visual Lab.
     Advanced,
@@ -107,7 +107,7 @@ impl OptionsSection {
             Self::Audio => "AUDIO",
             Self::Controls => "CONTROLS",
             Self::Gameplay => "GAMEPLAY & HUD",
-            Self::Network => "NETWORK & UPDATES",
+            Self::Network => "DOWNLOADS & UPDATES",
             Self::Advanced => "ADVANCED",
         }
     }
@@ -120,7 +120,7 @@ impl OptionsSection {
             Self::Audio => "5-Bus Mixer, Output Device",
             Self::Controls => "Mouse, Keybinds, Controller",
             Self::Gameplay => "Name, FOV, Crosshair, Chat",
-            Self::Network => "Bandwidth, Downloads, Updates",
+            Self::Network => "Server Downloads, Updates",
             Self::Advanced => "Console, Shots, Import, Lab",
         }
     }
@@ -133,7 +133,7 @@ impl OptionsSection {
             Self::Audio => &[SettingsTab::Audio],
             Self::Controls => &[SettingsTab::Controls, SettingsTab::Controller],
             Self::Gameplay => &[SettingsTab::Game, SettingsTab::Hud],
-            Self::Network => &[SettingsTab::Network, SettingsTab::Downloads],
+            Self::Network => &[SettingsTab::Downloads],
             Self::Advanced => &[
                 SettingsTab::Console,
                 SettingsTab::Screenshots,
@@ -151,7 +151,7 @@ impl OptionsSection {
             SettingsTab::Audio => Self::Audio,
             SettingsTab::Controls | SettingsTab::Controller => Self::Controls,
             SettingsTab::Game | SettingsTab::Hud => Self::Gameplay,
-            SettingsTab::Network | SettingsTab::Downloads => Self::Network,
+            SettingsTab::Downloads => Self::Network,
             SettingsTab::Console
             | SettingsTab::Screenshots
             | SettingsTab::ConfigImport
@@ -169,7 +169,7 @@ pub enum SettingsCategory {
     ViewHud,
     /// Mouse sensitivity, raw input, Invert-Y (`m_pitch`), and keybind remapper.
     Controls,
-    /// Graphics, Display, Audio, Network, Downloads, Screenshots, Console.
+    /// Graphics, Display, Audio, Downloads, Screenshots, Console.
     #[default]
     System,
     /// Legacy `etconfig.cfg` importer & summary report.
@@ -224,8 +224,6 @@ pub enum SettingsTab {
     Controller,
     /// HUD scale and stock/custom crosshair customization.
     Hud,
-    /// `rate` / `snaps` / `cl_maxpackets` / `cl_timeNudge` presets.
-    Network,
     /// Player name, `cl_run`, weapon autoswitch / autoreload, `cg_autoAction`.
     Game,
     /// `cl_allowDownload` / `cl_wwwDownload`.
@@ -243,12 +241,11 @@ impl SettingsTab {
     pub const CONTROLS_TABS: [Self; 2] = [Self::Controls, Self::Controller];
 
     /// Sub-pages grouped under [`SettingsCategory::System`].
-    pub const SYSTEM_TABS: [Self; 8] = [
+    pub const SYSTEM_TABS: [Self; 7] = [
         Self::Graphics,
         Self::VisualLab,
         Self::Display,
         Self::Audio,
-        Self::Network,
         Self::Downloads,
         Self::Screenshots,
         Self::Console,
@@ -266,7 +263,6 @@ impl SettingsTab {
             | Self::VisualLab
             | Self::Display
             | Self::Audio
-            | Self::Network
             | Self::Downloads
             | Self::Screenshots
             | Self::Console => SettingsCategory::System,
@@ -285,7 +281,6 @@ impl SettingsTab {
             Self::Controller => "Controller",
             Self::Hud => "View / HUD",
             Self::Game => "Game",
-            Self::Network => "Network",
             Self::Downloads => "Downloads",
             Self::Screenshots => "Screenshots",
             Self::Console => "Console",
@@ -305,7 +300,6 @@ impl SettingsTab {
             Self::VisualLab => "SYSTEM  >  VISUAL LAB (EXPERIMENTAL)",
             Self::Display => "SYSTEM  >  DISPLAY",
             Self::Audio => "SYSTEM  >  AUDIO",
-            Self::Network => "SYSTEM  >  NETWORK",
             Self::Downloads => "SYSTEM  >  DOWNLOADS",
             Self::Screenshots => "SYSTEM  >  SCREENSHOTS",
             Self::Console => "SYSTEM  >  CONSOLE",
@@ -322,6 +316,9 @@ impl SettingsTab {
             .filter(|c| !matches!(c, ' ' | '-' | '_' | '/'))
             .collect::<String>()
             .to_ascii_lowercase();
+        if key == "network" {
+            return Some(Self::Downloads);
+        }
         let all = [
             Self::Display,
             Self::Graphics,
@@ -330,7 +327,6 @@ impl SettingsTab {
             Self::Controls,
             Self::Controller,
             Self::Hud,
-            Self::Network,
             Self::Game,
             Self::Downloads,
             Self::Screenshots,
@@ -349,7 +345,7 @@ impl SettingsTab {
     }
 
     /// All selectable tabs in display order (used for live settings search).
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 12] = [
         Self::Graphics,
         Self::Display,
         Self::Audio,
@@ -357,7 +353,6 @@ impl SettingsTab {
         Self::Controller,
         Self::Game,
         Self::Hud,
-        Self::Network,
         Self::Downloads,
         Self::Console,
         Self::Screenshots,
@@ -390,11 +385,8 @@ impl SettingsTab {
             Self::Hud => {
                 "view hud scale profile edit crosshair scope reticle optics fps speed timer lagometer gun muzzle flash cg_hudscale cg_althud"
             }
-            Self::Network => {
-                "network connection rate snaps maxpackets timenudge packetdup bandwidth fiber lan"
-            }
             Self::Downloads => {
-                "downloads autodownload http mirror pk3 updates check version cl_allowdownload cl_wwwdownload com_updatecheck"
+                "downloads autodownload http mirror pk3 updates check version network cl_allowdownload cl_wwwdownload com_updatecheck"
             }
             Self::Screenshots => {
                 "screenshots demos format png jpeg tga quality autofolders r_screenshotformat"

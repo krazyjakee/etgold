@@ -174,8 +174,8 @@ impl Default for CvarStore {
         );
         // `cl_mirrorFallback` / `cl_mirrorURLs`: community `.pk3` mirror fallback.
         crate::bridge::download::register_mirror_cvars(&mut reg);
-        let _ = reg.register_i32("rate", 45000, CvarFlags::ARCHIVE | CvarFlags::USERINFO);
-        let _ = reg.register_i32("snaps", 20, CvarFlags::ARCHIVE | CvarFlags::USERINFO);
+        let _ = reg.register_i32("rate", 90000, CvarFlags::ARCHIVE | CvarFlags::USERINFO);
+        let _ = reg.register_i32("snaps", 40, CvarFlags::ARCHIVE | CvarFlags::USERINFO);
 
         Self(reg)
     }

@@ -2,60 +2,49 @@
 
 use super::*;
 
-pub(super) fn render_graphics_tab(
+fn render_preset_card(
     ui: &mut egui::Ui,
-    draft: &mut SettingsDraft,
-    cvars: &mut CvarRegistry,
-    preset_writer: &mut MessageWriter<GraphicsPresetChangedEvent>,
-    hardware_profile: Option<&HardwareProfileState>,
-    mut render_settings: Option<&mut ResMut<'_, RenderSettings>>,
-) {
-    et_subwindow(ui, "GRAPHICS PRESETS", |ui| {
-        let gap = 6.0;
-        let card_w = ((ui.available_width() - 2.0 * gap) / 3.0).max(110.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            for (preset, desc) in [
-                (
-                    GraphicsPreset::EtGold,
-                    "Enhanced lighting, water, sky IBL, shadows & foliage.",
-                ),
-                (
-                    GraphicsPreset::Classic,
-                    "Pure SDR 2003 W:ET stock parity for maximum FPS.",
-                ),
-                (
-                    GraphicsPreset::Custom,
-                    "Individually tuned visual quality and enhancements.",
-                ),
-            ] {
-                let selected = draft.preset == preset;
-                let clickable = preset != GraphicsPreset::Custom;
-                let fill = if selected {
-                    egui_colors::ET_OLIVE_ACTIVE
-                } else {
-                    egui_colors::ET_TAB_BG
-                };
-                let stroke = if selected {
-                    egui_colors::ET_BORDER_HOVER
-                } else {
-                    egui_colors::ET_BORDER
-                };
-                let resp = et_box_frame(fill, stroke, egui::Margin::symmetric(8, 6))
+    card_w: f32,
+    preset: GraphicsPreset,
+    desc: &str,
+    selected: bool,
+) -> egui::Response {
+    let fill = if selected {
+        egui_colors::ET_OLIVE_ACTIVE
+    } else {
+        egui_colors::ET_TAB_BG
+    };
+    let stroke = if selected {
+        egui_colors::ET_BORDER_HOVER
+    } else {
+        egui_colors::ET_BORDER
+    };
+    let title_color = if selected {
+        egui_colors::ET_TEXT_HOVER
+    } else {
+        egui_colors::ET_TEXT_BUTTON
+    };
+    let inner_w = (card_w - 16.0).max(90.0);
+    let resp = ui
+        .allocate_ui_with_layout(
+            egui::vec2(card_w, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_min_width(card_w);
+                ui.set_max_width(card_w);
+                et_box_frame(fill, stroke, egui::Margin::symmetric(8, 6))
                     .show(ui, |ui| {
-                        ui.set_width((card_w - 18.0).max(90.0));
+                        ui.set_min_width(inner_w);
+                        ui.set_max_width(inner_w);
                         ui.set_min_height(46.0);
                         ui.horizontal(|ui| {
+                            ui.set_width(inner_w);
                             ui.label(
                                 egui::RichText::new(preset.label().to_ascii_uppercase())
                                     .monospace()
                                     .size(11.5)
                                     .strong()
-                                    .color(if selected {
-                                        egui_colors::ET_TEXT_HOVER
-                                    } else {
-                                        egui_colors::ET_TEXT_BUTTON
-                                    }),
+                                    .color(title_color),
                             );
                             if selected {
                                 ui.with_layout(
@@ -73,22 +62,60 @@ pub(super) fn render_graphics_tab(
                             }
                         });
                         ui.add_space(2.0);
-                        ui.label(
-                            egui::RichText::new(desc)
-                                .size(10.0)
-                                .color(egui_colors::TEXT_MUTED),
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(desc)
+                                    .size(10.0)
+                                    .color(egui_colors::TEXT_MUTED),
+                            )
+                            .wrap(),
                         );
                     })
-                    .response;
-                if selected {
-                    let r = resp.rect;
-                    ui.painter().rect_filled(
-                        egui::Rect::from_min_max(r.min, egui::pos2(r.right(), r.top() + 2.0)),
-                        egui::CornerRadius::ZERO,
-                        egui_colors::ET_TEXT_HOVER,
-                    );
-                }
-                if clickable {
+                    .response
+            },
+        )
+        .inner;
+    if selected {
+        let r = resp.rect;
+        ui.painter().rect_filled(
+            egui::Rect::from_min_max(r.min, egui::pos2(r.right(), r.top() + 2.0)),
+            egui::CornerRadius::ZERO,
+            egui_colors::ET_TEXT_HOVER,
+        );
+    }
+    resp
+}
+
+pub(super) fn render_graphics_tab(
+    ui: &mut egui::Ui,
+    draft: &mut SettingsDraft,
+    cvars: &mut CvarRegistry,
+    preset_writer: &mut MessageWriter<GraphicsPresetChangedEvent>,
+    hardware_profile: Option<&HardwareProfileState>,
+    mut render_settings: Option<&mut ResMut<'_, RenderSettings>>,
+) {
+    et_subwindow(ui, "GRAPHICS PRESETS", |ui| {
+        let gap = 6.0;
+        let card_w = ((ui.available_width() - 2.0 * gap) / 3.0).max(110.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for (preset, desc) in [
+                (
+                    GraphicsPreset::EtGold,
+                    "Enhanced lighting, water, sky IBL & shadows.",
+                ),
+                (
+                    GraphicsPreset::Classic,
+                    "Pure 2003 W:ET SDR parity for maximum FPS.",
+                ),
+                (
+                    GraphicsPreset::Custom,
+                    "Individually tuned quality & enhancements.",
+                ),
+            ] {
+                let selected = draft.preset == preset;
+                let resp = render_preset_card(ui, card_w, preset, desc, selected);
+                if preset != GraphicsPreset::Custom {
                     let click_resp = resp.interact(egui::Sense::click());
                     crate::ui::theme::wire_ui_button_audio(
                         ui,
