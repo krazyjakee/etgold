@@ -47,7 +47,10 @@ fn cosmetic_pbr_pack_discovery_includes_enabled_hd_pack_and_manual_pbr_overrides
     let pbr_pak = pbr_root.join("installed").join("z_etgold_pbr_v1.pk3");
     fs::create_dir_all(pbr_pak.parent().expect("parent")).expect("mkdir");
     fs::write(&pbr_pak, b"PK\x03\x04pbr").expect("write pbr pak");
-    assert_eq!(cosmetic_pbr_pack_paks(&home.0), vec![pbr_pak, hd_pak.clone()]);
+    assert_eq!(
+        cosmetic_pbr_pack_paks(&home.0),
+        vec![pbr_pak, hd_pak.clone()]
+    );
 
     // A `disabled` marker silences manual `etgold-pbr` overrides while keeping unified `etgold-hd`.
     fs::write(pbr_root.join("disabled"), b"").expect("disable pbr");

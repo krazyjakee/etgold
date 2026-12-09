@@ -502,7 +502,10 @@ fn grouped_categories_map_all_tabs_cleanly() {
         assert_eq!(sub.category(), SettingsCategory::System);
     }
     assert_eq!(OptionsSection::Network.tabs(), &[SettingsTab::Downloads]);
-    assert_eq!(SettingsTab::from_arg("network"), Some(SettingsTab::Downloads));
+    assert_eq!(
+        SettingsTab::from_arg("network"),
+        Some(SettingsTab::Downloads)
+    );
 }
 
 #[test]

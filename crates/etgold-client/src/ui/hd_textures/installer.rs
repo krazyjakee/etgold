@@ -80,8 +80,13 @@ impl PackSlot {
         let worker = std::thread::Builder::new()
             .name("etgold-hd-textures".into())
             .spawn(move || {
-                let result =
-                    install_pack(&worker_home, &release, allow_local_http, &worker_cancel, &tx);
+                let result = install_pack(
+                    &worker_home,
+                    &release,
+                    allow_local_http,
+                    &worker_cancel,
+                    &tx,
+                );
                 let _ = tx.send(InstallUpdate::Finished(result));
             });
         match worker {
@@ -217,7 +222,10 @@ fn install_pack(
 ) -> io::Result<()> {
     let root = pack_root(home);
     let _lock = lock_pack(&root)?;
-    if matches!(pack_status(home), PackStatus::Enabled | PackStatus::Disabled) {
+    if matches!(
+        pack_status(home),
+        PackStatus::Enabled | PackStatus::Disabled
+    ) {
         return Ok(());
     }
     let staging = root.join("staging");
