@@ -185,7 +185,9 @@ impl ActiveSmokePlume {
     #[must_use]
     pub fn occludes_point(&self, point: Vec3) -> bool {
         self.current_opacity() > 0.25
-            && self.to_occlusion_metric(point - self.center).length_squared()
+            && self
+                .to_occlusion_metric(point - self.center)
+                .length_squared()
                 <= self.occlusion_radius * self.occlusion_radius
     }
 

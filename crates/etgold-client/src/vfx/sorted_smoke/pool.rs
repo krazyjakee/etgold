@@ -742,13 +742,13 @@ pub fn simulate_sorted_smoke_system(
     if dt > 0.0 {
         let mut i = 0;
         while i < pool.particles.len() {
-            // Sync live `CovertSmoke` expiry distance with `effect1Time * 0.5`
-            // (`CG_AddSmokeSprites`: unlinked / fading canisters fall back to `320 u`).
-            if matches!(
+            let is_covert = matches!(
                 pool.particles[i].kind,
                 SortedSmokeEmitterKind::CovertSmoke { .. }
-            ) && let Some(emitter_ent) = pool.particles[i].emitter
-            {
+            );
+            // Sync live `CovertSmoke` expiry distance with `effect1Time * 0.5`
+            // (`CG_AddSmokeSprites`: unlinked / fading canisters fall back to `320 u`).
+            if is_covert && let Some(emitter_ent) = pool.particles[i].emitter {
                 let travel_radius = pool
                     .covert_travel_radii
                     .get(&emitter_ent)
@@ -760,10 +760,6 @@ pub fn simulate_sorted_smoke_system(
                 pool.swap_remove_particle(i);
                 continue;
             }
-            let is_covert = matches!(
-                pool.particles[i].kind,
-                SortedSmokeEmitterKind::CovertSmoke { .. }
-            );
             let mut killed_by_solid = false;
             {
                 let p = &mut pool.particles[i];
@@ -797,27 +793,30 @@ pub fn simulate_sorted_smoke_system(
                 } else {
                     p.age += dt;
                     if is_covert {
-                        let next_pos = p.pos + p.vel * dt;
-                        if let Some(clip) = clip {
-                            let tr = clip.box_trace(
-                                bevy_to_et_pos(p.pos),
-                                bevy_to_et_pos(next_pos),
-                                glam::Vec3::ZERO,
-                                glam::Vec3::ZERO,
-                                0,
-                                CONTENTS_SOLID,
-                            );
-                            if tr.fraction < 1.0 {
-                                if p.age * SMOKEBOMB_SMOKE_VELOCITY < SMOKEBOMB_MIN_HIT_DIST {
-                                    killed_by_solid = true;
+                        if p.vel.length_squared() > 0.0 {
+                            let next_pos = p.pos + p.vel * dt;
+                            if let Some(clip) = clip {
+                                let tr = clip.box_trace(
+                                    bevy_to_et_pos(p.pos),
+                                    bevy_to_et_pos(next_pos),
+                                    glam::Vec3::ZERO,
+                                    glam::Vec3::ZERO,
+                                    0,
+                                    CONTENTS_SOLID,
+                                );
+                                if tr.fraction < 1.0 {
+                                    if p.age * SMOKEBOMB_SMOKE_VELOCITY < SMOKEBOMB_MIN_HIT_DIST {
+                                        killed_by_solid = true;
+                                    } else {
+                                        p.pos = et_to_bevy_pos(tr.end_pos);
+                                        p.vel = Vec3::ZERO;
+                                    }
                                 } else {
-                                    p.pos = et_to_bevy_pos(tr.end_pos);
+                                    p.pos = next_pos;
                                 }
                             } else {
                                 p.pos = next_pos;
                             }
-                        } else {
-                            p.pos = next_pos;
                         }
                     } else {
                         if p.drag_first {

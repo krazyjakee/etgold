@@ -391,8 +391,8 @@ pub fn build_continuous_effect_entity(
             let raw_radius = match effect.spec.radius {
                 Some(r) => ((r / 0.60).round() as i32).clamp(24, SMOKE_GRENADE_MAX_RAW_RADIUS),
                 None => {
-                    let span = (SMOKE_GRENADE_MAX_RAW_RADIUS - SMOKE_GRENADE_INITIAL_RAW_RADIUS)
-                        as f32;
+                    let span =
+                        (SMOKE_GRENADE_MAX_RAW_RADIUS - SMOKE_GRENADE_INITIAL_RAW_RADIUS) as f32;
                     let frac = (elapsed_since_fire_ms as f32 / 1_000.0).clamp(0.0, 1.0);
                     let raw = SMOKE_GRENADE_INITIAL_RAW_RADIUS as f32 + span * frac;
                     let scaled = (raw * effect.spec.scale).round() as i32;
