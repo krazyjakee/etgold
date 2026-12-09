@@ -1,0 +1,18 @@
+# ETGold prop manifest for Dublon Island: filing_cabinet_steel
+
+[prop]
+name = "filing_cabinet_steel"
+author = "ETGold"
+license = "GPL-3.0-or-later"
+category = "interior_furniture"
+has_collision = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [24.0, 28.0, 52.0]
+forward_axis = "+X"
+description = "4-drawer steel military filing cabinet"
+
+[[material]]
+slot = "stock_vfs"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

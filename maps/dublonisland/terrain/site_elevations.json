@@ -208,7 +208,10 @@
         ],
         "z": 720,
         "radius": 1500
-      }
+      },
+      "shares_edge_with": [
+        "Tunnel 4: Citadel Top Portal Forecourt"
+      ]
     },
     {
       "name": "4th Fleet Naval Hospital (flag_hospital)",
@@ -635,8 +638,8 @@
     {
       "name": "Tunnel 1: Comms Tunnel South Portal",
       "center": [
-        -3400,
-        900
+        -3460,
+        968
       ],
       "sampled_z": 128.01,
       "target_z": 128,
@@ -648,13 +651,13 @@
           900
         ],
         "z": 128,
-        "radius": 288
+        "radius": 240
       }
     },
     {
       "name": "Tunnel 1: Comms Tunnel North Portal",
       "center": [
-        -6240,
+        -6360,
         2432
       ],
       "sampled_z": 128.01,
@@ -663,11 +666,87 @@
       "flat_ok": true,
       "contract": {
         "center": [
-          -6240,
+          -6360,
           2432
         ],
         "z": 128,
-        "radius": 256
+        "radius": 220
+      }
+    },
+    {
+      "name": "Tunnel 3: Roro SE Portal Forecourt",
+      "center": [
+        -12080,
+        4440
+      ],
+      "sampled_z": 324.01,
+      "target_z": 324,
+      "max_abs_dev_over_pad": 0.013,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          -12080,
+          4440
+        ],
+        "z": 324,
+        "radius": 220
+      }
+    },
+    {
+      "name": "Tunnel 3: Roro West Portal Forecourt",
+      "center": [
+        -15280,
+        5600
+      ],
+      "sampled_z": 324.01,
+      "target_z": 324,
+      "max_abs_dev_over_pad": 0.013,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          -15280,
+          5600
+        ],
+        "z": 324,
+        "radius": 220
+      }
+    },
+    {
+      "name": "Tunnel 4: Citadel South Portal Forecourt",
+      "center": [
+        -3600,
+        13960
+      ],
+      "sampled_z": 512.02,
+      "target_z": 512,
+      "max_abs_dev_over_pad": 0.016,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          -3600,
+          13960
+        ],
+        "z": 512,
+        "radius": 220
+      }
+    },
+    {
+      "name": "Tunnel 4: Citadel Top Portal Forecourt",
+      "center": [
+        -4640,
+        15820
+      ],
+      "sampled_z": 720.02,
+      "target_z": 720,
+      "max_abs_dev_over_pad": 0.019,
+      "flat_ok": true,
+      "contract": {
+        "center": [
+          -4640,
+          15820
+        ],
+        "z": 720,
+        "radius": 220
       }
     },
     {
@@ -830,40 +909,40 @@
       "name": "Tunnel 1: 100 m Comms Tunnel (South + Central + North galleries, roof +296, req >= +420)",
       "floor_z": 128.0,
       "required_surface_z": 420.0,
-      "min_surface_z_over_interior": 128.0,
-      "min_overburden_u": 0.0,
-      "overburden_ok": false
+      "min_surface_z_over_interior": 468.0,
+      "min_overburden_u": 340.0,
+      "overburden_ok": true
     },
     {
       "name": "Tunnel 2: Aircraft Cavern + East Diesel Vault (roof +304..+324, req >= +460)",
       "floor_z": 160.0,
       "required_surface_z": 460.0,
-      "min_surface_z_over_interior": 132.1,
-      "min_overburden_u": -27.9,
-      "overburden_ok": false
+      "min_surface_z_over_interior": 495.9,
+      "min_overburden_u": 335.9,
+      "overburden_ok": true
     },
     {
       "name": "Tunnel 2b: SW Apron Flank Drift (roof +240, req >= +360)",
       "floor_z": 72.0,
       "required_surface_z": 360.0,
-      "min_surface_z_over_interior": 72.0,
-      "min_overburden_u": 0.0,
-      "overburden_ok": false
+      "min_surface_z_over_interior": 433.8,
+      "min_overburden_u": 361.8,
+      "overburden_ok": true
     },
     {
       "name": "Tunnel 3: Roro Underground HQ Main E-W (roof +536, req >= +660)",
       "floor_z": 384.0,
       "required_surface_z": 660.0,
-      "min_surface_z_over_interior": 384.0,
-      "min_overburden_u": 0.0,
-      "overburden_ok": false
+      "min_surface_z_over_interior": 708.0,
+      "min_overburden_u": 324.0,
+      "overburden_ok": true
     },
     {
       "name": "Tunnel 3b: Roro Underground HQ SE Flank (roof +536, req >= +660)",
       "floor_z": 384.0,
       "required_surface_z": 660.0,
-      "min_surface_z_over_interior": 439.6,
-      "min_overburden_u": 55.6,
+      "min_surface_z_over_interior": 429.5,
+      "min_overburden_u": 45.5,
       "overburden_ok": false
     },
     {
@@ -1368,6 +1447,82 @@
       "max_grade": 0.13,
       "length": 6529.2
     },
+    "t4_south_spur": {
+      "points": [
+        [
+          -1000,
+          14200
+        ],
+        [
+          -2000,
+          14200
+        ],
+        [
+          -2800,
+          14200
+        ],
+        [
+          -3600,
+          13960
+        ]
+      ],
+      "max_grade": 0.185,
+      "length": 2635.2
+    },
+    "t4_citadel_spur": {
+      "points": [
+        [
+          -4400,
+          17400
+        ],
+        [
+          -4640,
+          16600
+        ],
+        [
+          -4640,
+          15820
+        ]
+      ],
+      "max_grade": 0.0,
+      "length": 1615.2
+    },
+    "t3_se_spur": {
+      "points": [
+        [
+          -11800,
+          5800
+        ],
+        [
+          -11800,
+          5100
+        ],
+        [
+          -12080,
+          4440
+        ]
+      ],
+      "max_grade": 0.441,
+      "length": 1416.9
+    },
+    "t3_west_spur": {
+      "points": [
+        [
+          -15800,
+          4600
+        ],
+        [
+          -15500,
+          5150
+        ],
+        [
+          -15280,
+          5600
+        ]
+      ],
+      "max_grade": 0.176,
+      "length": 1127.4
+    },
     "north_shore_east": {
       "points": [
         [
@@ -1526,7 +1681,7 @@
         -12800
       ],
       "target": ">=480",
-      "sampled_z": 609.81
+      "sampled_z": 609.75
     },
     {
       "name": "Tunnel 5 road start",

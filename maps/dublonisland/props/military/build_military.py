@@ -647,17 +647,23 @@ def build_pumps_destroyed(c: MM, collide):
 
 
 # =============================================================================================
-# Kuchua bridge span
+# Kuchua bridge span (widened to 336 u total / 284 u clear roadway for tanks, trucks & amtracs)
 # =============================================================================================
+BRIDGE_HW = 168.0  # +/-168 u -> 336 u total width (parapets 152..168, curbs 142..152, clear deck 284 u)
+
+
 def span_parts(c, x0, x1, m: Matrix, accs, lod1, cols, tag):
     deck, para, dark = accs
     # parapet face 1.5 u proud of the deck edge, coping 2 u proud of the parapet, so no two
     # materials share a side plane (even once the destroyed halves are tilted)
-    parts = [("deck", deck, (x0, -112, -24), (x1, 112, 0)),
-             ("para_l", para, (x0, 96, 0), (x1, 113.5, 32)), ("para_r", para, (x0, -113.5, 0), (x1, -96, 32)),
-             ("cope_l", deck, (x0, 94, 32), (x1, 115.5, 36)), ("cope_r", deck, (x0, -115.5, 32), (x1, -94, 36)),
-             ("curb_l", deck, (x0, 84, 0), (x1, 96, 6)), ("curb_r", deck, (x0, -96, 0), (x1, -84, 6))]
-    for y in (-64.0, 0.0, 64.0):
+    parts = [("deck", deck, (x0, -BRIDGE_HW, -24), (x1, BRIDGE_HW, 0)),
+             ("para_l", para, (x0, 152, 0), (x1, BRIDGE_HW + 1.5, 32)),
+             ("para_r", para, (x0, -(BRIDGE_HW + 1.5), 0), (x1, -152, 32)),
+             ("cope_l", deck, (x0, 150, 32), (x1, BRIDGE_HW + 3.5, 36)),
+             ("cope_r", deck, (x0, -(BRIDGE_HW + 3.5), 32), (x1, -150, 36)),
+             ("curb_l", deck, (x0, 142, 0), (x1, 152, 6)),
+             ("curb_r", deck, (x0, -152, 0), (x1, -142, 6))]
+    for y in (-112.0, -38.0, 38.0, 112.0):
         parts.append((f"girder_{int(y)}", deck, (x0, y - 10, -60), (x1, y + 10, -24)))
     for name, acc, lo, hi in parts:
         mbox(acc, lo, hi, m)
@@ -667,13 +673,15 @@ def span_parts(c, x0, x1, m: Matrix, accs, lod1, cols, tag):
         for x in range(int(x0) + 64, int(x1) - 16, 128):  # pilasters & diaphragms
             for s in (1, -1):
                 # pilasters stand 2 u proud of the coping (sides & top), footing buried in the curb
-                mbox(para, (x - 6, 90 if s > 0 else -117.5, 2), (x + 6, 117.5 if s > 0 else -90, 38), m)
-            mbox(deck, (x - 4, -74, -50), (x + 4, 74, -24), m)
+                mbox(para, (x - 6, 146 if s > 0 else -(BRIDGE_HW + 5.5), 2),
+                     (x + 6, (BRIDGE_HW + 5.5) if s > 0 else -146, 38), m)
+            mbox(deck, (x - 4, -124, -50), (x + 4, 124, -24), m)
         for x in range(int(x0) + 128, int(x1), 256):  # expansion joints
-            mbox(dark, (x - 2, -84, -2), (x + 2, 84, 1.5), m)
+            mbox(dark, (x - 2, -140, -2), (x + 2, 140, 1.5), m)
         for x in range(int(x0) + 32, int(x1), 64):  # scuppers
             for s in (1, -1):
-                mbox(dark, (x - 4, 111.0 if s > 0 else -115.0, 2), (x + 4, 115.0 if s > 0 else -111.0, 8), m)
+                mbox(dark, (x - 4, 167.0 if s > 0 else -171.0, 2),
+                     (x + 4, 171.0 if s > 0 else -167.0, 8), m)
 
 
 def build_bridge(c: MM, collide):
@@ -684,12 +692,12 @@ def build_bridge(c: MM, collide):
     span_parts(c, -512, 512, Matrix.Identity(4), (deck, para, dark), c.lod1, cols, "span")
     link_all(deck, para, dark)
     if collide:
-        col_box("deck", (-512, -112, -24), (512, 112, 0))
-        col_box("parapet_l", (-512, 96, 0), (512, 113.5, 36))
-        col_box("parapet_r", (-512, -113.5, 0), (512, -96, 36))
-        col_box("curb_l", (-512, 84, 0), (512, 96, 6))
-        col_box("curb_r", (-512, -96, 0), (512, -84, 6))
-        for y in (-64.0, 0.0, 64.0):
+        col_box("deck", (-512, -BRIDGE_HW, -24), (512, BRIDGE_HW, 0))
+        col_box("parapet_l", (-512, 152, 0), (512, BRIDGE_HW + 1.5, 36))
+        col_box("parapet_r", (-512, -(BRIDGE_HW + 1.5), 0), (512, -152, 36))
+        col_box("curb_l", (-512, 142, 0), (512, 152, 6))
+        col_box("curb_r", (-512, -152, 0), (512, -142, 6))
+        for y in (-112.0, -38.0, 38.0, 112.0):
             col_box(f"girder_{int(y)}", (-512, y - 10, -60), (512, y + 10, -24))
 
 
@@ -698,36 +706,50 @@ def build_bridge_destroyed(c: MM, collide):
     para = Acc("parapets", c.board, units_per_tile=128.0)
     dark = Acc("details", c.dark, units_per_tile=64.0)
     rub = Acc("rubble", c.rubble, units_per_tile=96.0)
+    crates = Acc("build_crates", c.rust, units_per_tile=64.0)
     cols = []
     aL, aR = math.radians(20.5), math.radians(22.0)
     mL = Matrix.Translation((-512, 0, 0)) @ Matrix.Rotation(aL, 4, "Y") @ Matrix.Translation((512, 0, 0))
     mR = Matrix.Translation((512, 0, 0)) @ Matrix.Rotation(-aR, 4, "Y") @ Matrix.Translation((-512, 0, 0))
     span_parts(c, -512, -96, mL, (deck, para, dark), c.lod1, cols, "left")
     span_parts(c, 128, 512, mR, (deck, para, dark), c.lod1, cols, "right")
+    # Visible engineer construction-site crate stacks & steel girders on BOTH abutment lips
+    # so players immediately spot where to use pliers to construct the bridge span!
+    id4 = Matrix.Identity(4)
+    for sx in (-1, 1):
+        cx0 = sx * 512 - (44 if sx > 0 else 0)
+        cx1 = sx * 512 + (0 if sx > 0 else 44)
+        # Main supply crate + stacked ammo/timber beam pile on the right/left abutment shoulder
+        mbox(crates, (cx0, 72, 0), (cx1, 128, 30), id4)
+        mbox(crates, (cx0 + 4, 80, 30), (cx1 - 4, 120, 50), id4)
+        mbox(dark, (cx0, -124, 0), (cx1, -68, 16), id4)
+        mbox(para, (cx0 + 6, -118, 16), (cx1 - 6, -74, 28), id4)
+        cols.append((f"crate_{'e' if sx > 0 else 'w'}", box_corners((cx0, 72, 0), (cx1, 128, 50), id4)))
+        cols.append((f"beam_{'e' if sx > 0 else 'w'}", box_corners((cx0, -124, 0), (cx1, -68, 28), id4)))
     rnd = random.Random(41)
     chunks = []
     # jagged broken ends + rebar
     for m, xe, sgn in ((mL, -96, 1), (mR, 128, -1)):
-        for k in range(5 if not c.lod1 else 2):
-            y = -90 + 45 * k + rnd.uniform(-8, 8)
+        for k in range(6 if not c.lod1 else 2):
+            y = -135 + 54 * k + rnd.uniform(-8, 8)
             p = m @ Vector((xe + sgn * rnd.uniform(4, 16), y, -12))
             chunks.append(chunk(deck, p, (16, 14, 14), 500 + k + xe))
         if not c.lod1:
-            for k in range(10):
-                y = -100 + 20 * k
+            for k in range(14):
+                y = -144 + 22 * k
                 p0 = m @ Vector((xe, y, -8))
                 p1 = m @ Vector((xe + sgn * rnd.uniform(14, 30), y + rnd.uniform(-6, 6), rnd.uniform(-20, 8)))
                 dark.prism(p0, p1, 1.6)
     # collapsed centre span slabs on the bay bed
     for k in range(7 if not c.lod1 else 4):
         x = rnd.uniform(-60, 100)
-        y = rnd.uniform(-50, 50)
+        y = rnd.uniform(-75, 75)
         m = Matrix.Translation((x, y, -186 + rnd.uniform(0, 10))) @ Matrix.Rotation(rnd.uniform(0, 3), 4, "Z") @ \
             Matrix.Rotation(math.radians(rnd.uniform(-14, 14)), 4, "X") @ Matrix.Rotation(math.radians(rnd.uniform(-10, 10)), 4, "Y")
         lo, hi = (-rnd.uniform(30, 56), -rnd.uniform(24, 44), -12), (rnd.uniform(30, 56), rnd.uniform(24, 44), 12)
         mbox(rub if k % 2 else deck, lo, hi, m)
         chunks.append(box_corners(lo, hi, m))
-    link_all(deck, para, dark, rub)
+    link_all(deck, para, dark, rub, crates)
     if collide:
         for name, pts in cols:
             prop_lib.add_col_hull(name, pts)
@@ -1021,69 +1043,74 @@ def build_fire_control(c: MM, collide, destroyed=False):
 
 
 # =============================================================================================
-# IJN pillbox
+# IJN pillbox (+6 u raised floor & -24 u solid foundation skirt -> zero terrain Z-fight/poke!)
 # =============================================================================================
+PB_FL = 6.0
+
+
 def pillbox_boxes():
     """(label, lo, hi) solid pieces: walls split around slits and the door, baffle, shelves."""
-    W, I, R0 = 72.0, 54.0, 70.0
+    W, I, F, R0 = 72.0, 54.0, PB_FL, PB_FL + 70.0
     b = [
-        # +X wall (slit y -32..32, z 48..66)
-        ("px_a", (I, -W, 0), (W, -32, R0)), ("px_b", (I, 32, 0), (W, W, R0)),
-        ("px_low", (I, -32, 0), (W, 32, 48)), ("px_top", (I, -32, 66), (W, 32, R0)),
+        # +X wall (slit y -32..32, z F+48..F+66)
+        ("px_a", (I, -W, F), (W, -32, R0)), ("px_b", (I, 32, F), (W, W, R0)),
+        ("px_low", (I, -32, F), (W, 32, F + 48)), ("px_top", (I, -32, F + 66), (W, 32, R0)),
         # +Y wall (slit x -10..54)
-        ("py_a", (-I, I, 0), (-10, W, R0)), ("py_low", (-10, I, 0), (I, W, 48)),
-        ("py_top", (-10, I, 66), (I, W, R0)),
-        # -X wall (door y -54..-14, z 0..64)
-        ("nx_a", (-W, -W, 0), (-I, -I, R0)), ("nx_b", (-W, -14, 0), (-I, W, R0)),
-        ("nx_lintel", (-W, -I, 64), (-I, -14, R0)),
+        ("py_a", (-I, I, F), (-10, W, R0)), ("py_low", (-10, I, F), (I, W, F + 48)),
+        ("py_top", (-10, I, F + 66), (I, W, R0)),
+        # -X wall (door y -54..-14, z F..F+64)
+        ("nx_a", (-W, -W, F), (-I, -I, R0)), ("nx_b", (-W, -14, F), (-I, W, R0)),
+        ("nx_lintel", (-W, -I, F + 64), (-I, -14, R0)),
         # -Y wall
-        ("ny", (-I, -W, 0), (I, -I, R0)),
+        ("ny", (-I, -W, F), (I, -I, R0)),
         # internal blast baffle shielding the door
-        ("baffle", (-14, -I, 0), (-4, 0, R0)),
+        ("baffle", (-14, -I, F), (-4, 0, R0)),
         # MG shelves under the slits
-        ("shelf_x", (40, -34, 40), (I, 34, 46)), ("shelf_y", (-8, 40, 40), (I, I, 46)),
+        ("shelf_x", (40, -34, F + 40), (I, 34, F + 46)), ("shelf_y", (-8, 40, F + 40), (I, I, F + 46)),
     ]
     return b
 
 
 def build_pillbox(c: MM, collide):
+    F = PB_FL
     walls = Acc("walls", c.algae, units_per_tile=128.0)
     inner = Acc("interior", c.conc, units_per_tile=128.0)
+    # Solid concrete foundation plinth (-24..+6 u) so pillbox seals sloped bluffs & never Z-fights terrain
+    obox(inner, (-72, -72, -24), (72, 72, F))
     for label, lo, hi in pillbox_boxes():
         obox(inner if label.startswith("shelf") or label == "baffle" else walls, lo, hi)
-    roof_pts = [Vector((x, y, 70.0)) for x in (-72, 72) for y in (-72, 72)] + \
-               [Vector((x, y, 80.0)) for x in (-72, 72) for y in (-72, 72)] + \
-               [Vector((x, y, 88.0)) for x in (-60, 60) for y in (-60, 60)]
+    roof_pts = [Vector((x, y, F + 70.0)) for x in (-72, 72) for y in (-72, 72)] + \
+               [Vector((x, y, F + 80.0)) for x in (-72, 72) for y in (-72, 72)] + \
+               [Vector((x, y, F + 88.0)) for x in (-60, 60) for y in (-60, 60)]
     walls.hull(roof_pts)
-    obox(inner, (-54, -54, -8), (54, 54, 0))
     if not c.lod1:
         det = Acc("details", c.dark, units_per_tile=48.0)
         # splayed embrasure frames on the outer faces
-        for (p, axis) in (((72, 0, 57), "x"), ((-1, 72, 57), "y")):
+        for (p, axis) in (((72, 0, F + 57), "x"), ((-1, 72, F + 57), "y")):
             for s in (1, -1):
                 if axis == "x":
-                    walls.hull([(72, s * 32, 48), (72, s * 32, 66), (73.5, s * 40, 44), (73.5, s * 40, 70),
-                                (72, s * 34, 48), (72, s * 34, 66)])
+                    walls.hull([(72, s * 32, F + 48), (72, s * 32, F + 66), (73.5, s * 40, F + 44), (73.5, s * 40, F + 70),
+                                (72, s * 34, F + 48), (72, s * 34, F + 66)])
                 else:
-                    walls.hull([(22 + s * 32, 72, 48), (22 + s * 32, 72, 66), (22 + s * 40, 73.5, 44),
-                                (22 + s * 40, 73.5, 70), (22 + s * 34, 72, 48), (22 + s * 34, 72, 66)])
+                    walls.hull([(22 + s * 32, 72, F + 48), (22 + s * 32, 72, F + 66), (22 + s * 40, 73.5, F + 44),
+                                (22 + s * 40, 73.5, F + 70), (22 + s * 34, 72, F + 48), (22 + s * 34, 72, F + 66)])
             if axis == "x":
-                walls.hull([(72, -40, 66), (72, 40, 66), (73.5, -40, 70), (73.5, 40, 70), (72, -40, 68), (72, 40, 68)])
+                walls.hull([(72, -40, F + 66), (72, 40, F + 66), (73.5, -40, F + 70), (73.5, 40, F + 70), (72, -40, F + 68), (72, 40, F + 68)])
             else:
-                walls.hull([(-18, 72, 66), (62, 72, 66), (-18, 73.5, 70), (62, 73.5, 70), (-18, 72, 68), (62, 72, 68)])
-        obox(det, (-73, -56, 0), (-71.5, -52, 64))  # door frame
-        obox(det, (-73, -16, 0), (-71.5, -12, 64))
-        obox(det, (-73, -56, 62), (-71.5, -12, 66))
+                walls.hull([(-18, 72, F + 66), (62, 72, F + 66), (-18, 73.5, F + 70), (62, 73.5, F + 70), (-18, 72, F + 68), (62, 72, F + 68)])
+        obox(det, (-73, -56, F), (-71.5, -52, F + 64))  # door frame
+        obox(det, (-73, -16, F), (-71.5, -12, F + 64))
+        obox(det, (-73, -56, F + 62), (-71.5, -12, F + 66))
         for y in (-20.0, 20.0):  # MG pintle sockets on the shelf
-            det.cyl((47, y, 46), (47, y, 50), 2.5, seg=8)
-        det.cyl((0, 0, 68), (0, 0, 71), 6, seg=10)  # vent collar, 2 u proud of the ceiling
+            det.cyl((47, y, F + 46), (47, y, F + 50), 2.5, seg=8)
+        det.cyl((0, 0, F + 68), (0, 0, F + 71), 6, seg=10)  # vent collar, 2 u proud of the ceiling
         link_all(det)
     link_all(walls, inner)
     if collide:
+        col_box("floor_plinth", (-72, -72, -24), (72, 72, F))
         for label, lo, hi in pillbox_boxes():
             col_box(label, lo, hi)
         prop_lib.add_col_hull("roof", [tuple(p) for p in roof_pts])
-        col_box("floor", (-72, -72, -8), (72, 72, 0))
 
 
 # =============================================================================================

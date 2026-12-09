@@ -1,0 +1,18 @@
+# ETGold prop manifest for Dublon Island: workshop_bench
+
+[prop]
+name = "workshop_bench"
+author = "ETGold"
+license = "GPL-3.0-or-later"
+category = "interior_furniture"
+has_collision = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [96.0, 34.0, 54.0]
+forward_axis = "+X"
+description = "Heavy hangar/warehouse workbench with vise"
+
+[[material]]
+slot = "stock_vfs"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

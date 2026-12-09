@@ -21,6 +21,7 @@ include_vehicles = true
 allow_stock_models = true
 allow_stock_paths = ["textures/", "models/", "sound/"]
 grass_mask = "maps/dublonisland/grass_mask.png"
+road_mask = "terrain/road_mask.png"
 
 # Late-morning tropical South Pacific sun (~56 deg elevation, ESE azimuth)
 [world.sun]

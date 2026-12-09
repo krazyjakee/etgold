@@ -337,9 +337,9 @@ def build_shop_house(b: BB):
     G = 16.0                         # raised ground-floor slab (walking surface)
     F2, CE2 = G + 116.0, G + 228.0   # 2nd-floor walking surface z 132, ceiling 244
     b.foundation(T_CONC, -X, X, Y0, Y1, G)
-    b.box(T_CONC, (-X, -128, SKIRT_Z), (X, Y0, 0), col="")  # street-side pavement under the balcony
-    b.entry_steps(T_CONC, -16, Y0, G, "-y", 192)            # storefront step
-    b.entry_steps(T_CONC, -80, Y1, G, "+y", 80)             # rear door step
+    b.box(T_CONC, (-X, -128, SKIRT_Z), (X, Y0, 6.0), col="")  # raised +6u street-side pavement (zero terrain Z-fight!)
+    b.box(T_CONC, (-112, Y0 - 16.0, 6.0), (80, Y0, 11.0), col="")  # crisp storefront entry step from +6u pavement to +16u floor
+    b.entry_steps(T_CONC, -80, Y1, G, "+y", 80)               # rear door step
     # ground floor: open storefront + rear door
     b.wall(T_SIDING, "x", -X, X, Y0 + t / 2, t, G, G + 112, [(-112, 80, G, G + 112)], frame=T_TIMBER)
     b.wall(T_SIDING, "x", -X, X, Y1 - t / 2, t, G, G + 112, [door(-80, 80, G, 112), (40, 96, G + 48, G + 92)], frame=T_TIMBER)
@@ -363,7 +363,7 @@ def build_shop_house(b: BB):
     # balcony over the street (doubles as the shop awning) on corner posts
     b.box(T_FLOOR, (-X, -128, F2 - 8), (X, Y0, F2), col="wood")
     for x in (-X + 6, X - 6):
-        b.post(T_TIMBER, x, -122, 0, F2 - 8, w=10)
+        b.post(T_TIMBER, x, -122, 6.0, F2 - 8, w=10)
     b.rail(T_TIMBER, (-X + 4, -124), (X - 4, -124), F2, 34, post_every=24)
     b.rail(T_TIMBER, (-X + 4, -124), (-X + 4, Y0), F2, 34, post_every=24)
     b.rail(T_TIMBER, (X - 4, -124), (X - 4, Y0), F2, 34, post_every=24)

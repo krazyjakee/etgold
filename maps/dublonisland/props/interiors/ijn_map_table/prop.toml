@@ -1,0 +1,18 @@
+# ETGold prop manifest for Dublon Island: ijn_map_table
+
+[prop]
+name = "ijn_map_table"
+author = "ETGold"
+license = "GPL-3.0-or-later"
+category = "interior_furniture"
+has_collision = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [96.0, 56.0, 35.0]
+forward_axis = "+X"
+description = "Naval tactical plotting map table"
+
+[[material]]
+slot = "stock_vfs"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

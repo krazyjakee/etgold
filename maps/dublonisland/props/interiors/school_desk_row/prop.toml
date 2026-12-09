@@ -1,0 +1,18 @@
+# ETGold prop manifest for Dublon Island: school_desk_row
+
+[prop]
+name = "school_desk_row"
+author = "ETGold"
+license = "GPL-3.0-or-later"
+category = "interior_furniture"
+has_collision = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [88.0, 33.0, 29.0]
+forward_axis = "+X"
+description = "Combined 2-seat wooden classroom bench & desk"
+
+[[material]]
+slot = "stock_vfs"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

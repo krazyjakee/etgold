@@ -32,7 +32,8 @@ for d in sorted((PROPS / "tunnels").glob("*/prop.toml")):
     GROUPS.append((d.parent, MAP / f"src/models/dublonisland/tunnels/{n}.glb",
                    MAP / f"src/models/dublonisland/tunnels/{n}_lod1.glb"))
 for sub, out in (("foliage", "src/models/dublonisland/foliage"), ("military", "src/models/dublonisland/props"),
-                 ("buildings", "src/models/dublonisland/buildings"), ("maritime", "src/models/dublonisland/props")):
+                 ("buildings", "src/models/dublonisland/buildings"), ("maritime", "src/models/dublonisland/props"),
+                 ("interiors", "src/models/dublonisland/props")):
     for d in sorted((PROPS / sub).glob("*/prop.toml")):
         n = d.parent.name
         GROUPS.append((d.parent, MAP / f"{out}/{n}.glb", MAP / f"{out}/{n}_lod1.glb"))

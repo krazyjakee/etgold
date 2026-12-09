@@ -336,10 +336,18 @@ PADS = [
       spec=dict(center=[-8800, -16200], z=64, radius="X -11600..-5800, Y -17600..-14800")),
     P("Seaplane HQ Building", "circle", 64, "sand", c=(-11600, -16200), r=512,
       spec=dict(center=[-11600, -16200], z=64, radius=512)),
-    P("Tunnel 1: Comms Tunnel South Portal", "circle", 128, "mud", c=(-3400, 900), r=288,
-      spec=dict(center=[-3400, 900], z=128, radius=288)),
-    P("Tunnel 1: Comms Tunnel North Portal", "circle", 128, "mud", c=(-6240, 2432), r=256,
-      spec=dict(center=[-6240, 2432], z=128, radius=256)),
+    P("Tunnel 1: Comms Tunnel South Portal", "circle", 128, "mud", c=(-3460, 968), r=240,
+      spec=dict(center=[-3400, 900], z=128, radius=240)),
+    P("Tunnel 1: Comms Tunnel North Portal", "circle", 128, "mud", c=(-6360, 2432), r=220,
+      spec=dict(center=[-6360, 2432], z=128, radius=220)),
+    P("Tunnel 3: Roro SE Portal Forecourt", "circle", 324, "mud", c=(-12080, 4440), r=220,
+      spec=dict(center=[-12080, 4440], z=324, radius=220)),
+    P("Tunnel 3: Roro West Portal Forecourt", "circle", 324, "mud", c=(-15280, 5600), r=220,
+      spec=dict(center=[-15280, 5600], z=324, radius=220)),
+    P("Tunnel 4: Citadel South Portal Forecourt", "circle", 512, "mud", c=(-3600, 13960), r=220,
+      spec=dict(center=[-3600, 13960], z=512, radius=220)),
+    P("Tunnel 4: Citadel Top Portal Forecourt", "circle", 720, "mud", c=(-4640, 15820), r=220,
+      spec=dict(center=[-4640, 15820], z=720, radius=220)),
     P("4th Fleet Radio Mast (Event #6)", "circle", 448, "mud", c=(-2800, 14200), r=256,
       spec=dict(center=[-2800, 14200], z=448, radius=256)),
     P("AA Cliff Landslide Chokepoint (Event #3)", "circle", 960, "mud", c=(13800, 400), r=288,
@@ -397,6 +405,10 @@ ROADS = {
     "hq_gatehouse": [(-2000, 13200), (-1700, 11800), (-1600, 10400)],
     "citadel_road": [(-2000, 13200), (-1000, 14200), (-1400, 15600), (-2400, 16600),
                      (-3300, 17300), (-4400, 17400)],
+    "t4_south_spur": [(-1000, 14200), (-2000, 14200), (-2800, 14200, 448.0), (-3600, 13960, 512.0)],
+    "t4_citadel_spur": [(-4400, 17400), (-4640, 16600), (-4640, 15820, 720.0)],
+    "t3_se_spur": [(-11800, 5800), (-11800, 5100), (-12080, 4440, 324.0)],
+    "t3_west_spur": [(-15800, 4600), (-15500, 5150), (-15280, 5600, 324.0)],
     "north_shore_east": [(-2000, 13200), (0, 12900), (2500, 12300), (5000, 12100),
                          (6600, 13400), (7400, 14500), (8600, 14800), (9800, 15200)],
     "hospital_depot": [(11000, 15600), (12000, 16300), (13200, 16800), (14400, 17400),
@@ -405,7 +417,13 @@ ROADS = {
 ROAD_HALF_WIDTH = 120.0
 ROAD_MAX_GRADE = 0.13
 # Short service tracks whose contract end heights force a steeper grade.
-ROAD_GRADE_OVERRIDE = {"hospital_depot": 0.18}
+ROAD_GRADE_OVERRIDE = {
+    "hospital_depot": 0.18,
+    "t4_south_spur": 0.20,
+    "t4_citadel_spur": 0.16,
+    "t3_se_spur": 0.20,
+    "t3_west_spur": 0.18,
+}
 
 # --------------------------------------------------------------------------------------------
 # Tunnel overburden (interior sections, portals excluded): ([(x, y)], floor_z, min_z, half_width)
@@ -416,15 +434,15 @@ TUNNELS = {
     "Tunnel 1: 100 m Comms Tunnel (South + Central + North galleries, roof +296, req >= +420)":
         ([(-4020, 968), (-4800, 968), (-4800, 2432), (-5840, 2432)], 128.0, 420.0, 220),
     "Tunnel 2: Aircraft Cavern + East Diesel Vault (roof +304..+324, req >= +460)":
-        ([(-9200, -13660), (-9200, -13220), (-7240, -13220)], 160.0, 460.0, 260),
+        ([(-9200, -13660), (-9200, -13220), (-7540, -13220)], 160.0, 460.0, 260),
     "Tunnel 2b: SW Apron Flank Drift (roof +240, req >= +360)":
-        ([(-9800, -14020), (-9620, -14020), (-9800, -13600), (-9200, -13600)], 72.0, 360.0, 260),
+        ([(-9800, -13820), (-9620, -13820), (-9800, -13600), (-9200, -13600)], 72.0, 360.0, 260),
     "Tunnel 3: Roro Underground HQ Main E-W (roof +536, req >= +660)":
-        ([(-14380, 5600), (-13400, 5600), (-12860, 5600)], 384.0, 660.0, 220),
+        ([(-14680, 5600), (-13400, 5600), (-12940, 5600)], 384.0, 660.0, 220),
     "Tunnel 3b: Roro Underground HQ SE Flank (roof +536, req >= +660)":
-        ([(-13400, 5400), (-13400, 4440), (-12780, 4440)], 384.0, 660.0, 200),
+        ([(-13400, 5400), (-13400, 4440), (-12660, 4440)], 384.0, 660.0, 200),
     "Tunnel 4: Hilltop Bunker + Citadel Stairs (roof +680..+880, req >= +960)":
-        ([(-3600, 14780), (-3600, 15820), (-4180, 15820)], 512.0, 960.0, 220),
+        ([(-3600, 14620), (-3600, 15820), (-4120, 15820)], 512.0, 960.0, 220),
 }
 
 # Steep basalt rock embankment immediately south of the Nenengua climb road so the 7 roadside
@@ -432,7 +450,43 @@ TUNNELS = {
 NENENGUA_CAVE_BANK = ([(11500, -2500, 880.0), (12860, -2080, 1060.0), (14200, -1660, 1230.0)], 110.0)
 
 # Kuchua causeway corridor and the bay-mouth boom channel / east sandbar.
-CAUSEWAY = dict(x=-1600, y0=1800, y1=9800, half_width=144, floor=-192)
+CAUSEWAY = dict(x=-1600, y0=1800, y1=9800, half_width=184, floor=-192)
+
+# Enterable buildings, pillboxes, and bridge approach zones that must remain 100% free of GPU grass
+# and mangrove encroachment: (cx, cy, half_x, half_y) in world Quake units.
+BUILDING_AND_BRIDGE_CLEAR_BOXES = [
+    # Seaplane Base HQ & Hangar
+    (-11600, -16200, 250, 340),
+    (-6800, -16200, 440, 220),
+    # Dublon Town buildings (5 shop houses, municipal school, church, warehouse)
+    (600, -4400, 220, 190),
+    (1400, -4000, 220, 190),
+    (2200, -4400, 220, 190),
+    (800, -5100, 220, 190),
+    (2200, -5100, 220, 190),
+    (0, -4600, 380, 210),
+    (3000, -4800, 320, 210),
+    (3600, -5220, 440, 220),
+    # 1928 Chuuk Civil Hospital & Truk Shinto Shrine
+    (6200, -1600, 440, 240),
+    (9200, -2800, 210, 180),
+    # Comms Ridge Admin Bunker & Roro HQ Compound
+    (-1000, 1280, 350, 250),
+    (-11800, 6360, 220, 190),
+    (-11150, 5800, 220, 440),
+    # 4th Fleet Naval HQ & Axis Citadel Command Block
+    (-2000, 13200, 480, 280),
+    (-4400, 18000, 350, 250),
+    # 4th Fleet Naval Hospital (3 Ward Pavilions)
+    (9800, 15650, 570, 260),
+    (10950, 15650, 570, 260),
+    (10400, 14650, 570, 260),
+    # Kuchua Causeway & West/East Bay Bridge Approaches (keep clear of reeds/mangroves!)
+    (-1600, 2150, 320, 480),
+    (-1600, 9900, 320, 480),
+    (-6800, 5200, 360, 960),
+    (5200, 6400, 360, 960),
+]
 BOOM_CHANNEL = dict(path=[(10500, 3450), (13000, 3450), (17000, 3450), (21500, 3500)],
                     half_width=750, floor=-224)
 E_SANDBAR = dict(path=[(5200, 1500), (5200, 10500)], half_width=260, crest=-16,
@@ -1123,6 +1177,11 @@ def write_grass_mask(hq, slope, sdf_hi, aux, road_info):
         growth *= 1 - kill * m
         verge = np.maximum(verge, m * smoothstep(0, 64, dd) * (1 - smoothstep(128, 380, dd)))
     growth *= 0.82 + 0.18 * smoothstep(-0.6, 0.6, n)
+    # Zero out GPU grass inside every enterable building footprint & bridge approach so plants
+    # never poke through interior floors or block constructible bridge heads.
+    for cx, cy, hx, hy in BUILDING_AND_BRIDGE_CLEAR_BOXES:
+        dd_box = np.maximum(np.abs(xs - cx) - hx, np.abs(ys - cy) - hy)
+        growth *= smoothstep(-16.0, 48.0, dd_box)
     # verges: road shoulders, beach/jungle transition, pad edges
     verge = np.maximum(verge, smoothstep(ROAD_HALF_WIDTH, ROAD_HALF_WIDTH * 1.4, rd) *
                        (1 - smoothstep(ROAD_HALF_WIDTH * 1.6, ROAD_HALF_WIDTH * 3.2, rd)))
@@ -1143,6 +1202,34 @@ def write_grass_mask(hq, slope, sdf_hi, aux, road_info):
     Image.fromarray(rgba, "RGBA").save(SPLAT_DIR / "grass_mask.png", optimize=True)
     print("  wrote grass_mask.png")
     return rgba
+
+
+def write_road_mask(road_info):
+    """World-aligned 1024x1024 grayscale PNG road mask (`>= 128` = NAV_AREA_ROAD_VEHICLE).
+    Covers all graded roads, the widened Kuchua Stone Causeway, and connected vehicle yards so
+    bot drivers strongly prefer roads & bridges unless an off-road shortcut is huge."""
+    rdf = make_road_dist_fn(road_info)
+    ax = WORLD_MIN + np.arange(GRASS_RES) * (WORLD_SIZE / (GRASS_RES - 1))
+    xs, ys = np.meshgrid(ax, ax)
+    rd = rdf(xs, ys)
+    mask = rd <= (ROAD_HALF_WIDTH + 64.0)
+    # Kuchua Stone Causeway + Gatehouse bridgehead corridor
+    mask |= (np.abs(xs - (-1600.0)) <= 220.0) & (ys >= 1800.0) & (ys <= 10700.0)
+    # Major vehicle staging yards & aprons that feed directly into the road network
+    for cx, cy, hx, hy in (
+        (-8800, -16200, 2900, 1500),  # Seaplane Apron (Allies HQ motor pool)
+        (-6400, -9600, 900, 900),     # Oil Tank Farm yard
+        (1400, -4800, 1000, 700),     # Dublon Town center square
+        (-11800, 5800, 700, 700),     # Roro HQ courtyard
+        (-2000, 13200, 800, 600),     # 4th Fleet HQ courtyard
+        (-4400, 17000, 1300, 900),    # Axis Citadel motor pool
+        (10400, 15200, 900, 700),     # Naval Hospital courtyard
+    ):
+        mask |= (np.abs(xs - cx) <= hx) & (np.abs(ys - cy) <= hy)
+    img = (mask.astype(np.uint8) * 255)
+    Image.fromarray(img, "L").save(TERRAIN_DIR / "road_mask.png", optimize=True)
+    print(f"  wrote road_mask.png ({mask.mean()*100:.2f}% road coverage)")
+    return img
 
 
 # --------------------------------------------------------------------------------------------
@@ -1278,9 +1365,19 @@ def main():
     (TERRAIN_DIR / "site_elevations.json").write_text(json.dumps(report, indent=2))
     write_preview(hq, report, road_info)
 
-    print("[7/7] splats + grass mask")
+    # Zero out mangrove mudflats around bridge approaches so mangrove trees/reeds never block crossings.
+    for cx, cy, hx, hy in (
+        (-1600, 2150, 420, 520),
+        (-1600, 9900, 420, 520),
+        (-6800, 5200, 440, 1040),
+        (5200, 6400, 440, 1040),
+    ):
+        aux["mang_m"][(np.abs(GX - cx) <= hx) & (np.abs(GY - cy) <= hy)] = 0.0
+
+    print("[7/7] splats + grass mask + road mask")
     write_splats(hq, slope, sdf_hi, aux, road_info)
     write_grass_mask(hq, slope, sdf_hi, aux, road_info)
+    write_road_mask(road_info)
     bad = [s["name"] for s in report["sites"] if not s["flat_ok"]]
     print("non-flat pads:", bad or "none")
     for t in report["tunnels"]:
