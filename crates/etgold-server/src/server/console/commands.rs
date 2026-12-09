@@ -58,6 +58,20 @@ impl DedicatedServer {
             }
             return out;
         }
+        if cmd.to_ascii_lowercase().starts_with("pb_sv_") {
+            let output = self.pb_host.handle_console_command(&args);
+            let pb_enabled = self.pb_host.is_enabled();
+            if self.state.config.sv_punkbuster != pb_enabled {
+                self.state.config.sv_punkbuster = pb_enabled;
+                let _ = self
+                    .state
+                    .cvars
+                    .force_set("sv_punkbuster", if pb_enabled { "1" } else { "0" });
+                self.state.sync_info_configstrings();
+                self.state.invalidate_oob_cache();
+            }
+            return output;
+        }
         if cmd.eq_ignore_ascii_case("say") && args.argc() > 1 {
             let msg = args.args_from(1).replace('"', "'");
             self.state

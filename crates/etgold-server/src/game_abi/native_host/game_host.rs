@@ -26,6 +26,16 @@ pub(in crate::game_abi) struct LoadedQagame {
 
 impl LoadedQagame {
     fn open(path: &Path) -> Result<Self, ServerError> {
+        let arch = crate::game_abi::bridge_host::inspect_file_arch(path);
+        if arch.requires_32bit_bridge() {
+            return Err(ServerError::GameAbi(format!(
+                "{} is a {} binary and cannot be loaded in-process into this {} etgold-ded host; \
+                 use the optional 32-bit qagame bridge (BridgeGameHost, #241) for legacy 32-bit mods",
+                path.display(),
+                arch.as_str(),
+                crate::game_abi::bridge_host::BinaryArch::host().as_str()
+            )));
+        }
         // SAFETY: Loading a dynamic game module shared library (`qagame.mp.*`) explicitly
         // configured or discovered from the server installation. Lifetime is bound to `Self`.
         let library = unsafe { libloading::Library::new(path) }.map_err(|err| {

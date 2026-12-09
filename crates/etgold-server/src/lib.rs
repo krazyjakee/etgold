@@ -27,6 +27,7 @@ pub mod interest;
 pub mod map_load_cache;
 pub mod master;
 pub mod objectives;
+pub mod punkbuster;
 pub mod pure;
 mod quicdl;
 pub mod server;
@@ -85,10 +86,12 @@ pub use fingerprint::{
     SharedBanEntry, SubnetPrefix, hmac_sha256_hex,
 };
 pub use game_abi::{
-    BuiltinClassicGameHost, COrientation, CPlane, CQTime, CTrace, ET_LEGACY_SERVER_VERSION_INT,
-    GameEngineBridge, GameExport, GameHost, LocatedGameData, NativeGameHost, SVF_BROADCAST,
-    SVF_CLIENTMASK, SVF_NOCLIENT, SVF_NOTSINGLECLIENT, SVF_SINGLECLIENT, SnapshotEntityEntry,
-    SyscallFn, etl_version, game_import, qagame_library_candidates, qagame_library_name,
+    BinaryArch, BridgeGameHost, BuiltinClassicGameHost, COrientation, CPlane, CQTime, CTrace,
+    ET_LEGACY_SERVER_VERSION_INT, GameEngineBridge, GameExport, GameHost, LocatedGameData,
+    NativeGameHost, QagameBridgeTransport, SVF_BROADCAST, SVF_CLIENTMASK, SVF_NOCLIENT,
+    SVF_NOTSINGLECLIENT, SVF_SINGLECLIENT, SnapshotEntityEntry, SyscallFn, etl_version,
+    game_import, inspect_binary_arch, inspect_file_arch, qagame_library_candidates,
+    qagame_library_name,
 };
 pub use interest::{
     AssembledSnapshotEntities, COARSE_SOUND_QUANT_STEP, ClientInterestState, DEFAULT_CELL_SIZE,
@@ -109,6 +112,10 @@ pub use master::{
     MAX_MASTER_SERVERS, MAX_OOB_QUERY_TRACKED_IPS, MasterManager, MasterTargetSpec,
     OOB_QUERY_MAX_PER_WINDOW, OOB_QUERY_WINDOW, OobQueryLimiter, RCON_MAX_BACKOFF,
     RCON_MIN_INTERVAL, RconGuard, RconVerdict, parse_master_target_spec,
+};
+pub use punkbuster::{
+    DefaultPunkBusterServerHost, DiscoveredPbBinary, MAX_PB_STAT_REPORTS, PbAuthDecision,
+    PbLibraryDiscovery, PbStatReport, PunkBusterServerHost,
 };
 pub use pure::{
     ClientDownload, ClientDownloadState, DownloadRateLimiter, MAX_DOWNLOAD_BLOCK_SIZE,

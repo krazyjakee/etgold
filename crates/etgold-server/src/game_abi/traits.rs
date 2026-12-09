@@ -201,6 +201,9 @@ pub trait GameEngineBridge {
     fn register_sound(&mut self, _sample: &str, _compressed: bool) -> i32 {
         0
     }
+    /// `G_PB_STAT_REPORT` (syscall 584): forward a game-module PunkBuster stat report to the
+    /// server's PunkBuster host (`PbSvStatReport`).
+    fn pb_stat_report(&mut self, _client_num: i32, _category: &str, _values: &str) {}
     /// `G_GET_SOUND_LENGTH`: return the playback duration of `sfx_handle` in milliseconds (`0` if
     /// unknown).
     fn get_sound_length(&self, _sfx_handle: i32) -> i32 {

@@ -131,6 +131,15 @@ impl DedicatedServer {
                     RconVerdict::RateLimited => {}
                 }
             }
+            ServerOobRequest::PunkBuster(pb_pkt) => {
+                if !self.oob_limiter.allow(from.ip(), now) {
+                    return;
+                }
+                let replies = self.pb_host.on_pb_packet(from, &pb_pkt);
+                for (dest, raw) in replies {
+                    let _ = self.transport.send_to(&raw, dest);
+                }
+            }
             ServerOobRequest::Disconnect | ServerOobRequest::Unknown { .. } => {}
         }
     }
@@ -174,6 +183,16 @@ impl DedicatedServer {
                 let reply = build_oob_print_reply("No or bad challenge for address.\n");
                 let _ = self.transport.send_to(&reply, from);
             }
+            return;
+        }
+
+        // PunkBuster authorization gate (`sv_punkbuster 1` / `PbAuthClient`).
+        if let crate::punkbuster::PbAuthDecision::Deny(reason) =
+            self.pb_host.authorize_connect(from, &userinfo)
+        {
+            let reply = build_oob_print_reply(&format!("{reason}\n"));
+            let _ = self.transport.send_to(&reply, from);
+            tracing::info!(%from, %reason, "rejected client under PunkBuster policy");
             return;
         }
 

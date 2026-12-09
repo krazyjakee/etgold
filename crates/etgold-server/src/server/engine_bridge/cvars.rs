@@ -31,6 +31,10 @@ impl ServerState {
         let _ = info.set("version", &server_version_string());
         let _ = info.set("sv_pure", if self.config.sv_pure { "1" } else { "0" });
         let _ = info.set(
+            "sv_punkbuster",
+            if self.config.sv_punkbuster { "1" } else { "0" },
+        );
+        let _ = info.set(
             "sv_allowDownload",
             if self.config.sv_allow_download {
                 "1"
@@ -102,6 +106,10 @@ impl ServerState {
         };
         let _ = info.set("sv_fps", &sv_fps.to_string());
         let _ = info.set("sv_pure", if self.config.sv_pure { "1" } else { "0" });
+        let _ = info.set(
+            "sv_punkbuster",
+            if self.config.sv_punkbuster { "1" } else { "0" },
+        );
         let _ = info.set("fs_game", &self.config.fs_game);
         let _ = info.set("cm_optimizePatchPlanes", "0");
         if self.mode == EtGoldServerMode::Native {
@@ -295,6 +303,10 @@ impl ServerState {
         );
         let _ = info.set("gametype", &self.config.gametype.to_string());
         let _ = info.set("pure", if self.config.sv_pure { "1" } else { "0" });
+        let _ = info.set(
+            "punkbuster",
+            if self.config.sv_punkbuster { "1" } else { "0" },
+        );
         if self.config.sv_min_ping != 0 {
             let _ = info.set("minPing", &self.config.sv_min_ping.to_string());
         }
@@ -393,6 +405,8 @@ pub(in crate::server) fn sync_server_config_cvar(
         }
     } else if name.eq_ignore_ascii_case("sv_pure") {
         config.sv_pure = value.trim() != "0";
+    } else if name.eq_ignore_ascii_case("sv_punkbuster") {
+        config.sv_punkbuster = value.trim() != "0";
     } else if name.eq_ignore_ascii_case("sv_allowDownload") {
         config.sv_allow_download = value.trim() != "0";
     } else if name.eq_ignore_ascii_case("sv_quicDownload") {
@@ -521,6 +535,11 @@ pub(in crate::server) fn register_server_cvars(
         "sv_pure",
         if config.sv_pure { "1" } else { "0" },
         CvarFlags::SYSTEMINFO | CvarFlags::SERVERINFO,
+    );
+    let _ = cvars.register(
+        "sv_punkbuster",
+        if config.sv_punkbuster { "1" } else { "0" },
+        CvarFlags::SERVERINFO | CvarFlags::LATCH,
     );
     let _ = cvars.register(
         "sv_allowDownload",
