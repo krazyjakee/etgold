@@ -47,7 +47,7 @@ clip_far = 36000.0
 
 [world.skybox_3d.fog]
 color = [0.64, 0.84, 0.96]
-near = 4200.0
+near = 5200.0
 far = 26000.0
 
 # Primary 360-degree Truk Lagoon ocean & Mwanon Bay water plane (Z = 0.0)

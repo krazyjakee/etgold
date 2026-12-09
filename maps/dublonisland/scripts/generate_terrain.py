@@ -338,8 +338,8 @@ PADS = [
       spec=dict(center=[-11600, -16200], z=64, radius=512)),
     P("Tunnel 1: Comms Tunnel South Portal", "circle", 128, "mud", c=(-3400, 900), r=288,
       spec=dict(center=[-3400, 900], z=128, radius=288)),
-    P("Tunnel 1: Comms Tunnel North Portal", "circle", 128, "mud", c=(-6200, 2900), r=288,
-      spec=dict(center=[-6200, 2900], z=128, radius=288)),
+    P("Tunnel 1: Comms Tunnel North Portal", "circle", 128, "mud", c=(-6240, 2432), r=256,
+      spec=dict(center=[-6240, 2432], z=128, radius=256)),
     P("4th Fleet Radio Mast (Event #6)", "circle", 448, "mud", c=(-2800, 14200), r=256,
       spec=dict(center=[-2800, 14200], z=448, radius=256)),
     P("AA Cliff Landslide Chokepoint (Event #3)", "circle", 960, "mud", c=(13800, 400), r=288,
@@ -408,19 +408,28 @@ ROAD_MAX_GRADE = 0.13
 ROAD_GRADE_OVERRIDE = {"hospital_depot": 0.18}
 
 # --------------------------------------------------------------------------------------------
-# Tunnel overburden (interior sections, portals excluded): ([(x, y)], min_z, half_width)
-# COORDINATES.md: overburden >= +320 u above tunnel floors.
+# Tunnel overburden (interior sections, portals excluded): ([(x, y)], floor_z, min_z, half_width)
+# Guarantees >= +100 u solid hillside overburden above every buried tunnel ceiling so concrete
+# shells never poke out of slopes and cutouts stay strictly 1-cell-deep behind portal headwalls.
 # --------------------------------------------------------------------------------------------
 TUNNELS = {
-    "Tunnel 1: 100 m Comms Tunnel / Generator Hall (floor +128, req >= +448)":
-        ([(-4300, 1540), (-4800, 1900), (-5300, 2260)], 128.0, 448.0, 200),
-    "Tunnel 2: Aircraft Cavern + Diesel Vault (floor +72..+160, req >= +480)":
-        ([(-9200, -13100), (-9200, -12800), (-8250, -12830)], 160.0, 480.0, 220),
-    "Tunnel 3: Roro Underground HQ (floor +384, req >= +768)":
-        ([(-13450, 5600), (-13900, 5500)], 384.0, 768.0, 200),
-    "Tunnel 4: Hilltop Bunker chamber (floor +512, req >= +832)":
-        ([(-3650, 15050), (-3800, 15400)], 512.0, 832.0, 220),
+    "Tunnel 1: 100 m Comms Tunnel (South + Central + North galleries, roof +296, req >= +420)":
+        ([(-4020, 968), (-4800, 968), (-4800, 2432), (-5840, 2432)], 128.0, 420.0, 220),
+    "Tunnel 2: Aircraft Cavern + East Diesel Vault (roof +304..+324, req >= +460)":
+        ([(-9200, -13660), (-9200, -13220), (-7240, -13220)], 160.0, 460.0, 260),
+    "Tunnel 2b: SW Apron Flank Drift (roof +240, req >= +360)":
+        ([(-9800, -14020), (-9620, -14020), (-9800, -13600), (-9200, -13600)], 72.0, 360.0, 260),
+    "Tunnel 3: Roro Underground HQ Main E-W (roof +536, req >= +660)":
+        ([(-14380, 5600), (-13400, 5600), (-12860, 5600)], 384.0, 660.0, 220),
+    "Tunnel 3b: Roro Underground HQ SE Flank (roof +536, req >= +660)":
+        ([(-13400, 5400), (-13400, 4440), (-12780, 4440)], 384.0, 660.0, 200),
+    "Tunnel 4: Hilltop Bunker + Citadel Stairs (roof +680..+880, req >= +960)":
+        ([(-3600, 14780), (-3600, 15820), (-4180, 15820)], 512.0, 960.0, 220),
 }
+
+# Steep basalt rock embankment immediately south of the Nenengua climb road so the 7 roadside
+# shelter caves (Tunnel 5) embed cleanly into a solid hillside rock cut while keeping the road shoulder clear.
+NENENGUA_CAVE_BANK = ([(11500, -2500, 880.0), (12860, -2080, 1060.0), (14200, -1660, 1230.0)], 110.0)
 
 # Kuchua causeway corridor and the bay-mouth boom channel / east sandbar.
 CAUSEWAY = dict(x=-1600, y0=1800, y1=9800, half_width=144, floor=-192)
@@ -796,6 +805,18 @@ def build():
         d, _ = poly_dist(GX, GY, pts)
         m = d <= hw
         put(m, np.maximum(base, req + 48.0))
+
+    # Nenengua roadside basalt cliff embankment for Tunnel 5 shelter caves (before roads so the
+    # roadbed stays smooth while a solid rock bank rises cleanly along its South shoulder)
+    bank_pts, bank_hw = NENENGUA_CAVE_BANK
+    bank_xy = [(p[0], p[1]) for p in bank_pts]
+    bd, bs = poly_dist(GX, GY, bank_xy)
+    b_lens = [0.0]
+    for a, b in zip(bank_xy[:-1], bank_xy[1:]):
+        b_lens.append(b_lens[-1] + math.hypot(b[0] - a[0], b[1] - a[1]))
+    bank_z = np.interp(bs, b_lens, [p[2] for p in bank_pts])
+    bm = bd <= bank_hw
+    put(bm, np.maximum(base, bank_z))
 
     # roads
     road_info = {}

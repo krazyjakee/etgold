@@ -40,9 +40,9 @@ from PIL import Image
 MAP_DIR = Path(__file__).resolve().parent.parent
 OUT = MAP_DIR / "src" / "models" / "dublonisland" / "skybox_horizon.glb"
 
-HOLE = 2048.0  # 32768 * 0.0625: the playable [[world.water]] edge in skybox units
+HOLE = 1920.0  # overlaps 128 skybox u (2048 world u) BEHIND the +-32768 playable water edge to eliminate sub-pixel sky slits
 R_OUT = 28000.0
-RIPPLE_TILE = 96.0  # skybox units per ripple texture repeat (1536 world u)
+RIPPLE_TILE = 48.0  # skybox units per ripple texture repeat (768 world u, matching far playable wave scale)
 
 
 def srgb_hex(h):
@@ -51,16 +51,15 @@ def srgb_hex(h):
     return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
 
 
-# Ocean ALBEDO (vertex colour), calibrated against headless in-engine captures (2026-12-08,
-# release client, reference/qa/preview_ingame_*.png): the portal sun + ambient render the vista
-# at roughly 1.9x its linear albedo, and the playable [[world.water]] near the +-32768 edge reads
-# as a Fresnel-lit slate teal (~#4A6E7E on screen, brightening toward the horizon). These
-# albedos land the ring on that same on-screen colour at the cutout and then lighten it toward
-# the haze, where [world.skybox_3d.fog] (#A3D6F5) takes over and blends into the #A8D8F5 sky band.
-SHORE = srgb_hex("#1C3D48")  # == playable water's far-field slate teal on screen at the cutout
-DEEP = srgb_hex("#274B58")  # open Pacific mid-field (grazing Fresnel already lightening it)
-HAZE = srgb_hex("#788C9A")  # albedo that renders as the #A8D8F5-ish horizon haze before fog
-REEF = srgb_hex("#2A5D5E")  # shallow coral lagoon turquoise around the distant islands
+# Ocean ALBEDO (vertex colour), calibrated against live in-engine captures (2026-12-08):
+# At the +-32768 boundary, playable [[world.water]] renders as #426977 (RGB 66, 105, 119).
+# High roughness (0.82) suppresses grazing specular hue-shift so linear diffuse albedo maps
+# directly onto #426977 right across the seam, brightening gently toward the cool azure
+# horizon haze (#A3D6F5).
+SHORE = srgb_hex("#345665")  # matches playable water's far-field #426977 right across the seam
+DEEP = srgb_hex("#395D6E")   # open Pacific mid-field (rich tropical teal-blue)
+HAZE = srgb_hex("#5D8BA6")   # cool tropical azure horizon blend before [world.skybox_3d.fog]
+REEF = srgb_hex("#24747A")   # shallow coral lagoon turquoise around the distant islands
 
 # Islands: name, centre (x, y), radii (rx, ry), rotation deg, peak height, profile power,
 # seed, kind
@@ -173,7 +172,7 @@ def build_ocean(m: Mesh):
         d, _, _ = island_shape(pts[:, 0], pts[:, 1], isl)
         reef = np.maximum(reef, 1 - smoothstep(1.0, 1.45, d))
     col = col + (REEF - col) * (0.85 * reef)[:, None]
-    col = col + (HAZE - col) * smoothstep(6000, R_OUT * 0.9, rr)[:, None] ** 1.3
+    col = col + (HAZE - col) * smoothstep(8000, R_OUT * 0.92, rr)[:, None] ** 1.35
     tris = []
     for k in range(nring - 1):
         for j in range(nseg):
@@ -203,14 +202,13 @@ def ripple_textures(size=512, seed=4242):
     h = (h - h.mean()) / (np.abs(h).max() + 1e-9)
     dx = (np.roll(h, -1, 1) - np.roll(h, 1, 1)) * 0.5
     dy = (np.roll(h, 1, 0) - np.roll(h, -1, 0)) * 0.5
-    k = 9.0
+    k = 12.0
     n = np.stack([-dx * k, -dy * k, np.ones_like(h)], -1)
     n /= np.linalg.norm(n, axis=-1, keepdims=True)
     nrm = ((n * 0.5 + 0.5) * 255 + 0.5).astype(np.uint8)
-    # albedo: near-white multiplier (vertex colour carries the hue): troughs slightly deeper,
-    # crests slightly lighter / greener
+    # albedo: crisp anisotropic wind-swell troughs & crests matching far playable water ripples
     t = np.clip(0.5 + 0.5 * h, 0, 1)[..., None]
-    alb = np.array([0.86, 0.88, 0.90]) * (1 - t) + np.array([1.0, 1.0, 0.98]) * t
+    alb = np.array([0.78, 0.83, 0.85]) * (1 - t) + np.array([1.0, 1.0, 1.0]) * t
     alb = (np.clip(alb, 0, 1) * 255 + 0.5).astype(np.uint8)
 
     def png(a):
@@ -495,10 +493,10 @@ def write_glb(meshes, path):
     textures = [dict(sampler=0, source=0), dict(sampler=0, source=1), dict(sampler=1, source=2)]
     materials = [
         dict(name="dublon_sky_ocean",
-             normalTexture=dict(index=1, scale=0.4),
+             normalTexture=dict(index=1, scale=0.85),
              pbrMetallicRoughness=dict(
                  baseColorFactor=[1, 1, 1, 1], baseColorTexture=dict(index=0),
-                 metallicFactor=0.0, roughnessFactor=0.42)),
+                 metallicFactor=0.0, roughnessFactor=0.82)),
         dict(name="dublon_sky_land", pbrMetallicRoughness=dict(
             baseColorFactor=[1, 1, 1, 1], metallicFactor=0.0, roughnessFactor=0.95)),
         dict(name="dublon_sky_ships", doubleSided=True, pbrMetallicRoughness=dict(
