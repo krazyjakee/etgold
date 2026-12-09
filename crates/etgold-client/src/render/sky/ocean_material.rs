@@ -25,8 +25,7 @@ pub const SKY_OCEAN_SHADER_HANDLE: Handle<Shader> =
     uuid_handle!("e7601d00-93a1-4b22-8f64-00000000110a");
 
 /// Embedded horizon ocean shader source (WESL).
-pub const SKY_OCEAN_SHADER_SOURCE: &str =
-    include_str!("../../../assets/shaders/sky_ocean.wgsl");
+pub const SKY_OCEAN_SHADER_SOURCE: &str = include_str!("../../../assets/shaders/sky_ocean.wgsl");
 
 /// Horizon ocean material extending [`StandardMaterial`] with [`SkyOceanExtension`].
 pub type SkyOceanMaterial = ExtendedMaterial<StandardMaterial, SkyOceanExtension>;
@@ -121,61 +120,16 @@ pub fn spawn_sky_portal_ocean_mesh(
         .id()
 }
 
-/// Compute mean linear RGBA of an uncompressed `Rgba8UnormSrgb` / `Rgba8Unorm` texture.
-/// Compressed BCn textures return `None` because they are sampled directly on the GPU via
-/// [`SkyOceanExtension::water_texture`].
-fn sample_mean_linear_rgba(image: &Image) -> Option<Vec4> {
-    use bevy::render::render_resource::TextureFormat;
-    let is_srgb = match image.texture_descriptor.format {
-        TextureFormat::Rgba8UnormSrgb => true,
-        TextureFormat::Rgba8Unorm => false,
-        _ => return None,
-    };
-    let data = image.data.as_deref()?;
-    let px_count = data.len() / 4;
-    if px_count == 0 {
-        return None;
-    }
-    let stride = (px_count / 1024).max(1);
-    let mut sum = Vec4::ZERO;
-    let mut n = 0.0_f32;
-    let to_lin = |b: u8| -> f32 {
-        let c = f32::from(b) / 255.0;
-        if !is_srgb {
-            c
-        } else if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    let mut i = 0usize;
-    while i < px_count {
-        let off = i * 4;
-        sum += Vec4::new(
-            to_lin(data[off]),
-            to_lin(data[off + 1]),
-            to_lin(data[off + 2]),
-            f32::from(data[off + 3]) / 255.0,
-        );
-        n += 1.0;
-        i += stride;
-    }
-    (n > 0.0).then_some(sum / n)
-}
-
 /// Keeps every active [`SkyOceanMaterial`] synchronized bit-for-bit with the live playable
 /// [`EgwWaterSurface`] [`Q3EnhancedMaterial`] uniforms (`exp_sky_tint`, `exp_water_fog`,
-/// `water_tint`, `runtime.z`, `tc_mod_a.xy`, Visual Lab flags, and authored water texture mean)
-/// so the horizon ocean always matches the playable ocean across preset/lighting changes.
+/// `water_tint`, `runtime.z`, `tc_mod_a.xy`, Visual Lab flags, and authored water texture) so the
+/// horizon ocean always matches the playable ocean across preset/lighting changes.
 pub fn sync_sky_ocean_materials_system(
     water_surfaces: Query<&MeshMaterial3d<Q3EnhancedMaterial>, With<EgwWaterSurface>>,
     q3_materials: Res<Assets<Q3EnhancedMaterial>>,
-    images: Res<Assets<Image>>,
     render_settings: Option<Res<RenderSettings>>,
     global_ambient: Option<Res<GlobalAmbientLight>>,
     mut sky_oceans: ResMut<Assets<SkyOceanMaterial>>,
-    mut cached_authored: Local<Option<(AssetId<Image>, Vec4)>>,
 ) {
     if sky_oceans.is_empty() {
         return;
@@ -193,46 +147,15 @@ pub fn sync_sky_ocean_materials_system(
     let base_lin = q3.base.base_color.to_linear();
     let water_tint_rgb = Vec3::new(p.water_tint.x, p.water_tint.y, p.water_tint.z);
     let tint_mix = Vec3::ONE.lerp(water_tint_rgb, 0.35);
-    // When `water_texture` is bound on the GPU (supports BC7/BCn & RGBA8 seamlessly), pass the
-    // linear base_color * water_tint multiplier so `sky_ocean.wgsl` multiplies the live sampled
-    // texel identically to `q3_enhanced.wgsl`. Otherwise fall back to the CPU mean albedo.
-    let authored_albedo = if has_water_tex {
-        Vec4::new(
-            base_lin.red * tint_mix.x,
-            base_lin.green * tint_mix.y,
-            base_lin.blue * tint_mix.z,
-            base_lin.alpha.clamp(0.0, 1.0),
-        )
-    } else {
-        let authored = if let Some(ref tex_handle) = water_tex {
-            let id = tex_handle.id();
-            if let Some((cached_id, val)) = *cached_authored
-                && cached_id == id
-            {
-                val
-            } else if let Some(img) = images.get(id)
-                && let Some(mean) = sample_mean_linear_rgba(img)
-            {
-                *cached_authored = Some((id, mean));
-                mean
-            } else {
-                Vec4::new(0.025, 0.24, 0.30, 0.72)
-            }
-        } else {
-            Vec4::new(base_lin.red, base_lin.green, base_lin.blue, base_lin.alpha)
-        };
-        let authored_rgb = Vec3::new(
-            authored.x * base_lin.red,
-            authored.y * base_lin.green,
-            authored.z * base_lin.blue,
-        ) * tint_mix;
-        Vec4::new(
-            authored_rgb.x,
-            authored_rgb.y,
-            authored_rgb.z,
-            (authored.w * base_lin.alpha).clamp(0.0, 1.0),
-        )
-    };
+    // Pass linear `base_color * water_tint` so `sky_ocean.wgsl` multiplies the live GPU-sampled
+    // texel when `water_texture` is bound (or uses this directly when untextured), matching
+    // `q3_enhanced.wgsl`.
+    let authored_albedo = Vec4::new(
+        base_lin.red * tint_mix.x,
+        base_lin.green * tint_mix.y,
+        base_lin.blue * tint_mix.z,
+        base_lin.alpha.clamp(0.0, 1.0),
+    );
 
     let exp_flags = p.exp_info.x;
     let exp_ibl = (exp_flags & Q3_EXP_IBL) != 0;

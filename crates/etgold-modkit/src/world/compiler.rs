@@ -829,7 +829,10 @@ fn is_ladder_shader(shader: &str) -> bool {
     let lower = shader.trim().to_ascii_lowercase();
     matches!(
         lower.as_str(),
-        "common/ladder" | "textures/common/ladder" | "common/clip_ladder" | "textures/common/clip_ladder"
+        "common/ladder"
+            | "textures/common/ladder"
+            | "common/clip_ladder"
+            | "textures/common/clip_ladder"
     )
 }
 

@@ -672,7 +672,8 @@ mod tests {
             Some(EntityTeam::Axis)
         );
         // Initially Allies spawn at rear HQ while Axis hold the forward town flag.
-        let allies = PlayerSpawnDef::select_active_for_team(&spawns, EntityTeam::Allies, &objectives);
+        let allies =
+            PlayerSpawnDef::select_active_for_team(&spawns, EntityTeam::Allies, &objectives);
         assert_eq!(allies.len(), 1);
         assert_eq!(allies[0].origin, Vec3::new(-500.0, 0.0, 32.0));
 
@@ -682,7 +683,8 @@ mod tests {
                 .try_touch_capture_flag(1, EntityTeam::Allies, Vec3::new(500.0, 10.0, 32.0))
                 .is_some()
         );
-        let allies = PlayerSpawnDef::select_active_for_team(&spawns, EntityTeam::Allies, &objectives);
+        let allies =
+            PlayerSpawnDef::select_active_for_team(&spawns, EntityTeam::Allies, &objectives);
         assert_eq!(allies.len(), 1);
         assert_eq!(allies[0].origin, Vec3::new(520.0, 0.0, 32.0));
 
@@ -692,7 +694,8 @@ mod tests {
                 .try_touch_capture_flag(2, EntityTeam::Axis, Vec3::new(500.0, 0.0, 32.0))
                 .is_some()
         );
-        let allies = PlayerSpawnDef::select_active_for_team(&spawns, EntityTeam::Allies, &objectives);
+        let allies =
+            PlayerSpawnDef::select_active_for_team(&spawns, EntityTeam::Allies, &objectives);
         assert_eq!(allies[0].origin, Vec3::new(-500.0, 0.0, 32.0));
 
         // Complete both Stage 1 objectives -> flag locks permanently to Allies and Stage 2 unlocks.
@@ -709,7 +712,8 @@ mod tests {
                 .try_touch_capture_flag(2, EntityTeam::Axis, Vec3::new(500.0, 0.0, 32.0))
                 .is_none()
         );
-        let allies = PlayerSpawnDef::select_active_for_team(&spawns, EntityTeam::Allies, &objectives);
+        let allies =
+            PlayerSpawnDef::select_active_for_team(&spawns, EntityTeam::Allies, &objectives);
         assert_eq!(allies.len(), 1);
         assert_eq!(allies[0].origin, Vec3::new(1500.0, 0.0, 32.0));
     }

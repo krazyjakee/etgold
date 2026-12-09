@@ -531,7 +531,9 @@ pub(super) fn spawn_egw_inline_model_placements(
             .map(et_to_bevy_pos)
             .filter(|p| p.is_finite())
             .unwrap_or(Vec3::ZERO);
-        let start_invisible = ent.classname().is_some_and(|c| c.eq_ignore_ascii_case("func_static"))
+        let start_invisible = ent
+            .classname()
+            .is_some_and(|c| c.eq_ignore_ascii_case("func_static"))
             && ent
                 .get("spawnflags")
                 .and_then(|s| s.trim().parse::<u32>().ok())

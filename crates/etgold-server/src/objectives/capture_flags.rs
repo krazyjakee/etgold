@@ -18,8 +18,6 @@ use crate::interest::EntityTeam;
 pub const MAX_CAPTURE_FLAGS: usize = 32;
 /// Default touch / capture radius of a forward capture flag (Quake units).
 pub const DEFAULT_CAPTURE_FLAG_RADIUS: f32 = 96.0;
-/// `team_WOLF_checkpoint` spawnflag: starts owned by Axis (`SPAWNFLAG_CHECKPOINT_AXIS`).
-const CHECKPOINT_START_AXIS: i32 = 1;
 /// `team_WOLF_checkpoint` spawnflag: starts owned by Allies (`SPAWNFLAG_CHECKPOINT_ALLIES`).
 const CHECKPOINT_START_ALLIES: i32 = 2;
 
@@ -152,8 +150,6 @@ pub(super) fn parse_capture_flag(ent: &HashMap<String, String>) -> Option<Captur
         .unwrap_or_else(|| {
             if spawnflags & CHECKPOINT_START_ALLIES != 0 {
                 EntityTeam::Allies
-            } else if spawnflags & CHECKPOINT_START_AXIS != 0 {
-                EntityTeam::Axis
             } else {
                 EntityTeam::Axis
             }
