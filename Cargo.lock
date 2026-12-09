@@ -2719,7 +2719,7 @@ name = "etgold-bsp"
 version = "0.2.3"
 dependencies = [
  "etgold-vfs",
- "glam 0.33.12",
+ "glam 0.34.3",
  "serde",
  "thiserror 2.0.21",
  "toml",
@@ -2736,7 +2736,7 @@ dependencies = [
  "etgold-net",
  "etgold-physics",
  "etgold-vfs",
- "glam 0.33.12",
+ "glam 0.34.3",
  "serde",
  "thiserror 2.0.21",
  "toml",
@@ -2761,7 +2761,7 @@ dependencies = [
  "etgold-shader",
  "etgold-vfs",
  "firewheel",
- "glam 0.33.12",
+ "glam 0.34.3",
  "image",
  "tracing",
  "winresource",
@@ -2778,7 +2778,7 @@ dependencies = [
  "etgold-cvar",
  "etgold-models",
  "etgold-vfs",
- "glam 0.33.12",
+ "glam 0.34.3",
  "tracing",
 ]
 
@@ -2802,7 +2802,7 @@ dependencies = [
  "etgold-update",
  "etgold-vfs",
  "firewheel",
- "glam 0.33.12",
+ "glam 0.34.3",
  "image",
  "serde",
  "sha2",
@@ -2840,7 +2840,7 @@ name = "etgold-models"
 version = "0.2.3"
 dependencies = [
  "etgold-vfs",
- "glam 0.33.12",
+ "glam 0.34.3",
  "gltf",
  "thiserror 2.0.21",
  "tracing",
@@ -2853,7 +2853,7 @@ dependencies = [
  "etgold-bsp",
  "etgold-models",
  "etgold-physics",
- "glam 0.33.12",
+ "glam 0.34.3",
  "image",
  "serde",
  "thiserror 2.0.21",
@@ -2869,7 +2869,7 @@ version = "0.2.3"
 dependencies = [
  "etgold-cvar",
  "etgold-vfs",
- "glam 0.33.12",
+ "glam 0.34.3",
  "serde",
  "socket2",
  "thiserror 2.0.21",
@@ -2883,7 +2883,7 @@ version = "0.2.3"
 dependencies = [
  "bitflags 2.13.2",
  "etgold-bsp",
- "glam 0.33.12",
+ "glam 0.34.3",
  "serde",
  "toml",
  "tracing",
@@ -2918,7 +2918,7 @@ dependencies = [
  "etgold-physics",
  "etgold-quicdl",
  "etgold-vfs",
- "glam 0.33.12",
+ "glam 0.34.3",
  "libloading",
  "serde",
  "thiserror 2.0.21",
@@ -2932,7 +2932,7 @@ version = "0.2.3"
 dependencies = [
  "bitflags 2.13.2",
  "etgold-vfs",
- "glam 0.33.12",
+ "glam 0.34.3",
  "tracing",
  "winnow 1.0.5",
 ]
@@ -3447,6 +3447,15 @@ dependencies = [
  "encase",
  "libm",
  "rand",
+ "serde_core",
+]
+
+[[package]]
+name = "glam"
+version = "0.34.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "627003914c6057c9c8f0832ee4f870b5a4f599d0cfa83f4072675114860cd0ff"
+dependencies = [
  "serde_core",
 ]
 
