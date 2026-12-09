@@ -98,6 +98,7 @@ fn all_client_shaders_register_cleanly_with_embedded_sources() {
     app.init_resource::<Assets<Shader>>();
 
     crate::render::register_core_render_shaders(&mut app);
+    crate::render::sky::register_sky_ocean_shader(&mut app);
     crate::render::characters::register_mdm_skinned_shader(&mut app);
     crate::render::egw_world::terrain_material::register_egw_terrain_shader(&mut app);
     crate::render::egw_world::impostor::register_egw_impostor_shader(&mut app);
@@ -120,6 +121,7 @@ fn all_client_shaders_register_cleanly_with_embedded_sources() {
         &crate::render::material::Q3_PREPASS_SHADER_HANDLE,
         &crate::render::visual_lab::Q3_FOLIAGE_SWAY_SHADER_HANDLE,
         &crate::render::sky::Q3_SKY_SHADER_HANDLE,
+        &crate::render::sky::SKY_OCEAN_SHADER_HANDLE,
         &crate::render::light_beams::LIGHT_BEAM_SHADER_HANDLE,
         &crate::render::splash::WATER_SPLASH_SHADER_HANDLE,
         &crate::render::characters::MDM_SKINNED_SHADER_HANDLE,

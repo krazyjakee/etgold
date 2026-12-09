@@ -229,20 +229,25 @@ pub fn sync_sky_ocean_materials_system(
     }
 }
 
+/// Register the embedded `sky_ocean.wgsl` shader under [`SKY_OCEAN_SHADER_HANDLE`].
+pub fn register_sky_ocean_shader(app: &mut App) {
+    register_embedded_shader(
+        app,
+        &SKY_OCEAN_SHADER_HANDLE,
+        "sky_ocean.wgsl",
+        "embedded://etgold_client/sky_ocean.wesl",
+        ShaderKind::Wesl,
+        SKY_OCEAN_SHADER_SOURCE,
+    );
+}
+
 /// Registers the embedded `sky_ocean.wgsl` shader and [`SkyOceanMaterial`] plugin.
 #[derive(Debug, Default)]
 pub struct SkyOceanMaterialPlugin;
 
 impl Plugin for SkyOceanMaterialPlugin {
     fn build(&self, app: &mut App) {
-        register_embedded_shader(
-            app,
-            &SKY_OCEAN_SHADER_HANDLE,
-            "sky_ocean.wgsl",
-            "embedded://etgold_client/sky_ocean.wesl",
-            ShaderKind::Wesl,
-            SKY_OCEAN_SHADER_SOURCE,
-        );
+        register_sky_ocean_shader(app);
         app.add_plugins(MaterialPlugin::<SkyOceanMaterial>::default())
             .add_systems(PostUpdate, sync_sky_ocean_materials_system);
     }

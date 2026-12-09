@@ -55,7 +55,7 @@ pub use material::{
 pub use ocean_material::{
     SKY_OCEAN_SHADER_HANDLE, SKY_OCEAN_SHADER_SOURCE, SkyOceanExtension, SkyOceanMaterial,
     SkyOceanMaterialPlugin, SkyOceanUniform, is_skybox_ocean_material_name,
-    spawn_sky_portal_ocean_mesh, sync_sky_ocean_materials_system,
+    register_sky_ocean_shader, spawn_sky_portal_ocean_mesh, sync_sky_ocean_materials_system,
 };
 pub use portal::{
     DEFAULT_SKYBOX_3D_CLIP_FAR, DEFAULT_SKYBOX_3D_CLIP_NEAR, EgwSkybox3dVista,
