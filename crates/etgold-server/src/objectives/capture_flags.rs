@@ -146,14 +146,13 @@ pub(super) fn parse_capture_flag(ent: &HashMap<String, String>) -> Option<Captur
         .get("spawnflags")
         .and_then(|s| s.trim().parse::<i32>().ok())
         .unwrap_or(0);
+    let default_team = if spawnflags & CHECKPOINT_START_ALLIES != 0 {
+        EntityTeam::Allies
+    } else {
+        EntityTeam::Axis
+    };
     let initial_team = parse_flag_team(ent.get("initial_team").or_else(|| ent.get("team")))
-        .unwrap_or_else(|| {
-            if spawnflags & CHECKPOINT_START_ALLIES != 0 {
-                EntityTeam::Allies
-            } else {
-                EntityTeam::Axis
-            }
-        });
+        .unwrap_or(default_team);
     let lock_team = parse_flag_team(ent.get("lock_team"))
         .filter(|t| *t != EntityTeam::Neutral)
         .unwrap_or_else(|| opposing_team(initial_team));
