@@ -172,7 +172,7 @@ impl ActiveSmokePlume {
     }
 
     #[inline]
-    fn to_occlusion_metric(&self, delta: Vec3) -> Vec3 {
+    fn to_occlusion_metric(self, delta: Vec3) -> Vec3 {
         if self.kind == SmokeKind::CovertSmoke {
             Vec3::new(delta.x, delta.y / COVERT_SMOKE_VERTICAL_RATIO, delta.z)
         } else {
