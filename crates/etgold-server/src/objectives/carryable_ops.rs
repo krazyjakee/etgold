@@ -18,11 +18,14 @@ impl MapObjectives {
         !self.carryables.is_empty()
     }
 
-    /// `true` when the map has any `egw_objective`, `egw_carryable`, or `egw_dropoff_zone`
-    /// entities (drives `CS_OID_*` publication).
+    /// `true` when the map has any `egw_objective`, `egw_carryable`, `egw_dropoff_zone`, or
+    /// `egw_capture_flag` entities (drives `CS_OID_*` publication).
     #[must_use]
     pub fn has_objectives_or_carryables(&self) -> bool {
-        !self.objectives.is_empty() || !self.carryables.is_empty() || !self.dropoff_zones.is_empty()
+        !self.objectives.is_empty()
+            || !self.carryables.is_empty()
+            || !self.dropoff_zones.is_empty()
+            || !self.capture_flags.is_empty()
     }
 
     /// All carryables.

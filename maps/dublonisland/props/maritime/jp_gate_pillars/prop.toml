@@ -1,0 +1,23 @@
+# Dublon Island maritime / flag / objective prop. Built by ../build_maritime.py.
+
+[prop]
+map = "dublonisland"
+name = "jp_gate_pillars"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [288.0, 48.0, 96.0]
+forward_axis = "+X"
+description = "Twin fluted concrete compound gate posts with a carved 第四艦隊司令部 name plaque, 224 u clear vehicle gap."
+
+[[material]]
+slot = "dublon_plaque_kanji"
+name = "dublon_plaque_kanji"
+source = "original"
+license = "Original / ETGold"
+
+[[material]]
+slot = "concrete_c05"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"

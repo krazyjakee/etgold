@@ -401,6 +401,7 @@ pub(super) fn validate_entity_and_audio_refs(
     contents: &Contents,
 ) -> Result<(), ModkitError> {
     let mut defined_objectives: HashSet<String> = HashSet::new();
+    let mut defined_flags: HashSet<String> = HashSet::new();
     for ent in entities {
         let Some(classname) = ent.classname() else {
             continue;
@@ -416,6 +417,17 @@ pub(super) fn validate_entity_and_audio_refs(
         {
             defined_objectives.insert(id.to_owned());
         }
+        if (classname.eq_ignore_ascii_case("egw_capture_flag")
+            || classname.eq_ignore_ascii_case("team_WOLF_checkpoint"))
+            && let Some(id) = ent
+                .get("flag_id")
+                .or_else(|| ent.get("objective_id"))
+                .or_else(|| ent.get("targetname"))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            defined_flags.insert(id.to_owned());
+        }
     }
 
     let mut speaker_idx = 0usize;
@@ -426,6 +438,8 @@ pub(super) fn validate_entity_and_audio_refs(
         let is_obj = classname.eq_ignore_ascii_case("egw_objective");
         let is_carry = classname.eq_ignore_ascii_case("egw_carryable");
         let is_dropoff = classname.eq_ignore_ascii_case("egw_dropoff_zone");
+        let is_flag = classname.eq_ignore_ascii_case("egw_capture_flag")
+            || classname.eq_ignore_ascii_case("team_WOLF_checkpoint");
         if is_obj {
             let obj_id = ent
                 .get("objective_id")
@@ -458,6 +472,38 @@ pub(super) fn validate_entity_and_audio_refs(
                 .filter(|s| !s.is_empty())
                 .unwrap_or("<unnamed>");
             validate_objective_vo_refs(pack_dir, world, classname, obj_id, ent, contents)?;
+        } else if is_flag {
+            let flag_id = ent
+                .get("flag_id")
+                .or_else(|| ent.get("objective_id"))
+                .or_else(|| ent.get("targetname"))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("<unnamed>");
+            for key in ["model_axis", "model_allies", "model_neutral"] {
+                let Some(raw) = ent.get(key).map(str::trim).filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                let label = format!("{classname} '{flag_id}' {key}");
+                validate_objective_model_ref(pack_dir, world, &label, raw, contents)?;
+            }
+            if let Some(raw_locks) = ent
+                .get("lock_on_objectives")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                for req in raw_locks
+                    .split([',', ';', ' ', '\t', '\r', '\n'])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if !defined_objectives.contains(req) {
+                        return Err(ModkitError::Content(format!(
+                            "{classname} '{flag_id}' lock_on_objectives references unknown objective_id '{req}'"
+                        )));
+                    }
+                }
+            }
         } else if classname.eq_ignore_ascii_case("target_speaker") {
             speaker_idx += 1;
             let Some(raw) = ent.get("noise").map(str::trim).filter(|s| !s.is_empty()) else {
@@ -503,6 +549,15 @@ pub(super) fn validate_entity_and_audio_refs(
                     )));
                 }
             }
+        }
+
+        if !is_flag
+            && let Some(flag_ref) = ent.get("flag_id").map(str::trim).filter(|s| !s.is_empty())
+            && !defined_flags.contains(flag_ref)
+        {
+            return Err(ModkitError::Content(format!(
+                "{classname} flag_id references unknown capture flag '{flag_ref}'"
+            )));
         }
     }
 

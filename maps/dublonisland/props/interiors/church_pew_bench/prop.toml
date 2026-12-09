@@ -1,0 +1,18 @@
+# ETGold prop manifest for Dublon Island: church_pew_bench
+
+[prop]
+name = "church_pew_bench"
+author = "ETGold"
+license = "GPL-3.0-or-later"
+category = "interior_furniture"
+has_collision = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [112.0, 26.0, 36.0]
+forward_axis = "+X"
+description = "Dark-timber church nave pew bench"
+
+[[material]]
+slot = "stock_vfs"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

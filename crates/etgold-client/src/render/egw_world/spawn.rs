@@ -29,6 +29,7 @@ pub struct EgwSpawnAssets<'w> {
     terrain_materials: Option<ResMut<'w, Assets<terrain_material::EgwTerrainMaterial>>>,
     impostor_materials: Option<ResMut<'w, Assets<impostor::EgwImpostorMaterial>>>,
     q3_materials: Option<ResMut<'w, Assets<crate::render::material::Q3EnhancedMaterial>>>,
+    sky_ocean_materials: Option<ResMut<'w, Assets<crate::render::sky::SkyOceanMaterial>>>,
 }
 
 /// Optional companion subsystem state wired by [`spawn_egw_world_system`] (scaled 3D skybox
@@ -100,6 +101,7 @@ pub fn spawn_egw_world_system(
         mut terrain_materials,
         mut impostor_materials,
         mut q3_materials,
+        mut sky_ocean_materials,
     } = assets;
     if !loaded.is_changed() {
         return;
@@ -196,6 +198,7 @@ pub fn spawn_egw_world_system(
         &mut meshes,
         &mut materials,
         &mut images,
+        sky_ocean_materials.as_deref_mut(),
     );
 
     let loaded_probe_grid = prepared

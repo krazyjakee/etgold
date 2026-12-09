@@ -6,6 +6,8 @@ Classic `.pk3` model/texture override packs are documented in [`mods/README.md`]
 
 For a complete, copy-pasteable non-Rust example exercising every `.egw` feature end-to-end (`pack.toml`, TrenchBroom `.map`, heightfields/splats/ORM, `col_*`/`col_clip_*` `.glb` props, grass, water, 3D skybox, probes, territories, objectives, custom vehicles, inline brush movers, and baked `.egwnav`), see [`maps/reference_outpost/`](../../maps/reference_outpost/).
 
+For large-scale `.egw` map quality standards (horizon oceans, sky matching, shared biome palettes, multi-tier vegetation stratification, heightfield grounding, zero-hole tunnel cutouts, and anti-Z-fighting/normal QA), see [`docs/modding/large-map-qa.md`](./large-map-qa.md).
+
 ---
 
 ## 1. Quickstart (5 Minutes)

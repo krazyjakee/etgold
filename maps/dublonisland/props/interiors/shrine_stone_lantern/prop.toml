@@ -1,0 +1,18 @@
+# ETGold prop manifest for Dublon Island: shrine_stone_lantern
+
+[prop]
+name = "shrine_stone_lantern"
+author = "ETGold"
+license = "GPL-3.0-or-later"
+category = "interior_furniture"
+has_collision = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [30.0, 30.0, 72.0]
+forward_axis = "+X"
+description = "Carved basalt Shinto toro stone lantern"
+
+[[material]]
+slot = "stock_vfs"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

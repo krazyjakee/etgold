@@ -612,6 +612,23 @@ pub enum ObjectiveEvent {
         /// Completing team.
         team: EntityTeam,
     },
+    /// A player flipped a recapturable forward capture flag (`egw_capture_flag` /
+    /// `team_WOLF_checkpoint`).
+    CaptureFlagCaptured {
+        /// Capture flag index.
+        index: usize,
+        /// Capturing player client slot.
+        client_num: i32,
+        /// New owning team.
+        team: EntityTeam,
+    },
+    /// A forward capture flag permanently locked via `lock_on_objectives`.
+    CaptureFlagLocked {
+        /// Capture flag index.
+        index: usize,
+        /// Permanent owning team.
+        team: EntityTeam,
+    },
 }
 
 /// Result of an engineer's pliers work on an objective.

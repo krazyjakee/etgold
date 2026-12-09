@@ -14,7 +14,7 @@ use bevy::window::PrimaryWindow;
 use etgold_bsp::{BspEntity, EgwSkybox3d, EgwSunLight};
 pub use etgold_bsp::{DEFAULT_SKYBOX_3D_CLIP_FAR, DEFAULT_SKYBOX_3D_CLIP_NEAR};
 
-use super::{SKY_PORTAL_LAYER, SKY_PORTAL_SCENE_LAYER, SkyRenderState};
+use super::{SKY_PORTAL_LAYER, SKY_PORTAL_SCENE_LAYER, SKY_PORTAL_VISTA_LAYER, SkyRenderState};
 use crate::render::coords::{bevy_to_et_pos, et_angles_to_bevy_quat, et_to_bevy_pos};
 use crate::render::image_quality::RenderCvarState;
 use crate::render::lighting::{MapEntity, sun_transform_from_zup_dir};
@@ -167,13 +167,13 @@ impl SkyPortalState {
 #[derive(Component, Debug, Clone, Copy)]
 pub struct SkyPortalCamera;
 
-/// Marker of the unshadowed directional sun mirrored onto [`SKY_PORTAL_SCENE_LAYER`] for scaled
+/// Marker of the unshadowed directional sun mirrored onto [`SKY_PORTAL_VISTA_LAYER`] for scaled
 /// 3D skybox vistas.
 #[derive(Component, Debug, Clone, Copy)]
 pub struct SkyPortalSunLight;
 
 /// Marker of visual-only miniature 3D skybox vista mesh entities rendered strictly on
-/// [`SKY_PORTAL_SCENE_LAYER`].
+/// [`SKY_PORTAL_VISTA_LAYER`].
 #[derive(Component, Debug, Clone, Copy)]
 pub struct SkyPortalVistaMesh;
 
@@ -526,12 +526,12 @@ pub fn spawn_or_sync_sky_portal_sun<F: bevy::ecs::query::QueryFilter>(
                 ..default()
             },
             transform,
-            RenderLayers::layer(SKY_PORTAL_SCENE_LAYER),
+            RenderLayers::layer(SKY_PORTAL_VISTA_LAYER),
         ));
     }
 }
 
-/// Spawn one visual-only miniature 3D skybox vista mesh strictly on [`SKY_PORTAL_SCENE_LAYER`]
+/// Spawn one visual-only miniature 3D skybox vista mesh strictly on [`SKY_PORTAL_VISTA_LAYER`]
 /// with shadow casting/receiving disabled so it never interacts with playable terrain shadows or
 /// collision.
 pub fn spawn_sky_portal_vista_mesh(
@@ -551,7 +551,7 @@ pub fn spawn_sky_portal_vista_mesh(
             NotShadowCaster,
             NotShadowReceiver,
             NoFrustumCulling,
-            RenderLayers::layer(SKY_PORTAL_SCENE_LAYER),
+            RenderLayers::layer(SKY_PORTAL_VISTA_LAYER),
         ))
         .id()
 }
@@ -617,9 +617,10 @@ pub fn update_sky_portal_camera_system(
     mut images: ResMut<Assets<Image>>,
     mut state: ResMut<SkyRenderState>,
 ) {
-    let active_vista = portal_state
-        .server
-        .is_none()
+    // An explicit non-empty server `CS_SKYBOXORG` (`Some(Some(_))`) overrides a map vista; an
+    // empty configstring (`Some(None)`, standard on `.egw` servers) must not suppress `.egwsky`.
+    let server_has_portal = matches!(portal_state.server, Some(Some(_)));
+    let active_vista = (!server_has_portal)
         .then(|| vista_state.as_deref().and_then(|v| v.active.as_ref()))
         .flatten();
     let portal = portal_state
@@ -776,6 +777,12 @@ pub fn update_sky_portal_camera_system(
             state.portal_fog_applied = Some(portal.fog);
         }
         if vista_state.as_ref().is_some_and(|v| v.is_changed()) {
+            let desired_layers = if active_vista.is_some() {
+                RenderLayers::from_layers(&[SKY_PORTAL_VISTA_LAYER, SKY_PORTAL_LAYER])
+            } else {
+                RenderLayers::from_layers(&[SKY_PORTAL_SCENE_LAYER, SKY_PORTAL_LAYER])
+            };
+            commands.entity(entity).insert(desired_layers);
             match active_vista {
                 Some(v) => {
                     commands.entity(entity).insert(AmbientLight {
@@ -797,6 +804,11 @@ pub fn update_sky_portal_camera_system(
     };
     let occluded = occlusion.as_deref().is_some_and(|o| o.is_occluded());
     let wanted_active = !state.sky_pvs_culled && !occluded;
+    let portal_layers = if active_vista.is_some() {
+        RenderLayers::from_layers(&[SKY_PORTAL_VISTA_LAYER, SKY_PORTAL_LAYER])
+    } else {
+        RenderLayers::from_layers(&[SKY_PORTAL_SCENE_LAYER, SKY_PORTAL_LAYER])
+    };
     let mut ec = commands.spawn((
         Name::new("SkyPortalCamera"),
         SkyPortalCamera,
@@ -815,9 +827,9 @@ pub fn update_sky_portal_camera_system(
         bevy::light::cluster::ClusterConfig::Single,
         desired_projection,
         transform,
-        // Only the portal PVS' world content + the portal sky: no layer 0, so the main map sun
-        // (and its CSM cascades) never runs for this view; `multiview` mirrors it unshadowed.
-        RenderLayers::from_layers(&[SKY_PORTAL_SCENE_LAYER, SKY_PORTAL_LAYER]),
+        // Isolated vista layer for `.egw` 3D skyboxes (zero playable-world leakage) or portal PVS
+        // layer for classic BSP `props_skyportal` rooms, plus the portal sky dome.
+        portal_layers,
     ));
     if hdr {
         ec.insert(Hdr);

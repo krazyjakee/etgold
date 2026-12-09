@@ -296,14 +296,15 @@ pub(super) fn load_bsp_prefab_parts(
 
 /// Load a `.glb` from `vfs` with embedded PBR textures (`baseColor`, `normal`,
 /// `metallicRoughness`, `occlusion`, `emissive`) and `col_*` collision primitives stripped,
-/// suitable for visual-only scaled 3D skybox vista meshes.
+/// returning `(mesh, material, material_name)` tuples suitable for visual-only scaled 3D skybox
+/// vista meshes (allowing ocean primitives to receive [`crate::render::sky::SkyOceanMaterial`]).
 pub(super) fn load_glb_textured_parts(
     vfs: &etgold_vfs::Vfs,
     path: &str,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
-) -> Vec<(Handle<Mesh>, Handle<StandardMaterial>)> {
+) -> Vec<(Handle<Mesh>, Handle<StandardMaterial>, String)> {
     let Some(scene) = read_glb_scene(vfs, path) else {
         return Vec::new();
     };
@@ -329,7 +330,7 @@ pub(super) fn load_glb_textured_parts(
                 .clone()
         };
 
-    let mats: Vec<(Handle<StandardMaterial>, bool)> = scene
+    let mats: Vec<(Handle<StandardMaterial>, bool, String)> = scene
         .materials
         .iter()
         .map(|m| {
@@ -337,7 +338,11 @@ pub(super) fn load_glb_textured_parts(
                 let srgb = matches!(role, GlbTextureRole::BaseColor | GlbTextureRole::Emissive);
                 decode_tex(tex, srgb)
             });
-            (materials.add(std_mat), has_normal)
+            (
+                materials.add(std_mat),
+                has_normal,
+                m.name.clone().unwrap_or_default(),
+            )
         })
         .collect();
     let default_mat = materials.add(StandardMaterial::default());
@@ -345,14 +350,48 @@ pub(super) fn load_glb_textured_parts(
         .primitives
         .iter()
         .map(|prim| {
-            let (mat, has_normal) = prim
-                .material
-                .and_then(|i| mats.get(i))
-                .map_or_else(|| (default_mat.clone(), false), |(h, n)| (h.clone(), *n));
+            let (mat, has_normal, mat_name) = prim.material.and_then(|i| mats.get(i)).map_or_else(
+                || (default_mat.clone(), false, String::new()),
+                |(h, n, name)| (h.clone(), *n, name.clone()),
+            );
             let mut mesh =
                 crate::render::models::glb_primitive_to_bevy_mesh_with_tangents(prim, has_normal);
+            // `StandardMaterial` vista meshes (`.egwsky` horizon oceans, distant islands, ships)
+            // use glTF `COLOR_0` as linear vertex colours rather than foliage wind-sway weights.
+            if let Some(cols) = prim.colors.as_ref()
+                && cols.len() == prim.positions.len()
+            {
+                let sanitized: Vec<[f32; 4]> = cols
+                    .iter()
+                    .map(|c| {
+                        [
+                            if c[0].is_finite() {
+                                c[0].clamp(0.0, 1.0)
+                            } else {
+                                1.0
+                            },
+                            if c[1].is_finite() {
+                                c[1].clamp(0.0, 1.0)
+                            } else {
+                                1.0
+                            },
+                            if c[2].is_finite() {
+                                c[2].clamp(0.0, 1.0)
+                            } else {
+                                1.0
+                            },
+                            if c[3].is_finite() {
+                                c[3].clamp(0.0, 1.0)
+                            } else {
+                                1.0
+                            },
+                        ]
+                    })
+                    .collect();
+                mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, sanitized);
+            }
             mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
-            (meshes.add(mesh), mat)
+            (meshes.add(mesh), mat, mat_name)
         })
         .collect()
 }

@@ -155,6 +155,40 @@ impl NativeVehicleGameHost {
             }
         }
     }
+
+    /// Per-frame `egw_capture_flag` / `team_WOLF_checkpoint` upkeep: evaluate `lock_on_objectives`
+    /// stage locks and let living on-foot players capture unlocked forward flags on touch.
+    pub(super) fn tick_capture_flags(&mut self) {
+        if !self.objectives.has_capture_flags() {
+            return;
+        }
+        let _ = self.objectives.tick_capture_flag_locks();
+
+        let mut cids: Vec<i32> = self.players.keys().copied().collect();
+        cids.sort_unstable();
+        for cid in cids {
+            let Some((origin, team)) = self
+                .players
+                .get(&cid)
+                .filter(|p| {
+                    !p.spectator
+                        && p.health > 0
+                        && !p.pm_ps.pm_flags.contains(PmFlags::LIMBO)
+                        && p.seat.is_none()
+                })
+                .map(|p| (p.pm_ps.origin, p.team))
+            else {
+                continue;
+            };
+            if self
+                .objectives
+                .try_touch_capture_flag(cid, team, origin)
+                .is_some()
+            {
+                self.add_skill_points(cid, SK_BATTLE_SENSE, 3.0, "capturing a forward flag");
+            }
+        }
+    }
 }
 
 /// Drop a carryable onto the floor below `origin` (`MASK_SOLID`), keeping `origin` if already

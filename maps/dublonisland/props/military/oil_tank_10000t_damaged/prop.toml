@@ -1,0 +1,55 @@
+# Dublon Island military prop. Built by ../build_military.py (Blender) into
+# src/models/dublonisland/props/oil_tank_10000t_damaged.glb (+ _lod1.glb). See the script docstring for alignment.
+
+[prop]
+map = "dublonisland"
+name = "oil_tank_10000t_damaged"
+category = "military"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [768.0, 768.0, 240.0]
+forward_axis = "+X"
+description = "Bomb-buckled scorched 10,000-ton oil tank: sagging buckled shell, collapsed roof plates, burnt floor, broken 56 u wide stair (pad + 7 climbable treads), two walk-through breaches on the X axis."
+
+[[material]]
+slot = "concrete"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"
+
+[[material]]
+slot = "concrete_board"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_m01"
+
+[[material]]
+slot = "rusty_steel"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m06"
+
+[[material]]
+slot = "painted_steel"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m04g2"
+
+[[material]]
+slot = "dark_steel_scorch"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "rubble"
+source = "vfs"
+vfs_path = "textures/stone/mxrock1aa"
+
+[[material]]
+slot = "burnt_floor"
+source = "vfs"
+vfs_path = "textures/rubble/burn_flr_m01"
+
+[[material]]
+slot = "algae_concrete"
+name = "dublon_concrete_algae"
+source = "original"
+albedo = "../../textures/concrete_algae_albedo.jpg"
+license = "Original / ETGold"

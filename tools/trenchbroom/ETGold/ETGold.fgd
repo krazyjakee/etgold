@@ -289,6 +289,37 @@
     vo_complete_allies(string) : "Allies Complete VO" : "" : "Optional Allies sound script or VFS .wav path when count_target is reached"
 ]
 
+@PointClass base(Targetname, Angles) color(255 160 40) size(-24 -24 0, 24 24 128) = egw_capture_flag : "Recapturable Forward Capture Flag with Optional Stage Lock"
+[
+    flag_id(string) : "Flag ID" : "" : "Unique flag_id referenced by spawns and vehicle_spawn pads via flag_id"
+    flag_name(string) : "Display Name" : "" : "Human-readable name shown in announcements and on the command map (defaults to flag_id)"
+    initial_team(choices) : "Initial Owner" : "axis" : "Team owning the flag at match start" =
+    [
+        "axis" : "Axis"
+        "allies" : "Allies"
+        "neutral" : "Neutral"
+    ]
+    lock_team(choices) : "Permanent Lock Owner" : "" : "Team that takes permanent control when lock_on_objectives complete (defaults to opposing initial_team)" =
+    [
+        "" : "Auto (Opposing Initial Team)"
+        "allies" : "Allies"
+        "axis" : "Axis"
+    ]
+    radius(float) : "Capture Radius" : "96" : "Touch capture radius in Quake units (16..1024)"
+    model_axis(string) : "Axis Flag Model" : "" : "Optional VFS .glb/.md3 model drawn while Axis own this flag"
+    model_allies(string) : "Allies Flag Model" : "" : "Optional VFS .glb/.md3 model drawn while Allies own this flag"
+    model_neutral(string) : "Neutral Flag Model" : "" : "Optional VFS .glb/.md3 model drawn while neutral"
+    requires_objectives(string) : "Required Objectives" : "" : "Optional objective_ids that must be complete before this flag can be captured"
+    lock_on_objectives(string) : "Lock-On Objectives" : "" : "Optional objective_ids whose completion permanently locks this flag to lock_team"
+    on_capture_target(target_destination) : "On Capture Target" : "" : "Named world entity target(s) fired on every capture"
+    on_capture_axis_target(target_destination) : "On Axis Capture Target" : "" : "Named world entity target(s) fired when Axis capture"
+    on_capture_allies_target(target_destination) : "On Allies Capture Target" : "" : "Named world entity target(s) fired when Allies capture"
+    on_lock_target(target_destination) : "On Permanent Lock Target" : "" : "Named world entity target(s) fired when lock_on_objectives complete"
+    announce_captured_axis(string) : "Axis Capture Announcement" : "" : "Optional custom announcement when Axis capture"
+    announce_captured_allies(string) : "Allies Capture Announcement" : "" : "Optional custom announcement when Allies capture"
+    announce_locked(string) : "Permanent Lock Announcement" : "" : "Optional custom banner announcement when permanently locked"
+]
+
 @PointClass base(Targetname, Angles) color(200 60 60) size(-16 -16 -24, 16 16 24) = misc_mg42 : "Mountable Fixed MG42 Emplacement (Place Origin 24 Units Above Floor)"
 [
     harc(float) : "Horizontal Arc (deg)" : "57.5" : "Half horizontal fire arc left/right of yaw (0 = default 57.5; explicit clamped to 45..180)"

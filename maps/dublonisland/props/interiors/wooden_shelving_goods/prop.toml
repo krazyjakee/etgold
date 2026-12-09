@@ -1,0 +1,18 @@
+# ETGold prop manifest for Dublon Island: wooden_shelving_goods
+
+[prop]
+name = "wooden_shelving_goods"
+author = "ETGold"
+license = "GPL-3.0-or-later"
+category = "interior_furniture"
+has_collision = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [72.0, 20.0, 76.0]
+forward_axis = "+X"
+description = "4-tier wooden supply & merchandise shelf"
+
+[[material]]
+slot = "stock_vfs"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

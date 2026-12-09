@@ -222,6 +222,7 @@ impl Plugin for EtRenderPlugin {
         app.add_plugins((
             MaterialPlugin::<Q3EnhancedMaterial>::default(),
             MaterialPlugin::<SkyMaterial>::default(),
+            sky::SkyOceanMaterialPlugin,
             MaterialPlugin::<light_beams::LightBeamMaterial>::default(),
             MaterialPlugin::<splash::WaterSplashMaterial>::default(),
             overhead::OverheadSpritesPlugin,

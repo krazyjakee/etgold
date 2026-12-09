@@ -1,0 +1,44 @@
+# Dublon Island enterable building. Built by ../build_buildings.py (Blender, bkit.py) into
+# src/models/dublonisland/buildings/jp_school_municipal.glb (+ _lod1.glb). Front faces -Y unless noted.
+
+[prop]
+map = "dublonisland"
+name = "jp_school_municipal"
+category = "building"
+solid = true
+has_lod1 = true
+wind_sway = false
+enterable = true
+dimensions_et = [640.0, 288.0, 192.0]
+forward_axis = "+X"
+description = "Natsushima school / municipal office: raised concrete verandah with posts, three classrooms with desks and wide window banks, end door, corrugated hipped roof."
+
+[[material]]
+slot = "stucco02"
+source = "vfs"
+vfs_path = "textures/egypt_walls_sd/stucco02"
+
+[[material]]
+slot = "ametal_m04a"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "concrete_c05"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"
+
+[[material]]
+slot = "mroof_m01a"
+source = "vfs"
+vfs_path = "textures/miltary_wall/mroof_m01a"
+
+[[material]]
+slot = "wood_c01"
+source = "vfs"
+vfs_path = "textures/town_wood/wood_c01"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

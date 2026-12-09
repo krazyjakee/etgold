@@ -1,6 +1,7 @@
 //! Objective event target firing and center-print / banner / console announcements.
 
 use crate::game_abi::GameEngineBridge;
+use crate::interest::EntityTeam;
 use crate::objectives::{ObjectiveEffect, ObjectiveEvent, team_label};
 use crate::vehicles::NativeVehicleGameHost;
 
@@ -89,6 +90,38 @@ impl NativeVehicleGameHost {
                     .unwrap_or_default();
                 (t, None)
             }
+            ObjectiveEvent::CaptureFlagCaptured {
+                index,
+                client_num,
+                team,
+            } => {
+                let mut t = self
+                    .objectives
+                    .capture_flags()
+                    .get(index)
+                    .map(|f| f.def.on_capture_target.clone())
+                    .unwrap_or_default();
+                if let Some(f) = self.objectives.capture_flags().get(index) {
+                    let team_targets = match team {
+                        EntityTeam::Axis => &f.def.on_capture_axis_target,
+                        EntityTeam::Allies => &f.def.on_capture_allies_target,
+                        EntityTeam::Neutral => &f.def.on_capture_target,
+                    };
+                    if team != EntityTeam::Neutral {
+                        t.extend(team_targets.iter().cloned());
+                    }
+                }
+                (t, Some(client_num))
+            }
+            ObjectiveEvent::CaptureFlagLocked { index, .. } => {
+                let t = self
+                    .objectives
+                    .capture_flags()
+                    .get(index)
+                    .map(|f| f.def.on_lock_target.clone())
+                    .unwrap_or_default();
+                (t, None)
+            }
             ObjectiveEvent::Abandoned { .. }
             | ObjectiveEvent::ConstructionStarted { .. }
             | ObjectiveEvent::Decayed { .. } => return,
@@ -106,6 +139,7 @@ impl NativeVehicleGameHost {
         let objectives = self.objectives.objectives();
         let carryables = self.objectives.carryables();
         let dropoffs = self.objectives.dropoff_zones();
+        let flags = self.objectives.capture_flags();
         let name_of = |i: usize| {
             objectives
                 .get(i)
@@ -263,6 +297,33 @@ impl NativeVehicleGameHost {
                     return;
                 };
                 (custom, None, true, true, "^2")
+            }
+            ObjectiveEvent::CaptureFlagCaptured { index, team, .. } => {
+                let Some(f) = flags.get(index) else {
+                    return;
+                };
+                let custom = match team {
+                    EntityTeam::Axis => f.def.announce_captured_axis.clone(),
+                    EntityTeam::Allies => f.def.announce_captured_allies.clone(),
+                    EntityTeam::Neutral => None,
+                };
+                let msg = custom.unwrap_or_else(|| {
+                    format!("The {} have captured the {}!", team_label(team), f.def.name)
+                });
+                (msg, None, true, false, "^3")
+            }
+            ObjectiveEvent::CaptureFlagLocked { index, team } => {
+                let Some(f) = flags.get(index) else {
+                    return;
+                };
+                let msg = f.def.announce_locked.clone().unwrap_or_else(|| {
+                    format!(
+                        "The {} have permanently secured the {}!",
+                        team_label(team),
+                        f.def.name
+                    )
+                });
+                (msg, None, true, true, "^2")
             }
         };
         tracing::info!(%text, "objective event");

@@ -130,6 +130,7 @@ pub(super) fn spawn_skybox_vista(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
+    mut sky_ocean_materials: Option<&mut Assets<crate::render::sky::SkyOceanMaterial>>,
 ) -> usize {
     let mut vista_parts_spawned = 0usize;
     let loaded_skybox = prepared.and_then(|p| p.skybox_3d.take()).or_else(|| {
@@ -159,13 +160,53 @@ pub(super) fn spawn_skybox_vista(
         {
             let parts =
                 load_glb_textured_parts(&vfs.vfs, &vista.model_path, meshes, materials, images);
-            for (mesh, mat) in parts {
-                let entity = crate::render::sky::spawn_sky_portal_vista_mesh(
-                    commands,
-                    mesh,
-                    mat,
-                    Transform::IDENTITY,
-                );
+            let portal_bevy = crate::render::coords::et_to_bevy_pos(vista.portal_origin);
+            let world_bevy = crate::render::coords::et_to_bevy_pos(vista.world_origin);
+            let vista_scale = vista.scale.max(1e-4);
+            for (mesh, mat, mat_name) in parts {
+                let entity = if crate::render::sky::is_skybox_ocean_material_name(&mat_name)
+                    && let Some(ocean_mats) = sky_ocean_materials.as_deref_mut()
+                {
+                    let ocean_mat = ocean_mats.add(crate::render::sky::SkyOceanMaterial {
+                        base: StandardMaterial {
+                            base_color: Color::WHITE,
+                            unlit: false,
+                            fog_enabled: true,
+                            ..default()
+                        },
+                        extension: crate::render::sky::SkyOceanExtension {
+                            params: crate::render::sky::SkyOceanUniform {
+                                scale_and_origin: Vec4::new(
+                                    vista_scale,
+                                    1.0,
+                                    portal_bevy.x,
+                                    portal_bevy.z,
+                                ),
+                                world_origin_and_fresnel: Vec4::new(
+                                    world_bevy.x,
+                                    world_bevy.z,
+                                    1.0,
+                                    1.0,
+                                ),
+                                ..default()
+                            },
+                            water_texture: None,
+                        },
+                    });
+                    crate::render::sky::spawn_sky_portal_ocean_mesh(
+                        commands,
+                        mesh,
+                        ocean_mat,
+                        Transform::IDENTITY,
+                    )
+                } else {
+                    crate::render::sky::spawn_sky_portal_vista_mesh(
+                        commands,
+                        mesh,
+                        mat,
+                        Transform::IDENTITY,
+                    )
+                };
                 commands.entity(entity).insert(EgwWorldEntity);
                 vista_parts_spawned += 1;
             }

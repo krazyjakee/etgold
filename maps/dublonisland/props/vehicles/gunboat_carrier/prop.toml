@@ -1,0 +1,44 @@
+# Dublon Island vehicle model (definition: ../../../vehicles/gunboat_carrier.vehicle.toml).
+# Built by ../build_vehicles.py (Blender) into src/models/vehicles/gunboat_carrier_lod0.glb / _lod1.glb.
+# Vehicle collision comes from the .vehicle.toml hull, so the GLBs carry no col_* nodes.
+
+[prop]
+map = "dublonisland"
+name = "gunboat_carrier"
+category = "vehicle"
+solid = false
+has_lod1 = true
+wind_sway = false
+dimensions_et = [336.0, 108.0, 80.0]
+forward_axis = "+X"
+description = "Armoured steel assault gunboat: aft armoured wheelhouse with vision slits, open troop well behind armoured bulwarks, forecastle with a shielded heavy MG turret (turret_bow)."
+
+[[material]]
+slot = "hull_steel"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m04g2"
+
+[[material]]
+slot = "planking"
+source = "vfs"
+vfs_path = "textures/wood/wood_m02"
+
+[[material]]
+slot = "deck"
+source = "vfs"
+vfs_path = "textures/town_wood/wood_c01"
+
+[[material]]
+slot = "timber"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"
+
+[[material]]
+slot = "dark_steel"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "rust"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m06"

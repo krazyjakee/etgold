@@ -68,6 +68,10 @@ maps/**/reference.png
 maps/**/preview.png
 maps/**/preview_*.png
 maps/**/concept_art/
+maps/**/reference/aerials/
+maps/**/reference/buildings/
+maps/**/reference/maps/
+maps/**/reference/*.json
 crates/**/reference.png
 crates/**/preview.png
 crates/**/preview_*.png
@@ -80,3 +84,7 @@ maps/ironvalley/props/_shared/textures/clay_roof_*.jpg
 maps/ironvalley/props/_shared/textures/straw_bale_*.jpg
 maps/ironvalley/vehicles/light_car/textures/
 maps/ironvalley/props/_interior/textures/
+maps/dublonisland/props/**/textures/*.jpg
+maps/dublonisland/props/**/textures/*.png
+maps/dublonisland/props/textures/*.jpg
+maps/dublonisland/props/textures/*.png

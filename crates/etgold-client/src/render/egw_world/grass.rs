@@ -89,6 +89,9 @@ pub struct EgwGrassState {
     tile_splats: Vec<Option<image::RgbaImage>>,
     /// Splat channels the terrain renderer blends per loaded tile (`1..=4`).
     tile_channels: Vec<usize>,
+    /// Optional `ECM1` terrain cutout masks per loaded tile (`EgwWorldAssets::tiles` order) so
+    /// grass tufts never spawn floating over punched tunnel/cavern cutouts.
+    tile_cutouts: Vec<Option<etgold_bsp::egw::EgwHeightfieldCutoutMask>>,
     chunks: HashMap<(i32, i32), (Entity, u64)>,
     frame_counter: u64,
     last_sway: Vec2,
@@ -105,6 +108,7 @@ impl EgwGrassState {
         self.grass_mask = None;
         self.tile_splats.clear();
         self.tile_channels.clear();
+        self.tile_cutouts.clear();
         self.world_key = None;
         self.initial_warmed = false;
         self.last_scan_key = None;
@@ -224,6 +228,15 @@ pub fn update_egw_grass_system(
             .tiles
             .iter()
             .map(|(tile, _)| egw.manifest.tile_splat_channel_count(tile))
+            .collect();
+        let map_name = loaded
+            .map_name
+            .as_deref()
+            .unwrap_or(egw.manifest.name.as_str());
+        grass.tile_cutouts = egw
+            .tiles
+            .iter()
+            .map(|(tile, data)| super::load_tile_cutout_mask(vfs, map_name, tile, data))
             .collect();
 
         for layer in &egw.manifest.grass_layers {
@@ -407,6 +420,7 @@ pub fn update_egw_grass_system(
             grass.grass_mask.as_ref(),
             &grass.tile_splats,
             &grass.tile_channels,
+            &grass.tile_cutouts,
             &mut grass.scratch.subcells,
         );
         for layer in &grass.layers {
@@ -419,6 +433,7 @@ pub fn update_egw_grass_system(
                 &egw.manifest,
                 egw,
                 grass.grass_mask.as_ref(),
+                &grass.tile_cutouts,
             ) {
                 grass
                     .scratch

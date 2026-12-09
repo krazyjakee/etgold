@@ -1,0 +1,18 @@
+# ETGold prop manifest for Dublon Island: medicine_cabinet
+
+[prop]
+name = "medicine_cabinet"
+author = "ETGold"
+license = "GPL-3.0-or-later"
+category = "interior_furniture"
+has_collision = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [42.0, 18.0, 68.0]
+forward_axis = "+X"
+description = "Whitewashed hospital medicine & apothecary cabinet"
+
+[[material]]
+slot = "stock_vfs"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

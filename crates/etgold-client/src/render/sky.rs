@@ -39,6 +39,7 @@ use super::lighting::MapEntity;
 use super::material::{Q3_LAYER_ACTIVE, is_cpu_wave, stage_color_mod};
 
 mod material;
+mod ocean_material;
 mod portal;
 #[cfg(test)]
 mod tests;
@@ -50,6 +51,11 @@ use material::{
 pub use material::{
     PrefetchedSkyFarbox, SkyMaterial, SkyUniform, prefetch_sky_farbox, select_sky_shader,
     sky_cloud_stages,
+};
+pub use ocean_material::{
+    SKY_OCEAN_SHADER_HANDLE, SKY_OCEAN_SHADER_SOURCE, SkyOceanExtension, SkyOceanMaterial,
+    SkyOceanMaterialPlugin, SkyOceanUniform, is_skybox_ocean_material_name,
+    register_sky_ocean_shader, spawn_sky_portal_ocean_mesh, sync_sky_ocean_materials_system,
 };
 pub use portal::{
     DEFAULT_SKYBOX_3D_CLIP_FAR, DEFAULT_SKYBOX_3D_CLIP_NEAR, EgwSkybox3dVista,
@@ -102,11 +108,15 @@ const SKY_FLAG_CLEAR_FOG: u32 = 1 << 9;
 /// occlusion, and cool lunar corona) instead of a flat solar halo on night/moonlit maps.
 const SKY_FLAG_MOON: u32 = 1 << 10;
 
+/// Render layer of `.egw` / `sky_camera` standalone 3D vista meshes and portal sunlight,
+/// isolated from [`SKY_PORTAL_SCENE_LAYER`] so playable `.egw` brushes, cabinets, and flags
+/// (which have no BSP PVS to cull them from layer 23) never leak into the 3D skybox vista.
+pub const SKY_PORTAL_VISTA_LAYER: usize = 19;
 /// Render layer of the main view's sky (seen only by non-portal cameras).
 pub const SKY_MAIN_LAYER: usize = 21;
 /// Render layer of the portal scene's sky (seen only by the portal camera).
 const SKY_PORTAL_LAYER: usize = 22;
-/// Render layer of world content inside the sky portal camera's PVS.
+/// Render layer of world content inside a classic BSP `props_skyportal` camera's PVS.
 pub const SKY_PORTAL_SCENE_LAYER: usize = 23;
 /// Render layer of the multiview PIP cameras' sky.
 pub const SKY_MULTIVIEW_LAYER: usize = 25;
@@ -549,7 +559,7 @@ pub fn update_sky_system(
     (time, clock): (Res<Time>, Option<Res<super::PresentationClock>>),
     cvars: Res<RenderCvarState>,
     state: Res<SkyRenderState>,
-    portal_state: Option<Res<SkyPortalState>>,
+    (portal_state, vista_state): (Option<Res<SkyPortalState>>, Option<Res<Skybox3dVistaState>>),
     visual_lab: Option<Res<super::visual_lab::VisualLabConfig>>,
     cached_vl: Option<Res<super::visual_lab::CachedEffectiveVisualLab>>,
     vl_runtime: Option<Res<super::visual_lab::VisualLabRuntimeAssets>>,
@@ -623,9 +633,18 @@ pub fn update_sky_system(
                 Some(srgb_to_linear_rgba(spec.color))
             })
         });
+    let server_has_portal = portal_state
+        .as_deref()
+        .is_some_and(|p| matches!(p.server, Some(Some(_))));
     let portal_fog_linear = portal_state
         .as_deref()
         .and_then(SkyPortalState::effective)
+        .or_else(|| {
+            (!server_has_portal)
+                .then(|| vista_state.as_deref().and_then(|v| v.active.as_ref()))
+                .flatten()
+                .map(EgwSkybox3dVista::as_sky_portal)
+        })
         .and_then(|p| p.fog)
         .map(|f| srgb_to_linear_rgba(f.color));
 

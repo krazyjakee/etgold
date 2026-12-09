@@ -1,0 +1,170 @@
+# Amphibious Assault Tractor (LVT-2 / Ka-Mi): tracked land-and-water 6-man assault carrier.
+schema_version = 1
+name = "amtrac_lvt"
+display_name = "Amphibious Tractor"
+class = "amphibious"
+
+[hull]
+mins = [-128.0, -52.0, 0.0]
+maxs = [128.0, 52.0, 76.0]
+mass_kg = 11500.0
+ground_clearance = 14.0
+deck_height = 58.0
+superstructure_half_length = 40.0
+collision_boxes = [
+    { mins = [-122.0, -48.0, 10.0], maxs = [122.0, 48.0, 68.0] },
+]
+
+[handling]
+max_forward_speed = 380.0
+max_reverse_speed = 130.0
+acceleration = 260.0
+brake_decel = 380.0
+rolling_drag = 1.6
+lateral_grip = 10.0
+turn_rate_deg_per_sec = 58.0
+max_steer_angle_deg = 0.0
+wheel_radius = 14.0
+step_height = 24.0
+max_climb_deg = 32.0
+
+[buoyancy]
+draft = 26.0
+water_max_speed = 240.0
+water_accel = 150.0
+water_turn_rate = 48.0
+water_drag = 1.8
+buoyancy_stiffness = 18.0
+
+[suspension]
+probes = [
+    [94.0, 40.0],
+    [94.0, -40.0],
+    [-94.0, 40.0],
+    [-94.0, -40.0],
+]
+sag = 6.0
+travel = 12.0
+droop = 12.0
+damping = 0.45
+tilt_rate = 9.0
+body_pitch_per_g = 3.5
+body_roll_per_g = 3.5
+
+[health]
+max_health = 460
+default_respawn_ms = 30000
+
+[health.damage_multipliers]
+bullet = 0.08
+explosive = 0.5
+anti_tank = 1.0
+satchel = 1.35
+landmine = 1.5
+airstrike = 1.0
+artillery = 1.0
+flamethrower = 0.4
+
+[[seats]]
+label = "Driver"
+role = "driver"
+attach_tag = "tag_seat_driver"
+local_offset = [64.0, 18.0, 44.0]
+eye_offset = [0.0, 0.0, 22.0]
+exposed = false
+attached_to_turret = false
+can_fire_personal_weapon = false
+pitch_min_deg = -30.0
+pitch_max_deg = 30.0
+exit_local_offset = [64.0, 84.0, 20.0]
+
+[[seats]]
+label = "Pintle MG Gunner"
+role = "gunner"
+attach_tag = "tag_seat_mg"
+local_offset = [64.0, -18.0, 48.0]
+eye_offset = [0.0, 0.0, 24.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = false
+weapon_slot = "top_mg"
+pitch_min_deg = -45.0
+pitch_max_deg = 20.0
+yaw_min_deg = -110.0
+yaw_max_deg = 110.0
+exit_local_offset = [64.0, -84.0, 20.0]
+
+[[seats]]
+label = "Cargo Left Front"
+role = "passenger"
+attach_tag = "tag_seat_pass_1"
+local_offset = [-8.0, 24.0, 38.0]
+eye_offset = [0.0, 0.0, 22.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = true
+pitch_min_deg = -65.0
+pitch_max_deg = 55.0
+exit_local_offset = [-8.0, 84.0, 20.0]
+
+[[seats]]
+label = "Cargo Right Front"
+role = "passenger"
+attach_tag = "tag_seat_pass_2"
+local_offset = [-8.0, -24.0, 38.0]
+eye_offset = [0.0, 0.0, 22.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = true
+pitch_min_deg = -65.0
+pitch_max_deg = 55.0
+exit_local_offset = [-8.0, -84.0, 20.0]
+
+[[seats]]
+label = "Cargo Left Rear"
+role = "passenger"
+attach_tag = "tag_seat_pass_3"
+local_offset = [-68.0, 24.0, 38.0]
+eye_offset = [0.0, 0.0, 22.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = true
+pitch_min_deg = -65.0
+pitch_max_deg = 55.0
+exit_local_offset = [-68.0, 84.0, 20.0]
+
+[[seats]]
+label = "Cargo Right Rear"
+role = "passenger"
+attach_tag = "tag_seat_pass_4"
+local_offset = [-68.0, -24.0, 38.0]
+eye_offset = [0.0, 0.0, 22.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = true
+pitch_min_deg = -65.0
+pitch_max_deg = 55.0
+exit_local_offset = [-68.0, -84.0, 20.0]
+
+[weapons.top_mg]
+weapon_ref = "browning"
+pivot_offset = [78.0, -18.0, 68.0]
+muzzle_tag = "tag_muzzle_mg"
+fire_interval_ms = 90
+damage = 18
+heat_per_shot = 10
+cool_per_sec = 70.0
+slew_deg_per_sec = 210.0
+
+[render]
+model_lod0 = "models/vehicles/amtrac_lvt_lod0.glb"
+model_lod1 = "models/vehicles/amtrac_lvt_lod1.glb"
+hull_node = "hull"
+top_mg_node = "pintle_mg"
+
+[audio]
+engine_profile = "tank"
+idle_loop = "sound/vehicles/tank/tank_idle.wav"
+move_loop = "sound/vehicles/tank/tank_move.wav"
+destruction = "sound/weapons/artillery/artillery_expl_1.wav"
+has_gears = false

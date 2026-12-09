@@ -55,7 +55,12 @@ pub(crate) struct MapInspection {
 
 fn is_scatter_exclusion_entity(classname: &str) -> bool {
     let lower = classname.to_ascii_lowercase();
-    lower.starts_with("info_player_") || lower.starts_with("team_ctf_") || lower == "vehicle_spawn"
+    lower.starts_with("info_player_")
+        || lower.starts_with("team_ctf_")
+        || lower == "vehicle_spawn"
+        || lower == "egw_capture_flag"
+        || lower == "egw_objective"
+        || lower == "team_wolf_checkpoint"
 }
 
 fn is_non_solid_brush_entity(classname: &str) -> bool {
@@ -114,13 +119,18 @@ pub(crate) fn inspect_trenchbroom_map(map_text: &str) -> Result<MapInspection, S
                 .push([inst.origin[0], inst.origin[1]]);
             inspection.instances.push(inst);
         } else {
-            if !ent.brushes.is_empty() && !is_non_solid_brush_entity(classname) {
+            let is_cutout = classname.eq_ignore_ascii_case("func_terrain_cutout")
+                || classname.eq_ignore_ascii_case("trigger_terrain_cutout");
+            if !ent.brushes.is_empty() && (!is_non_solid_brush_entity(classname) || is_cutout) {
                 for brush in &ent.brushes {
                     if brush.mins.is_finite() && brush.maxs.is_finite() {
-                        inspection
-                            .exclusions
-                            .brush_aabbs
-                            .push(([brush.mins.x, brush.mins.y], [brush.maxs.x, brush.maxs.y]));
+                        // Pad terrain cutouts by one 64 u heightfield cell so scattered foliage
+                        // never spawns floating over punched tunnel/cavern holes.
+                        let pad = if is_cutout { 64.0 } else { 0.0 };
+                        inspection.exclusions.brush_aabbs.push((
+                            [brush.mins.x - pad, brush.mins.y - pad],
+                            [brush.maxs.x + pad, brush.maxs.y + pad],
+                        ));
                     }
                 }
             }
@@ -128,6 +138,43 @@ pub(crate) fn inspect_trenchbroom_map(map_text: &str) -> Result<MapInspection, S
                 && let Some(origin) = ent.properties.get("origin").and_then(|raw| parse_vec3(raw))
             {
                 inspection.exclusions.points.push([origin.x, origin.y]);
+                // For `egw_objective` (especially constructible bridges & road gates), also
+                // exclude the full rotated `solid_boxes` XY footprint so scattered foliage/trees
+                // never block bridge spans or objective approaches.
+                if classname.eq_ignore_ascii_case("egw_objective")
+                    && let Some(boxes_raw) = ent.properties.get("solid_boxes")
+                {
+                    let yaw_rad = ent
+                        .properties
+                        .get("angle")
+                        .and_then(|raw| raw.trim().parse::<f32>().ok())
+                        .unwrap_or(0.0)
+                        .to_radians();
+                    let (sin_y, cos_y) = yaw_rad.sin_cos();
+                    for seg in boxes_raw.split(';') {
+                        let nums: Vec<f32> = seg
+                            .split_whitespace()
+                            .filter_map(|t| t.parse::<f32>().ok())
+                            .collect();
+                        if nums.len() == 6 && nums.iter().all(|v| v.is_finite()) {
+                            let mut lo = [f32::INFINITY; 2];
+                            let mut hi = [f32::NEG_INFINITY; 2];
+                            for &lx in &[nums[0], nums[3]] {
+                                for &ly in &[nums[1], nums[4]] {
+                                    let wx = origin.x + lx * cos_y - ly * sin_y;
+                                    let wy = origin.y + lx * sin_y + ly * cos_y;
+                                    lo[0] = lo[0].min(wx);
+                                    lo[1] = lo[1].min(wy);
+                                    hi[0] = hi[0].max(wx);
+                                    hi[1] = hi[1].max(wy);
+                                }
+                            }
+                            if lo[0].is_finite() && hi[0].is_finite() {
+                                inspection.exclusions.brush_aabbs.push((lo, hi));
+                            }
+                        }
+                    }
+                }
             }
         }
     }

@@ -1,0 +1,156 @@
+# 6-Man Troop Launch: unarmed open-well amphibious squad ferry (Daihatsu / LCVP silhouette).
+schema_version = 1
+name = "troop_launch"
+display_name = "Troop Launch"
+class = "watercraft"
+
+[hull]
+mins = [-144.0, -48.0, 0.0]
+maxs = [144.0, 48.0, 64.0]
+mass_kg = 3200.0
+ground_clearance = 10.0
+deck_height = 42.0
+superstructure_half_length = 32.0
+collision_boxes = [
+    { mins = [-138.0, -44.0, 6.0], maxs = [138.0, 44.0, 56.0] },
+]
+
+[handling]
+max_forward_speed = 340.0
+max_reverse_speed = 110.0
+acceleration = 220.0
+brake_decel = 240.0
+rolling_drag = 1.6
+lateral_grip = 5.5
+turn_rate_deg_per_sec = 62.0
+max_steer_angle_deg = 0.0
+wheel_radius = 12.0
+step_height = 12.0
+max_climb_deg = 12.0
+
+[buoyancy]
+draft = 20.0
+water_max_speed = 340.0
+water_accel = 210.0
+water_turn_rate = 62.0
+water_drag = 1.5
+buoyancy_stiffness = 20.0
+
+[suspension]
+probes = [
+    [110.0, 36.0],
+    [110.0, -36.0],
+    [-110.0, 36.0],
+    [-110.0, -36.0],
+]
+sag = 5.0
+travel = 10.0
+droop = 10.0
+damping = 0.45
+tilt_rate = 8.0
+body_pitch_per_g = 4.0
+body_roll_per_g = 4.5
+
+[health]
+max_health = 260
+default_respawn_ms = 22000
+
+[health.damage_multipliers]
+bullet = 0.2
+explosive = 0.75
+anti_tank = 1.25
+satchel = 1.5
+landmine = 1.5
+airstrike = 1.0
+artillery = 1.0
+flamethrower = 0.85
+
+[[seats]]
+label = "Helmsman"
+role = "driver"
+attach_tag = "tag_seat_driver"
+local_offset = [-102.0, 0.0, 36.0]
+eye_offset = [0.0, 0.0, 24.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = false
+pitch_min_deg = -40.0
+pitch_max_deg = 40.0
+exit_local_offset = [-102.0, 76.0, 16.0]
+
+[[seats]]
+label = "Port Bow"
+role = "passenger"
+attach_tag = "tag_seat_pass_1"
+local_offset = [64.0, 22.0, 32.0]
+eye_offset = [0.0, 0.0, 22.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = true
+pitch_min_deg = -65.0
+pitch_max_deg = 55.0
+exit_local_offset = [64.0, 76.0, 16.0]
+
+[[seats]]
+label = "Starboard Bow"
+role = "passenger"
+attach_tag = "tag_seat_pass_2"
+local_offset = [64.0, -22.0, 32.0]
+eye_offset = [0.0, 0.0, 22.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = true
+pitch_min_deg = -65.0
+pitch_max_deg = 55.0
+exit_local_offset = [64.0, -76.0, 16.0]
+
+[[seats]]
+label = "Port Mid"
+role = "passenger"
+attach_tag = "tag_seat_pass_3"
+local_offset = [6.0, 22.0, 32.0]
+eye_offset = [0.0, 0.0, 22.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = true
+pitch_min_deg = -65.0
+pitch_max_deg = 55.0
+exit_local_offset = [6.0, 76.0, 16.0]
+
+[[seats]]
+label = "Starboard Mid"
+role = "passenger"
+attach_tag = "tag_seat_pass_4"
+local_offset = [6.0, -22.0, 32.0]
+eye_offset = [0.0, 0.0, 22.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = true
+pitch_min_deg = -65.0
+pitch_max_deg = 55.0
+exit_local_offset = [6.0, -76.0, 16.0]
+
+[[seats]]
+label = "Aft Squad"
+role = "passenger"
+attach_tag = "tag_seat_pass_5"
+local_offset = [-48.0, 0.0, 32.0]
+eye_offset = [0.0, 0.0, 22.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = true
+pitch_min_deg = -65.0
+pitch_max_deg = 55.0
+exit_local_offset = [-48.0, -76.0, 16.0]
+
+[render]
+model_lod0 = "models/vehicles/troop_launch_lod0.glb"
+model_lod1 = "models/vehicles/troop_launch_lod1.glb"
+hull_node = "hull"
+
+[audio]
+engine_profile = "truck"
+idle_loop = "sound/vehicles/truck/truck_idle.wav"
+move_loop = "sound/vehicles/truck/truck_move.wav"
+destruction = "sound/weapons/artillery/artillery_expl_1.wav"
+has_gears = false

@@ -1,0 +1,44 @@
+# Dublon Island enterable building. Built by ../build_buildings.py (Blender, bkit.py) into
+# src/models/dublonisland/buildings/chuuk_civil_hospital.glb (+ _lod1.glb). Front faces -Y unless noted.
+
+[prop]
+map = "dublonisland"
+name = "chuuk_civil_hospital"
+category = "building"
+solid = true
+has_lod1 = true
+wind_sway = false
+enterable = true
+dimensions_et = [768.0, 352.0, 192.0]
+forward_axis = "+X"
+description = "1928 Nanyo-cho Truk Hospital: whitewashed stucco wing with tall casement windows and rain hoods, projecting gabled portico on twin tapered columns with an arched entry, reception hall and two ward wings, corrugated hip + gable roof with attic louver."
+
+[[material]]
+slot = "stucco01"
+source = "vfs"
+vfs_path = "textures/egypt_walls_sd/stucco01"
+
+[[material]]
+slot = "ametal_m04a"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "concrete_c05"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"
+
+[[material]]
+slot = "mroof_m01a"
+source = "vfs"
+vfs_path = "textures/miltary_wall/mroof_m01a"
+
+[[material]]
+slot = "tobruk_shutterbrown"
+source = "vfs"
+vfs_path = "textures/tobruk_windows_sd/tobruk_shutterbrown"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

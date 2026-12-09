@@ -1,0 +1,18 @@
+# ETGold prop manifest for Dublon Island: church_altar_table
+
+[prop]
+name = "church_altar_table"
+author = "ETGold"
+license = "GPL-3.0-or-later"
+category = "interior_furniture"
+has_collision = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [92.0, 44.0, 62.0]
+forward_axis = "+X"
+description = "Stepped whitewashed & timber church altar"
+
+[[material]]
+slot = "stock_vfs"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

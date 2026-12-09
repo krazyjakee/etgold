@@ -2,6 +2,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
+use etgold_bsp::egw::EgwHeightfieldCutoutMask;
 use etgold_bsp::{EgwGrassLayer, EgwHeightfieldTile, EgwHeightfieldTileData, EgwManifest};
 
 use super::super::EgwWorldAssets;
@@ -103,6 +104,53 @@ pub(super) fn normalize_splat(raw: [f32; 4], channels: usize) -> [f32; 4] {
 pub(super) fn splat_edge_signal(splat: [f32; 4], weights: [f32; 4]) -> f32 {
     let covered: f32 = (0..4).filter(|&i| weights[i] > 0.0).map(|i| splat[i]).sum();
     (4.0 * covered * (1.0 - covered)).clamp(0.0, 1.0)
+}
+
+/// Returns `true` if world `(x, y)` (or any point within `margin` Quake units) overlaps a
+/// punched `ECM1` heightfield cutout cell so grass never floats in mid-air inside tunnels.
+fn is_cutout_near_xy(
+    tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
+    tile_cutouts: &[Option<EgwHeightfieldCutoutMask>],
+    x: f32,
+    y: f32,
+    margin: f32,
+) -> bool {
+    for (idx, (tile, _)) in tiles.iter().enumerate() {
+        let Some(Some(mask)) = tile_cutouts.get(idx) else {
+            continue;
+        };
+        let size = tile.tile_size;
+        if !size.is_finite() || size <= 0.0 || mask.cells_x() == 0 || mask.cells_y() == 0 {
+            continue;
+        }
+        let min_x = tile.origin_xy[0];
+        let min_y = tile.origin_xy[1];
+        if x + margin < min_x
+            || x - margin > min_x + size
+            || y + margin < min_y
+            || y - margin > min_y + size
+        {
+            continue;
+        }
+        let cell_w = size / mask.cells_x() as f32;
+        let cell_h = size / mask.cells_y() as f32;
+        let cx0 = ((x - margin - min_x) / cell_w).floor().max(0.0) as u32;
+        let cy0 = ((y - margin - min_y) / cell_h).floor().max(0.0) as u32;
+        let cx1 = ((x + margin - min_x) / cell_w)
+            .floor()
+            .clamp(0.0, (mask.cells_x() - 1) as f32) as u32;
+        let cy1 = ((y + margin - min_y) / cell_h)
+            .floor()
+            .clamp(0.0, (mask.cells_y() - 1) as f32) as u32;
+        for cy in cy0..=cy1 {
+            for cx in cx0..=cx1 {
+                if mask.is_cell_cutout(cx, cy) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Loaded-tile index and normalized splat weights at world `(x, y)`; `None` off the terrain.
@@ -279,6 +327,7 @@ pub(super) fn sample_chunk_subcells(
     grass_mask: Option<&image::RgbaImage>,
     tile_splats: &[Option<image::RgbaImage>],
     tile_channels: &[usize],
+    tile_cutouts: &[Option<EgwHeightfieldCutoutMask>],
     samples: &mut Vec<Option<SubcellSample>>,
 ) {
     let chunk_origin_et = Vec2::new(cx as f32 * GRASS_CHUNK_SIZE, cy as f32 * GRASS_CHUNK_SIZE);
@@ -303,6 +352,10 @@ pub(super) fn sample_chunk_subcells(
                 samples.push(None);
                 continue;
             };
+            if is_cutout_near_xy(&egw.tiles, tile_cutouts, x, y, 24.0) {
+                samples.push(None);
+                continue;
+            }
             let (growth, edge, moisture) = if let Some(mask) = grass_mask {
                 let u = (x - manifest.world_mins[0]) / world_span_x;
                 let v = (y - manifest.world_mins[1]) / world_span_y;
@@ -353,6 +406,7 @@ pub(super) fn build_chunk_layer_mesh(
     manifest: &EgwManifest,
     egw: &EgwWorldAssets,
     grass_mask: Option<&image::RgbaImage>,
+    tile_cutouts: &[Option<EgwHeightfieldCutoutMask>],
 ) -> Option<(Mesh, Aabb)> {
     let chunk_origin_et = Vec2::new(cx as f32 * GRASS_CHUNK_SIZE, cy as f32 * GRASS_CHUNK_SIZE);
     let chunk_origin_bevy = et_to_bevy_pos(chunk_origin_et.extend(0.0));
@@ -444,6 +498,9 @@ pub(super) fn build_chunk_layer_mesh(
                 let Some(pz) = sample_world_height(&egw.tiles, px, py) else {
                     continue;
                 };
+                if is_cutout_near_xy(&egw.tiles, tile_cutouts, px, py, 24.0) {
+                    continue;
+                }
                 if pz < layer.min_z || pz > layer.max_z {
                     continue;
                 }

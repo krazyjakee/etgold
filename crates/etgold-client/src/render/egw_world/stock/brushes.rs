@@ -531,6 +531,13 @@ pub(super) fn spawn_egw_inline_model_placements(
             .map(et_to_bevy_pos)
             .filter(|p| p.is_finite())
             .unwrap_or(Vec3::ZERO);
+        let start_invisible = ent
+            .classname()
+            .is_some_and(|c| c.eq_ignore_ascii_case("func_static"))
+            && ent
+                .get("spawnflags")
+                .and_then(|s| s.trim().parse::<u32>().ok())
+                .is_some_and(|flags| (flags & 1) != 0);
         let transform = Transform::from_translation(origin_bevy);
         for (part_idx, part) in parts.iter().enumerate() {
             let mut ec =
@@ -541,6 +548,9 @@ pub(super) fn spawn_egw_inline_model_placements(
                 },
                 EgwWorldEntity,
             ));
+            if start_invisible {
+                ec.insert(Visibility::Hidden);
+            }
             spawned += 1;
         }
     }
