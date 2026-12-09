@@ -101,6 +101,12 @@ impl CGameRuntime {
         if let Some(v) = i("pmove_fixed") {
             p.pmove_config.pmove_fixed = v != 0;
         }
+        if let Some(v) = i("b_fixedphysics")
+            && self.state.game_profile == etgold_physics::GameProfile::Etpro
+            && self.state.mod_flags.b_fixedphysics.is_none()
+        {
+            p.pmove_config.fixed_physics = v != 0;
+        }
         if let Some(v) = i("pmove_msec") {
             p.pmove_config.pmove_msec = v.clamp(8, 33);
         }

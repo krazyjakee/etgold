@@ -19,7 +19,7 @@ use etgold_cgame::{BinaryArch, NativeBridgeTrustPolicy, TrustDecision, inspect_b
 
 use crate::bridge::ClientGameSession;
 use crate::cmd::ForwardToServerCommand;
-use crate::ui::state::UiScreen;
+use crate::ui::state::{CvarStore, UiScreen};
 use crate::ui::theme::{
     egui_colors, et_button, et_cancel_button, et_compact_titlebar, et_ingame_frame,
     et_primary_button,
@@ -131,13 +131,43 @@ impl NativeBridgeConsentState {
     }
 }
 
-/// Discovered user-supplied local PunkBuster client library (`<home|base>/pb/pbcl.*`) (#246, #250).
+/// Effective PunkBuster client cvar configuration synced from [`CvarStore`] (#246).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClientPbConfig {
+    /// True when either `cl_punkbuster` or `pb_cl_enable` is non-zero.
+    pub enabled: bool,
+    /// `pb_system` memory-scan mode (`0` or `1`, default `1`).
+    pub system_mode: i32,
+    /// `pb_sleep` poll sleep interval in ms (`20..=500`, default `500`).
+    pub sleep_ms: i32,
+    /// `pb_security` override (`0` or `1`, default `0`).
+    pub security: i32,
+    /// `pb_lan` LAN mode (`0` or `1`, default `0`).
+    pub lan_mode: bool,
+}
+
+impl Default for ClientPbConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            system_mode: 1,
+            sleep_ms: 500,
+            security: 0,
+            lan_mode: false,
+        }
+    }
+}
+
+/// Discovered user-supplied local PunkBuster client library (`<home|base>/pb/pbcl.*`) and active
+/// PunkBuster client cvar configuration (#246, #250).
 #[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClientPbStatus {
     /// Path to discovered `pbcl.so` / `pbcl.dll` library, if installed by the user.
     pub pbcl_path: Option<PathBuf>,
     /// Detected architecture of `pbcl`, if present.
     pub pbcl_arch: Option<BinaryArch>,
+    /// Effective PunkBuster client cvar settings (`cl_punkbuster`, `pb_*`).
+    pub config: ClientPbConfig,
 }
 
 impl ClientPbStatus {
@@ -156,6 +186,7 @@ impl ClientPbStatus {
                     return Self {
                         pbcl_arch: Some(inspect_file_arch(&cand)),
                         pbcl_path: Some(cand),
+                        config: ClientPbConfig::default(),
                     };
                 }
             }
@@ -163,20 +194,39 @@ impl ClientPbStatus {
         Self::default()
     }
 
+    /// Refresh [`Self::config`] from the live client [`etgold_cvar::CvarRegistry`].
+    pub fn refresh_from_cvars(&mut self, reg: &etgold_cvar::CvarRegistry) {
+        let cl_pb = reg.get_bool("cl_punkbuster").unwrap_or(false);
+        let pb_enable = reg.get_bool("pb_cl_enable").unwrap_or(false);
+        self.config = ClientPbConfig {
+            enabled: cl_pb || pb_enable,
+            system_mode: reg.get_i32("pb_system").unwrap_or(1).clamp(0, 1),
+            sleep_ms: reg.get_i32("pb_sleep").unwrap_or(500).clamp(20, 500),
+            security: reg.get_i32("pb_security").unwrap_or(0).clamp(0, 1),
+            lan_mode: reg.get_bool("pb_lan").unwrap_or(false),
+        };
+    }
+
     /// Returns a concise human-readable status summary for the Server Browser / Settings UI.
     #[must_use]
     pub fn summary_line(&self) -> String {
+        let state_label = if self.config.enabled {
+            format!("enabled, sleep={}ms", self.config.sleep_ms)
+        } else {
+            "disabled".to_owned()
+        };
         match (&self.pbcl_path, self.pbcl_arch) {
             (Some(path), Some(arch)) => {
                 format!(
-                    "Local PB detected: {} ({})",
+                    "Local PB detected: {} ({}, {state_label})",
                     path.file_name()
                         .map_or_else(|| "pbcl".to_owned(), |n| n.to_string_lossy().into_owned()),
                     arch.as_str()
                 )
             }
-            _ => "No local pb/pbcl binary installed (place user-supplied PB files in <home>/pb)"
-                .to_owned(),
+            _ => format!(
+                "No local pb/pbcl binary installed ({state_label}; place user-supplied PB files in <home>/pb)"
+            ),
         }
     }
 }
@@ -200,6 +250,7 @@ impl Plugin for ModCompatUiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<NativeBridgeConsentState>()
             .init_resource::<ClientPbStatus>()
+            .add_systems(Update, sync_client_pb_cvars_system)
             .add_systems(
                 EguiPrimaryContextPass,
                 (
@@ -209,6 +260,23 @@ impl Plugin for ModCompatUiPlugin {
                     .run_if(crate::ui::any_egui_overlay_visible),
             );
     }
+}
+
+/// Keeps [`ClientPbStatus::config`] synced with `cl_punkbuster` and `pb_*` cvars.
+fn sync_client_pb_cvars_system(
+    cvars: Option<Res<CvarStore>>,
+    mut pb_status: ResMut<ClientPbStatus>,
+    mut last_gen: Local<Option<u64>>,
+) {
+    let Some(cvars) = cvars else {
+        return;
+    };
+    let generation = cvars.0.generation();
+    if *last_gen == Some(generation) {
+        return;
+    }
+    *last_gen = Some(generation);
+    pb_status.refresh_from_cvars(&cvars.0);
 }
 
 /// Render silEnT / N!tmod intermission map-vote overlay when `CGameState::map_vote.active` is set.
@@ -393,8 +461,23 @@ mod tests {
         assert!(status.summary_line().contains("pbcl.so"));
         assert!(status.summary_line().contains("x86 (32-bit)"));
 
-        let empty = ClientPbStatus::default();
+        let mut empty = ClientPbStatus::default();
         assert!(empty.summary_line().contains("No local pb/pbcl"));
+
+        let mut reg = etgold_cvar::CvarRegistry::new();
+        let _ = reg.register("cl_punkbuster", "0", etgold_cvar::CvarFlags::ARCHIVE);
+        let _ = reg.register("pb_cl_enable", "1", etgold_cvar::CvarFlags::ARCHIVE);
+        let _ = reg.register("pb_system", "0", etgold_cvar::CvarFlags::ARCHIVE);
+        let _ = reg.register("pb_sleep", "120", etgold_cvar::CvarFlags::ARCHIVE);
+        let _ = reg.register("pb_security", "1", etgold_cvar::CvarFlags::ARCHIVE);
+        let _ = reg.register("pb_lan", "1", etgold_cvar::CvarFlags::ARCHIVE);
+        empty.refresh_from_cvars(&reg);
+        assert!(empty.config.enabled);
+        assert_eq!(empty.config.system_mode, 0);
+        assert_eq!(empty.config.sleep_ms, 120);
+        assert_eq!(empty.config.security, 1);
+        assert!(empty.config.lan_mode);
+        assert!(empty.summary_line().contains("enabled, sleep=120ms"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

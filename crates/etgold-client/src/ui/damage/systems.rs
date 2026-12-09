@@ -134,7 +134,9 @@ impl DamageFeedbackCvars {
             return;
         }
         self.generation = Some(generation);
-        self.hit_sounds = reg.get_i32("cg_hitSounds").unwrap_or(HITSOUNDS_ON);
+        let cg_hitsounds = reg.get_i32("cg_hitSounds").unwrap_or(HITSOUNDS_ON);
+        let b_hitsounds = reg.get_i32("b_hitsounds").unwrap_or(1);
+        self.hit_sounds = if b_hitsounds == 0 { 0 } else { cg_hitsounds };
         let flash_time = reg.get_f32("cg_bloodFlashTime").unwrap_or(1500.0).max(0.0);
         self.flash_time_ms = f64::from(flash_time);
         self.blood_flash = reg.get_f32("cg_bloodFlash").unwrap_or(1.0).clamp(0.0, 1.0);
