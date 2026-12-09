@@ -240,7 +240,8 @@ pub(super) fn render_profile_manager_system(
                 if !can_delete && sel_is_active && profiles.len() <= 1 {
                     let _ = del_resp.on_disabled_hover_text("Cannot delete the only profile.");
                 } else if del_resp.clicked() {
-                    state.confirm_delete.clone_from(&state.selected);
+                    let selected = state.selected.clone();
+                    state.confirm_delete = selected;
                 }
                 if ui
                     .add_enabled_ui(has_sel, |ui| et_button(ui, &tr("DEFAULT"), btn))

@@ -256,7 +256,8 @@ pub(super) fn render_graphics_tab(
                     }
                     ui.end_row();
 
-                    ui.label("HDR Bloom Intensity").on_hover_text("r_bloomIntensity");
+                    ui.label("HDR Bloom Intensity")
+                        .on_hover_text("r_bloomIntensity");
                     let mut bloom = draft.bloom_intensity;
                     if ui.add(egui::Slider::new(&mut bloom, 0.0..=1.0)).changed() {
                         draft.set_bloom_intensity(bloom, cvars);
@@ -278,7 +279,8 @@ pub(super) fn render_graphics_tab(
                     }
                     ui.end_row();
 
-                    ui.label("Water Shader Quality").on_hover_text("r_waterQuality");
+                    ui.label("Water Shader Quality")
+                        .on_hover_text("r_waterQuality");
                     let mut water = draft.water_quality;
                     if et_segmented_control(
                         ui,
@@ -289,7 +291,8 @@ pub(super) fn render_graphics_tab(
                     }
                     ui.end_row();
 
-                    ui.label("GPU Particle Quality").on_hover_text("r_particleQuality");
+                    ui.label("GPU Particle Quality")
+                        .on_hover_text("r_particleQuality");
                     let mut particle = draft.particle_quality;
                     if et_segmented_control(
                         ui,
@@ -596,7 +599,8 @@ pub(super) fn render_display_tab(
                 let is_borderless = display.window_mode == DisplayWindowMode::Borderless;
                 let borderless_tip = "Borderless Fullscreen always fills the selected monitor.";
 
-                ui.label("Window mode").on_hover_text("r_fullscreen / r_noborder");
+                ui.label("Window mode")
+                    .on_hover_text("r_fullscreen / r_noborder");
                 et_segmented_control(
                     ui,
                     &mut display.window_mode,

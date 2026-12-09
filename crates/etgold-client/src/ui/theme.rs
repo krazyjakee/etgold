@@ -824,7 +824,7 @@ pub fn et_danger_button(ui: &mut egui::Ui, label: &str, size: egui::Vec2) -> egu
 
 /// Draws a full-viewport translucent W:ET backdrop scrim behind centered modals so dialogs have
 /// crisp visual separation and pointer events do not leak into controls underneath.
-pub fn et_modal_scrim(ctx: &egui::Context, id: impl std::hash::Hash) {
+pub fn et_modal_scrim(ctx: &egui::Context, id: impl std::hash::Hash + std::fmt::Debug) {
     let screen_rect = ctx.content_rect();
     egui::Area::new(egui::Id::new(id))
         .order(egui::Order::Middle)

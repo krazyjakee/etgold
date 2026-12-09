@@ -300,7 +300,9 @@ pub fn render_main_menu_and_browser_system(
     match current_screen {
         UiScreen::MainMenu => {
             let overlays_before = *overlays;
-            let credits_before = credits.as_deref().map(|c| (c.show_credits, c.show_changelog));
+            let credits_before = credits
+                .as_deref()
+                .map(|c| (c.show_credits, c.show_changelog));
             let map_explorer_open_before = assets.map_explorer.open;
             let pregame_before = (assets.pregame.confirm_quit, assets.pregame.mods_open);
             let overlays_mut = overlays.bypass_change_detection();
