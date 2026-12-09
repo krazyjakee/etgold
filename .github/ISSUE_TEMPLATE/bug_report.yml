@@ -1,0 +1,87 @@
+name: Bug Report
+description: Report a bug, crash, regression, or W:ET / ET:Legacy parity gap in ETGold
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug! Please search existing issues first to avoid duplicates.
+        **Found a security vulnerability?** Do not open a public issue—use [Private Vulnerability Reporting](https://github.com/krazyjakee/etgold/security/advisories/new) instead.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Area
+      description: Which part of ETGold is affected?
+      options:
+        - Client / Gameplay
+        - Rendering / Shaders / Lighting / Water / Weather
+        - Audio
+        - UI / Menus / HUD / Input
+        - Networking / Protocol 84 / Downloads
+        - Physics / Movement (bg_pmove)
+        - Dedicated Server (etgold-ded)
+        - Modding / Worlds (.egw, .etgfx, modkit)
+        - Installer / First-Run Setup / Updater
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: ETGold Version
+      description: Release version (e.g., v0.2.3) or commit hash if built from source.
+      placeholder: "v0.2.3"
+    validations:
+      required: true
+
+  - type: input
+    id: platform
+    attributes:
+      label: OS, Architecture & GPU
+      description: Operating system, CPU architecture, display server (X11/Wayland on Linux), and GPU.
+      placeholder: "Linux x86_64 (Ubuntu 24.04, Wayland), AMD RX 6700 XT"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: preset
+    attributes:
+      label: Graphics Mode / Preset
+      options:
+        - ET Gold (Default)
+        - Classic
+        - Custom
+        - N/A (Server / CLI)
+    validations:
+      required: false
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What Happened?
+      description: Describe the observed behavior and how it differs from expected W:ET / ET:Legacy behavior.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      description: Minimal steps to reproduce the issue (ideally with a clean isolated homepath).
+      value: |
+        1. Launch with a clean homepath (`+set fs_homepath /tmp/etgold-repro`).
+        2. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs, Screenshots, or Demo Info
+      description: Paste relevant console/terminal logs or attach screenshots (please do not upload copyrighted .pk3/.bsp files).
+      render: text
+    validations:
+      required: false

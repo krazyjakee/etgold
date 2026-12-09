@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: GitHub Discussions (Questions, Ideas & Modding Help)
+    url: https://github.com/krazyjakee/etgold/discussions
+    about: Ask questions, share maps/mods, or discuss ideas with the community.
+  - name: Security Vulnerability (Private Report)
+    url: https://github.com/krazyjakee/etgold/security/advisories/new
+    about: Report a security issue privately instead of opening a public issue.
+  - name: Quick Start & Troubleshooting Guide
+    url: https://github.com/krazyjakee/etgold/blob/main/docs/QUICKSTART.md
+    about: Check the player guide and common troubleshooting steps first.
