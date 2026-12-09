@@ -97,6 +97,17 @@ pub(in crate::state) fn sync_prediction_inputs(
 ) {
     let cfg = &mut prediction.pmove_config;
     cfg.game = state.game_profile;
+    cfg.double_jump =
+        state.mod_flags.double_jump && state.game_profile.capabilities().supports_double_jump;
+    cfg.double_jump_height = state.mod_flags.double_jump_height;
+    if let Some(fp) = state.mod_flags.b_fixedphysics {
+        cfg.fixed_physics = fp;
+    } else if state.game_profile.default_fixed_physics() {
+        cfg.fixed_physics = true;
+    }
+    if let Some(fps) = state.mod_flags.b_fixedphysics_fps {
+        cfg.fixed_physics_fps = fps;
+    }
     cfg.skills = state
         .players
         .get(&ps.client_num)

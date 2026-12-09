@@ -342,8 +342,59 @@ impl CGameState {
                 let client_num = Some(client_num).filter(|&n| n >= 0);
                 push_chat(out, client_num, text, true, tchat.origin, location);
             }
+            "mapvote" | "mv" => {
+                // silEnT / N!tmod intermission map vote list:
+                // `mapvote <map0> <map1> ...` or `mv <count> <map0> <votes0> ...`.
+                self.parse_mod_map_vote(args);
+            }
+            "mvt" | "mapvotetally" => {
+                // silEnT / N!tmod live vote tally update: `mvt <votes0> <votes1> ...`.
+                for (idx, tok) in args.tokens().iter().skip(1).enumerate() {
+                    if let Some(cand) = self.map_vote.candidates.get_mut(idx)
+                        && let Ok(v) = tok.parse::<u32>()
+                    {
+                        cand.votes = v;
+                    }
+                }
+            }
+            "pm" | "priv" => {
+                // silEnT / N!tmod private message: `pm "<text>"`
+                let text = clean_chat(args.argv(1));
+                if !text.is_empty() {
+                    push_chat(out, None, format!("^5[PM] ^7{text}"), false, None, None);
+                }
+            }
             _ => {}
         }
+    }
+
+    /// Parse silEnT / N!tmod intermission map-vote candidate lists (`mapvote` / `mv`).
+    fn parse_mod_map_vote(&mut self, args: &CmdArgs) {
+        const MAX_MAP_VOTE_CANDIDATES: usize = 32;
+        let toks = &args.tokens()[1..];
+        if toks.is_empty() {
+            self.map_vote.active = false;
+            self.map_vote.candidates.clear();
+            self.map_vote.local_vote = None;
+            return;
+        }
+        let mut candidates = Vec::new();
+        for raw in toks.iter().take(MAX_MAP_VOTE_CANDIDATES) {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let idx = candidates.len();
+            candidates.push(super::MapVoteCandidate {
+                index: idx,
+                map_name: trimmed.to_owned(),
+                display_name: trimmed.to_owned(),
+                votes: 0,
+            });
+        }
+        self.map_vote.active = !candidates.is_empty();
+        self.map_vote.candidates = candidates;
+        self.map_vote.local_vote = None;
     }
 
     /// `sc0 <axis> <allies> <n> (7 values)*` resets the scoreboard; `sc1 <n> (7 values)*`

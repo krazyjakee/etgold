@@ -132,6 +132,9 @@ pub const CGAME_CVARS: &[CGameCvarDef] = &[
     systeminfo_cvar("pmove_fixed", "0"),
     systeminfo_cvar("pmove_msec", "8"),
     cheat_cvar("cg_errordecay", "100"),
+    // Mod-compatibility client cvars (ETPro / silEnT / N!tmod).
+    cvar("b_hitsounds", "1"),
+    cvar("b_fixedphysics", "1"),
     CGameCvarDef {
         name: "cg_uinfo",
         default: "0",

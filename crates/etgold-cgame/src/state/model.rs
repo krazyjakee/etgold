@@ -53,6 +53,64 @@ pub struct VehicleDefLoadReport {
     pub skipped: usize,
 }
 
+/// Mod-specific server flags decoded from `CS_SERVERINFO` / `CS_SYSTEMINFO` (`etpro`, `jaymod`,
+/// `silent`, `nitmod`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModServerFlags {
+    /// Mod version string (`mod_version` / `etpro_version`), if advertised.
+    pub mod_version: Option<String>,
+    /// ETPro `b_anticheat` (`> 0` indicates servers enforcing closed-source client checks).
+    pub b_anticheat: bool,
+    /// ETPro `b_fixedphysics` override (when explicitly set by the server).
+    pub b_fixedphysics: Option<bool>,
+    /// ETPro `b_fixedphysicsfps` (default `125`).
+    pub b_fixedphysics_fps: Option<i32>,
+    /// ETPro `b_sv_hitsounds` enabled on the server.
+    pub b_sv_hitsounds: bool,
+    /// Jaymod / silEnT / N!tmod `g_misc` double-jump bit (`0x20`).
+    pub double_jump: bool,
+    /// Jaymod / silEnT / N!tmod `g_doubleJumpHeight` multiplier (default `1.4`).
+    pub double_jump_height: f32,
+}
+
+impl Default for ModServerFlags {
+    fn default() -> Self {
+        Self {
+            mod_version: None,
+            b_anticheat: false,
+            b_fixedphysics: None,
+            b_fixedphysics_fps: None,
+            b_sv_hitsounds: false,
+            double_jump: false,
+            double_jump_height: 1.4,
+        }
+    }
+}
+
+/// One candidate map in silEnT / N!tmod intermission map voting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MapVoteCandidate {
+    /// 0-based map index used in `mapvote <index>` commands.
+    pub index: usize,
+    /// BSP map name (e.g. `"oasis"`).
+    pub map_name: String,
+    /// Human-readable display label (falls back to `map_name`).
+    pub display_name: String,
+    /// Current vote count for this candidate.
+    pub votes: u32,
+}
+
+/// Active intermission map-voting state (`silent`, `nitmod`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MapVoteState {
+    /// Whether an intermission map vote is currently open.
+    pub active: bool,
+    /// Available map candidates.
+    pub candidates: Vec<MapVoteCandidate>,
+    /// Local player's currently cast vote index, if any.
+    pub local_vote: Option<usize>,
+}
+
 /// Complete client-side game state backing the HUD, Scoreboard, Command Map, and Limbo menu.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CGameState {
@@ -212,6 +270,13 @@ pub struct CGameState {
     /// [`Self::vehicle_defs`] changes so the host/client can reload VFS TOMLs lazily.
     #[serde(skip)]
     pub vehicle_defs_revision: u64,
+    /// Mod-specific server flags decoded from `CS_SERVERINFO` (`etpro`, `jaymod`, `silent`,
+    /// `nitmod`).
+    #[serde(default)]
+    pub mod_flags: ModServerFlags,
+    /// Active intermission map-voting state for `silent` / `nitmod` servers.
+    #[serde(default)]
+    pub map_vote: MapVoteState,
 }
 
 impl CGameState {

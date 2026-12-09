@@ -171,6 +171,47 @@ impl CGameState {
                 if let Some(v) = info.get("g_gametype").and_then(|s| s.parse::<i32>().ok()) {
                     self.match_info.gametype = v;
                 }
+                // Mod-specific serverinfo flags (ETPro, Jaymod, silEnT, N!tmod).
+                if let Some(ver) = info
+                    .get("mod_version")
+                    .or_else(|| info.get("etpro_version"))
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    self.mod_flags.mod_version = Some(ver.trim().to_owned());
+                }
+                if let Some(ac) = info.get("b_anticheat").and_then(|s| s.parse::<i32>().ok()) {
+                    self.mod_flags.b_anticheat = ac != 0;
+                }
+                if let Some(fp) = info
+                    .get("b_fixedphysics")
+                    .and_then(|s| s.parse::<i32>().ok())
+                {
+                    self.mod_flags.b_fixedphysics = Some(fp != 0);
+                }
+                if let Some(fps) = info
+                    .get("b_fixedphysicsfps")
+                    .and_then(|s| s.parse::<i32>().ok())
+                    .filter(|&f| (20..=333).contains(&f))
+                {
+                    self.mod_flags.b_fixedphysics_fps = Some(fps);
+                }
+                if let Some(hs) = info
+                    .get("b_sv_hitsounds")
+                    .and_then(|s| s.parse::<i32>().ok())
+                {
+                    self.mod_flags.b_sv_hitsounds = hs != 0;
+                }
+                // Jaymod / silEnT / N!tmod `g_misc` double-jump flag (`0x20` = 32).
+                if let Some(misc) = info.get("g_misc").and_then(|s| s.parse::<i32>().ok()) {
+                    self.mod_flags.double_jump = (misc & 0x20) != 0;
+                }
+                if let Some(djh) = info
+                    .get("g_doubleJumpHeight")
+                    .and_then(|s| s.parse::<f32>().ok())
+                    .filter(|h| h.is_finite() && *h >= 1.0 && *h <= 2.5)
+                {
+                    self.mod_flags.double_jump_height = djh;
+                }
             }
             DecodedConfigstring::SystemInfo(info) => {
                 self.server_fs_game = Some(info.get("fs_game").unwrap_or_default().to_owned());

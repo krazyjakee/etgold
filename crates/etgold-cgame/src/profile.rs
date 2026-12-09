@@ -28,8 +28,12 @@ const WP_LANDMINE: i32 = 26;
 #[must_use]
 pub const fn event_profile(game: GameProfile) -> ProtocolProfile {
     match game {
-        GameProfile::Etmain => ProtocolProfile::Et260b,
         GameProfile::Legacy => ProtocolProfile::EtLegacy,
+        GameProfile::Etmain
+        | GameProfile::Etpro
+        | GameProfile::Jaymod
+        | GameProfile::Silent
+        | GameProfile::Nitmod => ProtocolProfile::Et260b,
     }
 }
 
@@ -417,6 +421,82 @@ mod tests {
         assert_eq!(
             (legacy_unarmed.effect1_time, legacy_unarmed.team_num),
             (0, 1)
+        );
+    }
+
+    #[test]
+    fn community_mod_snapshots_normalize_extended_weapons_and_obituaries() {
+        use etgold_physics::{
+            MOD_MOD_PPSH, MOD_MOD_SHOTGUN, MOD_MOD_TRIPMINE, WP_MOD_POISON_SYRINGE, WP_MOD_PPSH,
+            WP_MOD_SHOTGUN, WP_MOD_TRIPMINE,
+        };
+
+        // Jaymod: M97 shotgun (wire 50) + shotgun obituary (wire 65).
+        let mut jay_ps = PlayerState {
+            weapon: 50,
+            ..PlayerState::default()
+        };
+        jay_ps.weapons[1] = 1 << (50 - 32);
+        jay_ps.ammoclip[50] = 6;
+        jay_ps.ammo[50] = 18;
+        normalize_player_state(&mut jay_ps, GameProfile::Jaymod);
+        assert_eq!(jay_ps.weapon, WP_MOD_SHOTGUN);
+        assert_eq!(jay_ps.ammoclip[WP_MOD_SHOTGUN as usize], 6);
+        assert_eq!(jay_ps.ammo[WP_MOD_SHOTGUN as usize], 18);
+        assert_ne!(jay_ps.weapons[1] & (1 << (WP_MOD_SHOTGUN - 32)), 0);
+
+        let mut jay_obit = EntityState {
+            e_type: ET_EVENTS_ETMAIN + 70,
+            event_parm: 65,
+            ..EntityState::default()
+        };
+        normalize_entity_state(&mut jay_obit, GameProfile::Jaymod);
+        assert_eq!(jay_obit.event_parm, MOD_MOD_SHOTGUN);
+        assert_eq!(
+            crate::events::MeansOfDeath::from_i32(jay_obit.event_parm).display_name(),
+            "Shotgun"
+        );
+
+        // silEnT: PPSh-41 (wire 50) + tripmine (wire 29) + PPSh obituary (wire 65).
+        let mut sil_ps = PlayerState {
+            weapon: 50,
+            next_weapon: 29,
+            ..PlayerState::default()
+        };
+        normalize_player_state(&mut sil_ps, GameProfile::Silent);
+        assert_eq!(sil_ps.weapon, WP_MOD_PPSH);
+        assert_eq!(sil_ps.next_weapon, WP_MOD_TRIPMINE);
+
+        let mut sil_obit = EntityState {
+            e_type: ET_EVENTS_ETMAIN + 70,
+            event_parm: 65,
+            ..EntityState::default()
+        };
+        normalize_entity_state(&mut sil_obit, GameProfile::Silent);
+        assert_eq!(sil_obit.event_parm, MOD_MOD_PPSH);
+        assert_eq!(
+            crate::events::MeansOfDeath::from_i32(sil_obit.event_parm).display_name(),
+            "PPSh-41"
+        );
+
+        // N!tmod: poison syringe (wire 50) + tripmine obituary (wire 47).
+        let mut nit_ps = PlayerState {
+            weapon: 50,
+            ..PlayerState::default()
+        };
+        normalize_player_state(&mut nit_ps, GameProfile::Nitmod);
+        assert_eq!(nit_ps.weapon, WP_MOD_POISON_SYRINGE);
+
+        let mut nit_obit = EntityState {
+            e_type: ET_EVENTS_ETMAIN + 70,
+            event_parm: 47,
+            ..EntityState::default()
+        };
+        normalize_entity_state(&mut nit_obit, GameProfile::Nitmod);
+        assert_eq!(nit_obit.event_parm, MOD_MOD_TRIPMINE);
+        assert_eq!(
+            crate::events::MeansOfDeath::from_i32(nit_obit.event_parm).display_name(),
+            "Tripmine"
         );
     }
 }
