@@ -130,6 +130,7 @@ impl BrowserTextures {
 #[derive(PartialEq, Eq)]
 struct BrowserUiMutationKey {
     filter_compatible_only: bool,
+    filter_hide_punkbuster: bool,
     filter_non_empty: bool,
     filter_not_full: bool,
     filter_favorites_only: bool,
@@ -150,6 +151,7 @@ impl BrowserUiMutationKey {
     fn from_state(b: &ServerBrowserState) -> Self {
         Self {
             filter_compatible_only: b.filter_compatible_only,
+            filter_hide_punkbuster: b.filter_hide_punkbuster,
             filter_non_empty: b.filter_non_empty,
             filter_not_full: b.filter_not_full,
             filter_favorites_only: b.filter_favorites_only,

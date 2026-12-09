@@ -198,6 +198,17 @@ fn cl_www_download_is_userinfo_and_overrides_default_in_net_config() {
     let cfg = etgold_net::NetClientConfig::from_cvars(&reg);
     assert_eq!(cfg.userinfo.get("cl_wwwDownload"), Some("0"));
     assert!(!cfg.www_download_enabled());
+
+    assert!(
+        reg.get("cl_punkbuster")
+            .unwrap()
+            .flags()
+            .contains(CvarFlags::USERINFO)
+    );
+    reg.set("cl_punkbuster", "1").unwrap();
+    let pb_cfg = etgold_net::NetClientConfig::from_cvars(&reg);
+    assert_eq!(pb_cfg.userinfo.get("cl_punkbuster"), Some("1"));
+    assert!(pb_cfg.punkbuster_enabled());
 }
 
 #[test]

@@ -23,6 +23,7 @@ fn sample_server(
         ping_ms,
         pure: true,
         needs_password: false,
+        punkbuster: false,
         compatibility: ModCompatibility::classify(fs_game),
         etgold_mode: None,
         etgold_min: None,
@@ -84,7 +85,16 @@ fn server_game_prefers_gamename_and_selects_the_legacy_weapon_tables() {
 fn server_browser_filtering_sorting_and_compatibility_badges() {
     let mut browser = ServerBrowserState::default();
     let s1 = sample_server(1, "^2Legacy ^7Oasis", "oasis", "legacy", 12, 4, 24, 35);
-    let s2 = sample_server(2, "^1ETPro Comp", "goldrush", "etpro", 10, 0, 12, 20);
+    let s2 = sample_server(
+        2,
+        "^1Unknown Mod",
+        "goldrush",
+        "custombinmod",
+        10,
+        0,
+        12,
+        20,
+    );
     let s3 = sample_server(3, "^4Classic Etmain", "battery", "etmain", 0, 0, 20, 60);
     let s4 = sample_server(4, "^3High Ping EU", "fueldump", "legacy", 18, 0, 24, 320);
 
@@ -92,11 +102,54 @@ fn server_browser_filtering_sorting_and_compatibility_badges() {
     assert!(!s2.compatibility.is_compatible());
     assert!(s3.compatibility.is_compatible());
     if let ModCompatibility::Unsupported { mod_name, reason } = &s2.compatibility {
-        assert_eq!(mod_name, "etpro");
-        assert!(reason.contains("etpro"));
+        assert_eq!(mod_name, "custombinmod");
+        assert!(reason.contains("custombinmod"));
     } else {
-        panic!("expected etpro to be marked unsupported");
+        panic!("expected unknown binary mod to be marked unsupported");
     }
+
+    // Supported community mods (`etpro`, `jaymod`, `silent`, `nitmod` / `n!tmod`) classify as
+    // joinable `ModCompatibility::CommunityMod`.
+    for (dir, expected) in [
+        ("etpro", ServerGame::Etpro),
+        ("jaymod", ServerGame::Jaymod),
+        ("jaymod-2.2.0", ServerGame::Jaymod),
+        ("silent", ServerGame::Silent),
+        ("nitmod", ServerGame::Nitmod),
+        ("n!tmod", ServerGame::Nitmod),
+    ] {
+        let compat = ModCompatibility::classify(dir);
+        assert!(compat.is_compatible(), "{dir} should be compatible");
+        assert!(
+            matches!(compat, ModCompatibility::CommunityMod { profile, .. } if profile == expected),
+            "unexpected classification for {dir}: {compat:?}"
+        );
+    }
+
+    // `ServerEntry::from_info` parses the `punkbuster` flag cleanly.
+    let pb_info = etgold_cvar::InfoString::parse(
+        r"\hostname\PB ETPro\mapname\supply\game\etpro\clients\8\humans\8\sv_maxclients\12\punkbuster\1",
+    );
+    let pb_entry = ServerEntry::from_info(
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 9)), 27960),
+        &pb_info,
+        25,
+    );
+    assert!(pb_entry.punkbuster);
+    assert!(pb_entry.compatibility.is_compatible());
+
+    // `filter_hide_punkbuster` hides PB-enabled servers while keeping non-PB servers.
+    let pb_browser = ServerBrowserState {
+        servers: vec![
+            sample_server(1, "No PB", "oasis", "legacy", 6, 0, 20, 30),
+            pb_entry,
+        ],
+        filter_hide_punkbuster: true,
+        ..ServerBrowserState::default()
+    };
+    let no_pb_rows = pb_browser.filtered_and_sorted();
+    assert_eq!(no_pb_rows.len(), 1);
+    assert!(!no_pb_rows[0].punkbuster);
 
     let fav_addr = s1.address;
     browser.servers = vec![s1, s2, s3, s4];

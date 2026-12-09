@@ -14,6 +14,7 @@ pub mod items;
 pub mod lightstyles;
 pub mod locations;
 pub mod multiview;
+pub mod native_bridge;
 pub mod objectives;
 pub mod predict;
 pub mod profile;
@@ -69,6 +70,12 @@ pub use locations::{
     parse_location_file,
 };
 pub use multiview::{CastInfo, MultiviewState, MvClientInfo, MvWindowLayout, mv_client_list};
+pub use native_bridge::{
+    BRIDGE_IPC_VERSION, BinaryArch, BridgeCGameModule, BridgeEngineCallback, BridgeError,
+    BridgeIpcRequest, BridgeIpcResponse, BridgeTransport, MAX_BRIDGE_IPC_FRAME_BYTES,
+    MAX_ENGINE_CALLBACKS_PER_CALL, NativeBridgeTrustPolicy, TrustDecision, decode_ipc_frame,
+    encode_ipc_frame, inspect_binary_arch,
+};
 pub use objectives::{
     ActiveVote, CS_CONFIGNAME, CS_FIRETEAMS, CS_GAME_VERSION, CS_INTERMISSION, CS_LEVEL_START_TIME,
     CS_MAIN_ALLIES_OBJECTIVE, CS_MAIN_AXIS_OBJECTIVE, CS_MESSAGE, CS_MODELS, CS_MOTD,
@@ -112,8 +119,9 @@ pub use scene_plan::{
 pub use skill_rating::{SkillRatingState, map_bias_percent, parse_imsr_pairs};
 pub use splines::{SplinePath, SplinePaths};
 pub use state::{
-    CGameRuntime, CGameState, HQ_MESSAGES, LimboState, MAX_KILL_FEED_ENTRIES, PendingComplaint,
-    UserCmdValue, VehicleDefLoadReport, unescape_unicode,
+    CGameRuntime, CGameState, HQ_MESSAGES, LimboState, MAX_KILL_FEED_ENTRIES, MapVoteCandidate,
+    MapVoteState, ModServerFlags, PendingComplaint, UserCmdValue, VehicleDefLoadReport,
+    unescape_unicode,
 };
 pub use territory::{
     ActiveCaptureZoneHud, CS_TERRITORY_CAPPOINTS_BASE, CS_TERRITORY_END, CS_TERRITORY_LINKS_BASE,
@@ -141,8 +149,9 @@ pub use view::{
     hor_plus_fov,
 };
 pub use weapons::{
-    MAX_WEAP_BANKS_MP, MAX_WEAPS_IN_BANK_MP, SoundSurface, ViewModelState, W_MAX_SND_SURF,
-    WEAPON_BANKS_MP, WeaponAnimState, WeaponCategory, WeaponDef, WeaponId, WeaponSelectConfig,
-    WeaponSelectContext, WeaponSelection, mortar_crouch_eye_in_water, weapon_bank_index,
-    weapon_def, weapon_equiv, weapon_selectable, zoom_limits,
+    MAX_WEAP_BANKS_MP, MAX_WEAPS_IN_BANK_MP, ModWeaponMeta, SoundSurface, ViewModelState,
+    W_MAX_SND_SURF, WEAPON_BANKS_MP, WeaponAnimState, WeaponCategory, WeaponDef, WeaponId,
+    WeaponSelectConfig, WeaponSelectContext, WeaponSelection, mod_weapon_metadata,
+    mortar_crouch_eye_in_water, weapon_bank_index, weapon_def, weapon_equiv,
+    weapon_id_or_mod_fallback, weapon_selectable, zoom_limits,
 };

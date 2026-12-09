@@ -1,0 +1,22 @@
+[package]
+name = "etgold-bridge32"
+description = "Sandboxed out-of-process 32-bit/native module worker bridge (cgame/qagame/PB) for ETGold"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[[bin]]
+name = "etgold-bridge32"
+path = "src/bin/etgold_bridge32.rs"
+
+[dependencies]
+etgold-cgame.workspace = true
+etgold-net.workspace = true
+libloading = "0.9.1"
+sha2.workspace = true
+
+[lints]
+workspace = true

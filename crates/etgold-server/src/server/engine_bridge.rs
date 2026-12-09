@@ -143,6 +143,8 @@ pub(super) struct ServerState {
     pub(super) quicdl_offer: Option<String>,
     /// Data-driven vehicle definitions loaded from VFS for the active map.
     pub(super) vehicle_defs: LoadedVehicleDefs,
+    /// Queued `G_PB_STAT_REPORT` records emitted by `qagame` during the current tick.
+    pub(super) pending_pb_stat_reports: Vec<crate::punkbuster::PbStatReport>,
 }
 
 impl ServerState {
@@ -988,6 +990,17 @@ impl GameEngineBridge for ServerState {
 
     fn fatal_error(&self) -> Option<&str> {
         self.fatal_game_error.as_deref()
+    }
+
+    fn pb_stat_report(&mut self, client_num: i32, category: &str, values: &str) {
+        if self.pending_pb_stat_reports.len() < crate::punkbuster::MAX_PB_STAT_REPORTS {
+            self.pending_pb_stat_reports
+                .push(crate::punkbuster::PbStatReport {
+                    client_num,
+                    category: category.to_owned(),
+                    values: values.to_owned(),
+                });
+        }
     }
 }
 

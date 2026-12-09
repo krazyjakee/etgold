@@ -503,7 +503,7 @@ fn set_str_reuses_the_buffer_when_unchanged() {
 
 #[test]
 fn mounted_guns_override_hud_weapon_icon_and_hide_clip_ammo() {
-    let state = recorded_state();
+    let mut state = recorded_state();
     let mut ps = recorded_snapshot().player_state;
     let mut hud = HudViewModel::default();
 
@@ -528,6 +528,24 @@ fn mounted_guns_override_hud_weapon_icon_and_hide_clip_ammo() {
     // Without tank entity density, falls back to gunner team (Allies -> Browning).
     apply_player_state(&mut hud, &ps, &state, 10_000);
     assert_eq!(hud.weapon_name, "Browning");
+
+    // Community mod weapons (Jaymod M97 shotgun, silEnT PPSh-41) display HUD names & ammo.
+    ps.e_flags = 0;
+    state.game_profile = etgold_cgame::GameProfile::Jaymod;
+    ps.weapon = etgold_physics::WP_MOD_SHOTGUN;
+    ps.ammoclip[etgold_physics::WP_MOD_SHOTGUN as usize] = 6;
+    ps.ammo[etgold_physics::WP_MOD_SHOTGUN as usize] = 18;
+    apply_player_state(&mut hud, &ps, &state, 10_000);
+    assert_eq!(hud.weapon_name, "M97 Shotgun");
+    assert_eq!((hud.ammo_clip, hud.ammo_reserve), (6, 18));
+
+    state.game_profile = etgold_cgame::GameProfile::Silent;
+    ps.weapon = etgold_physics::WP_MOD_PPSH;
+    ps.ammoclip[etgold_physics::WP_MOD_PPSH as usize] = 71;
+    ps.ammo[etgold_physics::WP_MOD_PPSH as usize] = 142;
+    apply_player_state(&mut hud, &ps, &state, 10_000);
+    assert_eq!(hud.weapon_name, "PPSh-41");
+    assert_eq!((hud.ammo_clip, hud.ammo_reserve), (71, 142));
 }
 
 #[test]

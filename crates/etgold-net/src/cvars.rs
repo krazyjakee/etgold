@@ -92,6 +92,7 @@ impl NetClientConfig {
             ..defaults
         };
         cfg.apply_cvars(cvars);
+        cfg.sync_punkbuster_from_cvars(cvars);
         if let Some(qport) = cvars
             .get_str(NET_QPORT)
             .and_then(|q| q.trim().parse::<i64>().ok())

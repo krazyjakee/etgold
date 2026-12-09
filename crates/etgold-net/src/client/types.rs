@@ -171,6 +171,28 @@ impl NetClientConfig {
             self.set_www_download(enabled);
         }
     }
+
+    /// Returns `true` if PunkBuster (`cl_punkbuster`) is enabled in [`Self::userinfo`].
+    #[must_use]
+    pub fn punkbuster_enabled(&self) -> bool {
+        self.userinfo
+            .get("cl_punkbuster")
+            .is_some_and(|v| v.trim().parse::<i32>().unwrap_or(0) != 0)
+    }
+
+    /// Updates `cl_punkbuster` in [`Self::userinfo`] (`"1"` when enabled, `"0"` when disabled).
+    pub fn set_punkbuster(&mut self, enabled: bool) {
+        let _ = self
+            .userinfo
+            .set("cl_punkbuster", if enabled { "1" } else { "0" });
+    }
+
+    /// Propagates the `cl_punkbuster` cvar from `cvars` into [`Self::userinfo`].
+    pub fn sync_punkbuster_from_cvars(&mut self, cvars: &CvarRegistry) {
+        if let Some(enabled) = cvars.get_i32("cl_punkbuster").map(|v| v != 0) {
+            self.set_punkbuster(enabled);
+        }
+    }
 }
 
 /// Per-snapshot network statistics for the lagometer / netgraph (`CL_ParseSnapshot`).

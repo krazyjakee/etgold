@@ -28,6 +28,16 @@ pub const ETKEY_GAME_DIR: &str = "etmain";
 pub const UNKNOWN_GUID: &str = "unknown";
 /// Name of the read-only userinfo cvar holding the GUID.
 pub const CL_GUID_CVAR: &str = "cl_guid";
+/// silEnT mod persistent identity file (`<fs_homepath>/silent/silent.dat`).
+pub const SILENT_DAT_FILE: &str = "silent.dat";
+/// silEnT mod userinfo GUID cvar (`sil_guid`).
+pub const SIL_GUID_CVAR: &str = "sil_guid";
+/// N!tmod persistent identity file (`<fs_homepath>/nitmod/nitmod.dat`).
+pub const NITMOD_DAT_FILE: &str = "nitmod.dat";
+/// N!tmod userinfo GUID cvar (`n_guid`).
+pub const N_GUID_CVAR: &str = "n_guid";
+/// ETPro userinfo GUID cvar (`etpro_guid`).
+pub const ETPRO_GUID_CVAR: &str = "etpro_guid";
 /// Largest etkey file read; real keys are [`ETKEY_SIZE`] bytes, so anything bigger is rejected
 /// instead of being loaded into memory.
 pub const ETKEY_MAX_FILE_SIZE: usize = 1024;
@@ -268,6 +278,127 @@ pub fn ensure_cl_guid(cvars: &mut CvarRegistry, home_path: &Path) -> Result<Stri
     Ok(guid)
 }
 
+/// `<home_path>/silent/silent.dat`.
+#[must_use]
+pub fn silent_dat_path(home_path: &Path) -> PathBuf {
+    home_path.join("silent").join(SILENT_DAT_FILE)
+}
+
+/// `<home_path>/nitmod/nitmod.dat`.
+#[must_use]
+pub fn nitmod_dat_path(home_path: &Path) -> PathBuf {
+    home_path.join("nitmod").join(NITMOD_DAT_FILE)
+}
+
+/// Derive a 32-char uppercase hex GUID from raw persistent identity bytes (`silent.dat` /
+/// `nitmod.dat`), using a domain-separated seed.
+#[must_use]
+pub fn guid_from_mod_secret(domain_seed: u32, secret: &[u8]) -> Option<String> {
+    if secret.len() < 16 {
+        return None;
+    }
+    let first = md5_seed_hex(domain_seed, secret);
+    Some(md5_seed_hex(GUID_SEED_2, first.as_bytes()).to_ascii_uppercase())
+}
+
+/// Derive a deterministic 40-char uppercase hex identifier for ETPro (`etpro_guid`) from an
+/// `etkey`, used for profile identification on `b_anticheat 0` servers.
+#[must_use]
+pub fn derive_etpro_guid(etkey: &[u8]) -> Option<String> {
+    let base = guid_from_etkey(etkey)?;
+    let tail = md5_seed_hex(0x0045_5450, base.as_bytes()).to_ascii_uppercase();
+    Some(format!("{base}{}", &tail[..8]))
+}
+
+fn load_or_generate_mod_guid(path: &Path, domain_seed: u32) -> Result<String, NetError> {
+    let bytes = match read_etkey_file(path) {
+        Ok(existing) if existing.len() >= 16 => existing,
+        Ok(_) => {
+            let fresh = format!("{}{:016X}", generate_etkey(), random_u64());
+            write_private_file(path, fresh.as_bytes())?;
+            fresh.into_bytes()
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            let fresh = format!("{}{:016X}", generate_etkey(), random_u64());
+            write_private_file(path, fresh.as_bytes())?;
+            fresh.into_bytes()
+        }
+        Err(err) => return Err(err.into()),
+    };
+    Ok(guid_from_mod_secret(domain_seed, &bytes).unwrap_or_else(|| UNKNOWN_GUID.to_owned()))
+}
+
+/// Load or generate silEnT's persistent `silent.dat` secret under `home_path` and return its
+/// 32-char uppercase `sil_guid`.
+pub fn load_or_generate_silent_guid(home_path: &Path) -> Result<String, NetError> {
+    load_or_generate_mod_guid(&silent_dat_path(home_path), 0x0053_494C)
+}
+
+/// Load or generate N!tmod's persistent `nitmod.dat` secret under `home_path` and return its
+/// 32-char uppercase `n_guid`.
+pub fn load_or_generate_nitmod_guid(home_path: &Path) -> Result<String, NetError> {
+    load_or_generate_mod_guid(&nitmod_dat_path(home_path), 0x004E_4954)
+}
+
+/// Register a mod-specific GUID cvar (`sil_guid`, `n_guid`, `etpro_guid`) as
+/// `USERINFO | ROM | PROTECTED`.
+pub fn register_mod_guid(
+    cvars: &mut CvarRegistry,
+    cvar_name: &str,
+    guid: &str,
+) -> Result<(), CvarError> {
+    cvars.register(
+        cvar_name,
+        guid,
+        CvarFlags::USERINFO | CvarFlags::ROM | CvarFlags::PROTECTED,
+    )?;
+    if cvars.get_str(cvar_name) != Some(guid) {
+        cvars.force_set(cvar_name, guid)?;
+    }
+    Ok(())
+}
+
+/// Every mod-specific GUID userinfo cvar managed by [`sync_mod_guid_cvars`].
+pub const MOD_GUID_CVARS: [&str; 3] = [SIL_GUID_CVAR, N_GUID_CVAR, ETPRO_GUID_CVAR];
+
+/// Exposes at most one mod GUID in userinfo: `active` (the connected server's
+/// `ModCapabilities::custom_guid_cvar`). Every other mod GUID cvar is removed so its value is
+/// never sent to a server running a different mod, where an admin could replay it to
+/// impersonate the player. The persistent secret behind `active` (`silent.dat` / `nitmod.dat`)
+/// is only created on first use, so players who never join that mod get no file.
+///
+/// Returns the registered GUID, or `None` when `active` is `None` or not a known mod GUID cvar.
+pub fn sync_mod_guid_cvars(
+    cvars: &mut CvarRegistry,
+    home_path: &Path,
+    active: Option<&str>,
+) -> Result<Option<String>, NetError> {
+    let active = active.and_then(|a| {
+        MOD_GUID_CVARS
+            .into_iter()
+            .find(|name| name.eq_ignore_ascii_case(a))
+    });
+    for name in MOD_GUID_CVARS {
+        if Some(name) != active && cvars.get(name).is_some() {
+            let _ = cvars.remove(name);
+        }
+    }
+    let Some(active) = active else {
+        return Ok(None);
+    };
+    let guid = match active {
+        SIL_GUID_CVAR => load_or_generate_silent_guid(home_path)?,
+        N_GUID_CVAR => load_or_generate_nitmod_guid(home_path)?,
+        _ => {
+            let key = read_etkey_file(&etkey_path(home_path))?;
+            derive_etpro_guid(&key)
+                .ok_or(NetError::InvalidState("etkey too short for etpro_guid"))?
+        }
+    };
+    register_mod_guid(cvars, active, &guid)?;
+    Ok(Some(guid))
+}
+
 /// Build the connect/`userinfo` string from all `USERINFO` cvars (`Cvar_InfoString(CVAR_USERINFO)`),
 /// falling back to `defaults` for keys the registry does not define.
 #[must_use]
@@ -460,5 +591,72 @@ mod tests {
         );
         assert_eq!(info.get("name"), Some("^3Gold"));
         assert_eq!(info.get("rate"), Some("25000"));
+    }
+
+    #[test]
+    fn silent_nitmod_and_etpro_guids_persist_and_register_safely() {
+        let home = temp_home("mod_guids");
+        let sil1 = load_or_generate_silent_guid(&home).unwrap();
+        let sil2 = load_or_generate_silent_guid(&home).unwrap();
+        assert_eq!(sil1.len(), 32);
+        assert_eq!(sil1, sil2);
+        assert!(sil1.bytes().all(|b| b.is_ascii_hexdigit()));
+
+        let nit1 = load_or_generate_nitmod_guid(&home).unwrap();
+        let nit2 = load_or_generate_nitmod_guid(&home).unwrap();
+        assert_eq!(nit1.len(), 32);
+        assert_eq!(nit1, nit2);
+        assert_ne!(sil1, nit1);
+
+        let etpro = derive_etpro_guid(b"0000001002201101011230451234").unwrap();
+        assert_eq!(etpro.len(), 40);
+        assert!(etpro.starts_with("101C78A2CF5FAAFA3B38855362F6F579"));
+
+        let mut cvars = CvarRegistry::new();
+        register_mod_guid(&mut cvars, SIL_GUID_CVAR, &sil1).unwrap();
+        register_mod_guid(&mut cvars, N_GUID_CVAR, &nit1).unwrap();
+        register_mod_guid(&mut cvars, ETPRO_GUID_CVAR, &etpro).unwrap();
+        assert_eq!(cvars.get_str(SIL_GUID_CVAR), Some(sil1.as_str()));
+        assert_eq!(cvars.get_str(N_GUID_CVAR), Some(nit1.as_str()));
+        assert_eq!(cvars.get_str(ETPRO_GUID_CVAR), Some(etpro.as_str()));
+        assert!(cvars.set_safe(SIL_GUID_CVAR, "SPOOFED").is_err());
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn sync_mod_guid_cvars_exposes_only_the_active_mod_guid() {
+        let home = temp_home("mod_guid_sync");
+        let mut cvars = CvarRegistry::new();
+        let defaults = InfoString::new();
+
+        // Not on a GUID mod: nothing registered and no mod secret files created.
+        assert_eq!(sync_mod_guid_cvars(&mut cvars, &home, None).unwrap(), None);
+        assert!(!silent_dat_path(&home).exists());
+        assert!(!nitmod_dat_path(&home).exists());
+
+        // silEnT server: only `sil_guid` is in userinfo, and only `silent.dat` exists.
+        let sil = sync_mod_guid_cvars(&mut cvars, &home, Some(SIL_GUID_CVAR))
+            .unwrap()
+            .unwrap();
+        let info = userinfo_from_cvars(&cvars, &defaults);
+        assert_eq!(info.get(SIL_GUID_CVAR), Some(sil.as_str()));
+        assert_eq!(info.get(N_GUID_CVAR), None);
+        assert_eq!(info.get(ETPRO_GUID_CVAR), None);
+        assert!(silent_dat_path(&home).exists());
+        assert!(!nitmod_dat_path(&home).exists());
+
+        // N!tmod server: `sil_guid` is withdrawn, `n_guid` takes its place.
+        sync_mod_guid_cvars(&mut cvars, &home, Some(N_GUID_CVAR)).unwrap();
+        let info = userinfo_from_cvars(&cvars, &defaults);
+        assert_eq!(info.get(SIL_GUID_CVAR), None);
+        assert!(info.get(N_GUID_CVAR).is_some());
+
+        // Leaving the mod server removes every mod GUID.
+        sync_mod_guid_cvars(&mut cvars, &home, None).unwrap();
+        let info = userinfo_from_cvars(&cvars, &defaults);
+        assert!(MOD_GUID_CVARS.iter().all(|n| info.get(n).is_none()));
+
+        let _ = fs::remove_dir_all(&home);
     }
 }

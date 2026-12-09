@@ -292,6 +292,13 @@ pub fn net_receive_system(
                 ClientEvent::Oob(OobPacket::StatusResponse(status)) => {
                     print_console(&mut console, &status.to_console_text());
                 }
+                ClientEvent::Oob(OobPacket::PunkBuster(pb)) => {
+                    tracing::debug!(
+                        tag = ?pb.tag_char(),
+                        len = pb.payload.len(),
+                        "received PunkBuster OOB packet from server"
+                    );
+                }
                 ClientEvent::Disconnected(reason) => {
                     dropped = Some(reason.unwrap_or_else(|| "Disconnected from server".to_owned()));
                 }

@@ -39,10 +39,12 @@ pub fn hud_weapon_display_name(
         }
     } else if ps.e_flags & (EF_MG42_ACTIVE | EF_AAGUN_ACTIVE) != 0 {
         "MG42"
+    } else if let Some(w) = WeaponId::from_i32(ps.weapon).filter(|w| *w != WeaponId::None) {
+        w.def().name
+    } else if let Some(meta) = etgold_cgame::mod_weapon_metadata(ps.weapon) {
+        meta.display_name
     } else {
-        WeaponId::from_i32(ps.weapon)
-            .filter(|w| *w != WeaponId::None)
-            .map_or("", |w| w.def().name)
+        ""
     }
 }
 

@@ -97,6 +97,7 @@ fn populate_sample_browser(browser: &mut ServerBrowserState) {
             ping_ms,
             pure: true,
             needs_password: false,
+            punkbuster: false,
             compatibility: ModCompatibility::classify(fs_game),
             etgold_mode: None,
             etgold_min: None,

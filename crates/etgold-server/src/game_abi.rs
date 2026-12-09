@@ -2,6 +2,7 @@
 //! `vm_ext.h` extensions, plus a pure-Rust [`BuiltinClassicGameHost`] fallback for tests and
 //! mod-free Classic servers.
 
+pub mod bridge_host;
 mod builtin_classic;
 mod ffi_types;
 mod native_host;
@@ -10,6 +11,9 @@ mod pc_lexer;
 mod tests;
 mod traits;
 
+pub use bridge_host::{
+    BinaryArch, BridgeGameHost, QagameBridgeTransport, inspect_binary_arch, inspect_file_arch,
+};
 pub use builtin_classic::BuiltinClassicGameHost;
 pub(crate) use builtin_classic::sanitized_player_name;
 pub use ffi_types::{

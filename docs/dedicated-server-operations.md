@@ -281,6 +281,22 @@ Typical review loop:
 3. Run `rcon review_clip <clip_id> save` to archive the `30 s` `.egcl` evidence clip to disk.
 4. Either `rcon fp_ban <slot> <days> <clip_id>` if confirmed, or `rcon review_clear <slot>` if clean.
 
+### 4.4 PunkBuster Compatibility Gate (`sv_punkbuster`)
+
+`etgold-ded` does **not** run PunkBuster and provides no PunkBuster anti-cheat scanning. Even Balance discontinued W:ET PunkBuster in 2011, and its binaries are never bundled. `sv_punkbuster` is a compatibility gate only:
+
+- With `sv_punkbuster 1`, a connecting client must send `cl_punkbuster 1` and a valid `cl_guid` (not empty or `unknown`) in its userinfo, otherwise it is refused with a message. Any client can meet this by setting the cvar, so it is not a cheat protection.
+- `PB_*` out-of-band packets are accepted (rate-limited) and logged, but not answered.
+- A user-supplied `pb/pbsv` library under `fs_homepath/pb` or `fs_basepath/pb` is detected and reported, but not loaded.
+
+| Command | Purpose |
+| :--- | :--- |
+| `pb_sv_enable` / `pb_sv_disable` | Turn the gate on or off (updates `sv_punkbuster`) |
+| `pb_sv_guidrelax <0-7>` | `0` requires a valid `cl_guid`; any other value skips the GUID check |
+| `pb_sv_status` / `pb_sv_ver` | Show gate state, detected `pbsv` library, and packet/report counters |
+
+For real cheat protection rely on the server-side review workflow above.
+
 ---
 
 ## 5. Player Fingerprinting, Shared Bans, and Privacy Obligations

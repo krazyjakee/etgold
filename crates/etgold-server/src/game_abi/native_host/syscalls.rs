@@ -978,6 +978,15 @@ unsafe fn dispatch_game_import(
             }
         }
         game_import::BOTLIB_PC_UNREAD_TOKEN => host.pc_sources.unread_token(a0 as i32) as isize,
+        game_import::G_PB_STAT_REPORT => {
+            // `trap_PbStat(int clientNum, char *category, char *values)`
+            // SAFETY: `a1` and `a2` are NUL-terminated C strings per `G_PB_STAT_REPORT`.
+            let category = unsafe { read_c_str(a1, 256) }.into_owned();
+            // SAFETY: `a2` is a NUL-terminated C string per `G_PB_STAT_REPORT`.
+            let values = unsafe { read_c_str(a2, 1024) }.into_owned();
+            engine.pb_stat_report(a0 as i32, &category, &values);
+            0
+        }
         game_import::TRAP_GETVALUE => {
             // ET:Legacy `vm_ext.h`: `qboolean trap_GetValue(char *value, int valueSize, const char *key)`
             let buf_len = usize::try_from(a1).unwrap_or(0).min(4096);

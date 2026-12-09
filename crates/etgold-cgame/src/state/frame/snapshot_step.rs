@@ -97,6 +97,12 @@ pub(in crate::state) fn sync_prediction_inputs(
 ) {
     let cfg = &mut prediction.pmove_config;
     cfg.game = state.game_profile;
+    // Fixed physics comes only from what the server advertises: `CS_MODINFO` `fp`/`fpv`, or
+    // `b_fixedphysics`/`b_fixedphysicsfps` in `CS_SERVERINFO` via
+    // `PredictionState::apply_serverinfo` (which defaults the rate to 125). It is never forced
+    // from the mod profile, because predicting a physics mode the server does not run
+    // rubber-bands the player. Mod double-jump is not predicted until its in-air rules are
+    // verified against the mod sources (#248); the server's jump corrects the prediction.
     cfg.skills = state
         .players
         .get(&ps.client_num)

@@ -251,6 +251,8 @@ pub struct ServerConfig {
     pub sv_fps: u32,
     /// Enforce `sv_pure 1` pak verification.
     pub sv_pure: bool,
+    /// Enable PunkBuster server gating & `PB_*` OOB routing (`sv_punkbuster`, default `false`).
+    pub sv_punkbuster: bool,
     /// Allow client `.pk3` downloads (`sv_allowDownload`).
     pub sv_allow_download: bool,
     /// Serve ETGold clients over QUIC on the game port (`sv_quicDownload`); other clients keep
@@ -344,6 +346,7 @@ impl Default for ServerConfig {
             gametype: 2,
             sv_fps: DEFAULT_SV_FPS,
             sv_pure: true,
+            sv_punkbuster: false,
             sv_allow_download: true,
             sv_quic_download: true,
             sv_dl_rate: DEFAULT_SV_DL_RATE,

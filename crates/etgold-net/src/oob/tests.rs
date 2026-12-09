@@ -213,4 +213,52 @@ fn etgold_mode_and_min_roundtrip_in_info_and_status_with_protocol_84() {
     let parsed_bad = parse_info_response(raw_bad, addr, 5).unwrap();
     assert_eq!(parsed_bad.etgold_mode, None);
     assert_eq!(parsed_bad.etgold_min, None);
+    assert!(!parsed_bad.punkbuster);
+}
+
+#[test]
+fn punkbuster_oob_packet_round_trips_binary_payload_and_rejects_oversized() {
+    let addr = SocketAddr::from(([127, 0, 0, 1], 27960));
+    let payload = [0x00, 0x01, 0x7f, 0x80, 0xfe, 0xff, b'P', b'B'];
+    let wire = build_pb_oob_packet(b'C', &payload).unwrap();
+    assert!(is_oob_packet(&wire));
+    assert_eq!(&wire[4..8], b"PB_C");
+
+    let parsed = parse_oob_packet(&wire, addr, 0).unwrap();
+    let OobPacket::PunkBuster(pb) = parsed else {
+        panic!("expected OobPacket::PunkBuster");
+    };
+    assert_eq!(pb.tag, b'C');
+    assert_eq!(pb.tag_char(), Some('C'));
+    assert!(pb.is_client_bound());
+    assert!(!pb.is_server_bound());
+    assert_eq!(pb.payload, payload);
+
+    // Server-bound packet (`PB_S`) and invalid / oversized inputs.
+    let srv = parse_pb_oob_packet(&build_pb_oob_packet(b'S', b"hello").unwrap()).unwrap();
+    assert!(srv.is_server_bound());
+    assert!(!srv.is_client_bound());
+
+    assert!(build_pb_oob_packet(0x00, b"bad tag").is_err());
+    assert!(build_pb_oob_packet(b'C', &vec![0u8; MAX_PB_PAYLOAD_LEN + 1]).is_err());
+    assert!(parse_pb_oob_packet(b"\xff\xff\xff\xffPB_").is_err());
+    let mut oversized = b"\xff\xff\xff\xffPB_C".to_vec();
+    oversized.resize(oversized.len() + MAX_PB_PAYLOAD_LEN + 1, 0xAA);
+    assert!(parse_oob_packet(&oversized, addr, 0).is_err());
+}
+
+#[test]
+fn info_and_status_responses_parse_punkbuster_flag() {
+    let addr = SocketAddr::from(([127, 0, 0, 1], 27960));
+    let raw_info = b"\xff\xff\xff\xffinfoResponse\n\\protocol\\84\\game\\etpro\\punkbuster\\1";
+    let info = parse_info_response(raw_info, addr, 15).unwrap();
+    assert!(info.punkbuster);
+
+    let raw_status =
+        b"\xff\xff\xff\xffstatusResponse\n\\sv_hostname\\PB Server\\sv_punkbuster\\1\n";
+    let status = parse_status_response(raw_status, addr, 15).unwrap();
+    assert!(status.punkbuster);
+
+    let raw_off = b"\xff\xff\xff\xffinfoResponse\n\\protocol\\84\\punkbuster\\0";
+    assert!(!parse_info_response(raw_off, addr, 15).unwrap().punkbuster);
 }

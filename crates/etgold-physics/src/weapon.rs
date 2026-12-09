@@ -179,6 +179,19 @@ pub const fn is_valid_weapon(weapon: i32) -> bool {
     weapon > WP_NONE && weapon < WP_NUM_WEAPONS as i32
 }
 
+/// Profile-aware weapon validity check covering standard (`1..WP_NUM_WEAPONS`) and mod-extended
+/// weapons (`56..62`) for community mods (`jaymod`, `silent`, `nitmod`).
+#[must_use]
+pub const fn is_valid_weapon_for(game: crate::GameProfile, weapon: i32) -> bool {
+    if is_valid_weapon(weapon) {
+        return true;
+    }
+    if weapon >= WP_NUM_WEAPONS as i32 && weapon < 64 {
+        return game.wire_weapon(weapon).is_some();
+    }
+    false
+}
+
 /// `COM_BitCheck(ps->weapons, weapon)`.
 #[must_use]
 pub fn owns_weapon(weapons: [i32; 2], weapon: i32) -> bool {

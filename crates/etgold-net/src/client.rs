@@ -624,6 +624,21 @@ impl NetClient {
         )
     }
 
+    /// Send a PunkBuster connectionless OOB packet (`0xFFFFFFFF PB_<tag><payload>`) to `to`,
+    /// defaulting to the active server address when `to` is `None`.
+    pub fn send_pb_packet(
+        &mut self,
+        tag: u8,
+        payload: &[u8],
+        to: Option<SocketAddr>,
+    ) -> Result<(), NetError> {
+        let dest = to
+            .or(self.server_addr)
+            .ok_or(NetError::InvalidState("no PunkBuster destination address"))?;
+        let pkt = crate::oob::build_pb_oob_packet(tag, payload)?;
+        self.send_raw(&pkt, dest)
+    }
+
     /// `CL_CheckUserinfo`: replaces the userinfo and, when connected and it changed, queues a
     /// reliable `userinfo "<info>"` so the server (scoreboard, name) updates without a
     /// reconnect. Returns `true` when the userinfo changed.

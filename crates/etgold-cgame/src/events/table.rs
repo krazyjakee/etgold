@@ -386,6 +386,12 @@ macro_rules! means_of_death {
             pub const fn display_name(self) -> &'static str {
                 match self {
                     $(Self::$variant => $label,)*
+                    Self::Unknown(etgold_physics::MOD_MOD_SHOTGUN) => "Shotgun",
+                    Self::Unknown(etgold_physics::MOD_MOD_POISON) => "Poison",
+                    Self::Unknown(etgold_physics::MOD_MOD_THROWING_KNIFE) => "Throwing Knife",
+                    Self::Unknown(etgold_physics::MOD_MOD_GOOMBA) => "Goomba",
+                    Self::Unknown(etgold_physics::MOD_MOD_PPSH) => "PPSh-41",
+                    Self::Unknown(etgold_physics::MOD_MOD_TRIPMINE) => "Tripmine",
                     Self::Unknown(_) => "Unknown",
                 }
             }

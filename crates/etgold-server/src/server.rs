@@ -176,6 +176,7 @@ pub struct DedicatedServer {
     suspicion: SuspicionTracker,
     demo_buffer: RollingDemoBuffer,
     admin_review: AdminReviewState,
+    pb_host: Box<dyn crate::punkbuster::PunkBusterServerHost>,
     fingerprints: FingerprintStore,
     fingerprint_matcher: FingerprintMatcher,
     fingerprint_store_path: Option<PathBuf>,
@@ -431,8 +432,20 @@ impl DedicatedServer {
             pending_territory_host_events: Vec::new(),
             quicdl_offer: quicdl.as_ref().map(QuicDlServer::offer),
             vehicle_defs: LoadedVehicleDefs::with_builtins(),
+            pending_pb_stat_reports: Vec::new(),
         };
         state.sync_info_configstrings();
+
+        let mut pb_host =
+            crate::punkbuster::DefaultPunkBusterServerHost::new(state.config.sv_punkbuster);
+        let pb_roots: Vec<&std::path::Path> = [
+            state.config.fs_homepath.as_path(),
+            state.config.fs_basepath.as_path(),
+        ]
+        .into_iter()
+        .filter(|p| !p.as_os_str().is_empty())
+        .collect();
+        crate::punkbuster::PunkBusterServerHost::refresh_discovery(&mut pb_host, &pb_roots);
 
         Ok(Self {
             transport,
@@ -460,6 +473,7 @@ impl DedicatedServer {
             suspicion: SuspicionTracker::default(),
             demo_buffer,
             admin_review: AdminReviewState::new(),
+            pb_host: Box::new(pb_host),
             fingerprints,
             fingerprint_matcher,
             fingerprint_store_path,
@@ -773,6 +787,9 @@ impl DedicatedServer {
         self.hosts
             .active_mut()
             .run_frame(self.state.level_time_ms, &mut self.state)?;
+        for report in self.state.pending_pb_stat_reports.drain(..) {
+            self.pb_host.on_stat_report(report);
+        }
         self.drain_and_evaluate_combat_events();
         self.tick_territory(dt_ms);
         self.tick_world_bounds(dt_ms);

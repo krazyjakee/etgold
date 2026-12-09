@@ -371,6 +371,7 @@ mod tests {
                 ping_ms: 10,
                 etgold_mode: None,
                 etgold_min: None,
+                punkbuster: false,
             }),
         );
         assert_eq!(browser.selected_players, players);
@@ -403,6 +404,7 @@ mod tests {
                 ping_ms: 10,
                 etgold_mode: None,
                 etgold_min: None,
+                punkbuster: false,
             }),
         );
         assert_eq!(extras.status_infos[&address].get("g_antilag"), Some("1"));

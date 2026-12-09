@@ -1,15 +1,15 @@
-//! Game-module dialect the server runs ([`GameProfile`]): vanilla W:ET 2.60b `etmain` (and the
-//! mods built on its game source) or ET:Legacy's `legacy` mod.
+//! Game-module dialect the server runs ([`GameProfile`]): vanilla W:ET 2.60b `etmain`,
+//! ET:Legacy's `legacy` mod, or major community mods (`etpro`, `jaymod`, `silent`, `nitmod`).
 //!
-//! The two modules number `weapon_t`, `statIndex_t`, `powerup_t` and `entity_event_t`
-//! differently and use
-//! different weapon tables and `PmoveSingle` rules. Everything in ETGold works in the
-//! ET:Legacy numbering and stats layout; the cgame converts an `etmain` server's playerstates
-//! and entity states on ingest ([`GameProfile::weapon_from_wire`],
-//! [`GameProfile::stat_index_from_wire`], [`GameProfile::powerup_index_from_wire`],
-//! [`GameProfile::event_from_wire`]) and
-//! `usercmd_t.weapon` on the way out ([`GameProfile::weapon_to_wire`]). The physics reads
-//! [`crate::PmoveConfig::game`] for the weapon tables and movement rules.
+//! Each game module numbers `weapon_t`, `statIndex_t`, `powerup_t`, `entity_event_t`, and
+//! `meansOfDeath_t` in its own dialect and may enable mod-specific `PmoveSingle` rules.
+//! Everything in ETGold works in the canonical internal (ET:Legacy + extended mod slots `56..64`)
+//! numbering and stats layout; the cgame converts incoming playerstates and entity states on
+//! ingest ([`GameProfile::weapon_from_wire`], [`GameProfile::stat_index_from_wire`],
+//! [`GameProfile::powerup_index_from_wire`], [`GameProfile::event_from_wire`],
+//! [`GameProfile::means_of_death_from_wire`]) and `usercmd_t.weapon` on the way out
+//! ([`GameProfile::weapon_to_wire`]). The physics reads [`crate::PmoveConfig::game`] for the
+//! weapon tables and movement rules.
 //!
 //! The vanilla values come from W:ET 2.60b `bg_public.h` (`weapon_t` 822-850,
 //! `statIndex_t` 612-621, `powerup_t` 697-717, `entity_event_t` 957-1089) as cited by the
@@ -17,19 +17,73 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Internal weapon slot for Jaymod's M97 Trench Gun shotgun (`56`, above ET:Legacy's `0..56`).
+pub const WP_MOD_SHOTGUN: i32 = 56;
+/// Internal weapon slot for Jaymod / silEnT / N!tmod poison syringe (`57`).
+pub const WP_MOD_POISON_SYRINGE: i32 = 57;
+/// Internal weapon slot for Jaymod / silEnT / N!tmod throwing knife (`58`).
+pub const WP_MOD_THROWING_KNIFE: i32 = 58;
+/// Internal weapon slot for silEnT's PPSh-41 submachine gun (`59`).
+pub const WP_MOD_PPSH: i32 = 59;
+/// Internal weapon slot for silEnT / N!tmod tripmines (`60`).
+pub const WP_MOD_TRIPMINE: i32 = 60;
+/// Internal weapon slot for mod-specific artillery / special weapon slots (`61`).
+pub const WP_MOD_ARTILLERY: i32 = 61;
+
+/// Internal `meansOfDeath_t` value for Jaymod M97 shotgun (`80`, above ET:Legacy's `0..67`).
+pub const MOD_MOD_SHOTGUN: i32 = 80;
+/// Internal `meansOfDeath_t` value for Jaymod / silEnT / N!tmod poison syringe (`81`).
+pub const MOD_MOD_POISON: i32 = 81;
+/// Internal `meansOfDeath_t` value for Jaymod / silEnT / N!tmod throwing knife (`82`).
+pub const MOD_MOD_THROWING_KNIFE: i32 = 82;
+/// Internal `meansOfDeath_t` value for Jaymod / silEnT / N!tmod goomba stomp (`83`).
+pub const MOD_MOD_GOOMBA: i32 = 83;
+/// Internal `meansOfDeath_t` value for silEnT PPSh-41 (`84`).
+pub const MOD_MOD_PPSH: i32 = 84;
+/// Internal `meansOfDeath_t` value for silEnT / N!tmod tripmines (`85`).
+pub const MOD_MOD_TRIPMINE: i32 = 85;
+
+/// Capability metadata describing a [`GameProfile`]'s gameplay and protocol features.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ModCapabilities {
+    /// Canonical lowercase mod identifier (`"etmain"`, `"legacy"`, `"etpro"`, `"jaymod"`,
+    /// `"silent"`, `"nitmod"`).
+    pub canonical_name: &'static str,
+    /// Human-readable display label for server browser tooltips and diagnostics.
+    pub display_name: &'static str,
+    /// Whether the mod inherits the W:ET 2.60b `etmain` base enum layout.
+    pub etmain_derived: bool,
+    /// Whether the mod supports double-jump `pmove` physics when server cvars enable it.
+    pub supports_double_jump: bool,
+    /// Whether the mod supports intermission map voting (`mapvote`).
+    pub supports_map_voting: bool,
+    /// Whether servers running this mod may enforce a closed-source client integrity check
+    /// (e.g., ETPro `b_anticheat 1`) that requires the optional 32-bit native `cgame` bridge.
+    pub may_require_native_bridge: bool,
+    /// Optional mod-specific persistent GUID userinfo key (`sil_guid`, `n_guid`, `etpro_guid`).
+    pub custom_guid_cvar: Option<&'static str>,
+}
+
 /// Game-module dialect of the connected server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum GameProfile {
-    /// Vanilla W:ET 2.60b `etmain` and the mods built on its game source (etpro, jaymod,
-    /// nitmod, silEnT, noquarter, ...), on any engine.
+    /// Vanilla W:ET 2.60b `etmain` (and unrecognized `etmain`-derived mods), on any engine.
     Etmain,
     /// ET:Legacy `legacy` mod (`MODNAME`). The default until a server says otherwise, matching
     /// the tables ETGold is written against.
     #[default]
     Legacy,
+    /// ETPro (`etpro`, e.g. 3.2.6) competitive mod.
+    Etpro,
+    /// Jaymod (`jaymod`, e.g. 2.1.x / 2.2.0) community mod.
+    Jaymod,
+    /// silEnT (`silent`, e.g. 0.8.x / 0.9.x) community mod.
+    Silent,
+    /// N!tmod (`nitmod` / `n!tmod`, e.g. 2.3.x) community mod.
+    Nitmod,
 }
 
-/// Vanilla `WP_TRIPMINE`, removed by ET:Legacy.
+/// Vanilla `WP_TRIPMINE`, removed by ET:Legacy (re-enabled by silEnT / N!tmod).
 const ETMAIN_WP_TRIPMINE: i32 = 29;
 /// Vanilla `WP_LOCKPICK`, removed by ET:Legacy.
 const ETMAIN_WP_LOCKPICK: i32 = 36;
@@ -50,19 +104,107 @@ const LEGACY_EV_MEDIC_CALL: i32 = 127;
 
 impl GameProfile {
     /// Detects the game module from the serverinfo `gamename` (set by the game module itself;
-    /// preferred) or, without one, the server's `fs_game`. Only ET:Legacy's `legacy` uses the
-    /// ET:Legacy tables; anything else (including the base game) is `etmain`-derived.
+    /// preferred) or, without one, the server's `fs_game`.
+    ///
+    /// Recognizes `legacy`, `etpro`, `jaymod` (including versioned prefixes like `jaymod-2.2.0`),
+    /// `silent`, and `nitmod` / `n!tmod`; anything else falls back to `etmain`.
     #[must_use]
     pub fn detect(gamename: Option<&str>, fs_game: Option<&str>) -> Self {
         let name = gamename
             .map(str::trim)
             .filter(|g| !g.is_empty())
             .or_else(|| fs_game.map(str::trim));
-        if name.is_some_and(|g| g.eq_ignore_ascii_case("legacy")) {
+        let Some(raw) = name else {
+            return Self::Etmain;
+        };
+        let lower = raw.to_ascii_lowercase();
+        if lower == "legacy" {
             Self::Legacy
+        } else if lower == "etpro" || lower.starts_with("etpro") {
+            Self::Etpro
+        } else if lower == "jaymod" || lower.starts_with("jaymod") {
+            Self::Jaymod
+        } else if lower == "silent" || lower.starts_with("silent") {
+            Self::Silent
+        } else if lower == "nitmod"
+            || lower == "n!tmod"
+            || lower.starts_with("nitmod")
+            || lower.starts_with("n!tmod")
+        {
+            Self::Nitmod
         } else {
             Self::Etmain
         }
+    }
+
+    /// Static capability descriptor for this mod profile.
+    #[inline]
+    #[must_use]
+    pub const fn capabilities(self) -> ModCapabilities {
+        match self {
+            Self::Etmain => ModCapabilities {
+                canonical_name: "etmain",
+                display_name: "W:ET 2.60b (etmain)",
+                etmain_derived: true,
+                supports_double_jump: false,
+                supports_map_voting: false,
+                may_require_native_bridge: false,
+                custom_guid_cvar: None,
+            },
+            Self::Legacy => ModCapabilities {
+                canonical_name: "legacy",
+                display_name: "ET:Legacy",
+                etmain_derived: false,
+                supports_double_jump: false,
+                supports_map_voting: false,
+                may_require_native_bridge: false,
+                custom_guid_cvar: None,
+            },
+            Self::Etpro => ModCapabilities {
+                canonical_name: "etpro",
+                display_name: "ETPro",
+                etmain_derived: true,
+                supports_double_jump: false,
+                supports_map_voting: false,
+                may_require_native_bridge: true,
+                custom_guid_cvar: Some("etpro_guid"),
+            },
+            Self::Jaymod => ModCapabilities {
+                canonical_name: "jaymod",
+                display_name: "Jaymod",
+                etmain_derived: true,
+                supports_double_jump: true,
+                supports_map_voting: false,
+                may_require_native_bridge: false,
+                custom_guid_cvar: None,
+            },
+            Self::Silent => ModCapabilities {
+                canonical_name: "silent",
+                display_name: "silEnT",
+                etmain_derived: true,
+                supports_double_jump: true,
+                supports_map_voting: true,
+                may_require_native_bridge: true,
+                custom_guid_cvar: Some("sil_guid"),
+            },
+            Self::Nitmod => ModCapabilities {
+                canonical_name: "nitmod",
+                display_name: "N!tmod",
+                etmain_derived: true,
+                supports_double_jump: true,
+                supports_map_voting: true,
+                may_require_native_bridge: true,
+                custom_guid_cvar: Some("n_guid"),
+            },
+        }
+    }
+
+    /// Canonical lowercase mod name (`"etmain"`, `"legacy"`, `"etpro"`, `"jaymod"`, `"silent"`,
+    /// `"nitmod"`).
+    #[inline]
+    #[must_use]
+    pub const fn canonical_name(self) -> &'static str {
+        self.capabilities().canonical_name
     }
 
     /// `true` for the ET:Legacy `legacy` mod.
@@ -72,34 +214,131 @@ impl GameProfile {
         matches!(self, Self::Legacy)
     }
 
-    /// The internal (ET:Legacy) weapon for a weapon number sent by this server, or `None` when
-    /// it has no internal equivalent (vanilla `WP_TRIPMINE` / `WP_LOCKPICK`). Numbers outside
-    /// the server's `weapon_t` are returned unchanged.
+    /// `true` for any mod built on the W:ET 2.60b `etmain` base layout (`etmain`, `etpro`,
+    /// `jaymod`, `silent`, `nitmod`).
+    #[inline]
+    #[must_use]
+    pub const fn is_etmain_derived(self) -> bool {
+        !self.is_legacy()
+    }
+
+    /// `true` for third-party community binary mods (`etpro`, `jaymod`, `silent`, `nitmod`).
+    #[inline]
+    #[must_use]
+    pub const fn is_community_mod(self) -> bool {
+        matches!(
+            self,
+            Self::Etpro | Self::Jaymod | Self::Silent | Self::Nitmod
+        )
+    }
+
+    /// `true` when `b_fixedphysics`-style fixed-rate movement is default for this mod.
+    #[inline]
+    #[must_use]
+    pub const fn default_fixed_physics(self) -> bool {
+        matches!(self, Self::Etpro)
+    }
+
+    /// The internal (ET:Legacy + extended mod slots `56..64`) weapon for a weapon number sent by
+    /// this server, or `None` when it has no internal equivalent (e.g. vanilla `WP_LOCKPICK`).
+    /// Numbers outside the server's `weapon_t` are returned unchanged.
     #[must_use]
     pub const fn internal_weapon(self, wire: i32) -> Option<i32> {
         match self {
             Self::Legacy => Some(wire),
-            Self::Etmain => match wire {
+            Self::Etmain | Self::Etpro => match wire {
                 ETMAIN_WP_TRIPMINE | ETMAIN_WP_LOCKPICK => None,
                 // WP_SMOKE_BOMB (30) .. WP_MORTAR (35): one slot down.
                 30..=35 => Some(wire - 1),
                 // WP_AKIMBO_COLT (37) .. WP_MOBILE_MG42_SET (49): two slots down.
                 37..ETMAIN_WP_NUM_WEAPONS => Some(wire - 2),
+                ETMAIN_WP_NUM_WEAPONS..64 => None,
+                _ => Some(wire),
+            },
+            Self::Jaymod => match wire {
+                ETMAIN_WP_TRIPMINE | ETMAIN_WP_LOCKPICK => None,
+                30..=35 => Some(wire - 1),
+                37..ETMAIN_WP_NUM_WEAPONS => Some(wire - 2),
+                // Jaymod extensions beyond vanilla WP_NUM_WEAPONS (50):
+                50 => Some(WP_MOD_SHOTGUN),
+                51 => Some(WP_MOD_POISON_SYRINGE),
+                52 => Some(WP_MOD_THROWING_KNIFE),
+                53..64 => None,
+                _ => Some(wire),
+            },
+            Self::Silent => match wire {
+                ETMAIN_WP_TRIPMINE => Some(WP_MOD_TRIPMINE),
+                ETMAIN_WP_LOCKPICK => None,
+                30..=35 => Some(wire - 1),
+                37..ETMAIN_WP_NUM_WEAPONS => Some(wire - 2),
+                // silEnT extensions beyond vanilla WP_NUM_WEAPONS (50):
+                50 => Some(WP_MOD_PPSH),
+                51 => Some(WP_MOD_POISON_SYRINGE),
+                52 => Some(WP_MOD_THROWING_KNIFE),
+                53..64 => None,
+                _ => Some(wire),
+            },
+            Self::Nitmod => match wire {
+                ETMAIN_WP_TRIPMINE => Some(WP_MOD_TRIPMINE),
+                ETMAIN_WP_LOCKPICK => None,
+                30..=35 => Some(wire - 1),
+                37..ETMAIN_WP_NUM_WEAPONS => Some(wire - 2),
+                // N!tmod extensions beyond vanilla WP_NUM_WEAPONS (50):
+                50 => Some(WP_MOD_POISON_SYRINGE),
+                51 => Some(WP_MOD_THROWING_KNIFE),
+                52 => Some(WP_MOD_ARTILLERY),
+                53..64 => None,
                 _ => Some(wire),
             },
         }
     }
 
-    /// The weapon number this server uses for an internal (ET:Legacy) weapon, or `None` for
-    /// ET:Legacy-only weapons (`WP_KNIFE_KABAR` .. `WP_AIRSTRIKE`) on `etmain`.
+    /// The weapon number this server uses for an internal weapon, or `None` for weapons this
+    /// server does not define (e.g. ET:Legacy-only `WP_KNIFE_KABAR` .. `WP_AIRSTRIKE` on `etmain`
+    /// or another mod's custom weapons).
     #[must_use]
     pub const fn wire_weapon(self, weapon: i32) -> Option<i32> {
         match self {
-            Self::Legacy => Some(weapon),
-            Self::Etmain => match weapon {
+            Self::Legacy => {
+                if weapon >= LEGACY_WP_NUM_WEAPONS {
+                    None
+                } else {
+                    Some(weapon)
+                }
+            }
+            Self::Etmain | Self::Etpro => match weapon {
                 29..=34 => Some(weapon + 1),
                 35..LEGACY_FIRST_NEW_WEAPON => Some(weapon + 2),
-                LEGACY_FIRST_NEW_WEAPON..LEGACY_WP_NUM_WEAPONS => None,
+                LEGACY_FIRST_NEW_WEAPON..64 => None,
+                _ => Some(weapon),
+            },
+            Self::Jaymod => match weapon {
+                29..=34 => Some(weapon + 1),
+                35..LEGACY_FIRST_NEW_WEAPON => Some(weapon + 2),
+                WP_MOD_SHOTGUN => Some(50),
+                WP_MOD_POISON_SYRINGE => Some(51),
+                WP_MOD_THROWING_KNIFE => Some(52),
+                LEGACY_FIRST_NEW_WEAPON..64 => None,
+                _ => Some(weapon),
+            },
+            Self::Silent => match weapon {
+                29..=34 => Some(weapon + 1),
+                35..LEGACY_FIRST_NEW_WEAPON => Some(weapon + 2),
+                WP_MOD_TRIPMINE => Some(ETMAIN_WP_TRIPMINE),
+                WP_MOD_PPSH => Some(50),
+                WP_MOD_POISON_SYRINGE => Some(51),
+                WP_MOD_THROWING_KNIFE => Some(52),
+                LEGACY_FIRST_NEW_WEAPON..64 => None,
+                _ => Some(weapon),
+            },
+            Self::Nitmod => match weapon {
+                29..=34 => Some(weapon + 1),
+                35..LEGACY_FIRST_NEW_WEAPON => Some(weapon + 2),
+                WP_MOD_TRIPMINE => Some(ETMAIN_WP_TRIPMINE),
+                WP_MOD_POISON_SYRINGE => Some(50),
+                WP_MOD_THROWING_KNIFE => Some(51),
+                WP_MOD_ARTILLERY => Some(52),
+                LEGACY_FIRST_NEW_WEAPON..64 => None,
                 _ => Some(weapon),
             },
         }
@@ -136,7 +375,7 @@ impl GameProfile {
     pub const fn event_from_wire(self, wire: i32) -> Option<i32> {
         match self {
             Self::Legacy => Some(wire),
-            Self::Etmain => match wire {
+            Self::Etmain | Self::Etpro | Self::Jaymod | Self::Silent | Self::Nitmod => match wire {
                 0..ETMAIN_EV_JUMP => Some(wire),
                 ETMAIN_EV_JUMP => Some(crate::EV_JUMP),
                 25..ETMAIN_EV_VENOM => Some(wire - 1),
@@ -148,31 +387,31 @@ impl GameProfile {
     }
 
     /// The event number this server uses for an internal `entity_event_t` number, or `None`
-    /// for events it does not have (ET:Legacy's `EV_SHOVE_SOUND` .. on `etmain`).
+    /// for events it does not have (ET:Legacy's `EV_SHOVE_SOUND` .. on `etmain`-derived mods).
     #[must_use]
     pub const fn event_to_wire(self, event: i32) -> Option<i32> {
         match self {
             Self::Legacy => Some(event),
-            Self::Etmain => match event {
-                0..ETMAIN_EV_JUMP => Some(event),
-                crate::EV_JUMP => Some(ETMAIN_EV_JUMP),
-                crate::EV_VENOM => Some(ETMAIN_EV_VENOM),
-                24..=60 => Some(event + 1),
-                61..=LEGACY_EV_MEDIC_CALL => Some(event + 2),
-                _ => None,
-            },
+            Self::Etmain | Self::Etpro | Self::Jaymod | Self::Silent | Self::Nitmod => {
+                match event {
+                    0..ETMAIN_EV_JUMP => Some(event),
+                    crate::EV_JUMP => Some(ETMAIN_EV_JUMP),
+                    crate::EV_VENOM => Some(ETMAIN_EV_VENOM),
+                    24..=60 => Some(event + 1),
+                    61..=LEGACY_EV_MEDIC_CALL => Some(event + 2),
+                    _ => None,
+                }
+            }
         }
     }
 
-    /// The internal (ET:Legacy `meansOfDeath_t`) value of a means of death sent by this server
-    /// (`EV_OBITUARY`'s `eventParm`), or `None` for vanilla MODs ET:Legacy dropped
-    /// (`MOD_ROCKET`, `MOD_SNOOPERSCOPE`, `MOD_CROSS`, `MOD_GRABBER`, `MOD_TRIPMINE`) and
-    /// values past the server's `MOD_NUM_MODS`.
+    /// The internal (ET:Legacy + extended mod `meansOfDeath_t`) value of a means of death sent
+    /// by this server (`EV_OBITUARY`'s `eventParm`), or `None` for dropped/unknown MODs.
     #[must_use]
     pub const fn means_of_death_from_wire(self, wire: i32) -> Option<i32> {
         match self {
             Self::Legacy => Some(wire),
-            Self::Etmain => match wire {
+            Self::Etmain | Self::Etpro => match wire {
                 0..=4 => Some(wire),
                 // MOD_KNIFE (6) .. MOD_GARAND (12), after MOD_ROCKET.
                 6..=12 => Some(wire - 1),
@@ -184,6 +423,49 @@ impl GameProfile {
                 26..=46 => Some(wire - 4),
                 // MOD_SMOKEBOMB (48) .. MOD_SWITCHTEAM (64), after MOD_TRIPMINE.
                 48..=64 => Some(wire - 5),
+                _ => None,
+            },
+            Self::Jaymod => match wire {
+                0..=4 => Some(wire),
+                6..=12 => Some(wire - 1),
+                14..=20 => Some(wire - 2),
+                22..=24 => Some(wire - 3),
+                26..=46 => Some(wire - 4),
+                48..=64 => Some(wire - 5),
+                // Jaymod extensions beyond vanilla MOD_SWITCHTEAM (64):
+                65 => Some(MOD_MOD_SHOTGUN),
+                66 => Some(MOD_MOD_POISON),
+                67 => Some(MOD_MOD_THROWING_KNIFE),
+                68 => Some(MOD_MOD_GOOMBA),
+                _ => None,
+            },
+            Self::Silent => match wire {
+                0..=4 => Some(wire),
+                6..=12 => Some(wire - 1),
+                14..=20 => Some(wire - 2),
+                22..=24 => Some(wire - 3),
+                26..=46 => Some(wire - 4),
+                47 => Some(MOD_MOD_TRIPMINE),
+                48..=64 => Some(wire - 5),
+                // silEnT extensions beyond vanilla MOD_SWITCHTEAM (64):
+                65 => Some(MOD_MOD_PPSH),
+                66 => Some(MOD_MOD_POISON),
+                67 => Some(MOD_MOD_THROWING_KNIFE),
+                68 => Some(MOD_MOD_GOOMBA),
+                _ => None,
+            },
+            Self::Nitmod => match wire {
+                0..=4 => Some(wire),
+                6..=12 => Some(wire - 1),
+                14..=20 => Some(wire - 2),
+                22..=24 => Some(wire - 3),
+                26..=46 => Some(wire - 4),
+                47 => Some(MOD_MOD_TRIPMINE),
+                48..=64 => Some(wire - 5),
+                // N!tmod extensions beyond vanilla MOD_SWITCHTEAM (64):
+                65 => Some(MOD_MOD_POISON),
+                66 => Some(MOD_MOD_THROWING_KNIFE),
+                67 => Some(MOD_MOD_GOOMBA),
                 _ => None,
             },
         }
@@ -200,14 +482,16 @@ impl GameProfile {
     pub const fn stat_index_from_wire(self, wire: usize) -> Option<usize> {
         match self {
             Self::Legacy => Some(wire),
-            Self::Etmain => match wire {
-                0..=2 => Some(wire),
-                3 | 6 | 7 => None,
-                4 | 5 => Some(wire - 1),
-                8 => Some(5),
-                // Unused by vanilla; the ET:Legacy-only slots are filled by the cgame.
-                _ => None,
-            },
+            Self::Etmain | Self::Etpro | Self::Jaymod | Self::Silent | Self::Nitmod => {
+                match wire {
+                    0..=2 => Some(wire),
+                    3 | 6 | 7 => None,
+                    4 | 5 => Some(wire - 1),
+                    8 => Some(5),
+                    // Unused by vanilla; the ET:Legacy-only slots are filled by the cgame.
+                    _ => None,
+                }
+            }
         }
     }
 
@@ -221,7 +505,7 @@ impl GameProfile {
     pub const fn powerup_index_from_wire(self, wire: usize) -> Option<usize> {
         match self {
             Self::Legacy => Some(wire),
-            Self::Etmain => match wire {
+            Self::Etmain | Self::Etpro | Self::Jaymod | Self::Silent | Self::Nitmod => match wire {
                 2..=4 => None,
                 5..=12 => Some(wire - 1),
                 _ => Some(wire),
@@ -235,7 +519,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detect_prefers_gamename_and_only_legacy_is_legacy() {
+    fn detect_prefers_gamename_and_recognizes_all_supported_mods() {
         assert_eq!(
             GameProfile::detect(Some("legacy"), None),
             GameProfile::Legacy
@@ -248,9 +532,31 @@ mod tests {
             GameProfile::detect(Some("etmain"), Some("legacy")),
             GameProfile::Etmain
         );
+        assert_eq!(GameProfile::detect(Some("etpro"), None), GameProfile::Etpro);
+        assert_eq!(GameProfile::detect(None, Some("ETPro")), GameProfile::Etpro);
         assert_eq!(
-            GameProfile::detect(Some("etpro"), None),
-            GameProfile::Etmain
+            GameProfile::detect(Some("jaymod"), None),
+            GameProfile::Jaymod
+        );
+        assert_eq!(
+            GameProfile::detect(None, Some("jaymod-2.2.0")),
+            GameProfile::Jaymod
+        );
+        assert_eq!(
+            GameProfile::detect(Some("silent"), None),
+            GameProfile::Silent
+        );
+        assert_eq!(
+            GameProfile::detect(None, Some("silEnT")),
+            GameProfile::Silent
+        );
+        assert_eq!(
+            GameProfile::detect(Some("nitmod"), None),
+            GameProfile::Nitmod
+        );
+        assert_eq!(
+            GameProfile::detect(None, Some("n!tmod")),
+            GameProfile::Nitmod
         );
         assert_eq!(
             GameProfile::detect(Some(" "), Some("legacy")),
@@ -259,6 +565,99 @@ mod tests {
         assert_eq!(GameProfile::detect(None, Some("")), GameProfile::Etmain);
         assert_eq!(GameProfile::detect(None, None), GameProfile::Etmain);
         assert_eq!(GameProfile::default(), GameProfile::Legacy);
+    }
+
+    #[test]
+    fn mod_capabilities_reflect_each_profile() {
+        assert!(!GameProfile::Legacy.is_etmain_derived());
+        assert!(GameProfile::Etpro.is_etmain_derived());
+        assert!(GameProfile::Etpro.default_fixed_physics());
+        assert!(GameProfile::Etpro.capabilities().may_require_native_bridge);
+        assert_eq!(
+            GameProfile::Etpro.capabilities().custom_guid_cvar,
+            Some("etpro_guid")
+        );
+
+        assert!(GameProfile::Jaymod.capabilities().supports_double_jump);
+        assert!(!GameProfile::Jaymod.capabilities().supports_map_voting);
+
+        assert!(GameProfile::Silent.capabilities().supports_double_jump);
+        assert!(GameProfile::Silent.capabilities().supports_map_voting);
+        assert_eq!(
+            GameProfile::Silent.capabilities().custom_guid_cvar,
+            Some("sil_guid")
+        );
+
+        assert!(GameProfile::Nitmod.capabilities().supports_double_jump);
+        assert!(GameProfile::Nitmod.capabilities().supports_map_voting);
+        assert_eq!(
+            GameProfile::Nitmod.capabilities().custom_guid_cvar,
+            Some("n_guid")
+        );
+    }
+
+    #[test]
+    fn mod_extended_weapons_and_mods_round_trip() {
+        // Jaymod: M97 shotgun (50), poison (51), throwing knife (52).
+        for (wire, internal) in [
+            (50, WP_MOD_SHOTGUN),
+            (51, WP_MOD_POISON_SYRINGE),
+            (52, WP_MOD_THROWING_KNIFE),
+        ] {
+            assert_eq!(GameProfile::Jaymod.internal_weapon(wire), Some(internal));
+            assert_eq!(GameProfile::Jaymod.wire_weapon(internal), Some(wire));
+        }
+        assert_eq!(GameProfile::Jaymod.wire_weapon(WP_MOD_PPSH), None);
+        assert_eq!(
+            GameProfile::Jaymod.means_of_death_from_wire(65),
+            Some(MOD_MOD_SHOTGUN)
+        );
+        assert_eq!(
+            GameProfile::Jaymod.means_of_death_from_wire(68),
+            Some(MOD_MOD_GOOMBA)
+        );
+
+        // silEnT: tripmine (29), PPSh-41 (50), poison (51), throwing knife (52).
+        for (wire, internal) in [
+            (29, WP_MOD_TRIPMINE),
+            (50, WP_MOD_PPSH),
+            (51, WP_MOD_POISON_SYRINGE),
+            (52, WP_MOD_THROWING_KNIFE),
+        ] {
+            assert_eq!(GameProfile::Silent.internal_weapon(wire), Some(internal));
+            assert_eq!(GameProfile::Silent.wire_weapon(internal), Some(wire));
+        }
+        assert_eq!(GameProfile::Silent.wire_weapon(WP_MOD_SHOTGUN), None);
+        assert_eq!(
+            GameProfile::Silent.means_of_death_from_wire(47),
+            Some(MOD_MOD_TRIPMINE)
+        );
+        assert_eq!(
+            GameProfile::Silent.means_of_death_from_wire(65),
+            Some(MOD_MOD_PPSH)
+        );
+
+        // N!tmod: tripmine (29), poison (50), throwing knife (51), artillery (52).
+        for (wire, internal) in [
+            (29, WP_MOD_TRIPMINE),
+            (50, WP_MOD_POISON_SYRINGE),
+            (51, WP_MOD_THROWING_KNIFE),
+            (52, WP_MOD_ARTILLERY),
+        ] {
+            assert_eq!(GameProfile::Nitmod.internal_weapon(wire), Some(internal));
+            assert_eq!(GameProfile::Nitmod.wire_weapon(internal), Some(wire));
+        }
+        assert_eq!(
+            GameProfile::Nitmod.means_of_death_from_wire(47),
+            Some(MOD_MOD_TRIPMINE)
+        );
+        assert_eq!(
+            GameProfile::Nitmod.means_of_death_from_wire(65),
+            Some(MOD_MOD_POISON)
+        );
+
+        // ET:Legacy does not accept mod-only weapons >= 56.
+        assert_eq!(GameProfile::Legacy.wire_weapon(WP_MOD_SHOTGUN), None);
     }
 
     #[test]
@@ -296,7 +695,7 @@ mod tests {
             }
         }
         let l = GameProfile::Legacy;
-        for w in 0..64 {
+        for w in 0..56 {
             assert_eq!(l.weapon_from_wire(w), w);
             assert_eq!(l.weapon_to_wire(w), w);
         }

@@ -4465,3 +4465,219 @@ fn builtin_xpsave_persists_and_expires_after_24h_disconnected() {
     server2.shutdown(now);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn server_punkbuster_enforces_cl_punkbuster_routes_oob_and_reports_stats() {
+    let mut cfg = test_server_config();
+    cfg.sv_punkbuster = true;
+    let mut server = DedicatedServer::bind(cfg).expect("bind server");
+    server
+        .load_map_with_world(
+            &MapDescriptor::classic("oasis"),
+            Box::new(IbspCollisionWorld::empty()),
+        )
+        .expect("load map");
+
+    let now = Instant::now();
+    // 1. `getinfo` advertises `punkbuster = 1`.
+    let probe = UdpTransport::bind(
+        SocketAddr::from(([127, 0, 0, 1], 0)),
+        UdpTransportConfig::default(),
+    )
+    .unwrap();
+    probe
+        .send_to(
+            &etgold_net::build_getinfo(Some("pbtest")),
+            server.local_addr(),
+        )
+        .unwrap();
+    server.tick(50, now).unwrap();
+    let mut buf = vec![0u8; MAX_MSGLEN];
+    let mut n = 0usize;
+    for _ in 0..20 {
+        if let Ok(Some((len, _))) = probe.try_recv_from(&mut buf) {
+            n = len;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(n > 0, "expected infoResponse");
+    let info = etgold_net::parse_info_response(&buf[..n], server.local_addr(), 1).unwrap();
+    assert!(info.punkbuster);
+
+    // 2. Incoming `PB_S` OOB packet is routed to `pb_host`.
+    let pb_dgram = etgold_net::build_pb_oob_packet(b'S', b"pb-ping").unwrap();
+    probe.send_to(&pb_dgram, server.local_addr()).unwrap();
+    server.tick(50, now + Duration::from_millis(50)).unwrap();
+    assert_eq!(server.pb_host.received_packet_count(), 1);
+
+    // 3. `G_PB_STAT_REPORT` emitted through GameEngineBridge drains into `pb_host`.
+    server.state.pb_stat_report(0, "weapons", "mp40=10");
+    server.tick(50, now + Duration::from_millis(100)).unwrap();
+    assert_eq!(server.pb_host.stat_reports().len(), 1);
+    assert_eq!(server.pb_host.stat_reports()[0].category, "weapons");
+
+    // 4. Console command `pb_sv_status` reports enabled + counters; `pb_sv_disable` toggles off.
+    let status = server.execute_console_command("pb_sv_status", now);
+    assert!(status.contains("ENABLED"), "got: {status}");
+    assert!(status.contains("oob_packets: 1"), "got: {status}");
+    assert!(status.contains("stat_reports: 1"), "got: {status}");
+
+    // 5. Client with `cl_punkbuster 0` is rejected when `sv_punkbuster 1`.
+    let mut rejected_cfg = NetClientConfig::default();
+    rejected_cfg.set_punkbuster(false);
+    let mut client_no_pb = NetClient::bind_ephemeral(rejected_cfg).unwrap();
+    client_no_pb.connect(server.local_addr()).unwrap();
+    let mut t = now + Duration::from_millis(150);
+    let mut saw_pb_reject = false;
+    for _ in 0..15 {
+        t += Duration::from_millis(50);
+        server.tick(50, t).unwrap();
+        if let Ok(events) = client_no_pb.poll() {
+            for ev in events {
+                match ev {
+                    etgold_net::ClientEvent::Disconnected(Some(message))
+                    | etgold_net::ClientEvent::Print { message, .. }
+                        if message.contains("PunkBuster must be enabled") =>
+                    {
+                        saw_pb_reject = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if saw_pb_reject {
+            break;
+        }
+    }
+    assert!(
+        saw_pb_reject,
+        "client without cl_punkbuster 1 must be rejected when sv_punkbuster 1"
+    );
+
+    // 6. NativeGameHost cleanly rejects a 32-bit x86 qagame binary on 64-bit hosts.
+    if crate::game_abi::BinaryArch::X86_32.requires_32bit_bridge() {
+        let fake_so =
+            std::env::temp_dir().join(format!("etgold_fake_qagame_i386_{}.so", std::process::id()));
+        let mut elf32 = vec![0u8; 64];
+        elf32[0..4].copy_from_slice(b"\x7fELF");
+        elf32[4] = 1;
+        elf32[5] = 1;
+        elf32[18..20].copy_from_slice(&3u16.to_le_bytes());
+        fs::write(&fake_so, &elf32).unwrap();
+        let err = crate::game_abi::NativeGameHost::load(&fake_so)
+            .err()
+            .expect("32-bit qagame must fail cleanly on 64-bit host");
+        assert!(
+            err.to_string().contains("32-bit qagame bridge"),
+            "unexpected error: {err}"
+        );
+        let _ = fs::remove_file(&fake_so);
+    }
+
+    server.shutdown(t);
+}
+
+#[test]
+fn server_punkbuster_admits_client_with_cl_punkbuster_and_valid_guid_and_preserves_mod_userinfo() {
+    let mut cfg = test_server_config();
+    cfg.sv_punkbuster = true;
+    cfg.fs_game = "silent".to_owned();
+    cfg.set_initial_cvar("g_misc", "32", CvarFlags::SERVERINFO.bits());
+    let mut server = DedicatedServer::bind(cfg).expect("bind server");
+    server
+        .load_map_with_world(
+            &MapDescriptor::classic("oasis"),
+            Box::new(IbspCollisionWorld::empty()),
+        )
+        .expect("load map");
+
+    // 1. Client with `cl_punkbuster 1` and valid `cl_guid` + `sil_guid` connects cleanly.
+    let tmp_home =
+        std::env::temp_dir().join(format!("etgold_pb_silent_loopback_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp_home);
+    let mut client_cvars = CvarRegistry::new();
+    etgold_net::ensure_cl_guid(&mut client_cvars, &tmp_home).expect("cl_guid");
+    let sil_guid = etgold_net::load_or_generate_silent_guid(&tmp_home).expect("sil_guid");
+    etgold_net::register_mod_guid(&mut client_cvars, etgold_net::SIL_GUID_CVAR, &sil_guid)
+        .expect("register sil_guid");
+    client_cvars
+        .register("cl_punkbuster", "1", CvarFlags::USERINFO)
+        .unwrap();
+
+    let client_cfg = NetClientConfig::from_cvars(&client_cvars);
+    assert!(client_cfg.punkbuster_enabled());
+    assert_eq!(
+        client_cfg.userinfo.get(etgold_net::SIL_GUID_CVAR),
+        Some(sil_guid.as_str())
+    );
+
+    let mut client = NetClient::bind_ephemeral(client_cfg).expect("bind client");
+    client.connect(server.local_addr()).expect("connect");
+
+    let mut now = Instant::now();
+    let mut gamestate = None;
+    for _ in 0..30 {
+        now += Duration::from_millis(50);
+        server.tick(50, now).expect("server tick");
+        if let Ok(events) = client.poll() {
+            for ev in events {
+                if let etgold_net::ClientEvent::Gamestate(gs) = ev {
+                    gamestate = Some(gs);
+                }
+            }
+        }
+        if gamestate.is_some() {
+            break;
+        }
+    }
+
+    let gs = gamestate.expect("client with cl_punkbuster=1 + valid cl_guid must receive gamestate");
+    assert_eq!(server.active_client_count(), 1);
+    assert_eq!(
+        server.state.clients[0]
+            .as_ref()
+            .unwrap()
+            .userinfo
+            .get(etgold_net::SIL_GUID_CVAR),
+        Some(sil_guid.as_str())
+    );
+    let sysinfo =
+        etgold_cvar::InfoString::parse(gs.configstrings.get(&1).map_or("", String::as_str));
+    assert_eq!(sysinfo.get("fs_game"), Some("silent"));
+    let srvinfo =
+        etgold_cvar::InfoString::parse(gs.configstrings.get(&0).map_or("", String::as_str));
+    assert_eq!(srvinfo.get("sv_punkbuster"), Some("1"));
+    assert_eq!(srvinfo.get("g_misc"), Some("32"));
+
+    // 2. Client with `cl_punkbuster 1` but `cl_guid = "unknown"` is rejected under strict PB.
+    let mut bad_guid_cfg = NetClientConfig::default();
+    bad_guid_cfg.set_punkbuster(true);
+    let _ = bad_guid_cfg.userinfo.set("cl_guid", "unknown");
+    let mut bad_client = NetClient::bind_ephemeral(bad_guid_cfg).unwrap();
+    bad_client.connect(server.local_addr()).unwrap();
+    let mut rejected = false;
+    for _ in 0..15 {
+        now += Duration::from_millis(50);
+        server.tick(50, now).unwrap();
+        if let Ok(events) = bad_client.poll() {
+            for ev in events {
+                if let etgold_net::ClientEvent::Disconnected(Some(msg)) = ev
+                    && msg.contains("cl_guid")
+                {
+                    rejected = true;
+                }
+            }
+        }
+        if rejected {
+            break;
+        }
+    }
+    assert!(
+        rejected,
+        "missing/unknown cl_guid must be rejected when sv_punkbuster=1"
+    );
+
+    server.shutdown(now);
+    let _ = fs::remove_dir_all(&tmp_home);
+}

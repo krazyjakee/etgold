@@ -158,6 +158,7 @@ pub(super) fn render_filters_panel(
         || browser.filter_non_empty
         || browser.filter_not_full
         || !browser.filter_compatible_only
+        || browser.filter_hide_punkbuster
         || browser.max_ping_ms != 250
         || !browser.search_text.trim().is_empty();
 
@@ -235,6 +236,9 @@ pub(super) fn render_filters_panel(
             if et_filter_chip(ui, &tr("Compatible only"), browser.filter_compatible_only).clicked()
             {
                 browser.filter_compatible_only = !browser.filter_compatible_only;
+            }
+            if et_filter_chip(ui, &tr("No PunkBuster"), browser.filter_hide_punkbuster).clicked() {
+                browser.filter_hide_punkbuster = !browser.filter_hide_punkbuster;
             }
             if et_filter_chip(ui, &tr("Has players"), browser.filter_non_empty).clicked() {
                 browser.filter_non_empty = !browser.filter_non_empty;
@@ -430,6 +434,7 @@ pub(super) fn render_filters_panel(
         browser.filter_non_empty = false;
         browser.filter_not_full = false;
         browser.filter_compatible_only = true;
+        browser.filter_hide_punkbuster = false;
         browser.max_ping_ms = 250;
         browser.search_text.clear();
     }

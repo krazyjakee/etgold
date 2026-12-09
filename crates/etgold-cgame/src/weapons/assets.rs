@@ -64,6 +64,82 @@ pub fn weap_file_path(id: WeaponId) -> Option<String> {
     weap_file_name(id).map(|name| format!("weapons/{name}.weap"))
 }
 
+/// Metadata for community mod extended weapon slots (`56..62`: Jaymod, silEnT, N!tmod).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModWeaponMeta {
+    /// Human-readable HUD name (e.g. `"M97 Shotgun"`, `"PPSh-41"`).
+    pub display_name: &'static str,
+    /// Expected `.weap` script stem (`weapons/<weap_stem>.weap`).
+    pub weap_stem: &'static str,
+    /// Weapon bank index (`1..=9`) for bank cycling.
+    pub bank_index: usize,
+    /// Graceful stock [`WeaponId`] fallback for viewmodels/worldmodels when custom mod `.pk3`
+    /// assets are absent.
+    pub fallback_weapon: WeaponId,
+}
+
+/// Resolve display, `.weap` script stem, bank, and fallback viewmodel metadata for an extended
+/// mod weapon slot (`WP_MOD_*`), or `None` for standard / unknown IDs.
+#[must_use]
+pub const fn mod_weapon_metadata(weapon: i32) -> Option<ModWeaponMeta> {
+    use etgold_physics::{
+        WP_MOD_ARTILLERY, WP_MOD_POISON_SYRINGE, WP_MOD_PPSH, WP_MOD_SHOTGUN,
+        WP_MOD_THROWING_KNIFE, WP_MOD_TRIPMINE,
+    };
+    match weapon {
+        WP_MOD_SHOTGUN => Some(ModWeaponMeta {
+            display_name: "M97 Shotgun",
+            weap_stem: "shotgun",
+            bank_index: 3,
+            fallback_weapon: WeaponId::Kar98,
+        }),
+        WP_MOD_POISON_SYRINGE => Some(ModWeaponMeta {
+            display_name: "Poison Syringe",
+            weap_stem: "poison",
+            bank_index: 5,
+            fallback_weapon: WeaponId::MedicSyringe,
+        }),
+        WP_MOD_THROWING_KNIFE => Some(ModWeaponMeta {
+            display_name: "Throwing Knife",
+            weap_stem: "knife",
+            bank_index: 1,
+            fallback_weapon: WeaponId::Knife,
+        }),
+        WP_MOD_PPSH => Some(ModWeaponMeta {
+            display_name: "PPSh-41",
+            weap_stem: "ppsh",
+            bank_index: 3,
+            fallback_weapon: WeaponId::Mp40,
+        }),
+        WP_MOD_TRIPMINE => Some(ModWeaponMeta {
+            display_name: "Tripmine",
+            weap_stem: "tripmine",
+            bank_index: 7,
+            fallback_weapon: WeaponId::Landmine,
+        }),
+        WP_MOD_ARTILLERY => Some(ModWeaponMeta {
+            display_name: "Artillery",
+            weap_stem: "arty",
+            bank_index: 5,
+            fallback_weapon: WeaponId::Artillery,
+        }),
+        _ => None,
+    }
+}
+
+/// Resolve a wire/internal weapon number into a renderable [`WeaponId`], falling back to the
+/// stock fallback model for extended community mod weapons (`WP_MOD_*`).
+#[must_use]
+pub const fn weapon_id_or_mod_fallback(raw: i32) -> Option<WeaponId> {
+    if let Some(id) = WeaponId::from_i32(raw) {
+        return Some(id);
+    }
+    match mod_weapon_metadata(raw) {
+        Some(meta) => Some(meta.fallback_weapon),
+        None => None,
+    }
+}
+
 /// Per-weapon sound overrides parsed from a `weapons/<name>.weap` `client { ... }` block.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct WeaponAssetOverride {

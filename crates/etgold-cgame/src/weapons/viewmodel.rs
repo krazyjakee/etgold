@@ -164,7 +164,7 @@ impl ViewModelState {
         let dt = clamp_viewmodel_dt(dt_sec);
         let dt_ms = (dt * 1000.0).round() as i32;
 
-        let ps_weapon = WeaponId::from_i32(ps.weapon).unwrap_or(WeaponId::None);
+        let ps_weapon = weapon_id_or_mod_fallback(ps.weapon).unwrap_or(WeaponId::None);
         if ps_weapon != self.active_weapon {
             self.on_weapon_switch(ps_weapon);
         }
