@@ -363,8 +363,8 @@ pub fn pm_water_events(ps: &mut PmovePlayerState, pml: &PmoveLocals, game: GameP
         bg_add_predictable_event(ps, EV_WATER_UNDER, 0);
     }
     // Check for head just coming out of water.
-    let legacy = game.is_legacy();
-    let air_left = if legacy {
+    let networked_air = game.networks_stamina_and_air();
+    let air_left = if networked_air {
         ps.stats[STAT_AIRLEFT]
     } else {
         ps.ext.air_left
@@ -379,7 +379,7 @@ pub fn pm_water_events(ps: &mut PmovePlayerState, pml: &PmoveLocals, game: GameP
     } else {
         air_left
     };
-    if legacy {
+    if networked_air {
         ps.stats[STAT_AIRLEFT] = new_air_left;
     } else {
         ps.ext.air_left = new_air_left;

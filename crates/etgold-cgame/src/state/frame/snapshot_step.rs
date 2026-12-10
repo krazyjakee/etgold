@@ -347,11 +347,12 @@ impl CGameRuntime {
         } else {
             input.look_delta_deg
         };
-        self.viewmodel.update(
+        self.viewmodel.update_for_profile(
             predicted_ps,
             input.dt_sec,
             look_delta_deg,
             input.base_fov_deg,
+            self.state.game_profile,
         );
 
         // `CG_AddSoundWeapon`: hand-grenade cooking timer clicks (`gren_timer4..1.wav`) on each

@@ -23,10 +23,11 @@ pub const fn is_mounted_gun(e_flags: i32) -> bool {
     e_flags & (EF_MG42_ACTIVE | EF_MOUNTEDTANK | EF_AAGUN_ACTIVE) != 0
 }
 
-/// HUD weapon display name for `ps`, overriding the handheld weapon when on a mounted gun
-/// (`CG_DrawWeaponIcon` / `EF_MG42_ACTIVE` / `EF_MOUNTEDTANK` / `EF_AAGUN_ACTIVE`).
+/// HUD weapon display name for `ps` on `game`, overriding the handheld weapon when on a mounted
+/// gun (`CG_DrawWeaponIcon` / `EF_MG42_ACTIVE` / `EF_MOUNTEDTANK` / `EF_AAGUN_ACTIVE`).
 #[must_use]
-pub fn hud_weapon_display_name(
+pub fn hud_weapon_display_name_for(
+    game: etgold_physics::GameProfile,
     ps: &PlayerState,
     team: CgTeam,
     tank_density: Option<i32>,
@@ -41,7 +42,7 @@ pub fn hud_weapon_display_name(
         "MG42"
     } else if let Some(w) = WeaponId::from_i32(ps.weapon).filter(|w| *w != WeaponId::None) {
         w.def().name
-    } else if let Some(meta) = etgold_cgame::mod_weapon_metadata(ps.weapon) {
+    } else if let Some(meta) = etgold_cgame::mod_weapon_metadata_for(game, ps.weapon) {
         meta.display_name
     } else {
         ""
@@ -68,7 +69,7 @@ pub fn apply_player_state_with_context(
     hud.team = ui_team(team);
     hud.player_class = ui_class(class);
 
-    let weapon_name = hud_weapon_display_name(ps, team, tank_density);
+    let weapon_name = hud_weapon_display_name_for(state.game_profile, ps, team, tank_density);
     set_str(&mut hud.weapon_name, weapon_name);
     let ammo = player_ammo_value(ps, state, landmines);
     hud.ammo_clip = ammo.ammo;

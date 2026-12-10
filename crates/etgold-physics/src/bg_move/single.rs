@@ -66,9 +66,9 @@ fn pmove_single_core<W: PmoveWorld + ?Sized>(
     ps.water_type = 0;
     ps.water_level = 0;
 
-    // ET:Legacy: make server authoritative over stamina. Vanilla `etmain` never networks it, so
-    // it continues from the predicted `pmext->sprintTime`.
-    let sprint_time = if config.game.is_legacy() {
+    // ET:Legacy & No Quarter: server is authoritative over stamina (`STAT_SPRINTTIME`).
+    // Vanilla `etmain` and other etmain-derived mods never network it, so continue from `pmext`.
+    let sprint_time = if config.game.networks_stamina_and_air() {
         ps.stats[STAT_SPRINTTIME] as f32
     } else {
         ps.ext.sprint_time

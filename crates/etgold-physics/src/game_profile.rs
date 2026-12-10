@@ -1,5 +1,6 @@
 //! Game-module dialect the server runs ([`GameProfile`]): vanilla W:ET 2.60b `etmain`,
-//! ET:Legacy's `legacy` mod, or major community mods (`etpro`, `jaymod`, `silent`, `nitmod`).
+//! ET:Legacy's `legacy` mod, or major community mods (`etpro`, `jaymod`, `silent`, `nitmod`,
+//! `etjump`, `nq` / No Quarter).
 //!
 //! Each game module numbers `weapon_t`, `statIndex_t`, `powerup_t`, `entity_event_t`, and
 //! `meansOfDeath_t` in its own dialect and may enable mod-specific `PmoveSingle` rules.
@@ -17,9 +18,9 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Internal weapon slot for Jaymod's M97 Trench Gun shotgun (`56`, above ET:Legacy's `0..56`).
+/// Internal weapon slot for Jaymod / No Quarter M97 Trench Gun shotgun (`56`, above ET:Legacy's `0..56`).
 pub const WP_MOD_SHOTGUN: i32 = 56;
-/// Internal weapon slot for Jaymod / silEnT / N!tmod poison syringe (`57`).
+/// Internal weapon slot for Jaymod / silEnT / N!tmod / No Quarter poison syringe (`57`).
 pub const WP_MOD_POISON_SYRINGE: i32 = 57;
 /// Internal weapon slot for Jaymod / silEnT / N!tmod throwing knife (`58`).
 pub const WP_MOD_THROWING_KNIFE: i32 = 58;
@@ -29,19 +30,50 @@ pub const WP_MOD_PPSH: i32 = 59;
 pub const WP_MOD_TRIPMINE: i32 = 60;
 /// Internal weapon slot for mod-specific artillery / special weapon slots (`61`).
 pub const WP_MOD_ARTILLERY: i32 = 61;
+/// Internal weapon slot for ETJump's Portal Gun (`62`, ETJump wire `39`).
+pub const WP_MOD_PORTAL_GUN: i32 = 62;
 
-/// Internal `meansOfDeath_t` value for Jaymod M97 shotgun (`80`, above ET:Legacy's `0..67`).
+/// No Quarter profile-scoped internal weapon slot for Browning Automatic Rifle (`58`, NQ wire `51`).
+pub const WP_NQ_BAR: i32 = 58;
+/// No Quarter profile-scoped internal weapon slot for deployed BAR (`59`, NQ wire `52`).
+pub const WP_NQ_BAR_SET: i32 = 59;
+/// No Quarter profile-scoped internal weapon slot for StG 44 (`60`, NQ wire `53`).
+pub const WP_NQ_STG44: i32 = 60;
+/// No Quarter profile-scoped internal weapon slot for Venom (`61`, NQ wire `59`).
+pub const WP_NQ_VENOM: i32 = 61;
+/// No Quarter profile-scoped internal weapon slot for M1941 Johnson (`62`, NQ wire `54`).
+pub const WP_NQ_JOHNSON: i32 = 62;
+/// No Quarter profile-scoped internal weapon slot for scoped M1941 Johnson (`63`, NQ wire `62`).
+pub const WP_NQ_JOHNSON_SCOPE: i32 = 63;
+
+/// Internal `meansOfDeath_t` value for Jaymod / No Quarter M97 shotgun (`80`, above ET:Legacy's `0..67`).
 pub const MOD_MOD_SHOTGUN: i32 = 80;
-/// Internal `meansOfDeath_t` value for Jaymod / silEnT / N!tmod poison syringe (`81`).
+/// Internal `meansOfDeath_t` value for Jaymod / silEnT / N!tmod / No Quarter poison syringe (`81`).
 pub const MOD_MOD_POISON: i32 = 81;
-/// Internal `meansOfDeath_t` value for Jaymod / silEnT / N!tmod throwing knife (`82`).
+/// Internal `meansOfDeath_t` value for Jaymod / silEnT / N!tmod / No Quarter throwing knife (`82`).
 pub const MOD_MOD_THROWING_KNIFE: i32 = 82;
-/// Internal `meansOfDeath_t` value for Jaymod / silEnT / N!tmod goomba stomp (`83`).
+/// Internal `meansOfDeath_t` value for Jaymod / silEnT / N!tmod / No Quarter goomba stomp (`83`).
 pub const MOD_MOD_GOOMBA: i32 = 83;
 /// Internal `meansOfDeath_t` value for silEnT PPSh-41 (`84`).
 pub const MOD_MOD_PPSH: i32 = 84;
 /// Internal `meansOfDeath_t` value for silEnT / N!tmod tripmines (`85`).
 pub const MOD_MOD_TRIPMINE: i32 = 85;
+/// Internal `meansOfDeath_t` value for ETJump Portal Gun (`86`).
+pub const MOD_MOD_PORTAL_GUN: i32 = 86;
+/// Internal `meansOfDeath_t` value for No Quarter `MOD_FEAR` (`87`).
+pub const MOD_MOD_FEAR: i32 = 87;
+/// Internal `meansOfDeath_t` value for No Quarter `MOD_CENSORED` (`88`).
+pub const MOD_MOD_CENSORED: i32 = 88;
+/// Internal `meansOfDeath_t` value for No Quarter BAR (`89`).
+pub const MOD_MOD_BAR: i32 = 89;
+/// Internal `meansOfDeath_t` value for No Quarter StG 44 (`90`).
+pub const MOD_MOD_STG44: i32 = 90;
+/// Internal `meansOfDeath_t` value for No Quarter M1941 Johnson (`91`).
+pub const MOD_MOD_JOHNSON: i32 = 91;
+/// Internal `meansOfDeath_t` value for No Quarter Venom (`92`).
+pub const MOD_MOD_VENOM: i32 = 92;
+/// Internal `meansOfDeath_t` value for No Quarter scoped M1941 Johnson (`93`).
+pub const MOD_MOD_JOHNSON_SCOPE: i32 = 93;
 
 /// Capability metadata describing a [`GameProfile`]'s gameplay and protocol features.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -81,6 +113,10 @@ pub enum GameProfile {
     Silent,
     /// N!tmod (`nitmod` / `n!tmod`, e.g. 2.3.x) community mod.
     Nitmod,
+    /// ETJump (`etjump`, e.g. 3.x) trickjump mod (`WP_PORTAL_GUN`, `ET_EVENTS = 70`).
+    Etjump,
+    /// No Quarter (`nq` / `noquarter`, e.g. 1.2.9 / 1.3.0) community mod.
+    NoQuarter,
 }
 
 /// Vanilla `WP_TRIPMINE`, removed by ET:Legacy (re-enabled by silEnT / N!tmod).
@@ -101,13 +137,134 @@ const ETMAIN_EV_VENOM: i32 = 62;
 const ETMAIN_EV_MAX_EVENTS: i32 = 130;
 /// ET:Legacy `EV_MEDIC_CALL`, its last event shared with vanilla.
 const LEGACY_EV_MEDIC_CALL: i32 = 127;
+/// ETJump `EV_GENERAL_CLIENT_SOUND_VOLUME`, inserted right after `EV_GENERAL_SOUND_VOLUME` (52).
+const ETJUMP_EV_GENERAL_CLIENT_SOUND_VOLUME: i32 = 53;
+/// ETJump `EV_VENOM` (shifted +1 from vanilla 62).
+const ETJUMP_EV_VENOM: i32 = 63;
+/// ETJump `EV_MEDIC_CALL` (shifted +1 from vanilla 129).
+const ETJUMP_EV_MEDIC_CALL: i32 = 130;
+
+/// Exact No Quarter `entity_event_t` (0..108, verified against `nq` `bg_public.h`) to ETGold's
+/// internal (ET:Legacy) `entity_event_t` number, or `-1` for NQ-only events with no internal
+/// equivalent.
+const NQ_EVENT_TO_INTERNAL: [i16; 108] = [
+    0,   // 0: EV_NONE
+    1,   // 1: EV_FOOTSTEP
+    9,   // 2: EV_FOOTSPLASH
+    11,  // 3: EV_SWIM
+    12,  // 4: EV_STEP_4
+    13,  // 5: EV_STEP_8
+    14,  // 6: EV_STEP_12
+    15,  // 7: EV_STEP_16
+    16,  // 8: EV_FALL_SHORT
+    17,  // 9: EV_FALL_MEDIUM
+    18,  // 10: EV_FALL_FAR
+    19,  // 11: EV_FALL_NDIE
+    20,  // 12: EV_FALL_DMG_10
+    21,  // 13: EV_FALL_DMG_15
+    22,  // 14: EV_FALL_DMG_25
+    23,  // 15: EV_FALL_DMG_50
+    24,  // 16: EV_WATER_TOUCH
+    25,  // 17: EV_WATER_LEAVE
+    26,  // 18: EV_WATER_UNDER
+    27,  // 19: EV_WATER_CLEAR
+    28,  // 20: EV_ITEM_PICKUP
+    29,  // 21: EV_ITEM_PICKUP_QUIET
+    30,  // 22: EV_GLOBAL_ITEM_PICKUP
+    31,  // 23: EV_NOAMMO
+    32,  // 24: EV_WEAPONSWITCHED
+    34,  // 25: EV_FILL_CLIP
+    36,  // 26: EV_WEAP_OVERHEAT
+    37,  // 27: EV_CHANGE_WEAPON
+    38,  // 28: EV_CHANGE_WEAPON_2
+    39,  // 29: EV_FIRE_WEAPON
+    40,  // 30: EV_FIRE_WEAPONB
+    41,  // 31: EV_FIRE_WEAPON_LASTSHOT
+    42,  // 32: EV_NOFIRE_UNDERWATER
+    43,  // 33: EV_FIRE_WEAPON_MG42
+    44,  // 34: EV_FIRE_WEAPON_MOUNTEDMG42
+    45,  // 35: EV_ITEM_RESPAWN
+    46,  // 36: EV_ITEM_POP
+    49,  // 37: EV_GRENADE_BOUNCE
+    50,  // 38: EV_GENERAL_SOUND
+    51,  // 39: EV_GENERAL_SOUND_VOLUME
+    52,  // 40: EV_GLOBAL_SOUND
+    53,  // 41: EV_GLOBAL_CLIENT_SOUND
+    54,  // 42: EV_GLOBAL_TEAM_SOUND
+    55,  // 43: EV_FX_SOUND
+    56,  // 44: EV_BULLET_HIT_FLESH
+    57,  // 45: EV_BULLET_HIT_WALL
+    58,  // 46: EV_MISSILE_HIT
+    59,  // 47: EV_MISSILE_MISS
+    60,  // 48: EV_RAILTRAIL
+    61,  // 49: EV_BULLET
+    62,  // 50: EV_LOSE_HAT
+    63,  // 51: EV_PAIN
+    65,  // 52: EV_DEATH1
+    66,  // 53: EV_DEATH2
+    67,  // 54: EV_DEATH3
+    -1,  // 55: EV_DEATH4 (NQ-only)
+    68,  // 56: EV_OBITUARY
+    69,  // 57: EV_STOPSTREAMINGSOUND
+    73,  // 58: EV_GIB_PLAYER
+    75,  // 59: EV_STOPLOOPINGSOUND
+    77,  // 60: EV_SMOKE
+    78,  // 61: EV_SPARKS
+    79,  // 62: EV_SPARKS_ELECTRIC
+    80,  // 63: EV_EXPLODE
+    81,  // 64: EV_RUBBLE
+    82,  // 65: EV_EFFECT
+    83,  // 66: EV_MORTAREFX
+    84,  // 67: EV_SPINUP
+    87,  // 68: EV_MISSILE_MISS_SMALL
+    88,  // 69: EV_MISSILE_MISS_LARGE
+    89,  // 70: EV_MORTAR_IMPACT
+    90,  // 71: EV_MORTAR_MISS
+    93,  // 72: EV_SHARD
+    94,  // 73: EV_JUNK
+    95,  // 74: EV_EMITTER
+    96,  // 75: EV_OILPARTICLES
+    97,  // 76: EV_OILSLICK
+    98,  // 77: EV_OILSLICKREMOVE
+    107, // 78: EV_SNOWFLURRY
+    109, // 79: EV_DUST
+    110, // 80: EV_RUMBLE_EFX
+    111, // 81: EV_GUNSPARKS
+    112, // 82: EV_FLAMETHROWER_EFFECT
+    116, // 83: EV_MG42BULLET_HIT_FLESH
+    117, // 84: EV_MG42BULLET_HIT_WALL
+    118, // 85: EV_SHAKE
+    119, // 86: EV_DISGUISE_SOUND
+    120, // 87: EV_BUILDDECAYED_SOUND
+    122, // 88: EV_DEBRIS
+    123, // 89: EV_ALERT_SPEAKER
+    124, // 90: EV_POPUPMESSAGE
+    125, // 91: EV_ARTYMESSAGE
+    126, // 92: EV_AIRSTRIKEMESSAGE
+    127, // 93: EV_MEDIC_CALL
+    -1,  // 94: EV_SHOTGUN_PUMP
+    129, // 95: EV_BODY_DP
+    -1,  // 96: EV_BOUNCE_SOUND
+    -1,  // 97: EV_KICK
+    -1,  // 98: EV_WOLFKICK_MISS
+    -1,  // 99: EV_WOLFKICK_HIT_FLESH
+    -1,  // 100: EV_WOLFKICK_HIT_WALL
+    -1,  // 101: EV_THROWKNIFE
+    128, // 102: EV_SHOVE_SOUND
+    -1,  // 103: EV_WEAPALT
+    -1,  // 104: EV_PRIVATE_MESSAGE
+    -1,  // 105: EV_SHOTGUN_FIRED
+    -1,  // 106: EV_ARTY_DETECTED
+    -1,  // 107: EV_MISSIONMESSAGE
+];
 
 impl GameProfile {
     /// Detects the game module from the serverinfo `gamename` (set by the game module itself;
     /// preferred) or, without one, the server's `fs_game`.
     ///
     /// Recognizes `legacy`, `etpro`, `jaymod` (including versioned prefixes like `jaymod-2.2.0`),
-    /// `silent`, and `nitmod` / `n!tmod`; anything else falls back to `etmain`.
+    /// `silent`, `nitmod` / `n!tmod`, `etjump`, and `nq` / `noquarter`; anything else falls back
+    /// to `etmain`.
     #[must_use]
     pub fn detect(gamename: Option<&str>, fs_game: Option<&str>) -> Self {
         let name = gamename
@@ -132,6 +289,16 @@ impl GameProfile {
             || lower.starts_with("n!tmod")
         {
             Self::Nitmod
+        } else if lower == "etjump" || lower.starts_with("etjump") {
+            Self::Etjump
+        } else if lower == "nq"
+            || lower == "noquarter"
+            || lower.starts_with("noquarter")
+            || lower.starts_with("nq_")
+            || lower.starts_with("nq-")
+            || lower.starts_with("nq ")
+        {
+            Self::NoQuarter
         } else {
             Self::Etmain
         }
@@ -196,6 +363,24 @@ impl GameProfile {
                 may_require_native_bridge: true,
                 custom_guid_cvar: Some("n_guid"),
             },
+            Self::Etjump => ModCapabilities {
+                canonical_name: "etjump",
+                display_name: "ETJump",
+                etmain_derived: true,
+                supports_double_jump: false,
+                supports_map_voting: false,
+                may_require_native_bridge: false,
+                custom_guid_cvar: None,
+            },
+            Self::NoQuarter => ModCapabilities {
+                canonical_name: "nq",
+                display_name: "No Quarter",
+                etmain_derived: true,
+                supports_double_jump: true,
+                supports_map_voting: true,
+                may_require_native_bridge: false,
+                custom_guid_cvar: None,
+            },
         }
     }
 
@@ -222,14 +407,77 @@ impl GameProfile {
         !self.is_legacy()
     }
 
-    /// `true` for third-party community binary mods (`etpro`, `jaymod`, `silent`, `nitmod`).
+    /// `true` for third-party community binary mods (`etpro`, `jaymod`, `silent`, `nitmod`,
+    /// `etjump`, `nq`).
     #[inline]
     #[must_use]
     pub const fn is_community_mod(self) -> bool {
         matches!(
             self,
-            Self::Etpro | Self::Jaymod | Self::Silent | Self::Nitmod
+            Self::Etpro
+                | Self::Jaymod
+                | Self::Silent
+                | Self::Nitmod
+                | Self::Etjump
+                | Self::NoQuarter
         )
+    }
+
+    /// Wire `ET_EVENTS` base for temp entities (`eType = ET_EVENTS + entity_event_t`).
+    ///
+    /// - Vanilla `etmain` / `etpro` / `jaymod` / `silent` / `nitmod`: `61`
+    /// - ET:Legacy (`ET_AIRSTRIKE_PLANE` at `61`) and No Quarter (`ET_MISSILECAM` at `61`): `62`
+    /// - ETJump (portals, tokens, velocity push/teleport/fakebrush/static_client): `70`
+    #[inline]
+    #[must_use]
+    pub const fn et_events_base(self) -> i32 {
+        match self {
+            Self::Legacy | Self::NoQuarter => 62,
+            Self::Etjump => 70,
+            Self::Etmain | Self::Etpro | Self::Jaymod | Self::Silent | Self::Nitmod => 61,
+        }
+    }
+
+    /// `true` when the server networks `STAT_SPRINTTIME` and `STAT_AIRLEFT` in `ps.stats[]`
+    /// (ET:Legacy and No Quarter).
+    #[inline]
+    #[must_use]
+    pub const fn networks_stamina_and_air(self) -> bool {
+        matches!(self, Self::Legacy | Self::NoQuarter)
+    }
+
+    /// Converts a wire `ps.server_cursor_hint` (`hintType_t`) into ETGold's internal
+    /// (ET:Legacy) numbering.
+    #[must_use]
+    pub const fn cursor_hint_from_wire(self, wire: i32) -> i32 {
+        match self {
+            Self::Legacy => wire,
+            Self::Etmain
+            | Self::Etpro
+            | Self::Jaymod
+            | Self::Silent
+            | Self::Nitmod
+            | Self::Etjump => {
+                // Vanilla W:ET 2.60b / `etmain` places `HINT_BAD_USER` at `48`, whereas ET:Legacy
+                // inserted `HINT_RESTRICTED` at `48` and shifted `HINT_BAD_USER` to `49`.
+                if wire == 48 { 49 } else { wire }
+            }
+            Self::NoQuarter => match wire {
+                0..=13 => wire,
+                // NQ dropped `HINT_TREASURE` (14) and shifted `HINT_KNIFE`..`HINT_WATER` down 1.
+                14..=17 => wire + 1,
+                18 => 25, // HINT_WEAPON
+                19 => 26, // HINT_AMMO
+                20 => 28, // HINT_POWERUP
+                21 => 29, // HINT_INVENTORY -> HINT_HOLDABLE
+                // NQ compacted `HINT_BUILD` (29)..`HINT_SATCHELCHARGE` (37) -> internal 38..46.
+                29..=37 => wire + 9,
+                38 | 39 => 25, // HINT_PISTOL / HINT_LUGER -> HINT_WEAPON
+                40 => 40,      // HINT_REVIVE_ACTIVATE -> HINT_REVIVE
+                41 => 49,      // HINT_BAD_USER
+                _ => wire,
+            },
+        }
     }
 
     /// `true` when `b_fixedphysics`-style fixed-rate movement is default for this mod.
@@ -290,6 +538,41 @@ impl GameProfile {
                 53..64 => None,
                 _ => Some(wire),
             },
+            Self::Etjump => match wire {
+                ETMAIN_WP_TRIPMINE | ETMAIN_WP_LOCKPICK => None,
+                30..=35 => Some(wire - 1),
+                // WP_AKIMBO_COLT (37), WP_AKIMBO_LUGER (38).
+                37 | 38 => Some(wire - 2),
+                // ETJump inserted WP_PORTAL_GUN at 39, shifting WP_GPG40 (40)..WP_MOBILE_MG42_SET (50).
+                39 => Some(WP_MOD_PORTAL_GUN),
+                40..=50 => Some(wire - 3),
+                51..64 => None,
+                _ => Some(wire),
+            },
+            Self::NoQuarter => match wire {
+                // 0..=16 match ET:Legacy; NQ dropped WP_MAPMORTAR (17), WP_TRIPMINE, WP_LOCKPICK.
+                0..=16 => Some(wire),
+                // VERYBIGEXPLOSION (17)..WP_MOBILE_MG42_SET (46) -> internal 18..=47.
+                17..=46 => Some(wire + 1),
+                47 => Some(WP_MOD_SHOTGUN),
+                48 => Some(48), // WP_KNIFE_KABAR
+                49 => Some(49), // WP_MOBILE_BROWNING
+                50 => Some(50), // WP_MOBILE_BROWNING_SET
+                51 => Some(WP_NQ_BAR),
+                52 => Some(WP_NQ_BAR_SET),
+                53 => Some(WP_NQ_STG44),
+                54 => Some(WP_NQ_JOHNSON),
+                55 => Some(53), // WP_BAZOOKA
+                56 => Some(54), // WP_MP34
+                57 => Some(51), // WP_MORTAR2
+                58 => Some(52), // WP_MORTAR2_SET
+                59 => Some(WP_NQ_VENOM),
+                60 => Some(WP_MOD_POISON_SYRINGE),
+                61 => None, // WP_FOOTKICK (non-equippable melee kick ID)
+                62 => Some(WP_NQ_JOHNSON_SCOPE),
+                63 => None,
+                _ => Some(wire),
+            },
         }
     }
 
@@ -341,6 +624,36 @@ impl GameProfile {
                 LEGACY_FIRST_NEW_WEAPON..64 => None,
                 _ => Some(weapon),
             },
+            Self::Etjump => match weapon {
+                29..=34 => Some(weapon + 1),
+                35 | 36 => Some(weapon + 2),
+                37..LEGACY_FIRST_NEW_WEAPON => Some(weapon + 3),
+                WP_MOD_PORTAL_GUN => Some(39),
+                LEGACY_FIRST_NEW_WEAPON..64 => None,
+                _ => Some(weapon),
+            },
+            Self::NoQuarter => match weapon {
+                0..=16 => Some(weapon),
+                17 => None, // WP_MAPMORTAR dropped by No Quarter
+                18..=47 => Some(weapon - 1),
+                48 => Some(48), // WP_KNIFE_KABAR
+                49 => Some(49), // WP_MOBILE_BROWNING
+                50 => Some(50), // WP_MOBILE_BROWNING_SET
+                51 => Some(57), // WP_MORTAR2
+                52 => Some(58), // WP_MORTAR2_SET
+                53 => Some(55), // WP_BAZOOKA
+                54 => Some(56), // WP_MP34
+                55 => None,     // WP_AIRSTRIKE (ET:Legacy-only)
+                WP_MOD_SHOTGUN => Some(47),
+                WP_MOD_POISON_SYRINGE => Some(60),
+                WP_NQ_BAR => Some(51),
+                WP_NQ_BAR_SET => Some(52),
+                WP_NQ_STG44 => Some(53),
+                WP_NQ_VENOM => Some(59),
+                WP_NQ_JOHNSON => Some(54),
+                WP_NQ_JOHNSON_SCOPE => Some(62),
+                _ => Some(weapon),
+            },
         }
     }
 
@@ -383,6 +696,28 @@ impl GameProfile {
                 63..ETMAIN_EV_MAX_EVENTS => Some(wire - 2),
                 _ => None,
             },
+            Self::Etjump => match wire {
+                0..ETMAIN_EV_JUMP => Some(wire),
+                ETMAIN_EV_JUMP => Some(crate::EV_JUMP),
+                25..ETJUMP_EV_GENERAL_CLIENT_SOUND_VOLUME => Some(wire - 1),
+                // ETJump `EV_GENERAL_CLIENT_SOUND_VOLUME` (53) -> `EV_GENERAL_SOUND_VOLUME` (51).
+                ETJUMP_EV_GENERAL_CLIENT_SOUND_VOLUME => Some(51),
+                54..ETJUMP_EV_VENOM => Some(wire - 2),
+                ETJUMP_EV_VENOM => Some(crate::EV_VENOM),
+                64..=ETJUMP_EV_MEDIC_CALL => Some(wire - 3),
+                _ => None,
+            },
+            Self::NoQuarter => {
+                if wire < 0 || wire as usize >= NQ_EVENT_TO_INTERNAL.len() {
+                    return None;
+                }
+                let mapped = NQ_EVENT_TO_INTERNAL[wire as usize];
+                if mapped < 0 {
+                    None
+                } else {
+                    Some(mapped as i32)
+                }
+            }
         }
     }
 
@@ -401,6 +736,25 @@ impl GameProfile {
                     61..=LEGACY_EV_MEDIC_CALL => Some(event + 2),
                     _ => None,
                 }
+            }
+            Self::Etjump => match event {
+                0..ETMAIN_EV_JUMP => Some(event),
+                crate::EV_JUMP => Some(ETMAIN_EV_JUMP),
+                crate::EV_VENOM => Some(ETJUMP_EV_VENOM),
+                24..=51 => Some(event + 1),
+                52..=60 => Some(event + 2),
+                61..=LEGACY_EV_MEDIC_CALL => Some(event + 3),
+                _ => None,
+            },
+            Self::NoQuarter => {
+                let mut i = 0;
+                while i < NQ_EVENT_TO_INTERNAL.len() {
+                    if NQ_EVENT_TO_INTERNAL[i] as i32 == event {
+                        return Some(i as i32);
+                    }
+                    i += 1;
+                }
+                None
             }
         }
     }
@@ -468,6 +822,41 @@ impl GameProfile {
                 67 => Some(MOD_MOD_GOOMBA),
                 _ => None,
             },
+            Self::Etjump => match wire {
+                0..=4 => Some(wire),
+                6..=12 => Some(wire - 1),
+                14..=20 => Some(wire - 2),
+                22..=24 => Some(wire - 3),
+                26..=46 => Some(wire - 4),
+                // MOD_SMOKEBOMB (48) .. MOD_SMOKEGRENADE (62).
+                48..=62 => Some(wire - 5),
+                // ETJump inserted MOD_PORTAL_GUN at 63, shifting MOD_SWAP_PLACES (64) & MOD_SWITCHTEAM (65).
+                63 => Some(MOD_MOD_PORTAL_GUN),
+                64 => Some(58), // MOD_SWAP_PLACES
+                65 => Some(59), // MOD_SWITCHTEAM
+                _ => None,
+            },
+            Self::NoQuarter => match wire {
+                // NQ 0..=59 match ET:Legacy `meansOfDeath_t` 1-to-1.
+                0..=59 => Some(wire),
+                60 => Some(MOD_MOD_GOOMBA),
+                61 => Some(MOD_MOD_POISON),
+                62 => Some(MOD_MOD_FEAR),
+                63 => Some(MOD_MOD_CENSORED),
+                64 => Some(MOD_MOD_SHOTGUN),
+                65 => Some(65), // MOD_BACKSTAB
+                66 => Some(62), // MOD_MOBILE_BROWNING
+                67 => Some(MOD_MOD_BAR),
+                68 => Some(MOD_MOD_STG44),
+                69 => Some(64), // MOD_BAZOOKA
+                70 => Some(MOD_MOD_JOHNSON),
+                71 => Some(66), // MOD_MP34
+                72 => Some(MOD_MOD_VENOM),
+                73 => Some(60), // MOD_SHOVE
+                74 => Some(MOD_MOD_THROWING_KNIFE),
+                75 => Some(MOD_MOD_JOHNSON_SCOPE),
+                _ => None,
+            },
         }
     }
 
@@ -476,22 +865,34 @@ impl GameProfile {
     ///
     /// Vanilla: `HEALTH, KEYS, DEAD_YAW, CLIENTS_READY, MAX_HEALTH, PLAYER_CLASS,
     /// CAPTUREHOLD_RED, CAPTUREHOLD_BLUE, XP`. ET:Legacy: `HEALTH, KEYS, DEAD_YAW, MAX_HEALTH,
-    /// PLAYER_CLASS, XP, PS_FLAGS, AIRLEFT, SPRINTTIME, ANTIWARP_DELAY`. The ET:Legacy-only
-    /// `PS_FLAGS` / `AIRLEFT` / `SPRINTTIME` slots have no vanilla source.
+    /// PLAYER_CLASS, XP, PS_FLAGS, AIRLEFT, SPRINTTIME, ANTIWARP_DELAY`. No Quarter puts
+    /// `STAT_XP` at `6`, `STAT_PS_FLAGS` at `10`, `STAT_SPRINTTIME` at `11`, and `STAT_AIRLEFT`
+    /// at `12`.
     #[must_use]
     pub const fn stat_index_from_wire(self, wire: usize) -> Option<usize> {
         match self {
             Self::Legacy => Some(wire),
-            Self::Etmain | Self::Etpro | Self::Jaymod | Self::Silent | Self::Nitmod => {
-                match wire {
-                    0..=2 => Some(wire),
-                    3 | 6 | 7 => None,
-                    4 | 5 => Some(wire - 1),
-                    8 => Some(5),
-                    // Unused by vanilla; the ET:Legacy-only slots are filled by the cgame.
-                    _ => None,
-                }
-            }
+            Self::Etmain
+            | Self::Etpro
+            | Self::Jaymod
+            | Self::Silent
+            | Self::Nitmod
+            | Self::Etjump => match wire {
+                0..=2 => Some(wire),
+                3 | 6 | 7 => None,
+                4 | 5 => Some(wire - 1),
+                8 => Some(5),
+                // Unused by vanilla; the ET:Legacy-only slots are filled by the cgame.
+                _ => None,
+            },
+            Self::NoQuarter => match wire {
+                0..=2 => Some(wire),
+                4 | 5 | 6 => Some(wire - 1), // MAX_HEALTH(3), PLAYER_CLASS(4), XP(5)
+                10 => Some(6),               // STAT_PS_FLAGS
+                11 => Some(8),               // STAT_SPRINTTIME
+                12 => Some(7),               // STAT_AIRLEFT
+                _ => None,
+            },
         }
     }
 
@@ -501,14 +902,25 @@ impl GameProfile {
     ///
     /// Vanilla `PW_NOFATIGUE = 5` .. `PW_ADRENALINE = 12` are ET:Legacy `4` .. `11`;
     /// `PW_INVULNERABLE`, `PW_BLACKOUT = 14` and `PW_MVCLIENTLIST = 15` match.
+    /// No Quarter already places `PW_NOFATIGUE = 4` .. `PW_ADRENALINE = 11` in the same slots as
+    /// ET:Legacy (`2`/`3` are `PW_FLAKJACKET`/`PW_HELMET`, `12`/`13` are NQ-only).
     #[must_use]
     pub const fn powerup_index_from_wire(self, wire: usize) -> Option<usize> {
         match self {
             Self::Legacy => Some(wire),
-            Self::Etmain | Self::Etpro | Self::Jaymod | Self::Silent | Self::Nitmod => match wire {
+            Self::Etmain
+            | Self::Etpro
+            | Self::Jaymod
+            | Self::Silent
+            | Self::Nitmod
+            | Self::Etjump => match wire {
                 2..=4 => None,
                 5..=12 => Some(wire - 1),
                 _ => Some(wire),
+            },
+            Self::NoQuarter => match wire {
+                0..=1 | 4..=11 | 14..=15 => Some(wire),
+                _ => None,
             },
         }
     }
@@ -559,6 +971,26 @@ mod tests {
             GameProfile::Nitmod
         );
         assert_eq!(
+            GameProfile::detect(Some("etjump"), None),
+            GameProfile::Etjump
+        );
+        assert_eq!(
+            GameProfile::detect(None, Some("ETJump-3.2.0")),
+            GameProfile::Etjump
+        );
+        assert_eq!(
+            GameProfile::detect(Some("nq"), None),
+            GameProfile::NoQuarter
+        );
+        assert_eq!(
+            GameProfile::detect(None, Some("NoQuarter")),
+            GameProfile::NoQuarter
+        );
+        assert_eq!(
+            GameProfile::detect(None, Some("nq_129")),
+            GameProfile::NoQuarter
+        );
+        assert_eq!(
             GameProfile::detect(Some(" "), Some("legacy")),
             GameProfile::Legacy
         );
@@ -593,6 +1025,115 @@ mod tests {
         assert_eq!(
             GameProfile::Nitmod.capabilities().custom_guid_cvar,
             Some("n_guid")
+        );
+
+        assert!(GameProfile::Etjump.is_community_mod());
+        assert_eq!(GameProfile::Etjump.et_events_base(), 70);
+        assert!(!GameProfile::Etjump.networks_stamina_and_air());
+
+        assert!(GameProfile::NoQuarter.is_community_mod());
+        assert_eq!(GameProfile::NoQuarter.et_events_base(), 62);
+        assert!(GameProfile::NoQuarter.networks_stamina_and_air());
+        assert!(GameProfile::NoQuarter.capabilities().supports_double_jump);
+        assert!(GameProfile::NoQuarter.capabilities().supports_map_voting);
+    }
+
+    #[test]
+    fn etjump_and_noquarter_tables_round_trip() {
+        // ETJump: WP_PORTAL_GUN at 39 shifts WP_GPG40 (40)..WP_MOBILE_MG42_SET (50) by +1 vs vanilla.
+        assert_eq!(
+            GameProfile::Etjump.internal_weapon(39),
+            Some(WP_MOD_PORTAL_GUN)
+        );
+        assert_eq!(
+            GameProfile::Etjump.wire_weapon(WP_MOD_PORTAL_GUN),
+            Some(39)
+        );
+        assert_eq!(GameProfile::Etjump.internal_weapon(40), Some(37)); // WP_GPG40
+        assert_eq!(GameProfile::Etjump.wire_weapon(37), Some(40));
+        assert_eq!(GameProfile::Etjump.internal_weapon(50), Some(47)); // WP_MOBILE_MG42_SET
+        assert_eq!(GameProfile::Etjump.wire_weapon(47), Some(50));
+        // ETJump events: EV_GENERAL_CLIENT_SOUND_VOLUME (53) shifts EV_OBITUARY to 71 and EV_MEDIC_CALL to 130.
+        assert_eq!(GameProfile::Etjump.event_from_wire(53), Some(51));
+        assert_eq!(GameProfile::Etjump.event_from_wire(64), Some(61)); // EV_BULLET
+        assert_eq!(GameProfile::Etjump.event_from_wire(71), Some(68)); // EV_OBITUARY
+        assert_eq!(GameProfile::Etjump.event_to_wire(68), Some(71));
+        assert_eq!(GameProfile::Etjump.event_from_wire(130), Some(127)); // EV_MEDIC_CALL
+        assert_eq!(GameProfile::Etjump.event_to_wire(127), Some(130));
+        // ETJump MODs: MOD_PORTAL_GUN (63) shifts MOD_SWITCHTEAM to 65.
+        assert_eq!(
+            GameProfile::Etjump.means_of_death_from_wire(63),
+            Some(MOD_MOD_PORTAL_GUN)
+        );
+        assert_eq!(GameProfile::Etjump.means_of_death_from_wire(65), Some(59));
+
+        // No Quarter: dropped WP_MAPMORTAR, WP_TRIPMINE, WP_LOCKPICK and added 47..62.
+        for (wire, internal) in [
+            (18, 19),                // WP_MEDKIT
+            (29, 30),                // WP_MOBILE_MG42
+            (46, 47),                // WP_MOBILE_MG42_SET
+            (47, WP_MOD_SHOTGUN),    // WP_SHOTGUN
+            (49, 49),                // WP_MOBILE_BROWNING
+            (51, WP_NQ_BAR),         // WP_BAR
+            (52, WP_NQ_BAR_SET),     // WP_BAR_SET
+            (53, WP_NQ_STG44),       // WP_STG44
+            (54, WP_NQ_JOHNSON),     // WP_JOHNSON
+            (55, 53),                // WP_BAZOOKA
+            (56, 54),                // WP_MP34
+            (57, 51),                // WP_MORTAR2
+            (59, WP_NQ_VENOM),       // WP_VENOM
+            (60, WP_MOD_POISON_SYRINGE),
+            (62, WP_NQ_JOHNSON_SCOPE),
+        ] {
+            assert_eq!(
+                GameProfile::NoQuarter.internal_weapon(wire),
+                Some(internal),
+                "nq wire {wire}"
+            );
+            assert_eq!(
+                GameProfile::NoQuarter.wire_weapon(internal),
+                Some(wire),
+                "nq internal {internal}"
+            );
+        }
+        // NQ compacted events: EV_FIRE_WEAPON (29 -> 39), EV_BULLET (49 -> 61), EV_OBITUARY (56 -> 68),
+        // EV_MEDIC_CALL (93 -> 127), EV_BODY_DP (95 -> 129), EV_SHOVE_SOUND (102 -> 128).
+        for (wire, internal) in [
+            (29, 39),
+            (49, 61),
+            (56, 68),
+            (93, 127),
+            (95, 129),
+            (102, 128),
+        ] {
+            assert_eq!(GameProfile::NoQuarter.event_from_wire(wire), Some(internal));
+            assert_eq!(GameProfile::NoQuarter.event_to_wire(internal), Some(wire));
+        }
+        // NQ stats: STAT_XP (6 -> 5), STAT_PS_FLAGS (10 -> 6), STAT_SPRINTTIME (11 -> 8), STAT_AIRLEFT (12 -> 7).
+        assert_eq!(GameProfile::NoQuarter.stat_index_from_wire(6), Some(5));
+        assert_eq!(GameProfile::NoQuarter.stat_index_from_wire(10), Some(6));
+        assert_eq!(GameProfile::NoQuarter.stat_index_from_wire(11), Some(8));
+        assert_eq!(GameProfile::NoQuarter.stat_index_from_wire(12), Some(7));
+        // NQ hints: HINT_BUILD (29 -> 38), HINT_REVIVE (31 -> 40), HINT_BAD_USER (41 -> 49).
+        assert_eq!(GameProfile::NoQuarter.cursor_hint_from_wire(29), 38);
+        assert_eq!(GameProfile::NoQuarter.cursor_hint_from_wire(31), 40);
+        assert_eq!(GameProfile::NoQuarter.cursor_hint_from_wire(41), 49);
+        // NQ MODs.
+        assert_eq!(
+            GameProfile::NoQuarter.means_of_death_from_wire(67),
+            Some(MOD_MOD_BAR)
+        );
+        assert_eq!(
+            GameProfile::NoQuarter.means_of_death_from_wire(68),
+            Some(MOD_MOD_STG44)
+        );
+        assert_eq!(
+            GameProfile::NoQuarter.means_of_death_from_wire(72),
+            Some(MOD_MOD_VENOM)
+        );
+        assert_eq!(
+            GameProfile::NoQuarter.means_of_death_from_wire(73),
+            Some(60) // MOD_SHOVE
         );
     }
 

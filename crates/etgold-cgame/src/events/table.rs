@@ -392,6 +392,14 @@ macro_rules! means_of_death {
                     Self::Unknown(etgold_physics::MOD_MOD_GOOMBA) => "Goomba",
                     Self::Unknown(etgold_physics::MOD_MOD_PPSH) => "PPSh-41",
                     Self::Unknown(etgold_physics::MOD_MOD_TRIPMINE) => "Tripmine",
+                    Self::Unknown(etgold_physics::MOD_MOD_PORTAL_GUN) => "Portal Gun",
+                    Self::Unknown(etgold_physics::MOD_MOD_FEAR) => "Fear",
+                    Self::Unknown(etgold_physics::MOD_MOD_CENSORED) => "Censored",
+                    Self::Unknown(etgold_physics::MOD_MOD_BAR) => "BAR",
+                    Self::Unknown(etgold_physics::MOD_MOD_STG44) => "StG 44",
+                    Self::Unknown(etgold_physics::MOD_MOD_JOHNSON) => "Johnson",
+                    Self::Unknown(etgold_physics::MOD_MOD_VENOM) => "Venom",
+                    Self::Unknown(etgold_physics::MOD_MOD_JOHNSON_SCOPE) => "Johnson Scope",
                     Self::Unknown(_) => "Unknown",
                 }
             }

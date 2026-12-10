@@ -9,7 +9,7 @@ use crate::interp::{InterpolatedEntity, find_interpolated_by_num};
 use crate::lightstyles::DLIGHT_STYLE_RADIUS;
 use crate::state::CGameRuntime;
 use crate::vehicles::interpolated_vehicle_move_with_registry;
-use crate::weapons::weapon_id_or_mod_fallback;
+use crate::weapons::weapon_id_or_mod_fallback_for;
 
 /// Look up and cache the decoded `(VehicleDefId, VehicleMoveState)` for `vehicle_num` so
 /// multi-crew vehicles decode `VehicleNetState` at most once per frame.
@@ -78,7 +78,7 @@ impl CGameRuntime {
                 angles_deg: ent.angles,
                 inline_model: ent.inline_model_index,
                 model_path,
-                weapon: weapon_id_or_mod_fallback(ent.weapon),
+                weapon: weapon_id_or_mod_fallback_for(self.state.game_profile, ent.weapon),
                 e_type: ent.e_type,
             });
         }

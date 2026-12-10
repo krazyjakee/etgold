@@ -33,7 +33,8 @@ use config_state::{
 use decoder::{CampaignMapsXp, MAX_GENTITIES};
 pub use decoder::{
     ConfigstringDecoder, DecodedConfigstring, decode_fireteam_member_mask, fireteam_callsign,
-    looks_like_fireteam_configstring, parse_fireteam_configstring, parse_fireteam_configstring_for,
+    looks_like_fireteam_configstring, parse_charge_times, parse_fireteam_configstring,
+    parse_fireteam_configstring_for,
 };
 pub use models::{
     ActiveVote, FIRETEAM_NAMES_ALLIES, FIRETEAM_NAMES_AXIS, FireteamInfo, GT_WOLF_LMS,

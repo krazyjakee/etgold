@@ -16,7 +16,7 @@ pub use etgold_physics::GameProfile;
 use etgold_physics::{HOLDBREATHTIME, MAX_SPRINT_TIME, STAT_AIRLEFT, STAT_SPRINTTIME};
 
 use crate::bg_public::{ET_CORPSE, ET_MISSILE, ET_PLAYER};
-use crate::events::{ET_EVENTS_ETMAIN, ET_EVENTS_LEGACY, EntityEvent};
+use crate::events::{ET_EVENTS_LEGACY, EntityEvent};
 
 /// `WP_LANDMINE` (same ID in vanilla `etmain` and ET:Legacy).
 const WP_LANDMINE: i32 = 26;
@@ -33,7 +33,9 @@ pub const fn event_profile(game: GameProfile) -> ProtocolProfile {
         | GameProfile::Etpro
         | GameProfile::Jaymod
         | GameProfile::Silent
-        | GameProfile::Nitmod => ProtocolProfile::Et260b,
+        | GameProfile::Nitmod
+        | GameProfile::Etjump
+        | GameProfile::NoQuarter => ProtocolProfile::Et260b,
     }
 }
 
@@ -116,8 +118,10 @@ pub fn normalize_player_state(ps: &mut PlayerState, game: GameProfile) {
             *slot = value;
         }
     }
-    ps.stats[STAT_AIRLEFT] = HOLDBREATHTIME as i16;
-    ps.stats[STAT_SPRINTTIME] = MAX_SPRINT_TIME as i16;
+    if !game.networks_stamina_and_air() {
+        ps.stats[STAT_AIRLEFT] = HOLDBREATHTIME as i16;
+        ps.stats[STAT_SPRINTTIME] = MAX_SPRINT_TIME as i16;
+    }
 
     for event in &mut ps.events {
         *event = EntityEvent::internal_raw_from_wire(*event, game);
@@ -134,11 +138,7 @@ pub fn normalize_player_state(ps: &mut PlayerState, game: GameProfile) {
         }
     }
 
-    // Vanilla W:ET 2.60b / `etmain` places `HINT_BAD_USER` at `48`, whereas ET:Legacy inserted
-    // `HINT_RESTRICTED` at `48` and shifted `HINT_BAD_USER` to `49`.
-    if ps.server_cursor_hint == 48 {
-        ps.server_cursor_hint = 49;
-    }
+    ps.server_cursor_hint = game.cursor_hint_from_wire(ps.server_cursor_hint);
 }
 
 /// Converts an entity state from `game`'s numbering to the internal (ET:Legacy) one: the
@@ -149,18 +149,19 @@ pub fn normalize_entity_state(es: &mut EntityState, game: GameProfile) {
     if game.is_legacy() {
         return;
     }
+    let et_events = game.et_events_base();
     let player = matches!(es.e_type, ET_PLAYER | ET_CORPSE);
     // `G_ExplodeMissile` sets `eType = ET_GENERAL (0)` while preserving `weapon` on the
     // exploding missile entity so the client selects the right explosion sound/VFX.
     let exploding_general =
         es.e_type == 0 && es.weapon != 0 && (es.event != 0 || es.event_sequence != 0);
-    if player || es.e_type == ET_MISSILE || es.e_type >= ET_EVENTS_ETMAIN || exploding_general {
+    if player || es.e_type == ET_MISSILE || es.e_type >= et_events || exploding_general {
         es.weapon = game.weapon_from_wire(es.weapon);
     }
-    // Vanilla W:ET 2.60b / `etmain` encodes landmine state in `s.teamNum` rather than
-    // ET:Legacy's `s.effect1Time`: `< 4` armed (`effect1Time = 1`), `4..8` unarmed (`0`),
-    // `>= 8` triggered (`2`), with the owning team in `teamNum % 4` (`G_LandmineArmed` /
-    // `G_LandmineTriggered` / `CG_Missile`).
+    // Vanilla W:ET 2.60b / `etmain` (and No Quarter / ETJump) encodes landmine state in
+    // `s.teamNum` rather than ET:Legacy's `s.effect1Time`: `< 4` armed (`effect1Time = 1`),
+    // `4..8` unarmed (`0`), `>= 8` triggered (`2`), with the owning team in `teamNum % 4`
+    // (`G_LandmineArmed` / `G_LandmineTriggered` / `CG_Missile`).
     if es.e_type == ET_MISSILE && es.weapon == WP_LANDMINE {
         es.effect1_time = if (0..4).contains(&es.team_num) {
             1
@@ -176,12 +177,12 @@ pub fn normalize_entity_state(es: &mut EntityState, game: GameProfile) {
         es.powerups = remap_powerup_bits(es.powerups, game);
     }
 
-    // Vanilla's `ET_EVENTS` is ET:Legacy's `ET_AIRSTRIKE_PLANE`; temp entities move to the
-    // internal base and event number.
-    if es.e_type >= ET_EVENTS_ETMAIN {
+    // Move temp entities from the server's `ET_EVENTS` base (61 vanilla, 62 NQ, 70 ETJump) to
+    // ETGold's internal `ET_EVENTS_LEGACY` base and internal event number.
+    if es.e_type >= et_events {
         es.e_type = ET_EVENTS_LEGACY
-            + EntityEvent::internal_raw_from_wire(es.e_type - ET_EVENTS_ETMAIN, game);
-        // Vanilla numbers `meansOfDeath_t` with five more entries (`MOD_ROCKET`, ...).
+            + EntityEvent::internal_raw_from_wire(es.e_type - et_events, game);
+        // Normalize `meansOfDeath_t` carried in `EV_OBITUARY`'s `eventParm`.
         if es.e_type == ET_EVENTS_LEGACY + EntityEvent::Obituary.as_raw() {
             es.event_parm = game.means_of_death_from_wire(es.event_parm).unwrap_or(0);
         }
@@ -197,6 +198,7 @@ pub fn normalize_entity_state(es: &mut EntityState, game: GameProfile) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::events::ET_EVENTS_ETMAIN;
 
     #[test]
     fn etmain_playerstate_moves_weapons_stats_and_powerups_to_legacy_slots() {
@@ -497,6 +499,67 @@ mod tests {
         assert_eq!(
             crate::events::MeansOfDeath::from_i32(nit_obit.event_parm).display_name(),
             "Tripmine"
+        );
+
+        // ETJump: Portal Gun (wire 39), ET_EVENTS = 70, EV_OBITUARY = 71, MOD_PORTAL_GUN = 63.
+        let mut etj_ps = PlayerState {
+            weapon: 39,
+            next_weapon: 40, // WP_GPG40
+            ..PlayerState::default()
+        };
+        normalize_player_state(&mut etj_ps, GameProfile::Etjump);
+        assert_eq!(etj_ps.weapon, etgold_physics::WP_MOD_PORTAL_GUN);
+        assert_eq!(etj_ps.next_weapon, 37);
+
+        let mut etj_obit = EntityState {
+            e_type: 70 + 71,
+            event_parm: 63,
+            ..EntityState::default()
+        };
+        normalize_entity_state(&mut etj_obit, GameProfile::Etjump);
+        assert_eq!(
+            etj_obit.e_type,
+            ET_EVENTS_LEGACY + EntityEvent::Obituary.as_raw()
+        );
+        assert_eq!(etj_obit.event_parm, etgold_physics::MOD_MOD_PORTAL_GUN);
+        assert_eq!(
+            crate::events::MeansOfDeath::from_i32(etj_obit.event_parm).display_name(),
+            "Portal Gun"
+        );
+
+        // No Quarter: BAR (wire 51), StG 44 (wire 53), networked stamina/air, compacted hints,
+        // ET_EVENTS = 62, EV_OBITUARY = 56, MOD_STG44 = 68.
+        let mut nq_ps = PlayerState {
+            weapon: 51,
+            next_weapon: 53,
+            server_cursor_hint: 29, // NQ HINT_BUILD
+            ..PlayerState::default()
+        };
+        nq_ps.stats[6] = 420; // NQ STAT_XP
+        nq_ps.stats[11] = 12_345; // NQ STAT_SPRINTTIME
+        nq_ps.stats[12] = 9_876; // NQ STAT_AIRLEFT
+        normalize_player_state(&mut nq_ps, GameProfile::NoQuarter);
+        assert_eq!(nq_ps.weapon, etgold_physics::WP_NQ_BAR);
+        assert_eq!(nq_ps.next_weapon, etgold_physics::WP_NQ_STG44);
+        assert_eq!(nq_ps.stats[5], 420);
+        assert_eq!(nq_ps.stats[STAT_SPRINTTIME], 12_345);
+        assert_eq!(nq_ps.stats[STAT_AIRLEFT], 9_876);
+        assert_eq!(nq_ps.server_cursor_hint, 38); // internal HINT_BUILD
+
+        let mut nq_obit = EntityState {
+            e_type: 62 + 56,
+            event_parm: 68, // NQ MOD_STG44
+            ..EntityState::default()
+        };
+        normalize_entity_state(&mut nq_obit, GameProfile::NoQuarter);
+        assert_eq!(
+            nq_obit.e_type,
+            ET_EVENTS_LEGACY + EntityEvent::Obituary.as_raw()
+        );
+        assert_eq!(nq_obit.event_parm, etgold_physics::MOD_MOD_STG44);
+        assert_eq!(
+            crate::events::MeansOfDeath::from_i32(nq_obit.event_parm).display_name(),
+            "StG 44"
         );
     }
 }

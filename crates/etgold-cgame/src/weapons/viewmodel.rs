@@ -161,10 +161,30 @@ impl ViewModelState {
         look_delta_deg: Vec2,
         base_fov_deg: f32,
     ) {
+        self.update_for_profile(
+            ps,
+            dt_sec,
+            look_delta_deg,
+            base_fov_deg,
+            etgold_physics::GameProfile::Legacy,
+        );
+    }
+
+    /// Advance timers, spring physics, bob, sway, FOV, and crosshair spread using `game` for
+    /// profile-scoped extended mod weapon fallbacks.
+    pub fn update_for_profile(
+        &mut self,
+        ps: &PlayerState,
+        dt_sec: f32,
+        look_delta_deg: Vec2,
+        base_fov_deg: f32,
+        game: etgold_physics::GameProfile,
+    ) {
         let dt = clamp_viewmodel_dt(dt_sec);
         let dt_ms = (dt * 1000.0).round() as i32;
 
-        let ps_weapon = weapon_id_or_mod_fallback(ps.weapon).unwrap_or(WeaponId::None);
+        let ps_weapon =
+            weapon_id_or_mod_fallback_for(game, ps.weapon).unwrap_or(WeaponId::None);
         if ps_weapon != self.active_weapon {
             self.on_weapon_switch(ps_weapon);
         }

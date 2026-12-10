@@ -1,6 +1,7 @@
 //! Gamestate / configstring application (`CG_ConfigStringModified`, `CG_ParseServerinfo`,
 //! `CG_ParseFireteams` in `cg_servercmds.c`).
 
+use etgold_cvar::InfoString;
 use etgold_net::{Gamestate, is_vehicle_def_configstring};
 use glam::Vec3;
 
@@ -10,7 +11,7 @@ use crate::engine_api::CGameShaderRemap;
 use crate::objectives::{
     ActiveVote, CS_CHARACTERS, CS_SKINS, CS_STRINGS, ConfigstringDecoder, DecodedConfigstring,
     FireteamInfo, GameStateKind, MAX_CHARACTERS, MAX_CS_SKINS, MAX_CSSTRINGS, ObjectiveMarker,
-    ObjectiveState, VOTE_DURATION_MS, parse_shader_state,
+    ObjectiveState, VOTE_DURATION_MS, parse_charge_times, parse_shader_state, parse_upgrade_range,
 };
 use crate::profile::GameProfile;
 
@@ -112,6 +113,43 @@ impl CGameState {
             } else {
                 self.cs_strings.insert(slot, value.to_owned());
             }
+        }
+        // Mod-specific low configstring layouts that differ from ET:Legacy:
+        // - No Quarter (`nq` `bg_public.h`): `CS_REINFSEEDS = 28`, `CS_CHARGETIMES = 35`,
+        //   `CS_NOQUARTERINFO = 37`, `CS_SKILLLEVELS = 38`, `CS_CONFIGNAME = 41`.
+        // - ETJump (`etjump` `bg_public.h`): `CS_CHARGETIMES = 36`.
+        match (self.game_profile, index) {
+            (GameProfile::NoQuarter, 28) => {
+                self.match_info.apply_reinforcement_seeds(value);
+                return;
+            }
+            (GameProfile::NoQuarter, 35) | (GameProfile::Etjump, 36) => {
+                self.team_charge_times = Some(parse_charge_times(value));
+                return;
+            }
+            (GameProfile::NoQuarter, 37) => {
+                let info = InfoString::parse(value);
+                if let Some(dj) = info.get("D").and_then(|s| s.parse::<i32>().ok()) {
+                    self.mod_flags.double_jump = dj != 0;
+                }
+                if let Some(djh) = info
+                    .get("DH")
+                    .and_then(|s| s.parse::<f32>().ok())
+                    .filter(|h| h.is_finite() && *h >= 1.0 && *h <= 2.5)
+                {
+                    self.mod_flags.double_jump_height = djh;
+                }
+                return;
+            }
+            (GameProfile::NoQuarter, 38) => {
+                self.skill_levels = Some(parse_upgrade_range(value));
+                return;
+            }
+            (GameProfile::NoQuarter, 41) => {
+                self.config_name = value.to_owned();
+                return;
+            }
+            _ => {}
         }
         match ConfigstringDecoder::decode(index, value) {
             DecodedConfigstring::ServerInfo(info) => {

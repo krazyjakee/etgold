@@ -79,13 +79,71 @@ pub struct ModWeaponMeta {
 }
 
 /// Resolve display, `.weap` script stem, bank, and fallback viewmodel metadata for an extended
-/// mod weapon slot (`WP_MOD_*`), or `None` for standard / unknown IDs.
+/// mod weapon slot (`WP_MOD_*` / `WP_NQ_*`) on a given [`etgold_physics::GameProfile`], or `None`
+/// for standard / unknown IDs.
 #[must_use]
-pub const fn mod_weapon_metadata(weapon: i32) -> Option<ModWeaponMeta> {
+pub const fn mod_weapon_metadata_for(
+    game: etgold_physics::GameProfile,
+    weapon: i32,
+) -> Option<ModWeaponMeta> {
     use etgold_physics::{
-        WP_MOD_ARTILLERY, WP_MOD_POISON_SYRINGE, WP_MOD_PPSH, WP_MOD_SHOTGUN,
-        WP_MOD_THROWING_KNIFE, WP_MOD_TRIPMINE,
+        GameProfile, WP_MOD_ARTILLERY, WP_MOD_POISON_SYRINGE, WP_MOD_PORTAL_GUN, WP_MOD_PPSH,
+        WP_MOD_SHOTGUN, WP_MOD_THROWING_KNIFE, WP_MOD_TRIPMINE, WP_NQ_BAR, WP_NQ_BAR_SET,
+        WP_NQ_JOHNSON, WP_NQ_JOHNSON_SCOPE, WP_NQ_STG44, WP_NQ_VENOM,
     };
+    if matches!(game, GameProfile::NoQuarter) {
+        return match weapon {
+            WP_MOD_SHOTGUN => Some(ModWeaponMeta {
+                display_name: "M97 Shotgun",
+                weap_stem: "shotgun",
+                bank_index: 3,
+                fallback_weapon: WeaponId::Kar98,
+            }),
+            WP_MOD_POISON_SYRINGE => Some(ModWeaponMeta {
+                display_name: "Poison Syringe",
+                weap_stem: "poison",
+                bank_index: 5,
+                fallback_weapon: WeaponId::MedicSyringe,
+            }),
+            WP_NQ_BAR => Some(ModWeaponMeta {
+                display_name: "BAR",
+                weap_stem: "bar",
+                bank_index: 3,
+                fallback_weapon: WeaponId::Fg42,
+            }),
+            WP_NQ_BAR_SET => Some(ModWeaponMeta {
+                display_name: "BAR (Deployed)",
+                weap_stem: "bar",
+                bank_index: 3,
+                fallback_weapon: WeaponId::Fg42,
+            }),
+            WP_NQ_STG44 => Some(ModWeaponMeta {
+                display_name: "StG 44",
+                weap_stem: "stg44",
+                bank_index: 3,
+                fallback_weapon: WeaponId::Mp40,
+            }),
+            WP_NQ_VENOM => Some(ModWeaponMeta {
+                display_name: "Venom",
+                weap_stem: "venom",
+                bank_index: 3,
+                fallback_weapon: WeaponId::MobileMg42,
+            }),
+            WP_NQ_JOHNSON => Some(ModWeaponMeta {
+                display_name: "M1941 Johnson",
+                weap_stem: "johnson",
+                bank_index: 3,
+                fallback_weapon: WeaponId::Fg42,
+            }),
+            WP_NQ_JOHNSON_SCOPE => Some(ModWeaponMeta {
+                display_name: "Johnson Scope",
+                weap_stem: "johnson",
+                bank_index: 3,
+                fallback_weapon: WeaponId::Fg42Scope,
+            }),
+            _ => None,
+        };
+    }
     match weapon {
         WP_MOD_SHOTGUN => Some(ModWeaponMeta {
             display_name: "M97 Shotgun",
@@ -123,7 +181,36 @@ pub const fn mod_weapon_metadata(weapon: i32) -> Option<ModWeaponMeta> {
             bank_index: 5,
             fallback_weapon: WeaponId::Artillery,
         }),
+        WP_MOD_PORTAL_GUN => Some(ModWeaponMeta {
+            display_name: "Portal Gun",
+            weap_stem: "portalgun",
+            bank_index: 3,
+            fallback_weapon: WeaponId::Colt,
+        }),
         _ => None,
+    }
+}
+
+/// Resolve display, `.weap` script stem, bank, and fallback viewmodel metadata for an extended
+/// mod weapon slot (`WP_MOD_*`), or `None` for standard / unknown IDs.
+#[must_use]
+pub const fn mod_weapon_metadata(weapon: i32) -> Option<ModWeaponMeta> {
+    mod_weapon_metadata_for(etgold_physics::GameProfile::Jaymod, weapon)
+}
+
+/// Resolve a wire/internal weapon number into a renderable [`WeaponId`], falling back to the
+/// stock fallback model for extended community mod weapons on `game`.
+#[must_use]
+pub const fn weapon_id_or_mod_fallback_for(
+    game: etgold_physics::GameProfile,
+    raw: i32,
+) -> Option<WeaponId> {
+    if let Some(id) = WeaponId::from_i32(raw) {
+        return Some(id);
+    }
+    match mod_weapon_metadata_for(game, raw) {
+        Some(meta) => Some(meta.fallback_weapon),
+        None => None,
     }
 }
 
@@ -131,13 +218,7 @@ pub const fn mod_weapon_metadata(weapon: i32) -> Option<ModWeaponMeta> {
 /// stock fallback model for extended community mod weapons (`WP_MOD_*`).
 #[must_use]
 pub const fn weapon_id_or_mod_fallback(raw: i32) -> Option<WeaponId> {
-    if let Some(id) = WeaponId::from_i32(raw) {
-        return Some(id);
-    }
-    match mod_weapon_metadata(raw) {
-        Some(meta) => Some(meta.fallback_weapon),
-        None => None,
-    }
+    weapon_id_or_mod_fallback_for(etgold_physics::GameProfile::Jaymod, raw)
 }
 
 /// Per-weapon sound overrides parsed from a `weapons/<name>.weap` `client { ... }` block.

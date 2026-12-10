@@ -369,10 +369,11 @@ impl PredictionState {
                 self.pmove_config.fixed_physics_fps = fps;
             }
         }
-        let is_etjump = gamename
-            .into_iter()
-            .chain(fs_game)
-            .any(|g| g.trim().eq_ignore_ascii_case("etjump"));
+        let is_etjump = self.pmove_config.game == GameProfile::Etjump
+            || gamename
+                .into_iter()
+                .chain(fs_game)
+                .any(|g| g.trim().to_ascii_lowercase().starts_with("etjump"));
         self.pmove_config.jump_delay_ms =
             if let Some(delay) = find("g_jumpDelay").or_else(|| find("b_jumpDelay")) {
                 atoi(delay).max(0)

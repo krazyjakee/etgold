@@ -112,8 +112,8 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = LEGACY_WEAPON_TABL
 pub static ETMAIN_WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = etmain_weapon_table();
 
 /// `GetWeaponTableData` for `game`'s tables: out-of-range ids map to `WP_NONE`.
-/// Mod-specific extended weapon table entries (`56..62`) for Jaymod, silEnT, and N!tmod.
-const MOD_WEAPON_TABLE: [WeaponTableEntry; 6] = [
+/// Mod-specific extended weapon table entries (`56..63`) for Jaymod, silEnT, N!tmod, and ETJump.
+const MOD_WEAPON_TABLE: [WeaponTableEntry; 7] = [
     // WP_MOD_SHOTGUN (56) — Jaymod M97 Trench Gun (6-shell pump shotgun).
     WeaponTableEntry {
         skill_based: 0,
@@ -324,23 +324,347 @@ const MOD_WEAPON_TABLE: [WeaponTableEntry; 6] = [
         weap_recoil_pitch: [0.0, 0.0],
         weap_recoil_yaw: [0.0, 0.0],
     },
+    // WP_MOD_PORTAL_GUN (62) — ETJump Portal Gun (wire 39).
+    WeaponTableEntry {
+        skill_based: 0,
+        charge_time_coeff: [0.0, 0.0],
+        charge_time_skill: 0,
+        weap_alts: 0,
+        akimbo_side_arm: 0,
+        ammo_index: 62,
+        clip_index: 62,
+        spread_scale: 0.0,
+        kind: 0,
+        firing_mode: 1 << 3, // FIRING_MODE_SEMI_AUTOMATIC
+        attributes: 1 << 3,  // ATTRIBUT_FIRE_UNDERWATER
+        use_ammo: false,
+        use_clip: false,
+        max_ammo: 999,
+        uses: 0,
+        max_clip: 999,
+        reload_time: 0,
+        fire_delay_time: 50,
+        next_shot_time: 200,
+        grenade_time: 0,
+        aim_spread_scale_add: 0,
+        max_heat: 0,
+        cool_rate: 0,
+        heat_recovery_time: 0,
+        switch_time_begin: 250,
+        switch_time_finish: 250,
+        alt_switch_time_from: 0,
+        alt_switch_time_to: 0,
+        knockback: 0.0,
+        weap_recoil_duration: 0,
+        weap_recoil_pitch: [0.0, 0.0],
+        weap_recoil_yaw: [0.0, 0.0],
+    },
+];
+
+/// No Quarter extended weapon table entries (`56..64`), verified against `nq` `bg_misc.c`.
+const NQ_MOD_WEAPON_TABLE: [WeaponTableEntry; 8] = [
+    // WP_MOD_SHOTGUN (56, NQ wire 47) — M97 Trench Gun (6-shell pump shotgun).
+    WeaponTableEntry {
+        skill_based: 4,
+        charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
+        weap_alts: 0,
+        akimbo_side_arm: 0,
+        ammo_index: 56,
+        clip_index: 56,
+        spread_scale: 0.8,
+        kind: 1 << 3,        // WEAPON_TYPE_RIFLE
+        firing_mode: 1 << 2, // FIRING_MODE_MANUAL
+        attributes: 1 << 1,  // ATTRIBUT_FAST_RELOAD
+        use_ammo: true,
+        use_clip: true,
+        max_ammo: 24,
+        uses: 1,
+        max_clip: 6,
+        reload_time: 1500,
+        fire_delay_time: 0,
+        next_shot_time: 850,
+        grenade_time: 0,
+        aim_spread_scale_add: 80,
+        max_heat: 0,
+        cool_rate: 0,
+        heat_recovery_time: 0,
+        switch_time_begin: 250,
+        switch_time_finish: 250,
+        alt_switch_time_from: 0,
+        alt_switch_time_to: 0,
+        knockback: 2.0,
+        weap_recoil_duration: 300,
+        weap_recoil_pitch: [2.0, 0.5],
+        weap_recoil_yaw: [0.5, 0.5],
+    },
+    // WP_MOD_POISON_SYRINGE (57, NQ wire 60) — Medic poison syringe.
+    WeaponTableEntry {
+        skill_based: 2,
+        charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
+        weap_alts: 0,
+        akimbo_side_arm: 0,
+        ammo_index: 57,
+        clip_index: 57,
+        spread_scale: 0.0,
+        kind: 1 << 9,        // WEAPON_TYPE_SYRINGUE
+        firing_mode: 1 << 2, // FIRING_MODE_MANUAL
+        attributes: 1 << 3,  // ATTRIBUT_FIRE_UNDERWATER
+        use_ammo: true,
+        use_clip: false,
+        max_ammo: 10,
+        uses: 1,
+        max_clip: 1,
+        reload_time: 1500,
+        fire_delay_time: 50,
+        next_shot_time: 1000,
+        grenade_time: 0,
+        aim_spread_scale_add: 0,
+        max_heat: 0,
+        cool_rate: 0,
+        heat_recovery_time: 0,
+        switch_time_begin: 250,
+        switch_time_finish: 250,
+        alt_switch_time_from: 0,
+        alt_switch_time_to: 0,
+        knockback: 0.0,
+        weap_recoil_duration: 0,
+        weap_recoil_pitch: [0.0, 0.0],
+        weap_recoil_yaw: [0.0, 0.0],
+    },
+    // WP_NQ_BAR (58, NQ wire 51) — Browning Automatic Rifle (undeployed).
+    WeaponTableEntry {
+        skill_based: 4,
+        charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
+        weap_alts: 59,
+        akimbo_side_arm: 0,
+        ammo_index: 58,
+        clip_index: 58,
+        spread_scale: 0.6,
+        kind: (1 << 2) | (1 << 12), // WEAPON_TYPE_SMG | WEAPON_TYPE_SETTABLE
+        firing_mode: 1 << 4,        // FIRING_MODE_AUTOMATIC
+        attributes: 1 << 1,         // ATTRIBUT_FAST_RELOAD
+        use_ammo: true,
+        use_clip: true,
+        max_ammo: 80,
+        uses: 1,
+        max_clip: 20,
+        reload_time: 2000,
+        fire_delay_time: 0,
+        next_shot_time: 150,
+        grenade_time: 0,
+        aim_spread_scale_add: 15,
+        max_heat: 0,
+        cool_rate: 0,
+        heat_recovery_time: 0,
+        switch_time_begin: 250,
+        switch_time_finish: 250,
+        alt_switch_time_from: 1000,
+        alt_switch_time_to: 1000,
+        knockback: 0.0,
+        weap_recoil_duration: 0,
+        weap_recoil_pitch: [0.0, 0.0],
+        weap_recoil_yaw: [0.0, 0.0],
+    },
+    // WP_NQ_BAR_SET (59, NQ wire 52) — Browning Automatic Rifle (bipod deployed).
+    WeaponTableEntry {
+        skill_based: 4,
+        charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
+        weap_alts: 58,
+        akimbo_side_arm: 0,
+        ammo_index: 58,
+        clip_index: 58,
+        spread_scale: 0.4,
+        kind: (1 << 2) | (1 << 13), // WEAPON_TYPE_SMG | WEAPON_TYPE_SET
+        firing_mode: 1 << 4,        // FIRING_MODE_AUTOMATIC
+        attributes: 1 << 1,         // ATTRIBUT_FAST_RELOAD
+        use_ammo: true,
+        use_clip: true,
+        max_ammo: 80,
+        uses: 1,
+        max_clip: 20,
+        reload_time: 2000,
+        fire_delay_time: 0,
+        next_shot_time: 165,
+        grenade_time: 0,
+        aim_spread_scale_add: 10,
+        max_heat: 0,
+        cool_rate: 0,
+        heat_recovery_time: 0,
+        switch_time_begin: 250,
+        switch_time_finish: 250,
+        alt_switch_time_from: 1000,
+        alt_switch_time_to: 1000,
+        knockback: 0.0,
+        weap_recoil_duration: 0,
+        weap_recoil_pitch: [0.0, 0.0],
+        weap_recoil_yaw: [0.0, 0.0],
+    },
+    // WP_NQ_STG44 (60, NQ wire 53) — Sturmgewehr 44 assault rifle.
+    WeaponTableEntry {
+        skill_based: 4,
+        charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
+        weap_alts: 0,
+        akimbo_side_arm: 0,
+        ammo_index: 60,
+        clip_index: 60,
+        spread_scale: 0.6,
+        kind: 1 << 2,        // WEAPON_TYPE_SMG
+        firing_mode: 1 << 4, // FIRING_MODE_AUTOMATIC
+        attributes: 1 << 1,  // ATTRIBUT_FAST_RELOAD
+        use_ammo: true,
+        use_clip: true,
+        max_ammo: 90,
+        uses: 1,
+        max_clip: 30,
+        reload_time: 2400,
+        fire_delay_time: 0,
+        next_shot_time: 180,
+        grenade_time: 0,
+        aim_spread_scale_add: 15,
+        max_heat: 0,
+        cool_rate: 0,
+        heat_recovery_time: 0,
+        switch_time_begin: 250,
+        switch_time_finish: 250,
+        alt_switch_time_from: 0,
+        alt_switch_time_to: 0,
+        knockback: 0.0,
+        weap_recoil_duration: 0,
+        weap_recoil_pitch: [0.0, 0.0],
+        weap_recoil_yaw: [0.0, 0.0],
+    },
+    // WP_NQ_VENOM (61, NQ wire 59) — Venom heavy rotary gun.
+    WeaponTableEntry {
+        skill_based: 5,
+        charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
+        weap_alts: 0,
+        akimbo_side_arm: 0,
+        ammo_index: 61,
+        clip_index: 61,
+        spread_scale: 0.9,
+        kind: 1 << 7,        // WEAPON_TYPE_MG
+        firing_mode: 1 << 4, // FIRING_MODE_AUTOMATIC
+        attributes: 0,
+        use_ammo: true,
+        use_clip: true,
+        max_ammo: 500,
+        uses: 1,
+        max_clip: 250,
+        reload_time: 3000,
+        fire_delay_time: 750,
+        next_shot_time: 45,
+        grenade_time: 0,
+        aim_spread_scale_add: 20,
+        max_heat: 2500,
+        cool_rate: 200,
+        heat_recovery_time: 2000,
+        switch_time_begin: 250,
+        switch_time_finish: 250,
+        alt_switch_time_from: 0,
+        alt_switch_time_to: 0,
+        knockback: 0.0,
+        weap_recoil_duration: 0,
+        weap_recoil_pitch: [0.0, 0.0],
+        weap_recoil_yaw: [0.0, 0.0],
+    },
+    // WP_NQ_JOHNSON (62, NQ wire 54) — M1941 Johnson rifle (unscoped).
+    WeaponTableEntry {
+        skill_based: 6,
+        charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
+        weap_alts: 63,
+        akimbo_side_arm: 0,
+        ammo_index: 62,
+        clip_index: 62,
+        spread_scale: 0.6,
+        kind: (1 << 3) | (1 << 10), // WEAPON_TYPE_RIFLE | WEAPON_TYPE_SCOPABLE
+        firing_mode: 1 << 4,        // FIRING_MODE_AUTOMATIC
+        attributes: 1 << 1,         // ATTRIBUT_FAST_RELOAD
+        use_ammo: true,
+        use_clip: true,
+        max_ammo: 60,
+        uses: 1,
+        max_clip: 20,
+        reload_time: 2000,
+        fire_delay_time: 0,
+        next_shot_time: 100,
+        grenade_time: 0,
+        aim_spread_scale_add: 15,
+        max_heat: 0,
+        cool_rate: 0,
+        heat_recovery_time: 0,
+        switch_time_begin: 250,
+        switch_time_finish: 250,
+        alt_switch_time_from: 300,
+        alt_switch_time_to: 300,
+        knockback: 0.0,
+        weap_recoil_duration: 0,
+        weap_recoil_pitch: [0.0, 0.0],
+        weap_recoil_yaw: [0.0, 0.0],
+    },
+    // WP_NQ_JOHNSON_SCOPE (63, NQ wire 62) — M1941 Johnson rifle (scoped).
+    WeaponTableEntry {
+        skill_based: 6,
+        charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
+        weap_alts: 62,
+        akimbo_side_arm: 0,
+        ammo_index: 62,
+        clip_index: 62,
+        spread_scale: 0.1,
+        kind: (1 << 3) | (1 << 11), // WEAPON_TYPE_RIFLE | WEAPON_TYPE_SCOPED
+        firing_mode: 1 << 3,        // FIRING_MODE_SEMI_AUTOMATIC
+        attributes: 1 << 1,         // ATTRIBUT_FAST_RELOAD
+        use_ammo: true,
+        use_clip: true,
+        max_ammo: 60,
+        uses: 1,
+        max_clip: 20,
+        reload_time: 2000,
+        fire_delay_time: 0,
+        next_shot_time: 400,
+        grenade_time: 0,
+        aim_spread_scale_add: 15,
+        max_heat: 0,
+        cool_rate: 0,
+        heat_recovery_time: 0,
+        switch_time_begin: 250,
+        switch_time_finish: 250,
+        alt_switch_time_from: 300,
+        alt_switch_time_to: 300,
+        knockback: 0.0,
+        weap_recoil_duration: 200,
+        weap_recoil_pitch: [1.0, 0.5],
+        weap_recoil_yaw: [0.0, 0.0],
+    },
 ];
 
 #[must_use]
 pub fn weapon_entry_for(game: GameProfile, weapon: i32) -> &'static WeaponTableEntry {
     if weapon >= WP_NUM_WEAPONS as i32 && game.is_community_mod() {
         let mod_idx = (weapon - WP_NUM_WEAPONS as i32) as usize;
-        if let Some(entry) = MOD_WEAPON_TABLE.get(mod_idx) {
+        let mod_table: &[WeaponTableEntry] = match game {
+            GameProfile::NoQuarter => &NQ_MOD_WEAPON_TABLE,
+            _ => &MOD_WEAPON_TABLE,
+        };
+        if let Some(entry) = mod_table.get(mod_idx) {
             return entry;
         }
     }
     let table = match game {
-        GameProfile::Legacy => &WEAPON_TABLE,
+        GameProfile::Legacy | GameProfile::NoQuarter => &WEAPON_TABLE,
         GameProfile::Etmain
         | GameProfile::Etpro
         | GameProfile::Jaymod
         | GameProfile::Silent
-        | GameProfile::Nitmod => &ETMAIN_WEAPON_TABLE,
+        | GameProfile::Nitmod
+        | GameProfile::Etjump => &ETMAIN_WEAPON_TABLE,
     };
     usize::try_from(weapon)
         .ok()

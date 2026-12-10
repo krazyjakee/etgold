@@ -152,6 +152,7 @@ pub use weapons::{
     MAX_WEAP_BANKS_MP, MAX_WEAPS_IN_BANK_MP, ModWeaponMeta, SoundSurface, ViewModelState,
     W_MAX_SND_SURF, WEAPON_BANKS_MP, WeaponAnimState, WeaponCategory, WeaponDef, WeaponId,
     WeaponSelectConfig, WeaponSelectContext, WeaponSelection, mod_weapon_metadata,
-    mortar_crouch_eye_in_water, weapon_bank_index, weapon_def, weapon_equiv,
-    weapon_id_or_mod_fallback, weapon_selectable, zoom_limits,
+    mod_weapon_metadata_for, mortar_crouch_eye_in_water, weapon_bank_index, weapon_def,
+    weapon_equiv, weapon_id_or_mod_fallback, weapon_id_or_mod_fallback_for, weapon_selectable,
+    zoom_limits,
 };

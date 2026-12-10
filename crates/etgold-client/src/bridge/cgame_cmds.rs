@@ -351,20 +351,59 @@ pub fn secondary_unlocked(entry: &(WeaponId, SkillCategory, u8), skills: &[u8]) 
 }
 
 /// `game`'s variant of a vanilla class primary weapon (`bg_classes.c`): ET:Legacy's `legacy`
-/// tables give the Allies the Browning and Bazooka and the Axis the Granatwerfer and MP 34,
-/// where vanilla `etmain` uses the MG42, Panzerfaust, Mortar and Sten for both teams.
+/// and No Quarter (`nq`) tables give the Allies the Browning and Bazooka and the Axis the
+/// Granatwerfer and MP 34, where vanilla `etmain` uses the MG42, Panzerfaust, Mortar and Sten
+/// for both teams.
 #[must_use]
 pub const fn game_primary_weapon(game: ServerGame, team: Team, weapon: WeaponId) -> WeaponId {
     use WeaponId as W;
     match (game, team, weapon) {
-        (ServerGame::Legacy, Team::Allies, W::MobileMg42) => W::MobileBrowning,
-        (ServerGame::Legacy, Team::Allies, W::Panzerfaust) => W::Bazooka,
-        (ServerGame::Legacy, Team::Axis, W::Mortar) => W::Mortar2,
-        (ServerGame::Legacy, Team::Axis, W::Sten) => W::Mp34,
-        (ServerGame::Etmain, _, W::MobileBrowning) => W::MobileMg42,
-        (ServerGame::Etmain, _, W::Bazooka) => W::Panzerfaust,
-        (ServerGame::Etmain, _, W::Mortar2) => W::Mortar,
-        (ServerGame::Etmain, _, W::Mp34) => W::Sten,
+        (ServerGame::Legacy | ServerGame::NoQuarter, Team::Allies, W::MobileMg42) => {
+            W::MobileBrowning
+        }
+        (ServerGame::Legacy | ServerGame::NoQuarter, Team::Allies, W::Panzerfaust) => W::Bazooka,
+        (ServerGame::Legacy | ServerGame::NoQuarter, Team::Axis, W::Mortar) => W::Mortar2,
+        (ServerGame::Legacy | ServerGame::NoQuarter, Team::Axis, W::Sten) => W::Mp34,
+        (
+            ServerGame::Etmain
+            | ServerGame::Etpro
+            | ServerGame::Jaymod
+            | ServerGame::Silent
+            | ServerGame::Nitmod
+            | ServerGame::Etjump,
+            _,
+            W::MobileBrowning,
+        ) => W::MobileMg42,
+        (
+            ServerGame::Etmain
+            | ServerGame::Etpro
+            | ServerGame::Jaymod
+            | ServerGame::Silent
+            | ServerGame::Nitmod
+            | ServerGame::Etjump,
+            _,
+            W::Bazooka,
+        ) => W::Panzerfaust,
+        (
+            ServerGame::Etmain
+            | ServerGame::Etpro
+            | ServerGame::Jaymod
+            | ServerGame::Silent
+            | ServerGame::Nitmod
+            | ServerGame::Etjump,
+            _,
+            W::Mortar2,
+        ) => W::Mortar,
+        (
+            ServerGame::Etmain
+            | ServerGame::Etpro
+            | ServerGame::Jaymod
+            | ServerGame::Silent
+            | ServerGame::Nitmod
+            | ServerGame::Etjump,
+            _,
+            W::Mp34,
+        ) => W::Sten,
         _ => weapon,
     }
 }

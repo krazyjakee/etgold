@@ -68,6 +68,30 @@ fn clean_chat(text: &str) -> String {
         .collect()
 }
 
+/// `CG_DecodeQP` (ETJump `enc_chat` / `enc_tchat`): decodes `=XX` quoted-printable hex escapes,
+/// passing malformed sequences through unchanged.
+fn decode_qp(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'='
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            )
+        {
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Most candidates accepted in a silEnT / N!tmod map-vote list.
 const MAX_MAP_VOTE_CANDIDATES: usize = 32;
 
@@ -279,8 +303,9 @@ impl CGameState {
                     }
                 }
             }
-            "cp" => {
-                // `cp <text> [priority] [prefix]`: with 4 args the prefix is prepended.
+            "cp" | "cpnl" | "announce" => {
+                // `cp <text> [priority] [prefix]` (also ETJump `cpnl` and No Quarter `announce`):
+                // with 4 args the prefix is prepended.
                 let msg = if args.argc() == 4 {
                     format!(
                         "{}{}",
@@ -299,8 +324,9 @@ impl CGameState {
                     icon: None,
                 });
             }
-            "cpm" => {
-                // `cpm "text" [iconType]` (`popupMessageType_t`, default `PM_MESSAGE`).
+            "cpm" | "cpm_map" => {
+                // `cpm "text" [iconType]` (`popupMessageType_t`, default `PM_MESSAGE`);
+                // No Quarter also sends map events via `cpm_map`.
                 out.alerts.push(CGameHudAlert {
                     channel: HudAlertChannel::Popup,
                     message: strip_localization_markers(args.argv(1)),
@@ -318,25 +344,35 @@ impl CGameState {
                     icon: None,
                 });
             }
-            "chat" => {
-                // `chat <text> [clientNum]`.
+            head @ ("chat" | "enc_chat") => {
+                // `chat <text> [clientNum]` (ETJump `enc_chat` quoted-printable encodes `<text>`).
                 let client_num = (args.argc() >= 3)
                     .then(|| atoi(args.argv(2)))
                     .filter(|&n| n >= 0);
-                let mut text = clean_chat(args.argv(1));
+                let raw = if head == "enc_chat" {
+                    decode_qp(args.argv(1))
+                } else {
+                    args.argv(1).to_owned()
+                };
+                let mut text = clean_chat(&raw);
                 if chat_localized(args) {
                     text = strip_localization_markers(&text);
                 }
                 push_chat(out, client_num, text, false, None, None);
             }
-            "tchat" => {
+            head @ ("tchat" | "enc_tchat") => {
                 // `parse_team_chat`: 2.84+ `text client x y z`, 2.83 `text client localize x y
                 // z`, vanilla `text client localize` (location already in the text). The
                 // location is built from the origin unless the text (after its 2-char colour)
-                // starts with `[nol]`.
+                // starts with `[nol]`. ETJump `enc_tchat` quoted-printable encodes `argv(1)`.
                 let tchat = parse_team_chat(args);
                 let client_num = tchat.client_num;
-                let mut text = clean_chat(args.argv(1));
+                let raw = if head == "enc_tchat" {
+                    decode_qp(args.argv(1))
+                } else {
+                    args.argv(1).to_owned()
+                };
+                let mut text = clean_chat(&raw);
                 if tchat.localize {
                     text = strip_localization_markers(&text);
                 }

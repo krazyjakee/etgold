@@ -99,22 +99,25 @@ impl PlayerClass {
     #[must_use]
     pub fn primary_weapons_in(self, team: Team, game: ServerGame) -> &'static [&'static str] {
         match (game, self, team) {
-            // ET:Legacy `legacy`: WP_MORTAR2, WP_MOBILE_BROWNING, WP_BAZOOKA and WP_MP34.
-            (ServerGame::Legacy, Self::Soldier, Team::Axis) => &[
+            // ET:Legacy `legacy` and No Quarter (`nq`): WP_MORTAR2, WP_MOBILE_BROWNING,
+            // WP_BAZOOKA and WP_MP34.
+            (ServerGame::Legacy | ServerGame::NoQuarter, Self::Soldier, Team::Axis) => &[
                 "MP40",
                 "Mobile MG42",
                 "Flamethrower",
                 "Panzerfaust",
                 "Granatwerfer",
             ],
-            (ServerGame::Legacy, Self::Soldier, _) => &[
+            (ServerGame::Legacy | ServerGame::NoQuarter, Self::Soldier, _) => &[
                 "Thompson",
                 "Mobile Browning",
                 "Flamethrower",
                 "Bazooka",
                 "Mortar",
             ],
-            (ServerGame::Legacy, Self::CovertOps, Team::Axis) => &["MP 34", "FG42", "K43 Scoped"],
+            (ServerGame::Legacy | ServerGame::NoQuarter, Self::CovertOps, Team::Axis) => {
+                &["MP 34", "FG42", "K43 Scoped"]
+            }
             (_, class, team) => class.vanilla_primary_weapons(team),
         }
     }

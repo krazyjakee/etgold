@@ -108,8 +108,8 @@ fn server_browser_filtering_sorting_and_compatibility_badges() {
         panic!("expected unknown binary mod to be marked unsupported");
     }
 
-    // Supported community mods (`etpro`, `jaymod`, `silent`, `nitmod` / `n!tmod`) classify as
-    // joinable `ModCompatibility::CommunityMod`.
+    // Supported community mods (`etpro`, `jaymod`, `silent`, `nitmod` / `n!tmod`, `etjump`,
+    // `nq` / `noquarter`) classify as joinable `ModCompatibility::CommunityMod`.
     for (dir, expected) in [
         ("etpro", ServerGame::Etpro),
         ("jaymod", ServerGame::Jaymod),
@@ -117,6 +117,11 @@ fn server_browser_filtering_sorting_and_compatibility_badges() {
         ("silent", ServerGame::Silent),
         ("nitmod", ServerGame::Nitmod),
         ("n!tmod", ServerGame::Nitmod),
+        ("etjump", ServerGame::Etjump),
+        ("etjump-3.2.0", ServerGame::Etjump),
+        ("nq", ServerGame::NoQuarter),
+        ("noquarter", ServerGame::NoQuarter),
+        ("nq_129", ServerGame::NoQuarter),
     ] {
         let compat = ModCompatibility::classify(dir);
         assert!(compat.is_compatible(), "{dir} should be compatible");

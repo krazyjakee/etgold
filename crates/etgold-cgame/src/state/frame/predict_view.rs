@@ -429,8 +429,11 @@ impl CGameRuntime {
             let emitted_weapon = if seat_hides_weapon {
                 WeaponId::None
             } else {
-                crate::weapons::weapon_id_or_mod_fallback(predicted_ps.weapon)
-                    .unwrap_or(WeaponId::None)
+                crate::weapons::weapon_id_or_mod_fallback_for(
+                    self.state.game_profile,
+                    predicted_ps.weapon,
+                )
+                .unwrap_or(WeaponId::None)
             };
             let path = if emitted_weapon == WeaponId::None {
                 ""
@@ -459,7 +462,10 @@ impl CGameRuntime {
                 weapon: if seat_hides_weapon {
                     None
                 } else {
-                    crate::weapons::weapon_id_or_mod_fallback(predicted_ps.weapon)
+                    crate::weapons::weapon_id_or_mod_fallback_for(
+                        self.state.game_profile,
+                        predicted_ps.weapon,
+                    )
                 },
                 e_type: ET_PLAYER,
             });

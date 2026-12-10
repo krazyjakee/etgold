@@ -496,19 +496,31 @@ pub fn preferred_clouds_path(ui_images: &UiVfsImages) -> &'static str {
 /// Stock ET:Legacy mod icon (`ui/assets/mod_*`) for a server's `fs_game` string.
 #[must_use]
 pub fn mod_icon_path(fs_game: &str) -> &'static str {
-    match fs_game.trim().to_ascii_lowercase().as_str() {
+    let lower = fs_game.trim().to_ascii_lowercase();
+    match lower.as_str() {
         "legacy" => "ui/assets/mod_legacy",
         "etmain" | "" => "ui/assets/mod_etmain",
         "etpub" => "ui/assets/mod_etpub",
         "jaymod" => "ui/assets/mod_jaymod",
         "nq" | "noquarter" => "ui/assets/mod_nq",
-        "nitmod" => "ui/assets/mod_nitmod",
+        "nitmod" | "n!tmod" => "ui/assets/mod_nitmod",
         "silent" => "ui/assets/mod_silent",
         "etjump" => "ui/assets/mod_etjump",
         "etrun" => "ui/assets/mod_etrun",
         "tcetest" | "tc" => "ui/assets/mod_tc",
         "tjmod" => "ui/assets/mod_tjmod",
         "etnam" => "ui/assets/mod_etnam",
+        _ if lower.starts_with("jaymod") => "ui/assets/mod_jaymod",
+        _ if lower.starts_with("silent") => "ui/assets/mod_silent",
+        _ if lower.starts_with("nitmod") || lower.starts_with("n!tmod") => "ui/assets/mod_nitmod",
+        _ if lower.starts_with("etjump") => "ui/assets/mod_etjump",
+        _ if lower.starts_with("noquarter")
+            || lower.starts_with("nq_")
+            || lower.starts_with("nq-")
+            || lower.starts_with("nq ") =>
+        {
+            "ui/assets/mod_nq"
+        }
         _ => "ui/assets/mod_unknown",
     }
 }

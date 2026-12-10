@@ -13,9 +13,10 @@ use super::*;
 pub enum ModCompatibility {
     /// Supported stock `etmain` or `legacy` server.
     Compatible,
-    /// Supported community mod (`etpro`, `jaymod`, `silent`, `nitmod`) via ETGold's native Rust
-    /// mod profile (servers enforcing closed-source binary checks such as ETPro `b_anticheat 1`
-    /// may still refuse ETGold: the 32-bit native bridge cannot run mod binaries yet).
+    /// Supported community mod (`etpro`, `jaymod`, `silent`, `nitmod`, `etjump`, `nq`) via
+    /// ETGold's native Rust mod profile (servers enforcing closed-source binary checks such as
+    /// ETPro `b_anticheat 1` may still refuse ETGold: the 32-bit native bridge cannot run mod
+    /// binaries yet).
     CommunityMod {
         /// Server's reported `fs_game` / mod name.
         mod_name: String,
