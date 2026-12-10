@@ -6,6 +6,7 @@ use etgold_cvar::CvarRegistry;
 
 use crate::bridge::ClientGameSession;
 use crate::cmd::{CommandRegistry, CompletionContext};
+use crate::i18n::tr;
 use crate::input::ConsoleCommandEvent;
 use crate::render::CrosshairShaderInfo;
 use crate::ui::state::{CvarStore, DevToolsState, NetGraphHistory, UiOverlays, UiScreen};
@@ -445,16 +446,19 @@ fn render_dropdown_console(
                             .color(egui_colors::ET_TEXT_HEADER),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if et_cancel_button(ui, "CLOSE (~)", egui::vec2(78.0, 20.0)).clicked() {
+                            if et_cancel_button(ui, &tr("CLOSE (~)"), egui::vec2(78.0, 20.0))
+                                .clicked()
+                            {
                                 overlays.show_console = false;
                             }
+                            let dev_label = if overlays.show_dev_tools {
+                                tr("DEV TOOLS: ON")
+                            } else {
+                                tr("DEV TOOLS")
+                            };
                             if et_tab_button(
                                 ui,
-                                if overlays.show_dev_tools {
-                                    "DEV TOOLS: ON"
-                                } else {
-                                    "DEV TOOLS"
-                                },
+                                &dev_label,
                                 overlays.show_dev_tools,
                                 egui::vec2(104.0, 20.0),
                             )
@@ -462,13 +466,14 @@ fn render_dropdown_console(
                             {
                                 overlays.show_dev_tools = !overlays.show_dev_tools;
                             }
+                            let net_label = if overlays.show_netgraph {
+                                tr("NETGRAPH: ON")
+                            } else {
+                                tr("NETGRAPH")
+                            };
                             if et_tab_button(
                                 ui,
-                                if overlays.show_netgraph {
-                                    "NETGRAPH: ON"
-                                } else {
-                                    "NETGRAPH"
-                                },
+                                &net_label,
                                 overlays.show_netgraph,
                                 egui::vec2(98.0, 20.0),
                             )
@@ -568,9 +573,9 @@ fn render_dropdown_console(
                                 .color(egui_colors::ET_TEXT_HOVER),
                         );
                         let hint = if view.connected {
-                            "Chat, or /command (Tab to complete)..."
+                            tr("Chat, or /command (Tab to complete)...")
                         } else {
-                            "Enter command or cvar (Tab to complete)..."
+                            tr("Enter command or cvar (Tab to complete)...")
                         };
                         let resp = ui.add(
                             egui::TextEdit::singleline(&mut console.input_line)
@@ -614,7 +619,9 @@ fn render_dropdown_console(
 
                         let submit_enter =
                             resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if submit_enter || et_button(ui, "RUN", egui::vec2(54.0, 20.0)).clicked() {
+                        if submit_enter
+                            || et_button(ui, &tr("RUN"), egui::vec2(54.0, 20.0)).clicked()
+                        {
                             let line = std::mem::take(&mut console.input_line);
                             if let Some(text) = console.submit_line(&line, view.chat) {
                                 cmd_writer.write(ConsoleCommandEvent(text));

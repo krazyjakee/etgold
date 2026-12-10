@@ -6,6 +6,7 @@
 
 use bevy_egui::egui;
 
+use crate::i18n::tr_shared;
 use crate::ui::theme::egui_colors;
 
 /// Mouse button highlighted inside a painted mouse silhouette icon.
@@ -163,9 +164,14 @@ pub fn render_glyph(ui: &mut egui::Ui, glyph: &InputGlyph, font_size: f32) {
         }
         InputGlyph::Keycap(label) => {
             let key_font = egui::FontId::monospace((font_size * 0.85).max(9.0));
+            let display = if label == "UNBOUND" {
+                tr_shared("UNBOUND").to_string()
+            } else {
+                label.clone()
+            };
             let galley =
                 ui.painter()
-                    .layout_no_wrap(label.clone(), key_font, egui_colors::ACCENT_GOLD);
+                    .layout_no_wrap(display, key_font, egui_colors::ACCENT_GOLD);
             let pad_x = (font_size * 0.36).max(3.5);
             let h = (font_size * 1.22).clamp(13.0, 22.0);
             let w = (galley.size().x + pad_x * 2.0).max(h);
@@ -222,9 +228,14 @@ pub fn render_input_hint(ui: &mut egui::Ui, binding: &str, label: &str, font_siz
         }
         InputGlyph::Keycap(key_label) => {
             let key_font = egui::FontId::monospace((font_size * 0.85).max(9.0));
+            let display = if key_label == "UNBOUND" {
+                tr_shared("UNBOUND").to_string()
+            } else {
+                key_label
+            };
             let key_galley =
                 ui.painter()
-                    .layout_no_wrap(key_label, key_font, egui_colors::ACCENT_GOLD);
+                    .layout_no_wrap(display, key_font, egui_colors::ACCENT_GOLD);
             let pad_x = (font_size * 0.36).max(3.5);
             let gh = (font_size * 1.22).clamp(13.0, 22.0);
             let gw = (key_galley.size().x + pad_x * 2.0).max(gh);

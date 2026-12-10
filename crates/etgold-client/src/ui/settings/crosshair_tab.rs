@@ -4,35 +4,35 @@ use super::*;
 
 /// Classic W:ET sprite crosshairs (`cg_drawCrosshair` `0..=9` -> `gfx/2d/crosshair[a-j]`).
 pub(super) const STOCK_CROSSHAIR_CHOICES: &[(&str, i32)] = &[
-    ("Sprite A", 0),
-    ("Sprite B", 1),
-    ("Sprite C", 2),
-    ("Sprite D", 3),
-    ("Sprite E", 4),
-    ("Sprite F", 5),
-    ("Sprite G", 6),
-    ("Sprite H", 7),
-    ("Sprite I", 8),
-    ("Sprite J", 9),
+    (tr_noop("Sprite A"), 0),
+    (tr_noop("Sprite B"), 1),
+    (tr_noop("Sprite C"), 2),
+    (tr_noop("Sprite D"), 3),
+    (tr_noop("Sprite E"), 4),
+    (tr_noop("Sprite F"), 5),
+    (tr_noop("Sprite G"), 6),
+    (tr_noop("Sprite H"), 7),
+    (tr_noop("Sprite I"), 8),
+    (tr_noop("Sprite J"), 9),
 ];
 
 /// Modern procedural crosshair shapes (`cg_customCrosshair` `1..=4`).
 pub(super) const CUSTOM_CROSSHAIR_CHOICES: &[(&str, i32)] = &[
-    ("Cross", 3),
-    ("Cross + Dot", 1),
-    ("Dot", 2),
-    ("Full Cross", 4),
+    (tr_noop("Cross"), 3),
+    (tr_noop("Cross + Dot"), 1),
+    (tr_noop("Dot"), 2),
+    (tr_noop("Full Cross"), 4),
 ];
 
 /// Crosshair colour swatches (sRGB).
 pub(super) const CROSSHAIR_SWATCHES: &[(&str, [u8; 3])] = &[
-    ("White", [0xFF, 0xFF, 0xFF]),
-    ("Green", [0x4E, 0xF0, 0x4E]),
-    ("Cyan", [0x3F, 0xF4, 0xFF]),
-    ("Yellow", [0xFF, 0xE8, 0x3A]),
-    ("Gold", [0xF2, 0xC1, 0x4E]),
-    ("Magenta", [0xFF, 0x4F, 0xD8]),
-    ("Red", [0xFF, 0x3B, 0x30]),
+    (tr_noop("White"), [0xFF, 0xFF, 0xFF]),
+    (tr_noop("Green"), [0x4E, 0xF0, 0x4E]),
+    (tr_noop("Cyan"), [0x3F, 0xF4, 0xFF]),
+    (tr_noop("Yellow"), [0xFF, 0xE8, 0x3A]),
+    (tr_noop("Gold"), [0xF2, 0xC1, 0x4E]),
+    (tr_noop("Magenta"), [0xFF, 0x4F, 0xD8]),
+    (tr_noop("Red"), [0xFF, 0x3B, 0x30]),
 ];
 
 /// Preview scale: one 640x480 crosshair unit in preview points (1080p).
@@ -89,7 +89,7 @@ pub(super) fn crosshair_color_row(ui: &mut egui::Ui, current: [u8; 4]) -> Option
         for &(name, rgb) in CROSSHAIR_SWATCHES {
             let selected = current[..3] == rgb;
             if color_swatch(ui, rgb, selected)
-                .on_hover_text(name)
+                .on_hover_text(tr(name))
                 .clicked()
             {
                 out = Some([rgb[0], rgb[1], rgb[2], current[3]]);
@@ -98,7 +98,7 @@ pub(super) fn crosshair_color_row(ui: &mut egui::Ui, current: [u8; 4]) -> Option
         let mut picked = current;
         if ui
             .color_edit_button_srgba_unmultiplied(&mut picked)
-            .on_hover_text("Custom colour")
+            .on_hover_text(tr("Custom colour"))
             .changed()
         {
             out = Some(picked);
@@ -217,21 +217,21 @@ pub(super) fn crosshair_preview(ui: &mut egui::Ui, cvars: &CvarRegistry) {
             );
         };
         if hidden {
-            muted("Crosshair hidden");
+            muted(&tr("Crosshair hidden"));
         } else if let Some(parsed) = custom {
             let style = parsed.resolve(100, spread, false);
             paint_custom_crosshair(&painter, rect.center(), &style, CROSSHAIR_PREVIEW_UNIT);
         } else {
-            muted("Classic sprite\n(previewed in game)");
+            muted(&tr("Classic sprite\n(previewed in game)"));
         }
 
         ui.add_enabled_ui(custom.is_some() && !hidden, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().slider_width = 110.0;
-                ui.label("Spread");
+                ui.label(tr("Spread"));
                 if ui
                     .add(egui::Slider::new(&mut spread, 0.0..=1.0).show_value(false))
-                    .on_hover_text("Preview only: simulates weapon spread while firing.")
+                    .on_hover_text(tr("Preview only: simulates weapon spread while firing."))
                     .changed()
                 {
                     ui.data_mut(|d| d.insert_temp(spread_id, spread));
@@ -250,7 +250,7 @@ pub(super) fn render_crosshair_settings(
     use crate::ui::crosshair::{
         CROSSHAIR_PRESETS, apply_crosshair_preset, crosshair_preset_active,
     };
-    et_subwindow(ui, "CROSSHAIR", |ui| {
+    et_subwindow(ui, &tr("CROSSHAIR"), |ui| {
         let draw = cvars.get_i32("cg_drawCrosshair").unwrap_or(1);
         let custom_mode = cvars.get_i32("cg_customCrosshair").unwrap_or(0);
         let modern = (1..=4).contains(&custom_mode);
@@ -259,7 +259,7 @@ pub(super) fn render_crosshair_settings(
             crosshair_preview(ui, cvars);
             ui.add_space(12.0);
             ui.vertical(|ui| {
-                ui.label(egui::RichText::new("PRESETS").color(egui_colors::TEXT_MUTED));
+                ui.label(egui::RichText::new(tr("PRESETS")).color(egui_colors::TEXT_MUTED));
                 ui.horizontal_wrapped(|ui| {
                     for preset in CROSSHAIR_PRESETS {
                         let size = egui::vec2(84.0, 22.0);
@@ -279,29 +279,31 @@ pub(super) fn render_crosshair_settings(
                     .num_columns(2)
                     .spacing([16.0, 8.0])
                     .show(ui, |ui| {
-                        ui.label("Show Crosshair");
+                        ui.label(tr("Show Crosshair"));
                         let mut visible = draw >= 0;
-                        if ui.checkbox(&mut visible, "Enabled").changed() {
+                        if ui.checkbox(&mut visible, tr("Enabled")).changed() {
                             let _ = cvars.set_i32("cg_drawCrosshair", if visible { 1 } else { -1 });
                             hud.crosshair.visible = visible;
                         }
                         ui.end_row();
 
-                        ui.label("Style");
+                        ui.label(tr("Style"));
                         ui.horizontal(|ui| {
                             if ui
-                                .selectable_label(modern, "Modern")
-                                .on_hover_text("Crisp procedural crosshair (cg_customCrosshair).")
+                                .selectable_label(modern, tr("Modern"))
+                                .on_hover_text(tr(
+                                    "Crisp procedural crosshair (cg_customCrosshair).",
+                                ))
                                 .clicked()
                                 && !modern
                             {
                                 let _ = cvars.set_i32("cg_customCrosshair", 3);
                             }
                             if ui
-                                .selectable_label(!modern, "Classic Sprite")
-                                .on_hover_text(
+                                .selectable_label(!modern, tr("Classic Sprite"))
+                                .on_hover_text(tr(
                                     "Original W:ET sprite crosshairs (cg_drawCrosshair).",
-                                )
+                                ))
                                 .clicked()
                                 && modern
                             {
@@ -311,10 +313,10 @@ pub(super) fn render_crosshair_settings(
                         ui.end_row();
 
                         if modern {
-                            ui.label("Shape");
+                            ui.label(tr("Shape"));
                             cvar_choice(ui, cvars, "cg_customCrosshair", CUSTOM_CROSSHAIR_CHOICES);
                         } else {
-                            ui.label("Sprite");
+                            ui.label(tr("Sprite"));
                             cvar_choice(ui, cvars, "cg_drawCrosshair", STOCK_CROSSHAIR_CHOICES);
                         }
                         ui.end_row();
@@ -333,7 +335,7 @@ pub(super) fn render_crosshair_settings(
                     render_classic_crosshair_rows(ui, cvars);
                 }
 
-                ui.label("Position Offset");
+                ui.label(tr("Position Offset"));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().slider_width = 90.0;
                     ui.label("X");
@@ -350,26 +352,34 @@ pub(super) fn render_crosshair_settings(
             .num_columns(2)
             .spacing([20.0, 8.0])
             .show(ui, |ui| {
-                ui.label("Target Names (cg_drawCrosshairNames)");
-                cvar_checkbox(ui, cvars, "cg_drawCrosshairNames", "Enabled");
+                ui.label(tr("Target Names (cg_drawCrosshairNames)"));
+                cvar_checkbox(ui, cvars, "cg_drawCrosshairNames", &tr("Enabled"));
                 ui.end_row();
 
-                ui.label("Target Info (cg_drawCrosshairInfo)");
+                ui.label(tr("Target Info (cg_drawCrosshairInfo)"));
                 cvar_bits(
                     ui,
                     cvars,
                     "cg_drawCrosshairInfo",
                     7,
-                    &[(1, "Health bar"), (2, "Class"), (4, "Rank")],
+                    &[
+                        (1, tr_noop("Health bar")),
+                        (2, tr_noop("Class")),
+                        (4, tr_noop("Rank")),
+                    ],
                 );
                 ui.end_row();
 
-                ui.label("Weapon Stability (cg_drawSpreadScale)");
+                ui.label(tr("Weapon Stability (cg_drawSpreadScale)"));
                 cvar_choice(
                     ui,
                     cvars,
                     "cg_drawSpreadScale",
-                    &[("Off", 0), ("Scoped weapons", 1), ("Always", 2)],
+                    &[
+                        (tr_noop("Off"), 0),
+                        (tr_noop("Scoped weapons"), 1),
+                        (tr_noop("Always"), 2),
+                    ],
                 );
                 ui.end_row();
             });
@@ -395,13 +405,13 @@ pub(super) fn render_modern_crosshair_rows(ui: &mut egui::Ui, cvars: &mut CvarRe
         let _ = cvars.set("cg_customCrosshairDotOutlineColor", &hex);
     };
 
-    ui.label("Colour");
+    ui.label(tr("Colour"));
     if let Some(c) = crosshair_color_row(ui, fill) {
         set_fill(cvars, c);
     }
     ui.end_row();
 
-    ui.label("Opacity");
+    ui.label(tr("Opacity"));
     let mut alpha = f32::from(fill[3]) / 255.0;
     if ui
         .add(egui::Slider::new(&mut alpha, 0.1..=1.0).fixed_decimals(2))
@@ -412,28 +422,28 @@ pub(super) fn render_modern_crosshair_rows(ui: &mut egui::Ui, cvars: &mut CvarRe
     ui.end_row();
 
     if has_cross {
-        ui.label("Thickness");
+        ui.label(tr("Thickness"));
         cvar_slider_step(ui, cvars, "cg_customCrosshairCrossWidth", 0.25..=4.0, 0.25);
         ui.end_row();
 
-        ui.label("Length");
+        ui.label(tr("Length"));
         cvar_slider_step(ui, cvars, "cg_customCrosshairCrossLength", 1.0..=16.0, 0.25);
         ui.end_row();
 
         if mode != 4 {
-            ui.label("Center Gap");
+            ui.label(tr("Center Gap"));
             cvar_slider_step(ui, cvars, "cg_customCrosshairCrossGap", 0.0..=10.0, 0.25);
             ui.end_row();
         }
     }
 
     if has_dot {
-        ui.label("Dot Size");
+        ui.label(tr("Dot Size"));
         cvar_slider_step(ui, cvars, "cg_customCrosshairDotWidth", 0.5..=6.0, 0.25);
         ui.end_row();
     }
 
-    ui.label("Outline");
+    ui.label(tr("Outline"));
     ui.horizontal(|ui| {
         ui.spacing_mut().slider_width = 90.0;
         let mut width = cvars
@@ -447,7 +457,7 @@ pub(super) fn render_modern_crosshair_rows(ui: &mut egui::Ui, cvars: &mut CvarRe
                     .step_by(0.25)
                     .fixed_decimals(2),
             )
-            .on_hover_text("Outline width (0 = none)")
+            .on_hover_text(tr("Outline width (0 = none)"))
             .changed()
         {
             let v = format!("{width:.2}");
@@ -455,7 +465,7 @@ pub(super) fn render_modern_crosshair_rows(ui: &mut egui::Ui, cvars: &mut CvarRe
             let _ = cvars.set("cg_customCrosshairDotOutlineWidth", &v);
         }
         let mut out_alpha = f32::from(outline[3]) / 255.0;
-        ui.label("Opacity");
+        ui.label(tr("Opacity"));
         if ui
             .add(egui::Slider::new(&mut out_alpha, 0.0..=1.0).fixed_decimals(2))
             .changed()
@@ -469,7 +479,7 @@ pub(super) fn render_modern_crosshair_rows(ui: &mut egui::Ui, cvars: &mut CvarRe
             .get_i32("cg_customCrosshairCrossOutlineRounded")
             .unwrap_or(1)
             != 0;
-        if ui.checkbox(&mut rounded, "Rounded").changed() {
+        if ui.checkbox(&mut rounded, tr("Rounded")).changed() {
             let v = i32::from(rounded);
             let _ = cvars.set_i32("cg_customCrosshairCrossOutlineRounded", v);
             let _ = cvars.set_i32("cg_customCrosshairDotOutlineRounded", v);
@@ -478,7 +488,7 @@ pub(super) fn render_modern_crosshair_rows(ui: &mut egui::Ui, cvars: &mut CvarRe
     ui.end_row();
 
     if has_cross {
-        ui.label("Spread Expansion");
+        ui.label(tr("Spread Expansion"));
         cvar_slider_step(
             ui,
             cvars,
@@ -488,7 +498,7 @@ pub(super) fn render_modern_crosshair_rows(ui: &mut egui::Ui, cvars: &mut CvarRe
         );
         ui.end_row();
 
-        ui.label("Airborne Multiplier");
+        ui.label(tr("Airborne Multiplier"));
         cvar_slider_step(
             ui,
             cvars,
@@ -499,18 +509,18 @@ pub(super) fn render_modern_crosshair_rows(ui: &mut egui::Ui, cvars: &mut CvarRe
         ui.end_row();
     }
 
-    ui.label("Health Tint");
-    cvar_checkbox(ui, cvars, "cg_customCrosshairHealth", "Colour by health");
+    ui.label(tr("Health Tint"));
+    cvar_checkbox(ui, cvars, "cg_customCrosshairHealth", &tr("Colour by health"));
     ui.end_row();
 }
 
 /// Classic sprite crosshair rows (`cg_crosshairSize`, `cg_crosshairColor`, ...).
 pub(super) fn render_classic_crosshair_rows(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
-    ui.label("Size");
+    ui.label(tr("Size"));
     cvar_slider_step(ui, cvars, "cg_crosshairSize", 16.0..=96.0, 1.0);
     ui.end_row();
 
-    ui.label("Colour");
+    ui.label(tr("Colour"));
     let current = cvar_color_u8(cvars, "cg_crosshairColor", [1.0; 4]);
     if let Some(c) = crosshair_color_row(ui, [current[0], current[1], current[2], 255]) {
         let _ = cvars.set(
@@ -520,15 +530,15 @@ pub(super) fn render_classic_crosshair_rows(ui: &mut egui::Ui, cvars: &mut CvarR
     }
     ui.end_row();
 
-    ui.label("Opacity");
+    ui.label(tr("Opacity"));
     cvar_slider_step(ui, cvars, "cg_crosshairAlpha", 0.1..=1.0, 0.05);
     ui.end_row();
 
-    ui.label("Weapon Spread");
-    cvar_checkbox(ui, cvars, "cg_crosshairPulse", "Expand with spread");
+    ui.label(tr("Weapon Spread"));
+    cvar_checkbox(ui, cvars, "cg_crosshairPulse", &tr("Expand with spread"));
     ui.end_row();
 
-    ui.label("Health Tint");
-    cvar_checkbox(ui, cvars, "cg_crosshairHealth", "Colour by health");
+    ui.label(tr("Health Tint"));
+    cvar_checkbox(ui, cvars, "cg_crosshairHealth", &tr("Colour by health"));
     ui.end_row();
 }

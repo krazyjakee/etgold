@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 
 use bevy::prelude::*;
 
+use crate::i18n::tr_noop;
 use crate::ui::hud::HudAnchor;
 use crate::ui::virtual_screen::{HAnchor, VAnchor, VIRTUAL_HEIGHT, VIRTUAL_WIDTH, VRect};
 
@@ -137,15 +138,15 @@ impl AnchorPoint {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::TopLeft => "Top left",
-            Self::TopMiddle => "Top middle",
-            Self::TopRight => "Top right",
-            Self::MiddleRight => "Middle right",
-            Self::BottomRight => "Bottom right",
-            Self::BottomMiddle => "Bottom middle",
-            Self::BottomLeft => "Bottom left",
-            Self::MiddleLeft => "Middle left",
-            Self::Center => "Center",
+            Self::TopLeft => tr_noop("Top left"),
+            Self::TopMiddle => tr_noop("Top middle"),
+            Self::TopRight => tr_noop("Top right"),
+            Self::MiddleRight => tr_noop("Middle right"),
+            Self::BottomRight => tr_noop("Bottom right"),
+            Self::BottomMiddle => tr_noop("Bottom middle"),
+            Self::BottomLeft => tr_noop("Bottom left"),
+            Self::MiddleLeft => tr_noop("Middle left"),
+            Self::Center => tr_noop("Center"),
         }
     }
 }

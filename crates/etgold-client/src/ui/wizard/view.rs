@@ -59,7 +59,7 @@ pub fn render_first_launch_wizard_system(
 
     let emblem_id = brand::egui_emblem_texture(ctx, &mut emblem_tex).map(|t| t.id());
 
-    egui::Window::new("ETGOLD FIRST-RUN SETUP")
+    egui::Window::new(tr("ETGOLD FIRST-RUN SETUP"))
         .id(egui::Id::new("etgold_setup_wizard"))
         .title_bar(false)
         .frame(et_ingame_frame())
@@ -68,7 +68,7 @@ pub fn render_first_launch_wizard_system(
         .resizable(false)
         .fixed_size([win_w, win_h])
         .show(ctx, |ui| {
-            et_titlebar(ui, "ETGOLD — FIRST-RUN SETUP", |ui| {
+            et_titlebar(ui, &tr("ETGOLD — FIRST-RUN SETUP"), |ui| {
                 ui.label(
                     egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
                         .size(11.0)
@@ -144,11 +144,11 @@ pub fn render_first_launch_wizard_system(
 
 pub(super) fn render_step_strip(ui: &mut egui::Ui, active: OnboardingStep) {
     const LABELS: [&str; 5] = [
-        "1. WELCOME",
-        "2. LICENSE",
-        "3. GAME ASSETS",
-        "4. HD TEXTURES",
-        "5. PROFILE & KEYS",
+        tr_noop("1. WELCOME"),
+        tr_noop("2. LICENSE"),
+        tr_noop("3. GAME ASSETS"),
+        tr_noop("4. HD TEXTURES"),
+        tr_noop("5. PROFILE & KEYS"),
     ];
     let cur = active.index();
     et_box_frame(
@@ -166,7 +166,7 @@ pub(super) fn render_step_strip(ui: &mut egui::Ui, active: OnboardingStep) {
                 } else {
                     ("", egui_colors::TEXT_MUTED, false)
                 };
-                let mut text = egui::RichText::new(format!("{prefix}{label}"))
+                let mut text = egui::RichText::new(format!("{prefix}{}", tr(label)))
                     .size(11.0)
                     .color(fg);
                 if strong {
@@ -186,18 +186,18 @@ pub(super) fn render_welcome_step(
     use_detected: &mut Option<PathBuf>,
 ) {
     if let Some(valid) = wizard.first_valid_detected().cloned() {
-        et_subwindow(ui, "EXISTING INSTALLATION DETECTED", |ui| {
+        et_subwindow(ui, &tr("EXISTING INSTALLATION DETECTED"), |ui| {
             ui.label(
-                egui::RichText::new(
+                egui::RichText::new(tr(
                     "ETGold uses the free official Wolfenstein: Enemy Territory 2.60b base game files (pak0.pk3, pak1.pk3, pak2.pk3).",
-                )
+                ))
                 .size(12.5)
                 .color(egui_colors::TEXT_PARCHMENT),
             );
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("✔ VERIFIED")
+                    egui::RichText::new(tr("✔ VERIFIED"))
                         .strong()
                         .monospace()
                         .color(egui_colors::ACCENT_COMPATIBLE),
@@ -210,46 +210,60 @@ pub(super) fn render_welcome_step(
             });
             ui.add_space(4.0);
             ui.label(
-                egui::RichText::new(
+                egui::RichText::new(tr(
                     "All three required official archives are already present on this machine.",
-                )
+                ))
                 .size(12.0)
                 .color(egui_colors::TEXT_MUTED),
             );
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if et_primary_button(ui, "USE DETECTED INSTALLATION", egui::vec2(220.0, 28.0))
-                    .clicked()
+                if et_primary_button(
+                    ui,
+                    &tr("USE DETECTED INSTALLATION"),
+                    egui::vec2(220.0, 28.0),
+                )
+                .clicked()
                 {
                     *use_detected = Some(valid.base_path);
                 }
                 ui.add_space(8.0);
-                if et_button(ui, "DOWNLOAD FRESH COPY INSTEAD", egui::vec2(220.0, 28.0)).clicked() {
+                if et_button(
+                    ui,
+                    &tr("DOWNLOAD FRESH COPY INSTEAD"),
+                    egui::vec2(220.0, 28.0),
+                )
+                .clicked()
+                {
                     wizard.step = OnboardingStep::LicenseAgreement;
                 }
             });
         });
     } else {
-        et_subwindow(ui, "AUTOMATIC OFFICIAL ASSET SETUP", |ui| {
+        et_subwindow(ui, &tr("AUTOMATIC OFFICIAL ASSET SETUP"), |ui| {
             ui.label(
-                egui::RichText::new(
+                egui::RichText::new(tr(
                     "ETGold uses the free official Wolfenstein: Enemy Territory 2.60b base game files (pak0.pk3, pak1.pk3, pak2.pk3).",
-                )
+                ))
                 .size(12.5)
                 .color(egui_colors::TEXT_PARCHMENT),
             );
             ui.add_space(6.0);
             ui.label(
-                egui::RichText::new(
+                egui::RichText::new(tr(
                     "No existing installation was found on this system. Accept the id Software license agreement on the next step to download and verify (SHA-256) the official archives (~218 MB) into your user data folder.",
-                )
+                ))
                 .size(12.0)
                 .color(egui_colors::TEXT_MUTED),
             );
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if et_primary_button(ui, "CONTINUE TO LICENSE AGREEMENT", egui::vec2(250.0, 30.0))
-                    .clicked()
+                if et_primary_button(
+                    ui,
+                    &tr("CONTINUE TO LICENSE AGREEMENT"),
+                    egui::vec2(250.0, 30.0),
+                )
+                .clicked()
                 {
                     wizard.step = OnboardingStep::LicenseAgreement;
                 }
@@ -265,12 +279,12 @@ pub(super) fn render_eula_step(
 ) {
     et_subwindow(
         ui,
-        "WOLFENSTEIN: ENEMY TERRITORY — LICENSE AGREEMENT (EULA)",
+        &tr("WOLFENSTEIN: ENEMY TERRITORY — LICENSE AGREEMENT (EULA)"),
         |ui| {
             ui.label(
-                egui::RichText::new(
+                egui::RichText::new(tr(
                     "Please review and accept the official id Software Limited Use Software License Agreement before ETGold downloads the official game archives.",
-                )
+                ))
                 .size(12.0)
                 .color(egui_colors::TEXT_MUTED),
             );
@@ -301,9 +315,9 @@ pub(super) fn render_eula_step(
             ui.add_space(10.0);
             ui.checkbox(
                 &mut wizard.eula_checked,
-                egui::RichText::new(
+                egui::RichText::new(tr(
                     "I have read and agree to the Wolfenstein: Enemy Territory End User License Agreement.",
-                )
+                ))
                 .size(12.5)
                 .strong()
                 .color(egui_colors::TEXT_PARCHMENT),
@@ -313,7 +327,7 @@ pub(super) fn render_eula_step(
 
     ui.add_space(10.0);
     ui.horizontal(|ui| {
-        if et_cancel_button(ui, "BACK", egui::vec2(100.0, 28.0)).clicked() {
+        if et_cancel_button(ui, &tr("BACK"), egui::vec2(100.0, 28.0)).clicked() {
             wizard.step = OnboardingStep::Welcome;
         }
         ui.add_space(10.0);
@@ -321,7 +335,7 @@ pub(super) fn render_eula_step(
             .add_enabled_ui(wizard.eula_checked, |ui| {
                 et_primary_button(
                     ui,
-                    "ACCEPT & DOWNLOAD OFFICIAL FILES (~218 MB)",
+                    &tr("ACCEPT & DOWNLOAD OFFICIAL FILES (~218 MB)"),
                     egui::vec2(330.0, 28.0),
                 )
             })
@@ -341,93 +355,94 @@ pub(super) fn render_download_step(
     cancel_download: &mut bool,
 ) {
     let specs = official_wet_pak_specs();
-    et_subwindow(ui, "DOWNLOADING & VERIFYING OFFICIAL GAME ARCHIVES", |ui| {
-        ui.label(
-            egui::RichText::new(format!(
-                "Destination: {}",
-                home_path.join("etmain").display()
-            ))
-            .size(11.5)
-            .monospace()
-            .color(egui_colors::TEXT_MUTED),
-        );
-        ui.add_space(8.0);
-
-        if let Some(progress) = &wizard.download_progress {
-            let stage_label = match progress.stage {
-                DownloadStage::Downloading => "Downloading",
-                DownloadStage::Verifying => "Verifying SHA-256",
-                DownloadStage::Installing => "Installing",
-            };
-            let pct = (progress.overall_fraction() * 100.0).clamp(0.0, 100.0);
+    et_subwindow(
+        ui,
+        &tr("DOWNLOADING & VERIFYING OFFICIAL GAME ARCHIVES"),
+        |ui| {
+            let dest_str = home_path.join("etmain").display().to_string();
             ui.label(
-                egui::RichText::new(format!(
-                    "{stage_label} {} ({}/{}) — {:.1}%",
-                    progress.current_file,
-                    progress.file_index + 1,
-                    progress.file_count,
-                    pct
-                ))
-                .size(13.0)
-                .strong()
-                .color(egui_colors::ACCENT_GOLD),
+                egui::RichText::new(tr_fmt("Destination: %s", &[&dest_str]))
+                    .size(11.5)
+                    .monospace()
+                    .color(egui_colors::TEXT_MUTED),
             );
-            ui.add_space(6.0);
+            ui.add_space(8.0);
 
-            et_progress_bar(
-                ui,
-                progress.overall_fraction(),
-                20.0,
-                format!(
-                    "{} / {}",
-                    format_bytes(progress.overall_bytes),
-                    format_bytes(progress.overall_total)
-                ),
-            );
-            ui.add_space(6.0);
-
-            let speed_txt = if progress.bytes_per_sec > 1.0 {
-                format!("{}/s", format_bytes(progress.bytes_per_sec as u64))
-            } else {
-                "—".to_owned()
-            };
-            let eta_txt = progress
-                .eta_secs()
-                .map(format_eta)
-                .unwrap_or_else(|| "calculating…".to_owned());
-            ui.horizontal(|ui| {
+            if let Some(progress) = &wizard.download_progress {
+                let stage_label = match progress.stage {
+                    DownloadStage::Downloading => tr("Downloading"),
+                    DownloadStage::Verifying => tr("Verifying SHA-256"),
+                    DownloadStage::Installing => tr("Installing"),
+                };
+                let pct = (progress.overall_fraction() * 100.0).clamp(0.0, 100.0);
                 ui.label(
-                    egui::RichText::new(format!("Speed: {speed_txt}"))
-                        .size(12.0)
-                        .monospace()
-                        .color(egui_colors::TEXT_PARCHMENT),
-                );
-                ui.separator();
-                ui.label(
-                    egui::RichText::new(format!("ETA: {eta_txt}"))
-                        .size(12.0)
-                        .monospace()
-                        .color(egui_colors::TEXT_PARCHMENT),
-                );
-                ui.separator();
-                ui.label(
-                    egui::RichText::new("SHA-256 Verified")
-                        .size(11.5)
-                        .color(egui_colors::ACCENT_COMPATIBLE),
-                );
-            });
-        } else if wizard.downloader.is_some() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(
-                    egui::RichText::new(
-                        "Connecting to official Wolfenstein: Enemy Territory mirror…",
-                    )
+                    egui::RichText::new(format!(
+                        "{stage_label} {} ({}/{}) — {:.1}%",
+                        progress.current_file,
+                        progress.file_index + 1,
+                        progress.file_count,
+                        pct
+                    ))
                     .size(13.0)
-                    .color(egui_colors::TEXT_PARCHMENT),
+                    .strong()
+                    .color(egui_colors::ACCENT_GOLD),
                 );
-            });
-        }
+                ui.add_space(6.0);
+
+                et_progress_bar(
+                    ui,
+                    progress.overall_fraction(),
+                    20.0,
+                    format!(
+                        "{} / {}",
+                        format_bytes(progress.overall_bytes),
+                        format_bytes(progress.overall_total)
+                    ),
+                );
+                ui.add_space(6.0);
+
+                let speed_txt = if progress.bytes_per_sec > 1.0 {
+                    format!("{}/s", format_bytes(progress.bytes_per_sec as u64))
+                } else {
+                    "—".to_owned()
+                };
+                let eta_txt = progress
+                    .eta_secs()
+                    .map(format_eta)
+                    .unwrap_or_else(|| tr("calculating…"));
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(tr_fmt("Speed: %s", &[&speed_txt]))
+                            .size(12.0)
+                            .monospace()
+                            .color(egui_colors::TEXT_PARCHMENT),
+                    );
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new(tr_fmt("ETA: %s", &[&eta_txt]))
+                            .size(12.0)
+                            .monospace()
+                            .color(egui_colors::TEXT_PARCHMENT),
+                    );
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new(tr("SHA-256 Verified"))
+                            .size(11.5)
+                            .color(egui_colors::ACCENT_COMPATIBLE),
+                    );
+                });
+            } else if wizard.downloader.is_some() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(
+                        egui::RichText::new(tr(
+                            "Connecting to official Wolfenstein: Enemy Territory mirror…",
+                        ))
+                        .size(13.0)
+                        .color(egui_colors::TEXT_PARCHMENT),
+                    );
+                });
+            }
 
         ui.add_space(10.0);
 
@@ -483,15 +498,15 @@ pub(super) fn render_download_step(
     ui.add_space(10.0);
     ui.horizontal(|ui| {
         if wizard.downloader.is_some() {
-            if et_cancel_button(ui, "CANCEL DOWNLOAD", egui::vec2(160.0, 28.0)).clicked() {
+            if et_cancel_button(ui, &tr("CANCEL DOWNLOAD"), egui::vec2(160.0, 28.0)).clicked() {
                 *cancel_download = true;
             }
         } else {
-            if et_cancel_button(ui, "BACK", egui::vec2(100.0, 28.0)).clicked() {
+            if et_cancel_button(ui, &tr("BACK"), egui::vec2(100.0, 28.0)).clicked() {
                 *cancel_download = true;
             }
             ui.add_space(8.0);
-            if et_primary_button(ui, "RETRY DOWNLOAD", egui::vec2(180.0, 28.0)).clicked() {
+            if et_primary_button(ui, &tr("RETRY DOWNLOAD"), egui::vec2(180.0, 28.0)).clicked() {
                 *start_download = true;
             }
         }
@@ -517,19 +532,21 @@ pub(super) fn render_hd_textures_step(
     let can_install_or_toggle =
         has_download || matches!(status, PackStatus::Disabled | PackStatus::Enabled);
 
-    et_subwindow(ui, "HD TEXTURES (ENABLED BY DEFAULT)", |ui| {
+    et_subwindow(ui, &tr("HD TEXTURES (ENABLED BY DEFAULT)"), |ui| {
         hd_textures::render_pack_info(ui);
         if can_install_or_toggle {
             ui.add_enabled_ui(!pack.is_busy() || pack.is_cancelling(), |ui| {
-                ui.checkbox(&mut wizard.skip_hd_textures, "Skip HD textures");
+                ui.checkbox(&mut wizard.skip_hd_textures, tr("Skip HD textures"));
             });
         } else {
-            ui.label(
+            ui.label(tr(
                 "Continue setup to finish creating your profile; you can install the pack later \
                  once hosted.",
-            );
+            ));
         }
-        ui.label("You can manage the pack later in Options → System → Graphics.");
+        ui.label(tr(
+            "You can manage the pack later in Options → System → Graphics.",
+        ));
         hd_textures::render_install_status(ui, pack);
     });
 
@@ -541,7 +558,7 @@ pub(super) fn render_hd_textures_step(
     ui.horizontal(|ui| {
         if ui
             .add_enabled_ui(!pack.is_busy(), |ui| {
-                et_cancel_button(ui, "BACK", egui::vec2(100.0, 28.0))
+                et_cancel_button(ui, &tr("BACK"), egui::vec2(100.0, 28.0))
             })
             .inner
             .clicked()
@@ -550,7 +567,7 @@ pub(super) fn render_hd_textures_step(
         }
         if can_continue {
             ui.add_space(10.0);
-            if et_primary_button(ui, "NEXT", egui::vec2(120.0, 28.0)).clicked() {
+            if et_primary_button(ui, &tr("NEXT"), egui::vec2(120.0, 28.0)).clicked() {
                 go_next = true;
             }
         }
@@ -590,7 +607,7 @@ pub(super) fn render_profile_step(
     if let Some(base) = &wizard.resolved_base_path {
         ui.horizontal(|ui| {
             ui.label(
-                egui::RichText::new("✔ GAME ASSETS READY")
+                egui::RichText::new(tr("✔ GAME ASSETS READY"))
                     .monospace()
                     .strong()
                     .color(egui_colors::ACCENT_COMPATIBLE),
@@ -606,24 +623,29 @@ pub(super) fn render_profile_step(
     }
 
     if !wizard.etkey_candidates.is_empty() {
-        et_subwindow(ui, "PLAYER IDENTITY (ETKEY)", |ui| {
+        et_subwindow(ui, &tr("PLAYER IDENTITY (ETKEY)"), |ui| {
             if wizard.offers_etkey_import_in(home_path) {
                 ui.label(
-                    egui::RichText::new(
+                    egui::RichText::new(tr(
                         "Import your existing etkey to preserve your GUID (XP save, stats, admin levels) on servers.",
-                    )
+                    ))
                     .size(12.0)
                     .color(egui_colors::TEXT_MUTED),
                 );
                 let candidates = wizard.etkey_candidates.clone();
                 for (i, cand) in candidates.iter().enumerate() {
-                    let label = format!("Import {}  (GUID {})", cand.path.display(), cand.guid);
+                    let path_str = cand.path.display().to_string();
+                    let label = tr_fmt("Import %s  (GUID %s)", &[&path_str, &cand.guid]);
                     ui.radio_value(&mut wizard.etkey_import, Some(i), label);
                 }
-                ui.radio_value(&mut wizard.etkey_import, None, "Generate a new identity");
+                ui.radio_value(
+                    &mut wizard.etkey_import,
+                    None,
+                    tr("Generate a new identity"),
+                );
             } else {
                 ui.label(
-                    egui::RichText::new("ETGold already has an etkey; it will be kept.")
+                    egui::RichText::new(tr("ETGold already has an etkey; it will be kept."))
                         .size(12.0)
                         .color(egui_colors::TEXT_MUTED),
                 );
@@ -633,7 +655,7 @@ pub(super) fn render_profile_step(
     }
 
     if let Some(identity) = wizard.identity.as_mut() {
-        et_subwindow(ui, "PLAYER PROFILE & CONTROLS", |ui| {
+        et_subwindow(ui, &tr("PLAYER PROFILE & CONTROLS"), |ui| {
             render_identity_step(ui, identity);
         });
     }
@@ -646,13 +668,13 @@ pub(super) fn render_profile_step(
 
     ui.add_space(10.0);
     ui.horizontal(|ui| {
-        if et_cancel_button(ui, "BACK", egui::vec2(100.0, 28.0)).clicked() {
+        if et_cancel_button(ui, &tr("BACK"), egui::vec2(100.0, 28.0)).clicked() {
             wizard.step = OnboardingStep::HdTextures;
         }
         ui.add_space(10.0);
         if ui
             .add_enabled_ui(valid_profile && wizard.resolved_base_path.is_some(), |ui| {
-                et_primary_button(ui, "ENTER ETGOLD", egui::vec2(220.0, 30.0))
+                et_primary_button(ui, &tr("ENTER ETGOLD"), egui::vec2(220.0, 30.0))
             })
             .inner
             .clicked()
@@ -668,24 +690,24 @@ pub(super) fn render_identity_step(ui: &mut egui::Ui, identity: &mut WizardIdent
         .num_columns(2)
         .spacing([12.0, 6.0])
         .show(ui, |ui| {
-            ui.label("Profile:");
+            ui.label(tr("Profile:"));
             ui.add(
                 egui::TextEdit::singleline(&mut identity.profile_name)
                     .desired_width(240.0)
-                    .hint_text("profile folder name"),
+                    .hint_text(tr("profile folder name")),
             );
             ui.end_row();
-            ui.label("Player name:");
+            ui.label(tr("Player name:"));
             ui.add(
                 egui::TextEdit::singleline(&mut identity.player_name)
                     .desired_width(240.0)
-                    .hint_text("^1E^7T^4Player (Quake colour codes)"),
+                    .hint_text(tr("^1E^7T^4Player (Quake colour codes)")),
             );
             ui.end_row();
-            ui.label("Preview:");
+            ui.label(tr("Preview:"));
             monospace_quake_colored(ui, &identity.player_name, 16.0);
             ui.end_row();
-            ui.label("Mouse sensitivity:");
+            ui.label(tr("Mouse sensitivity:"));
             ui.add(
                 egui::Slider::new(&mut identity.sensitivity, 0.05..=10.0)
                     .logarithmic(true)
@@ -695,9 +717,9 @@ pub(super) fn render_identity_step(ui: &mut egui::Ui, identity: &mut WizardIdent
             );
             ui.end_row();
             ui.label("");
-            ui.checkbox(&mut identity.invert_mouse, "Invert mouse");
+            ui.checkbox(&mut identity.invert_mouse, tr("Invert mouse"));
             ui.end_row();
-            ui.label("Controls:");
+            ui.label(tr("Controls:"));
             ui.horizontal(|ui| {
                 for scheme in ControlScheme::ALL {
                     ui.radio_value(&mut identity.control_scheme, scheme, scheme.label());
@@ -714,7 +736,7 @@ pub(super) fn render_identity_step(ui: &mut egui::Ui, identity: &mut WizardIdent
         });
     if profile::sanitize_profile_name(&identity.profile_name).is_none() {
         ui.label(
-            egui::RichText::new("Enter a profile name (letters, digits, _ - .).")
+            egui::RichText::new(tr("Enter a profile name (letters, digits, _ - .)."))
                 .size(12.0)
                 .color(egui_colors::ACCENT_CRIMSON),
         );

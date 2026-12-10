@@ -29,6 +29,7 @@ use etgold_vfs::VfsConfig;
 
 use crate::cmd::home_game_dir;
 use crate::config::{DEFAULT_GAME, StartupCommands};
+use crate::i18n::{tr, tr_fmt, tr_noop};
 use crate::input::ControlScheme;
 use crate::profile;
 use crate::ui::asset_downloader::{

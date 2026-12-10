@@ -43,9 +43,10 @@ pub(super) fn render_reopen_hint(ctx: &egui::Context, state: &CGameState) {
                             .color(egui_colors::ACCENT_GOLD),
                     );
                     ui.separator();
+                    let db_hint = tr("Debriefing");
                     crate::ui::input_hints::render_input_hint_row(
                         ui,
-                        &[("TAB", "Debriefing")],
+                        &[("TAB", db_hint.as_str())],
                         12.0,
                     );
                 });
@@ -124,7 +125,9 @@ pub(super) fn chat_panel(
         .show(ui, |ui| {
             ui.set_width((avail_w - 8.0).max(200.0));
             if db.chat.is_empty() {
-                ui.label(egui::RichText::new("No messages yet.").color(egui_colors::TEXT_MUTED));
+                ui.label(
+                    egui::RichText::new(tr("No messages yet.")).color(egui_colors::TEXT_MUTED),
+                );
             }
             for (_, line) in &db.chat {
                 label_quake_colored(ui, line);
@@ -135,9 +138,9 @@ pub(super) fn chat_panel(
         ui.spacing_mut().item_spacing.x = 4.0;
         // `CG_Debriefing_ChatButton_Draw`: single button cycling Global -> Team -> Fireteam.
         let (chan_label, chan_color) = match db.chat_channel {
-            ChatChannel::Global => ("TO GLOBAL", egui_colors::ACCENT_COMPATIBLE),
-            ChatChannel::Team => ("TO TEAM", egui::Color32::from_rgb(90, 210, 235)),
-            ChatChannel::Fireteam => ("TO FIRETEAM", egui_colors::ACCENT_GOLD),
+            ChatChannel::Global => (tr("TO GLOBAL"), egui_colors::ACCENT_COMPATIBLE),
+            ChatChannel::Team => (tr("TO TEAM"), egui::Color32::from_rgb(90, 210, 235)),
+            ChatChannel::Fireteam => (tr("TO FIRETEAM"), egui_colors::ACCENT_GOLD),
         };
         let chan_btn = egui::Button::new(
             egui::RichText::new(chan_label)
@@ -165,10 +168,10 @@ pub(super) fn chat_panel(
             egui::TextEdit::singleline(&mut db.chat_draft)
                 .char_limit(crate::ui::chat::MAX_CHAT_INPUT_CHARS)
                 .desired_width(edit_w)
-                .hint_text("Type message..."),
+                .hint_text(tr("Type message...")),
         );
         let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if (et_button(ui, "SEND", egui::vec2(send_w, 20.0)).clicked() || enter)
+        if (et_button(ui, &tr("SEND"), egui::vec2(send_w, 20.0)).clicked() || enter)
             && let Some(event) = take_debrief_chat(db)
         {
             chat_out.push(event);
@@ -178,11 +181,11 @@ pub(super) fn chat_panel(
         }
         let can_ready = !mapvote && !ready;
         let ready_label = match (can_ready, timer_str) {
-            (true, Some(t)) => format!("READY {t}"),
-            (true, None) => "READY".to_owned(),
+            (true, Some(t)) => format!("{} {t}", tr("READY")),
+            (true, None) => tr("READY"),
             (false, Some(t)) => t,
-            (false, None) if mapvote => "MAP VOTE".to_owned(),
-            (false, None) => "READY".to_owned(),
+            (false, None) if mapvote => tr("MAP VOTE"),
+            (false, None) => tr("READY"),
         };
         if ui
             .add_enabled_ui(can_ready, |ui| {

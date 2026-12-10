@@ -19,6 +19,7 @@ use etgold_cgame::{CGameState, WeaponId};
 
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
+use crate::i18n::{tr, tr_fmt};
 use crate::input::ConsoleCommandEvent;
 use crate::ui::command_map::{
     CommandMapData, LiveMapView, MapIcon, MapPaintScratch, MapTextures, SPAWN_BANNER_SECS,
@@ -393,7 +394,7 @@ pub fn render_limbo_menu_system(
     let win_w = (viewport.x * 0.92).clamp(540.0, 1000.0);
     let win_h = (viewport.y * 0.90).clamp(420.0, 640.0);
 
-    let limbo_win = egui::Window::new("LIMBO MENU")
+    let limbo_win = egui::Window::new(tr("LIMBO MENU"))
         .id(egui::Id::new("etgold_limbo_menu"))
         .title_bar(false)
         .frame(et_limbo_frame())
@@ -415,15 +416,15 @@ pub fn render_limbo_menu_system(
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         ui.label(
-                            egui::RichText::new("COMMAND MAP")
+                            egui::RichText::new(tr("COMMAND MAP"))
                                 .size(14.0)
                                 .strong()
                                 .color(egui_colors::ET_TEXT_HOVER),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            et_split_flap_counter(ui, "REINFORCEMENTS", &reinforce_digits);
+                            et_split_flap_counter(ui, &tr("REINFORCEMENTS"), &reinforce_digits);
                             ui.add_space(6.0);
-                            et_split_flap_counter(ui, "MISSION TIME", &mission_time_digits);
+                            et_split_flap_counter(ui, &tr("MISSION TIME"), &mission_time_digits);
                         });
                     },
                 );
@@ -432,7 +433,7 @@ pub fn render_limbo_menu_system(
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         ui.label(
-                            egui::RichText::new("PLAYER SETUP")
+                            egui::RichText::new(tr("PLAYER SETUP"))
                                 .size(14.0)
                                 .strong()
                                 .color(egui_colors::ET_TEXT_HOVER),
@@ -497,7 +498,7 @@ pub fn render_limbo_menu_system(
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.label(
-                            egui::RichText::new("OBJECTIVES")
+                            egui::RichText::new(tr("OBJECTIVES"))
                                 .size(12.5)
                                 .strong()
                                 .color(egui_colors::ET_TEXT_HOVER),
@@ -505,9 +506,9 @@ pub fn render_limbo_menu_system(
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(
                                 egui::RichText::new(if auto_spawn {
-                                    "AUTO SPAWNPOINT".to_owned()
+                                    tr("AUTO SPAWNPOINT")
                                 } else {
-                                    format!("SPAWN: {}", spawn_label.to_ascii_uppercase())
+                                    tr_fmt("SPAWN: %s", &[&spawn_label.to_uppercase()])
                                 })
                                 .monospace()
                                 .size(10.5)
@@ -586,9 +587,9 @@ pub fn render_limbo_menu_system(
                         ui.set_width((right_width - 14.0).max(200.0));
                         if is_spectator {
                             ui.label(
-                                egui::RichText::new(
+                                egui::RichText::new(tr(
                                     "SPECTATOR — Join Axis or Allies to select a class and weapon.",
-                                )
+                                ))
                                 .monospace()
                                 .size(11.0)
                                 .color(egui_colors::ET_TEXT_BUTTON),
@@ -610,11 +611,11 @@ pub fn render_limbo_menu_system(
                     ui.add_space(6.0);
                     let btn_w = ((right_width - 8.0) * 0.5).clamp(100.0, 220.0);
                     ui.horizontal(|ui| {
-                        if et_primary_button(ui, "OK", egui::vec2(btn_w, 26.0)).clicked() {
+                        if et_primary_button(ui, &tr("OK"), egui::vec2(btn_w, 26.0)).clicked() {
                             actions.write(LimboActionEvent::ConfirmAndClose);
                             close_limbo = true;
                         }
-                        if et_button(ui, "CANCEL", egui::vec2(btn_w, 26.0)).clicked() {
+                        if et_button(ui, &tr("CANCEL"), egui::vec2(btn_w, 26.0)).clicked() {
                             close_limbo = true;
                         }
                     });

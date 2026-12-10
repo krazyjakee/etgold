@@ -12,7 +12,7 @@ use etgold_cvar::CmdArgs;
 
 use crate::bridge::ClientGameSession;
 use crate::cmd::{CmdContext, CmdSystems, CommandRegistry, LocalCommandEvent};
-use crate::i18n::{self, tr};
+use crate::i18n::{self, tr, tr_noop};
 use crate::ui::theme::{
     egui_colors, et_button, et_cancel_button, et_close_x_button, et_ingame_frame, et_menu_frame,
     et_modal_scrim, et_titlebar,
@@ -21,9 +21,9 @@ use crate::ui::{CvarStore, UiScreen};
 
 /// Credits sections: `(heading msgid, lines)`.
 pub const CREDITS: &[(&str, &[&str])] = &[
-    ("Programming", &["The ETGold contributors"]),
+    (tr_noop("Programming"), &["The ETGold contributors"]),
     (
-        "Based on",
+        tr_noop("Based on"),
         &[
             "Wolfenstein: Enemy Territory — Splash Damage / id Software / Activision",
             "Enemy Territory GPL source release — id Software (2010)",
@@ -32,7 +32,7 @@ pub const CREDITS: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "Special thanks",
+        tr_noop("Special thanks"),
         &[
             "The Wolfenstein: Enemy Territory community",
             "Server admins and mappers keeping ET alive",
@@ -296,10 +296,10 @@ fn render_credits_windows_system(mut contexts: EguiContexts, mut state: ResMut<C
                     }
                     ui.add_space(10.0);
                     ui.label(
-                        egui::RichText::new(
+                        egui::RichText::new(tr(
                             "Wolfenstein: Enemy Territory is a trademark of id Software. ETGold \
                              ships no game assets.",
-                        )
+                        ))
                         .size(11.0)
                         .color(egui_colors::TEXT_MUTED),
                     );

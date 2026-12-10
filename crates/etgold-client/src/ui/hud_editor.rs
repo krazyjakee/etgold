@@ -8,6 +8,7 @@
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 
+use crate::i18n::{tr, tr_noop};
 use crate::input::InputState;
 use crate::ui::console::ConsolePrintEvent;
 use crate::ui::hud_layout::{AnchorPoint, HudComponent, HudLayout, save_huds};
@@ -215,7 +216,7 @@ pub fn render_hud_editor_system(
     let panel_max_h = (content.height() - 48.0).clamp(280.0, 660.0);
     let default_x = (content.min.x + (content.width() - panel_w) * 0.5).max(content.min.x + 12.0);
     let default_y = (content.min.y + 24.0).min(content.max.y - 160.0);
-    egui::Window::new("HUD Editor")
+    egui::Window::new(tr("HUD Editor"))
         .id(egui::Id::new("etgold_hud_editor"))
         .title_bar(false)
         .frame(et_ingame_frame())
@@ -225,12 +226,12 @@ pub fn render_hud_editor_system(
         .max_height(panel_max_h)
         .resizable(true)
         .show(ctx, |ui| {
-            et_titlebar(ui, "HUD EDITOR", |ui| {
+            et_titlebar(ui, &tr("HUD EDITOR"), |ui| {
                 if et_close_x_button(ui).clicked() {
                     close = true;
                 }
                 if layout.dirty {
-                    ui.colored_label(gold, "unsaved");
+                    ui.colored_label(gold, tr("unsaved"));
                 }
             });
             ui.add_space(6.0);
@@ -241,9 +242,9 @@ pub fn render_hud_editor_system(
                 .show(ui, |ui| {
                     let active_name = layout.active_hud().name.clone();
                     let builtin = layout.active_hud().builtin;
-                    et_subwindow(ui, "HUD PROFILE", |ui| {
+                    et_subwindow(ui, &tr("HUD PROFILE"), |ui| {
                         ui.horizontal(|ui| {
-                            ui.label("HUD:");
+                            ui.label(tr("HUD:"));
                             egui::ComboBox::from_id_salt("etgold_hud_select")
                                 .selected_text(active_name.as_str())
                                 .show_ui(ui, |ui| {
@@ -271,14 +272,14 @@ pub fn render_hud_editor_system(
                         });
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            if et_button(ui, "CLONE", egui::vec2(66.0, 22.0)).clicked() {
+                            if et_button(ui, &tr("CLONE"), egui::vec2(66.0, 22.0)).clicked() {
                                 let name = layout.clone_active();
                                 let _ = cvars.0.set("cg_altHud", &name);
                                 state.rename.clear();
                             }
                             if ui
                                 .add_enabled_ui(!builtin, |ui| {
-                                    et_button(ui, "DELETE", egui::vec2(68.0, 22.0))
+                                    et_button(ui, &tr("DELETE"), egui::vec2(68.0, 22.0))
                                 })
                                 .inner
                                 .clicked()
@@ -290,17 +291,19 @@ pub fn render_hud_editor_system(
                                 state.rename.clear();
                                 let _ = cvars.0.set("cg_altHud", "0");
                             }
-                            if et_primary_button(ui, "SAVE", egui::vec2(66.0, 22.0)).clicked() {
+                            if et_primary_button(ui, &tr("SAVE"), egui::vec2(66.0, 22.0)).clicked()
+                            {
                                 save = true;
                             }
-                            if et_cancel_button(ui, "CLOSE", egui::vec2(66.0, 22.0)).clicked() {
+                            if et_cancel_button(ui, &tr("CLOSE"), egui::vec2(66.0, 22.0)).clicked()
+                            {
                                 close = true;
                             }
                         });
                         if !builtin {
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
-                                ui.label("Name:");
+                                ui.label(tr("Name:"));
                                 if state.rename.is_empty() {
                                     state.rename.clone_from(&active_name);
                                 }
@@ -323,12 +326,14 @@ pub fn render_hud_editor_system(
                         } else {
                             state.rename.clear();
                             ui.label(
-                                egui::RichText::new("Built-in HUD: the first edit creates a copy.")
-                                    .size(11.0)
-                                    .color(egui_colors::TEXT_MUTED),
+                                egui::RichText::new(tr(
+                                    "Built-in HUD: the first edit creates a copy.",
+                                ))
+                                .size(11.0)
+                                .color(egui_colors::TEXT_MUTED),
                             );
                         }
-                        ui.checkbox(&mut state.show_hidden, "Show hidden components");
+                        ui.checkbox(&mut state.show_hidden, tr("Show hidden components"));
                     });
                     ui.add_space(6.0);
 
@@ -338,7 +343,7 @@ pub fn render_hud_editor_system(
                         .iter()
                         .map(|(n, c)| (n.clone(), c.visible))
                         .collect();
-                    et_subwindow(ui, "COMPONENTS", |ui| {
+                    et_subwindow(ui, &tr("COMPONENTS"), |ui| {
                         egui::ScrollArea::vertical()
                             .id_salt("etgold_hud_components")
                             .max_height(170.0)
@@ -364,7 +369,7 @@ pub fn render_hud_editor_system(
 
                     let Some(name) = state.selected.clone() else {
                         ui.label(
-                            egui::RichText::new("Click a component to edit it.")
+                            egui::RichText::new(tr("Click a component to edit it."))
                                 .color(egui_colors::TEXT_MUTED),
                         );
                         return;
@@ -378,7 +383,7 @@ pub fn render_hud_editor_system(
                         egui::Grid::new("etgold_hud_component_grid")
                             .num_columns(2)
                             .show(ui, |ui| {
-                                ui.label("Visible");
+                                ui.label(tr("Visible"));
                                 ui.checkbox(&mut c.visible, "");
                                 ui.end_row();
                                 ui.label("X / Y");
@@ -402,24 +407,31 @@ pub fn render_hud_editor_system(
                                 });
                                 ui.end_row();
                                 for (label, point) in [
-                                    ("Anchor", &mut c.anchor),
-                                    ("Parent anchor", &mut c.parent_anchor),
+                                    (tr_noop("Anchor"), &mut c.anchor),
+                                    (tr_noop("Parent anchor"), &mut c.parent_anchor),
                                 ] {
-                                    ui.label(label);
+                                    ui.label(tr(label));
                                     egui::ComboBox::from_id_salt(("etgold_hud_anchor", label))
-                                        .selected_text(point.label())
+                                        .selected_text(tr(point.label()))
                                         .show_ui(ui, |ui| {
                                             for p in AnchorPoint::ALL {
-                                                ui.selectable_value(point, p, p.label());
+                                                ui.selectable_value(point, p, tr(p.label()));
                                             }
                                         });
                                     ui.end_row();
                                 }
-                                ui.label("Parent");
+                                ui.label(tr("Parent"));
+                                let screen_label = tr("screen");
                                 egui::ComboBox::from_id_salt("etgold_hud_parent")
-                                    .selected_text(c.parent.as_deref().unwrap_or("screen"))
+                                    .selected_text(
+                                        c.parent.as_deref().unwrap_or(screen_label.as_str()),
+                                    )
                                     .show_ui(ui, |ui| {
-                                        ui.selectable_value(&mut c.parent, None, "screen");
+                                        ui.selectable_value(
+                                            &mut c.parent,
+                                            None,
+                                            screen_label.as_str(),
+                                        );
                                         for other in layout.active_hud().components.keys() {
                                             if *other != name {
                                                 ui.selectable_value(
@@ -431,25 +443,25 @@ pub fn render_hud_editor_system(
                                         }
                                     });
                                 ui.end_row();
-                                ui.label("Scale %");
+                                ui.label(tr("Scale %"));
                                 ui.add(
                                     egui::DragValue::new(&mut c.scale)
                                         .speed(1.0)
                                         .range(10.0..=400.0),
                                 );
                                 ui.end_row();
-                                ui.label("Style");
+                                ui.label(tr("Style"));
                                 ui.add(egui::DragValue::new(&mut c.style));
                                 ui.end_row();
-                                rgba_edit(ui, "Main colour", &mut c.main_color);
-                                rgba_edit(ui, "Secondary colour", &mut c.secondary_color);
-                                ui.label("Background");
+                                rgba_edit(ui, &tr("Main colour"), &mut c.main_color);
+                                rgba_edit(ui, &tr("Secondary colour"), &mut c.secondary_color);
+                                ui.label(tr("Background"));
                                 ui.horizontal(|ui| {
                                     ui.checkbox(&mut c.show_background, "");
                                     ui.color_edit_button_rgba_unmultiplied(&mut c.background_color);
                                 });
                                 ui.end_row();
-                                ui.label("Border");
+                                ui.label(tr("Border"));
                                 ui.horizontal(|ui| {
                                     ui.checkbox(&mut c.show_border, "");
                                     ui.color_edit_button_rgba_unmultiplied(&mut c.border_color);
@@ -457,7 +469,7 @@ pub fn render_hud_editor_system(
                                 ui.end_row();
                             });
                         ui.add_space(4.0);
-                        if et_button(ui, "RESET TO STOCK", egui::vec2(130.0, 22.0)).clicked() {
+                        if et_button(ui, &tr("RESET TO STOCK"), egui::vec2(130.0, 22.0)).clicked() {
                             reset = true;
                         }
                     });

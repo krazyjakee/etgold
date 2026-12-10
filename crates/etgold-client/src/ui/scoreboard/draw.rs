@@ -12,6 +12,7 @@ use super::model::{
 };
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
+use crate::i18n::{tr, tr_fmt, tr_n, tr_noop};
 use crate::ui::debriefing::DebriefingState;
 use crate::ui::fireteam::FireteamTable;
 use crate::ui::limbo::fit_image_size;
@@ -210,7 +211,7 @@ pub(super) fn render_scoreboard_window(
         .corner_radius(egui::CornerRadius::ZERO)
         .inner_margin(egui::Margin::same(6));
 
-    egui::Window::new("SCOREBOARD")
+    egui::Window::new(tr("SCOREBOARD"))
         .id(egui::Id::new("etgold_scoreboard"))
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
@@ -232,7 +233,7 @@ pub(super) fn render_scoreboard_window(
                         let left_meta = if !gametype.trim().is_empty() {
                             gametype.trim().to_ascii_uppercase()
                         } else {
-                            "SCOREBOARD".to_owned()
+                            tr("SCOREBOARD")
                         };
                         ui.label(
                             egui::RichText::new(left_meta)
@@ -262,7 +263,7 @@ pub(super) fn render_scoreboard_window(
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if !map_upper.is_empty() {
                                 ui.label(
-                                    egui::RichText::new(format!("MAP: {map_upper}"))
+                                    egui::RichText::new(tr_fmt("MAP: %s", &[&map_upper]))
                                         .size(13.0)
                                         .strong()
                                         .color(egui_colors::ET_TEXT_HOVER),
@@ -304,7 +305,7 @@ pub(super) fn render_scoreboard_window(
                     (
                         0,
                         CgTeam::Axis,
-                        "AXIS",
+                        tr_noop("AXIS"),
                         scores.0,
                         cache.axis_avg_ping,
                         cache.axis_indices.as_slice(),
@@ -313,17 +314,18 @@ pub(super) fn render_scoreboard_window(
                     (
                         1,
                         CgTeam::Allies,
-                        "ALLIES",
+                        tr_noop("ALLIES"),
                         scores.1,
                         cache.allies_avg_ping,
                         cache.allies_indices.as_slice(),
                         "sb_allies_grid",
                     ),
                 ] {
+                    let team_name = tr(name);
                     render_team_column(
                         &mut cols[col],
                         team,
-                        name,
+                        &team_name,
                         score,
                         avg_ping,
                         rating_info,
@@ -339,7 +341,7 @@ pub(super) fn render_scoreboard_window(
 
             if !cache.spectator_indices.is_empty() {
                 ui.add_space(6.0);
-                et_subwindow(ui, "SPECTATORS", |ui| {
+                et_subwindow(ui, &tr("SPECTATORS"), |ui| {
                     ui.horizontal_wrapped(|ui| {
                         for (idx, &row_idx) in cache.spectator_indices.iter().enumerate() {
                             if idx > 0 {
@@ -353,7 +355,7 @@ pub(super) fn render_scoreboard_window(
 
             if !awards.is_empty() {
                 ui.add_space(6.0);
-                et_subwindow(ui, "END-OF-ROUND COMMENDATIONS", |ui| {
+                et_subwindow(ui, &tr("END-OF-ROUND COMMENDATIONS"), |ui| {
                     egui::Grid::new("round_awards_grid")
                         .num_columns(3)
                         .spacing([18.0, 4.0])
@@ -422,18 +424,16 @@ fn render_team_column(
                 if let Some(flag) = icons.flag(ui_team) {
                     let _ = icon(ui, flag, egui::vec2(38.0, 19.0));
                 }
+                let players_lbl = tr_n("%s PLAYER", "%s PLAYERS", row_indices.len());
                 ui.label(
-                    egui::RichText::new(format!(
-                        "{name} [{score}] ({} PLAYERS)",
-                        row_indices.len()
-                    ))
-                    .strong()
-                    .size(13.5)
-                    .color(egui_colors::ET_TEXT_HOVER),
+                    egui::RichText::new(format!("{name} [{score}] ({players_lbl})"))
+                        .strong()
+                        .size(13.5)
+                        .color(egui_colors::ET_TEXT_HOVER),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
-                        egui::RichText::new(format!("AVG PING: {avg_ping}ms"))
+                        egui::RichText::new(tr_fmt("AVG PING: %sms", &[&avg_ping.to_string()]))
                             .monospace()
                             .size(10.5)
                             .color(egui_colors::ET_TEXT_BUTTON),
@@ -530,7 +530,7 @@ fn render_team_column(
             hx += width + COL_SPACING_X;
         };
         draw_hdr("FT", W_FT);
-        draw_hdr("Name", player_col_w);
+        draw_hdr(&tr("Name"), player_col_w);
         draw_hdr("C", W_CLASS);
         draw_hdr("R", W_RANK);
         draw_hdr("XP", W_XP);
@@ -540,10 +540,10 @@ fn render_team_column(
         draw_hdr("K", W_K);
         draw_hdr("D", W_D);
         draw_hdr("K/D", W_KD);
-        draw_hdr("Time", W_TIME);
-        draw_hdr("Liv", W_LIVES);
-        draw_hdr("Ping", W_PING);
-        draw_hdr("Rdy", W_RDY);
+        draw_hdr(&tr("Time"), W_TIME);
+        draw_hdr(&tr("Liv"), W_LIVES);
+        draw_hdr(&tr("Ping"), W_PING);
+        draw_hdr(&tr("Rdy"), W_RDY);
 
         egui::ScrollArea::vertical()
             .id_salt(grid_id)

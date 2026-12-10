@@ -4,6 +4,7 @@ use super::super::{IngameMenuState, IngamePage};
 use super::maps::load_map_lists;
 use super::server_info::LiveServer;
 use crate::bridge::ClientGameSession;
+use crate::i18n::{tr, tr_noop};
 use crate::ui::browser::GAMETYPES;
 use crate::ui::theme::{egui_colors, et_button, et_subwindow, label_quake_colored};
 use crate::ui::vote_menu::{
@@ -13,18 +14,18 @@ use crate::ui::vote_menu::{
 
 /// Renders the `Vote` category selector subpage (`MAP` / `PLAYERS` / `MISC`).
 pub(super) fn render_vote_category_page(ui: &mut egui::Ui, menu: &mut IngameMenuState) {
-    et_subwindow(ui, "VOTE CATEGORY", |ui| {
+    et_subwindow(ui, &tr("VOTE CATEGORY"), |ui| {
         let btn = egui::vec2(240.0, 26.0);
         ui.vertical_centered(|ui| {
-            if et_button(ui, "MAP", btn).clicked() {
+            if et_button(ui, &tr("MAP"), btn).clicked() {
                 menu.page = IngamePage::VoteMap;
             }
             ui.add_space(4.0);
-            if et_button(ui, "PLAYERS", btn).clicked() {
+            if et_button(ui, &tr("PLAYERS"), btn).clicked() {
                 menu.page = IngamePage::VotePlayers;
             }
             ui.add_space(4.0);
-            if et_button(ui, "MISC", btn).clicked() {
+            if et_button(ui, &tr("MISC"), btn).clicked() {
                 menu.page = IngamePage::VoteMisc;
             }
         });
@@ -47,20 +48,20 @@ pub(super) fn render_vote_map_page(
     let disabled = live.disabled_votes;
     let map_ok = vote_menu::vote_allowed(disabled, vote_menu::CV_SVF_MAP);
 
-    et_subwindow(ui, "MAPS & CAMPAIGNS", |ui| {
+    et_subwindow(ui, &tr("MAPS & CAMPAIGNS"), |ui| {
         let max_w = (ctx.content_rect().width() - 48.0).clamp(360.0, 520.0);
         ui.set_min_width(max_w);
         ui.horizontal(|ui| {
-            ui.label("Filter / Map:");
+            ui.label(tr("Filter / Map:"));
             ui.add(
                 egui::TextEdit::singleline(&mut menu.map_filter)
                     .desired_width(180.0)
-                    .hint_text("filter or type map name"),
+                    .hint_text(tr("filter or type map name")),
             );
         });
         ui.add_space(4.0);
         ui.columns(2, |cols| {
-            vote_menu::heading(&mut cols[0], "MAPS");
+            vote_menu::heading(&mut cols[0], &tr("MAPS"));
             let needle = menu.map_filter.trim().to_ascii_lowercase();
             egui::ScrollArea::vertical()
                 .id_salt("vote_maps")
@@ -73,12 +74,12 @@ pub(super) fn render_vote_map_page(
                         .collect();
                     if menu.maps.is_empty() {
                         ui.label(
-                            egui::RichText::new("No maps found in the game data.")
+                            egui::RichText::new(tr("No maps found in the game data."))
                                 .color(egui_colors::TEXT_MUTED),
                         );
                     } else if matching.is_empty() {
                         ui.label(
-                            egui::RichText::new("No maps match the filter.")
+                            egui::RichText::new(tr("No maps match the filter."))
                                 .color(egui_colors::TEXT_MUTED),
                         );
                     }
@@ -89,7 +90,7 @@ pub(super) fn render_vote_map_page(
                         }
                     }
                 });
-            vote_menu::heading(&mut cols[1], "CAMPAIGNS");
+            vote_menu::heading(&mut cols[1], &tr("CAMPAIGNS"));
             egui::ScrollArea::vertical()
                 .id_salt("vote_campaigns")
                 .max_height(220.0)
@@ -105,13 +106,13 @@ pub(super) fn render_vote_map_page(
     });
 
     ui.add_space(6.0);
-    et_subwindow(ui, "MAP VOTES & GAMETYPE", |ui| {
+    et_subwindow(ui, &tr("MAP VOTES & GAMETYPE"), |ui| {
         ui.horizontal_wrapped(|ui| {
             let map = menu
                 .selected_map
                 .clone()
                 .or_else(|| vote_menu::sanitize_vote_map_name(&menu.map_filter));
-            if vote_button(ui, "Vote Map", map_ok && map.is_some())
+            if vote_button(ui, tr_noop("Vote Map"), map_ok && map.is_some())
                 && let Some(map) = map
             {
                 send.push(callvote_command("map", Some(map.as_str())));
@@ -120,7 +121,7 @@ pub(super) fn render_vote_map_page(
             let campaign = menu.selected_campaign.clone();
             if vote_button(
                 ui,
-                "Vote Campaign",
+                tr_noop("Vote Campaign"),
                 vote_menu::campaign_vote_allowed(disabled, campaign.is_some(), live.is_native),
             ) && let Some(c) = campaign
             {
@@ -139,7 +140,7 @@ pub(super) fn render_vote_map_page(
             menu.gametype = 2;
         }
         ui.horizontal(|ui| {
-            ui.label("Gametype:");
+            ui.label(tr("Gametype:"));
             let current = usize::try_from(menu.gametype)
                 .ok()
                 .and_then(|g| GAMETYPES.get(g))
@@ -157,7 +158,7 @@ pub(super) fn render_vote_map_page(
                 });
             if vote_button(
                 ui,
-                "Vote Gametype",
+                tr_noop("Vote Gametype"),
                 vote_menu::vote_allowed(disabled, vote_menu::CV_SVF_GAMETYPE),
             ) {
                 send.push(callvote_command(
@@ -179,14 +180,16 @@ pub(super) fn render_vote_players_page(
     close: &mut bool,
 ) {
     let disabled = live.disabled_votes;
-    et_subwindow(ui, "PLAYERS", |ui| {
+    et_subwindow(ui, &tr("PLAYERS"), |ui| {
         ui.set_min_width(520.0);
         egui::ScrollArea::vertical()
             .id_salt("vote_players")
             .max_height(210.0)
             .show(ui, |ui| {
                 if live.players.is_empty() {
-                    ui.label(egui::RichText::new("No players.").color(egui_colors::TEXT_MUTED));
+                    ui.label(
+                        egui::RichText::new(tr("No players.")).color(egui_colors::TEXT_MUTED),
+                    );
                 }
                 for (num, name, team) in &live.players {
                     ui.horizontal(|ui| {
@@ -200,7 +203,9 @@ pub(super) fn render_vote_players_page(
                         {
                             menu.selected_player = Some(*num);
                         }
-                        ui.label(egui::RichText::new(*team).color(egui_colors::TEXT_MUTED));
+                        if !team.is_empty() {
+                            ui.label(egui::RichText::new(tr(team)).color(egui_colors::TEXT_MUTED));
+                        }
                     });
                 }
             });
@@ -214,7 +219,7 @@ pub(super) fn render_vote_players_page(
     });
 
     ui.add_space(6.0);
-    et_subwindow(ui, "VOTE", |ui| {
+    et_subwindow(ui, &tr("VOTE"), |ui| {
         ui.horizontal_wrapped(|ui| {
             for (label, vote, flag) in PLAYER_VOTES
                 .iter()
@@ -233,7 +238,7 @@ pub(super) fn render_vote_players_page(
 
     if vote_menu::show_referee_ui(live.is_native) {
         ui.add_space(6.0);
-        et_subwindow(ui, "REFEREE", |ui| {
+        et_subwindow(ui, &tr("REFEREE"), |ui| {
             ui.horizontal_wrapped(|ui| {
                 for (label, cmd) in PLAYER_REF_ACTIONS {
                     if vote_button(ui, label, target.is_some())
@@ -245,9 +250,9 @@ pub(super) fn render_vote_players_page(
             });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label("Warn reason:");
+                ui.label(tr("Warn reason:"));
                 ui.add(egui::TextEdit::singleline(&mut menu.warn_reason).desired_width(200.0));
-                if vote_button(ui, "Warn", target.is_some())
+                if vote_button(ui, tr_noop("Warn"), target.is_some())
                     && let Some(t) = &target
                 {
                     send.push(ref_command("warn", &[t.as_str(), menu.warn_reason.trim()]));

@@ -172,10 +172,10 @@ pub(super) fn render_filters_panel(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let sources = [
-                (BrowserSource::Internet, "INTERNET"),
-                (BrowserSource::Favourites, "FAVORITES"),
-                (BrowserSource::Lan, "LOCAL"),
-                (BrowserSource::Recent, "RECENT"),
+                (BrowserSource::Internet, tr_noop("INTERNET")),
+                (BrowserSource::Favourites, tr_noop("FAVORITES")),
+                (BrowserSource::Lan, tr_noop("LOCAL")),
+                (BrowserSource::Recent, tr_noop("RECENT")),
             ];
             for (source, label) in sources {
                 let active = extras.source == source;

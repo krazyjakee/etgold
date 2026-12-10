@@ -20,7 +20,7 @@ use etgold_net::{
 use crate::bridge::ClientGameSession;
 use crate::bridge::master::BrowserPingRequest;
 use crate::config::ConfigState;
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_fmt, tr_noop};
 use crate::motd::MotdState;
 use crate::profile;
 use crate::render::LoadMapRequest;

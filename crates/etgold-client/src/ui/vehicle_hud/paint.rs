@@ -1,6 +1,8 @@
 use bevy_egui::egui;
 use etgold_cgame::vehicles::{VehicleHudSeat, VehicleHudState};
 
+use crate::i18n::tr_shared;
+
 use super::super::theme::egui_colors;
 
 /// Sharp-cornered recessed W:ET tactical gauge bar (`ET_FLAP_BG` track, 1px `ET_BORDER` frame,
@@ -278,7 +280,7 @@ pub(super) fn render_crew_seat_row(
                             .inner_margin(egui::Margin::symmetric(4, 0))
                             .show(ui, |ui| {
                                 ui.label(
-                                    egui::RichText::new("EXPOSED")
+                                    egui::RichText::new(tr_shared("EXPOSED").as_ref())
                                         .size(8.5 * ts)
                                         .strong()
                                         .color(egui::Color32::from_rgb(0xe8, 0x7c, 0x74)),
@@ -302,7 +304,7 @@ pub(super) fn render_tank_optic_reticle(ctx: &egui::Context, state: &VehicleHudS
     let span = 92.0 * ts;
 
     let status = if state.cannon_ready {
-        "READY".to_owned()
+        tr_shared("READY").to_string()
     } else {
         format!("{:.1}S", state.cannon_reload_remaining_secs)
     };

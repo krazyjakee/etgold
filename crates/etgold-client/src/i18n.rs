@@ -6,7 +6,8 @@
 //!   catalogs ship built into the client (`assets/locale/client/`).
 //! - [`tr`] looks a string up in the active catalog and falls back to the English `msgid`. It
 //!   is a free function over a global catalog so any UI file can call it without new system
-//!   parameters. Plural entries (`msgid_plural`) parse, but only their `msgstr[0]` is used.
+//!   parameters. Plural entries (`msgid_plural` / `msgstr[N]`) are resolved via [`tr_plural`],
+//!   [`tr_plural_fmt`], [`tr_n`], and [`tr_plural_shared`].
 //! - Changing `cl_lang` reloads the catalog on the next frame: menu labels switch live.
 
 use std::borrow::Cow;
@@ -30,6 +31,8 @@ use crate::ui::CvarStore;
 pub const LOCALE_DIR: &str = "locale/client";
 /// Default `cl_lang`.
 pub const DEFAULT_LANGUAGE: &str = "en";
+/// Upper bound on gettext plural form indices accepted from untrusted `.po` files.
+const MAX_PLURAL_FORMS: usize = 16;
 
 /// Catalogs compiled into the client: `(language, .po text)`.
 pub const BUILTIN_CATALOGS: &[(&str, &str)] = &[
@@ -74,12 +77,16 @@ pub struct Catalog {
     pub language: String,
     /// `msgid` (prefixed by `msgctxt` + `\u{4}` when present) to its first `msgstr`.
     entries: HashMap<String, Arc<str>>,
+    /// Plural entries keyed by `msgid` (prefixed by `msgctxt` + `\u{4}` when present) to
+    /// `(msgid_plural, msgstr[0..n])`.
+    plurals: HashMap<String, (Arc<str>, Vec<Arc<str>>)>,
 }
 
 #[derive(Debug, Default)]
 struct PoEntry {
     context: Option<String>,
     id: Option<String>,
+    id_plural: Option<String>,
     strs: Vec<(usize, String)>,
     fuzzy: bool,
 }
@@ -152,6 +159,7 @@ impl Catalog {
         Self {
             language: language.to_owned(),
             entries: HashMap::new(),
+            plurals: HashMap::new(),
         }
     }
 
@@ -187,7 +195,7 @@ impl Catalog {
                     }
                     Field::Context => entry.context.get_or_insert_with(String::new),
                     Field::Id => entry.id.get_or_insert_with(String::new),
-                    Field::IdPlural => continue,
+                    Field::IdPlural => entry.id_plural.get_or_insert_with(String::new),
                     Field::Str(i) => match entry.strs.iter_mut().find(|(n, _)| *n == i) {
                         Some((_, s)) => s,
                         None => continue,
@@ -216,7 +224,10 @@ impl Catalog {
                     entry.id = Some(value);
                     field = Field::Id;
                 }
-                "msgid_plural" => field = Field::IdPlural,
+                "msgid_plural" => {
+                    entry.id_plural = Some(value);
+                    field = Field::IdPlural;
+                }
                 "msgstr" => {
                     entry.strs.push((0, value));
                     field = Field::Str(0);
@@ -230,6 +241,14 @@ impl Catalog {
                             line: line_no,
                             message: format!("unknown keyword `{kw}`"),
                         })?;
+                    if index >= MAX_PLURAL_FORMS {
+                        return Err(PoError {
+                            line: line_no,
+                            message: format!(
+                                "plural index {index} exceeds maximum ({MAX_PLURAL_FORMS})"
+                            ),
+                        });
+                    }
                     entry.strs.push((index, value));
                     field = Field::Str(index);
                 }
@@ -254,7 +273,9 @@ impl Catalog {
         if id.is_empty() || done.fuzzy {
             return;
         }
-        let Some((_, first)) = done.strs.into_iter().min_by_key(|(i, _)| *i) else {
+        let mut strs = done.strs;
+        strs.sort_by_key(|(i, _)| *i);
+        let Some((_, first)) = strs.first() else {
             return;
         };
         if first.is_empty() {
@@ -264,7 +285,19 @@ impl Catalog {
             Some(ctx) => format!("{ctx}\u{4}{id}"),
             None => id,
         };
-        self.entries.insert(key, Arc::from(first));
+        self.entries.insert(key.clone(), Arc::from(first.as_str()));
+        if let Some(plural_id) = done.id_plural {
+            let mut forms = Vec::new();
+            for (idx, text) in strs {
+                if forms.len() <= idx {
+                    forms.resize_with(idx + 1, || Arc::from(""));
+                }
+                forms[idx] = Arc::from(text);
+            }
+            if forms.iter().any(|s| !s.is_empty()) {
+                self.plurals.insert(key, (Arc::from(plural_id), forms));
+            }
+        }
     }
 
     /// Number of translated entries.
@@ -279,6 +312,18 @@ impl Catalog {
         self.entries.is_empty()
     }
 
+    /// Iterator over translated singular keys (`msgid`, prefixed by `msgctxt\u{4}` when present).
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.entries.keys().map(String::as_str)
+    }
+
+    /// Iterator over translated plural entries as `(msgid, msgid_plural, forms)`.
+    pub fn plural_entries(&self) -> impl Iterator<Item = (&str, &str, &[Arc<str>])> {
+        self.plurals
+            .iter()
+            .map(|(k, (p, forms))| (k.as_str(), p.as_ref(), forms.as_slice()))
+    }
+
     /// Translation of `msgid`, if any.
     #[must_use]
     pub fn translate(&self, msgid: &str) -> Option<&str> {
@@ -289,6 +334,79 @@ impl Catalog {
     #[must_use]
     pub fn translate_arc(&self, msgid: &str) -> Option<Arc<str>> {
         self.entries.get(msgid).map(Arc::clone)
+    }
+
+    /// Plural translation of `(msgid, msgid_plural)` for `count`, if present and non-empty.
+    #[must_use]
+    pub fn translate_plural(&self, msgid: &str, msgid_plural: &str, count: usize) -> Option<&str> {
+        let (stored_plural, forms) = self.plurals.get(msgid)?;
+        if stored_plural.as_ref() != msgid_plural {
+            return None;
+        }
+        let idx = plural_index(&self.language, count);
+        forms
+            .get(idx)
+            .filter(|s| !s.is_empty())
+            .or_else(|| forms.last().filter(|s| !s.is_empty()))
+            .or_else(|| forms.first().filter(|s| !s.is_empty()))
+            .map(Arc::as_ref)
+    }
+
+    /// Shared `Arc<str>` plural translation of `(msgid, msgid_plural)` for `count`
+    /// (zero heap allocation on hit).
+    #[must_use]
+    pub fn translate_plural_arc(
+        &self,
+        msgid: &str,
+        msgid_plural: &str,
+        count: usize,
+    ) -> Option<Arc<str>> {
+        let (stored_plural, forms) = self.plurals.get(msgid)?;
+        if stored_plural.as_ref() != msgid_plural {
+            return None;
+        }
+        let idx = plural_index(&self.language, count);
+        forms
+            .get(idx)
+            .filter(|s| !s.is_empty())
+            .or_else(|| forms.last().filter(|s| !s.is_empty()))
+            .or_else(|| forms.first().filter(|s| !s.is_empty()))
+            .map(Arc::clone)
+    }
+}
+
+/// Selects the gettext plural form index for `language` and `count`.
+#[must_use]
+pub fn plural_index(language: &str, count: usize) -> usize {
+    let base = language_candidates(language).pop().unwrap_or_default();
+    if base.eq_ignore_ascii_case("fr") {
+        usize::from(count > 1)
+    } else if base.eq_ignore_ascii_case("pl") {
+        if count == 1 {
+            0
+        } else if (2..=4).contains(&(count % 10)) && !(12..=14).contains(&(count % 100)) {
+            1
+        } else {
+            2
+        }
+    } else if base.eq_ignore_ascii_case("ru") {
+        if count % 10 == 1 && count % 100 != 11 {
+            0
+        } else if (2..=4).contains(&(count % 10)) && !(12..=14).contains(&(count % 100)) {
+            1
+        } else {
+            2
+        }
+    } else if base.eq_ignore_ascii_case("cs") {
+        if count == 1 {
+            0
+        } else if (2..=4).contains(&count) {
+            1
+        } else {
+            2
+        }
+    } else {
+        usize::from(count != 1)
     }
 }
 
@@ -596,6 +714,86 @@ pub fn tr_fmt(msgid: &str, args: &[&str]) -> String {
     with_tr(msgid, |template| substitute(template, args))
 }
 
+/// Marks a string literal for static `.pot` extraction without translating at the definition
+/// site (gettext `N_()` equivalent). Pass the returned slice to [`tr`] / [`tr_shared`] at render
+/// time.
+#[must_use]
+#[inline]
+pub const fn tr_noop(msgid: &'static str) -> &'static str {
+    msgid
+}
+
+/// Invokes `f` with the plural-form translation of `(msgid, msgid_plural)` for `count` without
+/// heap allocation on English, active-catalog hits, or misses.
+pub fn with_tr_plural<R>(
+    msgid: &str,
+    msgid_plural: &str,
+    count: usize,
+    f: impl FnOnce(&str) -> R,
+) -> R {
+    let fallback = if count == 1 { msgid } else { msgid_plural };
+    if !HAS_ACTIVE_CATALOG.load(Ordering::Acquire) {
+        return f(fallback);
+    }
+    let Ok(active) = ACTIVE.read() else {
+        return f(fallback);
+    };
+    let Some(catalog) = active.as_ref() else {
+        drop(active);
+        return f(fallback);
+    };
+    if let Some(text) = catalog.translate_plural(msgid, msgid_plural, count) {
+        return f(text);
+    }
+    drop(active);
+    record_missing(msgid);
+    f(fallback)
+}
+
+/// Translates `(msgid, msgid_plural)` for `count` without heap allocation in English, on catalog
+/// hits, or on misses.
+#[must_use]
+pub fn tr_plural_shared<'a>(msgid: &'a str, msgid_plural: &'a str, count: usize) -> TrStr<'a> {
+    let fallback = if count == 1 { msgid } else { msgid_plural };
+    if !HAS_ACTIVE_CATALOG.load(Ordering::Acquire) {
+        return TrStr::Borrowed(fallback);
+    }
+    let Ok(active) = ACTIVE.read() else {
+        return TrStr::Borrowed(fallback);
+    };
+    let Some(catalog) = active.as_ref() else {
+        return TrStr::Borrowed(fallback);
+    };
+    if let Some(shared) = catalog.translate_plural_arc(msgid, msgid_plural, count) {
+        return TrStr::Shared(shared);
+    }
+    drop(active);
+    record_missing(msgid);
+    TrStr::Borrowed(fallback)
+}
+
+/// Translates `(msgid, msgid_plural)` for `count` (`ngettext`), falling back to `msgid` when
+/// `count == 1` or `msgid_plural` otherwise.
+#[must_use]
+pub fn tr_plural(msgid: &str, msgid_plural: &str, count: usize) -> String {
+    with_tr_plural(msgid, msgid_plural, count, str::to_owned)
+}
+
+/// [`tr_plural`] then substitutes each `%s` in order with `args`.
+#[must_use]
+pub fn tr_plural_fmt(msgid: &str, msgid_plural: &str, count: usize, args: &[&str]) -> String {
+    with_tr_plural(msgid, msgid_plural, count, |template| {
+        substitute(template, args)
+    })
+}
+
+/// Translates `(msgid, msgid_plural)` for `count` and substitutes the first `%s` with `count`.
+#[must_use]
+pub fn tr_n(msgid: &str, msgid_plural: &str, count: usize) -> String {
+    let count_str = count.to_string();
+    tr_plural_fmt(msgid, msgid_plural, count, &[&count_str])
+}
+
 /// Replaces successive `%s` markers in `template` with `args` (extra markers are kept).
 #[must_use]
 pub fn substitute(template: &str, args: &[&str]) -> String {
@@ -847,6 +1045,7 @@ msgstr[1] "%d Spielerinnen"
 
     #[test]
     fn tr_cow_tr_shared_and_catalog_generation_track_active_catalog() {
+        let _lock = GLOBAL_CATALOG_TEST_LOCK.lock().unwrap();
         struct ResetCatalogGuard;
         impl Drop for ResetCatalogGuard {
             fn drop(&mut self) {
@@ -979,5 +1178,221 @@ msgstr[1] "%d Spielerinnen"
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    static GLOBAL_CATALOG_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn plural_rules_and_catalog_lookup() {
+        // German/English/Spanish: singular only for 1.
+        assert_eq!(plural_index("de", 0), 1);
+        assert_eq!(plural_index("de", 1), 0);
+        assert_eq!(plural_index("de", 2), 1);
+        assert_eq!(plural_index("es", 0), 1);
+        assert_eq!(plural_index("es", 1), 0);
+
+        // French: 0 and 1 use form 0, 2+ use form 1.
+        assert_eq!(plural_index("fr", 0), 0);
+        assert_eq!(plural_index("fr", 1), 0);
+        assert_eq!(plural_index("fr", 2), 1);
+        assert_eq!(plural_index("fr_FR", 0), 0);
+
+        // Polish: 1 -> 0; 2..=4, 22..=24 -> 1; 0, 5..=21, 25 -> 2.
+        assert_eq!(plural_index("pl", 1), 0);
+        assert_eq!(plural_index("pl", 2), 1);
+        assert_eq!(plural_index("pl", 4), 1);
+        assert_eq!(plural_index("pl", 22), 1);
+        assert_eq!(plural_index("pl", 0), 2);
+        assert_eq!(plural_index("pl", 5), 2);
+        assert_eq!(plural_index("pl", 12), 2);
+        assert_eq!(plural_index("pl", 14), 2);
+        assert_eq!(plural_index("pl", 25), 2);
+
+        // Direct catalog plural lookup (Polish 3 forms).
+        let pl_po = r#"
+msgid "%s player"
+msgid_plural "%s players"
+msgstr[0] "%s gracz"
+msgstr[1] "%s graczy (2-4)"
+msgstr[2] "%s graczy"
+"#;
+        let pl_cat = Catalog::parse("pl", pl_po).unwrap();
+        assert_eq!(
+            pl_cat.translate_plural("%s player", "%s players", 1),
+            Some("%s gracz")
+        );
+        assert_eq!(
+            pl_cat.translate_plural("%s player", "%s players", 3),
+            Some("%s graczy (2-4)")
+        );
+        assert_eq!(
+            pl_cat.translate_plural("%s player", "%s players", 5),
+            Some("%s graczy")
+        );
+        assert_eq!(
+            pl_cat.translate_plural("%s player", "wrong plural", 2),
+            None
+        );
+
+        // Guard against untrusted huge plural indices.
+        assert!(
+            Catalog::parse(
+                "x",
+                "msgid \"a\"\nmsgid_plural \"b\"\nmsgstr[999999] \"oom\"\n"
+            )
+            .is_err()
+        );
+
+        // Global `tr_plural`, `tr_plural_fmt`, `tr_n`, `tr_plural_shared` using unique test keys.
+        let _lock = GLOBAL_CATALOG_TEST_LOCK.lock().unwrap();
+        struct ResetGuard;
+        impl Drop for ResetGuard {
+            fn drop(&mut self) {
+                set_catalog(None);
+            }
+        }
+        let _guard = ResetGuard;
+        set_catalog(None);
+
+        let sg = "i18n-plural-unique %s map";
+        let pl = "i18n-plural-unique %s maps";
+        assert_eq!(tr_plural(sg, pl, 1), sg);
+        assert_eq!(tr_plural(sg, pl, 0), pl);
+        assert_eq!(tr_n(sg, pl, 1), "i18n-plural-unique 1 map");
+        assert_eq!(tr_n(sg, pl, 4), "i18n-plural-unique 4 maps");
+        assert!(matches!(tr_plural_shared(sg, pl, 1), TrStr::Borrowed(s) if s == sg));
+        assert!(matches!(tr_plural_shared(sg, pl, 2), TrStr::Borrowed(s) if s == pl));
+
+        let de_po = format!(
+            "msgid \"{sg}\"\nmsgid_plural \"{pl}\"\n\
+             msgstr[0] \"%s Karte\"\nmsgstr[1] \"%s Karten\"\n"
+        );
+        set_catalog(Some(Catalog::parse("de", &de_po).unwrap()));
+        assert_eq!(tr_plural(sg, pl, 1), "%s Karte");
+        assert_eq!(tr_plural(sg, pl, 0), "%s Karten");
+        assert_eq!(tr_n(sg, pl, 1), "1 Karte");
+        assert_eq!(tr_n(sg, pl, 3), "3 Karten");
+        assert_eq!(tr_plural_fmt(sg, pl, 2, &["2"]), "2 Karten");
+        assert!(matches!(
+            tr_plural_shared(sg, pl, 2),
+            TrStr::Shared(ref s) if &**s == "%s Karten"
+        ));
+    }
+
+    fn parse_pot_template(text: &str) -> (HashSet<String>, HashSet<(String, String)>) {
+        let mut singular = HashSet::new();
+        let mut plural = HashSet::new();
+        let mut cur_id: Option<String> = None;
+        let mut cur_plural: Option<String> = None;
+        let mut field = Field::None;
+
+        let flush = |id: &mut Option<String>,
+                     pl: &mut Option<String>,
+                     singular: &mut HashSet<String>,
+                     plural: &mut HashSet<(String, String)>| {
+            let Some(id_val) = id.take() else {
+                *pl = None;
+                return;
+            };
+            let pl_val = pl.take();
+            if id_val.is_empty() {
+                return;
+            }
+            if let Some(p) = pl_val {
+                plural.insert((id_val, p));
+            } else {
+                singular.insert(id_val);
+            }
+        };
+
+        for (idx, raw) in text.lines().enumerate() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if line.starts_with('"') {
+                let val = parse_quoted(line, idx + 1).expect("valid quoted pot string");
+                match field {
+                    Field::Id => cur_id.get_or_insert_with(String::new).push_str(&val),
+                    Field::IdPlural => cur_plural.get_or_insert_with(String::new).push_str(&val),
+                    _ => {}
+                }
+                continue;
+            }
+            let (kw, rest) = line
+                .split_once(|c: char| c.is_whitespace())
+                .expect("valid pot line");
+            let val = parse_quoted(rest, idx + 1).expect("valid pot string");
+            match kw {
+                "msgid" => {
+                    flush(&mut cur_id, &mut cur_plural, &mut singular, &mut plural);
+                    cur_id = Some(val);
+                    field = Field::Id;
+                }
+                "msgid_plural" => {
+                    cur_plural = Some(val);
+                    field = Field::IdPlural;
+                }
+                _ => field = Field::None,
+            }
+        }
+        flush(&mut cur_id, &mut cur_plural, &mut singular, &mut plural);
+        (singular, plural)
+    }
+
+    #[test]
+    fn builtin_catalogs_cover_pot_template_completely() {
+        const POT: &str = include_str!("../assets/locale/client/etgold-client.pot");
+        let (pot_singular, pot_plural) = parse_pot_template(POT);
+        assert!(
+            !pot_singular.is_empty(),
+            "etgold-client.pot must contain extracted UI keys"
+        );
+        assert!(
+            !pot_plural.is_empty(),
+            "etgold-client.pot must contain extracted plural UI keys"
+        );
+
+        let expected_all: HashSet<String> = pot_singular
+            .iter()
+            .cloned()
+            .chain(pot_plural.iter().map(|(s, _)| s.clone()))
+            .collect();
+
+        for (lang, text) in BUILTIN_CATALOGS {
+            let cat = Catalog::parse(lang, text).unwrap_or_else(|e| panic!("{lang}.po: {e}"));
+            let actual_keys: HashSet<String> = cat.keys().map(str::to_owned).collect();
+
+            let missing: Vec<&String> = expected_all.difference(&actual_keys).collect();
+            assert!(
+                missing.is_empty(),
+                "{lang}.po is missing {} keys from etgold-client.pot: {missing:?}",
+                missing.len()
+            );
+
+            let stale: Vec<&String> = actual_keys.difference(&expected_all).collect();
+            assert!(
+                stale.is_empty(),
+                "{lang}.po has {} stale keys not in etgold-client.pot: {stale:?}",
+                stale.len()
+            );
+
+            let min_forms = if *lang == "pl" { 3 } else { 2 };
+            for (sg, pl) in &pot_plural {
+                let forms = cat
+                    .plural_entries()
+                    .find(|(k, p, _)| k == sg && p == pl)
+                    .map(|(_, _, f)| f)
+                    .unwrap_or_else(|| {
+                        panic!("{lang}.po is missing plural entry ({sg:?}, {pl:?})")
+                    });
+                assert!(
+                    forms.len() >= min_forms
+                        && forms.iter().take(min_forms).all(|s| !s.is_empty()),
+                    "{lang}.po plural entry ({sg:?}, {pl:?}) needs {min_forms} non-empty forms, \
+                     got {forms:?}"
+                );
+            }
+        }
     }
 }

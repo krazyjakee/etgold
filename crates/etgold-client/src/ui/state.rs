@@ -8,6 +8,8 @@ use etgold_cvar::{CvarFlags, CvarRegistry, InfoString, strip_colors};
 use etgold_net::{ServerStatus, StatusPlayer};
 use etgold_vfs::{DownloadProgress, VfsConfig};
 
+use crate::i18n::tr_noop;
+
 mod browser;
 mod devtools;
 mod hud;
@@ -198,9 +200,9 @@ impl ChatChannel {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Global => "ALL",
-            Self::Team => "TEAM",
-            Self::Fireteam => "FIRETEAM",
+            Self::Global => tr_noop("ALL"),
+            Self::Team => tr_noop("TEAM"),
+            Self::Fireteam => tr_noop("FIRETEAM"),
         }
     }
 }
@@ -225,9 +227,9 @@ impl GraphicsPreset {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::EtGold => "ET Gold",
-            Self::Classic => "Classic",
-            Self::Custom => "Custom",
+            Self::EtGold => tr_noop("ET Gold"),
+            Self::Classic => tr_noop("Classic"),
+            Self::Custom => tr_noop("Custom"),
         }
     }
 

@@ -19,9 +19,9 @@ impl Team {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Axis => "Axis",
-            Self::Allies => "Allies",
-            Self::Spectator => "Spectator",
+            Self::Axis => tr_noop("Axis"),
+            Self::Allies => tr_noop("Allies"),
+            Self::Spectator => tr_noop("Spectator"),
         }
     }
 }
@@ -56,11 +56,11 @@ impl PlayerClass {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Soldier => "Soldier",
-            Self::Medic => "Medic",
-            Self::Engineer => "Engineer",
-            Self::FieldOps => "Field Ops",
-            Self::CovertOps => "Covert Ops",
+            Self::Soldier => tr_noop("Soldier"),
+            Self::Medic => tr_noop("Medic"),
+            Self::Engineer => tr_noop("Engineer"),
+            Self::FieldOps => tr_noop("Field Ops"),
+            Self::CovertOps => tr_noop("Covert Ops"),
         }
     }
 
@@ -80,11 +80,13 @@ impl PlayerClass {
     #[must_use]
     pub const fn role_summary(self) -> &'static str {
         match self {
-            Self::Soldier => "Heavy weapons: MG42, Panzerfaust, Mortar, Flamethrower.",
-            Self::Medic => "Revive fallen teammates with syringe and drop health packs.",
-            Self::Engineer => "Construct objectives, plant/defuse dynamite, arm landmines.",
-            Self::FieldOps => "Distribute ammo packs and call artillery or airstrikes.",
-            Self::CovertOps => "Steal uniforms, plant satchels, snipe & deploy smoke.",
+            Self::Soldier => tr_noop("Heavy weapons: MG42, Panzerfaust, Mortar, Flamethrower."),
+            Self::Medic => tr_noop("Revive fallen teammates with syringe and drop health packs."),
+            Self::Engineer => tr_noop(
+                "Construct objectives, plant/defuse dynamite, arm landmines.",
+            ),
+            Self::FieldOps => tr_noop("Distribute ammo packs and call artillery or airstrikes."),
+            Self::CovertOps => tr_noop("Steal uniforms, plant satchels, snipe & deploy smoke."),
         }
     }
 

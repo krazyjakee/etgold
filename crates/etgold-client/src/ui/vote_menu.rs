@@ -9,6 +9,7 @@ use bevy_egui::egui;
 pub use etgold_cgame::objectives::CS_SERVERTOGGLES;
 use etgold_cvar::{InfoString, strip_colors};
 
+use crate::i18n::{tr, tr_noop};
 use crate::ui::theme::{egui_colors, et_button};
 
 // `cg_ui_voteFlags` bits: set = vote disabled (`vote_allow_<name> 0`).
@@ -117,126 +118,146 @@ const fn opt_when(
 
 /// `ingame_vote_map.menu` buttons besides the map / campaign lists.
 pub const MAP_VOTES: &[VoteOption] = &[
-    opt("Next Map", "nextmap", CV_SVF_NEXTMAP),
-    opt("Restart Map", "maprestart", CV_SVF_MAPRESTART),
+    opt(tr_noop("Next Map"), "nextmap", CV_SVF_NEXTMAP),
+    opt(tr_noop("Restart Map"), "maprestart", CV_SVF_MAPRESTART),
     opt(
-        "Restart Campaign",
+        tr_noop("Restart Campaign"),
         "restartcampaign",
         CV_SVF_RESTARTCAMPAIGN,
     ),
-    opt("Next Campaign", "nextcampaign", CV_SVF_NEXTCAMPAIGN),
+    opt(tr_noop("Next Campaign"), "nextcampaign", CV_SVF_NEXTCAMPAIGN),
 ];
 
 /// `ingame_vote_misc.menu` buttons.
 pub const MISC_VOTES: &[VoteOption] = &[
-    opt("Start Match", "startmatch", 0),
-    opt("Reset Match", "matchreset", CV_SVF_MATCHRESET),
-    opt("Shuffle Teams", "shuffleteams", CV_SVF_SHUFFLETEAMS),
+    opt(tr_noop("Start Match"), "startmatch", 0),
+    opt(tr_noop("Reset Match"), "matchreset", CV_SVF_MATCHRESET),
     opt(
-        "Shuffle (No Restart)",
+        tr_noop("Shuffle Teams"),
+        "shuffleteams",
+        CV_SVF_SHUFFLETEAMS,
+    ),
+    opt(
+        tr_noop("Shuffle (No Restart)"),
         "shuffleteams_norestart",
         CV_SVF_SHUFFLETEAMS_NORESTART,
     ),
-    opt("Swap Teams", "swapteams", CV_SVF_SWAPTEAMS),
+    opt(tr_noop("Swap Teams"), "swapteams", CV_SVF_SWAPTEAMS),
     opt_when(
-        "Anti-Lag On",
+        tr_noop("Anti-Lag On"),
         "antilag 1",
         CV_SVF_ANTILAG,
         CV_SVS_ANTILAG,
         false,
     ),
     opt_when(
-        "Anti-Lag Off",
+        tr_noop("Anti-Lag Off"),
         "antilag 0",
         CV_SVF_ANTILAG,
         CV_SVS_ANTILAG,
         true,
     ),
     opt_when(
-        "Friendly Fire On",
+        tr_noop("Friendly Fire On"),
         "friendlyfire 1",
         CV_SVF_FRIENDLYFIRE,
         CV_SVS_FRIENDLYFIRE,
         false,
     ),
     opt_when(
-        "Friendly Fire Off",
+        tr_noop("Friendly Fire Off"),
         "friendlyfire 0",
         CV_SVF_FRIENDLYFIRE,
         CV_SVS_FRIENDLYFIRE,
         true,
     ),
     opt_when(
-        "Balanced Teams On",
+        tr_noop("Balanced Teams On"),
         "balancedteams 1",
         CV_SVF_BALANCEDTEAMS,
         CV_SVS_BALANCEDTEAMS,
         false,
     ),
     opt_when(
-        "Balanced Teams Off",
+        tr_noop("Balanced Teams Off"),
         "balancedteams 0",
         CV_SVF_BALANCEDTEAMS,
         CV_SVS_BALANCEDTEAMS,
         true,
     ),
     opt_when(
-        "Mute Specs",
+        tr_noop("Mute Specs"),
         "mutespecs 1",
         CV_SVF_MUTESPECS,
         CV_SVS_MUTESPECS,
         false,
     ),
     opt_when(
-        "Unmute Specs",
+        tr_noop("Unmute Specs"),
         "mutespecs 0",
         CV_SVF_MUTESPECS,
         CV_SVS_MUTESPECS,
         true,
     ),
-    opt("Coin Toss", "cointoss", CV_SVF_COINTOSS),
-    opt("Surrender", "surrender", CV_SVF_SURRENDER),
-    opt("Config: Public", "config defaultpublic", CV_SVF_CONFIG),
-    opt("Config: 1on1", "config legacy1", CV_SVF_CONFIG),
-    opt("Config: 3on3", "config legacy3", CV_SVF_CONFIG),
-    opt("Config: 5on5", "config legacy5", CV_SVF_CONFIG),
-    opt("Config: 6on6", "config legacy6", CV_SVF_CONFIG),
+    opt(tr_noop("Coin Toss"), "cointoss", CV_SVF_COINTOSS),
+    opt(tr_noop("Surrender"), "surrender", CV_SVF_SURRENDER),
+    opt(
+        tr_noop("Config: Public"),
+        "config defaultpublic",
+        CV_SVF_CONFIG,
+    ),
+    opt(tr_noop("Config: 1on1"), "config legacy1", CV_SVF_CONFIG),
+    opt(tr_noop("Config: 3on3"), "config legacy3", CV_SVF_CONFIG),
+    opt(tr_noop("Config: 5on5"), "config legacy5", CV_SVF_CONFIG),
+    opt(tr_noop("Config: 6on6"), "config legacy6", CV_SVF_CONFIG),
 ];
 
 /// `ingame_vote_misc_refrcon.menu` referee-only buttons (`ref <args>`).
 pub const REFEREE_ACTIONS: &[VoteOption] = &[
-    opt("Start Match", "startmatch", 0),
-    opt("Reset Match", "matchreset", 0),
-    opt("Restart Map", "maprestart", 0),
-    opt("Next Map", "nextmap", 0),
-    opt("Shuffle Teams", "shuffleteams", 0),
-    opt("Swap Teams", "swapteams", 0),
-    opt_when("Lock Teams", "lock", 0, CV_SVS_LOCKTEAMS, false),
-    opt_when("Unlock Teams", "unlock", 0, CV_SVS_LOCKTEAMS, true),
-    opt_when("Lock Specs", "speclock", 0, CV_SVS_LOCKSPECS, false),
-    opt_when("Unlock Specs", "specunlock", 0, CV_SVS_LOCKSPECS, true),
-    opt_when("Pause", "pause", 0, CV_SVS_PAUSE, false),
-    opt_when("Unpause", "unpause", 0, CV_SVS_PAUSE, true),
-    opt("Coin Toss", "cointoss", 0),
+    opt(tr_noop("Start Match"), "startmatch", 0),
+    opt(tr_noop("Reset Match"), "matchreset", 0),
+    opt(tr_noop("Restart Map"), "maprestart", 0),
+    opt(tr_noop("Next Map"), "nextmap", 0),
+    opt(tr_noop("Shuffle Teams"), "shuffleteams", 0),
+    opt(tr_noop("Swap Teams"), "swapteams", 0),
+    opt_when(tr_noop("Lock Teams"), "lock", 0, CV_SVS_LOCKTEAMS, false),
+    opt_when(tr_noop("Unlock Teams"), "unlock", 0, CV_SVS_LOCKTEAMS, true),
+    opt_when(
+        tr_noop("Lock Specs"),
+        "speclock",
+        0,
+        CV_SVS_LOCKSPECS,
+        false,
+    ),
+    opt_when(
+        tr_noop("Unlock Specs"),
+        "specunlock",
+        0,
+        CV_SVS_LOCKSPECS,
+        true,
+    ),
+    opt_when(tr_noop("Pause"), "pause", 0, CV_SVS_PAUSE, false),
+    opt_when(tr_noop("Unpause"), "unpause", 0, CV_SVS_PAUSE, true),
+    opt(tr_noop("Coin Toss"), "cointoss", 0),
 ];
 
 /// Per-player vote buttons (`ingame_vote_players.menu`): `(label, vote, flag)`.
 pub const PLAYER_VOTES: &[(&str, &str, u32)] = &[
-    ("Kick", "kick", CV_SVF_KICK),
-    ("Mute", "mute", CV_SVF_MUTING),
-    ("Un-Mute", "unmute", CV_SVF_MUTING),
-    ("Make Referee", "referee", CV_SVF_REFEREE),
-    ("Remove Referee", "unreferee", CV_SVF_REFEREE),
+    (tr_noop("Kick"), "kick", CV_SVF_KICK),
+    (tr_noop("Mute"), "mute", CV_SVF_MUTING),
+    (tr_noop("Un-Mute"), "unmute", CV_SVF_MUTING),
+    (tr_noop("Make Referee"), "referee", CV_SVF_REFEREE),
+    (tr_noop("Remove Referee"), "unreferee", CV_SVF_REFEREE),
 ];
 
 /// Per-player referee buttons: `(label, ref command)`.
 pub const PLAYER_REF_ACTIONS: &[(&str, &str)] = &[
-    ("Kick", "kick"),
-    ("Mute", "mute"),
-    ("Un-Mute", "unmute"),
-    ("Put Axis", "putaxis"),
-    ("Put Allies", "putallies"),
-    ("Put Spectator", "remove"),
+    (tr_noop("Kick"), "kick"),
+    (tr_noop("Mute"), "mute"),
+    (tr_noop("Un-Mute"), "unmute"),
+    (tr_noop("Put Axis"), "putaxis"),
+    (tr_noop("Put Allies"), "putallies"),
+    (tr_noop("Put Spectator"), "remove"),
 ];
 
 /// Disabled-vote bitmask from `CS_SERVERINFO` `voteFlags`.
@@ -422,11 +443,12 @@ pub fn vote_button(ui: &mut egui::Ui, label: &str, allowed: bool) -> bool {
     let size = egui::vec2(width, VOTE_BUTTON_HEIGHT);
     // `add_enabled` (not `add_enabled_ui`): a child scope is never wrapped by egui, which made
     // `horizontal_wrapped` rows of vote buttons run off the side and stretch the window.
-    let resp = ui.add_enabled(allowed, |ui: &mut egui::Ui| et_button(ui, label, size));
+    let translated = tr(label);
+    let resp = ui.add_enabled(allowed, |ui: &mut egui::Ui| et_button(ui, &translated, size));
     if allowed {
         resp.clicked()
     } else {
-        let _ = resp.on_disabled_hover_text("Disabled by the server (vote_allow_* is 0).");
+        let _ = resp.on_disabled_hover_text(tr("Disabled by the server (vote_allow_* is 0)."));
         false
     }
 }

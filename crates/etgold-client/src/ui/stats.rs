@@ -18,6 +18,7 @@ use etgold_cvar::{CmdArgs, atof, atoi};
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::cmd::{CommandRegistry, ForwardToServerCommand, LocalCommandEvent};
+use crate::i18n::{tr, tr_n, tr_noop};
 use crate::ui::command_map::register_local_command;
 use crate::ui::console::ConsolePrintEvent;
 use crate::ui::state::{UiOverlays, UiScreen};
@@ -729,10 +730,10 @@ pub fn render_stats_overlays_system(
             .show(ctx, |ui| {
                 et_ingame_frame().show(ui, |ui| match &stats.gamestats {
                     None => {
-                        et_compact_titlebar(ui, "STATS", |_| {});
+                        et_compact_titlebar(ui, &tr("STATS"), |_| {});
                         ui.add_space(4.0);
                         ui.label(
-                            egui::RichText::new("Waiting for stats...")
+                            egui::RichText::new(tr("Waiting for stats..."))
                                 .color(egui_colors::TEXT_MUTED),
                         );
                     }
@@ -748,21 +749,21 @@ pub fn render_stats_overlays_system(
             .interactable(false)
             .show(ctx, |ui| {
                 et_ingame_frame().show(ui, |ui| {
-                    et_compact_titlebar(ui, "TOPSHOTS", |_| {});
+                    et_compact_titlebar(ui, &tr("TOPSHOTS"), |_| {});
                     ui.add_space(4.0);
                     egui::Grid::new("topshots_grid")
                         .striped(true)
                         .show(ui, |ui| {
                             for h in [
-                                "Weapon",
-                                "Acc",
-                                "Hits/Shts",
-                                "Kills",
-                                "Deaths",
-                                "HS",
-                                "Player",
+                                tr_noop("Weapon"),
+                                tr_noop("Acc"),
+                                tr_noop("Hits/Shts"),
+                                tr_noop("Kills"),
+                                tr_noop("Deaths"),
+                                tr_noop("HS"),
+                                tr_noop("Player"),
                             ] {
-                                ui.label(egui::RichText::new(h).color(egui_colors::TEXT_MUTED));
+                                ui.label(egui::RichText::new(tr(h)).color(egui_colors::TEXT_MUTED));
                             }
                             ui.end_row();
                             for s in &stats.topshots {
@@ -778,7 +779,7 @@ pub fn render_stats_overlays_system(
                         });
                     if stats.topshots.is_empty() {
                         ui.label(
-                            egui::RichText::new("No qualifying topshot info.")
+                            egui::RichText::new(tr("No qualifying topshot info."))
                                 .color(egui_colors::TEXT_MUTED),
                         );
                     }
@@ -793,7 +794,7 @@ pub fn render_stats_overlays_system(
             .interactable(false)
             .show(ctx, |ui| {
                 et_ingame_frame().show(ui, |ui| {
-                    et_compact_titlebar(ui, "OBJECTIVES", |_| {});
+                    et_compact_titlebar(ui, &tr("OBJECTIVES"), |_| {});
                     ui.add_space(4.0);
                     if !state.match_info.map_message.is_empty() {
                         label_quake_colored(ui, &state.match_info.map_message);
@@ -819,15 +820,12 @@ pub fn render_stats_overlays_system(
 }
 
 fn render_player_stats(ui: &mut egui::Ui, state: &CGameState, gs: &PlayerStats) {
-    et_compact_titlebar(ui, "PLAYER STATS", |ui| {
+    et_compact_titlebar(ui, &tr("PLAYER STATS"), |ui| {
+        let rounds = usize::try_from(gs.rounds).unwrap_or(0);
         ui.label(
-            egui::RichText::new(format!(
-                "{} round{}",
-                gs.rounds,
-                if gs.rounds == 1 { "" } else { "s" }
-            ))
-            .size(11.0)
-            .color(egui_colors::TEXT_MUTED),
+            egui::RichText::new(tr_n("%s round", "%s rounds", rounds))
+                .size(11.0)
+                .color(egui_colors::TEXT_MUTED),
         );
     });
     ui.add_space(4.0);
@@ -846,8 +844,15 @@ fn render_player_stats(ui: &mut egui::Ui, state: &CGameState, gs: &PlayerStats) 
     egui::Grid::new("stats_weapons")
         .striped(true)
         .show(ui, |ui| {
-            for h in ["Weapon", "Acrcy", "Hits/Shts", "Kills", "Deaths", "HS"] {
-                ui.label(egui::RichText::new(h).color(egui_colors::TEXT_MUTED));
+            for h in [
+                tr_noop("Weapon"),
+                tr_noop("Acc"),
+                tr_noop("Hits/Shts"),
+                tr_noop("Kills"),
+                tr_noop("Deaths"),
+                tr_noop("HS"),
+            ] {
+                ui.label(egui::RichText::new(tr(h)).color(egui_colors::TEXT_MUTED));
             }
             ui.end_row();
             for w in &gs.weapons {

@@ -19,15 +19,15 @@ pub(super) fn fmt_time(ms: i32) -> String {
 #[must_use]
 pub fn gametype_label(gametype: i32) -> &'static str {
     match gametype {
-        2 => "OBJECTIVE",
-        3 => "STOPWATCH",
-        GT_WOLF_CAMPAIGN => "CAMPAIGN",
-        GT_WOLF_LMS => "LAST MAN STANDING",
-        GT_WOLF_MAPVOTE => "MAP VOTING",
-        GT_WOLF_TERRITORY => "TERRITORY",
-        GT_WOLF_FRONTLINE => "FRONTLINE",
-        GT_WOLF_CONQUEST => "CONQUEST",
-        _ => "MATCH",
+        2 => tr_noop("OBJECTIVE"),
+        3 => tr_noop("STOPWATCH"),
+        GT_WOLF_CAMPAIGN => tr_noop("CAMPAIGN"),
+        GT_WOLF_LMS => tr_noop("LAST MAN STANDING"),
+        GT_WOLF_MAPVOTE => tr_noop("MAP VOTING"),
+        GT_WOLF_TERRITORY => tr_noop("TERRITORY"),
+        GT_WOLF_FRONTLINE => tr_noop("FRONTLINE"),
+        GT_WOLF_CONQUEST => tr_noop("CONQUEST"),
+        _ => tr_noop("MATCH"),
     }
 }
 
@@ -49,10 +49,10 @@ impl TerritoryWinReason {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::EnemyHqCaptured => "ENEMY HQ CAPTURED",
-            Self::DominanceHold => "DOMINANCE HOLD",
-            Self::TicketsExhausted => "TICKETS EXHAUSTED",
-            Self::TimeLimit => "TIME LIMIT",
+            Self::EnemyHqCaptured => tr_noop("ENEMY HQ CAPTURED"),
+            Self::DominanceHold => tr_noop("DOMINANCE HOLD"),
+            Self::TicketsExhausted => tr_noop("TICKETS EXHAUSTED"),
+            Self::TimeLimit => tr_noop("TIME LIMIT"),
         }
     }
 }
@@ -197,9 +197,9 @@ pub fn local_round_outcome(
     let winner = winner.filter(|t| matches!(t, CgTeam::Axis | CgTeam::Allies))?;
     let local = local_team.filter(|t| matches!(t, CgTeam::Axis | CgTeam::Allies))?;
     if winner == local {
-        Some(("VICTORY", egui_colors::ACCENT_COMPATIBLE))
+        Some((tr_noop("VICTORY"), egui_colors::ACCENT_COMPATIBLE))
     } else {
-        Some(("DEFEAT", egui_colors::ACCENT_CRIMSON))
+        Some((tr_noop("DEFEAT"), egui_colors::ACCENT_CRIMSON))
     }
 }
 
@@ -413,7 +413,7 @@ pub fn render_debriefing_system(
         .corner_radius(egui::CornerRadius::ZERO)
         .inner_margin(egui::Margin::same(6));
 
-    egui::Window::new("DEBRIEFING")
+    egui::Window::new(tr("DEBRIEFING"))
         .id(egui::Id::new("etgold_debriefing"))
         .title_bar(false)
         .frame(outer_frame)
@@ -472,12 +472,12 @@ pub fn render_debriefing_system(
             let chat_w = (inner_w - BOTTOM_GAP - panels_w).max(400.0);
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = BOTTOM_GAP;
-                db_panel_window(ui, "CHAT", egui::vec2(chat_w, BOTTOM_H), |ui, body_h| {
+                db_panel_window(ui, &tr("CHAT"), egui::vec2(chat_w, BOTTOM_H), |ui, body_h| {
                     chat_panel(ui, state, db, ready, body_h, &mut chat_out, &mut sends);
                 });
                 db_panel_window(
                     ui,
-                    "PANELS",
+                    &tr("PANELS"),
                     egui::vec2(panels_w, BOTTOM_H),
                     |ui, body_h| {
                         render_panels_nav(ui, db, show_map_vote, voted, pulse_secs, body_h);
@@ -522,19 +522,18 @@ pub(super) fn render_title_bar(
         t.headline.clone()
     } else {
         match winner {
-            Some(t @ (CgTeam::Axis | CgTeam::Allies)) => {
-                format!("{} WIN!", t.display_name().to_ascii_uppercase())
-            }
-            _ => "IT'S A TIE!".to_owned(),
+            Some(CgTeam::Axis) => tr_fmt("%s WIN!", &[&tr("AXIS")]),
+            Some(CgTeam::Allies) => tr_fmt("%s WIN!", &[&tr("ALLIES")]),
+            _ => tr("IT'S A TIE!"),
         }
     };
-    let mode_text = territory_summary.as_ref().map_or_else(
+    let mode_text = tr(territory_summary.as_ref().map_or_else(
         || gametype_label(state.match_info.gametype),
         |t| t.mode_label,
-    );
+    ));
     let map_upper = state.match_info.map_name.trim().to_ascii_uppercase();
     let meta = if map_upper.is_empty() {
-        mode_text.to_owned()
+        mode_text
     } else {
         format!("{map_upper}  •  {mode_text}")
     };
@@ -567,7 +566,7 @@ pub(super) fn render_title_bar(
                         )
                         .show(ui, |ui| {
                             ui.label(
-                                egui::RichText::new(badge)
+                                egui::RichText::new(tr(badge))
                                     .strong()
                                     .size(10.0)
                                     .color(badge_color),
@@ -587,7 +586,7 @@ pub(super) fn render_title_bar(
                         if show_map_vote && !voted && db.active_panel != DebriefPanel::MapVote {
                             ui.add_space(6.0);
                             let btn = egui::Button::new(
-                                egui::RichText::new("VOTE NOW")
+                                egui::RichText::new(tr("VOTE NOW"))
                                     .size(10.5)
                                     .strong()
                                     .color(egui::Color32::from_rgb(255, 232, 64)),
@@ -624,7 +623,7 @@ pub(super) fn render_panels_nav(
 
     if et_tab_button(
         ui,
-        "SCOREBOARD",
+        &tr("SCOREBOARD"),
         db.active_panel == DebriefPanel::Scoreboard,
         egui::vec2(btn_w, btn_h),
     )
@@ -634,7 +633,7 @@ pub(super) fn render_panels_nav(
     }
     if et_tab_button(
         ui,
-        "AWARDS",
+        &tr("AWARDS"),
         db.active_panel == DebriefPanel::Awards,
         egui::vec2(btn_w, btn_h),
     )
@@ -644,7 +643,7 @@ pub(super) fn render_panels_nav(
     }
     if et_tab_button(
         ui,
-        "STATS",
+        &tr("STATS"),
         db.active_panel == DebriefPanel::Stats,
         egui::vec2(btn_w, btn_h),
     )
@@ -663,7 +662,7 @@ pub(super) fn render_panels_nav(
                 215,
             );
             let btn = egui::Button::new(
-                egui::RichText::new("VOTE NOW")
+                egui::RichText::new(tr("VOTE NOW"))
                     .size(11.5)
                     .strong()
                     .color(egui::Color32::from_rgb(255, 235, 60)),
@@ -676,10 +675,14 @@ pub(super) fn render_panels_nav(
                 db.active_panel = DebriefPanel::MapVote;
             }
         } else {
-            let label = if voted { "MAP VOTE" } else { "VOTE NOW" };
+            let label = if voted {
+                tr("MAP VOTE")
+            } else {
+                tr("VOTE NOW")
+            };
             if et_tab_button(
                 ui,
-                label,
+                &label,
                 db.active_panel == DebriefPanel::MapVote,
                 egui::vec2(btn_w, btn_h),
             )
@@ -691,7 +694,7 @@ pub(super) fn render_panels_nav(
     } else {
         ui.allocate_exact_size(egui::vec2(btn_w, btn_h), egui::Sense::hover());
     }
-    if et_button(ui, "NEXT", egui::vec2(btn_w, btn_h)).clicked() {
+    if et_button(ui, &tr("NEXT"), egui::vec2(btn_w, btn_h)).clicked() {
         db.active_panel = db.active_panel.next(show_map_vote);
     }
 }

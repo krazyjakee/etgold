@@ -83,13 +83,15 @@ pub(super) fn render_scoreboard_panel(
             (CgTeam::Axis, &axis, half_w, axis_score),
             (CgTeam::Allies, &allies, right_w, allies_score),
         ] {
-            let (tname, _) = team_label(team);
-            let mut hdr_title = format!(
-                "{}  —  {} PLAYER{}  •  SCORE {}",
-                tname.to_ascii_uppercase(),
-                list.len(),
-                if list.len() == 1 { "" } else { "S" },
-                score,
+            let tname = if team == CgTeam::Axis {
+                tr("AXIS")
+            } else {
+                tr("ALLIES")
+            };
+            let players_lbl = tr_n("%s PLAYER", "%s PLAYERS", list.len());
+            let mut hdr_title = tr_fmt(
+                "%s  —  %s  •  SCORE %s",
+                &[&tname, &players_lbl, &score.to_string()],
             );
             if let Some(ref t) = territory_summary {
                 let owned = if team == CgTeam::Axis {
@@ -136,7 +138,7 @@ pub(super) fn render_scoreboard_panel(
             ui.set_width((width - 18.0).max(200.0));
             ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    egui::RichText::new(format!("SPECTATORS ({}):", specs.len()))
+                    egui::RichText::new(tr_fmt("SPECTATORS (%s):", &[&specs.len().to_string()]))
                         .size(10.5)
                         .strong()
                         .color(egui_colors::TEXT_MUTED),
@@ -207,7 +209,7 @@ pub(super) fn render_scoreboard_team_table(
                 .spacing([SP, 3.0])
                 .show(ui, |ui| {
                     hdr(ui, RNK_W, "RNK");
-                    hdr(ui, name_w, "NAME");
+                    hdr(ui, name_w, &tr("NAME"));
                     hdr(ui, CLS_W, "CLS");
                     hdr(ui, XP_W, "XP");
                     if show_rating {
@@ -217,7 +219,7 @@ pub(super) fn render_scoreboard_team_table(
                     hdr(ui, K_W, "K");
                     hdr(ui, D_W, "D");
                     hdr(ui, KD_RATIO_W, "K/D");
-                    hdr(ui, PING_W, "PING");
+                    hdr(ui, PING_W, &tr("PING"));
                     ui.end_row();
                     for p in players {
                         let is_self = p.client_num == local_client;
@@ -350,13 +352,13 @@ pub(super) fn render_awards_panel(
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = COL_GAP;
         let mission_title = if db.campaign.is_some() {
-            "CAMPAIGN"
+            tr("CAMPAIGN")
         } else {
-            "MISSION"
+            tr("MISSION")
         };
         db_panel_window(
             ui,
-            mission_title,
+            &mission_title,
             egui::vec2(left_w, height),
             |ui, body_h| {
                 render_mission_panel(ui, state, db, icons, preview_levelshot, body_h);
@@ -370,7 +372,7 @@ pub(super) fn render_awards_panel(
             let awards_h = (height - stats_h - if show_team_xp { 6.0 } else { 0.0 }).max(140.0);
             db_panel_window(
                 ui,
-                "ROLL OF HONOR",
+                &tr("ROLL OF HONOR"),
                 egui::vec2(right_w, awards_h),
                 |ui, body_h| {
                     awards_panel(ui, state, db, icons, body_h);
@@ -379,7 +381,7 @@ pub(super) fn render_awards_panel(
             if show_team_xp {
                 db_panel_window(
                     ui,
-                    "MISSION STATS",
+                    &tr("MISSION STATS"),
                     egui::vec2(right_w, stats_h),
                     |ui, _| {
                         team_xp_panel(ui, state, icons);
@@ -537,15 +539,20 @@ pub(super) fn render_stats_panel(
         ui.spacing_mut().item_spacing.x = COL_GAP;
         db_panel_window(
             ui,
-            "PLAYER STATS",
+            &tr("PLAYER STATS"),
             egui::vec2(left_w, height),
             |ui, body_h| {
                 render_player_stats_card(ui, state, db, icons, body_h);
             },
         );
-        db_panel_window(ui, "PLAYERS", egui::vec2(right_w, height), |ui, body_h| {
-            player_list(ui, state, db, icons, body_h, sends);
-        });
+        db_panel_window(
+            ui,
+            &tr("PLAYERS"),
+            egui::vec2(right_w, height),
+            |ui, body_h| {
+                player_list(ui, state, db, icons, body_h, sends);
+            },
+        );
     });
 }
 
@@ -568,7 +575,7 @@ pub(super) fn render_player_stats_card(
             ui.set_width(inner_w);
             let Some(p) = state.players.get(&db.selected_client) else {
                 ui.label(
-                    egui::RichText::new("Select a player to inspect stats.")
+                    egui::RichText::new(tr("Select a player to inspect stats."))
                         .color(egui_colors::TEXT_MUTED),
                 );
                 return;
@@ -606,8 +613,8 @@ pub(super) fn render_player_stats_card(
                         );
                         ui.end_row();
                     };
-                    row(ui, "Rank:", rank_title(p.team, p.rank).to_owned());
-                    row(ui, "Time:", time_str);
+                    row(ui, &tr("Rank:"), rank_title(p.team, p.rank).to_owned());
+                    row(ui, &tr("Time:"), time_str);
                     row(ui, "XP:", p.score.to_string());
                     let (kills, deaths) = db
                         .kills

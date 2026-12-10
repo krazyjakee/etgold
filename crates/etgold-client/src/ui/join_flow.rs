@@ -25,6 +25,7 @@ use crate::bridge::limbo_secondary;
 use crate::bridge::net_loop::LiveFrame;
 use crate::bridge::viewmodels::{ui_class, ui_team};
 use crate::demo_play::DemoPlayback;
+use crate::i18n::{tr, tr_fmt, tr_n, tr_noop};
 use crate::ui::debriefing::DebriefingState;
 use crate::ui::ingame_menu::IngameMenuState;
 use crate::ui::limbo::{
@@ -122,10 +123,10 @@ impl JoinStep {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Team => "TEAM",
-            Self::Class => "CLASS",
-            Self::Weapon => "WEAPON",
-            Self::Deploy => "DEPLOY",
+            Self::Team => tr_noop("TEAM"),
+            Self::Class => tr_noop("CLASS"),
+            Self::Weapon => tr_noop("WEAPON"),
+            Self::Deploy => tr_noop("DEPLOY"),
         }
     }
 

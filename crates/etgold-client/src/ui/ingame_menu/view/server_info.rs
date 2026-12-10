@@ -3,6 +3,7 @@ use etgold_cvar::InfoString;
 use etgold_net::{EtGoldServerMode, StatusPlayer, parse_etgold_server_info};
 
 use crate::bridge::ClientGameSession;
+use crate::i18n::{tr, tr_fmt, tr_noop};
 use crate::ui::browser::render_server_details;
 use crate::ui::theme::{egui_colors, et_subwindow, label_quake_colored};
 use crate::ui::vote_menu::{self, CS_SERVERTOGGLES, clean_player_name};
@@ -33,9 +34,9 @@ pub(in crate::ui::ingame_menu) fn is_native_server(
 #[must_use]
 pub(super) const fn team_label(team: etgold_cgame::Team) -> &'static str {
     match team {
-        etgold_cgame::Team::Axis => "Axis",
-        etgold_cgame::Team::Allies => "Allies",
-        etgold_cgame::Team::Spectator => "Spec",
+        etgold_cgame::Team::Axis => tr_noop("Axis"),
+        etgold_cgame::Team::Allies => tr_noop("Allies"),
+        etgold_cgame::Team::Spectator => tr_noop("Spec"),
         _ => "",
     }
 }
@@ -92,7 +93,7 @@ pub(super) fn live_server(session: &ClientGameSession) -> LiveServer {
 /// Renders the `ServerInfo` subpage showing hostname, address, players, and serverinfo cvars.
 pub(super) fn render_server_info_page(ctx: &egui::Context, ui: &mut egui::Ui, live: &LiveServer) {
     ui.set_min_width((ctx.content_rect().width() - 48.0).clamp(380.0, 620.0));
-    et_subwindow(ui, "SERVER", |ui| {
+    et_subwindow(ui, &tr("SERVER"), |ui| {
         if let Some(name) = live.serverinfo.get("sv_hostname") {
             label_quake_colored(ui, name);
         }
@@ -104,11 +105,12 @@ pub(super) fn render_server_info_page(ctx: &egui::Context, ui: &mut egui::Ui, li
             );
         }
         ui.label(
-            egui::RichText::new(format!("Mod: {}", live.mod_label)).color(egui_colors::TEXT_MUTED),
+            egui::RichText::new(tr_fmt("Mod: %s", &[&live.mod_label]))
+                .color(egui_colors::TEXT_MUTED),
         );
     });
     ui.add_space(6.0);
-    et_subwindow(ui, "PLAYERS & CVARS", |ui| {
+    et_subwindow(ui, &tr("PLAYERS & CVARS"), |ui| {
         render_server_details(
             ui,
             "ingame_serverinfo",

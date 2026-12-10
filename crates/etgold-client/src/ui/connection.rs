@@ -6,6 +6,7 @@
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 
+use crate::i18n::{tr, tr_fmt, tr_n, tr_noop};
 use crate::render::pipeline_warmup::{PipelineWarmupState, RenderPipelinesReady};
 use crate::render::{LoadedMapAssets, MapLoadState, MapVfsResource};
 use crate::ui::browser::fit_rect_preserving_aspect;
@@ -60,14 +61,14 @@ impl ConnectStage {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Challenging => "Connecting to server...",
-            Self::ServerInfo => "Querying server...",
-            Self::Connecting => "Joining server...",
-            Self::Gamestate => "Receiving gamestate...",
-            Self::Downloading => "Downloading files...",
-            Self::Loading => "Loading map...",
-            Self::WarmingPipelines => "Preparing shaders & map chunks...",
-            Self::Finalizing => "Finalizing map...",
+            Self::Challenging => tr_noop("Connecting to server..."),
+            Self::ServerInfo => tr_noop("Querying server..."),
+            Self::Connecting => tr_noop("Joining server..."),
+            Self::Gamestate => tr_noop("Receiving gamestate..."),
+            Self::Downloading => tr_noop("Downloading files..."),
+            Self::Loading => tr_noop("Loading map..."),
+            Self::WarmingPipelines => tr_noop("Preparing shaders & map chunks..."),
+            Self::Finalizing => tr_noop("Finalizing map..."),
         }
     }
 }
@@ -127,19 +128,19 @@ pub fn classify_drop(reason: &str, server: &str) -> ConnectionDialog {
         };
     }
     let title = if lower.contains("kick") {
-        "Kicked"
+        tr_noop("Kicked")
     } else if lower.contains("banned") {
-        "Banned"
+        tr_noop("Banned")
     } else if lower.contains("server is full") {
-        "Server Full"
+        tr_noop("Server Full")
     } else if lower.contains("timed out") || lower.contains("lost connection") {
-        "Connection Lost"
+        tr_noop("Connection Lost")
     } else if lower.contains("protocol") || lower.contains("update") {
-        "Incompatible Server"
+        tr_noop("Incompatible Server")
     } else if lower.contains("download") || lower.contains("missing") {
-        "Download Failed"
+        tr_noop("Download Failed")
     } else {
-        "Disconnected"
+        tr_noop("Disconnected")
     };
     ConnectionDialog::Error {
         title: title.to_owned(),
@@ -228,8 +229,8 @@ impl Plugin for ConnectionUiPlugin {
 #[must_use]
 pub const fn pure_status_text(pure: Option<bool>) -> Option<&'static str> {
     match pure {
-        Some(true) => Some("Pure Server"),
-        Some(false) => Some("Unpure Server"),
+        Some(true) => Some(tr_noop("Pure Server")),
+        Some(false) => Some(tr_noop("Unpure Server")),
         None => None,
     }
 }
@@ -474,14 +475,16 @@ fn render_loading_panel(
     let mut abort = false;
     let header_title = match view.stage {
         Some(ConnectStage::Loading | ConnectStage::WarmingPipelines | ConnectStage::Finalizing) => {
-            "LOADING MAP..."
+            tr("LOADING MAP...")
         }
-        Some(ConnectStage::Downloading) => "DOWNLOADING...",
-        _ => "CONNECTING...",
+        Some(ConnectStage::Downloading) => tr("DOWNLOADING..."),
+        _ => tr("CONNECTING..."),
     };
     let status_text = match view.curtain {
-        Some(CurtainView { fading: true, .. }) => "Entering the battlefield...",
-        _ => view.stage.map_or("Connecting...", ConnectStage::label),
+        Some(CurtainView { fading: true, .. }) => tr("Entering the battlefield..."),
+        _ => view
+            .stage
+            .map_or_else(|| tr("Connecting..."), |stage| tr(stage.label())),
     };
 
     // Classic W:ET `ui_loadpanel.c` dossier split:
@@ -552,7 +555,7 @@ fn render_loading_panel(
                 ui.painter().text(
                     hdr_rect.center(),
                     egui::Align2::CENTER_CENTER,
-                    header_title,
+                    &header_title,
                     egui::FontId::monospace(15.0),
                     egui_colors::ET_TEXT_HOVER,
                 );
@@ -570,7 +573,7 @@ fn render_loading_panel(
                     egui::ScrollArea::vertical()
                         .id_salt("etgold_connect_parchment")
                         .auto_shrink([false, false])
-                        .show(ui, |ui| render_parchment_log(ui, state, view, status_text));
+                        .show(ui, |ui| render_parchment_log(ui, state, view, &status_text));
                 });
 
                 ui.add_space(6.0);
@@ -590,10 +593,16 @@ fn render_loading_panel(
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if view.curtain.is_none() {
-                            crate::ui::input_hints::render_input_hint(ui, "ESCAPE", "Cancel", 11.0);
+                            crate::ui::input_hints::render_input_hint(
+                                ui,
+                                "ESCAPE",
+                                &tr("Cancel"),
+                                11.0,
+                            );
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if et_cancel_button(ui, "ABORT", egui::vec2(88.0, 22.0)).clicked() {
+                            if et_cancel_button(ui, &tr("ABORT"), egui::vec2(88.0, 22.0)).clicked()
+                            {
                                 abort = true;
                             }
                         });
@@ -615,7 +624,7 @@ fn render_parchment_log(
 ) {
     if !state.server.is_empty() {
         ui.label(
-            egui::RichText::new("Connecting to:")
+            egui::RichText::new(tr("Connecting to:"))
                 .monospace()
                 .size(11.5)
                 .strong()
@@ -639,11 +648,11 @@ fn render_parchment_log(
         state.map.as_str()
     };
     if !map_label.is_empty() {
-        parchment_colored_label(ui, &format!("Map: {map_label}"), 11.5);
+        parchment_colored_label(ui, &tr_fmt("Map: %s", &[map_label]), 11.5);
     }
     if let Some(pure_line) = pure_status_text(state.pure) {
         ui.label(
-            egui::RichText::new(pure_line)
+            egui::RichText::new(tr(pure_line))
                 .monospace()
                 .size(11.0)
                 .color(egui_colors::ET_PARCHMENT_MUTED),
@@ -672,8 +681,9 @@ fn render_parchment_log(
         }
     });
     if view.elapsed_secs >= 2.0 {
+        let secs = format!("{:.0}", view.elapsed_secs);
         ui.label(
-            egui::RichText::new(format!("Elapsed: {:.0}s", view.elapsed_secs))
+            egui::RichText::new(tr_fmt("Elapsed: %ss", &[&secs]))
                 .monospace()
                 .size(10.5)
                 .color(egui_colors::ET_PARCHMENT_MUTED),
@@ -686,19 +696,15 @@ fn render_parchment_log(
         );
     if let Some(curtain) = view.curtain {
         let detail = if curtain.fading {
-            "World ready.".to_owned()
+            tr("World ready.")
         } else if curtain.waiting_pipelines > 0 {
-            format!(
-                "Compiling {} shader pipeline{}...",
-                curtain.waiting_pipelines,
-                if curtain.waiting_pipelines == 1 {
-                    ""
-                } else {
-                    "s"
-                }
+            tr_n(
+                "Compiling %s shader pipeline...",
+                "Compiling %s shader pipelines...",
+                curtain.waiting_pipelines as usize,
             )
         } else {
-            "Settling map geometry...".to_owned()
+            tr("Settling map geometry...")
         };
         ui.add_space(4.0);
         ui.label(
@@ -710,7 +716,7 @@ fn render_parchment_log(
     } else if view.stage == Some(ConnectStage::Downloading) {
         ui.add_space(4.0);
         ui.label(
-            egui::RichText::new("Fetching required server archives...")
+            egui::RichText::new(tr("Fetching required server archives..."))
                 .monospace()
                 .size(11.0)
                 .color(egui_colors::ET_PARCHMENT_TEXT),
@@ -718,10 +724,13 @@ fn render_parchment_log(
     } else if slow_handshake && !state.server.is_empty() {
         ui.add_space(4.0);
         ui.label(
-            egui::RichText::new(format!("Awaiting response from {}...", state.server))
-                .monospace()
-                .size(11.0)
-                .color(egui_colors::ET_PARCHMENT_MUTED),
+            egui::RichText::new(tr_fmt(
+                "Awaiting response from %s...",
+                &[state.server.as_str()],
+            ))
+            .monospace()
+            .size(11.0)
+            .color(egui_colors::ET_PARCHMENT_MUTED),
         );
     }
     if !state.briefing.trim().is_empty() {
@@ -739,9 +748,9 @@ fn render_dialog(
     let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let mut action = None;
     let title = match dialog {
-        ConnectionDialog::Error { title, .. } => title.to_uppercase(),
-        ConnectionDialog::Password { .. } => "PASSWORD REQUIRED".to_owned(),
-        ConnectionDialog::Redirect { .. } => "SERVER FULL".to_owned(),
+        ConnectionDialog::Error { title, .. } => tr(title).to_uppercase(),
+        ConnectionDialog::Password { .. } => tr("PASSWORD REQUIRED"),
+        ConnectionDialog::Redirect { .. } => tr("SERVER FULL"),
     };
     let max_w = (ctx.content_rect().width() - 24.0).clamp(300.0, 440.0);
     egui::Window::new(title.as_str())
@@ -765,7 +774,7 @@ fn render_dialog(
                 ConnectionDialog::Error { message, .. } => {
                     label_quake_colored(ui, message);
                     ui.add_space(10.0);
-                    if et_primary_button(ui, "OK", egui::vec2(96.0, 24.0)).clicked()
+                    if et_primary_button(ui, &tr("OK"), egui::vec2(96.0, 24.0)).clicked()
                         || ui.input(|i| i.key_pressed(egui::Key::Enter))
                     {
                         close = true;
@@ -779,7 +788,7 @@ fn render_dialog(
                     if !message.is_empty() {
                         ui.label(egui::RichText::new(&*message).color(egui_colors::ACCENT_CRIMSON));
                     }
-                    ui.label(format!("Enter the password for {server}:"));
+                    ui.label(tr_fmt("Enter the password for %s:", &[server.as_str()]));
                     ui.add_space(4.0);
                     let resp = ui.add(
                         egui::TextEdit::singleline(input)
@@ -793,7 +802,7 @@ fn render_dialog(
                     let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if et_primary_button(ui, "CONNECT", egui::vec2(104.0, 24.0)).clicked()
+                        if et_primary_button(ui, &tr("CONNECT"), egui::vec2(104.0, 24.0)).clicked()
                             || enter
                         {
                             action = Some(ConnectionUiAction::Connect {
@@ -802,18 +811,18 @@ fn render_dialog(
                             });
                             close = true;
                         }
-                        if et_cancel_button(ui, "CANCEL", egui::vec2(92.0, 24.0)).clicked() {
+                        if et_cancel_button(ui, &tr("CANCEL"), egui::vec2(92.0, 24.0)).clicked() {
                             close = true;
                         }
                     });
                 }
                 ConnectionDialog::Redirect { target } => {
-                    ui.label("The server is full and redirects you to:");
+                    ui.label(tr("The server is full and redirects you to:"));
                     ui.label(egui::RichText::new(&*target).monospace().strong());
                     ui.add_space(10.0);
                     let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                     ui.horizontal(|ui| {
-                        if et_primary_button(ui, "CONNECT", egui::vec2(104.0, 24.0)).clicked()
+                        if et_primary_button(ui, &tr("CONNECT"), egui::vec2(104.0, 24.0)).clicked()
                             || enter
                         {
                             let (server, password) = target
@@ -825,7 +834,7 @@ fn render_dialog(
                             });
                             close = true;
                         }
-                        if et_cancel_button(ui, "CANCEL", egui::vec2(92.0, 24.0)).clicked() {
+                        if et_cancel_button(ui, &tr("CANCEL"), egui::vec2(92.0, 24.0)).clicked() {
                             close = true;
                         }
                     });

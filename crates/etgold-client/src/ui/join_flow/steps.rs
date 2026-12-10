@@ -15,11 +15,11 @@ pub(super) fn render_step_team(
 ) -> bool {
     let mut emit_confirm = false;
 
-    et_subwindow(ui, "STEP 1 — CHOOSE YOUR TEAM", |ui| {
+    et_subwindow(ui, &tr("STEP 1 — CHOOSE YOUR TEAM"), |ui| {
         ui.label(
-            egui::RichText::new(
+            egui::RichText::new(tr(
                 "Select a team to choose your class and loadout, or spectate the match.",
-            )
+            ))
             .size(11.5)
             .color(egui_colors::TEXT_PARCHMENT),
         );
@@ -28,7 +28,10 @@ pub(super) fn render_step_team(
             render_notice_banner(
                 ui,
                 egui_colors::ACCENT_GOLD,
-                "Team lock is active on this server — locked teams may require a referee invite.",
+                &tr(
+                    "Team lock is active on this server — locked teams may require a referee \
+                     invite.",
+                ),
             );
         }
         if let Some(reason) = &join_flow.last_rejection {
@@ -36,7 +39,7 @@ pub(super) fn render_step_team(
             render_notice_banner(
                 ui,
                 egui_colors::ACCENT_CRIMSON,
-                &format!("Previous deployment rejected: {reason}"),
+                &tr_fmt("Previous deployment rejected: %s", &[reason]),
             );
         }
         ui.add_space(8.0);
@@ -50,13 +53,17 @@ pub(super) fn render_step_team(
                 (
                     Team::Allies,
                     egui_colors::ACCENT_ALLIES,
-                    "Join Allied Forces",
+                    tr_noop("Join Allied Forces"),
                 ),
-                (Team::Axis, egui_colors::ACCENT_CRIMSON, "Join Axis Forces"),
+                (
+                    Team::Axis,
+                    egui_colors::ACCENT_CRIMSON,
+                    tr_noop("Join Axis Forces"),
+                ),
                 (
                     Team::Spectator,
                     egui_colors::ACCENT_GOLD,
-                    "Watch the match first",
+                    tr_noop("Watch the match first"),
                 ),
             ] {
                 let status = avail.status(team);
@@ -119,7 +126,7 @@ pub(super) fn render_step_team(
                 );
                 card_ui.set_clip_rect(rect.intersect(ui.clip_rect()));
                 card_ui.label(
-                    egui::RichText::new(team.label().to_ascii_uppercase())
+                    egui::RichText::new(tr(team.label()).to_uppercase())
                         .size(14.5)
                         .strong()
                         .color(if blocked {
@@ -130,7 +137,9 @@ pub(super) fn render_step_team(
                 );
                 let count_label = match status {
                     Some(s) => match s.max_players {
-                        Some(cap) => format!("{} / {cap} players", s.count),
+                        Some(cap) => {
+                            tr_fmt("%s / %s players", &[&s.count.to_string(), &cap.to_string()])
+                        }
                         None => player_count_label(s.count),
                     },
                     None => spectator_count_label(avail.spectator_count),
@@ -149,7 +158,7 @@ pub(super) fn render_step_team(
                 } else {
                     card_ui.add(
                         egui::Label::new(
-                            egui::RichText::new(subtitle)
+                            egui::RichText::new(tr(subtitle))
                                 .size(10.5)
                                 .color(egui_colors::TEXT_MUTED),
                         )
@@ -173,7 +182,7 @@ pub(super) fn render_step_team(
     if let Some(team) = join_flow.chosen_team.filter(|&t| !avail.is_blocked(t)) {
         ui.add_space(6.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let next_label = format!("CONTINUE AS {} >", team.label().to_ascii_uppercase());
+            let next_label = tr_fmt("CONTINUE AS %s >", &[&tr(team.label()).to_uppercase()]);
             if et_primary_button(ui, &next_label, egui::vec2(190.0, FOOTER_BUTTON_HEIGHT)).clicked()
             {
                 join_flow.advance_step(limbo, cgame_state, avail);
@@ -199,7 +208,7 @@ pub(super) fn render_step_class(
     render_selected_team_strip(ui, chosen_team, None, icons);
     ui.add_space(5.0);
 
-    et_subwindow(ui, "STEP 2 — CHOOSE YOUR CLASS", |ui| {
+    et_subwindow(ui, &tr("STEP 2 — CHOOSE YOUR CLASS"), |ui| {
         let row_w = ui.available_width();
         for (idx, class) in PlayerClass::ALL.into_iter().enumerate() {
             let selected = limbo.selected_class == class;
@@ -254,7 +263,7 @@ pub(super) fn render_step_class(
             let badge = limit.as_ref().map(limit_badge).unwrap_or_default();
             row_ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new(class.label())
+                    egui::RichText::new(tr(class.label()))
                         .size(13.0)
                         .strong()
                         .color(if disabled {
@@ -267,7 +276,7 @@ pub(super) fn render_step_class(
                 );
                 if !badge.is_empty() {
                     let badge_text = if disabled {
-                        format!("FULL ({badge})")
+                        tr_fmt("FULL (%s)", &[&badge])
                     } else {
                         badge
                     };
@@ -282,7 +291,7 @@ pub(super) fn render_step_class(
             });
             row_ui.add(
                 egui::Label::new(
-                    egui::RichText::new(class.role_summary())
+                    egui::RichText::new(tr(class.role_summary()))
                         .size(11.0)
                         .color(egui_colors::TEXT_MUTED),
                 )
@@ -305,13 +314,13 @@ pub(super) fn render_step_class(
 
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        if et_button(ui, "< BACK", egui::vec2(110.0, FOOTER_BUTTON_HEIGHT)).clicked() {
+        if et_button(ui, &tr("< BACK"), egui::vec2(110.0, FOOTER_BUTTON_HEIGHT)).clicked() {
             join_flow.go_back();
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if et_primary_button(
                 ui,
-                "NEXT: WEAPON >",
+                &tr("NEXT: WEAPON >"),
                 egui::vec2(160.0, FOOTER_BUTTON_HEIGHT),
             )
             .clicked()
@@ -337,7 +346,7 @@ pub(super) fn render_step_weapon(
     render_selected_team_strip(ui, chosen_team, Some(limbo.selected_class), icons);
     ui.add_space(5.0);
 
-    et_subwindow(ui, "STEP 3 — PRIMARY WEAPON", |ui| {
+    et_subwindow(ui, &tr("STEP 3 — PRIMARY WEAPON"), |ui| {
         let weapons = limbo.primary_weapons();
         let gap = CARD_GRID_GAP;
         let card_w = fixed_grid_card_width(ui.available_width(), WEAPON_GRID_COLS, gap);
@@ -424,7 +433,7 @@ pub(super) fn render_step_weapon(
                     );
                     if !badge.is_empty() {
                         let badge_text = if disabled {
-                            format!("FULL ({badge})")
+                            tr_fmt("FULL (%s)", &[&badge])
                         } else {
                             badge
                         };
@@ -457,7 +466,7 @@ pub(super) fn render_step_weapon(
     });
 
     ui.add_space(5.0);
-    et_subwindow(ui, "SECONDARY WEAPON", |ui| {
+    et_subwindow(ui, &tr("SECONDARY WEAPON"), |ui| {
         let team = cg_team(chosen_team);
         let class = cg_class(limbo.selected_class);
         let primary =
@@ -524,9 +533,12 @@ pub(super) fn render_step_weapon(
                     );
 
                     let subtitle = if !skill_ok {
-                        Some(format!("Requires {} Lv{}", skill_label(entry.1), entry.2))
+                        Some(tr_fmt(
+                            "Requires %s Lv%s",
+                            &[&tr(skill_label(entry.1)), &entry.2.to_string()],
+                        ))
                     } else if same_as_primary {
-                        Some("Equipped as primary".to_owned())
+                        Some(tr("Equipped as primary"))
                     } else {
                         None
                     };
@@ -579,13 +591,13 @@ pub(super) fn render_step_weapon(
 
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        if et_button(ui, "< BACK", egui::vec2(110.0, FOOTER_BUTTON_HEIGHT)).clicked() {
+        if et_button(ui, &tr("< BACK"), egui::vec2(110.0, FOOTER_BUTTON_HEIGHT)).clicked() {
             join_flow.go_back();
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if et_primary_button(
                 ui,
-                "NEXT: DEPLOY >",
+                &tr("NEXT: DEPLOY >"),
                 egui::vec2(160.0, FOOTER_BUTTON_HEIGHT),
             )
             .clicked()
@@ -626,7 +638,7 @@ pub(super) fn render_step_deploy(
     });
     let blocker = deploy_blocker_reason(limbo, chosen_team, cgame_state, team_avail);
 
-    et_subwindow(ui, "STEP 4 — REVIEW & DEPLOY", |ui| {
+    et_subwindow(ui, &tr("STEP 4 — REVIEW & DEPLOY"), |ui| {
         let col_gap = 12.0;
         let col_w = fixed_grid_card_width(ui.available_width(), 2, col_gap);
 
@@ -658,12 +670,12 @@ pub(super) fn render_step_deploy(
             team_ui.set_clip_rect(team_rect.intersect(ui.clip_rect()));
             team_ui.spacing_mut().item_spacing.y = 1.0;
             team_ui.label(
-                egui::RichText::new("TEAM")
+                egui::RichText::new(tr("TEAM"))
                     .size(9.5)
                     .color(egui_colors::TEXT_MUTED),
             );
             team_ui.label(
-                egui::RichText::new(chosen_team.label().to_ascii_uppercase())
+                egui::RichText::new(tr(chosen_team.label()).to_uppercase())
                     .size(13.5)
                     .strong()
                     .color(team_egui_color(chosen_team)),
@@ -693,12 +705,12 @@ pub(super) fn render_step_deploy(
             class_ui.set_clip_rect(class_rect.intersect(ui.clip_rect()));
             class_ui.spacing_mut().item_spacing.y = 1.0;
             class_ui.label(
-                egui::RichText::new("CLASS")
+                egui::RichText::new(tr("CLASS"))
                     .size(9.5)
                     .color(egui_colors::TEXT_MUTED),
             );
             class_ui.label(
-                egui::RichText::new(limbo.selected_class.label())
+                egui::RichText::new(tr(limbo.selected_class.label()))
                     .size(13.5)
                     .strong()
                     .color(egui_colors::TEXT_PARCHMENT),
@@ -724,7 +736,7 @@ pub(super) fn render_step_deploy(
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
             );
             pri_hdr.label(
-                egui::RichText::new("PRIMARY WEAPON")
+                egui::RichText::new(tr("PRIMARY WEAPON"))
                     .size(9.5)
                     .color(egui_colors::TEXT_MUTED),
             );
@@ -773,7 +785,7 @@ pub(super) fn render_step_deploy(
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
             );
             sec_hdr.label(
-                egui::RichText::new("SECONDARY WEAPON")
+                egui::RichText::new(tr("SECONDARY WEAPON"))
                     .size(9.5)
                     .color(egui_colors::TEXT_MUTED),
             );
@@ -812,9 +824,12 @@ pub(super) fn render_step_deploy(
 
         ui.add_space(6.0);
         let wave_hint = if next_wave_secs > 0 {
-            format!("Next reinforcement wave in {next_wave_secs}s")
+            tr_fmt(
+                "Next reinforcement wave in %ss",
+                &[&next_wave_secs.to_string()],
+            )
         } else {
-            "Ready to deploy on the next available spawn".to_owned()
+            tr("Ready to deploy on the next available spawn")
         };
         ui.label(
             egui::RichText::new(wave_hint)
@@ -839,10 +854,9 @@ pub(super) fn render_step_deploy(
             render_notice_banner(
                 ui,
                 egui_colors::ACCENT_GOLD,
-                &format!(
-                    "Deploying as {} {} — waiting for server confirmation...",
-                    requested_team.label(),
-                    requested_class.label()
+                &tr_fmt(
+                    "Deploying as %s %s — waiting for server confirmation...",
+                    &[&tr(requested_team.label()), &tr(requested_class.label())],
                 ),
             );
         }
@@ -853,17 +867,18 @@ pub(super) fn render_step_deploy(
         } => {
             ui.add_space(6.0);
             let msg = if *reinforce_secs > 0 {
-                format!(
-                    "Queued for {} {} — waiting to spawn in {}s.",
-                    team.label(),
-                    class.label(),
-                    reinforce_secs
+                tr_fmt(
+                    "Queued for %s %s — waiting to spawn in %ss.",
+                    &[
+                        &tr(team.label()),
+                        &tr(class.label()),
+                        &reinforce_secs.to_string(),
+                    ],
                 )
             } else {
-                format!(
-                    "Queued for {} {} — waiting for the next spawn wave.",
-                    team.label(),
-                    class.label()
+                tr_fmt(
+                    "Queued for %s %s — waiting for the next spawn wave.",
+                    &[&tr(team.label()), &tr(class.label())],
                 )
             };
             render_notice_banner(ui, egui_colors::ACCENT_COMPATIBLE, &msg);
@@ -873,7 +888,7 @@ pub(super) fn render_step_deploy(
             render_notice_banner(
                 ui,
                 egui_colors::ACCENT_CRIMSON,
-                &format!("Deployment rejected: {reason}"),
+                &tr_fmt("Deployment rejected: %s", &[reason]),
             );
         }
     }
@@ -884,31 +899,44 @@ pub(super) fn render_step_deploy(
     let is_rejected = matches!(join_flow.deploy_status, DeployStatus::Rejected { .. });
 
     ui.horizontal(|ui| {
-        if et_button(ui, "< BACK", egui::vec2(110.0, FOOTER_BUTTON_HEIGHT)).clicked() {
+        if et_button(ui, &tr("< BACK"), egui::vec2(110.0, FOOTER_BUTTON_HEIGHT)).clicked() {
             join_flow.go_back();
         }
         if is_rejected
-            && et_button(ui, "CHANGE TEAM", egui::vec2(126.0, FOOTER_BUTTON_HEIGHT)).clicked()
+            && et_button(
+                ui,
+                &tr("CHANGE TEAM"),
+                egui::vec2(126.0, FOOTER_BUTTON_HEIGHT),
+            )
+            .clicked()
         {
             join_flow.go_to_step(JoinStep::Team);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if is_waiting {
-                if et_primary_button(ui, "CLOSE & WATCH", egui::vec2(150.0, FOOTER_BUTTON_HEIGHT))
-                    .clicked()
+                if et_primary_button(
+                    ui,
+                    &tr("CLOSE & WATCH"),
+                    egui::vec2(150.0, FOOTER_BUTTON_HEIGHT),
+                )
+                .clicked()
                 {
                     join_flow.close();
                 }
             } else {
                 let can_deploy = !is_submitting && blocker.is_none();
                 let deploy_label = if is_submitting {
-                    "DEPLOYING..."
+                    tr("DEPLOYING...")
                 } else {
-                    "DEPLOY"
+                    tr("DEPLOY")
                 };
                 ui.add_enabled_ui(can_deploy, |ui| {
-                    if et_primary_button(ui, deploy_label, egui::vec2(150.0, FOOTER_BUTTON_HEIGHT))
-                        .clicked()
+                    if et_primary_button(
+                        ui,
+                        &deploy_label,
+                        egui::vec2(150.0, FOOTER_BUTTON_HEIGHT),
+                    )
+                    .clicked()
                         && join_flow.begin_deploy(limbo, cgame_state, team_avail, now_secs)
                     {
                         emit_confirm = true;

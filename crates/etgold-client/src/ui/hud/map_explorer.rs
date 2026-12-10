@@ -5,6 +5,7 @@ use bevy_egui::{EguiContexts, egui};
 
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
+use crate::i18n::tr_shared;
 use crate::render::{FreeCamController, LoadedMapAssets, bevy_to_et_pos};
 use crate::ui::hud_layout::HudLayout;
 use crate::ui::ingame_menu::IngameMenuState;
@@ -71,10 +72,11 @@ pub fn render_map_explorer_overlay_system(
         return;
     };
 
+    let no_map = tr_shared("No map loaded");
     let map_name = loaded_map
         .as_deref()
         .and_then(|m| m.map_name.as_deref())
-        .unwrap_or("No map loaded");
+        .unwrap_or(no_map.as_ref());
     let cam_et = cameras
         .iter()
         .next()
@@ -89,7 +91,7 @@ pub fn render_map_explorer_overlay_system(
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.label(
-                        egui::RichText::new("MAP EXPLORER")
+                        egui::RichText::new(tr_shared("MAP EXPLORER").as_ref())
                             .size(11.5)
                             .strong()
                             .color(egui_colors::ACCENT_GOLD),
@@ -126,14 +128,15 @@ pub fn render_map_explorer_overlay_system(
         .interactable(false)
         .show(ctx, |ui| {
             et_ingame_frame().show(ui, |ui| {
+                let controls_hint = tr_shared(
+                    "WASD Move  •  Space/E Up  •  Ctrl/C Down  •  \
+                     Shift Boost  •  Alt Slow  •  Mouse Look  •  Esc Menu",
+                );
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(concat!(
-                            "WASD Move  •  Space/E Up  •  Ctrl/C Down  •  ",
-                            "Shift Boost  •  Alt Slow  •  Mouse Look  •  Esc Menu"
-                        ))
-                        .size(11.0)
-                        .color(egui_colors::ET_TEXT_BUTTON),
+                        egui::RichText::new(controls_hint.as_ref())
+                            .size(11.0)
+                            .color(egui_colors::ET_TEXT_BUTTON),
                     )
                     .extend(),
                 );

@@ -144,7 +144,7 @@ pub fn render_join_flow_system(
     let mut open_classic_limbo = false;
     let mut emit_confirm = false;
 
-    egui::Window::new("JOIN MATCH")
+    egui::Window::new(tr("JOIN MATCH"))
         .id(egui::Id::new("etgold_join_flow"))
         .title_bar(false)
         .frame(et_ingame_frame())
@@ -157,13 +157,13 @@ pub fn render_join_flow_system(
         .show(ctx, |ui| {
             ui.set_width(content_w);
             ui.set_max_width(content_w);
-            et_titlebar(ui, "JOIN MATCH", |ui| {
-                if et_button(ui, "LIMBO & MAP", egui::vec2(104.0, 18.0)).clicked() {
+            et_titlebar(ui, &tr("JOIN MATCH"), |ui| {
+                if et_button(ui, &tr("LIMBO & MAP"), egui::vec2(104.0, 18.0)).clicked() {
                     open_classic_limbo = true;
                 }
                 ui.label(egui::RichText::new("|").color(egui_colors::ET_BORDER));
                 ui.label(
-                    egui::RichText::new(format!("OPERATION: {map_name}"))
+                    egui::RichText::new(tr_fmt("OPERATION: %s", &[&map_name]))
                         .size(11.5)
                         .strong()
                         .color(egui_colors::ACCENT_GOLD),
@@ -293,7 +293,7 @@ pub(super) fn render_step_progress_bar(ui: &mut egui::Ui, join_flow: &mut JoinFl
                 egui::StrokeKind::Inside,
             );
 
-            let label = format!("{num}. {}", step.label());
+            let label = format!("{num}. {}", tr(step.label()));
             let galley =
                 painter.layout_no_wrap(label, egui::FontId::proportional(11.0), text_color);
             let text_w = galley.size().x;
@@ -342,7 +342,7 @@ pub(super) fn render_selected_team_strip(
         ui.set_min_height(20.0);
         ui.horizontal(|ui| {
             ui.label(
-                egui::RichText::new("SELECTED:")
+                egui::RichText::new(tr("SELECTED:"))
                     .size(10.5)
                     .color(egui_colors::TEXT_MUTED),
             );
@@ -351,7 +351,7 @@ pub(super) fn render_selected_team_strip(
                 ui.add(egui::Image::new(egui::load::SizedTexture::new(tex, sz)));
             }
             ui.label(
-                egui::RichText::new(team.label().to_ascii_uppercase())
+                egui::RichText::new(tr(team.label()).to_uppercase())
                     .size(11.5)
                     .strong()
                     .color(team_egui_color(team)),
@@ -373,7 +373,7 @@ pub(super) fn render_selected_team_strip(
                     );
                 }
                 ui.label(
-                    egui::RichText::new(c.label())
+                    egui::RichText::new(tr(c.label()))
                         .size(11.5)
                         .strong()
                         .color(egui_colors::TEXT_PARCHMENT),
@@ -533,31 +533,23 @@ pub(super) fn weapon_fallback_tag(weapon_name: &str) -> String {
 
 #[must_use]
 pub(super) fn player_count_label(count: usize) -> String {
-    if count == 1 {
-        "1 player".to_owned()
-    } else {
-        format!("{count} players")
-    }
+    tr_n("%s player", "%s players", count)
 }
 
 #[must_use]
 pub(super) fn spectator_count_label(count: usize) -> String {
-    if count == 1 {
-        "1 spectator".to_owned()
-    } else {
-        format!("{count} spectators")
-    }
+    tr_n("%s spectator", "%s spectators", count)
 }
 
 #[must_use]
 pub(super) const fn skill_label(skill: SkillCategory) -> &'static str {
     match skill {
-        SkillCategory::BattleSense => "Battle Sense",
-        SkillCategory::ExplosivesAndConstruction => "Engineering",
-        SkillCategory::FirstAid => "First Aid",
-        SkillCategory::Signals => "Signals",
-        SkillCategory::LightWeapons => "Light Weapons",
-        SkillCategory::HeavyWeapons => "Heavy Weapons",
-        SkillCategory::MilitaryIntelligence => "Covert Ops",
+        SkillCategory::BattleSense => tr_noop("Battle Sense"),
+        SkillCategory::ExplosivesAndConstruction => tr_noop("Engineering"),
+        SkillCategory::FirstAid => tr_noop("First Aid"),
+        SkillCategory::Signals => tr_noop("Signals"),
+        SkillCategory::LightWeapons => tr_noop("Light Weapons"),
+        SkillCategory::HeavyWeapons => tr_noop("Heavy Weapons"),
+        SkillCategory::MilitaryIntelligence => tr_noop("Covert Ops"),
     }
 }

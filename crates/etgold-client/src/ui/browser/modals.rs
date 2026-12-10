@@ -218,7 +218,7 @@ pub(super) fn render_download_modal(
                     format_bytes(download.bytes_received),
                     format_bytes(total)
                 ),
-                None => format!("{} downloaded", format_bytes(download.bytes_received)),
+                None => tr_fmt("%s downloaded", &[&format_bytes(download.bytes_received)]),
             };
             et_progress_bar(ui, frac, 18.0, bar_text);
 
@@ -226,17 +226,17 @@ pub(super) fn render_download_modal(
             let speed_str = format!("{}/s", format_bytes(download.speed_bytes_per_sec as u64));
             let eta_str = match download.eta_secs() {
                 Some(secs) => format_eta(secs.ceil().max(0.0) as u64),
-                None => "Estimating...".to_owned(),
+                None => tr("Estimating..."),
             };
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new(format!("Speed: {speed_str}"))
+                    egui::RichText::new(tr_fmt("Speed: %s", &[&speed_str]))
                         .monospace()
                         .color(egui_colors::TEXT_MUTED),
                 );
                 ui.separator();
                 ui.label(
-                    egui::RichText::new(format!("ETA: {eta_str}"))
+                    egui::RichText::new(tr_fmt("ETA: %s", &[&eta_str]))
                         .monospace()
                         .color(egui_colors::TEXT_MUTED),
                 );

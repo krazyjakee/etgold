@@ -15,6 +15,7 @@ use etgold_cgame::{CGameState, FireteamInfo, PlayerClass as CgClass};
 
 use crate::bridge::ClientGameSession;
 use crate::cmd::ForwardToServerCommand;
+use crate::i18n::{tr, tr_fmt, tr_shared};
 use crate::input::{InputKey, KeyBindTable};
 use crate::render::characters::EF_DEAD;
 use crate::ui::hud::layout;
@@ -217,9 +218,14 @@ pub fn render_fireteam_system(
                         egui_colors::ACCENT_GOLD,
                     ));
                     ui.add_space(3.0);
+                    let yes_label = tr_shared("Yes");
+                    let no_label = tr_shared("No");
                     crate::ui::input_hints::render_input_hint_row(
                         ui,
-                        &[(prompt_keys.0, "Yes"), (prompt_keys.1, "No")],
+                        &[
+                            (prompt_keys.0, yes_label.as_ref()),
+                            (prompt_keys.1, no_label.as_ref()),
+                        ],
                         10.5 * ts,
                     );
                 });
@@ -257,7 +263,8 @@ pub fn render_fireteam_system(
         let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut sends: Vec<String> = Vec::new();
         let max_h = (content.height() - 80.0).clamp(240.0, 520.0);
-        egui::Window::new("FIRETEAM")
+        let ft_title = tr("FIRETEAM");
+        egui::Window::new(ft_title.as_str())
             .id(egui::Id::new("etgold_fireteam_menu"))
             .title_bar(false)
             .frame(et_ingame_frame())
@@ -267,7 +274,7 @@ pub fn render_fireteam_system(
             .default_width(300.0)
             .max_height(max_h)
             .show(ctx, |ui| {
-                et_titlebar(ui, "FIRETEAM", |ui| {
+                et_titlebar(ui, &ft_title, |ui| {
                     if et_close_x_button(ui).clicked() {
                         close = true;
                     }
@@ -303,33 +310,31 @@ pub fn format_rally_status_row(
 ) -> Option<(String, egui::Color32)> {
     if let Some(s) = status {
         if s.active && s.enemy_blocked {
-            return Some(("RALLY BLOCKED".to_owned(), egui_colors::ACCENT_GOLD));
+            return Some((tr("RALLY BLOCKED"), egui_colors::ACCENT_GOLD));
         }
         if s.active {
             let mins = s.time_left_secs / 60;
             let secs = s.time_left_secs % 60;
+            let clock = format!("{mins}:{secs:02}");
+            let rem = s.remaining_spawns.to_string();
             let text = if s.max_spawns > 0 {
-                format!(
-                    "RALLY: {}/{} · {mins}:{secs:02}",
-                    s.remaining_spawns, s.max_spawns
-                )
+                let max = s.max_spawns.to_string();
+                tr_fmt("RALLY: %s/%s · %s", &[&rem, &max, &clock])
             } else {
-                format!("RALLY: {} · {mins}:{secs:02}", s.remaining_spawns)
+                tr_fmt("RALLY: %s · %s", &[&rem, &clock])
             };
             return Some((text, egui_colors::ACCENT_COMPATIBLE));
         }
         if s.cooldown_secs > 0 {
             let mins = s.cooldown_secs / 60;
             let secs = s.cooldown_secs % 60;
-            return Some((
-                format!("RALLY CD {mins}:{secs:02}"),
-                egui_colors::TEXT_MUTED,
-            ));
+            let clock = format!("{mins}:{secs:02}");
+            return Some((tr_fmt("RALLY CD %s", &[&clock]), egui_colors::TEXT_MUTED));
         }
         return None;
     }
     if team_has_rally_region {
-        return Some(("RALLY: ACTIVE".to_owned(), egui_colors::ACCENT_COMPATIBLE));
+        return Some((tr("RALLY: ACTIVE"), egui_colors::ACCENT_COMPATIBLE));
     }
     None
 }

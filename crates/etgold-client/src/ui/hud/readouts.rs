@@ -2,6 +2,7 @@
 
 use bevy::prelude::*;
 
+use crate::i18n::{catalog_generation, tr_fmt, tr_shared};
 use crate::ui::state::{
     ChatChannel, CvarStore, HudViewModel, PlayerClass, Team, UiOverlays, UiScreen,
 };
@@ -103,27 +104,29 @@ pub(super) fn role_text(
         HudTextRole::CenterPrint => etgold_cvar::strip_colors(hud.center_print.as_deref()?),
         HudTextRole::Vote => {
             let vote = hud.active_vote.as_ref()?;
-            let status = match vote.local_voted {
-                Some(true) => " (voted YES)",
-                Some(false) => " (voted NO)",
-                None => "",
+            let status_owned = match vote.local_voted {
+                Some(true) => Some(tr_shared(" (voted YES)")),
+                Some(false) => Some(tr_shared(" (voted NO)")),
+                None => None,
             };
-            format!(
-                "VOTE({:.0}): {}\nYes(F1): {}, No(F2): {}{}",
-                vote.time_left_secs.max(0.0),
-                etgold_cvar::strip_colors(&vote.description),
-                vote.yes_votes,
-                vote.no_votes,
-                status
+            let status = status_owned.as_deref().unwrap_or("");
+            let secs = format!("{:.0}", vote.time_left_secs.max(0.0));
+            let desc = etgold_cvar::strip_colors(&vote.description);
+            let yes = vote.yes_votes.to_string();
+            let no = vote.no_votes.to_string();
+            tr_fmt(
+                "VOTE(%s): %s\nYes(F1): %s, No(F2): %s%s",
+                &[&secs, &desc, &yes, &no, status],
             )
         }
         HudTextRole::ChatInput => {
             if !overlays.show_chat_input {
                 return None;
             }
+            let channel = tr_shared(overlays.chat_channel.label());
             format!(
                 "{}: {}",
-                overlays.chat_channel.label(),
+                channel,
                 crate::ui::chat::draft_with_cursor(&hud.chat_draft, hud.chat_cursor)
             )
         }
@@ -150,6 +153,7 @@ fn bitmap_role_text(
 #[derive(Default)]
 pub struct HudMetricsCache {
     initialized: bool,
+    catalog_gen: u64,
     round_clock: u32,
     reinforce_secs: u32,
     team: Team,
@@ -241,7 +245,10 @@ pub fn update_hud_metrics_system(
         hud.set_changed();
     }
 
+    let catalog_gen = catalog_generation();
+    let lang_changed = cache.catalog_gen != catalog_gen;
     if cache.initialized
+        && !lang_changed
         && !hud.is_changed()
         && !overlays.is_changed()
         && !extras.as_ref().is_some_and(|e| e.is_changed())
@@ -271,6 +278,7 @@ pub fn update_hud_metrics_system(
     let center_changed = first || cache.center_print != hud.center_print;
     // Compared field by field so the description is only cloned when the vote text changes.
     let vote_changed = first
+        || lang_changed
         || match (&cache.vote_key, hud.active_vote.as_ref()) {
             (None, None) => false,
             (Some((secs, yes, no, voted, desc)), Some(v)) => {
@@ -283,6 +291,7 @@ pub fn update_hud_metrics_system(
             _ => true,
         };
     let chat_input_changed = first
+        || lang_changed
         || cache.show_chat_input != overlays.show_chat_input
         || cache.chat_channel != overlays.chat_channel
         || cache.chat_draft != hud.chat_draft
@@ -345,6 +354,7 @@ pub fn update_hud_metrics_system(
     }
 
     cache.initialized = true;
+    cache.catalog_gen = catalog_gen;
     cache.round_clock = round_clock;
     cache.reinforce_secs = hud.reinforce_secs;
     cache.team = hud.team;

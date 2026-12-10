@@ -2,6 +2,7 @@ use bevy_egui::egui;
 
 use super::super::{IngameMenuState, IngamePage};
 use super::server_info::LiveServer;
+use crate::i18n::{tr, tr_fmt, tr_n, tr_noop};
 use crate::ui::browser::BrowserExtras;
 use crate::ui::limbo::fit_image_size;
 use crate::ui::state::{ServerBrowserState, UiOverlays};
@@ -21,16 +22,20 @@ const MAIN_BUTTON_SIZE: egui::Vec2 = egui::Vec2::new(MAIN_MENU_INNER_WIDTH, 26.0
 #[must_use]
 pub(in crate::ui::ingame_menu) const fn favorite_button_label(is_favorite: bool) -> &'static str {
     if is_favorite {
-        "REMOVE FAVORITE"
+        tr_noop("REMOVE FAVORITE")
     } else {
-        "FAVORITE"
+        tr_noop("FAVORITE")
     }
 }
 
 /// Label for the admin/RCON button in the docked main Esc menu (hides `REFEREE` on Native).
 #[must_use]
 pub(in crate::ui::ingame_menu) const fn admin_button_label(is_native: bool) -> &'static str {
-    if is_native { "RCON" } else { "REFEREE / RCON" }
+    if is_native {
+        tr_noop("RCON")
+    } else {
+        tr_noop("REFEREE / RCON")
+    }
 }
 
 /// Top-left docked W:ET Esc menu with live match context header, grouped actions, and stock
@@ -54,7 +59,15 @@ pub(super) fn render_main_docked(
         .show(ctx, |ui| {
             et_ingame_frame().show(ui, |ui| {
                 ui.set_width(MAIN_MENU_INNER_WIDTH);
-                et_titlebar(ui, if connected { "MENU" } else { "MAP EXPLORER" }, |_| {});
+                et_titlebar(
+                    ui,
+                    &if connected {
+                        tr("MENU")
+                    } else {
+                        tr("MAP EXPLORER")
+                    },
+                    |_| {},
+                );
                 ui.add_space(6.0);
 
                 if connected {
@@ -77,8 +90,11 @@ pub(super) fn render_main_docked(
                         .get("sv_maxclients")
                         .and_then(|s| s.parse::<usize>().ok());
                     let players_summary = match max_clients {
-                        Some(max) => format!("{} / {max} players", live.players.len()),
-                        None => format!("{} players", live.players.len()),
+                        Some(max) => tr_fmt(
+                            "%s / %s players",
+                            &[&live.players.len().to_string(), &max.to_string()],
+                        ),
+                        None => tr_n("%s player", "%s players", live.players.len()),
                     };
 
                     et_box_frame(
@@ -107,7 +123,7 @@ pub(super) fn render_main_docked(
                                         let fav = browser.is_favorite(addr);
                                         let compact_label = if fav { "* FAV" } else { "+ FAV" };
                                         if et_button(ui, compact_label, egui::vec2(56.0, 18.0))
-                                            .on_hover_text(favorite_button_label(fav))
+                                            .on_hover_text(tr(favorite_button_label(fav)))
                                             .clicked()
                                         {
                                             if browser.toggle_favorite(addr) {
@@ -142,7 +158,7 @@ pub(super) fn render_main_docked(
 
                 // Group 1: Primary match actions.
                 let resume_resp =
-                    et_primary_button(ui, "RESUME", egui::vec2(MAIN_MENU_INNER_WIDTH, 32.0));
+                    et_primary_button(ui, &tr("RESUME"), egui::vec2(MAIN_MENU_INNER_WIDTH, 32.0));
                 let rr = resume_resp.rect;
                 ui.painter().rect_filled(
                     egui::Rect::from_min_max(rr.min, egui::pos2(rr.left() + 3.0, rr.bottom())),
@@ -155,31 +171,32 @@ pub(super) fn render_main_docked(
 
                 if connected {
                     ui.add_space(4.0);
-                    if et_button(ui, "LIMBO MENU", MAIN_BUTTON_SIZE).clicked() {
+                    if et_button(ui, &tr("LIMBO MENU"), MAIN_BUTTON_SIZE).clicked() {
                         overlays.show_limbo = true;
                         *close = true;
                     }
                     ui.add_space(3.0);
-                    if et_button(ui, "FIRETEAM", MAIN_BUTTON_SIZE).clicked() {
+                    if et_button(ui, &tr("FIRETEAM"), MAIN_BUTTON_SIZE).clicked() {
                         local.push("mp_fireteamwindow".to_owned());
                         *close = true;
                     }
 
                     // Group 2: Match & system tools.
-                    et_section_label(ui, "MATCH & SYSTEM");
-                    if et_button(ui, "VOTE", MAIN_BUTTON_SIZE).clicked() {
+                    et_section_label(ui, &tr("MATCH & SYSTEM"));
+                    if et_button(ui, &tr("VOTE"), MAIN_BUTTON_SIZE).clicked() {
                         menu.page = IngamePage::Vote;
                     }
                     ui.add_space(3.0);
-                    if et_button(ui, "SERVER INFO", MAIN_BUTTON_SIZE).clicked() {
+                    if et_button(ui, &tr("SERVER INFO"), MAIN_BUTTON_SIZE).clicked() {
                         menu.page = IngamePage::ServerInfo;
                     }
                     ui.add_space(3.0);
-                    if et_button(ui, "OPTIONS", MAIN_BUTTON_SIZE).clicked() {
+                    if et_button(ui, &tr("OPTIONS"), MAIN_BUTTON_SIZE).clicked() {
                         overlays.show_settings = true;
                     }
                     ui.add_space(3.0);
-                    if et_button(ui, admin_button_label(live.is_native), MAIN_BUTTON_SIZE).clicked()
+                    if et_button(ui, &tr(admin_button_label(live.is_native)), MAIN_BUTTON_SIZE)
+                        .clicked()
                     {
                         menu.page = IngamePage::Referee;
                     }
@@ -189,34 +206,34 @@ pub(super) fn render_main_docked(
                     let half_w = ((MAIN_MENU_INNER_WIDTH - 6.0) * 0.5).max(96.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        if et_button(ui, "DISCONNECT", egui::vec2(half_w, 26.0))
-                            .on_hover_text("Return to the Main Menu")
+                        if et_button(ui, &tr("DISCONNECT"), egui::vec2(half_w, 26.0))
+                            .on_hover_text(tr("Return to the Main Menu"))
                             .clicked()
                         {
                             menu.page = IngamePage::ConfirmDisconnect;
                         }
-                        if et_danger_button(ui, "EXIT", egui::vec2(half_w, 26.0)).clicked() {
+                        if et_danger_button(ui, &tr("EXIT"), egui::vec2(half_w, 26.0)).clicked() {
                             menu.page = IngamePage::ConfirmQuit;
                         }
                     });
                 } else {
                     ui.add_space(4.0);
-                    if et_button(ui, "SWITCH MAP", MAIN_BUTTON_SIZE).clicked() {
+                    if et_button(ui, &tr("SWITCH MAP"), MAIN_BUTTON_SIZE).clicked() {
                         menu.page = IngamePage::SwitchMap;
                     }
                     ui.add_space(3.0);
-                    if et_button(ui, "OPTIONS", MAIN_BUTTON_SIZE).clicked() {
+                    if et_button(ui, &tr("OPTIONS"), MAIN_BUTTON_SIZE).clicked() {
                         overlays.show_settings = true;
                     }
                     et_menu_divider(ui);
                     let half_w = ((MAIN_MENU_INNER_WIDTH - 6.0) * 0.5).max(96.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        if et_button(ui, "MAIN MENU", egui::vec2(half_w, 26.0)).clicked() {
+                        if et_button(ui, &tr("MAIN MENU"), egui::vec2(half_w, 26.0)).clicked() {
                             local.push("disconnect".to_owned());
                             *close = true;
                         }
-                        if et_danger_button(ui, "EXIT", egui::vec2(half_w, 26.0)).clicked() {
+                        if et_danger_button(ui, &tr("EXIT"), egui::vec2(half_w, 26.0)).clicked() {
                             menu.page = IngamePage::ConfirmQuit;
                         }
                     });
@@ -268,7 +285,7 @@ pub(super) fn render_confirm_page(
     ui.add_space(14.0);
     let btn_w = ((ui.available_width() - 8.0) * 0.5).clamp(100.0, 152.0);
     ui.horizontal(|ui| {
-        if et_cancel_button(ui, "CANCEL", egui::vec2(btn_w, 26.0)).clicked() {
+        if et_cancel_button(ui, &tr("CANCEL"), egui::vec2(btn_w, 26.0)).clicked() {
             menu.page = IngamePage::Main;
         }
         let confirm = if destructive {

@@ -40,7 +40,7 @@ fn render_preset_card(
                         ui.horizontal(|ui| {
                             ui.set_width(inner_w);
                             ui.label(
-                                egui::RichText::new(preset.label().to_ascii_uppercase())
+                                egui::RichText::new(tr(preset.label()).to_uppercase())
                                     .monospace()
                                     .size(11.5)
                                     .strong()
@@ -51,7 +51,7 @@ fn render_preset_card(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
                                         ui.label(
-                                            egui::RichText::new("ACTIVE")
+                                            egui::RichText::new(tr("ACTIVE"))
                                                 .monospace()
                                                 .size(9.5)
                                                 .strong()
@@ -94,7 +94,7 @@ pub(super) fn render_graphics_tab(
     hardware_profile: Option<&HardwareProfileState>,
     mut render_settings: Option<&mut ResMut<'_, RenderSettings>>,
 ) {
-    et_subwindow(ui, "GRAPHICS PRESETS", |ui| {
+    et_subwindow(ui, &tr("GRAPHICS PRESETS"), |ui| {
         let gap = 6.0;
         let card_w = ((ui.available_width() - 2.0 * gap) / 3.0).max(110.0);
         ui.horizontal_top(|ui| {
@@ -102,19 +102,20 @@ pub(super) fn render_graphics_tab(
             for (preset, desc) in [
                 (
                     GraphicsPreset::EtGold,
-                    "Enhanced lighting, water, sky IBL & shadows.",
+                    tr_noop("Enhanced lighting, water, sky IBL & shadows."),
                 ),
                 (
                     GraphicsPreset::Classic,
-                    "Pure 2003 W:ET SDR parity for maximum FPS.",
+                    tr_noop("Pure 2003 W:ET SDR parity for maximum FPS."),
                 ),
                 (
                     GraphicsPreset::Custom,
-                    "Individually tuned quality & enhancements.",
+                    tr_noop("Individually tuned quality & enhancements."),
                 ),
             ] {
                 let selected = draft.preset == preset;
-                let resp = render_preset_card(ui, card_w, preset, desc, selected);
+                let desc_tr = tr(desc);
+                let resp = render_preset_card(ui, card_w, preset, &desc_tr, selected);
                 if preset != GraphicsPreset::Custom {
                     let click_resp = resp.interact(egui::Sense::click());
                     crate::ui::theme::wire_ui_button_audio(
@@ -136,15 +137,19 @@ pub(super) fn render_graphics_tab(
     let mut auto_detect_clicked = false;
     et_subwindow_with_header(
         ui,
-        "HARDWARE PROFILE",
+        &tr("HARDWARE PROFILE"),
         |ui| {
             let probed = hardware_profile.is_some_and(|hp| hp.snapshot.gpu.probed);
             let resp = ui
                 .add_enabled_ui(probed, |ui| {
-                    et_primary_button(ui, "AUTO-DETECT RECOMMENDED", egui::vec2(188.0, 16.0))
+                    et_primary_button(
+                        ui,
+                        &tr("AUTO-DETECT RECOMMENDED"),
+                        egui::vec2(188.0, 16.0),
+                    )
                 })
                 .inner
-                .on_disabled_hover_text("GPU hardware probe is unavailable in this session.");
+                .on_disabled_hover_text(tr("GPU hardware probe is unavailable in this session."));
             if resp.clicked() {
                 auto_detect_clicked = true;
             }
@@ -174,7 +179,7 @@ pub(super) fn render_graphics_tab(
                     .spacing([16.0, 4.0])
                     .show(ui, |ui| {
                         ui.label(
-                            egui::RichText::new("Detected Adapter")
+                            egui::RichText::new(tr("Detected Adapter"))
                                 .size(11.5)
                                 .color(egui_colors::TEXT_MUTED),
                         );
@@ -186,7 +191,7 @@ pub(super) fn render_graphics_tab(
                         ui.end_row();
 
                         ui.label(
-                            egui::RichText::new("Display & Host")
+                            egui::RichText::new(tr("Display & Host"))
                                 .size(11.5)
                                 .color(egui_colors::TEXT_MUTED),
                         );
@@ -194,7 +199,7 @@ pub(super) fn render_graphics_tab(
                         ui.end_row();
 
                         ui.label(
-                            egui::RichText::new("Recommendation")
+                            egui::RichText::new(tr("Recommendation"))
                                 .size(11.5)
                                 .color(egui_colors::TEXT_MUTED),
                         );
@@ -218,9 +223,9 @@ pub(super) fn render_graphics_tab(
                 );
             } else {
                 ui.label(
-                    egui::RichText::new(
+                    egui::RichText::new(tr(
                         "Hardware profile pending or unavailable (headless session).",
-                    )
+                    ))
                     .size(11.5)
                     .color(egui_colors::TEXT_MUTED),
                 );
@@ -242,20 +247,31 @@ pub(super) fn render_graphics_tab(
     let mut open_visual_lab = false;
     et_subwindow_with_header(
         ui,
-        "QUALITY & POST-PROCESSING",
+        &tr("QUALITY & POST-PROCESSING"),
         |ui| {
-            if et_primary_button(ui, "VISUAL LAB (EXPERIMENTAL) →", egui::vec2(196.0, 16.0))
-                .clicked()
+            if et_primary_button(
+                ui,
+                &tr("VISUAL LAB (EXPERIMENTAL) →"),
+                egui::vec2(196.0, 16.0),
+            )
+            .clicked()
             {
                 open_visual_lab = true;
             }
         },
         |ui| {
+            let lbl_off = tr("OFF");
+            let lbl_low = tr("LOW");
+            let lbl_med = tr("MED");
+            let lbl_high = tr("HIGH");
+            let lbl_ultra = tr("ULTRA");
+            let lbl_classic = tr("CLASSIC");
+            let lbl_reflect = tr("REFLECT");
             egui::Grid::new("settings_gfx_grid")
                 .num_columns(2)
                 .spacing([20.0, 8.0])
                 .show(ui, |ui| {
-                    ui.label("Field of View (cg_fov)");
+                    ui.label(tr("Field of View (cg_fov)"));
                     let mut fov = draft.fov_deg;
                     if ui
                         .add(egui::Slider::new(&mut fov, 75..=120).suffix("°"))
@@ -265,25 +281,31 @@ pub(super) fn render_graphics_tab(
                     }
                     ui.end_row();
 
-                    ui.label("Dynamic Shadows").on_hover_text("r_shadowQuality");
+                    ui.label(tr("Dynamic Shadows"))
+                        .on_hover_text("r_shadowQuality");
                     let mut shadow = draft.shadow_quality;
                     if et_segmented_control(
                         ui,
                         &mut shadow,
-                        &[("OFF", 0), ("LOW", 1), ("HIGH", 2), ("ULTRA", 3)],
+                        &[
+                            (lbl_off.as_str(), 0),
+                            (lbl_low.as_str(), 1),
+                            (lbl_high.as_str(), 2),
+                            (lbl_ultra.as_str(), 3),
+                        ],
                     ) {
                         draft.set_shadow_quality(shadow, cvars);
                     }
                     ui.end_row();
 
-                    ui.label("Ambient Occlusion").on_hover_text("r_ssao");
+                    ui.label(tr("Ambient Occlusion")).on_hover_text("r_ssao");
                     let mut ssao = draft.ssao_enabled;
-                    if ui.checkbox(&mut ssao, "Enabled").changed() {
+                    if ui.checkbox(&mut ssao, tr("Enabled")).changed() {
                         draft.set_ssao(ssao, cvars);
                     }
                     ui.end_row();
 
-                    ui.label("HDR Bloom Intensity")
+                    ui.label(tr("HDR Bloom Intensity"))
                         .on_hover_text("r_bloomIntensity");
                     let mut bloom = draft.bloom_intensity;
                     if ui.add(egui::Slider::new(&mut bloom, 0.0..=1.0)).changed() {
@@ -291,13 +313,14 @@ pub(super) fn render_graphics_tab(
                     }
                     ui.end_row();
 
-                    ui.label("Anti-Aliasing").on_hover_text("r_antialiasing");
+                    ui.label(tr("Anti-Aliasing"))
+                        .on_hover_text("r_antialiasing");
                     let mut aa = draft.anti_aliasing;
                     if et_segmented_control(
                         ui,
                         &mut aa,
                         &[
-                            ("OFF", RenderAntiAliasing::Off),
+                            (lbl_off.as_str(), RenderAntiAliasing::Off),
                             ("FXAA", RenderAntiAliasing::Fxaa),
                             ("MSAA 4X", RenderAntiAliasing::Msaa4x),
                         ],
@@ -306,25 +329,34 @@ pub(super) fn render_graphics_tab(
                     }
                     ui.end_row();
 
-                    ui.label("Water Shader Quality")
+                    ui.label(tr("Water Shader Quality"))
                         .on_hover_text("r_waterQuality");
                     let mut water = draft.water_quality;
                     if et_segmented_control(
                         ui,
                         &mut water,
-                        &[("CLASSIC", 0), ("REFLECT", 1), ("HIGH", 2)],
+                        &[
+                            (lbl_classic.as_str(), 0),
+                            (lbl_reflect.as_str(), 1),
+                            (lbl_high.as_str(), 2),
+                        ],
                     ) {
                         draft.set_water_quality(water, cvars);
                     }
                     ui.end_row();
 
-                    ui.label("GPU Particle Quality")
+                    ui.label(tr("GPU Particle Quality"))
                         .on_hover_text("r_particleQuality");
                     let mut particle = draft.particle_quality;
                     if et_segmented_control(
                         ui,
                         &mut particle,
-                        &[("LOW", 0), ("MED", 1), ("HIGH", 2), ("ULTRA", 3)],
+                        &[
+                            (lbl_low.as_str(), 0),
+                            (lbl_med.as_str(), 1),
+                            (lbl_high.as_str(), 2),
+                            (lbl_ultra.as_str(), 3),
+                        ],
                     ) {
                         draft.set_particle_quality(particle, cvars);
                     }
@@ -340,12 +372,12 @@ pub(super) fn render_graphics_tab(
         .map_or(draft.preset == GraphicsPreset::Classic, |rs| {
             rs.preset == VisualPreset::Classic
         });
-    et_subwindow(ui, "ET GOLD ENHANCEMENTS", |ui| {
+    et_subwindow(ui, &tr("ET GOLD ENHANCEMENTS"), |ui| {
         if classic_active {
             ui.label(
-                egui::RichText::new(
+                egui::RichText::new(tr(
                     "Classic preset keeps pure SDR stock parity — switch to ET Gold to customize enhancements.",
-                )
+                ))
                 .size(11.0)
                 .color(egui_colors::ACCENT_GOLD),
             );
@@ -356,76 +388,76 @@ pub(super) fn render_graphics_tab(
                 .num_columns(2)
                 .spacing([20.0, 6.0])
                 .show(ui, |ui| {
-                    ui.label("Sky IBL Reflections")
+                    ui.label(tr("Sky IBL Reflections"))
                         .on_hover_text("HDR sky cubemap & interior bounce (r_expIbl)");
                     let mut ibl = draft.graduated.ibl;
                     if ui
-                        .checkbox(&mut ibl, "HDR sky reflections & interior bounce")
+                        .checkbox(&mut ibl, tr("HDR sky reflections & interior bounce"))
                         .changed()
                     {
                         draft.set_graduated_ibl(ibl, cvars);
                     }
                     ui.end_row();
 
-                    ui.label("Directional Model Lighting")
+                    ui.label(tr("Directional Model Lighting"))
                         .on_hover_text("Directional BSP lightgrid shading (r_expDirLightgrid)");
                     let mut dir_lg = draft.graduated.dir_lightgrid;
                     if ui
-                        .checkbox(&mut dir_lg, "BSP lightgrid shading on characters & props")
+                        .checkbox(&mut dir_lg, tr("BSP lightgrid shading on characters & props"))
                         .changed()
                     {
                         draft.set_graduated_dir_lightgrid(dir_lg, cvars);
                     }
                     ui.end_row();
 
-                    ui.label("Surface Micro-Detail")
+                    ui.label(tr("Surface Micro-Detail"))
                         .on_hover_text("Close-range triplanar micro-detail (r_expMicroDetail)");
                     let mut micro = draft.graduated.micro_detail;
                     if ui
-                        .checkbox(&mut micro, "Close-range triplanar micro-detail")
+                        .checkbox(&mut micro, tr("Close-range triplanar micro-detail"))
                         .changed()
                     {
                         draft.set_graduated_micro_detail(micro, cvars);
                     }
                     ui.end_row();
 
-                    ui.label("Rain Wetness & Puddles").on_hover_text(
+                    ui.label(tr("Rain Wetness & Puddles")).on_hover_text(
                         "SkyCeilingMap rain sheen & ripples on rain maps (r_expWeatherSurfaces)",
                     );
                     let mut weather = draft.graduated.weather_surfaces;
                     if ui
-                        .checkbox(&mut weather, "Rain wetness & ripples on rain maps")
+                        .checkbox(&mut weather, tr("Rain wetness & ripples on rain maps"))
                         .changed()
                     {
                         draft.set_graduated_weather_surfaces(weather, cvars);
                     }
                     ui.end_row();
 
-                    ui.label("Foliage Sway").on_hover_text(
+                    ui.label(tr("Foliage Sway")).on_hover_text(
                         "Wind sway & sun backlight on plants and banners (r_expFoliage)",
                     );
                     let mut foliage = draft.graduated.foliage;
                     if ui
-                        .checkbox(&mut foliage, "Wind sway on plants & banners")
+                        .checkbox(&mut foliage, tr("Wind sway on plants & banners"))
                         .changed()
                     {
                         draft.set_graduated_foliage(foliage, cvars);
                     }
                     ui.end_row();
 
-                    ui.label("Alpha-Cutout Sun Shadows").on_hover_text(
+                    ui.label(tr("Alpha-Cutout Sun Shadows")).on_hover_text(
                         "Alpha-cutout foliage & fence sun shadows (r_expAlphaShadows)",
                     );
                     let mut alpha = draft.graduated.alpha_shadows;
                     if ui
-                        .checkbox(&mut alpha, "Alpha-cutout foliage & fence sun shadows")
+                        .checkbox(&mut alpha, tr("Alpha-cutout foliage & fence sun shadows"))
                         .changed()
                     {
                         draft.set_graduated_alpha_shadows(alpha, cvars);
                     }
                     ui.end_row();
 
-                    ui.label("Shadow Filtering")
+                    ui.label(tr("Shadow Filtering"))
                         .on_hover_text("Directional shadow softness filter (r_expShadowFilter)");
                     let mut sf = draft.graduated.shadow_filter;
                     egui::ComboBox::from_id_salt("settings_gfx_shadow_filter_combo")
@@ -439,20 +471,20 @@ pub(super) fn render_graphics_tab(
                         });
                     ui.end_row();
 
-                    ui.label("Cosmetic PBR Sidecars").on_hover_text(
+                    ui.label(tr("Cosmetic PBR Sidecars")).on_hover_text(
                         "Auto-load installed *_n/*_r/*_m/*_h/*_ao/*_orm packs outside sv_pure \
                          (r_expPbrSidecars, map reload)",
                     );
                     let mut sidecars = draft.graduated.pbr_sidecars;
                     if ui
-                        .checkbox(&mut sidecars, "Auto-load installed PBR sidecars (reload)")
+                        .checkbox(&mut sidecars, tr("Auto-load installed PBR sidecars (reload)"))
                         .changed()
                     {
                         draft.set_graduated_pbr_sidecars(sidecars, cvars);
                     }
                     ui.end_row();
 
-                    ui.label("HD Texture Streaming").on_hover_text(
+                    ui.label(tr("HD Texture Streaming")).on_hover_text(
                         "Stream distant HD textures at lower mips within a VRAM budget \
                          (r_textureStreaming, r_textureVramBudgetMb)",
                     );
@@ -461,7 +493,7 @@ pub(super) fn render_graphics_tab(
                     });
                     let budget_label = |mb: u32| -> String {
                         if mb == 0 {
-                            format!("Auto ({auto_mb} MiB)")
+                            tr_fmt("Auto (%s MiB)", &[&auto_mb.to_string()])
                         } else {
                             format!("{mb} MiB")
                         }
@@ -469,7 +501,7 @@ pub(super) fn render_graphics_tab(
                     ui.horizontal_wrapped(|ui| {
                         let mut streaming = draft.texture_streaming;
                         if ui
-                            .checkbox(&mut streaming, "Distance mip streaming")
+                            .checkbox(&mut streaming, tr("Distance mip streaming"))
                             .changed()
                         {
                             draft.set_texture_streaming(streaming, cvars);
@@ -618,28 +650,32 @@ pub(super) fn render_display_tab(
         .display
         .get_or_insert_with(|| DisplayDraft::from_cvars(cvars));
 
-    et_subwindow(ui, "RESOLUTION & WINDOW", |ui| {
+    et_subwindow(ui, &tr("RESOLUTION & WINDOW"), |ui| {
         egui::Grid::new("settings_display_grid")
             .num_columns(2)
             .spacing([20.0, 8.0])
             .show(ui, |ui| {
                 let is_borderless = display.window_mode == DisplayWindowMode::Borderless;
-                let borderless_tip = "Borderless Fullscreen always fills the selected monitor.";
+                let borderless_tip =
+                    tr("Borderless Fullscreen always fills the selected monitor.");
+                let lbl_windowed = tr("WINDOWED");
+                let lbl_borderless = tr("BORDERLESS");
+                let lbl_fullscreen = tr("FULLSCREEN");
 
-                ui.label("Window mode")
+                ui.label(tr("Window mode"))
                     .on_hover_text("r_fullscreen / r_noborder");
                 et_segmented_control(
                     ui,
                     &mut display.window_mode,
                     &[
-                        ("WINDOWED", DisplayWindowMode::Windowed),
-                        ("BORDERLESS", DisplayWindowMode::Borderless),
-                        ("FULLSCREEN", DisplayWindowMode::Fullscreen),
+                        (lbl_windowed.as_str(), DisplayWindowMode::Windowed),
+                        (lbl_borderless.as_str(), DisplayWindowMode::Borderless),
+                        (lbl_fullscreen.as_str(), DisplayWindowMode::Fullscreen),
                     ],
                 );
                 ui.end_row();
 
-                ui.label("Resolution (r_mode)");
+                ui.label(tr("Resolution (r_mode)"));
                 ui.add_enabled_ui(!is_borderless, |ui| {
                     egui::ComboBox::from_id_salt("settings_r_mode")
                         .selected_text(if is_borderless {
@@ -659,7 +695,7 @@ pub(super) fn render_display_tab(
                 ui.end_row();
 
                 if !is_borderless && display.mode == -1 {
-                    ui.label("Custom size");
+                    ui.label(tr("Custom size"));
                     ui.horizontal(|ui| {
                         ui.add(egui::DragValue::new(&mut display.custom_width).range(320..=7680));
                         ui.label("x");
@@ -668,7 +704,7 @@ pub(super) fn render_display_tab(
                     ui.end_row();
                 }
 
-                ui.label("Monitor");
+                ui.label(tr("Monitor"));
                 let current = monitors
                     .get(display.monitor)
                     .cloned()
@@ -683,22 +719,25 @@ pub(super) fn render_display_tab(
                     });
                 ui.end_row();
 
-                ui.label("Center window (r_centerWindow)");
+                ui.label(tr("Center window (r_centerWindow)"));
                 ui.add_enabled_ui(display.window_mode == DisplayWindowMode::Windowed, |ui| {
                     ui.checkbox(&mut display.center, "");
                 })
                 .response
-                .on_disabled_hover_text("Only applies in Windowed mode.");
+                .on_disabled_hover_text(tr("Only applies in Windowed mode."));
                 ui.end_row();
 
-                ui.label("Render scale (r_scale)");
+                ui.label(tr("Render scale (r_scale)"));
                 ui.add(egui::Slider::new(&mut display.scale, 0.2..=4.0))
-                    .on_hover_text("Scales display/render resolution factor (HiDPI / scaling).");
+                    .on_hover_text(tr(
+                        "Scales display/render resolution factor (HiDPI / scaling).",
+                    ));
                 ui.end_row();
             });
 
         ui.add_space(6.0);
         let changed = *display != DisplayDraft::from_cvars(cvars);
+        let confirm_secs = video::CONFIRM_SECONDS.to_string();
         if changed {
             et_box_frame(
                 egui_colors::ET_OLIVE_ACTIVE,
@@ -708,22 +747,22 @@ pub(super) fn render_display_tab(
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new(format!(
-                            "Unsaved display changes — revert after {} s unless confirmed.",
-                            video::CONFIRM_SECONDS
+                        egui::RichText::new(tr_fmt(
+                            "Unsaved display changes — revert after %s s unless confirmed.",
+                            &[&confirm_secs],
                         ))
                         .size(11.0)
                         .color(egui_colors::ET_TEXT_HOVER),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if et_primary_button(ui, "APPLY", egui::vec2(88.0, 24.0)).clicked() {
+                        if et_primary_button(ui, &tr("APPLY"), egui::vec2(88.0, 24.0)).clicked() {
                             let previous = snapshot_video_cvars(cvars);
                             display.write_cvars(cvars);
                             if let Some(video) = video.as_deref_mut() {
                                 video.begin_change(cvars, previous, now);
                             }
                         }
-                        if et_cancel_button(ui, "REVERT", egui::vec2(76.0, 24.0)).clicked() {
+                        if et_cancel_button(ui, &tr("REVERT"), egui::vec2(76.0, 24.0)).clicked() {
                             *display = DisplayDraft::from_cvars(cvars);
                         }
                     });
@@ -734,7 +773,7 @@ pub(super) fn render_display_tab(
         ui.horizontal(|ui| {
             if !changed {
                 ui.add_enabled_ui(false, |ui| {
-                    let _ = et_primary_button(ui, "APPLY", egui::vec2(92.0, 24.0));
+                    let _ = et_primary_button(ui, &tr("APPLY"), egui::vec2(92.0, 24.0));
                 });
             }
             if et_button(ui, "VID_RESTART", egui::vec2(110.0, 24.0)).clicked()
@@ -744,9 +783,9 @@ pub(super) fn render_display_tab(
             }
             if !changed {
                 ui.label(
-                    egui::RichText::new(format!(
-                        "Display edits revert after {} s unless you keep them.",
-                        video::CONFIRM_SECONDS
+                    egui::RichText::new(tr_fmt(
+                        "Display edits revert after %s s unless you keep them.",
+                        &[&confirm_secs],
                     ))
                     .size(11.0)
                     .color(egui_colors::TEXT_MUTED),
@@ -757,7 +796,7 @@ pub(super) fn render_display_tab(
 
     ui.add_space(6.0);
 
-    et_subwindow(ui, "INTERFACE SCALING (LIVE)", |ui| {
+    et_subwindow(ui, &tr("INTERFACE SCALING (LIVE)"), |ui| {
         egui::Grid::new("settings_ui_scale_grid")
             .num_columns(2)
             .spacing([20.0, 8.0])
@@ -766,13 +805,13 @@ pub(super) fn render_display_tab(
                 let mut auto = !(raw_scale.is_finite() && raw_scale > 0.0);
                 let current_zoom = ui.ctx().zoom_factor();
 
-                ui.label("Menu / UI Scale (ui_scale)");
+                ui.label(tr("Menu / UI Scale (ui_scale)"));
                 ui.horizontal(|ui| {
                     if ui
-                        .checkbox(&mut auto, "Auto")
-                        .on_hover_text(
+                        .checkbox(&mut auto, tr("Auto"))
+                        .on_hover_text(tr(
                             "Automatically scales menus for 1440p, ultrawide, and 4K displays.",
-                        )
+                        ))
                         .changed()
                     {
                         if auto {
@@ -799,7 +838,7 @@ pub(super) fn render_display_tab(
                     }
                     let pct = (current_zoom * 100.0).round() as i32;
                     let note = if auto {
-                        format!("{pct}% (Auto)")
+                        tr_fmt("%s% (Auto)", &[&pct.to_string()])
                     } else {
                         format!("{pct}%")
                     };
@@ -816,15 +855,15 @@ pub(super) fn render_display_tab(
 
     ui.add_space(6.0);
 
-    et_subwindow(ui, "FRAME PACING", |ui| {
+    et_subwindow(ui, &tr("FRAME PACING"), |ui| {
         egui::Grid::new("settings_pacing_grid")
             .num_columns(2)
             .spacing([20.0, 8.0])
             .show(ui, |ui| {
-                ui.label("Vertical sync (r_swapInterval)");
-                cvar_checkbox(ui, cvars, "r_swapInterval", "Enabled");
+                ui.label(tr("Vertical sync (r_swapInterval)"));
+                cvar_checkbox(ui, cvars, "r_swapInterval", &tr("Enabled"));
                 ui.end_row();
-                ui.label("Render FPS cap (r_maxfps)");
+                ui.label(tr("Render FPS cap (r_maxfps)"));
                 ui.horizontal(|ui| {
                     cvar_choice(
                         ui,
@@ -836,13 +875,13 @@ pub(super) fn render_display_tab(
                             ("144", 144),
                             ("240", 240),
                             ("360", 360),
-                            ("Unlimited", 0),
+                            (tr_noop("Unlimited"), 0),
                         ],
                     );
                     cvar_slider_i32(ui, cvars, "r_maxfps", 0..=1000);
                 });
                 ui.end_row();
-                ui.label("Physics / Tick rate (com_maxfps)");
+                ui.label(tr("Physics / Tick rate (com_maxfps)"));
                 ui.horizontal(|ui| {
                     cvar_choice(
                         ui,
@@ -854,7 +893,7 @@ pub(super) fn render_display_tab(
                             ("125", 125),
                             ("250", 250),
                             ("333", 333),
-                            ("Unlimited", 0),
+                            (tr_noop("Unlimited"), 0),
                         ],
                     );
                     cvar_slider_i32(ui, cvars, "com_maxfps", 0..=1000);
@@ -863,9 +902,9 @@ pub(super) fn render_display_tab(
             });
         ui.add_space(4.0);
         ui.label(
-            egui::RichText::new(
+            egui::RichText::new(tr(
                 "Decoupled: rendering interpolates smoothly up to Render FPS while physics and server usercmds stay locked to com_maxfps.",
-            )
+            ))
             .size(11.0)
             .color(egui_colors::TEXT_MUTED),
         );
@@ -873,23 +912,23 @@ pub(super) fn render_display_tab(
 
     ui.add_space(6.0);
 
-    et_subwindow(ui, "GAMMA CALIBRATION", |ui| {
+    et_subwindow(ui, &tr("GAMMA CALIBRATION"), |ui| {
         egui::Grid::new("settings_gamma_grid")
             .num_columns(2)
             .spacing([20.0, 8.0])
             .show(ui, |ui| {
-                ui.label("Gamma (r_gamma)");
+                ui.label(tr("Gamma (r_gamma)"));
                 cvar_slider_f32(ui, cvars, "r_gamma", 0.5..=3.0);
                 ui.end_row();
-                ui.label("Intensity (r_intensity)");
+                ui.label(tr("Intensity (r_intensity)"));
                 cvar_slider_f32(ui, cvars, "r_intensity", 1.0..=1.5);
                 ui.end_row();
             });
         let gamma = cvars.get_f32("r_gamma").unwrap_or(1.0).clamp(0.5, 3.0);
         ui.label(
-            egui::RichText::new(
+            egui::RichText::new(tr(
                 "Raise gamma until the left square is barely visible and the right one is not washed out.",
-            )
+            ))
             .size(11.5)
             .color(egui_colors::TEXT_MUTED),
         );

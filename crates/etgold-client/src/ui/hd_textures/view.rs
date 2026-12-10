@@ -10,24 +10,23 @@ use super::state::{
     ActivePackState, MIB, PackEdit, PackStatus, active_pack_state, configured_release,
     has_configured_release, has_outdated_installed_pak, pack_status,
 };
+use crate::i18n::{tr, tr_fmt};
 use crate::ui::theme::{
     egui_colors, et_button, et_cancel_button, et_primary_button, et_progress_bar, et_subwindow,
 };
 
 pub(in crate::ui) fn render_pack_info(ui: &mut egui::Ui) {
-    ui.label("ETGold HD Texture & PBR Pack");
-    ui.label(
+    ui.label(tr("ETGold HD Texture & PBR Pack"));
+    ui.label(tr(
         "Unified WebP HD diffuse and PBR textures for stock Wolf:ET maps, vehicles, models, and HUD.",
-    );
+    ));
     if let Some(release) = configured_release() {
-        ui.label(format!(
-            "Download size · {:.1} MiB",
-            release.bytes as f64 / MIB
-        ));
+        let size = format!("{:.1}", release.bytes as f64 / MIB);
+        ui.label(tr_fmt("Download size · %s MiB", &[&size]));
     } else {
         ui.colored_label(
             egui_colors::TEXT_MUTED,
-            "Hosted download URL not configured yet.",
+            tr("Hosted download URL not configured yet."),
         );
     }
 }
@@ -37,7 +36,7 @@ pub(in crate::ui) fn render_install_status(ui: &mut egui::Ui, pack: &HdTextures)
     if let Some(job) = &slot.job {
         ui.ctx().request_repaint_after(Duration::from_millis(100));
         if job.cancel.load(Ordering::Relaxed) {
-            ui.label("Cancelling download…");
+            ui.label(tr("Cancelling download…"));
         } else {
             match job.progress {
                 InstallProgress::Downloading { bytes, total } => {
@@ -46,30 +45,28 @@ pub(in crate::ui) fn render_install_status(ui: &mut egui::Ui, pack: &HdTextures)
                     } else {
                         0.0
                     };
+                    let cur_mb = format!("{:.1}", bytes as f64 / MIB);
+                    let total_mb = format!("{:.1}", total as f64 / MIB);
                     et_progress_bar(
                         ui,
                         frac,
                         20.0,
-                        format!(
-                            "Downloading {:.1} / {:.1} MiB",
-                            bytes as f64 / MIB,
-                            total as f64 / MIB,
-                        ),
+                        tr_fmt("Downloading %s / %s MiB", &[&cur_mb, &total_mb]),
                     );
                 }
                 InstallProgress::Verifying => {
-                    ui.label("Verifying download…");
+                    ui.label(tr("Verifying download…"));
                 }
                 InstallProgress::Installing => {
-                    ui.label("Installing HD texture & PBR pack…");
+                    ui.label(tr("Installing HD texture & PBR pack…"));
                 }
             }
-            if et_cancel_button(ui, "CANCEL DOWNLOAD", egui::vec2(160.0, 24.0)).clicked() {
+            if et_cancel_button(ui, &tr("CANCEL DOWNLOAD"), egui::vec2(160.0, 24.0)).clicked() {
                 job.cancel.store(true, Ordering::Relaxed);
             }
         }
     } else if slot.pending_edit.is_some() {
-        ui.label("Finishing texture pack changes…");
+        ui.label(tr("Finishing texture pack changes…"));
     }
     if let Some(error) = &slot.error {
         ui.colored_label(egui_colors::ACCENT_CRIMSON, error);
@@ -83,11 +80,13 @@ pub(in crate::ui) fn render_options(
     vfs: Option<&Vfs>,
     can_manage: bool,
 ) {
-    et_subwindow(ui, "HD TEXTURE & PBR PACK", |ui| {
+    et_subwindow(ui, &tr("HD TEXTURE & PBR PACK"), |ui| {
         render_pack_info(ui);
-        ui.label("Strictly cosmetic — safe on sv_pure 1 servers.");
+        ui.label(tr("Strictly cosmetic — safe on sv_pure 1 servers."));
         let Some(home) = home else {
-            ui.label("Set up the base game to manage the HD texture & PBR pack.");
+            ui.label(tr(
+                "Set up the base game to manage the HD texture & PBR pack.",
+            ));
             return;
         };
 
@@ -97,41 +96,46 @@ pub(in crate::ui) fn render_options(
         if pack.hd.job.is_none() {
             match status {
                 PackStatus::Missing => {
-                    ui.label("Not installed");
+                    ui.label(tr("Not installed"));
                 }
                 PackStatus::Incomplete => {
                     let msg = if outdated {
-                        "Update available — re-download required to activate latest HD & PBR pack"
+                        tr(
+                            "Update available — re-download required to activate latest \
+                             HD & PBR pack",
+                        )
                     } else {
-                        "Installation incomplete"
+                        tr("Installation incomplete")
                     };
                     ui.colored_label(egui_colors::ACCENT_GOLD, msg);
                 }
                 PackStatus::Disabled => {
-                    ui.label("Installed · Disabled");
+                    ui.label(tr("Installed · Disabled"));
                 }
                 PackStatus::Enabled => match vfs.and_then(|v| active_pack_state(home, v)) {
                     Some(ActivePackState::Active) => {
                         ui.colored_label(
                             egui_colors::ACCENT_COMPATIBLE,
-                            "Installed · Enabled · Active",
+                            tr("Installed · Enabled · Active"),
                         );
                     }
                     Some(ActivePackState::NotMounted) => {
                         ui.colored_label(
                             egui_colors::ACCENT_GOLD,
-                            "Installed · Enabled · Not loaded (restart to apply)",
+                            tr("Installed · Enabled · Not loaded (restart to apply)"),
                         );
                     }
                     None => {
-                        ui.label("Installed · Enabled");
+                        ui.label(tr("Installed · Enabled"));
                     }
                 },
             }
         }
         render_install_status(ui, pack);
         if !can_manage {
-            ui.label("Return to the main menu to manage the HD texture & PBR pack.");
+            ui.label(tr(
+                "Return to the main menu to manage the HD texture & PBR pack.",
+            ));
         }
         ui.add_enabled_ui(can_manage && !pack.is_busy(), |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -139,28 +143,30 @@ pub(in crate::ui) fn render_options(
                 match status {
                     PackStatus::Missing | PackStatus::Incomplete => {
                         let label = if outdated {
-                            "UPDATE & ENABLE"
+                            tr("UPDATE & ENABLE")
                         } else {
-                            "INSTALL & ENABLE"
+                            tr("INSTALL & ENABLE")
                         };
                         ui.add_enabled_ui(has_download, |ui| {
-                            if et_primary_button(ui, label, size).clicked() {
+                            if et_primary_button(ui, &label, size).clicked() {
                                 pack.start_install(home);
                             }
                         });
                     }
                     PackStatus::Disabled => {
-                        if et_primary_button(ui, "ENABLE", size).clicked() {
+                        if et_primary_button(ui, &tr("ENABLE"), size).clicked() {
                             pack.request_edit(home, PackEdit::Enable);
                         }
                     }
                     PackStatus::Enabled => {
-                        if et_button(ui, "DISABLE", size).clicked() {
+                        if et_button(ui, &tr("DISABLE"), size).clicked() {
                             pack.request_edit(home, PackEdit::Disable);
                         }
                     }
                 }
-                if status != PackStatus::Missing && et_cancel_button(ui, "REMOVE", size).clicked() {
+                if status != PackStatus::Missing
+                    && et_cancel_button(ui, &tr("REMOVE"), size).clicked()
+                {
                     pack.request_edit(home, PackEdit::Remove);
                 }
             });

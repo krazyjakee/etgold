@@ -8,6 +8,7 @@ use etgold_net::{TERRITORY_FORWARD_SPAWN_ID_BASE, TERRITORY_RALLY_SPAWN_ID_BASE}
 use glam::Vec2;
 
 use crate::audio::UiAudioCue;
+use crate::i18n::{tr, tr_fmt};
 use crate::ui::command_map::{
     MapIconPriority, PrimaryObjectiveSummary, resolve_territory_objective,
 };
@@ -254,7 +255,7 @@ pub(super) fn render_objectives_briefing(
                 );
             } else if territory_sitrep.is_none() {
                 ui.label(
-                    egui::RichText::new("No mission briefing available for this operation.")
+                    egui::RichText::new(tr("No mission briefing available for this operation."))
                         .monospace()
                         .size(11.0)
                         .color(egui_colors::ET_PARCHMENT_MUTED),
@@ -336,14 +337,11 @@ pub(super) fn render_team_selector(
                             let sz = fit_image_size(nat, egui::vec2(26.0, 18.0));
                             ui.add(egui::Image::new(egui::load::SizedTexture::new(tex, sz)));
                         }
+                        let team_upper = tr(team.label()).to_uppercase();
                         let label = match (count, full) {
-                            (Some(_), true) => {
-                                format!("{} FULL", team.label().to_ascii_uppercase())
-                            }
-                            (Some(n), false) => {
-                                format!("{} {:02}", team.label().to_ascii_uppercase(), n)
-                            }
-                            (None, _) => team.label().to_ascii_uppercase(),
+                            (Some(_), true) => tr_fmt("%s FULL", &[&team_upper]),
+                            (Some(n), false) => format!("{team_upper} {n:02}"),
+                            (None, _) => team_upper,
                         };
                         ui.label(
                             egui::RichText::new(label)
@@ -431,11 +429,12 @@ pub(super) fn render_class_selector(
                         );
                     }
                     ui.vertical(|ui| {
+                        let class_upper = tr(class.label()).to_uppercase();
                         let badge = limit.as_ref().map(limit_badge).unwrap_or_default();
                         let title = if badge.is_empty() {
-                            class.label().to_ascii_uppercase()
+                            class_upper
                         } else {
-                            format!("{}  {badge}", class.label().to_ascii_uppercase())
+                            format!("{class_upper}  {badge}")
                         };
                         ui.label(
                             egui::RichText::new(title)
@@ -451,7 +450,7 @@ pub(super) fn render_class_selector(
                                 }),
                         );
                         ui.label(
-                            egui::RichText::new(class.role_summary())
+                            egui::RichText::new(tr(class.role_summary()))
                                 .size(10.0)
                                 .color(egui_colors::TEXT_MUTED),
                         );
@@ -596,7 +595,7 @@ pub(super) fn render_weapon_selector(
                     actions.write(LimboActionEvent::SelectWeapon(weapon.to_owned()));
                 }
                 if disabled {
-                    resp.on_hover_text(format!("{text} — class weapon limit reached"));
+                    resp.on_hover_text(tr_fmt("%s — class weapon limit reached", &[&text]));
                 } else {
                     resp.on_hover_text(&text);
                 }
@@ -622,7 +621,7 @@ pub(super) fn render_secondary_selector(
     let current = crate::bridge::limbo_secondary(limbo, team, class, primary, skills);
     ui.horizontal_wrapped(|ui| {
         ui.label(
-            egui::RichText::new("SECONDARY")
+            egui::RichText::new(tr("SECONDARY"))
                 .monospace()
                 .size(10.5)
                 .color(egui_colors::TEXT_MUTED),
@@ -699,7 +698,7 @@ pub(super) fn render_deployment_summary(
     if limbo.selected_team == Team::Spectator {
         ui.horizontal_wrapped(|ui| {
             ui.label(
-                egui::RichText::new("SPECTATOR")
+                egui::RichText::new(tr("SPECTATOR"))
                     .monospace()
                     .size(11.5)
                     .strong()
@@ -711,7 +710,7 @@ pub(super) fn render_deployment_summary(
                     .color(egui_colors::ET_PARCHMENT_MUTED),
             );
             ui.label(
-                egui::RichText::new("Free / follow camera observer")
+                egui::RichText::new(tr("Free / follow camera observer"))
                     .monospace()
                     .size(10.5)
                     .color(egui_colors::ET_PARCHMENT_MUTED),
@@ -725,7 +724,7 @@ pub(super) fn render_deployment_summary(
             ui.add(egui::Image::new(egui::load::SizedTexture::new(tex, sz)));
         }
         ui.label(
-            egui::RichText::new(limbo.selected_team.label().to_ascii_uppercase())
+            egui::RichText::new(tr(limbo.selected_team.label()).to_uppercase())
                 .monospace()
                 .size(11.0)
                 .strong()
@@ -752,7 +751,7 @@ pub(super) fn render_deployment_summary(
             );
         }
         ui.label(
-            egui::RichText::new(limbo.selected_class.label().to_ascii_uppercase())
+            egui::RichText::new(tr(limbo.selected_class.label()).to_uppercase())
                 .monospace()
                 .size(11.0)
                 .strong()
@@ -778,7 +777,7 @@ pub(super) fn render_deployment_summary(
     });
     ui.add_space(2.0);
     ui.label(
-        egui::RichText::new(format!("Spawn Point: {spawn_label}"))
+        egui::RichText::new(tr_fmt("Spawn Point: %s", &[spawn_label]))
             .monospace()
             .size(10.5)
             .strong()
@@ -834,7 +833,7 @@ pub(super) fn resolve_territory_spawn_label(
 pub(super) fn active_spawn_label(live_map: Option<&LiveMap<'_>>, limbo: &LimboViewModel) -> String {
     let id = limbo.selected_spawn_id;
     if id == 0 {
-        return "Auto (0)".to_owned();
+        return tr("Auto (0)");
     }
     if let Some(live) = live_map {
         if live.state.territory.is_active()

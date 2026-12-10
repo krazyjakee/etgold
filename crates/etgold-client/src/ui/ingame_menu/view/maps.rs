@@ -2,6 +2,7 @@ use bevy_egui::egui;
 
 use super::super::IngameMenuState;
 use crate::bridge::ClientGameSession;
+use crate::i18n::tr;
 use crate::ui::limbo::fit_image_size;
 use crate::ui::theme::{egui_colors, et_primary_button, et_subwindow};
 use crate::ui::vote_menu;
@@ -88,11 +89,11 @@ pub(super) fn render_switch_map_page(
     ui.set_min_width((ctx.content_rect().width() - 48.0).clamp(380.0, 560.0));
     let needle = menu.map_filter.trim().to_ascii_lowercase();
     ui.columns(2, |cols| {
-        et_subwindow(&mut cols[0], "MAPS", |ui| {
+        et_subwindow(&mut cols[0], &tr("MAPS"), |ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut menu.map_filter)
                     .desired_width(ui.available_width())
-                    .hint_text("filter maps..."),
+                    .hint_text(tr("filter maps...")),
             );
             ui.add_space(4.0);
             egui::ScrollArea::vertical()
@@ -108,12 +109,12 @@ pub(super) fn render_switch_map_page(
                         .collect();
                     if menu.maps.is_empty() {
                         ui.label(
-                            egui::RichText::new("No maps found in the game data.")
+                            egui::RichText::new(tr("No maps found in the game data."))
                                 .color(egui_colors::TEXT_MUTED),
                         );
                     } else if matching.is_empty() {
                         ui.label(
-                            egui::RichText::new("No maps match the filter.")
+                            egui::RichText::new(tr("No maps match the filter."))
                                 .color(egui_colors::TEXT_MUTED),
                         );
                     }
@@ -133,7 +134,7 @@ pub(super) fn render_switch_map_page(
                 });
         });
 
-        et_subwindow(&mut cols[1], "MAP PREVIEW", |ui| {
+        et_subwindow(&mut cols[1], &tr("MAP PREVIEW"), |ui| {
             let preview_w = ui.available_width().max(180.0);
             let preview_h = (preview_w * 0.60).clamp(130.0, 180.0);
             let (rect, _) =
@@ -151,7 +152,8 @@ pub(super) fn render_switch_map_page(
                     egui::Color32::WHITE,
                 );
             } else {
-                let label = menu.selected_map.as_deref().unwrap_or("NO LEVELSHOT");
+                let fallback = tr("NO LEVELSHOT");
+                let label = menu.selected_map.as_deref().unwrap_or(fallback.as_str());
                 ui.painter().text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
@@ -181,7 +183,7 @@ pub(super) fn render_switch_map_page(
                 .add_enabled_ui(can_load, |ui| {
                     et_primary_button(
                         ui,
-                        "LOAD MAP",
+                        &tr("LOAD MAP"),
                         egui::vec2(ui.available_width().max(120.0), 26.0),
                     )
                 })

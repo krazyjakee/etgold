@@ -9,6 +9,7 @@ use etgold_cvar::{CmdArgs, CvarFlags};
 
 use crate::bridge::ClientGameSession;
 use crate::cmd::{CommandRegistry, ForwardToServerCommand, LocalCommandEvent};
+use crate::i18n::{tr, tr_fmt};
 use crate::ui::command_map::register_local_command;
 use crate::ui::console::ConsolePrintEvent;
 use crate::ui::quickmessage::{QuickMessageMenu, quick_message_menu_name};
@@ -48,16 +49,21 @@ pub enum FireteamNotice {
 }
 
 fn status_text(what: &str, code: i32) -> Option<String> {
-    let s = match code {
-        -1 => "has been submitted",
-        -2 if what == "application" => "failed",
-        -2 => "was rejected",
-        -3 if what == "application" => "has been approved",
-        -3 => "was accepted",
-        -4 => "reply has been sent",
+    Some(match (what, code) {
+        ("invitation", -1) => tr("Your invitation has been submitted"),
+        ("invitation", -2) => tr("Your invitation was rejected"),
+        ("invitation", -3) => tr("Your invitation was accepted"),
+        ("invitation", -4) => tr("Your invitation reply has been sent"),
+        ("application", -1) => tr("Your application has been submitted"),
+        ("application", -2) => tr("Your application failed"),
+        ("application", -3) => tr("Your application has been approved"),
+        ("application", -4) => tr("Your application reply has been sent"),
+        ("proposition", -1) => tr("Your proposition has been submitted"),
+        ("proposition", -2) => tr("Your proposition was rejected"),
+        ("proposition", -3) => tr("Your proposition was accepted"),
+        ("proposition", -4) => tr("Your proposition reply has been sent"),
         _ => return None,
-    };
-    Some(format!("Your {what} {s}"))
+    })
 }
 
 /// Parses `invitation` / `proposition` / `application` / `aft` / `aftc` / `aftj`.
@@ -88,7 +94,7 @@ pub fn parse_fireteam_notice(args: &CmdArgs) -> Option<FireteamNotice> {
                 },
                 20.0,
             ),
-            -2 => FireteamNotice::Status("Response Sent".to_owned(), 10.0),
+            -2 => FireteamNotice::Status(tr("Response Sent"), 10.0),
             _ => return None,
         },
         _ => return None,
@@ -105,22 +111,21 @@ pub fn prompt_text(kind: FireteamPromptKind, state: &CGameState) -> String {
             .map_or_else(|| format!("#{c}"), |p| p.name.clone())
     };
     match kind {
-        FireteamPromptKind::Invitation(c) => format!(
-            "Accept ^7{}^7's invitation to join their fireteam?",
-            name(c)
+        FireteamPromptKind::Invitation(c) => tr_fmt(
+            "Accept ^7%s^7's invitation to join their fireteam?",
+            &[name(c).as_str()],
         ),
-        FireteamPromptKind::Application(c) => format!(
-            "Accept ^7{}^7's application to join your fireteam?",
-            name(c)
+        FireteamPromptKind::Application(c) => tr_fmt(
+            "Accept ^7%s^7's application to join your fireteam?",
+            &[name(c).as_str()],
         ),
-        FireteamPromptKind::Proposition(proposed, by) => format!(
-            "Accept ^7{}^7's proposition to invite ^7{}^7 to join your fireteam?",
-            name(by),
-            name(proposed)
+        FireteamPromptKind::Proposition(proposed, by) => tr_fmt(
+            "Accept ^7%s^7's proposition to invite ^7%s^7 to join your fireteam?",
+            &[name(by).as_str(), name(proposed).as_str()],
         ),
-        FireteamPromptKind::AutoPrivate => "Make Fireteam private?".to_owned(),
-        FireteamPromptKind::AutoCreate => "Create a Fireteam?".to_owned(),
-        FireteamPromptKind::AutoJoin => "Join a Fireteam?".to_owned(),
+        FireteamPromptKind::AutoPrivate => tr("Make Fireteam private?"),
+        FireteamPromptKind::AutoCreate => tr("Create a Fireteam?"),
+        FireteamPromptKind::AutoJoin => tr("Join a Fireteam?"),
     }
 }
 

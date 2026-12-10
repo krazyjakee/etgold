@@ -35,6 +35,7 @@ use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::bridge::viewmodels::ui_class;
 use crate::cmd::{ForwardToServerCommand, LocalCommandEvent};
+use crate::i18n::{tr, tr_fmt, tr_n, tr_noop};
 use crate::input::InputState;
 use crate::ui::chat::{IncomingChat, format_chat_line, hidden_by_team_chats_only};
 use crate::ui::fireteam::FireteamUiState;

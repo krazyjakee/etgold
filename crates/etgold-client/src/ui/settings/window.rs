@@ -89,7 +89,7 @@ pub fn render_settings_window_system(
     let options_frame =
         et_ingame_frame().fill(egui::Color32::from_rgba_premultiplied(12, 15, 13, 242));
 
-    egui::Window::new("OPTIONS")
+    egui::Window::new(tr("OPTIONS"))
         .id(egui::Id::new("etgold_options_window"))
         .title_bar(false)
         .frame(options_frame)
@@ -107,13 +107,13 @@ pub fn render_settings_window_system(
             let breadcrumb = if active_section.tabs().len() > 1 {
                 format!(
                     "{}  >  {}",
-                    active_section.label(),
-                    draft.active_tab.label().to_ascii_uppercase()
+                    tr(active_section.label()),
+                    tr(draft.active_tab.label()).to_uppercase()
                 )
             } else {
-                active_section.label().to_owned()
+                tr(active_section.label())
             };
-            et_titlebar(ui, "OPTIONS", |ui| {
+            et_titlebar(ui, &tr("OPTIONS"), |ui| {
                 if et_close_x_button(ui).clicked() {
                     close_requested = true;
                 }
@@ -170,7 +170,7 @@ pub fn render_settings_window_system(
                                         let active = draft.active_tab == tab;
                                         let resp = et_tab_button(
                                             ui,
-                                            &tab.label().to_ascii_uppercase(),
+                                            &tr(tab.label()).to_uppercase(),
                                             active,
                                             egui::vec2(106.0, 24.0),
                                         );
@@ -257,16 +257,21 @@ pub fn render_settings_window_system(
 
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if et_cancel_button(ui, "BACK", egui::vec2(104.0, 24.0)).clicked() {
+                if et_cancel_button(ui, &tr("BACK"), egui::vec2(104.0, 24.0)).clicked() {
                     close_requested = true;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    crate::ui::input_hints::render_input_hint_row(ui, &[("ESCAPE", "Close")], 10.5);
+                    let close_hint = tr("Close");
+                    crate::ui::input_hints::render_input_hint_row(
+                        ui,
+                        &[("ESCAPE", close_hint.as_str())],
+                        10.5,
+                    );
                     ui.add_space(10.0);
                     let footer_note = if draft.active_tab == SettingsTab::Display {
-                        "Click APPLY for window/resolution changes"
+                        tr("Click APPLY for window/resolution changes")
                     } else {
-                        "Changes save automatically"
+                        tr("Changes save automatically")
                     };
                     ui.label(
                         egui::RichText::new(footer_note)
@@ -311,7 +316,7 @@ pub(super) fn render_category_sidebar(
         ui.add(
             egui::TextEdit::singleline(&mut draft.search_query)
                 .desired_width(full_w)
-                .hint_text("Search settings..."),
+                .hint_text(tr("Search settings...")),
         );
         ui.add_space(6.0);
 
@@ -328,8 +333,8 @@ pub(super) fn render_category_sidebar(
                 let resp = render_sidebar_item(
                     ui,
                     full_w,
-                    &tab.label().to_ascii_uppercase(),
-                    OptionsSection::from_tab(tab).label(),
+                    &tr(tab.label()).to_uppercase(),
+                    &tr(OptionsSection::from_tab(tab).label()),
                     active,
                 );
                 if resp.clicked() {
@@ -339,7 +344,7 @@ pub(super) fn render_category_sidebar(
             }
             if matched == 0 {
                 ui.label(
-                    egui::RichText::new("No matching settings.")
+                    egui::RichText::new(tr("No matching settings."))
                         .size(11.0)
                         .color(egui_colors::TEXT_MUTED),
                 );
@@ -347,8 +352,13 @@ pub(super) fn render_category_sidebar(
         } else {
             for section in OptionsSection::ALL {
                 let active = active_section == section;
-                let resp =
-                    render_sidebar_item(ui, full_w, section.label(), section.subtitle(), active);
+                let resp = render_sidebar_item(
+                    ui,
+                    full_w,
+                    &tr(section.label()),
+                    &tr(section.subtitle()),
+                    active,
+                );
                 if resp.clicked() && !active {
                     let target = section.tabs()[0];
                     switch_tab(draft, target, cvars);

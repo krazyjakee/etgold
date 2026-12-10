@@ -26,6 +26,7 @@ use votes::{render_vote_category_page, render_vote_map_page, render_vote_players
 use super::{IngameMenuState, IngamePage, parent_page};
 use crate::bridge::ClientGameSession;
 use crate::cmd::ForwardToServerCommand;
+use crate::i18n::{tr, tr_noop};
 use crate::input::ConsoleCommandEvent;
 use crate::render::LoadMapRequest;
 use crate::ui::browser::BrowserExtras;
@@ -193,18 +194,19 @@ fn render_subpage_window(
     load_map_target: &mut Option<String>,
     close: &mut bool,
 ) {
-    let title = match menu.page {
-        IngamePage::Main => "MENU",
-        IngamePage::Vote => "CALL VOTE",
-        IngamePage::VoteMap => "CALL VOTE — MAP",
-        IngamePage::VotePlayers => "CALL VOTE — PLAYERS",
-        IngamePage::VoteMisc => "CALL VOTE — MISC",
+    let title_key = match menu.page {
+        IngamePage::Main => tr_noop("MENU"),
+        IngamePage::Vote => tr_noop("CALL VOTE"),
+        IngamePage::VoteMap => tr_noop("CALL VOTE — MAP"),
+        IngamePage::VotePlayers => tr_noop("CALL VOTE — PLAYERS"),
+        IngamePage::VoteMisc => tr_noop("CALL VOTE — MISC"),
         IngamePage::Referee => admin_button_label(live.is_native),
-        IngamePage::ServerInfo => "SERVER INFO",
-        IngamePage::SwitchMap => "SWITCH MAP",
-        IngamePage::ConfirmDisconnect => "MAIN MENU",
-        IngamePage::ConfirmQuit => "EXIT",
+        IngamePage::ServerInfo => tr_noop("SERVER INFO"),
+        IngamePage::SwitchMap => tr_noop("SWITCH MAP"),
+        IngamePage::ConfirmDisconnect => tr_noop("MAIN MENU"),
+        IngamePage::ConfirmQuit => tr_noop("EXIT"),
     };
+    let title = tr(title_key);
 
     let show_back = !matches!(
         menu.page,
@@ -226,8 +228,8 @@ fn render_subpage_window(
     let mut go_back = false;
 
     et_modal_scrim(ctx, "ingame_menu_subpage_scrim");
-    egui::Window::new(title)
-        .id(egui::Id::new(("ingame_menu_subpage", title)))
+    egui::Window::new(&title)
+        .id(egui::Id::new(("ingame_menu_subpage", title_key)))
         .title_bar(false)
         .frame(modal_frame)
         .order(egui::Order::Foreground)
@@ -239,8 +241,8 @@ fn render_subpage_window(
         .max_width(win_w)
         .show(ctx, |ui| {
             ui.set_width((win_w - 14.0).max(240.0));
-            et_titlebar(ui, title, |ui| {
-                if show_back && et_button(ui, "BACK", egui::vec2(64.0, 18.0)).clicked() {
+            et_titlebar(ui, &title, |ui| {
+                if show_back && et_button(ui, &tr("BACK"), egui::vec2(64.0, 18.0)).clicked() {
                     go_back = true;
                 }
             });
@@ -270,8 +272,8 @@ fn render_subpage_window(
                 IngamePage::ConfirmDisconnect => render_confirm_page(
                     ui,
                     menu,
-                    "Return to the main menu?",
-                    "DISCONNECT",
+                    &tr("Return to the main menu?"),
+                    &tr("DISCONNECT"),
                     false,
                     "disconnect",
                     local,
@@ -280,8 +282,8 @@ fn render_subpage_window(
                 IngamePage::ConfirmQuit => render_confirm_page(
                     ui,
                     menu,
-                    "Exit Wolfenstein: Enemy Territory?",
-                    "EXIT",
+                    &tr("Exit Wolfenstein: Enemy Territory?"),
+                    &tr("EXIT"),
                     true,
                     "quit",
                     local,

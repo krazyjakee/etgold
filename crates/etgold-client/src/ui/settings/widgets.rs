@@ -64,16 +64,23 @@ pub(super) fn cvar_choice(
     name: &str,
     choices: &[(&str, i32)],
 ) {
+    let translate = |l: &str| {
+        if l.bytes().all(|b| b.is_ascii_digit()) {
+            l.to_owned()
+        } else {
+            tr(l)
+        }
+    };
     let current = reg.get_i32(name).unwrap_or(0);
     let label = choices
         .iter()
         .find(|(_, v)| *v == current)
-        .map_or_else(|| current.to_string(), |(l, _)| (*l).to_owned());
+        .map_or_else(|| current.to_string(), |(l, _)| translate(l));
     egui::ComboBox::from_id_salt(format!("settings_choice_{name}"))
         .selected_text(label)
         .show_ui(ui, |ui| {
             for &(l, v) in choices {
-                if ui.selectable_label(current == v, l).clicked() {
+                if ui.selectable_label(current == v, translate(l)).clicked() {
                     let _ = reg.set_i32(name, v);
                 }
             }
@@ -93,7 +100,7 @@ pub(super) fn cvar_bits(
         let mut changed = false;
         for &(bit, label) in bits {
             let mut on = flags & bit != 0;
-            if ui.checkbox(&mut on, label).changed() {
+            if ui.checkbox(&mut on, tr(label)).changed() {
                 flags = if on { flags | bit } else { flags & !bit };
                 changed = true;
             }

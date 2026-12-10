@@ -142,24 +142,29 @@ pub(super) fn render_map_vote_panel(
     sends: &mut Vec<String>,
 ) {
     let mv_title = if db.map_vote.maps.is_empty() {
-        "MAP VOTE".to_owned()
+        tr("MAP VOTE")
+    } else if db.map_vote.multi {
+        tr_fmt(
+            "MAP VOTE  —  %s/%s VOTED  (PICK UP TO 3)",
+            &[
+                &db.map_vote.voters.0.to_string(),
+                &db.map_vote.voters.1.to_string(),
+            ],
+        )
     } else {
-        format!(
-            "MAP VOTE  —  {}/{} VOTED{}",
-            db.map_vote.voters.0,
-            db.map_vote.voters.1,
-            if db.map_vote.multi {
-                "  (PICK UP TO 3)"
-            } else {
-                ""
-            }
+        tr_fmt(
+            "MAP VOTE  —  %s/%s VOTED",
+            &[
+                &db.map_vote.voters.0.to_string(),
+                &db.map_vote.voters.1.to_string(),
+            ],
         )
     };
     db_panel_window(ui, &mv_title, egui::vec2(width, height), |ui, body_h| {
         if db.map_vote.maps.is_empty() {
             ui.add_space(12.0);
             ui.label(
-                egui::RichText::new("Loading map vote list from server...")
+                egui::RichText::new(tr("Loading map vote list from server..."))
                     .size(12.0)
                     .color(egui_colors::TEXT_MUTED),
             );
@@ -253,14 +258,14 @@ pub(super) fn render_map_vote_list_pane(
                 let hdr_cy = hdr_rect.center().y;
                 let hdr_left = hdr_rect.left();
                 for (x, label) in [
-                    (x_name, "MAP NAME"),
-                    (x_votes, "VOTES"),
-                    (x_pop, "POPULARITY"),
+                    (x_name, tr_noop("MAP NAME")),
+                    (x_votes, tr_noop("VOTES")),
+                    (x_pop, tr_noop("POPULARITY")),
                 ] {
                     hdr_painter.text(
                         egui::pos2(hdr_left + x, hdr_cy),
                         egui::Align2::LEFT_CENTER,
-                        label,
+                        tr(label),
                         egui::FontId::proportional(10.5),
                         egui_colors::TEXT_MUTED,
                     );
@@ -402,7 +407,7 @@ pub(super) fn render_map_vote_list_pane(
                                 painter.text(
                                     egui::pos2(left + x_tag, cy),
                                     egui::Align2::LEFT_CENTER,
-                                    "NEW",
+                                    tr("NEW"),
                                     egui::FontId::proportional(10.0),
                                     egui::Color32::from_rgb(90, 215, 235),
                                 );
@@ -479,11 +484,7 @@ pub(super) fn render_map_vote_list_pane(
                         ui.set_min_size(egui::vec2(inner_w, FOOTER_H));
                         ui.set_max_size(egui::vec2(inner_w, FOOTER_H));
                         let map_count = mv.maps.len();
-                        let count_str = if map_count == 1 {
-                            "1 map".to_owned()
-                        } else {
-                            format!("{map_count} maps")
-                        };
+                        let count_str = tr_n("%s map", "%s maps", map_count);
                         ui.label(
                             egui::RichText::new(count_str)
                                 .size(10.5)
@@ -496,15 +497,15 @@ pub(super) fn render_map_vote_list_pane(
                         );
                         if voted {
                             ui.label(
-                                egui::RichText::new("Vote submitted — waiting for next map")
+                                egui::RichText::new(tr("Vote submitted — waiting for next map"))
                                     .size(10.5)
                                     .color(egui_colors::ACCENT_COMPATIBLE),
                             );
                         } else if mv.picks.is_empty() {
                             let hint = if mv.multi {
-                                "Click 3 maps to cast your votes"
+                                tr("Click 3 maps to cast your votes")
                             } else {
-                                "Click a map to cast your vote"
+                                tr("Click a map to cast your vote")
                             };
                             ui.label(
                                 egui::RichText::new(hint)
@@ -523,9 +524,9 @@ pub(super) fn render_map_vote_list_pane(
                                 })
                                 .collect();
                             let prefix = if mv.picks.len() > 1 {
-                                "Picks: "
+                                tr("Picks: ")
                             } else {
-                                "Selected: "
+                                tr("Selected: ")
                             };
                             ui.label(
                                 egui::RichText::new(prefix)
@@ -613,14 +614,14 @@ pub(super) fn render_map_vote_info_pane(
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if last_played_idx == Some(sel_idx) {
                             ui.label(
-                                egui::RichText::new("LAST PLAYED")
+                                egui::RichText::new(tr("LAST PLAYED"))
                                     .size(9.5)
                                     .strong()
                                     .color(egui_colors::ACCENT_GOLD),
                             );
                         } else if entry.times_played <= NEW_MAP_PLAYED_THRESHOLD {
                             ui.label(
-                                egui::RichText::new("NEW")
+                                egui::RichText::new(tr("NEW"))
                                     .size(9.5)
                                     .strong()
                                     .color(egui::Color32::from_rgb(90, 215, 235)),
@@ -630,11 +631,9 @@ pub(super) fn render_map_vote_info_pane(
                 });
                 ui.separator();
                 let last_str = if entry.last_played <= 0 {
-                    "Never".to_owned()
-                } else if entry.last_played == 1 {
-                    "1 map ago".to_owned()
+                    tr("Never")
                 } else {
-                    format!("{} maps ago", entry.last_played)
+                    tr_n("%s map ago", "%s maps ago", entry.last_played as usize)
                 };
                 egui::Grid::new("db_mv_info_grid")
                     .num_columns(2)

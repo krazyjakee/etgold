@@ -328,25 +328,25 @@ pub(super) fn render_import_tab(
     input: &mut InputSettings,
     hud: &mut HudViewModel,
 ) {
-    et_subwindow(ui, "IMPORT CLASSIC ETCONFIG.CFG", |ui| {
+    et_subwindow(ui, &tr("IMPORT CLASSIC ETCONFIG.CFG"), |ui| {
         ui.label(
-            egui::RichText::new(
+            egui::RichText::new(tr(
                 "Safely imports compatible W:ET / ET:Legacy keybinds, player name, mouse sensitivity, FOV, and audio cvars while ignoring legacy OpenGL & PunkBuster settings.",
-            )
+            ))
             .size(12.0)
             .color(egui_colors::TEXT_MUTED),
         );
         ui.add_space(6.0);
 
         ui.horizontal(|ui| {
-            ui.label("Config File Path:");
+            ui.label(tr("Config File Path:"));
             let path_w = (ui.available_width() - 126.0).max(140.0);
             ui.add(
                 egui::TextEdit::singleline(&mut draft.import_path)
                     .desired_width(path_w)
                     .hint_text("~/.etlegacy/etmain/profiles/<name>/etconfig.cfg"),
             );
-            if et_button(ui, "LOAD & IMPORT", egui::vec2(116.0, 22.0)).clicked() {
+            if et_button(ui, &tr("LOAD & IMPORT"), egui::vec2(116.0, 22.0)).clicked() {
                 let path = std::path::PathBuf::from(draft.import_path.trim());
                 match std::fs::read_to_string(&path) {
                     Ok(contents) => {
@@ -359,19 +359,20 @@ pub(super) fn render_import_tab(
                         draft.display = None;
                         draft.import_error = false;
                         draft.import_status =
-                            "Successfully loaded and imported etconfig.cfg.".to_owned();
+                            tr("Successfully loaded and imported etconfig.cfg.");
                         draft.last_import_report = Some(report);
                     }
                     Err(err) => {
                         draft.import_error = true;
-                        draft.import_status = format!("Could not read file: {err}");
+                        draft.import_status =
+                            tr_fmt("Could not read file: %s", &[&err.to_string()]);
                     }
                 }
             }
         });
 
         ui.add_space(8.0);
-        ui.label("Or paste `etconfig.cfg` snippet below:");
+        ui.label(tr("Or paste `etconfig.cfg` snippet below:"));
         egui::ScrollArea::vertical()
             .id_salt("settings_import_paste_scroll")
             .max_height(150.0)
@@ -385,14 +386,14 @@ pub(super) fn render_import_tab(
             });
 
         ui.add_space(6.0);
-        if et_primary_button(ui, "IMPORT PASTED CONFIG", egui::vec2(180.0, 24.0)).clicked() {
+        if et_primary_button(ui, &tr("IMPORT PASTED CONFIG"), egui::vec2(180.0, 24.0)).clicked() {
             let report = import_etconfig_cfg(&draft.import_text, cvars, binds);
             draft.sync_from_cvars(cvars);
             input.sync_from_cvars(cvars);
             sync_hud_from_cvars(hud, cvars);
             draft.display = None;
             draft.import_error = false;
-            draft.import_status = "Imported pasted etconfig.cfg.".to_owned();
+            draft.import_status = tr("Imported pasted etconfig.cfg.");
             draft.last_import_report = Some(report);
         }
 
@@ -409,29 +410,36 @@ pub(super) fn render_import_tab(
         if let Some(report) = &draft.last_import_report {
             ui.separator();
             ui.label(
-                egui::RichText::new(format!(
-                    "Imported {} cvars, {} binds ({} unbinds). Skipped {} legacy cvars, {} unknown keys.",
-                    report.imported_cvars,
-                    report.imported_binds,
-                    report.unbinds_applied,
-                    report.skipped_cvars.len(),
-                    report.skipped_keys.len()
+                egui::RichText::new(tr_fmt(
+                    "Imported %s cvars, %s binds (%s unbinds). \
+                     Skipped %s legacy cvars, %s unknown keys.",
+                    &[
+                        &report.imported_cvars.to_string(),
+                        &report.imported_binds.to_string(),
+                        &report.unbinds_applied.to_string(),
+                        &report.skipped_cvars.len().to_string(),
+                        &report.skipped_keys.len().to_string(),
+                    ],
                 ))
                 .monospace()
                 .size(12.0),
             );
             if !report.followed_execs.is_empty() {
                 ui.label(
-                    egui::RichText::new(format!("Included: {}", report.followed_execs.join(", ")))
-                        .monospace()
-                        .size(12.0),
+                    egui::RichText::new(tr_fmt(
+                        "Included: %s",
+                        &[&report.followed_execs.join(", ")],
+                    ))
+                    .monospace()
+                    .size(12.0),
                 );
             }
             if !report.skipped_execs.is_empty() {
                 ui.label(
-                    egui::RichText::new(format!(
-                        "Not imported (exec includes; load the file by path or import them too): {}",
-                        report.skipped_execs.join(", ")
+                    egui::RichText::new(tr_fmt(
+                        "Not imported (exec includes; load the file by path or import them too): \
+                         %s",
+                        &[&report.skipped_execs.join(", ")],
                     ))
                     .monospace()
                     .size(12.0)

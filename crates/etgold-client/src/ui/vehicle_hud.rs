@@ -33,6 +33,7 @@ use paint::{
 };
 
 use crate::bridge::ClientGameSession;
+use crate::i18n::{tr_fmt, tr_shared};
 use crate::input::KeyBindTable;
 use crate::ui::debriefing::DebriefingState;
 use crate::ui::ingame_menu::IngameMenuState;
@@ -401,17 +402,16 @@ pub fn render_vehicle_hud_system(
                             render_input_hint(
                                 ui,
                                 &activate_key,
-                                &format!("Board {}", nearby.display_name),
+                                &tr_fmt("Board %s", &[nearby.display_name.as_str()]),
                                 11.5 * ts,
                             );
+                            let free = nearby.free_seats.to_string();
+                            let total = nearby.seat_count.to_string();
                             ui.label(
-                                egui::RichText::new(format!(
-                                    "{}/{} FREE",
-                                    nearby.free_seats, nearby.seat_count
-                                ))
-                                .monospace()
-                                .size(10.0 * ts)
-                                .color(egui_colors::TEXT_MUTED),
+                                egui::RichText::new(tr_fmt("%s/%s FREE", &[&free, &total]))
+                                    .monospace()
+                                    .size(10.0 * ts)
+                                    .color(egui_colors::TEXT_MUTED),
                             );
                         });
                     });
@@ -546,10 +546,11 @@ pub fn render_vehicle_hud_system(
                                     .corner_radius(egui::CornerRadius::ZERO)
                                     .inner_margin(egui::Margin::symmetric(6, 4))
                                     .show(ui, |ui| {
+                                        let secs = format!("{:.1}", state.respawn_remaining_secs);
                                         ui.label(
-                                            egui::RichText::new(format!(
-                                                "WRECK · RESPAWN {:.1}S",
-                                                state.respawn_remaining_secs
+                                            egui::RichText::new(tr_fmt(
+                                                "WRECK · RESPAWN %sS",
+                                                &[&secs],
                                             ))
                                             .monospace()
                                             .strong()
@@ -565,12 +566,14 @@ pub fn render_vehicle_hud_system(
                                 } else {
                                     egui_colors::ACCENT_CRIMSON
                                 };
+                                let hp = state.health.to_string();
+                                let max_hp = state.max_health.to_string();
                                 paint_tactical_gauge(
                                     ui,
                                     state.health_fraction,
                                     gauge_h,
                                     hp_fill,
-                                    &format!("HULL  {} / {}", state.health, state.max_health),
+                                    &tr_fmt("HULL  %s / %s", &[&hp, &max_hp]),
                                     gauge_font,
                                 );
                             }
@@ -579,23 +582,21 @@ pub fn render_vehicle_hud_system(
                                 let (fill, text) = if state.cannon_ready {
                                     (
                                         egui::Color32::from_rgb(0x4e, 0x62, 0x52),
-                                        "CANNON  READY".to_owned(),
+                                        tr_shared("CANNON  READY").to_string(),
                                     )
                                 } else if state.cannon_reload_remaining_secs > 0.05 {
+                                    let secs =
+                                        format!("{:.1}", state.cannon_reload_remaining_secs);
                                     (
                                         egui::Color32::from_rgb(0x9b, 0x77, 0x32),
-                                        format!(
-                                            "RELOAD  {:.1}S",
-                                            state.cannon_reload_remaining_secs
-                                        ),
+                                        tr_fmt("RELOAD  %sS", &[&secs]),
                                     )
                                 } else {
+                                    let pct =
+                                        format!("{:.0}", state.cannon_reload_fraction * 100.0);
                                     (
                                         egui::Color32::from_rgb(0x9b, 0x77, 0x32),
-                                        format!(
-                                            "RELOAD  {:.0}%",
-                                            state.cannon_reload_fraction * 100.0
-                                        ),
+                                        tr_fmt("RELOAD  %s%", &[&pct]),
                                     )
                                 };
                                 paint_tactical_gauge(
@@ -610,20 +611,18 @@ pub fn render_vehicle_hud_system(
 
                             if state.has_top_mg {
                                 let (fill, text) = if state.top_mg_overheated {
-                                    (egui_colors::ACCENT_CRIMSON, "TOP MG  OVERHEATED".to_owned())
+                                    (
+                                        egui_colors::ACCENT_CRIMSON,
+                                        tr_shared("TOP MG  OVERHEATED").to_string(),
+                                    )
                                 } else {
                                     let heat_col = if state.top_mg_heat_fraction > 0.72 {
                                         egui::Color32::from_rgb(0xc6, 0x60, 0x2c)
                                     } else {
                                         egui::Color32::from_rgb(0x9a, 0x7c, 0x38)
                                     };
-                                    (
-                                        heat_col,
-                                        format!(
-                                            "TOP MG  {:.0}%",
-                                            state.top_mg_heat_fraction * 100.0
-                                        ),
-                                    )
+                                    let pct = format!("{:.0}", state.top_mg_heat_fraction * 100.0);
+                                    (heat_col, tr_fmt("TOP MG  %s%", &[&pct]))
                                 };
                                 paint_tactical_gauge(
                                     ui,
@@ -637,10 +636,12 @@ pub fn render_vehicle_hud_system(
 
                             if state.can_fire_personal_weapon {
                                 ui.label(
-                                    egui::RichText::new("PERSONAL WEAPONS ACTIVE")
-                                        .size(9.5 * ts)
-                                        .strong()
-                                        .color(egui_colors::ACCENT_COMPATIBLE),
+                                    egui::RichText::new(
+                                        tr_shared("PERSONAL WEAPONS ACTIVE").as_ref(),
+                                    )
+                                    .size(9.5 * ts)
+                                    .strong()
+                                    .color(egui_colors::ACCENT_COMPATIBLE),
                                 );
                             }
                         });
@@ -657,7 +658,7 @@ pub fn render_vehicle_hud_system(
 
                     ui.horizontal(|ui| {
                         ui.label(
-                            egui::RichText::new("CREW")
+                            egui::RichText::new(tr_shared("CREW").as_ref())
                                 .size(9.5 * ts)
                                 .strong()
                                 .color(egui_colors::TEXT_MUTED),
@@ -690,23 +691,25 @@ pub fn render_vehicle_hud_system(
 
                     let hint_size = 9.5 * ts;
                     let seat_keys = format!("1-{}", state.seats.len());
+                    let exit_label = tr_shared("Exit");
+                    let seat_label = tr_shared("Seat");
                     if state.allows_chase_camera {
                         let cam_action = match hud.camera_mode {
-                            VehicleCameraMode::FirstPerson => "Chase",
+                            VehicleCameraMode::FirstPerson => tr_shared("Chase"),
                             VehicleCameraMode::ThirdPerson => {
                                 if state.local_seat_role == SeatRole::DriverGunner {
-                                    "Optic"
+                                    tr_shared("Optic")
                                 } else {
-                                    "1P Cam"
+                                    tr_shared("1P Cam")
                                 }
                             }
                         };
                         render_input_hint_row(
                             ui,
                             &[
-                                (activate_key.as_str(), "Exit"),
-                                (seat_keys.as_str(), "Seat"),
-                                (optic_key.as_str(), cam_action),
+                                (activate_key.as_str(), exit_label.as_ref()),
+                                (seat_keys.as_str(), seat_label.as_ref()),
+                                (optic_key.as_str(), cam_action.as_ref()),
                             ],
                             hint_size,
                         );
@@ -714,13 +717,17 @@ pub fn render_vehicle_hud_system(
                         render_input_hint_row(
                             ui,
                             &[
-                                (activate_key.as_str(), "Exit"),
-                                (seat_keys.as_str(), "Seat"),
+                                (activate_key.as_str(), exit_label.as_ref()),
+                                (seat_keys.as_str(), seat_label.as_ref()),
                             ],
                             hint_size,
                         );
                     } else {
-                        render_input_hint_row(ui, &[(activate_key.as_str(), "Exit")], hint_size);
+                        render_input_hint_row(
+                            ui,
+                            &[(activate_key.as_str(), exit_label.as_ref())],
+                            hint_size,
+                        );
                     }
                 });
         });

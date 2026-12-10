@@ -19,6 +19,7 @@ use etgold_cgame::{BinaryArch, NativeBridgeTrustPolicy, TrustDecision, inspect_b
 
 use crate::bridge::ClientGameSession;
 use crate::cmd::ForwardToServerCommand;
+use crate::i18n::{tr, tr_fmt, tr_n};
 use crate::ui::state::{CvarStore, UiScreen};
 use crate::ui::theme::{
     egui_colors, et_button, et_cancel_button, et_compact_titlebar, et_ingame_frame,
@@ -325,17 +326,18 @@ fn render_mod_map_vote_overlay_system(
         .max_width(340.0)
         .frame(et_ingame_frame())
         .show(ctx, |ui| {
-            et_compact_titlebar(ui, "MAP VOTE", |_| {});
+            et_compact_titlebar(ui, &tr("MAP VOTE"), |_| {});
             ui.add_space(6.0);
             ui.label(
-                egui::RichText::new("Select the next map:")
+                egui::RichText::new(tr("Select the next map:"))
                     .size(11.5)
                     .color(egui_colors::TEXT_MUTED),
             );
             ui.add_space(6.0);
             for cand in &map_vote.candidates {
                 let selected = map_vote.local_vote == Some(cand.index);
-                let label = format!("{}  ({} votes)", cand.display_name, cand.votes);
+                let votes_text = tr_n("%s vote", "%s votes", cand.votes as usize);
+                let label = format!("{}  ({votes_text})", cand.display_name);
                 let resp = if selected {
                     et_primary_button(ui, &label, egui::vec2(316.0, 26.0))
                 } else {
@@ -347,7 +349,7 @@ fn render_mod_map_vote_overlay_system(
                 ui.add_space(3.0);
             }
             ui.add_space(4.0);
-            if et_cancel_button(ui, "CLOSE", egui::vec2(316.0, 24.0)).clicked() {
+            if et_cancel_button(ui, &tr("CLOSE"), egui::vec2(316.0, 24.0)).clicked() {
                 close = true;
             }
         });
@@ -383,31 +385,32 @@ fn render_bridge_consent_modal_system(
         .max_width(460.0)
         .frame(et_ingame_frame())
         .show(ctx, |ui| {
-            et_compact_titlebar(ui, "NATIVE 32-BIT MODULE CONSENT", |_| {});
+            et_compact_titlebar(ui, &tr("NATIVE 32-BIT MODULE CONSENT"), |_| {});
             ui.add_space(6.0);
             ui.label(
-                egui::RichText::new(format!(
-                    "Server '{}' requests running a native '{}' module in a separate \
+                egui::RichText::new(tr_fmt(
+                    "Server '%s' requests running a native '%s' module in a separate \
                      etgold-bridge32 process. It runs with your account's permissions and can \
                      read and write your files, so only allow modules you trust:",
-                    req.server_address, req.mod_name
+                    &[req.server_address.as_str(), req.mod_name.as_str()],
                 ))
                 .size(11.5)
                 .color(egui_colors::ET_TEXT_HOVER),
             );
             ui.add_space(6.0);
-            ui.monospace(format!("Path: {}", req.module_path.display()));
-            ui.monospace(format!("Arch: {}", req.arch.as_str()));
+            let path_display = req.module_path.display().to_string();
+            ui.monospace(tr_fmt("Path: %s", &[path_display.as_str()]));
+            ui.monospace(tr_fmt("Arch: %s", &[req.arch.as_str()]));
             ui.monospace(format!("SHA-256: {}", req.sha256_hex));
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if et_primary_button(ui, "ALLOW ONCE", egui::vec2(120.0, 28.0)).clicked() {
+                if et_primary_button(ui, &tr("ALLOW ONCE"), egui::vec2(120.0, 28.0)).clicked() {
                     action = Some(Some(false));
                 }
-                if et_button(ui, "TRUST SHA-256", egui::vec2(140.0, 28.0)).clicked() {
+                if et_button(ui, &tr("TRUST SHA-256"), egui::vec2(140.0, 28.0)).clicked() {
                     action = Some(Some(true));
                 }
-                if et_cancel_button(ui, "DENY", egui::vec2(100.0, 28.0)).clicked() {
+                if et_cancel_button(ui, &tr("DENY"), egui::vec2(100.0, 28.0)).clicked() {
                     action = Some(None);
                 }
             });

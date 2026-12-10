@@ -1,4 +1,5 @@
-# ETGold client UI - Spanish (cl_lang es).
+# Spanish (es) client UI translations for ETGold.
+#
 msgid ""
 msgstr ""
 "Project-Id-Version: ETGold\n"
@@ -8,118 +9,4667 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
-msgid "WELCOME"
-msgstr "BIENVENIDO"
+#: crates/etgold-client/src/ui/hud/readouts.rs:109
+msgid " (voted NO)"
+msgstr " (votó NO)"
 
-msgid "PLAY"
-msgstr "JUGAR"
+#: crates/etgold-client/src/ui/hud/readouts.rs:108
+msgid " (voted YES)"
+msgstr " (votó SÍ)"
 
-msgid "EXPLORE MAP"
-msgstr "EXPLORAR MAPA"
+#: crates/etgold-client/src/profile/ui.rs:426
+msgid "\"%s\" set as default profile."
+msgstr "\"%s\" establecido como perfil predeterminado."
 
-msgid "REPLAYS"
-msgstr "REPETICIONES"
+#: crates/etgold-client/src/ui/debriefing/pages.rs:92
+msgid "%s  —  %s  •  SCORE %s"
+msgstr "%s  —  %s  •  PUNTOS %s"
 
-msgid "OPTIONS"
-msgstr "OPCIONES"
+#: crates/etgold-client/src/ui/fireteam/menus.rs:480
+msgid "%s (%s, private)"
+msgstr "%s (%s, privada)"
 
-msgid "PROFILE"
-msgstr "PERFIL"
+#: crates/etgold-client/src/ui/ingame_menu/view/main.rs:93
+#: crates/etgold-client/src/ui/join_flow/steps.rs:141
+msgid "%s / %s players"
+msgstr "%s / %s jugadores"
 
-msgid "EXIT"
-msgstr "SALIR"
+#: crates/etgold-client/src/ui/limbo/panels.rs:342
+msgid "%s FULL"
+msgstr "%s LLENO"
 
+#: crates/etgold-client/src/ui/debriefing/pages.rs:91
+#: crates/etgold-client/src/ui/scoreboard/draw.rs:427
+msgid "%s PLAYER"
+msgid_plural "%s PLAYERS"
+msgstr[0] "%s JUGADOR"
+msgstr[1] "%s JUGADORES"
+
+#: crates/etgold-client/src/ui/debriefing/window.rs:525
+#: crates/etgold-client/src/ui/debriefing/window.rs:526
+msgid "%s WIN!"
+msgstr "¡GANAN %s!"
+
+#: crates/etgold-client/src/ui/browser/modals.rs:221
+msgid "%s downloaded"
+msgstr "%s descargados"
+
+#: crates/etgold-client/src/ui/debriefing/map_vote.rs:487
+msgid "%s map"
+msgid_plural "%s maps"
+msgstr[0] "%s mapa"
+msgstr[1] "%s mapas"
+
+#: crates/etgold-client/src/ui/debriefing/map_vote.rs:636
+msgid "%s map ago"
+msgid_plural "%s maps ago"
+msgstr[0] "hace %s mapa"
+msgstr[1] "hace %s mapas"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:478
+msgid "%s member"
+msgid_plural "%s members"
+msgstr[0] "%s miembro"
+msgstr[1] "%s miembros"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/main.rs:97
+#: crates/etgold-client/src/ui/join_flow/view.rs:536
+msgid "%s player"
+msgid_plural "%s players"
+msgstr[0] "%s jugador"
+msgstr[1] "%s jugadores"
+
+#: crates/etgold-client/src/ui/stats.rs:826
+msgid "%s round"
+msgid_plural "%s rounds"
+msgstr[0] "%s ronda"
+msgstr[1] "%s rondas"
+
+#: crates/etgold-client/src/ui/join_flow/view.rs:541
+msgid "%s spectator"
+msgid_plural "%s spectators"
+msgstr[0] "%s espectador"
+msgstr[1] "%s espectadores"
+
+#: crates/etgold-client/src/ui/mod_compat_ui.rs:339
+msgid "%s vote"
+msgid_plural "%s votes"
+msgstr[0] "%s voto"
+msgstr[1] "%s votos"
+
+#: crates/etgold-client/src/ui/limbo/panels.rs:598
+msgid "%s — class weapon limit reached"
+msgstr "%s — límite de arma de clase alcanzado"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:841
+msgid "%s% (Auto)"
+msgstr "%s% (Auto)"
+
+#: crates/etgold-client/src/ui/vehicle_hud.rs:411
+msgid "%s/%s FREE"
+msgstr "%s/%s LIBRES"
+
+#: crates/etgold-client/src/ui/spectator.rs:258
+msgid "(Following %s^*)"
+msgstr "(Siguiendo a %s^*)"
+
+#: crates/etgold-client/src/profile/ui.rs:174
+msgid "(active)"
+msgstr "(activo)"
+
+#: crates/etgold-client/src/profile/ui.rs:181
+msgid "(default)"
+msgstr "(predeterminado)"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:62
+msgid "1. Master Volume (s_volume)"
+msgstr "1. Volumen maestro (s_volume)"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:147
+msgid "1. WELCOME"
+msgstr "1. BIENVENIDO"
+
+#: crates/etgold-client/src/ui/vehicle_hud.rs:703
+msgid "1P Cam"
+msgstr "Cám. 1P"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:69
+msgid "2. Combat & World SFX (s_sfxVolume)"
+msgstr "2. Efectos de combate y mundo (s_sfxVolume)"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:148
+msgid "2. LICENSE"
+msgstr "2. LICENCIA"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:149
+msgid "3. GAME ASSETS"
+msgstr "3. ARCHIVOS DEL JUEGO"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:78
+msgid "3. Music (s_musicVolume)"
+msgstr "3. Música (s_musicVolume)"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:150
+msgid "4. HD TEXTURES"
+msgstr "4. TEXTURAS HD"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:87
+msgid "4. Voice & Announcer (s_voiceVolume)"
+msgstr "4. Voces y locutor (s_voiceVolume)"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:57
+msgid "5-BUS SPATIAL AUDIO MIXER"
+msgstr "MEZCLADOR DE AUDIO ESPACIAL DE 5 BUSES"
+
+#: crates/etgold-client/src/ui/settings.rs:121
+msgid "5-Bus Mixer, Output Device"
+msgstr "Mezclador 5 buses, dispositivo de salida"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:151
+msgid "5. PROFILE & KEYS"
+msgstr "5. PERFIL Y TECLAS"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:96
+msgid "5. UI & Menu Feedback (s_uiVolume)"
+msgstr "5. Sonidos de interfaz y menús (s_uiVolume)"
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:317
+#: crates/etgold-client/src/ui/join_flow/steps.rs:594
+#: crates/etgold-client/src/ui/join_flow/steps.rs:902
+msgid "< BACK"
+msgstr "< ATRÁS"
+
+#: crates/etgold-client/src/profile/ui.rs:80
+msgid "A crash report was saved to:"
+msgstr "Se guardó un informe de error en:"
+
+#: crates/etgold-client/src/ui/connection.rs:604
+msgid "ABORT"
+msgstr "ABORTAR"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:338
+msgid "ACCEPT & DOWNLOAD OFFICIAL FILES (~218 MB)"
+msgstr "ACEPTAR Y DESCARGAR ARCHIVOS OFICIALES (~218 MB)"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:54
+msgid "ACTIVE"
+msgstr "ACTIVO"
+
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:404
+msgid "ADD"
+msgstr "AÑADIR"
+
+#: crates/etgold-client/src/ui/settings.rs:112
+msgid "ADVANCED"
+msgstr "AVANZADO"
+
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:278
+msgid "ADVANCED RULES FILTERS"
+msgstr "FILTROS DE REGLAS AVANZADOS"
+
+#: crates/etgold-client/src/ui/state.rs:203
+msgid "ALL"
+msgstr "TODOS"
+
+#: crates/etgold-client/src/ui/debriefing/pages.rs:89
+#: crates/etgold-client/src/ui/debriefing/window.rs:526
+#: crates/etgold-client/src/ui/scoreboard/draw.rs:317
+msgid "ALLIES"
+msgstr "ALIADOS"
+
+#: crates/etgold-client/src/ui/mod_compat_ui.rs:407
+msgid "ALLOW ONCE"
+msgstr "PERMITIR UNA VEZ"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:490
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:758
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:776
+msgid "APPLY"
+msgstr "APLICAR"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:466
+msgid "APPLY TO JOIN"
+msgstr "SOLICITAR UNIÓN"
+
+#: crates/etgold-client/src/ui/settings.rs:108
+msgid "AUDIO"
+msgstr "AUDIO"
+
+#: crates/etgold-client/src/ui/limbo.rs:509
+msgid "AUTO SPAWNPOINT"
+msgstr "PUNTO DE APARICIÓN AUTO"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:147
+msgid "AUTO-DETECT RECOMMENDED"
+msgstr "AUTODETECCIÓN RECOMENDADA"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:243
+msgid "AUTOMATIC OFFICIAL ASSET SETUP"
+msgstr "CONFIGURACIÓN AUTOMÁTICA DE ARCHIVOS OFICIALES"
+
+#: crates/etgold-client/src/ui/scoreboard/draw.rs:436
+msgid "AVG PING: %sms"
+msgstr "PING MEDIO: %sms"
+
+#: crates/etgold-client/src/ui/debriefing/window.rs:636
+msgid "AWARDS"
+msgstr "PREMIOS"
+
+#: crates/etgold-client/src/ui/debriefing/pages.rs:87
+#: crates/etgold-client/src/ui/debriefing/window.rs:525
+#: crates/etgold-client/src/ui/scoreboard/draw.rs:308
+msgid "AXIS"
+msgstr "EJE"
+
+#: crates/etgold-client/src/ui/stats.rs:759
+#: crates/etgold-client/src/ui/stats.rs:849
+msgid "Acc"
+msgstr "Prec."
+
+#: crates/etgold-client/src/ui/fireteam/commands.rs:118
+msgid "Accept ^7%s^7's application to join your fireteam?"
+msgstr "¿Aceptar la solicitud de ^7%s^7 para unirse a tu escuadra?"
+
+#: crates/etgold-client/src/ui/fireteam/commands.rs:114
+msgid "Accept ^7%s^7's invitation to join their fireteam?"
+msgstr "¿Aceptar la invitación de ^7%s^7 para unirte a su escuadra?"
+
+#: crates/etgold-client/src/ui/fireteam/commands.rs:122
+msgid "Accept ^7%s^7's proposition to invite ^7%s^7 to join your fireteam?"
+msgstr "¿Aceptar la propuesta de ^7%s^7 de invitar a ^7%s^7 a tu escuadra?"
+
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:395
+msgid "Add favorite:"
+msgstr "Añadir favorito:"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:501
+msgid "Airborne Multiplier"
+msgstr "Multiplicador en el aire"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:213
+msgid "All three required official archives are already present on this machine."
+msgstr "Los tres archivos oficiales necesarios ya están presentes en este equipo."
+
+#: crates/etgold-client/src/ui/ingame_menu/view/server_info.rs:38
+#: crates/etgold-client/src/ui/state/roster.rs:23
+msgid "Allies"
+msgstr "Aliados"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:448
+msgid "Alpha-Cutout Sun Shadows"
+msgstr "Sombras solares con recorte alfa"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:453
+msgid "Alpha-cutout foliage & fence sun shadows"
+msgstr "Sombras solares de follaje y vallas con recorte alfa"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:381
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:80
+msgid "Always"
+msgstr "Siempre"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:70
+msgid "Always run (cl_run)"
+msgstr "Correr siempre (cl_run)"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:301
+msgid "Ambient Occlusion"
+msgstr "Oclusión ambiental"
+
+#: crates/etgold-client/src/ui/hud_editor.rs:410
+msgid "Anchor"
+msgstr "Anclaje"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:241
+msgid "Announcer (cg_announcer)"
+msgstr "Locutor (cg_announcer)"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:316
+msgid "Anti-Aliasing"
+msgstr "Suavizado de bordes"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:154
+msgid "Anti-Lag Off"
+msgstr "Anti-Lag Desactivado"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:147
+msgid "Anti-Lag On"
+msgstr "Anti-Lag Activado"
+
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:354
+msgid "Antilag"
+msgstr "Anti-Lag"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:54
+msgid "Append %s"
+msgstr "Añadir %s"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:294
+msgid "Apply"
+msgstr "Solicitar"
+
+#: crates/etgold-client/src/ui/mod_compat_ui.rs:403
+msgid "Arch: %s"
+msgstr "Arquitectura: %s"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:22
+#: crates/etgold-client/src/ui/fireteam/menus.rs:63
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:284
+msgid "Attack"
+msgstr "Atacar"
+
+#: crates/etgold-client/src/ui/settings.rs:280
+msgid "Audio"
+msgstr "Audio"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:811
+msgid "Auto"
+msgstr "Auto"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:496
+msgid "Auto (%s MiB)"
+msgstr "Auto (%s MiB)"
+
+#: crates/etgold-client/src/ui/limbo/panels.rs:836
+msgid "Auto (0)"
+msgstr "Auto (0)"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:94
+msgid "Auto (Per Weapon)"
+msgstr "Auto (por arma)"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:87
+msgid "Auto reload (cg_autoReload)"
+msgstr "Recarga automática (cg_autoReload)"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:480
+msgid "Auto-load installed PBR sidecars (reload)"
+msgstr "Cargar sidecars PBR instalados automáticamente (reiniciar)"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:213
+msgid "Automatic screenshot at round end"
+msgstr "Captura automática al final de la ronda"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:812
+msgid "Automatically scales menus for 1440p, ultrawide, and 4K displays."
+msgstr "Escala automáticamente los menús para pantallas 1440p, ultrawide y 4K."
+
+#: crates/etgold-client/src/ui/connection.rs:727
+msgid "Awaiting response from %s..."
+msgstr "Esperando respuesta de %s..."
+
+#: crates/etgold-client/src/ui/ingame_menu/view/server_info.rs:37
+#: crates/etgold-client/src/ui/state/roster.rs:22
+msgid "Axis"
+msgstr "Eje"
+
+#: crates/etgold-client/src/ui/browser/view.rs:534
+#: crates/etgold-client/src/ui/browser/view.rs:637
+#: crates/etgold-client/src/ui/settings/window.rs:260
+#: crates/etgold-client/src/ui/wizard/view.rs:330
+#: crates/etgold-client/src/ui/wizard/view.rs:505
+#: crates/etgold-client/src/ui/wizard/view.rs:561
+#: crates/etgold-client/src/ui/wizard/view.rs:671
 msgid "BACK"
 msgstr "ATRÁS"
 
-msgid "PLAY ONLINE — SERVER BROWSER"
-msgstr "JUGAR EN LÍNEA — BUSCADOR DE SERVIDORES"
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:662
+msgid "BORDERLESS"
+msgstr "SIN BORDES"
 
-msgid "LOCAL MAP EXPLORER (IN-GAME)"
-msgstr "EXPLORADOR LOCAL DE MAPAS (EN JUEGO)"
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:406
+msgid "BSP lightgrid shading on characters & props"
+msgstr "Sombreado BSP lightgrid en personajes y objetos"
 
-msgid "SETTINGS & ETCONFIG.CFG IMPORT"
-msgstr "AJUSTES E IMPORTAR ETCONFIG.CFG"
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:268
+msgid "Back"
+msgstr "Atrás"
 
-msgid "DROP-DOWN CONSOLE (~)"
-msgstr "CONSOLA DESPLEGABLE (~)"
+#: crates/etgold-client/src/ui/hud_editor.rs:458
+msgid "Background"
+msgstr "Fondo"
 
-msgid "QUIT TO DESKTOP"
-msgstr "SALIR AL ESCRITORIO"
+#: crates/etgold-client/src/ui/vote_menu.rs:182
+msgid "Balanced Teams Off"
+msgstr "Equilibrio de equipos Desactivado"
 
-msgid "CREDITS"
-msgstr "CRÉDITOS"
+#: crates/etgold-client/src/ui/vote_menu.rs:175
+msgid "Balanced Teams On"
+msgstr "Equilibrio de equipos Activado"
 
-msgid "CHANGELOG"
-msgstr "CAMBIOS"
+#: crates/etgold-client/src/ui/connection.rs:133
+msgid "Banned"
+msgstr "Expulsado (Ban)"
 
-msgid "Language"
-msgstr "Idioma"
-
-msgid "Close"
-msgstr "Cerrar"
-
-msgid "Connect"
-msgstr "Conectar"
-
-msgid "Disconnect"
-msgstr "Desconectar"
-
-msgid "Send"
-msgstr "Enviar"
-
-msgid "Not connected."
-msgstr "No conectado."
-
-msgid "Server"
-msgstr "Servidor"
-
-msgid "Channel"
-msgstr "Canal"
-
-msgid "Nickname"
-msgstr "Apodo"
-
-msgid "%d new message"
-msgid_plural "%d new messages"
-msgstr[0] "%d mensaje nuevo"
-msgstr[1] "%d mensajes nuevos"
-
-msgid "UPDATE AVAILABLE"
-msgstr "ACTUALIZACIÓN DISPONIBLE"
-
-msgid "ETGold %s is available (you are running %s)."
-msgstr "ETGold %s está disponible (tienes instalada la versión %s)."
-
-msgid "Open release page"
-msgstr "Abrir página de lanzamientos"
-
-msgid "Dismiss"
-msgstr "Descartar"
-
-msgid "Message of the day"
-msgstr "Mensaje del día"
-
-msgid "ETGOLD CRASHED LAST TIME"
-msgstr "ETGOLD SE CERRÓ INESPERADAMENTE"
-
-msgid "Use safe settings"
-msgstr "Usar ajustes seguros"
-
-msgid "Keep my settings"
-msgstr "Mantener mis ajustes"
-
-msgid "A crash report was saved to:"
-msgstr "Se guardó un informe de fallo en:"
-
-msgid "Open folder"
-msgstr "Abrir carpeta"
-
-msgid "Programming"
-msgstr "Programación"
-
+#: crates/etgold-client/src/ui/credits.rs:26
 msgid "Based on"
 msgstr "Basado en"
 
+#: crates/etgold-client/src/ui/join_flow/view.rs:547
+msgid "Battle Sense"
+msgstr "Sentido de combate"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:267
+msgid "Beep"
+msgstr "Pitido"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:287
+msgid "Binoculars Zoom"
+msgstr "Zoom de prismáticos"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:118
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:146
+msgid "Black"
+msgstr "Negro"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:295
+msgid "Blood Flash (cg_bloodFlash)"
+msgstr "Destello de sangre (cg_bloodFlash)"
+
+#: crates/etgold-client/src/ui/vehicle_hud.rs:405
+msgid "Board %s"
+msgstr "Subir a %s"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:221
+msgid "Body"
+msgstr "Cuerpo"
+
+#: crates/etgold-client/src/ui/spectator.rs:235
+msgid "Bonus Life! Deploying in ^3%s ^*second"
+msgid_plural "Bonus Life! Deploying in ^3%s ^*seconds"
+msgstr[0] "¡Vida extra! Despliegue en ^3%s ^*segundo"
+msgstr[1] "¡Vida extra! Despliegue en ^3%s ^*segundos"
+
+#: crates/etgold-client/src/ui/hud_editor.rs:464
+msgid "Border"
+msgstr "Borde"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:660
+msgid "Borderless Fullscreen always fills the selected monitor."
+msgstr "Pantalla completa sin bordes siempre ocupa todo el monitor seleccionado."
+
+#: crates/etgold-client/src/ui/hud_layout.rs:147
+msgid "Bottom left"
+msgstr "Abajo izquierda"
+
+#: crates/etgold-client/src/ui/hud_layout.rs:146
+msgid "Bottom middle"
+msgstr "Abajo centro"
+
+#: crates/etgold-client/src/ui/hud_layout.rs:145
+msgid "Bottom right"
+msgstr "Abajo derecha"
+
+#: crates/etgold-client/src/ui/hud_editor.rs:329
+msgid "Built-in HUD: the first edit creates a copy."
+msgstr "HUD integrado: la primera edición crea una copia."
+
+#: crates/etgold-client/src/ui/debriefing/pages.rs:355
+#: crates/etgold-client/src/ui/debriefing/window.rs:24
+msgid "CAMPAIGN"
+msgstr "CAMPAÑA"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/votes.rs:93
+msgid "CAMPAIGNS"
+msgstr "CAMPAÑAS"
+
+#: crates/etgold-client/src/ui/browser/main_menu.rs:221
+#: crates/etgold-client/src/ui/browser/main_menu.rs:308
+#: crates/etgold-client/src/ui/browser/map_explorer.rs:291
+#: crates/etgold-client/src/ui/browser/modals.rs:60
+#: crates/etgold-client/src/ui/connection.rs:814
+#: crates/etgold-client/src/ui/connection.rs:837
+#: crates/etgold-client/src/ui/ingame_menu/view/main.rs:288
+#: crates/etgold-client/src/ui/limbo.rs:618
+#: crates/etgold-client/src/ui/update.rs:486
+msgid "CANCEL"
+msgstr "CANCELAR"
+
+#: crates/etgold-client/src/ui/browser/modals.rs:257
+#: crates/etgold-client/src/ui/hd_textures/view.rs:64
+#: crates/etgold-client/src/ui/wizard/view.rs:501
+msgid "CANCEL DOWNLOAD"
+msgstr "CANCELAR DESCARGA"
+
+#: crates/etgold-client/src/ui/vehicle_hud.rs:585
+msgid "CANNON  READY"
+msgstr "CAÑÓN  LISTO"
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:908
+msgid "CHANGE TEAM"
+msgstr "CAMBIAR EQUIPO"
+
+#: crates/etgold-client/src/ui/credits.rs:213
+#: crates/etgold-client/src/ui/credits.rs:321
+#: crates/etgold-client/src/ui/credits.rs:332
+msgid "CHANGELOG"
+msgstr "CAMBIOS"
+
+#: crates/etgold-client/src/ui/debriefing/window.rs:475
+msgid "CHAT"
+msgstr "CHAT"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:113
+msgid "CHAT & QUICK MESSAGES"
+msgstr "CHAT Y MENSAJES RÁPIDOS"
+
+#: crates/etgold-client/src/ui/update.rs:442
+msgid "CHECK AGAIN"
+msgstr "COMPROBAR DE NUEVO"
+
+#: crates/etgold-client/src/ui/update.rs:194
+msgid "CHECK FOR UPDATES"
+msgstr "BUSCAR ACTUALIZACIONES"
+
+#: crates/etgold-client/src/ui/join_flow.rs:127
+#: crates/etgold-client/src/ui/join_flow/steps.rs:708
+msgid "CLASS"
+msgstr "CLASE"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:268
+msgid "CLASSIC"
+msgstr "CLÁSICO"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:240
+msgid "CLEAR"
+msgstr "LIMPIAR"
+
+#: crates/etgold-client/src/ui/hud_editor.rs:275
+msgid "CLONE"
+msgstr "CLONAR"
+
+#: crates/etgold-client/src/profile/ui.rs:300
+#: crates/etgold-client/src/ui/browser/modals.rs:150
+#: crates/etgold-client/src/ui/browser/modals.rs:165
+#: crates/etgold-client/src/ui/credits.rs:307
+#: crates/etgold-client/src/ui/credits.rs:355
+#: crates/etgold-client/src/ui/hud_editor.rs:298
+#: crates/etgold-client/src/ui/mod_compat_ui.rs:352
+#: crates/etgold-client/src/ui/update.rs:535
+msgid "CLOSE"
+msgstr "CERRAR"
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:919
+msgid "CLOSE & WATCH"
+msgstr "CERRAR Y OBSERVAR"
+
+#: crates/etgold-client/src/ui/console/render.rs:449
+msgid "CLOSE (~)"
+msgstr "CERRAR (~)"
+
+#: crates/etgold-client/src/ui/limbo.rs:419
+msgid "COMMAND MAP"
+msgstr "MAPA TÁCTICO"
+
+#: crates/etgold-client/src/ui/server_prompts.rs:192
+msgid "COMPLAINT"
+msgstr "QUEJA"
+
+#: crates/etgold-client/src/ui/hud_editor.rs:346
+msgid "COMPONENTS"
+msgstr "COMPONENTES"
+
+#: crates/etgold-client/src/ui/browser/modals.rs:66
+#: crates/etgold-client/src/ui/connection.rs:805
+#: crates/etgold-client/src/ui/connection.rs:825
+msgid "CONNECT"
+msgstr "CONECTAR"
+
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:203
+msgid "CONNECT IP"
+msgstr "CONECTAR IP"
+
+#: crates/etgold-client/src/ui/browser/modals.rs:26
+msgid "CONNECT TO IP"
+msgstr "CONECTAR A IP"
+
+#: crates/etgold-client/src/ui/connection.rs:481
+msgid "CONNECTING..."
+msgstr "CONECTANDO..."
+
+#: crates/etgold-client/src/ui/debriefing/window.rs:29
+msgid "CONQUEST"
+msgstr "CONQUISTA"
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:185
+msgid "CONTINUE AS %s >"
+msgstr "CONTINUAR COMO %s >"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:263
+msgid "CONTINUE TO LICENSE AGREEMENT"
+msgstr "CONTINUAR AL ACUERDO DE LICENCIA"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:92
+msgid "CONTROLLER & VISUAL LAYOUT →"
+msgstr "MANDO Y DISPOSICIÓN VISUAL →"
+
+#: crates/etgold-client/src/ui/settings.rs:109
+msgid "CONTROLS"
+msgstr "CONTROLES"
+
+#: crates/etgold-client/src/ui/browser/view.rs:437
+msgid "COPY IP"
+msgstr "COPIAR IP"
+
+#: crates/etgold-client/src/ui/update.rs:533
+msgid "COPY LINK"
+msgstr "COPIAR ENLACE"
+
+#: crates/etgold-client/src/profile/ui.rs:228
+msgid "CREATE"
+msgstr "CREAR"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:462
+msgid "CREATE FIRETEAM"
+msgstr "CREAR ESCUADRA"
+
+#: crates/etgold-client/src/ui/browser/main_menu.rs:526
+#: crates/etgold-client/src/ui/credits.rs:258
+#: crates/etgold-client/src/ui/credits.rs:269
+msgid "CREDITS"
+msgstr "CRÉDITOS"
+
+#: crates/etgold-client/src/ui/vehicle_hud.rs:661
+msgid "CREW"
+msgstr "TRIPULACIÓN"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:253
+msgid "CROSSHAIR"
+msgstr "MIRA"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:37
+#: crates/etgold-client/src/ui/fireteam/menus.rs:89
+msgid "Call Air-Strike"
+msgstr "Pedir ataque aéreo"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:38
+#: crates/etgold-client/src/ui/fireteam/menus.rs:90
+msgid "Call Artillery"
+msgstr "Pedir artillería"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:345
+msgid "Call Vote Menu"
+msgstr "Menú de votación"
+
+#: crates/etgold-client/src/ui/connection.rs:599
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:197
+msgid "Cancel"
+msgstr "Cancelar"
+
+#: crates/etgold-client/src/ui/hd_textures/view.rs:39
+msgid "Cancelling download…"
+msgstr "Cancelando descarga…"
+
+#: crates/etgold-client/src/profile/ui.rs:245
+msgid "Cannot delete the only profile."
+msgstr "No se puede eliminar el único perfil."
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:246
+msgid "Cardinals"
+msgstr "Puntos cardinales"
+
+#: crates/etgold-client/src/ui/hud_layout.rs:149
+msgid "Center"
+msgstr "Centro"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:138
+msgid "Center Dot Color"
+msgstr "Color del punto central"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:106
+msgid "Center Dot Thickness"
+msgstr "Grosor del punto central"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:434
+msgid "Center Gap"
+msgstr "Separación central"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:278
+msgid "Center View"
+msgstr "Centrar vista"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:722
+msgid "Center window (r_centerWindow)"
+msgstr "Centrar ventana (r_centerWindow)"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:399
+msgid "Change admin"
+msgstr "Cambiar líder"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:390
+msgid "Change privacy"
+msgstr "Cambiar privacidad"
+
+#: crates/etgold-client/src/ui/settings/window.rs:274
+msgid "Changes save automatically"
+msgstr "Los cambios se guardan automáticamente"
+
+#: crates/etgold-client/src/ui/vehicle_hud.rs:698
+msgid "Chase"
+msgstr "Seguimiento"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:309
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:311
+msgid "Chat"
+msgstr "Chat"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:132
+msgid "Chat Line Time (cg_teamChatTime)"
+msgstr "Duración del chat (cg_teamChatTime)"
+
+#: crates/etgold-client/src/ui/console/render.rs:576
+msgid "Chat, or /command (Tab to complete)..."
+msgstr "Chat o /comando (Tab para completar)..."
+
+#: crates/etgold-client/src/ui/update.rs:175
+msgid "Check for updates when ETGold starts (com_updatecheck)"
+msgstr "Buscar actualizaciones al iniciar ETGold (com_updatecheck)"
+
+#: crates/etgold-client/src/ui/update.rs:72
+msgid "Checking for updates…"
+msgstr "Buscando actualizaciones…"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:367
+msgid "Class"
+msgstr "Clase"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:344
+msgid "Class Selection"
+msgstr "Selección de clase"
+
+#: crates/etgold-client/src/ui/state.rs:231
+msgid "Classic"
+msgstr "Clásico"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:83
+msgid "Classic (Stock VFS)"
+msgstr "Clásico (VFS original)"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:303
+msgid "Classic Sprite"
+msgstr "Sprite clásico"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:378
+msgid "Classic preset keeps pure SDR stock parity — switch to ET Gold to customize enhancements."
+msgstr "El ajuste Clásico mantiene fidelidad SDR original — cambia a ET Gold para personalizar mejoras."
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:225
+msgid ""
+"Classic sprite\n"
+"(previewed in game)"
+msgstr ""
+"Sprite clásico\n"
+"(vista previa en partida)"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:252
+msgid "Clear input on close (con_autoclear)"
+msgstr "Limpiar entrada al cerrar (con_autoclear)"
+
+#: crates/etgold-client/src/ui/debriefing/map_vote.rs:506
+msgid "Click 3 maps to cast your votes"
+msgstr "Haz clic en 3 mapas para emitir tus votos"
+
+#: crates/etgold-client/src/ui/settings/window.rs:272
+msgid "Click APPLY for window/resolution changes"
+msgstr "Haz clic en APLICAR para cambios de ventana/resolución"
+
+#: crates/etgold-client/src/ui/hud_editor.rs:372
+msgid "Click a component to edit it."
+msgstr "Haz clic en un componente para editarlo."
+
+#: crates/etgold-client/src/ui/debriefing/map_vote.rs:508
+msgid "Click a map to cast your vote"
+msgstr "Haz clic en un mapa para emitir tu voto"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:272
+msgid "Clock (cg_drawTime)"
+msgstr "Reloj (cg_drawTime)"
+
+#: crates/etgold-client/src/ui/settings/window.rs:264
+msgid "Close"
+msgstr "Cerrar"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:417
+msgid "Close-range triplanar micro-detail"
+msgstr "Microdetalle triplanar a corta distancia"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:202
+#: crates/etgold-client/src/ui/vote_menu.rs:241
+msgid "Coin Toss"
+msgstr "Lanzar moneda"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:24
+msgid "Colors:"
+msgstr "Colores:"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:408
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:523
+msgid "Colour"
+msgstr "Color"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:513
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:542
+msgid "Colour by health"
+msgstr "Colorear por salud"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:231
+msgid "Compass (cg_drawCompass)"
+msgstr "Brújula (cg_drawCompass)"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:338
+msgid "Compass Map Zoom In"
+msgstr "Acercar mapa de brújula"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:339
+msgid "Compass Map Zoom Out"
+msgstr "Alejar mapa de brújula"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:235
+msgid "Compass Style (cg_compassStyle)"
+msgstr "Estilo de brújula (cg_compassStyle)"
+
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:236
+msgid "Compatible only"
+msgstr "Solo compatibles"
+
+#: crates/etgold-client/src/ui/connection.rs:701
+msgid "Compiling %s shader pipeline..."
+msgid_plural "Compiling %s shader pipelines..."
+msgstr[0] "Compilando %s canalización de shaders..."
+msgstr[1] "Compilando %s canalizaciones de shaders..."
+
+#: crates/etgold-client/src/ui/settings/import.rs:342
+msgid "Config File Path:"
+msgstr "Ruta del archivo de configuración:"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:209
+msgid "Config: 1on1"
+msgstr "Config: 1on1"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:210
+msgid "Config: 3on3"
+msgstr "Config: 3on3"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:211
+msgid "Config: 5on5"
+msgstr "Config: 5on5"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:212
+msgid "Config: 6on6"
+msgstr "Config: 6on6"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:205
+msgid "Config: Public"
+msgstr "Config: Público"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:438
+msgid "Connecting to official Wolfenstein: Enemy Territory mirror…"
+msgstr "Conectando al servidor espejo oficial de Wolfenstein: Enemy Territory…"
+
+#: crates/etgold-client/src/ui/connection.rs:64
+msgid "Connecting to server..."
+msgstr "Conectando al servidor..."
+
+#: crates/etgold-client/src/ui/connection.rs:627
+msgid "Connecting to:"
+msgstr "Conectando a:"
+
+#: crates/etgold-client/src/ui/connection.rs:487
+msgid "Connecting..."
+msgstr "Conectando..."
+
+#: crates/etgold-client/src/ui/connection.rs:137
+msgid "Connection Lost"
+msgstr "Conexión perdida"
+
+#: crates/etgold-client/src/ui/settings.rs:287
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:360
+msgid "Console"
+msgstr "Consola"
+
+#: crates/etgold-client/src/ui/settings.rs:125
+msgid "Console, Shots, Import, Lab"
+msgstr "Consola, capturas, importar, lab."
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:33
+#: crates/etgold-client/src/ui/fireteam/menus.rs:83
+msgid "Construct Objective"
+msgstr "Construir objetivo"
+
+#: crates/etgold-client/src/ui/state/roster.rs:85
+msgid "Construct objectives, plant/defuse dynamite, arm landmines."
+msgstr "Construye objetivos, coloca/desactiva dinamita y coloca minas."
+
+#: crates/etgold-client/src/ui/wizard/view.rs:542
+msgid "Continue setup to finish creating your profile; you can install the pack later once hosted."
+msgstr "Continúa para terminar de crear tu perfil; podrás instalar el paquete más tarde."
+
+#: crates/etgold-client/src/ui/settings.rs:282
+msgid "Controller"
+msgstr "Mando"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:722
+msgid "Controls:"
+msgstr "Controles:"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:474
+msgid "Cosmetic PBR Sidecars"
+msgstr "Sidecars PBR cosméticos"
+
+#: crates/etgold-client/src/ui/settings/import.rs:368
+msgid "Could not read file: %s"
+msgstr "No se pudo leer el archivo: %s"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:24
+#: crates/etgold-client/src/ui/fireteam/menus.rs:70
+msgid "Cover Me"
+msgstr "Cúbreme"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:25
+#: crates/etgold-client/src/ui/fireteam/menus.rs:71
+msgid "Covering Fire"
+msgstr "Fuego de cobertura"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:589
+#: crates/etgold-client/src/ui/fireteam/menus.rs:61
+#: crates/etgold-client/src/ui/join_flow/view.rs:553
+#: crates/etgold-client/src/ui/state/roster.rs:63
+msgid "Covert Ops"
+msgstr "Operaciones encubiertas"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:302
+msgid "Create"
+msgstr "Crear"
+
+#: crates/etgold-client/src/ui/fireteam/commands.rs:127
+msgid "Create a Fireteam?"
+msgstr "¿Crear una escuadra?"
+
+#: crates/etgold-client/src/profile/ui.rs:406
+msgid "Create another profile before deleting the last active profile \"%s\"."
+msgstr "Crea otro perfil antes de eliminar el último perfil activo \"%s\"."
+
+#: crates/etgold-client/src/profile/ui.rs:345
+msgid "Created profile \"%s\". Click LOAD to switch to it."
+msgstr "Perfil \"%s\" creado. Haz clic en CARGAR para cambiar a él."
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:294
+msgid "Crisp procedural crosshair (cg_customCrosshair)."
+msgstr "Mira procedural nítida (cg_customCrosshair)."
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:21
+msgid "Cross"
+msgstr "Cruz"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:95
+msgid "Cross (FG42)"
+msgstr "Cruz (FG42)"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:22
+msgid "Cross + Dot"
+msgstr "Cruz + Punto"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:220
+msgid "Crosshair hidden"
+msgstr "Mira oculta"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:274
+msgid "Crouch"
+msgstr "Agacharse"
+
+#: crates/etgold-client/src/ui/browser/main_menu.rs:258
+msgid "Current game:"
+msgstr "Partida actual:"
+
+#: crates/etgold-client/src/ui/update.rs:181
+msgid "Current version: ETGold %s"
+msgstr "Versión actual: ETGold %s"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:256
+msgid "Cursor Hints (cg_cursorHints)"
+msgstr "Pistas de cursor (cg_cursorHints)"
+
+#: crates/etgold-client/src/ui/state.rs:232
+msgid "Custom"
+msgstr "Personalizado"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:101
+msgid "Custom colour"
+msgstr "Color personalizado"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:698
+msgid "Custom size"
+msgstr "Tamaño personalizado"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:31
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:150
+msgid "Cyan"
+msgstr "Cian"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:290
+msgid "DAMAGE FEEDBACK"
+msgstr "INDICADORES DE DAÑO"
+
+#: crates/etgold-client/src/ui/debriefing/window.rs:416
+msgid "DEBRIEFING"
+msgstr "RESUMEN DE MISIÓN"
+
+#: crates/etgold-client/src/profile/ui.rs:251
+msgid "DEFAULT"
+msgstr "PREDETERMINADO"
+
+#: crates/etgold-client/src/ui/debriefing/window.rs:202
+msgid "DEFEAT"
+msgstr "DERROTA"
+
+#: crates/etgold-client/src/profile/ui.rs:241
+#: crates/etgold-client/src/ui/hud_editor.rs:282
+msgid "DELETE"
+msgstr "ELIMINAR"
+
+#: crates/etgold-client/src/ui/mod_compat_ui.rs:413
+msgid "DENY"
+msgstr "DENEGAR"
+
+#: crates/etgold-client/src/ui/join_flow.rs:129
+#: crates/etgold-client/src/ui/join_flow/steps.rs:931
+msgid "DEPLOY"
+msgstr "DESPLEGAR"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:521
+msgid "DEPLOY RALLY"
+msgstr "DESPLEGAR PUNTO DE REUNIÓN"
+
+#: crates/etgold-client/src/ui/spectator.rs:728
+msgid "DEPLOY — JOIN MATCH"
+msgstr "DESPLEGAR — UNIRSE A PARTIDA"
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:929
+msgid "DEPLOYING..."
+msgstr "DESPLEGANDO..."
+
+#: crates/etgold-client/src/ui/console/render.rs:457
+msgid "DEV TOOLS"
+msgstr "HERR. DEV"
+
+#: crates/etgold-client/src/ui/console/render.rs:455
+msgid "DEV TOOLS: ON"
+msgstr "HERR. DEV: SÍ"
+
+#: crates/etgold-client/src/ui/hd_textures/view.rs:162
+msgid "DISABLE"
+msgstr "DESACTIVAR"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:513
+msgid "DISBAND"
+msgstr "DISOLVER"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/main.rs:209
+msgid "DISCONNECT"
+msgstr "DESCONECTAR"
+
+#: crates/etgold-client/src/ui/debriefing/window.rs:53
+msgid "DOMINANCE HOLD"
+msgstr "DOMINIO MANTENIDO"
+
+#: crates/etgold-client/src/ui/update.rs:455
+msgid "DOWNLOAD & INSTALL"
+msgstr "DESCARGAR E INSTALAR"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:233
+msgid "DOWNLOAD FRESH COPY INSTEAD"
+msgstr "DESCARGAR COPIA NUEVA EN SU LUGAR"
+
+#: crates/etgold-client/src/ui/update.rs:458
+msgid "DOWNLOAD INSTALLER"
+msgstr "DESCARGAR INSTALADOR"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:360
+msgid "DOWNLOADING & VERIFYING OFFICIAL GAME ARCHIVES"
+msgstr "DESCARGANDO Y VERIFICANDO ARCHIVOS OFICIALES DEL JUEGO"
+
+#: crates/etgold-client/src/ui/browser/modals.rs:196
+msgid "DOWNLOADING SERVER ASSETS"
+msgstr "DESCARGANDO ARCHIVOS DEL SERVIDOR"
+
+#: crates/etgold-client/src/ui/connection.rs:480
+msgid "DOWNLOADING..."
+msgstr "DESCARGANDO..."
+
+#: crates/etgold-client/src/ui/settings.rs:111
+msgid "DOWNLOADS & UPDATES"
+msgstr "DESCARGAS Y ACTUALIZACIONES"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:229
+msgid "DROP-DOWN CONSOLE"
+msgstr "CONSOLA DESPLEGABLE"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:299
+msgid "Damage Blend (cg_bloodDamageBlend)"
+msgstr "Tinte de daño (cg_bloodDamageBlend)"
+
+#: crates/etgold-client/src/ui/stats.rs:762
+#: crates/etgold-client/src/ui/stats.rs:852
+msgid "Deaths"
+msgstr "Muertes"
+
+#: crates/etgold-client/src/ui/debriefing/panels.rs:46
+msgid "Debriefing"
+msgstr "Resumen"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:243
+msgid "Decor"
+msgstr "Decoración"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:905
+msgid "Decoupled: rendering interpolates smoothly up to Render FPS while physics and server usercmds stay locked to com_maxfps."
+msgstr "Desacoplado: el renderizado interpola suavemente hasta el límite de FPS mientras la física y los comandos al servidor permanecen en com_maxfps."
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:166
+msgid "Default Sniper Zoom FOV"
+msgstr "FOV predeterminado de zoom de francotirador"
+
+#: crates/etgold-client/src/profile/ui.rs:269
+msgid "Delete \"%s\" permanently?"
+msgstr "¿Eliminar \"%s\" permanentemente?"
+
+#: crates/etgold-client/src/profile/ui.rs:395
+msgid "Deleted \"%s\" and switched to \"%s\"."
+msgstr "Se eliminó \"%s\" y se cambió a \"%s\"."
+
+#: crates/etgold-client/src/profile/ui.rs:402
+#: crates/etgold-client/src/profile/ui.rs:417
+msgid "Deleted profile \"%s\"."
+msgstr "Perfil \"%s\" eliminado."
+
+#: crates/etgold-client/src/ui/spectator.rs:740
+msgid "Deploy"
+msgstr "Desplegar"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:35
+#: crates/etgold-client/src/ui/fireteam/menus.rs:85
+msgid "Deploy Landmines"
+msgstr "Colocar minas"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:408
+msgid "Deploy rally point"
+msgstr "Desplegar punto de reunión"
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:857
+msgid "Deploying as %s %s — waiting for server confirmation..."
+msgstr "Desplegando como %s %s — esperando confirmación del servidor..."
+
+#: crates/etgold-client/src/ui/spectator.rs:247
+msgid "Deploying in ^3%s ^*second"
+msgid_plural "Deploying in ^3%s ^*seconds"
+msgstr[0] "Despliegue en ^3%s ^*segundo"
+msgstr[1] "Despliegue en ^3%s ^*segundos"
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:891
+msgid "Deployment rejected: %s"
+msgstr "Despliegue rechazado: %s"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:323
+msgid "Deselect All Members"
+msgstr "Deseleccionar todos los miembros"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:364
+msgid "Destination: %s"
+msgstr "Destino: %s"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:31
+#: crates/etgold-client/src/ui/fireteam/menus.rs:42
+#: crates/etgold-client/src/ui/fireteam/menus.rs:81
+#: crates/etgold-client/src/ui/fireteam/menus.rs:96
+msgid "Destroy Objective"
+msgstr "Destruir objetivo"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:182
+msgid "Detected Adapter"
+msgstr "Adaptador detectado"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:402
+msgid "Directional Model Lighting"
+msgstr "Iluminación direccional de modelos"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:451
+msgid "Disabled by the server (vote_allow_* is 0)."
+msgstr "Desactivado por el servidor (vote_allow_* es 0)."
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:34
+#: crates/etgold-client/src/ui/fireteam/menus.rs:84
+msgid "Disarm Dynamite"
+msgstr "Desactivar dinamita"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:36
+#: crates/etgold-client/src/ui/fireteam/menus.rs:86
+msgid "Disarm Landmines"
+msgstr "Desactivar minas"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:342
+msgid "Disband"
+msgstr "Disolver"
+
+#: crates/etgold-client/src/ui/connection.rs:143
+msgid "Disconnected"
+msgstr "Desconectado"
+
+#: crates/etgold-client/src/ui/update.rs:324
+msgid "Dismiss"
+msgstr "Descartar"
+
+#: crates/etgold-client/src/ui/settings.rs:279
+msgid "Display"
+msgstr "Pantalla"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:194
+msgid "Display & Host"
+msgstr "Pantalla y equipo"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:786
+msgid "Display edits revert after %s s unless you keep them."
+msgstr "Los cambios de pantalla se revertirán en %s s si no los confirmas."
+
+#: crates/etgold-client/src/ui/settings.rs:120
+msgid "Display, Presets, Quality, HD"
+msgstr "Pantalla, ajustes, calidad, HD"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:504
+msgid "Distance mip streaming"
+msgstr "Transmisión mip por distancia"
+
+#: crates/etgold-client/src/ui/state/roster.rs:88
+msgid "Distribute ammo packs and call artillery or airstrikes."
+msgstr "Reparte munición y solicita artillería o ataques aéreos."
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:23
+msgid "Dot"
+msgstr "Punto"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:97
+msgid "Dot Only"
+msgstr "Solo punto"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:441
+msgid "Dot Size"
+msgstr "Tamaño del punto"
+
+#: crates/etgold-client/src/ui/connection.rs:141
+msgid "Download Failed"
+msgstr "Descarga fallida"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:173
+msgid "Download missing server files (cl_allowDownload)"
+msgstr "Descargar archivos faltantes del servidor (cl_allowDownload)"
+
+#: crates/etgold-client/src/ui/hd_textures/view.rs:25
+msgid "Download size · %s MiB"
+msgstr "Tamaño de descarga · %s MiB"
+
+#: crates/etgold-client/src/ui/update.rs:519
+msgid "Download the release yourself from:"
+msgstr "Descarga la versión manualmente desde:"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:373
+msgid "Downloading"
+msgstr "Descargando"
+
+#: crates/etgold-client/src/ui/hd_textures/view.rs:54
+msgid "Downloading %s / %s MiB"
+msgstr "Descargando %s / %s MiB"
+
+#: crates/etgold-client/src/ui/update.rs:91
+msgid "Downloading ETGold %s…"
+msgstr "Descargando ETGold %s…"
+
+#: crates/etgold-client/src/ui/update.rs:84
+msgid "Downloading ETGold %s… %s%"
+msgstr "Descargando ETGold %s… %s%"
+
+#: crates/etgold-client/src/ui/connection.rs:68
+msgid "Downloading files..."
+msgstr "Descargando archivos..."
+
+#: crates/etgold-client/src/ui/settings.rs:285
+msgid "Downloads"
+msgstr "Descargas"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:56
+msgid "Draw 2D HUD (cg_draw2D)"
+msgstr "Mostrar HUD 2D (cg_draw2D)"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:243
+msgid "Draw notify lines (con_drawnotify)"
+msgstr "Mostrar avisos en pantalla (con_drawnotify)"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:290
+msgid "Drop Objective"
+msgstr "Soltar objetivo"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:284
+msgid "Dynamic Shadows"
+msgstr "Sombras dinámicas"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:44
+msgid "EDIT HUD"
+msgstr "EDITAR HUD"
+
+#: crates/etgold-client/src/ui/hd_textures/view.rs:157
+msgid "ENABLE"
+msgstr "ACTIVAR"
+
+#: crates/etgold-client/src/ui/scoreboard/draw.rs:358
+msgid "END-OF-ROUND COMMENDATIONS"
+msgstr "CONDECORACIONES DE FIN DE RONDA"
+
+#: crates/etgold-client/src/ui/debriefing/window.rs:52
+msgid "ENEMY HQ CAPTURED"
+msgstr "CUARTEL ENEMIGO CAPTURADO"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:677
+msgid "ENTER ETGOLD"
+msgstr "ENTRAR A ETGOLD"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:375
+msgid "ET GOLD ENHANCEMENTS"
+msgstr "MEJORAS ET GOLD"
+
+#: crates/etgold-client/src/ui/state.rs:230
+msgid "ET Gold"
+msgstr "ET Gold"
+
+#: crates/etgold-client/src/ui/browser/modals.rs:239
+#: crates/etgold-client/src/ui/wizard/view.rs:422
+msgid "ETA: %s"
+msgstr "Restante: %s"
+
+#: crates/etgold-client/src/profile/ui.rs:52
+#: crates/etgold-client/src/profile/ui.rs:62
+msgid "ETGOLD CRASHED LAST TIME"
+msgstr "ETGOLD SE CERRÓ INESPERADAMENTE"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:62
+msgid "ETGOLD FIRST-RUN SETUP"
+msgstr "CONFIGURACIÓN INICIAL DE ETGOLD"
+
+#: crates/etgold-client/src/ui/update.rs:342
+#: crates/etgold-client/src/ui/update.rs:355
+msgid "ETGOLD UPDATE"
+msgstr "ACTUALIZACIÓN DE ETGOLD"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:71
+msgid "ETGOLD — FIRST-RUN SETUP"
+msgstr "ETGOLD — CONFIGURACIÓN INICIAL"
+
+#: crates/etgold-client/src/ui/update.rs:101
+msgid "ETGold %s could not be installed."
+msgstr "No se pudo instalar ETGold %s."
+
+#: crates/etgold-client/src/ui/update.rs:76
+msgid "ETGold %s is available."
+msgstr "ETGold %s está disponible."
+
+#: crates/etgold-client/src/ui/update.rs:93
+msgid "ETGold %s is installed. Restart to finish."
+msgstr "ETGold %s está instalado. Reinicia para finalizar."
+
+#: crates/etgold-client/src/ui/hd_textures/view.rs:19
+msgid "ETGold HD Texture & PBR Pack"
+msgstr "Paquete de texturas HD y PBR de ETGold"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:648
+msgid "ETGold already has an etkey; it will be kept."
+msgstr "ETGold ya tiene un etkey; se conservará."
+
+#: crates/etgold-client/src/profile/ui.rs:64
+msgid ""
+"ETGold did not exit cleanly last time (profile \"%s\").\n"
+"Do you want to start with safe settings? Unsafe settings such as the video mode keep their default values and are written back to the profile."
+msgstr ""
+"ETGold no se cerró correctamente la última vez (perfil \"%s\").\n"
+"¿Quieres iniciar con ajustes seguros? Los ajustes inseguros como el modo de vídeo conservarán sus valores predeterminados y se guardarán en el perfil."
+
+#: crates/etgold-client/src/ui/update.rs:116
+msgid "ETGold downloads the release, checks it against the release's SHA-256 checksums, then replaces this copy. Restart to finish."
+msgstr "ETGold descarga la versión, verifica sus sumas SHA-256 y reemplaza esta copia. Reinicia para finalizar."
+
+#: crates/etgold-client/src/ui/update.rs:112
+msgid "ETGold downloads the signed ETGold.app, checks it against the release's SHA-256 checksums and its code signature, then replaces this copy. Restart to finish."
+msgstr "ETGold descarga el ETGold.app firmado, verifica las sumas SHA-256 y su firma de código, y reemplaza esta copia. Reinicia para finalizar."
+
+#: crates/etgold-client/src/ui/update.rs:120
+msgid "ETGold downloads the signed installer and checks it against the release's SHA-256 checksums. ETGold then quits so the installer can update it."
+msgstr "ETGold descarga el instalador firmado y verifica sus sumas SHA-256. Después ETGold se cerrará para que el instalador actualice el juego."
+
+#: crates/etgold-client/src/ui/update.rs:73
+msgid "ETGold is up to date."
+msgstr "ETGold está actualizado."
+
+#: crates/etgold-client/src/ui/update.rs:499
+msgid "ETGold quits and the installer updates it, then starts the new version."
+msgstr "ETGold se cerrará, el instalador aplicará la actualización y luego iniciará la nueva versión."
+
+#: crates/etgold-client/src/ui/wizard/view.rs:191
+#: crates/etgold-client/src/ui/wizard/view.rs:245
+msgid "ETGold uses the free official Wolfenstein: Enemy Territory 2.60b base game files (pak0.pk3, pak1.pk3, pak2.pk3)."
+msgstr "ETGold utiliza los archivos base gratuitos y oficiales de Wolfenstein: Enemy Territory 2.60b (pak0.pk3, pak1.pk3, pak2.pk3)."
+
+#: crates/etgold-client/src/ui/wizard/view.rs:189
+msgid "EXISTING INSTALLATION DETECTED"
+msgstr "INSTALACIÓN EXISTENTE DETECTADA"
+
+#: crates/etgold-client/src/ui/browser/main_menu.rs:197
+#: crates/etgold-client/src/ui/browser/main_menu.rs:224
+#: crates/etgold-client/src/ui/browser/main_menu.rs:534
+#: crates/etgold-client/src/ui/ingame_menu/view/main.rs:215
+#: crates/etgold-client/src/ui/ingame_menu/view/main.rs:236
+msgid "EXIT"
+msgstr "SALIR"
+
+#: crates/etgold-client/src/ui/browser/main_menu.rs:510
+#: crates/etgold-client/src/ui/browser/map_explorer.rs:131
+msgid "EXPLORE MAP"
+msgstr "EXPLORAR MAPA"
+
+#: crates/etgold-client/src/ui/vehicle_hud/paint.rs:283
+msgid "EXPOSED"
+msgstr "EXPUESTO"
+
+#: crates/etgold-client/src/ui/connection.rs:686
+msgid "Elapsed: %ss"
+msgstr "Transcurrido: %ss"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:167
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:176
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:207
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:242
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:284
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:356
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:303
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:864
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:232
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:257
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:57
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:222
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:244
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:253
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:256
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:71
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:88
+msgid "Enabled"
+msgstr "Activado"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:143
+msgid "Enabled (Recommended)"
+msgstr "Activado (Recomendado)"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:90
+msgid "End of round (cg_autoAction)"
+msgstr "Fin de ronda (cg_autoAction)"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:358
+msgid "Enemy Spawntimer Reset"
+msgstr "Reiniciar temporizador enemigo"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:587
+#: crates/etgold-client/src/ui/fireteam/menus.rs:59
+#: crates/etgold-client/src/ui/state/roster.rs:61
+msgid "Engineer"
+msgstr "Ingeniero"
+
+#: crates/etgold-client/src/ui/join_flow/view.rs:548
+msgid "Engineering"
+msgstr "Ingeniería"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:82
+msgid "Enhanced (GPU)"
+msgstr "Mejorado (GPU)"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:105
+msgid "Enhanced lighting, water, sky IBL & shadows."
+msgstr "Iluminación mejorada, agua, IBL del cielo y sombras."
+
+#: crates/etgold-client/src/ui/wizard/view.rs:739
+msgid "Enter a profile name (letters, digits, _ - .)."
+msgstr "Introduce un nombre de perfil (letras, dígitos, _ - .)."
+
+#: crates/etgold-client/src/ui/console/render.rs:578
+msgid "Enter command or cvar (Tab to complete)..."
+msgstr "Introduce un comando o cvar (Tab para completar)..."
+
+#: crates/etgold-client/src/ui/connection.rs:791
+msgid "Enter the password for %s:"
+msgstr "Introduce la contraseña para %s:"
+
+#: crates/etgold-client/src/ui/connection.rs:484
+msgid "Entering the battlefield..."
+msgstr "Entrando al campo de batalla..."
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:541
+msgid "Equipped as primary"
+msgstr "Equipada como principal"
+
+#: crates/etgold-client/src/ui/browser/modals.rs:229
+msgid "Estimating..."
+msgstr "Estimando..."
+
+#: crates/etgold-client/src/ui/vehicle_hud.rs:694
+msgid "Exit"
+msgstr "Salir"
+
+#: crates/etgold-client/src/ui/browser/main_menu.rs:205
+msgid "Exit Wolfenstein: Enemy Territory?"
+msgstr "¿Salir de Wolfenstein: Enemy Territory?"
+
+#: crates/etgold-client/src/ui/spectator.rs:214
+msgid "Exit multiview"
+msgstr "Salir de multivista"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:538
+msgid "Expand with spread"
+msgstr "Expandir con dispersión"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:41
+#: crates/etgold-client/src/ui/fireteam/menus.rs:95
+msgid "Explore Area"
+msgstr "Explorar zona"
+
+#: crates/etgold-client/src/ui/browser/table.rs:170
+msgid "FAV"
+msgstr "FAV"
+
+#: crates/etgold-client/src/ui/browser/modals.rs:144
+#: crates/etgold-client/src/ui/browser/view.rs:432
+#: crates/etgold-client/src/ui/ingame_menu/view/main.rs:27
+msgid "FAVORITE"
+msgstr "FAVORITO"
+
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:176
+msgid "FAVORITES"
+msgstr "FAVORITOS"
+
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:207
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:209
+msgid "FILTERS"
+msgstr "FILTROS"
+
+#: crates/etgold-client/src/ui/fireteam/overlay.rs:266
+#: crates/etgold-client/src/ui/ingame_menu/view/main.rs:179
+#: crates/etgold-client/src/ui/state.rs:205
+msgid "FIRETEAM"
+msgstr "ESCUADRA"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:508
+msgid "FIRETEAM %s"
+msgstr "ESCUADRA %s"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:858
+msgid "FRAME PACING"
+msgstr "CADENCIA DE FOTOGRAMAS"
+
+#: crates/etgold-client/src/ui/debriefing/window.rs:28
+msgid "FRONTLINE"
+msgstr "FRENTE"
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:279
+#: crates/etgold-client/src/ui/join_flow/steps.rs:436
+msgid "FULL (%s)"
+msgstr "LLENO (%s)"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:663
+msgid "FULLSCREEN"
+msgstr "PANTALLA COMPLETA"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:23
+#: crates/etgold-client/src/ui/fireteam/menus.rs:64
+msgid "Fall Back"
+msgstr "Retirada"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:185
+msgid "Fall back to community mirrors (cl_mirrorFallback)"
+msgstr "Usar servidores espejo comunitarios (cl_mirrorFallback)"
+
+#: crates/etgold-client/src/ui/connection.rs:719
+msgid "Fetching required server archives..."
+msgstr "Obteniendo archivos necesarios del servidor..."
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:588
+#: crates/etgold-client/src/ui/fireteam/menus.rs:60
+#: crates/etgold-client/src/ui/state/roster.rs:62
+msgid "Field Ops"
+msgstr "Operaciones de campo"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:274
+msgid "Field of View (cg_fov)"
+msgstr "Campo de visión (cg_fov)"
+
+#: crates/etgold-client/src/ui/server_prompts.rs:190
+msgid "File complaint against %s^7 for team-killing?"
+msgstr "¿Presentar queja contra %s^7 por fuego amigo?"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/votes.rs:55
+msgid "Filter / Map:"
+msgstr "Filtro / Mapa:"
+
+#: crates/etgold-client/src/ui/connection.rs:71
+msgid "Finalizing map..."
+msgstr "Finalizando mapa..."
+
+#: crates/etgold-client/src/ui/hd_textures/view.rs:69
+msgid "Finishing texture pack changes…"
+msgstr "Finalizando cambios del paquete de texturas…"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:321
+msgid "Fire-Team Admin"
+msgstr "Admin. de escuadra"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:319
+msgid "Fireteam"
+msgstr "Escuadra"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:313
+msgid "Fireteam Chat"
+msgstr "Chat de escuadra"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:315
+msgid "Fireteam Quick Chat"
+msgstr "Chat rápido de escuadra"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:418
+msgid "Fireteam window"
+msgstr "Ventana de escuadra"
+
+#: crates/etgold-client/src/ui/join_flow/view.rs:549
+msgid "First Aid"
+msgstr "Primeros auxilios"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:436
+msgid "Foliage Sway"
+msgstr "Balanceo del follaje"
+
+#: crates/etgold-client/src/ui/spectator.rs:262
+msgid "Following %s"
+msgstr "Siguiendo a %s"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:198
+msgid "Format (r_screenshotFormat)"
+msgstr "Formato (r_screenshotFormat)"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:267
+msgid "Forward"
+msgstr "Adelante"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:270
+msgid "Frame Rate (cg_drawFPS)"
+msgstr "Fotogramas por segundo (cg_drawFPS)"
+
+#: crates/etgold-client/src/ui/limbo/panels.rs:713
+msgid "Free / follow camera observer"
+msgstr "Observador con cámara libre / seguimiento"
+
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:332
+msgid "Friendly Fire"
+msgstr "Fuego amigo"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:168
+msgid "Friendly Fire Off"
+msgstr "Fuego amigo Desactivado"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:161
+msgid "Friendly Fire On"
+msgstr "Fuego amigo Activado"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:24
+msgid "Full Cross"
+msgstr "Cruz completa"
+
+#: crates/etgold-client/src/ui/settings.rs:110
+msgid "GAMEPLAY & HUD"
+msgstr "JUEGO Y HUD"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:65
+msgid "GAMEPLAY & WEAPONS"
+msgstr "JUEGO Y ARMAS"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:198
+msgid "GAMEPLAY AUDIO"
+msgstr "AUDIO DE PARTIDA"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:915
+msgid "GAMMA CALIBRATION"
+msgstr "CALIBRACIÓN DE GAMMA"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:348
+msgid "GPU Particle Quality"
+msgstr "Calidad de partículas GPU"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:152
+msgid "GPU hardware probe is unavailable in this session."
+msgstr "La detección de GPU no está disponible en esta sesión."
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:97
+msgid "GRAPHICS PRESETS"
+msgstr "PERFILES GRÁFICOS"
+
+#: crates/etgold-client/src/ui/settings.rs:284
+msgid "Game"
+msgstr "Juego"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/votes.rs:143
+msgid "Gametype:"
+msgstr "Modo de juego:"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:920
+msgid "Gamma (r_gamma)"
+msgstr "Gamma (r_gamma)"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:584
+#: crates/etgold-client/src/ui/fireteam/menus.rs:62
+msgid "General"
+msgstr "General"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:644
+msgid "Generate a new identity"
+msgstr "Generar nueva identidad"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:44
+#: crates/etgold-client/src/ui/fireteam/menus.rs:98
+msgid "Go Undercover"
+msgstr "Infiltrarse disfrazado"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:33
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:121
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:149
+msgid "Gold"
+msgstr "Dorado"
+
+#: crates/etgold-client/src/ui/settings.rs:277
+msgid "Graphics"
+msgstr "Gráficos"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:30
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:120
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:148
+msgid "Green"
+msgstr "Verde"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:140
+msgid "HARDWARE PROFILE"
+msgstr "PERFIL DE HARDWARE"
+
+#: crates/etgold-client/src/ui/hd_textures/view.rs:83
+msgid "HD TEXTURE & PBR PACK"
+msgstr "PAQUETE DE TEXTURAS HD Y PBR"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:535
+msgid "HD TEXTURES (ENABLED BY DEFAULT)"
+msgstr "TEXTURAS HD (ACTIVADAS POR DEFECTO)"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:487
+msgid "HD Texture Streaming"
+msgstr "Carga progresiva de texturas HD"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:308
+msgid "HDR Bloom Intensity"
+msgstr "Intensidad de resplandor HDR"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:395
+msgid "HDR sky reflections & interior bounce"
+msgstr "Reflejos HDR del cielo y rebote interior"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:266
+msgid "HIGH"
+msgstr "ALTO"
+
+#: crates/etgold-client/src/ui/stats.rs:763
+#: crates/etgold-client/src/ui/stats.rs:853
+msgid "HS"
+msgstr "TC"
+
+#: crates/etgold-client/src/ui/hud_editor.rs:229
+msgid "HUD EDITOR"
+msgstr "EDITOR DE HUD"
+
+#: crates/etgold-client/src/ui/hud_editor.rs:219
+msgid "HUD Editor"
+msgstr "Editor de HUD"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:11
+msgid "HUD LAYOUT"
+msgstr "DISEÑO DEL HUD"
+
+#: crates/etgold-client/src/ui/hud_editor.rs:245
+msgid "HUD PROFILE"
+msgstr "PERFIL DE HUD"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:25
+msgid "HUD Profile (cg_altHud)"
+msgstr "Perfil de HUD (cg_altHud)"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:16
+msgid "HUD Scale (cg_hudScale)"
+msgstr "Escala del HUD (cg_hudScale)"
+
+#: crates/etgold-client/src/ui/hud_editor.rs:247
+msgid "HUD:"
+msgstr "HUD:"
+
+#: crates/etgold-client/src/ui/vehicle_hud.rs:576
+msgid "HULL  %s / %s"
+msgstr "CASCO  %s / %s"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:226
+msgid "Hardware profile pending or unavailable (headless session)."
+msgstr "Perfil de hardware pendiente o no disponible (sesión sin pantalla)."
+
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:243
+msgid "Has players"
+msgstr "Con jugadores"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:228
+msgid "Head"
+msgstr "Cabeza"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:28
+#: crates/etgold-client/src/ui/fireteam/menus.rs:76
+msgid "Heal Me"
+msgstr "Cúrame"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:27
+#: crates/etgold-client/src/ui/fireteam/menus.rs:75
+msgid "Heal Squad"
+msgstr "Curar escuadra"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:512
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:541
+msgid "Health Tint"
+msgstr "Tinte por salud"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:366
+msgid "Health bar"
+msgstr "Barra de salud"
+
+#: crates/etgold-client/src/ui/join_flow/view.rs:552
+msgid "Heavy Weapons"
+msgstr "Armas pesadas"
+
+#: crates/etgold-client/src/ui/state/roster.rs:83
+msgid "Heavy weapons: MG42, Panzerfaust, Mortar, Flamethrower."
+msgstr "Armas pesadas: MG42, Panzerfaust, mortero y lanzallamas."
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:237
+msgid "Height (con_defaultHeight)"
+msgstr "Altura (con_defaultHeight)"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:224
+msgid "Hidden"
+msgstr "Oculto"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:127
+msgid "Hide global chat"
+msgstr "Ocultar chat global"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:130
+msgid "Highlight & beep"
+msgstr "Resaltar y pitido"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:203
+msgid "Hit Sounds (cg_hitSounds)"
+msgstr "Sonidos de impacto (cg_hitSounds)"
+
+#: crates/etgold-client/src/ui/stats.rs:760
+#: crates/etgold-client/src/ui/stats.rs:850
+msgid "Hits/Shts"
+msgstr "Imp/Disp"
+
+#: crates/etgold-client/src/ui/hd_textures/view.rs:29
+msgid "Hosted download URL not configured yet."
+msgstr "URL de descarga aún no configurada."
+
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:310
+msgid "Humans"
+msgstr "Humanos"
+
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:250
+msgid "Humans only"
+msgstr "Solo humanos"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:318
+msgid "I have read and agree to the Wolfenstein: Enemy Territory End User License Agreement."
+msgstr "He leído y acepto el Acuerdo de Licencia de Usuario Final de Wolfenstein: Enemy Territory."
+
+#: crates/etgold-client/src/ui/settings/import.rs:331
+msgid "IMPORT CLASSIC ETCONFIG.CFG"
+msgstr "IMPORTAR ETCONFIG.CFG CLÁSICO"
+
+#: crates/etgold-client/src/ui/settings/import.rs:389
+msgid "IMPORT PASTED CONFIG"
+msgstr "IMPORTAR CONFIG PEGADA"
+
+#: crates/etgold-client/src/ui/hd_textures/view.rs:148
+msgid "INSTALL & ENABLE"
+msgstr "INSTALAR Y ACTIVAR"
+
+#: crates/etgold-client/src/ui/update.rs:503
+msgid "INSTALL NOW"
+msgstr "INSTALAR AHORA"
+
+#: crates/etgold-client/src/ui/update.rs:143
+msgid "INSTALL UPDATE"
+msgstr "INSTALAR ACTUALIZACIÓN"
+
+#: crates/etgold-client/src/ui/browser/main_menu.rs:263
+msgid "INSTALLED MODS"
+msgstr "MODS INSTALADOS"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:799
+msgid "INTERFACE SCALING (LIVE)"
+msgstr "ESCALA DE INTERFAZ (EN VIVO)"
+
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:175
+msgid "INTERNET"
+msgstr "INTERNET"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:533
+msgid "INVITE"
+msgstr "INVITAR"
+
+#: crates/etgold-client/src/ui/debriefing/window.rs:527
+msgid "IT'S A TIE!"
+msgstr "¡EMPATE!"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:82
+msgid "If better"
+msgstr "Si es mejor"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:81
+msgid "If new"
+msgstr "Si es nueva"
+
+#: crates/etgold-client/src/profile/ui.rs:72
+msgid "If you run several clients at once, give each its own fs_homepath."
+msgstr "Si ejecutas varios clientes a la vez, asigna a cada uno su propio fs_homepath."
+
+#: crates/etgold-client/src/ui/wizard/view.rs:638
+msgid "Import %s  (GUID %s)"
+msgstr "Importar %s  (GUID %s)"
+
+#: crates/etgold-client/src/ui/settings.rs:288
+msgid "Import Config"
+msgstr "Importar config"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:629
+msgid "Import your existing etkey to preserve your GUID (XP save, stats, admin levels) on servers."
+msgstr "Importa tu etkey existente para conservar tu GUID (XP, estadísticas y niveles de admin) en servidores."
+
+#: crates/etgold-client/src/ui/settings/import.rs:413
+msgid "Imported %s cvars, %s binds (%s unbinds). Skipped %s legacy cvars, %s unknown keys."
+msgstr "Importadas %s cvars y %s asignaciones (%s eliminadas). Omitidas %s cvars antiguas y %s teclas desconocidas."
+
+#: crates/etgold-client/src/ui/settings/import.rs:396
+msgid "Imported pasted etconfig.cfg."
+msgstr "Se importó el fragmento pegado de etconfig.cfg."
+
+#: crates/etgold-client/src/ui/settings/import.rs:429
+msgid "Included: %s"
+msgstr "Incluido: %s"
+
+#: crates/etgold-client/src/ui/connection.rs:139
+msgid "Incompatible Server"
+msgstr "Servidor incompatible"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:113
+msgid "Individually tuned quality & enhancements."
+msgstr "Calidad y mejoras ajustadas individualmente."
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:43
+#: crates/etgold-client/src/ui/fireteam/menus.rs:97
+msgid "Infiltrate"
+msgstr "Infiltrarse"
+
+#: crates/etgold-client/src/ui/hd_textures/view.rs:108
+msgid "Installation incomplete"
+msgstr "Instalación incompleta"
+
+#: crates/etgold-client/src/ui/hd_textures/view.rs:113
+msgid "Installed · Disabled"
+msgstr "Instalado · Desactivado"
+
+#: crates/etgold-client/src/ui/hd_textures/view.rs:129
+msgid "Installed · Enabled"
+msgstr "Instalado · Activado"
+
+#: crates/etgold-client/src/ui/hd_textures/view.rs:119
+msgid "Installed · Enabled · Active"
+msgstr "Instalado · Activado · Activo"
+
+#: crates/etgold-client/src/ui/hd_textures/view.rs:125
+msgid "Installed · Enabled · Not loaded (restart to apply)"
+msgstr "Instalado · Activado · Sin cargar (reinicia para aplicar)"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:375
+msgid "Installing"
+msgstr "Instalando"
+
+#: crates/etgold-client/src/ui/hd_textures/view.rs:61
+msgid "Installing HD texture & PBR pack…"
+msgstr "Instalando paquete de texturas HD y PBR…"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:923
+msgid "Intensity (r_intensity)"
+msgstr "Intensidad (r_intensity)"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:150
+msgid "Invert Vertical Pitch (m_pitch)"
+msgstr "Invertir eje vertical (m_pitch)"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:720
+msgid "Invert mouse"
+msgstr "Invertir ratón"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:152
+msgid "Inverted"
+msgstr "Invertido"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:364
+msgid "Invite"
+msgstr "Invitar"
+
+#: crates/etgold-client/src/ui/browser/view.rs:397
+msgid "JOIN (PASSWORD)"
+msgstr "UNIRSE (CONTRASEÑA)"
+
+#: crates/etgold-client/src/ui/join_flow/view.rs:147
+#: crates/etgold-client/src/ui/join_flow/view.rs:160
+msgid "JOIN MATCH"
+msgstr "UNIRSE A PARTIDA"
+
+#: crates/etgold-client/src/ui/browser/view.rs:399
+msgid "JOIN SERVER"
+msgstr "UNIRSE AL SERVIDOR"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:205
+msgid "JPEG (lossy)"
+msgstr "JPEG (con pérdida)"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:210
+msgid "JPEG quality"
+msgstr "Calidad JPEG"
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:56
+msgid "Join Allied Forces"
+msgstr "Unirse a los Aliados"
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:61
+msgid "Join Axis Forces"
+msgstr "Unirse al Eje"
+
+#: crates/etgold-client/src/ui/fireteam/commands.rs:128
+msgid "Join a Fireteam?"
+msgstr "¿Unirse a una escuadra?"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:444
+msgid "Join a team to use fireteams."
+msgstr "Únete a un equipo para usar escuadras."
+
+#: crates/etgold-client/src/ui/connection.rs:66
+msgid "Joining server..."
+msgstr "Uniéndose al servidor..."
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:273
+msgid "Jump"
+msgstr "Saltar"
+
+#: crates/etgold-client/src/profile/ui.rs:98
+msgid "KEEP MY SETTINGS"
+msgstr "CONSERVAR MIS AJUSTES"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:170
+msgid "KEYBIND REMAPPER"
+msgstr "ASIGNACIÓN DE TECLAS"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:567
+msgid "KICK"
+msgstr "EXPULSAR"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:375
+#: crates/etgold-client/src/ui/vote_menu.rs:246
+#: crates/etgold-client/src/ui/vote_menu.rs:255
+msgid "Kick"
+msgstr "Expulsar"
+
+#: crates/etgold-client/src/ui/connection.rs:131
+msgid "Kicked"
+msgstr "Expulsado"
+
+#: crates/etgold-client/src/ui/stats.rs:761
+#: crates/etgold-client/src/ui/stats.rs:851
+msgid "Kills"
+msgstr "Bajas"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:141
+msgid "LANGUAGE"
+msgstr "IDIOMA"
+
+#: crates/etgold-client/src/ui/debriefing/window.rs:25
+msgid "LAST MAN STANDING"
+msgstr "ÚLTIMO EN PIE"
+
+#: crates/etgold-client/src/ui/debriefing/map_vote.rs:617
+msgid "LAST PLAYED"
+msgstr "ÚLTIMA PARTIDA"
+
+#: crates/etgold-client/src/ui/update.rs:494
+#: crates/etgold-client/src/ui/update.rs:504
+msgid "LATER"
+msgstr "MÁS TARDE"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:511
+msgid "LEAVE"
+msgstr "ABANDONAR"
+
+#: crates/etgold-client/src/ui/join_flow/view.rs:161
+msgid "LIMBO & MAP"
+msgstr "LIMBO Y MAPA"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/main.rs:174
+#: crates/etgold-client/src/ui/limbo.rs:397
+msgid "LIMBO MENU"
+msgstr "MENÚ LIMBO"
+
+#: crates/etgold-client/src/profile/ui.rs:221
+#: crates/etgold-client/src/ui/browser/main_menu.rs:314
+msgid "LOAD"
+msgstr "CARGAR"
+
+#: crates/etgold-client/src/ui/settings/import.rs:349
+msgid "LOAD & IMPORT"
+msgstr "CARGAR E IMPORTAR"
+
+#: crates/etgold-client/src/ui/browser/map_explorer.rs:297
+#: crates/etgold-client/src/ui/ingame_menu/view/maps.rs:186
+msgid "LOAD MAP"
+msgstr "CARGAR MAPA"
+
+#: crates/etgold-client/src/ui/connection.rs:478
+msgid "LOADING MAP..."
+msgstr "CARGANDO MAPA..."
+
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:177
+msgid "LOCAL"
+msgstr "LOCAL"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/settings.rs:93
+msgid "LOGIN"
+msgstr "INICIAR SESIÓN"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/settings.rs:99
+msgid "LOGOUT"
+msgstr "CERRAR SESIÓN"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:264
+msgid "LOW"
+msgstr "BAJO"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:275
+msgid "Lagometer (cg_lagometer)"
+msgstr "Lagómetro (cg_lagometer)"
+
+#: crates/etgold-client/src/ui/credits.rs:218
+msgid "Language"
+msgstr "Idioma"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:271
+msgid "Lean Left"
+msgstr "Inclinarse izquierda"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:272
+msgid "Lean Right"
+msgstr "Inclinarse derecha"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:328
+#: crates/etgold-client/src/ui/fireteam/menus.rs:349
+msgid "Leave"
+msgstr "Abandonar"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:429
+msgid "Length"
+msgstr "Longitud"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:123
+msgid "Letters"
+msgstr "Letras"
+
+#: crates/etgold-client/src/ui/join_flow/view.rs:551
+msgid "Light Weapons"
+msgstr "Armas ligeras"
+
+#: crates/etgold-client/src/ui/spectator.rs:747
+msgid "Limbo"
+msgstr "Limbo"
+
+#: crates/etgold-client/src/ui/spectator.rs:196
+msgid "Limbo menu"
+msgstr "Menú Limbo"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:192
+msgid "Listening for '%s' (%s)"
+msgstr "Esperando tecla para '%s' (%s)"
+
+#: crates/etgold-client/src/ui/scoreboard/draw.rs:544
+msgid "Liv"
+msgstr "Vid"
+
+#: crates/etgold-client/src/ui/debriefing/map_vote.rs:167
+msgid "Loading map vote list from server..."
+msgstr "Cargando lista de votación de mapas del servidor..."
+
+#: crates/etgold-client/src/ui/connection.rs:69
+msgid "Loading map..."
+msgstr "Cargando mapa..."
+
+#: crates/etgold-client/src/ui/vote_menu.rs:226
+msgid "Lock Specs"
+msgstr "Bloquear espectadores"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:223
+msgid "Lock Teams"
+msgstr "Bloquear equipos"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/main.rs:232
+msgid "MAIN MENU"
+msgstr "MENÚ PRINCIPAL"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:571
+msgid "MAKE LEADER"
+msgstr "HACER LÍDER"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:517
+msgid "MAKE PRIVATE"
+msgstr "HACER PRIVADA"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:515
+msgid "MAKE PUBLIC"
+msgstr "HACER PÚBLICA"
+
+#: crates/etgold-client/src/ui/browser/table.rs:112
+#: crates/etgold-client/src/ui/ingame_menu/view/votes.rs:20
+msgid "MAP"
+msgstr "MAPA"
+
+#: crates/etgold-client/src/ui/hud/map_explorer.rs:94
+#: crates/etgold-client/src/ui/ingame_menu/view/main.rs:67
+msgid "MAP EXPLORER"
+msgstr "EXPLORADOR DE MAPAS"
+
+#: crates/etgold-client/src/ui/debriefing/map_vote.rs:261
+msgid "MAP NAME"
+msgstr "NOMBRE DEL MAPA"
+
+#: crates/etgold-client/src/ui/browser/map_explorer.rs:224
+#: crates/etgold-client/src/ui/ingame_menu/view/maps.rs:137
+msgid "MAP PREVIEW"
+msgstr "VISTA PREVIA DEL MAPA"
+
+#: crates/etgold-client/src/ui/debriefing/map_vote.rs:145
+#: crates/etgold-client/src/ui/debriefing/panels.rs:187
+#: crates/etgold-client/src/ui/debriefing/window.rs:679
+#: crates/etgold-client/src/ui/mod_compat_ui.rs:329
+msgid "MAP VOTE"
+msgstr "VOTACIÓN DE MAPA"
+
+#: crates/etgold-client/src/ui/debriefing/map_vote.rs:155
+msgid "MAP VOTE  —  %s/%s VOTED"
+msgstr "VOTACIÓN DE MAPA  —  %s/%s VOTARON"
+
+#: crates/etgold-client/src/ui/debriefing/map_vote.rs:147
+msgid "MAP VOTE  —  %s/%s VOTED  (PICK UP TO 3)"
+msgstr "VOTACIÓN DE MAPA  —  %s/%s VOTARON  (ELIGE HASTA 3)"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/votes.rs:109
+msgid "MAP VOTES & GAMETYPE"
+msgstr "VOTOS DE MAPA Y MODO"
+
+#: crates/etgold-client/src/ui/debriefing/window.rs:26
+msgid "MAP VOTING"
+msgstr "VOTACIÓN DE MAPAS"
+
+#: crates/etgold-client/src/ui/scoreboard/draw.rs:266
+msgid "MAP: %s"
+msgstr "MAPA: %s"
+
+#: crates/etgold-client/src/ui/browser/map_explorer.rs:156
+#: crates/etgold-client/src/ui/ingame_menu/view/maps.rs:92
+#: crates/etgold-client/src/ui/ingame_menu/view/votes.rs:64
+msgid "MAPS"
+msgstr "MAPAS"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/votes.rs:51
+msgid "MAPS & CAMPAIGNS"
+msgstr "MAPAS Y CAMPAÑAS"
+
+#: crates/etgold-client/src/ui/debriefing/window.rs:30
+msgid "MATCH"
+msgstr "PARTIDA"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/settings.rs:20
+msgid "MATCH & SERVER SETTINGS"
+msgstr "AJUSTES DE PARTIDA Y SERVIDOR"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/main.rs:185
+msgid "MATCH & SYSTEM"
+msgstr "PARTIDA Y SISTEMA"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:265
+msgid "MED"
+msgstr "MEDIO"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:555
+msgid "MEMBERS"
+msgstr "MIEMBROS"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/main.rs:65
+msgid "MENU"
+msgstr "MENÚ"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:582
+msgid "MESSAGES"
+msgstr "MENSAJES"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/votes.rs:28
+msgid "MISC"
+msgstr "VARIOS"
+
+#: crates/etgold-client/src/ui/debriefing/pages.rs:357
+msgid "MISSION"
+msgstr "MISIÓN"
+
+#: crates/etgold-client/src/ui/debriefing/pages.rs:384
+msgid "MISSION STATS"
+msgstr "ESTADÍSTICAS DE MISIÓN"
+
+#: crates/etgold-client/src/ui/limbo.rs:427
+msgid "MISSION TIME"
+msgstr "TIEMPO DE MISIÓN"
+
+#: crates/etgold-client/src/ui/browser/table.rs:160
+msgid "MOD"
+msgstr "MOD"
+
+#: crates/etgold-client/src/ui/browser/main_menu.rs:251
+#: crates/etgold-client/src/ui/browser/main_menu.rs:522
+msgid "MODS"
+msgstr "MODS"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:88
+msgid "MOUSE & RAW INPUT"
+msgstr "RATÓN Y ENTRADA DIRECTA"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:34
+msgid "Magenta"
+msgstr "Magenta"
+
+#: crates/etgold-client/src/ui/hud_editor.rs:456
+msgid "Main colour"
+msgstr "Color principal"
+
+#: crates/etgold-client/src/ui/fireteam/commands.rs:126
+msgid "Make Fireteam private?"
+msgstr "¿Hacer privada la escuadra?"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:249
+msgid "Make Referee"
+msgstr "Hacer árbitro"
+
+#: crates/etgold-client/src/ui/connection.rs:651
+msgid "Map: %s"
+msgstr "Mapa: %s"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:125
+msgid "Matches W:ET / ET:Legacy m_yaw (0.022°/count at sensitivity 1.0). Click the number to type values outside 0.05–10.0."
+msgstr "Coincide con m_yaw de W:ET / ET:Legacy (0,022°/paso con sensibilidad 1,0). Haz clic en el número para escribir valores fuera de 0,05–10,0."
+
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:339
+msgid "Max Lives"
+msgstr "Vidas máx."
+
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:260
+msgid "Max ping:"
+msgstr "Ping máx.:"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:58
+#: crates/etgold-client/src/ui/fireteam/menus.rs:586
+#: crates/etgold-client/src/ui/state/roster.rs:60
+msgid "Medic"
+msgstr "Médico"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:226
+msgid "Melee & grenades only"
+msgstr "Solo cuerpo a cuerpo y granadas"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:808
+msgid "Menu / UI Scale (ui_scale)"
+msgstr "Escala de menú / interfaz (ui_scale)"
+
+#: crates/etgold-client/src/ui/hud_layout.rs:148
+msgid "Middle left"
+msgstr "Centro izquierda"
+
+#: crates/etgold-client/src/ui/hud_layout.rs:144
+msgid "Middle right"
+msgstr "Centro derecha"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:350
+msgid "Miscellaneous"
+msgstr "Varios"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/server_info.rs:108
+msgid "Mod: %s"
+msgstr "Mod: %s"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:293
+msgid "Modern"
+msgstr "Moderno"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:707
+msgid "Monitor"
+msgstr "Monitor"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:26
+#: crates/etgold-client/src/ui/fireteam/menus.rs:72
+msgid "Mortar"
+msgstr "Mortero"
+
+#: crates/etgold-client/src/ui/settings.rs:281
+msgid "Mouse & Keys"
+msgstr "Ratón y teclas"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:132
+msgid "Mouse Acceleration (cl_mouseAccel)"
+msgstr "Aceleración del ratón (cl_mouseAccel)"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:105
+msgid "Mouse Sensitivity (sensitivity)"
+msgstr "Sensibilidad del ratón (sensitivity)"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:710
+msgid "Mouse sensitivity:"
+msgstr "Sensibilidad del ratón:"
+
+#: crates/etgold-client/src/ui/settings.rs:122
+msgid "Mouse, Keybinds, Controller"
+msgstr "Ratón, teclas, mando"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:265
+msgid "Move"
+msgstr "Mover"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:269
+msgid "Move Left"
+msgstr "Izquierda"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:270
+msgid "Move Right"
+msgstr "Derecha"
+
+#: crates/etgold-client/src/ui/spectator.rs:216
+msgid "Multiview"
+msgstr "Multivista"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:247
+#: crates/etgold-client/src/ui/vote_menu.rs:256
+msgid "Mute"
+msgstr "Silenciar"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:189
+msgid "Mute Specs"
+msgstr "Silenciar espectadores"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:174
+msgid "Mute When Minimized (s_muteWhenMinimized)"
+msgstr "Silenciar al minimizar (s_muteWhenMinimized)"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:165
+msgid "Mute When Unfocused (s_muteWhenUnfocused)"
+msgstr "Silenciar sin foco (s_muteWhenUnfocused)"
+
+#: crates/etgold-client/src/ui/debriefing/pages.rs:212
+msgid "NAME"
+msgstr "NOMBRE"
+
+#: crates/etgold-client/src/ui/mod_compat_ui.rs:388
+msgid "NATIVE 32-BIT MODULE CONSENT"
+msgstr "CONSENTIMIENTO DE MÓDULO NATIVO DE 32 BITS"
+
+#: crates/etgold-client/src/ui/console/render.rs:472
+msgid "NETGRAPH"
+msgstr "GRÁFICO RED"
+
+#: crates/etgold-client/src/ui/console/render.rs:470
+msgid "NETGRAPH: ON"
+msgstr "GRÁFICO RED: SÍ"
+
+#: crates/etgold-client/src/ui/debriefing/map_vote.rs:410
+#: crates/etgold-client/src/ui/debriefing/map_vote.rs:624
+msgid "NEW"
+msgstr "NUEVO"
+
+#: crates/etgold-client/src/ui/debriefing/window.rs:697
+#: crates/etgold-client/src/ui/wizard/view.rs:570
+msgid "NEXT"
+msgstr "SIGUIENTE"
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:600
+msgid "NEXT: DEPLOY >"
+msgstr "SIGUIENTE: DESPLEGAR >"
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:323
+msgid "NEXT: WEAPON >"
+msgstr "SIGUIENTE: ARMA >"
+
+#: crates/etgold-client/src/profile/ui.rs:282
+msgid "NO"
+msgstr "NO"
+
+#: crates/etgold-client/src/ui/server_prompts.rs:238
+msgid "NO (F2)"
+msgstr "NO (F2)"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/maps.rs:155
+msgid "NO LEVELSHOT"
+msgstr "SIN VISTA PREVIA"
+
+#: crates/etgold-client/src/ui/scoreboard/draw.rs:533
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:10
+msgid "Name"
+msgstr "Nombre"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:129
+msgid "Name Mentions (cg_teamChatMention)"
+msgstr "Menciones de nombre (cg_teamChatMention)"
+
+#: crates/etgold-client/src/ui/settings.rs:123
+msgid "Name, FOV, Crosshair, Chat"
+msgstr "Nombre, FOV, mira, chat"
+
+#: crates/etgold-client/src/profile/ui.rs:200
+#: crates/etgold-client/src/ui/hud_editor.rs:306
+msgid "Name:"
+msgstr "Nombre:"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:262
+msgid "Nearby players speak from their position"
+msgstr "Los jugadores cercanos hablan desde su posición"
+
+#: crates/etgold-client/src/ui/debriefing/map_vote.rs:634
+msgid "Never"
+msgstr "Nunca"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:83
+msgid "New or better"
+msgstr "Nueva o mejor"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:128
+msgid "Next Campaign"
+msgstr "Siguiente campaña"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:121
+#: crates/etgold-client/src/ui/vote_menu.rs:220
+msgid "Next Map"
+msgstr "Siguiente mapa"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:292
+msgid "Next Weapon"
+msgstr "Siguiente arma"
+
+#: crates/etgold-client/src/ui/spectator.rs:197
+msgid "Next player"
+msgstr "Siguiente jugador"
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:827
+msgid "Next reinforcement wave in %ss"
+msgstr "Siguiente oleada de refuerzos en %ss"
+
+#: crates/etgold-client/src/ui/fireteam/overlay.rs:222
+#: crates/etgold-client/src/ui/server_prompts.rs:245
+msgid "No"
+msgstr "No"
+
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:240
+msgid "No PunkBuster"
+msgstr "Sin PunkBuster"
+
+#: crates/etgold-client/src/ui/browser/view.rs:309
+msgid "No active players reported."
+msgstr "No hay jugadores activos registrados."
+
+#: crates/etgold-client/src/ui/wizard/view.rs:253
+msgid "No existing installation was found on this system. Accept the id Software license agreement on the next step to download and verify (SHA-256) the official archives (~218 MB) into your user data folder."
+msgstr "No se encontró ninguna instalación existente en este sistema. Acepta el acuerdo de licencia de id Software en el siguiente paso para descargar y verificar (SHA-256) los archivos oficiales (~218 MB) en tu carpeta de datos."
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:498
+msgid "No fireteams on your team."
+msgstr "No hay escuadras en tu equipo."
+
+#: crates/etgold-client/src/ui/hud/map_explorer.rs:75
+msgid "No map loaded"
+msgstr "Ningún mapa cargado"
+
+#: crates/etgold-client/src/ui/browser/map_explorer.rs:180
+msgid "No maps found in mounted ET data."
+msgstr "No se encontraron mapas en los datos de ET montados."
+
+#: crates/etgold-client/src/ui/ingame_menu/view/maps.rs:112
+#: crates/etgold-client/src/ui/ingame_menu/view/votes.rs:77
+msgid "No maps found in the game data."
+msgstr "No se encontraron mapas en los datos del juego."
+
+#: crates/etgold-client/src/ui/browser/map_explorer.rs:188
+#: crates/etgold-client/src/ui/ingame_menu/view/maps.rs:117
+#: crates/etgold-client/src/ui/ingame_menu/view/votes.rs:82
+msgid "No maps match the filter."
+msgstr "Ningún mapa coincide con el filtro."
+
+#: crates/etgold-client/src/ui/settings/window.rs:347
+msgid "No matching settings."
+msgstr "No hay ajustes que coincidan."
+
+#: crates/etgold-client/src/ui/debriefing/panels.rs:129
+msgid "No messages yet."
+msgstr "Aún no hay mensajes."
+
+#: crates/etgold-client/src/ui/limbo/panels.rs:258
+msgid "No mission briefing available for this operation."
+msgstr "No hay informe de misión disponible para esta operación."
+
+#: crates/etgold-client/src/ui/browser/main_menu.rs:298
+msgid "No mods with .pk3 files found."
+msgstr "No se encontraron mods con archivos .pk3."
+
+#: crates/etgold-client/src/ui/spectator.rs:242
+msgid "No more deployments this round"
+msgstr "No quedan despliegues esta ronda"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/votes.rs:191
+msgid "No players."
+msgstr "No hay jugadores."
+
+#: crates/etgold-client/src/profile/ui.rs:160
+msgid "No profiles found. Enter a name below and click CREATE."
+msgstr "No se encontraron perfiles. Escribe un nombre abajo y pulsa CREAR."
+
+#: crates/etgold-client/src/ui/stats.rs:782
+msgid "No qualifying topshot info."
+msgstr "No hay datos de mejores tiradores."
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:250
+msgid "North up"
+msgstr "Norte arriba"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:355
+msgid "Not Ready"
+msgstr "No listo"
+
+#: crates/etgold-client/src/ui/update.rs:71
+msgid "Not checked yet this session."
+msgstr "Aún no comprobado en esta sesión."
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:438
+msgid "Not connected."
+msgstr "No conectado."
+
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:246
+msgid "Not full"
+msgstr "No lleno"
+
+#: crates/etgold-client/src/ui/settings/import.rs:439
+msgid "Not imported (exec includes; load the file by path or import them too): %s"
+msgstr "No importado (archivos incluidos por exec; cárgalos por ruta o impórtalos también): %s"
+
+#: crates/etgold-client/src/ui/hd_textures/view.rs:99
+msgid "Not installed"
+msgstr "No instalado"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:249
+msgid "Notify lines (con_numNotifies)"
+msgstr "Líneas de aviso (con_numNotifies)"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:246
+msgid "Notify time (con_notifytime)"
+msgstr "Tiempo de aviso (con_notifytime)"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:123
+msgid "Numbers"
+msgstr "Números"
+
+#: crates/etgold-client/src/ui/debriefing/window.rs:22
+msgid "OBJECTIVE"
+msgstr "OBJETIVO"
+
+#: crates/etgold-client/src/ui/limbo.rs:501
+#: crates/etgold-client/src/ui/stats.rs:797
+msgid "OBJECTIVES"
+msgstr "OBJETIVOS"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:263
+msgid "OFF"
+msgstr "NO"
+
+#: crates/etgold-client/src/ui/connection.rs:777
+#: crates/etgold-client/src/ui/limbo.rs:614
+msgid "OK"
+msgstr "ACEPTAR"
+
+#: crates/etgold-client/src/profile/ui.rs:84
+msgid "OPEN FOLDER"
+msgstr "ABRIR CARPETA"
+
+#: crates/etgold-client/src/ui/update.rs:464
+#: crates/etgold-client/src/ui/update.rs:531
+msgid "OPEN RELEASE PAGE"
+msgstr "ABRIR PÁGINA DE VERSIÓN"
+
+#: crates/etgold-client/src/ui/join_flow/view.rs:166
+msgid "OPERATION: %s"
+msgstr "OPERACIÓN: %s"
+
+#: crates/etgold-client/src/ui/browser/main_menu.rs:518
+#: crates/etgold-client/src/ui/ingame_menu/view/main.rs:194
+#: crates/etgold-client/src/ui/ingame_menu/view/main.rs:225
+#: crates/etgold-client/src/ui/settings/window.rs:116
+#: crates/etgold-client/src/ui/settings/window.rs:92
+msgid "OPTIONS"
+msgstr "OPCIONES"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:112
+msgid "OUTPUT DEVICE & FOCUS MUTE"
+msgstr "DISPOSITIVO DE SALIDA Y SILENCIO SIN FOCO"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:342
+msgid "Objectives"
+msgstr "Objetivos"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:379
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:332
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:79
+msgid "Off"
+msgstr "Desactivado"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:332
+msgid "On"
+msgstr "Activado"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:727
+msgid "Only applies in Windowed mode."
+msgstr "Solo se aplica en modo ventana."
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:414
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:468
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:533
+msgid "Opacity"
+msgstr "Opacidad"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:240
+msgid "Open speed (con_openspeed)"
+msgstr "Velocidad de apertura (con_openspeed)"
+
+#: crates/etgold-client/src/ui/vehicle_hud.rs:701
+msgid "Optic"
+msgstr "Óptica"
+
+#: crates/etgold-client/src/ui/settings/import.rs:375
+msgid "Or paste `etconfig.cfg` snippet below:"
+msgstr "O pega un fragmento de `etconfig.cfg` abajo:"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:304
+msgid "Original W:ET sprite crosshairs (cg_drawCrosshair)."
+msgstr "Miras sprite originales de W:ET (cg_drawCrosshair)."
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:446
+msgid "Outline"
+msgstr "Contorno"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:460
+msgid "Outline width (0 = none)"
+msgstr "Grosor del contorno (0 = ninguno)"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:123
+msgid "Output Device (s_device)"
+msgstr "Dispositivo de salida (s_device)"
+
+#: crates/etgold-client/src/ui/debriefing/window.rs:480
+msgid "PANELS"
+msgstr "PANELES"
+
+#: crates/etgold-client/src/ui/connection.rs:752
+msgid "PASSWORD REQUIRED"
+msgstr "CONTRASEÑA REQUERIDA"
+
+#: crates/etgold-client/src/ui/vehicle_hud.rs:640
+msgid "PERSONAL WEAPONS ACTIVE"
+msgstr "ARMAS PERSONALES ACTIVAS"
+
+#: crates/etgold-client/src/ui/browser/table.rs:148
+#: crates/etgold-client/src/ui/debriefing/pages.rs:222
+msgid "PING"
+msgstr "PING"
+
+#: crates/etgold-client/src/ui/browser/main_menu.rs:497
+msgid "PLAY"
+msgstr "JUGAR"
+
+#: crates/etgold-client/src/ui/browser/view.rs:533
+msgid "PLAY ONLINE"
+msgstr "JUGAR EN LÍNEA"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:6
+msgid "PLAYER IDENTITY"
+msgstr "IDENTIDAD DEL JUGADOR"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:626
+msgid "PLAYER IDENTITY (ETKEY)"
+msgstr "IDENTIDAD DEL JUGADOR (ETKEY)"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:658
+msgid "PLAYER PROFILE & CONTROLS"
+msgstr "PERFIL DEL JUGADOR Y CONTROLES"
+
+#: crates/etgold-client/src/ui/limbo.rs:436
+msgid "PLAYER SETUP"
+msgstr "CONFIGURACIÓN DEL JUGADOR"
+
+#: crates/etgold-client/src/ui/debriefing/pages.rs:542
+#: crates/etgold-client/src/ui/stats.rs:823
+msgid "PLAYER STATS"
+msgstr "ESTADÍSTICAS DEL JUGADOR"
+
+#: crates/etgold-client/src/ui/browser/table.rs:124
+#: crates/etgold-client/src/ui/browser/view.rs:271
+#: crates/etgold-client/src/ui/debriefing/pages.rs:550
+#: crates/etgold-client/src/ui/ingame_menu/view/votes.rs:183
+#: crates/etgold-client/src/ui/ingame_menu/view/votes.rs:24
+msgid "PLAYERS"
+msgstr "JUGADORES"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/server_info.rs:113
+msgid "PLAYERS & CVARS"
+msgstr "JUGADORES Y CVARS"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:206
+msgid "PNG (lossless)"
+msgstr "PNG (sin pérdida)"
+
+#: crates/etgold-client/src/ui/debriefing/map_vote.rs:263
+msgid "POPULARITY"
+msgstr "POPULARIDAD"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:262
+msgid "PRESETS"
+msgstr "PREAJUSTES"
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:739
+msgid "PRIMARY WEAPON"
+msgstr "ARMA PRINCIPAL"
+
+#: crates/etgold-client/src/ui/browser/main_menu.rs:400
+msgid "PROFILE >"
+msgstr "PERFIL >"
+
+#: crates/etgold-client/src/profile/ui.rs:138
+#: crates/etgold-client/src/profile/ui.rs:149
+msgid "PROFILES"
+msgstr "PERFILES"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:533
+msgid "PROPOSE"
+msgstr "PROPONER"
+
+#: crates/etgold-client/src/ui/hud_editor.rs:423
+msgid "Parent"
+msgstr "Padre"
+
+#: crates/etgold-client/src/ui/hud_editor.rs:411
+msgid "Parent anchor"
+msgstr "Anclaje padre"
+
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:325
+msgid "Password"
+msgstr "Contraseña"
+
+#: crates/etgold-client/src/ui/browser/modals.rs:44
+msgid "Password (optional)"
+msgstr "Contraseña (opcional)"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/settings.rs:87
+msgid "Password:"
+msgstr "Contraseña:"
+
+#: crates/etgold-client/src/ui/mod_compat_ui.rs:402
+msgid "Path: %s"
+msgstr "Ruta: %s"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:239
+msgid "Pause"
+msgstr "Pausa"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:346
+msgid "Pause / In-Game Menu"
+msgstr "Pausa / Menú en partida"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:221
+msgid "Per-map folders (cg_autoFolders)"
+msgstr "Carpetas por mapa (cg_autoFolders)"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:884
+msgid "Physics / Tick rate (com_maxfps)"
+msgstr "Física / Tasa de ticks (com_maxfps)"
+
+#: crates/etgold-client/src/ui/debriefing/map_vote.rs:527
+msgid "Picks: "
+msgstr "Selección: "
+
+#: crates/etgold-client/src/ui/scoreboard/draw.rs:545
+msgid "Ping"
+msgstr "Ping"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:273
+msgid "Ping (cg_drawPing)"
+msgstr "Ping (cg_drawPing)"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:246
+msgid "Play voice chats"
+msgstr "Reproducir chats de voz"
+
+#: crates/etgold-client/src/ui/stats.rs:764
+msgid "Player"
+msgstr "Jugador"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:340
+msgid "Player Stats"
+msgstr "Estadísticas de jugador"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:700
+msgid "Player name:"
+msgstr "Nombre de jugador:"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:285
+msgid "Please review and accept the official id Software Limited Use Software License Agreement before ETGold downloads the official game archives."
+msgstr "Revisa y acepta el Acuerdo de Licencia de Software de Uso Limitado oficial de id Software antes de que ETGold descargue los archivos oficiales del juego."
+
+#: crates/etgold-client/src/ui/ingame_menu/view/settings.rs:59
+msgid "Poll:"
+msgstr "Encuesta:"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:333
+msgid "Popups & Menus"
+msgstr "Ventanas y menús"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:338
+msgid "Position Offset"
+msgstr "Desplazamiento de posición"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:257
+msgid "Positional Voice (cg_voiceChatsPositional)"
+msgstr "Voz posicional (cg_voiceChatsPositional)"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:96
+msgid "Post (K43 / Garand)"
+msgstr "Poste (K43 / Garand)"
+
+#: crates/etgold-client/src/ui/connection.rs:70
+msgid "Preparing shaders & map chunks..."
+msgstr "Preparando shaders y bloques del mapa..."
+
+#: crates/etgold-client/src/ui/spectator.rs:207
+msgid "Press %s to activate multiview mode"
+msgstr "Pulsa %s para activar el modo multivista"
+
+#: crates/etgold-client/src/ui/spectator.rs:202
+msgid "Press %s to disable multiview mode"
+msgstr "Pulsa %s para desactivar el modo multivista"
+
+#: crates/etgold-client/src/ui/spectator.rs:189
+msgid "Press %s to follow next player"
+msgstr "Pulsa %s para seguir al siguiente jugador"
+
+#: crates/etgold-client/src/ui/spectator.rs:190
+msgid "Press %s to follow previous player"
+msgstr "Pulsa %s para seguir al jugador anterior"
+
+#: crates/etgold-client/src/ui/spectator.rs:188
+msgid "Press %s to open Limbo Menu"
+msgstr "Pulsa %s para abrir el menú Limbo"
+
+#: crates/etgold-client/src/ui/spectator.rs:198
+msgid "Prev player"
+msgstr "Jugador ant."
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:234
+msgid "Preview only: simulates weapon spread while firing."
+msgstr "Solo vista previa: simula la dispersión del arma al disparar."
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:17
+#: crates/etgold-client/src/ui/wizard/view.rs:707
+msgid "Preview:"
+msgstr "Vista previa:"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:293
+msgid "Previous Weapon"
+msgstr "Arma anterior"
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:42
+msgid "Previous deployment rejected: %s"
+msgstr "Despliegue anterior rechazado: %s"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:228
+msgid "Primary key: click, then press a key"
+msgstr "Tecla principal: haz clic y pulsa una tecla"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:693
+msgid "Profile:"
+msgstr "Perfil:"
+
+#: crates/etgold-client/src/ui/credits.rs:24
+msgid "Programming"
+msgstr "Programación"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:275
+msgid "Prone"
+msgstr "Tumbarse"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:320
+msgid "Propose"
+msgstr "Proponer"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:45
+#: crates/etgold-client/src/ui/fireteam/menus.rs:99
+msgid "Provide Sniper Cover"
+msgstr "Dar cobertura de francotirador"
+
+#: crates/etgold-client/src/ui/browser/view.rs:411
+msgid "PunkBuster enabled on server (cl_punkbuster 1)"
+msgstr "PunkBuster activado en el servidor (cl_punkbuster 1)"
+
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:317
+msgid "Pure"
+msgstr "Puro"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:109
+msgid "Pure 2003 W:ET SDR parity for maximum FPS."
+msgstr "Paridad SDR pura de W:ET 2003 para máximos FPS."
+
+#: crates/etgold-client/src/ui/connection.rs:232
+msgid "Pure Server"
+msgstr "Servidor puro"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:259
+msgid "Put Allies"
+msgstr "Mover a Aliados"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:258
+msgid "Put Axis"
+msgstr "Mover al Eje"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:260
+msgid "Put Spectator"
+msgstr "Mover a Espectador"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:250
+msgid "QUALITY & POST-PROCESSING"
+msgstr "CALIDAD Y POSPROCESADO"
+
+#: crates/etgold-client/src/ui/browser/main_menu.rs:446
+msgid "QUICK REJOIN"
+msgstr "RECONEXIÓN RÁPIDA"
+
+#: crates/etgold-client/src/ui/connection.rs:65
+msgid "Querying server..."
+msgstr "Consultando servidor..."
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:879
+msgid "Queued for %s %s — waiting for the next spawn wave."
+msgstr "En cola como %s %s — esperando la siguiente oleada."
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:870
+msgid "Queued for %s %s — waiting to spawn in %ss."
+msgstr "En cola como %s %s — aparición en %ss."
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:314
+msgid "Quick Chat"
+msgstr "Chat rápido"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:118
+msgid "Quick Chat Keys (cg_quickMessageAlt)"
+msgstr "Teclas de chat rápido (cg_quickMessageAlt)"
+
+#: crates/etgold-client/src/ui/fireteam/overlay.rs:313
+msgid "RALLY BLOCKED"
+msgstr "REUNIÓN BLOQUEADA"
+
+#: crates/etgold-client/src/ui/fireteam/overlay.rs:332
+msgid "RALLY CD %s"
+msgstr "REUNIÓN ESPERA %s"
+
+#: crates/etgold-client/src/ui/fireteam/overlay.rs:324
+msgid "RALLY: %s · %s"
+msgstr "REUNIÓN: %s · %s"
+
+#: crates/etgold-client/src/ui/fireteam/overlay.rs:322
+msgid "RALLY: %s/%s · %s"
+msgstr "REUNIÓN: %s/%s · %s"
+
+#: crates/etgold-client/src/ui/fireteam/overlay.rs:337
+msgid "RALLY: ACTIVE"
+msgstr "REUNIÓN: ACTIVA"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/main.rs:35
+#: crates/etgold-client/src/ui/ingame_menu/view/settings.rs:129
+msgid "RCON"
+msgstr "RCON"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:264
+msgid "READOUTS"
+msgstr "INDICADORES"
+
+#: crates/etgold-client/src/ui/debriefing/panels.rs:184
+#: crates/etgold-client/src/ui/debriefing/panels.rs:185
+#: crates/etgold-client/src/ui/debriefing/panels.rs:188
+#: crates/etgold-client/src/ui/vehicle_hud/paint.rs:307
+msgid "READY"
+msgstr "LISTO"
+
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:178
+msgid "RECENT"
+msgstr "RECIENTES"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/settings.rs:85
+#: crates/etgold-client/src/ui/ingame_menu/view/votes.rs:241
+msgid "REFEREE"
+msgstr "ÁRBITRO"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/main.rs:37
+msgid "REFEREE / RCON"
+msgstr "ÁRBITRO / RCON"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:269
+msgid "REFLECT"
+msgstr "REFLEJAR"
+
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:200
+#: crates/etgold-client/src/ui/browser/modals.rs:137
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:114
+msgid "REFRESH"
+msgstr "ACTUALIZAR"
+
+#: crates/etgold-client/src/ui/limbo.rs:425
+msgid "REINFORCEMENTS"
+msgstr "REFUERZOS"
+
+#: crates/etgold-client/src/ui/vehicle_hud.rs:599
+msgid "RELOAD  %s%"
+msgstr "RECARGA  %s%"
+
+#: crates/etgold-client/src/ui/vehicle_hud.rs:592
+msgid "RELOAD  %sS"
+msgstr "RECARGA  %sS"
+
+#: crates/etgold-client/src/ui/hd_textures/view.rs:168
+msgid "REMOVE"
+msgstr "ELIMINAR"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/main.rs:25
+msgid "REMOVE FAVORITE"
+msgstr "QUITAR FAVORITO"
+
+#: crates/etgold-client/src/profile/ui.rs:233
+msgid "RENAME"
+msgstr "RENOMBRAR"
+
+#: crates/etgold-client/src/ui/browser/main_menu.rs:514
+msgid "REPLAYS"
+msgstr "REPETICIONES"
+
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:269
+msgid "RESET"
+msgstr "RESTABLECER"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:174
+msgid "RESET %s"
+msgstr "RESTABLECER %s"
+
+#: crates/etgold-client/src/ui/hud_editor.rs:472
+msgid "RESET TO STOCK"
+msgstr "RESTABLECER ORIGINAL"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:653
+msgid "RESOLUTION & WINDOW"
+msgstr "RESOLUCIÓN Y VENTANA"
+
+#: crates/etgold-client/src/ui/update.rs:142
+#: crates/etgold-client/src/ui/update.rs:493
+msgid "RESTART TO UPDATE"
+msgstr "REINICIAR PARA ACTUALIZAR"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/main.rs:161
+msgid "RESUME"
+msgstr "REANUDAR"
+
+#: crates/etgold-client/src/ui/update.rs:448
+#: crates/etgold-client/src/ui/update.rs:511
+msgid "RETRY"
+msgstr "REINTENTAR"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:509
+msgid "RETRY DOWNLOAD"
+msgstr "REINTENTAR DESCARGA"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:765
+msgid "REVERT"
+msgstr "REVERTIR"
+
+#: crates/etgold-client/src/ui/debriefing/pages.rs:375
+msgid "ROLL OF HONOR"
+msgstr "CUADRO DE HONOR"
+
+#: crates/etgold-client/src/ui/browser/view.rs:284
+msgid "RULES"
+msgstr "REGLAS"
+
+#: crates/etgold-client/src/ui/console/render.rs:623
+msgid "RUN"
+msgstr "EJECUTAR"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:313
+msgid "Rain / Snow (cg_atmosphericEffects)"
+msgstr "Lluvia / Nieve (cg_atmosphericEffects)"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:424
+msgid "Rain Wetness & Puddles"
+msgstr "Humedad de lluvia y charcos"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:429
+msgid "Rain wetness & ripples on rain maps"
+msgstr "Humedad y ondas de lluvia en mapas lluviosos"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:929
+msgid "Raise gamma until the left square is barely visible and the right one is not washed out."
+msgstr "Sube el gamma hasta que el cuadrado izquierdo sea apenas visible y el derecho no quede lavado."
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:368
+msgid "Rank"
+msgstr "Rango"
+
+#: crates/etgold-client/src/ui/debriefing/pages.rs:616
+msgid "Rank:"
+msgstr "Rango:"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:141
+msgid "Raw Unfiltered Mouse Input (in_raw)"
+msgstr "Entrada directa del ratón sin filtrar (in_raw)"
+
+#: crates/etgold-client/src/ui/scoreboard/draw.rs:546
+msgid "Rdy"
+msgstr "Lst"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:354
+msgid "Ready"
+msgstr "Listo"
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:832
+msgid "Ready to deploy on the next available spawn"
+msgstr "Listo para desplegar en el próximo punto disponible"
+
+#: crates/etgold-client/src/ui/connection.rs:67
+msgid "Receiving gamestate..."
+msgstr "Recibiendo estado de partida..."
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:202
+msgid "Recommendation"
+msgstr "Recomendación"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:357
+msgid "Record Replay"
+msgstr "Grabar repetición"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:95
+msgid "Record demo"
+msgstr "Grabar demo"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:35
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:119
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:147
+msgid "Red"
+msgstr "Rojo"
+
+#: crates/etgold-client/src/ui/browser/view.rs:442
+msgid "Refresh selected server"
+msgstr "Actualizar servidor seleccionado"
+
+#: crates/etgold-client/src/ui/spectator.rs:286
+msgid "Reinforce"
+msgstr "Refuerzos"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:278
+msgid "Reinforcement Timer (cg_drawReinforcementTime)"
+msgstr "Temporizador de refuerzos (cg_drawReinforcementTime)"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:266
+msgid "Reinforcement Warning (cg_reinforceWarningAudio)"
+msgstr "Aviso de refuerzos (cg_reinforceWarningAudio)"
+
+#: crates/etgold-client/src/ui/update.rs:219
+msgid "Releases: %s"
+msgstr "Versiones: %s"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:286
+msgid "Reload Weapon"
+msgstr "Recargar arma"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:250
+msgid "Remove Referee"
+msgstr "Quitar árbitro"
+
+#: crates/etgold-client/src/profile/ui.rs:368
+msgid "Renamed \"%s\" to \"%s\"."
+msgstr "Renombrado \"%s\" a \"%s\"."
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:866
+msgid "Render FPS cap (r_maxfps)"
+msgstr "Límite de FPS de renderizado (r_maxfps)"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:730
+msgid "Render scale (r_scale)"
+msgstr "Escala de renderizado (r_scale)"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:32
+#: crates/etgold-client/src/ui/fireteam/menus.rs:82
+msgid "Repair Objective"
+msgstr "Reparar objetivo"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/settings.rs:158
+msgid "Replies appear in the console (~)."
+msgstr "Las respuestas aparecen en la consola (~)."
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:536
+msgid "Requires %s Lv%s"
+msgstr "Requiere %s Nv.%s"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:134
+#: crates/etgold-client/src/ui/vote_menu.rs:218
+msgid "Reset Match"
+msgstr "Reiniciar partida"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:678
+msgid "Resolution (r_mode)"
+msgstr "Resolución (r_mode)"
+
+#: crates/etgold-client/src/ui/fireteam/commands.rs:97
+msgid "Response Sent"
+msgstr "Respuesta enviada"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:124
+msgid "Restart Campaign"
+msgstr "Reiniciar campaña"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:122
+#: crates/etgold-client/src/ui/vote_menu.rs:219
+msgid "Restart Map"
+msgstr "Reiniciar mapa"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:40
+#: crates/etgold-client/src/ui/fireteam/menus.rs:92
+msgid "Resupply Me"
+msgstr "Dame munición"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:39
+#: crates/etgold-client/src/ui/fireteam/menus.rs:91
+msgid "Resupply Squad"
+msgstr "Reabastecer escuadra"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:110
+msgid "Reticle Color"
+msgstr "Color de retícula"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:102
+msgid "Reticle Line Thickness"
+msgstr "Grosor de línea de retícula"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:88
+msgid "Reticle Style (cg_scopeReticleStyle)"
+msgstr "Estilo de retícula (cg_scopeReticleStyle)"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/main.rs:210
+msgid "Return to the Main Menu"
+msgstr "Volver al menú principal"
+
+#: crates/etgold-client/src/ui/hd_textures/view.rs:136
+msgid "Return to the main menu to manage the HD texture & PBR pack."
+msgstr "Vuelve al menú principal para gestionar el paquete de texturas HD y PBR."
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:30
+#: crates/etgold-client/src/ui/fireteam/menus.rs:78
+msgid "Revive Me"
+msgstr "Reanímame"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:29
+#: crates/etgold-client/src/ui/fireteam/menus.rs:77
+msgid "Revive Team Mate"
+msgstr "Reanimar compañero"
+
+#: crates/etgold-client/src/ui/state/roster.rs:84
+msgid "Revive fallen teammates with syringe and drop health packs."
+msgstr "Reanima a compañeros caídos con la jeringa y suelta botiquines."
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:482
+msgid "Rounded"
+msgstr "Redondeado"
+
+#: crates/etgold-client/src/ui/hud_editor.rs:294
+msgid "SAVE"
+msgstr "GUARDAR"
+
+#: crates/etgold-client/src/ui/debriefing/window.rs:626
+#: crates/etgold-client/src/ui/scoreboard/draw.rs:214
+#: crates/etgold-client/src/ui/scoreboard/draw.rs:236
+msgid "SCOREBOARD"
+msgstr "MARCADOR"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:193
+msgid "SCREENSHOTS & DEMOS"
+msgstr "CAPTURAS Y DEMOS"
+
+#: crates/etgold-client/src/ui/limbo/panels.rs:624
+msgid "SECONDARY"
+msgstr "SECUNDARIA"
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:469
+#: crates/etgold-client/src/ui/join_flow/steps.rs:788
+msgid "SECONDARY WEAPON"
+msgstr "ARMA SECUNDARIA"
+
+#: crates/etgold-client/src/ui/join_flow/view.rs:345
+msgid "SELECTED:"
+msgstr "SELECCIONADO:"
+
+#: crates/etgold-client/src/ui/debriefing/panels.rs:174
+#: crates/etgold-client/src/ui/ingame_menu/view/settings.rs:118
+#: crates/etgold-client/src/ui/ingame_menu/view/settings.rs:150
+msgid "SEND"
+msgstr "ENVIAR"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/server_info.rs:96
+msgid "SERVER"
+msgstr "SERVIDOR"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:168
+msgid "SERVER AUTODOWNLOADS"
+msgstr "DESCARGAS AUTOMÁTICAS"
+
+#: crates/etgold-client/src/ui/connection.rs:753
+msgid "SERVER FULL"
+msgstr "SERVIDOR LLENO"
+
+#: crates/etgold-client/src/ui/browser/modals.rs:106
+#: crates/etgold-client/src/ui/ingame_menu/view/main.rs:190
+msgid "SERVER INFO"
+msgstr "INFO DEL SERVIDOR"
+
+#: crates/etgold-client/src/ui/browser/view.rs:127
+msgid "SERVER INSPECTOR"
+msgstr "INSPECTOR DE SERVIDOR"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:321
+msgid "SERVER MODS"
+msgstr "MODS DEL SERVIDOR"
+
+#: crates/etgold-client/src/ui/browser/table.rs:100
+msgid "SERVER NAME"
+msgstr "NOMBRE DEL SERVIDOR"
+
+#: crates/etgold-client/src/ui/browser/table.rs:74
+msgid "SERVERS"
+msgstr "SERVIDORES"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:429
+msgid "SHA-256 Verified"
+msgstr "Verificado SHA-256"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:71
+msgid "SNIPER SCOPE & OPTICS"
+msgstr "MIRA DE FRANCOTIRADOR Y ÓPTICA"
+
+#: crates/etgold-client/src/ui/limbo.rs:511
+msgid "SPAWN: %s"
+msgstr "APARICIÓN: %s"
+
+#: crates/etgold-client/src/ui/limbo/panels.rs:701
+#: crates/etgold-client/src/ui/spectator.rs:182
+msgid "SPECTATOR"
+msgstr "ESPECTADOR"
+
+#: crates/etgold-client/src/ui/limbo.rs:590
+msgid "SPECTATOR — Join Axis or Allies to select a class and weapon."
+msgstr "ESPECTADOR — Únete al Eje o a los Aliados para elegir clase y arma."
+
+#: crates/etgold-client/src/ui/scoreboard/draw.rs:344
+msgid "SPECTATORS"
+msgstr "ESPECTADORES"
+
+#: crates/etgold-client/src/ui/debriefing/pages.rs:141
+msgid "SPECTATORS (%s):"
+msgstr "ESPECTADORES (%s):"
+
+#: crates/etgold-client/src/ui/debriefing/window.rs:646
+#: crates/etgold-client/src/ui/stats.rs:733
+msgid "STATS"
+msgstr "ESTADÍSTICAS"
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:18
+msgid "STEP 1 — CHOOSE YOUR TEAM"
+msgstr "PASO 1 — ELIGE TU EQUIPO"
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:211
+msgid "STEP 2 — CHOOSE YOUR CLASS"
+msgstr "PASO 2 — ELIGE TU CLASE"
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:349
+msgid "STEP 3 — PRIMARY WEAPON"
+msgstr "PASO 3 — ARMA PRINCIPAL"
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:641
+msgid "STEP 4 — REVIEW & DEPLOY"
+msgstr "PASO 4 — REVISAR Y DESPLEGAR"
+
+#: crates/etgold-client/src/ui/debriefing/window.rs:23
+msgid "STOPWATCH"
+msgstr "CRONÓMETRO"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/main.rs:221
+msgid "SWITCH MAP"
+msgstr "CAMBIAR MAPA"
+
+#: crates/etgold-client/src/ui/settings/import.rs:333
+msgid "Safely imports compatible W:ET / ET:Legacy keybinds, player name, mouse sensitivity, FOV, and audio cvars while ignoring legacy OpenGL & PunkBuster settings."
+msgstr "Importa de forma segura teclas, nombre de jugador, sensibilidad del ratón, FOV y cvars de audio compatibles de W:ET / ET:Legacy ignorando ajustes antiguos de OpenGL y PunkBuster."
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:97
+msgid "Save stats"
+msgstr "Guardar estadísticas"
+
+#: crates/etgold-client/src/ui/hud_editor.rs:446
+msgid "Scale %"
+msgstr "Escala %"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:732
+msgid "Scales display/render resolution factor (HiDPI / scaling)."
+msgstr "Escala el factor de resolución de pantalla/renderizado (HiDPI / escala)."
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:76
+msgid "Scope Optics (cg_scopeOptics)"
+msgstr "Óptica de mira (cg_scopeOptics)"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:170
+msgid "Scoped Sensitivity Scale"
+msgstr "Escala de sensibilidad con mira"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:380
+msgid "Scoped weapons"
+msgstr "Armas con mira"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:96
+msgid "Screenshot"
+msgstr "Captura de pantalla"
+
+#: crates/etgold-client/src/ui/settings.rs:286
+msgid "Screenshots"
+msgstr "Capturas"
+
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:226
+msgid "Search server, map, mod..."
+msgstr "Buscar servidor, mapa, mod..."
+
+#: crates/etgold-client/src/ui/settings/window.rs:319
+msgid "Search settings..."
+msgstr "Buscar ajustes..."
+
+#: crates/etgold-client/src/ui/vehicle_hud.rs:695
+msgid "Seat"
+msgstr "Asiento"
+
+#: crates/etgold-client/src/ui/hud_editor.rs:457
+msgid "Secondary colour"
+msgstr "Color secundario"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:230
+msgid "Secondary key: click, then press a key"
+msgstr "Tecla secundaria: haz clic y pulsa una tecla"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:322
+msgid "Select All Members"
+msgstr "Seleccionar todos los miembros"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:324
+msgid "Select Member #1"
+msgstr "Seleccionar miembro #1"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:325
+msgid "Select Member #2"
+msgstr "Seleccionar miembro #2"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:326
+msgid "Select Member #3"
+msgstr "Seleccionar miembro #3"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:327
+msgid "Select Member #4"
+msgstr "Seleccionar miembro #4"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:328
+msgid "Select Member #5"
+msgstr "Seleccionar miembro #5"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:329
+msgid "Select Member #6"
+msgstr "Seleccionar miembro #6"
+
+#: crates/etgold-client/src/ui/browser/map_explorer.rs:276
+msgid "Select a map to explore offline"
+msgstr "Selecciona un mapa para explorar sin conexión"
+
+#: crates/etgold-client/src/ui/debriefing/pages.rs:578
+msgid "Select a player to inspect stats."
+msgstr "Selecciona un jugador para inspeccionar estadísticas."
+
+#: crates/etgold-client/src/ui/browser/modals.rs:157
+msgid "Select a server from the list to inspect its details."
+msgstr "Selecciona un servidor de la lista para ver sus detalles."
+
+#: crates/etgold-client/src/ui/browser/view.rs:451
+msgid "Select a server to inspect players, rules, and map preview."
+msgstr "Selecciona un servidor para ver jugadores, reglas y vista previa."
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:20
+msgid "Select a team to choose your class and loadout, or spectate the match."
+msgstr "Selecciona un equipo para elegir clase y equipo, o observa la partida."
+
+#: crates/etgold-client/src/ui/mod_compat_ui.rs:332
+msgid "Select the next map:"
+msgstr "Selecciona el siguiente mapa:"
+
+#: crates/etgold-client/src/ui/debriefing/map_vote.rs:529
+msgid "Selected: "
+msgstr "Seleccionado: "
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:291
+msgid "Selfkill"
+msgstr "Suicidio"
+
+#: crates/etgold-client/src/ui/mod_compat_ui.rs:391
+msgid "Server '%s' requests running a native '%s' module in a separate etgold-bridge32 process. It runs with your account's permissions and can read and write your files, so only allow modules you trust:"
+msgstr "El servidor '%s' solicita ejecutar un módulo nativo '%s' en un proceso etgold-bridge32 separado. Se ejecuta con los permisos de tu cuenta y puede leer y escribir archivos; permite solo módulos de confianza:"
+
+#: crates/etgold-client/src/ui/browser/modals.rs:33
+msgid "Server Address (ip:port)"
+msgstr "Dirección del servidor (ip:puerto)"
+
+#: crates/etgold-client/src/ui/settings.rs:124
+msgid "Server Downloads, Updates"
+msgstr "Descargas del servidor, actualizaciones"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:327
+msgid "Server Effects (cg_modEffects)"
+msgstr "Efectos del servidor (cg_modEffects)"
+
+#: crates/etgold-client/src/ui/connection.rs:135
+msgid "Server Full"
+msgstr "Servidor lleno"
+
+#: crates/etgold-client/src/ui/hd_textures/view.rs:87
+msgid "Set up the base game to manage the HD texture & PBR pack."
+msgstr "Configura el juego base para gestionar el paquete de texturas HD y PBR."
+
+#: crates/etgold-client/src/ui/connection.rs:707
+msgid "Settling map geometry..."
+msgstr "Ajustando geometría del mapa..."
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:460
+msgid "Shadow Filtering"
+msgstr "Filtrado de sombras"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:316
+msgid "Shape"
+msgstr "Forma"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:282
+msgid "Show"
+msgstr "Mostrar"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:337
+msgid "Show Command Map"
+msgstr "Mostrar mapa táctico"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:282
+msgid "Show Crosshair"
+msgstr "Mostrar mira"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:336
+msgid "Show Limbo Menu"
+msgstr "Mostrar menú Limbo"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:335
+msgid "Show Scores"
+msgstr "Mostrar marcador"
+
+#: crates/etgold-client/src/ui/hud_editor.rs:336
+msgid "Show hidden components"
+msgstr "Mostrar componentes ocultos"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:250
+msgid "Show text"
+msgstr "Mostrar texto"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:225
+msgid "Shown"
+msgstr "Visible"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:141
+msgid "Shuffle (No Restart)"
+msgstr "Mezclar (sin reinicio)"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:136
+#: crates/etgold-client/src/ui/vote_menu.rs:221
+msgid "Shuffle Teams"
+msgstr "Mezclar equipos"
+
+#: crates/etgold-client/src/ui/join_flow/view.rs:550
+msgid "Signals"
+msgstr "Señales"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:519
+msgid "Size"
+msgstr "Tamaño"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:539
+msgid "Skip HD textures"
+msgstr "Omitir texturas HD"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:391
+msgid "Sky IBL Reflections"
+msgstr "Reflejos IBL del cielo"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:294
+msgid "Slot 1 - Melee"
+msgstr "Ranura 1 - Cuerpo a cuerpo"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:303
+msgid "Slot 10"
+msgstr "Ranura 10"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:295
+msgid "Slot 2 - One Handed"
+msgstr "Ranura 2 - Una mano"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:296
+msgid "Slot 3 - Two Handed"
+msgstr "Ranura 3 - Dos manos"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:297
+msgid "Slot 4 - Grenade"
+msgstr "Ranura 4 - Granada"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:298
+msgid "Slot 5 - Special 1"
+msgstr "Ranura 5 - Especial 1"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:299
+msgid "Slot 6 - Special 2"
+msgstr "Ranura 6 - Especial 2"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:300
+msgid "Slot 7 - Special 3"
+msgstr "Ranura 7 - Especial 3"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:301
+msgid "Slot 8 - Binoculars"
+msgstr "Ranura 8 - Prismáticos"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:302
+msgid "Slot 9"
+msgstr "Ranura 9"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:274
+msgid "Snapshot Info (cg_drawSnapshot)"
+msgstr "Info de instantánea (cg_drawSnapshot)"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:57
+#: crates/etgold-client/src/ui/fireteam/menus.rs:585
+#: crates/etgold-client/src/ui/state/roster.rs:59
+msgid "Soldier"
+msgstr "Soldado"
+
+#: crates/etgold-client/src/ui/limbo/panels.rs:780
+msgid "Spawn Point: %s"
+msgstr "Punto de aparición: %s"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/server_info.rs:39
+msgid "Spec"
+msgstr "Esp."
+
+#: crates/etgold-client/src/ui/credits.rs:35
 msgid "Special thanks"
 msgstr "Agradecimientos especiales"
+
+#: crates/etgold-client/src/ui/state/roster.rs:24
+msgid "Spectator"
+msgstr "Espectador"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:359
+msgid "Spectator Multiview"
+msgstr "Multivista de espectador"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:271
+msgid "Speed (cg_drawSpeed)"
+msgstr "Velocidad (cg_drawSpeed)"
+
+#: crates/etgold-client/src/ui/browser/modals.rs:233
+#: crates/etgold-client/src/ui/wizard/view.rs:415
+msgid "Speed: %s"
+msgstr "Velocidad: %s"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:231
+msgid "Spread"
+msgstr "Dispersión"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:491
+msgid "Spread Expansion"
+msgstr "Expansión por dispersión"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:277
+msgid "Sprint"
+msgstr "Esprintar"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:319
+msgid "Sprite"
+msgstr "Sprite"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:7
+msgid "Sprite A"
+msgstr "Sprite A"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:8
+msgid "Sprite B"
+msgstr "Sprite B"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:9
+msgid "Sprite C"
+msgstr "Sprite C"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:10
+msgid "Sprite D"
+msgstr "Sprite D"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:11
+msgid "Sprite E"
+msgstr "Sprite E"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:12
+msgid "Sprite F"
+msgstr "Sprite F"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:13
+msgid "Sprite G"
+msgstr "Sprite G"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:14
+msgid "Sprite H"
+msgstr "Sprite H"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:15
+msgid "Sprite I"
+msgstr "Sprite I"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:16
+msgid "Sprite J"
+msgstr "Sprite J"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:242
+msgid "Square"
+msgstr "Cuadrado"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:133
+#: crates/etgold-client/src/ui/vote_menu.rs:217
+msgid "Start Match"
+msgstr "Iniciar partida"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/settings.rs:63
+msgid "Start Poll"
+msgstr "Iniciar encuesta"
+
+#: crates/etgold-client/src/ui/state/roster.rs:89
+msgid "Steal uniforms, plant satchels, snipe & deploy smoke."
+msgstr "Roba uniformes, coloca cargas explosivas, usa francotirador y humo."
+
+#: crates/etgold-client/src/ui/hd_textures/view.rs:85
+msgid "Strictly cosmetic — safe on sv_pure 1 servers."
+msgstr "Estrictamente cosmético — seguro en servidores sv_pure 1."
+
+#: crates/etgold-client/src/ui/hud_editor.rs:453
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:290
+msgid "Style"
+msgstr "Estilo"
+
+#: crates/etgold-client/src/ui/settings/import.rs:362
+msgid "Successfully loaded and imported etconfig.cfg."
+msgstr "etconfig.cfg cargado e importado correctamente."
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:413
+msgid "Surface Micro-Detail"
+msgstr "Microdetalle de superficie"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:203
+msgid "Surrender"
+msgstr "Rendirse"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:145
+#: crates/etgold-client/src/ui/vote_menu.rs:222
+msgid "Swap Teams"
+msgstr "Intercambiar equipos"
+
+#: crates/etgold-client/src/ui/browser/main_menu.rs:411
+msgid "Switch or manage player profiles"
+msgstr "Cambiar o gestionar perfiles de jugador"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:285
+msgid "Switch to Alternate"
+msgstr "Cambiar a modo alternativo"
+
+#: crates/etgold-client/src/profile/ui.rs:335
+msgid "Switched to profile \"%s\"."
+msgstr "Cambiado al perfil \"%s\"."
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:130
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:137
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:149
+msgid "System Default"
+msgstr "Predeterminado del sistema"
+
+#: crates/etgold-client/src/ui/server_prompts.rs:194
+msgid "TAP OUT"
+msgstr "RENDIRSE"
+
+#: crates/etgold-client/src/ui/join_flow.rs:126
+#: crates/etgold-client/src/ui/join_flow/steps.rs:673
+#: crates/etgold-client/src/ui/state.rs:204
+msgid "TEAM"
+msgstr "EQUIPO"
+
+#: crates/etgold-client/src/ui/server_prompts.rs:189
+msgid "TEAMKILL"
+msgstr "FUEGO AMIGO"
+
+#: crates/etgold-client/src/ui/debriefing/window.rs:27
+msgid "TERRITORY"
+msgstr "TERRITORIO"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:204
+msgid "TGA (lossless)"
+msgstr "TGA (sin pérdida)"
+
+#: crates/etgold-client/src/ui/debriefing/window.rs:54
+msgid "TICKETS EXHAUSTED"
+msgstr "TIQUES AGOTADOS"
+
+#: crates/etgold-client/src/ui/debriefing/window.rs:55
+msgid "TIME LIMIT"
+msgstr "LÍMITE DE TIEMPO"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/settings.rs:37
+msgid "TIMELIMIT & POLL"
+msgstr "LÍMITE DE TIEMPO Y ENCUESTA"
+
+#: crates/etgold-client/src/ui/debriefing/panels.rs:143
+msgid "TO FIRETEAM"
+msgstr "A ESCUADRA"
+
+#: crates/etgold-client/src/ui/debriefing/panels.rs:141
+msgid "TO GLOBAL"
+msgstr "A TODOS"
+
+#: crates/etgold-client/src/ui/debriefing/panels.rs:142
+msgid "TO TEAM"
+msgstr "A EQUIPO"
+
+#: crates/etgold-client/src/ui/vehicle_hud.rs:625
+msgid "TOP MG  %s%"
+msgstr "AMETR. SUP.  %s%"
+
+#: crates/etgold-client/src/ui/vehicle_hud.rs:616
+msgid "TOP MG  OVERHEATED"
+msgstr "AMETR. SUP.  RECALENTADA"
+
+#: crates/etgold-client/src/ui/stats.rs:752
+msgid "TOPSHOTS"
+msgstr "MEJORES TIRADORES"
+
+#: crates/etgold-client/src/ui/mod_compat_ui.rs:410
+msgid "TRUST SHA-256"
+msgstr "CONFIAR EN SHA-256"
+
+#: crates/etgold-client/src/ui/browser/table.rs:136
+msgid "TYPE"
+msgstr "TIPO"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:356
+msgid "Take Screenshot"
+msgstr "Hacer captura"
+
+#: crates/etgold-client/src/ui/spectator.rs:284
+msgid "Tap out"
+msgstr "Ir al limbo"
+
+#: crates/etgold-client/src/ui/server_prompts.rs:196
+msgid "Tap out and spectate until the next round?"
+msgstr "¿Ir al limbo y observar hasta la siguiente ronda?"
+
+#: crates/etgold-client/src/ui/server_prompts.rs:198
+msgid "Tap out to the next reinforcement wave?"
+msgstr "¿Ir al limbo hasta la siguiente oleada de refuerzos?"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:359
+msgid "Target Info (cg_drawCrosshairInfo)"
+msgstr "Info del objetivo (cg_drawCrosshairInfo)"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:355
+msgid "Target Names (cg_drawCrosshairNames)"
+msgstr "Nombres del objetivo (cg_drawCrosshairNames)"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:235
+msgid "Team"
+msgstr "Equipo"
+
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:361
+msgid "Team Balance"
+msgstr "Equilibrio de equipos"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:312
+msgid "Team Chat"
+msgstr "Chat de equipo"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:126
+msgid "Team Chats Only (cg_teamChatsOnly)"
+msgstr "Solo chat de equipo (cg_teamChatsOnly)"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:343
+msgid "Team Selection"
+msgstr "Selección de equipo"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:253
+msgid "Team Voice Only (cg_teamVoiceChatsOnly)"
+msgstr "Solo voz de equipo (cg_teamVoiceChatsOnly)"
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:31
+msgid "Team lock is active on this server — locked teams may require a referee invite."
+msgstr "El bloqueo de equipos está activo — los equipos bloqueados pueden requerir invitación de un árbitro."
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:254
+msgid "Team only"
+msgstr "Solo equipo"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:234
+msgid "Text scale (con_scale)"
+msgstr "Escala de texto (con_scale)"
+
+#: crates/etgold-client/src/ui/update.rs:97
+msgid "The ETGold %s installer is ready."
+msgstr "El instalador de ETGold %s está listo."
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:47
+msgid "The HUD editor (edithud) is available in game."
+msgstr "El editor de HUD (edithud) está disponible en partida."
+
+#: crates/etgold-client/src/ui/update.rs:479
+msgid "The download is checked against the release's SHA-256 checksums before anything is replaced."
+msgstr "La descarga se comprueba con las sumas SHA-256 de la versión antes de reemplazar nada."
+
+#: crates/etgold-client/src/ui/connection.rs:820
+msgid "The server is full and redirects you to:"
+msgstr "El servidor está lleno y te redirige a:"
+
+#: crates/etgold-client/src/ui/update.rs:489
+msgid "The update is installed. Your configs, profiles and game files are unchanged."
+msgstr "La actualización está instalada. Tus configuraciones, perfiles y archivos del juego siguen intactos."
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:425
+msgid "Thickness"
+msgstr "Grosor"
+
+#: crates/etgold-client/src/ui/scoreboard/draw.rs:543
+msgid "Time"
+msgstr "Tiempo"
+
+#: crates/etgold-client/src/ui/debriefing/pages.rs:617
+msgid "Time:"
+msgstr "Tiempo:"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/settings.rs:39
+msgid "Timelimit (min):"
+msgstr "Límite de tiempo (min):"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:341
+msgid "Top Shots"
+msgstr "Mejores tiradores"
+
+#: crates/etgold-client/src/ui/hud_layout.rs:141
+msgid "Top left"
+msgstr "Arriba izquierda"
+
+#: crates/etgold-client/src/ui/hud_layout.rs:142
+msgid "Top middle"
+msgstr "Arriba centro"
+
+#: crates/etgold-client/src/ui/hud_layout.rs:143
+msgid "Top right"
+msgstr "Arriba derecha"
+
+#: crates/etgold-client/src/ui/debriefing/panels.rs:171
+msgid "Type message..."
+msgstr "Escribe un mensaje..."
+
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:282
+msgid "Type:"
+msgstr "Tipo:"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:143
+msgid "UI Language (cl_lang)"
+msgstr "Idioma de interfaz (cl_lang)"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:267
+msgid "ULTRA"
+msgstr "ULTRA"
+
+#: crates/etgold-client/src/ui/input_hints.rs:168
+#: crates/etgold-client/src/ui/input_hints.rs:232
+msgid "UNBOUND"
+msgstr "SIN ASIGNAR"
+
+#: crates/etgold-client/src/ui/browser/modals.rs:142
+#: crates/etgold-client/src/ui/browser/view.rs:430
+msgid "UNFAVORITE"
+msgstr "QUITAR FAVORITO"
+
+#: crates/etgold-client/src/ui/browser/view.rs:402
+msgid "UNSUPPORTED MOD"
+msgstr "MOD NO COMPATIBLE"
+
+#: crates/etgold-client/src/ui/hd_textures/view.rs:146
+msgid "UPDATE & ENABLE"
+msgstr "ACTUALIZAR Y ACTIVAR"
+
+#: crates/etgold-client/src/ui/update.rs:144
+msgid "UPDATE FAILED"
+msgstr "ACTUALIZACIÓN FALLIDA"
+
+#: crates/etgold-client/src/ui/update.rs:133
+msgid "UPDATE TO %s"
+msgstr "ACTUALIZAR A %s"
+
+#: crates/etgold-client/src/ui/update.rs:170
+msgid "UPDATES"
+msgstr "ACTUALIZACIONES"
+
+#: crates/etgold-client/src/ui/update.rs:140
+msgid "UPDATING…"
+msgstr "ACTUALIZANDO…"
+
+#: crates/etgold-client/src/ui/update.rs:136
+msgid "UPDATING… %s%"
+msgstr "ACTUALIZANDO… %s%"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:223
+msgid "USE DETECTED INSTALLATION"
+msgstr "USAR INSTALACIÓN DETECTADA"
+
+#: crates/etgold-client/src/profile/ui.rs:93
+msgid "USE SAFE SETTINGS"
+msgstr "USAR AJUSTES SEGUROS"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:248
+#: crates/etgold-client/src/ui/vote_menu.rs:257
+msgid "Un-Mute"
+msgstr "Quitar silencio"
+
+#: crates/etgold-client/src/ui/hd_textures/view.rs:20
+msgid "Unified WebP HD diffuse and PBR textures for stock Wolf:ET maps, vehicles, models, and HUD."
+msgstr "Texturas difusas WebP HD y PBR unificadas para mapas, vehículos, modelos y HUD originales de Wolf:ET."
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:255
+msgid "Unknown commands chat (con_autochat)"
+msgstr "Enviar comandos desconocidos al chat (con_autochat)"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:878
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:896
+msgid "Unlimited"
+msgstr "Ilimitado"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:233
+msgid "Unlock Specs"
+msgstr "Desbloquear espectadores"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:224
+msgid "Unlock Teams"
+msgstr "Desbloquear equipos"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:196
+msgid "Unmute Specs"
+msgstr "Activar voz a espectadores"
+
+#: crates/etgold-client/src/ui/vote_menu.rs:240
+msgid "Unpause"
+msgstr "Reanudar"
+
+#: crates/etgold-client/src/ui/connection.rs:233
+msgid "Unpure Server"
+msgstr "Servidor no puro"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:750
+msgid "Unsaved display changes — revert after %s s unless confirmed."
+msgstr "Cambios de pantalla sin guardar — se revertirán en %s s si no se confirman."
+
+#: crates/etgold-client/src/ui/hd_textures/view.rs:103
+msgid "Update available — re-download required to activate latest HD & PBR pack"
+msgstr "Actualización disponible — se requiere volver a descargar para activar el paquete HD y PBR más reciente"
+
+#: crates/etgold-client/src/ui/update.rs:74
+msgid "Update check failed: %s"
+msgstr "Error al buscar actualizaciones: %s"
+
+#: crates/etgold-client/src/ui/update.rs:207
+msgid "Updates install from the main menu, never during a match."
+msgstr "Las actualizaciones se instalan desde el menú principal, nunca durante una partida."
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:289
+msgid "Use (Activate)"
+msgstr "Usar (Activar)"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:179
+msgid "Use HTTP downloads when offered (cl_wwwDownload)"
+msgstr "Usar descargas HTTP si están disponibles (cl_wwwDownload)"
+
+#: crates/etgold-client/src/ui/debriefing/window.rs:200
+msgid "VICTORY"
+msgstr "VICTORIA"
+
+#: crates/etgold-client/src/ui/settings.rs:107
+msgid "VIDEO & GRAPHICS"
+msgstr "VÍDEO Y GRÁFICOS"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:213
+msgid "VIEW & COMPASS"
+msgstr "VISTA Y BRÚJULA"
+
+#: crates/etgold-client/src/ui/update.rs:204
+msgid "VIEW UPDATE"
+msgstr "VER ACTUALIZACIÓN"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:254
+msgid "VISUAL LAB (EXPERIMENTAL) →"
+msgstr "LABORATORIO VISUAL (EXPERIMENTAL) →"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/main.rs:186
+#: crates/etgold-client/src/ui/ingame_menu/view/votes.rs:222
+msgid "VOTE"
+msgstr "VOTAR"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/votes.rs:17
+msgid "VOTE CATEGORY"
+msgstr "CATEGORÍA DE VOTO"
+
+#: crates/etgold-client/src/ui/debriefing/window.rs:589
+#: crates/etgold-client/src/ui/debriefing/window.rs:665
+#: crates/etgold-client/src/ui/debriefing/window.rs:681
+msgid "VOTE NOW"
+msgstr "VOTAR AHORA"
+
+#: crates/etgold-client/src/ui/hud/readouts.rs:117
+msgid ""
+"VOTE(%s): %s\n"
+"Yes(F1): %s, No(F2): %s%s"
+msgstr ""
+"VOTACIÓN(%s): %s\n"
+"Sí(F1): %s, No(F2): %s%s"
+
+#: crates/etgold-client/src/ui/debriefing/map_vote.rs:262
+msgid "VOTES"
+msgstr "VOTOS"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:374
+msgid "Verifying SHA-256"
+msgstr "Verificando SHA-256"
+
+#: crates/etgold-client/src/ui/hd_textures/view.rs:58
+msgid "Verifying download…"
+msgstr "Verificando descarga…"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:863
+msgid "Vertical sync (r_swapInterval)"
+msgstr "Sincronización vertical (r_swapInterval)"
+
+#: crates/etgold-client/src/ui/settings.rs:283
+msgid "View / HUD"
+msgstr "Vista / HUD"
+
+#: crates/etgold-client/src/ui/browser/main_menu.rs:556
+msgid "View Changelog"
+msgstr "Ver cambios"
+
+#: crates/etgold-client/src/ui/spectator.rs:226
+msgid "Viewing %s"
+msgstr "Viendo a %s"
+
+#: crates/etgold-client/src/ui/hud_editor.rs:386
+msgid "Visible"
+msgstr "Visible"
+
+#: crates/etgold-client/src/ui/settings.rs:278
+msgid "Visual Lab"
+msgstr "Laboratorio visual"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:249
+msgid "Voice Chat Text (cg_voiceText)"
+msgstr "Texto de chat de voz (cg_voiceText)"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:245
+msgid "Voice Chats (cg_voiceChats)"
+msgstr "Chats de voz (cg_voiceChats)"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/votes.rs:124
+msgid "Vote Campaign"
+msgstr "Votar campaña"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/votes.rs:161
+msgid "Vote Gametype"
+msgstr "Votar modo"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/votes.rs:115
+msgid "Vote Map"
+msgstr "Votar mapa"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:353
+msgid "Vote No"
+msgstr "Votar No"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/settings.rs:49
+msgid "Vote Timelimit"
+msgstr "Votar límite de tiempo"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:352
+msgid "Vote Yes"
+msgstr "Votar Sí"
+
+#: crates/etgold-client/src/ui/debriefing/map_vote.rs:500
+msgid "Vote submitted — waiting for next map"
+msgstr "Voto enviado — esperando el siguiente mapa"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:568
+msgid "WARN"
+msgstr "ADVERTIR"
+
+#: crates/etgold-client/src/ui/hud/map_explorer.rs:131
+msgid "WASD Move  •  Space/E Up  •  Ctrl/C Down  •  Shift Boost  •  Alt Slow  •  Mouse Look  •  Esc Menu"
+msgstr "WASD Mover  •  Espacio/E Subir  •  Ctrl/C Bajar  •  Mayús Rápido  •  Alt Lento  •  Ratón Mirar  •  Esc Menú"
+
+#: crates/etgold-client/src/ui/join_flow.rs:128
+msgid "WEAPON"
+msgstr "ARMA"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:307
+msgid "WEATHER"
+msgstr "CLIMA"
+
+#: crates/etgold-client/src/ui/browser/main_menu.rs:363
+msgid "WELCOME"
+msgstr "BIENVENIDO"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:661
+msgid "WINDOWED"
+msgstr "VENTANA"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:282
+msgid "WOLFENSTEIN: ENEMY TERRITORY — LICENSE AGREEMENT (EULA)"
+msgstr "WOLFENSTEIN: ENEMY TERRITORY — ACUERDO DE LICENCIA (EULA)"
+
+#: crates/etgold-client/src/ui/vehicle_hud.rs:551
+msgid "WRECK · RESPAWN %sS"
+msgstr "DESTRUIDO · REAPARICIÓN %sS"
+
+#: crates/etgold-client/src/ui/spectator.rs:269
+msgid "Waiting for medic"
+msgstr "Esperando médico"
+
+#: crates/etgold-client/src/ui/spectator.rs:277
+msgid "Waiting for medic · Deploying in %s%ss"
+msgstr "Esperando médico · Despliegue en %s%ss"
+
+#: crates/etgold-client/src/ui/spectator.rs:272
+msgid "Waiting for medic · No reinforcements"
+msgstr "Esperando médico · Sin refuerzos"
+
+#: crates/etgold-client/src/ui/browser/view.rs:356
+msgid "Waiting for reply..."
+msgstr "Esperando respuesta..."
+
+#: crates/etgold-client/src/ui/stats.rs:736
+msgid "Waiting for stats..."
+msgstr "Esperando estadísticas..."
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:276
+msgid "Walk"
+msgstr "Caminar"
+
+#: crates/etgold-client/src/ui/fireteam/menus.rs:382
+#: crates/etgold-client/src/ui/ingame_menu/view/votes.rs:255
+msgid "Warn"
+msgstr "Advertir"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/votes.rs:253
+msgid "Warn reason:"
+msgstr "Motivo de advertencia:"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:270
+msgid "Warning Time (cg_reinforceWarningTime)"
+msgstr "Tiempo de aviso (cg_reinforceWarningTime)"
+
+#: crates/etgold-client/src/ui/join_flow/steps.rs:66
+msgid "Watch the match first"
+msgstr "Observar la partida primero"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:332
+msgid "Water Shader Quality"
+msgstr "Calidad del agua"
+
+#: crates/etgold-client/src/ui/stats.rs:758
+#: crates/etgold-client/src/ui/stats.rs:848
+msgid "Weapon"
+msgstr "Arma"
+
+#: crates/etgold-client/src/ui/browser/filters_panel.rs:347
+msgid "Weapon Limits"
+msgstr "Límites de armas"
+
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:218
+msgid "Weapon Model (cg_drawGun)"
+msgstr "Modelo del arma (cg_drawGun)"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:537
+msgid "Weapon Spread"
+msgstr "Dispersión del arma"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:373
+msgid "Weapon Stability (cg_drawSpreadScale)"
+msgstr "Estabilidad del arma (cg_drawSpreadScale)"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:288
+msgid "Weapon Zoom"
+msgstr "Zoom del arma"
+
+#: crates/etgold-client/src/ui/settings/system_tabs.rs:73
+msgid "Weapon autoswitch (cg_autoswitch)"
+msgstr "Cambio automático de arma (cg_autoswitch)"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:282
+msgid "Weapons"
+msgstr "Armas"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:29
+#: crates/etgold-client/src/ui/settings/hud_tab.rs:122
+msgid "White"
+msgstr "Blanco"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:441
+msgid "Wind sway on plants & banners"
+msgstr "Balanceo del viento en plantas y estandartes"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:665
+msgid "Window mode"
+msgstr "Modo de ventana"
+
+#: crates/etgold-client/src/ui/credits.rs:299
+msgid "Wolfenstein: Enemy Territory is a trademark of id Software. ETGold ships no game assets."
+msgstr "Wolfenstein: Enemy Territory es una marca comercial de id Software. ETGold no incluye archivos del juego."
+
+#: crates/etgold-client/src/ui/connection.rs:699
+msgid "World ready."
+msgstr "Mundo listo."
+
+#: crates/etgold-client/src/profile/ui.rs:277
+msgid "YES"
+msgstr "SÍ"
+
+#: crates/etgold-client/src/ui/server_prompts.rs:235
+msgid "YES (F1)"
+msgstr "SÍ (F1)"
+
+#: crates/etgold-client/src/ui/settings/crosshair_tab.rs:32
+msgid "Yellow"
+msgstr "Amarillo"
+
+#: crates/etgold-client/src/ui/fireteam/overlay.rs:221
+#: crates/etgold-client/src/ui/server_prompts.rs:244
+msgid "Yes"
+msgstr "Sí"
+
+#: crates/etgold-client/src/ui/update.rs:429
+msgid "You are running ETGold %s."
+msgstr "Estás ejecutando ETGold %s."
+
+#: crates/etgold-client/src/ui/wizard/view.rs:547
+msgid "You can manage the pack later in Options → System → Graphics."
+msgstr "Puedes gestionar el paquete más tarde en Opciones → Sistema → Gráficos."
+
+#: crates/etgold-client/src/ui/fireteam/commands.rs:58
+msgid "Your application failed"
+msgstr "Tu solicitud falló"
+
+#: crates/etgold-client/src/ui/fireteam/commands.rs:59
+msgid "Your application has been approved"
+msgstr "Tu solicitud fue aprobada"
+
+#: crates/etgold-client/src/ui/fireteam/commands.rs:57
+msgid "Your application has been submitted"
+msgstr "Tu solicitud fue enviada"
+
+#: crates/etgold-client/src/ui/fireteam/commands.rs:60
+msgid "Your application reply has been sent"
+msgstr "Se envió tu respuesta a la solicitud"
+
+#: crates/etgold-client/src/ui/fireteam/commands.rs:53
+msgid "Your invitation has been submitted"
+msgstr "Tu invitación fue enviada"
+
+#: crates/etgold-client/src/ui/fireteam/commands.rs:56
+msgid "Your invitation reply has been sent"
+msgstr "Se envió tu respuesta a la invitación"
+
+#: crates/etgold-client/src/ui/fireteam/commands.rs:55
+msgid "Your invitation was accepted"
+msgstr "Tu invitación fue aceptada"
+
+#: crates/etgold-client/src/ui/fireteam/commands.rs:54
+msgid "Your invitation was rejected"
+msgstr "Tu invitación fue rechazada"
+
+#: crates/etgold-client/src/ui/browser/main_menu.rs:211
+msgid "Your profile and settings are saved automatically."
+msgstr "Tu perfil y ajustes se guardan automáticamente."
+
+#: crates/etgold-client/src/ui/fireteam/commands.rs:61
+msgid "Your proposition has been submitted"
+msgstr "Tu propuesta fue enviada"
+
+#: crates/etgold-client/src/ui/fireteam/commands.rs:64
+msgid "Your proposition reply has been sent"
+msgstr "Se envió tu respuesta a la propuesta"
+
+#: crates/etgold-client/src/ui/fireteam/commands.rs:63
+msgid "Your proposition was accepted"
+msgstr "Tu propuesta fue aceptada"
+
+#: crates/etgold-client/src/ui/fireteam/commands.rs:62
+msgid "Your proposition was rejected"
+msgstr "Tu propuesta fue rechazada"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:304
+msgid "Zoom In"
+msgstr "Acercar"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:305
+msgid "Zoom Out"
+msgstr "Alejar"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:704
+msgid "^1E^7T^4Player (Quake colour codes)"
+msgstr "^1E^7T^4Jugador (códigos de color Quake)"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:412
+msgid "calculating…"
+msgstr "calculando…"
+
+#: crates/etgold-client/src/ui/ingame_menu/view/maps.rs:96
+msgid "filter maps..."
+msgstr "filtrar mapas..."
+
+#: crates/etgold-client/src/ui/ingame_menu/view/votes.rs:59
+msgid "filter or type map name"
+msgstr "filtrar o escribir nombre de mapa"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:186
+msgid "primary"
+msgstr "principal"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:697
+msgid "profile folder name"
+msgstr "nombre de carpeta de perfil"
+
+#: crates/etgold-client/src/ui/settings/audio_tab.rs:274
+msgid "s before respawn (0 = off)"
+msgstr "s antes de reaparecer (0 = no)"
+
+#: crates/etgold-client/src/ui/hud_editor.rs:424
+msgid "screen"
+msgstr "pantalla"
+
+#: crates/etgold-client/src/ui/settings/controls_tab.rs:188
+msgid "secondary"
+msgstr "secundaria"
+
+#: crates/etgold-client/src/ui/hud_editor.rs:234
+msgid "unsaved"
+msgstr "sin guardar"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:610
+msgid "✔ GAME ASSETS READY"
+msgstr "✔ ARCHIVOS DEL JUEGO LISTOS"
+
+#: crates/etgold-client/src/ui/wizard/view.rs:200
+msgid "✔ VERIFIED"
+msgstr "✔ VERIFICADO"

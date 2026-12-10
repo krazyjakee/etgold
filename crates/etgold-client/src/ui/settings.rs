@@ -15,6 +15,7 @@ use crate::hardware_profile::{
     HardwareProfileState, HardwareRecommendation, apply_recommendation_to_cvars,
     apply_recommendation_to_render_settings,
 };
+use crate::i18n::{tr, tr_fmt, tr_noop};
 use crate::input::{
     BindKeyInput, ControlScheme, ControllerRumbleQueue, GamepadTelemetry, InputKey, InputSettings,
     KeyBindTable, PadKeyInput,
@@ -103,12 +104,12 @@ impl OptionsSection {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Video => "VIDEO & GRAPHICS",
-            Self::Audio => "AUDIO",
-            Self::Controls => "CONTROLS",
-            Self::Gameplay => "GAMEPLAY & HUD",
-            Self::Network => "DOWNLOADS & UPDATES",
-            Self::Advanced => "ADVANCED",
+            Self::Video => tr_noop("VIDEO & GRAPHICS"),
+            Self::Audio => tr_noop("AUDIO"),
+            Self::Controls => tr_noop("CONTROLS"),
+            Self::Gameplay => tr_noop("GAMEPLAY & HUD"),
+            Self::Network => tr_noop("DOWNLOADS & UPDATES"),
+            Self::Advanced => tr_noop("ADVANCED"),
         }
     }
 
@@ -116,12 +117,12 @@ impl OptionsSection {
     #[must_use]
     pub const fn subtitle(self) -> &'static str {
         match self {
-            Self::Video => "Display, Presets, Quality, HD",
-            Self::Audio => "5-Bus Mixer, Output Device",
-            Self::Controls => "Mouse, Keybinds, Controller",
-            Self::Gameplay => "Name, FOV, Crosshair, Chat",
-            Self::Network => "Server Downloads, Updates",
-            Self::Advanced => "Console, Shots, Import, Lab",
+            Self::Video => tr_noop("Display, Presets, Quality, HD"),
+            Self::Audio => tr_noop("5-Bus Mixer, Output Device"),
+            Self::Controls => tr_noop("Mouse, Keybinds, Controller"),
+            Self::Gameplay => tr_noop("Name, FOV, Crosshair, Chat"),
+            Self::Network => tr_noop("Server Downloads, Updates"),
+            Self::Advanced => tr_noop("Console, Shots, Import, Lab"),
         }
     }
 
@@ -273,18 +274,18 @@ impl SettingsTab {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Graphics => "Graphics",
-            Self::VisualLab => "Visual Lab",
-            Self::Display => "Display",
-            Self::Audio => "Audio",
-            Self::Controls => "Mouse & Keys",
-            Self::Controller => "Controller",
-            Self::Hud => "View / HUD",
-            Self::Game => "Game",
-            Self::Downloads => "Downloads",
-            Self::Screenshots => "Screenshots",
-            Self::Console => "Console",
-            Self::ConfigImport => "Import Config",
+            Self::Graphics => tr_noop("Graphics"),
+            Self::VisualLab => tr_noop("Visual Lab"),
+            Self::Display => tr_noop("Display"),
+            Self::Audio => tr_noop("Audio"),
+            Self::Controls => tr_noop("Mouse & Keys"),
+            Self::Controller => tr_noop("Controller"),
+            Self::Hud => tr_noop("View / HUD"),
+            Self::Game => tr_noop("Game"),
+            Self::Downloads => tr_noop("Downloads"),
+            Self::Screenshots => tr_noop("Screenshots"),
+            Self::Console => tr_noop("Console"),
+            Self::ConfigImport => tr_noop("Import Config"),
         }
     }
 

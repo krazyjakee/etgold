@@ -10,6 +10,7 @@ use etgold_cgame::CGamePrompt;
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::cmd::ForwardToServerCommand;
+use crate::i18n::{tr, tr_fmt};
 use crate::input::{InputKey, KeyBindTable};
 use crate::ui::state::{CvarStore, HudViewModel, UiScreen};
 use crate::ui::theme::{
@@ -185,16 +186,16 @@ pub fn render_server_prompts_system(
 
     let (title, body) = match &prompt {
         ActivePrompt::Complaint { name, .. } => (
-            "TEAMKILL",
-            format!("File complaint against {name}^7 for team-killing?"),
+            tr("TEAMKILL"),
+            tr_fmt("File complaint against %s^7 for team-killing?", &[name]),
         ),
-        ActivePrompt::Status { message, .. } => ("COMPLAINT", message.clone()),
+        ActivePrompt::Status { message, .. } => (tr("COMPLAINT"), message.clone()),
         ActivePrompt::TapOut { last_man_standing } => (
-            "TAP OUT",
+            tr("TAP OUT"),
             if *last_man_standing {
-                "Tap out and spectate until the next round?".to_owned()
+                tr("Tap out and spectate until the next round?")
             } else {
-                "Tap out to the next reinforcement wave?".to_owned()
+                tr("Tap out to the next reinforcement wave?")
             },
         ),
     };
@@ -213,7 +214,7 @@ pub fn render_server_prompts_system(
         bound_key_name(binds.as_deref(), "vote yes", "F1"),
         bound_key_name(binds.as_deref(), "vote no", "F2"),
     );
-    egui::Window::new(title)
+    egui::Window::new(&title)
         .id(egui::Id::new("etgold_server_prompt"))
         .title_bar(false)
         .frame(et_ingame_frame())
@@ -221,7 +222,7 @@ pub fn render_server_prompts_system(
         .collapsible(false)
         .resizable(false)
         .show(ctx, |ui| {
-            et_compact_titlebar(ui, title, |_| {});
+            et_compact_titlebar(ui, &title, |_| {});
             ui.add_space(6.0);
             ui.label(crate::ui::theme::quake_colored_layout_job(
                 &body,
@@ -231,18 +232,20 @@ pub fn render_server_prompts_system(
             if tap_out {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if et_primary_button(ui, "YES (F1)", egui::vec2(88.0, 22.0)).clicked() {
+                    if et_primary_button(ui, &tr("YES (F1)"), egui::vec2(88.0, 22.0)).clicked() {
                         answer = Some(true);
                     }
-                    if et_cancel_button(ui, "NO (F2)", egui::vec2(88.0, 22.0)).clicked() {
+                    if et_cancel_button(ui, &tr("NO (F2)"), egui::vec2(88.0, 22.0)).clicked() {
                         answer = Some(false);
                     }
                 });
             } else if matches!(prompt, ActivePrompt::Complaint { .. }) {
                 ui.add_space(4.0);
+                let yes_lbl = tr("Yes");
+                let no_lbl = tr("No");
                 crate::ui::input_hints::render_input_hint_row(
                     ui,
-                    &[(yes_key, "Yes"), (no_key, "No")],
+                    &[(yes_key, yes_lbl.as_str()), (no_key, no_lbl.as_str())],
                     12.0,
                 );
             }

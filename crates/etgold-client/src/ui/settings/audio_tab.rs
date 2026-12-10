@@ -54,19 +54,19 @@ pub(super) fn render_audio_tab(
     draft: &mut SettingsDraft,
     cvars: &mut CvarRegistry,
 ) {
-    et_subwindow(ui, "5-BUS SPATIAL AUDIO MIXER", |ui| {
+    et_subwindow(ui, &tr("5-BUS SPATIAL AUDIO MIXER"), |ui| {
         egui::Grid::new("settings_audio_grid")
             .num_columns(2)
             .spacing([20.0, 8.0])
             .show(ui, |ui| {
-                ui.label("1. Master Volume (s_volume)");
+                ui.label(tr("1. Master Volume (s_volume)"));
                 let mut master = draft.master_volume;
                 if ui.add(egui::Slider::new(&mut master, 0.0..=1.0)).changed() {
                     draft.set_master_volume(master, cvars);
                 }
                 ui.end_row();
 
-                ui.label("2. Combat & World SFX (s_sfxVolume)");
+                ui.label(tr("2. Combat & World SFX (s_sfxVolume)"));
                 if ui
                     .add(egui::Slider::new(&mut draft.sfx_volume, 0.0..=1.0))
                     .changed()
@@ -75,7 +75,7 @@ pub(super) fn render_audio_tab(
                 }
                 ui.end_row();
 
-                ui.label("3. Music (s_musicVolume)");
+                ui.label(tr("3. Music (s_musicVolume)"));
                 if ui
                     .add(egui::Slider::new(&mut draft.music_volume, 0.0..=1.0))
                     .changed()
@@ -84,7 +84,7 @@ pub(super) fn render_audio_tab(
                 }
                 ui.end_row();
 
-                ui.label("4. Voice & Announcer (s_voiceVolume)");
+                ui.label(tr("4. Voice & Announcer (s_voiceVolume)"));
                 if ui
                     .add(egui::Slider::new(&mut draft.voice_volume, 0.0..=1.0))
                     .changed()
@@ -93,7 +93,7 @@ pub(super) fn render_audio_tab(
                 }
                 ui.end_row();
 
-                ui.label("5. UI & Menu Feedback (s_uiVolume)");
+                ui.label(tr("5. UI & Menu Feedback (s_uiVolume)"));
                 if ui
                     .add(egui::Slider::new(&mut draft.ui_volume, 0.0..=1.0))
                     .changed()
@@ -109,9 +109,9 @@ pub(super) fn render_audio_tab(
     let mut refresh_devices = false;
     et_subwindow_with_header(
         ui,
-        "OUTPUT DEVICE & FOCUS MUTE",
+        &tr("OUTPUT DEVICE & FOCUS MUTE"),
         |ui| {
-            if et_button(ui, "REFRESH", egui::vec2(68.0, 16.0)).clicked() {
+            if et_button(ui, &tr("REFRESH"), egui::vec2(68.0, 16.0)).clicked() {
                 refresh_devices = true;
             }
         },
@@ -120,15 +120,21 @@ pub(super) fn render_audio_tab(
                 .num_columns(2)
                 .spacing([20.0, 8.0])
                 .show(ui, |ui| {
-                    ui.label("Output Device (s_device)");
+                    ui.label(tr("Output Device (s_device)"));
                     let selected_label = draft
                         .available_audio_devices
                         .iter()
                         .find(|(val, _)| val.eq_ignore_ascii_case(&draft.audio_device))
-                        .map(|(_, label)| label.clone())
+                        .map(|(val, label)| {
+                            if val.is_empty() {
+                                tr("System Default")
+                            } else {
+                                label.clone()
+                            }
+                        })
                         .unwrap_or_else(|| {
                             if draft.audio_device.is_empty() {
-                                "System Default".to_owned()
+                                tr("System Default")
                             } else {
                                 draft.audio_device.clone()
                             }
@@ -139,7 +145,12 @@ pub(super) fn render_audio_tab(
                         .show_ui(ui, |ui| {
                             for (val, label) in &draft.available_audio_devices {
                                 let selected = val.eq_ignore_ascii_case(&draft.audio_device);
-                                if ui.selectable_label(selected, label).clicked() {
+                                let display = if val.is_empty() {
+                                    tr("System Default")
+                                } else {
+                                    label.clone()
+                                };
+                                if ui.selectable_label(selected, display).clicked() {
                                     draft.audio_device = val.clone();
                                     // `s_device` is `CVAR_LATCH`: the menu applies it like
                                     // `snd_restart`, and the output stream restarts on the
@@ -151,18 +162,18 @@ pub(super) fn render_audio_tab(
                         });
                     ui.end_row();
 
-                    ui.label("Mute When Unfocused (s_muteWhenUnfocused)");
+                    ui.label(tr("Mute When Unfocused (s_muteWhenUnfocused)"));
                     if ui
-                        .checkbox(&mut draft.mute_when_unfocused, "Enabled")
+                        .checkbox(&mut draft.mute_when_unfocused, tr("Enabled"))
                         .changed()
                     {
                         let _ = cvars.set_bool("s_muteWhenUnfocused", draft.mute_when_unfocused);
                     }
                     ui.end_row();
 
-                    ui.label("Mute When Minimized (s_muteWhenMinimized)");
+                    ui.label(tr("Mute When Minimized (s_muteWhenMinimized)"));
                     if ui
-                        .checkbox(&mut draft.mute_when_minimized, "Enabled")
+                        .checkbox(&mut draft.mute_when_minimized, tr("Enabled"))
                         .changed()
                     {
                         let _ = cvars.set_bool("s_muteWhenMinimized", draft.mute_when_minimized);
@@ -184,16 +195,16 @@ pub(super) fn render_gameplay_audio(ui: &mut egui::Ui, cvars: &mut CvarRegistry)
     use crate::ui::damage::{
         HITSOUNDS_NOBODYSHOT, HITSOUNDS_NOHEADSHOT, HITSOUNDS_NOTEAMSHOT, HITSOUNDS_ON,
     };
-    et_subwindow(ui, "GAMEPLAY AUDIO", |ui| {
+    et_subwindow(ui, &tr("GAMEPLAY AUDIO"), |ui| {
         egui::Grid::new("settings_audio_gameplay_grid")
             .num_columns(2)
             .spacing([20.0, 8.0])
             .show(ui, |ui| {
-                ui.label("Hit Sounds (cg_hitSounds)");
+                ui.label(tr("Hit Sounds (cg_hitSounds)"));
                 ui.horizontal_wrapped(|ui| {
                     let flags = cvars.get_i32("cg_hitSounds").unwrap_or(HITSOUNDS_ON);
                     let mut on = flags & HITSOUNDS_ON != 0;
-                    if ui.checkbox(&mut on, "Enabled").changed() {
+                    if ui.checkbox(&mut on, tr("Enabled")).changed() {
                         let next = if on {
                             flags | HITSOUNDS_ON
                         } else {
@@ -202,47 +213,65 @@ pub(super) fn render_gameplay_audio(ui: &mut egui::Ui, cvars: &mut CvarRegistry)
                         let _ = cvars.set_i32("cg_hitSounds", next);
                     }
                     ui.add_enabled_ui(on, |ui| {
-                        cvar_bit_inverted(ui, cvars, "cg_hitSounds", HITSOUNDS_NOBODYSHOT, "Body");
-                        cvar_bit_inverted(ui, cvars, "cg_hitSounds", HITSOUNDS_NOHEADSHOT, "Head");
-                        cvar_bit_inverted(ui, cvars, "cg_hitSounds", HITSOUNDS_NOTEAMSHOT, "Team");
+                        cvar_bit_inverted(
+                            ui,
+                            cvars,
+                            "cg_hitSounds",
+                            HITSOUNDS_NOBODYSHOT,
+                            &tr("Body"),
+                        );
+                        cvar_bit_inverted(
+                            ui,
+                            cvars,
+                            "cg_hitSounds",
+                            HITSOUNDS_NOHEADSHOT,
+                            &tr("Head"),
+                        );
+                        cvar_bit_inverted(
+                            ui,
+                            cvars,
+                            "cg_hitSounds",
+                            HITSOUNDS_NOTEAMSHOT,
+                            &tr("Team"),
+                        );
                     });
                 });
                 ui.end_row();
 
-                ui.label("Announcer (cg_announcer)");
-                cvar_checkbox(ui, cvars, "cg_announcer", "Enabled");
+                ui.label(tr("Announcer (cg_announcer)"));
+                cvar_checkbox(ui, cvars, "cg_announcer", &tr("Enabled"));
                 ui.end_row();
 
-                ui.label("Voice Chats (cg_voiceChats)");
-                cvar_checkbox(ui, cvars, "cg_voiceChats", "Play voice chats");
+                ui.label(tr("Voice Chats (cg_voiceChats)"));
+                cvar_checkbox(ui, cvars, "cg_voiceChats", &tr("Play voice chats"));
                 ui.end_row();
 
-                ui.label("Voice Chat Text (cg_voiceText)");
-                cvar_checkbox(ui, cvars, "cg_voiceText", "Show text");
+                ui.label(tr("Voice Chat Text (cg_voiceText)"));
+                cvar_checkbox(ui, cvars, "cg_voiceText", &tr("Show text"));
                 ui.end_row();
 
-                ui.label("Team Voice Only (cg_teamVoiceChatsOnly)");
-                cvar_checkbox(ui, cvars, "cg_teamVoiceChatsOnly", "Team only");
+                ui.label(tr("Team Voice Only (cg_teamVoiceChatsOnly)"));
+                cvar_checkbox(ui, cvars, "cg_teamVoiceChatsOnly", &tr("Team only"));
                 ui.end_row();
 
-                ui.label("Positional Voice (cg_voiceChatsPositional)");
+                ui.label(tr("Positional Voice (cg_voiceChatsPositional)"));
                 cvar_checkbox(
                     ui,
                     cvars,
                     "cg_voiceChatsPositional",
-                    "Nearby players speak from their position",
+                    &tr("Nearby players speak from their position"),
                 );
                 ui.end_row();
 
-                ui.label("Reinforcement Warning (cg_reinforceWarningAudio)");
-                cvar_checkbox(ui, cvars, "cg_reinforceWarningAudio", "Beep");
+                ui.label(tr("Reinforcement Warning (cg_reinforceWarningAudio)"));
+                cvar_checkbox(ui, cvars, "cg_reinforceWarningAudio", &tr("Beep"));
                 ui.end_row();
 
-                ui.label("Warning Time (cg_reinforceWarningTime)");
+                ui.label(tr("Warning Time (cg_reinforceWarningTime)"));
                 ui.horizontal(|ui| {
                     cvar_slider_i32(ui, cvars, "cg_reinforceWarningTime", 0..=30);
                     ui.label(
-                        egui::RichText::new("s before respawn (0 = off)")
+                        egui::RichText::new(tr("s before respawn (0 = off)"))
                             .size(11.0)
                             .color(egui_colors::TEXT_MUTED),
                     );

@@ -3,25 +3,25 @@
 use super::*;
 
 pub(super) fn render_game_tab(ui: &mut egui::Ui, draft: &SettingsDraft, cvars: &mut CvarRegistry) {
-    et_subwindow(ui, "PLAYER IDENTITY", |ui| {
+    et_subwindow(ui, &tr("PLAYER IDENTITY"), |ui| {
         let mut name = cvars.get_str("name").unwrap_or_default().to_owned();
         let mut name_changed = false;
         ui.horizontal(|ui| {
-            ui.label("Name");
+            ui.label(tr("Name"));
             if ui
                 .add(egui::TextEdit::singleline(&mut name).desired_width(220.0))
                 .changed()
             {
                 name_changed = true;
             }
-            ui.label("Preview:");
+            ui.label(tr("Preview:"));
             label_quake_colored(ui, &name);
         });
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.label(
-                egui::RichText::new("Colors:")
+                egui::RichText::new(tr("Colors:"))
                     .size(11.0)
                     .color(egui_colors::TEXT_MUTED),
             );
@@ -51,7 +51,7 @@ pub(super) fn render_game_tab(ui: &mut egui::Ui, draft: &SettingsDraft, cvars: &
                     ),
                     egui::StrokeKind::Inside,
                 );
-                if resp.on_hover_text(format!("Append {code}")).clicked() {
+                if resp.on_hover_text(tr_fmt("Append %s", &[code])).clicked() {
                     name.push_str(code);
                     name_changed = true;
                 }
@@ -62,38 +62,42 @@ pub(super) fn render_game_tab(ui: &mut egui::Ui, draft: &SettingsDraft, cvars: &
         }
     });
     ui.add_space(6.0);
-    et_subwindow(ui, "GAMEPLAY & WEAPONS", |ui| {
+    et_subwindow(ui, &tr("GAMEPLAY & WEAPONS"), |ui| {
         egui::Grid::new("settings_game_grid")
             .num_columns(2)
             .spacing([20.0, 8.0])
             .show(ui, |ui| {
-                ui.label("Always run (cl_run)");
-                cvar_checkbox(ui, cvars, "cl_run", "Enabled");
+                ui.label(tr("Always run (cl_run)"));
+                cvar_checkbox(ui, cvars, "cl_run", &tr("Enabled"));
                 ui.end_row();
-                ui.label("Weapon autoswitch (cg_autoswitch)");
+                ui.label(tr("Weapon autoswitch (cg_autoswitch)"));
                 cvar_choice(
                     ui,
                     cvars,
                     "cg_autoswitch",
                     &[
-                        ("Off", 0),
-                        ("Always", 1),
-                        ("If new", 2),
-                        ("If better", 3),
-                        ("New or better", 4),
+                        (tr_noop("Off"), 0),
+                        (tr_noop("Always"), 1),
+                        (tr_noop("If new"), 2),
+                        (tr_noop("If better"), 3),
+                        (tr_noop("New or better"), 4),
                     ],
                 );
                 ui.end_row();
-                ui.label("Auto reload (cg_autoReload)");
-                cvar_checkbox(ui, cvars, "cg_autoReload", "Enabled");
+                ui.label(tr("Auto reload (cg_autoReload)"));
+                cvar_checkbox(ui, cvars, "cg_autoReload", &tr("Enabled"));
                 ui.end_row();
-                ui.label("End of round (cg_autoAction)");
+                ui.label(tr("End of round (cg_autoAction)"));
                 ui.horizontal(|ui| {
                     let mut flags = cvars.get_i32("cg_autoAction").unwrap_or(0);
                     let mut changed = false;
-                    for (bit, label) in [(1, "Record demo"), (2, "Screenshot"), (4, "Save stats")] {
+                    for (bit, label) in [
+                        (1, tr_noop("Record demo")),
+                        (2, tr_noop("Screenshot")),
+                        (4, tr_noop("Save stats")),
+                    ] {
                         let mut on = flags & bit != 0;
-                        if ui.checkbox(&mut on, label).changed() {
+                        if ui.checkbox(&mut on, tr(label)).changed() {
                             flags = if on { flags | bit } else { flags & !bit };
                             changed = true;
                         }
@@ -106,26 +110,26 @@ pub(super) fn render_game_tab(ui: &mut egui::Ui, draft: &SettingsDraft, cvars: &
             });
     });
     ui.add_space(6.0);
-    et_subwindow(ui, "CHAT & QUICK MESSAGES", |ui| {
+    et_subwindow(ui, &tr("CHAT & QUICK MESSAGES"), |ui| {
         egui::Grid::new("settings_game_chat_grid")
             .num_columns(2)
             .spacing([20.0, 8.0])
             .show(ui, |ui| {
-                ui.label("Quick Chat Keys (cg_quickMessageAlt)");
+                ui.label(tr("Quick Chat Keys (cg_quickMessageAlt)"));
                 cvar_choice(
                     ui,
                     cvars,
                     "cg_quickMessageAlt",
-                    &[("Letters", 0), ("Numbers", 1)],
+                    &[(tr_noop("Letters"), 0), (tr_noop("Numbers"), 1)],
                 );
                 ui.end_row();
-                ui.label("Team Chats Only (cg_teamChatsOnly)");
-                cvar_checkbox(ui, cvars, "cg_teamChatsOnly", "Hide global chat");
+                ui.label(tr("Team Chats Only (cg_teamChatsOnly)"));
+                cvar_checkbox(ui, cvars, "cg_teamChatsOnly", &tr("Hide global chat"));
                 ui.end_row();
-                ui.label("Name Mentions (cg_teamChatMention)");
-                cvar_checkbox(ui, cvars, "cg_teamChatMention", "Highlight & beep");
+                ui.label(tr("Name Mentions (cg_teamChatMention)"));
+                cvar_checkbox(ui, cvars, "cg_teamChatMention", &tr("Highlight & beep"));
                 ui.end_row();
-                ui.label("Chat Line Time (cg_teamChatTime)");
+                ui.label(tr("Chat Line Time (cg_teamChatTime)"));
                 ui.horizontal(|ui| {
                     cvar_slider_i32(ui, cvars, "cg_teamChatTime", 1000..=30000);
                     ui.label(egui::RichText::new("ms").size(11.0));
@@ -134,9 +138,9 @@ pub(super) fn render_game_tab(ui: &mut egui::Ui, draft: &SettingsDraft, cvars: &
             });
     });
     ui.add_space(6.0);
-    et_subwindow(ui, "LANGUAGE", |ui| {
+    et_subwindow(ui, &tr("LANGUAGE"), |ui| {
         ui.horizontal(|ui| {
-            ui.label("UI Language (cl_lang)");
+            ui.label(tr("UI Language (cl_lang)"));
             let current = cvars
                 .get_str("cl_lang")
                 .unwrap_or(crate::i18n::DEFAULT_LANGUAGE)
@@ -161,24 +165,24 @@ pub(super) fn render_game_tab(ui: &mut egui::Ui, draft: &SettingsDraft, cvars: &
 }
 
 pub(super) fn render_downloads_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
-    et_subwindow(ui, "SERVER AUTODOWNLOADS", |ui| {
+    et_subwindow(ui, &tr("SERVER AUTODOWNLOADS"), |ui| {
         cvar_checkbox(
             ui,
             cvars,
             "cl_allowDownload",
-            "Download missing server files (cl_allowDownload)",
+            &tr("Download missing server files (cl_allowDownload)"),
         );
         cvar_checkbox(
             ui,
             cvars,
             "cl_wwwDownload",
-            "Use HTTP downloads when offered (cl_wwwDownload)",
+            &tr("Use HTTP downloads when offered (cl_wwwDownload)"),
         );
         cvar_checkbox(
             ui,
             cvars,
             "cl_mirrorFallback",
-            "Fall back to community mirrors (cl_mirrorFallback)",
+            &tr("Fall back to community mirrors (cl_mirrorFallback)"),
         );
     });
     ui.add_space(6.0);
@@ -186,27 +190,27 @@ pub(super) fn render_downloads_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) 
 }
 
 pub(super) fn render_screenshots_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
-    et_subwindow(ui, "SCREENSHOTS & DEMOS", |ui| {
+    et_subwindow(ui, &tr("SCREENSHOTS & DEMOS"), |ui| {
         egui::Grid::new("settings_shot_grid")
             .num_columns(2)
             .spacing([20.0, 8.0])
             .show(ui, |ui| {
-                ui.label("Format (r_screenshotFormat)");
+                ui.label(tr("Format (r_screenshotFormat)"));
                 cvar_choice(
                     ui,
                     cvars,
                     "r_screenshotFormat",
                     &[
-                        ("TGA (lossless)", 0),
-                        ("JPEG (lossy)", 1),
-                        ("PNG (lossless)", 2),
+                        (tr_noop("TGA (lossless)"), 0),
+                        (tr_noop("JPEG (lossy)"), 1),
+                        (tr_noop("PNG (lossless)"), 2),
                     ],
                 );
                 ui.end_row();
-                ui.label("JPEG quality");
+                ui.label(tr("JPEG quality"));
                 cvar_slider_i32(ui, cvars, "r_screenshotJpegQuality", 1..=100);
                 ui.end_row();
-                ui.label("Automatic screenshot at round end");
+                ui.label(tr("Automatic screenshot at round end"));
                 let mut flags = cvars.get_i32("cg_autoAction").unwrap_or(0);
                 let mut on = flags & 2 != 0;
                 if ui.checkbox(&mut on, "cg_autoAction & 2").changed() {
@@ -214,42 +218,42 @@ pub(super) fn render_screenshots_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry
                     let _ = cvars.set_i32("cg_autoAction", flags);
                 }
                 ui.end_row();
-                ui.label("Per-map folders (cg_autoFolders)");
-                cvar_checkbox(ui, cvars, "cg_autoFolders", "Enabled");
+                ui.label(tr("Per-map folders (cg_autoFolders)"));
+                cvar_checkbox(ui, cvars, "cg_autoFolders", &tr("Enabled"));
                 ui.end_row();
             });
     });
 }
 
 pub(super) fn render_console_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
-    et_subwindow(ui, "DROP-DOWN CONSOLE", |ui| {
+    et_subwindow(ui, &tr("DROP-DOWN CONSOLE"), |ui| {
         egui::Grid::new("settings_console_grid")
             .num_columns(2)
             .spacing([20.0, 8.0])
             .show(ui, |ui| {
-                ui.label("Text scale (con_scale)");
+                ui.label(tr("Text scale (con_scale)"));
                 cvar_slider_f32(ui, cvars, "con_scale", 0.5..=3.0);
                 ui.end_row();
-                ui.label("Height (con_defaultHeight)");
+                ui.label(tr("Height (con_defaultHeight)"));
                 cvar_slider_f32(ui, cvars, "con_defaultHeight", 0.1..=1.0);
                 ui.end_row();
-                ui.label("Open speed (con_openspeed)");
+                ui.label(tr("Open speed (con_openspeed)"));
                 cvar_slider_f32(ui, cvars, "con_openspeed", 1.0..=10.0);
                 ui.end_row();
-                ui.label("Draw notify lines (con_drawnotify)");
-                cvar_checkbox(ui, cvars, "con_drawnotify", "Enabled");
+                ui.label(tr("Draw notify lines (con_drawnotify)"));
+                cvar_checkbox(ui, cvars, "con_drawnotify", &tr("Enabled"));
                 ui.end_row();
-                ui.label("Notify time (con_notifytime)");
+                ui.label(tr("Notify time (con_notifytime)"));
                 cvar_slider_f32(ui, cvars, "con_notifytime", 0.0..=15.0);
                 ui.end_row();
-                ui.label("Notify lines (con_numNotifies)");
+                ui.label(tr("Notify lines (con_numNotifies)"));
                 cvar_slider_i32(ui, cvars, "con_numNotifies", 0..=10);
                 ui.end_row();
-                ui.label("Clear input on close (con_autoclear)");
-                cvar_checkbox(ui, cvars, "con_autoclear", "Enabled");
+                ui.label(tr("Clear input on close (con_autoclear)"));
+                cvar_checkbox(ui, cvars, "con_autoclear", &tr("Enabled"));
                 ui.end_row();
-                ui.label("Unknown commands chat (con_autochat)");
-                cvar_checkbox(ui, cvars, "con_autochat", "Enabled");
+                ui.label(tr("Unknown commands chat (con_autochat)"));
+                cvar_checkbox(ui, cvars, "con_autochat", &tr("Enabled"));
                 ui.end_row();
             });
     });

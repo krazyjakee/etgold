@@ -7,7 +7,7 @@ use bevy_egui::{EguiContexts, egui};
 use super::*;
 use crate::cmd::{CommandBuffer, LocalCommandEvent};
 use crate::config::ConfigState;
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_fmt};
 use crate::input::KeyBindTable;
 use crate::ui::CvarStore;
 use crate::ui::theme::{
@@ -61,16 +61,17 @@ pub(super) fn render_crash_prompt_system(
         .show(ctx, |ui| {
             et_titlebar(ui, &tr("ETGOLD CRASHED LAST TIME"), |_| {});
             ui.add_space(8.0);
-            ui.label(format!(
-                "ETGold did not exit cleanly last time (profile \"{profile}\").\n\
+            ui.label(tr_fmt(
+                "ETGold did not exit cleanly last time (profile \"%s\").\n\
                  Do you want to start with safe settings? Unsafe settings such as the video \
-                 mode keep their default values and are written back to the profile."
+                 mode keep their default values and are written back to the profile.",
+                &[profile.as_str()],
             ));
             ui.add_space(4.0);
             ui.label(
-                egui::RichText::new(
+                egui::RichText::new(tr(
                     "If you run several clients at once, give each its own fs_homepath.",
-                )
+                ))
                 .size(12.0)
                 .color(egui_colors::TEXT_MUTED),
             );
@@ -169,13 +170,15 @@ pub(super) fn render_profile_manager_system(
                             .is_some_and(|a| a.eq_ignore_ascii_case(name));
                         let mut label = name.clone();
                         if is_active {
-                            label.push_str("  (active)");
+                            label.push_str("  ");
+                            label.push_str(&tr("(active)"));
                         }
                         if default
                             .as_deref()
                             .is_some_and(|d| d.eq_ignore_ascii_case(name))
                         {
-                            label.push_str("  (default)");
+                            label.push_str("  ");
+                            label.push_str(&tr("(default)"));
                         }
                         let selected = state.selected.as_deref() == Some(name.as_str());
                         let resp = ui.selectable_label(selected, label);
@@ -238,7 +241,8 @@ pub(super) fn render_profile_manager_system(
                     .add_enabled_ui(can_delete, |ui| et_danger_button(ui, &tr("DELETE"), btn))
                     .inner;
                 if !can_delete && sel_is_active && profiles.len() <= 1 {
-                    let _ = del_resp.on_disabled_hover_text("Cannot delete the only profile.");
+                    let _ =
+                        del_resp.on_disabled_hover_text(tr("Cannot delete the only profile."));
                 } else if del_resp.clicked() {
                     let selected = state.selected.clone();
                     state.confirm_delete = selected;
@@ -262,9 +266,12 @@ pub(super) fn render_profile_manager_system(
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(
-                            egui::RichText::new(format!("Delete \"{pending}\" permanently?"))
-                                .size(11.5)
-                                .color(egui_colors::ET_TEXT_HOVER),
+                            egui::RichText::new(tr_fmt(
+                                "Delete \"%s\" permanently?",
+                                &[pending.as_str()],
+                            ))
+                            .size(11.5)
+                            .color(egui_colors::ET_TEXT_HOVER),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if et_danger_button(ui, &tr("YES"), egui::vec2(54.0, 22.0)).clicked() {
@@ -325,7 +332,7 @@ pub(super) fn render_profile_manager_system(
                     }
                 };
                 cfg.switch_profile(&selected, &mut cvars.0, binds_ref, buffer_ref)
-                    .map(|n| format!("Switched to profile \"{n}\"."))
+                    .map(|n| tr_fmt("Switched to profile \"%s\".", &[n.as_str()]))
                     .map_err(|err| err.to_string())
             } else {
                 Err(ProfileError::NotFound(selected).to_string())
@@ -335,7 +342,10 @@ pub(super) fn render_profile_manager_system(
             .map(|n| {
                 state.selected = Some(n.clone());
                 state.name_input.clone_from(&n);
-                format!("Created profile \"{n}\". Click LOAD to switch to it.")
+                tr_fmt(
+                    "Created profile \"%s\". Click LOAD to switch to it.",
+                    &[n.as_str()],
+                )
             })
             .map_err(|err| err.to_string()),
         "rename" => {
@@ -355,7 +365,7 @@ pub(super) fn render_profile_manager_system(
             res.map(|n| {
                 state.selected = Some(n.clone());
                 state.name_input.clone_from(&n);
-                format!("Renamed \"{selected}\" to \"{n}\".")
+                tr_fmt("Renamed \"%s\" to \"%s\".", &[selected.as_str(), n.as_str()])
             })
             .map_err(|err| err.to_string())
         }
@@ -382,17 +392,21 @@ pub(super) fn render_profile_manager_system(
                         Some(next) => {
                             state.selected = Some(next.clone());
                             state.name_input.clone_from(&next);
-                            format!("Deleted \"{deleted}\" and switched to \"{next}\".")
+                            tr_fmt(
+                                "Deleted \"%s\" and switched to \"%s\".",
+                                &[deleted.as_str(), next.as_str()],
+                            )
                         }
                         None => {
                             state.selected = None;
-                            format!("Deleted profile \"{deleted}\".")
+                            tr_fmt("Deleted profile \"%s\".", &[deleted.as_str()])
                         }
                     })
                     .map_err(|err| match err {
-                        ProfileError::Active { name, .. } => format!(
+                        ProfileError::Active { name, .. } => tr_fmt(
                             "Create another profile before deleting the last active profile \
-                             \"{name}\"."
+                             \"%s\".",
+                            &[name.as_str()],
                         ),
                         other => other.to_string(),
                     })
@@ -400,7 +414,7 @@ pub(super) fn render_profile_manager_system(
                 delete_profile(&game_dir, &selected, active.as_deref())
                     .map(|n| {
                         state.selected = None;
-                        format!("Deleted profile \"{n}\".")
+                        tr_fmt("Deleted profile \"%s\".", &[n.as_str()])
                     })
                     .map_err(|err| err.to_string())
             }
@@ -409,7 +423,7 @@ pub(super) fn render_profile_manager_system(
             .map_err(|err| ProfileError::from(err).to_string())
             .map(|()| {
                 let _ = cvars.0.force_set("cl_defaultProfile", &selected);
-                format!("\"{selected}\" set as default profile.")
+                tr_fmt("\"%s\" set as default profile.", &[selected.as_str()])
             }),
     };
     state.status = Some(match result {

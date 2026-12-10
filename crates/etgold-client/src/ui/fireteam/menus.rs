@@ -8,6 +8,7 @@ use bevy_egui::egui;
 use etgold_cgame::{CGameState, FireteamInfo, Team as CgTeam};
 use etgold_cvar::strip_colors;
 
+use crate::i18n::{tr, tr_fmt, tr_n, tr_noop};
 use crate::ui::quickmessage::{QmAction, QmItem, QmMenu};
 use crate::ui::theme::{
     egui_colors, et_button, et_primary_button, et_subwindow, quake_colored_layout_job,
@@ -18,30 +19,30 @@ use super::{fireteam_of, selected_buddy_string, sorted_members};
 
 /// `vsay_buddy` messages: `(class submenu index or -1, label, vsay id)`.
 pub const FIRETEAM_MESSAGES: &[(i32, &str, &str)] = &[
-    (-1, "Attack", "FTAttack"),
-    (-1, "Fall Back", "FTFallBack"),
-    (0, "Cover Me", "FTCoverMe"),
-    (0, "Covering Fire", "FTCoveringFire"),
-    (0, "Mortar", "FTMortar"),
-    (1, "Heal Squad", "FTHealSquad"),
-    (1, "Heal Me", "FTHealMe"),
-    (1, "Revive Team Mate", "FTReviveTeamMate"),
-    (1, "Revive Me", "FTReviveMe"),
-    (2, "Destroy Objective", "FTDestroyObjective"),
-    (2, "Repair Objective", "FTRepairObjective"),
-    (2, "Construct Objective", "FTConstructObjective"),
-    (2, "Disarm Dynamite", "FTDisarmDynamite"),
-    (2, "Deploy Landmines", "FTDeployLandmines"),
-    (2, "Disarm Landmines", "FTDisarmLandmines"),
-    (3, "Call Air-Strike", "FTCallAirStrike"),
-    (3, "Call Artillery", "FTCallArtillery"),
-    (3, "Resupply Squad", "FTResupplySquad"),
-    (3, "Resupply Me", "FTResupplyMe"),
-    (4, "Explore Area", "FTExploreArea"),
-    (4, "Destroy Objective", "FTSatchelObjective"),
-    (4, "Infiltrate", "FTInfiltrate"),
-    (4, "Go Undercover", "FTGoUndercover"),
-    (4, "Provide Sniper Cover", "FTProvideSniperCover"),
+    (-1, tr_noop("Attack"), "FTAttack"),
+    (-1, tr_noop("Fall Back"), "FTFallBack"),
+    (0, tr_noop("Cover Me"), "FTCoverMe"),
+    (0, tr_noop("Covering Fire"), "FTCoveringFire"),
+    (0, tr_noop("Mortar"), "FTMortar"),
+    (1, tr_noop("Heal Squad"), "FTHealSquad"),
+    (1, tr_noop("Heal Me"), "FTHealMe"),
+    (1, tr_noop("Revive Team Mate"), "FTReviveTeamMate"),
+    (1, tr_noop("Revive Me"), "FTReviveMe"),
+    (2, tr_noop("Destroy Objective"), "FTDestroyObjective"),
+    (2, tr_noop("Repair Objective"), "FTRepairObjective"),
+    (2, tr_noop("Construct Objective"), "FTConstructObjective"),
+    (2, tr_noop("Disarm Dynamite"), "FTDisarmDynamite"),
+    (2, tr_noop("Deploy Landmines"), "FTDeployLandmines"),
+    (2, tr_noop("Disarm Landmines"), "FTDisarmLandmines"),
+    (3, tr_noop("Call Air-Strike"), "FTCallAirStrike"),
+    (3, tr_noop("Call Artillery"), "FTCallArtillery"),
+    (3, tr_noop("Resupply Squad"), "FTResupplySquad"),
+    (3, tr_noop("Resupply Me"), "FTResupplyMe"),
+    (4, tr_noop("Explore Area"), "FTExploreArea"),
+    (4, tr_noop("Destroy Objective"), "FTSatchelObjective"),
+    (4, tr_noop("Infiltrate"), "FTInfiltrate"),
+    (4, tr_noop("Go Undercover"), "FTGoUndercover"),
+    (4, tr_noop("Provide Sniper Cover"), "FTProvideSniperCover"),
 ];
 
 /// Generated keyboard fireteam message menu (`mp_fireteammsg`, `cg_fireteams.c` `ftMenuMode 0`).
@@ -53,49 +54,49 @@ pub const FT_ADMIN_LIST_MAX: usize = 8;
 
 /// `ftMenuRootStrings` / `ftMenuRootStringsAlphachars` / `ftMenuRootStringsMsg`.
 const FT_ROOT: [(&str, char, &str); 8] = [
-    ("Soldier", 'S', ""),
-    ("Medic", 'M', ""),
-    ("Engineer", 'E', ""),
-    ("Field Ops", 'F', ""),
-    ("Covert Ops", 'C', ""),
-    ("General", 'G', ""),
-    ("Attack", 'A', "FTAttack"),
-    ("Fall Back", 'B', "FTFallBack"),
+    (tr_noop("Soldier"), 'S', ""),
+    (tr_noop("Medic"), 'M', ""),
+    (tr_noop("Engineer"), 'E', ""),
+    (tr_noop("Field Ops"), 'F', ""),
+    (tr_noop("Covert Ops"), 'C', ""),
+    (tr_noop("General"), 'G', ""),
+    (tr_noop("Attack"), 'A', "FTAttack"),
+    (tr_noop("Fall Back"), 'B', "FTFallBack"),
 ];
 
 /// `ftMenuStrings` / `ftMenuStringsAlphachars` / `ftMenuStringsMsg` per class.
 const FT_CLASS_MENUS: [&[(&str, char, &str)]; 5] = [
     &[
-        ("Cover Me", 'C', "FTCoverMe"),
-        ("Covering Fire", 'F', "FTCoveringFire"),
-        ("Mortar", 'M', "FTMortar"),
+        (tr_noop("Cover Me"), 'C', "FTCoverMe"),
+        (tr_noop("Covering Fire"), 'F', "FTCoveringFire"),
+        (tr_noop("Mortar"), 'M', "FTMortar"),
     ],
     &[
-        ("Heal Squad", 'H', "FTHealSquad"),
-        ("Heal Me", 'M', "FTHealMe"),
-        ("Revive Team Mate", 'R', "FTReviveTeamMate"),
-        ("Revive Me", 'E', "FTReviveMe"),
+        (tr_noop("Heal Squad"), 'H', "FTHealSquad"),
+        (tr_noop("Heal Me"), 'M', "FTHealMe"),
+        (tr_noop("Revive Team Mate"), 'R', "FTReviveTeamMate"),
+        (tr_noop("Revive Me"), 'E', "FTReviveMe"),
     ],
     &[
-        ("Destroy Objective", 'D', "FTDestroyObjective"),
-        ("Repair Objective", 'R', "FTRepairObjective"),
-        ("Construct Objective", 'C', "FTConstructObjective"),
-        ("Disarm Dynamite", 'A', "FTDisarmDynamite"),
-        ("Deploy Landmines", 'L', "FTDeployLandmines"),
-        ("Disarm Landmines", 'M', "FTDisarmLandmines"),
+        (tr_noop("Destroy Objective"), 'D', "FTDestroyObjective"),
+        (tr_noop("Repair Objective"), 'R', "FTRepairObjective"),
+        (tr_noop("Construct Objective"), 'C', "FTConstructObjective"),
+        (tr_noop("Disarm Dynamite"), 'A', "FTDisarmDynamite"),
+        (tr_noop("Deploy Landmines"), 'L', "FTDeployLandmines"),
+        (tr_noop("Disarm Landmines"), 'M', "FTDisarmLandmines"),
     ],
     &[
-        ("Call Air-Strike", 'A', "FTCallAirStrike"),
-        ("Call Artillery", 'T', "FTCallArtillery"),
-        ("Resupply Squad", 'R', "FTResupplySquad"),
-        ("Resupply Me", 'S', "FTResupplyMe"),
+        (tr_noop("Call Air-Strike"), 'A', "FTCallAirStrike"),
+        (tr_noop("Call Artillery"), 'T', "FTCallArtillery"),
+        (tr_noop("Resupply Squad"), 'R', "FTResupplySquad"),
+        (tr_noop("Resupply Me"), 'S', "FTResupplyMe"),
     ],
     &[
-        ("Explore Area", 'E', "FTExploreArea"),
-        ("Destroy Objective", 'D', "FTSatchelObjective"),
-        ("Infiltrate", 'I', "FTInfiltrate"),
-        ("Go Undercover", 'U', "FTGoUndercover"),
-        ("Provide Sniper Cover", 'S', "FTProvideSniperCover"),
+        (tr_noop("Explore Area"), 'E', "FTExploreArea"),
+        (tr_noop("Destroy Objective"), 'D', "FTSatchelObjective"),
+        (tr_noop("Infiltrate"), 'I', "FTInfiltrate"),
+        (tr_noop("Go Undercover"), 'U', "FTGoUndercover"),
+        (tr_noop("Provide Sniper Cover"), 'S', "FTProvideSniperCover"),
     ],
 ];
 
@@ -166,7 +167,7 @@ pub fn fireteam_message_menus(
                                 alt,
                                 i,
                                 *alpha,
-                                label,
+                                &tr(label),
                                 exec_and_close(format!("vsay_buddy {pos} {targets} {id}")),
                             )
                         })
@@ -184,7 +185,7 @@ pub fn fireteam_message_menus(
             )],
             _ => exec_and_close(format!("vsay_buddy -1 {targets} {msg}")),
         };
-        root.push(ft_item(alt, pos, *alpha, label, actions));
+        root.push(ft_item(alt, pos, *alpha, &tr(label), actions));
     }
     menus.push(QmMenu {
         name: FT_MSG_MENU.to_owned(),
@@ -290,7 +291,7 @@ pub fn fireteam_admin_menus(
                     alt,
                     0,
                     'A',
-                    "Apply",
+                    &tr("Apply"),
                     vec![QmAction::Open(sub("apply"))],
                 ));
             }
@@ -298,7 +299,7 @@ pub fn fireteam_admin_menus(
                 alt,
                 1,
                 'C',
-                "Create",
+                &tr("Create"),
                 exec_and_close("fireteam create".to_owned()),
             ));
         }
@@ -316,7 +317,7 @@ pub fn fireteam_admin_menus(
                     alt,
                     0,
                     'P',
-                    "Propose",
+                    &tr("Propose"),
                     vec![QmAction::Open(sub("propose"))],
                 ));
             }
@@ -324,7 +325,7 @@ pub fn fireteam_admin_menus(
                 alt,
                 1,
                 'L',
-                "Leave",
+                &tr("Leave"),
                 exec_and_close("fireteam leave".to_owned()),
             ));
         }
@@ -338,14 +339,14 @@ pub fn fireteam_admin_menus(
                 alt,
                 0,
                 'D',
-                "Disband",
+                &tr("Disband"),
                 exec_and_close("fireteam disband".to_owned()),
             ));
             items.push(ft_item(
                 alt,
                 1,
                 'L',
-                "Leave",
+                &tr("Leave"),
                 exec_and_close("fireteam leave".to_owned()),
             ));
             if !no_fireteam.is_empty() {
@@ -360,7 +361,7 @@ pub fn fireteam_admin_menus(
                     alt,
                     2,
                     'I',
-                    "Invite",
+                    &tr("Invite"),
                     vec![QmAction::Open(sub("invite"))],
                 ));
             }
@@ -371,14 +372,14 @@ pub fn fireteam_admin_menus(
                     alt,
                     3,
                     'K',
-                    "Kick",
+                    &tr("Kick"),
                     vec![QmAction::Open(sub("kick"))],
                 ));
                 items.push(ft_item(
                     alt,
                     4,
                     'W',
-                    "Warn",
+                    &tr("Warn"),
                     vec![QmAction::Open(sub("warn"))],
                 ));
             }
@@ -386,7 +387,7 @@ pub fn fireteam_admin_menus(
                 alt,
                 5,
                 'P',
-                "Change privacy",
+                &tr("Change privacy"),
                 exec_and_close("fireteam privacy".to_owned()),
             ));
             if !same.is_empty() {
@@ -395,7 +396,7 @@ pub fn fireteam_admin_menus(
                     alt,
                     6,
                     'A',
-                    "Change admin",
+                    &tr("Change admin"),
                     vec![QmAction::Open(sub("admin"))],
                 ));
             }
@@ -404,7 +405,7 @@ pub fn fireteam_admin_menus(
                     alt,
                     7,
                     'R',
-                    "Deploy rally point",
+                    &tr("Deploy rally point"),
                     exec_and_close("rally".to_owned()),
                 ));
             }
@@ -414,7 +415,7 @@ pub fn fireteam_admin_menus(
         alt,
         9,
         'Z',
-        "Fireteam window",
+        &tr("Fireteam window"),
         exec_and_close("mp_fireteamwindow".to_owned()),
     ));
     menus.push(QmMenu {
@@ -434,13 +435,14 @@ pub(super) fn fireteam_menu(
 ) {
     let local = state.local_client_num;
     let Some(me) = state.players.get(&local) else {
-        ui.label("Not connected.");
+        ui.label(tr("Not connected."));
         return;
     };
     let team = me.team;
     if !matches!(team, CgTeam::Axis | CgTeam::Allies) {
         ui.label(
-            egui::RichText::new("Join a team to use fireteams.").color(egui_colors::TEXT_MUTED),
+            egui::RichText::new(tr("Join a team to use fireteams."))
+                .color(egui_colors::TEXT_MUTED),
         );
         return;
     }
@@ -457,11 +459,11 @@ pub(super) fn fireteam_menu(
     };
     match fireteam_of(fireteams, local) {
         None => {
-            if et_primary_button(ui, "CREATE FIRETEAM", egui::vec2(160.0, 24.0)).clicked() {
+            if et_primary_button(ui, &tr("CREATE FIRETEAM"), egui::vec2(160.0, 24.0)).clicked() {
                 sends.push("fireteam create".to_owned());
             }
             ui.add_space(6.0);
-            et_subwindow(ui, "APPLY TO JOIN", |ui| {
+            et_subwindow(ui, &tr("APPLY TO JOIN"), |ui| {
                 let mut any = false;
                 for ft in fireteams.values() {
                     let ft_team = state
@@ -473,18 +475,27 @@ pub(super) fn fireteam_menu(
                     }
                     any = true;
                     ui.horizontal(|ui| {
-                        ui.label(format!(
-                            "{} ({} members{})",
-                            ft.name,
-                            ft.members.len(),
-                            if ft.private { ", private" } else { "" }
-                        ));
-                        button(ui, "APPLY", format!("fireteam apply {}", ft.name), sends);
+                        let members_text = tr_n("%s member", "%s members", ft.members.len());
+                        let label = if ft.private {
+                            tr_fmt(
+                                "%s (%s, private)",
+                                &[ft.name.as_str(), members_text.as_str()],
+                            )
+                        } else {
+                            format!("{} ({members_text})", ft.name)
+                        };
+                        ui.label(label);
+                        button(
+                            ui,
+                            &tr("APPLY"),
+                            format!("fireteam apply {}", ft.name),
+                            sends,
+                        );
                     });
                 }
                 if !any {
                     ui.label(
-                        egui::RichText::new("No fireteams on your team.")
+                        egui::RichText::new(tr("No fireteams on your team."))
                             .color(egui_colors::TEXT_MUTED),
                     );
                 }
@@ -494,24 +505,20 @@ pub(super) fn fireteam_menu(
             let leader = ft.leader_client_num == local;
             et_subwindow(
                 ui,
-                &format!("FIRETEAM {}", ft.name.to_ascii_uppercase()),
+                &tr_fmt("FIRETEAM %s", &[ft.name.to_ascii_uppercase().as_str()]),
                 |ui| {
                     ui.horizontal(|ui| {
-                        button(ui, "LEAVE", "fireteam leave".to_owned(), sends);
+                        button(ui, &tr("LEAVE"), "fireteam leave".to_owned(), sends);
                         if leader {
-                            button(ui, "DISBAND", "fireteam disband".to_owned(), sends);
-                            button(
-                                ui,
-                                if ft.private {
-                                    "MAKE PUBLIC"
-                                } else {
-                                    "MAKE PRIVATE"
-                                },
-                                "fireteam privacy".to_owned(),
-                                sends,
-                            );
+                            button(ui, &tr("DISBAND"), "fireteam disband".to_owned(), sends);
+                            let privacy_label = if ft.private {
+                                tr("MAKE PUBLIC")
+                            } else {
+                                tr("MAKE PRIVATE")
+                            };
+                            button(ui, &privacy_label, "fireteam privacy".to_owned(), sends);
                             if state.territory.is_active() {
-                                button(ui, "DEPLOY RALLY", "rally".to_owned(), sends);
+                                button(ui, &tr("DEPLOY RALLY"), "rally".to_owned(), sends);
                             }
                         }
                     });
@@ -523,7 +530,8 @@ pub(super) fn fireteam_menu(
                 .collect();
             if !outside.is_empty() {
                 ui.add_space(4.0);
-                et_subwindow(ui, if leader { "INVITE" } else { "PROPOSE" }, |ui| {
+                let outside_title = if leader { tr("INVITE") } else { tr("PROPOSE") };
+                et_subwindow(ui, &outside_title, |ui| {
                     for (cid, name) in outside {
                         ui.horizontal(|ui| {
                             ui.label(quake_colored_layout_job(
@@ -534,7 +542,7 @@ pub(super) fn fireteam_menu(
                             let verb = if leader { "invite" } else { "propose" };
                             button(
                                 ui,
-                                &verb.to_ascii_uppercase(),
+                                &outside_title,
                                 format!("fireteam {verb} {}", cid + 1),
                                 sends,
                             );
@@ -544,7 +552,7 @@ pub(super) fn fireteam_menu(
             }
             if leader {
                 ui.add_space(4.0);
-                et_subwindow(ui, "MEMBERS", |ui| {
+                et_subwindow(ui, &tr("MEMBERS"), |ui| {
                     for cid in sorted_members(ft).into_iter().filter(|&c| c != local) {
                         let name = state
                             .players
@@ -556,11 +564,11 @@ pub(super) fn fireteam_menu(
                                 egui::FontId::proportional(12.0),
                                 egui_colors::TEXT_PARCHMENT,
                             ));
-                            button(ui, "KICK", format!("fireteam kick {}", cid + 1), sends);
-                            button(ui, "WARN", format!("fireteam warn {}", cid + 1), sends);
+                            button(ui, &tr("KICK"), format!("fireteam kick {}", cid + 1), sends);
+                            button(ui, &tr("WARN"), format!("fireteam warn {}", cid + 1), sends);
                             button(
                                 ui,
-                                "MAKE LEADER",
+                                &tr("MAKE LEADER"),
                                 format!("fireteam admin {}", cid + 1),
                                 sends,
                             );
@@ -571,20 +579,25 @@ pub(super) fn fireteam_menu(
             ui.add_space(4.0);
             let members = sorted_members(ft);
             let targets = selected_buddy_string(&members, selected, local);
-            et_subwindow(ui, "MESSAGES", |ui| {
+            et_subwindow(ui, &tr("MESSAGES"), |ui| {
                 for (group, title) in [
-                    (-1, "General"),
-                    (0, "Soldier"),
-                    (1, "Medic"),
-                    (2, "Engineer"),
-                    (3, "Field Ops"),
-                    (4, "Covert Ops"),
+                    (-1, tr_noop("General")),
+                    (0, tr_noop("Soldier")),
+                    (1, tr_noop("Medic")),
+                    (2, tr_noop("Engineer")),
+                    (3, tr_noop("Field Ops")),
+                    (4, tr_noop("Covert Ops")),
                 ] {
-                    ui.collapsing(title, |ui| {
+                    ui.collapsing(tr(title), |ui| {
                         for (g, label, id) in
                             FIRETEAM_MESSAGES.iter().filter(|(g, _, _)| *g == group)
                         {
-                            button(ui, label, format!("vsay_buddy {g} {targets} {id}"), sends);
+                            button(
+                                ui,
+                                &tr(label),
+                                format!("vsay_buddy {g} {targets} {id}"),
+                                sends,
+                            );
                         }
                     });
                 }

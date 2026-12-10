@@ -85,10 +85,14 @@ pub(super) fn render_controls_tab(
     let mut open_controller_tab = false;
     et_subwindow_with_header(
         ui,
-        "MOUSE & RAW INPUT",
+        &tr("MOUSE & RAW INPUT"),
         |ui| {
-            if et_primary_button(ui, "CONTROLLER & VISUAL LAYOUT →", egui::vec2(204.0, 16.0))
-                .clicked()
+            if et_primary_button(
+                ui,
+                &tr("CONTROLLER & VISUAL LAYOUT →"),
+                egui::vec2(204.0, 16.0),
+            )
+            .clicked()
             {
                 open_controller_tab = true;
             }
@@ -98,7 +102,7 @@ pub(super) fn render_controls_tab(
                 .num_columns(2)
                 .spacing([20.0, 6.0])
                 .show(ui, |ui| {
-                    ui.label("Mouse Sensitivity (sensitivity)");
+                    ui.label(tr("Mouse Sensitivity (sensitivity)"));
                     ui.horizontal(|ui| {
                         let resp = ui.add(
                             egui::Slider::new(&mut input.sensitivity, 0.05..=10.0)
@@ -118,14 +122,14 @@ pub(super) fn render_controls_tab(
                                 .size(11.0)
                                 .color(egui_colors::TEXT_MUTED),
                         )
-                        .on_hover_text(
+                        .on_hover_text(tr(
                             "Matches W:ET / ET:Legacy m_yaw (0.022°/count at sensitivity 1.0). \
                              Click the number to type values outside 0.05–10.0.",
-                        );
+                        ));
                     });
                     ui.end_row();
 
-                    ui.label("Mouse Acceleration (cl_mouseAccel)");
+                    ui.label(tr("Mouse Acceleration (cl_mouseAccel)"));
                     if ui
                         .add(egui::Slider::new(&mut input.cl_mouse_accel, 0.0..=5.0))
                         .changed()
@@ -134,18 +138,18 @@ pub(super) fn render_controls_tab(
                     }
                     ui.end_row();
 
-                    ui.label("Raw Unfiltered Mouse Input (in_raw)");
+                    ui.label(tr("Raw Unfiltered Mouse Input (in_raw)"));
                     if ui
-                        .checkbox(&mut input.raw_input, "Enabled (Recommended)")
+                        .checkbox(&mut input.raw_input, tr("Enabled (Recommended)"))
                         .changed()
                     {
                         let _ = cvars.set_bool("in_raw", input.raw_input);
                     }
                     ui.end_row();
 
-                    ui.label("Invert Vertical Pitch (m_pitch)");
+                    ui.label(tr("Invert Vertical Pitch (m_pitch)"));
                     let mut invert_y = input.invert_y;
-                    if ui.checkbox(&mut invert_y, "Inverted").changed() {
+                    if ui.checkbox(&mut invert_y, tr("Inverted")).changed() {
                         input.set_invert_y(invert_y);
                         let _ = cvars.set_f32("m_pitch", input.m_pitch);
                     }
@@ -163,11 +167,11 @@ pub(super) fn render_controls_tab(
     let mut reset_defaults = None;
     et_subwindow_with_header(
         ui,
-        "KEYBIND REMAPPER",
+        &tr("KEYBIND REMAPPER"),
         |ui| {
             // Right-to-left: the last preset is drawn leftmost.
             for scheme in ControlScheme::ALL.into_iter().rev() {
-                let label = format!("RESET {}", scheme.label().to_ascii_uppercase());
+                let label = tr_fmt("RESET %s", &[&scheme.label().to_ascii_uppercase()]);
                 if et_button(ui, &label, egui::vec2(104.0, 16.0))
                     .on_hover_text(scheme.summary())
                     .clicked()
@@ -179,24 +183,25 @@ pub(super) fn render_controls_tab(
         |ui| {
             if let Some(cmd) = &draft.listening_for_command {
                 let slot_label = if draft.listening_slot == 0 {
-                    "primary"
+                    tr("primary")
                 } else {
-                    "secondary"
+                    tr("secondary")
                 };
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new(format!("Listening for '{cmd}' ({slot_label})"))
+                        egui::RichText::new(tr_fmt("Listening for '%s' (%s)", &[cmd, &slot_label]))
                             .strong()
                             .color(egui_colors::ACCENT_GOLD),
                     );
                     ui.separator();
-                    crate::ui::input_hints::render_input_hint(ui, "ESCAPE", "Cancel", 11.5);
+                    crate::ui::input_hints::render_input_hint(ui, "ESCAPE", &tr("Cancel"), 11.5);
                 });
                 ui.add_space(4.0);
             }
 
             for (category, actions) in KEYBIND_CATEGORIES {
-                egui::CollapsingHeader::new(*category)
+                egui::CollapsingHeader::new(tr(category))
+                    .id_salt(("keybind_cat", *category))
                     .default_open(*category == "Move")
                     .show(ui, |ui| {
                         egui::Grid::new(format!("keybind_grid_{category}"))
@@ -205,7 +210,7 @@ pub(super) fn render_controls_tab(
                             .spacing([14.0, 4.0])
                             .show(ui, |ui| {
                                 for &(label, command) in *actions {
-                                    ui.label(label);
+                                    ui.label(tr(label));
                                     let keys = keyboard_keys_for_command(binds, command);
                                     for slot in 0..2 {
                                         let listening = draft.listening_for_command.as_deref()
@@ -220,9 +225,9 @@ pub(super) fn render_controls_tab(
                                         };
                                         let resp = et_button(ui, &text, egui::vec2(92.0, 20.0))
                                             .on_hover_text(if slot == 0 {
-                                                "Primary key: click, then press a key"
+                                                tr("Primary key: click, then press a key")
                                             } else {
-                                                "Secondary key: click, then press a key"
+                                                tr("Secondary key: click, then press a key")
                                             });
                                         if resp.clicked() {
                                             draft.listening_for_command = Some(command.to_owned());
@@ -230,8 +235,12 @@ pub(super) fn render_controls_tab(
                                         }
                                     }
                                     ui.add_enabled_ui(!keys.is_empty(), |ui| {
-                                        if et_cancel_button(ui, "CLEAR", egui::vec2(54.0, 20.0))
-                                            .clicked()
+                                        if et_cancel_button(
+                                            ui,
+                                            &tr("CLEAR"),
+                                            egui::vec2(54.0, 20.0),
+                                        )
+                                        .clicked()
                                         {
                                             clear_keyboard_command(binds, command);
                                         }
@@ -253,102 +262,102 @@ pub(super) fn render_controls_tab(
 /// bound by [`KeyBindTable::default_for`] for either [`ControlScheme`].
 pub const KEYBIND_CATEGORIES: &[(&str, &[(&str, &str)])] = &[
     (
-        "Move",
+        tr_noop("Move"),
         &[
-            ("Forward", "+forward"),
-            ("Back", "+back"),
-            ("Move Left", "+moveleft"),
-            ("Move Right", "+moveright"),
-            ("Lean Left", "+leanleft"),
-            ("Lean Right", "+leanright"),
-            ("Jump", "+moveup"),
-            ("Crouch", "+movedown"),
-            ("Prone", "+prone"),
-            ("Walk", "+speed"),
-            ("Sprint", "+sprint"),
-            ("Center View", "centerview"),
+            (tr_noop("Forward"), "+forward"),
+            (tr_noop("Back"), "+back"),
+            (tr_noop("Move Left"), "+moveleft"),
+            (tr_noop("Move Right"), "+moveright"),
+            (tr_noop("Lean Left"), "+leanleft"),
+            (tr_noop("Lean Right"), "+leanright"),
+            (tr_noop("Jump"), "+moveup"),
+            (tr_noop("Crouch"), "+movedown"),
+            (tr_noop("Prone"), "+prone"),
+            (tr_noop("Walk"), "+speed"),
+            (tr_noop("Sprint"), "+sprint"),
+            (tr_noop("Center View"), "centerview"),
         ],
     ),
     (
-        "Weapons",
+        tr_noop("Weapons"),
         &[
-            ("Attack", "+attack"),
-            ("Switch to Alternate", "weapalt"),
-            ("Reload Weapon", "+reload"),
-            ("Binoculars Zoom", "+zoom"),
-            ("Weapon Zoom", "+weapzoom"),
-            ("Use (Activate)", "+activate"),
-            ("Drop Objective", "dropobj"),
-            ("Selfkill", "kill"),
-            ("Next Weapon", "weapnext"),
-            ("Previous Weapon", "weapprev"),
-            ("Slot 1 - Melee", "weaponbank 1"),
-            ("Slot 2 - One Handed", "weaponbank 2"),
-            ("Slot 3 - Two Handed", "weaponbank 3"),
-            ("Slot 4 - Grenade", "weaponbank 4"),
-            ("Slot 5 - Special 1", "weaponbank 5"),
-            ("Slot 6 - Special 2", "weaponbank 6"),
-            ("Slot 7 - Special 3", "weaponbank 7"),
-            ("Slot 8 - Binoculars", "weaponbank 8"),
-            ("Slot 9", "weaponbank 9"),
-            ("Slot 10", "weaponbank 10"),
-            ("Zoom In", "zoomin"),
-            ("Zoom Out", "zoomout"),
+            (tr_noop("Attack"), "+attack"),
+            (tr_noop("Switch to Alternate"), "weapalt"),
+            (tr_noop("Reload Weapon"), "+reload"),
+            (tr_noop("Binoculars Zoom"), "+zoom"),
+            (tr_noop("Weapon Zoom"), "+weapzoom"),
+            (tr_noop("Use (Activate)"), "+activate"),
+            (tr_noop("Drop Objective"), "dropobj"),
+            (tr_noop("Selfkill"), "kill"),
+            (tr_noop("Next Weapon"), "weapnext"),
+            (tr_noop("Previous Weapon"), "weapprev"),
+            (tr_noop("Slot 1 - Melee"), "weaponbank 1"),
+            (tr_noop("Slot 2 - One Handed"), "weaponbank 2"),
+            (tr_noop("Slot 3 - Two Handed"), "weaponbank 3"),
+            (tr_noop("Slot 4 - Grenade"), "weaponbank 4"),
+            (tr_noop("Slot 5 - Special 1"), "weaponbank 5"),
+            (tr_noop("Slot 6 - Special 2"), "weaponbank 6"),
+            (tr_noop("Slot 7 - Special 3"), "weaponbank 7"),
+            (tr_noop("Slot 8 - Binoculars"), "weaponbank 8"),
+            (tr_noop("Slot 9"), "weaponbank 9"),
+            (tr_noop("Slot 10"), "weaponbank 10"),
+            (tr_noop("Zoom In"), "zoomin"),
+            (tr_noop("Zoom Out"), "zoomout"),
         ],
     ),
     (
-        "Chat",
+        tr_noop("Chat"),
         &[
-            ("Chat", "messagemode"),
-            ("Team Chat", "messagemode2"),
-            ("Fireteam Chat", "messagemode3"),
-            ("Quick Chat", "mp_quickmessage"),
-            ("Fireteam Quick Chat", "mp_fireteammsg"),
+            (tr_noop("Chat"), "messagemode"),
+            (tr_noop("Team Chat"), "messagemode2"),
+            (tr_noop("Fireteam Chat"), "messagemode3"),
+            (tr_noop("Quick Chat"), "mp_quickmessage"),
+            (tr_noop("Fireteam Quick Chat"), "mp_fireteammsg"),
         ],
     ),
     (
-        "Fireteam",
+        tr_noop("Fireteam"),
         &[
-            ("Fire-Team Admin", "mp_fireteamadmin"),
-            ("Select All Members", "selectbuddy -2"),
-            ("Deselect All Members", "selectbuddy -1"),
-            ("Select Member #1", "selectbuddy 0"),
-            ("Select Member #2", "selectbuddy 1"),
-            ("Select Member #3", "selectbuddy 2"),
-            ("Select Member #4", "selectbuddy 3"),
-            ("Select Member #5", "selectbuddy 4"),
-            ("Select Member #6", "selectbuddy 5"),
+            (tr_noop("Fire-Team Admin"), "mp_fireteamadmin"),
+            (tr_noop("Select All Members"), "selectbuddy -2"),
+            (tr_noop("Deselect All Members"), "selectbuddy -1"),
+            (tr_noop("Select Member #1"), "selectbuddy 0"),
+            (tr_noop("Select Member #2"), "selectbuddy 1"),
+            (tr_noop("Select Member #3"), "selectbuddy 2"),
+            (tr_noop("Select Member #4"), "selectbuddy 3"),
+            (tr_noop("Select Member #5"), "selectbuddy 4"),
+            (tr_noop("Select Member #6"), "selectbuddy 5"),
         ],
     ),
     (
-        "Popups & Menus",
+        tr_noop("Popups & Menus"),
         &[
-            ("Show Scores", "+scores"),
-            ("Show Limbo Menu", "OpenLimboMenu"),
-            ("Show Command Map", "+mapexpand"),
-            ("Compass Map Zoom In", "MapZoomIn"),
-            ("Compass Map Zoom Out", "MapZoomOut"),
-            ("Player Stats", "+stats"),
-            ("Top Shots", "+topshots"),
-            ("Objectives", "+objectives"),
-            ("Team Selection", "teammenu"),
-            ("Class Selection", "classmenu"),
-            ("Call Vote Menu", "callvotemenu"),
-            ("Pause / In-Game Menu", "togglemenu"),
+            (tr_noop("Show Scores"), "+scores"),
+            (tr_noop("Show Limbo Menu"), "OpenLimboMenu"),
+            (tr_noop("Show Command Map"), "+mapexpand"),
+            (tr_noop("Compass Map Zoom In"), "MapZoomIn"),
+            (tr_noop("Compass Map Zoom Out"), "MapZoomOut"),
+            (tr_noop("Player Stats"), "+stats"),
+            (tr_noop("Top Shots"), "+topshots"),
+            (tr_noop("Objectives"), "+objectives"),
+            (tr_noop("Team Selection"), "teammenu"),
+            (tr_noop("Class Selection"), "classmenu"),
+            (tr_noop("Call Vote Menu"), "callvotemenu"),
+            (tr_noop("Pause / In-Game Menu"), "togglemenu"),
         ],
     ),
     (
-        "Miscellaneous",
+        tr_noop("Miscellaneous"),
         &[
-            ("Vote Yes", "vote yes"),
-            ("Vote No", "vote no"),
-            ("Ready", "ready"),
-            ("Not Ready", "notready"),
-            ("Take Screenshot", "autoScreenshot"),
-            ("Record Replay", "autoRecord"),
-            ("Enemy Spawntimer Reset", "timerReset"),
-            ("Spectator Multiview", "mvactivate"),
-            ("Console", "toggleconsole"),
+            (tr_noop("Vote Yes"), "vote yes"),
+            (tr_noop("Vote No"), "vote no"),
+            (tr_noop("Ready"), "ready"),
+            (tr_noop("Not Ready"), "notready"),
+            (tr_noop("Take Screenshot"), "autoScreenshot"),
+            (tr_noop("Record Replay"), "autoRecord"),
+            (tr_noop("Enemy Spawntimer Reset"), "timerReset"),
+            (tr_noop("Spectator Multiview"), "mvactivate"),
+            (tr_noop("Console"), "toggleconsole"),
         ],
     ),
 ];

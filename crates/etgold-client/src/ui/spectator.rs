@@ -16,6 +16,7 @@ use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::cmd::{CmdSystems, LocalCommandEvent};
 use crate::demo_play::DemoPlayback;
+use crate::i18n::{tr, tr_fmt, tr_plural_fmt};
 use crate::input::{InputKey, KeyBindTable};
 use crate::render::SkyPortalCamera;
 use crate::render::coords::et_to_bevy_pos;
@@ -167,10 +168,6 @@ pub struct SpectatorHudText {
     pub help_hints: Vec<(String, String)>,
 }
 
-fn seconds(n: i32) -> &'static str {
-    if n == 1 { "second" } else { "seconds" }
-}
-
 /// Builds the spectator / follow / limbo / wounded text for one frame.
 #[must_use]
 pub fn spectator_hud_text(
@@ -182,38 +179,43 @@ pub fn spectator_hud_text(
     let following_other = view.ps_client_num != view.local_client_num;
 
     if view.is_spectator() {
-        text.status = Some("SPECTATOR".to_owned());
+        text.status = Some(tr("SPECTATOR"));
     }
 
     // CG_DrawSpectatorMessage (not for shoutcasters).
     if show_help && !view.shoutcaster && (view.in_limbo() || view.is_spectator()) {
         text.help = vec![
-            format!("Press {} to open Limbo Menu", keys.limbo),
-            format!("Press {} to follow next player", keys.attack),
-            format!("Press {} to follow previous player", keys.weapalt),
+            tr_fmt("Press %s to open Limbo Menu", &[keys.limbo.as_str()]),
+            tr_fmt("Press %s to follow next player", &[keys.attack.as_str()]),
+            tr_fmt(
+                "Press %s to follow previous player",
+                &[keys.weapalt.as_str()],
+            ),
         ];
         text.help_hints = vec![
-            (keys.limbo.clone(), "Limbo menu".to_owned()),
-            (keys.attack.clone(), "Next player".to_owned()),
-            (keys.weapalt.clone(), "Prev player".to_owned()),
+            (keys.limbo.clone(), tr("Limbo menu")),
+            (keys.attack.clone(), tr("Next player")),
+            (keys.weapalt.clone(), tr("Prev player")),
         ];
         if view.local_team == CgTeam::Spectator && view.mv_allowed {
-            let action = if view.mv_active {
-                "disable"
+            let line = if view.mv_active {
+                tr_fmt(
+                    "Press %s to disable multiview mode",
+                    &[keys.mvactivate.as_str()],
+                )
             } else {
-                "activate"
+                tr_fmt(
+                    "Press %s to activate multiview mode",
+                    &[keys.mvactivate.as_str()],
+                )
             };
-            text.help.push(format!(
-                "Press {} to {action} multiview mode",
-                keys.mvactivate
-            ));
+            text.help.push(line);
             let short = if view.mv_active {
-                "Exit multiview"
+                tr("Exit multiview")
             } else {
-                "Multiview"
+                tr("Multiview")
             };
-            text.help_hints
-                .push((keys.mvactivate.clone(), short.to_owned()));
+            text.help_hints.push((keys.mvactivate.clone(), short));
         }
     }
 
@@ -221,7 +223,7 @@ pub fn spectator_hud_text(
     if view.mv_active
         && let Some(name) = &view.mv_viewing
     {
-        text.follow.push(format!("Viewing {name}"));
+        text.follow.push(tr_fmt("Viewing %s", &[name.as_str()]));
     } else if view.is_following() && !view.shoutcaster {
         if view.in_limbo() {
             if !view.lms {
@@ -229,45 +231,61 @@ pub fn spectator_hud_text(
                     if view.respawns_penalty >= 0 {
                         let n = view.followed_reinf_secs
                             + view.respawns_penalty * view.followed_deploy_secs;
-                        format!("Bonus Life! Deploying in ^3{n} ^*{}", seconds(n))
+                        let n_str = n.to_string();
+                        tr_plural_fmt(
+                            "Bonus Life! Deploying in ^3%s ^*second",
+                            "Bonus Life! Deploying in ^3%s ^*seconds",
+                            n.unsigned_abs() as usize,
+                            &[&n_str],
+                        )
                     } else {
-                        "No more deployments this round".to_owned()
+                        tr("No more deployments this round")
                     }
                 } else {
                     let n = view.followed_reinf_secs;
-                    format!("Deploying in ^3{n} ^*{}", seconds(n))
+                    let n_str = n.to_string();
+                    tr_plural_fmt(
+                        "Deploying in ^3%s ^*second",
+                        "Deploying in ^3%s ^*seconds",
+                        n.unsigned_abs() as usize,
+                        &[&n_str],
+                    )
                 };
                 text.follow.push(line);
             }
             if following_other {
                 text.follow
-                    .push(format!("(Following {}^*)", view.followed_name));
+                    .push(tr_fmt("(Following %s^*)", &[view.followed_name.as_str()]));
             }
         } else {
             text.follow
-                .push(format!("Following {}", view.followed_name));
+                .push(tr_fmt("Following %s", &[view.followed_name.as_str()]));
         }
     }
 
     // CG_DrawLimboMessage: only while wounded (dead but not yet in limbo).
     if view.health <= 0 && !view.in_limbo() && view.local_team != CgTeam::Spectator {
         if view.lms {
-            text.limbo.push("Waiting for medic".to_owned());
+            text.limbo.push(tr("Waiting for medic"));
         } else {
             let status = if view.respawns_left == 0 {
-                "Waiting for medic · No reinforcements".to_owned()
+                tr("Waiting for medic · No reinforcements")
             } else {
                 let n = view.local_reinf_secs;
                 let color = if n > 2 { "^3" } else { "^1" };
-                format!("Waiting for medic · Deploying in {color}{n}s")
+                let n_str = n.to_string();
+                tr_fmt(
+                    "Waiting for medic · Deploying in %s%ss",
+                    &[color, n_str.as_str()],
+                )
             };
             text.limbo.push(status);
             let action = if view.respawns_left == 0 {
-                "Tap out"
+                tr("Tap out")
             } else {
-                "Reinforce"
+                tr("Reinforce")
             };
-            text.limbo_hint = Some((keys.moveup.clone(), action.to_owned()));
+            text.limbo_hint = Some((keys.moveup.clone(), action));
         }
     }
     text
@@ -707,7 +725,7 @@ fn render_spectator_hud_system(
                             let btn_scale = text_scale.clamp(0.85, 1.35);
                             if et_primary_button(
                                 ui,
-                                "DEPLOY — JOIN MATCH",
+                                &tr("DEPLOY — JOIN MATCH"),
                                 egui::vec2(174.0 * btn_scale, 24.0 * btn_scale),
                             )
                             .clicked()
@@ -717,13 +735,16 @@ fn render_spectator_hud_system(
                             let hint_size = 11.5 * text_scale;
                             if enter_unbound {
                                 crate::ui::input_hints::render_input_hint(
-                                    ui, "ENTER", "Deploy", hint_size,
+                                    ui,
+                                    "ENTER",
+                                    &tr("Deploy"),
+                                    hint_size,
                                 );
                             }
                             crate::ui::input_hints::render_input_hint(
                                 ui,
                                 &keys.limbo,
-                                "Limbo",
+                                &tr("Limbo"),
                                 hint_size,
                             );
                         });
