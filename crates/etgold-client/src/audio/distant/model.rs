@@ -2,7 +2,9 @@
 //! lowpass, speed-of-sound delay, stock `*_far.wav` sample choice and burst spacing.
 
 use etgold_net::far_noise::{FarNoise, FarNoiseKind};
+use etgold_physics::{ClipMap, MASK_SOLID, SURF_SKY};
 
+use crate::audio::cache::normalize_sound_path_cow;
 use crate::audio::channels::NO_MUFFLE_CUTOFF_HZ;
 use crate::render::coords::smoothstep;
 
@@ -247,4 +249,654 @@ pub fn glide_toward(current: glam::Vec3, target: glam::Vec3, dt: f32, rate: f32)
     }
     let k = 1.0 - (-rate.max(0.0) * dt.clamp(0.0, 0.25)).exp();
     current + (target - current) * k
+}
+
+/// Listener enclosure below which the listener counts as outdoors / semi-open.
+pub const OUTDOOR_ENCLOSURE_THRESHOLD: f32 = 0.65;
+/// Air-absorption near cutoff (Hz) over unobstructed open line-of-sight.
+pub const DIRECT_LOS_CUTOFF_NEAR_HZ: f32 = 7_500.0;
+/// Maximum lowpass cutoff (Hz) for grazing / near-LOS paths (parapet, sandbag, ridge lip).
+pub const NEAR_LOS_CUTOFF_MAX_HZ: f32 = 4_200.0;
+/// Maximum lowpass cutoff (Hz) when blocked by terrain/walls while both ends are outdoors.
+pub const OCCLUDED_OUTDOOR_CUTOFF_HZ: f32 = 1_250.0;
+/// Maximum lowpass cutoff (Hz) when blocked behind heavy indoor/bunker walls.
+pub const OCCLUDED_INDOOR_CUTOFF_HZ: f32 = 600.0;
+/// Minimum linear gain worth queuing/spawning a distant voice for.
+pub const DISTANT_MIN_AUDIBLE_GAIN: f32 = 0.01;
+
+/// Reference and max carry distances (Quake units) for snapshot/event loud sounds over open LOS.
+const DISTANT_GUNFIRE_REFERENCE: f32 = 1_350.0;
+const DISTANT_GUNFIRE_RANGE: f32 = 12_000.0;
+const DISTANT_HEAVY_REFERENCE: f32 = 1_600.0;
+const DISTANT_HEAVY_RANGE: f32 = 15_000.0;
+const DISTANT_EXPLOSION_REFERENCE: f32 = 1_800.0;
+const DISTANT_EXPLOSION_RANGE: f32 = 18_000.0;
+const DISTANT_LARGE_EXPLOSION_REFERENCE: f32 = 2_400.0;
+const DISTANT_CANNON_REFERENCE: f32 = 2_600.0;
+const DISTANT_WORLD_REFERENCE: f32 = 1_400.0;
+const DISTANT_WORLD_RANGE: f32 = 10_000.0;
+const SKY_PROBE_HEIGHT: f32 = 2_048.0;
+
+/// Loud sound categories eligible for delayed distant playback beyond normal spatial range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LoudSoundCategory {
+    /// Small arms & machine-gun fire (pistols, SMGs, rifles, MG42, Browning, vehicle top MG).
+    Gunfire,
+    /// Heavy weapon launches (Panzerfaust, Bazooka, mortar launch, rifle grenade, 20mm AA gun).
+    HeavyWeapon,
+    /// Tank / vehicle main cannon fire.
+    Cannon,
+    /// Explosions (hand grenades, mines, satchels, dynamite, rockets, mortars, artillery,
+    /// airstrikes, vehicle destruction, scripted demolition blasts).
+    Explosion { large: bool },
+    /// Loud scripted/world cues (alarms, sirens, thunder, map breach/collapse events).
+    LoudWorld,
+}
+
+impl LoudSoundCategory {
+    /// Coarse deduplication family shared with Native [`FarNoiseKind`] cues.
+    #[must_use]
+    pub const fn dedup_kind(self) -> DistantDedupKind {
+        match self {
+            Self::Gunfire | Self::HeavyWeapon => DistantDedupKind::Gunfire,
+            Self::Cannon => DistantDedupKind::Cannon,
+            Self::Explosion { .. } => DistantDedupKind::Explosion,
+            Self::LoudWorld => DistantDedupKind::LoudWorld,
+        }
+    }
+
+    /// Scheduling priority rank (lower = more salient under heavy firefight saturation).
+    #[must_use]
+    pub const fn priority_rank(self) -> u8 {
+        match self {
+            Self::Explosion { large: true } => 0,
+            Self::Explosion { large: false } | Self::Cannon => 1,
+            Self::HeavyWeapon => 2,
+            Self::Gunfire => 3,
+            Self::LoudWorld => 4,
+        }
+    }
+}
+
+/// Coarse family used to deduplicate snapshot-driven distant sounds against Native [`FarNoise`]
+/// cues and rapid local bursts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DistantDedupKind {
+    Gunfire,
+    Explosion,
+    Cannon,
+    LoudWorld,
+}
+
+impl DistantDedupKind {
+    /// Maps a [`FarNoiseKind`] into its deduplication family (`None` for continuous engines).
+    #[must_use]
+    pub const fn from_far_noise_kind(kind: FarNoiseKind) -> Option<Self> {
+        match kind {
+            FarNoiseKind::Gunfire => Some(Self::Gunfire),
+            FarNoiseKind::Explosion => Some(Self::Explosion),
+            FarNoiseKind::Cannon => Some(Self::Cannon),
+            FarNoiseKind::Engine => None,
+        }
+    }
+}
+
+/// Acoustic line-of-sight / outdoor visibility between listener and a distant loud source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LineOfSight {
+    /// Unobstructed straight-line ray between listener and source.
+    Direct,
+    /// Straight ray hit near the source or a lifted grazing ray cleared low cover (sandbag,
+    /// parapet, bunker embrasure lip, slight terrain crest).
+    NearLos,
+    /// Blocked by terrain or walls while both listener and source are outdoors (diffraction).
+    OccludedOutdoor,
+    /// Blocked by solid geometry while either listener is enclosed indoors or source is sealed.
+    OccludedIndoor,
+}
+
+/// Evaluated playback parameters for a delayed distant loud sound.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DistantShotEval {
+    /// Linear gain (`0.0..=1.0`) applied to the distant spatial node.
+    pub gain: f32,
+    /// Air-absorption / occlusion lowpass cutoff (Hz).
+    pub cutoff_hz: f32,
+    /// Speed-of-sound propagation delay (seconds).
+    pub delay_secs: f32,
+}
+
+fn file_and_stem(normalized_path: &str) -> (&str, &str) {
+    let file = normalized_path.rsplit('/').next().unwrap_or(normalized_path);
+    let stem = file
+        .strip_suffix(".wav")
+        .or_else(|| file.strip_suffix(".ogg"))
+        .unwrap_or(file);
+    (file, stem)
+}
+
+/// Returns `true` when `path` names a dedicated distant / echo clip (such as `*_far.wav`,
+/// `*_far1.wav`, or `*echo*.wav`), inspecting only the file name so directory names like
+/// `sound/far/` are not misclassified.
+#[must_use]
+pub fn is_far_sample_path(path: &str) -> bool {
+    let norm = normalize_sound_path_cow(path);
+    let (_, stem) = file_and_stem(&norm);
+    if stem.is_empty() {
+        return false;
+    }
+    stem.ends_with("_far")
+        || stem.contains("_far_")
+        || stem
+            .rsplit_once("_far")
+            .is_some_and(|(_, tail)| !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()))
+        || stem.contains("echo")
+}
+
+fn is_explosion_file(file: &str) -> bool {
+    file.contains("expl")
+        || file.contains("boom")
+        || file.contains("blast")
+        || file.contains("detonat")
+        || (file.contains("bomb") && !file.contains("smoke"))
+}
+
+fn is_large_explosion_path(norm: &str, file: &str) -> bool {
+    norm.contains("artillery")
+        || norm.contains("airstrike")
+        || norm.contains("dynamite")
+        || norm.contains("mortar")
+        || norm.contains("satchel")
+        || norm.contains("rocket")
+        || norm.contains("tank")
+        || norm.contains("vehicle")
+        || file.contains("big")
+        || file.contains("large")
+        || file.contains("huge")
+        || file.contains("seawall")
+        || file.contains("breach")
+}
+
+/// Classifies a spatial sound path into a [`LoudSoundCategory`] eligible for delayed distant
+/// playback beyond close spatial range, or `None` for quiet/non-carrying sounds (footsteps,
+/// silenced weapons, Sten, knife, reloads, impacts, bounces, speech, UI/music, ambient loops,
+/// and already-distant `*_far` clips).
+#[must_use]
+pub fn classify_loud_sound(path: &str, volume: f32) -> Option<LoudSoundCategory> {
+    if !volume.is_finite() || volume <= 0.0 {
+        return None;
+    }
+    let norm = normalize_sound_path_cow(path);
+    let p = norm.as_ref();
+    if p.is_empty() || is_far_sample_path(p) {
+        return None;
+    }
+    if [
+        "sound/player/",
+        "sound/chat/",
+        "sound/vo/",
+        "sound/osp/",
+        "sound/menu/",
+        "sound/music/",
+        "sound/misc/",
+        "sound/pickup/",
+        "sound/items/",
+        "sound/hitsounds/",
+        "sound/spree/",
+        "sound/movers/",
+    ]
+    .iter()
+    .any(|prefix| p.starts_with(prefix))
+    {
+        return None;
+    }
+
+    let (file, stem) = file_and_stem(p);
+    if stem.contains("silence")
+        || stem.contains("reload")
+        || stem.contains("bounce")
+        || stem.contains("heat")
+        || stem.contains("throw")
+        || stem.contains("timer")
+        || stem.contains("smoke")
+        || stem.contains("charge")
+        || stem.ends_with("_fly")
+        || stem.contains("_fly_")
+        || stem.starts_with("fly_")
+        || stem.ends_with("_on")
+        || stem.ends_with("_off")
+        || stem == "remote_fire"
+        || stem == "fire_dry"
+        || stem == "fire_water"
+        || stem == "change"
+    {
+        return None;
+    }
+
+    if let Some(rest) = p.strip_prefix("sound/weapons/") {
+        if rest.starts_with("sten/")
+            || rest.starts_with("knife/")
+            || rest.starts_with("flamethrower/")
+            || rest.starts_with("impact/")
+            || rest.starts_with("misc/")
+        {
+            return None;
+        }
+        if is_explosion_file(file) {
+            return Some(LoudSoundCategory::Explosion {
+                large: is_large_explosion_path(p, file),
+            });
+        }
+        if (rest.starts_with("rocket/")
+            || rest.starts_with("mortar/")
+            || file.contains("fire_grenade")
+            || file.contains("panzer")
+            || file.contains("bazooka"))
+            && (file.contains("fire") || file.contains("launch") || file.contains("shot"))
+        {
+            return Some(LoudSoundCategory::HeavyWeapon);
+        }
+        if file.contains("fire") || file.contains("shot") || file.contains("shoot") {
+            return Some(LoudSoundCategory::Gunfire);
+        }
+        return None;
+    }
+
+    if p.starts_with("sound/vehicles/") {
+        if is_explosion_file(file) {
+            return Some(LoudSoundCategory::Explosion { large: true });
+        }
+        if file.contains("20mm") {
+            return Some(LoudSoundCategory::HeavyWeapon);
+        }
+        if file.contains("cannon") || file.contains("fire") || file.contains("shot") {
+            return Some(LoudSoundCategory::Cannon);
+        }
+        return None;
+    }
+
+    if p.starts_with("sound/world/") {
+        if is_explosion_file(file) {
+            return Some(LoudSoundCategory::Explosion {
+                large: is_large_explosion_path(p, file),
+            });
+        }
+        if file.contains("cannon") || file.contains("artillery") || file.contains("airstrike") {
+            return Some(LoudSoundCategory::Cannon);
+        }
+        if [
+            "alarm", "siren", "klaxon", "thunder", "airraid", "breach", "seawall", "demolit",
+            "collapse",
+        ]
+        .iter()
+        .any(|k| file.contains(k))
+        {
+            return Some(LoudSoundCategory::LoudWorld);
+        }
+        return None;
+    }
+
+    // Custom mod paths (e.g. `sound/custom/...`).
+    if is_explosion_file(file) {
+        return Some(LoudSoundCategory::Explosion {
+            large: is_large_explosion_path(p, file),
+        });
+    }
+    if file.contains("cannon") {
+        return Some(LoudSoundCategory::Cannon);
+    }
+    if (file.contains("20mm")
+        || file.contains("panzer")
+        || file.contains("bazooka")
+        || file.contains("mortar")
+        || file.contains("rocket"))
+        && (file.contains("fire") || file.contains("launch"))
+    {
+        return Some(LoudSoundCategory::HeavyWeapon);
+    }
+    if file.contains("_fire") || file.starts_with("fire_") {
+        return Some(LoudSoundCategory::Gunfire);
+    }
+    None
+}
+
+/// Preferred stock `*_far.wav` variant for a close fire or explosion clip, or `None` when no
+/// dedicated stock far clip exists (so distant playback falls back to the lowpassed source clip).
+#[must_use]
+pub fn preferred_far_sample(path: &str) -> Option<&'static str> {
+    let norm = normalize_sound_path_cow(path);
+    let p = norm.as_ref();
+    if is_far_sample_path(p) {
+        return None;
+    }
+    let rest = p.strip_prefix("sound/weapons/")?;
+    let (file, stem) = file_and_stem(rest);
+    if stem.contains("silence") || (stem.contains("grenade") && file.contains("fire")) {
+        return None;
+    }
+    if is_explosion_file(file) {
+        return if rest.starts_with("grenade/") {
+            Some("sound/weapons/grenade/gren_expl_far.wav")
+        } else if rest.starts_with("landmine/") {
+            Some("sound/weapons/landmine/mine_expl_far.wav")
+        } else if rest.starts_with("satchel/") {
+            Some("sound/weapons/satchel/satchel_expl_far.wav")
+        } else if rest.starts_with("dynamite/") {
+            Some("sound/weapons/dynamite/dynamite_expl_far.wav")
+        } else if rest.starts_with("mortar/") {
+            Some("sound/weapons/mortar/mortar_expl_far.wav")
+        } else if rest.starts_with("artillery/") {
+            Some("sound/weapons/artillery/artillery_expl_far.wav")
+        } else if rest.starts_with("airstrike/") {
+            Some("sound/weapons/airstrike/airstrike_expl_far.wav")
+        } else if rest.starts_with("rocket/") {
+            Some("sound/weapons/rocket/rocket_expl_far.wav")
+        } else {
+            None
+        };
+    }
+    if !file.contains("fire") {
+        return None;
+    }
+    if rest.starts_with("luger/") {
+        Some("sound/weapons/luger/luger_far.wav")
+    } else if rest.starts_with("colt/") {
+        Some("sound/weapons/colt/colt_far.wav")
+    } else if rest.starts_with("thompson/") {
+        Some("sound/weapons/thompson/thompson_far.wav")
+    } else if rest.starts_with("mp40/") {
+        Some("sound/weapons/mp40/mp40_far.wav")
+    } else if rest.starts_with("garand/") {
+        Some("sound/weapons/garand/m1_far.wav")
+    } else if rest.starts_with("k43/") {
+        Some("sound/weapons/k43/k43_far.wav")
+    } else if rest.starts_with("fg42/") {
+        Some("sound/weapons/fg42/fg42_far.wav")
+    } else if rest.starts_with("mg42/") {
+        Some("sound/weapons/mg42/mg42_far.wav")
+    } else if rest.starts_with("browning/") {
+        Some("sound/weapons/browning/browning_far.wav")
+    } else {
+        None
+    }
+}
+
+/// Returns `true` when an adjacent `PlaySoundEvent::Spatial` (`echo_path` at `echo_pos_et`) is
+/// the stock `CG_FireWeapon` `flashEchoSound` (64 u stick) or `CG_MissileHitWall` explosion `far`
+/// clip (400–800 u stick) emitted immediately after a culled distant sound at `primary_pos_et`.
+#[must_use]
+pub fn is_paired_stock_echo(
+    primary_is_entity: bool,
+    primary_path: &str,
+    primary_pos_et: glam::Vec3,
+    echo_path: &str,
+    echo_pos_et: glam::Vec3,
+    listener_et: glam::Vec3,
+) -> bool {
+    if !primary_pos_et.is_finite() || !echo_pos_et.is_finite() || !listener_et.is_finite() {
+        return false;
+    }
+    if !is_far_sample_path(echo_path) {
+        return false;
+    }
+    let primary_dist = listener_et.distance(primary_pos_et);
+    let echo_dist = listener_et.distance(echo_pos_et);
+    if !primary_dist.is_finite()
+        || !echo_dist.is_finite()
+        || primary_dist <= 1.0
+        || echo_dist >= primary_dist * 0.85
+    {
+        return false;
+    }
+    let echo_norm = normalize_sound_path_cow(echo_path);
+    let (echo_file, _) = file_and_stem(&echo_norm);
+    let echo_is_explosion = is_explosion_file(echo_file);
+
+    if primary_is_entity {
+        // `CG_FireWeapon` places `flashEchoSound` 64 u from `view_origin` (allow up to 300 u for
+        // third-person / vehicle chase camera offset).
+        if echo_is_explosion || echo_dist > 300.0 {
+            return false;
+        }
+        let primary_norm = normalize_sound_path_cow(primary_path);
+        let (primary_file, _) = file_and_stem(&primary_norm);
+        if primary_norm.starts_with("sound/player/")
+            || primary_norm.starts_with("sound/chat/")
+            || primary_file.contains("reload")
+            || primary_file.contains("silence")
+        {
+            return false;
+        }
+        true
+    } else {
+        // `CG_MissileHitWall` places explosion `far` at `impactSoundRange` (typically 400..800 u)
+        // along the listener-to-blast ray.
+        if !echo_is_explosion || echo_dist > 1_200.0 {
+            return false;
+        }
+        if echo_dist > 200.0 {
+            let to_primary = (primary_pos_et - listener_et) / primary_dist;
+            let to_echo = (echo_pos_et - listener_et) / echo_dist;
+            if to_primary.dot(to_echo) < 0.70 {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Infers [`LoudSoundCategory`] when a culled custom `.weap` clip was paired with a stock/custom
+/// `flashEchoSound` or explosion `far` clip.
+#[must_use]
+pub fn category_for_paired_echo(primary_path: &str, echo_path: &str) -> LoudSoundCategory {
+    if let Some(cat) = classify_loud_sound(primary_path, 1.0) {
+        return cat;
+    }
+    let echo_norm = normalize_sound_path_cow(echo_path);
+    let (echo_file, _) = file_and_stem(&echo_norm);
+    if is_explosion_file(echo_file) {
+        LoudSoundCategory::Explosion {
+            large: is_large_explosion_path(&echo_norm, echo_file),
+        }
+    } else {
+        LoudSoundCategory::Gunfire
+    }
+}
+
+/// Probes worldspawn collision (`ClipMap`, id Tech 3 Z-up) for direct / grazing line-of-sight
+/// between `listener_et` and `source_et`, falling back to outdoor vs indoor occlusion based on
+/// `listener_enclosed` (from `audio::reverb::EnclosureCache`) and an upward sky check at the
+/// source.
+#[must_use]
+pub fn probe_distant_los(
+    clip: &ClipMap,
+    listener_et: glam::Vec3,
+    source_et: glam::Vec3,
+    listener_enclosed: f32,
+) -> LineOfSight {
+    if !listener_et.is_finite() || !source_et.is_finite() {
+        return LineOfSight::OccludedIndoor;
+    }
+    let dist = listener_et.distance(source_et);
+    if !dist.is_finite() {
+        return LineOfSight::OccludedIndoor;
+    }
+    if dist < 1.0 {
+        return LineOfSight::Direct;
+    }
+
+    let start = if clip.point_contents(listener_et, 0) & MASK_SOLID == 0 {
+        listener_et
+    } else {
+        let lifted = listener_et + glam::Vec3::Z * 16.0;
+        if clip.point_contents(lifted, 0) & MASK_SOLID == 0 {
+            lifted
+        } else {
+            listener_et
+        }
+    };
+    let target_mid = source_et + glam::Vec3::Z * 32.0;
+    let target = if clip.point_contents(target_mid, 0) & MASK_SOLID == 0 {
+        target_mid
+    } else {
+        let low = source_et + glam::Vec3::Z * 8.0;
+        if clip.point_contents(low, 0) & MASK_SOLID == 0 {
+            low
+        } else {
+            source_et
+        }
+    };
+
+    let direct = clip.box_trace(
+        start,
+        target,
+        glam::Vec3::ZERO,
+        glam::Vec3::ZERO,
+        0,
+        MASK_SOLID,
+    );
+    if !direct.start_solid && !direct.all_solid && direct.fraction.is_finite() {
+        if direct.fraction >= 0.99 || direct.surface_flags & SURF_SKY != 0 {
+            return LineOfSight::Direct;
+        }
+        let remaining = (1.0 - direct.fraction) * dist;
+        if direct.fraction >= 0.92 && remaining <= 160.0 {
+            return LineOfSight::NearLos;
+        }
+    }
+
+    // Grazing ray over low cover (sandbags, parapet, trench/bunker lip, dune crest).
+    let start_high = start + glam::Vec3::Z * 24.0;
+    let start_high = if clip.point_contents(start_high, 0) & MASK_SOLID == 0 {
+        start_high
+    } else {
+        start
+    };
+    let target_high = source_et + glam::Vec3::Z * 96.0;
+    if clip.point_contents(target_high, 0) & MASK_SOLID == 0 {
+        let grazing = clip.box_trace(
+            start_high,
+            target_high,
+            glam::Vec3::ZERO,
+            glam::Vec3::ZERO,
+            0,
+            MASK_SOLID,
+        );
+        if !grazing.start_solid
+            && !grazing.all_solid
+            && grazing.fraction.is_finite()
+            && (grazing.fraction >= 0.98 || grazing.surface_flags & SURF_SKY != 0)
+        {
+            return LineOfSight::NearLos;
+        }
+    }
+
+    let listener_outdoor =
+        listener_enclosed.is_finite() && listener_enclosed < OUTDOOR_ENCLOSURE_THRESHOLD;
+    if !listener_outdoor {
+        return LineOfSight::OccludedIndoor;
+    }
+
+    let sky_end = target + glam::Vec3::Z * SKY_PROBE_HEIGHT;
+    let sky = clip.box_trace(
+        target,
+        sky_end,
+        glam::Vec3::ZERO,
+        glam::Vec3::ZERO,
+        0,
+        MASK_SOLID,
+    );
+    let source_has_sky = !sky.start_solid
+        && !sky.all_solid
+        && sky.fraction.is_finite()
+        && (sky.fraction >= 1.0 || sky.surface_flags & SURF_SKY != 0);
+    if source_has_sky {
+        LineOfSight::OccludedOutdoor
+    } else {
+        LineOfSight::OccludedIndoor
+    }
+}
+
+/// `(reference, max_range, base_level)` for a [`LoudSoundCategory`] over direct outdoor LOS.
+#[must_use]
+pub const fn loud_category_profile(category: LoudSoundCategory) -> (f32, f32, f32) {
+    match category {
+        LoudSoundCategory::Gunfire => (DISTANT_GUNFIRE_REFERENCE, DISTANT_GUNFIRE_RANGE, 0.68),
+        LoudSoundCategory::HeavyWeapon => (DISTANT_HEAVY_REFERENCE, DISTANT_HEAVY_RANGE, 0.78),
+        LoudSoundCategory::Cannon => (DISTANT_CANNON_REFERENCE, FAR_CANNON_RANGE, 0.95),
+        LoudSoundCategory::Explosion { large: false } => {
+            (DISTANT_EXPLOSION_REFERENCE, DISTANT_EXPLOSION_RANGE, 0.85)
+        }
+        LoudSoundCategory::Explosion { large: true } => {
+            (DISTANT_LARGE_EXPLOSION_REFERENCE, FAR_EXPLOSION_RANGE, 0.98)
+        }
+        LoudSoundCategory::LoudWorld => (DISTANT_WORLD_REFERENCE, DISTANT_WORLD_RANGE, 0.65),
+    }
+}
+
+/// Evaluates linear gain, air-absorption / occlusion lowpass cutoff, and speed-of-sound delay for
+/// a loud distant sound. Returns `None` when occluded to silence or below
+/// [`DISTANT_MIN_AUDIBLE_GAIN`].
+#[must_use]
+pub fn evaluate_distant_sound(
+    category: LoudSoundCategory,
+    distance: f32,
+    event_volume: f32,
+    los: LineOfSight,
+    uses_baked_far_sample: bool,
+) -> Option<DistantShotEval> {
+    if !distance.is_finite()
+        || distance <= 0.0
+        || !event_volume.is_finite()
+        || event_volume <= 0.0
+    {
+        return None;
+    }
+    let (reference, base_range, base_level) = loud_category_profile(category);
+    let (range_scale, gain_scale, max_cutoff_hz) = match los {
+        LineOfSight::Direct => (1.0, 1.0, NO_MUFFLE_CUTOFF_HZ),
+        LineOfSight::NearLos => (0.85, 0.82, NEAR_LOS_CUTOFF_MAX_HZ),
+        LineOfSight::OccludedOutdoor => match category {
+            LoudSoundCategory::Explosion { .. } | LoudSoundCategory::Cannon => {
+                (0.70, 0.62, OCCLUDED_OUTDOOR_CUTOFF_HZ)
+            }
+            LoudSoundCategory::HeavyWeapon => (0.60, 0.48, OCCLUDED_OUTDOOR_CUTOFF_HZ),
+            LoudSoundCategory::Gunfire | LoudSoundCategory::LoudWorld => {
+                (0.50, 0.38, OCCLUDED_OUTDOOR_CUTOFF_HZ)
+            }
+        },
+        LineOfSight::OccludedIndoor => match category {
+            LoudSoundCategory::Explosion { large: true } => {
+                (0.45, 0.35, OCCLUDED_INDOOR_CUTOFF_HZ + 50.0)
+            }
+            LoudSoundCategory::Explosion { large: false } | LoudSoundCategory::Cannon => {
+                (0.35, 0.22, OCCLUDED_INDOOR_CUTOFF_HZ - 50.0)
+            }
+            LoudSoundCategory::Gunfire
+            | LoudSoundCategory::HeavyWeapon
+            | LoudSoundCategory::LoudWorld => return None,
+        },
+    };
+
+    let effective_range = (base_range * range_scale).max(reference + 1.0);
+    let dist_gain = far_distance_gain(distance, reference, effective_range);
+    let gain = (dist_gain * base_level * gain_scale * event_volume.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    if !gain.is_finite() || gain < DISTANT_MIN_AUDIBLE_GAIN {
+        return None;
+    }
+
+    let t = ((distance - reference) / (effective_range - reference)).clamp(0.0, 1.0);
+    let near_hz = if uses_baked_far_sample {
+        DIRECT_LOS_CUTOFF_NEAR_HZ
+    } else {
+        DIRECT_LOS_CUTOFF_NEAR_HZ * 0.82
+    };
+    let air_cutoff = near_hz * (FAR_CUTOFF_FAR_HZ / near_hz).powf(t);
+    let cutoff_hz = air_cutoff.min(max_cutoff_hz).clamp(120.0, NO_MUFFLE_CUTOFF_HZ);
+
+    Some(DistantShotEval {
+        gain,
+        cutoff_hz,
+        delay_secs: propagation_delay_secs(distance),
+    })
 }

@@ -9,8 +9,10 @@ mod spawn;
 #[cfg(test)]
 mod tests;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy_seedling::prelude::{
     EffectOf, SampleEffects, SamplePlayer, SamplePriority, SpatialBasicNode, SpatialListener3D,
@@ -36,12 +38,18 @@ use crate::audio::channels::{
     ChannelSlots, LOCAL_SOUND_ENTITY, NO_MUFFLE_CUTOFF_HZ, SOUND_RANGE_DEFAULT, SoundChannel,
     SoundFlags, audible_cutoff_distance, et_distance_attenuation, rear_shadow_cutoff_hz,
 };
+use crate::audio::distant::{
+    DistantAudio, EXPLOSION_PRIORITY_BOOST, LineOfSight, LocalDistantRequest, LoudSoundCategory,
+    category_for_paired_echo, classify_loud_sound, evaluate_distant_sound, is_paired_stock_echo,
+    preferred_far_sample, probe_distant_los,
+};
+use crate::audio::reverb::{EnclosureCache, probe_enclosure};
 use crate::audio::scripts::{AudioRng, SoundScripts, has_sound_extension};
 use crate::audio::voice::VoiceChatLists;
 use crate::bridge::net_loop::LiveFrame;
-use crate::render::SkyPortalCamera;
 use crate::render::coords::{bevy_to_et_pos, et_to_bevy_pos};
 use crate::render::multiview::MultiviewCamera;
+use crate::render::{MapCollision, SkyPortalCamera};
 
 /// Legacy Firewheel spatial scale (`1 / 48`), kept for the plugin's `DefaultSpatialScale`.
 /// ET-attenuated emitters override it with a unit scale.
@@ -348,7 +356,8 @@ pub fn attach_spatial_listener_to_camera(
 }
 
 /// Handles [`ClearLoopingSoundsEvent`] by despawning every looping, vehicle-engine, and channel
-/// sound.
+/// sound and clearing pending delayed distant audio.
+#[allow(clippy::too_many_arguments)]
 pub fn handle_clear_looping_sounds(
     mut commands: Commands,
     mut events: MessageReader<ClearLoopingSoundsEvent>,
@@ -357,6 +366,7 @@ pub fn handle_clear_looping_sounds(
     mut buffered: ResMut<BufferedSoundScripts>,
     mut vehicle_engines: Option<ResMut<crate::audio::vehicle_engine::VehicleEngineAudio>>,
     mut vehicle_feed: Option<ResMut<crate::audio::vehicle_engine::VehicleEngineFeed>>,
+    mut distant_audio: Option<ResMut<DistantAudio>>,
 ) {
     if !events.is_empty() {
         events.clear();
@@ -367,6 +377,9 @@ pub fn handle_clear_looping_sounds(
             .map_or(0, |ve| ve.despawn_all(&mut commands));
         if let Some(feed) = vehicle_feed.as_deref_mut() {
             feed.clear();
+        }
+        if let Some(distant) = distant_audio.as_deref_mut() {
+            distant.clear_pending();
         }
         for e in channels.0.drain() {
             despawn_sound(&mut commands, e);
@@ -483,13 +496,101 @@ fn spatial_distance_et(listener_et: glam::Vec3, pos_bevy: Vec3) -> Option<f32> {
     dist.is_finite().then_some(dist)
 }
 
+/// Maximum culled loud spatial sounds probed for BSP line-of-sight and queued into
+/// [`DistantAudio`] per frame so busy distant firefights stay strictly bounded.
+const MAX_DISTANT_LOS_PROBES_PER_FRAME: usize = 8;
+
+/// Optional resources used by [`handle_play_sound_events`] to route culled loud spatial sounds
+/// into [`DistantAudio`] with outdoor/LOS probing and speed-of-sound delay.
+#[derive(SystemParam)]
+pub struct DistantPlaybackParams<'w> {
+    time: Option<Res<'w, Time>>,
+    distant: Option<ResMut<'w, DistantAudio>>,
+    collision: Option<Res<'w, MapCollision>>,
+    enclosure_cache: Option<ResMut<'w, EnclosureCache>>,
+}
+
+#[derive(Debug)]
+struct DistantCandidate {
+    category: LoudSoundCategory,
+    entity_num: Option<i32>,
+    source_path: String,
+    paired_echo_path: Option<String>,
+    pos_et: glam::Vec3,
+    distance: f32,
+    volume: f32,
+}
+
+/// Per-system scratch buffers reused across frames by [`handle_play_sound_events`].
+#[derive(Default)]
+pub struct PlaybackScratch {
+    frame_counter: u64,
+    allowed: Vec<bool>,
+    consumed_echo: Vec<bool>,
+    spatial_candidates: Vec<(usize, f32)>,
+    distant_candidates: Vec<DistantCandidate>,
+}
+
+/// Resolves an attenuated `.sounds` script name for distant one-shot classification without
+/// touching `rng` for plain file paths. Returns `None` for looping scripts.
+fn resolve_distant_oneshot_path<'a>(
+    scripts: &'a SoundScripts,
+    path: &'a str,
+    rng: &mut AudioRng,
+) -> Option<&'a str> {
+    if !has_sound_extension(path)
+        && scripts.get(path).is_some()
+        && let Some((script, file)) = scripts.resolve(path, rng.next_u32())
+    {
+        return (!script.looping).then_some(file);
+    }
+    Some(path)
+}
+
+/// Checks whether `batch[idx + 1]` is the stock `flashEchoSound` or explosion `far` stick-sound
+/// paired with a culled primary sound at `batch[idx]`.
+fn pair_adjacent_stock_echo<'a>(
+    batch: &[&'a PlaySoundEvent],
+    idx: usize,
+    primary_is_entity: bool,
+    primary_path: &str,
+    primary_pos_et: glam::Vec3,
+    listener_et: glam::Vec3,
+) -> Option<&'a str> {
+    let PlaySoundEvent::Spatial {
+        path: echo_path,
+        pos: echo_pos,
+        bus: AudioBus::Effects,
+        ..
+    } = batch.get(idx + 1)?
+    else {
+        return None;
+    };
+    if !echo_pos.is_finite() {
+        return None;
+    }
+    let echo_pos_et = bevy_to_et_pos(*echo_pos);
+    is_paired_stock_echo(
+        primary_is_entity,
+        primary_path,
+        primary_pos_et,
+        echo_path,
+        echo_pos_et,
+        listener_et,
+    )
+    .then_some(echo_path.as_str())
+}
+
 /// Consumes [`PlaySoundEvent`] messages and dispatches playback.
 ///
 /// Spatial `Spatial`, `Entity`, and new `LoopingEntity` spawns are distance-culled against the
 /// active [`SpatialListener3D`] before resolving scripts, reading from the VFS, or spawning ECS
 /// entities, then prioritized by proximity and capped at [`MAX_SPATIAL_SPAWNS_PER_FRAME`] so
-/// large firefights do not saturate `EffectsSpatialPool`. Already-active `LoopingEntity` emitters
-/// update their transform, volume, and attenuation range in place without despawning.
+/// large firefights do not saturate `EffectsSpatialPool`. Culled loud combat/world one-shots are
+/// evaluated for outdoor/LOS propagation and scheduled as speed-of-sound-delayed distant voices
+/// through [`DistantAudio`] (deduplicated against stock stick echoes and Native `FarNoise` cues).
+/// Already-active `LoopingEntity` emitters update their transform, volume, and attenuation range
+/// in place without despawning.
 #[allow(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -505,7 +606,8 @@ pub fn handle_play_sound_events(
     scripts: Res<SoundScripts>,
     voices: Res<VoiceChatLists>,
     mut rng: ResMut<AudioRng>,
-    mut state: Local<(u64, Vec<bool>, Vec<(usize, f32)>)>,
+    mut scratch: Local<PlaybackScratch>,
+    mut distant_ctx: DistantPlaybackParams<'_>,
     listeners: Query<
         &GlobalTransform,
         (
@@ -518,9 +620,9 @@ pub fn handle_play_sound_events(
     mut spatial_nodes: Query<&mut SpatialBasicNode>,
     mut volume_nodes: Query<&mut VolumeNode>,
 ) {
-    let (frame_counter, allowed, spatial_candidates) = &mut *state;
-    *frame_counter += 1;
-    let frame = *frame_counter;
+    let scratch = &mut *scratch;
+    scratch.frame_counter += 1;
+    let frame = scratch.frame_counter;
     if events.is_empty() && loops.is_empty() {
         return;
     }
@@ -532,19 +634,29 @@ pub fn handle_play_sound_events(
         .filter(|p| p.is_finite());
 
     let batch: Vec<&PlaySoundEvent> = events.read().collect();
-    allowed.clear();
-    allowed.resize(batch.len(), true);
-    spatial_candidates.clear();
+    let distant_enabled = distant_ctx.distant.is_some();
+    scratch.allowed.clear();
+    scratch.allowed.resize(batch.len(), true);
+    scratch.consumed_echo.clear();
+    scratch.consumed_echo.resize(batch.len(), false);
+    scratch.spatial_candidates.clear();
+    scratch.distant_candidates.clear();
 
     // Phase 1: distance-cull out-of-range spatial spawns before script resolution, VFS reads,
-    // or ECS spawns, and collect surviving new spatial spawns for proximity budgeting.
+    // or ECS spawns; collect surviving close spawns for proximity budgeting and culled loud
+    // one-shots for delayed distant playback.
     for (idx, event) in batch.iter().enumerate() {
+        if scratch.consumed_echo[idx] {
+            scratch.allowed[idx] = false;
+            continue;
+        }
         match event {
             PlaySoundEvent::Spatial {
                 path,
                 pos,
+                volume,
                 max_distance,
-                ..
+                bus,
             } => {
                 if is_global_script(&scripts, path) {
                     continue;
@@ -552,18 +664,61 @@ pub fn handle_play_sound_events(
                 if let Some(l_et) = listener_et {
                     let cutoff = audible_cutoff_distance(*max_distance);
                     match spatial_distance_et(l_et, *pos) {
-                        Some(dist) if dist <= cutoff => spatial_candidates.push((idx, dist)),
-                        _ => allowed[idx] = false,
+                        Some(dist) if dist <= cutoff => {
+                            scratch.spatial_candidates.push((idx, dist));
+                        }
+                        Some(dist) => {
+                            scratch.allowed[idx] = false;
+                            if distant_enabled
+                                && *bus == AudioBus::Effects
+                                && volume.is_finite()
+                                && *volume > 0.0
+                            {
+                                let pos_et = bevy_to_et_pos(*pos);
+                                let paired_echo = pair_adjacent_stock_echo(
+                                    &batch, idx, false, path, pos_et, l_et,
+                                );
+                                if paired_echo.is_some() {
+                                    scratch.consumed_echo[idx + 1] = true;
+                                    scratch.allowed[idx + 1] = false;
+                                }
+                                if let Some(resolved) =
+                                    resolve_distant_oneshot_path(&scripts, path, &mut rng)
+                                {
+                                    let category = match paired_echo {
+                                        Some(echo) => {
+                                            Some(category_for_paired_echo(resolved, echo))
+                                        }
+                                        None => classify_loud_sound(resolved, *volume),
+                                    };
+                                    if let Some(category) = category {
+                                        scratch.distant_candidates.push(DistantCandidate {
+                                            category,
+                                            entity_num: None,
+                                            source_path: resolved.to_owned(),
+                                            paired_echo_path: paired_echo.map(str::to_owned),
+                                            pos_et,
+                                            distance: dist,
+                                            volume: *volume,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        None => scratch.allowed[idx] = false,
                     }
                 } else {
-                    spatial_candidates.push((idx, 0.0));
+                    scratch.spatial_candidates.push((idx, 0.0));
                 }
             }
             PlaySoundEvent::Entity {
+                entity_num,
                 flags,
                 path,
                 origin: Some(pos),
+                volume,
                 range,
+                bus,
                 ..
             } => {
                 if path.is_empty()
@@ -575,11 +730,51 @@ pub fn handle_play_sound_events(
                 if let Some(l_et) = listener_et {
                     let cutoff = audible_cutoff_distance(*range);
                     match spatial_distance_et(l_et, *pos) {
-                        Some(dist) if dist <= cutoff => spatial_candidates.push((idx, dist)),
-                        _ => allowed[idx] = false,
+                        Some(dist) if dist <= cutoff => {
+                            scratch.spatial_candidates.push((idx, dist));
+                        }
+                        Some(dist) => {
+                            scratch.allowed[idx] = false;
+                            if distant_enabled
+                                && *bus == AudioBus::Effects
+                                && volume.is_finite()
+                                && *volume > 0.0
+                            {
+                                let pos_et = bevy_to_et_pos(*pos);
+                                let paired_echo = pair_adjacent_stock_echo(
+                                    &batch, idx, true, path, pos_et, l_et,
+                                );
+                                if paired_echo.is_some() {
+                                    scratch.consumed_echo[idx + 1] = true;
+                                    scratch.allowed[idx + 1] = false;
+                                }
+                                if let Some(resolved) =
+                                    resolve_distant_oneshot_path(&scripts, path, &mut rng)
+                                {
+                                    let category = match paired_echo {
+                                        Some(echo) => {
+                                            Some(category_for_paired_echo(resolved, echo))
+                                        }
+                                        None => classify_loud_sound(resolved, *volume),
+                                    };
+                                    if let Some(category) = category {
+                                        scratch.distant_candidates.push(DistantCandidate {
+                                            category,
+                                            entity_num: (*entity_num >= 0).then_some(*entity_num),
+                                            source_path: resolved.to_owned(),
+                                            paired_echo_path: paired_echo.map(str::to_owned),
+                                            pos_et,
+                                            distance: dist,
+                                            volume: *volume,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        None => scratch.allowed[idx] = false,
                     }
                 } else {
-                    spatial_candidates.push((idx, 0.0));
+                    scratch.spatial_candidates.push((idx, 0.0));
                 }
             }
             PlaySoundEvent::LoopingEntity {
@@ -606,11 +801,13 @@ pub fn handle_play_sound_events(
                 if let Some(l_et) = listener_et {
                     let cutoff = audible_cutoff_distance(*range);
                     match spatial_distance_et(l_et, *pos) {
-                        Some(dist) if dist <= cutoff => spatial_candidates.push((idx, dist)),
-                        _ => allowed[idx] = false,
+                        Some(dist) if dist <= cutoff => {
+                            scratch.spatial_candidates.push((idx, dist));
+                        }
+                        _ => scratch.allowed[idx] = false,
                     }
                 } else {
-                    spatial_candidates.push((idx, 0.0));
+                    scratch.spatial_candidates.push((idx, 0.0));
                 }
             }
             PlaySoundEvent::Global { .. }
@@ -621,16 +818,101 @@ pub fn handle_play_sound_events(
         }
     }
 
-    if spatial_candidates.len() > MAX_SPATIAL_SPAWNS_PER_FRAME {
-        spatial_candidates.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-        for &(idx, _) in &spatial_candidates[MAX_SPATIAL_SPAWNS_PER_FRAME..] {
-            allowed[idx] = false;
+    if scratch.spatial_candidates.len() > MAX_SPATIAL_SPAWNS_PER_FRAME {
+        scratch
+            .spatial_candidates
+            .sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        for &(idx, _) in &scratch.spatial_candidates[MAX_SPATIAL_SPAWNS_PER_FRAME..] {
+            scratch.allowed[idx] = false;
+        }
+    }
+
+    // Phase 1b: schedule culled loud sounds into `DistantAudio` with bounded BSP LOS probes,
+    // preferring paired `flashEchoSound` / stock `*_far.wav` samples over lowpassed source clips.
+    if !scratch.distant_candidates.is_empty()
+        && let (Some(l_et), Some(distant)) = (listener_et, distant_ctx.distant.as_deref_mut())
+    {
+        let now = distant_ctx
+            .time
+            .as_deref()
+            .map_or(0.0, Time::elapsed_secs_f64);
+        scratch.distant_candidates.sort_by(|a, b| {
+            a.category
+                .priority_rank()
+                .cmp(&b.category.priority_rank())
+                .then_with(|| a.distance.total_cmp(&b.distance))
+        });
+        let clip = distant_ctx.collision.as_deref().and_then(|c| c.clip.as_ref());
+        let listener_enclosed = match (clip, distant_ctx.enclosure_cache.as_deref_mut()) {
+            (Some(clip), Some(cache)) => cache.listener_enclosed(clip, l_et),
+            (Some(clip), None) => probe_enclosure(clip, l_et).map_or(0.0, |enc| enc.enclosed),
+            _ => 0.0,
+        };
+        let mut probes_remaining = MAX_DISTANT_LOS_PROBES_PER_FRAME;
+        for cand in scratch.distant_candidates.drain(..) {
+            let dedup_kind = cand.category.dedup_kind();
+            if distant.is_duplicate_of_native(dedup_kind, cand.entity_num, cand.pos_et, now)
+                || distant.is_on_local_cooldown(dedup_kind, cand.entity_num, cand.pos_et, now)
+            {
+                continue;
+            }
+            if probes_remaining == 0 {
+                break;
+            }
+            probes_remaining -= 1;
+            let los = match clip {
+                Some(clip) => probe_distant_los(clip, l_et, cand.pos_et, listener_enclosed),
+                None => LineOfSight::Direct,
+            };
+            let (path, fallback_path, uses_baked_far) = if let Some(echo) = cand.paired_echo_path {
+                (Cow::Owned(echo), Some(Cow::Owned(cand.source_path)), true)
+            } else if let Some(stock_far) = preferred_far_sample(&cand.source_path) {
+                (
+                    Cow::Borrowed(stock_far),
+                    Some(Cow::Owned(cand.source_path)),
+                    true,
+                )
+            } else {
+                (Cow::Owned(cand.source_path), None, false)
+            };
+            let Some(eval) = evaluate_distant_sound(
+                cand.category,
+                cand.distance,
+                cand.volume,
+                los,
+                uses_baked_far,
+            ) else {
+                continue;
+            };
+            let priority_boost = match cand.category {
+                LoudSoundCategory::Explosion { .. } | LoudSoundCategory::Cannon => {
+                    EXPLOSION_PRIORITY_BOOST
+                }
+                LoudSoundCategory::Gunfire
+                | LoudSoundCategory::HeavyWeapon
+                | LoudSoundCategory::LoudWorld => 0.0,
+            };
+            distant.schedule_local_oneshot(
+                LocalDistantRequest {
+                    kind: dedup_kind,
+                    entity_num: cand.entity_num,
+                    path,
+                    fallback_path,
+                    pos_et: cand.pos_et,
+                    gain: eval.gain,
+                    cutoff_hz: eval.cutoff_hz,
+                    delay_secs: eval.delay_secs,
+                    priority_boost,
+                },
+                &mut rng,
+                now,
+            );
         }
     }
 
     // Phase 2: dispatch surviving events in original arrival order.
     for (idx, event) in batch.into_iter().enumerate() {
-        if !allowed[idx] {
+        if !scratch.allowed[idx] {
             continue;
         }
         match event {

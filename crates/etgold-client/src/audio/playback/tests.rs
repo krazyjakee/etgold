@@ -981,3 +981,318 @@ fn streaming_sound_script_reuses_cached_streamed_wav_handle() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn distant_playback_test_app(clip: Option<Arc<etgold_physics::ClipMap>>) -> App {
+    let mut app = playback_test_app("");
+    app.init_resource::<Time>()
+        .init_resource::<DistantAudio>()
+        .init_resource::<EnclosureCache>()
+        .insert_resource(MapCollision { clip })
+        .add_systems(
+            Update,
+            crate::audio::distant::update_distant_audio.after(handle_play_sound_events),
+        );
+    app
+}
+
+fn tall_wall_clipmap() -> Arc<etgold_physics::ClipMap> {
+    use std::collections::HashMap;
+
+    use etgold_bsp::{
+        BSP_MAGIC, BSP_VERSION, BspBrush, BspBrushSide, BspEntity, BspHeader, BspLeaf, BspMap,
+        BspModel, BspNode, BspPlane, BspShader, BspVisData, LUMP_COUNT, LightGrid, LumpDirEntry,
+    };
+    use etgold_physics::{CONTENTS_SOLID, ClipMap};
+
+    let mins = glam::Vec3::new(1_000.0, -2_048.0, -64.0);
+    let maxs = glam::Vec3::new(1_128.0, 2_048.0, 512.0);
+    let mut planes = vec![BspPlane {
+        normal: glam::Vec3::X,
+        dist: 0.0,
+    }];
+    let mut brush_sides = Vec::new();
+    for (normal, dist) in [
+        (glam::Vec3::X, maxs.x),
+        (-glam::Vec3::X, -mins.x),
+        (glam::Vec3::Y, maxs.y),
+        (-glam::Vec3::Y, -mins.y),
+        (glam::Vec3::Z, maxs.z),
+        (-glam::Vec3::Z, -mins.z),
+    ] {
+        brush_sides.push(BspBrushSide {
+            plane_num: planes.len() as i32,
+            shader_num: 0,
+        });
+        planes.push(BspPlane { normal, dist });
+    }
+    let leaf = |cluster: i32, lmins: [i32; 3], lmaxs: [i32; 3]| BspLeaf {
+        cluster,
+        area: 0,
+        mins: lmins,
+        maxs: lmaxs,
+        first_leaf_face: 0,
+        num_leaf_faces: 0,
+        first_leaf_brush: 0,
+        num_leaf_brushes: 1,
+    };
+    let mut worldspawn = HashMap::new();
+    worldspawn.insert("classname".to_owned(), "worldspawn".to_owned());
+    let bsp = BspMap {
+        header: BspHeader {
+            magic: BSP_MAGIC,
+            version: BSP_VERSION,
+            lumps: [LumpDirEntry {
+                offset: 0,
+                length: 0,
+            }; LUMP_COUNT],
+        },
+        entities: vec![BspEntity {
+            properties: worldspawn,
+        }],
+        shaders: vec![BspShader {
+            name: "textures/common/stone".to_owned(),
+            surface_flags: 0,
+            content_flags: CONTENTS_SOLID as i32,
+        }],
+        planes,
+        nodes: vec![BspNode {
+            plane: 0,
+            children: [-1, -2],
+            mins: [-8192, -8192, -4096],
+            maxs: [8192, 8192, 4096],
+        }],
+        leaves: vec![
+            leaf(0, [0, -8192, -4096], [8192, 8192, 4096]),
+            leaf(1, [-8192, -8192, -4096], [0, 8192, 4096]),
+        ],
+        leaf_faces: Vec::new(),
+        leaf_brushes: vec![0],
+        models: vec![BspModel {
+            mins: glam::Vec3::new(-8192.0, -8192.0, -4096.0),
+            maxs: glam::Vec3::new(8192.0, 8192.0, 4096.0),
+            first_face: 0,
+            num_faces: 0,
+            first_brush: 0,
+            num_brushes: 1,
+        }],
+        brushes: vec![BspBrush {
+            first_side: 0,
+            num_sides: 6,
+            shader_num: 0,
+        }],
+        brush_sides,
+        draw_verts: Vec::new(),
+        draw_indexes: Vec::new(),
+        fogs: Vec::new(),
+        faces: Vec::new(),
+        lightmaps: Vec::new(),
+        light_grid: LightGrid::empty(),
+        vis_data: BspVisData::default(),
+    };
+    Arc::new(ClipMap::from_bsp(&bsp))
+}
+
+#[test]
+fn distant_gunfire_replaces_stock_stick_echo_with_delayed_los_distant_voice() {
+    use std::time::Duration;
+
+    use crate::audio::buses::DistantSpatialPool;
+    use crate::audio::distant::SPEED_OF_SOUND_UPS;
+
+    let mut app = distant_playback_test_app(Some(Arc::new(etgold_physics::ClipMap::empty())));
+    {
+        let mut cache = app.world_mut().resource_mut::<SoundCache>();
+        cache.insert_preloaded("sound/weapons/thompson/thompson_fire.wav", Handle::default());
+        cache.insert_preloaded("sound/weapons/thompson/thompson_far.wav", Handle::default());
+    }
+    app.world_mut().spawn((
+        SpatialListener3D,
+        GlobalTransform::from_translation(Vec3::ZERO),
+    ));
+
+    let shooter_et = glam::Vec3::new(2_700.0, 0.0, 0.0);
+    let stick_et = glam::Vec3::new(64.0, 0.0, 0.0);
+    app.world_mut().write_message(PlaySoundEvent::Entity {
+        entity_num: 5,
+        channel: SoundChannel::Weapon,
+        flags: SoundFlags::NONE,
+        path: "sound/weapons/thompson/thompson_fire.wav".to_owned(),
+        origin: Some(et_to_bevy_pos(shooter_et)),
+        volume: 1.0,
+        range: SOUND_RANGE_DEFAULT,
+        bus: AudioBus::Effects,
+    });
+    app.world_mut().write_message(PlaySoundEvent::Spatial {
+        path: "sound/weapons/thompson/thompson_far.wav".to_owned(),
+        pos: et_to_bevy_pos(stick_et),
+        volume: 1.0,
+        max_distance: SOUND_RANGE_DEFAULT,
+        bus: AudioBus::Effects,
+    });
+
+    // Frame 1: close pool gets 0 (both culled shot & stick echo suppressed); distant sound waits
+    // in flight for `2700 / 13500 = 0.2 s`.
+    app.update();
+    assert_eq!(
+        app.world_mut()
+            .query_filtered::<&SamplePlayer, With<EffectsSpatialPool>>()
+            .iter(app.world())
+            .count(),
+        0,
+        "immediate stick echo must be suppressed so distant shot is never doubled"
+    );
+    assert_eq!(
+        app.world_mut()
+            .query_filtered::<&SamplePlayer, With<DistantSpatialPool>>()
+            .iter(app.world())
+            .count(),
+        0,
+        "distant shot must not play before its speed-of-sound arrival time"
+    );
+    {
+        let distant = app.world().resource::<DistantAudio>();
+        assert_eq!(distant.queued_len(), 1);
+        let shot = &distant.queued_shots()[0];
+        assert_eq!(shot.path.as_ref(), "sound/weapons/thompson/thompson_far.wav");
+        let expected_delay = f64::from(2_700.0 / SPEED_OF_SOUND_UPS);
+        assert!((shot.at_secs - expected_delay).abs() < 1e-4);
+    }
+
+    // Frame 2: advance past arrival time -> single delayed voice at true emitter position.
+    app.world_mut()
+        .resource_mut::<Time>()
+        .advance_by(Duration::from_millis(250));
+    app.update();
+    let distant_spawns: Vec<Vec3> = app
+        .world_mut()
+        .query_filtered::<&Transform, With<DistantSpatialPool>>()
+        .iter(app.world())
+        .map(|tf| tf.translation)
+        .collect();
+    assert_eq!(distant_spawns.len(), 1);
+    assert!(distant_spawns[0].distance(et_to_bevy_pos(shooter_et)) < 1e-3);
+    assert_eq!(
+        app.world_mut()
+            .query_filtered::<&SamplePlayer, With<EffectsSpatialPool>>()
+            .iter(app.world())
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn distant_uncovered_heavy_weapon_plays_delayed_and_occluded_wall_muffles_it() {
+    use std::time::Duration;
+
+    use crate::audio::buses::DistantSpatialPool;
+
+    let run_case = |clip: Arc<etgold_physics::ClipMap>| -> (f32, f32) {
+        let mut app = distant_playback_test_app(Some(clip));
+        app.world_mut()
+            .resource_mut::<SoundCache>()
+            .insert_preloaded("sound/weapons/rocket/rocket_fire.wav", Handle::default());
+        app.world_mut().spawn((
+            SpatialListener3D,
+            GlobalTransform::from_translation(et_to_bevy_pos(glam::Vec3::new(0.0, 0.0, 48.0))),
+        ));
+        app.world_mut().write_message(PlaySoundEvent::Entity {
+            entity_num: 9,
+            channel: SoundChannel::Weapon,
+            flags: SoundFlags::NONE,
+            path: "sound/weapons/rocket/rocket_fire.wav".to_owned(),
+            origin: Some(et_to_bevy_pos(glam::Vec3::new(2_500.0, 0.0, 16.0))),
+            volume: 1.0,
+            range: SOUND_RANGE_DEFAULT,
+            bus: AudioBus::Effects,
+        });
+        app.update();
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_millis(250));
+        app.update();
+
+        let mut query = app
+            .world_mut()
+            .query_filtered::<(&EmitterMuffleCutoff, &SampleEffects), With<DistantSpatialPool>>();
+        let world = app.world();
+        let (muffle, effects) = query
+            .single(world)
+            .expect("distant rocket launch must spawn on DistantSpatialPool");
+        let gain = effects
+            .iter()
+            .find_map(|e| world.get::<SpatialBasicNode>(e))
+            .expect("distant voice must carry SpatialBasicNode")
+            .volume
+            .linear();
+        (gain, muffle.0)
+    };
+
+    let (open_gain, open_cutoff) = run_case(Arc::new(etgold_physics::ClipMap::empty()));
+    let (wall_gain, wall_cutoff) = run_case(tall_wall_clipmap());
+    assert!(
+        open_gain > wall_gain,
+        "direct outdoor LOS must be louder than blocked wall ({open_gain} vs {wall_gain})"
+    );
+    assert!(
+        open_cutoff > wall_cutoff && wall_cutoff <= 1_250.0,
+        "direct outdoor LOS must be brighter than blocked wall ({open_cutoff} vs {wall_cutoff})"
+    );
+}
+
+#[test]
+fn distant_heavy_firefight_respects_probe_and_pool_budgets() {
+    let mut app = distant_playback_test_app(Some(Arc::new(etgold_physics::ClipMap::empty())));
+    app.world_mut().spawn((
+        SpatialListener3D,
+        GlobalTransform::from_translation(Vec3::ZERO),
+    ));
+
+    // 32 distant shooters + 4 distant dynamite explosions in one frame.
+    for i in 0..32 {
+        app.world_mut().write_message(PlaySoundEvent::Entity {
+            entity_num: i + 1,
+            channel: SoundChannel::Weapon,
+            flags: SoundFlags::NONE,
+            path: "sound/weapons/mp40/mp40_fire.wav".to_owned(),
+            origin: Some(et_to_bevy_pos(glam::Vec3::new(
+                2_200.0 + (i as f32) * 30.0,
+                0.0,
+                0.0,
+            ))),
+            volume: 1.0,
+            range: SOUND_RANGE_DEFAULT,
+            bus: AudioBus::Effects,
+        });
+    }
+    for i in 0..4 {
+        app.world_mut().write_message(PlaySoundEvent::Spatial {
+            path: "sound/weapons/dynamite/dynamite_expl.wav".to_owned(),
+            pos: et_to_bevy_pos(glam::Vec3::new(3_000.0, (i as f32) * 400.0, 0.0)),
+            volume: 1.0,
+            max_distance: SOUND_RANGE_DEFAULT,
+            bus: AudioBus::Effects,
+        });
+    }
+
+    app.update();
+
+    assert_eq!(
+        app.world_mut()
+            .query_filtered::<&SamplePlayer, With<EffectsSpatialPool>>()
+            .iter(app.world())
+            .count(),
+        0,
+        "distant firefight must not consume EffectsSpatialPool voices"
+    );
+    let distant = app.world().resource::<DistantAudio>();
+    assert_eq!(distant.queued_len(), MAX_DISTANT_LOS_PROBES_PER_FRAME);
+    assert_eq!(
+        distant
+            .queued_shots()
+            .iter()
+            .filter(|s| s.path.contains("dynamite_expl_far"))
+            .count(),
+        4,
+        "all 4 distant explosions must win the per-frame distant probe budget ahead of small arms"
+    );
+}

@@ -280,6 +280,25 @@ impl EnclosureCache {
         self.cells.insert(cell, enc);
         Some(enc)
     }
+
+    /// Cached enclosure (`0.0` = open sky, `1.0` = fully enclosed) at `listener_et` (ET Z-up),
+    /// probing at most one cell on cache miss. Returns `0.0` if `listener_et` is buried or
+    /// non-finite.
+    pub(crate) fn listener_enclosed(
+        &mut self,
+        clip: &Arc<ClipMap>,
+        listener_et: glam::Vec3,
+    ) -> f32 {
+        if !listener_et.is_finite() {
+            return 0.0;
+        }
+        self.sync_map(clip);
+        let mut budget = 1;
+        match self.lookup(clip, listener_et, &mut budget) {
+            Some(Some(enc)) => enc.enclosed,
+            _ => 0.0,
+        }
+    }
 }
 
 /// Smoothed listener-side reverb state.

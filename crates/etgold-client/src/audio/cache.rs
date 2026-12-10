@@ -979,10 +979,40 @@ impl SoundCache {
         &mut self,
         raw_path: &str,
         vfs: Option<&Vfs>,
+        assets: Option<&mut Assets<AudioSample>>,
+        out_rate: Option<NonZeroU32>,
+        embedded: Option<&EmbeddedAssetRegistry>,
+        asset_server: Option<&AssetServer>,
+    ) -> Option<Handle<AudioSample>> {
+        self.load_or_get_inner(raw_path, vfs, assets, out_rate, embedded, asset_server, true)
+    }
+
+    /// Optional variant of [`Self::load_or_get`] used when trying a preferred `*_far.wav` clip
+    /// before falling back to the source sound: missing paths log at `debug` instead of `warn`,
+    /// and when no VFS is mounted an uncached path returns `None` without recording a missing
+    /// tombstone.
+    pub fn load_optional(
+        &mut self,
+        raw_path: &str,
+        vfs: Option<&Vfs>,
+        assets: Option<&mut Assets<AudioSample>>,
+        out_rate: Option<NonZeroU32>,
+        embedded: Option<&EmbeddedAssetRegistry>,
+        asset_server: Option<&AssetServer>,
+    ) -> Option<Handle<AudioSample>> {
+        self.load_or_get_inner(raw_path, vfs, assets, out_rate, embedded, asset_server, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn load_or_get_inner(
+        &mut self,
+        raw_path: &str,
+        vfs: Option<&Vfs>,
         mut assets: Option<&mut Assets<AudioSample>>,
         out_rate: Option<NonZeroU32>,
         embedded: Option<&EmbeddedAssetRegistry>,
         asset_server: Option<&AssetServer>,
+        warn_if_missing: bool,
     ) -> Option<Handle<AudioSample>> {
         if let (Some(embedded), Some(asset_server)) = (embedded, asset_server) {
             self.reap_loaded_embedded(embedded, asset_server);
@@ -1020,7 +1050,11 @@ impl SoundCache {
             if assets.is_some() && out_rate.is_none() {
                 return None;
             }
-            self.record_missing(key, "audio sample storage not initialized");
+            self.record_missing_with_level(
+                key,
+                "audio sample storage not initialized",
+                warn_if_missing,
+            );
             return None;
         }
 
@@ -1039,26 +1073,36 @@ impl SoundCache {
                         Some(handle)
                     }
                     Err(reason) => {
-                        self.record_missing(key, reason);
+                        self.record_missing_with_level(key, reason, warn_if_missing);
                         None
                     }
                 };
             }
             self.prefetched_encoded
                 .insert(key.to_owned(), (candidate, bytes));
-            self.record_missing(key, "audio asset server not initialized for non-PCM format");
+            self.record_missing_with_level(
+                key,
+                "audio asset server not initialized for non-PCM format",
+                warn_if_missing,
+            );
             return None;
         }
 
         let Some(vfs) = vfs else {
-            self.record_missing(key, "audio VFS not initialized");
+            if warn_if_missing {
+                self.record_missing(key, "audio VFS not initialized");
+            }
             return None;
         };
 
         for candidate in candidate_vfs_paths(key) {
             match read_sound_bytes(vfs, &candidate) {
                 Ok(bytes) if bytes.len() > MAX_SOUND_FILE_BYTES => {
-                    self.record_missing(key, "audio file exceeds size cap");
+                    self.record_missing_with_level(
+                        key,
+                        "audio file exceeds size cap",
+                        warn_if_missing,
+                    );
                     return None;
                 }
                 Ok(bytes) if !bytes.is_empty() => {
@@ -1082,14 +1126,19 @@ impl SoundCache {
                         if assets.is_some() && out_rate.is_none() {
                             return None;
                         }
-                        self.record_missing(key, "audio sample storage not initialized");
+                        self.record_missing_with_level(
+                            key,
+                            "audio sample storage not initialized",
+                            warn_if_missing,
+                        );
                         return None;
                     }
 
                     let (Some(embedded), Some(asset_server)) = (embedded, asset_server) else {
-                        self.record_missing(
+                        self.record_missing_with_level(
                             key,
                             "audio asset server not initialized for non-PCM format",
+                            warn_if_missing,
                         );
                         return None;
                     };
@@ -1105,20 +1154,24 @@ impl SoundCache {
                             Some(handle)
                         }
                         Err(reason) => {
-                            self.record_missing(key, reason);
+                            self.record_missing_with_level(key, reason, warn_if_missing);
                             None
                         }
                     };
                 }
                 Ok(_) => {
-                    self.record_missing(key, "audio file in VFS is empty");
+                    self.record_missing_with_level(
+                        key,
+                        "audio file in VFS is empty",
+                        warn_if_missing,
+                    );
                     return None;
                 }
                 Err(_) => continue,
             }
         }
 
-        self.record_missing(key, "not found in VFS");
+        self.record_missing_with_level(key, "not found in VFS", warn_if_missing);
         None
     }
 
@@ -1154,12 +1207,25 @@ impl SoundCache {
 
     /// Records a missing path once and emits a single deduplicated warning.
     fn record_missing(&mut self, normalized_key: &str, reason: &str) {
+        self.record_missing_with_level(normalized_key, reason, true);
+    }
+
+    /// Records a missing path once, logging at `warn` (required) or `debug` (optional probe).
+    fn record_missing_with_level(&mut self, normalized_key: &str, reason: &str, warn: bool) {
         if self.missing.insert(normalized_key.to_owned()) {
-            tracing::warn!(
-                path = %normalized_key,
-                reason = %reason,
-                "skipping missing audio asset"
-            );
+            if warn {
+                tracing::warn!(
+                    path = %normalized_key,
+                    reason = %reason,
+                    "skipping missing audio asset"
+                );
+            } else {
+                tracing::debug!(
+                    path = %normalized_key,
+                    reason = %reason,
+                    "optional audio variant unavailable"
+                );
+            }
         }
     }
 }

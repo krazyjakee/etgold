@@ -69,6 +69,20 @@ impl SoundLoader<'_> {
         )
     }
 
+    /// Tries to load an optional variant `path` (e.g. a preferred `*_far.wav` clip) without
+    /// emitting a warning if absent so callers can fall back cleanly to the base sample.
+    pub fn load_optional(&mut self, path: &str) -> Option<Handle<AudioSample>> {
+        let rate = self.rate();
+        self.cache.load_optional(
+            path,
+            self.vfs.as_deref().map(|v| v.0.as_ref()),
+            self.assets.as_deref_mut(),
+            rate,
+            self.embedded.as_deref(),
+            self.asset_server.as_deref(),
+        )
+    }
+
     /// Returns a cached [`StreamedWav`] handle for `file` at the active output sample rate, or
     /// `None` (not PCM WAV / no output rate yet) so callers can fall back to [`Self::load`].
     pub fn load_streamed(&mut self, file: &str) -> Option<Handle<AudioSample>> {
