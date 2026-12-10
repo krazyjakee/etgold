@@ -439,6 +439,7 @@ impl DedicatedServer {
             quicdl_offer: quicdl.as_ref().map(QuicDlServer::offer),
             vehicle_defs: LoadedVehicleDefs::with_builtins(),
             pending_pb_stat_reports: Vec::new(),
+            bot_observer_inbox: Default::default(),
         };
         state.sync_info_configstrings();
 

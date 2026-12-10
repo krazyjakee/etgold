@@ -431,3 +431,259 @@ fn lms_mode_uses_cohesive_squad_roaming() {
     assert_eq!(roam.action, ClassicActionKind::LmsSquadRoam);
     assert!(map_goals.roam_anchors.contains(&roam.target_pos));
 }
+
+#[test]
+fn world_observer_trigger_bus_and_player_transitions_sync_goals_in_one_tick() {
+    use etgold_bsp::parse_entities;
+    use etgold_net::PlayerState;
+    use etgold_physics::{IbspCollisionWorld, PERS_TEAM, PmFlags, PmType, STAT_HEALTH};
+
+    use crate::bots::runtime::BotPlayerObservation;
+
+    let ent_str = concat!(
+        "{\n\"classname\" \"worldspawn\"\n}\n",
+        "{\n\"classname\" \"func_constructible\"\n\"scriptname\" \"command_post\"\n\
+         \"origin\" \"0 0 0\"\n\"spawnflags\" \"0\"\n}\n",
+        "{\n\"classname\" \"func_explosive\"\n\"scriptname\" \"fuel_depot_gate\"\n\
+         \"origin\" \"200 0 0\"\n}\n",
+        "{\n\"classname\" \"team_WOLF_checkpoint\"\n\"scriptname\" \"old_city_flag\"\n\
+         \"origin\" \"400 0 0\"\n\"spawnflags\" \"1\"\n}\n",
+        "{\n\"classname\" \"script_mover\"\n\"scriptname\" \"tank\"\n\
+         \"origin\" \"600 0 0\"\n\"spawnflags\" \"2\"\n}\n",
+    );
+    let parsed = parse_entities(ent_str).expect("parse entities");
+    let mut goals = discover_classic_goals(&parsed);
+    let mut observer = ClassicWorldObserver::from_bsp_entities(&parsed);
+    let mut dyn_nav = crate::bots::DynamicNavState::new();
+    let empty_world = IbspCollisionWorld::empty();
+
+    let make_player = |alive: bool, wounded: bool, limbo: bool| {
+        let mut ps = PlayerState {
+            pm_type: if alive {
+                PmType::Normal as i32
+            } else {
+                PmType::Dead as i32
+            },
+            pm_flags: if limbo {
+                PmFlags::LIMBO.bits() as i32
+            } else {
+                0
+            },
+            origin: Vec3::new(100.0, 200.0, 0.0),
+            ..PlayerState::default()
+        };
+        ps.stats[STAT_HEALTH] = if alive {
+            100
+        } else if wounded {
+            0
+        } else {
+            -40
+        };
+        ps.persistant[PERS_TEAM] = 2;
+        BotPlayerObservation::from_player_state(1, false, ps, None, &empty_world)
+    };
+
+    // Tick 1: player alive, establish baseline vitals.
+    observer.observe_frame(
+        1_000,
+        &[],
+        &[make_player(true, false, false)],
+        &[],
+        None,
+        &mut dyn_nav,
+        Some(&mut goals),
+    );
+
+    // Tick 2: player gets downed (wounded) + map scripts emit announcements + armed dynamite near
+    // fuel_depot_gate.
+    observer.ingest_server_command(
+        "wm_announce \"Allied Command Post constructed. Charge speed increased!\"",
+        1_050,
+    );
+    observer.ingest_server_command("wm_announce \"Allies have captured the Old City!\"", 1_050);
+    observer.ingest_server_command("wm_announce \"The Tank has been damaged!\"", 1_050);
+
+    let dyn_charge = ArmedDynamite {
+        goal_id: 0,
+        planter_team: BotTeam::Allies,
+        pos: Vec3::new(220.0, 10.0, 0.0),
+        fuse_remaining_ms: 25_000,
+    };
+    let events = observer.observe_frame(
+        1_050,
+        &[],
+        &[make_player(false, true, false)],
+        &[dyn_charge],
+        None,
+        &mut dyn_nav,
+        Some(&mut goals),
+    );
+
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, BotTriggerEvent::PlayerDied { slot_idx: 1, .. }))
+    );
+    assert!(goals.goals.iter().any(|g| {
+        g.name == "command_post"
+            && matches!(g.kind, ClassicGoalKind::BuildConstructible { built: true, .. })
+    }));
+    assert!(goals.goals.iter().any(|g| {
+        g.name == "old_city_flag"
+            && matches!(
+                g.kind,
+                ClassicGoalKind::CheckpointFlag {
+                    owner: Some(BotTeam::Allies),
+                    ..
+                }
+            )
+    }));
+    assert!(goals.goals.iter().any(|g| {
+        g.name == "tank" && matches!(g.kind, ClassicGoalKind::EscortVehicle { damaged: true, .. })
+    }));
+    let gate_id = goals
+        .goals
+        .iter()
+        .find(|g| g.name == "fuel_depot_gate")
+        .expect("gate goal")
+        .id;
+    assert_eq!(goals.armed_dynamite.len(), 1);
+    assert_eq!(goals.armed_dynamite[0].goal_id, gate_id);
+
+    // Tick 3: player revived (wounded -> alive) + tank repaired + gate destroyed.
+    observer.ingest_server_command("wm_announce \"The Tank has been repaired!\"", 1_100);
+    observer.ingest_server_command(
+        "wm_announce \"Allies have destroyed the Fuel Depot Gate!\"",
+        1_100,
+    );
+    let events_t3 = observer.observe_frame(
+        1_100,
+        &[],
+        &[make_player(true, false, false)],
+        &[],
+        None,
+        &mut dyn_nav,
+        Some(&mut goals),
+    );
+    assert!(
+        events_t3
+            .iter()
+            .any(|e| matches!(e, BotTriggerEvent::PlayerRevived { slot_idx: 1, .. }))
+    );
+    assert!(goals.goals.iter().any(|g| {
+        g.name == "tank" && matches!(g.kind, ClassicGoalKind::EscortVehicle { damaged: false, .. })
+    }));
+    assert!(goals.goals.iter().any(|g| {
+        g.name == "fuel_depot_gate"
+            && matches!(
+                g.kind,
+                ClassicGoalKind::PlantExplosive {
+                    destroyed: true,
+                    ..
+                }
+            )
+    }));
+}
+
+#[test]
+fn world_observer_team_door_toggles_covert_and_open_passability() {
+    use etgold_bsp::{
+        ENAV_FORMAT_VERSION, EgwNavMesh, NAV_AREA_WALKABLE, NavPoly, NavTile, parse_entities,
+    };
+    use etgold_net::EntityState;
+    use etgold_physics::CONTENTS_SOLID;
+
+    let ent_str = concat!(
+        "{\n\"classname\" \"worldspawn\"\n}\n",
+        "{\n\"classname\" \"func_door\"\n\"targetname\" \"axis_team_door\"\n\
+         \"allowteams\" \"axis\"\n\"model\" \"*3\"\n\"origin\" \"0 0 0\"\n}\n",
+    );
+    let parsed = parse_entities(ent_str).expect("parse entities");
+    let mut observer = ClassicWorldObserver::from_bsp_entities(&parsed);
+    let mut dyn_nav = crate::bots::DynamicNavState::new();
+
+    let mins = Vec3::new(-32.0, -32.0, 0.0);
+    let maxs = Vec3::new(32.0, 32.0, 96.0);
+    let nav = EgwNavMesh {
+        version: ENAV_FORMAT_VERSION,
+        origin_xy: [-512.0, -512.0],
+        tile_size: 1024.0,
+        grid_dims: [1, 1],
+        agent_radius: 18.0,
+        agent_height: 72.0,
+        agent_crouch_height: 48.0,
+        max_step_height: 18.0,
+        world_mins: Vec3::splat(-512.0),
+        world_maxs: Vec3::splat(512.0),
+        tiles: vec![NavTile {
+            tx: 0,
+            ty: 0,
+            mins,
+            maxs,
+            verts: vec![
+                Vec3::new(-32.0, -32.0, 0.0),
+                Vec3::new(32.0, -32.0, 0.0),
+                Vec3::new(32.0, 32.0, 0.0),
+                Vec3::new(-32.0, 32.0, 0.0),
+            ],
+            polys: vec![NavPoly {
+                verts: vec![0, 1, 2, 3],
+                mins,
+                maxs,
+                center: Vec3::ZERO,
+                normal: Vec3::Z,
+                area_flags: NAV_AREA_WALKABLE,
+                clearance_radius: 32.0,
+                first_link: 0,
+                link_count: 0,
+            }],
+            links: Vec::new(),
+        }],
+        offmesh_links: Vec::new(),
+    };
+    let poly = etgold_bsp::NavPolyRef::new(0, 0);
+
+    // Closed Axis door: Axis + disguised Allied Covert Ops pass; undisguised Allies are blocked.
+    let closed_door = ObservedSharedEntity {
+        entity: EntityState {
+            number: 88,
+            modelindex: 3,
+            solid: 0x00FF_FFFF,
+            ..EntityState::default()
+        },
+        linked: true,
+        bmodel: true,
+        contents: CONTENTS_SOLID,
+        sv_flags: 0,
+        absmin: mins,
+        absmax: maxs,
+        current_origin: Vec3::ZERO,
+        current_angles: Vec3::ZERO,
+        owner_num: 1023,
+    };
+    observer.correlate_inline_models(100, &[closed_door], Some(&nav), &mut dyn_nav);
+    assert!(dyn_nav.is_poly_passable(poly, BotTeam::Axis, false));
+    assert!(dyn_nav.is_poly_passable(poly, BotTeam::Allies, true));
+    assert!(!dyn_nav.is_poly_passable(poly, BotTeam::Allies, false));
+
+    // Door slides open (+96 X): everyone can now pass through!
+    let open_door = ObservedSharedEntity {
+        entity: EntityState {
+            number: 88,
+            modelindex: 3,
+            solid: 0x00FF_FFFF,
+            ..EntityState::default()
+        },
+        linked: true,
+        bmodel: true,
+        contents: CONTENTS_SOLID,
+        sv_flags: 0,
+        absmin: mins + Vec3::new(96.0, 0.0, 0.0),
+        absmax: maxs + Vec3::new(96.0, 0.0, 0.0),
+        current_origin: Vec3::new(96.0, 0.0, 0.0),
+        current_angles: Vec3::ZERO,
+        owner_num: 1023,
+    };
+    observer.correlate_inline_models(200, &[open_door], Some(&nav), &mut dyn_nav);
+    assert!(dyn_nav.is_poly_passable(poly, BotTeam::Allies, false));
+}

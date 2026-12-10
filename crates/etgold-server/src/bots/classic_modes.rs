@@ -6,22 +6,40 @@
 //! ([`ClassicBotHints`]), utility scoring over classic W:ET goals, and [`EmplacementController`]
 //! static MG42/AA gunnery.
 
+pub mod configstrings;
 mod discovery;
 mod emplacements;
+pub mod events;
 mod hints;
+pub mod observer;
 mod scoring;
 mod types;
 
 #[cfg(test)]
 mod tests;
 
+pub use configstrings::{
+    CS_CONSTRUCTION_NAMES, CS_MAIN_ALLIES_OBJECTIVE, CS_MAIN_AXIS_OBJECTIVE, CS_MODELS,
+    CS_MULTI_INFO, CS_MULTI_MAPWINNER, CS_MULTI_OBJECTIVE, CS_MULTI_SPAWNTARGETS, CS_OID_DATA,
+    CS_OID_TRIGGERS, CS_PLAYERS, CS_REINFSEEDS, CS_SCRIPT_MOVER_NAMES, CS_WOLFINFO,
+    ClassicConfigstringState, ClassicObjectiveStatus, ClassicOidData, ClassicPlayerCs,
+    ClassicSpawnTargetCs,
+};
 pub use discovery::discover_classic_goals;
 pub use emplacements::{
     EmplacementArcParams, EmplacementController, EmplacementDismountReason, EmplacementStepInput,
     EmplacementStepOutput,
 };
+pub use events::{
+    BotTriggerBus, BotTriggerEvent, MAX_BOT_TRIGGER_EVENTS, ServerCommandChannel,
+    classify_announcement_trigger, parse_server_command_to_triggers,
+};
 pub use hints::{
     BotHintSpot, ClassicBotHints, DefendingTeamOverride, ObjectiveHintOverride, ObjectiveMapHints,
+};
+pub use observer::{
+    BspInlineEntityKind, BspInlineModelEntry, ClassicWorldObserver, ObservedSharedEntity,
+    TrackedBrushEntity,
 };
 pub use types::{
     ArmedDynamite, BotHintSpotKind, CabinetKind, CarryableState, ClassicActionDecision,

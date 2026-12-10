@@ -27,6 +27,10 @@ use crate::bots::vehicles::BotVehicleSnapshot;
 
 /// `PW_INVULNERABLE` index in `PlayerState::powerups[]`.
 const PW_INVULNERABLE: usize = 1;
+/// `PW_REDFLAG` index in `PlayerState::powerups[]` (Axis carryable stolen by Allies).
+const PW_REDFLAG: usize = 5;
+/// `PW_BLUEFLAG` index in `PlayerState::powerups[]` (Allied carryable stolen by Axis).
+const PW_BLUEFLAG: usize = 6;
 
 /// Weapons checked when building a bot's [`OwnedWeaponAmmo`] inventory.
 const COMBAT_WEAPON_IDS: &[i32] = &[
@@ -126,6 +130,7 @@ pub struct BotPlayerObservation {
     pub deployed_heavy: bool,
     pub invulnerable: bool,
     pub disguised_covert: bool,
+    pub carrying_objective: bool,
     pub weapon: u8,
     pub weapon_heat_frac: f32,
     pub sprint_time_ms: i32,
@@ -237,6 +242,8 @@ impl BotPlayerObservation {
         // `PW_OPS_DISGUISED` is powerup index 7 in W:ET.
         let disguised_covert =
             class == BotClass::CovertOps && ps.powerups.get(7).copied().unwrap_or(0) > 0;
+        let carrying_objective = ps.powerups.get(PW_REDFLAG).copied().unwrap_or(0) > 0
+            || ps.powerups.get(PW_BLUEFLAG).copied().unwrap_or(0) > 0;
 
         Self {
             slot_idx,
@@ -259,6 +266,7 @@ impl BotPlayerObservation {
             deployed_heavy,
             invulnerable,
             disguised_covert,
+            carrying_objective,
             weapon,
             weapon_heat_frac: (ps.cur_weap_heat as f32 / 255.0).clamp(0.0, 1.0),
             sprint_time_ms,
@@ -336,6 +344,20 @@ impl BotPlayerObservation {
 
     pub(super) fn has_weapon(&self, weapon: i32) -> bool {
         owns_weapon(self.ps.weapons, weapon)
+    }
+
+    /// Returns `true` if this player currently holds the Axis carryable objective (`PW_REDFLAG`).
+    #[inline]
+    #[must_use]
+    pub fn is_carrying_red_flag(&self) -> bool {
+        self.ps.powerups.get(PW_REDFLAG).copied().unwrap_or(0) > 0
+    }
+
+    /// Returns `true` if this player currently holds the Allied objective (`PW_BLUEFLAG`).
+    #[inline]
+    #[must_use]
+    pub fn is_carrying_blue_flag(&self) -> bool {
+        self.ps.powerups.get(PW_BLUEFLAG).copied().unwrap_or(0) > 0
     }
 }
 

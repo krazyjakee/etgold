@@ -1,3 +1,4 @@
+mod bot_observe;
 mod game_host;
 mod syscalls;
 mod world_trace;
@@ -90,6 +91,7 @@ pub(super) struct NativeHostContext {
     pub(super) snapshot_callback_ext: bool,
     pub(super) entity_client_masks: HashMap<i32, u64>,
     pub(super) entities_in_box_scratch: Vec<i32>,
+    pub(super) last_level_time_ms: i32,
 }
 
 impl NativeHostContext {
@@ -102,6 +104,7 @@ impl NativeHostContext {
         self.snapshot_callback_ext = false;
         self.entity_client_masks.clear();
         self.entities_in_box_scratch.clear();
+        self.last_level_time_ms = 0;
     }
 
     const fn has_located_entities(&self) -> bool {

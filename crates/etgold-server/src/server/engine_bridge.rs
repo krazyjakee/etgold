@@ -34,6 +34,79 @@ use crate::territory::TerritoryClientSync;
 use crate::vehicles::LoadedVehicleDefs;
 use crate::world::ServerWorld;
 
+/// Bounded inbox tapping `G_SEND_SERVER_COMMAND` and `G_SET_CONFIGSTRING` updates for
+/// [`crate::bots::classic_modes::ClassicWorldObserver`] (#217).
+#[derive(Debug, Default)]
+pub(super) struct BotObserverInbox {
+    last_server_id: i32,
+    server_commands: VecDeque<(String, i32)>,
+    configstrings: VecDeque<(u16, String, i32)>,
+}
+
+impl BotObserverInbox {
+    const MAX_SERVER_COMMANDS: usize = 256;
+    const MAX_CONFIGSTRINGS: usize = 512;
+
+    fn reset_if_server_changed(&mut self, server_id: i32) {
+        if self.last_server_id != server_id {
+            self.last_server_id = server_id;
+            self.server_commands.clear();
+            self.configstrings.clear();
+        }
+    }
+
+    pub(super) fn push_server_command(&mut self, server_id: i32, text: &str, level_time_ms: i32) {
+        if !is_bot_observable_server_command(text) {
+            return;
+        }
+        self.reset_if_server_changed(server_id);
+        if self.server_commands.len() >= Self::MAX_SERVER_COMMANDS {
+            self.server_commands.pop_front();
+        }
+        self.server_commands.push_back((text.to_owned(), level_time_ms));
+    }
+
+    pub(super) fn push_configstring(
+        &mut self,
+        server_id: i32,
+        index: u16,
+        value: &str,
+        level_time_ms: i32,
+    ) {
+        self.reset_if_server_changed(server_id);
+        if self.configstrings.len() >= Self::MAX_CONFIGSTRINGS {
+            self.configstrings.pop_front();
+        }
+        self.configstrings
+            .push_back((index, value.to_owned(), level_time_ms));
+    }
+
+    pub(super) fn drain_for_server(
+        &mut self,
+        server_id: i32,
+    ) -> (Vec<(u16, String, i32)>, Vec<(String, i32)>) {
+        self.reset_if_server_changed(server_id);
+        (
+            self.configstrings.drain(..).collect(),
+            self.server_commands.drain(..).collect(),
+        )
+    }
+}
+
+fn is_bot_observable_server_command(text: &str) -> bool {
+    let verb = text.split_ascii_whitespace().next().unwrap_or("");
+    verb.eq_ignore_ascii_case("cpm")
+        || verb.eq_ignore_ascii_case("cp")
+        || verb.eq_ignore_ascii_case("bp")
+        || verb.eq_ignore_ascii_case("wm_announce")
+        || verb.eq_ignore_ascii_case("wm_announce_icon")
+        || verb.eq_ignore_ascii_case("chat")
+        || verb.eq_ignore_ascii_case("tchat")
+        || verb.eq_ignore_ascii_case("vchat")
+        || verb.eq_ignore_ascii_case("vtchat")
+        || verb.eq_ignore_ascii_case("cs")
+}
+
 /// Cached pre-formatted OOB `getinfo` / `getstatus` payload components, invalidated whenever
 /// serverinfo or connected player score/ping/name state changes.
 #[derive(Debug, Default)]
@@ -148,6 +221,8 @@ pub(super) struct ServerState {
     pub(super) vehicle_defs: LoadedVehicleDefs,
     /// Queued `G_PB_STAT_REPORT` records emitted by `qagame` during the current tick.
     pub(super) pending_pb_stat_reports: Vec<crate::punkbuster::PbStatReport>,
+    /// Bounded tap of `G_SEND_SERVER_COMMAND` / `G_SET_CONFIGSTRING` events for Classic bots.
+    pub(super) bot_observer_inbox: BotObserverInbox,
 }
 
 impl ServerState {
@@ -338,7 +413,8 @@ impl ServerState {
     fn vm_cvar_mod_count(&self, name: &str, raw_mod_count: u64) -> i32 {
         let base = raw_mod_count as i32;
         if name.eq_ignore_ascii_case("omnibot_enable") {
-            base.wrapping_mul(2).wrapping_add(i32::from(self.masks_qagame_omnibot()))
+            base.wrapping_mul(2)
+                .wrapping_add(i32::from(self.masks_qagame_omnibot()))
         } else {
             base
         }
@@ -399,10 +475,9 @@ impl GameEngineBridge for ServerState {
             h
         };
         if self.is_masked_omnibot_cvar(name) {
-            let mod_count = self
-                .cvars
-                .get(name)
-                .map_or(0, |cv| self.vm_cvar_mod_count(name, cv.modification_count()));
+            let mod_count = self.cvars.get(name).map_or(0, |cv| {
+                self.vm_cvar_mod_count(name, cv.modification_count())
+            });
             return (handle, mod_count, 0.0, 0, "0".to_owned());
         }
         if let Some(cv) = self.cvars.get(name) {
@@ -571,6 +646,10 @@ impl GameEngineBridge for ServerState {
     }
 
     fn send_server_command(&mut self, client_num: i32, text: &str) {
+        if self.native_bots_enabled() {
+            self.bot_observer_inbox
+                .push_server_command(self.server_id, text, self.level_time_ms);
+        }
         if client_num < 0 {
             for (slot_idx, slot) in self.clients.iter_mut().enumerate() {
                 if let Some(client) = slot.as_mut()
@@ -633,6 +712,14 @@ impl GameEngineBridge for ServerState {
             }
         }
         if self.world.set_configstring(index, value) {
+            if self.native_bots_enabled() {
+                self.bot_observer_inbox.push_configstring(
+                    self.server_id,
+                    index,
+                    value,
+                    self.level_time_ms,
+                );
+            }
             let escaped = value.replace('"', "");
             let cmd = format!("cs {index} \"{escaped}\"");
             // `MAX_STRING_CHARS` is 1024; split oversized runtime configstrings via canonical

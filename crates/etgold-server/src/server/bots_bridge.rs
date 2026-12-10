@@ -65,10 +65,15 @@ impl super::DedicatedServer {
                 self.state.bot_engine.as_str()
             ));
         }
-        let max_clients = self.state.effective_max_clients().min(self.state.clients.len());
+        let max_clients = self
+            .state
+            .effective_max_clients()
+            .min(self.state.clients.len());
         if slot_idx >= max_clients {
             self.bot_runtime.on_bot_removed(slot_idx);
-            return Err(format!("bot slot {slot_idx} out of range (max_clients={max_clients})"));
+            return Err(format!(
+                "bot slot {slot_idx} out of range (max_clients={max_clients})"
+            ));
         }
         let mut client = ServerClient::new_bot(slot_idx, spawned.userinfo, now);
         client.update_profile_for_mode(self.state.mode);
@@ -317,6 +322,21 @@ impl super::DedicatedServer {
             self.reconcile_bot_quota(now);
         }
 
+        if self.bot_runtime.classic_observer.is_some() {
+            self.bot_runtime
+                .sync_classic_configstrings_if_needed(self.state.world.configstrings());
+            let (cs_updates, cmd_updates) = self
+                .state
+                .bot_observer_inbox
+                .drain_for_server(self.state.server_id);
+            for (index, value, ts) in cs_updates {
+                self.bot_runtime.ingest_classic_configstring(index, &value, ts);
+            }
+            for (cmd, ts) in cmd_updates {
+                self.bot_runtime.ingest_classic_server_command(&cmd, ts);
+            }
+        }
+
         if self.bot_runtime.manager.bot_count() == 0 {
             return;
         }
@@ -340,6 +360,16 @@ impl super::DedicatedServer {
         let dynamic_bridges = self.hosts.active().bot_dynamic_bridges();
         if let Some(nav) = self.state.world.navmesh() {
             self.bot_runtime.sync_dynamic_bridges(nav, &dynamic_bridges);
+        }
+        if self.bot_runtime.classic_observer.is_some() {
+            let shared_entities = self.hosts.active().bot_observed_shared_entities();
+            self.bot_runtime.observe_classic_world(
+                self.state.level_time_ms,
+                &shared_entities,
+                &players,
+                &armed_dynamite,
+                self.state.world.navmesh(),
+            );
         }
         let mg42_emplacements = self.hosts.active().bot_mg42_emplacements();
         let team_landmines = (

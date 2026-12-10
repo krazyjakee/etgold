@@ -8,7 +8,7 @@ mod passes;
 mod step;
 mod vfs_load;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use etgold_bsp::{EgwNavMesh, NavPolyRef};
 use etgold_cvar::{CvarFlags, CvarRegistry};
@@ -27,8 +27,9 @@ use super::classes::{
     select_bot_loadout,
 };
 use super::classic_modes::{
-    ClassicActionDecision, ClassicGameMode, ClassicMapGoals, EmplacementArcParams,
-    EmplacementController, discover_classic_goals,
+    ArmedDynamite, BotTriggerEvent, ClassicActionDecision, ClassicGameMode, ClassicMapGoals,
+    ClassicWorldObserver, EmplacementArcParams, EmplacementController, ObservedSharedEntity,
+    discover_classic_goals,
 };
 use super::combat::BotAimController;
 use super::lifecycle::{BotClass, BotConfig};
@@ -198,6 +199,7 @@ pub struct BotRuntime {
     pub egw_objective_director: EgwObjectiveDirector,
     pub egw_objective_map: Option<EgwObjectiveMap>,
     pub classic_goals: Option<ClassicMapGoals>,
+    pub classic_observer: Option<ClassicWorldObserver>,
     pub classic_mode: ClassicGameMode,
     pub fill_mode: BotFillMode,
     /// Optional Omni-Bot `MinBots` minimum bot count floor applied alongside `MinPlayers`.
@@ -241,6 +243,7 @@ impl BotRuntime {
             egw_objective_director: EgwObjectiveDirector,
             egw_objective_map: None,
             classic_goals: None,
+            classic_observer: None,
             classic_mode: ClassicGameMode::Objective,
             fill_mode: BotFillMode::MinPlayers,
             omnibot_min_bots: 0,
@@ -332,6 +335,7 @@ impl BotRuntime {
 
         if has_territory_engine {
             self.classic_goals = None;
+            self.classic_observer = None;
             self.egw_objective_map = None;
         } else {
             let hints = load_classic_bot_hints_from_vfs(vfs, map_name);
@@ -342,6 +346,7 @@ impl BotRuntime {
             }
             goals.configure_blackboard_caps(&mut self.blackboard);
             self.classic_goals = Some(goals);
+            self.classic_observer = Some(ClassicWorldObserver::from_bsp_entities(&parsed_entities));
 
             let mut obj_map = EgwObjectiveMap::from_entity_string(entity_string);
             if let Some(ref hints) = hints {
@@ -370,6 +375,7 @@ impl BotRuntime {
         self.brains.clear();
         self.egw_objective_map = None;
         self.classic_goals = None;
+        self.classic_observer = None;
         self.quota_dirty = false;
     }
 
@@ -389,8 +395,74 @@ impl BotRuntime {
         for brain in self.brains.values_mut() {
             *brain = BotBrainState::default();
         }
+        if let Some(obs) = self.classic_observer.as_mut() {
+            obs.reset_for_restart();
+        }
         if let Some(goals) = self.classic_goals.as_ref() {
             goals.configure_blackboard_caps(&mut self.blackboard);
+        }
+    }
+
+    /// Seed the Classic World Observer from the server's full configstring table once after a map
+    /// load or `map_restart`.
+    pub fn sync_classic_configstrings_if_needed(&mut self, table: &BTreeMap<u16, String>) {
+        if let Some(obs) = self.classic_observer.as_mut()
+            && obs.needs_initial_configstring_sync()
+        {
+            obs.sync_all_configstrings(table);
+        }
+    }
+
+    /// Ingest a runtime `G_SET_CONFIGSTRING` update into the Classic World Observer.
+    pub fn ingest_classic_configstring(&mut self, index: u16, value: &str, level_time_ms: i32) {
+        if let Some(obs) = self.classic_observer.as_mut() {
+            obs.ingest_configstring(index, value, level_time_ms);
+        }
+    }
+
+    /// Ingest a `G_SEND_SERVER_COMMAND` string into the Classic World Observer trigger bus.
+    pub fn ingest_classic_server_command(&mut self, raw_cmd: &str, level_time_ms: i32) {
+        if let Some(obs) = self.classic_observer.as_mut() {
+            obs.ingest_server_command(raw_cmd, level_time_ms);
+        }
+    }
+
+    /// Run one frame of the mod-agnostic Classic World Observer (#217): correlate inline `*N`
+    /// brush models, toggle [`crate::bots::DynamicNavState`] gates, drain typed trigger events,
+    /// and synchronize live gameplay state into [`ClassicMapGoals`].
+    pub fn observe_classic_world(
+        &mut self,
+        level_time_ms: i32,
+        shared_entities: &[ObservedSharedEntity],
+        players: &[BotPlayerObservation],
+        armed_dynamite: &[ArmedDynamite],
+        navmesh: Option<&EgwNavMesh>,
+    ) {
+        let Some(observer) = self.classic_observer.as_mut() else {
+            return;
+        };
+        let events = observer.observe_frame(
+            level_time_ms,
+            shared_entities,
+            players,
+            armed_dynamite,
+            navmesh,
+            &mut self.manager.dynamic_nav,
+            self.classic_goals.as_mut(),
+        );
+        for ev in events {
+            if let BotTriggerEvent::HumanChatRequest {
+                sender_slot: Some(slot),
+                is_voice,
+                text,
+                level_time_ms: ev_time,
+                ..
+            } = ev
+                && let Some(p) = players.iter().find(|p| p.slot_idx == slot && !p.is_bot)
+                && matches!(p.team, BotTeam::Axis | BotTeam::Allies)
+            {
+                self.on_human_team_message(is_voice, slot, p.team, p.origin, &text, ev_time, None);
+            }
         }
     }
 
@@ -757,7 +829,10 @@ impl BotRuntime {
                 self.run_territory_strategic_pass(ctx, engine, &player_by_slot);
                 fireteams_changed = self.sync_bot_fireteams(ctx, &mut engine.fireteams);
             } else {
-                if let Some(goals) = self.classic_goals.as_mut() {
+                if let Some(goals) = self.classic_goals.as_mut()
+                    && (self.classic_observer.is_none()
+                        || goals.armed_dynamite.len() != ctx.armed_dynamite.len())
+                {
                     goals.armed_dynamite.clear();
                     goals.armed_dynamite.extend_from_slice(ctx.armed_dynamite);
                 }

@@ -505,6 +505,19 @@ pub trait GameHost {
     fn bot_mg42_emplacements(&self) -> Vec<crate::bots::mg42::BotMg42Emplacement> {
         Vec::new()
     }
+    /// Export ABI-stable [`crate::bots::classic_modes::ObservedSharedEntity`] records (including
+    /// `entityShared_t` `linked`, `contents`, `bmodel`, `svFlags`, and unlinked or `SVF_NOCLIENT`
+    /// brush entities) for the mod-agnostic Classic World Observer (#217).
+    fn bot_observed_shared_entities(
+        &self,
+    ) -> Vec<crate::bots::classic_modes::ObservedSharedEntity> {
+        self.snapshot_entities_with_meta()
+            .into_iter()
+            .map(|entry| {
+                crate::bots::classic_modes::ObservedSharedEntity::from_snapshot_entry(&entry)
+            })
+            .collect()
+    }
     /// Award XP in `skill` (`0..7`) to `client_num` for an engine-level event (e.g. territory
     /// sector capture, forward spawn construction, squad rally deployment).
     fn award_xp(

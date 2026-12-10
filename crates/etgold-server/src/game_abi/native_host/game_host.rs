@@ -5,6 +5,7 @@ use etgold_net::{EntityState, PlayerState};
 use etgold_physics::CollisionWorld;
 use glam::Vec3;
 
+use super::bot_observe;
 use super::world_trace::{cluster_areas_visible_in_pvs, collect_box_cluster_areas};
 use super::{
     ActiveCallGuard, DllEntryFn, NativeHostContext, VmMainFn, etgold_qagame_syscall,
@@ -152,6 +153,7 @@ impl GameHost for NativeGameHost {
         }
         self.fatal_error = None;
         self.host_ctx.reset();
+        self.host_ctx.last_level_time_ms = level_time;
 
         let mut args = [0 as c_int; 12];
         args[0] = level_time as c_int;
@@ -260,6 +262,7 @@ impl GameHost for NativeGameHost {
         engine: &mut dyn GameEngineBridge,
     ) -> Result<(), ServerError> {
         self.host_ctx.entity_client_masks.clear();
+        self.host_ctx.last_level_time_ms = level_time;
         let mut args = [0 as c_int; 12];
         args[0] = level_time as c_int;
         self.call_vm(GameExport::RunFrame, args, engine)?;
@@ -502,5 +505,41 @@ impl GameHost for NativeGameHost {
             ents.push(es);
         }
         ents
+    }
+
+    fn bot_observed_shared_entities(
+        &self,
+    ) -> Vec<crate::bots::classic_modes::ObservedSharedEntity> {
+        bot_observe::extract_shared_entities(self.host_ctx.located)
+    }
+
+    fn bot_armed_dynamite(&self) -> Vec<crate::bots::ArmedDynamite> {
+        let ents = bot_observe::extract_shared_entities(self.host_ctx.located);
+        bot_observe::classify_armed_dynamite(&ents, self.host_ctx.last_level_time_ms)
+    }
+
+    fn bot_smoke_clouds(&self) -> Vec<crate::bots::SmokeCloud> {
+        let ents = bot_observe::extract_shared_entities(self.host_ctx.located);
+        bot_observe::classify_smoke_clouds(&ents)
+    }
+
+    fn bot_world_hazards(&self) -> Vec<crate::bots::WorldHazard> {
+        let ents = bot_observe::extract_shared_entities(self.host_ctx.located);
+        bot_observe::classify_world_hazards(&ents, self.host_ctx.last_level_time_ms)
+    }
+
+    fn bot_world_pickups(&self) -> Vec<crate::bots::WorldPickup> {
+        let ents = bot_observe::extract_shared_entities(self.host_ctx.located);
+        bot_observe::classify_world_pickups(&ents)
+    }
+
+    fn bot_team_active_landmines(&self, team: crate::interest::EntityTeam) -> usize {
+        let ents = bot_observe::extract_shared_entities(self.host_ctx.located);
+        bot_observe::count_team_active_landmines(&ents, team)
+    }
+
+    fn bot_mg42_emplacements(&self) -> Vec<crate::bots::mg42::BotMg42Emplacement> {
+        let ents = bot_observe::extract_shared_entities(self.host_ctx.located);
+        bot_observe::classify_mg42_emplacements(&ents)
     }
 }
