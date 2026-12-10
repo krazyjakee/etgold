@@ -11,8 +11,7 @@ use super::*;
 use crate::bots::combat::OwnedWeaponAmmo;
 use crate::bots::lifecycle::BotClass;
 use crate::bots::locomotion::{
-    BotDifficulty, BotLocomotionObservation, BotLocomotionState, LocalObstacle,
-    StuckRecoveryAction,
+    BotDifficulty, BotLocomotionObservation, BotLocomotionState, LocalObstacle, StuckRecoveryAction,
 };
 use crate::bots::path::{BotTeam, NavPath, NavWaypoint};
 
@@ -181,7 +180,10 @@ fn tank_top_mg_mount_arc_gunnery_overheat_hysteresis_and_dismount() {
         barrel_heat: 0.60,
         ..mounted_in
     });
-    assert!(!mid.fire, "must remain cooling until below resume threshold");
+    assert!(
+        !mid.fire,
+        "must remain cooling until below resume threshold"
+    );
 
     let cool = ctrl.step(&TankMountStepInput {
         barrel_heat: 0.40,

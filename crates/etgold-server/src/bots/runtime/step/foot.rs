@@ -1096,8 +1096,7 @@ impl BotRuntime {
             if overrides.weapon.is_none() {
                 let inventory = obs.owned_weapons_ammo();
                 let dist = obs.origin.distance(br.aim_point);
-                let chosen =
-                    select_breakable_weapon(dist, obs.water_level, obs.weapon, &inventory);
+                let chosen = select_breakable_weapon(dist, obs.water_level, obs.weapon, &inventory);
                 overrides.weapon = Some(chosen);
             }
         }
@@ -1120,7 +1119,10 @@ impl BotRuntime {
             };
             let dist_sq = tracked.origin.distance_squared(near_pos);
             if dist_sq <= 1_024.0 * 1_024.0 && best.is_none_or(|(d, _)| dist_sq < d) {
-                best = Some((dist_sq, (model_idx, tracked.origin, tracked.absmin, tracked.absmax)));
+                best = Some((
+                    dist_sq,
+                    (model_idx, tracked.origin, tracked.absmin, tracked.absmax),
+                ));
             }
         }
         best.map(|(_, data)| data)

@@ -78,7 +78,7 @@ pub fn probe_ladder_normal(
             end,
             STAND_MINS,
             STAND_MAXS,
-            ENTITYNUM_NONE,
+            ENTITYNUM_NONE as usize,
             MASK_PLAYERSOLID,
         );
         if tr.fraction < 1.0
@@ -250,8 +250,8 @@ impl LadderTraversalState {
             };
         }
 
-        let should_engage = input.on_ladder
-            || (input.waypoint_is_ladder && self.dismount_cooldown_ms == 0);
+        let should_engage =
+            input.on_ladder || (input.waypoint_is_ladder && self.dismount_cooldown_ms == 0);
         if !should_engage {
             self.phase = LadderPhase::Inactive;
             self.cached_normal = None;
@@ -524,9 +524,9 @@ impl WaterTraversalState {
         }
 
         // Standard 3D underwater swimming toward waypoint.
-        let desired_pitch = input
-            .target_pos
-            .map_or(0.0, |t| look_angles_to(input.origin, t).0.clamp(-55.0, 55.0));
+        let desired_pitch = input.target_pos.map_or(0.0, |t| {
+            look_angles_to(input.origin, t).0.clamp(-55.0, 55.0)
+        });
         let up_move = if target_dz > 12.0 {
             127
         } else if target_dz < -16.0 && input.air_left_ms > WATER_SURFACE_AIR_THRESHOLD_MS {
@@ -685,7 +685,10 @@ impl OffMeshTraversalState {
         }
 
         let kind = classify_offmesh_link(input.start, input.end, input.area_flags);
-        let prev = self.prev_origin.replace(input.origin).unwrap_or(input.origin);
+        let prev = self
+            .prev_origin
+            .replace(input.origin)
+            .unwrap_or(input.origin);
         let dist_to_start_xy = input.origin.truncate().distance(input.start.truncate());
         let dist_to_end = input.origin.distance(input.end);
         let (_, link_yaw) = look_angles_to(input.origin, input.end);

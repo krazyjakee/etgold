@@ -175,13 +175,22 @@ pub fn is_point_in_mover_crush_zone(pos: Vec3, mover: &ScriptMoverKinematics) ->
     let lead = (fwd_vel.abs() * MOVER_FORWARD_CRUSH_LEAD_SEC).min(MOVER_MAX_LEAD_DIST);
 
     let (back_ext, front_ext) = if fwd_vel > 12.0 {
-        (half_x + MOVER_CRUSH_MARGIN, half_x + MOVER_CRUSH_MARGIN + lead)
+        (
+            half_x + MOVER_CRUSH_MARGIN,
+            half_x + MOVER_CRUSH_MARGIN + lead,
+        )
     } else if fwd_vel < -12.0 {
-        (half_x + MOVER_CRUSH_MARGIN + lead, half_x + MOVER_CRUSH_MARGIN)
+        (
+            half_x + MOVER_CRUSH_MARGIN + lead,
+            half_x + MOVER_CRUSH_MARGIN,
+        )
     } else {
         // Stationary mover: keep a modest nose buffer so escorts never camp dead-center ahead
         // of the bumper right before the vehicle resumes moving.
-        (half_x + MOVER_CRUSH_MARGIN, half_x + MOVER_CRUSH_MARGIN + 18.0)
+        (
+            half_x + MOVER_CRUSH_MARGIN,
+            half_x + MOVER_CRUSH_MARGIN + 18.0,
+        )
     };
 
     lx > -back_ext && lx < front_ext && ly.abs() < half_y + MOVER_CRUSH_MARGIN
@@ -213,8 +222,8 @@ pub fn solve_script_mover_escort_pos(
     world: Option<&dyn CollisionWorld>,
 ) -> EscortSlotPlan {
     let in_crush = is_point_in_mover_crush_zone(bot_origin, mover);
-    let in_escort_radius = bot_origin.is_finite()
-        && bot_origin.distance(mover.origin) <= mover.escort_radius;
+    let in_escort_radius =
+        bot_origin.is_finite() && bot_origin.distance(mover.origin) <= mover.escort_radius;
 
     let (center_xy, fwd, left, half_x, half_y, _, _) = mover.hull_frame();
     let fwd_vel = mover.velocity.truncate().dot(fwd);
@@ -261,7 +270,9 @@ pub fn solve_script_mover_escort_pos(
     ];
 
     let probe_z = if bot_origin.is_finite() {
-        bot_origin.z.clamp(mover.origin.z - 64.0, mover.origin.z + 64.0)
+        bot_origin
+            .z
+            .clamp(mover.origin.z - 64.0, mover.origin.z + 64.0)
     } else {
         mover.origin.z
     };
@@ -301,8 +312,7 @@ pub fn solve_script_mover_escort_pos(
 
     let target_pos = best_pos.unwrap_or_else(|| {
         // Fallback: lateral flank outside the hull on whichever side the bot is closer to.
-        let side = if bot_origin.is_finite()
-            && (bot_origin.truncate() - center_xy).dot(left) < 0.0
+        let side = if bot_origin.is_finite() && (bot_origin.truncate() - center_xy).dot(left) < 0.0
         {
             -1.0
         } else {
@@ -483,8 +493,8 @@ impl TankMountController {
         if !input.is_mounted {
             let in_cooldown = input.now_ms < self.dismount_cooldown_until_ms;
             let (pitch, yaw) = look_angles_to(eye, input.spec.mount_origin);
-            let in_reach = input.bot_origin.distance(input.spec.mount_origin)
-                <= input.spec.mount_radius;
+            let in_reach =
+                input.bot_origin.distance(input.spec.mount_origin) <= input.spec.mount_radius;
             let press_activate = if !in_cooldown && !input.tank_damaged && in_reach {
                 self.activate_pulse = !self.activate_pulse;
                 self.activate_pulse
@@ -519,8 +529,9 @@ impl TankMountController {
         };
 
         if let Some(reason) = dismount_reason {
-            self.dismount_cooldown_until_ms =
-                input.now_ms.saturating_add(TANK_TOP_MG_DISMOUNT_COOLDOWN_MS);
+            self.dismount_cooldown_until_ms = input
+                .now_ms
+                .saturating_add(TANK_TOP_MG_DISMOUNT_COOLDOWN_MS);
             self.cooling_barrel = false;
             return TankMountStepOutput {
                 approach_pos: None,
@@ -1073,7 +1084,11 @@ impl RideMoverController {
                 }
             }
             RideMoverPhase::Disembarking { started_ms } => {
-                if obs.bot_origin.truncate().distance(spec.exit_walkable_pos.truncate()) <= 44.0
+                if obs
+                    .bot_origin
+                    .truncate()
+                    .distance(spec.exit_walkable_pos.truncate())
+                    <= 44.0
                     && (obs.bot_origin.z - spec.exit_walkable_pos.z).abs() <= 64.0
                 {
                     self.phase = RideMoverPhase::Completed;

@@ -23,8 +23,8 @@ mod tests;
 use glam::Vec3;
 
 pub use interact::{
-    BREAKABLE_CLEAR_TIMEOUT_MS, BREAKABLE_DETECT_RANGE, BREAKABLE_MELEE_RANGE,
-    BreakableClearState, BreakableObstacle, DoorAccessSpec, DoorInteractionDecision, DuctPosture,
+    BREAKABLE_CLEAR_TIMEOUT_MS, BREAKABLE_DETECT_RANGE, BREAKABLE_MELEE_RANGE, BreakableClearState,
+    BreakableObstacle, DoorAccessSpec, DoorInteractionDecision, DuctPosture,
     SWITCH_ACTIVATE_RADIUS, SWITCH_AIM_TOLERANCE_DEG, SWITCH_MAX_RETRIES, SWITCH_SHOOT_RADIUS,
     SWITCH_VERIFY_WAIT_MS, SwitchInteractionController, SwitchKind, SwitchObservation, SwitchPhase,
     SwitchSpec, SwitchStepOutput, detect_blocking_breakable, duct_posture_for_area_flags,

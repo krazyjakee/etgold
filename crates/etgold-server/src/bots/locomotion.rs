@@ -1102,10 +1102,7 @@ impl BotLocomotionState {
             !target_is_ladder
                 && (wp.offmesh_link.is_some()
                     || (wp.area_flags
-                        & (NAV_AREA_DROP
-                            | NAV_AREA_PRONE
-                            | NAV_AREA_JUMP_PAD
-                            | NAV_AREA_TELEPORT))
+                        & (NAV_AREA_DROP | NAV_AREA_PRONE | NAV_AREA_JUMP_PAD | NAV_AREA_TELEPORT))
                         != 0)
         });
         let offmesh_out = if is_offmesh_special && let Some(wp) = target_wp {
