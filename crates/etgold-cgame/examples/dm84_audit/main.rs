@@ -2,11 +2,12 @@
 //!
 //! ```text
 //! cargo run -p etgold-cgame --example dm84_audit -- <demo.dm_84|dir>... [--strict]
-//!     [--strict-coverage] [--et-dir DIR] [--profile legacy|etmain] [--game auto|MOD]
-//!     [--allow-missing FILE] [--min-duration-ms N] [--no-cgame]
+//!     [--strict-coverage] [--dump-unknowns] [--et-dir DIR] [--profile auto|legacy|etmain]
+//!     [--game auto|MOD] [--allow-missing FILE] [--min-duration-ms N] [--no-cgame]
 //! ```
 //!
-//! `--profile` is the wire dialect the demo was recorded in. `--game` is the server's game
+//! `--profile` is the wire dialect the demo was recorded in (`auto` by default, detected from
+//! the demo's gamestate via `DemoReader::detect_profile`). `--game` is the server's game
 //! module, whose tables the wire values are checked against: `auto` (default) detects it from
 //! the demo's `gamename` / `fs_game` like the client does; a mod name (`etmain`, `legacy`,
 //! `etpro`, `jaymod`, `silent`, `nitmod`, `etjump`, `nq`) forces it.
@@ -28,8 +29,8 @@ use etgold_net::ProtocolProfile;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: dm84_audit <demo.dm_84|dir>... [--strict] [--strict-coverage] [--et-dir DIR] \
-         [--profile legacy|etmain] [--game auto|MOD] [--allow-missing FILE] \
+        "usage: dm84_audit <demo.dm_84|dir>... [--strict] [--strict-coverage] [--dump-unknowns] \
+         [--et-dir DIR] [--profile auto|legacy|etmain] [--game auto|MOD] [--allow-missing FILE] \
          [--min-duration-ms N] [--no-cgame]"
     );
     ExitCode::from(2)
@@ -60,7 +61,7 @@ fn main() -> ExitCode {
     let mut strict = false;
     let mut strict_coverage = false;
     let mut min_duration_ms = 0;
-    let mut opts = AuditOptions::new(ProtocolProfile::EtLegacy);
+    let mut opts = AuditOptions::auto();
     opts.et_dir = std::env::var("ETGOLD_ET_DIR")
         .map(PathBuf::from)
         .ok()
@@ -78,13 +79,21 @@ fn main() -> ExitCode {
                 strict_coverage = true;
             }
             "--no-cgame" => opts.run_cgame = false,
+            "--dump-unknowns" => opts.dump_unknowns = true,
             "--et-dir" => match args.next() {
                 Some(d) => opts.et_dir = Some(PathBuf::from(d)),
                 None => return usage(),
             },
             "--profile" => match args.next().as_deref() {
-                Some("legacy" | "etl") => opts.profile = ProtocolProfile::EtLegacy,
-                Some("etmain" | "260b" | "2.60b") => opts.profile = ProtocolProfile::Et260b,
+                Some("auto") => opts.auto_profile = true,
+                Some("legacy" | "etl") => {
+                    opts.auto_profile = false;
+                    opts.profile = ProtocolProfile::EtLegacy;
+                }
+                Some("etmain" | "260b" | "2.60b") => {
+                    opts.auto_profile = false;
+                    opts.profile = ProtocolProfile::Et260b;
+                }
                 _ => return usage(),
             },
             "--game" => match args.next().as_deref() {

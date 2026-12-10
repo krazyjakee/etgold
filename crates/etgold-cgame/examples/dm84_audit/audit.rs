@@ -46,8 +46,50 @@ use etgold_physics::ClipMap;
 use etgold_vfs::{Vfs, VfsConfig};
 
 /// Server commands consumed below the cgame (`CL_GetServerCommand`, `etgold_net`), never
-/// expected as cgame literals.
-const ENGINE_COMMANDS: &[&str] = &["disconnect", "bcs0", "bcs1", "bcs2"];
+/// expected as cgame handlers.
+const ENGINE_COMMANDS: &[&str] = &["disconnect", "bcs0", "bcs1", "bcs2", "map_restart"];
+
+/// Server commands handled above the cgame in `etgold-client` (UI, debriefing, music, fireteam
+/// requests, stats panels). Kept in sync with `etgold-client/src/bridge/cgame_cmds.rs`.
+const HOST_COMMANDS: &[&str] = &[
+    "ws",
+    "wstats",
+    "gstats",
+    "sgstats",
+    "wbstats",
+    "bstats",
+    "bstatsb",
+    "astats",
+    "astatsb",
+    "sc",
+    "mu_start",
+    "mu_play",
+    "mu_stop",
+    "mu_fade",
+    "snd_fade",
+    "rockandroll",
+    "imws",
+    "imwa",
+    "impkd",
+    "impkd0",
+    "impkd1",
+    "impkd2",
+    "impkd3",
+    "impt",
+    "immaplist",
+    "immaphistory",
+    "imvotetally",
+    "aftc",
+    "aftj",
+    "aft",
+    "mvallies",
+    "mvaxis",
+    "mvnone",
+    "mvsdk",
+    "mvdel",
+    "mvnew",
+    "mvswap",
+];
 
 /// `(first index, count, name)` of every named configstring slot.
 fn cs_table() -> Vec<(u16, u16, &'static str)> {
@@ -97,6 +139,8 @@ fn cs_table() -> Vec<(u16, u16, &'static str)> {
         (CS_CONFIGNAME, 1, "CS_CONFIGNAME"),
         (CS_TEAMRESTRICTIONS, 1, "CS_TEAMRESTRICTIONS"),
         (CS_UPGRADERANGE, 1, "CS_UPGRADERANGE"),
+        (CS_ETPRO_FORCECVAR, 1, "CS_ETPRO_FORCECVAR"),
+        (CS_ETPRO_CLASSLIMITS, 1, "CS_ETPRO_CLASSLIMITS"),
         (CS_MODELS, MAX_MODELS, "CS_MODELS"),
         (CS_SOUNDS, MAX_SOUNDS, "CS_SOUNDS"),
         (CS_SHADERS, MAX_CS_SHADERS, "CS_SHADERS"),
@@ -117,6 +161,8 @@ fn cs_table() -> Vec<(u16, u16, &'static str)> {
         (CS_FIRETEAMS, MAX_FIRETEAMS, "CS_FIRETEAMS"),
         (CS_CUSTMOTD, MAX_MOTDLINES, "CS_CUSTMOTD"),
         (CS_STRINGS, MAX_CSSTRINGS, "CS_STRINGS"),
+        (CS_CUSTOM_START, MAX_CUSTOM_CS, "CS_CUSTOM"),
+        (CS_PLAYERS_EXT, MAX_CLIENTS, "CS_PLAYERS_EXT"),
     ];
     t.sort_by_key(|e| e.0);
     t
@@ -132,8 +178,10 @@ fn cs_name(table: &[(u16, u16, &'static str)], index: u16) -> Option<&'static st
 /// Audit configuration.
 #[derive(Debug, Clone)]
 pub struct AuditOptions {
-    /// Wire dialect of the demo.
+    /// Wire dialect of the demo (ignored when [`Self::auto_profile`] is `true`).
     pub profile: ProtocolProfile,
+    /// Auto-detect the wire protocol profile from the demo's gamestate (`DemoReader::detect_profile`).
+    pub auto_profile: bool,
     /// Game module whose tables the demo is checked against; `None` detects it from each
     /// gamestate like the client does.
     pub game: Option<GameProfile>,
@@ -145,18 +193,30 @@ pub struct AuditOptions {
     pub source_roots: Vec<PathBuf>,
     /// Drive the cgame runtime (otherwise only the net layer and the tables are audited).
     pub run_cgame: bool,
+    /// Print sample payloads / counts for unknown configstrings, events, weapons, and commands.
+    pub dump_unknowns: bool,
 }
 
 impl AuditOptions {
-    /// Defaults: cgame on, source roots of this workspace, no asset checks.
+    /// Defaults: fixed wire `profile`, cgame on, source roots of this workspace, no asset checks.
     pub fn new(profile: ProtocolProfile) -> Self {
         Self {
             profile,
+            auto_profile: false,
             game: None,
             et_dir: None,
             allow_missing: BTreeSet::new(),
             source_roots: default_source_roots(),
             run_cgame: true,
+            dump_unknowns: false,
+        }
+    }
+
+    /// Auto-detect wire profile from the demo gamestate (`--profile auto`).
+    pub fn auto() -> Self {
+        Self {
+            auto_profile: true,
+            ..Self::new(ProtocolProfile::EtLegacy)
         }
     }
 }
@@ -462,6 +522,8 @@ pub fn scan_noop_entity_events(src: &str) -> BTreeSet<String> {
 /// Audit results.
 #[derive(Debug, Default, Clone)]
 pub struct AuditReport {
+    /// Wire protocol profile used to parse the demo (`Et260b` / `EtLegacy` / `EtGoldNative`).
+    pub wire_profile: ProtocolProfile,
     /// Game module the wire values were checked against (of the last gamestate).
     pub game: GameProfile,
     /// Revision of that module's numbering, from `mod_version`.
@@ -504,6 +566,17 @@ pub struct AuditReport {
     pub missing_assets: BTreeSet<String>,
     pub allowed_missing_assets: BTreeSet<String>,
     pub asset_check_skipped: Option<String>,
+    /// Suspected silent enum-shift or distribution anomalies (e.g. zero footsteps with frequent
+    /// rare events over a long match).
+    pub anomalies: Vec<String>,
+    /// Sample payloads and occurrence counts collected for `--dump-unknowns`.
+    pub unknown_configstring_samples: BTreeMap<u16, String>,
+    pub unhandled_command_samples: BTreeMap<String, String>,
+    pub unknown_event_counts: BTreeMap<i32, usize>,
+    pub unknown_weapon_counts: BTreeMap<i32, usize>,
+    pub unknown_entity_type_counts: BTreeMap<i32, usize>,
+    pub unknown_mod_counts: BTreeMap<i32, usize>,
+    pub dump_unknowns: bool,
 }
 
 impl AuditReport {
@@ -595,7 +668,8 @@ impl AuditReport {
         let mut s = String::new();
         let _ = writeln!(
             s,
-            "game={} gamename={:?} fs_game={:?} mod_version={:?} numbering={:?}",
+            "wire={:?} game={} gamename={:?} fs_game={:?} mod_version={:?} numbering={:?}",
+            self.wire_profile,
             self.game.canonical_name(),
             self.gamename,
             self.fs_game,
@@ -647,6 +721,55 @@ impl AuditReport {
         let _ = writeln!(s, "COVERAGE GAPS ({}):", gaps.len());
         for g in &gaps {
             let _ = writeln!(s, "  - {g}");
+        }
+        if !self.anomalies.is_empty() {
+            let _ = writeln!(s, "ANOMALIES ({}):", self.anomalies.len());
+            for a in &self.anomalies {
+                let _ = writeln!(s, "  - {a}");
+            }
+        }
+        if self.dump_unknowns {
+            let _ = writeln!(s, "UNKNOWN SAMPLES:");
+            if !self.unknown_configstring_samples.is_empty() {
+                for (idx, val) in &self.unknown_configstring_samples {
+                    let preview: String = val.chars().take(120).collect();
+                    let _ = writeln!(s, "  CS[{idx}] = {preview:?}");
+                }
+            }
+            if !self.unknown_event_counts.is_empty() {
+                let _ = writeln!(
+                    s,
+                    "  unknown events (wire -> count): {:?}",
+                    self.unknown_event_counts
+                );
+            }
+            if !self.unknown_weapon_counts.is_empty() {
+                let _ = writeln!(
+                    s,
+                    "  unknown weapons (wire -> count): {:?}",
+                    self.unknown_weapon_counts
+                );
+            }
+            if !self.unknown_entity_type_counts.is_empty() {
+                let _ = writeln!(
+                    s,
+                    "  unknown entity types (wire -> count): {:?}",
+                    self.unknown_entity_type_counts
+                );
+            }
+            if !self.unknown_mod_counts.is_empty() {
+                let _ = writeln!(
+                    s,
+                    "  unknown MODs (wire -> count): {:?}",
+                    self.unknown_mod_counts
+                );
+            }
+            for head in &self.unreferenced_server_commands {
+                if let Some(sample) = self.unhandled_command_samples.get(head) {
+                    let preview: String = sample.chars().take(120).collect();
+                    let _ = writeln!(s, "  cmd[{head}] = {preview:?}");
+                }
+            }
         }
         s
     }
@@ -764,6 +887,8 @@ struct Auditor<'a> {
     /// Internal `entityType_t` values seen.
     seen_entity_types: BTreeSet<i32>,
     seen_commands: BTreeSet<String>,
+    command_samples: BTreeMap<String, String>,
+    wire_profile: ProtocolProfile,
 }
 
 impl Auditor<'_> {
@@ -798,6 +923,10 @@ impl Auditor<'_> {
     fn configstring(&mut self, index: u16, value: &str) {
         let Some(name) = cs_name(&self.cs_table, index) else {
             self.report.unknown_configstrings.insert(index);
+            self.report
+                .unknown_configstring_samples
+                .entry(index)
+                .or_insert_with(|| value.to_owned());
             return;
         };
         count(&mut self.report.configstrings, name);
@@ -866,7 +995,7 @@ impl Auditor<'_> {
             Some(game) => game,
             None if native => GameProfile::Legacy,
             // A gamestate that names no game module (synthetic demos): the wire dialect's base.
-            None if gamename.is_empty() && wire_fs_game.is_empty() => match self.opts.profile {
+            None if gamename.is_empty() && wire_fs_game.is_empty() => match self.wire_profile {
                 ProtocolProfile::Et260b => GameProfile::Etmain,
                 ProtocolProfile::EtLegacy | ProtocolProfile::EtGoldNative => GameProfile::Legacy,
             },
@@ -924,6 +1053,9 @@ impl Auditor<'_> {
             self.configstring(idx, &args.args_from(2));
         }
         count(&mut self.report.server_commands, head.clone());
+        self.command_samples
+            .entry(head.clone())
+            .or_insert_with(|| command.to_owned());
         self.seen_commands.insert(head);
         let command = command.to_owned();
         if let Some(out) = self.cgame("server command", |a| {
@@ -942,6 +1074,7 @@ impl Auditor<'_> {
                 Some(name) => count(&mut self.report.events, name),
                 None => {
                     self.report.unknown_events.insert(wire);
+                    count(&mut self.report.unknown_event_counts, wire);
                 }
             },
             WireItem::Weapon { wire, class } => match class {
@@ -949,6 +1082,7 @@ impl Auditor<'_> {
                 WireWeapon::ModSlot(slot) => count(&mut self.report.mod_weapons, slot),
                 WireWeapon::Unmapped => {
                     self.report.unknown_weapons.insert(wire);
+                    count(&mut self.report.unknown_weapon_counts, wire);
                 }
             },
             WireItem::EntityType { wire, name } => match name {
@@ -960,11 +1094,13 @@ impl Auditor<'_> {
                 }
                 None => {
                     self.report.unknown_entity_types.insert(wire);
+                    count(&mut self.report.unknown_entity_type_counts, wire);
                 }
             },
             WireItem::MeansOfDeath { wire, internal } => {
                 if internal.is_none() {
                     self.report.unknown_means_of_death.insert(wire);
+                    count(&mut self.report.unknown_mod_counts, wire);
                 }
             }
         }
@@ -1050,15 +1186,75 @@ impl Auditor<'_> {
     }
 
     fn finish(mut self) -> AuditReport {
-        // Handler references.
-        for head in &self.seen_commands {
-            if ENGINE_COMMANDS.contains(&head.as_str()) {
-                continue;
-            }
-            if !self.sources.contains(&format!("\"{head}\"")) {
+        // Handler references: when cgame ran, use the runtime's actual unhandled command log so
+        // short command names (`b`, `c`, `tc`) never hide behind unrelated string literals in
+        // other source files.
+        if self.opts.run_cgame {
+            for head in self.runtime.compat.unhandled_server_commands.keys() {
+                if ENGINE_COMMANDS.contains(&head.as_str())
+                    || HOST_COMMANDS.contains(&head.as_str())
+                {
+                    continue;
+                }
+                if let Some(sample) = self.command_samples.get(head) {
+                    self.report
+                        .unhandled_command_samples
+                        .insert(head.clone(), sample.clone());
+                }
                 self.report
                     .unreferenced_server_commands
                     .insert(head.clone());
+            }
+        } else {
+            for head in &self.seen_commands {
+                if ENGINE_COMMANDS.contains(&head.as_str())
+                    || HOST_COMMANDS.contains(&head.as_str())
+                {
+                    continue;
+                }
+                if !self.sources.contains(&format!("\"{head}\"")) {
+                    if let Some(sample) = self.command_samples.get(head) {
+                        self.report
+                            .unhandled_command_samples
+                            .insert(head.clone(), sample.clone());
+                    }
+                    self.report
+                        .unreferenced_server_commands
+                        .insert(head.clone());
+                }
+            }
+        }
+        // Detect silent event-enum permutations / shifts over long demos.
+        let snapshots = self.report.svc.get("svc_snapshot").copied().unwrap_or(0);
+        let footsteps = self.report.events.get("EV_FOOTSTEP").copied().unwrap_or(0);
+        if snapshots >= 1000 && footsteps == 0 {
+            const RARE_EVENTS: &[&str] = &[
+                "EV_DISGUISE_SOUND",
+                "EV_CONCUSSIVE",
+                "EV_POPUPBOOK",
+                "EV_GIVEPAGE",
+                "EV_SPIT_HIT",
+                "EV_SPIT_MISS",
+                "EV_FLAKGUN1",
+                "EV_FLAKGUN2",
+                "EV_FLAKGUN3",
+                "EV_FLAKGUN4",
+            ];
+            let hot_rare: Vec<(&str, usize)> = RARE_EVENTS
+                .iter()
+                .filter_map(|&name| {
+                    self.report
+                        .events
+                        .get(name)
+                        .copied()
+                        .filter(|&n| n > 100)
+                        .map(|n| (name, n))
+                })
+                .collect();
+            if !hot_rare.is_empty() {
+                self.report.anomalies.push(format!(
+                    "suspected event enum shift: 0 EV_FOOTSTEP across {snapshots} snapshots while rare events fired frequently: {hot_rare:?}"
+                ));
             }
         }
         for t in &self.seen_entity_types {
@@ -1107,15 +1303,22 @@ impl Auditor<'_> {
 pub fn audit_demo_bytes(bytes: &[u8], opts: &AuditOptions) -> Result<AuditReport, String> {
     let records = read_demo_messages(bytes);
     let records_total = records.len();
-    let mut reader = DemoReader::from_records(records, opts.profile, 2)
+    let wire_profile = if opts.auto_profile {
+        DemoReader::detect_profile(&records)
+    } else {
+        opts.profile
+    };
+    let mut reader = DemoReader::from_records(records, wire_profile, 2)
         .map_err(|e| format!("demo unreadable: {e}"))?;
     let info = reader.info().clone();
     let mut a = Auditor {
         opts,
         report: AuditReport {
+            wire_profile,
             records_total,
             records_played: info.messages,
             duration_ms: info.duration_ms(),
+            dump_unknowns: opts.dump_unknowns,
             ..AuditReport::default()
         },
         cs_table: cs_table(),
@@ -1130,6 +1333,8 @@ pub fn audit_demo_bytes(bytes: &[u8], opts: &AuditOptions) -> Result<AuditReport
         walker: SnapshotWalker::default(),
         seen_entity_types: BTreeSet::new(),
         seen_commands: BTreeSet::new(),
+        command_samples: BTreeMap::new(),
+        wire_profile,
     };
     if info.messages < records_total {
         a.report.parse_error = Some(format!(
