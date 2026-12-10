@@ -56,12 +56,15 @@ pub use classes::{
     solve_rifle_grenade_aim, solve_smoke_throw_aim,
 };
 pub use classic_modes::{
-    ArmedDynamite, BotHintSpot, BotHintSpotKind, CabinetKind, CarryableState,
-    ClassicActionDecision, ClassicActionKind, ClassicBotContext, ClassicBotHints, ClassicGameMode,
-    ClassicGoal, ClassicGoalKind, ClassicMapGoals, ClassicSpawnPoint, DefendingTeamOverride,
-    EmplacementArcParams, EmplacementController, EmplacementDismountReason, EmplacementKind,
-    EmplacementStepInput, EmplacementStepOutput, GoalTeamMask, ObjectiveHintOverride,
-    ObjectiveMapHints, discover_classic_goals,
+    ArmedDynamite, BotHintSpot, BotHintSpotKind, BotRoleMask, BotTriggerBus, BotTriggerEvent,
+    CabinetKind, CarryableState, ClassicActionDecision, ClassicActionKind, ClassicBotContext,
+    ClassicBotHints, ClassicConfigstringState, ClassicGameMode, ClassicGoal, ClassicGoalKind,
+    ClassicMapGoals, ClassicSpawnPoint, ClassicWorldObserver, DEFAULT_ROLE_PRIORITY_BONUS,
+    DefendingTeamOverride, EmplacementArcParams, EmplacementController, EmplacementDismountReason,
+    EmplacementKind, EmplacementStepInput, EmplacementStepOutput, GoalProperties, GoalStance,
+    GoalTeamMask, ObjectiveHintOverride, ObjectiveMapHints, RoleManager, RoleQuota, RouteBranch,
+    RouteNode, RouteTable, RouteTriggerRule, SwitchMode, discover_classic_goals,
+    goal_name_matches_pattern,
 };
 pub use combat::{
     ADJUST_AIM_MAX_OFFSET, AdjustAimState, AimStepOutput, BotAimController, CombatMovementOutput,
@@ -107,7 +110,7 @@ pub use path::{
     AreaCostWeights, BotTeam, DEFAULT_INFANTRY_CLEARANCE, DEFAULT_MAX_PATH_EXPANSIONS,
     DEFAULT_NAV_SNAP_DISTANCE, DEFAULT_VEHICLE_CLEARANCE, DynamicGateKind, DynamicNavState,
     NavPath, NavWaypoint, PathFilter, find_nearest_passable_poly, find_path,
-    find_path_allowing_partial,
+    find_path_allowing_partial, find_routed_path, find_routed_path_with_index,
 };
 pub use perception::{
     BLOWN_DISGUISE_MEMORY_MS, BotPerception, BotPosture, CollisionWorldLos, DEFAULT_FOV_DEG,

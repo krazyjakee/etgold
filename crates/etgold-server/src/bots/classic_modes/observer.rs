@@ -1003,6 +1003,7 @@ fn is_blue_flag_item(modelindex: i32, model_path: &str) -> bool {
 }
 
 fn apply_trigger_event_to_goals(goals: &mut ClassicMapGoals, ev: &BotTriggerEvent) {
+    goals.apply_trigger_event(ev);
     match ev {
         BotTriggerEvent::ConstructibleBuilt { target_text, .. } => {
             for goal in &mut goals.goals {

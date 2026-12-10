@@ -7,7 +7,8 @@ use super::emplacements::EmplacementArcParams;
 use super::types::{
     CabinetKind, CarryableState, ClassicGoal, ClassicGoalKind, ClassicMapGoals, ClassicSpawnPoint,
     DEFAULT_MG42_HALF_HARC_DEG, DEFAULT_MG42_VARC_DEG, DEFAULT_VEHICLE_ESCORT_RADIUS,
-    EmplacementKind, GoalTeamMask, explosive_spawnflags, toi_spawnflags,
+    EmplacementKind, GoalProperties, GoalTeamMask, SwitchMode, explosive_spawnflags,
+    toi_spawnflags,
 };
 use crate::bots::path::BotTeam;
 use crate::bots::scheduler::{GoalSlotCaps, blackboard_goal_id};
@@ -114,6 +115,7 @@ pub fn discover_classic_goals(entities: &[BspEntity]) -> ClassicMapGoals {
                             owner,
                             locked: false,
                         },
+                        props: GoalProperties::default(),
                     });
                 }
             }
@@ -162,6 +164,7 @@ pub fn discover_classic_goals(entities: &[BspEntity]) -> ClassicMapGoals {
                             built: start_built,
                             destructible_when_built: true,
                         },
+                        props: GoalProperties::default(),
                     });
                 }
             }
@@ -207,6 +210,7 @@ pub fn discover_classic_goals(entities: &[BspEntity]) -> ClassicMapGoals {
                             covert_satchel_ok,
                             destroyed: false,
                         },
+                        props: GoalProperties::default(),
                     });
                 }
             }
@@ -237,6 +241,7 @@ pub fn discover_classic_goals(entities: &[BspEntity]) -> ClassicMapGoals {
                             state: CarryableState::AtHome,
                             paired_dropoff_id: None,
                         },
+                        props: GoalProperties::default(),
                     });
                 }
             }
@@ -263,6 +268,7 @@ pub fn discover_classic_goals(entities: &[BspEntity]) -> ClassicMapGoals {
                         slot_caps: GoalSlotCaps::new(4, 2),
                         active: true,
                         kind: ClassicGoalKind::FlagDropoff { delivery_team },
+                        props: GoalProperties::default(),
                     });
                 }
             }
@@ -307,6 +313,7 @@ pub fn discover_classic_goals(entities: &[BspEntity]) -> ClassicMapGoals {
                             intact: true,
                             gunner_slot: None,
                         },
+                        props: GoalProperties::default(),
                     });
                 }
             }
@@ -336,6 +343,7 @@ pub fn discover_classic_goals(entities: &[BspEntity]) -> ClassicMapGoals {
                             stock: max_stock,
                             max_stock,
                         },
+                        props: GoalProperties::default(),
                     });
                 }
             }
@@ -364,7 +372,9 @@ pub fn discover_classic_goals(entities: &[BspEntity]) -> ClassicMapGoals {
                             is_tram_or_lift,
                             team_mask: GoalTeamMask::Both,
                             ready: true,
+                            mode: SwitchMode::OneShot,
                         },
+                        props: GoalProperties::default(),
                     });
                 }
             }
@@ -409,6 +419,7 @@ pub fn discover_classic_goals(entities: &[BspEntity]) -> ClassicMapGoals {
                             gunner_slot: None,
                             at_destination: false,
                         },
+                        props: GoalProperties::default(),
                     });
                 }
             }

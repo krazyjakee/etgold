@@ -30,6 +30,9 @@ fn base_ctx(team: BotTeam, class: BotClass) -> ClassicBotContext {
         has_satchel: true,
         squad_anchor: None,
         now_ms: 10_000,
+        role_mask: BotRoleMask::NONE,
+        owned_weapons_mask: 0,
+        active_landmines: 0,
     }
 }
 
@@ -686,4 +689,608 @@ fn world_observer_team_door_toggles_covert_and_open_passability() {
     };
     observer.correlate_inline_models(200, &[open_door], Some(&nav), &mut dyn_nav);
     assert!(dyn_nav.is_poly_passable(poly, BotTeam::Allies, false));
+}
+
+#[test]
+fn full_omnibot_mapgoal_taxonomy_selection_and_scoring() {
+    use crate::bots::scheduler::{GoalSlotCaps, blackboard_goal_id};
+
+    let bb = TeamBlackboard::new();
+
+    // 1. Combat & positional: ATTACK, DEFEND, CAMP, SNIPE, PATROL.
+    let check_single = |goal: ClassicGoal,
+                        team: BotTeam,
+                        class: BotClass,
+                        expected: ClassicActionKind| {
+        let mut mg = ClassicMapGoals::default();
+        mg.add_goal(goal);
+        let ctx = base_ctx(team, class);
+        let dec = mg
+            .select_goal(&ctx, &bb, ClassicGameMode::Objective)
+            .expect("expected goal decision");
+        assert_eq!(dec.action, expected);
+        dec
+    };
+
+    check_single(
+        ClassicGoal::new(
+            blackboard_goal_id("ATTACK_wall"),
+            "ATTACK_wall",
+            Vec3::new(200.0, 0.0, 0.0),
+            0.8,
+            GoalSlotCaps::new(2, 1),
+            ClassicGoalKind::Attack {
+                team_mask: GoalTeamMask::AlliesOnly,
+            },
+        ),
+        BotTeam::Allies,
+        BotClass::Medic,
+        ClassicActionKind::AttackPosition,
+    );
+    check_single(
+        ClassicGoal::new(
+            blackboard_goal_id("DEFEND_wall"),
+            "DEFEND_wall",
+            Vec3::new(200.0, 0.0, 0.0),
+            0.8,
+            GoalSlotCaps::new(2, 1),
+            ClassicGoalKind::Defend {
+                team_mask: GoalTeamMask::AxisOnly,
+            },
+        ),
+        BotTeam::Axis,
+        BotClass::Soldier,
+        ClassicActionKind::DefendPosition,
+    );
+    check_single(
+        ClassicGoal::new(
+            blackboard_goal_id("CAMP_choke"),
+            "CAMP_choke",
+            Vec3::new(180.0, 40.0, 0.0),
+            0.7,
+            GoalSlotCaps::new(1, 1),
+            ClassicGoalKind::Camp {
+                team_mask: GoalTeamMask::Both,
+            },
+        ),
+        BotTeam::Axis,
+        BotClass::Medic,
+        ClassicActionKind::CampPosition,
+    );
+    check_single(
+        ClassicGoal::new(
+            blackboard_goal_id("SNIPE_tower"),
+            "SNIPE_tower",
+            Vec3::new(300.0, 0.0, 128.0),
+            0.85,
+            GoalSlotCaps::new(1, 1),
+            ClassicGoalKind::Snipe {
+                team_mask: GoalTeamMask::AxisOnly,
+            },
+        ),
+        BotTeam::Axis,
+        BotClass::CovertOps,
+        ClassicActionKind::SnipePosition,
+    );
+    let patrol_dec = check_single(
+        ClassicGoal::new(
+            blackboard_goal_id("PATROL_courtyard"),
+            "PATROL_courtyard",
+            Vec3::new(100.0, 0.0, 0.0),
+            0.65,
+            GoalSlotCaps::new(1, 1),
+            ClassicGoalKind::Patrol {
+                team_mask: GoalTeamMask::AxisOnly,
+                waypoints: vec![Vec3::new(100.0, 0.0, 0.0), Vec3::new(250.0, 100.0, 0.0)],
+            },
+        ),
+        BotTeam::Axis,
+        BotClass::Medic,
+        ClassicActionKind::PatrolRoute,
+    );
+    assert!(
+        patrol_dec.target_pos == Vec3::new(100.0, 0.0, 0.0)
+            || patrol_dec.target_pos == Vec3::new(250.0, 100.0, 0.0)
+    );
+
+    // 2. Heavy & fire support: MOBILEMG42, MOBILEMORTAR, CALLARTILLERY+ARTILLERY_S/D,
+    //    AIRSTRIKE, SMOKEBOMB, GRENADE.
+    check_single(
+        ClassicGoal::new(
+            blackboard_goal_id("MOBILEMG42_gate"),
+            "MOBILEMG42_gate",
+            Vec3::new(240.0, 0.0, 0.0),
+            0.82,
+            GoalSlotCaps::new(1, 1),
+            ClassicGoalKind::MobileMg42 {
+                team_mask: GoalTeamMask::AxisOnly,
+            },
+        ),
+        BotTeam::Axis,
+        BotClass::Soldier,
+        ClassicActionKind::DeployMobileMg42,
+    );
+    check_single(
+        ClassicGoal::new(
+            blackboard_goal_id("MOBILEMORTAR_hill"),
+            "MOBILEMORTAR_hill",
+            Vec3::new(240.0, 0.0, 0.0),
+            0.85,
+            GoalSlotCaps::new(1, 1),
+            ClassicGoalKind::MobileMortar {
+                team_mask: GoalTeamMask::AlliesOnly,
+                target_vectors: vec![Vec3::new(0.8, 0.2, 0.5).normalize()],
+            },
+        ),
+        BotTeam::Allies,
+        BotClass::Soldier,
+        ClassicActionKind::FireMobileMortar,
+    );
+
+    // CALLARTILLERY requires at least one paired active ARTILLERY_S / ARTILLERY_D target.
+    let arty_target_id = blackboard_goal_id("ARTILLERY_S_bridge");
+    let mut arty_goals = ClassicMapGoals::default();
+    arty_goals.add_goal(ClassicGoal::new(
+        arty_target_id,
+        "ARTILLERY_S_bridge",
+        Vec3::new(900.0, 0.0, 0.0),
+        0.5,
+        GoalSlotCaps::new(1, 1),
+        ClassicGoalKind::ArtilleryTarget {
+            team_mask: GoalTeamMask::AlliesOnly,
+            dynamic: false,
+        },
+    ));
+    arty_goals.add_goal(ClassicGoal::new(
+        blackboard_goal_id("CALLARTILLERY_hill"),
+        "CALLARTILLERY_hill",
+        Vec3::new(200.0, 50.0, 64.0),
+        0.88,
+        GoalSlotCaps::new(1, 1),
+        ClassicGoalKind::CallArtillery {
+            team_mask: GoalTeamMask::AlliesOnly,
+            target_goal_ids: vec![arty_target_id],
+        },
+    ));
+    let fops_ctx = base_ctx(BotTeam::Allies, BotClass::FieldOps);
+    let call_dec = arty_goals
+        .select_goal(&fops_ctx, &bb, ClassicGameMode::Objective)
+        .expect("call artillery");
+    assert_eq!(call_dec.action, ClassicActionKind::CallArtillery);
+    // Disabling the paired ARTILLERY_S target suppresses CALLARTILLERY cleanly.
+    arty_goals.set_available_map_goals(GoalTeamMask::AlliesOnly, false, "ARTILLERY_S_bridge");
+    assert!(
+        arty_goals
+            .select_goal(&fops_ctx, &bb, ClassicGameMode::Objective)
+            .is_none()
+    );
+
+    check_single(
+        ClassicGoal::new(
+            blackboard_goal_id("AIRSTRIKE_spawn"),
+            "AIRSTRIKE_spawn",
+            Vec3::new(200.0, 0.0, 0.0),
+            0.8,
+            GoalSlotCaps::new(1, 1),
+            ClassicGoalKind::Airstrike {
+                team_mask: GoalTeamMask::AxisOnly,
+            },
+        ),
+        BotTeam::Axis,
+        BotClass::FieldOps,
+        ClassicActionKind::ThrowAirstrike,
+    );
+    check_single(
+        ClassicGoal::new(
+            blackboard_goal_id("SMOKEBOMB_bridge"),
+            "SMOKEBOMB_bridge",
+            Vec3::new(200.0, 0.0, 0.0),
+            0.8,
+            GoalSlotCaps::new(1, 1),
+            ClassicGoalKind::SmokeBomb {
+                team_mask: GoalTeamMask::AlliesOnly,
+            },
+        ),
+        BotTeam::Allies,
+        BotClass::CovertOps,
+        ClassicActionKind::ThrowSmokeBomb,
+    );
+    check_single(
+        ClassicGoal::new(
+            blackboard_goal_id("GRENADE_bunker"),
+            "GRENADE_bunker",
+            Vec3::new(200.0, 0.0, 0.0),
+            0.75,
+            GoalSlotCaps::new(1, 1),
+            ClassicGoalKind::Grenade {
+                team_mask: GoalTeamMask::AlliesOnly,
+                target_pos: Vec3::new(500.0, 0.0, 32.0),
+                prime_ms: 1_500,
+            },
+        ),
+        BotTeam::Allies,
+        BotClass::Soldier,
+        ClassicActionKind::ThrowGrenade,
+    );
+
+    // 3. Traps & sabotage: PLANTMINE, SATCHEL, TRIPMINE.
+    let mine_dec = check_single(
+        ClassicGoal::new(
+            blackboard_goal_id("PLANTMINE_gate"),
+            "PLANTMINE_gate",
+            Vec3::new(300.0, 0.0, 0.0),
+            0.78,
+            GoalSlotCaps::new(1, 1),
+            ClassicGoalKind::PlantMine {
+                team_mask: GoalTeamMask::AxisOnly,
+                mine_radius: 120.0,
+                max_mines: 4,
+                planted_mines: 1,
+            },
+        ),
+        BotTeam::Axis,
+        BotClass::Engineer,
+        ClassicActionKind::PlantLandmine,
+    );
+    assert!(mine_dec.target_pos.distance(Vec3::new(300.0, 0.0, 0.0)) <= 120.5);
+
+    check_single(
+        ClassicGoal::new(
+            blackboard_goal_id("SATCHEL_radar"),
+            "SATCHEL_radar",
+            Vec3::new(250.0, 0.0, 0.0),
+            0.85,
+            GoalSlotCaps::new(1, 1),
+            ClassicGoalKind::Satchel {
+                team_mask: GoalTeamMask::AlliesOnly,
+                target_pos: Vec3::new(260.0, 0.0, 0.0),
+                detonated: false,
+            },
+        ),
+        BotTeam::Allies,
+        BotClass::CovertOps,
+        ClassicActionKind::PlantSatchel,
+    );
+    check_single(
+        ClassicGoal::new(
+            blackboard_goal_id("TRIPMINE_door"),
+            "TRIPMINE_door",
+            Vec3::new(250.0, 0.0, 0.0),
+            0.72,
+            GoalSlotCaps::new(1, 1),
+            ClassicGoalKind::Tripmine {
+                team_mask: GoalTeamMask::AxisOnly,
+                armed: false,
+            },
+        ),
+        BotTeam::Axis,
+        BotClass::Engineer,
+        ClassicActionKind::PlantTripmine,
+    );
+
+    // 4. Dynamic world interaction: MOVER/RIDE, ESCORT (multi-offset rotated), MOUNT, SWITCH.
+    let mover_dec = check_single(
+        ClassicGoal::new(
+            blackboard_goal_id("MOVER_tram"),
+            "MOVER_tram",
+            Vec3::new(150.0, 0.0, 0.0),
+            0.75,
+            GoalSlotCaps::new(3, 2),
+            ClassicGoalKind::MoverRide {
+                team_mask: GoalTeamMask::AlliesOnly,
+                board_pos: Vec3::new(150.0, 0.0, 0.0),
+                exit_pos: Vec3::new(900.0, 0.0, 0.0),
+                moving: false,
+                boardable: true,
+            },
+        ),
+        BotTeam::Allies,
+        BotClass::Soldier,
+        ClassicActionKind::RideMover,
+    );
+    assert_eq!(mover_dec.target_pos, Vec3::new(150.0, 0.0, 0.0));
+
+    // ESCORT rotates offsets around +Z by vehicle_yaw_deg (90 deg maps (100, 0, 0) -> (0, 100, 0)).
+    let mut escort_goals = ClassicMapGoals::default();
+    escort_goals.add_goal(ClassicGoal::new(
+        blackboard_goal_id("ESCORT_tank"),
+        "ESCORT_tank",
+        Vec3::new(400.0, 0.0, 0.0),
+        0.9,
+        GoalSlotCaps::new(4, 3),
+        ClassicGoalKind::Escort {
+            escort_team: BotTeam::Allies,
+            offsets: vec![Vec3::new(0.0, -80.0, 0.0), Vec3::new(100.0, 0.0, 0.0)],
+            vehicle_pos: Vec3::new(400.0, 0.0, 0.0),
+            vehicle_yaw_deg: 90.0,
+            active_escort: true,
+        },
+    ));
+    let mut slot1 = base_ctx(BotTeam::Allies, BotClass::Medic);
+    slot1.client_num = 1;
+    let escort_dec = escort_goals
+        .select_goal(&slot1, &bb, ClassicGameMode::Objective)
+        .expect("escort slot");
+    assert_eq!(escort_dec.action, ClassicActionKind::EscortSlot);
+    assert!(
+        escort_dec
+            .target_pos
+            .distance(Vec3::new(400.0, 100.0, 0.0))
+            < 1e-2
+    );
+
+    check_single(
+        ClassicGoal::new(
+            blackboard_goal_id("MOUNT_tank"),
+            "MOUNT_tank",
+            Vec3::new(300.0, 0.0, 32.0),
+            0.84,
+            GoalSlotCaps::new(1, 1),
+            ClassicGoalKind::Mount {
+                team_mask: GoalTeamMask::AlliesOnly,
+                vehicle_goal_id: None,
+                occupied_by: None,
+            },
+        ),
+        BotTeam::Allies,
+        BotClass::Soldier,
+        ClassicActionKind::MountVehicleTurret,
+    );
+
+    // Team-conditional SWITCH only activates for its currently permitted team.
+    let mut switch_goals = ClassicMapGoals::default();
+    switch_goals.add_goal(ClassicGoal::new(
+        blackboard_goal_id("SWITCH_gate"),
+        "SWITCH_gate",
+        Vec3::new(200.0, 0.0, 0.0),
+        0.8,
+        GoalSlotCaps::new(1, 1),
+        ClassicGoalKind::InteractiveSwitch {
+            target: "gate".to_owned(),
+            is_tram_or_lift: false,
+            team_mask: GoalTeamMask::Both,
+            ready: true,
+            mode: SwitchMode::TeamConditional {
+                active_for: GoalTeamMask::AxisOnly,
+            },
+        },
+    ));
+    assert!(
+        switch_goals
+            .select_goal(
+                &base_ctx(BotTeam::Allies, BotClass::Medic),
+                &bb,
+                ClassicGameMode::Objective,
+            )
+            .is_none()
+    );
+    let sw_dec = switch_goals
+        .select_goal(
+            &base_ctx(BotTeam::Axis, BotClass::Medic),
+            &bb,
+            ClassicGameMode::Objective,
+        )
+        .expect("axis switch");
+    assert_eq!(sw_dec.action, ClassicActionKind::ActivateSwitch);
+}
+
+#[test]
+fn omnibot_runtime_mutation_apis_and_blackboard_slot_caps() {
+    use etgold_physics::bg_classes::{WP_K43_SCOPE, WP_MP40};
+
+    use crate::bots::scheduler::{GoalReservationPhase, GoalSlotCaps, blackboard_goal_id};
+
+    let mut mg = ClassicMapGoals::default();
+    let atk_a = blackboard_goal_id("ATTACK_wall_1");
+    let atk_b = blackboard_goal_id("ATTACK_wall_2");
+    let def_a = blackboard_goal_id("DEFEND_pump_1");
+
+    mg.add_goal(ClassicGoal::new(
+        atk_a,
+        "ATTACK_wall_1",
+        Vec3::new(300.0, 0.0, 0.0),
+        0.6,
+        GoalSlotCaps::new(2, 1),
+        ClassicGoalKind::Attack {
+            team_mask: GoalTeamMask::AlliesOnly,
+        },
+    ));
+    mg.add_goal(ClassicGoal::new(
+        atk_b,
+        "ATTACK_wall_2",
+        Vec3::new(320.0, 0.0, 0.0),
+        0.6,
+        GoalSlotCaps::new(2, 1),
+        ClassicGoalKind::Attack {
+            team_mask: GoalTeamMask::AlliesOnly,
+        },
+    ));
+    mg.add_goal(ClassicGoal::new(
+        def_a,
+        "DEFEND_pump_1",
+        Vec3::new(300.0, 200.0, 0.0),
+        0.7,
+        GoalSlotCaps::new(2, 1),
+        ClassicGoalKind::Defend {
+            team_mask: GoalTeamMask::AxisOnly,
+        },
+    ));
+
+    // Wildcard SetAvailableMapGoals disables both ATTACK_.* goals for Allies.
+    assert_eq!(
+        mg.set_available_map_goals(GoalTeamMask::AlliesOnly, false, "ATTACK_.*"),
+        2
+    );
+    let bb_empty = TeamBlackboard::new();
+    assert!(
+        mg.select_goal(
+            &base_ctx(BotTeam::Allies, BotClass::Soldier),
+            &bb_empty,
+            ClassicGameMode::Objective
+        )
+        .is_none()
+    );
+
+    // Re-enable ATTACK_wall_1, override priority, add use points, limit class & weapon, set caps.
+    assert_eq!(
+        mg.set_available_map_goals(GoalTeamMask::AlliesOnly, true, "ATTACK_wall_1"),
+        1
+    );
+    assert_eq!(
+        mg.set_goal_priority("ATTACK_wall_1", 1.1, GoalTeamMask::AlliesOnly, None),
+        1
+    );
+    let up0 = Vec3::new(280.0, -40.0, 0.0);
+    let up1 = Vec3::new(280.0, 40.0, 0.0);
+    assert_eq!(mg.add_use_point("ATTACK_wall_1", up0), 1);
+    assert_eq!(mg.add_use_point("ATTACK_wall_1", up1), 1);
+    assert_eq!(
+        mg.limit_to_class(
+            "ATTACK_wall_1",
+            GoalTeamMask::AlliesOnly,
+            &[BotClass::CovertOps],
+        ),
+        1
+    );
+    assert_eq!(mg.limit_to_weapon("ATTACK_wall_1", &[WP_K43_SCOPE]), 1);
+    assert_eq!(mg.set_max_users_in_progress(2, "ATTACK_wall_1"), 1);
+    assert_eq!(mg.set_max_users_in_use(1, "ATTACK_wall_1"), 1);
+
+    let mut bb = TeamBlackboard::new();
+    mg.configure_blackboard_caps(&mut bb);
+    assert_eq!(
+        bb.goal_caps(BotTeam::Allies, atk_a),
+        GoalSlotCaps::new(2, 1)
+    );
+
+    // Wrong class rejected.
+    let mut medic = base_ctx(BotTeam::Allies, BotClass::Medic);
+    medic.owned_weapons_mask = weapon_bit(WP_K43_SCOPE);
+    assert!(
+        mg.select_goal(&medic, &bb, ClassicGameMode::Objective)
+            .is_none()
+    );
+
+    // Right class, wrong weapon rejected.
+    let mut covert_wrong_wp = base_ctx(BotTeam::Allies, BotClass::CovertOps);
+    covert_wrong_wp.owned_weapons_mask = weapon_bit(WP_MP40);
+    assert!(
+        mg.select_goal(&covert_wrong_wp, &bb, ClassicGameMode::Objective)
+            .is_none()
+    );
+
+    // Right class + right weapon selects ATTACK_wall_1 and picks deterministic use_point.
+    let mut covert_ok = base_ctx(BotTeam::Allies, BotClass::CovertOps);
+    covert_ok.client_num = 1;
+    covert_ok.owned_weapons_mask = weapon_bit(WP_K43_SCOPE);
+    let dec1 = mg
+        .select_goal(&covert_ok, &bb, ClassicGameMode::Objective)
+        .expect("covert ops selects ATTACK_wall_1");
+    assert_eq!(dec1.goal_id, atk_a);
+    assert_eq!(dec1.target_pos, up1);
+
+    // Occupy the single InUse slot: a second bot standing at the goal hits max_users_in_use.
+    assert!(bb.reserve(
+        BotTeam::Allies,
+        1,
+        atk_a,
+        GoalReservationPhase::InUse,
+        10_000,
+    ));
+    let mut covert_close = covert_ok;
+    covert_close.client_num = 2;
+    covert_close.origin = up0;
+    assert!(
+        mg.select_goal(&covert_close, &bb, ClassicGameMode::Objective)
+            .is_none()
+    );
+
+    // SetGoalRole / ClearGoalRole dynamically gates DEFEND_pump_1.
+    assert_eq!(
+        mg.set_goal_role("DEFEND_pump_1", BotRoleMask::DEFENDER2),
+        1
+    );
+    let axis_no_role = base_ctx(BotTeam::Axis, BotClass::Soldier);
+    assert!(
+        mg.select_goal(&axis_no_role, &bb, ClassicGameMode::Objective)
+            .is_none()
+    );
+    assert_eq!(
+        mg.clear_goal_role("DEFEND_pump_1", BotRoleMask::DEFENDER2),
+        1
+    );
+    assert!(
+        mg.select_goal(&axis_no_role, &bb, ClassicGameMode::Objective)
+            .is_some()
+    );
+}
+
+#[test]
+fn role_based_multi_objective_split_routes_teams_to_distinct_objectives() {
+    use crate::bots::scheduler::{GoalSlotCaps, blackboard_goal_id};
+
+    let mut mg = ClassicMapGoals::default();
+    let wall_id = blackboard_goal_id("DEFEND_old_city_wall");
+    let pump_id = blackboard_goal_id("DEFEND_water_pump");
+
+    mg.add_goal(ClassicGoal::new(
+        wall_id,
+        "DEFEND_old_city_wall",
+        Vec3::new(300.0, 0.0, 0.0),
+        0.8,
+        GoalSlotCaps::new(4, 4),
+        ClassicGoalKind::Defend {
+            team_mask: GoalTeamMask::AxisOnly,
+        },
+    ));
+    mg.add_goal(ClassicGoal::new(
+        pump_id,
+        "DEFEND_water_pump",
+        Vec3::new(-300.0, 0.0, 0.0),
+        0.8,
+        GoalSlotCaps::new(4, 4),
+        ClassicGoalKind::Defend {
+            team_mask: GoalTeamMask::AxisOnly,
+        },
+    ));
+    mg.set_goal_role("DEFEND_old_city_wall", BotRoleMask::DEFENDER1);
+    mg.set_goal_role("DEFEND_water_pump", BotRoleMask::DEFENDER2);
+
+    mg.roles.set_team_quotas(
+        BotTeam::Axis,
+        vec![
+            RoleQuota::new(BotRoleMask::DEFENDER1, 0.5).with_min_bots(1),
+            RoleQuota::new(BotRoleMask::DEFENDER2, 0.5).with_min_bots(1),
+        ],
+    );
+    let axis_roster = [
+        (1, BotClass::Soldier),
+        (2, BotClass::Medic),
+        (3, BotClass::Engineer),
+        (4, BotClass::FieldOps),
+        (5, BotClass::Medic),
+        (6, BotClass::Soldier),
+    ];
+    mg.roles.rebalance_team(BotTeam::Axis, &axis_roster);
+
+    let mut bb = TeamBlackboard::new();
+    mg.configure_blackboard_caps(&mut bb);
+
+    let mut wall_count = 0usize;
+    let mut pump_count = 0usize;
+    for &(slot, class) in &axis_roster {
+        let mut ctx = base_ctx(BotTeam::Axis, class);
+        ctx.client_num = slot;
+        // Leave `ctx.role_mask` as NONE to verify automatic lookup from `mg.roles`.
+        let dec = mg
+            .select_goal(&ctx, &bb, ClassicGameMode::Objective)
+            .expect("defender decision");
+        if dec.goal_id == wall_id {
+            wall_count += 1;
+        } else if dec.goal_id == pump_id {
+            pump_count += 1;
+        }
+    }
+    assert_eq!(wall_count, 3);
+    assert_eq!(pump_count, 3);
 }

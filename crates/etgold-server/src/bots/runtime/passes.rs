@@ -15,13 +15,13 @@ use super::{
     BOARD_MIN_GOAL_DIST, BotRuntime, FOOT_GOAL_HOLD_MS, HUMAN_ASSIST_DURATION_MS,
     HUMAN_VEHICLE_BOARD_DIST,
 };
-use crate::bots::classic_modes::ClassicBotContext;
+use crate::bots::classic_modes::{ClassicBotContext, weapons_mask_from_ps};
 use crate::bots::locomotion::LocalObstacle;
 use crate::bots::objectives::{
     BotStrategicProfile, EgwObjectiveAssignment, EgwObjectiveDirective, ObjectiveDirectiveKind,
     SectorDefenseAsset,
 };
-use crate::bots::path::{BotTeam, PathFilter};
+use crate::bots::path::{BotTeam, PathFilter, find_routed_path_with_index};
 use crate::bots::perception::{
     BotPosture, CollisionWorldLos, LosChecker, PerceptionObserver, VisibleCandidate,
 };
@@ -602,6 +602,8 @@ impl BotRuntime {
     ) {
         let now_u64 = ctx.level_time_ms.max(0) as u64;
         let dyn_gen = self.manager.dynamic_nav.generation();
+        let mut routed_requests: Vec<(usize, Vec3, Vec<Vec3>, Vec3, PathFilter, Option<u64>)> =
+            Vec::new();
 
         for &slot in tactical_bots {
             let Some(&p_idx) = player_by_slot.get(&slot) else {
@@ -648,6 +650,7 @@ impl BotRuntime {
             }
 
             let mut desired_goal: Option<(Vec3, Option<u64>)> = None;
+            let mut classic_route_waypoints: Vec<Vec3> = Vec::new();
             if territory_engine.is_none()
                 && let Some(assign) = self
                     .brains
@@ -662,6 +665,12 @@ impl BotRuntime {
                 && let Some(goals) = self.classic_goals.as_ref()
             {
                 let squad_anchor = find_squad_anchor(slot, agent_team, ctx.players);
+                let bot_role = goals.roles.role_of(slot);
+                let active_landmines = match agent_team {
+                    BotTeam::Axis => ctx.team_landmines.0,
+                    BotTeam::Allies => ctx.team_landmines.1,
+                    BotTeam::Spectator => 0,
+                } as u32;
                 let classic_ctx = ClassicBotContext {
                     client_num: slot,
                     team: agent_team,
@@ -675,10 +684,26 @@ impl BotRuntime {
                     has_satchel: obs.has_weapon(WP_SATCHEL),
                     squad_anchor,
                     now_ms: now_u64,
+                    role_mask: bot_role,
+                    owned_weapons_mask: weapons_mask_from_ps(obs.ps.weapons),
+                    active_landmines,
                 };
                 if let Some(decision) =
                     goals.select_goal(&classic_ctx, &self.blackboard, self.classic_mode)
                 {
+                    if !goals.routes.is_empty()
+                        && let Some(selected_goal) = goals.goal(decision.goal_id)
+                    {
+                        let route_seed = (slot as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                            ^ decision.goal_id
+                            ^ (now_u64 / 30_000);
+                        classic_route_waypoints = goals.routes.select_waypoints(
+                            &selected_goal.name,
+                            agent_team,
+                            bot_role,
+                            route_seed,
+                        );
+                    }
                     let prev_reserved = self.brains.get(&slot).and_then(|b| b.reserved_goal_id);
                     if prev_reserved != Some(decision.goal_id) {
                         if let Some(old_id) = prev_reserved {
@@ -831,13 +856,27 @@ impl BotRuntime {
                         } else {
                             PathFilter::infantry(agent_team, disguised)
                         };
-                        self.scheduler.enqueue_path_query(PathQueryRequest {
-                            client_num: slot,
-                            start: start_pos,
-                            goal: goal_pos,
-                            filter,
-                            goal_id,
-                        });
+                        if driven_vehicle.is_none()
+                            && !classic_route_waypoints.is_empty()
+                            && routed_requests.len() < 4
+                        {
+                            routed_requests.push((
+                                slot,
+                                start_pos,
+                                classic_route_waypoints,
+                                goal_pos,
+                                filter,
+                                goal_id,
+                            ));
+                        } else {
+                            self.scheduler.enqueue_path_query(PathQueryRequest {
+                                client_num: slot,
+                                start: start_pos,
+                                goal: goal_pos,
+                                filter,
+                                goal_id,
+                            });
+                        }
                     } else if let Some(agent) = self.manager.agent_mut(slot) {
                         agent
                             .locomotion
@@ -849,6 +888,29 @@ impl BotRuntime {
 
         if let Some(nav) = ctx.navmesh {
             let offmesh_idx = ensure_cached_offmesh_index(&mut self.offmesh_index, nav);
+            for (client_num, start, wps, goal, filter, goal_id) in routed_requests {
+                let path = find_routed_path_with_index(
+                    nav,
+                    Some(offmesh_idx),
+                    start,
+                    &wps,
+                    goal,
+                    &filter,
+                    &self.manager.dynamic_nav,
+                    true,
+                );
+                if let Some(path) = path {
+                    if let Some(agent) = self.manager.agent_mut(client_num) {
+                        if agent.locomotion.is_stalled() {
+                            agent.locomotion.set_path_keeping_stuck(path);
+                        } else {
+                            agent.locomotion.set_path(path);
+                        }
+                    }
+                } else if let Some(gid) = goal_id {
+                    self.blackboard.set_delay(client_num, gid, 5_000, now_u64);
+                }
+            }
             let results = self.scheduler.process_path_queue_with_index(
                 nav,
                 Some(offmesh_idx),

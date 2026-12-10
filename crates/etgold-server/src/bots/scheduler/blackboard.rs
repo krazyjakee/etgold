@@ -76,6 +76,31 @@ impl TeamBlackboard {
         entry.caps = caps;
     }
 
+    /// Update only `MaxUsers_InProgress` for `(team, goal_id)` while preserving `MaxUsers_InUse`.
+    pub fn set_max_users_in_progress(
+        &mut self,
+        team: BotTeam,
+        goal_id: u64,
+        max_in_progress: usize,
+    ) {
+        let entry = self.slots.entry((team, goal_id)).or_default();
+        entry.caps.max_in_progress = max_in_progress;
+    }
+
+    /// Update only `MaxUsers_InUse` for `(team, goal_id)` while preserving `MaxUsers_InProgress`.
+    pub fn set_max_users_in_use(&mut self, team: BotTeam, goal_id: u64, max_in_use: usize) {
+        let entry = self.slots.entry((team, goal_id)).or_default();
+        entry.caps.max_in_use = max_in_use;
+    }
+
+    /// Currently configured [`GoalSlotCaps`] for `(team, goal_id)` (or default caps if unset).
+    #[must_use]
+    pub fn goal_caps(&self, team: BotTeam, goal_id: u64) -> GoalSlotCaps {
+        self.slots
+            .get(&(team, goal_id))
+            .map_or_else(GoalSlotCaps::default, |s| s.caps)
+    }
+
     /// Record a per-bot `BlackboardDelay` cooldown so `bot_slot` skips `goal_id` until
     /// `now_ms + duration_ms`.
     pub fn set_delay(&mut self, bot_slot: usize, goal_id: u64, duration_ms: u64, now_ms: u64) {

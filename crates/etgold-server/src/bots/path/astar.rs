@@ -94,6 +94,9 @@ pub fn find_path_allowing_partial(
     find_path_with_options(nav, None, start, goal, filter, dynamic, true)
 }
 
+/// Maximum intermediate `ROUTE` waypoints chained in one multi-segment [`find_routed_path`] query.
+const MAX_ROUTED_WAYPOINTS: usize = 16;
+
 /// Same as [`find_path_allowing_partial`], reusing a pre-built [`OffMeshAdjacencyIndex`] to
 /// eliminate per-query `HashMap` allocations.
 #[must_use]
@@ -106,6 +109,172 @@ pub fn find_path_allowing_partial_with_index(
     dynamic: &DynamicNavState,
 ) -> Option<NavPath> {
     find_path_with_options(nav, Some(offmesh_index), start, goal, filter, dynamic, true)
+}
+
+/// Find a multi-segment funnel-smoothed `ENAV1` A* path from `start` through intermediate
+/// flanking `route_waypoints` to `goal` (Omni-Bot `ROUTE` integration).
+///
+/// Unreachable intermediate waypoints (e.g. blocked by a closed dynamic gate) are skipped, and if
+/// stitching fails or `route_waypoints` is empty this falls back cleanly to direct `start -> goal`
+/// pathfinding without exceeding `filter.max_expansions`.
+#[must_use]
+pub fn find_routed_path(
+    nav: &EgwNavMesh,
+    start: Vec3,
+    route_waypoints: &[Vec3],
+    goal: Vec3,
+    filter: &PathFilter,
+    dynamic: &DynamicNavState,
+    allow_partial: bool,
+) -> Option<NavPath> {
+    find_routed_path_with_index(
+        nav,
+        None,
+        start,
+        route_waypoints,
+        goal,
+        filter,
+        dynamic,
+        allow_partial,
+    )
+}
+
+/// Same as [`find_routed_path`], reusing an optional pre-built [`OffMeshAdjacencyIndex`].
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn find_routed_path_with_index(
+    nav: &EgwNavMesh,
+    offmesh_index: Option<&OffMeshAdjacencyIndex>,
+    start: Vec3,
+    route_waypoints: &[Vec3],
+    goal: Vec3,
+    filter: &PathFilter,
+    dynamic: &DynamicNavState,
+    allow_partial: bool,
+) -> Option<NavPath> {
+    if route_waypoints.is_empty() {
+        return find_path_with_options(
+            nav,
+            offmesh_index,
+            start,
+            goal,
+            filter,
+            dynamic,
+            allow_partial,
+        );
+    }
+
+    let owned_offmesh = if offmesh_index.is_none() && !nav.offmesh_links.is_empty() {
+        Some(OffMeshAdjacencyIndex::build(nav))
+    } else {
+        None
+    };
+    let resolved_offmesh = offmesh_index.or(owned_offmesh.as_ref());
+
+    let mut remaining_expansions = filter.max_expansions;
+    let mut cur_start = start;
+    let mut waypoints: Vec<NavWaypoint> = Vec::new();
+    let mut corridor: Vec<NavPolyRef> = Vec::new();
+    let mut total_cost = 0.0f32;
+    let mut total_expansions = 0usize;
+    let mut any_intermediate = false;
+
+    for &wp in route_waypoints.iter().take(MAX_ROUTED_WAYPOINTS) {
+        if !wp.is_finite() || cur_start.distance_squared(wp) <= 16.0 * 16.0 {
+            continue;
+        }
+        if remaining_expansions == 0 {
+            break;
+        }
+        let mut leg_filter = *filter;
+        leg_filter.max_expansions = remaining_expansions;
+        if let Some(leg) = find_path_with_options(
+            nav,
+            resolved_offmesh,
+            cur_start,
+            wp,
+            &leg_filter,
+            dynamic,
+            false,
+        ) {
+            remaining_expansions = remaining_expansions.saturating_sub(leg.expansions);
+            total_expansions += leg.expansions;
+            total_cost += leg.total_cost;
+            cur_start = leg.waypoints.last().map_or(wp, |w| w.pos);
+            stitch_nav_leg(&mut waypoints, &mut corridor, leg);
+            any_intermediate = true;
+        }
+    }
+
+    if !any_intermediate {
+        return find_path_with_options(
+            nav,
+            resolved_offmesh,
+            start,
+            goal,
+            filter,
+            dynamic,
+            allow_partial,
+        );
+    }
+
+    if remaining_expansions > 0 {
+        let mut final_filter = *filter;
+        final_filter.max_expansions = remaining_expansions;
+        if let Some(final_leg) = find_path_with_options(
+            nav,
+            resolved_offmesh,
+            cur_start,
+            goal,
+            &final_filter,
+            dynamic,
+            allow_partial,
+        ) {
+            let partial = final_leg.partial;
+            total_expansions += final_leg.expansions;
+            total_cost += final_leg.total_cost;
+            stitch_nav_leg(&mut waypoints, &mut corridor, final_leg);
+            return Some(NavPath {
+                waypoints,
+                corridor,
+                total_cost,
+                partial,
+                expansions: total_expansions,
+                nav_generation: dynamic.generation(),
+            });
+        }
+    }
+
+    // Fallback to direct start -> goal if the final leg from the flank waypoint failed.
+    find_path_with_options(
+        nav,
+        resolved_offmesh,
+        start,
+        goal,
+        filter,
+        dynamic,
+        allow_partial,
+    )
+}
+
+fn stitch_nav_leg(
+    out_waypoints: &mut Vec<NavWaypoint>,
+    out_corridor: &mut Vec<NavPolyRef>,
+    leg: NavPath,
+) {
+    for wp in leg.waypoints {
+        let dup = out_waypoints
+            .last()
+            .is_some_and(|prev| prev.pos.distance_squared(wp.pos) <= 1.0);
+        if !dup {
+            out_waypoints.push(wp);
+        }
+    }
+    for poly in leg.corridor {
+        if out_corridor.last() != Some(&poly) {
+            out_corridor.push(poly);
+        }
+    }
 }
 
 /// Locate the closest polygon on `nav` satisfying `filter` and `dynamic` within `max_dist`.
@@ -613,4 +782,171 @@ fn closest_point_on_poly(tile: &NavTile, poly: &NavPoly, point: Vec3) -> Vec3 {
         }
     }
     best
+}
+
+#[cfg(test)]
+mod routed_tests {
+    use etgold_bsp::{ENAV_FORMAT_VERSION, NavLink};
+
+    use super::*;
+    use crate::bots::path::{BotTeam, DynamicGateKind};
+
+    /// Build a 2x2 grid of 128x128 walkable quads (`(0,0)`, `(1,0)`, `(0,1)`, `(1,1)`):
+    /// - Poly 0: `[0..128, 0..128]` (start)
+    /// - Poly 1: `[128..256, 0..128]` (south direct lane)
+    /// - Poly 2: `[0..128, 128..256]` (north flank lane)
+    /// - Poly 3: `[128..256, 128..256]` (north-east goal)
+    fn build_two_lane_navmesh() -> EgwNavMesh {
+        let verts = vec![
+            Vec3::new(0.0, 0.0, 0.0),     // 0
+            Vec3::new(128.0, 0.0, 0.0),   // 1
+            Vec3::new(256.0, 0.0, 0.0),   // 2
+            Vec3::new(0.0, 128.0, 0.0),   // 3
+            Vec3::new(128.0, 128.0, 0.0), // 4
+            Vec3::new(256.0, 128.0, 0.0), // 5
+            Vec3::new(0.0, 256.0, 0.0),   // 6
+            Vec3::new(128.0, 256.0, 0.0), // 7
+            Vec3::new(256.0, 256.0, 0.0), // 8
+        ];
+        let p0 = NavPolyRef::new(0, 0);
+        let p1 = NavPolyRef::new(0, 1);
+        let p2 = NavPolyRef::new(0, 2);
+        let p3 = NavPolyRef::new(0, 3);
+        let links = vec![
+            // poly 0 -> 1, 2
+            NavLink {
+                target: p1,
+                portal_left: verts[4],
+                portal_right: verts[1],
+            },
+            NavLink {
+                target: p2,
+                portal_left: verts[3],
+                portal_right: verts[4],
+            },
+            // poly 1 -> 0, 3
+            NavLink {
+                target: p0,
+                portal_left: verts[1],
+                portal_right: verts[4],
+            },
+            NavLink {
+                target: p3,
+                portal_left: verts[4],
+                portal_right: verts[5],
+            },
+            // poly 2 -> 0, 3
+            NavLink {
+                target: p0,
+                portal_left: verts[4],
+                portal_right: verts[3],
+            },
+            NavLink {
+                target: p3,
+                portal_left: verts[7],
+                portal_right: verts[4],
+            },
+            // poly 3 -> 1, 2
+            NavLink {
+                target: p1,
+                portal_left: verts[5],
+                portal_right: verts[4],
+            },
+            NavLink {
+                target: p2,
+                portal_left: verts[4],
+                portal_right: verts[7],
+            },
+        ];
+        let make_poly = |vs: [u16; 4], mins: Vec3, maxs: Vec3, first_link: u32| NavPoly {
+            verts: vs.to_vec(),
+            mins,
+            maxs,
+            center: (mins + maxs) * 0.5,
+            normal: Vec3::Z,
+            area_flags: NAV_AREA_WALKABLE,
+            clearance_radius: 48.0,
+            first_link,
+            link_count: 2,
+        };
+        let polys = vec![
+            make_poly([0, 1, 4, 3], Vec3::ZERO, Vec3::new(128.0, 128.0, 0.0), 0),
+            make_poly(
+                [1, 2, 5, 4],
+                Vec3::new(128.0, 0.0, 0.0),
+                Vec3::new(256.0, 128.0, 0.0),
+                2,
+            ),
+            make_poly(
+                [3, 4, 7, 6],
+                Vec3::new(0.0, 128.0, 0.0),
+                Vec3::new(128.0, 256.0, 0.0),
+                4,
+            ),
+            make_poly(
+                [4, 5, 8, 7],
+                Vec3::new(128.0, 128.0, 0.0),
+                Vec3::new(256.0, 256.0, 0.0),
+                6,
+            ),
+        ];
+        EgwNavMesh {
+            version: ENAV_FORMAT_VERSION,
+            origin_xy: [0.0, 0.0],
+            tile_size: 256.0,
+            grid_dims: [1, 1],
+            agent_radius: 18.0,
+            agent_height: 72.0,
+            agent_crouch_height: 48.0,
+            max_step_height: 18.0,
+            world_mins: Vec3::ZERO,
+            world_maxs: Vec3::new(256.0, 256.0, 64.0),
+            tiles: vec![NavTile {
+                tx: 0,
+                ty: 0,
+                mins: Vec3::ZERO,
+                maxs: Vec3::new(256.0, 256.0, 64.0),
+                verts,
+                polys,
+                links,
+            }],
+            offmesh_links: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn routed_astar_follows_flank_waypoints_and_falls_back_when_gate_closes() {
+        let nav = build_two_lane_navmesh();
+        let filter = PathFilter::infantry(BotTeam::Allies, false);
+        let mut dyn_nav = DynamicNavState::new();
+
+        let start = Vec3::new(32.0, 32.0, 0.0);
+        let goal = Vec3::new(224.0, 224.0, 0.0);
+        let south_flank = Vec3::new(224.0, 32.0, 0.0);
+        let north_flank = Vec3::new(32.0, 224.0, 0.0);
+
+        let via_south =
+            find_routed_path(&nav, start, &[south_flank], goal, &filter, &dyn_nav, false)
+                .expect("south routed path");
+        assert!(via_south.corridor.contains(&NavPolyRef::new(0, 1)));
+        assert!(!via_south.corridor.contains(&NavPolyRef::new(0, 2)));
+
+        let via_north =
+            find_routed_path(&nav, start, &[north_flank], goal, &filter, &dyn_nav, false)
+                .expect("north routed path");
+        assert!(via_north.corridor.contains(&NavPolyRef::new(0, 2)));
+        assert!(!via_north.corridor.contains(&NavPolyRef::new(0, 1)));
+
+        // Close dynamic gate on north flank (poly 2): routed A* falls back cleanly via poly 1.
+        dyn_nav.set_poly_gate(
+            NavPolyRef::new(0, 2),
+            DynamicGateKind::ExplosiveBarricade { destroyed: false },
+        );
+        let fallback =
+            find_routed_path(&nav, start, &[north_flank], goal, &filter, &dyn_nav, false)
+                .expect("fallback direct path");
+        assert!(!fallback.partial);
+        assert!(fallback.corridor.contains(&NavPolyRef::new(0, 1)));
+        assert!(!fallback.corridor.contains(&NavPolyRef::new(0, 2)));
+    }
 }

@@ -1,6 +1,8 @@
 use glam::Vec3;
 
-use super::types::{BotHintSpotKind, ClassicGoal, ClassicGoalKind, ClassicMapGoals, GoalTeamMask};
+use super::types::{
+    BotHintSpotKind, ClassicGoal, ClassicGoalKind, ClassicMapGoals, GoalProperties, GoalTeamMask,
+};
 use crate::bots::lifecycle::BotClass;
 use crate::bots::scheduler::{GoalSlotCaps, blackboard_goal_id};
 
@@ -395,6 +397,7 @@ impl ClassicMapGoals {
                     aim_dir: spot.aim_dir,
                     preferred_class: spot.preferred_class,
                 },
+                props: GoalProperties::default(),
             });
         }
     }

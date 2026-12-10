@@ -11,7 +11,10 @@ mod discovery;
 mod emplacements;
 pub mod events;
 mod hints;
+pub mod mutations;
 pub mod observer;
+pub mod roles;
+pub mod routes;
 mod scoring;
 mod types;
 
@@ -37,14 +40,22 @@ pub use events::{
 pub use hints::{
     BotHintSpot, ClassicBotHints, DefendingTeamOverride, ObjectiveHintOverride, ObjectiveMapHints,
 };
+pub use mutations::goal_name_matches_pattern;
 pub use observer::{
     BspInlineEntityKind, BspInlineModelEntry, ClassicWorldObserver, ObservedSharedEntity,
     TrackedBrushEntity,
 };
+pub use roles::{BotRoleMask, DEFAULT_ROLE_PRIORITY_BONUS, RoleManager, RoleQuota};
+pub use routes::{
+    MAX_ROUTE_BRANCHES_PER_NODE, MAX_ROUTE_DEPTH, MAX_ROUTE_NODES, MAX_ROUTE_WAYPOINTS,
+    RouteBranch, RouteNode, RouteTable, RouteTriggerRule,
+};
 pub use types::{
     ArmedDynamite, BotHintSpotKind, CabinetKind, CarryableState, ClassicActionDecision,
     ClassicActionKind, ClassicBotContext, ClassicGameMode, ClassicGoal, ClassicGoalKind,
-    ClassicMapGoals, ClassicSpawnPoint, DEFAULT_MG42_HALF_HARC_DEG, DEFAULT_MG42_VARC_DEG,
-    DEFAULT_VEHICLE_ESCORT_RADIUS, EmplacementKind, GoalTeamMask, MG42_OVERHEAT_PAUSE_THRESHOLD,
-    MG42_OVERHEAT_RESUME_THRESHOLD, explosive_spawnflags, toi_spawnflags,
+    ClassicMapGoals, ClassicSpawnPoint, DEFAULT_GOAL_RADIUS, DEFAULT_MG42_HALF_HARC_DEG,
+    DEFAULT_MG42_VARC_DEG, DEFAULT_VEHICLE_ESCORT_RADIUS, EmplacementKind, GoalProperties,
+    GoalStance, GoalTeamMask, MAX_GOAL_USE_POINTS, MG42_OVERHEAT_PAUSE_THRESHOLD,
+    MG42_OVERHEAT_RESUME_THRESHOLD, SwitchMode, explosive_spawnflags, toi_spawnflags, weapon_bit,
+    weapons_mask_from_ps,
 };

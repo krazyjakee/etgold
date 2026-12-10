@@ -12,7 +12,7 @@ mod funnel;
 
 pub use astar::{
     OffMeshAdjacencyIndex, find_nearest_passable_poly, find_path, find_path_allowing_partial,
-    find_path_allowing_partial_with_index,
+    find_path_allowing_partial_with_index, find_routed_path, find_routed_path_with_index,
 };
 pub use filter::{
     AreaCostWeights, BotTeam, DEFAULT_INFANTRY_CLEARANCE, DEFAULT_MAX_PATH_EXPANSIONS,
