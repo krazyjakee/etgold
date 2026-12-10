@@ -67,7 +67,13 @@ enum Transfer {
     /// UDP block transfer (the file is opened at block 0).
     Udp(UdpDownloadSession),
     /// HTTP transfer on a worker thread.
-    Http(HttpTransfer),
+    ///
+    /// `speculative` is `true` for follow-up files fetched directly from the server's
+    /// `sv_wwwBaseURL` after a `DL_FLAG_DISCON` disconnect (without reconnecting between files).
+    Http {
+        transfer: HttpTransfer,
+        speculative: bool,
+    },
     /// The server keeps resending the redirect until it sees `wwwdl ack`; ignore those.
     HttpFailed,
     /// ETGold QUIC transfer on a worker thread; no server download state is involved.
@@ -76,10 +82,13 @@ enum Transfer {
     ///
     /// When `after_http_failure` is `Some(was_checksum)`, the server is still waiting for
     /// `wwwdl done` / `wwwdl fail` / `wwwdl chkfail` after an earlier `wwwdl ack`; otherwise
-    /// `stopdl` was already sent (or `DL_FLAG_DISCON` dropped us).
+    /// `stopdl` was already sent (or `DL_FLAG_DISCON` dropped us). `speculative` mirrors
+    /// [`Transfer::Http`] so a follow-up failure falls back to a clean reconnect rather than
+    /// aborting the connection.
     Mirror {
         transfer: HttpTransfer,
         after_http_failure: Option<bool>,
+        speculative: bool,
     },
 }
 
@@ -123,6 +132,9 @@ pub struct DownloadDriver {
     http_failed: HashSet<String>,
     /// Remote names whose mirror download failed on this connection (go to UDP next).
     mirror_failed: HashSet<String>,
+    /// Server FastDL base URL (`sv_wwwBaseURL`) learned from a `DL_FLAG_DISCON` redirect so the
+    /// remaining queued `.pk3` files download sequentially in one fluid batch before reconnecting.
+    www_base: Option<String>,
     /// The server's QuicDL offer for this connection ([`Self::set_quic_offer`]).
     quic: Option<QuicDlOffer>,
     /// Reusable QuicDL session shared across sequential `.pk3` downloads for `quic`.
@@ -217,6 +229,7 @@ impl DownloadDriver {
         self.server = server;
         self.complete = false;
         self.reconnect_after = false;
+        self.www_base = None;
         if self.mirrors.active() && !self.queue.is_empty() && self.catalog.is_none() {
             self.catalog = Some(spawn_catalog(
                 self.mirrors.urls.clone(),
@@ -282,6 +295,45 @@ impl DownloadDriver {
         self.next()
     }
 
+    /// Advances a `DL_FLAG_DISCON` batch to the next queued pak directly against the server's
+    /// FastDL base URL (`www_base`) without reconnecting between files.
+    fn next_disconnected_http(&mut self) {
+        self.rate.reset();
+        let Some(base) = self.www_base.clone() else {
+            self.current = None;
+            self.queue.clear();
+            self.complete_batch();
+            return;
+        };
+        match self.queue.pop_front() {
+            Some(file) => {
+                info!(file = %file.remote, "Client downloading next pak over HTTP");
+                let transfer = spawn_http(HttpJob {
+                    base,
+                    remote: file.remote.clone(),
+                    local: file.local.clone(),
+                    expected_size: None,
+                    expected_checksum: file.checksum,
+                    home: self.home.clone(),
+                    server: self.server,
+                });
+                self.current = Some(ActiveDownload {
+                    file,
+                    transfer: Transfer::Http {
+                        transfer,
+                        speculative: true,
+                    },
+                    received: 0,
+                    total: None,
+                });
+            }
+            None => {
+                self.current = None;
+                self.complete_batch();
+            }
+        }
+    }
+
     /// Every queued file finished; the caller remounts the VFS (`Com_DownloadsComplete`).
     fn complete_batch(&mut self) {
         self.complete = true;
@@ -334,17 +386,21 @@ impl DownloadDriver {
                 if flags & DL_FLAG_DISCON != 0 {
                     step.commands.push("wwwdl bbl8r".to_owned());
                     self.reconnect_after = true;
+                    self.www_base = Some(base.clone());
                 }
                 cur.total = u64::try_from(size).ok().filter(|&s| s > 0);
-                cur.transfer = Transfer::Http(spawn_http(HttpJob {
-                    base,
-                    remote: cur.file.remote.clone(),
-                    local: cur.file.local.clone(),
-                    expected_size: cur.total,
-                    expected_checksum: cur.file.checksum,
-                    home: self.home.clone(),
-                    server: self.server,
-                }));
+                cur.transfer = Transfer::Http {
+                    transfer: spawn_http(HttpJob {
+                        base,
+                        remote: cur.file.remote.clone(),
+                        local: cur.file.local.clone(),
+                        expected_size: cur.total,
+                        expected_checksum: cur.file.checksum,
+                        home: self.home.clone(),
+                        server: self.server,
+                    }),
+                    speculative: false,
+                };
             }
             DownloadMessage::Block(block) => {
                 if matches!(cur.transfer, Transfer::Requested | Transfer::HttpFailed)
@@ -367,6 +423,7 @@ impl DownloadDriver {
                         cur.transfer = Transfer::Mirror {
                             transfer: spawn_mirror(job),
                             after_http_failure: None,
+                            speculative: false,
                         };
                         cur.received = 0;
                         cur.total = None;
@@ -434,13 +491,17 @@ impl DownloadDriver {
         let Some(cur) = self.current.as_mut() else {
             return step;
         };
-        let (http, mirror, after_http_failure, quic) = match &cur.transfer {
-            Transfer::Http(http) => (http, false, None, false),
+        let (http, mirror, after_http_failure, quic, speculative) = match &cur.transfer {
+            Transfer::Http {
+                transfer,
+                speculative,
+            } => (transfer, false, None, false, *speculative),
             Transfer::Mirror {
                 transfer,
                 after_http_failure,
-            } => (transfer, true, *after_http_failure, false),
-            Transfer::Quic(transfer) => (transfer, false, None, true),
+                speculative,
+            } => (transfer, true, *after_http_failure, false, *speculative),
+            Transfer::Quic(transfer) => (transfer, false, None, true, false),
             _ => return step,
         };
         let mut done = None;
@@ -486,13 +547,13 @@ impl DownloadDriver {
                 cur.total = None;
             }
             Some(Ok(())) if self.reconnect_after => {
-                // `DL_FLAG_DISCON`: the server already dropped us, so `download <next>` could
-                // never be sent. Finish the batch here; the reconnect fetches the remaining paks.
+                // `DL_FLAG_DISCON`: the server already dropped us, but we know its `sv_wwwBaseURL`
+                // and every missing pak's checksum. Fetch the rest of the queue directly over HTTP
+                // before reconnecting once at the end.
                 if let Some(cur) = self.current.take() {
                     self.downloaded.record(cur.file);
                 }
-                self.queue.clear();
-                self.complete_batch();
+                self.next_disconnected_http();
             }
             Some(Ok(())) if mirror && after_http_failure.is_some() => {
                 // Recovered a failed server FastDL download via the official mirror while the
@@ -523,6 +584,16 @@ impl DownloadDriver {
                     cur.transfer = Transfer::HttpFailed;
                     cur.received = 0;
                     cur.total = None;
+                } else if self.reconnect_after && speculative {
+                    // A speculative follow-up pak wasn't on FastDL or mirrors: reconnect cleanly
+                    // so the server can give an authoritative redirect or UDP fallback for it.
+                    warn!(
+                        error = %failure.message,
+                        "speculative disconnected download failed; reconnecting for remaining paks"
+                    );
+                    self.current = None;
+                    self.queue.clear();
+                    self.complete_batch();
                 } else if self.reconnect_after {
                     step.error = Some(failure.message);
                 } else {
@@ -535,8 +606,10 @@ impl DownloadDriver {
             }
             Some(Err(failure)) if self.reconnect_after => {
                 // Disconnected download: the server cannot fall back to UDP, but a mirror can
-                // still provide the file before the reconnect.
-                self.http_failed.insert(cur.file.remote.clone());
+                // still provide the file before reconnecting.
+                if !speculative {
+                    self.http_failed.insert(cur.file.remote.clone());
+                }
                 match mirror_job(
                     &self.mirrors,
                     self.catalog.as_ref(),
@@ -550,9 +623,22 @@ impl DownloadDriver {
                         cur.transfer = Transfer::Mirror {
                             transfer: spawn_mirror(job),
                             after_http_failure: None,
+                            speculative,
                         };
                         cur.received = 0;
                         cur.total = None;
+                    }
+                    _ if speculative => {
+                        // A speculative follow-up pak failed on `www_base` with no mirror copy:
+                        // reconnect cleanly so the server can send its authoritative redirect or
+                        // serve the remaining paks over UDP.
+                        warn!(
+                            error = %failure.message,
+                            "speculative disconnected HTTP download failed; reconnecting for remaining paks"
+                        );
+                        self.current = None;
+                        self.queue.clear();
+                        self.complete_batch();
                     }
                     _ => step.error = Some(failure.message),
                 }
@@ -581,6 +667,7 @@ impl DownloadDriver {
                     cur.transfer = Transfer::Mirror {
                         transfer: spawn_mirror(job),
                         after_http_failure: Some(failure.checksum),
+                        speculative: false,
                     };
                     cur.received = 0;
                     cur.total = None;
@@ -609,7 +696,7 @@ impl DownloadDriver {
     /// Stops the current transfer (cancel / disconnect); the partial file is removed.
     pub fn cancel(&mut self) {
         if let Some(cur) = self.current.take()
-            && let Transfer::Http(http)
+            && let Transfer::Http { transfer: http, .. }
             | Transfer::Mirror { transfer: http, .. }
             | Transfer::Quic(http) = &cur.transfer
         {
@@ -617,6 +704,8 @@ impl DownloadDriver {
         }
         self.quic_session = Arc::new(Mutex::new(None));
         self.queue.clear();
+        self.www_base = None;
+        self.reconnect_after = false;
         self.complete = false;
     }
 
@@ -639,7 +728,7 @@ impl DownloadDriver {
     pub fn transport_label(&self) -> &'static str {
         match self.current.as_ref().map(|c| &c.transfer) {
             Some(Transfer::Quic(_)) => "QUIC",
-            Some(Transfer::Http(_)) => "HTTP",
+            Some(Transfer::Http { .. }) => "HTTP",
             Some(Transfer::Mirror { .. }) => "MIRROR",
             _ => "UDP",
         }

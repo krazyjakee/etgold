@@ -143,7 +143,7 @@ pub fn bg_is_skill_available(config: &PmoveConfig, skill: i32, level: i32) -> bo
 /// `WEAPON_ATTRIBUT_FAST_RELOAD`).
 fn fast_reload(config: &PmoveConfig, weapon: i32) -> bool {
     bg_is_skill_available(config, SK_LIGHT_WEAPONS, SK_LIGHT_WEAPONS_FASTER_RELOAD)
-        && weapon_entry(weapon).attributes & ATTRIBUT_FAST_RELOAD != 0
+        && weapon_entry_for(config.game, weapon).attributes & ATTRIBUT_FAST_RELOAD != 0
 }
 
 /// Weapon state machine (`weaponstate_t`).
@@ -233,7 +233,7 @@ fn akimbo_fire(ps: &PmovePlayerState, weapon: i32) -> bool {
 /// `PM_WeaponAmmoAvailable`.
 #[must_use]
 pub fn pm_weapon_ammo_available(ps: &PmovePlayerState, config: &PmoveConfig, weapon: i32) -> i32 {
-    let wd = weapon_entry(weapon);
+    let wd = weapon_entry_for(config.game, weapon);
     if config.no_weap_clips {
         return ps.ammo[ammo_slot(wd.ammo_index)];
     }
@@ -246,7 +246,7 @@ pub fn pm_weapon_ammo_available(ps: &PmovePlayerState, config: &PmoveConfig, wea
 /// `PM_WeaponClipEmpty`.
 #[must_use]
 pub fn pm_weapon_clip_empty(ps: &PmovePlayerState, config: &PmoveConfig, weapon: i32) -> bool {
-    let wd = weapon_entry(weapon);
+    let wd = weapon_entry_for(config.game, weapon);
     if config.no_weap_clips {
         return ps.ammo[ammo_slot(wd.ammo_index)] == 0;
     }
@@ -260,7 +260,7 @@ pub fn pm_weapon_use_ammo(
     weapon: i32,
     amount: i32,
 ) {
-    let wd = weapon_entry(weapon);
+    let wd = weapon_entry_for(config.game, weapon);
     if config.no_weap_clips {
         ps.ammo[ammo_slot(wd.ammo_index)] -= amount;
     } else {
@@ -632,7 +632,7 @@ pub fn pm_weapon(
         ps.viewlocked = VIEWLOCK_NONE;
         let current = ps.weapon;
         if current != cmd.weapon {
-            pm_begin_weapon_change(ps, cmd, pml, current, cmd.weapon, false);
+            pm_begin_weapon_change(ps, cmd, config.game, pml, current, cmd.weapon, false);
         }
     }
 
@@ -651,7 +651,7 @@ pub fn pm_weapon(
     match ps.weaponstate {
         RELOADING => pm_finish_weapon_reload(ps, cmd, config.game),
         DROPPING | DROPPING_TORELOAD => {
-            pm_finish_weapon_change(ps, cmd);
+            pm_finish_weapon_change(ps, cmd, config.game);
             return;
         }
         RAISING => {
@@ -813,7 +813,7 @@ pub fn pm_weapon(
     }
 
     if !config.game.is_legacy() {
-        pm_etmain_one_shot_fired(ps, cmd, pml);
+        pm_etmain_one_shot_fired(ps, cmd, config.game, pml);
     }
 
     // Fire weapon.
@@ -949,7 +949,7 @@ pub fn pm_weapon(
     }
 
     if config.game.is_legacy() {
-        pm_switch_if_empty(ps, cmd, pml);
+        pm_switch_if_empty(ps, cmd, config.game, pml);
     } else {
         pm_etmain_switch_if_empty(ps);
     }

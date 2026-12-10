@@ -425,6 +425,7 @@ pub fn pm_check_prone<W: PmoveWorld + ?Sized>(
                 pm_begin_weapon_change(
                     ps,
                     input,
+                    config.game,
                     pml,
                     weapon,
                     weapon_entry(weapon).weap_alts,
@@ -447,7 +448,7 @@ pub fn pm_check_prone<W: PmoveWorld + ?Sized>(
                 // instead of switching straight back.
                 let weapon = ps.weapon;
                 let alt = weapon_entry(weapon).weap_alts;
-                pm_begin_weapon_change(ps, input, pml, weapon, alt, false);
+                pm_begin_weapon_change(ps, input, config.game, pml, weapon, alt, false);
                 ps.forced_weapon_select = Some(ForcedWeaponSelect {
                     weapon: alt,
                     during_firing: None,

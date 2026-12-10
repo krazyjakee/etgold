@@ -831,21 +831,44 @@ pub(crate) fn limbo_commit_commands(
     };
     let class = class_number(limbo.selected_class);
     let cg_class = etgold_cgame::PlayerClass::from_i32(i32::from(class)).unwrap_or_default();
-    let weapon1 = weapon_number(&limbo.selected_weapon)
-        .map(|w| cgame_cmds::game_primary_weapon(game, cg_team, w))
+    let weapon1_internal = limbo_primary_weapon_internal(&limbo.selected_weapon, game, cg_team)
         .or_else(|| {
             cgame_cmds::class_primary_weapons(game, cg_team, cg_class)
                 .first()
-                .copied()
+                .map(|w| w.as_i32())
         })
-        .unwrap_or(WeaponId::None);
-    let weapon2 = limbo_secondary(limbo, cg_team, cg_class, weapon1, skills);
-    // Internal numbering is ET:Legacy's; etmain servers expect vanilla `weapon_t`.
+        .unwrap_or(0);
+    let weapon1_for_secondary = WeaponId::from_i32(weapon1_internal).unwrap_or(WeaponId::None);
+    let weapon2 = limbo_secondary(limbo, cg_team, cg_class, weapon1_for_secondary, skills);
+    // Internal numbering is ET:Legacy + extended mod slots; convert back to server wire IDs.
     vec![format!(
         "team {team} {class} {} {}",
-        game.weapon_to_wire(weapon1.as_i32()),
+        game.weapon_to_wire(weapon1_internal),
         game.weapon_to_wire(weapon2.as_i32())
     )]
+}
+
+/// Resolves a Limbo primary weapon label to its internal weapon slot (`0..64`), including
+/// community mod weapons (`M97 Shotgun`, `BAR`, `StG 44`, `Venom`).
+fn limbo_primary_weapon_internal(
+    name: &str,
+    game: ServerGame,
+    team: etgold_cgame::Team,
+) -> Option<i32> {
+    if game == ServerGame::NoQuarter {
+        match name {
+            "M97 Shotgun" => return Some(etgold_physics::WP_MOD_SHOTGUN),
+            "BAR" => return Some(etgold_physics::WP_NQ_BAR),
+            "StG 44" => return Some(etgold_physics::WP_NQ_STG44),
+            "Venom" => return Some(etgold_physics::WP_NQ_VENOM),
+            // No Quarter gives Allied Covert Ops the BAR instead of the FG42.
+            "FG42" if team == etgold_cgame::Team::Allies => {
+                return Some(etgold_physics::WP_NQ_BAR);
+            }
+            _ => {}
+        }
+    }
+    weapon_number(name).map(|w| cgame_cmds::game_primary_weapon(game, team, w).as_i32())
 }
 
 /// The limbo secondary weapon: the hand-picked one while the skills still allow it and it is

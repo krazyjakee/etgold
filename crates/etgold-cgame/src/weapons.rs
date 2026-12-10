@@ -44,9 +44,9 @@ pub use banks::{
     player_mounted, weapon_bank_index, weapon_equiv, weapon_selectable, zoom_limits,
 };
 use banks::{
-    WEAP_BANK_SWITCH_ORDER, WeaponSelectCheck, alt_of, ammo_at, bank_len, check_weapon_selectable,
-    is_rifle, next_bank_weap, next_weap_in_bank, next_weap_in_bank_bynum, prev_bank_weap,
-    prev_weap_in_bank, prev_weap_in_bank_bynum,
+    WEAP_BANK_SWITCH_ORDER, WeaponSelectCheck, alt_of, ammo_at, bank_len, bank_slot,
+    check_weapon_selectable, is_rifle, next_bank_weap, next_weap_in_bank, next_weap_in_bank_bynum,
+    prev_bank_weap, prev_weap_in_bank, prev_weap_in_bank_bynum,
 };
 pub use selection::{
     WeaponSelectConfig, WeaponSelectContext, WeaponSelection, mortar_crouch_eye_in_water,

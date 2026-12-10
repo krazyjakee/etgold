@@ -99,25 +99,52 @@ impl PlayerClass {
     #[must_use]
     pub fn primary_weapons_in(self, team: Team, game: ServerGame) -> &'static [&'static str] {
         match (game, self, team) {
-            // ET:Legacy `legacy` and No Quarter (`nq`): WP_MORTAR2, WP_MOBILE_BROWNING,
-            // WP_BAZOOKA and WP_MP34.
-            (ServerGame::Legacy | ServerGame::NoQuarter, Self::Soldier, Team::Axis) => &[
+            // No Quarter (`nq` `bg_classes.c`): BAR, StG 44, M97 Shotgun, Venom, Browning,
+            // Bazooka, Granatwerfer, MP 34; Allied Covert Ops gets BAR instead of FG42.
+            (ServerGame::NoQuarter, Self::Soldier, Team::Axis) => &[
+                "StG 44",
+                "Mobile MG42",
+                "Flamethrower",
+                "Panzerfaust",
+                "Granatwerfer",
+                "Venom",
+            ],
+            (ServerGame::NoQuarter, Self::Soldier, _) => &[
+                "BAR",
+                "Mobile Browning",
+                "Flamethrower",
+                "Bazooka",
+                "Mortar",
+                "Venom",
+            ],
+            (ServerGame::NoQuarter, Self::Engineer, Team::Axis) => {
+                &["MP40", "K43 Rifle Grenade", "M97 Shotgun"]
+            }
+            (ServerGame::NoQuarter, Self::Engineer, _) => {
+                &["Thompson", "M1 Garand Rifle Grenade", "M97 Shotgun"]
+            }
+            (ServerGame::NoQuarter, Self::FieldOps, Team::Axis) => &["MP40", "M97 Shotgun"],
+            (ServerGame::NoQuarter, Self::FieldOps, _) => &["Thompson", "M97 Shotgun"],
+            (ServerGame::NoQuarter, Self::CovertOps, Team::Axis) => {
+                &["MP 34", "FG42", "K43 Scoped"]
+            }
+            (ServerGame::NoQuarter, Self::CovertOps, _) => &["Sten", "BAR", "M1 Garand Scoped"],
+            // ET:Legacy `legacy`: WP_MORTAR2, WP_MOBILE_BROWNING, WP_BAZOOKA and WP_MP34.
+            (ServerGame::Legacy, Self::Soldier, Team::Axis) => &[
                 "MP40",
                 "Mobile MG42",
                 "Flamethrower",
                 "Panzerfaust",
                 "Granatwerfer",
             ],
-            (ServerGame::Legacy | ServerGame::NoQuarter, Self::Soldier, _) => &[
+            (ServerGame::Legacy, Self::Soldier, _) => &[
                 "Thompson",
                 "Mobile Browning",
                 "Flamethrower",
                 "Bazooka",
                 "Mortar",
             ],
-            (ServerGame::Legacy | ServerGame::NoQuarter, Self::CovertOps, Team::Axis) => {
-                &["MP 34", "FG42", "K43 Scoped"]
-            }
+            (ServerGame::Legacy, Self::CovertOps, Team::Axis) => &["MP 34", "FG42", "K43 Scoped"],
             (_, class, team) => class.vanilla_primary_weapons(team),
         }
     }

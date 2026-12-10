@@ -11,8 +11,8 @@ use super::{
     WEAPON_TYPE_RIFLENADE, WEAPON_TYPE_SCOPED, WEAPON_TYPE_SET, WP_DYNAMITE, WP_GRENADE_LAUNCHER,
     WP_GRENADE_PINEAPPLE, WP_LANDMINE, WP_NONE, WP_PANZERFAUST, WP_SATCHEL, WP_SATCHEL_DET,
     WP_SMOKE_BOMB, WP_SMOKE_MARKER, ammo_slot, clear_weapon_bit, continue_weapon_anim, fast_reload,
-    idle_anim_for_weapon, is_valid_weapon, owns_weapon, reload_anim_for_weapon, start_weapon_anim,
-    weapon_entry, weapon_entry_for, weapon_has_all_types, weapon_has_type,
+    idle_anim_for_weapon, is_valid_weapon_for, owns_weapon, reload_anim_for_weapon,
+    start_weapon_anim, weapon_entry, weapon_entry_for,
 };
 use crate::game_profile::GameProfile;
 use crate::pm_events::{
@@ -34,7 +34,7 @@ pub(super) fn pm_begin_weapon_reload(
     if ps.weaponstate != READY && ps.weaponstate != FIRING {
         return;
     }
-    if !is_valid_weapon(weapon) {
+    if !is_valid_weapon_for(config.game, weapon) {
         return;
     }
     let wd = weapon_entry_for(config.game, weapon);
@@ -88,6 +88,7 @@ pub(super) fn pm_begin_weapon_reload(
 pub(crate) fn pm_begin_weapon_change(
     ps: &mut PmovePlayerState,
     cmd: &PmoveInput,
+    game: crate::GameProfile,
     pml: &PmoveLocals,
     old_weapon: i32,
     new_weapon: i32,
@@ -96,13 +97,13 @@ pub(crate) fn pm_begin_weapon_change(
     if ps.pm_flags.contains(PmFlags::RESPAWNED) {
         return;
     }
-    if !is_valid_weapon(new_weapon) || !owns_weapon(ps.weapons, new_weapon) {
+    if !is_valid_weapon_for(game, new_weapon) || !owns_weapon(ps.weapons, new_weapon) {
         return;
     }
     if matches!(ps.weaponstate, DROPPING | DROPPING_TORELOAD | RELOADING) {
         return;
     }
-    let old = weapon_entry(old_weapon);
+    let old = weapon_entry_for(game, old_weapon);
     // Don't allow another switch while still swapping the alt weapon.
     let anim = ps.weap_anim & !ANIM_TOGGLEBIT;
     if old.weap_alts != 0
@@ -123,9 +124,9 @@ pub(crate) fn pm_begin_weapon_change(
             bg_add_predictable_event(ps, EV_CHANGE_WEAPON_2, 0);
             if old.kind & WEAPON_TYPE_PISTOL != 0 && old.attributes & ATTRIBUT_SILENCED != 0 {
                 start_weapon_anim(ps, cmd, WEAP_ALTSWITCHTO);
-                ps.weapon_time += weapon_entry(new_weapon).alt_switch_time_to;
+                ps.weapon_time += weapon_entry_for(game, new_weapon).alt_switch_time_to;
             }
-            if weapon_has_type(new_weapon, WEAPON_TYPE_SET) {
+            if weapon_entry_for(game, new_weapon).kind & WEAPON_TYPE_SET != 0 {
                 // `AxisToAngles({ pml.forward, forward x right, pml.right })`: pitch and yaw come
                 // from `pml.forward`, which `PM_WalkMove` projected onto the ground plane (and
                 // `PM_AirMove` flattened), so a set mortar / bipod centres on the slope, not on
@@ -135,17 +136,18 @@ pub(crate) fn pm_begin_weapon_change(
         }
     } else {
         // Ensure the side-arm / rifle-grenade variant matches the attachment state.
-        let nw = weapon_entry(new_weapon);
+        let nw = weapon_entry_for(game, new_weapon);
         let ssa = ps.ext.silenced_side_arm;
         if (nw.kind & WEAPON_TYPE_PISTOL != 0
             && nw.attributes & ATTRIBUT_AKIMBO == 0
             && ((nw.attributes & ATTRIBUT_SILENCED != 0 && ssa & 1 == 0)
                 || (nw.attributes & ATTRIBUT_SILENCED == 0 && ssa & 1 != 0)))
-            || (nw.kind & WEAPON_TYPE_RIFLE != 0 && ssa & 2 != 0)
-            || (nw.kind & WEAPON_TYPE_RIFLENADE != 0 && ssa & 2 == 0)
+            || (nw.kind & WEAPON_TYPE_RIFLE != 0 && ssa & 2 != 0 && nw.weap_alts != 0)
+            || (nw.kind & WEAPON_TYPE_RIFLENADE != 0 && ssa & 2 == 0 && nw.weap_alts != 0)
         {
             new_weapon = nw.weap_alts;
-            ps.weapon_delay += old.switch_time_begin + weapon_entry(new_weapon).switch_time_finish;
+            ps.weapon_delay +=
+                old.switch_time_begin + weapon_entry_for(game, new_weapon).switch_time_finish;
         }
         bg_add_predictable_event(ps, EV_CHANGE_WEAPON, 0);
         start_weapon_anim(ps, cmd, WEAP_DROP);
@@ -157,10 +159,14 @@ pub(crate) fn pm_begin_weapon_change(
 }
 
 /// `PM_FinishWeaponChange`.
-pub(super) fn pm_finish_weapon_change(ps: &mut PmovePlayerState, cmd: &PmoveInput) {
+pub(super) fn pm_finish_weapon_change(
+    ps: &mut PmovePlayerState,
+    cmd: &PmoveInput,
+    game: crate::GameProfile,
+) {
     let old_weapon = ps.weapon;
     let mut new_weapon = ps.next_weapon;
-    if !is_valid_weapon(new_weapon) || !owns_weapon(ps.weapons, new_weapon) {
+    if !is_valid_weapon_for(game, new_weapon) || !owns_weapon(ps.weapons, new_weapon) {
         new_weapon = WP_NONE;
     }
 
@@ -171,7 +177,7 @@ pub(super) fn pm_finish_weapon_change(ps: &mut PmovePlayerState, cmd: &PmoveInpu
         RAISING
     };
 
-    let nw = weapon_entry(new_weapon);
+    let nw = weapon_entry_for(game, new_weapon);
     if nw.kind & WEAPON_TYPE_SCOPED != 0 {
         // Initially at lowest accuracy.
         ps.aim_spread_scale = AIMSPREAD_MAXSPREAD;
@@ -192,7 +198,7 @@ pub(super) fn pm_finish_weapon_change(ps: &mut PmovePlayerState, cmd: &PmoveInpu
         return;
     }
 
-    let old = weapon_entry(old_weapon);
+    let old = weapon_entry_for(game, old_weapon);
     if old.weap_alts == new_weapon {
         if (nw.kind & WEAPON_TYPE_RIFLE != 0 && ps.ammoclip[ammo_slot(old.ammo_index)] == 0)
             || (old.kind & WEAPON_TYPE_PISTOL != 0 && old.attributes & ATTRIBUT_SILENCED != 0)
@@ -281,7 +287,7 @@ pub(super) fn pm_check_for_reload(
 
     if do_reload {
         if wd.kind & WEAPON_TYPE_SCOPED != 0 {
-            pm_begin_weapon_change(ps, cmd, pml, weapon, wd.weap_alts, true);
+            pm_begin_weapon_change(ps, cmd, config.game, pml, weapon, wd.weap_alts, true);
         }
         pm_begin_weapon_reload(ps, cmd, config, weapon);
     }
@@ -295,6 +301,7 @@ pub(super) fn pm_check_for_reload(
 pub(super) fn pm_etmain_one_shot_fired(
     ps: &mut PmovePlayerState,
     cmd: &PmoveInput,
+    game: crate::GameProfile,
     pml: &PmoveLocals,
 ) {
     let weapon = ps.weapon;
@@ -308,7 +315,7 @@ pub(super) fn pm_etmain_one_shot_fired(
     if weapon == WP_SATCHEL {
         ps.ammoclip[WP_SATCHEL_DET as usize] = 1;
         ps.ammoclip[WP_SATCHEL as usize] = 0;
-        pm_begin_weapon_change(ps, cmd, pml, WP_SATCHEL, WP_SATCHEL_DET, false);
+        pm_begin_weapon_change(ps, cmd, game, pml, WP_SATCHEL, WP_SATCHEL_DET, false);
     }
 }
 
@@ -333,9 +340,14 @@ pub(super) fn pm_etmain_switch_if_empty(ps: &mut PmovePlayerState) {
 }
 
 /// `PM_SwitchIfEmpty` (ET:Legacy).
-pub(super) fn pm_switch_if_empty(ps: &mut PmovePlayerState, cmd: &PmoveInput, pml: &PmoveLocals) {
+pub(super) fn pm_switch_if_empty(
+    ps: &mut PmovePlayerState,
+    cmd: &PmoveInput,
+    game: crate::GameProfile,
+    pml: &PmoveLocals,
+) {
     let weapon = ps.weapon;
-    let wd = weapon_entry(weapon);
+    let wd = weapon_entry_for(game, weapon);
     if wd.firing_mode & (FIRING_MODE_ONE_SHOT | FIRING_MODE_THROWABLE) == 0
         || weapon == WP_SATCHEL_DET
     {
@@ -364,10 +376,10 @@ pub(super) fn pm_switch_if_empty(ps: &mut PmovePlayerState, cmd: &PmoveInput, pm
     } else if weapon == WP_SATCHEL {
         ps.ammoclip[WP_SATCHEL_DET as usize] = 1;
         ps.ammoclip[WP_SATCHEL as usize] = 0;
-        pm_begin_weapon_change(ps, cmd, pml, WP_SATCHEL, WP_SATCHEL_DET, false);
+        pm_begin_weapon_change(ps, cmd, game, pml, WP_SATCHEL, WP_SATCHEL_DET, false);
     }
     if wd.kind & WEAPON_TYPE_RIFLENADE != 0 {
-        pm_begin_weapon_change(ps, cmd, pml, weapon, wd.weap_alts, false);
+        pm_begin_weapon_change(ps, cmd, game, pml, weapon, wd.weap_alts, false);
     }
     bg_add_predictable_event(ps, EV_NOAMMO, 0);
 }
@@ -387,10 +399,10 @@ pub fn pm_forced_weapon_switches(
     pml: &PmoveLocals,
 ) {
     let weapon = ps.weapon;
-    let wd = weapon_entry(weapon);
-    if weapon_has_all_types(weapon, WEAPON_TYPE_MG | WEAPON_TYPE_SET) {
+    let wd = weapon_entry_for(config.game, weapon);
+    if wd.kind & (WEAPON_TYPE_MG | WEAPON_TYPE_SET) == (WEAPON_TYPE_MG | WEAPON_TYPE_SET) {
         if !ps.eflags.contains(EntityFlags::PRONE) {
-            pm_begin_weapon_change(ps, cmd, pml, weapon, wd.weap_alts, false);
+            pm_begin_weapon_change(ps, cmd, config.game, pml, weapon, wd.weap_alts, false);
             // Read after the (possibly refused) switch, like the reference.
             ps.forced_weapon_select = Some(ForcedWeaponSelect {
                 weapon: wd.weap_alts,
@@ -409,14 +421,14 @@ pub fn pm_forced_weapon_switches(
             && cmd.server_time > ps.ext.switch_to_scope_time + 200)
             || (ps.ext.air_time != 0 && cmd.server_time > ps.ext.air_time + 500)
         {
-            pm_begin_weapon_change(ps, cmd, pml, weapon, wd.weap_alts, false);
+            pm_begin_weapon_change(ps, cmd, config.game, pml, weapon, wd.weap_alts, false);
             ps.forced_weapon_select = Some(ForcedWeaponSelect {
                 weapon: wd.weap_alts,
                 during_firing: None,
             });
         }
     } else if weapon == WP_SATCHEL_DET && ps.ammoclip[WP_SATCHEL_DET as usize] == 0 {
-        pm_begin_weapon_change(ps, cmd, pml, WP_SATCHEL_DET, WP_SATCHEL, true);
+        pm_begin_weapon_change(ps, cmd, config.game, pml, WP_SATCHEL_DET, WP_SATCHEL, true);
         ps.forced_weapon_select = Some(ForcedWeaponSelect {
             weapon: WP_SATCHEL,
             during_firing: Some(ps.weaponstate == FIRING),

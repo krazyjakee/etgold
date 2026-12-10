@@ -359,6 +359,20 @@ pub fn weapon_icon_path(weapon_name: &str) -> Option<&'static str> {
         "icons/iconw_sten_1_select"
     } else if has("fg 42") || has("fg42") {
         "icons/iconw_fg42_1_select"
+    } else if has("stg 44") || has("stg44") {
+        "icons/iconw_stg44_1_select"
+    } else if has("shotgun") {
+        "icons/iconw_shotgun_1_select"
+    } else if has("venom") {
+        "icons/iconw_venom_1_select"
+    } else if has("ppsh") {
+        "icons/iconw_ppsh_1_select"
+    } else if has("johnson") {
+        "icons/iconw_fg42_1_select"
+    } else if has("portal") {
+        "icons/iconw_colt_1_select"
+    } else if n == "bar" || n.starts_with("bar ") {
+        "icons/iconw_bar_1_select"
     } else if has("m7") {
         "icons/iconw_m1_garand_gren_1_select"
     } else if has("gpg40") {
@@ -425,6 +439,10 @@ pub fn stock_weapon_icon_fallback(path: &str) -> Option<&'static str> {
         "icons/iconw_mortar_ax_1_select" => "icons/iconw_mortar_1_select",
         "icons/iconw_mp34_1_select" => "icons/iconw_mp40_1_select",
         "icons/iconw_knife_kbar_1_select" => "icons/iconw_knife_1_select",
+        "icons/iconw_stg44_1_select" | "icons/iconw_ppsh_1_select" => "icons/iconw_mp40_1_select",
+        "icons/iconw_shotgun_1_select" => "icons/iconw_kar98_1_select",
+        "icons/iconw_venom_1_select" => "icons/iconw_mg42_1_select",
+        "icons/iconw_bar_1_select" => "icons/iconw_fg42_1_select",
         "icons/iconw_akimbocolts_1_select" => "icons/iconw_colt_1_select",
         "icons/iconw_akimbolugers_1_select" => "icons/iconw_luger_1_select",
         "icons/iconw_silencedluger_1_select"

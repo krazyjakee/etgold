@@ -143,24 +143,63 @@ const WEAPON_BANK_INDEX_LUT: [Option<(usize, usize)>; 64] = {
     lut
 };
 
-/// `CG_WeaponIndex`: `(bank, cycle)` of a weapon in [`WEAPON_BANKS_MP`] (`None` for alternates).
+/// Extended community mod weapons (`56..=62`) appended to stock banks so players can cycle and
+/// select mod weapons (Shotgun, BAR, StG 44, Venom, PPSh-41, Portal Gun, Poison Syringe,
+/// Tripmine, etc.) with bank keys and scroll wheel. Only owned weapons are selectable.
+const fn bank_extra_weapons(bank: usize) -> &'static [i32] {
+    match bank {
+        3 => &[56, 58, 59, 60, 61, 62],
+        5 => &[57],
+        _ => &[],
+    }
+}
+
+/// `CG_WeaponIndex`: `(bank, cycle)` of a weapon in [`WEAPON_BANKS_MP`] (or its community mod
+/// extension slots `56..=62`; `None` for alternates).
 #[must_use]
 pub const fn weapon_bank_index(weapon: i32) -> Option<(usize, usize)> {
-    if weapon <= 0 || (weapon as usize) >= WeaponId::ALL.len() {
+    if weapon <= 0 || weapon >= 64 {
         return None;
     }
-    WEAPON_BANK_INDEX_LUT[weapon as usize]
+    if (weapon as usize) < WeaponId::ALL.len() {
+        return WEAPON_BANK_INDEX_LUT[weapon as usize];
+    }
+    // Extended community mod weapon slots (`56..=62`).
+    match weapon {
+        56 => Some((3, 18)), // WP_MOD_SHOTGUN
+        57 => Some((5, 4)),  // WP_MOD_POISON_SYRINGE
+        58 => Some((3, 19)), // WP_MOD_THROWING_KNIFE / WP_NQ_BAR
+        59 => Some((3, 20)), // WP_MOD_PPSH / WP_NQ_BAR_SET
+        60 => Some((3, 21)), // WP_MOD_TRIPMINE / WP_NQ_STG44
+        61 => Some((3, 22)), // WP_MOD_ARTILLERY / WP_NQ_VENOM
+        62 => Some((3, 23)), // WP_MOD_PORTAL_GUN / WP_NQ_JOHNSON
+        _ => None,
+    }
 }
 
-fn bank_slot(bank: usize, cycle: usize) -> i32 {
-    WEAPON_BANKS_MP[bank % MAX_WEAP_BANKS_MP][cycle % MAX_WEAPS_IN_BANK_MP].as_i32()
-}
-
-pub(super) fn bank_len(bank: usize) -> usize {
+fn stock_bank_len(bank: usize) -> usize {
     WEAPON_BANKS_MP[bank % MAX_WEAP_BANKS_MP]
         .iter()
         .take_while(|w| **w != WeaponId::None)
         .count()
+}
+
+pub(super) fn bank_slot(bank: usize, cycle: usize) -> i32 {
+    let b = bank % MAX_WEAP_BANKS_MP;
+    let stock_len = stock_bank_len(b);
+    if cycle < stock_len {
+        WEAPON_BANKS_MP[b][cycle].as_i32()
+    } else {
+        bank_extra_weapons(b)
+            .get(cycle - stock_len)
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+pub(super) fn bank_len(bank: usize) -> usize {
+    let b = bank % MAX_WEAP_BANKS_MP;
+    stock_bank_len(b) + bank_extra_weapons(b).len()
 }
 
 /// `getNextWeapInBank` over the populated slots of `bank`, wrapping cleanly without collapsing
@@ -180,21 +219,12 @@ pub(super) fn next_weap_in_bank_bynum(weapon: i32) -> i32 {
 
 /// `getPrevWeapInBank` (empty banks yield `WP_NONE` instead of spinning forever).
 pub(super) fn prev_weap_in_bank(bank: usize, cycle: i32) -> i32 {
-    if bank_slot(bank, 0) == 0 {
+    let len = bank_len(bank);
+    if len == 0 {
         return 0;
     }
-    let max = MAX_WEAPS_IN_BANK_MP as i32;
-    let mut cycle = cycle - 1;
-    if cycle < 0 {
-        cycle = max - 1;
-    }
-    while bank_slot(bank, cycle as usize) == 0 {
-        cycle -= 1;
-        if cycle < 0 {
-            cycle = max - 1;
-        }
-    }
-    bank_slot(bank, cycle as usize)
+    let prev = (cycle - 1).rem_euclid(len as i32) as usize;
+    bank_slot(bank, prev)
 }
 
 pub(super) fn prev_weap_in_bank_bynum(weapon: i32) -> i32 {
@@ -217,12 +247,9 @@ pub(super) fn prev_bank_weap(bank: i32, cycle: usize, same_bank_position: bool) 
         if same_bank_position && bank_slot(b, cycle) != 0 {
             return bank_slot(b, cycle);
         }
-        if let Some(w) = (0..MAX_WEAPS_IN_BANK_MP)
-            .rev()
-            .map(|i| bank_slot(b, i))
-            .find(|w| *w != 0)
-        {
-            return w;
+        let len = bank_len(b);
+        if len > 0 {
+            return bank_slot(b, len - 1);
         }
     }
     0
@@ -238,9 +265,23 @@ pub(super) fn ammo_at(values: &[i16], index: i32) -> i32 {
     i32::from(values[index.clamp(0, values.len() as i32 - 1) as usize])
 }
 
-/// `CG_WeaponHasAmmo`: melee weapons and pliers never run dry.
+/// `CG_WeaponHasAmmo`: melee weapons, pliers, and infinite-ammo mod tools never run dry.
 #[must_use]
 pub fn weapon_has_ammo(ps: &PlayerState, weapon: i32) -> bool {
+    if (56..64).contains(&weapon) {
+        // Extended mod weapons store ammo in their own slot; deployed BAR (`59`) shares `58`,
+        // scoped Johnson (`63`) shares `62`, and ETJump Portal Gun (`62`) has unlimited ammo.
+        if weapon == 62 {
+            return true;
+        }
+        let has_own = ammo_at(&ps.ammo, weapon) != 0 || ammo_at(&ps.ammoclip, weapon) != 0;
+        let has_shared = match weapon {
+            59 => ammo_at(&ps.ammo, 58) != 0 || ammo_at(&ps.ammoclip, 58) != 0,
+            63 => ammo_at(&ps.ammo, 62) != 0 || ammo_at(&ps.ammoclip, 62) != 0,
+            _ => false,
+        };
+        return has_own || has_shared;
+    }
     let e = weapon_entry(weapon);
     if e.kind & WEAPON_TYPE_MELEE != 0 || weapon == WeaponId::Pliers.as_i32() {
         return true;

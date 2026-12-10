@@ -919,8 +919,8 @@ impl WeaponSelection {
                 || ws == W::Adrenaline.as_i32()
             {
                 for &bank in &WEAP_BANK_SWITCH_ORDER {
-                    for w in WEAPON_BANKS_MP[bank].iter().take_while(|w| **w != W::None) {
-                        let w = w.as_i32();
+                    for i in 0..bank_len(bank) {
+                        let w = bank_slot(bank, i);
                         if !Self::selectable(ctx, w) {
                             continue;
                         }
@@ -942,8 +942,8 @@ impl WeaponSelection {
         }
 
         for &bank in &WEAP_BANK_SWITCH_ORDER {
-            for w in WEAPON_BANKS_MP[bank].iter().take_while(|w| **w != W::None) {
-                let w = w.as_i32();
+            for i in 0..bank_len(bank) {
+                let w = bank_slot(bank, i);
                 if weapon_entry(w).kind & WEAPON_TYPE_RIFLENADE != 0 {
                     continue;
                 }

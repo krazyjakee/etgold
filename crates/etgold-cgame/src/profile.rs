@@ -150,12 +150,16 @@ pub fn normalize_entity_state(es: &mut EntityState, game: GameProfile) {
         return;
     }
     let et_events = game.et_events_base();
+    let is_temp_event = es.e_type >= et_events;
+    if !is_temp_event {
+        es.e_type = game.entity_type_from_wire(es.e_type);
+    }
     let player = matches!(es.e_type, ET_PLAYER | ET_CORPSE);
     // `G_ExplodeMissile` sets `eType = ET_GENERAL (0)` while preserving `weapon` on the
     // exploding missile entity so the client selects the right explosion sound/VFX.
     let exploding_general =
         es.e_type == 0 && es.weapon != 0 && (es.event != 0 || es.event_sequence != 0);
-    if player || es.e_type == ET_MISSILE || es.e_type >= et_events || exploding_general {
+    if player || es.e_type == ET_MISSILE || is_temp_event || exploding_general {
         es.weapon = game.weapon_from_wire(es.weapon);
     }
     // Vanilla W:ET 2.60b / `etmain` (and No Quarter / ETJump) encodes landmine state in
@@ -177,9 +181,9 @@ pub fn normalize_entity_state(es: &mut EntityState, game: GameProfile) {
         es.powerups = remap_powerup_bits(es.powerups, game);
     }
 
-    // Move temp entities from the server's `ET_EVENTS` base (61 vanilla, 62 NQ, 70 ETJump) to
-    // ETGold's internal `ET_EVENTS_LEGACY` base and internal event number.
-    if es.e_type >= et_events {
+    // Move temp entities from the server's `ET_EVENTS` base (58 NQ 1.2.x, 61 vanilla, 70 ETJump)
+    // to ETGold's internal `ET_EVENTS_LEGACY` base and internal event number.
+    if is_temp_event {
         es.e_type = ET_EVENTS_LEGACY
             + EntityEvent::internal_raw_from_wire(es.e_type - et_events, game);
         // Normalize `meansOfDeath_t` carried in `EV_OBITUARY`'s `eventParm`.
@@ -547,8 +551,8 @@ mod tests {
         assert_eq!(nq_ps.server_cursor_hint, 38); // internal HINT_BUILD
 
         let mut nq_obit = EntityState {
-            e_type: 62 + 56,
-            event_parm: 68, // NQ MOD_STG44
+            e_type: 58 + 65, // NQ 1.2.9 ET_EVENTS (58) + EV_OBITUARY (65)
+            event_parm: 68,  // NQ MOD_STG44
             ..EntityState::default()
         };
         normalize_entity_state(&mut nq_obit, GameProfile::NoQuarter);
@@ -561,5 +565,17 @@ mod tests {
             crate::events::MeansOfDeath::from_i32(nq_obit.event_parm).display_name(),
             "StG 44"
         );
+
+        // NQ 1.2.9 ET_CORPSE (38 -> internal 41) & EV_STEP_4 (12 -> 12, NOT EV_FALL_DMG_10).
+        let mut nq_corpse = EntityState {
+            e_type: 38,
+            weapon: 51,
+            event: 12,
+            ..EntityState::default()
+        };
+        normalize_entity_state(&mut nq_corpse, GameProfile::NoQuarter);
+        assert_eq!(nq_corpse.e_type, ET_CORPSE);
+        assert_eq!(nq_corpse.weapon, etgold_physics::WP_NQ_BAR);
+        assert_eq!(nq_corpse.event, EntityEvent::Step4.as_raw());
     }
 }

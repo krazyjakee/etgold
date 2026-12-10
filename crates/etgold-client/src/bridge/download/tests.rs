@@ -411,15 +411,25 @@ fn udp_oversized_announcement_is_an_error_not_a_skip() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// Feeds an HTTP worker result straight into the driver.
+/// Feeds an HTTP worker result straight into the driver, preserving any `speculative` flag.
 fn fake_http(driver: &mut DownloadDriver, result: Result<(), HttpFailure>) {
     let (tx, rx) = channel();
     tx.send(HttpUpdate::Done(result)).unwrap();
     if let Some(cur) = driver.current.as_mut() {
-        cur.transfer = Transfer::Http(HttpTransfer {
-            cancel: Arc::new(AtomicBool::new(false)),
-            rx: Mutex::new(rx),
-        });
+        let speculative = matches!(
+            cur.transfer,
+            Transfer::Http {
+                speculative: true,
+                ..
+            }
+        );
+        cur.transfer = Transfer::Http {
+            transfer: HttpTransfer {
+                cancel: Arc::new(AtomicBool::new(false)),
+                rx: Mutex::new(rx),
+            },
+            speculative,
+        };
     }
 }
 
@@ -436,17 +446,57 @@ fn two_files() -> Vec<PendingDownload> {
 }
 
 #[test]
-fn disconnected_www_download_completes_the_batch_after_each_file() {
+fn disconnected_www_download_batches_remaining_files_before_reconnecting() {
     let mut driver = DownloadDriver::default();
     driver.start(two_files(), std::env::temp_dir(), None);
     driver.reconnect_after = true;
+    driver.www_base = Some("http://192.0.2.1/et".to_owned());
+
+    // File 1 completes: stays active and immediately starts file 2 from `www_base` without
+    // sending any commands on the dead connection or reconnecting yet.
     fake_http(&mut driver, Ok(()));
     let step = driver.poll_http();
-    // No `download <file2>` on the dead connection; reconnect instead.
+    assert!(step.commands.is_empty());
+    assert!(step.error.is_none());
+    assert!(!driver.complete);
+    assert!(driver.is_active());
+    assert_eq!(driver.file_number(), 2);
+    assert_eq!(driver.transport_label(), "HTTP");
+    assert_eq!(driver.downloaded().names(), ["etmain/one.pk3"]);
+
+    // File 2 completes: now the whole batch finishes and triggers a single reconnect.
+    fake_http(&mut driver, Ok(()));
+    let step = driver.poll_http();
     assert!(step.commands.is_empty());
     assert!(step.error.is_none());
     assert!(driver.complete);
-    assert!(driver.is_active());
+    assert!(driver.reconnect_after);
+    assert_eq!(
+        driver.downloaded().names(),
+        ["etmain/one.pk3", "etmain/two.pk3"]
+    );
+}
+
+#[test]
+fn disconnected_www_speculative_failure_reconnects_cleanly_for_remaining_files() {
+    let mut driver = DownloadDriver::default();
+    driver.start(two_files(), std::env::temp_dir(), None);
+    driver.reconnect_after = true;
+    driver.www_base = Some("http://192.0.2.1/et".to_owned());
+
+    // File 1 succeeds, starting speculative file 2.
+    fake_http(&mut driver, Ok(()));
+    let _ = driver.poll_http();
+    assert_eq!(driver.file_number(), 2);
+
+    // File 2 isn't on the shared FastDL base (404): finish batch cleanly to reconnect once and
+    // let the server redirect/serve file 2 instead of aborting with a disconnect error.
+    fake_http(&mut driver, Err(failure("404")));
+    let step = driver.poll_http();
+    assert!(step.commands.is_empty());
+    assert!(step.error.is_none());
+    assert!(driver.complete);
+    assert!(driver.reconnect_after);
     assert_eq!(driver.downloaded().names(), ["etmain/one.pk3"]);
 }
 
@@ -703,17 +753,25 @@ fn with_mirror(driver: &mut DownloadDriver, index: MirrorIndex) {
     });
 }
 
-/// Feeds a mirror worker result straight into the driver.
+/// Feeds a mirror worker result straight into the driver, preserving any `speculative` flag.
 fn fake_mirror(driver: &mut DownloadDriver, result: Result<(), HttpFailure>) {
     let (tx, rx) = channel();
     tx.send(HttpUpdate::Done(result)).unwrap();
     if let Some(cur) = driver.current.as_mut() {
+        let speculative = matches!(
+            cur.transfer,
+            Transfer::Mirror {
+                speculative: true,
+                ..
+            }
+        );
         cur.transfer = Transfer::Mirror {
             transfer: HttpTransfer {
                 cancel: Arc::new(AtomicBool::new(false)),
                 rx: Mutex::new(rx),
             },
             after_http_failure: None,
+            speculative,
         };
     }
 }
