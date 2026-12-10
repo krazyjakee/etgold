@@ -541,8 +541,8 @@ pub fn sync_viewmodel_system(
             .file
             .offset
             .map_or(glam::Vec3::ZERO, glam::Vec3::from);
-        hand_origin +=
-            view_axis * (offset + weap_offset + scratch.gun_offset + glam::Vec3::new(0.0, 0.0, fov_z));
+        hand_origin += view_axis
+            * (offset + weap_offset + scratch.gun_offset + glam::Vec3::new(0.0, 0.0, fov_z));
         hand_angles += sway;
         let hand_axis = angles_to_axis(hand_angles);
         if scratch.gun_fov_offset == 0 {

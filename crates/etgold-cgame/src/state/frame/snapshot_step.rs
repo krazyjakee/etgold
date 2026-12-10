@@ -14,7 +14,6 @@ use crate::engine_api::{
     CGameAudioEvent, CGameFrameInput, CGameHitEvent, CGameHudAlert, CGameOutput, CHAN_ITEM,
     CHAN_WEAPON, HitEventKind, HudAlertChannel, SOUND_RANGE_DEFAULT,
 };
-use crate::profile::GameProfile;
 use crate::events::{EventContext, et_events_base};
 use crate::interp::{
     InterpolatedEntity, SOLID_BMODEL, find_entity_by_num, find_interpolated_by_num,
@@ -23,6 +22,7 @@ use crate::predict::{
     MoverPose, PredictionFrame, PredictionState, TriggerVolume, can_touch_triggers,
     net_pm_type_to_physics, trigger_volume_touched,
 };
+use crate::profile::GameProfile;
 use crate::state::loop_sounds::{
     LOCAL_ON_FIRE_DURATION_MS, angles_forward, burning_entity_loop_sounds, crandom,
     entity_is_invulnerable, flamethrower_loop_sounds, held_weapon_loop_sound,

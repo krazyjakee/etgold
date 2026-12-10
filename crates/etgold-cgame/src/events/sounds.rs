@@ -172,20 +172,9 @@ pub(super) fn resolve_knife_impact_sound(
     (sound, volume)
 }
 
-/// Resolve bullet impact sound and volume from `.weap` `impactSound` / `impactSoundVolume`,
-/// falling back to [`stock_bullet_impact_sound`] and volume `64`.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(super) fn resolve_bullet_impact_sound(
-    assets: &WeaponAssetTable,
-    weapon: WeaponId,
-    surface: SoundSurface,
-    variant: u32,
-) -> (String, f32) {
-    resolve_bullet_impact_sound_raw(assets, weapon.as_i32(), surface, variant)
-}
-
 /// Resolve bullet impact sound and volume for any internal weapon ID (`0..64`, including extended
-/// mod weapons), checking its `.weap` override before falling back to stock clips.
+/// mod weapons), checking `.weap` `impactSound` / `impactSoundVolume` before falling back to
+/// [`stock_bullet_impact_sound`] and volume `64`.
 pub(super) fn resolve_bullet_impact_sound_raw(
     assets: &WeaponAssetTable,
     weapon: i32,
@@ -396,21 +385,10 @@ pub(super) fn fx_sound_path(parm: i32, variant: u32) -> &'static str {
     }
 }
 
-/// `CG_FireWeapon` sound choice: a random `flashSound` (or `lastShotSound` for
-/// `EV_FIRE_WEAPON_LASTSHOT`) and the `flashEchoSound` of the same index; without a `.weap`
-/// override the stock fire sound and no echo.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(super) fn weapon_fire_sounds(
-    assets: &WeaponAssetTable,
-    weapon: WeaponId,
-    last_shot: bool,
-    rand: u32,
-) -> (Option<String>, Option<String>) {
-    weapon_fire_sounds_raw(assets, weapon.as_i32(), weapon, last_shot, rand)
-}
-
 /// `CG_FireWeapon` sound choice for any internal weapon ID (`0..64`, including extended mod
-/// weapons), checking the mod weapon's `.weap` override before falling back to `fallback`.
+/// weapons): a random `flashSound` (or `lastShotSound` for `EV_FIRE_WEAPON_LASTSHOT`) and the
+/// `flashEchoSound` of the same index; without a `.weap` override, `fallback`'s stock fire sound
+/// and no echo.
 pub(super) fn weapon_fire_sounds_raw(
     assets: &WeaponAssetTable,
     raw_weapon: i32,

@@ -110,7 +110,7 @@ pub const UI_VFS_IMAGE_PATHS: &[&str] = &[
     "icons/iconw_stg44_1_select",
     "icons/iconw_shotgun_1_select",
     "icons/iconw_venom_1_select",
-    "icons/iconw_stenMkII_1_select",
+    "icons/iconw_stenmkii_1_select",
     "icons/iconw_ppsh_1_select",
     "icons/iconw_syringe_1_select",
     "icons/iconw_syringe2_1_select",

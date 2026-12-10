@@ -965,10 +965,10 @@ impl GameProfile {
             },
             Self::NoQuarter => match wire {
                 0..=2 => Some(wire),
-                4 | 5 | 6 => Some(wire - 1), // MAX_HEALTH(3), PLAYER_CLASS(4), XP(5)
-                10 => Some(6),               // STAT_PS_FLAGS
-                11 => Some(8),               // STAT_SPRINTTIME
-                12 => Some(7),               // STAT_AIRLEFT
+                4..=6 => Some(wire - 1), // MAX_HEALTH(3), PLAYER_CLASS(4), XP(5)
+                10 => Some(6),           // STAT_PS_FLAGS
+                11 => Some(8),           // STAT_SPRINTTIME
+                12 => Some(7),           // STAT_AIRLEFT
                 _ => None,
             },
         }
@@ -1140,10 +1140,7 @@ mod tests {
             GameProfile::Etjump.internal_weapon(39),
             Some(WP_MOD_PORTAL_GUN)
         );
-        assert_eq!(
-            GameProfile::Etjump.wire_weapon(WP_MOD_PORTAL_GUN),
-            Some(39)
-        );
+        assert_eq!(GameProfile::Etjump.wire_weapon(WP_MOD_PORTAL_GUN), Some(39));
         assert_eq!(GameProfile::Etjump.internal_weapon(40), Some(37)); // WP_GPG40
         assert_eq!(GameProfile::Etjump.wire_weapon(37), Some(40));
         assert_eq!(GameProfile::Etjump.internal_weapon(50), Some(47)); // WP_MOBILE_MG42_SET
@@ -1164,19 +1161,19 @@ mod tests {
 
         // No Quarter: dropped WP_MAPMORTAR, WP_TRIPMINE, WP_LOCKPICK and added 47..62.
         for (wire, internal) in [
-            (18, 19),                // WP_MEDKIT
-            (29, 30),                // WP_MOBILE_MG42
-            (46, 47),                // WP_MOBILE_MG42_SET
-            (47, WP_MOD_SHOTGUN),    // WP_SHOTGUN
-            (49, 49),                // WP_MOBILE_BROWNING
-            (51, WP_NQ_BAR),         // WP_BAR
-            (52, WP_NQ_BAR_SET),     // WP_BAR_SET
-            (53, WP_NQ_STG44),       // WP_STG44
-            (54, WP_NQ_JOHNSON),     // WP_JOHNSON
-            (55, 53),                // WP_BAZOOKA
-            (56, 54),                // WP_MP34
-            (57, 51),                // WP_MORTAR2
-            (59, WP_NQ_VENOM),       // WP_VENOM
+            (18, 19),             // WP_MEDKIT
+            (29, 30),             // WP_MOBILE_MG42
+            (46, 47),             // WP_MOBILE_MG42_SET
+            (47, WP_MOD_SHOTGUN), // WP_SHOTGUN
+            (49, 49),             // WP_MOBILE_BROWNING
+            (51, WP_NQ_BAR),      // WP_BAR
+            (52, WP_NQ_BAR_SET),  // WP_BAR_SET
+            (53, WP_NQ_STG44),    // WP_STG44
+            (54, WP_NQ_JOHNSON),  // WP_JOHNSON
+            (55, 53),             // WP_BAZOOKA
+            (56, 54),             // WP_MP34
+            (57, 51),             // WP_MORTAR2
+            (59, WP_NQ_VENOM),    // WP_VENOM
             (60, WP_MOD_POISON_SYRINGE),
             (62, WP_NQ_JOHNSON_SCOPE),
         ] {
