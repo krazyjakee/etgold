@@ -663,14 +663,10 @@ pub fn is_paired_stock_echo(
         }
         let primary_norm = normalize_sound_path_cow(primary_path);
         let (primary_file, _) = file_and_stem(&primary_norm);
-        if primary_norm.starts_with("sound/player/")
+        !(primary_norm.starts_with("sound/player/")
             || primary_norm.starts_with("sound/chat/")
             || primary_file.contains("reload")
-            || primary_file.contains("silence")
-        {
-            return false;
-        }
-        true
+            || primary_file.contains("silence"))
     } else {
         // `CG_MissileHitWall` places explosion `far` at `impactSoundRange` (typically 400..800 u)
         // along the listener-to-blast ray.
