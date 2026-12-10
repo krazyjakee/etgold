@@ -1924,10 +1924,8 @@ impl BotDebugChunkAssembler {
             .filter_map(|c| c.as_ref().map(String::len))
             .sum();
         let mut combined = String::with_capacity(total_chars);
-        for part in self.chunks.drain(..) {
-            if let Some(text) = part {
-                combined.push_str(&text);
-            }
+        for text in self.chunks.drain(..).flatten() {
+            combined.push_str(&text);
         }
         self.reset();
         let raw = decode_base64url(&combined)?;
