@@ -482,11 +482,7 @@ fn bake_bsp_nav_file_writes_and_validates_egwnav() {
         brushes.extend_from_slice(&6_i32.to_le_bytes());
         brushes.extend_from_slice(&shader.to_le_bytes());
     };
-    push_box(
-        Vec3::new(0.0, 0.0, -32.0),
-        Vec3::new(256.0, 256.0, 0.0),
-        0,
-    );
+    push_box(Vec3::new(0.0, 0.0, -32.0), Vec3::new(256.0, 256.0, 0.0), 0);
     push_box(
         Vec3::new(0.0, 0.0, 192.0),
         Vec3::new(256.0, 256.0, 224.0),
@@ -520,10 +516,8 @@ fn bake_bsp_nav_file_writes_and_validates_egwnav() {
         raw.extend_from_slice(payload);
     }
 
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "etgold_modkit_bake_bsp_nav_{}",
-        std::process::id()
-    ));
+    let tmp_dir =
+        std::env::temp_dir().join(format!("etgold_modkit_bake_bsp_nav_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp_dir);
     fs::create_dir_all(&tmp_dir).expect("create temp dir");
     let bsp_path = tmp_dir.join("mini_test.bsp");

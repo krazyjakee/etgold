@@ -337,11 +337,7 @@ fn compute_tile_grid(manifest: &EgwManifest, config: &NavBakeConfig) -> Option<T
     })
 }
 
-fn index_brushes_by_tile(
-    manifest: &EgwManifest,
-    grid: &TileGridSpec,
-    pad: f32,
-) -> Vec<Vec<usize>> {
+fn index_brushes_by_tile(manifest: &EgwManifest, grid: &TileGridSpec, pad: f32) -> Vec<Vec<usize>> {
     let mut out = vec![Vec::new(); grid.cols * grid.rows];
     for (idx, brush) in manifest.collision_brushes.iter().enumerate() {
         if (brush.contents & MASK_WALKABLE_SOLID) == 0 {

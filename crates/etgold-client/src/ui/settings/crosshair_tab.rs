@@ -510,7 +510,12 @@ pub(super) fn render_modern_crosshair_rows(ui: &mut egui::Ui, cvars: &mut CvarRe
     }
 
     ui.label(tr("Health Tint"));
-    cvar_checkbox(ui, cvars, "cg_customCrosshairHealth", &tr("Colour by health"));
+    cvar_checkbox(
+        ui,
+        cvars,
+        "cg_customCrosshairHealth",
+        &tr("Colour by health"),
+    );
     ui.end_row();
 }
 

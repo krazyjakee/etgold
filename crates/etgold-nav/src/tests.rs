@@ -407,7 +407,10 @@ fn bakes_ibsp_v47_with_all_area_flags_gates_offmesh_links_and_determinism() {
 
     // Dynamic inline model gates (*1 door, *2 constructible bridge deck, *3 explosive barricade).
     let door_polys = decoded.polys_for_dynamic_gate(1);
-    assert!(!door_polys.is_empty(), "func_door *1 must tag doorway polys");
+    assert!(
+        !door_polys.is_empty(),
+        "func_door *1 must tag doorway polys"
+    );
     let (_, door_poly) = decoded.get_poly(door_polys[0]).expect("door poly");
     assert_ne!(door_poly.area_flags & NAV_AREA_DOORWAY, 0);
     assert_ne!(door_poly.area_flags & NAV_AREA_DYNAMIC_GATE, 0);

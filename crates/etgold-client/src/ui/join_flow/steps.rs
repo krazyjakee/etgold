@@ -931,12 +931,8 @@ pub(super) fn render_step_deploy(
                     tr("DEPLOY")
                 };
                 ui.add_enabled_ui(can_deploy, |ui| {
-                    if et_primary_button(
-                        ui,
-                        &deploy_label,
-                        egui::vec2(150.0, FOOTER_BUTTON_HEIGHT),
-                    )
-                    .clicked()
+                    if et_primary_button(ui, &deploy_label, egui::vec2(150.0, FOOTER_BUTTON_HEIGHT))
+                        .clicked()
                         && join_flow.begin_deploy(limbo, cgame_state, team_avail, now_secs)
                     {
                         emit_confirm = true;

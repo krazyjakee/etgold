@@ -142,11 +142,7 @@ pub(super) fn render_graphics_tab(
             let probed = hardware_profile.is_some_and(|hp| hp.snapshot.gpu.probed);
             let resp = ui
                 .add_enabled_ui(probed, |ui| {
-                    et_primary_button(
-                        ui,
-                        &tr("AUTO-DETECT RECOMMENDED"),
-                        egui::vec2(188.0, 16.0),
-                    )
+                    et_primary_button(ui, &tr("AUTO-DETECT RECOMMENDED"), egui::vec2(188.0, 16.0))
                 })
                 .inner
                 .on_disabled_hover_text(tr("GPU hardware probe is unavailable in this session."));
@@ -403,7 +399,10 @@ pub(super) fn render_graphics_tab(
                         .on_hover_text("Directional BSP lightgrid shading (r_expDirLightgrid)");
                     let mut dir_lg = draft.graduated.dir_lightgrid;
                     if ui
-                        .checkbox(&mut dir_lg, tr("BSP lightgrid shading on characters & props"))
+                        .checkbox(
+                            &mut dir_lg,
+                            tr("BSP lightgrid shading on characters & props"),
+                        )
                         .changed()
                     {
                         draft.set_graduated_dir_lightgrid(dir_lg, cvars);
@@ -477,7 +476,10 @@ pub(super) fn render_graphics_tab(
                     );
                     let mut sidecars = draft.graduated.pbr_sidecars;
                     if ui
-                        .checkbox(&mut sidecars, tr("Auto-load installed PBR sidecars (reload)"))
+                        .checkbox(
+                            &mut sidecars,
+                            tr("Auto-load installed PBR sidecars (reload)"),
+                        )
                         .changed()
                     {
                         draft.set_graduated_pbr_sidecars(sidecars, cvars);
@@ -656,8 +658,7 @@ pub(super) fn render_display_tab(
             .spacing([20.0, 8.0])
             .show(ui, |ui| {
                 let is_borderless = display.window_mode == DisplayWindowMode::Borderless;
-                let borderless_tip =
-                    tr("Borderless Fullscreen always fills the selected monitor.");
+                let borderless_tip = tr("Borderless Fullscreen always fills the selected monitor.");
                 let lbl_windowed = tr("WINDOWED");
                 let lbl_borderless = tr("BORDERLESS");
                 let lbl_fullscreen = tr("FULLSCREEN");

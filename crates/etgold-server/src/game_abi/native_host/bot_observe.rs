@@ -432,7 +432,7 @@ pub(crate) fn classify_mg42_emplacements(
 #[inline]
 const fn landmine_state(es: &EntityState) -> (bool, bool) {
     let triggered = es.effect1_time == 2 || es.team_num >= 8;
-    let armed = triggered || es.effect1_time == 1 || (1..4).contains(&es.team_num);
+    let armed = triggered || es.effect1_time == 1 || matches!(es.team_num, 1..4);
     (armed, triggered)
 }
 

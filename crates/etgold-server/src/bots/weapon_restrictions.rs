@@ -475,21 +475,20 @@ impl WeaponRestrictions {
                 chosen_primary = Some(match (class, pid) {
                     (BotClass::Engineer, WP_GPG40 | WP_M7) => eng_rifle,
                     (BotClass::Soldier, WP_PANZERFAUST | WP_BAZOOKA) => {
-                        if is_axis { WP_PANZERFAUST } else { WP_BAZOOKA } as u8
+                        (if is_axis { WP_PANZERFAUST } else { WP_BAZOOKA }) as u8
                     }
-                    (BotClass::Soldier, WP_MOBILE_MG42 | WP_MOBILE_BROWNING) => {
-                        if is_axis {
-                            WP_MOBILE_MG42
-                        } else {
-                            WP_MOBILE_BROWNING
-                        } as u8
-                    }
+                    (BotClass::Soldier, WP_MOBILE_MG42 | WP_MOBILE_BROWNING) => (if is_axis {
+                        WP_MOBILE_MG42
+                    } else {
+                        WP_MOBILE_BROWNING
+                    })
+                        as u8,
                     (BotClass::Soldier, WP_MORTAR | WP_MORTAR2) => {
-                        if is_axis { WP_MORTAR2 } else { WP_MORTAR } as u8
+                        (if is_axis { WP_MORTAR2 } else { WP_MORTAR }) as u8
                     }
                     (BotClass::CovertOps, WP_K43 | WP_GARAND) => cov_sniper,
                     (BotClass::CovertOps, WP_STEN | WP_MP34) => {
-                        if is_axis { WP_MP34 } else { WP_STEN } as u8
+                        (if is_axis { WP_MP34 } else { WP_STEN }) as u8
                     }
                     (_, WP_MP40 | WP_THOMPSON) => smg,
                     _ => pref,
@@ -507,7 +506,7 @@ impl WeaponRestrictions {
                 }
             }
             BotClass::CovertOps => {
-                let cov_smg = if is_axis { WP_MP34 } else { WP_STEN } as u8;
+                let cov_smg = (if is_axis { WP_MP34 } else { WP_STEN }) as u8;
                 if can_sniper && !prefer_indoor_cqb {
                     cov_sniper
                 } else if self.is_weapon_allowed(team, BotClass::CovertOps, cov_smg) {
@@ -520,19 +519,19 @@ impl WeaponRestrictions {
             }
             BotClass::Soldier => {
                 if prefer_anti_vehicle && can_panzer {
-                    if is_axis { WP_PANZERFAUST } else { WP_BAZOOKA } as u8
+                    (if is_axis { WP_PANZERFAUST } else { WP_BAZOOKA }) as u8
                 } else if prefer_indoor_cqb && can_flamer {
                     WP_FLAMETHROWER as u8
                 } else if can_mg {
-                    if is_axis {
+                    (if is_axis {
                         WP_MOBILE_MG42
                     } else {
                         WP_MOBILE_BROWNING
-                    } as u8
+                    }) as u8
                 } else if can_mortar {
-                    if is_axis { WP_MORTAR2 } else { WP_MORTAR } as u8
+                    (if is_axis { WP_MORTAR2 } else { WP_MORTAR }) as u8
                 } else if can_panzer {
-                    if is_axis { WP_PANZERFAUST } else { WP_BAZOOKA } as u8
+                    (if is_axis { WP_PANZERFAUST } else { WP_BAZOOKA }) as u8
                 } else {
                     smg
                 }

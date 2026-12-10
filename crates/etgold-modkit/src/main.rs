@@ -463,10 +463,7 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
             if packs.len() != 1 {
                 return Err("bake-bsp-nav takes exactly one .bsp map file".to_owned());
             }
-            let bsp = packs
-                .into_iter()
-                .next()
-                .ok_or("no .bsp map file given")?;
+            let bsp = packs.into_iter().next().ok_or("no .bsp map file given")?;
             Ok(Some(Command::BakeBspNav {
                 bsp,
                 out,

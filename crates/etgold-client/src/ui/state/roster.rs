@@ -82,9 +82,9 @@ impl PlayerClass {
         match self {
             Self::Soldier => tr_noop("Heavy weapons: MG42, Panzerfaust, Mortar, Flamethrower."),
             Self::Medic => tr_noop("Revive fallen teammates with syringe and drop health packs."),
-            Self::Engineer => tr_noop(
-                "Construct objectives, plant/defuse dynamite, arm landmines.",
-            ),
+            Self::Engineer => {
+                tr_noop("Construct objectives, plant/defuse dynamite, arm landmines.")
+            }
             Self::FieldOps => tr_noop("Distribute ammo packs and call artillery or airstrikes."),
             Self::CovertOps => tr_noop("Steal uniforms, plant satchels, snipe & deploy smoke."),
         }

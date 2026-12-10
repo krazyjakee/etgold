@@ -585,8 +585,7 @@ pub fn render_vehicle_hud_system(
                                         tr_shared("CANNON  READY").to_string(),
                                     )
                                 } else if state.cannon_reload_remaining_secs > 0.05 {
-                                    let secs =
-                                        format!("{:.1}", state.cannon_reload_remaining_secs);
+                                    let secs = format!("{:.1}", state.cannon_reload_remaining_secs);
                                     (
                                         egui::Color32::from_rgb(0x9b, 0x77, 0x32),
                                         tr_fmt("RELOAD  %sS", &[&secs]),

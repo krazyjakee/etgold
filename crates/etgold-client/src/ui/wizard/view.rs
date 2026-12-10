@@ -444,56 +444,57 @@ pub(super) fn render_download_step(
                 });
             }
 
-        ui.add_space(10.0);
-
-        // Per-file integrity checklist
-        for spec in &specs {
-            let done = wizard
-                .download_progress
-                .as_ref()
-                .is_some_and(|p| p.completed_files.iter().any(|f| f == &spec.filename));
-            let active = wizard
-                .download_progress
-                .as_ref()
-                .is_some_and(|p| p.current_file == spec.filename && !done);
-            let (icon, col) = if done {
-                ("✔", egui_colors::ACCENT_COMPATIBLE)
-            } else if active {
-                ("▶", egui_colors::ACCENT_GOLD)
-            } else {
-                ("○", egui_colors::TEXT_MUTED)
-            };
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(icon).monospace().strong().color(col));
-                ui.label(
-                    egui::RichText::new(format!(
-                        "{}  ({})",
-                        spec.filename,
-                        format_bytes(spec.expected_bytes)
-                    ))
-                    .monospace()
-                    .size(12.0)
-                    .color(col),
-                );
-            });
-        }
-
-        if let Some(err) = &wizard.download_error {
             ui.add_space(10.0);
-            et_box_frame(
-                egui::Color32::from_rgba_unmultiplied(0xb8, 0x22, 0x1e, 38),
-                egui_colors::ACCENT_CRIMSON,
-                egui::Margin::same(8),
-            )
-            .show(ui, |ui| {
-                ui.label(
-                    egui::RichText::new(err)
+
+            // Per-file integrity checklist
+            for spec in &specs {
+                let done = wizard
+                    .download_progress
+                    .as_ref()
+                    .is_some_and(|p| p.completed_files.iter().any(|f| f == &spec.filename));
+                let active = wizard
+                    .download_progress
+                    .as_ref()
+                    .is_some_and(|p| p.current_file == spec.filename && !done);
+                let (icon, col) = if done {
+                    ("✔", egui_colors::ACCENT_COMPATIBLE)
+                } else if active {
+                    ("▶", egui_colors::ACCENT_GOLD)
+                } else {
+                    ("○", egui_colors::TEXT_MUTED)
+                };
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(icon).monospace().strong().color(col));
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{}  ({})",
+                            spec.filename,
+                            format_bytes(spec.expected_bytes)
+                        ))
+                        .monospace()
                         .size(12.0)
-                        .color(egui_colors::TEXT_PARCHMENT),
-                );
-            });
-        }
-    });
+                        .color(col),
+                    );
+                });
+            }
+
+            if let Some(err) = &wizard.download_error {
+                ui.add_space(10.0);
+                et_box_frame(
+                    egui::Color32::from_rgba_unmultiplied(0xb8, 0x22, 0x1e, 38),
+                    egui_colors::ACCENT_CRIMSON,
+                    egui::Margin::same(8),
+                )
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(err)
+                            .size(12.0)
+                            .color(egui_colors::TEXT_PARCHMENT),
+                    );
+                });
+            }
+        },
+    );
 
     ui.add_space(10.0);
     ui.horizontal(|ui| {

@@ -472,9 +472,14 @@ pub fn render_debriefing_system(
             let chat_w = (inner_w - BOTTOM_GAP - panels_w).max(400.0);
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = BOTTOM_GAP;
-                db_panel_window(ui, &tr("CHAT"), egui::vec2(chat_w, BOTTOM_H), |ui, body_h| {
-                    chat_panel(ui, state, db, ready, body_h, &mut chat_out, &mut sends);
-                });
+                db_panel_window(
+                    ui,
+                    &tr("CHAT"),
+                    egui::vec2(chat_w, BOTTOM_H),
+                    |ui, body_h| {
+                        chat_panel(ui, state, db, ready, body_h, &mut chat_out, &mut sends);
+                    },
+                );
                 db_panel_window(
                     ui,
                     &tr("PANELS"),

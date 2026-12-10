@@ -125,7 +125,11 @@ pub const MAP_VOTES: &[VoteOption] = &[
         "restartcampaign",
         CV_SVF_RESTARTCAMPAIGN,
     ),
-    opt(tr_noop("Next Campaign"), "nextcampaign", CV_SVF_NEXTCAMPAIGN),
+    opt(
+        tr_noop("Next Campaign"),
+        "nextcampaign",
+        CV_SVF_NEXTCAMPAIGN,
+    ),
 ];
 
 /// `ingame_vote_misc.menu` buttons.
@@ -444,7 +448,9 @@ pub fn vote_button(ui: &mut egui::Ui, label: &str, allowed: bool) -> bool {
     // `add_enabled` (not `add_enabled_ui`): a child scope is never wrapped by egui, which made
     // `horizontal_wrapped` rows of vote buttons run off the side and stretch the window.
     let translated = tr(label);
-    let resp = ui.add_enabled(allowed, |ui: &mut egui::Ui| et_button(ui, &translated, size));
+    let resp = ui.add_enabled(allowed, |ui: &mut egui::Ui| {
+        et_button(ui, &translated, size)
+    });
     if allowed {
         resp.clicked()
     } else {

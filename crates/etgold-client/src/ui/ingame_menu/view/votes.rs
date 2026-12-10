@@ -187,9 +187,7 @@ pub(super) fn render_vote_players_page(
             .max_height(210.0)
             .show(ui, |ui| {
                 if live.players.is_empty() {
-                    ui.label(
-                        egui::RichText::new(tr("No players.")).color(egui_colors::TEXT_MUTED),
-                    );
+                    ui.label(egui::RichText::new(tr("No players.")).color(egui_colors::TEXT_MUTED));
                 }
                 for (num, name, team) in &live.players {
                     ui.horizontal(|ui| {

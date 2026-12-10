@@ -241,8 +241,7 @@ pub(super) fn render_profile_manager_system(
                     .add_enabled_ui(can_delete, |ui| et_danger_button(ui, &tr("DELETE"), btn))
                     .inner;
                 if !can_delete && sel_is_active && profiles.len() <= 1 {
-                    let _ =
-                        del_resp.on_disabled_hover_text(tr("Cannot delete the only profile."));
+                    let _ = del_resp.on_disabled_hover_text(tr("Cannot delete the only profile."));
                 } else if del_resp.clicked() {
                     let selected = state.selected.clone();
                     state.confirm_delete = selected;
@@ -365,7 +364,10 @@ pub(super) fn render_profile_manager_system(
             res.map(|n| {
                 state.selected = Some(n.clone());
                 state.name_input.clone_from(&n);
-                tr_fmt("Renamed \"%s\" to \"%s\".", &[selected.as_str(), n.as_str()])
+                tr_fmt(
+                    "Renamed \"%s\" to \"%s\".",
+                    &[selected.as_str(), n.as_str()],
+                )
             })
             .map_err(|err| err.to_string())
         }

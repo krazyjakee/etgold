@@ -358,8 +358,7 @@ pub(super) fn render_import_tab(
                         sync_hud_from_cvars(hud, cvars);
                         draft.display = None;
                         draft.import_error = false;
-                        draft.import_status =
-                            tr("Successfully loaded and imported etconfig.cfg.");
+                        draft.import_status = tr("Successfully loaded and imported etconfig.cfg.");
                         draft.last_import_report = Some(report);
                     }
                     Err(err) => {

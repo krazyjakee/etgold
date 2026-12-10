@@ -441,8 +441,7 @@ pub(super) fn fireteam_menu(
     let team = me.team;
     if !matches!(team, CgTeam::Axis | CgTeam::Allies) {
         ui.label(
-            egui::RichText::new(tr("Join a team to use fireteams."))
-                .color(egui_colors::TEXT_MUTED),
+            egui::RichText::new(tr("Join a team to use fireteams.")).color(egui_colors::TEXT_MUTED),
         );
         return;
     }

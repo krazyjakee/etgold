@@ -271,7 +271,10 @@ pub(super) fn render_view_settings(ui: &mut egui::Ui, cvars: &mut CvarRegistry) 
                     ("cg_drawSpeed", tr_noop("Speed (cg_drawSpeed)")),
                     ("cg_drawTime", tr_noop("Clock (cg_drawTime)")),
                     ("cg_drawPing", tr_noop("Ping (cg_drawPing)")),
-                    ("cg_drawSnapshot", tr_noop("Snapshot Info (cg_drawSnapshot)")),
+                    (
+                        "cg_drawSnapshot",
+                        tr_noop("Snapshot Info (cg_drawSnapshot)"),
+                    ),
                     ("cg_lagometer", tr_noop("Lagometer (cg_lagometer)")),
                     (
                         "cg_drawReinforcementTime",

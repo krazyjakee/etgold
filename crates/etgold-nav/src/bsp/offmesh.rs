@@ -170,7 +170,11 @@ pub(super) fn collect_bsp_trigger_offmesh_links(
 
     let mut targets: BTreeMap<String, Vec3> = BTreeMap::new();
     for ent in &bsp.entities {
-        let Some(name) = ent.get("targetname").map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(name) = ent
+            .get("targetname")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
             continue;
         };
         if let Some(origin) = ent.origin().filter(|v| v.is_finite()) {

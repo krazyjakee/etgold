@@ -195,8 +195,12 @@ pub(super) fn render_main_docked(
                         overlays.show_settings = true;
                     }
                     ui.add_space(3.0);
-                    if et_button(ui, &tr(admin_button_label(live.is_native)), MAIN_BUTTON_SIZE)
-                        .clicked()
+                    if et_button(
+                        ui,
+                        &tr(admin_button_label(live.is_native)),
+                        MAIN_BUTTON_SIZE,
+                    )
+                    .clicked()
                     {
                         menu.page = IngamePage::Referee;
                     }

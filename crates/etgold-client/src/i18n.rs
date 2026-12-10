@@ -287,7 +287,7 @@ impl Catalog {
         };
         self.entries.insert(key.clone(), Arc::from(first.as_str()));
         if let Some(plural_id) = done.id_plural {
-            let mut forms = Vec::new();
+            let mut forms: Vec<Arc<str>> = Vec::new();
             for (idx, text) in strs {
                 if forms.len() <= idx {
                     forms.resize_with(idx + 1, || Arc::from(""));
@@ -1387,8 +1387,7 @@ msgstr[2] "%s graczy"
                         panic!("{lang}.po is missing plural entry ({sg:?}, {pl:?})")
                     });
                 assert!(
-                    forms.len() >= min_forms
-                        && forms.iter().take(min_forms).all(|s| !s.is_empty()),
+                    forms.len() >= min_forms && forms.iter().take(min_forms).all(|s| !s.is_empty()),
                     "{lang}.po plural entry ({sg:?}, {pl:?}) needs {min_forms} non-empty forms, \
                      got {forms:?}"
                 );

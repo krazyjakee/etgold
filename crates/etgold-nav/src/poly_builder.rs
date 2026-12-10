@@ -410,10 +410,10 @@ pub(crate) fn build_tiles_from_spans(
             }
 
             let (tile_mins, tile_maxs) = if polys.is_empty() {
-                let tile_mx = (tile_ox + grid.tile_size)
-                    .clamp(-EGW_HARD_COORD_BOUND, EGW_HARD_COORD_BOUND);
-                let tile_my = (tile_oy + grid.tile_size)
-                    .clamp(-EGW_HARD_COORD_BOUND, EGW_HARD_COORD_BOUND);
+                let tile_mx =
+                    (tile_ox + grid.tile_size).clamp(-EGW_HARD_COORD_BOUND, EGW_HARD_COORD_BOUND);
+                let tile_my =
+                    (tile_oy + grid.tile_size).clamp(-EGW_HARD_COORD_BOUND, EGW_HARD_COORD_BOUND);
                 let clamp_ox = tile_ox.clamp(-EGW_HARD_COORD_BOUND, EGW_HARD_COORD_BOUND);
                 let clamp_oy = tile_oy.clamp(-EGW_HARD_COORD_BOUND, EGW_HARD_COORD_BOUND);
                 let lo_z = grid

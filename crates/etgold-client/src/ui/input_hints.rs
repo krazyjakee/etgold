@@ -169,9 +169,9 @@ pub fn render_glyph(ui: &mut egui::Ui, glyph: &InputGlyph, font_size: f32) {
             } else {
                 label.clone()
             };
-            let galley =
-                ui.painter()
-                    .layout_no_wrap(display, key_font, egui_colors::ACCENT_GOLD);
+            let galley = ui
+                .painter()
+                .layout_no_wrap(display, key_font, egui_colors::ACCENT_GOLD);
             let pad_x = (font_size * 0.36).max(3.5);
             let h = (font_size * 1.22).clamp(13.0, 22.0);
             let w = (galley.size().x + pad_x * 2.0).max(h);

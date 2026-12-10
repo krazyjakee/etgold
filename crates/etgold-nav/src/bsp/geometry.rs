@@ -202,8 +202,16 @@ pub(super) fn collect_open_leaves(bsp: &BspMap) -> Vec<OpenLeafAabb> {
         if leaf.cluster < 0 {
             continue;
         }
-        let lo = Vec3::new(leaf.mins[0] as f32, leaf.mins[1] as f32, leaf.mins[2] as f32);
-        let hi = Vec3::new(leaf.maxs[0] as f32, leaf.maxs[1] as f32, leaf.maxs[2] as f32);
+        let lo = Vec3::new(
+            leaf.mins[0] as f32,
+            leaf.mins[1] as f32,
+            leaf.mins[2] as f32,
+        );
+        let hi = Vec3::new(
+            leaf.maxs[0] as f32,
+            leaf.maxs[1] as f32,
+            leaf.maxs[2] as f32,
+        );
         let mins = lo.min(hi).clamp(-bound, bound);
         let maxs = lo.max(hi).clamp(-bound, bound);
         if (maxs.x - mins.x) < 1.0 || (maxs.y - mins.y) < 1.0 || (maxs.z - mins.z) < 1.0 {
