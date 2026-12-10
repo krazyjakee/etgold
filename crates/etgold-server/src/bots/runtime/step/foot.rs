@@ -1047,39 +1047,39 @@ impl BotRuntime {
                         ));
                     }
                 }
-                BspInlineEntityKind::Door => {
-                    if tracked.origin.distance(obs.origin) <= DOOR_ACTIVATE_RADIUS + 32.0 {
-                        let door_spec = DoorAccessSpec {
-                            pos: tracked.origin,
-                            // W:ET `func_door` spawnflag bit 4 (`8` / `USE_ONLY`) or rotating door.
-                            manual_activate: (entry.spawnflags & 8) != 0
-                                || entry.classname.eq_ignore_ascii_case("func_door_rotating"),
-                            team_owner: entry.team_owner,
-                            allow_disguised_covert: true,
-                            is_open: tracked.open || !tracked.solid,
-                        };
-                        match evaluate_door_interaction(
-                            obs.origin,
-                            agent_team,
-                            agent_class,
-                            obs.disguised_covert,
-                            &door_spec,
-                            activate_pulse,
-                        ) {
-                            DoorInteractionDecision::Activate {
-                                aim_point,
-                                pause_stuck,
-                                ..
-                            } => {
-                                obstacles.push(LocalObstacle::ClosedDoor { pos: aim_point });
-                                if pause_stuck {
-                                    pause_for_door = true;
-                                }
+                BspInlineEntityKind::Door
+                    if tracked.origin.distance(obs.origin) <= DOOR_ACTIVATE_RADIUS + 32.0 =>
+                {
+                    let door_spec = DoorAccessSpec {
+                        pos: tracked.origin,
+                        // W:ET `func_door` spawnflag bit 4 (`8` / `USE_ONLY`) or rotating door.
+                        manual_activate: (entry.spawnflags & 8) != 0
+                            || entry.classname.eq_ignore_ascii_case("func_door_rotating"),
+                        team_owner: entry.team_owner,
+                        allow_disguised_covert: true,
+                        is_open: tracked.open || !tracked.solid,
+                    };
+                    match evaluate_door_interaction(
+                        obs.origin,
+                        agent_team,
+                        agent_class,
+                        obs.disguised_covert,
+                        &door_spec,
+                        activate_pulse,
+                    ) {
+                        DoorInteractionDecision::Activate {
+                            aim_point,
+                            pause_stuck,
+                            ..
+                        } => {
+                            obstacles.push(LocalObstacle::ClosedDoor { pos: aim_point });
+                            if pause_stuck {
+                                pause_for_door = true;
                             }
-                            DoorInteractionDecision::AlreadyOpen
-                            | DoorInteractionDecision::PassThrough
-                            | DoorInteractionDecision::BlockedTeamOnly => {}
                         }
+                        DoorInteractionDecision::AlreadyOpen
+                        | DoorInteractionDecision::PassThrough
+                        | DoorInteractionDecision::BlockedTeamOnly => {}
                     }
                 }
                 _ => {}

@@ -82,10 +82,7 @@ impl BotObserverInbox {
             .push_back((index, value.to_owned(), level_time_ms));
     }
 
-    pub(super) fn drain_for_server(
-        &mut self,
-        server_id: i32,
-    ) -> (Vec<(u16, String, i32)>, Vec<(String, i32)>) {
+    pub(super) fn drain_for_server(&mut self, server_id: i32) -> BotObserverInboxDrain {
         self.reset_if_server_changed(server_id);
         (
             self.configstrings.drain(..).collect(),
@@ -93,6 +90,8 @@ impl BotObserverInbox {
         )
     }
 }
+
+pub(super) type BotObserverInboxDrain = (Vec<(u16, String, i32)>, Vec<(String, i32)>);
 
 fn is_bot_observable_server_command(text: &str) -> bool {
     let verb = text.split_ascii_whitespace().next().unwrap_or("");

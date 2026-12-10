@@ -602,8 +602,8 @@ impl BotRuntime {
     ) {
         let now_u64 = ctx.level_time_ms.max(0) as u64;
         let dyn_gen = self.manager.dynamic_nav.generation();
-        let mut routed_requests: Vec<(usize, Vec3, Vec<Vec3>, Vec3, PathFilter, Option<u64>)> =
-            Vec::new();
+        type RoutedPathRequest = (usize, Vec3, Vec<Vec3>, Vec3, PathFilter, Option<u64>);
+        let mut routed_requests: Vec<RoutedPathRequest> = Vec::new();
 
         for &slot in tactical_bots {
             let Some(&p_idx) = player_by_slot.get(&slot) else {

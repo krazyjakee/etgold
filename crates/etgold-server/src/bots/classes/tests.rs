@@ -624,9 +624,11 @@ fn class_manager_enforces_min_max_quotas_objective_priority_and_stage_limbo_reba
 
     // 3. Stage-driven rebalancing on Limbo respawn:
     // Stage 1 caps FieldOps to 0 (indoor bunker) and requires >= 2 Engineers.
-    let mut stage1_limits = TeamClassLimits::default();
-    stage1_limits.field_ops = ClassQuotaRule::new(0, Some(0));
-    stage1_limits.engineer = ClassQuotaRule::new(2, None);
+    let stage1_limits = TeamClassLimits {
+        field_ops: ClassQuotaRule::new(0, Some(0)),
+        engineer: ClassQuotaRule::new(2, None),
+        ..TeamClassLimits::default()
+    };
     mgr.set_stage_limits(1, BotTeam::Axis, stage1_limits);
 
     let axis_roster = TeamRosterCounts {

@@ -58,15 +58,16 @@ pub fn probe_ladder_normal(
     if let Some(h) = hint_dir_xy.filter(|v| v.is_finite() && v.length_squared() > 1e-4) {
         dirs.push(h.normalize());
     }
+    const D: f32 = std::f32::consts::FRAC_1_SQRT_2;
     const CARDINALS: [Vec2; 8] = [
         Vec2::new(1.0, 0.0),
         Vec2::new(-1.0, 0.0),
         Vec2::new(0.0, 1.0),
         Vec2::new(0.0, -1.0),
-        Vec2::new(0.7071, 0.7071),
-        Vec2::new(-0.7071, 0.7071),
-        Vec2::new(-0.7071, -0.7071),
-        Vec2::new(0.7071, -0.7071),
+        Vec2::new(D, D),
+        Vec2::new(-D, D),
+        Vec2::new(-D, -D),
+        Vec2::new(D, -D),
     ];
     dirs.extend_from_slice(&CARDINALS);
 

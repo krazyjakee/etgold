@@ -992,11 +992,9 @@ fn tokenize_gm(input: &str) -> Result<Vec<GmToken>, GoalsGmError> {
             pos += 1;
             while pos < bytes.len() {
                 let c = bytes[pos];
-                if c.is_ascii_digit() || c == b'.' || c == b'e' || c == b'E' {
-                    pos += 1;
-                } else if (c == b'+' || c == b'-')
-                    && matches!(bytes.get(pos.saturating_sub(1)), Some(b'e' | b'E'))
-                {
+                let is_exp_sign = (c == b'+' || c == b'-')
+                    && matches!(bytes.get(pos.saturating_sub(1)), Some(b'e' | b'E'));
+                if c.is_ascii_digit() || c == b'.' || c == b'e' || c == b'E' || is_exp_sign {
                     pos += 1;
                 } else {
                     break;

@@ -36,6 +36,7 @@ pub(in crate::server) enum BotCommandCaller {
     ConsoleOrRcon,
     /// In-game connected client slot (authoring requires `sv_cheats 1` or `is_admin = true`;
     /// server administration requires `is_admin = true`).
+    #[allow(dead_code)]
     Client {
         slot_idx: usize,
         origin: Vec3,
@@ -629,6 +630,30 @@ impl DedicatedServer {
         now: Instant,
     ) -> String {
         self.execute_omnibot_command_with_caller(args, BotCommandCaller::ConsoleOrRcon, now)
+    }
+
+    /// Execute a `bot <subcmd>` command sent by a connected client slot, enforcing client
+    /// permission and `sv_cheats` checks via [`BotCommandCaller::Client`].
+    pub(in crate::server) fn execute_client_bot_command(
+        &mut self,
+        slot_idx: usize,
+        args: &CmdArgs,
+        now: Instant,
+    ) -> String {
+        let is_admin = self
+            .state
+            .clients
+            .get(slot_idx)
+            .and_then(Option::as_ref)
+            .is_some_and(|c| !c.is_bot && c.addr.ip().is_loopback());
+        let ps = self.hosts.active().client_player_state(slot_idx as i32);
+        let caller = BotCommandCaller::Client {
+            slot_idx,
+            origin: ps.origin,
+            view_angles: ps.viewangles,
+            is_admin,
+        };
+        self.execute_omnibot_command_with_caller(args, caller, now)
     }
 
     /// Execute a `bot <subcmd>` command with explicit caller authorization & spatial context

@@ -287,7 +287,7 @@ impl ModBotCompat {
 
     /// Look up the first matching cvar string for `key` in `cvars` using [`Self::cvar_aliases`].
     #[must_use]
-    pub fn get_cvar_str<'a>(self, cvars: &'a CvarRegistry, key: ModCvarKey) -> Option<&'a str> {
+    pub fn get_cvar_str(self, cvars: &CvarRegistry, key: ModCvarKey) -> Option<&str> {
         for &name in self.cvar_aliases(key) {
             if let Some(val) = cvars.get_str(name) {
                 return Some(val);

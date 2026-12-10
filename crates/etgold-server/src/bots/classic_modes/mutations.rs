@@ -207,10 +207,8 @@ impl ClassicMapGoals {
                 continue;
             }
             goal.slot_caps = GoalSlotCaps::new(count, count);
-            for team_cap in &mut goal.props.team_slot_caps {
-                if let Some(c) = team_cap {
-                    *c = GoalSlotCaps::new(count, count);
-                }
+            for c in goal.props.team_slot_caps.iter_mut().flatten() {
+                *c = GoalSlotCaps::new(count, count);
             }
             matched += 1;
         }
@@ -226,10 +224,8 @@ impl ClassicMapGoals {
                 continue;
             }
             goal.slot_caps.max_in_progress = count;
-            for team_cap in &mut goal.props.team_slot_caps {
-                if let Some(c) = team_cap {
-                    c.max_in_progress = count;
-                }
+            for c in goal.props.team_slot_caps.iter_mut().flatten() {
+                c.max_in_progress = count;
             }
             matched += 1;
         }
@@ -245,10 +241,8 @@ impl ClassicMapGoals {
                 continue;
             }
             goal.slot_caps.max_in_use = count;
-            for team_cap in &mut goal.props.team_slot_caps {
-                if let Some(c) = team_cap {
-                    c.max_in_use = count;
-                }
+            for c in goal.props.team_slot_caps.iter_mut().flatten() {
+                c.max_in_use = count;
             }
             matched += 1;
         }

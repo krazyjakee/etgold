@@ -276,23 +276,23 @@ pub(super) fn serialize_goals_to_bot_toml(map_name: &str, goals: &[ClassicGoal])
         let kind_str = goal_to_hint_spot_kind(&goal.kind);
         let team_str = goal_team_str(goal);
         let max_users = goal.slot_caps.max_in_use.clamp(1, 8);
-        let aim = goal.props.aim_vectors.first().copied().or_else(|| {
-            if let ClassicGoalKind::TacticalSpot { aim_dir, .. } = goal.kind {
-                aim_dir
-            } else {
-                None
-            }
-        });
-        let preferred_class = goal.props.class_allowlist.first().copied().or_else(|| {
-            if let ClassicGoalKind::TacticalSpot {
+        let fallback_aim = match goal.kind {
+            ClassicGoalKind::TacticalSpot { aim_dir, .. } => aim_dir,
+            _ => None,
+        };
+        let aim = goal.props.aim_vectors.first().copied().or(fallback_aim);
+        let fallback_class = match goal.kind {
+            ClassicGoalKind::TacticalSpot {
                 preferred_class, ..
-            } = goal.kind
-            {
-                preferred_class
-            } else {
-                None
-            }
-        });
+            } => preferred_class,
+            _ => None,
+        };
+        let preferred_class = goal
+            .props
+            .class_allowlist
+            .first()
+            .copied()
+            .or(fallback_class);
 
         let _ = writeln!(out, "[[spot]]");
         let _ = writeln!(out, "name = \"{}\"", escape_toml_string(&goal.name));
