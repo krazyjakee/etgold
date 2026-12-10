@@ -726,14 +726,13 @@
     letter-spacing: 0.05em;
   }
 
-  /* Quick Rejoin strip under PLAY */
+  /* Quick Rejoin strip above PLAY */
   .rejoin-strip {
     background: rgba(0, 0, 0, 0.30);
     border: 1px solid var(--border-subtle);
     border-left: 2px solid var(--compat-green);
     padding: 6px 8px;
     cursor: pointer;
-    margin-bottom: 3px;
   }
   .rejoin-strip:hover {
     background: rgba(56, 70, 59, 0.48);
@@ -1678,12 +1677,6 @@
           <span class="profile-switch-hint">SWITCH ▸</span>
         </div>
 
-        <!-- Primary CTA (W:ET sage-olive steel, higher visual weight than secondary steel) -->
-        <button class="et-btn et-btn-primary nav-btn nav-btn-play" onclick="switchScreen('browser')">
-          <span>PLAY ONLINE</span>
-          <span style="font-size:10.5px;color:var(--text-header)">142 ▸</span>
-        </button>
-
         <!-- One-click Quick Rejoin -->
         <div class="rejoin-strip" onclick="showToast('Connecting to [ETG] Iron Valley 128p (198.51.100.42:27960)...')">
           <div class="rejoin-label">↻ QUICK REJOIN</div>
@@ -1692,6 +1685,12 @@
         </div>
 
         <div class="menu-divider"></div>
+
+        <!-- Primary CTA (W:ET sage-olive steel, higher visual weight than secondary steel) -->
+        <button class="et-btn et-btn-primary nav-btn nav-btn-play" onclick="switchScreen('browser')">
+          <span>PLAY ONLINE</span>
+          <span style="font-size:10.5px;color:var(--text-header)">142 ▸</span>
+        </button>
 
         <!-- Secondary Nav -->
         <button class="et-btn nav-btn" onclick="openModal('mapExplorer')">

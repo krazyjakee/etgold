@@ -426,20 +426,6 @@ pub(super) fn render_main_menu(
                 console_cmds.write(crate::input::ConsoleCommandEvent("profiles".to_owned()));
             }
 
-            ui.add_space(7.0);
-
-            // Primary CTA: PLAY ONLINE (W:ET sage-olive steel with crisp left bar).
-            let play_resp = et_primary_button(ui, &tr("PLAY"), egui::vec2(card_w, 34.0));
-            let pr = play_resp.rect;
-            ui.painter().rect_filled(
-                egui::Rect::from_min_max(pr.min, egui::pos2(pr.left() + 3.0, pr.bottom())),
-                egui::CornerRadius::ZERO,
-                egui_colors::ET_TEXT_HOVER,
-            );
-            if play_resp.clicked() {
-                next_screen.set(UiScreen::ServerBrowser);
-            }
-
             // One-click Quick Rejoin strip for the most recently joined server.
             if let Some((addr, hostname)) = recent_server {
                 ui.add_space(4.0);
@@ -506,6 +492,19 @@ pub(super) fn render_main_menu(
             }
 
             et_menu_divider(ui);
+
+            // Primary CTA: PLAY ONLINE (W:ET sage-olive steel with crisp left bar).
+            let play_resp = et_primary_button(ui, &tr("PLAY"), egui::vec2(card_w, 34.0));
+            let pr = play_resp.rect;
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(pr.min, egui::pos2(pr.left() + 3.0, pr.bottom())),
+                egui::CornerRadius::ZERO,
+                egui_colors::ET_TEXT_HOVER,
+            );
+            if play_resp.clicked() {
+                next_screen.set(UiScreen::ServerBrowser);
+            }
+            ui.add_space(4.0);
 
             let btn_size = egui::vec2(card_w, 27.0);
             if et_button(ui, &tr("EXPLORE MAP"), btn_size).clicked() {
