@@ -6,7 +6,8 @@
 //! bypassing collision.
 
 use etgold_bsp::{
-    NAV_AREA_CROUCH, NAV_AREA_DOORWAY, NAV_AREA_LADDER, NAV_AREA_WALKABLE, NAV_AREA_WATER,
+    NAV_AREA_CROUCH, NAV_AREA_DOORWAY, NAV_AREA_DROP, NAV_AREA_JUMP_PAD, NAV_AREA_LADDER,
+    NAV_AREA_PRONE, NAV_AREA_TELEPORT, NAV_AREA_WALKABLE, NAV_AREA_WATER,
 };
 use etgold_net::{UserCmd, buttons};
 use etgold_physics::weapon::ATTRIBUT_FIRE_UNDERWATER;
@@ -14,6 +15,10 @@ use etgold_physics::{HOLDBREATHTIME, MAX_SPRINT_TIME, shortest_deg_delta, weapon
 use glam::{Vec2, Vec3};
 
 use super::path::{NavPath, NavWaypoint};
+use super::traversal::{
+    BotTraversalState, DuctPosture, LadderPhase, LadderStepInput, LadderStepOutput,
+    OffMeshStepInput, WaterNavMode, WaterStepInput, duct_posture_for_area_flags,
+};
 
 /// Waypoint arrival radius in XY (Quake units) for normal ground waypoints.
 pub const WAYPOINT_REACH_RADIUS: f32 = 28.0;
@@ -597,7 +602,7 @@ pub struct LocomotionStepResult {
     pub reached_goal: bool,
 }
 
-/// Per-bot locomotion, path-following, sprint-hysteresis, and stuck-recovery state.
+/// Per-bot locomotion, path-following, sprint-hysteresis, traversal, and stuck-recovery state.
 #[derive(Debug, Clone)]
 pub struct BotLocomotionState {
     path: Option<NavPath>,
@@ -607,6 +612,7 @@ pub struct BotLocomotionState {
     sprinting: bool,
     door_pulse_toggle: bool,
     stuck: BotStuckDetector,
+    traversal: BotTraversalState,
     /// Level time (ms) of the last partial-path continuation request (rate limit).
     last_partial_continue_ms: Option<i32>,
 }
@@ -629,8 +635,30 @@ impl BotLocomotionState {
             sprinting: false,
             door_pulse_toggle: false,
             stuck: BotStuckDetector::new(),
+            traversal: BotTraversalState::new(),
             last_partial_continue_ms: None,
         }
+    }
+
+    /// Read-only access to the bot's Classic traversal & world-interaction controllers.
+    #[inline]
+    #[must_use]
+    pub const fn traversal(&self) -> &BotTraversalState {
+        &self.traversal
+    }
+
+    /// Mutable access to the bot's Classic traversal & world-interaction controllers.
+    #[inline]
+    #[must_use]
+    pub fn traversal_mut(&mut self) -> &mut BotTraversalState {
+        &mut self.traversal
+    }
+
+    /// Pause stuck-recovery escalation for the upcoming [`Self::step`] tick (e.g. while waiting
+    /// for a lift/tram, flipping a `func_button`, or waiting for a manual door to slide open).
+    #[inline]
+    pub fn set_interaction_pause_stuck(&mut self, paused: bool) {
+        self.traversal.interaction_pause_stuck = paused;
     }
 
     /// Assign a newly planned [`NavPath`] and reset waypoint index & stuck anchor.
@@ -638,6 +666,8 @@ impl BotLocomotionState {
         self.waypoint_index = if path.waypoints.len() > 1 { 1 } else { 0 };
         self.path = Some(path);
         self.stuck.reset();
+        self.traversal.offmesh.reset();
+        self.traversal.breakable.reset();
     }
 
     /// Assign a replanned [`NavPath`] without clearing accumulated stuck timers, so a bot whose
@@ -645,6 +675,7 @@ impl BotLocomotionState {
     pub fn set_path_keeping_stuck(&mut self, path: NavPath) {
         self.waypoint_index = if path.waypoints.len() > 1 { 1 } else { 0 };
         self.path = Some(path);
+        self.traversal.offmesh.reset();
     }
 
     /// `true` once the bot has stalled past the Tier-1 stuck threshold.
@@ -654,12 +685,14 @@ impl BotLocomotionState {
         self.stuck.stalled_ms() >= STUCK_TIER1_MS
     }
 
-    /// Clear the active path and reset stuck state (e.g. on death, limbo, or map change).
+    /// Clear the active path and reset stuck/traversal state (e.g. on death, limbo, or map
+    /// change).
     pub fn clear_path(&mut self) {
         self.path = None;
         self.waypoint_index = 0;
         self.sprinting = false;
         self.stuck.reset();
+        self.traversal.reset();
     }
 
     /// Currently assigned path, if any.
@@ -702,6 +735,24 @@ impl BotLocomotionState {
     pub fn current_waypoint(&self) -> Option<NavWaypoint> {
         let path = self.path.as_ref()?;
         path.waypoints.get(self.waypoint_index).copied()
+    }
+
+    /// Lookahead waypoint immediately following [`Self::current_waypoint`], if any.
+    #[inline]
+    #[must_use]
+    pub fn next_waypoint(&self) -> Option<NavWaypoint> {
+        let path = self.path.as_ref()?;
+        path.waypoints.get(self.waypoint_index + 1).copied()
+    }
+
+    /// Previous waypoint immediately preceding [`Self::current_waypoint`], if any.
+    #[inline]
+    #[must_use]
+    fn previous_waypoint(&self) -> Option<NavWaypoint> {
+        let path = self.path.as_ref()?;
+        self.waypoint_index
+            .checked_sub(1)
+            .and_then(|idx| path.waypoints.get(idx).copied())
     }
 
     /// Advance past upcoming waypoints matching `blocked` (never the final waypoint or an
@@ -915,18 +966,12 @@ impl BotLocomotionState {
         } else {
             self.current_waypoint()
         };
-        let wants_to_move = target_wp.is_some();
-
-        let stuck_paused = !obs.match_active || obs.post_revive_grace_ms > 0;
-        let stuck_action = self.stuck.update(
-            obs.origin,
-            obs.dt_ms,
-            wants_to_move,
-            stuck_paused,
-            allow_kill_fallback,
-            obs.on_ladder || obs.water_level >= 2,
-        );
-        let repath_requested = matches!(stuck_action, StuckRecoveryAction::Repath);
+        let next_wp = if reached_goal {
+            None
+        } else {
+            self.next_waypoint()
+        };
+        let prev_wp = self.previous_waypoint();
 
         let mut cmd = UserCmd {
             server_time: obs.server_time_ms,
@@ -934,10 +979,13 @@ impl BotLocomotionState {
             ..UserCmd::default()
         };
 
-        // Determine local obstacle responses ahead of the bot.
+        // Determine local obstacle responses ahead of the bot before updating stuck detection so
+        // actively clearing a blocking breakable (`func_explosive` glass/wood/grate) pauses stuck
+        // recovery instead of triggering jump-strafe / repath / `/kill` loops.
         let mut jump_over_prone = false;
         let mut sidestep_sign: f32 = 0.0;
         let mut breakable_aim: Option<Vec3> = None;
+        let mut breakable_id: Option<i32> = None;
         let mut near_closed_door = false;
 
         let travel_dir_xy = target_wp
@@ -979,8 +1027,18 @@ impl BotLocomotionState {
                     }
                 }
                 LocalObstacle::BreakableBarrier { pos, aim_point } => {
-                    if pos.distance_squared(obs.origin) <= 192.0 * 192.0 {
+                    if pos.distance_squared(obs.origin) <= 220.0 * 220.0 {
                         breakable_aim = Some(aim_point);
+                        // Quantize position into a deterministic obstacle ID when caller didn't
+                        // supply an explicit brush model ID.
+                        let qx = (pos.x * 0.125).round() as i32;
+                        let qy = (pos.y * 0.125).round() as i32;
+                        let qz = (pos.z * 0.125).round() as i32;
+                        breakable_id = Some(
+                            qx.wrapping_mul(73_856_093)
+                                ^ qy.wrapping_mul(19_349_663)
+                                ^ qz.wrapping_mul(83_492_791),
+                        );
                     }
                 }
                 LocalObstacle::ClosedDoor { pos } => {
@@ -992,18 +1050,126 @@ impl BotLocomotionState {
             }
         }
 
+        let clearing_breakable = self.traversal.breakable.update(breakable_id, obs.dt_ms);
+
+        // Evaluate medium & off-mesh traversal controllers.
+        let wp_area_flags = target_wp.map_or(0, |wp| wp.area_flags);
+        let target_is_ladder = (wp_area_flags & NAV_AREA_LADDER) != 0;
+        let target_is_water = (wp_area_flags & NAV_AREA_WATER) != 0;
+
+        let ladder_out = if let Some(wp) = target_wp {
+            self.traversal.ladder.step(&LadderStepInput {
+                dt_ms: obs.dt_ms,
+                origin: obs.origin,
+                velocity: obs.velocity,
+                on_ladder: obs.on_ladder,
+                target_pos: wp.pos,
+                next_walkable_pos: next_wp.map(|n| n.pos),
+                ladder_normal: None,
+                waypoint_is_ladder: target_is_ladder,
+            })
+        } else {
+            self.traversal.ladder.reset();
+            LadderStepOutput {
+                phase: LadderPhase::Inactive,
+                active: false,
+                desired_pitch: 0.0,
+                desired_yaw: self.smoothed_angles.y,
+                forward_move: 0,
+                right_move: 0,
+                up_move: 0,
+                dismount_complete: false,
+            }
+        };
+        if ladder_out.dismount_complete
+            && let Some(path) = &self.path
+            && self.waypoint_index + 1 < path.waypoints.len()
+        {
+            self.waypoint_index += 1;
+        }
+
+        let water_out = self.traversal.water.step(&WaterStepInput {
+            origin: obs.origin,
+            water_level: obs.water_level,
+            air_left_ms: obs.air_left_ms,
+            weapon: obs.weapon,
+            target_pos: target_wp.map(|wp| wp.pos),
+            target_is_water,
+            target_is_ladder,
+        });
+
+        let is_offmesh_special = target_wp.is_some_and(|wp| {
+            !target_is_ladder
+                && (wp.offmesh_link.is_some()
+                    || (wp.area_flags
+                        & (NAV_AREA_DROP
+                            | NAV_AREA_PRONE
+                            | NAV_AREA_JUMP_PAD
+                            | NAV_AREA_TELEPORT))
+                        != 0)
+        });
+        let offmesh_out = if is_offmesh_special && let Some(wp) = target_wp {
+            let (om_start, om_end) = if !wp.is_offmesh_exit
+                && let Some(nwp) = next_wp
+                && nwp.is_offmesh_exit
+            {
+                (wp.pos, nwp.pos)
+            } else {
+                (prev_wp.map_or(obs.origin, |p| p.pos), wp.pos)
+            };
+            let link_id = wp.offmesh_link.unwrap_or(self.waypoint_index);
+            let out = self.traversal.offmesh.step(&OffMeshStepInput {
+                dt_ms: obs.dt_ms,
+                origin: obs.origin,
+                velocity: obs.velocity,
+                is_prone: obs.is_prone,
+                sprint_time_ms: obs.sprint_time_ms,
+                link_id,
+                start: om_start,
+                end: om_end,
+                area_flags: wp.area_flags,
+                current_yaw: self.smoothed_angles.y,
+            });
+            if out.teleport_completed
+                && let Some(path) = &self.path
+                && self.waypoint_index + 1 < path.waypoints.len()
+            {
+                self.waypoint_index += 1;
+            }
+            Some(out)
+        } else {
+            self.traversal.offmesh.tick_cooldowns(obs.dt_ms);
+            None
+        };
+
+        let wants_to_move = target_wp.is_some();
+        let interaction_paused = self.traversal.interaction_pause_stuck;
+        self.traversal.interaction_pause_stuck = false;
+        let stuck_paused = !obs.match_active
+            || obs.post_revive_grace_ms > 0
+            || clearing_breakable
+            || interaction_paused
+            || offmesh_out.is_some_and(|o| o.pause_stuck);
+        let stuck_action = self.stuck.update(
+            obs.origin,
+            obs.dt_ms,
+            wants_to_move,
+            stuck_paused,
+            allow_kill_fallback,
+            obs.on_ladder || ladder_out.active || obs.water_level >= 2,
+        );
+        let repath_requested = matches!(stuck_action, StuckRecoveryAction::Repath);
+
         // Compute desired look angles (pitch, yaw) in id Tech 3 Z-up space.
         let mut desired_pitch = 0.0_f32;
         let mut desired_yaw = self.smoothed_angles.y;
 
-        let on_ladder_mode =
-            obs.on_ladder || target_wp.is_some_and(|wp| (wp.area_flags & NAV_AREA_LADDER) != 0);
-        let in_water_mode = obs.water_level >= 2
-            || target_wp.is_some_and(|wp| (wp.area_flags & NAV_AREA_WATER) != 0);
-        let needs_surface = obs.water_level >= 3
-            && (obs.air_left_ms <= WATER_SURFACE_AIR_THRESHOLD_MS
-                || target_wp.is_some_and(|wp| wp.pos.z > obs.origin.z + 12.0));
-        let crouch_area = target_wp.is_some_and(|wp| (wp.area_flags & NAV_AREA_CROUCH) != 0);
+        let on_ladder_mode = ladder_out.active;
+        let in_water_mode = water_out.active;
+        let needs_surface = water_out.mode == WaterNavMode::Surfacing;
+        let duct_posture = duct_posture_for_area_flags(wp_area_flags);
+        let crouch_area = duct_posture == DuctPosture::Crouched;
+        let prone_area = duct_posture == DuctPosture::Prone;
         let door_r2 = DOOR_ACTIVATE_RADIUS * DOOR_ACTIVATE_RADIUS;
         let doorway_area = target_wp.is_some_and(|wp| {
             (wp.area_flags & NAV_AREA_DOORWAY) != 0
@@ -1014,24 +1180,19 @@ impl BotLocomotionState {
             let (p, y) = look_angles_to(obs.origin, aim_pt);
             desired_pitch = p;
             desired_yaw = y;
+        } else if on_ladder_mode {
+            desired_pitch = ladder_out.desired_pitch;
+            desired_yaw = ladder_out.desired_yaw;
         } else if let Some(wp) = target_wp {
             let (p, y) = look_angles_to(obs.origin, wp.pos);
             desired_yaw = y;
-            if on_ladder_mode {
-                desired_pitch = if wp.pos.z >= obs.origin.z - 4.0 {
-                    -45.0
-                } else {
-                    45.0
-                };
-            } else if needs_surface {
-                desired_pitch = -35.0;
-            } else if in_water_mode {
-                desired_pitch = p.clamp(-55.0, 55.0);
+            if in_water_mode {
+                desired_pitch = water_out.desired_pitch;
             } else {
                 desired_pitch = p.clamp(-25.0, 25.0);
             }
         } else if needs_surface {
-            desired_pitch = -35.0;
+            desired_pitch = water_out.desired_pitch;
         }
 
         // Smoothly slew view angles according to difficulty turn rate.
@@ -1057,10 +1218,9 @@ impl BotLocomotionState {
             let horiz_len = horiz.length();
 
             if on_ladder_mode {
-                cmd.forward_move = 127;
-                if to_wp.z > 8.0 && horiz_len < 48.0 {
-                    cmd.up_move = 127;
-                }
+                cmd.forward_move = ladder_out.forward_move;
+                cmd.right_move = ladder_out.right_move;
+                cmd.up_move = ladder_out.up_move;
             } else if horiz_len > 1e-3 {
                 let wish_xy = horiz / horiz_len;
                 let yaw_rad = self.smoothed_angles.y.to_radians();
@@ -1080,42 +1240,57 @@ impl BotLocomotionState {
                 cmd.right_move = (r_val * 127.0).round().clamp(-127.0, 127.0) as i8;
             }
 
-            // Posture & medium vertical control (`up_move`).
-            if crouch_area && !in_water_mode && !on_ladder_mode {
-                cmd.up_move = -127;
-                // Stand up from prone if needed before crouch-walking.
-                if obs.is_prone {
+            // Posture, medium vertical control, and off-mesh maneuver execution (`up_move`).
+            if prone_area && !in_water_mode && !on_ladder_mode {
+                if !obs.is_prone && self.traversal.offmesh.request_prone_toggle() {
                     cmd.wbuttons |= buttons::WBUTTON_PRONE;
                 }
-            } else if needs_surface {
-                cmd.up_move = 127;
-            } else if in_water_mode {
-                if to_wp.z > 12.0 {
-                    cmd.up_move = 127;
-                } else if to_wp.z < -20.0 && obs.air_left_ms > WATER_SURFACE_AIR_THRESHOLD_MS {
-                    cmd.up_move = -127;
+            } else if crouch_area && !in_water_mode && !on_ladder_mode {
+                cmd.up_move = -127;
+                // Stand up from prone if needed before crouch-walking.
+                if obs.is_prone && self.traversal.offmesh.request_prone_toggle() {
+                    cmd.wbuttons |= buttons::WBUTTON_PRONE;
                 }
-            } else if jump_over_prone {
+            } else if in_water_mode && !on_ladder_mode {
+                cmd.up_move = water_out.up_move;
+                if water_out.water_jump_exit {
+                    cmd.forward_move = 127;
+                }
+            } else if let Some(om) = offmesh_out {
+                if om.up_move != 0 {
+                    cmd.up_move = om.up_move;
+                }
+                if om.toggle_prone {
+                    cmd.wbuttons |= buttons::WBUTTON_PRONE;
+                }
+            } else if jump_over_prone && !on_ladder_mode {
                 cmd.up_move = 127;
             }
 
-            // Stand up from prone on normal ground before running.
-            if obs.is_prone && !crouch_area {
+            // Stand up from prone on normal ground before running (rate-limited rising edge).
+            if obs.is_prone
+                && !crouch_area
+                && !prone_area
+                && self.traversal.offmesh.request_prone_toggle()
+            {
                 cmd.wbuttons |= buttons::WBUTTON_PRONE;
             }
 
             // Sprint / stamina management with hysteresis.
             let remaining_dist = self.remaining_path_distance(obs.origin);
+            let offmesh_sprint = offmesh_out.is_some_and(|o| o.sprint);
             let sprint_allowed = !crouch_area
+                && !prone_area
                 && !on_ladder_mode
                 && obs.water_level < 2
                 && !obs.is_prone
                 && cmd.forward_move > 64
                 && (obs.urgent
+                    || offmesh_sprint
                     || (!obs.in_combat && remaining_dist >= difficulty.sprint_min_distance()));
 
             if sprint_allowed {
-                if obs.urgent && obs.sprint_time_ms > 500 {
+                if (obs.urgent || offmesh_sprint) && obs.sprint_time_ms > 500 {
                     self.sprinting = true;
                 } else if self.sprinting {
                     if obs.sprint_time_ms <= SPRINT_STOP_STAMINA_MS {
@@ -1148,9 +1323,7 @@ impl BotLocomotionState {
 
         // Shoot blocking breakables (`func_explosive`), strictly suppressing non-waterproof fire
         // while fully submerged (`water_level == 3`).
-        if breakable_aim.is_some()
-            && (obs.water_level < 3 || weapon_can_fire_underwater(obs.weapon))
-        {
+        if breakable_aim.is_some() && !water_out.suppress_non_waterproof_fire {
             cmd.buttons |= buttons::BUTTON_ATTACK;
         } else if obs.ammo_in_clip <= 0 && obs.ammo_reserve > 0 && !obs.in_combat {
             cmd.wbuttons |= buttons::WBUTTON_RELOAD;
@@ -1159,14 +1332,14 @@ impl BotLocomotionState {
         // Apply Tier-1 jump + strafe stuck unblock recovery.
         if let StuckRecoveryAction::JumpAndStrafe { strafe_sign } = stuck_action {
             cmd.right_move = strafe_sign.saturating_mul(127);
-            if !crouch_area {
+            if !crouch_area && !prone_area && !on_ladder_mode {
                 cmd.up_move = 127;
             }
             cmd.buttons &= !buttons::BUTTON_SPRINT;
         }
 
         // Final underwater waterproof safety guard.
-        if obs.water_level >= 3 && !weapon_can_fire_underwater(obs.weapon) {
+        if water_out.suppress_non_waterproof_fire {
             cmd.buttons &= !buttons::BUTTON_ATTACK;
         }
 

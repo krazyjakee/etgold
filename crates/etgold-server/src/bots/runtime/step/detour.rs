@@ -10,11 +10,14 @@
 //! them and neither the navmesh nor the wall-follow probe knows a parked tank is there.
 //! [`find_vehicle_detour`] routes around their oriented hull footprints instead.
 
+use etgold_bsp::{NAV_AREA_LADDER, NAV_AREA_PRONE, NAV_AREA_WATER};
 use etgold_physics::{CollisionWorld, MASK_PLAYERSOLID, MASK_WATER};
 use glam::{Vec2, Vec3};
 
+use crate::bots::classic_modes::BspInlineEntityKind;
 use crate::bots::runtime::observation::{BotPlayerObservation, BotWorldContext};
 use crate::bots::runtime::{BotRuntime, PROACTIVE_WALL_PROBE_INTERVAL_MS, WALL_DETOUR_INTERVAL_MS};
+use crate::bots::traversal::segment_intersects_aabb_3d;
 
 /// Player hull for probing: W:ET standing XY extents (slightly shrunk so a hull already touching
 /// the wall doesn't start solid), feet lifted one `STEPSIZE` so small steps and slopes pass.
@@ -457,6 +460,43 @@ pub(super) fn find_vehicle_detour(
 }
 
 impl BotRuntime {
+    /// Returns `true` if a live solid Classic breakable (`func_explosive` glass/grate/crate)
+    /// intersects `origin -> target`, meaning the bot should shoot/melee through it rather than
+    /// wall-following around it.
+    fn segment_blocked_by_classic_breakable(&self, origin: Vec3, target: Vec3) -> bool {
+        let Some(observer) = self.classic_observer.as_ref() else {
+            return false;
+        };
+        let eye_off = Vec3::new(0.0, 0.0, 24.0);
+        let pad = Vec3::splat(16.0);
+        for (&model_idx, entry) in &observer.inline_models {
+            if entry.kind != BspInlineEntityKind::Breakable {
+                continue;
+            }
+            let Some(tracked) = observer.tracked_brushes.get(&model_idx) else {
+                continue;
+            };
+            if !tracked.solid
+                || tracked.absmin.x >= tracked.absmax.x
+                || tracked.absmin.y >= tracked.absmax.y
+                || tracked.absmin.z >= tracked.absmax.z
+            {
+                continue;
+            }
+            if segment_intersects_aabb_3d(
+                origin + eye_off,
+                target + eye_off,
+                tracked.absmin - pad,
+                tracked.absmax + pad,
+            )
+            .is_some()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Lightweight lookahead probe before a bot actually stalls on a thin wall (HQ garage side
     /// wall, sandbag line, concrete revetment) that the coarse navmesh failed to carve out.
     pub(super) fn try_proactive_wall_detour(
@@ -465,6 +505,9 @@ impl BotRuntime {
         obs: &BotPlayerObservation,
         ctx: &BotWorldContext<'_>,
     ) -> bool {
+        if obs.on_ladder || obs.water_level >= 2 {
+            return false;
+        }
         let Some(brain) = self.brains.get_mut(&slot) else {
             return false;
         };
@@ -477,15 +520,26 @@ impl BotRuntime {
             return false;
         }
         brain.last_proactive_wall_ms = ctx.level_time_ms;
-        let Some(agent) = self.manager.agent_mut(slot) else {
-            return false;
+        let wp = {
+            let Some(agent) = self.manager.agent(slot) else {
+                return false;
+            };
+            if agent.locomotion.traversal().ride.is_active() {
+                return false;
+            }
+            let Some(wp) = agent.locomotion.current_waypoint().filter(|wp| {
+                wp.offmesh_link.is_none()
+                    && !wp.is_offmesh_exit
+                    && (wp.area_flags & (NAV_AREA_LADDER | NAV_AREA_WATER | NAV_AREA_PRONE)) == 0
+            }) else {
+                return false;
+            };
+            wp
         };
-        let Some(points) = agent
-            .locomotion
-            .current_waypoint()
-            .filter(|wp| wp.offmesh_link.is_none() && !wp.is_offmesh_exit)
-            .and_then(|wp| find_wall_detour(ctx.world, obs.origin, wp.pos))
-        else {
+        if self.segment_blocked_by_classic_breakable(obs.origin, wp.pos) {
+            return false;
+        }
+        let Some(points) = find_wall_detour(ctx.world, obs.origin, wp.pos) else {
             return false;
         };
         if let Some(brain) = self.brains.get_mut(&slot) {
@@ -518,25 +572,33 @@ impl BotRuntime {
             return false;
         }
         brain.last_detour_ms = ctx.level_time_ms;
-        let Some(agent) = self.manager.agent_mut(slot) else {
-            return false;
+        let wp = {
+            let Some(agent) = self.manager.agent(slot) else {
+                return false;
+            };
+            let Some(wp) = agent.locomotion.current_waypoint() else {
+                return false;
+            };
+            wp
         };
-        let Some(points) = agent
-            .locomotion
-            .current_waypoint()
-            .and_then(|wp| find_wall_detour(ctx.world, obs.origin, wp.pos))
-        else {
+        if self.segment_blocked_by_classic_breakable(obs.origin, wp.pos) {
+            return false;
+        }
+        let Some(points) = find_wall_detour(ctx.world, obs.origin, wp.pos) else {
             return false;
         };
         tracing::debug!(bot = slot, origin = ?obs.origin, ?points, "bot wall detour");
-        agent.locomotion.insert_detour(&points);
+        if let Some(agent) = self.manager.agent_mut(slot) {
+            agent.locomotion.insert_detour(&points);
+        }
         true
     }
 
-    /// Route a foot bot around a vehicle hull blocking the way to its current waypoint (drivable
-    /// vehicles are entities, so neither the navmesh nor world traces see them). Path waypoints
-    /// that fall under a hull are skipped first. `proactive` probes only hulls close ahead, before
-    /// the bot has walked into one. Rate-limited per bot by [`WALL_DETOUR_INTERVAL_MS`].
+    /// Route a foot bot around a vehicle or Classic `script_mover` hull blocking the way to its
+    /// current waypoint (drivable vehicles and moving rail vehicles are entities, so neither the
+    /// navmesh nor static world traces see them). Path waypoints that fall under a hull are
+    /// skipped first. `proactive` probes only hulls close ahead, before the bot has walked into
+    /// one. Rate-limited per bot by [`WALL_DETOUR_INTERVAL_MS`].
     pub(super) fn try_vehicle_detour(
         &mut self,
         slot: usize,
@@ -550,7 +612,12 @@ impl BotRuntime {
         /// Proactive probing only reacts to hulls whose centre is this close.
         const PROACTIVE_RADIUS: f32 = 384.0;
 
-        if ctx.vehicles.is_empty() {
+        let riding_mover = self
+            .manager
+            .agent(slot)
+            .is_some_and(|a| a.locomotion.traversal().ride.is_active());
+        let has_classic_movers = !riding_mover && self.classic_observer.is_some();
+        if ctx.vehicles.is_empty() && !has_classic_movers {
             return false;
         }
         let radius = if proactive {
@@ -558,7 +625,7 @@ impl BotRuntime {
         } else {
             SEARCH_RADIUS
         };
-        let hulls: Vec<HullFootprint> = ctx
+        let mut hulls: Vec<HullFootprint> = ctx
             .vehicles
             .iter()
             .filter(|v| {
@@ -578,6 +645,31 @@ impl BotRuntime {
                 )
             })
             .collect();
+        if has_classic_movers && let Some(observer) = self.classic_observer.as_ref() {
+            for (&model_idx, entry) in &observer.inline_models {
+                if entry.kind != BspInlineEntityKind::ScriptMover {
+                    continue;
+                }
+                let Some(tracked) = observer.tracked_brushes.get(&model_idx) else {
+                    continue;
+                };
+                if !tracked.solid
+                    || tracked.absmin.x >= tracked.absmax.x
+                    || tracked.absmin.y >= tracked.absmax.y
+                    || tracked.absmin.z >= tracked.absmax.z
+                {
+                    continue;
+                }
+                let center = (tracked.absmin + tracked.absmax) * 0.5;
+                if center.truncate().distance(obs.origin.truncate()) > radius {
+                    continue;
+                }
+                let half = (tracked.absmax - tracked.absmin) * 0.5;
+                if let Some(fp) = HullFootprint::new(center, 0.0, -half, half) {
+                    hulls.push(fp);
+                }
+            }
+        }
         if hulls.is_empty() {
             return false;
         }

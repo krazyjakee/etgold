@@ -27,6 +27,7 @@ pub mod profiles;
 pub mod runtime;
 pub mod scheduler;
 pub mod squad;
+pub mod traversal;
 pub mod vehicles;
 pub mod weapon_restrictions;
 
@@ -144,6 +145,27 @@ pub use squad::{
     PickupKind, PickupSelection, SustainNeed, VoiceChatLimiter, VoiceMacro, WorldPickup,
     evaluate_human_request_response, formation_follow_pos, parse_human_chat_request,
     parse_human_voice_macro, select_sustain_pickup,
+};
+pub use traversal::{
+    BREAKABLE_CLEAR_TIMEOUT_MS, BREAKABLE_DETECT_RANGE, BREAKABLE_MELEE_RANGE, BotTraversalState,
+    BreakableClearState, BreakableObstacle, DoorAccessSpec, DoorInteractionDecision, DuctPosture,
+    EscortSlotPlan, LADDER_BOTTOM_DISMOUNT_Z, LADDER_CLIMB_PITCH_DEG, LADDER_DESCEND_PITCH_DEG,
+    LADDER_DISMOUNT_COOLDOWN_MS, LADDER_TOP_DISMOUNT_Z, LadderPhase, LadderStepInput,
+    LadderStepOutput, LadderTraversalState, MOVER_CRUSH_MARGIN, MOVER_FORWARD_CRUSH_LEAD_SEC,
+    MOVER_MAX_LEAD_DIST, OffMeshMoveKind, OffMeshStepInput, OffMeshStepOutput,
+    OffMeshTraversalState, PRONE_TOGGLE_COOLDOWN_MS, RIDE_CALL_RETRY_MS, RIDE_MAX_BOARD_SPEED,
+    RIDE_STATION_ARRIVE_RADIUS, RIDE_WAIT_TIMEOUT_MS, RideMoverCommand, RideMoverController,
+    RideMoverObservation, RideMoverPhase, RideMoverSpec, SWITCH_ACTIVATE_RADIUS,
+    SWITCH_AIM_TOLERANCE_DEG, SWITCH_MAX_RETRIES, SWITCH_SHOOT_RADIUS, SWITCH_VERIFY_WAIT_MS,
+    ScriptMoverKinematics, SwitchInteractionController, SwitchKind, SwitchObservation, SwitchPhase,
+    SwitchSpec, SwitchStepOutput, TANK_TOP_MG_DISMOUNT_COOLDOWN_MS, TANK_TOP_MG_HEAT_PAUSE,
+    TANK_TOP_MG_HEAT_RESUME, TANK_TOP_MG_MOUNT_RADIUS, TankMountController,
+    TankMountDismountReason, TankMountSpec, TankMountStepInput, TankMountStepOutput,
+    WATER_SURFACE_RESUME_AIR_MS, WaterNavMode, WaterStepInput, WaterStepOutput,
+    WaterTraversalState, classify_offmesh_link, detect_blocking_breakable,
+    duct_posture_for_area_flags, evaluate_door_interaction, is_point_in_mover_crush_zone,
+    probe_ladder_normal, segment_intersects_aabb_3d, select_breakable_weapon,
+    solve_script_mover_escort_pos, within_aim_tolerance,
 };
 pub use vehicles::{
     AntiArmorDecision, BailoutReason, BotVehicleSnapshot, TANK_NAV_CLEARANCE, TANK_STANDOFF_MAX,
