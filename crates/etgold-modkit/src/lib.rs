@@ -59,9 +59,7 @@ pub use manifest::{
     MAX_WORLD_VEHICLES, Manifest, WorldBoundsConfig, WorldBoundsMode, WorldSpec, WorldVehicleSpec,
 };
 pub use navmesh::{NavBakeConfig, NavBakeReport, bake_nav_for_pack, bake_navmesh};
-pub use omnibot_import::{
-    OmniBotImportReport, convert_omnibot_to_bot_toml, import_omnibot_files,
-};
+pub use omnibot_import::{OmniBotImportReport, convert_omnibot_to_bot_toml, import_omnibot_files};
 pub use probes::{
     ProbeBakeConfig, ProbeGrid, bake_probe_grid, extract_portal_areas_and_prefabs,
     sample_probe_grid,

@@ -687,7 +687,8 @@ pub fn enrich_navmesh_with_way(
             let combined = src.flags | dst.flags | u64::from(conn.flags);
             let has_pt_prop = src.properties.contains_key("paththrough")
                 || dst.properties.contains_key("paththrough");
-            let Some((primary_flag, is_one_way_kind)) = classify_offmesh_edge(combined, has_pt_prop)
+            let Some((primary_flag, is_one_way_kind)) =
+                classify_offmesh_edge(combined, has_pt_prop)
             else {
                 continue;
             };
@@ -1089,7 +1090,7 @@ fn way_edge_cost_multiplier(flags: u64) -> f32 {
     if (flags & way_flags::TELEPORT) != 0 {
         return 0.5;
     }
-    let mut cost = if (flags & way_flags::SPRINT) != 0 {
+    let mut cost: f32 = if (flags & way_flags::SPRINT) != 0 {
         0.95
     } else {
         1.0

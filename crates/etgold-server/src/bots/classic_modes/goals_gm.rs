@@ -259,7 +259,12 @@ pub fn apply_goals_gm(
                 .routes
                 .add_goal_branch(goal_key.clone(), RouteBranch::new(&b.node_name, b.weight));
             report.imported_route_branches += 1;
-            register_sub_branches(&mut map_goals.routes, &b.node_name, &b.children, &mut report);
+            register_sub_branches(
+                &mut map_goals.routes,
+                &b.node_name,
+                &b.children,
+                &mut report,
+            );
         }
     }
 
@@ -306,7 +311,10 @@ fn register_sub_branches(
     report: &mut GoalsGmApplyReport,
 ) {
     for child in children.iter().take(MAX_ROUTE_BRANCHES_PER_NODE) {
-        if routes.add_sub_route(parent_node, RouteBranch::new(&child.node_name, child.weight)) {
+        if routes.add_sub_route(
+            parent_node,
+            RouteBranch::new(&child.node_name, child.weight),
+        ) {
             report.imported_route_branches += 1;
         }
         register_sub_branches(routes, &child.node_name, &child.children, report);
@@ -373,9 +381,7 @@ fn build_classic_goal_from_gm(
             let target_goal_ids = artillery_targets
                 .iter()
                 .filter(|(_, tm)| {
-                    *tm == GoalTeamMask::Both
-                        || team_mask == GoalTeamMask::Both
-                        || *tm == team_mask
+                    *tm == GoalTeamMask::Both || team_mask == GoalTeamMask::Both || *tm == team_mask
                 })
                 .map(|&(tid, _)| tid)
                 .collect();
@@ -406,7 +412,9 @@ fn build_classic_goal_from_gm(
                     .aim_vectors
                     .first()
                     .copied()
-                    .map_or(entry.position + Vec3::X * 256.0, |d| entry.position + d * 256.0)
+                    .map_or(entry.position + Vec3::X * 256.0, |d| {
+                        entry.position + d * 256.0
+                    })
             });
             ClassicGoalKind::Grenade {
                 team_mask,
