@@ -24,5 +24,5 @@ pub use model::{
     far_engine_gain, is_far_sample_path, is_paired_stock_echo, preferred_far_sample,
     probe_distant_los,
 };
-pub(crate) use system::{EXPLOSION_PRIORITY_BOOST, LocalDistantRequest};
 pub use system::{DistantAudio, DistantEngineEmitter, update_distant_audio};
+pub(crate) use system::{EXPLOSION_PRIORITY_BOOST, LocalDistantRequest};

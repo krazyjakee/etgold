@@ -741,9 +741,8 @@ pub fn handle_play_sound_events(
                                 && *volume > 0.0
                             {
                                 let pos_et = bevy_to_et_pos(*pos);
-                                let paired_echo = pair_adjacent_stock_echo(
-                                    &batch, idx, true, path, pos_et, l_et,
-                                );
+                                let paired_echo =
+                                    pair_adjacent_stock_echo(&batch, idx, true, path, pos_et, l_et);
                                 if paired_echo.is_some() {
                                     scratch.consumed_echo[idx + 1] = true;
                                     scratch.allowed[idx + 1] = false;
@@ -842,7 +841,10 @@ pub fn handle_play_sound_events(
                 .cmp(&b.category.priority_rank())
                 .then_with(|| a.distance.total_cmp(&b.distance))
         });
-        let clip = distant_ctx.collision.as_deref().and_then(|c| c.clip.as_ref());
+        let clip = distant_ctx
+            .collision
+            .as_deref()
+            .and_then(|c| c.clip.as_ref());
         let listener_enclosed = match (clip, distant_ctx.enclosure_cache.as_deref_mut()) {
             (Some(clip), Some(cache)) => cache.listener_enclosed(clip, l_et),
             (Some(clip), None) => probe_enclosure(clip, l_et).map_or(0.0, |enc| enc.enclosed),

@@ -984,7 +984,15 @@ impl SoundCache {
         embedded: Option<&EmbeddedAssetRegistry>,
         asset_server: Option<&AssetServer>,
     ) -> Option<Handle<AudioSample>> {
-        self.load_or_get_inner(raw_path, vfs, assets, out_rate, embedded, asset_server, true)
+        self.load_or_get_inner(
+            raw_path,
+            vfs,
+            assets,
+            out_rate,
+            embedded,
+            asset_server,
+            true,
+        )
     }
 
     /// Optional variant of [`Self::load_or_get`] used when trying a preferred `*_far.wav` clip
@@ -1000,7 +1008,15 @@ impl SoundCache {
         embedded: Option<&EmbeddedAssetRegistry>,
         asset_server: Option<&AssetServer>,
     ) -> Option<Handle<AudioSample>> {
-        self.load_or_get_inner(raw_path, vfs, assets, out_rate, embedded, asset_server, false)
+        self.load_or_get_inner(
+            raw_path,
+            vfs,
+            assets,
+            out_rate,
+            embedded,
+            asset_server,
+            false,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]

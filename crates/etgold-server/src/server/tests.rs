@@ -4731,7 +4731,11 @@ impl GameHost for RecordingClassicQagameHost {
             "0",
             (CvarFlags::SERVERINFO_NOUPDATE | CvarFlags::ROM).bits(),
         );
-        engine.cvar_register("P", "", (CvarFlags::SERVERINFO_NOUPDATE | CvarFlags::ROM).bits());
+        engine.cvar_register(
+            "P",
+            "",
+            (CvarFlags::SERVERINFO_NOUPDATE | CvarFlags::ROM).bits(),
+        );
         {
             let mut rec = self.log.lock().unwrap();
             rec.omnibot_enable_handle = Some(handle);
@@ -4755,7 +4759,8 @@ impl GameHost for RecordingClassicQagameHost {
         is_bot: bool,
         engine: &mut dyn GameEngineBridge,
     ) -> Result<Option<String>, ServerError> {
-        self.inner.client_connect(client_num, first_time, is_bot, engine)
+        self.inner
+            .client_connect(client_num, first_time, is_bot, engine)
     }
 
     fn client_begin(
@@ -4806,7 +4811,11 @@ impl GameHost for RecordingClassicQagameHost {
                 _ => {}
             }
         }
-        self.log.lock().unwrap().client_commands.push((client_num, line));
+        self.log
+            .lock()
+            .unwrap()
+            .client_commands
+            .push((client_num, line));
         self.inner.client_command(client_num, engine)
     }
 
@@ -4917,8 +4926,14 @@ fn classic_bot_engine_native_masks_omnibot_syncs_cfg_and_routes_commands() {
         assert_eq!(rec.init_omnibot_enable_reg.last().unwrap().1, 0);
         assert_eq!(rec.init_omnibot_enable_reg.last().unwrap().2, "0");
         assert_eq!(rec.init_omnibot_enable_int.last(), Some(&0));
-        assert_eq!(rec.init_omnibot_enable_str.last().map(String::as_str), Some("0"));
-        assert_eq!(rec.init_omnibot_enable_latched.last().map(String::as_str), Some("0"));
+        assert_eq!(
+            rec.init_omnibot_enable_str.last().map(String::as_str),
+            Some("0")
+        );
+        assert_eq!(
+            rec.init_omnibot_enable_latched.last().map(String::as_str),
+            Some("0")
+        );
         rec.omnibot_enable_handle.expect("omnibot_enable handle")
     };
     let (_, fval, ival, sval) = server.state.cvar_update(omni_handle).expect("cvar_update");
@@ -4930,7 +4945,10 @@ fn classic_bot_engine_native_masks_omnibot_syncs_cfg_and_routes_commands() {
     assert_eq!(server.bot_runtime().manager.config.min_players, 6);
     assert_eq!(server.bot_runtime().omnibot_min_bots, 2);
     assert_eq!(server.bot_runtime().manager.config.max_bots, 8);
-    assert_eq!(server.bot_runtime().manager.config.difficulty, crate::bots::BotDifficulty::Expert);
+    assert_eq!(
+        server.bot_runtime().manager.config.difficulty,
+        crate::bots::BotDifficulty::Expert
+    );
     assert!(!server.bot_runtime().scheduler.config.sleep_when_empty);
 
     for _ in 0..4 {
@@ -4962,7 +4980,10 @@ fn classic_bot_engine_native_masks_omnibot_syncs_cfg_and_routes_commands() {
     let out = server.execute_console_command("bot maxbots 4", now);
     assert!(out.contains("MaxBots set to 4"), "got: {out}");
     assert_eq!(server.bot_count(), 4);
-    assert_eq!(server.state.build_serverinfo().get("omnibot_playing"), Some("4"));
+    assert_eq!(
+        server.state.build_serverinfo().get("omnibot_playing"),
+        Some("4")
+    );
     let out = server.execute_console_command("bot kickall", now);
     assert!(out.contains("Kicked 4 bot(s)"), "got: {out}");
     assert_eq!(server.bot_count(), 0);
@@ -5006,7 +5027,10 @@ fn classic_bot_engine_omnibot_and_auto_preserve_qagame_passthrough() {
         let rec = log.lock().unwrap();
         assert_eq!(rec.init_omnibot_enable_reg.last().unwrap().1, 1);
         assert_eq!(rec.init_omnibot_enable_int.last(), Some(&1));
-        assert_eq!(rec.init_omnibot_enable_str.last().map(String::as_str), Some("1"));
+        assert_eq!(
+            rec.init_omnibot_enable_str.last().map(String::as_str),
+            Some("1")
+        );
         rec.omnibot_enable_handle.expect("omnibot_enable handle")
     };
     let mod_before = server
@@ -5028,7 +5052,10 @@ fn classic_bot_engine_omnibot_and_auto_preserve_qagame_passthrough() {
     assert!(server.native_bots_enabled());
     assert_eq!(server.bot_count(), 0);
     assert!(server.bot_runtime().classic_goals.is_some());
-    assert_ne!(server.state.cvar_modification_count(omni_handle), Some(mod_before));
+    assert_ne!(
+        server.state.cvar_modification_count(omni_handle),
+        Some(mod_before)
+    );
     assert_eq!(server.state.cvar_integer("omnibot_enable"), 0);
 
     let add = server.execute_console_command("bot addbot 1 2 LiveNative", now);
@@ -5093,7 +5120,10 @@ fn classic_native_bots_enforce_classic_max_clients_cap() {
     assert_eq!(server.mode(), EtGoldServerMode::Classic);
     assert_eq!(server.state.effective_max_clients(), CLASSIC_MAX_CLIENTS);
     assert_eq!(server.bot_count(), CLASSIC_MAX_CLIENTS);
-    assert_eq!(server.bot_runtime().manager.bot_count(), CLASSIC_MAX_CLIENTS);
+    assert_eq!(
+        server.bot_runtime().manager.bot_count(),
+        CLASSIC_MAX_CLIENTS
+    );
     let all_in_cap = server
         .bot_runtime()
         .manager
@@ -5204,9 +5234,17 @@ fn classic_native_bots_survive_map_restart_and_map_rotations() {
 
     let assert_four_balanced_bots = |srv: &DedicatedServer, phase: &str| {
         assert_eq!(srv.bot_count(), 4, "{phase}: bot_count");
-        assert_eq!(srv.bot_runtime().manager.bot_count(), 4, "{phase}: manager.bot_count");
+        assert_eq!(
+            srv.bot_runtime().manager.bot_count(),
+            4,
+            "{phase}: manager.bot_count"
+        );
         let info = srv.state.build_serverinfo();
-        assert_eq!(info.get("omnibot_playing"), Some("4"), "{phase}: omnibot_playing");
+        assert_eq!(
+            info.get("omnibot_playing"),
+            Some("4"),
+            "{phase}: omnibot_playing"
+        );
         let team_map = info.get("P").expect("P team map");
         assert_eq!(team_map.len(), 4, "{phase}: P length");
         assert_eq!(team_map.matches('1').count(), 2, "{phase}: P axis count");
@@ -5217,7 +5255,9 @@ fn classic_native_bots_survive_map_restart_and_map_rotations() {
 
     // 1. In-place `map_restart` preserves roster and `P` / `omnibot_playing`.
     now += Duration::from_millis(50);
-    server.perform_map_restart(now).expect("map_restart on classic");
+    server
+        .perform_map_restart(now)
+        .expect("map_restart on classic");
     assert_four_balanced_bots(&server, "after map_restart");
 
     // 2. Classic -> Classic map rotation preserves roster and serverinfo.

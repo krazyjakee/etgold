@@ -662,7 +662,11 @@ pub(in crate::server) fn register_server_cvars(
         &DEFAULT_XPSAVE_EXPIRY_SECS.to_string(),
         CvarFlags::ARCHIVE,
     );
-    let _ = cvars.register("bot_engine", BotEngine::default().as_str(), CvarFlags::ARCHIVE);
+    let _ = cvars.register(
+        "bot_engine",
+        BotEngine::default().as_str(),
+        CvarFlags::ARCHIVE,
+    );
     let master_slots = config.effective_master_slots();
     for (idx, slot) in master_slots.iter().enumerate() {
         let name = format!("sv_master{}", idx + 1);

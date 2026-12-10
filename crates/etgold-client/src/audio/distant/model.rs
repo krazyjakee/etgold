@@ -367,7 +367,10 @@ pub struct DistantShotEval {
 }
 
 fn file_and_stem(normalized_path: &str) -> (&str, &str) {
-    let file = normalized_path.rsplit('/').next().unwrap_or(normalized_path);
+    let file = normalized_path
+        .rsplit('/')
+        .next()
+        .unwrap_or(normalized_path);
     let stem = file
         .strip_suffix(".wav")
         .or_else(|| file.strip_suffix(".ogg"))
@@ -845,10 +848,7 @@ pub fn evaluate_distant_sound(
     los: LineOfSight,
     uses_baked_far_sample: bool,
 ) -> Option<DistantShotEval> {
-    if !distance.is_finite()
-        || distance <= 0.0
-        || !event_volume.is_finite()
-        || event_volume <= 0.0
+    if !distance.is_finite() || distance <= 0.0 || !event_volume.is_finite() || event_volume <= 0.0
     {
         return None;
     }
@@ -892,7 +892,9 @@ pub fn evaluate_distant_sound(
         DIRECT_LOS_CUTOFF_NEAR_HZ * 0.82
     };
     let air_cutoff = near_hz * (FAR_CUTOFF_FAR_HZ / near_hz).powf(t);
-    let cutoff_hz = air_cutoff.min(max_cutoff_hz).clamp(120.0, NO_MUFFLE_CUTOFF_HZ);
+    let cutoff_hz = air_cutoff
+        .min(max_cutoff_hz)
+        .clamp(120.0, NO_MUFFLE_CUTOFF_HZ);
 
     Some(DistantShotEval {
         gain,

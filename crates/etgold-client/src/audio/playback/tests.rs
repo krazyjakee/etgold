@@ -1102,7 +1102,10 @@ fn distant_gunfire_replaces_stock_stick_echo_with_delayed_los_distant_voice() {
     let mut app = distant_playback_test_app(Some(Arc::new(etgold_physics::ClipMap::empty())));
     {
         let mut cache = app.world_mut().resource_mut::<SoundCache>();
-        cache.insert_preloaded("sound/weapons/thompson/thompson_fire.wav", Handle::default());
+        cache.insert_preloaded(
+            "sound/weapons/thompson/thompson_fire.wav",
+            Handle::default(),
+        );
         cache.insert_preloaded("sound/weapons/thompson/thompson_far.wav", Handle::default());
     }
     app.world_mut().spawn((
@@ -1153,7 +1156,10 @@ fn distant_gunfire_replaces_stock_stick_echo_with_delayed_los_distant_voice() {
         let distant = app.world().resource::<DistantAudio>();
         assert_eq!(distant.queued_len(), 1);
         let shot = &distant.queued_shots()[0];
-        assert_eq!(shot.path.as_ref(), "sound/weapons/thompson/thompson_far.wav");
+        assert_eq!(
+            shot.path.as_ref(),
+            "sound/weapons/thompson/thompson_far.wav"
+        );
         let expected_delay = f64::from(2_700.0 / SPEED_OF_SOUND_UPS);
         assert!((shot.at_secs - expected_delay).abs() < 1e-4);
     }

@@ -392,7 +392,13 @@ impl DistantAudio {
             speed,
             priority_boost: req.priority_boost,
         });
-        self.record_recent(DistantSource::LocalSpatial, req.kind, req.entity_num, req.pos_et, now);
+        self.record_recent(
+            DistantSource::LocalSpatial,
+            req.kind,
+            req.entity_num,
+            req.pos_et,
+            now,
+        );
         self.record_local_cooldown(req.kind, req.entity_num, req.pos_et, now);
         true
     }
@@ -451,7 +457,13 @@ impl DistantAudio {
                 priority_boost,
             });
         }
-        self.record_recent(DistantSource::NativeFarNoise, dedup_kind, cue.source, cue.origin, now);
+        self.record_recent(
+            DistantSource::NativeFarNoise,
+            dedup_kind,
+            cue.source,
+            cue.origin,
+            now,
+        );
         true
     }
 

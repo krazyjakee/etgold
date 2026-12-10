@@ -743,7 +743,10 @@ fn queue_and_per_frame_spawn_budgets_remain_bounded_and_fallback_works() {
         .insert_preloaded("sound/weapons/mp40/mp40_fire.wav", Handle::default());
     app.world_mut()
         .resource_mut::<SoundCache>()
-        .insert_preloaded("sound/weapons/dynamite/dynamite_expl.wav", Handle::default());
+        .insert_preloaded(
+            "sound/weapons/dynamite/dynamite_expl.wav",
+            Handle::default(),
+        );
     app.world_mut().spawn((
         SpatialListener3D,
         GlobalTransform::from_translation(Vec3::ZERO),
