@@ -6,7 +6,7 @@ use etgold_physics::{CollisionWorld, EgwCollisionWorld, EgwHeightfieldData, Ibsp
 
 use super::engine_bridge::ServerState;
 use super::io_helpers::bsp_entity_lump_slice;
-use crate::bots::{BOT_STATUS_PING_MS, load_navmesh_from_vfs};
+use crate::bots::{BOT_STATUS_PING_MS, load_or_bake_navmesh_from_vfs};
 use crate::client::ClientSlotState;
 use crate::config::{
     CLASSIC_MAX_CLIENTS, CLASSIC_MAX_GENTITIES, MapDescriptor, NATIVE_MAX_CLIENTS,
@@ -395,7 +395,11 @@ impl super::DedicatedServer {
         self.state.sync_info_configstrings();
         self.init_territory_engine_if_applicable(egw_manifest, &descriptor.name);
         if self.native_bots_enabled() {
-            let navmesh = load_navmesh_from_vfs(&self.state.vfs, &descriptor.name);
+            let navmesh = load_or_bake_navmesh_from_vfs(
+                &self.state.vfs,
+                &self.state.config.fs_homepath,
+                &descriptor.name,
+            );
             if let Some(ref nav) = navmesh {
                 tracing::info!(
                     map = %descriptor.name,

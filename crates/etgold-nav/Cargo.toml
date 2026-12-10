@@ -1,0 +1,20 @@
+[package]
+name = "etgold-nav"
+description = "Bevy-free id Tech 3 Z-up navigation mesh (ENAV1) baker for ETGold Worlds (.egw) and IBSP v47 (.bsp) maps"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+crc32fast.workspace = true
+etgold-bsp.workspace = true
+etgold-physics.workspace = true
+glam.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

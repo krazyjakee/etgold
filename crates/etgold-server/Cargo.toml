@@ -17,6 +17,7 @@ ctrlc = { version = "3", features = ["termination"] }
 etgold-bsp.workspace = true
 etgold-cvar.workspace = true
 etgold-models.workspace = true
+etgold-nav.workspace = true
 etgold-quicdl.workspace = true
 etgold-net.workspace = true
 etgold-physics.workspace = true

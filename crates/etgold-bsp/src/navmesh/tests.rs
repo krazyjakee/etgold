@@ -269,3 +269,54 @@ fn aabb_distance_squared_matches_inside_and_outside_points() {
         25.0
     );
 }
+
+#[test]
+fn packs_and_roundtrips_extended_area_flags_and_dynamic_gate_ids() {
+    let mut mesh = sample_two_tile_navmesh();
+    let flagged = nav_area_with_gate_id(
+        NAV_AREA_WALKABLE
+            | NAV_AREA_PRONE
+            | NAV_AREA_OUTDOOR
+            | NAV_AREA_MINEABLE
+            | NAV_AREA_DOORWAY,
+        17,
+    );
+    assert_eq!(nav_area_gate_id(flagged), Some(17));
+    assert_ne!(flagged & NAV_AREA_DYNAMIC_GATE, 0);
+    assert_ne!(flagged & NAV_AREA_PRONE, 0);
+    assert_ne!(flagged & NAV_AREA_OUTDOOR, 0);
+    assert_ne!(flagged & NAV_AREA_MINEABLE, 0);
+    assert_eq!(nav_area_gate_id(nav_area_with_gate_id(flagged, 0)), None);
+    assert_eq!(nav_area_with_gate_id(flagged, 0) & NAV_AREA_DYNAMIC_GATE, 0);
+
+    mesh.tiles[0].polys[0].area_flags = flagged;
+    mesh.offmesh_links.push(NavOffMeshLink {
+        start: Vec3::new(32.0, 32.0, 0.0),
+        end: Vec3::new(320.0, 32.0, 16.0),
+        radius: 18.0,
+        area_flags: NAV_AREA_JUMP_PAD,
+        bidirectional: false,
+        start_poly: Some(NavPolyRef::new(0, 0)),
+        end_poly: Some(NavPolyRef::new(1, 0)),
+    });
+    mesh.offmesh_links.push(NavOffMeshLink {
+        start: Vec3::new(48.0, 48.0, 0.0),
+        end: Vec3::new(352.0, 48.0, 16.0),
+        radius: 18.0,
+        area_flags: NAV_AREA_TELEPORT,
+        bidirectional: false,
+        start_poly: Some(NavPolyRef::new(0, 0)),
+        end_poly: Some(NavPolyRef::new(1, 0)),
+    });
+
+    let bytes = mesh.encode().expect("encode extended ENAV1");
+    let decoded = EgwNavMesh::decode(&bytes).expect("decode extended ENAV1");
+    assert_eq!(decoded, mesh);
+    assert_eq!(
+        decoded.polys_for_dynamic_gate(17),
+        vec![NavPolyRef::new(0, 0)]
+    );
+    assert!(decoded.polys_for_dynamic_gate(0).is_empty());
+    assert!(decoded.polys_for_dynamic_gate(99).is_empty());
+    assert_eq!(EgwNavMesh::vfs_path("maps/oasis.bsp"), "maps/oasis.egwnav");
+}

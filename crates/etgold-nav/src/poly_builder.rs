@@ -1,15 +1,194 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use etgold_bsp::EGW_HARD_COORD_BOUND;
 use etgold_bsp::navmesh::{
-    MAX_NAV_LINKS_PER_TILE, MAX_NAV_POLYS_PER_TILE, MAX_NAV_VERTS_PER_TILE, NavLink, NavPoly,
-    NavPolyRef, NavTile,
+    EgwNavMesh, MAX_NAV_LINKS_PER_TILE, MAX_NAV_POLYS_PER_TILE, MAX_NAV_VERTS_PER_TILE,
+    NAV_AREA_CROUCH, NAV_AREA_DOORWAY, NAV_AREA_DROP, NAV_AREA_DYNAMIC_GATE, NAV_AREA_JUMP_PAD,
+    NAV_AREA_LADDER, NAV_AREA_MINEABLE, NAV_AREA_OUTDOOR, NAV_AREA_PRONE, NAV_AREA_ROAD_VEHICLE,
+    NAV_AREA_STAIR, NAV_AREA_TELEPORT, NAV_AREA_WATER, NavLink, NavPoly, NavPolyRef, NavTile,
 };
-use etgold_bsp::{EGW_HARD_COORD_BOUND, EgwManifest};
 use glam::Vec3;
 
-use super::config::{
-    CellSpan, DIR_OFFSETS, NavBakeConfig, PolyRect, TileGridSpec, VERT_QUANT_SCALE,
+use crate::config::{
+    BakeDeadline, CellSpan, DIR_OFFSETS, MAX_CLEARANCE_RADIUS, NavBakeConfig, NavBakeError,
+    PolyRect, TileGridSpec, VERT_QUANT_SCALE,
 };
+
+/// Detailed polygon and off-mesh link diagnostics computed from a baked [`EgwNavMesh`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NavMeshStats {
+    pub tile_count: usize,
+    pub poly_count: usize,
+    pub link_count: usize,
+    pub cross_tile_link_count: usize,
+    pub offmesh_link_count: usize,
+    pub crouch_polys: usize,
+    pub prone_polys: usize,
+    pub water_polys: usize,
+    pub stair_polys: usize,
+    pub doorway_polys: usize,
+    pub outdoor_polys: usize,
+    pub mineable_polys: usize,
+    pub vehicle_polys: usize,
+    pub dynamic_gate_polys: usize,
+    pub distinct_dynamic_gates: usize,
+    pub ladder_links: usize,
+    pub stair_links: usize,
+    pub drop_links: usize,
+    pub jump_pad_links: usize,
+    pub teleport_links: usize,
+    pub doorway_links: usize,
+}
+
+impl NavMeshStats {
+    /// Collect polygon, portal, area-flag, gate, and off-mesh statistics from `mesh`.
+    #[must_use]
+    pub fn from_mesh(mesh: &EgwNavMesh) -> Self {
+        let mut stats = Self {
+            tile_count: mesh.tiles.len(),
+            offmesh_link_count: mesh.offmesh_links.len(),
+            ..Self::default()
+        };
+        let mut gate_ids = BTreeSet::new();
+        for (tile_idx, tile) in mesh.tiles.iter().enumerate() {
+            stats.poly_count += tile.polys.len();
+            stats.link_count += tile.links.len();
+            for link in &tile.links {
+                if usize::from(link.target.tile_idx) != tile_idx {
+                    stats.cross_tile_link_count += 1;
+                }
+            }
+            for poly in &tile.polys {
+                let f = poly.area_flags;
+                if (f & NAV_AREA_CROUCH) != 0 {
+                    stats.crouch_polys += 1;
+                }
+                if (f & NAV_AREA_PRONE) != 0 {
+                    stats.prone_polys += 1;
+                }
+                if (f & NAV_AREA_WATER) != 0 {
+                    stats.water_polys += 1;
+                }
+                if (f & NAV_AREA_STAIR) != 0 {
+                    stats.stair_polys += 1;
+                }
+                if (f & NAV_AREA_DOORWAY) != 0 {
+                    stats.doorway_polys += 1;
+                }
+                if (f & NAV_AREA_OUTDOOR) != 0 {
+                    stats.outdoor_polys += 1;
+                }
+                if (f & NAV_AREA_MINEABLE) != 0 {
+                    stats.mineable_polys += 1;
+                }
+                if (f & NAV_AREA_ROAD_VEHICLE) != 0 {
+                    stats.vehicle_polys += 1;
+                }
+                if (f & NAV_AREA_DYNAMIC_GATE) != 0 {
+                    stats.dynamic_gate_polys += 1;
+                    if let Some(gate_id) = poly.dynamic_gate_id() {
+                        gate_ids.insert(gate_id);
+                    }
+                }
+            }
+        }
+        stats.distinct_dynamic_gates = gate_ids.len();
+        for link in &mesh.offmesh_links {
+            let f = link.area_flags;
+            if (f & NAV_AREA_LADDER) != 0 {
+                stats.ladder_links += 1;
+            }
+            if (f & NAV_AREA_STAIR) != 0 {
+                stats.stair_links += 1;
+            }
+            if (f & NAV_AREA_DROP) != 0 {
+                stats.drop_links += 1;
+            }
+            if (f & NAV_AREA_JUMP_PAD) != 0 {
+                stats.jump_pad_links += 1;
+            }
+            if (f & NAV_AREA_TELEPORT) != 0 {
+                stats.teleport_links += 1;
+            }
+            if (f & NAV_AREA_DOORWAY) != 0 {
+                stats.doorway_links += 1;
+            }
+        }
+        stats
+    }
+}
+
+pub(crate) fn compute_clearance_and_vehicle_flags(
+    grid: &TileGridSpec,
+    global_cols: usize,
+    global_rows: usize,
+    config: &NavBakeConfig,
+    road_surface: Option<&dyn Fn(f32, f32, f32) -> bool>,
+    columns: &mut [Vec<CellSpan>],
+) {
+    let mut dist_steps: Vec<Vec<u16>> = columns
+        .iter()
+        .map(|col| vec![u16::MAX; col.len()])
+        .collect();
+    let mut queue: VecDeque<(usize, usize, usize)> = VecDeque::new();
+
+    for gy in 0..global_rows {
+        for gx in 0..global_cols {
+            let idx = gy * global_cols + gx;
+            for (s_idx, span) in columns[idx].iter().enumerate() {
+                if span.neighbors.iter().any(Option::is_none) {
+                    dist_steps[idx][s_idx] = 0;
+                    queue.push_back((gx, gy, s_idx));
+                }
+            }
+        }
+    }
+
+    while let Some((gx, gy, s_idx)) = queue.pop_front() {
+        let idx = gy * global_cols + gx;
+        let next = dist_steps[idx][s_idx].saturating_add(1);
+        let neighbors = columns[idx][s_idx].neighbors;
+        for (dir, maybe_nb) in neighbors.iter().enumerate() {
+            let Some(nb_span) = *maybe_nb else {
+                continue;
+            };
+            let (dx, dy) = DIR_OFFSETS[dir];
+            let nx = (gx as isize + dx) as usize;
+            let ny = (gy as isize + dy) as usize;
+            let n_idx = ny * global_cols + nx;
+            if next < dist_steps[n_idx][nb_span] {
+                dist_steps[n_idx][nb_span] = next;
+                queue.push_back((nx, ny, nb_span));
+            }
+        }
+    }
+
+    for gy in 0..global_rows {
+        let wy = grid.origin_xy[1] + (gy as f32 + 0.5) * grid.cell_size;
+        for gx in 0..global_cols {
+            let wx = grid.origin_xy[0] + (gx as f32 + 0.5) * grid.cell_size;
+            let idx = gy * global_cols + gx;
+            for (span, &steps) in columns[idx].iter_mut().zip(&dist_steps[idx]) {
+                let extra = if steps == u16::MAX {
+                    MAX_CLEARANCE_RADIUS
+                } else {
+                    f32::from(steps) * grid.cell_size
+                };
+                let clearance = (config.agent_radius + extra).min(MAX_CLEARANCE_RADIUS);
+                span.clearance_radius = clearance;
+
+                let on_road = road_surface.is_none_or(|is_road| is_road(wx, wy, span.z));
+                let vehicle_ok = on_road
+                    && (span.area_flags & (NAV_AREA_CROUCH | NAV_AREA_PRONE | NAV_AREA_WATER)) == 0
+                    && span.normal.z >= config.vehicle_min_normal
+                    && clearance >= config.vehicle_clearance_radius;
+                if vehicle_ok {
+                    span.area_flags |= NAV_AREA_ROAD_VEHICLE;
+                }
+            }
+        }
+    }
+}
 
 fn can_merge_span(
     seed: &CellSpan,
@@ -40,20 +219,24 @@ fn can_merge_span(
     }
 }
 
-pub(super) fn build_tiles_from_spans(
+pub(crate) fn build_tiles_from_spans(
     grid: &TileGridSpec,
     global_cols: usize,
     config: &NavBakeConfig,
+    deadline: BakeDeadline,
     columns: &mut [Vec<CellSpan>],
-) -> (Vec<NavTile>, Vec<PolyRect>, Vec<usize>) {
+) -> Result<(Vec<NavTile>, Vec<PolyRect>, Vec<usize>), NavBakeError> {
     let mut tiles = Vec::with_capacity(grid.cols * grid.rows);
     let mut poly_rects = Vec::new();
     let mut rect_spans = Vec::new();
     let cpt = grid.cells_per_tile;
     let max_rect = config.max_merged_rect_cells.max(1);
+    let max_total_polys = config.budget.max_total_polys;
+    let mut total_polys_emitted = 0usize;
 
     for ty in 0..grid.rows {
         for tx in 0..grid.cols {
+            deadline.check()?;
             let tile_idx = tiles.len();
             let tile_ox = grid.origin_xy[0] + tx as f32 * grid.tile_size;
             let tile_oy = grid.origin_xy[1] + ty as f32 * grid.tile_size;
@@ -62,7 +245,7 @@ pub(super) fn build_tiles_from_spans(
             let mut vert_map: BTreeMap<(i32, i32, i32), u16> = BTreeMap::new();
             let mut polys: Vec<NavPoly> = Vec::new();
 
-            for ly in 0..cpt {
+            'tile_cells: for ly in 0..cpt {
                 let gy = ty * cpt + ly;
                 for lx in 0..cpt {
                     let gx = tx * cpt + lx;
@@ -73,10 +256,13 @@ pub(super) fn build_tiles_from_spans(
                         if columns[cell_idx][seed_s].poly.is_some() {
                             continue;
                         }
+                        if total_polys_emitted >= max_total_polys {
+                            break 'tile_cells;
+                        }
                         if polys.len() >= MAX_NAV_POLYS_PER_TILE
                             || verts.len() + 4 > MAX_NAV_VERTS_PER_TILE
                         {
-                            break;
+                            break 'tile_cells;
                         }
 
                         let seed = columns[cell_idx][seed_s].clone();
@@ -218,16 +404,28 @@ pub(super) fn build_tiles_from_spans(
                             h,
                             first_span_offset,
                         });
+                        total_polys_emitted += 1;
                     }
                 }
             }
 
             let (tile_mins, tile_maxs) = if polys.is_empty() {
-                let tile_mx = tile_ox + grid.tile_size;
-                let tile_my = tile_oy + grid.tile_size;
+                let tile_mx = (tile_ox + grid.tile_size)
+                    .clamp(-EGW_HARD_COORD_BOUND, EGW_HARD_COORD_BOUND);
+                let tile_my = (tile_oy + grid.tile_size)
+                    .clamp(-EGW_HARD_COORD_BOUND, EGW_HARD_COORD_BOUND);
+                let clamp_ox = tile_ox.clamp(-EGW_HARD_COORD_BOUND, EGW_HARD_COORD_BOUND);
+                let clamp_oy = tile_oy.clamp(-EGW_HARD_COORD_BOUND, EGW_HARD_COORD_BOUND);
+                let lo_z = grid
+                    .min_z
+                    .clamp(-EGW_HARD_COORD_BOUND, EGW_HARD_COORD_BOUND);
+                let hi_z = grid
+                    .max_z
+                    .clamp(-EGW_HARD_COORD_BOUND, EGW_HARD_COORD_BOUND)
+                    .max(lo_z);
                 (
-                    Vec3::new(tile_ox, tile_oy, grid.min_z),
-                    Vec3::new(tile_mx, tile_my, grid.max_z),
+                    Vec3::new(clamp_ox.min(tile_mx), clamp_oy.min(tile_my), lo_z),
+                    Vec3::new(clamp_ox.max(tile_mx), clamp_oy.max(tile_my), hi_z),
                 )
             } else {
                 let mut tmin = Vec3::splat(f32::INFINITY);
@@ -251,7 +449,7 @@ pub(super) fn build_tiles_from_spans(
         }
     }
 
-    (tiles, poly_rects, rect_spans)
+    Ok((tiles, poly_rects, rect_spans))
 }
 
 #[inline]
@@ -266,25 +464,29 @@ fn intern_vertex(
     map: &mut BTreeMap<(i32, i32, i32), u16>,
     pos: Vec3,
 ) -> u16 {
+    let clamped = pos.clamp(
+        Vec3::splat(-EGW_HARD_COORD_BOUND),
+        Vec3::splat(EGW_HARD_COORD_BOUND),
+    );
     let key = (
-        (pos.x * VERT_QUANT_SCALE).round() as i32,
-        (pos.y * VERT_QUANT_SCALE).round() as i32,
-        (pos.z * VERT_QUANT_SCALE).round() as i32,
+        (clamped.x * VERT_QUANT_SCALE).round() as i32,
+        (clamped.y * VERT_QUANT_SCALE).round() as i32,
+        (clamped.z * VERT_QUANT_SCALE).round() as i32,
     );
     if let Some(&idx) = map.get(&key) {
         return idx;
     }
     let idx = verts.len() as u16;
     verts.push(Vec3::new(
-        key.0 as f32 / VERT_QUANT_SCALE,
-        key.1 as f32 / VERT_QUANT_SCALE,
-        key.2 as f32 / VERT_QUANT_SCALE,
+        (key.0 as f32 / VERT_QUANT_SCALE).clamp(-EGW_HARD_COORD_BOUND, EGW_HARD_COORD_BOUND),
+        (key.1 as f32 / VERT_QUANT_SCALE).clamp(-EGW_HARD_COORD_BOUND, EGW_HARD_COORD_BOUND),
+        (key.2 as f32 / VERT_QUANT_SCALE).clamp(-EGW_HARD_COORD_BOUND, EGW_HARD_COORD_BOUND),
     ));
     map.insert(key, idx);
     idx
 }
 
-pub(super) fn build_portal_links(
+pub(crate) fn build_portal_links(
     grid: &TileGridSpec,
     global_cols: usize,
     columns: &[Vec<CellSpan>],
@@ -433,28 +635,33 @@ fn emit_edge_portals(
             return;
         }
         let (portal_left, portal_right) = make_endpoints(run_lo, i, z_start, z_end);
+        let bound = Vec3::splat(EGW_HARD_COORD_BOUND);
         links.push(NavLink {
             target,
             edge,
-            portal_left,
-            portal_right,
+            portal_left: portal_left.clamp(-bound, bound),
+            portal_right: portal_right.clamp(-bound, bound),
         });
     }
 }
 
-pub(super) fn compute_nav_world_bounds(manifest: &EgwManifest, tiles: &[NavTile]) -> (Vec3, Vec3) {
+pub(crate) fn compute_nav_world_bounds_from_tiles(
+    fallback_mins: Vec3,
+    fallback_maxs: Vec3,
+    tiles: &[NavTile],
+) -> (Vec3, Vec3) {
     let mut mins = Vec3::splat(f32::INFINITY);
     let mut maxs = Vec3::splat(f32::NEG_INFINITY);
     for tile in tiles {
         mins = mins.min(tile.mins);
         maxs = maxs.max(tile.maxs);
     }
+    let bound = Vec3::splat(EGW_HARD_COORD_BOUND);
     if mins.is_finite() && maxs.is_finite() {
-        (mins, maxs)
+        (mins.clamp(-bound, bound), maxs.clamp(-bound, bound))
     } else {
-        (
-            Vec3::from_array(manifest.world_mins),
-            Vec3::from_array(manifest.world_maxs),
-        )
+        let lo = fallback_mins.clamp(-bound, bound);
+        let hi = fallback_maxs.clamp(-bound, bound).max(lo);
+        (lo, hi)
     }
 }

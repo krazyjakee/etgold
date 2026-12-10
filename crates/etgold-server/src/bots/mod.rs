@@ -105,7 +105,8 @@ pub use perception::{
 };
 pub use runtime::{
     BotFillMode, BotPlayerObservation, BotRuntime, BotStepAction, BotTickBatch, BotWorldContext,
-    load_classic_bot_hints_from_vfs, load_navmesh_from_vfs,
+    load_classic_bot_hints_from_vfs, load_navmesh_from_vfs, load_or_bake_bsp_navmesh_cached,
+    load_or_bake_navmesh_from_vfs, navcache_path_for_map,
 };
 pub use scheduler::{
     BotBudgetConfig, BotDebugConfig, BotScheduler, BotSpatialGrid, BotTickPlan, BotTickTelemetry,

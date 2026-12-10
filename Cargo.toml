@@ -4,6 +4,7 @@ members = [
     "crates/etgold-cvar",
     "crates/etgold-vfs",
     "crates/etgold-bsp",
+    "crates/etgold-nav",
     "crates/etgold-models",
     "crates/etgold-shader",
     "crates/etgold-net",
@@ -69,6 +70,7 @@ all = { level = "warn", priority = -1 }
 etgold-cvar = { path = "crates/etgold-cvar" }
 etgold-vfs = { path = "crates/etgold-vfs" }
 etgold-bsp = { path = "crates/etgold-bsp" }
+etgold-nav = { path = "crates/etgold-nav" }
 etgold-models = { path = "crates/etgold-models" }
 etgold-shader = { path = "crates/etgold-shader" }
 etgold-net = { path = "crates/etgold-net" }

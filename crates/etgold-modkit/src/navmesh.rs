@@ -1,46 +1,35 @@
-//! Offline tiled navigation mesh (`.egwnav` / `ENAV1`) baker for ETGold Worlds.
+//! Offline tiled navigation mesh (`.egwnav` / `ENAV1`) baking wrappers for `etgold-modkit`.
 //!
-//! Rasterizes `.egw` terrain heightfields, worldspawn collision brushes, and compiled `col_*`
-//! prop hulls via [`EgwCollisionWorld`] using exact id Tech 3 / W:ET agent dimensions, producing
-//! deterministic, bounded tiled convex polygons with intra-tile/cross-tile portal links,
-//! per-polygon obstacle clearance radii, and off-mesh ladder/stair/drop links.
-//!
-//! Pure Rust (Bevy-free) and preserves native id Tech 3 **right-handed Z-up `f32`** Quake units.
+//! Delegates all EGW and IBSP v47 voxelization, polygon building, portal linking, and off-mesh
+//! link generation to the shared Bevy-free [`etgold_nav`] domain crate while providing pack/file
+//! loading, optional grayscale road-mask sampling, and CLI validation entry points.
 
-mod config;
-mod offmesh;
-mod poly_builder;
 #[cfg(test)]
 mod tests;
-mod voxelizer;
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use etgold_bsp::navmesh::{ENAV_FORMAT_VERSION, EgwNavMesh, MAX_NAV_OFFMESH_LINKS};
+use etgold_bsp::navmesh::EgwNavMesh;
 use etgold_bsp::{EgwHeightfieldTileData, EgwManifest, MAX_EGW_MANIFEST_BYTES, MAX_EGWBIN_BYTES};
-use etgold_physics::{EgwCollisionWorld, EgwHeightfieldData};
-use glam::Vec3;
-
-use config::CellSpan;
-pub use config::{
-    DEFAULT_AGENT_CROUCH_HEIGHT, DEFAULT_AGENT_HEIGHT, DEFAULT_AGENT_RADIUS, DEFAULT_CELL_SIZE,
+pub use etgold_nav::{
+    DEFAULT_AGENT_CROUCH_HEIGHT, DEFAULT_AGENT_HEIGHT, DEFAULT_AGENT_PRONE_HEIGHT,
+    DEFAULT_AGENT_RADIUS, DEFAULT_BSP_CELL_SIZE, DEFAULT_CELL_SIZE, DEFAULT_MAX_AUTO_TILE_SIZE,
     DEFAULT_MAX_CELLS_PER_TILE_AXIS, DEFAULT_MAX_DROP_HEIGHT, DEFAULT_MAX_STAIR_LINK_HEIGHT,
     DEFAULT_MIN_WALK_NORMAL, DEFAULT_NAV_TILE_SIZE, DEFAULT_STEP_HEIGHT, DEFAULT_VEHICLE_CLEARANCE,
-    DEFAULT_VEHICLE_MIN_NORMAL, NavBakeConfig, NavBakeReport,
-};
-use offmesh::{collect_ladder_offmesh_links, collect_step_and_drop_offmesh_links};
-use poly_builder::{build_portal_links, build_tiles_from_spans, compute_nav_world_bounds};
-use voxelizer::{
-    collect_bridge_objective_brushes, collect_doorway_volumes, compute_clearance_and_vehicle_flags,
-    compute_tile_grid, connect_span_neighbors, index_brushes_by_tile, sample_column,
+    DEFAULT_VEHICLE_MIN_NORMAL, NavBakeBudget, NavBakeConfig, NavBakeError, NavBakeReport,
+    NavMeshStats, bake_bsp_navmesh, bake_bsp_navmesh_bytes, bake_egw_navmesh,
+    bake_egw_navmesh_with_road_surface,
 };
 
 use crate::{EntrySource, MANIFEST_FILE, ModkitError, io_err};
 
+/// Hard upper bound on a single `.bsp` file read by `etgold-modkit bake-bsp-nav` (256 MiB).
+const MAX_BSP_INPUT_BYTES: u64 = 256 * 1024 * 1024;
+
 /// Deterministically bake a tiled [`EgwNavMesh`] (`ENAV1`) from an `.egw` manifest and its
-/// decoded `EHF1` heightfield tiles using [`EgwCollisionWorld`].
+/// decoded `EHF1` heightfield tiles via [`etgold_nav`].
 ///
 /// # Errors
 /// Returns an error string if the configuration or inputs are invalid or fail navmesh validation.
@@ -63,96 +52,6 @@ pub fn bake_navmesh_with_road_mask(
     config: &NavBakeConfig,
     road_mask: Option<&image::GrayImage>,
 ) -> Result<EgwNavMesh, String> {
-    config.validate()?;
-    if manifest.tiles.len() != heightfields.len() {
-        return Err(format!(
-            "manifest declares {} tiles but {} heightfields were supplied",
-            manifest.tiles.len(),
-            heightfields.len()
-        ));
-    }
-
-    let bridge_brushes = collect_bridge_objective_brushes(manifest);
-    let owned_bake_manifest = if bridge_brushes.is_empty() {
-        None
-    } else {
-        let mut cloned = manifest.clone();
-        cloned.collision_brushes.extend(bridge_brushes);
-        Some(cloned)
-    };
-    let bake_manifest = owned_bake_manifest.as_ref().unwrap_or(manifest);
-
-    let paired_tiles: Vec<EgwHeightfieldData> = bake_manifest
-        .tiles
-        .iter()
-        .cloned()
-        .zip(heightfields.iter().cloned())
-        .map(|(tile, data)| EgwHeightfieldData::new(tile, data))
-        .collect();
-    let world = EgwCollisionWorld::from_manifest(bake_manifest, paired_tiles);
-
-    let Some(grid) = compute_tile_grid(bake_manifest, config) else {
-        let empty = EgwNavMesh {
-            version: ENAV_FORMAT_VERSION,
-            origin_xy: [manifest.world_mins[0], manifest.world_mins[1]],
-            tile_size: config.tile_size.unwrap_or(DEFAULT_NAV_TILE_SIZE),
-            grid_dims: [0, 0],
-            agent_radius: config.agent_radius,
-            agent_height: config.agent_height,
-            agent_crouch_height: config.agent_crouch_height,
-            max_step_height: config.max_step_height,
-            world_mins: Vec3::from_array(manifest.world_mins),
-            world_maxs: Vec3::from_array(manifest.world_maxs),
-            tiles: Vec::new(),
-            offmesh_links: Vec::new(),
-        };
-        empty.validate().map_err(|e| e.to_string())?;
-        return Ok(empty);
-    };
-
-    let global_cols = grid.cols * grid.cells_per_tile;
-    let global_rows = grid.rows * grid.cells_per_tile;
-    let total_cells = global_cols * global_rows;
-
-    let tile_brushes =
-        index_brushes_by_tile(bake_manifest, &grid, config.agent_radius + grid.cell_size);
-    let door_volumes = collect_doorway_volumes(bake_manifest);
-
-    let mut columns: Vec<Vec<CellSpan>> = Vec::with_capacity(total_cells);
-    for gy in 0..global_rows {
-        let ty = gy / grid.cells_per_tile;
-        let wy = grid.origin_xy[1] + (gy as f32 + 0.5) * grid.cell_size;
-        for gx in 0..global_cols {
-            let tx = gx / grid.cells_per_tile;
-            let wx = grid.origin_xy[0] + (gx as f32 + 0.5) * grid.cell_size;
-            let brushes_in_tile = &tile_brushes[ty * grid.cols + tx];
-            let spans = sample_column(
-                &world,
-                bake_manifest,
-                heightfields,
-                brushes_in_tile,
-                &door_volumes,
-                wx,
-                wy,
-                grid.min_z,
-                grid.max_z,
-                config,
-            );
-            columns.push(spans);
-        }
-    }
-
-    connect_span_neighbors(
-        &world,
-        bake_manifest,
-        &tile_brushes,
-        &grid,
-        global_cols,
-        global_rows,
-        config,
-        &mut columns,
-    );
-
     let mask_bounds = if road_mask.is_some() && !manifest.tiles.is_empty() {
         let mut lo = [f32::INFINITY; 2];
         let mut hi = [f32::NEG_INFINITY; 2];
@@ -189,60 +88,8 @@ pub fn bake_navmesh_with_road_mask(
     } else {
         None
     };
-    compute_clearance_and_vehicle_flags(
-        &grid,
-        global_cols,
-        global_rows,
-        config,
-        road_surface,
-        &mut columns,
-    );
 
-    let (mut tiles, poly_rects, rect_spans) =
-        build_tiles_from_spans(&grid, global_cols, config, &mut columns);
-
-    build_portal_links(
-        &grid,
-        global_cols,
-        &columns,
-        &poly_rects,
-        &rect_spans,
-        &mut tiles,
-    );
-
-    let (world_mins, world_maxs) = compute_nav_world_bounds(manifest, &tiles);
-
-    let mut mesh = EgwNavMesh {
-        version: ENAV_FORMAT_VERSION,
-        origin_xy: grid.origin_xy,
-        tile_size: grid.tile_size,
-        grid_dims: [grid.cols as u16, grid.rows as u16],
-        agent_radius: config.agent_radius,
-        agent_height: config.agent_height,
-        agent_crouch_height: config.agent_crouch_height,
-        max_step_height: config.max_step_height,
-        world_mins,
-        world_maxs,
-        tiles,
-        offmesh_links: Vec::new(),
-    };
-
-    let mut offmesh_links = Vec::new();
-    collect_ladder_offmesh_links(manifest, &mesh, grid.cell_size, config, &mut offmesh_links);
-    collect_step_and_drop_offmesh_links(
-        &world,
-        &grid,
-        global_cols,
-        global_rows,
-        &columns,
-        config,
-        &mut offmesh_links,
-    );
-    offmesh_links.truncate(MAX_NAV_OFFMESH_LINKS);
-    mesh.offmesh_links = offmesh_links;
-
-    mesh.validate().map_err(|e| e.to_string())?;
-    Ok(mesh)
+    bake_egw_navmesh_with_road_surface(manifest, heightfields, config, road_surface)
 }
 
 /// Bakes and encodes the `.egwnav` binary for a compiled world, updating `manifest.navmesh_path`
@@ -320,32 +167,89 @@ pub fn bake_nav_for_pack_with_config(
         .encode()
         .map_err(|e| ModkitError::Content(format!("encode navmesh: {e}")))?;
 
+    write_navmesh_bytes(out_path, &bytes)?;
+
+    let stats = NavMeshStats::from_mesh(&mesh);
+    Ok(NavBakeReport {
+        out_path: out_path.to_owned(),
+        map_name: manifest.name.clone(),
+        tile_count: stats.tile_count,
+        poly_count: stats.poly_count,
+        link_count: stats.link_count,
+        cross_tile_link_count: stats.cross_tile_link_count,
+        offmesh_link_count: stats.offmesh_link_count,
+        byte_size: bytes.len(),
+    })
+}
+
+/// Offline IBSP v47 `.bsp` navmesh baker and validator (`etgold-modkit bake-bsp-nav <map.bsp>`).
+///
+/// Parses `bsp_path`, bakes an `ENAV1` tiled navmesh via [`etgold_nav::bake_bsp_navmesh_bytes`],
+/// validates the encoded payload via round-trip decoding, and writes `<out_path>` (defaulting to
+/// `bsp_path.with_extension("egwnav")`).
+///
+/// # Errors
+/// Returns [`ModkitError`] if reading, parsing, baking, validation, or writing fails.
+pub fn bake_bsp_nav_file(
+    bsp_path: &Path,
+    out_path: Option<&Path>,
+    config: &NavBakeConfig,
+) -> Result<(NavBakeReport, NavMeshStats), ModkitError> {
+    let meta = fs::metadata(bsp_path).map_err(io_err(bsp_path))?;
+    if !meta.is_file() {
+        return Err(ModkitError::Content(format!(
+            "'{}' is not a regular .bsp file",
+            bsp_path.display()
+        )));
+    }
+    if meta.len() > MAX_BSP_INPUT_BYTES {
+        return Err(ModkitError::Content(format!(
+            "'{}' is {} bytes, exceeding the {MAX_BSP_INPUT_BYTES}-byte limit",
+            bsp_path.display(),
+            meta.len()
+        )));
+    }
+    let raw_bytes = fs::read(bsp_path).map_err(io_err(bsp_path))?;
+    let mesh = bake_bsp_navmesh_bytes(&raw_bytes, config)
+        .map_err(|err| ModkitError::Content(format!("bake '{}': {err}", bsp_path.display())))?;
+    let encoded = mesh
+        .encode()
+        .map_err(|err| ModkitError::Content(format!("encode navmesh: {err}")))?;
+    let decoded = EgwNavMesh::decode(&encoded)
+        .map_err(|err| ModkitError::Content(format!("validate encoded navmesh: {err}")))?;
+
+    let target_out = match out_path {
+        Some(p) => p.to_owned(),
+        None => bsp_path.with_extension("egwnav"),
+    };
+    write_navmesh_bytes(&target_out, &encoded)?;
+
+    let map_name = bsp_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("unknown")
+        .to_owned();
+    let stats = NavMeshStats::from_mesh(&decoded);
+    let report = NavBakeReport {
+        out_path: target_out,
+        map_name,
+        tile_count: stats.tile_count,
+        poly_count: stats.poly_count,
+        link_count: stats.link_count,
+        cross_tile_link_count: stats.cross_tile_link_count,
+        offmesh_link_count: stats.offmesh_link_count,
+        byte_size: encoded.len(),
+    };
+    Ok((report, stats))
+}
+
+fn write_navmesh_bytes(out_path: &Path, bytes: &[u8]) -> Result<(), ModkitError> {
     if let Some(parent) = out_path.parent()
         && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent).map_err(io_err(parent))?;
     }
-    fs::write(out_path, &bytes).map_err(io_err(out_path))?;
-
-    let mut cross_tile_link_count = 0usize;
-    for (tile_idx, tile) in mesh.tiles.iter().enumerate() {
-        for link in &tile.links {
-            if usize::from(link.target.tile_idx) != tile_idx {
-                cross_tile_link_count += 1;
-            }
-        }
-    }
-
-    Ok(NavBakeReport {
-        out_path: out_path.to_owned(),
-        map_name: manifest.name.clone(),
-        tile_count: mesh.tiles.len(),
-        poly_count: mesh.total_polys(),
-        link_count: mesh.total_links(),
-        cross_tile_link_count,
-        offmesh_link_count: mesh.offmesh_links.len(),
-        byte_size: bytes.len(),
-    })
+    fs::write(out_path, bytes).map_err(io_err(out_path))
 }
 
 fn load_world_inputs(
@@ -360,7 +264,6 @@ fn load_world_inputs(
             )));
         }
         let text = fs::read_to_string(pack_or_egw).map_err(io_err(pack_or_egw))?;
-        // Binary instance/brush sidecar beside the manifest (`maps/<map>.egwbin`).
         let sidecar_path = pack_or_egw.with_extension("egwbin");
         let sidecar = if sidecar_path.is_file() {
             let len = fs::metadata(&sidecar_path)

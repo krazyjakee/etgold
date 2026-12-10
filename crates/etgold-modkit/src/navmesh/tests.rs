@@ -430,3 +430,115 @@ fn bakes_bridge_objective_span_over_water_and_preserves_lane_clearance() {
         "vehicle-wide bridge deck must receive NAV_AREA_ROAD_VEHICLE"
     );
 }
+
+#[test]
+fn bake_bsp_nav_file_writes_and_validates_egwnav() {
+    use std::fs;
+
+    use etgold_bsp::{BSP_MAGIC, BSP_VERSION, LUMP_COUNT, LumpKind};
+    use etgold_physics::SURF_SKY;
+
+    use super::bake_bsp_nav_file;
+
+    // Minimal valid IBSP v47 with a walkable stone floor and skybox ceiling.
+    let mut lumps: [Vec<u8>; LUMP_COUNT] = std::array::from_fn(|_| Vec::new());
+    lumps[LumpKind::Entities.index()] = b"{\"classname\" \"worldspawn\"}\0".to_vec();
+
+    let mut shaders = Vec::new();
+    for (name, surf, cont) in [
+        ("textures/test/floor", 0_i32, CONTENTS_SOLID as i32),
+        ("textures/test/sky", SURF_SKY as i32, CONTENTS_SOLID as i32),
+    ] {
+        let b = name.as_bytes();
+        shaders.extend_from_slice(b);
+        shaders.resize(shaders.len() + (64 - b.len()), 0);
+        shaders.extend_from_slice(&surf.to_le_bytes());
+        shaders.extend_from_slice(&cont.to_le_bytes());
+    }
+    lumps[LumpKind::Shaders.index()] = shaders;
+
+    let mut planes = Vec::new();
+    let mut sides = Vec::new();
+    let mut brushes = Vec::new();
+    let mut push_box = |mins: Vec3, maxs: Vec3, shader: i32| {
+        let first_side = (sides.len() / 8) as i32;
+        for (n, d) in [
+            (Vec3::NEG_X, -mins.x),
+            (Vec3::X, maxs.x),
+            (Vec3::NEG_Y, -mins.y),
+            (Vec3::Y, maxs.y),
+            (Vec3::NEG_Z, -mins.z),
+            (Vec3::Z, maxs.z),
+        ] {
+            let p_idx = (planes.len() / 16) as i32;
+            planes.extend_from_slice(&n.x.to_le_bytes());
+            planes.extend_from_slice(&n.y.to_le_bytes());
+            planes.extend_from_slice(&n.z.to_le_bytes());
+            planes.extend_from_slice(&d.to_le_bytes());
+            sides.extend_from_slice(&p_idx.to_le_bytes());
+            sides.extend_from_slice(&shader.to_le_bytes());
+        }
+        brushes.extend_from_slice(&first_side.to_le_bytes());
+        brushes.extend_from_slice(&6_i32.to_le_bytes());
+        brushes.extend_from_slice(&shader.to_le_bytes());
+    };
+    push_box(
+        Vec3::new(0.0, 0.0, -32.0),
+        Vec3::new(256.0, 256.0, 0.0),
+        0,
+    );
+    push_box(
+        Vec3::new(0.0, 0.0, 192.0),
+        Vec3::new(256.0, 256.0, 224.0),
+        1,
+    );
+    lumps[LumpKind::Planes.index()] = planes;
+    lumps[LumpKind::BrushSides.index()] = sides;
+    lumps[LumpKind::Brushes.index()] = brushes;
+
+    let mut models = Vec::new();
+    for v in [0.0_f32, 0.0, -32.0, 256.0, 256.0, 224.0] {
+        models.extend_from_slice(&v.to_le_bytes());
+    }
+    for v in [0_i32, 0, 0, 2] {
+        models.extend_from_slice(&v.to_le_bytes());
+    }
+    lumps[LumpKind::Models.index()] = models;
+
+    let mut raw = Vec::new();
+    raw.extend_from_slice(&BSP_MAGIC);
+    raw.extend_from_slice(&BSP_VERSION.to_le_bytes());
+    let dir_start = raw.len();
+    raw.resize(dir_start + LUMP_COUNT * 8, 0);
+    for kind in LumpKind::ALL {
+        let payload = &lumps[kind.index()];
+        let off = raw.len() as i32;
+        let len = payload.len() as i32;
+        let pos = dir_start + kind.index() * 8;
+        raw[pos..pos + 4].copy_from_slice(&off.to_le_bytes());
+        raw[pos + 4..pos + 8].copy_from_slice(&len.to_le_bytes());
+        raw.extend_from_slice(payload);
+    }
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "etgold_modkit_bake_bsp_nav_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::create_dir_all(&tmp_dir).expect("create temp dir");
+    let bsp_path = tmp_dir.join("mini_test.bsp");
+    fs::write(&bsp_path, &raw).expect("write temp bsp");
+
+    let (report, stats) =
+        bake_bsp_nav_file(&bsp_path, None, &NavBakeConfig::for_bsp()).expect("bake bsp nav file");
+    assert_eq!(report.map_name, "mini_test");
+    assert_eq!(report.out_path, tmp_dir.join("mini_test.egwnav"));
+    assert!(report.poly_count > 0);
+    assert!(stats.outdoor_polys > 0);
+
+    let written = fs::read(&report.out_path).expect("read written egwnav");
+    let decoded = EgwNavMesh::decode(&written).expect("decode written egwnav");
+    assert_eq!(decoded.total_polys(), report.poly_count);
+
+    let _ = fs::remove_dir_all(&tmp_dir);
+}

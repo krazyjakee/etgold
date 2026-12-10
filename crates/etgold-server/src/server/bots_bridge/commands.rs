@@ -9,7 +9,7 @@ use etgold_net::EtGoldServerMode;
 
 use crate::bots::{
     BOT_NAME_TAG, BotCommand, BotDifficulty, BotFillMode, BotTeam, MAX_BOT_SLOTS,
-    load_navmesh_from_vfs, load_omnibot_cfg, omnibot_difficulty_to_native,
+    load_omnibot_cfg, load_or_bake_navmesh_from_vfs, omnibot_difficulty_to_native,
     omnibot_max_bots_per_team_cap, parse_omnibot_class_token, sanitize_bot_name,
 };
 use crate::client::ClientSlotState;
@@ -146,7 +146,11 @@ impl DedicatedServer {
             }
             if self.bot_runtime.classic_goals.is_none() && self.territory_engine.is_none() {
                 let map_name = self.state.world.map_name.clone();
-                let navmesh = load_navmesh_from_vfs(&self.state.vfs, &map_name);
+                let navmesh = load_or_bake_navmesh_from_vfs(
+                    &self.state.vfs,
+                    &self.state.config.fs_homepath,
+                    &map_name,
+                );
                 if let Some(ref nav) = navmesh {
                     tracing::info!(
                         map = %map_name,

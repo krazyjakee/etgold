@@ -138,6 +138,29 @@ impl EgwNavMesh {
 
         best
     }
+
+    /// Collect every polygon reference tagged with dynamic inline brush model gate ID `model_idx`
+    /// (`*N`, `model_idx >= 1`).
+    #[must_use]
+    pub fn polys_for_dynamic_gate(&self, model_idx: u16) -> Vec<NavPolyRef> {
+        if model_idx == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (tile_idx, tile) in self.tiles.iter().enumerate() {
+            let Ok(tile_u16) = u16::try_from(tile_idx) else {
+                break;
+            };
+            for (poly_idx, poly) in tile.polys.iter().enumerate() {
+                if poly.dynamic_gate_id() == Some(model_idx)
+                    && let Ok(poly_u16) = u16::try_from(poly_idx)
+                {
+                    out.push(NavPolyRef::new(tile_u16, poly_u16));
+                }
+            }
+        }
+        out
+    }
 }
 
 /// Closest point in 3D on convex polygon `poly` to query point `pos`.

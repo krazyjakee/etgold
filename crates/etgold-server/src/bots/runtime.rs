@@ -19,7 +19,10 @@ use glam::Vec3;
 pub use observation::{
     BotFillMode, BotPlayerObservation, BotStepAction, BotTickBatch, BotWorldContext,
 };
-pub use vfs_load::{load_classic_bot_hints_from_vfs, load_navmesh_from_vfs};
+pub use vfs_load::{
+    load_classic_bot_hints_from_vfs, load_navmesh_from_vfs, load_or_bake_bsp_navmesh_cached,
+    load_or_bake_navmesh_from_vfs, navcache_path_for_map,
+};
 
 use super::BotManager;
 use super::classes::{

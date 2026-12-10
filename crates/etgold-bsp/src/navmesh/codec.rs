@@ -29,6 +29,8 @@ impl EgwNavMesh {
             with_prefix
         } else if lower.ends_with(".egw") {
             format!("{with_prefix}nav")
+        } else if lower.ends_with(".bsp") {
+            format!("{}.egwnav", &with_prefix[..with_prefix.len() - 4])
         } else {
             format!("{with_prefix}.egwnav")
         }

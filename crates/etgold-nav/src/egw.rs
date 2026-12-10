@@ -1,27 +1,222 @@
-use std::collections::VecDeque;
+//! ETGold World (`.egw`) tiled `ENAV1` navigation mesh baker.
 
 use etgold_bsp::navmesh::{
-    MAX_NAV_TILES, NAV_AREA_CROUCH, NAV_AREA_DOORWAY, NAV_AREA_ROAD_VEHICLE, NAV_AREA_WALKABLE,
-    NAV_AREA_WATER,
+    ENAV_FORMAT_VERSION, EgwNavMesh, MAX_NAV_OFFMESH_LINKS, MAX_NAV_TILES, NAV_AREA_CROUCH,
+    NAV_AREA_DOORWAY, NAV_AREA_PRONE, NAV_AREA_WALKABLE, NAV_AREA_WATER,
 };
 use etgold_bsp::{
     EgwBrushPlane, EgwCollisionBrush, EgwHeightfieldTileData, EgwManifest, parse_entities,
 };
 use etgold_physics::{
     CONTENTS_DONOTENTER, CONTENTS_SOLID, CONTENTS_WATER, CollisionWorld, EgwCollisionWorld,
-    SURF_SKY,
+    EgwHeightfieldData, SURF_SKY,
 };
 use glam::Vec3;
 
-use super::config::{
-    CellSpan, DEFAULT_NAV_TILE_SIZE, DIR_OFFSETS, DIR_OPPOSITE, MASK_HAZARD_CONTENTS,
-    MASK_WALKABLE_SOLID, MAX_CLEARANCE_RADIUS, MAX_LAYERS_PER_COLUMN, NavBakeConfig, TileGridSpec,
+use crate::config::{
+    BakeDeadline, CellSpan, DEFAULT_NAV_TILE_SIZE, DIR_OFFSETS, DIR_OPPOSITE, MASK_HAZARD_CONTENTS,
+    MASK_WALKABLE_SOLID, MAX_LAYERS_PER_COLUMN, NavBakeConfig, TileGridSpec,
+};
+use crate::offmesh::{collect_egw_ladder_offmesh_links, collect_step_and_drop_offmesh_links};
+use crate::poly_builder::{
+    build_portal_links, build_tiles_from_spans, compute_clearance_and_vehicle_flags,
+    compute_nav_world_bounds_from_tiles,
 };
 
-pub(super) fn compute_tile_grid(
+/// Deterministically bake a tiled [`EgwNavMesh`] (`ENAV1`) from an `.egw` manifest and its
+/// decoded `EHF1` heightfield tiles using [`EgwCollisionWorld`].
+///
+/// # Errors
+/// Returns an error string if the configuration or inputs are invalid or fail navmesh validation.
+pub fn bake_egw_navmesh(
     manifest: &EgwManifest,
+    heightfields: &[EgwHeightfieldTileData],
     config: &NavBakeConfig,
-) -> Option<TileGridSpec> {
+) -> Result<EgwNavMesh, String> {
+    bake_egw_navmesh_with_road_surface(manifest, heightfields, config, None)
+}
+
+/// Same as [`bake_egw_navmesh`] with an optional road-surface predicate (`true` marks paved/graded
+/// roads and vehicle bridge decks for `NAV_AREA_ROAD_VEHICLE` tagging).
+///
+/// # Errors
+/// Returns an error string if the configuration or inputs are invalid or fail navmesh validation.
+pub fn bake_egw_navmesh_with_road_surface(
+    manifest: &EgwManifest,
+    heightfields: &[EgwHeightfieldTileData],
+    config: &NavBakeConfig,
+    road_surface: Option<&dyn Fn(f32, f32, f32) -> bool>,
+) -> Result<EgwNavMesh, String> {
+    config.validate().map_err(|e| e.to_string())?;
+    let deadline = BakeDeadline::start(config.budget.max_bake_time_ms);
+
+    if manifest.tiles.len() != heightfields.len() {
+        return Err(format!(
+            "manifest declares {} tiles but {} heightfields were supplied",
+            manifest.tiles.len(),
+            heightfields.len()
+        ));
+    }
+
+    let bridge_brushes = collect_bridge_objective_brushes(manifest);
+    let owned_bake_manifest = if bridge_brushes.is_empty() {
+        None
+    } else {
+        let mut cloned = manifest.clone();
+        cloned.collision_brushes.extend(bridge_brushes);
+        Some(cloned)
+    };
+    let bake_manifest = owned_bake_manifest.as_ref().unwrap_or(manifest);
+
+    let paired_tiles: Vec<EgwHeightfieldData> = bake_manifest
+        .tiles
+        .iter()
+        .cloned()
+        .zip(heightfields.iter().cloned())
+        .map(|(tile, data)| EgwHeightfieldData::new(tile, data))
+        .collect();
+    let world = EgwCollisionWorld::from_manifest(bake_manifest, paired_tiles);
+
+    let Some(grid) = compute_tile_grid(bake_manifest, config) else {
+        let empty = EgwNavMesh {
+            version: ENAV_FORMAT_VERSION,
+            origin_xy: [manifest.world_mins[0], manifest.world_mins[1]],
+            tile_size: config.tile_size.unwrap_or(DEFAULT_NAV_TILE_SIZE),
+            grid_dims: [0, 0],
+            agent_radius: config.agent_radius,
+            agent_height: config.agent_height,
+            agent_crouch_height: config.agent_crouch_height,
+            max_step_height: config.max_step_height,
+            world_mins: Vec3::from_array(manifest.world_mins),
+            world_maxs: Vec3::from_array(manifest.world_maxs),
+            tiles: Vec::new(),
+            offmesh_links: Vec::new(),
+        };
+        empty.validate().map_err(|e| e.to_string())?;
+        return Ok(empty);
+    };
+
+    let global_cols = grid.cols * grid.cells_per_tile;
+    let global_rows = grid.rows * grid.cells_per_tile;
+    let total_cells = global_cols * global_rows;
+
+    let tile_brushes =
+        index_brushes_by_tile(bake_manifest, &grid, config.agent_radius + grid.cell_size);
+    let door_volumes = collect_doorway_volumes(bake_manifest);
+
+    let mut columns: Vec<Vec<CellSpan>> = Vec::with_capacity(total_cells);
+    let mut total_spans = 0usize;
+    let mut col_idx = 0usize;
+    for gy in 0..global_rows {
+        let ty = gy / grid.cells_per_tile;
+        let wy = grid.origin_xy[1] + (gy as f32 + 0.5) * grid.cell_size;
+        for gx in 0..global_cols {
+            if (col_idx & 255) == 0 {
+                deadline.check().map_err(|e| e.to_string())?;
+            }
+            col_idx += 1;
+            let tx = gx / grid.cells_per_tile;
+            let wx = grid.origin_xy[0] + (gx as f32 + 0.5) * grid.cell_size;
+            let brushes_in_tile = &tile_brushes[ty * grid.cols + tx];
+            let mut spans = if total_spans >= config.budget.max_total_spans {
+                Vec::new()
+            } else {
+                sample_column(
+                    &world,
+                    bake_manifest,
+                    heightfields,
+                    brushes_in_tile,
+                    &door_volumes,
+                    wx,
+                    wy,
+                    grid.min_z,
+                    grid.max_z,
+                    config,
+                )
+            };
+            let room = config.budget.max_total_spans.saturating_sub(total_spans);
+            spans.truncate(room);
+            total_spans += spans.len();
+            columns.push(spans);
+        }
+    }
+
+    deadline.check().map_err(|e| e.to_string())?;
+    connect_span_neighbors(
+        &world,
+        bake_manifest,
+        &tile_brushes,
+        &grid,
+        global_cols,
+        global_rows,
+        config,
+        &mut columns,
+    );
+
+    deadline.check().map_err(|e| e.to_string())?;
+    compute_clearance_and_vehicle_flags(
+        &grid,
+        global_cols,
+        global_rows,
+        config,
+        road_surface,
+        &mut columns,
+    );
+
+    let (mut tiles, poly_rects, rect_spans) =
+        build_tiles_from_spans(&grid, global_cols, config, deadline, &mut columns)
+            .map_err(|e| e.to_string())?;
+
+    deadline.check().map_err(|e| e.to_string())?;
+    build_portal_links(
+        &grid,
+        global_cols,
+        &columns,
+        &poly_rects,
+        &rect_spans,
+        &mut tiles,
+    );
+
+    let (world_mins, world_maxs) = compute_nav_world_bounds_from_tiles(
+        Vec3::from_array(manifest.world_mins),
+        Vec3::from_array(manifest.world_maxs),
+        &tiles,
+    );
+
+    let mut mesh = EgwNavMesh {
+        version: ENAV_FORMAT_VERSION,
+        origin_xy: grid.origin_xy,
+        tile_size: grid.tile_size,
+        grid_dims: [grid.cols as u16, grid.rows as u16],
+        agent_radius: config.agent_radius,
+        agent_height: config.agent_height,
+        agent_crouch_height: config.agent_crouch_height,
+        max_step_height: config.max_step_height,
+        world_mins,
+        world_maxs,
+        tiles,
+        offmesh_links: Vec::new(),
+    };
+
+    let mut offmesh_links = Vec::new();
+    collect_egw_ladder_offmesh_links(manifest, &mesh, grid.cell_size, config, &mut offmesh_links);
+    collect_step_and_drop_offmesh_links(
+        &world,
+        &grid,
+        global_cols,
+        global_rows,
+        &columns,
+        config,
+        &mut offmesh_links,
+    );
+    offmesh_links.truncate(MAX_NAV_OFFMESH_LINKS);
+    mesh.offmesh_links = offmesh_links;
+
+    mesh.validate().map_err(|e| e.to_string())?;
+    Ok(mesh)
+}
+
+fn compute_tile_grid(manifest: &EgwManifest, config: &NavBakeConfig) -> Option<TileGridSpec> {
     if manifest.tiles.is_empty() && manifest.collision_brushes.is_empty() {
         return None;
     }
@@ -78,8 +273,6 @@ pub(super) fn compute_tile_grid(
         return None;
     }
 
-    // Split large inherited heightfield tiles evenly (keeping terrain tile boundaries aligned)
-    // so the per-axis cell cap still yields fine cells on huge terrain worlds.
     let auto_tile_size = if default_tile_size.is_finite() && default_tile_size > 0.0 {
         let splits = (default_tile_size / config.max_auto_tile_size)
             .ceil()
@@ -90,8 +283,6 @@ pub(super) fn compute_tile_grid(
     };
     let mut tile_size = config.tile_size.unwrap_or(auto_tile_size).max(64.0);
 
-    // Align grid origin to heightfield tile origins so navmesh tile boundaries coincide cleanly
-    // with terrain tile boundaries.
     let origin_xy = if let Some(anchor) = tile_origin_anchor {
         let shift_x = ((anchor[0] - min_x) / tile_size).ceil().max(0.0);
         let shift_y = ((anchor[1] - min_y) / tile_size).ceil().max(0.0);
@@ -113,9 +304,25 @@ pub(super) fn compute_tile_grid(
         rows = ((span_y / tile_size) - 1e-4).ceil().max(1.0) as usize;
     }
 
-    let cells_per_tile = (tile_size / config.cell_size)
+    let mut cells_per_tile = (tile_size / config.cell_size)
         .round()
         .clamp(4.0, config.max_cells_per_tile_axis as f32) as usize;
+    while cols
+        .saturating_mul(cells_per_tile)
+        .saturating_mul(rows.saturating_mul(cells_per_tile))
+        > config.budget.max_total_columns
+    {
+        if cells_per_tile > 4 {
+            cells_per_tile = (cells_per_tile / 2).max(4);
+        } else {
+            tile_size *= 2.0;
+            cols = ((span_x / tile_size) - 1e-4).ceil().max(1.0) as usize;
+            rows = ((span_y / tile_size) - 1e-4).ceil().max(1.0) as usize;
+            if cols == 1 && rows == 1 {
+                break;
+            }
+        }
+    }
     let cell_size = tile_size / cells_per_tile as f32;
 
     Some(TileGridSpec {
@@ -130,7 +337,7 @@ pub(super) fn compute_tile_grid(
     })
 }
 
-pub(super) fn index_brushes_by_tile(
+fn index_brushes_by_tile(
     manifest: &EgwManifest,
     grid: &TileGridSpec,
     pad: f32,
@@ -170,7 +377,7 @@ pub(super) fn index_brushes_by_tile(
     out
 }
 
-pub(super) fn collect_doorway_volumes(manifest: &EgwManifest) -> Vec<(Vec3, Vec3)> {
+fn collect_doorway_volumes(manifest: &EgwManifest) -> Vec<(Vec3, Vec3)> {
     let Ok(entities) = parse_entities(&manifest.entity_string) else {
         return Vec::new();
     };
@@ -202,11 +409,9 @@ pub(super) fn collect_doorway_volumes(manifest: &EgwManifest) -> Vec<(Vec3, Vec3
 }
 
 /// Synthesize temporary `CONTENTS_SOLID` collision brushes for every `egw_objective` with
-/// `"effect" "bridge"` and `"solid_boxes"` (e.g. destructible highway spans and constructible
-/// assault footbridges) so the offline navmesh bakes walkable/vehicle bridge decks over water.
-/// Runtime dynamic bridge gating (`DynamicNavState::set_bridge_built`) toggles these polygons
-/// when bridges are built or destroyed.
-pub(super) fn collect_bridge_objective_brushes(manifest: &EgwManifest) -> Vec<EgwCollisionBrush> {
+/// `"effect" "bridge"` and `"solid_boxes"` so the offline navmesh bakes walkable/vehicle bridge
+/// decks over water.
+fn collect_bridge_objective_brushes(manifest: &EgwManifest) -> Vec<EgwCollisionBrush> {
     let Ok(entities) = parse_entities(&manifest.entity_string) else {
         return Vec::new();
     };
@@ -325,7 +530,6 @@ fn oriented_box_brush(
             surface_flags: 0,
         },
     ];
-    // Add axial XY bevel planes for non-axis-aligned yaws so Q3 box traces stay exact.
     if s.abs() > 1e-4 && c.abs() > 1e-4 {
         planes.extend([
             EgwBrushPlane {
@@ -379,7 +583,7 @@ fn sample_terrain_height_at(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn sample_column(
+fn sample_column(
     world: &EgwCollisionWorld,
     manifest: &EgwManifest,
     heightfields: &[EgwHeightfieldTileData],
@@ -448,7 +652,7 @@ pub(super) fn sample_column(
                 && (ray.contents & CONTENTS_DONOTENTER) == 0;
             let dup = spans
                 .iter()
-                .any(|s| (s.z - floor_z).abs() < config.agent_crouch_height * 0.5);
+                .any(|s| (s.z - floor_z).abs() < config.agent_prone_height * 0.5);
 
             if walkable_surface && !dup {
                 let foot = world.box_trace(
@@ -481,6 +685,8 @@ pub(super) fn sample_column(
                             NAV_AREA_WALKABLE
                         } else if headroom >= config.agent_crouch_height - 1.0 {
                             NAV_AREA_WALKABLE | NAV_AREA_CROUCH
+                        } else if headroom >= config.agent_prone_height - 1.0 {
+                            NAV_AREA_WALKABLE | NAV_AREA_PRONE
                         } else {
                             0
                         };
@@ -586,7 +792,7 @@ fn in_any_door_volume(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn connect_span_neighbors(
+fn connect_span_neighbors(
     world: &EgwCollisionWorld,
     manifest: &EgwManifest,
     tile_brushes: &[Vec<usize>],
@@ -602,7 +808,6 @@ pub(super) fn connect_span_neighbors(
     let max_slope_tan = sin_max / config.min_walk_normal;
     let max_slope_dz = config.max_step_height + grid.cell_size * max_slope_tan + 2.0;
 
-    // Check only East (+X, dir 1) and North (+Y, dir 2) pairs and wire links symmetrically.
     for gy in 0..global_rows {
         let wy = grid.origin_xy[1] + (gy as f32 + 0.5) * grid.cell_size;
         for gx in 0..global_cols {
@@ -685,7 +890,7 @@ pub(super) fn connect_span_neighbors(
     }
 }
 
-fn spans_vertically_connectable(
+pub(crate) fn spans_vertically_connectable(
     a: &CellSpan,
     b: &CellSpan,
     dx: f32,
@@ -700,8 +905,6 @@ fn spans_vertically_connectable(
     if dz > max_slope_dz {
         return false;
     }
-    // Extrapolate each surface plane across (dx, dy) to distinguish smooth walkable ramps
-    // from vertical ledges taller than STEPSIZE.
     let pred_b_from_a = a.z - (a.normal.x * dx + a.normal.y * dy) / a.normal.z.max(0.1);
     let pred_a_from_b = b.z + (b.normal.x * dx + b.normal.y * dy) / b.normal.z.max(0.1);
     let err = (b.z - pred_b_from_a).abs().min((a.z - pred_a_from_b).abs());
@@ -757,8 +960,8 @@ fn pair_overlaps_any_brush(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn horizontal_step_clear(
-    world: &EgwCollisionWorld,
+pub(crate) fn horizontal_step_clear(
+    world: &dyn CollisionWorld,
     wx: f32,
     wy: f32,
     nwx: f32,
@@ -768,11 +971,15 @@ fn horizontal_step_clear(
     config: &NavBakeConfig,
 ) -> bool {
     let r = (config.agent_radius - 1.0).max(1.0);
-    let test_h = (config.agent_crouch_height - 4.0).max(8.0);
+    let min_h = if ((a.area_flags | b.area_flags) & NAV_AREA_PRONE) != 0 {
+        config.agent_prone_height
+    } else {
+        config.agent_crouch_height
+    };
+    let test_h = (min_h - 4.0).max(8.0);
     let mins = Vec3::new(-r, -r, 0.0);
     let maxs = Vec3::new(r, r, test_h);
 
-    // Direct slope-aligned sweep between resting heights.
     let direct = world.box_trace(
         Vec3::new(wx, wy, a.rest_z + 1.5),
         Vec3::new(nwx, nwy, b.rest_z + 1.5),
@@ -785,7 +992,6 @@ fn horizontal_step_clear(
         return true;
     }
 
-    // Step-up horizontal sweep (id Tech 3 STEPSIZE stair/curb climb).
     if (a.rest_z - b.rest_z).abs() <= config.max_step_height + 2.0 {
         let hi_z = a.rest_z.max(b.rest_z) + 1.5;
         let stepped = world.box_trace(
@@ -802,76 +1008,4 @@ fn horizontal_step_clear(
     }
 
     false
-}
-
-pub(super) fn compute_clearance_and_vehicle_flags(
-    grid: &TileGridSpec,
-    global_cols: usize,
-    global_rows: usize,
-    config: &NavBakeConfig,
-    road_surface: Option<&dyn Fn(f32, f32, f32) -> bool>,
-    columns: &mut [Vec<CellSpan>],
-) {
-    let mut dist_steps: Vec<Vec<u16>> = columns
-        .iter()
-        .map(|col| vec![u16::MAX; col.len()])
-        .collect();
-    let mut queue: VecDeque<(usize, usize, usize)> = VecDeque::new();
-
-    for gy in 0..global_rows {
-        for gx in 0..global_cols {
-            let idx = gy * global_cols + gx;
-            for (s_idx, span) in columns[idx].iter().enumerate() {
-                if span.neighbors.iter().any(Option::is_none) {
-                    dist_steps[idx][s_idx] = 0;
-                    queue.push_back((gx, gy, s_idx));
-                }
-            }
-        }
-    }
-
-    while let Some((gx, gy, s_idx)) = queue.pop_front() {
-        let idx = gy * global_cols + gx;
-        let next = dist_steps[idx][s_idx].saturating_add(1);
-        let neighbors = columns[idx][s_idx].neighbors;
-        for (dir, maybe_nb) in neighbors.iter().enumerate() {
-            let Some(nb_span) = *maybe_nb else {
-                continue;
-            };
-            let (dx, dy) = DIR_OFFSETS[dir];
-            let nx = (gx as isize + dx) as usize;
-            let ny = (gy as isize + dy) as usize;
-            let n_idx = ny * global_cols + nx;
-            if next < dist_steps[n_idx][nb_span] {
-                dist_steps[n_idx][nb_span] = next;
-                queue.push_back((nx, ny, nb_span));
-            }
-        }
-    }
-
-    for gy in 0..global_rows {
-        let wy = grid.origin_xy[1] + (gy as f32 + 0.5) * grid.cell_size;
-        for gx in 0..global_cols {
-            let wx = grid.origin_xy[0] + (gx as f32 + 0.5) * grid.cell_size;
-            let idx = gy * global_cols + gx;
-            for (span, &steps) in columns[idx].iter_mut().zip(&dist_steps[idx]) {
-                let extra = if steps == u16::MAX {
-                    MAX_CLEARANCE_RADIUS
-                } else {
-                    f32::from(steps) * grid.cell_size
-                };
-                let clearance = (config.agent_radius + extra).min(MAX_CLEARANCE_RADIUS);
-                span.clearance_radius = clearance;
-
-                let on_road = road_surface.is_none_or(|is_road| is_road(wx, wy, span.z));
-                let vehicle_ok = on_road
-                    && (span.area_flags & (NAV_AREA_CROUCH | NAV_AREA_WATER)) == 0
-                    && span.normal.z >= config.vehicle_min_normal
-                    && clearance >= config.vehicle_clearance_radius;
-                if vehicle_ok {
-                    span.area_flags |= NAV_AREA_ROAD_VEHICLE;
-                }
-            }
-        }
-    }
 }

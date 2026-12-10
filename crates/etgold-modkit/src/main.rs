@@ -13,6 +13,7 @@ USAGE:
     etgold-modkit validate <PACK_DIR>...
     etgold-modkit terrain-preview [OPTIONS] --out <PATH.GLB> <PACK_DIR>
     etgold-modkit bake-nav --out <PATH.EGWNAV> <PACK_DIR_OR_EGW>
+    etgold-modkit bake-bsp-nav [--out <PATH.EGWNAV>] [--cell-size <UNITS>] <MAP.BSP>
     etgold-modkit init-world [--force] <DIR>
 
 ARGS:
@@ -22,11 +23,14 @@ ARGS:
 
 OPTIONS:
     -o, --out <PATH>    Output directory (for 'build'), .glb (for 'terrain-preview'), or .egwnav
-                        file (for 'bake-nav')
+                        file (for 'bake-nav' / 'bake-bsp-nav'; defaults to <MAP>.egwnav for
+                        'bake-bsp-nav')
     --loose <OUT_DIR>   Write compiled files directly into <OUT_DIR> without ZIP compression
     -w, --watch         Poll for edits and incrementally rebuild (requires --loose)
     -r, --resolution <N>
                         Max vertices per tile axis for 'terrain-preview' (default 129, 2..=1025)
+    -c, --cell-size <N> Horizontal rasterization cell spacing in Quake units for 'bake-bsp-nav'
+                        (default 24, 8..=256)
     -f, --force         Allow 'init-world' to write into a non-empty directory
     -h, --help          Print this help
     -V, --version       Print the version
@@ -35,7 +39,7 @@ Diagnostics and budget reports go to stderr (RUST_LOG controls verbosity); writt
 stdout. See mods/README.md and docs/modding/world-authoring.md for the pack.toml reference.";
 
 /// Parsed CLI command.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum Command {
     Build {
         packs: Vec<PathBuf>,
@@ -57,6 +61,11 @@ enum Command {
     BakeNav {
         pack: PathBuf,
         out: PathBuf,
+    },
+    BakeBspNav {
+        bsp: PathBuf,
+        out: Option<PathBuf>,
+        cell_size: Option<f32>,
     },
     InitWorld {
         dir: PathBuf,
@@ -181,6 +190,44 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         },
+        Command::BakeBspNav {
+            bsp,
+            out,
+            cell_size,
+        } => {
+            let mut cfg = etgold_modkit::NavBakeConfig::for_bsp();
+            if let Some(cs) = cell_size {
+                cfg.cell_size = cs;
+            }
+            match etgold_modkit::navmesh::bake_bsp_nav_file(&bsp, out.as_deref(), &cfg) {
+                Ok((report, stats)) => {
+                    tracing::info!(
+                        map = report.map_name,
+                        tiles = report.tile_count,
+                        polys = report.poly_count,
+                        links = report.link_count,
+                        cross_tile = report.cross_tile_link_count,
+                        offmesh = report.offmesh_link_count,
+                        outdoor = stats.outdoor_polys,
+                        mineable = stats.mineable_polys,
+                        crouch = stats.crouch_polys,
+                        prone = stats.prone_polys,
+                        water = stats.water_polys,
+                        stairs = stats.stair_polys,
+                        doorways = stats.doorway_polys,
+                        gates = stats.distinct_dynamic_gates,
+                        ladders = stats.ladder_links,
+                        bytes = report.byte_size,
+                        "baked and validated IBSP v47 navmesh"
+                    );
+                    println!("{}", report.out_path.display());
+                }
+                Err(err) => {
+                    tracing::error!(bsp = %bsp.display(), "{err}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
         Command::InitWorld { dir, force } => match etgold_modkit::init_world(&dir, force) {
             Ok(report) => {
                 tracing::info!(
@@ -205,7 +252,18 @@ enum Subcommand {
     Validate,
     TerrainPreview,
     BakeNav,
+    BakeBspNav,
     InitWorld,
+}
+
+fn parse_cell_size(raw: &str) -> Result<f32, String> {
+    let val: f32 = raw
+        .parse()
+        .map_err(|_| format!("invalid --cell-size '{raw}' (expected number in 8..=256)"))?;
+    if !val.is_finite() || !(8.0..=256.0).contains(&val) {
+        return Err(format!("--cell-size {val} must be finite and in 8..=256"));
+    }
+    Ok(val)
 }
 
 fn parse_resolution(raw: &str) -> Result<u32, String> {
@@ -223,14 +281,15 @@ fn parse_resolution(raw: &str) -> Result<u32, String> {
 fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
     let mut args = args.into_iter().peekable();
     let command = args.next().ok_or(
-        "missing command (expected 'build', 'validate', 'terrain-preview', 'bake-nav', or \
-         'init-world')",
+        "missing command (expected 'build', 'validate', 'terrain-preview', 'bake-nav', \
+         'bake-bsp-nav', or 'init-world')",
     )?;
     let subcommand = match command.to_string_lossy().as_ref() {
         "build" => Subcommand::Build,
         "validate" => Subcommand::Validate,
         "terrain-preview" => Subcommand::TerrainPreview,
         "bake-nav" => Subcommand::BakeNav,
+        "bake-bsp-nav" => Subcommand::BakeBspNav,
         "init-world" => Subcommand::InitWorld,
         "-h" | "--help" | "help" => {
             println!("{USAGE}");
@@ -243,15 +302,19 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
         other => {
             return Err(format!(
                 "unknown command '{other}' (expected 'build', 'validate', 'terrain-preview', \
-                 'bake-nav', or 'init-world')"
+                 'bake-nav', 'bake-bsp-nav', or 'init-world')"
             ));
         }
     };
     let allows_out = matches!(
         subcommand,
-        Subcommand::Build | Subcommand::TerrainPreview | Subcommand::BakeNav
+        Subcommand::Build
+            | Subcommand::TerrainPreview
+            | Subcommand::BakeNav
+            | Subcommand::BakeBspNav
     );
     let allows_res = subcommand == Subcommand::TerrainPreview;
+    let allows_cell_size = subcommand == Subcommand::BakeBspNav;
     let allows_loose = subcommand == Subcommand::Build;
     let allows_force = subcommand == Subcommand::InitWorld;
     let mut packs = Vec::new();
@@ -261,6 +324,7 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
     let mut watch = false;
     let mut force = false;
     let mut resolution = None;
+    let mut cell_size = None;
     let mut only_packs = false;
     while let Some(arg) = args.next() {
         let text = arg.to_string_lossy().into_owned();
@@ -276,6 +340,9 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
             }
             Some(("--resolution", value)) if allows_res => {
                 resolution = Some(parse_resolution(value)?);
+            }
+            Some(("--cell-size", value)) if allows_cell_size => {
+                cell_size = Some(parse_cell_size(value)?);
             }
             _ => match text.as_str() {
                 "--" => only_packs = true,
@@ -303,6 +370,14 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
                         .to_string_lossy()
                         .into_owned();
                     resolution = Some(parse_resolution(&raw)?);
+                }
+                "-c" | "--cell-size" if allows_cell_size => {
+                    let raw = args
+                        .next()
+                        .ok_or("--cell-size needs a value")?
+                        .to_string_lossy()
+                        .into_owned();
+                    cell_size = Some(parse_cell_size(&raw)?);
                 }
                 "-h" | "--help" => {
                     println!("{USAGE}");
@@ -380,6 +455,23 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
                 .next()
                 .ok_or("no pack directory or .egw file given")?;
             Ok(Some(Command::BakeNav { pack, out }))
+        }
+        Subcommand::BakeBspNav => {
+            if packs.is_empty() {
+                return Err("no .bsp map file given".to_owned());
+            }
+            if packs.len() != 1 {
+                return Err("bake-bsp-nav takes exactly one .bsp map file".to_owned());
+            }
+            let bsp = packs
+                .into_iter()
+                .next()
+                .ok_or("no .bsp map file given")?;
+            Ok(Some(Command::BakeBspNav {
+                bsp,
+                out,
+                cell_size,
+            }))
         }
         Subcommand::InitWorld => {
             if packs.is_empty() {
@@ -582,5 +674,52 @@ mod tests {
             "maps/a",
         ]);
         assert!(parse_args(bad_flag).is_err());
+    }
+
+    #[test]
+    fn parses_bake_bsp_nav_command() {
+        let default_out = os_args(&["bake-bsp-nav", "maps/oasis.bsp"]);
+        assert_eq!(
+            parse_args(default_out).expect("bake-bsp-nav default out"),
+            Some(Command::BakeBspNav {
+                bsp: PathBuf::from("maps/oasis.bsp"),
+                out: None,
+                cell_size: None,
+            })
+        );
+        let explicit = os_args(&[
+            "bake-bsp-nav",
+            "--out",
+            "out/oasis.egwnav",
+            "--cell-size",
+            "32",
+            "maps/oasis.bsp",
+        ]);
+        assert_eq!(
+            parse_args(explicit).expect("bake-bsp-nav explicit"),
+            Some(Command::BakeBspNav {
+                bsp: PathBuf::from("maps/oasis.bsp"),
+                out: Some(PathBuf::from("out/oasis.egwnav")),
+                cell_size: Some(32.0),
+            })
+        );
+        let eq = os_args(&[
+            "bake-bsp-nav",
+            "--out=out/goldrush.egwnav",
+            "--cell-size=24",
+            "maps/goldrush.bsp",
+        ]);
+        assert_eq!(
+            parse_args(eq).expect("bake-bsp-nav eq"),
+            Some(Command::BakeBspNav {
+                bsp: PathBuf::from("maps/goldrush.bsp"),
+                out: Some(PathBuf::from("out/goldrush.egwnav")),
+                cell_size: Some(24.0),
+            })
+        );
+        assert!(parse_args(os_args(&["bake-bsp-nav"])).is_err());
+        assert!(parse_args(os_args(&["bake-bsp-nav", "a.bsp", "b.bsp"])).is_err());
+        assert!(parse_args(os_args(&["bake-bsp-nav", "--cell-size", "2", "a.bsp"])).is_err());
+        assert!(parse_args(os_args(&["bake-bsp-nav", "--resolution", "65", "a.bsp"])).is_err());
     }
 }

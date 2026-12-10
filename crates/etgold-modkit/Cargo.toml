@@ -15,6 +15,7 @@ workspace = true
 [dependencies]
 etgold-bsp.workspace = true
 etgold-models.workspace = true
+etgold-nav.workspace = true
 etgold-physics.workspace = true
 glam.workspace = true
 image.workspace = true

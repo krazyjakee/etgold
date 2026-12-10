@@ -45,7 +45,24 @@ pub const NAV_AREA_STAIR: u32 = 1 << 5;
 pub const NAV_AREA_DOORWAY: u32 = 1 << 6;
 /// One-way ledge drop-down transition.
 pub const NAV_AREA_DROP: u32 = 1 << 7;
-/// Bitmask of all currently defined `NAV_AREA_*` flags.
+/// Very-low-headroom area passable only while prone (`40u <= headroom < 48u`).
+pub const NAV_AREA_PRONE: u32 = 1 << 8;
+/// Open sky (`SURF_SKY`) directly overhead (eligible for airstrikes, artillery, and mortars).
+pub const NAV_AREA_OUTDOOR: u32 = 1 << 9;
+/// Soft ground surface (`SURF_LANDMINE` / grass / gravel / snow) suitable for Engineer landmines.
+pub const NAV_AREA_MINEABLE: u32 = 1 << 10;
+/// Jump pad launch off-mesh link (`trigger_push` / `CONTENTS_JUMPPAD`).
+pub const NAV_AREA_JUMP_PAD: u32 = 1 << 11;
+/// Teleporter off-mesh link (`trigger_teleport` / `CONTENTS_TELEPORTER`).
+pub const NAV_AREA_TELEPORT: u32 = 1 << 12;
+/// Polygon intersecting a dynamic inline brush model (`*N`: doors, constructibles, explosives).
+pub const NAV_AREA_DYNAMIC_GATE: u32 = 1 << 13;
+/// Bit shift of the optional 16-bit dynamic inline brush model gate ID (`*N`, `1..=65535`) packed
+/// in the upper half of [`NavPoly::area_flags`] (`0` = no dynamic gate).
+pub const NAV_AREA_GATE_ID_SHIFT: u32 = 16;
+/// Bitmask covering the packed 16-bit dynamic inline brush model gate ID (`0xFFFF_0000`).
+pub const NAV_AREA_GATE_ID_MASK: u32 = 0xFFFF_0000;
+/// Bitmask of all currently defined `NAV_AREA_*` traversal flags (excluding the packed gate ID).
 pub const NAV_AREA_KNOWN_MASK: u32 = NAV_AREA_WALKABLE
     | NAV_AREA_WATER
     | NAV_AREA_ROAD_VEHICLE
@@ -53,7 +70,35 @@ pub const NAV_AREA_KNOWN_MASK: u32 = NAV_AREA_WALKABLE
     | NAV_AREA_LADDER
     | NAV_AREA_STAIR
     | NAV_AREA_DOORWAY
-    | NAV_AREA_DROP;
+    | NAV_AREA_DROP
+    | NAV_AREA_PRONE
+    | NAV_AREA_OUTDOOR
+    | NAV_AREA_MINEABLE
+    | NAV_AREA_JUMP_PAD
+    | NAV_AREA_TELEPORT
+    | NAV_AREA_DYNAMIC_GATE;
+
+/// Pack a dynamic inline brush model gate ID (`*N`, `model_idx >= 1`) into `area_flags`, setting
+/// [`NAV_AREA_DYNAMIC_GATE`]. Passing `model_idx == 0` clears both the packed ID and the gate bit.
+#[inline]
+#[must_use]
+pub const fn nav_area_with_gate_id(area_flags: u32, model_idx: u16) -> u32 {
+    let cleared = area_flags & !NAV_AREA_GATE_ID_MASK;
+    if model_idx == 0 {
+        cleared & !NAV_AREA_DYNAMIC_GATE
+    } else {
+        cleared | NAV_AREA_DYNAMIC_GATE | ((model_idx as u32) << NAV_AREA_GATE_ID_SHIFT)
+    }
+}
+
+/// Extract the dynamic inline brush model gate ID (`*N`, `1..=65535`) packed in `area_flags`,
+/// returning `None` when no dynamic gate ID is present.
+#[inline]
+#[must_use]
+pub const fn nav_area_gate_id(area_flags: u32) -> Option<u16> {
+    let id = (area_flags >> NAV_AREA_GATE_ID_SHIFT) as u16;
+    if id == 0 { None } else { Some(id) }
+}
 
 /// Fixed byte length of the `ENAV1` file header.
 pub(super) const ENAV_HEADER_BYTES: usize = 76;
@@ -187,7 +232,16 @@ pub struct NavPoly {
     pub link_count: u16,
 }
 
-/// Off-mesh traversal connection (ladders, steep stairs, doorways, drops).
+impl NavPoly {
+    /// Dynamic inline brush model gate ID (`*N`, `1..=65535`) associated with this polygon, if any.
+    #[inline]
+    #[must_use]
+    pub const fn dynamic_gate_id(&self) -> Option<u16> {
+        nav_area_gate_id(self.area_flags)
+    }
+}
+
+/// Off-mesh traversal connection (ladders, steep stairs, doorways, drops, jump pads, teleporters).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NavOffMeshLink {
     /// Start position in Z-up world coordinates.
@@ -204,6 +258,15 @@ pub struct NavOffMeshLink {
     pub start_poly: Option<NavPolyRef>,
     /// Resolved polygon at `end`, if attached to a walkable polygon.
     pub end_poly: Option<NavPolyRef>,
+}
+
+impl NavOffMeshLink {
+    /// Dynamic inline brush model gate ID (`*N`, `1..=65535`) associated with this link, if any.
+    #[inline]
+    #[must_use]
+    pub const fn dynamic_gate_id(&self) -> Option<u16> {
+        nav_area_gate_id(self.area_flags)
+    }
 }
 
 /// Single spatial tile of convex walkable polygons inside an [`EgwNavMesh`].
