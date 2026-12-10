@@ -311,16 +311,26 @@ fn protocol_profile_hook_limits_legacy_only_events() {
         EntityEvent::internal_raw_from_wire(24, GameProfile::Etmain),
         EntityEvent::Jump.as_raw()
     );
-    // ETJump's own events must not land on the internal events sharing their numbers
-    // (`EV_UPHILLSTEP = 133` is ET:Legacy's `EV_PLAYER_REVIVE`).
-    for wire in 131..=135 {
+    // ETJump's own events map to safe internal equivalents rather than colliding with ET:Legacy
+    // events sharing their numbers (`EV_UPHILLSTEP = 133` is ET:Legacy's `EV_PLAYER_REVIVE`),
+    // and anything past the table becomes `EV_UNMAPPED`.
+    for (wire, expected) in [
+        (131, EntityEvent::PlayerTeleportIn),
+        (132, EntityEvent::PlayerTeleportIn),
+        (133, EntityEvent::Footstep),
+        (134, EntityEvent::None),
+        (135, EntityEvent::Footstep),
+    ] {
         let internal = EntityEvent::internal_raw_from_wire(0x200 | wire, GameProfile::Etjump);
-        assert_eq!(internal, 0x200 | crate::events::EV_UNMAPPED);
-        assert!(matches!(
-            EntityEvent::from_raw(internal),
-            EntityEvent::Unknown(_)
-        ));
+        assert_eq!(internal, 0x200 | expected.as_raw());
+        assert_eq!(EntityEvent::from_raw(internal), expected);
     }
+    let unmapped = EntityEvent::internal_raw_from_wire(0x200 | 136, GameProfile::Etjump);
+    assert_eq!(unmapped, 0x200 | crate::events::EV_UNMAPPED);
+    assert!(matches!(
+        EntityEvent::from_raw(unmapped),
+        EntityEvent::Unknown(_)
+    ));
     assert_eq!(
         EntityEvent::internal_raw_from_wire(70, GameProfile::Legacy),
         70
