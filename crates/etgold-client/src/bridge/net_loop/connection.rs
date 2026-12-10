@@ -3,7 +3,7 @@
 use std::net::SocketAddr;
 
 use bevy::prelude::*;
-use etgold_cgame::CGameModule;
+use etgold_cgame::{CGameModule, CGameRuntime};
 use etgold_cvar::{CmdArgs, CvarRegistry};
 // The `CL_CreateNewCommands` / `CL_ReadyToSendPacket` pacing lives in `etgold_net::pacing`
 // so the live `etlded` harness drives the exact same connect path.
@@ -11,6 +11,7 @@ use etgold_net::{AddressFamily, NetClient, NetClientConfig, ServerTarget};
 
 use super::{LinkPhase, LinkState};
 use crate::bridge::ClientGameSession;
+use crate::bridge::cgame_cmds::UI_SERVER_COMMANDS;
 use crate::ui::console::ConsolePrintEvent;
 
 /// Splits `[-4|-6] <target>` console arguments.
@@ -48,8 +49,22 @@ pub fn ensure_client<'a>(
         .ok_or_else(|| "network client unavailable".to_owned())
 }
 
+/// Logs what the server sent that this client could not map, and how well prediction held,
+/// since the last time it was logged ([`etgold_cgame::CompatLog`]). Every level a player
+/// leaves therefore puts its compat report in the log without anyone running `compat_report`.
+fn log_compat_report(cgame: &mut CGameRuntime) {
+    if !cgame.compat.has_unreported() {
+        return;
+    }
+    cgame.compat.mark_reported();
+    for line in cgame.compat_report(UI_SERVER_COMMANDS).lines() {
+        tracing::info!("compat: {line}");
+    }
+}
+
 /// Drops all level state: cgame, link phase, pending output.
 pub(super) fn reset_game(session: &mut ClientGameSession) {
+    log_compat_report(&mut session.cgame);
     session.cgame.shutdown();
     session.link = LinkState::default();
 }
@@ -67,6 +82,8 @@ pub fn connect(
     // Frees our slot on the previous server: `disconnect` is sent `DISCONNECT_PACKET_COUNT`
     // times before the client and its socket are dropped (#234).
     disconnect(session);
+    // The compat log describes one connection; the previous server's ends here.
+    session.cgame.reset_compat_log();
     // Fresh client so changed userinfo / qport / cvars are picked up.
     session.net = None;
     let addr = ensure_client(session, cvars)?

@@ -421,7 +421,11 @@ impl CGameState {
                     push_chat(out, None, format!("^5[PM] ^7{text}"), false, None, None);
                 }
             }
-            _ => {}
+            head => {
+                if self.ignored_server_commands.len() < super::MAX_IGNORED_SERVER_COMMANDS {
+                    self.ignored_server_commands.push(head.to_owned());
+                }
+            }
         }
     }
 

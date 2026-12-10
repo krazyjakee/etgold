@@ -472,7 +472,7 @@ impl CGameRuntime {
             view_locked_ent_num: predicted_ps.viewlocked_ent_num,
             view_height: predicted_ps.viewheight as f32,
             tag_parents: &self.state.tag_parents,
-            legacy_game_sounds: self.state.game_profile.is_legacy(),
+            game_assets: self.state.builtin_assets(),
             game_profile: self.state.game_profile,
             weapon_assets: &self.weapon_assets,
             objectives: &self.state.objectives,

@@ -573,27 +573,30 @@ const NQ_MOD_WEAPON_TABLE: [WeaponTableEntry; 8] = [
         weap_recoil_pitch: [0.45, 1.0],
         weap_recoil_yaw: [0.0, 0.0],
     },
-    // WP_NQ_JOHNSON (62, NQ wire 54) — M1941 Johnson rifle (unscoped).
+    // WP_NQ_JOHNSON (62, NQ wire 54) — on No Quarter 1.2.x this is `WP_STEN_MKII`, the
+    // unsilenced Sten MkII SMG (`bg_misc.c` `WeaponTable` row 54: no heat, no alt weapon, ammo
+    // and clip shared with `WP_STEN`). 1.3.0 gives wire 54 to the M1941 Johnson, which this
+    // row does not describe.
     WeaponTableEntry {
-        skill_based: 6,
+        skill_based: 4,
         charge_time_coeff: [1.0, 1.0],
         charge_time_skill: 0,
-        weap_alts: 63,
+        weap_alts: 0,
         akimbo_side_arm: 0,
-        ammo_index: 62,
-        clip_index: 62,
+        ammo_index: 10,
+        clip_index: 10,
         spread_scale: 0.6,
-        kind: (1 << 3) | (1 << 10), // WEAPON_TYPE_RIFLE | WEAPON_TYPE_SCOPABLE
-        firing_mode: 1 << 4,        // FIRING_MODE_AUTOMATIC
-        attributes: 1 << 1,         // ATTRIBUT_FAST_RELOAD
+        kind: 1 << 2,        // WEAPON_TYPE_SMG
+        firing_mode: 1 << 4, // FIRING_MODE_AUTOMATIC
+        attributes: 1 << 1,  // ATTRIBUT_FAST_RELOAD
         use_ammo: true,
         use_clip: true,
-        max_ammo: 60,
+        max_ammo: 96,
         uses: 1,
-        max_clip: 20,
-        reload_time: 2000,
+        max_clip: 32,
+        reload_time: 3100,
         fire_delay_time: 100,
-        next_shot_time: 100,
+        next_shot_time: 150,
         grenade_time: 0,
         aim_spread_scale_add: 15,
         max_heat: 0,
@@ -601,14 +604,15 @@ const NQ_MOD_WEAPON_TABLE: [WeaponTableEntry; 8] = [
         heat_recovery_time: 0,
         switch_time_begin: 250,
         switch_time_finish: 250,
-        alt_switch_time_from: 300,
-        alt_switch_time_to: 300,
+        alt_switch_time_from: 0,
+        alt_switch_time_to: 0,
         knockback: 0.0,
         weap_recoil_duration: 0,
         weap_recoil_pitch: [0.0, 0.0],
         weap_recoil_yaw: [0.0, 0.0],
     },
-    // WP_NQ_JOHNSON_SCOPE (63, NQ wire 62) — M1941 Johnson rifle (scoped).
+    // WP_NQ_JOHNSON_SCOPE (63, NQ wire 62) — M1941 Johnson rifle (scoped), No Quarter 1.3.0
+    // only; 1.2.x has no wire 62.
     WeaponTableEntry {
         skill_based: 6,
         charge_time_coeff: [1.0, 1.0],

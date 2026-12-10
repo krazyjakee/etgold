@@ -85,7 +85,12 @@ pub fn sync_server_render_state_system(
         fog.apply_cs_fogvars(fogvars);
         applied.fogvars = Some(fogvars.to_owned());
     }
-    let globalfog = cs(CS_GLOBALFOGVARS);
+    // Numbered per mod below `CS_MODELS` (No Quarter: 30).
+    let globalfog = session
+        .cgame
+        .state
+        .wire_configstring_index(CS_GLOBALFOGVARS)
+        .map_or("", &cs);
     if applied.globalfogvars.as_deref() != Some(globalfog) {
         fog.apply_cs_globalfogvars(globalfog);
         applied.globalfogvars = Some(globalfog.to_owned());

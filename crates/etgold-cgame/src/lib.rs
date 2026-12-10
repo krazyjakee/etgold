@@ -6,9 +6,11 @@
 
 pub mod bg_public;
 pub mod classes;
+pub mod compat;
 pub mod engine_api;
 pub mod etgfx;
 pub mod events;
+pub mod game_assets;
 pub mod interp;
 pub mod items;
 pub mod lightstyles;
@@ -37,6 +39,7 @@ pub use classes::{
     class_recharge_time_ms, cursor_hints, primary_weapons_for, rank_for_xp, rank_title,
     sidearm_for, skill_level_for_xp,
 };
+pub use compat::{CompatLog, PredictionMissStats};
 pub use engine_api::{
     CGAME_CVARS, CGameAudioEvent, CGameChatMessage, CGameCvarDef, CGameDecalEvent, CGameError,
     CGameFrameInput, CGameGibEvent, CGameHitEvent, CGameHudAlert, CGameKillFeedEntry,
@@ -51,6 +54,7 @@ pub use events::{
     EV_EVENT_BITS, EV_EVENT_MASK, EntityEvent, EventContext, EventDispatcher, MeansOfDeath,
     PlayerEventRecord, decode_byte_dir,
 };
+pub use game_assets::{BuiltinAssets, GameAssetIndex};
 pub use interp::{
     DEFAULT_GRAVITY, InterpolatedEntity, MAX_BUFFERED_SNAPSHOTS, SOLID_BMODEL,
     SnapshotInterpolator, angles_to_axis, attach_to_tag, axis_to_angles, beam_endpoints_at,
@@ -95,7 +99,7 @@ pub use predict::{
     apply_pmove_to_player_state, net_pm_type_to_physics, physics_pm_type_to_net,
     player_state_to_pmove, pmove_input_to_usercmd, usercmd_to_pmove_input,
 };
-pub use profile::{GameProfile, event_profile, normalize_snapshot};
+pub use profile::{GameDialect, GameProfile, WireLayout, event_profile, normalize_snapshot};
 pub use scene_entities::{
     BuiltinSceneEffect, MAX_DLIGHT_INTENSITY, MAX_DLIGHT_RADIUS, MAX_EFFECT_RADIUS,
     MAX_EFFECT_SCALE, MAX_ENTITY_PATH_LEN, MAX_MODEL_SCALE, MAX_SCENE_DLIGHTS, MAX_SCENE_EFFECTS,

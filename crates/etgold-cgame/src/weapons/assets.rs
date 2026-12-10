@@ -154,11 +154,13 @@ pub const fn mod_weapon_metadata_for(
                 bank_index: 3,
                 fallback_weapon: WeaponId::MobileMg42,
             }),
+            // No Quarter 1.2.x `WP_STEN_MKII`; 1.3.0 gives the same wire number (54) to the
+            // M1941 Johnson (`weap_file_paths_for` also tries its `johnson.weap`).
             WP_NQ_JOHNSON => Some(ModWeaponMeta {
-                display_name: "M1941 Johnson",
-                weap_stem: "johnson",
+                display_name: "Sten MkII",
+                weap_stem: "stenMk2",
                 bank_index: 3,
-                fallback_weapon: WeaponId::Fg42,
+                fallback_weapon: WeaponId::Sten,
             }),
             WP_NQ_JOHNSON_SCOPE => Some(ModWeaponMeta {
                 display_name: "Johnson Scope",

@@ -12,6 +12,7 @@ use glam::Vec3;
 use tracing::debug;
 
 use crate::classes::Team;
+use crate::compat::{CompatLog, PredictionMissStats};
 use crate::engine_api::{
     CGameAudioEvent, CGameError, CGameFrameInput, CGameHudAlert, CGameModule, CGameOutput,
     CHAN_WEAPON, ClientEngineApi, HudAlertChannel, SOUND_RANGE_DEFAULT,
@@ -21,7 +22,7 @@ use crate::interp::{InterpolatedEntity, SnapshotInterpolator};
 use crate::lightstyles::{LightStyles, ScreenFadeState};
 use crate::objectives::GameStateKind;
 use crate::predict::PredictionState;
-use crate::profile::{GameProfile, normalize_snapshot};
+use crate::profile::{GameDialect, GameProfile, normalize_snapshot};
 use crate::splines::SplinePaths;
 use crate::territory::{
     TerritoryAnnouncementKind, TerritoryCueClock, TerritoryVoice, is_territory_configstring,
@@ -43,8 +44,8 @@ mod server_commands;
 
 use local_tick::LocalTickInterp;
 pub use model::{
-    CGameState, LimboState, MAX_KILL_FEED_ENTRIES, MapVoteCandidate, MapVoteState, ModServerFlags,
-    PendingComplaint, UserCmdValue, VehicleDefLoadReport,
+    CGameState, LimboState, MAX_IGNORED_SERVER_COMMANDS, MAX_KILL_FEED_ENTRIES, MapVoteCandidate,
+    MapVoteState, ModServerFlags, PendingComplaint, UserCmdValue, VehicleDefLoadReport,
 };
 pub use server_commands::{HQ_MESSAGES, unescape_unicode};
 
@@ -153,6 +154,10 @@ pub struct CGameRuntime {
     /// When `true`, a seated vehicle driver uses first-person gunner optic / cab view instead of
     /// third-person chase camera (toggled with `weapalt` / RMB; resets on disembark).
     pub vehicle_driver_first_person: bool,
+    /// What the current connection's server sent that this client has no mapping or handler
+    /// for ([`crate::compat`]). Survives gamestates and [`CGameModule::shutdown`] so it can be
+    /// read after a disconnect; [`Self::reset_compat_log`] starts a new one.
+    pub compat: CompatLog,
 }
 
 impl Default for CGameRuntime {
@@ -261,7 +266,30 @@ impl CGameRuntime {
             latest_view_base_origin: Vec3::ZERO,
             crouch_eye_in_water: false,
             vehicle_driver_first_person: false,
+            compat: CompatLog::default(),
         }
+    }
+
+    /// Plain-text report of everything this connection's server sent that the client dropped,
+    /// plus prediction accuracy ([`CompatLog::render`]). `handled_elsewhere` lists server
+    /// commands a layer above the cgame consumes.
+    #[must_use]
+    pub fn compat_report(&self, handled_elsewhere: &[&str]) -> String {
+        self.compat
+            .render(self.prediction.miss_stats, handled_elsewhere)
+    }
+
+    /// Start a fresh [`CompatLog`] (call when connecting to a server).
+    pub fn reset_compat_log(&mut self) {
+        self.compat = CompatLog::default();
+        self.prediction.miss_stats = PredictionMissStats::default();
+    }
+
+    /// Move the finished level's prediction accuracy into [`Self::compat`] before
+    /// [`PredictionState::reset`] clears it.
+    fn collect_prediction_misses(&mut self) {
+        let finished = std::mem::take(&mut self.prediction.miss_stats);
+        self.compat.prediction.absorb(finished);
     }
 
     /// Pre-viewheight player origin fed into `ViewState::calc_view` on the latest frame.
@@ -304,11 +332,19 @@ impl CGameRuntime {
         self.state.game_profile
     }
 
+    /// Wire numbering of the connected server ([`CGameState::dialect`]): the game module and
+    /// the revision its `mod_version` selects.
+    #[must_use]
+    pub const fn dialect(&self) -> GameDialect {
+        self.state.dialect()
+    }
+
     /// Hand [`CGameState::game_profile`] to prediction and weapon selection. The event dispatcher
     /// keeps decoding the internal numbering: [`normalize_snapshot`] converts a vanilla server's
     /// events.
     fn sync_game_profile(&mut self) {
         self.prediction.pmove_config.game = self.state.game_profile;
+        self.prediction.pmove_config.layout = self.state.wire_layout;
         self.weapon_selection.game_profile = self.state.game_profile;
     }
 
@@ -629,6 +665,7 @@ impl CGameModule for CGameRuntime {
     fn shutdown(&mut self) {
         self.state.reset();
         self.interpolator.reset();
+        self.collect_prediction_misses();
         self.prediction.reset();
         self.viewmodel = ViewModelState::default();
         self.events.reset();
@@ -672,10 +709,18 @@ impl CGameModule for CGameRuntime {
             }
         }
         self.interpolator.reset();
+        self.collect_prediction_misses();
         self.prediction.reset();
         self.events.reset();
         // A map change can switch mod: re-detect the game module on every gamestate.
         self.sync_game_profile();
+        self.compat.begin_level(
+            self.state.dialect(),
+            self.state.server_gamename.as_deref().unwrap_or_default(),
+            self.state.server_fs_game.as_deref().unwrap_or_default(),
+            self.state.mod_flags.mod_version.as_deref(),
+            &self.state.match_info.map_name,
+        );
         self.sync_vehicle_defs();
         self.weapon_selection.reset();
         self.view.reset();
@@ -702,10 +747,12 @@ impl CGameModule for CGameRuntime {
         self.last_server_count = None;
         // `CG_ParseModInfo`: fixed physics / pmove settings feed prediction. A server without
         // `CS_MODINFO` (vanilla `etmain`) parses as empty, so the previous server's
-        // `g_fixedphysics` / `g_pronedelay` never leak onto it.
-        let modinfo = gamestate
-            .configstrings
-            .get(&crate::objectives::CS_MODINFO)
+        // `g_fixedphysics` / `g_pronedelay` never leak onto it; No Quarter and ETJump keep
+        // other strings at its number.
+        let modinfo = self
+            .state
+            .wire_configstring_index(crate::objectives::CS_MODINFO)
+            .and_then(|index| gamestate.configstrings.get(&index))
             .map_or("", String::as_str);
         self.prediction.apply_modinfo(modinfo);
         let serverinfo = gamestate
@@ -731,7 +778,8 @@ impl CGameModule for CGameRuntime {
         if etgold_net::is_vehicle_def_configstring(index) {
             self.sync_vehicle_defs();
         }
-        if index == crate::objectives::CS_MODINFO {
+        let internal = self.state.dialect().configstring_from_wire(index);
+        if internal == Some(crate::objectives::CS_MODINFO) {
             self.prediction.apply_modinfo(value);
         } else if index == crate::objectives::CS_SERVERINFO {
             self.prediction.apply_serverinfo(
@@ -750,9 +798,15 @@ impl CGameModule for CGameRuntime {
             self.map_restart();
         } else {
             self.state.apply_server_args(&args, &mut out);
+            for head in self.state.ignored_server_commands.drain(..) {
+                self.compat.note_unhandled_server_command(&head);
+            }
             self.sync_game_profile();
             if args.argv(0) == "cs" {
-                match args.argv(1).parse::<u16>().ok() {
+                // Scalar strings are numbered per mod; territory and player strings are not.
+                let dialect = self.state.dialect();
+                let wire = args.argv(1).parse::<u16>().ok();
+                match wire.and_then(|index| dialect.configstring_from_wire(index)) {
                     Some(crate::objectives::CS_MODINFO) => {
                         self.prediction.apply_modinfo(&args.args_from(2));
                     }
@@ -783,11 +837,14 @@ impl CGameModule for CGameRuntime {
                 "attempted to ingest invalid snapshot".to_owned(),
             ));
         }
+        // Record what the tables below have no slot for, while it is still in wire numbering.
+        self.compat
+            .observe_snapshot(&snapshot, self.state.dialect());
         // Everything downstream works in ET:Legacy numbering and stats layout.
         // Only copy-on-write via `Arc::make_mut` when normalizing vanilla `etmain` snapshots;
         // ET:Legacy / Native profiles share the decoded `Arc<Snapshot>` directly.
         if !self.state.game_profile.is_legacy() {
-            normalize_snapshot(Arc::make_mut(&mut snapshot), self.state.game_profile);
+            normalize_snapshot(Arc::make_mut(&mut snapshot), self.state.dialect());
         }
         self.interpolator.push_snapshot(snapshot);
         self.prediction.invalidate_mover_cache();

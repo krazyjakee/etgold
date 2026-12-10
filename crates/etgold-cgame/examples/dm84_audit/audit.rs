@@ -5,9 +5,10 @@
 //! reports everything the client may silently drop:
 //!
 //! - **unknown** (strict failures): unparseable server messages / unknown `svc_*` opcodes (the
-//!   reader truncates the demo there), `EV_*` / `entityType_t` / `weapon_t` values outside the
-//!   reference tables, configstring indices with no `CS_*` name, cgame errors or panics, and stock
-//!   shader / model / sound / skin / character lookups that do not resolve in the user's pk3s.
+//!   reader truncates the demo there), wire `EV_*` / `entityType_t` / `weapon_t` /
+//!   `meansOfDeath_t` values the server's game module ([`GameProfile`]) has no internal mapping
+//!   for, configstring indices with no `CS_*` name, cgame errors or panics, and stock shader /
+//!   model / sound / skin / character lookups that do not resolve in the user's pk3s.
 //! - **coverage gaps** (`--strict-coverage` failures): server command heads and `ET_*` entity
 //!   types that no source file in `etgold-cgame` / `etgold-client` / `etgold-net` references,
 //!   and configstrings the cgame decoder leaves as `DecodedConfigstring::Other`.
@@ -18,90 +19,35 @@
 //! line is ignored). This is deliberately conservative: it finds commands / types with *no*
 //! handler at all, the `_ => {}` drops that hide unwired features.
 //!
+//! The game module is detected from the demo's gamestate exactly as the client does it
+//! (`gamename`, else `fs_game`, with `mod_version` selecting that mod's numbering), so a demo
+//! recorded on ETPro, Jaymod, silEnT, N!tmod, ETJump or No Quarter is checked against that
+//! mod's tables at that version; the wire walk itself is
+//! [`etgold_cgame::compat::SnapshotWalker`], the same code the live client's compat log runs.
+//!
 //! Shared by `examples/dm84_audit/main.rs` and `tests/dm84_audit.rs`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use etgold_bsp::BspMap;
-use etgold_cgame::events::{EntityEvent, et_events_base};
+use etgold_cgame::compat::{SnapshotWalker, WireItem, WireWeapon, entity_type_name};
 use etgold_cgame::{
     CGameAudioEvent, CGameFrameInput, CGameModule, CGameOutput, CGameRenderEvent, CGameRuntime,
-    ClientEngineApi, ConfigstringDecoder, DecodedConfigstring, RecordingEngineApi, WeaponId,
+    ClientEngineApi, ConfigstringDecoder, DecodedConfigstring, GameDialect, GameProfile,
+    RecordingEngineApi, WireLayout,
 };
 use etgold_cvar::CmdArgs;
-use etgold_net::{
-    ClientEvent, DemoReader, EntityState, MAX_PS_EVENTS, ProtocolProfile, Snapshot,
-    read_demo_messages,
-};
+use etgold_net::{ClientEvent, DemoReader, ProtocolProfile, Snapshot, read_demo_messages};
 use etgold_physics::ClipMap;
 use etgold_vfs::{Vfs, VfsConfig};
-
-/// ET:Legacy `entityType_t` (`q_shared.h`) below `ET_EVENTS`.
-pub const ENTITY_TYPES: &[(i32, &str)] = &[
-    (0, "ET_GENERAL"),
-    (1, "ET_PLAYER"),
-    (2, "ET_ITEM"),
-    (3, "ET_MISSILE"),
-    (4, "ET_MOVER"),
-    (5, "ET_BEAM"),
-    (6, "ET_PORTAL"),
-    (7, "ET_SPEAKER"),
-    (9, "ET_TELEPORT_TRIGGER"),
-    (10, "ET_INVISIBLE"),
-    (12, "ET_OID_TRIGGER"),
-    (13, "ET_EXPLOSIVE_INDICATOR"),
-    (14, "ET_EXPLOSIVE"),
-    (16, "ET_ALARMBOX"),
-    (17, "ET_CORONA"),
-    (18, "ET_TRAP"),
-    (19, "ET_GAMEMODEL"),
-    (21, "ET_FLAMEBARREL"),
-    (25, "ET_RAMJET"),
-    (26, "ET_FLAMETHROWER_CHUNK"),
-    (28, "ET_PROP"),
-    (30, "ET_CAMERA"),
-    (32, "ET_CONSTRUCTIBLE_INDICATOR"),
-    (33, "ET_CONSTRUCTIBLE"),
-    (34, "ET_CONSTRUCTIBLE_MARKER"),
-    (37, "ET_BEAM_2"),
-    (38, "ET_TANK_INDICATOR"),
-    (39, "ET_TANK_INDICATOR_DEAD"),
-    (41, "ET_CORPSE"),
-    (42, "ET_SMOKER"),
-    (43, "ET_TEMPHEAD"),
-    (44, "ET_MG42_BARREL"),
-    (45, "ET_TEMPLEGS"),
-    (46, "ET_TRIGGER_MULTIPLE"),
-    (47, "ET_TRIGGER_FLAGONLY"),
-    (48, "ET_TRIGGER_FLAGONLY_MULTIPLE"),
-    (49, "ET_GAMEMANAGER"),
-    (50, "ET_AAGUN"),
-    (51, "ET_CABINET_H"),
-    (52, "ET_CABINET_A"),
-    (53, "ET_HEALER"),
-    (54, "ET_SUPPLIER"),
-    (57, "ET_EBS_FIRETEAM"),
-    (58, "ET_EBS_SHOUTCAST"),
-    (59, "ET_COMMANDMAP_MARKER"),
-    (60, "ET_WOLF_OBJECTIVE"),
-    // ET:Legacy only; for `etmain` 61 is `ET_EVENTS`.
-    (61, "ET_AIRSTRIKE_PLANE"),
-];
 
 /// Server commands consumed below the cgame (`CL_GetServerCommand`, `etgold_net`), never
 /// expected as cgame literals.
 const ENGINE_COMMANDS: &[&str] = &["disconnect", "bcs0", "bcs1", "bcs2"];
-
-fn entity_type_name(e_type: i32) -> Option<&'static str> {
-    ENTITY_TYPES
-        .iter()
-        .find(|(v, _)| *v == e_type)
-        .map(|(_, n)| *n)
-}
 
 /// `(first index, count, name)` of every named configstring slot.
 fn cs_table() -> Vec<(u16, u16, &'static str)> {
@@ -188,6 +134,9 @@ fn cs_name(table: &[(u16, u16, &'static str)], index: u16) -> Option<&'static st
 pub struct AuditOptions {
     /// Wire dialect of the demo.
     pub profile: ProtocolProfile,
+    /// Game module whose tables the demo is checked against; `None` detects it from each
+    /// gamestate like the client does.
+    pub game: Option<GameProfile>,
     /// ET install for asset lookups and the BSP clipmap (`None` skips asset checks).
     pub et_dir: Option<PathBuf>,
     /// Lower-case asset paths known to be missing from stock data.
@@ -203,6 +152,7 @@ impl AuditOptions {
     pub fn new(profile: ProtocolProfile) -> Self {
         Self {
             profile,
+            game: None,
             et_dir: None,
             allow_missing: BTreeSet::new(),
             source_roots: default_source_roots(),
@@ -512,6 +462,14 @@ pub fn scan_noop_entity_events(src: &str) -> BTreeSet<String> {
 /// Audit results.
 #[derive(Debug, Default, Clone)]
 pub struct AuditReport {
+    /// Game module the wire values were checked against (of the last gamestate).
+    pub game: GameProfile,
+    /// Revision of that module's numbering, from `mod_version`.
+    pub layout: WireLayout,
+    /// `CS_SERVERINFO` `gamename` / `mod_version` and `CS_SYSTEMINFO` `fs_game`.
+    pub gamename: String,
+    pub fs_game: String,
+    pub mod_version: String,
     pub map: String,
     pub duration_ms: i32,
     pub records_total: usize,
@@ -533,7 +491,10 @@ pub struct AuditReport {
     /// `EntityEvent::*` variants matched into empty `{}` / `()` no-op arms in `events.rs`.
     pub noop_entity_events: BTreeSet<String>,
     pub weapons: BTreeMap<&'static str, usize>,
+    /// Mod weapons by internal slot (`WP_MOD_*` / `WP_NQ_*`).
+    pub mod_weapons: BTreeMap<i32, usize>,
     pub unknown_weapons: BTreeSet<i32>,
+    pub unknown_means_of_death: BTreeSet<i32>,
     pub render_events: BTreeMap<String, usize>,
     pub audio_events: BTreeMap<String, usize>,
     pub vfx: BTreeMap<String, usize>,
@@ -553,7 +514,10 @@ impl AuditReport {
             f.push(format!("unknown svc op / unparseable message: {e}"));
         }
         if !self.unknown_events.is_empty() {
-            f.push(format!("unknown EV_* values: {:?}", self.unknown_events));
+            f.push(format!(
+                "unknown EV_* values (wire): {:?}",
+                self.unknown_events
+            ));
         }
         if !self.noop_entity_events.is_empty() {
             f.push(format!(
@@ -563,14 +527,20 @@ impl AuditReport {
         }
         if !self.unknown_entity_types.is_empty() {
             f.push(format!(
-                "unknown entityType_t values: {:?}",
+                "unknown entityType_t values (wire): {:?}",
                 self.unknown_entity_types
             ));
         }
         if !self.unknown_weapons.is_empty() {
             f.push(format!(
-                "unknown weapon_t values: {:?}",
+                "unknown weapon_t values (wire): {:?}",
                 self.unknown_weapons
+            ));
+        }
+        if !self.unknown_means_of_death.is_empty() {
+            f.push(format!(
+                "unknown meansOfDeath_t values (wire): {:?}",
+                self.unknown_means_of_death
             ));
         }
         if !self.unknown_configstrings.is_empty() {
@@ -625,6 +595,17 @@ impl AuditReport {
         let mut s = String::new();
         let _ = writeln!(
             s,
+            "game={} gamename={:?} fs_game={:?} mod_version={:?} numbering={:?}",
+            self.game.canonical_name(),
+            self.gamename,
+            self.fs_game,
+            self.mod_version,
+            GameDialect::new(self.game, self.layout)
+                .layout_label()
+                .unwrap_or("only one known")
+        );
+        let _ = writeln!(
+            s,
             "map={} duration={}s records={}/{} invalid_snapshots={}",
             self.map,
             self.duration_ms / 1000,
@@ -638,6 +619,7 @@ impl AuditReport {
         let _ = writeln!(s, "entity types: {:?}", self.entity_types);
         let _ = writeln!(s, "events: {:?}", self.events);
         let _ = writeln!(s, "weapons: {:?}", self.weapons);
+        let _ = writeln!(s, "mod weapons (internal slot): {:?}", self.mod_weapons);
         let _ = writeln!(s, "cgame render: {:?}", self.render_events);
         let _ = writeln!(s, "cgame audio: {:?}", self.audio_events);
         let _ = writeln!(s, "cgame vfx: {:?}", self.vfx);
@@ -775,8 +757,11 @@ struct Auditor<'a> {
     assets: Option<Assets>,
     fs_game: Option<String>,
     asset_refs: BTreeSet<(&'static str, String)>,
-    prev_ps_seq: Option<i32>,
-    prev_entity_events: HashMap<i32, (i32, i32)>,
+    /// Game module of the current gamestate, and the revision of its numbering.
+    game: GameProfile,
+    layout: WireLayout,
+    walker: SnapshotWalker,
+    /// Internal `entityType_t` values seen.
     seen_entity_types: BTreeSet<i32>,
     seen_commands: BTreeSet<String>,
 }
@@ -871,17 +856,35 @@ impl Auditor<'_> {
             self.configstring(*idx, val);
         }
         let sys = gs.system_info();
-        let fs_game = sys
-            .get("fs_game")
-            .filter(|s| !s.is_empty())
-            .unwrap_or("etmain")
-            .to_owned();
+        let server = gs.server_info();
+        let gamename = server.get("gamename").unwrap_or_default().trim().to_owned();
+        let wire_fs_game = sys.get("fs_game").unwrap_or_default().trim().to_owned();
+        let native = sys
+            .get("etgold_profile")
+            .is_some_and(|p| p.trim().eq_ignore_ascii_case("native"));
+        self.game = match self.opts.game {
+            Some(game) => game,
+            None if native => GameProfile::Legacy,
+            // A gamestate that names no game module (synthetic demos): the wire dialect's base.
+            None if gamename.is_empty() && wire_fs_game.is_empty() => match self.opts.profile {
+                ProtocolProfile::Et260b => GameProfile::Etmain,
+                ProtocolProfile::EtLegacy | ProtocolProfile::EtGoldNative => GameProfile::Legacy,
+            },
+            None => GameProfile::detect(Some(gamename.as_str()), Some(wire_fs_game.as_str())),
+        };
+        self.report.game = self.game;
+        self.report.mod_version = server.get("mod_version").unwrap_or_default().to_owned();
+        self.layout = WireLayout::for_version(self.game, Some(self.report.mod_version.as_str()));
+        self.report.layout = self.layout;
+        self.report.gamename = gamename;
+        let fs_game = if wire_fs_game.is_empty() {
+            "etmain".to_owned()
+        } else {
+            wire_fs_game.clone()
+        };
+        self.report.fs_game = wire_fs_game;
         self.mount_assets(&fs_game);
-        let map = gs
-            .server_info()
-            .get("mapname")
-            .unwrap_or_default()
-            .to_owned();
+        let map = server.get("mapname").unwrap_or_default().to_owned();
         let clipmap = self
             .assets
             .as_ref()
@@ -899,8 +902,7 @@ impl Auditor<'_> {
             .set_cvar("pmove_msec", sys.get("pmove_msec").unwrap_or("8"));
         self.engine.configstrings = gs.configstrings.clone();
         self.report.map = map;
-        self.prev_ps_seq = None;
-        self.prev_entity_events.clear();
+        self.walker.reset();
         let gs = gs.clone();
         self.cgame("gamestate", |a| {
             a.runtime.init(&mut a.engine).map_err(|e| e.to_string())?;
@@ -933,54 +935,38 @@ impl Auditor<'_> {
         }
     }
 
-    fn event(&mut self, raw: i32) {
-        match EntityEvent::from_raw_for_profile(raw, self.opts.profile) {
-            EntityEvent::Unknown(v) => {
-                self.report.unknown_events.insert(v);
-            }
-            ev => {
-                if let Some(name) = ev.reference_name() {
-                    count(&mut self.report.events, name);
+    /// One wire value of a snapshot, as [`SnapshotWalker`] classified it for [`Self::game`].
+    fn wire_item(&mut self, item: WireItem) {
+        match item {
+            WireItem::Event { wire, decoded } => match decoded.reference_name() {
+                Some(name) => count(&mut self.report.events, name),
+                None => {
+                    self.report.unknown_events.insert(wire);
+                }
+            },
+            WireItem::Weapon { wire, class } => match class {
+                WireWeapon::Known(id) => count(&mut self.report.weapons, id.reference_name()),
+                WireWeapon::ModSlot(slot) => count(&mut self.report.mod_weapons, slot),
+                WireWeapon::Unmapped => {
+                    self.report.unknown_weapons.insert(wire);
+                }
+            },
+            WireItem::EntityType { wire, name } => match name {
+                Some(name) => {
+                    count(&mut self.report.entity_types, name);
+                    self.seen_entity_types.insert(
+                        GameDialect::new(self.game, self.layout).entity_type_from_wire(wire),
+                    );
+                }
+                None => {
+                    self.report.unknown_entity_types.insert(wire);
+                }
+            },
+            WireItem::MeansOfDeath { wire, internal } => {
+                if internal.is_none() {
+                    self.report.unknown_means_of_death.insert(wire);
                 }
             }
-        }
-    }
-
-    fn weapon(&mut self, w: i32) {
-        match WeaponId::from_i32(w) {
-            Some(id) => count(&mut self.report.weapons, id.reference_name()),
-            None => {
-                self.report.unknown_weapons.insert(w);
-            }
-        }
-    }
-
-    fn entity(&mut self, e: &EntityState) {
-        let base = et_events_base(self.opts.profile);
-        let prev = self
-            .prev_entity_events
-            .insert(e.number, (e.e_type, e.event));
-        if e.e_type >= base {
-            if prev != Some((e.e_type, e.event)) {
-                self.event(e.e_type - base);
-            }
-            return;
-        }
-        match entity_type_name(e.e_type) {
-            Some(name) if !(e.e_type == 61 && self.opts.profile == ProtocolProfile::Et260b) => {
-                count(&mut self.report.entity_types, name);
-                self.seen_entity_types.insert(e.e_type);
-            }
-            _ => {
-                self.report.unknown_entity_types.insert(e.e_type);
-            }
-        }
-        if e.event != 0 && prev.is_none_or(|(_, ev)| ev != e.event) {
-            self.event(e.event);
-        }
-        // `weapon` is only a weapon_t on players, corpses and missiles.
-        if matches!(e.e_type, 1 | 3 | 41) && e.weapon != 0 {
-            self.weapon(e.weapon);
         }
     }
 
@@ -990,21 +976,10 @@ impl Auditor<'_> {
             self.report.invalid_snapshots += 1;
             return;
         }
-        let ps = &snap.player_state;
-        if let Some(prev) = self.prev_ps_seq {
-            let first = prev.max(ps.event_sequence - MAX_PS_EVENTS as i32);
-            for seq in first..ps.event_sequence {
-                let raw = ps.events[(seq as usize) & (MAX_PS_EVENTS - 1)];
-                self.event(raw);
-            }
-        }
-        self.prev_ps_seq = Some(ps.event_sequence);
-        if ps.weapon != 0 {
-            self.weapon(ps.weapon);
-        }
-        for e in &snap.entities {
-            self.entity(e);
-        }
+        let game = GameDialect::new(self.game, self.layout);
+        let mut walker = std::mem::take(&mut self.walker);
+        walker.walk(&snap, game, |item| self.wire_item(item));
+        self.walker = walker;
         let time = snap.server_time;
         if let Some(out) = self.cgame("snapshot", |a| {
             a.runtime.on_snapshot(snap).map_err(|e| e.to_string())?;
@@ -1150,8 +1125,9 @@ pub fn audit_demo_bytes(bytes: &[u8], opts: &AuditOptions) -> Result<AuditReport
         assets: None,
         fs_game: None,
         asset_refs: BTreeSet::new(),
-        prev_ps_seq: None,
-        prev_entity_events: HashMap::new(),
+        game: GameProfile::default(),
+        layout: WireLayout::default(),
+        walker: SnapshotWalker::default(),
         seen_entity_types: BTreeSet::new(),
         seen_commands: BTreeSet::new(),
     };

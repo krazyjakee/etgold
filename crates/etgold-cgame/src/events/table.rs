@@ -1,5 +1,5 @@
 use etgold_net::ProtocolProfile;
-use etgold_physics::GameProfile;
+use etgold_physics::{GameDialect, GameProfile};
 use serde::{Deserialize, Serialize};
 
 use crate::view::ViewHeightEvent;
@@ -15,6 +15,11 @@ pub const EV_MAX_EVENTS_ETMAIN: i32 = 130;
 
 /// `EV_MAX_EVENTS` for ET:Legacy (`EV_SHOVE_SOUND` .. `EV_PLAYER_REVIVE` appended).
 pub const EV_MAX_EVENTS_LEGACY: i32 = 134;
+
+/// Internal event number for a wire event with no internal equivalent
+/// ([`EntityEvent::internal_raw_from_wire`]). Past every table, so it decodes as
+/// [`EntityEvent::Unknown`] and nothing handles it.
+pub const EV_UNMAPPED: i32 = 255;
 
 /// `ET_EVENTS` for vanilla `etmain` 2.60b (temp-entity `eType = ET_EVENTS + event`).
 pub const ET_EVENTS_ETMAIN: i32 = 61;
@@ -303,12 +308,25 @@ impl EntityEvent {
     }
 
     /// The internal number of a wire `event` sent by a `game` server, keeping the
-    /// [`EV_EVENT_BITS`] toggle bits. Numbers outside the server's table are left unchanged.
+    /// [`EV_EVENT_BITS`] toggle bits. An event the server's table has no internal equivalent
+    /// for becomes [`EV_UNMAPPED`]: left as its wire number it would decode as whichever
+    /// internal event shares that number (ETJump's `EV_UPHILLSTEP = 133` is ET:Legacy's
+    /// `EV_PLAYER_REVIVE`).
+    ///
+    /// Uses the numbering of `game`'s reference release; [`Self::internal_raw_from_dialect`]
+    /// takes the server's version into account.
     #[must_use]
     pub const fn internal_raw_from_wire(raw: i32, game: GameProfile) -> i32 {
-        match game.event_from_wire(raw & EV_EVENT_MASK) {
+        Self::internal_raw_from_dialect(raw, GameDialect::reference(game))
+    }
+
+    /// [`Self::internal_raw_from_wire`] for a server of a known mod version
+    /// ([`GameDialect::event_from_wire`]).
+    #[must_use]
+    pub const fn internal_raw_from_dialect(raw: i32, dialect: GameDialect) -> i32 {
+        match dialect.event_from_wire(raw & EV_EVENT_MASK) {
             Some(internal) => (raw & EV_EVENT_BITS) | internal,
-            None => raw,
+            None => (raw & EV_EVENT_BITS) | EV_UNMAPPED,
         }
     }
 
@@ -397,7 +415,8 @@ macro_rules! means_of_death {
                     Self::Unknown(etgold_physics::MOD_MOD_CENSORED) => "Censored",
                     Self::Unknown(etgold_physics::MOD_MOD_BAR) => "BAR",
                     Self::Unknown(etgold_physics::MOD_MOD_STG44) => "StG 44",
-                    Self::Unknown(etgold_physics::MOD_MOD_JOHNSON) => "Johnson",
+                    // No Quarter 1.2.x `MOD_STEN_MKII` (wire 70; `MOD_JOHNSON` on 1.3.0).
+                    Self::Unknown(etgold_physics::MOD_MOD_JOHNSON) => "Sten MkII",
                     Self::Unknown(etgold_physics::MOD_MOD_VENOM) => "Venom",
                     Self::Unknown(etgold_physics::MOD_MOD_JOHNSON_SCOPE) => "Johnson Scope",
                     Self::Unknown(_) => "Unknown",

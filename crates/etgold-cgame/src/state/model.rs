@@ -15,17 +15,21 @@ use crate::engine_api::{CGameKillFeedEntry, CGameShaderRemap};
 use crate::events::MeansOfDeath;
 use crate::events::game_sound;
 use crate::events::game_sound_arc;
+use crate::game_assets::{BuiltinAssets, GameAssetIndex};
 use crate::locations::MapLocations;
 use crate::objectives::{
     ActiveVote, DlightStyle, FireteamInfo, MapEntityInfo, MatchInfo, ObjectiveConfigState,
     ObjectiveMarker, PlayerInfo, ScoreEntry, ScreenFade, SkillLevelTable, SpawnPointInfo,
     TeamInfoEntry, TeamRestrictions,
 };
-use crate::profile::GameProfile;
+use crate::profile::{GameDialect, GameProfile, WireLayout};
 use crate::territory::{ActiveCaptureZoneHud, TerritoryHudState, is_territory_configstring};
 
 /// Maximum retained entries in the rolling HUD kill feed.
 pub const MAX_KILL_FEED_ENTRIES: usize = 8;
+
+/// Most undrained entries [`CGameState::ignored_server_commands`] holds.
+pub const MAX_IGNORED_SERVER_COMMANDS: usize = 64;
 
 /// Pending `complaint` prompt / status (`cgs.complaintClient`, `cgs.complaintEndTime`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,6 +225,11 @@ pub struct CGameState {
     /// stats layout, weapon tables and pmove rules ([`crate::profile`]).
     #[serde(default)]
     pub game_profile: GameProfile,
+    /// Revision of [`Self::game_profile`]'s wire numbering, from `CS_SERVERINFO`
+    /// `mod_version` ([`WireLayout::for_version`]); the mod's reference release until the
+    /// server says which version it runs.
+    #[serde(default)]
+    pub wire_layout: WireLayout,
     /// `CS_SERVERINFO` `gamename` (empty when absent), once received.
     #[serde(default)]
     pub server_gamename: Option<String>,
@@ -281,6 +290,11 @@ pub struct CGameState {
     /// Active intermission map-voting state for `silent` / `nitmod` servers.
     #[serde(default)]
     pub map_vote: MapVoteState,
+    /// Heads of server commands [`Self::apply_server_args`] had no handler for, until the owner
+    /// drains them ([`crate::CGameRuntime`] moves them into its [`crate::CompatLog`]). Holds at
+    /// most [`MAX_IGNORED_SERVER_COMMANDS`].
+    #[serde(skip)]
+    pub ignored_server_commands: Vec<String>,
 }
 
 impl CGameState {
@@ -295,15 +309,41 @@ impl CGameState {
         *self = Self::default();
     }
 
-    /// Look up a `CS_MODELS` path by model index in O(1).
+    /// Wire index this server uses for internal (ET:Legacy) configstring `index`
+    /// ([`GameDialect::configstring_to_wire`]), for reading the raw gamestate; `None` when the
+    /// server's mod has no such string.
     #[must_use]
-    pub fn model_path(&self, index: usize) -> Option<&str> {
-        self.models.get(index).and_then(Option::as_deref)
+    pub const fn wire_configstring_index(&self, index: u16) -> Option<u16> {
+        self.dialect().configstring_to_wire(index)
     }
 
-    /// Look up a cached `Arc<str>` `CS_MODELS` path by model index in O(1) without allocating.
+    /// The sounds and models this server's game module numbers ahead of `CS_SOUNDS` /
+    /// `CS_MODELS` ([`BuiltinAssets::for_dialect`]).
+    #[must_use]
+    pub fn builtin_assets(&self) -> &'static BuiltinAssets {
+        BuiltinAssets::for_dialect(self.dialect())
+    }
+
+    /// `CG_GetGameModel(index)`: the model path of a networked game model index (`modelindex` /
+    /// `modelindex2` of a non-brush entity) in O(1). No Quarter numbers its built-in models
+    /// first (`G_ModelIndex` adds `GAMEMODEL_MAX`); other mods index `CS_MODELS` directly.
+    #[must_use]
+    pub fn model_path(&self, index: usize) -> Option<&str> {
+        let assets = self.builtin_assets();
+        match assets.model_index(i32::try_from(index).ok()?)? {
+            GameAssetIndex::Builtin(slot) => assets.model(slot),
+            GameAssetIndex::Configstring(slot) => self.models.get(slot).and_then(Option::as_deref),
+        }
+    }
+
+    /// [`Self::model_path`] as a cached `Arc<str>`, in O(1) without allocating.
     #[must_use]
     pub fn model_path_arc(&self, index: usize) -> Option<Arc<str>> {
+        let assets = self.builtin_assets();
+        let index = match assets.model_index(i32::try_from(index).ok()?)? {
+            GameAssetIndex::Builtin(slot) => return assets.model_arc(slot),
+            GameAssetIndex::Configstring(slot) => slot,
+        };
         let expected = self.models.get(index).and_then(Option::as_deref)?;
         if let Some(cached) = self.model_arcs.get(index).and_then(Option::as_ref)
             && cached.as_ref() == expected
@@ -327,22 +367,23 @@ impl CGameState {
         set_dense_slot(&mut self.sound_arcs, index, arc);
     }
 
-    /// `CG_GetGameSound(index)` for this server's dialect ([`game_sound`]): ET:Legacy sound
-    /// indices count the `GAMESOUND_MAX` cached sounds first.
+    /// The server's wire numbering: [`Self::game_profile`] at [`Self::wire_layout`].
+    #[must_use]
+    pub const fn dialect(&self) -> GameDialect {
+        GameDialect::new(self.game_profile, self.wire_layout)
+    }
+
+    /// `CG_GetGameSound(index)` for this server's dialect ([`game_sound`]): ET:Legacy and No
+    /// Quarter sound indices count their built-in sounds first.
     #[must_use]
     pub fn game_sound(&self, index: i32) -> Option<&str> {
-        game_sound(&self.sounds, self.game_profile.is_legacy(), index)
+        game_sound(&self.sounds, self.builtin_assets(), index)
     }
 
     /// Zero-allocation [`Self::game_sound`] variant returning a cached `Arc<str>`.
     #[must_use]
     pub fn game_sound_arc(&self, index: i32) -> Option<Arc<str>> {
-        game_sound_arc(
-            &self.sounds,
-            &self.sound_arcs,
-            self.game_profile.is_legacy(),
-            index,
-        )
+        game_sound_arc(&self.sounds, &self.sound_arcs, self.builtin_assets(), index)
     }
 
     /// Borrow the local player's [`PlayerInfo`], if present in `CS_PLAYERS`.

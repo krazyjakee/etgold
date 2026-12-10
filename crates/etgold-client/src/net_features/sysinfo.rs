@@ -447,8 +447,14 @@ pub fn systeminfo_system(
         let Some(gs) = session.net.as_ref().and_then(|n| n.gamestate()) else {
             return;
         };
-        // CG_UpdateSvCvars (re-parsed only when `CS_SVCVAR` changed).
-        let svcvar = gs.configstrings.get(&CS_SVCVAR).map_or("", String::as_str);
+        // CG_UpdateSvCvars (re-parsed only when `CS_SVCVAR` changed). The string is numbered
+        // per mod (No Quarter: 40; ETJump has none and keeps its own string at 41).
+        let svcvar = session
+            .cgame
+            .state
+            .wire_configstring_index(CS_SVCVAR)
+            .and_then(|index| gs.configstrings.get(&index))
+            .map_or("", String::as_str);
         if state.sv_cvars.update(svcvar, &cvars.0) {
             state.sv_cvars_version = state.sv_cvars_version.wrapping_add(1);
         }

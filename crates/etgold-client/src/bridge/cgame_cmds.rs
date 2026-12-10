@@ -55,6 +55,34 @@ pub const CGAME_COMMANDS: &[(&str, &str)] = &[
     ("listspawnpt", "Lists the map's spawn points and their ids."),
 ];
 
+/// `compat_report`: prints what the current (or, after a disconnect, the last) server sent that
+/// ETGold has no mapping or handler for, plus prediction accuracy
+/// ([`etgold_cgame::CompatLog`]). Unlike [`CGAME_COMMANDS`] it also works offline, so a report
+/// can be taken after leaving a server.
+pub const COMPAT_REPORT_COMMAND: (&str, &str) = (
+    "compat_report",
+    "Prints what the current / last server sent that ETGold could not map (for bug reports).",
+);
+
+/// Server commands consumed above the cgame (the stats windows, auto actions and music in
+/// `ui::stats`, `bridge::auto_actions` and `audio::music`), which the cgame's compat log
+/// therefore sees as having no handler. Add a head here when a layer above the cgame starts
+/// parsing it.
+pub const UI_SERVER_COMMANDS: &[&str] = &[
+    "ws",
+    "gstats",
+    "wbstats",
+    "astats",
+    "astatsb",
+    "sc",
+    "mu_start",
+    "mu_play",
+    "mu_stop",
+    "mu_fade",
+    "snd_fade",
+    "rockandroll",
+];
+
 /// Server-side game commands registered for completion (`gameCommand[]`); executing one
 /// forwards it to the server unchanged.
 pub const SERVER_COMMANDS: &[&str] = &[
@@ -189,6 +217,9 @@ pub fn register_cgame_commands(reg: &mut CommandRegistry) {
             _ => None,
         };
         reg.add_with_completion(name, "Server game command.", cmd_server_game, completion);
+    }
+    if !reg.contains(COMPAT_REPORT_COMMAND.0) {
+        let _ = reg.add_local(COMPAT_REPORT_COMMAND.0, COMPAT_REPORT_COMMAND.1);
     }
 }
 
@@ -627,6 +658,12 @@ pub fn handle_cgame_commands_system(
                 }
             }
             "listspawnpt" => print(list_spawn_points(&state.spawn_points)),
+            "compat_report" => {
+                for line in session.cgame.compat_report(UI_SERVER_COMMANDS).lines() {
+                    tracing::info!("compat: {line}");
+                    print(line.to_owned());
+                }
+            }
             _ => {}
         }
     }

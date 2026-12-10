@@ -6,6 +6,7 @@
 mod integration {
     mod differential_physics;
     mod dm84_audit;
+    mod mod_reference_tables;
     mod reference_tables;
     mod remaining_server_commands;
     mod server_commands;

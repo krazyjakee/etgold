@@ -4,6 +4,7 @@
 use etgold_cvar::InfoString;
 use etgold_net::{Gamestate, is_vehicle_def_configstring};
 use glam::Vec3;
+use tracing::warn;
 
 use super::CGameState;
 use crate::classes::Team;
@@ -11,9 +12,9 @@ use crate::engine_api::CGameShaderRemap;
 use crate::objectives::{
     ActiveVote, CS_CHARACTERS, CS_SKINS, CS_STRINGS, ConfigstringDecoder, DecodedConfigstring,
     FireteamInfo, GameStateKind, MAX_CHARACTERS, MAX_CS_SKINS, MAX_CSSTRINGS, ObjectiveMarker,
-    ObjectiveState, VOTE_DURATION_MS, parse_charge_times, parse_shader_state, parse_upgrade_range,
+    ObjectiveState, VOTE_DURATION_MS, parse_shader_state,
 };
-use crate::profile::GameProfile;
+use crate::profile::{GameProfile, WireLayout};
 
 impl CGameState {
     /// Populate all configstrings and `local_client_num` from an initial [`Gamestate`].
@@ -68,6 +69,52 @@ impl CGameState {
                 self.server_fs_game.as_deref(),
             );
         }
+        self.refresh_wire_layout();
+    }
+
+    /// Re-derive [`Self::wire_layout`] from [`Self::game_profile`] and the advertised
+    /// `mod_version`. Runs whenever either changes: `CS_SERVERINFO` carries both, but
+    /// `fs_game` can arrive first and settle the mod without a version.
+    fn refresh_wire_layout(&mut self) {
+        self.wire_layout =
+            WireLayout::for_version(self.game_profile, self.mod_flags.mod_version.as_deref());
+    }
+
+    /// Apply a configstring only the server's mod has (no ET:Legacy slot), by wire index.
+    fn apply_mod_private_configstring(&mut self, wire_index: u16, value: &str) {
+        // No Quarter `CS_NOQUARTERINFO` (37): double jump (`D`) and its height (`DH`).
+        if matches!(
+            (self.game_profile, wire_index),
+            (GameProfile::NoQuarter, 37)
+        ) {
+            let info = InfoString::parse(value);
+            if let Some(dj) = info.get("D").and_then(|s| s.parse::<i32>().ok()) {
+                self.mod_flags.double_jump = dj != 0;
+            }
+            if let Some(djh) = info
+                .get("DH")
+                .and_then(|s| s.parse::<f32>().ok())
+                .filter(|h| h.is_finite() && *h >= 1.0 && *h <= 2.5)
+            {
+                self.mod_flags.double_jump_height = djh;
+            }
+        }
+        // No Quarter `CS_CSMETHODINFO` (42): `"models shaders skins characters sounds"` counts
+        // of the names a `g_csMethod 1` server hands out on request (`getgs` / `gs`) instead of
+        // as configstrings. That exchange is not implemented, so say why the map looks empty.
+        if matches!(
+            (self.game_profile, wire_index),
+            (GameProfile::NoQuarter, 42)
+        ) && value
+            .split_ascii_whitespace()
+            .any(|n| n.parse::<u32>().is_ok_and(|n| n > 0))
+        {
+            warn!(
+                counts = value,
+                "No Quarter server uses g_csMethod 1: its models, shaders and sounds are sent on \
+                 request, which is unsupported, so they will be missing"
+            );
+        }
     }
 
     /// Decode and apply a single Protocol 84 configstring `(index, value)`.
@@ -75,7 +122,14 @@ impl CGameState {
         self.apply_configstring_inner(index, value, true);
     }
 
-    fn apply_configstring_inner(&mut self, index: u16, value: &str, update_fireteams: bool) {
+    fn apply_configstring_inner(&mut self, wire_index: u16, value: &str, update_fireteams: bool) {
+        // The scalar block below `CS_MODELS` is numbered per mod; everything from here on works
+        // in the internal (ET:Legacy) numbering. `CS_SERVERINFO` / `CS_SYSTEMINFO` (0 / 1) name
+        // the mod and are applied before any string that moves.
+        let Some(index) = self.dialect().configstring_from_wire(wire_index) else {
+            self.apply_mod_private_configstring(wire_index, value);
+            return;
+        };
         self.cast.apply_configstring(index, value);
         self.objective_cs.apply_configstring(index, value);
         self.apply_territory_configstring(index, value);
@@ -113,43 +167,6 @@ impl CGameState {
             } else {
                 self.cs_strings.insert(slot, value.to_owned());
             }
-        }
-        // Mod-specific low configstring layouts that differ from ET:Legacy:
-        // - No Quarter (`nq` `bg_public.h`): `CS_REINFSEEDS = 28`, `CS_CHARGETIMES = 35`,
-        //   `CS_NOQUARTERINFO = 37`, `CS_SKILLLEVELS = 38`, `CS_CONFIGNAME = 41`.
-        // - ETJump (`etjump` `bg_public.h`): `CS_CHARGETIMES = 36`.
-        match (self.game_profile, index) {
-            (GameProfile::NoQuarter, 28) => {
-                self.match_info.apply_reinforcement_seeds(value);
-                return;
-            }
-            (GameProfile::NoQuarter, 35) | (GameProfile::Etjump, 36) => {
-                self.team_charge_times = Some(parse_charge_times(value));
-                return;
-            }
-            (GameProfile::NoQuarter, 37) => {
-                let info = InfoString::parse(value);
-                if let Some(dj) = info.get("D").and_then(|s| s.parse::<i32>().ok()) {
-                    self.mod_flags.double_jump = dj != 0;
-                }
-                if let Some(djh) = info
-                    .get("DH")
-                    .and_then(|s| s.parse::<f32>().ok())
-                    .filter(|h| h.is_finite() && *h >= 1.0 && *h <= 2.5)
-                {
-                    self.mod_flags.double_jump_height = djh;
-                }
-                return;
-            }
-            (GameProfile::NoQuarter, 38) => {
-                self.skill_levels = Some(parse_upgrade_range(value));
-                return;
-            }
-            (GameProfile::NoQuarter, 41) => {
-                self.config_name = value.to_owned();
-                return;
-            }
-            _ => {}
         }
         match ConfigstringDecoder::decode(index, value) {
             DecodedConfigstring::ServerInfo(info) => {
@@ -216,6 +233,7 @@ impl CGameState {
                     .filter(|s| !s.trim().is_empty())
                 {
                     self.mod_flags.mod_version = Some(ver.trim().to_owned());
+                    self.refresh_wire_layout();
                 }
                 if let Some(ac) = info.get("b_anticheat").and_then(|s| s.parse::<i32>().ok()) {
                     self.mod_flags.b_anticheat = ac != 0;

@@ -2,13 +2,19 @@
 //!
 //! ```text
 //! cargo run -p etgold-cgame --example dm84_audit -- <demo.dm_84|dir>... [--strict]
-//!     [--strict-coverage] [--et-dir DIR] [--profile legacy|etmain]
+//!     [--strict-coverage] [--et-dir DIR] [--profile legacy|etmain] [--game auto|MOD]
 //!     [--allow-missing FILE] [--min-duration-ms N] [--no-cgame]
 //! ```
 //!
+//! `--profile` is the wire dialect the demo was recorded in. `--game` is the server's game
+//! module, whose tables the wire values are checked against: `auto` (default) detects it from
+//! the demo's `gamename` / `fs_game` like the client does; a mod name (`etmain`, `legacy`,
+//! `etpro`, `jaymod`, `silent`, `nitmod`, `etjump`, `nq`) forces it.
+//!
 //! Exit status: `0` clean, `1` strict failures (unknown svc ops / EV_* / entityType_t / weapons /
-//! CS indices, cgame errors, missing stock assets, or a demo shorter than `--min-duration-ms`),
-//! `2` usage / IO errors. `ETGOLD_ET_DIR` (or `~/etlegacy`) enables asset checks by default.
+//! means of death / CS indices, cgame errors, missing stock assets, or a demo shorter than
+//! `--min-duration-ms`), `2` usage / IO errors. `ETGOLD_ET_DIR` (or `~/etlegacy`) enables asset
+//! checks by default.
 
 mod audit;
 
@@ -17,12 +23,14 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use audit::{AuditOptions, audit_demo_file};
+use etgold_cgame::GameProfile;
 use etgold_net::ProtocolProfile;
 
 fn usage() -> ExitCode {
     eprintln!(
         "usage: dm84_audit <demo.dm_84|dir>... [--strict] [--strict-coverage] [--et-dir DIR] \
-         [--profile legacy|etmain] [--allow-missing FILE] [--min-duration-ms N] [--no-cgame]"
+         [--profile legacy|etmain] [--game auto|MOD] [--allow-missing FILE] \
+         [--min-duration-ms N] [--no-cgame]"
     );
     ExitCode::from(2)
 }
@@ -78,6 +86,19 @@ fn main() -> ExitCode {
                 Some("legacy" | "etl") => opts.profile = ProtocolProfile::EtLegacy,
                 Some("etmain" | "260b" | "2.60b") => opts.profile = ProtocolProfile::Et260b,
                 _ => return usage(),
+            },
+            "--game" => match args.next().as_deref() {
+                Some("auto") => opts.game = None,
+                Some(name) => {
+                    let game = GameProfile::detect(Some(name), None);
+                    // `detect` falls back to `etmain` for names it does not know.
+                    if game == GameProfile::Etmain && !name.eq_ignore_ascii_case("etmain") {
+                        eprintln!("--game {name}: unknown game module");
+                        return usage();
+                    }
+                    opts.game = Some(game);
+                }
+                None => return usage(),
             },
             "--allow-missing" => {
                 let Some(file) = args.next() else {

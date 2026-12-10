@@ -12,7 +12,7 @@ use crate::contents::{
     ENTITYNUM_NONE, SURF_CARPET, SURF_GRASS, SURF_GRAVEL, SURF_METAL, SURF_NODAMAGE, SURF_NOSTEPS,
     SURF_ROOF, SURF_SNOW, SURF_SPLASH, SURF_WOOD,
 };
-use crate::game_profile::GameProfile;
+use crate::game_dialect::GameDialect;
 use crate::pmove::{
     Buttons, EntityFlags, GroundState, HOLDBREATHTIME, MAX_PS_EVENTS, PERS_HWEAPON_USE, PmFlags,
     PmoveConfig, PmoveInput, PmoveLocals, PmovePlayerState, STAT_AIRLEFT,
@@ -344,9 +344,10 @@ pub fn pm_footsteps(
 }
 
 /// Generate water transition events (`PM_WaterEvents`). ET:Legacy keeps the breath left in
-/// `stats[STAT_AIRLEFT]`; vanilla `etmain` has no such stat, so it lives in
-/// [`crate::PmoveExt::air_left`] there (mirrored into the internal `stats[STAT_AIRLEFT]` slot).
-pub fn pm_water_events(ps: &mut PmovePlayerState, pml: &PmoveLocals, game: GameProfile) {
+/// `stats[STAT_AIRLEFT]`; vanilla `etmain` has no such stat ([`GameDialect::networks_air`]), so
+/// it lives in [`crate::PmoveExt::air_left`] there (mirrored into the internal
+/// `stats[STAT_AIRLEFT]` slot).
+pub fn pm_water_events(ps: &mut PmovePlayerState, pml: &PmoveLocals, game: impl Into<GameDialect>) {
     let prev = pml.previous_waterlevel;
     let now = ps.water_level;
 
@@ -363,7 +364,8 @@ pub fn pm_water_events(ps: &mut PmovePlayerState, pml: &PmoveLocals, game: GameP
         bg_add_predictable_event(ps, EV_WATER_UNDER, 0);
     }
     // Check for head just coming out of water.
-    let networked_air = game.networks_stamina_and_air();
+    let dialect: GameDialect = game.into();
+    let networked_air = dialect.networks_air();
     let air_left = if networked_air {
         ps.stats[STAT_AIRLEFT]
     } else {

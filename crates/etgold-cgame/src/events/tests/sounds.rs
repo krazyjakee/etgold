@@ -164,16 +164,61 @@ fn global_team_and_client_sounds_only_reach_their_team_and_client() {
 
 #[test]
 fn legacy_sound_indices_skip_the_cached_game_sounds() {
+    use crate::game_assets::BuiltinAssets;
+
     let sounds = test_sound_table(&[(2, "sound/world/alarm.wav")]);
-    assert_eq!(game_sound(&sounds, false, 2), Some("sound/world/alarm.wav"));
-    // ET:Legacy `G_SoundIndex` = slot + `GAMESOUND_MAX`; lower indices are cached sounds.
-    assert_eq!(game_sound(&sounds, true, 16), Some("sound/world/alarm.wav"));
+    let vanilla = BuiltinAssets::for_dialect(GameProfile::Etmain);
+    let legacy = BuiltinAssets::for_dialect(GameProfile::Legacy);
     assert_eq!(
-        game_sound(&sounds, true, 8),
+        game_sound(&sounds, vanilla, 2),
+        Some("sound/world/alarm.wav")
+    );
+    // ET:Legacy `G_SoundIndex` = slot + `GAMESOUND_MAX`; lower indices are cached sounds.
+    assert_eq!(
+        game_sound(&sounds, legacy, 16),
+        Some("sound/world/alarm.wav")
+    );
+    assert_eq!(
+        game_sound(&sounds, legacy, 8),
         Some("sound/misc/vo_revive.wav")
     );
-    assert_eq!(game_sound(&sounds, true, 0), None, "GAMESOUND_BLANK");
-    assert_eq!(game_sound(&sounds, true, 2), Some("sound/player/gurp2.wav"));
+    assert_eq!(game_sound(&sounds, legacy, 0), None, "GAMESOUND_BLANK");
+    assert_eq!(
+        game_sound(&sounds, legacy, 2),
+        Some("sound/player/gurp2.wav")
+    );
+}
+
+#[test]
+fn noquarter_sound_indices_skip_its_own_cached_game_sounds() {
+    use crate::game_assets::BuiltinAssets;
+
+    // A looping speaker registered second (`CS_SOUNDS + 2`) and, 34 slots on, an announcer line:
+    // No Quarter's `G_SoundIndex` returns slot + `GAMESOUND_MAX` (34), so wire index 36 is the
+    // speaker and must not be read as `CS_SOUNDS + 36`.
+    let sounds = test_sound_table(&[
+        (2, "sound/world/alarm.wav"),
+        (36, "sound/vo/allies/hq_objective.wav"),
+    ]);
+    let noquarter = BuiltinAssets::for_dialect(GameProfile::NoQuarter);
+    assert_eq!(
+        game_sound(&sounds, noquarter, 36),
+        Some("sound/world/alarm.wav")
+    );
+    assert_eq!(
+        game_sound(&sounds, noquarter, 70),
+        Some("sound/vo/allies/hq_objective.wav")
+    );
+    // `GAMESOUND_WORLD_BUILD` (7) and `GAMESOUND_MISC_REVIVE` (11) are the client's own.
+    assert_eq!(
+        game_sound(&sounds, noquarter, 7),
+        Some("sound/world/build.wav")
+    );
+    assert_eq!(
+        game_sound(&sounds, noquarter, 11),
+        Some("sound/misc/vo_revive.wav")
+    );
+    assert_eq!(game_sound(&sounds, noquarter, -1), None);
 }
 
 #[test]

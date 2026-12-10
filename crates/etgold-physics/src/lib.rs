@@ -13,6 +13,7 @@ pub mod clipmap;
 pub mod collision_world;
 pub mod contents;
 pub mod egw_collision;
+pub mod game_dialect;
 pub mod game_profile;
 pub mod patch_collide;
 pub mod pm_debug;
@@ -54,13 +55,14 @@ pub use weapon::{
     weapon_entry, weapon_entry_for, weapon_has_all_types, weapon_has_type,
 };
 
+pub use game_dialect::{GameDialect, WireLayout};
 pub use game_profile::{
-    GameProfile, MOD_MOD_BAR, MOD_MOD_CENSORED, MOD_MOD_FEAR, MOD_MOD_GOOMBA, MOD_MOD_JOHNSON,
-    MOD_MOD_JOHNSON_SCOPE, MOD_MOD_POISON, MOD_MOD_PORTAL_GUN, MOD_MOD_PPSH, MOD_MOD_SHOTGUN,
-    MOD_MOD_STG44, MOD_MOD_THROWING_KNIFE, MOD_MOD_TRIPMINE, MOD_MOD_VENOM, ModCapabilities,
-    WP_MOD_ARTILLERY, WP_MOD_POISON_SYRINGE, WP_MOD_PORTAL_GUN, WP_MOD_PPSH, WP_MOD_SHOTGUN,
-    WP_MOD_THROWING_KNIFE, WP_MOD_TRIPMINE, WP_NQ_BAR, WP_NQ_BAR_SET, WP_NQ_JOHNSON,
-    WP_NQ_JOHNSON_SCOPE, WP_NQ_STG44, WP_NQ_VENOM,
+    ET_UNMAPPED, GameProfile, MOD_MOD_BAR, MOD_MOD_CENSORED, MOD_MOD_FEAR, MOD_MOD_GOOMBA,
+    MOD_MOD_JOHNSON, MOD_MOD_JOHNSON_SCOPE, MOD_MOD_POISON, MOD_MOD_PORTAL_GUN, MOD_MOD_PPSH,
+    MOD_MOD_SHOTGUN, MOD_MOD_STG44, MOD_MOD_THROWING_KNIFE, MOD_MOD_TRIPMINE, MOD_MOD_VENOM,
+    ModCapabilities, WP_MOD_ARTILLERY, WP_MOD_POISON_SYRINGE, WP_MOD_PORTAL_GUN, WP_MOD_PPSH,
+    WP_MOD_SHOTGUN, WP_MOD_THROWING_KNIFE, WP_MOD_TRIPMINE, WP_NQ_BAR, WP_NQ_BAR_SET,
+    WP_NQ_JOHNSON, WP_NQ_JOHNSON_SCOPE, WP_NQ_STG44, WP_NQ_VENOM,
 };
 
 pub use clipmap::{

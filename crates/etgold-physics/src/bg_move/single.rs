@@ -68,7 +68,7 @@ fn pmove_single_core<W: PmoveWorld + ?Sized>(
 
     // ET:Legacy & No Quarter: server is authoritative over stamina (`STAT_SPRINTTIME`).
     // Vanilla `etmain` and other etmain-derived mods never network it, so continue from `pmext`.
-    let sprint_time = if config.game.networks_stamina_and_air() {
+    let sprint_time = if config.dialect().networks_stamina() {
         ps.stats[STAT_SPRINTTIME] as f32
     } else {
         ps.ext.sprint_time
@@ -304,7 +304,7 @@ fn pmove_single_core<W: PmoveWorld + ?Sized>(
         pm_weapon(pm.ps, &pm.cmd, pm.config, &locals, &ground);
         pm_footsteps(pm.ps, &pm.cmd, &locals, &ground, pm.config);
     }
-    pm_water_events(pm.ps, &locals, pm.config.game);
+    pm_water_events(pm.ps, &locals, pm.config.dialect());
 
     pm.finish_velocity();
 

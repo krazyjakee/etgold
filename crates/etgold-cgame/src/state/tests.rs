@@ -1286,3 +1286,86 @@ fn mod_map_vote_lists_parse_pairs_and_only_open_on_map_voting_mods() {
     rt.state.apply_server_command("mv 0", &mut out);
     assert!(!rt.state.map_vote.active);
 }
+
+#[test]
+fn noquarter_models_sounds_and_low_configstrings_use_its_own_numbering() {
+    use crate::objectives::{CS_CONFIGNAME, CS_GLOBALFOGVARS, CS_MODINFO};
+    use crate::profile::WireLayout;
+
+    const TANK: &str = "models/mapobjects/tanks_sd/churchhill.md3";
+    const ENGINE: &str = "sound/vehicles/tank/tank_idle.wav";
+    const ANNOUNCER: &str = "sound/vo/allies/hq_objective.wav";
+
+    let gamestate = |version: &str| {
+        let mut gs = Gamestate::default();
+        let cs = &mut gs.configstrings;
+        cs.insert(
+            CS_SERVERINFO,
+            format!("\\mapname\\fueldump\\gamename\\nq\\mod_version\\{version}"),
+        );
+        // No Quarter numbering: `CS_SCRIPT_MOVER_NAMES` 26, `CS_CONFIGNAME` 41,
+        // `CS_CSMETHODINFO` 42 (ET:Legacy's `CS_CONFIGNAME`).
+        cs.insert(26, r"\120\Churchill Tank".to_owned());
+        cs.insert(41, "public".to_owned());
+        cs.insert(42, "0 0 0 0 0".to_owned());
+        cs.insert(CS_MODELS + 1, TANK.to_owned());
+        cs.insert(CS_SOUNDS + 2, ENGINE.to_owned());
+        cs.insert(CS_SOUNDS + 36, ANNOUNCER.to_owned());
+        gs
+    };
+
+    let mut state = CGameState::new();
+    state.apply_gamestate(&gamestate("1.2.9"));
+    assert_eq!(state.game_profile, GameProfile::NoQuarter);
+    assert_eq!(state.wire_layout, WireLayout::Reference);
+    // `G_ModelIndex` = slot + `GAMEMODEL_MAX` (30); lower indices are the client's own models.
+    assert_eq!(state.model_path(31), Some(TANK));
+    assert_eq!(state.model_path_arc(31).as_deref(), Some(TANK));
+    assert_eq!(
+        state.model_path(1),
+        Some("models/multiplayer/dogtags/dogtags.md3")
+    );
+    assert_eq!(state.model_path(32), None);
+    // `G_SoundIndex` = slot + `GAMESOUND_MAX` (34): the tank's loop is not the announcer line
+    // that happens to sit 34 configstrings further on.
+    assert_eq!(state.game_sound(36), Some(ENGINE));
+    assert_eq!(state.game_sound_arc(36).as_deref(), Some(ENGINE));
+    assert_eq!(state.game_sound(70), Some(ANNOUNCER));
+    assert_eq!(state.game_sound(11), Some("sound/misc/vo_revive.wav"));
+    // The scalar strings land on their ET:Legacy meaning.
+    assert_eq!(
+        state
+            .objective_cs
+            .script_mover_names
+            .get(&120)
+            .map(String::as_str),
+        Some("Churchill Tank")
+    );
+    assert_eq!(state.config_name, "public");
+    assert_eq!(state.wire_configstring_index(CS_CONFIGNAME), Some(41));
+    assert_eq!(state.wire_configstring_index(CS_GLOBALFOGVARS), Some(30));
+    assert_eq!(state.wire_configstring_index(CS_MODINFO), None);
+
+    // 1.2.7 / 1.2.8 have one built-in model fewer.
+    state.apply_gamestate(&gamestate("1.2.7"));
+    assert_eq!(state.wire_layout, WireLayout::NoQuarter127);
+    assert_eq!(state.model_path(30), Some(TANK));
+    assert_eq!(state.game_sound(36), Some(ENGINE));
+
+    // ET:Legacy numbers only sounds ahead of the configstrings, vanilla nothing at all.
+    let mut gs = gamestate("1.2.9");
+    gs.configstrings.insert(
+        CS_SERVERINFO,
+        r"\mapname\fueldump\gamename\legacy".to_owned(),
+    );
+    state.apply_gamestate(&gs);
+    assert_eq!(state.model_path(1), Some(TANK));
+    assert_eq!(state.game_sound(16), Some(ENGINE));
+    gs.configstrings.insert(
+        CS_SERVERINFO,
+        r"\mapname\fueldump\gamename\etmain".to_owned(),
+    );
+    state.apply_gamestate(&gs);
+    assert_eq!(state.model_path(1), Some(TANK));
+    assert_eq!(state.game_sound(2), Some(ENGINE));
+}

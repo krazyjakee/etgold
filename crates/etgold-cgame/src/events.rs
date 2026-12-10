@@ -41,7 +41,7 @@ use predictable::{MAX_PREDICTED_EVENTS, is_client_predictable_event, unwrap_ps_e
 pub use predictable::{PlayerEventWindow, check_playerstate_events};
 pub use table::{
     ET_EVENTS_ETMAIN, ET_EVENTS_LEGACY, EV_EVENT_BITS, EV_EVENT_MASK, EV_MAX_EVENTS_ETMAIN,
-    EntityEvent, MeansOfDeath, et_events_base,
+    EV_UNMAPPED, EntityEvent, MeansOfDeath, et_events_base,
 };
 
 type TempEventKey = (i32, i32, i32, i32, i32, i32);

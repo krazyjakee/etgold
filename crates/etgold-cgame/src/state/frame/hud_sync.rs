@@ -3,7 +3,7 @@ use etgold_physics::{
     VehicleDefId, VehicleDefRegistry, VehicleMoveState, vehicle_seat_world_transform_with_spec,
 };
 
-use crate::bg_public::ET_PLAYER;
+use crate::bg_public::{ET_PLAYER, ET_TRAP};
 use crate::engine_api::{CGameAudioEvent, CGameFrameInput, CGameOutput, CGameRenderEvent};
 use crate::interp::{InterpolatedEntity, find_interpolated_by_num};
 use crate::lightstyles::DLIGHT_STYLE_RADIUS;
@@ -44,7 +44,13 @@ impl CGameRuntime {
     ) {
         self.frame_vehicle_moves_scratch.clear();
         for ent in &interpolated {
-            let model_path = if ent.model_index > 0 {
+            // Index 0 is "no model" everywhere but on a No Quarter checkpoint, whose default
+            // flag pole is built-in model 0 (`GAMEMODEL_WORLD_FLAGPOLE`).
+            let has_model = ent.model_index > 0
+                || (ent.model_index == 0
+                    && ent.e_type == ET_TRAP
+                    && !self.state.builtin_assets().models().is_empty());
+            let model_path = if has_model {
                 self.state.model_path_arc(ent.model_index as usize)
             } else {
                 None

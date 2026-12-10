@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use etgold_physics::{ClipMap, GameProfile};
 use glam::Vec3;
 
 use crate::bg_public::ET_PLAYER;
 use crate::classes::Team;
+use crate::game_assets::{BuiltinAssets, GameAssetIndex, LEGACY_GAMESOUND_MAX};
 use crate::interp::InterpolatedEntity;
 use crate::objectives::{MAX_CLIENTS, MAX_CLIENTS_NATIVE, ObjectiveMarker, PlayerInfo};
 use crate::weapons::WeaponAssetTable;
@@ -41,8 +42,9 @@ pub struct EventContext<'a> {
     /// `CS_TAGCONNECTS` parent entity map (`entity_num -> tag_parent`, for tank MG Browning
     /// detection and mounted tank muzzle origin).
     pub tag_parents: &'a BTreeMap<i32, i32>,
-    /// ET:Legacy sound indices (`G_SoundIndex`) carry the `GAMESOUND_MAX` cached sounds first.
-    pub legacy_game_sounds: bool,
+    /// Sounds the server's game module numbers ahead of `CS_SOUNDS` (`G_SoundIndex` adds
+    /// `GAMESOUND_MAX`); [`BuiltinAssets::none`] indexes `CS_SOUNDS` directly.
+    pub game_assets: &'static BuiltinAssets,
     /// Active server game dialect (`BG_ITEMLIST` vs `BG_ITEMLIST_ETMAIN` for pickup sounds).
     pub game_profile: GameProfile,
     /// `weapons/*.weap` sound overrides (`cg_weapons[]`).
@@ -81,7 +83,7 @@ impl Default for EventContext<'_> {
             view_locked_ent_num: 0,
             view_height: 40.0,
             tag_parents: &EMPTY_TAG_PARENTS,
-            legacy_game_sounds: false,
+            game_assets: BuiltinAssets::none(),
             game_profile: GameProfile::Legacy,
             weapon_assets: &EMPTY_WEAPON_ASSETS,
             objectives: &EMPTY_OBJECTIVES,
@@ -93,73 +95,40 @@ impl Default for EventContext<'_> {
 }
 
 /// ET:Legacy `GAMESOUND_MAX`: `G_SoundIndex` offsets `CS_SOUNDS` indices by these cached sounds.
-pub const GAMESOUND_MAX: i32 = 14;
-
-/// ET:Legacy `cgs.cachedSounds[gameSounds]` (`CG_RegisterSounds`).
-const CACHED_GAME_SOUNDS: [&str; GAMESOUND_MAX as usize] = [
-    "",
-    "sound/player/gurp1.wav",
-    "sound/player/gurp2.wav",
-    "sound/world/bubbles.wav",
-    "sound/weapons/airstrike/airstrike_plane.wav",
-    "",
-    "",
-    "",
-    "sound/misc/vo_revive.wav",
-    "sound/misc/referee.wav",
-    "sound/misc/vote.wav",
-    "sound/world/build.wav",
-    "sound/world/chaircreak.wav",
-    "sound/world/mg_constructed.wav",
-];
-
-static CACHED_GAME_SOUND_ARCS: LazyLock<[Option<Arc<str>>; GAMESOUND_MAX as usize]> =
-    LazyLock::new(|| {
-        std::array::from_fn(|i| {
-            let s = CACHED_GAME_SOUNDS[i];
-            (!s.is_empty()).then(|| Arc::from(s))
-        })
-    });
+pub const GAMESOUND_MAX: i32 = LEGACY_GAMESOUND_MAX as i32;
 
 /// `CG_GetGameSound(index)`: the sound (file or `.sounds` script name) of a game sound index.
-/// ET:Legacy servers number the `GAMESOUND_MAX` cached sounds first (`G_SoundIndex` adds
-/// it); vanilla 2.60b indexes `CS_SOUNDS` directly.
+/// ET:Legacy and No Quarter servers number their built-in sounds first (`G_SoundIndex` adds
+/// `GAMESOUND_MAX`), so `assets` must be the server's own list ([`BuiltinAssets::for_dialect`]);
+/// vanilla 2.60b indexes `CS_SOUNDS` directly.
 #[must_use]
-pub fn game_sound(sounds: &[Option<String>], legacy: bool, index: i32) -> Option<&str> {
-    let slot = if legacy {
-        if (0..GAMESOUND_MAX).contains(&index) {
-            let cached = CACHED_GAME_SOUNDS[index as usize];
-            return (!cached.is_empty()).then_some(cached);
-        }
-        index - GAMESOUND_MAX
-    } else {
-        index
-    };
-    usize::try_from(slot)
-        .ok()
-        .and_then(|i| sounds.get(i))
-        .and_then(Option::as_deref)
-        .filter(|s| !s.is_empty())
+pub fn game_sound<'a>(
+    sounds: &'a [Option<String>],
+    assets: &BuiltinAssets,
+    index: i32,
+) -> Option<&'a str> {
+    match assets.sound_index(index)? {
+        GameAssetIndex::Builtin(slot) => assets.sound(slot),
+        GameAssetIndex::Configstring(slot) => sounds
+            .get(slot)
+            .and_then(Option::as_deref)
+            .filter(|s| !s.is_empty()),
+    }
 }
 
 /// Zero-allocation [`game_sound`] variant returning a cached `Arc<str>` from `sound_arcs` (or the
-/// static `GAMESOUND_*` cache), falling back to `Arc::from` if `sounds` was mutated directly.
+/// built-in list's own cache), falling back to `Arc::from` if `sounds` was mutated directly.
 #[must_use]
 pub(crate) fn game_sound_arc(
     sounds: &[Option<String>],
     sound_arcs: &[Option<Arc<str>>],
-    legacy: bool,
+    assets: &BuiltinAssets,
     index: i32,
 ) -> Option<Arc<str>> {
-    let slot = if legacy {
-        if (0..GAMESOUND_MAX).contains(&index) {
-            return CACHED_GAME_SOUND_ARCS[index as usize].clone();
-        }
-        index - GAMESOUND_MAX
-    } else {
-        index
+    let idx = match assets.sound_index(index)? {
+        GameAssetIndex::Builtin(slot) => return assets.sound_arc(slot),
+        GameAssetIndex::Configstring(slot) => slot,
     };
-    let idx = usize::try_from(slot).ok()?;
     let expected = sounds
         .get(idx)
         .and_then(Option::as_deref)
@@ -176,7 +145,7 @@ impl EventContext<'_> {
     /// [`game_sound`] against this context's sound table and dialect.
     #[must_use]
     pub fn game_sound(&self, index: i32) -> Option<&str> {
-        game_sound(self.sound_table, self.legacy_game_sounds, index)
+        game_sound(self.sound_table, self.game_assets, index)
     }
 
     pub(super) fn team_of(&self, client_num: i32) -> Option<Team> {

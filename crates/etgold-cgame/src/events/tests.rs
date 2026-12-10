@@ -311,6 +311,16 @@ fn protocol_profile_hook_limits_legacy_only_events() {
         EntityEvent::internal_raw_from_wire(24, GameProfile::Etmain),
         EntityEvent::Jump.as_raw()
     );
+    // ETJump's own events must not land on the internal events sharing their numbers
+    // (`EV_UPHILLSTEP = 133` is ET:Legacy's `EV_PLAYER_REVIVE`).
+    for wire in 131..=135 {
+        let internal = EntityEvent::internal_raw_from_wire(0x200 | wire, GameProfile::Etjump);
+        assert_eq!(internal, 0x200 | crate::events::EV_UNMAPPED);
+        assert!(matches!(
+            EntityEvent::from_raw(internal),
+            EntityEvent::Unknown(_)
+        ));
+    }
     assert_eq!(
         EntityEvent::internal_raw_from_wire(70, GameProfile::Legacy),
         70
@@ -630,7 +640,7 @@ fn authoritative_pliers_build_sound_survives_prediction_eviction_and_u8_wrap() {
     const GAMESOUND_WORLD_BUILD: i32 = 11;
 
     let ctx = EventContext {
-        legacy_game_sounds: true,
+        game_assets: crate::game_assets::BuiltinAssets::for_dialect(GameProfile::Legacy),
         ..EventContext::default()
     };
     let mut dispatcher = EventDispatcher::new();

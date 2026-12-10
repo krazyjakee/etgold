@@ -78,6 +78,15 @@ body:
       required: true
 
   - type: textarea
+    id: compat
+    attributes:
+      label: Compat Report (community / mod servers)
+      description: If this happened on a community server, type `/compat_report` in the console (it also works right after disconnecting) and paste the output. It lists the server's mod and version and everything it sent that ETGold could not map.
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
     id: logs
     attributes:
       label: Logs, Screenshots, or Demo Info

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::clipmap::TraceResult;
 use crate::contents::ENTITYNUM_NONE;
+use crate::game_dialect::{GameDialect, WireLayout};
 use crate::game_profile::GameProfile;
 use crate::wet_move::{MAX_SPRINT_TIME, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, STAT_SPRINTTIME};
 
@@ -763,6 +764,19 @@ pub struct PmoveConfig {
     /// Mods such as ETJump set this to `0` to allow continuous bunny hopping.
     #[serde(default = "default_jump_delay_ms")]
     pub jump_delay_ms: i32,
+    /// Revision of [`Self::game`]'s wire enums ([`PmoveConfig::dialect`]): which stats that
+    /// release networks.
+    #[serde(default)]
+    pub layout: WireLayout,
+}
+
+impl PmoveConfig {
+    /// The server's game module and the revision of its wire enums.
+    #[inline]
+    #[must_use]
+    pub const fn dialect(&self) -> GameDialect {
+        GameDialect::new(self.game, self.layout)
+    }
 }
 
 fn default_fixed_physics_fps() -> i32 {
@@ -828,6 +842,7 @@ impl Default for PmoveConfig {
             activate_lean: false,
             game: GameProfile::Legacy,
             jump_delay_ms: PM_JUMP_DELAY,
+            layout: WireLayout::Reference,
         }
     }
 }

@@ -204,6 +204,9 @@ pub struct PredictionState {
     pub error_decay_ms: i32,
     /// Magnitude (Quake units) of the latest server-vs-client prediction error (for netgraph).
     pub last_prediction_error: f32,
+    /// How often this level's error checks missed ([`crate::compat`]). Cleared by
+    /// [`Self::reset`]; [`crate::CGameRuntime`] collects it into its [`crate::CompatLog`] first.
+    pub miss_stats: crate::compat::PredictionMissStats,
     /// Physics configuration (`pmove_fixed`, `pmove_msec`, gravity, etc.).
     pub pmove_config: PmoveConfig,
     /// Prediction cvars (`cg_optimizePrediction`, `cg_nopredict`, `cg_showmiss`).
@@ -278,6 +281,7 @@ impl PredictionState {
             frame_mover_step: None,
             error_decay_ms: DEFAULT_ERROR_DECAY_MS,
             last_prediction_error: 0.0,
+            miss_stats: crate::compat::PredictionMissStats::default(),
             pmove_config,
             config: PredictionConfig::default(),
             stats: PredictionStats::default(),
@@ -495,6 +499,11 @@ impl PredictionState {
     fn apply_error(&mut self, delta: Vec3, cg_time: i32, cg_old_time: i32) {
         let len = delta.length();
         self.last_prediction_error = len;
+        self.miss_stats.record(
+            len,
+            len > MIN_PREDICT_ERROR_UNITS,
+            len > MAX_PREDICT_ERROR_UNITS,
+        );
         if len > MAX_PREDICT_ERROR_UNITS {
             // Large warp / respawn: snap immediately.
             self.predicted_error = Vec3::ZERO;

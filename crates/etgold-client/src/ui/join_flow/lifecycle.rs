@@ -174,9 +174,11 @@ pub(super) fn live_server_toggles_and_balance(session: &ClientGameSession) -> (u
     let Some(gs) = session.net.as_ref().and_then(NetClient::gamestate) else {
         return (0, false);
     };
-    let toggles = gs
-        .configstrings
-        .get(&CS_SERVERTOGGLES)
+    let toggles = session
+        .cgame
+        .state
+        .wire_configstring_index(CS_SERVERTOGGLES)
+        .and_then(|index| gs.configstrings.get(&index))
         .map_or(0, |cs| server_toggles(cs));
     let balance = gs
         .server_info()

@@ -2,7 +2,9 @@
 //! server's snapshots into the ET:Legacy numbering every other cgame module uses.
 //!
 //! The profile is detected from `CS_SERVERINFO` `gamename` (falling back to `CS_SYSTEMINFO`
-//! `fs_game`) on every gamestate ([`crate::CGameState::game_profile`]). On an `etmain`-derived
+//! `fs_game`) on every gamestate ([`crate::CGameState::game_profile`]), and the revision of
+//! that mod's numbering from `mod_version` ([`crate::CGameState::wire_layout`]); the two make
+//! the server's [`GameDialect`] ([`crate::CGameState::dialect`]). On an `etmain`-derived
 //! server, [`normalize_snapshot`] runs on every incoming snapshot (`CGameModule::on_snapshot`):
 //! weapon numbers (`ps.weapon`, `ps.nextWeapon`, `ps.weapons`, the `ammo` / `ammoclip` slots,
 //! entity `weapon`), `stats[]` and `powerups[]` (playerstate and entity bits) are moved to their
@@ -12,7 +14,7 @@
 //! `usercmd_t.weapon` goes back out through [`GameProfile::weapon_to_wire`].
 
 use etgold_net::{EntityState, PlayerState, ProtocolProfile, Snapshot};
-pub use etgold_physics::GameProfile;
+pub use etgold_physics::{GameDialect, GameProfile, WireLayout};
 use etgold_physics::{HOLDBREATHTIME, MAX_SPRINT_TIME, STAT_AIRLEFT, STAT_SPRINTTIME};
 
 use crate::bg_public::{ET_CORPSE, ET_MISSILE, ET_PLAYER};
@@ -39,8 +41,10 @@ pub const fn event_profile(game: GameProfile) -> ProtocolProfile {
     }
 }
 
-/// Converts `snapshot` from `game`'s numbering to the internal (ET:Legacy) one.
-pub fn normalize_snapshot(snapshot: &mut Snapshot, game: GameProfile) {
+/// Converts `snapshot` from `game`'s numbering to the internal (ET:Legacy) one. `game` is the
+/// server's [`GameDialect`]; a bare [`GameProfile`] stands for that mod's reference release.
+pub fn normalize_snapshot(snapshot: &mut Snapshot, game: impl Into<GameDialect>) {
+    let game: GameDialect = game.into();
     if game.is_legacy() {
         return;
     }
@@ -51,7 +55,7 @@ pub fn normalize_snapshot(snapshot: &mut Snapshot, game: GameProfile) {
 }
 
 /// Moves weapon-indexed slots (`ammo[]`, `ammoclip[]`) to their internal weapon numbers.
-fn remap_weapon_slots<T: Copy + Default>(slots: &mut [T], game: GameProfile) {
+fn remap_weapon_slots<T: Copy + Default>(slots: &mut [T], game: GameDialect) {
     let wire = slots.to_vec();
     slots.fill(T::default());
     for (index, value) in wire.into_iter().enumerate() {
@@ -66,7 +70,7 @@ fn remap_weapon_slots<T: Copy + Default>(slots: &mut [T], game: GameProfile) {
 }
 
 /// Moves the bits of a `weapons[2]` ownership mask to their internal weapon numbers.
-fn remap_weapon_bits(weapons: [i32; 2], game: GameProfile) -> [i32; 2] {
+fn remap_weapon_bits(weapons: [i32; 2], game: GameDialect) -> [i32; 2] {
     let mut out = [0_i32; 2];
     for wire in 0..64_i32 {
         if weapons[(wire >> 5) as usize] & (1 << (wire & 31)) == 0 {
@@ -80,7 +84,7 @@ fn remap_weapon_bits(weapons: [i32; 2], game: GameProfile) -> [i32; 2] {
 }
 
 /// Moves the bits of an `entityState_t.powerups` mask to their internal powerup slots.
-fn remap_powerup_bits(powerups: i32, game: GameProfile) -> i32 {
+fn remap_powerup_bits(powerups: i32, game: GameDialect) -> i32 {
     let mut out = 0_i32;
     for wire in 0..32_usize {
         if powerups & (1 << wire) == 0 {
@@ -95,10 +99,12 @@ fn remap_powerup_bits(powerups: i32, game: GameProfile) -> i32 {
 
 /// Converts a playerstate from `game`'s numbering to the internal (ET:Legacy) one.
 ///
-/// Vanilla `etmain` does not network stamina, breath or the lean flags; their ET:Legacy slots
-/// get the full / empty values and prediction supplies the real ones
-/// ([`etgold_physics::PmoveExt::sprint_time`], [`etgold_physics::PmoveExt::air_left`]).
-pub fn normalize_player_state(ps: &mut PlayerState, game: GameProfile) {
+/// Vanilla `etmain` does not network stamina, breath or the lean flags (No Quarter before
+/// 1.2.9 networks stamina but not breath); their ET:Legacy slots get the full / empty values
+/// and prediction supplies the real ones ([`etgold_physics::PmoveExt::sprint_time`],
+/// [`etgold_physics::PmoveExt::air_left`]).
+pub fn normalize_player_state(ps: &mut PlayerState, game: impl Into<GameDialect>) {
+    let game: GameDialect = game.into();
     if game.is_legacy() {
         return;
     }
@@ -118,13 +124,15 @@ pub fn normalize_player_state(ps: &mut PlayerState, game: GameProfile) {
             *slot = value;
         }
     }
-    if !game.networks_stamina_and_air() {
+    if !game.networks_air() {
         ps.stats[STAT_AIRLEFT] = HOLDBREATHTIME as i16;
+    }
+    if !game.networks_stamina() {
         ps.stats[STAT_SPRINTTIME] = MAX_SPRINT_TIME as i16;
     }
 
     for event in &mut ps.events {
-        *event = EntityEvent::internal_raw_from_wire(*event, game);
+        *event = EntityEvent::internal_raw_from_dialect(*event, game);
     }
 
     let wire_powerups = ps.powerups;
@@ -145,7 +153,8 @@ pub fn normalize_player_state(ps: &mut PlayerState, game: GameProfile) {
 /// `weapon` of players, corpses, missiles and temp-entity events (other entity types reuse the
 /// field for frame times and flags), the powerup bits of players and corpses, and the event
 /// numbers (`event`, `events[]`, temp-entity `eType`).
-pub fn normalize_entity_state(es: &mut EntityState, game: GameProfile) {
+pub fn normalize_entity_state(es: &mut EntityState, game: impl Into<GameDialect>) {
+    let game: GameDialect = game.into();
     if game.is_legacy() {
         return;
     }
@@ -181,21 +190,21 @@ pub fn normalize_entity_state(es: &mut EntityState, game: GameProfile) {
         es.powerups = remap_powerup_bits(es.powerups, game);
     }
 
-    // Move temp entities from the server's `ET_EVENTS` base (58 NQ 1.2.x, 61 vanilla, 70 ETJump)
-    // to ETGold's internal `ET_EVENTS_LEGACY` base and internal event number.
+    // Move temp entities from the server's `ET_EVENTS` base (58 NQ 1.2.x, 61 vanilla, 63 .. 70
+    // ETJump by version) to ETGold's internal `ET_EVENTS_LEGACY` base and internal event number.
     if is_temp_event {
-        es.e_type = ET_EVENTS_LEGACY
-            + EntityEvent::internal_raw_from_wire(es.e_type - et_events, game);
+        es.e_type =
+            ET_EVENTS_LEGACY + EntityEvent::internal_raw_from_dialect(es.e_type - et_events, game);
         // Normalize `meansOfDeath_t` carried in `EV_OBITUARY`'s `eventParm`.
         if es.e_type == ET_EVENTS_LEGACY + EntityEvent::Obituary.as_raw() {
             es.event_parm = game.means_of_death_from_wire(es.event_parm).unwrap_or(0);
         }
     }
     if es.event != 0 {
-        es.event = EntityEvent::internal_raw_from_wire(es.event, game);
+        es.event = EntityEvent::internal_raw_from_dialect(es.event, game);
     }
     for event in &mut es.events {
-        *event = EntityEvent::internal_raw_from_wire(*event, game);
+        *event = EntityEvent::internal_raw_from_dialect(*event, game);
     }
 }
 

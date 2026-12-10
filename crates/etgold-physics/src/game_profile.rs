@@ -41,9 +41,11 @@ pub const WP_NQ_BAR_SET: i32 = 59;
 pub const WP_NQ_STG44: i32 = 60;
 /// No Quarter profile-scoped internal weapon slot for Venom (`61`, NQ wire `59`).
 pub const WP_NQ_VENOM: i32 = 61;
-/// No Quarter profile-scoped internal weapon slot for M1941 Johnson (`62`, NQ wire `54`).
+/// No Quarter profile-scoped internal weapon slot for NQ wire `54` (`62`): the Sten MkII
+/// (`WP_STEN_MKII`) on 1.2.x, the M1941 Johnson on 1.3.0, which reused the number.
 pub const WP_NQ_JOHNSON: i32 = 62;
-/// No Quarter profile-scoped internal weapon slot for scoped M1941 Johnson (`63`, NQ wire `62`).
+/// No Quarter profile-scoped internal weapon slot for scoped M1941 Johnson (`63`, NQ wire `62`;
+/// 1.3.0 only).
 pub const WP_NQ_JOHNSON_SCOPE: i32 = 63;
 
 /// Internal `meansOfDeath_t` value for Jaymod / No Quarter M97 shotgun (`80`, above ET:Legacy's `0..67`).
@@ -68,12 +70,19 @@ pub const MOD_MOD_CENSORED: i32 = 88;
 pub const MOD_MOD_BAR: i32 = 89;
 /// Internal `meansOfDeath_t` value for No Quarter StG 44 (`90`).
 pub const MOD_MOD_STG44: i32 = 90;
-/// Internal `meansOfDeath_t` value for No Quarter M1941 Johnson (`91`).
+/// Internal `meansOfDeath_t` value for No Quarter wire `70` (`91`): `MOD_STEN_MKII` on 1.2.x,
+/// `MOD_JOHNSON` on 1.3.0.
 pub const MOD_MOD_JOHNSON: i32 = 91;
 /// Internal `meansOfDeath_t` value for No Quarter Venom (`92`).
 pub const MOD_MOD_VENOM: i32 = 92;
 /// Internal `meansOfDeath_t` value for No Quarter scoped M1941 Johnson (`93`).
 pub const MOD_MOD_JOHNSON_SCOPE: i32 = 93;
+
+/// Internal `entityType_t` for a wire entity type the server's game module defines but ETGold
+/// has no equivalent for (a mod's own types, and vanilla types ET:Legacy removed whose numbers
+/// it reused). ET:Legacy leaves this slot unused, so nothing handles it: the entity is inert
+/// instead of being taken for whatever internal type shares its wire number.
+pub const ET_UNMAPPED: i32 = 56;
 
 /// Capability metadata describing a [`GameProfile`]'s gameplay and protocol features.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -113,9 +122,11 @@ pub enum GameProfile {
     Silent,
     /// N!tmod (`nitmod` / `n!tmod`, e.g. 2.3.x) community mod.
     Nitmod,
-    /// ETJump (`etjump`, e.g. 3.x) trickjump mod (`WP_PORTAL_GUN`, `ET_EVENTS = 70`).
+    /// ETJump (`etjump`) trickjump mod (`WP_PORTAL_GUN`). The tables here are 3.5.0 and later
+    /// (`ET_EVENTS = 70`); [`crate::WireLayout`] covers the older releases.
     Etjump,
-    /// No Quarter (`nq` / `noquarter`, e.g. 1.2.9 / 1.3.0) community mod.
+    /// No Quarter (`nq` / `noquarter`) community mod. The tables here are 1.2.9;
+    /// [`crate::WireLayout`] covers 1.2.7 / 1.2.8 and 1.3.
     NoQuarter,
 }
 
@@ -447,6 +458,9 @@ impl GameProfile {
     /// - Vanilla `etmain` / `etpro` / `jaymod` / `silent` / `nitmod`: `61`
     /// - ET:Legacy (`ET_AIRSTRIKE_PLANE` at `61`): `62`
     /// - ETJump (portals, tokens, velocity push/teleport/fakebrush/static_client): `70`
+    ///
+    /// These are each mod's reference release; [`crate::GameDialect::et_events_base`] has the
+    /// other releases (ETJump before 3.5.0, No Quarter 1.3).
     #[inline]
     #[must_use]
     pub const fn et_events_base(self) -> i32 {
@@ -459,11 +473,16 @@ impl GameProfile {
     }
 
     /// Converts a non-temp-entity wire `entityType_t` (`< et_events_base()`) into ETGold's
-    /// internal (ET:Legacy) `entityType_t` numbering.
+    /// internal (ET:Legacy) `entityType_t` numbering. Types with no internal equivalent become
+    /// [`ET_UNMAPPED`], never the internal type that happens to share their wire number.
+    ///
+    /// Checked against the mods' own headers (`tests/fixtures/noquarter_1.2.9_r4387.txt`,
+    /// `tests/fixtures/etjump_3.7.1.txt` in `etgold-cgame`).
     #[inline]
     #[must_use]
     pub const fn entity_type_from_wire(self, wire: i32) -> i32 {
         match self {
+            Self::Legacy => wire,
             // No Quarter 1.2.7 / 1.2.9 dropped `ET_EF_SPOTLIGHT` (15), `ET_WAYPOINT` (36),
             // `ET_BOTGOAL_INDICATOR` (40), and `ET_AAGUN` (50).
             Self::NoQuarter => match wire {
@@ -471,11 +490,29 @@ impl GameProfile {
                 15..=34 => wire + 1,
                 35..=37 => wire + 2,
                 38..=46 => wire + 3,
+                // `ET_SNIPER_HINT` (53) / `ET_LANDMINESPOT_HINT` (54) would land on ET:Legacy's
+                // `ET_EBS_FIRETEAM` / `ET_EBS_SHOUTCAST`; `ET_MISSILECAM` (57) is NQ's own.
+                53 | 54 | 57 => ET_UNMAPPED,
                 47..=56 => wire + 4,
-                57 => 61,
                 _ => wire,
             },
-            _ => wire,
+            // ETJump 3.5.0 .. 3.7.1 put its own types between the vanilla block and
+            // `ET_EVENTS = 70`: `ET_PORTAL_BLUE` / `_RED` (55, 56), `ET_TOKEN_*` (57..59), the
+            // four bot hints (60..63), then `ET_COMMANDMAP_MARKER` (64), `ET_WOLF_OBJECTIVE`
+            // (65) and `ET_VELOCITY_PUSH_TRIGGER` .. `ET_STATIC_CLIENT` (66..69). Left as they
+            // are, 57..61 read as other internal types and 62..69 as temp-entity events.
+            Self::Etjump => match wire {
+                64 => 59,
+                65 => 60,
+                55..=69 => ET_UNMAPPED,
+                _ => wire,
+            },
+            // Vanilla `ET_SNIPER_HINT` (57) / `ET_LANDMINESPOT_HINT` (58): ET:Legacy reused
+            // both numbers for `ET_EBS_FIRETEAM` / `ET_EBS_SHOUTCAST`.
+            Self::Etmain | Self::Etpro | Self::Jaymod | Self::Silent | Self::Nitmod => match wire {
+                57 | 58 => ET_UNMAPPED,
+                _ => wire,
+            },
         }
     }
 
@@ -1076,6 +1113,21 @@ mod tests {
         assert_eq!(GameProfile::NoQuarter.et_events_base(), 58);
         assert_eq!(GameProfile::NoQuarter.entity_type_from_wire(38), 41); // ET_CORPSE
         assert_eq!(GameProfile::NoQuarter.entity_type_from_wire(46), 49); // ET_GAMEMANAGER
+        assert_eq!(GameProfile::NoQuarter.entity_type_from_wire(55), 59); // ET_COMMANDMAP_MARKER
+        assert_eq!(GameProfile::NoQuarter.entity_type_from_wire(56), 60); // ET_WOLF_OBJECTIVE
+        // A mod's own entity types never take the internal type sharing their wire number.
+        assert_eq!(
+            GameProfile::NoQuarter.entity_type_from_wire(57),
+            ET_UNMAPPED
+        );
+        assert_eq!(GameProfile::Etjump.entity_type_from_wire(41), 41); // ET_CORPSE
+        assert_eq!(GameProfile::Etjump.entity_type_from_wire(64), 59); // ET_COMMANDMAP_MARKER
+        assert_eq!(GameProfile::Etjump.entity_type_from_wire(65), 60); // ET_WOLF_OBJECTIVE
+        for wire in (55..=63).chain(66..=69) {
+            assert_eq!(GameProfile::Etjump.entity_type_from_wire(wire), ET_UNMAPPED);
+        }
+        assert_eq!(GameProfile::Etmain.entity_type_from_wire(57), ET_UNMAPPED);
+        assert_eq!(GameProfile::Legacy.entity_type_from_wire(57), 57); // ET_EBS_FIRETEAM
         assert!(GameProfile::NoQuarter.networks_stamina_and_air());
         assert!(GameProfile::NoQuarter.capabilities().supports_double_jump);
         assert!(GameProfile::NoQuarter.capabilities().supports_map_voting);

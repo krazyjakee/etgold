@@ -13,6 +13,8 @@ pub(super) struct LiveServer {
     pub(super) toggles: u32,
     pub(super) is_native: bool,
     pub(super) address: Option<std::net::SocketAddr>,
+    /// Game module the server runs and the release it advertises (`"No Quarter 1.2.9"`).
+    pub(super) mod_label: String,
     /// `(client_num, name, team label)`, sorted by clean name.
     pub(super) players: Vec<(i32, String, &'static str)>,
     pub(super) status_players: Vec<StatusPlayer>,
@@ -42,7 +44,13 @@ pub(super) fn live_server(session: &ClientGameSession) -> LiveServer {
     let gamestate = session.net.as_ref().and_then(|n| n.gamestate());
     let serverinfo = gamestate.map(|g| g.server_info()).unwrap_or_default();
     let toggles = gamestate
-        .and_then(|g| g.configstrings.get(&CS_SERVERTOGGLES))
+        .zip(
+            session
+                .cgame
+                .state
+                .wire_configstring_index(CS_SERVERTOGGLES),
+        )
+        .and_then(|(g, index)| g.configstrings.get(&index))
         .map_or(0, |cs| vote_menu::server_toggles(cs));
     let state = &session.cgame.state;
     let mut players: Vec<(i32, String, &'static str)> = state
@@ -61,6 +69,11 @@ pub(super) fn live_server(session: &ClientGameSession) -> LiveServer {
         })
         .collect();
     let is_native = is_native_server(state.server_etgold_native, &serverinfo);
+    let mod_name = state.game_profile.capabilities().display_name;
+    let mod_label = match state.mod_flags.mod_version.as_deref() {
+        Some(version) => format!("{mod_name} {version}"),
+        None => mod_name.to_owned(),
+    };
     LiveServer {
         disabled_votes: vote_menu::vote_flags(&serverinfo),
         serverinfo,
@@ -70,6 +83,7 @@ pub(super) fn live_server(session: &ClientGameSession) -> LiveServer {
             .net
             .as_ref()
             .and_then(etgold_net::NetClient::server_addr),
+        mod_label,
         players,
         status_players,
     }
@@ -89,6 +103,9 @@ pub(super) fn render_server_info_page(ctx: &egui::Context, ui: &mut egui::Ui, li
                     .color(egui_colors::TEXT_MUTED),
             );
         }
+        ui.label(
+            egui::RichText::new(format!("Mod: {}", live.mod_label)).color(egui_colors::TEXT_MUTED),
+        );
     });
     ui.add_space(6.0);
     et_subwindow(ui, "PLAYERS & CVARS", |ui| {
