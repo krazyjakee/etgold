@@ -41,13 +41,19 @@ use etgold_net::UserCmd;
 use glam::Vec3;
 
 pub use classes::{
-    ActiveHeavyCounts, AmmoAllyInfo, BotLoadoutSelection, ClassAction, ClassManager,
-    ClassQuotaRule, CovertOpsBrain, CovertOpsTickInput, DynamitePhase, EnemyCorpseInfo,
-    EnemyDynamiteInfo, EngineerBrain, EngineerTickInput, FieldOpsBrain, FieldOpsTickInput,
-    FireSupportTarget, LandmineOpportunity, MedicAllyInfo, MedicBrain, MedicTickInput,
-    PlantObjectiveInfo, RepairTargetInfo, SatchelPhase, SoldierBrain, SoldierTickInput,
-    StageObjectiveDemand, TeamClassLimits, TeamRosterCounts, TeamWeaponLimits,
-    choose_balanced_class, select_bot_loadout,
+    ActiveHeavyCounts, AirstrikeSpot, AmmoAllyInfo, ArtillerySpot, ArtilleryTargetKind,
+    BotLoadoutSelection, ClassAction, ClassManager, ClassQuotaRule, CovertOpsBrain,
+    CovertOpsSkillInput, CovertOpsTickInput, DynamitePhase, EnemyCorpseInfo, EnemyDynamiteInfo,
+    EngineerBrain, EngineerSkillInput, EngineerTickInput, FieldOpsBrain, FieldOpsSkillInput,
+    FieldOpsTickInput, FireSupportTarget, FlamerTarget, HitboxBounds, LandmineOpportunity,
+    MedicAllyInfo, MedicAllyRole, MedicBrain, MedicSkillInput, MedicTickInput, MobileMgSpot,
+    MortarFireMission, PanzerTarget, PlantObjectiveInfo, PocketMedicAllyInfo, PriorityAmmoAlly,
+    RepairTargetInfo, RepairTargetKind, RifleGrenadeTarget, SatchelPhase, SmokeZoneTarget,
+    SnipeSpot, SnipeStance, SoldierBrain, SoldierSkillInput, SoldierTickInput,
+    StageObjectiveDemand, TeamClassLimits, TeamDoorTarget, TeamRosterCounts, TeamWeaponLimits,
+    choose_balanced_class, compute_hitbox_work_aim, compute_panzer_precharge_aim,
+    scoped_variant_for_sniper, select_bot_loadout, solve_airstrike_throw_aim,
+    solve_rifle_grenade_aim, solve_smoke_throw_aim,
 };
 pub use classic_modes::{
     ArmedDynamite, BotHintSpot, BotHintSpotKind, CabinetKind, CarryableState,

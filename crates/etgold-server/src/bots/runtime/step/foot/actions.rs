@@ -2,6 +2,9 @@
 //! low-health / low-ammo voice macro cues.
 
 use etgold_net::buttons;
+use etgold_physics::bg_classes::{
+    WP_BINOCULARS, WP_MOBILE_BROWNING_SET, WP_MOBILE_MG42_SET, WP_MORTAR_SET, WP_MORTAR2_SET,
+};
 use etgold_physics::{EntityFlags, WeaponState};
 use glam::Vec3;
 
@@ -9,11 +12,11 @@ use crate::bots::BotTickOutput;
 use crate::bots::classes::ClassAction;
 use crate::bots::classic_modes::EmplacementStepInput;
 use crate::bots::combat::{
-    CombatMovementSuppress, WeaponCategory, WeaponSelectContext, compute_combat_movement,
-    select_best_weapon, weapon_combat_spec,
+    CombatMovementSuppress, HEAT_FEATHER_HIGH, WeaponCategory, WeaponSelectContext,
+    compute_combat_movement, select_best_weapon, weapon_combat_spec,
 };
 use crate::bots::lifecycle::BotClass;
-use crate::bots::locomotion::{BotDifficulty, look_angles_to};
+use crate::bots::locomotion::{BotDifficulty, look_angles_to, weapon_can_fire_underwater};
 use crate::bots::mg42::Mg42Control;
 use crate::bots::path::BotTeam;
 use crate::bots::perception::{BotPosture, PerceivedTarget};
@@ -55,6 +58,13 @@ pub(super) fn resolve_default_weapon(
 ) -> u8 {
     if let Some(wp) = class_weapon_override {
         wp
+    } else if (obs.ps.weaponstate == WeaponState::Dropping as i32
+        || obs.ps.weaponstate == WeaponState::DroppingToReload as i32)
+        && obs.ps.next_weapon > 0
+        && weapon_combat_spec(obs.ps.next_weapon.clamp(0, 255) as u8).category
+            != WeaponCategory::Utility
+    {
+        obs.ps.next_weapon.clamp(0, 255) as u8
     } else if weapon_combat_spec(obs.weapon).category == WeaponCategory::Utility {
         let inventory = obs.owned_weapons_ammo();
         let idle_ctx = WeaponSelectContext {
@@ -223,14 +233,40 @@ impl BotRuntime {
         if overrides.crouch {
             tick_out.cmd.up_move = -127;
         }
-        if overrides.prone {
+        // `WBUTTON_PRONE` is an edge-triggered toggle in W:ET `pmove`: only pulse it when
+        // transitioning into prone so prone Mobile MG42 / sniper / engineer bots never bounce.
+        if overrides.prone && obs.posture != BotPosture::Prone {
             tick_out.cmd.wbuttons |= buttons::WBUTTON_PRONE;
+        }
+        if matches!(class_action, ClassAction::UndeployAndStand) {
+            tick_out.cmd.buttons &= !buttons::BUTTON_ATTACK;
+            if obs.deployed_heavy {
+                tick_out.cmd.wbuttons |= buttons::WBUTTON_ATTACK2;
+            }
+            if obs.posture == BotPosture::Prone {
+                tick_out.cmd.wbuttons |= buttons::WBUTTON_PRONE;
+            }
         }
         if overrides.activate {
             tick_out.cmd.buttons |= buttons::BUTTON_ACTIVATE;
         }
         if let Some(wp) = overrides.weapon {
             tick_out.cmd.weapon = wp;
+        }
+
+        // Deployed Mobile MG42 / Mortar setup: hold position and pulse alt-fire (`WBUTTON_ATTACK2`)
+        // to mount the bipod/tube before firing.
+        let wp_id = i32::from(tick_out.cmd.weapon);
+        let wants_mg_deploy = matches!(wp_id, WP_MOBILE_MG42_SET | WP_MOBILE_BROWNING_SET);
+        let wants_mortar_deploy = matches!(wp_id, WP_MORTAR_SET | WP_MORTAR2_SET);
+        let awaiting_heavy_deploy = (wants_mg_deploy || wants_mortar_deploy) && !obs.deployed_heavy;
+        if awaiting_heavy_deploy {
+            tick_out.cmd.forward_move = 0;
+            tick_out.cmd.right_move = 0;
+            tick_out.cmd.buttons &= !(buttons::BUTTON_SPRINT | buttons::BUTTON_ATTACK);
+            if wants_mortar_deploy || obs.posture == BotPosture::Prone {
+                tick_out.cmd.wbuttons |= buttons::WBUTTON_ATTACK2;
+            }
         }
 
         if let Some(aim_pos) = overrides.aim_override {
@@ -241,7 +277,27 @@ impl BotRuntime {
                 yaw - obs.delta_angles.y,
                 -obs.delta_angles.z,
             );
-            if overrides.attack {
+            let spec = weapon_combat_spec(tick_out.cmd.weapon);
+            if wp_id == WP_BINOCULARS {
+                // W:ET binocular artillery requires `+zoom` held while pressing `+attack`.
+                tick_out.cmd.wbuttons |= buttons::WBUTTON_ZOOM;
+                tick_out.cmd.forward_move = 0;
+                tick_out.cmd.right_move = 0;
+                tick_out.cmd.buttons &= !buttons::BUTTON_SPRINT;
+            } else if spec.is_scoped {
+                // Hold stationary while scoped so `pmove` never forces an unscope.
+                tick_out.cmd.forward_move = 0;
+                tick_out.cmd.right_move = 0;
+                tick_out.cmd.buttons &= !buttons::BUTTON_SPRINT;
+            }
+            let overheat_blocked = spec.overheats && obs.weapon_heat_frac >= HEAT_FEATHER_HIGH;
+            let underwater_blocked =
+                obs.water_level >= 3 && !weapon_can_fire_underwater(tick_out.cmd.weapon);
+            if overrides.attack
+                && !awaiting_heavy_deploy
+                && !overheat_blocked
+                && !underwater_blocked
+            {
                 tick_out.cmd.buttons |= buttons::BUTTON_ATTACK;
                 tick_out.cmd.forward_move = 0;
                 tick_out.cmd.right_move = 0;

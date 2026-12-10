@@ -17,6 +17,10 @@ pub const MEDIC_HEAL_STANDOFF: f32 = 48.0;
 /// teammate (~5 s sprint, keeping Medics from abandoning objectives to cross a 49k-unit map).
 pub const MEDIC_REVIVE_SEARCH_RADIUS: f32 = 1_400.0;
 
+/// Maximum distance (Quake units) for pocket-healing an active objective carrier or planting
+/// Engineer.
+pub const MEDIC_POCKET_HEAL_RADIUS: f32 = 440.0;
+
 /// Syringe trigger distance. Path following stops within [`WAYPOINT_REACH_RADIUS`] of the
 /// standoff point, so the medic may halt up to that much farther out; the native syringe still
 /// reaches the body from there (72 units from the eye to a ±24 body box).
@@ -44,6 +48,24 @@ pub struct MedicAllyInfo {
     pub is_downed: bool,
 }
 
+/// Tactical role of a friendly player for Medic revive & pocket-heal prioritization.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MedicAllyRole {
+    #[default]
+    Standard,
+    /// Teammate carrying gold/documents/radar parts or pushing an active capture point.
+    ObjectiveCarrier,
+    /// Engineer actively planting, arming, defusing, or building/repairing an objective.
+    PlantingOrBuildingEngineer,
+}
+
+/// Role-annotated ally observation for Medic pocket-healing and prioritized revives.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PocketMedicAllyInfo {
+    pub base: MedicAllyInfo,
+    pub role: MedicAllyRole,
+}
+
 /// Inputs to [`MedicBrain::step`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MedicTickInput<'a> {
@@ -59,8 +81,36 @@ pub struct MedicTickInput<'a> {
     pub allies: &'a [MedicAllyInfo],
 }
 
-/// Medic class behavior state machine (revives with closer-ally preemption, post-revive medpack
-/// toss, spawn health dispensing, self-heal, and Adrenaline activation).
+/// Extended Omni-Bot parity inputs to [`MedicBrain::step_full`], adding pocket-healing for
+/// objective carriers & planting Engineers, safe self-overheal, and escort adrenaline triggers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MedicSkillInput<'a> {
+    pub base: MedicTickInput<'a>,
+    /// Role-annotated allies (overrides `base.allies` when non-empty).
+    pub pocket_allies: &'a [PocketMedicAllyInfo],
+    /// `true` to drop a proactive self-overheal medpack when safe (`!enemy_nearby`) up to W:ET's
+    /// `+12.5%` Medic overheal ceiling.
+    pub allow_self_overheal: bool,
+    /// `true` when escorting an active objective carrier (triggers Adrenaline when unlocked).
+    pub escorting_objective_carrier: bool,
+}
+
+impl<'a> MedicSkillInput<'a> {
+    /// Wrap a legacy [`MedicTickInput`] with parity defaults.
+    #[must_use]
+    pub const fn from_base(base: MedicTickInput<'a>) -> Self {
+        Self {
+            base,
+            pocket_allies: &[],
+            allow_self_overheal: false,
+            escorting_objective_carrier: false,
+        }
+    }
+}
+
+/// Medic class behavior state machine (prioritized revives with closer-ally preemption, immediate
+/// post-revive medpack drop, pocket-healing objective carriers & planting Engineers, proactive
+/// ally heals, self-heal/overheal, spawn health dispensing, and Adrenaline activation).
 #[derive(Debug, Clone, Default)]
 pub struct MedicBrain {
     active_revive_target: Option<i32>,
@@ -81,33 +131,74 @@ impl MedicBrain {
         self.spawn_dispense_packs = 3;
     }
 
-    /// Evaluate Medic priorities for one tick.
+    /// Evaluate Medic priorities for one tick from base [`MedicTickInput`].
     pub fn step(&mut self, input: &MedicTickInput<'_>) -> ClassAction {
-        if input.has_adrenaline_unlock && !input.adrenaline_active && input.under_heavy_fire_or_push
+        let full = MedicSkillInput::from_base(*input);
+        self.step_full(&full)
+    }
+
+    /// Evaluate full Omni-Bot parity Medic priorities for one tick.
+    pub fn step_full(&mut self, input: &MedicSkillInput<'_>) -> ClassAction {
+        let base = &input.base;
+
+        // 1. Adrenaline boost when unlocked during heavy pushes or objective carrier escorts.
+        if base.has_adrenaline_unlock
+            && !base.adrenaline_active
+            && (base.under_heavy_fire_or_push || input.escorting_objective_carrier)
         {
             return ClassAction::ActivateAdrenaline;
         }
 
         let max_revive_sq = MEDIC_REVIVE_SEARCH_RADIUS * MEDIC_REVIVE_SEARCH_RADIUS;
-        let closest_downed = input
-            .allies
-            .iter()
-            .filter(|a| {
-                a.is_downed
-                    && a.pos.is_finite()
-                    && a.pos.distance_squared(input.origin) <= max_revive_sq
-            })
-            .min_by(|a, b| {
-                a.pos
-                    .distance_squared(input.origin)
-                    .total_cmp(&b.pos.distance_squared(input.origin))
-            });
 
-        if let Some(downed) = closest_downed {
+        // 2. Syringe revive prioritization (closer-ally preemption + priority bonus for downed
+        //    objective carriers / planting Engineers).
+        let best_downed: Option<MedicAllyInfo> = if !input.pocket_allies.is_empty() {
+            input
+                .pocket_allies
+                .iter()
+                .filter(|a| {
+                    a.base.is_downed
+                        && a.base.pos.is_finite()
+                        && a.base.pos.distance_squared(base.origin) <= max_revive_sq
+                })
+                .min_by(|a, b| {
+                    let eff_a = a.base.pos.distance(base.origin)
+                        - if a.role != MedicAllyRole::Standard {
+                            180.0
+                        } else {
+                            0.0
+                        };
+                    let eff_b = b.base.pos.distance(base.origin)
+                        - if b.role != MedicAllyRole::Standard {
+                            180.0
+                        } else {
+                            0.0
+                        };
+                    eff_a.total_cmp(&eff_b)
+                })
+                .map(|a| a.base)
+        } else {
+            base.allies
+                .iter()
+                .filter(|a| {
+                    a.is_downed
+                        && a.pos.is_finite()
+                        && a.pos.distance_squared(base.origin) <= max_revive_sq
+                })
+                .min_by(|a, b| {
+                    a.pos
+                        .distance_squared(base.origin)
+                        .total_cmp(&b.pos.distance_squared(base.origin))
+                })
+                .copied()
+        };
+
+        if let Some(downed) = best_downed {
             self.active_revive_target = Some(downed.entity_id);
-            let dist = downed.pos.distance(input.origin);
+            let dist = downed.pos.distance(base.origin);
             return ClassAction::MoveAndUse {
-                target_pos: medic_standoff_point(input.origin, downed.pos, MEDIC_REVIVE_STANDOFF),
+                target_pos: medic_standoff_point(base.origin, downed.pos, MEDIC_REVIVE_STANDOFF),
                 weapon_id: WP_MEDIC_SYRINGE as u8,
                 crouch: dist <= 96.0,
                 prone: false,
@@ -118,26 +209,39 @@ impl MedicBrain {
             };
         }
 
-        // If our previous revive target just stood back up, queue post-revive medpack heal.
+        // Helper lookup over either `pocket_allies` or `base.allies`.
+        let find_living_ally = |entity_id: i32| -> Option<MedicAllyInfo> {
+            if !input.pocket_allies.is_empty() {
+                input
+                    .pocket_allies
+                    .iter()
+                    .find(|a| {
+                        a.base.entity_id == entity_id
+                            && !a.base.is_downed
+                            && a.base.health < a.base.max_health
+                    })
+                    .map(|a| a.base)
+            } else {
+                base.allies
+                    .iter()
+                    .find(|a| a.entity_id == entity_id && !a.is_downed && a.health < a.max_health)
+                    .copied()
+            }
+        };
+
+        // 3. Immediate post-revive medpack drop onto freshly revived teammates.
         if let Some(revived_id) = self.active_revive_target.take()
-            && input
-                .allies
-                .iter()
-                .any(|a| a.entity_id == revived_id && !a.is_downed && a.health < a.max_health)
+            && find_living_ally(revived_id).is_some()
         {
             self.post_revive_heal_target = Some((revived_id, 2));
         }
 
-        if !input.enemy_nearby
-            && input.pack_charge_ready
+        if !base.enemy_nearby
+            && base.pack_charge_ready
             && let Some((ally_id, remaining)) = self.post_revive_heal_target
         {
-            if let Some(ally) = input
-                .allies
-                .iter()
-                .find(|a| a.entity_id == ally_id && !a.is_downed && a.health < a.max_health)
-            {
-                let dist = ally.pos.distance(input.origin);
+            if let Some(ally) = find_living_ally(ally_id) {
+                let dist = ally.pos.distance(base.origin);
                 if dist <= 256.0 {
                     if remaining <= 1 {
                         self.post_revive_heal_target = None;
@@ -146,7 +250,7 @@ impl MedicBrain {
                     }
                     return ClassAction::MoveAndUse {
                         target_pos: medic_standoff_point(
-                            input.origin,
+                            base.origin,
                             ally.pos,
                             MEDIC_HEAL_STANDOFF,
                         ),
@@ -164,65 +268,165 @@ impl MedicBrain {
             }
         }
 
-        if input.pack_charge_ready
-            && input.health > 0
-            && input.health < (input.max_health * 60) / 100
-        {
-            return ClassAction::MoveAndUse {
-                target_pos: input.origin,
-                weapon_id: WP_MEDKIT as u8,
-                crouch: false,
-                prone: false,
-                attack: true,
-                activate: false,
-                aim_override: Some(input.origin + Vec3::new(32.0, 0.0, -16.0)),
-                disable_rifle_nade: false,
-            };
-        }
-
-        if input.pack_charge_ready
-            && let Some(hurt) = input
-                .allies
+        // 4. Pocket-healing active objective carriers and planting/building Engineers.
+        if base.pack_charge_ready && !input.pocket_allies.is_empty() {
+            let pocket_vip = input
+                .pocket_allies
                 .iter()
-                .filter(|a| !a.is_downed && a.health > 0 && a.health < (a.max_health * 80) / 100)
-                .min_by(|a, b| {
-                    a.pos
-                        .distance_squared(input.origin)
-                        .total_cmp(&b.pos.distance_squared(input.origin))
+                .filter(|a| {
+                    let vip = matches!(
+                        a.role,
+                        MedicAllyRole::ObjectiveCarrier
+                            | MedicAllyRole::PlantingOrBuildingEngineer
+                    );
+                    let needs_topoff = a.base.health < a.base.max_health
+                        || (!base.enemy_nearby && a.base.health < a.base.max_health + 12);
+                    vip && !a.base.is_downed
+                        && a.base.health > 0
+                        && needs_topoff
+                        && a.base.pos.distance(base.origin) <= MEDIC_POCKET_HEAL_RADIUS
                 })
-            && hurt.pos.distance(input.origin) <= 384.0
-        {
-            return ClassAction::MoveAndUse {
-                target_pos: medic_standoff_point(input.origin, hurt.pos, MEDIC_HEAL_STANDOFF),
-                weapon_id: WP_MEDKIT as u8,
-                crouch: false,
-                prone: false,
-                attack: hurt.pos.distance(input.origin) <= 220.0,
-                activate: false,
-                aim_override: Some(hurt.pos + Vec3::new(0.0, 0.0, 24.0)),
-                disable_rifle_nade: false,
-            };
+                .min_by(|a, b| {
+                    let frac_a = a.base.health as f32 / a.base.max_health.max(1) as f32;
+                    let frac_b = b.base.health as f32 / b.base.max_health.max(1) as f32;
+                    frac_a.total_cmp(&frac_b).then_with(|| {
+                        a.base
+                            .pos
+                            .distance_squared(base.origin)
+                            .total_cmp(&b.base.pos.distance_squared(base.origin))
+                    })
+                });
+            if let Some(vip) = pocket_vip {
+                let dist = vip.base.pos.distance(base.origin);
+                return ClassAction::MoveAndUse {
+                    target_pos: medic_standoff_point(
+                        base.origin,
+                        vip.base.pos,
+                        MEDIC_HEAL_STANDOFF,
+                    ),
+                    weapon_id: WP_MEDKIT as u8,
+                    crouch: false,
+                    prone: false,
+                    attack: dist <= 240.0,
+                    activate: false,
+                    aim_override: Some(vip.base.pos + Vec3::new(0.0, 0.0, 24.0)),
+                    disable_rifle_nade: false,
+                };
+            }
         }
 
-        if input.pack_charge_ready
-            && self.spawn_dispense_packs > 0
-            && !input.enemy_nearby
-            && let Some(near_ally) = input
-                .allies
-                .iter()
-                .find(|a| !a.is_downed && a.pos.distance(input.origin) <= 256.0)
+        // 5. Self-heal when injured (< 60% HP).
+        if base.pack_charge_ready
+            && base.health > 0
+            && base.health < (base.max_health * 60) / 100
         {
-            self.spawn_dispense_packs -= 1;
             return ClassAction::MoveAndUse {
-                target_pos: medic_standoff_point(input.origin, near_ally.pos, MEDIC_HEAL_STANDOFF),
+                target_pos: base.origin,
                 weapon_id: WP_MEDKIT as u8,
                 crouch: false,
                 prone: false,
                 attack: true,
                 activate: false,
-                aim_override: Some(near_ally.pos + Vec3::new(0.0, 0.0, 20.0)),
+                aim_override: Some(base.origin + Vec3::new(32.0, 0.0, -16.0)),
                 disable_rifle_nade: false,
             };
+        }
+
+        // 6. Proactive medpack drops for injured nearby teammates (< 80% HP within 384u).
+        if base.pack_charge_ready {
+            let hurt: Option<MedicAllyInfo> = if !input.pocket_allies.is_empty() {
+                input
+                    .pocket_allies
+                    .iter()
+                    .map(|a| a.base)
+                    .filter(|a| {
+                        !a.is_downed
+                            && a.health > 0
+                            && a.health < (a.max_health * 80) / 100
+                            && a.pos.distance(base.origin) <= 384.0
+                    })
+                    .min_by(|a, b| {
+                        a.pos
+                            .distance_squared(base.origin)
+                            .total_cmp(&b.pos.distance_squared(base.origin))
+                    })
+            } else {
+                base.allies
+                    .iter()
+                    .copied()
+                    .filter(|a| {
+                        !a.is_downed
+                            && a.health > 0
+                            && a.health < (a.max_health * 80) / 100
+                            && a.pos.distance(base.origin) <= 384.0
+                    })
+                    .min_by(|a, b| {
+                        a.pos
+                            .distance_squared(base.origin)
+                            .total_cmp(&b.pos.distance_squared(base.origin))
+                    })
+            };
+            if let Some(ally) = hurt {
+                return ClassAction::MoveAndUse {
+                    target_pos: medic_standoff_point(base.origin, ally.pos, MEDIC_HEAL_STANDOFF),
+                    weapon_id: WP_MEDKIT as u8,
+                    crouch: false,
+                    prone: false,
+                    attack: ally.pos.distance(base.origin) <= 220.0,
+                    activate: false,
+                    aim_override: Some(ally.pos + Vec3::new(0.0, 0.0, 24.0)),
+                    disable_rifle_nade: false,
+                };
+            }
+        }
+
+        // 7. Safe self-overheal up to W:ET's Medic overheal cap (`+12.5%` above `max_health`).
+        let overheal_cap = base.max_health + (base.max_health / 8).max(12);
+        if input.allow_self_overheal
+            && base.pack_charge_ready
+            && !base.enemy_nearby
+            && base.health > 0
+            && base.health < overheal_cap
+        {
+            return ClassAction::MoveAndUse {
+                target_pos: base.origin,
+                weapon_id: WP_MEDKIT as u8,
+                crouch: false,
+                prone: false,
+                attack: true,
+                activate: false,
+                aim_override: Some(base.origin + Vec3::new(28.0, 0.0, -16.0)),
+                disable_rifle_nade: false,
+            };
+        }
+
+        // 8. Spawn health dispensing (`goal_dispensehealth`).
+        if base.pack_charge_ready && self.spawn_dispense_packs > 0 && !base.enemy_nearby {
+            let near_ally: Option<MedicAllyInfo> = if !input.pocket_allies.is_empty() {
+                input
+                    .pocket_allies
+                    .iter()
+                    .map(|a| a.base)
+                    .find(|a| !a.is_downed && a.pos.distance(base.origin) <= 256.0)
+            } else {
+                base.allies
+                    .iter()
+                    .copied()
+                    .find(|a| !a.is_downed && a.pos.distance(base.origin) <= 256.0)
+            };
+            if let Some(ally) = near_ally {
+                self.spawn_dispense_packs -= 1;
+                return ClassAction::MoveAndUse {
+                    target_pos: medic_standoff_point(base.origin, ally.pos, MEDIC_HEAL_STANDOFF),
+                    weapon_id: WP_MEDKIT as u8,
+                    crouch: false,
+                    prone: false,
+                    attack: true,
+                    activate: false,
+                    aim_override: Some(ally.pos + Vec3::new(0.0, 0.0, 20.0)),
+                    disable_rifle_nade: false,
+                };
+            }
         }
 
         ClassAction::None
