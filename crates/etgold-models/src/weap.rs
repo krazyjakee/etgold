@@ -249,6 +249,10 @@ pub struct WeaponIcons {
 pub struct WeaponFile {
     /// `standModel` (dropped weapons are placed on its `tag_stand`).
     pub stand_model: Option<String>,
+    /// `offset <x> <y> <z>`: first-person view-space weapon offset (`CG_AddViewWeapon`).
+    pub offset: Option<[f32; 3]>,
+    /// `foreShorten <f>`: first-person depth foreshortening scale (`weaponInfo_t::foreShorten`).
+    pub fore_shorten: Option<f32>,
     /// `pickupModel` (`weaponModel[W_PU_MODEL]`).
     pub pickup_model: Option<String>,
     /// `weaponConfig` (`weapon.cfg` animation table).
@@ -536,6 +540,16 @@ fn parse_client(t: &mut Tokens<'_>, weap: &mut WeaponFile) -> Result<(), ModelEr
             "standmodel" => {
                 if let Some(s) = t.opt_string("standModel", key_line) {
                     weap.stand_model = opt_model(s);
+                }
+            }
+            "offset" => {
+                if let Some(v) = t.opt_vec3("offset", key_line) {
+                    weap.offset = Some(v);
+                }
+            }
+            "foreshorten" => {
+                if let Some(v) = t.opt_float("foreShorten", key_line) {
+                    weap.fore_shorten = Some(v);
                 }
             }
             "pickupmodel" => {

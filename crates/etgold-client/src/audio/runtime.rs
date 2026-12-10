@@ -228,14 +228,14 @@ pub fn load_weapon_scripts(
     mut map_requests: MessageReader<LoadMapRequest>,
     vfs: Option<Res<AudioVfs>>,
     mut session: ResMut<ClientGameSession>,
-    mut loaded_for: Local<Option<usize>>,
+    mut loaded_for: Local<Option<(usize, etgold_physics::GameProfile)>>,
 ) {
     let map_loaded = map_requests.read().count() > 0;
     let Some(vfs) = vfs else {
         *loaded_for = None;
         return;
     };
-    let key = Arc::as_ptr(&vfs.0) as usize;
+    let key = (Arc::as_ptr(&vfs.0) as usize, session.cgame.game_profile());
     if !map_loaded && *loaded_for == Some(key) {
         return;
     }
@@ -243,7 +243,7 @@ pub fn load_weapon_scripts(
     let count = session
         .cgame
         .load_weapon_scripts(|path| vfs.0.read_string(path).ok());
-    tracing::debug!(count, "weapon scripts loaded");
+    tracing::debug!(count, game = ?key.1, "weapon scripts loaded");
 }
 
 /// `CG_AddScriptSpeakers`: spawns / stops looping emitters and fires timed one-shots, culling

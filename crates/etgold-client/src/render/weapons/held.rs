@@ -625,6 +625,9 @@ pub fn update_held_weapons_system(
         .unwrap_or(0);
     let allow_3p_flash = should_draw_muzzle_flash(cg_muzzle_flash, false);
     cache.sync_vfs(&vfs.vfs);
+    if let Some(session) = session.as_deref() {
+        cache.sync_game_profile(session.cgame.game_profile());
+    }
     let map_ptr = asset_params
         .loaded_map
         .as_deref()

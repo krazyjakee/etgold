@@ -64,6 +64,31 @@ pub fn weap_file_path(id: WeaponId) -> Option<String> {
     weap_file_name(id).map(|name| format!("weapons/{name}.weap"))
 }
 
+/// Candidate VFS `.weap` script paths (`weapons/<name>.weap`) for an internal weapon ID (`0..64`)
+/// on a given [`etgold_physics::GameProfile`].
+///
+/// Standard weapons (`0..56`) resolve through [`weap_file_path`]; extended community mod weapons
+/// (`56..64`) resolve through [`mod_weapon_metadata_for`], with NQ 1.2.9's `stenMk2.weap` tried
+/// ahead of 1.3.0's `johnson.weap` for shared slot `WP_NQ_JOHNSON` (wire `54`).
+#[must_use]
+pub fn weap_file_paths_for(game: etgold_physics::GameProfile, weapon: i32) -> Vec<String> {
+    if let Some(id) = WeaponId::from_i32(weapon) {
+        return weap_file_path(id).into_iter().collect();
+    }
+    if matches!(game, etgold_physics::GameProfile::NoQuarter)
+        && weapon == etgold_physics::WP_NQ_JOHNSON
+    {
+        return vec![
+            "weapons/stenMk2.weap".to_owned(),
+            "weapons/johnson.weap".to_owned(),
+        ];
+    }
+    mod_weapon_metadata_for(game, weapon)
+        .map(|meta| format!("weapons/{}.weap", meta.weap_stem))
+        .into_iter()
+        .collect()
+}
+
 /// Metadata for community mod extended weapon slots (`56..62`: Jaymod, silEnT, N!tmod).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModWeaponMeta {
@@ -300,6 +325,10 @@ impl WeaponAssetOverride {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct WeaponAssetTable {
     overrides: BTreeMap<WeaponId, WeaponAssetOverride>,
+    /// Sound overrides for extended community-mod weapon IDs (`56..64`, e.g. `WP_NQ_BAR`,
+    /// `WP_NQ_STG44`, `WP_MOD_SHOTGUN`, `WP_NQ_VENOM`, `WP_MOD_PPSH`, `WP_MOD_PORTAL_GUN`).
+    #[serde(default)]
+    mod_overrides: BTreeMap<i32, WeaponAssetOverride>,
 }
 
 impl WeaponAssetTable {
@@ -308,12 +337,24 @@ impl WeaponAssetTable {
     pub const fn new() -> Self {
         Self {
             overrides: BTreeMap::new(),
+            mod_overrides: BTreeMap::new(),
         }
     }
 
     /// Register or replace the parsed `.weap` override for `id`.
     pub fn set_override(&mut self, id: WeaponId, asset_override: WeaponAssetOverride) {
         self.overrides.insert(id, asset_override);
+    }
+
+    /// Register or replace the parsed `.weap` override for any internal weapon ID (`0..64`),
+    /// routing standard weapons to `overrides` and extended mod slots (`56..64`) to
+    /// `mod_overrides`.
+    pub fn set_raw_override(&mut self, weapon: i32, asset_override: WeaponAssetOverride) {
+        if let Some(id) = WeaponId::from_i32(weapon) {
+            self.overrides.insert(id, asset_override);
+        } else {
+            self.mod_overrides.insert(weapon, asset_override);
+        }
     }
 
     /// Project a shared [`WeaponFile`] into this table for `id` without re-parsing.
@@ -324,16 +365,22 @@ impl WeaponAssetTable {
     /// Parse raw `.weap` script text through the shared [`WeaponFile`] parser and register its
     /// sound overrides for `id`, logging any non-fatal diagnostics.
     pub fn load_weap_text(&mut self, id: WeaponId, text: &str) -> Result<(), String> {
+        self.load_weap_text_raw(id.as_i32(), text)
+    }
+
+    /// Parse raw `.weap` script text for any internal weapon ID (`0..64`, including extended mod
+    /// weapons) and register its sound overrides.
+    pub fn load_weap_text_raw(&mut self, weapon: i32, text: &str) -> Result<(), String> {
         let (parsed, diagnostics) = WeaponAssetOverride::parse_weap_with_diagnostics(text)?;
         for diag in diagnostics {
             tracing::debug!(
-                weapon = ?id,
+                weapon,
                 line = diag.line,
                 message = %diag.message,
                 "weapon script diagnostic"
             );
         }
-        self.set_override(id, parsed);
+        self.set_raw_override(weapon, parsed);
         Ok(())
     }
 
@@ -343,21 +390,88 @@ impl WeaponAssetTable {
         self.overrides.get(&id)
     }
 
+    /// Inspect the registered override for any internal weapon ID (`0..64`), including extended
+    /// mod weapons.
+    #[must_use]
+    pub fn get_override_raw(&self, weapon: i32) -> Option<&WeaponAssetOverride> {
+        if let Some(id) = WeaponId::from_i32(weapon) {
+            self.overrides.get(&id)
+        } else {
+            self.mod_overrides.get(&weapon)
+        }
+    }
+
     /// Remove all registered overrides (restoring pure stock defaults).
     pub fn clear(&mut self) {
         self.overrides.clear();
+        self.mod_overrides.clear();
     }
 
     /// Number of weapons with registered `.weap` overrides.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.overrides.len()
+        self.overrides.len() + self.mod_overrides.len()
     }
 
     /// Returns `true` when no `.weap` overrides are registered.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.overrides.is_empty()
+        self.overrides.is_empty() && self.mod_overrides.is_empty()
+    }
+
+    /// Reload sound path for any internal weapon ID (`0..64`), checking its `.weap` override
+    /// first and falling back to `fallback`'s stock reload sound.
+    #[must_use]
+    pub fn reload_sound_raw(&self, weapon: i32, fallback: WeaponId) -> Option<&str> {
+        if let Some(snd) = self
+            .get_override_raw(weapon)
+            .and_then(|ov| ov.reload_sound.as_deref())
+        {
+            return Some(snd);
+        }
+        let stock = fallback.def().reload_sound_path;
+        (!stock.is_empty()).then_some(stock)
+    }
+
+    /// Dry-fire sound (`noAmmoSound`) for any internal weapon ID (`0..64`).
+    #[must_use]
+    pub fn no_ammo_sound_raw(&self, weapon: i32) -> Option<&str> {
+        self.get_override_raw(weapon)
+            .and_then(|ov| ov.no_ammo_sound.as_deref())
+    }
+
+    /// Spinup / charge sound (`spinupSound`) for any internal weapon ID (`0..64`).
+    #[must_use]
+    pub fn spinup_sound_raw(&self, weapon: i32) -> Option<&str> {
+        self.get_override_raw(weapon)
+            .and_then(|ov| ov.spinup_sound.as_deref())
+    }
+
+    /// Weapon switch / mode toggle sound (`switchSound`) for any internal weapon ID (`0..64`).
+    #[must_use]
+    pub fn switch_sound_raw(&self, weapon: i32) -> Option<&str> {
+        self.get_override_raw(weapon)
+            .and_then(|ov| ov.switch_sound.as_deref())
+    }
+
+    /// Surface-indexed `impactSound` for any internal weapon ID (`0..64`).
+    #[must_use]
+    pub fn impact_sound_raw(
+        &self,
+        weapon: i32,
+        surface: SoundSurface,
+        variant: usize,
+        force_default: bool,
+    ) -> Option<&str> {
+        let ov = self.get_override_raw(weapon)?;
+        pick_surface_sound(&ov.impact_sounds, surface, variant, force_default)
+    }
+
+    /// Impact sound volume (`impactSoundVolume`, `0..=255`) for any internal weapon ID (`0..64`).
+    #[must_use]
+    pub fn impact_sound_volume_raw(&self, weapon: i32) -> Option<i32> {
+        self.get_override_raw(weapon)
+            .and_then(|ov| ov.impact_sound_volume)
     }
 
     /// Indexed fire sound variant (`flashSound[index % len]`, falling back to stock fire sound).

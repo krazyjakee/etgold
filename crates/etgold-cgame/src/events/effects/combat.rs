@@ -1,5 +1,6 @@
 use etgold_net::EntityState;
-use etgold_physics::weapon_entry;
+use etgold_physics::weapon::ATTRIBUT_FAST_RELOAD;
+use etgold_physics::{GameProfile, weapon_entry_for};
 use glam::Vec3;
 
 use super::super::muzzle::{
@@ -7,7 +8,7 @@ use super::super::muzzle::{
 };
 use super::super::sounds::{
     bg_surface_for_footstep, grenade_bounce_sound, has_fast_reload, overheat_sound_path,
-    resolve_bullet_impact_sound, sound_surface_from_flags, start_fixed_sound, start_sound,
+    resolve_bullet_impact_sound_raw, sound_surface_from_flags, start_fixed_sound, start_sound,
     vcontrol_volume, weapon_switch_sound_path,
 };
 use super::super::weapon_fx::{emit_bullet_impact, fire_aa_gun};
@@ -22,7 +23,7 @@ use crate::engine_api::{
     VfxKind,
 };
 use crate::objectives::MAX_CLIENTS_NATIVE;
-use crate::weapons::{SoundSurface, WeaponId, player_mounted};
+use crate::weapons::{SoundSurface, WeaponId, player_mounted, weapon_id_or_mod_fallback_for};
 
 impl EventDispatcher {
     pub(super) fn emit_combat_event(
@@ -39,10 +40,9 @@ impl EventDispatcher {
             // `cg_weapons[weapon].noAmmoSound` on `CHAN_AUTO` (ET:Legacy plays it on
             // `EV_WEAPONSWITCHED` too).
             EntityEvent::NoAmmo | EntityEvent::WeaponSwitched | EntityEvent::EmptyClip => {
-                let weapon = WeaponId::from_i32(ent.weapon).unwrap_or(WeaponId::None);
                 let sound = ctx
                     .weapon_assets
-                    .no_ammo_sound(weapon)
+                    .no_ammo_sound_raw(ent.weapon)
                     .unwrap_or("sound/weapons/misc/fire_dry.wav");
                 start_sound(out, ent.number, CHAN_AUTO, 0, sound, origin, 1.0);
             }
@@ -50,7 +50,8 @@ impl EventDispatcher {
                 // `reloadFastSound` with Light Weapons level 2 (`SK_LIGHT_WEAPONS_FASTER_RELOAD`)
                 // on a `WEAPON_ATTRIBUT_FAST_RELOAD` weapon, else `reloadSound`; `SND_PAUSABLE`
                 // so death / `EV_STOPSTREAMINGSOUND` kills it.
-                let weapon = WeaponId::from_i32(ent.weapon).unwrap_or(WeaponId::None);
+                let fallback = weapon_id_or_mod_fallback_for(ctx.game_profile, ent.weapon)
+                    .unwrap_or(WeaponId::None);
                 let client = if (0..i32::from(MAX_CLIENTS_NATIVE)).contains(&ent.client_num) {
                     ent.client_num
                 } else {
@@ -60,12 +61,17 @@ impl EventDispatcher {
                     .players
                     .get(&client)
                     .is_some_and(|p| p.skill_levels[SkillCategory::LightWeapons as usize] >= 2)
-                    && has_fast_reload(weapon);
+                    && (has_fast_reload(fallback)
+                        || weapon_entry_for(ctx.game_profile, ent.weapon).attributes
+                            & ATTRIBUT_FAST_RELOAD
+                            != 0);
                 let fast_sound = fast
-                    .then(|| ctx.weapon_assets.get_override(weapon))
+                    .then(|| ctx.weapon_assets.get_override_raw(ent.weapon))
                     .flatten()
                     .and_then(|ov| ov.reload_fast_sound.as_deref());
-                if let Some(sound) = fast_sound.or_else(|| ctx.weapon_assets.reload_sound(weapon)) {
+                if let Some(sound) =
+                    fast_sound.or_else(|| ctx.weapon_assets.reload_sound_raw(ent.weapon, fallback))
+                {
                     start_sound(
                         out,
                         ent.number,
@@ -102,6 +108,16 @@ impl EventDispatcher {
             // impact point, `eventParm` is the reflected direction (wall) or the victim (flesh).
             EntityEvent::BulletHitWall => {
                 let muzzle = muzzle_point(ctx, ent.other_entity_num);
+                if let Some(muzzle) = muzzle {
+                    out.vfx.push(CGameVfxEvent {
+                        kind: VfxKind::BulletTracer,
+                        origin: muzzle,
+                        direction_or_end: origin,
+                        scale: 1.0,
+                        color: [1.0, 0.9, 0.6, 0.9],
+                        duration_ms: 90,
+                    });
+                }
                 let mut impact_in_water = false;
                 if let Some((surface, in_water)) = bullet_water_surface(ctx, muzzle, origin) {
                     impact_in_water = in_water;
@@ -119,12 +135,11 @@ impl EventDispatcher {
                 if !impact_in_water {
                     emit_bullet_impact(out, origin, decode_byte_dir(parm), false);
                 }
-                let weapon = WeaponId::from_i32(ent.weapon).unwrap_or(WeaponId::None);
                 let surface = bullet_impact_surface(ctx, muzzle, origin);
                 if let Some(surface) = surface {
-                    let (sound, volume) = resolve_bullet_impact_sound(
+                    let (sound, volume) = resolve_bullet_impact_sound_raw(
                         ctx.weapon_assets,
-                        weapon,
+                        ent.weapon,
                         surface,
                         self.rand(),
                     );
@@ -132,15 +147,35 @@ impl EventDispatcher {
                 }
             }
             EntityEvent::BulletHitFlesh => {
-                emit_bullet_impact(out, origin, Vec3::Z, true);
-                let weapon = WeaponId::from_i32(ent.weapon).unwrap_or(WeaponId::None);
-                let (sound, volume) = resolve_bullet_impact_sound(
+                // No Quarter (`g_weapon.c:3609`): `EV_BULLET_HIT_FLESH` places the muzzle `start`
+                // in `pos.trBase` (`origin`) and the actual victim impact point `tr.endpos` in
+                // `origin2` (`dmgFlags == 0`). Other mods place the impact directly in `origin`.
+                let (impact, tracer_start) = if ctx.game_profile == GameProfile::NoQuarter
+                    && ent.dmg_flags == 0
+                    && ent.origin2.length_squared() > 0.0
+                {
+                    (ent.origin2, Some(origin))
+                } else {
+                    (origin, muzzle_point(ctx, ent.other_entity_num))
+                };
+                if let Some(start) = tracer_start {
+                    out.vfx.push(CGameVfxEvent {
+                        kind: VfxKind::BulletTracer,
+                        origin: start,
+                        direction_or_end: impact,
+                        scale: 1.0,
+                        color: [1.0, 0.9, 0.6, 0.9],
+                        duration_ms: 90,
+                    });
+                }
+                emit_bullet_impact(out, impact, Vec3::Z, true);
+                let (sound, volume) = resolve_bullet_impact_sound_raw(
                     ctx.weapon_assets,
-                    weapon,
+                    ent.weapon,
                     SoundSurface::Flesh,
                     self.rand(),
                 );
-                start_fixed_sound(out, &sound, origin, volume);
+                start_fixed_sound(out, &sound, impact, volume);
             }
             EntityEvent::Railtrail => {
                 out.vfx.push(CGameVfxEvent {
@@ -230,11 +265,12 @@ impl EventDispatcher {
                         "sound/weapons/mg42/mg42_heat.wav"
                     }
                 } else {
-                    let weapon = WeaponId::from_i32(ent.weapon).unwrap_or(WeaponId::MobileMg42);
+                    let fallback = weapon_id_or_mod_fallback_for(ctx.game_profile, ent.weapon)
+                        .unwrap_or(WeaponId::MobileMg42);
                     ctx.weapon_assets
-                        .get_override(weapon)
+                        .get_override_raw(ent.weapon)
                         .and_then(|ov| ov.overheat_sound.as_deref())
-                        .unwrap_or_else(|| overheat_sound_path(weapon))
+                        .unwrap_or_else(|| overheat_sound_path(fallback))
                 };
                 start_sound(out, ent.number, CHAN_AUTO, 0, sound, origin, 1.0);
                 out.vfx.push(CGameVfxEvent {
@@ -259,18 +295,19 @@ impl EventDispatcher {
                     origin,
                     1.0,
                 );
-                if event == EntityEvent::ChangeWeapon2
-                    && let Some(alt) = WeaponId::from_i32(weapon_entry(ent.weapon).weap_alts)
-                        .filter(|&w| w != WeaponId::None)
-                {
-                    let switch = ctx
-                        .weapon_assets
-                        .switch_sound(alt)
-                        .or_else(|| weapon_switch_sound_path(alt));
-                    if let Some(switch) = switch
-                        && !switch.is_empty()
-                    {
-                        start_sound(out, ent.number, CHAN_WEAPON, 0, switch, origin, 1.0);
+                if event == EntityEvent::ChangeWeapon2 {
+                    let alt_raw = weapon_entry_for(ctx.game_profile, ent.weapon).weap_alts;
+                    if alt_raw != 0 {
+                        let alt_fallback = weapon_id_or_mod_fallback_for(ctx.game_profile, alt_raw);
+                        let switch = ctx
+                            .weapon_assets
+                            .switch_sound_raw(alt_raw)
+                            .or_else(|| alt_fallback.and_then(weapon_switch_sound_path));
+                        if let Some(switch) = switch
+                            && !switch.is_empty()
+                        {
+                            start_sound(out, ent.number, CHAN_WEAPON, 0, switch, origin, 1.0);
+                        }
                     }
                 }
             }
@@ -320,11 +357,12 @@ impl EventDispatcher {
                 });
             }
             EntityEvent::Spinup => {
-                let weapon = WeaponId::from_i32(ent.weapon).unwrap_or(WeaponId::None);
+                let fallback = weapon_id_or_mod_fallback_for(ctx.game_profile, ent.weapon)
+                    .unwrap_or(WeaponId::None);
                 let sound = ctx
                     .weapon_assets
-                    .spinup_sound(weapon)
-                    .unwrap_or(match weapon {
+                    .spinup_sound_raw(ent.weapon)
+                    .unwrap_or(match fallback {
                         WeaponId::Mortar
                         | WeaponId::MortarSet
                         | WeaponId::Mortar2

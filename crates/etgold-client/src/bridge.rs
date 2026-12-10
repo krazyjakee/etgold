@@ -850,7 +850,7 @@ pub(crate) fn limbo_commit_commands(
 
 /// Resolves a Limbo primary weapon label to its internal weapon slot (`0..64`), including
 /// community mod weapons (`M97 Shotgun`, `BAR`, `StG 44`, `Venom`).
-fn limbo_primary_weapon_internal(
+pub(crate) fn limbo_primary_weapon_internal(
     name: &str,
     game: ServerGame,
     team: etgold_cgame::Team,

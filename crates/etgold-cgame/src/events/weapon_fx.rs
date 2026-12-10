@@ -2,19 +2,19 @@ use etgold_net::EntityState;
 use etgold_physics::CONTENTS_WATER;
 use glam::Vec3;
 
-use crate::bg_public::{EF_AAGUN_ACTIVE, EF_MOUNTEDTANK, EF_ZOOMING};
+use crate::bg_public::{EF_AAGUN_ACTIVE, EF_MOUNTEDTANK, EF_ZOOMING, ET_PLAYER};
 use crate::engine_api::{
     CGameAudioEvent, CGameDecalEvent, CGameHitEvent, CGameLightEvent, CGameOutput, CGameShotEvent,
     CGameVfxEvent, DecalKind, HitEventKind, SOUND_RANGE_DEFAULT, ShotHand, VfxKind,
 };
-use crate::weapons::{SoundSurface, WeaponId, player_mounted};
+use crate::weapons::{SoundSurface, WeaponId, player_mounted, weapon_id_or_mod_fallback_for};
 
 use super::muzzle::{
     bullet_impact_surface, bullet_water_surface, is_mounted_tank_browning, muzzle_point,
 };
 use super::sounds::{
-    resolve_bullet_impact_sound, resolve_explosion_sounds, resolve_knife_impact_sound,
-    start_fixed_sound, weapon_fire_sounds,
+    resolve_bullet_impact_sound_raw, resolve_explosion_sounds, resolve_knife_impact_sound,
+    start_fixed_sound, weapon_fire_sounds_raw,
 };
 use super::{EntityEvent, EventContext, EventDispatcher, decode_byte_dir};
 
@@ -183,7 +183,7 @@ impl EventDispatcher {
                 WeaponId::MobileMg42
             }
         } else {
-            WeaponId::from_i32(ent.weapon).unwrap_or(WeaponId::Mp40)
+            weapon_id_or_mod_fallback_for(ctx.game_profile, ent.weapon).unwrap_or(WeaponId::Mp40)
         };
         let def = weapon.def();
         let hand = if mounted {
@@ -218,8 +218,9 @@ impl EventDispatcher {
             }
         } else {
             let rand = self.rand();
-            weapon_fire_sounds(
+            weapon_fire_sounds_raw(
                 ctx.weapon_assets,
+                ent.weapon,
                 weapon,
                 event == EntityEvent::FireWeaponLastShot,
                 rand,
@@ -290,11 +291,71 @@ impl EventDispatcher {
         ctx: &EventContext<'_>,
         out: &mut CGameOutput,
     ) {
+        // No Quarter (`g_simpleBullets 1`): `G_AddEvent(attacker, EV_BULLET, seed)` attaches
+        // `EV_BULLET` directly to the shooter's `ET_PLAYER` entity instead of spawning a temp
+        // entity at the impact point. Trace forward from the shooter's muzzle so we never
+        // misread `ent.origin` as an impact at the shooter or `otherEntityNum2 == 0` as flesh.
+        if ent.e_type == ET_PLAYER {
+            let shooter = ent.number;
+            let shooter_zoomed = (shooter == ctx.local_client_num
+                && ctx.view_e_flags & EF_ZOOMING != 0)
+                || ent.e_flags & EF_ZOOMING != 0;
+            if shooter_zoomed {
+                return;
+            }
+            let Some(muzzle) = muzzle_point(ctx, shooter) else {
+                return;
+            };
+            let angles = if shooter == ctx.local_client_num {
+                ctx.view_angles
+            } else {
+                ent.apos.tr_base
+            };
+            let (forward, _, _) = etgold_physics::angle_vectors(angles);
+            let far = muzzle + forward * 8192.0;
+            let (impact, normal, hit_world) = match ctx.clipmap {
+                Some(clip) => {
+                    let tr = clip.box_trace(
+                        muzzle,
+                        far,
+                        Vec3::ZERO,
+                        Vec3::ZERO,
+                        0,
+                        etgold_physics::MASK_SHOT,
+                    );
+                    (tr.end_pos, tr.plane_normal, tr.fraction < 1.0)
+                }
+                None => (far, -forward, false),
+            };
+            out.vfx.push(CGameVfxEvent {
+                kind: VfxKind::BulletTracer,
+                origin: muzzle,
+                direction_or_end: impact,
+                scale: 1.0,
+                color: [1.0, 0.9, 0.6, 0.9],
+                duration_ms: 90,
+            });
+            if hit_world {
+                emit_bullet_impact(out, impact, normal, false);
+                if let Some(surface) = bullet_impact_surface(ctx, Some(muzzle), impact) {
+                    let (sound, volume) = resolve_bullet_impact_sound_raw(
+                        ctx.weapon_assets,
+                        ent.weapon,
+                        surface,
+                        self.rand(),
+                    );
+                    start_fixed_sound(out, &sound, impact, volume);
+                }
+            }
+            return;
+        }
         // `cg_event.c:2548-2550`: `Bullet_Fire_Extended` passes `&hitType` to
         // `G_DamageExt` and carries the attacker's hit confirmation directly on the
         // `EV_BULLET` temp entity (`otherEntityNum` = shooter, `modelindex` = hitType)
         // instead of emitting `EV_PLAYER_HIT`. Play it before `CG_Bullet`.
-        if let Some(kind) = HitEventKind::from_wire(ent.modelindex) {
+        if ctx.game_profile.is_legacy()
+            && let Some(kind) = HitEventKind::from_wire(ent.modelindex)
+        {
             out.hits.push(CGameHitEvent {
                 attacker_client_num: ent.other_entity_num,
                 kind,
@@ -358,15 +419,18 @@ impl EventDispatcher {
         }
         // `CG_MissileHitWall`'s bullet `impactSound` for the surface hit (`.weap`
         // override first, falling back to stock clips and `impactSoundVolume 64`).
-        let weapon = WeaponId::from_i32(ent.weapon).unwrap_or(WeaponId::None);
         let surface = if flesh {
             Some(SoundSurface::Flesh)
         } else {
             bullet_impact_surface(ctx, muzzle, impact)
         };
         if let Some(surface) = surface {
-            let (sound, volume) =
-                resolve_bullet_impact_sound(ctx.weapon_assets, weapon, surface, self.rand());
+            let (sound, volume) = resolve_bullet_impact_sound_raw(
+                ctx.weapon_assets,
+                ent.weapon,
+                surface,
+                self.rand(),
+            );
             start_fixed_sound(out, &sound, impact, volume);
         }
     }

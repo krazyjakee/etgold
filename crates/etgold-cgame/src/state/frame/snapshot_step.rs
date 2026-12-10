@@ -11,9 +11,10 @@ use crate::bg_public::{
 };
 use crate::classes::Team;
 use crate::engine_api::{
-    CGameAudioEvent, CGameFrameInput, CGameHudAlert, CGameOutput, CHAN_ITEM, CHAN_WEAPON,
-    HudAlertChannel, SOUND_RANGE_DEFAULT,
+    CGameAudioEvent, CGameFrameInput, CGameHitEvent, CGameHudAlert, CGameOutput, CHAN_ITEM,
+    CHAN_WEAPON, HitEventKind, HudAlertChannel, SOUND_RANGE_DEFAULT,
 };
+use crate::profile::GameProfile;
 use crate::events::{EventContext, et_events_base};
 use crate::interp::{
     InterpolatedEntity, SOLID_BMODEL, find_entity_by_num, find_interpolated_by_num,
@@ -413,6 +414,42 @@ impl CGameRuntime {
             .interpolator
             .snap()
             .map_or(predicted_ps, |s| &s.player_state);
+
+        // `CG_CheckLocalSounds`: non-ET:Legacy game modules (No Quarter, ETPro, Jaymod, silEnT,
+        // N!tmod) confirm enemy/team hits via `ps.persistant[PERS_HITS]` (slot 1) instead of
+        // ET:Legacy's `EV_PLAYER_HIT` / `EV_BULLET.modelindex`. No Quarter additionally increments
+        // `ps.persistant[PERS_HEADSHOTS]` (slot 6) on headshots.
+        if !self.state.game_profile.is_legacy()
+            && let Some(snap) = self.interpolator.snap()
+        {
+            const PERS_HITS: usize = 1;
+            const PERS_HEADSHOTS: usize = 6;
+            let ps = &snap.player_state;
+            let cur = (
+                ps.client_num,
+                ps.persistant[PERS_HITS],
+                ps.persistant[PERS_HEADSHOTS],
+            );
+            if !step.this_frame_teleport
+                && let Some((prev_client, prev_hits, prev_hs)) = self.last_hit_state
+                && prev_client == cur.0
+                && cur.1 != prev_hits
+                && cur.1 != 0
+            {
+                let kind = if cur.1 < prev_hits {
+                    HitEventKind::Team
+                } else if self.state.game_profile == GameProfile::NoQuarter && cur.2 > prev_hs {
+                    HitEventKind::Head
+                } else {
+                    HitEventKind::Body
+                };
+                out.hits.push(CGameHitEvent {
+                    attacker_client_num: ps.client_num,
+                    kind,
+                });
+            }
+            self.last_hit_state = Some(cur);
+        }
 
         let team_of = |c: i32| {
             self.state

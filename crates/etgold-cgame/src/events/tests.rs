@@ -49,6 +49,8 @@ fn test_player(client_num: i32, name: &str) -> PlayerInfo {
         latched_class: PlayerClass::Soldier,
         weapon: WeaponId::None,
         latched_weapon: WeaponId::None,
+        raw_weapon: 0,
+        raw_latched_weapon: 0,
         rank: 0,
         medals: 0,
         skill_levels: [0; SK_NUM_SKILLS],

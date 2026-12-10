@@ -94,6 +94,7 @@ pub fn sync_live_entities_system(
     }
     world.was_active = true;
 
+    weapons.sync_game_profile(session.cgame.game_profile());
     if let Some(vfs) = &vfs {
         weapons.sync_vfs(&vfs.vfs);
         world.assets.sync_vfs(&vfs.vfs);

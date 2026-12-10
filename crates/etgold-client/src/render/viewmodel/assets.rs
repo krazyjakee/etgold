@@ -150,6 +150,8 @@ pub struct ViewModelRig {
     pub(super) texture_epoch: u32,
     /// Active visual preset the content was built with (rebuilt on `Classic` <-> `ET Gold` toggle).
     pub(super) preset: VisualPreset,
+    /// Active server game profile the content was built with (rebuilt across mod switches).
+    pub(super) game_profile: etgold_physics::GameProfile,
 }
 
 /// Reusable scratch buffers and cached cvar state for [`super::sync_viewmodel_system`].

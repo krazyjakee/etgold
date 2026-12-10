@@ -89,14 +89,21 @@ pub fn sync_limbo_from_server(limbo: &mut LimboViewModel, state: &CGameState) {
         let class = crate::bridge::viewmodels::ui_class(local.latched_class);
         let class_changed = limbo.selected_class != class;
         limbo.selected_class = class;
-        // `CS_PLAYERS` weapons are the server's `weapon_t`.
-        let wire = local.latched_weapon.as_i32();
-        let weapon = WeaponId::from_i32(limbo.server_game.weapon_from_wire(wire));
-        if weapon.is_some()
-            && let Some(&label) = limbo
-                .primary_weapons()
-                .iter()
-                .find(|&&w| weapon_number_in_game(limbo, w) == weapon)
+        // `CS_PLAYERS` weapons are the server's `weapon_t` (including mod weapons >= 50).
+        let wire = if local.raw_latched_weapon != 0 {
+            local.raw_latched_weapon
+        } else {
+            local.latched_weapon.as_i32()
+        };
+        let internal = limbo.server_game.weapon_from_wire(wire);
+        if internal != 0
+            && let Some(&label) = limbo.primary_weapons().iter().find(|&&w| {
+                crate::bridge::limbo_primary_weapon_internal(
+                    w,
+                    limbo.server_game,
+                    cg_team(limbo.selected_team),
+                ) == Some(internal)
+            })
         {
             label.clone_into(&mut limbo.selected_weapon);
         }

@@ -29,7 +29,7 @@ use crate::territory::{
 use crate::view::ViewState;
 use crate::weapons::{
     DEFAULT_NO_AMMO_SOUND, ViewModelState, WeaponAssetTable, WeaponId, WeaponSelectContext,
-    WeaponSelection, weap_file_path,
+    WeaponSelection, weap_file_path, weap_file_paths_for,
 };
 
 mod autoswitch;
@@ -132,6 +132,9 @@ pub struct CGameRuntime {
     /// `cg.grenadeLastTime` (`CG_AddSoundWeapon`): tracks the countdown of `ps.grenadeTimeLeft`
     /// so `gren_timer4..1.wav` pulse once per second while cooking a hand grenade.
     grenade_last_time: i32,
+    /// Last authoritative `(client_num, persistant[PERS_HITS], persistant[PERS_HEADSHOTS])`
+    /// observed for non-ET:Legacy hit-confirmation sounds & markers (`CG_CheckLocalSounds`).
+    last_hit_state: Option<(i32, i16, i16)>,
     /// `ET_MISSILE` `WP_LANDMINE` entities already triggered (`effect1Time == 2`), so
     /// `sound/weapons/landmine/mine_on.wav` plays once per step-on activation.
     triggered_mines: Vec<i32>,
@@ -173,6 +176,20 @@ impl CGameRuntime {
             };
             if let Err(err) = self.weapon_assets.load_weap_text(id, &text) {
                 debug!(%path, %err, "skipping unparsable weapon script");
+            }
+        }
+        let game = self.state.game_profile;
+        for weapon in 56..64_i32 {
+            for path in weap_file_paths_for(game, weapon) {
+                let Some(text) = read(&path) else {
+                    continue;
+                };
+                match self.weapon_assets.load_weap_text_raw(weapon, &text) {
+                    Ok(()) => break,
+                    Err(err) => {
+                        debug!(%path, weapon, %err, "skipping unparsable mod weapon script");
+                    }
+                }
             }
         }
         self.weapon_assets.len()
@@ -237,6 +254,7 @@ impl CGameRuntime {
             tank_engine: crate::tank_audio::TankEngineAudio::default(),
             underwater_loop: false,
             grenade_last_time: 0,
+            last_hit_state: None,
             triggered_mines: Vec::new(),
             frame_triggered_mines: Vec::new(),
             local_tick_interp: LocalTickInterp::default(),
@@ -490,6 +508,7 @@ impl CGameRuntime {
         self.latest_view_base_origin = Vec3::ZERO;
         self.crouch_eye_in_water = false;
         self.grenade_last_time = 0;
+        self.last_hit_state = None;
         self.dynamic_colliders_scratch.clear();
         self.tank_hulls_scratch.clear();
         self.frame_vehicle_moves_scratch.clear();
@@ -625,6 +644,7 @@ impl CGameModule for CGameRuntime {
         self.latest_view_base_origin = Vec3::ZERO;
         self.crouch_eye_in_water = false;
         self.grenade_last_time = 0;
+        self.last_hit_state = None;
         self.dynamic_colliders_scratch.clear();
         self.tank_hulls_scratch.clear();
         self.frame_vehicle_moves_scratch.clear();
@@ -668,6 +688,7 @@ impl CGameModule for CGameRuntime {
         self.latest_view_base_origin = Vec3::ZERO;
         self.crouch_eye_in_water = false;
         self.grenade_last_time = 0;
+        self.last_hit_state = None;
         self.dynamic_colliders_scratch.clear();
         self.tank_hulls_scratch.clear();
         self.frame_vehicle_moves_scratch.clear();

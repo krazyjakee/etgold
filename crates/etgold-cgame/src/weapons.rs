@@ -36,8 +36,8 @@ mod viewmodel;
 
 pub use assets::{
     ModWeaponMeta, WeaponAssetOverride, WeaponAssetTable, mod_weapon_metadata,
-    mod_weapon_metadata_for, weap_file_name, weap_file_path, weapon_id_or_mod_fallback,
-    weapon_id_or_mod_fallback_for,
+    mod_weapon_metadata_for, weap_file_name, weap_file_path, weap_file_paths_for,
+    weapon_id_or_mod_fallback, weapon_id_or_mod_fallback_for,
 };
 pub use banks::{
     DEFAULT_NO_AMMO_SOUND, MAX_WEAP_BANKS_MP, MAX_WEAPS_IN_BANK_MP, WEAPON_BANKS_MP,

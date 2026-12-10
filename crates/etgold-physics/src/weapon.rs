@@ -272,8 +272,8 @@ pub fn pm_weapon_use_ammo(
     }
 }
 
-fn idle_anim_for_weapon(weapon: i32) -> i32 {
-    if weapon_has_type(weapon, WEAPON_TYPE_SET | WEAPON_TYPE_RIFLENADE) {
+fn idle_anim_for_weapon(game: crate::GameProfile, weapon: i32) -> i32 {
+    if weapon_entry_for(game, weapon).kind & (WEAPON_TYPE_SET | WEAPON_TYPE_RIFLENADE) != 0 {
         WEAP_IDLE2
     } else {
         WEAP_IDLE1
@@ -283,7 +283,8 @@ fn idle_anim_for_weapon(weapon: i32) -> i32 {
 /// `PM_ReloadAnimForWeapon`.
 fn reload_anim_for_weapon(config: &PmoveConfig, weapon: i32) -> i32 {
     if fast_reload(config, weapon)
-        || weapon_has_type(weapon, WEAPON_TYPE_SET | WEAPON_TYPE_RIFLENADE)
+        || weapon_entry_for(config.game, weapon).kind & (WEAPON_TYPE_SET | WEAPON_TYPE_RIFLENADE)
+            != 0
     {
         WEAP_RELOAD2
     } else {
@@ -320,7 +321,10 @@ pub fn pm_cool_weapons(ps: &mut PmovePlayerState, config: &PmoveConfig, pml: &Pm
     let cool_scale = if fast_cooling { 2.0 } else { 1.0 };
     ps.ext.weap_heat[dummy] = ps.ammo[dummy] as f32 + ps.ext.weap_heat[dummy] % 1.0;
 
-    for wp in 1..WP_NUM_WEAPONS as i32 {
+    for wp in 1..64_i32 {
+        if !is_valid_weapon_for(config.game, wp) {
+            continue;
+        }
         let wd = weapon_entry_for(config.game, wp);
         if wd.max_heat != 0 && (owns_weapon(ps.weapons, wp) || wp == WP_DUMMY_MG42) {
             let heat = &mut ps.ext.weap_heat[wp as usize];
@@ -369,7 +373,7 @@ pub fn pm_adjust_aim_spread_scale(
         return;
     }
 
-    let wd = weapon_entry(ps.weapon);
+    let wd = weapon_entry_for(config.game, ps.weapon);
     let mut wpn_scale = wd.spread_scale;
     let (increase, decrease) = if wpn_scale != 0.0 {
         if wd.kind & WEAPON_TYPE_SCOPED != 0
@@ -656,7 +660,7 @@ pub fn pm_weapon(
         }
         RAISING => {
             ps.weaponstate = READY;
-            start_weapon_anim(ps, cmd, idle_anim_for_weapon(current));
+            start_weapon_anim(ps, cmd, idle_anim_for_weapon(config.game, current));
             return;
         }
         RAISING_TORELOAD => {
@@ -668,7 +672,7 @@ pub fn pm_weapon(
     }
 
     if ps.eflags.contains(EntityFlags::PRONE_MOVING) && !delayed_fire {
-        let idle = idle_anim_for_weapon(ps.weapon);
+        let idle = idle_anim_for_weapon(config.game, ps.weapon);
         continue_weapon_anim(ps, cmd, idle);
         return;
     }
@@ -690,7 +694,7 @@ pub fn pm_weapon(
         ps.weapon_delay = 0;
         if ps.weaponstate == FIRING {
             // You were just firing, time to relax.
-            let idle = idle_anim_for_weapon(ps.weapon);
+            let idle = idle_anim_for_weapon(config.game, ps.weapon);
             continue_weapon_anim(ps, cmd, idle);
         }
         ps.weaponstate = READY;
@@ -709,7 +713,7 @@ pub fn pm_weapon(
     // Don't allow firing underwater.
     if ps.water_level == 3 && wd.attributes & ATTRIBUT_FIRE_UNDERWATER == 0 {
         bg_add_predictable_event(ps, EV_NOFIRE_UNDERWATER, 0);
-        let idle = idle_anim_for_weapon(ps.weapon);
+        let idle = idle_anim_for_weapon(config.game, ps.weapon);
         continue_weapon_anim(ps, cmd, idle);
         ps.weapon_time = 500;
         ps.weapon_delay = 0; // Avoid insta-fire after water exit on delayed weapon attacks.
@@ -780,7 +784,7 @@ pub fn pm_weapon(
     // Check for out of ammo.
     if wd.uses > pm_weapon_ammo_available(ps, config, ps.weapon) {
         bg_add_predictable_event(ps, EV_NOAMMO, 0);
-        let idle = idle_anim_for_weapon(ps.weapon);
+        let idle = idle_anim_for_weapon(config.game, ps.weapon);
         continue_weapon_anim(ps, cmd, idle);
         ps.weapon_time += 500;
         ps.weapon_delay = 0; // Avoid unwanted 2nd click firing on delayed weapon attacks.

@@ -242,7 +242,7 @@ pub(super) fn pm_finish_weapon_reload(
     let weapon = ps.weapon;
     pm_reload_clip(ps, game, weapon);
     ps.weaponstate = READY;
-    start_weapon_anim(ps, cmd, idle_anim_for_weapon(weapon));
+    start_weapon_anim(ps, cmd, idle_anim_for_weapon(game, weapon));
 }
 
 /// `PM_CheckForReload`.

@@ -285,6 +285,8 @@ pub fn sync_viewmodel_system(
             variant,
         )
     };
+    let game_profile = session.cgame.game_profile();
+    cache.sync_game_profile(game_profile);
     let vfs_id = Arc::as_ptr(&vfs.vfs) as usize;
     let map_ptr = loaded_map
         .as_deref()
@@ -296,12 +298,14 @@ pub fn sync_viewmodel_system(
         || rig.map_ptr != map_ptr
         || rig.texture_epoch != texture_epoch
         || rig.preset != preset
+        || rig.game_profile != game_profile
     {
         rig.despawn_content(&mut commands);
         rig.vfs_id = vfs_id;
         rig.map_ptr = map_ptr;
         rig.texture_epoch = texture_epoch;
         rig.preset = preset;
+        rig.game_profile = game_profile;
     }
     if rig.key != Some((rig_weapon, team, shader_variant)) {
         // The viewmodel tints its own (uncached) materials in place from the eye position.
@@ -531,7 +535,12 @@ pub fn sync_viewmodel_system(
             ps.leanf,
             weapon,
         );
-        hand_origin += view_axis * (offset + scratch.gun_offset + glam::Vec3::new(0.0, 0.0, fov_z));
+        let weap_offset = assets
+            .file
+            .offset
+            .map_or(glam::Vec3::ZERO, glam::Vec3::from);
+        hand_origin +=
+            view_axis * (offset + weap_offset + scratch.gun_offset + glam::Vec3::new(0.0, 0.0, fov_z));
         hand_angles += sway;
         let hand_axis = angles_to_axis(hand_angles);
         if scratch.gun_fov_offset == 0 {

@@ -176,6 +176,12 @@ pub struct PlayerInfo {
     pub weapon: WeaponId,
     /// Latched weapon selected in Limbo for next respawn.
     pub latched_weapon: WeaponId,
+    /// Raw wire `w` weapon ID from `CS_PLAYERS` (preserves extended mod weapons `>= 50`).
+    #[serde(default)]
+    pub raw_weapon: i32,
+    /// Raw wire `lw` latched weapon ID from `CS_PLAYERS` (preserves extended mod weapons `>= 50`).
+    #[serde(default)]
+    pub raw_latched_weapon: i32,
     /// Military rank (`0..=10`).
     pub rank: u8,
     /// Earned medals bitmask.
@@ -231,16 +237,16 @@ impl PlayerInfo {
             .and_then(|v| v.parse::<i32>().ok())
             .and_then(PlayerClass::from_i32)
             .unwrap_or(class);
-        let weapon = info
+        let raw_weapon = info
             .get("w")
             .and_then(|v| v.parse::<i32>().ok())
-            .and_then(WeaponId::from_i32)
-            .unwrap_or(WeaponId::None);
-        let latched_weapon = info
+            .unwrap_or(0);
+        let raw_latched_weapon = info
             .get("lw")
             .and_then(|v| v.parse::<i32>().ok())
-            .and_then(WeaponId::from_i32)
-            .unwrap_or(weapon);
+            .unwrap_or(raw_weapon);
+        let weapon = WeaponId::from_i32(raw_weapon).unwrap_or(WeaponId::None);
+        let latched_weapon = WeaponId::from_i32(raw_latched_weapon).unwrap_or(weapon);
         let rank = info
             .get("r")
             .and_then(|v| v.parse::<u8>().ok())
@@ -284,6 +290,8 @@ impl PlayerInfo {
             latched_class,
             weapon,
             latched_weapon,
+            raw_weapon,
+            raw_latched_weapon,
             rank,
             medals,
             skill_levels,

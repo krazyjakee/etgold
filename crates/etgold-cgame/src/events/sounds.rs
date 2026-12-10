@@ -174,17 +174,29 @@ pub(super) fn resolve_knife_impact_sound(
 
 /// Resolve bullet impact sound and volume from `.weap` `impactSound` / `impactSoundVolume`,
 /// falling back to [`stock_bullet_impact_sound`] and volume `64`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn resolve_bullet_impact_sound(
     assets: &WeaponAssetTable,
     weapon: WeaponId,
     surface: SoundSurface,
     variant: u32,
 ) -> (String, f32) {
+    resolve_bullet_impact_sound_raw(assets, weapon.as_i32(), surface, variant)
+}
+
+/// Resolve bullet impact sound and volume for any internal weapon ID (`0..64`, including extended
+/// mod weapons), checking its `.weap` override before falling back to stock clips.
+pub(super) fn resolve_bullet_impact_sound_raw(
+    assets: &WeaponAssetTable,
+    weapon: i32,
+    surface: SoundSurface,
+    variant: u32,
+) -> (String, f32) {
     let sound = assets
-        .impact_sound(weapon, surface, variant as usize, true)
+        .impact_sound_raw(weapon, surface, variant as usize, true)
         .map(str::to_owned)
         .unwrap_or_else(|| stock_bullet_impact_sound(surface, variant));
-    let volume = vcontrol_volume(assets.impact_sound_volume(weapon).unwrap_or(64));
+    let volume = vcontrol_volume(assets.impact_sound_volume_raw(weapon).unwrap_or(64));
     (sound, volume)
 }
 
@@ -387,14 +399,27 @@ pub(super) fn fx_sound_path(parm: i32, variant: u32) -> &'static str {
 /// `CG_FireWeapon` sound choice: a random `flashSound` (or `lastShotSound` for
 /// `EV_FIRE_WEAPON_LASTSHOT`) and the `flashEchoSound` of the same index; without a `.weap`
 /// override the stock fire sound and no echo.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn weapon_fire_sounds(
     assets: &WeaponAssetTable,
     weapon: WeaponId,
     last_shot: bool,
     rand: u32,
 ) -> (Option<String>, Option<String>) {
-    let Some(ov) = assets.get_override(weapon) else {
-        let stock = weapon.def().fire_sound_path;
+    weapon_fire_sounds_raw(assets, weapon.as_i32(), weapon, last_shot, rand)
+}
+
+/// `CG_FireWeapon` sound choice for any internal weapon ID (`0..64`, including extended mod
+/// weapons), checking the mod weapon's `.weap` override before falling back to `fallback`.
+pub(super) fn weapon_fire_sounds_raw(
+    assets: &WeaponAssetTable,
+    raw_weapon: i32,
+    fallback: WeaponId,
+    last_shot: bool,
+    rand: u32,
+) -> (Option<String>, Option<String>) {
+    let Some(ov) = assets.get_override_raw(raw_weapon) else {
+        let stock = fallback.def().fire_sound_path;
         return ((!stock.is_empty()).then(|| stock.to_owned()), None);
     };
     let pick = |list: &[String]| -> Option<usize> {
@@ -411,7 +436,7 @@ pub(super) fn weapon_fire_sounds(
         echo = ov.flash_echo_sounds.get(c).cloned();
     }
     if fire.is_none() {
-        let stock = weapon.def().fire_sound_path;
+        let stock = fallback.def().fire_sound_path;
         fire = (!stock.is_empty()).then(|| stock.to_owned());
     }
     (fire, echo)

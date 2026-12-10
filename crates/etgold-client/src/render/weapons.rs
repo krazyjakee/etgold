@@ -6,8 +6,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use etgold_cgame::weapons::WeaponId;
+use etgold_cgame::weapons::{
+    WeaponId, mod_weapon_metadata_for, weap_file_paths_for, weapon_id_or_mod_fallback_for,
+};
 use etgold_models::{Md3Model, SkinMapping, WeaponAnimation, WeaponFile, load_weapon_config};
+use etgold_physics::GameProfile;
 use etgold_vfs::Vfs;
 use tracing::debug;
 
@@ -243,6 +246,8 @@ impl WeaponAssets {
 pub struct WeaponAssetCache {
     vfs_id: usize,
     vfs_sig: u64,
+    /// Active server game profile used to resolve extended mod weapons (`56..64`).
+    game_profile: GameProfile,
     /// `(map_ptr, texture_epoch, preset)` that GPU [`Self::parts`] handles were built against:
     /// any change flushes GPU handles while preserving CPU `.weap`/`.md3`/`.skin` caches.
     gpu_state: Option<(usize, u64, VisualPreset)>,
@@ -262,14 +267,26 @@ impl WeaponAssetCache {
         }
         let sig = super::bsp_loader::vfs_content_signature(vfs);
         if self.vfs_sig != 0 && self.vfs_sig != sig {
+            let game_profile = self.game_profile;
             *self = Self {
                 vfs_id: id,
                 vfs_sig: sig,
+                game_profile,
                 ..Self::default()
             };
         } else {
             self.vfs_id = id;
             self.vfs_sig = sig;
+        }
+    }
+
+    /// Updates the active [`GameProfile`] and flushes cached weapon definitions if it changed
+    /// (extended mod slots `56..64` map to different weapons across Jaymod, silEnT, ETJump, and
+    /// No Quarter).
+    pub fn sync_game_profile(&mut self, game: GameProfile) {
+        if self.game_profile != game {
+            self.game_profile = game;
+            self.weapons.clear();
         }
     }
 
@@ -290,6 +307,7 @@ impl WeaponAssetCache {
         Self {
             vfs_id: self.vfs_id,
             vfs_sig: self.vfs_sig,
+            game_profile: self.game_profile,
             gpu_state: None,
             weapons: self.weapons.clone(),
             models: self.models.clone(),
@@ -338,7 +356,7 @@ impl WeaponAssetCache {
     pub fn prewarm_stock(&mut self, vfs: &Vfs) -> Vec<String> {
         let mut shaders = Vec::new();
         for weapon in 1..64 {
-            if weap_file_name(weapon).is_none() {
+            if weap_file_paths_for(self.game_profile, weapon).is_empty() {
                 continue;
             }
             let assets = self.weapon(vfs, weapon);
@@ -431,27 +449,46 @@ impl WeaponAssetCache {
         if let Some(w) = self.weapons.get(&weapon) {
             return Arc::clone(w);
         }
-        let fallback = fallback_weapon_file(weapon);
-        let mut file = match weap_file_path(weapon)
-            .map(|p| (WeaponFile::load_from_vfs_with_diagnostics(vfs, &p), p))
-        {
-            Some((Ok(parsed), path)) => {
-                for diag in &parsed.diagnostics {
-                    debug!(
-                        path,
-                        line = diag.line,
-                        message = %diag.message,
-                        "weapon file diagnostic"
-                    );
+        let fallback_id = weapon_id_or_mod_fallback_for(self.game_profile, weapon);
+        let fallback = fallback_weapon_file(fallback_id.map_or(weapon, WeaponId::as_i32));
+        let paths = weap_file_paths_for(self.game_profile, weapon);
+        let mut loaded_from_weap = None;
+        for path in &paths {
+            match WeaponFile::load_from_vfs_with_diagnostics(vfs, path) {
+                Ok(parsed) => {
+                    for diag in &parsed.diagnostics {
+                        debug!(
+                            path,
+                            line = diag.line,
+                            message = %diag.message,
+                            "weapon file diagnostic"
+                        );
+                    }
+                    loaded_from_weap = Some(parsed.file);
+                    break;
                 }
-                parsed.file
+                Err(err) => {
+                    debug!(path, %err, "weapon file unavailable, trying next candidate");
+                }
             }
-            Some((Err(err), path)) => {
-                debug!(path, %err, "weapon file unavailable, using weapon table models");
-                fallback.clone()
-            }
-            None => fallback.clone(),
-        };
+        }
+        // For extended mod weapons (`>= 56`) whose custom `.weap` (or `handsModel`) is absent from
+        // the mounted `.pk3`s, inherit the full rigged fallback stock weapon assets (hands,
+        // `weapon.cfg`, `tag_weapon`, parts) rather than rendering a bare gun model at `(0,0,0)`.
+        let has_usable_rig = loaded_from_weap.as_ref().is_some_and(|f| {
+            f.hands_model
+                .as_deref()
+                .is_some_and(|p| self.model(vfs, p).is_some())
+        });
+        if weapon >= 56
+            && !has_usable_rig
+            && let Some(meta) = mod_weapon_metadata_for(self.game_profile, weapon)
+        {
+            let fallback_assets = self.weapon(vfs, meta.fallback_weapon.as_i32());
+            self.weapons.insert(weapon, Arc::clone(&fallback_assets));
+            return fallback_assets;
+        }
+        let mut file = loaded_from_weap.unwrap_or_else(|| fallback.clone());
         if file.missile_model.is_none() {
             file.missile_model = fallback.missile_model;
         }
