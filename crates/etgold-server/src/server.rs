@@ -36,6 +36,7 @@ use crate::anticheat::{
     AdminReviewState, DEFAULT_DEMO_BUFFER_MAX_BYTES, DemoPlayerPose, RollingDemoBuffer,
     SuspicionTracker,
 };
+use crate::bots::omnibot_compat::BotEngine;
 use crate::bots::{BotCvarOverrides, BotRuntime};
 use crate::challenge::ChallengeTable;
 use crate::client::ClientSlotState;
@@ -381,6 +382,10 @@ impl DedicatedServer {
         let interest_threads = thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 16));
         let now = Instant::now();
 
+        let bot_engine = cvars
+            .get_str("bot_engine")
+            .map_or(BotEngine::Auto, BotEngine::parse);
+
         let mut state = ServerState {
             config,
             cvars,
@@ -403,6 +408,7 @@ impl DedicatedServer {
             xpsave_cvars_dirty: false,
             demo_cvars_dirty: false,
             bot_cvars_dirty: true,
+            bot_engine,
             bot_cvar_overrides,
             pure_manifest,
             mode: initial_mode,
@@ -614,6 +620,12 @@ impl DedicatedServer {
     #[must_use]
     pub const fn bot_runtime(&self) -> &BotRuntime {
         &self.bot_runtime
+    }
+
+    /// Configured bot backend selection (`bot_engine`: `auto` | `native` | `omnibot`).
+    #[must_use]
+    pub const fn bot_engine(&self) -> BotEngine {
+        self.state.bot_engine
     }
 
     /// Active `ENAV1` navigation mesh for the current map, if loaded.

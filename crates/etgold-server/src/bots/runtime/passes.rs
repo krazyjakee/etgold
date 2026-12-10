@@ -636,7 +636,8 @@ impl BotRuntime {
                 {
                     let cmd = format!("setspawnpt {}", spawn.entity_index);
                     if brain.last_spawn_cmd.as_deref() != Some(cmd.as_str()) {
-                        brain.last_spawn_cmd = Some(cmd);
+                        brain.last_spawn_cmd = Some(cmd.clone());
+                        extra_commands.entry(slot).or_default().push(cmd);
                     }
                 }
             }

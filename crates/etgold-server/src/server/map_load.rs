@@ -191,7 +191,9 @@ impl super::DedicatedServer {
     ) -> Result<(), ServerError> {
         let now = Instant::now();
         let prev_mode = self.state.mode;
+        let prev_native_bots = self.native_bots_enabled();
         let next_mode = descriptor.required_mode();
+        let next_native_bots = self.state.bot_engine.uses_native_runtime(next_mode);
 
         // Shut down previous map cleanly in the currently active game host.
         if self.game_initialized {
@@ -205,9 +207,9 @@ impl super::DedicatedServer {
             self.state.fs_close(handle);
         }
 
-        // Classic maps rely on `qagame`'s Omni-Bot while Native maps run ETGold's native
-        // `BotRuntime`. Never carry bot slots across a Classic <-> Native mode boundary.
-        if prev_mode != next_mode {
+        // Never carry bot slots across a native <-> Omni-Bot engine ownership boundary so
+        // `BotRuntime` and `qagame`'s Omni-Bot never inherit each other's client slots.
+        if prev_native_bots != next_native_bots {
             let bot_slots: Vec<usize> = self
                 .state
                 .clients
@@ -321,6 +323,16 @@ impl super::DedicatedServer {
         } else if self.state.clients.len() < target_slots {
             self.state.clients.resize_with(target_slots, || None);
         }
+        let oob_bot_slots: Vec<usize> = self
+            .bot_runtime
+            .manager
+            .agents()
+            .filter(|a| a.client_num >= target_slots)
+            .map(|a| a.client_num)
+            .collect();
+        for slot_idx in oob_bot_slots {
+            self.bot_runtime.on_bot_removed(slot_idx);
+        }
 
         // Refresh `sv_pure` manifest with the new `checksum_feed` and map scope.
         self.state.pure_manifest = PureManifest::from_vfs(
@@ -382,8 +394,7 @@ impl super::DedicatedServer {
             .refresh_referenced_from_vfs(&self.state.vfs);
         self.state.sync_info_configstrings();
         self.init_territory_engine_if_applicable(egw_manifest, &descriptor.name);
-        if next_mode == EtGoldServerMode::Native {
-            self.sync_omnibot_compat_config();
+        if self.native_bots_enabled() {
             let navmesh = load_navmesh_from_vfs(&self.state.vfs, &descriptor.name);
             if let Some(ref nav) = navmesh {
                 tracing::info!(
@@ -404,6 +415,7 @@ impl super::DedicatedServer {
                 self.territory_engine.is_some(),
                 &self.state.vfs,
             );
+            self.sync_omnibot_compat_config();
         } else {
             self.state.world.set_navmesh(None);
             self.bot_runtime.reset_for_classic_map();
@@ -417,9 +429,10 @@ impl super::DedicatedServer {
             if let Some(client) = self.state.clients[slot_idx].as_mut() {
                 client.timing_guard.reset_for_active(settled_time_ms);
             }
+            let first_time = is_bot && prev_mode != next_mode;
             match self.hosts.active_mut().client_connect(
                 slot_idx as i32,
-                false,
+                first_time,
                 is_bot,
                 &mut self.state,
             ) {
@@ -430,7 +443,7 @@ impl super::DedicatedServer {
                             .hosts
                             .active_mut()
                             .client_begin(slot_idx as i32, &mut self.state);
-                        if next_mode == EtGoldServerMode::Native {
+                        if self.native_bots_enabled() {
                             self.sync_bot_team_and_class(slot_idx, now);
                         }
                     } else {
@@ -630,6 +643,8 @@ impl super::DedicatedServer {
                 }
             }
         }
+
+        self.sync_native_serverinfo_status();
 
         Ok(())
     }

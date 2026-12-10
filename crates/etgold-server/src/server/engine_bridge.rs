@@ -24,6 +24,7 @@ use super::{
     TERRITORY_HOST_EVENT_KEY,
 };
 use crate::bots::BotCvarOverrides;
+use crate::bots::omnibot_compat::BotEngine;
 use crate::client::{ClientSlotState, ServerClient};
 use crate::config::{CLASSIC_MAX_CLIENTS, NATIVE_MAX_CLIENTS, NATIVE_MAX_GENTITIES, ServerConfig};
 use crate::game_abi::{GameEngineBridge, GameHost};
@@ -110,6 +111,8 @@ pub(super) struct ServerState {
     pub(super) demo_cvars_dirty: bool,
     /// Set when any `bot_*` or `omnibot_*` cvar changes so `DedicatedServer` syncs `bot_runtime`.
     pub(super) bot_cvars_dirty: bool,
+    /// Active bot backend selection (`bot_engine`: `auto` | `native` | `omnibot`).
+    pub(super) bot_engine: BotEngine,
     /// Tracks which `bot_*` cvars were explicitly set by the operator so explicit native
     /// overrides always take precedence over `omni-bot.cfg` fallbacks.
     pub(super) bot_cvar_overrides: BotCvarOverrides,
@@ -312,6 +315,34 @@ impl ServerState {
         };
         self.config.max_clients.clamp(1, cap)
     }
+
+    #[inline]
+    pub(super) const fn native_bots_enabled(&self) -> bool {
+        self.bot_engine.uses_native_runtime(self.mode)
+    }
+
+    /// Returns `true` when ETGold's built-in bot runtime owns a Classic `qagame` map and must
+    /// mask `omnibot_enable 0` (and reject `G_BOT_ALLOCATE_CLIENT`) on the `qagame` side so
+    /// C++ Omni-Bot never loads or competes for client slots.
+    #[inline]
+    pub(super) const fn masks_qagame_omnibot(&self) -> bool {
+        matches!(self.mode, EtGoldServerMode::Classic) && self.native_bots_enabled()
+    }
+
+    #[inline]
+    fn is_masked_omnibot_cvar(&self, name: &str) -> bool {
+        self.masks_qagame_omnibot() && name.eq_ignore_ascii_case("omnibot_enable")
+    }
+
+    #[inline]
+    fn vm_cvar_mod_count(&self, name: &str, raw_mod_count: u64) -> i32 {
+        let base = raw_mod_count as i32;
+        if name.eq_ignore_ascii_case("omnibot_enable") {
+            base.wrapping_mul(2).wrapping_add(i32::from(self.masks_qagame_omnibot()))
+        } else {
+            base
+        }
+    }
 }
 
 impl GameEngineBridge for ServerState {
@@ -367,9 +398,16 @@ impl GameEngineBridge for ServerState {
             self.vm_cvar_index.insert(lower, h);
             h
         };
+        if self.is_masked_omnibot_cvar(name) {
+            let mod_count = self
+                .cvars
+                .get(name)
+                .map_or(0, |cv| self.vm_cvar_mod_count(name, cv.modification_count()));
+            return (handle, mod_count, 0.0, 0, "0".to_owned());
+        }
         if let Some(cv) = self.cvars.get(name) {
             let new_flags = cv.flags();
-            let mod_count = cv.modification_count() as i32;
+            let mod_count = self.vm_cvar_mod_count(name, cv.modification_count());
             let fval = cv.as_f32();
             let ival = cv.as_i32();
             let sval = cv.as_str().to_owned();
@@ -396,19 +434,18 @@ impl GameEngineBridge for ServerState {
         let idx = usize::try_from(handle.checked_sub(1)?).ok()?;
         let name = self.vm_cvar_handles.get(idx)?;
         let cv = self.cvars.get(name)?;
-        Some(cv.modification_count() as i32)
+        Some(self.vm_cvar_mod_count(name, cv.modification_count()))
     }
 
     fn cvar_update(&self, handle: i32) -> Option<(i32, f32, i32, String)> {
         let idx = usize::try_from(handle.checked_sub(1)?).ok()?;
         let name = self.vm_cvar_handles.get(idx)?;
         let cv = self.cvars.get(name)?;
-        Some((
-            cv.modification_count() as i32,
-            cv.as_f32(),
-            cv.as_i32(),
-            cv.as_str().to_owned(),
-        ))
+        let mod_count = self.vm_cvar_mod_count(name, cv.modification_count());
+        if self.is_masked_omnibot_cvar(name) {
+            return Some((mod_count, 0.0, 0, "0".to_owned()));
+        }
+        Some((mod_count, cv.as_f32(), cv.as_i32(), cv.as_str().to_owned()))
     }
 
     fn cvar_set(&mut self, name: &str, value: &str) {
@@ -420,9 +457,16 @@ impl GameEngineBridge for ServerState {
             .cvars
             .get(name)
             .is_some_and(|cv| cv.flags().contains(CvarFlags::PROTECTED))
-            || is_engine_security_cvar(name);
+            || is_engine_security_cvar(name)
+            || name.eq_ignore_ascii_case("bot_engine");
         if protected {
             tracing::warn!(cvar = name, "game module may not set protected cvar");
+            return;
+        }
+        if self.masks_qagame_omnibot()
+            && (name.eq_ignore_ascii_case("omnibot_enable")
+                || name.eq_ignore_ascii_case("omnibot_playing"))
+        {
             return;
         }
         let prev_val = self.cvars.get_str(name).map(str::to_owned);
@@ -466,14 +510,23 @@ impl GameEngineBridge for ServerState {
     }
 
     fn cvar_integer(&self, name: &str) -> i32 {
+        if self.is_masked_omnibot_cvar(name) {
+            return 0;
+        }
         self.cvars.get_i32(name).unwrap_or(0)
     }
 
     fn cvar_string(&self, name: &str) -> String {
+        if self.is_masked_omnibot_cvar(name) {
+            return "0".to_owned();
+        }
         self.cvars.get_str(name).unwrap_or_default().to_owned()
     }
 
     fn cvar_latched_string(&self, name: &str) -> String {
+        if self.is_masked_omnibot_cvar(name) {
+            return "0".to_owned();
+        }
         self.cvars
             .get(name)
             .map(|c| c.latched_value().unwrap_or_else(|| c.as_str()).to_owned())
@@ -713,6 +766,9 @@ impl GameEngineBridge for ServerState {
     }
 
     fn bot_allocate_client(&mut self, client_num: i32) -> i32 {
+        if self.masks_qagame_omnibot() {
+            return -1;
+        }
         let max_clients = self.effective_max_clients().min(self.clients.len());
         if max_clients == 0 {
             return -1;

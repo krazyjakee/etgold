@@ -9,6 +9,7 @@ use etgold_quicdl::SYSTEMINFO_KEY as QUICDL_SYSTEMINFO_KEY;
 
 use super::ServerState;
 use crate::anticheat::DEFAULT_DEMO_BUFFER_MAX_BYTES;
+use crate::bots::omnibot_compat::BotEngine;
 use crate::config::{
     NATIVE_MAX_GENTITIES, ServerConfig, check_mixed_map_rotation, normalize_server_fog_dist,
     normalize_server_view_dist, validate_etgold_required_message,
@@ -63,9 +64,9 @@ impl ServerState {
             {
                 continue;
             }
-            // Classic maps rely on `qagame`'s Omni-Bot (`omnibot_playing`), not ETGold's native
-            // bot runtime; keep our native bot cvars out of Classic `CS_SERVERINFO`.
-            if self.mode == EtGoldServerMode::Classic
+            // When Omni-Bot owns a Classic map, omit ETGold's inactive native bot cvars from
+            // `CS_SERVERINFO` so server browsers stay clean.
+            if !self.native_bots_enabled()
                 && (cvar.name().eq_ignore_ascii_case("bot_enable")
                     || cvar.name().eq_ignore_ascii_case("bot_minplayers")
                     || cvar.name().eq_ignore_ascii_case("bot_difficulty"))
@@ -75,11 +76,9 @@ impl ServerState {
             if info.contains_key(cvar.name()) {
                 continue;
             }
-            // In Native mode, keep `omnibot_playing` synchronized to the live native bot count so
-            // Classic -> Native transitions never advertise a stale Classic bot count.
-            if self.mode == EtGoldServerMode::Native
-                && cvar.name().eq_ignore_ascii_case("omnibot_playing")
-            {
+            // Whenever ETGold's built-in bot runtime owns the active map (Classic or Native),
+            // keep `omnibot_playing` synchronized to the live bot count.
+            if self.native_bots_enabled() && cvar.name().eq_ignore_ascii_case("omnibot_playing") {
                 let _ = info.set(cvar.name(), &self.active_bot_count().to_string());
                 continue;
             }
@@ -260,7 +259,10 @@ impl ServerState {
             self.xpsave_cvars_dirty = true;
         } else if name.is_char_boundary(4) && name[..4].eq_ignore_ascii_case("bot_") {
             self.bot_cvars_dirty = true;
-            if name.eq_ignore_ascii_case("bot_skill") {
+            if name.eq_ignore_ascii_case("bot_engine") {
+                self.bot_engine = BotEngine::parse(value);
+                self.sync_and_broadcast_info_configstrings(CvarFlags::SERVERINFO);
+            } else if name.eq_ignore_ascii_case("bot_skill") {
                 let _ = self.cvars.force_set("bot_difficulty", value);
             } else if name.eq_ignore_ascii_case("bot_difficulty") {
                 let _ = self.cvars.force_set("bot_skill", value);
@@ -660,6 +662,7 @@ pub(in crate::server) fn register_server_cvars(
         &DEFAULT_XPSAVE_EXPIRY_SECS.to_string(),
         CvarFlags::ARCHIVE,
     );
+    let _ = cvars.register("bot_engine", BotEngine::default().as_str(), CvarFlags::ARCHIVE);
     let master_slots = config.effective_master_slots();
     for (idx, slot) in master_slots.iter().enumerate() {
         let name = format!("sv_master{}", idx + 1);

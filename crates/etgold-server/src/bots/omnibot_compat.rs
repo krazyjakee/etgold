@@ -8,8 +8,61 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use etgold_net::EtGoldServerMode;
+
 use super::lifecycle::{BotClass, MAX_BOT_SLOTS};
 use super::locomotion::BotDifficulty;
+
+/// Bot backend selection controlled by the archived `bot_engine` cvar (`auto` | `native` |
+/// `omnibot`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum BotEngine {
+    /// Automatic selection: ETGold's built-in Rust runtime on Native (`.egw` / vehicle / >64p)
+    /// maps, and `qagame`'s external Omni-Bot on Classic `.bsp` maps until parity milestones land.
+    #[default]
+    Auto,
+    /// Run ETGold's built-in Rust [`crate::bots::BotRuntime`] on both Classic (`qagame`) and
+    /// Native maps, masking `omnibot_enable 0` on the `qagame` side so C++ Omni-Bot never loads.
+    Native,
+    /// Delegate Classic `.bsp` maps to `qagame`'s external C++ Omni-Bot (Native maps always use
+    /// the built-in Rust runtime since `qagame` is not loaded on Native maps).
+    Omnibot,
+}
+
+impl BotEngine {
+    /// Parse `bot_engine` string values (`"auto"`, `"native"`, `"omnibot"` / `"omni-bot"`).
+    /// Unknown values fall back to [`Self::Auto`].
+    #[must_use]
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "native" => Self::Native,
+            "omnibot" | "omni-bot" => Self::Omnibot,
+            _ => Self::Auto,
+        }
+    }
+
+    /// Canonical string representation for the `bot_engine` cvar.
+    #[inline]
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Native => "native",
+            Self::Omnibot => "omnibot",
+        }
+    }
+
+    /// Returns `true` when ETGold's built-in Rust [`crate::bots::BotRuntime`] should own bot
+    /// simulation for `mode`.
+    #[inline]
+    #[must_use]
+    pub const fn uses_native_runtime(self, mode: EtGoldServerMode) -> bool {
+        match mode {
+            EtGoldServerMode::Native => true,
+            EtGoldServerMode::Classic => matches!(self, Self::Native),
+        }
+    }
+}
 
 /// Parsed bot-management fields from an Omni-Bot `omni-bot.cfg` INI file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -387,5 +440,26 @@ AdjustAim = 1
         assert!(candidates.contains(&PathBuf::from(
             "/legacy/homepath/legacy/omni-bot/et/user/omni-bot.cfg"
         )));
+    }
+
+    #[test]
+    fn bot_engine_parses_and_arbitrates_classic_and_native_modes() {
+        assert_eq!(BotEngine::default(), BotEngine::Auto);
+        assert_eq!(BotEngine::parse("auto"), BotEngine::Auto);
+        assert_eq!(BotEngine::parse("NATIVE"), BotEngine::Native);
+        assert_eq!(BotEngine::parse("  omnibot "), BotEngine::Omnibot);
+        assert_eq!(BotEngine::parse("omni-bot"), BotEngine::Omnibot);
+        assert_eq!(BotEngine::parse("unknown"), BotEngine::Auto);
+
+        assert_eq!(BotEngine::Auto.as_str(), "auto");
+        assert_eq!(BotEngine::Native.as_str(), "native");
+        assert_eq!(BotEngine::Omnibot.as_str(), "omnibot");
+
+        assert!(!BotEngine::Auto.uses_native_runtime(EtGoldServerMode::Classic));
+        assert!(BotEngine::Auto.uses_native_runtime(EtGoldServerMode::Native));
+        assert!(BotEngine::Native.uses_native_runtime(EtGoldServerMode::Classic));
+        assert!(BotEngine::Native.uses_native_runtime(EtGoldServerMode::Native));
+        assert!(!BotEngine::Omnibot.uses_native_runtime(EtGoldServerMode::Classic));
+        assert!(BotEngine::Omnibot.uses_native_runtime(EtGoldServerMode::Native));
     }
 }

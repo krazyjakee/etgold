@@ -5,11 +5,12 @@ use std::fmt::Write as _;
 use std::time::Instant;
 
 use etgold_cvar::{CmdArgs, CvarFlags, strip_colors};
+use etgold_net::EtGoldServerMode;
 
 use crate::bots::{
-    BOT_NAME_TAG, BotCommand, BotDifficulty, BotFillMode, BotTeam, MAX_BOT_SLOTS, load_omnibot_cfg,
-    omnibot_difficulty_to_native, omnibot_max_bots_per_team_cap, parse_omnibot_class_token,
-    sanitize_bot_name,
+    BOT_NAME_TAG, BotCommand, BotDifficulty, BotFillMode, BotTeam, MAX_BOT_SLOTS,
+    load_navmesh_from_vfs, load_omnibot_cfg, omnibot_difficulty_to_native,
+    omnibot_max_bots_per_team_cap, parse_omnibot_class_token, sanitize_bot_name,
 };
 use crate::client::ClientSlotState;
 use crate::interest::EntityTeam;
@@ -22,8 +23,9 @@ impl DedicatedServer {
         if !self.native_bots_enabled() {
             let omnibot_enable = self.state.cvars.get_i32("omnibot_enable").unwrap_or(0);
             return format!(
-                "bots: native_ai=disabled (Classic map uses Omni-Bot) bots={} humans={} \
-                 omnibot_enable={omnibot_enable}\n",
+                "bots: native_ai=disabled (Classic map uses Omni-Bot; bot_engine={}) bots={} \
+                 humans={} omnibot_enable={omnibot_enable}\n",
+                self.state.bot_engine.as_str(),
                 self.state.active_bot_count(),
                 self.state.human_client_count(),
             );
@@ -46,12 +48,13 @@ impl DedicatedServer {
             "none".to_owned()
         };
         let mut out = format!(
-            "bots: total={} (axis={} allies={}) humans={} enable={} fill={} min={} max={} \
-             skill={} sleep_when_empty={} nav={} ai_mode={}\n{}\n",
+            "bots: total={} (axis={} allies={}) humans={} engine={} enable={} fill={} min={} \
+             max={} skill={} sleep_when_empty={} nav={} ai_mode={}\n{}\n",
             self.bot_runtime.manager.bot_count(),
             bot_ax,
             bot_al,
             self.state.human_client_count(),
+            self.state.bot_engine.as_str(),
             u8::from(cfg.enable),
             self.bot_runtime.fill_mode.as_str(),
             cfg.min_players,
@@ -115,10 +118,82 @@ impl DedicatedServer {
         out
     }
 
+    /// Synchronize active [`crate::bots::BotRuntime`] lifecycle with the current `bot_engine` /
+    /// server mode whenever `bot_engine` changes on an already-loaded Classic map.
+    pub(in crate::server) fn reconcile_bot_engine_state(&mut self) {
+        if !self.game_initialized || self.state.mode != EtGoldServerMode::Classic {
+            return;
+        }
+        if self.native_bots_enabled() {
+            // Drop any legacy Omni-Bot slots not managed by `BotRuntime` so the two engines
+            // never share or fight over Classic client slots.
+            let unmanaged_bots: Vec<usize> = self
+                .state
+                .clients
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, slot)| {
+                    let c = slot.as_ref()?;
+                    (c.is_bot
+                        && ServerState::is_live_client_state(c.state)
+                        && self.bot_runtime.manager.agent(idx).is_none())
+                    .then_some(idx)
+                })
+                .collect();
+            let now = Instant::now();
+            for slot_idx in unmanaged_bots {
+                let _ = self.drop_client_slot(slot_idx, "Switched bot_engine to native", now);
+            }
+            if self.bot_runtime.classic_goals.is_none() && self.territory_engine.is_none() {
+                let map_name = self.state.world.map_name.clone();
+                let navmesh = load_navmesh_from_vfs(&self.state.vfs, &map_name);
+                if let Some(ref nav) = navmesh {
+                    tracing::info!(
+                        map = %map_name,
+                        polys = nav.total_polys(),
+                        offmesh = nav.offmesh_links.len(),
+                        "loaded ENAV1 navmesh for Classic native bot AI"
+                    );
+                }
+                self.state.world.set_navmesh(navmesh);
+                let entity_string = self.state.world.collision().entity_string().to_owned();
+                let gametype = self.state.config.gametype;
+                self.bot_runtime.on_map_change(
+                    &map_name,
+                    &entity_string,
+                    gametype,
+                    false,
+                    &self.state.vfs,
+                );
+                self.sync_native_serverinfo_status();
+            }
+        } else if self.bot_runtime.manager.bot_count() > 0
+            || self.bot_runtime.classic_goals.is_some()
+        {
+            let native_slots: Vec<usize> = self
+                .bot_runtime
+                .manager
+                .agents()
+                .map(|a| a.client_num)
+                .collect();
+            let now = Instant::now();
+            for slot_idx in native_slots {
+                if !self.drop_client_slot(slot_idx, "Switched bot_engine away from native", now) {
+                    self.bot_runtime.on_bot_removed(slot_idx);
+                }
+            }
+            self.state.world.set_navmesh(None);
+            self.bot_runtime.reset_for_classic_map();
+            self.state
+                .sync_and_broadcast_info_configstrings(CvarFlags::SERVERINFO);
+        }
+    }
+
     /// Synchronize standard ET:Legacy Omni-Bot configuration (`omnibot_enable`, `omnibot_path`,
     /// and `omni-bot.cfg`) into ETGold's native [`crate::bots::BotRuntime`] for any fields that
     /// were not explicitly overridden via `bot_*` cvars.
     pub(in crate::server) fn sync_omnibot_compat_config(&mut self) {
+        self.reconcile_bot_engine_state();
         let Some(omnibot_enable) = self.state.cvars.get_i32("omnibot_enable") else {
             return;
         };
@@ -308,6 +383,7 @@ impl DedicatedServer {
                             }
                         }
                     }
+                    self.sync_native_serverinfo_status();
                     return lines;
                 }
                 let mut count = 0usize;
@@ -316,14 +392,18 @@ impl DedicatedServer {
                         count += 1;
                     }
                 }
+                if count > 0 {
+                    self.sync_native_serverinfo_status();
+                }
                 format!("Kicked {count} bot(s).\n")
             }
             Err(err) => format!("{err}\n"),
         }
     }
 
-    /// Handle standard Omni-Bot `bot <subcmd>` console / RCON commands in Native mode so server
-    /// admins can manage bots identically across Classic and Native maps.
+    /// Handle standard Omni-Bot `bot <subcmd>` console / RCON commands whenever ETGold's
+    /// built-in bot runtime owns the active map (Classic or Native), so server admins can manage
+    /// bots identically across all maps.
     pub(in crate::server) fn execute_omnibot_console_command(
         &mut self,
         args: &CmdArgs,
@@ -518,6 +598,7 @@ impl DedicatedServer {
                 return format!("Bot '{target_trimmed}' is not on the server.\n");
             };
             let _ = self.drop_client_slot(slot, "Bot kicked", now);
+            self.sync_native_serverinfo_status();
             return format!("Kicked bot '{name}' (slot {slot}).\n");
         }
         if sub.eq_ignore_ascii_case("balanceteams") {
@@ -539,27 +620,42 @@ impl DedicatedServer {
         format!("Unknown bot subcommand '{sub}'. Run 'bot help' for supported commands.\n")
     }
 
-    /// Keep Classic-originated `CS_SERVERINFO` status cvars (`P`, `omnibot_playing`) accurate
-    /// while running a Native map so server browsers and `getstatus` never show stale Classic
-    /// values left over from a previous `.bsp` map.
+    /// Keep `CS_SERVERINFO` status cvars (`P`, `omnibot_playing`) accurate whenever ETGold's
+    /// built-in bot runtime owns the active map (both Classic `qagame` and Native `.egw` maps),
+    /// ensuring server browsers and `getstatus` reflect live bot counts and team slots.
     pub(in crate::server) fn sync_native_serverinfo_status(&mut self) {
         if !self.native_bots_enabled() || !self.game_initialized {
             return;
         }
         let mut changed = false;
-        if self.state.cvars.get("omnibot_playing").is_some() {
-            let bot_str = self.state.active_bot_count().to_string();
-            if self.state.cvars.get_str("omnibot_playing") != Some(bot_str.as_str()) {
-                let _ = self.state.cvars.force_set("omnibot_playing", &bot_str);
-                changed = true;
-            }
+        let is_classic = self.state.mode == EtGoldServerMode::Classic;
+        let bot_str = self.state.active_bot_count().to_string();
+        if self.state.cvars.get("omnibot_playing").is_none() && is_classic {
+            let _ = self.state.cvars.register(
+                "omnibot_playing",
+                &bot_str,
+                CvarFlags::SERVERINFO_NOUPDATE | CvarFlags::ROM,
+            );
+            changed = true;
+        } else if self.state.cvars.get("omnibot_playing").is_some()
+            && self.state.cvars.get_str("omnibot_playing") != Some(bot_str.as_str())
+        {
+            let _ = self.state.cvars.force_set("omnibot_playing", &bot_str);
+            changed = true;
         }
-        if self.state.cvars.get("P").is_some() {
-            let team_map = self.build_native_team_map_string();
-            if self.state.cvars.get_str("P") != Some(team_map.as_str()) {
-                let _ = self.state.cvars.force_set("P", &team_map);
-                changed = true;
-            }
+        let team_map = self.build_native_team_map_string();
+        if self.state.cvars.get("P").is_none() && is_classic {
+            let _ = self.state.cvars.register(
+                "P",
+                &team_map,
+                CvarFlags::SERVERINFO_NOUPDATE | CvarFlags::ROM,
+            );
+            changed = true;
+        } else if self.state.cvars.get("P").is_some()
+            && self.state.cvars.get_str("P") != Some(team_map.as_str())
+        {
+            let _ = self.state.cvars.force_set("P", &team_map);
+            changed = true;
         }
         if changed {
             let serverinfo = self.state.build_serverinfo().to_wire_string();

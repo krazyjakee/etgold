@@ -2,8 +2,6 @@ mod commands;
 
 use std::time::Instant;
 
-use etgold_net::EtGoldServerMode;
-
 use super::CS_INTERMISSION;
 use super::engine_bridge::ServerState;
 use super::snapshots::team_from_player_state;
@@ -16,13 +14,11 @@ use crate::client::{ClientSlotState, ServerClient};
 use crate::interest::EntityTeam;
 
 impl super::DedicatedServer {
-    /// Whether ETGold's built-in Rust bot runtime is active for the current server mode.
-    ///
-    /// Classic maps (`EtGoldServerMode::Classic`) rely on `qagame`'s existing Omni-Bot
-    /// integration instead of ETGold's native bot logic.
+    /// Whether ETGold's built-in Rust bot runtime owns bot simulation for the active map and
+    /// `bot_engine` setting.
     #[inline]
     pub(super) const fn native_bots_enabled(&self) -> bool {
-        matches!(self.state.mode, EtGoldServerMode::Native)
+        self.state.native_bots_enabled()
     }
 
     pub(super) fn count_human_teams(&self) -> (usize, usize) {
@@ -63,13 +59,16 @@ impl super::DedicatedServer {
         let slot_idx = spawned.client_num;
         if !self.native_bots_enabled() {
             self.bot_runtime.on_bot_removed(slot_idx);
-            return Err(
-                "native bots are disabled on Classic maps; use Omni-Bot instead".to_owned(),
-            );
+            return Err(format!(
+                "native bots are disabled on Classic maps (bot_engine={}); set bot_engine native \
+                 or use Omni-Bot instead",
+                self.state.bot_engine.as_str()
+            ));
         }
-        if slot_idx >= self.state.clients.len() {
+        let max_clients = self.state.effective_max_clients().min(self.state.clients.len());
+        if slot_idx >= max_clients {
             self.bot_runtime.on_bot_removed(slot_idx);
-            return Err(format!("bot slot {slot_idx} out of range"));
+            return Err(format!("bot slot {slot_idx} out of range (max_clients={max_clients})"));
         }
         let mut client = ServerClient::new_bot(slot_idx, spawned.userinfo, now);
         client.update_profile_for_mode(self.state.mode);
@@ -209,11 +208,15 @@ impl super::DedicatedServer {
         );
         self.bot_runtime.manager.config.min_players = configured_min;
 
+        let mut roster_changed = false;
         for slot in res.kicked {
-            let _ = self.drop_client_slot(slot, "Bot quota rebalance", now);
+            if self.drop_client_slot(slot, "Bot quota rebalance", now) {
+                roster_changed = true;
+            }
         }
         for (slot, _) in res.team_changed {
             self.sync_bot_team_and_class(slot, now);
+            roster_changed = true;
         }
         if !res.added.is_empty() {
             let mut players = self.collect_bot_player_observations();
@@ -235,6 +238,7 @@ impl super::DedicatedServer {
                 spawned.userinfo = build_bot_userinfo(&spawned.name, spawned.team, balanced_class);
                 let slot_idx = spawned.client_num;
                 if self.spawn_bot_slot(spawned, now).is_ok() {
+                    roster_changed = true;
                     let ps = self.hosts.active().client_player_state(slot_idx as i32);
                     let seat = self.hosts.active().bot_player_seat(slot_idx as i32);
                     players.push(BotPlayerObservation::from_player_state(
@@ -246,6 +250,9 @@ impl super::DedicatedServer {
                     ));
                 }
             }
+        }
+        if roster_changed {
+            self.sync_native_serverinfo_status();
         }
     }
 
@@ -367,10 +374,9 @@ impl super::DedicatedServer {
                 map_objectives: &map_objectives,
                 mg42_emplacements: &mg42_emplacements,
             };
-            let standalone_ft = self
-                .territory_engine
-                .is_none()
-                .then_some(&mut self.standalone_fireteams);
+            let use_standalone_ft =
+                self.native_fireteams_enabled() && self.territory_engine.is_none();
+            let standalone_ft = use_standalone_ft.then_some(&mut self.standalone_fireteams);
             self.bot_runtime
                 .step_tick(&ctx, self.territory_engine.as_mut(), standalone_ft)
         };
