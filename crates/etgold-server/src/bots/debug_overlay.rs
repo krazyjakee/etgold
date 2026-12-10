@@ -259,8 +259,8 @@ impl BotDebugPublisher {
         camera: BotDebugCamera,
         classic_goals: Option<&mut ClassicMapGoals>,
     ) -> Result<String, String> {
-        let req = BotDebugClientRequest::parse_client_command(raw_cmd)
-            .map_err(|err| err.to_string())?;
+        let req =
+            BotDebugClientRequest::parse_client_command(raw_cmd).map_err(|err| err.to_string())?;
         match req {
             BotDebugClientRequest::SetSubscription {
                 layers,
@@ -462,7 +462,10 @@ pub fn collect_debug_snapshot(
     // 6. Selected bot's perception LOS rays.
     if layers.contains(BotDebugLayers::LOS)
         && let Some(slot) = resolved_selected
-        && let Some(obs) = world.bot_inputs.iter().find(|b| b.slot == usize::from(slot))
+        && let Some(obs) = world
+            .bot_inputs
+            .iter()
+            .find(|b| b.slot == usize::from(slot))
     {
         if obs.los_rays.len() > MAX_DEBUG_LOS_RAYS {
             truncated = true;
@@ -582,7 +585,12 @@ fn collect_nav_polys_and_gates(
         if poly_candidates.len() > MAX_DEBUG_POLYS {
             *truncated = true;
         }
-        out_polys.extend(poly_candidates.into_iter().take(MAX_DEBUG_POLYS).map(|(_, p)| p));
+        out_polys.extend(
+            poly_candidates
+                .into_iter()
+                .take(MAX_DEBUG_POLYS)
+                .map(|(_, p)| p),
+        );
     }
 
     if want_gates {
@@ -674,7 +682,12 @@ fn collect_offmesh_links(
     if candidates.len() > MAX_DEBUG_OFFMESH_LINKS {
         *truncated = true;
     }
-    out_links.extend(candidates.into_iter().take(MAX_DEBUG_OFFMESH_LINKS).map(|(_, l)| l));
+    out_links.extend(
+        candidates
+            .into_iter()
+            .take(MAX_DEBUG_OFFMESH_LINKS)
+            .map(|(_, l)| l),
+    );
 }
 
 fn collect_route_edges(
@@ -709,7 +722,9 @@ fn collect_route_edges(
             for team in [BotTeam::Axis, BotTeam::Allies] {
                 for seed in 0..8u64 {
                     let picked =
-                        classic.routes.select_route(&goal.name, team, BotRoleMask::NONE, seed);
+                        classic
+                            .routes
+                            .select_route(&goal.name, team, BotRoleMask::NONE, seed);
                     let Some((entry_name, entry_pos)) = picked.first() else {
                         continue;
                     };
@@ -729,8 +744,7 @@ fn collect_route_edges(
                                     weight: 1.0,
                                     enabled,
                                     team: goal_team_from_bot_team(team),
-                                    label: truncate_utf8(entry_name, MAX_DEBUG_TEXT_LEN)
-                                        .to_owned(),
+                                    label: truncate_utf8(entry_name, MAX_DEBUG_TEXT_LEN).to_owned(),
                                 },
                             ));
                         }
@@ -783,7 +797,12 @@ fn collect_route_edges(
     if candidates.len() > MAX_DEBUG_ROUTE_EDGES {
         *truncated = true;
     }
-    out_edges.extend(candidates.into_iter().take(MAX_DEBUG_ROUTE_EDGES).map(|(_, e)| e));
+    out_edges.extend(
+        candidates
+            .into_iter()
+            .take(MAX_DEBUG_ROUTE_EDGES)
+            .map(|(_, e)| e),
+    );
 }
 
 fn collect_map_goals(
@@ -962,7 +981,11 @@ fn collect_bot_summaries(
     if rows.len() > MAX_DEBUG_BOT_SUMMARIES {
         *truncated = true;
     }
-    out_bots.extend(rows.into_iter().take(MAX_DEBUG_BOT_SUMMARIES).map(|(_, _, b)| b));
+    out_bots.extend(
+        rows.into_iter()
+            .take(MAX_DEBUG_BOT_SUMMARIES)
+            .map(|(_, _, b)| b),
+    );
 }
 
 /// Apply an interactive [`BotGoalAuthorAction`] directly to the live [`ClassicMapGoals`] graph at
@@ -1022,14 +1045,8 @@ pub fn apply_goal_author_action(
                 }
             };
             let id = blackboard_goal_id(clean_name);
-            let mut goal = ClassicGoal::new(
-                id,
-                clean_name,
-                pos,
-                0.70,
-                GoalSlotCaps::new(2, 1),
-                kind_val,
-            );
+            let mut goal =
+                ClassicGoal::new(id, clean_name, pos, 0.70, GoalSlotCaps::new(2, 1), kind_val);
             goal.props.radius = if radius.is_finite() {
                 radius.clamp(8.0, 512.0)
             } else {
@@ -1381,6 +1398,7 @@ mod tests {
             .manager
             .register_bot_slot(2, BotTeam::Allies, Some(BotClass::Engineer), None, true)
             .expect("register bot");
+        let nav_generation = runtime.manager.dynamic_nav.generation();
         if let Some(agent) = runtime.manager.agent_mut(2) {
             agent.goal = Some(Vec3::new(220.0, 64.0, 0.0));
             agent.locomotion.set_path(NavPath {
@@ -1404,7 +1422,7 @@ mod tests {
                 total_cost: 190.0,
                 partial: false,
                 expansions: 2,
-                nav_generation: runtime.manager.dynamic_nav.generation(),
+                nav_generation,
             });
         }
 
@@ -1427,9 +1445,10 @@ mod tests {
             RouteNode::new("ROUTE_flank_a", Vec3::new(100.0, 160.0, 0.0))
                 .with_branch(RouteBranch::new("ROUTE_flank_b", 2.5)),
         );
-        goals
-            .routes
-            .add_node(RouteNode::new("ROUTE_flank_b", Vec3::new(180.0, 140.0, 0.0)));
+        goals.routes.add_node(RouteNode::new(
+            "ROUTE_flank_b",
+            Vec3::new(180.0, 140.0, 0.0),
+        ));
         goals
             .routes
             .add_goal_route("PLANT_Gate", vec![RouteBranch::new("ROUTE_flank_a", 3.0)]);

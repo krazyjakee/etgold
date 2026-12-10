@@ -18,9 +18,10 @@ use etgold_bsp::{
     NAV_AREA_STAIR, NAV_AREA_TELEPORT, NAV_AREA_WATER,
 };
 use etgold_net::bot_debug::{
-    BotDebugChunkAssembler, BotDebugDrawToggle, BotDebugLayers, BotDebugSnapshot, DebugDynamicGate,
-    DebugGateState, DebugGoalTeam, DebugLosRay, DebugMapGoal, DebugNavPoly, DebugOffMeshLink,
-    DebugPathWaypoint, DebugRouteEdge, DEFAULT_DEBUG_INSPECT_RADIUS, sanitize_radius,
+    BotDebugChunkAssembler, BotDebugDrawToggle, BotDebugLayers, BotDebugSnapshot,
+    DEFAULT_DEBUG_INSPECT_RADIUS, DebugDynamicGate, DebugGateState, DebugGoalTeam, DebugLosRay,
+    DebugMapGoal, DebugNavPoly, DebugOffMeshLink, DebugPathWaypoint, DebugRouteEdge,
+    sanitize_radius,
 };
 
 use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
@@ -185,7 +186,9 @@ impl BotDebugState {
 /// gizmo work.
 #[must_use]
 pub fn bot_debug_render_active(state: Option<Res<BotDebugState>>) -> bool {
-    state.as_deref().is_some_and(BotDebugState::is_render_active)
+    state
+        .as_deref()
+        .is_some_and(BotDebugState::is_render_active)
 }
 
 /// Bevy plugin registering [`BotDebugState`] and depth-aware 3D bot debug gizmo rendering.
@@ -366,7 +369,13 @@ fn draw_offmesh_links(gizmos: &mut Gizmos, links: &[DebugOffMeshLink]) {
         } else {
             gizmos.arrow(start, end, color).with_tip_length(14.0);
         }
-        draw_horizontal_ring_et(gizmos, link.start + lift, link.radius.clamp(8.0, 48.0), 8, color);
+        draw_horizontal_ring_et(
+            gizmos,
+            link.start + lift,
+            link.radius.clamp(8.0, 48.0),
+            8,
+            color,
+        );
     }
 }
 
@@ -442,7 +451,10 @@ fn draw_selected_path(
     let lift = glam::Vec3::new(0.0, 0.0, PATH_Z_LIFT);
     if waypoints.len() >= 2 {
         let path_color = Color::srgba(0.18, 0.98, 0.92, 0.98);
-        gizmos.linestrip(waypoints.iter().map(|wp| et_to_bevy_pos(wp.pos + lift)), path_color);
+        gizmos.linestrip(
+            waypoints.iter().map(|wp| et_to_bevy_pos(wp.pos + lift)),
+            path_color,
+        );
     }
     for wp in waypoints {
         let color = if wp.is_offmesh {

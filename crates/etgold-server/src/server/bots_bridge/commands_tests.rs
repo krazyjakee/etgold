@@ -277,11 +277,20 @@ fn minclass_maxclass_and_weapon_restrict_drive_class_manager_and_weapon_restrict
     let now = Instant::now();
 
     let out_min = server.execute_console_command("bot minclass axis engineer 2", now);
-    assert!(out_min.contains("MinClass Axis Engineer set to 2"), "{out_min}");
+    assert!(
+        out_min.contains("MinClass Axis Engineer set to 2"),
+        "{out_min}"
+    );
     let out_max = server.execute_console_command("bot maxclass axis soldier 0", now);
-    assert!(out_max.contains("MaxClass Axis Soldier set to 0"), "{out_max}");
+    assert!(
+        out_max.contains("MaxClass Axis Soldier set to 0"),
+        "{out_max}"
+    );
     assert_eq!(server.bot_runtime.class_manager.axis_limits.engineer.min, 2);
-    assert_eq!(server.bot_runtime.class_manager.axis_limits.soldier.max, Some(0));
+    assert_eq!(
+        server.bot_runtime.class_manager.axis_limits.soldier.max,
+        Some(0)
+    );
 
     let chosen = server.bot_runtime.class_manager.choose_class(
         BotTeam::Axis,
@@ -298,7 +307,10 @@ fn minclass_maxclass_and_weapon_restrict_drive_class_manager_and_weapon_restrict
     // Unlimited maxclass via -1
     let uncap = server.execute_console_command("bot maxclass axis soldier -1", now);
     assert!(uncap.contains("set to -1"), "{uncap}");
-    assert_eq!(server.bot_runtime.class_manager.axis_limits.soldier.max, None);
+    assert_eq!(
+        server.bot_runtime.class_manager.axis_limits.soldier.max,
+        None
+    );
 
     // weapon_restrict blocks panzer for Axis, mortar for both, landmine for Axis
     let r_pz = server.execute_console_command("bot weapon_restrict axis panzer 1", now);
@@ -390,7 +402,10 @@ fn debugbot_reports_structured_introspection_and_clears_flags() {
     assert!(fp.contains("fpinfo:"), "{fp}");
 
     let cleared = server.execute_console_command("bot debugbot all off", now);
-    assert!(cleared.contains("Cleared debugbot flags for 2 bot(s)"), "{cleared}");
+    assert!(
+        cleared.contains("Cleared debugbot flags for 2 bot(s)"),
+        "{cleared}"
+    );
     assert!(server.bot_runtime.debug_bot_flags.is_empty());
 
     let _ = fs::remove_dir_all(&tmp);
@@ -452,10 +467,17 @@ global Goals = {
     assert_eq!(server.bot_count(), 1);
 
     let reloaded = server.execute_console_command("bot reload_scripts", now);
-    assert!(reloaded.contains("Reloaded bot scripts for 'test_oasis'"), "{reloaded}");
+    assert!(
+        reloaded.contains("Reloaded bot scripts for 'test_oasis'"),
+        "{reloaded}"
+    );
     assert!(reloaded.contains(".bot.toml spots=1"), "{reloaded}");
     assert!(reloaded.contains("_goals.gm imported=1"), "{reloaded}");
-    assert_eq!(server.bot_count(), 1, "reload_scripts must keep bots connected");
+    assert_eq!(
+        server.bot_count(),
+        1,
+        "reload_scripts must keep bots connected"
+    );
 
     let filtered = server.execute_console_command("bot show_goals ATTACK_*", now);
     assert!(filtered.contains("ATTACK_south_gate"), "{filtered}");
@@ -505,17 +527,13 @@ fn goal_authoring_create_edit_addaim_list_delete_and_save_roundtrip() {
     let now = Instant::now();
 
     // Create goals covering multiple #220 MapGoal types + ROUTE
-    let c1 = server.execute_console_command(
-        "bot goal_create DEFEND DEFEND_bridge 512 -256 32",
-        now,
-    );
+    let c1 =
+        server.execute_console_command("bot goal_create DEFEND DEFEND_bridge 512 -256 32", now);
     assert!(c1.contains("Created goal 'DEFEND_bridge' (DEFEND)"), "{c1}");
     let c2 = server.execute_console_command("bot goal_create SNIPE SNIPE_hill -128 640 128", now);
     assert!(c2.contains("Created goal 'SNIPE_hill' (SNIPE)"), "{c2}");
-    let c3 = server.execute_console_command(
-        "bot goal_create ROUTE ROUTE_flank_east 300 400 16",
-        now,
-    );
+    let c3 =
+        server.execute_console_command("bot goal_create ROUTE ROUTE_flank_east 300 400 16", now);
     assert!(c3.contains("Created ROUTE node 'ROUTE_flank_east'"), "{c3}");
 
     // Edit every supported property on DEFEND_bridge
@@ -572,7 +590,10 @@ fn goal_authoring_create_edit_addaim_list_delete_and_save_roundtrip() {
 
     // Add aim vector
     let aim = server.execute_console_command("bot goal_addaim DEFEND_main_bridge 0 10 0", now);
-    assert!(aim.contains("Added aim vector #1 (0.000, 1.000, 0.000)"), "{aim}");
+    assert!(
+        aim.contains("Added aim vector #1 (0.000, 1.000, 0.000)"),
+        "{aim}"
+    );
 
     // Verify in-memory properties
     {
@@ -589,7 +610,10 @@ fn goal_authoring_create_edit_addaim_list_delete_and_save_roundtrip() {
         assert!(!g.props.is_available_for(BotTeam::Allies));
         assert_eq!(g.props.min_camp_time_ms, 3_500);
         assert_eq!(g.props.max_camp_time_ms, 8_000);
-        assert_eq!(g.props.role_mask, BotRoleMask::DEFENDER1 | BotRoleMask::SNIPER);
+        assert_eq!(
+            g.props.role_mask,
+            BotRoleMask::DEFENDER1 | BotRoleMask::SNIPER
+        );
         assert_eq!(g.slot_caps.max_in_use, 3);
         assert_eq!(g.props.aim_vectors.len(), 1);
     }
@@ -633,19 +657,23 @@ fn nav_rebake_and_nav_link_add_remove_refresh_navmesh_and_persist_overrides() {
 
     // Rebake navmesh from synthetic BSP and verify navcache updated
     let rebake = server.execute_console_command("bot nav_rebake", now);
-    assert!(rebake.contains("Re-baked navmesh for 'test_arena'"), "{rebake}");
+    assert!(
+        rebake.contains("Re-baked navmesh for 'test_arena'"),
+        "{rebake}"
+    );
     let nav = server.navmesh().expect("active navmesh after rebake");
     assert!(nav.total_polys() > 0);
     let initial_links = nav.offmesh_links.len();
     let crc = bsp_cache_crc(&bsp_bytes);
     let cache_path = navcache_path_for_map(&tmp, "test_arena", crc).expect("cache path");
-    assert!(cache_path.is_file(), "navcache file must exist after rebake");
+    assert!(
+        cache_path.is_file(),
+        "navcache file must exist after rebake"
+    );
 
     // Add ladder + jump off-mesh links
-    let add_lad = server.execute_console_command(
-        "bot nav_link_add ladder 32 32 0 32 32 128 1",
-        now,
-    );
+    let add_lad =
+        server.execute_console_command("bot nav_link_add ladder 32 32 0 32 32 128 1", now);
     assert!(add_lad.contains("Added off-mesh ladder link"), "{add_lad}");
     let add_jmp = server.execute_console_command("bot nav_link_add jump 64 64 0 160 64 64 0", now);
     assert!(add_jmp.contains("Added off-mesh jump link"), "{add_jmp}");

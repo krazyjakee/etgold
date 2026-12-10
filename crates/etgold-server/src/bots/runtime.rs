@@ -1107,7 +1107,9 @@ impl BotRuntime {
             needs_anti_vehicle: has_vehicles,
             ..StageObjectiveDemand::default()
         };
-        let class = self.class_manager.choose_class(team, &roster, &demand, None);
+        let class = self
+            .class_manager
+            .choose_class(team, &roster, &demand, None);
         let restricted_heavy = RestrictedHeavyCounts::from(heavy);
         let total_players = players.len().saturating_add(1);
         let loadout = self.weapon_restrictions.select_restricted_loadout(
@@ -1703,11 +1705,8 @@ fn probe_map_scripts(
             .collect();
     }
     if !trimmed.is_empty() {
-        summary.map_script_path = probe_first_existing_map_file(
-            vfs,
-            home_game_dir,
-            &[format!("maps/{trimmed}.script")],
-        );
+        summary.map_script_path =
+            probe_first_existing_map_file(vfs, home_game_dir, &[format!("maps/{trimmed}.script")]);
         summary.map_gm_path = probe_first_existing_map_file(
             vfs,
             home_game_dir,

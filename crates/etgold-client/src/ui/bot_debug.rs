@@ -113,7 +113,7 @@ impl Plugin for BotDebugUiPlugin {
 
 /// Register `cg_botDebug` and `cg_botDebugRadius` cvars into `cvars`.
 pub fn register_bot_debug_cvars(cvars: &mut CvarRegistry) {
-    let _ = cvars.register(CVAR_BOT_DEBUG, "0", CvarFlags::NONE);
+    let _ = cvars.register(CVAR_BOT_DEBUG, "0", CvarFlags::empty());
     let _ = cvars.register(
         CVAR_BOT_DEBUG_RADIUS,
         &format!("{}", DEFAULT_DEBUG_INSPECT_RADIUS as i32),
@@ -290,13 +290,12 @@ pub fn execute_bot_debug_command(
                 ),
             }),
             "goalprio" if parse_slice.len() >= 3 => {
-                parse_slice[2]
-                    .parse::<f32>()
-                    .ok()
-                    .map(|priority| BotGoalAuthorAction::SetPriority {
+                parse_slice[2].parse::<f32>().ok().map(|priority| {
+                    BotGoalAuthorAction::SetPriority {
                         name: parse_slice[1].to_owned(),
                         priority,
-                    })
+                    }
+                })
             }
             "addroute" if parse_slice.len() >= 2 => Some(BotGoalAuthorAction::AddRouteNode {
                 name: parse_slice[1].to_owned(),
@@ -411,7 +410,9 @@ pub fn sync_bot_debug_subscription_system(
     mut forward: MessageWriter<ForwardToServerCommand>,
     mut was_connected: Local<bool>,
 ) {
-    let connected = session.as_deref().is_some_and(ClientGameSession::is_connected);
+    let connected = session
+        .as_deref()
+        .is_some_and(ClientGameSession::is_connected);
     if !connected {
         if *was_connected {
             state.clear_snapshot();
@@ -836,7 +837,10 @@ mod tests {
 
         let (on_custom, custom_layers) = parse_bot_debug_cvar("routes|gates");
         assert!(on_custom);
-        assert_eq!(custom_layers, BotDebugLayers::ROUTES | BotDebugLayers::GATES);
+        assert_eq!(
+            custom_layers,
+            BotDebugLayers::ROUTES | BotDebugLayers::GATES
+        );
     }
 
     #[test]
@@ -924,6 +928,9 @@ mod tests {
         assert_eq!(state.rx_snapshots, 1);
         assert_eq!(state.rx_errors, 0);
         assert_eq!(state.last_rx_seq, 9);
-        assert_eq!(state.snapshot.as_ref().map(|s| s.server_time_ms), Some(4_200));
+        assert_eq!(
+            state.snapshot.as_ref().map(|s| s.server_time_ms),
+            Some(4_200)
+        );
     }
 }

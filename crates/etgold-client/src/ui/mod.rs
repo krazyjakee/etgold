@@ -463,10 +463,7 @@ pub fn any_egui_overlay_visible(params: EguiOverlayGateParams<'_>) -> bool {
             .bridge_consent
             .as_deref()
             .is_some_and(|b| b.pending.is_some())
-        || aux
-            .bot_debug
-            .as_deref()
-            .is_some_and(|b| b.is_hud_visible())
+        || aux.bot_debug.as_deref().is_some_and(|b| b.is_hud_visible())
         || core
             .session
             .as_deref()

@@ -538,7 +538,8 @@ fn write_text_atomic(path: &Path, content: &str) -> Result<(), String> {
     let Some(parent) = path.parent() else {
         return Err("target path has no parent directory".to_owned());
     };
-    fs::create_dir_all(parent).map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
     let seq = AUTHOR_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let fname = path
         .file_name()
@@ -767,7 +768,10 @@ impl DedicatedServer {
         let file_name = format!("{stem}{suffix}");
         let rel_file = Path::new(&file_name);
         let mut comps = rel_file.components();
-        if !matches!((comps.next(), comps.next()), (Some(Component::Normal(_)), None)) {
+        if !matches!(
+            (comps.next(), comps.next()),
+            (Some(Component::Normal(_)), None)
+        ) {
             return Err(format!("invalid target filename '{file_name}'"));
         }
         let maps_dir = home_game_dir.join("maps");
@@ -835,9 +839,12 @@ impl DedicatedServer {
             self.set_navmesh(Some(nav));
             self.bot_runtime.invalidate_nav_caches();
         }
-        self.bot_runtime.active_script_summary.navlinks_override_path =
-            Some(path.to_string_lossy().into_owned());
-        self.bot_runtime.active_script_summary.navlinks_override_count = added;
+        self.bot_runtime
+            .active_script_summary
+            .navlinks_override_path = Some(path.to_string_lossy().into_owned());
+        self.bot_runtime
+            .active_script_summary
+            .navlinks_override_count = added;
         added
     }
 
@@ -1346,14 +1353,14 @@ impl DedicatedServer {
             return "Cannot rebake navmesh: no active map loaded.\n".to_owned();
         }
         let fs_homepath = self.state.config.fs_homepath.clone();
-        let (nav, cache_path) = match self.bot_runtime.rebake_navmesh_from_vfs(
-            &self.state.vfs,
-            &fs_homepath,
-            &map_name,
-        ) {
-            Ok(res) => res,
-            Err(err) => return format!("Failed to rebake navmesh: {err}\n"),
-        };
+        let (nav, cache_path) =
+            match self
+                .bot_runtime
+                .rebake_navmesh_from_vfs(&self.state.vfs, &fs_homepath, &map_name)
+            {
+                Ok(res) => res,
+                Err(err) => return format!("Failed to rebake navmesh: {err}\n"),
+            };
         let tiles = nav.tiles.len();
         let polys = nav.total_polys();
         self.set_navmesh(Some(nav));
@@ -1503,9 +1510,12 @@ impl DedicatedServer {
         let toml = serialize_navlinks_toml(&stem, links);
         match write_text_atomic(&path, &toml) {
             Ok(()) => {
-                self.bot_runtime.active_script_summary.navlinks_override_path =
-                    Some(path.to_string_lossy().into_owned());
-                self.bot_runtime.active_script_summary.navlinks_override_count = links.len();
+                self.bot_runtime
+                    .active_script_summary
+                    .navlinks_override_path = Some(path.to_string_lossy().into_owned());
+                self.bot_runtime
+                    .active_script_summary
+                    .navlinks_override_count = links.len();
                 format!(" (saved to {})", path.display())
             }
             Err(err) => {

@@ -209,12 +209,10 @@ impl super::DedicatedServer {
                 configured_min.max(total_humans.saturating_add(min_bots_floor));
         }
         let res = if !self.bot_runtime.balance_teams {
-            let preview = self.bot_runtime.manager.plan_quota(
-                max_clients,
-                human_axis,
-                human_allies,
-                false,
-            );
+            let preview =
+                self.bot_runtime
+                    .manager
+                    .plan_quota(max_clients, human_axis, human_allies, false);
             if preview.add_axis == 0
                 && preview.add_allies == 0
                 && preview.kick_axis == 0
@@ -499,7 +497,10 @@ impl super::DedicatedServer {
         }
     }
 
-    pub(in crate::server) fn bot_debug_auth_for_slot(&self, slot_idx: usize) -> BotDebugAuthContext {
+    pub(in crate::server) fn bot_debug_auth_for_slot(
+        &self,
+        slot_idx: usize,
+    ) -> BotDebugAuthContext {
         let sv_cheats = self.state.cvars.get_i32("sv_cheats").unwrap_or(0) != 0;
         let Some(client) = self.state.clients.get(slot_idx).and_then(Option::as_ref) else {
             return BotDebugAuthContext::default();
@@ -559,7 +560,7 @@ impl super::DedicatedServer {
         let view = BotDebugWorldView {
             server_time_ms: self.state.level_time_ms,
             navmesh: self.state.world.navmesh(),
-            dynamic_nav: &self.bot_runtime.dynamic_nav,
+            dynamic_nav: &self.bot_runtime.manager.dynamic_nav,
             classic_goals: self.bot_runtime.classic_goals.as_ref(),
             blackboard: &self.bot_runtime.blackboard,
             runtime: &self.bot_runtime,

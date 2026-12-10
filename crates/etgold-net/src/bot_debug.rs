@@ -896,10 +896,13 @@ pub fn parse_bot_draw_command(args: &[&str]) -> Option<BotDebugDrawToggle> {
                 slot: None,
                 enable_overlay: false,
             }),
-            Some(num) => num.parse::<u16>().ok().map(|slot| BotDebugDrawToggle::SelectBot {
-                slot: Some(slot),
-                enable_overlay: true,
-            }),
+            Some(num) => num
+                .parse::<u16>()
+                .ok()
+                .map(|slot| BotDebugDrawToggle::SelectBot {
+                    slot: Some(slot),
+                    enable_overlay: true,
+                }),
         };
     }
 
@@ -2074,7 +2077,10 @@ mod tests {
             "aim_dir should survive unit quantization"
         );
         assert_eq!(decoded.selected_path, original.selected_path);
-        assert_eq!(decoded.selected_steer_target, original.selected_steer_target);
+        assert_eq!(
+            decoded.selected_steer_target,
+            original.selected_steer_target
+        );
         assert_eq!(decoded.los_rays, original.los_rays);
         assert_eq!(decoded.bots, original.bots);
     }
@@ -2183,7 +2189,10 @@ mod tests {
 
         // Assembler rejects bad base64 and absurd chunk counts without panicking.
         let mut asm = BotDebugChunkAssembler::new();
-        assert!(asm.ingest_server_command("bdbg 1 1/1 !!!invalid!!!").is_err());
+        assert!(
+            asm.ingest_server_command("bdbg 1 1/1 !!!invalid!!!")
+                .is_err()
+        );
         assert!(asm.ingest_server_command("bdbg 1 1/999999 AAAA").is_err());
         assert!(asm.ingest_server_command("bdbg 1 0/2 AAAA").is_err());
     }

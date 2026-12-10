@@ -1139,7 +1139,7 @@ impl DedicatedServer {
                 .agents()
                 .filter(|a| a.team == from_team)
                 .map(|a| a.client_num)
-                .next_back()
+                .last()
             else {
                 break;
             };
@@ -1279,11 +1279,9 @@ impl DedicatedServer {
                 self.bot_runtime
                     .weapon_restrictions
                     .enable_weapon(None, None, wid);
-                self.bot_runtime.weapon_restrictions.enable_weapon(
-                    Some(BotTeam::Axis),
-                    None,
-                    wid,
-                );
+                self.bot_runtime
+                    .weapon_restrictions
+                    .enable_weapon(Some(BotTeam::Axis), None, wid);
                 self.bot_runtime.weapon_restrictions.enable_weapon(
                     Some(BotTeam::Allies),
                     None,
@@ -1528,9 +1526,7 @@ impl DedicatedServer {
             "Reloaded bot scripts for '{map_name}': {total_goals} goal(s) \
              (.bot.toml spots={}, _goals.gm imported={}/updated={}), {total_routes} route node(s), \
              {navlinks_added} custom navlink(s).\n",
-            summary.bot_toml_spots,
-            summary.goals_gm_imported,
-            summary.goals_gm_updated,
+            summary.bot_toml_spots, summary.goals_gm_imported, summary.goals_gm_updated,
         )
     }
 
