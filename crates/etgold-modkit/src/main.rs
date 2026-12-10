@@ -14,6 +14,7 @@ USAGE:
     etgold-modkit terrain-preview [OPTIONS] --out <PATH.GLB> <PACK_DIR>
     etgold-modkit bake-nav --out <PATH.EGWNAV> <PACK_DIR_OR_EGW>
     etgold-modkit bake-bsp-nav [--out <PATH.EGWNAV>] [--cell-size <UNITS>] <MAP.BSP>
+    etgold-modkit import-omnibot [--way <WAY>] [--goals <GM>] [--out <BOT.TOML>] [<INPUT>...]
     etgold-modkit init-world [--force] <DIR>
 
 ARGS:
@@ -22,9 +23,11 @@ ARGS:
                         (maps/ironvalley)
 
 OPTIONS:
-    -o, --out <PATH>    Output directory (for 'build'), .glb (for 'terrain-preview'), or .egwnav
+    -o, --out <PATH>    Output directory (for 'build'), .glb (for 'terrain-preview'), .egwnav
                         file (for 'bake-nav' / 'bake-bsp-nav'; defaults to <MAP>.egwnav for
-                        'bake-bsp-nav')
+                        'bake-bsp-nav'), or .bot.toml file (for 'import-omnibot')
+    --way <PATH.WAY>    Omni-Bot .way waypoint file for 'import-omnibot'
+    --goals <PATH.GM>   Omni-Bot <map>_goals.gm file for 'import-omnibot'
     --loose <OUT_DIR>   Write compiled files directly into <OUT_DIR> without ZIP compression
     -w, --watch         Poll for edits and incrementally rebuild (requires --loose)
     -r, --resolution <N>
@@ -66,6 +69,11 @@ enum Command {
         bsp: PathBuf,
         out: Option<PathBuf>,
         cell_size: Option<f32>,
+    },
+    ImportOmnibot {
+        way: Option<PathBuf>,
+        goals: Option<PathBuf>,
+        out: Option<PathBuf>,
     },
     InitWorld {
         dir: PathBuf,
@@ -228,6 +236,30 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Command::ImportOmnibot { way, goals, out } => {
+            match etgold_modkit::import_omnibot_files(
+                way.as_deref(),
+                goals.as_deref(),
+                out.as_deref(),
+            ) {
+                Ok(report) => {
+                    tracing::info!(
+                        map = report.map_name,
+                        spots = report.spot_count,
+                        routes = report.route_count,
+                        waypoints = report.way_waypoint_count,
+                        way_links = report.way_link_count,
+                        way_gates = report.way_gate_count,
+                        "imported Omni-Bot assets to .bot.toml"
+                    );
+                    println!("{}", report.out_path.display());
+                }
+                Err(err) => {
+                    tracing::error!("{err}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
         Command::InitWorld { dir, force } => match etgold_modkit::init_world(&dir, force) {
             Ok(report) => {
                 tracing::info!(
@@ -253,6 +285,7 @@ enum Subcommand {
     TerrainPreview,
     BakeNav,
     BakeBspNav,
+    ImportOmnibot,
     InitWorld,
 }
 
@@ -282,7 +315,7 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
     let mut args = args.into_iter().peekable();
     let command = args.next().ok_or(
         "missing command (expected 'build', 'validate', 'terrain-preview', 'bake-nav', \
-         'bake-bsp-nav', or 'init-world')",
+         'bake-bsp-nav', 'import-omnibot', or 'init-world')",
     )?;
     let subcommand = match command.to_string_lossy().as_ref() {
         "build" => Subcommand::Build,
@@ -290,6 +323,7 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
         "terrain-preview" => Subcommand::TerrainPreview,
         "bake-nav" => Subcommand::BakeNav,
         "bake-bsp-nav" => Subcommand::BakeBspNav,
+        "import-omnibot" => Subcommand::ImportOmnibot,
         "init-world" => Subcommand::InitWorld,
         "-h" | "--help" | "help" => {
             println!("{USAGE}");
@@ -302,7 +336,7 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
         other => {
             return Err(format!(
                 "unknown command '{other}' (expected 'build', 'validate', 'terrain-preview', \
-                 'bake-nav', 'bake-bsp-nav', or 'init-world')"
+                 'bake-nav', 'bake-bsp-nav', 'import-omnibot', or 'init-world')"
             ));
         }
     };
@@ -312,13 +346,17 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
             | Subcommand::TerrainPreview
             | Subcommand::BakeNav
             | Subcommand::BakeBspNav
+            | Subcommand::ImportOmnibot
     );
     let allows_res = subcommand == Subcommand::TerrainPreview;
     let allows_cell_size = subcommand == Subcommand::BakeBspNav;
+    let allows_omnibot = subcommand == Subcommand::ImportOmnibot;
     let allows_loose = subcommand == Subcommand::Build;
     let allows_force = subcommand == Subcommand::InitWorld;
     let mut packs = Vec::new();
     let mut out = None;
+    let mut way = None;
+    let mut goals = None;
     let mut loose = false;
     let mut loose_arg: Option<PathBuf> = None;
     let mut watch = false;
@@ -334,6 +372,8 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
         }
         match text.split_once('=') {
             Some(("--out", value)) if allows_out => out = Some(PathBuf::from(value)),
+            Some(("--way", value)) if allows_omnibot => way = Some(PathBuf::from(value)),
+            Some(("--goals", value)) if allows_omnibot => goals = Some(PathBuf::from(value)),
             Some(("--loose", value)) if allows_loose => {
                 loose = true;
                 out = Some(PathBuf::from(value));
@@ -348,6 +388,12 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
                 "--" => only_packs = true,
                 "-o" | "--out" if allows_out => {
                     out = Some(PathBuf::from(args.next().ok_or("--out needs a value")?));
+                }
+                "--way" if allows_omnibot => {
+                    way = Some(PathBuf::from(args.next().ok_or("--way needs a value")?));
+                }
+                "--goals" if allows_omnibot => {
+                    goals = Some(PathBuf::from(args.next().ok_or("--goals needs a value")?));
                 }
                 "--loose" if allows_loose => {
                     loose = true;
@@ -469,6 +515,44 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
                 out,
                 cell_size,
             }))
+        }
+        Subcommand::ImportOmnibot => {
+            for p in packs {
+                let ext = p
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(str::to_ascii_lowercase);
+                match ext.as_deref() {
+                    Some("way") => {
+                        if way.is_some() {
+                            return Err("import-omnibot accepts at most one .way file".to_owned());
+                        }
+                        way = Some(p);
+                    }
+                    Some("gm") => {
+                        if goals.is_some() {
+                            return Err(
+                                "import-omnibot accepts at most one _goals.gm file".to_owned()
+                            );
+                        }
+                        goals = Some(p);
+                    }
+                    _ => {
+                        return Err(format!(
+                            "unrecognized import-omnibot input '{}' (expected .way or .gm)",
+                            p.display()
+                        ));
+                    }
+                }
+            }
+            if way.is_none() && goals.is_none() {
+                return Err(
+                    "import-omnibot requires at least one --way <MAP.WAY> or --goals \
+                     <MAP_GOALS.GM> input"
+                        .to_owned(),
+                );
+            }
+            Ok(Some(Command::ImportOmnibot { way, goals, out }))
         }
         Subcommand::InitWorld => {
             if packs.is_empty() {
@@ -718,5 +802,41 @@ mod tests {
         assert!(parse_args(os_args(&["bake-bsp-nav", "a.bsp", "b.bsp"])).is_err());
         assert!(parse_args(os_args(&["bake-bsp-nav", "--cell-size", "2", "a.bsp"])).is_err());
         assert!(parse_args(os_args(&["bake-bsp-nav", "--resolution", "65", "a.bsp"])).is_err());
+    }
+
+    #[test]
+    fn parses_import_omnibot_command() {
+        let positional = os_args(&[
+            "import-omnibot",
+            "maps/oasis.way",
+            "maps/oasis_goals.gm",
+            "--out",
+            "oasis.bot.toml",
+        ]);
+        assert_eq!(
+            parse_args(positional).expect("import-omnibot positional"),
+            Some(Command::ImportOmnibot {
+                way: Some(PathBuf::from("maps/oasis.way")),
+                goals: Some(PathBuf::from("maps/oasis_goals.gm")),
+                out: Some(PathBuf::from("oasis.bot.toml")),
+            })
+        );
+        let flagged = os_args(&[
+            "import-omnibot",
+            "--way=oasis.way",
+            "--goals",
+            "oasis_goals.gm",
+        ]);
+        assert_eq!(
+            parse_args(flagged).expect("import-omnibot flagged"),
+            Some(Command::ImportOmnibot {
+                way: Some(PathBuf::from("oasis.way")),
+                goals: Some(PathBuf::from("oasis_goals.gm")),
+                out: None,
+            })
+        );
+        assert!(parse_args(os_args(&["import-omnibot"])).is_err());
+        assert!(parse_args(os_args(&["import-omnibot", "maps/oasis.bsp"])).is_err());
+        assert!(parse_args(os_args(&["import-omnibot", "a.way", "b.way"])).is_err());
     }
 }

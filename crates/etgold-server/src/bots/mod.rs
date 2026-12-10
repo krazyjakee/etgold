@@ -63,9 +63,10 @@ pub use classic_modes::{
     ClassicMapGoals, ClassicSpawnPoint, ClassicWorldObserver, DEFAULT_ROLE_PRIORITY_BONUS,
     DefendingTeamOverride, EmplacementArcParams, EmplacementController, EmplacementDismountReason,
     EmplacementKind, EmplacementStepInput, EmplacementStepOutput, GoalProperties, GoalStance,
-    GoalTeamMask, ObjectiveHintOverride, ObjectiveMapHints, RoleManager, RoleQuota, RouteBranch,
-    RouteNode, RouteTable, RouteTriggerRule, SwitchMode, discover_classic_goals,
-    goal_name_matches_pattern,
+    GoalTeamMask, GoalsGmApplyReport, GoalsGmError, ObjectiveHintOverride, ObjectiveMapHints,
+    OmniBotGoalType, ParsedGoalsGm, RoleManager, RoleQuota, RouteBranch, RouteNode, RouteTable,
+    RouteTriggerRule, SwitchMode, apply_goals_gm, discover_classic_goals,
+    goal_name_matches_pattern, parse_goals_gm,
 };
 pub use combat::{
     ADJUST_AIM_MAX_OFFSET, AdjustAimState, AimStepOutput, BotAimController, CombatMovementOutput,

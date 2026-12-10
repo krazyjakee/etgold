@@ -10,6 +10,7 @@ pub mod configstrings;
 mod discovery;
 mod emplacements;
 pub mod events;
+pub mod goals_gm;
 mod hints;
 pub mod mutations;
 pub mod observer;
@@ -36,6 +37,11 @@ pub use emplacements::{
 pub use events::{
     BotTriggerBus, BotTriggerEvent, MAX_BOT_TRIGGER_EVENTS, ServerCommandChannel,
     classify_announcement_trigger, parse_server_command_to_triggers,
+};
+pub use goals_gm::{
+    GmGoalEntry, GmRouteBranchDef, GoalsGmApplyReport, GoalsGmError, MAX_GM_AIM_VECTORS,
+    MAX_GM_GOALS, MAX_GM_NESTING_DEPTH, MAX_GM_TOKENS, MAX_GOALS_GM_BYTES, OmniBotGoalType,
+    ParsedGoalsGm, apply_goals_gm, parse_goals_gm,
 };
 pub use hints::{
     BotHintSpot, ClassicBotHints, DefendingTeamOverride, ObjectiveHintOverride, ObjectiveMapHints,
