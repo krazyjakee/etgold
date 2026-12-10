@@ -9,9 +9,14 @@ mod step;
 mod vfs_load;
 
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use etgold_bsp::{EgwNavMesh, NavPolyRef};
 use etgold_cvar::{CvarFlags, CvarRegistry};
+use etgold_nav::{NavBakeConfig, bake_bsp_navmesh_bytes, bsp_cache_crc};
 use etgold_net::PlayerVehicleSeat;
 use etgold_vfs::Vfs;
 use glam::Vec3;
@@ -26,18 +31,20 @@ pub use vfs_load::{
 
 use super::BotManager;
 use super::classes::{
-    CovertOpsBrain, EngineerBrain, FieldOpsBrain, MedicBrain, SoldierBrain, choose_balanced_class,
-    select_bot_loadout,
+    ClassManager, CovertOpsBrain, EngineerBrain, FieldOpsBrain, MedicBrain, SoldierBrain,
+    StageObjectiveDemand,
 };
 use super::classic_modes::{
-    ArmedDynamite, BotTriggerEvent, ClassicActionDecision, ClassicGameMode, ClassicMapGoals,
-    ClassicWorldObserver, EmplacementArcParams, EmplacementController, ObservedSharedEntity,
-    discover_classic_goals,
+    ArmedDynamite, BotTriggerEvent, ClassicActionDecision, ClassicBotHints, ClassicGameMode,
+    ClassicMapGoals, ClassicWorldObserver, EmplacementArcParams, EmplacementController,
+    GoalsGmApplyReport, ObservedSharedEntity, ParsedGoalsGm, apply_goals_gm,
+    discover_classic_goals, parse_goals_gm,
 };
 use super::combat::BotAimController;
 use super::lifecycle::{BotClass, BotConfig};
-use super::locomotion::BotDifficulty;
+use super::locomotion::{BotDifficulty, BotMoveSkill};
 use super::mg42::BotMg42Director;
+use super::mod_compat::{EtModKind, ModBotCompat};
 use super::objectives::{
     BotObjectiveAssignment, EgwObjectiveAssignment, EgwObjectiveDirector, EgwObjectiveMap,
     TerritoryStrategicDirector,
@@ -53,6 +60,7 @@ use super::squad::{
     VoiceChatLimiter, parse_human_chat_request, parse_human_voice_macro,
 };
 use super::vehicles::VehicleDriverState;
+use super::weapon_restrictions::{RestrictedHeavyCounts, WeaponRestrictions};
 use crate::territory::{ExpandedFireteamManager, TerritoryEngine};
 use vfs_load::{CachedOffMeshIndex, compute_team_roster_and_heavy, parse_fireteam_order_text};
 
@@ -187,6 +195,111 @@ struct CachedBridgePolys {
     bridge_polys: Vec<Vec<NavPolyRef>>,
 }
 
+/// Per-bot diagnostic introspection bitmask controlled by `bot debugbot <target> <mode>`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct BotDebugFlags(u8);
+
+impl BotDebugFlags {
+    pub const NONE: Self = Self(0);
+    pub const INFO: Self = Self(1 << 0);
+    pub const AIM: Self = Self(1 << 1);
+    pub const PATH: Self = Self(1 << 2);
+    pub const GOALS: Self = Self(1 << 3);
+    pub const FPINFO: Self = Self(1 << 4);
+    pub const ALL: Self = Self(0x1F);
+
+    /// Raw underlying bits.
+    #[inline]
+    #[must_use]
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// Returns `true` when no debug flags are enabled.
+    #[inline]
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Returns `true` when every bit in `other` is set on `self`.
+    #[inline]
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    /// Enable all bits in `other`.
+    #[inline]
+    pub fn insert(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+
+    /// Parse a `bot debugbot` mode token (`info`, `aim`, `path`, `goals`, `fpinfo`, `all`, `off`).
+    #[must_use]
+    pub fn parse(token: &str) -> Option<Self> {
+        match token.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "0" => Some(Self::NONE),
+            "info" => Some(Self::INFO),
+            "aim" => Some(Self::AIM),
+            "path" => Some(Self::PATH),
+            "goals" | "goal" => Some(Self::GOALS),
+            "fpinfo" | "fp" => Some(Self::FPINFO),
+            "all" => Some(Self::ALL),
+            _ => None,
+        }
+    }
+
+    /// Human-readable comma-separated label of active flags.
+    #[must_use]
+    pub fn label(self) -> String {
+        if self.is_empty() {
+            return "off".to_owned();
+        }
+        let mut parts = Vec::with_capacity(5);
+        if self.contains(Self::INFO) {
+            parts.push("info");
+        }
+        if self.contains(Self::AIM) {
+            parts.push("aim");
+        }
+        if self.contains(Self::PATH) {
+            parts.push("path");
+        }
+        if self.contains(Self::GOALS) {
+            parts.push("goals");
+        }
+        if self.contains(Self::FPINFO) {
+            parts.push("fpinfo");
+        }
+        parts.join("|")
+    }
+}
+
+/// Summary of loaded and discovered bot map scripts / goal tables for `bot show_scripts`,
+/// `bot show_routes`, and `bot reload_scripts`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BotScriptSummary {
+    pub map_name: String,
+    pub bot_toml_path: Option<String>,
+    pub bot_toml_spots: usize,
+    pub bot_toml_stages: usize,
+    pub bot_toml_triggers: usize,
+    pub goals_gm_path: Option<String>,
+    pub goals_gm_imported: usize,
+    pub goals_gm_updated: usize,
+    pub goals_gm_routes: usize,
+    pub goals_gm_branches: usize,
+    pub map_script_path: Option<String>,
+    pub map_gm_path: Option<String>,
+    pub navlinks_override_path: Option<String>,
+    pub navlinks_override_count: usize,
+    /// Route node names discovered from `_goals.gm` or authored via `bot goal_create ROUTE`.
+    pub loaded_route_nodes: Vec<String>,
+    /// Top-level `MapRoutes` `(goal_pattern, [(route_node, weight)])` loaded from `_goals.gm`.
+    pub loaded_goal_routes: Vec<(String, Vec<(String, f32)>)>,
+}
+
 /// Unified server-side Bot AI runtime coordinating all bot subsystems inside
 /// [`crate::DedicatedServer`].
 #[derive(Debug)]
@@ -209,6 +322,21 @@ pub struct BotRuntime {
     pub omnibot_min_bots: usize,
     /// `true` once `omni-bot.cfg` values have been applied to non-overridden bot settings.
     pub omnibot_cfg_applied: bool,
+    /// `true` when bot AI thinking & movement are paused via `bot pause 1` / `bot_pause 1`
+    /// while keeping bot client slots connected.
+    pub bots_paused: bool,
+    /// Automatic Axis/Allies team balancing toggle controlled by `bot balanceteams <0|1>`.
+    pub balance_teams: bool,
+    /// Optional per-team bot cap controlled by `bot maxbotsperteam <n|-1>`.
+    pub max_bots_per_team: Option<usize>,
+    /// Omni-Bot-compatible per-team min/max class quota manager (`bot minclass` / `bot maxclass`).
+    pub class_manager: ClassManager,
+    /// Server-wide & per-team weapon restriction policy (`bot weapon_restrict`).
+    pub weapon_restrictions: WeaponRestrictions,
+    /// Per-bot diagnostic flags toggled by `bot debugbot <target> <mode>`.
+    pub debug_bot_flags: BTreeMap<usize, BotDebugFlags>,
+    /// Loaded/discovered map script and goal-table summary (`bot show_scripts` / `reload_scripts`).
+    pub active_script_summary: BotScriptSummary,
     /// Native MG42 gunner jobs (R4).
     pub mg42: BotMg42Director,
     brains: HashMap<usize, BotBrainState>,
@@ -251,6 +379,13 @@ impl BotRuntime {
             fill_mode: BotFillMode::MinPlayers,
             omnibot_min_bots: 0,
             omnibot_cfg_applied: false,
+            bots_paused: false,
+            balance_teams: true,
+            max_bots_per_team: None,
+            class_manager: ClassManager::new(),
+            weapon_restrictions: WeaponRestrictions::new(),
+            debug_bot_flags: BTreeMap::new(),
+            active_script_summary: BotScriptSummary::default(),
             mg42: BotMg42Director::default(),
             brains: HashMap::new(),
             vehicle_dismount_until_ms: HashMap::new(),
@@ -264,8 +399,21 @@ impl BotRuntime {
         }
     }
 
-    /// Register all `bot_*` cvars (`lifecycle`, `scheduler`, plus `bot_skill` and
-    /// `bot_fill_mode`).
+    /// Current independent combat movement skill (`bot_moveskill`, `0..=4`).
+    #[inline]
+    #[must_use]
+    pub const fn move_skill(&self) -> BotMoveSkill {
+        self.manager.config.move_skill
+    }
+
+    /// Update independent combat movement skill (`bot_moveskill`, `0..=4`).
+    #[inline]
+    pub fn set_move_skill(&mut self, skill: BotMoveSkill) {
+        self.manager.config.move_skill = skill;
+    }
+
+    /// Register all `bot_*` cvars (`lifecycle`, `scheduler`, plus `bot_skill`, `bot_fill_mode`,
+    /// and `bot_pause`).
     pub fn register_cvars(&self, cvars: &mut CvarRegistry) {
         self.manager.config.register_cvars(cvars);
         self.scheduler.config.register_cvars(cvars);
@@ -275,10 +423,11 @@ impl BotRuntime {
             CvarFlags::ARCHIVE,
         );
         let _ = cvars.register("bot_fill_mode", self.fill_mode.as_str(), CvarFlags::ARCHIVE);
+        let _ = cvars.register_bool("bot_pause", self.bots_paused, CvarFlags::empty());
     }
 
-    /// Synchronize live bot & scheduler configs from `cvars` (including `bot_skill` alias and
-    /// `bot_fill_mode`).
+    /// Synchronize live bot & scheduler configs from `cvars` (including `bot_skill` alias,
+    /// `bot_fill_mode`, and `bot_pause`).
     pub fn sync_from_cvars(&mut self, cvars: &CvarRegistry) {
         let prev_diff = self.manager.config.difficulty;
         let prev_enable = self.manager.config.enable;
@@ -299,6 +448,9 @@ impl BotRuntime {
         if let Some(fill_raw) = cvars.get_str("bot_fill_mode") {
             self.fill_mode = BotFillMode::parse(fill_raw);
         }
+        if let Some(paused) = cvars.get_bool("bot_pause") {
+            self.bots_paused = paused;
+        }
 
         if self.manager.config.enable != prev_enable
             || self.manager.config.min_players != prev_min
@@ -310,7 +462,8 @@ impl BotRuntime {
     }
 
     /// Reset transient per-map AI state, discover classic W:ET goals (+ optional `.bot.toml`
-    /// hints) when not running Territory mode, and preserve active bot slots across map changes.
+    /// hints and `_goals.gm` tables) when not running Territory mode, and preserve active bot
+    /// slots across map changes.
     pub fn on_map_change(
         &mut self,
         map_name: &str,
@@ -328,6 +481,7 @@ impl BotRuntime {
         self.sensory_events.clear();
         self.pending_human_requests.clear();
         self.mg42.clear();
+        self.class_manager.clear_stage_limits();
         self.offmesh_index = None;
         self.bridge_gate_cache = None;
         self.vehicle_dismount_until_ms.clear();
@@ -340,24 +494,233 @@ impl BotRuntime {
             self.classic_goals = None;
             self.classic_observer = None;
             self.egw_objective_map = None;
+            self.active_script_summary =
+                probe_map_scripts(map_name, vfs, None, None, None, None, None);
         } else {
-            let hints = load_classic_bot_hints_from_vfs(vfs, map_name);
             let parsed_entities = etgold_bsp::parse_entities(entity_string).unwrap_or_default();
             let mut goals = discover_classic_goals(&parsed_entities);
-            if let Some(ref hints) = hints {
+            let loaded_hints = load_bot_hints_with_home(vfs, None, map_name);
+            if let Some((_, ref hints)) = loaded_hints {
                 goals.apply_hints(hints);
             }
+            let loaded_gm = load_goals_gm_with_home(vfs, None, map_name);
+            let gm_report = loaded_gm
+                .as_ref()
+                .map(|(_, parsed)| apply_goals_gm(&mut goals, parsed));
             goals.configure_blackboard_caps(&mut self.blackboard);
             self.classic_goals = Some(goals);
             self.classic_observer = Some(ClassicWorldObserver::from_bsp_entities(&parsed_entities));
 
             let mut obj_map = EgwObjectiveMap::from_entity_string(entity_string);
-            if let Some(ref hints) = hints {
+            if let Some((_, ref hints)) = loaded_hints {
                 obj_map.apply_hints(hints);
             }
             self.egw_objective_map = obj_map.has_objectives().then_some(obj_map);
+            self.active_script_summary = probe_map_scripts(
+                map_name,
+                vfs,
+                None,
+                loaded_hints.as_ref(),
+                loaded_gm.as_ref(),
+                gm_report,
+                None,
+            );
         }
         self.quota_dirty = true;
+    }
+
+    /// Hot-reload `.bot.toml` hints and Omni-Bot `<map>_goals.gm` tables from `home_game_dir` /
+    /// `vfs`, re-evaluating [`ClassicMapGoals`] and [`EgwObjectiveMap`] without restarting the
+    /// match or disconnecting any bots.
+    pub fn reload_bot_scripts(
+        &mut self,
+        map_name: &str,
+        entity_string: &str,
+        gametype: i32,
+        has_territory_engine: bool,
+        vfs: &Vfs,
+        home_game_dir: Option<&Path>,
+    ) -> BotScriptSummary {
+        self.classic_mode = ClassicGameMode::from_et_gametype(gametype);
+        self.clear_bot_goal_decisions(None);
+        self.blackboard.clear();
+        self.class_manager.clear_stage_limits();
+
+        if has_territory_engine {
+            self.active_script_summary =
+                probe_map_scripts(map_name, vfs, home_game_dir, None, None, None, None);
+            return self.active_script_summary.clone();
+        }
+
+        let parsed_entities = etgold_bsp::parse_entities(entity_string).unwrap_or_default();
+        let mut goals = discover_classic_goals(&parsed_entities);
+        let loaded_hints = load_bot_hints_with_home(vfs, home_game_dir, map_name);
+        if let Some((_, ref hints)) = loaded_hints {
+            goals.apply_hints(hints);
+        }
+        let loaded_gm = load_goals_gm_with_home(vfs, home_game_dir, map_name);
+        let gm_report = loaded_gm
+            .as_ref()
+            .map(|(_, parsed)| apply_goals_gm(&mut goals, parsed));
+        goals.configure_blackboard_caps(&mut self.blackboard);
+        self.classic_goals = Some(goals);
+
+        let mut obj_map = EgwObjectiveMap::from_entity_string(entity_string);
+        if let Some((_, ref hints)) = loaded_hints {
+            obj_map.apply_hints(hints);
+        }
+        self.egw_objective_map = obj_map.has_objectives().then_some(obj_map);
+
+        let prev_navlinks = self
+            .active_script_summary
+            .navlinks_override_path
+            .clone()
+            .map(|p| (p, self.active_script_summary.navlinks_override_count));
+        self.active_script_summary = probe_map_scripts(
+            map_name,
+            vfs,
+            home_game_dir,
+            loaded_hints.as_ref(),
+            loaded_gm.as_ref(),
+            gm_report,
+            prev_navlinks,
+        );
+        self.active_script_summary.clone()
+    }
+
+    /// Refresh [`Self::active_script_summary`] discovery metadata if the active map changed
+    /// without invoking [`Self::reload_bot_scripts`].
+    pub fn refresh_script_summary_metadata(
+        &mut self,
+        map_name: &str,
+        vfs: &Vfs,
+        home_game_dir: Option<&Path>,
+    ) {
+        if !self
+            .active_script_summary
+            .map_name
+            .eq_ignore_ascii_case(map_name)
+        {
+            self.active_script_summary.map_name = map_name.to_owned();
+        }
+        if self.active_script_summary.bot_toml_path.is_none() {
+            self.active_script_summary.bot_toml_path = probe_first_existing_map_file(
+                vfs,
+                home_game_dir,
+                &[format!("maps/{map_name}.bot.toml")],
+            );
+        }
+        if self.active_script_summary.goals_gm_path.is_none() {
+            self.active_script_summary.goals_gm_path = probe_first_existing_map_file(
+                vfs,
+                home_game_dir,
+                &[
+                    format!("maps/{map_name}_goals.gm"),
+                    format!("nav/{map_name}_goals.gm"),
+                    format!("omni-bot/et/nav/{map_name}_goals.gm"),
+                ],
+            );
+        }
+        if self.active_script_summary.map_script_path.is_none() {
+            self.active_script_summary.map_script_path = probe_first_existing_map_file(
+                vfs,
+                home_game_dir,
+                &[format!("maps/{map_name}.script")],
+            );
+        }
+        if self.active_script_summary.map_gm_path.is_none() {
+            self.active_script_summary.map_gm_path = probe_first_existing_map_file(
+                vfs,
+                home_game_dir,
+                &[
+                    format!("maps/{map_name}.gm"),
+                    format!("nav/{map_name}.gm"),
+                    format!("omni-bot/et/nav/{map_name}.gm"),
+                ],
+            );
+        }
+        if self.active_script_summary.navlinks_override_path.is_none() {
+            self.active_script_summary.navlinks_override_path = probe_first_existing_map_file(
+                vfs,
+                home_game_dir,
+                &[format!("maps/{map_name}.navlinks.toml")],
+            );
+        }
+    }
+
+    /// Invalidate cached navmesh spatial/path structures and clear active bot paths after live
+    /// navmesh re-baking or off-mesh link edits.
+    pub fn invalidate_nav_caches(&mut self) {
+        self.sector_cache.clear();
+        self.offmesh_index = None;
+        self.bridge_gate_cache = None;
+        let slots: Vec<usize> = self.manager.agents().map(|a| a.client_num).collect();
+        for slot in slots {
+            if let Some(agent) = self.manager.agent_mut(slot) {
+                agent.locomotion.clear_path();
+            }
+        }
+    }
+
+    /// Clear cached per-bot goal decisions and blackboard reservations (for a single `goal_id`,
+    /// or all goals when `goal_id` is `None`).
+    pub fn clear_bot_goal_decisions(&mut self, goal_id: Option<u64>) {
+        for (&slot, brain) in &mut self.brains {
+            let match_decision = match goal_id {
+                Some(target) => brain.classic_decision.is_some_and(|d| d.goal_id == target),
+                None => true,
+            };
+            if match_decision {
+                brain.classic_decision = None;
+            }
+            let match_reserved = match goal_id {
+                Some(target) => brain.reserved_goal_id == Some(target),
+                None => brain.reserved_goal_id.is_some(),
+            };
+            if match_reserved && let Some(gid) = brain.reserved_goal_id.take() {
+                if let Some(agent) = self.manager.agent(slot) {
+                    self.blackboard.release(agent.team, slot, gid);
+                } else {
+                    self.blackboard.release_all_for_bot(slot);
+                }
+            }
+        }
+    }
+
+    /// Re-bake the active IBSP v47 `.bsp` map from `vfs` using [`etgold_nav::bake_bsp_navmesh`],
+    /// atomically refreshing `<fs_homepath>/navcache/<map>_<crc>.egwnav` and invalidating bot
+    /// path caches.
+    pub fn rebake_navmesh_from_vfs(
+        &mut self,
+        vfs: &Vfs,
+        fs_homepath: &Path,
+        map_name: &str,
+    ) -> Result<(EgwNavMesh, Option<PathBuf>), String> {
+        let trimmed = map_name.trim();
+        if trimmed.is_empty() {
+            return Err("no active map loaded".to_owned());
+        }
+        let bsp_path = format!("maps/{trimmed}.bsp");
+        let bsp_bytes = vfs
+            .read_bytes(&bsp_path)
+            .or_else(|_| vfs.read_discoverable_bytes(&bsp_path))
+            .map_err(|_| format!("'{bsp_path}' not found in VFS"))?;
+        if bsp_bytes.is_empty() {
+            return Err(format!("'{bsp_path}' is empty"));
+        }
+        let config = NavBakeConfig::for_server_bsp_autobake();
+        let nav = bake_bsp_navmesh_bytes(&bsp_bytes, &config)
+            .map_err(|err| format!("navmesh bake failed: {err}"))?;
+
+        let crc = bsp_cache_crc(&bsp_bytes);
+        let cache_path = navcache_path_for_map(fs_homepath, trimmed, crc);
+        if let Some(ref path) = cache_path
+            && let Err(err) = write_encoded_navmesh_atomic(path, &nav)
+        {
+            tracing::warn!(path = %path.display(), %err, "failed to update navcache after rebake");
+        }
+        self.invalidate_nav_caches();
+        Ok((nav, cache_path))
     }
 
     /// Clear all native bot runtime state when entering a Classic map so ETGold's native bot
@@ -372,6 +735,9 @@ impl BotRuntime {
         self.sensory_events.clear();
         self.pending_human_requests.clear();
         self.mg42.clear();
+        self.class_manager.clear_stage_limits();
+        self.debug_bot_flags.clear();
+        self.active_script_summary = BotScriptSummary::default();
         self.offmesh_index = None;
         self.bridge_gate_cache = None;
         self.vehicle_dismount_until_ms.clear();
@@ -481,6 +847,7 @@ impl BotRuntime {
         self.blackboard.release_all_for_bot(slot_idx);
         self.voice_limiter.forget_bot(slot_idx);
         self.brains.remove(&slot_idx);
+        self.debug_bot_flags.remove(&slot_idx);
         self.mg42.forget_bot(slot_idx);
     }
 
@@ -561,6 +928,14 @@ impl BotRuntime {
                     && driver_dir.dot(bot_dir) >= 0.35
             }
         }
+    }
+
+    /// Number of currently tracked hostile perception targets for `slot`.
+    #[must_use]
+    pub fn perception_target_count(&self, slot: usize) -> usize {
+        self.brains
+            .get(&slot)
+            .map_or(0, |b| b.perception.targets().len())
     }
 
     /// Record a sensory event (gunfire, explosion, footstep, incoming damage) for perception.
@@ -718,7 +1093,8 @@ impl BotRuntime {
     }
 
     /// Pick a team-balanced class and loadout for an auto-backfilled bot accounting for both human
-    /// and existing bot teammates.
+    /// and existing bot teammates, enforcing [`Self::class_manager`] and
+    /// [`Self::weapon_restrictions`].
     #[must_use]
     pub fn select_balanced_class_and_loadout(
         &self,
@@ -727,18 +1103,294 @@ impl BotRuntime {
         has_vehicles: bool,
     ) -> (BotClass, u8, u8) {
         let (roster, heavy, team_size) = compute_team_roster_and_heavy(team, players);
-        let class = choose_balanced_class(&roster);
-        let loadout = select_bot_loadout(
+        let demand = StageObjectiveDemand {
+            needs_anti_vehicle: has_vehicles,
+            ..StageObjectiveDemand::default()
+        };
+        let class = self.class_manager.choose_class(team, &roster, &demand, None);
+        let restricted_heavy = RestrictedHeavyCounts::from(heavy);
+        let total_players = players.len().saturating_add(1);
+        let loadout = self.weapon_restrictions.select_restricted_loadout(
             team,
             class,
-            &heavy,
+            &restricted_heavy,
             team_size.saturating_add(1),
+            total_players,
             false,
             false,
+            None,
             has_vehicles,
             false,
+            ModBotCompat::new(EtModKind::Legacy),
         );
         (class, loadout.primary_weapon, loadout.secondary_weapon)
+    }
+
+    /// Format a structured per-bot diagnostic report for `bot debugbot <slot|name|all> <mode>`.
+    #[must_use]
+    pub fn format_debug_bot_report(
+        &self,
+        slot: usize,
+        requested_flags: BotDebugFlags,
+        origin: Vec3,
+        view_angles: Vec3,
+        health: i32,
+        weapon: u8,
+    ) -> Option<String> {
+        let agent = self.manager.agent(slot)?;
+        let active_flags = self
+            .debug_bot_flags
+            .get(&slot)
+            .copied()
+            .unwrap_or(BotDebugFlags::NONE);
+        let show = if requested_flags.is_empty() {
+            BotDebugFlags::INFO
+        } else {
+            requested_flags
+        };
+        let brain = self.brains.get(&slot);
+
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "[debugbot slot={slot} name=\"{}\" team={:?} class={:?} vital={:?} flags={}]",
+            agent.name,
+            agent.team,
+            agent.class,
+            agent.vital,
+            active_flags.label(),
+        );
+
+        let goal_summary = self.format_bot_goal_summary(slot, brain);
+        let class_brain_state = format_class_brain_state(agent.class, brain);
+
+        if show.contains(BotDebugFlags::INFO) || show.contains(BotDebugFlags::FPINFO) {
+            let _ = writeln!(
+                out,
+                "  info: hp={health} weapon={weapon} pos=({:.0},{:.0},{:.0}) \
+                 angles=({:.1},{:.1},{:.1}) move_skill={}({:?}) paused={}",
+                origin.x,
+                origin.y,
+                origin.z,
+                view_angles.x,
+                view_angles.y,
+                view_angles.z,
+                self.manager.config.move_skill.as_i32(),
+                self.manager.config.move_skill,
+                u8::from(self.bots_paused),
+            );
+            let _ = writeln!(out, "  goal: {goal_summary}");
+            let _ = writeln!(out, "  class_brain: {class_brain_state}");
+        }
+
+        if show.contains(BotDebugFlags::GOALS) || show.contains(BotDebugFlags::INFO) {
+            let role = self
+                .classic_goals
+                .as_ref()
+                .map_or(0, |g| g.roles.role_of(slot).bits());
+            let reservation = match brain.and_then(|b| b.reserved_goal_id) {
+                Some(gid) => {
+                    let gname = self
+                        .classic_goals
+                        .as_ref()
+                        .and_then(|g| g.goals.iter().find(|goal| goal.id == gid))
+                        .map_or("unknown", |goal| goal.name.as_str());
+                    let ip = self.blackboard.users_in_progress(agent.team, gid);
+                    let iu = self.blackboard.users_in_use(agent.team, gid);
+                    let caps = self.blackboard.goal_caps(agent.team, gid);
+                    format!(
+                        "id=0x{gid:016x} ({gname}) in_progress={ip}/{} in_use={iu}/{}",
+                        caps.max_in_progress, caps.max_in_use
+                    )
+                }
+                None => "none".to_owned(),
+            };
+            let _ = writeln!(out, "  blackboard: {reservation} role_bits=0x{role:x}");
+            if show.contains(BotDebugFlags::GOALS) {
+                let _ = writeln!(out, "  active_goal: {goal_summary}");
+                if let Some(goals) = self.classic_goals.as_ref() {
+                    let eligible: Vec<&str> = goals
+                        .goals
+                        .iter()
+                        .filter(|g| g.active && g.props.is_available_for(agent.team))
+                        .take(6)
+                        .map(|g| g.name.as_str())
+                        .collect();
+                    let _ = writeln!(
+                        out,
+                        "  team_goals({}): [{}]",
+                        goals.goals.len(),
+                        eligible.join(", ")
+                    );
+                }
+            }
+        }
+
+        if show.contains(BotDebugFlags::AIM)
+            || show.contains(BotDebugFlags::INFO)
+            || show.contains(BotDebugFlags::FPINFO)
+        {
+            if let Some(b) = brain {
+                let aa = b.aim.aim_angles();
+                let adj = b.aim.adjust_aim();
+                let best = b.perception.best_target().map_or_else(
+                    || "none".to_owned(),
+                    |t| {
+                        format!(
+                            "ent={} vis={} dist={:.0} threat={:.2} pos=({:.0},{:.0},{:.0})",
+                            t.entity_id,
+                            u8::from(t.currently_visible),
+                            t.distance,
+                            t.threat_score,
+                            t.last_known_pos.x,
+                            t.last_known_pos.y,
+                            t.last_known_pos.z
+                        )
+                    },
+                );
+                let _ = writeln!(
+                    out,
+                    "  aim: angles=({:.1},{:.1}) cooling={} adjust_aim={}({:+.2}) \
+                     targets={} best=[{best}]",
+                    aa.x,
+                    aa.y,
+                    u8::from(b.aim.is_overheat_cooling()),
+                    u8::from(adj.enabled),
+                    adj.offset_tiers(),
+                    b.perception.targets().len(),
+                );
+                if show.contains(BotDebugFlags::AIM) && !b.perception.targets().is_empty() {
+                    let mut tracked: Vec<_> = b.perception.targets().values().copied().collect();
+                    tracked.sort_by_key(|t| t.entity_id);
+                    for t in tracked.iter().take(6) {
+                        let _ = writeln!(
+                            out,
+                            "    target ent={} vis={} dist={:.0} threat={:.2} \
+                             pos=({:.0},{:.0},{:.0})",
+                            t.entity_id,
+                            u8::from(t.currently_visible),
+                            t.distance,
+                            t.threat_score,
+                            t.last_known_pos.x,
+                            t.last_known_pos.y,
+                            t.last_known_pos.z
+                        );
+                    }
+                }
+            } else {
+                let _ = writeln!(out, "  aim: brain=uninitialized");
+            }
+        }
+
+        if show.contains(BotDebugFlags::PATH) || show.contains(BotDebugFlags::FPINFO) {
+            let dest = agent.goal.map_or_else(
+                || "none".to_owned(),
+                |g| format!("({:.0},{:.0},{:.0})", g.x, g.y, g.z),
+            );
+            match agent.locomotion.path() {
+                Some(path) => {
+                    let cur_wp = agent.locomotion.current_waypoint().map_or_else(
+                        || "none".to_owned(),
+                        |w| {
+                            format!(
+                                "({:.0},{:.0},{:.0}) dist={:.0}",
+                                w.pos.x,
+                                w.pos.y,
+                                w.pos.z,
+                                w.pos.distance(origin)
+                            )
+                        },
+                    );
+                    let _ = writeln!(
+                        out,
+                        "  path: dest={dest} partial={} wps={} cost={:.0} exp={} stalled={} \
+                         next={cur_wp}",
+                        u8::from(path.partial),
+                        path.waypoints.len(),
+                        path.total_cost,
+                        path.expansions,
+                        u8::from(agent.locomotion.is_stalled()),
+                    );
+                    if show.contains(BotDebugFlags::PATH) {
+                        for (idx, wp) in path.waypoints.iter().take(8).enumerate() {
+                            let _ = writeln!(
+                                out,
+                                "    wp[{idx}]: ({:.0},{:.0},{:.0}) flags=0x{:x} offmesh={:?}",
+                                wp.pos.x, wp.pos.y, wp.pos.z, wp.area_flags, wp.offmesh_link
+                            );
+                        }
+                    }
+                }
+                None => {
+                    let _ = writeln!(
+                        out,
+                        "  path: dest={dest} active=none stalled={}",
+                        u8::from(agent.locomotion.is_stalled()),
+                    );
+                }
+            }
+        }
+
+        if show.contains(BotDebugFlags::FPINFO) {
+            let ft = brain.map_or_else(
+                || "none".to_owned(),
+                |b| {
+                    format!(
+                        "ft={:?} order={:?} vehicle_imm={}",
+                        b.fireteam.fireteam_id, b.fireteam.active_order, b.immobilized_ms
+                    )
+                },
+            );
+            let _ = writeln!(out, "  fpinfo: job={} {ft}", self.debug_job_label(slot));
+        }
+
+        Some(out)
+    }
+
+    fn format_bot_goal_summary(&self, slot: usize, brain: Option<&BotBrainState>) -> String {
+        if let Some(gun) = self.mg42.job_gun(slot) {
+            return format!("Mg42Job@{gun}");
+        }
+        let Some(b) = brain else {
+            return "none".to_owned();
+        };
+        if let Some(ref d) = b.classic_decision {
+            let name = self
+                .classic_goals
+                .as_ref()
+                .and_then(|g| g.goals.iter().find(|goal| goal.id == d.goal_id))
+                .map_or("classic", |goal| goal.name.as_str());
+            return format!(
+                "{:?}({name}) score={:.2} phase={:?} pos=({:.0},{:.0},{:.0})",
+                d.action,
+                d.score,
+                d.reservation_phase,
+                d.target_pos.x,
+                d.target_pos.y,
+                d.target_pos.z
+            );
+        }
+        if let Some(ref a) = b.objective_assignment {
+            let pos = a.directive.target_pos();
+            return format!(
+                "{}@{} role={:?} score={:.2} pos=({:.0},{:.0},{:.0})",
+                a.directive.label_prefix(),
+                a.directive.target_label(),
+                a.role,
+                a.priority,
+                pos.x,
+                pos.y,
+                pos.z
+            );
+        }
+        if let Some(ref a) = b.territory_assignment {
+            let pos = vfs_load::directive_target_pos(&a.directive);
+            return format!(
+                "Territory@r{} role={:?} score={:.2} pos=({:.0},{:.0},{:.0})",
+                a.region_index, a.role, a.priority, pos.x, pos.y, pos.z
+            );
+        }
+        "none".to_owned()
     }
 
     /// Short `bot_status` label for a seated bot's vehicle-driving state: immobilized timer,
@@ -793,6 +1445,11 @@ impl BotRuntime {
         mut territory_engine: Option<&mut TerritoryEngine>,
         mut standalone_fireteams: Option<&mut ExpandedFireteamManager>,
     ) -> BotTickBatch {
+        if self.bots_paused {
+            self.sensory_events.clear();
+            self.pending_human_requests.clear();
+            return BotTickBatch::default();
+        }
         let active_bots: Vec<usize> = self.manager.agents().map(|a| a.client_num).collect();
         if active_bots.is_empty() {
             self.sensory_events.clear();
@@ -892,4 +1549,209 @@ impl BotRuntime {
             fireteams_changed,
         }
     }
+}
+
+static REBAKE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn format_class_brain_state(class: BotClass, brain: Option<&BotBrainState>) -> String {
+    let Some(b) = brain else {
+        return "uninitialized".to_owned();
+    };
+    match class {
+        BotClass::Medic => format!("{:?}", b.medic),
+        BotClass::FieldOps => format!("{:?}", b.field_ops),
+        BotClass::Engineer => format!("{:?}", b.engineer),
+        BotClass::Soldier => format!("{:?}", b.soldier),
+        BotClass::CovertOps => format!("{:?}", b.covert_ops),
+    }
+}
+
+fn read_map_text_candidate(
+    vfs: &Vfs,
+    home_game_dir: Option<&Path>,
+    rel_path: &str,
+) -> Option<(String, String)> {
+    if let Some(home_dir) = home_game_dir {
+        let disk_path = home_dir.join(rel_path);
+        if disk_path.is_file()
+            && let Ok(bytes) = fs::read(&disk_path)
+        {
+            return Some((
+                disk_path.to_string_lossy().into_owned(),
+                etgold_vfs::decode_et_text_owned(bytes),
+            ));
+        }
+    }
+    if let Ok(bytes) = vfs
+        .read_bytes(rel_path)
+        .or_else(|_| vfs.read_discoverable_bytes(rel_path))
+    {
+        return Some((
+            format!("vfs:{rel_path}"),
+            etgold_vfs::decode_et_text_owned(bytes),
+        ));
+    }
+    None
+}
+
+fn load_bot_hints_with_home(
+    vfs: &Vfs,
+    home_game_dir: Option<&Path>,
+    map_name: &str,
+) -> Option<(String, ClassicBotHints)> {
+    let trimmed = map_name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let rel = format!("maps/{trimmed}.bot.toml");
+    let (source, text) = read_map_text_candidate(vfs, home_game_dir, &rel)?;
+    match ClassicBotHints::parse_toml(&text) {
+        Ok(hints) => Some((source, hints)),
+        Err(err) => {
+            tracing::warn!(path = %source, %err, "ignoring invalid .bot.toml hints");
+            None
+        }
+    }
+}
+
+fn load_goals_gm_with_home(
+    vfs: &Vfs,
+    home_game_dir: Option<&Path>,
+    map_name: &str,
+) -> Option<(String, ParsedGoalsGm)> {
+    let trimmed = map_name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidates = [
+        format!("maps/{trimmed}_goals.gm"),
+        format!("nav/{trimmed}_goals.gm"),
+        format!("omni-bot/et/nav/{trimmed}_goals.gm"),
+    ];
+    for rel in candidates {
+        let Some((source, text)) = read_map_text_candidate(vfs, home_game_dir, &rel) else {
+            continue;
+        };
+        match parse_goals_gm(&text) {
+            Ok(parsed) => return Some((source, parsed)),
+            Err(err) => {
+                tracing::warn!(path = %source, %err, "ignoring invalid _goals.gm file");
+            }
+        }
+    }
+    None
+}
+
+fn probe_first_existing_map_file(
+    vfs: &Vfs,
+    home_game_dir: Option<&Path>,
+    rel_candidates: &[String],
+) -> Option<String> {
+    for rel in rel_candidates {
+        if let Some(home_dir) = home_game_dir {
+            let disk = home_dir.join(rel);
+            if disk.is_file() {
+                return Some(disk.to_string_lossy().into_owned());
+            }
+        }
+        if vfs.exists(rel) || vfs.exists_discoverable(rel) {
+            return Some(format!("vfs:{rel}"));
+        }
+    }
+    None
+}
+
+fn probe_map_scripts(
+    map_name: &str,
+    vfs: &Vfs,
+    home_game_dir: Option<&Path>,
+    loaded_hints: Option<&(String, ClassicBotHints)>,
+    loaded_gm: Option<&(String, ParsedGoalsGm)>,
+    gm_report: Option<GoalsGmApplyReport>,
+    navlinks: Option<(String, usize)>,
+) -> BotScriptSummary {
+    let trimmed = map_name.trim();
+    let mut summary = BotScriptSummary {
+        map_name: trimmed.to_owned(),
+        ..BotScriptSummary::default()
+    };
+    if let Some((path, hints)) = loaded_hints {
+        summary.bot_toml_path = Some(path.clone());
+        summary.bot_toml_spots = hints.spots.len();
+        summary.bot_toml_stages = hints.stages.len();
+        summary.bot_toml_triggers = hints.triggers.len();
+    }
+    if let Some((path, parsed)) = loaded_gm {
+        summary.goals_gm_path = Some(path.clone());
+        if let Some(rep) = gm_report {
+            summary.goals_gm_imported = rep.imported_goals;
+            summary.goals_gm_updated = rep.updated_goals;
+            summary.goals_gm_routes = rep.imported_route_nodes;
+            summary.goals_gm_branches = rep.imported_route_branches;
+        }
+        summary.loaded_route_nodes = parsed.routes.iter().map(|r| r.name.clone()).collect();
+        summary.loaded_goal_routes = parsed
+            .map_routes
+            .iter()
+            .map(|(goal, branches)| {
+                let b: Vec<(String, f32)> = branches
+                    .iter()
+                    .map(|br| (br.node_name.clone(), br.weight))
+                    .collect();
+                (goal.clone(), b)
+            })
+            .collect();
+    }
+    if !trimmed.is_empty() {
+        summary.map_script_path = probe_first_existing_map_file(
+            vfs,
+            home_game_dir,
+            &[format!("maps/{trimmed}.script")],
+        );
+        summary.map_gm_path = probe_first_existing_map_file(
+            vfs,
+            home_game_dir,
+            &[
+                format!("maps/{trimmed}.gm"),
+                format!("nav/{trimmed}.gm"),
+                format!("omni-bot/et/nav/{trimmed}.gm"),
+            ],
+        );
+        if let Some((path, count)) = navlinks {
+            summary.navlinks_override_path = Some(path);
+            summary.navlinks_override_count = count;
+        } else {
+            summary.navlinks_override_path = probe_first_existing_map_file(
+                vfs,
+                home_game_dir,
+                &[format!("maps/{trimmed}.navlinks.toml")],
+            );
+        }
+    }
+    summary
+}
+
+fn write_encoded_navmesh_atomic(cache_path: &Path, nav: &EgwNavMesh) -> Result<(), String> {
+    let encoded = nav.encode().map_err(|e| e.to_string())?;
+    let Some(cache_dir) = cache_path.parent() else {
+        return Err("navcache path has no parent directory".to_owned());
+    };
+    fs::create_dir_all(cache_dir).map_err(|e| e.to_string())?;
+    let seq = REBAKE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = cache_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("nav.egwnav");
+    let tmp_path = cache_dir.join(format!(
+        ".{file_name}.{}.{seq}.rebake.tmp",
+        std::process::id()
+    ));
+    fs::write(&tmp_path, &encoded).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        e.to_string()
+    })?;
+    fs::rename(&tmp_path, cache_path).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        e.to_string()
+    })
 }
