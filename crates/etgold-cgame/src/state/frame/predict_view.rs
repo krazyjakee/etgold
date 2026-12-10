@@ -15,7 +15,7 @@ use crate::engine_api::{
 };
 use crate::events::EntityEvent;
 use crate::interp::find_interpolated_by_num;
-use crate::items::item_by_index_for;
+use crate::items::item_by_index_for_profile;
 use crate::predict::net_pm_type_to_physics;
 use crate::profile::GameProfile;
 use crate::state::CGameRuntime;
@@ -117,7 +117,7 @@ impl CGameRuntime {
 
         // `CG_EntityEvent` for the predicted client: stair step / landing eye smoothing (steps
         // are not smoothed while the playerstate is interpolated).
-        let legacy_items = self.state.game_profile.is_legacy();
+        let game_profile = self.state.game_profile;
         let mut step_event_total = 0i32;
         let mut step_event_count = 0i32;
         for rec in self.events.drain_player_event_records() {
@@ -171,8 +171,8 @@ impl CGameRuntime {
                     &mut self.weapon_selection,
                     &ctx,
                     event,
-                    // `bg_itemlist` order differs between `etmain` and ET:Legacy.
-                    item_by_index_for(parm, legacy_items),
+                    // `bg_itemlist` order differs between `etmain`, No Quarter, and ET:Legacy.
+                    item_by_index_for_profile(parm, game_profile),
                 );
             }
         }

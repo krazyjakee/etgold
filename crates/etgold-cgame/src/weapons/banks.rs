@@ -143,38 +143,71 @@ const WEAPON_BANK_INDEX_LUT: [Option<(usize, usize)>; 64] = {
     lut
 };
 
-/// Extended community mod weapons (`56..=62`) appended to stock banks so players can cycle and
-/// select mod weapons (Shotgun, BAR, StG 44, Venom, PPSh-41, Portal Gun, Poison Syringe,
-/// Tripmine, etc.) with bank keys and scroll wheel. Only owned weapons are selectable.
-const fn bank_extra_weapons(bank: usize) -> &'static [i32] {
-    match bank {
-        3 => &[56, 58, 59, 60, 61, 62],
-        5 => &[57],
-        _ => &[],
+/// Extended community mod weapons (`56..=62`) appended to stock banks for `game` so players can
+/// cycle and select mod weapons (Shotgun, BAR, StG 44, Venom, PPSh-41, Portal Gun, Poison Syringe,
+/// Tripmine, etc.) with bank keys and scroll wheel without leaking alt-only states like
+/// `WP_NQ_BAR_SET` (`59`) into weapon banks.
+const fn bank_extra_weapons_for(game: etgold_physics::GameProfile, bank: usize) -> &'static [i32] {
+    if matches!(game, etgold_physics::GameProfile::NoQuarter) {
+        match bank {
+            // Shotgun (56), BAR (58), StG 44 (60), Venom (61), Sten MkII / Johnson (62).
+            // `WP_NQ_BAR_SET` (59) is a prone-only alt-mode reached via `weapalt`, never a bank slot.
+            3 => &[56, 58, 60, 61, 62],
+            5 => &[57],
+            _ => &[],
+        }
+    } else {
+        match bank {
+            1 => &[58],
+            3 => &[56, 59, 62],
+            5 => &[57, 61],
+            7 => &[60],
+            _ => &[],
+        }
     }
 }
 
-/// `CG_WeaponIndex`: `(bank, cycle)` of a weapon in [`WEAPON_BANKS_MP`] (or its community mod
-/// extension slots `56..=62`; `None` for alternates).
+/// `CG_WeaponIndex` for `game`: `(bank, cycle)` of a weapon in [`WEAPON_BANKS_MP`] (or its
+/// profile-specific community mod extension slots `56..=62`; `None` for alt-only states).
 #[must_use]
-pub const fn weapon_bank_index(weapon: i32) -> Option<(usize, usize)> {
+pub const fn weapon_bank_index_for(
+    game: etgold_physics::GameProfile,
+    weapon: i32,
+) -> Option<(usize, usize)> {
     if weapon <= 0 || weapon >= 64 {
         return None;
     }
     if (weapon as usize) < WeaponId::ALL.len() {
         return WEAPON_BANK_INDEX_LUT[weapon as usize];
     }
-    // Extended community mod weapon slots (`56..=62`).
+    if matches!(game, etgold_physics::GameProfile::NoQuarter) {
+        return match weapon {
+            56 => Some((3, 18)), // WP_MOD_SHOTGUN
+            57 => Some((5, 4)),  // WP_MOD_POISON_SYRINGE
+            58 => Some((3, 19)), // WP_NQ_BAR
+            60 => Some((3, 20)), // WP_NQ_STG44
+            61 => Some((3, 21)), // WP_NQ_VENOM
+            62 => Some((3, 22)), // WP_NQ_JOHNSON / WP_STEN_MKII
+            _ => None,           // 59 = WP_NQ_BAR_SET, 63 = WP_NQ_JOHNSON_SCOPE (alt-only)
+        };
+    }
     match weapon {
         56 => Some((3, 18)), // WP_MOD_SHOTGUN
         57 => Some((5, 4)),  // WP_MOD_POISON_SYRINGE
-        58 => Some((3, 19)), // WP_MOD_THROWING_KNIFE / WP_NQ_BAR
-        59 => Some((3, 20)), // WP_MOD_PPSH / WP_NQ_BAR_SET
-        60 => Some((3, 21)), // WP_MOD_TRIPMINE / WP_NQ_STG44
-        61 => Some((3, 22)), // WP_MOD_ARTILLERY / WP_NQ_VENOM
-        62 => Some((3, 23)), // WP_MOD_PORTAL_GUN / WP_NQ_JOHNSON
+        58 => Some((1, 2)),  // WP_MOD_THROWING_KNIFE
+        59 => Some((3, 19)), // WP_MOD_PPSH
+        60 => Some((7, 2)),  // WP_MOD_TRIPMINE
+        61 => Some((5, 5)),  // WP_MOD_ARTILLERY
+        62 => Some((3, 20)), // WP_MOD_PORTAL_GUN
         _ => None,
     }
+}
+
+/// `CG_WeaponIndex`: `(bank, cycle)` of a weapon in [`WEAPON_BANKS_MP`] (or its default community
+/// mod extension slots `56..=62`; `None` for alternates).
+#[must_use]
+pub const fn weapon_bank_index(weapon: i32) -> Option<(usize, usize)> {
+    weapon_bank_index_for(etgold_physics::GameProfile::Legacy, weapon)
 }
 
 fn stock_bank_len(bank: usize) -> usize {
@@ -184,72 +217,92 @@ fn stock_bank_len(bank: usize) -> usize {
         .count()
 }
 
-pub(super) fn bank_slot(bank: usize, cycle: usize) -> i32 {
+pub(super) fn bank_slot_for(game: etgold_physics::GameProfile, bank: usize, cycle: usize) -> i32 {
     let b = bank % MAX_WEAP_BANKS_MP;
     let stock_len = stock_bank_len(b);
     if cycle < stock_len {
         WEAPON_BANKS_MP[b][cycle].as_i32()
     } else {
-        bank_extra_weapons(b)
+        bank_extra_weapons_for(game, b)
             .get(cycle - stock_len)
             .copied()
             .unwrap_or(0)
     }
 }
 
-pub(super) fn bank_len(bank: usize) -> usize {
+pub(super) fn bank_len_for(game: etgold_physics::GameProfile, bank: usize) -> usize {
     let b = bank % MAX_WEAP_BANKS_MP;
-    stock_bank_len(b) + bank_extra_weapons(b).len()
+    stock_bank_len(b) + bank_extra_weapons_for(game, b).len()
 }
 
 /// `getNextWeapInBank` over the populated slots of `bank`, wrapping cleanly without collapsing
 /// trailing empty slots onto slot 0.
-pub(super) fn next_weap_in_bank(bank: usize, cycle: i32) -> i32 {
-    let len = bank_len(bank);
+pub(super) fn next_weap_in_bank_for(
+    game: etgold_physics::GameProfile,
+    bank: usize,
+    cycle: i32,
+) -> i32 {
+    let len = bank_len_for(game, bank);
     if len == 0 {
         return 0;
     }
     let next = (cycle + 1).rem_euclid(len as i32) as usize;
-    bank_slot(bank, next)
+    bank_slot_for(game, bank, next)
 }
 
-pub(super) fn next_weap_in_bank_bynum(weapon: i32) -> i32 {
-    weapon_bank_index(weapon).map_or(weapon, |(b, c)| next_weap_in_bank(b, c as i32))
+pub(super) fn next_weap_in_bank_bynum_for(game: etgold_physics::GameProfile, weapon: i32) -> i32 {
+    weapon_bank_index_for(game, weapon)
+        .map_or(weapon, |(b, c)| next_weap_in_bank_for(game, b, c as i32))
 }
 
 /// `getPrevWeapInBank` (empty banks yield `WP_NONE` instead of spinning forever).
-pub(super) fn prev_weap_in_bank(bank: usize, cycle: i32) -> i32 {
-    let len = bank_len(bank);
+pub(super) fn prev_weap_in_bank_for(
+    game: etgold_physics::GameProfile,
+    bank: usize,
+    cycle: i32,
+) -> i32 {
+    let len = bank_len_for(game, bank);
     if len == 0 {
         return 0;
     }
     let prev = (cycle - 1).rem_euclid(len as i32) as usize;
-    bank_slot(bank, prev)
+    bank_slot_for(game, bank, prev)
 }
 
-pub(super) fn prev_weap_in_bank_bynum(weapon: i32) -> i32 {
-    weapon_bank_index(weapon).map_or(weapon, |(b, c)| prev_weap_in_bank(b, c as i32))
+pub(super) fn prev_weap_in_bank_bynum_for(game: etgold_physics::GameProfile, weapon: i32) -> i32 {
+    weapon_bank_index_for(game, weapon)
+        .map_or(weapon, |(b, c)| prev_weap_in_bank_for(game, b, c as i32))
 }
 
-pub(super) fn next_bank_weap(bank: i32, cycle: usize, same_bank_position: bool) -> i32 {
+pub(super) fn next_bank_weap_for(
+    game: etgold_physics::GameProfile,
+    bank: i32,
+    cycle: usize,
+    same_bank_position: bool,
+) -> i32 {
     let bank = (bank + 1).rem_euclid(MAX_WEAP_BANKS_MP as i32) as usize;
-    if same_bank_position && bank_slot(bank, cycle) != 0 {
-        return bank_slot(bank, cycle);
+    if same_bank_position && bank_slot_for(game, bank, cycle) != 0 {
+        return bank_slot_for(game, bank, cycle);
     }
-    bank_slot(bank, 0)
+    bank_slot_for(game, bank, 0)
 }
 
-pub(super) fn prev_bank_weap(bank: i32, cycle: usize, same_bank_position: bool) -> i32 {
+pub(super) fn prev_bank_weap_for(
+    game: etgold_physics::GameProfile,
+    bank: i32,
+    cycle: usize,
+    same_bank_position: bool,
+) -> i32 {
     let mut bank = bank;
     for _ in 0..MAX_WEAP_BANKS_MP {
         bank = (bank - 1).rem_euclid(MAX_WEAP_BANKS_MP as i32);
         let b = bank as usize;
-        if same_bank_position && bank_slot(b, cycle) != 0 {
-            return bank_slot(b, cycle);
+        if same_bank_position && bank_slot_for(game, b, cycle) != 0 {
+            return bank_slot_for(game, b, cycle);
         }
-        let len = bank_len(b);
+        let len = bank_len_for(game, b);
         if len > 0 {
-            return bank_slot(b, len - 1);
+            return bank_slot_for(game, b, len - 1);
         }
     }
     0
@@ -342,10 +395,10 @@ pub fn weapon_selectable(ps: &PlayerState, weapon: i32) -> bool {
     check_weapon_selectable(ps, weapon) == WeaponSelectCheck::Selectable
 }
 
-pub(super) fn is_rifle(weapon: i32) -> bool {
-    weapon_entry(weapon).kind & WEAPON_TYPE_RIFLE != 0
+pub(super) fn is_rifle_for(game: etgold_physics::GameProfile, weapon: i32) -> bool {
+    etgold_physics::weapon_entry_for(game, weapon).kind & WEAPON_TYPE_RIFLE != 0
 }
 
-pub(super) fn alt_of(weapon: i32) -> i32 {
-    weapon_entry(weapon).weap_alts
+pub(super) fn alt_of_for(game: etgold_physics::GameProfile, weapon: i32) -> i32 {
+    etgold_physics::weapon_entry_for(game, weapon).weap_alts
 }

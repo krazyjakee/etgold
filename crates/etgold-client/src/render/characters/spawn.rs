@@ -584,15 +584,34 @@ pub const PREVIEW_CLIENT_NUM: i32 = -1;
 /// `(legs, torso)` animation indices (`0` when the script has none).
 #[must_use]
 pub(super) fn preview_idle_animations(character: &LoadedCharacter, weapon: i32) -> (i32, i32) {
+    let fallback_idle = || {
+        let a = &character.animations;
+        a.index_of("alert_idle_2h")
+            .or_else(|| a.index_of("alert_idle_1h"))
+            .or_else(|| a.index_of("idle"))
+            .map_or((0, 0), |idx| {
+                let i = i32::try_from(idx).unwrap_or(0);
+                (i, i)
+            })
+    };
     let Some(script) = &character.script else {
-        return (0, 0);
+        return fallback_idle();
     };
     let mut conds = AnimConditions::default();
     conds.set(cond::WEAPON, weapon);
-    let Some(command) = script.script_animation(&conds, 0, movetype::IDLE, 0) else {
-        return (0, 0);
+    // Mod weapons (`>= 56`, e.g. NQ BAR, Venom, M97 Shotgun, StG 44) and `WP_NONE` (0) are not
+    // listed in stock `human_base.script` weapon bitmasks; fall back to a standing two-handed
+    // weapon (`WP_MP40 = 3`) rather than animation `0` (`death_machinegun_1`, lying dead).
+    let command = script
+        .script_animation(&conds, 0, movetype::IDLE, 0)
+        .or_else(|| {
+            conds.set(cond::WEAPON, 3);
+            script.script_animation(&conds, 0, movetype::IDLE, 0)
+        });
+    let Some(command) = command else {
+        return fallback_idle();
     };
-    let (mut legs, mut torso) = (0, 0);
+    let (mut legs, mut torso) = fallback_idle();
     for part in command.parts.iter().flatten() {
         let index = i32::try_from(part.anim_index).unwrap_or(0);
         match part.body_part {

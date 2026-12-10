@@ -17,12 +17,14 @@ pub use config::{
 };
 use tokens::{Token, Tokens, tokenize};
 
-/// `W_MAX_PARTS`: number of `weaponLink` part slots.
-pub const W_MAX_PARTS: usize = 7;
+/// `W_MAX_PARTS`: number of `weaponLink` part slots (stock W:ET uses `7`; No Quarter raises it
+/// to `10` for 9-part models such as `weapons/shotgun.weap`).
+pub const W_MAX_PARTS: usize = 10;
 /// `weaponInfo_t::modModels` slots (`modModel <n> "<path>"`).
 pub const MAX_MOD_MODELS: usize = 6;
-/// `MAX_WP_ANIMATIONS` (`weapAnimNumber_t`).
-pub const MAX_WP_ANIMATIONS: usize = 13;
+/// `MAX_WP_ANIMATIONS` (`weapAnimNumber_t`, including No Quarter's `WEAP_FASTDROP` /
+/// `WEAP_FASTRAISE` at slots 13–14).
+pub const MAX_WP_ANIMATIONS: usize = 15;
 /// `MAX_WEAPON_SOUNDS`: maximum sound variants per `.weap` sound key (ET:Legacy `cg_local.h`).
 pub const MAX_WEAPON_SOUNDS: usize = 5;
 /// `W_MAX_SND_SURF`: number of surface sound slots in `missileBouncingSound` / `impactSound`.

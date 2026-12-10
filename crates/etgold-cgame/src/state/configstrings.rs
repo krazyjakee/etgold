@@ -250,6 +250,10 @@ impl CGameState {
                 {
                     self.mod_flags.double_jump_height = djh;
                 }
+                if let Some(insanity) = info.get("jp_insanity").and_then(|s| s.parse::<i32>().ok())
+                {
+                    self.mod_flags.nq_insanity = insanity;
+                }
             }
             DecodedConfigstring::SystemInfo(info) => {
                 self.server_fs_game = Some(info.get("fs_game").unwrap_or_default().to_owned());

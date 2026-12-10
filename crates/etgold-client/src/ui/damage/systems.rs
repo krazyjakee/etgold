@@ -166,6 +166,24 @@ impl ViewOverlayCvars {
     }
 }
 
+/// Resolves an ET:Legacy `sound/hitsounds/*.wav` path to No Quarter / Jaymod's
+/// `sound/jclient/*.wav` equivalent when the active pure VFS does not ship the Legacy pack.
+fn resolve_hit_sound_path<'a>(path: &'a str, vfs: Option<&MapVfsResource>) -> &'a str {
+    let Some(vfs) = vfs else {
+        return path;
+    };
+    if vfs.vfs.exists(path) {
+        return path;
+    }
+    let alt = match path {
+        "sound/hitsounds/hit.wav" => "sound/jclient/hit.wav",
+        "sound/hitsounds/hithead.wav" => "sound/jclient/hithead.wav",
+        "sound/hitsounds/hitteam.wav" => "sound/jclient/hitteam.wav",
+        _ => return path,
+    };
+    if vfs.vfs.exists(alt) { alt } else { path }
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn update_damage_feedback_system(
     time: Res<Time>,
@@ -173,6 +191,7 @@ pub(super) fn update_damage_feedback_system(
     cvars: Res<CvarStore>,
     ui_scale: Res<UiScale>,
     overlay: Res<DamageOverlayImages>,
+    vfs: Option<Res<MapVfsResource>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut hud: ResMut<HudViewModel>,
     mut state: ResMut<DamageFeedbackState>,
@@ -230,8 +249,9 @@ pub(super) fn update_damage_feedback_system(
         let bits = cvar_cache.hit_sounds;
         for kind in std::mem::take(&mut hud.feedback.hits) {
             if let Some(path) = hit_sound(kind, bits) {
+                let resolved = resolve_hit_sound_path(path, vfs.as_deref());
                 sounds.write(PlaySoundEvent::Global {
-                    path: path.to_owned(),
+                    path: resolved.to_owned(),
                     volume: 1.0,
                     bus: AudioBus::Effects,
                 });

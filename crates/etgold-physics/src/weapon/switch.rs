@@ -7,7 +7,7 @@ use super::{
     DROPPING_TORELOAD, FIRING, FIRING_MODE_AUTOMATIC, FIRING_MODE_ONE_SHOT,
     FIRING_MODE_SEMI_AUTOMATIC, FIRING_MODE_THROWABLE, RAISING, RAISING_TORELOAD, READY, RELOADING,
     WEAP_ALTSWITCHFROM, WEAP_ALTSWITCHTO, WEAP_DROP, WEAP_RAISE, WEAPON_TYPE_GRENADE,
-    WEAPON_TYPE_MG, WEAPON_TYPE_MORTAR, WEAPON_TYPE_PISTOL, WEAPON_TYPE_RIFLE,
+    WEAPON_TYPE_MORTAR, WEAPON_TYPE_PISTOL, WEAPON_TYPE_RIFLE,
     WEAPON_TYPE_RIFLENADE, WEAPON_TYPE_SCOPED, WEAPON_TYPE_SET, WP_DYNAMITE, WP_GRENADE_LAUNCHER,
     WP_GRENADE_PINEAPPLE, WP_LANDMINE, WP_NONE, WP_PANZERFAUST, WP_SATCHEL, WP_SATCHEL_DET,
     WP_SMOKE_BOMB, WP_SMOKE_MARKER, ammo_slot, clear_weapon_bit, continue_weapon_anim, fast_reload,
@@ -400,7 +400,7 @@ pub fn pm_forced_weapon_switches(
 ) {
     let weapon = ps.weapon;
     let wd = weapon_entry_for(config.game, weapon);
-    if wd.kind & (WEAPON_TYPE_MG | WEAPON_TYPE_SET) == (WEAPON_TYPE_MG | WEAPON_TYPE_SET) {
+    if wd.kind & WEAPON_TYPE_SET != 0 && wd.kind & WEAPON_TYPE_MORTAR == 0 {
         if !ps.eflags.contains(EntityFlags::PRONE) {
             pm_begin_weapon_change(ps, cmd, config.game, pml, weapon, wd.weap_alts, false);
             // Read after the (possibly refused) switch, like the reference.

@@ -333,7 +333,19 @@ pub(super) fn advance_rig_angles_and_anims(
         };
         let command = script
             .script_animation(&conds, 0, mt, state.client_num)
-            .or_else(|| script.script_animation(&conds, 0, movetype::IDLE, state.client_num));
+            .or_else(|| script.script_animation(&conds, 0, movetype::IDLE, state.client_num))
+            .or_else(|| {
+                if anim_weapon >= 56 || anim_weapon == 0 {
+                    conds.set(cond::WEAPON, 3);
+                    script
+                        .script_animation(&conds, 0, mt, state.client_num)
+                        .or_else(|| {
+                            script.script_animation(&conds, 0, movetype::IDLE, state.client_num)
+                        })
+                } else {
+                    None
+                }
+            });
         // `BG_PlayAnim` per part: `both x` (stored as a single part) drives legs *and* torso, and
         // `torso x legs y` lists the torso first. Mapping by slot instead left a `both` command's
         // torso on networked anim 0 (`default_animation` / `death_machinegun_1`), whose held last
@@ -391,7 +403,17 @@ pub(super) fn advance_rig_angles_and_anims(
         } else {
             movetype::TURNLEFT
         };
-        if let Some(turn) = script.get_animation(&conds, 0, mt, state.client_num) {
+        let turn = script
+            .get_animation(&conds, 0, mt, state.client_num)
+            .or_else(|| {
+                if anim_weapon >= 56 || anim_weapon == 0 {
+                    conds.set(cond::WEAPON, 3);
+                    script.get_animation(&conds, 0, mt, state.client_num)
+                } else {
+                    None
+                }
+            });
+        if let Some(turn) = turn {
             legs_anim = turn as i32;
         }
     }

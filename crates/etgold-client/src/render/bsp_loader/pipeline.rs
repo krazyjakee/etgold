@@ -320,6 +320,11 @@ fn start_map_load(map_name: &str, params: &mut MapLoaderParams) {
         .and_then(|c| c.0.get_i32("cl_modelOverrides"))
         .is_none_or(|v| v != 0);
 
+    if let (Some(weapons), Some(session)) = (params.weapons.as_deref_mut(), params.session.as_deref())
+    {
+        weapons.sync_game_profile(session.cgame.game_profile());
+    }
+
     let job = MapLoadJob {
         map_name: map_name.to_owned(),
         vfs,

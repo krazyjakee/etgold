@@ -382,7 +382,7 @@ const NQ_MOD_WEAPON_TABLE: [WeaponTableEntry; 8] = [
         uses: 1,
         max_clip: 6,
         reload_time: 1500,
-        fire_delay_time: 0,
+        fire_delay_time: 100,
         next_shot_time: 850,
         grenade_time: 0,
         aim_spread_scale_add: 80,
@@ -393,10 +393,10 @@ const NQ_MOD_WEAPON_TABLE: [WeaponTableEntry; 8] = [
         switch_time_finish: 250,
         alt_switch_time_from: 0,
         alt_switch_time_to: 0,
-        knockback: 2.0,
-        weap_recoil_duration: 300,
-        weap_recoil_pitch: [2.0, 0.5],
-        weap_recoil_yaw: [0.5, 0.5],
+        knockback: 2000.0,
+        weap_recoil_duration: 250,
+        weap_recoil_pitch: [0.6, 1.0],
+        weap_recoil_yaw: [0.0, 0.0],
     },
     // WP_MOD_POISON_SYRINGE (57, NQ wire 60) — Medic poison syringe.
     WeaponTableEntry {
@@ -452,7 +452,7 @@ const NQ_MOD_WEAPON_TABLE: [WeaponTableEntry; 8] = [
         uses: 1,
         max_clip: 20,
         reload_time: 2000,
-        fire_delay_time: 0,
+        fire_delay_time: 100,
         next_shot_time: 150,
         grenade_time: 0,
         aim_spread_scale_add: 15,
@@ -464,8 +464,8 @@ const NQ_MOD_WEAPON_TABLE: [WeaponTableEntry; 8] = [
         alt_switch_time_from: 1000,
         alt_switch_time_to: 1000,
         knockback: 0.0,
-        weap_recoil_duration: 0,
-        weap_recoil_pitch: [0.0, 0.0],
+        weap_recoil_duration: 25,
+        weap_recoil_pitch: [0.1, 1.0],
         weap_recoil_yaw: [0.0, 0.0],
     },
     // WP_NQ_BAR_SET (59, NQ wire 52) — Browning Automatic Rifle (bipod deployed).
@@ -487,7 +487,7 @@ const NQ_MOD_WEAPON_TABLE: [WeaponTableEntry; 8] = [
         uses: 1,
         max_clip: 20,
         reload_time: 2000,
-        fire_delay_time: 0,
+        fire_delay_time: 100,
         next_shot_time: 165,
         grenade_time: 0,
         aim_spread_scale_add: 10,
@@ -499,8 +499,8 @@ const NQ_MOD_WEAPON_TABLE: [WeaponTableEntry; 8] = [
         alt_switch_time_from: 1000,
         alt_switch_time_to: 1000,
         knockback: 0.0,
-        weap_recoil_duration: 0,
-        weap_recoil_pitch: [0.0, 0.0],
+        weap_recoil_duration: 10,
+        weap_recoil_pitch: [0.05, 1.0],
         weap_recoil_yaw: [0.0, 0.0],
     },
     // WP_NQ_STG44 (60, NQ wire 53) — Sturmgewehr 44 assault rifle.
@@ -522,7 +522,7 @@ const NQ_MOD_WEAPON_TABLE: [WeaponTableEntry; 8] = [
         uses: 1,
         max_clip: 30,
         reload_time: 2400,
-        fire_delay_time: 0,
+        fire_delay_time: 100,
         next_shot_time: 180,
         grenade_time: 0,
         aim_spread_scale_add: 15,
@@ -534,8 +534,8 @@ const NQ_MOD_WEAPON_TABLE: [WeaponTableEntry; 8] = [
         alt_switch_time_from: 0,
         alt_switch_time_to: 0,
         knockback: 0.0,
-        weap_recoil_duration: 0,
-        weap_recoil_pitch: [0.0, 0.0],
+        weap_recoil_duration: 20,
+        weap_recoil_pitch: [0.15, 1.0],
         weap_recoil_yaw: [0.0, 0.0],
     },
     // WP_NQ_VENOM (61, NQ wire 59) — Venom heavy rotary gun.
@@ -568,9 +568,9 @@ const NQ_MOD_WEAPON_TABLE: [WeaponTableEntry; 8] = [
         switch_time_finish: 250,
         alt_switch_time_from: 0,
         alt_switch_time_to: 0,
-        knockback: 0.0,
-        weap_recoil_duration: 0,
-        weap_recoil_pitch: [0.0, 0.0],
+        knockback: 4000.0,
+        weap_recoil_duration: 100,
+        weap_recoil_pitch: [0.45, 1.0],
         weap_recoil_yaw: [0.0, 0.0],
     },
     // WP_NQ_JOHNSON (62, NQ wire 54) — M1941 Johnson rifle (unscoped).
@@ -592,7 +592,7 @@ const NQ_MOD_WEAPON_TABLE: [WeaponTableEntry; 8] = [
         uses: 1,
         max_clip: 20,
         reload_time: 2000,
-        fire_delay_time: 0,
+        fire_delay_time: 100,
         next_shot_time: 100,
         grenade_time: 0,
         aim_spread_scale_add: 15,
@@ -658,7 +658,8 @@ pub fn weapon_entry_for(game: GameProfile, weapon: i32) -> &'static WeaponTableE
         }
     }
     let table = match game {
-        GameProfile::Legacy | GameProfile::NoQuarter => &WEAPON_TABLE,
+        GameProfile::Legacy => &WEAPON_TABLE,
+        GameProfile::NoQuarter => &NQ_WEAPON_TABLE,
         GameProfile::Etmain
         | GameProfile::Etpro
         | GameProfile::Jaymod
@@ -670,6 +671,42 @@ pub fn weapon_entry_for(game: GameProfile, weapon: i32) -> &'static WeaponTableE
         .ok()
         .and_then(|i| table.get(i))
         .unwrap_or(&table[0])
+}
+
+/// No Quarter 1.2.9 stock weapon table (`bg_misc.c` `WeaponTable[]`, indexed by internal
+/// ET:Legacy `weapon_t`): matches vanilla 2.60b `DELAY_LOW = 100` ms fire delays, 2500 ms Kar98 /
+/// K43 reloads, 66 ms mobile MG/Browning fire cadence, and NQ's 10-round Garand / Carbine clips.
+pub static NQ_WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = nq_weapon_table();
+
+/// Builds [`NQ_WEAPON_TABLE`] from [`etmain_weapon_table`].
+const fn nq_weapon_table() -> [WeaponTableEntry; WP_NUM_WEAPONS] {
+    const WP_CARBINE: usize = 24;
+    const WP_GARAND: usize = 25;
+    const WP_GARAND_SCOPE: usize = 40;
+    const WP_MOBILE_BROWNING: usize = 49;
+    const WP_MOBILE_BROWNING_SET: usize = 50;
+    const WP_BAZOOKA: usize = 53;
+    const WP_MP34: usize = 54;
+
+    let mut table = etmain_weapon_table();
+    table[WP_CARBINE].max_clip = 10;
+    table[WP_GARAND].max_clip = 10;
+    table[WP_GARAND_SCOPE].max_clip = 10;
+    table[WP_MOBILE_BROWNING].fire_delay_time = 100;
+    table[WP_MOBILE_BROWNING].next_shot_time = 66;
+    table[WP_MOBILE_BROWNING].max_heat = 1400;
+    table[WP_MOBILE_BROWNING].cool_rate = 400;
+    table[WP_MOBILE_BROWNING_SET].fire_delay_time = 100;
+    table[WP_MOBILE_BROWNING_SET].next_shot_time = 66;
+    table[WP_MOBILE_BROWNING_SET].max_heat = 1400;
+    table[WP_MOBILE_BROWNING_SET].cool_rate = 400;
+    table[WP_BAZOOKA].max_ammo = 5;
+    table[WP_BAZOOKA].reload_time = 900;
+    table[WP_BAZOOKA].fire_delay_time = 750;
+    table[WP_MP34].fire_delay_time = 100;
+    table[WP_MP34].max_heat = 1100;
+    table[WP_MP34].cool_rate = 550;
+    table
 }
 
 /// Builds [`ETMAIN_WEAPON_TABLE`] from the ET:Legacy rows.

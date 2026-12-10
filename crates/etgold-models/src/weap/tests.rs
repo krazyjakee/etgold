@@ -105,7 +105,7 @@ fn parses_missile_and_rejects_structural_garbage() {
     assert!(WeaponFile::parse("client { }").is_err());
     assert!(WeaponFile::parse("weaponDef { client { ").is_err());
     let bad_part = WeaponFile::parse_with_diagnostics(
-        "weaponDef { client { firstPerson { weaponLink { part 9 { } } } } }",
+        "weaponDef { client { firstPerson { weaponLink { part 12 { } } } } }",
     )
     .unwrap();
     assert!(bad_part.file.first_person.parts.is_empty());
@@ -269,7 +269,7 @@ fn parses_counted_sounds_quoted_paths_unknown_blocks_and_malformed_optional_fiel
                 flashScale      bogus
                 ejectBrassOffset 1 2
                 weaponLink {
-                    part 9 {
+                    part 12 {
                         tag     "tag_bad"
                         model   "models/bad.md3"
                     }

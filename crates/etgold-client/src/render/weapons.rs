@@ -433,7 +433,15 @@ impl WeaponAssetCache {
         if staged.vfs_id != self.vfs_id && (self.vfs_sig == 0 || staged.vfs_sig != self.vfs_sig) {
             return;
         }
+        let same_profile = staged.game_profile == self.game_profile;
         for (key, value) in staged.weapons {
+            // Extended mod weapon slots (`>= 56`) map to different weapons per `GameProfile`
+            // (e.g. slot `58` is Throwing Knife in default/Jaymod vs BAR in No Quarter, slot `59`
+            // is PPSh-41 in silEnT vs BAR Deployed in No Quarter). Never poison them from a
+            // staged cache prewarmed under a different profile.
+            if key >= 56 && !same_profile {
+                continue;
+            }
             self.weapons.entry(key).or_insert(value);
         }
         for (key, value) in staged.models {
@@ -453,6 +461,7 @@ impl WeaponAssetCache {
         let fallback = fallback_weapon_file(fallback_id.map_or(weapon, WeaponId::as_i32));
         let paths = weap_file_paths_for(self.game_profile, weapon);
         let mut loaded_from_weap = None;
+        let mut loaded_path: Option<&str> = None;
         for path in &paths {
             match WeaponFile::load_from_vfs_with_diagnostics(vfs, path) {
                 Ok(parsed) => {
@@ -465,6 +474,7 @@ impl WeaponAssetCache {
                         );
                     }
                     loaded_from_weap = Some(parsed.file);
+                    loaded_path = Some(path.as_str());
                     break;
                 }
                 Err(err) => {
@@ -484,9 +494,27 @@ impl WeaponAssetCache {
             && !has_usable_rig
             && let Some(meta) = mod_weapon_metadata_for(self.game_profile, weapon)
         {
+            tracing::debug!(
+                weapon,
+                game = ?self.game_profile,
+                ?paths,
+                loaded_path,
+                fallback = ?meta.fallback_weapon,
+                "mod weapon .weap or handsModel unavailable; using stock fallback rig"
+            );
             let fallback_assets = self.weapon(vfs, meta.fallback_weapon.as_i32());
             self.weapons.insert(weapon, Arc::clone(&fallback_assets));
             return fallback_assets;
+        }
+        if weapon >= 56 {
+            tracing::debug!(
+                weapon,
+                game = ?self.game_profile,
+                loaded_path,
+                hands = ?loaded_from_weap.as_ref().and_then(|f| f.hands_model.as_deref()),
+                fp_model = ?loaded_from_weap.as_ref().and_then(|f| f.first_person.model.as_deref()),
+                "loaded custom mod weapon .weap rig"
+            );
         }
         let mut file = loaded_from_weap.unwrap_or_else(|| fallback.clone());
         if file.missile_model.is_none() {

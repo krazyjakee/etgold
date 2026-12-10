@@ -16,7 +16,7 @@ use super::sync::SyncedEntity;
 use super::sync::VisualExtras;
 use crate::render::weapons::WeaponAssetCache;
 use crate::render::weapons::WeaponAssets;
-use etgold_cgame::item_by_index_for;
+use etgold_cgame::item_by_index_for_profile;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -235,14 +235,15 @@ pub(super) fn item_visual<'a>(
     x: &mut VisualExtras,
 ) -> Option<(LiveVisualRef<'a>, Quat)> {
     let state = e.state;
-    let item = state.and_then(|s| item_by_index_for(s.modelindex, view.legacy))?;
+    let item = state
+        .and_then(|s| item_by_index_for_profile(s.modelindex, view.session.cgame.game_profile()))?;
     let model2 = state.and_then(|s| cs_model_ref(view.session, s.modelindex2));
     let weapon_file = if item.item_type == ItemType::Weapon
         && let Some(vfs) = view.vfs
     {
         Some(
             &weapon_assets
-                .insert(weapons.weapon(vfs, item.weapon as i32))
+                .insert(weapons.weapon(vfs, item.raw_weapon))
                 .file,
         )
     } else {

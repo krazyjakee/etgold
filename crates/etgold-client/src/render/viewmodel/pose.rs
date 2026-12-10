@@ -15,7 +15,7 @@ use etgold_physics::weapon::{
     WEAPON_TYPE_RIFLENADE, WEAPON_TYPE_SCOPABLE, WEAPON_TYPE_SCOPED, WEAPON_TYPE_SET,
     WEAPON_TYPE_SYRINGUE, WP_BINOCULARS, WP_SATCHEL,
 };
-use etgold_physics::{PmFlags, TEAM_SPECTATOR, WeaponState, weapon_entry};
+use etgold_physics::{GameProfile, PmFlags, TEAM_SPECTATOR, WeaponState, weapon_entry, weapon_entry_for};
 
 use crate::render::characters::EF_DEAD;
 use crate::render::weapons::{EjectBrassFunc, WP_FLAMETHROWER};
@@ -260,10 +260,17 @@ pub(super) fn angle_normalize_180(deg: f32) -> f32 {
     if a > 180.0 { a - 360.0 } else { a }
 }
 
+/// Whether `weapon` is a deployed `WEAPON_TYPE_SET` weapon (mortar or bipod MG / NQ BAR) on `game`.
+#[must_use]
+pub(super) fn is_set_weapon_for(game: GameProfile, weapon: i32) -> bool {
+    weapon_entry_for(game, weapon).kind & WEAPON_TYPE_SET != 0
+}
+
 /// Whether `weapon` is a deployed `WEAPON_TYPE_SET` weapon (mortar or bipod MG).
 #[must_use]
+#[cfg(test)]
 pub(super) fn is_set_weapon(weapon: i32) -> bool {
-    weapon_entry(weapon).kind & WEAPON_TYPE_SET != 0
+    is_set_weapon_for(GameProfile::Legacy, weapon)
 }
 
 /// Whether `weapon` is a deployed mortar (`CHECKBITWISE(type, WEAPON_TYPE_MORTAR |
@@ -281,11 +288,12 @@ pub(super) fn is_set_mg(weapon: i32) -> bool {
     kind & (WEAPON_TYPE_MG | WEAPON_TYPE_SET) == (WEAPON_TYPE_MG | WEAPON_TYPE_SET)
 }
 
-/// Resolves `mountedWeaponAngles` for a deployed `WEAPON_TYPE_SET` weapon
+/// Resolves `mountedWeaponAngles` for a deployed `WEAPON_TYPE_SET` weapon on `game`
 /// (`cg_weapons.c:1724-1744`): local play reads `pmext.mounted_weapon_angles`, while spectating
 /// initializes once from `snap.viewangles` (mod 360) upon entering a set weapon and clears when
 /// leaving.
-pub(super) fn resolve_mounted_weapon_angles(
+pub(super) fn resolve_mounted_weapon_angles_for(
+    game: GameProfile,
     spectated_cache: &mut Option<(i32, glam::Vec3)>,
     spectating: bool,
     client_num: i32,
@@ -293,7 +301,7 @@ pub(super) fn resolve_mounted_weapon_angles(
     local_mounted: glam::Vec3,
     snap_viewangles: glam::Vec3,
 ) -> Option<glam::Vec3> {
-    if !is_set_weapon(weapon) {
+    if !is_set_weapon_for(game, weapon) {
         *spectated_cache = None;
         return None;
     }
@@ -314,6 +322,26 @@ pub(super) fn resolve_mounted_weapon_angles(
         *spectated_cache = None;
         Some(local_mounted)
     }
+}
+
+#[cfg(test)]
+pub(super) fn resolve_mounted_weapon_angles(
+    spectated_cache: &mut Option<(i32, glam::Vec3)>,
+    spectating: bool,
+    client_num: i32,
+    weapon: i32,
+    local_mounted: glam::Vec3,
+    snap_viewangles: glam::Vec3,
+) -> Option<glam::Vec3> {
+    resolve_mounted_weapon_angles_for(
+        GameProfile::Legacy,
+        spectated_cache,
+        spectating,
+        client_num,
+        weapon,
+        local_mounted,
+        snap_viewangles,
+    )
 }
 
 /// Applies `CG_AddPlayerWeapon` counter-pitch/yaw to the gun on `tag_weapon` for deployed set

@@ -14,7 +14,7 @@ use crate::engine_api::{
     CHAN_BODY, CHAN_VOICE, CHAN_WEAPON, DecalKind, HudAlertChannel, PopupIcon, SND_CUTOFF_ALL,
     VfxKind,
 };
-use crate::items::{ItemDef, ItemType, item_by_index_for};
+use crate::items::{ItemDef, ItemType, item_by_index_for_profile};
 use crate::weapons::WeaponId;
 
 /// The pickup presentation kind for `item`: health (`IT_HEALTH` / `item_health*`, including
@@ -179,7 +179,7 @@ impl EventDispatcher {
             EntityEvent::ItemPickup
             | EntityEvent::ItemPickupQuiet
             | EntityEvent::GlobalItemPickup => {
-                let item = item_by_index_for(parm, ctx.game_profile.is_legacy());
+                let item = item_by_index_for_profile(parm, ctx.game_profile);
                 if event != EntityEvent::ItemPickupQuiet
                     && let Some(item) = item
                     && !item.pickup_sound.is_empty()

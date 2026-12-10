@@ -304,10 +304,12 @@ impl CGameRuntime {
         self.state.game_profile
     }
 
-    /// Hand [`CGameState::game_profile`] to prediction. The event dispatcher keeps decoding the
-    /// internal numbering: [`normalize_snapshot`] converts a vanilla server's events.
+    /// Hand [`CGameState::game_profile`] to prediction and weapon selection. The event dispatcher
+    /// keeps decoding the internal numbering: [`normalize_snapshot`] converts a vanilla server's
+    /// events.
     fn sync_game_profile(&mut self) {
         self.prediction.pmove_config.game = self.state.game_profile;
+        self.weapon_selection.game_profile = self.state.game_profile;
     }
 
     /// `cg.demoPlayback`: set while a demo plays (`CG_DrawActiveFrame(.., demoPlayback)`) so

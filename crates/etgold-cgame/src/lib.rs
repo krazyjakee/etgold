@@ -62,7 +62,7 @@ pub use interp::{
 };
 pub use items::{
     BG_ITEMLIST, ITEM_MAX_ITEMS, ItemDef, ItemType, item_by_classname, item_by_index,
-    item_by_index_for,
+    item_by_index_for, item_by_index_for_profile,
 };
 pub use locations::{
     DEFAULT_LOCATIONS_MODE, LOC_FTEAM, LOC_KEEPUNKNOWN, LOC_LANDMINES, LOC_SHOWCOORDS,

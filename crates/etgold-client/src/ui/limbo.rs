@@ -324,7 +324,12 @@ pub fn render_limbo_menu_system(
         let rank = live_state
             .and_then(CGameState::local_player)
             .map_or(0, |p| p.rank);
-        let weapon = weapon_number_in_game(&limbo, &limbo.selected_weapon).map(WeaponId::as_i32);
+        let weapon = crate::bridge::limbo_primary_weapon_internal(
+            &limbo.selected_weapon,
+            limbo.server_game,
+            selection::cg_team(limbo.selected_team),
+        )
+        .or_else(|| weapon_number_in_game(&limbo, &limbo.selected_weapon).map(WeaponId::as_i32));
         preview.wanted = preview_key(&limbo, weapon, rank);
         preview
             .texture(&mut contexts)

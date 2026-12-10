@@ -6,7 +6,7 @@ use etgold_cgame::{
     CGameState, PlayerClass as CgClass, Team as CgTeam, TeamRestrictions, WeaponId,
 };
 
-use crate::ui::state::{LimboViewModel, PlayerClass, Team};
+use crate::ui::state::{LimboViewModel, PlayerClass, ServerGame, Team};
 use crate::ui::theme::egui_colors;
 
 use super::{GRID_COL_LABELS, GRID_ROW_LABELS};
@@ -214,6 +214,20 @@ const UNLIMITED: i32 = 64;
 /// weapons that are never restricted.
 #[must_use]
 pub fn weapon_limit(state: &CGameState, limbo: &LimboViewModel, label: &str) -> Option<LimboLimit> {
+    // No Quarter only lets Soldiers pick Venom when `jp_insanity & JP_INSANITY_VENOM (0x0100)`
+    // is enabled on the server (`g_cmds.c:1994`); otherwise the server silently falls back to BAR
+    // / StG 44.
+    const JP_INSANITY_VENOM: i32 = 0x0100;
+    if limbo.server_game == ServerGame::NoQuarter
+        && label == "Venom"
+        && (state.mod_flags.nq_insanity & JP_INSANITY_VENOM) == 0
+    {
+        return Some(LimboLimit {
+            count: 0,
+            max: Some(0),
+            disabled: true,
+        });
+    }
     let weapon = weapon_number_in_game(limbo, label)?;
     let limits = &state.team_restrictions;
     let (limit, alt) = match weapon {

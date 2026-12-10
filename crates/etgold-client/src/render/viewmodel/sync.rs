@@ -19,11 +19,12 @@ use super::pose::{
     clamp_rifle_grenade_detach_frames, depth_compress, effective_weap_anim,
     etl_dynamic_gun_fov_shift, first_person_brass_point, first_person_flash_offset,
     flash_scale_with_old, garand_reload_part_pose, gun_fov_z_offset, gun_offset_cvars,
-    has_barrel_heat_glow, heated_base_color, is_set_mortar, is_set_weapon, mounted_tank_mg_motion,
-    mounted_tank_uses_browning, mounted_tank_viewmodel_visible, mounted_tank_weapon,
-    offset_tag_forward, part_hidden, prone_crawl_retraction_offset, resolve_mounted_weapon_angles,
-    rifle_grenade_attachment, rifle_grenade_muzzle_pose, satchel_det_indicator,
-    set_weapon_gun_pose, set_weapon_part_pose, viewmodel_hidden, viewmodel_skin_team,
+    has_barrel_heat_glow, heated_base_color, is_set_mortar, is_set_weapon_for,
+    mounted_tank_mg_motion, mounted_tank_uses_browning, mounted_tank_viewmodel_visible,
+    mounted_tank_weapon, offset_tag_forward, part_hidden, prone_crawl_retraction_offset,
+    resolve_mounted_weapon_angles_for, rifle_grenade_attachment, rifle_grenade_muzzle_pose,
+    satchel_det_indicator, set_weapon_gun_pose, set_weapon_part_pose, viewmodel_hidden,
+    viewmodel_skin_team,
 };
 use super::rig::spawn_viewmodel_root;
 use crate::bridge::ClientGameSession;
@@ -206,9 +207,10 @@ pub fn sync_viewmodel_system(
         rig.hide(&mut nodes);
         return;
     }
+    let game_profile = session.cgame.game_profile();
     let Some((_, fallback_model, offset, sway)) = vm.filter(|_| !viewmodel_hidden(&hide_input))
     else {
-        if !mounted_tank && !is_set_weapon(effective_weapon) {
+        if !mounted_tank && !is_set_weapon_for(game_profile, effective_weapon) {
             rig.spectated_mounted = None;
         }
         rig.hide(&mut nodes);
@@ -285,7 +287,6 @@ pub fn sync_viewmodel_system(
             variant,
         )
     };
-    let game_profile = session.cgame.game_profile();
     cache.sync_game_profile(game_profile);
     let vfs_id = Arc::as_ptr(&vfs.vfs) as usize;
     let map_ptr = loaded_map
@@ -330,7 +331,8 @@ pub fn sync_viewmodel_system(
         .mounted_weapon_angles;
     let mounted_angles = (!mounted_tank)
         .then(|| {
-            resolve_mounted_weapon_angles(
+            resolve_mounted_weapon_angles_for(
+                game_profile,
                 &mut rig.spectated_mounted,
                 spectating,
                 snap_ps.client_num,

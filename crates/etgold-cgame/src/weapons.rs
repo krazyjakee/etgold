@@ -14,7 +14,7 @@ use etgold_physics::contents::{ENTITYNUM_NONE, MASK_WATER};
 use etgold_physics::weapon::{
     ANIM_TOGGLEBIT, ATTRIBUT_AKIMBO, ATTRIBUT_SILENCED, FIRING_MODE_ONE_SHOT,
     FIRING_MODE_THROWABLE, WEAP_ALTSWITCHFROM, WEAP_ALTSWITCHTO, WEAP_IDLE2, WEAPON_TYPE_MELEE,
-    WEAPON_TYPE_MG, WEAPON_TYPE_PANZER, WEAPON_TYPE_PISTOL, WEAPON_TYPE_RIFLE,
+    WEAPON_TYPE_PANZER, WEAPON_TYPE_PISTOL, WEAPON_TYPE_RIFLE,
     WEAPON_TYPE_RIFLENADE, WEAPON_TYPE_SCOPABLE, WEAPON_TYPE_SCOPED, WEAPON_TYPE_SET,
     WEAPON_TYPE_SETTABLE,
 };
@@ -41,12 +41,13 @@ pub use assets::{
 };
 pub use banks::{
     DEFAULT_NO_AMMO_SOUND, MAX_WEAP_BANKS_MP, MAX_WEAPS_IN_BANK_MP, WEAPON_BANKS_MP,
-    player_mounted, weapon_bank_index, weapon_equiv, weapon_selectable, zoom_limits,
+    player_mounted, weapon_bank_index, weapon_bank_index_for, weapon_equiv, weapon_selectable,
+    zoom_limits,
 };
 use banks::{
-    WEAP_BANK_SWITCH_ORDER, WeaponSelectCheck, alt_of, ammo_at, bank_len, bank_slot,
-    check_weapon_selectable, is_rifle, next_bank_weap, next_weap_in_bank, next_weap_in_bank_bynum,
-    prev_bank_weap, prev_weap_in_bank, prev_weap_in_bank_bynum,
+    WEAP_BANK_SWITCH_ORDER, WeaponSelectCheck, alt_of_for, ammo_at, bank_len_for, bank_slot_for,
+    check_weapon_selectable, is_rifle_for, next_bank_weap_for, next_weap_in_bank_bynum_for,
+    next_weap_in_bank_for, prev_bank_weap_for, prev_weap_in_bank_bynum_for, prev_weap_in_bank_for,
 };
 pub use selection::{
     WeaponSelectConfig, WeaponSelectContext, WeaponSelection, mortar_crouch_eye_in_water,

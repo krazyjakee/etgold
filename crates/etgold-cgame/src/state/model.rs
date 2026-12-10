@@ -71,6 +71,9 @@ pub struct ModServerFlags {
     pub double_jump: bool,
     /// Jaymod / silEnT / N!tmod `g_doubleJumpHeight` multiplier (default `1.4`).
     pub double_jump_height: f32,
+    /// No Quarter `jp_insanity` bitmask (`CS_SERVERINFO`; bit `0x0100` enables Venom for Soldiers).
+    #[serde(default)]
+    pub nq_insanity: i32,
 }
 
 impl Default for ModServerFlags {
@@ -83,6 +86,7 @@ impl Default for ModServerFlags {
             b_sv_hitsounds: false,
             double_jump: false,
             double_jump_height: 1.4,
+            nq_insanity: 0,
         }
     }
 }

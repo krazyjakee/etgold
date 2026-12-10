@@ -165,6 +165,9 @@ pub struct WeaponSelection {
     pub binoc_zoom_latched: bool,
     /// Switching cvars.
     pub config: WeaponSelectConfig,
+    /// Active server game profile for mod-specific weapon banks and alt-weapon rules.
+    #[serde(default)]
+    pub game_profile: etgold_physics::GameProfile,
     pub(crate) last_spawn_count: Option<i16>,
 }
 
@@ -181,6 +184,7 @@ impl Default for WeaponSelection {
             binoc_anim_override: None,
             binoc_zoom_latched: false,
             config: WeaponSelectConfig::default(),
+            game_profile: etgold_physics::GameProfile::Legacy,
             last_spawn_count: None,
         }
     }
@@ -193,10 +197,11 @@ impl WeaponSelection {
         WeaponId::from_i32(self.weapon_select).unwrap_or(WeaponId::None)
     }
 
-    /// Forget level state, keeping the cvar configuration.
+    /// Forget level state, keeping the cvar configuration and game profile.
     pub fn reset(&mut self) {
         *self = Self {
             config: self.config,
+            game_profile: self.game_profile,
             ..Self::default()
         };
     }
@@ -323,7 +328,9 @@ impl WeaponSelection {
         if ctx.time - self.weapon_select_time < self.config.weapon_cycle_delay_ms {
             return false;
         }
-        if weapon_entry(snap.weapon).kind & WEAPON_TYPE_SET != 0 {
+        if etgold_physics::weapon_entry_for(self.game_profile, snap.weapon).kind & WEAPON_TYPE_SET
+            != 0
+        {
             return false;
         }
         snap.weaponstate != WEAPON_RELOADING
@@ -340,8 +347,9 @@ impl WeaponSelection {
         if self.binoc_zoom_time != 0 {
             return;
         }
+        let game = self.game_profile;
         let mut new_weapon = new_weapon;
-        let ne = weapon_entry(new_weapon);
+        let ne = etgold_physics::weapon_entry_for(game, new_weapon);
         if last_weapon != ne.weap_alts && ne.weap_alts != 0 && Self::selectable(ctx, ne.weap_alts) {
             let ssa = ctx.silenced_side_arm;
             let single_pistol =
@@ -366,7 +374,7 @@ impl WeaponSelection {
         }
 
         self.weapon_select_time = ctx.time;
-        if let Some((bank, _)) = weapon_bank_index(new_weapon) {
+        if let Some((bank, _)) = weapon_bank_index_for(game, new_weapon) {
             self.last_weap_sel_in_bank[bank] = new_weapon;
         }
         if last_weapon == new_weapon {
@@ -374,10 +382,10 @@ impl WeaponSelection {
         }
 
         let unscoped = |w: i32| {
-            if weapon_entry(w).kind & WEAPON_TYPE_SCOPED == 0 {
+            if etgold_physics::weapon_entry_for(game, w).kind & WEAPON_TYPE_SCOPED == 0 {
                 w
             } else {
-                alt_of(w)
+                alt_of_for(game, w)
             }
         };
         if last_weapon == self.last_fired_weapon
@@ -402,22 +410,24 @@ impl WeaponSelection {
         switch_banks: bool,
         console: &mut Vec<String>,
     ) {
+        let game = self.game_profile;
         let curweap = self.weapon_select;
         let mut num = curweap;
-        let ce = weapon_entry(curweap);
+        let ce = etgold_physics::weapon_entry_for(game, curweap);
         if ce.kind & (WEAPON_TYPE_PISTOL | WEAPON_TYPE_RIFLE) != 0
             && ce.attributes & ATTRIBUT_AKIMBO == 0
         {
             num = ce.weap_alts;
         }
-        let (bank, cycle) = weapon_bank_index(curweap).unwrap_or((0, 0));
+        let (bank, cycle) = weapon_bank_index_for(game, curweap).unwrap_or((0, 0));
         let mut nextbank = false;
 
         if self.config.cycle_all_weaps || !switch_banks {
             let mut newcycle = 0usize;
-            for _ in 0..MAX_WEAPS_IN_BANK_MP {
-                num = next_weap_in_bank_bynum(num);
-                if let Some((_, c)) = weapon_bank_index(num) {
+            let bank_steps = bank_len_for(game, bank).max(MAX_WEAPS_IN_BANK_MP);
+            for _ in 0..bank_steps {
+                num = next_weap_in_bank_bynum_for(game, num);
+                if let Some((_, c)) = weapon_bank_index_for(game, num) {
                     newcycle = c;
                 }
                 if switch_banks {
@@ -431,8 +441,8 @@ impl WeaponSelection {
                 if Self::selectable(ctx, num) {
                     break;
                 }
-                if is_rifle(num) && Self::selectable(ctx, alt_of(num)) {
-                    num = alt_of(num);
+                if is_rifle_for(game, num) && Self::selectable(ctx, alt_of_for(game, num)) {
+                    num = alt_of_for(game, num);
                     break;
                 }
             }
@@ -445,11 +455,11 @@ impl WeaponSelection {
             for i in 0..MAX_WEAP_BANKS_MP {
                 let b = (bank + i) as i32;
                 num = if self.config.cycle_all_weaps {
-                    next_bank_weap(b, cycle, false)
+                    next_bank_weap_for(game, b, cycle, false)
                 } else {
                     match self.last_weap_sel_in_bank.get(bank + i + 1).copied() {
                         Some(w) if w != 0 => w,
-                        _ => next_bank_weap(b, cycle, true),
+                        _ => next_bank_weap_for(game, b, cycle, true),
                     }
                 };
                 if num == 0 {
@@ -458,23 +468,25 @@ impl WeaponSelection {
                 if Self::selectable(ctx, num) {
                     break;
                 }
-                if is_rifle(num) && Self::selectable(ctx, alt_of(num)) {
-                    num = alt_of(num);
+                if is_rifle_for(game, num) && Self::selectable(ctx, alt_of_for(game, num)) {
+                    num = alt_of_for(game, num);
                     break;
                 }
-                if let Some((nb, nc)) = weapon_bank_index(num) {
+                if let Some((nb, nc)) = weapon_bank_index_for(game, num) {
                     (newbank, newcycle) = (nb, nc);
                 }
                 num = 0;
-                let len = bank_len(newbank);
+                let len = bank_len_for(game, newbank);
                 for step in 0..len.saturating_sub(1) {
-                    let candidate = next_weap_in_bank(newbank, (newcycle + step) as i32);
+                    let candidate = next_weap_in_bank_for(game, newbank, (newcycle + step) as i32);
                     if Self::selectable(ctx, candidate) {
                         num = candidate;
                         break;
                     }
-                    if is_rifle(candidate) && Self::selectable(ctx, alt_of(candidate)) {
-                        num = alt_of(candidate);
+                    if is_rifle_for(game, candidate)
+                        && Self::selectable(ctx, alt_of_for(game, candidate))
+                    {
+                        num = alt_of_for(game, candidate);
                         break;
                     }
                 }
@@ -494,9 +506,10 @@ impl WeaponSelection {
         switch_banks: bool,
         console: &mut Vec<String>,
     ) {
+        let game = self.game_profile;
         let curweap = self.weapon_select;
         let mut num = curweap;
-        let ce = weapon_entry(curweap);
+        let ce = etgold_physics::weapon_entry_for(game, curweap);
         if (ce.kind & WEAPON_TYPE_PISTOL != 0
             && ce.attributes & ATTRIBUT_SILENCED != 0
             && ce.attributes & ATTRIBUT_AKIMBO == 0)
@@ -504,14 +517,15 @@ impl WeaponSelection {
         {
             num = ce.weap_alts;
         }
-        let (bank, cycle) = weapon_bank_index(curweap).unwrap_or((0, 0));
+        let (bank, cycle) = weapon_bank_index_for(game, curweap).unwrap_or((0, 0));
         let mut prevbank = false;
 
         if self.config.cycle_all_weaps || !switch_banks {
             let mut newcycle = 0usize;
-            for _ in 0..=MAX_WEAPS_IN_BANK_MP {
-                num = prev_weap_in_bank_bynum(num);
-                if let Some((_, c)) = weapon_bank_index(num) {
+            let bank_steps = bank_len_for(game, bank).max(MAX_WEAPS_IN_BANK_MP);
+            for _ in 0..=bank_steps {
+                num = prev_weap_in_bank_bynum_for(game, num);
+                if let Some((_, c)) = weapon_bank_index_for(game, num) {
                     newcycle = c;
                 }
                 if switch_banks {
@@ -525,8 +539,8 @@ impl WeaponSelection {
                 if Self::selectable(ctx, num) {
                     break;
                 }
-                if is_rifle(num) && Self::selectable(ctx, alt_of(num)) {
-                    num = alt_of(num);
+                if is_rifle_for(game, num) && Self::selectable(ctx, alt_of_for(game, num)) {
+                    num = alt_of_for(game, num);
                     break;
                 }
             }
@@ -537,27 +551,33 @@ impl WeaponSelection {
         if prevbank {
             let mut newbank = 0usize;
             for i in 0..MAX_WEAP_BANKS_MP {
-                num = prev_bank_weap(bank as i32 - i as i32, cycle, !self.config.cycle_all_weaps);
+                num = prev_bank_weap_for(
+                    game,
+                    bank as i32 - i as i32,
+                    cycle,
+                    !self.config.cycle_all_weaps,
+                );
                 if num == 0 {
                     continue;
                 }
                 if Self::selectable(ctx, num) {
                     break;
                 }
-                if is_rifle(num) && Self::selectable(ctx, alt_of(num)) {
-                    num = alt_of(num);
+                if is_rifle_for(game, num) && Self::selectable(ctx, alt_of_for(game, num)) {
+                    num = alt_of_for(game, num);
                     break;
                 }
-                if let Some((nb, _)) = weapon_bank_index(num) {
+                if let Some((nb, _)) = weapon_bank_index_for(game, num) {
                     newbank = nb;
                 }
-                for j in (1..=MAX_WEAPS_IN_BANK_MP as i32).rev() {
-                    num = prev_weap_in_bank(newbank, j);
+                let bank_steps = bank_len_for(game, newbank).max(MAX_WEAPS_IN_BANK_MP) as i32;
+                for j in (1..=bank_steps).rev() {
+                    num = prev_weap_in_bank_for(game, newbank, j);
                     if Self::selectable(ctx, num) {
                         break;
                     }
-                    if is_rifle(num) && Self::selectable(ctx, alt_of(num)) {
-                        num = alt_of(num);
+                    if is_rifle_for(game, num) && Self::selectable(ctx, alt_of_for(game, num)) {
+                        num = alt_of_for(game, num);
                         break;
                     }
                     num = 0;
@@ -651,9 +671,10 @@ impl WeaponSelection {
         if !self.can_switch(ctx) || !(1..MAX_WEAP_BANKS_MP as i32).contains(&bank) {
             return None;
         }
+        let game = self.game_profile;
         let snap = ctx.snap_ps;
         let ws = self.weapon_select;
-        let (curbank, curcycle) = weapon_bank_index(ws).unwrap_or((0, 0));
+        let (curbank, curcycle) = weapon_bank_index_for(game, ws).unwrap_or((0, 0));
         let bank = bank as usize;
 
         if bank == curbank {
@@ -704,7 +725,7 @@ impl WeaponSelection {
             }
         }
 
-        let len = bank_len(bank);
+        let len = bank_len_for(game, bank);
         if len == 0 {
             return None;
         }
@@ -715,7 +736,10 @@ impl WeaponSelection {
             curcycle as i32
         } else {
             let last = self.last_weap_sel_in_bank[bank];
-            match (last != 0).then(|| weapon_bank_index(last)).flatten() {
+            match (last != 0)
+                .then(|| weapon_bank_index_for(game, last))
+                .flatten()
+            {
                 Some((b, c)) if b == bank => c as i32 - 1,
                 _ => -1,
             }
@@ -724,10 +748,10 @@ impl WeaponSelection {
         let mut found = None;
         let mut failed_no_ammo = None;
         for i in 0..len as i32 {
-            let mut new_weapon = next_weap_in_bank(bank, cycle + i);
+            let mut new_weapon = next_weap_in_bank_for(game, bank, cycle + i);
             if !self.config.weapalt_switches && bank == curbank {
-                let cur_alt = alt_of(ws);
-                let new_alt = alt_of(new_weapon);
+                let cur_alt = alt_of_for(game, ws);
+                let new_alt = alt_of_for(game, new_weapon);
                 if (cur_alt != 0 && new_weapon == cur_alt) || (new_alt != 0 && new_alt == ws) {
                     continue;
                 }
@@ -741,8 +765,8 @@ impl WeaponSelection {
                     failed_no_ammo = failed_no_ammo.or(no_ammo);
                 }
             }
-            if is_rifle(new_weapon) && self.config.weapalt_switches {
-                let alt = alt_of(new_weapon);
+            if is_rifle_for(game, new_weapon) && self.config.weapalt_switches {
+                let alt = alt_of_for(game, new_weapon);
                 match self.check_selectable(ctx, alt, true) {
                     (true, _) => {
                         new_weapon = alt;
@@ -813,7 +837,8 @@ impl WeaponSelection {
             return None;
         }
 
-        let we = weapon_entry(ws);
+        let game = self.game_profile;
+        let we = etgold_physics::weapon_entry_for(game, ws);
         if we.weap_alts == 0 {
             if self.config.weapalt_reloads && we.use_clip {
                 console.push("+reload".to_owned());
@@ -835,7 +860,9 @@ impl WeaponSelection {
         }
 
         if we.kind & WEAPON_TYPE_SETTABLE != 0 {
-            if we.kind & WEAPON_TYPE_MG != 0 {
+            // Bipod weapons (Mobile MG42, Mobile Browning, NQ BAR) deploy prone; mortars deploy
+            // standing/crouched on level dry ground.
+            if we.kind & etgold_physics::weapon::WEAPON_TYPE_MORTAR == 0 {
                 if !eflags.contains(EntityFlags::PRONE) {
                     let pm = PmFlags::from_bits_truncate(ctx.ps.pm_flags as u32);
                     if self.config.weapalt_mg_auto_prone
@@ -865,7 +892,9 @@ impl WeaponSelection {
         }
 
         let alt = we.weap_alts;
-        if weapon_entry(alt).kind & WEAPON_TYPE_RIFLENADE == 0 && owns_weapon(ctx.ps.weapons, alt) {
+        if etgold_physics::weapon_entry_for(game, alt).kind & WEAPON_TYPE_RIFLENADE == 0
+            && owns_weapon(ctx.ps.weapons, alt)
+        {
             self.finish_weapon_change(ctx, ws, alt, console);
             return None;
         }
@@ -897,7 +926,8 @@ impl WeaponSelection {
         {
             return;
         }
-        let we = weapon_entry(ws);
+        let game = self.game_profile;
+        let we = etgold_physics::weapon_entry_for(game, ws);
 
         if allow_force_switch {
             if (ws == W::Landmine.as_i32() || ws == W::Dynamite.as_i32())
@@ -919,13 +949,14 @@ impl WeaponSelection {
                 || ws == W::Adrenaline.as_i32()
             {
                 for &bank in &WEAP_BANK_SWITCH_ORDER {
-                    for i in 0..bank_len(bank) {
-                        let w = bank_slot(bank, i);
+                    for i in 0..bank_len_for(game, bank) {
+                        let w = bank_slot_for(game, bank, i);
                         if !Self::selectable(ctx, w) {
                             continue;
                         }
                         if we.kind & WEAPON_TYPE_PANZER != 0
-                            && weapon_entry(w).kind & WEAPON_TYPE_PANZER != 0
+                            && etgold_physics::weapon_entry_for(game, w).kind & WEAPON_TYPE_PANZER
+                                != 0
                         {
                             continue;
                         }
@@ -942,9 +973,9 @@ impl WeaponSelection {
         }
 
         for &bank in &WEAP_BANK_SWITCH_ORDER {
-            for i in 0..bank_len(bank) {
-                let w = bank_slot(bank, i);
-                if weapon_entry(w).kind & WEAPON_TYPE_RIFLENADE != 0 {
+            for i in 0..bank_len_for(game, bank) {
+                let w = bank_slot_for(game, bank, i);
+                if etgold_physics::weapon_entry_for(game, w).kind & WEAPON_TYPE_RIFLENADE != 0 {
                     continue;
                 }
                 if Self::selectable(ctx, w) {
@@ -965,9 +996,10 @@ impl WeaponSelection {
         console: &mut Vec<String>,
     ) {
         use crate::events::EntityEvent as E;
+        let game = self.game_profile;
         match event {
             E::NoAmmo | E::WeaponSwitched => {
-                let firing_mode = weapon_entry(weapon).firing_mode;
+                let firing_mode = etgold_physics::weapon_entry_for(game, weapon).firing_mode;
                 if (self.config.no_ammo_auto_switch && !Self::selectable(ctx, self.weapon_select))
                     || firing_mode & (FIRING_MODE_ONE_SHOT | FIRING_MODE_THROWABLE) != 0
                 {
@@ -975,8 +1007,8 @@ impl WeaponSelection {
                 }
             }
             E::ChangeWeapon2 => {
-                if weapon_entry(weapon).kind & WEAPON_TYPE_SCOPED != 0 {
-                    self.finish_weapon_change(ctx, weapon, alt_of(weapon), console);
+                if etgold_physics::weapon_entry_for(game, weapon).kind & WEAPON_TYPE_SCOPED != 0 {
+                    self.finish_weapon_change(ctx, weapon, alt_of_for(game, weapon), console);
                 }
             }
             E::FireWeapon
