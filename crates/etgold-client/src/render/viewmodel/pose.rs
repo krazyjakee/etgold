@@ -268,13 +268,6 @@ pub(super) fn is_set_weapon_for(game: GameProfile, weapon: i32) -> bool {
     weapon_entry_for(game, weapon).kind & WEAPON_TYPE_SET != 0
 }
 
-/// Whether `weapon` is a deployed `WEAPON_TYPE_SET` weapon (mortar or bipod MG).
-#[must_use]
-#[cfg(test)]
-pub(super) fn is_set_weapon(weapon: i32) -> bool {
-    is_set_weapon_for(GameProfile::Legacy, weapon)
-}
-
 /// Whether `weapon` is a deployed mortar (`CHECKBITWISE(type, WEAPON_TYPE_MORTAR |
 /// WEAPON_TYPE_SET)`).
 #[must_use]
