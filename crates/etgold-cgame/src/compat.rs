@@ -132,6 +132,12 @@ pub fn decode_wire_event(raw: i32, game: impl Into<GameDialect>) -> EntityEvent 
     let game: GameDialect = game.into();
     let wire = raw & EV_EVENT_MASK;
     if game.is_legacy() {
+        // ET:Legacy 2.80.x and earlier still emitted the four vanilla bullet-hit events
+        // (`EV_BULLET_HIT_FLESH = 56`, `EV_BULLET_HIT_WALL = 57`, `EV_MG42BULLET_HIT_FLESH = 116`,
+        // `EV_MG42BULLET_HIT_WALL = 117`) removed in 2.81.0.
+        if game.layout == WireLayout::LegacyPre281 && matches!(wire, 56 | 57 | 116 | 117) {
+            return EntityEvent::from_raw(wire);
+        }
         return EntityEvent::from_raw_for_profile(wire, ProtocolProfile::EtLegacy);
     }
     match game.event_from_wire(wire).map(EntityEvent::from_raw) {
@@ -599,6 +605,23 @@ mod tests {
             decode_wire_event(150 | 0x100, GameProfile::Legacy),
             EntityEvent::Unknown(150)
         );
+        // 2.81+ strict table rejects removed bullet-hit events; pre-2.81 accepts them.
+        assert_eq!(
+            decode_wire_event(56, GameProfile::Legacy),
+            EntityEvent::Unknown(56)
+        );
+        let pre281 = GameDialect::for_version(GameProfile::Legacy, Some("v2.80.2"));
+        assert_eq!(pre281.layout, WireLayout::LegacyPre281);
+        assert_eq!(decode_wire_event(56, pre281), EntityEvent::BulletHitFlesh);
+        assert_eq!(decode_wire_event(57, pre281), EntityEvent::BulletHitWall);
+        assert_eq!(
+            decode_wire_event(116, pre281),
+            EntityEvent::Mg42BulletHitFlesh
+        );
+        assert_eq!(
+            decode_wire_event(117, pre281),
+            EntityEvent::Mg42BulletHitWall
+        );
     }
 
     #[test]
@@ -626,11 +649,16 @@ mod tests {
             classify_wire_weapon(3, GameProfile::Etmain),
             WireWeapon::Known(WeaponId::Mp40)
         );
-        // Jaymod's first extension lands in a mod slot.
-        assert!(matches!(
-            classify_wire_weapon(50, GameProfile::Jaymod),
-            WireWeapon::ModSlot(_)
-        ));
+        // Jaymod 2.2.0 extensions (50..=56) each land in a mod slot.
+        for wire in [50, 52, 53, 54, 55, 56] {
+            assert!(
+                matches!(
+                    classify_wire_weapon(wire, GameProfile::Jaymod),
+                    WireWeapon::ModSlot(_)
+                ),
+                "jaymod weapon {wire}"
+            );
+        }
         assert_eq!(
             classify_wire_weapon(99, GameProfile::Legacy),
             WireWeapon::Unmapped

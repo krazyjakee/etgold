@@ -649,12 +649,50 @@ const NQ_MOD_WEAPON_TABLE: [WeaponTableEntry; 8] = [
     },
 ];
 
+/// Jaymod 2.2.0 extended weapon table entries (`56..63`): M97 shotgun (56), poison syringe (57),
+/// adrenaline share (58), poison gas grenade (59), bouncing betty (60), poison gas landmine (61),
+/// and molotov cocktail (62).
+const JAYMOD_MOD_WEAPON_TABLE: [WeaponTableEntry; 7] = jaymod_mod_weapon_table();
+
+const fn jaymod_mod_weapon_table() -> [WeaponTableEntry; 7] {
+    let mut adrenaline = LEGACY_WEAPON_TABLE[44]; // WP_MEDIC_ADRENALINE
+    adrenaline.ammo_index = 58;
+    adrenaline.clip_index = 58;
+
+    let mut poison_gas = LEGACY_WEAPON_TABLE[29]; // WP_SMOKE_BOMB
+    poison_gas.ammo_index = 59;
+    poison_gas.clip_index = 59;
+
+    let mut bbetty = LEGACY_WEAPON_TABLE[26]; // WP_LANDMINE
+    bbetty.ammo_index = 60;
+    bbetty.clip_index = 60;
+
+    let mut pgas_mine = LEGACY_WEAPON_TABLE[26]; // WP_LANDMINE
+    pgas_mine.ammo_index = 61;
+    pgas_mine.clip_index = 61;
+
+    let mut molotov = LEGACY_WEAPON_TABLE[9]; // WP_GRENADE_PINEAPPLE
+    molotov.ammo_index = 62;
+    molotov.clip_index = 62;
+
+    [
+        MOD_WEAPON_TABLE[0], // WP_MOD_SHOTGUN (56)
+        MOD_WEAPON_TABLE[1], // WP_MOD_POISON_SYRINGE (57)
+        adrenaline,          // WP_JAY_ADRENALINE_SHARE (58)
+        poison_gas,          // WP_JAY_POISON_GAS (59)
+        bbetty,              // WP_JAY_LANDMINE_BBETTY (60)
+        pgas_mine,           // WP_JAY_LANDMINE_PGAS (61)
+        molotov,             // WP_JAY_MOLOTOV (62)
+    ]
+}
+
 #[must_use]
 pub fn weapon_entry_for(game: GameProfile, weapon: i32) -> &'static WeaponTableEntry {
     if weapon >= WP_NUM_WEAPONS as i32 && game.is_community_mod() {
         let mod_idx = (weapon - WP_NUM_WEAPONS as i32) as usize;
         let mod_table: &[WeaponTableEntry] = match game {
             GameProfile::NoQuarter => &NQ_MOD_WEAPON_TABLE,
+            GameProfile::Jaymod => &JAYMOD_MOD_WEAPON_TABLE,
             _ => &MOD_WEAPON_TABLE,
         };
         if let Some(entry) = mod_table.get(mod_idx) {

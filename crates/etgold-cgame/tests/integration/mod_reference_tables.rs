@@ -29,6 +29,7 @@ use etgold_physics::{GameDialect, GameProfile, WireLayout};
 const LEGACY: &str = include_str!("../fixtures/bg_public_9a1318e.txt");
 const LEGACY_WEAPONS: &str = include_str!("../fixtures/weapon_t_9a1318e.txt");
 const ETJUMP: &str = include_str!("../fixtures/etjump_3.7.1.txt");
+const JAYMOD: &str = include_str!("../fixtures/jaymod_2.2.0.txt");
 const NOQUARTER: &str = include_str!("../fixtures/noquarter_1.2.9_r4387.txt");
 const NOQUARTER_127: &str = include_str!("../fixtures/noquarter_1.2.7.txt");
 const NOQUARTER_130: &str = include_str!("../fixtures/noquarter_1.3.0b_trunk.txt");
@@ -64,24 +65,16 @@ const ETJUMP_OLDER: &[(&str, &str, WireLayout)] = &[
     ),
 ];
 
-/// Every event ETJump has added in any release; none has an internal equivalent.
-const ETJUMP_OWN_EVENTS: &[&str] = &[
-    "EV_PORTAL2_FIRE",
-    "EV_PORTAL_TELEPORT",
-    "EV_LOAD_TELEPORT",
-    "EV_UPHILLSTEP",
-    "EV_SAVE",
-    "EV_PORTAL_TRAIL",
-    "EV_CUSHIONFALLSTEP",
-];
-
-/// ETJump events with no internal equivalent (everything past vanilla `EV_MEDIC_CALL`).
-const ETJUMP_DROPPED_EVENTS: &[&str] = &[
-    "EV_PORTAL_TELEPORT",
-    "EV_LOAD_TELEPORT",
-    "EV_UPHILLSTEP",
-    "EV_PORTAL_TRAIL",
-    "EV_CUSHIONFALLSTEP",
+/// Intentional internal event mappings for ETJump's custom events (each maps onto a sensible
+/// internal sound/effect or `EV_NONE`, never colliding with whatever ET:Legacy happens to put at
+/// the same wire number).
+const ETJUMP_MAPPED_EVENTS: &[(&str, i32)] = &[
+    ("EV_PORTAL2_FIRE", 39),    // EV_FIRE_WEAPON
+    ("EV_PORTAL_TELEPORT", 47), // EV_PLAYER_TELEPORT_IN
+    ("EV_LOAD_TELEPORT", 47),   // EV_PLAYER_TELEPORT_IN
+    ("EV_UPHILLSTEP", 1),       // EV_FOOTSTEP
+    ("EV_PORTAL_TRAIL", 0),     // EV_NONE
+    ("EV_CUSHIONFALLSTEP", 1),  // EV_FOOTSTEP
 ];
 
 /// No Quarter 1.2.9 events with no internal equivalent.
@@ -262,8 +255,45 @@ fn noquarter_entity_types_match_its_header() {
 }
 
 #[test]
-fn mod_only_events_are_dropped_not_passed_through() {
-    check_dropped_events(GameProfile::Etjump, ETJUMP, ETJUMP_DROPPED_EVENTS);
+fn jaymod_shared_symbols_and_entity_types_match_its_header() {
+    let (weapons, events, mods) = check_shared_symbols(GameProfile::Jaymod, JAYMOD);
+    assert!(
+        weapons >= 40 && events >= 80 && mods >= 55,
+        "too few shared symbols checked: {weapons} weapons, {events} events, {mods} MODs"
+    );
+    assert!(check_entity_types(GameProfile::Jaymod, JAYMOD) >= 40);
+    // Every Jaymod wire event (0..EV_MAX_EVENTS) maps to an internal event (none dropped).
+    check_dropped_events(GameProfile::Jaymod, JAYMOD, &[]);
+    // Every canonical shared event round-trips through `event_to_wire`.
+    let legacy = parse(LEGACY);
+    for (name, wire) in parse(JAYMOD) {
+        if name.starts_with("EV_")
+            && !is_count(name)
+            && let Some(&internal) = legacy.get(name)
+        {
+            assert_eq!(
+                GameProfile::Jaymod.event_to_wire(internal),
+                Some(wire),
+                "Jaymod event_to_wire({internal}) for {name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn mod_only_events_are_mapped_or_dropped_not_passed_through() {
+    // Every ETJump 3.7.1 event maps cleanly (none dropped); verify each custom event target.
+    check_dropped_events(GameProfile::Etjump, ETJUMP, &[]);
+    let etjump_wire = parse(ETJUMP);
+    for &(name, expected) in ETJUMP_MAPPED_EVENTS {
+        if let Some(&wire) = etjump_wire.get(name) {
+            assert_eq!(
+                GameProfile::Etjump.event_from_wire(wire),
+                Some(expected),
+                "ETJump 3.7.1 {name} = {wire}"
+            );
+        }
+    }
     check_dropped_events(GameProfile::NoQuarter, NOQUARTER, NOQUARTER_DROPPED_EVENTS);
 }
 
@@ -278,13 +308,22 @@ fn older_etjump_releases_match_their_headers() {
         assert!(check_entity_types(dialect, dump) >= 40, "ETJump {version}");
 
         let wire_events = parse(dump);
-        let own: Vec<&str> = ETJUMP_OWN_EVENTS
-            .iter()
-            .copied()
-            .filter(|name| wire_events.contains_key(*name))
-            .collect();
-        assert!(own.len() >= 2, "ETJump {version}: {own:?}");
-        check_dropped_events(dialect, dump, &own);
+        check_dropped_events(dialect, dump, &[]);
+        let mut checked_custom = 0;
+        for &(name, expected) in ETJUMP_MAPPED_EVENTS {
+            if let Some(&wire) = wire_events.get(name) {
+                assert_eq!(
+                    dialect.event_from_wire(wire),
+                    Some(expected),
+                    "ETJump {version} {name} = {wire}"
+                );
+                checked_custom += 1;
+            }
+        }
+        assert!(
+            checked_custom >= 2,
+            "ETJump {version}: expected >= 2 custom events"
+        );
     }
 }
 

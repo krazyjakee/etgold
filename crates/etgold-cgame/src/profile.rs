@@ -175,7 +175,13 @@ pub fn normalize_entity_state(es: &mut EntityState, game: impl Into<GameDialect>
     // `s.teamNum` rather than ET:Legacy's `s.effect1Time`: `< 4` armed (`effect1Time = 1`),
     // `4..8` unarmed (`0`), `>= 8` triggered (`2`), with the owning team in `teamNum % 4`
     // (`G_LandmineArmed` / `G_LandmineTriggered` / `CG_Missile`).
-    if es.e_type == ET_MISSILE && es.weapon == WP_LANDMINE {
+    let is_landmine = es.weapon == WP_LANDMINE
+        || (game.game == GameProfile::Jaymod
+            && matches!(
+                es.weapon,
+                etgold_physics::WP_JAY_LANDMINE_BBETTY | etgold_physics::WP_JAY_LANDMINE_PGAS
+            ));
+    if es.e_type == ET_MISSILE && is_landmine {
         es.effect1_time = if (0..4).contains(&es.team_num) {
             1
         } else if es.team_num >= 8 {
@@ -446,14 +452,14 @@ mod tests {
             WP_MOD_SHOTGUN, WP_MOD_TRIPMINE,
         };
 
-        // Jaymod: M97 shotgun (wire 50) + shotgun obituary (wire 65).
+        // Jaymod 2.2.0: M97 shotgun (wire 52) + shotgun obituary (ET_EVENTS=64, EV_OBITUARY=91, MOD_M97=70).
         let mut jay_ps = PlayerState {
-            weapon: 50,
+            weapon: 52,
             ..PlayerState::default()
         };
-        jay_ps.weapons[1] = 1 << (50 - 32);
-        jay_ps.ammoclip[50] = 6;
-        jay_ps.ammo[50] = 18;
+        jay_ps.weapons[1] = 1 << (52 - 32);
+        jay_ps.ammoclip[52] = 6;
+        jay_ps.ammo[52] = 18;
         normalize_player_state(&mut jay_ps, GameProfile::Jaymod);
         assert_eq!(jay_ps.weapon, WP_MOD_SHOTGUN);
         assert_eq!(jay_ps.ammoclip[WP_MOD_SHOTGUN as usize], 6);
@@ -461,8 +467,8 @@ mod tests {
         assert_ne!(jay_ps.weapons[1] & (1 << (WP_MOD_SHOTGUN - 32)), 0);
 
         let mut jay_obit = EntityState {
-            e_type: ET_EVENTS_ETMAIN + 70,
-            event_parm: 65,
+            e_type: GameProfile::Jaymod.et_events_base() + 91,
+            event_parm: 70,
             ..EntityState::default()
         };
         normalize_entity_state(&mut jay_obit, GameProfile::Jaymod);

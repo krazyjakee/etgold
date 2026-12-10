@@ -161,10 +161,14 @@ const NQ13_EVENT_TO_INTERNAL: [i16; 108] = [
 /// of the mods whose numbering does not change between releases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum WireLayout {
-    /// The release [`GameProfile`]'s tables describe: ETJump 3.5.0 and later, No Quarter 1.2.9.
-    /// Also used when the server does not say which version it runs.
+    /// The release [`GameProfile`]'s tables describe: ET:Legacy 2.81.0 and later, ETJump 3.5.0
+    /// and later, No Quarter 1.2.9. Also used when the server does not say which version it runs.
     #[default]
     Reference,
+    /// ET:Legacy 2.80.x and earlier: still emitted the four vanilla bullet-hit events
+    /// (`EV_BULLET_HIT_FLESH = 56`, `EV_BULLET_HIT_WALL = 57`, `EV_MG42BULLET_HIT_FLESH = 116`,
+    /// `EV_MG42BULLET_HIT_WALL = 117`) removed in ET:Legacy 2.81.0.
+    LegacyPre281,
     /// ETJump 2.0.3 .. 2.0.5: portals and bot hints only, `ET_EVENTS = 63`; events numbered as
     /// in vanilla, with ETJump's own from 130.
     Etjump203,
@@ -194,6 +198,7 @@ impl WireLayout {
     pub const fn family(self) -> Option<GameProfile> {
         match self {
             Self::Reference => None,
+            Self::LegacyPre281 => Some(GameProfile::Legacy),
             Self::Etjump203
             | Self::Etjump206
             | Self::Etjump230
@@ -225,6 +230,10 @@ impl WireLayout {
             return Self::Reference;
         };
         match game {
+            GameProfile::Legacy => match version {
+                v if v < (2, 81, 0) => Self::LegacyPre281,
+                _ => Self::Reference,
+            },
             GameProfile::Etjump => match version {
                 v if v < (2, 0, 6) => Self::Etjump203,
                 v if v < (2, 3, 0) => Self::Etjump206,
@@ -240,7 +249,6 @@ impl WireLayout {
                 _ => Self::NoQuarter131,
             },
             GameProfile::Etmain
-            | GameProfile::Legacy
             | GameProfile::Etpro
             | GameProfile::Jaymod
             | GameProfile::Silent
@@ -303,6 +311,7 @@ impl GameDialect {
     pub const fn new(game: GameProfile, layout: WireLayout) -> Self {
         let layout = match (layout.family(), game) {
             (None, _)
+            | (Some(GameProfile::Legacy), GameProfile::Legacy)
             | (Some(GameProfile::Etjump), GameProfile::Etjump)
             | (Some(GameProfile::NoQuarter), GameProfile::NoQuarter) => layout,
             _ => WireLayout::Reference,
@@ -335,6 +344,8 @@ impl GameDialect {
     #[must_use]
     pub const fn layout_label(self) -> Option<&'static str> {
         match (self.game, self.layout) {
+            (GameProfile::Legacy, WireLayout::LegacyPre281) => Some("2.80.x and earlier"),
+            (GameProfile::Legacy, _) => Some("2.81.0 and later"),
             (GameProfile::Etjump, WireLayout::Etjump203) => Some("2.0.3 .. 2.0.5"),
             (GameProfile::Etjump, WireLayout::Etjump206) => Some("2.0.6 .. 2.2.0"),
             (GameProfile::Etjump, WireLayout::Etjump230) => Some("2.3.0"),
@@ -367,6 +378,8 @@ impl GameDialect {
     ///   `CS_CONFIGNAME` (41).
     /// - ETJump drops `CS_AXIS_MAPS_XP` / `CS_ALLIED_MAPS_XP`, so `CS_INTERMISSION_START_TIME` is
     ///   34 and `CS_CHARGETIMES` 36; its own strings are 40..=42.
+    /// - Jaymod places `CS_JAYMODINFO` (40), `CS_WATERMARKINFO` (41), `CS_AVAILABLESTRIKES` (42),
+    ///   and `CS_SKILLLEVELS` (43 -> internal `CS_UPGRADERANGE` 44).
     #[must_use]
     pub const fn configstring_from_wire(self, index: u16) -> Option<u16> {
         match (self.game, index) {
@@ -374,8 +387,11 @@ impl GameDialect {
             (GameProfile::NoQuarter, 28..=36) => Some(index + 3),
             (GameProfile::NoQuarter, 38) => Some(44),
             (GameProfile::NoQuarter, 40 | 41) => Some(index + 1),
-            (GameProfile::NoQuarter, 37 | 39 | 42) | (GameProfile::Etjump, 40..=42) => None,
+            (GameProfile::NoQuarter, 37 | 39 | 42)
+            | (GameProfile::Etjump, 40..=42)
+            | (GameProfile::Jaymod, 40..=42 | 44) => None,
             (GameProfile::Etjump, 34..=37) => Some(index + 2),
+            (GameProfile::Jaymod, 43) => Some(44),
             _ => Some(index),
         }
     }
@@ -386,12 +402,14 @@ impl GameDialect {
     pub const fn configstring_to_wire(self, index: u16) -> Option<u16> {
         match (self.game, index) {
             (GameProfile::NoQuarter, 25 | 26 | 30 | 40 | 43)
-            | (GameProfile::Etjump, 34 | 35 | 40..=44) => None,
+            | (GameProfile::Etjump, 34 | 35 | 40..=44)
+            | (GameProfile::Jaymod, 40..=43) => None,
             (GameProfile::NoQuarter, 27..=29) => Some(index - 2),
             (GameProfile::NoQuarter, 31..=39) => Some(index - 3),
             (GameProfile::NoQuarter, 41 | 42) => Some(index - 1),
             (GameProfile::NoQuarter, 44) => Some(38),
             (GameProfile::Etjump, 36..=39) => Some(index - 2),
+            (GameProfile::Jaymod, 44) => Some(43),
             _ => Some(index),
         }
     }
@@ -459,10 +477,21 @@ impl GameDialect {
     pub const fn event_from_wire(self, wire: i32) -> Option<i32> {
         match (self.game, self.layout) {
             // Before 2.3.0 inserted `EV_GENERAL_CLIENT_SOUND_VOLUME`, ETJump kept vanilla's
-            // numbers and put its own events (dropped here) from 130.
-            (GameProfile::Etjump, WireLayout::Etjump203 | WireLayout::Etjump206) => {
-                GameProfile::Etmain.event_from_wire(wire)
-            }
+            // numbers and put its own events from 130.
+            (GameProfile::Etjump, WireLayout::Etjump203) => match wire {
+                130 => Some(39), // EV_PORTAL2_FIRE -> EV_FIRE_WEAPON
+                131 => Some(47), // EV_PORTAL_TELEPORT -> EV_PLAYER_TELEPORT_IN
+                _ => GameProfile::Etmain.event_from_wire(wire),
+            },
+            (GameProfile::Etjump, WireLayout::Etjump206) => match wire {
+                130 | 131 => Some(47), // EV_PORTAL_TELEPORT, EV_LOAD_TELEPORT -> EV_PLAYER_TELEPORT_IN
+                _ => GameProfile::Etmain.event_from_wire(wire),
+            },
+            // ETJump 2.3.0 ends at `EV_UPHILLSTEP = 133` (`EV_MAX_EVENTS = 134`).
+            (GameProfile::Etjump, WireLayout::Etjump230) => match wire {
+                134 | 135 => None,
+                _ => GameProfile::Etjump.event_from_wire(wire),
+            },
             (GameProfile::NoQuarter, WireLayout::NoQuarter130 | WireLayout::NoQuarter131) => {
                 if wire < 0 || wire as usize >= NQ13_EVENT_TO_INTERNAL.len() {
                     return None;
@@ -622,14 +651,19 @@ mod tests {
         // The EoTS fork counts its own versions from 1.0.
         assert_eq!(nq("NQ EoTS 1.0.7b"), WireLayout::NoQuarter131);
 
+        let legacy = |v| WireLayout::for_version(GameProfile::Legacy, Some(v));
+        assert_eq!(legacy("v2.76"), WireLayout::LegacyPre281);
+        assert_eq!(legacy("v2.80.2"), WireLayout::LegacyPre281);
+        assert_eq!(legacy("v2.81.0"), WireLayout::Reference);
+        assert_eq!(legacy("v2.83.1"), WireLayout::Reference);
+
         assert_eq!(
             WireLayout::for_version(GameProfile::Etjump, None),
             WireLayout::Reference
         );
-        // Only ETJump and No Quarter have more than one layout.
+        // Only ET:Legacy, ETJump, and No Quarter have more than one layout.
         for game in [
             GameProfile::Etmain,
-            GameProfile::Legacy,
             GameProfile::Etpro,
             GameProfile::Jaymod,
             GameProfile::Silent,
@@ -735,26 +769,45 @@ mod tests {
         assert_eq!(shifted.entity_type_from_wire(55), 54);
 
         // Vanilla event numbers before 2.3.0: `EV_MEDIC_CALL` is 129, ETJump's own start at 130.
-        for layout in [WireLayout::Etjump203, WireLayout::Etjump206] {
-            let old = at(layout);
-            assert_eq!(old.event_from_wire(53), Some(52), "{layout:?}");
-            assert_eq!(old.event_from_wire(62), Some(crate::EV_VENOM), "{layout:?}");
-            assert_eq!(old.event_from_wire(129), Some(127), "{layout:?}");
-            assert_eq!(old.event_from_wire(130), None, "{layout:?}");
-            assert_eq!(old.event_to_wire(127), Some(129), "{layout:?}");
-        }
+        let ej203 = at(WireLayout::Etjump203);
+        assert_eq!(ej203.event_from_wire(53), Some(52));
+        assert_eq!(ej203.event_from_wire(62), Some(crate::EV_VENOM));
+        assert_eq!(ej203.event_from_wire(129), Some(127));
+        assert_eq!(ej203.event_from_wire(130), Some(39)); // EV_PORTAL2_FIRE -> EV_FIRE_WEAPON
+        assert_eq!(ej203.event_from_wire(131), Some(47)); // EV_PORTAL_TELEPORT -> EV_PLAYER_TELEPORT_IN
+        assert_eq!(ej203.event_from_wire(132), None);
+        assert_eq!(ej203.event_to_wire(127), Some(129));
+
+        let ej206 = at(WireLayout::Etjump206);
+        assert_eq!(ej206.event_from_wire(130), Some(47)); // EV_PORTAL_TELEPORT
+        assert_eq!(ej206.event_from_wire(131), Some(47)); // EV_LOAD_TELEPORT
+        assert_eq!(ej206.event_from_wire(132), None);
+
         // From 2.3.0: one up after `EV_GENERAL_CLIENT_SOUND_VOLUME` (53).
+        let ej230 = at(WireLayout::Etjump230);
+        assert_eq!(ej230.event_from_wire(53), Some(51));
+        assert_eq!(ej230.event_from_wire(130), Some(127));
+        assert_eq!(ej230.event_from_wire(131), Some(47)); // EV_PORTAL_TELEPORT
+        assert_eq!(ej230.event_from_wire(132), Some(47)); // EV_LOAD_TELEPORT
+        assert_eq!(ej230.event_from_wire(133), Some(1)); // EV_UPHILLSTEP
+        assert_eq!(ej230.event_from_wire(134), None);
+
         for layout in [
-            WireLayout::Etjump230,
             WireLayout::Etjump240,
             WireLayout::Etjump330,
+            WireLayout::Reference,
         ] {
             let new = at(layout);
             assert_eq!(new.event_from_wire(53), Some(51), "{layout:?}");
             assert_eq!(new.event_from_wire(54), Some(52), "{layout:?}");
             assert_eq!(new.event_from_wire(63), Some(crate::EV_VENOM), "{layout:?}");
             assert_eq!(new.event_from_wire(130), Some(127), "{layout:?}");
-            assert_eq!(new.event_from_wire(131), None, "{layout:?}");
+            assert_eq!(new.event_from_wire(131), Some(47), "{layout:?}");
+            assert_eq!(new.event_from_wire(132), Some(47), "{layout:?}");
+            assert_eq!(new.event_from_wire(133), Some(1), "{layout:?}");
+            assert_eq!(new.event_from_wire(134), Some(0), "{layout:?}");
+            assert_eq!(new.event_from_wire(135), Some(1), "{layout:?}");
+            assert_eq!(new.event_from_wire(136), None, "{layout:?}");
         }
     }
 
@@ -865,19 +918,25 @@ mod tests {
         }
         assert_eq!(etjump.configstring_to_wire(CS_SVCVAR), None);
 
+        let jaymod = GameDialect::reference(GameProfile::Jaymod);
+        for wire in [40, 41, 42, 44] {
+            assert_eq!(jaymod.configstring_from_wire(wire), None, "{wire}");
+        }
+        assert_eq!(jaymod.configstring_from_wire(43), Some(CS_UPGRADERANGE));
+        assert_eq!(jaymod.configstring_to_wire(CS_UPGRADERANGE), Some(43));
+        for internal in 40..=43 {
+            assert_eq!(jaymod.configstring_to_wire(internal), None, "{internal}");
+        }
+
         // Everything from `CS_MODELS` (64) up, and every string of the other mods, is unmoved.
-        for game in [
-            GameProfile::Legacy,
-            GameProfile::Etmain,
-            GameProfile::Jaymod,
-        ] {
+        for game in [GameProfile::Legacy, GameProfile::Etmain] {
             let dialect = GameDialect::reference(game);
             for index in 0..64 {
                 assert_eq!(dialect.configstring_from_wire(index), Some(index));
                 assert_eq!(dialect.configstring_to_wire(index), Some(index));
             }
         }
-        for dialect in [nq, etjump] {
+        for dialect in [nq, etjump, jaymod] {
             for index in (0..25).chain(64..1024) {
                 assert_eq!(dialect.configstring_from_wire(index), Some(index));
                 assert_eq!(dialect.configstring_to_wire(index), Some(index));

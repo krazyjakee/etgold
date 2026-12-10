@@ -112,10 +112,58 @@ pub const fn mod_weapon_metadata_for(
     weapon: i32,
 ) -> Option<ModWeaponMeta> {
     use etgold_physics::{
-        GameProfile, WP_MOD_ARTILLERY, WP_MOD_POISON_SYRINGE, WP_MOD_PORTAL_GUN, WP_MOD_PPSH,
-        WP_MOD_SHOTGUN, WP_MOD_THROWING_KNIFE, WP_MOD_TRIPMINE, WP_NQ_BAR, WP_NQ_BAR_SET,
-        WP_NQ_JOHNSON, WP_NQ_JOHNSON_SCOPE, WP_NQ_STG44, WP_NQ_VENOM,
+        GameProfile, WP_JAY_ADRENALINE_SHARE, WP_JAY_LANDMINE_BBETTY, WP_JAY_LANDMINE_PGAS,
+        WP_JAY_MOLOTOV, WP_JAY_POISON_GAS, WP_MOD_ARTILLERY, WP_MOD_POISON_SYRINGE,
+        WP_MOD_PORTAL_GUN, WP_MOD_PPSH, WP_MOD_SHOTGUN, WP_MOD_THROWING_KNIFE, WP_MOD_TRIPMINE,
+        WP_NQ_BAR, WP_NQ_BAR_SET, WP_NQ_JOHNSON, WP_NQ_JOHNSON_SCOPE, WP_NQ_STG44, WP_NQ_VENOM,
     };
+    if matches!(game, GameProfile::Jaymod) {
+        return match weapon {
+            WP_MOD_SHOTGUN => Some(ModWeaponMeta {
+                display_name: "M97 Shotgun",
+                weap_stem: "m97",
+                bank_index: 3,
+                fallback_weapon: WeaponId::Kar98,
+            }),
+            WP_MOD_POISON_SYRINGE => Some(ModWeaponMeta {
+                display_name: "Poison Syringe",
+                weap_stem: "poison",
+                bank_index: 5,
+                fallback_weapon: WeaponId::MedicSyringe,
+            }),
+            WP_JAY_ADRENALINE_SHARE => Some(ModWeaponMeta {
+                display_name: "Adrenaline",
+                weap_stem: "adrenaline",
+                bank_index: 5,
+                fallback_weapon: WeaponId::Adrenaline,
+            }),
+            WP_JAY_POISON_GAS => Some(ModWeaponMeta {
+                display_name: "Poison Gas",
+                weap_stem: "poisongas",
+                bank_index: 4,
+                fallback_weapon: WeaponId::SmokeGrenade,
+            }),
+            WP_JAY_LANDMINE_BBETTY => Some(ModWeaponMeta {
+                display_name: "Bouncing Betty",
+                weap_stem: "landmine",
+                bank_index: 6,
+                fallback_weapon: WeaponId::Landmine,
+            }),
+            WP_JAY_LANDMINE_PGAS => Some(ModWeaponMeta {
+                display_name: "Gas Landmine",
+                weap_stem: "landmine",
+                bank_index: 6,
+                fallback_weapon: WeaponId::Landmine,
+            }),
+            WP_JAY_MOLOTOV => Some(ModWeaponMeta {
+                display_name: "Molotov",
+                weap_stem: "molotov",
+                bank_index: 4,
+                fallback_weapon: WeaponId::GrenadePineapple,
+            }),
+            _ => None,
+        };
+    }
     if matches!(game, GameProfile::NoQuarter) {
         return match weapon {
             WP_MOD_SHOTGUN => Some(ModWeaponMeta {
@@ -222,7 +270,7 @@ pub const fn mod_weapon_metadata_for(
 /// mod weapon slot (`WP_MOD_*`), or `None` for standard / unknown IDs.
 #[must_use]
 pub const fn mod_weapon_metadata(weapon: i32) -> Option<ModWeaponMeta> {
-    mod_weapon_metadata_for(etgold_physics::GameProfile::Jaymod, weapon)
+    mod_weapon_metadata_for(etgold_physics::GameProfile::Silent, weapon)
 }
 
 /// Resolve a wire/internal weapon number into a renderable [`WeaponId`], falling back to the
@@ -245,7 +293,7 @@ pub const fn weapon_id_or_mod_fallback_for(
 /// stock fallback model for extended community mod weapons (`WP_MOD_*`).
 #[must_use]
 pub const fn weapon_id_or_mod_fallback(raw: i32) -> Option<WeaponId> {
-    weapon_id_or_mod_fallback_for(etgold_physics::GameProfile::Jaymod, raw)
+    weapon_id_or_mod_fallback_for(etgold_physics::GameProfile::Silent, raw)
 }
 
 /// Per-weapon sound overrides parsed from a `weapons/<name>.weap` `client { ... }` block.

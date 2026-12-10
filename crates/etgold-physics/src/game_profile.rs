@@ -33,6 +33,17 @@ pub const WP_MOD_ARTILLERY: i32 = 61;
 /// Internal weapon slot for ETJump's Portal Gun (`62`, ETJump wire `39`).
 pub const WP_MOD_PORTAL_GUN: i32 = 62;
 
+/// Jaymod profile-scoped internal weapon slot for Adrenaline Share (`58`, Jaymod wire `51`).
+pub const WP_JAY_ADRENALINE_SHARE: i32 = 58;
+/// Jaymod profile-scoped internal weapon slot for Poison Gas grenade (`59`, Jaymod wire `53`).
+pub const WP_JAY_POISON_GAS: i32 = 59;
+/// Jaymod profile-scoped internal weapon slot for Bouncing Betty landmine (`60`, Jaymod wire `54`).
+pub const WP_JAY_LANDMINE_BBETTY: i32 = 60;
+/// Jaymod profile-scoped internal weapon slot for Poison Gas landmine (`61`, Jaymod wire `55`).
+pub const WP_JAY_LANDMINE_PGAS: i32 = 61;
+/// Jaymod profile-scoped internal weapon slot for Molotov cocktail (`62`, Jaymod wire `56`).
+pub const WP_JAY_MOLOTOV: i32 = 62;
+
 /// No Quarter profile-scoped internal weapon slot for Browning Automatic Rifle (`58`, NQ wire `51`).
 pub const WP_NQ_BAR: i32 = 58;
 /// No Quarter profile-scoped internal weapon slot for deployed BAR (`59`, NQ wire `52`).
@@ -154,6 +165,158 @@ const ETJUMP_EV_GENERAL_CLIENT_SOUND_VOLUME: i32 = 53;
 const ETJUMP_EV_VENOM: i32 = 63;
 /// ETJump `EV_MEDIC_CALL` (shifted +1 from vanilla 129).
 const ETJUMP_EV_MEDIC_CALL: i32 = 130;
+
+/// Exact Jaymod 2.2.0 `entity_event_t` (0..145, verified against `martijndhondt/jaymod`
+/// `src/bgame/bg_public.h` + `src/bgame/bg_entity_event.h.inc`) to ETGold's internal (ET:Legacy)
+/// `entity_event_t` number. Jaymod permuted the entire `entity_event_t` enum; Jaymod-only events
+/// map to their closest internal visual/audio equivalent or `0` (`EV_NONE`).
+const JAYMOD_EVENT_TO_INTERNAL: [i16; 145] = [
+    0,   // 0: EV_NONE
+    65,  // 1: EV_DEATH1
+    66,  // 2: EV_DEATH2
+    67,  // 3: EV_DEATH3
+    12,  // 4: EV_STEP_4
+    13,  // 5: EV_STEP_8
+    14,  // 6: EV_STEP_12
+    15,  // 7: EV_STEP_16
+    36,  // 8: EV_WEAP_OVERHEAT
+    44,  // 9: EV_FIRE_WEAPON_MOUNTEDMG42
+    126, // 10: EV_AIRSTRIKEMESSAGE
+    75,  // 11: EV_STOPLOOPINGSOUND
+    116, // 12: EV_MG42BULLET_HIT_FLESH
+    6,   // 13: EV_FOOTSTEP_ROOF
+    45,  // 14: EV_ITEM_RESPAWN
+    39,  // 15: EV_THROW_KNIFE (Jaymod-only -> EV_FIRE_WEAPON)
+    39,  // 16: EV_THROW_MOLOTOV (Jaymod-only -> EV_FIRE_WEAPON)
+    22,  // 17: EV_FALL_DMG_25
+    8,   // 18: EV_FOOTSTEP_CARPET
+    7,   // 19: EV_FOOTSTEP_SNOW
+    4,   // 20: EV_FOOTSTEP_GRASS
+    111, // 21: EV_GUNSPARKS
+    103, // 22: EV_FLAKGUN4
+    88,  // 23: EV_MISSILE_MISS_LARGE
+    30,  // 24: EV_GLOBAL_ITEM_PICKUP
+    69,  // 25: EV_STOPSTREAMINGSOUND
+    43,  // 26: EV_FIRE_WEAPON_MG42
+    115, // 27: EV_GIVEPAGE
+    58,  // 28: EV_MISSILE_HIT
+    125, // 29: EV_ARTYMESSAGE
+    112, // 30: EV_FLAMETHROWER_EFFECT
+    70,  // 31: EV_POWERUP_QUAD
+    127, // 32: EV_MEDIC_CALL
+    24,  // 33: EV_WATER_TOUCH
+    91,  // 34: EV_SPIT_HIT
+    57,  // 35: EV_BULLET_HIT_WALL
+    97,  // 36: EV_OILSLICK
+    114, // 37: EV_POPUPBOOK
+    109, // 38: EV_DUST
+    110, // 39: EV_RUMBLE_EFX
+    73,  // 40: EV_GIB_PLAYER
+    40,  // 41: EV_FIRE_WEAPONB
+    0,   // 42: EV_COUGH (Jaymod-only -> EV_NONE)
+    9,   // 43: EV_FOOTSPLASH
+    122, // 44: EV_DEBRIS
+    38,  // 45: EV_CHANGE_WEAPON_2
+    49,  // 46: EV_GRENADE_BOUNCE
+    63,  // 47: EV_PAIN
+    26,  // 48: EV_WATER_UNDER
+    42,  // 49: EV_NOFIRE_UNDERWATER
+    105, // 50: EV_EXERT2
+    18,  // 51: EV_FALL_FAR
+    0,   // 52: EV_HEADSHOT (Jaymod-only -> EV_NONE)
+    85,  // 53: EV_SNOW_ON
+    31,  // 54: EV_NOAMMO
+    23,  // 55: EV_FALL_DMG_50
+    98,  // 56: EV_OILSLICKREMOVE
+    50,  // 57: EV_GENERAL_SOUND
+    5,   // 58: EV_FOOTSTEP_GRAVEL
+    86,  // 59: EV_SNOW_OFF
+    51,  // 60: EV_GENERAL_SOUND_VOLUME
+    52,  // 61: EV_GLOBAL_SOUND
+    60,  // 62: EV_RAILTRAIL
+    59,  // 63: EV_MISSILE_MISS
+    71,  // 64: EV_POWERUP_BATTLESUIT
+    104, // 65: EV_EXERT1
+    47,  // 66: EV_PLAYER_TELEPORT_IN
+    2,   // 67: EV_FOOTSTEP_METAL
+    77,  // 68: EV_SMOKE
+    80,  // 69: EV_EXPLODE
+    32,  // 70: EV_WEAPONSWITCHED
+    81,  // 71: EV_RUBBLE
+    121, // 72: EV_FIRE_WEAPON_AAGUN
+    10,  // 73: EV_FOOTWADE
+    34,  // 74: EV_FILL_CLIP
+    28,  // 75: EV_ITEM_PICKUP
+    16,  // 76: EV_FALL_SHORT
+    90,  // 77: EV_MORTAR_MISS
+    48,  // 78: EV_PLAYER_TELEPORT_OUT
+    3,   // 79: EV_FOOTSTEP_WOOD
+    19,  // 80: EV_FALL_NDIE
+    21,  // 81: EV_FALL_DMG_15
+    0,   // 82: EV_KILLSPREE (Jaymod-only -> EV_NONE)
+    56,  // 83: EV_BULLET_HIT_FLESH
+    102, // 84: EV_FLAKGUN3
+    20,  // 85: EV_FALL_DMG_10
+    64,  // 86: EV_CROUCH_PAIN
+    82,  // 87: EV_EFFECT
+    11,  // 88: EV_SWIM
+    100, // 89: EV_FLAKGUN1
+    117, // 90: EV_MG42BULLET_HIT_WALL
+    68,  // 91: EV_OBITUARY
+    113, // 92: EV_POPUP
+    96,  // 93: EV_OILPARTICLES
+    95,  // 94: EV_EMITTER
+    89,  // 95: EV_MORTAR_IMPACT
+    106, // 96: EV_EXERT3
+    35,  // 97: EV_MG42_FIXED
+    72,  // 98: EV_POWERUP_REGEN
+    120, // 99: EV_BUILDDECAYED_SOUND
+    0,   // 100: EV_BOT_DEBUG_RADIUS (Jaymod-only -> EV_NONE)
+    0,   // 101: EV_LOSESPREE (Jaymod-only -> EV_NONE)
+    101, // 102: EV_FLAKGUN2
+    61,  // 103: EV_BULLET
+    99,  // 104: EV_MG42EFX
+    0,   // 105: EV_FIRSTBLOOD (Jaymod-only -> EV_NONE)
+    62,  // 106: EV_LOSE_HAT
+    41,  // 107: EV_FIRE_WEAPON_LASTSHOT
+    83,  // 108: EV_MORTAREFX
+    94,  // 109: EV_JUNK
+    39,  // 110: EV_FIRE_WEAPON
+    79,  // 111: EV_SPARKS_ELECTRIC
+    25,  // 112: EV_WATER_LEAVE
+    74,  // 113: EV_DEBUG_LINE
+    39,  // 114: EV_ALT_ATTACK2 (Jaymod-only -> EV_FIRE_WEAPON)
+    0,   // 115: EV_MULTIKILL (Jaymod-only -> EV_NONE)
+    78,  // 116: EV_SPARKS
+    134, // 117: EV_JUMP
+    93,  // 118: EV_SHARD
+    55,  // 119: EV_FX_SOUND
+    27,  // 120: EV_WATER_CLEAR
+    1,   // 121: EV_FOOTSTEP
+    37,  // 122: EV_CHANGE_WEAPON
+    108, // 123: EV_CONCUSSIVE
+    123, // 124: EV_ALERT_SPEAKER
+    107, // 125: EV_SNOWFLURRY
+    124, // 126: EV_POPUPMESSAGE
+    38,  // 127: EV_M97_PUMP (Jaymod-only -> EV_CHANGE_WEAPON_2)
+    118, // 128: EV_SHAKE
+    29,  // 129: EV_ITEM_PICKUP_QUIET
+    84,  // 130: EV_SPINUP
+    87,  // 131: EV_MISSILE_MISS_SMALL
+    53,  // 132: EV_GLOBAL_CLIENT_SOUND
+    76,  // 133: EV_TAUNT
+    135, // 134: EV_VENOM
+    33,  // 135: EV_EMPTYCLIP
+    119, // 136: EV_DISGUISE_SOUND
+    92,  // 137: EV_SPIT_MISS
+    46,  // 138: EV_ITEM_POP
+    49,  // 139: EV_LANDMINE_LAUNCH (Jaymod-only -> EV_GRENADE_BOUNCE)
+    74,  // 140: EV_BOT_DEBUG_LINE (Jaymod-only -> EV_DEBUG_LINE)
+    54,  // 141: EV_GLOBAL_TEAM_SOUND
+    17,  // 142: EV_FALL_MEDIUM
+    39,  // 143: EV_M97 (Jaymod-only -> EV_FIRE_WEAPON)
+    0,   // 144: EV_BONK (Jaymod-only -> EV_NONE)
+];
 
 /// Exact No Quarter 1.2.7 / 1.2.9 `entity_event_t` (0..125, verified against `nq` 1.2.9
 /// `bg_public.h`) to ETGold's internal (ET:Legacy) `entity_event_t` number, or `-1` for NQ-only
@@ -455,8 +618,9 @@ impl GameProfile {
     ///
     /// - No Quarter 1.2.7 / 1.2.9 (dropped `ET_EF_SPOTLIGHT`, `ET_WAYPOINT`, `ET_BOTGOAL_INDICATOR`,
     ///   `ET_AAGUN` and added `ET_MISSILECAM`): `58`
-    /// - Vanilla `etmain` / `etpro` / `jaymod` / `silent` / `nitmod`: `61`
+    /// - Vanilla `etmain` / `etpro` / `silent` / `nitmod`: `61`
     /// - ET:Legacy (`ET_AIRSTRIKE_PLANE` at `61`): `62`
+    /// - Jaymod (`ET_BULLET_VOLUME` 61, `ET_ALIGNED_HIT_VOLUME` 62, `ET_ORIENTED_HIT_VOLUME` 63): `64`
     /// - ETJump (portals, tokens, velocity push/teleport/fakebrush/static_client): `70`
     ///
     /// These are each mod's reference release; [`crate::GameDialect::et_events_base`] has the
@@ -467,8 +631,9 @@ impl GameProfile {
         match self {
             Self::Legacy => 62,
             Self::NoQuarter => 58,
+            Self::Jaymod => 64,
             Self::Etjump => 70,
-            Self::Etmain | Self::Etpro | Self::Jaymod | Self::Silent | Self::Nitmod => 61,
+            Self::Etmain | Self::Etpro | Self::Silent | Self::Nitmod => 61,
         }
     }
 
@@ -507,9 +672,15 @@ impl GameProfile {
                 55..=69 => ET_UNMAPPED,
                 _ => wire,
             },
+            // Jaymod adds `ET_BULLET_VOLUME` (61), `ET_ALIGNED_HIT_VOLUME` (62), and
+            // `ET_ORIENTED_HIT_VOLUME` (63) before `ET_EVENTS` (64).
+            Self::Jaymod => match wire {
+                57 | 58 | 61..=63 => ET_UNMAPPED,
+                _ => wire,
+            },
             // Vanilla `ET_SNIPER_HINT` (57) / `ET_LANDMINESPOT_HINT` (58): ET:Legacy reused
             // both numbers for `ET_EBS_FIRETEAM` / `ET_EBS_SHOUTCAST`.
-            Self::Etmain | Self::Etpro | Self::Jaymod | Self::Silent | Self::Nitmod => match wire {
+            Self::Etmain | Self::Etpro | Self::Silent | Self::Nitmod => match wire {
                 57 | 58 => ET_UNMAPPED,
                 _ => wire,
             },
@@ -585,11 +756,15 @@ impl GameProfile {
                 ETMAIN_WP_TRIPMINE | ETMAIN_WP_LOCKPICK => None,
                 30..=35 => Some(wire - 1),
                 37..ETMAIN_WP_NUM_WEAPONS => Some(wire - 2),
-                // Jaymod extensions beyond vanilla WP_NUM_WEAPONS (50):
-                50 => Some(WP_MOD_SHOTGUN),
-                51 => Some(WP_MOD_POISON_SYRINGE),
-                52 => Some(WP_MOD_THROWING_KNIFE),
-                53..64 => None,
+                // Jaymod 2.2.0 extensions beyond vanilla WP_NUM_WEAPONS (50) (`bg_public.h`):
+                50 => Some(WP_MOD_POISON_SYRINGE),
+                51 => Some(WP_JAY_ADRENALINE_SHARE),
+                52 => Some(WP_MOD_SHOTGUN),
+                53 => Some(WP_JAY_POISON_GAS),
+                54 => Some(WP_JAY_LANDMINE_BBETTY),
+                55 => Some(WP_JAY_LANDMINE_PGAS),
+                56 => Some(WP_JAY_MOLOTOV),
+                57..64 => None,
                 _ => Some(wire),
             },
             Self::Silent => match wire {
@@ -676,9 +851,13 @@ impl GameProfile {
             Self::Jaymod => match weapon {
                 29..=34 => Some(weapon + 1),
                 35..LEGACY_FIRST_NEW_WEAPON => Some(weapon + 2),
-                WP_MOD_SHOTGUN => Some(50),
-                WP_MOD_POISON_SYRINGE => Some(51),
-                WP_MOD_THROWING_KNIFE => Some(52),
+                WP_MOD_SHOTGUN => Some(52),
+                WP_MOD_POISON_SYRINGE => Some(50),
+                WP_JAY_ADRENALINE_SHARE => Some(51),
+                WP_JAY_POISON_GAS => Some(53),
+                WP_JAY_LANDMINE_BBETTY => Some(54),
+                WP_JAY_LANDMINE_PGAS => Some(55),
+                WP_JAY_MOLOTOV => Some(56),
                 LEGACY_FIRST_NEW_WEAPON..64 => None,
                 _ => Some(weapon),
             },
@@ -766,7 +945,7 @@ impl GameProfile {
     pub const fn event_from_wire(self, wire: i32) -> Option<i32> {
         match self {
             Self::Legacy => Some(wire),
-            Self::Etmain | Self::Etpro | Self::Jaymod | Self::Silent | Self::Nitmod => match wire {
+            Self::Etmain | Self::Etpro | Self::Silent | Self::Nitmod => match wire {
                 0..ETMAIN_EV_JUMP => Some(wire),
                 ETMAIN_EV_JUMP => Some(crate::EV_JUMP),
                 25..ETMAIN_EV_VENOM => Some(wire - 1),
@@ -774,6 +953,12 @@ impl GameProfile {
                 63..ETMAIN_EV_MAX_EVENTS => Some(wire - 2),
                 _ => None,
             },
+            Self::Jaymod => {
+                if wire < 0 || wire as usize >= JAYMOD_EVENT_TO_INTERNAL.len() {
+                    return None;
+                }
+                Some(JAYMOD_EVENT_TO_INTERNAL[wire as usize] as i32)
+            }
             Self::Etjump => match wire {
                 0..ETMAIN_EV_JUMP => Some(wire),
                 ETMAIN_EV_JUMP => Some(crate::EV_JUMP),
@@ -783,6 +968,13 @@ impl GameProfile {
                 54..ETJUMP_EV_VENOM => Some(wire - 2),
                 ETJUMP_EV_VENOM => Some(crate::EV_VENOM),
                 64..=ETJUMP_EV_MEDIC_CALL => Some(wire - 3),
+                // ETJump 2.4.0+ custom events past `EV_MEDIC_CALL` (130):
+                // 131: EV_PORTAL_TELEPORT, 132: EV_LOAD_TELEPORT -> EV_PLAYER_TELEPORT_IN (47)
+                131 | 132 => Some(47),
+                // 133: EV_UPHILLSTEP, 135: EV_CUSHIONFALLSTEP -> EV_FOOTSTEP (1)
+                133 | 135 => Some(1),
+                // 134: EV_PORTAL_TRAIL -> EV_NONE (0)
+                134 => Some(0),
                 _ => None,
             },
             Self::NoQuarter => {
@@ -805,15 +997,29 @@ impl GameProfile {
     pub const fn event_to_wire(self, event: i32) -> Option<i32> {
         match self {
             Self::Legacy => Some(event),
-            Self::Etmain | Self::Etpro | Self::Jaymod | Self::Silent | Self::Nitmod => {
-                match event {
-                    0..ETMAIN_EV_JUMP => Some(event),
-                    crate::EV_JUMP => Some(ETMAIN_EV_JUMP),
-                    crate::EV_VENOM => Some(ETMAIN_EV_VENOM),
-                    24..=60 => Some(event + 1),
-                    61..=LEGACY_EV_MEDIC_CALL => Some(event + 2),
-                    _ => None,
+            Self::Etmain | Self::Etpro | Self::Silent | Self::Nitmod => match event {
+                0..ETMAIN_EV_JUMP => Some(event),
+                crate::EV_JUMP => Some(ETMAIN_EV_JUMP),
+                crate::EV_VENOM => Some(ETMAIN_EV_VENOM),
+                24..=60 => Some(event + 1),
+                61..=LEGACY_EV_MEDIC_CALL => Some(event + 2),
+                _ => None,
+            },
+            Self::Jaymod => {
+                // `EV_FIRE_WEAPON` (39) has Jaymod-only fallback aliases (`EV_THROW_KNIFE = 15`,
+                // `EV_THROW_MOLOTOV = 16`) earlier in `JAYMOD_EVENT_TO_INTERNAL`, so return its
+                // canonical Jaymod wire slot directly.
+                if event == 39 {
+                    return Some(110);
                 }
+                let mut i = 0;
+                while i < JAYMOD_EVENT_TO_INTERNAL.len() {
+                    if JAYMOD_EVENT_TO_INTERNAL[i] as i32 == event {
+                        return Some(i as i32);
+                    }
+                    i += 1;
+                }
+                None
             }
             Self::Etjump => match event {
                 0..ETMAIN_EV_JUMP => Some(event),
@@ -864,11 +1070,16 @@ impl GameProfile {
                 22..=24 => Some(wire - 3),
                 26..=46 => Some(wire - 4),
                 48..=64 => Some(wire - 5),
-                // Jaymod extensions beyond vanilla MOD_SWITCHTEAM (64):
-                65 => Some(MOD_MOD_SHOTGUN),
-                66 => Some(MOD_MOD_POISON),
-                67 => Some(MOD_MOD_THROWING_KNIFE),
-                68 => Some(MOD_MOD_GOOMBA),
+                // Jaymod 2.2.0 extensions beyond vanilla MOD_SWITCHTEAM (64) (`bg_public.h`):
+                65 => Some(MOD_MOD_GOOMBA),
+                66 => Some(MOD_MOD_POISON),         // MOD_POISON_SYRINGE
+                67 => Some(MOD_MOD_THROWING_KNIFE), // MOD_THROWING_KNIFE
+                68 => Some(MOD_MOD_FEAR),           // MOD_FEAR
+                69 => Some(33),                     // MOD_REFLECTED_FF -> MOD_SUICIDE
+                70 => Some(MOD_MOD_SHOTGUN),        // MOD_M97
+                71 => Some(MOD_MOD_POISON),         // MOD_POISON_GAS
+                72 => Some(17),                     // MOD_MOLOTOV -> MOD_FLAMETHROWER
+                73 => Some(60),                     // MOD_SHOVED -> MOD_SHOVE
                 _ => None,
             },
             Self::Silent => match wire {
@@ -1234,24 +1445,38 @@ mod tests {
 
     #[test]
     fn mod_extended_weapons_and_mods_round_trip() {
-        // Jaymod: M97 shotgun (50), poison (51), throwing knife (52).
+        // Jaymod 2.2.0: poison syringe (50), adrenaline share (51), M97 shotgun (52),
+        // poison gas (53), bouncing betty (54), poison gas landmine (55), molotov (56).
         for (wire, internal) in [
-            (50, WP_MOD_SHOTGUN),
-            (51, WP_MOD_POISON_SYRINGE),
-            (52, WP_MOD_THROWING_KNIFE),
+            (50, WP_MOD_POISON_SYRINGE),
+            (51, WP_JAY_ADRENALINE_SHARE),
+            (52, WP_MOD_SHOTGUN),
+            (53, WP_JAY_POISON_GAS),
+            (54, WP_JAY_LANDMINE_BBETTY),
+            (55, WP_JAY_LANDMINE_PGAS),
+            (56, WP_JAY_MOLOTOV),
         ] {
             assert_eq!(GameProfile::Jaymod.internal_weapon(wire), Some(internal));
             assert_eq!(GameProfile::Jaymod.wire_weapon(internal), Some(wire));
         }
-        assert_eq!(GameProfile::Jaymod.wire_weapon(WP_MOD_PPSH), None);
+        assert_eq!(GameProfile::Jaymod.wire_weapon(63), None);
+        assert_eq!(GameProfile::Jaymod.et_events_base(), 64);
+        assert_eq!(GameProfile::Jaymod.entity_type_from_wire(61), ET_UNMAPPED);
+        assert_eq!(GameProfile::Jaymod.entity_type_from_wire(63), ET_UNMAPPED);
+        assert_eq!(GameProfile::Jaymod.event_from_wire(121), Some(1)); // EV_FOOTSTEP
+        assert_eq!(GameProfile::Jaymod.event_from_wire(110), Some(39)); // EV_FIRE_WEAPON
+        assert_eq!(GameProfile::Jaymod.event_to_wire(39), Some(110));
+        assert_eq!(GameProfile::Jaymod.event_from_wire(91), Some(68)); // EV_OBITUARY
+        assert_eq!(GameProfile::Jaymod.event_to_wire(68), Some(91));
         assert_eq!(
             GameProfile::Jaymod.means_of_death_from_wire(65),
-            Some(MOD_MOD_SHOTGUN)
-        );
-        assert_eq!(
-            GameProfile::Jaymod.means_of_death_from_wire(68),
             Some(MOD_MOD_GOOMBA)
         );
+        assert_eq!(
+            GameProfile::Jaymod.means_of_death_from_wire(70),
+            Some(MOD_MOD_SHOTGUN)
+        );
+        assert_eq!(GameProfile::Jaymod.means_of_death_from_wire(73), Some(60));
 
         // silEnT: tripmine (29), PPSh-41 (50), poison (51), throwing knife (52).
         for (wire, internal) in [
