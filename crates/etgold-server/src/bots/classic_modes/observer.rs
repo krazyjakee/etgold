@@ -411,7 +411,9 @@ impl ClassicWorldObserver {
             let solid_now = obs.is_solid_brush();
             let center = obs.world_center();
             let moved_open = entry.kind == BspInlineEntityKind::Door
-                && (!solid_now || center.distance(entry.initial_origin) > 16.0);
+                && (!solid_now
+                    || obs.current_origin.distance(entry.initial_origin) > 16.0
+                    || obs.current_angles.length_squared() > 25.0);
             let damaged_now = (obs.entity.e_flags & EF_DEAD) != 0 || obs.entity.frame == 2;
 
             if let Some(tracked) = self.tracked_brushes.get_mut(&model_idx) {

@@ -638,6 +638,14 @@ fn evaluate_bsp_floor_span(
         let pad = config.agent_radius * 0.75;
         for &gate_idx in bin_gates {
             let gate = &spatial.gates[gate_idx];
+            // Elevated constructible decks (bridges/ramps) tag their own walkable deck surface via
+            // `constructible_floor` above; never tag the ground/water floor beneath an elevated
+            // bridge so bots can still pass underneath while unbuilt.
+            if gate.kind == DynamicGateKindBsp::Constructible
+                && gate.mins.z > floor_z + config.max_step_height
+            {
+                continue;
+            }
             if wx >= gate.mins.x - pad
                 && wx <= gate.maxs.x + pad
                 && wy >= gate.mins.y - pad

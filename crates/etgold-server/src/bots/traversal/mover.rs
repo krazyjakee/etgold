@@ -302,7 +302,7 @@ pub fn solve_script_mover_escort_pos(
         } else {
             0.0
         };
-        let slot_penalty = if in_crush { 0.0 } else { (i as f32) * 38.0 };
+        let slot_penalty = if in_crush { 0.0 } else { (i as f32) * 120.0 };
         let score = dist + slot_penalty;
         if score < best_score {
             best_score = score;

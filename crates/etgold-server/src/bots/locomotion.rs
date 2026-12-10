@@ -1239,7 +1239,8 @@ impl BotLocomotionState {
 
             // Posture, medium vertical control, and off-mesh maneuver execution (`up_move`).
             if prone_area && !in_water_mode && !on_ladder_mode {
-                if !obs.is_prone && self.traversal.offmesh.request_prone_toggle() {
+                let om_toggled = offmesh_out.is_some_and(|om| om.toggle_prone);
+                if om_toggled || (!obs.is_prone && self.traversal.offmesh.request_prone_toggle()) {
                     cmd.wbuttons |= buttons::WBUTTON_PRONE;
                 }
             } else if crouch_area && !in_water_mode && !on_ladder_mode {

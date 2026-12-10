@@ -881,14 +881,10 @@ impl WayPathFilter {
             return false;
         }
         let team_bits = flags & way_flags::TEAM_ONLY;
-        if team_bits != 0
+        !(team_bits != 0
             && self.team_flag != 0
             && (team_bits & self.team_flag) == 0
-            && !(self.is_infiltrator && (flags & way_flags::INFILTRATOR) != 0)
-        {
-            return false;
-        }
-        true
+            && !(self.is_infiltrator && (flags & way_flags::INFILTRATOR) != 0))
     }
 }
 

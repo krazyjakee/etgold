@@ -219,13 +219,15 @@ fn can_merge_span(
     }
 }
 
+pub(crate) type BuiltNavTiles = (Vec<NavTile>, Vec<PolyRect>, Vec<usize>);
+
 pub(crate) fn build_tiles_from_spans(
     grid: &TileGridSpec,
     global_cols: usize,
     config: &NavBakeConfig,
     deadline: BakeDeadline,
     columns: &mut [Vec<CellSpan>],
-) -> Result<(Vec<NavTile>, Vec<PolyRect>, Vec<usize>), NavBakeError> {
+) -> Result<BuiltNavTiles, NavBakeError> {
     let mut tiles = Vec::with_capacity(grid.cols * grid.rows);
     let mut poly_rects = Vec::new();
     let mut rect_spans = Vec::new();
