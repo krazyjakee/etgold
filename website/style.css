@@ -112,13 +112,13 @@ a:focus-visible {
 .site-nav {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 20px;
+  gap: 8px 16px;
   align-items: center;
 }
 
 .site-nav a {
   color: var(--text-muted);
-  font-size: 0.9rem;
+  font-size: 0.88rem;
   font-weight: 600;
   letter-spacing: 0.03em;
   text-transform: uppercase;
@@ -330,6 +330,14 @@ a:focus-visible {
 .card .card-actions {
   margin-top: auto;
   padding-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.card h3.preserve-case,
+.preserve-case {
+  text-transform: none;
 }
 
 code {
@@ -465,6 +473,58 @@ pre code {
   margin-top: 20px;
 }
 
+/* Featured Coverage */
+.featured-list {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 16px;
+}
+
+.featured-card {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent-gold);
+  padding: 20px 22px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px 24px;
+}
+
+.featured-body {
+  flex: 1 1 360px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.featured-body h3 {
+  margin: 0;
+  font-size: 1.15rem;
+  letter-spacing: 0.02em;
+  color: var(--text-primary);
+}
+
+.featured-body p {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.95rem;
+  max-width: 66ch;
+}
+
+.featured-body .featured-tagline {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.featured-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
 /* Callouts */
 .callout {
   margin-top: 18px;
@@ -565,6 +625,10 @@ tbody tr:nth-child(even) {
   }
 
   .btn {
+    width: 100%;
+  }
+
+  .featured-actions {
     width: 100%;
   }
 }
