@@ -45,7 +45,8 @@ mod server_commands;
 use local_tick::LocalTickInterp;
 pub use model::{
     CGameState, LimboState, MAX_IGNORED_SERVER_COMMANDS, MAX_KILL_FEED_ENTRIES, MapVoteCandidate,
-    MapVoteState, ModServerFlags, PendingComplaint, UserCmdValue, VehicleDefLoadReport,
+    MapVoteState, ModServerFlags, PendingComplaint, PortalCameraState, UserCmdValue,
+    VehicleDefLoadReport,
 };
 pub use server_commands::{HQ_MESSAGES, unescape_unicode};
 

@@ -111,6 +111,10 @@ pub enum DecodedConfigstring {
     TeamRestrictions(TeamRestrictions),
     /// `CS_UPGRADERANGE`.
     UpgradeRange(SkillLevelTable),
+    /// ETPro `CS_ETPRO_FORCECVAR` (`49`): forced client cvar rules.
+    EtproForceCvar(String),
+    /// ETPro `CS_ETPRO_CLASSLIMITS` (`54`): per-class team limits.
+    EtproClassLimits(String),
     /// `CS_CONFIGNAME` (server config / competition settings name).
     ConfigName(String),
     /// `CS_VERSIONINFO` (server version string for demo compatibility).
@@ -609,6 +613,8 @@ impl ConfigstringDecoder {
                 DecodedConfigstring::TeamRestrictions(TeamRestrictions::parse(value))
             }
             CS_UPGRADERANGE => DecodedConfigstring::UpgradeRange(parse_upgrade_range(value)),
+            CS_ETPRO_FORCECVAR => DecodedConfigstring::EtproForceCvar(value.to_owned()),
+            CS_ETPRO_CLASSLIMITS => DecodedConfigstring::EtproClassLimits(value.to_owned()),
             CS_CONFIGNAME => DecodedConfigstring::ConfigName(value.to_owned()),
             CS_VERSIONINFO => DecodedConfigstring::VersionInfo(value.to_owned()),
             CS_CHARGETIMES => DecodedConfigstring::ChargeTimes(parse_charge_times(value)),

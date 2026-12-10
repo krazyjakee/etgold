@@ -3,7 +3,7 @@
 use etgold_cvar::{CmdArgs, atof, atoi};
 use glam::Vec3;
 
-use super::{CGameState, PendingComplaint};
+use super::{CGameState, PendingComplaint, PortalCameraState};
 use crate::classes::Team;
 use crate::engine_api::{
     CGameChatMessage, CGameHudAlert, CGameOutput, CGamePrompt, CGameShaderRemap, CGameVoiceChat,
@@ -11,10 +11,11 @@ use crate::engine_api::{
 };
 use crate::locations::LOC_TCHAT;
 use crate::objectives::{
-    CS_SHADERSTATE, GT_WOLF_LMS, GameStateKind, MAX_CLIENTS_NATIVE, ScoreEntry, chat_localized,
-    parse_map_entities, parse_team_chat, parse_team_info, parse_voice_chat,
-    strip_localization_markers,
+    CS_SHADERSTATE, GT_WOLF_LMS, GameStateKind, MAX_CLIENTS_NATIVE, ScoreEntry, TeamInfoEntry,
+    chat_localized, parse_jaymod_map_entities, parse_map_entities, parse_team_chat,
+    parse_team_info, parse_voice_chat, strip_localization_markers,
 };
+use crate::profile::GameProfile;
 
 /// HQ system messages for `vschat <client> <msg>` (`HQMessages` in `bg_misc.c`):
 /// `(voice script suffix, chat string)`; the script is prefixed with `axis` / `allies`.
@@ -92,6 +93,66 @@ fn decode_qp(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Maximum decoded byte length accepted from untrusted base64 server commands (ETPro `*`, Jaymod `xm*`).
+const MAX_B64_DECODED_BYTES: usize = 4096;
+
+/// Maximum buffered characters per Jaymod chunked text stream (`xmR`/`xpR`/`xcR`/`pmR`/`psR`).
+const MAX_JAYMOD_TEXT_BUFFER: usize = 8192;
+
+/// Panic-free bounded base64 decoder (`alt_slash = Some(b'-')` for ETPro's `-`-for-`/` alphabet).
+fn decode_base64(input: &str, alt_slash: Option<u8>, max_out: usize) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity((input.len() * 3 / 4).min(max_out));
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    for &b in input.as_bytes() {
+        if b == b'=' {
+            break;
+        }
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            c if alt_slash == Some(c) => 63,
+            _ => return None,
+        };
+        buf = (buf << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            if out.len() >= max_out {
+                break;
+            }
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Convert Jaymod `ETDevice` binary text bytes into ET-colored UTF-8 text.
+///
+/// Jaymod encodes colors as `0x80..=0x9f` (`^<char('0' + (b - 0x80))>`), pseudo-colors as
+/// `0xa0..=0xaf`, and stack/layout manipulators (push/pop/indent/newline) at `>= 0xb0`.
+fn decode_jaymod_text_bytes(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        match b {
+            0x20..=0x7e | b'\n' | b'\t' => out.push(b as char),
+            0x80..=0x9f => {
+                out.push('^');
+                out.push((b'0' + ((b - 0x80) & 31)) as char);
+            }
+            // High manipulator / formatting bytes (`MANIP_COLOR_*`, `MANIP_CPUSH`/`CPOP`, indents).
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Most candidates accepted in a silEnT / N!tmod map-vote list.
 const MAX_MAP_VOTE_CANDIDATES: usize = 32;
 
@@ -141,6 +202,81 @@ impl CGameState {
             "tinfo" => self.parse_team_info(args),
             "entnfo" => {
                 self.map_entities = parse_map_entities(args.tokens(), self.command_map_layers);
+            }
+            "entnfo0" => {
+                self.map_entities =
+                    parse_jaymod_map_entities(args.tokens(), self.command_map_layers);
+            }
+            "entnfo1" => {
+                let extra = parse_jaymod_map_entities(args.tokens(), self.command_map_layers);
+                let remaining = 256usize.saturating_sub(self.map_entities.len());
+                self.map_entities.extend(extra.into_iter().take(remaining));
+            }
+            "portalcampos" => {
+                if args.argc() >= 9 {
+                    self.portal_camera = Some(PortalCameraState {
+                        objective: atoi(args.argv(1)),
+                        origin: Vec3::new(
+                            atof(args.argv(2)),
+                            atof(args.argv(3)),
+                            atof(args.argv(4)),
+                        ),
+                        angles: Vec3::new(
+                            atof(args.argv(5)),
+                            atof(args.argv(6)),
+                            atof(args.argv(7)),
+                        ),
+                        portal_ent: atoi(args.argv(8)),
+                    });
+                }
+            }
+            "rws" => {
+                self.weapon_stats_shots = atoi(args.argv(1));
+                self.weapon_stats_hits = atoi(args.argv(2));
+            }
+            "pr" => {
+                self.prestige = args
+                    .tokens()
+                    .iter()
+                    .skip(1)
+                    .take(usize::from(MAX_CLIENTS_NATIVE))
+                    .map(|s| atoi(s))
+                    .collect();
+            }
+            "impr" => {
+                self.intermission_prestige.clear();
+                for (slot, tok) in args
+                    .tokens()
+                    .iter()
+                    .skip(1)
+                    .take(usize::from(MAX_CLIENTS_NATIVE))
+                    .enumerate()
+                {
+                    let val = atoi(tok);
+                    if val != 0 {
+                        self.intermission_prestige.insert(slot as i32, val);
+                    }
+                }
+            }
+            "sdbg" => {
+                // Server stats debug stream (`CG_StatsDebugAddText` in ET:Legacy, ETPro, Jaymod).
+            }
+            head @ ("xmr" | "xmR" | "xpr" | "xpR" | "xcr" | "xcR" | "pmr" | "pmR" | "psr"
+            | "psR") => {
+                self.handle_jaymod_text_cmd(head, args.argv(1), out);
+            }
+            "ksmsg" => {
+                // Jaymod killing spree announcement: `ksmsg "<message>" <level> "<sound>"`.
+                let msg = strip_localization_markers(args.argv(1));
+                if !msg.is_empty() {
+                    out.alerts.push(CGameHudAlert {
+                        channel: HudAlertChannel::Popup,
+                        message: msg,
+                        team: None,
+                        duration_ms: 4000,
+                        icon: Some(PopupIcon::Message),
+                    });
+                }
             }
             head @ ("vchat" | "vtchat" | "vbchat") => {
                 let mode = match head {
@@ -421,6 +557,76 @@ impl CGameState {
                     push_chat(out, None, format!("^5[PM] ^7{text}"), false, None, None);
                 }
             }
+            "c" if self.game_profile == GameProfile::Etpro => {
+                // ETPro public chat: `c <clientNum> "<text>"`.
+                let client_num = Some(atoi(args.argv(1))).filter(|&n| n >= 0);
+                let text = clean_chat(args.argv(2));
+                push_chat(out, client_num, text, false, None, None);
+            }
+            "tc" if self.game_profile == GameProfile::Etpro => {
+                // ETPro team chat: `tc <clientNum> "<text>" [<x> <y> <z>]`.
+                let client_num = atoi(args.argv(1));
+                let text = clean_chat(args.argv(2));
+                let origin = (args.argc() >= 6).then(|| {
+                    Vec3::new(
+                        atoi(args.argv(3)) as f32,
+                        atoi(args.argv(4)) as f32,
+                        atoi(args.argv(5)) as f32,
+                    )
+                });
+                let local = self.local_client_num;
+                let local_origin = self
+                    .team_info
+                    .get(&local)
+                    .map_or(Vec3::ZERO, |t| t.location);
+                let location = origin.map(|orig| {
+                    self.map_locations.build_location_string(
+                        client_num,
+                        orig,
+                        LOC_TCHAT,
+                        (local, local_origin),
+                    )
+                });
+                push_chat(
+                    out,
+                    Some(client_num).filter(|&n| n >= 0),
+                    text,
+                    true,
+                    origin,
+                    location,
+                );
+            }
+            "b" if self.game_profile == GameProfile::Etpro => {
+                // ETPro banner / message: `b <location> "<text>"`
+                // (`8` = chat, `32` = centerprint, `128` = popup, default/`4` = banner).
+                let loc = atoi(args.argv(1));
+                let msg = strip_localization_markers(args.argv(2));
+                let (channel, duration_ms, icon) = match loc {
+                    8 => (HudAlertChannel::Chat, 5000, None),
+                    32 => {
+                        self.last_center_print = Some(msg.clone());
+                        (HudAlertChannel::CenterPrint, 3000, None)
+                    }
+                    128 => (HudAlertChannel::Popup, 4000, Some(PopupIcon::Message)),
+                    _ => {
+                        self.banner_print = Some(msg.clone());
+                        (HudAlertChannel::Banner, 10_000, None)
+                    }
+                };
+                out.alerts.push(CGameHudAlert {
+                    channel,
+                    message: msg,
+                    team: None,
+                    duration_ms,
+                    icon,
+                });
+            }
+            "csum" if self.game_profile == GameProfile::Etpro => {
+                // ETPro checksum challenge; handled cleanly without triggering unhandled warnings.
+            }
+            head if self.game_profile == GameProfile::Etpro && head.starts_with('*') => {
+                self.handle_etpro_compressed_cmd(&head[1..]);
+            }
             head => {
                 if self.ignored_server_commands.len() < super::MAX_IGNORED_SERVER_COMMANDS {
                     self.ignored_server_commands.push(head.to_owned());
@@ -509,6 +715,72 @@ impl CGameState {
             self.scores.push(entry);
         }
         self.skill_rating.sync_from_scores(&self.scores);
+    }
+
+    /// Decode Jaymod's chunked base64 text commands (`xmr`/`xmR`, `xpr`/`xpR`, `xcr`/`xcR`,
+    /// `pmr`/`pmR`, `psr`/`psR`). Uppercase `R` accumulates into the channel buffer; lowercase `r`
+    /// flushes, decodes, and emits to the corresponding HUD/chat channel.
+    fn handle_jaymod_text_cmd(&mut self, head: &str, chunk: &str, out: &mut CGameOutput) {
+        let slot = match head.as_bytes().get(..2) {
+            Some(b"xm") => 0,
+            Some(b"xp") => 1,
+            Some(b"xc") => 2,
+            Some(b"pm") => 3,
+            Some(b"ps") => 4,
+            _ => return,
+        };
+        let buf = &mut self.jaymod_text_buffers[slot];
+        if buf.len().saturating_add(chunk.len()) <= MAX_JAYMOD_TEXT_BUFFER {
+            buf.push_str(chunk);
+        }
+        if head.ends_with('R') {
+            return;
+        }
+        let encoded = std::mem::take(buf);
+        let Some(bytes) = decode_base64(&encoded, None, MAX_B64_DECODED_BYTES) else {
+            return;
+        };
+        let text = decode_jaymod_text_bytes(&bytes);
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if slot == 0 {
+            out.alerts.push(CGameHudAlert {
+                channel: HudAlertChannel::Popup,
+                message: trimmed.to_owned(),
+                team: None,
+                duration_ms: 4000,
+                icon: Some(PopupIcon::Message),
+            });
+        } else {
+            push_chat(out, None, trimmed.to_owned(), false, None, None);
+        }
+    }
+
+    /// Decode ETPro's compact `*<base64>` binary server command (`-` substituted for `/`).
+    fn handle_etpro_compressed_cmd(&mut self, payload: &str) {
+        let Some(bytes) = decode_base64(payload, Some(b'-'), MAX_B64_DECODED_BYTES) else {
+            return;
+        };
+        let Some(&opcode) = bytes.first() else {
+            return;
+        };
+        // Opcode 5: compact single-client `tinfo` delta `[5, client_num, flags, health?]`.
+        if opcode == 5 && bytes.len() >= 3 {
+            let client_num = i32::from(bytes[1]);
+            if (0..64).contains(&client_num) {
+                let health = bytes.get(3).map_or(0, |&h| i32::from(h));
+                let entry = self
+                    .team_info
+                    .entry(client_num)
+                    .or_insert_with(|| TeamInfoEntry {
+                        client_num,
+                        ..TeamInfoEntry::default()
+                    });
+                entry.health = health;
+            }
+        }
     }
 
     /// `tinfo` (`CG_ParseTeamInfo`, [`parse_team_info`]): 7 fields per player on ET:Legacy, 5

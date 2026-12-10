@@ -19,8 +19,9 @@ mod decoder;
 mod models;
 
 pub use commands::{
-    MapEntityInfo, ScoreEntry, TeamInfoEntry, chat_localized, map_entity_type, parse_map_entities,
-    parse_team_chat, parse_team_info, parse_voice_chat, strip_localization_markers,
+    MapEntityInfo, ScoreEntry, TeamInfoEntry, chat_localized, map_entity_type,
+    parse_jaymod_map_entities, parse_map_entities, parse_team_chat, parse_team_info,
+    parse_voice_chat, strip_localization_markers,
 };
 pub use config_state::{
     DlightStyle, MAX_MAPS_PER_CAMPAIGN, MAX_OBJECTIVES, OID_IS_OBJECTIVE, OID_TANK,
@@ -119,6 +120,10 @@ pub const CS_CONFIGNAME: u16 = 42;
 pub const CS_TEAMRESTRICTIONS: u16 = 43;
 /// `CS_UPGRADERANGE` (`44`): upgrade range levels changed.
 pub const CS_UPGRADERANGE: u16 = 44;
+/// ETPro `CS_ETPRO_FORCECVAR` (`49`): pipe-delimited forced client cvar rules.
+pub const CS_ETPRO_FORCECVAR: u16 = 49;
+/// ETPro `CS_ETPRO_CLASSLIMITS` (`54`): per-class team limit infostring (`S\...\M\...\E\...\F\...\C\...`).
+pub const CS_ETPRO_CLASSLIMITS: u16 = 54;
 
 // Block-allocated ranges below are derived exactly as in `bg_public.h` so a single wrong size
 // cannot silently shift every following slot (as `CS_FIRETEAMS` once did).
@@ -210,6 +215,11 @@ pub const CS_STRINGS: u16 = CS_CUSTMOTD + MAX_MOTDLINES;
 pub const CS_FIRETEAMS_EXT: u16 = CS_MAX - MAX_FIRETEAMS_EXT;
 /// `CS_MAX` (`943`): one past the last game-assigned configstring.
 pub const CS_MAX: u16 = CS_STRINGS + MAX_CSSTRINGS;
+/// `CS_CUSTOM_START` (`943`), `943..960`: custom / Lua / Territory configstring range between
+/// `CS_MAX` and `CS_PLAYERS_EXT`.
+pub const CS_CUSTOM_START: u16 = CS_MAX;
+/// Number of custom / Lua configstring slots (`17`, `943..960`).
+pub const MAX_CUSTOM_CS: u16 = CS_PLAYERS_EXT - CS_CUSTOM_START;
 /// `CS_PLAYERS_EXT` (`960`), `960..1024`: ETGold Native extended player-info configstrings for
 /// client slots `64..128` (strictly above `CS_MAX` and within `MAX_CONFIGSTRINGS`).
 pub const CS_PLAYERS_EXT: u16 = 960;

@@ -40,6 +40,20 @@ pub struct PendingComplaint {
     pub expires_at_ms: i32,
 }
 
+/// Limbo / spectator objective portal camera state from `portalcampos`
+/// (`CG_ParsePortalPos`: `<objective> <px> <py> <pz> <ax> <ay> <az> <portalEnt>`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct PortalCameraState {
+    /// Objective index associated with the camera (`-1` when none).
+    pub objective: i32,
+    /// Camera world origin (id Tech 3 Z-up).
+    pub origin: Vec3,
+    /// Camera view angles (pitch, yaw, roll in degrees).
+    pub angles: Vec3,
+    /// Linked portal entity number (`-1` when none).
+    pub portal_ent: i32,
+}
+
 /// Limbo menu state mirrored from the server (`getspawnpt` / `setspawnpt`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LimboState {
@@ -71,7 +85,7 @@ pub struct ModServerFlags {
     pub b_fixedphysics_fps: Option<i32>,
     /// ETPro `b_sv_hitsounds` enabled on the server.
     pub b_sv_hitsounds: bool,
-    /// Jaymod / silEnT / N!tmod `g_misc` double-jump bit (`0x20`).
+    /// `g_misc` double-jump flag (`0x0001` on Jaymod, `0x20` on silEnT / N!tmod) or No Quarter `CS_NOQUARTERINFO` `D`.
     pub double_jump: bool,
     /// Jaymod / silEnT / N!tmod `g_doubleJumpHeight` multiplier (default `1.4`).
     pub double_jump_height: f32,
@@ -290,6 +304,30 @@ pub struct CGameState {
     /// Active intermission map-voting state for `silent` / `nitmod` servers.
     #[serde(default)]
     pub map_vote: MapVoteState,
+    /// Latest objective portal camera from `portalcampos` (ET:Legacy / Jaymod).
+    #[serde(default)]
+    pub portal_camera: Option<PortalCameraState>,
+    /// Live weapon accuracy counters from `rws <shots> <hits>` (ET:Legacy / Jaymod).
+    #[serde(default)]
+    pub weapon_stats_shots: i32,
+    /// Live weapon hit counter from `rws <shots> <hits>`.
+    #[serde(default)]
+    pub weapon_stats_hits: i32,
+    /// Prestige values parallel to [`Self::scores`] from ET:Legacy `pr`.
+    #[serde(default)]
+    pub prestige: Vec<i32>,
+    /// Intermission prestige values by client slot from ET:Legacy `impr`.
+    #[serde(default)]
+    pub intermission_prestige: BTreeMap<i32, i32>,
+    /// ETPro forced client cvar rules (`CS_ETPRO_FORCECVAR = 49`).
+    #[serde(default)]
+    pub etpro_force_cvars: String,
+    /// ETPro per-class team limits (`CS_ETPRO_CLASSLIMITS = 54`).
+    #[serde(default)]
+    pub etpro_class_limits: String,
+    /// Chunked base64 accumulators for Jaymod's `xmR`/`xpR`/`xcR`/`pmR`/`psR` text streams.
+    #[serde(skip)]
+    pub(crate) jaymod_text_buffers: [String; 5],
     /// Heads of server commands [`Self::apply_server_args`] had no handler for, until the owner
     /// drains them ([`crate::CGameRuntime`] moves them into its [`crate::CompatLog`]). Holds at
     /// most [`MAX_IGNORED_SERVER_COMMANDS`].

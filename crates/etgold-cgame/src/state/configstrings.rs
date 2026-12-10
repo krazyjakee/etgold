@@ -82,6 +82,16 @@ impl CGameState {
 
     /// Apply a configstring only the server's mod has (no ET:Legacy slot), by wire index.
     fn apply_mod_private_configstring(&mut self, wire_index: u16, value: &str) {
+        // Jaymod `CS_JAYMODINFO` (40): `\jver\Jaymod 2.2.0\...` — backfill `mod_version` if absent.
+        if matches!((self.game_profile, wire_index), (GameProfile::Jaymod, 40)) {
+            let info = InfoString::parse(value);
+            if self.mod_flags.mod_version.is_none()
+                && let Some(jver) = info.get("jver").filter(|s| !s.trim().is_empty())
+            {
+                self.mod_flags.mod_version = Some(jver.trim().to_owned());
+                self.refresh_wire_layout();
+            }
+        }
         // No Quarter `CS_NOQUARTERINFO` (37): double jump (`D`) and its height (`DH`).
         if matches!(
             (self.game_profile, wire_index),
@@ -257,9 +267,15 @@ impl CGameState {
                 {
                     self.mod_flags.b_sv_hitsounds = hs != 0;
                 }
-                // Jaymod / silEnT / N!tmod `g_misc` double-jump flag (`0x20` = 32).
+                // Double-jump bit in `g_misc`: Jaymod uses `MISC_DOUBLEJUMP = 0x0001` (bit 0;
+                // `0x20` is `MISC_BSREVIVE`), while silEnT / N!tmod use `0x20`.
                 if let Some(misc) = info.get("g_misc").and_then(|s| s.parse::<i32>().ok()) {
-                    self.mod_flags.double_jump = (misc & 0x20) != 0;
+                    let mask = if self.game_profile == GameProfile::Jaymod {
+                        0x0001
+                    } else {
+                        0x0020
+                    };
+                    self.mod_flags.double_jump = (misc & mask) != 0;
                 }
                 if let Some(djh) = info
                     .get("g_doubleJumpHeight")
@@ -487,6 +503,8 @@ impl CGameState {
             DecodedConfigstring::ShaderState(raw) => self.shader_state = raw,
             DecodedConfigstring::TeamRestrictions(r) => self.team_restrictions = r,
             DecodedConfigstring::UpgradeRange(table) => self.skill_levels = Some(table),
+            DecodedConfigstring::EtproForceCvar(rules) => self.etpro_force_cvars = rules,
+            DecodedConfigstring::EtproClassLimits(limits) => self.etpro_class_limits = limits,
             DecodedConfigstring::ConfigName(name) => self.config_name = name,
             DecodedConfigstring::VersionInfo(v) => self.version_info = v,
             DecodedConfigstring::ChargeTimes(times) => self.team_charge_times = Some(times),

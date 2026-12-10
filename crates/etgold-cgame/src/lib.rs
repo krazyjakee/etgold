@@ -81,18 +81,19 @@ pub use native_bridge::{
     encode_ipc_frame, inspect_binary_arch,
 };
 pub use objectives::{
-    ActiveVote, CS_CONFIGNAME, CS_FIRETEAMS, CS_GAME_VERSION, CS_INTERMISSION, CS_LEVEL_START_TIME,
-    CS_MAIN_ALLIES_OBJECTIVE, CS_MAIN_AXIS_OBJECTIVE, CS_MESSAGE, CS_MODELS, CS_MOTD,
-    CS_MULTI_INFO, CS_MULTI_MAPWINNER, CS_MULTI_OBJECTIVE, CS_MULTI_SPAWNTARGETS, CS_MUSIC,
-    CS_OID_DATA, CS_OID_TRIGGERS, CS_PLAYERS, CS_PLAYERS_EXT, CS_SERVERINFO, CS_SHADERS,
-    CS_SHADERSTATE, CS_SOUNDS, CS_SYSTEMINFO, CS_TEAMRESTRICTIONS, CS_UPGRADERANGE, CS_VERSIONINFO,
-    CS_VOTE_NO, CS_VOTE_STRING, CS_VOTE_TIME, CS_VOTE_YES, CS_WARMUP, CS_WOLFINFO,
-    ConfigstringDecoder, DecodedConfigstring, FIRETEAM_NAMES_ALLIES, FIRETEAM_NAMES_AXIS,
-    FireteamInfo, GT_WOLF_LMS, GameStateKind, MAX_CLIENTS, MAX_CLIENTS_NATIVE, MAX_MODELS,
-    MAX_MULTI_SPAWNTARGETS, MAX_OID_TRIGGERS, MAX_SOUNDS, MapEntityInfo, MatchInfo,
-    ObjectiveMarker, ObjectiveState, PlayerInfo, ScoreEntry, SkillLevelTable, SpawnPointInfo,
-    TeamInfoEntry, TeamLandmineSupply, TeamRestrictions, VOTE_DURATION_MS, extract_int,
-    map_entity_type, parse_map_entities, parse_shader_state, parse_upgrade_range,
+    ActiveVote, CS_CONFIGNAME, CS_CUSTOM_START, CS_ETPRO_CLASSLIMITS, CS_ETPRO_FORCECVAR,
+    CS_FIRETEAMS, CS_GAME_VERSION, CS_INTERMISSION, CS_LEVEL_START_TIME, CS_MAIN_ALLIES_OBJECTIVE,
+    CS_MAIN_AXIS_OBJECTIVE, CS_MESSAGE, CS_MODELS, CS_MOTD, CS_MULTI_INFO, CS_MULTI_MAPWINNER,
+    CS_MULTI_OBJECTIVE, CS_MULTI_SPAWNTARGETS, CS_MUSIC, CS_OID_DATA, CS_OID_TRIGGERS, CS_PLAYERS,
+    CS_PLAYERS_EXT, CS_SERVERINFO, CS_SHADERS, CS_SHADERSTATE, CS_SOUNDS, CS_SYSTEMINFO,
+    CS_TEAMRESTRICTIONS, CS_UPGRADERANGE, CS_VERSIONINFO, CS_VOTE_NO, CS_VOTE_STRING, CS_VOTE_TIME,
+    CS_VOTE_YES, CS_WARMUP, CS_WOLFINFO, ConfigstringDecoder, DecodedConfigstring,
+    FIRETEAM_NAMES_ALLIES, FIRETEAM_NAMES_AXIS, FireteamInfo, GT_WOLF_LMS, GameStateKind,
+    MAX_CLIENTS, MAX_CLIENTS_NATIVE, MAX_CUSTOM_CS, MAX_MODELS, MAX_MULTI_SPAWNTARGETS,
+    MAX_OID_TRIGGERS, MAX_SOUNDS, MapEntityInfo, MatchInfo, ObjectiveMarker, ObjectiveState,
+    PlayerInfo, ScoreEntry, SkillLevelTable, SpawnPointInfo, TeamInfoEntry, TeamLandmineSupply,
+    TeamRestrictions, VOTE_DURATION_MS, extract_int, map_entity_type, parse_jaymod_map_entities,
+    parse_map_entities, parse_shader_state, parse_upgrade_range,
 };
 pub use predict::{
     DEFAULT_ERROR_DECAY_MS, MAX_PREDICT_ERROR_UNITS, MIN_PREDICT_ERROR_UNITS, PredictionState,
@@ -124,8 +125,8 @@ pub use skill_rating::{SkillRatingState, map_bias_percent, parse_imsr_pairs};
 pub use splines::{SplinePath, SplinePaths};
 pub use state::{
     CGameRuntime, CGameState, HQ_MESSAGES, LimboState, MAX_KILL_FEED_ENTRIES, MapVoteCandidate,
-    MapVoteState, ModServerFlags, PendingComplaint, UserCmdValue, VehicleDefLoadReport,
-    unescape_unicode,
+    MapVoteState, ModServerFlags, PendingComplaint, PortalCameraState, UserCmdValue,
+    VehicleDefLoadReport, unescape_unicode,
 };
 pub use territory::{
     ActiveCaptureZoneHud, CS_TERRITORY_CAPPOINTS_BASE, CS_TERRITORY_END, CS_TERRITORY_LINKS_BASE,

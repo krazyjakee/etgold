@@ -138,6 +138,103 @@ pub fn parse_map_entities(args: &[String], layers: bool) -> Vec<MapEntityInfo> {
     out
 }
 
+/// Parse Jaymod's split command-map entity command:
+/// `entnfo0 <axis_count> <allied_count> "<space-separated list>"` (resets) or
+/// `entnfo1 <axis_count> <allied_count> "<space-separated list>"` (appends).
+///
+/// In Jaymod (`src/cgame/cg_commandmap.cpp`), player entries (`ME_PLAYER = 0`,
+/// `ME_PLAYER_REVIVE = 1`, `ME_PLAYER_DISGUISED = 2`) omit `x`/`y` and send only a hex yaw
+/// (`yaw * 24 - 180`) plus `client_num`, while Jaymod's non-player `mapEntityType_t` (`3..=9`,
+/// omitting `ME_PLAYER_OBJECTIVE`) map to internal [`map_entity_type`] `4..=10`.
+#[must_use]
+pub fn parse_jaymod_map_entities(args: &[String], layers: bool) -> Vec<MapEntityInfo> {
+    let axis = args
+        .get(1)
+        .map_or(0, |s| atoi(s).max(0) as usize)
+        .min(MAX_ENTNFO_ENTITIES);
+    let allies = args
+        .get(2)
+        .map_or(0, |s| atoi(s).max(0) as usize)
+        .min(MAX_ENTNFO_ENTITIES.saturating_sub(axis));
+    // Jaymod wraps the entity token list in a single quoted argument (`argv(3)`), though we
+    // also tolerate unquoted trailing tokens.
+    let list_tokens: Vec<&str> = if let Some(list) = args.get(3) {
+        if args.len() == 4 {
+            list.split_ascii_whitespace().collect()
+        } else {
+            args[3..]
+                .iter()
+                .flat_map(|s| s.split_ascii_whitespace())
+                .collect()
+        }
+    } else {
+        return Vec::new();
+    };
+    let num = |i: usize| list_tokens.get(i).map_or(0, |s| atoi(s));
+    let hex_yaw = |i: usize| {
+        let raw = list_tokens.get(i).map_or(0, |s| {
+            i32::from_str_radix(s.trim(), 16).unwrap_or_else(|_| atoi(s))
+        });
+        raw.saturating_mul(24).saturating_sub(180)
+    };
+    let mut offset = 0usize;
+    let mut out = Vec::with_capacity((axis + allies).min(list_tokens.len() / 3));
+    for (team, count) in [(Team::Axis, axis), (Team::Allies, allies)] {
+        for _ in 0..count {
+            if offset >= list_tokens.len() {
+                return out;
+            }
+            let raw_kind = num(offset);
+            offset += 1;
+            if matches!(raw_kind, 0..=2) {
+                if offset + 1 >= list_tokens.len() {
+                    return out;
+                }
+                let yaw = hex_yaw(offset);
+                let data = num(offset + 1);
+                offset += 2;
+                out.push(MapEntityInfo {
+                    kind: raw_kind,
+                    team,
+                    origin: Vec3::ZERO,
+                    yaw: Some(yaw),
+                    data,
+                });
+                continue;
+            }
+            // Jaymod omits `ME_PLAYER_OBJECTIVE (3)`, so `3..=9` map to internal `4..=10`.
+            let kind = if (3..=9).contains(&raw_kind) {
+                raw_kind + 1
+            } else {
+                raw_kind
+            };
+            let need = if layers { 4 } else { 3 };
+            if offset + need > list_tokens.len() {
+                return out;
+            }
+            let x = num(offset).saturating_mul(128);
+            let y = num(offset + 1).saturating_mul(128);
+            offset += 2;
+            let z = if layers {
+                offset += 1;
+                num(offset - 1).saturating_mul(128)
+            } else {
+                0
+            };
+            let data = num(offset);
+            offset += 1;
+            out.push(MapEntityInfo {
+                kind,
+                team,
+                origin: Vec3::new(x as f32, y as f32, z as f32),
+                yaw: None,
+                data,
+            });
+        }
+    }
+    out
+}
+
 /// `tinfo` (`CG_ParseTeamInfo`). ET:Legacy sends `tinfo <n> (client x y z health powerups
 /// ping)*`; vanilla `etmain` (`g_team.c`, `NUMARGS 5`) sends `tinfo <n> (client x y health
 /// powerups)*`, so its entries have `z = 0` and `ping = 0` (the caller keeps the scoreboard
