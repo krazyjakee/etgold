@@ -15,7 +15,9 @@ use etgold_physics::weapon::{
     WEAPON_TYPE_RIFLENADE, WEAPON_TYPE_SCOPABLE, WEAPON_TYPE_SCOPED, WEAPON_TYPE_SET,
     WEAPON_TYPE_SYRINGUE, WP_BINOCULARS, WP_SATCHEL,
 };
-use etgold_physics::{GameProfile, PmFlags, TEAM_SPECTATOR, WeaponState, weapon_entry, weapon_entry_for};
+use etgold_physics::{
+    GameProfile, PmFlags, TEAM_SPECTATOR, WeaponState, weapon_entry, weapon_entry_for,
+};
 
 use crate::render::characters::EF_DEAD;
 use crate::render::weapons::{EjectBrassFunc, WP_FLAMETHROWER};

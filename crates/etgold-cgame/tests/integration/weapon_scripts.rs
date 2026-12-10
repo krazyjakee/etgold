@@ -187,7 +187,7 @@ fn shared_weap_parser_keeps_visual_audio_and_hud_views_consistent() {
                 model "models/weapons2/mp40/v_mp40.md3"
                 flashScale nope
                 weaponLink {
-                    part 9 { tag "tag_bad" model "models/bad.md3" }
+                    part 12 { tag "tag_bad" model "models/bad.md3" }
                     part 0 { tag "tag_barrel" model "models/weapons2/mp40/v_barrel.md3" }
                 }
             }
