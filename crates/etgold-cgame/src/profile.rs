@@ -184,8 +184,8 @@ pub fn normalize_entity_state(es: &mut EntityState, game: GameProfile) {
     // Move temp entities from the server's `ET_EVENTS` base (58 NQ 1.2.x, 61 vanilla, 70 ETJump)
     // to ETGold's internal `ET_EVENTS_LEGACY` base and internal event number.
     if is_temp_event {
-        es.e_type = ET_EVENTS_LEGACY
-            + EntityEvent::internal_raw_from_wire(es.e_type - et_events, game);
+        es.e_type =
+            ET_EVENTS_LEGACY + EntityEvent::internal_raw_from_wire(es.e_type - et_events, game);
         // Normalize `meansOfDeath_t` carried in `EV_OBITUARY`'s `eventParm`.
         if es.e_type == ET_EVENTS_LEGACY + EntityEvent::Obituary.as_raw() {
             es.event_parm = game.means_of_death_from_wire(es.event_parm).unwrap_or(0);

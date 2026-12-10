@@ -359,17 +359,17 @@ impl EventDispatcher {
             EntityEvent::Spinup => {
                 let fallback = weapon_id_or_mod_fallback_for(ctx.game_profile, ent.weapon)
                     .unwrap_or(WeaponId::None);
-                let sound = ctx
-                    .weapon_assets
-                    .spinup_sound_raw(ent.weapon)
-                    .unwrap_or(match fallback {
-                        WeaponId::Mortar
-                        | WeaponId::MortarSet
-                        | WeaponId::Mortar2
-                        | WeaponId::Mortar2Set => "sound/weapons/mortar/mortar_fire.wav",
-                        WeaponId::SatchelDet => "sound/weapons/satchel/remote_fire.wav",
-                        _ => "sound/weapons/rocket/rocket_charge.wav",
-                    });
+                let sound =
+                    ctx.weapon_assets
+                        .spinup_sound_raw(ent.weapon)
+                        .unwrap_or(match fallback {
+                            WeaponId::Mortar
+                            | WeaponId::MortarSet
+                            | WeaponId::Mortar2
+                            | WeaponId::Mortar2Set => "sound/weapons/mortar/mortar_fire.wav",
+                            WeaponId::SatchelDet => "sound/weapons/satchel/remote_fire.wav",
+                            _ => "sound/weapons/rocket/rocket_charge.wav",
+                        });
                 start_sound(out, ent.number, CHAN_AUTO, 0, sound, origin, 1.0);
             }
             EntityEvent::FireWeaponAaGun => {
