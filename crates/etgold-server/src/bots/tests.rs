@@ -864,7 +864,7 @@ fn quota_256_slots_team_balance_human_yield_commands_and_map_change() {
     cvars.set_bool("bot_enable", true).unwrap();
     cvars.set_i32("bot_minplayers", 256).unwrap();
     cvars.set_i32("bot_maxbots", 256).unwrap();
-    cvars.set_i32("bot_difficulty", 4).unwrap();
+    cvars.set_i32("bot_difficulty", 6).unwrap();
     cfg.sync_from_cvars(&cvars);
     assert!(cfg.enable);
     assert_eq!(cfg.min_players, 256);

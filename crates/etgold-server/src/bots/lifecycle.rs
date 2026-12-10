@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use etgold_cvar::{CvarFlags, CvarRegistry, InfoString};
 use etgold_physics::bg_classes::{PC_COVERTOPS, PC_ENGINEER, PC_FIELDOPS, PC_MEDIC};
 
-use super::locomotion::BotDifficulty;
+use super::locomotion::{BotDifficulty, BotDifficultyMode, BotMoveSkill};
 use super::path::BotTeam;
 use crate::client::DEFAULT_CLIENT_RATE_BPS;
 
@@ -26,8 +26,11 @@ pub const DEFAULT_BOT_MINPLAYERS: usize = 0;
 /// Default `bot_maxbots` cvar value.
 pub const DEFAULT_BOT_MAXBOTS: usize = 64;
 
-/// Default `bot_difficulty` cvar value (`2 = Hard`).
-pub const DEFAULT_BOT_DIFFICULTY: i32 = 2;
+/// Default `bot_difficulty` cvar value (`3 = Hard`, matching Omni-Bot's `CurrentDifficulty = 3`).
+pub const DEFAULT_BOT_DIFFICULTY: i32 = 3;
+
+/// Default `bot_moveskill` cvar value (`3 = Agile`, matching Omni-Bot's `Moveskill = 3`).
+pub const DEFAULT_BOT_MOVESKILL: i32 = 3;
 
 /// Post-revive stand-up grace window (ms) during which revived W:ET players are momentarily
 /// immobile and stuck detection must stay paused.
@@ -78,7 +81,7 @@ pub const DEFAULT_BOT_NAMES: &[&str] = &[
 ];
 
 /// W:ET player class for bot loadout & objective selection (`PC_*`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BotClass {
     #[default]
     Soldier,
@@ -157,8 +160,14 @@ pub struct BotConfig {
     pub enable: bool,
     /// Target minimum active players across Axis + Allies (`bot_minplayers`, `0..=256`).
     pub min_players: usize,
-    /// Bot steering/skill tier (`bot_difficulty`, `0..=4`).
+    /// Active fixed/fallback bot skill tier (`bot_difficulty`, `0..=6`).
     pub difficulty: BotDifficulty,
+    /// Full Omni-Bot difficulty mode supporting `-1` (per-bot random/profile) and `0..=6`.
+    pub difficulty_mode: BotDifficultyMode,
+    /// Independent combat movement & evasion skill (`bot_moveskill`, `0..=4`).
+    pub move_skill: BotMoveSkill,
+    /// Dynamic Omni-Bot `AdjustAim` scaling (`bot_adjust_aim`).
+    pub adjust_aim: bool,
     /// Hard cap on simultaneous bots (`bot_maxbots`, `0..=256`).
     pub max_bots: usize,
     /// Allow Tier-3 `/kill` fallback on prolonged unrecoverable stuck (`bot_kill_stuck`).
@@ -169,10 +178,14 @@ pub struct BotConfig {
 
 impl Default for BotConfig {
     fn default() -> Self {
+        let difficulty = BotDifficulty::from_i32(DEFAULT_BOT_DIFFICULTY);
         Self {
             enable: true,
             min_players: DEFAULT_BOT_MINPLAYERS,
-            difficulty: BotDifficulty::from_i32(DEFAULT_BOT_DIFFICULTY),
+            difficulty,
+            difficulty_mode: BotDifficultyMode::Fixed(difficulty),
+            move_skill: BotMoveSkill::from_i32(DEFAULT_BOT_MOVESKILL),
+            adjust_aim: false,
             max_bots: DEFAULT_BOT_MAXBOTS,
             allow_kill_stuck_fallback: true,
             name_pool: DEFAULT_BOT_NAMES.iter().map(|&s| s.to_owned()).collect(),
@@ -186,7 +199,13 @@ impl BotConfig {
         let flags = CvarFlags::ARCHIVE | CvarFlags::SERVERINFO;
         let _ = cvars.register_bool("bot_enable", self.enable, flags);
         let _ = cvars.register_i32("bot_minplayers", self.min_players as i32, flags);
-        let _ = cvars.register_i32("bot_difficulty", self.difficulty.as_i32(), flags);
+        let _ = cvars.register_i32("bot_difficulty", self.difficulty_mode.as_i32(), flags);
+        let _ = cvars.register_i32(
+            "bot_moveskill",
+            self.move_skill.as_i32(),
+            CvarFlags::ARCHIVE,
+        );
+        let _ = cvars.register_bool("bot_adjust_aim", self.adjust_aim, CvarFlags::ARCHIVE);
         let _ = cvars.register_i32("bot_maxbots", self.max_bots as i32, CvarFlags::ARCHIVE);
         let _ = cvars.register_bool(
             "bot_kill_stuck",
@@ -204,7 +223,17 @@ impl BotConfig {
             self.min_players = (min_p.max(0) as usize).min(MAX_BOT_SLOTS);
         }
         if let Some(diff) = cvars.get_i32("bot_difficulty") {
-            self.difficulty = BotDifficulty::from_i32(diff);
+            let mode = BotDifficultyMode::from_i32(diff);
+            self.difficulty_mode = mode;
+            if let BotDifficultyMode::Fixed(fixed) = mode {
+                self.difficulty = fixed;
+            }
+        }
+        if let Some(ms) = cvars.get_i32("bot_moveskill") {
+            self.move_skill = BotMoveSkill::from_i32(ms);
+        }
+        if let Some(adj) = cvars.get_bool("bot_adjust_aim") {
+            self.adjust_aim = adj;
         }
         if let Some(max_b) = cvars.get_i32("bot_maxbots") {
             self.max_bots = (max_b.max(0) as usize).min(MAX_BOT_SLOTS);
@@ -656,5 +685,33 @@ mod name_tag_tests {
         assert!(long.starts_with(BOT_NAME_TAG) && long.len() == 35);
         let info = build_bot_userinfo("Hayes", BotTeam::Allies, BotClass::Medic);
         assert_eq!(info.get("name"), Some("[BOT]Hayes"));
+    }
+
+    #[test]
+    fn bot_config_syncs_full_difficulty_range_negative_one_moveskill_and_adjust_aim() {
+        let mut cvars = CvarRegistry::new();
+        let mut cfg = BotConfig::default();
+        cfg.register_cvars(&mut cvars);
+        assert_eq!(cfg.difficulty, BotDifficulty::Hard);
+        assert_eq!(cfg.move_skill, BotMoveSkill::Agile);
+        assert!(!cfg.adjust_aim);
+
+        cvars.set_i32("bot_difficulty", -1).unwrap();
+        cvars.set_i32("bot_moveskill", 4).unwrap();
+        cvars.set_bool("bot_adjust_aim", true).unwrap();
+        cfg.sync_from_cvars(&cvars);
+        assert_eq!(cfg.difficulty_mode, BotDifficultyMode::PerBotRandom);
+        assert_eq!(cfg.move_skill, BotMoveSkill::Evasive);
+        assert!(cfg.adjust_aim);
+
+        cvars.set_i32("bot_difficulty", 6).unwrap();
+        cvars.set_i32("bot_moveskill", 0).unwrap();
+        cfg.sync_from_cvars(&cvars);
+        assert_eq!(
+            cfg.difficulty_mode,
+            BotDifficultyMode::Fixed(BotDifficulty::Insane)
+        );
+        assert_eq!(cfg.difficulty, BotDifficulty::Insane);
+        assert_eq!(cfg.move_skill, BotMoveSkill::None);
     }
 }

@@ -50,10 +50,13 @@ pub fn compute_tank_cannon_aim(
     let dist = muzzle.distance(target_pos).max(1.0);
     let speed = spec.main_cannon_speed.max(100.0);
     let lead_scale = match difficulty {
+        BotDifficulty::Novice => 0.25,
         BotDifficulty::Easy => 0.45,
-        BotDifficulty::Normal => 0.70,
-        BotDifficulty::Hard => 0.88,
-        BotDifficulty::Expert | BotDifficulty::Insane => 1.0,
+        BotDifficulty::Normal => 0.65,
+        BotDifficulty::Hard => 0.82,
+        BotDifficulty::Expert => 0.92,
+        BotDifficulty::Master => 0.97,
+        BotDifficulty::Insane => 1.0,
     };
     let flight_t = (dist / speed).min(2.5);
     // Aim slightly low against infantry to guarantee explosive splash (`256u`), center on hulls.

@@ -559,3 +559,106 @@ fn covert_ops_steals_uniform_holds_fire_disguised_and_detonates_satchel_safely()
     });
     assert_eq!(det, ClassAction::DetonateSatchel);
 }
+
+#[test]
+fn class_manager_enforces_min_max_quotas_objective_priority_and_stage_limbo_rebalance() {
+    use etgold_cvar::CvarRegistry;
+
+    use super::balancer::{ClassManager, ClassQuotaRule, StageObjectiveDemand, TeamClassLimits};
+
+    // 1. `bot_min_*` / `bot_max_*` and `team_max*` percentage cvars.
+    let mut cvars = CvarRegistry::new();
+    let mut limits = TeamClassLimits::default();
+    limits.register_cvars(&mut cvars);
+    cvars.set_i32("bot_min_engineer", 2).unwrap();
+    cvars.set_i32("bot_max_soldier", 1).unwrap();
+    cvars.set_i32("bot_max_covertops", 0).unwrap();
+    limits.sync_from_cvars(&cvars);
+    assert_eq!(limits.engineer.min, 2);
+    assert_eq!(limits.soldier.max, Some(1));
+    assert_eq!(limits.covert_ops.max, Some(0));
+
+    let _ = cvars.register("team_maxMedics", "25%", etgold_cvar::CvarFlags::empty());
+    limits.apply_server_team_max_cvars(&cvars, 8);
+    assert_eq!(limits.medic.max, Some(2));
+
+    // 2. ClassManager enforces `Server.MinClassCount` and caps (`max = 0` disables class).
+    let mut mgr = ClassManager::new();
+    mgr.set_min_class_count(BotTeam::Allies, BotClass::Engineer, 2);
+    mgr.set_min_class_count(BotTeam::Allies, BotClass::Medic, 1);
+    mgr.set_max_class_count(BotTeam::Allies, BotClass::CovertOps, Some(0));
+    mgr.set_max_class_count(BotTeam::Allies, BotClass::Soldier, Some(1));
+
+    let mut roster = TeamRosterCounts::default();
+    let build_demand = StageObjectiveDemand {
+        stage_index: 0,
+        needs_build_or_repair: true,
+        needs_plant_or_defuse: false,
+        needs_covert_satchel: false,
+        needs_anti_vehicle: false,
+        high_casualties: false,
+    };
+
+    // Build objective prioritizes Engineer first even before Medic.
+    let c1 = mgr.choose_class(BotTeam::Allies, &roster, &build_demand, None);
+    assert_eq!(c1, BotClass::Engineer);
+    roster.record(c1);
+
+    // Next still fills Engineer minimum (2) or Medic minimum (1).
+    let c2 = mgr.choose_class(BotTeam::Allies, &roster, &build_demand, None);
+    assert_eq!(c2, BotClass::Engineer);
+    roster.record(c2);
+
+    let c3 = mgr.choose_class(BotTeam::Allies, &roster, &build_demand, None);
+    assert_eq!(c3, BotClass::Medic);
+    roster.record(c3);
+
+    // Preferred CovertOps is rejected when `max == Some(0)`.
+    let c4 = mgr.choose_class(
+        BotTeam::Allies,
+        &roster,
+        &build_demand,
+        Some(BotClass::CovertOps),
+    );
+    assert_ne!(c4, BotClass::CovertOps);
+
+    // 3. Stage-driven rebalancing on Limbo respawn:
+    // Stage 1 caps FieldOps to 0 (indoor bunker) and requires >= 2 Engineers.
+    let mut stage1_limits = TeamClassLimits::default();
+    stage1_limits.field_ops = ClassQuotaRule::new(0, Some(0));
+    stage1_limits.engineer = ClassQuotaRule::new(2, None);
+    mgr.set_stage_limits(1, BotTeam::Axis, stage1_limits);
+
+    let axis_roster = TeamRosterCounts {
+        soldier: 1,
+        medic: 2,
+        engineer: 1,
+        field_ops: 1,
+        covert_ops: 0,
+    };
+    let stage1_demand = StageObjectiveDemand {
+        stage_index: 1,
+        needs_plant_or_defuse: true,
+        ..Default::default()
+    };
+
+    // FieldOps exceeds stage 1 cap (`max = 0`) -> forced to switch to needed Engineer in Limbo.
+    let switch_fops = mgr.evaluate_limbo_rebalance(
+        BotTeam::Axis,
+        BotClass::FieldOps,
+        &axis_roster,
+        &stage1_demand,
+        None,
+    );
+    assert_eq!(switch_fops, Some(BotClass::Engineer));
+
+    // Sole Engineer must NOT leave Engineer while stage 1 needs Engineers.
+    let keep_eng = mgr.evaluate_limbo_rebalance(
+        BotTeam::Axis,
+        BotClass::Engineer,
+        &axis_roster,
+        &stage1_demand,
+        None,
+    );
+    assert_eq!(keep_eng, None);
+}

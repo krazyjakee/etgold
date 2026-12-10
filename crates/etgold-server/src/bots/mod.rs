@@ -18,14 +18,17 @@ pub mod combat;
 pub mod lifecycle;
 pub mod locomotion;
 pub mod mg42;
+pub mod mod_compat;
 pub mod objectives;
 pub mod omnibot_compat;
 pub mod path;
 pub mod perception;
+pub mod profiles;
 pub mod runtime;
 pub mod scheduler;
 pub mod squad;
 pub mod vehicles;
+pub mod weapon_restrictions;
 
 #[cfg(test)]
 mod tests;
@@ -38,12 +41,13 @@ use etgold_net::UserCmd;
 use glam::Vec3;
 
 pub use classes::{
-    ActiveHeavyCounts, AmmoAllyInfo, BotLoadoutSelection, ClassAction, CovertOpsBrain,
-    CovertOpsTickInput, DynamitePhase, EnemyCorpseInfo, EnemyDynamiteInfo, EngineerBrain,
-    EngineerTickInput, FieldOpsBrain, FieldOpsTickInput, FireSupportTarget, LandmineOpportunity,
-    MedicAllyInfo, MedicBrain, MedicTickInput, PlantObjectiveInfo, RepairTargetInfo, SatchelPhase,
-    SoldierBrain, SoldierTickInput, TeamRosterCounts, TeamWeaponLimits, choose_balanced_class,
-    select_bot_loadout,
+    ActiveHeavyCounts, AmmoAllyInfo, BotLoadoutSelection, ClassAction, ClassManager,
+    ClassQuotaRule, CovertOpsBrain, CovertOpsTickInput, DynamitePhase, EnemyCorpseInfo,
+    EnemyDynamiteInfo, EngineerBrain, EngineerTickInput, FieldOpsBrain, FieldOpsTickInput,
+    FireSupportTarget, LandmineOpportunity, MedicAllyInfo, MedicBrain, MedicTickInput,
+    PlantObjectiveInfo, RepairTargetInfo, SatchelPhase, SoldierBrain, SoldierTickInput,
+    StageObjectiveDemand, TeamClassLimits, TeamRosterCounts, TeamWeaponLimits,
+    choose_balanced_class, select_bot_loadout,
 };
 pub use classic_modes::{
     ArmedDynamite, BotHintSpot, BotHintSpotKind, CabinetKind, CarryableState,
@@ -54,27 +58,30 @@ pub use classic_modes::{
     ObjectiveMapHints, discover_classic_goals,
 };
 pub use combat::{
-    AimStepOutput, BotAimController, CombatMovementOutput, CombatMovementSuppress,
-    DEFAULT_SPLASH_SAFETY_RADIUS, DifficultyCombatProfile, ET_GRAVITY, HEAT_FEATHER_HIGH,
-    HEAT_FEATHER_LOW, OwnedWeaponAmmo, WeaponCategory, WeaponCombatSpec, WeaponSelectContext,
-    compute_ballistic_aim_point, compute_combat_movement, friendly_in_line_of_fire,
-    select_best_weapon, weapon_combat_spec,
+    ADJUST_AIM_MAX_OFFSET, AdjustAimState, AimStepOutput, BotAimController, CombatMovementOutput,
+    CombatMovementSuppress, DEFAULT_SPLASH_SAFETY_RADIUS, DifficultyCombatProfile, ET_GRAVITY,
+    HEAT_FEATHER_HIGH, HEAT_FEATHER_LOW, OwnedWeaponAmmo, WeaponCategory, WeaponCombatSpec,
+    WeaponSelectContext, compute_ballistic_aim_point, compute_combat_movement,
+    compute_combat_movement_with_skill, friendly_in_line_of_fire, select_best_weapon,
+    weapon_combat_spec,
 };
 pub use lifecycle::{
     BOT_NAME_TAG, BOT_STATUS_PING_MS, BOT_USERINFO_FLAG_KEY, BotClass, BotCommand, BotConfig,
     BotMatchPhase, BotQuotaPlan, BotVitalDecision, BotVitalInput, BotVitalState,
-    DEFAULT_BOT_DIFFICULTY, DEFAULT_BOT_MAXBOTS, DEFAULT_BOT_MINPLAYERS, DEFAULT_BOT_NAMES,
-    MAX_BOT_SLOTS, MEDIC_APPROACH_RADIUS, POST_REVIVE_GRACE_MS, TAPOUT_REINFORCE_WINDOW_MS,
-    allocate_bot_name, build_bot_userinfo, compute_quota_plan, is_bot_userinfo, parse_bot_command,
-    sanitize_bot_name,
+    DEFAULT_BOT_DIFFICULTY, DEFAULT_BOT_MAXBOTS, DEFAULT_BOT_MINPLAYERS, DEFAULT_BOT_MOVESKILL,
+    DEFAULT_BOT_NAMES, MAX_BOT_SLOTS, MEDIC_APPROACH_RADIUS, POST_REVIVE_GRACE_MS,
+    TAPOUT_REINFORCE_WINDOW_MS, allocate_bot_name, build_bot_userinfo, compute_quota_plan,
+    is_bot_userinfo, parse_bot_command, sanitize_bot_name,
 };
 pub use locomotion::{
-    BotDifficulty, BotLocomotionObservation, BotLocomotionState, BotStuckDetector,
-    DOOR_ACTIVATE_RADIUS, LocalObstacle, LocomotionStepResult, OFFMESH_REACH_RADIUS,
+    BotDifficulty, BotDifficultyMode, BotLocomotionObservation, BotLocomotionState, BotMoveSkill,
+    BotStuckDetector, DOOR_ACTIVATE_RADIUS, LocalObstacle, LocomotionStepResult,
+    MAX_BOT_DIFFICULTY_TIER, MIN_BOT_DIFFICULTY_TIER, MoveSkillProfile, OFFMESH_REACH_RADIUS,
     SPRINT_RESUME_STAMINA_MS, SPRINT_STOP_STAMINA_MS, STUCK_TIER1_MS, STUCK_TIER2_MS,
     STUCK_TIER3_KILL_MS, StuckRecoveryAction, WATER_SURFACE_AIR_THRESHOLD_MS,
     WAYPOINT_REACH_RADIUS, look_angles_to, weapon_can_fire_underwater,
 };
+pub use mod_compat::{EtModKind, ModBotCompat, ModCvarKey};
 pub use objectives::{
     BotObjectiveAssignment, BotStrategicProfile, DefenseAssetKind, EgwObjectiveAssignment,
     EgwObjectiveDirective, EgwObjectiveDirector, EgwObjectiveMap, EgwObjectiveSpec,
@@ -85,7 +92,8 @@ pub use objectives::{
     select_optimal_spawn,
 };
 pub use omnibot_compat::{
-    BotCvarOverrides, OmniBotFileConfig, bot_class_to_omnibot_id, load_omnibot_cfg,
+    BotCvarOverrides, BotEngine, OmniBotCombatMovementConfig, OmniBotFileConfig,
+    OmniBotHeavyWeaponsConfig, OmniBotXpConfig, bot_class_to_omnibot_id, load_omnibot_cfg,
     omnibot_cfg_candidates, omnibot_difficulty_to_native, omnibot_max_bots_per_team_cap,
     parse_omnibot_cfg, parse_omnibot_class_token,
 };
@@ -97,11 +105,16 @@ pub use path::{
 };
 pub use perception::{
     BLOWN_DISGUISE_MEMORY_MS, BotPerception, BotPosture, CollisionWorldLos, DEFAULT_FOV_DEG,
-    DEFAULT_VIEW_RANGE, DISGUISE_MAX_DETECT_DIST, EYE_HEIGHT_CROUCHED, EYE_HEIGHT_PRONE,
-    EYE_HEIGHT_STANDING, HazardAvoidance, HazardKind, LosChecker, PerceivedTarget,
-    PerceptionObserver, SensoryEvent, SensoryEventKind, SmokeCloud, TARGET_MEMORY_MS,
-    VisibleCandidate, WorldHazard, ZOOMED_FOV_DEG, ZOOMED_VIEW_RANGE, blocked_by_smoke,
-    disguise_detection_probability, evaluate_hazard_avoidance, segment_intersects_sphere,
+    DEFAULT_VIEW_RANGE, DISGUISE_MAX_DETECT_DIST, DifficultyPerceptionProfile, EYE_HEIGHT_CROUCHED,
+    EYE_HEIGHT_PRONE, EYE_HEIGHT_STANDING, HazardAvoidance, HazardKind, LosChecker,
+    PerceivedTarget, PerceptionObserver, SensoryEvent, SensoryEventKind, SmokeCloud,
+    TARGET_MEMORY_MS, VisibleCandidate, WorldHazard, ZOOMED_FOV_DEG, ZOOMED_VIEW_RANGE,
+    blocked_by_smoke, disguise_detection_probability, evaluate_hazard_avoidance,
+    evaluate_hazard_avoidance_with_skill, segment_intersects_sphere,
+};
+pub use profiles::{
+    BotProfile, BotProfileRoster, DEFAULT_CHAT_FREQUENCY, DEFAULT_VOICE_FREQUENCY,
+    MAX_BOT_PROFILES, canonical_weapon_name_to_et_id, load_bot_profiles,
 };
 pub use runtime::{
     BotFillMode, BotPlayerObservation, BotRuntime, BotStepAction, BotTickBatch, BotWorldContext,
@@ -133,6 +146,11 @@ pub use vehicles::{
     compute_tank_top_mg_aim, evaluate_infantry_vs_vehicle, find_vehicle_repair_directive,
     select_vehicle_to_board, should_bail_out, should_truck_pause_for_allies, step_vehicle_driver,
     step_vehicle_driver_with_context,
+};
+
+pub use weapon_restrictions::{
+    DEFAULT_TEAM_MAX_LANDMINES, EffectiveWeaponLimits, RestrictedHeavyCounts, WeaponLimitValue,
+    WeaponRestrictions,
 };
 
 /// Active runtime state of one server-hosted bot occupying client slot `client_num`.

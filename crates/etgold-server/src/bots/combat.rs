@@ -18,7 +18,7 @@ use etgold_physics::{WP_DUMMY_MG42, shortest_deg_delta};
 use glam::{Vec2, Vec3};
 
 use super::locomotion::{
-    BotDifficulty, SPRINT_STOP_STAMINA_MS, look_angles_to, weapon_can_fire_underwater,
+    BotDifficulty, BotMoveSkill, SPRINT_STOP_STAMINA_MS, look_angles_to, weapon_can_fire_underwater,
 };
 use super::perception::PerceivedTarget;
 
@@ -243,7 +243,8 @@ pub const fn weapon_combat_spec(weapon_id: u8) -> WeaponCombatSpec {
     }
 }
 
-/// Difficulty-scaled aiming, reaction, burst, sniper-delay, and strafing profile.
+/// Difficulty-scaled aiming, reaction, inertia, recoil/spread, burst, sniper-delay, and strafing
+/// profile across all seven Omni-Bot difficulty tiers (`0..=6`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DifficultyCombatProfile {
     pub reaction_delay_ms: i32,
@@ -251,7 +252,11 @@ pub struct DifficultyCombatProfile {
     pub spring_stiffness: f32,
     pub damping_ratio: f32,
     pub tracking_error_deg: f32,
+    /// Additional recoil/spread cone (degrees) accumulated during sustained automatic fire.
+    pub spread_error_deg: f32,
     pub headshot_bias: f32,
+    /// Fraction of target velocity lead compensated on projectile weapons (`0.0..=1.0`).
+    pub ballistic_lead_accuracy: f32,
     pub burst_fire_ms: u32,
     pub burst_pause_ms: u32,
     pub snipe_delay_ms: u32,
@@ -260,75 +265,223 @@ pub struct DifficultyCombatProfile {
 }
 
 impl DifficultyCombatProfile {
-    /// Return calibrated combat parameters for `difficulty` (`0..=4`).
+    /// Return calibrated combat parameters for Omni-Bot `difficulty` (`0..=6`).
     #[must_use]
     pub const fn for_difficulty(difficulty: BotDifficulty) -> Self {
         match difficulty {
+            BotDifficulty::Novice => Self {
+                reaction_delay_ms: 540,
+                max_slew_deg_per_sec: 145.0,
+                spring_stiffness: 12.0,
+                damping_ratio: 0.96,
+                tracking_error_deg: 4.8,
+                spread_error_deg: 3.2,
+                headshot_bias: 0.02,
+                ballistic_lead_accuracy: 0.25,
+                burst_fire_ms: 220,
+                burst_pause_ms: 340,
+                snipe_delay_ms: 1_700,
+                strafe_enabled: false,
+                sprint_strafe_enabled: false,
+            },
             BotDifficulty::Easy => Self {
                 reaction_delay_ms: 420,
                 max_slew_deg_per_sec: 200.0,
                 spring_stiffness: 18.0,
-                damping_ratio: 0.92,
-                tracking_error_deg: 3.6,
-                headshot_bias: 0.05,
+                damping_ratio: 0.93,
+                tracking_error_deg: 3.5,
+                spread_error_deg: 2.4,
+                headshot_bias: 0.08,
+                ballistic_lead_accuracy: 0.45,
                 burst_fire_ms: 280,
                 burst_pause_ms: 260,
                 snipe_delay_ms: 1_400,
-                strafe_enabled: false,
+                strafe_enabled: true,
                 sprint_strafe_enabled: false,
             },
             BotDifficulty::Normal => Self {
-                reaction_delay_ms: 280,
-                max_slew_deg_per_sec: 280.0,
-                spring_stiffness: 28.0,
-                damping_ratio: 0.88,
-                tracking_error_deg: 2.2,
+                reaction_delay_ms: 310,
+                max_slew_deg_per_sec: 275.0,
+                spring_stiffness: 27.0,
+                damping_ratio: 0.90,
+                tracking_error_deg: 2.3,
+                spread_error_deg: 1.6,
                 headshot_bias: 0.20,
-                burst_fire_ms: 360,
-                burst_pause_ms: 190,
-                snipe_delay_ms: 1_100,
+                ballistic_lead_accuracy: 0.65,
+                burst_fire_ms: 350,
+                burst_pause_ms: 200,
+                snipe_delay_ms: 1_120,
                 strafe_enabled: true,
                 sprint_strafe_enabled: false,
             },
             BotDifficulty::Hard => Self {
-                reaction_delay_ms: 180,
-                max_slew_deg_per_sec: 380.0,
-                spring_stiffness: 42.0,
-                damping_ratio: 0.85,
-                tracking_error_deg: 1.2,
-                headshot_bias: 0.42,
-                burst_fire_ms: 440,
-                burst_pause_ms: 140,
-                snipe_delay_ms: 850,
+                reaction_delay_ms: 210,
+                max_slew_deg_per_sec: 360.0,
+                spring_stiffness: 40.0,
+                damping_ratio: 0.87,
+                tracking_error_deg: 1.4,
+                spread_error_deg: 1.0,
+                headshot_bias: 0.38,
+                ballistic_lead_accuracy: 0.82,
+                burst_fire_ms: 430,
+                burst_pause_ms: 150,
+                snipe_delay_ms: 880,
                 strafe_enabled: true,
                 sprint_strafe_enabled: true,
             },
             BotDifficulty::Expert => Self {
-                reaction_delay_ms: 110,
-                max_slew_deg_per_sec: 480.0,
-                spring_stiffness: 58.0,
-                damping_ratio: 0.84,
-                tracking_error_deg: 0.55,
-                headshot_bias: 0.62,
-                burst_fire_ms: 520,
-                burst_pause_ms: 100,
-                snipe_delay_ms: 680,
+                reaction_delay_ms: 140,
+                max_slew_deg_per_sec: 450.0,
+                spring_stiffness: 54.0,
+                damping_ratio: 0.85,
+                tracking_error_deg: 0.80,
+                spread_error_deg: 0.55,
+                headshot_bias: 0.56,
+                ballistic_lead_accuracy: 0.92,
+                burst_fire_ms: 500,
+                burst_pause_ms: 110,
+                snipe_delay_ms: 700,
+                strafe_enabled: true,
+                sprint_strafe_enabled: true,
+            },
+            BotDifficulty::Master => Self {
+                reaction_delay_ms: 90,
+                max_slew_deg_per_sec: 535.0,
+                spring_stiffness: 68.0,
+                damping_ratio: 0.83,
+                tracking_error_deg: 0.42,
+                spread_error_deg: 0.28,
+                headshot_bias: 0.70,
+                ballistic_lead_accuracy: 0.97,
+                burst_fire_ms: 560,
+                burst_pause_ms: 85,
+                snipe_delay_ms: 580,
                 strafe_enabled: true,
                 sprint_strafe_enabled: true,
             },
             BotDifficulty::Insane => Self {
-                reaction_delay_ms: 60,
-                max_slew_deg_per_sec: 600.0,
-                spring_stiffness: 78.0,
-                damping_ratio: 0.82,
-                tracking_error_deg: 0.20,
-                headshot_bias: 0.78,
-                burst_fire_ms: 600,
-                burst_pause_ms: 70,
-                snipe_delay_ms: 520,
+                reaction_delay_ms: 55,
+                max_slew_deg_per_sec: 620.0,
+                spring_stiffness: 84.0,
+                damping_ratio: 0.81,
+                tracking_error_deg: 0.18,
+                spread_error_deg: 0.10,
+                headshot_bias: 0.82,
+                ballistic_lead_accuracy: 1.0,
+                burst_fire_ms: 620,
+                burst_pause_ms: 65,
+                snipe_delay_ms: 480,
                 strafe_enabled: true,
                 sprint_strafe_enabled: true,
             },
+        }
+    }
+}
+
+/// Maximum signed tier shift permitted by Omni-Bot `AdjustAim` dynamic scaling.
+pub const ADJUST_AIM_MAX_OFFSET: f32 = 1.5;
+
+/// Dynamic Omni-Bot `AdjustAim` scaling state that smoothly nudges aim error, reaction latency,
+/// and slew speed within bounded limits based on a bot's live combat performance.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AdjustAimState {
+    /// Whether dynamic `AdjustAim` scaling is active (`[Difficulty] AdjustAim`).
+    pub enabled: bool,
+    offset_tiers: f32,
+    kills: u32,
+    deaths: u32,
+}
+
+impl AdjustAimState {
+    /// Create a new [`AdjustAimState`] toggled by `enabled`.
+    #[inline]
+    #[must_use]
+    pub const fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            offset_tiers: 0.0,
+            kills: 0,
+            deaths: 0,
+        }
+    }
+
+    /// Current signed skill offset in `[-ADJUST_AIM_MAX_OFFSET, +ADJUST_AIM_MAX_OFFSET]`.
+    #[inline]
+    #[must_use]
+    pub const fn offset_tiers(&self) -> f32 {
+        self.offset_tiers
+    }
+
+    /// Number of kills recorded since last reset.
+    #[inline]
+    #[must_use]
+    pub const fn kills(&self) -> u32 {
+        self.kills
+    }
+
+    /// Number of deaths recorded since last reset.
+    #[inline]
+    #[must_use]
+    pub const fn deaths(&self) -> u32 {
+        self.deaths
+    }
+
+    /// Explicitly set the dynamic skill offset, clamped to safe bounds.
+    pub fn set_offset_tiers(&mut self, offset: f32) {
+        if offset.is_finite() {
+            self.offset_tiers = offset.clamp(-ADJUST_AIM_MAX_OFFSET, ADJUST_AIM_MAX_OFFSET);
+        }
+    }
+
+    /// Record a kill by this bot: gently softens aim if dominating so matches stay fair.
+    pub fn record_kill(&mut self) {
+        self.kills = self.kills.saturating_add(1);
+        if self.enabled {
+            self.offset_tiers =
+                (self.offset_tiers - 0.12).clamp(-ADJUST_AIM_MAX_OFFSET, ADJUST_AIM_MAX_OFFSET);
+        }
+    }
+
+    /// Record a death by this bot: gently sharpens aim if struggling.
+    pub fn record_death(&mut self) {
+        self.deaths = self.deaths.saturating_add(1);
+        if self.enabled {
+            self.offset_tiers =
+                (self.offset_tiers + 0.15).clamp(-ADJUST_AIM_MAX_OFFSET, ADJUST_AIM_MAX_OFFSET);
+        }
+    }
+
+    /// Reset dynamic offset and K/D counters (e.g. on map change).
+    pub fn reset(&mut self) {
+        self.offset_tiers = 0.0;
+        self.kills = 0;
+        self.deaths = 0;
+    }
+
+    /// Apply bounded dynamic scaling onto `base` when `self.enabled` is `true`.
+    #[must_use]
+    pub fn apply_to_profile(&self, base: DifficultyCombatProfile) -> DifficultyCombatProfile {
+        if !self.enabled || self.offset_tiers.abs() < 1e-4 {
+            return base;
+        }
+        let off = self
+            .offset_tiers
+            .clamp(-ADJUST_AIM_MAX_OFFSET, ADJUST_AIM_MAX_OFFSET);
+        let react_mul = (1.0 - 0.14 * off).clamp(0.65, 1.45);
+        let slew_mul = (1.0 + 0.12 * off).clamp(0.70, 1.35);
+        let stiff_mul = (1.0 + 0.14 * off).clamp(0.65, 1.40);
+        let err_mul = (1.0 - 0.18 * off).clamp(0.55, 1.60);
+        DifficultyCombatProfile {
+            reaction_delay_ms: ((base.reaction_delay_ms as f32) * react_mul)
+                .round()
+                .clamp(40.0, 750.0) as i32,
+            max_slew_deg_per_sec: (base.max_slew_deg_per_sec * slew_mul).clamp(110.0, 720.0),
+            spring_stiffness: (base.spring_stiffness * stiff_mul).clamp(8.0, 105.0),
+            tracking_error_deg: (base.tracking_error_deg * err_mul).clamp(0.10, 6.5),
+            spread_error_deg: (base.spread_error_deg * err_mul).clamp(0.05, 4.5),
+            headshot_bias: (base.headshot_bias + 0.08 * off).clamp(0.0, 0.90),
+            ballistic_lead_accuracy: (base.ballistic_lead_accuracy + 0.08 * off).clamp(0.15, 1.0),
+            ..base
         }
     }
 }
@@ -570,9 +723,11 @@ pub struct BotAimController {
     initialized: bool,
     overheat_cooling: bool,
     burst_elapsed_ms: u32,
+    sustained_fire_ms: u32,
     snipe_cooldown_ms: u32,
     grenade_cook_ms: u32,
     noise_phase: f32,
+    adjust_aim: AdjustAimState,
 }
 
 impl Default for BotAimController {
@@ -591,10 +746,31 @@ impl BotAimController {
             initialized: false,
             overheat_cooling: false,
             burst_elapsed_ms: 0,
+            sustained_fire_ms: 0,
             snipe_cooldown_ms: 0,
             grenade_cook_ms: 0,
             noise_phase: 0.0,
+            adjust_aim: AdjustAimState::new(false),
         }
+    }
+
+    /// Enable or disable Omni-Bot `AdjustAim` dynamic aim scaling on this controller.
+    pub fn set_adjust_aim(&mut self, enabled: bool) {
+        self.adjust_aim.enabled = enabled;
+    }
+
+    /// Read-only access to this controller's [`AdjustAimState`].
+    #[inline]
+    #[must_use]
+    pub const fn adjust_aim(&self) -> &AdjustAimState {
+        &self.adjust_aim
+    }
+
+    /// Mutable access to this controller's [`AdjustAimState`] (e.g. to record kills/deaths).
+    #[inline]
+    #[must_use]
+    pub fn adjust_aim_mut(&mut self) -> &mut AdjustAimState {
+        &mut self.adjust_aim
     }
 
     /// Reset transient spring/cooldown state (e.g. on respawn).
@@ -603,6 +779,7 @@ impl BotAimController {
         self.initialized = false;
         self.overheat_cooling = false;
         self.burst_elapsed_ms = 0;
+        self.sustained_fire_ms = 0;
         self.snipe_cooldown_ms = 0;
         self.grenade_cook_ms = 0;
     }
@@ -640,7 +817,9 @@ impl BotAimController {
         friendly_positions: &[Vec3],
         friendly_fire_enabled: bool,
     ) -> AimStepOutput {
-        let profile = DifficultyCombatProfile::for_difficulty(difficulty);
+        let profile = self
+            .adjust_aim
+            .apply_to_profile(DifficultyCombatProfile::for_difficulty(difficulty));
         let spec = weapon_combat_spec(weapon_id);
         let dt_sec = (dt_ms as f32 * 0.001).clamp(0.001, 0.2);
 
@@ -665,12 +844,15 @@ impl BotAimController {
             torso + (head - torso) * profile.headshot_bias
         };
         let raw_target_pt = target.last_known_pos + Vec3::new(0.0, 0.0, aim_z);
-        let aim_pt = compute_ballistic_aim_point(eye_pos, raw_target_pt, target.velocity, spec);
+        let scaled_vel = target.velocity * profile.ballistic_lead_accuracy;
+        let aim_pt = compute_ballistic_aim_point(eye_pos, raw_target_pt, scaled_vel, spec);
 
-        // Add subtle deterministic human-like tracking wobble scaled by difficulty.
+        // Deterministic human-like tracking wobble + sustained-fire recoil/spread cone.
+        let recoil_frac = (self.sustained_fire_ms as f32 / 600.0).clamp(0.0, 1.0);
+        let total_error_deg = profile.tracking_error_deg + profile.spread_error_deg * recoil_frac;
         let (mut desired_pitch, mut desired_yaw) = look_angles_to(eye_pos, aim_pt);
-        desired_yaw += self.noise_phase.sin() * profile.tracking_error_deg;
-        let pitch_wobble = (self.noise_phase * 1.37).cos() * profile.tracking_error_deg * 0.6;
+        desired_yaw += self.noise_phase.sin() * total_error_deg;
+        let pitch_wobble = (self.noise_phase * 1.37).cos() * total_error_deg * 0.6;
         desired_pitch = (desired_pitch + pitch_wobble).clamp(-89.0, 89.0);
 
         // Spring-damped angular slew with hard per-tick rate cap (never snaps instantaneously).
@@ -780,6 +962,14 @@ impl BotAimController {
             self.grenade_cook_ms = 0;
         }
 
+        if want_attack {
+            self.sustained_fire_ms = self.sustained_fire_ms.saturating_add(dt_ms).min(1_200);
+        } else {
+            self.sustained_fire_ms = self
+                .sustained_fire_ms
+                .saturating_sub(dt_ms.saturating_mul(2));
+        }
+
         let mut cmd_buttons = 0u8;
         let mut cmd_wbuttons = 0u8;
         if want_attack {
@@ -853,7 +1043,8 @@ pub struct CombatMovementOutput {
 }
 
 /// Compute distance- and difficulty-scaled combat strafing, ET sprint-strafing, crouching, and
-/// wounded/reloading cover retreat (`goal_combatmovement`).
+/// wounded/reloading cover retreat (`goal_combatmovement`), deriving `BotMoveSkill` from
+/// `difficulty`.
 #[must_use]
 pub fn compute_combat_movement(
     server_time_ms: i32,
@@ -864,14 +1055,37 @@ pub fn compute_combat_movement(
     difficulty: BotDifficulty,
     suppress: CombatMovementSuppress,
 ) -> CombatMovementOutput {
+    compute_combat_movement_with_skill(
+        server_time_ms,
+        health,
+        reloading,
+        sprint_time_ms,
+        target_distance,
+        BotMoveSkill::default_for_difficulty(difficulty),
+        suppress,
+    )
+}
+
+/// Compute combat movement parameterized by an explicit independent [`BotMoveSkill`] (`0..=4`):
+/// strafing, crouch-dodging, sprint-strafing, sprint-jumping, and cover retreat.
+#[must_use]
+pub fn compute_combat_movement_with_skill(
+    server_time_ms: i32,
+    health: i32,
+    reloading: bool,
+    sprint_time_ms: i32,
+    target_distance: f32,
+    move_skill: BotMoveSkill,
+    suppress: CombatMovementSuppress,
+) -> CombatMovementOutput {
     if suppress.any() {
         return CombatMovementOutput::default();
     }
 
-    let profile = DifficultyCombatProfile::for_difficulty(difficulty);
-    let retreat_to_cover = health <= 35 || reloading;
+    let skill = move_skill.profile();
+    let retreat_to_cover = health <= skill.retreat_health_threshold || reloading;
 
-    if !profile.strafe_enabled {
+    if !skill.strafe_enabled {
         return CombatMovementOutput {
             forward_move: if retreat_to_cover { -127 } else { 0 },
             right_move: 0,
@@ -885,15 +1099,11 @@ pub fn compute_combat_movement(
         };
     }
 
-    // Alternate strafe direction every ~650 ms (faster at higher difficulty).
-    let period_ms = match difficulty {
-        BotDifficulty::Easy | BotDifficulty::Normal => 800,
-        BotDifficulty::Hard => 650,
-        BotDifficulty::Expert => 520,
-        BotDifficulty::Insane => 420,
-    };
-    let phase = (server_time_ms.max(0) / period_ms) & 1;
-    let strafe_dir: i8 = if phase == 0 { 127 } else { -127 };
+    let now_ms = server_time_ms.max(0);
+    let period_ms = skill.strafe_period_ms.max(1);
+    let phase = (now_ms / period_ms) & 1;
+    let strafe_mag = (127.0 * skill.strafe_speed_scale).round().clamp(1.0, 127.0) as i8;
+    let strafe_dir: i8 = if phase == 0 { strafe_mag } else { -strafe_mag };
 
     let forward_move = if retreat_to_cover {
         -127
@@ -905,14 +1115,32 @@ pub fn compute_combat_movement(
         0
     };
 
-    let sprint = profile.sprint_strafe_enabled
+    let sprint = skill.sprint_strafe_enabled
         && sprint_time_ms > SPRINT_STOP_STAMINA_MS
         && (retreat_to_cover || target_distance < 900.0);
+
+    // Sprint-jumping (moveskill 3..=4) and crouch-dodging (moveskill 2..=4) on distinct phases.
+    let mut up_move: i8 = 0;
+    if skill.sprint_jump_enabled
+        && sprint
+        && target_distance < 700.0
+        && skill.sprint_jump_period_ms > 0
+        && (now_ms % skill.sprint_jump_period_ms) < 120
+    {
+        up_move = 127;
+    } else if skill.crouch_dodge_enabled
+        && !sprint
+        && (220.0..=1_400.0).contains(&target_distance)
+        && skill.crouch_dodge_period_ms > 0
+        && (now_ms % skill.crouch_dodge_period_ms) < 280
+    {
+        up_move = -127;
+    }
 
     CombatMovementOutput {
         forward_move,
         right_move: strafe_dir,
-        up_move: 0,
+        up_move,
         sprint,
         retreat_to_cover,
     }

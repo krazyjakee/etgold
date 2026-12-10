@@ -260,3 +260,144 @@ fn combat_movement_sprint_strafes_and_suppresses_when_reviving_or_deployed() {
     assert!(hurt.retreat_to_cover);
     assert!(hurt.forward_move < 0);
 }
+
+#[test]
+fn all_seven_difficulty_tiers_form_smooth_monotonic_combat_curves() {
+    let profiles: Vec<DifficultyCombatProfile> = BotDifficulty::ALL
+        .iter()
+        .map(|&d| DifficultyCombatProfile::for_difficulty(d))
+        .collect();
+    assert_eq!(profiles.len(), 7);
+    for pair in profiles.windows(2) {
+        assert!(pair[1].reaction_delay_ms < pair[0].reaction_delay_ms);
+        assert!(pair[1].max_slew_deg_per_sec > pair[0].max_slew_deg_per_sec);
+        assert!(pair[1].spring_stiffness > pair[0].spring_stiffness);
+        assert!(pair[1].damping_ratio < pair[0].damping_ratio);
+        assert!(pair[1].tracking_error_deg < pair[0].tracking_error_deg);
+        assert!(pair[1].spread_error_deg < pair[0].spread_error_deg);
+        assert!(pair[1].headshot_bias > pair[0].headshot_bias);
+        assert!(pair[1].ballistic_lead_accuracy > pair[0].ballistic_lead_accuracy);
+        assert!(pair[1].burst_fire_ms > pair[0].burst_fire_ms);
+        assert!(pair[1].burst_pause_ms < pair[0].burst_pause_ms);
+        assert!(pair[1].snipe_delay_ms < pair[0].snipe_delay_ms);
+    }
+}
+
+#[test]
+fn moveskill_0_to_4_independently_controls_strafing_crouch_dodge_and_sprint_jump() {
+    let sup = CombatMovementSuppress::default();
+
+    // Moveskill 0: stationary, no strafing.
+    let m0 = compute_combat_movement_with_skill(
+        100,
+        100,
+        false,
+        12_000,
+        450.0,
+        BotMoveSkill::None,
+        sup,
+    );
+    assert_eq!(m0.right_move, 0);
+    assert!(!m0.sprint);
+
+    // Moveskill 1: basic strafing at reduced speed, no crouch-dodge or sprint.
+    let m1 = compute_combat_movement_with_skill(
+        100,
+        100,
+        false,
+        12_000,
+        450.0,
+        BotMoveSkill::Basic,
+        sup,
+    );
+    assert!(m1.right_move.abs() > 0 && m1.right_move.abs() < 127);
+    assert_eq!(m1.up_move, 0);
+    assert!(!m1.sprint);
+
+    // Moveskill 2: tactical strafing + crouch-dodge during dodge phase (t % 1400 < 280).
+    let m2 = compute_combat_movement_with_skill(
+        100,
+        100,
+        false,
+        12_000,
+        450.0,
+        BotMoveSkill::Tactical,
+        sup,
+    );
+    assert!(m2.right_move.abs() > m1.right_move.abs());
+    assert_eq!(m2.up_move, -127, "moveskill 2 crouch-dodges in mid-range duel");
+    assert!(!m2.sprint);
+
+    // Moveskill 3: sprint-strafing + periodic sprint-jumping (t % 2200 < 120).
+    let m3 = compute_combat_movement_with_skill(
+        50,
+        100,
+        false,
+        12_000,
+        450.0,
+        BotMoveSkill::Agile,
+        sup,
+    );
+    assert_eq!(m3.right_move.abs(), 127);
+    assert!(m3.sprint);
+    assert_eq!(m3.up_move, 127, "moveskill 3 sprint-jumps in close/mid duel");
+
+    // Moveskill 4: proactive cover retreat at <= 50 HP where moveskill 1 stays put.
+    let m1_hp48 = compute_combat_movement_with_skill(
+        500,
+        48,
+        false,
+        12_000,
+        450.0,
+        BotMoveSkill::Basic,
+        sup,
+    );
+    let m4_hp48 = compute_combat_movement_with_skill(
+        500,
+        48,
+        false,
+        12_000,
+        450.0,
+        BotMoveSkill::Evasive,
+        sup,
+    );
+    assert!(!m1_hp48.retreat_to_cover);
+    assert!(m4_hp48.retreat_to_cover);
+    assert_eq!(m4_hp48.forward_move, -127);
+}
+
+#[test]
+fn adjust_aim_dynamically_scales_combat_profile_within_bounds() {
+    let base = DifficultyCombatProfile::for_difficulty(BotDifficulty::Hard);
+
+    // Disabled AdjustAim leaves profile completely untouched.
+    let mut disabled = AdjustAimState::new(false);
+    disabled.record_death();
+    disabled.record_death();
+    assert_eq!(disabled.apply_to_profile(base), base);
+
+    // Enabled AdjustAim sharpens after repeated deaths and softens after dominating kills.
+    let mut state = AdjustAimState::new(true);
+    for _ in 0..4 {
+        state.record_death();
+    }
+    let sharpened = state.apply_to_profile(base);
+    assert!(sharpened.reaction_delay_ms < base.reaction_delay_ms);
+    assert!(sharpened.tracking_error_deg < base.tracking_error_deg);
+    assert!(sharpened.max_slew_deg_per_sec > base.max_slew_deg_per_sec);
+
+    for _ in 0..20 {
+        state.record_kill();
+    }
+    assert!(state.offset_tiers() >= -ADJUST_AIM_MAX_OFFSET);
+    let softened = state.apply_to_profile(base);
+    assert!(softened.reaction_delay_ms > base.reaction_delay_ms);
+    assert!(softened.tracking_error_deg > base.tracking_error_deg);
+
+    // Integration with BotAimController toggle.
+    let mut aim = BotAimController::new();
+    aim.set_adjust_aim(true);
+    aim.adjust_aim_mut().record_death();
+    assert!(aim.adjust_aim().enabled);
+    assert!(aim.adjust_aim().offset_tiers() > 0.0);
+}

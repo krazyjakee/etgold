@@ -14,7 +14,8 @@ mod soldier;
 mod tests;
 
 pub use balancer::{
-    ActiveHeavyCounts, BotLoadoutSelection, ClassAction, TeamRosterCounts, TeamWeaponLimits,
+    ActiveHeavyCounts, BotLoadoutSelection, ClassAction, ClassManager, ClassQuotaRule,
+    StageObjectiveDemand, TeamClassLimits, TeamRosterCounts, TeamWeaponLimits,
     choose_balanced_class, select_bot_loadout,
 };
 pub use covert_ops::{

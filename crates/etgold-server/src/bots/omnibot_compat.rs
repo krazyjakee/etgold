@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use etgold_net::EtGoldServerMode;
 
 use super::lifecycle::{BotClass, MAX_BOT_SLOTS};
-use super::locomotion::BotDifficulty;
+use super::locomotion::{BotDifficulty, BotMoveSkill};
 
 /// Bot backend selection controlled by the archived `bot_engine` cvar (`auto` | `native` |
 /// `omnibot`).
@@ -64,6 +64,70 @@ impl BotEngine {
     }
 }
 
+/// Parsed `[CombatMovement]` section from an Omni-Bot `omni-bot.cfg`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OmniBotCombatMovementConfig {
+    /// `Moveskill` (`0..=4`).
+    pub moveskill: Option<i32>,
+    /// `CombatMovement` / `Enabled` master toggle.
+    pub enabled: Option<bool>,
+    /// `CrouchDodge` toggle.
+    pub crouch_dodge: Option<bool>,
+    /// `JumpDodge` / `SprintJump` toggle.
+    pub jump_dodge: Option<bool>,
+}
+
+impl OmniBotCombatMovementConfig {
+    /// Resolve `moveskill` (`0..=4`) into a [`BotMoveSkill`], returning `Some(BotMoveSkill::None)`
+    /// when combat movement is explicitly disabled.
+    #[must_use]
+    pub const fn resolved_move_skill(&self) -> Option<BotMoveSkill> {
+        if let Some(false) = self.enabled {
+            return Some(BotMoveSkill::None);
+        }
+        match self.moveskill {
+            Some(raw) => Some(BotMoveSkill::from_i32(raw)),
+            None => None,
+        }
+    }
+}
+
+/// Parsed `[HeavyWeapons]` section from an Omni-Bot `omni-bot.cfg`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OmniBotHeavyWeaponsConfig {
+    /// `MinPlayersForHeavy`: minimum active players before bots equip heavy weapons.
+    pub min_players_for_heavy: Option<i32>,
+    /// `MaxPanzers` per team (`-1` = unlimited, `0` = disabled).
+    pub max_panzers: Option<i32>,
+    /// `MaxMortars` per team (`-1` = unlimited, `0` = disabled).
+    pub max_mortars: Option<i32>,
+    /// `MaxFlamers` per team (`-1` = unlimited, `0` = disabled).
+    pub max_flamers: Option<i32>,
+    /// `MaxMg42s` per team (`-1` = unlimited, `0` = disabled).
+    pub max_mg42s: Option<i32>,
+    /// `MaxRifleNades` / `MaxRifleGrenades` per team (`-1` = unlimited, `0` = disabled).
+    pub max_riflegrenades: Option<i32>,
+    /// `MaxSnipers` per team (`-1` = unlimited, `0` = disabled).
+    pub max_snipers: Option<i32>,
+    /// `MaxLandmines` per team (`-1` = unlimited, `0` = disabled).
+    pub max_landmines: Option<i32>,
+    /// `HeavyWeaponPercent` / `MaxHeavyPercent` (`0..=100`).
+    pub heavy_weapon_percent: Option<i32>,
+}
+
+/// Parsed `[XP]` section from an Omni-Bot `omni-bot.cfg`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OmniBotXpConfig {
+    /// `Reset` (`-1` = never, `0` = every map, `> 0` = reset threshold).
+    pub reset: Option<i32>,
+    /// `Max` XP cap before automatic reset.
+    pub max: Option<i32>,
+    /// `Persist` / `SaveXP` across rounds.
+    pub persist: Option<bool>,
+    /// `StartXP` granted to freshly spawned bots.
+    pub start_xp: Option<i32>,
+}
+
 /// Parsed bot-management fields from an Omni-Bot `omni-bot.cfg` INI file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OmniBotFileConfig {
@@ -74,13 +138,43 @@ pub struct OmniBotFileConfig {
     pub max_bots: Option<i32>,
     /// `[ServerManager] MaxBotsPerTeam` (`-1` or `0` = unlimited; `> 0` = per-team bot cap).
     pub max_bots_per_team: Option<i32>,
+    /// `[ServerManager] MinBotsPerTeam` (`-1` or `0` = no per-team floor).
+    pub min_bots_per_team: Option<i32>,
     /// `[ServerManager] BalanceTeams` (`0` = off, non-zero = on).
     pub balance_teams: Option<bool>,
+    /// `[ServerManager] TeamBalanceMode` (Omni-Bot team balance policy index).
+    pub team_balance_mode: Option<i32>,
     /// `[ServerManager] SleepBots` (`0` = keep bots active when empty, non-zero = sleep when
     /// zero humans are connected).
     pub sleep_bots: Option<bool>,
-    /// `[Difficulty] CurrentDifficulty` (`-1` = default/random, `0..=6` = Omni-Bot difficulty).
+    /// `[ServerManager] CountSpectators` (`true` counts spectators toward `MaxBots`).
+    pub count_spectators: Option<bool>,
+    /// `[ServerManager] SaveConfigImprovements`.
+    pub save_config_improvements: Option<bool>,
+    /// `[ServerManager] InitialDelayTime` converted from seconds to milliseconds.
+    pub initial_delay_time_ms: Option<u32>,
+    /// `[ServerManager] BotPrefix` custom display prefix.
+    pub bot_prefix: Option<String>,
+    /// `[ServerManager] AxisBotPrefix` custom Axis display prefix.
+    pub axis_bot_prefix: Option<String>,
+    /// `[ServerManager] AlliesBotPrefix` custom Allies display prefix.
+    pub allies_bot_prefix: Option<String>,
+    /// `[Difficulty] CurrentDifficulty` (`-1` = per-bot random/profile, `0..=6` = fixed tier).
     pub current_difficulty: Option<i32>,
+    /// `[Difficulty] AdjustAim` dynamic aim scaling toggle.
+    pub adjust_aim: Option<bool>,
+    /// `[Difficulty] DefaultDifficulty` fallback tier (`0..=6`).
+    pub default_difficulty: Option<i32>,
+    /// `[Difficulty] DifficultyRangeMin` lower bound for random `-1` bots (`0..=6`).
+    pub difficulty_range_min: Option<i32>,
+    /// `[Difficulty] DifficultyRangeMax` upper bound for random `-1` bots (`0..=6`).
+    pub difficulty_range_max: Option<i32>,
+    /// `[CombatMovement]` section (`Moveskill`, crouch/jump dodge toggles).
+    pub combat_movement: OmniBotCombatMovementConfig,
+    /// `[HeavyWeapons]` section (heavy weapon quotas and minimum player gate).
+    pub heavy_weapons: OmniBotHeavyWeaponsConfig,
+    /// `[XP]` section (XP reset/persistence settings).
+    pub xp: OmniBotXpConfig,
 }
 
 /// Tracks which `bot_*` cvars were explicitly set by the server operator (via CLI `+set`,
@@ -91,6 +185,8 @@ pub struct BotCvarOverrides {
     pub enable: bool,
     pub min_players: bool,
     pub difficulty: bool,
+    pub move_skill: bool,
+    pub adjust_aim: bool,
     pub max_bots: bool,
     pub fill_mode: bool,
     pub sleep_when_empty: bool,
@@ -107,6 +203,10 @@ impl BotCvarOverrides {
             || cvar_name.eq_ignore_ascii_case("bot_skill")
         {
             self.difficulty = true;
+        } else if cvar_name.eq_ignore_ascii_case("bot_moveskill") {
+            self.move_skill = true;
+        } else if cvar_name.eq_ignore_ascii_case("bot_adjust_aim") {
+            self.adjust_aim = true;
         } else if cvar_name.eq_ignore_ascii_case("bot_maxbots") {
             self.max_bots = true;
         } else if cvar_name.eq_ignore_ascii_case("bot_fill_mode") {
@@ -126,6 +226,10 @@ impl BotCvarOverrides {
             || cvar_name.eq_ignore_ascii_case("bot_skill")
         {
             self.difficulty = false;
+        } else if cvar_name.eq_ignore_ascii_case("bot_moveskill") {
+            self.move_skill = false;
+        } else if cvar_name.eq_ignore_ascii_case("bot_adjust_aim") {
+            self.adjust_aim = false;
         } else if cvar_name.eq_ignore_ascii_case("bot_maxbots") {
             self.max_bots = false;
         } else if cvar_name.eq_ignore_ascii_case("bot_fill_mode") {
@@ -136,20 +240,14 @@ impl BotCvarOverrides {
     }
 }
 
-/// Map an Omni-Bot `CurrentDifficulty` (`0..=6`, `-1` = default) onto ETGold's [`BotDifficulty`]
-/// (`0..=4`). Returns `None` for negative values (`-1` = keep default/random).
+/// Map an Omni-Bot `CurrentDifficulty` (`0..=6`, `-1` = per-bot random/profile) one-to-one onto
+/// ETGold's full 7-tier [`BotDifficulty`] (`0..=6`). Returns `None` for negative values (`-1`).
 #[must_use]
 pub const fn omnibot_difficulty_to_native(raw: i32) -> Option<BotDifficulty> {
     if raw < 0 {
         return None;
     }
-    Some(match raw {
-        0 => BotDifficulty::Easy,
-        1 => BotDifficulty::Normal,
-        2 | 3 => BotDifficulty::Hard,
-        4 | 5 => BotDifficulty::Expert,
-        _ => BotDifficulty::Insane,
-    })
+    Some(BotDifficulty::from_i32(raw))
 }
 
 /// Parse an Omni-Bot `bot addbot` class token.
@@ -226,9 +324,19 @@ pub fn parse_omnibot_cfg(text: &str) -> OmniBotFileConfig {
                         cfg.max_bots_per_team = Some(n);
                     }
                 }
+                "minbotsperteam" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        cfg.min_bots_per_team = Some(n);
+                    }
+                }
                 "balanceteams" => {
                     if let Some(b) = parse_ini_bool(val) {
                         cfg.balance_teams = Some(b);
+                    }
+                }
+                "teambalancemode" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        cfg.team_balance_mode = Some(n);
                     }
                 }
                 "sleepbots" => {
@@ -236,15 +344,152 @@ pub fn parse_omnibot_cfg(text: &str) -> OmniBotFileConfig {
                         cfg.sleep_bots = Some(b);
                     }
                 }
+                "countspectators" => {
+                    if let Some(b) = parse_ini_bool(val) {
+                        cfg.count_spectators = Some(b);
+                    }
+                }
+                "saveconfigimprovements" => {
+                    if let Some(b) = parse_ini_bool(val) {
+                        cfg.save_config_improvements = Some(b);
+                    }
+                }
+                "initialdelaytime" => {
+                    if let Ok(secs) = val.parse::<f32>()
+                        && secs.is_finite()
+                        && secs >= 0.0
+                    {
+                        cfg.initial_delay_time_ms =
+                            Some((secs * 1_000.0).round().clamp(0.0, 600_000.0) as u32);
+                    }
+                }
+                "botprefix" => cfg.bot_prefix = Some(val.to_owned()),
+                "axisbotprefix" => cfg.axis_bot_prefix = Some(val.to_owned()),
+                "alliesbotprefix" => cfg.allies_bot_prefix = Some(val.to_owned()),
                 _ => {}
             },
-            "difficulty" => {
-                if key == "currentdifficulty"
-                    && let Ok(n) = val.parse::<i32>()
-                {
-                    cfg.current_difficulty = Some(n);
+            "difficulty" => match key.as_str() {
+                "currentdifficulty" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        cfg.current_difficulty = Some(n);
+                    }
                 }
-            }
+                "adjustaim" => {
+                    if let Some(b) = parse_ini_bool(val) {
+                        cfg.adjust_aim = Some(b);
+                    }
+                }
+                "defaultdifficulty" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        cfg.default_difficulty = Some(n);
+                    }
+                }
+                "difficultyrangemin" | "mindifficulty" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        cfg.difficulty_range_min = Some(n);
+                    }
+                }
+                "difficultyrangemax" | "maxdifficulty" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        cfg.difficulty_range_max = Some(n);
+                    }
+                }
+                _ => {}
+            },
+            "combatmovement" => match key.as_str() {
+                "moveskill" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        cfg.combat_movement.moveskill = Some(n);
+                    }
+                }
+                "combatmovement" | "enabled" => {
+                    if let Some(b) = parse_ini_bool(val) {
+                        cfg.combat_movement.enabled = Some(b);
+                    }
+                }
+                "crouchdodge" => {
+                    if let Some(b) = parse_ini_bool(val) {
+                        cfg.combat_movement.crouch_dodge = Some(b);
+                    }
+                }
+                "jumpdodge" | "sprintjump" => {
+                    if let Some(b) = parse_ini_bool(val) {
+                        cfg.combat_movement.jump_dodge = Some(b);
+                    }
+                }
+                _ => {}
+            },
+            "heavyweapons" => match key.as_str() {
+                "minplayersforheavy" | "minplayers" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        cfg.heavy_weapons.min_players_for_heavy = Some(n);
+                    }
+                }
+                "maxpanzers" | "maxpanzer" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        cfg.heavy_weapons.max_panzers = Some(n);
+                    }
+                }
+                "maxmortars" | "maxmortar" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        cfg.heavy_weapons.max_mortars = Some(n);
+                    }
+                }
+                "maxflamers" | "maxflamer" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        cfg.heavy_weapons.max_flamers = Some(n);
+                    }
+                }
+                "maxmg42s" | "maxmg42" | "maxmobilemg42s" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        cfg.heavy_weapons.max_mg42s = Some(n);
+                    }
+                }
+                "maxriflenades" | "maxriflegrenades" | "maxriflegrenade" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        cfg.heavy_weapons.max_riflegrenades = Some(n);
+                    }
+                }
+                "maxsnipers" | "maxsniper" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        cfg.heavy_weapons.max_snipers = Some(n);
+                    }
+                }
+                "maxlandmines" | "maxmines" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        cfg.heavy_weapons.max_landmines = Some(n);
+                    }
+                }
+                "heavyweaponpercent" | "maxheavypercent" | "heavyweaponpercentage" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        cfg.heavy_weapons.heavy_weapon_percent = Some(n);
+                    }
+                }
+                _ => {}
+            },
+            "xp" => match key.as_str() {
+                "reset" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        cfg.xp.reset = Some(n);
+                    }
+                }
+                "max" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        cfg.xp.max = Some(n);
+                    }
+                }
+                "persist" | "savexp" => {
+                    if let Some(b) = parse_ini_bool(val) {
+                        cfg.xp.persist = Some(b);
+                    }
+                }
+                "startxp" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        cfg.xp.start_xp = Some(n);
+                    }
+                }
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -362,13 +607,21 @@ pub fn omnibot_max_bots_per_team_cap(max_per_team: i32) -> Option<usize> {
 }
 
 fn strip_ini_comment(line: &str) -> &str {
-    let mut end = line.len();
-    for marker in ["//", ";", "#"] {
-        if let Some(idx) = line.find(marker) {
-            end = end.min(idx);
+    let bytes = line.as_bytes();
+    let mut in_quotes = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => in_quotes = !in_quotes,
+            b';' | b'#' if !in_quotes => return &line[..i],
+            b'/' if !in_quotes && i + 1 < bytes.len() && bytes[i + 1] == b'/' => {
+                return &line[..i];
+            }
+            _ => {}
         }
+        i += 1;
     }
-    &line[..end]
+    line
 }
 
 fn parse_ini_bool(val: &str) -> Option<bool> {
@@ -393,30 +646,102 @@ mod tests {
 MinBots = -1
 MaxBots = 6
 MaxBotsPerTeam = -1
+MinBotsPerTeam = 1
 BalanceTeams = 1
+TeamBalanceMode = 2
 SleepBots = 0 // stay awake
+CountSpectators = 0
+SaveConfigImprovements = 1
+InitialDelayTime = 1.5
+BotPrefix = "^7[BOT]"
+AxisBotPrefix = "^1[AX]"
+AlliesBotPrefix = "^4[AL]"
 
 [Difficulty]
 CurrentDifficulty = 2
 AdjustAim = 1
+DefaultDifficulty = 3
+DifficultyRangeMin = 1
+DifficultyRangeMax = 5
+
+[CombatMovement]
+Moveskill = 4
+CombatMovement = 1
+CrouchDodge = 1
+JumpDodge = 1
+
+[HeavyWeapons]
+MinPlayersForHeavy = 6
+MaxPanzers = 1
+MaxMortars = 1
+MaxFlamers = 0
+MaxMg42s = 2
+MaxRifleNades = 2
+MaxSnipers = 1
+MaxLandmines = 10
+HeavyWeaponPercent = 20
+
+[XP]
+Reset = -1
+Max = 10000
+Persist = 1
+StartXP = 150
 "#;
         let parsed = parse_omnibot_cfg(cfg_text);
         assert_eq!(parsed.min_bots, Some(-1));
         assert_eq!(parsed.max_bots, Some(6));
         assert_eq!(parsed.max_bots_per_team, Some(-1));
+        assert_eq!(parsed.min_bots_per_team, Some(1));
         assert_eq!(parsed.balance_teams, Some(true));
+        assert_eq!(parsed.team_balance_mode, Some(2));
         assert_eq!(parsed.sleep_bots, Some(false));
+        assert_eq!(parsed.count_spectators, Some(false));
+        assert_eq!(parsed.save_config_improvements, Some(true));
+        assert_eq!(parsed.initial_delay_time_ms, Some(1_500));
+        assert_eq!(parsed.bot_prefix.as_deref(), Some("^7[BOT]"));
+        assert_eq!(parsed.axis_bot_prefix.as_deref(), Some("^1[AX]"));
+        assert_eq!(parsed.allies_bot_prefix.as_deref(), Some("^4[AL]"));
+
         assert_eq!(parsed.current_difficulty, Some(2));
+        assert_eq!(parsed.adjust_aim, Some(true));
+        assert_eq!(parsed.default_difficulty, Some(3));
+        assert_eq!(parsed.difficulty_range_min, Some(1));
+        assert_eq!(parsed.difficulty_range_max, Some(5));
+
+        assert_eq!(parsed.combat_movement.moveskill, Some(4));
+        assert_eq!(parsed.combat_movement.enabled, Some(true));
+        assert_eq!(parsed.combat_movement.crouch_dodge, Some(true));
+        assert_eq!(parsed.combat_movement.jump_dodge, Some(true));
+        assert_eq!(
+            parsed.combat_movement.resolved_move_skill(),
+            Some(BotMoveSkill::Evasive)
+        );
+
+        assert_eq!(parsed.heavy_weapons.min_players_for_heavy, Some(6));
+        assert_eq!(parsed.heavy_weapons.max_panzers, Some(1));
+        assert_eq!(parsed.heavy_weapons.max_mortars, Some(1));
+        assert_eq!(parsed.heavy_weapons.max_flamers, Some(0));
+        assert_eq!(parsed.heavy_weapons.max_mg42s, Some(2));
+        assert_eq!(parsed.heavy_weapons.max_riflegrenades, Some(2));
+        assert_eq!(parsed.heavy_weapons.max_snipers, Some(1));
+        assert_eq!(parsed.heavy_weapons.max_landmines, Some(10));
+        assert_eq!(parsed.heavy_weapons.heavy_weapon_percent, Some(20));
+
+        assert_eq!(parsed.xp.reset, Some(-1));
+        assert_eq!(parsed.xp.max, Some(10_000));
+        assert_eq!(parsed.xp.persist, Some(true));
+        assert_eq!(parsed.xp.start_xp, Some(150));
     }
 
     #[test]
     fn maps_omnibot_difficulty_and_classes() {
         assert_eq!(omnibot_difficulty_to_native(-1), None);
-        assert_eq!(omnibot_difficulty_to_native(0), Some(BotDifficulty::Easy));
-        assert_eq!(omnibot_difficulty_to_native(1), Some(BotDifficulty::Normal));
-        assert_eq!(omnibot_difficulty_to_native(2), Some(BotDifficulty::Hard));
+        assert_eq!(omnibot_difficulty_to_native(0), Some(BotDifficulty::Novice));
+        assert_eq!(omnibot_difficulty_to_native(1), Some(BotDifficulty::Easy));
+        assert_eq!(omnibot_difficulty_to_native(2), Some(BotDifficulty::Normal));
         assert_eq!(omnibot_difficulty_to_native(3), Some(BotDifficulty::Hard));
         assert_eq!(omnibot_difficulty_to_native(4), Some(BotDifficulty::Expert));
+        assert_eq!(omnibot_difficulty_to_native(5), Some(BotDifficulty::Master));
         assert_eq!(omnibot_difficulty_to_native(6), Some(BotDifficulty::Insane));
 
         assert_eq!(parse_omnibot_class_token("1"), Some(BotClass::Soldier));

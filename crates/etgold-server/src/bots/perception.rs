@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use etgold_physics::{CollisionWorld, ENTITYNUM_NONE, MASK_OPAQUE, angle_vectors};
 use glam::Vec3;
 
-use super::locomotion::BotDifficulty;
+use super::locomotion::{BotDifficulty, BotMoveSkill};
 use super::path::BotTeam;
 
 /// Standing eye/trace height offset in W:ET (Quake units above entity origin, `+48`).
@@ -41,6 +41,79 @@ pub const DISGUISE_MAX_DETECT_DIST: f32 = 1_100.0;
 
 /// How long (ms) a bot remembers a blown Covert Ops disguise once spotted.
 pub const BLOWN_DISGUISE_MEMORY_MS: i32 = 12_000;
+
+/// Difficulty-scaled perception profile across all seven Omni-Bot tiers (`0..=6`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DifficultyPerceptionProfile {
+    /// Unzoomed horizontal vision cone full-angle (degrees).
+    pub fov_deg: f32,
+    /// Unzoomed maximum visual sight range (Quake units).
+    pub view_range: f32,
+    /// Short-term target memory retention after losing line of sight (ms).
+    pub target_memory_ms: i32,
+    /// Passive Covert Ops disguise suspicion multiplier (`0.0..=1.0`).
+    pub disguise_detect_scale: f32,
+    /// Multiplier on auditory cue detection radius (gunfire, footsteps, explosions).
+    pub hearing_scale: f32,
+}
+
+impl DifficultyPerceptionProfile {
+    /// Return calibrated perception parameters for Omni-Bot difficulty tier `difficulty` (`0..=6`).
+    #[must_use]
+    pub const fn for_difficulty(difficulty: BotDifficulty) -> Self {
+        match difficulty {
+            BotDifficulty::Novice => Self {
+                fov_deg: 82.0,
+                view_range: 1_800.0,
+                target_memory_ms: 2_000,
+                disguise_detect_scale: 0.15,
+                hearing_scale: 0.65,
+            },
+            BotDifficulty::Easy => Self {
+                fov_deg: 92.0,
+                view_range: 2_000.0,
+                target_memory_ms: 2_800,
+                disguise_detect_scale: 0.28,
+                hearing_scale: 0.75,
+            },
+            BotDifficulty::Normal => Self {
+                fov_deg: 102.0,
+                view_range: 2_200.0,
+                target_memory_ms: 3_600,
+                disguise_detect_scale: 0.45,
+                hearing_scale: 0.88,
+            },
+            BotDifficulty::Hard => Self {
+                fov_deg: DEFAULT_FOV_DEG,
+                view_range: DEFAULT_VIEW_RANGE,
+                target_memory_ms: TARGET_MEMORY_MS,
+                disguise_detect_scale: 0.62,
+                hearing_scale: 1.0,
+            },
+            BotDifficulty::Expert => Self {
+                fov_deg: 118.0,
+                view_range: 2_650.0,
+                target_memory_ms: 5_500,
+                disguise_detect_scale: 0.78,
+                hearing_scale: 1.08,
+            },
+            BotDifficulty::Master => Self {
+                fov_deg: 126.0,
+                view_range: 2_900.0,
+                target_memory_ms: 6_500,
+                disguise_detect_scale: 0.88,
+                hearing_scale: 1.15,
+            },
+            BotDifficulty::Insane => Self {
+                fov_deg: 135.0,
+                view_range: 3_200.0,
+                target_memory_ms: 7_500,
+                disguise_detect_scale: 0.95,
+                hearing_scale: 1.22,
+            },
+        }
+    }
+}
 
 /// Posture of a player entity determining exact W:ET eye and aim offsets (`+48`/`+24`/`+16`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -284,26 +357,40 @@ impl PerceptionObserver {
         self.origin + Vec3::new(0.0, 0.0, self.posture.eye_height())
     }
 
-    /// Effective sight range (Quake units), extended while zoomed.
+    /// Effective sight range (Quake units), scaled by difficulty and extended while zoomed.
     #[inline]
     #[must_use]
     pub const fn view_range(&self) -> f32 {
         if self.zoomed {
             ZOOMED_VIEW_RANGE
         } else {
-            DEFAULT_VIEW_RANGE
+            DifficultyPerceptionProfile::for_difficulty(self.difficulty).view_range
         }
     }
 
-    /// Effective horizontal vision cone full-angle (degrees).
+    /// Effective horizontal vision cone full-angle (degrees), scaled by difficulty when unzoomed.
     #[inline]
     #[must_use]
     pub const fn fov_deg(&self) -> f32 {
         if self.zoomed {
             ZOOMED_FOV_DEG
         } else {
-            DEFAULT_FOV_DEG
+            DifficultyPerceptionProfile::for_difficulty(self.difficulty).fov_deg
         }
+    }
+
+    /// Short-term target memory retention span (ms), scaled smoothly across difficulty `0..=6`.
+    #[inline]
+    #[must_use]
+    pub const fn target_memory_ms(&self) -> i32 {
+        DifficultyPerceptionProfile::for_difficulty(self.difficulty).target_memory_ms
+    }
+
+    /// Auditory cue radius multiplier scaled across difficulty `0..=6`.
+    #[inline]
+    #[must_use]
+    pub const fn hearing_scale(&self) -> f32 {
+        DifficultyPerceptionProfile::for_difficulty(self.difficulty).hearing_scale
     }
 }
 
@@ -393,9 +480,25 @@ pub fn evaluate_hazard_avoidance(
     bot_origin: Vec3,
     hazards: &[WorldHazard],
 ) -> Option<HazardAvoidance> {
+    evaluate_hazard_avoidance_with_skill(bot_origin, hazards, BotMoveSkill::Agile)
+}
+
+/// Evaluate all active [`WorldHazard`]s near `bot_origin` scaled by independent `move_skill`
+/// (`0..=4`): higher move skill reacts earlier, sprints outside wider blast margins, and crouches
+/// against imminent shrapnel; `BotMoveSkill::None` walks slowly without sprint evasion.
+#[must_use]
+pub fn evaluate_hazard_avoidance_with_skill(
+    bot_origin: Vec3,
+    hazards: &[WorldHazard],
+    move_skill: BotMoveSkill,
+) -> Option<HazardAvoidance> {
     if !bot_origin.is_finite() || hazards.is_empty() {
         return None;
     }
+
+    let skill_profile = move_skill.profile();
+    let scale = skill_profile.evasion_reaction_scale;
+    let crouch_fuse_ms = (600.0 * scale).round().clamp(250.0, 900.0) as u32;
 
     let mut escape_accum = Vec3::ZERO;
     let mut max_push = 0.0_f32;
@@ -406,7 +509,7 @@ pub fn evaluate_hazard_avoidance(
         if !hazard.origin.is_finite() {
             continue;
         }
-        let radius = hazard.effective_radius();
+        let radius = hazard.effective_radius() * scale.clamp(0.75, 1.25);
         let diff = bot_origin - hazard.origin;
         let dist = diff.length();
         if dist >= radius {
@@ -420,12 +523,13 @@ pub fn evaluate_hazard_avoidance(
         };
         let urgency = (1.0 - dist / radius).clamp(0.1, 1.0);
         escape_accum += dir * urgency;
-        let needed_clearance = (radius - dist) + 64.0;
+        let needed_clearance = (radius - dist) + 64.0 * scale;
         max_push = max_push.max(needed_clearance);
 
-        if hazard
-            .fuse_remaining_ms
-            .is_some_and(|fuse| fuse <= 600 && dist <= radius * 0.85)
+        if skill_profile.crouch_dodge_enabled
+            && hazard
+                .fuse_remaining_ms
+                .is_some_and(|fuse| fuse <= crouch_fuse_ms && dist <= radius * 0.85)
         {
             should_crouch = true;
         }
@@ -441,7 +545,7 @@ pub fn evaluate_hazard_avoidance(
     Some(HazardAvoidance {
         escape_dir,
         safe_point,
-        should_sprint: true,
+        should_sprint: move_skill != BotMoveSkill::None,
         should_crouch,
     })
 }
@@ -473,13 +577,7 @@ pub fn disguise_detection_probability(
     }
 
     let dist_factor = (1.0 - distance / DISGUISE_MAX_DETECT_DIST).clamp(0.0, 1.0);
-    let diff_scale = match difficulty {
-        BotDifficulty::Easy => 0.25,
-        BotDifficulty::Normal => 0.45,
-        BotDifficulty::Hard => 0.65,
-        BotDifficulty::Expert => 0.82,
-        BotDifficulty::Insane => 0.95,
-    };
+    let diff_scale = DifficultyPerceptionProfile::for_difficulty(difficulty).disguise_detect_scale;
     // Crowded large-scale matches make blending into a crowd more effective.
     let crowd_damp = (16.0 / (total_players.max(16) as f32))
         .sqrt()
@@ -609,12 +707,18 @@ impl BotPerception {
         }
 
         // 2. Audio & incoming-damage awareness (updates alert orientation & target memory).
+        let hearing_scale = observer.hearing_scale();
         for ev in events {
             if !ev.origin.is_finite() {
                 continue;
             }
             let dist = observer.origin.distance(ev.origin);
-            if dist > ev.kind.hearing_range() {
+            let max_hearing = if ev.kind == SensoryEventKind::IncomingDamage {
+                ev.kind.hearing_range()
+            } else {
+                ev.kind.hearing_range() * hearing_scale
+            };
+            if dist > max_hearing {
                 continue;
             }
             if let Some(src_id) = ev.source_id {
@@ -645,9 +749,10 @@ impl BotPerception {
             }
         }
 
-        // 3. Expire stale target memory entries.
+        // 3. Expire stale target memory entries according to difficulty memory span.
+        let memory_ms = observer.target_memory_ms();
         self.targets.retain(|_, t| {
-            t.currently_visible || now.saturating_sub(t.last_seen_ms) <= TARGET_MEMORY_MS
+            t.currently_visible || now.saturating_sub(t.last_seen_ms) <= memory_ms
         });
 
         self.best_target()
@@ -869,5 +974,108 @@ mod tests {
 
         // Far outside all hazard radii -> no evasion needed.
         assert!(evaluate_hazard_avoidance(Vec3::new(-2000.0, 0.0, 0.0), &hazards).is_none());
+    }
+
+    #[test]
+    fn difficulty_0_to_6_scales_fov_view_range_memory_span_and_disguise_detection() {
+        let profiles: Vec<DifficultyPerceptionProfile> = BotDifficulty::ALL
+            .iter()
+            .map(|&d| DifficultyPerceptionProfile::for_difficulty(d))
+            .collect();
+        for pair in profiles.windows(2) {
+            assert!(pair[1].fov_deg > pair[0].fov_deg);
+            assert!(pair[1].view_range > pair[0].view_range);
+            assert!(pair[1].target_memory_ms > pair[0].target_memory_ms);
+            assert!(pair[1].disguise_detect_scale > pair[0].disguise_detect_scale);
+            assert!(pair[1].hearing_scale > pair[0].hearing_scale);
+        }
+
+        let clear = WallLos { wall_x: None };
+        // Target at ~55 degrees off forward (+X): outside Novice FOV (82 deg -> half 41 deg),
+        // inside Insane FOV (135 deg -> half 67.5 deg).
+        let flanker = VisibleCandidate {
+            origin: Vec3::new(300.0, 430.0, 0.0),
+            ..enemy(11, 0.0)
+        };
+        let novice_obs = PerceptionObserver {
+            difficulty: BotDifficulty::Novice,
+            ..base_observer()
+        };
+        let insane_obs = PerceptionObserver {
+            difficulty: BotDifficulty::Insane,
+            ..base_observer()
+        };
+        let mut novice_perc = BotPerception::new();
+        let mut insane_perc = BotPerception::new();
+        assert!(
+            novice_perc
+                .update(&novice_obs, &[flanker], &[], &[], &clear, 0.5)
+                .is_none()
+        );
+        assert!(
+            insane_perc
+                .update(&insane_obs, &[flanker], &[], &[], &clear, 0.5)
+                .is_some()
+        );
+
+        // Target memory expires earlier on Novice (2000ms) than on Insane (7500ms).
+        let straight = enemy(12, 400.0);
+        assert!(
+            novice_perc
+                .update(&novice_obs, &[straight], &[], &[], &clear, 0.5)
+                .is_some()
+        );
+        assert!(
+            insane_perc
+                .update(&insane_obs, &[straight], &[], &[], &clear, 0.5)
+                .is_some()
+        );
+        let at_3500ms = novice_obs.server_time_ms + 3_500;
+        assert!(
+            novice_perc
+                .update(
+                    &PerceptionObserver {
+                        server_time_ms: at_3500ms,
+                        ..novice_obs
+                    },
+                    &[],
+                    &[],
+                    &[],
+                    &clear,
+                    0.5,
+                )
+                .is_none()
+        );
+        assert!(
+            insane_perc
+                .update(
+                    &PerceptionObserver {
+                        server_time_ms: at_3500ms,
+                        ..insane_obs
+                    },
+                    &[],
+                    &[],
+                    &[],
+                    &clear,
+                    0.5,
+                )
+                .is_some()
+        );
+
+        // Moveskill 0 disables sprint/crouch hazard evasion while moveskill 4 sprints & crouches.
+        let grenade = [WorldHazard {
+            kind: HazardKind::LiveGrenade,
+            origin: Vec3::new(64.0, 0.0, 0.0),
+            radius: 256.0,
+            fuse_remaining_ms: Some(450),
+        }];
+        let ms0 = evaluate_hazard_avoidance_with_skill(Vec3::ZERO, &grenade, BotMoveSkill::None)
+            .expect("still computes walk-out direction");
+        let ms4 =
+            evaluate_hazard_avoidance_with_skill(Vec3::ZERO, &grenade, BotMoveSkill::Evasive)
+                .expect("evasive bot sprints and crouches");
+        assert!(!ms0.should_sprint && !ms0.should_crouch);
+        assert!(ms4.should_sprint && ms4.should_crouch);
+        assert!(ms4.safe_point.length() > ms0.safe_point.length());
     }
 }
