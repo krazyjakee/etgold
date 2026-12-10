@@ -658,9 +658,8 @@ impl ClassicBotHints {
                             "line {line_no}: expected 'entity:state' in on_entity_state"
                         ));
                     };
-                    let state = TriggerEntityState::parse(st).ok_or_else(|| {
-                        format!("line {line_no}: invalid entity state '{st}'")
-                    })?;
+                    let state = TriggerEntityState::parse(st)
+                        .ok_or_else(|| format!("line {line_no}: invalid entity state '{st}'"))?;
                     target.on_entity_state = Some((ent.trim().to_owned(), state));
                 }
                 "entity" => target.entity_name = Some(parse_toml_string(val, line_no)?),
@@ -1171,9 +1170,8 @@ fn parse_priority_action(raw: &str, line_no: usize) -> Result<TriggerAction, Str
             }
         }
         [first, second, rest @ ..] => {
-            let t = GoalTeamMask::parse(first).ok_or_else(|| {
-                format!("line {line_no}: invalid team '{first}' in set_priority")
-            })?;
+            let t = GoalTeamMask::parse(first)
+                .ok_or_else(|| format!("line {line_no}: invalid team '{first}' in set_priority"))?;
             let c = BotClass::parse(second).ok_or_else(|| {
                 format!("line {line_no}: invalid class '{second}' in set_priority")
             })?;
@@ -1270,9 +1268,18 @@ fn parse_role_quota_spec(raw: &str, line_no: usize) -> Result<(BotTeam, RoleQuot
     }
     let team = BotTeam::parse(parts[0])
         .filter(|t| matches!(t, BotTeam::Axis | BotTeam::Allies))
-        .ok_or_else(|| format!("line {line_no}: invalid team '{}' in set_role_quota", parts[0]))?;
-    let role = BotRoleMask::parse(parts[1])
-        .ok_or_else(|| format!("line {line_no}: invalid role '{}' in set_role_quota", parts[1]))?;
+        .ok_or_else(|| {
+            format!(
+                "line {line_no}: invalid team '{}' in set_role_quota",
+                parts[0]
+            )
+        })?;
+    let role = BotRoleMask::parse(parts[1]).ok_or_else(|| {
+        format!(
+            "line {line_no}: invalid role '{}' in set_role_quota",
+            parts[1]
+        )
+    })?;
     let ratio = parse_toml_f32(parts[2], line_no, "role ratio")?.max(0.0);
     let mut quota = RoleQuota::new(role, ratio);
     for opt in &parts[3..] {

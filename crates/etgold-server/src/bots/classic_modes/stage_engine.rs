@@ -513,8 +513,14 @@ impl StageProgressionEngine {
             if tr.once && self.fired_hint_triggers.contains(&idx) {
                 continue;
             }
-            if self.matcher_matches(&tr.matcher, idx, events, &changed_states, entities, prev_stage)
-            {
+            if self.matcher_matches(
+                &tr.matcher,
+                idx,
+                events,
+                &changed_states,
+                entities,
+                prev_stage,
+            ) {
                 if tr.once {
                     self.fired_hint_triggers.insert(idx);
                 }
@@ -1053,7 +1059,9 @@ impl StageProgressionEngine {
                 let target = NavGateTargetSpec::ByName(name);
                 let gate = DynamicGateKind::Locked { open };
                 apply_nav_gate_update(&target, gate, targets);
-                effects.nav_gate_updates.push(NavGateUpdate { target, gate });
+                effects
+                    .nav_gate_updates
+                    .push(NavGateUpdate { target, gate });
                 effects.dynamic_paths_updated = true;
             }
             GmCommand::DynamicPathsUpdated => {
@@ -1111,7 +1119,9 @@ impl StageProgressionEngine {
         } else if let Some(slot) = team_slot(team) {
             self.team_spawns[slot] = Some(spawn.clone());
         }
-        effects.spawn_updates.push(SpawnAssignment { team, spawn, role });
+        effects
+            .spawn_updates
+            .push(SpawnAssignment { team, spawn, role });
     }
 }
 
@@ -1143,11 +1153,7 @@ fn resolve_spawn_spec(
             goals
                 .spawns
                 .iter()
-                .find(|sp| {
-                    sp.active
-                        && sp.owner == team
-                        && spawn_names_match(&sp.name, &norm)
-                })
+                .find(|sp| sp.active && sp.owner == team && spawn_names_match(&sp.name, &norm))
                 .or_else(|| {
                     goals
                         .spawns
@@ -1162,9 +1168,7 @@ fn resolve_spawn_spec(
 fn spawn_names_match(spawn_name: &str, norm_query: &str) -> bool {
     let sp_norm = normalize_match_text(spawn_name);
     !sp_norm.is_empty()
-        && (sp_norm == norm_query
-            || sp_norm.contains(norm_query)
-            || norm_query.contains(&sp_norm))
+        && (sp_norm == norm_query || sp_norm.contains(norm_query) || norm_query.contains(&sp_norm))
 }
 
 fn set_spawn_active_by_name(
@@ -1187,11 +1191,7 @@ fn set_spawn_active_by_name(
     }
 }
 
-fn apply_script_setstate(
-    goals: &mut ClassicMapGoals,
-    target: &str,
-    state: MapScriptEntityState,
-) {
+fn apply_script_setstate(goals: &mut ClassicMapGoals, target: &str, state: MapScriptEntityState) {
     let clean_target = strip_script_entity_suffixes(target);
     if clean_target.is_empty() {
         return;
@@ -1377,22 +1377,27 @@ fn apply_nav_gate_update(
     };
     let bounds_opt: Option<(Vec3, Vec3)> = match target {
         NavGateTargetSpec::ByAabb { mins, maxs } => Some((*mins, *maxs)),
-        NavGateTargetSpec::ByName(name) => {
-            let observer = targets.observer?;
+        NavGateTargetSpec::ByName(name) => targets.observer.and_then(|observer| {
             let norm = normalize_match_text(name);
-            observer.inline_models.iter().find_map(|(&model_idx, entry)| {
-                let entry_norm = normalize_match_text(&entry.name);
-                if entry_norm == norm || entry_norm.contains(&norm) || norm.contains(&entry_norm) {
-                    let tracked = observer.tracked_brushes.get(&model_idx)?;
-                    (tracked.absmin.x < tracked.absmax.x
-                        && tracked.absmin.y < tracked.absmax.y
-                        && tracked.absmin.z < tracked.absmax.z)
-                        .then_some((tracked.absmin, tracked.absmax))
-                } else {
-                    None
-                }
-            })
-        }
+            observer
+                .inline_models
+                .iter()
+                .find_map(|(&model_idx, entry)| {
+                    let entry_norm = normalize_match_text(&entry.name);
+                    if entry_norm == norm
+                        || entry_norm.contains(&norm)
+                        || norm.contains(&entry_norm)
+                    {
+                        let tracked = observer.tracked_brushes.get(&model_idx)?;
+                        (tracked.absmin.x < tracked.absmax.x
+                            && tracked.absmin.y < tracked.absmax.y
+                            && tracked.absmin.z < tracked.absmax.z)
+                            .then_some((tracked.absmin, tracked.absmax))
+                    } else {
+                        None
+                    }
+                })
+        }),
     };
     if let Some((mins, maxs)) = bounds_opt {
         for poly_ref in find_overlapping_nav_polys(nav, mins, maxs) {
@@ -1449,14 +1454,10 @@ mod tests {
     use etgold_physics::bg_classes::WP_FLAMETHROWER;
 
     use super::*;
-    use crate::bots::classic_modes::configstrings::{
-        CS_MAIN_ALLIES_OBJECTIVE, CS_OID_TRIGGERS,
-    };
+    use crate::bots::classic_modes::configstrings::{CS_MAIN_ALLIES_OBJECTIVE, CS_OID_TRIGGERS};
     use crate::bots::classic_modes::events::ServerCommandChannel;
     use crate::bots::classic_modes::routes::RouteNode;
-    use crate::bots::classic_modes::types::{
-        ClassicGoal, ClassicGoalKind, ClassicSpawnPoint,
-    };
+    use crate::bots::classic_modes::types::{ClassicGoal, ClassicGoalKind, ClassicSpawnPoint};
     use crate::bots::scheduler::{GoalSlotCaps, blackboard_goal_id};
 
     fn make_oasis_test_goals() -> ClassicMapGoals {
@@ -1544,8 +1545,10 @@ mod tests {
         mg.routes.add_node(
             RouteNode::new("ROUTE_old_city_wall", Vec3::new(350.0, 0.0, 0.0)).with_enabled(false),
         );
-        mg.routes
-            .add_node(RouteNode::new("ROUTE_tunnel", Vec3::new(350.0, -400.0, 0.0)));
+        mg.routes.add_node(RouteNode::new(
+            "ROUTE_tunnel",
+            Vec3::new(350.0, -400.0, 0.0),
+        ));
         mg.routes.add_goal_route(
             "PLANT_South_Pak",
             vec![
@@ -1601,8 +1604,20 @@ old_city_wall
 
         // On load: stage 0, North/South Pak locked invisible, Allies spawn at Allied Camp (1).
         assert_eq!(engine.current_stage(), 0);
-        assert!(!targets.goals.goal(blackboard_goal_id("PLANT_North_Pak")).unwrap().active);
-        assert!(targets.goals.goal(blackboard_goal_id("PLANT_Old_City_Wall")).unwrap().active);
+        assert!(
+            !targets
+                .goals
+                .goal(blackboard_goal_id("PLANT_North_Pak"))
+                .unwrap()
+                .active
+        );
+        assert!(
+            targets
+                .goals
+                .goal(blackboard_goal_id("PLANT_Old_City_Wall"))
+                .unwrap()
+                .active
+        );
         assert_eq!(
             engine.resolve_spawn_command(BotTeam::Allies, BotRoleMask::NONE, targets.goals),
             Some("setspawnpt 1".to_owned())
@@ -1621,9 +1636,27 @@ old_city_wall
         let fx = engine.step(20_000, &[ev], Some(&cs), &[], &mut targets);
         assert!(fx.stage_changed);
         assert_eq!(fx.stage_index, 1);
-        assert!(!targets.goals.goal(blackboard_goal_id("PLANT_Old_City_Wall")).unwrap().active);
-        assert!(targets.goals.goal(blackboard_goal_id("PLANT_North_Pak")).unwrap().active);
-        assert!(targets.goals.goal(blackboard_goal_id("PLANT_South_Pak")).unwrap().active);
+        assert!(
+            !targets
+                .goals
+                .goal(blackboard_goal_id("PLANT_Old_City_Wall"))
+                .unwrap()
+                .active
+        );
+        assert!(
+            targets
+                .goals
+                .goal(blackboard_goal_id("PLANT_North_Pak"))
+                .unwrap()
+                .active
+        );
+        assert!(
+            targets
+                .goals
+                .goal(blackboard_goal_id("PLANT_South_Pak"))
+                .unwrap()
+                .active
+        );
         assert_eq!(
             engine.resolve_spawn_command(BotTeam::Allies, BotRoleMask::NONE, targets.goals),
             Some("setspawnpt 2".to_owned())
@@ -1869,9 +1902,10 @@ global InitializeRoutes = function()
             .goals
             .goal(blackboard_goal_id("DEFEND_north_1"))
             .unwrap();
-        let eff_prio = north_def
-            .props
-            .priority_for(BotTeam::Axis, BotClass::Soldier, north_def.base_priority);
+        let eff_prio =
+            north_def
+                .props
+                .priority_for(BotTeam::Axis, BotClass::Soldier, north_def.base_priority);
         assert!((eff_prio - 0.92).abs() < 1e-4);
     }
 }

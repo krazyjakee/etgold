@@ -360,7 +360,9 @@ fn tokenize_gm(src: &str) -> Result<Vec<Tok>, GmError> {
                 }
             }
             if i >= len || bytes[i] != quote {
-                return Err(GmError::ParseError("unterminated string literal".to_owned()));
+                return Err(GmError::ParseError(
+                    "unterminated string literal".to_owned(),
+                ));
             }
             i += 1;
             push_tok(&mut out, Tok::Str(s))?;
@@ -2012,7 +2014,10 @@ enum GmValue {
     Float(f64),
     Str(String),
     Vec3(Vec3),
-    Aabb { mins: Vec3, maxs: Vec3 },
+    Aabb {
+        mins: Vec3,
+        maxs: Vec3,
+    },
     Table(usize),
     Func(usize),
     Native(NativeFn),
@@ -2302,15 +2307,24 @@ impl GmRuntime {
         let trig_table_id = self.heap.new_table()?;
         if let Some(ti) = info {
             if let Some(ent_num) = ti.entity_num {
-                self.heap
-                    .set(trig_table_id, "Entity".to_owned(), GmValue::Int(i64::from(ent_num)))?;
+                self.heap.set(
+                    trig_table_id,
+                    "Entity".to_owned(),
+                    GmValue::Int(i64::from(ent_num)),
+                )?;
             }
             if let Some(ref name) = ti.entity_name {
-                self.heap
-                    .set(trig_table_id, "EntityName".to_owned(), GmValue::Str(name.clone()))?;
+                self.heap.set(
+                    trig_table_id,
+                    "EntityName".to_owned(),
+                    GmValue::Str(name.clone()),
+                )?;
             }
-            self.heap
-                .set(trig_table_id, "Action".to_owned(), GmValue::Str(ti.action.clone()))?;
+            self.heap.set(
+                trig_table_id,
+                "Action".to_owned(),
+                GmValue::Str(ti.action.clone()),
+            )?;
         } else {
             self.heap.set(
                 trig_table_id,
@@ -2388,16 +2402,22 @@ impl GmRuntime {
             "_ent_num".to_owned(),
             GmValue::Int(i64::from(entity.entity_num)),
         )?;
-        self.heap
-            .set(ent_tid, "_name".to_owned(), GmValue::Str(entity.name.clone()))?;
+        self.heap.set(
+            ent_tid,
+            "_name".to_owned(),
+            GmValue::Str(entity.name.clone()),
+        )?;
         self.heap.set(
             ent_tid,
             "_team".to_owned(),
             GmValue::Int(team_to_omnibot_id(entity.team)),
         )?;
         if let Some(cls) = entity.class {
-            self.heap
-                .set(ent_tid, "_class".to_owned(), GmValue::Int(class_to_omnibot_id(cls)))?;
+            self.heap.set(
+                ent_tid,
+                "_class".to_owned(),
+                GmValue::Int(class_to_omnibot_id(cls)),
+            )?;
         }
         self.heap
             .set(ent_tid, "_pos".to_owned(), GmValue::Vec3(entity.pos))?;
@@ -2476,18 +2496,27 @@ impl GmRuntime {
         // TEAM
         let team_t = self.heap.new_table()?;
         self.heap.set(team_t, "AXIS".to_owned(), GmValue::Int(1))?;
-        self.heap.set(team_t, "ALLIES".to_owned(), GmValue::Int(2))?;
-        self.globals.insert("TEAM".to_owned(), GmValue::Table(team_t));
+        self.heap
+            .set(team_t, "ALLIES".to_owned(), GmValue::Int(2))?;
+        self.globals
+            .insert("TEAM".to_owned(), GmValue::Table(team_t));
 
         // CLASS (Omni-Bot ET IDs: 1=SOLDIER, 2=MEDIC, 3=ENGINEER, 4=FIELDOPS, 5=COVERTOPS)
         let class_t = self.heap.new_table()?;
-        self.heap.set(class_t, "ANYPLAYER".to_owned(), GmValue::Int(0))?;
-        self.heap.set(class_t, "SOLDIER".to_owned(), GmValue::Int(1))?;
-        self.heap.set(class_t, "MEDIC".to_owned(), GmValue::Int(2))?;
-        self.heap.set(class_t, "ENGINEER".to_owned(), GmValue::Int(3))?;
-        self.heap.set(class_t, "FIELDOPS".to_owned(), GmValue::Int(4))?;
-        self.heap.set(class_t, "COVERTOPS".to_owned(), GmValue::Int(5))?;
-        self.globals.insert("CLASS".to_owned(), GmValue::Table(class_t));
+        self.heap
+            .set(class_t, "ANYPLAYER".to_owned(), GmValue::Int(0))?;
+        self.heap
+            .set(class_t, "SOLDIER".to_owned(), GmValue::Int(1))?;
+        self.heap
+            .set(class_t, "MEDIC".to_owned(), GmValue::Int(2))?;
+        self.heap
+            .set(class_t, "ENGINEER".to_owned(), GmValue::Int(3))?;
+        self.heap
+            .set(class_t, "FIELDOPS".to_owned(), GmValue::Int(4))?;
+        self.heap
+            .set(class_t, "COVERTOPS".to_owned(), GmValue::Int(5))?;
+        self.globals
+            .insert("CLASS".to_owned(), GmValue::Table(class_t));
 
         // ROLE (exact bit values matching BotRoleMask)
         let role_t = self.heap.new_table()?;
@@ -2511,10 +2540,14 @@ impl GmRuntime {
             ("ALL", BotRoleMask::ALL),
         ];
         for (name, mask) in role_entries {
-            self.heap
-                .set(role_t, name.to_owned(), GmValue::Int(i64::from(mask.bits())))?;
+            self.heap.set(
+                role_t,
+                name.to_owned(),
+                GmValue::Int(i64::from(mask.bits())),
+            )?;
         }
-        self.globals.insert("ROLE".to_owned(), GmValue::Table(role_t));
+        self.globals
+            .insert("ROLE".to_owned(), GmValue::Table(role_t));
 
         // WEAPON (mapped to exact W:ET WP_* IDs)
         let wep_t = self.heap.new_table()?;
@@ -2558,10 +2591,14 @@ impl GmRuntime {
             ("AKIMBO_COLT", WP_AKIMBO_COLT),
         ];
         for (name, id) in wep_entries {
-            self.heap.set(wep_t, name.to_owned(), GmValue::Int(i64::from(id)))?;
+            self.heap
+                .set(wep_t, name.to_owned(), GmValue::Int(i64::from(id)))?;
         }
-        self.heap
-            .set(wep_t, "AKIMBO_LUGER".to_owned(), GmValue::Int(i64::from(WP_AKIMBO_LUGER)))?;
+        self.heap.set(
+            wep_t,
+            "AKIMBO_LUGER".to_owned(),
+            GmValue::Int(i64::from(WP_AKIMBO_LUGER)),
+        )?;
         self.heap.set(
             wep_t,
             "AKIMBO_SILENCED_COLT".to_owned(),
@@ -2572,13 +2609,23 @@ impl GmRuntime {
             "AKIMBO_SILENCED_LUGER".to_owned(),
             GmValue::Int(i64::from(WP_AKIMBO_SILENCEDLUGER)),
         )?;
-        self.heap
-            .set(wep_t, "GARAND_SCOPE".to_owned(), GmValue::Int(i64::from(WP_GARAND_SCOPE)))?;
-        self.heap
-            .set(wep_t, "K43_SCOPE".to_owned(), GmValue::Int(i64::from(WP_K43_SCOPE)))?;
-        self.heap
-            .set(wep_t, "FG42_SCOPE".to_owned(), GmValue::Int(i64::from(WP_FG42_SCOPE)))?;
-        self.globals.insert("WEAPON".to_owned(), GmValue::Table(wep_t));
+        self.heap.set(
+            wep_t,
+            "GARAND_SCOPE".to_owned(),
+            GmValue::Int(i64::from(WP_GARAND_SCOPE)),
+        )?;
+        self.heap.set(
+            wep_t,
+            "K43_SCOPE".to_owned(),
+            GmValue::Int(i64::from(WP_K43_SCOPE)),
+        )?;
+        self.heap.set(
+            wep_t,
+            "FG42_SCOPE".to_owned(),
+            GmValue::Int(i64::from(WP_FG42_SCOPE)),
+        )?;
+        self.globals
+            .insert("WEAPON".to_owned(), GmValue::Table(wep_t));
 
         // Util.*
         let util_t = self.heap.new_table()?;
@@ -2612,7 +2659,8 @@ impl GmRuntime {
         for (name, f) in util_fns {
             self.heap.set(util_t, name.to_owned(), GmValue::Native(f))?;
         }
-        self.globals.insert("Util".to_owned(), GmValue::Table(util_t));
+        self.globals
+            .insert("Util".to_owned(), GmValue::Table(util_t));
 
         // WeaponTable.*
         let wt_t = self.heap.new_table()?;
@@ -2634,8 +2682,10 @@ impl GmRuntime {
         let mcc_t = self.heap.new_table()?;
         let axis_mcc = self.heap.new_table()?;
         let allies_mcc = self.heap.new_table()?;
-        self.heap.set(mcc_t, "1".to_owned(), GmValue::Table(axis_mcc))?;
-        self.heap.set(mcc_t, "2".to_owned(), GmValue::Table(allies_mcc))?;
+        self.heap
+            .set(mcc_t, "1".to_owned(), GmValue::Table(axis_mcc))?;
+        self.heap
+            .set(mcc_t, "2".to_owned(), GmValue::Table(allies_mcc))?;
         self.heap
             .set(server_t, "MinClassCount".to_owned(), GmValue::Table(mcc_t))?;
         self.server_min_class_tables = [axis_mcc, allies_mcc];
@@ -2663,8 +2713,10 @@ impl GmRuntime {
 
         // Trigger.* constants
         let trig_t = self.heap.new_table()?;
-        self.heap.set(trig_t, "OnEnter".to_owned(), GmValue::Int(1))?;
-        self.heap.set(trig_t, "OnExit".to_owned(), GmValue::Int(2))?;
+        self.heap
+            .set(trig_t, "OnEnter".to_owned(), GmValue::Int(1))?;
+        self.heap
+            .set(trig_t, "OnExit".to_owned(), GmValue::Int(2))?;
         self.globals
             .insert("Trigger".to_owned(), GmValue::Table(trig_t));
 
@@ -2958,17 +3010,13 @@ impl GmRuntime {
                 }
                 Instr::JumpIfFalsePeek(target) => {
                     let truthy = th.stack.last().is_some_and(GmValue::is_truthy);
-                    if !truthy
-                        && let Some(frame) = th.frames.last_mut()
-                    {
+                    if !truthy && let Some(frame) = th.frames.last_mut() {
                         frame.ip = target;
                     }
                 }
                 Instr::JumpIfTruePeek(target) => {
                     let truthy = th.stack.last().is_some_and(GmValue::is_truthy);
-                    if truthy
-                        && let Some(frame) = th.frames.last_mut()
-                    {
+                    if truthy && let Some(frame) = th.frames.last_mut() {
                         frame.ip = target;
                     }
                 }
@@ -3838,7 +3886,10 @@ impl GmRuntime {
                 Ok((v, None))
             }
             NativeFn::EntityIsValid => Ok((
-                GmValue::Bool(matches!(args.first(), Some(GmValue::Table(_) | GmValue::Int(_)))),
+                GmValue::Bool(matches!(
+                    args.first(),
+                    Some(GmValue::Table(_) | GmValue::Int(_))
+                )),
                 None,
             )),
             NativeFn::UtilNoOp => Ok((GmValue::Null, None)),
@@ -4354,10 +4405,7 @@ global InitializeRoutes = function()
         // 1. Infinite loop must terminate with StepLimitExceeded.
         let inf_loop = "global OnMapLoad = function() { while (true) { x = 1; } };";
         let mut rt_loop = GmRuntime::load_script(inf_loop).expect("parse infinite loop");
-        assert_eq!(
-            rt_loop.run_on_map_load(0),
-            Err(GmError::StepLimitExceeded)
-        );
+        assert_eq!(rt_loop.run_on_map_load(0), Err(GmError::StepLimitExceeded));
 
         // 2. Infinite recursion must terminate with StackOverflow.
         let rec = "global boom = function() { boom(); }; \
@@ -4375,10 +4423,7 @@ global InitializeRoutes = function()
             };
         "#;
         let mut rt_str = GmRuntime::load_script(str_bomb).expect("parse str bomb");
-        assert_eq!(
-            rt_str.run_on_map_load(0),
-            Err(GmError::MemoryLimitExceeded)
-        );
+        assert_eq!(rt_str.run_on_map_load(0), Err(GmError::MemoryLimitExceeded));
 
         // 4. Table allocation bomb must terminate with MemoryLimitExceeded.
         let tbl_bomb = r#"
@@ -4398,6 +4443,9 @@ global InitializeRoutes = function()
 
         // 5. Deeply nested parens must fail parsing with AstDepthExceeded (no Rust stack overflow).
         let deep = format!("{}{}{}", "(".repeat(120), "1", ")".repeat(120));
-        assert_eq!(GmRuntime::load_script(&deep), Err(GmError::AstDepthExceeded));
+        assert!(matches!(
+            GmRuntime::load_script(&deep),
+            Err(GmError::AstDepthExceeded)
+        ));
     }
 }

@@ -1,10 +1,10 @@
 use etgold_bsp::{
-    NAV_AREA_CROUCH, NAV_AREA_DROP, NAV_AREA_JUMP_PAD, NAV_AREA_LADDER, NAV_AREA_PRONE,
-    NAV_AREA_TELEPORT, NAV_AREA_WALKABLE, NAV_AREA_WATER,
+    NAV_AREA_CROUCH, NAV_AREA_DROP, NAV_AREA_JUMP_PAD, NAV_AREA_PRONE, NAV_AREA_TELEPORT,
+    NAV_AREA_WALKABLE,
 };
 use etgold_net::{buttons, short2angle};
 use etgold_physics::bg_classes::{WP_KNIFE, WP_LUGER, WP_MP40, WP_PANZERFAUST};
-use etgold_physics::{CollisionWorld, SURF_LADDER, TraceResult};
+use etgold_physics::{CollisionWorld, LinkedEntity, SURF_LADDER, TraceResult};
 use glam::{Vec2, Vec3};
 
 use super::*;
@@ -27,7 +27,7 @@ impl CollisionWorld for MockLadderWorld {
         end: Vec3,
         _mins: Vec3,
         maxs: Vec3,
-        _pass_entity_num: i32,
+        _model_idx: usize,
         _content_mask: u32,
     ) -> TraceResult {
         if end.x + maxs.x >= self.ladder_x && start.x < self.ladder_x {
@@ -40,7 +40,136 @@ impl CollisionWorld for MockLadderWorld {
         TraceResult::clear(end)
     }
 
-    fn point_contents(&self, _point: Vec3, _pass_entity_num: i32) -> u32 {
+    fn capsule_trace(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        model_idx: usize,
+        content_mask: u32,
+    ) -> TraceResult {
+        self.box_trace(start, end, mins, maxs, model_idx, content_mask)
+    }
+
+    fn transformed_box_trace(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        model_idx: usize,
+        content_mask: u32,
+        _origin: Vec3,
+        _angles_deg: Vec3,
+    ) -> TraceResult {
+        self.box_trace(start, end, mins, maxs, model_idx, content_mask)
+    }
+
+    fn transformed_capsule_trace(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        model_idx: usize,
+        content_mask: u32,
+        _origin: Vec3,
+        _angles_deg: Vec3,
+    ) -> TraceResult {
+        self.box_trace(start, end, mins, maxs, model_idx, content_mask)
+    }
+
+    fn point_contents(&self, _point: Vec3, _model_idx: usize) -> u32 {
+        0
+    }
+
+    fn transformed_point_contents(
+        &self,
+        _point: Vec3,
+        _model_idx: usize,
+        _origin: Vec3,
+        _angles_deg: Vec3,
+    ) -> u32 {
+        0
+    }
+
+    fn num_inline_models(&self) -> usize {
+        0
+    }
+
+    fn inline_model_bounds(&self, _model_idx: usize) -> Option<(Vec3, Vec3)> {
+        None
+    }
+
+    fn entity_string(&self) -> &str {
+        ""
+    }
+
+    fn point_leafnum(&self, _point: Vec3) -> usize {
+        0
+    }
+
+    fn box_leafnums(&self, _mins: Vec3, _maxs: Vec3, _max_leaves: usize) -> Vec<usize> {
+        Vec::new()
+    }
+
+    fn leaf_cluster(&self, _leaf_num: usize) -> i32 {
+        0
+    }
+
+    fn leaf_area(&self, _leaf_num: usize) -> i32 {
+        0
+    }
+
+    fn num_clusters(&self) -> usize {
+        1
+    }
+
+    fn in_pvs(&self, _p1: Vec3, _p2: Vec3) -> bool {
+        true
+    }
+
+    fn in_pvs_ignore_portals(&self, _p1: Vec3, _p2: Vec3) -> bool {
+        true
+    }
+
+    fn cluster_pvs(&self, _cluster: i32) -> Option<&[u8]> {
+        None
+    }
+
+    fn adjust_area_portal_state(&mut self, _area1: i32, _area2: i32, _open: bool) {}
+
+    fn areas_connected(&self, _area1: i32, _area2: i32) -> bool {
+        true
+    }
+
+    fn write_area_bits(&self, _area: i32, _out: &mut [u8]) -> usize {
+        0
+    }
+
+    fn link_entity(&mut self, _entity: LinkedEntity) {}
+
+    fn unlink_entity(&mut self, _entity_num: i32) {}
+
+    fn entities_in_box(&self, _mins: Vec3, _maxs: Vec3, _max_count: usize) -> Vec<i32> {
+        Vec::new()
+    }
+
+    fn trace_world_and_entities(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        _pass_entity_num: i32,
+        content_mask: u32,
+        _capsule: bool,
+    ) -> TraceResult {
+        self.box_trace(start, end, mins, maxs, 0, content_mask)
+    }
+
+    fn point_contents_world_and_entities(&self, _point: Vec3, _pass_entity_num: i32) -> u32 {
         0
     }
 }

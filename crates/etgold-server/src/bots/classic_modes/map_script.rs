@@ -306,7 +306,9 @@ impl MapScriptAnalysis {
             let b_low = block.name.to_ascii_lowercase();
             for (hi, handler) in block.handlers.iter().enumerate() {
                 let e_low = handler.event.to_ascii_lowercase();
-                handler_index.entry((b_low.clone(), e_low)).or_insert((bi, hi));
+                handler_index
+                    .entry((b_low.clone(), e_low))
+                    .or_insert((bi, hi));
             }
         }
 
@@ -774,9 +776,9 @@ fn parse_script_command(words: &[&str]) -> Option<MapScriptCommand> {
             block: words[1].trim().to_owned(),
             event: words[2..].join(" "),
         }),
-        "alertentity" if words.len() >= 2 => Some(MapScriptCommand::AlertEntity(
-            words[1].trim().to_owned(),
-        )),
+        "alertentity" if words.len() >= 2 => {
+            Some(MapScriptCommand::AlertEntity(words[1].trim().to_owned()))
+        }
         _ => None,
     }
 }
@@ -806,7 +808,10 @@ fn push_unique_objective(chain: &mut Vec<u8>, obj_num: u8) {
 }
 
 fn push_unique_str(list: &mut Vec<String>, item: &str) {
-    if !list.iter().any(|existing| existing.eq_ignore_ascii_case(item)) {
+    if !list
+        .iter()
+        .any(|existing| existing.eq_ignore_ascii_case(item))
+    {
         list.push(item.to_owned());
     }
 }
@@ -941,10 +946,11 @@ tank
                 Some("Allied Courtyard".to_owned())
             ]
         );
-        assert!(analysis.initial_states.contains(&(
-            "bank_doors_toi".to_owned(),
-            MapScriptEntityState::Invisible
-        )));
+        assert!(
+            analysis
+                .initial_states
+                .contains(&("bank_doors_toi".to_owned(), MapScriptEntityState::Invisible))
+        );
         assert!(analysis.initial_states.contains(&(
             "truck_barrier_1".to_owned(),
             MapScriptEntityState::UnderConstruction
@@ -991,10 +997,11 @@ tank
                 .auto_spawns
                 .contains(&(BotTeam::Allies, "Tank Depot".to_owned()))
         );
-        assert!(tank_tr.entity_states.contains(&(
-            "bank_doors_toi".to_owned(),
-            MapScriptEntityState::Default
-        )));
+        assert!(
+            tank_tr
+                .entity_states
+                .contains(&("bank_doors_toi".to_owned(), MapScriptEntityState::Default))
+        );
     }
 
     #[test]
