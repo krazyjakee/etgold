@@ -161,14 +161,8 @@ impl BotProfileRoster {
     #[must_use]
     pub fn prefix_for_team(&self, team: BotTeam) -> Option<&str> {
         match team {
-            BotTeam::Axis => self
-                .axis_prefix
-                .as_deref()
-                .or(self.bot_prefix.as_deref()),
-            BotTeam::Allies => self
-                .allies_prefix
-                .as_deref()
-                .or(self.bot_prefix.as_deref()),
+            BotTeam::Axis => self.axis_prefix.as_deref().or(self.bot_prefix.as_deref()),
+            BotTeam::Allies => self.allies_prefix.as_deref().or(self.bot_prefix.as_deref()),
             BotTeam::Spectator => self.bot_prefix.as_deref(),
         }
     }
@@ -484,12 +478,20 @@ pub fn canonical_weapon_name_to_et_id(raw: &str, team: BotTeam) -> Option<u8> {
         "mp40" => WP_MP40,
         "thompson" => WP_THOMPSON,
         "smg" => {
-            if is_axis { WP_MP40 } else { WP_THOMPSON }
+            if is_axis {
+                WP_MP40
+            } else {
+                WP_THOMPSON
+            }
         }
         "panzerfaust" | "panzer" => WP_PANZERFAUST,
         "bazooka" => WP_BAZOOKA,
         "rocket" => {
-            if is_axis { WP_PANZERFAUST } else { WP_BAZOOKA }
+            if is_axis {
+                WP_PANZERFAUST
+            } else {
+                WP_BAZOOKA
+            }
         }
         "mobile_mg42" | "mg42" => WP_MOBILE_MG42,
         "mobile_browning" | "browning" => WP_MOBILE_BROWNING,
@@ -501,12 +503,20 @@ pub fn canonical_weapon_name_to_et_id(raw: &str, team: BotTeam) -> Option<u8> {
         "gpg40" => WP_GPG40,
         "m7" => WP_M7,
         "riflegrenade" | "riflenade" => {
-            if is_axis { WP_GPG40 } else { WP_M7 }
+            if is_axis {
+                WP_GPG40
+            } else {
+                WP_M7
+            }
         }
         "k43" | "k43_scope" => WP_K43,
         "garand" | "garand_scope" => WP_GARAND,
         "sniper" => {
-            if is_axis { WP_K43 } else { WP_GARAND }
+            if is_axis {
+                WP_K43
+            } else {
+                WP_GARAND
+            }
         }
         "sten" => WP_STEN,
         "mp34" => WP_MP34,
@@ -819,7 +829,10 @@ voice_frequency = -0.2
         );
         assert_eq!(hans.move_skill, Some(BotMoveSkill::Evasive));
         assert_eq!(hans.preferred_class, Some(BotClass::Engineer));
-        assert_eq!(hans.preferred_weapon_id(BotTeam::Axis), Some(WP_KAR98 as u8));
+        assert_eq!(
+            hans.preferred_weapon_id(BotTeam::Axis),
+            Some(WP_KAR98 as u8)
+        );
         assert!((hans.chat_frequency - 0.20).abs() < 1e-4);
         assert!((hans.voice_frequency - 0.85).abs() < 1e-4);
         assert_eq!(

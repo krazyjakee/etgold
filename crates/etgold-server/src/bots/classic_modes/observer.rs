@@ -272,10 +272,7 @@ impl ClassicWorldObserver {
                     || lower_name.contains("barricade")
                     || lower_name.contains("block")
                     || lower_name.contains("fence")));
-            let initial_origin = ent
-                .get("origin")
-                .and_then(parse_vec3)
-                .unwrap_or(Vec3::ZERO);
+            let initial_origin = ent.get("origin").and_then(parse_vec3).unwrap_or(Vec3::ZERO);
 
             let entry = BspInlineModelEntry {
                 inline_model,
@@ -333,12 +330,11 @@ impl ClassicWorldObserver {
     /// Ingest a single runtime configstring update from `G_SET_CONFIGSTRING`.
     pub fn ingest_configstring(&mut self, index: u16, value: &str, level_time_ms: i32) {
         if self.configstrings.apply(index, value) {
-            self.trigger_bus
-                .push(BotTriggerEvent::ConfigstringUpdated {
-                    index,
-                    value: value.to_owned(),
-                    level_time_ms,
-                });
+            self.trigger_bus.push(BotTriggerEvent::ConfigstringUpdated {
+                index,
+                value: value.to_owned(),
+                level_time_ms,
+            });
         }
     }
 
@@ -414,9 +410,8 @@ impl ClassicWorldObserver {
             seen_models.insert(model_idx);
             let solid_now = obs.is_solid_brush();
             let center = obs.world_center();
-            let moved_open =
-                entry.kind == BspInlineEntityKind::Door
-                    && (!solid_now || center.distance(entry.initial_origin) > 16.0);
+            let moved_open = entry.kind == BspInlineEntityKind::Door
+                && (!solid_now || center.distance(entry.initial_origin) > 16.0);
             let damaged_now = (obs.entity.e_flags & EF_DEAD) != 0 || obs.entity.frame == 2;
 
             if let Some(tracked) = self.tracked_brushes.get_mut(&model_idx) {
@@ -950,7 +945,9 @@ fn find_goal_by_name_or_pos_mut<'a>(
     origin: Vec3,
 ) -> Option<&'a mut ClassicGoal> {
     if !name.is_empty()
-        && let Some(pos) = goals.iter().position(|g| names_loosely_match(&g.name, name))
+        && let Some(pos) = goals
+            .iter()
+            .position(|g| names_loosely_match(&g.name, name))
     {
         return goals.get_mut(pos);
     }

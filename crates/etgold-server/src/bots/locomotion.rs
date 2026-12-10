@@ -1440,19 +1440,15 @@ mod difficulty_and_moveskill_tests {
             BotDifficultyMode::Fixed(BotDifficulty::Expert)
         );
         assert_eq!(
-            BotDifficultyMode::Fixed(BotDifficulty::Normal).resolve_for_bot(
-                42,
-                Some((BotDifficulty::Expert, BotDifficulty::Insane)),
-            ),
+            BotDifficultyMode::Fixed(BotDifficulty::Normal)
+                .resolve_for_bot(42, Some((BotDifficulty::Expert, BotDifficulty::Insane)),),
             BotDifficulty::Normal
         );
 
         let mut seen_distinct = std::collections::HashSet::new();
         for seed in 0..32u64 {
-            let resolved = BotDifficultyMode::PerBotRandom.resolve_for_bot(
-                seed,
-                Some((BotDifficulty::Normal, BotDifficulty::Expert)),
-            );
+            let resolved = BotDifficultyMode::PerBotRandom
+                .resolve_for_bot(seed, Some((BotDifficulty::Normal, BotDifficulty::Expert)));
             assert!((BotDifficulty::Normal..=BotDifficulty::Expert).contains(&resolved));
             seen_distinct.insert(resolved);
         }

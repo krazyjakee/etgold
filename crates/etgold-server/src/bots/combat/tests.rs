@@ -288,15 +288,8 @@ fn moveskill_0_to_4_independently_controls_strafing_crouch_dodge_and_sprint_jump
     let sup = CombatMovementSuppress::default();
 
     // Moveskill 0: stationary, no strafing.
-    let m0 = compute_combat_movement_with_skill(
-        100,
-        100,
-        false,
-        12_000,
-        450.0,
-        BotMoveSkill::None,
-        sup,
-    );
+    let m0 =
+        compute_combat_movement_with_skill(100, 100, false, 12_000, 450.0, BotMoveSkill::None, sup);
     assert_eq!(m0.right_move, 0);
     assert!(!m0.sprint);
 
@@ -325,33 +318,25 @@ fn moveskill_0_to_4_independently_controls_strafing_crouch_dodge_and_sprint_jump
         sup,
     );
     assert!(m2.right_move.abs() > m1.right_move.abs());
-    assert_eq!(m2.up_move, -127, "moveskill 2 crouch-dodges in mid-range duel");
+    assert_eq!(
+        m2.up_move, -127,
+        "moveskill 2 crouch-dodges in mid-range duel"
+    );
     assert!(!m2.sprint);
 
     // Moveskill 3: sprint-strafing + periodic sprint-jumping (t % 2200 < 120).
-    let m3 = compute_combat_movement_with_skill(
-        50,
-        100,
-        false,
-        12_000,
-        450.0,
-        BotMoveSkill::Agile,
-        sup,
-    );
+    let m3 =
+        compute_combat_movement_with_skill(50, 100, false, 12_000, 450.0, BotMoveSkill::Agile, sup);
     assert_eq!(m3.right_move.abs(), 127);
     assert!(m3.sprint);
-    assert_eq!(m3.up_move, 127, "moveskill 3 sprint-jumps in close/mid duel");
+    assert_eq!(
+        m3.up_move, 127,
+        "moveskill 3 sprint-jumps in close/mid duel"
+    );
 
     // Moveskill 4: proactive cover retreat at <= 50 HP where moveskill 1 stays put.
-    let m1_hp48 = compute_combat_movement_with_skill(
-        500,
-        48,
-        false,
-        12_000,
-        450.0,
-        BotMoveSkill::Basic,
-        sup,
-    );
+    let m1_hp48 =
+        compute_combat_movement_with_skill(500, 48, false, 12_000, 450.0, BotMoveSkill::Basic, sup);
     let m4_hp48 = compute_combat_movement_with_skill(
         500,
         48,

@@ -63,7 +63,8 @@ impl BotObserverInbox {
         if self.server_commands.len() >= Self::MAX_SERVER_COMMANDS {
             self.server_commands.pop_front();
         }
-        self.server_commands.push_back((text.to_owned(), level_time_ms));
+        self.server_commands
+            .push_back((text.to_owned(), level_time_ms));
     }
 
     pub(super) fn push_configstring(

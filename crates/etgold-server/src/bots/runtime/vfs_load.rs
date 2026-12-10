@@ -533,11 +533,7 @@ mod tests {
             brushes.extend_from_slice(&6_i32.to_le_bytes());
             brushes.extend_from_slice(&shader.to_le_bytes());
         };
-        push_box(
-            Vec3::new(0.0, 0.0, -32.0),
-            Vec3::new(256.0, 256.0, 0.0),
-            0,
-        );
+        push_box(Vec3::new(0.0, 0.0, -32.0), Vec3::new(256.0, 256.0, 0.0), 0);
         push_box(
             Vec3::new(0.0, 0.0, 192.0),
             Vec3::new(256.0, 256.0, 224.0),

@@ -325,8 +325,7 @@ impl EngineerBrain {
                     prone: go_prone,
                     attack: dist <= 72.0,
                     activate: false,
-                    aim_override: (dist <= 96.0)
-                        .then_some(unarmed_pos + Vec3::new(0.0, 0.0, 4.0)),
+                    aim_override: (dist <= 96.0).then_some(unarmed_pos + Vec3::new(0.0, 0.0, 4.0)),
                     disable_rifle_nade: true,
                 };
             }

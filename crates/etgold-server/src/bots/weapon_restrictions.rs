@@ -477,12 +477,13 @@ impl WeaponRestrictions {
                     (BotClass::Soldier, WP_PANZERFAUST | WP_BAZOOKA) => {
                         (if is_axis { WP_PANZERFAUST } else { WP_BAZOOKA }) as u8
                     }
-                    (BotClass::Soldier, WP_MOBILE_MG42 | WP_MOBILE_BROWNING) => (if is_axis {
-                        WP_MOBILE_MG42
-                    } else {
-                        WP_MOBILE_BROWNING
-                    })
-                        as u8,
+                    (BotClass::Soldier, WP_MOBILE_MG42 | WP_MOBILE_BROWNING) => {
+                        (if is_axis {
+                            WP_MOBILE_MG42
+                        } else {
+                            WP_MOBILE_BROWNING
+                        }) as u8
+                    }
                     (BotClass::Soldier, WP_MORTAR | WP_MORTAR2) => {
                         (if is_axis { WP_MORTAR2 } else { WP_MORTAR }) as u8
                     }

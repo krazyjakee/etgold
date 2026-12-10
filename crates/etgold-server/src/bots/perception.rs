@@ -751,9 +751,8 @@ impl BotPerception {
 
         // 3. Expire stale target memory entries according to difficulty memory span.
         let memory_ms = observer.target_memory_ms();
-        self.targets.retain(|_, t| {
-            t.currently_visible || now.saturating_sub(t.last_seen_ms) <= memory_ms
-        });
+        self.targets
+            .retain(|_, t| t.currently_visible || now.saturating_sub(t.last_seen_ms) <= memory_ms);
 
         self.best_target()
     }
@@ -1071,9 +1070,8 @@ mod tests {
         }];
         let ms0 = evaluate_hazard_avoidance_with_skill(Vec3::ZERO, &grenade, BotMoveSkill::None)
             .expect("still computes walk-out direction");
-        let ms4 =
-            evaluate_hazard_avoidance_with_skill(Vec3::ZERO, &grenade, BotMoveSkill::Evasive)
-                .expect("evasive bot sprints and crouches");
+        let ms4 = evaluate_hazard_avoidance_with_skill(Vec3::ZERO, &grenade, BotMoveSkill::Evasive)
+            .expect("evasive bot sprints and crouches");
         assert!(!ms0.should_sprint && !ms0.should_crouch);
         assert!(ms4.should_sprint && ms4.should_crouch);
         assert!(ms4.safe_point.length() > ms0.safe_point.length());

@@ -493,7 +493,11 @@ fn infer_announcement_team(lower: &str) -> Option<BotTeam> {
     let axis_pos = lower.find("axis");
     let allies_pos = lower.find("allied").or_else(|| lower.find("allies"));
     match (axis_pos, allies_pos) {
-        (Some(a), Some(b)) => Some(if a < b { BotTeam::Axis } else { BotTeam::Allies }),
+        (Some(a), Some(b)) => Some(if a < b {
+            BotTeam::Axis
+        } else {
+            BotTeam::Allies
+        }),
         (Some(_), None) => Some(BotTeam::Axis),
         (None, Some(_)) => Some(BotTeam::Allies),
         (None, None) => None,
@@ -537,10 +541,8 @@ mod tests {
 
     #[test]
     fn parses_et_server_commands_into_typed_trigger_events() {
-        let planted = parse_server_command_to_triggers(
-            "cpm \"^3Planted at the Old City Wall!\"",
-            1_000,
-        );
+        let planted =
+            parse_server_command_to_triggers("cpm \"^3Planted at the Old City Wall!\"", 1_000);
         assert_eq!(planted.len(), 2);
         assert!(matches!(
             &planted[0],
@@ -580,10 +582,8 @@ mod tests {
             })
         ));
 
-        let stolen = parse_server_command_to_triggers(
-            "cp \"Allies have stolen the Gold Bars!\"",
-            4_000,
-        );
+        let stolen =
+            parse_server_command_to_triggers("cp \"Allies have stolen the Gold Bars!\"", 4_000);
         assert!(matches!(
             stolen.get(1),
             Some(BotTriggerEvent::FlagStolen {
@@ -592,10 +592,8 @@ mod tests {
             })
         ));
 
-        let tank_dmg = parse_server_command_to_triggers(
-            "wm_announce \"The Tank has been damaged!\"",
-            5_000,
-        );
+        let tank_dmg =
+            parse_server_command_to_triggers("wm_announce \"The Tank has been damaged!\"", 5_000);
         assert!(matches!(
             tank_dmg.get(1),
             Some(BotTriggerEvent::MoverDamaged { .. })

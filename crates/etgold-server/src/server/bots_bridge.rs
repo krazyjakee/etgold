@@ -330,7 +330,8 @@ impl super::DedicatedServer {
                 .bot_observer_inbox
                 .drain_for_server(self.state.server_id);
             for (index, value, ts) in cs_updates {
-                self.bot_runtime.ingest_classic_configstring(index, &value, ts);
+                self.bot_runtime
+                    .ingest_classic_configstring(index, &value, ts);
             }
             for (cmd, ts) in cmd_updates {
                 self.bot_runtime.ingest_classic_server_command(&cmd, ts);

@@ -672,10 +672,8 @@ fn engineer_parity_hitbox_stance_cover_repair_mineable_soil_and_rifle_nade_balli
 
     // 1. Live hitbox work aim clamps squarely inside constructible/explosive bbox and drops prone
     //    when under fire in close reach.
-    let hitbox = HitboxBounds::from_mins_maxs(
-        Vec3::new(40.0, -30.0, 0.0),
-        Vec3::new(100.0, 30.0, 64.0),
-    );
+    let hitbox =
+        HitboxBounds::from_mins_maxs(Vec3::new(40.0, -30.0, 0.0), Vec3::new(100.0, 30.0, 64.0));
     let exact = compute_hitbox_work_aim(Vec3::ZERO, hitbox);
     assert!((40.0..=100.0).contains(&exact.x));
     assert!((-30.0..=30.0).contains(&exact.y));
@@ -1094,7 +1092,14 @@ fn soldier_parity_mobile_mg_sweep_feather_mortar_mission_and_panzer_flamer_safet
         ..SoldierSkillInput::from_base(mg_base)
     });
     assert!(sold.is_mg_cooling());
-    assert!(matches!(hot, ClassAction::MoveAndUse { attack: false, prone: true, .. }));
+    assert!(matches!(
+        hot,
+        ClassAction::MoveAndUse {
+            attack: false,
+            prone: true,
+            ..
+        }
+    ));
 
     let cool = sold.step_full(&SoldierSkillInput {
         weapon_heat_frac: 0.35,
@@ -1102,7 +1107,14 @@ fn soldier_parity_mobile_mg_sweep_feather_mortar_mission_and_panzer_flamer_safet
         ..SoldierSkillInput::from_base(mg_base)
     });
     assert!(!sold.is_mg_cooling());
-    assert!(matches!(cool, ClassAction::MoveAndUse { attack: true, prone: true, .. }));
+    assert!(matches!(
+        cool,
+        ClassAction::MoveAndUse {
+            attack: true,
+            prone: true,
+            ..
+        }
+    ));
 
     // Sweeping without visible enemy shifts aim yaw smoothly across consecutive ticks.
     let sweep1 = sold.sweep_mobile_mg_aim(Vec3::ZERO, 0.0, 45.0, 200);
@@ -1110,10 +1122,7 @@ fn soldier_parity_mobile_mg_sweep_feather_mortar_mission_and_panzer_flamer_safet
     assert!((sweep1.y - sweep2.y).abs() > 1.0);
 
     // 2. Mobile Mortar refuses indoor fire, skips friendly-occupied targets, and cycles vectors.
-    let mortar_targets = [
-        Vec3::new(1_800.0, 0.0, 0.0),
-        Vec3::new(2_200.0, 400.0, 0.0),
-    ];
+    let mortar_targets = [Vec3::new(1_800.0, 0.0, 0.0), Vec3::new(2_200.0, 400.0, 0.0)];
     let mortar_base = SoldierTickInput {
         team: BotTeam::Axis,
         primary_weapon: WP_MORTAR2_SET as u8,

@@ -439,10 +439,7 @@ impl FieldOpsBrain {
     }
 }
 
-fn pick_priority_ammo_ally(
-    origin: Vec3,
-    allies: &[PriorityAmmoAlly],
-) -> Option<PriorityAmmoAlly> {
+fn pick_priority_ammo_ally(origin: Vec3, allies: &[PriorityAmmoAlly]) -> Option<PriorityAmmoAlly> {
     let mut best: Option<(f32, PriorityAmmoAlly)> = None;
     for &ally in allies {
         if !ally.requested_ammo && !ally.needs_ammo {

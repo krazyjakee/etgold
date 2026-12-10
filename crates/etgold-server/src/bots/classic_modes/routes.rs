@@ -352,8 +352,9 @@ impl RouteTable {
         let text = match event {
             BotTriggerEvent::ObjectiveDestroyed { target_text, .. }
             | BotTriggerEvent::ConstructibleBuilt { target_text, .. }
+            | BotTriggerEvent::ConstructibleDestroyed { target_text, .. }
             | BotTriggerEvent::CheckpointCaptured { target_text, .. } => target_text.as_str(),
-            BotTriggerEvent::RawAnnouncement { text, .. } => text.as_str(),
+            BotTriggerEvent::ObjectiveAnnouncement { clean_text, .. } => clean_text.as_str(),
             _ => return 0,
         };
         let lower_text = text.to_ascii_lowercase();
@@ -613,7 +614,10 @@ mod tests {
             RouteNode::new("ROUTE_old_city_wall", Vec3::new(300.0, -250.0, 0.0))
                 .with_enabled(false),
         );
-        table.add_node(RouteNode::new("ROUTE_tunnel", Vec3::new(-300.0, -250.0, 0.0)));
+        table.add_node(RouteNode::new(
+            "ROUTE_tunnel",
+            Vec3::new(-300.0, -250.0, 0.0),
+        ));
         table.add_goal_route(
             "PLANT_South_Pak",
             vec![
@@ -637,7 +641,7 @@ mod tests {
         let toggled = table.apply_trigger_event(&BotTriggerEvent::ObjectiveDestroyed {
             target_text: "Old City Wall".to_owned(),
             team: Some(BotTeam::Allies),
-            time_ms: 12_000,
+            level_time_ms: 12_000,
         });
         assert_eq!(toggled, 1);
 

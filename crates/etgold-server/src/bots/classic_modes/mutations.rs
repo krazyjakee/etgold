@@ -16,10 +16,7 @@ const MAX_NAME_LEN: usize = 256;
 #[must_use]
 pub fn goal_name_matches_pattern(name: &str, pattern: &str) -> bool {
     let trimmed_pat = pattern.trim();
-    if trimmed_pat.is_empty()
-        || trimmed_pat.len() > MAX_PATTERN_LEN
-        || name.len() > MAX_NAME_LEN
-    {
+    if trimmed_pat.is_empty() || trimmed_pat.len() > MAX_PATTERN_LEN || name.len() > MAX_NAME_LEN {
         return false;
     }
 

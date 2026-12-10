@@ -205,7 +205,11 @@ const CLASS_LIMIT_CVARS: [(BotClass, &str, &str); 5] = [
     (BotClass::Medic, "bot_min_medic", "bot_max_medic"),
     (BotClass::Engineer, "bot_min_engineer", "bot_max_engineer"),
     (BotClass::FieldOps, "bot_min_fieldops", "bot_max_fieldops"),
-    (BotClass::CovertOps, "bot_min_covertops", "bot_max_covertops"),
+    (
+        BotClass::CovertOps,
+        "bot_min_covertops",
+        "bot_max_covertops",
+    ),
 ];
 
 fn parse_team_limit_cap(raw: &str, team_size: usize) -> Option<usize> {
@@ -279,12 +283,7 @@ impl ClassManager {
     }
 
     /// Configure a stage-specific [`TeamClassLimits`] override for `(stage_index, team)`.
-    pub fn set_stage_limits(
-        &mut self,
-        stage_index: u32,
-        team: BotTeam,
-        limits: TeamClassLimits,
-    ) {
+    pub fn set_stage_limits(&mut self, stage_index: u32, team: BotTeam, limits: TeamClassLimits) {
         if matches!(team, BotTeam::Axis | BotTeam::Allies) {
             self.stage_overrides.insert((stage_index, team), limits);
         }
@@ -428,7 +427,12 @@ impl ClassManager {
             (BotClass::FieldOps, projected * 0.18),
             (
                 BotClass::Soldier,
-                projected * if demand.needs_anti_vehicle { 0.22 } else { 0.15 },
+                projected
+                    * if demand.needs_anti_vehicle {
+                        0.22
+                    } else {
+                        0.15
+                    },
             ),
             (
                 BotClass::CovertOps,
@@ -479,7 +483,10 @@ impl ClassManager {
         without_self.remove(current_class);
 
         // 1. Current class exceeds its hard cap (e.g. stage changed or a human took the slot).
-        if limits.rule(current_class).exceeds_max(roster.count(current_class)) {
+        if limits
+            .rule(current_class)
+            .exceeds_max(roster.count(current_class))
+        {
             let next = self.choose_class(team, &without_self, demand, preferred);
             return (next != current_class).then_some(next);
         }
@@ -488,8 +495,7 @@ impl ClassManager {
         let cur_rule = limits.rule(current_class);
         let after_leave = without_self.count(current_class);
         let can_leave = after_leave >= cur_rule.min
-            && (after_leave > 0
-                || !matches!(current_class, BotClass::Medic | BotClass::Engineer));
+            && (after_leave > 0 || !matches!(current_class, BotClass::Medic | BotClass::Engineer));
         if !can_leave {
             return None;
         }

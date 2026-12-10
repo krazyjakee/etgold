@@ -8,9 +8,9 @@ use etgold_cvar::{CmdArgs, CvarFlags, strip_colors};
 use etgold_net::EtGoldServerMode;
 
 use crate::bots::{
-    BOT_NAME_TAG, BotCommand, BotDifficulty, BotFillMode, BotTeam, MAX_BOT_SLOTS,
-    load_omnibot_cfg, load_or_bake_navmesh_from_vfs, omnibot_difficulty_to_native,
-    omnibot_max_bots_per_team_cap, parse_omnibot_class_token, sanitize_bot_name,
+    BOT_NAME_TAG, BotCommand, BotDifficulty, BotFillMode, BotTeam, MAX_BOT_SLOTS, load_omnibot_cfg,
+    load_or_bake_navmesh_from_vfs, omnibot_difficulty_to_native, omnibot_max_bots_per_team_cap,
+    parse_omnibot_class_token, sanitize_bot_name,
 };
 use crate::client::ClientSlotState;
 use crate::interest::EntityTeam;

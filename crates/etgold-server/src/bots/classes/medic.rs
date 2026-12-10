@@ -276,8 +276,7 @@ impl MedicBrain {
                 .filter(|a| {
                     let vip = matches!(
                         a.role,
-                        MedicAllyRole::ObjectiveCarrier
-                            | MedicAllyRole::PlantingOrBuildingEngineer
+                        MedicAllyRole::ObjectiveCarrier | MedicAllyRole::PlantingOrBuildingEngineer
                     );
                     let needs_topoff = a.base.health < a.base.max_health
                         || (!base.enemy_nearby && a.base.health < a.base.max_health + 12);
@@ -316,10 +315,7 @@ impl MedicBrain {
         }
 
         // 5. Self-heal when injured (< 60% HP).
-        if base.pack_charge_ready
-            && base.health > 0
-            && base.health < (base.max_health * 60) / 100
-        {
+        if base.pack_charge_ready && base.health > 0 && base.health < (base.max_health * 60) / 100 {
             return ClassAction::MoveAndUse {
                 target_pos: base.origin,
                 weapon_id: WP_MEDKIT as u8,

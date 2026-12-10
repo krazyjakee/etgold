@@ -263,11 +263,9 @@ impl SoldierBrain {
                 self.mg_overheat_cooling = false;
             }
 
-            let half_arc = input
-                .mobile_mg_spot
-                .map_or(MOBILE_MG_HALF_ARC_DEG, |s| {
-                    s.half_arc_deg.clamp(15.0, MOBILE_MG_HALF_ARC_DEG)
-                });
+            let half_arc = input.mobile_mg_spot.map_or(MOBILE_MG_HALF_ARC_DEG, |s| {
+                s.half_arc_deg.clamp(15.0, MOBILE_MG_HALF_ARC_DEG)
+            });
             let out_of_arc_dmg = base.is_deployed
                 && base
                     .damage_source_yaw

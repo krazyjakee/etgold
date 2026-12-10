@@ -245,9 +245,7 @@ impl ClassicPlayerCs {
             .get("lc")
             .map_or(class, |v| BotClass::from_et_class(q_atoi(v)));
         let weapon = info.get("w").map_or(0, q_atoi);
-        let disguised = info
-            .get("dn")
-            .is_some_and(|dn| !dn.trim().is_empty())
+        let disguised = info.get("dn").is_some_and(|dn| !dn.trim().is_empty())
             || info.get("dr").is_some_and(|dr| q_atoi(dr) > 0);
         Some(Self {
             client_num,

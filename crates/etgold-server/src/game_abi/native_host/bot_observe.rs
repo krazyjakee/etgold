@@ -194,13 +194,8 @@ pub(crate) fn classify_world_hazards(
                         fuse_remaining_ms: Some(500),
                     });
                 }
-                WP_SMOKE_MARKER
-                | WP_ARTY
-                | WP_MORTAR
-                | WP_MORTAR_SET
-                | WP_MORTAR2
-                | WP_MORTAR2_SET
-                | WP_MOD_ARTILLERY => {
+                WP_SMOKE_MARKER | WP_ARTY | WP_MORTAR | WP_MORTAR_SET | WP_MORTAR2
+                | WP_MORTAR2_SET | WP_MOD_ARTILLERY => {
                     out.push(WorldHazard {
                         kind: HazardKind::AirstrikeMarker,
                         origin,

@@ -51,8 +51,12 @@ impl ClassicMapGoals {
                 g.active && g.props.is_available_for(team) && goal_relevant_to_team(g, team)
             })
             .max_by(|a, b| {
-                let pa = a.props.priority_for(team, BotClass::Soldier, a.base_priority);
-                let pb = b.props.priority_for(team, BotClass::Soldier, b.base_priority);
+                let pa = a
+                    .props
+                    .priority_for(team, BotClass::Soldier, a.base_priority);
+                let pb = b
+                    .props
+                    .priority_for(team, BotClass::Soldier, b.base_priority);
                 pa.total_cmp(&pb)
             })
             .map(|g| g.pos);
@@ -549,8 +553,8 @@ impl ClassicMapGoals {
                         let target = if waypoints.is_empty() {
                             use_pos
                         } else {
-                            let step = ((ctx.now_ms / 8_000) as usize + ctx.client_num)
-                                % waypoints.len();
+                            let step =
+                                ((ctx.now_ms / 8_000) as usize + ctx.client_num) % waypoints.len();
                             waypoints[step]
                         };
                         let d_pen = distance_falloff(ctx.origin, target, 3_500.0);

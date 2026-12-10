@@ -816,44 +816,52 @@ mod routed_tests {
             // poly 0 -> 1, 2
             NavLink {
                 target: p1,
+                edge: 1,
                 portal_left: verts[4],
                 portal_right: verts[1],
             },
             NavLink {
                 target: p2,
+                edge: 2,
                 portal_left: verts[3],
                 portal_right: verts[4],
             },
             // poly 1 -> 0, 3
             NavLink {
                 target: p0,
+                edge: 3,
                 portal_left: verts[1],
                 portal_right: verts[4],
             },
             NavLink {
                 target: p3,
+                edge: 2,
                 portal_left: verts[4],
                 portal_right: verts[5],
             },
             // poly 2 -> 0, 3
             NavLink {
                 target: p0,
+                edge: 0,
                 portal_left: verts[4],
                 portal_right: verts[3],
             },
             NavLink {
                 target: p3,
+                edge: 1,
                 portal_left: verts[7],
                 portal_right: verts[4],
             },
             // poly 3 -> 1, 2
             NavLink {
                 target: p1,
+                edge: 0,
                 portal_left: verts[5],
                 portal_right: verts[4],
             },
             NavLink {
                 target: p2,
+                edge: 3,
                 portal_left: verts[4],
                 portal_right: verts[7],
             },

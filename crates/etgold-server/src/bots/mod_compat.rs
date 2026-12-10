@@ -8,11 +8,10 @@
 use etgold_cvar::CvarRegistry;
 use etgold_physics::bg_classes::{
     WP_AKIMBO_COLT, WP_AKIMBO_LUGER, WP_AKIMBO_SILENCEDCOLT, WP_AKIMBO_SILENCEDLUGER, WP_BAZOOKA,
-    WP_CARBINE, WP_COLT, WP_FG42, WP_FLAMETHROWER, WP_GARAND, WP_GPG40, WP_K43, WP_KAR98,
-    WP_KNIFE, WP_KNIFE_KABAR, WP_LUGER, WP_M7, WP_MOBILE_BROWNING, WP_MOBILE_BROWNING_SET,
-    WP_MOBILE_MG42, WP_MOBILE_MG42_SET, WP_MORTAR, WP_MORTAR_SET, WP_MORTAR2, WP_MORTAR2_SET,
-    WP_MP34, WP_MP40, WP_NONE, WP_PANZERFAUST, WP_SILENCED_COLT, WP_SILENCER, WP_STEN,
-    WP_THOMPSON,
+    WP_CARBINE, WP_COLT, WP_FG42, WP_FLAMETHROWER, WP_GARAND, WP_GPG40, WP_K43, WP_KAR98, WP_KNIFE,
+    WP_KNIFE_KABAR, WP_LUGER, WP_M7, WP_MOBILE_BROWNING, WP_MOBILE_BROWNING_SET, WP_MOBILE_MG42,
+    WP_MOBILE_MG42_SET, WP_MORTAR, WP_MORTAR_SET, WP_MORTAR2, WP_MORTAR2_SET, WP_MP34, WP_MP40,
+    WP_NONE, WP_PANZERFAUST, WP_SILENCED_COLT, WP_SILENCER, WP_STEN, WP_THOMPSON,
 };
 
 use super::combat::{WeaponCategory, weapon_combat_spec};
@@ -379,11 +378,13 @@ const fn is_valid_primary_for_class(wp: u8, class: BotClass, allow_legacy: bool)
         }
         BotClass::Medic | BotClass::FieldOps => matches!(id, WP_MP40 | WP_THOMPSON),
         BotClass::Engineer => {
-            matches!(id, WP_MP40 | WP_THOMPSON | WP_KAR98 | WP_CARBINE | WP_GPG40 | WP_M7)
+            matches!(
+                id,
+                WP_MP40 | WP_THOMPSON | WP_KAR98 | WP_CARBINE | WP_GPG40 | WP_M7
+            )
         }
         BotClass::CovertOps => {
-            matches!(id, WP_STEN | WP_FG42 | WP_K43 | WP_GARAND)
-                || (allow_legacy && id == WP_MP34)
+            matches!(id, WP_STEN | WP_FG42 | WP_K43 | WP_GARAND) || (allow_legacy && id == WP_MP34)
         }
     }
 }
@@ -513,7 +514,10 @@ mod tests {
 
         let nq = ModBotCompat::from_cvars(&nq_cvars);
         assert_eq!(nq.mod_kind(), EtModKind::NoQuarter);
-        assert_eq!(nq.get_cvar_str(&nq_cvars, ModCvarKey::MaxPanzers), Some("1"));
+        assert_eq!(
+            nq.get_cvar_str(&nq_cvars, ModCvarKey::MaxPanzers),
+            Some("1")
+        );
         assert_eq!(
             nq.get_cvar_str(&nq_cvars, ModCvarKey::MaxRiflegrenades),
             Some("0")

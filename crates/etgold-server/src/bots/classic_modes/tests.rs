@@ -529,7 +529,10 @@ fn world_observer_trigger_bus_and_player_transitions_sync_goals_in_one_tick() {
     );
     assert!(goals.goals.iter().any(|g| {
         g.name == "command_post"
-            && matches!(g.kind, ClassicGoalKind::BuildConstructible { built: true, .. })
+            && matches!(
+                g.kind,
+                ClassicGoalKind::BuildConstructible { built: true, .. }
+            )
     }));
     assert!(goals.goals.iter().any(|g| {
         g.name == "old_city_flag"
@@ -574,7 +577,11 @@ fn world_observer_trigger_bus_and_player_transitions_sync_goals_in_one_tick() {
             .any(|e| matches!(e, BotTriggerEvent::PlayerRevived { slot_idx: 1, .. }))
     );
     assert!(goals.goals.iter().any(|g| {
-        g.name == "tank" && matches!(g.kind, ClassicGoalKind::EscortVehicle { damaged: false, .. })
+        g.name == "tank"
+            && matches!(
+                g.kind,
+                ClassicGoalKind::EscortVehicle { damaged: false, .. }
+            )
     }));
     assert!(goals.goals.iter().any(|g| {
         g.name == "fuel_depot_gate"
@@ -698,19 +705,17 @@ fn full_omnibot_mapgoal_taxonomy_selection_and_scoring() {
     let bb = TeamBlackboard::new();
 
     // 1. Combat & positional: ATTACK, DEFEND, CAMP, SNIPE, PATROL.
-    let check_single = |goal: ClassicGoal,
-                        team: BotTeam,
-                        class: BotClass,
-                        expected: ClassicActionKind| {
-        let mut mg = ClassicMapGoals::default();
-        mg.add_goal(goal);
-        let ctx = base_ctx(team, class);
-        let dec = mg
-            .select_goal(&ctx, &bb, ClassicGameMode::Objective)
-            .expect("expected goal decision");
-        assert_eq!(dec.action, expected);
-        dec
-    };
+    let check_single =
+        |goal: ClassicGoal, team: BotTeam, class: BotClass, expected: ClassicActionKind| {
+            let mut mg = ClassicMapGoals::default();
+            mg.add_goal(goal);
+            let ctx = base_ctx(team, class);
+            let dec = mg
+                .select_goal(&ctx, &bb, ClassicGameMode::Objective)
+                .expect("expected goal decision");
+            assert_eq!(dec.action, expected);
+            dec
+        };
 
     check_single(
         ClassicGoal::new(
@@ -1012,12 +1017,7 @@ fn full_omnibot_mapgoal_taxonomy_selection_and_scoring() {
         .select_goal(&slot1, &bb, ClassicGameMode::Objective)
         .expect("escort slot");
     assert_eq!(escort_dec.action, ClassicActionKind::EscortSlot);
-    assert!(
-        escort_dec
-            .target_pos
-            .distance(Vec3::new(400.0, 100.0, 0.0))
-            < 1e-2
-    );
+    assert!(escort_dec.target_pos.distance(Vec3::new(400.0, 100.0, 0.0)) < 1e-2);
 
     check_single(
         ClassicGoal::new(
@@ -1206,10 +1206,7 @@ fn omnibot_runtime_mutation_apis_and_blackboard_slot_caps() {
     );
 
     // SetGoalRole / ClearGoalRole dynamically gates DEFEND_pump_1.
-    assert_eq!(
-        mg.set_goal_role("DEFEND_pump_1", BotRoleMask::DEFENDER2),
-        1
-    );
+    assert_eq!(mg.set_goal_role("DEFEND_pump_1", BotRoleMask::DEFENDER2), 1);
     let axis_no_role = base_ctx(BotTeam::Axis, BotClass::Soldier);
     assert!(
         mg.select_goal(&axis_no_role, &bb, ClassicGameMode::Objective)
