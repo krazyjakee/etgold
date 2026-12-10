@@ -116,6 +116,31 @@ a:focus-visible {
   align-items: center;
 }
 
+.nav-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  transition: border-color 0.12s ease, color 0.12s ease, background-color 0.12s ease;
+}
+
+.nav-icon-btn:hover,
+.nav-icon-btn:focus-visible {
+  border-color: var(--accent-gold);
+  background: var(--bg-elevated);
+  color: var(--accent-gold);
+  text-decoration: none;
+}
+
+.nav-icon-btn svg {
+  width: 17px;
+  height: 17px;
+  display: block;
+}
+
 .site-nav a {
   color: var(--text-muted);
   font-size: 0.88rem;
@@ -185,6 +210,7 @@ a:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 8px;
   padding: 11px 20px;
   font-size: 0.94rem;
   font-weight: 700;
@@ -193,6 +219,25 @@ a:focus-visible {
   border: 1px solid var(--border);
   cursor: pointer;
   transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.btn svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.title-with-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.title-icon {
+  width: 20px;
+  height: 20px;
+  color: var(--accent-gold);
+  flex-shrink: 0;
 }
 
 .btn-primary {
@@ -606,7 +651,14 @@ tbody tr:nth-child(even) {
 .footer-links {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px 18px;
+}
+
+.footer-social {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 @media (max-width: 860px) {
