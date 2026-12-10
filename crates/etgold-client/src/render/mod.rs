@@ -9,6 +9,7 @@
 //! - `fogvars` / `waterfogvars` / server fog (`fog`), flares & coronas (`flares`)
 //! - Runtime shader remaps (`shader_remap`)
 
+pub mod bot_debug;
 pub mod bsp_loader;
 pub mod capture_points;
 pub mod characters;
@@ -243,6 +244,7 @@ impl Plugin for EtRenderPlugin {
             egw_world::impostor::EgwImpostorMaterialPlugin,
             egw_world::grass::EgwGrassMaterialPlugin,
             capture_points::CapturePointsRenderPlugin,
+            bot_debug::BotDebugRenderPlugin,
         ));
         if !app.is_plugin_added::<WireframePlugin>() {
             app.add_plugins(WireframePlugin::default());

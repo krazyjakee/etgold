@@ -1,4 +1,7 @@
+mod authoring;
 mod commands;
+#[cfg(test)]
+mod commands_tests;
 
 use std::time::Instant;
 
@@ -7,10 +10,11 @@ use super::engine_bridge::ServerState;
 use super::snapshots::team_from_player_state;
 use super::territory_bridge::AUTO_SQUAD_INTERVAL_MS;
 use crate::bots::{
-    BotFillMode, BotMatchPhase, BotPlayerObservation, BotWorldContext, SpawnedBotSlot,
-    build_bot_userinfo,
+    BotDebugAuthContext, BotDebugBotInput, BotDebugCamera, BotDebugWorldView, BotFillMode,
+    BotMatchPhase, BotPlayerObservation, BotWorldContext, SpawnedBotSlot, build_bot_userinfo,
 };
 use crate::client::{ClientSlotState, ServerClient};
+use crate::game_abi::GameEngineBridge;
 use crate::interest::EntityTeam;
 
 impl super::DedicatedServer {
@@ -204,13 +208,37 @@ impl super::DedicatedServer {
             self.bot_runtime.manager.config.min_players =
                 configured_min.max(total_humans.saturating_add(min_bots_floor));
         }
-        let res = self.bot_runtime.manager.reconcile_quota(
-            max_clients,
-            human_axis,
-            human_allies,
-            &occupied,
-            false,
-        );
+        let res = if !self.bot_runtime.balance_teams {
+            let preview = self.bot_runtime.manager.plan_quota(
+                max_clients,
+                human_axis,
+                human_allies,
+                false,
+            );
+            if preview.add_axis == 0
+                && preview.add_allies == 0
+                && preview.kick_axis == 0
+                && preview.kick_allies == 0
+            {
+                Default::default()
+            } else {
+                self.bot_runtime.manager.reconcile_quota(
+                    max_clients,
+                    human_axis,
+                    human_allies,
+                    &occupied,
+                    false,
+                )
+            }
+        } else {
+            self.bot_runtime.manager.reconcile_quota(
+                max_clients,
+                human_axis,
+                human_allies,
+                &occupied,
+                false,
+            )
+        };
         self.bot_runtime.manager.config.min_players = configured_min;
 
         let mut roster_changed = false;
@@ -338,7 +366,7 @@ impl super::DedicatedServer {
             }
         }
 
-        if self.bot_runtime.manager.bot_count() == 0 {
+        if self.bot_runtime.manager.bot_count() == 0 || self.bot_runtime.bots_paused {
             return;
         }
 
@@ -464,6 +492,96 @@ impl super::DedicatedServer {
                 .hosts
                 .active_mut()
                 .client_think(slot_idx as i32, &mut self.state);
+        }
+
+        if self.bot_debug.has_active_subscribers() {
+            self.publish_bot_debug_snapshots(&players);
+        }
+    }
+
+    pub(in crate::server) fn bot_debug_auth_for_slot(&self, slot_idx: usize) -> BotDebugAuthContext {
+        let sv_cheats = self.state.cvars.get_i32("sv_cheats").unwrap_or(0) != 0;
+        let Some(client) = self.state.clients.get(slot_idx).and_then(Option::as_ref) else {
+            return BotDebugAuthContext::default();
+        };
+        BotDebugAuthContext {
+            is_etgold_client: client.etgold_info.is_some(),
+            is_bot: client.is_bot,
+            sv_cheats,
+            is_admin_or_dev: client.addr.ip().is_loopback(),
+        }
+    }
+
+    pub(in crate::server) fn bot_debug_camera_for_slot(&self, slot_idx: usize) -> BotDebugCamera {
+        let ps = self.hosts.active().client_player_state(slot_idx as i32);
+        let pitch = ps.viewangles.x.to_radians();
+        let yaw = ps.viewangles.y.to_radians();
+        let (sp, cp) = pitch.sin_cos();
+        let (sy, cy) = yaw.sin_cos();
+        BotDebugCamera {
+            origin: ps.origin + glam::Vec3::new(0.0, 0.0, ps.viewheight as f32),
+            forward: glam::Vec3::new(cp * cy, cp * sy, -sp),
+        }
+    }
+
+    fn publish_bot_debug_snapshots(&mut self, players: &[BotPlayerObservation]) {
+        let sv_cheats = self.state.cvars.get_i32("sv_cheats").unwrap_or(0) != 0;
+        let clients = &self.state.clients;
+        self.bot_debug.prune_unauthorized(|slot| {
+            let Some(c) = clients.get(slot).and_then(Option::as_ref) else {
+                return false;
+            };
+            ServerState::is_live_client_state(c.state)
+                && BotDebugAuthContext {
+                    is_etgold_client: c.etgold_info.is_some(),
+                    is_bot: c.is_bot,
+                    sv_cheats,
+                    is_admin_or_dev: c.addr.ip().is_loopback(),
+                }
+                .authorize()
+                .is_ok()
+        });
+        if !self.bot_debug.has_active_subscribers() {
+            return;
+        }
+        let bot_inputs: Vec<BotDebugBotInput> = players
+            .iter()
+            .filter(|p| p.is_bot)
+            .map(|p| BotDebugBotInput {
+                slot: p.slot_idx,
+                origin: p.origin,
+                health: p.health,
+                stalled_ms: None,
+                perceived_targets: self.bot_runtime.perception_target_count(p.slot_idx),
+                los_rays: Vec::new(),
+            })
+            .collect();
+        let view = BotDebugWorldView {
+            server_time_ms: self.state.level_time_ms,
+            navmesh: self.state.world.navmesh(),
+            dynamic_nav: &self.bot_runtime.dynamic_nav,
+            classic_goals: self.bot_runtime.classic_goals.as_ref(),
+            blackboard: &self.bot_runtime.blackboard,
+            runtime: &self.bot_runtime,
+            bot_inputs: &bot_inputs,
+            extra_route_edges: &[],
+        };
+        let hosts = &self.hosts;
+        let deliveries = self.bot_debug.publish_due_snapshots(&view, |slot| {
+            let ps = hosts.active().client_player_state(slot as i32);
+            let pitch = ps.viewangles.x.to_radians();
+            let yaw = ps.viewangles.y.to_radians();
+            let (sp, cp) = pitch.sin_cos();
+            let (sy, cy) = yaw.sin_cos();
+            Some(BotDebugCamera {
+                origin: ps.origin + glam::Vec3::new(0.0, 0.0, ps.viewheight as f32),
+                forward: glam::Vec3::new(cp * cy, cp * sy, -sp),
+            })
+        });
+        for (slot, cmds) in deliveries {
+            for cmd in cmds {
+                self.state.send_server_command(slot as i32, &cmd);
+            }
         }
     }
 }

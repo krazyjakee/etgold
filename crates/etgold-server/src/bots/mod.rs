@@ -15,6 +15,7 @@
 pub mod classes;
 pub mod classic_modes;
 pub mod combat;
+pub mod debug_overlay;
 pub mod lifecycle;
 pub mod locomotion;
 pub mod mg42;
@@ -79,6 +80,9 @@ pub use combat::{
     WeaponSelectContext, compute_ballistic_aim_point, compute_combat_movement,
     compute_combat_movement_with_skill, friendly_in_line_of_fire, select_best_weapon,
     weapon_combat_spec,
+};
+pub use debug_overlay::{
+    BotDebugAuthContext, BotDebugBotInput, BotDebugCamera, BotDebugPublisher, BotDebugWorldView,
 };
 pub use lifecycle::{
     BOT_NAME_TAG, BOT_STATUS_PING_MS, BOT_USERINFO_FLAG_KEY, BotClass, BotCommand, BotConfig,

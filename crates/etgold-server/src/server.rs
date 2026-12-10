@@ -37,7 +37,7 @@ use crate::anticheat::{
     SuspicionTracker,
 };
 use crate::bots::omnibot_compat::BotEngine;
-use crate::bots::{BotCvarOverrides, BotRuntime};
+use crate::bots::{BotCvarOverrides, BotDebugPublisher, BotRuntime};
 use crate::challenge::ChallengeTable;
 use crate::client::ClientSlotState;
 use crate::config::{
@@ -174,6 +174,7 @@ pub struct DedicatedServer {
     world_bounds: WorldBoundsTracker,
     world_bounds_players_scratch: Vec<BoundsPlayerObservation>,
     bot_runtime: BotRuntime,
+    bot_debug: BotDebugPublisher,
     suspicion: SuspicionTracker,
     demo_buffer: RollingDemoBuffer,
     admin_review: AdminReviewState,
@@ -477,6 +478,7 @@ impl DedicatedServer {
             world_bounds: WorldBoundsTracker::default(),
             world_bounds_players_scratch: Vec::with_capacity(max_slots),
             bot_runtime,
+            bot_debug: BotDebugPublisher::new(),
             suspicion: SuspicionTracker::default(),
             demo_buffer,
             admin_review: AdminReviewState::new(),

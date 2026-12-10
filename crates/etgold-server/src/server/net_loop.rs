@@ -73,6 +73,7 @@ impl super::DedicatedServer {
             self.publish_fireteam_configstrings();
         }
         self.suspicion.remove_client(slot_idx as i32);
+        self.bot_debug.unsubscribe(slot_idx);
         self.admin_review.remove_client(slot_idx as i32);
         let remaining_active = self.state.active_client_count();
         self.callvote

@@ -2,6 +2,7 @@
 //! in-game overlays.
 
 pub mod asset_downloader;
+pub mod bot_debug;
 pub mod brand;
 pub mod browser;
 pub mod capture_markers;
@@ -138,6 +139,7 @@ impl Plugin for EtUiPlugin {
         app.add_plugins((
             spectator::SpectatorHudPlugin,
             server_prompts::ServerPromptsPlugin,
+            bot_debug::BotDebugUiPlugin,
         ));
         app.add_plugins((
             shoutcaster::ShoutcasterPlugin,
@@ -369,6 +371,7 @@ struct AuxEguiGateParams<'w> {
     cinematic: Option<Res<'w, crate::roq::CinematicPlayerState>>,
     map_explorer: Option<Res<'w, MapExplorerState>>,
     bridge_consent: Option<Res<'w, mod_compat_ui::NativeBridgeConsentState>>,
+    bot_debug: Option<Res<'w, crate::render::bot_debug::BotDebugState>>,
 }
 
 /// Combined [`SystemParam`] for [`any_egui_overlay_visible`].
@@ -460,6 +463,10 @@ pub fn any_egui_overlay_visible(params: EguiOverlayGateParams<'_>) -> bool {
             .bridge_consent
             .as_deref()
             .is_some_and(|b| b.pending.is_some())
+        || aux
+            .bot_debug
+            .as_deref()
+            .is_some_and(|b| b.is_hud_visible())
         || core
             .session
             .as_deref()

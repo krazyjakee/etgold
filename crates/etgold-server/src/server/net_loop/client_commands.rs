@@ -32,6 +32,26 @@ impl DedicatedServer {
             return;
         }
 
+        if cmd.eq_ignore_ascii_case("botdebug") {
+            let auth = self.bot_debug_auth_for_slot(slot_idx);
+            let camera = self.bot_debug_camera_for_slot(slot_idx);
+            let reply = self.bot_debug.handle_client_command(
+                slot_idx,
+                auth,
+                raw_cmd,
+                camera,
+                self.bot_runtime.classic_goals.as_mut(),
+            );
+            let msg = match reply {
+                Ok(ok) => ok,
+                Err(err) => format!("botdebug error: {err}"),
+            };
+            let escaped = msg.replace('"', "'");
+            self.state
+                .send_server_command(slot_idx as i32, &format!("print \"{escaped}\\n\""));
+            return;
+        }
+
         if cmd.eq_ignore_ascii_case("cp") {
             if !self.state.config.sv_pure {
                 if let Some(c) = self.state.clients[slot_idx].as_mut() {

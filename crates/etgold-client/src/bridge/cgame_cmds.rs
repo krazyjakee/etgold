@@ -81,6 +81,7 @@ pub const UI_SERVER_COMMANDS: &[&str] = &[
     "mu_fade",
     "snd_fade",
     "rockandroll",
+    "bdbg",
 ];
 
 /// Server-side game commands registered for completion (`gameCommand[]`); executing one

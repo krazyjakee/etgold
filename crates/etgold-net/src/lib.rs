@@ -8,6 +8,7 @@
 pub mod address;
 pub mod agent;
 pub mod auth;
+pub mod bot_debug;
 pub mod browser;
 pub mod bytedirs;
 pub mod client;
