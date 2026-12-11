@@ -26,7 +26,7 @@ use etgold_cgame::{
     PlayerInfo, VehicleCameraMode, VehicleHudState, build_vehicle_hud_with_registry,
 };
 use etgold_net::{ET_VEHICLE, VehicleNetState, decode_entity_vehicle_def_id};
-use etgold_physics::{PERS_TEAM, STAT_HEALTH, SeatRole, VehicleDefId};
+use etgold_physics::{OrientedBox, PERS_TEAM, STAT_HEALTH, SeatRole, VehicleDefId};
 use paint::{
     paint_tactical_gauge, paint_tank_orientation_schematic, render_crew_seat_row,
     render_tank_optic_reticle,
@@ -42,8 +42,52 @@ use crate::ui::state::{CvarStore, HudViewModel, UiOverlays, UiScreen};
 use crate::ui::theme::{egui_colors, et_ingame_frame, paint_et_titlebar_bg};
 use crate::ui::virtual_screen::VirtualScreen;
 
-/// Boardable proximity distance (Quake units), matching `etgold_server::VEHICLE_ENTER_RADIUS`.
+/// Boardable centre distance (Quake units), matching `etgold_server::VEHICLE_ENTER_RADIUS`.
 const BOARD_PROMPT_RADIUS: f32 = 220.0;
+
+/// Boardable hull-surface reach (Quake units), matching `etgold_server::VEHICLE_ENTER_REACH` so
+/// long hulls (e.g. Jagdpanther, Opel Blitz) show the boarding prompt from the nose and rear too.
+const BOARD_PROMPT_REACH: f32 = 96.0;
+
+/// Closest distance (Quake units) from `player_origin` to a vehicle's oriented hull box (`0.0`
+/// when inside), matching `etgold_server`'s `hull_closest_point` boarding reach check.
+#[must_use]
+pub(crate) fn vehicle_boarding_surface_distance(
+    origin: glam::Vec3,
+    hull_angles: glam::Vec3,
+    hull_mins: glam::Vec3,
+    hull_maxs: glam::Vec3,
+    player_origin: glam::Vec3,
+) -> Option<f32> {
+    if !player_origin.is_finite() {
+        return None;
+    }
+    let obb = OrientedBox::new(origin, hull_angles, hull_mins, hull_maxs)?;
+    let rel = player_origin - obb.center;
+    let mut closest = obb.center;
+    for (axis, half) in obb.axes.iter().zip(obb.half_extents.to_array()) {
+        closest += *axis * rel.dot(*axis).clamp(-half, half);
+    }
+    closest.is_finite().then(|| closest.distance(player_origin))
+}
+
+/// Team affiliation displayed on the boarding prompt / HUD: active crew's team when occupied
+/// (so a commandeered enemy vehicle displays the capturing team's accent), else the spawn team.
+#[must_use]
+pub(crate) fn vehicle_display_team(
+    net: &VehicleNetState,
+    players: &BTreeMap<i32, PlayerInfo>,
+) -> i32 {
+    for &cid in net.occupants.iter().flatten() {
+        if let Some(info) = players.get(&i32::from(cid)) {
+            let team = info.team as i32;
+            if team == 1 || team == 2 {
+                return team;
+            }
+        }
+    }
+    net.team_num
+}
 
 /// Translucent olive-charcoal HUD panel fill matching `fireteam/overlay.rs` and `HUD_BG`.
 const VEHICLE_HUD_BG: egui::Color32 = egui::Color32::from_rgba_premultiplied(28, 34, 29, 212);
@@ -97,6 +141,9 @@ pub struct NearbyBoardableVehicle {
 pub struct VehicleHudResource {
     /// Current vehicle HUD view-model (`None` when on foot).
     pub state: Option<VehicleHudState>,
+    /// Effective team accent for the currently occupied vehicle (local crew team when seated in a
+    /// commandeered enemy vehicle, else the vehicle's spawn team).
+    pub active_team_num: i32,
     /// Nearest boardable vehicle while on foot (`None` when seated, dead, or out of range).
     pub nearby: Option<NearbyBoardableVehicle>,
     /// Active vehicle camera mode (first-person optic vs third-person chase).
@@ -156,6 +203,13 @@ pub fn sync_vehicle_hud_system(
             snap.server_time,
             &session.cgame.state.vehicle_defs,
         );
+        let seated_team = new_state.as_ref().map_or(0, |s| {
+            let pt = i32::from(snap.player_state.persistant[PERS_TEAM]);
+            if pt == 1 || pt == 2 { pt } else { s.team_num }
+        });
+        if hud.active_team_num != seated_team {
+            hud.active_team_num = seated_team;
+        }
         if new_state.is_some() || hud.state.is_some() {
             hud.state = new_state;
         }
@@ -257,13 +311,23 @@ pub fn sync_vehicle_hud_system(
         if free_seats == 0 {
             continue;
         }
-        let dist = net.origin.distance(ps.origin);
-        if dist <= BOARD_PROMPT_RADIUS && best.as_ref().is_none_or(|(d, _)| dist < *d) {
+        let centre_dist = net.origin.distance(ps.origin);
+        let surface_dist = vehicle_boarding_surface_distance(
+            net.origin,
+            net.hull_angles,
+            spec.hull_mins,
+            spec.hull_maxs,
+            ps.origin,
+        )
+        .unwrap_or(centre_dist);
+        if (surface_dist <= BOARD_PROMPT_REACH || centre_dist <= BOARD_PROMPT_RADIUS)
+            && best.as_ref().is_none_or(|(d, _)| surface_dist < *d)
+        {
             best = Some((
-                dist,
+                surface_dist,
                 NearbyBoardableVehicle {
                     display_name: spec.display_name.clone(),
-                    team_num: net.team_num,
+                    team_num: vehicle_display_team(&net, &session.cgame.state.players),
                     free_seats,
                     seat_count,
                 },
@@ -469,7 +533,7 @@ pub fn render_vehicle_hud_system(
                     ui.painter().rect_filled(
                         stripe,
                         egui::CornerRadius::ZERO,
-                        team_accent_color(state.team_num),
+                        team_accent_color(hud.active_team_num),
                     );
 
                     let title_inner = title_rect.shrink2(egui::vec2(8.0, 1.0));
@@ -779,5 +843,35 @@ mod tests {
         axis_tank.occupants[0] = Some(1);
         assert!(!vehicle_blocked_by_enemy_crew(&axis_tank, 2, &players));
         assert!(vehicle_blocked_by_enemy_crew(&axis_tank, 1, &players));
+        assert_eq!(vehicle_display_team(&axis_tank, &players), 2);
+    }
+
+    #[test]
+    fn boarding_surface_distance_reaches_long_hull_nose_beyond_centre_radius() {
+        // Jagdpanther-sized hull: nose at +158, tail at -176.
+        let hull_mins = glam::Vec3::new(-176.0, -78.0, 0.0);
+        let hull_maxs = glam::Vec3::new(158.0, 78.0, 124.0);
+        let origin = glam::Vec3::ZERO;
+        let angles = glam::Vec3::ZERO;
+
+        // Player standing 70u ahead of the nose: 228u from centre (> 220u) but 70u from hull
+        // surface (<= 96u BOARD_PROMPT_REACH).
+        let at_nose = glam::Vec3::new(228.0, 0.0, 24.0);
+        let surface_dist =
+            vehicle_boarding_surface_distance(origin, angles, hull_mins, hull_maxs, at_nose)
+                .expect("finite distance");
+        assert!(origin.distance(at_nose) > BOARD_PROMPT_RADIUS);
+        assert!(
+            (surface_dist - 70.0).abs() < 0.01,
+            "expected 70u from nose, got {surface_dist}"
+        );
+        assert!(surface_dist <= BOARD_PROMPT_REACH);
+
+        // Player well past the reach threshold is rejected.
+        let far_away = glam::Vec3::new(320.0, 0.0, 24.0);
+        let far_dist =
+            vehicle_boarding_surface_distance(origin, angles, hull_mins, hull_maxs, far_away)
+                .expect("finite distance");
+        assert!(far_dist > BOARD_PROMPT_REACH);
     }
 }
