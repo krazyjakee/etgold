@@ -1260,10 +1260,17 @@ fn mod_map_vote_lists_parse_pairs_and_only_open_on_map_voting_mods() {
     assert!(rt.state.map_vote.candidates.is_empty());
 
     let mut gs = Gamestate::default();
-    gs.configstrings
-        .insert(CS_SERVERINFO, r"\gamename\nitmod\mapname\oasis".to_owned());
+    gs.configstrings.insert(
+        CS_SERVERINFO,
+        r"\gamename\nitmod\mapname\oasis\n_NxAC\2".to_owned(),
+    );
     rt.on_gamestate(&gs).unwrap();
     assert_eq!(rt.game_profile(), GameProfile::Nitmod);
+    assert_eq!(rt.state.mod_flags.n_nxac, 2);
+    assert_eq!(
+        rt.state.mod_flags.enforced_anticheat_label(),
+        Some("N!tmod NxAC")
+    );
 
     // `mv <count> (<map> <votes>)*`: indices follow the pair order.
     rt.state

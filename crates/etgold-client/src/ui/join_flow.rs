@@ -14,8 +14,8 @@ use etgold_cgame::{
     CGameState, GameStateKind, SkillCategory, Team as CgTeam, WeaponId, weapon_def,
 };
 use etgold_cvar::{CmdArgs, strip_colors};
-use etgold_net::{ConnectionState, NetClient};
-use etgold_physics::{PmFlags, STAT_HEALTH};
+use etgold_net::{ConnectionState, NetClient, PlayerState};
+use etgold_physics::{PERS_TEAM, PmFlags, STAT_HEALTH};
 
 use crate::audio::UiAudioCue;
 use crate::audio::announcer::reinforce_seconds;
@@ -332,6 +332,8 @@ pub struct JoinFlowSnapshot {
     pub local_reinforce_secs: u32,
     /// Whether the classic Limbo menu (`L`) is currently open.
     pub limbo_open: bool,
+    /// Whether `Connection Interrupted` is active (server packet silence / unacked usercmds).
+    pub interrupted: bool,
     /// Monotonic client time in seconds.
     pub now_secs: f64,
 }
@@ -475,6 +477,14 @@ impl JoinFlowState {
                             reinforce_secs: snap.local_reinforce_secs,
                         };
                     }
+                } else if snap.interrupted {
+                    // Hold the submit timeout while the server link is interrupted so packet
+                    // silence or a mid-deploy disconnect is not misreported as a loadout denial.
+                    self.deploy_status = DeployStatus::Submitting {
+                        requested_team,
+                        requested_class,
+                        submitted_at_secs: snap.now_secs,
+                    };
                 } else if snap.now_secs - submitted_at_secs >= DEPLOY_SUBMIT_TIMEOUT_SECS {
                     let reason = match &self.last_rejection {
                         Some(reason) => reason.clone(),

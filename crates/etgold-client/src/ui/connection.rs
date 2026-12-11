@@ -131,10 +131,17 @@ pub fn classify_drop(reason: &str, server: &str) -> ConnectionDialog {
         tr_noop("Kicked")
     } else if lower.contains("banned") {
         tr_noop("Banned")
+    } else if lower.contains("last anti-cheat notice:") || lower.contains("nxac violation") {
+        tr_noop("Anti-Cheat Rejection")
     } else if lower.contains("server is full") {
         tr_noop("Server Full")
     } else if lower.contains("timed out") || lower.contains("lost connection") {
         tr_noop("Connection Lost")
+    } else if lower.contains("nxac")
+        || lower.contains("anti-cheat")
+        || lower.contains("anticheat")
+    {
+        tr_noop("Anti-Cheat Rejection")
     } else if lower.contains("protocol") || lower.contains("update") {
         tr_noop("Incompatible Server")
     } else if lower.contains("download") || lower.contains("missing") {

@@ -133,6 +133,7 @@ pub fn render_join_flow_system(
         .map(|f| f.cg_time_ms)
         .or_else(|| cgame_state.map(|s| s.server_time_ms))
         .unwrap_or(0);
+    let interrupted = frame.as_deref().is_some_and(|f| f.interrupted);
     let now_secs = time.elapsed_secs_f64();
 
     let icons = &cache.icons;
@@ -220,6 +221,7 @@ pub fn render_join_flow_system(
                         skills,
                         &team_avail,
                         cg_time_ms,
+                        interrupted,
                         now_secs,
                     ) {
                         emit_confirm = true;

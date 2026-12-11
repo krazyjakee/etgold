@@ -139,6 +139,9 @@ pub struct LinkState {
     /// Active freeze state while `Connection Interrupted` is holding local movement and probing
     /// the server for recovery.
     pub frozen: Option<FrozenLinkState>,
+    /// Most recent mod anti-cheat violation broadcast observed on this connection (e.g. N!tmod
+    /// `NxAC Server - Slot #...`), attached to the disconnect dialog if the server drops us.
+    pub last_anticheat_notice: Option<String>,
 }
 
 impl LinkState {

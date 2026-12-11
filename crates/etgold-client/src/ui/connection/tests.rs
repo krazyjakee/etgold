@@ -36,6 +36,22 @@ fn kick_ban_full_and_timeout_reasons_get_titles() {
     assert_eq!(title("Server is full."), "Server Full");
     assert_eq!(title("Server connection timed out."), "Connection Lost");
     assert_eq!(title("Lost connection to the server."), "Connection Lost");
+    assert_eq!(title("NxAC: [UNKNOWN_CLIENT_BINARY]"), "Anti-Cheat Rejection");
+    assert_eq!(
+        title(
+            "Lost connection to the server.\n\n\
+             Last anti-cheat notice: NxAC Server - Slot #0 Player (86BA051F) - [WALLHACK]"
+        ),
+        "Anti-Cheat Rejection"
+    );
+    assert_eq!(
+        title(
+            "Lost connection to the server.\n\n\
+             Note: This server enforces ETPro b_anticheat, \
+             which requires the mod's closed-source client binary and may refuse ETGold."
+        ),
+        "Connection Lost"
+    );
     assert_eq!(title("Map restarted"), "Disconnected");
 }
 

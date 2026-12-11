@@ -2,6 +2,40 @@
 
 use super::*;
 
+/// Returns the name of a closed-source mod anti-cheat explicitly advertised as enabled in a
+/// server's `getstatus` rules (`n_NxAC > 0` on N!tmod, `b_anticheat != 0` on ETPro), or `None`
+/// when disabled or absent.
+#[must_use]
+pub(super) fn enforced_mod_anticheat_from_rules(info: &InfoString) -> Option<&'static str> {
+    if info
+        .get("n_NxAC")
+        .and_then(|v| v.trim().parse::<i32>().ok())
+        .is_some_and(|v| v > 0)
+    {
+        Some("N!tmod NxAC")
+    } else if info
+        .get("b_anticheat")
+        .and_then(|v| v.trim().parse::<i32>().ok())
+        .is_some_and(|v| v != 0)
+    {
+        Some("ETPro b_anticheat")
+    } else {
+        None
+    }
+}
+
+/// Returns `true` when `getstatus` explicitly reports the mod's anti-cheat as disabled (`0`),
+/// so the inspector does not show a generic advisory alongside an explicitly off setting.
+fn mod_anticheat_explicitly_disabled(info: &InfoString) -> bool {
+    info.get("n_NxAC")
+        .and_then(|v| v.trim().parse::<i32>().ok())
+        .is_some_and(|v| v == 0)
+        || info
+            .get("b_anticheat")
+            .and_then(|v| v.trim().parse::<i32>().ok())
+            .is_some_and(|v| v == 0)
+}
+
 pub(super) fn draw_icon(ui: &mut egui::Ui, tex: egui::TextureId, size: f32) -> egui::Response {
     ui.add(egui::Image::new(egui::load::SizedTexture::new(
         tex,
@@ -411,6 +445,31 @@ pub(super) fn render_server_inspector(
                     egui::RichText::new(tr("PunkBuster enabled on server (cl_punkbuster 1)"))
                         .size(10.5)
                         .color(egui_colors::ET_TEXT_HOVER),
+                );
+                ui.add_space(4.0);
+            }
+            if let Some(ac_name) = info.and_then(enforced_mod_anticheat_from_rules) {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Warning: {ac_name} enabled — ETGold does not run this mod's binary \
+                         anti-cheat, so this server will likely kick or ban you."
+                    ))
+                    .size(10.5)
+                    .color(egui_colors::ACCENT_CRIMSON),
+                );
+                ui.add_space(4.0);
+            } else if let ModCompatibility::CommunityMod { profile, .. } = &srv.compatibility
+                && profile.capabilities().may_require_native_bridge
+                && !info.is_some_and(mod_anticheat_explicitly_disabled)
+            {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{}: servers enforcing closed-source client anti-cheat may kick or ban \
+                         ETGold.",
+                        profile.capabilities().display_name
+                    ))
+                    .size(10.5)
+                    .color(egui_colors::TEXT_MUTED),
                 );
                 ui.add_space(4.0);
             }

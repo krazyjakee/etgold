@@ -620,6 +620,7 @@ pub(super) fn render_step_deploy(
     skills: &[u8],
     team_avail: &TeamJoinAvailability,
     cg_time_ms: i32,
+    interrupted: bool,
     now_secs: f64,
 ) -> bool {
     let mut emit_confirm = false;
@@ -843,53 +844,62 @@ pub(super) fn render_step_deploy(
         render_notice_banner(ui, egui_colors::ACCENT_CRIMSON, reason);
     }
 
-    match &join_flow.deploy_status {
-        DeployStatus::Ready => {}
-        DeployStatus::Submitting {
-            requested_team,
-            requested_class,
-            ..
-        } => {
-            ui.add_space(6.0);
-            render_notice_banner(
-                ui,
-                egui_colors::ACCENT_GOLD,
-                &tr_fmt(
-                    "Deploying as %s %s — waiting for server confirmation...",
-                    &[&tr(requested_team.label()), &tr(requested_class.label())],
-                ),
-            );
-        }
-        DeployStatus::WaitingToSpawn {
-            team,
-            class,
-            reinforce_secs,
-        } => {
-            ui.add_space(6.0);
-            let msg = if *reinforce_secs > 0 {
-                tr_fmt(
-                    "Queued for %s %s — waiting to spawn in %ss.",
-                    &[
-                        &tr(team.label()),
-                        &tr(class.label()),
-                        &reinforce_secs.to_string(),
-                    ],
-                )
-            } else {
-                tr_fmt(
-                    "Queued for %s %s — waiting for the next spawn wave.",
-                    &[&tr(team.label()), &tr(class.label())],
-                )
-            };
-            render_notice_banner(ui, egui_colors::ACCENT_COMPATIBLE, &msg);
-        }
-        DeployStatus::Rejected { reason } => {
-            ui.add_space(6.0);
-            render_notice_banner(
-                ui,
-                egui_colors::ACCENT_CRIMSON,
-                &tr_fmt("Deployment rejected: %s", &[reason]),
-            );
+    if interrupted {
+        ui.add_space(6.0);
+        render_notice_banner(
+            ui,
+            egui_colors::ACCENT_GOLD,
+            &tr("Connection interrupted — waiting for the server to respond..."),
+        );
+    } else {
+        match &join_flow.deploy_status {
+            DeployStatus::Ready => {}
+            DeployStatus::Submitting {
+                requested_team,
+                requested_class,
+                ..
+            } => {
+                ui.add_space(6.0);
+                render_notice_banner(
+                    ui,
+                    egui_colors::ACCENT_GOLD,
+                    &tr_fmt(
+                        "Deploying as %s %s — waiting for server confirmation...",
+                        &[&tr(requested_team.label()), &tr(requested_class.label())],
+                    ),
+                );
+            }
+            DeployStatus::WaitingToSpawn {
+                team,
+                class,
+                reinforce_secs,
+            } => {
+                ui.add_space(6.0);
+                let msg = if *reinforce_secs > 0 {
+                    tr_fmt(
+                        "Queued for %s %s — waiting to spawn in %ss.",
+                        &[
+                            &tr(team.label()),
+                            &tr(class.label()),
+                            &reinforce_secs.to_string(),
+                        ],
+                    )
+                } else {
+                    tr_fmt(
+                        "Queued for %s %s — waiting for the next spawn wave.",
+                        &[&tr(team.label()), &tr(class.label())],
+                    )
+                };
+                render_notice_banner(ui, egui_colors::ACCENT_COMPATIBLE, &msg);
+            }
+            DeployStatus::Rejected { reason } => {
+                ui.add_space(6.0);
+                render_notice_banner(
+                    ui,
+                    egui_colors::ACCENT_CRIMSON,
+                    &tr_fmt("Deployment rejected: %s", &[reason]),
+                );
+            }
         }
     }
 
@@ -903,6 +913,7 @@ pub(super) fn render_step_deploy(
             join_flow.go_back();
         }
         if is_rejected
+            && !interrupted
             && et_button(
                 ui,
                 &tr("CHANGE TEAM"),
@@ -924,7 +935,7 @@ pub(super) fn render_step_deploy(
                     join_flow.close();
                 }
             } else {
-                let can_deploy = !is_submitting && blocker.is_none();
+                let can_deploy = !interrupted && !is_submitting && blocker.is_none();
                 let deploy_label = if is_submitting {
                     tr("DEPLOYING...")
                 } else {

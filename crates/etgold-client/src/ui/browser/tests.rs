@@ -927,3 +927,24 @@ fn etgold_server_badges_and_min_version_filtering_across_tabs() {
     extras.source = BrowserSource::Recent;
     assert_eq!(visible_names(&extras), vec!["Stock", "ETGCompat"]);
 }
+
+#[test]
+fn enforced_mod_anticheat_from_rules_detects_nxac_and_etpro() {
+    let nxac_on = InfoString::parse(r"\gamename\nitmod\n_NxAC\2");
+    assert_eq!(
+        enforced_mod_anticheat_from_rules(&nxac_on),
+        Some("N!tmod NxAC")
+    );
+
+    let nxac_off = InfoString::parse(r"\gamename\nitmod\n_NxAC\0");
+    assert_eq!(enforced_mod_anticheat_from_rules(&nxac_off), None);
+
+    let etpro_on = InfoString::parse(r"\gamename\etpro\b_anticheat\1");
+    assert_eq!(
+        enforced_mod_anticheat_from_rules(&etpro_on),
+        Some("ETPro b_anticheat")
+    );
+
+    let etpro_off = InfoString::parse(r"\gamename\etpro\b_anticheat\0");
+    assert_eq!(enforced_mod_anticheat_from_rules(&etpro_off), None);
+}

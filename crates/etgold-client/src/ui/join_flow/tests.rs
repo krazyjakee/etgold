@@ -29,6 +29,7 @@ fn base_snap(connection: Option<LiveConnectionId>) -> JoinFlowSnapshot {
         local_alive: false,
         local_reinforce_secs: 0,
         limbo_open: false,
+        interrupted: false,
         now_secs: 10.0,
     }
 }
@@ -520,4 +521,79 @@ fn joining_outside_the_flow_closes_it_once_spawned() {
     assert!(!flow.open);
     flow.sync_lifecycle(&joined, &mut limbo, None);
     assert!(!flow.open);
+}
+
+#[test]
+fn connection_interrupted_pauses_deploy_submit_timeout() {
+    let c1 = conn(88);
+    let mut flow = JoinFlowState {
+        open: true,
+        step: JoinStep::Deploy,
+        chosen_team: Some(Team::Allies),
+        handled_connection: Some(c1),
+        handled_server_id: Some(1),
+        ..JoinFlowState::default()
+    };
+    let mut limbo = LimboViewModel {
+        selected_team: Team::Allies,
+        selected_class: PlayerClass::CovertOps,
+        selected_weapon: "FG42".to_owned(),
+        ..LimboViewModel::default()
+    };
+    let avail = TeamJoinAvailability::default();
+    assert!(flow.begin_deploy(&mut limbo, None, &avail, 10.0));
+
+    // Past the 3s timeout while `Connection Interrupted`: stays Submitting instead of
+    // fabricating a loadout rejection, and refreshes the timer so link recovery gets a full
+    // confirmation window.
+    let mut interrupted = base_snap(Some(c1));
+    interrupted.interrupted = true;
+    interrupted.now_secs = 10.0 + DEPLOY_SUBMIT_TIMEOUT_SECS + 5.0;
+    flow.sync_lifecycle(&interrupted, &mut limbo, None);
+    assert!(matches!(flow.deploy_status, DeployStatus::Submitting { .. }));
+
+    // Right after recovery (1s later), still waiting; only times out 3s after recovery.
+    let mut recovered = interrupted;
+    recovered.interrupted = false;
+    recovered.now_secs = interrupted.now_secs + 1.0;
+    flow.sync_lifecycle(&recovered, &mut limbo, None);
+    assert!(matches!(flow.deploy_status, DeployStatus::Submitting { .. }));
+
+    recovered.now_secs = interrupted.now_secs + DEPLOY_SUBMIT_TIMEOUT_SECS + 0.1;
+    flow.sync_lifecycle(&recovered, &mut limbo, None);
+    assert!(matches!(flow.deploy_status, DeployStatus::Rejected { .. }));
+}
+
+#[test]
+fn resolve_local_team_and_alive_uses_pers_team_fallback_and_excludes_follow_cam() {
+    // Player spawned as Allies Covert Ops (`PERS_TEAM = 2`, `110 HP`), even when `CS_PLAYERS`
+    // was cleared (e.g. mid-drop) or still lags on Spectator.
+    let mut ps = PlayerState {
+        client_num: 0,
+        ..PlayerState::default()
+    };
+    ps.persistant[PERS_TEAM] = 2;
+    ps.stats[STAT_HEALTH] = 110;
+
+    let cleared_state = state_with(&[], 0, "");
+    assert_eq!(
+        resolve_local_team_and_alive(Some(&cleared_state), Some(&ps)),
+        (Some(Team::Allies), true)
+    );
+
+    let stale_spec = state_with(&[(0, "\\n\\Player\\t\\3\\c\\0\\w\\0")], 0, "");
+    assert_eq!(
+        resolve_local_team_and_alive(Some(&stale_spec), Some(&ps)),
+        (Some(Team::Allies), true)
+    );
+
+    // Spectator following a living Allies player (`PMF_FOLLOW`, another `client_num`): must stay
+    // Spectator and not alive.
+    let mut following_ps = ps;
+    following_ps.client_num = 4;
+    following_ps.pm_flags = PmFlags::FOLLOW.bits() as i32;
+    assert_eq!(
+        resolve_local_team_and_alive(Some(&stale_spec), Some(&following_ps)),
+        (Some(Team::Spectator), false)
+    );
 }

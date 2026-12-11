@@ -79,6 +79,9 @@ pub struct ModServerFlags {
     pub mod_version: Option<String>,
     /// ETPro `b_anticheat` (`> 0` indicates servers enforcing closed-source client checks).
     pub b_anticheat: bool,
+    /// N!tmod `n_NxAC` (`> 0` indicates servers enforcing N!tmod's closed-source NxAC checks).
+    #[serde(default)]
+    pub n_nxac: i32,
     /// ETPro `b_fixedphysics` override (when explicitly set by the server).
     pub b_fixedphysics: Option<bool>,
     /// ETPro `b_fixedphysicsfps` (default `125`).
@@ -99,12 +102,28 @@ impl Default for ModServerFlags {
         Self {
             mod_version: None,
             b_anticheat: false,
+            n_nxac: 0,
             b_fixedphysics: None,
             b_fixedphysics_fps: None,
             b_sv_hitsounds: false,
             double_jump: false,
             double_jump_height: 1.4,
             nq_insanity: 0,
+        }
+    }
+}
+
+impl ModServerFlags {
+    /// Name of the mod-bundled closed-source anti-cheat active on this server, if any
+    /// (`ETPro b_anticheat` or `N!tmod NxAC`).
+    #[must_use]
+    pub const fn enforced_anticheat_label(&self) -> Option<&'static str> {
+        if self.n_nxac > 0 {
+            Some("N!tmod NxAC")
+        } else if self.b_anticheat {
+            Some("ETPro b_anticheat")
+        } else {
+            None
         }
     }
 }

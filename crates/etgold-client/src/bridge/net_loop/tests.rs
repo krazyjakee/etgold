@@ -923,3 +923,28 @@ fn interrupted_frame_freezes_player_and_sends_neutral_probe() {
         0
     );
 }
+
+#[test]
+fn anticheat_notice_extraction_and_drop_hint_formatting() {
+    let notice = super::receive::extract_anticheat_notice(
+        "cpm \"^9NxAC ^5Server - Slot #0 ^7Player ^5(86BA051F) - [WALLHACK]\n\"",
+    );
+    assert_eq!(
+        notice.as_deref(),
+        Some("NxAC Server - Slot #0 Player (86BA051F) - [WALLHACK]")
+    );
+    assert_eq!(
+        super::receive::extract_anticheat_notice("cpm \"Player connected\""),
+        None
+    );
+
+    let mut msg = "Lost connection to the server.".to_owned();
+    super::receive::append_mod_anticheat_hint(&mut msg, Some("N!tmod NxAC"), notice.as_deref());
+    assert!(msg.contains("Last anti-cheat notice: NxAC Server - Slot #0 Player"));
+    assert!(msg.contains("closed-source N!tmod NxAC"));
+
+    let mut plain = "Lost connection to the server.".to_owned();
+    super::receive::append_mod_anticheat_hint(&mut plain, Some("ETPro b_anticheat"), None);
+    assert!(plain.contains("enforces ETPro b_anticheat"));
+    assert!(!plain.contains("Last anti-cheat notice:"));
+}

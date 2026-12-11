@@ -202,6 +202,45 @@ pub(super) fn local_reinforce_seconds(state: &CGameState, cg_time_ms: i32, team:
         .cast_unsigned()
 }
 
+/// Resolves `(local_team, local_alive)` from `CS_PLAYERS` and the live snapshot `PlayerState`.
+///
+/// Prefers `ps.persistant[PERS_TEAM]` for playable teams when the snapshot belongs to the local
+/// player (`!PMF_FOLLOW && ps.client_num == local_client_num`) and falls back to it if
+/// `CS_PLAYERS` is missing or cleared (e.g. a mid-deploy server drop). Excludes `PMF_FOLLOW`
+/// from `local_alive` so spectating a living player never masquerades as being spawned.
+pub(super) fn resolve_local_team_and_alive(
+    state: Option<&CGameState>,
+    snap_ps: Option<&PlayerState>,
+) -> (Option<Team>, bool) {
+    let own_ps = snap_ps.filter(|ps| {
+        let flags = PmFlags::from_bits_truncate(ps.pm_flags as u32);
+        !flags.contains(PmFlags::FOLLOW)
+            && state.is_none_or(|s| ps.client_num == s.local_client_num)
+    });
+    let ps_team = own_ps.and_then(|ps| {
+        let raw = ps.persistant.get(PERS_TEAM).copied().map_or(0, i32::from);
+        match CgTeam::from_i32(raw) {
+            CgTeam::Axis => Some(Team::Axis),
+            CgTeam::Allies => Some(Team::Allies),
+            CgTeam::Spectator => Some(Team::Spectator),
+            CgTeam::Free => None,
+        }
+    });
+    let cs_team = state
+        .and_then(CGameState::local_player)
+        .map(|p| ui_team(p.team));
+    let local_team = match ps_team {
+        Some(team @ (Team::Axis | Team::Allies)) => Some(team),
+        _ => cs_team.or(ps_team),
+    };
+    let local_alive = own_ps.is_some_and(|ps| {
+        let health = ps.stats.get(STAT_HEALTH).copied().map_or(0, i32::from);
+        let in_limbo = PmFlags::from_bits_truncate(ps.pm_flags as u32).contains(PmFlags::LIMBO);
+        health > 0 && !in_limbo
+    });
+    (local_team, local_alive)
+}
+
 /// `Update` (before `sync_gameplay_input_capture_system`): tracks fresh live connections,
 /// ingests server rejection commands, resolves pending deployments, and keeps
 /// `UiOverlays::show_join_flow` synchronized with [`JoinFlowState::open`].
@@ -227,15 +266,15 @@ pub fn sync_join_flow_lifecycle_system(
         .map(|s| &s.player_state);
     let match_ready = frame.as_deref().is_some_and(|f| f.active) && snap_ps.is_some();
 
-    let (local_team, local_class, shoutcaster, intermission, local_reinforce_secs) =
+    let (local_team, local_alive) = resolve_local_team_and_alive(cgame_state, snap_ps);
+    let (local_class, shoutcaster, intermission, local_reinforce_secs) =
         if let Some(state) = cgame_state {
             let local = state.local_player();
-            let cg_team_cur = local.map_or(CgTeam::Spectator, |p| p.team);
+            let cg_team_cur = local_team.map_or(CgTeam::Spectator, cg_team);
             let cg_time_ms = frame
                 .as_deref()
                 .map_or(state.server_time_ms, |f| f.cg_time_ms);
             (
-                local.map(|p| ui_team(p.team)),
                 local.map(|p| ui_class(p.latched_class)),
                 state.cast.is_shoutcaster(state.local_client_num),
                 state.match_info.game_state == GameStateKind::Intermission
@@ -245,18 +284,11 @@ pub fn sync_join_flow_lifecycle_system(
         } else {
             (
                 None,
-                None,
                 false,
                 debriefing.as_deref().is_some_and(|d| d.show),
                 0,
             )
         };
-
-    let local_alive = snap_ps.is_some_and(|ps| {
-        let health = ps.stats.get(STAT_HEALTH).copied().map_or(0, i32::from);
-        let in_limbo = PmFlags::from_bits_truncate(ps.pm_flags as u32).contains(PmFlags::LIMBO);
-        health > 0 && !in_limbo
-    });
 
     for UiServerCommand(cmd) in server_cmds.read() {
         join_flow.on_server_command(cmd);
@@ -266,6 +298,7 @@ pub fn sync_join_flow_lifecycle_system(
         .as_deref()
         .and_then(|s| s.net.as_ref())
         .map_or(0, NetClient::server_id);
+    let interrupted = frame.as_deref().is_some_and(|f| f.interrupted);
     let snapshot = JoinFlowSnapshot {
         screen: *screen.get(),
         connection,
@@ -279,6 +312,7 @@ pub fn sync_join_flow_lifecycle_system(
         local_alive,
         local_reinforce_secs,
         limbo_open: overlays.show_limbo,
+        interrupted,
         now_secs: time.elapsed_secs_f64(),
     };
     join_flow.sync_lifecycle(&snapshot, &mut limbo, cgame_state);

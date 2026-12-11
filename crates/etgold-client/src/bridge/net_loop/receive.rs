@@ -1,5 +1,6 @@
 //! `PreUpdate` socket receive/event routing and `Update` map-load completion (`finish_loading_system`).
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use bevy::ecs::change_detection::Tick;
@@ -7,6 +8,7 @@ use bevy::ecs::system::SystemChangeTick;
 use bevy::platform::time::Instant;
 use bevy::prelude::*;
 use etgold_cgame::{CGameModule, CGameRuntime};
+use etgold_cvar::{CmdArgs, strip_colors};
 use etgold_net::{ClientEvent, OobPacket, userinfo_from_cvars};
 use etgold_physics::ClipMap;
 use tracing::{debug, info, warn};
@@ -61,6 +63,64 @@ pub fn sync_cgame_vehicle_defs(
             skipped = report.skipped,
             total = cgame.state.vehicle_defs.len(),
             "loaded data-driven vehicle definitions from VFS"
+        );
+    }
+}
+
+/// Extracts a cleaned mod anti-cheat violation notice (e.g. N!tmod `NxAC Server - Slot #...`)
+/// from an incoming reliable server command so a subsequent silent drop or timeout can explain
+/// why the server cut the connection.
+#[must_use]
+pub(super) fn extract_anticheat_notice(command: &str) -> Option<String> {
+    let args = CmdArgs::tokenize(command);
+    if !matches!(args.argv(0), "cpm" | "cp" | "print" | "chat" | "bp") {
+        return None;
+    }
+    let no_loc = args.argv(1).replace("[lon]", "").replace("[lof]", "");
+    let clean = strip_colors(&no_loc)
+        .replace(['\r', '\n'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if clean.is_empty() {
+        return None;
+    }
+    let lower = clean.to_ascii_lowercase();
+    let is_nxac = lower.contains("nxac")
+        && (lower.contains("violation")
+            || lower.contains("wallhack")
+            || lower.contains("gamehack")
+            || lower.contains("unknown_client_binary")
+            || lower.contains("cvar scan")
+            || lower.contains("memory module")
+            || lower.contains("slot #"));
+    let is_etpro_ac = lower.contains("etpro") && lower.contains("anticheat");
+    (is_nxac || is_etpro_ac).then_some(clean)
+}
+
+/// Appends context about an enforced closed-source mod anti-cheat (e.g. `N!tmod NxAC` or
+/// `ETPro b_anticheat`) and any recent violation notice onto a connection drop message.
+pub(super) fn append_mod_anticheat_hint(
+    message: &mut String,
+    enforced_ac: Option<&str>,
+    anticheat_notice: Option<&str>,
+) {
+    if let Some(notice) = anticheat_notice {
+        if !message.contains(notice) {
+            message.push_str("\n\nLast anti-cheat notice: ");
+            message.push_str(notice);
+        }
+        let ac_name = enforced_ac.unwrap_or("mod anti-cheat");
+        let _ = write!(
+            message,
+            "\n\nThis server enforces closed-source {ac_name}, \
+             which ETGold's native client does not run."
+        );
+    } else if let Some(ac_name) = enforced_ac {
+        let _ = write!(
+            message,
+            "\n\nNote: This server enforces {ac_name}, \
+             which requires the mod's closed-source client binary and may refuse ETGold."
         );
     }
 }
@@ -239,6 +299,9 @@ pub fn net_receive_system(
                     load_map.write(LoadMapRequest { map_name: map });
                 }
                 ClientEvent::ServerCommand { command, .. } => {
+                    if let Some(notice) = extract_anticheat_notice(&command) {
+                        session.link.last_anticheat_notice = Some(notice);
+                    }
                     ui_cmds.write(crate::ui::stats::UiServerCommand(command.clone()));
                     if let Some(m) = music_command_for_server_command(&command) {
                         audio.music.write(m);
@@ -361,6 +424,8 @@ pub fn net_receive_system(
         // download system reconnects when it finishes.
         let www_disconnect = session.download.reconnect_after && session.download.is_active();
         let missing = std::mem::take(&mut session.link.missing_paks);
+        let enforced_ac = session.cgame.state.mod_flags.enforced_anticheat_label();
+        let anticheat_notice = session.link.last_anticheat_notice.take();
         reset_game(session);
         if let Some(pool) = decal_pool.as_deref_mut() {
             crate::vfx::decals::clear_decal_pool(&mut commands, pool);
@@ -400,6 +465,7 @@ pub fn net_receive_system(
             message.push_str("\n\nThe following packs are missing:\n");
             message.push_str(&missing.join("\n"));
         }
+        append_mod_anticheat_hint(&mut message, enforced_ac, anticheat_notice.as_deref());
         browser.status_message = reason;
         connection_ui.dialog = Some(classify_drop(&message, &server));
         if was_active {
