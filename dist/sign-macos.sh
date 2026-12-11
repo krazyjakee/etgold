@@ -37,10 +37,29 @@ fi
 echo "Using signing identity: $IDENTITY"
 
 WORK="$(mktemp -d)"
-cleanup() {
-  if [[ -n "${MOUNT:-}" ]] && [[ -d "$MOUNT" ]]; then
-    hdiutil detach "$MOUNT" 2>/dev/null || true
+ATTACHED_DEV=""
+detach_dmg() {
+  local dev="${1:-}"
+  local mnt="${2:-}"
+  local target="${dev:-$mnt}"
+  if [[ -z "$target" ]]; then
+    return 0
   fi
+  local attempt
+  for attempt in 1 2 3 4 5; do
+    if hdiutil detach "$target" 2>/dev/null; then
+      return 0
+    fi
+    sleep 2
+  done
+  hdiutil detach -force "$target" 2>/dev/null || true
+  if [[ -n "$mnt" && "$target" != "$mnt" && -d "$mnt" ]]; then
+    hdiutil detach -force "$mnt" 2>/dev/null || true
+  fi
+  sleep 1
+}
+cleanup() {
+  detach_dmg "${ATTACHED_DEV:-}" "${MOUNT:-}"
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -322,7 +341,9 @@ hdiutil create -volname "$VOLNAME" -srcfolder "$STAGING" -ov -format UDRW "$RW_D
 # Apply Finder window geometry, background image, and icon layout (non-fatal on headless runners)
 MOUNT="$WORK/style-mount"
 mkdir -p "$MOUNT"
-if hdiutil attach -readwrite -noverify -noautoopen -mountpoint "$MOUNT" "$RW_DMG"; then
+if ATTACH_OUT="$(hdiutil attach -readwrite -noverify -noautoopen -mountpoint "$MOUNT" "$RW_DMG")"; then
+  printf '%s\n' "$ATTACH_OUT"
+  ATTACHED_DEV="$(printf '%s\n' "$ATTACH_OUT" | awk '/^\/dev\/disk[0-9]+[[:space:]]/ {print $1; exit}')"
   if command -v SetFile >/dev/null 2>&1 && [[ -f "$MOUNT/.VolumeIcon.icns" ]]; then
     SetFile -a C "$MOUNT" || true
   fi
@@ -350,8 +371,9 @@ end tell
 APPLESCRIPT
   fi
   sync
-  hdiutil detach "$MOUNT" || hdiutil detach -force "$MOUNT" || true
+  detach_dmg "$ATTACHED_DEV" "$MOUNT"
 fi
+ATTACHED_DEV=""
 MOUNT=""
 
 hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$DMG_OUTPUT"
@@ -372,7 +394,9 @@ spctl -a -t open --context context:primary-signature -v "$DMG_OUTPUT"
 
 MOUNT="$WORK/verify-mount"
 mkdir -p "$MOUNT"
-hdiutil attach -nobrowse -readonly -mountpoint "$MOUNT" "$DMG_OUTPUT"
+ATTACH_OUT="$(hdiutil attach -nobrowse -readonly -mountpoint "$MOUNT" "$DMG_OUTPUT")"
+printf '%s\n' "$ATTACH_OUT"
+ATTACHED_DEV="$(printf '%s\n' "$ATTACH_OUT" | awk '/^\/dev\/disk[0-9]+[[:space:]]/ {print $1; exit}')"
 MOUNTED_APP=$(find "$MOUNT" -maxdepth 1 -name '*.app' -print -quit)
 test -n "$MOUNTED_APP"
 codesign --verify --deep --strict --verbose=2 "$MOUNTED_APP"
