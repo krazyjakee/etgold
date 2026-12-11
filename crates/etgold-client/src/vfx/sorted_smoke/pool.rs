@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use etgold_physics::contents::CONTENTS_SOLID;
 
 use super::presets::{
-    SmokeParticle, SortedSmokeEmitter, SortedSmokeEmitterKind, StagedParticleSpec,
+    SmokeAtlas, SmokeParticle, SortedSmokeEmitter, SortedSmokeEmitterKind, StagedParticleSpec,
 };
 use crate::bridge::ClientGameSession;
 use crate::render::PresentationClock;
@@ -124,6 +124,95 @@ struct ParticleFifo {
     tail: usize,
 }
 
+/// One live opaque smoke puff extracted from [`SortedSmokePool`] for sightline transmittance
+/// checks (e.g. occluding lamp coronas and surface flares behind burning-tank, explosion, or
+/// grenade smoke columns).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SmokeSightlinePuff {
+    /// World-space puff centre (Bevy Y-up).
+    pub center: Vec3,
+    /// Effective occluding radius in world units.
+    pub radius: f32,
+    /// Peak opacity of this puff (`0..=1`).
+    pub opacity: f32,
+}
+
+#[inline]
+fn segment_hits_aabb(start: Vec3, seg: Vec3, min: Vec3, max: Vec3) -> bool {
+    let mut tmin = 0.0_f32;
+    let mut tmax = 1.0_f32;
+    for axis in 0..3 {
+        let d = seg[axis];
+        let o = start[axis];
+        if d.abs() < 1e-6 {
+            if o < min[axis] || o > max[axis] {
+                return false;
+            }
+        } else {
+            let inv = 1.0 / d;
+            let mut t0 = (min[axis] - o) * inv;
+            let mut t1 = (max[axis] - o) * inv;
+            if t0 > t1 {
+                std::mem::swap(&mut t0, &mut t1);
+            }
+            tmin = tmin.max(t0);
+            tmax = tmax.min(t1);
+            if tmin > tmax {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Optical transmittance in `[0.0, 1.0]` along the Bevy Y-up sightline `start..=end` through the
+/// live smoke puffs in `puffs` (broad-phased against their enclosing `bounds`).
+///
+/// Only puffs lying between `start` and `end` attenuate the ray, so lights in front of a smoke
+/// column remain unaffected while lights behind thick smoke fade to `0.0`.
+#[must_use]
+pub fn smoke_puffs_transmittance(
+    puffs: &[SmokeSightlinePuff],
+    bounds: (Vec3, Vec3),
+    start: Vec3,
+    end: Vec3,
+) -> f32 {
+    if puffs.is_empty() {
+        return 1.0;
+    }
+    let seg = end - start;
+    let len_sq = seg.length_squared();
+    if !len_sq.is_finite() || len_sq <= 1e-6 {
+        return 1.0;
+    }
+    if !segment_hits_aabb(start, seg, bounds.0, bounds.1) {
+        return 1.0;
+    }
+    let inv_len_sq = 1.0 / len_sq;
+    let mut transmittance = 1.0_f32;
+    for puff in puffs {
+        let rel = puff.center - start;
+        let t = rel.dot(seg) * inv_len_sq;
+        // Only puffs positioned between the camera and the light source occlude it.
+        if !(0.0..=1.0).contains(&t) {
+            continue;
+        }
+        let closest = start + seg * t;
+        let dist_sq = (puff.center - closest).length_squared();
+        let r_sq = puff.radius * puff.radius;
+        if dist_sq >= r_sq {
+            continue;
+        }
+        let radial = 1.0 - dist_sq / r_sq;
+        let occ = (puff.opacity * radial).clamp(0.0, 1.0);
+        transmittance *= 1.0 - occ;
+        if transmittance <= 0.02 {
+            return 0.0;
+        }
+    }
+    transmittance
+}
+
 impl ParticleFifo {
     const EMPTY: Self = Self {
         head: FIFO_NONE,
@@ -180,6 +269,42 @@ impl SortedSmokePool {
     #[must_use]
     pub fn particles(&self) -> &[SmokeParticle] {
         &self.particles
+    }
+
+    /// Extracts alive opaque smoke puffs (`SmokeAtlas::Cloud` / `SmokeAtlas::Wispy`) into `out`
+    /// and returns their world-space enclosing `(min, max)` AABB (Bevy Y-up), or `None` when no
+    /// occluding smoke puffs are active.
+    pub fn collect_sightline_puffs(
+        &self,
+        out: &mut Vec<SmokeSightlinePuff>,
+    ) -> Option<(Vec3, Vec3)> {
+        out.clear();
+        let mut bounds_min = Vec3::splat(f32::INFINITY);
+        let mut bounds_max = Vec3::splat(f32::NEG_INFINITY);
+        for p in &self.particles {
+            if p.age < 0.0 || !matches!(p.atlas, SmokeAtlas::Cloud | SmokeAtlas::Wispy) {
+                continue;
+            }
+            let opacity = p.current_color()[3];
+            if !opacity.is_finite() || opacity < 0.08 {
+                continue;
+            }
+            let half = p.current_size() * 0.5 * p.current_stretch().clamp(0.5, 2.5);
+            // Flipbook smoke sprites have soft wispy rims; 85% of half-size matches the solid body.
+            let radius = half * 0.85;
+            if !radius.is_finite() || radius < 4.0 || !p.pos.is_finite() {
+                continue;
+            }
+            let r_vec = Vec3::splat(radius);
+            bounds_min = bounds_min.min(p.pos - r_vec);
+            bounds_max = bounds_max.max(p.pos + r_vec);
+            out.push(SmokeSightlinePuff {
+                center: p.pos,
+                radius,
+                opacity: opacity.clamp(0.0, 1.0),
+            });
+        }
+        (!out.is_empty()).then_some((bounds_min, bounds_max))
     }
 
     /// Drops every active smoke particle (level teardown, disconnect, or capture epoch reset).
@@ -269,7 +394,7 @@ impl SortedSmokePool {
     /// Pushes a newly spawned particle in O(1), enforcing [`MAX_SORTED_SMOKE_PARTICLES`] while
     /// keeping tactical [`SortedSmokeEmitterKind::CovertSmoke`] puffs prioritized over decorative
     /// smoke.
-    pub(super) fn push_particle(&mut self, particle: SmokeParticle) {
+    pub(crate) fn push_particle(&mut self, particle: SmokeParticle) {
         let tactical = particle.kind.is_tactical();
         if self.particles.len() < MAX_SORTED_SMOKE_PARTICLES {
             let idx = self.particles.len();

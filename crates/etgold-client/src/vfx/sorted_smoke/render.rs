@@ -283,7 +283,15 @@ pub fn build_sorted_smoke_meshes_system(
             Without<MultiviewCamera>,
         ),
     >,
-    mut vis_query: Query<(&mut Visibility, Option<&mut Aabb>)>,
+    mut vis_query: Query<
+        (
+            &mut Visibility,
+            Option<&mut Aabb>,
+            Option<&mut Transform>,
+            Option<&mut GlobalTransform>,
+        ),
+        Without<Camera3d>,
+    >,
 ) {
     if meshes.is_none() || materials.is_none() {
         return;
@@ -357,7 +365,7 @@ pub fn build_sorted_smoke_meshes_system(
         if entries.is_empty() {
             if bucket.visible {
                 bucket.visible = false;
-                if let Ok((mut vis, _)) = vis_query.get_mut(bucket.entity) {
+                if let Ok((mut vis, _, _, _)) = vis_query.get_mut(bucket.entity) {
                     vis.set_if_neq(Visibility::Hidden);
                 }
             }
@@ -425,7 +433,7 @@ pub fn build_sorted_smoke_meshes_system(
         if active_count == 0 {
             if bucket.visible {
                 bucket.visible = false;
-                if let Ok((mut vis, _)) = vis_query.get_mut(bucket.entity) {
+                if let Ok((mut vis, _, _, _)) = vis_query.get_mut(bucket.entity) {
                     vis.set_if_neq(Visibility::Hidden);
                 }
             }
@@ -448,12 +456,27 @@ pub fn build_sorted_smoke_meshes_system(
             upload_sorted_smoke_particles(&mut buf, &pool.gpu_particles, bucket.gpu_capacity_bytes);
         }
 
-        // Keep the world-space `Aabb` tightly enclosing all active puffs so GPU Hi-Z occlusion
-        // culling (`.egw` worlds) tests the live smoke volume instead of the dummy static quad
-        // mesh bounds at the world origin (`mesh_preprocess.wesl` runs `OCCLUSION_CULLING` even
-        // when `NoFrustumCulling` is set).
-        let live_aabb = Aabb::from_min_max(bounds_min, bounds_max);
-        if let Ok((mut vis, aabb)) = vis_query.get_mut(bucket.entity) {
+        // Place the bucket entity's transform at the active smoke volume's centre so Bevy's
+        // `Transparent3d` back-to-front sort orders smoke against nearby flares, glass, and other
+        // transparents at the smoke's live depth instead of the world origin `(0, 0, 0)`. Keep the
+        // local `Aabb` tightly enclosing all active puffs around that centre so GPU Hi-Z occlusion
+        // culling (`.egw` worlds) tests the exact live world-space smoke volume.
+        let center = (bounds_min + bounds_max) * 0.5;
+        if let Ok((mut vis, aabb, tf, gtf)) = vis_query.get_mut(bucket.entity) {
+            let has_transform = tf.is_some() || gtf.is_some();
+            if has_transform && center.is_finite() {
+                if let Some(mut tf) = tf {
+                    tf.set_if_neq(Transform::from_translation(center));
+                }
+                if let Some(mut gtf) = gtf {
+                    gtf.set_if_neq(GlobalTransform::from_translation(center));
+                }
+            }
+            let live_aabb = if has_transform && center.is_finite() {
+                Aabb::from_min_max(bounds_min - center, bounds_max - center)
+            } else {
+                Aabb::from_min_max(bounds_min, bounds_max)
+            };
             if let Some(mut aabb) = aabb {
                 aabb.set_if_neq(live_aabb);
             }

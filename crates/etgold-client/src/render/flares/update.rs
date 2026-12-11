@@ -18,6 +18,7 @@ use crate::render::multiview::MultiviewCamera;
 use crate::render::night::{NIGHT_CORONA_BOOST, NightLighting};
 use crate::render::sky::SkyPortalCamera;
 use crate::vfx::smoke::{ActiveSmokePlume, smoke_occludes_sightline};
+use crate::vfx::sorted_smoke::{SmokeSightlinePuff, SortedSmokePool, smoke_puffs_transmittance};
 
 /// Maximum number of flares that execute world occlusion `ClipMap::box_trace` clusters per frame
 /// (round-robin across all flares; bypassed when `PresentationClock` is frozen for deterministic
@@ -55,6 +56,8 @@ struct FlareFrameCtx<'a> {
     clip: Option<&'a ClipMap>,
     bsp: Option<&'a etgold_bsp::BspMap>,
     plumes: &'a [ActiveSmokePlume],
+    smoke_puffs: &'a [SmokeSightlinePuff],
+    smoke_puffs_bounds: Option<(Vec3, Vec3)>,
     eye_bevy: Vec3,
     eye: Vec3,
     forward_norm: Vec3,
@@ -207,14 +210,22 @@ fn step_flare(
             (Some(_), None) => None,
         };
         if let Some(world_vis) = world_vis {
-            let smoke_occluded = world_vis > 0.0
-                && !ctx.plumes.is_empty()
-                && smoke_occludes_sightline(
-                    ctx.plumes,
-                    ctx.eye_bevy,
-                    et_to_bevy_pos(source.origin),
-                );
-            let target = if smoke_occluded { 0.0 } else { world_vis };
+            let mut target = world_vis;
+            if target > 0.0 {
+                let emitter_bevy = et_to_bevy_pos(FlareFixtureAnchor::emitter(anchor, &flare));
+                if !ctx.plumes.is_empty()
+                    && smoke_occludes_sightline(ctx.plumes, ctx.eye_bevy, emitter_bevy)
+                {
+                    target = 0.0;
+                } else if let Some(bounds) = ctx.smoke_puffs_bounds {
+                    target *= smoke_puffs_transmittance(
+                        ctx.smoke_puffs,
+                        bounds,
+                        ctx.eye_bevy,
+                        emitter_bevy,
+                    );
+                }
+            }
             if ctx.frozen_clock {
                 fade.snap_to(target);
             } else {
@@ -359,7 +370,7 @@ pub fn update_flares_system(
             Without<MultiviewCamera>,
         ),
     >,
-    smoke_plumes: Query<&ActiveSmokePlume>,
+    (smoke_plumes, sorted_smoke): (Query<&ActiveSmokePlume>, Option<Res<SortedSmokePool>>),
     mut flares: Query<
         (
             Entity,
@@ -376,8 +387,16 @@ pub fn update_flares_system(
     >,
     parents: Query<&GlobalTransform, (Without<FlareBillboard>, Without<Camera3d>)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    (mut plumes, mut material_gain, mut last_clock_epoch, mut fade_palette, mut trace_cursor): (
+    (
+        mut plumes,
+        mut smoke_puffs,
+        mut material_gain,
+        mut last_clock_epoch,
+        mut fade_palette,
+        mut trace_cursor,
+    ): (
         Local<Vec<ActiveSmokePlume>>,
+        Local<Vec<SmokeSightlinePuff>>,
         Local<HashMap<AssetId<StandardMaterial>, u32>>,
         Local<u64>,
         Local<FlareFadePalette>,
@@ -433,12 +452,20 @@ pub fn update_flares_system(
     let cam_cluster = bsp.map_or(-1, |b| b.point_cluster(eye));
     plumes.clear();
     plumes.extend(smoke_plumes.iter().copied());
+    let smoke_puffs_bounds = sorted_smoke
+        .as_deref()
+        .and_then(|pool| pool.collect_sightline_puffs(&mut smoke_puffs));
+    if smoke_puffs_bounds.is_none() {
+        smoke_puffs.clear();
+    }
 
     let ctx = FlareFrameCtx {
         cvars: &cvars,
         clip: collision.clip.as_deref(),
         bsp,
         plumes: &plumes,
+        smoke_puffs: &smoke_puffs,
+        smoke_puffs_bounds,
         eye_bevy,
         eye,
         forward_norm,

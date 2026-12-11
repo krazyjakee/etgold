@@ -897,3 +897,141 @@ fn fading_flares_share_quantized_palette_without_per_flare_material_churn() {
         "repeated fades reuse the warmed quantized palette with zero new allocations"
     );
 }
+
+#[test]
+fn sorted_smoke_burning_tank_column_occludes_corona_behind_it() {
+    use crate::vfx::sorted_smoke::{
+        SmokeAtlas, SmokeParticle, SortedSmokeEmitterKind, SortedSmokePool,
+    };
+
+    let mut app = App::new();
+    app.init_resource::<Time>()
+        .init_resource::<RenderCvarState>()
+        .init_resource::<MapCollision>()
+        .init_resource::<SortedSmokePool>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .add_systems(Update, update_flares_system);
+
+    let mat = app
+        .world_mut()
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(StandardMaterial::default());
+
+    app.world_mut().spawn((
+        Camera3d::default(),
+        GlobalTransform::from(Transform::from_translation(Vec3::ZERO)),
+        Projection::Perspective(PerspectiveProjection::default()),
+    ));
+
+    // Lamp corona behind the smoke column at ET (0, 400, 0) -> Bevy (0, 0, -400).
+    let behind_flare = app
+        .world_mut()
+        .spawn((
+            FlareBillboard {
+                source: FlareSource {
+                    origin: Vec3::new(0.0, 400.0, 0.0),
+                    color: Vec3::ONE,
+                    scale: 1.0,
+                    kind: FlareKind::Corona,
+                },
+                fade: FlareFade {
+                    visible: true,
+                    intensity: 1.0,
+                },
+                material: mat.clone(),
+                applied: 1.0,
+                shared: None,
+                last_trace: None,
+            },
+            Transform::default(),
+            Visibility::Inherited,
+        ))
+        .id();
+
+    // Lamp corona in front of the smoke column at ET (0, 100, 0) -> Bevy (0, 0, -100).
+    let front_flare = app
+        .world_mut()
+        .spawn((
+            FlareBillboard {
+                source: FlareSource {
+                    origin: Vec3::new(0.0, 100.0, 0.0),
+                    color: Vec3::ONE,
+                    scale: 1.0,
+                    kind: FlareKind::Corona,
+                },
+                fade: FlareFade {
+                    visible: true,
+                    intensity: 1.0,
+                },
+                material: mat,
+                applied: 1.0,
+                shared: None,
+                last_trace: None,
+            },
+            Transform::default(),
+            Visibility::Inherited,
+        ))
+        .id();
+
+    // Populate a burning-tank smoke column at Bevy (0, 0, -220) without any `ActiveSmokePlume`.
+    {
+        let mut pool = app.world_mut().resource_mut::<SortedSmokePool>();
+        for i in 0..6 {
+            pool.push_particle(SmokeParticle {
+                spawn_id: i + 1,
+                atlas: SmokeAtlas::Wispy,
+                kind: SortedSmokeEmitterKind::BurningTank,
+                emitter: None,
+                pos: Vec3::new((i as f32 - 2.5) * 2.0, (i as f32 - 2.5) * 2.0, -220.0),
+                vel: Vec3::ZERO,
+                accel: Vec3::ZERO,
+                drag: 0.0,
+                drag_first: false,
+                age: 1.5,
+                lifetime: 4.0,
+                start_size: 40.0,
+                end_size: 94.0,
+                scale: 1.0,
+                roll_phase: 0.0,
+                spin_rate: 0.0,
+                spin_start_age: 0.0,
+                frame_offset: 0.0,
+                base_color: Vec4::ONE,
+                light_rgb: Vec3::ONE,
+                fade_start: 0.0,
+                soft_fade_dist: 0.0,
+                stretch: 1.0,
+                end_stretch: 1.0,
+                align_dir: Vec3::ZERO,
+                staged: None,
+            });
+        }
+    }
+
+    app.world_mut()
+        .resource_mut::<Time>()
+        .advance_by(Duration::from_secs_f32(0.5));
+    app.update();
+
+    let behind = app
+        .world()
+        .get::<FlareBillboard>(behind_flare)
+        .expect("behind flare");
+    assert_eq!(
+        behind.fade.intensity, 0.0,
+        "burning-tank smoke puffs must occlude corona behind them"
+    );
+    assert_eq!(
+        *app.world().get::<Visibility>(behind_flare).expect("vis"),
+        Visibility::Hidden
+    );
+
+    let front = app
+        .world()
+        .get::<FlareBillboard>(front_flare)
+        .expect("front flare");
+    assert!(
+        front.fade.intensity > 0.99,
+        "corona in front of the smoke column must stay visible"
+    );
+}

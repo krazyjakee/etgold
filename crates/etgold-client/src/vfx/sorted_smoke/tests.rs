@@ -518,3 +518,143 @@ fn fixed_align_dir_never_flips_on_velocity_reversal_and_foreshortens_overhead() 
     assert!(packed[5][0].abs() < 1e-4);
     assert!((packed[5][3] - 3.0).abs() < 1e-4);
 }
+
+#[test]
+fn sightline_transmittance_occludes_behind_smoke_and_skips_in_front() {
+    let puffs = vec![
+        SmokeSightlinePuff {
+            center: Vec3::new(0.0, 0.0, -200.0),
+            radius: 40.0,
+            opacity: 0.72,
+        },
+        SmokeSightlinePuff {
+            center: Vec3::new(4.0, 6.0, -210.0),
+            radius: 42.0,
+            opacity: 0.72,
+        },
+        SmokeSightlinePuff {
+            center: Vec3::new(-5.0, -4.0, -195.0),
+            radius: 42.0,
+            opacity: 0.72,
+        },
+        SmokeSightlinePuff {
+            center: Vec3::new(0.0, 2.0, -205.0),
+            radius: 44.0,
+            opacity: 0.72,
+        },
+    ];
+    let bounds = (Vec3::new(-50.0, -50.0, -260.0), Vec3::new(50.0, 50.0, -150.0));
+    let eye = Vec3::ZERO;
+
+    // Light behind the burning-tank smoke column is completely occluded.
+    let behind = smoke_puffs_transmittance(&puffs, bounds, eye, Vec3::new(0.0, 0.0, -400.0));
+    assert_eq!(behind, 0.0);
+
+    // Light in front of the smoke column is unaffected.
+    let in_front = smoke_puffs_transmittance(&puffs, bounds, eye, Vec3::new(0.0, 0.0, -100.0));
+    assert_eq!(in_front, 1.0);
+
+    // Light well to the side of the smoke column is unaffected.
+    let side = smoke_puffs_transmittance(&puffs, bounds, eye, Vec3::new(250.0, 0.0, -400.0));
+    assert_eq!(side, 1.0);
+}
+
+#[test]
+fn sorted_smoke_bucket_centers_transform_and_local_aabb_on_live_puffs() {
+    use bevy::camera::primitives::Aabb;
+
+    let mut app = App::new();
+    app.init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<ShaderBuffer>>()
+        .init_resource::<Assets<SortedSmokeMaterial>>()
+        .init_resource::<SortedSmokePool>()
+        .init_resource::<SortedSmokeRenderer>()
+        .add_systems(Update, build_sorted_smoke_meshes_system);
+
+    let initial_cap = INITIAL_SMOKE_QUAD_CAPACITY;
+    let initial_bytes = smoke_buffer_capacity_bytes(initial_cap);
+    let mesh_handle = app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(build_static_quad_mesh(initial_cap));
+    let buf_handle = app
+        .world_mut()
+        .resource_mut::<Assets<ShaderBuffer>>()
+        .add(build_smoke_storage_buffer(initial_cap));
+    let mat_handle = app
+        .world_mut()
+        .resource_mut::<Assets<SortedSmokeMaterial>>()
+        .add(SortedSmokeMaterial {
+            params: SortedSmokeUniform {
+                grid: Vec4::new(8.0, 8.0, 64.0, 1.0),
+                soft: Vec4::new(0.0, SOFT_DEPTH_SCALE, 0.0, 0.0),
+            },
+            atlas: None,
+            scene_depth: None,
+            particles: buf_handle.clone(),
+        });
+    let bucket_ent = app
+        .world_mut()
+        .spawn((
+            Visibility::Hidden,
+            Transform::IDENTITY,
+            GlobalTransform::IDENTITY,
+            Aabb::default(),
+        ))
+        .id();
+    app.world_mut()
+        .resource_mut::<SortedSmokeRenderer>()
+        .buckets[SmokeAtlas::Wispy.index()] = Some(AtlasRenderBucket {
+        entity: bucket_ent,
+        mesh: mesh_handle,
+        buffer: buf_handle,
+        material: mat_handle,
+        quad_capacity: initial_cap,
+        gpu_capacity_bytes: initial_bytes,
+        visible: false,
+    });
+
+    app.world_mut()
+        .resource_mut::<SortedSmokePool>()
+        .push_particle(SmokeParticle {
+            spawn_id: 1,
+            atlas: SmokeAtlas::Wispy,
+            kind: SortedSmokeEmitterKind::BurningTank,
+            emitter: None,
+            pos: Vec3::new(300.0, 120.0, -500.0),
+            vel: Vec3::ZERO,
+            accel: Vec3::ZERO,
+            drag: 0.0,
+            drag_first: false,
+            age: 1.0,
+            lifetime: 4.0,
+            start_size: 40.0,
+            end_size: 80.0,
+            scale: 1.0,
+            roll_phase: 0.0,
+            spin_rate: 0.0,
+            spin_start_age: 0.0,
+            frame_offset: 0.0,
+            base_color: Vec4::ONE,
+            light_rgb: Vec3::ONE,
+            fade_start: 0.0,
+            soft_fade_dist: 0.0,
+            stretch: 1.0,
+            end_stretch: 1.0,
+            align_dir: Vec3::ZERO,
+            staged: None,
+        });
+
+    app.update();
+
+    let tf = app.world().get::<Transform>(bucket_ent).expect("transform");
+    let gtf = app
+        .world()
+        .get::<GlobalTransform>(bucket_ent)
+        .expect("global transform");
+    let aabb = app.world().get::<Aabb>(bucket_ent).expect("aabb");
+    assert!((tf.translation - Vec3::new(300.0, 120.0, -500.0)).length() < 1e-3);
+    assert!((gtf.translation() - Vec3::new(300.0, 120.0, -500.0)).length() < 1e-3);
+    assert!(Vec3::from(aabb.center).length() < 1e-3);
+    assert!(aabb.half_extents.x > 10.0);
+}

@@ -24,7 +24,10 @@ mod render;
 #[cfg(test)]
 mod tests;
 
-pub use pool::{MAX_SORTED_SMOKE_PARTICLES, SortedSmokePool, simulate_sorted_smoke_system};
+pub use pool::{
+    MAX_SORTED_SMOKE_PARTICLES, SmokeSightlinePuff, SortedSmokePool, simulate_sorted_smoke_system,
+    smoke_puffs_transmittance,
+};
 pub use presets::{
     SmokeAtlas, SmokeParticle, SortedSmokeEmitter, SortedSmokeEmitterKind, StagedParticleCurve,
     StagedParticleSpec,
