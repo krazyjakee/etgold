@@ -2,6 +2,35 @@
 
 use super::*;
 
+/// Initial `pmext.silencedSideArm` on spawn / respawn (`SetWolfSpawnWeapons` / `CG_Respawn`):
+/// bit 0 is set for Covert Ops spawning with a silenced single pistol (`WP_SILENCER` /
+/// `WP_SILENCED_COLT`) and bit 1 starts cleared; if `ps.weapon` already names an explicit single
+/// pistol or rifle / rifle-grenade variant, that weapon's attachment state wins.
+fn initial_silenced_side_arm(ps: &PlayerState, game: GameProfile) -> i32 {
+    let has_silenced_single_pistol = i32::from(ps.stats[STAT_PLAYER_CLASS]) == PC_COVERTOPS
+        && (owns_weapon(ps.weapons, WP_SILENCER) || owns_weapon(ps.weapons, WP_SILENCED_COLT));
+    let mut ssa = i32::from(has_silenced_single_pistol);
+    sync_silenced_side_arm_from_weapon(&mut ssa, ps.weapon, game);
+    ssa
+}
+
+/// Keeps `silenced_side_arm` aligned with an authoritative single pistol or rifle / rifle-grenade
+/// weapon when prediction is disabled (`cg_nopredict`) or on initial spawn sync.
+fn sync_silenced_side_arm_from_weapon(ssa: &mut i32, weapon: i32, game: GameProfile) {
+    let we = weapon_entry_for(game, weapon);
+    if we.kind & WEAPON_TYPE_PISTOL != 0 && we.attributes & ATTRIBUT_AKIMBO == 0 {
+        if we.attributes & ATTRIBUT_SILENCED != 0 {
+            *ssa |= 1;
+        } else {
+            *ssa &= !1;
+        }
+    } else if we.kind & WEAPON_TYPE_RIFLENADE != 0 {
+        *ssa |= 2;
+    } else if we.kind & WEAPON_TYPE_RIFLE != 0 {
+        *ssa &= !2;
+    }
+}
+
 impl PredictionState {
     /// Reconcile against `authoritative_ps` and replay all buffered `UserCmd`s with
     /// `cmd.server_time > authoritative_ps.command_time` through `etgold_physics::pmove`.
@@ -148,11 +177,15 @@ impl PredictionState {
         // `pmext`; `ClientSpawn` clears the server's (`memset(client, 0, ...)`, then a full
         // `sprintTime`), so do the same when the snapshot shows the player alive again or
         // freshly spawned (`PMF_RESPAWNED`, also after `map_restart`).
+        let pm_flags = PmFlags::from_bits_retain(authoritative_ps.pm_flags as u32);
         let dead = authoritative_ps.stats[STAT_HEALTH] <= 0
             || authoritative_ps.pm_type == physics_pm_type_to_net(PmType::Dead)
-            || PmFlags::from_bits_retain(authoritative_ps.pm_flags as u32).contains(PmFlags::LIMBO);
-        let respawned = PmFlags::from_bits_retain(authoritative_ps.pm_flags as u32)
-            .contains(PmFlags::RESPAWNED);
+            || pm_flags.contains(PmFlags::LIMBO);
+        let respawned = pm_flags.contains(PmFlags::RESPAWNED);
+        let following = pm_flags.contains(PmFlags::FOLLOW) || self.config.demo_playback;
+        let is_spectator_team =
+            i32::from(authoritative_ps.persistant[PERS_TEAM]) == TEAM_SPECTATOR
+                || authoritative_ps.pm_type == physics_pm_type_to_net(PmType::Spectator);
         let etmain_ext_reset = !game.is_legacy()
             && ((self.last_snapshot_dead && !dead) || (respawned && !self.last_snapshot_respawned));
         if etmain_ext_reset {
@@ -161,6 +194,48 @@ impl PredictionState {
                 ext.air_left = HOLDBREATHTIME;
                 ext.jump_time = 0;
             }
+        }
+
+        // `SetWolfSpawnWeapons` / `CG_Respawn`: Covert Ops spawns with `silencedSideArm = 1`
+        // (silencer attached), all other classes with `0`. Without seeding this on spawn/respawn,
+        // `CG_FinishWeaponChange` requests the unsilenced pistol (`WP_LUGER`/`WP_COLT`) while the
+        // server expects the silenced variant, causing the server to immediately unscrew the
+        // silencer on switch.
+        let mut sidearm_ext_changed = false;
+        if following || is_spectator_team {
+            self.last_spawn_count = None;
+            self.last_player_class = None;
+        } else if !dead {
+            let spawn_count = authoritative_ps.persistant[PERS_SPAWN_COUNT];
+            let player_class = authoritative_ps.stats[STAT_PLAYER_CLASS];
+            let spawn_changed = self.last_spawn_count.is_some_and(|c| c != spawn_count);
+            let class_changed = self.last_player_class.is_some_and(|c| c != player_class);
+            if !self.valid
+                || self.last_spawn_count.is_none()
+                || spawn_changed
+                || class_changed
+                || self.last_snapshot_dead
+                || (respawned && !self.last_snapshot_respawned)
+            {
+                let initial_ssa = initial_silenced_side_arm(authoritative_ps, game);
+                sidearm_ext_changed = self.latest_ext.silenced_side_arm != initial_ssa
+                    || self
+                        .ext_history
+                        .iter()
+                        .any(|ext| ext.silenced_side_arm != initial_ssa);
+                for ext in std::iter::once(&mut self.latest_ext).chain(self.ext_history.iter_mut())
+                {
+                    ext.silenced_side_arm = initial_ssa;
+                }
+            } else if self.config.no_predict {
+                sync_silenced_side_arm_from_weapon(
+                    &mut self.latest_ext.silenced_side_arm,
+                    authoritative_ps.weapon,
+                    game,
+                );
+            }
+            self.last_spawn_count = Some(spawn_count);
+            self.last_player_class = Some(player_class);
         }
         self.last_snapshot_dead = dead;
         self.last_snapshot_respawned = respawned;
@@ -184,11 +259,8 @@ impl PredictionState {
             });
         }
 
-        let pm_flags = PmFlags::from_bits_retain(authoritative_ps.pm_flags as u32);
-
         // Following another player (or demo playback) just shows the snapshot; `cg_nopredict`
         // and intermission use the snapshot with the latest command's view angles.
-        let following = pm_flags.contains(PmFlags::FOLLOW) || self.config.demo_playback;
         if following
             || self.config.no_predict
             || authoritative_ps.pm_type == physics_pm_type_to_net(PmType::Intermission)
@@ -479,7 +551,11 @@ impl PredictionState {
         let mut state_index = 0;
         let full_predict_from = current - CMD_BACKUP as i32 + 1;
         if optimize {
-            if teleported || self.stats.exceeded_cmd_backup || etmain_ext_reset {
+            if teleported
+                || self.stats.exceeded_cmd_backup
+                || etmain_ext_reset
+                || sidearm_ext_changed
+            {
                 self.last_predicted_command = 0;
                 self.backup_state_tail = self.backup_state_top;
                 predict_cmd = full_predict_from;

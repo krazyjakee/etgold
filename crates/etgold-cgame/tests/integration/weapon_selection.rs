@@ -850,3 +850,95 @@ fn weapalt_checks_mortar_water_depth_and_mg_pronedelay_air_lock() {
         vec!["+prone".to_owned(), "-prone".to_owned()]
     );
 }
+
+#[test]
+fn covert_ops_spawn_selects_silenced_pistol_without_toggling_silencer() {
+    use WeaponId as W;
+    use etgold_cgame::bg_public::{PERS_SPAWN_COUNT, WEAPON_DROPPING};
+    use etgold_net::UserCmd;
+    use etgold_physics::STAT_PLAYER_CLASS;
+    use etgold_physics::bg_classes::PC_COVERTOPS;
+
+    // Axis Covert Ops spawns holding K43 with Silenced Luger (+ unsilenced Luger alt).
+    let mut ps = player(AXIS, &[W::Knife, W::Luger, W::SilencedLuger, W::K43], W::K43);
+    ps.stats[STAT_PLAYER_CLASS] = PC_COVERTOPS as i16;
+    ps.persistant[PERS_SPAWN_COUNT] = 1;
+    ps.command_time = 1000;
+    let mut rt = runtime_with_ps(ps.clone());
+
+    assert_eq!(rt.prediction.silenced_side_arm(), 1);
+    rt.weapon_command(&CmdArgs::tokenize("weaponbank 2"));
+    assert_eq!(
+        rt.weapon_selection.selected(),
+        W::SilencedLuger,
+        "selecting bank 2 on Covert Ops spawn must request the silenced pistol directly"
+    );
+
+    // Unsilencing the pistol during the life clears bit 0 of `silenced_side_arm`.
+    let clipmap = ClipMap::empty();
+    let mut unsilence_ps = ps.clone();
+    unsilence_ps.weapon = W::SilencedLuger.as_i32();
+    unsilence_ps.next_weapon = W::Luger.as_i32();
+    unsilence_ps.weaponstate = WEAPON_DROPPING;
+    unsilence_ps.weapon_time = 10;
+    unsilence_ps.command_time = 1200;
+    rt.interpolator.push_snapshot(Snapshot {
+        server_time: 1200,
+        valid: true,
+        player_state: unsilence_ps,
+        ..Snapshot::default()
+    });
+    rt.prediction.record_usercmd(UserCmd {
+        server_time: 1250,
+        weapon: W::Luger.as_i32() as u8,
+        ..UserCmd::default()
+    });
+    rt.tick_frame(
+        &clipmap,
+        CGameFrameInput {
+            cg_time_ms: 1250,
+            ..CGameFrameInput::default()
+        },
+    )
+    .expect("unsilence frame");
+    assert_eq!(rt.prediction.silenced_side_arm(), 0);
+
+    // Respawning after an unsilenced life resets `silenced_side_arm` back to 1.
+    let mut respawn_ps = ps;
+    respawn_ps.persistant[PERS_SPAWN_COUNT] = 2;
+    respawn_ps.command_time = 1400;
+    rt.interpolator.push_snapshot(Snapshot {
+        server_time: 1400,
+        valid: true,
+        player_state: respawn_ps,
+        ..Snapshot::default()
+    });
+    rt.tick_frame(
+        &clipmap,
+        CGameFrameInput {
+            cg_time_ms: 1400,
+            ..CGameFrameInput::default()
+        },
+    )
+    .expect("respawn frame");
+    rt.tick_frame(
+        &clipmap,
+        CGameFrameInput {
+            cg_time_ms: 1600,
+            ..CGameFrameInput::default()
+        },
+    )
+    .expect("post-respawn frame");
+    assert_eq!(rt.prediction.silenced_side_arm(), 1);
+    rt.weapon_command(&CmdArgs::tokenize("weaponbank 2"));
+    assert_eq!(rt.weapon_selection.selected(), W::SilencedLuger);
+
+    // Allied Covert Ops spawns holding Garand with Silenced Colt (+ unsilenced Colt alt).
+    let mut ps = player(ALLIES, &[W::Knife, W::Colt, W::SilencedColt, W::Garand], W::Garand);
+    ps.stats[STAT_PLAYER_CLASS] = PC_COVERTOPS as i16;
+    ps.persistant[PERS_SPAWN_COUNT] = 1;
+    let mut allied_rt = runtime_with_ps(ps);
+    assert_eq!(allied_rt.prediction.silenced_side_arm(), 1);
+    allied_rt.weapon_command(&CmdArgs::tokenize("weaponbank 2"));
+    assert_eq!(allied_rt.weapon_selection.selected(), W::SilencedColt);
+}

@@ -23,18 +23,25 @@ use etgold_net::{
     CMD_BACKUP, CMD_MASK, EntityState, MAX_PS_EVENTS, NATIVE_MAX_GENTITIES, PlayerState, UserCmd,
     angle2short, short2angle,
 };
+use etgold_physics::bg_classes::{PC_COVERTOPS, WP_SILENCED_COLT, WP_SILENCER};
+use etgold_physics::weapon::{
+    ATTRIBUT_AKIMBO, ATTRIBUT_SILENCED, WEAPON_TYPE_MELEE, WEAPON_TYPE_PISTOL, WEAPON_TYPE_RIFLE,
+    WEAPON_TYPE_RIFLENADE,
+};
 use etgold_physics::{
     Buttons, ClipMap, CompositeWorld, DynamicEntityCollider, EntityFlags, ForcedWeaponSelect,
     GameProfile, HOLDBREATHTIME, MAX_PERSISTANT, MAX_SPRINT_TIME, MAX_STATS, MAX_WEAPONS,
-    PM_JUMP_DELAY, PmFlags, PmType, PmoveConfig, PmoveExt, PmoveInput, PmovePlayerState,
-    STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, STAT_AIRLEFT, STAT_HEALTH, STAT_SPRINTTIME, WButtons,
-    WP_NUM_WEAPONS, pmove, pmove_final_time, weapon::WEAPON_TYPE_MELEE, weapon_has_type,
+    PERS_TEAM, PM_JUMP_DELAY, PmFlags, PmType, PmoveConfig, PmoveExt, PmoveInput, PmovePlayerState,
+    STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, STAT_AIRLEFT, STAT_HEALTH, STAT_PLAYER_CLASS,
+    STAT_SPRINTTIME, TEAM_SPECTATOR, WButtons, WP_NUM_WEAPONS, owns_weapon, pmove,
+    pmove_final_time, weapon_entry_for, weapon_has_type,
 };
 use glam::Vec3;
 use tracing::info;
 
 use crate::bg_public::{
-    EF_TELEPORT_BIT, ET_CONSTRUCTIBLE, ET_MOVER, ET_OID_TRIGGER, STAT_ANTIWARP_DELAY,
+    EF_TELEPORT_BIT, ET_CONSTRUCTIBLE, ET_MOVER, ET_OID_TRIGGER, PERS_SPAWN_COUNT,
+    STAT_ANTIWARP_DELAY,
 };
 use crate::interp::{
     ENTITYNUM_MAX_NORMAL, InterpolatedEntity, SOLID_BMODEL, adjust_position_for_mover_num,
@@ -247,6 +254,12 @@ pub struct PredictionState {
     last_snapshot_dead: bool,
     /// Whether the last snapshot's playerstate had `PMF_RESPAWNED`.
     last_snapshot_respawned: bool,
+    /// Last non-following alive `persistant[PERS_SPAWN_COUNT]` observed, used to seed
+    /// `pmext.silenced_side_arm` on spawn / respawn (`SetWolfSpawnWeapons` / `CG_Respawn`).
+    last_spawn_count: Option<i16>,
+    /// Last non-following alive `stats[STAT_PLAYER_CLASS]` observed, so class swaps reset
+    /// `pmext.silenced_side_arm` even if `PERS_SPAWN_COUNT` does not increment.
+    last_player_class: Option<i16>,
     /// Whether `CS_MODINFO` explicitly supplied `fp` (`g_fixedphysics`), taking precedence over
     /// `CS_SERVERINFO` mod keys (`b_fixedphysics` / `g_fixedphysics`).
     modinfo_sets_fixed_physics: bool,
@@ -306,6 +319,8 @@ impl PredictionState {
             forced_weapon_select: None,
             last_snapshot_dead: false,
             last_snapshot_respawned: false,
+            last_spawn_count: None,
+            last_player_class: None,
             modinfo_sets_fixed_physics: false,
             vehicle_predictor: crate::vehicles::ClientVehiclePredictor::new(),
             seated_vehicle: None,
