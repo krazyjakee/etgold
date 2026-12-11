@@ -57,13 +57,19 @@ impl WheelNotches {
     }
 }
 
-/// UI state consulted by the console keys in [`poll_input_system`].
+/// UI state consulted by the console keys and hold-to-view scoreboard scrolling in
+/// [`poll_input_system`].
 #[derive(SystemParam)]
 pub(super) struct ConsoleKeyContext<'w, 's> {
     /// `cl_consoleKeys`.
     cvars: Option<Res<'w, CvarStore>>,
     /// Console keys never toggle while the keybind remapper is listening.
     settings_draft: Option<Res<'w, crate::ui::settings::SettingsDraft>>,
+    /// Hold-to-view scoreboard steals scroll wheel / PageUp / PageDown without dropping gameplay
+    /// capture (so movement stays live and releasing `Tab` still sends `-scores`).
+    overlays: Option<Res<'w, crate::ui::UiOverlays>>,
+    /// Intermission debriefing hides the live Tab scoreboard.
+    debriefing: Option<Res<'w, crate::ui::debriefing::DebriefingState>>,
     /// `cl_consoleKeys` parsed once per cvar generation.
     keys_cache: Local<'s, ConsoleKeysCache>,
 }
@@ -78,6 +84,14 @@ impl ConsoleKeyContext<'_, '_> {
         self.settings_draft
             .as_deref()
             .is_some_and(crate::ui::settings::SettingsDraft::is_listening_for_remap)
+    }
+
+    fn scoreboard_scroll_active(&self) -> bool {
+        self.overlays.as_deref().is_some_and(|o| o.show_scoreboard)
+            && !self
+                .debriefing
+                .as_deref()
+                .is_some_and(|d| d.intermission)
     }
 }
 
@@ -223,7 +237,10 @@ pub(super) fn poll_input_system(
             .map(|&b| InputKey::Mouse(b).canonical()),
     );
     // The wheel has no hold: each notch presses and releases in the same frame.
-    let notches = if capture {
+    // While the Tab scoreboard is held open, the wheel scrolls the player list instead of firing
+    // gameplay wheel binds (`weapnext` / `weapprev` / `+moveup`).
+    let scoreboard_scroll = console_ctx.scoreboard_scroll_active();
+    let notches = if capture && !scoreboard_scroll {
         tracker.wheel.feed(mouse_scroll.unit, mouse_scroll.delta.y)
     } else {
         tracker.wheel.reset();
@@ -259,6 +276,9 @@ pub(super) fn poll_input_system(
     // (`CGAME_EVENT_SHOUTCAST`).
     if shoutcaster.is_some_and(|sc| sc.follow_keys_active) {
         pressed.retain(|key| !is_function_key(*key));
+    }
+    if scoreboard_scroll {
+        pressed.retain(|key| !is_scoreboard_scroll_key(*key));
     }
     if capture {
         for key in pressed {
@@ -296,6 +316,14 @@ fn held_keys_to_release(
         }
     }
     held
+}
+
+/// Keys used to page through the live hold-to-view scoreboard.
+fn is_scoreboard_scroll_key(key: InputKey) -> bool {
+    matches!(
+        key,
+        InputKey::Key(KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End)
+    )
 }
 
 /// `F1`-`F12`, which shoutcasters use to follow listed players.
@@ -593,5 +621,24 @@ mod tests {
             delta: Vec2::new(0.0, 1.0),
         });
         assert_eq!(key_frame(&mut app, &[]), vec!["weapprev".to_owned()]);
+    }
+
+    #[test]
+    fn scoreboard_open_suppresses_wheel_weapon_binds_while_keeping_movement() {
+        let mut app = poll_app();
+        app.init_resource::<crate::ui::UiOverlays>();
+        app.world_mut()
+            .resource_mut::<crate::ui::UiOverlays>()
+            .show_scoreboard = true;
+        app.insert_resource(AccumulatedMouseScroll {
+            unit: MouseScrollUnit::Line,
+            delta: Vec2::new(0.0, -2.0),
+        });
+        let sent = key_frame(&mut app, &[(KeyCode::KeyW, true)]);
+        assert!(sent.iter().any(|c| c == "+forward \"W\""), "{sent:?}");
+        assert!(
+            !sent.iter().any(|c| c == "weapnext" || c == "weapprev"),
+            "wheel binds must not fire while Tab scoreboard is held: {sent:?}"
+        );
     }
 }

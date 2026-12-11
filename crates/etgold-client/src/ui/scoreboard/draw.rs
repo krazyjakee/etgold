@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 use etgold_cgame::{Team as CgTeam, rank_title};
@@ -89,6 +90,80 @@ fn icon(
     ui.add(egui::Image::new(egui::load::SizedTexture::new(tex.0, size)))
 }
 
+/// Height (logical px) of one scoreboard player row.
+const SCOREBOARD_ROW_H: f32 = 19.0;
+/// Maximum scroll viewport height (logical px) for each team roster column.
+const SCOREBOARD_SCROLL_MAX_H: f32 = 320.0;
+/// Rows scrolled per discrete mouse-wheel line notch while holding `Tab`.
+const SCOREBOARD_WHEEL_ROWS_PER_LINE: f32 = 3.0;
+/// Rows scrolled per `PageUp` / `PageDown` press while holding `Tab`.
+const SCOREBOARD_PAGE_ROWS: f32 = 14.0;
+/// Pixel-scroll multiplier for touchpad / high-resolution scroll events.
+const SCOREBOARD_PIXEL_SCROLL_SCALE: f32 = 2.0;
+
+/// Scroll state for the live hold-to-view Tab scoreboard.
+///
+/// While holding `Tab` (`+scores`), gameplay keeps pointer lock active so the player can keep
+/// moving and releasing `Tab` closes the overlay cleanly. Because a locked/hidden cursor cannot
+/// hover an individual `egui::ScrollArea`, wheel and `PageUp`/`PageDown` input drives both team
+/// columns in lockstep through this offset.
+#[derive(Debug, Default)]
+pub(super) struct ScoreboardScrollState {
+    was_open: bool,
+    pub(super) offset_y: f32,
+}
+
+impl ScoreboardScrollState {
+    pub(super) fn reset(&mut self) {
+        self.was_open = false;
+        self.offset_y = 0.0;
+    }
+
+    pub(super) fn apply_input(
+        &mut self,
+        scroll: Option<&AccumulatedMouseScroll>,
+        keys: Option<&ButtonInput<KeyCode>>,
+        max_offset: f32,
+    ) -> bool {
+        if !self.was_open {
+            self.was_open = true;
+            self.offset_y = 0.0;
+        }
+        let max_offset = max_offset.max(0.0);
+        let mut delta_y = 0.0_f32;
+        if let Some(scroll) = scroll
+            && scroll.delta.y.is_finite()
+            && scroll.delta.y != 0.0
+        {
+            delta_y -= match scroll.unit {
+                MouseScrollUnit::Line => {
+                    scroll.delta.y * SCOREBOARD_ROW_H * SCOREBOARD_WHEEL_ROWS_PER_LINE
+                }
+                MouseScrollUnit::Pixel => scroll.delta.y * SCOREBOARD_PIXEL_SCROLL_SCALE,
+            };
+        }
+        let mut jumped = false;
+        if let Some(keys) = keys {
+            if keys.just_pressed(KeyCode::PageDown) {
+                delta_y += SCOREBOARD_ROW_H * SCOREBOARD_PAGE_ROWS;
+            }
+            if keys.just_pressed(KeyCode::PageUp) {
+                delta_y -= SCOREBOARD_ROW_H * SCOREBOARD_PAGE_ROWS;
+            }
+            if keys.just_pressed(KeyCode::Home) {
+                self.offset_y = 0.0;
+                jumped = true;
+            } else if keys.just_pressed(KeyCode::End) {
+                self.offset_y = max_offset;
+                jumped = true;
+            }
+        }
+        let had_input = jumped || delta_y != 0.0;
+        self.offset_y = (self.offset_y + delta_y).clamp(0.0, max_offset);
+        had_input
+    }
+}
+
 /// Renders the match Scoreboard (`Tab`) in `UiScreen::InGame`.
 #[allow(clippy::too_many_arguments)]
 pub fn render_scoreboard_and_fireteam_system(
@@ -101,8 +176,11 @@ pub fn render_scoreboard_and_fireteam_system(
     session: Res<ClientGameSession>,
     fireteams: Res<FireteamTable>,
     debriefing: Res<DebriefingState>,
+    mouse_scroll: Option<Res<AccumulatedMouseScroll>>,
+    keys: Option<Res<ButtonInput<KeyCode>>>,
     mut icons_cache: Local<Option<SbIcons>>,
     mut sb_cache: Local<ScoreboardCache>,
+    mut scroll_state: Local<ScoreboardScrollState>,
 ) {
     // Re-register only when the VFS art changes (checked before the early-out so a remount
     // while the scoreboard is closed is not missed).
@@ -113,6 +191,7 @@ pub fn render_scoreboard_and_fireteam_system(
         sb_cache.rows_key = None;
     }
     if *screen.get() != UiScreen::InGame || !overlays.show_scoreboard || debriefing.intermission {
+        scroll_state.reset();
         return;
     }
     let state = &session.cgame.state;
@@ -127,6 +206,15 @@ pub fn render_scoreboard_and_fireteam_system(
     } else {
         cache.refresh_offline_rows(&scoreboard);
     }
+
+    let max_team_rows = cache.axis_indices.len().max(cache.allies_indices.len());
+    let max_scroll_offset =
+        ((max_team_rows as f32 * SCOREBOARD_ROW_H) - SCOREBOARD_SCROLL_MAX_H).max(0.0);
+    let had_scroll_input = scroll_state.apply_input(
+        mouse_scroll.as_deref(),
+        keys.as_deref(),
+        max_scroll_offset,
+    );
 
     let icons = match *icons_cache {
         Some(icons) => icons,
@@ -172,7 +260,7 @@ pub fn render_scoreboard_and_fireteam_system(
     } else {
         None
     };
-    render_scoreboard_window(
+    let dragged_offset = render_scoreboard_window(
         ctx,
         &scoreboard,
         header,
@@ -183,7 +271,11 @@ pub fn render_scoreboard_and_fireteam_system(
         territory_info.as_ref(),
         awards,
         &icons,
+        scroll_state.offset_y,
     );
+    if !had_scroll_input && let Some(next_y) = dragged_offset {
+        scroll_state.offset_y = next_y.clamp(0.0, max_scroll_offset);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -198,7 +290,9 @@ pub(super) fn render_scoreboard_window(
     territory_info: Option<&ScoreboardTerritoryInfo>,
     awards: &[(String, String, String)],
     icons: &SbIcons,
-) {
+    scroll_offset_y: f32,
+) -> Option<f32> {
+    let mut dragged_offset: Option<f32> = None;
     let viewport = ctx.content_rect().size();
     let win_w = (viewport.x - 32.0).clamp(560.0, 1140.0);
     let win_h = (viewport.y - 64.0).clamp(340.0, 560.0);
@@ -322,7 +416,7 @@ pub(super) fn render_scoreboard_window(
                     ),
                 ] {
                     let team_name = tr(name);
-                    render_team_column(
+                    if let Some(next_y) = render_team_column(
                         &mut cols[col],
                         team,
                         &team_name,
@@ -335,7 +429,10 @@ pub(super) fn render_scoreboard_window(
                         indices,
                         grid,
                         icons,
-                    );
+                        scroll_offset_y,
+                    ) {
+                        dragged_offset = Some(next_y);
+                    }
                 }
             });
 
@@ -379,6 +476,7 @@ pub(super) fn render_scoreboard_window(
                 });
             }
         });
+    dragged_offset
 }
 
 fn paint_scoreboard_cell(
@@ -410,7 +508,8 @@ fn render_team_column(
     row_indices: &[usize],
     grid_id: &str,
     icons: &SbIcons,
-) {
+    scroll_offset_y: f32,
+) -> Option<f32> {
     // Muted sage team header strip (`#545b56`) matching `15_tab_scoreboard.png`.
     egui::Frame::new()
         .fill(egui_colors::ET_SCOREBOARD_TEAM_HDR)
@@ -482,6 +581,7 @@ fn render_team_column(
                 .color(egui_colors::ET_TEXT_HOVER),
         );
     };
+    let mut dragged_offset: Option<f32> = None;
     et_subwindow_frame().show(ui, |ui| {
         let avail_w = ui.available_width().max(260.0);
         ui.set_width(avail_w);
@@ -503,7 +603,7 @@ fn render_team_column(
         const W_RDY: f32 = 20.0;
         const FIXED_COLS_W: f32 =
             W_FT + W_CLASS + W_RANK + W_XP + W_K + W_D + W_KD + W_TIME + W_LIVES + W_PING + W_RDY;
-        const ROW_H: f32 = 19.0;
+        const ROW_H: f32 = SCOREBOARD_ROW_H;
         let fixed_w = FIXED_COLS_W + if show_rating { W_SR } else { 0.0 };
         let num_cols = if show_rating { 13 } else { 12 };
         let player_col_w =
@@ -545,10 +645,21 @@ fn render_team_column(
         draw_hdr(&tr("Ping"), W_PING);
         draw_hdr(&tr("Rdy"), W_RDY);
 
-        egui::ScrollArea::vertical()
+        let col_max_offset =
+            ((row_indices.len() as f32 * ROW_H) - SCOREBOARD_SCROLL_MAX_H).max(0.0);
+        let col_offset = scroll_offset_y.clamp(0.0, col_max_offset);
+        let bar_visibility = if col_max_offset > 0.0 {
+            egui::scroll_area::ScrollBarVisibility::AlwaysVisible
+        } else {
+            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
+        };
+
+        let scroll_out = egui::ScrollArea::vertical()
             .id_salt(grid_id)
-            .max_height(320.0)
+            .max_height(SCOREBOARD_SCROLL_MAX_H)
             .auto_shrink([false, true])
+            .scroll_bar_visibility(bar_visibility)
+            .vertical_scroll_offset(col_offset)
             .show_rows(ui, ROW_H, row_indices.len(), |ui, row_range| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let scroll_clip = ui.clip_rect();
@@ -716,5 +827,9 @@ fn render_team_column(
                     });
                 }
             });
+        if col_max_offset > 0.0 && (scroll_out.state.offset.y - col_offset).abs() > 0.5 {
+            dragged_offset = Some(scroll_out.state.offset.y);
+        }
     });
+    dragged_offset
 }

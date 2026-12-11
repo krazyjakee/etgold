@@ -272,7 +272,7 @@ fn scoreboard_cache_partitions_128_players_and_renders_virtualized_rows() {
     let ctx = egui::Context::default();
     let icons = SbIcons::default();
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-        render_scoreboard_window(
+        let _ = render_scoreboard_window(
             ui.ctx(),
             &sb,
             ("", "Territory"),
@@ -283,6 +283,7 @@ fn scoreboard_cache_partitions_128_players_and_renders_virtualized_rows() {
             None,
             &[],
             &icons,
+            0.0,
         );
     });
     output.textures_delta.clear();
@@ -387,4 +388,52 @@ fn scoreboard_territory_formatting_covers_all_presets_and_cutoffs() {
         format_scoreboard_team_territory(&conq_info, CgTeam::Allies),
         "SECTORS: 1/3  •  TKT: 245"
     );
+}
+
+#[test]
+fn scoreboard_scroll_state_handles_wheel_keys_clamp_and_reset() {
+    use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
+    use bevy::prelude::{ButtonInput, KeyCode, Vec2};
+
+    use super::draw::ScoreboardScrollState;
+
+    let mut scroll = ScoreboardScrollState::default();
+    let max_offset = 600.0;
+
+    // Wheel down (`delta.y < 0`) scrolls downward (+offset_y).
+    let wheel_down = AccumulatedMouseScroll {
+        unit: MouseScrollUnit::Line,
+        delta: Vec2::new(0.0, -2.0),
+    };
+    assert!(scroll.apply_input(Some(&wheel_down), None, max_offset));
+    assert!(scroll.offset_y > 0.0);
+
+    // Wheel up (`delta.y > 0`) scrolls back toward top and clamps at 0.
+    let wheel_up = AccumulatedMouseScroll {
+        unit: MouseScrollUnit::Line,
+        delta: Vec2::new(0.0, 10.0),
+    };
+    assert!(scroll.apply_input(Some(&wheel_up), None, max_offset));
+    assert_eq!(scroll.offset_y, 0.0);
+
+    // PageDown / End / Home keyboard navigation.
+    let mut keys = ButtonInput::<KeyCode>::default();
+    keys.press(KeyCode::PageDown);
+    assert!(scroll.apply_input(None, Some(&keys), max_offset));
+    assert!(scroll.offset_y > 0.0);
+
+    keys.clear();
+    keys.press(KeyCode::End);
+    assert!(scroll.apply_input(None, Some(&keys), max_offset));
+    assert_eq!(scroll.offset_y, max_offset);
+
+    keys.clear();
+    keys.press(KeyCode::Home);
+    assert!(scroll.apply_input(None, Some(&keys), max_offset));
+    assert_eq!(scroll.offset_y, 0.0);
+
+    // Closing resets offset for the next Tab hold.
+    scroll.offset_y = 250.0;
+    scroll.reset();
+    assert_eq!(scroll.offset_y, 0.0);
 }
