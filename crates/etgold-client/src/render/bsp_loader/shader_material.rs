@@ -84,13 +84,14 @@ pub fn load_shader_textures<S: ImageSink + ?Sized>(
     let clamped =
         primary_diffuse_stage(def).is_some_and(|st| matches!(st.map, Some(MapSource::ClampMap(_))));
 
+    let allow_streaming = !dynamic_model || texture_cache.static_model_streaming();
     let (diffuse, diffuse_rgba) = texture_cache.load_diffuse_with_streaming(
         vfs,
         images,
         diffuse_path,
         clamped,
         flags,
-        !dynamic_model,
+        allow_streaming,
     );
     let diffuse_dims = diffuse_rgba
         .as_deref()

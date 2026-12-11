@@ -42,7 +42,11 @@ use brushes::{spawn_egw_inline_model_placements, spawn_textured_brushes};
 
 use super::props::{EgwPropModel, EgwPropModelInfo};
 use crate::render::bsp_loader::decode_rgba;
-use crate::render::material::ModelMaterialCache;
+use crate::render::coords::et_to_bevy_pos;
+use crate::render::image_quality::{
+    PendingStreamRegistration, StreamSurfaceBound, TextureStreamingState,
+};
+use crate::render::material::{ModelMaterialCache, Q3EnhancedMaterial};
 use crate::render::models::{
     ModelMaterial, Q3ModelAssetCtx, Q3ModelAssetParams, glb_embedded_mime_hint, glb_parts_q3,
     load_static_model_parts,
@@ -50,6 +54,114 @@ use crate::render::models::{
 
 /// Averaged colour (sRGB) given to stock models for impostors and HLOD proxy boxes.
 const STOCK_MODEL_AVERAGE_SRGB: Vec3 = Vec3::new(0.42, 0.40, 0.34);
+
+/// Cell size (Quake/Bevy units) used to cluster per-instance HD texture streaming bounds across
+/// large `.egw` worlds so hundreds of scattered props sharing one texture collapse into compact
+/// regional bounding spheres.
+const EGW_STREAM_BOUND_CELL: f32 = 2048.0;
+
+/// Conservative fallback bounding radius (Quake units) for an instance whose model lacks finite
+/// local bounds.
+const EGW_STREAM_FALLBACK_RADIUS: f32 = 128.0;
+
+#[derive(Default)]
+struct EgwStreamBoundsBuilder {
+    /// `(normalized_key, cell_x, cell_z) -> (aabb_min_bevy, aabb_max_bevy)`.
+    cells: HashMap<(String, i32, i32), (Vec3, Vec3)>,
+}
+
+impl EgwStreamBoundsBuilder {
+    fn add_aabb(&mut self, key: &str, lo_bevy: Vec3, hi_bevy: Vec3) {
+        if !lo_bevy.is_finite() || !hi_bevy.is_finite() {
+            return;
+        }
+        let center = (lo_bevy + hi_bevy) * 0.5;
+        let cx = (center.x / EGW_STREAM_BOUND_CELL).floor() as i32;
+        let cz = (center.z / EGW_STREAM_BOUND_CELL).floor() as i32;
+        match self.cells.entry((key.to_owned(), cx, cz)) {
+            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                let (cur_lo, cur_hi) = slot.get_mut();
+                *cur_lo = cur_lo.min(lo_bevy);
+                *cur_hi = cur_hi.max(hi_bevy);
+            }
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert((lo_bevy, hi_bevy));
+            }
+        }
+    }
+
+    fn add_sphere(&mut self, key: &str, center_bevy: Vec3, radius: f32) {
+        if !center_bevy.is_finite() || !radius.is_finite() {
+            return;
+        }
+        let r = radius.max(16.0);
+        self.add_aabb(key, center_bevy - Vec3::splat(r), center_bevy + Vec3::splat(r));
+    }
+
+    fn finish(self) -> HashMap<String, Vec<StreamSurfaceBound>> {
+        let mut out: HashMap<String, Vec<StreamSurfaceBound>> = HashMap::new();
+        for ((key, _, _), (lo, hi)) in self.cells {
+            let center = (lo + hi) * 0.5;
+            let radius = ((hi - lo) * 0.5).length().max(16.0);
+            out.entry(key).or_default().push(StreamSurfaceBound {
+                center,
+                radius,
+                clusters: Vec::new(),
+            });
+        }
+        out
+    }
+}
+
+fn collect_material_image_ids(
+    material: &ModelMaterial,
+    q3_materials: &Assets<Q3EnhancedMaterial>,
+    std_materials: &Assets<StandardMaterial>,
+    out: &mut Vec<AssetId<Image>>,
+) {
+    match material {
+        ModelMaterial::Enhanced(h) => {
+            if let Some(mat) = q3_materials.get(h) {
+                for tex in [
+                    mat.base.base_color_texture.as_ref(),
+                    mat.base.normal_map_texture.as_ref(),
+                    mat.base.metallic_roughness_texture.as_ref(),
+                    mat.base.occlusion_texture.as_ref(),
+                    mat.extension.layer0_texture.as_ref(),
+                    mat.extension.layer1_texture.as_ref(),
+                    mat.extension.layer2_texture.as_ref(),
+                    mat.extension.height_texture.as_ref(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    let id = tex.id();
+                    if !out.contains(&id) {
+                        out.push(id);
+                    }
+                }
+            }
+        }
+        ModelMaterial::Standard(h) => {
+            if let Some(mat) = std_materials.get(h) {
+                for tex in [
+                    mat.base_color_texture.as_ref(),
+                    mat.normal_map_texture.as_ref(),
+                    mat.metallic_roughness_texture.as_ref(),
+                    mat.occlusion_texture.as_ref(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    let id = tex.id();
+                    if !out.contains(&id) {
+                        out.push(id);
+                    }
+                }
+            }
+        }
+    }
+}
 
 /// Whether `path` names an id Tech 3 `.md3` / `.mdc` model.
 #[must_use]
@@ -152,6 +264,7 @@ pub fn prepare_egw_stock_assets_system(
     mut assets: Q3ModelAssetParams,
     mut material_cache: ResMut<ModelMaterialCache>,
     mut stock: ResMut<EgwStockAssets>,
+    mut texture_streaming: Option<ResMut<TextureStreamingState>>,
     mut last: Local<Option<usize>>,
 ) {
     if !loaded.is_changed() {
@@ -178,6 +291,10 @@ pub fn prepare_egw_stock_assets_system(
         .unwrap_or_else(|| manifest.name.clone());
     let bsp = loaded.bsp.clone();
     let mut ctx = assets.ctx(vfs_ref, Some(&mut material_cache));
+    // Allow static `.egw` world props, textured brushes, and inline submodels to start HD
+    // textures at reduced distant base mips and stream by distance instead of pinning full-res
+    // textures across a 49k world.
+    ctx.textures.set_static_model_streaming(true);
 
     let mut stock_models = 0usize;
     if vfs_ref.is_some() {
@@ -215,6 +332,7 @@ pub fn prepare_egw_stock_assets_system(
         );
 
     let mut textured = HashSet::new();
+    let mut brush_stream_bounds: Vec<(ModelMaterial, Vec3, Vec3)> = Vec::new();
     let brush_batches = match (vfs_ref, surface_table.as_ref()) {
         (Some(vfs), Some(table)) => spawn_textured_brushes(
             &mut commands,
@@ -223,6 +341,7 @@ pub fn prepare_egw_stock_assets_system(
             manifest,
             table,
             &mut textured,
+            &mut brush_stream_bounds,
         ),
         _ => 0,
     };
@@ -234,6 +353,18 @@ pub fn prepare_egw_stock_assets_system(
         manifest,
         surface_table.as_ref(),
     );
+    ctx.textures.set_static_model_streaming(false);
+
+    let streamed_textures = register_egw_stock_streaming_bounds(
+        &mut ctx,
+        texture_streaming.as_deref_mut(),
+        manifest,
+        bsp.as_deref(),
+        &stock.models,
+        &brush_stream_bounds,
+        &inline_models,
+    );
+
     let inline_placements = spawn_egw_inline_model_placements(
         &mut commands,
         ctx.meshes,
@@ -250,8 +381,155 @@ pub fn prepare_egw_stock_assets_system(
         brush_batches,
         inline_models = inline_model_count,
         inline_placements,
+        streamed_textures,
         "prepared ETGold World stock assets"
     );
+}
+
+/// Registers HD textures loaded during `.egw` stock prop, textured brush, and inline submodel
+/// preparation with spatial world-space bounding spheres so distant props stay at reduced mips
+/// instead of registering with empty bounds (which pins them at full resolution and thrashes the
+/// VRAM budget).
+fn register_egw_stock_streaming_bounds(
+    ctx: &mut Q3ModelAssetCtx<'_>,
+    streaming: Option<&mut TextureStreamingState>,
+    manifest: &etgold_bsp::EgwManifest,
+    bsp: Option<&etgold_bsp::BspMap>,
+    models: &HashMap<String, EgwPropModel>,
+    brush_bounds: &[(ModelMaterial, Vec3, Vec3)],
+    inline_models: &HashMap<usize, Vec<crate::render::bsp_loader::SubmodelMeshPart>>,
+) -> usize {
+    let mut seen_ids: HashSet<AssetId<Image>> = HashSet::new();
+    let pending: Vec<PendingStreamRegistration> = ctx
+        .textures
+        .take_pending_stream_entries()
+        .into_iter()
+        .filter(|reg| seen_ids.insert(reg.handle.id()))
+        .collect();
+    let Some(streaming) = streaming else {
+        return 0;
+    };
+    streaming.set_fixed_pbr_vram_bytes(ctx.textures.fixed_pbr_vram_bytes());
+    if pending.is_empty() {
+        return 0;
+    }
+
+    let id_to_key: HashMap<AssetId<Image>, String> = pending
+        .iter()
+        .map(|reg| (reg.handle.id(), reg.normalized_key.clone()))
+        .collect();
+    let mut builder = EgwStreamBoundsBuilder::default();
+    let mut img_ids: Vec<AssetId<Image>> = Vec::new();
+
+    let mut model_keys: HashMap<&str, Vec<String>> = HashMap::new();
+    for (path, model) in models {
+        img_ids.clear();
+        for (_, mat) in &model.parts {
+            collect_material_image_ids(mat, ctx.q3_materials, ctx.materials, &mut img_ids);
+        }
+        let mut keys: Vec<String> = img_ids
+            .iter()
+            .filter_map(|id| id_to_key.get(id).cloned())
+            .collect();
+        keys.sort();
+        keys.dedup();
+        if !keys.is_empty() {
+            model_keys.insert(path.as_str(), keys);
+        }
+    }
+
+    for inst in &manifest.instances {
+        let origin_et = Vec3::from_array(inst.origin);
+        if !origin_et.is_finite() {
+            continue;
+        }
+        let center_bevy = et_to_bevy_pos(origin_et);
+        let scale = if inst.scale.is_finite() && inst.scale > 0.0 {
+            inst.scale
+        } else {
+            1.0
+        };
+        let paths = std::iter::once(inst.model_path.as_str())
+            .chain(inst.lod_models.iter().map(|l| l.model_path.as_str()));
+        for path in paths {
+            let Some(keys) = model_keys.get(path) else {
+                continue;
+            };
+            let radius = models
+                .get(path)
+                .and_then(|m| m.info)
+                .map_or(EGW_STREAM_FALLBACK_RADIUS * scale, |info| {
+                    (info.bounds_min.length().max(info.bounds_max.length()) * scale).max(32.0)
+                });
+            for k in keys {
+                builder.add_sphere(k, center_bevy, radius);
+            }
+        }
+    }
+
+    for (mat, lo_bevy, hi_bevy) in brush_bounds {
+        img_ids.clear();
+        collect_material_image_ids(mat, ctx.q3_materials, ctx.materials, &mut img_ids);
+        for id in &img_ids {
+            if let Some(k) = id_to_key.get(id) {
+                builder.add_aabb(k, *lo_bevy, *hi_bevy);
+            }
+        }
+    }
+
+    for (model_idx, parts) in inline_models {
+        let Some(inline) = manifest.inline_models.get(model_idx.saturating_sub(1)) else {
+            continue;
+        };
+        let local_lo = Vec3::from_array(inline.mins);
+        let local_hi = Vec3::from_array(inline.maxs);
+        if !local_lo.is_finite() || !local_hi.is_finite() {
+            continue;
+        }
+        img_ids.clear();
+        for part in parts {
+            collect_material_image_ids(
+                &ModelMaterial::Enhanced(part.material.clone()),
+                ctx.q3_materials,
+                ctx.materials,
+                &mut img_ids,
+            );
+        }
+        if img_ids.is_empty() {
+            continue;
+        }
+        let mut placement_origins: Vec<Vec3> = Vec::new();
+        if let Some(bsp_map) = bsp {
+            for ent in &bsp_map.entities {
+                if ent.inline_model_index() == Some(*model_idx) {
+                    let o = ent
+                        .origin()
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(Vec3::ZERO);
+                    placement_origins.push(o);
+                }
+            }
+        }
+        if placement_origins.is_empty() {
+            placement_origins.push(Vec3::ZERO);
+        }
+        for origin_et in placement_origins {
+            let p0 = et_to_bevy_pos(origin_et + local_lo);
+            let p1 = et_to_bevy_pos(origin_et + local_hi);
+            let lo_bevy = p0.min(p1);
+            let hi_bevy = p0.max(p1);
+            for id in &img_ids {
+                if let Some(k) = id_to_key.get(id) {
+                    builder.add_aabb(k, lo_bevy, hi_bevy);
+                }
+            }
+        }
+    }
+
+    let count = pending.len();
+    let bounds_by_key = builder.finish();
+    streaming.register_pending(pending, &bounds_by_key);
+    count
 }
 
 /// Prepare `path` when it is a stock `.md3` / `.mdc`, or a `.glb` (Q3-named materials render

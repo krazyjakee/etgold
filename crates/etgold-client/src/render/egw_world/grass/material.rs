@@ -1,5 +1,5 @@
 use bevy::asset::{RenderAssetUsages, uuid_handle};
-use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::image::ImageSampler;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType, TextureFormat};
@@ -7,7 +7,9 @@ use bevy::shader::ShaderRef;
 
 use super::super::{materials::load_egw_rgba_image, stock};
 use super::EgwGrassState;
-use crate::render::image_quality::build_texture_image_from_raw;
+use crate::render::image_quality::{
+    TextureQuality, build_texture_image_from_raw, compress_rgba8_mip_image_bcn,
+};
 use crate::render::shader_reload::{ShaderKind, register_embedded_shader};
 
 /// Stable handle of the embedded `egw_grass.wgsl` shader.
@@ -104,18 +106,17 @@ pub(super) fn load_grass_layer_image(
         let shader_img = stock::shader_image_path(&res.shaders, path)?;
         load_egw_rgba_image(vfs, &shader_img)
     })?;
-    let mut img = build_texture_image_from_raw(
+    let img = build_texture_image_from_raw(
         rgba.width(),
         rgba.height(),
         rgba.into_raw(),
         TextureFormat::Rgba8UnormSrgb,
         true,
     );
-    img.asset_usage = RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
-    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: ImageAddressMode::ClampToEdge,
-        address_mode_v: ImageAddressMode::ClampToEdge,
-        ..ImageSamplerDescriptor::linear()
-    });
+    let mut img = compress_rgba8_mip_image_bcn(img, true);
+    let has_mips = img.texture_descriptor.mip_level_count > 1;
+    img.asset_usage = RenderAssetUsages::RENDER_WORLD;
+    img.sampler =
+        ImageSampler::Descriptor(TextureQuality::default().sampler_descriptor(true, has_mips));
     Some(img)
 }

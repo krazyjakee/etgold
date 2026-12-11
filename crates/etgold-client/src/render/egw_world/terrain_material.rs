@@ -52,6 +52,14 @@ pub const EGW_TERRAIN_DETAIL_FADE_START: f32 = 5_000.0;
 /// Distance (Quake units) beyond which terrain skips the fine tap completely.
 pub const EGW_TERRAIN_DETAIL_FADE_END: f32 = 14_000.0;
 
+/// Distance (Quake units) where per-layer terrain normal & ORM micro-detail begins fading out.
+/// Mirrors `EGW_PBR_FADE_START` in `egw_terrain.wgsl`.
+pub const EGW_TERRAIN_PBR_FADE_START: f32 = 1_400.0;
+
+/// Distance (Quake units) beyond which terrain skips per-layer normal & ORM texture fetches
+/// completely. Mirrors `EGW_PBR_FADE_END` in `egw_terrain.wgsl`.
+pub const EGW_TERRAIN_PBR_FADE_END: f32 = 3_600.0;
+
 /// Distance (Quake units) where baked horizon ridge self-shadowing begins fading in past CSM.
 pub const EGW_TERRAIN_HORIZON_SHADOW_START: f32 = 3_500.0;
 
@@ -503,8 +511,7 @@ mod tests {
         assert!(EGW_TERRAIN_SHADER_SOURCE.contains("fn fragment("));
         assert!(EGW_TERRAIN_SHADER_SOURCE.contains("fn egw_hex_lattice("));
         assert!(EGW_TERRAIN_SHADER_SOURCE.contains("fn egw_macro_variation("));
-        assert!(EGW_TERRAIN_SHADER_SOURCE.contains("fn egw_layer_normal_grad("));
-        assert!(EGW_TERRAIN_SHADER_SOURCE.contains("fn egw_layer_orm_grad("));
+        assert!(EGW_TERRAIN_SHADER_SOURCE.contains("fn egw_sample_layer_grad("));
     }
 
     #[test]
@@ -514,8 +521,14 @@ mod tests {
         let end = format!("const EGW_COARSE_RAMP_END: f32 = {EGW_TERRAIN_COARSE_RAMP_END:.1};");
         assert!(EGW_TERRAIN_SHADER_SOURCE.contains(&start), "{start}");
         assert!(EGW_TERRAIN_SHADER_SOURCE.contains(&end), "{end}");
+        let pbr_start =
+            format!("const EGW_PBR_FADE_START: f32 = {EGW_TERRAIN_PBR_FADE_START:.1};");
+        let pbr_end = format!("const EGW_PBR_FADE_END: f32 = {EGW_TERRAIN_PBR_FADE_END:.1};");
+        assert!(EGW_TERRAIN_SHADER_SOURCE.contains(&pbr_start), "{pbr_start}");
+        assert!(EGW_TERRAIN_SHADER_SOURCE.contains(&pbr_end), "{pbr_end}");
         const {
             assert!(EGW_TERRAIN_COARSE_RAMP_START < EGW_TERRAIN_COARSE_RAMP_END);
+            assert!(EGW_TERRAIN_PBR_FADE_START < EGW_TERRAIN_PBR_FADE_END);
         }
     }
 

@@ -372,6 +372,7 @@ pub(super) fn spawn_terrain_tiles(
     map_name: &str,
     tier: Option<HardwareTier>,
     is_classic: bool,
+    texture_quality: crate::render::image_quality::TextureQuality,
     mut prepared: Option<&mut PreparedEgwAssets>,
     vfs_res: Option<&crate::render::MapVfsResource>,
     state: &mut EgwWorldRenderState,
@@ -392,6 +393,12 @@ pub(super) fn spawn_terrain_tiles(
         cull_mode: Some(bevy::render::render_resource::Face::Back),
         ..default()
     });
+    let gpu_terrain = terrain_material::gpu_terrain_enabled(
+        tier,
+        std::env::var(terrain_material::EGW_TERRAIN_SHADER_ENV)
+            .ok()
+            .as_deref(),
+    ) && terrain_materials.is_some();
     let loaded_materials = vfs_res
         .map(|vfs| {
             load_egw_materials(
@@ -399,16 +406,12 @@ pub(super) fn spawn_terrain_tiles(
                 &egw.manifest.materials,
                 prepared.as_deref_mut().map(|p| &mut p.decoded_materials),
                 images,
+                texture_quality,
+                gpu_terrain,
             )
         })
         .unwrap_or_default();
 
-    let gpu_terrain = terrain_material::gpu_terrain_enabled(
-        tier,
-        std::env::var(terrain_material::EGW_TERRAIN_SHADER_ENV)
-            .ok()
-            .as_deref(),
-    );
     let pbr_maps = !is_classic && terrain_material::terrain_pbr_maps_enabled(tier);
     let coarse_mix =
         if is_classic || matches!(tier, Some(HardwareTier::Low | HardwareTier::Software)) {

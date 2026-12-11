@@ -465,3 +465,28 @@ fn egw_inline_models_build_textured_and_fallback_meshes_and_skip_nodraw_triggers
         );
     }
 }
+
+#[test]
+fn egw_stream_bounds_clusters_cells_and_separates_distant_regions() {
+    let mut builder = EgwStreamBoundsBuilder::default();
+    // Two props inside the same 2048u cell merge into one regional bound.
+    builder.add_sphere("textures/town/wall_a", Vec3::new(100.0, 0.0, 100.0), 64.0);
+    builder.add_sphere("textures/town/wall_a", Vec3::new(300.0, 0.0, 200.0), 64.0);
+    // A distant prop 20,000u away gets its own separate bound.
+    builder.add_sphere("textures/town/wall_a", Vec3::new(20_000.0, 0.0, 0.0), 128.0);
+    // Non-finite inputs are ignored cleanly.
+    builder.add_sphere("textures/town/wall_a", Vec3::new(f32::NAN, 0.0, 0.0), 64.0);
+
+    let bounds = builder.finish();
+    let wall_bounds = bounds.get("textures/town/wall_a").expect("bounds for wall_a");
+    assert_eq!(wall_bounds.len(), 2, "expected 2 clustered cells");
+    let far_cam = Vec3::new(-10_000.0, 0.0, 0.0);
+    let min_dist = wall_bounds
+        .iter()
+        .map(|b| (far_cam.distance(b.center) - b.radius).max(0.0))
+        .fold(f32::INFINITY, f32::min);
+    assert!(
+        min_dist > 9_000.0,
+        "expected distant camera distance > 9000u, got {min_dist}"
+    );
+}

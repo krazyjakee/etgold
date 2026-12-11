@@ -12,8 +12,17 @@ use etgold_bsp::{EgwHeightfieldTile, EgwHeightfieldTileData, EgwManifest, EgwMat
 
 use super::terrain_mesh::{TerrainTileStyle, default_tile_uv_repeat};
 use super::{stock, terrain_material, terrain_quadtree};
-use crate::render::bsp_loader::{decode_rgba, decode_rgba_from_vfs};
-use crate::render::image_quality::build_texture_image_from_raw;
+use crate::render::bsp_loader::{decode_rgba, decode_rgba_from_vfs, read_vfs_texture_bytes};
+use crate::render::image_quality::{
+    MAX_TEXTURE_DIM, TextureQuality, apply_picmip, build_normal_texture_image_from_raw,
+    build_orm_texture_image_from_raw, build_texture_image_from_raw, compress_normal_mip_image_bc5,
+    compress_orm_mip_image_bc1, compress_rgba8_mip_image_bcn, parse_compressed_dds,
+};
+
+/// Maximum dimension of per-layer `.egw` terrain PBR normal / ORM maps (`1024px` BC5 / BC1 is
+/// 682 KiB / 341 KiB vs 21.3 MiB for 2048px uncompressed RGBA8, while staying sharper than 4
+/// texels per Quake unit on terrain tiles).
+const MAX_EGW_TERRAIN_PBR_DIM: u32 = 1024;
 
 /// Off-thread decoded material textures for one [`EgwMaterialRef`].
 pub(super) struct DecodedEgwMaterialRgba {
@@ -97,6 +106,25 @@ pub(super) fn load_egw_rgba_image(vfs: &etgold_vfs::Vfs, path: &str) -> Option<i
     decode_rgba_from_vfs(vfs, trimmed)
 }
 
+fn cap_dim_skips(width: u32, height: u32, max_dim: u32) -> u32 {
+    let mut w = width;
+    let mut h = height;
+    let mut skips = 0u32;
+    while w.max(h) > max_dim && w > 1 && h > 1 {
+        w = (w / 2).max(1);
+        h = (h / 2).max(1);
+        skips += 1;
+    }
+    skips
+}
+
+fn finish_egw_image(mut img: Image, repeat: bool, quality: TextureQuality) -> Image {
+    let has_mips = img.texture_descriptor.mip_level_count > 1;
+    img.asset_usage = RenderAssetUsages::RENDER_WORLD;
+    img.sampler = ImageSampler::Descriptor(quality.sampler_descriptor(!repeat, has_mips));
+    img
+}
+
 pub(super) fn build_egw_image(
     rgba: image::RgbaImage,
     format: TextureFormat,
@@ -109,20 +137,104 @@ pub(super) fn build_egw_image(
         && raw.as_chunks::<4>().0.iter().any(|px| px[3] < 255);
     let mut img = build_texture_image_from_raw(width, height, raw, format, true);
     if format == TextureFormat::Rgba8UnormSrgb {
-        img = crate::render::image_quality::compress_rgba8_mip_image_bcn(img, has_alpha);
+        img = compress_rgba8_mip_image_bcn(img, has_alpha);
     }
-    img.asset_usage = RenderAssetUsages::RENDER_WORLD;
-    let mode = if repeat {
-        ImageAddressMode::Repeat
-    } else {
-        ImageAddressMode::ClampToEdge
-    };
-    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: mode,
-        address_mode_v: mode,
-        ..ImageSamplerDescriptor::linear()
-    });
-    img
+    finish_egw_image(img, repeat, TextureQuality::default())
+}
+
+/// Builds a BCn-compressed sRGB diffuse image for `.egw` terrain/water honoring `quality`.
+pub(super) fn build_egw_diffuse_image(
+    rgba: image::RgbaImage,
+    repeat: bool,
+    quality: TextureQuality,
+) -> Image {
+    let rgba = apply_picmip(rgba, quality.picmip);
+    let width = rgba.width();
+    let height = rgba.height();
+    let raw = rgba.into_raw();
+    let has_alpha = raw.as_chunks::<4>().0.iter().any(|px| px[3] < 255);
+    let img = build_texture_image_from_raw(width, height, raw, TextureFormat::Rgba8UnormSrgb, true);
+    let img = compress_rgba8_mip_image_bcn(img, has_alpha);
+    finish_egw_image(img, repeat, quality)
+}
+
+/// Builds a BC5-compressed tangent-space normal map with renormalized mipmaps for `.egw` surfaces
+/// (4× lower VRAM and GPU memory bandwidth than uncompressed `Rgba8Unorm`).
+pub(super) fn build_egw_normal_image(
+    rgba: image::RgbaImage,
+    repeat: bool,
+    quality: TextureQuality,
+    max_dim: u32,
+) -> Image {
+    let skips = quality
+        .picmip
+        .saturating_add(cap_dim_skips(rgba.width(), rgba.height(), max_dim));
+    let rgba = apply_picmip(rgba, skips);
+    let (width, height) = rgba.dimensions();
+    let (img, _) = build_normal_texture_image_from_raw(width, height, rgba.into_raw(), true);
+    let img = compress_normal_mip_image_bc5(img);
+    finish_egw_image(img, repeat, quality)
+}
+
+/// Builds a BC1-compressed packed ORM (`R = AO`, `G = roughness`) image for `.egw` surfaces
+/// (8× lower VRAM and GPU memory bandwidth than uncompressed `Rgba8Unorm`).
+pub(super) fn build_egw_orm_image(
+    rgba: image::RgbaImage,
+    repeat: bool,
+    quality: TextureQuality,
+    max_dim: u32,
+) -> Image {
+    let skips = quality
+        .picmip
+        .saturating_add(cap_dim_skips(rgba.width(), rgba.height(), max_dim));
+    let rgba = apply_picmip(rgba, skips);
+    let (width, height) = rgba.dimensions();
+    let img = build_orm_texture_image_from_raw(width, height, rgba.into_raw(), true, None);
+    let img = compress_orm_mip_image_bc1(img);
+    finish_egw_image(img, repeat, quality)
+}
+
+/// Direct GPU-compressed `.dds` pass-through for `.egw` terrain/water textures when an HD pack
+/// ships pre-compressed BCn `.dds` assets, avoiding CPU decode + re-encode.
+fn load_egw_dds_image(
+    vfs: &etgold_vfs::Vfs,
+    path: &str,
+    srgb: bool,
+    repeat: bool,
+    quality: TextureQuality,
+    max_dim: u32,
+) -> Option<Image> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (resolved, bytes) = read_vfs_texture_bytes(vfs, trimmed)?;
+    if !resolved.to_ascii_lowercase().ends_with(".dds") {
+        return None;
+    }
+    let dds = parse_compressed_dds(&bytes, srgb, MAX_TEXTURE_DIM)?;
+    let dim_skips = cap_dim_skips(dds.width, dds.height, max_dim);
+    let total_skip = quality.picmip.saturating_add(dim_skips);
+    let has_mips = dds.mip_level_count.saturating_sub(total_skip) > 1;
+    let sampler = quality.sampler_descriptor(!repeat, has_mips);
+    dds.to_bevy_image(total_skip, sampler, RenderAssetUsages::RENDER_WORLD)
+}
+
+fn load_egw_sidecar_dds(
+    vfs: &etgold_vfs::Vfs,
+    base_paths: &[&str],
+    suffix: &str,
+    quality: TextureQuality,
+    max_dim: u32,
+) -> Option<Image> {
+    for &base in base_paths {
+        if let Some(first) = terrain_material::derive_sidecar_candidates(base, suffix).first()
+            && let Some(img) = load_egw_dds_image(vfs, first, false, true, quality, max_dim)
+        {
+            return Some(img);
+        }
+    }
+    None
 }
 
 fn load_egw_sidecar_rgba(
@@ -263,6 +375,8 @@ pub(super) fn load_egw_materials(
     refs: &[EgwMaterialRef],
     mut prepared_materials: Option<&mut HashMap<String, DecodedEgwMaterialRgba>>,
     images: &mut Assets<Image>,
+    quality: TextureQuality,
+    gpu_terrain: bool,
 ) -> HashMap<String, LoadedEgwMaterial> {
     let vfs = vfs_res.vfs.as_ref();
     let mut out = HashMap::with_capacity(refs.len());
@@ -271,15 +385,35 @@ pub(super) fn load_egw_materials(
             .as_deref_mut()
             .and_then(|map| map.remove(&mat_ref.name));
         let shader_img = stock::shader_image_path(&vfs_res.shaders, &mat_ref.fallback_path);
-        let diffuse_rgba = pre
-            .as_mut()
-            .and_then(|p| p.diffuse_rgba.take())
-            .or_else(|| load_egw_rgba_image(vfs, &mat_ref.fallback_path))
-            .or_else(|| {
-                let path = shader_img.as_deref()?;
-                load_egw_rgba_image(vfs, path)
-            });
-        if diffuse_rgba.is_none()
+        let dds_diffuse = gpu_terrain
+            .then(|| {
+                load_egw_dds_image(
+                    vfs,
+                    &mat_ref.fallback_path,
+                    true,
+                    true,
+                    quality,
+                    MAX_TEXTURE_DIM,
+                )
+                .or_else(|| {
+                    let path = shader_img.as_deref()?;
+                    load_egw_dds_image(vfs, path, true, true, quality, MAX_TEXTURE_DIM)
+                })
+            })
+            .flatten();
+        let diffuse_rgba = if dds_diffuse.is_some() {
+            None
+        } else {
+            pre.as_mut()
+                .and_then(|p| p.diffuse_rgba.take())
+                .or_else(|| load_egw_rgba_image(vfs, &mat_ref.fallback_path))
+                .or_else(|| {
+                    let path = shader_img.as_deref()?;
+                    load_egw_rgba_image(vfs, path)
+                })
+        };
+        if dds_diffuse.is_none()
+            && diffuse_rgba.is_none()
             && let Some(ktx2_path) = mat_ref.ktx2_path.as_deref()
             && vfs.exists(ktx2_path)
         {
@@ -290,9 +424,13 @@ pub(super) fn load_egw_materials(
                 "KTX2 decoder unavailable and fallback image missing; using procedural detail"
             );
         }
-        let diffuse_tex = diffuse_rgba
-            .clone()
-            .map(|rgba| images.add(build_egw_image(rgba, TextureFormat::Rgba8UnormSrgb, true)));
+        let diffuse_tex = dds_diffuse
+            .map(|img| images.add(img))
+            .or_else(|| {
+                diffuse_rgba
+                    .clone()
+                    .map(|rgba| images.add(build_egw_diffuse_image(rgba, true, quality)))
+            });
 
         let mut sidecar_bases = Vec::with_capacity(2);
         sidecar_bases.push(mat_ref.fallback_path.as_str());
@@ -300,22 +438,73 @@ pub(super) fn load_egw_materials(
             sidecar_bases.push(shader_path);
         }
 
-        let normal_tex = pre
-            .as_mut()
-            .and_then(|p| p.normal_rgba.take())
-            .or_else(|| {
-                mat_ref
-                    .normal_fallback_path
-                    .as_deref()
-                    .and_then(|p| load_egw_rgba_image(vfs, p))
-                    .or_else(|| load_egw_sidecar_rgba(vfs, &sidecar_bases, "_n"))
+        let normal_tex = mat_ref
+            .normal_fallback_path
+            .as_deref()
+            .and_then(|p| {
+                load_egw_dds_image(vfs, p, false, true, quality, MAX_EGW_TERRAIN_PBR_DIM)
             })
-            .map(|rgba| images.add(build_egw_image(rgba, TextureFormat::Rgba8Unorm, true)));
+            .or_else(|| {
+                load_egw_sidecar_dds(
+                    vfs,
+                    &sidecar_bases,
+                    "_n",
+                    quality,
+                    MAX_EGW_TERRAIN_PBR_DIM,
+                )
+            })
+            .map(|img| images.add(img))
+            .or_else(|| {
+                pre.as_mut()
+                    .and_then(|p| p.normal_rgba.take())
+                    .or_else(|| {
+                        mat_ref
+                            .normal_fallback_path
+                            .as_deref()
+                            .and_then(|p| load_egw_rgba_image(vfs, p))
+                            .or_else(|| load_egw_sidecar_rgba(vfs, &sidecar_bases, "_n"))
+                    })
+                    .map(|rgba| {
+                        images.add(build_egw_normal_image(
+                            rgba,
+                            true,
+                            quality,
+                            MAX_EGW_TERRAIN_PBR_DIM,
+                        ))
+                    })
+            });
 
         let orm_tex = pre
             .as_mut()
             .and_then(|p| p.orm_rgba.take())
+            .map(|rgba| {
+                images.add(build_egw_orm_image(
+                    rgba,
+                    true,
+                    quality,
+                    MAX_EGW_TERRAIN_PBR_DIM,
+                ))
+            })
             .or_else(|| {
+                let explicit_orm_dds = mat_ref
+                    .orm_fallback_path
+                    .as_deref()
+                    .filter(|p| !is_standalone_roughness_path(p))
+                    .and_then(|p| {
+                        load_egw_dds_image(vfs, p, false, true, quality, MAX_EGW_TERRAIN_PBR_DIM)
+                    });
+                let sidecar_orm_dds = explicit_orm_dds.or_else(|| {
+                    load_egw_sidecar_dds(
+                        vfs,
+                        &sidecar_bases,
+                        "_orm",
+                        quality,
+                        MAX_EGW_TERRAIN_PBR_DIM,
+                    )
+                });
+                if let Some(img) = sidecar_orm_dds {
+                    return Some(images.add(img));
+                }
                 let (explicit_orm, explicit_rough) = match mat_ref.orm_fallback_path.as_deref() {
                     Some(path) => match load_egw_rgba_image(vfs, path) {
                         Some(img) if is_standalone_roughness_path(path) => (None, Some(img)),
@@ -333,10 +522,17 @@ pub(super) fn load_egw_materials(
                     rough_rgba.as_ref(),
                     terrain_material::EGW_TERRAIN_DEFAULT_ROUGHNESS,
                 )
-            })
-            .map(|rgba| images.add(build_egw_image(rgba, TextureFormat::Rgba8Unorm, true)));
+                .map(|rgba| {
+                    images.add(build_egw_orm_image(
+                        rgba,
+                        true,
+                        quality,
+                        MAX_EGW_TERRAIN_PBR_DIM,
+                    ))
+                })
+            });
 
-        if diffuse_rgba.is_none() && normal_tex.is_none() && orm_tex.is_none() {
+        if diffuse_tex.is_none() && normal_tex.is_none() && orm_tex.is_none() {
             continue;
         }
         out.insert(
@@ -787,8 +983,14 @@ pub(super) fn resolve_water_textures(
         if let Some(p) = shader_img.as_deref() {
             sidecar_bases.push(p);
         }
-        normal_tex = load_egw_sidecar_rgba(vfs, &sidecar_bases, "_n")
-            .map(|rgba| images.add(build_egw_image(rgba, TextureFormat::Rgba8Unorm, true)));
+        normal_tex = load_egw_sidecar_rgba(vfs, &sidecar_bases, "_n").map(|rgba| {
+            images.add(build_egw_normal_image(
+                rgba,
+                true,
+                TextureQuality::default(),
+                MAX_EGW_TERRAIN_PBR_DIM,
+            ))
+        });
         if let Some(rgba) = diffuse_rgba {
             let diffuse = images.add(build_egw_image(rgba, TextureFormat::Rgba8UnormSrgb, true));
             return (diffuse, normal_tex);

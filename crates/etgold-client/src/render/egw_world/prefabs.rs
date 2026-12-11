@@ -11,10 +11,11 @@ use bevy::render::render_resource::TextureFormat;
 use bevy::tasks::ComputeTaskPool;
 use etgold_bsp::{BspMap, DEFAULT_PATCH_SUBDIVISIONS, FaceType, tessellate_patch};
 
-use super::materials::build_egw_image;
+use super::materials::{build_egw_image, build_egw_normal_image, build_egw_orm_image};
 use super::{props, stock};
 use crate::render::bsp_loader::{decode_rgba, decode_rgba_from_vfs};
 use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
+use crate::render::image_quality::{MAX_TEXTURE_DIM, TextureQuality};
 use crate::render::models::{
     GlbTextureRole, build_compact_indices, build_glb_standard_material, glb_embedded_mime_hint,
 };
@@ -311,21 +312,36 @@ pub(super) fn load_glb_textured_parts(
     if scene.primitives.is_empty() {
         return Vec::new();
     }
-    let mut decoded: HashMap<(usize, bool), Option<Handle<Image>>> = HashMap::new();
+    let mut decoded: HashMap<(usize, u8), Option<Handle<Image>>> = HashMap::new();
     let mut decode_tex =
-        |tex: Option<etgold_models::GlbTextureRef>, srgb: bool| -> Option<Handle<Image>> {
+        |tex: Option<etgold_models::GlbTextureRef>, role: GlbTextureRole| -> Option<Handle<Image>> {
             let idx = tex?.image;
+            let role_key = match role {
+                GlbTextureRole::BaseColor | GlbTextureRole::Emissive => 0u8,
+                GlbTextureRole::Normal => 1u8,
+                GlbTextureRole::MetallicRoughness | GlbTextureRole::Occlusion => 2u8,
+            };
             decoded
-                .entry((idx, srgb))
+                .entry((idx, role_key))
                 .or_insert_with(|| {
                     let img = scene.images.get(idx)?;
                     let rgba = decode_rgba(&img.bytes, glb_embedded_mime_hint(&img.mime_type))?;
-                    let fmt = if srgb {
-                        TextureFormat::Rgba8UnormSrgb
-                    } else {
-                        TextureFormat::Rgba8Unorm
+                    let built = match role_key {
+                        0 => build_egw_image(rgba, TextureFormat::Rgba8UnormSrgb, true),
+                        1 => build_egw_normal_image(
+                            rgba,
+                            true,
+                            TextureQuality::default(),
+                            MAX_TEXTURE_DIM,
+                        ),
+                        _ => build_egw_orm_image(
+                            rgba,
+                            true,
+                            TextureQuality::default(),
+                            MAX_TEXTURE_DIM,
+                        ),
                     };
-                    Some(images.add(build_egw_image(rgba, fmt, true)))
+                    Some(images.add(built))
                 })
                 .clone()
         };
@@ -334,10 +350,8 @@ pub(super) fn load_glb_textured_parts(
         .materials
         .iter()
         .map(|m| {
-            let (std_mat, has_normal) = build_glb_standard_material(m, |tex, role| {
-                let srgb = matches!(role, GlbTextureRole::BaseColor | GlbTextureRole::Emissive);
-                decode_tex(tex, srgb)
-            });
+            let (std_mat, has_normal) =
+                build_glb_standard_material(m, |tex, role| decode_tex(tex, role));
             (
                 materials.add(std_mat),
                 has_normal,

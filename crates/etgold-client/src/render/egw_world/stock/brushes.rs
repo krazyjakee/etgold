@@ -155,7 +155,8 @@ fn clip_winding(winding: &[Vec3], n: Vec3, d: f32) -> Vec<Vec3> {
 }
 
 /// Build and spawn merged meshes for every textured face of `table`, recording drawn brushes in
-/// `textured`. Returns the number of spawned batches.
+/// `textured` and appending `(material, aabb_min_bevy, aabb_max_bevy)` to `stream_bounds` for
+/// spatial HD texture streaming. Returns the number of spawned batches.
 pub(super) fn spawn_textured_brushes(
     commands: &mut Commands,
     ctx: &mut Q3ModelAssetCtx<'_>,
@@ -163,6 +164,7 @@ pub(super) fn spawn_textured_brushes(
     manifest: &EgwManifest,
     table: &EgwSurfaceTable,
     textured: &mut HashSet<usize>,
+    stream_bounds: &mut Vec<(ModelMaterial, Vec3, Vec3)>,
 ) -> usize {
     let Some(vfs) = ctx.vfs else {
         return 0;
@@ -201,12 +203,24 @@ pub(super) fn spawn_textured_brushes(
     }
     let mut spawned = 0usize;
     for ((shader, cx, cy), batch) in batches {
+        let mut lo_bevy = Vec3::splat(f32::INFINITY);
+        let mut hi_bevy = Vec3::splat(f32::NEG_INFINITY);
+        for &p in &batch.positions {
+            let v = Vec3::from_array(p);
+            if v.is_finite() {
+                lo_bevy = lo_bevy.min(v);
+                hi_bevy = hi_bevy.max(v);
+            }
+        }
         let Some(mesh) = build_brush_batch_mesh(batch) else {
             continue;
         };
         let Some(material) = model_material_q3(ctx, &shader) else {
             continue;
         };
+        if lo_bevy.is_finite() && hi_bevy.is_finite() {
+            stream_bounds.push((material.clone(), lo_bevy, hi_bevy));
+        }
         let mesh = ctx.meshes.add(mesh);
         let name = Name::new(format!("egw_brushes {shader} [{cx},{cy}]"));
         let common = (

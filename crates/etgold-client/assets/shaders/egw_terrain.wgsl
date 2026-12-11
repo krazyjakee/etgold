@@ -68,6 +68,12 @@ struct EgwTerrainUniform {
 const EGW_COARSE_RAMP_START: f32 = 192.0;
 const EGW_COARSE_RAMP_END: f32 = 2048.0;
 
+// Camera distance (world units) over which per-layer PBR normal/ORM micro-detail fades out so
+// distant hills skip normal and ORM texture fetches with zero pop.
+// Mirrors `EGW_TERRAIN_PBR_FADE_START` / `_END` in `terrain_material.rs` (change both).
+const EGW_PBR_FADE_START: f32 = 1400.0;
+const EGW_PBR_FADE_END: f32 = 3600.0;
+
 // Bit 8 of the packed `info.w` mask: light the terrain with `egw_classic_lighting` instead of
 // Bevy's full PBR lighting. Mirrors `EGW_TERRAIN_CLASSIC_LIGHTING_FLAG` in `terrain_material.rs`.
 const EGW_CLASSIC_LIGHTING_BIT: u32 = 256u;
@@ -317,62 +323,6 @@ fn egw_macro_variation(et_xy: vec2<f32>) -> vec3<f32> {
     return luma * tint;
 }
 
-// Layer colour at world position `et_xy` using precomputed screen-space derivatives so gated
-// calls stay derivative-exact, with stochastic Hex-Tiling when `anti_tile` is enabled.
-fn egw_layer_color_grad(
-    tex: texture_2d<f32>,
-    et_xy: vec2<f32>,
-    dx_xy: vec2<f32>,
-    dy_xy: vec2<f32>,
-    scale: f32,
-    anti_tile: bool,
-) -> vec3<f32> {
-    let inv_s = 1.0 / max(scale, 1.0);
-    let uv = et_xy * inv_s;
-    let duv_dx = dx_xy * inv_s;
-    let duv_dy = dy_xy * inv_s;
-
-    if !anti_tile {
-        return textureSampleGrad(tex, egw_layer_sampler, uv, duv_dx, duv_dy).rgb;
-    }
-
-    let hex = egw_hex_lattice(uv);
-    var acc = vec3<f32>(0.0);
-    var w_sum = 0.0;
-
-    if hex.w.x > 0.005 {
-        let h = egw_hex_hash(hex.v1);
-        let ang = h.z * 6.2831853;
-        let cs = vec2<f32>(cos(ang), sin(ang));
-        let u = egw_hex_vertex_uv(uv, hex.v1, h, cs);
-        acc += textureSampleGrad(
-            tex, egw_layer_sampler, u, egw_rot_grad(duv_dx, cs), egw_rot_grad(duv_dy, cs),
-        ).rgb * hex.w.x;
-        w_sum += hex.w.x;
-    }
-    if hex.w.y > 0.005 {
-        let h = egw_hex_hash(hex.v2);
-        let ang = h.z * 6.2831853;
-        let cs = vec2<f32>(cos(ang), sin(ang));
-        let u = egw_hex_vertex_uv(uv, hex.v2, h, cs);
-        acc += textureSampleGrad(
-            tex, egw_layer_sampler, u, egw_rot_grad(duv_dx, cs), egw_rot_grad(duv_dy, cs),
-        ).rgb * hex.w.y;
-        w_sum += hex.w.y;
-    }
-    if hex.w.z > 0.005 {
-        let h = egw_hex_hash(hex.v3);
-        let ang = h.z * 6.2831853;
-        let cs = vec2<f32>(cos(ang), sin(ang));
-        let u = egw_hex_vertex_uv(uv, hex.v3, h, cs);
-        acc += textureSampleGrad(
-            tex, egw_layer_sampler, u, egw_rot_grad(duv_dx, cs), egw_rot_grad(duv_dy, cs),
-        ).rgb * hex.w.z;
-        w_sum += hex.w.z;
-    }
-    return acc / max(w_sum, 1e-5);
-}
-
 // Reconstruct a unit tangent-space normal from linear RG channels (supports both RGB8 and BC5).
 fn unpack_tangent_normal(sample_rg: vec2<f32>) -> vec3<f32> {
     let xy = sample_rg * 2.0 - vec2<f32>(1.0);
@@ -380,122 +330,138 @@ fn unpack_tangent_normal(sample_rg: vec2<f32>) -> vec3<f32> {
     return vec3<f32>(xy, z);
 }
 
-// Per-layer tangent-space normal with matching Hex-Tiling rotation (`R^T` aligns each rotated
-// hex sample back into unrotated world-XY tangent space, #153).
-fn egw_layer_normal_grad(
-    tex: texture_2d<f32>,
-    et_xy: vec2<f32>,
-    dx_xy: vec2<f32>,
-    dy_xy: vec2<f32>,
-    scale: f32,
-    anti_tile: bool,
-) -> vec3<f32> {
-    let inv_s = 1.0 / max(scale, 1.0);
-    let uv = et_xy * inv_s;
-    let duv_dx = dx_xy * inv_s;
-    let duv_dy = dy_xy * inv_s;
-
-    if !anti_tile {
-        return unpack_tangent_normal(
-            textureSampleGrad(tex, egw_layer_sampler, uv, duv_dx, duv_dy).rg,
-        );
-    }
-
-    let hex = egw_hex_lattice(uv);
-    var acc = vec3<f32>(0.0);
-
-    if hex.w.x > 0.005 {
-        let h = egw_hex_hash(hex.v1);
-        let ang = h.z * 6.2831853;
-        let cs = vec2<f32>(cos(ang), sin(ang));
-        let u = egw_hex_vertex_uv(uv, hex.v1, h, cs);
-        let tn = unpack_tangent_normal(
-            textureSampleGrad(
-                tex, egw_layer_sampler, u, egw_rot_grad(duv_dx, cs), egw_rot_grad(duv_dy, cs),
-            ).rg,
-        );
-        acc += vec3<f32>(tn.x * cs.x + tn.y * cs.y, -tn.x * cs.y + tn.y * cs.x, tn.z) * hex.w.x;
-    }
-    if hex.w.y > 0.005 {
-        let h = egw_hex_hash(hex.v2);
-        let ang = h.z * 6.2831853;
-        let cs = vec2<f32>(cos(ang), sin(ang));
-        let u = egw_hex_vertex_uv(uv, hex.v2, h, cs);
-        let tn = unpack_tangent_normal(
-            textureSampleGrad(
-                tex, egw_layer_sampler, u, egw_rot_grad(duv_dx, cs), egw_rot_grad(duv_dy, cs),
-            ).rg,
-        );
-        acc += vec3<f32>(tn.x * cs.x + tn.y * cs.y, -tn.x * cs.y + tn.y * cs.x, tn.z) * hex.w.y;
-    }
-    if hex.w.z > 0.005 {
-        let h = egw_hex_hash(hex.v3);
-        let ang = h.z * 6.2831853;
-        let cs = vec2<f32>(cos(ang), sin(ang));
-        let u = egw_hex_vertex_uv(uv, hex.v3, h, cs);
-        let tn = unpack_tangent_normal(
-            textureSampleGrad(
-                tex, egw_layer_sampler, u, egw_rot_grad(duv_dx, cs), egw_rot_grad(duv_dy, cs),
-            ).rg,
-        );
-        acc += vec3<f32>(tn.x * cs.x + tn.y * cs.y, -tn.x * cs.y + tn.y * cs.x, tn.z) * hex.w.z;
-    }
-    return normalize(acc);
+struct EgwLayerSample {
+    albedo: vec3<f32>,
+    normal: vec3<f32>,
+    orm: vec2<f32>,
 }
 
-// Per-layer packed ORM (`R = AO`, `G = perceptual roughness`) with matching Hex-Tiling (#153).
-fn egw_layer_orm_grad(
-    tex: texture_2d<f32>,
+// Fused per-layer albedo + optional tangent-space normal + optional packed ORM sample at world
+// position `et_xy`, computing the stochastic Hex-Tiling lattice, cell hashes, trig rotations, and
+// rotated UV gradients once per layer instead of repeating them separately for albedo, normal, and
+// ORM (#153).
+fn egw_sample_layer_grad(
+    albedo_tex: texture_2d<f32>,
+    normal_tex: texture_2d<f32>,
+    orm_tex: texture_2d<f32>,
     et_xy: vec2<f32>,
     dx_xy: vec2<f32>,
     dy_xy: vec2<f32>,
     scale: f32,
     anti_tile: bool,
-) -> vec2<f32> {
+    sample_normal: bool,
+    sample_orm: bool,
+    base_roughness: f32,
+    hex_min_w: f32,
+) -> EgwLayerSample {
     let inv_s = 1.0 / max(scale, 1.0);
     let uv = et_xy * inv_s;
     let duv_dx = dx_xy * inv_s;
     let duv_dy = dy_xy * inv_s;
 
+    var out: EgwLayerSample;
     if !anti_tile {
-        return textureSampleGrad(tex, egw_layer_sampler, uv, duv_dx, duv_dy).rg;
+        out.albedo = textureSampleGrad(albedo_tex, egw_layer_sampler, uv, duv_dx, duv_dy).rgb;
+        if sample_normal {
+            out.normal = unpack_tangent_normal(
+                textureSampleGrad(normal_tex, egw_layer_sampler, uv, duv_dx, duv_dy).rg,
+            );
+        } else {
+            out.normal = vec3<f32>(0.0, 0.0, 1.0);
+        }
+        if sample_orm {
+            out.orm = textureSampleGrad(orm_tex, egw_layer_sampler, uv, duv_dx, duv_dy).rg;
+        } else {
+            out.orm = vec2<f32>(1.0, base_roughness);
+        }
+        return out;
     }
 
     let hex = egw_hex_lattice(uv);
-    var acc = vec2<f32>(0.0);
+    var acc_col = vec3<f32>(0.0);
+    var acc_n = vec3<f32>(0.0);
+    var acc_orm = vec2<f32>(0.0);
     var w_sum = 0.0;
 
-    if hex.w.x > 0.005 {
+    if hex.w.x > hex_min_w {
         let h = egw_hex_hash(hex.v1);
         let ang = h.z * 6.2831853;
         let cs = vec2<f32>(cos(ang), sin(ang));
         let u = egw_hex_vertex_uv(uv, hex.v1, h, cs);
-        acc += textureSampleGrad(
-            tex, egw_layer_sampler, u, egw_rot_grad(duv_dx, cs), egw_rot_grad(duv_dy, cs),
-        ).rg * hex.w.x;
+        let gdx = egw_rot_grad(duv_dx, cs);
+        let gdy = egw_rot_grad(duv_dy, cs);
+        acc_col += textureSampleGrad(albedo_tex, egw_layer_sampler, u, gdx, gdy).rgb * hex.w.x;
+        if sample_normal {
+            let tn = unpack_tangent_normal(
+                textureSampleGrad(normal_tex, egw_layer_sampler, u, gdx, gdy).rg,
+            );
+            acc_n += vec3<f32>(tn.x * cs.x + tn.y * cs.y, -tn.x * cs.y + tn.y * cs.x, tn.z)
+                * hex.w.x;
+        }
+        if sample_orm {
+            acc_orm += textureSampleGrad(orm_tex, egw_layer_sampler, u, gdx, gdy).rg * hex.w.x;
+        }
         w_sum += hex.w.x;
     }
-    if hex.w.y > 0.005 {
+    if hex.w.y > hex_min_w {
         let h = egw_hex_hash(hex.v2);
         let ang = h.z * 6.2831853;
         let cs = vec2<f32>(cos(ang), sin(ang));
         let u = egw_hex_vertex_uv(uv, hex.v2, h, cs);
-        acc += textureSampleGrad(
-            tex, egw_layer_sampler, u, egw_rot_grad(duv_dx, cs), egw_rot_grad(duv_dy, cs),
-        ).rg * hex.w.y;
+        let gdx = egw_rot_grad(duv_dx, cs);
+        let gdy = egw_rot_grad(duv_dy, cs);
+        acc_col += textureSampleGrad(albedo_tex, egw_layer_sampler, u, gdx, gdy).rgb * hex.w.y;
+        if sample_normal {
+            let tn = unpack_tangent_normal(
+                textureSampleGrad(normal_tex, egw_layer_sampler, u, gdx, gdy).rg,
+            );
+            acc_n += vec3<f32>(tn.x * cs.x + tn.y * cs.y, -tn.x * cs.y + tn.y * cs.x, tn.z)
+                * hex.w.y;
+        }
+        if sample_orm {
+            acc_orm += textureSampleGrad(orm_tex, egw_layer_sampler, u, gdx, gdy).rg * hex.w.y;
+        }
         w_sum += hex.w.y;
     }
-    if hex.w.z > 0.005 {
+    if hex.w.z > hex_min_w {
         let h = egw_hex_hash(hex.v3);
         let ang = h.z * 6.2831853;
         let cs = vec2<f32>(cos(ang), sin(ang));
         let u = egw_hex_vertex_uv(uv, hex.v3, h, cs);
-        acc += textureSampleGrad(
-            tex, egw_layer_sampler, u, egw_rot_grad(duv_dx, cs), egw_rot_grad(duv_dy, cs),
-        ).rg * hex.w.z;
+        let gdx = egw_rot_grad(duv_dx, cs);
+        let gdy = egw_rot_grad(duv_dy, cs);
+        acc_col += textureSampleGrad(albedo_tex, egw_layer_sampler, u, gdx, gdy).rgb * hex.w.z;
+        if sample_normal {
+            let tn = unpack_tangent_normal(
+                textureSampleGrad(normal_tex, egw_layer_sampler, u, gdx, gdy).rg,
+            );
+            acc_n += vec3<f32>(tn.x * cs.x + tn.y * cs.y, -tn.x * cs.y + tn.y * cs.x, tn.z)
+                * hex.w.z;
+        }
+        if sample_orm {
+            acc_orm += textureSampleGrad(orm_tex, egw_layer_sampler, u, gdx, gdy).rg * hex.w.z;
+        }
         w_sum += hex.w.z;
     }
-    return acc / max(w_sum, 1e-5);
+
+    let inv_w = 1.0 / max(w_sum, 1e-5);
+    out.albedo = acc_col * inv_w;
+    if sample_normal {
+        let n_len_sq = dot(acc_n, acc_n);
+        out.normal = select(
+            vec3<f32>(0.0, 0.0, 1.0),
+            acc_n * inverseSqrt(max(n_len_sq, 1e-6)),
+            n_len_sq > 1e-6,
+        );
+    } else {
+        out.normal = vec3<f32>(0.0, 0.0, 1.0);
+    }
+    if sample_orm {
+        out.orm = acc_orm * inv_w;
+    } else {
+        out.orm = vec2<f32>(1.0, base_roughness);
+    }
+    return out;
 }
 
 @if(!PREPASS_PIPELINE || PREPASS_FRAGMENT)
@@ -556,8 +522,12 @@ fn fragment(
     let nw = select(vec4<f32>(1.0, 0.0, 0.0, 0.0), w / max(sum, 1e-4), sum > 1e-4);
 
     // Splat-gated layer sampling: skip inactive layers (`nw <= 0.001`) to cut texture bandwidth.
-    // On Low tier or albedo-only tiles `pbr_bits == 0u`, skipping all normal/ORM texture fetches.
+    // Distance-gate per-layer normal/ORM micro-detail past `EGW_PBR_FADE_END` so distant hills
+    // skip normal & ORM fetches completely while fading smoothly across `EGW_PBR_FADE_START..END`.
     let pbr_bits = u32(max(egw_terrain.info.w, 0.0) + 0.5);
+    let pbr_fade = 1.0 - smoothstep(EGW_PBR_FADE_START, EGW_PBR_FADE_END, cam_dist);
+    let pbr_active = pbr_fade > 0.001;
+    let hex_min_w = mix(0.005, 0.14, 1.0 - detail_fade);
     let base_roughness = pbr_input.material.perceptual_roughness;
     var albedo = vec3<f32>(0.0);
     var blended_ts_n = vec3<f32>(0.0);
@@ -565,96 +535,92 @@ fn fragment(
     var blended_roughness = 0.0;
 
     if nw.x > 0.001 {
-        let c0 = egw_layer_color_grad(
-            egw_layer0_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.x, anti_tile,
-        ) * egw_terrain.layer_tint[0].rgb;
-        albedo += c0 * nw.x;
-        if (pbr_bits & 1u) != 0u {
-            blended_ts_n += egw_layer_normal_grad(
-                egw_normal0_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.x, anti_tile,
-            ) * nw.x;
-        } else {
-            blended_ts_n.z += nw.x;
-        }
-        if (pbr_bits & 16u) != 0u {
-            let orm0 = egw_layer_orm_grad(
-                egw_orm0_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.x, anti_tile,
-            );
-            blended_ao += orm0.x * nw.x;
-            blended_roughness += orm0.y * nw.x;
-        } else {
-            blended_ao += nw.x;
-            blended_roughness += base_roughness * nw.x;
-        }
+        let want_n = pbr_active && nw.x > 0.04 && (pbr_bits & 1u) != 0u;
+        let want_o = pbr_active && nw.x > 0.04 && (pbr_bits & 16u) != 0u;
+        let s0 = egw_sample_layer_grad(
+            egw_layer0_texture,
+            egw_normal0_texture,
+            egw_orm0_texture,
+            et_xy,
+            dx_xy,
+            dy_xy,
+            egw_terrain.layer_scale.x,
+            anti_tile,
+            want_n,
+            want_o,
+            base_roughness,
+            hex_min_w,
+        );
+        albedo += s0.albedo * egw_terrain.layer_tint[0].rgb * nw.x;
+        blended_ts_n += s0.normal * nw.x;
+        blended_ao += s0.orm.x * nw.x;
+        blended_roughness += s0.orm.y * nw.x;
     }
     if nw.y > 0.001 {
-        let c1 = egw_layer_color_grad(
-            egw_layer1_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.y, anti_tile,
-        ) * egw_terrain.layer_tint[1].rgb;
-        albedo += c1 * nw.y;
-        if (pbr_bits & 2u) != 0u {
-            blended_ts_n += egw_layer_normal_grad(
-                egw_normal1_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.y, anti_tile,
-            ) * nw.y;
-        } else {
-            blended_ts_n.z += nw.y;
-        }
-        if (pbr_bits & 32u) != 0u {
-            let orm1 = egw_layer_orm_grad(
-                egw_orm1_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.y, anti_tile,
-            );
-            blended_ao += orm1.x * nw.y;
-            blended_roughness += orm1.y * nw.y;
-        } else {
-            blended_ao += nw.y;
-            blended_roughness += base_roughness * nw.y;
-        }
+        let want_n = pbr_active && nw.y > 0.04 && (pbr_bits & 2u) != 0u;
+        let want_o = pbr_active && nw.y > 0.04 && (pbr_bits & 32u) != 0u;
+        let s1 = egw_sample_layer_grad(
+            egw_layer1_texture,
+            egw_normal1_texture,
+            egw_orm1_texture,
+            et_xy,
+            dx_xy,
+            dy_xy,
+            egw_terrain.layer_scale.y,
+            anti_tile,
+            want_n,
+            want_o,
+            base_roughness,
+            hex_min_w,
+        );
+        albedo += s1.albedo * egw_terrain.layer_tint[1].rgb * nw.y;
+        blended_ts_n += s1.normal * nw.y;
+        blended_ao += s1.orm.x * nw.y;
+        blended_roughness += s1.orm.y * nw.y;
     }
     if nw.z > 0.001 {
-        let c2 = egw_layer_color_grad(
-            egw_layer2_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.z, anti_tile,
-        ) * egw_terrain.layer_tint[2].rgb;
-        albedo += c2 * nw.z;
-        if (pbr_bits & 4u) != 0u {
-            blended_ts_n += egw_layer_normal_grad(
-                egw_normal2_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.z, anti_tile,
-            ) * nw.z;
-        } else {
-            blended_ts_n.z += nw.z;
-        }
-        if (pbr_bits & 64u) != 0u {
-            let orm2 = egw_layer_orm_grad(
-                egw_orm2_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.z, anti_tile,
-            );
-            blended_ao += orm2.x * nw.z;
-            blended_roughness += orm2.y * nw.z;
-        } else {
-            blended_ao += nw.z;
-            blended_roughness += base_roughness * nw.z;
-        }
+        let want_n = pbr_active && nw.z > 0.04 && (pbr_bits & 4u) != 0u;
+        let want_o = pbr_active && nw.z > 0.04 && (pbr_bits & 64u) != 0u;
+        let s2 = egw_sample_layer_grad(
+            egw_layer2_texture,
+            egw_normal2_texture,
+            egw_orm2_texture,
+            et_xy,
+            dx_xy,
+            dy_xy,
+            egw_terrain.layer_scale.z,
+            anti_tile,
+            want_n,
+            want_o,
+            base_roughness,
+            hex_min_w,
+        );
+        albedo += s2.albedo * egw_terrain.layer_tint[2].rgb * nw.z;
+        blended_ts_n += s2.normal * nw.z;
+        blended_ao += s2.orm.x * nw.z;
+        blended_roughness += s2.orm.y * nw.z;
     }
     if nw.w > 0.001 {
-        let c3 = egw_layer_color_grad(
-            egw_layer3_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.w, anti_tile,
-        ) * egw_terrain.layer_tint[3].rgb;
-        albedo += c3 * nw.w;
-        if (pbr_bits & 8u) != 0u {
-            blended_ts_n += egw_layer_normal_grad(
-                egw_normal3_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.w, anti_tile,
-            ) * nw.w;
-        } else {
-            blended_ts_n.z += nw.w;
-        }
-        if (pbr_bits & 128u) != 0u {
-            let orm3 = egw_layer_orm_grad(
-                egw_orm3_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.w, anti_tile,
-            );
-            blended_ao += orm3.x * nw.w;
-            blended_roughness += orm3.y * nw.w;
-        } else {
-            blended_ao += nw.w;
-            blended_roughness += base_roughness * nw.w;
-        }
+        let want_n = pbr_active && nw.w > 0.04 && (pbr_bits & 8u) != 0u;
+        let want_o = pbr_active && nw.w > 0.04 && (pbr_bits & 128u) != 0u;
+        let s3 = egw_sample_layer_grad(
+            egw_layer3_texture,
+            egw_normal3_texture,
+            egw_orm3_texture,
+            et_xy,
+            dx_xy,
+            dy_xy,
+            egw_terrain.layer_scale.w,
+            anti_tile,
+            want_n,
+            want_o,
+            base_roughness,
+            hex_min_w,
+        );
+        albedo += s3.albedo * egw_terrain.layer_tint[3].rgb * nw.w;
+        blended_ts_n += s3.normal * nw.w;
+        blended_ao += s3.orm.x * nw.w;
+        blended_roughness += s3.orm.y * nw.w;
     }
 
     if macro_mix > 0.001 {
@@ -662,15 +628,14 @@ fn fragment(
     }
 
     // Apply blended per-layer tangent-space normal via analytical world-XY terrain TBN (#153).
-    if (pbr_bits & 0x0Fu) != 0u {
+    if pbr_active && (pbr_bits & 0x0Fu) != 0u {
         let n_len_sq = dot(blended_ts_n, blended_ts_n);
         let ts_n = select(
             vec3<f32>(0.0, 0.0, 1.0),
             blended_ts_n * inverseSqrt(max(n_len_sq, 1e-6)),
             n_len_sq > 1e-6,
         );
-        let n_strength = mix(0.35, 1.0, detail_fade);
-        let final_ts = normalize(mix(vec3<f32>(0.0, 0.0, 1.0), ts_n, n_strength));
+        let final_ts = normalize(mix(vec3<f32>(0.0, 0.0, 1.0), ts_n, pbr_fade));
         let ng_len_sq = dot(pbr_input.world_normal, pbr_input.world_normal);
         let n_geom = select(
             vec3<f32>(0.0, 1.0, 0.0),
@@ -691,12 +656,17 @@ fn fragment(
     }
 
     // Apply blended per-layer roughness, roughness-calibrated reflectance, and indirect AO (#153).
-    if (pbr_bits & 0xF0u) != 0u {
-        let rough = clamp(blended_roughness, 0.089, 1.0);
+    if pbr_active && (pbr_bits & 0xF0u) != 0u {
+        let rough = clamp(mix(base_roughness, blended_roughness, pbr_fade), 0.089, 1.0);
         pbr_input.material.perceptual_roughness = rough;
         let refl = mix(0.38, 0.06, smoothstep(0.35, 0.85, rough));
-        pbr_input.material.reflectance = vec3<f32>(refl);
-        pbr_input.diffuse_occlusion *= vec3<f32>(clamp(blended_ao, 0.0, 1.0));
+        pbr_input.material.reflectance = mix(
+            pbr_input.material.reflectance,
+            vec3<f32>(refl),
+            pbr_fade,
+        );
+        let ao = mix(1.0, clamp(blended_ao, 0.0, 1.0), pbr_fade);
+        pbr_input.diffuse_occlusion *= vec3<f32>(ao);
     }
 
     // Far topographic horizon self-shadowing past directional CSM range (#139).

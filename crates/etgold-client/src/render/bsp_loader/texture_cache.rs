@@ -128,6 +128,10 @@ pub struct TextureCache {
     /// Whether HD world diffuse textures (`max(w, h) > streaming_base_dim`) start at reduced base
     /// mips and register with `TextureStreamingState`.
     pub(in crate::render::bsp_loader::texture_cache) streaming_enabled: bool,
+    /// Scoped opt-in allowing static map-prop / brush model loads (`.egw` stock models & textured
+    /// brushes) to stream HD diffuse textures at reduced distant base mips instead of pinning
+    /// full resolution for every prop across a large world.
+    pub(in crate::render::bsp_loader::texture_cache) static_model_streaming: bool,
     /// Distant base-mip dimension cap (`256` or `512`) used when [`Self::streaming_enabled`] is
     /// set.
     pub(in crate::render::bsp_loader::texture_cache) streaming_base_dim: u32,
@@ -339,6 +343,7 @@ impl TextureCache {
         copy.pom_height_sources = Vec::new();
         copy.pending_stream_entries = Vec::new();
         copy.last_normal_lengths = None;
+        copy.static_model_streaming = false;
         copy
     }
 
@@ -464,6 +469,20 @@ impl TextureCache {
             self.last_normal_lengths = None;
         }
         self.procedural_pbr_max_dim_override = clamped;
+    }
+
+    /// Temporarily enables or disables HD mip streaming for model-pipeline loads (used during
+    /// `.egw` static prop & textured brush preparation so distant world props stream instead of
+    /// pinning full-res textures across the whole map).
+    pub fn set_static_model_streaming(&mut self, enabled: bool) {
+        self.static_model_streaming = enabled;
+    }
+
+    /// `true` when model-pipeline diffuse loads may start at reduced base mips for spatial
+    /// distance streaming.
+    #[must_use]
+    pub const fn static_model_streaming(&self) -> bool {
+        self.static_model_streaming
     }
 
     /// Drains pending HD texture streaming registrations collected during map load.

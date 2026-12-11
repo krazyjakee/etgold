@@ -81,6 +81,7 @@ pub fn spawn_egw_world_system(
     vfs_res: Option<Res<crate::render::MapVfsResource>>,
     hw_profile: Option<Res<HardwareProfileState>>,
     render_settings: Option<Res<RenderSettings>>,
+    render_cvars: Option<Res<crate::render::image_quality::RenderCvarState>>,
     assets: EgwSpawnAssets,
     mut companion: EgwSpawnCompanionState,
     mut state: ResMut<EgwWorldRenderState>,
@@ -224,6 +225,9 @@ pub fn spawn_egw_world_system(
     let is_classic = render_settings
         .as_deref()
         .is_some_and(|s| s.preset == crate::render::presets::VisualPreset::Classic);
+    let texture_quality = render_cvars
+        .as_deref()
+        .map_or_else(Default::default, |c| c.texture);
     let state = &mut *state;
     let splat_tiles = world::spawn_terrain_tiles(
         &mut commands,
@@ -231,6 +235,7 @@ pub fn spawn_egw_world_system(
         map_name,
         tier,
         is_classic,
+        texture_quality,
         prepared.as_mut(),
         vfs_res.as_deref(),
         state,
