@@ -14,8 +14,8 @@ Drop-in compatible with `crates/etgold-modkit/src/showcase/props.rs` (`house_spe
 - Openings:    Front (-Y) door at x=0 (80w x 112h) + flanking windows at x=+-130 (64w)
                + 3 upper windows; Rear (+Y) door at x=+130 + 2 upper windows;
                Left (-X) windows at y=0; Right (+X) windows at y=-40.
-- Interior:    Wooden staircase (10 steps, 16u rise x 24u run) + walkable convex
-               `col_wood_stairs` ramp hull + upper stairwell balustrade.
+- Interior:    Wooden staircase (10 steps, 15.6u rise x 20u run, 72u bottom landing) +
+               walkable convex `col_wood_stairs` ramp hull + upper stairwell balustrade.
                Ground floor: west parlour | east kitchen (partition x = -76..-68, door
                y = -68..20) + waist-high stone hearth at x = 176..208, y = 24..96.
                Upper floor: room A (front-west), room C (front-east, walls x = 76..84 and
@@ -91,15 +91,15 @@ STAIR_W = 72.0
 STAIR_SY0 = IY1 - STAIR_W                       # +88.0
 STAIR_SY1 = IY1                                 # +160.0
 STAIR_STEPS = 10
-STAIR_RISE = (FLOOR1_Z - FLOOR0_Z) / STAIR_STEPS  # 16.0u exact
-STAIR_RUN = 24.0
-STAIR_SX0 = IX0 + 24.0                          # -184.0
-STAIR_SX1 = STAIR_SX0 + STAIR_STEPS * STAIR_RUN # +56.0 (clears rear door at x=+90..+170)
+STAIR_RISE = (FLOOR1_Z - FLOOR0_Z) / STAIR_STEPS  # 15.6u (<= 16u)
+STAIR_RUN = 20.0                                # 10 * 20 = 200u run (slope ~38 deg, walkable)
+STAIR_SX0 = IX0 + 72.0                          # -136.0 (72u bottom landing, 66.5u clear to newel)
+STAIR_SX1 = STAIR_SX0 + STAIR_STEPS * STAIR_RUN # +64.0 (26u clear of rear door at x=+90..+170)
 
 # Stairwell hole in upper floor slab
-HOLE_X0 = STAIR_SX0 + 48.0                      # -136.0
-HOLE_X1 = STAIR_SX1                             # +56.0
-HOLE_Y0 = STAIR_SY0 - 8.0                       # +80.0
+HOLE_X0 = STAIR_SX0 + 16.0                      # -120.0 (>= 83u standing headroom under slab)
+HOLE_X1 = STAIR_SX1                             # +64.0
+HOLE_Y0 = STAIR_SY0 - 2.0                       # +86.0 (aligned with ground_mid north face)
 
 
 def parse_args() -> argparse.Namespace:
@@ -1068,7 +1068,7 @@ def build_interior_floors_and_stairs(
             units_per_tile=96.0, rot90=True,
         )
 
-    # Wooden staircase: 10 steps (16u rise x 24u run) from x=-184 to x=+56 along y=+88..+160
+    # Wooden staircase: 10 steps (15.6u rise x 20u run) from x=-136 to x=+64 along y=+88..+160
     for i in range(STAIR_STEPS):
         sx = STAIR_SX0 + i * STAIR_RUN
         step_top = FLOOR0_Z + (i + 1) * STAIR_RISE
@@ -1095,14 +1095,15 @@ def build_interior_floors_and_stairs(
         bevel_width=0.0,
     )
 
-    # Stair handrail + newel posts along open side of flight (lower newel sits cleanly ahead of first riser)
+    # Stair handrail + newel posts along open side of flight (lower newel sits cleanly ahead of first riser,
+    # and the sloped handrail runs straight at y = STAIR_SY0 so it stays clear of ground_mid at y <= 86.0)
     acc_timber.add_box(STAIR_SX0 - 5.5, STAIR_SX0 + 0.5, STAIR_SY0 - 2.5, STAIR_SY0 + 3.5, FLOOR0_Z, FLOOR0_Z + 42.0, units_per_tile=96.0)
-    acc_timber.add_box(STAIR_SX1 - 3.0, STAIR_SX1 + 3.0, HOLE_Y0 - 3.0, HOLE_Y0 + 3.0, FLOOR1_Z, FLOOR1_Z + 38.0, units_per_tile=96.0)
+    acc_timber.add_box(STAIR_SX1 - 3.0, STAIR_SX1 + 3.0, HOLE_Y0 - 3.0, STAIR_SY0 + 2.0, FLOOR1_Z, FLOOR1_Z + 38.0, units_per_tile=96.0)
     acc_timber.add_beam(
-        (STAIR_SX0 - 2.0, STAIR_SY0 + 0.5, FLOOR0_Z + 38.0),
-        (STAIR_SX1, HOLE_Y0, FLOOR1_Z + 34.0),
+        (STAIR_SX0 - 2.0, STAIR_SY0, FLOOR0_Z + 38.0),
+        (STAIR_SX1, STAIR_SY0, FLOOR1_Z + 34.0),
         width=4.5,
-        depth=4.0,
+        depth=3.2,
         normal_hint=(0.0, -1.0, 0.0),
         bevel_width=0.0,
     )

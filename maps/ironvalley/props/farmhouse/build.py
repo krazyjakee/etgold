@@ -134,12 +134,12 @@ STAIR_W = 72.0
 STAIR_Y0 = IY1 - STAIR_W     # 104.0
 STAIR_Y1 = IY1               # 176.0
 STAIR_STEPS = 10
-STAIR_RUN = 22.0             # 10 * 22 = 220u total run
+STAIR_RUN = 20.0             # 10 * 20 = 200u total run (slope ~38 deg, walkable)
 STAIR_RISE = (FLOOR1_Z - FLOOR0_Z) / STAIR_STEPS  # 15.6u (<= 16u)
-STAIR_X0 = -232.0            # Leaves 40u wide bottom landing from IX0 (-272)
-STAIR_X1 = STAIR_X0 + STAIR_STEPS * STAIR_RUN     # -12.0 (20u clear of rear win at +8)
-WELL_X0 = -196.0             # Stairwell opening start (>= 108u headroom on step 2)
-WELL_X1 = STAIR_X1           # -12.0 (flush with top step)
+STAIR_X0 = -208.0            # Leaves 64u wide bottom landing from IX0 (-272)
+STAIR_X1 = STAIR_X0 + STAIR_STEPS * STAIR_RUN     # -8.0 (16u clear of rear win at +8)
+WELL_X0 = STAIR_X0 + 16.0    # -192.0 (generous standing headroom under upper slab)
+WELL_X1 = STAIR_X1           # -8.0 (flush with top step)
 WELL_Y0 = STAIR_Y0 - 4.0     # 100.0
 
 
@@ -825,7 +825,7 @@ def add_interior_floors_and_stairs(acc: dict[str, MaterialMeshAccumulator]) -> N
     # Attic plank ceiling deck (Z = 296 .. 304)
     acc["wood_plank"].add_box(IX0, IX1, IY0, IY1, CEIL_BOT_Z, WALL_TOP_Z, units_per_tile=128.0)
 
-    # 4. Walkable interior wooden staircase (10 steps, rise = 15.6u <= 16u, run = 22.0u)
+    # 4. Walkable interior wooden staircase (10 steps, rise = 15.6u <= 16u, run = 20.0u)
     for i in range(STAIR_STEPS):
         sx0 = STAIR_X0 + i * STAIR_RUN
         sx1 = sx0 + STAIR_RUN

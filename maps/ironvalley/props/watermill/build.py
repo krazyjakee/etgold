@@ -73,12 +73,12 @@ ROOF_T = 10.0
 
 # Stair (along -X wall, rising toward +Y)
 STAIR_X0, STAIR_X1 = IX0, IX0 + 64.0    # -280 .. -216
-STAIR_Y0 = -136.0
+STAIR_Y0 = -96.0                         # 56u bottom landing from IY0 (-152)
 STAIR_STEPS = 11
 STAIR_RISE = (FLOOR1_Z - FLOOR0_Z) / STAIR_STEPS  # 16
-STAIR_RUN = 24.0
-STAIR_Y1 = STAIR_Y0 + STAIR_STEPS * STAIR_RUN     # +128
-HOLE_Y0 = -16.0                                   # stairwell opening in the upper slab
+STAIR_RUN = 20.0                         # 11 * 20 = 220u run (slope ~38.7 deg, walkable)
+STAIR_Y1 = STAIR_Y0 + STAIR_STEPS * STAIR_RUN     # +124
+HOLE_Y0 = STAIR_Y0 + 36.0               # -60 (>= 102u standing headroom under upper slab)
 
 # Partition on the upper floor
 PART_X = -40.0
