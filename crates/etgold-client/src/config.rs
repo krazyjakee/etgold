@@ -217,6 +217,10 @@ pub struct ConfigState {
     next_write_check: f64,
     write_now: bool,
     dirty: bool,
+    /// Disables all `etconfig.cfg` writes during scripted capture/benchmark runs (`--screenshot`,
+    /// `--scene`, `--benchmark`) so temporary capture cvars (`cg_draw2D 0`, `cg_drawGun 0`,
+    /// `s_volume 0`) can never overwrite the user's persisted profile config.
+    read_only: bool,
     writer: ConfigWriter,
 }
 
@@ -236,6 +240,18 @@ impl ConfigState {
     /// Schedules an immediate `etconfig.cfg` write on the next persistence pass.
     pub fn request_write(&mut self) {
         self.write_now = true;
+    }
+
+    /// Suppresses all `etconfig.cfg` disk writes when `read_only` is `true` (used for scripted
+    /// `--screenshot`, `--scene`, and `--benchmark` runs).
+    pub fn set_read_only(&mut self, read_only: bool) {
+        self.read_only = read_only;
+    }
+
+    /// Whether `etconfig.cfg` persistence is disabled for this run.
+    #[must_use]
+    pub const fn is_read_only(&self) -> bool {
+        self.read_only
     }
 
     /// Records the VFS currently mounted (used to detect `fs_game` changes).
@@ -460,6 +476,9 @@ impl ConfigState {
     /// Writes `etconfig.cfg` synchronously when binds or archived cvars differ from the last
     /// write. Returns `true` when the file was written.
     pub fn write_if_changed(&mut self, cvars: &CvarRegistry, binds: &KeyBindTable) -> bool {
+        if self.read_only {
+            return false;
+        }
         // Drain any earlier background write so it cannot overwrite this synchronous write.
         self.writer.flush();
         self.next_write(cvars, binds)
@@ -470,6 +489,9 @@ impl ConfigState {
     /// or archived cvars differ from the last write, falling back to a synchronous write if
     /// the thread cannot be started. Returns `true` when a write was queued or performed.
     pub fn write_if_changed_async(&mut self, cvars: &CvarRegistry, binds: &KeyBindTable) -> bool {
+        if self.read_only {
+            return false;
+        }
         let Some(job) = self.next_write(cvars, binds) else {
             return false;
         };
@@ -605,7 +627,7 @@ fn config_startup_system(
         .is_some_and(|m| !m.fs_game.eq_ignore_ascii_case(&game))
         && let Some(mounted) = state.mounted.clone()
     {
-        if state.is_loaded() {
+        if state.is_loaded() && !state.read_only {
             state.flush_pending_writes();
             let old_dir = mounted.home_path.join(&mounted.fs_game);
             let restored = cvars_without_server_overrides(&cvars.0, sysinfo.as_deref());
@@ -697,7 +719,7 @@ fn persist_config_system(
     sysinfo: Option<Res<SystemInfoState>>,
     mut last_archive_gen: Local<Option<u64>>,
 ) {
-    if !state.is_loaded() {
+    if !state.is_loaded() || state.read_only {
         return;
     }
     let archive_gen = cvars.0.archive_generation();

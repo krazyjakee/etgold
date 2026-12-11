@@ -350,10 +350,13 @@ fn apply_launch_args_system(
     startup: Res<StartupCommands>,
 ) {
     // Screenshot / benchmark / `--scene` runs keep the fixed free-cam viewpoint instead of
-    // spawning a local player that falls to the floor.
-    offline.viewer_only = launch.screenshot_path.is_some()
+    // spawning a local player that falls to the floor, and never persist temporary capture cvars
+    // (such as `cg_draw2D 0`, `cg_drawGun 0`, `s_volume 0`) back to `etconfig.cfg`.
+    let scripted_capture = launch.screenshot_path.is_some()
         || launch.benchmark_frames.is_some()
         || launch.scene.is_some();
+    offline.viewer_only = scripted_capture;
+    config_state.set_read_only(scripted_capture);
     if let Some(et_dir) = &launch.et_dir {
         // `--et-dir`, `+set fs_basepath`, `ETGOLD_ET_DIR` or the persisted `fs_basepath`.
         // `+set fs_basegame` adds the base-game layer between etmain and fs_game.

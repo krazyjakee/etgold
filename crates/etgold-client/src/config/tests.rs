@@ -788,3 +788,39 @@ fn persist_config_ignores_non_archived_cvars_and_writes_async() {
     assert!(written.contains("seta cg_fov \"115\""), "{written}");
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn read_only_config_never_writes_etconfig_during_capture() {
+    let home = temp_home("read_only_capture");
+    let startup = StartupCommands::default();
+    let mut client = Client::launch(&home, &startup, "");
+    client.state.set_read_only(true);
+    let dir = client.state.profile().unwrap().dir.clone();
+    let cfg_path = dir.join(CONFIG_NAME);
+    let _ = std::fs::remove_file(&cfg_path);
+
+    client.cvars.set("cg_fov", "115").unwrap();
+
+    let mut app = App::new();
+    app.init_resource::<Time>()
+        .add_message::<AppExit>()
+        .insert_resource(client.state)
+        .insert_resource(CvarStore(client.cvars))
+        .insert_resource(client.binds)
+        .add_systems(Update, persist_config_system)
+        .add_systems(Last, write_config_on_exit_system);
+
+    app.world_mut().resource_mut::<ConfigState>().request_write();
+    app.update();
+    app.world_mut().write_message(AppExit::Success);
+    app.update();
+    app.world_mut()
+        .resource_mut::<ConfigState>()
+        .flush_pending_writes();
+
+    assert!(
+        !cfg_path.exists(),
+        "read-only scripted capture runs must never write etconfig.cfg"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
