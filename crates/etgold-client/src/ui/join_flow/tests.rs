@@ -550,14 +550,20 @@ fn connection_interrupted_pauses_deploy_submit_timeout() {
     interrupted.interrupted = true;
     interrupted.now_secs = 10.0 + DEPLOY_SUBMIT_TIMEOUT_SECS + 5.0;
     flow.sync_lifecycle(&interrupted, &mut limbo, None);
-    assert!(matches!(flow.deploy_status, DeployStatus::Submitting { .. }));
+    assert!(matches!(
+        flow.deploy_status,
+        DeployStatus::Submitting { .. }
+    ));
 
     // Right after recovery (1s later), still waiting; only times out 3s after recovery.
     let mut recovered = interrupted;
     recovered.interrupted = false;
     recovered.now_secs = interrupted.now_secs + 1.0;
     flow.sync_lifecycle(&recovered, &mut limbo, None);
-    assert!(matches!(flow.deploy_status, DeployStatus::Submitting { .. }));
+    assert!(matches!(
+        flow.deploy_status,
+        DeployStatus::Submitting { .. }
+    ));
 
     recovered.now_secs = interrupted.now_secs + DEPLOY_SUBMIT_TIMEOUT_SECS + 0.1;
     flow.sync_lifecycle(&recovered, &mut limbo, None);

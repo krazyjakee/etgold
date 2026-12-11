@@ -248,7 +248,10 @@ impl CGameState {
                 if let Some(ac) = info.get("b_anticheat").and_then(|s| s.parse::<i32>().ok()) {
                     self.mod_flags.b_anticheat = ac != 0;
                 }
-                if let Some(nxac) = info.get("n_NxAC").and_then(|s| s.trim().parse::<i32>().ok()) {
+                if let Some(nxac) = info
+                    .get("n_NxAC")
+                    .and_then(|s| s.trim().parse::<i32>().ok())
+                {
                     self.mod_flags.n_nxac = nxac;
                 }
                 if let Some(fp) = info

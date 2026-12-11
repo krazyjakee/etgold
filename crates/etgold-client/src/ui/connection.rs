@@ -137,9 +137,7 @@ pub fn classify_drop(reason: &str, server: &str) -> ConnectionDialog {
         tr_noop("Server Full")
     } else if lower.contains("timed out") || lower.contains("lost connection") {
         tr_noop("Connection Lost")
-    } else if lower.contains("nxac")
-        || lower.contains("anti-cheat")
-        || lower.contains("anticheat")
+    } else if lower.contains("nxac") || lower.contains("anti-cheat") || lower.contains("anticheat")
     {
         tr_noop("Anti-Cheat Rejection")
     } else if lower.contains("protocol") || lower.contains("update") {
