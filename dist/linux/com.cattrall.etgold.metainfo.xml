@@ -35,6 +35,11 @@
     <content_attribute id="social-chat">intense</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.3.0" date="2026-12-11">
+      <description>
+        <p>Built-in Bot AI on Classic qagame maps with full Omni-Bot parity, IBSP v47 navmesh baking (etgold-nav), .way/.gm compatibility, stage progression, and a 3D bot debug/authoring overlay; community mod compatibility for ETPro, Jaymod, silEnT, N!tmod, No Quarter, and ETJump; modernized W:ET menus, server browser inspector, and 6-section Options; complete client UI localization (de/es/fr/pl); speed-of-sound distant combat audio; EGW SkyOceanMaterial and forward capture flags; batched FastDL downloads; and W:ET smoke grenade parity fixes.</p>
+      </description>
+    </release>
     <release version="0.2.3" date="2026-12-08">
       <description>
         <p>Security hardening against untrusted community pk3s, maps, and servers; major 128-player server tick, LOS, delta encoding, and client performance optimizations; Iron Valley interior dressing with 42 authored props and upgraded foliage; WebP/BCn HD textures, multi-layer explosions, W:ET flamethrower VFX, and lighting refinements; Native 128p demo support, drivable enemy vehicles, overhauled bot vehicle pathing, and Freeverb/UI/VFX fixes.</p>

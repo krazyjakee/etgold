@@ -43,6 +43,16 @@ pub const CREDITS: &[(&str, &[&str])] = &[
 /// Built-in changelog: `(version, entries)`, newest first.
 pub const CHANGELOG: &[(&str, &[&str])] = &[
     (
+        "0.3.0",
+        &[
+            "Built-in Bot AI on Classic maps with Omni-Bot parity, .way/.gm, and 3D debug HUD",
+            "Added ETPro, Jaymod, silEnT, N!tmod, No Quarter, and ETJump mod compatibility",
+            "Modernized W:ET menus, 2-row server browser with inspector, and 6-tab Options",
+            "Completed full UI i18n (de/es/fr/pl) and speed-of-sound distant combat audio",
+            "Restored W:ET smoke grenade parity, batched FastDL, and EGW ocean/flag upgrades",
+        ],
+    ),
+    (
         "0.2.3",
         &[
             "Hardened client & server against untrusted community .pk3s, maps, and servers",

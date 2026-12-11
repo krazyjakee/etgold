@@ -3,6 +3,24 @@
 All notable changes to **ETGold** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.3.0]
+
+### Added
+
+- **Built-In Bot AI with Classic Omni-Bot Parity (`etgold-nav`):** Enabled ETGold's native `BotRuntime` on Classic `qagame` maps with `bot_engine` (`auto | native | omnibot`) arbitration, a mod-agnostic `qagame` World Observer and trigger bus, Bevy-free IBSP v47 navmesh baking (`etgold-nav`) with `navcache` auto-baking, Omni-Bot `.way` / `_goals.gm` loading and `etgold-modkit import-omnibot`, full MapGoal taxonomy/roles/weighted `ROUTE` flanking, 1:1 five-class skill and world-traversal parity, 0–6 difficulty & 0–4 moveskill curves, multi-stage `.script` / `.bot.toml` v2 / sandboxed `.gm` progression, full Omni-Bot console/RCON authoring commands, and a live 3D bot debug & authoring overlay (`bdbg`).
+- **Community Mod Compatibility:** Added support for **ETJump**, **No Quarter**, **ETPro**, **Jaymod**, **silEnT**, and **N!tmod** with version-aware `GameDialect` / `WireLayout` numbering, server commands and configstrings, mod `.weap` rigs/sounds and item tables, `PERS_HITS` hit confirmation, per-mod GUID persistence, intermission mapvote UI, `compat_report` diagnostics, PunkBuster connection gating/OOB routing, and the `etgold-bridge32` worker crate.
+- **Speed-of-Sound Distant Audio & EGW World Upgrades:** Added BSP line-of-sight-gated speed-of-sound delayed distant combat/world audio on Classic and Native servers, `SkyOceanMaterial` horizon shading, isolated live-server `.egwsky` 3D skybox vistas, recapturable forward capture flags, `road_mask` navmesh tagging, brush ladders, and watercraft buoyancy settling.
+- **Complete Client UI Localization (`i18n`):** Added plural-form helpers, wired all remaining menus, HUD, overlays, limbo, scoreboard, settings, and prompts to `i18n`, and synchronized `de`, `es`, `fr`, and `pl` catalogs across all 1,102 active keys.
+
+### Changed
+
+- **Modernized W:ET Menus & Options:** Refreshed the UI with authentic W:ET styling (sage-olive CTAs, crimson danger buttons, player identity card, Quick Rejoin strip, slim 2-row server browser toolbar with unified Server Inspector, consolidated 6-section Options with live search and Quake color swatches, unified HD/PBR pack UI, and redesigned in-game Esc menu).
+- **Downloads & Diagnostics:** Batched FastDL map downloads and surfaced detected mod/version info in Server Info plus `dm84_audit` wire-profile auto-detection.
+
+### Fixed
+
+- **Mod Wire Tables, Weapons & Smoke Grenades:** Restored W:ET smoke grenade size, occlusion, and timing parity (#212); fixed Jaymod 2.2.0 wire tables, pre-2.81 ET:Legacy bullet events, ETJump custom events, and No Quarter model/sound index offsets, weapon fire delays, hitsound fallbacks, and Limbo weapon previews.
+
 ## [0.2.3]
 
 ### Security
