@@ -6,8 +6,8 @@ use std::sync::Arc;
 use bevy::camera::primitives::Frustum;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
-use etgold_models::animscript::movetype;
-use etgold_models::{SkeletonPose, angles_to_axis};
+use etgold_models::animscript::{ANIMFL_REVERSED, movetype};
+use etgold_models::{CharacterAnimations, LerpFrame, SkeletonPose, angles_to_axis};
 
 use super::attachments::{
     PLAYER_IMPOSTOR_HEIGHT, PLAYER_IMPOSTOR_WIDTH, player_impostor_color,
@@ -442,13 +442,15 @@ pub fn animate_characters_system(
         let legs_def = anims.get(state.legs_anim);
         let idle_bits = (1 << movetype::IDLE) | (1 << movetype::IDLECR);
         let idle = legs_def.is_none_or(|a| a.movetype & idle_bits != 0);
-        // Never freeze moving living skeletal rigs into gliding statues: keep them at the
-        // lightweight 10 Hz throttled cadence while still skipping distant shadow cascades via
-        // `anim_lod` above.
+        // Never freeze moving living skeletal rigs into gliding statues, and never freeze a dead
+        // skeletal rig before its death clip has settled onto a lying-down pose (otherwise a body
+        // that dies or enters view beyond `freeze_distance` freezes upright on frame 0 of
+        // `death_*`). Still skip distant shadow cascades via `anim_lod` above.
+        let dead_settled = dead
+            && dead_part_settled(anims, &state.legs, state.legs_anim)
+            && dead_part_settled(anims, &state.torso, state.torso_anim);
         let pose_anim_lod = if anim_lod == CharacterAnimLod::Frozen
-            && !anim_budget.impostor_silhouette
-            && !idle
-            && !dead
+            && ((dead && !dead_settled) || (!dead && !idle && !anim_budget.impostor_silhouette))
         {
             CharacterAnimLod::Throttled
         } else {
@@ -665,5 +667,34 @@ pub fn animate_characters_system(
             .impostor_entities
             .retain(|root, _| rigs.contains(*root));
         scratch.impostor_active.retain(|root| rigs.contains(*root));
+    }
+}
+
+/// Returns `true` once a dead body part's [`LerpFrame`] has finished transitioning into
+/// `expected_anim` and settled on a lying-down frame (the final frame for a non-looping `death_*`
+/// clip, or any in-clip frame for a looping `wounded_idle` / `fallen` clip).
+fn dead_part_settled(anims: &CharacterAnimations, lerp: &LerpFrame, expected_anim: i32) -> bool {
+    let Some(anim) = anims.get(expected_anim) else {
+        return true;
+    };
+    if anim.num_frames <= 0 {
+        return true;
+    }
+    if lerp.animation.is_none()
+        || lerp.animation_number != expected_anim
+        || lerp.old_animation_number != expected_anim
+    {
+        return false;
+    }
+    if anim.calc_loop_frames() == 0 {
+        let last = if anim.flags & ANIMFL_REVERSED != 0 {
+            anim.first_frame
+        } else {
+            anim.first_frame + anim.num_frames - 1
+        };
+        lerp.frame == last && lerp.old_frame == last
+    } else {
+        let range = anim.first_frame..(anim.first_frame + anim.num_frames);
+        range.contains(&lerp.frame) && range.contains(&lerp.old_frame)
     }
 }

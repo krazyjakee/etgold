@@ -11,6 +11,7 @@ use etgold_net::{
     InlineAreaMask, MAX_MSGLEN, MAX_RELIABLE_COMMANDS, MsgWriter, NATIVE_MAX_GENTITIES, NetError,
     NetSource, Netchan, PACKET_BACKUP, PACKET_MASK, ProtocolProfile, SemVer, Snapshot, UserCmd,
     build_server_message_into, parse_userinfo_etgold, satisfies_etgold_min,
+    truncate_reliable_command,
 };
 
 use crate::fingerprint::{ClockSkewEstimator, HandshakeSignal, InputSignatureEstimator};
@@ -393,7 +394,7 @@ impl ServerClient {
         }
         self.reliable_sequence = self.reliable_sequence.wrapping_add(1);
         let idx = (self.reliable_sequence as usize) & (MAX_RELIABLE_COMMANDS - 1);
-        self.server_commands[idx] = command.into();
+        self.server_commands[idx] = truncate_reliable_command(command.into());
         Ok(self.reliable_sequence)
     }
 

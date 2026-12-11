@@ -498,6 +498,11 @@ impl PlayerAnimator {
         }
         self.state.dead = true;
         self.state.weapon_firing = false;
+        // `player_die` -> `BG_AnimScriptEvent(..., ANIM_ET_DEATH, qfalse, qtrue)` (`force = qtrue`):
+        // clear active legs/torso timers so a prior high-priority animation (e.g. revive, pain,
+        // reload) cannot block the death fall and leave a dead body standing upright.
+        self.state.legs_timer = 0;
+        self.state.torso_timer = 0;
         let duration = self.event(set, event::DEATH, false);
         self.death_time_left = duration.max(0);
         duration

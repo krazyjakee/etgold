@@ -20,7 +20,7 @@ use crate::address::{AddressFamily, ServerTarget, unspecified_bind_for};
 use crate::clock::{ClockFrame, ServerClock};
 use crate::demo::{DemoRecorder, DemoStatus};
 use crate::error::NetError;
-use crate::msg::{MAX_MSGLEN, MsgWriter};
+use crate::msg::{MAX_MSGLEN, MsgWriter, truncate_reliable_command};
 use crate::netchan::{MAX_PACKETLEN, Netchan};
 use crate::netsim::PacketSimulator;
 use crate::oob::ChallengeResponse;
@@ -572,7 +572,7 @@ impl NetClient {
         }
         self.reliable_sequence += 1;
         let idx = (self.reliable_sequence as usize) & (MAX_RELIABLE_COMMANDS - 1);
-        self.reliable_commands[idx] = command.into();
+        self.reliable_commands[idx] = truncate_reliable_command(command.into());
         Ok(self.reliable_sequence)
     }
 

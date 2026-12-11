@@ -767,6 +767,25 @@ pub fn msg_hash_key(s: impl AsRef<[u8]>, maxlen: usize, strip_high_ascii: bool) 
     hash ^ (hash >> 10) ^ (hash >> 20)
 }
 
+/// Truncates a reliable command string to the Protocol 84 wire limit (`MAX_STRING_CHARS - 1`
+/// bytes, stopping at any embedded NUL) so the sender's ring-buffer entry matches what
+/// [`MsgWriter::write_string`] puts on the wire and Netchan XOR cipher keys never diverge.
+#[must_use]
+pub fn truncate_reliable_command(mut cmd: String) -> String {
+    if let Some(nul) = cmd.find('\0') {
+        cmd.truncate(nul);
+    }
+    let max_len = MAX_STRING_CHARS - 1;
+    if cmd.len() > max_len {
+        let mut end = max_len;
+        while end > 0 && !cmd.is_char_boundary(end) {
+            end -= 1;
+        }
+        cmd.truncate(end);
+    }
+    cmd
+}
+
 /// Convert degrees to a 16-bit Protocol 84 quantized angle (`ANGLE2SHORT`).
 #[must_use]
 #[inline]

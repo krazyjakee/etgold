@@ -87,7 +87,7 @@ pub use huffman::{
 };
 pub use msg::{
     BIG_INFO_STRING, MAX_MSGLEN, MAX_STRING_CHARS, MsgReader, MsgWriter, angle2short, msg_hash_key,
-    short2angle,
+    short2angle, truncate_reliable_command,
 };
 pub use netchan::{
     CL_DECODE_START, CL_ENCODE_START, FRAGMENT_BIT, FRAGMENT_SIZE, FRGMNT_BIT, MAX_PACKETLEN,

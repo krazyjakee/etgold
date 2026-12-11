@@ -209,7 +209,17 @@ impl NativeVehicleGameHost {
         let target_angles = Vec3::new(0.0, yaw_deg, 0.0);
         let (delta_wire, delta_deg) = compute_delta_angles(target_angles, raw_angles);
         if let Some(p) = self.players.get_mut(&client_num) {
-            p.pm_ps.command_time = level_time;
+            // `ClientSpawn`: anchor `commandTime` to the client's last usercmd timeline when
+            // available (falling back to `level_time` before the first command) so a client whose
+            // clock trails `level_time` does not have post-respawn movement/fire silently dropped
+            // by `pmove` (`final_time < ps.command_time`).
+            let cmd_time = if p.last_cmd_time > 0 {
+                p.last_cmd_time
+            } else {
+                level_time
+            };
+            p.pm_ps.command_time = cmd_time;
+            p.wire_ps.command_time = cmd_time;
             p.spawn_at(origin, target_angles, delta_wire, delta_deg);
         }
         self.finish_spawn(client_num, level_time);
