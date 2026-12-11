@@ -17,7 +17,7 @@ mod tests;
 #[cfg(doc)]
 use crate::ui::state::ScoreboardViewModel;
 
-pub use draw::{SbIcons, render_scoreboard_and_fireteam_system};
+pub use draw::{SbIcons, ScoreboardScrollState, render_scoreboard_and_fireteam_system};
 pub use model::{
     SCORE_REQUEST_INTERVAL_SECS, ScoreRequestTimer, ScoreRow, ScoreboardCache,
     ScoreboardTerritoryInfo, build_score_rows, format_kd_ratio, format_scoreboard_banner_territory,

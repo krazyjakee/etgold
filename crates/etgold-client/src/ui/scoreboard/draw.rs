@@ -108,7 +108,7 @@ const SCOREBOARD_PIXEL_SCROLL_SCALE: f32 = 2.0;
 /// hover an individual `egui::ScrollArea`, wheel and `PageUp`/`PageDown` input drives both team
 /// columns in lockstep through this offset.
 #[derive(Debug, Default)]
-pub(super) struct ScoreboardScrollState {
+pub struct ScoreboardScrollState {
     was_open: bool,
     pub(super) offset_y: f32,
 }
