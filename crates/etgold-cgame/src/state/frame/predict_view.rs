@@ -173,6 +173,7 @@ impl CGameRuntime {
                     event,
                     // `bg_itemlist` order differs between `etmain`, No Quarter, and ET:Legacy.
                     item_by_index_for_profile(parm, game_profile),
+                    &mut out.console_commands,
                 );
             }
         }

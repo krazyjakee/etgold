@@ -461,6 +461,8 @@ fn handle_bridge_local_commands_system(
                     || session.link.phase != LinkPhase::Idle
                     || !is_menu_music_screen(*screen.get());
                 net_loop::disconnect(&mut session);
+                input.buttons.key_up("-zoom", None);
+                input.last_user_cmd.wbuttons &= !etgold_net::buttons::WBUTTON_ZOOM;
                 offline.stop();
                 crate::net_features::sysinfo::reset_vfs_to_unscoped(
                     &mut commands,
@@ -516,6 +518,13 @@ fn handle_bridge_local_commands_system(
             // ET:Legacy `+weapzoom` family: cgame-owned like `zoomin` (`cg.weapzoomActive`).
             | "+weapzoom" | "-weapzoom" | "toggleweapzoom" => {
                 if let Some(out) = session.cgame.weapon_command(args) {
+                    // Release latched binocular `+zoom` immediately so this frame's `UserCmd`
+                    // never sends `WBUTTON_ZOOM` alongside the newly selected weapon and a
+                    // transient interruption cannot drop the unzoom.
+                    if out.console_commands.iter().any(|c| c == "-zoom") {
+                        input.buttons.key_up("-zoom", None);
+                        input.last_user_cmd.wbuttons &= !etgold_net::buttons::WBUTTON_ZOOM;
+                    }
                     session.link.pending_output.extend(out);
                 }
                 Ok(())

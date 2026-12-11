@@ -796,6 +796,8 @@ impl CGameModule for CGameRuntime {
         let mut out = CGameOutput::new();
         let args = CmdArgs::tokenize(command);
         if args.argv(0) == "map_restart" {
+            self.weapon_selection
+                .release_binoc_zoom(&mut out.console_commands);
             self.map_restart();
         } else {
             self.state.apply_server_args(&args, &mut out);

@@ -291,6 +291,10 @@ impl CGameRuntime {
             // the next usercmd stops asking for the old weapon.
             if let Some(forced) = self.prediction.take_forced_weapon_select() {
                 self.weapon_selection.weapon_select = forced.weapon;
+                if forced.weapon != WeaponId::Binoculars.as_i32() {
+                    self.weapon_selection
+                        .release_binoc_zoom(&mut out.console_commands);
+                }
                 if let Some(firing) = forced.during_firing {
                     self.weapon_selection.weapon_select_during_firing =
                         if firing { time } else { 0 };

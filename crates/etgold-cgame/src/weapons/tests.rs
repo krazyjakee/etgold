@@ -185,6 +185,107 @@ fn binocular_zoom_released_on_death_so_respawn_is_not_stuck_zoomed() {
 }
 
 #[test]
+fn changing_weapon_from_binoculars_never_gets_stuck_in_binocs() {
+    fn ctx<'a>(
+        ps: &'a PlayerState,
+        snap_ps: &'a PlayerState,
+        time: i32,
+    ) -> WeaponSelectContext<'a> {
+        WeaponSelectContext {
+            ps,
+            snap_ps,
+            time,
+            silenced_side_arm: 0,
+            zoomed_binoc: EntityFlags::from_bits_truncate(ps.e_flags as u32)
+                .contains(EntityFlags::ZOOMING),
+            water_level: 0,
+            pronedelay: 0,
+            crouch_eye_in_water: false,
+        }
+    }
+
+    let mut ps = PlayerState {
+        weapon: WeaponId::Binoculars.as_i32(),
+        ..PlayerState::default()
+    };
+    ps.stats[STAT_HEALTH] = 100;
+    let mp40 = WeaponId::Mp40.as_i32();
+    let binocs = WeaponId::Binoculars.as_i32();
+    ps.weapons[0] = (1 << mp40) | (1 << binocs);
+    ps.ammoclip[mp40 as usize] = 32;
+    ps.ammoclip[binocs as usize] = 1;
+
+    // 1. Switching weapon mid-raise cancels the pending `+zoom` instead of ignoring the switch.
+    let mut sel = WeaponSelection {
+        weapon_select: binocs,
+        ..WeaponSelection::default()
+    };
+    let mut console = Vec::new();
+    sel.alt_weapon_with_feedback(&ctx(&ps, &ps, 1000), &mut console);
+    assert_eq!(sel.binoc_zoom_time, 1000);
+    sel.weapon_bank(&ctx(&ps, &ps, 1200), 3, &mut console);
+    assert_eq!(sel.weapon_select, mp40);
+    assert_eq!(sel.binoc_zoom_time, 0);
+    sel.update(&ctx(&ps, &ps, 1600), &mut console);
+    assert!(console.is_empty(), "canceled raise must never emit +zoom");
+    assert!(!sel.binoc_zoom_latched);
+
+    // 2. Switching weapon mid-lower cancels the cooldown and switches immediately.
+    sel.weapon_select = binocs;
+    sel.alt_weapon_with_feedback(&ctx(&ps, &ps, 2000), &mut console);
+    sel.update(&ctx(&ps, &ps, 2501), &mut console);
+    assert_eq!(console, vec!["+zoom".to_owned()]);
+    console.clear();
+    ps.e_flags |= EntityFlags::ZOOMING.bits() as i32;
+    sel.alt_weapon_with_feedback(&ctx(&ps, &ps, 3000), &mut console);
+    assert_eq!(console, vec!["-zoom".to_owned()]);
+    assert_eq!(sel.binoc_zoom_time, -3000);
+    console.clear();
+    ps.e_flags &= !(EntityFlags::ZOOMING.bits() as i32);
+    sel.weapon_bank(&ctx(&ps, &ps, 3200), 3, &mut console);
+    assert_eq!(sel.weapon_select, mp40);
+    assert_eq!(sel.binoc_zoom_time, 0);
+
+    // 3. Switching away while predicted `EF_ZOOMING` is active (before `snap_ps` echoes it)
+    // still releases `-zoom`.
+    sel.weapon_select = binocs;
+    sel.weapon_select_time = 0;
+    let snap_unzoomed = ps.clone();
+    ps.e_flags |= EntityFlags::ZOOMING.bits() as i32;
+    sel.weapon_bank(&ctx(&ps, &snap_unzoomed, 4000), 3, &mut console);
+    assert_eq!(sel.weapon_select, mp40);
+    assert_eq!(console, vec!["-zoom".to_owned()]);
+
+    // 4. Leaving binoculars via warmup->match spawn_count change or non-switch mutation releases
+    // a latched `+zoom` so `can_switch` cannot stay locked.
+    console.clear();
+    ps.e_flags = 0;
+    sel.weapon_select = binocs;
+    sel.last_spawn_count = Some(1);
+    sel.alt_weapon_with_feedback(&ctx(&ps, &ps, 5000), &mut console);
+    sel.update(&ctx(&ps, &ps, 5501), &mut console);
+    assert!(sel.binoc_zoom_latched);
+    console.clear();
+    ps.weapon = mp40;
+    ps.persistant[PERS_SPAWN_COUNT] = 2;
+    sel.update(&ctx(&ps, &ps, 5600), &mut console);
+    assert_eq!(sel.weapon_select, mp40);
+    assert!(!sel.binoc_zoom_latched);
+    assert_eq!(console, vec!["-zoom".to_owned()]);
+
+    // 5. Pressing alt-fire again while `binoc_zoom_latched` is set still releases `-zoom` even
+    // when `EF_ZOOMING` is momentarily suppressed (e.g. prone-moving).
+    console.clear();
+    ps.weapon = binocs;
+    ps.e_flags = EntityFlags::PRONE_MOVING.bits() as i32;
+    sel.weapon_select = binocs;
+    sel.binoc_zoom_latched = true;
+    sel.alt_weapon_with_feedback(&ctx(&ps, &ps, 6000), &mut console);
+    assert!(!sel.binoc_zoom_latched);
+    assert_eq!(console, vec!["-zoom".to_owned()]);
+}
+
+#[test]
 fn look_sway_takes_shortest_turn_across_yaw_seam() {
     assert!((shortest_angle_delta(0.0, -358.0) - 2.0).abs() < 1e-4);
     assert!((shortest_angle_delta(0.0, 358.0) + 2.0).abs() < 1e-4);

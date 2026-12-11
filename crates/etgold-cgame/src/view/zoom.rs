@@ -76,6 +76,7 @@ impl ViewState {
         if i32::from(input.ps.stats[STAT_HEALTH]) <= 0 && !is_following(input.snap_ps) {
             self.clear_zoom();
         } else if zooming {
+            self.zoomed = false;
             if self.zoomed_binoc {
                 return;
             }
@@ -84,6 +85,7 @@ impl ViewState {
             self.zoom_time = input.time;
             self.zoom_val = self.settings.zoom_default_sniper.clamp(inn, out);
         } else if weapon_entry(weapon).kind & WEAPON_TYPE_SCOPED != 0 {
+            self.zoomed_binoc = false;
             if self.zoomed {
                 return;
             }

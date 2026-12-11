@@ -206,6 +206,18 @@ impl WeaponSelection {
         };
     }
 
+    /// Releases a latched binocular alt-fire `+zoom` and cancels any pending raise/lower
+    /// animation so switching away from binoculars (by command, pickup, respawn, or forced
+    /// pmove switch) cannot leave the player stuck zoomed in.
+    pub fn release_binoc_zoom(&mut self, console: &mut Vec<String>) {
+        if self.binoc_zoom_latched {
+            console.push("-zoom".to_owned());
+            self.binoc_zoom_latched = false;
+        }
+        self.binoc_zoom_time = 0;
+        self.binoc_anim_override = None;
+    }
+
     /// Per-frame bookkeeping: adopt the server weapon on the first snapshot, on respawn
     /// (`CG_Respawn`) and with `PMF_RESPAWNED`, and fire the delayed binocular `+zoom` while
     /// driving its raise/lower viewmodel animation (`WEAP_ALTSWITCHTO` / `WEAP_IDLE2` /
@@ -216,8 +228,7 @@ impl WeaponSelection {
         if self.last_spawn_count.is_some_and(|c| c != spawn_count) {
             self.weapon_select = snap.weapon;
             self.weapon_select_time = ctx.time;
-            self.binoc_zoom_time = 0;
-            self.binoc_anim_override = None;
+            self.release_binoc_zoom(console);
         }
         self.last_spawn_count = Some(spawn_count);
 
@@ -229,12 +240,7 @@ impl WeaponSelection {
             || snap.pm_type == PM_DEAD
             || snap_pm.intersects(PmFlags::FOLLOW | PmFlags::LIMBO)
         {
-            if self.binoc_zoom_latched {
-                console.push("-zoom".to_owned());
-                self.binoc_zoom_latched = false;
-            }
-            self.binoc_zoom_time = 0;
-            self.binoc_anim_override = None;
+            self.release_binoc_zoom(console);
         }
 
         let pm_flags = PmFlags::from_bits_truncate(ctx.ps.pm_flags as u32);
@@ -249,6 +255,14 @@ impl WeaponSelection {
         if self.weapon_select == 0 && snap.weapon != 0 {
             self.weapon_select = snap.weapon;
             self.weapon_select_time = ctx.time;
+        }
+
+        // A latched console `+zoom` or pending raise/lower belongs strictly to `WP_BINOCULARS`:
+        // if anything moved `weapon_select` off binoculars (pickup autoswitch, forced pmove
+        // switch, respawn), release `-zoom` immediately so `can_switch` / `weapalt` can never
+        // lock the player inside binoculars.
+        if self.weapon_select != WeaponId::Binoculars.as_i32() {
+            self.release_binoc_zoom(console);
         }
 
         if self.binoc_zoom_time < 0 {
@@ -344,8 +358,15 @@ impl WeaponSelection {
         new_weapon: i32,
         console: &mut Vec<String>,
     ) {
+        let binocs = WeaponId::Binoculars.as_i32();
         if self.binoc_zoom_time != 0 {
-            return;
+            if new_weapon == binocs {
+                return;
+            }
+            // Switching away from binoculars mid-raise or mid-lower cancels the binocular
+            // transition rather than ignoring the weapon switch and popping back into `+zoom`.
+            self.binoc_zoom_time = 0;
+            self.binoc_anim_override = None;
         }
         let game = self.game_profile;
         let mut new_weapon = new_weapon;
@@ -364,11 +385,13 @@ impl WeaponSelection {
             }
         }
 
-        if last_weapon == WeaponId::Binoculars.as_i32()
-            && (self.binoc_zoom_latched
-                || EntityFlags::from_bits_truncate(ctx.snap_ps.e_flags as u32)
-                    .contains(EntityFlags::ZOOMING))
-        {
+        let zooming = self.binoc_zoom_latched
+            || ctx.zoomed_binoc
+            || EntityFlags::from_bits_truncate(ctx.ps.e_flags as u32)
+                .contains(EntityFlags::ZOOMING)
+            || EntityFlags::from_bits_truncate(ctx.snap_ps.e_flags as u32)
+                .contains(EntityFlags::ZOOMING);
+        if (last_weapon == binocs && zooming) || self.binoc_zoom_latched {
             console.push("-zoom".to_owned());
             self.binoc_zoom_latched = false;
         }
@@ -824,14 +847,22 @@ impl WeaponSelection {
             return None;
         }
         if ws == WeaponId::Binoculars.as_i32() {
-            if eflags.contains(EntityFlags::PRONE_MOVING) {
-                return None;
-            }
-            if eflags.contains(EntityFlags::ZOOMING) {
+            if self.binoc_zoom_latched || eflags.contains(EntityFlags::ZOOMING) {
                 console.push("-zoom".to_owned());
                 self.binoc_zoom_latched = false;
                 self.binoc_zoom_time = -ctx.time;
-            } else if self.binoc_zoom_time == 0 {
+                return None;
+            }
+            if self.binoc_zoom_time > 0 {
+                // Pressing alt-fire again mid-raise cancels the pending `+zoom`.
+                self.binoc_zoom_time = 0;
+                self.binoc_anim_override = None;
+                return None;
+            }
+            if eflags.contains(EntityFlags::PRONE_MOVING) {
+                return None;
+            }
+            if self.binoc_zoom_time == 0 {
                 self.binoc_zoom_time = ctx.time;
             }
             return None;

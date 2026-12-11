@@ -276,6 +276,10 @@ pub fn net_frame_system(
     }
     // `trap_SendConsoleCommand` (`+reload` / `-reload`, `-zoom`, `+prone`, `followprev`).
     for command in out.console_commands.drain(..) {
+        if command == "-zoom" {
+            input.buttons.key_up("-zoom", None);
+            input.last_user_cmd.wbuttons &= !etgold_net::buttons::WBUTTON_ZOOM;
+        }
         cbuf.write(ConsoleCommandEvent(command));
     }
     input.cgame_sensitivity = session.cgame.user_cmd_value().sensitivity;
@@ -456,6 +460,10 @@ fn run_interrupted_frame(
             Ok(()) => out.append_from(frame_scratch),
             Err(err) => debug!(%err, "cgame frame failed"),
         }
+    }
+    if out.console_commands.iter().any(|c| c == "-zoom") {
+        input.buttons.key_up("-zoom", None);
+        input.last_user_cmd.wbuttons &= !etgold_net::buttons::WBUTTON_ZOOM;
     }
     out.client_commands.clear();
     out.console_commands.clear();

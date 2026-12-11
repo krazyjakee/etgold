@@ -18,6 +18,7 @@ pub(super) fn handle_pickup_autoswitch(
     ctx: &WeaponSelectContext<'_>,
     event: EntityEvent,
     item: Option<&ItemDef>,
+    console: &mut Vec<String>,
 ) {
     if !matches!(
         event,
@@ -49,11 +50,15 @@ pub(super) fn handle_pickup_autoswitch(
     {
         let firing = ctx.snap_ps.weaponstate == WEAPON_FIRING;
         weapon_selection.weapon_select = 0;
+        weapon_selection.release_binoc_zoom(console);
         weapon_selection.weapon_select_during_firing = if firing { ctx.time } else { 0 };
         selected_weapon_dropped = true;
     }
 
-    let select_picked = |sel: &mut WeaponSelection| {
+    let mut select_picked = |sel: &mut WeaponSelection| {
+        if picked_id != WeaponId::Binoculars.as_i32() {
+            sel.release_binoc_zoom(console);
+        }
         sel.weapon_select_time = ctx.time;
         sel.weapon_select = picked_id;
         sel.weapon_select_during_firing = if ctx.ps.weaponstate == WEAPON_FIRING {

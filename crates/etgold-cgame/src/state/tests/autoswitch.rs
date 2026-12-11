@@ -243,6 +243,7 @@ fn pickup_autoswitch_guards_reloads_scoped_riflenade_and_uses_bank_order() {
         weapon_select: WeaponId::Luger.as_i32(),
         ..WeaponSelection::default()
     };
+    let mut console = Vec::new();
     handle_pickup_autoswitch(
         1,
         mask_of(&[WeaponId::Luger]),
@@ -250,6 +251,7 @@ fn pickup_autoswitch_guards_reloads_scoped_riflenade_and_uses_bank_order() {
         &make_ctx(&reloading_ps),
         EntityEvent::ItemPickup,
         Some(mp40_item),
+        &mut console,
     );
     assert_eq!(sel.weapon_select, WeaponId::Luger.as_i32());
 
@@ -263,6 +265,7 @@ fn pickup_autoswitch_guards_reloads_scoped_riflenade_and_uses_bank_order() {
         &make_ctx(&reloading_ps),
         EntityEvent::ItemPickup,
         Some(garand_scope_item),
+        &mut console,
     );
     assert_eq!(sel.weapon_select, WeaponId::Luger.as_i32());
 
@@ -283,6 +286,7 @@ fn pickup_autoswitch_guards_reloads_scoped_riflenade_and_uses_bank_order() {
         &make_ctx(&rn_ps),
         EntityEvent::ItemPickup,
         Some(kar98_item),
+        &mut console,
     );
     assert_eq!(rn_sel.weapon_select, WeaponId::Gpg40.as_i32());
 
@@ -304,6 +308,7 @@ fn pickup_autoswitch_guards_reloads_scoped_riflenade_and_uses_bank_order() {
         &make_ctx(&bank_ps),
         EntityEvent::ItemPickup,
         Some(panzer_item),
+        &mut console,
     );
     assert_eq!(bank_sel.weapon_select, WeaponId::Mp40.as_i32());
 }

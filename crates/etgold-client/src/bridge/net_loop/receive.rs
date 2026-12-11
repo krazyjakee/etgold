@@ -203,6 +203,7 @@ pub fn net_receive_system(
                     for m in crate::audio::music_from_configstrings(&gs.configstrings) {
                         audio.music.write(m);
                     }
+                    let was_binoc_zoom_latched = session.cgame.weapon_selection.binoc_zoom_latched;
                     let mut engine = CvarEngine {
                         cvars: &cvars.0,
                         clipmap: ClipMap::empty(),
@@ -294,6 +295,13 @@ pub fn net_receive_system(
                     let missing = std::mem::take(&mut session.link.missing_paks);
                     session.link =
                         LinkState::enter(LinkPhase::Loading { map: map.clone() }, now_secs);
+                    if was_binoc_zoom_latched {
+                        session
+                            .link
+                            .pending_output
+                            .console_commands
+                            .push("-zoom".to_owned());
+                    }
                     session.link.missing_paks = missing;
                     session.link.map_requested_tick = Some(ticks.this_run());
                     load_map.write(LoadMapRequest { map_name: map });
