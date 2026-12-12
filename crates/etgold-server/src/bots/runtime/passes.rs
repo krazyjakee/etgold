@@ -650,11 +650,10 @@ impl BotRuntime {
                                 .select_optimal_spawn(agent_team)
                                 .map(|spawn| format!("setspawnpt {}", spawn.entity_index))
                         })
+                    && brain.last_spawn_cmd.as_deref() != Some(cmd.as_str())
                 {
-                    if brain.last_spawn_cmd.as_deref() != Some(cmd.as_str()) {
-                        brain.last_spawn_cmd = Some(cmd.clone());
-                        extra_commands.entry(slot).or_default().push(cmd);
-                    }
+                    brain.last_spawn_cmd = Some(cmd.clone());
+                    extra_commands.entry(slot).or_default().push(cmd);
                 }
             }
 

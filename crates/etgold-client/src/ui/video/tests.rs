@@ -149,7 +149,10 @@ fn fullscreen_and_windowed_plans() {
     assert_eq!(plan.size, Some((640, 480)));
     assert!(plan.decorations);
     assert_eq!(plan.position, WindowPosition::At(IVec2::new(100, 50)));
-    let plan = plan_window(&settings("seta r_fullscreen 0\nseta r_mode -1\n"), &monitor());
+    let plan = plan_window(
+        &settings("seta r_fullscreen 0\nseta r_mode -1\n"),
+        &monitor(),
+    );
     assert_eq!(plan.size, Some((1280, 720)));
     assert_eq!(
         plan.position,
