@@ -544,7 +544,26 @@ impl BotStuckDetector {
         allow_kill_fallback: bool,
         vertical_progress: bool,
     ) -> StuckRecoveryAction {
-        if paused || !wants_to_move || !origin.is_finite() {
+        self.track(
+            origin,
+            dt_ms,
+            wants_to_move && !paused,
+            allow_kill_fallback,
+            vertical_progress,
+            None,
+        )
+    }
+
+    fn track(
+        &mut self,
+        origin: Vec3,
+        dt_ms: u32,
+        active: bool,
+        allow_kill_fallback: bool,
+        vertical_progress: bool,
+        ground_target: Option<Vec2>,
+    ) -> StuckRecoveryAction {
+        if !active || !origin.is_finite() {
             self.reset();
             return StuckRecoveryAction::None;
         }
@@ -558,11 +577,19 @@ impl BotStuckDetector {
             }
         };
 
-        let mut delta = origin - anchor;
-        if !vertical_progress {
-            delta.z = 0.0;
-        }
-        if delta.length_squared() >= STUCK_PROGRESS_EPS * STUCK_PROGRESS_EPS {
+        // Measure both positions against the same waypoint, even after a replan.
+        // Strafing along a wall and returning to the same spot cannot earn progress twice.
+        let progressed = if let Some(target) = ground_target {
+            origin.truncate().distance(target) + STUCK_PROGRESS_EPS
+                <= anchor.truncate().distance(target)
+        } else {
+            let mut delta = origin - anchor;
+            if !vertical_progress {
+                delta.z = 0.0;
+            }
+            delta.length_squared() >= STUCK_PROGRESS_EPS * STUCK_PROGRESS_EPS
+        };
+        if progressed {
             self.anchor_pos = Some(origin);
             self.stalled_ms = 0;
             self.repath_emitted = false;
@@ -1171,13 +1198,19 @@ impl BotLocomotionState {
             || clearing_breakable
             || interaction_paused
             || offmesh_out.is_some_and(|o| o.pause_stuck);
-        let stuck_action = self.stuck.update(
+        // Combat can deliberately strafe or retreat. Keep displacement-based recovery
+        // for that and for traversal controllers that steer independently of the path.
+        let vertical_progress = obs.on_ladder || ladder_out.active || obs.water_level >= 2;
+        let ground_target = target_wp
+            .filter(|_| !vertical_progress && !obs.in_combat && offmesh_out.is_none())
+            .map(|wp| wp.pos.truncate());
+        let stuck_action = self.stuck.track(
             obs.origin,
             obs.dt_ms,
-            wants_to_move,
-            stuck_paused,
+            wants_to_move && !stuck_paused,
             allow_kill_fallback,
-            obs.on_ladder || ladder_out.active || obs.water_level >= 2,
+            vertical_progress,
+            ground_target,
         );
         let repath_requested = matches!(stuck_action, StuckRecoveryAction::Repath);
 

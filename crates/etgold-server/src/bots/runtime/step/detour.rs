@@ -6,9 +6,8 @@
 //! probes the real collision world with player-hull traces, walks along the blocking surface to
 //! find where the way toward the waypoint opens up, and returns waypoints that go around it.
 //!
-//! Drivable vehicles are server entities, not BSP brushes, so world traces pass straight through
-//! them and neither the navmesh nor the wall-follow probe knows a parked tank is there.
-//! [`find_vehicle_detour`] routes around their oriented hull footprints instead.
+//! Static world traces miss linked entities such as parked vehicles and destructible gates.
+//! [`find_hull_detour`] routes around their oriented footprints.
 
 use etgold_bsp::{
     NAV_AREA_LADDER, NAV_AREA_MINEABLE, NAV_AREA_OUTDOOR, NAV_AREA_PRONE, NAV_AREA_ROAD_VEHICLE,
@@ -22,6 +21,7 @@ use crate::bots::path::NavWaypoint;
 use crate::bots::runtime::observation::{BotPlayerObservation, BotWorldContext};
 use crate::bots::runtime::{BotRuntime, PROACTIVE_WALL_PROBE_INTERVAL_MS, WALL_DETOUR_INTERVAL_MS};
 use crate::bots::traversal::segment_intersects_aabb_3d;
+use crate::objectives::BotMapObjective;
 
 /// Player hull for probing: W:ET standing XY extents (slightly shrunk so a hull already touching
 /// the wall doesn't start solid), feet lifted one `STEPSIZE` so small steps and slopes pass.
@@ -452,13 +452,41 @@ impl HullFootprint {
     }
 }
 
-/// Find waypoints that take a bot at `origin` around a vehicle hull standing between it and
+/// The work list also includes construction sites whose boxes describe the *future*
+/// structure. Only a currently destroyable objective has its intact boxes in play.
+fn add_objective_hulls(
+    hulls: &mut Vec<HullFootprint>,
+    objectives: &[BotMapObjective],
+    origin: Vec3,
+    radius: f32,
+) {
+    for obj in objectives {
+        if !obj.destroyable_by.contains(&true)
+            || obj.pos.truncate().distance_squared(origin.truncate()) > radius * radius
+        {
+            continue;
+        }
+        for &(mins, maxs) in &obj.solid_boxes {
+            // Walk over bridge decks and steps, and pass underneath overhead structures.
+            if obj.pos.z + maxs.z <= origin.z + PROBE_MINS.z
+                || obj.pos.z + mins.z >= origin.z + PROBE_MAXS.z
+            {
+                continue;
+            }
+            if let Some(hull) = HullFootprint::new(obj.pos, obj.yaw_deg, mins, maxs) {
+                hulls.push(hull);
+            }
+        }
+    }
+}
+
+/// Find waypoints that take a bot at `origin` around a solid hull standing between it and
 /// `target` (or that it is pressed against / standing on).
 ///
 /// Candidate routes hug the inflated hull corners going either way round; the shortest whose legs
 /// are walkable in the real collision world wins. Returns `None` when no hull blocks the way or no
 /// walkable route was found (e.g. the vehicle is wedged against a wall on both sides).
-pub(super) fn find_vehicle_detour(
+pub(super) fn find_hull_detour(
     world: &dyn CollisionWorld,
     hulls: &[HullFootprint],
     origin: Vec3,
@@ -653,7 +681,7 @@ impl BotRuntime {
         ctx: &BotWorldContext<'_>,
         ignore_vehicle: Option<i32>,
     ) -> bool {
-        if obs.water_level < 2 && self.try_vehicle_detour(slot, obs, ctx, false, ignore_vehicle) {
+        if obs.water_level < 2 && self.try_hull_detour(slot, obs, ctx, false, ignore_vehicle) {
             return true;
         }
         let Some(brain) = self.brains.get_mut(&slot) else {
@@ -708,12 +736,11 @@ impl BotRuntime {
         true
     }
 
-    /// Route a foot bot around a vehicle or Classic `script_mover` hull blocking the way to its
-    /// current waypoint (drivable vehicles and moving rail vehicles are entities, so neither the
-    /// navmesh nor static world traces see them). Path waypoints that fall under a hull are
+    /// Route a foot bot around a vehicle, objective or Classic `script_mover` hull blocking
+    /// the way to its current waypoint. Path waypoints that fall under a hull are
     /// skipped first. `proactive` probes only hulls close ahead, before the bot has walked into
     /// one. Rate-limited per bot by [`WALL_DETOUR_INTERVAL_MS`].
-    pub(super) fn try_vehicle_detour(
+    pub(super) fn try_hull_detour(
         &mut self,
         slot: usize,
         obs: &BotPlayerObservation,
@@ -731,7 +758,7 @@ impl BotRuntime {
             .agent(slot)
             .is_some_and(|a| a.locomotion.traversal().ride.is_active());
         let has_classic_movers = !riding_mover && self.classic_observer.is_some();
-        if ctx.vehicles.is_empty() && !has_classic_movers {
+        if ctx.vehicles.is_empty() && ctx.map_objectives.is_empty() && !has_classic_movers {
             return false;
         }
         let radius = if proactive {
@@ -759,6 +786,7 @@ impl BotRuntime {
                 )
             })
             .collect();
+        add_objective_hulls(&mut hulls, ctx.map_objectives, obs.origin, radius);
         if has_classic_movers && let Some(observer) = self.classic_observer.as_ref() {
             for (&model_idx, entry) in &observer.inline_models {
                 if entry.kind != BspInlineEntityKind::ScriptMover {
@@ -812,11 +840,11 @@ impl BotRuntime {
         let Some(points) = agent
             .locomotion
             .current_waypoint()
-            .and_then(|wp| find_vehicle_detour(ctx.world, &hulls, obs.origin, wp.pos))
+            .and_then(|wp| find_hull_detour(ctx.world, &hulls, obs.origin, wp.pos))
         else {
             return false;
         };
-        tracing::debug!(bot = slot, origin = ?obs.origin, ?points, proactive, "bot vehicle detour");
+        tracing::debug!(bot = slot, origin = ?obs.origin, ?points, proactive, "bot hull detour");
         agent.locomotion.insert_detour(&points);
         true
     }
@@ -897,6 +925,78 @@ mod tests {
         let points = find_wall_detour(&world, origin, goal).expect("route around rock");
         assert!(points[0].y.abs() > 40.0);
         assert!(points.last().unwrap().x > 130.0);
+    }
+
+    #[test]
+    fn pacing_across_a_route_repaths_but_advancing_and_combat_strafing_do_not() {
+        use crate::bots::runtime::vfs_load::direct_fallback_path;
+        use crate::bots::{
+            BotDifficulty, BotLocomotionObservation, BotLocomotionState, StuckRecoveryAction,
+        };
+
+        let mut loco = BotLocomotionState::new();
+        loco.set_path(direct_fallback_path(Vec3::ZERO, Vec3::X * 512.0, 0));
+        let mut obs = BotLocomotionObservation {
+            dt_ms: 100,
+            ..Default::default()
+        };
+        let mut repaths = 0;
+        for tick in 0..21 {
+            obs.server_time_ms = tick * 100;
+            obs.origin.y = if tick % 2 == 0 { 0.0 } else { 32.0 };
+            let step = loco.step(&obs, BotDifficulty::Normal, &[], false);
+            repaths += i32::from(step.repath_requested);
+        }
+        assert_eq!(repaths, 1);
+        obs.origin.x = 32.0;
+        let step = loco.step(&obs, BotDifficulty::Normal, &[], false);
+        assert_eq!(step.stuck_action, StuckRecoveryAction::None);
+        assert!(!loco.is_stalled());
+
+        obs.in_combat = true;
+        for tick in 1..21 {
+            obs.server_time_ms += 100;
+            obs.origin.y = if tick % 2 == 0 { 0.0 } else { 32.0 };
+            let step = loco.step(&obs, BotDifficulty::Normal, &[], false);
+            assert_eq!(step.stuck_action, StuckRecoveryAction::None);
+        }
+    }
+
+    #[test]
+    fn detour_around_the_rotated_seawall_only_while_intact() {
+        use crate::interest::EntityTeam;
+        use crate::objectives::MapObjectives;
+
+        // Dublon Harbor translated onto a flat patch of test terrain.
+        let mut objectives = MapObjectives::from_entity_string(
+            r#"{ "classname" "egw_objective" "objective_id" "seawall_breach"
+                "origin" "0 0 0" "angle" "90" "kind" "destructible" "team" "axis"
+                "rebuildable" "0" "solid_boxes" "-128 -32 0 128 32 128" }"#,
+        );
+        let mut map = test_map();
+        map.collision_brushes = vec![solid_box(
+            Vec3::new(-512.0, -512.0, -64.0),
+            Vec3::new(512.0, 512.0, 0.0),
+        )];
+        let world = etgold_physics::EgwCollisionWorld::from_manifest(&map, vec![]);
+        let start = Vec3::new(-180.0, 0.0, 24.0);
+        let goal = Vec3::new(255.0, 0.0, 24.0);
+        let mut hulls = Vec::new();
+        add_objective_hulls(&mut hulls, &objectives.bot_targets(), start, 384.0);
+        assert_eq!(hulls.len(), 1);
+        let points = find_hull_detour(&world, &hulls, start, goal).expect("gate detour");
+        assert!(points.iter().any(|p| p.y.abs() > 128.0 + 18.0));
+        let mut from = start;
+        for to in points.into_iter().chain([goal]) {
+            assert!(!hulls[0].blocks_segment(from, to));
+            from = to;
+        }
+
+        assert!(objectives.destroy(0, EntityTeam::Allies));
+        hulls.clear();
+        add_objective_hulls(&mut hulls, &objectives.bot_targets(), start, 384.0);
+        assert!(hulls.is_empty());
+        assert!(find_hull_detour(&world, &hulls, start, goal).is_none());
     }
 
     /// Tank-sized hull at the origin facing +X: inflated footprint spans x ±183, y ±107.

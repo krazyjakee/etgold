@@ -66,6 +66,7 @@ Unlike Iron Valley's 4 temperate layers, Dublon Island requires a **4-channel Pa
 | `oil_tank_10000t` | Landmark Structure | `896 dia × 288` | Massive riveted cylindrical steel fuel oil tank with exterior spiral stairway (`col_ladder_*` / ramp) to roof deck |
 | `oil_tank_10000t_damaged` | Landmark Structure | `896 dia × 264` | Bomb-buckled, scorched oil tank with torn hull breach players can walk through + dark smoke particle emitter (`28_10000ton_oil_tank_damaged.jpg`) |
 | `oil_depot_pumps` (+ `_destroyed`) | Objective Prop | `320 × 192 × 128` | Concrete fuel manifold pump house & valve pipes (`egw_objective` `vehicle_depot`) |
+| `harbor_seawall_gate` | Objective Prop | `256 × 64 × 128` | Concrete piers and steel floodgate removed on `seawall_breach` |
 | `kuchua_bridge_span` (+ `_destroyed`) | Objective Structure | `1,024 × 224 × 96` | Destructible center concrete/stone bridge span of the 400 m Kuchua Causeway (`egw_objective` `bridge`) |
 | `aa_gun_revetment` | Fortification | `320 dia × 64` | Circular concrete AA pit with 6 recessed shell niches & rear entry ramp (`35_127mm_aa_gun_revetment.jpg`) |
 | `gun_type89_127mm` | Centerpiece Prop | `224 × 128 × 128` | Twin-barrel 12.7 cm/40 Type 89 naval dual-purpose gun mount with curved steel shield (`36_127mm_type89_aa_gun_1.jpg`) |

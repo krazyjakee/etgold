@@ -9,6 +9,7 @@ kit's original algae-stained concrete. id Tech 3 Z-up, 32 u = 1 m, origin on the
                                     56 u wide helical stair (13 x 15.2 u risers, 64 u pad, 80 u roof landing), 36 u rails; damaged:
                                     buckled scorched shell, collapsed roof, two walk-through
                                     breaches on the X axis (138 u wide x ~120 u high).
+  harbor_seawall_gate               solid floodgate and piers, broad faces along +/-Y.
   oil_depot_pumps (+ _destroyed)    pump house core exactly inside solid_boxes
                                     "-96 -64 0 96 64 96", pipe manifold, valves, pumps.
   kuchua_bridge_span (+ _destroyed) X -512..512, Y -168..168, deck top z = 0 (slab -24..0),
@@ -1115,8 +1116,44 @@ def build_pillbox(c: MM, collide):
         prop_lib.add_col_hull("roof", [tuple(p) for p in roof_pts])
 
 
+def build_seawall_gate(c: MM, collide):
+    """The entire assembly disappears with the live seawall_breach collider."""
+    piers = Acc("piers", c.algae, units_per_tile=128)
+    coping = Acc("coping", c.board, units_per_tile=96)
+    leaves = Acc("leaves", c.dark, units_per_tile=96)
+    straps = Acc("straps", c.rust, units_per_tile=64)
+    hardware = Acc("hardware", c.steel, units_per_tile=48) if not c.lod1 else None
+    obox(coping, (-128, -32, 0), (128, 32, 10))
+    # Recess the centre joint without leaving daylight through the solid gate.
+    obox(leaves, (-2, -20, 10), (2, 20, 120))
+    for side in (-1, 1):
+        piers.hull([(side * x, sy * depth, z)
+                    for z, edge, depth in [(10, 126, 31), (116, 120, 28)]
+                    for x in (80, edge) for sy in (-1, 1)])
+        coping.hull([(side * x, sy * depth, z)
+                     for z, lo, hi, depth in [(116, 78, 122, 31), (120, 78, 122, 31),
+                                              (128, 84, 116, 25)]
+                     for x in (lo, hi) for sy in (-1, 1)])
+        obox(leaves, (side, -23, 10), (side * 80, 23, 122), bevel=0 if c.lod1 else 1)
+        for face in (-1, 1):
+            for z in (26, 104):
+                straps.box((side * 42, face * 24, z), (74, 3, 9))
+                if hardware is not None:
+                    hardware.cyl((side * 78, face * 25, z - 10),
+                                 (side * 78, face * 25, z + 10), 4, seg=8)
+                    for x in (20, 36, 52, 68):
+                        hardware.cyl((side * x, face * 25, z),
+                                     (side * x, face * 27.5, z), 1.7, seg=6)
+            straps.prism((side * 10, face * 27, 23), (side * 70, face * 27, 107), 6)
+    link_all(piers, coping, leaves, straps, hardware)
+    if collide:
+        col_box("gate", (-128, -32, 0), (128, 32, 128))
+
+
 # =============================================================================================
 PROPS = {
+    "harbor_seawall_gate": (build_seawall_gate, (256, 64, 128),
+        "Dublon Harbor floodgate with tapered concrete piers, paired steel leaves and diagonal braces. Broad faces along +/-Y."),
     "oil_tank_10000t": (build_oil_tank, (768, 768, 256),
         "Riveted 10,000-ton cylindrical steel fuel-oil tank on a concrete ring foundation: staggered plate seams and course bands, conical roof with low lip, handrail, hatches and apex vent, climbable 56 u wide helical exterior stairway (concrete entry pad, 13 x 15.2 u risers, 80 x 70 u roof landing) with 36 u outer handrail, 36 u roof-rim rail, base pipe connections."),
     "oil_tank_10000t_damaged": (build_oil_tank_damaged, (768, 768, 240),
