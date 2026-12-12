@@ -18221,49 +18221,49 @@
 // Axis Nenengua AA Garrison Spawns
 {
 "classname" "team_CTF_redspawn"
-"origin" "15256 -1148 1308.03"
+"origin" "14904 -1198 1308.03"
 "angle" "225"
 "stage" "1"
 }
 {
 "classname" "team_CTF_redspawn"
-"origin" "15352 -1148 1308.03"
+"origin" "15000 -1198 1308.03"
 "angle" "225"
 "stage" "1"
 }
 {
 "classname" "team_CTF_redspawn"
-"origin" "15448 -1148 1308.03"
+"origin" "15096 -1198 1308.03"
 "angle" "225"
 "stage" "1"
 }
 {
 "classname" "team_CTF_redspawn"
-"origin" "15544 -1148 1308.03"
+"origin" "15192 -1198 1308.03"
 "angle" "225"
 "stage" "1"
 }
 {
 "classname" "team_CTF_redspawn"
-"origin" "15256 -1052 1308.03"
+"origin" "14904 -1102 1308.03"
 "angle" "225"
 "stage" "1"
 }
 {
 "classname" "team_CTF_redspawn"
-"origin" "15352 -1052 1308.03"
+"origin" "15000 -1102 1308.03"
 "angle" "225"
 "stage" "1"
 }
 {
 "classname" "team_CTF_redspawn"
-"origin" "15448 -1052 1308.03"
+"origin" "15096 -1102 1308.03"
 "angle" "225"
 "stage" "1"
 }
 {
 "classname" "team_CTF_redspawn"
-"origin" "15544 -1052 1308.03"
+"origin" "15192 -1102 1308.03"
 "angle" "225"
 "stage" "1"
 }
@@ -18948,13 +18948,13 @@
 }
 {
 "classname" "misc_cabinet_health"
-"origin" "-3628 -10400 64"
-"angle" "270"
+"origin" "-3704 -10348 64"
+"angle" "0"
 }
 {
 "classname" "misc_cabinet_supply"
-"origin" "-3572 -10400 64"
-"angle" "270"
+"origin" "-3704 -10292 64"
+"angle" "0"
 }
 {
 "classname" "misc_cabinet_health"

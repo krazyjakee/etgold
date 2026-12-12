@@ -2020,7 +2020,9 @@ def build_map() -> str:
 
     # Axis Defense Spawns (Stage 1 Forward + Axis HQ Citadel & Hospital Bastion)
     add_spawn_cluster(entities, "team_CTF_redspawn", -4400, 17400, None, 270, count=24, spacing=96, cols=6, extra={"stage": "1"}, comment="Axis HQ Command Citadel Spawns", ground_fn=ground_z)
-    add_spawn_cluster(entities, "team_CTF_redspawn", 15400, -1100, None, 225, count=8, spacing=96, cols=4, extra={"stage": "1"}, comment="Axis Nenengua AA Garrison Spawns", ground_fn=ground_z)
+    # Centre both rows in the east-west aisle between the pits. The old centre column
+    # spawned under the net at (15350, -1150), facing straight into a corner post.
+    add_spawn_cluster(entities, "team_CTF_redspawn", 15048, -1150, None, 225, count=8, spacing=96, cols=4, extra={"stage": "1"}, comment="Axis Nenengua AA Garrison Spawns", ground_fn=ground_z)
     add_spawn_cluster(entities, "team_CTF_redspawn", 10800, 15800, None, 225, count=8, spacing=96, cols=4, extra={"stage": "1"}, comment="Axis Naval Hospital Garrison Spawns", ground_fn=ground_z)
 
     # Intermission Scenic Camera (overlooking Mwanon Bay, Causeway & Island-in-the-Sea)
@@ -2142,7 +2144,7 @@ def build_map() -> str:
         (-9400, -13020, z_cav, 270), (-9000, -13020, z_cav, 270),  # Allies Cavern HQ north wall -> face South (270)
         (-11280, -16200, None, 0),       # East of Seaplane HQ exterior -> face East (0, away from HQ wall)
         (-6400, -9400, None, 270),       # Oil Depot courtyard -> face South
-        (-3600, -10400, 64.0, 270),      # Main Fuel Dock pier -> face South
+        (-3704, -10320, 64.0, 0),        # Main Fuel Dock west edge, facing east clear of the central MG
         (1200, -4700, None, 270),        # Dublon Town Square -> face South
         (2640, -4780, None, 180),        # West exterior of Catholic Church -> face West (180, away from church wall)
         (6200, -1340, None, 90),         # North exterior of Civil Hospital -> face North (90, away from hospital wall)
