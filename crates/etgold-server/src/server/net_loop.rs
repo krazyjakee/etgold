@@ -114,7 +114,13 @@ impl super::DedicatedServer {
             };
             for i in 0..count {
                 let (len, from) = self.rx_batch_meta[i];
-                if len == 0 {
+                // LAN hosts bind all interfaces for discovery. Filter before OOB handling
+                // as well as gameplay. Hosted matches never enable the QUIC router.
+                if len == 0
+                    || (self.client_hosted
+                        && self.state.config.dedicated != 2
+                        && !etgold_net::pacing::is_lan_address(from.ip()))
+                {
                     continue;
                 }
                 let pkt = std::mem::take(&mut self.rx_batch_bufs[i]);

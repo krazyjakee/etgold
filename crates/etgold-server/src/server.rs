@@ -149,6 +149,8 @@ const TERRITORY_CLIENT_SYNC_PREFIX: &str = "etgold_territory_client:";
 /// Complete Protocol 84 / ETGold dedicated server (`etgold-ded` engine).
 pub struct DedicatedServer {
     transport: UdpTransport,
+    /// Client-hosted matches use the built-in Native game on both BSP and EGW maps.
+    client_hosted: bool,
     state: ServerState,
     challenges: ChallengeTable,
     master: MasterManager,
@@ -457,6 +459,7 @@ impl DedicatedServer {
 
         Ok(Self {
             transport,
+            client_hosted: false,
             state,
             challenges: ChallengeTable::new(),
             master,
@@ -562,6 +565,17 @@ impl DedicatedServer {
             Box::new(BuiltinClassicGameHost::new(Vec3::ZERO))
         };
         Self::bind_with_hosts(config, classic_game, Box::new(NativeVehicleGameHost::new()))
+    }
+
+    /// Bind an in-process match. Never auto-load external game libraries into the client
+    /// or serve files from the player's installation. Only Internet hosts accept public peers.
+    pub fn bind_hosted(mut config: ServerConfig) -> Result<Self, ServerError> {
+        config.sv_allow_download = false;
+        config.sv_quic_download = false;
+        let mut server =
+            Self::bind_with_game(config, Box::new(BuiltinClassicGameHost::new(Vec3::ZERO)))?;
+        server.client_hosted = true;
+        Ok(server)
     }
 
     /// Local bound UDP address.

@@ -425,6 +425,9 @@ pub fn track_recent_server_system(
     mut last: Local<Option<(SocketAddr, String)>>,
 ) {
     let active = session.as_deref().and_then(|s| {
+        if s.link.hosted {
+            return None;
+        }
         s.net
             .as_ref()
             .filter(|n| {

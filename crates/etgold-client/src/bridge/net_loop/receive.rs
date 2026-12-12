@@ -169,7 +169,13 @@ pub fn net_receive_system(
         if cvars.is_changed() {
             net.config_mut().apply_cvars(&cvars.0);
             net.sync_config();
-            let info = userinfo_from_cvars(&cvars.0, &net.config().userinfo);
+            let mut info = userinfo_from_cvars(&cvars.0, &net.config().userinfo);
+            if session.link.hosted {
+                let _ = info.set(
+                    "password",
+                    net.config().userinfo.get("password").unwrap_or(""),
+                );
+            }
             if info.to_wire_string() != net.config().userinfo.to_wire_string()
                 && let Err(err) = net.update_userinfo(info)
             {
@@ -293,8 +299,10 @@ pub fn net_receive_system(
                     }
                     info!(map = %map, "gamestate received; loading server map");
                     let missing = std::mem::take(&mut session.link.missing_paks);
+                    let hosted = session.link.hosted;
                     session.link =
                         LinkState::enter(LinkPhase::Loading { map: map.clone() }, now_secs);
+                    session.link.hosted = hosted;
                     if was_binoc_zoom_latched {
                         session
                             .link

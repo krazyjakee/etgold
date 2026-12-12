@@ -2838,6 +2838,7 @@ dependencies = [
  "etgold-net",
  "etgold-physics",
  "etgold-quicdl",
+ "etgold-server",
  "etgold-shader",
  "etgold-update",
  "etgold-vfs",

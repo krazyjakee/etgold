@@ -20,6 +20,22 @@ ETGold supports vanilla `etmain`, ET:Legacy (`legacy`), 128-player ETGold Native
 
 ---
 
+## Host a game
+
+From the main menu, choose **Host Game**, select an installed map, and set the player limit, bot count, bot skill and time limit. Bots use player slots. A time limit of zero disables the round timer. Maps with territory regions also offer Territory, Frontline and Conquest.
+
+| Access | Who can join |
+| --- | --- |
+| **Local** (default) | Only players on this computer and bots. The server listens on loopback. |
+| **LAN** | Players on your local network. Look under **Play → Local** or connect directly to the host's LAN address and UDP port. |
+| **Internet** | The server announces itself to the master server. Other players need a reachable UDP port (default `27960`). Your router may require port forwarding. |
+
+LAN and Internet games support an optional join password. Guests need ETGold and the same map installed. The host runs ETGold Native rules for both BSP and EGW maps and does not distribute files or load external game modules. Classic mod scripts and rules may differ.
+
+Choose **Start Game** to load the map and join automatically. Disconnecting or quitting the client ends the match for everyone. **Explore Map** remains available for offline exploration.
+
+---
+
 ## Essential Controls
 
 | Action | Default Key |

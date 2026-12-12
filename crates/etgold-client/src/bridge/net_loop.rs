@@ -34,8 +34,8 @@ pub use etgold_net::pacing::{
 use etgold_physics::ClipMap;
 
 pub use self::connection::{
-    clientinfo_text, configstrings_text, connect, disconnect, disconnect_on_exit_system, ping,
-    print_console, rcon, reconnect, server_status,
+    clientinfo_text, configstrings_text, connect, connect_hosted, disconnect,
+    disconnect_on_exit_system, ping, print_console, rcon, reconnect, server_status,
 };
 pub use self::frame::net_frame_system;
 pub use self::output::{
@@ -125,6 +125,8 @@ pub struct LinkState {
     /// [`net_frame_system`] (`CL_Connect_f`: `Cvar_Set("password", ...)`), so the userinfo
     /// rebuilt from cvars keeps carrying it.
     pub pending_password: Option<String>,
+    /// The server belongs to this client. Its password stays local to this connection.
+    pub hosted: bool,
     /// Instant [`net_receive_system`] drained the socket this frame; [`net_frame_system`] runs
     /// the server clock from it, like `cls.realtime` sampled after `Com_EventLoop`.
     /// `Time<Real>` can be far older than the packets: with pipelined rendering the frame

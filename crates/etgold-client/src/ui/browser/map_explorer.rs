@@ -7,7 +7,9 @@ use super::*;
 pub struct MapExplorerState {
     /// Whether the map picker modal is currently visible on the Main Menu.
     pub open: bool,
-    /// All `maps/*.bsp` short names scanned from the mounted VFS.
+    /// Whether this picker is configuring a match instead of exploring offline.
+    pub(super) hosting: bool,
+    /// All BSP and EGW short names scanned from the mounted VFS.
     pub maps: Vec<String>,
     /// Substring filter for narrowing the map list.
     pub filter: String,
@@ -20,12 +22,20 @@ pub struct MapExplorerState {
 impl MapExplorerState {
     /// Opens the Map Explorer modal.
     pub fn open_modal(&mut self) {
+        self.hosting = false;
+        self.open = true;
+    }
+
+    pub(super) fn open_host(&mut self) {
+        self.hosting = true;
+        self.filter.clear();
         self.open = true;
     }
 
     /// Closes the Map Explorer modal.
     pub fn close_modal(&mut self) {
         self.open = false;
+        self.hosting = false;
     }
 
     /// Populates [`Self::maps`] from a mounted VFS (reusing `vote_menu::map_names_from_paths`)
@@ -83,6 +93,9 @@ impl MapExplorerState {
         load_map: &mut MessageWriter<LoadMapRequest>,
         next_screen: &mut NextState<UiScreen>,
     ) -> bool {
+        if self.hosting {
+            return false;
+        }
         let Some(map_name) = self.selected_map.clone().filter(|m| !m.is_empty()) else {
             return false;
         };
@@ -101,15 +114,19 @@ pub(super) fn render_map_explorer_modal(
     levelshot: Option<(egui::TextureId, egui::Vec2)>,
     load_map: &mut MessageWriter<LoadMapRequest>,
     next_screen: &mut NextState<UiScreen>,
+    host: &mut host_game::HostMenu,
+    vfs: Option<&Arc<etgold_vfs::Vfs>>,
 ) {
     et_modal_scrim(ctx, "etgold_map_explorer_scrim");
     let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-    let mut trigger_load = map_explorer.selected_map.is_some()
+    let hosting = map_explorer.hosting;
+    let mut trigger_load = !hosting
+        && map_explorer.selected_map.is_some()
         && ctx.input(|i| i.key_pressed(egui::Key::Enter))
         && !ctx.egui_wants_keyboard_input();
 
     let viewport_w = ctx.content_rect().width();
-    let win_w = (viewport_w - 24.0).clamp(440.0, 660.0);
+    let win_w = (viewport_w - 24.0).clamp(440.0, if hosting { 720.0 } else { 660.0 });
     let filtered: Vec<String> = map_explorer
         .filtered_maps()
         .into_iter()
@@ -128,7 +145,12 @@ pub(super) fn render_map_explorer_modal(
         .min_width(win_w)
         .max_width(win_w)
         .show(ctx, |ui| {
-            et_titlebar(ui, &tr("EXPLORE MAP"), |ui| {
+            let title = if hosting {
+                tr("HOST GAME")
+            } else {
+                tr("EXPLORE MAP")
+            };
+            et_titlebar(ui, &title, |ui| {
                 if et_close_x_button(ui).clicked() {
                     close = true;
                 }
@@ -142,6 +164,9 @@ pub(super) fn render_map_explorer_modal(
 
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
+                if hosting && host.busy() {
+                    ui.disable();
+                }
 
                 // Left column: VFS map list + filter
                 ui.allocate_ui_with_layout(
@@ -171,8 +196,8 @@ pub(super) fn render_map_explorer_modal(
                                 ui.add_space(4.0);
                                 egui::ScrollArea::vertical()
                                     .id_salt("map_explorer_list")
-                                    .min_scrolled_height(248.0)
-                                    .max_height(248.0)
+                                    .min_scrolled_height(if hosting { 148.0 } else { 248.0 })
+                                    .max_height(if hosting { 148.0 } else { 248.0 })
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
                                         if map_explorer.maps.is_empty() {
@@ -202,7 +227,7 @@ pub(super) fn render_map_explorer_modal(
                                             if resp.clicked() {
                                                 map_explorer.selected_map = Some(map.clone());
                                             }
-                                            if resp.double_clicked() {
+                                            if !hosting && resp.double_clicked() {
                                                 map_explorer.selected_map = Some(map.clone());
                                                 trigger_load = true;
                                             }
@@ -210,6 +235,35 @@ pub(super) fn render_map_explorer_modal(
                                     });
                             },
                         );
+                        if hosting {
+                            ui.add_space(6.0);
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(left_w, 110.0),
+                                egui::Sense::hover(),
+                            );
+                            ui.painter().rect_filled(
+                                rect,
+                                egui::CornerRadius::ZERO,
+                                egui_colors::BG_DARK,
+                            );
+                            if let Some((tex, size)) = levelshot {
+                                ui.painter().image(
+                                    tex,
+                                    fit_rect_preserving_aspect(rect, size),
+                                    egui::Rect::from_min_max(
+                                        egui::Pos2::ZERO,
+                                        egui::pos2(1.0, 1.0),
+                                    ),
+                                    egui::Color32::WHITE,
+                                );
+                            }
+                            if let Some(map) = &map_explorer.selected_map {
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(map).monospace())
+                                        .truncate(),
+                                );
+                            }
+                        }
                     },
                 );
 
@@ -221,6 +275,16 @@ pub(super) fn render_map_explorer_modal(
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
                         ui.set_width(right_w);
+                        let map = map_explorer.selected_map.as_deref();
+                        let egw = map.is_some_and(|name| {
+                            vfs.is_some_and(|fs| {
+                                fs.exists_discoverable(&format!("maps/{name}.egw"))
+                            })
+                        });
+                        if hosting {
+                            host.render(ui, map, vfs.filter(|_| egw));
+                            return;
+                        }
                         et_subwindow(ui, &tr("MAP PREVIEW"), |ui| {
                             let preview_w = ui.available_width().max(160.0);
                             let preview_h = (preview_w * 0.62).clamp(160.0, 240.0);
@@ -266,10 +330,13 @@ pub(super) fn render_map_explorer_modal(
                             ui.add_space(4.0);
                             if let Some(map) = map_explorer.selected_map.as_deref() {
                                 ui.label(
-                                    egui::RichText::new(format!("maps/{map}.bsp"))
-                                        .monospace()
-                                        .size(11.5)
-                                        .color(egui_colors::TEXT_PARCHMENT),
+                                    egui::RichText::new(format!(
+                                        "maps/{map}.{}",
+                                        if egw { "egw" } else { "bsp" }
+                                    ))
+                                    .monospace()
+                                    .size(11.5)
+                                    .color(egui_colors::TEXT_PARCHMENT),
                                 );
                             } else {
                                 ui.label(
@@ -291,10 +358,21 @@ pub(super) fn render_map_explorer_modal(
                 if et_cancel_button(ui, &tr("CANCEL"), egui::vec2(btn_w, 26.0)).clicked() {
                     close = true;
                 }
-                let can_load = map_explorer.selected_map.is_some();
+                let can_load = map_explorer.selected_map.as_ref().is_some_and(|map| {
+                    !hosting
+                        || (!host.busy()
+                            && !host.probing()
+                            && vfs.is_some()
+                            && filtered.contains(map))
+                });
+                let action = if hosting {
+                    tr("START GAME")
+                } else {
+                    tr("LOAD MAP")
+                };
                 let load_clicked = ui
                     .add_enabled_ui(can_load, |ui| {
-                        et_primary_button(ui, &tr("LOAD MAP"), egui::vec2(btn_w, 26.0))
+                        et_primary_button(ui, &action, egui::vec2(btn_w, 26.0))
                     })
                     .inner
                     .clicked();
@@ -304,10 +382,14 @@ pub(super) fn render_map_explorer_modal(
             });
         });
 
-    if trigger_load {
-        map_explorer.load_selected(load_map, next_screen);
-    } else if close {
+    if close {
         map_explorer.close_modal();
+    } else if trigger_load {
+        if hosting {
+            host.start(map_explorer.selected_map.as_deref(), vfs.map(Arc::as_ref));
+        } else {
+            map_explorer.load_selected(load_map, next_screen);
+        }
     }
 }
 

@@ -46,7 +46,7 @@ impl super::DedicatedServer {
             gametype,
             uses_vehicles,
         };
-        if desc.required_mode() == EtGoldServerMode::Native {
+        if self.client_hosted || desc.required_mode() == EtGoldServerMode::Native {
             desc.max_entities = NATIVE_MAX_GENTITIES;
         }
         desc

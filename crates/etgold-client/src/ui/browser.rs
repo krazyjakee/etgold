@@ -41,6 +41,7 @@ use crate::ui::vfs_assets::{UiVfsImages, egui_texture, ensure_levelshot_loaded, 
 
 mod filters;
 mod filters_panel;
+mod host_game;
 mod lists;
 mod main_menu;
 mod map_explorer;
@@ -107,6 +108,7 @@ pub struct BrowserRenderAssets<'w> {
     ui_images: Option<ResMut<'w, UiVfsImages>>,
     motd: Option<Res<'w, MotdState>>,
     map_explorer: ResMut<'w, MapExplorerState>,
+    host: ResMut<'w, host_game::HostMenu>,
     load_map: MessageWriter<'w, LoadMapRequest>,
     pregame: ResMut<'w, PregameMenuState>,
 }
@@ -350,12 +352,15 @@ pub fn render_main_menu_and_browser_system(
                 }
             }
             if assets.map_explorer.open {
+                let vfs = assets.session.as_deref().and_then(|s| s.vfs.as_ref());
                 render_map_explorer_modal(
                     ctx,
                     &mut assets.map_explorer,
                     explorer_levelshot,
                     &mut assets.load_map,
                     &mut next_screen,
+                    &mut assets.host,
+                    vfs,
                 );
             }
         }
@@ -434,6 +439,17 @@ impl Plugin for BrowserUiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<BrowserExtras>()
             .init_resource::<MapExplorerState>()
+            .init_resource::<host_game::HostMenu>()
+            .add_systems(
+                Update,
+                host_game::update_host_system
+                    .before(crate::bridge::lifecycle::sync_connection_ui_system),
+            )
+            .add_systems(
+                Last,
+                host_game::shutdown_host_system
+                    .after(crate::bridge::net_loop::disconnect_on_exit_system),
+            )
             .init_resource::<PregameMenuState>()
             .add_message::<BrowserPingRequest>()
             .add_systems(

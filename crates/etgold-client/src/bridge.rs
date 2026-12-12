@@ -4,6 +4,7 @@
 pub mod auto_actions;
 pub mod cgame_cmds;
 pub mod download;
+pub(crate) mod hosting;
 pub mod lifecycle;
 pub mod master;
 pub mod net_loop;

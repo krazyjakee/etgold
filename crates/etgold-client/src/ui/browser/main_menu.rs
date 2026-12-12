@@ -507,6 +507,10 @@ pub(super) fn render_main_menu(
             ui.add_space(4.0);
 
             let btn_size = egui::vec2(card_w, 27.0);
+            if et_button(ui, &tr("HOST GAME"), btn_size).clicked() {
+                map_explorer.open_host();
+            }
+            ui.add_space(4.0);
             if et_button(ui, &tr("EXPLORE MAP"), btn_size).clicked() {
                 map_explorer.open_modal();
             }

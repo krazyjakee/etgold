@@ -64,6 +64,10 @@ fn log_compat_report(cgame: &mut CGameRuntime) {
 
 /// Drops all level state: cgame, link phase, pending output.
 pub(super) fn reset_game(session: &mut ClientGameSession) {
+    if session.link.hosted {
+        // Discard the ephemeral endpoint and join password with the hosted session.
+        session.net = None;
+    }
     log_compat_report(&mut session.cgame);
     session.cgame.shutdown();
     session.link = LinkState::default();
@@ -95,6 +99,32 @@ pub fn connect(
     Ok(addr)
 }
 
+/// Join our own server without placing its password in command history or global cvars.
+pub fn connect_hosted(
+    session: &mut ClientGameSession,
+    cvars: &CvarRegistry,
+    addr: SocketAddr,
+    password: &str,
+    now_secs: f64,
+) -> Result<(), String> {
+    disconnect(session);
+    session.cgame.reset_compat_log();
+    session.net = None;
+    let net = ensure_client(session, cvars)?;
+    net.config_mut()
+        .userinfo
+        .set("password", password)
+        .map_err(|_| "Could not fit the host password in player information.".to_owned())?;
+    if let Err(err) = net.connect(addr) {
+        session.net = None;
+        return Err(err.to_string());
+    }
+    session.link = LinkState::enter(LinkPhase::Handshake, now_secs);
+    session.link.hosted = true;
+    session.target_server = Some(addr.to_string());
+    Ok(())
+}
+
 /// `reconnect` (`CL_Reconnect_f`: `connect <cls.servername>`).
 ///
 /// Like `connect`, a live connection is dropped with a reliable `disconnect` first so the server
@@ -111,7 +141,7 @@ pub fn reconnect(
         .as_ref()
         .and_then(NetClient::server_name)
         .is_some_and(|name| !name.is_empty() && name != "localhost");
-    if !has_server {
+    if !has_server || session.link.hosted {
         return Err("Can't reconnect to localhost".to_owned());
     }
     session.download.reset();

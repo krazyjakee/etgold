@@ -34,6 +34,7 @@ etgold-quicdl.workspace = true
 etgold-models.workspace = true
 etgold-net.workspace = true
 etgold-physics.workspace = true
+etgold-server.workspace = true
 etgold-shader.workspace = true
 etgold-update.workspace = true
 etgold-vfs.workspace = true
