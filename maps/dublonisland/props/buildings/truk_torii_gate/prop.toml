@@ -9,9 +9,19 @@ solid = true
 has_lod1 = true
 wind_sway = false
 enterable = false
-dimensions_et = [160.0, 48.0, 192.0]
+dimensions_et = [184.0, 30.0, 198.0]
 forward_axis = "+X"
-description = "Concrete torii gate: two columns on bases with -16 u foundation skirts, nuki tie beam, gakuzuka strut with name tablet, shimaki and upswept kasagi; 92 u clear walk-through."
+description = "Timber torii gate with shimenawa and paper streamers: two columns on bases with -16 u foundation skirts, nuki tie beam, gakuzuka strut with name tablet, shimaki and upswept kasagi; 90 u clear walk-through."
+
+[[material]]
+slot = "wood_c13"
+source = "vfs"
+vfs_path = "textures/egypt_floor_sd/wood_c13"
+
+[[material]]
+slot = "stucco01"
+source = "vfs"
+vfs_path = "textures/egypt_walls_sd/stucco01"
 
 [[material]]
 slot = "ametal_m04a"
@@ -19,6 +29,11 @@ source = "vfs"
 vfs_path = "textures/metal_misc/ametal_m04a"
 
 [[material]]
-slot = "concrete_c05"
+slot = "town_c38a"
 source = "vfs"
-vfs_path = "textures/miltary_wall/concrete_c05"
+vfs_path = "textures/town_wall/town_c38a"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

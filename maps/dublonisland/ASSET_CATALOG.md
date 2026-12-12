@@ -18,7 +18,7 @@ Maximizing reuse accelerates first playable blockout enormously:
 ### Directly Reusable Iron Valley Authored Props (`maps/ironvalley/props/`)
 | Existing Prop | Reuse Role on Dublon Island |
 | --- | --- |
-| `assault_footbridge` / `_unbuilt` | Engineer-built flanking timber footbridges across Mwanon Bay |
+| `assault_footbridge` | The two Mwanon Bay crossings reuse the built span. Dublon supplies its own `assault_footbridge_unbuilt` with marked engineer cases on both banks. |
 | `command_post` / `_unbuilt` | Sector constructible Command Posts (5 sites) |
 | `radio_mast` | Twin/triple lattice radio towers at Communications Center (`comms_ridge`) & 4th Fleet HQ |
 | `camo_net_canopy` | Jungle camouflage netting over AA ammo dumps, vehicle bays & coastal bunkers |
@@ -35,7 +35,7 @@ Unlike Iron Valley's 4 temperate layers, Dublon Island requires a **4-channel Pa
 
 | Splat Channel | Material Name | Visual Look | `surface_flags` | Where Used |
 | --- | --- | --- | --- | --- |
-| `R` (0) | `terrain/coral_sand` | Sun-bleached pale cream/white crushed coral & reef sand | `"sand"` | Seaplane aprons, beaches, shallow reef seafloors (`Z = -96..+64`), Dublon Town unpaved lanes |
+| `R` (0) | `terrain/coral_sand` | Sun-bleached pale cream/white crushed coral & reef sand | `"sand"` | Packed coral mixed with laterite on the airstrip, seaplane aprons, beaches, shallow reef seafloors (`Z = -96..+64`), Dublon Town unpaved lanes |
 | `G` (1) | `terrain/tropical_jungle` | Rich damp dark-green moss, leaf litter & tropical turf | `"grass\|landmine"` | Volcanic hills, ridge clearings, hospital lawns, palm groves |
 | `B` (2) | `terrain/volcanic_basalt` | Dark charcoal-brown wet columnar basalt & mossy cliff face | `"rock"` | Steep slopes (`> 28°`), Mt. Tonomwan cliffs, cave entrances, coastal rock shelves |
 | `A` (3) | `terrain/laterite_mud` | Reddish-ochre volcanic clay, damp coastal road gravel & mangrove silt | `"gravel"` | Ring road, Nenengua switchback, fuel tank berms, Mwanon Bay mangrove mudflats |
@@ -62,7 +62,7 @@ Unlike Iron Valley's 4 temperate layers, Dublon Island requires a **4-channel Pa
 | `jp_shop_house` | Enterable Building | `320 × 256 × 224` | 2-story Natsushima Dublon Town shop/barracks with street awning, wooden louvers, interior stairs & upper balcony (2–3 color variants) |
 | `jp_school_municipal` | Enterable Building | `640 × 288 × 192` | Pre-war Natsushima School / Municipal Office with raised verandah & long classroom window bays |
 | `dublon_catholic_church` | Enterable Building | `512 × 288 × 320` | Whitewashed Dublon Town church with central bell cupola landmark |
-| `truk_shinto_shrine` | Landmark Building | `288 × 237 × 176` | Exact `9.0 × 7.4 m` wooden sanctuary on stone plinth + paired `truk_torii_gate` (`160 × 192 u`) |
+| `truk_shinto_shrine` | Landmark Building | `358 × 308 × 262` | Timber sanctuary on a stone plinth with a swept shingle roof, lattice doors and a paired `truk_torii_gate` (`184 × 30 × 198 u`) |
 | `oil_tank_10000t` | Landmark Structure | `896 dia × 288` | Massive riveted cylindrical steel fuel oil tank with exterior spiral stairway (`col_ladder_*` / ramp) to roof deck |
 | `oil_tank_10000t_damaged` | Landmark Structure | `896 dia × 264` | Bomb-buckled, scorched oil tank with torn hull breach players can walk through + dark smoke particle emitter (`28_10000ton_oil_tank_damaged.jpg`) |
 | `oil_depot_pumps` (+ `_destroyed`) | Objective Prop | `320 × 192 × 128` | Concrete fuel manifold pump house & valve pipes (`egw_objective` `vehicle_depot`) |

@@ -8,7 +8,7 @@
 //!
 //! Each chunk-layer batch renders as one merged GPU mesh with [`EgwGrassMaterial`]
 //! (`assets/shaders/egw_grass.wgsl`), driving synchronized GPU wind sway and distance-sinking fade
-//! with `NotShadowCaster` for high frame rates across all hardware tiers.
+//! with alpha-tested sun shadows on nearby chunks at High and Ultra shadow quality.
 
 mod material;
 mod mesh;
@@ -19,6 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use bevy::camera::primitives::Aabb;
+use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
 use material::load_grass_layer_image;
@@ -140,6 +141,33 @@ fn tier_distance_scale(tier: Option<HardwareTier>) -> (f32, f32) {
     }
 }
 
+type GrassCasters<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static GlobalTransform,
+        &'static Aabb,
+        Has<NotShadowCaster>,
+    ),
+    With<MeshMaterial3d<EgwGrassMaterial>>,
+>;
+
+fn grass_shadows_enabled(settings: Option<&RenderSettings>) -> bool {
+    settings.is_none_or(|settings| {
+        let profile = settings.profile_for_world(true);
+        profile.directional_shadows && profile.shadow_map_size >= 2048
+    })
+}
+
+fn grass_shadow_in_range(offset: Vec3, half_extents: Vec3, disabled: bool) -> bool {
+    // Measure to the closest edge so a steep chunk never loses its nearby shadows.
+    // Keep a margin beyond the shader's 832 u fade and hysteresis on the way out.
+    let delta = (offset.abs() - half_extents).max(Vec3::ZERO);
+    let radius = if disabled { 896.0 } else { 1088.0 };
+    delta.length_squared() < radius * radius
+}
+
 /// Streams chunked GPU grass meshes around the active world camera on `.egw` maps.
 ///
 /// Automatically disabled in [`VisualPreset::Classic`] so Classic mode stays on its lightweight
@@ -156,6 +184,7 @@ pub fn update_egw_grass_system(
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut grass_materials: ResMut<Assets<EgwGrassMaterial>>,
+    casters: GrassCasters,
     cameras: Query<
         &GlobalTransform,
         (
@@ -296,6 +325,23 @@ pub fn update_egw_grass_system(
     let Some(cam_gt) = cameras.iter().next() else {
         return;
     };
+    // Only toggle changed chunks. A hysteresis band avoids repeated shadow pipeline
+    // changes at chunk boundaries, even while the camera is moving within a scan cell.
+    let shadows = grass_shadows_enabled(render_settings.as_deref());
+    for (entity, transform, bounds, disabled) in &casters {
+        let center = transform.translation() + Vec3::from(bounds.center);
+        let cast = shadows
+            && grass_shadow_in_range(
+                center - cam_gt.translation(),
+                bounds.half_extents.into(),
+                disabled,
+            );
+        if cast && disabled {
+            commands.entity(entity).try_remove::<NotShadowCaster>();
+        } else if !cast && !disabled {
+            commands.entity(entity).try_insert(NotShadowCaster);
+        }
+    }
     let cam_et = bevy_to_et_pos(cam_gt.translation());
     let grass = &mut *grass;
     let max_layer_dist = grass
@@ -481,7 +527,7 @@ fn spawn_grass_chunk(
                     gpu_culling::chunk_visibility_range(&aabb, 0.0, fade_end),
                     aabb,
                     bevy::camera::visibility::NoAutoAabb,
-                    bevy::light::NotShadowCaster,
+                    NotShadowCaster,
                 ));
             }
         })

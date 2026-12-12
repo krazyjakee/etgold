@@ -65,10 +65,6 @@ impl MaterialExtension for EgwGrassExtension {
     fn deferred_fragment_shader() -> ShaderRef {
         EGW_GRASS_SHADER_HANDLE.into()
     }
-
-    fn enable_shadows() -> bool {
-        false
-    }
 }
 
 /// Register the embedded `egw_grass.wgsl` shader.

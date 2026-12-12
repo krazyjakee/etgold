@@ -2,6 +2,26 @@ use super::mesh::{fbm_2d, normalize_splat, splat_edge_signal};
 use super::*;
 
 #[test]
+fn grass_shadows_follow_quality_and_chunk_bounds() {
+    use bevy::pbr::MaterialExtension;
+
+    assert!(EgwGrassExtension::enable_shadows());
+    let mut settings = RenderSettings::default();
+    for quality in 0..=3 {
+        settings.overrides.shadow_quality = Some(quality);
+        assert_eq!(grass_shadows_enabled(Some(&settings)), quality >= 2);
+    }
+
+    let extents = Vec3::splat(GRASS_CHUNK_SIZE * 0.5);
+    let near = Vec3::X * (extents.x + 832.0);
+    let band = Vec3::X * (extents.x + 960.0);
+    assert!(grass_shadow_in_range(near, extents, true));
+    assert!(!grass_shadow_in_range(band, extents, true));
+    assert!(grass_shadow_in_range(band, extents, false));
+    assert!(!grass_shadow_in_range(band * 2.0, extents, false));
+}
+
+#[test]
 fn grass_enable_respects_software_tier_and_env() {
     assert!(grass_enabled(Some(HardwareTier::High), None));
     assert!(grass_enabled(Some(HardwareTier::Mid), None));

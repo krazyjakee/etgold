@@ -249,8 +249,8 @@ PADS = [
     P("Oil Tank Farm Plateau", "circle", 192, "mud", c=(-6400, -9600), r=1600,
       spec=dict(center=[-6400, -9600], z=192, radius=1600)),
     P("Dublon Town Center (flag_dublon_town)", "rect", 96, "sand",
-      rect=(-800, 3600, -6300, -3300),
-      spec=dict(center=[1400, -4800], z=96, radius="2200 x 1500 (half extents)")),
+      rect=(-800, 4112, -6300, -3300),
+      spec=dict(center=[1400, -4800], z=96, radius="4912 x 3000 including the warehouse ramps")),
     P("Harbor Seawall (seawall_breach)", "circle", 64, "sand", c=(5200, -5400), r=512,
       spec=dict(center=[5200, -5400], z=64, radius=512)),
     P("1928 Chuuk Civil Hospital", "circle", 224, "jungle", False, c=(6200, -1600), r=640,
@@ -277,8 +277,9 @@ PADS = [
       adj="flat radius 1200 -> 750: the Radio Mast pad (-2800,+14200,+448) is only 1281 u "
           "away, so a 1200 u pad would bury it; 750 u still clears the 832x448 u HQ "
           "footprint plus forecourt and leaves a 275 u basalt bluff up to the mast"),
-    P("Axis HQ Command Citadel", "circle", 720, "mud", c=(-4400, 17400), r=1500,
-      spec=dict(center=[-4400, 17400], z=720, radius=1500)),
+    P("Axis HQ Command Citadel", "circle", 720, "mud", c=(-4400, 17400), r=1300,
+      spec=dict(center=[-4400, 17400], z=720, radius=1300),
+      adj="Keep the southern yard clear of the raised citadel stairwell and portal rim."),
     P("4th Fleet Naval Hospital (flag_hospital)", "rect", 320, "jungle", False,
       rect=(9200, 11600, 14300, 16100),
       spec=dict(center=[10400, 15200], z=320, radius="2400 x 1800 (full extents)"),
@@ -312,6 +313,12 @@ PADS = [
       rect=(4850, 5550, 6080, 6720), group="sea",
       spec=dict(center=[5200, 6400], z=-64, radius=640),
       adj="640 u N-S gap in a wadeable coral sandbar (crest Z=-16) spanning the bay at X=5200"),
+    # Reclaimed shore sockets. Decks overlap these banks by one terrain cell.
+    P("Kokuso landing", "rect", 60, "mud", rect=(-5740, -5320, -17260, -16880)),
+    P("Fuel landing", "rect", 60, "mud", rect=(-3800, -3400, -9510, -9150)),
+    P("Signal landing", "rect", 68, "sand", rect=(1190, 1610, 11040, 11440)),
+    P("North landing", "rect", 60, "mud", rect=(-4820, -4380, 13420, 13850)),
+    P("Hospital landing", "rect", 60, "sand", rect=(8410, 8790, 13710, 14020)),
     # ---------------- ramps / stairs ----------------
     P("West Seaplane Ramp", "plane", None, "sand", rect=(-10640, -9360, -19000, -17600),
       grad=("y", -17600, 56.0, -19000, -96.0),
@@ -381,12 +388,15 @@ ROADS = {
     "south_ring": [(-12400, -14900), (-11000, -14500), (-9200, -14050), (-8000, -13850),
                    (-7000, -13200), (-6700, -12100), (-6400, -10400), (-6400, -9600),
                    (-5000, -8600), (-3600, -8250), (-2200, -7600), (-800, -6000),
-                   (1400, -4800), (3600, -4500), (4700, -5100), (5200, -5400)],
+                   (-400, -5000), (200, -4850), (1400, -4800), (2360, -4770),
+                   (2630, -4440), (3600, -4500), (4300, -4700), (4700, -5100), (5200, -5400)],
     "fuel_dock_spur": [(-6400, -9600), (-5300, -10050), (-5050, -10500)],
-    "nenengua_climb": [(3600, -4500), (5000, -3200), (6200, -1600), (7200, -2300),
+    "fuel_landing": [(-3600, -9250), (-3600, -8250)],
+    "nenengua_climb": [(3600, -4500), (5000, -3200), (5730, -2400), (6200, -2290, 224), (7200, -2300),
                        (7700, -3200), (8600, -3900), (9800, -3950), (10800, -3000),
                        (11600, -2200, 700.0), (12900, -1700), (14200, -1400, 1050.0),
                        (14500, -2300), (15100, -2500), (15500, -2100), (15600, -1200)],
+    "warehouse_lane": [(4300, -4700), (4230, -5220), (4048, -5220, 96)],
     "battery_north_switchback": [(15600, -1200), (15200, -300), (15600, 300), (14600, 700),
                                  (13800, 400), (12200, 550), (10600, 250), (9400, 450),
                                  (8000, 700), (6600, 650), (5200, 750)],
@@ -403,17 +413,20 @@ ROADS = {
                    (-12400, -14900)],
     "roro_north": [(-11800, 5800), (-10300, 6600), (-9700, 8200), (-9100, 9900),
                    (-7600, 10650), (-6200, 11000), (-6300, 12600), (-5500, 14000),
-                   (-4100, 14200), (-3500, 13500), (-2000, 13200)],
-    "hq_gatehouse": [(-2000, 13200), (-1700, 11800), (-1600, 10400)],
-    "citadel_road": [(-2000, 13200), (-1000, 14200), (-1400, 15600), (-2400, 16600),
+                   (-4600, 13660), (-4020, 13570), (-3630, 13020), (-3110, 12500),
+                   (-2620, 12400), (-2000, 12740)],
+    "hq_gatehouse": [(-2000, 12740), (-1700, 11800), (-1600, 10400)],
+    "citadel_road": [(-2000, 12740), (-1360, 12820), (-1000, 14200), (-1400, 15600), (-2400, 16600),
                      (-3300, 17300), (-4400, 17400)],
     "t4_south_spur": [(-1000, 14200), (-2000, 14200), (-2800, 14200, 448.0), (-3600, 13960, 512.0)],
     "t4_citadel_spur": [(-4400, 17400), (-4640, 16600), (-4640, 15820, 720.0)],
-    "t3_se_spur": [(-11800, 5800), (-11800, 5100), (-12080, 4440, 324.0)],
+    "t3_se_spur": [(-11800, 5800), (-11460, 5100), (-11460, 4390), (-12080, 4440, 324.0)],
     "t3_west_spur": [(-15800, 4600), (-15500, 5150), (-15280, 5600, 324.0)],
-    "north_shore_east": [(-2000, 13200), (0, 12900), (2500, 12300), (5000, 12100),
+    "north_shore_east": [(-2000, 12740), (-1360, 12820), (0, 12900), (2500, 12300), (5000, 12100),
                          (6600, 13400), (7400, 14500), (8600, 14800), (9800, 15200)],
-    "hospital_depot": [(11000, 15600), (12000, 16300), (13200, 16800), (14400, 17400),
+    "signal_landing": [(1400, 11320), (1330, 12580)],
+    "hospital_landing": [(8600, 13900), (8000, 14100), (7440, 14500)],
+    "hospital_depot": [(9800, 15200), (11580, 15120), (11780, 15880), (12000, 16300), (13200, 16800), (14400, 17400),
                        (15200, 17800)],
 }
 ROAD_HALF_WIDTH = 120.0
@@ -456,7 +469,7 @@ CAUSEWAY = dict(x=-1600, y0=1800, y1=9800, half_width=184, floor=-192)
 
 # Enterable buildings, pillboxes, and bridge approach zones that must remain 100% free of GPU grass
 # and mangrove encroachment: (cx, cy, half_x, half_y) in world Quake units.
-BUILDING_AND_BRIDGE_CLEAR_BOXES = [
+BUILDING_CLEAR_BOXES = [
     # Seaplane Base HQ & Hangar
     (-11600, -16200, 250, 340),
     (-6800, -16200, 440, 220),
@@ -469,8 +482,9 @@ BUILDING_AND_BRIDGE_CLEAR_BOXES = [
     (0, -4600, 380, 210),
     (3000, -4800, 320, 210),
     (3600, -5220, 440, 220),
-    # Dublon Town airstrip slab (build_greybox_map.py AIRSTRIP) plus a mown verge
-    (1920, -5736, 1728, 288),
+    # Maintenance shelters and yard structures
+    (520, -6110, 160, 100), (3480, -6120, 115, 88),
+    (1940, -3860, 114, 82), (490, -5060, 96, 96), (6200, -1918, 112, 112),
     # 1928 Chuuk Civil Hospital & Truk Shinto Shrine
     (6200, -1600, 440, 240),
     (9200, -2800, 210, 180),
@@ -485,12 +499,65 @@ BUILDING_AND_BRIDGE_CLEAR_BOXES = [
     (9800, 15650, 570, 260),
     (10950, 15650, 570, 260),
     (10400, 14650, 570, 260),
-    # Kuchua Causeway & West/East Bay Bridge Approaches (keep clear of reeds/mangroves!)
-    (-1600, 2150, 320, 480),
-    (-1600, 9900, 320, 480),
+]
+CAUSEWAY_CLEAR = (-1600, 5850, 372, 4580)
+WATERFRONT_CLEAR_BOXES = [
+    CAUSEWAY_CLEAR,  # include shoulders and the moving span
     (-6800, 5200, 360, 960),
     (5200, 6400, 360, 960),
+    # Fixed wharves, ladder landings and bank connections.
+    (-8600, -18700, 228, 1220), (-4600, -17900, 264, 1030), (-3600, -17600, 228, 830),
+    (-3600, -11000, 244, 930), (-18200, 4200, 830, 228), (1400, 9800, 260, 930),
+    (-4600, 12600, 280, 1090), (8600, 12840, 236, 1130),
+    (1400, 10840, 245, 440), (-3600, -9830, 216, 500),
+    (-4630, -17060, 1130, 244), (-17200, 4200, 386, 186),
 ]
+
+# Foot traffic, yards, and loading bays use the same paths for the splat and vegetation masks.
+# Each tuple gives the half-width and the approach, ending at the actual threshold.
+PATHS = [
+    (53, [(0, -4900), (0, -4740)]),
+    (54, [(600, -4840), (600, -4520)]),
+    (45, [(1400, -4600), (1400, -4120)]),
+    (57, [(2200, -4750), (2200, -4520)]),
+    (46, [(800, -4790), (800, -4980)]),
+    (52, [(2200, -4760), (2200, -4980)]),
+    (100, [(2450, -4720), (2700, -4800), (2750, -4800)]),
+    (98, [(3080, -5210), (3220, -5220)]),
+    (78, [(2490, -4800), (2630, -5180), (3080, -5210)]),
+    (90, [(2850, -5200), (3020, -5560)]),
+    (76, [(140, -4900), (130, -5400), (400, -5670)]),
+    (70, [(6200, -2300), (6200, -1760)]),
+    (128, [(8790, -2800), (8950, -2800), (9050, -2800)]),
+    (44, [(7140, -2290), (7590, -2540), (8000, -2800)]),
+    (88, [(8000, -2800), (9110, -2800)]),
+    (78, [(-2000, 12740), (-2000, 12980)]),
+    (54, [(10050, 15200), (10050, 15470)]),
+    (54, [(11200, 15200), (11200, 15470)]),
+    (50, [(10100, 15200), (10100, 14840)]),
+    (58, [(-11800, 5800), (-11800, 6240)]),
+    (63, [(-4400, 17400), (-4440, 17820)]),
+    (47, [(-6800, 4130), (-6800, 4620)]),
+    (47, [(-6800, 5760), (-6800, 6220)]),
+    (45, [(5200, 5530), (5200, 5810)]),
+    (45, [(5200, 6980), (5200, 7380)]),
+]
+
+
+def path_edge(xs, ys):
+    edge = np.full(xs.shape, np.inf)
+    for width, points in PATHS:
+        # Limit the distance calculations to a small rectangle around this path.
+        xx, yy = zip(*points)
+        margin = width + 180
+        region = (xs >= min(xx) - margin) & (xs <= max(xx) + margin) & \
+                 (ys >= min(yy) - margin) & (ys <= max(yy) + margin)
+        if region.any():
+            dist, _ = poly_dist(xs[region], ys[region], points)
+            edge[region] = np.minimum(edge[region], dist - width)
+    return edge
+
+
 BOOM_CHANNEL = dict(path=[(10500, 3450), (13000, 3450), (17000, 3450), (21500, 3500)],
                     half_width=750, floor=-224)
 E_SANDBAR = dict(path=[(5200, 1500), (5200, 10500)], half_width=260, crest=-16,
@@ -842,7 +909,7 @@ def shape_tunnels(hgt):
         (-13724, 5336, -13008, 5864, 660),    # Roro war room
         (-14880, 5480, -12840, 5720, 660),    # Roro side galleries
         (-13504, 4328, -13296, 5336, 660),
-        (-13296, 4328, -12480, 4552, 560),
+        (-13296, 4328, -12480, 4552, 660),
         (-4232, 15696, -3700, 15924, 1008),  # citadel stairwell
         (-3724, 15640, -3476, 15944, 820),
     ):
@@ -942,6 +1009,10 @@ def build():
     for p in PADS:
         m, t = pad_mask_and_target(p, GX, GY, ring=PAD_RING)
         hgt[m] = t[m]
+    # Broad, shallow drains off the airstrip shoulders. Keep the pad walkable and
+    # pitch runoff towards the coast without carving hard steps into the rolling lane.
+    dy = np.abs(np.abs(GY + 5736) - 310)
+    hgt -= 1.9 * (1 - smoothstep(14, 87, dy)) * (1 - smoothstep(1000, 1260, np.abs(GX - 1920)))
     shape_tunnels(hgt)
     # Island must not emerge outside the land box; perimeter stays deep.
     x0, x1, y0, y1 = LAND_BOX
@@ -1105,6 +1176,12 @@ def material_fields(xs, ys, hq, slope, sdf_hi, aux_cliff, road_dist_fn, mang_m):
     # suppress jungle where other layers are strong
     w[..., 1] *= (1 - beach) * (1 - rock) * (1 - 0.85 * mud)
 
+    # Broken fans of weathered stone and exposed soil below the steepest basalt.
+    weathering = smoothstep(13, 31, sl) * smoothstep(32, 160, z) * smoothstep(-0.2, 0.7, n3)
+    w[..., 2] += weathering * 0.5
+    w[..., 3] += weathering * (0.22 + 0.10 * n2)
+    w[..., 1] *= 1 - 0.5 * weathering
+
     # pad materials
     padmat = {"sand": 0, "jungle": 1, "rock": 2, "mud": 3}
     for p in PADS:
@@ -1137,7 +1214,27 @@ def material_fields(xs, ys, hq, slope, sdf_hi, aux_cliff, road_dist_fn, mang_m):
     tgt = np.zeros_like(w)
     tgt[..., 3] = 1.0
     w = w * (1 - road[..., None]) + tgt * road[..., None]
-    return w, dict(z=z, slope=sl, sd=sd, road=road, rd=rd, mud=mud, rock=rock, mang=mang)
+    paths = path_edge(xs, ys)
+    worn = (1 - smoothstep(-12, 46, paths + n1 * 19)) * smoothstep(-8, 16, z) * (1 - road)
+    w = w * (1 - worn[..., None]) + worn[..., None] * np.array([0.55, 0.02, 0.08, 0.35])
+
+    # The strip is packed coral on the town pad. Broad shoulders, broken tyre marks,
+    # and dark wet swales fade into grass with no raised slab or physical wheel ruts.
+    x = xs - 1920
+    y = ys + 5736
+    edge = np.maximum(np.abs(x) - 1664, np.abs(y) - 224) + 32 * n3 + 13 * n1
+    strip = 1 - smoothstep(-50, 74, edge)
+    track = 1 - smoothstep(6, 34, np.abs(np.abs(y + 12 * n1) - 63))
+    pool = smoothstep(0.18, 0.60, n1) * smoothstep(95, 163, np.abs(y))
+    soil = np.clip(0.14 + 0.11 * n2 + track * (0.32 + 0.13 * n3) + 0.58 * pool, 0.05, 0.87)
+    packed = np.stack([0.94 - soil, 0 * soil, np.full_like(soil, 0.06), soil], axis=-1)
+    w = w * (1 - strip[..., None]) + packed * strip[..., None]
+    # Mud and standing water collect along two drainage runs off the rolling surface.
+    drains = (1 - smoothstep(10, 46, np.abs(np.abs(y) - 310 + n3 * 22))) * \
+             (1 - smoothstep(1000, 1260, np.abs(x))) * (1 - worn)
+    w = w * (1 - drains[..., None]) + drains[..., None] * np.array([0.05, 0.14, 0.09, 0.72])
+    return w, dict(z=z, slope=sl, sd=sd, road=road, rd=rd, mud=mud, rock=rock, mang=mang,
+                   paths=paths, strip_edge=edge)
 
 
 def normalize_u8(w):
@@ -1217,9 +1314,17 @@ def write_grass_mask(hq, slope, sdf_hi, aux, road_info):
     growth *= 0.82 + 0.18 * smoothstep(-0.6, 0.6, n)
     # Zero out GPU grass inside every enterable building footprint & bridge approach so plants
     # never poke through interior floors or block constructible bridge heads.
-    for cx, cy, hx, hy in BUILDING_AND_BRIDGE_CLEAR_BOXES:
+    for cx, cy, hx, hy in BUILDING_CLEAR_BOXES + WATERFRONT_CLEAR_BOXES:
         dd_box = np.maximum(np.abs(xs - cx) - hx, np.abs(ys - cy) - hy)
         growth *= smoothstep(-16.0, 48.0, dd_box)
+    growth *= smoothstep(-4, 60, f["paths"]) * smoothstep(-12, 68, f["strip_edge"])
+
+    # Scatter is compiled independently of grass. Keep complete crowns off the route,
+    # including the changing objective meshes that have no worldspawn footprint.
+    blocked = (rd < ROAD_HALF_WIDTH + 120) | (f["paths"] < 130) | (f["strip_edge"] < 168)
+    for cx, cy, hx, hy in BUILDING_CLEAR_BOXES + WATERFRONT_CLEAR_BOXES:
+        blocked |= (np.abs(xs - cx) <= hx + 128) & (np.abs(ys - cy) <= hy + 128)
+    Image.fromarray(blocked.astype(np.uint8) * 255).save(TERRAIN_DIR / "scatter_exclusion.png")
     # Leave space for flared wings, the approach slab and the widest grass cards.
     for portal in PORTALS:
         x0, y0, x1, y1 = portal.bounds(pad=2 * CELL)
@@ -1268,6 +1373,8 @@ def write_road_mask(road_info):
         (10400, 15200, 900, 700),     # Naval Hospital courtyard
     ):
         mask |= (np.abs(xs - cx) <= hx) & (np.abs(ys - cy) <= hy)
+    for cx, cy, hx, hy in BUILDING_CLEAR_BOXES:
+        mask &= (np.abs(xs - cx) > hx) | (np.abs(ys - cy) > hy)
     img = (mask.astype(np.uint8) * 255)
     Image.fromarray(img, "L").save(TERRAIN_DIR / "road_mask.png", optimize=True)
     print(f"  wrote road_mask.png ({mask.mean()*100:.2f}% road coverage)")
@@ -1407,13 +1514,8 @@ def main():
     (TERRAIN_DIR / "site_elevations.json").write_text(json.dumps(report, indent=2))
     write_preview(hq, report, road_info)
 
-    # Zero out mangrove mudflats around bridge approaches so mangrove trees/reeds never block crossings.
-    for cx, cy, hx, hy in (
-        (-1600, 2150, 420, 520),
-        (-1600, 9900, 420, 520),
-        (-6800, 5200, 440, 1040),
-        (5200, 6400, 440, 1040),
-    ):
+    # Keep the underlying mudflats outside the same deck footprints.
+    for cx, cy, hx, hy in WATERFRONT_CLEAR_BOXES:
         aux["mang_m"][(np.abs(GX - cx) <= hx) & (np.abs(GY - cy) <= hy)] = 0.0
 
     print("[7/7] splats + grass mask + road mask")

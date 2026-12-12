@@ -20,6 +20,18 @@ During World War II, **Dublon Island** (Japanese wartime name *Natsushima*, "Sum
 - **Nenengua Hilltop 12.7 cm Type 89 AA Battery & Truk Shinto Shrine**—four circular concrete gun revetments with twin-barrel 12.7 cm naval dual-purpose cannons, stereoscopic fire-control lookout, searchlight, generator house, barracks, and seven roadside hillside shelter caves
 - **4th Fleet Naval Hospital (Kuchua Peninsula)**—the largest Japanese naval hospital in Micronesia (29 buildings, 5 veranda-ringed ward pavilions, narrow-gauge railway to a rock-crushing platform, air-raid bunkers, and coastal pillboxes)
 
+### Crossing Mwanon Bay
+
+Allied engineers can build any of the three crossings from either bank. Look for a timber case marked with yellow chevrons at the broken end of the span. The construction icon on the Allied command map tracks availability. Completing a span removes both cases and its construction icon. They return when the span goes down.
+
+| Crossing | Map centre (X, Y) | Build time for one engineer | Route |
+| --- | --- | ---: | --- |
+| West Mangrove Footbridge | −6800, 5200 | 10 s | Western footpath through the mangroves |
+| Kuchua Stone Causeway | −1600, 5800 | 15 s | Central vehicle route to the gatehouse |
+| East Reef Footbridge | 5200, 6400 | 10 s | Eastern footpath across the sandbar |
+
+The terrain generator writes both the grass mask and the scatter exclusion mask. Keep the landings, deck and approaches in `WATERFRONT_CLEAR_BOXES` when moving a crossing. Regenerate terrain before running `scripts/build_greybox_map.py` so the stairs, piers and buildings use the new elevations.
+
 ### Visual & Atmospheric Identity (2003 W:ET Pacific Palette)
 
 Where **Iron Valley** evokes misty Central European farmland, slate roofs, stone villages, and alpine pine ridges, **Dublon Island** delivers a stark, iconic **South Pacific fortress contrast**:

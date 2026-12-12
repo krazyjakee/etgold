@@ -464,31 +464,83 @@ def build_shrine(b: BB):
     b.wall(T_SIDING, "x", -96, 96, 96 - 3, 6, F, WT)
     for xc in (-96 + 3, 96 - 3):
         b.wall(T_SIDING, "y", -21, 90, xc, 6, F, WT)
-    for k in range(4):  # lattice sliding doors parked aside
-        b.box(T_TIMBER, (48 + k * 1.5, -28 - k * 2, F), (94, -27 - k * 2, WT - 4), col=None, lod="lod0")
-    for x in (-96.0, -40.0, 40.0, 96.0):  # front veranda posts
-        b.post(T_TIMBER, x, -94, F, WT, w=10)
-    b.box(T_TIMBER, (-100, -98, WT - 10), (100, -90, WT), col=None, lod="lod0")
+    # Paired shoji panels slide wide of the door. Leave 90 u between veranda posts.
+    for side in (-1, 1):
+        x = side * 72
+        b.box(T_STUCCO_CREAM, (x - 22, -27, F), (x + 22, -25, WT - 5), col=None)
+        for dx in (-21, -11, 0, 11, 21):
+            b.box(T_TIMBER, (x + dx - 1, -30, F), (x + dx + 1, -27, WT - 4), col=None, lod="lod0")
+        for z in range(30, 135, 17):
+            b.box(T_TIMBER, (x - 22, -32, z), (x + 22, -30, z + 2), col=None, lod="lod0")
+        b.rail(T_TIMBER, (side * 112, -94), (side * 112, 96), PL, 30)
+    for x in (-96, -50, 50, 96):
+        b.post(T_TIMBER, x, -94, F, WT + 9, w=10)
+        for z, width in ((WT - 4, 16), (WT + 2, 24)):
+            b.box(T_FLOOR, (x - width / 2, -108, z), (x + width / 2, -80, z + 6), col=None)
+    b.box(T_TIMBER, (-128, -100, WT), (128, -88, WT + 10), col="wood")
     b.box(T_TIMBER, (-30, 60, F), (30, 84, F + 34), col="wood", lod="lod0")  # altar
     b.cyl(T_STEEL, (0, 72, F + 40), (0, 70, F + 40), 9, seg=16, col=None, lod="lod0")  # mirror
-    b.gable_roof(T_SHINGLE, -136, 136, -112, 112, WT, 176.0, axis="x", end_mat=T_TIMBER)
-    for x in (-64.0, -32.0, 0.0, 32.0, 64.0):  # katsuogi logs across the ridge
-        b.cyl(T_TIMBER, (x, -10, 178), (x, 10, 178), 4, seg=8, col=None, lod="lod0")
-    for xs in (-1, 1):  # chigi crossed finials
-        for s in (-1, 1):
-            m = Matrix.Translation((xs * 130, 0, 176)) @ Matrix.Rotation(math.radians(s * 30), 4, "X")
-            b.mbox(T_TIMBER, (-2, -3, 0), (2, 3, 16), m, col=None, lod="lod0")
+    # A curved shingle profile made of closed, adjoining strips. The end caps sweep
+    # upwards outside the posts. Give each strip its own solid roof hull for rain.
+    profile = [(0, 213), (44, 178), (88, 153), (122, 141), (152, 138)]
+    spans = [(-176, 15), (-126, 0), (126, 0), (176, 15)]
+    for side in (-1, 1):
+        for (y0, z0), (y1, z1) in zip(profile, profile[1:]):
+            for (x0, up0), (x1, up1) in zip(spans, spans[1:]):
+                b.hull(T_SHINGLE, [(x, side * y, z + up + t)
+                       for x, up in ((x0, up0), (x1, up1))
+                       for y, z in ((y0, z0), (y1, z1)) for t in (0, 9)], col="roof")
+            # Dark gable fascia and exposed rafter ends.
+            for x in range(-120, 121, 20):
+                b.hull(T_TIMBER, [(x + dx, side * y, z + dz)
+                       for dx in (-3, 3) for y, z in ((y0, z0), (y1, z1))
+                       for dz in (-6, 1)], col=None, lod="lod0")
+            for sign in (-1, 1):
+                b.hull(T_TIMBER, [(side * x, sign * y, z + dz)
+                       for x in (173, 179) for y, z in ((y0, z0), (y1, z1))
+                       for dz in (6, 17)], col=None)
+        # Close the gable ends below the curved roof.
+        for (y0, z0), (y1, z1) in zip(profile, profile[1:3]):
+            for sign in (-1, 1):
+                b.hull(T_SIDING, [(side * x, sign * y, h)
+                       for x in (88, 96) for y, z in ((y0, z0), (y1, z1))
+                       for h in (WT, z + 1)], col="wood")
+        b.box(T_TIMBER, (-99, side * 93 - 6, WT), (99, side * 93 + 6, 154), col="wood")
+        for (x0, up0), (x1, up1) in zip(spans, spans[1:]):
+            b.hull(T_TIMBER, [(x, side * y, z + up) for x, up in ((x0, up0), (x1, up1))
+                              for y in (148, 154) for z in (129, 144)], col=None)
+        for sign in (-1, 1):
+            m = Matrix.Translation((side * 150, 0, 226)) @ Matrix.Rotation(math.radians(sign * 37), 4, "X")
+            b.mbox(T_TIMBER, (-3, -3, -16), (3, 3, 42), m, col=None)
+    b.box(T_DARK, (-138, -8, 216), (138, 8, 230), col="roof")
+    for x in (-96, -48, 0, 48, 96):
+        b.cyl(T_TIMBER, (x, -26, 233), (x, 26, 233), 6, seg=10)
+        for side in (-1, 1):
+            b.cyl(T_FLOOR, (x, side * 26, 233), (x, side * 28, 233), 5, seg=10, lod="lod0")
 
 
 def build_torii(b: BB):
-    for x in (-56.0, 56.0):
-        b.cyl(T_CONC, (x, 0, 0), (x, 0, 172), 11, 9.5, seg=16, col="")
-        b.box(T_CONC, (x - 14, -14, -16), (x + 14, 14, 8), col="")  # base + -16 u skirt
-    b.box(T_CONC, (-74, -6, 138), (74, 6, 150), col="")  # nuki
-    b.box(T_CONC, (-6, -5, 150), (6, 5, 172), col=None)  # gakuzuka strut
-    b.box(T_CONC, (-74, -8, 172), (74, 8, 178), col="")  # shimaki
-    b.hull(T_CONC, [(x, y, z) for x in (-80, 80) for y in (-12, 12) for z in (178, 188)] +
-           [(x, y, 192) for x in (-80, 80) for y in (-12, 12)], col="")  # kasagi with upswept ends
+    for x in (-56, 56):
+        b.cyl(T_TIMBER, (x, 0, 6), (x, 0, 176), 11, 9.5, seg=16, col="wood")
+        b.box(T_STONE, (x - 14, -14, -16), (x + 14, 14, 8))
+        b.cyl(T_DARK, (x, 0, 8), (x, 0, 24), 12, seg=16)
+        b.box(T_FLOOR, (x - 15, -15, 164), (x + 15, 15, 173), col=None)
+    b.box(T_TIMBER, (-78, -6, 138), (78, 6, 150), col="wood")
+    b.box(T_TIMBER, (-6, -5, 150), (6, 5, 172), col="wood")
+
+    def sag(t):
+        return 123 + 14 * (t / 4) ** 2
+
+    for i in range(-4, 4):
+        b.cyl(T_FLOOR, (i * 13, -7, sag(i)), ((i + 1) * 13, -7, sag(i + 1)), 2.5, seg=8)
+        if i % 2:
+            for k in range(3):
+                x, z = i * 13 + (k % 2) * 3, sag(i) - k * 5
+                b.box(T_STUCCO, (x - 3, -9, z - 5), (x + 3, -8, z), col=None, lod="lod0")
+    for a, c in ((-92, -54), (-54, 54), (54, 92)):
+        for mat, z0, z1, width in ((T_TIMBER, 172, 181, 9), (T_DARK, 181, 189, 13)):
+            b.hull(mat, [(x, y, z + max(0, abs(x) - 54) * 0.22)
+                         for x in (a, c) for y in (-width, width) for z in (z0, z1)], col="wood")
     b.box(T_DARK, (-14, -7, 154), (14, -6, 168), col=None, lod="lod0")  # name tablet
 
 
@@ -510,10 +562,10 @@ PROPS = {
         "Natsushima school / municipal office: raised concrete verandah with posts, three classrooms with desks and wide window banks, end door, corrugated hipped roof."),
     "dublon_catholic_church": (build_church, (512, 288, 320),
         "Whitewashed gable church: front bell tower with entrance, belfry and spire with cross, enterable nave with pews, altar platform and communion rail, pointed window heads."),
-    "truk_shinto_shrine": (build_shrine, (288, 237, 196),
+    "truk_shinto_shrine": (build_shrine, (358, 308, 262),
         "Truk Shrine honden (9.0 x 7.4 m) on a stone plinth (floor z 24, foundation to -32 u): timber sanctuary with open front veranda, sliding lattice doors parked aside, altar and mirror, swept shingle gable roof with katsuogi and chigi."),
-    "truk_torii_gate": (build_torii, (160, 48, 192),
-        "Concrete torii gate: two columns on bases with -16 u foundation skirts, nuki tie beam, gakuzuka strut with name tablet, shimaki and upswept kasagi; 92 u clear walk-through."),
+    "truk_torii_gate": (build_torii, (184, 30, 198),
+        "Timber torii gate with shimenawa and paper streamers: two columns on bases with -16 u foundation skirts, nuki tie beam, gakuzuka strut with name tablet, shimaki and upswept kasagi; 90 u clear walk-through."),
 }
 
 # Every other building is enterable: raised +12..+24 u ground-floor slab with entry steps and a
@@ -559,8 +611,9 @@ def main() -> None:
             used |= {it[0] for it in b.items if it[0]}
             b.emit(collide=not lod1)
             print(f"[{name}] {'LOD1' if lod1 else 'LOD0'} triangles: {K.tri_count()} col pieces: {b.ncol}")
-            if not lod1 and "--no-preview" not in flags:
-                K.render_preview(pdir / "preview.png", samples=10)
+            if "--no-preview" not in flags:
+                sheet = "preview_lod1.png" if lod1 else "preview.png"
+                K.render_preview(pdir / sheet, samples=8, collision_panel=not lod1)
             out = OUT_DIR / (f"{name}_lod1.glb" if lod1 else f"{name}.glb")
             K.export_prop_glb(out, include_collision=not lod1)
         (pdir / "prop.toml").write_text(PROP_TOML.format(

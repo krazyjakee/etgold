@@ -380,7 +380,7 @@ pub(super) fn sample_chunk_subcells(
                 continue;
             };
             let base_normal_bevy = et_to_bevy_normal(n);
-            let soft_normal = base_normal_bevy.lerp(Vec3::Y, 0.55).normalize_or(Vec3::Y);
+            let soft_normal = base_normal_bevy.lerp(Vec3::Y, 0.18).normalize_or(Vec3::Y);
             samples.push(Some(SubcellSample {
                 x,
                 y,
@@ -576,10 +576,11 @@ pub(super) fn build_chunk_layer_mesh(
                     let mut dir = Vec3::new(a.cos(), 0.0, a.sin());
                     dir.y = -dir.dot(ground) / ground.y.max(0.1);
                     let plane_phase = phase + (plane_i as f32) * 1.05;
+                    let normal = sub.soft_normal.lerp(ground, 0.45) + dir.cross(Vec3::Y) * 0.24;
                     accum.push_quad(
                         root_local,
                         dir,
-                        sub.soft_normal,
+                        normal.normalize_or(Vec3::Y),
                         half_w,
                         height * h_mult,
                         plane_phase,

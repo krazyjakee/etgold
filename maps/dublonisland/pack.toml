@@ -378,6 +378,7 @@ alpha_cutoff = 0.35
 # Declarative Micronesian Tropical Foliage & Coastal Scatter (Batch 3A)
 # ==============================================================================
 [[world.scatter]]
+exclusion_mask = "terrain/scatter_exclusion.png"
 name = "coastal_coconut_palms"
 seed = 194401
 splat_channel = 0
@@ -421,6 +422,7 @@ lod1_dist = 2560.0
 gameplay_occluder = false
 
 [[world.scatter]]
+exclusion_mask = "terrain/scatter_exclusion.png"
 name = "tropical_jungle_canopy"
 seed = 194402
 splat_channel = 1
@@ -471,6 +473,7 @@ lod1_dist = 3072.0
 gameplay_occluder = true
 
 [[world.scatter]]
+exclusion_mask = "terrain/scatter_exclusion.png"
 name = "jungle_understory_cover"
 seed = 194403
 splat_channel = 1
@@ -514,6 +517,7 @@ lod1_dist = 2048.0
 gameplay_occluder = false
 
 [[world.scatter]]
+exclusion_mask = "terrain/scatter_exclusion.png"
 name = "mwanon_mangrove_belt"
 seed = 194404
 splat_channel = 3
@@ -536,6 +540,7 @@ lod1_dist = 3072.0
 gameplay_occluder = true
 
 [[world.scatter]]
+exclusion_mask = "terrain/scatter_exclusion.png"
 name = "volcanic_basalt_outcrops"
 seed = 194405
 splat_channel = 2
@@ -555,4 +560,30 @@ model = "models/dublonisland/foliage/basalt_outcrop_cliff.glb"
 weight = 1.0
 lod1_model = "models/dublonisland/foliage/basalt_outcrop_cliff_lod1.glb"
 lod1_dist = 3584.0
+gameplay_occluder = true
+
+# Small talus shelves below the large columnar formations.
+[[world.scatter]]
+name = "basalt_scree"
+exclusion_mask = "terrain/scatter_exclusion.png"
+seed = 194406
+splat_channel = 2
+min_spacing = 148.0
+density = 0.48
+# Each outcrop uses a separate collision hull per basalt column. Leave room for
+# the tunnel kit and building interiors, which compile after scattered instances.
+max_count = 290
+min_slope_deg = 18.0
+max_slope_deg = 48.0
+min_z = 120.0
+max_z = 2400.0
+scale_range = [0.20, 0.46]
+z_offset = -14.0
+clearance = 208.0
+
+[[world.scatter.props]]
+model = "models/dublonisland/foliage/basalt_outcrop_cliff.glb"
+weight = 1.0
+lod1_model = "models/dublonisland/foliage/basalt_outcrop_cliff_lod1.glb"
+lod1_dist = 1792.0
 gameplay_occluder = true

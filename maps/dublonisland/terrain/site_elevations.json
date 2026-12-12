@@ -35,12 +35,12 @@
     {
       "name": "Dublon Town Center (flag_dublon_town)",
       "center": [
-        1400.0,
+        1656.0,
         -4800.0
       ],
       "sampled_z": 96.01,
       "target_z": 96,
-      "max_abs_dev_over_pad": 0.009,
+      "max_abs_dev_over_pad": 1.928,
       "flat_ok": true,
       "contract": {
         "center": [
@@ -48,7 +48,7 @@
           -4800
         ],
         "z": 96,
-        "radius": "2200 x 1500 (half extents)"
+        "radius": "4912 x 3000 including the warehouse ramps"
       }
     },
     {
@@ -159,7 +159,7 @@
       ],
       "sampled_z": 384.01,
       "target_z": 384,
-      "max_abs_dev_over_pad": 0.014,
+      "max_abs_dev_over_pad": 1.986,
       "flat_ok": true,
       "contract": {
         "center": [
@@ -207,11 +207,12 @@
           17400
         ],
         "z": 720,
-        "radius": 1500
+        "radius": 1300
       },
       "shares_edge_with": [
         "Tunnel 4: Citadel Top Portal Forecourt"
-      ]
+      ],
+      "adjustment": "Keep the southern yard clear of the raised citadel stairwell and portal rim."
     },
     {
       "name": "4th Fleet Naval Hospital (flag_hospital)",
@@ -442,6 +443,66 @@
       "adjustment": "640 u N-S gap in a wadeable coral sandbar (crest Z=-16) spanning the bay at X=5200"
     },
     {
+      "name": "Kokuso landing",
+      "center": [
+        -5530.0,
+        -17070.0
+      ],
+      "sampled_z": 60.01,
+      "target_z": 60,
+      "max_abs_dev_over_pad": 0.009,
+      "flat_ok": true,
+      "contract": {}
+    },
+    {
+      "name": "Fuel landing",
+      "center": [
+        -3600.0,
+        -9330.0
+      ],
+      "sampled_z": 60.01,
+      "target_z": 60,
+      "max_abs_dev_over_pad": 0.009,
+      "flat_ok": true,
+      "contract": {}
+    },
+    {
+      "name": "Signal landing",
+      "center": [
+        1400.0,
+        11240.0
+      ],
+      "sampled_z": 68.01,
+      "target_z": 68,
+      "max_abs_dev_over_pad": 0.009,
+      "flat_ok": true,
+      "contract": {}
+    },
+    {
+      "name": "North landing",
+      "center": [
+        -4600.0,
+        13635.0
+      ],
+      "sampled_z": 60.01,
+      "target_z": 60,
+      "max_abs_dev_over_pad": 0.009,
+      "flat_ok": true,
+      "contract": {}
+    },
+    {
+      "name": "Hospital landing",
+      "center": [
+        8600.0,
+        13865.0
+      ],
+      "sampled_z": 60.01,
+      "target_z": 60,
+      "max_abs_dev_over_pad": 0.009,
+      "flat_ok": true,
+      "contract": {}
+    },
+    {
       "name": "West Seaplane Ramp",
       "center": [
         -10000.0,
@@ -583,7 +644,7 @@
       ],
       "sampled_z": 160.01,
       "target_z": 160,
-      "max_abs_dev_over_pad": 0.01,
+      "max_abs_dev_over_pad": 1.99,
       "flat_ok": true,
       "contract": {
         "center": [
@@ -643,7 +704,7 @@
       ],
       "sampled_z": 128.01,
       "target_z": 128,
-      "max_abs_dev_over_pad": 0.01,
+      "max_abs_dev_over_pad": 1.99,
       "flat_ok": true,
       "contract": {
         "center": [
@@ -662,7 +723,7 @@
       ],
       "sampled_z": 128.01,
       "target_z": 128,
-      "max_abs_dev_over_pad": 0.01,
+      "max_abs_dev_over_pad": 1.99,
       "flat_ok": true,
       "contract": {
         "center": [
@@ -681,7 +742,7 @@
       ],
       "sampled_z": 324.01,
       "target_z": 324,
-      "max_abs_dev_over_pad": 0.013,
+      "max_abs_dev_over_pad": 1.987,
       "flat_ok": true,
       "contract": {
         "center": [
@@ -700,7 +761,7 @@
       ],
       "sampled_z": 324.01,
       "target_z": 324,
-      "max_abs_dev_over_pad": 0.013,
+      "max_abs_dev_over_pad": 1.987,
       "flat_ok": true,
       "contract": {
         "center": [
@@ -719,7 +780,7 @@
       ],
       "sampled_z": 512.02,
       "target_z": 512,
-      "max_abs_dev_over_pad": 0.016,
+      "max_abs_dev_over_pad": 1.984,
       "flat_ok": true,
       "contract": {
         "center": [
@@ -738,7 +799,7 @@
       ],
       "sampled_z": 720.02,
       "target_z": 720,
-      "max_abs_dev_over_pad": 0.019,
+      "max_abs_dev_over_pad": 1.981,
       "flat_ok": true,
       "contract": {
         "center": [
@@ -925,8 +986,8 @@
       "name": "Tunnel 2b: SW Apron Flank Drift (roof +240, req >= +360)",
       "floor_z": 72.0,
       "required_surface_z": 360.0,
-      "min_surface_z_over_interior": 433.8,
-      "min_overburden_u": 361.8,
+      "min_surface_z_over_interior": 434.0,
+      "min_overburden_u": 362.0,
       "overburden_ok": true
     },
     {
@@ -941,17 +1002,17 @@
       "name": "Tunnel 3b: Roro Underground HQ SE Flank (roof +536, req >= +660)",
       "floor_z": 384.0,
       "required_surface_z": 660.0,
-      "min_surface_z_over_interior": 429.5,
-      "min_overburden_u": 45.5,
-      "overburden_ok": false
+      "min_surface_z_over_interior": 660.0,
+      "min_overburden_u": 276.0,
+      "overburden_ok": true
     },
     {
       "name": "Tunnel 4: Hilltop Bunker + Citadel Stairs (roof +680..+880, req >= +960)",
       "floor_z": 512.0,
       "required_surface_z": 960.0,
-      "min_surface_z_over_interior": 720.0,
-      "min_overburden_u": 208.0,
-      "overburden_ok": false
+      "min_surface_z_over_interior": 1008.0,
+      "min_overburden_u": 496.0,
+      "overburden_ok": true
     }
   ],
   "roads": {
@@ -1006,12 +1067,32 @@
           -6000
         ],
         [
+          -400,
+          -5000
+        ],
+        [
+          200,
+          -4850
+        ],
+        [
           1400,
           -4800
         ],
         [
+          2360,
+          -4770
+        ],
+        [
+          2630,
+          -4440
+        ],
+        [
           3600,
           -4500
+        ],
+        [
+          4300,
+          -4700
         ],
         [
           4700,
@@ -1023,7 +1104,7 @@
         ]
       ],
       "max_grade": 0.13,
-      "length": 22782.7
+      "length": 23352.3
     },
     "fuel_dock_spur": {
       "points": [
@@ -1043,6 +1124,20 @@
       "max_grade": 0.13,
       "length": 1703.3
     },
+    "fuel_landing": {
+      "points": [
+        [
+          -3600,
+          -9250
+        ],
+        [
+          -3600,
+          -8250
+        ]
+      ],
+      "max_grade": 0.12,
+      "length": 1000.0
+    },
     "nenengua_climb": {
       "points": [
         [
@@ -1054,8 +1149,12 @@
           -3200
         ],
         [
+          5730,
+          -2400
+        ],
+        [
           6200,
-          -1600
+          -2290
         ],
         [
           7200,
@@ -1107,7 +1206,25 @@
         ]
       ],
       "max_grade": 0.13,
-      "length": 16792.0
+      "length": 16137.1
+    },
+    "warehouse_lane": {
+      "points": [
+        [
+          4300,
+          -4700
+        ],
+        [
+          4230,
+          -5220
+        ],
+        [
+          4048,
+          -5220
+        ]
+      ],
+      "max_grade": 0.018,
+      "length": 706.7
     },
     "battery_north_switchback": {
       "points": [
@@ -1384,26 +1501,38 @@
           14000
         ],
         [
-          -4100,
-          14200
+          -4600,
+          13660
         ],
         [
-          -3500,
-          13500
+          -4020,
+          13570
+        ],
+        [
+          -3630,
+          13020
+        ],
+        [
+          -3110,
+          12500
+        ],
+        [
+          -2620,
+          12400
         ],
         [
           -2000,
-          13200
+          12740
         ]
       ],
       "max_grade": 0.13,
-      "length": 15413.2
+      "length": 15713.1
     },
     "hq_gatehouse": {
       "points": [
         [
           -2000,
-          13200
+          12740
         ],
         [
           -1700,
@@ -1415,13 +1544,17 @@
         ]
       ],
       "max_grade": 0.13,
-      "length": 2835.3
+      "length": 2390.3
     },
     "citadel_road": {
       "points": [
         [
           -2000,
-          13200
+          12740
+        ],
+        [
+          -1360,
+          12820
         ],
         [
           -1000,
@@ -1445,7 +1578,7 @@
         ]
       ],
       "max_grade": 0.13,
-      "length": 6529.2
+      "length": 7186.1
     },
     "t4_south_spur": {
       "points": [
@@ -1484,7 +1617,7 @@
           15820
         ]
       ],
-      "max_grade": 0.0,
+      "max_grade": 0.003,
       "length": 1615.2
     },
     "t3_se_spur": {
@@ -1494,16 +1627,20 @@
           5800
         ],
         [
-          -11800,
+          -11460,
           5100
+        ],
+        [
+          -11460,
+          4390
         ],
         [
           -12080,
           4440
         ]
       ],
-      "max_grade": 0.441,
-      "length": 1416.9
+      "max_grade": 0.096,
+      "length": 2110.2
     },
     "t3_west_spur": {
       "points": [
@@ -1527,7 +1664,11 @@
       "points": [
         [
           -2000,
-          13200
+          12740
+        ],
+        [
+          -1360,
+          12820
         ],
         [
           0,
@@ -1559,13 +1700,53 @@
         ]
       ],
       "max_grade": 0.13,
-      "length": 13024.9
+      "length": 13009.9
+    },
+    "signal_landing": {
+      "points": [
+        [
+          1400,
+          11320
+        ],
+        [
+          1330,
+          12580
+        ]
+      ],
+      "max_grade": 0.113,
+      "length": 1261.9
+    },
+    "hospital_landing": {
+      "points": [
+        [
+          8600,
+          13900
+        ],
+        [
+          8000,
+          14100
+        ],
+        [
+          7440,
+          14500
+        ]
+      ],
+      "max_grade": 0.128,
+      "length": 1320.6
     },
     "hospital_depot": {
       "points": [
         [
-          11000,
-          15600
+          9800,
+          15200
+        ],
+        [
+          11580,
+          15120
+        ],
+        [
+          11780,
+          15880
         ],
         [
           12000,
@@ -1585,7 +1766,7 @@
         ]
       ],
       "max_grade": 0.18,
-      "length": 4756.7
+      "length": 6577.9
     }
   },
   "peaks": [
@@ -1626,7 +1807,7 @@
     ],
     "pads_all_flat_within_2u": true,
     "tile_seam_mismatched_samples": 0,
-    "max_slope_deg": 77.5
+    "max_slope_deg": 77.0
   },
   "probes": [
     {
@@ -1726,7 +1907,7 @@
         -2800
       ],
       "target": -224,
-      "sampled_z": 251.99
+      "sampled_z": 248.25
     },
     {
       "name": "Kuchua causeway centre span (bay floor)",
@@ -1780,7 +1961,7 @@
         7000
       ],
       "target": -40,
-      "sampled_z": -39.66
+      "sampled_z": -39.75
     },
     {
       "name": "E sandbar crest sample",

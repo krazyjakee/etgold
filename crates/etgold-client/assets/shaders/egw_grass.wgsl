@@ -81,7 +81,9 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
         vec4<f32>(v.position, 1.0),
     ).xyz;
 
-    let dist = length(view.world_position - world_pos);
+    // Shadow views use the same LOD origin as the gameplay camera. Keep the
+    // wind phase and sinking animation aligned with the visible blades.
+    let dist = length(view.lod_view_world_position - world_pos);
     let fade_start = egw_grass.fade_params.x;
     let fade_end = max(egw_grass.fade_params.y, fade_start + 1.0);
     let dist_fade = 1.0 - smoothstep(fade_start, fade_end, dist);
@@ -144,7 +146,12 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     out.world_normal = wn;
 }
 @if(VERTEX_COLORS) {
-    out.color = vec4<f32>(tint, dist_fade);
+    var coverage = dist_fade;
+@if(PREPASS_PIPELINE && VIEW_PROJECTION_ORTHOGRAPHIC) {
+    // Dither away the shadow before its chunk leaves the CPU caster budget.
+    coverage = min(coverage, 0.30 * (1.0 - smoothstep(480.0, 832.0, dist)));
+}
+    out.color = vec4<f32>(tint, coverage);
 }
 @if(VERTEX_OUTPUT_INSTANCE_INDEX) {
     out.instance_index = vertex_no_morph.instance_index;
@@ -217,14 +224,16 @@ fn fragment(
 @if(!PREPASS_PIPELINE || NORMAL_PREPASS_OR_DEFERRED_PREPASS) {
     base_n = in.world_normal;
 }
-    let flipped_n = select(-base_n, base_n, is_front);
-    // Bias normal upward so double-sided crossed blades never turn harshly dark on shadow side.
-    let world_n = normalize(flipped_n * 0.55 + vec3<f32>(0.0, 0.85, 0.0));
+    // Each card carries a terrain normal with a small azimuthal offset. Both
+    // sides represent the same tuft, so viewing the back must not invert the slope.
+    let world_n = normalize(base_n);
+    let root_ao = mix(0.55, 1.0, smoothstep(0.0, 0.55, 1.0 - uv.y));
 
 @if(PREPASS_PIPELINE) {
 @if(DEFERRED_PREPASS) {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     pbr_input.material.base_color = vec4<f32>(texel.rgb * tint, 1.0);
+    pbr_input.diffuse_occlusion *= vec3<f32>(root_ao);
     pbr_input.N = world_n;
     pbr_input.world_normal = world_n;
     return deferred_output(in, pbr_input);
@@ -241,6 +250,7 @@ fn fragment(
 } @else {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     pbr_input.material.base_color = vec4<f32>(texel.rgb * tint, 1.0);
+    pbr_input.diffuse_occlusion *= vec3<f32>(root_ao);
     pbr_input.N = world_n;
     pbr_input.world_normal = world_n;
 

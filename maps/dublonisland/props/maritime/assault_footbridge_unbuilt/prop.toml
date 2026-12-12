@@ -1,0 +1,37 @@
+# Dublon Island maritime / flag / objective prop. Built by ../build_maritime.py.
+
+[prop]
+map = "dublonisland"
+name = "assault_footbridge_unbuilt"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [600.0, 106.0, 324.0]
+forward_axis = "+X"
+description = "Mwanon Bay timber trestle stubs with marked engineer chests on both banks."
+
+[[material]]
+slot = "dublon_ochre"
+name = "dublon_ochre"
+source = "factor"
+
+[[material]]
+slot = "ametal_m04a"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "wood_c01"
+source = "vfs"
+vfs_path = "textures/town_wood/wood_c01"
+
+[[material]]
+slot = "wood_m02"
+source = "vfs"
+vfs_path = "textures/wood/wood_m02"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

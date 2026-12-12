@@ -7,8 +7,9 @@ prop.toml (+ preview.png).
   wharf_crane_10t        Kokuso dock tower crane: concrete plinth, lattice tower (solid thin
                          corner posts + col_clip_metal volume), slewing ring, solid cab,
                          horizontal truss jib (col_clip_metal) with counterweight and hook.
+  assault_footbridge_unbuilt   timber trestle stubs and construction cases on both banks.
   seaplane_wreck_jake    bomb-damaged Aichi E13A-type floatplane on the apron: scorched
-                         fuselage, broken drooping port wing, twin floats (solid col_metal).
+                         fuselage, buckled port wing with torn skin and exposed ribs, twin floats (solid col_metal).
   ijn_cipher_books       two bound codebooks + brass dispatch case (carryable, no collision).
   flagpole_axis / _allies / _neutral   octagonal plinth, steel pole, wind-swayed banner
                          (col on plinth + pole only).
@@ -105,6 +106,27 @@ def build_crane(b: BB):
     b.cyl(T_RUST, (86, -1, 160), (86, 1, 160), 6, seg=10, col=None, lod="lod0")
 
 
+def build_landing(b: BB, lod1=False):
+    """Match the built timber span's 96 u deck and 100 u trestle pitch."""
+    for x in (-250, -150, -50, 50, 150, 250):
+        end = abs(x) == 250
+        for side in (-1, 1):
+            y = side * 40
+            top = 54 if end else (18 + (x + side * 5) % 17)
+            b.cyl(K.TEX_TIMBER, (x, y, -200), (x, y, top), 8, 7, seg=8, col="wood")
+        if end:
+            b.box(K.TEX_PLANKS, (x - 8, -53, 54), (x + 8, 53, 60), col="wood")
+    for sign in (-1, 1):
+        x = sign * 265
+        b.box(K.TEX_DECK, (x - 35, -48, 60), (x + 35, 48, 72), col="wood")
+        for y in (-40, 36):
+            b.box(K.TEX_PLANKS, (x - 33, y, 72), (x + 33, y + 6, 80), col="wood")
+        if not lod1:
+            prop_lib.add_col_box(f"chest_{sign}", (x, 0, 97), (44, 56, 50), surface="wood")
+    b.emit(collide=not lod1)
+    K.engineer_cases(b.m, [(-265, 0, 72), (265, 0, 72)], lod1)
+
+
 # =============================================================================================
 # Jake floatplane wreck
 # =============================================================================================
@@ -118,7 +140,7 @@ def loft(acc: Acc, sections, n=12):
         for k in range(n):
             k1 = (k + 1) % n
             acc.poly([r0[k], r1[k], r1[k1], r0[k1]])
-    for r, s in ((rings[0], -1), (rings[-1], 1)):
+    for r, s in ((rings[0], 1), (rings[-1], -1)):
         acc.poly(r if s > 0 else list(reversed(r)))
     return rings
 
@@ -152,9 +174,22 @@ def build_jake(b: BB, lod1=False):
                     pts.append(m @ Vector((x, y, z + dz)))
         acc.hull(pts)
         return pts
-    wpts = [wing_panel(wing, -224, -26, 46, 84, 60), wing_panel(wing, 26, 120, 84, 70, 60)]
+    wpts = [wing_panel(wing, -224, 0, 46, 84, 60), wing_panel(wing, 0, 120, 84, 70, 60)]
     hinge = Matrix.Translation((0, 120, 60)) @ Matrix.Rotation(math.radians(28), 4, "X") @ Matrix.Translation((0, -120, -60))
     wpts.append(wing_panel(scorch, 120, 224, 70, 46, 60, hinge))
+    # Continuous centre spar and root fairings carry both wings into the belly.
+    wing.box((-3, 0, 67), (80, 24, 10))
+    for side in (-1, 1):
+        wing.hull([(x, side * y, z) for x in (-38, 32)
+                   for y, z in ((8, 65), (28, 65), (10, 82))])
+    # Peeled skin and exposed ribs at the kink. The underlying wing stays closed.
+    torn = Acc("torn_skin", b.m.vfs(T_RUST), units_per_tile=48.0)
+    for i, x in enumerate((-26, -10, 6, 22)):
+        torn.prism((x, 105, 66), (x, 140, 77), 3.0, 3.0)
+        if not lod1:
+            torn.hull([(x + dx, y, z + dz) for dx, y, z in
+                       ((-6, 100, 65), (6, 101, 65), (5, 117, 76 + 3 * i), (-3, 122, 73))
+                       for dz in (0, 1)])
     tail = Acc("tail", dark, units_per_tile=64.0)
     tail.hull([(x, y, z) for x in (-186, -150) for y in (-2, 2) for z in (96,)] + [(-184, y, 128) for y in (-1.5, 1.5)] +
               [(-168, y, 124) for y in (-1.5, 1.5)])
@@ -167,11 +202,11 @@ def build_jake(b: BB, lod1=False):
         fs = [(150 - crush, yc, 18 - crush * 0.6, 3, 3), (130, yc, 17, 12, 13), (90, yc, 16, 15, 16), (20, yc, 16, 15, 16),
               (-40, yc, 15, 12, 14), (-100, yc, 13, 6, 8), (-120, yc, 12, 2, 3)]
         fl_rings.append(loft(floats, fs, n))
-        for x in (70.0, -10.0):  # float struts up to the wing / fuselage
+        for x in (24.0, -10.0):  # float struts up to the wing / fuselage
             strut(b, T_DARK, (x, yc, 30), (x + 6, yc * 0.6, 60), 3.0)
             strut(b, T_DARK, (x, yc, 30), (x, yc, 60), 3.0)
-    for a in (fus, scorch, canopy, cowl, wing, tail, floats):
-        K.link_acc(a, recalc=True, sharp_deg=40.0)
+    for a in (fus, scorch, canopy, cowl, wing, tail, floats, torn):
+        K.link_acc(a, outward=True, sharp_deg=40.0)
     b.emit(collide=False)  # float struts
     if not lod1:
         def ring_pts(rings, idxs):
@@ -292,8 +327,10 @@ def build_gate_pillars(b: BB, lod1=False):
 PROPS = {
     "wharf_crane_10t": ("bb", build_crane, (192, 192, 320), True, False,
         "Kokuso dock 10-ton tower crane: concrete plinth, lattice tower (solid corner posts + clip volume), slewing ring, solid cab, horizontal truss jib with counterweight, A-frame ties, trolley and hook."),
+    "assault_footbridge_unbuilt": ("raw", build_landing, (600, 106, 324), True, False,
+        "Mwanon Bay timber trestle stubs with marked engineer chests on both banks."),
     "seaplane_wreck_jake": ("raw", build_jake, (384, 448, 128), True, False,
-        "Bomb-damaged Aichi E13A-type floatplane wreck: scorched tail, bent propeller, broken drooping port wing, crushed float nose; solid metal cover hulls on floats, fuselage and wings."),
+        "Bomb-damaged Aichi E13A-type floatplane wreck: scorched tail, bent propeller, buckled port wing with torn skin and exposed ribs, crushed float nose; solid metal cover hulls on floats, fuselage and wings."),
     "ijn_cipher_books": ("raw", build_cipher_books, (28, 20, 14), False, False,
         "Two bound IJN 4th Fleet codebooks stamped 機密 tied with string, with a brass dispatch case (carryable, no collision)."),
     "flagpole_axis": ("flag", "axis", (48, 48, 160), True, True,
@@ -347,8 +384,9 @@ def main() -> None:
                         if ms is not None:
                             mats[ms.name] = ms.get("etgold_material_source", "")
             print(f"[{name}] {'LOD1' if lod1 else 'LOD0'} triangles: {K.tri_count()}")
-            if not lod1 and "--no-preview" not in flags:
-                K.render_preview(HERE / name / "preview.png", samples=10, collision_panel=solid)
+            if "--no-preview" not in flags:
+                sheet = "preview_lod1.png" if lod1 else "preview.png"
+                K.render_preview(HERE / name / sheet, samples=8, collision_panel=solid and not lod1)
             K.export_prop_glb(OUT_DIR / (f"{name}_lod1.glb" if lod1 else f"{name}.glb"), include_collision=not lod1)
         write_toml(name, dims, solid, sway, desc, mats)
 

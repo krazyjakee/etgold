@@ -35,6 +35,12 @@ TEX_SANDBAG = "textures/props/bags_m01"
 TEX_WATER = "textures/liquids_sd/siwa_water"
 TEX_CAULK = "textures/common/caulk"
 TEX_TRIGGER = "textures/common/trigger"
+TEX_TEAK = "textures/wood/wood_m13"
+TEX_BOARDS = "textures/town_wood/wood_c01"
+TEX_TIN = "textures/miltary_wall/mroof_m01a"
+TEX_RUST = "textures/metal_misc/metal_m06"
+TEX_LIME = "textures/egypt_walls_sd/stucco01"
+TEX_MOSS = "textures/dublonisland/tropical_jungle_albedo"
 TEX_ORIGIN = "textures/common/origin"
 TEX_CLIP = "textures/common/clip"
 TEX_LADDER = "textures/common/ladder"
@@ -58,6 +64,7 @@ def box_brush(
     top_tex: str | None = None,
     bottom_tex: str | None = None,
     top_plane: tuple[float, float, float] | None = None,
+    top_uv: str = "0 0 0 1 1",
 ) -> str:
     """Box brush with an optional sloped top specified by SW, NW and SE heights."""
     x0, x1 = min(x0, x1), max(x0, x1)
@@ -76,7 +83,7 @@ def box_brush(
         f"( {fx0} {fy0} {fz0} ) ( {fx0} {fy0} {fz1} ) ( {fx1} {fy0} {fz0} ) {tex} 0 0 0 1 1",
         f"( {fx0} {fy1} {fz0} ) ( {fx1} {fy1} {fz0} ) ( {fx0} {fy1} {fz1} ) {tex} 0 0 0 1 1",
         f"( {fx0} {fy0} {fz0} ) ( {fx1} {fy0} {fz0} ) ( {fx0} {fy1} {fz0} ) {bt} 0 0 0 1 1",
-        f"( {fx0} {fy0} {sw} ) ( {fx0} {fy1} {nw} ) ( {fx1} {fy0} {se} ) {tt} 0 0 0 1 1",
+        f"( {fx0} {fy0} {sw} ) ( {fx0} {fy1} {nw} ) ( {fx1} {fy0} {se} ) {tt} {top_uv}",
     ]
     return "{\n" + "\n".join(planes) + "\n}"
 
@@ -231,27 +238,98 @@ def pier_ladder_brushes(
     return out
 
 
-def pier_brushes(
-    cx: float,
-    cy: float,
-    sx: float,
-    sy: float,
-    deck_z: float = 64.0,
-    seabed_z: float = -224.0,
-    tex_deck: str = TEX_CONCRETE,
-    tex_pile: str = TEX_WOOD,
-) -> list[str]:
-    """Concrete pier deck supported by corner/intermediate pilings + climbable water ladders."""
+def lean_to(cx, cy, z, width, depth, roof=TEX_TIN):
+    """Open-sided rain shelter. Leave the centre clear under the eaves."""
+    x0, x1 = cx - width / 2, cx + width / 2
+    y0, y1 = cy - depth / 2, cy + depth / 2
+    out = [box_brush(x0 - 12, y0 - 12, z + 120, x1 + 12, y1 + 12, z + 146,
+                     roof, top_plane=(z + 128, z + 146, z + 128))]
+    for y in (y0, y1):
+        for x in (x0, x1):
+            out.append(box_brush(x - 5, y - 5, z - 4, x + 5, y + 5, z + 112, TEX_TEAK))
+        out.append(box_brush(x0 - 8, y - 6, z + 112, x1 + 8, y + 6, z + 120, TEX_WOOD))
+    return out
+
+
+def pier_brushes(cx, cy, sx, sy, deck_z, style):
+    """Deck panels, repair seams and tide-stained supports in pier-local coordinates."""
     x0, x1 = cx - sx / 2, cx + sx / 2
     y0, y1 = cy - sy / 2, cy + sy / 2
-    out = [box_brush(x0, y0, deck_z - 24, x1, y1, deck_z, tex_deck)]
-    nx = max(2, int(sx // 512) + 1)
-    ny = max(2, int(sy // 512) + 1)
-    for ix in range(nx):
-        px = x0 + 32 + ix * (sx - 64) / max(1, nx - 1)
-        for iy in range(ny):
-            py = y0 + 32 + iy * (sy - 64) / max(1, ny - 1)
-            out.append(box_brush(px - 16, py - 16, seabed_z, px + 16, py + 16, deck_z - 24, tex_pile))
+    out = []
+    z = deck_z
+    half, length = min(sx, sy) / 2, max(sx, sy)
+    timber = style in ("hospital", "signal", "cove", "coal")
+    seed = int(abs(cx) + abs(cy)) // 100
+
+    def part(u0, v0, low, u1, v1, high, mat, uv="0 0 0 1 1"):
+        # u across, v along. On the west pier v increases towards the shore.
+        if sx > sy:
+            u0, v0, u1, v1 = v0, u0, v1, u1
+        out.append(box_brush(cx + u0, cy + v0, low, cx + u1, cy + v1, high, mat, top_uv=uv))
+
+    top = TEX_BOARDS if timber else TEX_CONCRETE
+    core = TEX_STONE if style == "cove" else TEX_TEAK if timber else TEX_CONCRETE_ALT
+    part(-half, -length / 2, z - 24, half, length / 2, z - 7, core)
+    # A continuous subdeck under flush planks. Short dark seams interrupt long runs
+    # without adding raised collision strips or holes between neighbouring boards.
+    count = round(length / (35 if timber else 232))
+    for i in range(count):
+        v = length * (i / count - 0.5)
+        end = length * ((i + 1) / count - 0.5)
+        seam = 1 if timber else 4
+        wear = (i * 37 + seed * 13 + i * i) % 19
+        mat = top
+        if timber and wear < 5:
+            mat = TEX_WOOD if wear < 3 else TEX_PLANK
+        elif not timber and i == count // 3:
+            mat = TEX_RUST if style == "fuel" else "textures/miltary_wall/concrete_c05"
+        angle = 90 if sx > sy else 0
+        uv = f"{(i * 53 + seed) % 128} {(i * 79) % 128} {angle} 0.7 0.7"
+        part(-half, v, z - 7, half, end - seam, z, mat, uv)
+        part(-half, end - seam, z - 7, half, end, z, TEX_TEAK if timber else TEX_METAL_DARK)
+
+    bays = max(3, round(length / (348 if timber else 466)))
+    for i in range(bays + 1):
+        v = 32 - length / 2 + i * (length - 64) / bays
+        for side in (-1, 1):
+            u = side * (half - 30)
+            tide = 5 + (17 * i + 3 * side + seed) % 12
+            for low, high, mat in ((-224, -10, TEX_TEAK), (-10, tide, TEX_MOSS),
+                                   (tide, z - 24, TEX_WOOD if timber else TEX_CONCRETE_ALT)):
+                part(u - 14, v - 14, low, u + 14, v + 14, high, mat)
+            # Leave both quarter-point ladders clear.
+            if abs(abs(v) - length / 4) < 84:
+                continue
+            if (i + side + seed) % 3 or i in (0, bays):
+                f = side * (half + 6)
+                part(f - 6, v - 10, -22, f + 6, v + 10, z + 6, TEX_TEAK)
+                part(f - 7, v - 11, z + 6, f + 7, v + 11, z + 10, TEX_RUST)
+            if i in (0, bays) or (i + side) % 3 == 0:
+                u = side * (half - 18)
+                part(u - 7, v - 7, z, u + 7, v + 7, z + 15, TEX_METAL_DARK)
+                part(u - 10, v - 12, z + 15, u + 10, v + 12, z + 19, TEX_RUST)
+
+    if style == "fuel":
+        for u in (half - 34, half - 16):
+            # Route the line below deck past each ladder exit.
+            for a, b in ((-630, -474), (-326, 326), (474, 580)):
+                part(u - 6, a, z + 8, u + 6, b, z + 20, TEX_RUST)
+                for v in (a, b - 9):
+                    part(u - 8, v, z, u + 8, v + 9, z + 22, TEX_METAL_DARK)
+    elif style == "hospital":
+        out.extend(lean_to(cx - 61, cy + 58, z, 72, 192))
+        part(-88, -14, z, -62, 132, z + 19, TEX_WOOD)
+    elif style == "north":
+        # Cantilevered loading bay on the side facing the depot.
+        part(half, -185, z - 24, half + 106, 162, z, TEX_CONCRETE_ALT)
+        for v in (-152, 128):
+            part(half + 54, v - 14, -224, half + 82, v + 14, z - 24, TEX_WOOD)
+    elif style == "signal":
+        part(-half + 12, 122, z, -half + 22, 132, z + 182, TEX_TEAK)
+        part(-half + 3, 121, z + 158, -half + 60, 133, z + 166, TEX_LIME)
+    elif style == "seaplane":
+        for u in (-97, 97):
+            part(u - 3, -968, z, u + 3, 916, z + 2, TEX_METAL_DARK)
     # Mount climbable water ladders along both long flanks so swimmers can always climb onto the jetty!
     if sy >= sx:
         offsets = (-sy * 0.25, sy * 0.25) if sy >= 1200 else (0.0,)
@@ -266,34 +344,119 @@ def pier_brushes(
     return out
 
 
-def airstrip_brushes(
-    x0: float,
-    y0: float,
-    x1: float,
-    y1: float,
-    ground_z: float,
-) -> list[str]:
-    """Ground-level concrete airstrip along X: a dark slab 4 u proud of the flat pad it sits on
-    (a lip tall enough that it never Z-fights the sand) with pale edge lines,
-    threshold bars and centreline dashes raised 1 u so the strip reads as a runway from the air."""
-    top = ground_z + 4.0
-    mark = top + 1.0
-    cy = 0.5 * (y0 + y1)
-    out = [box_brush(x0, y0, ground_z - 16.0, x1, y1, top, TEX_CONCRETE_ALT)]
-    for ey in (y0 + 16.0, y1 - 32.0):
-        out.append(box_brush(x0 + 48.0, ey, top, x1 - 48.0, ey + 16.0, mark, TEX_CONCRETE))
-    bar_len, bar_w, bar_pitch = 192.0, 32.0, 48.0
-    n_bars = int((y1 - y0 - 96.0) // bar_pitch)
-    bars_y0 = cy - 0.5 * ((n_bars - 1) * bar_pitch + bar_w)
-    for bx in (x0 + 48.0, x1 - 48.0 - bar_len):
-        for i in range(n_bars):
-            by = bars_y0 + i * bar_pitch
-            out.append(box_brush(bx, by, top, bx + bar_len, by + bar_w, mark, TEX_CONCRETE))
-    dash_len, dash_pitch = 192.0, 384.0
-    dx = x0 + 48.0 + bar_len + 160.0
-    while dx + dash_len <= x1 - 48.0 - bar_len - 160.0:
-        out.append(box_brush(dx, cy - 12.0, top, dx + dash_len, cy + 12.0, mark, TEX_CONCRETE))
-        dx += dash_pitch
+def airstrip_brushes(x0, y0, x1, y1, z):
+    """The rolling surface and wheel marks are terrain. Keep all furniture off it."""
+    out = lean_to(520, -6110, z, 240, 126)
+    out.extend(lean_to(3480, -6120, z, 164, 108, TEX_BOARDS))
+    for x in (x0, x0 + 600, x1 - 600, x1):
+        for y in (y0 - 24, y1 + 24):
+            out.append(box_brush(x - 14, y - 6, z - 6, x + 14, y + 6, z + 9, TEX_TEAK))
+            out.append(box_brush(x - 16, y - 7, z + 9, x + 16, y + 7, z + 18, TEX_LIME))
+    # A striped, tapered windsock hangs downwind from the swivel.
+    out.append(box_brush(852, -6148, z - 6, 860, -6140, z + 208, TEX_WOOD))
+    out.append(box_brush(855, -6146, z + 191, 875, -6142, z + 195, TEX_METAL_DARK))
+
+    def edge(k):
+        return 18 * k, 193 - 1.1 * k * k, 14 - 1.8 * k
+
+    for i in range(5):
+        x, mid, r = edge(i)
+        xx, end, rr = edge(i + 1)
+        out.append(prism_brush_y(874, z, -6144 - r * 0.62, -6144 + r * 0.62,
+                                 [(x, mid - r), (xx, end - rr), (xx, end + rr), (x, mid + r)],
+                                 TEX_RUST if i % 2 == 0 else TEX_LIME))
+    return out
+
+
+def settlement_brushes(town, civil, shrine, ground_z):
+    """Low plot boundaries and open work spaces. Keep road crossings and entries clear."""
+    out = []
+
+    def fence(x, y, length, along_y=False):
+        count = math.ceil(length / 96)
+        for i in range(count + 1):
+            d = i * length / count
+            px, py = (x, y + d) if along_y else (x + d, y)
+            out.append(box_brush(px - 4, py - 4, town - 6, px + 4, py + 4, town + 46, TEX_TEAK))
+            if i < count:
+                end = length / count - 4
+                for h in (14, 32):
+                    if along_y:
+                        out.append(box_brush(px - 2, py + 4, town + h, px + 2, py + end,
+                                             town + h + 6, TEX_BOARDS))
+                    else:
+                        out.append(box_brush(px + 4, py - 2, town + h, px + end, py + 2,
+                                             town + h + 6, TEX_BOARDS))
+
+    # School yard, rear garden fences and a break for the lane to Comms Ridge.
+    fence(-440, -4530, 366, True)
+    fence(-440, -4164, 372)
+    fence(384, -4200, 260)
+    fence(1740, -4112, 280, True)
+    fence(1960, -4110, 330)
+    fence(422, -5380, 264)
+    fence(824, -5380, 168)
+    fence(2300, -5356, 138)
+    # Short clothes lines with linen and two open garden sheds.
+    for x, y in ((1830, -4190), (477, -5322)):
+        for dx in (0, 146):
+            out.append(box_brush(x + dx - 3, y - 3, town - 4, x + dx + 3, y + 3,
+                                 town + 84, TEX_WOOD))
+        out.append(box_brush(x + 3, y - 1, town + 78, x + 143, y + 1, town + 80, TEX_TEAK))
+        for dx, width, drop, cloth in ((9, 38, 36, TEX_LIME), (55, 28, 24, TEX_BOARDS),
+                                       (92, 45, 47, "textures/egypt_walls_sd/stucco02")):
+            out.append(box_brush(x + dx, y - 2, town + 78 - drop, x + dx + width, y + 2,
+                                 town + 78, cloth))
+    out.extend(lean_to(1940, -3860, town, 156, 92))
+    out.extend(lean_to(490, -5060, town, 122, 114, TEX_BOARDS))
+    # Sloping canvas awnings on two open shop fronts, below the existing balconies.
+    for x, y in ((600, -4528), (1400, -4128)):
+        for i in range(7):
+            a = x - 119 + 34 * i
+            out.append(box_brush(a, y - 82, town + 113, a + 34, y, town + 130,
+                                 TEX_LIME if i % 2 else "textures/egypt_walls_sd/stucco02",
+                                 top_plane=(town + 117, town + 130, town + 117)))
+    # Catholic church faces west. Leave a broad forecourt between the two wall returns.
+    for y in (-4990, -4600):
+        out.append(box_brush(2680, y - 8, town - 10, 3180, y + 8, town + 32, TEX_TOWN))
+        out.append(box_brush(2667, y - 13, town - 8, 2693, y + 13, town + 52, TEX_STONE))
+    # The gate opens onto a sheltered path at the civil hospital, with stepped
+    # retaining walls at the edge of the cut rather than a featureless round pad.
+    out.extend(lean_to(6200, -1918, civil, 158, 146))
+    for side in (-1, 1):
+        x = 6200 + side * 148
+        out.append(box_brush(x, -2074, civil - 24, x + side * 268, -2048, civil + 34, TEX_TOWN))
+        for i in range(4):
+            y = -2010 + i * 172
+            x = 6200 + side * (444 + 14 * (i % 2))
+            out.append(box_brush(x - 15, y, civil - 82, x + 15, y + 172, civil + 38 - 5 * i,
+                                 TEX_BASALT, top_tex=TEX_STONE))
+    # Stone-lined processional stairs. Moss on alternating coping stones, never
+    # in the walking lane. Terrace the outer courtyard to meet the jungle.
+    for side in (-1, 1):
+        y = -2800 + side * 82
+        for i in range(8):
+            x = 8000 + i * 87.5
+            top = shrine - (7 - i) * 30 + 18
+            out.append(box_brush(x, y - 16, top - 94, x + 87.5, y + 16, top, TEX_BASALT,
+                                 top_tex=TEX_MOSS if (i + side) % 3 == 0 else TEX_STONE))
+        for i in range(4):
+            x = 8900 + i * 146
+            y = -2800 + side * (320 + (i % 2) * 25)
+            bottom = min(shrine, ground_z(x, y), ground_z(x + 146, y)) - 64
+            out.append(box_brush(x, y - 18, bottom, x + 146, y + 18, shrine + 27, TEX_BASALT,
+                                 top_tex=TEX_STONE if i % 3 else TEX_MOSS))
+    # Stone purification basin off the south side of the approach, with a bamboo spout.
+    x, y = 8880, -2970
+    out.append(box_brush(x - 38, y - 24, shrine - 12, x + 38, y + 24, shrine + 30, TEX_STONE,
+                         top_tex="textures/dublonisland/lagoon_water"))
+    for side in (-1, 1):
+        out.append(box_brush(x - 38, y + side * 21 - 3, shrine + 30,
+                             x + 38, y + side * 21 + 3, shrine + 37, TEX_BASALT))
+        out.append(box_brush(x + side * 35 - 3, y - 18, shrine + 30,
+                             x + side * 35 + 3, y + 18, shrine + 37, TEX_BASALT))
+    out.append(box_brush(x - 4, y - 36, shrine - 6, x + 4, y - 28, shrine + 55, TEX_TEAK))
+    out.append(box_brush(x - 3, y - 36, shrine + 55, x + 3, y, shrine + 61, TEX_WOOD))
     return out
 
 
@@ -551,7 +714,7 @@ def add_spawn_cluster(
 
 
 def load_heightfield_sampler():
-    """Load the 4x4 16-bit PNG heightfield tiles into a bilinear sample_terrain_z(x, y) function."""
+    """Load the 4x4 16-bit PNG heightfield tiles into a collision-triangle sample_terrain_z(x, y) function."""
     try:
         from PIL import Image
         import numpy as np
@@ -582,7 +745,10 @@ def load_heightfield_sampler():
         v10 = master[iy, ix + 1]
         v01 = master[iy + 1, ix]
         v11 = master[iy + 1, ix + 1]
-        v = (v00 * (1 - tx) + v10 * tx) * (1 - ty) + (v01 * (1 - tx) + v11 * tx) * ty
+        if tx >= ty:
+            v = v00 + tx * (v10 - v00) + ty * (v11 - v10)
+        else:
+            v = v00 + ty * (v01 - v00) + tx * (v11 - v01)
         return min_z + v * scale
 
     return sample
@@ -632,9 +798,13 @@ def build_map() -> str:
         # Gentle apron lip down from +74 to +65 (+1 u above flat +64 apron -> ZERO grazing!)
         world_brushes.append(ramp_south_brush(rx0, rx1, -17600, -17440, 74, 65, 32, TEX_CONCRETE))
     # Seaplane Central Pier (+2u proud of +64 apron lip -> zero apron-edge shimmer) & Kokuso Crane / Coal Docks
-    world_brushes.extend(pier_brushes(-8600, -18700, 256, 2200, 66, -224))
-    world_brushes.extend(pier_brushes(-4600, -17900, 320, 1800, 64, -224))
-    world_brushes.extend(pier_brushes(-3600, -17600, 256, 1400, 64, -224))
+    world_brushes.extend(pier_brushes(-8600, -18700, 256, 2200, 66, "seaplane"))
+    world_brushes.extend(pier_brushes(-4600, -17900, 320, 1800, 64, "crane"))
+    world_brushes.extend(pier_brushes(-3600, -17650, 256, 1300, 64, "coal"))
+    # Common cross-wharf, with an open service lane to the apron.
+    world_brushes.append(box_brush(-5400, -17000, 40, -3472, -16840, 64, TEX_BOARDS))
+    for x in (-5140, -4600, -4050, -3600):
+        world_brushes.append(box_brush(x - 15, -16945, -224, x + 15, -16915, 40, TEX_TEAK))
     # Seaplane HQ & Hangar use authored ijn_seaplane_hq.glb + jp_navy_warehouse.glb below
 
     # Tunnel 2: Seaplane Underground Aircraft Storage Cavern — tucked strictly UNDER the 422..686u cliff
@@ -682,7 +852,7 @@ def build_map() -> str:
     # ------------------------------------------------------------------
     z_oil = site_z(-6400, -9600, 192.0)
     # Main Fuel Dock
-    world_brushes.extend(pier_brushes(-3600, -11000, 288, 1600, 64, -224))
+    world_brushes.extend(pier_brushes(-3600, -11000, 288, 1600, 64, "fuel"))
     # 3 Oil Tank Farm Structures: 2 intact oil_tank_10000t + 1 bomb-breached walkable oil_tank_10000t_damaged
     # (placed as misc_gltf_prop below; concrete blast berms grounded directly to terrain)
     for tx, ty in ((-7100, -9800), (-5800, -9000), (-6400, -10400)):
@@ -690,9 +860,7 @@ def build_map() -> str:
         world_brushes.append(box_brush(tx - 512, ty - 512, tz - 16, tx - 480, ty + 512, tz + 48, TEX_CONCRETE))
         world_brushes.append(box_brush(tx + 480, ty - 512, tz - 16, tx + 512, ty + 512, tz + 48, TEX_CONCRETE))
 
-    # Dublon Town airstrip: lies on the flat +96 town pad south of the shop houses, clear of the
-    # south ring road (west) and the harbor pillboxes (east). GPU grass is cleared under it by
-    # the matching box in generate_terrain.py BUILDING_AND_BRIDGE_CLEAR_BOXES.
+    # Dublon Town airstrip on the flat +96 town pad south of the shop houses.
     z_town = site_z(1400, -4800, 96.0)
     airstrip = (256.0, -5960.0, 3584.0, -5512.0)
     world_brushes.extend(airstrip_brushes(*airstrip, z_town))
@@ -701,6 +869,8 @@ def build_map() -> str:
     z_civil = site_z(6200, -1600, 224.0)
     z_shrine = site_z(9200, -2800, 480.0)
     world_brushes.extend(stairs_brushes_x(8000, 8700, -2864, -2736, ground_z(8000, -2800, 240.0), z_shrine, 16, TEX_STONE))
+
+    world_brushes.extend(settlement_brushes(z_town, z_civil, z_shrine, ground_z))
 
     # Tunnel 5: Nenengua Road Seven Shelter Caves — embedded into the South (-Y) basalt cliff
     # embankment (y_road - 84) facing North (+Y, yaw=90): front timber arch sits flush with the
@@ -766,11 +936,11 @@ def build_map() -> str:
         world_brushes.append(box_brush(px - 14, py - 14, -232, px + 14, py + 14, 72, TEX_WOOD))
     world_brushes.append(box_brush(boom_x - 50, boom_y1 + 8, 40, boom_x + 50, boom_y1 + 96, 52, TEX_PLANK))
 
-    # Permanent stone jetty heads for optional Bay Footbridges West & East
+    # Permanent stone and timber jetty heads for optional Bay Footbridges West & East
     world_brushes.append(box_brush(-6864, 4600, -128, -6736, 4900, 32, TEX_STONE))
     world_brushes.append(box_brush(-6864, 5500, -128, -6736, 5800, 32, TEX_STONE))
-    world_brushes.append(box_brush(5136, 5800, -128, 5264, 6100, 32, TEX_STONE))
-    world_brushes.append(box_brush(5136, 6700, -128, 5264, 7000, 32, TEX_STONE))
+    world_brushes.append(box_brush(5136, 5800, -128, 5264, 6100, 32, TEX_WOOD, top_tex=TEX_BOARDS))
+    world_brushes.append(box_brush(5136, 6700, -128, 5264, 7000, 32, TEX_WOOD, top_tex=TEX_BOARDS))
 
     # Tunnel 1: 100 m+ Flooded Communications Tunnel — strictly UNDER the 280..496u ridge (Y=900..2500)
     # with punched East & West doorways connecting seamlessly into both E-W vaulted galleries,
@@ -833,7 +1003,7 @@ def build_map() -> str:
     world_brushes.extend(stairs_brushes_x(-14100, -13724, 5504, 5696, z_roro_west, z_roro, 5, TEX_STONE, inset_y=1.0))
 
     # West Submarine Cove Pier (360-degree West Sea boat flank!)
-    world_brushes.extend(pier_brushes(-18200, 4200, 1400, 256, 64, -224))
+    world_brushes.extend(pier_brushes(-18200, 4200, 1400, 256, 64, "cove"))
 
     # ------------------------------------------------------------------
     # 4. STAGE 3: 4TH FLEET CITADEL, CIPHER HEIST & NAVAL HOSPITAL
@@ -841,10 +1011,10 @@ def build_map() -> str:
     z_hq = site_z(-2000, 13200, 256.0)
 
     # Mwanon Bay Signal Pier (Cipher Books Extraction Zone — accessible by foot, jeep & all 3 boat classes!)
-    world_brushes.extend(pier_brushes(1400, 9800, 320, 1600, 72, -224))
+    world_brushes.extend(pier_brushes(1400, 9800, 320, 1600, 72, "signal"))
     # Axis North Pier & Hospital Pier
-    world_brushes.extend(pier_brushes(-4600, 12400, 288, 1500, 64, -224))
-    world_brushes.extend(pier_brushes(8600, 12600, 288, 1500, 64, -224))
+    world_brushes.extend(pier_brushes(-4600, 12400, 288, 1500, 64, "north"))
+    world_brushes.extend(pier_brushes(8600, 12600, 224, 1500, 64, "hospital"))
 
     # Tunnel 4: 4th Fleet Hilltop Air-Raid Bunker — flush South entry (-3600, 14304, z=512)
     # climbing cleanly up to flush Citadel plateau exit (-4312, 15820, z=720)
@@ -881,6 +1051,16 @@ def build_map() -> str:
     world_brushes.append(box_brush(15254, 17728, z_pb + 16, 15272, 17854, z_pb + 88, TEX_CONCRETE))  # East face
 
     # ------------------------------------------------------------------
+    # Existing wharves terminate in open water. Taper their landward ends onto
+    # the raised shore sockets, retaining the sea ends and all boat clearances.
+    for x, y0, y1, z, half in ((-3600, -10200, -9446, 64, 94), (1400, 10600, 11104, 72, 114),
+                                (-4600, 13150, 13484, 64, 104), (8600, 13350, 13774, 64, 76)):
+        world_brushes.append(box_brush(x - half, y0, z - 22, x + half, y1, z, TEX_BOARDS))
+        for y in range(y0 + 96, y1 - 24, 228):
+            for u in (x - half + 16, x + half - 16):
+                world_brushes.append(box_brush(u - 11, y - 11, -224, u + 11, y + 11, z - 22, TEX_TEAK))
+    world_brushes.append(box_brush(-17500, 4120, -16, -16960, 4280, 64, TEX_BOARDS,
+                                   top_plane=(64, 64, 48)))
     # 5. Bridge the gap between each passage floor and the room's inner wall.
     # The aircraft portal slab ends at the recessed bulkhead.
     for x0, y0, x1, y1, z, tex in (
@@ -1063,10 +1243,10 @@ def build_map() -> str:
     ):
         add_prop("models/dublonisland/props/camo_net_canopy.glb", cx, cy, ground_z(cx, cy, 64.0), yaw=cyaw, lod1_dist=3072)
     for sx, sy, deck_z, syaw in (
-        (-8600, -18200, 66.0, 0), (-4600, -17500, 64.0, 90),
-        (-3600, -10600, 64.0, 45), (1200, -5200, None, 0),
+        (-8680, -18200, 66.0, 0), (-4720, -17660, 64.0, 90),
+        (-3700, -10780, 64.0, 45), (1200, -5200, None, 0),
         (1800, -5200, None, 90), (-11600, 6000, None, 30),
-        (1400, 9600, 72.0, 0), (10400, 15000, None, 45),
+        (1280, 9470, 72.0, 0), (10400, 15000, None, 45),
     ):
         sz = deck_z if deck_z is not None else ground_z(sx, sy, 64.0)
         sz_d = deck_z if deck_z is not None else ground_z(sx + 72, sy + 24, sz)
@@ -1210,6 +1390,45 @@ def build_map() -> str:
     for ly in (-2888, -2712):
         add_prop("models/dublonisland/props/shrine_stone_lantern.glb", 8940, ly, ground_z(8940, ly, z_shrine), yaw=0, lod1_dist=2560, occluder=False)
 
+    # Set merchandise, maintenance and cargo against the edges of each working
+    # area. Heights here are actual floors or local contact points, never sea level.
+    for stem, x, y, yaw in (
+        ("workshop_bench", 524, -6150, 0), ("fuel_drum", 604, -6126, 0),
+        ("supply_crate", 3418, -6094, 12), ("burlap_sack_stack", 3520, -6140, 90),
+        ("jp_shop_counter", 693, -4588, 0), ("burlap_sack_stack", 491, -4570, 12),
+        ("wooden_shelving_goods", 1490, -4172, 0), ("supply_crate", 1525, -4230, 6),
+        ("burlap_sack_stack", 1952, -3884, 20), ("supply_crate", 470, -5060, 24),
+        ("workshop_bench", 3900, -4994, 180), ("supply_crate", 3750, -4978, 0),
+        ("supply_crate", 3680, -4984, 8), ("fuel_drum", 3950, -5460, 180),
+        ("church_pew_bench", 2840, -5018, 180),
+        ("church_pew_bench", 5900, -2004, 0), ("church_pew_bench", 6480, -2004, 0),
+        ("burlap_sack_stack", -12128, 6010, 15), ("supply_crate", -10910, 5580, 90),
+    ):
+        add_prop(f"models/dublonisland/props/{stem}.glb", x, y, ground_z(x, y), yaw=yaw)
+    for stem, x, y, z, yaw in (
+        ("supply_crate", -4420, 12316, 64, 90), ("supply_crate", -4410, 12390, 64, 85),
+        ("burlap_sack_stack", -4396, 12478, 64, 25), ("fuel_drum", -3690, -11540, 64, 0),
+        ("burlap_sack_stack", -17940, 4120, 64, 5), ("supply_crate", -3660, -18152, 64, 15),
+        ("workshop_bench", -8510, -18032, 66, 90),
+    ):
+        add_prop(f"models/dublonisland/props/{stem}.glb", x, y, z, yaw=yaw)
+
+    # Frame the shrine, churchyard and gardens with mixed-age groups, leaving door
+    # sightlines, courtyard spawns and the processional axis open.
+    for x, y, yaw in ((9060, -2500, 28), (9420, -3080, 121), (9510, -2600, 212),
+                      (5770, -1410, 32), (6600, -1370, 147), (3340, -4750, 109),
+                      (226, -4010, 252), (1700, -3660, 85), (-2320, 13620, 181)):
+        add_prop("models/dublonisland/foliage/tree_breadfruit.glb", x, y, ground_z(x, y) - 12,
+                 yaw=yaw, lod1_dist=3328)
+    for i, (x, y) in enumerate(((9030, -2580), (9100, -3060), (9280, -3030), (9470, -2520),
+                                (5820, -1910), (5910, -1880), (6520, -1880), (6610, -1950),
+                                (2770, -4958), (2910, -4960), (3130, -4628), (3220, -4680),
+                                (485, -4130), (342, -4220), (1130, -3930), (1670, -3970),
+                                (2340, -4150), (2060, -4180), (1100, -5310), (2420, -5300),
+                                (9670, 15360), (10920, 15370), (-2230, 12890), (-1630, 12896))):
+        add_prop("models/dublonisland/foliage/tropical_bush_hibiscus.glb", x, y,
+                 ground_z(x, y) - 7, yaw=(i * 137) % 360, occluder=False)
+
     # Comms Ridge Concrete Admin Bunker & Roro IJA 52nd Div HQ Village Compound
     bz = add_building("models/dublonisland/buildings/ijn_seaplane_hq.glb", -1000, 1280, 288, 192, yaw=0)
     add_interior(-1000, 1280, bz, 0, 24.0, SEAPLANE_HQ_INT)
@@ -1252,6 +1471,23 @@ def build_map() -> str:
     s1_reqs = "oil_tank_inferno;seawall_breach;aa_battery_sabotage"
     s2_reqs = "causeway_gatehouse;roro_hq_collapse"
 
+    # Local-space boxes are rotated by the objective yaw, like the two GLB variants.
+    # The walking surface is 72 above the origin, flush with both +32 landings.
+    footbridge = {
+        "classname": "egw_objective",
+        "angle": "90",
+        "kind": "constructible",
+        "team": "allies",
+        "rebuildable": "1",
+        "effect": "bridge",
+        "radius": "256",
+        "build_time_ms": "10000",
+        "model_built": "models/dublonisland/props/assault_footbridge.glb",
+        "model_unbuilt": "models/dublonisland/props/assault_footbridge_unbuilt.glb",
+        "solid_boxes": "-300 -48 58 300 48 72;-300 42 72 300 48 110;-300 -48 72 300 -42 110",
+        "solid_boxes_unbuilt": ("-300 -48 54 -230 48 72;230 -48 54 300 48 72;"
+                                 "-287 -28 72 -243 28 122;243 -28 72 287 28 122"),
+    }
     objectives: list[dict[str, object]] = [
         # Stage 1 (3 parallel destructibles)
         {
@@ -1320,41 +1556,26 @@ def build_map() -> str:
             "model_unbuilt": "models/dublonisland/props/kuchua_bridge_span_destroyed.glb",
             "model_destroyed": "models/dublonisland/props/kuchua_bridge_span_destroyed.glb",
             "solid_boxes": "-512 -168 -24 512 168 0;-512 -168 0 512 -152 36;-512 152 0 512 168 36",
-            "solid_boxes_unbuilt": "-512 72 0 -468 128 50;468 72 0 512 128 50",
+            "solid_boxes_unbuilt": ("-512 72 0 -468 128 50;468 72 0 512 128 50;"
+                                     "-512 -124 0 -468 -68 28;468 -124 0 512 -68 28"),
             "announce_built": "Allies have rebuilt the Kuchua Stone Causeway span!",
             "announce_destroyed": "Axis engineers have blown the Kuchua Stone Causeway!",
         },
         {
-            "classname": "egw_objective",
+            **footbridge,
             "objective_id": "bay_footbridge_w",
             "objective_name": "West Mangrove Footbridge",
             "origin": "-6800 5200 -40",
-            "angle": "90",
-            "kind": "constructible",
-            "team": "allies",
-            "rebuildable": "1",
-            "effect": "bridge",
-            "radius": "256",
-            "build_time_ms": "10000",
-            "model_built": "models/dublonisland/props/assault_footbridge.glb",
-            "model_unbuilt": "models/dublonisland/props/assault_footbridge_unbuilt.glb",
-            "solid_boxes": "-300 -48 60 300 48 72",
+            "announce_built": "West Mangrove Footbridge is open!",
+            "announce_destroyed": "West Mangrove Footbridge is down. Engineers can rebuild it!",
         },
         {
-            "classname": "egw_objective",
+            **footbridge,
             "objective_id": "bay_footbridge_e",
             "objective_name": "East Reef Footbridge",
             "origin": "5200 6400 -40",
-            "angle": "90",
-            "kind": "constructible",
-            "team": "allies",
-            "rebuildable": "1",
-            "effect": "bridge",
-            "radius": "256",
-            "build_time_ms": "10000",
-            "model_built": "models/dublonisland/props/assault_footbridge.glb",
-            "model_unbuilt": "models/dublonisland/props/assault_footbridge_unbuilt.glb",
-            "solid_boxes": "-300 -48 60 300 48 72",
+            "announce_built": "East Reef Footbridge is open!",
+            "announce_destroyed": "East Reef Footbridge is down. Engineers can rebuild it!",
         },
         {
             "classname": "egw_objective",
@@ -1773,7 +1994,7 @@ def build_map() -> str:
         # Afloat off the town beach (the +96 town pad and airstrip reach Y=-6300; the waterline is Y~=-7050)
         {"vehicle_type": "motor_dinghy", "team": "allies", "origin": "2400 -7500 0", "angle": "270", "requires_objectives": s1_reqs},
         {"vehicle_type": "motor_dinghy", "team": "allies", "origin": "2800 -7500 0", "angle": "270", "requires_objectives": s1_reqs},
-        {"vehicle_type": "motor_dinghy", "team": "allies", "origin": "-18800 4200 0", "angle": "90", "requires_objectives": s1_reqs},
+        {"vehicle_type": "motor_dinghy", "team": "allies", "origin": "-18600 3880 0", "angle": "90", "requires_objectives": s1_reqs},
         {"vehicle_type": "light_car", "team": "allies", "origin": f"1800 -4800 {fmt(ground_z(1800, -4800, z_town) + 16)}", "angle": "90", "requires_objectives": s1_reqs},
         # Stage 3 Unlocked Allied North Bridgehead Recon Car
         {"vehicle_type": "light_car", "team": "allies", "origin": f"-1200 10600 {fmt(ground_z(-1200, 10600, 128) + 16)}", "angle": "90", "requires_objectives": s2_reqs},
@@ -1813,7 +2034,7 @@ def build_map() -> str:
         (2560, -5340, None, 270), (3360, -5340, None, 225),
         (5000, -5360, None, 225), (5400, -5360, None, 315),
         # Civil Hospital, Truk Shrine & Nenengua AA Battery (clear of entry steps & torii!)
-        (6200, -1960, None, 270), (8880, -2640, None, 180),
+        (6410, -1920, None, 270), (8880, -2640, None, 180),
         (14900, -1600, None, 225), (15600, -1700, None, 270),
         (16100, -1200, None, 0), (15300, -600, None, 135),
         # Comms Ridge, 100m Tunnel Approaches (flanking mouths, NOT blocking!) & Kuchua Causeway Passing Bays
@@ -1895,6 +2116,8 @@ def build_map() -> str:
         ("Comms Ridge Courtyard", -1000, 800, 320),
         ("100m Flooded Comms Tunnel", -4800, 1900, z_t1 + 64),
         ("Kuchua Stone Causeway", -1600, 5800, 144),
+        ("West Mangrove Footbridge", -6800, 5200, 96),
+        ("East Reef Footbridge", 5200, 6400, 96),
         ("Roro IJA 52nd Div Underground HQ", -13400, 5600, z_roro + 64),
         ("West Submarine Cove", -17800, 4200, 128),
         ("4th Fleet Stone Gatehouse", -1600, 10400, 192),

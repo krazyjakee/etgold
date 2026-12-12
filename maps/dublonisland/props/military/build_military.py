@@ -11,8 +11,8 @@ kit's original algae-stained concrete. id Tech 3 Z-up, 32 u = 1 m, origin on the
                                     breaches on the X axis (138 u wide x ~120 u high).
   oil_depot_pumps (+ _destroyed)    pump house core exactly inside solid_boxes
                                     "-96 -64 0 96 64 96", pipe manifold, valves, pumps.
-  kuchua_bridge_span (+ _destroyed) X -512..512, Y -112..112, deck top z = 0 (slab -24..0),
-                                    parapets |y| 96..112 z 0..36, girders to z -60; destroyed:
+  kuchua_bridge_span (+ _destroyed) X -512..512, Y -168..168, deck top z = 0 (slab -24..0),
+                                    parapets |y| 152..168 z 0..36, girders to z -60; destroyed:
                                     halves hinged at x = +-512 drooping into the bay, rubble on
                                     the bay bed (z >= -224).
   aa_gun_revetment                  320 u ring, 48 u wall above ground, pit floor z = -16 (the
@@ -62,7 +62,10 @@ class MM:
         self.dark = m.vfs(K.TEX_DARK, rough=0.65)
         self.rubble = m.vfs(TEX_RUBBLE, rough=0.95)
         self.burnt = m.vfs(TEX_BURNT, rough=0.95)
-        self.algae = m.original("dublon_concrete_algae", *ALGAE, rough=0.85)
+
+    @property
+    def algae(self):
+        return self.m.original("dublon_concrete_algae", *ALGAE, rough=0.85)
 
 
 # =============================================================================================
@@ -706,7 +709,7 @@ def build_bridge_destroyed(c: MM, collide):
     para = Acc("parapets", c.board, units_per_tile=128.0)
     dark = Acc("details", c.dark, units_per_tile=64.0)
     rub = Acc("rubble", c.rubble, units_per_tile=96.0)
-    crates = Acc("build_crates", c.rust, units_per_tile=64.0)
+    K.engineer_cases(c.m, [(-490, 100, 0), (490, 100, 0)], c.lod1)
     cols = []
     aL, aR = math.radians(20.5), math.radians(22.0)
     mL = Matrix.Translation((-512, 0, 0)) @ Matrix.Rotation(aL, 4, "Y") @ Matrix.Translation((512, 0, 0))
@@ -719,9 +722,8 @@ def build_bridge_destroyed(c: MM, collide):
     for sx in (-1, 1):
         cx0 = sx * 512 - (44 if sx > 0 else 0)
         cx1 = sx * 512 + (0 if sx > 0 else 44)
-        # Main supply crate + stacked ammo/timber beam pile on the right/left abutment shoulder
-        mbox(crates, (cx0, 72, 0), (cx1, 128, 30), id4)
-        mbox(crates, (cx0 + 4, 80, 30), (cx1 - 4, 120, 50), id4)
+        # Level sleepers support the cases over the drooping slab.
+        mbox(dark, (cx0 + 1, 74, -16), (cx1 - 1, 126, 0), id4)
         mbox(dark, (cx0, -124, 0), (cx1, -68, 16), id4)
         mbox(para, (cx0 + 6, -118, 16), (cx1 - 6, -74, 28), id4)
         cols.append((f"crate_{'e' if sx > 0 else 'w'}", box_corners((cx0, 72, 0), (cx1, 128, 50), id4)))
@@ -749,7 +751,7 @@ def build_bridge_destroyed(c: MM, collide):
         lo, hi = (-rnd.uniform(30, 56), -rnd.uniform(24, 44), -12), (rnd.uniform(30, 56), rnd.uniform(24, 44), 12)
         mbox(rub if k % 2 else deck, lo, hi, m)
         chunks.append(box_corners(lo, hi, m))
-    link_all(deck, para, dark, rub, crates)
+    link_all(deck, para, dark, rub)
     if collide:
         for name, pts in cols:
             prop_lib.add_col_hull(name, pts)
@@ -1125,8 +1127,8 @@ PROPS = {
         "Blasted pump house: jagged scorched walls, dropped roof slabs, rubble, broken and bent pipes, overturned pump."),
     "kuchua_bridge_span": (build_bridge, (1024, 224, 96),
         "Kuchua Causeway centre span: concrete deck (top z = 0), board-formed parapets with coping and pilasters, curbs, three girders with diaphragms, expansion joints and scuppers."),
-    "kuchua_bridge_span_destroyed": (build_bridge_destroyed, (1024, 224, 260),
-        "Demolished Kuchua span: both halves hinged at the abutments drooping into the bay, jagged ends with rebar, collapsed slabs on the bay bed."),
+    "kuchua_bridge_span_destroyed": (build_bridge_destroyed, (1024, 339, 260),
+        "Demolished Kuchua span: both halves hinged at the abutments drooping into the bay, jagged ends with rebar, collapsed slabs on the bay bed and marked construction cases at both ends."),
     "aa_gun_revetment": (build_revetment, (320, 320, 72),
         "Circular concrete 12.7 cm AA gun revetment: algae-stained ring wall with chamfered coping, six recessed ready-ammunition niches, sunken pit floor with a bolted steel gun ring, rear entry ramp."),
     "gun_type89_127mm": (build_gun89, (224, 128, 128),
@@ -1187,7 +1189,9 @@ vfs_path = "{rubble}"
 slot = "burnt_floor"
 source = "vfs"
 vfs_path = "{burnt}"
+"""
 
+ALGAE_MATERIAL = """
 [[material]]
 slot = "algae_concrete"
 name = "dublon_concrete_algae"
@@ -1204,17 +1208,33 @@ def main() -> None:
         fn, dims, desc = PROPS[name]
         pdir = HERE / name
         pdir.mkdir(parents=True, exist_ok=True)
-        (pdir / "prop.toml").write_text(PROP_TOML.format(
+        manifest = PROP_TOML.format(
             name=name, dx=dims[0], dy=dims[1], dz=dims[2], desc=desc, conc=K.TEX_CONCRETE,
             board=K.TEX_CONCRETE_BOARD, rust=K.TEX_RUST, steel=K.TEX_STEEL, dark=K.TEX_DARK,
-            rubble=TEX_RUBBLE, burnt=TEX_BURNT))
+            rubble=TEX_RUBBLE, burnt=TEX_BURNT)
+        if name == "kuchua_bridge_span_destroyed":
+            manifest += f"""
+[[material]]
+slot = "chest"
+source = "vfs"
+vfs_path = "{K.TEX_PLANKS}"
+
+[[material]]
+slot = "chevron"
+source = "factor"
+name = "dublon_ochre"
+"""
+        else:
+            manifest += ALGAE_MATERIAL
+        (pdir / "prop.toml").write_text(manifest)
         for lod1 in (False, True):
             prop_lib.reset_scene()
             c = MM(lod1)
             fn(c, collide=not lod1)
             print(f"[{name}] {'LOD1' if lod1 else 'LOD0'} triangles: {K.tri_count()}")
-            if not lod1 and "--no-preview" not in flags:
-                K.render_preview(pdir / "preview.png", samples=12)
+            if "--no-preview" not in flags:
+                sheet = "preview_lod1.png" if lod1 else "preview.png"
+                K.render_preview(pdir / sheet, samples=8, collision_panel=not lod1)
             out = OUT_DIR / (f"{name}_lod1.glb" if lod1 else f"{name}.glb")
             K.export_prop_glb(out, include_collision=not lod1)
 

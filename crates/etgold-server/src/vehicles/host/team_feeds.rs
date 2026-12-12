@@ -30,6 +30,7 @@ use super::NativeVehicleGameHost;
 use crate::game_abi::GameEngineBridge;
 use crate::interest::EntityTeam;
 use crate::vehicles::combat::GIB_HEALTH;
+use crate::vehicles::objective_feedback::MAX_OID_TRIGGERS;
 use crate::vehicles::player::NativePlayer;
 use crate::vehicles::{OrdnanceKind, ray_aabb_distance};
 
@@ -282,6 +283,38 @@ fn player_map_entity(client_num: i32, p: &NativePlayer) -> MapEntity {
         org: p.pm_ps.origin,
         yaw: p.pm_ps.view_angles.y as i32,
         data: client_num,
+    }
+}
+
+/// Only the team able to restore the crossing gets a construction icon. Its OID
+/// slot resolves to the same label and position as the generic objective marker.
+fn append_bridge_markers(
+    objectives: &crate::objectives::MapObjectives,
+    active_slots: [bool; 2],
+    lists: &mut [Vec<MapEntity>; 2],
+) {
+    for (index, bridge) in objectives
+        .objectives()
+        .iter()
+        .take(MAX_OID_TRIGGERS)
+        .enumerate()
+    {
+        if bridge.def.effect != crate::objectives::ObjectiveEffect::Bridge {
+            continue;
+        }
+        let team = objectives.builder_team(index);
+        if let Some(slot) = team_slot(team)
+            && active_slots[slot]
+            && objectives.can_build(index, team)
+        {
+            lists[slot].push(MapEntity {
+                ent_num: bridge.base_entity.or(bridge.built_entity).unwrap_or(0),
+                kind: wire::ME_CONSTRUCT,
+                org: bridge.def.origin,
+                yaw: 0,
+                data: index as i32,
+            });
+        }
     }
 }
 
@@ -573,6 +606,7 @@ impl NativeVehicleGameHost {
     /// slots with at least one human recipient (`active_slots`).
     ///
     /// * players (not in limbo) on their own team's list, wounded ones as `ME_PLAYER_REVIVE`;
+    /// * repairable bridges on the building team’s list, keyed by objective slot;
     /// * armed landmines on their team's list and, once spotted, on the enemy's
     ///   (`G_UpdateTeamMapData_LandMine`);
     /// * enemy players and enemy vehicles only when actively spotted via `+activate` / `spot`
@@ -617,6 +651,8 @@ impl NativeVehicleGameHost {
                 }
             }
         }
+
+        append_bridge_markers(&self.objectives, active_slots, &mut lists);
 
         for o in &self.ordnance.live {
             if o.spec.kind != OrdnanceKind::Landmine || !(o.armed || o.triggered) {

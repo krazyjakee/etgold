@@ -521,3 +521,24 @@ def render_preview(out_png: Path, samples=16, collision_panel=True) -> None:
 def argv_flags() -> set[str]:
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     return set(argv)
+
+def engineer_cases(mats: Mats, sites, lod1: bool):
+    """Banded timber construction chests. Local X faces both approaching banks."""
+    wood = Acc("case_boards", mats.vfs(TEX_PLANKS), units_per_tile=56.0)
+    bands = Acc("case_hardware", mats.vfs(TEX_DARK), units_per_tile=32.0)
+    paint = Acc("case_chevrons", mats.factor("dublon_ochre", (0.96, 0.71, 0.19), rough=0.86))
+    for x, y, z in sites:
+        wood.box((x, y, z + 21), (40, 52, 42))
+        wood.box((x, y, z + 46), (44, 56, 8))
+        for side in (-1, 1):
+            by = y + side * 21
+            bands.box((x, by, z + 51), (42, 4, 2))
+            for face in (-1, 1):
+                fx = x + face * 21
+                bands.box((fx, by, z + 21), (2, 4, 40))
+                paint.prism((fx, y + side * 15, z + 14), (fx, y, z + 29), 4)
+            if not lod1:
+                bands.box((x, y + side * 27, z + 29), (14, 2, 6))
+                bands.box((x + side * 22, y, z + 40), (3, 8, 9))
+    for mesh in (wood, bands, paint):
+        link_acc(mesh, outward=True)

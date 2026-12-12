@@ -9,7 +9,7 @@ has_lod1 = true
 wind_sway = false
 dimensions_et = [384.0, 448.0, 128.0]
 forward_axis = "+X"
-description = "Bomb-damaged Aichi E13A-type floatplane wreck: scorched tail, bent propeller, broken drooping port wing, crushed float nose; solid metal cover hulls on floats, fuselage and wings."
+description = "Bomb-damaged Aichi E13A-type floatplane wreck: scorched tail, bent propeller, buckled port wing with torn skin and exposed ribs, crushed float nose; solid metal cover hulls on floats, fuselage and wings."
 
 [[material]]
 slot = "ametal_m04a"
@@ -20,3 +20,8 @@ vfs_path = "textures/metal_misc/ametal_m04a"
 slot = "metal_m04g2"
 source = "vfs"
 vfs_path = "textures/metal_misc/metal_m04g2"
+
+[[material]]
+slot = "metal_m06"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m06"

@@ -280,3 +280,47 @@ fn team_sighting_requires_another_teammate_for_passive_minimap_visibility() {
     assert!(sightings[&10].seen_by_other_teammate(1));
     assert!(sightings[&10].seen_by_other_teammate(2));
 }
+
+#[test]
+fn bridge_construction_icon_follows_team_and_repair_state() {
+    use crate::objectives::{BuildOutcome, MapObjectives};
+
+    let mut objectives = MapObjectives::from_entity_string(
+        r#"{
+"classname" "egw_objective"
+"objective_id" "depot"
+"origin" "0 0 0"
+"team" "allies"
+"kind" "constructible"
+}
+{
+"classname" "egw_objective"
+"objective_id" "west"
+"origin" "0 100 32"
+"team" "allies"
+"kind" "constructible"
+"effect" "bridge"
+"build_time_ms" "1000"
+"rebuildable" "1"
+}"#,
+    );
+    let markers = |objectives: &MapObjectives, active| {
+        let mut lists = [Vec::new(), Vec::new()];
+        super::append_bridge_markers(objectives, active, &mut lists);
+        lists
+    };
+    assert!(markers(&objectives, [true, false])[1].is_empty());
+    let initial = markers(&objectives, [true, true]);
+    assert!(initial[0].is_empty());
+    assert_eq!(initial[1].len(), 1);
+    assert_eq!(initial[1][0].kind, ME_CONSTRUCT);
+    assert_eq!(initial[1][0].data, 1);
+    assert_eq!(initial[1][0].org, Vec3::new(0.0, 100.0, 32.0));
+    assert!(matches!(
+        objectives.contribute_build(1, EntityTeam::Allies, 1000, 1000),
+        Some(BuildOutcome::Completed)
+    ));
+    assert!(markers(&objectives, [true, true])[1].is_empty());
+    assert!(objectives.destroy(1, EntityTeam::Axis));
+    assert_eq!(markers(&objectives, [true, true]), initial);
+}
