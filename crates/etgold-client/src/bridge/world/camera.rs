@@ -2,9 +2,12 @@
 
 use bevy::prelude::*;
 use etgold_cgame::CGameRenderEvent;
+use etgold_cgame::bg_public::{EF_MG42_ACTIVE, EF_MOUNTEDTANK};
 
 use super::{FirstPersonViewModel, LiveEntity};
+use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
+use crate::render::viewmodel::{ET_CAMERA_NEAR, LIVE_CAMERA_NEAR};
 use crate::render::{
     DEFAULT_CAMERA_NEAR, FreeCamController, SkyPortalCamera, et_angles_to_bevy_quat, et_to_bevy_pos,
 };
@@ -31,6 +34,16 @@ pub struct ScreenFadeOverlay;
 pub fn vertical_fov_rad(fov_x_deg: f32, aspect: f32) -> f32 {
     let half_x = (fov_x_deg.clamp(1.0, 179.0) * 0.5).to_radians();
     2.0 * (half_x.tan() / aspect.max(0.01)).atan()
+}
+
+/// The stationary MG is drawn at world scale. Using the compressed rig's near plane
+/// lets its rear geometry fill the bottom of the screen as the view pitches down.
+pub(super) fn live_camera_near(e_flags: i32, third_person: bool) -> f32 {
+    if !third_person && e_flags & (EF_MG42_ACTIVE | EF_MOUNTEDTANK) == EF_MG42_ACTIVE {
+        ET_CAMERA_NEAR
+    } else {
+        LIVE_CAMERA_NEAR
+    }
 }
 
 /// Third-person flag of the latest `CameraUpdate` in `render`.
@@ -105,6 +118,7 @@ pub(super) fn sync_screen_fade(
 #[allow(clippy::type_complexity)]
 pub fn sync_live_camera_system(
     frame: Res<LiveFrame>,
+    session: Res<ClientGameSession>,
     mut cameras: Query<
         (
             &mut Transform,
@@ -195,7 +209,7 @@ pub fn sync_live_camera_system(
         {
             controller.enabled = false;
         }
-        let Some((origin, angles, fov_x, fov_y, _)) = camera else {
+        let Some((origin, angles, fov_x, fov_y, state)) = camera else {
             continue;
         };
         let next_pos = et_to_bevy_pos(origin);
@@ -206,8 +220,8 @@ pub fn sync_live_camera_system(
         }
         if let Projection::Perspective(perspective) = &*projection {
             let target_fov = projection_fov_y_rad(fov_x, fov_y, perspective.aspect_ratio);
-            // The depth-compressed viewmodel (`render::viewmodel`) sits this close to the eye.
-            let target_near = crate::render::viewmodel::LIVE_CAMERA_NEAR;
+            let ps = session.cgame.prediction.predicted_player_state();
+            let target_near = live_camera_near(ps.e_flags, state.third_person);
             if ((perspective.fov - target_fov).abs() > 1e-6
                 || (perspective.near - target_near).abs() > 1e-6)
                 && let Projection::Perspective(perspective) = &mut *projection
