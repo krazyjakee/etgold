@@ -513,9 +513,9 @@ impl GameHost for NativeGameHost {
         bot_observe::extract_shared_entities(self.host_ctx.located)
     }
 
-    fn bot_armed_dynamite(&self) -> Vec<crate::bots::ArmedDynamite> {
+    fn bot_dynamite(&self) -> crate::bots::BotDynamite {
         let ents = bot_observe::extract_shared_entities(self.host_ctx.located);
-        bot_observe::classify_armed_dynamite(&ents, self.host_ctx.last_level_time_ms)
+        bot_observe::classify_dynamite(&ents, self.host_ctx.last_level_time_ms)
     }
 
     fn bot_smoke_clouds(&self) -> Vec<crate::bots::SmokeCloud> {

@@ -9,6 +9,9 @@ use crate::bots::path::BotTeam;
 /// Blast-safe retreat distance (Quake units) after arming `WP_DYNAMITE`.
 pub const DYNAMITE_SAFE_DISTANCE: f32 = 400.0;
 
+// Leave room for the difference between the bot origin and the host's 64-unit eye trace.
+const CHARGE_WORK_DISTANCE: f32 = 56.0;
+
 /// Launch speed (Quake units/sec) of W:ET Engineer rifle grenades (`WP_GPG40` / `WP_M7`).
 pub const RIFLE_GRENADE_SPEED: f32 = 1_200.0;
 
@@ -288,7 +291,7 @@ impl EngineerBrain {
                     weapon_id: WP_PLIERS as u8,
                     crouch: !go_prone && dist <= 96.0,
                     prone: go_prone,
-                    attack: dist <= 72.0,
+                    attack: dist <= CHARGE_WORK_DISTANCE,
                     activate: false,
                     aim_override: (dist <= 96.0).then_some(dyno.pos + Vec3::new(0.0, 0.0, 4.0)),
                     disable_rifle_nade: true,
@@ -323,7 +326,7 @@ impl EngineerBrain {
                     weapon_id: WP_PLIERS as u8,
                     crouch: !go_prone && dist <= 96.0,
                     prone: go_prone,
-                    attack: dist <= 72.0,
+                    attack: dist <= CHARGE_WORK_DISTANCE,
                     activate: false,
                     aim_override: (dist <= 96.0).then_some(unarmed_pos + Vec3::new(0.0, 0.0, 4.0)),
                     disable_rifle_nade: true,

@@ -396,6 +396,19 @@ impl BotRuntime {
                             }
                         })
                 });
+                // Follow the entity reported by the host, even after class charge is spent.
+                // Never promote a pending placement to a guard or defuse task.
+                let pending = |at_target: &dyn Fn(Vec3) -> bool| {
+                    ctx.unarmed_dynamite
+                        .iter()
+                        .filter_map(|&(owner, pos)| {
+                            (owner == team && pos.is_finite() && at_target(pos)).then_some(pos)
+                        })
+                        .min_by(|a, b| {
+                            a.distance_squared(obs.origin)
+                                .total_cmp(&b.distance_squared(obs.origin))
+                        })
+                };
                 let plant_objective = self
                     .brains
                     .get(&slot)
@@ -405,7 +418,7 @@ impl BotRuntime {
                             Some(PlantObjectiveInfo {
                                 pos: position,
                                 in_reach: position.distance(obs.origin) <= 84.0,
-                                unarmed_charge_pos: None,
+                                unarmed_charge_pos: pending(&|p| p.distance(position) <= 200.0),
                                 armed_charge_pos: None,
                             })
                         }
@@ -418,7 +431,7 @@ impl BotRuntime {
                             return Some(PlantObjectiveInfo {
                                 pos: d.target_pos,
                                 in_reach: obs.origin.distance(d.target_pos) <= 72.0,
-                                unarmed_charge_pos: None,
+                                unarmed_charge_pos: pending(&|p| p.distance(d.target_pos) <= 256.0),
                                 armed_charge_pos: ctx
                                     .armed_dynamite
                                     .iter()
@@ -450,7 +463,7 @@ impl BotRuntime {
                                 PlantObjectiveInfo {
                                     pos: work_pos,
                                     in_reach,
-                                    unarmed_charge_pos: None,
+                                    unarmed_charge_pos: pending(&|p| o.in_reach(p)),
                                     armed_charge_pos,
                                 }
                             };

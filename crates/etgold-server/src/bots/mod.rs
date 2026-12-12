@@ -193,6 +193,13 @@ pub use weapon_restrictions::{
     WeaponRestrictions,
 };
 
+/// One host snapshot. Only armed entities count as hazards or guard/defuse tasks.
+#[derive(Debug, Default)]
+pub struct BotDynamite {
+    pub armed: Vec<ArmedDynamite>,
+    pub unarmed: Vec<(BotTeam, Vec3)>,
+}
+
 /// Active runtime state of one server-hosted bot occupying client slot `client_num`.
 #[derive(Debug, Clone)]
 pub struct BotAgent {

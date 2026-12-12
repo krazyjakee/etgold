@@ -491,9 +491,9 @@ pub trait GameHost {
     fn bot_team_active_landmines(&self, _team: EntityTeam) -> usize {
         0
     }
-    /// Export currently armed dynamite charges for Engineer defuse / guard AI.
-    fn bot_armed_dynamite(&self) -> Vec<crate::bots::ArmedDynamite> {
-        Vec::new()
+    /// Export both stages of the engineer objective interaction in one pass.
+    fn bot_dynamite(&self) -> crate::bots::BotDynamite {
+        crate::bots::BotDynamite::default()
     }
     /// Export `.egw` map objectives engineers can build or destroy now (S2).
     fn bot_map_objectives(&self) -> Vec<crate::objectives::BotMapObjective> {

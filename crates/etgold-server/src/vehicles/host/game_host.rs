@@ -834,21 +834,30 @@ impl GameHost for NativeVehicleGameHost {
         self.mg42_bot_emplacements()
     }
 
-    fn bot_armed_dynamite(&self) -> Vec<crate::bots::ArmedDynamite> {
+    fn bot_dynamite(&self) -> crate::bots::BotDynamite {
         let now = self.last_frame_time;
-        self.ordnance
-            .live
-            .iter()
-            .filter(|o| o.spec.kind == OrdnanceKind::Dynamite && o.armed)
-            .map(|o| crate::bots::ArmedDynamite {
+        let mut out = crate::bots::BotDynamite::default();
+        for o in &self.ordnance.live {
+            if o.spec.kind != OrdnanceKind::Dynamite {
+                continue;
+            }
+            let planter_team = crate::bots::BotTeam::from_entity_team(o.team);
+            if !o.armed {
+                if !o.triggered && !o.path.is_moving() {
+                    out.unarmed.push((planter_team, o.origin));
+                }
+                continue;
+            }
+            out.armed.push(crate::bots::ArmedDynamite {
                 goal_id: crate::bots::blackboard_goal_id(&format!("dyna:{}", o.entity_num)),
-                planter_team: crate::bots::BotTeam::from_entity_team(o.team),
+                planter_team,
                 pos: o.origin,
                 fuse_remaining_ms: o
                     .fuse_at_ms
                     .map_or(30_000, |f| f.saturating_sub(now).max(0) as u32),
-            })
-            .collect()
+            });
+        }
+        out
     }
 
     fn award_xp(

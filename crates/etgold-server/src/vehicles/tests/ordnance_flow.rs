@@ -697,6 +697,10 @@ fn satchel_detonator_dynamite_arming_and_fire_support() {
         .map(|o| (o.origin, o.armed))
         .expect("dynamite placed");
     assert!(!charge.1);
+    let pending = host.bot_dynamite();
+    assert!(pending.armed.is_empty());
+    assert_eq!(pending.unarmed.len(), 1);
+    assert_eq!(pending.unarmed[0].1, charge.0);
     let stand = charge.0 + Vec3::new(-40.0, 0.0, 24.0);
     place(&mut host, 2, stand);
     let eye = stand + Vec3::new(0.0, 0.0, host.players[&2].pm_ps.view_height as f32);
@@ -717,6 +721,10 @@ fn satchel_detonator_dynamite_arming_and_fire_support() {
         .find(|o| o.spec.weapon == WP_DYNAMITE)
         .expect("dynamite");
     assert!(armed.armed && armed.fuse_at_ms == Some(36_000));
+    let observed = host.bot_dynamite();
+    assert!(observed.unarmed.is_empty());
+    assert_eq!(observed.armed.len(), 1);
+    assert_eq!(observed.armed[0].pos, armed.origin);
     // Step well clear before it blows.
     place(&mut host, 2, Vec3::new(-1_500.0, 0.0, 24.0));
     frames(&mut host, &mut bridge, 6_000, 36_050);
