@@ -266,6 +266,98 @@ def pier_brushes(
     return out
 
 
+def airstrip_brushes(
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    ground_z: float,
+) -> list[str]:
+    """Ground-level concrete airstrip along X: a dark slab 4 u proud of the flat pad it sits on
+    (a lip tall enough that it never Z-fights the sand) with pale edge lines,
+    threshold bars and centreline dashes raised 1 u so the strip reads as a runway from the air."""
+    top = ground_z + 4.0
+    mark = top + 1.0
+    cy = 0.5 * (y0 + y1)
+    out = [box_brush(x0, y0, ground_z - 16.0, x1, y1, top, TEX_CONCRETE_ALT)]
+    for ey in (y0 + 16.0, y1 - 32.0):
+        out.append(box_brush(x0 + 48.0, ey, top, x1 - 48.0, ey + 16.0, mark, TEX_CONCRETE))
+    bar_len, bar_w, bar_pitch = 192.0, 32.0, 48.0
+    n_bars = int((y1 - y0 - 96.0) // bar_pitch)
+    bars_y0 = cy - 0.5 * ((n_bars - 1) * bar_pitch + bar_w)
+    for bx in (x0 + 48.0, x1 - 48.0 - bar_len):
+        for i in range(n_bars):
+            by = bars_y0 + i * bar_pitch
+            out.append(box_brush(bx, by, top, bx + bar_len, by + bar_w, mark, TEX_CONCRETE))
+    dash_len, dash_pitch = 192.0, 384.0
+    dx = x0 + 48.0 + bar_len + 160.0
+    while dx + dash_len <= x1 - 48.0 - bar_len - 160.0:
+        out.append(box_brush(dx, cy - 12.0, top, dx + dash_len, cy + 12.0, mark, TEX_CONCRETE))
+        dx += dash_pitch
+    return out
+
+
+def prism_brush_y(
+    x: float,
+    z: float,
+    y0: float,
+    y1: float,
+    ring: list[tuple[float, float]],
+    tex: str = TEX_METAL,
+) -> str:
+    """Convex prism extruded along Y whose X-Z cross-section is `ring` (offsets from `x`, `z`,
+    any consistent winding). Plane points are ordered so every face points outward."""
+    y0, y1 = min(y0, y1), max(y0, y1)
+    pts = [(x + dx, z + dz) for dx, dz in ring]
+    cx = sum(px for px, _ in pts) / len(pts)
+    cz = sum(pz for _, pz in pts) / len(pts)
+    centre = (cx, 0.5 * (y0 + y1), cz)
+
+    def face(p1, p2, p3) -> str:
+        u = [p3[i] - p1[i] for i in range(3)]
+        v = [p2[i] - p1[i] for i in range(3)]
+        n = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+        if sum(n[i] * (p1[i] - centre[i]) for i in range(3)) < 0.0:
+            p2, p3 = p3, p2
+        return " ".join(f"( {fmt(q[0])} {fmt(q[1])} {fmt(q[2])} )" for q in (p1, p2, p3)) + f" {tex} 0 0 0 1 1"
+
+    (ax, az), (bx, bz), (ex, ez) = pts[0], pts[1], pts[2]
+    planes = [
+        face((ax, y0, az), (bx, y0, bz), (ex, y0, ez)),
+        face((ax, y1, az), (bx, y1, bz), (ex, y1, ez)),
+    ]
+    for (px, pz), (qx, qz) in zip(pts, pts[1:] + pts[:1]):
+        planes.append(face((px, y0, pz), (px, y1, pz), (qx, y0, qz)))
+    return "{\n" + "\n".join(planes) + "\n}"
+
+
+def octagon_ring(flat: float, corner: float) -> list[tuple[float, float]]:
+    """Octagon cross-section reaching `flat` on the axes with `corner` chamfer offsets."""
+    return [
+        (flat, -corner), (flat, corner), (corner, flat), (-corner, flat),
+        (-flat, corner), (-flat, -corner), (-corner, -flat), (corner, -flat),
+    ]
+
+
+def harbor_boom_brushes(x: float, y0: float, y1: float) -> list[str]:
+    """Floating anti-boat boom along Y: half-submerged octagonal steel drum floats strung on one
+    line, each with two raised hoops and a lifting lug, over a hanging chain curtain whose top
+    edge is the cable between the drums and which keeps one unbroken hull-stopping barrier from
+    end to end. All of it belongs to one sinking `func_door`."""
+    out = [box_brush(x - 4.0, y0, -72.0, x + 4.0, y1, 9.0, TEX_METAL_DARK)]
+    n = max(2, round((y1 - y0) / 256.0))
+    seg = (y1 - y0) / n
+    drum = octagon_ring(28.0, 12.0)
+    hoop = octagon_ring(31.0, 13.0)
+    for i in range(n):
+        cy = y0 + (i + 0.5) * seg
+        out.append(prism_brush_y(x, 4.0, cy - 72.0, cy + 72.0, drum, TEX_METAL))
+        for hy in (cy - 52.0, cy + 44.0):
+            out.append(prism_brush_y(x, 4.0, hy, hy + 8.0, hoop, TEX_METAL_DARK))
+        out.append(box_brush(x - 3.0, cy - 10.0, 30.0, x + 3.0, cy + 10.0, 42.0, TEX_METAL_DARK))
+    return out
+
+
 def tunnel_box_segment(
     x0: float,
     y0: float,
@@ -598,9 +690,12 @@ def build_map() -> str:
         world_brushes.append(box_brush(tx - 512, ty - 512, tz - 16, tx - 480, ty + 512, tz + 48, TEX_CONCRETE))
         world_brushes.append(box_brush(tx + 480, ty - 512, tz - 16, tx + 512, ty + 512, tz + 48, TEX_CONCRETE))
 
-    # Dublon Town Waterfront Quay (cleanly south of town slope, +4u above z_town -> ZERO sand Z-fighting!)
+    # Dublon Town airstrip: lies on the flat +96 town pad south of the shop houses, clear of the
+    # south ring road (west) and the harbor pillboxes (east). GPU grass is cleared under it by
+    # the matching box in generate_terrain.py BUILDING_AND_BRIDGE_CLEAR_BOXES.
     z_town = site_z(1400, -4800, 96.0)
-    world_brushes.append(box_brush(-400, -5620, -64, 5000, -5460, z_town + 4, TEX_STONE))
+    airstrip = (256.0, -5960.0, 3584.0, -5512.0)
+    world_brushes.extend(airstrip_brushes(*airstrip, z_town))
 
     # 1928 Chuuk Civil Hospital (chuuk_civil_hospital.glb) & Truk Shinto Shrine Grand Staircase
     z_civil = site_z(6200, -1600, 224.0)
@@ -658,6 +753,18 @@ def build_map() -> str:
         world_brushes.append(box_brush(-1432, py - 128, 64, -1368, py + 128, 80, TEX_STONE))
         world_brushes.append(box_brush(-1832, py - 128, 80, -1808, py + 128, 120, TEX_SANDBAG))
         world_brushes.append(box_brush(-1392, py - 128, 80, -1368, py + 128, 120, TEX_SANDBAG))
+
+    # Moorings of the Event #2 anti-boat boom (the boom itself is the sinking func_door in
+    # section 7): a concrete deadman with a bollard on the south beach and a timber dolphin
+    # at the open-water end, so neither end of the float line hangs in mid-air.
+    boom = (11200.0, 1800.0, 5000.0)
+    boom_x, boom_y0, boom_y1 = boom
+    anchor_z = ground_z(boom_x, boom_y0 - 56)
+    world_brushes.append(box_brush(boom_x - 48, boom_y0 - 96, anchor_z - 48, boom_x + 48, boom_y0 - 16, anchor_z + 32, TEX_CONCRETE))
+    world_brushes.append(box_brush(boom_x - 10, boom_y0 - 66, anchor_z + 32, boom_x + 10, boom_y0 - 46, anchor_z + 56, TEX_METAL_DARK))
+    for px, py in ((boom_x - 30, boom_y1 + 28), (boom_x + 30, boom_y1 + 28), (boom_x, boom_y1 + 76)):
+        world_brushes.append(box_brush(px - 14, py - 14, -232, px + 14, py + 14, 72, TEX_WOOD))
+    world_brushes.append(box_brush(boom_x - 50, boom_y1 + 8, 40, boom_x + 50, boom_y1 + 96, 52, TEX_PLANK))
 
     # Permanent stone jetty heads for optional Bay Footbridges West & East
     world_brushes.append(box_brush(-6864, 4600, -128, -6736, 4900, 32, TEX_STONE))
@@ -1485,17 +1592,29 @@ def build_map() -> str:
     entities.append(
         entity_block(
             {"classname": "func_door", "targetname": "ev2_boom_chains", "angle": "-2", "speed": "64", "wait": "-1", "lip": "-160"},
-            brushes=[box_brush(11120, 1800, -32, 11280, 5000, 48, TEX_METAL)],
+            brushes=harbor_boom_brushes(*boom),
         )
     )
 
     # Event #3: Nenengua AA Magazine Cook-Off & Cliff Landslide
     entities.append(entity_block({"classname": "target_relay", "targetname": "ev3_aa_relay", "target": "ev3_cookoff_1", "origin": f"15900 -1000 {fmt(z_aa + 64)}"}, comment="Event #3: Nenengua AA Cook-Off & Landslide"))
-    entities.append(entity_block({"classname": "target_delay", "targetname": "ev3_cookoff_1", "wait": "0.8", "target": "ev3_pit_blast", "origin": f"15600 -1500 {fmt(z_aa + 64)}"}))
+    # The ready-ammunition stack sits in the gunless fourth revetment, not inside a gun mount.
+    mag_x, mag_y = next((gx, gy) for gx, gy, _, has_gun in aa_pits if not has_gun)
+    mag_z = footprint_min_z(mag_x, mag_y, 150, 150, z_aa)
+    entities.append(entity_block({"classname": "target_delay", "targetname": "ev3_cookoff_1", "wait": "0.8", "target": "ev3_pit_blast", "origin": f"{fmt(mag_x)} {fmt(mag_y)} {fmt(mag_z + 64)}"}))
     entities.append(
         entity_block(
             {"classname": "func_explosive", "targetname": "ev3_pit_blast", "health": "9999", "dmg": "250", "radius": "384", "target": "ev3_landslide"},
-            brushes=[box_brush(15560, -1540, z_aa, 15640, -1460, z_aa + 64, TEX_WOOD)],
+            brushes=[
+                # Shell crates (48 x 24 x 20) stacked three across, two on top and one askew,
+                # with gaps so they read as separate boxes rather than one block.
+                box_brush(mag_x - 78, mag_y - 12, mag_z - 12, mag_x - 30, mag_y + 12, mag_z + 20, TEX_WOOD, top_tex=TEX_PLANK),
+                box_brush(mag_x - 24, mag_y - 12, mag_z - 12, mag_x + 24, mag_y + 12, mag_z + 20, TEX_WOOD, top_tex=TEX_PLANK),
+                box_brush(mag_x + 30, mag_y - 12, mag_z - 12, mag_x + 78, mag_y + 12, mag_z + 20, TEX_WOOD, top_tex=TEX_PLANK),
+                box_brush(mag_x - 52, mag_y - 10, mag_z + 20, mag_x - 4, mag_y + 14, mag_z + 40, TEX_WOOD, top_tex=TEX_PLANK),
+                box_brush(mag_x + 2, mag_y - 14, mag_z + 20, mag_x + 50, mag_y + 10, mag_z + 40, TEX_WOOD, top_tex=TEX_PLANK),
+                box_brush(mag_x - 12, mag_y + 30, mag_z - 12, mag_x + 12, mag_y + 78, mag_z + 20, TEX_WOOD, top_tex=TEX_PLANK),
+            ],
         )
     )
     entities.append(
@@ -1651,8 +1770,9 @@ def build_map() -> str:
         {"vehicle_type": "gunboat_carrier", "team": "allies", "origin": "-4100 -11400 0", "angle": "90", "requires_objectives": "seawall_breach"},
         {"vehicle_type": "amtrac_lvt", "team": "allies", "origin": f"-4400 -10200 {fmt(ground_z(-4400, -10200, 64) + 16)}", "angle": "90", "requires_objectives": s1_reqs},
         {"vehicle_role": "tank", "team": "allies", "origin": f"-5600 -9400 {fmt(ground_z(-5600, -9400, z_oil) + 16)}", "angle": "90", "requires_objectives": s1_reqs},
-        {"vehicle_type": "motor_dinghy", "team": "allies", "origin": "2400 -5900 0", "angle": "90", "requires_objectives": s1_reqs},
-        {"vehicle_type": "motor_dinghy", "team": "allies", "origin": "2800 -5900 0", "angle": "90", "requires_objectives": s1_reqs},
+        # Afloat off the town beach (the +96 town pad and airstrip reach Y=-6300; the waterline is Y~=-7050)
+        {"vehicle_type": "motor_dinghy", "team": "allies", "origin": "2400 -7500 0", "angle": "270", "requires_objectives": s1_reqs},
+        {"vehicle_type": "motor_dinghy", "team": "allies", "origin": "2800 -7500 0", "angle": "270", "requires_objectives": s1_reqs},
         {"vehicle_type": "motor_dinghy", "team": "allies", "origin": "-18800 4200 0", "angle": "90", "requires_objectives": s1_reqs},
         {"vehicle_type": "light_car", "team": "allies", "origin": f"1800 -4800 {fmt(ground_z(1800, -4800, z_town) + 16)}", "angle": "90", "requires_objectives": s1_reqs},
         # Stage 3 Unlocked Allied North Bridgehead Recon Car
@@ -1767,6 +1887,7 @@ def build_map() -> str:
         ("10,000-Ton Oil Tank Farm", -6400, -9600, z_oil + 64),
         ("Main Fuel Dock", -3600, -11000, 128),
         ("Dublon Town Square", 1400, -4800, z_town + 64),
+        ("Dublon Airstrip", 0.5 * (airstrip[0] + airstrip[2]), 0.5 * (airstrip[1] + airstrip[3]), z_town + 64),
         ("Dublon Harbor Seawall", 5200, -5400, 128),
         ("1928 Chuuk Civil Hospital", 6200, -1600, z_civil + 64),
         ("Truk Shinto Shrine", 9200, -2800, z_shrine + 64),

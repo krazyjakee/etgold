@@ -469,6 +469,8 @@ BUILDING_AND_BRIDGE_CLEAR_BOXES = [
     (0, -4600, 380, 210),
     (3000, -4800, 320, 210),
     (3600, -5220, 440, 220),
+    # Dublon Town airstrip slab (build_greybox_map.py AIRSTRIP) plus a mown verge
+    (1920, -5736, 1728, 288),
     # 1928 Chuuk Civil Hospital & Truk Shinto Shrine
     (6200, -1600, 440, 240),
     (9200, -2800, 210, 180),

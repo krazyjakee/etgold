@@ -4632,6 +4632,17 @@ fn fragment(
         }
     }
 }
+@if(!PREPASS_PIPELINE) {
+    // Open-sea horizon skirt (`append_open_sea_skirt`): vertex alpha carries `2 + fade`, the
+    // fade falling from 1 on the water plane's edge to 0 on the skirt's outer rim, dissolving
+    // the playable sea into the 3D skybox ocean behind it. Authored vertex alpha never exceeds
+    // 1, so no other water mesh takes this branch.
+    if ((*q3).flags & Q3_FLAG_IS_WATER) != 0u && vcol.a > 1.5 {
+        let skirt_t = clamp(vcol.a - 2.0, 0.0, 1.0);
+        let skirt_fade = skirt_t * skirt_t * (3.0 - 2.0 * skirt_t);
+        out.color = vec4<f32>(out.color.rgb, out.color.a * skirt_fade);
+    }
+}
 @if(!PREPASS_PIPELINE)
     let straight_alpha = out.color.a;
 @if(!PREPASS_PIPELINE)

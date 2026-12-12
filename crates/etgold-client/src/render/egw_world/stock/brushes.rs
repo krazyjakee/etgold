@@ -19,6 +19,7 @@ use crate::render::bsp_loader::{
 use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
 use crate::render::egw_world::EgwWorldEntity;
 use crate::render::egw_world::materials::build_egw_detail_texture;
+use crate::render::egw_world::water::is_egw_water_shader;
 use crate::render::lighting::MapEntity;
 use crate::render::material::{Q3EnhancedMaterial, plain_q3_material};
 use crate::render::models::{
@@ -34,6 +35,17 @@ const DEFAULT_TEXTURE_DIM: f32 = 256.0;
 
 /// Distance (Quake units) within which a clipped face point lies on a plane.
 const PLANE_EPSILON: f32 = 0.05;
+
+/// Open-sea horizon skirt width as a fraction of the water brush's larger XY side, and its
+/// clamp range (Quake units).
+const OPEN_SEA_SKIRT_FRACTION: f32 = 0.25;
+const OPEN_SEA_SKIRT_MIN: f32 = 4096.0;
+const OPEN_SEA_SKIRT_MAX: f32 = 32_768.0;
+
+/// Offset added to the skirt's `0..=1` fade in vertex alpha. Real vertex alpha never exceeds 1,
+/// so `q3_enhanced.wgsl` recognises skirt vertices by `alpha > 1.5` and leaves every other
+/// water mesh (including BSP water with authored vertex alpha) untouched.
+const OPEN_SEA_SKIRT_ALPHA_BASE: f32 = 2.0;
 
 /// Non-drawing surface flags skipped on untextured inline brush fallback geometry.
 const INLINE_NON_DRAWING_FACE: u32 = SURF_NODRAW | SURF_SKIP | SURF_HINT;
@@ -175,6 +187,8 @@ pub(super) fn spawn_textured_brushes(
     }
     let mut dims: HashMap<String, Vec2> = HashMap::new();
     let mut batches: BTreeMap<(String, i32, i32), BrushBatch> = BTreeMap::new();
+    let terrain_xy = heightfield_xy_bounds(manifest);
+    let mut sea_skirts: BTreeMap<String, BrushBatch> = BTreeMap::new();
     for (brush_index, faces) in by_brush {
         let Some(brush) = manifest.collision_brushes.get(brush_index as usize) else {
             continue;
@@ -197,9 +211,45 @@ pub(super) fn spawn_textured_brushes(
                 .entry(shader.clone())
                 .or_insert_with(|| texture_dims(vfs, shaders, &shader));
             let n = planes[face.plane as usize].0;
+            // A water surface covering the whole heightfield is the open sea: its outer edge
+            // would otherwise end in a hard line against the 3D skybox ocean behind it.
+            if n.z > 0.999
+                && brush.contents & CONTENTS_WATER != 0
+                && terrain_xy.is_some_and(|(t_lo, t_hi)| {
+                    lo.x <= t_lo.x + 1.0
+                        && lo.y <= t_lo.y + 1.0
+                        && hi.x >= t_hi.x - 1.0
+                        && hi.y >= t_hi.y - 1.0
+                })
+                && is_egw_water_shader(&shader, shaders.get(&shader))
+            {
+                let skirt = sea_skirts.entry(shader.clone()).or_default();
+                append_open_sea_skirt(skirt, lo, hi, face.s, face.t, size);
+            }
             let batch = batches.entry((shader, cell.0, cell.1)).or_default();
             append_projected_face(batch, &winding, n, face.s, face.t, size);
         }
+    }
+    for (shader, skirt) in sea_skirts {
+        let Some(mesh) = build_open_sea_skirt_mesh(skirt) else {
+            continue;
+        };
+        // Only the enhanced water material fades by vertex alpha.
+        let Some(ModelMaterial::Enhanced(material)) = model_material_q3(ctx, &shader) else {
+            continue;
+        };
+        // Named like a brush batch so `upgrade_egw_water_brush_entities_system` treats it as
+        // part of the same water surface.
+        commands.spawn((
+            Mesh3d(ctx.meshes.add(mesh)),
+            MeshMaterial3d(material),
+            Transform::IDENTITY,
+            Visibility::default(),
+            MapEntity,
+            EgwWorldEntity,
+            bevy::light::NotShadowCaster,
+            Name::new(format!("egw_brushes {shader} [horizon skirt]")),
+        ));
     }
     let mut spawned = 0usize;
     for ((shader, cx, cy), batch) in batches {
@@ -242,6 +292,74 @@ pub(super) fn spawn_textured_brushes(
         spawned += 1;
     }
     spawned
+}
+
+/// XY bounds `(min, max)` of every heightfield tile of `manifest` (`None` without valid tiles).
+fn heightfield_xy_bounds(manifest: &EgwManifest) -> Option<(Vec2, Vec2)> {
+    let mut lo = Vec2::splat(f32::INFINITY);
+    let mut hi = Vec2::splat(f32::NEG_INFINITY);
+    for tile in &manifest.tiles {
+        let origin = Vec2::from_array(tile.origin_xy);
+        if !origin.is_finite() || !tile.tile_size.is_finite() || tile.tile_size <= 0.0 {
+            continue;
+        }
+        lo = lo.min(origin);
+        hi = hi.max(origin + Vec2::splat(tile.tile_size));
+    }
+    (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
+}
+
+/// Append the horizon skirt of an open-sea water top face spanning `lo..hi`: four mitred
+/// trapezoids continuing the surface outward with the same texel projection. Each trapezoid
+/// emits its two inner (water edge) vertices first and its two outer vertices last, the order
+/// [`build_open_sea_skirt_mesh`] relies on.
+fn append_open_sea_skirt(
+    batch: &mut BrushBatch,
+    lo: Vec3,
+    hi: Vec3,
+    s_proj: [f32; 4],
+    t_proj: [f32; 4],
+    tex_size: Vec2,
+) {
+    let side = (hi.x - lo.x).max(hi.y - lo.y);
+    if !side.is_finite() || !hi.z.is_finite() {
+        return;
+    }
+    let w = (side * OPEN_SEA_SKIRT_FRACTION).clamp(OPEN_SEA_SKIRT_MIN, OPEN_SEA_SKIRT_MAX);
+    let z = hi.z;
+    let inner = [
+        Vec3::new(lo.x, lo.y, z),
+        Vec3::new(hi.x, lo.y, z),
+        Vec3::new(hi.x, hi.y, z),
+        Vec3::new(lo.x, hi.y, z),
+    ];
+    let outer = [
+        Vec3::new(lo.x - w, lo.y - w, z),
+        Vec3::new(hi.x + w, lo.y - w, z),
+        Vec3::new(hi.x + w, hi.y + w, z),
+        Vec3::new(lo.x - w, hi.y + w, z),
+    ];
+    for (i, j) in [(0, 1), (1, 2), (2, 3), (3, 0)] {
+        let quad = [inner[i], inner[j], outer[j], outer[i]];
+        append_projected_face(batch, &quad, Vec3::Z, s_proj, t_proj, tex_size);
+    }
+}
+
+/// Mesh of an [`append_open_sea_skirt`] batch whose vertex alpha carries a fade falling from 1
+/// on the water edge to 0 on the outer rim, offset by [`OPEN_SEA_SKIRT_ALPHA_BASE`]. The water
+/// branch of `q3_enhanced.wgsl` multiplies its output alpha by that fade, dissolving the
+/// playable sea into whatever horizon ocean the sky portal drew behind it.
+fn build_open_sea_skirt_mesh(batch: BrushBatch) -> Option<Mesh> {
+    let vertex_count = batch.positions.len();
+    let mut mesh = build_brush_batch_mesh(batch)?;
+    let colors: Vec<[f32; 4]> = (0..vertex_count)
+        .map(|i| {
+            let fade = if i % 4 < 2 { 1.0 } else { 0.0 };
+            [1.0, 1.0, 1.0, OPEN_SEA_SKIRT_ALPHA_BASE + fade]
+        })
+        .collect();
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    Some(mesh)
 }
 
 /// Append one clipped Z-up face polygon with explicit `(s, t)` texel projection into `batch`,

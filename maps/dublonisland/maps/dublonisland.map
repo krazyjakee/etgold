@@ -1827,12 +1827,196 @@
 ( -5920 -10912 240.01 ) ( -5920 -9888 240.01 ) ( -5888 -10912 240.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
 }
 {
-( -400 -5620 -64 ) ( -400 -5460 -64 ) ( -400 -5620 100.01 ) textures/castle_wall/castle_c17 0 0 0 1 1
-( 5000 -5620 -64 ) ( 5000 -5620 100.01 ) ( 5000 -5460 -64 ) textures/castle_wall/castle_c17 0 0 0 1 1
-( -400 -5620 -64 ) ( -400 -5620 100.01 ) ( 5000 -5620 -64 ) textures/castle_wall/castle_c17 0 0 0 1 1
-( -400 -5460 -64 ) ( 5000 -5460 -64 ) ( -400 -5460 100.01 ) textures/castle_wall/castle_c17 0 0 0 1 1
-( -400 -5620 -64 ) ( 5000 -5620 -64 ) ( -400 -5460 -64 ) textures/castle_wall/castle_c17 0 0 0 1 1
-( -400 -5620 100.01 ) ( -400 -5460 100.01 ) ( 5000 -5620 100.01 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( 256 -5960 80.01 ) ( 256 -5512 80.01 ) ( 256 -5960 100.01 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( 3584 -5960 80.01 ) ( 3584 -5960 100.01 ) ( 3584 -5512 80.01 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( 256 -5960 80.01 ) ( 256 -5960 100.01 ) ( 3584 -5960 80.01 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( 256 -5512 80.01 ) ( 3584 -5512 80.01 ) ( 256 -5512 100.01 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( 256 -5960 80.01 ) ( 3584 -5960 80.01 ) ( 256 -5512 80.01 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( 256 -5960 100.01 ) ( 256 -5512 100.01 ) ( 3584 -5960 100.01 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+}
+{
+( 304 -5944 100.01 ) ( 304 -5928 100.01 ) ( 304 -5944 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3536 -5944 100.01 ) ( 3536 -5944 101.01 ) ( 3536 -5928 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5944 100.01 ) ( 304 -5944 101.01 ) ( 3536 -5944 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5928 100.01 ) ( 3536 -5928 100.01 ) ( 304 -5928 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5944 100.01 ) ( 3536 -5944 100.01 ) ( 304 -5928 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5944 101.01 ) ( 304 -5928 101.01 ) ( 3536 -5944 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+}
+{
+( 304 -5544 100.01 ) ( 304 -5528 100.01 ) ( 304 -5544 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3536 -5544 100.01 ) ( 3536 -5544 101.01 ) ( 3536 -5528 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5544 100.01 ) ( 304 -5544 101.01 ) ( 3536 -5544 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5528 100.01 ) ( 3536 -5528 100.01 ) ( 304 -5528 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5544 100.01 ) ( 3536 -5544 100.01 ) ( 304 -5528 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5544 101.01 ) ( 304 -5528 101.01 ) ( 3536 -5544 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+}
+{
+( 304 -5896 100.01 ) ( 304 -5864 100.01 ) ( 304 -5896 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 496 -5896 100.01 ) ( 496 -5896 101.01 ) ( 496 -5864 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5896 100.01 ) ( 304 -5896 101.01 ) ( 496 -5896 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5864 100.01 ) ( 496 -5864 100.01 ) ( 304 -5864 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5896 100.01 ) ( 496 -5896 100.01 ) ( 304 -5864 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5896 101.01 ) ( 304 -5864 101.01 ) ( 496 -5896 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+}
+{
+( 304 -5848 100.01 ) ( 304 -5816 100.01 ) ( 304 -5848 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 496 -5848 100.01 ) ( 496 -5848 101.01 ) ( 496 -5816 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5848 100.01 ) ( 304 -5848 101.01 ) ( 496 -5848 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5816 100.01 ) ( 496 -5816 100.01 ) ( 304 -5816 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5848 100.01 ) ( 496 -5848 100.01 ) ( 304 -5816 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5848 101.01 ) ( 304 -5816 101.01 ) ( 496 -5848 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+}
+{
+( 304 -5800 100.01 ) ( 304 -5768 100.01 ) ( 304 -5800 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 496 -5800 100.01 ) ( 496 -5800 101.01 ) ( 496 -5768 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5800 100.01 ) ( 304 -5800 101.01 ) ( 496 -5800 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5768 100.01 ) ( 496 -5768 100.01 ) ( 304 -5768 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5800 100.01 ) ( 496 -5800 100.01 ) ( 304 -5768 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5800 101.01 ) ( 304 -5768 101.01 ) ( 496 -5800 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+}
+{
+( 304 -5752 100.01 ) ( 304 -5720 100.01 ) ( 304 -5752 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 496 -5752 100.01 ) ( 496 -5752 101.01 ) ( 496 -5720 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5752 100.01 ) ( 304 -5752 101.01 ) ( 496 -5752 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5720 100.01 ) ( 496 -5720 100.01 ) ( 304 -5720 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5752 100.01 ) ( 496 -5752 100.01 ) ( 304 -5720 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5752 101.01 ) ( 304 -5720 101.01 ) ( 496 -5752 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+}
+{
+( 304 -5704 100.01 ) ( 304 -5672 100.01 ) ( 304 -5704 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 496 -5704 100.01 ) ( 496 -5704 101.01 ) ( 496 -5672 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5704 100.01 ) ( 304 -5704 101.01 ) ( 496 -5704 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5672 100.01 ) ( 496 -5672 100.01 ) ( 304 -5672 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5704 100.01 ) ( 496 -5704 100.01 ) ( 304 -5672 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5704 101.01 ) ( 304 -5672 101.01 ) ( 496 -5704 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+}
+{
+( 304 -5656 100.01 ) ( 304 -5624 100.01 ) ( 304 -5656 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 496 -5656 100.01 ) ( 496 -5656 101.01 ) ( 496 -5624 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5656 100.01 ) ( 304 -5656 101.01 ) ( 496 -5656 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5624 100.01 ) ( 496 -5624 100.01 ) ( 304 -5624 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5656 100.01 ) ( 496 -5656 100.01 ) ( 304 -5624 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5656 101.01 ) ( 304 -5624 101.01 ) ( 496 -5656 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+}
+{
+( 304 -5608 100.01 ) ( 304 -5576 100.01 ) ( 304 -5608 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 496 -5608 100.01 ) ( 496 -5608 101.01 ) ( 496 -5576 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5608 100.01 ) ( 304 -5608 101.01 ) ( 496 -5608 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5576 100.01 ) ( 496 -5576 100.01 ) ( 304 -5576 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5608 100.01 ) ( 496 -5608 100.01 ) ( 304 -5576 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 304 -5608 101.01 ) ( 304 -5576 101.01 ) ( 496 -5608 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+}
+{
+( 3344 -5896 100.01 ) ( 3344 -5864 100.01 ) ( 3344 -5896 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3536 -5896 100.01 ) ( 3536 -5896 101.01 ) ( 3536 -5864 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5896 100.01 ) ( 3344 -5896 101.01 ) ( 3536 -5896 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5864 100.01 ) ( 3536 -5864 100.01 ) ( 3344 -5864 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5896 100.01 ) ( 3536 -5896 100.01 ) ( 3344 -5864 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5896 101.01 ) ( 3344 -5864 101.01 ) ( 3536 -5896 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+}
+{
+( 3344 -5848 100.01 ) ( 3344 -5816 100.01 ) ( 3344 -5848 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3536 -5848 100.01 ) ( 3536 -5848 101.01 ) ( 3536 -5816 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5848 100.01 ) ( 3344 -5848 101.01 ) ( 3536 -5848 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5816 100.01 ) ( 3536 -5816 100.01 ) ( 3344 -5816 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5848 100.01 ) ( 3536 -5848 100.01 ) ( 3344 -5816 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5848 101.01 ) ( 3344 -5816 101.01 ) ( 3536 -5848 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+}
+{
+( 3344 -5800 100.01 ) ( 3344 -5768 100.01 ) ( 3344 -5800 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3536 -5800 100.01 ) ( 3536 -5800 101.01 ) ( 3536 -5768 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5800 100.01 ) ( 3344 -5800 101.01 ) ( 3536 -5800 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5768 100.01 ) ( 3536 -5768 100.01 ) ( 3344 -5768 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5800 100.01 ) ( 3536 -5800 100.01 ) ( 3344 -5768 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5800 101.01 ) ( 3344 -5768 101.01 ) ( 3536 -5800 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+}
+{
+( 3344 -5752 100.01 ) ( 3344 -5720 100.01 ) ( 3344 -5752 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3536 -5752 100.01 ) ( 3536 -5752 101.01 ) ( 3536 -5720 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5752 100.01 ) ( 3344 -5752 101.01 ) ( 3536 -5752 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5720 100.01 ) ( 3536 -5720 100.01 ) ( 3344 -5720 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5752 100.01 ) ( 3536 -5752 100.01 ) ( 3344 -5720 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5752 101.01 ) ( 3344 -5720 101.01 ) ( 3536 -5752 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+}
+{
+( 3344 -5704 100.01 ) ( 3344 -5672 100.01 ) ( 3344 -5704 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3536 -5704 100.01 ) ( 3536 -5704 101.01 ) ( 3536 -5672 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5704 100.01 ) ( 3344 -5704 101.01 ) ( 3536 -5704 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5672 100.01 ) ( 3536 -5672 100.01 ) ( 3344 -5672 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5704 100.01 ) ( 3536 -5704 100.01 ) ( 3344 -5672 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5704 101.01 ) ( 3344 -5672 101.01 ) ( 3536 -5704 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+}
+{
+( 3344 -5656 100.01 ) ( 3344 -5624 100.01 ) ( 3344 -5656 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3536 -5656 100.01 ) ( 3536 -5656 101.01 ) ( 3536 -5624 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5656 100.01 ) ( 3344 -5656 101.01 ) ( 3536 -5656 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5624 100.01 ) ( 3536 -5624 100.01 ) ( 3344 -5624 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5656 100.01 ) ( 3536 -5656 100.01 ) ( 3344 -5624 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5656 101.01 ) ( 3344 -5624 101.01 ) ( 3536 -5656 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+}
+{
+( 3344 -5608 100.01 ) ( 3344 -5576 100.01 ) ( 3344 -5608 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3536 -5608 100.01 ) ( 3536 -5608 101.01 ) ( 3536 -5576 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5608 100.01 ) ( 3344 -5608 101.01 ) ( 3536 -5608 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5576 100.01 ) ( 3536 -5576 100.01 ) ( 3344 -5576 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5608 100.01 ) ( 3536 -5608 100.01 ) ( 3344 -5576 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3344 -5608 101.01 ) ( 3344 -5576 101.01 ) ( 3536 -5608 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+}
+{
+( 656 -5748 100.01 ) ( 656 -5724 100.01 ) ( 656 -5748 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 848 -5748 100.01 ) ( 848 -5748 101.01 ) ( 848 -5724 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 656 -5748 100.01 ) ( 656 -5748 101.01 ) ( 848 -5748 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 656 -5724 100.01 ) ( 848 -5724 100.01 ) ( 656 -5724 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 656 -5748 100.01 ) ( 848 -5748 100.01 ) ( 656 -5724 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 656 -5748 101.01 ) ( 656 -5724 101.01 ) ( 848 -5748 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+}
+{
+( 1040 -5748 100.01 ) ( 1040 -5724 100.01 ) ( 1040 -5748 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 1232 -5748 100.01 ) ( 1232 -5748 101.01 ) ( 1232 -5724 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 1040 -5748 100.01 ) ( 1040 -5748 101.01 ) ( 1232 -5748 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 1040 -5724 100.01 ) ( 1232 -5724 100.01 ) ( 1040 -5724 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 1040 -5748 100.01 ) ( 1232 -5748 100.01 ) ( 1040 -5724 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 1040 -5748 101.01 ) ( 1040 -5724 101.01 ) ( 1232 -5748 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+}
+{
+( 1424 -5748 100.01 ) ( 1424 -5724 100.01 ) ( 1424 -5748 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 1616 -5748 100.01 ) ( 1616 -5748 101.01 ) ( 1616 -5724 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 1424 -5748 100.01 ) ( 1424 -5748 101.01 ) ( 1616 -5748 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 1424 -5724 100.01 ) ( 1616 -5724 100.01 ) ( 1424 -5724 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 1424 -5748 100.01 ) ( 1616 -5748 100.01 ) ( 1424 -5724 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 1424 -5748 101.01 ) ( 1424 -5724 101.01 ) ( 1616 -5748 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+}
+{
+( 1808 -5748 100.01 ) ( 1808 -5724 100.01 ) ( 1808 -5748 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 2000 -5748 100.01 ) ( 2000 -5748 101.01 ) ( 2000 -5724 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 1808 -5748 100.01 ) ( 1808 -5748 101.01 ) ( 2000 -5748 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 1808 -5724 100.01 ) ( 2000 -5724 100.01 ) ( 1808 -5724 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 1808 -5748 100.01 ) ( 2000 -5748 100.01 ) ( 1808 -5724 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 1808 -5748 101.01 ) ( 1808 -5724 101.01 ) ( 2000 -5748 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+}
+{
+( 2192 -5748 100.01 ) ( 2192 -5724 100.01 ) ( 2192 -5748 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 2384 -5748 100.01 ) ( 2384 -5748 101.01 ) ( 2384 -5724 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 2192 -5748 100.01 ) ( 2192 -5748 101.01 ) ( 2384 -5748 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 2192 -5724 100.01 ) ( 2384 -5724 100.01 ) ( 2192 -5724 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 2192 -5748 100.01 ) ( 2384 -5748 100.01 ) ( 2192 -5724 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 2192 -5748 101.01 ) ( 2192 -5724 101.01 ) ( 2384 -5748 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+}
+{
+( 2576 -5748 100.01 ) ( 2576 -5724 100.01 ) ( 2576 -5748 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 2768 -5748 100.01 ) ( 2768 -5748 101.01 ) ( 2768 -5724 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 2576 -5748 100.01 ) ( 2576 -5748 101.01 ) ( 2768 -5748 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 2576 -5724 100.01 ) ( 2768 -5724 100.01 ) ( 2576 -5724 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 2576 -5748 100.01 ) ( 2768 -5748 100.01 ) ( 2576 -5724 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 2576 -5748 101.01 ) ( 2576 -5724 101.01 ) ( 2768 -5748 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+}
+{
+( 2960 -5748 100.01 ) ( 2960 -5724 100.01 ) ( 2960 -5748 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 3152 -5748 100.01 ) ( 3152 -5748 101.01 ) ( 3152 -5724 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 2960 -5748 100.01 ) ( 2960 -5748 101.01 ) ( 3152 -5748 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 2960 -5724 100.01 ) ( 3152 -5724 100.01 ) ( 2960 -5724 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 2960 -5748 100.01 ) ( 3152 -5748 100.01 ) ( 2960 -5724 100.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 2960 -5748 101.01 ) ( 2960 -5724 101.01 ) ( 3152 -5748 101.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
 }
 {
 ( 8000 -2864 240.01 ) ( 8000 -2736 240.01 ) ( 8000 -2864 255.01 ) textures/castle_wall/castle_c17 0 0 0 1 1
@@ -2233,6 +2417,54 @@
 ( -1392 9128 80 ) ( -1368 9128 80 ) ( -1392 9128 120 ) textures/props/bags_m01 0 0 0 1 1
 ( -1392 8872 80 ) ( -1368 8872 80 ) ( -1392 9128 80 ) textures/props/bags_m01 0 0 0 1 1
 ( -1392 8872 120 ) ( -1392 9128 120 ) ( -1368 8872 120 ) textures/props/bags_m01 0 0 0 1 1
+}
+{
+( 11152 1704 -18.84 ) ( 11152 1784 -18.84 ) ( 11152 1704 61.16 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 11248 1704 -18.84 ) ( 11248 1704 61.16 ) ( 11248 1784 -18.84 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 11152 1704 -18.84 ) ( 11152 1704 61.16 ) ( 11248 1704 -18.84 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 11152 1784 -18.84 ) ( 11248 1784 -18.84 ) ( 11152 1784 61.16 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 11152 1704 -18.84 ) ( 11248 1704 -18.84 ) ( 11152 1784 -18.84 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+( 11152 1704 61.16 ) ( 11152 1784 61.16 ) ( 11248 1704 61.16 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+}
+{
+( 11190 1734 61.16 ) ( 11190 1754 61.16 ) ( 11190 1734 85.16 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11210 1734 61.16 ) ( 11210 1734 85.16 ) ( 11210 1754 61.16 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11190 1734 61.16 ) ( 11190 1734 85.16 ) ( 11210 1734 61.16 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11190 1754 61.16 ) ( 11210 1754 61.16 ) ( 11190 1754 85.16 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11190 1734 61.16 ) ( 11210 1734 61.16 ) ( 11190 1754 61.16 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11190 1734 85.16 ) ( 11190 1754 85.16 ) ( 11210 1734 85.16 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11156 5014 -232 ) ( 11156 5042 -232 ) ( 11156 5014 72 ) textures/wood/wood_m02 0 0 0 1 1
+( 11184 5014 -232 ) ( 11184 5014 72 ) ( 11184 5042 -232 ) textures/wood/wood_m02 0 0 0 1 1
+( 11156 5014 -232 ) ( 11156 5014 72 ) ( 11184 5014 -232 ) textures/wood/wood_m02 0 0 0 1 1
+( 11156 5042 -232 ) ( 11184 5042 -232 ) ( 11156 5042 72 ) textures/wood/wood_m02 0 0 0 1 1
+( 11156 5014 -232 ) ( 11184 5014 -232 ) ( 11156 5042 -232 ) textures/wood/wood_m02 0 0 0 1 1
+( 11156 5014 72 ) ( 11156 5042 72 ) ( 11184 5014 72 ) textures/wood/wood_m02 0 0 0 1 1
+}
+{
+( 11216 5014 -232 ) ( 11216 5042 -232 ) ( 11216 5014 72 ) textures/wood/wood_m02 0 0 0 1 1
+( 11244 5014 -232 ) ( 11244 5014 72 ) ( 11244 5042 -232 ) textures/wood/wood_m02 0 0 0 1 1
+( 11216 5014 -232 ) ( 11216 5014 72 ) ( 11244 5014 -232 ) textures/wood/wood_m02 0 0 0 1 1
+( 11216 5042 -232 ) ( 11244 5042 -232 ) ( 11216 5042 72 ) textures/wood/wood_m02 0 0 0 1 1
+( 11216 5014 -232 ) ( 11244 5014 -232 ) ( 11216 5042 -232 ) textures/wood/wood_m02 0 0 0 1 1
+( 11216 5014 72 ) ( 11216 5042 72 ) ( 11244 5014 72 ) textures/wood/wood_m02 0 0 0 1 1
+}
+{
+( 11186 5062 -232 ) ( 11186 5090 -232 ) ( 11186 5062 72 ) textures/wood/wood_m02 0 0 0 1 1
+( 11214 5062 -232 ) ( 11214 5062 72 ) ( 11214 5090 -232 ) textures/wood/wood_m02 0 0 0 1 1
+( 11186 5062 -232 ) ( 11186 5062 72 ) ( 11214 5062 -232 ) textures/wood/wood_m02 0 0 0 1 1
+( 11186 5090 -232 ) ( 11214 5090 -232 ) ( 11186 5090 72 ) textures/wood/wood_m02 0 0 0 1 1
+( 11186 5062 -232 ) ( 11214 5062 -232 ) ( 11186 5090 -232 ) textures/wood/wood_m02 0 0 0 1 1
+( 11186 5062 72 ) ( 11186 5090 72 ) ( 11214 5062 72 ) textures/wood/wood_m02 0 0 0 1 1
+}
+{
+( 11150 5008 40 ) ( 11150 5096 40 ) ( 11150 5008 52 ) textures/town_wood/wood_c08 0 0 0 1 1
+( 11250 5008 40 ) ( 11250 5008 52 ) ( 11250 5096 40 ) textures/town_wood/wood_c08 0 0 0 1 1
+( 11150 5008 40 ) ( 11150 5008 52 ) ( 11250 5008 40 ) textures/town_wood/wood_c08 0 0 0 1 1
+( 11150 5096 40 ) ( 11250 5096 40 ) ( 11150 5096 52 ) textures/town_wood/wood_c08 0 0 0 1 1
+( 11150 5008 40 ) ( 11250 5008 40 ) ( 11150 5096 40 ) textures/town_wood/wood_c08 0 0 0 1 1
+( 11150 5008 52 ) ( 11150 5096 52 ) ( 11250 5008 52 ) textures/town_wood/wood_c08 0 0 0 1 1
 }
 {
 ( -6864 4600 -128 ) ( -6864 4900 -128 ) ( -6864 4600 32 ) textures/castle_wall/castle_c17 0 0 0 1 1
@@ -7425,12 +7657,540 @@
 "wait" "-1"
 "lip" "-160"
 {
-( 11120 1800 -32 ) ( 11120 5000 -32 ) ( 11120 1800 48 ) textures/metal_misc/ametal_m01 0 0 0 1 1
-( 11280 1800 -32 ) ( 11280 1800 48 ) ( 11280 5000 -32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
-( 11120 1800 -32 ) ( 11120 1800 48 ) ( 11280 1800 -32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
-( 11120 5000 -32 ) ( 11280 5000 -32 ) ( 11120 5000 48 ) textures/metal_misc/ametal_m01 0 0 0 1 1
-( 11120 1800 -32 ) ( 11280 1800 -32 ) ( 11120 5000 -32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
-( 11120 1800 48 ) ( 11120 5000 48 ) ( 11280 1800 48 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11196 1800 -72 ) ( 11196 5000 -72 ) ( 11196 1800 9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11204 1800 -72 ) ( 11204 1800 9 ) ( 11204 5000 -72 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11196 1800 -72 ) ( 11196 1800 9 ) ( 11204 1800 -72 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11196 5000 -72 ) ( 11204 5000 -72 ) ( 11196 5000 9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11196 1800 -72 ) ( 11204 1800 -72 ) ( 11196 5000 -72 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11196 1800 9 ) ( 11196 5000 9 ) ( 11204 1800 9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11228 1861.33 -8 ) ( 11212 1861.33 32 ) ( 11228 1861.33 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 2005.33 -8 ) ( 11228 2005.33 16 ) ( 11212 2005.33 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 1861.33 -8 ) ( 11228 1861.33 16 ) ( 11228 2005.33 -8 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 1861.33 16 ) ( 11212 1861.33 32 ) ( 11228 2005.33 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11212 1861.33 32 ) ( 11188 1861.33 32 ) ( 11212 2005.33 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11188 1861.33 32 ) ( 11172 1861.33 16 ) ( 11188 2005.33 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11172 1861.33 16 ) ( 11172 1861.33 -8 ) ( 11172 2005.33 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11172 1861.33 -8 ) ( 11188 1861.33 -24 ) ( 11172 2005.33 -8 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11188 1861.33 -24 ) ( 11212 1861.33 -24 ) ( 11188 2005.33 -24 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11212 1861.33 -24 ) ( 11228 1861.33 -8 ) ( 11212 2005.33 -24 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+}
+{
+( 11231 1881.33 -9 ) ( 11213 1881.33 35 ) ( 11231 1881.33 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 1889.33 -9 ) ( 11231 1889.33 17 ) ( 11213 1889.33 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 1881.33 -9 ) ( 11231 1881.33 17 ) ( 11231 1889.33 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 1881.33 17 ) ( 11213 1881.33 35 ) ( 11231 1889.33 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 1881.33 35 ) ( 11187 1881.33 35 ) ( 11213 1889.33 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 1881.33 35 ) ( 11169 1881.33 17 ) ( 11187 1889.33 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 1881.33 17 ) ( 11169 1881.33 -9 ) ( 11169 1889.33 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 1881.33 -9 ) ( 11187 1881.33 -27 ) ( 11169 1889.33 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 1881.33 -27 ) ( 11213 1881.33 -27 ) ( 11187 1889.33 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 1881.33 -27 ) ( 11231 1881.33 -9 ) ( 11213 1889.33 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11231 1977.33 -9 ) ( 11213 1977.33 35 ) ( 11231 1977.33 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 1985.33 -9 ) ( 11231 1985.33 17 ) ( 11213 1985.33 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 1977.33 -9 ) ( 11231 1977.33 17 ) ( 11231 1985.33 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 1977.33 17 ) ( 11213 1977.33 35 ) ( 11231 1985.33 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 1977.33 35 ) ( 11187 1977.33 35 ) ( 11213 1985.33 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 1977.33 35 ) ( 11169 1977.33 17 ) ( 11187 1985.33 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 1977.33 17 ) ( 11169 1977.33 -9 ) ( 11169 1985.33 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 1977.33 -9 ) ( 11187 1977.33 -27 ) ( 11169 1985.33 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 1977.33 -27 ) ( 11213 1977.33 -27 ) ( 11187 1985.33 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 1977.33 -27 ) ( 11231 1977.33 -9 ) ( 11213 1985.33 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11197 1923.33 30 ) ( 11197 1943.33 30 ) ( 11197 1923.33 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11203 1923.33 30 ) ( 11203 1923.33 42 ) ( 11203 1943.33 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 1923.33 30 ) ( 11197 1923.33 42 ) ( 11203 1923.33 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 1943.33 30 ) ( 11203 1943.33 30 ) ( 11197 1943.33 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 1923.33 30 ) ( 11203 1923.33 30 ) ( 11197 1943.33 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 1923.33 42 ) ( 11197 1943.33 42 ) ( 11203 1923.33 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11228 2128 -8 ) ( 11212 2128 32 ) ( 11228 2128 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 2272 -8 ) ( 11228 2272 16 ) ( 11212 2272 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 2128 -8 ) ( 11228 2128 16 ) ( 11228 2272 -8 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 2128 16 ) ( 11212 2128 32 ) ( 11228 2272 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11212 2128 32 ) ( 11188 2128 32 ) ( 11212 2272 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11188 2128 32 ) ( 11172 2128 16 ) ( 11188 2272 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11172 2128 16 ) ( 11172 2128 -8 ) ( 11172 2272 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11172 2128 -8 ) ( 11188 2128 -24 ) ( 11172 2272 -8 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11188 2128 -24 ) ( 11212 2128 -24 ) ( 11188 2272 -24 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11212 2128 -24 ) ( 11228 2128 -8 ) ( 11212 2272 -24 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+}
+{
+( 11231 2148 -9 ) ( 11213 2148 35 ) ( 11231 2148 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 2156 -9 ) ( 11231 2156 17 ) ( 11213 2156 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 2148 -9 ) ( 11231 2148 17 ) ( 11231 2156 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 2148 17 ) ( 11213 2148 35 ) ( 11231 2156 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 2148 35 ) ( 11187 2148 35 ) ( 11213 2156 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 2148 35 ) ( 11169 2148 17 ) ( 11187 2156 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 2148 17 ) ( 11169 2148 -9 ) ( 11169 2156 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 2148 -9 ) ( 11187 2148 -27 ) ( 11169 2156 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 2148 -27 ) ( 11213 2148 -27 ) ( 11187 2156 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 2148 -27 ) ( 11231 2148 -9 ) ( 11213 2156 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11231 2244 -9 ) ( 11213 2244 35 ) ( 11231 2244 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 2252 -9 ) ( 11231 2252 17 ) ( 11213 2252 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 2244 -9 ) ( 11231 2244 17 ) ( 11231 2252 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 2244 17 ) ( 11213 2244 35 ) ( 11231 2252 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 2244 35 ) ( 11187 2244 35 ) ( 11213 2252 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 2244 35 ) ( 11169 2244 17 ) ( 11187 2252 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 2244 17 ) ( 11169 2244 -9 ) ( 11169 2252 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 2244 -9 ) ( 11187 2244 -27 ) ( 11169 2252 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 2244 -27 ) ( 11213 2244 -27 ) ( 11187 2252 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 2244 -27 ) ( 11231 2244 -9 ) ( 11213 2252 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11197 2190 30 ) ( 11197 2210 30 ) ( 11197 2190 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11203 2190 30 ) ( 11203 2190 42 ) ( 11203 2210 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 2190 30 ) ( 11197 2190 42 ) ( 11203 2190 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 2210 30 ) ( 11203 2210 30 ) ( 11197 2210 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 2190 30 ) ( 11203 2190 30 ) ( 11197 2210 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 2190 42 ) ( 11197 2210 42 ) ( 11203 2190 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11228 2394.67 -8 ) ( 11212 2394.67 32 ) ( 11228 2394.67 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 2538.67 -8 ) ( 11228 2538.67 16 ) ( 11212 2538.67 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 2394.67 -8 ) ( 11228 2394.67 16 ) ( 11228 2538.67 -8 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 2394.67 16 ) ( 11212 2394.67 32 ) ( 11228 2538.67 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11212 2394.67 32 ) ( 11188 2394.67 32 ) ( 11212 2538.67 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11188 2394.67 32 ) ( 11172 2394.67 16 ) ( 11188 2538.67 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11172 2394.67 16 ) ( 11172 2394.67 -8 ) ( 11172 2538.67 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11172 2394.67 -8 ) ( 11188 2394.67 -24 ) ( 11172 2538.67 -8 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11188 2394.67 -24 ) ( 11212 2394.67 -24 ) ( 11188 2538.67 -24 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11212 2394.67 -24 ) ( 11228 2394.67 -8 ) ( 11212 2538.67 -24 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+}
+{
+( 11231 2414.67 -9 ) ( 11213 2414.67 35 ) ( 11231 2414.67 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 2422.67 -9 ) ( 11231 2422.67 17 ) ( 11213 2422.67 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 2414.67 -9 ) ( 11231 2414.67 17 ) ( 11231 2422.67 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 2414.67 17 ) ( 11213 2414.67 35 ) ( 11231 2422.67 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 2414.67 35 ) ( 11187 2414.67 35 ) ( 11213 2422.67 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 2414.67 35 ) ( 11169 2414.67 17 ) ( 11187 2422.67 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 2414.67 17 ) ( 11169 2414.67 -9 ) ( 11169 2422.67 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 2414.67 -9 ) ( 11187 2414.67 -27 ) ( 11169 2422.67 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 2414.67 -27 ) ( 11213 2414.67 -27 ) ( 11187 2422.67 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 2414.67 -27 ) ( 11231 2414.67 -9 ) ( 11213 2422.67 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11231 2510.67 -9 ) ( 11213 2510.67 35 ) ( 11231 2510.67 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 2518.67 -9 ) ( 11231 2518.67 17 ) ( 11213 2518.67 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 2510.67 -9 ) ( 11231 2510.67 17 ) ( 11231 2518.67 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 2510.67 17 ) ( 11213 2510.67 35 ) ( 11231 2518.67 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 2510.67 35 ) ( 11187 2510.67 35 ) ( 11213 2518.67 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 2510.67 35 ) ( 11169 2510.67 17 ) ( 11187 2518.67 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 2510.67 17 ) ( 11169 2510.67 -9 ) ( 11169 2518.67 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 2510.67 -9 ) ( 11187 2510.67 -27 ) ( 11169 2518.67 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 2510.67 -27 ) ( 11213 2510.67 -27 ) ( 11187 2518.67 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 2510.67 -27 ) ( 11231 2510.67 -9 ) ( 11213 2518.67 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11197 2456.67 30 ) ( 11197 2476.67 30 ) ( 11197 2456.67 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11203 2456.67 30 ) ( 11203 2456.67 42 ) ( 11203 2476.67 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 2456.67 30 ) ( 11197 2456.67 42 ) ( 11203 2456.67 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 2476.67 30 ) ( 11203 2476.67 30 ) ( 11197 2476.67 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 2456.67 30 ) ( 11203 2456.67 30 ) ( 11197 2476.67 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 2456.67 42 ) ( 11197 2476.67 42 ) ( 11203 2456.67 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11228 2661.33 -8 ) ( 11212 2661.33 32 ) ( 11228 2661.33 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 2805.33 -8 ) ( 11228 2805.33 16 ) ( 11212 2805.33 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 2661.33 -8 ) ( 11228 2661.33 16 ) ( 11228 2805.33 -8 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 2661.33 16 ) ( 11212 2661.33 32 ) ( 11228 2805.33 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11212 2661.33 32 ) ( 11188 2661.33 32 ) ( 11212 2805.33 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11188 2661.33 32 ) ( 11172 2661.33 16 ) ( 11188 2805.33 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11172 2661.33 16 ) ( 11172 2661.33 -8 ) ( 11172 2805.33 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11172 2661.33 -8 ) ( 11188 2661.33 -24 ) ( 11172 2805.33 -8 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11188 2661.33 -24 ) ( 11212 2661.33 -24 ) ( 11188 2805.33 -24 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11212 2661.33 -24 ) ( 11228 2661.33 -8 ) ( 11212 2805.33 -24 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+}
+{
+( 11231 2681.33 -9 ) ( 11213 2681.33 35 ) ( 11231 2681.33 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 2689.33 -9 ) ( 11231 2689.33 17 ) ( 11213 2689.33 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 2681.33 -9 ) ( 11231 2681.33 17 ) ( 11231 2689.33 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 2681.33 17 ) ( 11213 2681.33 35 ) ( 11231 2689.33 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 2681.33 35 ) ( 11187 2681.33 35 ) ( 11213 2689.33 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 2681.33 35 ) ( 11169 2681.33 17 ) ( 11187 2689.33 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 2681.33 17 ) ( 11169 2681.33 -9 ) ( 11169 2689.33 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 2681.33 -9 ) ( 11187 2681.33 -27 ) ( 11169 2689.33 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 2681.33 -27 ) ( 11213 2681.33 -27 ) ( 11187 2689.33 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 2681.33 -27 ) ( 11231 2681.33 -9 ) ( 11213 2689.33 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11231 2777.33 -9 ) ( 11213 2777.33 35 ) ( 11231 2777.33 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 2785.33 -9 ) ( 11231 2785.33 17 ) ( 11213 2785.33 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 2777.33 -9 ) ( 11231 2777.33 17 ) ( 11231 2785.33 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 2777.33 17 ) ( 11213 2777.33 35 ) ( 11231 2785.33 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 2777.33 35 ) ( 11187 2777.33 35 ) ( 11213 2785.33 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 2777.33 35 ) ( 11169 2777.33 17 ) ( 11187 2785.33 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 2777.33 17 ) ( 11169 2777.33 -9 ) ( 11169 2785.33 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 2777.33 -9 ) ( 11187 2777.33 -27 ) ( 11169 2785.33 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 2777.33 -27 ) ( 11213 2777.33 -27 ) ( 11187 2785.33 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 2777.33 -27 ) ( 11231 2777.33 -9 ) ( 11213 2785.33 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11197 2723.33 30 ) ( 11197 2743.33 30 ) ( 11197 2723.33 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11203 2723.33 30 ) ( 11203 2723.33 42 ) ( 11203 2743.33 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 2723.33 30 ) ( 11197 2723.33 42 ) ( 11203 2723.33 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 2743.33 30 ) ( 11203 2743.33 30 ) ( 11197 2743.33 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 2723.33 30 ) ( 11203 2723.33 30 ) ( 11197 2743.33 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 2723.33 42 ) ( 11197 2743.33 42 ) ( 11203 2723.33 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11228 2928 -8 ) ( 11212 2928 32 ) ( 11228 2928 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 3072 -8 ) ( 11228 3072 16 ) ( 11212 3072 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 2928 -8 ) ( 11228 2928 16 ) ( 11228 3072 -8 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 2928 16 ) ( 11212 2928 32 ) ( 11228 3072 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11212 2928 32 ) ( 11188 2928 32 ) ( 11212 3072 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11188 2928 32 ) ( 11172 2928 16 ) ( 11188 3072 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11172 2928 16 ) ( 11172 2928 -8 ) ( 11172 3072 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11172 2928 -8 ) ( 11188 2928 -24 ) ( 11172 3072 -8 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11188 2928 -24 ) ( 11212 2928 -24 ) ( 11188 3072 -24 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11212 2928 -24 ) ( 11228 2928 -8 ) ( 11212 3072 -24 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+}
+{
+( 11231 2948 -9 ) ( 11213 2948 35 ) ( 11231 2948 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 2956 -9 ) ( 11231 2956 17 ) ( 11213 2956 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 2948 -9 ) ( 11231 2948 17 ) ( 11231 2956 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 2948 17 ) ( 11213 2948 35 ) ( 11231 2956 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 2948 35 ) ( 11187 2948 35 ) ( 11213 2956 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 2948 35 ) ( 11169 2948 17 ) ( 11187 2956 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 2948 17 ) ( 11169 2948 -9 ) ( 11169 2956 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 2948 -9 ) ( 11187 2948 -27 ) ( 11169 2956 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 2948 -27 ) ( 11213 2948 -27 ) ( 11187 2956 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 2948 -27 ) ( 11231 2948 -9 ) ( 11213 2956 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11231 3044 -9 ) ( 11213 3044 35 ) ( 11231 3044 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 3052 -9 ) ( 11231 3052 17 ) ( 11213 3052 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 3044 -9 ) ( 11231 3044 17 ) ( 11231 3052 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 3044 17 ) ( 11213 3044 35 ) ( 11231 3052 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 3044 35 ) ( 11187 3044 35 ) ( 11213 3052 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 3044 35 ) ( 11169 3044 17 ) ( 11187 3052 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 3044 17 ) ( 11169 3044 -9 ) ( 11169 3052 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 3044 -9 ) ( 11187 3044 -27 ) ( 11169 3052 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 3044 -27 ) ( 11213 3044 -27 ) ( 11187 3052 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 3044 -27 ) ( 11231 3044 -9 ) ( 11213 3052 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11197 2990 30 ) ( 11197 3010 30 ) ( 11197 2990 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11203 2990 30 ) ( 11203 2990 42 ) ( 11203 3010 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 2990 30 ) ( 11197 2990 42 ) ( 11203 2990 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 3010 30 ) ( 11203 3010 30 ) ( 11197 3010 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 2990 30 ) ( 11203 2990 30 ) ( 11197 3010 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 2990 42 ) ( 11197 3010 42 ) ( 11203 2990 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11228 3194.67 -8 ) ( 11212 3194.67 32 ) ( 11228 3194.67 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 3338.67 -8 ) ( 11228 3338.67 16 ) ( 11212 3338.67 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 3194.67 -8 ) ( 11228 3194.67 16 ) ( 11228 3338.67 -8 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 3194.67 16 ) ( 11212 3194.67 32 ) ( 11228 3338.67 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11212 3194.67 32 ) ( 11188 3194.67 32 ) ( 11212 3338.67 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11188 3194.67 32 ) ( 11172 3194.67 16 ) ( 11188 3338.67 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11172 3194.67 16 ) ( 11172 3194.67 -8 ) ( 11172 3338.67 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11172 3194.67 -8 ) ( 11188 3194.67 -24 ) ( 11172 3338.67 -8 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11188 3194.67 -24 ) ( 11212 3194.67 -24 ) ( 11188 3338.67 -24 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11212 3194.67 -24 ) ( 11228 3194.67 -8 ) ( 11212 3338.67 -24 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+}
+{
+( 11231 3214.67 -9 ) ( 11213 3214.67 35 ) ( 11231 3214.67 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 3222.67 -9 ) ( 11231 3222.67 17 ) ( 11213 3222.67 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 3214.67 -9 ) ( 11231 3214.67 17 ) ( 11231 3222.67 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 3214.67 17 ) ( 11213 3214.67 35 ) ( 11231 3222.67 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 3214.67 35 ) ( 11187 3214.67 35 ) ( 11213 3222.67 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 3214.67 35 ) ( 11169 3214.67 17 ) ( 11187 3222.67 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 3214.67 17 ) ( 11169 3214.67 -9 ) ( 11169 3222.67 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 3214.67 -9 ) ( 11187 3214.67 -27 ) ( 11169 3222.67 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 3214.67 -27 ) ( 11213 3214.67 -27 ) ( 11187 3222.67 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 3214.67 -27 ) ( 11231 3214.67 -9 ) ( 11213 3222.67 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11231 3310.67 -9 ) ( 11213 3310.67 35 ) ( 11231 3310.67 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 3318.67 -9 ) ( 11231 3318.67 17 ) ( 11213 3318.67 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 3310.67 -9 ) ( 11231 3310.67 17 ) ( 11231 3318.67 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 3310.67 17 ) ( 11213 3310.67 35 ) ( 11231 3318.67 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 3310.67 35 ) ( 11187 3310.67 35 ) ( 11213 3318.67 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 3310.67 35 ) ( 11169 3310.67 17 ) ( 11187 3318.67 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 3310.67 17 ) ( 11169 3310.67 -9 ) ( 11169 3318.67 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 3310.67 -9 ) ( 11187 3310.67 -27 ) ( 11169 3318.67 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 3310.67 -27 ) ( 11213 3310.67 -27 ) ( 11187 3318.67 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 3310.67 -27 ) ( 11231 3310.67 -9 ) ( 11213 3318.67 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11197 3256.67 30 ) ( 11197 3276.67 30 ) ( 11197 3256.67 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11203 3256.67 30 ) ( 11203 3256.67 42 ) ( 11203 3276.67 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 3256.67 30 ) ( 11197 3256.67 42 ) ( 11203 3256.67 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 3276.67 30 ) ( 11203 3276.67 30 ) ( 11197 3276.67 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 3256.67 30 ) ( 11203 3256.67 30 ) ( 11197 3276.67 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 3256.67 42 ) ( 11197 3276.67 42 ) ( 11203 3256.67 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11228 3461.33 -8 ) ( 11212 3461.33 32 ) ( 11228 3461.33 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 3605.33 -8 ) ( 11228 3605.33 16 ) ( 11212 3605.33 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 3461.33 -8 ) ( 11228 3461.33 16 ) ( 11228 3605.33 -8 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 3461.33 16 ) ( 11212 3461.33 32 ) ( 11228 3605.33 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11212 3461.33 32 ) ( 11188 3461.33 32 ) ( 11212 3605.33 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11188 3461.33 32 ) ( 11172 3461.33 16 ) ( 11188 3605.33 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11172 3461.33 16 ) ( 11172 3461.33 -8 ) ( 11172 3605.33 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11172 3461.33 -8 ) ( 11188 3461.33 -24 ) ( 11172 3605.33 -8 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11188 3461.33 -24 ) ( 11212 3461.33 -24 ) ( 11188 3605.33 -24 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11212 3461.33 -24 ) ( 11228 3461.33 -8 ) ( 11212 3605.33 -24 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+}
+{
+( 11231 3481.33 -9 ) ( 11213 3481.33 35 ) ( 11231 3481.33 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 3489.33 -9 ) ( 11231 3489.33 17 ) ( 11213 3489.33 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 3481.33 -9 ) ( 11231 3481.33 17 ) ( 11231 3489.33 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 3481.33 17 ) ( 11213 3481.33 35 ) ( 11231 3489.33 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 3481.33 35 ) ( 11187 3481.33 35 ) ( 11213 3489.33 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 3481.33 35 ) ( 11169 3481.33 17 ) ( 11187 3489.33 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 3481.33 17 ) ( 11169 3481.33 -9 ) ( 11169 3489.33 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 3481.33 -9 ) ( 11187 3481.33 -27 ) ( 11169 3489.33 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 3481.33 -27 ) ( 11213 3481.33 -27 ) ( 11187 3489.33 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 3481.33 -27 ) ( 11231 3481.33 -9 ) ( 11213 3489.33 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11231 3577.33 -9 ) ( 11213 3577.33 35 ) ( 11231 3577.33 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 3585.33 -9 ) ( 11231 3585.33 17 ) ( 11213 3585.33 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 3577.33 -9 ) ( 11231 3577.33 17 ) ( 11231 3585.33 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 3577.33 17 ) ( 11213 3577.33 35 ) ( 11231 3585.33 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 3577.33 35 ) ( 11187 3577.33 35 ) ( 11213 3585.33 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 3577.33 35 ) ( 11169 3577.33 17 ) ( 11187 3585.33 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 3577.33 17 ) ( 11169 3577.33 -9 ) ( 11169 3585.33 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 3577.33 -9 ) ( 11187 3577.33 -27 ) ( 11169 3585.33 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 3577.33 -27 ) ( 11213 3577.33 -27 ) ( 11187 3585.33 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 3577.33 -27 ) ( 11231 3577.33 -9 ) ( 11213 3585.33 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11197 3523.33 30 ) ( 11197 3543.33 30 ) ( 11197 3523.33 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11203 3523.33 30 ) ( 11203 3523.33 42 ) ( 11203 3543.33 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 3523.33 30 ) ( 11197 3523.33 42 ) ( 11203 3523.33 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 3543.33 30 ) ( 11203 3543.33 30 ) ( 11197 3543.33 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 3523.33 30 ) ( 11203 3523.33 30 ) ( 11197 3543.33 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 3523.33 42 ) ( 11197 3543.33 42 ) ( 11203 3523.33 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11228 3728 -8 ) ( 11212 3728 32 ) ( 11228 3728 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 3872 -8 ) ( 11228 3872 16 ) ( 11212 3872 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 3728 -8 ) ( 11228 3728 16 ) ( 11228 3872 -8 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 3728 16 ) ( 11212 3728 32 ) ( 11228 3872 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11212 3728 32 ) ( 11188 3728 32 ) ( 11212 3872 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11188 3728 32 ) ( 11172 3728 16 ) ( 11188 3872 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11172 3728 16 ) ( 11172 3728 -8 ) ( 11172 3872 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11172 3728 -8 ) ( 11188 3728 -24 ) ( 11172 3872 -8 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11188 3728 -24 ) ( 11212 3728 -24 ) ( 11188 3872 -24 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11212 3728 -24 ) ( 11228 3728 -8 ) ( 11212 3872 -24 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+}
+{
+( 11231 3748 -9 ) ( 11213 3748 35 ) ( 11231 3748 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 3756 -9 ) ( 11231 3756 17 ) ( 11213 3756 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 3748 -9 ) ( 11231 3748 17 ) ( 11231 3756 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 3748 17 ) ( 11213 3748 35 ) ( 11231 3756 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 3748 35 ) ( 11187 3748 35 ) ( 11213 3756 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 3748 35 ) ( 11169 3748 17 ) ( 11187 3756 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 3748 17 ) ( 11169 3748 -9 ) ( 11169 3756 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 3748 -9 ) ( 11187 3748 -27 ) ( 11169 3756 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 3748 -27 ) ( 11213 3748 -27 ) ( 11187 3756 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 3748 -27 ) ( 11231 3748 -9 ) ( 11213 3756 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11231 3844 -9 ) ( 11213 3844 35 ) ( 11231 3844 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 3852 -9 ) ( 11231 3852 17 ) ( 11213 3852 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 3844 -9 ) ( 11231 3844 17 ) ( 11231 3852 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 3844 17 ) ( 11213 3844 35 ) ( 11231 3852 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 3844 35 ) ( 11187 3844 35 ) ( 11213 3852 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 3844 35 ) ( 11169 3844 17 ) ( 11187 3852 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 3844 17 ) ( 11169 3844 -9 ) ( 11169 3852 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 3844 -9 ) ( 11187 3844 -27 ) ( 11169 3852 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 3844 -27 ) ( 11213 3844 -27 ) ( 11187 3852 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 3844 -27 ) ( 11231 3844 -9 ) ( 11213 3852 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11197 3790 30 ) ( 11197 3810 30 ) ( 11197 3790 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11203 3790 30 ) ( 11203 3790 42 ) ( 11203 3810 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 3790 30 ) ( 11197 3790 42 ) ( 11203 3790 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 3810 30 ) ( 11203 3810 30 ) ( 11197 3810 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 3790 30 ) ( 11203 3790 30 ) ( 11197 3810 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 3790 42 ) ( 11197 3810 42 ) ( 11203 3790 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11228 3994.67 -8 ) ( 11212 3994.67 32 ) ( 11228 3994.67 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 4138.67 -8 ) ( 11228 4138.67 16 ) ( 11212 4138.67 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 3994.67 -8 ) ( 11228 3994.67 16 ) ( 11228 4138.67 -8 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 3994.67 16 ) ( 11212 3994.67 32 ) ( 11228 4138.67 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11212 3994.67 32 ) ( 11188 3994.67 32 ) ( 11212 4138.67 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11188 3994.67 32 ) ( 11172 3994.67 16 ) ( 11188 4138.67 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11172 3994.67 16 ) ( 11172 3994.67 -8 ) ( 11172 4138.67 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11172 3994.67 -8 ) ( 11188 3994.67 -24 ) ( 11172 4138.67 -8 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11188 3994.67 -24 ) ( 11212 3994.67 -24 ) ( 11188 4138.67 -24 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11212 3994.67 -24 ) ( 11228 3994.67 -8 ) ( 11212 4138.67 -24 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+}
+{
+( 11231 4014.67 -9 ) ( 11213 4014.67 35 ) ( 11231 4014.67 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 4022.67 -9 ) ( 11231 4022.67 17 ) ( 11213 4022.67 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 4014.67 -9 ) ( 11231 4014.67 17 ) ( 11231 4022.67 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 4014.67 17 ) ( 11213 4014.67 35 ) ( 11231 4022.67 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 4014.67 35 ) ( 11187 4014.67 35 ) ( 11213 4022.67 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 4014.67 35 ) ( 11169 4014.67 17 ) ( 11187 4022.67 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 4014.67 17 ) ( 11169 4014.67 -9 ) ( 11169 4022.67 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 4014.67 -9 ) ( 11187 4014.67 -27 ) ( 11169 4022.67 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 4014.67 -27 ) ( 11213 4014.67 -27 ) ( 11187 4022.67 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 4014.67 -27 ) ( 11231 4014.67 -9 ) ( 11213 4022.67 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11231 4110.67 -9 ) ( 11213 4110.67 35 ) ( 11231 4110.67 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 4118.67 -9 ) ( 11231 4118.67 17 ) ( 11213 4118.67 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 4110.67 -9 ) ( 11231 4110.67 17 ) ( 11231 4118.67 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 4110.67 17 ) ( 11213 4110.67 35 ) ( 11231 4118.67 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 4110.67 35 ) ( 11187 4110.67 35 ) ( 11213 4118.67 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 4110.67 35 ) ( 11169 4110.67 17 ) ( 11187 4118.67 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 4110.67 17 ) ( 11169 4110.67 -9 ) ( 11169 4118.67 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 4110.67 -9 ) ( 11187 4110.67 -27 ) ( 11169 4118.67 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 4110.67 -27 ) ( 11213 4110.67 -27 ) ( 11187 4118.67 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 4110.67 -27 ) ( 11231 4110.67 -9 ) ( 11213 4118.67 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11197 4056.67 30 ) ( 11197 4076.67 30 ) ( 11197 4056.67 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11203 4056.67 30 ) ( 11203 4056.67 42 ) ( 11203 4076.67 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 4056.67 30 ) ( 11197 4056.67 42 ) ( 11203 4056.67 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 4076.67 30 ) ( 11203 4076.67 30 ) ( 11197 4076.67 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 4056.67 30 ) ( 11203 4056.67 30 ) ( 11197 4076.67 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 4056.67 42 ) ( 11197 4076.67 42 ) ( 11203 4056.67 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11228 4261.33 -8 ) ( 11212 4261.33 32 ) ( 11228 4261.33 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 4405.33 -8 ) ( 11228 4405.33 16 ) ( 11212 4405.33 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 4261.33 -8 ) ( 11228 4261.33 16 ) ( 11228 4405.33 -8 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 4261.33 16 ) ( 11212 4261.33 32 ) ( 11228 4405.33 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11212 4261.33 32 ) ( 11188 4261.33 32 ) ( 11212 4405.33 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11188 4261.33 32 ) ( 11172 4261.33 16 ) ( 11188 4405.33 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11172 4261.33 16 ) ( 11172 4261.33 -8 ) ( 11172 4405.33 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11172 4261.33 -8 ) ( 11188 4261.33 -24 ) ( 11172 4405.33 -8 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11188 4261.33 -24 ) ( 11212 4261.33 -24 ) ( 11188 4405.33 -24 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11212 4261.33 -24 ) ( 11228 4261.33 -8 ) ( 11212 4405.33 -24 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+}
+{
+( 11231 4281.33 -9 ) ( 11213 4281.33 35 ) ( 11231 4281.33 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 4289.33 -9 ) ( 11231 4289.33 17 ) ( 11213 4289.33 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 4281.33 -9 ) ( 11231 4281.33 17 ) ( 11231 4289.33 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 4281.33 17 ) ( 11213 4281.33 35 ) ( 11231 4289.33 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 4281.33 35 ) ( 11187 4281.33 35 ) ( 11213 4289.33 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 4281.33 35 ) ( 11169 4281.33 17 ) ( 11187 4289.33 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 4281.33 17 ) ( 11169 4281.33 -9 ) ( 11169 4289.33 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 4281.33 -9 ) ( 11187 4281.33 -27 ) ( 11169 4289.33 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 4281.33 -27 ) ( 11213 4281.33 -27 ) ( 11187 4289.33 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 4281.33 -27 ) ( 11231 4281.33 -9 ) ( 11213 4289.33 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11231 4377.33 -9 ) ( 11213 4377.33 35 ) ( 11231 4377.33 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 4385.33 -9 ) ( 11231 4385.33 17 ) ( 11213 4385.33 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 4377.33 -9 ) ( 11231 4377.33 17 ) ( 11231 4385.33 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 4377.33 17 ) ( 11213 4377.33 35 ) ( 11231 4385.33 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 4377.33 35 ) ( 11187 4377.33 35 ) ( 11213 4385.33 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 4377.33 35 ) ( 11169 4377.33 17 ) ( 11187 4385.33 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 4377.33 17 ) ( 11169 4377.33 -9 ) ( 11169 4385.33 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 4377.33 -9 ) ( 11187 4377.33 -27 ) ( 11169 4385.33 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 4377.33 -27 ) ( 11213 4377.33 -27 ) ( 11187 4385.33 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 4377.33 -27 ) ( 11231 4377.33 -9 ) ( 11213 4385.33 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11197 4323.33 30 ) ( 11197 4343.33 30 ) ( 11197 4323.33 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11203 4323.33 30 ) ( 11203 4323.33 42 ) ( 11203 4343.33 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 4323.33 30 ) ( 11197 4323.33 42 ) ( 11203 4323.33 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 4343.33 30 ) ( 11203 4343.33 30 ) ( 11197 4343.33 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 4323.33 30 ) ( 11203 4323.33 30 ) ( 11197 4343.33 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 4323.33 42 ) ( 11197 4343.33 42 ) ( 11203 4323.33 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11228 4528 -8 ) ( 11212 4528 32 ) ( 11228 4528 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 4672 -8 ) ( 11228 4672 16 ) ( 11212 4672 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 4528 -8 ) ( 11228 4528 16 ) ( 11228 4672 -8 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 4528 16 ) ( 11212 4528 32 ) ( 11228 4672 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11212 4528 32 ) ( 11188 4528 32 ) ( 11212 4672 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11188 4528 32 ) ( 11172 4528 16 ) ( 11188 4672 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11172 4528 16 ) ( 11172 4528 -8 ) ( 11172 4672 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11172 4528 -8 ) ( 11188 4528 -24 ) ( 11172 4672 -8 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11188 4528 -24 ) ( 11212 4528 -24 ) ( 11188 4672 -24 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11212 4528 -24 ) ( 11228 4528 -8 ) ( 11212 4672 -24 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+}
+{
+( 11231 4548 -9 ) ( 11213 4548 35 ) ( 11231 4548 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 4556 -9 ) ( 11231 4556 17 ) ( 11213 4556 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 4548 -9 ) ( 11231 4548 17 ) ( 11231 4556 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 4548 17 ) ( 11213 4548 35 ) ( 11231 4556 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 4548 35 ) ( 11187 4548 35 ) ( 11213 4556 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 4548 35 ) ( 11169 4548 17 ) ( 11187 4556 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 4548 17 ) ( 11169 4548 -9 ) ( 11169 4556 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 4548 -9 ) ( 11187 4548 -27 ) ( 11169 4556 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 4548 -27 ) ( 11213 4548 -27 ) ( 11187 4556 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 4548 -27 ) ( 11231 4548 -9 ) ( 11213 4556 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11231 4644 -9 ) ( 11213 4644 35 ) ( 11231 4644 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 4652 -9 ) ( 11231 4652 17 ) ( 11213 4652 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 4644 -9 ) ( 11231 4644 17 ) ( 11231 4652 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 4644 17 ) ( 11213 4644 35 ) ( 11231 4652 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 4644 35 ) ( 11187 4644 35 ) ( 11213 4652 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 4644 35 ) ( 11169 4644 17 ) ( 11187 4652 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 4644 17 ) ( 11169 4644 -9 ) ( 11169 4652 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 4644 -9 ) ( 11187 4644 -27 ) ( 11169 4652 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 4644 -27 ) ( 11213 4644 -27 ) ( 11187 4652 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 4644 -27 ) ( 11231 4644 -9 ) ( 11213 4652 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11197 4590 30 ) ( 11197 4610 30 ) ( 11197 4590 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11203 4590 30 ) ( 11203 4590 42 ) ( 11203 4610 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 4590 30 ) ( 11197 4590 42 ) ( 11203 4590 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 4610 30 ) ( 11203 4610 30 ) ( 11197 4610 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 4590 30 ) ( 11203 4590 30 ) ( 11197 4610 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 4590 42 ) ( 11197 4610 42 ) ( 11203 4590 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11228 4794.67 -8 ) ( 11212 4794.67 32 ) ( 11228 4794.67 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 4938.67 -8 ) ( 11228 4938.67 16 ) ( 11212 4938.67 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 4794.67 -8 ) ( 11228 4794.67 16 ) ( 11228 4938.67 -8 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11228 4794.67 16 ) ( 11212 4794.67 32 ) ( 11228 4938.67 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11212 4794.67 32 ) ( 11188 4794.67 32 ) ( 11212 4938.67 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11188 4794.67 32 ) ( 11172 4794.67 16 ) ( 11188 4938.67 32 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11172 4794.67 16 ) ( 11172 4794.67 -8 ) ( 11172 4938.67 16 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11172 4794.67 -8 ) ( 11188 4794.67 -24 ) ( 11172 4938.67 -8 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11188 4794.67 -24 ) ( 11212 4794.67 -24 ) ( 11188 4938.67 -24 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( 11212 4794.67 -24 ) ( 11228 4794.67 -8 ) ( 11212 4938.67 -24 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+}
+{
+( 11231 4814.67 -9 ) ( 11213 4814.67 35 ) ( 11231 4814.67 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 4822.67 -9 ) ( 11231 4822.67 17 ) ( 11213 4822.67 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 4814.67 -9 ) ( 11231 4814.67 17 ) ( 11231 4822.67 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 4814.67 17 ) ( 11213 4814.67 35 ) ( 11231 4822.67 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 4814.67 35 ) ( 11187 4814.67 35 ) ( 11213 4822.67 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 4814.67 35 ) ( 11169 4814.67 17 ) ( 11187 4822.67 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 4814.67 17 ) ( 11169 4814.67 -9 ) ( 11169 4822.67 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 4814.67 -9 ) ( 11187 4814.67 -27 ) ( 11169 4822.67 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 4814.67 -27 ) ( 11213 4814.67 -27 ) ( 11187 4822.67 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 4814.67 -27 ) ( 11231 4814.67 -9 ) ( 11213 4822.67 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11231 4910.67 -9 ) ( 11213 4910.67 35 ) ( 11231 4910.67 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 4918.67 -9 ) ( 11231 4918.67 17 ) ( 11213 4918.67 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 4910.67 -9 ) ( 11231 4910.67 17 ) ( 11231 4918.67 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11231 4910.67 17 ) ( 11213 4910.67 35 ) ( 11231 4918.67 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 4910.67 35 ) ( 11187 4910.67 35 ) ( 11213 4918.67 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 4910.67 35 ) ( 11169 4910.67 17 ) ( 11187 4918.67 35 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 4910.67 17 ) ( 11169 4910.67 -9 ) ( 11169 4918.67 17 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11169 4910.67 -9 ) ( 11187 4910.67 -27 ) ( 11169 4918.67 -9 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11187 4910.67 -27 ) ( 11213 4910.67 -27 ) ( 11187 4918.67 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11213 4910.67 -27 ) ( 11231 4910.67 -9 ) ( 11213 4918.67 -27 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+}
+{
+( 11197 4856.67 30 ) ( 11197 4876.67 30 ) ( 11197 4856.67 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11203 4856.67 30 ) ( 11203 4856.67 42 ) ( 11203 4876.67 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 4856.67 30 ) ( 11197 4856.67 42 ) ( 11203 4856.67 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 4876.67 30 ) ( 11203 4876.67 30 ) ( 11197 4876.67 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 4856.67 30 ) ( 11203 4856.67 30 ) ( 11197 4876.67 30 ) textures/factory_sd/metal_wall1 0 0 0 1 1
+( 11197 4856.67 42 ) ( 11197 4876.67 42 ) ( 11203 4856.67 42 ) textures/factory_sd/metal_wall1 0 0 0 1 1
 }
 }
 // Event #3: Nenengua AA Cook-Off & Landslide
@@ -7445,7 +8205,7 @@
 "targetname" "ev3_cookoff_1"
 "wait" "0.8"
 "target" "ev3_pit_blast"
-"origin" "15600 -1500 1344.03"
+"origin" "15600 -800 1344.03"
 }
 {
 "classname" "func_explosive"
@@ -7455,12 +8215,52 @@
 "radius" "384"
 "target" "ev3_landslide"
 {
-( 15560 -1540 1280.03 ) ( 15560 -1460 1280.03 ) ( 15560 -1540 1344.03 ) textures/wood/wood_m02 0 0 0 1 1
-( 15640 -1540 1280.03 ) ( 15640 -1540 1344.03 ) ( 15640 -1460 1280.03 ) textures/wood/wood_m02 0 0 0 1 1
-( 15560 -1540 1280.03 ) ( 15560 -1540 1344.03 ) ( 15640 -1540 1280.03 ) textures/wood/wood_m02 0 0 0 1 1
-( 15560 -1460 1280.03 ) ( 15640 -1460 1280.03 ) ( 15560 -1460 1344.03 ) textures/wood/wood_m02 0 0 0 1 1
-( 15560 -1540 1280.03 ) ( 15640 -1540 1280.03 ) ( 15560 -1460 1280.03 ) textures/wood/wood_m02 0 0 0 1 1
-( 15560 -1540 1344.03 ) ( 15560 -1460 1344.03 ) ( 15640 -1540 1344.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15522 -812 1268.03 ) ( 15522 -788 1268.03 ) ( 15522 -812 1300.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15570 -812 1268.03 ) ( 15570 -812 1300.03 ) ( 15570 -788 1268.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15522 -812 1268.03 ) ( 15522 -812 1300.03 ) ( 15570 -812 1268.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15522 -788 1268.03 ) ( 15570 -788 1268.03 ) ( 15522 -788 1300.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15522 -812 1268.03 ) ( 15570 -812 1268.03 ) ( 15522 -788 1268.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15522 -812 1300.03 ) ( 15522 -788 1300.03 ) ( 15570 -812 1300.03 ) textures/town_wood/wood_c08 0 0 0 1 1
+}
+{
+( 15576 -812 1268.03 ) ( 15576 -788 1268.03 ) ( 15576 -812 1300.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15624 -812 1268.03 ) ( 15624 -812 1300.03 ) ( 15624 -788 1268.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15576 -812 1268.03 ) ( 15576 -812 1300.03 ) ( 15624 -812 1268.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15576 -788 1268.03 ) ( 15624 -788 1268.03 ) ( 15576 -788 1300.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15576 -812 1268.03 ) ( 15624 -812 1268.03 ) ( 15576 -788 1268.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15576 -812 1300.03 ) ( 15576 -788 1300.03 ) ( 15624 -812 1300.03 ) textures/town_wood/wood_c08 0 0 0 1 1
+}
+{
+( 15630 -812 1268.03 ) ( 15630 -788 1268.03 ) ( 15630 -812 1300.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15678 -812 1268.03 ) ( 15678 -812 1300.03 ) ( 15678 -788 1268.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15630 -812 1268.03 ) ( 15630 -812 1300.03 ) ( 15678 -812 1268.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15630 -788 1268.03 ) ( 15678 -788 1268.03 ) ( 15630 -788 1300.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15630 -812 1268.03 ) ( 15678 -812 1268.03 ) ( 15630 -788 1268.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15630 -812 1300.03 ) ( 15630 -788 1300.03 ) ( 15678 -812 1300.03 ) textures/town_wood/wood_c08 0 0 0 1 1
+}
+{
+( 15548 -810 1300.03 ) ( 15548 -786 1300.03 ) ( 15548 -810 1320.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15596 -810 1300.03 ) ( 15596 -810 1320.03 ) ( 15596 -786 1300.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15548 -810 1300.03 ) ( 15548 -810 1320.03 ) ( 15596 -810 1300.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15548 -786 1300.03 ) ( 15596 -786 1300.03 ) ( 15548 -786 1320.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15548 -810 1300.03 ) ( 15596 -810 1300.03 ) ( 15548 -786 1300.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15548 -810 1320.03 ) ( 15548 -786 1320.03 ) ( 15596 -810 1320.03 ) textures/town_wood/wood_c08 0 0 0 1 1
+}
+{
+( 15602 -814 1300.03 ) ( 15602 -790 1300.03 ) ( 15602 -814 1320.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15650 -814 1300.03 ) ( 15650 -814 1320.03 ) ( 15650 -790 1300.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15602 -814 1300.03 ) ( 15602 -814 1320.03 ) ( 15650 -814 1300.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15602 -790 1300.03 ) ( 15650 -790 1300.03 ) ( 15602 -790 1320.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15602 -814 1300.03 ) ( 15650 -814 1300.03 ) ( 15602 -790 1300.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15602 -814 1320.03 ) ( 15602 -790 1320.03 ) ( 15650 -814 1320.03 ) textures/town_wood/wood_c08 0 0 0 1 1
+}
+{
+( 15588 -770 1268.03 ) ( 15588 -722 1268.03 ) ( 15588 -770 1300.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15612 -770 1268.03 ) ( 15612 -770 1300.03 ) ( 15612 -722 1268.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15588 -770 1268.03 ) ( 15588 -770 1300.03 ) ( 15612 -770 1268.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15588 -722 1268.03 ) ( 15612 -722 1268.03 ) ( 15588 -722 1300.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15588 -770 1268.03 ) ( 15612 -770 1268.03 ) ( 15588 -722 1268.03 ) textures/wood/wood_m02 0 0 0 1 1
+( 15588 -770 1300.03 ) ( 15588 -722 1300.03 ) ( 15612 -770 1300.03 ) textures/town_wood/wood_c08 0 0 0 1 1
 }
 }
 {
@@ -8810,8 +9610,8 @@
 "respawn_time" "22"
 "vehicle_type" "motor_dinghy"
 "team" "allies"
-"origin" "2400 -5900 0"
-"angle" "90"
+"origin" "2400 -7500 0"
+"angle" "270"
 "requires_objectives" "oil_tank_inferno;seawall_breach;aa_battery_sabotage"
 }
 {
@@ -8819,8 +9619,8 @@
 "respawn_time" "22"
 "vehicle_type" "motor_dinghy"
 "team" "allies"
-"origin" "2800 -5900 0"
-"angle" "90"
+"origin" "2800 -7500 0"
+"angle" "270"
 "requires_objectives" "oil_tank_inferno;seawall_breach;aa_battery_sabotage"
 }
 {
@@ -9456,6 +10256,11 @@
 "classname" "target_location"
 "message" "Dublon Town Square"
 "origin" "1400 -4800 160.01"
+}
+{
+"classname" "target_location"
+"message" "Dublon Airstrip"
+"origin" "1920 -5736 160.01"
 }
 {
 "classname" "target_location"
