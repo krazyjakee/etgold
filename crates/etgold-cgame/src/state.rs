@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use etgold_cvar::CmdArgs;
 use etgold_net::{Gamestate, Snapshot, UserCmd};
-use etgold_physics::{DynamicEntityCollider, PmFlags, PmoveConfig, VehicleDefId};
+use etgold_physics::{
+    CompositeColliderIndex, DynamicEntityCollider, PmFlags, PmoveConfig, VehicleDefId,
+};
 use glam::Vec3;
 use tracing::debug;
 
@@ -43,6 +45,7 @@ mod model;
 mod server_commands;
 
 use local_tick::LocalTickInterp;
+use loop_sounds::LoopingEntityTracker;
 pub use model::{
     CGameState, LimboState, MAX_IGNORED_SERVER_COMMANDS, MAX_KILL_FEED_ENTRIES, MapVoteCandidate,
     MapVoteState, ModServerFlags, PendingComplaint, PortalCameraState, UserCmdValue,
@@ -91,13 +94,13 @@ pub struct CGameRuntime {
     frame_flamethrower_firing: Vec<i32>,
     /// Reusable scratch buffer for per-entity flamethrower / burning loop sound emissions.
     frame_flame_loops: Vec<(&'static str, Vec3, f32)>,
-    /// Entity indices that emitted `CGameAudioEvent::Looping` on the previous frame so
-    /// entities whose `loop_sound` clears or that leave the snapshot emit `StopEntity`.
-    active_looping_entities: Vec<i32>,
-    /// Reusable per-frame scratch buffer swapped with [`Self::active_looping_entities`].
-    frame_looping: Vec<i32>,
+    /// Entity indices that emitted `CGameAudioEvent::Looping` on the previous/current frame so
+    /// entities whose `loop_sound` clears or that leave the snapshot emit `StopEntity` in `O(1)`.
+    looping_entities: LoopingEntityTracker,
     /// Reusable per-frame scratch buffer for [`SnapshotInterpolator::build_dynamic_colliders_into`].
     dynamic_colliders_scratch: Vec<DynamicEntityCollider>,
+    /// Pre-indexed spatial structure synced once per frame from [`Self::dynamic_colliders_scratch`].
+    dynamic_collider_index: CompositeColliderIndex,
     /// Reusable per-frame scratch buffer for tank hull entity numbers (`density & 4`).
     tank_hulls_scratch: Vec<i32>,
     /// Reusable per-frame cache of decoded `ET_VEHICLE` poses keyed by entity number so multi-crew
@@ -243,9 +246,9 @@ impl CGameRuntime {
             flamethrower_blow: HashMap::new(),
             frame_flamethrower_firing: Vec::new(),
             frame_flame_loops: Vec::new(),
-            active_looping_entities: Vec::new(),
-            frame_looping: Vec::new(),
+            looping_entities: LoopingEntityTracker::default(),
             dynamic_colliders_scratch: Vec::new(),
+            dynamic_collider_index: CompositeColliderIndex::new(),
             tank_hulls_scratch: Vec::new(),
             frame_vehicle_moves_scratch: Vec::new(),
             frame_path_interner: HashSet::new(),
@@ -539,8 +542,7 @@ impl CGameRuntime {
         self.flamethrower_blow.clear();
         self.frame_flamethrower_firing.clear();
         self.frame_flame_loops.clear();
-        self.active_looping_entities.clear();
-        self.frame_looping.clear();
+        self.looping_entities.clear();
         self.triggered_mines.clear();
         self.frame_triggered_mines.clear();
         self.local_tick_interp.reset();
@@ -549,6 +551,7 @@ impl CGameRuntime {
         self.grenade_last_time = 0;
         self.last_hit_state = None;
         self.dynamic_colliders_scratch.clear();
+        self.dynamic_collider_index.clear();
         self.tank_hulls_scratch.clear();
         self.frame_vehicle_moves_scratch.clear();
         self.frame_path_interner.clear();
@@ -676,8 +679,7 @@ impl CGameModule for CGameRuntime {
         self.flamethrower_blow.clear();
         self.frame_flamethrower_firing.clear();
         self.frame_flame_loops.clear();
-        self.active_looping_entities.clear();
-        self.frame_looping.clear();
+        self.looping_entities.clear();
         self.triggered_mines.clear();
         self.frame_triggered_mines.clear();
         self.local_tick_interp.reset();
@@ -686,6 +688,7 @@ impl CGameModule for CGameRuntime {
         self.grenade_last_time = 0;
         self.last_hit_state = None;
         self.dynamic_colliders_scratch.clear();
+        self.dynamic_collider_index.clear();
         self.tank_hulls_scratch.clear();
         self.frame_vehicle_moves_scratch.clear();
         self.frame_path_interner.clear();
@@ -728,8 +731,7 @@ impl CGameModule for CGameRuntime {
         self.flamethrower_blow.clear();
         self.frame_flamethrower_firing.clear();
         self.frame_flame_loops.clear();
-        self.active_looping_entities.clear();
-        self.frame_looping.clear();
+        self.looping_entities.clear();
         self.triggered_mines.clear();
         self.frame_triggered_mines.clear();
         self.local_tick_interp.reset();
@@ -738,6 +740,7 @@ impl CGameModule for CGameRuntime {
         self.grenade_last_time = 0;
         self.last_hit_state = None;
         self.dynamic_colliders_scratch.clear();
+        self.dynamic_collider_index.clear();
         self.tank_hulls_scratch.clear();
         self.frame_vehicle_moves_scratch.clear();
         self.frame_path_interner.clear();

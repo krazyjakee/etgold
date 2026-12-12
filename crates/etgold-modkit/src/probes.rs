@@ -445,7 +445,7 @@ fn normalize_prefab_vfs_path(raw: &str) -> String {
         .to_owned()
 }
 
-fn entity_aabb(ent: &BspEntity) -> Option<(Vec3, Vec3)> {
+pub(crate) fn entity_aabb(ent: &BspEntity) -> Option<(Vec3, Vec3)> {
     if let (Some(mins), Some(maxs)) = (
         ent.get("mins").and_then(parse_vec3),
         ent.get("maxs").and_then(parse_vec3),

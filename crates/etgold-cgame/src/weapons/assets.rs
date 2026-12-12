@@ -266,13 +266,6 @@ pub const fn mod_weapon_metadata_for(
     }
 }
 
-/// Resolve display, `.weap` script stem, bank, and fallback viewmodel metadata for an extended
-/// mod weapon slot (`WP_MOD_*`), or `None` for standard / unknown IDs.
-#[must_use]
-pub const fn mod_weapon_metadata(weapon: i32) -> Option<ModWeaponMeta> {
-    mod_weapon_metadata_for(etgold_physics::GameProfile::Silent, weapon)
-}
-
 /// Resolve a wire/internal weapon number into a renderable [`WeaponId`], falling back to the
 /// stock fallback model for extended community mod weapons on `game`.
 #[must_use]
@@ -287,13 +280,6 @@ pub const fn weapon_id_or_mod_fallback_for(
         Some(meta) => Some(meta.fallback_weapon),
         None => None,
     }
-}
-
-/// Resolve a wire/internal weapon number into a renderable [`WeaponId`], falling back to the
-/// stock fallback model for extended community mod weapons (`WP_MOD_*`).
-#[must_use]
-pub const fn weapon_id_or_mod_fallback(raw: i32) -> Option<WeaponId> {
-    weapon_id_or_mod_fallback_for(etgold_physics::GameProfile::Silent, raw)
 }
 
 /// Per-weapon sound overrides parsed from a `weapons/<name>.weap` `client { ... }` block.

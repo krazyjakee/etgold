@@ -17,10 +17,12 @@ use std::io::Cursor;
 
 pub use etgold_bsp::egw::{ECM_MAGIC, ECM_VERSION};
 use etgold_bsp::{
-    BspEntity, EgwHeightfieldTile, MAX_EGW_CUTOUT_CELLS_DIM, MAX_EGW_TILE_RESOLUTION, parse_vec3,
+    BspEntity, EgwHeightfieldTile, MAX_EGW_CUTOUT_CELLS_DIM, MAX_EGW_TILE_RESOLUTION,
 };
 use glam::Vec3;
 use image::ImageReader;
+
+use crate::probes::entity_aabb;
 
 /// Compact, bit-packed per-tile heightfield cutout mask (`1` = punched hole, `0` = solid cell).
 pub type HeightfieldCutoutMask = etgold_bsp::egw::EgwHeightfieldCutoutMask;
@@ -261,7 +263,7 @@ pub fn extract_cutout_volumes(entities: &[BspEntity]) -> Vec<CutoutVolume> {
         if !matches!(class, "func_terrain_cutout" | "trigger_terrain_cutout") {
             continue;
         }
-        if let Some((mins, maxs)) = parse_cutout_aabb(ent) {
+        if let Some((mins, maxs)) = entity_aabb(ent) {
             out.push(CutoutVolume { mins, maxs });
         }
     }
@@ -301,34 +303,6 @@ pub fn triangulate_tile_with_cutout(
         }
     }
     tris
-}
-
-fn parse_cutout_aabb(ent: &BspEntity) -> Option<(Vec3, Vec3)> {
-    if let (Some(mins), Some(maxs)) = (
-        ent.get("mins").and_then(parse_vec3),
-        ent.get("maxs").and_then(parse_vec3),
-    ) && mins.is_finite()
-        && maxs.is_finite()
-        && mins.x < maxs.x
-        && mins.y < maxs.y
-        && mins.z < maxs.z
-    {
-        return Some((mins, maxs));
-    }
-    let origin = ent.origin().filter(|p| p.is_finite())?;
-    if let Some(size) = ent
-        .get("size")
-        .and_then(parse_vec3)
-        .filter(|s| s.is_finite() && s.x > 0.0 && s.y > 0.0 && s.z > 0.0)
-    {
-        let half = size * 0.5;
-        return Some((origin - half, origin + half));
-    }
-    let radius = ent
-        .get_f32("radius")
-        .filter(|r| r.is_finite() && *r > 0.0)?;
-    let half = Vec3::splat(radius);
-    Some((origin - half, origin + half))
 }
 
 #[cfg(test)]

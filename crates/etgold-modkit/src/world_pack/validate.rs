@@ -41,7 +41,7 @@ pub(super) fn is_excluded_world_src_ext(ext: &str) -> bool {
     ext == "gltf" || is_blender_source_ext(ext)
 }
 
-pub(super) fn clean_pack_path(pack_dir: &Path, rel: &Path) -> PathBuf {
+pub(crate) fn clean_pack_path(pack_dir: &Path, rel: &Path) -> PathBuf {
     let mut out = pack_dir.to_path_buf();
     for c in rel.components() {
         if let Component::Normal(part) = c {
@@ -60,7 +60,7 @@ pub(super) fn src_vfs_lower(path: &Path, src_root: &Path) -> Option<String> {
     Some(parts.join("/").to_ascii_lowercase())
 }
 
-pub(super) fn is_allowed_stock_path(vfs_path: &str, allow_stock_paths: &[String]) -> bool {
+pub(crate) fn is_allowed_stock_path(vfs_path: &str, allow_stock_paths: &[String]) -> bool {
     let lower = vfs_path.to_ascii_lowercase();
     allow_stock_paths.iter().any(|allowed| {
         let allowed_lower = allowed.to_ascii_lowercase();
