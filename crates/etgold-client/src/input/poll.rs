@@ -9,7 +9,7 @@ use bevy::window::PrimaryWindow;
 use super::kbutton::{bind_press_commands, bind_release_commands};
 use super::{
     BindKeyInput, ConsoleCommandEvent, GamepadTelemetry, InputKey, InputSettings, InputState,
-    KeyBindTable, PadKeyInput, cursor, gamepad,
+    KeyBindTable, PadKey, PadKeyInput, cursor, gamepad,
 };
 use crate::ui::CvarStore;
 use crate::ui::console::ConsoleKeysCache;
@@ -128,6 +128,31 @@ fn take_console_toggle(
     pressed.len() != before && !remapping
 }
 
+/// Resolve device hints before menu input, including wheel-only and slow mouse movement.
+/// Never discard gameplay binds or their releases when the most recent device changes.
+pub(super) fn track_desktop_input(
+    keys: Res<ButtonInput<KeyCode>>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    motion: Res<AccumulatedMouseMotion>,
+    scroll: Res<AccumulatedMouseScroll>,
+    mut telemetry: ResMut<GamepadTelemetry>,
+    mut travel: Local<Vec2>,
+) {
+    if !telemetry.last_input_was_gamepad {
+        *travel = Vec2::ZERO;
+        return;
+    }
+    *travel += motion.delta;
+    if keys.get_just_pressed().next().is_some()
+        || buttons.get_just_pressed().next().is_some()
+        || scroll.delta != Vec2::ZERO
+        || travel.length_squared() >= 4.0
+    {
+        telemetry.last_input_was_gamepad = false;
+        *travel = Vec2::ZERO;
+    }
+}
+
 /// Samples keys, mouse and gamepads, queueing bound commands into the command buffer.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn poll_input_system(
@@ -142,19 +167,11 @@ pub(super) fn poll_input_system(
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     mut tracker: Local<MouseCaptureTracker>,
     mut state: ResMut<InputState>,
-    mut telemetry: ResMut<GamepadTelemetry>,
     mut cmd_writer: MessageWriter<ConsoleCommandEvent>,
     shoutcaster: Option<Res<crate::ui::shoutcaster::ShoutcasterState>>,
     mut console_ctx: ConsoleKeyContext<'_, '_>,
 ) {
     state.advance_frame_time(real_time.elapsed().as_millis() as u64);
-
-    if bind_keys.keys.get_just_pressed().next().is_some()
-        || mouse_buttons.get_just_pressed().next().is_some()
-        || mouse_motion.delta.length_squared() > 4.0
-    {
-        telemetry.last_input_was_gamepad = false;
-    }
 
     // An unfocused window never drives gameplay (`IN_DeactivateMouse` on focus loss): raw
     // device deltas and gamepads may still arrive on some platforms.
@@ -320,6 +337,7 @@ fn is_scoreboard_scroll_key(key: InputKey) -> bool {
     matches!(
         key,
         InputKey::Key(KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End)
+            | InputKey::Pad(PadKey::DpadUp | PadKey::DpadDown)
     )
 }
 
@@ -375,6 +393,46 @@ mod tests {
             .resource_mut::<InputState>()
             .capture_gameplay_input = true;
         app
+    }
+
+    #[test]
+    fn desktop_input_switches_prompts_on_scroll_or_accumulated_motion() {
+        let mut app = poll_resources_app();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .add_systems(Update, track_desktop_input);
+        app.world_mut()
+            .resource_mut::<GamepadTelemetry>()
+            .last_input_was_gamepad = true;
+        app.world_mut()
+            .resource_mut::<AccumulatedMouseMotion>()
+            .delta = Vec2::X;
+        app.update();
+        assert!(
+            app.world()
+                .resource::<GamepadTelemetry>()
+                .last_input_was_gamepad
+        );
+        app.update();
+        assert!(
+            !app.world()
+                .resource::<GamepadTelemetry>()
+                .last_input_was_gamepad
+        );
+        app.world_mut()
+            .resource_mut::<GamepadTelemetry>()
+            .last_input_was_gamepad = true;
+        app.world_mut()
+            .resource_mut::<AccumulatedMouseMotion>()
+            .delta = Vec2::ZERO;
+        app.world_mut()
+            .resource_mut::<AccumulatedMouseScroll>()
+            .delta = Vec2::Y;
+        app.update();
+        assert!(
+            !app.world()
+                .resource::<GamepadTelemetry>()
+                .last_input_was_gamepad
+        );
     }
 
     fn forward_held(app: &App) -> bool {

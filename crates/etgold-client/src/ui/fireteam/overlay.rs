@@ -167,6 +167,7 @@ pub(super) fn format_fireteam_rows(
 #[allow(clippy::too_many_arguments)]
 pub fn render_fireteam_system(
     mut contexts: EguiContexts,
+    hints: crate::ui::controller_nav::PadHints,
     screen: Res<State<UiScreen>>,
     session: Res<ClientGameSession>,
     cvars: Res<CvarStore>,
@@ -195,8 +196,8 @@ pub fn render_fireteam_system(
     let vs = VirtualScreen::new(content.width(), content.height(), hud_scale);
     let ts = (vs.scale / 2.0).clamp(0.6, 2.0);
 
-    // Prompt / status (vote text area). Keyboard-only like `CG_DrawVote`: answered with the
-    // vote keys while mouse look stays captured, so no unclickable buttons are drawn.
+    // Prompt / status (vote text area). Like `CG_DrawVote`: answered with the
+    // pause menu or vote keys while mouse look stays captured, so no unclickable buttons are drawn.
     if let Some((kind, _)) = ui_state.prompt {
         let key_for = |command: &str, fallback: &'static str| {
             binds
@@ -218,6 +219,15 @@ pub fn render_fireteam_system(
                         egui_colors::ACCENT_GOLD,
                     ));
                     ui.add_space(3.0);
+                    if let Some(style) = hints.style() {
+                        crate::ui::input_hints::render_input_hint(
+                            ui,
+                            style.short_label(crate::input::PadKey::Start),
+                            &tr("VOTE"),
+                            10.5 * ts,
+                        );
+                        return;
+                    }
                     let yes_label = tr_shared("Yes");
                     let no_label = tr_shared("No");
                     crate::ui::input_hints::render_input_hint_row(

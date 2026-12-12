@@ -12,6 +12,7 @@ pub mod compass;
 pub(crate) mod compass_material;
 pub mod connection;
 pub mod console;
+pub(crate) mod controller_nav;
 pub mod controller_ui;
 pub mod credits;
 pub mod crosshair;
@@ -101,6 +102,15 @@ impl Plugin for EtUiPlugin {
         if !app.is_plugin_added::<EguiPlugin>() {
             app.add_plugins(EguiPlugin::default());
         }
+        app.init_resource::<controller_nav::MenuPad>()
+            .add_systems(
+                PreUpdate,
+                controller_nav::feed_menu
+                    .after(crate::input::InputSets::Translate)
+                    .after(EguiPreUpdateSet::ProcessInput)
+                    .before(EguiPreUpdateSet::BeginPass),
+            )
+            .add_systems(EguiPrimaryContextPass, controller_nav::paint_menu);
         // Gate the entire `bevy_egui` pass behind `any_egui_overlay_visible` so pure gameplay
         // (with native `bevy_ui` HUD, compass, and compact fireteam overlay) executes zero egui
         // systems, layout, tessellation, or GPU uploads (#126).
@@ -341,6 +351,7 @@ fn is_offline_map_explorer_screen(
 /// Core UI/gameplay resources inspected by [`any_egui_overlay_visible`].
 #[derive(SystemParam)]
 struct CoreEguiGateParams<'w> {
+    pad: Option<Res<'w, crate::input::GamepadTelemetry>>,
     screen: Option<Res<'w, State<UiScreen>>>,
     overlays: Option<Res<'w, UiOverlays>>,
     hud: Option<Res<'w, HudViewModel>>,
@@ -403,7 +414,8 @@ pub fn any_egui_overlay_visible(params: EguiOverlayGateParams<'_>) -> bool {
 
     // Standard egui overlay flags (note: chat input is native `bevy_ui`).
     if core.overlays.as_deref().is_some_and(|o| {
-        o.show_limbo
+        (o.show_chat_input && core.pad.as_ref().is_some_and(|p| p.last_input_was_gamepad))
+            || o.show_limbo
             || o.show_join_flow
             || o.show_scoreboard
             || o.show_console
@@ -825,6 +837,7 @@ fn coordinate_frontend_modals_system(
 /// Synchronizes [`InputState::capture_gameplay_input`] from UI focus.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_gameplay_input_capture_system(
+    fireteam: Option<Res<fireteam::FireteamUiState>>,
     screen: Res<State<UiScreen>>,
     overlays: Res<UiOverlays>,
     profiles: Option<Res<crate::profile::ProfileManagerState>>,
@@ -839,7 +852,8 @@ pub(crate) fn sync_gameplay_input_capture_system(
     ),
     mut input_state: ResMut<InputState>,
 ) {
-    let extra_modal_open = profiles.as_deref().is_some_and(|p| p.open)
+    let extra_modal_open = fireteam.as_deref().is_some_and(|f| f.show_menu)
+        || profiles.as_deref().is_some_and(|p| p.open)
         // Clickable mod overlays need a free cursor.
         || session
             .as_deref()

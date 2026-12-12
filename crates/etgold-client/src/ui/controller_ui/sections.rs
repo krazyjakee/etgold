@@ -72,7 +72,7 @@ pub(super) fn render_device_header_section(
                     ui.end_row();
 
                     ui.label("Active Device").on_hover_text(
-                        "in_joystickNo: selects which connected controller is active.",
+                        "Auto follows the last controller used. Select a device to lock it.",
                     );
                     let selected_device_text = telemetry
                         .active_info()
@@ -91,10 +91,22 @@ pub(super) fn render_device_header_section(
                                 format!("Device #{}", input.joy.device)
                             }
                         });
+                    let selected_device_text = if input.joy.auto_device {
+                        format!("Auto: {selected_device_text}")
+                    } else {
+                        selected_device_text
+                    };
                     egui::ComboBox::from_id_salt("controller_device_combo")
                         .selected_text(selected_device_text)
                         .width(combo_w)
                         .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(input.joy.auto_device, "Auto (last used)")
+                                .clicked()
+                            {
+                                input.joy.auto_device = true;
+                                let _ = cvars.set_i32("in_joystickNo", -1);
+                            }
                             if telemetry.connected.is_empty() {
                                 ui.label(
                                     egui::RichText::new("No controllers connected")
@@ -109,9 +121,13 @@ pub(super) fn render_device_header_section(
                                     dev.detected_style.label()
                                 );
                                 if ui
-                                    .selectable_label(input.joy.device == dev.index, label)
+                                    .selectable_label(
+                                        !input.joy.auto_device && input.joy.device == dev.index,
+                                        label,
+                                    )
                                     .clicked()
                                 {
+                                    input.joy.auto_device = false;
                                     input.joy.device = dev.index;
                                     let _ = cvars.set_i32("in_joystickNo", dev.index as i32);
                                 }

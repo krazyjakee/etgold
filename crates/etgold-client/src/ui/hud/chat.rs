@@ -159,6 +159,7 @@ pub(super) fn chat_row_is(text: &str, entry: &crate::ui::state::ChatEntry) -> bo
 pub fn handle_hud_interactive_input_system(
     screen: Res<State<UiScreen>>,
     mut key_messages: MessageReader<KeyboardInput>,
+    menu_pad: Option<Res<crate::ui::controller_nav::MenuPad>>,
     mut overlays: ResMut<UiOverlays>,
     mut hud: ResMut<HudViewModel>,
     mut chat_writer: MessageWriter<ChatSubmitEvent>,
@@ -186,7 +187,8 @@ pub fn handle_hud_interactive_input_system(
         return;
     }
 
-    if key_messages.is_empty() {
+    let pad_key = menu_pad.as_deref().and_then(|m| m.chat_key.as_ref());
+    if key_messages.is_empty() && pad_key.is_none() {
         return;
     }
     let held = |codes: [KeyCode; 2]| keys.as_deref().is_some_and(|k| k.any_pressed(codes));
@@ -196,20 +198,21 @@ pub fn handle_hud_interactive_input_system(
     let hud = &mut *hud;
     let (draft, cursor) = (&mut hud.chat_draft, &mut hud.chat_cursor);
     ChatLineEditor::clamp(draft, cursor);
-    for ev in key_messages.read() {
-        if ev.state != ButtonState::Pressed {
-            continue;
-        }
-        let paste = (ctrl
-            && matches!(&ev.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("v")))
-            || (shift && ev.logical_key == Key::Insert);
+    for key in key_messages
+        .read()
+        .filter(|ev| ev.state == ButtonState::Pressed)
+        .map(|ev| &ev.logical_key)
+        .chain(pad_key)
+    {
+        let paste = (ctrl && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("v")))
+            || (shift && *key == Key::Insert);
         if paste {
             if let Some(text) = clipboard.as_deref_mut().and_then(|c| c.get_text()) {
                 ChatLineEditor::insert(draft, cursor, text.lines().next().unwrap_or(""));
             }
             continue;
         }
-        match &ev.logical_key {
+        match key {
             Key::Escape => {
                 overlays.show_chat_input = false;
                 draft.clear();

@@ -69,12 +69,11 @@ pub const VIDEO_CVAR_NAMES: &[&str] = &[
     "r_scale",
 ];
 
-/// `(name, default, flags)` of the display cvars. ETGold keeps its 1280x720 window by default
-/// (ET:Legacy defaults to `r_mode -2`, `r_fullscreen 1`).
+/// `(name, default, flags)` of the display cvars. Default to fullscreen at desktop resolution.
 pub const VIDEO_CVARS: &[(&str, &str, CvarFlags)] = &[
     (
         "r_mode",
-        "-1",
+        "-2",
         CvarFlags::ARCHIVE
             .union(CvarFlags::UNSAFE)
             .union(CvarFlags::LATCH),
@@ -91,7 +90,7 @@ pub const VIDEO_CVARS: &[(&str, &str, CvarFlags)] = &[
     ),
     (
         "r_fullscreen",
-        "0",
+        "1",
         CvarFlags::ARCHIVE.union(CvarFlags::LATCH),
     ),
     (
@@ -238,9 +237,9 @@ impl VideoSettings {
             .unwrap_or(1.0)
             .clamp(0.2, 4.0);
         Self {
-            mode: int("r_mode", -1),
+            mode: int("r_mode", -2),
             custom: (dim("r_customwidth", 1280), dim("r_customheight", 720)),
-            fullscreen: int("r_fullscreen", 0) != 0,
+            fullscreen: int("r_fullscreen", 1) != 0,
             noborder: int("r_noborder", 0) != 0,
             center: int("r_centerWindow", 0) != 0,
             monitor,

@@ -67,6 +67,8 @@ pub struct JoystickSettings {
     pub enabled: bool,
     /// `in_joystickNo`: which connected gamepad is `PAD0`.
     pub device: usize,
+    /// Follow the last deliberately operated controller (`in_joystickNo -1`).
+    pub auto_device: bool,
     /// `in_joystickThreshold`: axial actuation threshold of the digital `PAD0_*STICK_*` keys as
     /// a fraction of full deflection (the analog sticks use the radial deadzones below).
     pub threshold: f32,
@@ -119,6 +121,7 @@ impl Default for JoystickSettings {
         Self {
             enabled: true,
             device: 0,
+            auto_device: true,
             threshold: 0.25,
             left_deadzone: 0.15,
             right_deadzone: 0.15,

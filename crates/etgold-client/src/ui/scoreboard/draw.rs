@@ -181,6 +181,7 @@ pub fn render_scoreboard_and_fireteam_system(
     mut icons_cache: Local<Option<SbIcons>>,
     mut sb_cache: Local<ScoreboardCache>,
     mut scroll_state: Local<ScoreboardScrollState>,
+    pad: Option<Res<crate::input::PadKeyInput>>,
 ) {
     // Re-register only when the VFS art changes (checked before the early-out so a remount
     // while the scoreboard is closed is not missed).
@@ -210,8 +211,20 @@ pub fn render_scoreboard_and_fireteam_system(
     let max_team_rows = cache.axis_indices.len().max(cache.allies_indices.len());
     let max_scroll_offset =
         ((max_team_rows as f32 * SCOREBOARD_ROW_H) - SCOREBOARD_SCROLL_MAX_H).max(0.0);
-    let had_scroll_input =
+    let mut had_scroll_input =
         scroll_state.apply_input(mouse_scroll.as_deref(), keys.as_deref(), max_scroll_offset);
+
+    if let Some(pad) = pad {
+        use crate::input::PadKey;
+        let down = pad.0.just_pressed(PadKey::DpadDown);
+        let up = pad.0.just_pressed(PadKey::DpadUp);
+        if down != up {
+            let page = SCOREBOARD_ROW_H * SCOREBOARD_PAGE_ROWS;
+            let delta = if down { page } else { -page };
+            scroll_state.offset_y = (scroll_state.offset_y + delta).clamp(0.0, max_scroll_offset);
+            had_scroll_input = true;
+        }
+    }
 
     let icons = match *icons_cache {
         Some(icons) => icons,

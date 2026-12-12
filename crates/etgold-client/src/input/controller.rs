@@ -643,6 +643,7 @@ pub struct GamepadTelemetry {
 impl GamepadTelemetry {
     /// Forgets the active gamepad and its live readings (disconnected or `in_joystick 0`).
     pub(super) fn clear_active(&mut self) {
+        self.last_input_was_gamepad = false;
         self.active_entity = None;
         self.active_index = None;
         self.raw_left_stick = [0.0; 2];

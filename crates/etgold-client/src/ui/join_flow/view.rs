@@ -108,6 +108,19 @@ pub fn render_join_flow_system(
         return;
     };
 
+    if !ingame_menu
+        .as_ref()
+        .is_some_and(|m| m.escape_consumed_this_frame)
+        && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+    {
+        if join_flow.step.prev().is_none() {
+            join_flow.close();
+            overlays.show_join_flow = false;
+            return;
+        }
+        join_flow.go_back();
+    }
+
     let cgame_state = session.as_deref().map(|s| &s.cgame.state);
     let (toggles, force_balance) = session
         .as_deref()

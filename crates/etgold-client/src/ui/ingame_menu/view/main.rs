@@ -49,6 +49,7 @@ pub(super) fn render_main_docked(
     extras: &mut BrowserExtras,
     live: &LiveServer,
     connected: bool,
+    can_vote: bool,
     small_logo: Option<(egui::TextureId, egui::Vec2)>,
     local: &mut Vec<String>,
     close: &mut bool,
@@ -181,9 +182,37 @@ pub(super) fn render_main_docked(
                         *close = true;
                     }
 
+                    ui.horizontal(|ui| {
+                        let width =
+                            (ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0;
+                        for (label, cmd) in [
+                            (tr_noop("CHAT"), "messagemode"),
+                            (tr_noop("TEAM CHAT"), "messagemode2"),
+                            (tr_noop("VOICE"), "mp_quickmessage"),
+                        ] {
+                            if et_button(ui, &tr(label), egui::vec2(width, 26.0)).clicked() {
+                                local.push(cmd.to_owned());
+                                *close = true;
+                            }
+                        }
+                    });
+
                     // Group 2: Match & system tools.
                     et_section_label(ui, &tr("MATCH & SYSTEM"));
-                    if et_button(ui, &tr("VOTE"), MAIN_BUTTON_SIZE).clicked() {
+                    if can_vote {
+                        ui.horizontal(|ui| {
+                            let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+                            for (label, cmd) in [
+                                (tr_noop("VOTE YES"), "vote yes"),
+                                (tr_noop("VOTE NO"), "vote no"),
+                            ] {
+                                if et_button(ui, &tr(label), egui::vec2(width, 26.0)).clicked() {
+                                    local.push(cmd.to_owned());
+                                    *close = true;
+                                }
+                            }
+                        });
+                    } else if et_button(ui, &tr("VOTE"), MAIN_BUTTON_SIZE).clicked() {
                         menu.page = IngamePage::Vote;
                     }
                     ui.add_space(3.0);
