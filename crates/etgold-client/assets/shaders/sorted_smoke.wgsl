@@ -31,8 +31,8 @@ struct SortedSmokeParticle {
     anim: vec4<f32>,
     // linear RGBA particle tint * lighting * lifetime alpha (HDR RGB > 1.0 allowed for fire)
     color: vec4<f32>,
-    // World normal and signed distance at the puff centre. (0,0,0,1) disables clipping.
-    wall: vec4<f32>,
+    // Packed snorm8x4 world normals and centre distances, zero for an unobstructed corner.
+    walls: vec4<u32>,
 };
 
 struct SortedSmokeParticleBuffer {
@@ -46,7 +46,7 @@ struct SmokeVertexOutput {
     @location(0) uv: vec2<f32>,
     @location(1) frame_and_soft: vec2<f32>,
     @location(2) color: vec4<f32>,
-    @location(3) wall_distance: f32,
+    @location(3) wall_distance: vec4<f32>,
 };
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0)
@@ -81,7 +81,7 @@ fn vertex(vertex_in: Vertex) -> SmokeVertexOutput {
         out.uv = vec2<f32>(0.0);
         out.frame_and_soft = vec2<f32>(0.0);
         out.color = vec4<f32>(0.0);
-        out.wall_distance = 1.0;
+        out.wall_distance = vec4<f32>(1.0);
         return out;
     }
 
@@ -98,7 +98,16 @@ fn vertex(vertex_in: Vertex) -> SmokeVertexOutput {
     let ry = offset.x * s + offset.y * c;
     let world_offset = cam_right * rx + cam_up * ry;
     let world_pos = p.pos_half.xyz + world_offset;
-    out.wall_distance = dot(p.wall.xyz, world_offset) + p.wall.w;
+    out.wall_distance = vec4<f32>(1.0);
+    if any(p.walls != vec4<u32>(0u)) {
+        let radius = length(offset);
+        for (var i = 0u; i < 4u; i += 1u) {
+            if p.walls[i] != 0u {
+                let wall = unpack4x8snorm(p.walls[i]);
+                out.wall_distance[i] = dot(wall.xyz, world_offset) + wall.w * radius;
+            }
+        }
+    }
 
     out.position = position_world_to_clip(world_pos);
     out.uv = vec2<f32>(corner.x * 0.5 + 0.5, 0.5 - corner.y * 0.5);
@@ -150,7 +159,8 @@ fn fragment(in: SmokeVertexOutput) -> @location(0) vec4<f32> {
     let tex = mix(tex_a, tex_b, frac);
 
     var color = in.color * tex;
-    color.a *= smoothstep(0.0, 1.0, in.wall_distance);
+    let d = min(in.wall_distance.xy, in.wall_distance.zw);
+    color.a *= smoothstep(0.0, 1.0, min(d.x, d.y));
     if color.a < 0.004 {
         discard;
     }

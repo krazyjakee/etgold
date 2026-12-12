@@ -50,11 +50,29 @@ fn marker_billboard_clips_only_the_part_beyond_the_wall() {
     );
     let right = Vec3::NEG_Z * 8.0;
     let up = Vec3::Y * 8.0;
-    let plane = marker_clip_plane(&clip, Vec3::ZERO, right, up);
-    assert!(plane.w > 0.0);
-    assert!(plane.dot(right.extend(1.0)) < 0.0);
-    assert!(plane.dot((-right).extend(1.0)) > 0.0);
-    assert_eq!(marker_clip_plane(&clip, up * 6.0, right, up), Vec4::W);
+    let planes = marker_clip_planes(&clip, Vec3::ZERO, right, up);
+    assert_eq!(planes[2..], [0, 0]);
+    let [x, y, z, distance] = planes[0].to_le_bytes();
+    assert_eq!([x, y, z], [0, 0, 127]);
+    let offset = distance as f32 / 127.0 * (right + up).length();
+    assert!(offset > 2.0 && offset < 3.0);
+    assert_eq!(marker_clip_planes(&clip, up * 6.0, right, up), [0; 4]);
+}
+
+#[test]
+fn marker_retains_both_faces_at_a_corner() {
+    let clip = box_clip(
+        glam::Vec3::new(3.0, -32.0, 3.0),
+        glam::Vec3::new(32.0, 32.0, 32.0),
+        etgold_physics::CONTENTS_SOLID,
+    );
+    let right = Vec3::new(6.0, 6.0, 0.0);
+    let up = Vec3::new(2.0, -2.0, 8.0);
+    let planes = marker_clip_planes(&clip, Vec3::ZERO, right, up);
+    // The two positive-X corners enter the same brush through different faces.
+    assert_eq!(planes[0].to_le_bytes()[1] as i8, -127);
+    assert_eq!(planes[1].to_le_bytes()[0] as i8, -127);
+    assert_eq!(planes[2..], [0, 0]);
 }
 
 #[test]

@@ -266,18 +266,18 @@ pub fn init_sorted_smoke_renderer_system(
 }
 
 /// Even with a collision-free centre, a rotated billboard can extend through thin geometry.
-/// Probe its four corners and clip against the most deeply intersected face. The plane is
-/// relative to the puff centre, keeping the shader calculation precise far from map origin.
-pub(super) fn marker_clip_plane(
+/// Each corner can encounter a different face (e.g. floor and wall). Pack each plane as
+/// snorm8x4 for the vertex shader, keeping all four in a single 16-byte storage word.
+/// The offset is relative to the centre, in units of the billboard's corner radius.
+pub(super) fn marker_clip_planes(
     clip: &etgold_physics::ClipMap,
     center: Vec3,
     right: Vec3,
     up: Vec3,
-) -> Vec4 {
+) -> [u32; 4] {
     let start = bevy_to_et_pos(center);
-    let mut plane = Vec4::W;
-    let mut deepest = 0.0;
-    for corner in [right + up, right - up, -right + up, -right - up] {
+    let radius = (right + up).length().max(1e-4);
+    [right + up, right - up, -right + up, -right - up].map(|corner| {
         let hit = clip.box_trace(
             start,
             start + bevy_to_et_pos(corner),
@@ -286,17 +286,19 @@ pub(super) fn marker_clip_plane(
             0,
             etgold_physics::CONTENTS_SOLID,
         );
-        if hit.fraction < 1.0 {
-            let normal = et_to_bevy_pos(hit.plane_normal);
-            let distance = hit.plane_normal.dot(start - hit.end_pos).max(0.0);
-            let penetration = -normal.dot(corner) - distance;
-            if penetration > deepest {
-                deepest = penetration;
-                plane = normal.extend(distance);
-            }
+        if hit.fraction >= 1.0 {
+            return 0;
         }
-    }
-    plane
+        let normal = et_to_bevy_pos(hit.plane_normal);
+        let distance = hit.plane_normal.dot(start - hit.end_pos).max(0.0);
+        let mut bytes = [0; 4];
+        for (b, n) in bytes.iter_mut().zip(normal.to_array()) {
+            *b = (n * 127.0).round() as i8 as u8;
+        }
+        // Round toward the puff and keep the packed word finite in the f32 staging buffer.
+        bytes[3] = (distance / radius * 127.0).min(126.0) as u8;
+        u32::from_le_bytes(bytes)
+    })
 }
 
 /// `PostUpdate` (after camera transform propagation and `sync_soft_particle_depth_system`):
@@ -465,17 +467,17 @@ pub fn build_sorted_smoke_meshes_system(
                 eff_stretch.clamp(0.25, 4.0),
             ]);
             pool.gpu_particles.push(color);
-            let plane = if matches!(p.kind, SortedSmokeEmitterKind::PyroSmoke)
+            let planes = if matches!(p.kind, SortedSmokeEmitterKind::PyroSmoke)
                 && let Some(clip) = clip
             {
                 let (s, c) = roll.sin_cos();
                 let right = (cam_right * c + cam_up * s) * half;
                 let up = (cam_up * c - cam_right * s) * (half * eff_stretch);
-                marker_clip_plane(clip, p.pos, right, up)
+                marker_clip_planes(clip, p.pos, right, up)
             } else {
-                Vec4::W
+                [0; 4]
             };
-            pool.gpu_particles.push(plane.to_array());
+            pool.gpu_particles.push(planes.map(f32::from_bits));
             active_count += 1;
         }
 
