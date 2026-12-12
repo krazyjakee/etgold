@@ -109,6 +109,21 @@ mod egui_gate_tests {
     }
 
     #[test]
+    fn chat_only_needs_egui_for_the_controller_keyboard() {
+        let mut app = pure_gameplay_app();
+        app.world_mut().resource_mut::<UiOverlays>().show_chat_input = true;
+        app.insert_resource(crate::input::GamepadTelemetry {
+            last_input_was_gamepad: true,
+            ..Default::default()
+        });
+        assert!(gate_visible(&mut app));
+        app.world_mut()
+            .resource_mut::<crate::input::GamepadTelemetry>()
+            .last_input_was_gamepad = false;
+        assert!(!gate_visible(&mut app));
+    }
+
+    #[test]
     fn egui_gate_activates_for_menus_modals_expanded_map_and_fireteam_menu() {
         let mut app = pure_gameplay_app();
         assert!(!gate_visible(&mut app));

@@ -183,6 +183,30 @@ pub fn update_pad_keys(
     }
 }
 
+/// Track displacement since the last intentional motion, so a held stick, release or
+/// small fluctuations cannot repeatedly steal the UI from a mouse or another pad.
+fn deliberate_motion(
+    anchor: &mut [f32; JOY_AXES],
+    raw: [f32; JOY_AXES],
+    joy: &JoystickSettings,
+) -> bool {
+    let mut moved = false;
+    for (i, (last, value)) in anchor.iter_mut().zip(raw).enumerate() {
+        let threshold = match i {
+            0 | 1 => joy.left_deadzone.max(0.20),
+            2 | 3 => joy.right_deadzone.max(0.20),
+            _ => joy.trigger_threshold.max(0.10),
+        };
+        if value.abs() < threshold * 0.75 {
+            *last = 0.0;
+        } else if value.abs() > threshold && (value - *last).abs() >= 0.08 {
+            moved |= value.abs() > last.abs() || value.signum() != last.signum();
+            *last = value;
+        }
+    }
+    moved
+}
+
 /// Connected gamepads in a stable order (`in_joystickNo` indexes this list).
 fn sorted_pads<'a>(
     pads: impl Iterator<Item = (Entity, &'a Gamepad, Option<&'a Name>)>,
@@ -200,6 +224,7 @@ pub fn poll_gamepads_system(
     changed_pads: Query<(), (With<Gamepad>, Or<(Added<Gamepad>, Changed<Name>)>)>,
     mut removed_pads: RemovedComponents<Gamepad>,
     mut synced_pads: Local<bool>,
+    mut samples: Local<std::collections::HashMap<Entity, [f32; JOY_AXES]>>,
     settings: Res<super::InputSettings>,
     cvars: Option<ResMut<CvarStore>>,
     mut keys: ResMut<PadKeyInput>,
@@ -229,6 +254,7 @@ pub fn poll_gamepads_system(
 
     if topology_changed {
         *synced_pads = true;
+        samples.retain(|entity, _| pads.contains(*entity));
         let list = sorted_pads(pads.iter());
         telemetry.connected = list
             .iter()
@@ -266,16 +292,39 @@ pub fn poll_gamepads_system(
     // `telemetry.connected` is the stable `in_joystickNo` order, rebuilt on topology changes,
     // so steady frames never collect and sort the gamepad query.
     let joy = &settings.joy;
-    let active = joy
-        .enabled
-        .then(|| {
-            let idx = active_pad_index(joy, telemetry.connected.len());
-            let entity = telemetry.connected.get(idx)?.entity;
-            pads.get(entity)
-                .ok()
-                .map(|(_, gamepad, _)| (idx, entity, gamepad))
-        })
-        .flatten();
+    let focused = windows.iter().next().is_none_or(|w| w.focused);
+    let fixed = active_pad_index(joy, telemetry.connected.len());
+    let mut index = fixed;
+    if joy.auto_device
+        && let Some(entity) = telemetry.active_entity
+        && let Some(info) = telemetry
+            .connected
+            .iter()
+            .find(|info| info.entity == entity)
+    {
+        index = info.index;
+    }
+    let mut activity = false;
+    for info in &telemetry.connected {
+        if !joy.enabled || (!joy.auto_device && info.index != fixed) {
+            continue;
+        }
+        let Ok((_, pad, _)) = pads.get(info.entity) else {
+            continue;
+        };
+        let sample = samples.entry(info.entity).or_default();
+        let moved = deliberate_motion(sample, sdl_axes(pad), joy);
+        if focused && (pad.get_just_pressed().next().is_some() || moved) {
+            index = info.index;
+            activity = true;
+        }
+    }
+    let active = telemetry
+        .connected
+        .get(index)
+        .filter(|_| joy.enabled && focused)
+        .and_then(|info| pads.get(info.entity).ok())
+        .map(|(entity, pad, _)| (index, entity, pad));
 
     let Some((active_idx, entity, gamepad)) = active else {
         telemetry.clear_active();
@@ -291,6 +340,9 @@ pub fn poll_gamepads_system(
         .map(|&(button, key)| (key, gamepad.pressed(button)));
     update_pad_keys(&mut keys.0, &digital_axes(raw, joy), buttons);
 
+    if telemetry.active_entity != Some(entity) {
+        telemetry.last_input_was_gamepad = false;
+    }
     telemetry.active_entity = Some(entity);
     telemetry.active_index = Some(active_idx);
     telemetry.raw_left_stick = [raw[0].clamp(-1.0, 1.0), raw[1].clamp(-1.0, 1.0)];
@@ -306,20 +358,11 @@ pub fn poll_gamepads_system(
         telemetry.pressed_keys.insert(key);
     }
 
-    let any_pad_activity = keys.0.get_just_pressed().next().is_some()
-        || proc_left[0].abs() > 0.05
-        || proc_left[1].abs() > 0.05
-        || proc_right[0].abs() > 0.05
-        || proc_right[1].abs() > 0.05
-        || raw[4] > joy.trigger_threshold
-        || raw[5] > joy.trigger_threshold;
-    if any_pad_activity {
+    if activity {
         telemetry.last_input_was_gamepad = true;
     }
 
-    // An unfocused window never aims or moves (`com_unfocused`), even though pads keep polling.
-    let focused = windows.iter().next().is_none_or(|w| w.focused);
-    let gameplay_axes = if state.capture_gameplay_input && focused {
+    let gameplay_axes = if state.capture_gameplay_input {
         axes
     } else {
         [0.0; JOY_AXES]
@@ -350,12 +393,16 @@ fn clear_joystick_axes(state: &mut ResMut<InputState>) {
 pub fn joystick_info_lines(
     pads: &Query<(Entity, &Gamepad, Option<&Name>)>,
     joy: &JoystickSettings,
+    active: Option<Entity>,
 ) -> Vec<String> {
     if !joy.enabled {
         return vec!["Joysticks disabled by cvar setting.".to_owned()];
     }
     let list = sorted_pads(pads.iter());
-    let index = active_pad_index(joy, list.len());
+    let index = list
+        .iter()
+        .position(|(e, _, _)| Some(*e) == active)
+        .unwrap_or_else(|| active_pad_index(joy, list.len()));
     let Some((_, gamepad, name)) = list.get(index) else {
         return vec!["No joystick available.".to_owned()];
     };
@@ -391,6 +438,69 @@ pub fn joystick_info_lines(
 mod tests {
     use super::*;
     use crate::input::movement::JOY_AXIS_MAX;
+
+    #[test]
+    fn automatic_selection_follows_input_and_manual_selection_stays_pinned() {
+        let mut app = App::new();
+        app.init_resource::<crate::input::InputSettings>()
+            .init_resource::<PadKeyInput>()
+            .init_resource::<GamepadTelemetry>()
+            .init_resource::<InputState>()
+            .add_systems(Update, poll_gamepads_system);
+        app.world_mut().spawn(Gamepad::default());
+        app.world_mut().spawn(Gamepad::default());
+        app.update();
+        let info = app.world().resource::<GamepadTelemetry>();
+        assert!(!info.last_input_was_gamepad);
+        let first = info.connected[0].entity;
+        let second = info.connected[1].entity;
+        app.world_mut()
+            .get_mut::<Gamepad>(second)
+            .unwrap()
+            .digital_mut()
+            .press(GamepadButton::South);
+        app.update();
+        let info = app.world().resource::<GamepadTelemetry>();
+        assert_eq!(info.active_entity, Some(second));
+        assert!(info.last_input_was_gamepad);
+        assert!(
+            app.world()
+                .resource::<PadKeyInput>()
+                .0
+                .just_pressed(PadKey::A)
+        );
+        app.world_mut()
+            .resource_mut::<crate::input::InputSettings>()
+            .joy
+            .auto_device = false;
+        app.update();
+        assert_eq!(
+            app.world().resource::<GamepadTelemetry>().active_entity,
+            Some(first)
+        );
+        assert!(
+            app.world()
+                .resource::<PadKeyInput>()
+                .0
+                .just_released(PadKey::A)
+        );
+    }
+
+    #[test]
+    fn held_sticks_and_trigger_release_do_not_steal_device_focus() {
+        let mut anchor = [0.0; JOY_AXES];
+        let joy = JoystickSettings::default();
+        let mut moved =
+            |x, trigger| deliberate_motion(&mut anchor, [x, 0.0, 0.0, 0.0, trigger, 0.0], &joy);
+        assert!(!moved(0.12, 0.04));
+        assert!(moved(0.65, 0.0));
+        assert!(!moved(0.66, 0.0));
+        assert!(!moved(0.35, 0.0));
+        assert!(moved(-0.35, 0.0));
+        assert!(moved(0.0, 0.75));
+        assert!(!moved(0.0, 0.25));
+        assert!(!moved(0.0, 0.0));
+    }
 
     #[test]
     fn stick_directions_and_triggers_press_pad_keys() {

@@ -46,6 +46,7 @@ fn r_mode_table_resolves_resolutions() {
 
 #[test]
 fn noborder_always_uses_borderless_fullscreen() {
+    let settings = |text: &str| settings(&format!("seta r_fullscreen 0\n{text}"));
     let plan = plan_window(&settings("seta r_mode -2\nseta r_noborder 1\n"), &monitor());
     assert_eq!(
         plan.mode,
@@ -126,10 +127,10 @@ fn r_display_refresh_picks_the_fullscreen_refresh_rate() {
 
 #[test]
 fn fullscreen_and_windowed_plans() {
-    let plan = plan_window(
-        &settings("seta r_mode -2\nseta r_fullscreen 1\n"),
-        &monitor(),
-    );
+    let defaults = settings("");
+    assert!(defaults.fullscreen);
+    assert_eq!(defaults.mode, -2);
+    let plan = plan_window(&defaults, &monitor());
     assert_eq!(
         plan.mode,
         WindowMode::BorderlessFullscreen(MonitorSelection::Index(0))
@@ -142,13 +143,16 @@ fn fullscreen_and_windowed_plans() {
         matches!(plan.mode, WindowMode::Fullscreen(_, VideoModeSelection::Specific(m)) if m.physical_size == UVec2::new(1024, 768))
     );
     let plan = plan_window(
-        &settings("seta r_mode 3\nseta r_windowLocation \"1,100,50\"\n"),
+        &settings("seta r_fullscreen 0\nseta r_mode 3\nseta r_windowLocation \"1,100,50\"\n"),
         &monitor(),
     );
     assert_eq!(plan.size, Some((640, 480)));
     assert!(plan.decorations);
     assert_eq!(plan.position, WindowPosition::At(IVec2::new(100, 50)));
-    let plan = plan_window(&settings(""), &monitor());
+    let plan = plan_window(
+        &settings("seta r_fullscreen 0\nseta r_mode -1\n"),
+        &monitor(),
+    );
     assert_eq!(plan.size, Some((1280, 720)));
     assert_eq!(
         plan.position,
@@ -175,7 +179,7 @@ fn unconfirmed_change_reverts_after_timeout() {
     reg.set("r_mode", "6").unwrap();
     assert_eq!(
         reg.get_i32("r_mode"),
-        Some(-1),
+        Some(-2),
         "CVAR_LATCH until vid_restart"
     );
     state.begin_change(&mut reg, previous, 10.0);
@@ -189,7 +193,7 @@ fn unconfirmed_change_reverts_after_timeout() {
     assert!(!state.tick(&mut reg, 10.0 + CONFIRM_SECONDS - 1.0));
     assert_eq!(reg.get_i32("r_mode"), Some(6));
     assert!(state.tick(&mut reg, 10.0 + CONFIRM_SECONDS));
-    assert_eq!(reg.get_i32("r_mode"), Some(-1), "reverted");
+    assert_eq!(reg.get_i32("r_mode"), Some(-2), "reverted");
     assert!(state.restart_requested);
 
     // Confirmed changes stay.
@@ -277,6 +281,7 @@ fn reapplying_unchanged_settings_leaves_the_window_untouched() {
     let mut app = App::new();
     let mut store = CvarStore::default();
     register_video_cvars(&mut store.0);
+    store.0.set("r_fullscreen", "0").unwrap();
     store.0.set("r_mode", "6").unwrap();
     apply_latched_video_cvars(&mut store.0);
     app.insert_resource(store)

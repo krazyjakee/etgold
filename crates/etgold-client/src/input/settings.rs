@@ -105,6 +105,7 @@ impl InputSettings {
 
         let joy = &mut self.joy;
         if let Some(v) = cvars.get_i32("in_joystickNo") {
+            joy.auto_device = v == -1;
             joy.device = usize::try_from(v).unwrap_or(0);
         }
         for (name, slot, min, max) in [

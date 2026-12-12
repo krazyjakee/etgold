@@ -144,6 +144,25 @@ pub(super) fn quick_message_input(
     let back_mouse = take_press(&mut mouse, MouseButton::Right);
     let back_pad = take_press(&mut pad_keys.0, PadKey::B);
 
+    // Digital steering also works on controllers without a right stick.
+    let previous =
+        take_press(&mut pad_keys.0, PadKey::DpadLeft) | take_press(&mut pad_keys.0, PadKey::DpadUp);
+    let next = take_press(&mut pad_keys.0, PadKey::DpadRight)
+        | take_press(&mut pad_keys.0, PadKey::DpadDown);
+    if previous || next {
+        let n = qm.sectors().len();
+        if n > 0 {
+            let i = match (wheel_hover(qm.pointer, n), previous) {
+                (Some(i), true) => (i + n - 1) % n,
+                (Some(i), false) => (i + 1) % n,
+                (None, true) => n - 1,
+                (None, false) => 0,
+            };
+            let angle = std::f32::consts::TAU * i as f32 / n as f32;
+            qm.pointer = Vec2::new(angle.sin(), -angle.cos()) * WHEEL_POINTER_RANGE;
+            qm.stick_steered = false;
+        }
+    }
     let pressed: Vec<KeyCode> = bind_keys.keys.get_just_pressed().copied().collect();
     let execs = if let Some((code, execs)) = match_hotkey(&mut qm, pressed) {
         bind_keys.keys.clear_just_pressed(code);

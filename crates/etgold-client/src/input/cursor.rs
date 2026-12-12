@@ -116,6 +116,7 @@ pub struct CursorRestart(pub bool);
 /// Regaining focus or changing window mode re-applies the grab.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn cursor_grab_system(
+    menu_pad: Option<Res<crate::ui::controller_nav::MenuPad>>,
     state: Res<InputState>,
     settings: Res<InputSettings>,
     mut restart: ResMut<CursorRestart>,
@@ -143,7 +144,7 @@ pub(super) fn cursor_grab_system(
 
     let policy = gameplay_cursor_policy(capture, &settings).unwrap_or(CursorPolicy {
         grab_mode: CursorGrabMode::None,
-        visible: true,
+        visible: !focused || !menu_pad.is_some_and(|m| m.active()),
     });
     let wants_grab = policy.grab_mode != CursorGrabMode::None;
 
@@ -222,6 +223,7 @@ pub fn input_local_commands_system(
     mut reader: MessageReader<LocalCommandEvent>,
     settings: Res<InputSettings>,
     pads: Query<(Entity, &Gamepad, Option<&Name>)>,
+    telemetry: Option<Res<super::GamepadTelemetry>>,
     mut state: ResMut<InputState>,
     mut keys: ResMut<BindKeyInput>,
     mut pad_keys: ResMut<PadKeyInput>,
@@ -241,7 +243,8 @@ pub fn input_local_commands_system(
             }
             "joystickinfo" => {
                 if let Some(console) = console.as_mut() {
-                    for line in super::gamepad::joystick_info_lines(&pads, &settings.joy) {
+                    let active = telemetry.as_ref().and_then(|t| t.active_entity);
+                    for line in super::gamepad::joystick_info_lines(&pads, &settings.joy, active) {
                         console.push_line(line);
                     }
                 }

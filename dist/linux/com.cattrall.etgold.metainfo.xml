@@ -35,6 +35,11 @@
     <content_attribute id="social-chat">intense</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.3.1" date="2026-12-12">
+      <description>
+        <p>Host games from the client, scroll the scoreboard and switch menu controls automatically. This update improves bot navigation and terrain rendering, repairs Dublon Island scenery and fixes network desynchronisation.</p>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-11">
       <description>
         <p>Built-in Bot AI on Classic qagame maps with full Omni-Bot parity, IBSP v47 navmesh baking (etgold-nav), .way/.gm compatibility, stage progression, and a 3D bot debug/authoring overlay; community mod compatibility for ETPro, Jaymod, silEnT, N!tmod, No Quarter, and ETJump; modernized W:ET menus, server browser inspector, and 6-section Options; complete client UI localization (de/es/fr/pl); speed-of-sound distant combat audio; EGW SkyOceanMaterial and forward capture flags; batched FastDL downloads; and W:ET smoke grenade parity fixes.</p>

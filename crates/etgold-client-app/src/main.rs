@@ -21,7 +21,7 @@ use bevy::log::LogPlugin;
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy::render::settings::RenderCreation;
-use bevy::window::{MonitorSelection, WindowPosition, WindowResolution};
+use bevy::window::{MonitorSelection, WindowMode, WindowPosition, WindowResolution};
 use etgold_vfs::VfsConfig;
 use tracing::info;
 
@@ -120,6 +120,14 @@ fn main() {
         lines.push("set r_noborder 0".to_owned());
     }
     let startup = StartupCommands { lines };
+    // Cover the desktop during startup, before the profile's display settings load.
+    let initial_mode = match startup
+        .variable("r_fullscreen")
+        .and_then(|v| v.trim().parse::<i32>().ok())
+    {
+        Some(0) => WindowMode::Windowed,
+        _ => WindowMode::BorderlessFullscreen(MonitorSelection::Primary),
+    };
     let present_mode = initial_present_mode(&startup);
     launch.home_path = startup.home_path(crate::ui::wizard::default_etgold_home_path);
     launch.fs_game = startup.fs_game();
@@ -218,6 +226,7 @@ fn main() {
                         title: "ETGold — Wolfenstein: Enemy Territory".to_string(),
                         name: Some(crate::ui::brand::WINDOW_APP_ID.to_owned()),
                         resolution: WindowResolution::new(win_w, win_h),
+                        mode: initial_mode,
                         position: WindowPosition::Centered(MonitorSelection::Primary),
                         resize_constraints: crate::ui::brand::primary_window_resize_constraints(),
                         present_mode,

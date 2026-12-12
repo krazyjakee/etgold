@@ -3,6 +3,25 @@
 All notable changes to **ETGold** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.3.1]
+
+### Added
+
+- Start a listen server from the client's Host Game menu.
+- Install the Linux client from Debian or RPM packages (#56).
+
+### Changed
+
+- The client defaults to fullscreen. Menus switch controls with the active input device, and you can scroll the scoreboard while holding Tab.
+- Bots follow map scripts and waypoint routes, move more smoothly, and recover from obstacles on Iron Valley and Dublon Island (#227, #228).
+- Reduced terrain and foliage rendering work on Iron Valley and improved texture streaming (#139).
+
+### Fixed
+
+- Repaired Dublon Island tunnels, bridges, and terrain, and improved the ocean horizon (#228).
+- Preserved distant uniform colours in haze (#12) and fixed lamp flares showing through smoke.
+- Fixed reliable command desynchronisation, characters remaining upright after death, and binocular view getting stuck when switching weapons.
+
 ## [0.3.0]
 
 ### Added

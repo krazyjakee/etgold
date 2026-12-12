@@ -321,7 +321,9 @@ pub(super) fn render_eula_step(
 
     ui.add_space(10.0);
     ui.horizontal(|ui| {
-        if et_cancel_button(ui, &tr("BACK"), egui::vec2(100.0, 28.0)).clicked() {
+        if et_cancel_button(ui, &tr("BACK"), egui::vec2(100.0, 28.0)).clicked()
+            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+        {
             wizard.step = OnboardingStep::Welcome;
         }
         ui.add_space(10.0);
@@ -497,7 +499,9 @@ pub(super) fn render_download_step(
                 *cancel_download = true;
             }
         } else {
-            if et_cancel_button(ui, &tr("BACK"), egui::vec2(100.0, 28.0)).clicked() {
+            if et_cancel_button(ui, &tr("BACK"), egui::vec2(100.0, 28.0)).clicked()
+                || ui.input(|i| i.key_pressed(egui::Key::Escape))
+            {
                 *cancel_download = true;
             }
             ui.add_space(8.0);
@@ -548,7 +552,7 @@ pub(super) fn render_hd_textures_step(
     ui.add_space(10.0);
     let can_continue = !pack.is_busy()
         || (pack.is_cancelling() && wizard.skip_hd_textures && status != PackStatus::Enabled);
-    let mut go_back = false;
+    let mut go_back = !pack.is_busy() && ui.input(|i| i.key_pressed(egui::Key::Escape));
     let mut go_next = false;
     ui.horizontal(|ui| {
         if ui
@@ -663,7 +667,9 @@ pub(super) fn render_profile_step(
 
     ui.add_space(10.0);
     ui.horizontal(|ui| {
-        if et_cancel_button(ui, &tr("BACK"), egui::vec2(100.0, 28.0)).clicked() {
+        if et_cancel_button(ui, &tr("BACK"), egui::vec2(100.0, 28.0)).clicked()
+            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+        {
             wizard.step = OnboardingStep::HdTextures;
         }
         ui.add_space(10.0);

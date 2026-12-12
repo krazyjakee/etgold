@@ -53,6 +53,11 @@ pub fn render_ingame_menu_system(
     mut forward: MessageWriter<ForwardToServerCommand>,
     mut console: MessageWriter<ConsoleCommandEvent>,
     mut levelshot_cache: Local<SwitchMapLevelshotCache>,
+    (hud, fireteam, prompts): (
+        Option<Res<crate::ui::HudViewModel>>,
+        Option<Res<crate::ui::fireteam::FireteamUiState>>,
+        Option<Res<crate::ui::server_prompts::ServerPromptState>>,
+    ),
 ) {
     // Invalidate the cached egui TextureId whenever `UiVfsImages` reloads (even while the menu
     // is closed, e.g. on a VFS remount) so returning to Switch Map never binds a freed handle.
@@ -125,6 +130,17 @@ pub fn render_ingame_menu_system(
         let overlays_mut = overlays.bypass_change_detection();
         let browser_mut = browser.bypass_change_detection();
         let extras_mut = extras.bypass_change_detection();
+        let can_vote = hud
+            .as_ref()
+            .and_then(|h| h.active_vote.as_ref())
+            .is_some_and(|vote| vote.local_voted.is_none())
+            || fireteam.is_some_and(|ft| ft.prompt.is_some())
+            || prompts.is_some_and(|p| {
+                matches!(
+                    p.active,
+                    Some(crate::ui::server_prompts::ActivePrompt::Complaint { .. })
+                )
+            });
         render_main_docked(
             ctx,
             menu,
@@ -133,6 +149,7 @@ pub fn render_ingame_menu_system(
             extras_mut,
             &live,
             connected,
+            can_vote,
             small_logo,
             &mut local,
             &mut close,

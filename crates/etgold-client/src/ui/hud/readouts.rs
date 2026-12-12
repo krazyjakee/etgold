@@ -170,6 +170,7 @@ pub struct HudMetricsCache {
     chat_cursor: usize,
     show_chat_input: bool,
     chat_channel: ChatChannel,
+    vote_pad: Option<crate::input::ControllerGlyphStyle>,
     vote_key: Option<(u32, u32, u32, Option<bool>, String)>,
 }
 
@@ -208,6 +209,7 @@ pub fn decay_hud_timers(hud: &mut HudViewModel, dt: f32) -> bool {
 /// Decays transient HUD timers and updates HUD text labels, bars, rank pips, and panels.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_hud_metrics_system(
+    hints: crate::ui::controller_nav::PadHints,
     time: Res<Time>,
     screen: Option<Res<State<UiScreen>>>,
     overlays: Res<UiOverlays>,
@@ -277,7 +279,9 @@ pub fn update_hud_metrics_system(
         || cache.ammo_akimbo != hud.ammo_akimbo;
     let center_changed = first || cache.center_print != hud.center_print;
     // Compared field by field so the description is only cloned when the vote text changes.
+    let vote_pad = hints.style();
     let vote_changed = first
+        || cache.vote_pad != vote_pad
         || lang_changed
         || match (&cache.vote_key, hud.active_vote.as_ref()) {
             (None, None) => false,
@@ -310,6 +314,32 @@ pub fn update_hud_metrics_system(
         HudTextRole::ChatInput => chat_input_changed,
     };
 
+    let formatted = |role, bitmap| {
+        if role == HudTextRole::Vote
+            && let Some(style) = vote_pad
+        {
+            let vote = hud.active_vote.as_ref()?;
+            if vote.local_voted.is_none() {
+                let secs = vote_secs(vote).to_string();
+                let desc = etgold_cvar::strip_colors(&vote.description);
+                return Some(tr_fmt(
+                    "VOTE(%s): %s\nYes: %s, No: %s   [%s] Vote",
+                    &[
+                        &secs,
+                        &desc,
+                        &vote.yes_votes.to_string(),
+                        &vote.no_votes.to_string(),
+                        style.short_label(crate::input::PadKey::Start),
+                    ],
+                ));
+            }
+        }
+        if bitmap {
+            bitmap_role_text(role, &hud, &overlays)
+        } else {
+            role_text(role, &hud, &overlays)
+        }
+    };
     let team_color = match hud.team {
         Team::Axis => theme::ACCENT_CRIMSON,
         Team::Allies => theme::ACCENT_ALLIES,
@@ -318,7 +348,7 @@ pub fn update_hud_metrics_system(
 
     for (role, mut text, mut color) in &mut texts {
         if role_dirty(*role, false)
-            && let Some(value) = role_text(*role, &hud, &overlays)
+            && let Some(value) = formatted(*role, false)
             && text.0 != value
         {
             text.0 = value;
@@ -346,13 +376,14 @@ pub fn update_hud_metrics_system(
 
     for mut label in &mut labels {
         if role_dirty(label.role, true)
-            && let Some(value) = bitmap_role_text(label.role, &hud, &overlays)
+            && let Some(value) = formatted(label.role, true)
             && label.text != value
         {
             label.text = value;
         }
     }
 
+    cache.vote_pad = vote_pad;
     cache.initialized = true;
     cache.catalog_gen = catalog_gen;
     cache.round_clock = round_clock;

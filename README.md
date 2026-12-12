@@ -103,6 +103,23 @@ gpg --verify checksums.asc SHA256SUMS.txt
 
 ---
 
+## Controller support
+
+ETGold switches prompts as you use a controller, keyboard or mouse. You can mix devices during play. In **Options → Controls → Controller**, choose **Auto (last used)** to follow the last controller you operated, or select one device. Existing profiles with a saved device number keep that selection. The console command `in_joystickNo -1` restores automatic selection.
+
+| In menus | Control |
+| --- | --- |
+| Move focus or adjust a value | D-pad |
+| Cycle through controls | Left and right shoulder buttons |
+| Point or scroll | Left stick to point, right stick to scroll |
+| Select or drag | Bottom face button, held to drag |
+| Go back | Right face button |
+| Type in a text field | D-pad to move, bottom face button to type, left face button to delete |
+| Switch case and symbols or insert a space | Left shoulder to switch, right shoulder for space |
+| Finish typing or send chat | Start / Options |
+
+The pause menu includes chat, team chat, voice messages and responses to pending votes. Use the D-pad to page through the scoreboard or choose a quick message. Button labels follow the detected controller family unless you override the prompt style.
+
 ## Graphics Modes
 
 Switch live at any time under **Options &rarr; SYSTEM &rarr; Graphics**, and optionally toggle the HD texture pack or experimental [Visual Lab](docs/visual-lab.md) effects:

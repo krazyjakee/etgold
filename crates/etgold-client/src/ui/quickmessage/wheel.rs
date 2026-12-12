@@ -122,6 +122,7 @@ fn paint_keycap(
 pub(super) fn render_quick_message_menu(
     mut contexts: EguiContexts,
     qm: Res<QuickMessageMenu>,
+    hints: crate::ui::controller_nav::PadHints,
     cvars: Option<Res<CvarStore>>,
     hud: Option<Res<HudViewModel>>,
 ) {
@@ -259,7 +260,16 @@ pub(super) fn render_quick_message_menu(
         "Message"
     };
     let title = qm.title.as_deref().unwrap_or(default_title).to_uppercase();
-    let hint = if qm.steps > 0 {
+    let pad_hint;
+    let hint: &str = if let Some(style) = hints.style() {
+        use crate::input::PadKey;
+        pad_hint = format!(
+            "{} SELECT / {} BACK",
+            style.short_label(PadKey::A),
+            style.short_label(PadKey::B)
+        );
+        &pad_hint
+    } else if qm.steps > 0 {
         "RIGHT CLICK: BACK"
     } else {
         "RIGHT CLICK: CLOSE"

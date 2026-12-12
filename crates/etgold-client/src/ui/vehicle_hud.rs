@@ -344,6 +344,7 @@ pub fn sync_vehicle_hud_system(
 /// the viewport.
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct VehicleHudGuards<'w> {
+    hints: crate::ui::controller_nav::PadHints<'w>,
     overlays: Option<Res<'w, UiOverlays>>,
     debriefing: Option<Res<'w, DebriefingState>>,
     ingame_menu: Option<Res<'w, IngameMenuState>>,
@@ -392,6 +393,14 @@ impl VehicleHudGuards<'_> {
     }
 
     fn bind_label(&self, command: &str, fallback: &'static str) -> String {
+        if let Some(style) = self.hints.style()
+            && let Some(key) = self
+                .binds
+                .as_deref()
+                .and_then(|b| crate::ui::controller_ui::pad_key_for_command(b, command))
+        {
+            return style.short_label(key).to_owned();
+        }
         self.binds
             .as_deref()
             .and_then(|b| b.key_for_command(command))

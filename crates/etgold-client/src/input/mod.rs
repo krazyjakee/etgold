@@ -130,6 +130,7 @@ impl Plugin for EtInputPlugin {
                     sync_input_settings_system,
                     keyboard::translate_keyboard_system,
                     gamepad::poll_gamepads_system,
+                    poll::track_desktop_input,
                 )
                     .chain()
                     .in_set(InputSets::Translate),

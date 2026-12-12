@@ -6,7 +6,7 @@
 //!   fallback), `cg_fireteamOverlayStyle` `FT_*` flags, `cg_fireteamNameMaxChars` /
 //!   `cg_fireteamNameAlign`, `cg_locations` / `cg_locationMaxChars`.
 //! * `invitation` / `proposition` / `application` / `aft` / `aftc` / `aftj` prompts answered with
-//!   `vote yes` / `vote no` (the vote keys, keyboard-only), and their status replies.
+//!   `vote yes` / `vote no` (vote keys or the pause menu), and their status replies.
 //! * `mp_fireteammsg` / `mp_fireteamadmin`: keyboard menus (`cg_fireteams.c` `ftMenuMode`,
 //!   letters or `cg_quickMessageAlt` digits) drawn by the quick-message wheel, which also
 //!   takes mouse clicks: `vsay_buddy` messages to the selected members (and the

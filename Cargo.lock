@@ -2745,7 +2745,7 @@ checksum = "0b5343afd4a8365a643ac588dab4cf234a190c7f6c88c9f6dd6ffe00837661b7"
 
 [[package]]
 name = "etgold-bridge32"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "etgold-cgame",
  "etgold-net",
@@ -2755,7 +2755,7 @@ dependencies = [
 
 [[package]]
 name = "etgold-bsp"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "etgold-vfs",
  "glam 0.33.12",
@@ -2767,7 +2767,7 @@ dependencies = [
 
 [[package]]
 name = "etgold-cgame"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "etgold-bsp",
  "etgold-cvar",
@@ -2784,7 +2784,7 @@ dependencies = [
 
 [[package]]
 name = "etgold-client"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bevy",
  "bevy_egui",
@@ -2809,7 +2809,7 @@ dependencies = [
 
 [[package]]
 name = "etgold-client-capture"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bevy",
  "etgold-cgame",
@@ -2823,7 +2823,7 @@ dependencies = [
 
 [[package]]
 name = "etgold-client-lib"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bevy",
  "bevy_egui",
@@ -2859,7 +2859,7 @@ dependencies = [
 
 [[package]]
 name = "etgold-cvar"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bitflags 2.13.2",
  "serde",
@@ -2869,7 +2869,7 @@ dependencies = [
 
 [[package]]
 name = "etgold-mirror-pack"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "etgold-vfs",
  "thiserror 2.0.21",
@@ -2878,7 +2878,7 @@ dependencies = [
 
 [[package]]
 name = "etgold-models"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "etgold-vfs",
  "glam 0.33.12",
@@ -2889,7 +2889,7 @@ dependencies = [
 
 [[package]]
 name = "etgold-modkit"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "etgold-bsp",
  "etgold-models",
@@ -2907,7 +2907,7 @@ dependencies = [
 
 [[package]]
 name = "etgold-nav"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "crc32fast",
  "etgold-bsp",
@@ -2919,7 +2919,7 @@ dependencies = [
 
 [[package]]
 name = "etgold-net"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "etgold-cvar",
  "etgold-vfs",
@@ -2933,7 +2933,7 @@ dependencies = [
 
 [[package]]
 name = "etgold-physics"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bitflags 2.13.2",
  "etgold-bsp",
@@ -2945,7 +2945,7 @@ dependencies = [
 
 [[package]]
 name = "etgold-quicdl"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "etgold-vfs",
  "quinn",
@@ -2961,7 +2961,7 @@ dependencies = [
 
 [[package]]
 name = "etgold-server"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "cc",
  "ctrlc",
@@ -2983,7 +2983,7 @@ dependencies = [
 
 [[package]]
 name = "etgold-shader"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bitflags 2.13.2",
  "etgold-vfs",
@@ -2994,7 +2994,7 @@ dependencies = [
 
 [[package]]
 name = "etgold-update"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "flate2",
  "sha2",
@@ -3004,7 +3004,7 @@ dependencies = [
 
 [[package]]
 name = "etgold-vfs"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "crc32fast",
  "flate2",

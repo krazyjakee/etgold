@@ -151,9 +151,11 @@ fn bound_key_name(
 
 /// Draws the active prompt. The tap-out popup is a modal with clickable YES / NO buttons (the
 /// cursor is released for it; `F1` / `Enter` answer yes and `F2` / `Esc` no); the complaint
-/// question is keyboard-only and answered with the vote keys (`vote yes` / `vote no`).
+/// question is answered through the pause menu or vote keys (`vote yes` / `vote no`).
+#[allow(clippy::too_many_arguments)] // Bevy injects each system parameter separately.
 pub fn render_server_prompts_system(
     mut contexts: EguiContexts,
+    hints: crate::ui::controller_nav::PadHints,
     screen: Res<State<UiScreen>>,
     cvars: Option<Res<CvarStore>>,
     hud: Option<Res<HudViewModel>>,
@@ -210,6 +212,7 @@ pub fn render_server_prompts_system(
             }
         });
     }
+    let style = hints.style();
     let (yes_key, no_key) = (
         bound_key_name(binds.as_deref(), "vote yes", "F1"),
         bound_key_name(binds.as_deref(), "vote no", "F2"),
@@ -232,15 +235,34 @@ pub fn render_server_prompts_system(
             if tap_out {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if et_primary_button(ui, &tr("YES (F1)"), egui::vec2(88.0, 22.0)).clicked() {
+                    let yes = if style.is_some() {
+                        tr("YES")
+                    } else {
+                        tr("YES (F1)")
+                    };
+                    let no = if style.is_some() {
+                        tr("NO")
+                    } else {
+                        tr("NO (F2)")
+                    };
+                    if et_primary_button(ui, &yes, egui::vec2(88.0, 22.0)).clicked() {
                         answer = Some(true);
                     }
-                    if et_cancel_button(ui, &tr("NO (F2)"), egui::vec2(88.0, 22.0)).clicked() {
+                    if et_cancel_button(ui, &no, egui::vec2(88.0, 22.0)).clicked() {
                         answer = Some(false);
                     }
                 });
             } else if matches!(prompt, ActivePrompt::Complaint { .. }) {
                 ui.add_space(4.0);
+                if let Some(style) = style {
+                    crate::ui::input_hints::render_input_hint(
+                        ui,
+                        style.short_label(crate::input::PadKey::Start),
+                        &tr("VOTE"),
+                        12.0,
+                    );
+                    return;
+                }
                 let yes_lbl = tr("Yes");
                 let no_lbl = tr("No");
                 crate::ui::input_hints::render_input_hint_row(

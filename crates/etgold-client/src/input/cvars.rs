@@ -29,7 +29,7 @@ const INPUT_CVARS: &[(&str, &str, CvarFlags)] = &[
     ("in_physicalKeys", "0", CvarFlags::ARCHIVE),
     // Joystick / gamepad. ETGold enables gamepads and analog sticks by default.
     ("in_joystick", "1", ARCHIVE_ND),
-    ("in_joystickNo", "0", CvarFlags::ARCHIVE),
+    ("in_joystickNo", "-1", CvarFlags::ARCHIVE),
     ("in_joystickThreshold", "0.25", ARCHIVE_ND),
     ("in_joyLeftDeadzone", "0.15", ARCHIVE_ND),
     ("in_joyRightDeadzone", "0.15", ARCHIVE_ND),

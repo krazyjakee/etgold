@@ -560,7 +560,14 @@ fn render_spectator_hud_system(
             Without<MultiviewCamera>,
         ),
     >,
-    mut cached_keys: Local<Option<(u64, SpectatorKeys)>>,
+    hints: crate::ui::controller_nav::PadHints,
+    mut cached_keys: Local<
+        Option<(
+            u64,
+            Option<crate::input::ControllerGlyphStyle>,
+            SpectatorKeys,
+        )>,
+    >,
 ) {
     if binds.is_changed() {
         *cached_keys = None;
@@ -607,10 +614,28 @@ fn render_spectator_hud_system(
     };
     let show_help = cvars.0.get_i32("cg_specHelp").unwrap_or(1) > 0 && !hud_state.help_hidden;
     let keys_gen = binds.generation();
-    if cached_keys.as_ref().is_none_or(|(g, _)| *g != keys_gen) {
-        *cached_keys = Some((keys_gen, SpectatorKeys::from_binds(&binds)));
+    let style = hints.style();
+    if cached_keys
+        .as_ref()
+        .is_none_or(|(g, s, _)| *g != keys_gen || *s != style)
+    {
+        let mut labels = SpectatorKeys::from_binds(&binds);
+        if let Some(style) = style {
+            for (cmd, label) in [
+                ("openlimbomenu", &mut labels.limbo),
+                ("+attack", &mut labels.attack),
+                ("weapalt", &mut labels.weapalt),
+                ("+moveup", &mut labels.moveup),
+                ("mvactivate", &mut labels.mvactivate),
+            ] {
+                if let Some(key) = crate::ui::controller_ui::pad_key_for_command(&binds, cmd) {
+                    *label = style.short_label(key).to_owned();
+                }
+            }
+        }
+        *cached_keys = Some((keys_gen, style, labels));
     }
-    let Some((_, keys)) = cached_keys.as_ref() else {
+    let Some((_, _, keys)) = cached_keys.as_ref() else {
         return;
     };
     let text = spectator_hud_text(&view, keys, show_help);
