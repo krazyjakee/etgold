@@ -296,10 +296,19 @@ impl DedicatedServer {
                 },
             );
             let goal = agent.goal.map_or(-1.0, |g| g.distance(pos));
+            let (forward, right) = self
+                .state
+                .clients
+                .get(agent.client_num)
+                .and_then(Option::as_ref)
+                .map_or((0, 0), |c| {
+                    (c.last_usercmd.forward_move, c.last_usercmd.right_move)
+                });
             let _ = writeln!(
                 out,
                 "  slot={:<3} {:<18} team={:<6} class={:<9} vital={:?} hp={} score={} \
-                 pos=({:.0},{:.0},{:.0}){seat} job={} goal_dist={goal:.0} path={path}",
+                 pos=({:.0},{:.0},{:.0}){seat} job={} goal_dist={goal:.0} path={path} \
+                 move=({forward},{right}) speed_xy={:.0} stalled={}",
                 agent.client_num,
                 agent.name,
                 team_label,
@@ -311,6 +320,8 @@ impl DedicatedServer {
                 pos.y,
                 pos.z,
                 self.bot_runtime.debug_job_label(agent.client_num),
+                ps.velocity.truncate().length(),
+                agent.locomotion.is_stalled(),
             );
         }
         out
