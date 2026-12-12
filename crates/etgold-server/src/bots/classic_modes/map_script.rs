@@ -87,6 +87,8 @@ pub enum MapScriptCommand {
     Trigger { block: String, event: String },
     /// `alertentity <targetname>`
     AlertEntity(String),
+    /// Remove this entity (for example a prop belonging to a different game mode).
+    Remove,
 }
 
 /// Single event handler inside a W:ET `.script` block (e.g. `spawn`, `death`, `built final`,
@@ -497,6 +499,7 @@ fn collect_transition_effects(
             }
             MapScriptCommand::SetDefendingTeam(_)
             | MapScriptCommand::SetNumObjectives(_)
+            | MapScriptCommand::Remove
             | MapScriptCommand::AlertEntity(_) => {}
         }
     }
@@ -776,6 +779,7 @@ fn parse_script_command(words: &[&str]) -> Option<MapScriptCommand> {
             block: words[1].trim().to_owned(),
             event: words[2..].join(" "),
         }),
+        "remove" => Some(MapScriptCommand::Remove),
         "alertentity" if words.len() >= 2 => {
             Some(MapScriptCommand::AlertEntity(words[1].trim().to_owned()))
         }

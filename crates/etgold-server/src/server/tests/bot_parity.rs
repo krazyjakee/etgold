@@ -1,5 +1,7 @@
 //! Gameplay checks for locally supplied BSPs. These never open a public port
 //! or load a third-party game module.
+mod activity;
+
 use super::*;
 use crate::bots::BotTeam;
 
@@ -76,24 +78,30 @@ fn hosted_glider_repairs_pump_and_builds_glider() {
 }
 
 fn open_match(name: &str, sv_fps: u32) -> (DedicatedServer, std::path::PathBuf) {
+    open_with_bots(name, sv_fps, 7)
+}
+
+fn open_with_bots(name: &str, sv_fps: u32, bots: usize) -> (DedicatedServer, std::path::PathBuf) {
     let root = std::path::PathBuf::from(std::env::var_os("ETGOLD_PROBE_ROOT").unwrap());
     let home = std::env::temp_dir().join(format!("etgold-{name}-{}", std::process::id()));
-    fs::create_dir_all(&home).unwrap();
+    fs::create_dir(&home).unwrap();
     let mut config = ServerConfig {
         fs_basepath: root,
         fs_homepath: home.clone(),
         fs_game: "etmain".into(),
-        max_clients: 16,
+        max_clients: bots.max(16),
         gametype: 2,
         sv_fps,
         ..test_server_config()
     };
+    let count = bots.to_string();
     for (name, value) in [
         ("bot_enable", "1"),
-        ("bot_minplayers", "7"),
-        ("bot_maxbots", "7"),
+        ("bot_minplayers", count.as_str()),
+        ("bot_maxbots", count.as_str()),
         ("bot_fill_mode", "fixed"),
         ("bot_sleep_when_empty", "0"),
+        ("g_doWarmup", "0"),
         ("g_warmup", "0"),
         ("match_minplayers", "1"),
     ] {
@@ -128,6 +136,39 @@ fn hosted_bsp_openings() {
                 2,
                 "{map}"
             );
+        }
+        if map.eq_ignore_ascii_case("battery") {
+            let states = server.hosts.active().snapshot_entities();
+            let flags = server.hosts.active().bot_capture_flags();
+            let pole = flags.iter().any(|flag| {
+                flag.id.eq_ignore_ascii_case("westbunker_flag")
+                    && states.iter().any(|es| {
+                        es.e_type == 18
+                            && es.team_num == 1
+                            && es.origin == flag.pos
+                            && matches!(es.frame, 3 | 4)
+                            && es.modelindex > 0
+                            && server.state.get_configstring(64 + es.modelindex as u16)
+                                == "models/multiplayer/flagpole/flagpole.md3"
+                    })
+            });
+            let supports =
+                crate::world::parse_entity_blocks(server.state.world.collision().entity_string())
+                    .into_iter()
+                    .filter(|e| {
+                        e.get("targetname")
+                            .is_some_and(|s| s.starts_with("westbunker_mg42_mount_"))
+                            && states.iter().any(|es| {
+                                es.e_type == 4
+                                    && e.get("model") == Some(&format!("*{}", es.modelindex))
+                            })
+                    })
+                    .count();
+            if !pole || supports != 2 {
+                failures.push(format!(
+                    "{map} West Bunker pole={pole} supports={supports}/2"
+                ));
+            }
         }
         let scripts = &server.bot_runtime().active_script_summary;
         if !seen.iter().all(|s| *s)

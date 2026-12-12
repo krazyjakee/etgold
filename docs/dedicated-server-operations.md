@@ -452,6 +452,42 @@ For Rust bot data, use matching map stems such as `glider.way`, `glider_goals.gm
 
 Check `bot show_scripts` after the first tick. A loaded GameMonkey script can change goals while the declarative stage stays at zero. On Glider, inspect `bot show_goals BUILD_*` before and after the Hopper Pump repair. The Allied glider crates should become available after the repair. Use a fresh round for gameplay comparisons. The interpreter supports a subset of GameMonkey, and the hosted game's objective adapter handles selected construction, destruction, checkpoint and delivery events. Scripted movers, map-specific victory rules and complete round parity still need verification.
 
+### Finding bot stalls in hosted matches
+
+Run the ignored `hosted_bot_activity` test with a local installation containing `etmain/`.
+Each map gets a fresh loopback host, temporary home, real collision and AI ticks, and a
+simulated clock. The test needs no client, graphics device or human player. For a quick
+Battery run, use the following command from the workspace root.
+
+```sh
+ETGOLD_PROBE_ROOT=/path/to/installation ETGOLD_PROBE_MAPS=battery \
+  cargo test --release -p etgold-server --lib hosted_bot_activity -- --ignored --nocapture
+```
+
+Omit `ETGOLD_PROBE_MAPS` for the six stock maps or supply a comma-separated list of map stems.
+Use the same packages and bot data when comparing revisions. The default run measures 90
+seconds of active play at 20 Hz with seven bots. Set `ETGOLD_PROBE_SECONDS` (1–3600),
+`ETGOLD_PROBE_FPS` (20 or 40) and `ETGOLD_PROBE_BOTS` (2–64) to change the workload.
+
+- A `stationary` event marks one continuous stop. The default threshold is 4000 ms
+  (`ETGOLD_PROBE_STALL_MS`). Moving 48 units horizontally or 72 vertically resets the timer.
+  Death, limbo, riding and mounted play break the window.
+- Compare `command_ms` with the threshold. Sustained input with nearby slots suggests
+  crowding. Inspect `ground_normal`, `start_solid`, position and waypoint for terrain
+  problems. Low input can mean a missing goal or an intentional wait. Coordinates are
+  Z-up and `elapsed` is simulated milliseconds. These observations alone cannot prove a cause.
+- `mission` records changes to the bot stage, flags, available objectives (position,
+  building team, then Axis and Allies destruction eligibility) and carried items.
+  The summary reports the outcome and simulated seconds per wall-clock second.
+
+The test requires every bot to move. Set `ETGOLD_PROBE_MAX_STOPS` to enforce a per-map
+limit including intentional stops. Add `ETGOLD_PROBE_WINNER=allies` or `axis` to require
+an actual round result. For example, combine `ETGOLD_PROBE_MAPS=battery`,
+`ETGOLD_PROBE_SECONDS=1200` and `ETGOLD_PROBE_WINNER=allies` to investigate whether the
+attackers finish. An unfinished round fails that check. The hosted adapter supports
+Battery's final objective, checkpoint and selected construction transitions. Other scripts
+can still require unsupported actions, including moving escorts.
+
 ### Reproducing the map checks
 
 Use a private directory for `TMPDIR` and set `ETGOLD_PROBE_ROOT` to an installation root containing `etmain/`. The ignored tests create temporary server homes. Run the opening check once with only map packages and once with matching Omni-Bot data available. It checks both teams for navigation and goal assignment over six simulated seconds. Set `ETGOLD_PROBE_MAPS` to a comma-separated list for other BSPs.

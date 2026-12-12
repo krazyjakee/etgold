@@ -18,7 +18,7 @@ use crate::vehicles::combat::{GIB_HEALTH, HullPose};
 use crate::vehicles::defs::LoadedVehicleDefs;
 use crate::vehicles::ordnance::{OrdnanceKind, OrdnanceState, PackKind};
 use crate::vehicles::player::{NativePlayer, compute_delta_angles, publish_player_info};
-use crate::vehicles::spawns::{parse_player_spawns, parse_vehicle_spawns_with_registry};
+use crate::vehicles::spawns::{parse_spawns_with_checkpoints, parse_vehicle_spawns_with_registry};
 use crate::vehicles::vehicle_state::{
     ServerVehicle, VEHICLE_ENTITY_BASE, VehicleSoundEvent, VehicleSoundKind,
     settle_vehicle_on_ground,
@@ -52,7 +52,6 @@ impl GameHost for NativeVehicleGameHost {
         self.last_frame_time = level_time;
 
         let ent_str = engine.collision_world().entity_string().to_owned();
-        self.player_spawns = parse_player_spawns(&ent_str);
         self.vehicle_pads.reset(level_time);
         let (loaded_defs, from_cs) = LoadedVehicleDefs::load_from_bridge(engine);
         if !from_cs {
@@ -96,10 +95,20 @@ impl GameHost for NativeVehicleGameHost {
         self.round_init(restart, &ent_str, engine);
         // Reinforcement waves: limbo-time cvars, `CS_LEVEL_START_TIME`, `CS_REINFSEEDS`.
         self.reinforce_init(level_time, random_seed, engine);
-        // `misc_mg42` emplacements (S3).
-        self.mg42_init(&ent_str, level_time, engine);
         // `egw_objective` / cabinets (S2).
         self.objectives_init(&ent_str, level_time, engine);
+        if self.round.map.defending_team.is_none() {
+            self.round.map.defending_team = self.objectives.bsp.defending_team;
+            super::round::set_map_winner(engine, self.round.map.defending_team);
+        }
+        if self.round.map.win_objectives.is_empty() {
+            self.round.map.win_objectives = std::mem::take(&mut self.objectives.bsp.win_objectives);
+        }
+        self.player_spawns = parse_spawns_with_checkpoints(
+            &ent_str,
+            std::mem::take(&mut self.objectives.bsp.spawn_flags),
+        );
+        self.mg42_init(&ent_str, level_time, engine);
         self.world_ents_init(&ent_str, level_time, engine);
         // Player animation script for `legsAnim` / `torsoAnim` (E1).
         self.load_player_anims(engine);
@@ -441,6 +450,7 @@ impl GameHost for NativeVehicleGameHost {
         self.fire_support_frame(level_time, engine);
         self.run_ordnance(level_time, engine.collision_world());
         self.run_weapon_drops(level_time, engine.collision_world());
+        self.sync_emplacement_visibility(engine);
         self.mg42_run_frame(level_time, dt_ms, engine.collision_world());
         self.tick_player_upkeep(level_time);
         // `ClientEndFrame` -> `P_WorldEffects` (drowning, slime, lava).

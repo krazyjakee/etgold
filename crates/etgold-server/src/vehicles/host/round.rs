@@ -231,7 +231,7 @@ fn territory_active(engine: &dyn GameEngineBridge) -> bool {
 }
 
 /// `wm_setwinner`: `CS_MULTI_MAPWINNER`.
-fn set_map_winner(engine: &mut dyn GameEngineBridge, winner: Option<EntityTeam>) {
+pub(super) fn set_map_winner(engine: &mut dyn GameEngineBridge, winner: Option<EntityTeam>) {
     let w = match winner {
         Some(EntityTeam::Axis) => "0",
         Some(EntityTeam::Allies) => "1",

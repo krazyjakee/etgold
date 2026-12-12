@@ -14,6 +14,8 @@ use super::parse::{sanitize_model_path, sanitize_text};
 use super::types::ObjectiveEvent;
 use crate::interest::EntityTeam;
 
+pub(super) const STOCK_POLE: &str = "models/multiplayer/flagpole/flagpole.md3";
+
 /// Most `egw_capture_flag` / `team_WOLF_checkpoint` entities parsed from one map.
 pub const MAX_CAPTURE_FLAGS: usize = 32;
 /// Default touch / capture radius of a forward capture flag (Quake units).
@@ -162,10 +164,25 @@ pub(super) fn parse_capture_flag(ent: &HashMap<String, String>) -> Option<Captur
         .filter(|r| r.is_finite() && (16.0..=1024.0).contains(r))
         .unwrap_or(DEFAULT_CAPTURE_FLAG_RADIUS);
 
+    // Classic checkpoints normally omit all model keys. Native flags can intentionally
+    // be logic-only, or supply a separate static model for each owner.
+    let classic = ent
+        .get("classname")
+        .is_some_and(|s| s.eq_ignore_ascii_case("team_WOLF_checkpoint"));
+    let model = |key| {
+        let mut path = sanitize_model_path(ent.get(key), &id, key);
+        if classic && path.is_empty() {
+            path = sanitize_model_path(ent.get("model"), &id, "model");
+            if path.is_empty() {
+                path = STOCK_POLE.to_owned();
+            }
+        }
+        path
+    };
     Some(CaptureFlagDef {
-        model_axis: sanitize_model_path(ent.get("model_axis"), &id, "model_axis"),
-        model_allies: sanitize_model_path(ent.get("model_allies"), &id, "model_allies"),
-        model_neutral: sanitize_model_path(ent.get("model_neutral"), &id, "model_neutral"),
+        model_axis: model("model_axis"),
+        model_allies: model("model_allies"),
+        model_neutral: model("model_neutral"),
         requires_objectives: parse_objective_id_list(ent.get("requires_objectives")),
         lock_on_objectives: parse_objective_id_list(ent.get("lock_on_objectives")),
         on_capture_target: parse_target_list(ent.get("on_capture_target")),

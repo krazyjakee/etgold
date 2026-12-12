@@ -58,7 +58,7 @@ pub(super) fn sanitize_text(raw: &str, max: usize) -> String {
 }
 
 /// Accept a VFS model path: relative, no `..`, `.glb` / `.gltf` / `.md3` / `.mdc`.
-pub(super) fn sanitize_model_path(raw: Option<&String>, id: &str, key: &str) -> String {
+pub(crate) fn sanitize_model_path(raw: Option<&String>, id: &str, key: &str) -> String {
     let Some(p) = raw.map(|s| s.trim().replace('\\', "/")) else {
         return String::new();
     };

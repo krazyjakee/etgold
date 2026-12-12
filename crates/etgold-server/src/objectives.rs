@@ -28,7 +28,8 @@
 //! and counts / sizes are capped.
 
 mod bsp;
-pub(crate) use bsp::locate_trigger;
+pub(crate) use bsp::{BspBindings, locate_trigger};
+pub(crate) use parse::sanitize_model_path;
 mod capture_flags;
 mod carryable_ops;
 mod carryables;
@@ -64,6 +65,7 @@ use crate::interest::EntityTeam;
 /// the current map.
 #[derive(Debug, Clone, Default)]
 pub struct MapObjectives {
+    pub(crate) bsp: bsp::BspBindings,
     objectives: Vec<Objective>,
     by_id: HashMap<String, usize>,
     cabinets: Vec<Cabinet>,
@@ -110,16 +112,29 @@ impl MapObjectives {
                     tracing::warn!(objective = %def.id, "duplicate objective_id; skipped");
                     continue;
                 }
-                let state = match def.kind {
-                    ObjectiveKind::Destructible => ObjectiveState::Built,
-                    ObjectiveKind::Constructible => ObjectiveState::Unbuilt,
+                let (state, built_for) = match def.kind {
+                    ObjectiveKind::Destructible => (ObjectiveState::Built, EntityTeam::Neutral),
+                    ObjectiveKind::Constructible
+                        if parse::parse_bool(
+                            ent.get("start_built"),
+                            false,
+                            "start_built",
+                            &def.id,
+                        ) =>
+                    {
+                        (
+                            ObjectiveState::Built,
+                            out.resolve_team(def.team, def.region_id.as_deref()),
+                        )
+                    }
+                    ObjectiveKind::Constructible => (ObjectiveState::Unbuilt, EntityTeam::Neutral),
                 };
                 out.by_id.insert(def.id.clone(), out.objectives.len());
                 out.objectives.push(Objective {
                     def,
                     state,
                     progress: 0.0,
-                    built_for: EntityTeam::Neutral,
+                    built_for,
                     base_entity: None,
                     built_entity: None,
                     collider_entities: Vec::new(),
@@ -785,8 +800,7 @@ impl MapObjectives {
             es.apos.tr_base = angles;
             out.push((es, item_mins, item_maxs));
         }
-        // Forward capture flags (`egw_capture_flag` / `team_WOLF_checkpoint`): networked as
-        // `ET_GENERAL` when a model is configured for the current owning team.
+        // CG_Trap uses teamNum 1 to select flagpole animation. The frame encodes ownership.
         let flag_mins = Vec3::new(-24.0, -24.0, 0.0);
         let flag_maxs = Vec3::new(24.0, 24.0, 128.0);
         for f in &self.capture_flags {
@@ -806,6 +820,19 @@ impl MapObjectives {
                 angles,
                 ..Default::default()
             };
+            if self
+                .models
+                .get((f.active_model_slot() - 1) as usize)
+                .is_some_and(|path| path.eq_ignore_ascii_case(capture_flags::STOCK_POLE))
+            {
+                es.e_type = 18; // ET_TRAP
+                es.team_num = 1;
+                es.frame = match f.owner {
+                    EntityTeam::Axis => 3,
+                    EntityTeam::Allies => 4,
+                    EntityTeam::Neutral => 0,
+                };
+            }
             es.pos.tr_base = f.def.origin;
             es.apos.tr_base = angles;
             out.push((es, flag_mins, flag_maxs));

@@ -619,7 +619,16 @@ impl ClassicWorldObserver {
                 }
                 ET_TRAP if obs.linked => {
                     let pos = obs.world_center();
-                    let cp_team = BotTeam::from_et_team(es.team_num);
+                    // For CG_Trap flagpoles, teamNum selects the animation table.
+                    let cp_team = if es.team_num == 1 {
+                        match es.frame {
+                            1 | 3 | 6 => BotTeam::Axis,
+                            2 | 4 | 5 => BotTeam::Allies,
+                            _ => continue,
+                        }
+                    } else {
+                        BotTeam::from_et_team(es.team_num)
+                    };
                     if matches!(cp_team, BotTeam::Axis | BotTeam::Allies) {
                         for goal in &mut goals.goals {
                             if let ClassicGoalKind::CheckpointFlag { owner, .. } = &mut goal.kind

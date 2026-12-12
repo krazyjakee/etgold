@@ -107,6 +107,7 @@ pub(in crate::vehicles) struct WorldEntState {
     doors: Vec<Door>,
     explosives: Vec<Explosive>,
     statics: Vec<StaticBrush>,
+    models: Vec<(EntityState, (String, bool))>,
     triggers: Vec<TriggerVolume>,
     pushers: Vec<PushTrigger>,
     relays: Vec<RelayDef>,
@@ -132,6 +133,21 @@ fn sound_index(engine: &mut dyn GameEngineBridge, path: &str) -> i32 {
         }
     }
     tracing::warn!(path, "CS_SOUNDS full; sound not registered");
+    0
+}
+
+fn skin_index(engine: &mut dyn GameEngineBridge, path: &str) -> i32 {
+    const CS_SKINS: u16 = 609;
+    for i in 1..64 {
+        let current = engine.get_configstring(CS_SKINS + i);
+        if current.is_empty() {
+            engine.set_configstring(CS_SKINS + i, path);
+            return i32::from(i);
+        }
+        if current.eq_ignore_ascii_case(path) {
+            return i32::from(i);
+        }
+    }
     0
 }
 
@@ -226,7 +242,11 @@ impl NativeVehicleGameHost {
         self.world_ents_shutdown(engine);
 
         let world = engine.collision_world();
-        let parsed = parse_world_entities(entity_string, world.num_inline_models());
+        let parsed = parse_world_entities(
+            entity_string,
+            world.num_inline_models(),
+            &self.objectives.bsp,
+        );
         let hurt_bounds: Vec<Option<(Vec3, Vec3)>> = parsed
             .hurts
             .iter()
@@ -359,6 +379,33 @@ impl NativeVehicleGameHost {
                 .push(PushTrigger::new(def, mins, maxs));
         }
 
+        for model in parsed.models {
+            let modelindex = Self::register_model_index(engine, &model.path);
+            if modelindex == 0 {
+                continue;
+            }
+            let Some(number) = self.ordnance.pool.alloc(level_time) else {
+                break;
+            };
+            let state = EntityState {
+                number,
+                e_type: 19, // ET_GAMEMODEL
+                modelindex,
+                modelindex2: model
+                    .skin
+                    .as_deref()
+                    .map_or(0, |path| skin_index(engine, path)),
+                origin: model.origin,
+                pos: stationary(model.origin),
+                angles: model.angles,
+                apos: stationary(model.angles),
+                angles2: model.scale,
+                torso_anim: model.frames,
+                weapon: if model.frames > 0 { 50 } else { 0 },
+                ..Default::default()
+            };
+            self.world_ents.models.push((state, model.gate));
+        }
         self.world_ents.relays = parsed.relays;
         self.world_ents.delays = parsed.delays;
         self.world_ents.locations = parsed.locations;
@@ -696,6 +743,21 @@ impl NativeVehicleGameHost {
             out.push(
                 TrackedEntity::new(es, EntityTeam::Neutral, false, e.mins, e.maxs).with_broadcast(),
             );
+        }
+        for (es, (id, built)) in &self.world_ents.models {
+            if self
+                .objectives
+                .get(id)
+                .is_some_and(|o| o.is_built() == *built)
+            {
+                out.push(TrackedEntity::new(
+                    *es,
+                    EntityTeam::Neutral,
+                    false,
+                    Vec3::splat(-64.),
+                    Vec3::splat(64.),
+                ));
+            }
         }
         for sb in &self.world_ents.statics {
             if !sb.visible {
