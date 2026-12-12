@@ -44,6 +44,28 @@ pub use readouts::{format_clock, update_hud_decor_system, update_hud_metrics_sys
 pub use spawn::spawn_hud_system;
 pub use text::{spawn_quake_text, update_hud_bitmap_text_system};
 
+pub(super) fn resolve_hud_scale(cvar: Option<f32>, hud: Option<&HudViewModel>) -> f32 {
+    let vm = hud
+        .map(|h| h.hud_scale)
+        .filter(|s| s.is_finite() && *s > 0.0);
+    match (cvar, vm) {
+        (Some(c), _) if (c - 1.0).abs() > f32::EPSILON => c,
+        (_, Some(v)) if (v - 1.0).abs() > f32::EPSILON => v,
+        (Some(c), _) => c,
+        (None, Some(v)) => v,
+        (None, None) => 1.0,
+    }
+}
+
+/// Resolves the active HUD scale shared by the compass, fireteam and shoutcaster overlays.
+#[must_use]
+pub fn overlay_hud_scale(cvars: &etgold_cvar::CvarRegistry, hud: Option<&HudViewModel>) -> f32 {
+    let cvar = cvars
+        .get_f32("cg_hudScale")
+        .filter(|s| s.is_finite() && *s > 0.0);
+    resolve_hud_scale(cvar, hud)
+}
+
 /// Stock ET:Legacy default HUD component rectangles (`CG_setDefaultHudValues`, 640x480).
 pub mod layout {
     use crate::ui::virtual_screen::VRect;

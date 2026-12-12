@@ -32,24 +32,7 @@ use super::{
     FireteamTable, MAX_FIRETEAMS, align_name, fireteam_of, truncate_visible,
 };
 
-/// Resolves the active HUD scale (`cg_hudScale` cvar / [`HudViewModel::hud_scale`]) so the
-/// fireteam overlay aligns with `hud_editor` when `cg_hudScale != 1.0`.
-#[must_use]
-pub fn fireteam_hud_scale(cvars: &etgold_cvar::CvarRegistry, hud: Option<&HudViewModel>) -> f32 {
-    let cvar = cvars
-        .get_f32("cg_hudScale")
-        .filter(|s| s.is_finite() && *s > 0.0);
-    let vm = hud
-        .map(|h| h.hud_scale)
-        .filter(|s| s.is_finite() && *s > 0.0);
-    match (cvar, vm) {
-        (Some(c), _) if (c - 1.0).abs() > f32::EPSILON => c,
-        (_, Some(v)) if (v - 1.0).abs() > f32::EPSILON => v,
-        (Some(c), _) => c,
-        (None, Some(v)) => v,
-        (None, None) => 1.0,
-    }
-}
+pub use crate::ui::hud::overlay_hud_scale as fireteam_hud_scale;
 
 /// `gfx/hud/fireteam/fireteam{id + 1}` without a per-frame `format!`.
 pub(super) const FIRETEAM_ICON_PATHS: [&str; MAX_FIRETEAMS as usize] = [
