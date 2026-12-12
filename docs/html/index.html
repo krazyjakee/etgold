@@ -3,7 +3,42 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ETGold — Offline Player Field Manual</title>
+  <title>ETGold Player Manual – Setup, Controls and Troubleshooting</title>
+  <meta name="description" content="Set up Wolfenstein: Enemy Territory in ETGold, import your settings, learn the controls, adjust graphics and find crash logs and recover from startup problems." />
+  <link rel="canonical" href="https://etgold.app/manual.html" />
+  <meta name="robots" content="max-image-preview:large" />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="ETGold" />
+  <meta property="og:url" content="https://etgold.app/manual.html" />
+  <meta property="og:title" content="ETGold Player Manual – Setup, Controls and Troubleshooting" />
+  <meta property="og:description" content="Set up Wolfenstein: Enemy Territory in ETGold, import your settings, learn the controls, adjust graphics and find crash logs and recover from startup problems." />
+  <meta property="og:image" content="https://etgold.app/assets/banner.jpg" />
+  <meta property="og:image:width" content="1679" />
+  <meta property="og:image:height" content="937" />
+  <meta property="og:image:alt" content="ETGold logo over a sunlit cobblestone street" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="ETGold Player Manual – Setup, Controls and Troubleshooting" />
+  <meta name="twitter:description" content="Set up Wolfenstein: Enemy Territory in ETGold, import your settings, learn the controls, adjust graphics and find crash logs and recover from startup problems." />
+  <meta name="twitter:image" content="https://etgold.app/assets/banner.jpg" />
+  <meta name="twitter:image:alt" content="ETGold logo over a sunlit cobblestone street" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "headline": "ETGold Player Manual – Setup, Controls and Troubleshooting",
+    "description": "Set up Wolfenstein: Enemy Territory in ETGold, import your settings, learn the controls, adjust graphics and find crash logs and recover from startup problems.",
+    "url": "https://etgold.app/manual.html",
+    "inLanguage": "en",
+    "image": "https://etgold.app/assets/banner.jpg",
+    "isPartOf": {
+      "@id": "https://etgold.app/#website"
+    },
+    "about": {
+      "@id": "https://etgold.app/#client",
+      "name": "ETGold"
+    }
+  }
+  </script>
   <style>
     :root {
       --bg-dark: #131712;
@@ -21,7 +56,8 @@
     *, *::before, *::after { box-sizing: border-box; border-radius: 0; }
     html { background: var(--bg-dark); color: var(--text-primary); font-family: var(--font-sans); font-size: 15px; line-height: 1.6; }
     body { margin: 0; padding: 24px 16px 48px; background: var(--bg-dark); }
-    .manual { max-width: 900px; margin: 0 auto; }
+    .manual { max-width: 900px; margin: 0 auto; overflow-wrap: anywhere; }
+    .manual a { color: var(--accent-gold); }
     header.masthead { background: var(--bg-panel); border: 1px solid var(--border); border-top: 3px solid var(--accent-gold); padding: 20px 24px; margin-bottom: 20px; }
     header.masthead h1 { margin: 0 0 6px; font-size: 1.65rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-primary); }
     header.masthead .subtitle { margin: 0; color: var(--text-muted); font-size: 0.95rem; }
@@ -59,7 +95,12 @@
   <div class="manual">
     <header class="masthead">
       <h1>ETGold — Player Field Manual</h1>
-      <p class="subtitle">Offline Reference &middot; Wolfenstein: Enemy Territory Client (Protocol 84) &middot; Linux, Windows &amp; macOS</p>
+      <p class="subtitle">Wolfenstein: Enemy Territory Client (Protocol 84) &middot; Linux, Windows &amp; macOS</p>
+      <nav aria-label="ETGold website">
+        <a href="https://etgold.app/">ETGold home</a> &middot;
+        <a href="https://etgold.app/#download">Download ETGold</a> &middot;
+        <a href="https://etgold.app/server.html">Dedicated server guide</a>
+      </nav>
     </header>
 
     <nav class="toc" aria-label="Contents">
@@ -245,7 +286,8 @@ et://server.example.org:27960</code></pre>
         <li>
           <strong>In-app updates:</strong> Opt-in under <strong>Options &rarr; SYSTEM &rarr; Downloads &rarr; Updates</strong>
           (<code>com_updatecheck 1</code>) or on demand via the <code>update</code> console command.
-          Release downloads can be verified against <code>SHA256SUMS.txt</code> and <code>checksums.asc</code>.
+          Verify release downloads against <code>SHA256SUMS.txt</code> and its signature
+          <code>checksums.asc</code> when available.
         </li>
       </ul>
     </section>
@@ -272,7 +314,7 @@ et://server.example.org:27960</code></pre>
     </section>
 
     <footer>
-      ETGold Offline Player Field Manual &mdash; Self-contained reference; requires no network access.
+      The ETGold player manual is also included with the game for offline use.
     </footer>
   </div>
 </body>

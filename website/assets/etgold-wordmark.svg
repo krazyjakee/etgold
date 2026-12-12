@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="200" viewBox="0 0 400 100">
+  <title>ETGold</title>
+  <g fill="#f6f3ea">
+    <path d="M0 0H60L52 21H23V39H53L45 60H23V79H56V100H0Z"/>
+    <path d="M69 0H124V21H104V100H81V21H61Z"/>
+  </g>
+  <g fill="#ffbd28" fill-rule="evenodd">
+    <path d="M145 0H182L195 13V33H172V21H155V79H172V62H162V43H195V87L182 100H145L132 87V13Z"/>
+    <path d="M218 0H255L268 13V87L255 100H218L205 87V13ZM228 21V79H245V21Z"/>
+    <path d="M278 0H301V79H328V100H278Z"/>
+    <path d="M337 0H386L400 14V86L386 100H337ZM360 21V79H377V21Z"/>
+  </g>
+</svg>
