@@ -44,7 +44,7 @@
   <link rel="icon" href="assets/favicon.ico" sizes="any" />
   <link rel="icon" type="image/svg+xml" href="assets/etgold.svg" />
   <link rel="apple-touch-icon" href="assets/etgold-256.png" />
-  <link rel="stylesheet" href="style.css?v=3" />
+  <link rel="stylesheet" href="style.css?v=5" />
   <!-- Google tag (gtag.js) -->
   <script async src="https://www.googletagmanager.com/gtag/js?id=G-JQMY9D3QWN"></script>
   <script>
@@ -64,13 +64,9 @@
 
       <nav class="topnav" aria-label="Primary">
         <a href="index.html#downloads">Download</a>
-        <a href="index.html#devlog">Devlog</a>
-        <a href="index.html#video">Video</a>
         <a href="index.html#gallery">Gallery</a>
-        <a href="index.html#features">Features</a>
+        <a href="blog.html">Blog</a>
         <a href="index.html#community">Community</a>
-        <a href="server.html" aria-current="page">Server Guide</a>
-        <a href="manual.html">Player Guide</a>
       </nav>
 
       <div class="nav-actions">
@@ -97,14 +93,13 @@
           <span class="corner bl" aria-hidden="true"></span>
           <span class="corner br" aria-hidden="true"></span>
 
-          <div class="hero-head">
-            <img class="hero-emblem" src="assets/etgold.svg" alt="ETGold emblem" width="76" height="76" />
-            <div>
-              <h1>Dedicated <span class="gold">Server Guide</span></h1>
-              <p class="hero-lead">
-                Run <code>etgold-ded</code>—ETGold&rsquo;s pure-Rust, Bevy-free dedicated server—as a drop-in replacement for <code>etlded</code> on Classic ET 2.60b / ET:Legacy servers, or host <strong>128-player ETGold Native battles</strong> with <code>.egw</code> worlds, vehicles, built-in QUIC map downloads, XP save, bots, and server-side anti-cheat.
-              </p>
-            </div>
+          <div class="hero-head hero-server">
+            <span class="eyebrow">Hosting ETGold</span>
+            <h1>Dedicated <span class="gold">Server Guide</span></h1>
+            <p class="hero-lead">
+              Replace <code>etlded</code> on a Classic ET 2.60b or ET:Legacy server, or host up to 128 players
+              in Native mode with vehicles, bots, XP save and QUIC map downloads.
+            </p>
           </div>
 
           <div class="doc-btn-row">
@@ -681,8 +676,9 @@ net.core.rmem_default = 4194304</code></pre>
           <a href="index.html">Home</a>
           <a href="index.html#community">Community</a>
           <a href="index.html#featured">Featured On</a>
-          <a href="server.html">Server Guide</a>
+          <a href="server.html" aria-current="page">Server Guide</a>
           <a href="manual.html">Player Guide</a>
+          <a href="https://ko-fi.com/krazyjakee" target="_blank" rel="noopener noreferrer">Donate on Ko-fi</a>
           <a href="https://github.com/krazyjakee/etgold/issues" target="_blank" rel="noopener noreferrer">Report a Bug</a>
           <a href="https://github.com/krazyjakee/etgold/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">GPL-3.0</a>
           <span class="footer-social">

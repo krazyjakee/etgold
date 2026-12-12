@@ -63,7 +63,7 @@
   <link rel="icon" href="assets/favicon.ico" sizes="any" />
   <link rel="icon" type="image/svg+xml" href="assets/etgold.svg" />
   <link rel="apple-touch-icon" href="assets/etgold-256.png" />
-  <link rel="stylesheet" href="style.css?v=3" />
+  <link rel="stylesheet" href="style.css?v=5" />
   <!-- Google tag (gtag.js) -->
   <script async src="https://www.googletagmanager.com/gtag/js?id=G-JQMY9D3QWN"></script>
   <script>
@@ -83,13 +83,9 @@
 
       <nav class="topnav" aria-label="Primary">
         <a href="#downloads">Download</a>
-        <a href="#devlog">Devlog</a>
-        <a href="#video">Video</a>
         <a href="#gallery">Gallery</a>
-        <a href="#features">Features</a>
+        <a href="blog.html">Blog</a>
         <a href="#community">Community</a>
-        <a href="server.html">Server Guide</a>
-        <a href="manual.html">Player Guide</a>
       </nav>
 
       <div class="nav-actions">
@@ -117,13 +113,12 @@
           <span class="corner br" aria-hidden="true"></span>
 
           <div class="hero-head">
-            <img class="hero-emblem" src="assets/etgold.svg" alt="ETGold emblem" width="76" height="76" />
-            <div>
-              <h1>Wolfenstein: Enemy Territory, <span class="gold">Modernized.</span></h1>
-              <p class="hero-lead">
-                Drop straight into live Enemy Territory servers with upgraded lighting, crisp widescreen visuals, and the exact classic movement you remember. Free &amp; open source.
-              </p>
-            </div>
+            <h1><span class="eyebrow">Wolfenstein</span> Enemy Territory<br /><span class="gold">Modernized.</span></h1>
+            <p class="hero-lead">
+              Play on classic servers with upgraded lighting, widescreen visuals and the movement you remember.
+              ETGold is free and open source.
+            </p>
+            <a class="hero-link" href="#features">Explore features &darr;</a>
           </div>
 
           <div class="platform-grid" id="download" aria-label="Download ETGold">
@@ -230,6 +225,8 @@
               <span id="release-version">Latest release</span>
             </span>
             <div class="release-links">
+              <a href="blog.html">Release highlights</a>
+              <span aria-hidden="true">·</span>
               <a id="all-releases-link" href="https://github.com/krazyjakee/etgold/releases" target="_blank" rel="noopener noreferrer">All Releases</a>
               <span aria-hidden="true">·</span>
               <a data-asset="SHA256SUMS.txt" href="https://github.com/krazyjakee/etgold/releases/latest/download/SHA256SUMS.txt">Checksums</a>
@@ -398,7 +395,8 @@
             <div>
               <h2 id="gallery-heading">Screenshot <span class="gold">Gallery</span></h2>
               <p class="gallery-lead">
-                Drag the divider to compare <strong>ETGold</strong> against stock <strong>ET:Legacy</strong> from each map's default spectator camera.
+                Drag the divider to compare <strong>ETGold</strong> with stock <strong>ET:Legacy</strong>.
+                Watch the <a href="#video">video comparison</a> or catch up on the <a href="#devlog">devlog</a>.
               </p>
             </div>
             <div class="gallery-controls" role="group" aria-label="Comparison view mode">
@@ -605,6 +603,21 @@
               </div>
             </article>
           </div>
+
+          <div class="featured-list">
+            <article class="featured-item" id="donate">
+              <div class="featured-body">
+                <h3>Support ETGold</h3>
+                <p>If you enjoy ETGold, you can help fund development with a donation.</p>
+              </div>
+              <a class="doc-btn doc-btn-gold" href="https://ko-fi.com/krazyjakee" target="_blank" rel="noopener noreferrer">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path fill="currentColor" d="M12 21 3 12C-2 7 5 0 10 5l2 2 2-2c5-5 12 2 7 7Z"/>
+                </svg>
+                Donate on Ko-fi
+              </a>
+            </article>
+          </div>
         </div>
       </div>
     </section>
@@ -675,6 +688,7 @@
           <a href="#featured">Featured On</a>
           <a href="server.html">Server Guide</a>
           <a href="manual.html">Player Guide</a>
+          <a href="https://ko-fi.com/krazyjakee" target="_blank" rel="noopener noreferrer">Donate on Ko-fi</a>
           <a id="footer-issues" href="https://github.com/krazyjakee/etgold/issues" target="_blank" rel="noopener noreferrer">Report a Bug</a>
           <a id="footer-license" href="https://github.com/krazyjakee/etgold/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">GPL-3.0</a>
           <span class="footer-social">

@@ -1,6 +1,20 @@
 /* ETGold Website — Clean Tactical W:ET Theme */
 
+@font-face {
+  font-family: Anton;
+  src: url("assets/fonts/anton.woff2") format("woff2");
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Barlow Condensed";
+  src: url("assets/fonts/barlow-condensed.woff2") format("woff2");
+  font-weight: 600;
+  font-display: swap;
+}
+
 :root {
+  color-scheme: dark;
   --bg-void:       #0d0f0c;
   --bg-dark:       #131712;
   --bg-panel:      #191e17;
@@ -18,10 +32,10 @@
 
   --text-heading:  #f2ecdc;
   --text-primary:  #e3dfd3;
-  --text-secondary:#b2b1a4;
-  --text-muted:    #889182;
+  --text-secondary:#c5c7bb;
+  --text-muted:    #a0a998;
 
-  --font-display:  'Oswald', 'Barlow Condensed', 'Impact', 'Arial Narrow', sans-serif;
+  --font-display:  'Barlow Condensed', 'Arial Narrow', sans-serif;
   --font-body:     -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --font-mono:     ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
 }
@@ -34,7 +48,15 @@ html {
   background: var(--bg-void);
   color: var(--text-primary);
   font-size: 16px;
-  scroll-behavior: smooth;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth; }
+}
+
+:focus-visible {
+  outline: 2px solid var(--et-gold-hi);
+  outline-offset: 3px;
 }
 
 body {
@@ -70,7 +92,7 @@ code {
 }
 
 .container {
-  max-width: 1000px;
+  max-width: 1080px;
   margin: 0 auto;
   padding: 0 20px;
 }
@@ -86,7 +108,7 @@ code {
 }
 
 .topbar-inner {
-  min-height: 58px;
+  min-height: 66px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -103,9 +125,7 @@ code {
 }
 
 .brand-title {
-  font-family: var(--font-display);
-  font-size: 1.3rem;
-  font-weight: 700;
+  font: 400 1.55rem/1 Anton, Impact, sans-serif;
   letter-spacing: 0.08em;
   color: var(--text-heading);
 }
@@ -117,23 +137,24 @@ code {
 .topnav {
   display: flex;
   align-items: center;
-  gap: 18px;
-  font-size: 0.92rem;
+  gap: 26px;
+  font: 600 1.08rem/1.4 var(--font-display);
+  letter-spacing: 0.055em;
+  text-transform: uppercase;
 }
 
 .topnav a {
   color: var(--text-secondary);
-  font-weight: 500;
+  padding: 8px 0;
   white-space: nowrap;
 }
 
 .topnav a:hover,
-.topnav a[aria-current="page"] {
-  color: var(--text-heading);
-}
-
+.topnav a:focus-visible,
 .topnav a[aria-current="page"] {
   color: var(--et-gold-hi);
+  text-decoration: underline;
+  text-underline-offset: 6px;
 }
 
 .nav-actions {
@@ -188,15 +209,17 @@ code {
 }
 
 .hero-card {
+  --inset: 28px;
   position: relative;
   background: var(--bg-panel);
   border: 1px solid var(--border-bright);
   border-top: 3px solid var(--et-gold);
-  padding: 32px;
+  padding: var(--inset);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
 }
 
 .corner {
+  z-index: 1;
   position: absolute;
   width: 12px;
   height: 12px;
@@ -211,23 +234,36 @@ code {
 .corner.br { bottom: -1px; right: -1px; border-width: 0 2px 2px 0; }
 
 .hero-head {
-  display: flex;
-  align-items: center;
-  gap: 22px;
-  margin-bottom: 28px;
+  --scene: url("assets/frontline.webp");
+  padding: clamp(24px, 4vw, 44px) var(--inset);
+  background:
+    linear-gradient(90deg, #10130ff5, #10130fba 42%, transparent 74%),
+    var(--scene) center 38% / cover;
+  border-bottom: 1px solid var(--border-bright);
+  text-shadow: 0 2px 6px #0009;
 }
 
-.hero-emblem {
-  flex-shrink: 0;
-  filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.5));
+.hero-card .hero-head {
+  margin: calc(-1 * var(--inset)) calc(-1 * var(--inset)) var(--inset);
+}
+
+.hero-server {
+  --scene: url("assets/native.webp");
+}
+
+.eyebrow {
+  display: block;
+  margin: 0 0 10px;
+  font: 600 1rem/1.2 var(--font-display);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--et-gold-hi);
 }
 
 h1 {
-  margin: 0 0 8px;
-  font-family: var(--font-display);
-  font-size: clamp(1.85rem, 4vw, 2.55rem);
-  line-height: 1.1;
-  letter-spacing: 0.03em;
+  margin: 0 0 14px;
+  font: 400 clamp(2rem, 5.4vw, 3.9rem)/1.08 Anton, Impact, sans-serif;
+  letter-spacing: 0.015em;
   text-transform: uppercase;
   color: var(--text-heading);
 }
@@ -238,9 +274,16 @@ h1 .gold {
 
 .hero-lead {
   margin: 0;
-  max-width: 660px;
+  max-width: min(50%, 48ch);
   font-size: 1.03rem;
-  color: var(--text-secondary);
+  color: var(--text-primary);
+}
+
+.hero-link {
+  display: inline-block;
+  margin-top: 14px;
+  font-weight: 600;
+  font-size: 0.92rem;
 }
 
 /* Platform Download Cards */
@@ -1046,9 +1089,13 @@ h1 .gold {
 }
 
 /* Feature Cards */
+.section,
+#donate {
+  scroll-margin-top: 72px;
+}
+
 .section {
   padding: 18px 0;
-  scroll-margin-top: 72px;
 }
 
 .feature-grid {
@@ -1192,7 +1239,8 @@ h1 .gold {
   font-weight: 700;
   letter-spacing: 0.03em;
   text-transform: uppercase;
-  white-space: nowrap;
+  text-align: center;
+  overflow-wrap: anywhere;
   transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
 }
 
@@ -1602,7 +1650,8 @@ h1 .gold {
   color: var(--text-secondary);
 }
 
-.footer-links a:hover {
+.footer-links a:hover,
+.footer-links a[aria-current="page"] {
   color: var(--et-gold-hi);
 }
 
@@ -1612,11 +1661,118 @@ h1 .gold {
   color: var(--text-muted);
 }
 
+/* Release blog */
+.blog {
+  --inset: clamp(18px, 3vw, 36px);
+  padding-block: 36px;
+}
+
+.hero-blog {
+  --scene: url("assets/classic.webp");
+  border-top: 3px solid var(--et-gold);
+}
+
+.blog-layout {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: clamp(32px, 6vw, 76px);
+  margin-top: 42px;
+}
+
+.blog-archive {
+  align-self: start;
+  position: sticky;
+  top: 94px;
+  max-height: calc(100vh - 120px);
+  overflow-y: auto;
+}
+
+.blog-archive a {
+  display: block;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border-steel);
+  font-size: 0.94rem;
+}
+
+.blog-archive span {
+  display: block;
+  color: var(--text-secondary);
+}
+
+.blog-archive a:hover span {
+  color: var(--text-heading);
+}
+
+.blog-posts {
+  max-width: 68ch;
+  font-size: 1.05rem;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.blog-posts article {
+  scroll-margin-top: 94px;
+}
+
+.blog-posts article + article {
+  border-top: 1px solid var(--border-bright);
+  margin-top: 42px;
+  padding-top: 42px;
+}
+
+.post-meta,
+.blog-posts footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 20px;
+}
+
+.post-meta {
+  font: 600 1rem/1.4 var(--font-display);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--et-gold-hi);
+}
+
+.post-meta time {
+  color: var(--text-muted);
+}
+
+.blog-posts h2 {
+  font: 600 clamp(2rem, 4.2vw, 2.75rem)/1.1 var(--font-display);
+  margin: 8px 0 20px;
+}
+
+.blog-posts h2 a {
+  color: var(--text-heading);
+}
+
+.blog-posts h2 a:hover,
+.blog-posts article:target h2 a {
+  color: var(--et-gold-hi);
+}
+
+.blog-posts h3 {
+  margin: 26px 0 8px;
+  font: 600 1.48rem/1.25 var(--font-display);
+  color: var(--text-heading);
+}
+
+.blog-posts p {
+  margin: 0 0 14px;
+}
+
+.blog-posts footer {
+  margin-top: 22px;
+  font-size: 0.94rem;
+}
+
 /* Responsive */
 @media (max-width: 960px) {
   .topnav {
-    gap: 11px;
-    font-size: 0.85rem;
+    gap: 16px;
+    font-size: 1rem;
   }
 }
 
@@ -1629,7 +1785,7 @@ h1 .gold {
   }
 }
 
-@media (max-width: 840px) {
+@media (max-width: 680px) {
   .topbar {
     position: static;
   }
@@ -1658,26 +1814,50 @@ h1 .gold {
     flex: 1 0 100%;
     flex-wrap: wrap;
     justify-content: space-between;
-    gap: 8px 14px;
+    gap: 8px;
     padding-top: 8px;
     border-top: 1px solid rgba(52, 61, 48, 0.7);
-    font-size: 0.88rem;
+    font-size: clamp(0.88rem, 4vw, 1rem);
+    letter-spacing: 0.025em;
   }
 }
 
 @media (max-width: 780px) {
-  .container {
-    padding: 0 16px;
+  .blog-layout {
+    grid-template-columns: 1fr;
+    margin-top: 24px;
   }
-  .hero-card,
+  .blog-archive {
+    position: static;
+    max-height: none;
+    overflow-y: visible;
+  }
+  .blog-archive span {
+    display: inline;
+    margin-left: 8px;
+  }
+  .container {
+    padding-inline: 16px;
+  }
+  .blog,
+  .hero {
+    padding-block: 20px;
+  }
+  .hero-card {
+    --inset: 18px;
+  }
   .video-card,
   .gallery-card {
     padding: 22px 18px;
   }
   .hero-head {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 14px;
+    background:
+      linear-gradient(0deg, #10130f 0%, #10130fd9 45%, #10130f12 100%),
+      var(--scene) 72% 30% / cover;
+    padding-top: 100px;
+  }
+  .hero-lead {
+    max-width: 48ch;
   }
   .platform-grid,
   .feature-grid,
@@ -1696,5 +1876,14 @@ h1 .gold {
   }
   .featured-actions {
     width: 100%;
+  }
+}
+
+@media (max-width: 540px) {
+  .doc-btn {
+    width: 100%;
+  }
+  .blog-posts article {
+    scroll-margin-top: 16px;
   }
 }
