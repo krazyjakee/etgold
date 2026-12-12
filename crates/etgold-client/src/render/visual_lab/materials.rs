@@ -8,15 +8,17 @@ use super::{
     ensure_neutral_fallback_image, foliage_sway_vector,
 };
 use crate::render::bsp_loader::{LoadedMapAssets, MapVfsResource, TextureCache};
+use crate::render::characters::MdmBonePaletteAtlas;
 use crate::render::fog::GlobalFogState;
 use crate::render::lighting::{low_sun_hybrid_scale, sun_base_illuminance_from_intensity};
 use crate::render::material::{
-    Q3_EXP_AERIAL_PERSPECTIVE, Q3_EXP_FOLIAGE_BACKLIGHT, Q3_EXP_FOLIAGE_SWAY, Q3_EXP_HYBRID_SUN,
-    Q3_EXP_IBL, Q3_EXP_LIGHTMAP_AO, Q3_EXP_MATERIAL_REALISM, Q3_EXP_MICRO_DETAIL, Q3_EXP_POM,
-    Q3_EXP_UNDERWATER_CAUSTICS, Q3_EXP_WATER_DEPTH, Q3_EXP_WATER_SSR, Q3_EXP_WATER_WAVES,
-    Q3_EXP_WEATHER_RAIN, Q3_EXP_WEATHER_SNOW, Q3_FLAG_IS_WATER, Q3_FLAG_POLYGON_OFFSET,
-    Q3_META_ALLOW_FOLIAGE_BACKLIGHT, Q3_META_ALLOW_FOLIAGE_SWAY, Q3_META_ALLOW_MICRO_DETAIL,
-    Q3_META_ALLOW_POM, Q3_META_BAKED_METAL, Q3EnhancedMaterial,
+    Q3_EXP_AERIAL_PERSPECTIVE, Q3_EXP_CHARACTER_LIGHTING, Q3_EXP_FOLIAGE_BACKLIGHT,
+    Q3_EXP_FOLIAGE_SWAY, Q3_EXP_HYBRID_SUN, Q3_EXP_IBL, Q3_EXP_LIGHTMAP_AO,
+    Q3_EXP_MATERIAL_REALISM, Q3_EXP_MICRO_DETAIL, Q3_EXP_POM, Q3_EXP_UNDERWATER_CAUSTICS,
+    Q3_EXP_WATER_DEPTH, Q3_EXP_WATER_SSR, Q3_EXP_WATER_WAVES, Q3_EXP_WEATHER_RAIN,
+    Q3_EXP_WEATHER_SNOW, Q3_FLAG_IS_WATER, Q3_FLAG_POLYGON_OFFSET, Q3_META_ALLOW_FOLIAGE_BACKLIGHT,
+    Q3_META_ALLOW_FOLIAGE_SWAY, Q3_META_ALLOW_MICRO_DETAIL, Q3_META_ALLOW_POM, Q3_META_BAKED_METAL,
+    Q3_META_CHARACTER, Q3EnhancedMaterial,
 };
 use crate::render::presets::{RenderSettings, VisualPreset};
 use crate::vfx::{WeatherConfig, WeatherKind};
@@ -42,6 +44,7 @@ const VISUAL_LAB_SYNC_EXP_FLAGS: u32 = Q3_EXP_IBL
     | Q3_EXP_LIGHTMAP_AO
     | Q3_EXP_HYBRID_SUN
     | Q3_EXP_MATERIAL_REALISM
+    | Q3_EXP_CHARACTER_LIGHTING
     | Q3_EXP_AERIAL_PERSPECTIVE
     | Q3_EXP_WATER_SSR;
 
@@ -291,6 +294,7 @@ pub fn sync_visual_lab_materials_system(
     mut runtime: ResMut<VisualLabRuntimeAssets>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<Q3EnhancedMaterial>>,
+    bone_atlas: Option<ResMut<MdmBonePaletteAtlas>>,
     mut material_events: MessageReader<AssetEvent<Q3EnhancedMaterial>>,
     (map_vfs, mut texture_cache): (Option<Res<MapVfsResource>>, Option<ResMut<TextureCache>>),
     mut state: Local<VisualLabMaterialSyncState>,
@@ -404,6 +408,9 @@ pub fn sync_visual_lab_materials_system(
             return;
         }
         restore_visual_lab_materials(&mut materials, &mut state.boosted_metallic);
+        if let Some(mut atlas) = bone_atlas {
+            atlas.set_scene_lighting(Vec4::ZERO, Vec3::ZERO, false);
+        }
         state.applied = false;
         return;
     }
@@ -490,6 +497,17 @@ pub fn sync_visual_lab_materials_system(
     } else {
         (eff.aerial_perspective * fog_clear_factor * sun_ratio).clamp(0.0, 1.0)
     };
+    // GPU-skinned bodies share the same haze as their Q3 heads and the surrounding map.
+    let aerial_enabled = aerial_eff > 0.005;
+    let filter_characters = eff.dir_lightgrid && !is_egw;
+    if let Some(mut atlas) = bone_atlas {
+        let (sky, sun) = if aerial_enabled {
+            (reflect.extend(aerial_eff), sun_dir.truncate())
+        } else {
+            (Vec4::ZERO, Vec3::ZERO)
+        };
+        atlas.set_scene_lighting(sky, sun, filter_characters);
+    }
 
     let bind_ceiling =
         runtime.ceiling_valid && (weather_flag != 0 || eff.ibl || hybrid_sun_eff > 0.005);
@@ -562,7 +580,10 @@ pub fn sync_visual_lab_materials_system(
         if eff.material_realism {
             exp_flags |= Q3_EXP_MATERIAL_REALISM;
         }
-        if aerial_eff > 0.005 {
+        if filter_characters && (meta & Q3_META_CHARACTER) != 0 {
+            exp_flags |= Q3_EXP_CHARACTER_LIGHTING;
+        }
+        if aerial_enabled {
             exp_flags |= Q3_EXP_AERIAL_PERSPECTIVE;
         }
 

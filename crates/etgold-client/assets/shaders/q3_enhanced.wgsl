@@ -246,6 +246,7 @@ const Q3_EXP_HYBRID_SUN: u32          = 1u << 12u;
 const Q3_EXP_MATERIAL_REALISM: u32    = 1u << 13u;
 const Q3_EXP_AERIAL_PERSPECTIVE: u32  = 1u << 14u;
 const Q3_EXP_WATER_SSR: u32           = 1u << 15u;
+const Q3_EXP_CHARACTER_LIGHTING: u32  = 1u << 16u;
 
 // Deluxemap active flag in `exp_info.w` (#9).
 const Q3_DELUXE_ACTIVE: u32           = 1u << 0u;
@@ -483,6 +484,83 @@ fn q3_load_lightgrid(instance_index: u32) -> Q3LightgridSample {
     return sample;
 }
 
+// Shared with the GPU character shader via register_mdm_skinned_shader.
+//#BEGIN_CHARACTER_SHADING
+// When a standing player spans only 1/16 to 1/48 of the view height, a few
+// shadow-facing triangles can dominate the uniform. Ease the darkest normals
+// toward the spherical mean of clamped Lambert (1/4). Only the map's directed
+// light contributes, so unlit cells stay dark and the skin supplies the colour.
+@if(!PREPASS_PIPELINE || DEFERRED_PREPASS)
+fn q3_character_ndl(ndl: f32, inv_clip_w: f32) -> f32 {
+    // Project a 72-unit player into a viewport spanning two NDC units. Zoom
+    // increases the projection scale and restores near-field shading.
+    let height = 36.0 * abs(view.clip_from_view[1][1]) * inv_clip_w;
+    let small = 1.0 - smoothstep(1.0 / 48.0, 1.0 / 16.0, height);
+    return max(ndl, 0.25 * small);
+}
+
+fn q3_aerial_perspective(
+    color: vec4<f32>,
+    to_frag: vec3<f32>,
+    dist: f32,
+    strength: f32,
+    sky_tint: vec3<f32>,
+    sun_dir: vec4<f32>,
+) -> vec4<f32> {
+    let aerial_s = clamp(strength, 0.0, 1.0);
+    // Keep the foreground clear and blend in sky haze beyond 420 units.
+    if dist > 420.0 && aerial_s > 0.001 {
+        let view_ray = to_frag / dist;
+        let alt_falloff = clamp(1.0 - max(to_frag.y, 0.0) * 0.00028, 0.48, 1.0);
+        let haze_k = 0.00018 * aerial_s * alt_falloff;
+        let haze = clamp(1.0 - exp(-max(dist - 420.0, 0.0) * haze_k), 0.0, 0.52);
+        var atmo_col = mix(
+            vec3<f32>(0.18, 0.25, 0.36),
+            clamp(sky_tint * 0.95, vec3<f32>(0.06), vec3<f32>(0.40)),
+            0.50,
+        );
+        if sun_dir.w > 0.5 {
+            let sun_align = max(dot(view_ray, sun_dir.xyz), 0.0);
+            let mie = pow(sun_align, 8.0) * 0.22 + pow(sun_align, 36.0) * 0.28;
+            atmo_col += vec3<f32>(1.0, 0.90, 0.74) * mie * 0.26;
+        }
+        return vec4<f32>(mix(color.rgb, atmo_col, haze), color.a);
+    }
+    return color;
+}
+
+// NaN-safe normalization for untrusted/degenerate geometry vectors (#346).
+fn q3_safe_normalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+    let len_sq = dot(v, v);
+    if !(len_sq > 1e-8) {
+        return fallback;
+    }
+    return v * inverseSqrt(len_sq);
+}
+
+// Fast branchless sRGB transfer approximations (zero `pow()` calls; < 0.0017 max error on [0, 1]
+// with an exact-inverse C1 square-root extension for HDR values > 1.0 so global fog never pops
+// on bright emissives).
+fn q3_srgb_encode_fast(c: vec3<f32>) -> vec3<f32> {
+    let x = max(c, vec3<f32>(0.0));
+    let s1 = sqrt(x);
+    let s2 = sqrt(s1);
+    let s3 = sqrt(s2);
+    let mid = 0.662002687 * s1 + 0.684122060 * s2 - 0.323583601 * s3 - 0.0225411470 * x;
+    let hi = vec3<f32>(1.0) + (s1 - vec3<f32>(1.0)) * (1.055 / 1.2);
+    let curve = select(mid, hi, x > vec3<f32>(1.0));
+    return select(curve, x * 12.92, x <= vec3<f32>(0.0031308));
+}
+
+fn q3_srgb_decode_fast(c: vec3<f32>) -> vec3<f32> {
+    let y = max(c, vec3<f32>(0.0));
+    let mid = y * (y * (y * 0.305306011 + vec3<f32>(0.682171111)) + vec3<f32>(0.012522878));
+    let u = vec3<f32>(1.0) + (y - vec3<f32>(1.0)) * (1.2 / 1.055);
+    let hi = u * u;
+    let curve = select(mid, hi, y > vec3<f32>(1.0));
+    return select(curve, y / 12.92, y <= vec3<f32>(0.04045));
+}
+
 // ET `R_CreateFogImage` texel (16x16; S = distance, T = depth), as an alpha in [0, 1].
 fn q3_fog_texel(x: i32, y: i32) -> f32 {
     if x <= 0 {
@@ -508,6 +586,60 @@ fn q3_fog_image(st: vec2<f32>) -> f32 {
     let b = mix(q3_fog_texel(x0, y1), q3_fog_texel(x1, y1), f.x);
     return mix(a, b, f.y);
 }
+
+// Global display-space fog opacity in [0, 1] using view-forward Z depth
+// (`dot(world_pos - eye, view_forward)`), matching stock ET:Legacy `RB_CalcFogTexCoords` +
+// `R_CreateFogImage` (16x16 table at `t = 1.0` for global BSP `fogParms` / `start <= 0` linear
+// fog) and OpenGL `GL_LINEAR` / `GL_EXP` forward-Z fog (`fogvars`, `CS_FOGVARS`, underwater fog).
+// CPU mirror: `global_fog_alpha` in `render/fog.rs`.
+@if(!PREPASS_PIPELINE && DISTANCE_FOG)
+fn q3_global_fog_alpha(
+    world_pos: vec3<f32>,
+    water_surface_y: f32,
+    clip_at_surface: bool,
+) -> vec3<f32> {
+    if fog.mode == 0u || fog.base_color.a <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let view_forward = -q3_safe_normalize(
+        view.world_from_view[2].xyz,
+        vec3<f32>(0.0, 0.0, -1.0),
+    );
+    var forward_z = max(dot(world_pos - view.world_position, view_forward), 0.0);
+    if clip_at_surface {
+        let dy = world_pos.y - view.world_position.y;
+        if world_pos.y > water_surface_y && dy > 1e-3 {
+            let t_water = clamp((water_surface_y - view.world_position.y) / dy, 0.0, 1.0);
+            forward_z *= t_water;
+        }
+    }
+    if fog.mode == 1u {
+        let span = max(fog.be.y - fog.be.x, 1e-4);
+        let s = (forward_z - fog.be.x) / span;
+        let raw = select(
+            clamp(s, 0.0, 1.0),
+            q3_fog_image(vec2<f32>(s, 1.0)),
+            fog.be.x <= 0.0,
+        );
+        return vec3<f32>(clamp(fog.base_color.a * raw, 0.0, 1.0));
+    }
+    if fog.mode == 2u {
+        let raw = 1.0 - exp(-forward_z * max(fog.be.x, 0.0));
+        return vec3<f32>(clamp(fog.base_color.a * raw, 0.0, 1.0));
+    }
+    if fog.mode == 3u {
+        let d = forward_z * max(fog.be.x, 0.0);
+        let raw = 1.0 - exp(-(d * d));
+        return vec3<f32>(clamp(fog.base_color.a * raw, 0.0, 1.0));
+    }
+    if fog.mode == 4u {
+        let ext = vec3<f32>(1.0) - exp(-forward_z * max(fog.be, vec3<f32>(0.0)));
+        return clamp(ext * fog.base_color.a, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    return vec3<f32>(0.0);
+}
+
+//#END_CHARACTER_SHADING
 
 // ET:Legacy `RB_CalcFogTexCoords` + `RB_FogPass` for the fog volume containing `pos_et`:
 // rgb = fog colour, a = blend alpha (0 outside every volume, or while the viewer is inside the
@@ -549,15 +681,6 @@ fn q3_bevy_to_et(v: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(v.x, -v.z, v.y);
 }
 
-// NaN-safe normalization for untrusted/degenerate geometry vectors (#346).
-fn q3_safe_normalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
-    let len_sq = dot(v, v);
-    if !(len_sq > 1e-8) {
-        return fallback;
-    }
-    return v * inverseSqrt(len_sq);
-}
-
 // ET:Legacy `RB_CalcEnvironmentTexCoords` for world surfaces
 // (CPU reference: `etgold_shader::eval::environment_tex_coord`).
 fn q3_environment_uv(world_position: vec3<f32>, world_normal: vec3<f32>) -> vec2<f32> {
@@ -581,29 +704,6 @@ fn q3_srgb_decode(c: vec3<f32>) -> vec3<f32> {
     let x = max(c, vec3<f32>(0.0));
     let hi = pow((x + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
     return select(hi, x / 12.92, x <= vec3<f32>(0.04045));
-}
-
-// Fast branchless sRGB transfer approximations (zero `pow()` calls; < 0.0017 max error on [0, 1]
-// with an exact-inverse C1 square-root extension for HDR values > 1.0 so global fog never pops
-// on bright emissives).
-fn q3_srgb_encode_fast(c: vec3<f32>) -> vec3<f32> {
-    let x = max(c, vec3<f32>(0.0));
-    let s1 = sqrt(x);
-    let s2 = sqrt(s1);
-    let s3 = sqrt(s2);
-    let mid = 0.662002687 * s1 + 0.684122060 * s2 - 0.323583601 * s3 - 0.0225411470 * x;
-    let hi = vec3<f32>(1.0) + (s1 - vec3<f32>(1.0)) * (1.055 / 1.2);
-    let curve = select(mid, hi, x > vec3<f32>(1.0));
-    return select(curve, x * 12.92, x <= vec3<f32>(0.0031308));
-}
-
-fn q3_srgb_decode_fast(c: vec3<f32>) -> vec3<f32> {
-    let y = max(c, vec3<f32>(0.0));
-    let mid = y * (y * (y * 0.305306011 + vec3<f32>(0.682171111)) + vec3<f32>(0.012522878));
-    let u = vec3<f32>(1.0) + (y - vec3<f32>(1.0)) * (1.2 / 1.055);
-    let hi = u * u;
-    let curve = select(mid, hi, y > vec3<f32>(1.0));
-    return select(curve, y / 12.92, y <= vec3<f32>(0.04045));
 }
 
 // GL blend factor weight (codes from `etgold_shader::eval::blend_factor_code`).
@@ -893,58 +993,6 @@ fn q3_layer_src(
         c.a *= 1.0 - vcol.a;
     }
     return c;
-}
-
-// Global display-space fog opacity in [0, 1] using view-forward Z depth
-// (`dot(world_pos - eye, view_forward)`), matching stock ET:Legacy `RB_CalcFogTexCoords` +
-// `R_CreateFogImage` (16x16 table at `t = 1.0` for global BSP `fogParms` / `start <= 0` linear
-// fog) and OpenGL `GL_LINEAR` / `GL_EXP` forward-Z fog (`fogvars`, `CS_FOGVARS`, underwater fog).
-// CPU mirror: `global_fog_alpha` in `render/fog.rs`.
-@if(!PREPASS_PIPELINE && DISTANCE_FOG)
-fn q3_global_fog_alpha(
-    world_pos: vec3<f32>,
-    water_surface_y: f32,
-    clip_at_surface: bool,
-) -> vec3<f32> {
-    if fog.mode == 0u || fog.base_color.a <= 0.0 {
-        return vec3<f32>(0.0);
-    }
-    let view_forward = -q3_safe_normalize(
-        view.world_from_view[2].xyz,
-        vec3<f32>(0.0, 0.0, -1.0),
-    );
-    var forward_z = max(dot(world_pos - view.world_position, view_forward), 0.0);
-    if clip_at_surface {
-        let dy = world_pos.y - view.world_position.y;
-        if world_pos.y > water_surface_y && dy > 1e-3 {
-            let t_water = clamp((water_surface_y - view.world_position.y) / dy, 0.0, 1.0);
-            forward_z *= t_water;
-        }
-    }
-    if fog.mode == 1u {
-        let span = max(fog.be.y - fog.be.x, 1e-4);
-        let s = (forward_z - fog.be.x) / span;
-        let raw = select(
-            clamp(s, 0.0, 1.0),
-            q3_fog_image(vec2<f32>(s, 1.0)),
-            fog.be.x <= 0.0,
-        );
-        return vec3<f32>(clamp(fog.base_color.a * raw, 0.0, 1.0));
-    }
-    if fog.mode == 2u {
-        let raw = 1.0 - exp(-forward_z * max(fog.be.x, 0.0));
-        return vec3<f32>(clamp(fog.base_color.a * raw, 0.0, 1.0));
-    }
-    if fog.mode == 3u {
-        let d = forward_z * max(fog.be.x, 0.0);
-        let raw = 1.0 - exp(-(d * d));
-        return vec3<f32>(clamp(fog.base_color.a * raw, 0.0, 1.0));
-    }
-    if fog.mode == 4u {
-        let ext = vec3<f32>(1.0) - exp(-forward_z * max(fog.be, vec3<f32>(0.0)));
-        return clamp(ext * fog.base_color.a, vec3<f32>(0.0), vec3<f32>(1.0));
-    }
-    return vec3<f32>(0.0);
 }
 
 // Composites one active layer. Albedo layers blend in ET's display (gamma) space: the running
@@ -3822,7 +3870,11 @@ fn fragment(
                         let sun_align = clamp(dot(lg_dir, (*q3).exp_sun_dir.xyz), 0.0, 1.0);
                         dir_weight = mix(0.72, 0.36, sun_align);
                     }
-                    lg_irradiance = lg_amb * hemi_bounce + lg_dir_col * (dir_weight * ndl);
+                    var diffuse_ndl = ndl;
+                    if (exp_flags & Q3_EXP_CHARACTER_LIGHTING) != 0u {
+                        diffuse_ndl = q3_character_ndl(ndl, in.position.w);
+                    }
+                    lg_irradiance = lg_amb * hemi_bounce + lg_dir_col * (dir_weight * diffuse_ndl);
                 }
             }
         }
@@ -4539,34 +4591,13 @@ fn fragment(
     }
 }
 @if(!PREPASS_PIPELINE && !Q3_CLASSIC) {
-    // Opt-in Physical Aerial Perspective Depth Haze (`r_expAerialPerspective`): smooth distance &
-    // altitude-attenuated atmospheric scattering + warm Mie forward-scattering toward the sun for
-    // clear outdoor maps, separating foreground, mid-ground bunkers, and distant mountains.
     if (exp_flags & Q3_EXP_AERIAL_PERSPECTIVE) != 0u
         && ((*q3).flags & Q3_FLAG_IS_WATER) == 0u
     {
-        let aerial_s = clamp((*q3).base_tc_offset.w, 0.0, 1.0);
-        let to_frag = in.world_position.xyz - view.world_position;
-        let dist = cam_dist;
-        // Keep foreground (< 420u) 100% tack-sharp and haze-free; separate mid-ground bunkers
-        // and distant alpine peaks with subtle cool-blue Rayleigh + restrained warm Mie glow.
-        if dist > 420.0 && aerial_s > 0.001 {
-            let view_ray = to_frag / dist;
-            let alt_falloff = clamp(1.0 - max(to_frag.y, 0.0) * 0.00028, 0.48, 1.0);
-            let haze_k = 0.00018 * aerial_s * alt_falloff;
-            let haze = clamp(1.0 - exp(-max(dist - 420.0, 0.0) * haze_k), 0.0, 0.52);
-            var atmo_col = mix(
-                vec3<f32>(0.18, 0.25, 0.36),
-                clamp((*q3).exp_sky_tint.rgb * 0.95, vec3<f32>(0.06), vec3<f32>(0.40)),
-                0.50,
-            );
-            if (*q3).exp_sun_dir.w > 0.5 {
-                let sun_align = max(dot(view_ray, (*q3).exp_sun_dir.xyz), 0.0);
-                let mie = pow(sun_align, 8.0) * 0.22 + pow(sun_align, 36.0) * 0.28;
-                atmo_col += vec3<f32>(1.0, 0.90, 0.74) * mie * 0.26;
-            }
-            out.color = vec4<f32>(mix(out.color.rgb, atmo_col, haze), out.color.a);
-        }
+        out.color = q3_aerial_perspective(
+            out.color, in.world_position.xyz - view.world_position, cam_dist,
+            (*q3).base_tc_offset.w, (*q3).exp_sky_tint.rgb, (*q3).exp_sun_dir,
+        );
     }
 }
 @if(!PREPASS_PIPELINE && DISTANCE_FOG) {

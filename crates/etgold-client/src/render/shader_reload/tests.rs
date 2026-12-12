@@ -153,6 +153,20 @@ fn all_client_shaders_register_cleanly_with_embedded_sources() {
         assert!(!shader.source.as_str().trim().is_empty());
     }
 
+    // The body shader must receive the shared functions even without dev hot reload.
+    let body = shaders
+        .get(&crate::render::characters::MDM_SKINNED_SHADER_HANDLE)
+        .expect("composed character shader");
+    let source = body.source.as_str();
+    assert!(!source.contains("//#CHARACTER_SHADING"));
+    for function in [
+        "q3_character_ndl",
+        "q3_aerial_perspective",
+        "q3_global_fog_alpha",
+    ] {
+        assert!(source.contains(&format!("fn {function}(")));
+    }
+
     // Verify q3_foliage_sway.wgsl and q3_prepass.wgsl have spliced Q3Enhanced material structs
     // and no raw marker.
     for handle in [

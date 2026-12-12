@@ -34,12 +34,13 @@ use etgold_models::{MdmModel, MdmSurface, SkeletonPose, TagPose, lod_indices_int
 
 use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
 use crate::render::lighting::{LightgridLit, update_dynamic_lightgrid_system};
-use crate::render::material::LightgridVariantKey;
+use crate::render::material::{LightgridVariantKey, Q3_ENHANCED_SHADER_SOURCE};
 use crate::render::models::{
     build_compact_indices, ensure_valid_mesh_tangents, flip_q3_triangle_winding,
 };
 use crate::render::presets::{RenderSettings, VisualPreset};
-use crate::render::shader_reload::{ShaderKind, register_embedded_shader};
+use crate::render::shader_reload::{ComposedShaderSpec, ShaderKind, register_composed_shader};
+use crate::render::visual_lab::sync_visual_lab_materials_system;
 
 use super::{CharacterCache, CharacterRig, GIB_TAG_NAMES, rig_mesh};
 
@@ -50,7 +51,7 @@ pub const MDM_GPU_SKIN_ENV: &str = "ETGOLD_MDM_GPU_SKIN";
 pub const MDM_SKINNED_SHADER_HANDLE: Handle<Shader> =
     uuid_handle!("e7601d00-93a1-4b22-8f64-00000000c000");
 
-/// Embedded GPU `.mdm` skinning shader source (WESL).
+/// Embedded GPU `.mdm` skinning shader body, composed with the world shader at registration.
 pub const MDM_SKINNED_SHADER_SOURCE: &str =
     include_str!("../../../assets/shaders/mdm_skinned.wgsl");
 
@@ -607,6 +608,7 @@ pub struct MdmBonePaletteAtlas {
     free_slots: Vec<u32>,
     next_slot: u32,
     cpu_bytes: Vec<u8>,
+    scene_lighting: [Vec4; 2],
     dirty: bool,
     material_epoch: u64,
     materials: HashMap<MdmMaterialCacheKey, Handle<MdmSkinnedMaterial>>,
@@ -676,6 +678,20 @@ impl MdmBonePaletteAtlas {
             write_rgba32f_texel(&mut self.cpu_bytes, row, col + 1, rows[1]);
             write_rgba32f_texel(&mut self.cpu_bytes, row, col + 2, rows[2]);
         }
+        self.dirty = true;
+    }
+
+    /// Scene-wide lighting in the unused tail of the identity row. Sky RGB + haze strength,
+    /// then sun direction + whether to filter the directional lightgrid on small characters.
+    pub(crate) fn set_scene_lighting(&mut self, sky: Vec4, sun_dir: Vec3, filter: bool) {
+        let sun = sun_dir.extend(f32::from(filter));
+        if self.scene_lighting == [sky, sun] {
+            return;
+        }
+        self.ensure_cpu_bytes();
+        self.scene_lighting = [sky, sun];
+        write_rgba32f_texel(&mut self.cpu_bytes, 0, MDM_LIGHT_TEXEL_BASE + 4, sky);
+        write_rgba32f_texel(&mut self.cpu_bytes, 0, MDM_LIGHT_TEXEL_BASE + 5, sun);
         self.dirty = true;
     }
 
@@ -817,7 +833,7 @@ impl MdmBonePaletteAtlas {
     /// Read back a `Vec4` texel from the CPU staging buffer (for unit tests).
     #[cfg(test)]
     #[must_use]
-    pub(super) fn read_texel(&self, row: usize, col: usize) -> Vec4 {
+    pub(crate) fn read_texel(&self, row: usize, col: usize) -> Vec4 {
         let texel_idx = row * (MDM_PALETTE_TEX_WIDTH as usize) + col;
         let off = texel_idx * RGBA32F_BYTES;
         let ch = |i: usize| {
@@ -866,6 +882,7 @@ pub fn sync_mdm_skinned_lightgrid_system(
     let (et_unit_light, classic) = settings.as_deref().map_or((1.1, false), |s| {
         (s.lightmap_exposure(), s.preset == VisualPreset::Classic)
     });
+    let settings_changed = settings.as_ref().is_some_and(|s| s.is_changed());
     let ceiling_valid = ceiling
         .as_deref()
         .filter(|c| c.dimensions().0 > 0 && c.dimensions().1 > 0);
@@ -874,7 +891,7 @@ pub fn sync_mdm_skinned_lightgrid_system(
             continue;
         };
         let keys = lit.and_then(LightgridLit::keys);
-        if rig.last_lightgrid_keys != keys {
+        if rig.last_lightgrid_keys != keys || settings_changed {
             atlas.write_rig_lightgrid(slot, keys, et_unit_light, classic);
             rig.last_lightgrid_keys = keys;
         }
@@ -900,16 +917,28 @@ pub fn sync_mdm_skinned_lightgrid_system(
     }
 }
 
+fn compose_mdm_shader(body: &str, world: &str) -> Option<String> {
+    let (_, shared) = world.split_once("//#BEGIN_CHARACTER_SHADING")?;
+    let (shared, _) = shared.split_once("//#END_CHARACTER_SHADING")?;
+    let (before, after) = body.split_once("//#CHARACTER_SHADING")?;
+    Some(format!("{before}{shared}{after}"))
+}
+
 /// Registers the embedded `mdm_skinned.wgsl` WESL shader in `Assets<Shader>` (and in
 /// `ShaderReloadRegistry` when `--features dev-hot-reload` is enabled).
 pub fn register_mdm_skinned_shader(app: &mut App) {
-    register_embedded_shader(
+    register_composed_shader(
         app,
         &MDM_SKINNED_SHADER_HANDLE,
-        "mdm_skinned.wgsl",
-        "embedded://etgold_client/mdm_skinned.wesl",
-        ShaderKind::Wesl,
-        MDM_SKINNED_SHADER_SOURCE,
+        ComposedShaderSpec {
+            primary_file_name: "mdm_skinned.wgsl",
+            dependency_file_name: "q3_enhanced.wgsl",
+            embedded_path: "embedded://etgold_client/mdm_skinned.wesl",
+            kind: ShaderKind::Wesl,
+            embedded_primary: MDM_SKINNED_SHADER_SOURCE,
+            embedded_dependency: Q3_ENHANCED_SHADER_SOURCE,
+            compose: compose_mdm_shader,
+        },
     );
 }
 
@@ -935,7 +964,9 @@ impl Plugin for MdmGpuSkinningPlugin {
         }
         app.add_systems(
             PostUpdate,
-            sync_mdm_skinned_lightgrid_system.after(update_dynamic_lightgrid_system),
+            sync_mdm_skinned_lightgrid_system
+                .after(update_dynamic_lightgrid_system)
+                .after(sync_visual_lab_materials_system),
         );
     }
 }
