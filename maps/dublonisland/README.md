@@ -32,6 +32,16 @@ Allied engineers can build any of the three crossings from either bank. Look for
 
 The terrain generator writes both the grass mask and the scatter exclusion mask. Keep the landings, deck and approaches in `WATERFRONT_CLEAR_BOXES` when moving a crossing. Regenerate terrain before running `scripts/build_greybox_map.py` so the stairs, piers and buildings use the new elevations.
 
+### Dublon Town shop houses
+
+`scripts/town.py` defines the five shop locations, uses and orientations. The terrain
+generator uses the same plots for roof runoff, the worn approaches and the back steps.
+`shop_details` in `scripts/build_greybox_map.py` fits merchandise and frontage details to
+the shared shop shell. The `shop_rooms` layouts reserve the east stair and rear passage.
+When changing the model, keep the counter and shelves in both detail levels to support
+the shop goods. Run the [building shade bake](../ironvalley/README.md#household-details-and-baked-shade)
+after exporting the shop GLBs.
+
 ### Visual & Atmospheric Identity (2003 W:ET Pacific Palette)
 
 Where **Iron Valley** evokes misty Central European farmland, slate roofs, stone villages, and alpine pine ridges, **Dublon Island** delivers a stark, iconic **South Pacific fortress contrast**:

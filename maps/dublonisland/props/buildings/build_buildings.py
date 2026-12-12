@@ -349,8 +349,10 @@ def build_shop_house(b: BB):
         b.box(T_TIMBER, (84 + k * 2, Y0 - 6 - k * 3, G), (156, Y0 - 4 - k * 3, G + 108), col=None, lod="lod0")
     # stair to the 2nd floor along the +X wall
     sx = 128.0
-    _, y_end = b.stairs(T_FLOOR, sx, -40, G, F2, "+y", 48, tread=18.0)
-    hole = (104, 152, -40, y_end - 18)
+    # Seven treads and a final rise onto the actual slab. Leave 48 u to
+    # approach the first riser and 46 u for the turn at the top.
+    _, y_end = b.stairs(T_FLOOR, sx, -24, G, F2 - (F2 - G) / 8, "+y", 48, tread=14)
+    hole = (104, 152, -24, y_end)
     b.slab(T_FLOOR, -X, X, Y0, Y1, F2 - 4, F2, holes=[hole])
     b.rail(T_TIMBER, (hole[0], hole[2]), (hole[0], hole[3]), F2, 34, post_every=32)
     b.rail(T_TIMBER, (hole[0], hole[2]), (hole[1], hole[2]), F2, 34, post_every=32)
@@ -368,9 +370,21 @@ def build_shop_house(b: BB):
     b.rail(T_TIMBER, (-X + 4, -124), (-X + 4, Y0), F2, 34, post_every=24)
     b.rail(T_TIMBER, (X - 4, -124), (X - 4, Y0), F2, 34, post_every=24)
     b.box(T_CORRUGATED, (-X - 4, -132, F2 - 20), (X + 4, -126, F2 - 4), col=None, lod="lod0")  # awning fascia
-    # shop counter and shelves
-    b.box(T_TIMBER, (-130, 10, G), (40, 34, G + 36), col="wood", lod="lod0")
-    b.box(T_TIMBER, (-150, 96, G), (60, 112, G + 84), col="wood", lod="lod0")
+    # Keep the counter and shelving under map-authored goods in both LODs.
+    b.box(T_TIMBER, (-130, 10, G), (40, 34, G + 36), col="wood")
+    # The rear door spans -120..-40. Keep the full opening and a turning bay
+    # behind the counter. Open shelves only fill the pier before the rear window.
+    for x in (-28, 26):
+        b.box(T_TIMBER, (x, 100, G), (x + 4, 118, G + 84), col="wood")
+    for h in (6, 30, 54, 81):
+        b.box(T_SIDING, (-24, 100, G + h), (26, 118, G + h + 3), col="wood")
+    for x in (-118, -65, -12, 28):
+        b.box(T_SIDING, (x, 8, G + 3), (x + 4, 10, G + 33), col=None, lod="lod0")
+    # Weatherboard fascia and exposed joists below the street balcony.
+    for x in range(-140, 141, 40):
+        b.box(T_TIMBER, (x - 3, -125, 116), (x + 3, -80, 124), col=None, lod="lod0")
+    for x in range(-144, 145, 48):
+        b.box(T_TIMBER, (x - 3, -108, 236), (x + 3, -80, 244), col=None, lod="lod0")
     b.box(T_FLOOR, (-X, Y0, CE2 - 2), (X, Y1, CE2 - 1), col=None, lod="lod0")
     b.gable_roof(T_CORRUGATED, -X - 8, X + 8, -136, Y1 + 8, CE2, CE2 + 20.0, axis="x", end_mat=T_STUCCO_CREAM)
 

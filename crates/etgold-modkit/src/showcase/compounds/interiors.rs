@@ -19,7 +19,7 @@ use glam::{Vec2, Vec3};
 
 use super::super::props::PropKind;
 use super::super::stock::{self, StockModel};
-use super::super::terrain::{Plot, Terrain};
+use super::super::terrain::{Household, Plot, Terrain};
 use super::decor::{Decor, Mount};
 use super::furniture::Gen;
 use crate::noise::SplitMix64;
@@ -357,9 +357,17 @@ enum Story {
 }
 
 impl Story {
-    fn pick(kind: PropKind, rng: &mut SplitMix64) -> Self {
+    fn pick(plot: &Plot, rng: &mut SplitMix64) -> Self {
+        if let Some(household) = plot.household {
+            return match household {
+                Household::Office => Self::Hq,
+                Household::Billet => Self::Billet,
+                Household::AidPost => Self::AidPost,
+                _ => Self::Home,
+            };
+        }
         let r = rng.next_f32();
-        match kind {
+        match plot.kind {
             PropKind::House if r < 0.55 => Self::Billet,
             PropKind::Farmhouse => Self::Hq,
             PropKind::Cottage if r < 0.34 => Self::AidPost,
@@ -1023,16 +1031,17 @@ impl<'a> RoomFiller<'a> {
     }
 }
 
-/// Interior programme for one room of a building `kind` told as `story`. `sniper` turns this
+/// Furnish one room according to the plot and its occupants. `sniper` turns this
 /// room into a sniper's nest (one upper room of a billeted house).
 fn furnish_room(
-    kind: PropKind,
+    plot: &Plot,
     room: &Room,
     story: Story,
     sniper: bool,
     avail: &BTreeSet<Decor>,
     rng: &mut SplitMix64,
 ) -> Vec<Placed> {
+    let kind = plot.kind;
     // Keep-clear lanes known per building (model space).
     let lanes: Vec<Rect> = match kind {
         // Barn drive-through lane between the gable doors.
@@ -1065,6 +1074,51 @@ fn furnish_room(
     } else {
         Decor::HelmetAllied
     };
+    // Reserve the defining objects before the generic furniture takes wall space.
+    // The same clearance and optional-asset rules apply to every trade.
+    if !room.upper {
+        match plot.household {
+            Some(Household::Baker) => {
+                f.stove(rng);
+                for d in [Decor::PlatformScale, Decor::SackPallet, Decor::SackTruck] {
+                    let _ = f.floor(d, rng);
+                }
+                f.wall_items(&[G(Gen::Workbench)], rng);
+            }
+            Some(Household::Dairy) => {
+                for d in [Decor::ButterChurn, Decor::MilkChurn, Decor::MilkChurn] {
+                    let _ = f.floor(d, rng);
+                }
+            }
+            Some(Household::Tailor | Household::Weaver) => {
+                let machine = if plot.household == Some(Household::Tailor) {
+                    Decor::SewingMachineTreadle
+                } else {
+                    Decor::SpinningWheel
+                };
+                let _ = f.floor(machine, rng);
+                if let Some((p, yaw)) = f.against_wall(G(Gen::Desk), rng) {
+                    if let Some(lamp) = f.has(Decor::OilLampTable) {
+                        f.on_top(lamp, p + rot(Vec2::new(17.0, 2.0), yaw), 31.0, yaw);
+                    }
+                    f.on_top(
+                        S(stock::BOOKS),
+                        p + rot(Vec2::new(-8.0, 0.0), yaw),
+                        31.0,
+                        yaw,
+                    );
+                }
+            }
+            Some(Household::Evacuees) => {
+                let _ = f.floor(Decor::SuitcaseClosed, rng);
+                let _ = f.under_window(G(Gen::PlasterScatter), rng);
+            }
+            Some(Household::Billet) => {
+                let _ = f.floor(Decor::FoldBunk, rng);
+            }
+            _ => {}
+        }
+    }
     match kind {
         PropKind::Church => {
             let pews = f.nave();
@@ -1096,7 +1150,9 @@ fn furnish_room(
             f.wall_items(&[G(Gen::Wardrobe), G(Gen::Bed), G(Gen::Dresser)], rng);
             let _ = f.against_wall(S(stock::CHAIR_HIBACK), rng);
             // Half-packed suitcase on the bed: the evacuation.
-            if let (Some((p, yaw)), Some(case)) = (bed, f.has(Decor::SuitcaseOpen)) {
+            if matches!(plot.household, None | Some(Household::Evacuees))
+                && let (Some((p, yaw)), Some(case)) = (bed, f.has(Decor::SuitcaseOpen))
+            {
                 f.on_top(case, p + rot(Vec2::new(4.0, -16.0), yaw), 22.0, yaw + 8.0);
             }
             let _ = f.floor(Decor::Washstand, rng);
@@ -1104,7 +1160,9 @@ fn furnish_room(
                 let _ = f.floor(Decor::SewingMachineTreadle, rng);
                 let _ = f.floor(Decor::Crib, rng);
             }
-            let _ = f.floor(Decor::SuitcaseClosed, rng);
+            if matches!(plot.household, None | Some(Household::Evacuees)) {
+                let _ = f.floor(Decor::SuitcaseClosed, rng);
+            }
             let rail = if story.military() {
                 let _ = f.floor(helmet, rng);
                 Decor::CoatPegRailMilitary
@@ -1141,7 +1199,7 @@ fn furnish_room(
                 let _ = f.floor(Decor::StretcherLeaning, rng);
                 let _ = f.floor(Decor::StretcherFloor, rng);
                 let _ = f.under_window(G(Gen::PlasterScatter), rng);
-            } else {
+            } else if plot.household.is_none() {
                 let _ = f.floor(Decor::ButterChurn, rng);
                 let _ = f.floor(Decor::SpinningWheel, rng);
                 let _ = f.floor(Decor::MilkChurn, rng);
@@ -1168,7 +1226,7 @@ fn furnish_room(
         PropKind::House | PropKind::Farmhouse => {
             f.dining(story, rng);
             let _ = f.floor(Decor::Armchair, rng);
-            if kind == PropKind::Farmhouse {
+            if kind == PropKind::Farmhouse && plot.household.is_none() {
                 let _ = f.floor(Decor::MilkChurn, rng);
                 let _ = f.floor(Decor::MilkChurn, rng);
             }
@@ -1199,13 +1257,17 @@ fn furnish_room(
                     f.hang_items(&[G(Gen::WallMap)], rng);
                 }
                 Story::Home | Story::AidPost => {
-                    let _ = f.floor(Decor::SuitcaseClosed, rng);
+                    if plot.household.is_none() {
+                        let _ = f.floor(Decor::SuitcaseClosed, rng);
+                    }
                     f.hang_items(&[G(Gen::WallShelf)], rng);
                 }
             }
+            if plot.household != Some(Household::Baker) {
+                f.wall_items(&[G(Gen::Stove)], rng);
+            }
             f.wall_items(
                 &[
-                    G(Gen::Stove),
                     G(Gen::Bookshelf),
                     G(Gen::Dresser),
                     G(Gen::Bench),
@@ -1422,13 +1484,13 @@ pub(in crate::showcase) fn furnish_interiors(
         });
         let mut rng =
             SplitMix64::new(0x00f0_7a1e ^ (pi as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-        let story = Story::pick(plot.kind, &mut rng);
+        let story = Story::pick(plot, &mut rng);
         // One upper room of a billeted house becomes a sniper's nest.
         let mut sniper = story == Story::Billet && rng.next_f32() < 0.6;
         for room in rooms.iter() {
             let this_sniper = sniper && room.upper;
             sniper &= !this_sniper;
-            let placed = furnish_room(plot.kind, room, story, this_sniper, avail, &mut rng);
+            let placed = furnish_room(plot, room, story, this_sniper, avail, &mut rng);
             tracing::debug!(
                 kind = ?plot.kind,
                 ?story,

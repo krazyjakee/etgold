@@ -17,7 +17,7 @@ use super::props::PropKind;
 use super::scatter::{Scattered, forest_mask};
 use super::stock::{self, StockTex};
 use super::terrain::{
-    Crater, CrossingKind, Field, RIVER_WATER_Z, STRONGPOINT_HALF, Terrain, depot_rail_tracks,
+    Crater, CrossingKind, Field, Obb, RIVER_WATER_Z, STRONGPOINT_HALF, Terrain, depot_rail_tracks,
     gully_weight, river_beach_weight, river_carve_weight,
 };
 use crate::noise::{fbm, smoothstep};
@@ -50,9 +50,94 @@ fn field_weight(fields: &[&Field], p: Vec2) -> Option<(bool, f32)> {
     None
 }
 
+/// Masonry footprint (the plot includes 24 u of eaves), plus the actual
+/// front, rear and side door offsets from the three residential GLBs.
+struct Yard {
+    walls: Obb,
+    kind: PropKind,
+}
+
+fn yards(t: &Terrain) -> Vec<Yard> {
+    t.plots
+        .iter()
+        .filter(|p| {
+            matches!(
+                p.kind,
+                PropKind::House | PropKind::Farmhouse | PropKind::Cottage
+            )
+        })
+        .map(|p| {
+            let mut walls = p.obb();
+            walls.half -= Vec2::splat(24.0);
+            Yard {
+                walls,
+                kind: p.kind,
+            }
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct Wear {
+    footfall: f32,
+    drip: f32,
+    verge: f32,
+}
+
+fn yard_wear(yards: &[Yard], p: Vec2, noise: f32) -> Wear {
+    let mut wear = Wear::default();
+    for yard in yards {
+        let wall = yard.walls;
+        let delta = p - wall.c;
+        if delta.length_squared() > 660.0 * 660.0 {
+            continue;
+        }
+        let x = delta.dot(wall.u);
+        let y = delta.dot(wall.u.perp());
+        let edge = (x.abs() - wall.half.x).max(y.abs() - wall.half.y);
+        if !(-36.0..=320.0).contains(&edge) {
+            continue;
+        }
+        // Broader at the step, tapering and bending slightly out into the yard.
+        let trail = |across: f32, out: f32, length: f32, bend: f32| {
+            let t = (out / length).clamp(0.0, 1.0);
+            let d = (across - bend * t * t + noise * 12.0).abs();
+            smoothstep(-36.0, 0.0, out)
+                * smoothstep(length, length * 0.55, out)
+                * smoothstep(72.0 - 18.0 * t, 18.0, d)
+        };
+        let front = -y - wall.half.y;
+        let rear = y - wall.half.y;
+        let path = match yard.kind {
+            PropKind::Cottage => trail(x + 96.0, front, 228.0, 48.0).max(trail(
+                y - 30.0,
+                x - wall.half.x,
+                156.0,
+                -34.0,
+            )),
+            PropKind::House => {
+                trail(x, front, 290.0, -20.0).max(trail(x - 130.0, rear, 174.0, -46.0))
+            }
+            PropKind::Farmhouse => trail(x + 60.0, front, 308.0, 64.0)
+                .max(trail(x - 180.0, front, 230.0, -66.0))
+                .max(trail(x - 190.0, rear, 206.0, -38.0)),
+            _ => 0.0,
+        };
+        wear.footfall = wear.footfall.max(path);
+        let d = edge + 16.0 * noise;
+        wear.drip = wear.drip.max(smoothstep(46.0, 8.0, (d - 20.0).abs()));
+        let bank = smoothstep(26.0, 76.0, d) * smoothstep(166.0, 90.0, d);
+        wear.verge = wear
+            .verge
+            .max(bank * smoothstep(-0.38, 0.30, noise + y / 480.0));
+    }
+    wear
+}
+
 /// Normalised layer weights `[dirt, grass, rock, gravel]` at world `(x, y)`.
-pub(super) fn splat_weights(
+fn splat_weights(
     t: &Terrain,
+    yards: &[Yard],
     fields: &[&Field],
     craters: &[&Crater],
     x: f32,
@@ -147,6 +232,16 @@ pub(super) fn splat_weights(
         }
     }
 
+    // Traffic wins over regrowth and runoff. Do not repaint the road core.
+    let wear = yard_wear(yards, p2, n2);
+    let traffic = wear.footfall * (1.0 - core);
+    let wet = wear.drip * (1.0 - core) * (1.0 - traffic);
+    let weeds = wear.verge * (1.0 - road) * (1.0 - traffic) * (1.0 - wet);
+    dirt += 4.6 * traffic + 3.4 * wet;
+    gravel *= 1.0 - 0.68 * wet;
+    gravel += 0.9 * traffic;
+    grass = (grass + 2.7 * weeds) * (1.0 - 0.97 * traffic) * (1.0 - 0.88 * wet);
+
     let w = [
         dirt.max(0.0),
         grass.max(0.0),
@@ -159,6 +254,11 @@ pub(super) fn splat_weights(
 
 /// RGBA splat map TGA for the tile with world `origin` and side `tile_size`.
 pub(super) fn build_splat(t: &Terrain, origin: Vec2, tile_size: f32) -> Vec<u8> {
+    let mut yards = yards(t);
+    yards.retain(|yard| {
+        let offset = yard.walls.c - origin;
+        offset.min_element() >= -660.0 && offset.max_element() <= tile_size + 660.0
+    });
     let margin = 200.0;
     let fields: Vec<&Field> = t
         .fields
@@ -186,7 +286,7 @@ pub(super) fn build_splat(t: &Terrain, origin: Vec2, tile_size: f32) -> Vec<u8> 
     let img = RgbaImage::from_fn(SPLAT_SIZE, SPLAT_SIZE, |sx, sy| {
         let x = origin.x + (sx as f32 + 0.5) * texel;
         let y = origin.y + (sy as f32 + 0.5) * texel;
-        let w = splat_weights(t, &fields, &craters, x, y);
+        let w = splat_weights(t, &yards, &fields, &craters, x, y);
         // Quantise so channels sum to exactly 255.
         let mut q = w.map(|v| (v * 255.0).floor() as i32);
         let rest = 255 - q.iter().sum::<i32>();
@@ -199,6 +299,7 @@ pub(super) fn build_splat(t: &Terrain, origin: Vec2, tile_size: f32) -> Vec<u8> 
 
 /// World-aligned grass mask TGA (`R` = growth, `G` = edge/verge/skirt, `B` = moisture/shelter).
 pub(super) fn build_grass_map(t: &Terrain) -> Vec<u8> {
+    let yards = yards(t);
     let texel = (2.0 * HALF) / GRASS_MAP_SIZE as f32;
     let img = RgbaImage::from_fn(GRASS_MAP_SIZE, GRASS_MAP_SIZE, |sx, sy| {
         let x = -HALF + (sx as f32 + 0.5) * texel;
@@ -216,7 +317,11 @@ pub(super) fn build_grass_map(t: &Terrain) -> Vec<u8> {
         let mut growth = 1.0_f32;
         // Keep roads, paved/gravel HQ & depot pads, river water/shingle, beaches, buildings, and bridges clear.
         growth *= smoothstep(28.0, 88.0, rc);
-        growth *= 1.0 - smoothstep(0.18, 0.45, pad);
+        let wear = yard_wear(&yards, p, fbm(x / 260.0, y / 260.0, 2, 0.5, 42));
+        let pad_growth = 1.0 - smoothstep(0.18, 0.45, pad);
+        growth *= pad_growth.max(0.36 * wear.verge)
+            * (1.0 - smoothstep(0.02, 0.40, wear.footfall))
+            * (1.0 - wear.drip);
         growth *= 1.0 - smoothstep(0.08, 0.34, cw);
         growth *= 1.0 - smoothstep(0.25, 0.75, bw) * smoothstep(0.04, 0.28, cw);
         growth *= smoothstep(RIVER_WATER_Z + 8.0, RIVER_WATER_Z + 34.0, h);
@@ -292,6 +397,7 @@ fn palette() -> [[f32; 3]; 4] {
 /// Hill-shaded top-down command map (north up) with roads, river, forests, rocks, buildings
 /// and bridges. `size` x `size` 24-bit TGA.
 pub(super) fn build_command_map(t: &Terrain, props: &[Scattered]) -> Vec<u8> {
+    let yards = yards(t);
     let size = COMMAND_MAP_SIZE;
     let px_world = 2.0 * HALF / size as f32;
     let fields: Vec<&Field> = t.fields.iter().collect();
@@ -303,7 +409,7 @@ pub(super) fn build_command_map(t: &Terrain, props: &[Scattered]) -> Vec<u8> {
 
     let mut img = RgbaImage::from_fn(size, size, |px, py| {
         let p = world_of(px as f32 + 0.5, py as f32 + 0.5);
-        let w = splat_weights(t, &fields, &craters, p.x, p.y);
+        let w = splat_weights(t, &yards, &fields, &craters, p.x, p.y);
         let mut c = [0.0f32; 3];
         for (wi, pal) in w.iter().zip(palette.iter()) {
             for (ck, pk) in c.iter_mut().zip(pal) {
@@ -457,4 +563,25 @@ pub(super) fn build_command_map(t: &Terrain, props: &[Scattered]) -> Vec<u8> {
         }
     }
     encode_tga(&img)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wear_follows_rotated_cottage_doors_and_leaves_the_window_clear() {
+        let walls = Obb::new(Vec2::new(100.0, -300.0), Vec2::new(192.0, 160.0), 1.4);
+        let yards = [Yard {
+            walls,
+            kind: PropKind::Cottage,
+        }];
+        let wear =
+            |x: f32, y: f32| yard_wear(&yards, walls.c + walls.u * x + walls.u.perp() * y, 0.0);
+        assert!(wear(-96.0, -184.0).footfall > 0.95);
+        assert!(wear(216.0, 30.0).footfall > 0.95);
+        let sill = wear(80.0, -184.0);
+        assert!(sill.footfall < 0.01 && sill.drip > 0.95);
+        assert!(wear(80.0, 160.0).footfall < 0.01);
+    }
 }

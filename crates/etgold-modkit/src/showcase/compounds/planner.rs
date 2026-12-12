@@ -3,7 +3,7 @@ use glam::Vec2;
 use super::super::props::PropKind;
 use super::super::stock;
 use super::super::terrain::{
-    Obb, Plot, RIVER_CLEARANCE, Terrain, river_carve_weight, river_x, site,
+    Household, Obb, Plot, RIVER_CLEARANCE, Terrain, river_carve_weight, river_x, site,
 };
 use super::super::{CAPTURE_SITES, IRON_VALLEY_HALF_EXTENT as HALF, territory_bounds};
 use super::{Compound, CompoundSlots, Gen, Item, Piece, Wall, WallStyle};
@@ -196,6 +196,21 @@ impl<'a> Plan<'a> {
 
     // Buildings.
 
+    pub(super) fn dwelling(
+        &mut self,
+        kind: PropKind,
+        a: f32,
+        s: f32,
+        face: Face,
+        household: Household,
+    ) {
+        if self.building(kind, a, s, face)
+            && let Some(plot) = self.plots.last_mut()
+        {
+            plot.household = Some(household);
+        }
+    }
+
     /// Place a building at local `(a, s)` with its front facing `face`, nudging it outward
     /// (away from the road) when the exact spot is blocked.
     pub(super) fn building(&mut self, kind: PropKind, a: f32, s: f32, face: Face) -> bool {
@@ -225,6 +240,7 @@ impl<'a> Plan<'a> {
             let obb = Obb::new(c, kind.half_footprint(), yaw);
             if self.building_ok(&obb) {
                 self.plots.push(Plot {
+                    household: None,
                     kind,
                     center: c,
                     yaw_deg: yaw.to_degrees(),
@@ -302,6 +318,7 @@ impl<'a> Plan<'a> {
                 .all(|q| self.land(q) && self.t.road_clear.sample(q.x, q.y) >= 24.0);
             if road_ok && !self.any_plot(&obb, 16.0, 16.0) {
                 self.plots.push(Plot {
+                    household: None,
                     kind,
                     center: c,
                     yaw_deg,
