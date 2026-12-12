@@ -3,11 +3,63 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ETGold — Modern Wolfenstein: Enemy Territory Client</title>
-  <meta
-    name="description"
-    content="Download ETGold for Windows, macOS, and Linux. Play on Classic ET 2.60b and ET:Legacy servers as well as 128-player ETGold Native battles with vehicles."
-  />
+  <title>ETGold – Free Wolfenstein: Enemy Territory Client</title>
+  <meta name="description" content="Download ETGold for Windows, macOS and Linux. Play Wolfenstein: Enemy Territory on classic ET and ET:Legacy servers or join 128-player ETGold Native battles." />
+  <link rel="canonical" href="https://etgold.app/" />
+  <meta name="robots" content="max-image-preview:large" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="ETGold" />
+  <meta property="og:url" content="https://etgold.app/" />
+  <meta property="og:title" content="ETGold – Free Wolfenstein: Enemy Territory Client" />
+  <meta property="og:description" content="Download ETGold for Windows, macOS and Linux. Play Wolfenstein: Enemy Territory on classic ET and ET:Legacy servers or join 128-player ETGold Native battles." />
+  <meta property="og:image" content="https://etgold.app/assets/banner.jpg" />
+  <meta property="og:image:width" content="1679" />
+  <meta property="og:image:height" content="937" />
+  <meta property="og:image:alt" content="ETGold logo over a sunlit cobblestone street" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="ETGold – Free Wolfenstein: Enemy Territory Client" />
+  <meta name="twitter:description" content="Download ETGold for Windows, macOS and Linux. Play Wolfenstein: Enemy Territory on classic ET and ET:Legacy servers or join 128-player ETGold Native battles." />
+  <meta name="twitter:image" content="https://etgold.app/assets/banner.jpg" />
+  <meta name="twitter:image:alt" content="ETGold logo over a sunlit cobblestone street" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebSite",
+        "@id": "https://etgold.app/#website",
+        "name": "ETGold",
+        "url": "https://etgold.app/",
+        "inLanguage": "en"
+      },
+      {
+        "@type": "SoftwareApplication",
+        "@id": "https://etgold.app/#client",
+        "name": "ETGold",
+        "url": "https://etgold.app/",
+        "description": "Free, open-source Wolfenstein: Enemy Territory client for Windows, macOS and Linux.",
+        "applicationCategory": "GameApplication",
+        "operatingSystem": [
+          "Windows",
+          "macOS",
+          "Linux"
+        ],
+        "image": "https://etgold.app/assets/banner.jpg",
+        "license": "https://github.com/krazyjakee/etgold/blob/main/LICENSE",
+        "installUrl": "https://etgold.app/#download",
+        "softwareHelp": "https://etgold.app/manual.html",
+        "isAccessibleForFree": true,
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD",
+          "url": "https://etgold.app/#download"
+        }
+      }
+    ]
+  }
+  </script>
+  <link rel="preload" as="image" href="assets/frontline.webp" fetchpriority="high" />
   <link rel="icon" href="assets/insignia.svg" type="image/svg+xml" />
   <link rel="preload" href="assets/fonts/anton.woff2" as="font" type="font/woff2" crossorigin />
   <script defer src="navigation.js"></script>
@@ -69,8 +121,8 @@
         <span class="eyebrow">Wolfenstein: Enemy Territory</span>
         <h1><img src="assets/etgold-wordmark.svg" width="800" height="200" alt="ETGold" /></h1>
         <p class="hero-lead">
-          A free, open-source client for Wolfenstein: Enemy Territory.
-          Play on Classic ET and ET:Legacy servers or join 128-player battles in ETGold Native.
+          ETGold is a free, open-source Wolfenstein: Enemy Territory client for Windows, macOS
+          and Linux. Join classic ET and ET:Legacy servers or play 128-player ETGold Native battles.
         </p>
         <div class="hero-actions">
           <a class="btn btn-primary" href="#download">
@@ -233,16 +285,16 @@
         </p>
 
         <div class="callout">
-          <h3>First launch</h3>
+          <h3>Do I need Wolfenstein: Enemy Territory installed?</h3>
           <p>
-            The setup wizard looks for existing game files automatically. You can also select your
-            W:ET, ET:Legacy, Steam, GOG or Flatpak folder. If you need the base files, the wizard
-            can download and verify id Software&rsquo;s free official <code>pak0.pk3</code>,
-            <code>pak1.pk3</code> and <code>pak2.pk3</code>.
+            No. On first launch, ETGold can download and verify the free base game files after
+            you accept id Software&rsquo;s license. If you already play ET, the setup wizard can
+            reuse your files from an existing ET, ET:Legacy, Steam, GOG or Flatpak installation.
           </p>
           <p>
-            Import your <code>etkey</code> to keep your server XP and your <code>etconfig.cfg</code>
-            to keep your settings.
+            Import your <code>etkey</code> to keep your server XP and <code>etconfig.cfg</code>
+            to keep your settings. The <a href="manual.html#setup">first-run setup guide</a>
+            walks you through each step.
           </p>
         </div>
       </div>
@@ -556,6 +608,7 @@
     <div class="container footer-inner">
       <span>ETGold &middot; Free &amp; Open-Source Wolfenstein: Enemy Territory Client (GPL-3.0-or-later)</span>
       <div class="footer-links">
+        <a href="manual.html">Player Manual</a>
         <a href="server.html">Server Guide</a>
         <a href="#community">Community</a>
         <a href="#featured">Featured On</a>
