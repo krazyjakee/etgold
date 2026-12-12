@@ -16,14 +16,12 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
 import sys
 from pathlib import Path
-from typing import Sequence
 
 import bmesh
 import bpy
-from mathutils import Matrix, Vector
+from mathutils import Matrix
 
 PROP_DIR = Path(__file__).resolve().parent
 REPO_ROOT = PROP_DIR
@@ -69,14 +67,6 @@ RAIL_PROFILE: list[tuple[float, float]] = [
     (-3.20, 7.30),   # 13: left foot outer edge
 ]
 RAIL_TOP_SEGMENTS = {6, 7, 8}  # profile edges (6->7), (7->8), (8->9)
-
-
-def parse_args() -> argparse.Namespace:
-    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
-    p = argparse.ArgumentParser()
-    p.add_argument("--preview-manifest", help="JSON manifest from et_textures.py extract")
-    p.add_argument("--skip-preview", action="store_true")
-    return p.parse_args(argv)
 
 
 def link_bmesh(name: str, bm: bmesh.BMesh, material: bpy.types.Material) -> bpy.types.Object:
@@ -571,7 +561,7 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
 
 
 def main() -> None:
-    args = parse_args()
+    args = prop_lib.parse_build_args()
     preview_manifest = prop_lib.load_preview_manifest(args.preview_manifest)
 
     # Build LOD0, render 2x2 verification sheet while preview textures are attached, then export GLB

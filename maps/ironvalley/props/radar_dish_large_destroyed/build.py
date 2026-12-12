@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import importlib.util
 import math
-import sys
 from pathlib import Path
 
 import bmesh
@@ -212,7 +211,7 @@ def add_collision(hm: Matrix, dz: float) -> None:
 
 
 def main() -> None:
-    args = rd.parse_args()
+    args = prop_lib.parse_build_args()
     manifest = prop_lib.load_preview_manifest(args.preview_manifest)
     build(manifest, lod1=False)
     if not args.skip_preview:

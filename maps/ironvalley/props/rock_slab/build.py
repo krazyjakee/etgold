@@ -12,7 +12,6 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
 import sys
 from pathlib import Path
 from typing import Sequence
@@ -35,14 +34,6 @@ PROP_NAME = PROP_DIR.name
 VFS_ROCK = "models/mapobjects/rocks_sd/rock_temperate2"
 ROCK_FALLBACK_SRGB = (0.2485, 0.2299, 0.1898)
 BASE_Z = -8.0
-
-
-def parse_args() -> argparse.Namespace:
-    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
-    p = argparse.ArgumentParser()
-    p.add_argument("--preview-manifest", help="JSON manifest from et_textures.py extract")
-    p.add_argument("--skip-preview", action="store_true")
-    return p.parse_args(argv)
 
 
 def _poly_centroid(pts_xy: Sequence[tuple[float, float]]) -> tuple[float, float]:
@@ -717,20 +708,5 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
         _finalize_rock_mesh("rock_slab_lod1", bm, m_rock, units_per_tile=128.0)
 
 
-def main() -> None:
-    args = parse_args()
-    preview_manifest = prop_lib.load_preview_manifest(args.preview_manifest)
-
-    # Build LOD0, render verification sheet with preview textures, then export stripped GLB
-    build_geometry(preview_manifest, lod1=False)
-    if not args.skip_preview:
-        prop_lib.render_preview_sheet(PROP_DIR / "preview.png", panel_size=384, samples=16)
-    prop_lib.export_glb(PROP_DIR / f"{PROP_NAME}.glb", include_collision=True)
-
-    # Build and export LOD1 (no collision)
-    build_geometry(preview_manifest, lod1=True)
-    prop_lib.export_glb(PROP_DIR / f"{PROP_NAME}_lod1.glb", include_collision=False)
-
-
 if __name__ == "__main__":
-    main()
+    prop_lib.build_static_prop(PROP_DIR, PROP_NAME, build_geometry)

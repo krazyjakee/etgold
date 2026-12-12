@@ -28,7 +28,6 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
 import json
 import math
 import struct
@@ -59,9 +58,6 @@ HALF_LEN = 256.0
 # the ~48..58 u billowing outer foliage shell so no smooth bare loaf shows through).
 CORE_HALF_DEPTH = 34.0
 CORE_HEIGHT = 104.0
-# Outer foliage shell reference dimensions
-HALF_DEPTH = 46.0
-HEIGHT = 122.0
 SINK = -10.0
 COL_HALF_DEPTH = 38.0
 COL_TOP = 118.0
@@ -71,14 +67,6 @@ COL_TOP = 118.0
 LEAF_UV_FULL = (0.00, 1.00, 0.00, 0.96)
 # Verified unclipped bounds on `grassfoliage1` (stems anchor at V=0.0, tips reach V~0.92):
 GRASS_UV_FULL = (0.12, 0.998, 0.00, 0.95)
-
-
-def parse_args() -> argparse.Namespace:
-    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
-    p = argparse.ArgumentParser()
-    p.add_argument("--preview-manifest", help="JSON manifest from et_textures.py extract")
-    p.add_argument("--skip-preview", action="store_true")
-    return p.parse_args(argv)
 
 
 def make_materials(preview_manifest: dict) -> dict:
@@ -849,7 +837,7 @@ def build(preview_manifest: dict, *, lod1: bool) -> None:
 
 
 def main() -> None:
-    args = parse_args()
+    args = prop_lib.parse_build_args()
     manifest = prop_lib.load_preview_manifest(args.preview_manifest)
     build(manifest, lod1=False)
     if not args.skip_preview:
