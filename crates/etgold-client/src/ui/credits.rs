@@ -43,6 +43,16 @@ pub const CREDITS: &[(&str, &[&str])] = &[
 /// Built-in changelog: `(version, entries)`, newest first.
 pub const CHANGELOG: &[(&str, &[&str])] = &[
     (
+        "0.3.1",
+        &[
+            "Host a game from the client and install Linux builds from Debian or RPM packages",
+            "Fullscreen by default, automatic menu input switching and a scrollable Tab scoreboard",
+            "Improved bot map scripts, waypoint routing and obstacle recovery",
+            "Repaired Dublon Island terrain and improved Iron Valley rendering performance",
+            "Fixed distant uniform colours, stuck binoculars and network desynchronisation",
+        ],
+    ),
+    (
         "0.3.0",
         &[
             "Built-in Bot AI on Classic maps with Omni-Bot parity, .way/.gm, and 3D debug HUD",
