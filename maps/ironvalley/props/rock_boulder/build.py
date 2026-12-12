@@ -13,7 +13,6 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
 import math
 import sys
 from pathlib import Path
@@ -43,14 +42,6 @@ BASE_Z = -8.0  # Buried skirt so sloped hills never expose gaps beneath the boul
 
 ROCK_VFS_PATH = "models/mapobjects/rocks_sd/rock_temperate2_big"
 ROCK_FALLBACK_SRGB = (0.249, 0.2316, 0.1905)
-
-
-def parse_args() -> argparse.Namespace:
-    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
-    p = argparse.ArgumentParser()
-    p.add_argument("--preview-manifest", help="JSON manifest from et_textures.py extract")
-    p.add_argument("--skip-preview", action="store_true")
-    return p.parse_args(argv)
 
 
 def make_chiseled_lobe(
@@ -515,20 +506,5 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
         print(f"[{PROP_NAME}] collision '{col_obj.name}': {len(col_obj.data.vertices)} hull verts")
 
 
-def main() -> None:
-    args = parse_args()
-    preview_manifest = prop_lib.load_preview_manifest(args.preview_manifest)
-
-    # Build LOD0, render 2x2 verification sheet with preview textures, then export stripped GLB
-    build_geometry(preview_manifest, lod1=False)
-    if not args.skip_preview:
-        prop_lib.render_preview_sheet(PROP_DIR / "preview.png", panel_size=384, samples=16)
-    prop_lib.export_glb(PROP_DIR / f"{PROP_NAME}.glb", include_collision=True)
-
-    # Build and export LOD1 (zero collision nodes)
-    build_geometry(preview_manifest, lod1=True)
-    prop_lib.export_glb(PROP_DIR / f"{PROP_NAME}_lod1.glb", include_collision=False)
-
-
 if __name__ == "__main__":
-    main()
+    prop_lib.build_static_prop(PROP_DIR, PROP_NAME, build_geometry)

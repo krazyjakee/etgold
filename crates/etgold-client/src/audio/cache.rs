@@ -5,7 +5,6 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,12 +20,13 @@ use crate::audio::speakers::parse_speaker_script;
 use crate::audio::stream::{StreamedWav, parse_wav_header};
 use crate::bridge::net_loop::raw_map_name;
 
+mod probe;
+
+pub(crate) use probe::check_encoded_sound_decode_budget;
+pub use probe::{parse_wav_header_duration_ms, probe_wav_duration_ms_from_reader};
+
 /// Virtual prefix inside Bevy's `embedded://` asset source for VFS-loaded audio buffers.
 const EMBEDDED_VFS_PREFIX: &str = "etgold_vfs";
-
-/// Hard upper bound on non-PCM WAV header/metadata bytes scanned before the `data` chunk during
-/// header-only duration probes so hostile/malformed streams never read unbounded data.
-const MAX_WAV_HEADER_SCAN_BYTES: usize = 64 * 1024;
 
 /// Maximum size of a single sound file accepted by background map precaching (16 MiB).
 const MAX_PRECACHE_SOUND_FILE_BYTES: usize = 16 * 1024 * 1024;
@@ -39,16 +39,6 @@ const MAX_PRECACHE_SOUND_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 /// stereo) still play, while a hostile `.pk3` cannot make the client retain arbitrarily large
 /// buffers.
 const MAX_SOUND_FILE_BYTES: usize = 64 * 1024 * 1024;
-
-/// Maximum decoded PCM footprint (128 MiB of interleaved `f32` samples at the output rate, about
-/// 5.8 minutes of 48 kHz stereo, so long custom-map music still plays) of one compressed sound
-/// (`.ogg`, non-PCM `.wav`). `bevy_seedling`'s Symphonia loader decodes whole files up front with
-/// `symphonium`'s default 1 GB cap, so a few hundred KiB of near-silent Vorbis from an untrusted
-/// `.pk3` could otherwise expand to ~1 GB of RAM.
-const MAX_DECODED_SOUND_BYTES: u64 = 128 * 1024 * 1024;
-
-/// Output rate assumed by the decode budget before the audio stream publishes one.
-const DECODE_BUDGET_FALLBACK_RATE: u64 = 48_000;
 
 /// Resource holding a shared mounted [`Vfs`] handle so [`SoundCache`] can load `.wav` and
 /// `.ogg` byte buffers lazily from `.pk3` archives and mod directories.
@@ -153,101 +143,6 @@ fn read_sound_bytes_capped(vfs: &Vfs, path: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// Interleaved `f32` byte size of `frames` source frames with `channels` channels once
-/// resampled from `src_rate` (when known) to `out_rate`, rounded up and saturating.
-fn decoded_f32_bytes(frames: u64, channels: u64, src_rate: Option<u32>, out_rate: u64) -> u64 {
-    let frames = u128::from(frames);
-    let out_frames = match src_rate {
-        Some(src) if src > 0 => (frames * u128::from(out_rate)).div_ceil(u128::from(src)),
-        _ => frames,
-    };
-    let bytes = out_frames
-        .saturating_mul(u128::from(channels))
-        .saturating_mul(4);
-    u64::try_from(bytes).unwrap_or(u64::MAX)
-}
-
-/// Checks that compressed sound `bytes` decode to at most [`MAX_DECODED_SOUND_BYTES`] before they
-/// are handed to `bevy_seedling`'s whole-file decoder. Only container/codec headers and packet
-/// durations are read (no decoding); a malformed stream that panics inside Symphonia is rejected.
-pub(crate) fn check_encoded_sound_decode_budget(
-    path: &str,
-    bytes: &[u8],
-    out_rate: Option<NonZeroU32>,
-) -> Result<(), &'static str> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        probe_encoded_sound_budget(path, bytes, out_rate)
-    }))
-    .unwrap_or(Err("audio probe panicked on malformed data"))
-}
-
-/// Probe behind [`check_encoded_sound_decode_budget`]: the header frame count is checked first,
-/// then every packet duration of the audio track is summed (cheap demux only), because a hostile
-/// file can under-report its header length while still decoding far more frames.
-fn probe_encoded_sound_budget(
-    path: &str,
-    bytes: &[u8],
-    out_rate: Option<NonZeroU32>,
-) -> Result<(), &'static str> {
-    use symphonia::core::formats::probe::Hint;
-    use symphonia::core::formats::{FormatOptions, TrackType};
-    use symphonia::core::io::MediaSourceStream;
-    use symphonia::core::meta::MetadataOptions;
-
-    const OVER_BUDGET: &str = "decoded audio would exceed the per-sound memory budget";
-    let out_rate = out_rate.map_or(DECODE_BUDGET_FALLBACK_RATE, |rate| u64::from(rate.get()));
-    let mut hint = Hint::new();
-    if let Some((_, ext)) = path.rsplit_once('.') {
-        hint.with_extension(ext);
-    }
-    let mss = MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes)), Default::default());
-    let mut reader = symphonia::default::get_probe()
-        .probe(
-            &hint,
-            mss,
-            FormatOptions::default(),
-            MetadataOptions::default(),
-        )
-        .map_err(|_| "unrecognised compressed audio stream")?;
-    let track = reader
-        .default_track(TrackType::Audio)
-        .ok_or("no audio track")?;
-    let track_id = track.id;
-    let header_frames = track.num_frames;
-    let params = track
-        .codec_params
-        .as_ref()
-        .and_then(|params| params.audio())
-        .ok_or("no audio codec parameters")?;
-    let channels = params.channels.as_ref().map_or(0, |ch| ch.count()) as u64;
-    let src_rate = params.sample_rate;
-    if channels == 0 {
-        return Err("unknown audio channel count");
-    }
-    let over_budget = |frames: u64| {
-        decoded_f32_bytes(frames, channels, src_rate, out_rate) > MAX_DECODED_SOUND_BYTES
-    };
-    if let Some(frames) = header_frames
-        && over_budget(frames)
-    {
-        return Err(OVER_BUDGET);
-    }
-    let mut packet_frames = 0u64;
-    while let Ok(Some(packet)) = reader.next_packet() {
-        if packet.track_id != track_id {
-            continue;
-        }
-        packet_frames = packet_frames.saturating_add(packet.dur.get());
-        if over_budget(packet_frames) {
-            return Err(OVER_BUDGET);
-        }
-    }
-    if header_frames.is_none() && packet_frames == 0 {
-        return Err("unknown audio frame count");
-    }
-    Ok(())
-}
-
 /// Candidate VFS paths to probe for a requested sound path: `.wav` / `.ogg` names first as
 /// written, then with the alternate extension (common with custom ET sound packs); other names
 /// with `.wav` then `.ogg` appended.
@@ -259,6 +154,19 @@ fn candidate_vfs_paths(normalized: &str) -> [String; 2] {
     } else {
         [format!("{normalized}.wav"), format!("{normalized}.ogg")]
     }
+}
+
+/// Try the alternate extension only on read failure. An empty file shadows its fallback.
+fn read_sound_candidate(vfs: &Vfs, key: &str) -> Result<(String, Vec<u8>), &'static str> {
+    for candidate in candidate_vfs_paths(key) {
+        if let Ok(bytes) = read_sound_bytes(vfs, &candidate) {
+            if bytes.is_empty() {
+                return Err("audio file in VFS is empty");
+            }
+            return Ok((candidate, bytes));
+        }
+    }
+    Err("not found in VFS")
 }
 
 /// Returns `true` for menu UI cues (`sound/menu/*`) and the main-menu music track
@@ -294,114 +202,6 @@ fn duration_cache_key(raw_path: &str) -> Option<Cow<'_, str>> {
     }
 }
 
-/// Computes PCM WAV duration in milliseconds from its `fmt ` parameters and `data` chunk byte
-/// length.
-fn pcm_wav_duration_ms(channels: u16, sample_rate: u32, bits: u16, data_len: usize) -> Option<f64> {
-    if sample_rate == 0 || !(1..=2).contains(&channels) || !matches!(bits, 8 | 16) {
-        return None;
-    }
-    let frame_bytes = usize::from(channels) * usize::from(bits / 8);
-    let frames = (data_len / frame_bytes.max(1)) as u64;
-    Some(frames as f64 * 1000.0 / f64::from(sample_rate))
-}
-
-/// Parses a PCM WAV duration (ms) from a header prefix slice without requiring or clamping to the
-/// full `data` chunk payload.
-#[must_use]
-pub fn parse_wav_header_duration_ms(bytes: &[u8]) -> Option<f64> {
-    if bytes.get(0..4)? != b"RIFF" || bytes.get(8..12)? != b"WAVE" {
-        return None;
-    }
-    let mut pos = 12usize;
-    let mut fmt = None;
-    while pos.checked_add(8).is_some_and(|end| end <= bytes.len()) {
-        let id = &bytes[pos..pos + 4];
-        let len = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().ok()?) as usize;
-        let body = pos + 8;
-        if id == b"fmt " {
-            if body.checked_add(16).is_none_or(|end| end > bytes.len()) {
-                return None;
-            }
-            let format = u16::from_le_bytes(bytes[body..body + 2].try_into().ok()?);
-            let channels = u16::from_le_bytes(bytes[body + 2..body + 4].try_into().ok()?);
-            let sample_rate = u32::from_le_bytes(bytes[body + 4..body + 8].try_into().ok()?);
-            let bits = u16::from_le_bytes(bytes[body + 14..body + 16].try_into().ok()?);
-            if format != 1 || !(1..=2).contains(&channels) || !matches!(bits, 8 | 16) {
-                return None;
-            }
-            fmt = Some((channels, sample_rate, bits));
-        } else if id == b"data" {
-            let (channels, sample_rate, bits) = fmt?;
-            return pcm_wav_duration_ms(channels, sample_rate, bits, len);
-        }
-        let padded = len.checked_add(len & 1)?;
-        pos = body.checked_add(padded)?;
-    }
-    None
-}
-
-/// Header-only PCM WAV duration probe from any [`Read`] stream: reads RIFF/chunk headers
-/// up to the 8-byte `data` chunk header (bounded by [`MAX_WAV_HEADER_SCAN_BYTES`]) and returns
-/// immediately without reading any PCM sample payload.
-pub fn probe_wav_duration_ms_from_reader<R: Read>(reader: &mut R) -> Option<f64> {
-    let mut riff = [0u8; 12];
-    reader.read_exact(&mut riff).ok()?;
-    if &riff[0..4] != b"RIFF" || &riff[8..12] != b"WAVE" {
-        return None;
-    }
-    let mut scanned = riff.len();
-    let mut fmt = None;
-    let mut skip_buf = [0u8; 256];
-
-    loop {
-        scanned = scanned.checked_add(8)?;
-        if scanned > MAX_WAV_HEADER_SCAN_BYTES {
-            return None;
-        }
-        let mut hdr = [0u8; 8];
-        reader.read_exact(&mut hdr).ok()?;
-        let id = &hdr[0..4];
-        let len = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]) as usize;
-        if id == b"data" {
-            let (channels, sample_rate, bits) = fmt?;
-            return pcm_wav_duration_ms(channels, sample_rate, bits, len);
-        }
-        let padded = len.checked_add(len & 1)?;
-        scanned = scanned.checked_add(padded)?;
-        if scanned > MAX_WAV_HEADER_SCAN_BYTES {
-            return None;
-        }
-        if id == b"fmt " {
-            if len < 16 {
-                return None;
-            }
-            let mut fmt_buf = [0u8; 16];
-            reader.read_exact(&mut fmt_buf).ok()?;
-            let format = u16::from_le_bytes([fmt_buf[0], fmt_buf[1]]);
-            let channels = u16::from_le_bytes([fmt_buf[2], fmt_buf[3]]);
-            let sample_rate = u32::from_le_bytes([fmt_buf[4], fmt_buf[5], fmt_buf[6], fmt_buf[7]]);
-            let bits = u16::from_le_bytes([fmt_buf[14], fmt_buf[15]]);
-            if format != 1 || !(1..=2).contains(&channels) || !matches!(bits, 8 | 16) {
-                return None;
-            }
-            fmt = Some((channels, sample_rate, bits));
-            let mut rem = padded - 16;
-            while rem > 0 {
-                let take = rem.min(skip_buf.len());
-                reader.read_exact(&mut skip_buf[..take]).ok()?;
-                rem -= take;
-            }
-        } else {
-            let mut rem = padded;
-            while rem > 0 {
-                let take = rem.min(skip_buf.len());
-                reader.read_exact(&mut skip_buf[..take]).ok()?;
-                rem -= take;
-            }
-        }
-    }
-}
-
 /// One sound payload read off the main thread during map load.
 #[derive(Debug, Clone)]
 pub enum PrefetchedSoundPayload {
@@ -415,6 +215,25 @@ pub enum PrefetchedSoundPayload {
     /// Non-PCM format (`.ogg`, compressed `.wav`) awaiting temporary [`EmbeddedAssetRegistry`]
     /// staging for Symphonia decoding.
     Encoded { vfs_path: String, bytes: Vec<u8> },
+}
+
+impl PrefetchedSoundPayload {
+    fn from_bytes(path: String, bytes: Vec<u8>) -> Self {
+        if path.ends_with(".wav")
+            && let Some(info) = parse_wav_header(&bytes)
+        {
+            Self::PcmWav {
+                wav_path: path,
+                bytes: Arc::from(bytes),
+                duration_ms: info.duration_ms(),
+            }
+        } else {
+            Self::Encoded {
+                vfs_path: path,
+                bytes,
+            }
+        }
+    }
 }
 
 /// Batch of server-registered (`CS_SOUNDS`) and map-speaker sounds read from [`Vfs`] off the main
@@ -514,14 +333,6 @@ pub fn collect_map_precache_sound_paths(
 pub fn prefetch_sounds_from_vfs(vfs: &Arc<Vfs>, raw_paths: &[String]) -> PrefetchedSounds {
     let vfs_ptr = Arc::as_ptr(vfs) as usize;
     let vfs_sig = vfs.active_layer_signature();
-    if raw_paths.is_empty() {
-        return PrefetchedSounds {
-            vfs_ptr,
-            vfs_sig,
-            ..PrefetchedSounds::default()
-        };
-    }
-
     let mut keys: Vec<String> = raw_paths
         .iter()
         .map(|raw| normalize_sound_path(raw))
@@ -538,52 +349,17 @@ pub fn prefetch_sounds_from_vfs(vfs: &Arc<Vfs>, raw_paths: &[String]) -> Prefetc
         if total_bytes >= MAX_PRECACHE_SOUND_TOTAL_BYTES {
             break;
         }
-        let mut found = false;
-        let mut skipped_for_budget = false;
-        for candidate in candidate_vfs_paths(&key) {
-            match read_sound_bytes(vfs, &candidate) {
-                Ok(bytes) if !bytes.is_empty() => {
-                    found = true;
-                    let byte_len = bytes.len();
-                    if byte_len > MAX_PRECACHE_SOUND_FILE_BYTES
-                        || total_bytes.saturating_add(byte_len) > MAX_PRECACHE_SOUND_TOTAL_BYTES
-                    {
-                        skipped_for_budget = true;
-                        break;
-                    }
-                    total_bytes = total_bytes.saturating_add(byte_len);
-                    if candidate.ends_with(".wav")
-                        && let Some(info) = parse_wav_header(&bytes)
-                    {
-                        entries.push((
-                            key.clone(),
-                            PrefetchedSoundPayload::PcmWav {
-                                wav_path: candidate,
-                                bytes: Arc::from(bytes),
-                                duration_ms: info.duration_ms(),
-                            },
-                        ));
-                    } else {
-                        entries.push((
-                            key.clone(),
-                            PrefetchedSoundPayload::Encoded {
-                                vfs_path: candidate,
-                                bytes,
-                            },
-                        ));
-                    }
-                    break;
-                }
-                Ok(_) => {
-                    found = false;
-                    break;
-                }
-                Err(_) => continue,
-            }
-        }
-        if !found && !skipped_for_budget {
+        let Ok((path, bytes)) = read_sound_candidate(vfs, &key) else {
             missing.push(key);
+            continue;
+        };
+        if bytes.len() > MAX_PRECACHE_SOUND_FILE_BYTES
+            || total_bytes.saturating_add(bytes.len()) > MAX_PRECACHE_SOUND_TOTAL_BYTES
+        {
+            continue;
         }
+        total_bytes += bytes.len();
+        entries.push((key, PrefetchedSoundPayload::from_bytes(path, bytes)));
     }
 
     PrefetchedSounds {
@@ -1024,7 +800,7 @@ impl SoundCache {
         &mut self,
         raw_path: &str,
         vfs: Option<&Vfs>,
-        mut assets: Option<&mut Assets<AudioSample>>,
+        assets: Option<&mut Assets<AudioSample>>,
         out_rate: Option<NonZeroU32>,
         embedded: Option<&EmbeddedAssetRegistry>,
         asset_server: Option<&AssetServer>,
@@ -1049,71 +825,32 @@ impl SoundCache {
             return Some(handle.clone());
         }
 
-        // Hit shared PCM WAV bytes already read by background precaching, streaming playback, or
-        // a duration probe before touching the VFS.
-        if let Some(wav_path) = wav_vfs_path(key)
+        // Background precaching, streaming or a duration probe may already own the PCM bytes.
+        let pcm = if let Some(wav_path) = wav_vfs_path(key)
             && let Some((bytes, dur)) = self.wav_bytes.get(wav_path.as_ref()).cloned()
         {
             self.insert_duration_ms(wav_path.as_ref(), dur);
-            if let (Some(assets), Some(rate)) = (assets.as_deref_mut(), out_rate)
-                && let Some(res) = StreamedWav::new(bytes, rate)
-            {
-                let handle = assets.add(AudioSample::new(res, rate));
-                self.loaded_rate = Some(rate);
-                self.loaded.insert(key.to_owned(), handle.clone());
-                return Some(handle);
-            }
-            if assets.is_some() && out_rate.is_none() {
-                return None;
-            }
-            self.record_missing_with_level(
-                key,
-                "audio sample storage not initialized",
-                warn_if_missing,
-            );
-            return None;
-        }
-
-        // Hit background-prefetched non-PCM bytes before touching the VFS.
-        if let Some((candidate, bytes)) = self.prefetched_encoded.remove(key) {
-            if let (Some(embedded), Some(asset_server)) = (embedded, asset_server) {
-                return match self.stage_embedded(
-                    &candidate,
-                    bytes,
-                    out_rate,
-                    embedded,
-                    asset_server,
-                ) {
-                    Ok(handle) => {
-                        self.loaded.insert(key.to_owned(), handle.clone());
-                        Some(handle)
+            bytes
+        } else {
+            let prefetched = self.prefetched_encoded.remove(key);
+            let was_prefetched = prefetched.is_some();
+            let payload = if let Some((vfs_path, bytes)) = prefetched {
+                PrefetchedSoundPayload::Encoded { vfs_path, bytes }
+            } else {
+                let Some(vfs) = vfs else {
+                    if warn_if_missing {
+                        self.record_missing(key, "audio VFS not initialized");
                     }
+                    return None;
+                };
+                let (path, bytes) = match read_sound_candidate(vfs, key) {
+                    Ok(sound) => sound,
                     Err(reason) => {
                         self.record_missing_with_level(key, reason, warn_if_missing);
-                        None
+                        return None;
                     }
                 };
-            }
-            self.prefetched_encoded
-                .insert(key.to_owned(), (candidate, bytes));
-            self.record_missing_with_level(
-                key,
-                "audio asset server not initialized for non-PCM format",
-                warn_if_missing,
-            );
-            return None;
-        }
-
-        let Some(vfs) = vfs else {
-            if warn_if_missing {
-                self.record_missing(key, "audio VFS not initialized");
-            }
-            return None;
-        };
-
-        for candidate in candidate_vfs_paths(key) {
-            match read_sound_bytes(vfs, &candidate) {
-                Ok(bytes) if bytes.len() > MAX_SOUND_FILE_BYTES => {
+                if bytes.len() > MAX_SOUND_FILE_BYTES {
                     self.record_missing_with_level(
                         key,
                         "audio file exceeds size cap",
@@ -1121,36 +858,25 @@ impl SoundCache {
                     );
                     return None;
                 }
-                Ok(bytes) if !bytes.is_empty() => {
-                    if candidate.ends_with(".wav")
-                        && let Some(info) = parse_wav_header(&bytes)
-                    {
-                        let dur = info.duration_ms();
-                        let arc_bytes: Arc<[u8]> = Arc::from(bytes);
-                        self.insert_duration_ms(&candidate, dur);
-                        self.wav_bytes
-                            .insert(candidate, (Arc::clone(&arc_bytes), dur));
-                        if let (Some(assets), Some(rate)) = (assets.as_deref_mut(), out_rate)
-                            && let Some(res) = StreamedWav::new(arc_bytes, rate)
-                        {
-                            let handle = assets.add(AudioSample::new(res, rate));
-                            self.loaded_rate = Some(rate);
-                            self.loaded.insert(key.to_owned(), handle.clone());
-                            return Some(handle);
-                        }
-                        // Output SampleRate not published yet: retry once the audio stream starts.
-                        if assets.is_some() && out_rate.is_none() {
-                            return None;
-                        }
-                        self.record_missing_with_level(
-                            key,
-                            "audio sample storage not initialized",
-                            warn_if_missing,
-                        );
-                        return None;
-                    }
-
+                PrefetchedSoundPayload::from_bytes(path, bytes)
+            };
+            match payload {
+                PrefetchedSoundPayload::PcmWav {
+                    wav_path,
+                    bytes,
+                    duration_ms,
+                } => {
+                    self.insert_duration_ms(&wav_path, duration_ms);
+                    self.wav_bytes
+                        .insert(wav_path, (Arc::clone(&bytes), duration_ms));
+                    bytes
+                }
+                PrefetchedSoundPayload::Encoded { vfs_path, bytes } => {
                     let (Some(embedded), Some(asset_server)) = (embedded, asset_server) else {
+                        if was_prefetched {
+                            self.prefetched_encoded
+                                .insert(key.to_owned(), (vfs_path, bytes));
+                        }
                         self.record_missing_with_level(
                             key,
                             "audio asset server not initialized for non-PCM format",
@@ -1159,7 +885,7 @@ impl SoundCache {
                         return None;
                     };
                     return match self.stage_embedded(
-                        &candidate,
+                        &vfs_path,
                         bytes,
                         out_rate,
                         embedded,
@@ -1175,25 +901,30 @@ impl SoundCache {
                         }
                     };
                 }
-                Ok(_) => {
-                    self.record_missing_with_level(
-                        key,
-                        "audio file in VFS is empty",
-                        warn_if_missing,
-                    );
-                    return None;
-                }
-                Err(_) => continue,
             }
+        };
+        // Retry once the audio stream publishes its output rate.
+        if assets.is_some() && out_rate.is_none() {
+            return None;
         }
-
-        self.record_missing_with_level(key, "not found in VFS", warn_if_missing);
+        if let (Some(assets), Some(rate)) = (assets, out_rate)
+            && let Some(res) = StreamedWav::new(pcm, rate)
+        {
+            let handle = assets.add(AudioSample::new(res, rate));
+            self.loaded_rate = Some(rate);
+            self.loaded.insert(key.to_owned(), handle.clone());
+            return Some(handle);
+        }
+        self.record_missing_with_level(
+            key,
+            "audio sample storage not initialized",
+            warn_if_missing,
+        );
         None
     }
 
     /// Stages non-PCM audio bytes into [`EmbeddedAssetRegistry`] and schedules them for automatic
-    /// removal once decoding finishes. Streams whose decoded size exceeds
-    /// [`MAX_DECODED_SOUND_BYTES`] (or that cannot be probed) are rejected with the reason.
+    /// removal once decoding finishes. Rejects streams over budget or that cannot be probed.
     fn stage_embedded(
         &mut self,
         candidate: &str,

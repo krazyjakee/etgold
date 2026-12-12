@@ -22,7 +22,9 @@ use etgold_physics::{TANK_SPEC, TRANSPORT_TRUCK_SPEC, VehicleType};
 use glam::Vec3;
 
 use crate::glb::{GeoAccum, GlbBuilder};
-use crate::manifest::{MAX_WORLD_VEHICLES, WorldVehicleSpec};
+use crate::manifest::{
+    MAX_WORLD_VEHICLES, WorldVehicleSpec, clean_pack_path, is_allowed_stock_path,
+};
 use crate::{ModkitError, SOURCE_DIR, collect_files, io_err};
 
 /// File suffix for data-driven vehicle definitions (`vehicles/<name>.vehicle.toml`).
@@ -78,16 +80,6 @@ pub fn is_vehicle_def_file(path: &Path) -> bool {
         })
 }
 
-fn clean_rel_path(pack_dir: &Path, rel: &Path) -> PathBuf {
-    let mut out = pack_dir.to_path_buf();
-    for c in rel.components() {
-        if let Component::Normal(part) = c {
-            out.push(part);
-        }
-    }
-    out
-}
-
 fn normalize_disk_key(path: &Path) -> String {
     path.components()
         .filter_map(|c| match c {
@@ -111,7 +103,7 @@ pub fn discover_vehicle_def_sources(
     let mut by_key: BTreeMap<String, PathBuf> = BTreeMap::new();
 
     for entry in explicit {
-        let full = clean_rel_path(pack_dir, &entry.definition);
+        let full = clean_pack_path(pack_dir, &entry.definition);
         by_key.entry(normalize_disk_key(&full)).or_insert(full);
     }
 
@@ -127,7 +119,7 @@ pub fn discover_vehicle_def_sources(
         files.sort();
         for path in files {
             if is_vehicle_def_file(&path) {
-                let norm = clean_rel_path(pack_dir, path.strip_prefix(pack_dir).unwrap_or(&path));
+                let norm = clean_pack_path(pack_dir, path.strip_prefix(pack_dir).unwrap_or(&path));
                 by_key.entry(normalize_disk_key(&norm)).or_insert(norm);
             }
         }
@@ -278,24 +270,12 @@ fn validate_vehicle_collision_and_probes(
     Ok(())
 }
 
-fn is_allowed_stock_vfs(vfs_path: &str, allow_stock_paths: &[String]) -> bool {
-    let lower = vfs_path.to_ascii_lowercase();
-    allow_stock_paths.iter().any(|allowed| {
-        let allowed_lower = allowed.to_ascii_lowercase();
-        if allowed_lower.ends_with('/') {
-            lower.starts_with(&allowed_lower)
-        } else {
-            lower == allowed_lower
-        }
-    })
-}
-
 fn is_allowed_vehicle_stock_model(
     vfs_path: &str,
     allow_stock_models: bool,
     allow_stock_paths: &[String],
 ) -> bool {
-    if is_allowed_stock_vfs(vfs_path, allow_stock_paths) {
+    if is_allowed_stock_path(vfs_path, allow_stock_paths) {
         return true;
     }
     if !allow_stock_models {
@@ -357,7 +337,7 @@ pub fn validate_vehicle_def_assets(
         let stock_audio = allow_stock_models && path.to_ascii_lowercase().starts_with("sound/");
         if !has_packaged_file(path)
             && !stock_audio
-            && !is_allowed_stock_vfs(path, allow_stock_paths)
+            && !is_allowed_stock_path(path, allow_stock_paths)
         {
             let expected = pack_dir.join(SOURCE_DIR).join(path);
             return Err(ModkitError::Content(format!(
@@ -422,7 +402,7 @@ pub fn validate_vehicle_def_assets(
     ] {
         if let Some(path) = opt
             && !has_packaged_file(path)
-            && !is_allowed_stock_vfs(path, allow_stock_paths)
+            && !is_allowed_stock_path(path, allow_stock_paths)
         {
             let expected = pack_dir.join(SOURCE_DIR).join(path);
             return Err(ModkitError::Content(format!(

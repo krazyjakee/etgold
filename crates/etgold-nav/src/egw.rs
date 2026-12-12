@@ -1,8 +1,8 @@
 //! ETGold World (`.egw`) tiled `ENAV1` navigation mesh baker.
 
 use etgold_bsp::navmesh::{
-    ENAV_FORMAT_VERSION, EgwNavMesh, MAX_NAV_OFFMESH_LINKS, MAX_NAV_TILES, NAV_AREA_CROUCH,
-    NAV_AREA_DOORWAY, NAV_AREA_PRONE, NAV_AREA_WALKABLE, NAV_AREA_WATER,
+    ENAV_FORMAT_VERSION, EgwNavMesh, MAX_NAV_OFFMESH_LINKS, NAV_AREA_CROUCH, NAV_AREA_DOORWAY,
+    NAV_AREA_PRONE, NAV_AREA_WALKABLE, NAV_AREA_WATER,
 };
 use etgold_bsp::{
     EgwBrushPlane, EgwCollisionBrush, EgwHeightfieldCutoutMask, EgwHeightfieldTileData,
@@ -258,8 +258,10 @@ fn compute_tile_grid(manifest: &EgwManifest, config: &NavBakeConfig) -> Option<T
     let mut min_z = f32::INFINITY;
     let mut max_z = f32::NEG_INFINITY;
 
-    let mut tile_origin_anchor: Option<[f32; 2]> = None;
-    let mut default_tile_size = DEFAULT_NAV_TILE_SIZE;
+    let mut default_tile_size = manifest
+        .tiles
+        .first()
+        .map_or(DEFAULT_NAV_TILE_SIZE, |tile| tile.tile_size);
 
     for tile in &manifest.tiles {
         min_x = min_x.min(tile.origin_xy[0]);
@@ -268,17 +270,7 @@ fn compute_tile_grid(manifest: &EgwManifest, config: &NavBakeConfig) -> Option<T
         max_y = max_y.max(tile.origin_xy[1] + tile.tile_size);
         min_z = min_z.min(tile.min_z);
         max_z = max_z.max(tile.max_z);
-        match tile_origin_anchor {
-            None => {
-                tile_origin_anchor = Some(tile.origin_xy);
-                default_tile_size = tile.tile_size;
-            }
-            Some(ref mut anchor) => {
-                anchor[0] = anchor[0].min(tile.origin_xy[0]);
-                anchor[1] = anchor[1].min(tile.origin_xy[1]);
-                default_tile_size = default_tile_size.min(tile.tile_size);
-            }
-        }
+        default_tile_size = default_tile_size.min(tile.tile_size);
     }
 
     let has_tiles = !manifest.tiles.is_empty();
@@ -317,60 +309,19 @@ fn compute_tile_grid(manifest: &EgwManifest, config: &NavBakeConfig) -> Option<T
     } else {
         default_tile_size
     };
-    let mut tile_size = config.tile_size.unwrap_or(auto_tile_size).max(64.0);
+    let tile_size = config.tile_size.unwrap_or(auto_tile_size).max(64.0);
 
-    let origin_xy = if let Some(anchor) = tile_origin_anchor {
-        let shift_x = ((anchor[0] - min_x) / tile_size).ceil().max(0.0);
-        let shift_y = ((anchor[1] - min_y) / tile_size).ceil().max(0.0);
-        [
-            anchor[0] - shift_x * tile_size,
-            anchor[1] - shift_y * tile_size,
-        ]
-    } else {
-        [min_x, min_y]
-    };
-
+    let origin_xy = [min_x, min_y];
     let span_x = (max_x - origin_xy[0]).max(tile_size);
     let span_y = (max_y - origin_xy[1]).max(tile_size);
-    let mut cols = ((span_x / tile_size) - 1e-4).ceil().max(1.0) as usize;
-    let mut rows = ((span_y / tile_size) - 1e-4).ceil().max(1.0) as usize;
-    while cols.saturating_mul(rows) > MAX_NAV_TILES {
-        tile_size *= 2.0;
-        cols = ((span_x / tile_size) - 1e-4).ceil().max(1.0) as usize;
-        rows = ((span_y / tile_size) - 1e-4).ceil().max(1.0) as usize;
-    }
-
-    let mut cells_per_tile = (tile_size / config.cell_size)
-        .round()
-        .clamp(4.0, config.max_cells_per_tile_axis as f32) as usize;
-    while cols
-        .saturating_mul(cells_per_tile)
-        .saturating_mul(rows.saturating_mul(cells_per_tile))
-        > config.budget.max_total_columns
-    {
-        if cells_per_tile > 4 {
-            cells_per_tile = (cells_per_tile / 2).max(4);
-        } else {
-            tile_size *= 2.0;
-            cols = ((span_x / tile_size) - 1e-4).ceil().max(1.0) as usize;
-            rows = ((span_y / tile_size) - 1e-4).ceil().max(1.0) as usize;
-            if cols == 1 && rows == 1 {
-                break;
-            }
-        }
-    }
-    let cell_size = tile_size / cells_per_tile as f32;
-
-    Some(TileGridSpec {
+    Some(TileGridSpec::fit_budget(
+        config,
         origin_xy,
+        [span_x, span_y],
         tile_size,
-        cols,
-        rows,
-        cells_per_tile,
-        cell_size,
         min_z,
         max_z,
-    })
+    ))
 }
 
 fn index_brushes_by_tile(manifest: &EgwManifest, grid: &TileGridSpec, pad: f32) -> Vec<Vec<usize>> {

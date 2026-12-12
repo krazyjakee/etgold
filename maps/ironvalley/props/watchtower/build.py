@@ -40,7 +40,6 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
 import math
 import sys
 from pathlib import Path
@@ -61,14 +60,6 @@ sys.path.insert(0, str(REPO_ROOT / ".agents" / "skills" / "etgold-prop-pipeline"
 import blender_prop_lib as prop_lib  # noqa: E402
 
 PROP_NAME = PROP_DIR.name
-
-
-def parse_args() -> argparse.Namespace:
-    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
-    p = argparse.ArgumentParser()
-    p.add_argument("--preview-manifest", help="JSON manifest from et_textures.py extract")
-    p.add_argument("--skip-preview", action="store_true")
-    return p.parse_args(argv)
 
 
 def _link_bmesh(name: str, bm: bmesh.BMesh, material: bpy.types.Material) -> bpy.types.Object:
@@ -1442,7 +1433,7 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
 
 
 def main() -> None:
-    args = parse_args()
+    args = prop_lib.parse_build_args()
     preview_manifest = prop_lib.load_preview_manifest(args.preview_manifest)
 
     # 1. Build LOD0 with preview textures attached -> render preview.png -> export LOD0 GLB

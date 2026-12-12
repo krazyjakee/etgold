@@ -78,11 +78,6 @@ def parse_bsp_references(bsp_bytes: bytes) -> tuple[set[str], set[str], set[str]
     return shaders, models, skins
 
 
-def parse_bsp_shaders_and_models(bsp_bytes: bytes) -> tuple[set[str], set[str]]:
-    shaders, models, _ = parse_bsp_references(bsp_bytes)
-    return shaders, models
-
-
 def parse_skin_shaders(skin_text: str) -> set[str]:
     out: set[str] = set()
     for raw_line in skin_text.splitlines():

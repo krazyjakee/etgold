@@ -18,11 +18,13 @@ Conventions enforced automatically:
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
+import sys
 import tempfile
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Callable, Iterable, Sequence
 
 import bmesh
 import bpy
@@ -47,6 +49,28 @@ VALID_COL_SURFACES = frozenset(
 
 PREVIEW_ONLY_PROP = "_etgold_preview_only_image"
 SWAY_COLOR_ATTR = "ETGOLD_SWAY"
+
+
+def parse_build_args() -> argparse.Namespace:
+    """Read prop options after Blender's argument separator."""
+    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--preview-manifest", help="JSON manifest from et_textures.py extract")
+    parser.add_argument("--skip-preview", action="store_true")
+    return parser.parse_args(argv)
+
+
+def build_static_prop(prop_dir: Path, name: str, build_geometry: Callable[..., None]) -> None:
+    """Build both levels of detail, keeping collision and the preview on LOD0."""
+    args = parse_build_args()
+    manifest = load_preview_manifest(args.preview_manifest)
+    build_geometry(manifest, lod1=False)
+    if not args.skip_preview:
+        render_preview_sheet(prop_dir / "preview.png", panel_size=384, samples=16)
+    export_glb(prop_dir / f"{name}.glb", include_collision=True)
+
+    build_geometry(manifest, lod1=True)
+    export_glb(prop_dir / f"{name}_lod1.glb", include_collision=False)
 
 
 def reset_scene() -> None:

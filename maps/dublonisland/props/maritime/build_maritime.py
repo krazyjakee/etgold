@@ -39,11 +39,6 @@ TEX = HERE / "textures"
 OUT_DIR = K.MAP_DIR / "src" / "models" / "dublonisland" / "props"
 
 
-def prism_chain(b: BB, mat, pts, w, lod="both"):
-    for a, c in zip(pts[:-1], pts[1:]):
-        b.items.append((mat, "prism", (tuple(a), tuple(c), w, w), None, False, lod))
-
-
 def strut(b: BB, mat, a, c, w, lod="both"):
     b.items.append((mat, "prism", (tuple(a), tuple(c), w, w), None, False, lod))
 

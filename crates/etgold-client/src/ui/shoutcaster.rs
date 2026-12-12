@@ -233,24 +233,7 @@ pub fn player_row_text(
     )
 }
 
-/// Resolves the active HUD scale (`cg_hudScale` cvar / [`HudViewModel::hud_scale`]) so the
-/// shoutcaster overlay matches `hud_editor` when `cg_hudScale != 1.0`.
-#[must_use]
-pub fn shoutcaster_hud_scale(cvars: &CvarRegistry, hud: Option<&HudViewModel>) -> f32 {
-    let cvar = cvars
-        .get_f32("cg_hudScale")
-        .filter(|s| s.is_finite() && *s > 0.0);
-    let vm = hud
-        .map(|h| h.hud_scale)
-        .filter(|s| s.is_finite() && *s > 0.0);
-    match (cvar, vm) {
-        (Some(c), _) if (c - 1.0).abs() > f32::EPSILON => c,
-        (_, Some(v)) if (v - 1.0).abs() > f32::EPSILON => v,
-        (Some(c), _) => c,
-        (None, Some(v)) => v,
-        (None, None) => 1.0,
-    }
-}
+pub use crate::ui::hud::overlay_hud_scale as shoutcaster_hud_scale;
 
 #[allow(clippy::too_many_arguments)]
 fn render_shoutcaster_overlay_system(

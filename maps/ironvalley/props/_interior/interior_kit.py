@@ -19,7 +19,6 @@ Usage from a prop build.py:
 
 from __future__ import annotations
 
-import json
 import math
 import subprocess
 import sys
@@ -326,10 +325,6 @@ def drape(acc: Acc, x0: float, x1: float, y0: float, y1: float, height: Callable
     grid_solid(acc, nx, ny, top, bot, smooth=smooth)
 
 
-def plank_box(acc: Acc, lo, hi, *, bevel: float = 0.3) -> None:
-    acc.box_minmax(lo, hi, bevel=bevel)
-
-
 def col_box(label: str, lo, hi, *, surface: str = "wood", rot_z: float = 0.0) -> None:
     mk.col_box_minmax(label, lo, hi, surface=surface, rot_z=rot_z)
 
@@ -512,19 +507,6 @@ def peg_rail(acc: Acc, pegs: Acc, *, width: float, z: float, back_y: float, n: i
 
 def col_hull(label: str, points, *, surface: str = "", clip: bool = False) -> None:
     prop_lib.add_col_hull(label, points, surface=surface, clip=clip)
-
-
-def col_from_height(label: str, height: Callable[[float, float], float], x0: float, x1: float, y0: float, y1: float, *,
-                    nx: int = 4, ny: int = 3, surface: str = "", inset: float = 0.5) -> None:
-    """Convex hull under a heightfield region (top samples + their floor footprint), shrunk by `inset` in Z."""
-    pts = []
-    for i in range(nx):
-        for j in range(ny):
-            x = x0 + (x1 - x0) * i / (nx - 1)
-            y = y0 + (y1 - y0) * j / (ny - 1)
-            pts.append((x, y, max(1.0, height(x, y) - inset)))
-    pts += [(x0, y0, 0.0), (x1, y0, 0.0), (x0, y1, 0.0), (x1, y1, 0.0)]
-    prop_lib.add_col_hull(label, pts, surface=surface)
 
 
 def arg(name: str, default: float) -> float:

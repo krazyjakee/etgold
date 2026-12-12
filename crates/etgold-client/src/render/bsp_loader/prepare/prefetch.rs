@@ -4,50 +4,20 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use etgold_bsp::BspMap;
-use etgold_models::{
-    GlbLimits, GlbScene, Md3LodSet, MdsModel, SkinMapping, glb_override_path, mesh_path_candidates,
-};
+use etgold_models::{GlbLimits, GlbScene, Md3LodSet, MdsModel, SkinMapping};
 use etgold_vfs::Vfs;
 
 use super::batch::{join_scoped, parallel_map_chunks};
 use crate::render::bsp_loader::MapPrecacheLists;
 use crate::render::characters::CharacterCache;
+use crate::render::models::{
+    glb_override_available_in_vfs, is_mds_model_path, is_vertex_model_path,
+};
 use crate::render::weapons::WeaponAssetCache;
 
 /// Maximum number of parsed CPU `Md3LodSet` / `GlbScene` entries retained across map switches on
 /// the same VFS before trimming back to the current map's active set.
 const MAX_RETAINED_CPU_MODELS: usize = 512;
-
-use crate::render::coords::ends_with_ignore_ascii_case;
-
-#[inline]
-fn is_vertex_model_path(path: &str) -> bool {
-    ends_with_ignore_ascii_case(path, ".md3") || ends_with_ignore_ascii_case(path, ".mdc")
-}
-
-#[inline]
-fn is_mds_model_path(path: &str) -> bool {
-    ends_with_ignore_ascii_case(path, ".mds")
-}
-
-/// O(1) VFS priority check for whether `path` (`.md3`/`.mdc`) has an active sibling `.glb`
-/// override, avoiding disk/archive reads when none exists.
-fn glb_override_eligible_in_vfs(vfs: &Vfs, path: &str) -> bool {
-    let Some(glb_path) = glb_override_path(path) else {
-        return false;
-    };
-    let Some([md3_path, mdc_path]) = mesh_path_candidates(path) else {
-        return false;
-    };
-    let Some(override_prio) = vfs.priority(&glb_path) else {
-        return false;
-    };
-    let highest_base = [md3_path.as_str(), mdc_path.as_str()]
-        .into_iter()
-        .filter_map(|p| vfs.priority(p))
-        .min_by_key(|p| p.rank());
-    !highest_base.is_some_and(|base| !override_prio.is_at_least(base))
-}
 
 /// Loads a `misc_gamemodel` / `CS_MODELS` LOD set keyed by its lowercase VFS path.
 fn load_gamemodel(vfs: &Vfs, path: String) -> Option<(String, Arc<Md3LodSet>)> {
@@ -291,7 +261,7 @@ pub(super) fn prefetch_models(
                 let md3_is_animated = cached_gamemodels
                     .get(*lower)
                     .is_some_and(|set| set.lods.first().is_some_and(|m| m.frames.len() > 1));
-                !md3_is_animated && glb_override_eligible_in_vfs(vfs, path)
+                !md3_is_animated && glb_override_available_in_vfs(vfs, path)
             })
             .map(|(_, path)| path.clone())
             .collect();

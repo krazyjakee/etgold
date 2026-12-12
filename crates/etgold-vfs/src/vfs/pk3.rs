@@ -470,7 +470,11 @@ pub(super) fn index_pk3(
     let has_duplicate_names = archive.has_duplicate_names();
     let mut crc_bytes = if has_duplicate_names {
         let mut cd_reader = archive.clone().into_inner();
-        collect_central_dir_crc_bytes(&mut cd_reader, archive.central_directory_start())?
+        collect_central_dir_crc_bytes(
+            &mut cd_reader,
+            archive.central_directory_start(),
+            Some(MAX_PK3_ENTRIES),
+        )?
     } else {
         Vec::with_capacity(archive.len().saturating_mul(4))
     };
@@ -671,9 +675,10 @@ const ZIP_CDFH_SIGNATURE: [u8; 4] = [0x50, 0x4b, 0x01, 0x02];
 /// which lists `ui/version_generated.h` twice). id Tech 3's `FS_LoadZipFile` walks every raw
 /// central-directory record via minizip (`unzGoToFirstFile` / `unzGoToNextFile`), so duplicate
 /// entries must remain in `fs_headerLongs` for `sv_referencedPaks` / `sv_paks` checksums to match.
-fn collect_central_dir_crc_bytes<R: Read + Seek>(
+pub(crate) fn collect_central_dir_crc_bytes<R: Read + Seek>(
     reader: &mut R,
     cd_start: u64,
+    raw_entry_limit: Option<usize>,
 ) -> Result<Vec<u8>, VfsError> {
     reader.seek(SeekFrom::Start(cd_start))?;
     let mut crc_bytes = Vec::new();
@@ -693,10 +698,12 @@ fn collect_central_dir_crc_bytes<R: Read + Seek>(
             break;
         }
         seen_entries += 1;
-        if seen_entries > MAX_PK3_ENTRIES {
+        if let Some(limit) = raw_entry_limit
+            && seen_entries > limit
+        {
             return Err(VfsError::CorruptArchive {
                 path: std::path::PathBuf::from("<central-directory>"),
-                reason: format!("central directory exceeds {MAX_PK3_ENTRIES} entries"),
+                reason: format!("central directory exceeds {limit} entries"),
             });
         }
         reader.read_exact(&mut fixed)?;
@@ -783,7 +790,7 @@ pub fn pk3_file_checksum(path: &Path) -> Result<i32, VfsError> {
     let crc_bytes = if archive.has_duplicate_names() {
         let cd_start = archive.central_directory_start();
         let mut reader = archive.into_inner();
-        collect_central_dir_crc_bytes(&mut reader, cd_start)?
+        collect_central_dir_crc_bytes(&mut reader, cd_start, Some(MAX_PK3_ENTRIES))?
     } else {
         let mut crc_bytes = Vec::with_capacity(archive.len().saturating_mul(4));
         for i in 0..archive.len() {

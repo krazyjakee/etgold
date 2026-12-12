@@ -12,7 +12,6 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
 import math
 import sys
 from pathlib import Path
@@ -42,9 +41,6 @@ TOWER_Z1 = 200.0
 TOWER_HALF_BOT = 46.0
 TOWER_HALF_TOP = 24.0
 TURNTABLE_Z0 = 200.0
-TURNTABLE_Z1 = 220.0
-CABIN_Z0 = 220.0
-CABIN_Z1 = 262.0
 
 DISH_PIVOT = Vector((0.0, 0.0, 294.0))
 DISH_TILT_DEG = 25.0
@@ -81,14 +77,6 @@ def dish_point(u: float, v: float, w: float) -> Vector:
 def dish_u(r: float) -> float:
     t = r / DISH_RADIUS
     return DISH_U_APEX + DISH_DEPTH * (t * t)
-
-
-def parse_args() -> argparse.Namespace:
-    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
-    p = argparse.ArgumentParser()
-    p.add_argument("--preview-manifest", help="JSON manifest from et_textures.py extract")
-    p.add_argument("--skip-preview", action="store_true")
-    return p.parse_args(argv)
 
 
 # ---------------------------------------------------------------------------
@@ -1015,20 +1003,5 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
         add_collision_hulls()
 
 
-def main() -> None:
-    args = parse_args()
-    preview_manifest = prop_lib.load_preview_manifest(args.preview_manifest)
-
-    # Build LOD0, render 2x2 verification sheet with preview textures, then export stripped GLB
-    build_geometry(preview_manifest, lod1=False)
-    if not args.skip_preview:
-        prop_lib.render_preview_sheet(PROP_DIR / "preview.png", panel_size=384, samples=16)
-    prop_lib.export_glb(PROP_DIR / f"{PROP_NAME}.glb", include_collision=True)
-
-    # Build and export LOD1 (no collision)
-    build_geometry(preview_manifest, lod1=True)
-    prop_lib.export_glb(PROP_DIR / f"{PROP_NAME}_lod1.glb", include_collision=False)
-
-
 if __name__ == "__main__":
-    main()
+    prop_lib.build_static_prop(PROP_DIR, PROP_NAME, build_geometry)

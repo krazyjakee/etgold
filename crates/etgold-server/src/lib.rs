@@ -27,6 +27,7 @@ pub mod interest;
 pub mod map_load_cache;
 pub mod master;
 pub mod objectives;
+mod persistence;
 pub mod punkbuster;
 pub mod pure;
 mod quicdl;

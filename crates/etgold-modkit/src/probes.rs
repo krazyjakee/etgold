@@ -23,6 +23,8 @@ use etgold_bsp::{
 use etgold_physics::{CONTENTS_PLAYERCLIP, CONTENTS_SOLID};
 use glam::Vec3;
 
+use crate::trenchbroom::entity_aabb;
+
 /// Single baked irradiance & sky-visibility probe cell (`EPV1`).
 pub type ProbeCell = etgold_bsp::egw::EgwProbeCell;
 
@@ -443,34 +445,6 @@ fn normalize_prefab_vfs_path(raw: &str) -> String {
         .replace('\\', "/")
         .trim_start_matches('/')
         .to_owned()
-}
-
-fn entity_aabb(ent: &BspEntity) -> Option<(Vec3, Vec3)> {
-    if let (Some(mins), Some(maxs)) = (
-        ent.get("mins").and_then(parse_vec3),
-        ent.get("maxs").and_then(parse_vec3),
-    ) && mins.is_finite()
-        && maxs.is_finite()
-        && mins.x < maxs.x
-        && mins.y < maxs.y
-        && mins.z < maxs.z
-    {
-        return Some((mins, maxs));
-    }
-    let origin = ent.origin().filter(|p| p.is_finite())?;
-    if let Some(size) = ent
-        .get("size")
-        .and_then(parse_vec3)
-        .filter(|s| s.is_finite() && s.x > 0.0 && s.y > 0.0 && s.z > 0.0)
-    {
-        let half = size * 0.5;
-        return Some((origin - half, origin + half));
-    }
-    let radius = ent
-        .get_f32("radius")
-        .filter(|r| r.is_finite() && *r > 0.0)?;
-    let half = Vec3::splat(radius);
-    Some((origin - half, origin + half))
 }
 
 fn aabb_within_hard_bounds(mins: Vec3, maxs: Vec3) -> bool {

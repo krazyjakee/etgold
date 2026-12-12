@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use etgold_bsp::navmesh::{NavMeshError, NavPolyRef};
+use etgold_bsp::navmesh::{MAX_NAV_TILES, NavMeshError, NavPolyRef};
 use etgold_physics::{
     CONTENTS_DONOTENTER, CONTENTS_LAVA, CONTENTS_PLAYERCLIP, CONTENTS_SLIME, CONTENTS_SOLID,
     CROUCH_MAXS, CROUCH_MINS, PRONE_MAXS, PRONE_MINS, STAND_MAXS, STAND_MINS,
@@ -386,6 +386,57 @@ pub(crate) struct TileGridSpec {
     pub(crate) cell_size: f32,
     pub(crate) min_z: f32,
     pub(crate) max_z: f32,
+}
+
+impl TileGridSpec {
+    /// Fit the tile count first, then coarsen cells before growing tiles again.
+    pub(crate) fn fit_budget(
+        config: &NavBakeConfig,
+        origin_xy: [f32; 2],
+        span_xy: [f32; 2],
+        mut tile_size: f32,
+        min_z: f32,
+        max_z: f32,
+    ) -> Self {
+        let dimensions =
+            |size: f32| span_xy.map(|span| ((span / size) - 1e-4).ceil().max(1.0) as usize);
+        let [mut cols, mut rows] = dimensions(tile_size);
+        while cols.saturating_mul(rows) > MAX_NAV_TILES {
+            tile_size *= 2.0;
+            [cols, rows] = dimensions(tile_size);
+        }
+
+        let mut cells_per_tile = (tile_size / config.cell_size)
+            .round()
+            .clamp(4.0, config.max_cells_per_tile_axis as f32)
+            as usize;
+        while cols
+            .saturating_mul(cells_per_tile)
+            .saturating_mul(rows.saturating_mul(cells_per_tile))
+            > config.budget.max_total_columns
+        {
+            if cells_per_tile > 4 {
+                cells_per_tile = (cells_per_tile / 2).max(4);
+            } else {
+                tile_size *= 2.0;
+                [cols, rows] = dimensions(tile_size);
+                if cols == 1 && rows == 1 {
+                    break;
+                }
+            }
+        }
+
+        Self {
+            origin_xy,
+            tile_size,
+            cols,
+            rows,
+            cells_per_tile,
+            cell_size: tile_size / cells_per_tile as f32,
+            min_z,
+            max_z,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

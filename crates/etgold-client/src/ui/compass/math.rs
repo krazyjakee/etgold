@@ -5,7 +5,8 @@ use glam::Vec2;
 
 use crate::ui::command_map::{AUTOMAP_ZOOM_DEFAULT, MapIcon, MapIconKind, MapIconPriority};
 use crate::ui::hud::HudAnchor;
-use crate::ui::state::HudViewModel;
+pub use crate::ui::hud::overlay_hud_scale as compass_hud_scale;
+pub(super) use crate::ui::hud::resolve_hud_scale;
 use crate::ui::theme;
 use crate::ui::virtual_screen::VirtualScreen;
 
@@ -265,29 +266,6 @@ pub const fn bevy_priority_accent_color(priority: MapIconPriority) -> Color {
         MapIconPriority::Primary => theme::ACCENT_GOLD,
         MapIconPriority::Normal => theme::TEXT_PARCHMENT,
     }
-}
-
-pub(super) fn resolve_hud_scale(cvar: Option<f32>, hud: Option<&HudViewModel>) -> f32 {
-    let vm = hud
-        .map(|h| h.hud_scale)
-        .filter(|s| s.is_finite() && *s > 0.0);
-    match (cvar, vm) {
-        (Some(c), _) if (c - 1.0).abs() > f32::EPSILON => c,
-        (_, Some(v)) if (v - 1.0).abs() > f32::EPSILON => v,
-        (Some(c), _) => c,
-        (None, Some(v)) => v,
-        (None, None) => 1.0,
-    }
-}
-
-/// Resolves the active HUD scale (`cg_hudScale` cvar / [`HudViewModel::hud_scale`]) so the
-/// compass stays aligned with `hud_editor` when `cg_hudScale != 1.0`.
-#[must_use]
-pub fn compass_hud_scale(cvars: &etgold_cvar::CvarRegistry, hud: Option<&HudViewModel>) -> f32 {
-    let cvar = cvars
-        .get_f32("cg_hudScale")
-        .filter(|s| s.is_finite() && *s > 0.0);
-    resolve_hud_scale(cvar, hud)
 }
 
 /// Generation-keyed compass cvar cache so steady-state frames skip `BTreeMap` name lookups.

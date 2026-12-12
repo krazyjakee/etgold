@@ -7,14 +7,12 @@ at -X, saw-cut heartwood face at +X, and two short broken branch stubs.
 
 from __future__ import annotations
 
-import argparse
 import math
 import sys
 from pathlib import Path
 
 import bmesh
 import bpy
-from mathutils import Euler, Matrix, Vector
 
 PROP_DIR = Path(__file__).resolve().parent
 REPO_ROOT = PROP_DIR
@@ -30,14 +28,6 @@ PROP_NAME = PROP_DIR.name
 
 VFS_BARK = "models/mapobjects/tree_temperate_sd/trunk_temperate"
 VFS_WOOD = "textures/castle_wood/cwood_c10"
-
-
-def parse_args() -> argparse.Namespace:
-    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
-    p = argparse.ArgumentParser()
-    p.add_argument("--preview-manifest", help="JSON manifest from et_textures.py extract")
-    p.add_argument("--skip-preview", action="store_true")
-    return p.parse_args(argv)
 
 
 def _make_materials(preview_manifest: dict[str, dict]):
@@ -209,7 +199,7 @@ def build_lod1(preview_manifest: dict[str, dict]) -> None:
 
 
 def main() -> None:
-    args = parse_args()
+    args = prop_lib.parse_build_args()
     preview_manifest = prop_lib.load_preview_manifest(args.preview_manifest)
     build_lod0(preview_manifest)
     if not args.skip_preview:

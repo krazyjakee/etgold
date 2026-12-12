@@ -24,7 +24,6 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
 import math
 import sys
 from pathlib import Path
@@ -55,14 +54,6 @@ LEAF_U_MID = 0.505
 LEAF_U_MAX = 0.96
 LEAF_V_BASE = 0.14
 LEAF_V_TIP = 0.95
-
-
-def parse_args() -> argparse.Namespace:
-    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
-    p = argparse.ArgumentParser()
-    p.add_argument("--preview-manifest", help="JSON manifest from et_textures.py extract")
-    p.add_argument("--skip-preview", action="store_true")
-    return p.parse_args(argv)
 
 
 def _trunk_center(z: float) -> Vector:
@@ -701,7 +692,7 @@ def _add_lod1_core() -> None:
 
 
 def main() -> None:
-    args = parse_args()
+    args = prop_lib.parse_build_args()
     preview_manifest = prop_lib.load_preview_manifest(args.preview_manifest)
 
     # Build LOD0, render 2x2 verification sheet while preview textures are attached, then export GLB
