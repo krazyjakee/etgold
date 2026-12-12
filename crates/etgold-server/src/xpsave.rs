@@ -12,14 +12,15 @@ mod tests;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 
 use etgold_physics::bg_classes::SK_NUM_SKILLS;
 use etgold_vfs::sha256_bytes;
+
+use crate::persistence::{ByteCursor, invalid_data, write_payload_atomic, write_str};
 
 /// Default disconnect expiration window (24 hours = 86,400 seconds).
 pub const DEFAULT_XPSAVE_EXPIRY_SECS: u64 = 86_400;
@@ -37,8 +38,6 @@ const MAX_PERSISTED_STR_LEN: usize = 256;
 const MAX_GUID_LEN: usize = 64;
 const MIN_GUID_LEN: usize = 4;
 const MAX_NAME_LEN: usize = 64;
-
-static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 type LruHeapKey = Reverse<(u64, u64, String)>;
 
@@ -544,7 +543,7 @@ impl XpSaveStore {
             .collect();
         ordered.sort_unstable_by_key(|(a, _)| *a);
         let payload = serialize_records_payload(ordered, self.records.len());
-        write_payload_atomic(path, &payload)
+        write_payload_atomic(path, &payload, "xpsave")
     }
 
     /// Load a persisted XP save store from `path`, verifying the magic header, version, and
@@ -562,7 +561,7 @@ impl XpSaveStore {
             return Err(invalid_data("xpsave store checksum mismatch"));
         }
 
-        let mut cur = ByteCursor::new(body);
+        let mut cur = ByteCursor::new(body, "xpsave");
         if cur.read_bytes(4)? != STORE_MAGIC {
             return Err(invalid_data("invalid xpsave store magic"));
         }
@@ -762,7 +761,7 @@ fn run_persist_worker(shared: &(Mutex<PersistWorkerState>, Condvar)) {
             .collect();
         ordered.sort_unstable_by_key(|(a, _)| *a);
         let payload = serialize_records_payload(ordered, job.records.len());
-        if let Err(err) = write_payload_atomic(&job.path, &payload) {
+        if let Err(err) = write_payload_atomic(&job.path, &payload, "xpsave") {
             tracing::warn!(
                 path = %job.path.display(),
                 %err,
@@ -790,8 +789,8 @@ where
 
     for (guid, entry) in ordered {
         let rec = &entry.record;
-        write_str(&mut payload, guid);
-        write_str(&mut payload, &rec.last_name);
+        write_str(&mut payload, guid, MAX_PERSISTED_STR_LEN);
+        write_str(&mut payload, &rec.last_name, MAX_PERSISTED_STR_LEN);
         payload.extend_from_slice(&rec.disconnected_at_epoch_secs.to_le_bytes());
         for &xp in &rec.skill_xp {
             payload.extend_from_slice(&xp.to_le_bytes());
@@ -801,111 +800,4 @@ where
     let checksum = sha256_bytes(&payload);
     payload.extend_from_slice(&checksum);
     payload
-}
-
-fn write_payload_atomic(path: &Path, payload: &[u8]) -> io::Result<()> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)?;
-    }
-
-    let tmp_path = temp_sibling_path(path);
-    let write_result = (|| -> io::Result<()> {
-        let mut file = fs::File::create(&tmp_path)?;
-        file.write_all(payload)?;
-        file.sync_all()?;
-        fs::rename(&tmp_path, path)?;
-        Ok(())
-    })();
-    if write_result.is_err() {
-        let _ = fs::remove_file(&tmp_path);
-    }
-    write_result
-}
-
-fn invalid_data(msg: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, msg)
-}
-
-fn write_str(out: &mut Vec<u8>, s: &str) {
-    let mut end = s.len().min(MAX_PERSISTED_STR_LEN);
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    let bytes = &s.as_bytes()[..end];
-    let len = bytes.len() as u16;
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(bytes);
-}
-
-fn temp_sibling_path(path: &Path) -> PathBuf {
-    let file_name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "xpsave".to_owned());
-    let pid = std::process::id();
-    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
-    path.with_file_name(format!("{file_name}.tmp.{pid}.{seq}"))
-}
-
-struct ByteCursor<'a> {
-    data: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> ByteCursor<'a> {
-    fn new(data: &'a [u8]) -> Self {
-        Self { data, pos: 0 }
-    }
-
-    fn is_exhausted(&self) -> bool {
-        self.pos == self.data.len()
-    }
-
-    fn read_bytes(&mut self, n: usize) -> io::Result<&'a [u8]> {
-        let end = self
-            .pos
-            .checked_add(n)
-            .ok_or_else(|| invalid_data("cursor overflow"))?;
-        if end > self.data.len() {
-            return Err(invalid_data("unexpected EOF in xpsave store"));
-        }
-        let slice = &self.data[self.pos..end];
-        self.pos = end;
-        Ok(slice)
-    }
-
-    fn read_u16(&mut self) -> io::Result<u16> {
-        let b = self.read_bytes(2)?;
-        Ok(u16::from_le_bytes([b[0], b[1]]))
-    }
-
-    fn read_u32(&mut self) -> io::Result<u32> {
-        let b = self.read_bytes(4)?;
-        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-    }
-
-    fn read_u64(&mut self) -> io::Result<u64> {
-        let b = self.read_bytes(8)?;
-        Ok(u64::from_le_bytes([
-            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
-        ]))
-    }
-
-    fn read_f32(&mut self) -> io::Result<f32> {
-        let b = self.read_bytes(4)?;
-        Ok(f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-    }
-
-    fn read_string(&mut self, max_len: usize) -> io::Result<String> {
-        let len = usize::from(self.read_u16()?);
-        if len > max_len {
-            return Err(invalid_data("string length exceeds limit"));
-        }
-        let bytes = self.read_bytes(len)?;
-        std::str::from_utf8(bytes)
-            .map(str::to_owned)
-            .map_err(|_| invalid_data("invalid UTF-8 string in xpsave store"))
-    }
 }
