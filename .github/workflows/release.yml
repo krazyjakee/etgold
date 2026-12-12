@@ -16,6 +16,7 @@ name: Release Packaging & Signing (GitHub Releases)
 #   etgold-windows-x86_64-setup.exe        Inno Setup installs
 #   etgold-macos-{aarch64,x86_64}.zip      ETGold.app (signed, notarized, stapled)
 # Renaming any of them breaks updates for every installed client.
+# Linux .deb and .rpm packages install under /usr and update via the package manager.
 #
 # Mod packs (mods/*/pack.toml, built by etgold-modkit) are attached as
 # <name>_v<version>.pk3 for server admins. Dedicated server tarballs
@@ -87,7 +88,7 @@ jobs:
         include:
           - name: linux-x86_64
             platform: linux
-            os: ubuntu-latest
+            os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             ext: ""
             artifact: etgold-linux-x86_64
@@ -140,11 +141,11 @@ jobs:
             echo "APP_VERSION=$VERSION" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Install Linux audio/window dev headers
+      - name: Install Linux audio/window dev headers and packaging tools
         if: matrix.platform == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y lld pkg-config libasound2-dev libudev-dev libx11-dev libwayland-dev libxkbcommon-dev
+          sudo apt-get install -y lld pkg-config libasound2-dev libudev-dev libx11-dev libwayland-dev libxkbcommon-dev rpm
 
       - name: Import Developer ID certificate (macOS)
         if: matrix.platform == 'macos' && env.DEVID_AVAILABLE == 'true'
@@ -287,6 +288,12 @@ jobs:
           cp docs/html/index.html "$STAGE/docs/manual.html"
           tar -czf "${{ matrix.artifact }}.tgz" -C dist "${{ matrix.artifact }}"
 
+      - name: Package Debian and RPM clients
+        if: matrix.platform == 'linux'
+        env:
+          APP_VERSION: ${{ steps.version.outputs.APP_VERSION }}
+        run: bash dist/linux/package.sh "dist/${{ matrix.artifact }}" "$APP_VERSION"
+
       - name: Upload artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -295,6 +302,8 @@ jobs:
             ${{ matrix.artifact }}.zip
             ${{ matrix.artifact }}-setup.exe
             ${{ matrix.artifact }}.tgz
+            ${{ matrix.artifact }}.deb
+            ${{ matrix.artifact }}.rpm
             ${{ matrix.artifact }}.dmg
           if-no-files-found: ignore
 
@@ -559,14 +568,18 @@ jobs:
           pattern: etgold-*
           merge-multiple: true
 
-      - name: Require every updater asset (tagged releases)
+      - name: Require every platform package (tagged releases)
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         run: |
           set -euo pipefail
           missing=0
           for asset in \
             etgold-linux-x86_64.tgz \
+            etgold-linux-x86_64.deb \
+            etgold-linux-x86_64.rpm \
             etgold-linux-aarch64.tgz \
+            etgold-linux-aarch64.deb \
+            etgold-linux-aarch64.rpm \
             etgold-ded-linux-x86_64.tgz \
             etgold-ded-linux-aarch64.tgz \
             etgold-windows-x86_64.zip \
