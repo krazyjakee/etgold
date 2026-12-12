@@ -2,12 +2,12 @@ use bevy::light::NotShadowCaster;
 use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 use etgold_cgame::bg_public::{EF_CROUCHING, EF_MOUNTEDTANK, EF_PRONE, EF_ZOOMING};
-use etgold_models::animscript::{ANIMFL_FIRINGANIM, BodyPart, MOUNTED_MG42, cond, movetype};
+use etgold_models::animscript::{ANIMFL_FIRINGANIM, MOUNTED_MG42, cond, movetype};
 use etgold_models::character::angle_subtract;
 use etgold_models::mdm::select_discrete_lod_tier;
 use etgold_models::{
-    AnimConditions, CharacterAnimation, LerpFrame, LerpPart, LoadedCharacter, PlayerAngleInput,
-    Swing, skin_surface_into,
+    AnimConditions, LerpFrame, LerpPart, LoadedCharacter, PlayerAngleInput, Swing,
+    skin_surface_into,
 };
 use etgold_physics::ClipMap;
 
@@ -22,6 +22,7 @@ use crate::render::characters::budget::{
     MainCameraView, SkinCadenceRecord, staggered_cadence_bucket,
 };
 use crate::render::characters::gpu_skin::{MdmBonePaletteAtlas, MdmSkinnedMaterial};
+use crate::render::characters::locomotion::PlayerClips;
 use crate::render::characters::seated_pose::{SEATED_LEGS_SWIVEL_DEG, seated_legs_anim};
 use crate::render::characters::{
     AttachKind, CharacterAnimState, CharacterRig, EF_DEAD, EF_FIRING, RigSurfaceMode, rig_mesh,
@@ -203,8 +204,7 @@ pub(super) fn restore_rig_from_impostor(
 pub(super) fn advance_rig_angles_and_anims(
     state: &mut CharacterAnimState,
     ch: &LoadedCharacter,
-    idle: bool,
-    legs_def: Option<&CharacterAnimation>,
+    clips: PlayerClips,
     swing_speed: f32,
     frametime_ms: f32,
     now_ms: i32,
@@ -223,8 +223,10 @@ pub(super) fn advance_rig_angles_and_anims(
     let input = PlayerAngleInput {
         view_angles,
         move_yaw: state.move_yaw,
-        idle,
-        strafing: legs_def.is_some_and(|a| a.name.contains("strafe")),
+        idle: clips.idle,
+        strafing: anims
+            .get(clips.legs)
+            .is_some_and(|a| a.name.contains("strafe")),
         firing: state.e_flags & EF_FIRING != 0,
         // Dead bodies and tank gunners do not twitch (`EF_DEAD | EF_MOUNTEDTANK`).
         locked: state.e_flags & (EF_DEAD | EF_MOUNTEDTANK) != 0,
@@ -253,7 +255,7 @@ pub(super) fn advance_rig_angles_and_anims(
             .clamp(-SEATED_LEGS_SWIVEL_DEG, SEATED_LEGS_SWIVEL_DEG);
         legs_angles = glam::Vec3::new(0.0, hull_yaw + rel_yaw, 0.0);
     }
-    let smoothed_vel = state.update_smoothed_velocity(frametime_ms);
+    let smoothed_vel = state.smoothed_velocity;
     // Lean towards the direction of travel (standing/crouching locomotion only), then
     // `CG_PredictLean` rolls torso and head.
     if !dead
@@ -272,13 +274,8 @@ pub(super) fn advance_rig_angles_and_anims(
     state.torso_yaw = torso_angles.y;
     state.torso_pitch = torso_angles.x;
 
-    // Native vehicle crew ride with the torso in the crouched idle of their weapon (the legs sit,
-    // see `seated_pose`); a live player whose server sends no animation at all (`legsAnim ==
-    // torsoAnim == 0`, e.g. a game host without animation scripts) stands idle / runs instead of
-    // lying in frame 0.
-    let mut legs_anim = state.legs_anim;
-    let mut torso_override = None;
-    let no_server_anim = state.legs_anim == 0 && state.torso_anim == 0;
+    let mut legs_anim = clips.legs;
+    let mut torso_anim = clips.torso;
     if !dead && !state.corpse && state.vehicle_seated && state.vehicle_mounted_mg {
         // Mounted-MG crew (tank cupola MG) stand at the gun like a W:ET `EF_MOUNTEDTANK`
         // gunner: `mounted mg42` -> `both stand_mg42` (`firing_mg42` while firing). No weapon
@@ -305,72 +302,14 @@ pub(super) fn advance_rig_angles_and_anims(
         };
         if let Some(idx) = scripted.or_else(fallback) {
             legs_anim = idx as i32;
-            torso_override = Some(idx as i32);
+            torso_anim = idx as i32;
         }
-    } else if !dead
-        && !state.corpse
-        && (state.vehicle_seated || no_server_anim)
-        && let Some(script) = &ch.script
+    } else if state.sits_in_vehicle()
+        && state.vehicle_hide_weapon
+        && let Some(idx) = anims.index_of("satchel_remote_stand")
     {
-        let mut conds = AnimConditions::default();
-        // Non-firing seated crew (e.g. truck driver) use a two-handed crouched idle (`WP_MP40`)
-        // with their personal weapon hidden so both hands reach naturally forward toward the
-        // steering wheel rather than holding a pistol at the hip or poking a rifle through glass.
-        let anim_weapon = if state.vehicle_seated && state.vehicle_hide_weapon {
-            3 // WP_MP40 -> two-handed crouched idle (`alert_crchidle_2h`)
-        } else {
-            state.weapon
-        };
-        conds.set(cond::WEAPON, anim_weapon);
-        let crouch = state.vehicle_seated || state.e_flags & EF_CROUCHING != 0;
-        let mt = if crouch {
-            conds.set(cond::CROUCHING, 1);
-            movetype::IDLECR
-        } else if state.velocity.truncate().length() > 60.0 {
-            movetype::RUN
-        } else {
-            movetype::IDLE
-        };
-        let command = script
-            .script_animation(&conds, 0, mt, state.client_num)
-            .or_else(|| script.script_animation(&conds, 0, movetype::IDLE, state.client_num))
-            .or_else(|| {
-                if anim_weapon >= 56 || anim_weapon == 0 {
-                    conds.set(cond::WEAPON, 3);
-                    script
-                        .script_animation(&conds, 0, mt, state.client_num)
-                        .or_else(|| {
-                            script.script_animation(&conds, 0, movetype::IDLE, state.client_num)
-                        })
-                } else {
-                    None
-                }
-            });
-        // `BG_PlayAnim` per part: `both x` (stored as a single part) drives legs *and* torso, and
-        // `torso x legs y` lists the torso first. Mapping by slot instead left a `both` command's
-        // torso on networked anim 0 (`default_animation` / `death_machinegun_1`), whose held last
-        // frame folds the upper body ~90° forward over standing legs.
-        for part in command.iter().flat_map(|c| c.parts.iter().flatten()) {
-            let idx = part.anim_index as i32;
-            match part.body_part {
-                BodyPart::Legs => legs_anim = idx,
-                BodyPart::Torso => torso_override = Some(idx),
-                BodyPart::Both => {
-                    legs_anim = idx;
-                    torso_override = Some(idx);
-                }
-            }
-        }
-        // `alert_crchidle_2h` twists the shoulders ~51° sideways into a rifle stance. For
-        // non-firing seated crew (e.g. truck driver), play `satchel_remote_stand` on the torso:
-        // square forward shoulders (+0.5°), centered head, and both hands symmetrically
-        // forward on the steering wheel.
-        if state.vehicle_seated
-            && state.vehicle_hide_weapon
-            && let Some(idx) = anims.index_of("satchel_remote_stand")
-        {
-            torso_override = Some(idx as i32);
-        }
+        // Keep the driver's shoulders square and both hands forward on the wheel.
+        torso_anim = idx as i32;
     }
     // Sitting riders play standing idle legs, which `seated_pose` bends into a seated posture
     // once the skeleton is evaluated.
@@ -381,17 +320,12 @@ pub(super) fn advance_rig_angles_and_anims(
     // Local turn shuffle (`CG_PlayerAnimation`: legs yawing -> TURNLEFT / TURNRIGHT).
     if !dead
         && !state.vehicle_seated
-        && idle
+        && clips.idle
         && state.angles.legs_yawing != Swing::None
         && let Some(script) = &ch.script
     {
         let mut conds = AnimConditions::default();
-        let anim_weapon = if state.vehicle_seated && state.vehicle_hide_weapon {
-            3
-        } else {
-            state.weapon
-        };
-        conds.set(cond::WEAPON, anim_weapon);
+        conds.set(cond::WEAPON, state.weapon);
         if state.e_flags & EF_CROUCHING != 0 {
             conds.set(cond::CROUCHING, 1);
         }
@@ -406,7 +340,7 @@ pub(super) fn advance_rig_angles_and_anims(
         let turn = script
             .get_animation(&conds, 0, mt, state.client_num)
             .or_else(|| {
-                if anim_weapon >= 56 || anim_weapon == 0 {
+                if state.weapon >= 56 || state.weapon == 0 {
                     conds.set(cond::WEAPON, 3);
                     script.get_animation(&conds, 0, mt, state.client_num)
                 } else {
@@ -421,11 +355,7 @@ pub(super) fn advance_rig_angles_and_anims(
     // A ragdolling body holds its death fall at the lying-down frame until it has landed,
     // and restarts from a lying frame when the ragdoll hands back.
     let legs_anim = state.ragdoll.anim_input(anims, LerpPart::Legs, legs_anim);
-    let torso_anim = state.ragdoll.anim_input(
-        anims,
-        LerpPart::Torso,
-        torso_override.unwrap_or(state.torso_anim),
-    );
+    let torso_anim = state.ragdoll.anim_input(anims, LerpPart::Torso, torso_anim);
     if ragdoll_hand_back {
         hand_back(&mut state.legs, anims, legs_anim, LerpPart::Legs, now_ms);
         hand_back(&mut state.torso, anims, torso_anim, LerpPart::Torso, now_ms);

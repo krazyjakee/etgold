@@ -6,7 +6,7 @@ use std::sync::Arc;
 use bevy::camera::primitives::Frustum;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
-use etgold_models::animscript::{ANIMFL_REVERSED, movetype};
+use etgold_models::animscript::ANIMFL_REVERSED;
 use etgold_models::{CharacterAnimations, LerpFrame, SkeletonPose, angles_to_axis};
 
 use super::attachments::{
@@ -26,6 +26,7 @@ use crate::render::characters::budget::{
     select_nearest_entities,
 };
 use crate::render::characters::gpu_skin::{MdmBonePaletteAtlas, MdmSkinnedMaterial};
+use crate::render::characters::locomotion::PlayerClips;
 use crate::render::characters::seated_pose::seated_legs_anim;
 use crate::render::characters::{
     CharacterAnimState, CharacterPreview, CharacterRig, DEFAULT_SWING_SPEED, EF_DEAD, EF_HEADSHOT,
@@ -439,9 +440,10 @@ pub fn animate_characters_system(
             rig.last_headshot = Some(headshot);
         }
 
-        let legs_def = anims.get(state.legs_anim);
-        let idle_bits = (1 << movetype::IDLE) | (1 << movetype::IDLECR);
-        let idle = legs_def.is_none_or(|a| a.movetype & idle_bits != 0);
+        // Resolve missing network animations before the idle freeze and turn-shuffle checks.
+        // Use the same smoothed velocity for clip selection and playback rate.
+        state.update_smoothed_velocity(frametime_ms);
+        let clips = PlayerClips::resolve(state, anims, ch.script.as_ref());
         // Never freeze moving living skeletal rigs into gliding statues, and never freeze a dead
         // skeletal rig before its death clip has settled onto a lying-down pose (otherwise a body
         // that dies or enters view beyond `freeze_distance` freezes upright on frame 0 of
@@ -450,7 +452,8 @@ pub fn animate_characters_system(
             && dead_part_settled(anims, &state.legs, state.legs_anim)
             && dead_part_settled(anims, &state.torso, state.torso_anim);
         let pose_anim_lod = if anim_lod == CharacterAnimLod::Frozen
-            && ((dead && !dead_settled) || (!dead && !idle && !anim_budget.impostor_silhouette))
+            && ((dead && !dead_settled)
+                || (!dead && !clips.idle && !anim_budget.impostor_silhouette))
         {
             CharacterAnimLod::Throttled
         } else {
@@ -495,8 +498,7 @@ pub fn animate_characters_system(
             stages::advance_rig_angles_and_anims(
                 state,
                 ch,
-                idle,
-                legs_def,
+                clips,
                 swing_speed,
                 frametime_ms,
                 now_ms,
