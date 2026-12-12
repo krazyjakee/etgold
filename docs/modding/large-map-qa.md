@@ -29,7 +29,7 @@ For the core format specification, see [`world-authoring.md`](./world-authoring.
 
 ## 3. Multi-Tier Forest & Jungle Stratification
 
-Avoid flat, knee-high uniform grass carpets by authoring **at least 4–5 distinct vertical vegetation strata** across `[[world.grass]]` and `[[world.scatter]]`:
+For dense tropical forests, distribute these example strata across `[[world.grass]]` and `[[world.scatter]]`. Adapt heights and coverage to the biome.
 
 | Stratum | Target Height (Quake u) | Implementation | Visual Role |
 | --- | ---: | --- | --- |
@@ -45,30 +45,41 @@ Use distinct `patch_scale` (`600..1800`) and `patch_threshold` (`-0.25..+0.20`) 
 
 ## 4. Zero Floating Meshes & Zero Buried Floors
 
-1. **Always sample the real 16-bit PNG heightfield tiles directly (`sample_terrain_z(x, y)`)** in map-placement scripts — never hardcode nominal elevation constants!
-2. **Enterable Buildings (`enterable = true` in `prop.toml`):**
-   - Place the building origin at `z = min(sample_terrain_z(corner) for corner in footprint_corners_and_center)`.
-   - Every enterable building `.glb` MUST include:
-     - A **solid foundation skirt** descending to **`z = -24..-32 u`** so minor terrain slopes never expose floating undersides.
-     - An explicit **solid interior ground floor slab** raised **`+12..+24 u`** above `z = 0` (with walkable exterior entry steps/ramps) so the terrain mesh NEVER pokes through the interior floor.
+1. Sample the final 16-bit surface with the engine's
+   [triangle sampler](../../crates/etgold-bsp/src/egw/heightfield.rs)
+   (`sample_heightfield_surface`, diagonal `v00 → v11`). Check cutout masks
+   separately. Use the supporting floor or bridge height for objects on decks.
+2. For enterable buildings, include the rotated perimeter, interior vertices,
+   entries and projections. Keep the skirt bottom below the lowest perimeter
+   and the walkable floor above the highest interior terrain with clearance.
+   Regrade and resample if needed. Dublon's −32 u skirt and +16 to +24 u
+   floor are kit-specific. Check the [entry and stair clearances](../../.agents/skills/etgold-prop-pipeline/references/buildings-and-interiors.md)
+   after placement.
 3. **Fixed Emplacements (`misc_mg42`):** Always set `origin.z = exact_floor_or_terrain_z + 24.0` (verified against the exact surface the gunner stands on — terrain, pillbox interior floor, or balcony deck).
-4. **Sloped Terrain Props (rocks, trees, hedges):** Use `z_offset = -8..-16 u` in `[[world.scatter]]` and manual placements.
+4. **Sloped Terrain Props (rocks, trees, hedges):** Try `z_offset = -8..-16 u` where base geometry allows. Inspect uphill and downhill contact.
 
 ---
 
 ## 5. Zero Terrain Holes & Zero Tunnels to Nowhere (`func_terrain_cutout`)
 
-`etgold-modkit` punches every `64 × 64 u` heightfield cell overlapped by a `func_terrain_cutout` brush AABB.
-
-- **Keep every cutout strictly INSIDE its sealing portal collar:** Size the cutout AABB to the tunnel mouth opening (typically `128 × 128 u` max on a medium portal, `256 × 128 u` on a large cavern portal), positioned slightly *behind* the portal headwall so the headwall & wing walls overlap the uncut terrain perimeter by at least `64 u` on left, right, and top.
-- **Never place an orphaned cutout:** Every `func_terrain_cutout` MUST have a visible portal `.glb` or brush frame covering it AND a continuous tunnel tube connecting cleanly to an exit or sealed interior room.
-- **Verify end-to-end continuity:** Walk every tunnel portal-to-portal in-game; verify zero holes into the void, zero interior brush Z-fighting, and `>= +160 u` terrain overburden above the buried crown.
+- Determine cell spacing from `tile_size / (resolution - 1)`. A cutout stamps
+  complete overlapping cells. Use the [portal layout example](../../.agents/skills/etgold-large-map-pipeline/references/tunnels-and-cutouts.md)
+  to size the full seal. Check the union with world and tile masks.
+- Fit the portal to the terrain transition. Cover all punched cells with an
+  apron, shoulders and a cap above the highest rim vertex. Inspect the inside
+  corners of every vault and doorway for sky leaks.
+- Trace each route from approach through exit or sealed room. Check socket
+  joins, stairs and collision, allowing for cover above the whole buried crown
+  (target 160 u). Walk both directions and inspect the edges from multiple
+  distances as terrain LOD changes.
 
 ---
 
-## 6. Prop Geometry & Material Quality Gates (Enforced by `validate_prop.py`)
+## 6. Prop geometry and material review
 
-Before any prop enters a map, `validate_prop.py` and visual inspection of `reference.png` + `preview.png` MUST confirm:
+Review the source, reference and preview for each prop. Use available
+`validate_prop.py` diagnostics alongside visual inspection. Local validators
+and playtests require an explicit request under [AGENTS.md](../../AGENTS.md).
 
 1. **Mandatory `reference.png` turnaround:** Never skip reference generation before modeling, and visually compare `preview.png` against `reference.png` for every single prop.
 2. **Zero inverted normals:** Single-sided closed shells and procedural tubes (especially curved tree trunks!) must pass positive-volume / outward-normal checks AND render cleanly with `mat.use_backface_culling = True` in Blender previews.
@@ -79,7 +90,9 @@ Before any prop enters a map, `validate_prop.py` and visual inspection of `refer
 
 ## 7. Explore Map Mode vs. Live Server Verification
 
-Always inspect a new map in **both** offline **Explore Map Mode** (`etgold-client --map <map>`) and a **live `etgold-ded` server** (using an isolated `/tmp` `fs_homepath`):
+For human review or explicitly requested playtests, compare the same build in
+**Explore Map** and on a **live server**. Give both client and dedicated server
+isolated temporary `fs_homepath` directories. Record any checks still pending.
 
 - In **Explore Map Mode**, ETGold renders initial-state previews of `egw_objective` (`model_built` for destructibles, `model_unbuilt` for constructibles), `egw_capture_flag` / `team_WOLF_checkpoint` initial flagpoles, `egw_carryable` items, `misc_cabinet_*` stands, and `misc_mg42` emplacements, while keeping Start-Invisible (`spawnflags & 1`) post-event `func_static` rubble hidden — matching the opening state of a real match.
 - On a **live `etgold-ded` server**, test full objective destruction/construction, dynamic trigger events, watercraft/vehicle spawning and driving, forward capture flag flipping/stage-locking, and bot navigation.
