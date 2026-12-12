@@ -191,7 +191,16 @@ pub fn scatter_rule_instances(
                 continue;
             };
 
-            let z = tile.sample_height(u_tile, v_tile);
+            let Some((z, normal)) = etgold_bsp::egw::sample_heightfield_surface(
+                tile.resolution,
+                tile.resolution,
+                tile.tile_size,
+                u_tile,
+                v_tile,
+                |x, y| tile.grid_height(x, y),
+            ) else {
+                continue;
+            };
             if let Some(min_z) = rule.min_z
                 && z < min_z
             {
@@ -209,7 +218,6 @@ pub fn scatter_rule_instances(
                 continue;
             }
 
-            let normal = tile.sample_normal(u_tile, v_tile);
             let slope_deg = normal.z.clamp(-1.0, 1.0).acos().to_degrees();
             if slope_deg < rule.min_slope_deg || slope_deg > rule.max_slope_deg {
                 continue;

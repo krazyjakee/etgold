@@ -14,6 +14,8 @@ import math
 from pathlib import Path
 from typing import Iterable
 
+from tunnel_portals import CELL, LARGE, PORTALS, Portal
+
 ROOT = Path(__file__).resolve().parent.parent
 OUT_MAP = ROOT / "maps" / "dublonisland.map"
 ELEV_JSON = ROOT / "terrain" / "site_elevations.json"
@@ -55,8 +57,9 @@ def box_brush(
     tex: str = TEX_CONCRETE,
     top_tex: str | None = None,
     bottom_tex: str | None = None,
+    top_plane: tuple[float, float, float] | None = None,
 ) -> str:
-    """Return a valid Quake 3 axial box brush with outward-facing CW plane triples."""
+    """Box brush with an optional sloped top specified by SW, NW and SE heights."""
     x0, x1 = min(x0, x1), max(x0, x1)
     y0, y1 = min(y0, y1), max(y0, y1)
     z0, z1 = min(z0, z1), max(z0, z1)
@@ -66,13 +69,14 @@ def box_brush(
         tt = tex
     fx0, fy0, fz0 = fmt(x0), fmt(y0), fmt(z0)
     fx1, fy1, fz1 = fmt(x1), fmt(y1), fmt(z1)
+    sw, nw, se = map(fmt, top_plane or (z1, z1, z1))
     planes = [
         f"( {fx0} {fy0} {fz0} ) ( {fx0} {fy1} {fz0} ) ( {fx0} {fy0} {fz1} ) {tex} 0 0 0 1 1",
         f"( {fx1} {fy0} {fz0} ) ( {fx1} {fy0} {fz1} ) ( {fx1} {fy1} {fz0} ) {tex} 0 0 0 1 1",
         f"( {fx0} {fy0} {fz0} ) ( {fx0} {fy0} {fz1} ) ( {fx1} {fy0} {fz0} ) {tex} 0 0 0 1 1",
         f"( {fx0} {fy1} {fz0} ) ( {fx1} {fy1} {fz0} ) ( {fx0} {fy1} {fz1} ) {tex} 0 0 0 1 1",
         f"( {fx0} {fy0} {fz0} ) ( {fx1} {fy0} {fz0} ) ( {fx0} {fy1} {fz0} ) {bt} 0 0 0 1 1",
-        f"( {fx0} {fy0} {fz1} ) ( {fx0} {fy1} {fz1} ) ( {fx1} {fy0} {fz1} ) {tt} 0 0 0 1 1",
+        f"( {fx0} {fy0} {sw} ) ( {fx0} {fy1} {nw} ) ( {fx1} {fy0} {se} ) {tt} 0 0 0 1 1",
     ]
     return "{\n" + "\n".join(planes) + "\n}"
 
@@ -360,64 +364,45 @@ def tunnel_room_with_doors(
 
 
 def add_sealed_cutout(
-    world_brushes: list[str],
-    entities: list[str],
-    name: str,
-    x0: float,
-    y0: float,
-    z0: float,
-    x1: float,
-    y1: float,
-    z1: float,
-    collar_tex: str = TEX_CONCRETE_ALT,
-    seal_top_z: float | None = None,
-    seal_axis: str | None = None,
-    apron_pad: tuple[float, float, float, float] = (160.0, 160.0, 160.0, 160.0),
+    world_brushes: list[str], entities: list[str], portal: Portal, sample,
 ) -> None:
-    """Emit a tight `func_terrain_cutout`, an anti-void collar floor 14 u below `z0` (zero
-    Z-fighting with 8 u portal floor slabs or 10 u casing floors), and an optional vertical
-    retaining headwall seal above `z1` up to `seal_top_z`.
-    `apron_pad = (west, east, south, north)` lets descending stair shafts keep clear interior."""
-    x0, x1 = min(x0, x1), max(x0, x1)
-    y0, y1 = min(y0, y1), max(y0, y1)
-    z0, z1 = min(z0, z1), max(z0, z1)
-    pw, pe, ps, pn = apron_pad
-    # Deep anti-void basalt bedrock apron beneath cutout so sloped heightfield quads around a
-    # tunnel mouth can NEVER open a see-through void hole beneath the portal cheeks or threshold.
-    # Top sits 14 u BELOW z0 so it never Z-fights with portal/vault 8 u floor slabs or 10 u casing floors.
-    world_brushes.append(box_brush(x0 - pw, y0 - ps, z0 - 128, x1 + pe, y1 + pn, z0 - 14, TEX_BASALT))
-    # Recessed native volcanic basalt rock cliff curtain tucked behind the portal headwall up to the
-    # punched upper cliff rim (`seal_top_z`), with rock flank cheeks extending down to `z0 - 96` so
-    # steep cliff cutouts NEVER show a vertical or under-floor sky/ocean void window.
-    if seal_top_z is not None and seal_top_z > z1 + 8.0 and seal_axis in ("x", "y"):
-        if seal_axis == "y":
-            ym = 0.5 * (y0 + y1)
-            world_brushes.append(
-                box_brush(x0 - 192, ym - 28, z1 + 4, x1 + 192, ym + 28, seal_top_z + 24, TEX_BASALT)
-            )
-            world_brushes.append(
-                box_brush(x0 - 192, ym - 28, z0 - 96, x0 - 16, ym + 28, z1 + 4, TEX_BASALT)
-            )
-            world_brushes.append(
-                box_brush(x1 + 16, ym - 28, z0 - 96, x1 + 192, ym + 28, z1 + 4, TEX_BASALT)
-            )
-        else:
-            xm = 0.5 * (x0 + x1)
-            world_brushes.append(
-                box_brush(xm - 28, y0 - 192, z1 + 4, xm + 28, y1 + 192, seal_top_z + 24, TEX_BASALT)
-            )
-            world_brushes.append(
-                box_brush(xm - 28, y0 - 192, z0 - 96, xm + 28, y0 - 16, z1 + 4, TEX_BASALT)
-            )
-            world_brushes.append(
-                box_brush(xm - 28, y1 + 16, z0 - 96, xm + 28, y1 + 192, z1 + 4, TEX_BASALT)
-            )
-    entities.append(
-        entity_block(
-            {"classname": "func_terrain_cutout", "targetname": name},
-            brushes=[box_brush(x0, y0, z0 - 4, x1, y1, z1, TEX_TRIGGER)],
-        )
-    )
+    """Frame the actual punched cells, including the uphill edge and both shoulders."""
+    x0, y0, x1, y1 = portal.bounds()
+    z = portal.floor
+    half_width, clearance = portal.opening
+    left, right = portal.span
+    # Sample every rear vertex. A tall interior vertex can exceed both corner heights.
+    rim = max(sample(*portal.xy(CELL, u)) for u in range(left, right + 1, CELL))
+    crest = math.ceil(rim) + 32
+    lintel = z + clearance
+
+    def rock(d0, d1, u0, u1, bottom, top):
+        ax, ay = portal.xy(d0, u0)
+        bx, by = portal.xy(d1, u1)
+        world_brushes.append(box_brush(ax, ay, bottom, bx, by, top, TEX_BASALT))
+
+    # Underlap the terrain and the kit's 8-unit floor. Keep the back edge close to
+    # the rim so this slab cannot project into the descending citadel stairs.
+    rock(-18, CELL + 12, left - 24, right + 24, z - 96, z - 14)
+    back = max(CELL + 10, portal.socket_depth + 3)
+    rock(-6, back, left - 16, portal.center - half_width, z - 14, lintel)
+    rock(-6, back, portal.center + half_width, right + 16, z - 14, lintel)
+
+    # Follow the bank up from the arch to the high rim. A flat cap at the crest
+    # would leave a sheer rectangular tower above each entrance.
+    ax, ay = portal.xy(6, left - 16)
+    bx, by = portal.xy(CELL, right + 16)
+    low = lintel + 36
+    start, end = (low, crest) if portal.inward > 0 else (crest, low)
+    top = (start, start, end) if portal.along_x else (start, end, start)
+    world_brushes.append(box_brush(ax, ay, lintel, bx, by, crest, TEX_BASALT, top_plane=top))
+    rock(CELL, back, left - 16, right + 16, lintel, low)
+
+    # Inset the trigger slightly so plane rounding cannot stamp a neighbouring cell.
+    entities.append(entity_block(
+        {"classname": "func_terrain_cutout", "targetname": "cutout_" + portal.name},
+        brushes=[box_brush(x0 + 2, y0 + 2, z - 4, x1 - 2, y1 - 2, lintel, TEX_TRIGGER)],
+    ))
 
 
 def load_site_elevations() -> dict[str, float]:
@@ -513,13 +498,15 @@ def load_heightfield_sampler():
 
 def build_map() -> str:
     sampler = load_heightfield_sampler()
+    if sampler is None:
+        raise RuntimeError("Portal seals require the 16 terrain tiles, NumPy and Pillow")
+
+    portals = {portal.name: portal for portal in PORTALS}
 
     def ground_z(x: float, y: float, fallback: float = 64.0) -> float:
-        return sampler(x, y) if sampler is not None else fallback
+        return sampler(x, y)
 
     def footprint_min_z(cx: float, cy: float, half_x: float, half_y: float, fallback: float = 64.0) -> float:
-        if sampler is None:
-            return fallback
         pts = [
             (cx, cy),
             (cx - half_x, cy - half_y),
@@ -530,8 +517,6 @@ def build_map() -> str:
         return min(sampler(px, py) for px, py in pts)
 
     def footprint_max_z(cx: float, cy: float, half_x: float, half_y: float, fallback: float = 64.0) -> float:
-        if sampler is None:
-            return fallback
         zs = [
             sampler(cx + dx, cy + dy)
             for dx in (-half_x, -half_x * 0.5, 0.0, half_x * 0.5, half_x)
@@ -563,13 +548,13 @@ def build_map() -> str:
     # Tunnel 2: Seaplane Underground Aircraft Storage Cavern — tucked strictly UNDER the 422..686u cliff
     # (Y = -13880..-12960) with 3 wide exits (South main doors, East Diesel Vault exit, SW Apron flank)
     # so Allies HQ can NEVER be spawn-camped and ZERO concrete sticks out of the hillside!
-    z_cav = 74.0
-    z_t2_exit = 160.0
+    z_cav = portals["t2_cavern_mouth"].floor
+    z_t2_exit = portals["t2_exit"].floor
     world_brushes.extend(
         tunnel_room_with_doors(
             -9640, -13880, -8760, -12960, z_cav, clear_h=200, wall_t=32,
             doors=[
-                ("south", -9364, -9036, 196),   # Main South Hangar Doors (clear of portal hood +-160!)
+                ("south", -9328, -9072, 168),   # Leave room around the 240 x 160 door frame
                 ("east", -13320, -13120, 144),  # East Diesel Vault Flank Exit
                 ("west", -13800, -13600, 144),  # SW Apron Flank Exit
             ],
@@ -588,7 +573,7 @@ def build_map() -> str:
             -9960, -14064, -9696, -13600, z_cav, clear_h=144, wall_t=24,
             doors=[
                 ("east", -13800, -13600, 144),
-                ("south", -9940, -9740, 144),
+                ("south", -9918, -9762, 138),  # Recessed 4 u behind the basalt reveal
             ],
             tex=TEX_CONCRETE_ALT,
         )
@@ -677,10 +662,10 @@ def build_map() -> str:
     # Tunnel 1: 100 m+ Flooded Communications Tunnel — strictly UNDER the 280..496u ridge (Y=900..2500)
     # with punched East & West doorways connecting seamlessly into both E-W vaulted galleries,
     # plus outer concrete bunker casings sealing the shallow portal transition slopes!
-    z_t1 = 128.0
+    z_t1 = portals["t1_south"].floor
     world_brushes.extend(
         tunnel_room_with_doors(
-            -4926, 888, -4674, 2512, z_t1, clear_h=144, wall_t=24,
+            -4928, 888, -4672, 2512, z_t1, clear_h=144, wall_t=24,
             doors=[
                 ("east", 886, 1050, 140),   # Connects to South E-W gallery (clear of GLB vault inner ribs!)
                 ("west", 2350, 2514, 140),  # Connects to North E-W gallery
@@ -689,18 +674,18 @@ def build_map() -> str:
         )
     )
     # Outer concrete casings strictly OUTSIDE the GLB vault outer shell (±94 vs ±88, clear_h=164 > portal coping 160)
-    # and butt-jointed against the outside of the central chamber walls (-4650 & -4950) -> ZERO sky-leaks, ZERO Z-fighting!
-    world_brushes.extend(tunnel_box_segment(-4650, 874, -3840, 1062, z_t1, 164, 24, open_ends="x", tex=TEX_CONCRETE_ALT, floor_drop=10.0))
-    world_brushes.extend(tunnel_box_segment(-6016, 2338, -4950, 2526, z_t1, 164, 24, open_ends="x", tex=TEX_CONCRETE_ALT, floor_drop=10.0))
+    # and butt-jointed against the outside of the central chamber walls (-4648 & -4952) -> ZERO sky-leaks, ZERO Z-fighting!
+    world_brushes.extend(tunnel_box_segment(-4648, 874, -3840, 1062, z_t1, 164, 24, open_ends="x", tex=TEX_CONCRETE_ALT, floor_drop=10.0))
+    world_brushes.extend(tunnel_box_segment(-6016, 2338, -4952, 2526, z_t1, 164, 24, open_ends="x", tex=TEX_CONCRETE_ALT, floor_drop=10.0))
 
     # Tunnel 3: Roro IJA 52nd Division Underground HQ — subterranean War Room with 3 real contour-matched exits!
-    z_roro = 384.0
-    z_roro_west = 324.0
+    z_roro = portals["t3_east"].floor
+    z_roro_west = portals["t3_west"].floor
     world_brushes.extend(
         tunnel_room_with_doors(
             -13700, 5360, -13032, 5840, z_roro, clear_h=128, wall_t=24,
             doors=[
-                ("east", 5504, 5696, 128),       # East Main Entry to Roro Village (-12776, 5600, z=384)
+                ("east", 5540, 5660, 120),       # East Main Entry to Roro Village (-12776, 5600, z=384)
                 ("south", -13480, -13320, 128),  # South/SE Flank Drift to (-12416, 4440, z=324)
                 ("west", 5504, 5696, 128),       # West Sea-Cove Flank Drift to (-14944, 5600, z=324)
             ],
@@ -750,11 +735,11 @@ def build_map() -> str:
 
     # Tunnel 4: 4th Fleet Hilltop Air-Raid Bunker — flush South entry (-3600, 14304, z=512)
     # climbing cleanly up to flush Citadel plateau exit (-4312, 15820, z=720)
-    z_t4 = 512.0
-    z_citadel = 720.0
+    z_t4 = portals["t4_south"].floor
+    z_citadel = portals["t4_citadel_exit"].floor
     world_brushes.extend(
         tunnel_room_with_doors(
-            -3700, 15666, -3500, 15920, z_t4, clear_h=144, wall_t=24,
+            -3700, 15664, -3500, 15920, z_t4, clear_h=144, wall_t=24,
             doors=[
                 ("south", -3674, -3526, 134),
                 ("west", 15720, 15900, 144),
@@ -762,10 +747,10 @@ def build_map() -> str:
             tex=TEX_CONCRETE_ALT,
         )
     )
-    # Full-length outer concrete casing enclosing ALL 5 Tunnel 4 GLB vaults (y=14320..15642, right up
-    # to the lower chamber south wall at y=15642, clear_h=164 > portal coping 160, width +-94 > vault +-88)
+    # Full-length outer concrete casing enclosing ALL 5 Tunnel 4 GLB vaults (y=14320..15640, right up
+    # to the lower chamber south wall at y=15640, clear_h=164 > portal coping 160, width +-94 > vault +-88)
     # -> ZERO sky leaks through rectangular-to-arch spandrel corners and ZERO Z-fighting!
-    world_brushes.extend(tunnel_box_segment(-3694, 14320, -3506, 15642, z_t4, 164, 24, open_ends="y", tex=TEX_CONCRETE_ALT, floor_drop=10.0))
+    world_brushes.extend(tunnel_box_segment(-3694, 14320, -3506, 15640, z_t4, 164, 24, open_ends="y", tex=TEX_CONCRETE_ALT, floor_drop=10.0))
     # Citadel stair tube (ends cleanly outside lower chamber west wall at x=-3724!)
     world_brushes.extend(tunnel_box_segment(-4232, 15720, -3724, 15900, z_t4, 344, 24, open_ends="x", tex=TEX_CONCRETE_ALT))
     # Transom bulkhead sealing the ceiling height step above lower chamber roof (z=680..880)
@@ -783,35 +768,23 @@ def build_map() -> str:
     world_brushes.append(box_brush(15254, 17728, z_pb + 16, 15272, 17854, z_pb + 88, TEX_CONCRETE))  # East face
 
     # ------------------------------------------------------------------
-    # 5. TERRAIN CUTOUTS WITH ANTI-VOID COLLARS & VERTICAL HEADWALL SEALS
-    # Every buried tunnel now has >= +100 u solid hillside overburden from generate_terrain.py,
-    # so cutouts stay strictly 1-cell-deep behind each portal headwall and are sealed vertically
-    # up to the upper cliff terrain edge -> ZERO terrain holes, ZERO exposed concrete slabs!
-    # ------------------------------------------------------------------
-    cutout_specs = [
-        # Tunnel 1 (100 m Comms Tunnel: South & North cliff-face portals — 1 cell deep behind headwall)
-        ("cutout_t1_south", -3836, 900, z_t1, -3780, 1020, z_t1 + 144, TEX_CONCRETE_ALT, 468.0, "x"),
-        ("cutout_t1_north", -6076, 2372, z_t1, -6020, 2492, z_t1 + 144, TEX_CONCRETE_ALT, 468.0, "x"),
-        # Tunnel 2 (Allies HQ Cavern: Main Hangar, East Diesel cliff exit, SW Apron cliff flank)
-        ("cutout_t2_cavern_mouth", -9340, -13884, z_cav, -9060, -13828, z_cav + 200, TEX_CONCRETE_ALT, 540.0, "y"),
-        ("cutout_t2_exit", -7420, -13244, z_cav, -7364, -13188, z_t2_exit + 140, TEX_CONCRETE_ALT, 540.0, "x"),
-        ("cutout_t2_west_mouth", -9916, -14140, z_cav, -9796, -14020, z_cav + 144, TEX_CONCRETE_ALT, 460.0, "y"),
-        # Tunnel 3 (Roro Underground HQ: East cliff entry, SE cliff exit, West Sea-Cove cliff exit)
-        ("cutout_t3_east", -12860, 5568, z_roro, -12804, 5632, z_roro + 128, TEX_STONE, 720.0, "x"),
-        ("cutout_t3_se", -12540, 4420, z_roro_west, -12420, 4476, z_roro_west + 128, TEX_STONE, 560.0, "x"),
-        ("cutout_t3_west", -14940, 5568, z_roro_west, -14820, 5632, z_roro_west + 128, TEX_STONE, 560.0, "x"),
-        # Tunnel 4 (4th Fleet Citadel Bunker: South cliff entry & Citadel Plateau cliff exit)
-        ("cutout_t4_south", -3644, 14320, z_t4, -3556, 14420, z_t4 + 144, TEX_CONCRETE_ALT, 820.0, "y"),
-        ("cutout_t4_citadel_exit", -4284, 15748, z_citadel, -4228, 15868, z_citadel + 140, TEX_CONCRETE_ALT, 1040.0, "x"),
-    ]
+    # 5. Door sills between bare brush passages. Room slabs stop at the inner wall,
+    # while gallery slabs and the top stair treads stop at its outer face. GLB-lined
+    # openings already have floor slabs extending to the room and need no sill.
+    for x0, y0, x1, y1, z, tex in (
+        (-8760, -13320, -8728, -13120, z_cav, TEX_CONCRETE_ALT),
+        (-9696, -13800, -9640, -13600, z_cav, TEX_CONCRETE_ALT),
+        (-13480, 5312, -13320, 5360, z_roro, TEX_STONE),
+        (-13320, 4352, -13296, 4528, z_roro_west, TEX_STONE),
+        (-13724, 5504, -13700, 5696, z_roro, TEX_STONE),
+        (-3724, 15720, -3700, 15900, z_t4, TEX_CONCRETE_ALT),
+    ):
+        world_brushes.append(box_brush(x0, y0, z - 24, x1, y1, z, tex))
+
+    # 6. Terrain cutouts with basalt collars and retaining walls.
     cutout_entities: list[str] = []
-    for name, x0, y0, z0, x1, y1, z1, ctex, seal_z, axis in cutout_specs:
-        # On Tunnel 4 Citadel Top, stairs descend immediately East of x=-4232, so keep apron East pad tight (8 u to clear -4224 grid snap under step 0)
-        pad = (160.0, 8.0, 160.0, 160.0) if name == "cutout_t4_citadel_exit" else (160.0, 160.0, 160.0, 160.0)
-        add_sealed_cutout(
-            world_brushes, cutout_entities, name, x0, y0, z0, x1, y1, z1, ctex,
-            seal_top_z=seal_z, seal_axis=axis, apron_pad=pad,
-        )
+    for portal in PORTALS:
+        add_sealed_cutout(world_brushes, cutout_entities, portal, sampler)
 
     # Worldspawn entity (emitted AFTER anti-void cutout collars are appended to world_brushes!)
     entities.append(
@@ -865,35 +838,41 @@ def build_map() -> str:
             props["gameplay_occluder"] = "1"
         entities.append(entity_block(props))
 
+    def add_portal(name: str) -> None:
+        portal = portals[name]
+        add_prop(f"models/dublonisland/tunnels/{portal.model}.glb",
+                 portal.x, portal.y, portal.floor, yaw=portal.yaw,
+                 lod1_dist=4096 if portal.model == LARGE else 2048)
+
     # Tunnel 1 (100m Comms Tunnel): South & North algae-stained portals right at the hillside foot,
     # freestanding exterior blast baffles with full walk-around clearance, and exact socket-to-socket vaults
-    add_prop("models/dublonisland/tunnels/tunnel_arch_portal_med.glb", -3824, 968, z_t1, yaw=0)
+    add_portal("t1_south")
     add_prop("models/dublonisland/tunnels/tunnel_blast_baffle.glb", -3600, 968, z_t1, yaw=0)
     for vx in (-4032, -4288, -4544):
         add_prop("models/dublonisland/tunnels/tunnel_vault_straight.glb", vx, 968, z_t1, yaw=0)
     for vx in (-5056, -5312, -5568, -5824):
         add_prop("models/dublonisland/tunnels/tunnel_vault_straight.glb", vx, 2432, z_t1, yaw=0)
     add_prop("models/dublonisland/tunnels/tunnel_blast_baffle.glb", -6256, 2432, z_t1, yaw=180)
-    add_prop("models/dublonisland/tunnels/tunnel_arch_portal_med.glb", -6032, 2432, z_t1, yaw=180)
+    add_portal("t1_north")
 
-    # Tunnel 2 (Seaplane Underground Aircraft Storage Cavern): 3 exits right at their cliff contours!
-    add_prop("models/dublonisland/tunnels/tunnel_arch_portal_large.glb", -9200, -13978, z_cav, yaw=270, lod1_dist=4096)
+    # Tunnel 2: aircraft cavern and diesel vault.
+    add_portal("t2_cavern_mouth")
     add_prop("models/dublonisland/tunnels/underground_fuel_tank.glb", -8320, -13172, z_cav + 1.5, yaw=0)
     add_prop("models/dublonisland/tunnels/underground_fuel_tank.glb", -8000, -13172, z_cav + 1.5, yaw=0)
-    add_prop("models/dublonisland/tunnels/tunnel_arch_portal_med.glb", -7320, -13220, z_t2_exit, yaw=0)
-    add_prop("models/dublonisland/tunnels/tunnel_arch_portal_med.glb", -9840, -14146, z_cav, yaw=270)
+    add_portal("t2_exit")
+    add_portal("t2_west_mouth")
 
-    # Tunnel 3 (Roro IJA 52nd Div Underground HQ): 3 flush contour-matched basalt portals + timber-shored drift
-    add_prop("models/dublonisland/tunnels/cave_portal_basalt.glb", -12772, 5600, z_roro, yaw=0)
+    # Tunnel 3: the 192-unit drift fits between the War Room and the east portal.
+    add_portal("t3_east")
     add_prop("models/dublonisland/tunnels/cave_drift_straight.glb", -12936, 5600, z_roro, yaw=0)
-    add_prop("models/dublonisland/tunnels/cave_portal_basalt.glb", -12416, 4440, z_roro_west, yaw=0)
-    add_prop("models/dublonisland/tunnels/cave_portal_basalt.glb", -14944, 5600, z_roro_west, yaw=180)
+    add_portal("t3_se")
+    add_portal("t3_west")
 
-    # Tunnel 4 (4th Fleet Hilltop Air-Raid Bunker): flush South & Citadel Plateau cliff portals!
-    add_prop("models/dublonisland/tunnels/tunnel_arch_portal_med.glb", -3600, 14304, z_t4, yaw=270)
+    # Tunnel 4: citadel gallery.
+    add_portal("t4_south")
     for vy in (14512, 14768, 15024, 15280, 15536):
         add_prop("models/dublonisland/tunnels/tunnel_vault_straight.glb", -3600, vy, z_t4, yaw=90)
-    add_prop("models/dublonisland/tunnels/tunnel_arch_portal_med.glb", -4312, 15820, z_citadel, yaw=180)
+    add_portal("t4_citadel_exit")
 
     # Tunnel 5 (Nenengua Road Seven Shelter Caves): embedded into UPHILL (-Y) cliff facing North (+Y, yaw=90)
     for cx_cave, cy_cave, cz_cave in cave_coords:

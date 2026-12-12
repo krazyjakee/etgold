@@ -360,6 +360,31 @@ fn rejects_version_size_and_cap_violations() {
 }
 
 #[test]
+fn foliage_follows_both_terrain_triangles_at_a_cliff() {
+    // Only the southeast corner rises. Bilinear interpolation would lift the
+    // diagonal midpoint and the northwest triangle above the actual ground.
+    let sample = |u, v| {
+        sample_heightfield_surface(
+            2,
+            2,
+            64.0,
+            u,
+            v,
+            |x, y| {
+                if (x, y) == (1, 0) { 64.0 } else { 0.0 }
+            },
+        )
+    };
+    assert_eq!(sample(0.5, 0.5).unwrap().0, 0.0);
+    assert_eq!(sample(0.25, 0.75), Some((0.0, Vec3::Z)));
+    let (z, n) = sample(0.75, 0.25).unwrap();
+    assert_eq!(z, 32.0);
+    assert!((n - Vec3::new(-1.0, 1.0, 1.0).normalize()).length() < 1e-6);
+    assert_eq!(sample(1.0, 0.0).unwrap().0, 64.0);
+    assert_eq!(sample(f32::NAN, 0.0), None);
+}
+
+#[test]
 fn ehf1_encode_decode_bilinear_sampling_and_corrupt_rejection() {
     // 3x3 heightfield sloping uniformly upward along +X from z=0 to z=256 over tile_size=512
     // (slope dh/dx = 0.5, dh/dy = 0.0).

@@ -28,7 +28,7 @@ pub use companions::{
 };
 pub use heightfield::{
     ECM_MAGIC, ECM_VERSION, EHF_MAGIC, EgwHeightfieldCutoutMask, EgwHeightfieldTileData,
-    MAX_EGW_CUTOUT_CELLS_DIM,
+    MAX_EGW_CUTOUT_CELLS_DIM, sample_heightfield_surface,
 };
 pub use manifest::{
     DEFAULT_EGW_GRASS_ALPHA_CUTOFF, DEFAULT_EGW_GRASS_BASE_SHADE, DEFAULT_EGW_GRASS_CARDS,

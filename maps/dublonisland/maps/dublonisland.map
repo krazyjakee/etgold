@@ -1140,27 +1140,27 @@
 }
 {
 ( -9672 -13912 74 ) ( -9672 -13880 74 ) ( -9672 -13912 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9364 -13912 74 ) ( -9364 -13912 274 ) ( -9364 -13880 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9672 -13912 74 ) ( -9672 -13912 274 ) ( -9364 -13912 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9672 -13880 74 ) ( -9364 -13880 74 ) ( -9672 -13880 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9672 -13912 74 ) ( -9364 -13912 74 ) ( -9672 -13880 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9672 -13912 274 ) ( -9672 -13880 274 ) ( -9364 -13912 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9328 -13912 74 ) ( -9328 -13912 274 ) ( -9328 -13880 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9672 -13912 74 ) ( -9672 -13912 274 ) ( -9328 -13912 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9672 -13880 74 ) ( -9328 -13880 74 ) ( -9672 -13880 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9672 -13912 74 ) ( -9328 -13912 74 ) ( -9672 -13880 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9672 -13912 274 ) ( -9672 -13880 274 ) ( -9328 -13912 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -9364 -13912 270 ) ( -9364 -13880 270 ) ( -9364 -13912 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9036 -13912 270 ) ( -9036 -13912 274 ) ( -9036 -13880 270 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9364 -13912 270 ) ( -9364 -13912 274 ) ( -9036 -13912 270 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9364 -13880 270 ) ( -9036 -13880 270 ) ( -9364 -13880 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9364 -13912 270 ) ( -9036 -13912 270 ) ( -9364 -13880 270 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9364 -13912 274 ) ( -9364 -13880 274 ) ( -9036 -13912 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9328 -13912 242 ) ( -9328 -13880 242 ) ( -9328 -13912 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9072 -13912 242 ) ( -9072 -13912 274 ) ( -9072 -13880 242 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9328 -13912 242 ) ( -9328 -13912 274 ) ( -9072 -13912 242 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9328 -13880 242 ) ( -9072 -13880 242 ) ( -9328 -13880 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9328 -13912 242 ) ( -9072 -13912 242 ) ( -9328 -13880 242 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9328 -13912 274 ) ( -9328 -13880 274 ) ( -9072 -13912 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -9036 -13912 74 ) ( -9036 -13880 74 ) ( -9036 -13912 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9072 -13912 74 ) ( -9072 -13880 74 ) ( -9072 -13912 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 ( -8728 -13912 74 ) ( -8728 -13912 274 ) ( -8728 -13880 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9036 -13912 74 ) ( -9036 -13912 274 ) ( -8728 -13912 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9036 -13880 74 ) ( -8728 -13880 74 ) ( -9036 -13880 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9036 -13912 74 ) ( -8728 -13912 74 ) ( -9036 -13880 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9036 -13912 274 ) ( -9036 -13880 274 ) ( -8728 -13912 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9072 -13912 74 ) ( -9072 -13912 274 ) ( -8728 -13912 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9072 -13880 74 ) ( -8728 -13880 74 ) ( -9072 -13880 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9072 -13912 74 ) ( -8728 -13912 74 ) ( -9072 -13880 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9072 -13912 274 ) ( -9072 -13880 274 ) ( -8728 -13912 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
 ( -9672 -12960 74 ) ( -9672 -12928 74 ) ( -9672 -12960 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
@@ -1372,19 +1372,27 @@
 }
 {
 ( -9984 -14088 74 ) ( -9984 -14064 74 ) ( -9984 -14088 218 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9940 -14088 74 ) ( -9940 -14088 218 ) ( -9940 -14064 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9984 -14088 74 ) ( -9984 -14088 218 ) ( -9940 -14088 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9984 -14064 74 ) ( -9940 -14064 74 ) ( -9984 -14064 218 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9984 -14088 74 ) ( -9940 -14088 74 ) ( -9984 -14064 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9984 -14088 218 ) ( -9984 -14064 218 ) ( -9940 -14088 218 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9918 -14088 74 ) ( -9918 -14088 218 ) ( -9918 -14064 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9984 -14088 74 ) ( -9984 -14088 218 ) ( -9918 -14088 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9984 -14064 74 ) ( -9918 -14064 74 ) ( -9984 -14064 218 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9984 -14088 74 ) ( -9918 -14088 74 ) ( -9984 -14064 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9984 -14088 218 ) ( -9984 -14064 218 ) ( -9918 -14088 218 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -9740 -14088 74 ) ( -9740 -14064 74 ) ( -9740 -14088 218 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9918 -14088 212 ) ( -9918 -14064 212 ) ( -9918 -14088 218 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9762 -14088 212 ) ( -9762 -14088 218 ) ( -9762 -14064 212 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9918 -14088 212 ) ( -9918 -14088 218 ) ( -9762 -14088 212 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9918 -14064 212 ) ( -9762 -14064 212 ) ( -9918 -14064 218 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9918 -14088 212 ) ( -9762 -14088 212 ) ( -9918 -14064 212 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9918 -14088 218 ) ( -9918 -14064 218 ) ( -9762 -14088 218 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+}
+{
+( -9762 -14088 74 ) ( -9762 -14064 74 ) ( -9762 -14088 218 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 ( -9672 -14088 74 ) ( -9672 -14088 218 ) ( -9672 -14064 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9740 -14088 74 ) ( -9740 -14088 218 ) ( -9672 -14088 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9740 -14064 74 ) ( -9672 -14064 74 ) ( -9740 -14064 218 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9740 -14088 74 ) ( -9672 -14088 74 ) ( -9740 -14064 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9740 -14088 218 ) ( -9740 -14064 218 ) ( -9672 -14088 218 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9762 -14088 74 ) ( -9762 -14088 218 ) ( -9672 -14088 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9762 -14064 74 ) ( -9672 -14064 74 ) ( -9762 -14064 218 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9762 -14088 74 ) ( -9672 -14088 74 ) ( -9762 -14064 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9762 -14088 218 ) ( -9762 -14064 218 ) ( -9672 -14088 218 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
 ( -9984 -13600 74 ) ( -9984 -13576 74 ) ( -9984 -13600 218 ) textures/assault_rock/concrete_m02 0 0 0 1 1
@@ -2259,132 +2267,132 @@
 ( 5136 6700 32 ) ( 5136 7000 32 ) ( 5264 6700 32 ) textures/castle_wall/castle_c17 0 0 0 1 1
 }
 {
-( -4926 888 104 ) ( -4926 2512 104 ) ( -4926 888 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4674 888 104 ) ( -4674 888 128 ) ( -4674 2512 104 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4926 888 104 ) ( -4926 888 128 ) ( -4674 888 104 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4926 2512 104 ) ( -4674 2512 104 ) ( -4926 2512 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4926 888 104 ) ( -4674 888 104 ) ( -4926 2512 104 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4926 888 128 ) ( -4926 2512 128 ) ( -4674 888 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 888 104 ) ( -4928 2512 104 ) ( -4928 888 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4672 888 104 ) ( -4672 888 128 ) ( -4672 2512 104 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 888 104 ) ( -4928 888 128 ) ( -4672 888 104 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 2512 104 ) ( -4672 2512 104 ) ( -4928 2512 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 888 104 ) ( -4672 888 104 ) ( -4928 2512 104 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 888 128 ) ( -4928 2512 128 ) ( -4672 888 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -4950 864 272 ) ( -4950 2536 272 ) ( -4950 864 296 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4650 864 272 ) ( -4650 864 296 ) ( -4650 2536 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4950 864 272 ) ( -4950 864 296 ) ( -4650 864 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4950 2536 272 ) ( -4650 2536 272 ) ( -4950 2536 296 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4950 864 272 ) ( -4650 864 272 ) ( -4950 2536 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4950 864 296 ) ( -4950 2536 296 ) ( -4650 864 296 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 864 272 ) ( -4952 2536 272 ) ( -4952 864 296 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 864 272 ) ( -4648 864 296 ) ( -4648 2536 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 864 272 ) ( -4952 864 296 ) ( -4648 864 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 2536 272 ) ( -4648 2536 272 ) ( -4952 2536 296 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 864 272 ) ( -4648 864 272 ) ( -4952 2536 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 864 296 ) ( -4952 2536 296 ) ( -4648 864 296 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -4950 864 128 ) ( -4950 888 128 ) ( -4950 864 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4650 864 128 ) ( -4650 864 272 ) ( -4650 888 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4950 864 128 ) ( -4950 864 272 ) ( -4650 864 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4950 888 128 ) ( -4650 888 128 ) ( -4950 888 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4950 864 128 ) ( -4650 864 128 ) ( -4950 888 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4950 864 272 ) ( -4950 888 272 ) ( -4650 864 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 864 128 ) ( -4952 888 128 ) ( -4952 864 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 864 128 ) ( -4648 864 272 ) ( -4648 888 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 864 128 ) ( -4952 864 272 ) ( -4648 864 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 888 128 ) ( -4648 888 128 ) ( -4952 888 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 864 128 ) ( -4648 864 128 ) ( -4952 888 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 864 272 ) ( -4952 888 272 ) ( -4648 864 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -4950 2512 128 ) ( -4950 2536 128 ) ( -4950 2512 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4650 2512 128 ) ( -4650 2512 272 ) ( -4650 2536 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4950 2512 128 ) ( -4950 2512 272 ) ( -4650 2512 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4950 2536 128 ) ( -4650 2536 128 ) ( -4950 2536 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4950 2512 128 ) ( -4650 2512 128 ) ( -4950 2536 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4950 2512 272 ) ( -4950 2536 272 ) ( -4650 2512 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 2512 128 ) ( -4952 2536 128 ) ( -4952 2512 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 2512 128 ) ( -4648 2512 272 ) ( -4648 2536 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 2512 128 ) ( -4952 2512 272 ) ( -4648 2512 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 2536 128 ) ( -4648 2536 128 ) ( -4952 2536 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 2512 128 ) ( -4648 2512 128 ) ( -4952 2536 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 2512 272 ) ( -4952 2536 272 ) ( -4648 2512 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -4950 888 128 ) ( -4950 2350 128 ) ( -4950 888 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4926 888 128 ) ( -4926 888 272 ) ( -4926 2350 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4950 888 128 ) ( -4950 888 272 ) ( -4926 888 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4950 2350 128 ) ( -4926 2350 128 ) ( -4950 2350 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4950 888 128 ) ( -4926 888 128 ) ( -4950 2350 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4950 888 272 ) ( -4950 2350 272 ) ( -4926 888 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 888 128 ) ( -4952 2350 128 ) ( -4952 888 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 888 128 ) ( -4928 888 272 ) ( -4928 2350 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 888 128 ) ( -4952 888 272 ) ( -4928 888 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 2350 128 ) ( -4928 2350 128 ) ( -4952 2350 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 888 128 ) ( -4928 888 128 ) ( -4952 2350 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 888 272 ) ( -4952 2350 272 ) ( -4928 888 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -4950 2350 268 ) ( -4950 2512 268 ) ( -4950 2350 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4926 2350 268 ) ( -4926 2350 272 ) ( -4926 2512 268 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4950 2350 268 ) ( -4950 2350 272 ) ( -4926 2350 268 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4950 2512 268 ) ( -4926 2512 268 ) ( -4950 2512 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4950 2350 268 ) ( -4926 2350 268 ) ( -4950 2512 268 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4950 2350 272 ) ( -4950 2512 272 ) ( -4926 2350 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 2350 268 ) ( -4952 2512 268 ) ( -4952 2350 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 2350 268 ) ( -4928 2350 272 ) ( -4928 2512 268 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 2350 268 ) ( -4952 2350 272 ) ( -4928 2350 268 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 2512 268 ) ( -4928 2512 268 ) ( -4952 2512 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 2350 268 ) ( -4928 2350 268 ) ( -4952 2512 268 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 2350 272 ) ( -4952 2512 272 ) ( -4928 2350 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -4674 888 268 ) ( -4674 1050 268 ) ( -4674 888 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4650 888 268 ) ( -4650 888 272 ) ( -4650 1050 268 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4674 888 268 ) ( -4674 888 272 ) ( -4650 888 268 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4674 1050 268 ) ( -4650 1050 268 ) ( -4674 1050 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4674 888 268 ) ( -4650 888 268 ) ( -4674 1050 268 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4674 888 272 ) ( -4674 1050 272 ) ( -4650 888 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4672 888 268 ) ( -4672 1050 268 ) ( -4672 888 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 888 268 ) ( -4648 888 272 ) ( -4648 1050 268 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4672 888 268 ) ( -4672 888 272 ) ( -4648 888 268 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4672 1050 268 ) ( -4648 1050 268 ) ( -4672 1050 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4672 888 268 ) ( -4648 888 268 ) ( -4672 1050 268 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4672 888 272 ) ( -4672 1050 272 ) ( -4648 888 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -4674 1050 128 ) ( -4674 2512 128 ) ( -4674 1050 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4650 1050 128 ) ( -4650 1050 272 ) ( -4650 2512 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4674 1050 128 ) ( -4674 1050 272 ) ( -4650 1050 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4674 2512 128 ) ( -4650 2512 128 ) ( -4674 2512 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4674 1050 128 ) ( -4650 1050 128 ) ( -4674 2512 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4674 1050 272 ) ( -4674 2512 272 ) ( -4650 1050 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4672 1050 128 ) ( -4672 2512 128 ) ( -4672 1050 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 1050 128 ) ( -4648 1050 272 ) ( -4648 2512 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4672 1050 128 ) ( -4672 1050 272 ) ( -4648 1050 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4672 2512 128 ) ( -4648 2512 128 ) ( -4672 2512 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4672 1050 128 ) ( -4648 1050 128 ) ( -4672 2512 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4672 1050 272 ) ( -4672 2512 272 ) ( -4648 1050 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -4650 850 94 ) ( -4650 1086 94 ) ( -4650 850 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 850 94 ) ( -4648 1086 94 ) ( -4648 850 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 ( -3840 850 94 ) ( -3840 850 118 ) ( -3840 1086 94 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4650 850 94 ) ( -4650 850 118 ) ( -3840 850 94 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4650 1086 94 ) ( -3840 1086 94 ) ( -4650 1086 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4650 850 94 ) ( -3840 850 94 ) ( -4650 1086 94 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4650 850 118 ) ( -4650 1086 118 ) ( -3840 850 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 850 94 ) ( -4648 850 118 ) ( -3840 850 94 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 1086 94 ) ( -3840 1086 94 ) ( -4648 1086 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 850 94 ) ( -3840 850 94 ) ( -4648 1086 94 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 850 118 ) ( -4648 1086 118 ) ( -3840 850 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -4650 850 292 ) ( -4650 1086 292 ) ( -4650 850 316 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 850 292 ) ( -4648 1086 292 ) ( -4648 850 316 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 ( -3840 850 292 ) ( -3840 850 316 ) ( -3840 1086 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4650 850 292 ) ( -4650 850 316 ) ( -3840 850 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4650 1086 292 ) ( -3840 1086 292 ) ( -4650 1086 316 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4650 850 292 ) ( -3840 850 292 ) ( -4650 1086 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4650 850 316 ) ( -4650 1086 316 ) ( -3840 850 316 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 850 292 ) ( -4648 850 316 ) ( -3840 850 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 1086 292 ) ( -3840 1086 292 ) ( -4648 1086 316 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 850 292 ) ( -3840 850 292 ) ( -4648 1086 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 850 316 ) ( -4648 1086 316 ) ( -3840 850 316 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -4650 850 118 ) ( -4650 874 118 ) ( -4650 850 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 850 118 ) ( -4648 874 118 ) ( -4648 850 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 ( -3840 850 118 ) ( -3840 850 292 ) ( -3840 874 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4650 850 118 ) ( -4650 850 292 ) ( -3840 850 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4650 874 118 ) ( -3840 874 118 ) ( -4650 874 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4650 850 118 ) ( -3840 850 118 ) ( -4650 874 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4650 850 292 ) ( -4650 874 292 ) ( -3840 850 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 850 118 ) ( -4648 850 292 ) ( -3840 850 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 874 118 ) ( -3840 874 118 ) ( -4648 874 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 850 118 ) ( -3840 850 118 ) ( -4648 874 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 850 292 ) ( -4648 874 292 ) ( -3840 850 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -4650 1062 118 ) ( -4650 1086 118 ) ( -4650 1062 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 1062 118 ) ( -4648 1086 118 ) ( -4648 1062 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 ( -3840 1062 118 ) ( -3840 1062 292 ) ( -3840 1086 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4650 1062 118 ) ( -4650 1062 292 ) ( -3840 1062 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4650 1086 118 ) ( -3840 1086 118 ) ( -4650 1086 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4650 1062 118 ) ( -3840 1062 118 ) ( -4650 1086 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4650 1062 292 ) ( -4650 1086 292 ) ( -3840 1062 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 1062 118 ) ( -4648 1062 292 ) ( -3840 1062 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 1086 118 ) ( -3840 1086 118 ) ( -4648 1086 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 1062 118 ) ( -3840 1062 118 ) ( -4648 1086 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 1062 292 ) ( -4648 1086 292 ) ( -3840 1062 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
 ( -6016 2314 94 ) ( -6016 2550 94 ) ( -6016 2314 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4950 2314 94 ) ( -4950 2314 118 ) ( -4950 2550 94 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -6016 2314 94 ) ( -6016 2314 118 ) ( -4950 2314 94 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -6016 2550 94 ) ( -4950 2550 94 ) ( -6016 2550 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -6016 2314 94 ) ( -4950 2314 94 ) ( -6016 2550 94 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -6016 2314 118 ) ( -6016 2550 118 ) ( -4950 2314 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 2314 94 ) ( -4952 2314 118 ) ( -4952 2550 94 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -6016 2314 94 ) ( -6016 2314 118 ) ( -4952 2314 94 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -6016 2550 94 ) ( -4952 2550 94 ) ( -6016 2550 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -6016 2314 94 ) ( -4952 2314 94 ) ( -6016 2550 94 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -6016 2314 118 ) ( -6016 2550 118 ) ( -4952 2314 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
 ( -6016 2314 292 ) ( -6016 2550 292 ) ( -6016 2314 316 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4950 2314 292 ) ( -4950 2314 316 ) ( -4950 2550 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -6016 2314 292 ) ( -6016 2314 316 ) ( -4950 2314 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -6016 2550 292 ) ( -4950 2550 292 ) ( -6016 2550 316 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -6016 2314 292 ) ( -4950 2314 292 ) ( -6016 2550 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -6016 2314 316 ) ( -6016 2550 316 ) ( -4950 2314 316 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 2314 292 ) ( -4952 2314 316 ) ( -4952 2550 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -6016 2314 292 ) ( -6016 2314 316 ) ( -4952 2314 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -6016 2550 292 ) ( -4952 2550 292 ) ( -6016 2550 316 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -6016 2314 292 ) ( -4952 2314 292 ) ( -6016 2550 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -6016 2314 316 ) ( -6016 2550 316 ) ( -4952 2314 316 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
 ( -6016 2314 118 ) ( -6016 2338 118 ) ( -6016 2314 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4950 2314 118 ) ( -4950 2314 292 ) ( -4950 2338 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -6016 2314 118 ) ( -6016 2314 292 ) ( -4950 2314 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -6016 2338 118 ) ( -4950 2338 118 ) ( -6016 2338 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -6016 2314 118 ) ( -4950 2314 118 ) ( -6016 2338 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -6016 2314 292 ) ( -6016 2338 292 ) ( -4950 2314 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 2314 118 ) ( -4952 2314 292 ) ( -4952 2338 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -6016 2314 118 ) ( -6016 2314 292 ) ( -4952 2314 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -6016 2338 118 ) ( -4952 2338 118 ) ( -6016 2338 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -6016 2314 118 ) ( -4952 2314 118 ) ( -6016 2338 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -6016 2314 292 ) ( -6016 2338 292 ) ( -4952 2314 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
 ( -6016 2526 118 ) ( -6016 2550 118 ) ( -6016 2526 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4950 2526 118 ) ( -4950 2526 292 ) ( -4950 2550 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -6016 2526 118 ) ( -6016 2526 292 ) ( -4950 2526 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -6016 2550 118 ) ( -4950 2550 118 ) ( -6016 2550 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -6016 2526 118 ) ( -4950 2526 118 ) ( -6016 2550 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -6016 2526 292 ) ( -6016 2550 292 ) ( -4950 2526 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 2526 118 ) ( -4952 2526 292 ) ( -4952 2550 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -6016 2526 118 ) ( -6016 2526 292 ) ( -4952 2526 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -6016 2550 118 ) ( -4952 2550 118 ) ( -6016 2550 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -6016 2526 118 ) ( -4952 2526 118 ) ( -6016 2550 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -6016 2526 292 ) ( -6016 2550 292 ) ( -4952 2526 292 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
 ( -13700 5360 360 ) ( -13700 5840 360 ) ( -13700 5360 384 ) textures/castle_wall/castle_c17 0 0 0 1 1
@@ -2443,20 +2451,28 @@
 ( -13724 5696 512 ) ( -13724 5840 512 ) ( -13700 5696 512 ) textures/castle_wall/castle_c17 0 0 0 1 1
 }
 {
-( -13032 5360 384 ) ( -13032 5504 384 ) ( -13032 5360 512 ) textures/castle_wall/castle_c17 0 0 0 1 1
-( -13008 5360 384 ) ( -13008 5360 512 ) ( -13008 5504 384 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13032 5360 384 ) ( -13032 5540 384 ) ( -13032 5360 512 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13008 5360 384 ) ( -13008 5360 512 ) ( -13008 5540 384 ) textures/castle_wall/castle_c17 0 0 0 1 1
 ( -13032 5360 384 ) ( -13032 5360 512 ) ( -13008 5360 384 ) textures/castle_wall/castle_c17 0 0 0 1 1
-( -13032 5504 384 ) ( -13008 5504 384 ) ( -13032 5504 512 ) textures/castle_wall/castle_c17 0 0 0 1 1
-( -13032 5360 384 ) ( -13008 5360 384 ) ( -13032 5504 384 ) textures/castle_wall/castle_c17 0 0 0 1 1
-( -13032 5360 512 ) ( -13032 5504 512 ) ( -13008 5360 512 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13032 5540 384 ) ( -13008 5540 384 ) ( -13032 5540 512 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13032 5360 384 ) ( -13008 5360 384 ) ( -13032 5540 384 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13032 5360 512 ) ( -13032 5540 512 ) ( -13008 5360 512 ) textures/castle_wall/castle_c17 0 0 0 1 1
 }
 {
-( -13032 5696 384 ) ( -13032 5840 384 ) ( -13032 5696 512 ) textures/castle_wall/castle_c17 0 0 0 1 1
-( -13008 5696 384 ) ( -13008 5696 512 ) ( -13008 5840 384 ) textures/castle_wall/castle_c17 0 0 0 1 1
-( -13032 5696 384 ) ( -13032 5696 512 ) ( -13008 5696 384 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13032 5540 504 ) ( -13032 5660 504 ) ( -13032 5540 512 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13008 5540 504 ) ( -13008 5540 512 ) ( -13008 5660 504 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13032 5540 504 ) ( -13032 5540 512 ) ( -13008 5540 504 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13032 5660 504 ) ( -13008 5660 504 ) ( -13032 5660 512 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13032 5540 504 ) ( -13008 5540 504 ) ( -13032 5660 504 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13032 5540 512 ) ( -13032 5660 512 ) ( -13008 5540 512 ) textures/castle_wall/castle_c17 0 0 0 1 1
+}
+{
+( -13032 5660 384 ) ( -13032 5840 384 ) ( -13032 5660 512 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13008 5660 384 ) ( -13008 5660 512 ) ( -13008 5840 384 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13032 5660 384 ) ( -13032 5660 512 ) ( -13008 5660 384 ) textures/castle_wall/castle_c17 0 0 0 1 1
 ( -13032 5840 384 ) ( -13008 5840 384 ) ( -13032 5840 512 ) textures/castle_wall/castle_c17 0 0 0 1 1
-( -13032 5696 384 ) ( -13008 5696 384 ) ( -13032 5840 384 ) textures/castle_wall/castle_c17 0 0 0 1 1
-( -13032 5696 512 ) ( -13032 5840 512 ) ( -13008 5696 512 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13032 5660 384 ) ( -13008 5660 384 ) ( -13032 5840 384 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13032 5660 512 ) ( -13032 5840 512 ) ( -13008 5660 512 ) textures/castle_wall/castle_c17 0 0 0 1 1
 }
 {
 ( -13008 5480 350 ) ( -13008 5720 350 ) ( -13008 5480 374 ) textures/castle_wall/castle_c17 0 0 0 1 1
@@ -4131,44 +4147,44 @@
 ( 8744 12951 64 ) ( 8744 12999 64 ) ( 8754 12951 64 ) textures/common/ladder 0 0 0 1 1
 }
 {
-( -3700 15666 488 ) ( -3700 15920 488 ) ( -3700 15666 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3500 15666 488 ) ( -3500 15666 512 ) ( -3500 15920 488 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3700 15666 488 ) ( -3700 15666 512 ) ( -3500 15666 488 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3700 15664 488 ) ( -3700 15920 488 ) ( -3700 15664 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3500 15664 488 ) ( -3500 15664 512 ) ( -3500 15920 488 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3700 15664 488 ) ( -3700 15664 512 ) ( -3500 15664 488 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 ( -3700 15920 488 ) ( -3500 15920 488 ) ( -3700 15920 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3700 15666 488 ) ( -3500 15666 488 ) ( -3700 15920 488 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3700 15666 512 ) ( -3700 15920 512 ) ( -3500 15666 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3700 15664 488 ) ( -3500 15664 488 ) ( -3700 15920 488 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3700 15664 512 ) ( -3700 15920 512 ) ( -3500 15664 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -3724 15642 656 ) ( -3724 15944 656 ) ( -3724 15642 680 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3476 15642 656 ) ( -3476 15642 680 ) ( -3476 15944 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3724 15642 656 ) ( -3724 15642 680 ) ( -3476 15642 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3724 15640 656 ) ( -3724 15944 656 ) ( -3724 15640 680 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3476 15640 656 ) ( -3476 15640 680 ) ( -3476 15944 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3724 15640 656 ) ( -3724 15640 680 ) ( -3476 15640 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 ( -3724 15944 656 ) ( -3476 15944 656 ) ( -3724 15944 680 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3724 15642 656 ) ( -3476 15642 656 ) ( -3724 15944 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3724 15642 680 ) ( -3724 15944 680 ) ( -3476 15642 680 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3724 15640 656 ) ( -3476 15640 656 ) ( -3724 15944 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3724 15640 680 ) ( -3724 15944 680 ) ( -3476 15640 680 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -3724 15642 512 ) ( -3724 15666 512 ) ( -3724 15642 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3674 15642 512 ) ( -3674 15642 656 ) ( -3674 15666 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3724 15642 512 ) ( -3724 15642 656 ) ( -3674 15642 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3724 15666 512 ) ( -3674 15666 512 ) ( -3724 15666 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3724 15642 512 ) ( -3674 15642 512 ) ( -3724 15666 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3724 15642 656 ) ( -3724 15666 656 ) ( -3674 15642 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3724 15640 512 ) ( -3724 15664 512 ) ( -3724 15640 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3674 15640 512 ) ( -3674 15640 656 ) ( -3674 15664 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3724 15640 512 ) ( -3724 15640 656 ) ( -3674 15640 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3724 15664 512 ) ( -3674 15664 512 ) ( -3724 15664 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3724 15640 512 ) ( -3674 15640 512 ) ( -3724 15664 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3724 15640 656 ) ( -3724 15664 656 ) ( -3674 15640 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -3674 15642 646 ) ( -3674 15666 646 ) ( -3674 15642 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3526 15642 646 ) ( -3526 15642 656 ) ( -3526 15666 646 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3674 15642 646 ) ( -3674 15642 656 ) ( -3526 15642 646 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3674 15666 646 ) ( -3526 15666 646 ) ( -3674 15666 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3674 15642 646 ) ( -3526 15642 646 ) ( -3674 15666 646 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3674 15642 656 ) ( -3674 15666 656 ) ( -3526 15642 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3674 15640 646 ) ( -3674 15664 646 ) ( -3674 15640 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3526 15640 646 ) ( -3526 15640 656 ) ( -3526 15664 646 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3674 15640 646 ) ( -3674 15640 656 ) ( -3526 15640 646 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3674 15664 646 ) ( -3526 15664 646 ) ( -3674 15664 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3674 15640 646 ) ( -3526 15640 646 ) ( -3674 15664 646 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3674 15640 656 ) ( -3674 15664 656 ) ( -3526 15640 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -3526 15642 512 ) ( -3526 15666 512 ) ( -3526 15642 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3476 15642 512 ) ( -3476 15642 656 ) ( -3476 15666 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3526 15642 512 ) ( -3526 15642 656 ) ( -3476 15642 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3526 15666 512 ) ( -3476 15666 512 ) ( -3526 15666 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3526 15642 512 ) ( -3476 15642 512 ) ( -3526 15666 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3526 15642 656 ) ( -3526 15666 656 ) ( -3476 15642 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3526 15640 512 ) ( -3526 15664 512 ) ( -3526 15640 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3476 15640 512 ) ( -3476 15640 656 ) ( -3476 15664 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3526 15640 512 ) ( -3526 15640 656 ) ( -3476 15640 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3526 15664 512 ) ( -3476 15664 512 ) ( -3526 15664 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3526 15640 512 ) ( -3476 15640 512 ) ( -3526 15664 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3526 15640 656 ) ( -3526 15664 656 ) ( -3476 15640 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
 ( -3724 15920 512 ) ( -3724 15944 512 ) ( -3724 15920 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
@@ -4179,12 +4195,12 @@
 ( -3724 15920 656 ) ( -3724 15944 656 ) ( -3476 15920 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -3724 15666 512 ) ( -3724 15720 512 ) ( -3724 15666 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3700 15666 512 ) ( -3700 15666 656 ) ( -3700 15720 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3724 15666 512 ) ( -3724 15666 656 ) ( -3700 15666 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3724 15664 512 ) ( -3724 15720 512 ) ( -3724 15664 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3700 15664 512 ) ( -3700 15664 656 ) ( -3700 15720 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3724 15664 512 ) ( -3724 15664 656 ) ( -3700 15664 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 ( -3724 15720 512 ) ( -3700 15720 512 ) ( -3724 15720 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3724 15666 512 ) ( -3700 15666 512 ) ( -3724 15720 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3724 15666 656 ) ( -3724 15720 656 ) ( -3700 15666 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3724 15664 512 ) ( -3700 15664 512 ) ( -3724 15720 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3724 15664 656 ) ( -3724 15720 656 ) ( -3700 15664 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
 ( -3724 15900 512 ) ( -3724 15920 512 ) ( -3724 15900 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
@@ -4195,44 +4211,44 @@
 ( -3724 15900 656 ) ( -3724 15920 656 ) ( -3700 15900 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -3500 15666 512 ) ( -3500 15920 512 ) ( -3500 15666 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3476 15666 512 ) ( -3476 15666 656 ) ( -3476 15920 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3500 15666 512 ) ( -3500 15666 656 ) ( -3476 15666 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3500 15664 512 ) ( -3500 15920 512 ) ( -3500 15664 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3476 15664 512 ) ( -3476 15664 656 ) ( -3476 15920 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3500 15664 512 ) ( -3500 15664 656 ) ( -3476 15664 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 ( -3500 15920 512 ) ( -3476 15920 512 ) ( -3500 15920 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3500 15666 512 ) ( -3476 15666 512 ) ( -3500 15920 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3500 15666 656 ) ( -3500 15920 656 ) ( -3476 15666 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3500 15664 512 ) ( -3476 15664 512 ) ( -3500 15920 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3500 15664 656 ) ( -3500 15920 656 ) ( -3476 15664 656 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -3718 14320 478 ) ( -3718 15642 478 ) ( -3718 14320 502 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3482 14320 478 ) ( -3482 14320 502 ) ( -3482 15642 478 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3718 14320 478 ) ( -3718 15640 478 ) ( -3718 14320 502 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3482 14320 478 ) ( -3482 14320 502 ) ( -3482 15640 478 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 ( -3718 14320 478 ) ( -3718 14320 502 ) ( -3482 14320 478 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3718 15642 478 ) ( -3482 15642 478 ) ( -3718 15642 502 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3718 14320 478 ) ( -3482 14320 478 ) ( -3718 15642 478 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3718 14320 502 ) ( -3718 15642 502 ) ( -3482 14320 502 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3718 15640 478 ) ( -3482 15640 478 ) ( -3718 15640 502 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3718 14320 478 ) ( -3482 14320 478 ) ( -3718 15640 478 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3718 14320 502 ) ( -3718 15640 502 ) ( -3482 14320 502 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -3718 14320 676 ) ( -3718 15642 676 ) ( -3718 14320 700 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3482 14320 676 ) ( -3482 14320 700 ) ( -3482 15642 676 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3718 14320 676 ) ( -3718 15640 676 ) ( -3718 14320 700 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3482 14320 676 ) ( -3482 14320 700 ) ( -3482 15640 676 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 ( -3718 14320 676 ) ( -3718 14320 700 ) ( -3482 14320 676 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3718 15642 676 ) ( -3482 15642 676 ) ( -3718 15642 700 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3718 14320 676 ) ( -3482 14320 676 ) ( -3718 15642 676 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3718 14320 700 ) ( -3718 15642 700 ) ( -3482 14320 700 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3718 15640 676 ) ( -3482 15640 676 ) ( -3718 15640 700 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3718 14320 676 ) ( -3482 14320 676 ) ( -3718 15640 676 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3718 14320 700 ) ( -3718 15640 700 ) ( -3482 14320 700 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -3718 14320 502 ) ( -3718 15642 502 ) ( -3718 14320 676 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3694 14320 502 ) ( -3694 14320 676 ) ( -3694 15642 502 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3718 14320 502 ) ( -3718 15640 502 ) ( -3718 14320 676 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3694 14320 502 ) ( -3694 14320 676 ) ( -3694 15640 502 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 ( -3718 14320 502 ) ( -3718 14320 676 ) ( -3694 14320 502 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3718 15642 502 ) ( -3694 15642 502 ) ( -3718 15642 676 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3718 14320 502 ) ( -3694 14320 502 ) ( -3718 15642 502 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3718 14320 676 ) ( -3718 15642 676 ) ( -3694 14320 676 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3718 15640 502 ) ( -3694 15640 502 ) ( -3718 15640 676 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3718 14320 502 ) ( -3694 14320 502 ) ( -3718 15640 502 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3718 14320 676 ) ( -3718 15640 676 ) ( -3694 14320 676 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -3506 14320 502 ) ( -3506 15642 502 ) ( -3506 14320 676 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3482 14320 502 ) ( -3482 14320 676 ) ( -3482 15642 502 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3506 14320 502 ) ( -3506 15640 502 ) ( -3506 14320 676 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3482 14320 502 ) ( -3482 14320 676 ) ( -3482 15640 502 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 ( -3506 14320 502 ) ( -3506 14320 676 ) ( -3482 14320 502 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3506 15642 502 ) ( -3482 15642 502 ) ( -3506 15642 676 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3506 14320 502 ) ( -3482 14320 502 ) ( -3506 15642 502 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -3506 14320 676 ) ( -3506 15642 676 ) ( -3482 14320 676 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3506 15640 502 ) ( -3482 15640 502 ) ( -3506 15640 676 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3506 14320 502 ) ( -3482 14320 502 ) ( -3506 15640 502 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3506 14320 676 ) ( -3506 15640 676 ) ( -3482 14320 676 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
 ( -4232 15696 488 ) ( -4232 15924 488 ) ( -4232 15696 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
@@ -4419,444 +4435,572 @@
 ( 15254 17728 184.01 ) ( 15254 17854 184.01 ) ( 15272 17728 184.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
 }
 {
-( -3996 740 0 ) ( -3996 1180 0 ) ( -3996 740 114 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3620 740 0 ) ( -3620 740 114 ) ( -3620 1180 0 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3996 740 0 ) ( -3996 740 114 ) ( -3620 740 0 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3996 1180 0 ) ( -3620 1180 0 ) ( -3996 1180 114 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3996 740 0 ) ( -3620 740 0 ) ( -3996 1180 0 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3996 740 114 ) ( -3996 1180 114 ) ( -3620 740 114 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -8760 -13320 50 ) ( -8760 -13120 50 ) ( -8760 -13320 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -8728 -13320 50 ) ( -8728 -13320 74 ) ( -8728 -13120 50 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -8760 -13320 50 ) ( -8760 -13320 74 ) ( -8728 -13320 50 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -8760 -13120 50 ) ( -8728 -13120 50 ) ( -8760 -13120 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -8760 -13320 50 ) ( -8728 -13320 50 ) ( -8760 -13120 50 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -8760 -13320 74 ) ( -8760 -13120 74 ) ( -8728 -13320 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -3836 708 276 ) ( -3836 1212 276 ) ( -3836 708 492 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3780 708 276 ) ( -3780 708 492 ) ( -3780 1212 276 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3836 708 276 ) ( -3836 708 492 ) ( -3780 708 276 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3836 1212 276 ) ( -3780 1212 276 ) ( -3836 1212 492 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3836 708 276 ) ( -3780 708 276 ) ( -3836 1212 276 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3836 708 492 ) ( -3836 1212 492 ) ( -3780 708 492 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9696 -13800 50 ) ( -9696 -13600 50 ) ( -9696 -13800 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9640 -13800 50 ) ( -9640 -13800 74 ) ( -9640 -13600 50 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9696 -13800 50 ) ( -9696 -13800 74 ) ( -9640 -13800 50 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9696 -13600 50 ) ( -9640 -13600 50 ) ( -9696 -13600 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9696 -13800 50 ) ( -9640 -13800 50 ) ( -9696 -13600 50 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9696 -13800 74 ) ( -9696 -13600 74 ) ( -9640 -13800 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -3836 708 32 ) ( -3836 884 32 ) ( -3836 708 276 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3780 708 32 ) ( -3780 708 276 ) ( -3780 884 32 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3836 708 32 ) ( -3836 708 276 ) ( -3780 708 32 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3836 884 32 ) ( -3780 884 32 ) ( -3836 884 276 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3836 708 32 ) ( -3780 708 32 ) ( -3836 884 32 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3836 708 276 ) ( -3836 884 276 ) ( -3780 708 276 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -13480 5312 360 ) ( -13480 5360 360 ) ( -13480 5312 384 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13320 5312 360 ) ( -13320 5312 384 ) ( -13320 5360 360 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13480 5312 360 ) ( -13480 5312 384 ) ( -13320 5312 360 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13480 5360 360 ) ( -13320 5360 360 ) ( -13480 5360 384 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13480 5312 360 ) ( -13320 5312 360 ) ( -13480 5360 360 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13480 5312 384 ) ( -13480 5360 384 ) ( -13320 5312 384 ) textures/castle_wall/castle_c17 0 0 0 1 1
 }
 {
-( -3836 1036 32 ) ( -3836 1212 32 ) ( -3836 1036 276 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3780 1036 32 ) ( -3780 1036 276 ) ( -3780 1212 32 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3836 1036 32 ) ( -3836 1036 276 ) ( -3780 1036 32 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3836 1212 32 ) ( -3780 1212 32 ) ( -3836 1212 276 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3836 1036 32 ) ( -3780 1036 32 ) ( -3836 1212 32 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3836 1036 276 ) ( -3836 1212 276 ) ( -3780 1036 276 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -13320 4352 300 ) ( -13320 4528 300 ) ( -13320 4352 324 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13296 4352 300 ) ( -13296 4352 324 ) ( -13296 4528 300 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13320 4352 300 ) ( -13320 4352 324 ) ( -13296 4352 300 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13320 4528 300 ) ( -13296 4528 300 ) ( -13320 4528 324 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13320 4352 300 ) ( -13296 4352 300 ) ( -13320 4528 300 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13320 4352 324 ) ( -13320 4528 324 ) ( -13296 4352 324 ) textures/castle_wall/castle_c17 0 0 0 1 1
 }
 {
-( -6236 2212 0 ) ( -6236 2652 0 ) ( -6236 2212 114 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -5860 2212 0 ) ( -5860 2212 114 ) ( -5860 2652 0 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -6236 2212 0 ) ( -6236 2212 114 ) ( -5860 2212 0 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -6236 2652 0 ) ( -5860 2652 0 ) ( -6236 2652 114 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -6236 2212 0 ) ( -5860 2212 0 ) ( -6236 2652 0 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -6236 2212 114 ) ( -6236 2652 114 ) ( -5860 2212 114 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -13724 5504 360 ) ( -13724 5696 360 ) ( -13724 5504 384 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13700 5504 360 ) ( -13700 5504 384 ) ( -13700 5696 360 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13724 5504 360 ) ( -13724 5504 384 ) ( -13700 5504 360 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13724 5696 360 ) ( -13700 5696 360 ) ( -13724 5696 384 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13724 5504 360 ) ( -13700 5504 360 ) ( -13724 5696 360 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13724 5504 384 ) ( -13724 5696 384 ) ( -13700 5504 384 ) textures/castle_wall/castle_c17 0 0 0 1 1
 }
 {
-( -6076 2180 276 ) ( -6076 2684 276 ) ( -6076 2180 492 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -6020 2180 276 ) ( -6020 2180 492 ) ( -6020 2684 276 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -6076 2180 276 ) ( -6076 2180 492 ) ( -6020 2180 276 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -6076 2684 276 ) ( -6020 2684 276 ) ( -6076 2684 492 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -6076 2180 276 ) ( -6020 2180 276 ) ( -6076 2684 276 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -6076 2180 492 ) ( -6076 2684 492 ) ( -6020 2180 492 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3724 15720 488 ) ( -3724 15900 488 ) ( -3724 15720 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3700 15720 488 ) ( -3700 15720 512 ) ( -3700 15900 488 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3724 15720 488 ) ( -3724 15720 512 ) ( -3700 15720 488 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3724 15900 488 ) ( -3700 15900 488 ) ( -3724 15900 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3724 15720 488 ) ( -3700 15720 488 ) ( -3724 15900 488 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -3724 15720 512 ) ( -3724 15900 512 ) ( -3700 15720 512 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -6076 2180 32 ) ( -6076 2356 32 ) ( -6076 2180 276 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -6020 2180 32 ) ( -6020 2180 276 ) ( -6020 2356 32 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -6076 2180 32 ) ( -6076 2180 276 ) ( -6020 2180 32 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -6076 2356 32 ) ( -6020 2356 32 ) ( -6076 2356 276 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -6076 2180 32 ) ( -6020 2180 32 ) ( -6076 2356 32 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -6076 2180 276 ) ( -6076 2356 276 ) ( -6020 2180 276 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3852 808 32 ) ( -3852 1112 32 ) ( -3852 808 114 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3758 808 32 ) ( -3758 808 114 ) ( -3758 1112 32 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3852 808 32 ) ( -3852 808 114 ) ( -3758 808 32 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3852 1112 32 ) ( -3758 1112 32 ) ( -3852 1112 114 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3852 808 32 ) ( -3758 808 32 ) ( -3852 1112 32 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3852 808 114 ) ( -3852 1112 114 ) ( -3758 808 114 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -6076 2508 32 ) ( -6076 2684 32 ) ( -6076 2508 276 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -6020 2508 32 ) ( -6020 2508 276 ) ( -6020 2684 32 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -6076 2508 32 ) ( -6076 2508 276 ) ( -6020 2508 32 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -6076 2684 32 ) ( -6020 2684 32 ) ( -6076 2684 276 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -6076 2508 32 ) ( -6020 2508 32 ) ( -6076 2684 32 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -6076 2508 276 ) ( -6076 2684 276 ) ( -6020 2508 276 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3907 816 114 ) ( -3907 894 114 ) ( -3907 816 262 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3770 816 114 ) ( -3770 816 262 ) ( -3770 894 114 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3907 816 114 ) ( -3907 816 262 ) ( -3770 816 114 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3907 894 114 ) ( -3770 894 114 ) ( -3907 894 262 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3907 816 114 ) ( -3770 816 114 ) ( -3907 894 114 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3907 816 262 ) ( -3907 894 262 ) ( -3770 816 262 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -9500 -14044 -54 ) ( -9500 -13668 -54 ) ( -9500 -14044 60 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -8900 -14044 -54 ) ( -8900 -14044 60 ) ( -8900 -13668 -54 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -9500 -14044 -54 ) ( -9500 -14044 60 ) ( -8900 -14044 -54 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -9500 -13668 -54 ) ( -8900 -13668 -54 ) ( -9500 -13668 60 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -9500 -14044 -54 ) ( -8900 -14044 -54 ) ( -9500 -13668 -54 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -9500 -14044 60 ) ( -9500 -13668 60 ) ( -8900 -14044 60 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3907 1042 114 ) ( -3907 1104 114 ) ( -3907 1042 262 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3770 1042 114 ) ( -3770 1042 262 ) ( -3770 1104 114 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3907 1042 114 ) ( -3907 1042 262 ) ( -3770 1042 114 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3907 1104 114 ) ( -3770 1104 114 ) ( -3907 1104 262 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3907 1042 114 ) ( -3770 1042 114 ) ( -3907 1104 114 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3907 1042 262 ) ( -3907 1104 262 ) ( -3770 1042 262 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -9532 -13884 278 ) ( -9532 -13828 278 ) ( -9532 -13884 564 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -8868 -13884 278 ) ( -8868 -13884 564 ) ( -8868 -13828 278 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -9532 -13884 278 ) ( -9532 -13884 564 ) ( -8868 -13884 278 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -9532 -13828 278 ) ( -8868 -13828 278 ) ( -9532 -13828 564 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -9532 -13884 278 ) ( -8868 -13884 278 ) ( -9532 -13828 278 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -9532 -13884 564 ) ( -9532 -13828 564 ) ( -8868 -13884 564 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3840 816 262 ) ( -3840 1104 262 ) ( -3840 816 501 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3782 816 262 ) ( -3782 816 501 ) ( -3782 1104 262 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3840 816 262 ) ( -3840 816 501 ) ( -3782 816 262 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3840 1104 262 ) ( -3782 1104 262 ) ( -3840 1104 501 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3840 816 262 ) ( -3782 816 262 ) ( -3840 1104 262 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3840 816 501 ) ( -3840 1104 501 ) ( -3782 816 298 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -9532 -13884 -22 ) ( -9532 -13828 -22 ) ( -9532 -13884 278 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -9356 -13884 -22 ) ( -9356 -13884 278 ) ( -9356 -13828 -22 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -9532 -13884 -22 ) ( -9532 -13884 278 ) ( -9356 -13884 -22 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -9532 -13828 -22 ) ( -9356 -13828 -22 ) ( -9532 -13828 278 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -9532 -13884 -22 ) ( -9356 -13884 -22 ) ( -9532 -13828 -22 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -9532 -13884 278 ) ( -9532 -13828 278 ) ( -9356 -13884 278 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3907 816 262 ) ( -3907 1104 262 ) ( -3907 816 298 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3840 816 262 ) ( -3840 816 298 ) ( -3840 1104 262 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3907 816 262 ) ( -3907 816 298 ) ( -3840 816 262 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3907 1104 262 ) ( -3840 1104 262 ) ( -3907 1104 298 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3907 816 262 ) ( -3840 816 262 ) ( -3907 1104 262 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3907 816 298 ) ( -3907 1104 298 ) ( -3840 816 298 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -9044 -13884 -22 ) ( -9044 -13828 -22 ) ( -9044 -13884 278 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -8868 -13884 -22 ) ( -8868 -13884 278 ) ( -8868 -13828 -22 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -9044 -13884 -22 ) ( -9044 -13884 278 ) ( -8868 -13884 -22 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -9044 -13828 -22 ) ( -8868 -13828 -22 ) ( -9044 -13828 278 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -9044 -13884 -22 ) ( -8868 -13884 -22 ) ( -9044 -13828 -22 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -9044 -13884 278 ) ( -9044 -13828 278 ) ( -8868 -13884 278 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -6098 2280 32 ) ( -6098 2584 32 ) ( -6098 2280 114 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -6004 2280 32 ) ( -6004 2280 114 ) ( -6004 2584 32 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -6098 2280 32 ) ( -6098 2280 114 ) ( -6004 2280 32 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -6098 2584 32 ) ( -6004 2584 32 ) ( -6098 2584 114 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -6098 2280 32 ) ( -6004 2280 32 ) ( -6098 2584 32 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -6098 2280 114 ) ( -6098 2584 114 ) ( -6004 2280 114 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -7580 -13404 -54 ) ( -7580 -13028 -54 ) ( -7580 -13404 60 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -7204 -13404 -54 ) ( -7204 -13404 60 ) ( -7204 -13028 -54 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -7580 -13404 -54 ) ( -7580 -13404 60 ) ( -7204 -13404 -54 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -7580 -13028 -54 ) ( -7204 -13028 -54 ) ( -7580 -13028 60 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -7580 -13404 -54 ) ( -7204 -13404 -54 ) ( -7580 -13028 -54 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -7580 -13404 60 ) ( -7580 -13028 60 ) ( -7204 -13404 60 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -6086 2288 114 ) ( -6086 2358 114 ) ( -6086 2288 262 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -5949 2288 114 ) ( -5949 2288 262 ) ( -5949 2358 114 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -6086 2288 114 ) ( -6086 2288 262 ) ( -5949 2288 114 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -6086 2358 114 ) ( -5949 2358 114 ) ( -6086 2358 262 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -6086 2288 114 ) ( -5949 2288 114 ) ( -6086 2358 114 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -6086 2288 262 ) ( -6086 2358 262 ) ( -5949 2288 262 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -7420 -13436 304 ) ( -7420 -12996 304 ) ( -7420 -13436 564 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -7364 -13436 304 ) ( -7364 -13436 564 ) ( -7364 -12996 304 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -7420 -13436 304 ) ( -7420 -13436 564 ) ( -7364 -13436 304 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -7420 -12996 304 ) ( -7364 -12996 304 ) ( -7420 -12996 564 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -7420 -13436 304 ) ( -7364 -13436 304 ) ( -7420 -12996 304 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -7420 -13436 564 ) ( -7420 -12996 564 ) ( -7364 -13436 564 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -6086 2506 114 ) ( -6086 2576 114 ) ( -6086 2506 262 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -5949 2506 114 ) ( -5949 2506 262 ) ( -5949 2576 114 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -6086 2506 114 ) ( -6086 2506 262 ) ( -5949 2506 114 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -6086 2576 114 ) ( -5949 2576 114 ) ( -6086 2576 262 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -6086 2506 114 ) ( -5949 2506 114 ) ( -6086 2576 114 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -6086 2506 262 ) ( -6086 2576 262 ) ( -5949 2506 262 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -7420 -13436 -22 ) ( -7420 -13260 -22 ) ( -7420 -13436 304 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -7364 -13436 -22 ) ( -7364 -13436 304 ) ( -7364 -13260 -22 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -7420 -13436 -22 ) ( -7420 -13436 304 ) ( -7364 -13436 -22 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -7420 -13260 -22 ) ( -7364 -13260 -22 ) ( -7420 -13260 304 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -7420 -13436 -22 ) ( -7364 -13436 -22 ) ( -7420 -13260 -22 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -7420 -13436 304 ) ( -7420 -13260 304 ) ( -7364 -13436 304 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -6074 2288 262 ) ( -6074 2576 262 ) ( -6074 2288 501 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -6016 2288 262 ) ( -6016 2288 501 ) ( -6016 2576 262 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -6074 2288 262 ) ( -6074 2288 501 ) ( -6016 2288 262 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -6074 2576 262 ) ( -6016 2576 262 ) ( -6074 2576 501 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -6074 2288 262 ) ( -6016 2288 262 ) ( -6074 2576 262 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -6074 2288 298 ) ( -6074 2576 298 ) ( -6016 2288 501 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -7420 -13172 -22 ) ( -7420 -12996 -22 ) ( -7420 -13172 304 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -7364 -13172 -22 ) ( -7364 -13172 304 ) ( -7364 -12996 -22 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -7420 -13172 -22 ) ( -7420 -13172 304 ) ( -7364 -13172 -22 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -7420 -12996 -22 ) ( -7364 -12996 -22 ) ( -7420 -12996 304 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -7420 -13172 -22 ) ( -7364 -13172 -22 ) ( -7420 -12996 -22 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -7420 -13172 304 ) ( -7420 -12996 304 ) ( -7364 -13172 304 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -6016 2288 262 ) ( -6016 2576 262 ) ( -6016 2288 298 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -5949 2288 262 ) ( -5949 2288 298 ) ( -5949 2576 262 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -6016 2288 262 ) ( -6016 2288 298 ) ( -5949 2288 262 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -6016 2576 262 ) ( -5949 2576 262 ) ( -6016 2576 298 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -6016 2288 262 ) ( -5949 2288 262 ) ( -6016 2576 262 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -6016 2288 298 ) ( -6016 2576 298 ) ( -5949 2288 298 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -10076 -14300 -54 ) ( -10076 -13860 -54 ) ( -10076 -14300 60 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -9636 -14300 -54 ) ( -9636 -14300 60 ) ( -9636 -13860 -54 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -10076 -14300 -54 ) ( -10076 -14300 60 ) ( -9636 -14300 -54 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -10076 -13860 -54 ) ( -9636 -13860 -54 ) ( -10076 -13860 60 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -10076 -14300 -54 ) ( -9636 -14300 -54 ) ( -10076 -13860 -54 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -10076 -14300 60 ) ( -10076 -13860 60 ) ( -9636 -14300 60 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9432 -14034 -22 ) ( -9432 -13940 -22 ) ( -9432 -14034 60 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9000 -14034 -22 ) ( -9000 -14034 60 ) ( -9000 -13940 -22 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9432 -14034 -22 ) ( -9432 -14034 60 ) ( -9000 -14034 -22 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9432 -13940 -22 ) ( -9000 -13940 -22 ) ( -9432 -13940 60 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9432 -14034 -22 ) ( -9000 -14034 -22 ) ( -9432 -13940 -22 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9432 -14034 60 ) ( -9432 -13940 60 ) ( -9000 -14034 60 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -10108 -14108 222 ) ( -10108 -14052 222 ) ( -10108 -14108 484 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -9604 -14108 222 ) ( -9604 -14108 484 ) ( -9604 -14052 222 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -10108 -14108 222 ) ( -10108 -14108 484 ) ( -9604 -14108 222 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -10108 -14052 222 ) ( -9604 -14052 222 ) ( -10108 -14052 484 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -10108 -14108 222 ) ( -9604 -14108 222 ) ( -10108 -14052 222 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -10108 -14108 484 ) ( -10108 -14052 484 ) ( -9604 -14108 484 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9424 -14022 60 ) ( -9424 -13877 60 ) ( -9424 -14022 286 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9364 -14022 60 ) ( -9364 -14022 286 ) ( -9364 -13877 60 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9424 -14022 60 ) ( -9424 -14022 286 ) ( -9364 -14022 60 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9424 -13877 60 ) ( -9364 -13877 60 ) ( -9424 -13877 286 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9424 -14022 60 ) ( -9364 -14022 60 ) ( -9424 -13877 60 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9424 -14022 286 ) ( -9424 -13877 286 ) ( -9364 -14022 286 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -10108 -14108 -22 ) ( -10108 -14052 -22 ) ( -10108 -14108 222 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -9932 -14108 -22 ) ( -9932 -14108 222 ) ( -9932 -14052 -22 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -10108 -14108 -22 ) ( -10108 -14108 222 ) ( -9932 -14108 -22 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -10108 -14052 -22 ) ( -9932 -14052 -22 ) ( -10108 -14052 222 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -10108 -14108 -22 ) ( -9932 -14108 -22 ) ( -10108 -14052 -22 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -10108 -14108 222 ) ( -10108 -14052 222 ) ( -9932 -14108 222 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9036 -14022 60 ) ( -9036 -13877 60 ) ( -9036 -14022 286 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9008 -14022 60 ) ( -9008 -14022 286 ) ( -9008 -13877 60 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9036 -14022 60 ) ( -9036 -14022 286 ) ( -9008 -14022 60 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9036 -13877 60 ) ( -9008 -13877 60 ) ( -9036 -13877 286 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9036 -14022 60 ) ( -9008 -14022 60 ) ( -9036 -13877 60 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9036 -14022 286 ) ( -9036 -13877 286 ) ( -9008 -14022 286 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -9780 -14108 -22 ) ( -9780 -14052 -22 ) ( -9780 -14108 222 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -9604 -14108 -22 ) ( -9604 -14108 222 ) ( -9604 -14052 -22 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -9780 -14108 -22 ) ( -9780 -14108 222 ) ( -9604 -14108 -22 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -9780 -14052 -22 ) ( -9604 -14052 -22 ) ( -9780 -14052 222 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -9780 -14108 -22 ) ( -9604 -14108 -22 ) ( -9780 -14052 -22 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -9780 -14108 222 ) ( -9780 -14052 222 ) ( -9604 -14108 222 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9424 -14010 286 ) ( -9424 -13952 286 ) ( -9424 -14010 493 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9008 -14010 286 ) ( -9008 -14010 493 ) ( -9008 -13952 286 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9424 -14010 286 ) ( -9424 -14010 493 ) ( -9008 -14010 286 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9424 -13952 286 ) ( -9008 -13952 286 ) ( -9424 -13952 493 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9424 -14010 286 ) ( -9008 -14010 286 ) ( -9424 -13952 286 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9424 -14010 322 ) ( -9424 -13952 493 ) ( -9008 -14010 322 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -13020 5408 256 ) ( -13020 5792 256 ) ( -13020 5408 370 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12644 5408 256 ) ( -12644 5408 370 ) ( -12644 5792 256 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -13020 5408 256 ) ( -13020 5408 370 ) ( -12644 5408 256 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -13020 5792 256 ) ( -12644 5792 256 ) ( -13020 5792 370 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -13020 5408 256 ) ( -12644 5408 256 ) ( -13020 5792 256 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -13020 5408 370 ) ( -13020 5792 370 ) ( -12644 5408 370 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9424 -13952 286 ) ( -9424 -13877 286 ) ( -9424 -13952 322 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9008 -13952 286 ) ( -9008 -13952 322 ) ( -9008 -13877 286 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9424 -13952 286 ) ( -9424 -13952 322 ) ( -9008 -13952 286 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9424 -13877 286 ) ( -9008 -13877 286 ) ( -9424 -13877 322 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9424 -13952 286 ) ( -9008 -13952 286 ) ( -9424 -13877 286 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9424 -13952 322 ) ( -9424 -13877 322 ) ( -9008 -13952 322 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -12860 5376 516 ) ( -12860 5824 516 ) ( -12860 5376 744 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12804 5376 516 ) ( -12804 5376 744 ) ( -12804 5824 516 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12860 5376 516 ) ( -12860 5376 744 ) ( -12804 5376 516 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12860 5824 516 ) ( -12804 5824 516 ) ( -12860 5824 744 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12860 5376 516 ) ( -12804 5376 516 ) ( -12860 5824 516 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12860 5376 744 ) ( -12860 5824 744 ) ( -12804 5376 744 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7436 -13336 64 ) ( -7436 -13096 64 ) ( -7436 -13336 146 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7342 -13336 64 ) ( -7342 -13336 146 ) ( -7342 -13096 64 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7436 -13336 64 ) ( -7436 -13336 146 ) ( -7342 -13336 64 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7436 -13096 64 ) ( -7342 -13096 64 ) ( -7436 -13096 146 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7436 -13336 64 ) ( -7342 -13336 64 ) ( -7436 -13096 64 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7436 -13336 146 ) ( -7436 -13096 146 ) ( -7342 -13336 146 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -12860 5376 288 ) ( -12860 5552 288 ) ( -12860 5376 516 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12804 5376 288 ) ( -12804 5376 516 ) ( -12804 5552 288 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12860 5376 288 ) ( -12860 5376 516 ) ( -12804 5376 288 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12860 5552 288 ) ( -12804 5552 288 ) ( -12860 5552 516 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12860 5376 288 ) ( -12804 5376 288 ) ( -12860 5552 288 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12860 5376 516 ) ( -12860 5552 516 ) ( -12804 5376 516 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7434 -13328 146 ) ( -7434 -13294 146 ) ( -7434 -13328 294 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7354 -13328 146 ) ( -7354 -13328 294 ) ( -7354 -13294 146 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7434 -13328 146 ) ( -7434 -13328 294 ) ( -7354 -13328 146 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7434 -13294 146 ) ( -7354 -13294 146 ) ( -7434 -13294 294 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7434 -13328 146 ) ( -7354 -13328 146 ) ( -7434 -13294 146 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7434 -13328 294 ) ( -7434 -13294 294 ) ( -7354 -13328 294 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -12860 5648 288 ) ( -12860 5824 288 ) ( -12860 5648 516 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12804 5648 288 ) ( -12804 5648 516 ) ( -12804 5824 288 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12860 5648 288 ) ( -12860 5648 516 ) ( -12804 5648 288 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12860 5824 288 ) ( -12804 5824 288 ) ( -12860 5824 516 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12860 5648 288 ) ( -12804 5648 288 ) ( -12860 5824 288 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12860 5648 516 ) ( -12860 5824 516 ) ( -12804 5648 516 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7434 -13146 146 ) ( -7434 -13104 146 ) ( -7434 -13146 294 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7354 -13146 146 ) ( -7354 -13146 294 ) ( -7354 -13104 146 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7434 -13146 146 ) ( -7434 -13146 294 ) ( -7354 -13146 146 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7434 -13104 146 ) ( -7354 -13104 146 ) ( -7434 -13104 294 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7434 -13146 146 ) ( -7354 -13146 146 ) ( -7434 -13104 146 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7434 -13146 294 ) ( -7434 -13104 294 ) ( -7354 -13146 294 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -12700 4260 196 ) ( -12700 4636 196 ) ( -12700 4260 310 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12260 4260 196 ) ( -12260 4260 310 ) ( -12260 4636 196 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12700 4260 196 ) ( -12700 4260 310 ) ( -12260 4260 196 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12700 4636 196 ) ( -12260 4636 196 ) ( -12700 4636 310 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12700 4260 196 ) ( -12260 4260 196 ) ( -12700 4636 196 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12700 4260 310 ) ( -12700 4636 310 ) ( -12260 4260 310 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7424 -13328 294 ) ( -7424 -13104 294 ) ( -7424 -13328 541 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7366 -13328 294 ) ( -7366 -13328 541 ) ( -7366 -13104 294 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7424 -13328 294 ) ( -7424 -13328 541 ) ( -7366 -13328 294 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7424 -13104 294 ) ( -7366 -13104 294 ) ( -7424 -13104 541 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7424 -13328 294 ) ( -7366 -13328 294 ) ( -7424 -13104 294 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7424 -13328 541 ) ( -7424 -13104 541 ) ( -7366 -13328 330 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -12508 4228 456 ) ( -12508 4668 456 ) ( -12508 4228 584 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12452 4228 456 ) ( -12452 4228 584 ) ( -12452 4668 456 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12508 4228 456 ) ( -12508 4228 584 ) ( -12452 4228 456 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12508 4668 456 ) ( -12452 4668 456 ) ( -12508 4668 584 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12508 4228 456 ) ( -12452 4228 456 ) ( -12508 4668 456 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12508 4228 584 ) ( -12508 4668 584 ) ( -12452 4228 584 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7434 -13328 294 ) ( -7434 -13104 294 ) ( -7434 -13328 330 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7424 -13328 294 ) ( -7424 -13328 330 ) ( -7424 -13104 294 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7434 -13328 294 ) ( -7434 -13328 330 ) ( -7424 -13328 294 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7434 -13104 294 ) ( -7424 -13104 294 ) ( -7434 -13104 330 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7434 -13328 294 ) ( -7424 -13328 294 ) ( -7434 -13104 294 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -7434 -13328 330 ) ( -7434 -13104 330 ) ( -7424 -13328 330 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -12508 4228 228 ) ( -12508 4404 228 ) ( -12508 4228 456 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12452 4228 228 ) ( -12452 4228 456 ) ( -12452 4404 228 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12508 4228 228 ) ( -12508 4228 456 ) ( -12452 4228 228 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12508 4404 228 ) ( -12452 4404 228 ) ( -12508 4404 456 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12508 4228 228 ) ( -12452 4228 228 ) ( -12508 4404 228 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12508 4228 456 ) ( -12508 4404 456 ) ( -12452 4228 456 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9944 -14162 -22 ) ( -9944 -14068 -22 ) ( -9944 -14162 60 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9704 -14162 -22 ) ( -9704 -14162 60 ) ( -9704 -14068 -22 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9944 -14162 -22 ) ( -9944 -14162 60 ) ( -9704 -14162 -22 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9944 -14068 -22 ) ( -9704 -14068 -22 ) ( -9944 -14068 60 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9944 -14162 -22 ) ( -9704 -14162 -22 ) ( -9944 -14068 -22 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9944 -14162 60 ) ( -9944 -14068 60 ) ( -9704 -14162 60 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -12508 4492 228 ) ( -12508 4668 228 ) ( -12508 4492 456 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12452 4492 228 ) ( -12452 4492 456 ) ( -12452 4668 228 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12508 4492 228 ) ( -12508 4492 456 ) ( -12452 4492 228 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12508 4668 228 ) ( -12452 4668 228 ) ( -12508 4668 456 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12508 4492 228 ) ( -12452 4492 228 ) ( -12508 4668 228 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -12508 4492 456 ) ( -12508 4668 456 ) ( -12452 4492 456 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9936 -14150 60 ) ( -9936 -14061 60 ) ( -9936 -14150 208 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9914 -14150 60 ) ( -9914 -14150 208 ) ( -9914 -14061 60 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9936 -14150 60 ) ( -9936 -14150 208 ) ( -9914 -14150 60 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9936 -14061 60 ) ( -9914 -14061 60 ) ( -9936 -14061 208 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9936 -14150 60 ) ( -9914 -14150 60 ) ( -9936 -14061 60 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9936 -14150 208 ) ( -9936 -14061 208 ) ( -9914 -14150 208 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -15100 5408 196 ) ( -15100 5792 196 ) ( -15100 5408 310 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -14660 5408 196 ) ( -14660 5408 310 ) ( -14660 5792 196 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -15100 5408 196 ) ( -15100 5408 310 ) ( -14660 5408 196 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -15100 5792 196 ) ( -14660 5792 196 ) ( -15100 5792 310 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -15100 5408 196 ) ( -14660 5408 196 ) ( -15100 5792 196 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -15100 5408 310 ) ( -15100 5792 310 ) ( -14660 5408 310 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9766 -14150 60 ) ( -9766 -14061 60 ) ( -9766 -14150 208 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9712 -14150 60 ) ( -9712 -14150 208 ) ( -9712 -14061 60 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9766 -14150 60 ) ( -9766 -14150 208 ) ( -9712 -14150 60 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9766 -14061 60 ) ( -9712 -14061 60 ) ( -9766 -14061 208 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9766 -14150 60 ) ( -9712 -14150 60 ) ( -9766 -14061 60 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9766 -14150 208 ) ( -9766 -14061 208 ) ( -9712 -14150 208 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -14908 5376 456 ) ( -14908 5824 456 ) ( -14908 5376 584 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -14852 5376 456 ) ( -14852 5376 584 ) ( -14852 5824 456 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -14908 5376 456 ) ( -14908 5376 584 ) ( -14852 5376 456 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -14908 5824 456 ) ( -14852 5824 456 ) ( -14908 5824 584 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -14908 5376 456 ) ( -14852 5376 456 ) ( -14908 5824 456 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -14908 5376 584 ) ( -14908 5824 584 ) ( -14852 5376 584 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9936 -14138 208 ) ( -9936 -14080 208 ) ( -9936 -14138 441 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9712 -14138 208 ) ( -9712 -14138 441 ) ( -9712 -14080 208 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9936 -14138 208 ) ( -9936 -14138 441 ) ( -9712 -14138 208 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9936 -14080 208 ) ( -9712 -14080 208 ) ( -9936 -14080 441 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9936 -14138 208 ) ( -9712 -14138 208 ) ( -9936 -14080 208 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9936 -14138 244 ) ( -9936 -14080 441 ) ( -9712 -14138 244 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -14908 5376 228 ) ( -14908 5552 228 ) ( -14908 5376 456 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -14852 5376 228 ) ( -14852 5376 456 ) ( -14852 5552 228 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -14908 5376 228 ) ( -14908 5376 456 ) ( -14852 5376 228 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -14908 5552 228 ) ( -14852 5552 228 ) ( -14908 5552 456 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -14908 5376 228 ) ( -14852 5376 228 ) ( -14908 5552 228 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -14908 5376 456 ) ( -14908 5552 456 ) ( -14852 5376 456 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9936 -14080 208 ) ( -9936 -14061 208 ) ( -9936 -14080 244 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9712 -14080 208 ) ( -9712 -14080 244 ) ( -9712 -14061 208 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9936 -14080 208 ) ( -9936 -14080 244 ) ( -9712 -14080 208 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9936 -14061 208 ) ( -9712 -14061 208 ) ( -9936 -14061 244 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9936 -14080 208 ) ( -9712 -14080 208 ) ( -9936 -14061 208 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -9936 -14080 244 ) ( -9936 -14061 244 ) ( -9712 -14080 244 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -14908 5648 228 ) ( -14908 5824 228 ) ( -14908 5648 456 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -14852 5648 228 ) ( -14852 5648 456 ) ( -14852 5824 228 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -14908 5648 228 ) ( -14908 5648 456 ) ( -14852 5648 228 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -14908 5824 228 ) ( -14852 5824 228 ) ( -14908 5824 456 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -14908 5648 228 ) ( -14852 5648 228 ) ( -14908 5824 228 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -14908 5648 456 ) ( -14908 5824 456 ) ( -14852 5648 456 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12876 5480 288 ) ( -12876 5720 288 ) ( -12876 5480 370 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12782 5480 288 ) ( -12782 5480 370 ) ( -12782 5720 288 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12876 5480 288 ) ( -12876 5480 370 ) ( -12782 5480 288 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12876 5720 288 ) ( -12782 5720 288 ) ( -12876 5720 370 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12876 5480 288 ) ( -12782 5480 288 ) ( -12876 5720 288 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12876 5480 370 ) ( -12876 5720 370 ) ( -12782 5480 370 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -3804 14160 384 ) ( -3804 14580 384 ) ( -3804 14160 498 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3396 14160 384 ) ( -3396 14160 498 ) ( -3396 14580 384 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3804 14160 384 ) ( -3804 14160 498 ) ( -3396 14160 384 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3804 14580 384 ) ( -3396 14580 384 ) ( -3804 14580 498 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3804 14160 384 ) ( -3396 14160 384 ) ( -3804 14580 384 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3804 14160 498 ) ( -3804 14580 498 ) ( -3396 14160 498 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12874 5488 370 ) ( -12874 5542 370 ) ( -12874 5488 500 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12794 5488 370 ) ( -12794 5488 500 ) ( -12794 5542 370 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12874 5488 370 ) ( -12874 5488 500 ) ( -12794 5488 370 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12874 5542 370 ) ( -12794 5542 370 ) ( -12874 5542 500 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12874 5488 370 ) ( -12794 5488 370 ) ( -12874 5542 370 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12874 5488 500 ) ( -12874 5542 500 ) ( -12794 5488 500 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -3836 14342 660 ) ( -3836 14398 660 ) ( -3836 14342 844 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3364 14342 660 ) ( -3364 14342 844 ) ( -3364 14398 660 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3836 14342 660 ) ( -3836 14342 844 ) ( -3364 14342 660 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3836 14398 660 ) ( -3364 14398 660 ) ( -3836 14398 844 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3836 14342 660 ) ( -3364 14342 660 ) ( -3836 14398 660 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3836 14342 844 ) ( -3836 14398 844 ) ( -3364 14342 844 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12874 5658 370 ) ( -12874 5712 370 ) ( -12874 5658 500 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12794 5658 370 ) ( -12794 5658 500 ) ( -12794 5712 370 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12874 5658 370 ) ( -12874 5658 500 ) ( -12794 5658 370 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12874 5712 370 ) ( -12794 5712 370 ) ( -12874 5712 500 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12874 5658 370 ) ( -12794 5658 370 ) ( -12874 5712 370 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12874 5658 500 ) ( -12874 5712 500 ) ( -12794 5658 500 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -3836 14342 416 ) ( -3836 14398 416 ) ( -3836 14342 660 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3660 14342 416 ) ( -3660 14342 660 ) ( -3660 14398 416 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3836 14342 416 ) ( -3836 14342 660 ) ( -3660 14342 416 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3836 14398 416 ) ( -3660 14398 416 ) ( -3836 14398 660 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3836 14342 416 ) ( -3660 14342 416 ) ( -3836 14398 416 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3836 14342 660 ) ( -3836 14398 660 ) ( -3660 14342 660 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12864 5488 500 ) ( -12864 5712 500 ) ( -12864 5488 741 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12806 5488 500 ) ( -12806 5488 741 ) ( -12806 5712 500 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12864 5488 500 ) ( -12864 5488 741 ) ( -12806 5488 500 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12864 5712 500 ) ( -12806 5712 500 ) ( -12864 5712 741 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12864 5488 500 ) ( -12806 5488 500 ) ( -12864 5712 500 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12864 5488 741 ) ( -12864 5712 741 ) ( -12806 5488 536 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -3540 14342 416 ) ( -3540 14398 416 ) ( -3540 14342 660 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3364 14342 416 ) ( -3364 14342 660 ) ( -3364 14398 416 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3540 14342 416 ) ( -3540 14342 660 ) ( -3364 14342 416 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3540 14398 416 ) ( -3364 14398 416 ) ( -3540 14398 660 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3540 14342 416 ) ( -3364 14342 416 ) ( -3540 14398 416 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -3540 14342 660 ) ( -3540 14398 660 ) ( -3364 14342 660 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12874 5488 500 ) ( -12874 5712 500 ) ( -12874 5488 536 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12864 5488 500 ) ( -12864 5488 536 ) ( -12864 5712 500 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12874 5488 500 ) ( -12874 5488 536 ) ( -12864 5488 500 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12874 5712 500 ) ( -12864 5712 500 ) ( -12874 5712 536 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12874 5488 500 ) ( -12864 5488 500 ) ( -12874 5712 500 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12874 5488 536 ) ( -12874 5712 536 ) ( -12864 5488 536 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -4444 15588 592 ) ( -4444 16028 592 ) ( -4444 15588 706 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -4220 15588 592 ) ( -4220 15588 706 ) ( -4220 16028 592 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -4444 15588 592 ) ( -4444 15588 706 ) ( -4220 15588 592 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -4444 16028 592 ) ( -4220 16028 592 ) ( -4444 16028 706 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -4444 15588 592 ) ( -4220 15588 592 ) ( -4444 16028 592 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -4444 15588 706 ) ( -4444 16028 706 ) ( -4220 15588 706 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12492 4328 228 ) ( -12492 4568 228 ) ( -12492 4328 310 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12398 4328 228 ) ( -12398 4328 310 ) ( -12398 4568 228 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12492 4328 228 ) ( -12492 4328 310 ) ( -12398 4328 228 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12492 4568 228 ) ( -12398 4568 228 ) ( -12492 4568 310 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12492 4328 228 ) ( -12398 4328 228 ) ( -12492 4568 228 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12492 4328 310 ) ( -12492 4568 310 ) ( -12398 4328 310 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -4284 15556 864 ) ( -4284 16060 864 ) ( -4284 15556 1064 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -4228 15556 864 ) ( -4228 15556 1064 ) ( -4228 16060 864 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -4284 15556 864 ) ( -4284 15556 1064 ) ( -4228 15556 864 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -4284 16060 864 ) ( -4228 16060 864 ) ( -4284 16060 1064 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -4284 15556 864 ) ( -4228 15556 864 ) ( -4284 16060 864 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -4284 15556 1064 ) ( -4284 16060 1064 ) ( -4228 15556 1064 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12490 4336 310 ) ( -12490 4382 310 ) ( -12490 4336 440 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12410 4336 310 ) ( -12410 4336 440 ) ( -12410 4382 310 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12490 4336 310 ) ( -12490 4336 440 ) ( -12410 4336 310 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12490 4382 310 ) ( -12410 4382 310 ) ( -12490 4382 440 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12490 4336 310 ) ( -12410 4336 310 ) ( -12490 4382 310 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12490 4336 440 ) ( -12490 4382 440 ) ( -12410 4336 440 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -4284 15556 624 ) ( -4284 15732 624 ) ( -4284 15556 864 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -4228 15556 624 ) ( -4228 15556 864 ) ( -4228 15732 624 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -4284 15556 624 ) ( -4284 15556 864 ) ( -4228 15556 624 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -4284 15732 624 ) ( -4228 15732 624 ) ( -4284 15732 864 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -4284 15556 624 ) ( -4228 15556 624 ) ( -4284 15732 624 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -4284 15556 864 ) ( -4284 15732 864 ) ( -4228 15556 864 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12490 4498 310 ) ( -12490 4560 310 ) ( -12490 4498 440 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12410 4498 310 ) ( -12410 4498 440 ) ( -12410 4560 310 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12490 4498 310 ) ( -12490 4498 440 ) ( -12410 4498 310 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12490 4560 310 ) ( -12410 4560 310 ) ( -12490 4560 440 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12490 4498 310 ) ( -12410 4498 310 ) ( -12490 4560 310 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12490 4498 440 ) ( -12490 4560 440 ) ( -12410 4498 440 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 {
-( -4284 15884 624 ) ( -4284 16060 624 ) ( -4284 15884 864 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -4228 15884 624 ) ( -4228 15884 864 ) ( -4228 16060 624 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -4284 15884 624 ) ( -4284 15884 864 ) ( -4228 15884 624 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -4284 16060 624 ) ( -4228 16060 624 ) ( -4284 16060 864 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -4284 15884 624 ) ( -4228 15884 624 ) ( -4284 16060 624 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
-( -4284 15884 864 ) ( -4284 16060 864 ) ( -4228 15884 864 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12480 4336 440 ) ( -12480 4560 440 ) ( -12480 4336 741 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12422 4336 440 ) ( -12422 4336 741 ) ( -12422 4560 440 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12480 4336 440 ) ( -12480 4336 741 ) ( -12422 4336 440 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12480 4560 440 ) ( -12422 4560 440 ) ( -12480 4560 741 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12480 4336 440 ) ( -12422 4336 440 ) ( -12480 4560 440 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12480 4336 741 ) ( -12480 4560 741 ) ( -12422 4336 476 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+}
+{
+( -12490 4336 440 ) ( -12490 4560 440 ) ( -12490 4336 476 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12480 4336 440 ) ( -12480 4336 476 ) ( -12480 4560 440 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12490 4336 440 ) ( -12490 4336 476 ) ( -12480 4336 440 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12490 4560 440 ) ( -12480 4560 440 ) ( -12490 4560 476 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12490 4336 440 ) ( -12480 4336 440 ) ( -12490 4560 440 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -12490 4336 476 ) ( -12490 4560 476 ) ( -12480 4336 476 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+}
+{
+( -14994 5480 228 ) ( -14994 5720 228 ) ( -14994 5480 310 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -14900 5480 228 ) ( -14900 5480 310 ) ( -14900 5720 228 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -14994 5480 228 ) ( -14994 5480 310 ) ( -14900 5480 228 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -14994 5720 228 ) ( -14900 5720 228 ) ( -14994 5720 310 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -14994 5480 228 ) ( -14900 5480 228 ) ( -14994 5720 228 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -14994 5480 310 ) ( -14994 5720 310 ) ( -14900 5480 310 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+}
+{
+( -14982 5488 310 ) ( -14982 5542 310 ) ( -14982 5488 440 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -14877 5488 310 ) ( -14877 5488 440 ) ( -14877 5542 310 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -14982 5488 310 ) ( -14982 5488 440 ) ( -14877 5488 310 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -14982 5542 310 ) ( -14877 5542 310 ) ( -14982 5542 440 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -14982 5488 310 ) ( -14877 5488 310 ) ( -14982 5542 310 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -14982 5488 440 ) ( -14982 5542 440 ) ( -14877 5488 440 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+}
+{
+( -14982 5658 310 ) ( -14982 5712 310 ) ( -14982 5658 440 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -14877 5658 310 ) ( -14877 5658 440 ) ( -14877 5712 310 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -14982 5658 310 ) ( -14982 5658 440 ) ( -14877 5658 310 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -14982 5712 310 ) ( -14877 5712 310 ) ( -14982 5712 440 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -14982 5658 310 ) ( -14877 5658 310 ) ( -14982 5712 310 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -14982 5658 440 ) ( -14982 5712 440 ) ( -14877 5658 440 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+}
+{
+( -14970 5488 440 ) ( -14970 5712 440 ) ( -14970 5488 693 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -14912 5488 440 ) ( -14912 5488 693 ) ( -14912 5712 440 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -14970 5488 440 ) ( -14970 5488 693 ) ( -14912 5488 440 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -14970 5712 440 ) ( -14912 5712 440 ) ( -14970 5712 693 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -14970 5488 440 ) ( -14912 5488 440 ) ( -14970 5712 440 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -14970 5488 476 ) ( -14970 5712 476 ) ( -14912 5488 693 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+}
+{
+( -14912 5488 440 ) ( -14912 5712 440 ) ( -14912 5488 476 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -14877 5488 440 ) ( -14877 5488 476 ) ( -14877 5712 440 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -14912 5488 440 ) ( -14912 5488 476 ) ( -14877 5488 440 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -14912 5712 440 ) ( -14877 5712 440 ) ( -14912 5712 476 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -14912 5488 440 ) ( -14877 5488 440 ) ( -14912 5712 440 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -14912 5488 476 ) ( -14912 5712 476 ) ( -14877 5488 476 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+}
+{
+( -3736 14254 416 ) ( -3736 14348 416 ) ( -3736 14254 498 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3496 14254 416 ) ( -3496 14254 498 ) ( -3496 14348 416 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3736 14254 416 ) ( -3736 14254 498 ) ( -3496 14254 416 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3736 14348 416 ) ( -3496 14348 416 ) ( -3736 14348 498 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3736 14254 416 ) ( -3496 14254 416 ) ( -3736 14348 416 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3736 14254 498 ) ( -3736 14348 498 ) ( -3496 14254 498 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+}
+{
+( -3728 14266 498 ) ( -3728 14387 498 ) ( -3728 14266 646 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3674 14266 498 ) ( -3674 14266 646 ) ( -3674 14387 498 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3728 14266 498 ) ( -3728 14266 646 ) ( -3674 14266 498 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3728 14387 498 ) ( -3674 14387 498 ) ( -3728 14387 646 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3728 14266 498 ) ( -3674 14266 498 ) ( -3728 14387 498 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3728 14266 646 ) ( -3728 14387 646 ) ( -3674 14266 646 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+}
+{
+( -3526 14266 498 ) ( -3526 14387 498 ) ( -3526 14266 646 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3504 14266 498 ) ( -3504 14266 646 ) ( -3504 14387 498 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3526 14266 498 ) ( -3526 14266 646 ) ( -3504 14266 498 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3526 14387 498 ) ( -3504 14387 498 ) ( -3526 14387 646 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3526 14266 498 ) ( -3504 14266 498 ) ( -3526 14387 498 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3526 14266 646 ) ( -3526 14387 646 ) ( -3504 14266 646 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+}
+{
+( -3728 14278 646 ) ( -3728 14336 646 ) ( -3728 14278 853 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3504 14278 646 ) ( -3504 14278 853 ) ( -3504 14336 646 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3728 14278 646 ) ( -3728 14278 853 ) ( -3504 14278 646 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3728 14336 646 ) ( -3504 14336 646 ) ( -3728 14336 853 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3728 14278 646 ) ( -3504 14278 646 ) ( -3728 14336 646 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3728 14278 682 ) ( -3728 14336 853 ) ( -3504 14278 682 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+}
+{
+( -3728 14336 646 ) ( -3728 14387 646 ) ( -3728 14336 682 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3504 14336 646 ) ( -3504 14336 682 ) ( -3504 14387 646 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3728 14336 646 ) ( -3728 14336 682 ) ( -3504 14336 646 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3728 14387 646 ) ( -3504 14387 646 ) ( -3728 14387 682 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3728 14336 646 ) ( -3504 14336 646 ) ( -3728 14387 646 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -3728 14336 682 ) ( -3728 14387 682 ) ( -3504 14336 682 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+}
+{
+( -4370 15720 624 ) ( -4370 15960 624 ) ( -4370 15720 706 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -4276 15720 624 ) ( -4276 15720 706 ) ( -4276 15960 624 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -4370 15720 624 ) ( -4370 15720 706 ) ( -4276 15720 624 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -4370 15960 624 ) ( -4276 15960 624 ) ( -4370 15960 706 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -4370 15720 624 ) ( -4276 15720 624 ) ( -4370 15960 624 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -4370 15720 706 ) ( -4370 15960 706 ) ( -4276 15720 706 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+}
+{
+( -4358 15728 706 ) ( -4358 15746 706 ) ( -4358 15728 854 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -4229 15728 706 ) ( -4229 15728 854 ) ( -4229 15746 706 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -4358 15728 706 ) ( -4358 15728 854 ) ( -4229 15728 706 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -4358 15746 706 ) ( -4229 15746 706 ) ( -4358 15746 854 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -4358 15728 706 ) ( -4229 15728 706 ) ( -4358 15746 706 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -4358 15728 854 ) ( -4358 15746 854 ) ( -4229 15728 854 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+}
+{
+( -4358 15894 706 ) ( -4358 15952 706 ) ( -4358 15894 854 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -4229 15894 706 ) ( -4229 15894 854 ) ( -4229 15952 706 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -4358 15894 706 ) ( -4358 15894 854 ) ( -4229 15894 706 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -4358 15952 706 ) ( -4229 15952 706 ) ( -4358 15952 854 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -4358 15894 706 ) ( -4229 15894 706 ) ( -4358 15952 706 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -4358 15894 854 ) ( -4358 15952 854 ) ( -4229 15894 854 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+}
+{
+( -4346 15728 854 ) ( -4346 15952 854 ) ( -4346 15728 1041 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -4288 15728 854 ) ( -4288 15728 1041 ) ( -4288 15952 854 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -4346 15728 854 ) ( -4346 15728 1041 ) ( -4288 15728 854 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -4346 15952 854 ) ( -4288 15952 854 ) ( -4346 15952 1041 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -4346 15728 854 ) ( -4288 15728 854 ) ( -4346 15952 854 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -4346 15728 890 ) ( -4346 15952 890 ) ( -4288 15728 1041 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+}
+{
+( -4288 15728 854 ) ( -4288 15952 854 ) ( -4288 15728 890 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -4229 15728 854 ) ( -4229 15728 890 ) ( -4229 15952 854 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -4288 15728 854 ) ( -4288 15728 890 ) ( -4229 15728 854 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -4288 15952 854 ) ( -4229 15952 854 ) ( -4288 15952 890 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -4288 15728 854 ) ( -4229 15728 854 ) ( -4288 15952 854 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
+( -4288 15728 890 ) ( -4288 15952 890 ) ( -4229 15728 890 ) textures/dublonisland/volcanic_basalt_albedo 0 0 0 1 1
 }
 }
 {
 "classname" "func_terrain_cutout"
 "targetname" "cutout_t1_south"
 {
-( -3836 900 124 ) ( -3836 1020 124 ) ( -3836 900 272 ) textures/common/trigger 0 0 0 1 1
-( -3780 900 124 ) ( -3780 900 272 ) ( -3780 1020 124 ) textures/common/trigger 0 0 0 1 1
-( -3836 900 124 ) ( -3836 900 272 ) ( -3780 900 124 ) textures/common/trigger 0 0 0 1 1
-( -3836 1020 124 ) ( -3780 1020 124 ) ( -3836 1020 272 ) textures/common/trigger 0 0 0 1 1
-( -3836 900 124 ) ( -3780 900 124 ) ( -3836 1020 124 ) textures/common/trigger 0 0 0 1 1
-( -3836 900 272 ) ( -3836 1020 272 ) ( -3780 900 272 ) textures/common/trigger 0 0 0 1 1
+( -3838 834 124 ) ( -3838 1086 124 ) ( -3838 834 262 ) textures/common/trigger 0 0 0 1 1
+( -3778 834 124 ) ( -3778 834 262 ) ( -3778 1086 124 ) textures/common/trigger 0 0 0 1 1
+( -3838 834 124 ) ( -3838 834 262 ) ( -3778 834 124 ) textures/common/trigger 0 0 0 1 1
+( -3838 1086 124 ) ( -3778 1086 124 ) ( -3838 1086 262 ) textures/common/trigger 0 0 0 1 1
+( -3838 834 124 ) ( -3778 834 124 ) ( -3838 1086 124 ) textures/common/trigger 0 0 0 1 1
+( -3838 834 262 ) ( -3838 1086 262 ) ( -3778 834 262 ) textures/common/trigger 0 0 0 1 1
 }
 }
 {
 "classname" "func_terrain_cutout"
 "targetname" "cutout_t1_north"
 {
-( -6076 2372 124 ) ( -6076 2492 124 ) ( -6076 2372 272 ) textures/common/trigger 0 0 0 1 1
-( -6020 2372 124 ) ( -6020 2372 272 ) ( -6020 2492 124 ) textures/common/trigger 0 0 0 1 1
-( -6076 2372 124 ) ( -6076 2372 272 ) ( -6020 2372 124 ) textures/common/trigger 0 0 0 1 1
-( -6076 2492 124 ) ( -6020 2492 124 ) ( -6076 2492 272 ) textures/common/trigger 0 0 0 1 1
-( -6076 2372 124 ) ( -6020 2372 124 ) ( -6076 2492 124 ) textures/common/trigger 0 0 0 1 1
-( -6076 2372 272 ) ( -6076 2492 272 ) ( -6020 2372 272 ) textures/common/trigger 0 0 0 1 1
+( -6078 2306 124 ) ( -6078 2558 124 ) ( -6078 2306 262 ) textures/common/trigger 0 0 0 1 1
+( -6018 2306 124 ) ( -6018 2306 262 ) ( -6018 2558 124 ) textures/common/trigger 0 0 0 1 1
+( -6078 2306 124 ) ( -6078 2306 262 ) ( -6018 2306 124 ) textures/common/trigger 0 0 0 1 1
+( -6078 2558 124 ) ( -6018 2558 124 ) ( -6078 2558 262 ) textures/common/trigger 0 0 0 1 1
+( -6078 2306 124 ) ( -6018 2306 124 ) ( -6078 2558 124 ) textures/common/trigger 0 0 0 1 1
+( -6078 2306 262 ) ( -6078 2558 262 ) ( -6018 2306 262 ) textures/common/trigger 0 0 0 1 1
 }
 }
 {
 "classname" "func_terrain_cutout"
 "targetname" "cutout_t2_cavern_mouth"
 {
-( -9340 -13884 70 ) ( -9340 -13828 70 ) ( -9340 -13884 274 ) textures/common/trigger 0 0 0 1 1
-( -9060 -13884 70 ) ( -9060 -13884 274 ) ( -9060 -13828 70 ) textures/common/trigger 0 0 0 1 1
-( -9340 -13884 70 ) ( -9340 -13884 274 ) ( -9060 -13884 70 ) textures/common/trigger 0 0 0 1 1
-( -9340 -13828 70 ) ( -9060 -13828 70 ) ( -9340 -13828 274 ) textures/common/trigger 0 0 0 1 1
-( -9340 -13884 70 ) ( -9060 -13884 70 ) ( -9340 -13828 70 ) textures/common/trigger 0 0 0 1 1
-( -9340 -13884 274 ) ( -9340 -13828 274 ) ( -9060 -13884 274 ) textures/common/trigger 0 0 0 1 1
+( -9406 -14014 70 ) ( -9406 -13954 70 ) ( -9406 -14014 286 ) textures/common/trigger 0 0 0 1 1
+( -9026 -14014 70 ) ( -9026 -14014 286 ) ( -9026 -13954 70 ) textures/common/trigger 0 0 0 1 1
+( -9406 -14014 70 ) ( -9406 -14014 286 ) ( -9026 -14014 70 ) textures/common/trigger 0 0 0 1 1
+( -9406 -13954 70 ) ( -9026 -13954 70 ) ( -9406 -13954 286 ) textures/common/trigger 0 0 0 1 1
+( -9406 -14014 70 ) ( -9026 -14014 70 ) ( -9406 -13954 70 ) textures/common/trigger 0 0 0 1 1
+( -9406 -14014 286 ) ( -9406 -13954 286 ) ( -9026 -14014 286 ) textures/common/trigger 0 0 0 1 1
 }
 }
 {
 "classname" "func_terrain_cutout"
 "targetname" "cutout_t2_exit"
 {
-( -7420 -13244 70 ) ( -7420 -13188 70 ) ( -7420 -13244 300 ) textures/common/trigger 0 0 0 1 1
-( -7364 -13244 70 ) ( -7364 -13244 300 ) ( -7364 -13188 70 ) textures/common/trigger 0 0 0 1 1
-( -7420 -13244 70 ) ( -7420 -13244 300 ) ( -7364 -13244 70 ) textures/common/trigger 0 0 0 1 1
-( -7420 -13188 70 ) ( -7364 -13188 70 ) ( -7420 -13188 300 ) textures/common/trigger 0 0 0 1 1
-( -7420 -13244 70 ) ( -7364 -13244 70 ) ( -7420 -13188 70 ) textures/common/trigger 0 0 0 1 1
-( -7420 -13244 300 ) ( -7420 -13188 300 ) ( -7364 -13244 300 ) textures/common/trigger 0 0 0 1 1
+( -7422 -13310 156 ) ( -7422 -13122 156 ) ( -7422 -13310 294 ) textures/common/trigger 0 0 0 1 1
+( -7362 -13310 156 ) ( -7362 -13310 294 ) ( -7362 -13122 156 ) textures/common/trigger 0 0 0 1 1
+( -7422 -13310 156 ) ( -7422 -13310 294 ) ( -7362 -13310 156 ) textures/common/trigger 0 0 0 1 1
+( -7422 -13122 156 ) ( -7362 -13122 156 ) ( -7422 -13122 294 ) textures/common/trigger 0 0 0 1 1
+( -7422 -13310 156 ) ( -7362 -13310 156 ) ( -7422 -13122 156 ) textures/common/trigger 0 0 0 1 1
+( -7422 -13310 294 ) ( -7422 -13122 294 ) ( -7362 -13310 294 ) textures/common/trigger 0 0 0 1 1
 }
 }
 {
 "classname" "func_terrain_cutout"
 "targetname" "cutout_t2_west_mouth"
 {
-( -9916 -14140 70 ) ( -9916 -14020 70 ) ( -9916 -14140 218 ) textures/common/trigger 0 0 0 1 1
-( -9796 -14140 70 ) ( -9796 -14140 218 ) ( -9796 -14020 70 ) textures/common/trigger 0 0 0 1 1
-( -9916 -14140 70 ) ( -9916 -14140 218 ) ( -9796 -14140 70 ) textures/common/trigger 0 0 0 1 1
-( -9916 -14020 70 ) ( -9796 -14020 70 ) ( -9916 -14020 218 ) textures/common/trigger 0 0 0 1 1
-( -9916 -14140 70 ) ( -9796 -14140 70 ) ( -9916 -14020 70 ) textures/common/trigger 0 0 0 1 1
-( -9916 -14140 218 ) ( -9916 -14020 218 ) ( -9796 -14140 218 ) textures/common/trigger 0 0 0 1 1
+( -9918 -14142 70 ) ( -9918 -14082 70 ) ( -9918 -14142 208 ) textures/common/trigger 0 0 0 1 1
+( -9730 -14142 70 ) ( -9730 -14142 208 ) ( -9730 -14082 70 ) textures/common/trigger 0 0 0 1 1
+( -9918 -14142 70 ) ( -9918 -14142 208 ) ( -9730 -14142 70 ) textures/common/trigger 0 0 0 1 1
+( -9918 -14082 70 ) ( -9730 -14082 70 ) ( -9918 -14082 208 ) textures/common/trigger 0 0 0 1 1
+( -9918 -14142 70 ) ( -9730 -14142 70 ) ( -9918 -14082 70 ) textures/common/trigger 0 0 0 1 1
+( -9918 -14142 208 ) ( -9918 -14082 208 ) ( -9730 -14142 208 ) textures/common/trigger 0 0 0 1 1
 }
 }
 {
 "classname" "func_terrain_cutout"
 "targetname" "cutout_t3_east"
 {
-( -12860 5568 380 ) ( -12860 5632 380 ) ( -12860 5568 512 ) textures/common/trigger 0 0 0 1 1
-( -12804 5568 380 ) ( -12804 5568 512 ) ( -12804 5632 380 ) textures/common/trigger 0 0 0 1 1
-( -12860 5568 380 ) ( -12860 5568 512 ) ( -12804 5568 380 ) textures/common/trigger 0 0 0 1 1
-( -12860 5632 380 ) ( -12804 5632 380 ) ( -12860 5632 512 ) textures/common/trigger 0 0 0 1 1
-( -12860 5568 380 ) ( -12804 5568 380 ) ( -12860 5632 380 ) textures/common/trigger 0 0 0 1 1
-( -12860 5568 512 ) ( -12860 5632 512 ) ( -12804 5568 512 ) textures/common/trigger 0 0 0 1 1
+( -12862 5506 380 ) ( -12862 5694 380 ) ( -12862 5506 500 ) textures/common/trigger 0 0 0 1 1
+( -12802 5506 380 ) ( -12802 5506 500 ) ( -12802 5694 380 ) textures/common/trigger 0 0 0 1 1
+( -12862 5506 380 ) ( -12862 5506 500 ) ( -12802 5506 380 ) textures/common/trigger 0 0 0 1 1
+( -12862 5694 380 ) ( -12802 5694 380 ) ( -12862 5694 500 ) textures/common/trigger 0 0 0 1 1
+( -12862 5506 380 ) ( -12802 5506 380 ) ( -12862 5694 380 ) textures/common/trigger 0 0 0 1 1
+( -12862 5506 500 ) ( -12862 5694 500 ) ( -12802 5506 500 ) textures/common/trigger 0 0 0 1 1
 }
 }
 {
 "classname" "func_terrain_cutout"
 "targetname" "cutout_t3_se"
 {
-( -12540 4420 320 ) ( -12540 4476 320 ) ( -12540 4420 452 ) textures/common/trigger 0 0 0 1 1
-( -12420 4420 320 ) ( -12420 4420 452 ) ( -12420 4476 320 ) textures/common/trigger 0 0 0 1 1
-( -12540 4420 320 ) ( -12540 4420 452 ) ( -12420 4420 320 ) textures/common/trigger 0 0 0 1 1
-( -12540 4476 320 ) ( -12420 4476 320 ) ( -12540 4476 452 ) textures/common/trigger 0 0 0 1 1
-( -12540 4420 320 ) ( -12420 4420 320 ) ( -12540 4476 320 ) textures/common/trigger 0 0 0 1 1
-( -12540 4420 452 ) ( -12540 4476 452 ) ( -12420 4420 452 ) textures/common/trigger 0 0 0 1 1
+( -12478 4354 320 ) ( -12478 4542 320 ) ( -12478 4354 440 ) textures/common/trigger 0 0 0 1 1
+( -12418 4354 320 ) ( -12418 4354 440 ) ( -12418 4542 320 ) textures/common/trigger 0 0 0 1 1
+( -12478 4354 320 ) ( -12478 4354 440 ) ( -12418 4354 320 ) textures/common/trigger 0 0 0 1 1
+( -12478 4542 320 ) ( -12418 4542 320 ) ( -12478 4542 440 ) textures/common/trigger 0 0 0 1 1
+( -12478 4354 320 ) ( -12418 4354 320 ) ( -12478 4542 320 ) textures/common/trigger 0 0 0 1 1
+( -12478 4354 440 ) ( -12478 4542 440 ) ( -12418 4354 440 ) textures/common/trigger 0 0 0 1 1
 }
 }
 {
 "classname" "func_terrain_cutout"
 "targetname" "cutout_t3_west"
 {
-( -14940 5568 320 ) ( -14940 5632 320 ) ( -14940 5568 452 ) textures/common/trigger 0 0 0 1 1
-( -14820 5568 320 ) ( -14820 5568 452 ) ( -14820 5632 320 ) textures/common/trigger 0 0 0 1 1
-( -14940 5568 320 ) ( -14940 5568 452 ) ( -14820 5568 320 ) textures/common/trigger 0 0 0 1 1
-( -14940 5632 320 ) ( -14820 5632 320 ) ( -14940 5632 452 ) textures/common/trigger 0 0 0 1 1
-( -14940 5568 320 ) ( -14820 5568 320 ) ( -14940 5632 320 ) textures/common/trigger 0 0 0 1 1
-( -14940 5568 452 ) ( -14940 5632 452 ) ( -14820 5568 452 ) textures/common/trigger 0 0 0 1 1
+( -14974 5506 320 ) ( -14974 5694 320 ) ( -14974 5506 440 ) textures/common/trigger 0 0 0 1 1
+( -14914 5506 320 ) ( -14914 5506 440 ) ( -14914 5694 320 ) textures/common/trigger 0 0 0 1 1
+( -14974 5506 320 ) ( -14974 5506 440 ) ( -14914 5506 320 ) textures/common/trigger 0 0 0 1 1
+( -14974 5694 320 ) ( -14914 5694 320 ) ( -14974 5694 440 ) textures/common/trigger 0 0 0 1 1
+( -14974 5506 320 ) ( -14914 5506 320 ) ( -14974 5694 320 ) textures/common/trigger 0 0 0 1 1
+( -14974 5506 440 ) ( -14974 5694 440 ) ( -14914 5506 440 ) textures/common/trigger 0 0 0 1 1
 }
 }
 {
 "classname" "func_terrain_cutout"
 "targetname" "cutout_t4_south"
 {
-( -3644 14320 508 ) ( -3644 14420 508 ) ( -3644 14320 656 ) textures/common/trigger 0 0 0 1 1
-( -3556 14320 508 ) ( -3556 14320 656 ) ( -3556 14420 508 ) textures/common/trigger 0 0 0 1 1
-( -3644 14320 508 ) ( -3644 14320 656 ) ( -3556 14320 508 ) textures/common/trigger 0 0 0 1 1
-( -3644 14420 508 ) ( -3556 14420 508 ) ( -3644 14420 656 ) textures/common/trigger 0 0 0 1 1
-( -3644 14320 508 ) ( -3556 14320 508 ) ( -3644 14420 508 ) textures/common/trigger 0 0 0 1 1
-( -3644 14320 656 ) ( -3644 14420 656 ) ( -3556 14320 656 ) textures/common/trigger 0 0 0 1 1
+( -3710 14274 508 ) ( -3710 14334 508 ) ( -3710 14274 646 ) textures/common/trigger 0 0 0 1 1
+( -3522 14274 508 ) ( -3522 14274 646 ) ( -3522 14334 508 ) textures/common/trigger 0 0 0 1 1
+( -3710 14274 508 ) ( -3710 14274 646 ) ( -3522 14274 508 ) textures/common/trigger 0 0 0 1 1
+( -3710 14334 508 ) ( -3522 14334 508 ) ( -3710 14334 646 ) textures/common/trigger 0 0 0 1 1
+( -3710 14274 508 ) ( -3522 14274 508 ) ( -3710 14334 508 ) textures/common/trigger 0 0 0 1 1
+( -3710 14274 646 ) ( -3710 14334 646 ) ( -3522 14274 646 ) textures/common/trigger 0 0 0 1 1
 }
 }
 {
 "classname" "func_terrain_cutout"
 "targetname" "cutout_t4_citadel_exit"
 {
-( -4284 15748 716 ) ( -4284 15868 716 ) ( -4284 15748 860 ) textures/common/trigger 0 0 0 1 1
-( -4228 15748 716 ) ( -4228 15748 860 ) ( -4228 15868 716 ) textures/common/trigger 0 0 0 1 1
-( -4284 15748 716 ) ( -4284 15748 860 ) ( -4228 15748 716 ) textures/common/trigger 0 0 0 1 1
-( -4284 15868 716 ) ( -4228 15868 716 ) ( -4284 15868 860 ) textures/common/trigger 0 0 0 1 1
-( -4284 15748 716 ) ( -4228 15748 716 ) ( -4284 15868 716 ) textures/common/trigger 0 0 0 1 1
-( -4284 15748 860 ) ( -4284 15868 860 ) ( -4228 15748 860 ) textures/common/trigger 0 0 0 1 1
+( -4350 15746 716 ) ( -4350 15934 716 ) ( -4350 15746 854 ) textures/common/trigger 0 0 0 1 1
+( -4290 15746 716 ) ( -4290 15746 854 ) ( -4290 15934 716 ) textures/common/trigger 0 0 0 1 1
+( -4350 15746 716 ) ( -4350 15746 854 ) ( -4290 15746 716 ) textures/common/trigger 0 0 0 1 1
+( -4350 15934 716 ) ( -4290 15934 716 ) ( -4350 15934 854 ) textures/common/trigger 0 0 0 1 1
+( -4350 15746 716 ) ( -4290 15746 716 ) ( -4350 15934 716 ) textures/common/trigger 0 0 0 1 1
+( -4350 15746 854 ) ( -4350 15934 854 ) ( -4290 15746 854 ) textures/common/trigger 0 0 0 1 1
 }
 }
 {
@@ -5011,7 +5155,7 @@
 "model" "models/dublonisland/tunnels/tunnel_arch_portal_large.glb"
 "lod1_model" "models/dublonisland/tunnels/tunnel_arch_portal_large_lod1.glb"
 "lod1_dist" "4096"
-"origin" "-9200 -13978 74"
+"origin" "-9200 -13976 74"
 "angle" "270"
 "gameplay_occluder" "1"
 }
@@ -5047,7 +5191,7 @@
 "model" "models/dublonisland/tunnels/tunnel_arch_portal_med.glb"
 "lod1_model" "models/dublonisland/tunnels/tunnel_arch_portal_med_lod1.glb"
 "lod1_dist" "2048"
-"origin" "-9840 -14146 74"
+"origin" "-9840 -14144 74"
 "angle" "270"
 "gameplay_occluder" "1"
 }
@@ -5056,7 +5200,7 @@
 "model" "models/dublonisland/tunnels/cave_portal_basalt.glb"
 "lod1_model" "models/dublonisland/tunnels/cave_portal_basalt_lod1.glb"
 "lod1_dist" "2048"
-"origin" "-12772 5600 384"
+"origin" "-12776 5600 384"
 "angle" "0"
 "gameplay_occluder" "1"
 }

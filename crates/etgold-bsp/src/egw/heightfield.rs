@@ -221,6 +221,50 @@ fn validated_ecm_bit_bytes(cells_x: u32, cells_y: u32) -> Result<usize, EgwError
     Ok(total_bits.div_ceil(8))
 }
 
+/// Height and upward Z-up normal on the full-resolution terrain triangle under a plant.
+/// Like collision and terrain indices, split each cell along v00 -> v11. Callers handle
+/// cutouts separately. The callback reads either a decoded tile or a compiler input grid.
+pub fn sample_heightfield_surface(
+    width: u32,
+    height: u32,
+    tile_size: f32,
+    u: f32,
+    v: f32,
+    grid_height: impl Fn(usize, usize) -> f32,
+) -> Option<(f32, Vec3)> {
+    if width < 2
+        || height < 2
+        || !tile_size.is_finite()
+        || tile_size <= 0.0
+        || !(0.0..=1.0).contains(&u)
+        || !(0.0..=1.0).contains(&v)
+    {
+        return None;
+    }
+    let gx = u * (width - 1) as f32;
+    let gy = v * (height - 1) as f32;
+    let x = (gx as usize).min(width as usize - 2);
+    let y = (gy as usize).min(height as usize - 2);
+    let tx = gx - x as f32;
+    let ty = gy - y as f32;
+    let z00 = grid_height(x, y);
+    let z11 = grid_height(x + 1, y + 1);
+    let (dx, dy) = if tx >= ty {
+        let z10 = grid_height(x + 1, y);
+        (z10 - z00, z11 - z10)
+    } else {
+        let z01 = grid_height(x, y + 1);
+        (z11 - z01, z01 - z00)
+    };
+    let z = z00 + tx * dx + ty * dy;
+    let normal = Vec3::new(
+        -dx * (width - 1) as f32,
+        -dy * (height - 1) as f32,
+        tile_size,
+    );
+    Some((z, normal.try_normalize()?))
+}
+
 /// Decoded 16-bit heightfield sample grid (`EHF1` binary payload).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EgwHeightfieldTileData {

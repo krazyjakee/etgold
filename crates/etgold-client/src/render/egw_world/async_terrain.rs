@@ -264,8 +264,13 @@ pub(super) fn build_terrain_tile_mesh_shared(
     let w = data.width.max(2);
     let h = data.height.max(2);
 
-    let cols = grid_sample_indices(w, stride);
-    let rows = grid_sample_indices(h, stride);
+    let mut cols = grid_sample_indices(w, stride);
+    let mut rows = grid_sample_indices(h, stride);
+    if stride > 1
+        && let Some(mask) = cutout_mask
+    {
+        retain_cutout_grid(mask, w, h, &mut cols, &mut rows);
+    }
     let nx = cols.len();
     let ny = rows.len();
 
@@ -278,11 +283,6 @@ pub(super) fn build_terrain_tile_mesh_shared(
         1.0
     };
 
-    let mut heights: Vec<f32> = if include_tangents {
-        Vec::with_capacity(grid_verts)
-    } else {
-        Vec::new()
-    };
     let mut positions: Vec<[f32; 3]> = Vec::with_capacity(total_verts);
     let mut normals: Vec<[f32; 3]> = Vec::with_capacity(total_verts);
     let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(total_verts);
@@ -294,10 +294,7 @@ pub(super) fn build_terrain_tile_mesh_shared(
         for &ix in &cols {
             let u = ix as f32 / (w - 1) as f32;
             let wx = tile.origin_xy[0] + u * tile.tile_size;
-            let wz = data.sample_height_at_uv(u, v);
-            if include_tangents {
-                heights.push(wz);
-            }
+            let wz = data.grid_height(ix as usize, iy as usize);
             let et_pos = Vec3::new(wx, wy, wz);
             let et_norm = sample_normal(u, v);
             positions.push(et_to_bevy_pos(et_pos).to_array());
@@ -306,17 +303,24 @@ pub(super) fn build_terrain_tile_mesh_shared(
         }
     }
 
+    // Grid spacing varies around portals. Derive the +U tangent from the sampled normal
+    // so it remains orthogonal to the surface even across a change in spacing.
     let mut tangents = include_tangents.then(|| {
-        let step_x = tile.tile_size / ((nx - 1).max(1) as f32);
-        let step_y = tile.tile_size / ((ny - 1).max(1) as f32);
-        compute_analytic_heightfield_tangents(&heights, nx, ny, step_x, step_y)
+        normals
+            .iter()
+            .map(|n| {
+                Vec3::new(n[1], -n[0], 0.0)
+                    .normalize_or(Vec3::X)
+                    .extend(1.0)
+                    .to_array()
+            })
+            .collect::<Vec<_>>()
     });
     let mut colors =
         include_vertex_colors.then(|| compute_terrain_vertex_colors_slice(&positions, &normals));
 
     let quad_cutout = |r: usize, c: usize| -> bool {
-        cutout_mask
-            .is_some_and(|m| is_terrain_quad_cutout(m, cols[c], cols[c + 1], rows[r], rows[r + 1]))
+        cutout_mask.is_some_and(|m| m.is_cell_cutout(cols[c], rows[r]))
     };
 
     for r in 0..(ny - 1) {
@@ -390,23 +394,35 @@ pub(super) fn build_terrain_tile_mesh_shared(
     mesh
 }
 
-fn is_terrain_quad_cutout(
+/// Preserve both edges of every punched cell and its immediate neighbours at all LODs.
+/// Insert whole grid lines to keep the mesh conforming, including the border skirts.
+/// A coarse quad can then never straddle a hole and discard solid terrain with it.
+fn retain_cutout_grid(
     mask: &EgwHeightfieldCutoutMask,
-    cx0: u32,
-    cx1: u32,
-    cy0: u32,
-    cy1: u32,
-) -> bool {
-    let x_end = cx1.max(cx0 + 1).min(mask.cells_x());
-    let y_end = cy1.max(cy0 + 1).min(mask.cells_y());
-    for cy in cy0..y_end {
-        for cx in cx0..x_end {
+    width: u32,
+    height: u32,
+    cols: &mut Vec<u32>,
+    rows: &mut Vec<u32>,
+) {
+    let mut keep_x = vec![false; width as usize];
+    let mut keep_y = vec![false; height as usize];
+    for cy in 0..mask.cells_y().min(height - 1) {
+        for cx in 0..mask.cells_x().min(width - 1) {
             if mask.is_cell_cutout(cx, cy) {
-                return true;
+                keep_x[cx.saturating_sub(1) as usize..(cx + 3).min(width) as usize].fill(true);
+                keep_y[cy.saturating_sub(1) as usize..(cy + 3).min(height) as usize].fill(true);
             }
         }
     }
-    false
+    for (indices, keep) in [(cols, keep_x), (rows, keep_y)] {
+        indices.extend(
+            keep.iter()
+                .enumerate()
+                .filter_map(|(i, &k)| k.then_some(i as u32)),
+        );
+        indices.sort_unstable();
+        indices.dedup();
+    }
 }
 
 fn grid_sample_indices(dim: u32, stride: u32) -> Vec<u32> {

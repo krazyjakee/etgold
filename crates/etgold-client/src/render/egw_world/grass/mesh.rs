@@ -2,7 +2,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use etgold_bsp::egw::EgwHeightfieldCutoutMask;
+use etgold_bsp::egw::{EgwHeightfieldCutoutMask, sample_heightfield_surface};
 use etgold_bsp::{EgwGrassLayer, EgwHeightfieldTile, EgwHeightfieldTileData, EgwManifest};
 
 use super::super::EgwWorldAssets;
@@ -224,7 +224,7 @@ impl ChunkMeshAccum {
     fn push_quad(
         &mut self,
         root_local: Vec3,
-        dir_horiz: Vec3,
+        base_direction: Vec3,
         normal_soft: Vec3,
         half_w: f32,
         height: f32,
@@ -233,8 +233,8 @@ impl ChunkMeshAccum {
         tip_col: [f32; 3],
     ) {
         let base_idx = self.positions.len() as u32;
-        let p0 = root_local - dir_horiz * half_w;
-        let p1 = root_local + dir_horiz * half_w;
+        let p0 = root_local - base_direction * half_w;
+        let p1 = root_local + base_direction * half_w;
         let p2 = p1 + Vec3::Y * height;
         let p3 = p0 + Vec3::Y * height;
 
@@ -495,13 +495,28 @@ pub(super) fn build_chunk_layer_mesh(
                 let px = sub.x + ang.cos() * rad;
                 let py = sub.y + ang.sin() * rad;
 
-                let Some(pz) = sample_world_height(&egw.tiles, px, py) else {
+                // Jitter can carry a tuft into a different triangle or tile from its subcell.
+                let Some((pz, normal)) = egw.tiles.iter().find_map(|(tile, data)| {
+                    sample_heightfield_surface(
+                        data.width,
+                        data.height,
+                        tile.tile_size,
+                        (px - tile.origin_xy[0]) / tile.tile_size,
+                        (py - tile.origin_xy[1]) / tile.tile_size,
+                        |x, y| data.grid_height(x, y),
+                    )
+                }) else {
                     continue;
                 };
-                if is_cutout_near_xy(&egw.tiles, tile_cutouts, px, py, 24.0) {
+                if pz < layer.min_z
+                    || pz > layer.max_z
+                    || normal.z < layer.min_normal_z
+                    || normal.z > layer.max_normal_z
+                {
                     continue;
                 }
-                if pz < layer.min_z || pz > layer.max_z {
+                let margin = (layer.width_range[1] * 0.5).max(24.0);
+                if is_cutout_near_xy(&egw.tiles, tile_cutouts, px, py, margin) {
                     continue;
                 }
 
@@ -551,11 +566,14 @@ pub(super) fn build_chunk_layer_mesh(
                 ];
 
                 let half_w = width * 0.5;
+                let ground = et_to_bevy_normal(normal);
                 for plane_i in 0..cards {
                     // Successive cards are slightly shorter so the clump reads as layered.
                     let h_mult = 1.0 - 0.06 * plane_i as f32;
                     let a = yaw + card_step * plane_i as f32;
-                    let dir = Vec3::new(a.cos(), 0.0, a.sin());
+                    // Tilt the base along the triangle, keeping the blades upright.
+                    let mut dir = Vec3::new(a.cos(), 0.0, a.sin());
+                    dir.y = -dir.dot(ground) / ground.y.max(0.1);
                     let plane_phase = phase + (plane_i as f32) * 1.05;
                     accum.push_quad(
                         root_local,

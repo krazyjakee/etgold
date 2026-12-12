@@ -39,6 +39,8 @@ from scipy import ndimage
 from scipy.sparse import csr_matrix, diags
 from scipy.sparse.linalg import cg
 
+from tunnel_portals import CELL, PORTALS
+
 # --------------------------------------------------------------------------------------------
 # Constants
 # --------------------------------------------------------------------------------------------
@@ -828,6 +830,39 @@ def solve_correction(cmask, cval, length_samples=7.0):
 # --------------------------------------------------------------------------------------------
 # Main build
 # --------------------------------------------------------------------------------------------
+def shape_tunnels(hgt):
+    """Keep the entire roof under rock, including corners missed by the centreline paths."""
+    # Outer brush footprints, snapped outwards to include every supporting grid vertex.
+    for x0, y0, x1, y1, minimum in (
+        (-9672, -13912, -8728, -12928, 460),  # aircraft cavern
+        (-9984, -14088, -9672, -13576, 408),  # west passage
+        (-8728, -13344, -7400, -13096, 460),  # diesel stairs
+        (-13724, 5336, -13008, 5864, 660),    # Roro war room
+        (-14880, 5480, -12840, 5720, 660),    # Roro side galleries
+        (-13504, 4328, -13296, 5336, 660),
+        (-13296, 4328, -12480, 4552, 560),
+        (-4232, 15696, -3700, 15924, 1008),  # citadel stairwell
+        (-3724, 15640, -3476, 15944, 820),
+    ):
+        cols = slice(math.floor((x0 - WORLD_MIN) / H), math.ceil((x1 - WORLD_MIN) / H) + 1)
+        rows = slice(math.floor((y0 - WORLD_MIN) / H), math.ceil((y1 - WORLD_MIN) / H) + 1)
+        roof = hgt[rows, cols]
+        np.maximum(roof, minimum, out=roof)
+
+    # Apply after pads and roads. The only row that climbs through the doorway is the
+    # punched row. Leave a small step up onto the GLB slab instead of coincident surfaces.
+    for portal in PORTALS:
+        left, right = portal.span
+        for lateral in range(left, right + 1, CELL):
+            for depth in range(-2 * CELL, 3 * CELL, CELL):
+                x, y = portal.xy(depth, lateral)
+                i, j = int((y - WORLD_MIN) / H), int((x - WORLD_MIN) / H)
+                if depth <= 0:
+                    hgt[i, j] = portal.floor - 2
+                else:
+                    hgt[i, j] = max(hgt[i, j], portal.min_rim)
+
+
 def build():
     print("[1/7] coastline SDF")
     sdf, sdf_hi = build_sdf()
@@ -905,6 +940,7 @@ def build():
     for p in PADS:
         m, t = pad_mask_and_target(p, GX, GY, ring=PAD_RING)
         hgt[m] = t[m]
+    shape_tunnels(hgt)
     # Island must not emerge outside the land box; perimeter stays deep.
     x0, x1, y0, y1 = LAND_BOX
     outside = (GX < x0) | (GX > x1) | (GY < y0) | (GY > y1)
@@ -1182,6 +1218,10 @@ def write_grass_mask(hq, slope, sdf_hi, aux, road_info):
     for cx, cy, hx, hy in BUILDING_AND_BRIDGE_CLEAR_BOXES:
         dd_box = np.maximum(np.abs(xs - cx) - hx, np.abs(ys - cy) - hy)
         growth *= smoothstep(-16.0, 48.0, dd_box)
+    # Leave space for flared wings, the approach slab and the widest grass cards.
+    for portal in PORTALS:
+        x0, y0, x1, y1 = portal.bounds(pad=2 * CELL)
+        growth[(xs >= x0) & (xs <= x1) & (ys >= y0) & (ys <= y1)] = 0.0
     # verges: road shoulders, beach/jungle transition, pad edges
     verge = np.maximum(verge, smoothstep(ROAD_HALF_WIDTH, ROAD_HALF_WIDTH * 1.4, rd) *
                        (1 - smoothstep(ROAD_HALF_WIDTH * 1.6, ROAD_HALF_WIDTH * 3.2, rd)))

@@ -4,7 +4,7 @@
 //! `(world_mins_xy[0], world_maxs_xy[1])`, matching `EgwCommandMap` and `MapCoords`.
 
 use etgold_bsp::{EgwCollisionBrush, EgwSunLight};
-use etgold_physics::CONTENTS_SOLID;
+use etgold_physics::{CONTENTS_SOLID, CONTENTS_WATER};
 use glam::Vec3;
 use image::RgbaImage;
 
@@ -21,6 +21,11 @@ const SPLAT_PALETTE: [[f32; 3]; 4] = [
     [0.52, 0.49, 0.44],
     [0.64, 0.60, 0.52],
 ];
+
+/// Tactical bathymetry ramp for `CONTENTS_WATER` volumes (shallow -> mid -> deep).
+const WATER_SHALLOW: [f32; 3] = [0.28, 0.58, 0.64];
+const WATER_MID: [f32; 3] = [0.15, 0.40, 0.54];
+const WATER_DEEP: [f32; 3] = [0.08, 0.22, 0.36];
 
 /// Computes the combined world-space XY bounding box (`(mins_xy, maxs_xy)`) of `tiles`.
 #[must_use]
@@ -66,11 +71,18 @@ pub fn generate_command_map_tga(
     let (z_min, z_max) = elevation_range(tiles);
     let z_span = (z_max - z_min).max(0.0);
     let light = hillshade_light_dir(sun);
+    let water_brushes: Vec<&EgwCollisionBrush> = brushes
+        .iter()
+        .filter(|b| b.contents & CONTENTS_WATER != 0)
+        .collect();
 
     let mut img = RgbaImage::from_fn(size, size, |px, py| {
         let wx = mins[0] + (px as f32 + 0.5) / size as f32 * span_x;
         let wy = maxs[1] - (py as f32 + 0.5) / size as f32 * span_y;
         let Some((tile_idx, tile, u, v)) = HeightfieldTileInput::find_in(tiles, wx, wy) else {
+            if water_surface_z_at(&water_brushes, wx, wy, f32::NEG_INFINITY).is_some() {
+                return to_rgba(WATER_DEEP);
+            }
             return to_rgba([0.16, 0.18, 0.16]);
         };
         let h = tile.sample_height(u, v);
@@ -91,7 +103,9 @@ pub fn generate_command_map_tga(
         let shade = 0.52 + 0.58 * ndotl;
         c = scale3(c, shade);
 
-        if z_span >= 160.0 {
+        if let Some(water_z) = water_surface_z_at(&water_brushes, wx, wy, h) {
+            c = shade_water_pixel(c, water_z - h, ndotl);
+        } else if z_span >= 160.0 {
             let k = h / 160.0;
             let band = 5.0 * (1.0 + (1.0 - n.z) * 5.0).min(3.0);
             if (k - k.round()).abs() * 160.0 < band {
@@ -104,6 +118,11 @@ pub fn generate_command_map_tga(
     // Overlay solid brushwork footprints so bunkers, walls, and bridges are legible overhead.
     for brush in brushes {
         if brush.contents & CONTENTS_SOLID == 0 {
+            continue;
+        }
+        let cx = 0.5 * (brush.mins[0] + brush.maxs[0]);
+        let cy = 0.5 * (brush.mins[1] + brush.maxs[1]);
+        if water_surface_z_at(&water_brushes, cx, cy, brush.maxs[2]).is_some() {
             continue;
         }
         let bw = brush.maxs[0] - brush.mins[0];
@@ -146,6 +165,82 @@ pub fn generate_command_map_tga(
     }
 
     encode_tga(&img)
+}
+
+fn smoothstep01(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// Returns the highest `CONTENTS_WATER` surface Z strictly above `surface_z` at `(wx, wy)`.
+fn water_surface_z_at(
+    water_brushes: &[&EgwCollisionBrush],
+    wx: f32,
+    wy: f32,
+    surface_z: f32,
+) -> Option<f32> {
+    let mut best: Option<f32> = None;
+    for brush in water_brushes {
+        if wx < brush.mins[0]
+            || wx > brush.maxs[0]
+            || wy < brush.mins[1]
+            || wy > brush.maxs[1]
+            || brush.maxs[2] <= surface_z
+        {
+            continue;
+        }
+        let Some((_, z_hi)) = water_brush_z_interval(brush, wx, wy) else {
+            continue;
+        };
+        if z_hi > surface_z {
+            best = Some(best.map_or(z_hi, |prev| prev.max(z_hi)));
+        }
+    }
+    best
+}
+
+/// Intersects the vertical line `(wx, wy, z)` with convex brush planes, returning `(z_lo, z_hi)`.
+fn water_brush_z_interval(brush: &EgwCollisionBrush, wx: f32, wy: f32) -> Option<(f32, f32)> {
+    if brush.planes.is_empty() {
+        return Some((brush.mins[2], brush.maxs[2]));
+    }
+    let mut z_lo = brush.mins[2];
+    let mut z_hi = brush.maxs[2];
+    for plane in &brush.planes {
+        let rhs = plane.dist - plane.normal[0] * wx - plane.normal[1] * wy;
+        let nz = plane.normal[2];
+        if nz.abs() < 1e-5 {
+            if rhs < -1e-3 {
+                return None;
+            }
+        } else if nz > 0.0 {
+            z_hi = z_hi.min(rhs / nz);
+        } else {
+            z_lo = z_lo.max(rhs / nz);
+        }
+        if z_lo > z_hi + 1e-3 {
+            return None;
+        }
+    }
+    Some((z_lo, z_hi))
+}
+
+fn shade_water_pixel(seabed_col: [f32; 3], depth: f32, ndotl: f32) -> [f32; 3] {
+    let depth = depth.max(0.0);
+    let base = if depth < 110.0 {
+        mix(WATER_SHALLOW, WATER_MID, smoothstep01(depth / 110.0))
+    } else {
+        mix(WATER_MID, WATER_DEEP, smoothstep01((depth - 110.0) / 240.0))
+    };
+    let relief = 1.0 - 0.6 * (depth / 320.0).clamp(0.0, 1.0);
+    let shade = 0.88 + (0.20 * ndotl - 0.08) * relief;
+    let water_col = scale3(base, shade);
+    let shore_blend = smoothstep01(depth / 16.0);
+    mix(
+        scale3(seabed_col, 0.85),
+        water_col,
+        0.35 + 0.65 * shore_blend,
+    )
 }
 
 fn hillshade_light_dir(sun: &EgwSunLight) -> Vec3 {
@@ -270,6 +365,52 @@ mod tests {
         assert!(
             west_lum > east_lum,
             "west slope ({west_lum}) should be brighter than east slope ({east_lum})"
+        );
+    }
+
+    #[test]
+    fn renders_water_volumes_over_submerged_terrain_only() {
+        // West half submerged (z = -200), east half dry land (z = +200).
+        let res = 9u32;
+        let mut samples = Vec::with_capacity((res * res) as usize);
+        for _y in 0..res {
+            for x in 0..res {
+                let norm = if x < 4 { 0.0 } else { 1.0 };
+                samples.push((norm * f32::from(u16::MAX)).round() as u16);
+            }
+        }
+        let tile = HeightfieldTileInput {
+            origin_xy: [-1024.0, -1024.0],
+            tile_size: 2048.0,
+            min_z: -200.0,
+            max_z: 200.0,
+            resolution: res,
+            samples,
+            surface_flags: 0,
+            splat_path: None,
+            material_layers: Vec::new(),
+        };
+        let bounds = heightfield_bounds_xy(std::slice::from_ref(&tile)).expect("bounds");
+        let sun = EgwSunLight::default();
+        let water = crate::water::build_water_collision_brush(
+            [-1024.0, -1024.0, -256.0],
+            [1024.0, 1024.0, 0.0],
+        );
+
+        let tga = generate_command_map_tga(&[tile], &[], &sun, &[water], bounds, 64);
+        let decoded = image::load_from_memory_with_format(&tga, image::ImageFormat::Tga)
+            .expect("valid tga")
+            .to_rgba8();
+
+        let submerged = decoded.get_pixel(12, 32).0;
+        let dry = decoded.get_pixel(52, 32).0;
+        assert!(
+            submerged[2] > submerged[0] + 30,
+            "submerged terrain should render blue water, got {submerged:?}"
+        );
+        assert!(
+            dry[0] >= dry[2] || dry[1] >= dry[2],
+            "dry terrain above water_z should remain land-colored, got {dry:?}"
         );
     }
 }

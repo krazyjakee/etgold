@@ -68,7 +68,7 @@ impl HeightfieldTileInput {
         None
     }
 
-    fn grid_height(&self, x: usize, y: usize) -> f32 {
+    pub(crate) fn grid_height(&self, x: usize, y: usize) -> f32 {
         let res = self.resolution as usize;
         if res == 0 || self.samples.is_empty() {
             return self.min_z;

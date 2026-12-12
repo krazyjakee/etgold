@@ -1505,6 +1505,20 @@ fn egw_world_loads_ecm1_cutout_for_collision_and_omits_cutout_mesh_triangles() {
         assert!(!in_hole, "triangle centroid leaked into cutout: {centroid}");
     }
 
+    // Coarsening across the central grid lines used to remove four entire LOD quads.
+    // The projected area must exclude exactly the same four cells at every distance.
+    for lod in 1..=MAX_CDLOD_LEVEL {
+        let mesh = build_terrain_tile_mesh_with_cutout(&tile, &data, lod, 0.0, &[], Some(&mask));
+        let mut area = 0.0;
+        for [a, b, c] in triangles(&mesh) {
+            let lo = a.min(b).min(c);
+            let hi = a.max(b).max(c);
+            assert!(hi.x <= 384.0 || lo.x >= 640.0 || lo.z >= -384.0 || hi.z <= -640.0);
+            area += (b - a).cross(c - a).y * 0.5;
+        }
+        assert_eq!(area, 1024.0 * 1024.0 - 256.0 * 256.0, "LOD {lod}");
+    }
+
     // 3. `spawn_egw_world_system` caches cutout masks on `EgwWorldRenderState`.
     let mut app = App::new();
     app.init_resource::<Assets<Mesh>>()
