@@ -699,6 +699,45 @@ fn world_observer_team_door_toggles_covert_and_open_passability() {
 }
 
 #[test]
+fn nearby_attack_post_does_not_divert_a_checkpoint_run() {
+    use crate::bots::scheduler::GoalSlotCaps;
+
+    let mut goals = ClassicMapGoals::default();
+    goals.add_goal(ClassicGoal::new(
+        1,
+        "beach",
+        Vec3::ZERO,
+        0.70,
+        GoalSlotCaps::default(),
+        ClassicGoalKind::Attack {
+            team_mask: GoalTeamMask::AlliesOnly,
+        },
+    ));
+    goals.add_goal(ClassicGoal::new(
+        2,
+        "forward_flag",
+        Vec3::X * 2000.0,
+        0.70,
+        GoalSlotCaps::default(),
+        ClassicGoalKind::CheckpointFlag {
+            owner: Some(BotTeam::Axis),
+            locked: false,
+        },
+    ));
+    let ctx = base_ctx(BotTeam::Allies, BotClass::Medic);
+    let mut bb = TeamBlackboard::new();
+    let choose = |bb: &TeamBlackboard| {
+        goals
+            .select_goal_continuing(&ctx, bb, ClassicGameMode::Objective, Some(2))
+            .unwrap()
+            .action
+    };
+    assert_eq!(choose(&bb), ClassicActionKind::CaptureCheckpoint);
+    bb.set_delay(ctx.client_num, 2, 1000, ctx.now_ms);
+    assert_eq!(choose(&bb), ClassicActionKind::AttackPosition);
+}
+
+#[test]
 fn full_omnibot_mapgoal_taxonomy_selection_and_scoring() {
     use crate::bots::scheduler::{GoalSlotCaps, blackboard_goal_id};
 

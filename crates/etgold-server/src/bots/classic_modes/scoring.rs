@@ -335,11 +335,14 @@ impl ClassicMapGoals {
                 ClassicGoalKind::CheckpointFlag { owner, locked } => {
                     if !*locked {
                         if *owner != Some(ctx.team) {
+                            // Keep the capture bonus meaningful on the far side of a map.
+                            // Otherwise an equal-priority post along the approach can
+                            // repeatedly pull the bot off the route to the flag.
                             consider(ClassicActionDecision {
                                 action: ClassicActionKind::CaptureCheckpoint,
                                 goal_id: goal.id,
                                 target_pos: use_pos,
-                                score: eff_priority + 0.12 - dist_pen,
+                                score: eff_priority + 0.12 - dist_pen.min(0.10),
                                 reservation_phase: default_phase,
                             });
                         } else {

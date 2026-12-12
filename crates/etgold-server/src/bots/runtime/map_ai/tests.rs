@@ -17,6 +17,67 @@ fn available(rt: &BotRuntime, name: &str) -> bool {
 }
 
 #[test]
+fn routed_mesh_dead_end_uses_complete_waypoints_within_budget() {
+    use etgold_nav::{WayConnection, WayWaypoint};
+
+    let start = Vec3::ZERO;
+    let goal = Vec3::X * 600.0;
+    let node = |uid, position, connections| WayWaypoint {
+        uid,
+        position,
+        radius: 32.0,
+        facing: Vec3::ZERO,
+        flags: 0,
+        name: String::new(),
+        properties: Default::default(),
+        connections,
+    };
+    let mut runtime = BotRuntime::new();
+    runtime.map_ai.way = Some(WayGraph {
+        version: 9,
+        comments: String::new(),
+        waypoints: vec![
+            node(
+                1,
+                start,
+                vec![WayConnection {
+                    target_index: 1,
+                    flags: 0,
+                }],
+            ),
+            node(2, goal, vec![]),
+        ],
+    });
+    let filter = PathFilter::infantry(BotTeam::Allies, false);
+    let mut mesh = vfs_load::direct_fallback_path(start, goal, 5);
+    let scheduler = &mut runtime.scheduler;
+    scheduler.begin_tick(1, 1, &[0]);
+    let mut route = |mesh| {
+        runtime
+            .map_ai
+            .infantry_path(scheduler, start, goal, &filter, 5, Some(mesh))
+            .unwrap()
+    };
+    assert_eq!(route(mesh.clone()), mesh);
+    mesh.partial = true;
+    mesh.waypoints.last_mut().unwrap().pos = Vec3::X * 100.0;
+    let alternative = route(mesh.clone());
+    assert!(!alternative.partial);
+    assert_eq!(alternative.waypoints.last().unwrap().pos, goal);
+    assert_eq!(alternative.nav_generation, 5);
+    assert_eq!(scheduler.telemetry().path_queries_executed, 1);
+
+    // A blocked crossing must leave the partial mesh path available for continuation.
+    runtime.map_ai.way.as_mut().unwrap().waypoints[1].flags = way_flags::CLOSED;
+    assert_eq!(
+        runtime
+            .map_ai
+            .infantry_path(scheduler, start, goal, &filter, 5, Some(mesh.clone())),
+        Some(mesh)
+    );
+}
+
+#[test]
 fn map_callback_unlocks_next_goal_and_restart_restores_initial_state() {
     let root = std::env::temp_dir().join(format!("etgold-stages-{}", std::process::id()));
     let base = root.join("base");

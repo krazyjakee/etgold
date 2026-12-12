@@ -20,7 +20,8 @@ use crate::bots::classic_modes::{
     BotTriggerEvent, ClassicBotHints, ClassicMapGoals, NavGateTargetSpec, StageApplyTargets,
     StageEntityObservation, StageFrameEffects, StageProgressionEngine, TriggerEntityState,
 };
-use crate::bots::path::{BotTeam, DynamicGateKind, NavPath, NavWaypoint};
+use crate::bots::path::{BotTeam, DynamicGateKind, NavPath, NavWaypoint, PathFilter};
+use crate::bots::scheduler::BotScheduler;
 use crate::bots::weapon_restrictions::WeaponRestrictions;
 
 #[derive(Debug, Default)]
@@ -444,6 +445,36 @@ impl MapAi {
             }
         }
         effects.dynamic_paths_updated || effects.stage_changed || effects.roles_dirty
+    }
+
+    /// A scripted detour on the mesh can end below a crossing that only exists
+    /// in the waypoint graph. Preserve complete routes and keep a partial route
+    /// for continuation if there is no complete alternative within budget.
+    pub(super) fn infantry_path(
+        &mut self,
+        scheduler: &mut BotScheduler,
+        start: Vec3,
+        goal: Vec3,
+        filter: &PathFilter,
+        generation: u64,
+        mesh_path: Option<NavPath>,
+    ) -> Option<NavPath> {
+        if self.way.is_none() || mesh_path.as_ref().is_some_and(|p| !p.partial) {
+            return mesh_path;
+        }
+        let Some(limit) = scheduler.waypoint_budget() else {
+            return mesh_path;
+        };
+        let path = self.path(
+            start,
+            goal,
+            filter.team,
+            filter.disguised_covert,
+            generation,
+            limit,
+        );
+        scheduler.record_waypoint_query(path.as_ref().map_or(limit, |p| p.expansions));
+        path.or(mesh_path)
     }
 
     pub(super) fn path(

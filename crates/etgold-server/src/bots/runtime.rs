@@ -223,6 +223,8 @@ struct BotBrainState {
     classic_decision: Option<ClassicActionDecision>,
     /// Track displacement across replans, including paths that end short of the goal.
     foot_anchor: Option<(Vec3, i32)>,
+    /// Longer window for bots circling a failed approach across multiple replans.
+    approach_anchor: Option<(Vec3, i32)>,
     resupply_retry_ms: i32,
     reserved_goal_id: Option<u64>,
     /// Blackboard goal ID of the vehicle seat this foot bot currently reserved (`veh_seat:*`),
@@ -271,6 +273,7 @@ impl Default for BotBrainState {
             objective_assignment: None,
             classic_decision: None,
             foot_anchor: None,
+            approach_anchor: None,
             resupply_retry_ms: 0,
             reserved_goal_id: None,
             reserved_vehicle_seat_goal: None,
@@ -490,6 +493,29 @@ impl BotRuntime {
         {
             self.quota_dirty = true;
         }
+    }
+
+    /// Drop a classic assignment and its route together, including queued replans.
+    fn release_classic_job(&mut self, slot: usize) {
+        let Some(brain) = self.brains.get_mut(&slot) else {
+            return;
+        };
+        if brain.classic_decision.take().is_none() {
+            return;
+        }
+        brain.foot_anchor = None;
+        brain.approach_anchor = None;
+        let reservation = brain.reserved_goal_id.take();
+        if let Some(agent) = self.manager.agent_mut(slot) {
+            if let Some(id) = reservation {
+                self.blackboard.release(agent.team, slot, id);
+            }
+            agent.goal = None;
+            agent.locomotion.clear_path();
+        } else {
+            self.blackboard.release_all_for_bot(slot);
+        }
+        self.scheduler.remove_bot(slot);
     }
 
     /// Release any vehicle-seat reservation currently held by `slot` on [`Self::blackboard`].

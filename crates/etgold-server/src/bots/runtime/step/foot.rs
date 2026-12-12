@@ -218,6 +218,7 @@ impl BotRuntime {
             matches!(
                 d.action,
                 ClassicActionKind::BuildConstructible
+                    | ClassicActionKind::CaptureCheckpoint
                     | ClassicActionKind::PlantExplosive
                     | ClassicActionKind::DeliverCarryable
                     | ClassicActionKind::DefuseHostileDynamite

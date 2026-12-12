@@ -19,10 +19,15 @@ impl BotRuntime {
         territory_engine: Option<&TerritoryEngine>,
         fireteams: Option<&ExpandedFireteamManager>,
     ) -> Option<BotStepAction> {
+        // Free scarce jobs before the next reinforcement wave.
+        if !obs.alive {
+            self.release_classic_job(slot);
+        }
         {
             let brain = self.brains.entry(slot).or_default();
             if !obs.alive || obs.seat.is_some() {
                 brain.foot_anchor = None;
+                brain.approach_anchor = None;
                 brain.resupply_retry_ms = 0;
             }
             if obs.alive && !brain.was_alive {

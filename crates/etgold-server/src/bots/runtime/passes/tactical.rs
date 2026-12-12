@@ -191,20 +191,18 @@ impl BotRuntime {
                         now_u64,
                     );
                     let brain = self.brains.entry(slot).or_default();
+                    if brain
+                        .classic_decision
+                        .is_none_or(|d| d.goal_id != decision.goal_id)
+                    {
+                        brain.approach_anchor = None;
+                        brain.foot_anchor = None;
+                    }
                     brain.reserved_goal_id = reserved.then_some(decision.goal_id);
                     brain.classic_decision = Some(decision);
                     desired_goal = Some((decision.target_pos, Some(decision.goal_id)));
-                } else if let Some(brain) = self.brains.get_mut(&slot)
-                    && brain.classic_decision.take().is_some()
-                {
-                    if let Some(id) = brain.reserved_goal_id.take() {
-                        self.blackboard.release(agent_team, slot, id);
-                    }
-                    if let Some(agent) = self.manager.agent_mut(slot) {
-                        agent.goal = None;
-                        agent.locomotion.clear_path();
-                    }
-                    self.scheduler.remove_bot(slot);
+                } else {
+                    self.release_classic_job(slot);
                 }
             } else if let Some(assign) = self
                 .brains
@@ -331,30 +329,29 @@ impl BotRuntime {
                             .find(|v| v.entity_num == seat.vehicle_entity_num)
                     });
                     let start_pos = driven_vehicle.map_or(obs.origin, |veh| veh.move_state.origin);
+                    let filter = if let Some(veh) = driven_vehicle {
+                        vehicle_path_filter_for_spec(agent_team, &veh.spec)
+                    } else {
+                        PathFilter::infantry(agent_team, disguised)
+                    };
                     if driven_vehicle.is_none()
-                        && self.map_ai.way.is_some()
                         && (classic_route_waypoints.is_empty() || ctx.navmesh.is_none())
-                        && let Some(limit) = self.scheduler.waypoint_budget()
+                        && let Some(path) = self.map_ai.infantry_path(
+                            &mut self.scheduler,
+                            start_pos,
+                            goal_pos,
+                            &filter,
+                            dyn_gen,
+                            None,
+                        )
                     {
-                        let path = self
-                            .map_ai
-                            .path(start_pos, goal_pos, agent_team, disguised, dyn_gen, limit);
-                        self.scheduler
-                            .record_waypoint_query(path.as_ref().map_or(limit, |p| p.expansions));
-                        if let Some(path) = path {
-                            self.scheduler.remove_bot(slot);
-                            if let Some(agent) = self.manager.agent_mut(slot) {
-                                agent.locomotion.set_path_keeping_stuck(path);
-                            }
-                            continue;
+                        self.scheduler.remove_bot(slot);
+                        if let Some(agent) = self.manager.agent_mut(slot) {
+                            agent.locomotion.set_path_keeping_stuck(path);
                         }
+                        continue;
                     }
                     if ctx.navmesh.is_some() {
-                        let filter = if let Some(veh) = driven_vehicle {
-                            vehicle_path_filter_for_spec(agent_team, &veh.spec)
-                        } else {
-                            PathFilter::infantry(agent_team, disguised)
-                        };
                         if driven_vehicle.is_none()
                             && !classic_route_waypoints.is_empty()
                             && routed_requests.len() < 4
@@ -398,6 +395,15 @@ impl BotRuntime {
                     &self.manager.dynamic_nav,
                     true,
                 );
+                let path = self.map_ai.infantry_path(
+                    &mut self.scheduler,
+                    start,
+                    goal,
+                    &filter,
+                    dyn_gen,
+                    path,
+                );
+                self.scheduler.remove_bot(client_num);
                 if let Some(path) = path {
                     if let Some(agent) = self.manager.agent_mut(client_num) {
                         if agent.locomotion.is_stalled() {
