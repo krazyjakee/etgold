@@ -152,6 +152,7 @@ fn bound_key_name(
 /// Draws the active prompt. The tap-out popup is a modal with clickable YES / NO buttons (the
 /// cursor is released for it; `F1` / `Enter` answer yes and `F2` / `Esc` no); the complaint
 /// question is answered through the pause menu or vote keys (`vote yes` / `vote no`).
+#[allow(clippy::too_many_arguments)] // Bevy injects each system parameter separately.
 pub fn render_server_prompts_system(
     mut contexts: EguiContexts,
     hints: crate::ui::controller_nav::PadHints,

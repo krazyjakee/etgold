@@ -311,6 +311,7 @@ fn import_keeps_display_cvars_and_modern_network_defaults() {
         ..DisplayDraft::from_cvars(&cvars)
     };
     draft.write_cvars(&mut cvars);
+    video::apply_latched_video_cvars(&mut cvars);
     assert_eq!(DisplayDraft::from_cvars(&cvars), draft);
     assert_eq!(
         (cvars.get_i32("r_fullscreen"), cvars.get_i32("r_noborder")),
