@@ -471,6 +471,7 @@ impl ViewModelRig {
             hands: None,
             hands_tag_weapon: None,
             gun_node,
+            rifle_bounds: None,
             flash_tag,
             flash_node,
             has_flash_model,
@@ -752,6 +753,9 @@ impl ViewModelRig {
             hands,
             assets,
             gun_node,
+            rifle_bounds: gun_model
+                .as_deref()
+                .and_then(|model| cache.rifle_bounds(weapon, model)),
             flash_tag,
             flash_node,
             has_flash_model,

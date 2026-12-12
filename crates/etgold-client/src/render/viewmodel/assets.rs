@@ -11,7 +11,7 @@ use crate::render::material::LightgridVariantKey;
 use crate::render::models::ModelMaterial;
 use crate::render::presets::VisualPreset;
 use crate::render::weapons::{
-    EjectBrassFunc, WeaponAssets, held_ammo_custom_shader, syringe_custom_shader,
+    EjectBrassFunc, RifleBounds, WeaponAssets, held_ammo_custom_shader, syringe_custom_shader,
 };
 
 /// Uniform scale toward the eye applied to the viewmodel (depth compression).
@@ -83,6 +83,7 @@ pub(super) struct ViewModelContent {
     /// Index of `tag_weapon` in the hands model.
     pub(super) hands_tag_weapon: Option<usize>,
     pub(super) gun_node: Entity,
+    pub(super) rifle_bounds: Option<RifleBounds>,
     /// The gun's (static) `tag_flash` pose.
     pub(super) flash_tag: Option<TagPose>,
     pub(super) flash_node: Entity,

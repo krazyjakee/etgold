@@ -397,14 +397,12 @@ pub fn sync_viewmodel_system(
     // Muzzle-flash dynamic self-illumination on the viewmodel gun & hands
     // (`R_SetupEntityLighting`, `tr_light.c:458-473`, `cg_weapons.c:2637-2641`, `2947-2950`).
     let view_axis = angles_to_axis(*view_angles);
-    let underwater = collision
-        .as_deref()
-        .and_then(|c| c.clip.as_deref())
-        .is_some_and(|clip| {
-            clip.point_contents(*eye + view_axis.x_axis * 16.0, 0)
-                & etgold_physics::contents::MASK_WATER
-                != 0
-        });
+    let clip = collision.as_deref().and_then(|c| c.clip.as_deref());
+    let underwater = clip.is_some_and(|clip| {
+        clip.point_contents(*eye + view_axis.x_axis * 16.0, 0)
+            & etgold_physics::contents::MASK_WATER
+            != 0
+    });
     let raw_dlight_rgb = if mounted_tank {
         Some([1.0, 0.6, 0.23])
     } else {
@@ -850,22 +848,44 @@ pub fn sync_viewmodel_system(
         }
     }
 
-    // Root: hand / mounted tank MG pose compressed toward the eye.
-    if let Ok((mut t, mut v)) = nodes.get_mut(root) {
-        t.set_if_neq(Transform {
-            translation: et_to_bevy_pos(depth_compress(*eye, hand.origin, VIEWMODEL_DEPTH_SCALE)),
-            rotation: et_axis_to_bevy_rotation(hand.axis),
-            scale: Vec3::splat(VIEWMODEL_DEPTH_SCALE),
-        });
-        v.set_if_neq(Visibility::Inherited);
-    }
-
-    // Uncompressed muzzle for the muzzle flash VFX / dynamic light.
     let gun = match &gun_local_pose {
         Some(tag) => hand.compose(tag),
         None => hand,
     };
-    let bevy_muzzle = |pose: TagPose| et_anchor_to_bevy(pose.origin, pose.axis.x_axis);
+    // The leaned eye can be closer to a wall than the tip of the depth-compressed rig.
+    // Scale both the root translation and the mesh about the eye to preserve its projection.
+    let clearance = if ps.leanf.abs() > 0.0
+        && let (Some(bounds), Some(clip)) = (content.rifle_bounds, clip)
+    {
+        bounds
+            .clearance(clip, et_to_bevy_pos(*eye), tag_pose_to_bevy(&gun))
+            .fraction
+    } else {
+        1.0
+    };
+    if clearance <= 0.0 {
+        rig.hide(&mut nodes);
+        return;
+    }
+    let depth_scale = VIEWMODEL_DEPTH_SCALE.min(clearance);
+    if let Ok((mut t, mut v)) = nodes.get_mut(root) {
+        t.set_if_neq(Transform {
+            translation: et_to_bevy_pos(depth_compress(*eye, hand.origin, depth_scale)),
+            rotation: et_axis_to_bevy_rotation(hand.axis),
+            scale: Vec3::splat(depth_scale),
+        });
+        v.set_if_neq(Visibility::Inherited);
+    }
+
+    // World-space effects use the uncompressed tag up to the same wall.
+    let bevy_muzzle = |pose: TagPose| {
+        let origin = if clearance < 1.0 {
+            depth_compress(*eye, pose.origin, clearance)
+        } else {
+            pose.origin
+        };
+        et_anchor_to_bevy(origin, pose.axis.x_axis)
+    };
     if let Some(tags) = &akimbo_tags {
         if let Some(tag) = &tags[0] {
             let (pos, dir) = bevy_muzzle(hand.compose(tag));

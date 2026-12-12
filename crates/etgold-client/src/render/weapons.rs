@@ -17,14 +17,17 @@ use tracing::debug;
 use super::models::{ModelMaterial, Q3ModelAssetCtx, md3_parts_q3_or_custom};
 use super::presets::VisualPreset;
 
+mod clearance;
 mod fire;
 mod held;
 
+pub(crate) use clearance::RifleBounds;
 pub use fire::{
     EjectBrassFunc, FirstPersonBrass, MountedGunAnchor, MuzzleAnchor, MuzzleAnchors,
     ThirdPersonBrass, entity_fired_this_frame, et_anchor_to_bevy, muzzle_flash_shooter,
     record_fire_hands_system, record_muzzle_anchors_system,
 };
+pub(crate) use held::position_leaning_rifles_system;
 pub use held::{
     HeldWeaponAssetParams, held_ammo_custom_shader, select_team_skin, syringe_custom_shader,
     third_person_skin, update_held_weapons_system,

@@ -21,12 +21,14 @@ use super::fire::{
     EjectBrassFunc, MuzzleAnchor, MuzzleAnchors, ThirdPersonBrass, collect_frame_shooters_into,
 };
 use super::{
-    EF_PRONE_MOVING, ModelParts, SYRINGE_VISUAL_RECOVERY_TIME_MS, WeaponAssetCache,
+    EF_PRONE_MOVING, ModelParts, RifleBounds, SYRINGE_VISUAL_RECOVERY_TIME_MS, WeaponAssetCache,
     muzzle_flash_active, muzzle_flash_roll_deg, weapon_draws_muzzle_flash_model,
 };
 use crate::bridge::net_loop::LiveFrame;
+use crate::bridge::world::LiveEntity;
 use crate::render::bsp_loader::{LoadedMapAssets, MapVfsResource};
 use crate::render::characters::{CharacterAnimState, CharacterRig, EF_DEAD};
+use crate::render::fog::MapCollision;
 use crate::render::material::ModelMaterialCache;
 use crate::render::missing_model::{SMALL_MARKER_WIDTH, spawn_missing_model_marker};
 use crate::render::models::{
@@ -54,6 +56,7 @@ pub struct HeldWeapon {
     /// Aid Lv4).
     custom_shader: Option<String>,
     holders: Vec<Entity>,
+    rifle_bounds: Option<RifleBounds>,
     /// Flash nodes: `(entity, left_hand, base_tag_pose)` where `left_hand` rides `tag_weapon2`.
     flashes: Vec<(Entity, bool, TagPose)>,
     /// `.weap` `thirdPerson.flashScale` (`None` -> unscaled `1.0`).
@@ -736,6 +739,7 @@ pub fn update_held_weapons_system(
                     commands.entity(entity).try_despawn();
                 }
                 held.flashes.clear();
+                held.rifle_bounds = None;
                 held.flash_scale = None;
                 held.socketed_grenades.clear();
                 if weapon_or_team_changed {
@@ -771,6 +775,9 @@ pub fn update_held_weapons_system(
                     );
                     let local_tf = third_person_weapon_local_transform(effective_weapon);
                     if let Some(model) = assets.third_person_model().map(str::to_owned) {
+                        if let Some(mesh) = cache.model(&vfs.vfs, &model) {
+                            held.rifle_bounds = cache.rifle_bounds(effective_weapon, &mesh);
+                        }
                         // Construct `Q3ModelAssetCtx` lazily only when actually spawning/rebuilding
                         // a held weapon so steady gameplay frames never mut-deref 7 `Assets<*>` stores.
                         let mut ctx = asset_params.ctx(&vfs);
@@ -928,6 +935,38 @@ pub fn update_held_weapons_system(
         }
         if is_new {
             commands.entity(root).insert(fresh);
+        }
+    }
+}
+
+/// Run after skinning so we see this frame's socket. The holder is a separate child, so
+/// adjusting it never feeds back into the cached pose, including on skipped skinning frames.
+pub(crate) fn position_leaning_rifles_system(
+    collision: Option<Res<MapCollision>>,
+    rigs: Query<(Entity, &CharacterAnimState, &CharacterRig, &HeldWeapon), With<LiveEntity>>,
+    mut transforms: Query<&mut Transform>,
+) {
+    let clip = collision.as_deref().and_then(|c| c.clip.as_deref());
+    for (root, state, rig, held) in &rigs {
+        let (Some(bounds), Some(&holder)) = (held.rifle_bounds, held.holders.first()) else {
+            continue;
+        };
+        let mut local = Vec3::ZERO;
+        if state.lean.abs() > 0.0
+            && let Some(clip) = clip
+            && let Ok([body, pivot, slot]) = transforms.get_many([root, rig.pivot, rig.weapon_slot])
+        {
+            let socket = body.mul_transform(*pivot).mul_transform(*slot);
+            // Anchor at chest height on the player's centreline. The animated hand itself
+            // may already be across the wall during a lean.
+            let anchor = body.translation.with_y(socket.translation.y);
+            let offset = bounds.clearance(clip, anchor, socket).offset;
+            if socket.scale.abs().min_element() > 1e-4 {
+                local = (socket.rotation.inverse() * offset) / socket.scale;
+            }
+        }
+        if let Ok(mut transform) = transforms.get_mut(holder) {
+            transform.set_if_neq(Transform::from_translation(local));
         }
     }
 }

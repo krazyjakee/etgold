@@ -688,6 +688,9 @@ impl Plugin for LiveWeaponsPlugin {
                     weapons::update_held_weapons_system
                         .after(crate::bridge::world::sync_live_entities_system)
                         .before(animate_characters_system),
+                    weapons::position_leaning_rifles_system
+                        .after(animate_characters_system)
+                        .before(TransformSystems::Propagate),
                     viewmodel::sync_viewmodel_system
                         .after(crate::bridge::world::sync_live_camera_system)
                         .before(TransformSystems::Propagate),

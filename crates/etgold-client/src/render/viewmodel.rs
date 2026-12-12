@@ -8,8 +8,8 @@
 //!
 //! Depth handling (`RF_DEPTHHACK`): the whole rig is uniformly scaled toward the eye by
 //! `VIEWMODEL_DEPTH_SCALE`. A perspective projection is invariant under scaling about the eye,
-//! so the gun looks identical but lives within a few units of the camera, inside the player's
-//! collision box, and can no longer intersect walls. The live camera's near plane is lowered to
+//! so the gun looks identical within a few units of the camera. While leaning, the rifle can
+//! compress further to clear nearby walls. The live camera's near plane is lowered to
 //! [`LIVE_CAMERA_NEAR`] (`r_znear` 3 scaled the same way). This avoids a second `Camera3d`, which
 //! would break the many single-camera queries (audio listener, PVS, fog, sky portal, overlays).
 
