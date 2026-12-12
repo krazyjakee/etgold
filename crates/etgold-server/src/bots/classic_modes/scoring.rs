@@ -98,7 +98,7 @@ impl ClassicMapGoals {
         }
 
         if mode == ClassicGameMode::LastManStanding {
-            return self.select_lms_roam_target(ctx);
+            return self.roam_target(ctx, Some(blackboard));
         }
 
         let bot_role = if !ctx.role_mask.is_empty() {
@@ -830,20 +830,32 @@ impl ClassicMapGoals {
             }
         }
 
-        best.or_else(|| self.select_lms_roam_target(ctx))
+        best.or_else(|| self.roam_target(ctx, Some(blackboard)))
     }
 
     /// Cohesive squad roaming/hunting target selection for Last Man Standing (`LMS`) or maps with
     /// no currently active objectives.
     #[must_use]
     pub fn select_lms_roam_target(&self, ctx: &ClassicBotContext) -> Option<ClassicActionDecision> {
+        self.roam_target(ctx, None)
+    }
+
+    fn roam_target(
+        &self,
+        ctx: &ClassicBotContext,
+        blackboard: Option<&TeamBlackboard>,
+    ) -> Option<ClassicActionDecision> {
         if self.roam_anchors.is_empty() {
             return None;
         }
+        let available = |id| {
+            blackboard.is_none_or(|bb| !bb.is_delayed(ctx.client_num, id, ctx.now_ms))
+        };
         // Stay cohesive with squad_anchor when far away; otherwise cycle deterministically across
         // roam anchors so squads sweep the map instead of camping spawn.
         if let Some(anchor) = ctx.squad_anchor
             && ctx.origin.distance(anchor) > 640.0
+            && available(blackboard_goal_id("lms:squad_regroup"))
         {
             return Some(ClassicActionDecision {
                 action: ClassicActionKind::LmsSquadRoam,
@@ -855,11 +867,15 @@ impl ClassicMapGoals {
         }
         let phase = (ctx.now_ms / 15_000) as usize;
         let team_offset = usize::from(ctx.team == BotTeam::Allies) * 3;
-        let idx = (phase + team_offset) % self.roam_anchors.len();
+        let (idx, goal_id) = (0..self.roam_anchors.len()).find_map(|offset| {
+            let idx = (phase + team_offset + offset) % self.roam_anchors.len();
+            let id = blackboard_goal_id(&format!("lms:roam:{idx}"));
+            available(id).then_some((idx, id))
+        })?;
         let target = self.roam_anchors[idx];
         Some(ClassicActionDecision {
             action: ClassicActionKind::LmsSquadRoam,
-            goal_id: blackboard_goal_id(&format!("lms:roam:{idx}")),
+            goal_id,
             target_pos: target,
             score: 0.40,
             reservation_phase: GoalReservationPhase::InProgress,

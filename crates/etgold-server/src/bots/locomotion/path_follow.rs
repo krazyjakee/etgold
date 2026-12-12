@@ -387,6 +387,17 @@ impl BotLocomotionState {
             let crossing = is_water_portal(wp) && self.next_waypoint().is_some();
             let reached = if crossing {
                 delta.truncate().length_squared() <= WAYPOINT_REACH_RADIUS * WAYPOINT_REACH_RADIUS
+            } else if wp.area_flags & NAV_AREA_LADDER != 0
+                && !wp.is_offmesh_exit
+                && wp.offmesh_link.is_some()
+                && self.next_waypoint().is_some_and(|next| {
+                    next.is_offmesh_exit && next.offmesh_link == wp.offmesh_link
+                })
+            {
+                // The entry is on the floor, about 24 units below the player origin.
+                // Once attached, steer at the exit even if we missed the entry by a step.
+                delta.truncate().length_squared() <= OFFMESH_REACH_RADIUS.powi(2)
+                    && (obs.on_ladder || delta.z.abs() <= 48.0)
             } else if wp.area_flags & NAV_AREA_LADDER != 0 && delta.z > 14.0 {
                 // Stay on the ladder through the top lip. Switching to a flat
                 // approach one hull height early can drop the bot back down.
@@ -506,6 +517,20 @@ impl BotLocomotionState {
         let target_is_water = (wp_area_flags & NAV_AREA_WATER) != 0;
 
         let ladder_out = if let Some(wp) = target_wp {
+            // On a downward link the top landing is usually behind the ladder.
+            // Face back toward it before the lip clears and the face can be probed.
+            if target_is_ladder
+                && wp.is_offmesh_exit
+                && !obs.on_ladder
+                && obs.velocity.z >= -1.0
+                && let Some(entry) = prev_wp.filter(|p| p.offmesh_link == wp.offmesh_link)
+                && entry.pos.z > wp.pos.z
+            {
+                let outward = (wp.pos - entry.pos).truncate().normalize_or_zero();
+                self.traversal
+                    .ladder
+                    .set_probed_normal(Some(outward.extend(0.0)));
+            }
             self.traversal.ladder.step(&LadderStepInput {
                 dt_ms: obs.dt_ms,
                 origin: obs.origin,
@@ -673,7 +698,21 @@ impl BotLocomotionState {
             let horiz = Vec2::new(to_wp.x, to_wp.y);
             let horiz_len = horiz.length();
 
-            if on_ladder_mode {
+            if ladder_out.phase == LadderPhase::Aligning && to_wp.z < 0.0 {
+                // A full-speed forward command while yaw catches up makes the bot
+                // circle a hatch. Steer in world space and brake over the opening.
+                let yaw = self.smoothed_angles.y.to_radians();
+                let fwd = Vec2::new(yaw.cos(), yaw.sin());
+                let right = Vec2::new(fwd.y, -fwd.x);
+                let wish = (horiz * 2.0 - obs.velocity.truncate() * 0.15).clamp_length_max(127.0);
+                cmd.forward_move = wish.dot(fwd).round() as i8;
+                cmd.right_move = wish.dot(right).round() as i8;
+                if obs.velocity.z < -32.0 && horiz_len < 40.0 {
+                    // Once through the lip, move into the face to catch the ladder.
+                    cmd.forward_move = 127;
+                    cmd.right_move = 0;
+                }
+            } else if on_ladder_mode {
                 cmd.forward_move = ladder_out.forward_move;
                 cmd.right_move = ladder_out.right_move;
                 cmd.up_move = ladder_out.up_move;
@@ -789,11 +828,12 @@ impl BotLocomotionState {
         }) {
             self.recovery_jump_origin = None;
         }
-        if let StuckRecoveryAction::JumpAndStrafe { strafe_sign } = stuck_action {
+        if let StuckRecoveryAction::JumpAndStrafe { strafe_sign } = stuck_action
+            && !on_ladder_mode
+        {
             cmd.right_move = strafe_sign.saturating_mul(127);
             if !crouch_area
                 && !prone_area
-                && !on_ladder_mode
                 && !in_water_mode
                 && self.recovery_jump_origin.is_none()
             {

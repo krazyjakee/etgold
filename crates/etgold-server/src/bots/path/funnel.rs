@@ -133,7 +133,9 @@ pub(super) fn smooth_corridor_with_funnel(
                     &mut out,
                     NavWaypoint {
                         pos: exit,
-                        area_flags: step.area_flags,
+                        // After touching the lip we steer at the far end of the ladder.
+                        // The landing polygon itself is usually ordinary ground.
+                        area_flags: step.area_flags | (area_flags & NAV_AREA_LADDER),
                         poly: Some(step.poly),
                         offmesh_link: Some(link_idx),
                         is_offmesh_exit: true,

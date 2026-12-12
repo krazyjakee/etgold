@@ -234,6 +234,8 @@ fn measure(
                 true,
             );
             tracing::info!(target: "bot_probe", map, elapsed, slot, team = ?agent.team, intent,
+                job = %runtime.debug_job_label(slot),
+                partial = agent.locomotion.path().is_some_and(|p| p.partial),
                 class = ?agent.class, ?pos, goal = ?agent.goal, ?waypoint, ?nearby,
                 command_ms = track.commanded_ms, buttons = cmd.buttons,
                 stalled = agent.locomotion.is_stalled(), ground_normal = ?ground.plane_normal,

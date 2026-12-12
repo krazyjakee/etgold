@@ -211,15 +211,20 @@ impl BotRuntime {
                         && matches!(p.kind, PickupKind::AmmoPack | PickupKind::AmmoCabinet)
                         && p.origin.distance_squared(obs.origin) <= 220.0 * 220.0
                 });
+                let can_supply = self
+                    .brains
+                    .get(&slot)
+                    .is_none_or(|brain| ctx.level_time_ms >= brain.resupply_retry_ms);
                 let input = FieldOpsTickInput {
                     origin: obs.origin,
                     self_ammo_low: obs.ammo_fraction < 0.25 && !nearby_ammo_pack,
-                    pack_charge_ready: class_charge_ready(
-                        obs.ps.class_weapon_time,
-                        ctx.level_time_ms,
-                        FIELDOPS_CHARGE_MS,
-                        0.25,
-                    ),
+                    pack_charge_ready: can_supply
+                        && class_charge_ready(
+                            obs.ps.class_weapon_time,
+                            ctx.level_time_ms,
+                            FIELDOPS_CHARGE_MS,
+                            0.25,
+                        ),
                     charge_ready,
                     allies: &self.tick_scratch.ammo_allies,
                     friendly_positions: &self.tick_scratch.friendly_positions,
@@ -251,10 +256,14 @@ impl BotRuntime {
                     });
                 let has_strategic_eng_job = !matches!(eng_obj_job, EngObjectiveJob::None);
                 let classic = self.brains.get(&slot).and_then(|b| b.classic_decision);
-                let scripted = self.active_script_summary.gm_running;
+                // On BSP maps even the built-in goals own long-range routing. Otherwise
+                // the closest job can override a reroute every frame from across the map.
+                let tactical_builds = self.active_script_summary.gm_running
+                    || (self.egw_objective_map.is_none()
+                        && self.classic_goals.as_ref().is_some_and(|g| !g.goals.is_empty()));
                 let assigned =
                     |action: ClassicActionKind, o: &crate::objectives::BotMapObjective| {
-                        !scripted
+                        !tactical_builds
                             || (o.distance_to(obs.origin) <= 192.0
                                 && classic.is_some_and(|d| {
                                     d.action == action && o.in_reach(d.target_pos)

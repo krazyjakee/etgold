@@ -178,24 +178,21 @@ impl BotRuntime {
                         });
                     }
                     let prev_reserved = self.brains.get(&slot).and_then(|b| b.reserved_goal_id);
-                    if prev_reserved != Some(decision.goal_id) {
-                        if let Some(old_id) = prev_reserved {
-                            self.blackboard.release(agent_team, slot, old_id);
-                        }
-                        if self.blackboard.reserve(
-                            agent_team,
-                            slot,
-                            decision.goal_id,
-                            decision.reservation_phase,
-                            now_u64,
-                        ) {
-                            let brain = self.brains.entry(slot).or_default();
-                            brain.reserved_goal_id = Some(decision.goal_id);
-                            brain.classic_decision = Some(decision);
-                        }
-                    } else if let Some(brain) = self.brains.get_mut(&slot) {
-                        brain.classic_decision = Some(decision);
+                    if let Some(old_id) = prev_reserved.filter(|&id| id != decision.goal_id) {
+                        self.blackboard.release(agent_team, slot, old_id);
                     }
+                    // Arrival promotes an existing reservation to InUse. Shared roam
+                    // targets can be full, but the brain must still track the route.
+                    let reserved = self.blackboard.reserve(
+                        agent_team,
+                        slot,
+                        decision.goal_id,
+                        decision.reservation_phase,
+                        now_u64,
+                    );
+                    let brain = self.brains.entry(slot).or_default();
+                    brain.reserved_goal_id = reserved.then_some(decision.goal_id);
+                    brain.classic_decision = Some(decision);
                     desired_goal = Some((decision.target_pos, Some(decision.goal_id)));
                 } else if let Some(brain) = self.brains.get_mut(&slot)
                     && brain.classic_decision.take().is_some()

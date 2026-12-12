@@ -1,5 +1,6 @@
 mod actions;
 mod classic_traversal;
+mod progress;
 mod tank_mount;
 mod world_probes;
 
@@ -7,7 +8,7 @@ use std::collections::HashMap;
 
 use etgold_bsp::NAV_AREA_LADDER;
 use etgold_physics::SeatRole;
-use etgold_physics::bg_classes::WP_MEDIC_ADRENALINE;
+use etgold_physics::bg_classes::{WP_AMMO, WP_MEDIC_ADRENALINE};
 use etgold_physics::weapon::WP_SATCHEL_DET;
 use glam::Vec3;
 
@@ -611,6 +612,24 @@ impl BotRuntime {
             }
             _ => {}
         }
+
+        // Time out a failed approach even if the class brain has taken over the
+        // last few steps. Leave actual construction and other interactions alone.
+        let supplying = overrides.weapon == Some(WP_AMMO as u8);
+        let approaching = committed && matches!(class_action, ClassAction::MoveAndUse { .. });
+        let track = obs.alive
+            && loco_obs.match_active
+            && !loco_obs.in_combat
+            && !climbing
+            && obs.water_level < 2
+            && (supplying || (!stationary_work && (!foot_owned_goal || approaching)));
+        self.check_classic_progress(
+            obs,
+            ctx.level_time_ms,
+            track,
+            supplying,
+            tick_out.reached_goal,
+        );
 
         // Preserve swimming heading and vertical controls through the final command.
         if !obs.alive

@@ -401,6 +401,39 @@ fn offmesh_ladder_clearance_filter_disconnected_and_nan_safety() {
         "ladder exit waypoint must be tagged"
     );
 
+    // On the reverse route the bot has to step into the hatch even while
+    // facing away from it. Both endpoints are on the floor of their polygon.
+    let down = find_path(
+        &nav,
+        Vec3::new(32.0, 32.0, 128.0),
+        Vec3::new(32.0, 32.0, 0.0),
+        &inf,
+        &dynamic,
+    )
+    .expect("route down the ladder");
+    let mut loco = BotLocomotionState::new();
+    loco.set_path(down);
+    let mut obs = BotLocomotionObservation {
+        origin: Vec3::new(64.0, 48.0, 152.0),
+        view_angles: Vec3::Y * -90.0,
+        ..Default::default()
+    };
+    let approach = loco.step(&obs, BotDifficulty::Normal, &[], false);
+    assert_eq!(loco.traversal().ladder.phase(), LadderPhase::Inactive);
+    assert!(approach.cmd.forward_move < 0);
+    obs.origin.y = 104.0;
+    let enter = loco.step(&obs, BotDifficulty::Normal, &[], false);
+    let exit = loco.current_waypoint().unwrap();
+    assert!(exit.is_offmesh_exit && exit.area_flags & NAV_AREA_LADDER != 0);
+    assert_eq!(loco.traversal().ladder.phase(), LadderPhase::Aligning);
+    assert!(enter.cmd.forward_move < 0);
+    obs.on_ladder = true;
+    obs.origin = Vec3::new(64.0, 120.0, 96.0);
+    let descend = loco.step(&obs, BotDifficulty::Normal, &[], false);
+    assert_eq!(loco.traversal().ladder.phase(), LadderPhase::Descending);
+    assert_eq!(descend.cmd.forward_move, 127);
+    assert_eq!(descend.cmd.up_move, 0);
+
     // Clearance filtering: infantry enters narrow alley, vehicle is rejected.
     assert!(
         find_path(

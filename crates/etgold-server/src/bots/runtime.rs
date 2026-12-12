@@ -221,6 +221,9 @@ struct BotBrainState {
     territory_assignment: Option<BotObjectiveAssignment>,
     objective_assignment: Option<EgwObjectiveAssignment>,
     classic_decision: Option<ClassicActionDecision>,
+    /// Track displacement across replans, including paths that end short of the goal.
+    foot_anchor: Option<(Vec3, i32)>,
+    resupply_retry_ms: i32,
     reserved_goal_id: Option<u64>,
     /// Blackboard goal ID of the vehicle seat this foot bot currently reserved (`veh_seat:*`),
     /// preventing dozens of bots from abandoning objectives to mob the exact same open seat.
@@ -267,6 +270,8 @@ impl Default for BotBrainState {
             territory_assignment: None,
             objective_assignment: None,
             classic_decision: None,
+            foot_anchor: None,
+            resupply_retry_ms: 0,
             reserved_goal_id: None,
             reserved_vehicle_seat_goal: None,
             pending_human_assist: None,

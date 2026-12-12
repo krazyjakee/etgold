@@ -251,8 +251,13 @@ impl LadderTraversalState {
             };
         }
 
-        let should_engage =
-            input.on_ladder || (input.waypoint_is_ladder && self.dismount_cooldown_ms == 0);
+        // A link's entry is a walking destination on the current floor. Starting a
+        // dismount from here can skip the entry and put the descent on cooldown.
+        let should_engage = input.on_ladder
+            || (input.waypoint_is_ladder
+                && self.dismount_cooldown_ms == 0
+                && (to_target.z.abs() > crate::bots::locomotion::OFFMESH_REACH_RADIUS
+                    || matches!(self.phase, LadderPhase::ClimbingUp | LadderPhase::Descending)));
         if !should_engage {
             self.phase = LadderPhase::Inactive;
             self.cached_normal = None;
@@ -338,6 +343,8 @@ impl LadderTraversalState {
             };
             let desired_pitch = if self.climb_ascending {
                 p.clamp(LADDER_CLIMB_PITCH_DEG, 15.0)
+            } else if horiz_dist < 64.0 {
+                LADDER_DESCEND_PITCH_DEG
             } else {
                 p.clamp(-15.0, 55.0)
             };

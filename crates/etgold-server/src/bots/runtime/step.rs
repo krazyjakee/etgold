@@ -21,6 +21,10 @@ impl BotRuntime {
     ) -> Option<BotStepAction> {
         {
             let brain = self.brains.entry(slot).or_default();
+            if !obs.alive || obs.seat.is_some() {
+                brain.foot_anchor = None;
+                brain.resupply_retry_ms = 0;
+            }
             if obs.alive && !brain.was_alive {
                 let was_revived = brain.was_wounded;
                 brain.medic.on_spawn();
