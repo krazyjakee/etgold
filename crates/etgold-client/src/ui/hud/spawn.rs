@@ -453,18 +453,12 @@ fn spawn_feeds_and_messages(root: &mut ChildSpawnerCommands<'_>) {
         ));
     });
 
-    // `votetext` (yellow, no panel in stock ET).
     root.spawn((
         HudPanelRole::Vote,
         component("votetext", layout::VOTE),
         Visibility::Hidden,
     ))
-    .with_children(|vote| {
-        vote.spawn((
-            HudTextRole::Vote,
-            hud_text("", TS_POPUP, Color::srgb(1.0, 1.0, 0.0), Justify::Left),
-        ));
-    });
+    .with_children(super::vote::spawn_vote);
 }
 
 fn spawn_crosshair_and_center_print(root: &mut ChildSpawnerCommands<'_>) {

@@ -224,6 +224,7 @@ impl Plugin for EtUiPlugin {
                 (
                     vfs_assets::load_ui_vfs_assets_system,
                     hud::update_hud_metrics_system,
+                    hud::update_vote_system,
                     hud::update_hud_decor_system,
                     hud::update_hud_crosshair_system,
                     hud::update_hud_feeds_system,

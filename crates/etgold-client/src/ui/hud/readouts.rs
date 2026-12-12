@@ -2,7 +2,7 @@
 
 use bevy::prelude::*;
 
-use crate::i18n::{catalog_generation, tr_fmt, tr_shared};
+use crate::i18n::{catalog_generation, tr_shared};
 use crate::ui::state::{
     ChatChannel, CvarStore, HudViewModel, PlayerClass, Team, UiOverlays, UiScreen,
 };
@@ -102,23 +102,6 @@ pub(super) fn role_text(
         }
         // Plain text nodes: drop `^N` colour codes rather than printing them raw.
         HudTextRole::CenterPrint => etgold_cvar::strip_colors(hud.center_print.as_deref()?),
-        HudTextRole::Vote => {
-            let vote = hud.active_vote.as_ref()?;
-            let status_owned = match vote.local_voted {
-                Some(true) => Some(tr_shared(" (voted YES)")),
-                Some(false) => Some(tr_shared(" (voted NO)")),
-                None => None,
-            };
-            let status = status_owned.as_deref().unwrap_or("");
-            let secs = format!("{:.0}", vote.time_left_secs.max(0.0));
-            let desc = etgold_cvar::strip_colors(&vote.description);
-            let yes = vote.yes_votes.to_string();
-            let no = vote.no_votes.to_string();
-            tr_fmt(
-                "VOTE(%s): %s\nYes(F1): %s, No(F2): %s%s",
-                &[&secs, &desc, &yes, &no, status],
-            )
-        }
         HudTextRole::ChatInput => {
             if !overlays.show_chat_input {
                 return None;
@@ -170,8 +153,6 @@ pub struct HudMetricsCache {
     chat_cursor: usize,
     show_chat_input: bool,
     chat_channel: ChatChannel,
-    vote_pad: Option<crate::input::ControllerGlyphStyle>,
-    vote_key: Option<(u32, u32, u32, Option<bool>, String)>,
 }
 
 /// Decays the hitmarker, centre-print, kill-feed and chat timers by `dt`; returns whether a
@@ -209,7 +190,6 @@ pub fn decay_hud_timers(hud: &mut HudViewModel, dt: f32) -> bool {
 /// Decays transient HUD timers and updates HUD text labels, bars, rank pips, and panels.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_hud_metrics_system(
-    hints: crate::ui::controller_nav::PadHints,
     time: Res<Time>,
     screen: Option<Res<State<UiScreen>>>,
     overlays: Res<UiOverlays>,
@@ -263,7 +243,6 @@ pub fn update_hud_metrics_system(
     }
 
     let round_clock = round_clock_secs(hud.round_time_secs, hud.round_limit_secs);
-    let vote_secs = |v: &crate::ui::state::ActiveVote| v.time_left_secs.max(0.0).round() as u32;
     let first = !cache.initialized;
     let timer_changed = first || cache.round_clock != round_clock;
     let reinforce_changed = first || cache.reinforce_secs != hud.reinforce_secs;
@@ -278,22 +257,6 @@ pub fn update_hud_metrics_system(
         || cache.ammo_reserve != hud.ammo_reserve
         || cache.ammo_akimbo != hud.ammo_akimbo;
     let center_changed = first || cache.center_print != hud.center_print;
-    // Compared field by field so the description is only cloned when the vote text changes.
-    let vote_pad = hints.style();
-    let vote_changed = first
-        || cache.vote_pad != vote_pad
-        || lang_changed
-        || match (&cache.vote_key, hud.active_vote.as_ref()) {
-            (None, None) => false,
-            (Some((secs, yes, no, voted, desc)), Some(v)) => {
-                *secs != vote_secs(v)
-                    || *yes != v.yes_votes
-                    || *no != v.no_votes
-                    || *voted != v.local_voted
-                    || *desc != v.description
-            }
-            _ => true,
-        };
     let chat_input_changed = first
         || lang_changed
         || cache.show_chat_input != overlays.show_chat_input
@@ -310,36 +273,9 @@ pub fn update_hud_metrics_system(
         HudTextRole::Weapon => weapon_changed,
         HudTextRole::Ammo => ammo_changed,
         HudTextRole::CenterPrint => center_changed,
-        HudTextRole::Vote => vote_changed,
         HudTextRole::ChatInput => chat_input_changed,
     };
 
-    let formatted = |role, bitmap| {
-        if role == HudTextRole::Vote
-            && let Some(style) = vote_pad
-        {
-            let vote = hud.active_vote.as_ref()?;
-            if vote.local_voted.is_none() {
-                let secs = vote_secs(vote).to_string();
-                let desc = etgold_cvar::strip_colors(&vote.description);
-                return Some(tr_fmt(
-                    "VOTE(%s): %s\nYes: %s, No: %s   [%s] Vote",
-                    &[
-                        &secs,
-                        &desc,
-                        &vote.yes_votes.to_string(),
-                        &vote.no_votes.to_string(),
-                        style.short_label(crate::input::PadKey::Start),
-                    ],
-                ));
-            }
-        }
-        if bitmap {
-            bitmap_role_text(role, &hud, &overlays)
-        } else {
-            role_text(role, &hud, &overlays)
-        }
-    };
     let team_color = match hud.team {
         Team::Axis => theme::ACCENT_CRIMSON,
         Team::Allies => theme::ACCENT_ALLIES,
@@ -348,7 +284,7 @@ pub fn update_hud_metrics_system(
 
     for (role, mut text, mut color) in &mut texts {
         if role_dirty(*role, false)
-            && let Some(value) = formatted(*role, false)
+            && let Some(value) = role_text(*role, &hud, &overlays)
             && text.0 != value
         {
             text.0 = value;
@@ -376,14 +312,13 @@ pub fn update_hud_metrics_system(
 
     for mut label in &mut labels {
         if role_dirty(label.role, true)
-            && let Some(value) = formatted(label.role, true)
+            && let Some(value) = bitmap_role_text(label.role, &hud, &overlays)
             && label.text != value
         {
             label.text = value;
         }
     }
 
-    cache.vote_pad = vote_pad;
     cache.initialized = true;
     cache.catalog_gen = catalog_gen;
     cache.round_clock = round_clock;
@@ -407,17 +342,6 @@ pub fn update_hud_metrics_system(
         cache.chat_cursor = hud.chat_cursor;
         cache.show_chat_input = overlays.show_chat_input;
         cache.chat_channel = overlays.chat_channel;
-    }
-    if vote_changed {
-        cache.vote_key = hud.active_vote.as_ref().map(|v| {
-            (
-                vote_secs(v),
-                v.yes_votes,
-                v.no_votes,
-                v.local_voted,
-                v.description.clone(),
-            )
-        });
     }
 
     let hp_frac = (hud.health as f32 / hud.max_health.max(1) as f32).clamp(0.0, 1.0);
