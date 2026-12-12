@@ -1,5 +1,10 @@
-use super::*;
+use std::path::PathBuf;
+
 use etgold_vfs::VfsConfig;
+
+use super::super::stock_hints;
+use super::*;
+use crate::bots::classic_modes::parse_goals_gm;
 
 fn observe(rt: &mut BotRuntime, now: i32) {
     rt.observe_classic_world(now, &[], &[], &[], None);

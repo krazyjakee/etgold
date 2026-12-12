@@ -1,30 +1,81 @@
 //! Per-map state shared by hosted matches and dedicated native bots.
+use std::fs;
 use std::io::Read;
-use std::path::Component;
+use std::path::{Component, Path};
 
 use etgold_bsp::{
-    NAV_AREA_CROUCH, NAV_AREA_DOORWAY, NAV_AREA_LADDER, NAV_AREA_PRONE, NAV_AREA_WALKABLE,
-    NAV_AREA_WATER,
+    EgwNavMesh, NAV_AREA_CROUCH, NAV_AREA_DOORWAY, NAV_AREA_LADDER, NAV_AREA_PRONE,
+    NAV_AREA_WALKABLE, NAV_AREA_WATER,
 };
 use etgold_nav::{MAX_WAY_BYTES, WayGraph, WayPathFilter, find_way_path, way_flags};
+use etgold_vfs::Vfs;
+use glam::Vec3;
 
-use super::*;
+use super::observation::BotPlayerObservation;
+use super::read_map_text_candidate;
+use super::{BotClass, BotRuntime, vfs_load};
 use crate::bots::classic_modes::{
-    NavGateTargetSpec, StageApplyTargets, StageEntityObservation, StageFrameEffects,
-    StageProgressionEngine, TriggerEntityState,
+    BotTriggerEvent, ClassicBotHints, ClassicMapGoals, NavGateTargetSpec, StageApplyTargets,
+    StageEntityObservation, StageFrameEffects, StageProgressionEngine, TriggerEntityState,
 };
-use crate::bots::path::{DynamicGateKind, NavPath, NavWaypoint};
+use crate::bots::path::{BotTeam, DynamicGateKind, NavPath, NavWaypoint};
+use crate::bots::weapon_restrictions::WeaponRestrictions;
 
 #[derive(Debug, Default)]
 pub(super) struct MapAi {
     pub(super) stages: StageProgressionEngine,
     pub(super) way: Option<WayGraph>,
+    entity_obs_scratch: Vec<StageEntityObservation>,
+    player_name_cache: Vec<String>,
     initial_flags: Vec<u64>,
     initial_goals: Option<ClassicMapGoals>,
     initial_limits: Option<WeaponRestrictions>,
     pending: bool,
     next_roles: u64,
     observe_entities: bool,
+}
+
+fn cached_player_name(cache: &mut Vec<String>, slot: usize) -> &str {
+    if slot >= cache.len() {
+        let start = cache.len();
+        cache.reserve(slot + 1 - start);
+        for idx in start..=slot {
+            cache.push(format!("player_{idx}"));
+        }
+    }
+    cache[slot].as_str()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_entity_obs(
+    buf: &mut Vec<StageEntityObservation>,
+    len: &mut usize,
+    entity_num: i32,
+    name: &str,
+    team: BotTeam,
+    class: Option<BotClass>,
+    pos: Vec3,
+    state: Option<TriggerEntityState>,
+) {
+    if let Some(entry) = buf.get_mut(*len) {
+        entry.entity_num = entity_num;
+        entry.name.clear();
+        entry.name.push_str(name);
+        entry.team = team;
+        entry.class = class;
+        entry.pos = pos;
+        entry.state = state;
+    } else {
+        buf.push(StageEntityObservation {
+            entity_num,
+            name: name.to_owned(),
+            team,
+            class,
+            pos,
+            state,
+        });
+    }
+    *len += 1;
 }
 
 fn disk_bytes(root: &Path, rel: &str, limit: usize) -> Option<(String, Vec<u8>)> {
@@ -267,7 +318,7 @@ impl BotRuntime {
             let effects = ai.stages.on_map_load(now, &mut targets);
             reroute |= ai.apply_effects(effects);
         }
-        let mut entities = Vec::new();
+        let mut entity_count = 0usize;
         if ai.observe_entities
             || ai
                 .stages
@@ -275,14 +326,17 @@ impl BotRuntime {
                 .is_some_and(|gm| gm.region_count() > 0)
         {
             for p in players.iter().filter(|p| p.alive) {
-                entities.push(StageEntityObservation {
-                    entity_num: p.slot_idx as i32,
-                    name: format!("player_{}", p.slot_idx),
-                    team: p.team,
-                    class: Some(p.class),
-                    pos: p.origin,
-                    state: None,
-                });
+                let name = cached_player_name(&mut ai.player_name_cache, p.slot_idx);
+                push_entity_obs(
+                    &mut ai.entity_obs_scratch,
+                    &mut entity_count,
+                    p.slot_idx as i32,
+                    name,
+                    p.team,
+                    Some(p.class),
+                    p.origin,
+                    None,
+                );
             }
             for (model, brush) in observer.tracked_brushes.iter().take(1024) {
                 let Some(meta) = observer.inline_models.get(model) else {
@@ -304,21 +358,23 @@ impl BotRuntime {
                 } else {
                     TriggerEntityState::Closed
                 };
-                entities.push(StageEntityObservation {
-                    entity_num: brush.entity_num.unwrap_or(-1),
-                    name: meta.name.clone(),
-                    team: meta.team_owner.unwrap_or(BotTeam::Spectator),
-                    class: None,
-                    pos: brush.origin,
-                    state: Some(state),
-                });
+                push_entity_obs(
+                    &mut ai.entity_obs_scratch,
+                    &mut entity_count,
+                    brush.entity_num.unwrap_or(-1),
+                    &meta.name,
+                    meta.team_owner.unwrap_or(BotTeam::Spectator),
+                    None,
+                    brush.origin,
+                    Some(state),
+                );
             }
         }
         let effects = ai.stages.step(
             now,
             events,
             Some(&observer.configstrings),
-            &entities,
+            &ai.entity_obs_scratch[..entity_count],
             &mut targets,
         );
         reroute |= ai.apply_effects(effects);
