@@ -210,11 +210,8 @@ pub fn render_scoreboard_and_fireteam_system(
     let max_team_rows = cache.axis_indices.len().max(cache.allies_indices.len());
     let max_scroll_offset =
         ((max_team_rows as f32 * SCOREBOARD_ROW_H) - SCOREBOARD_SCROLL_MAX_H).max(0.0);
-    let had_scroll_input = scroll_state.apply_input(
-        mouse_scroll.as_deref(),
-        keys.as_deref(),
-        max_scroll_offset,
-    );
+    let had_scroll_input =
+        scroll_state.apply_input(mouse_scroll.as_deref(), keys.as_deref(), max_scroll_offset);
 
     let icons = match *icons_cache {
         Some(icons) => icons,

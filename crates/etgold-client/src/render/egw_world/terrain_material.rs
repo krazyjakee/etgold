@@ -521,10 +521,12 @@ mod tests {
         let end = format!("const EGW_COARSE_RAMP_END: f32 = {EGW_TERRAIN_COARSE_RAMP_END:.1};");
         assert!(EGW_TERRAIN_SHADER_SOURCE.contains(&start), "{start}");
         assert!(EGW_TERRAIN_SHADER_SOURCE.contains(&end), "{end}");
-        let pbr_start =
-            format!("const EGW_PBR_FADE_START: f32 = {EGW_TERRAIN_PBR_FADE_START:.1};");
+        let pbr_start = format!("const EGW_PBR_FADE_START: f32 = {EGW_TERRAIN_PBR_FADE_START:.1};");
         let pbr_end = format!("const EGW_PBR_FADE_END: f32 = {EGW_TERRAIN_PBR_FADE_END:.1};");
-        assert!(EGW_TERRAIN_SHADER_SOURCE.contains(&pbr_start), "{pbr_start}");
+        assert!(
+            EGW_TERRAIN_SHADER_SOURCE.contains(&pbr_start),
+            "{pbr_start}"
+        );
         assert!(EGW_TERRAIN_SHADER_SOURCE.contains(&pbr_end), "{pbr_end}");
         const {
             assert!(EGW_TERRAIN_COARSE_RAMP_START < EGW_TERRAIN_COARSE_RAMP_END);

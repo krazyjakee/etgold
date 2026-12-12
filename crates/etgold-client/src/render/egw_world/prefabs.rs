@@ -313,38 +313,36 @@ pub(super) fn load_glb_textured_parts(
         return Vec::new();
     }
     let mut decoded: HashMap<(usize, u8), Option<Handle<Image>>> = HashMap::new();
-    let mut decode_tex =
-        |tex: Option<etgold_models::GlbTextureRef>, role: GlbTextureRole| -> Option<Handle<Image>> {
-            let idx = tex?.image;
-            let role_key = match role {
-                GlbTextureRole::BaseColor | GlbTextureRole::Emissive => 0u8,
-                GlbTextureRole::Normal => 1u8,
-                GlbTextureRole::MetallicRoughness | GlbTextureRole::Occlusion => 2u8,
-            };
-            decoded
-                .entry((idx, role_key))
-                .or_insert_with(|| {
-                    let img = scene.images.get(idx)?;
-                    let rgba = decode_rgba(&img.bytes, glb_embedded_mime_hint(&img.mime_type))?;
-                    let built = match role_key {
-                        0 => build_egw_image(rgba, TextureFormat::Rgba8UnormSrgb, true),
-                        1 => build_egw_normal_image(
-                            rgba,
-                            true,
-                            TextureQuality::default(),
-                            MAX_TEXTURE_DIM,
-                        ),
-                        _ => build_egw_orm_image(
-                            rgba,
-                            true,
-                            TextureQuality::default(),
-                            MAX_TEXTURE_DIM,
-                        ),
-                    };
-                    Some(images.add(built))
-                })
-                .clone()
+    let mut decode_tex = |tex: Option<etgold_models::GlbTextureRef>,
+                          role: GlbTextureRole|
+     -> Option<Handle<Image>> {
+        let idx = tex?.image;
+        let role_key = match role {
+            GlbTextureRole::BaseColor | GlbTextureRole::Emissive => 0u8,
+            GlbTextureRole::Normal => 1u8,
+            GlbTextureRole::MetallicRoughness | GlbTextureRole::Occlusion => 2u8,
         };
+        decoded
+            .entry((idx, role_key))
+            .or_insert_with(|| {
+                let img = scene.images.get(idx)?;
+                let rgba = decode_rgba(&img.bytes, glb_embedded_mime_hint(&img.mime_type))?;
+                let built = match role_key {
+                    0 => build_egw_image(rgba, TextureFormat::Rgba8UnormSrgb, true),
+                    1 => build_egw_normal_image(
+                        rgba,
+                        true,
+                        TextureQuality::default(),
+                        MAX_TEXTURE_DIM,
+                    ),
+                    _ => {
+                        build_egw_orm_image(rgba, true, TextureQuality::default(), MAX_TEXTURE_DIM)
+                    }
+                };
+                Some(images.add(built))
+            })
+            .clone()
+    };
 
     let mats: Vec<(Handle<StandardMaterial>, bool, String)> = scene
         .materials

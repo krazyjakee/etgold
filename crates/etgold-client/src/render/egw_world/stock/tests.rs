@@ -478,7 +478,9 @@ fn egw_stream_bounds_clusters_cells_and_separates_distant_regions() {
     builder.add_sphere("textures/town/wall_a", Vec3::new(f32::NAN, 0.0, 0.0), 64.0);
 
     let bounds = builder.finish();
-    let wall_bounds = bounds.get("textures/town/wall_a").expect("bounds for wall_a");
+    let wall_bounds = bounds
+        .get("textures/town/wall_a")
+        .expect("bounds for wall_a");
     assert_eq!(wall_bounds.len(), 2, "expected 2 clustered cells");
     let far_cam = Vec3::new(-10_000.0, 0.0, 0.0);
     let min_dist = wall_bounds

@@ -543,7 +543,10 @@ fn sightline_transmittance_occludes_behind_smoke_and_skips_in_front() {
             opacity: 0.72,
         },
     ];
-    let bounds = (Vec3::new(-50.0, -50.0, -260.0), Vec3::new(50.0, 50.0, -150.0));
+    let bounds = (
+        Vec3::new(-50.0, -50.0, -260.0),
+        Vec3::new(50.0, 50.0, -150.0),
+    );
     let eye = Vec3::ZERO;
 
     // Light behind the burning-tank smoke column is completely occluded.

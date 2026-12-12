@@ -860,7 +860,11 @@ fn covert_ops_spawn_selects_silenced_pistol_without_toggling_silencer() {
     use etgold_physics::bg_classes::PC_COVERTOPS;
 
     // Axis Covert Ops spawns holding K43 with Silenced Luger (+ unsilenced Luger alt).
-    let mut ps = player(AXIS, &[W::Knife, W::Luger, W::SilencedLuger, W::K43], W::K43);
+    let mut ps = player(
+        AXIS,
+        &[W::Knife, W::Luger, W::SilencedLuger, W::K43],
+        W::K43,
+    );
     ps.stats[STAT_PLAYER_CLASS] = PC_COVERTOPS as i16;
     ps.persistant[PERS_SPAWN_COUNT] = 1;
     ps.command_time = 1000;
@@ -934,7 +938,11 @@ fn covert_ops_spawn_selects_silenced_pistol_without_toggling_silencer() {
     assert_eq!(rt.weapon_selection.selected(), W::SilencedLuger);
 
     // Allied Covert Ops spawns holding Garand with Silenced Colt (+ unsilenced Colt alt).
-    let mut ps = player(ALLIES, &[W::Knife, W::Colt, W::SilencedColt, W::Garand], W::Garand);
+    let mut ps = player(
+        ALLIES,
+        &[W::Knife, W::Colt, W::SilencedColt, W::Garand],
+        W::Garand,
+    );
     ps.stats[STAT_PLAYER_CLASS] = PC_COVERTOPS as i16;
     ps.persistant[PERS_SPAWN_COUNT] = 1;
     let mut allied_rt = runtime_with_ps(ps);
