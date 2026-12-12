@@ -1,6 +1,6 @@
 //! Local wall-follow detours for bots pinned against geometry their path runs through.
 //!
-//! The baked navmesh is coarse on large terrain worlds (Iron Valley rasterizes at 192u cells), so
+//! The baked navmesh is coarse on large terrain worlds such as Iron Valley, so
 //! thin walls, revetments and building sides can sit inside walkable polygons and the funnel path
 //! runs straight through them; re-running A* just returns the same path. When a bot is stuck this
 //! probes the real collision world with player-hull traces, walks along the blocking surface to
@@ -23,8 +23,10 @@ use crate::bots::traversal::segment_intersects_aabb_3d;
 /// the wall doesn't start solid), feet lifted one `STEPSIZE` so small steps and slopes pass.
 const PROBE_MINS: Vec3 = Vec3::new(-17.0, -17.0, -24.0 + 18.0);
 const PROBE_MAXS: Vec3 = Vec3::new(17.0, 17.0, 40.0);
-/// Horizontal probe step along a surface (Quake units).
-const STEP: f32 = 64.0;
+/// Sample ground every 32u, but space candidate turns farther apart to limit traces
+/// and keep side waypoints outside the 28u arrival radius.
+const STEP: f32 = 32.0;
+const TURN_SPACING: f32 = 64.0;
 /// Maximum distance walked along the blocking surface on each side.
 const MAX_FOLLOW: f32 = 1_024.0;
 /// Clear run toward the waypoint required to call a side point "around the obstacle".
@@ -52,14 +54,20 @@ fn walk_with_drop(
         return None;
     }
     let down = world.box_trace(
-        end,
-        end - Vec3::new(0.0, 0.0, max_drop + 18.0),
+        // Restore the full hull from step height. Starting it at the previous floor
+        // height embeds the feet in even a gentle uphill grade.
+        end + Vec3::Z * 18.0,
+        end - Vec3::Z * max_drop,
         Vec3::new(-17.0, -17.0, -24.0),
         Vec3::new(17.0, 17.0, 40.0),
         0,
         MASK_PLAYERSOLID,
     );
-    if down.start_solid || down.fraction >= 1.0 {
+    if down.start_solid
+        || down.all_solid
+        || down.fraction >= 1.0
+        || down.plane_normal.z < etgold_nav::DEFAULT_MIN_WALK_NORMAL
+    {
         return None;
     }
     let from_wet = (world.point_contents(from + Vec3::new(0.0, 0.0, 4.0), 0) & MASK_WATER) != 0;
@@ -84,6 +92,10 @@ fn walk_far_with_drop(
     dist: f32,
     max_drop: f32,
 ) -> Option<Vec3> {
+    // Only local approaches use collision walking. Long trips belong to the path queue.
+    if !dist.is_finite() || dist > 4096.0 {
+        return None;
+    }
     let mut p = from;
     let mut left = dist;
     while left > 0.5 {
@@ -108,7 +120,8 @@ pub(super) fn direct_walk_clear(world: &dyn CollisionWorld, origin: Vec3, target
     if dist <= 18.0 {
         return (target.z - origin.z).abs() <= MAX_DROP;
     }
-    walk_far(world, origin, to / dist, (dist - 12.0).max(8.0)).is_some()
+    walk_far(world, origin, to / dist, (dist - 12.0).max(8.0))
+        .is_some_and(|end| (end.z - target.z).abs() <= MAX_DROP)
 }
 
 /// Horizontal lookahead distance (Quake units) when probing for a blocking wall ahead.
@@ -143,12 +156,24 @@ pub(super) fn find_wall_detour(
         0,
         MASK_PLAYERSOLID,
     );
-    if blocked.start_solid || blocked.all_solid || blocked.fraction >= 1.0 {
+    if blocked.start_solid || blocked.all_solid {
         return None;
     }
+    // A horizontal sweep can hit an ordinary uphill road, or clear a drop straight
+    // into the river. Check the actual grade and footing along the approach.
+    if (blocked.plane_normal.z >= etgold_nav::DEFAULT_MIN_WALK_NORMAL || blocked.fraction >= 1.0)
+        && walk_far(world, origin, dir, ahead).is_some()
+    {
+        return None;
+    }
+    let clear_dist = blocked.fraction * ahead + CLEAR_AHEAD;
     // Follow the blocking surface: its tangent, or the perpendicular of the travel direction if
     // the hit normal is degenerate (e.g. a corner edge).
-    let n = Vec2::new(blocked.plane_normal.x, blocked.plane_normal.y).normalize_or_zero();
+    let n = if blocked.fraction < 1.0 {
+        blocked.plane_normal.truncate().normalize_or_zero()
+    } else {
+        -dir
+    };
     let tangent = if n == Vec2::ZERO {
         dir.perp()
     } else {
@@ -161,38 +186,48 @@ pub(super) fn find_wall_detour(
         walk(world, origin, n, 6.0).unwrap_or(origin)
     };
 
-    let probe_tangents = |from: Vec3, max_follow: f32| -> Option<(f32, [Vec3; 2])> {
-        let mut best: Option<(f32, [Vec3; 2])> = None;
-        for side in [tangent, -tangent] {
-            let mut p = from;
-            let mut walked = 0.0;
-            while walked < max_follow {
-                let Some(next) = walk(world, p, side, STEP) else {
-                    break;
-                };
-                p = next;
-                walked += STEP;
-                let to_t = Vec2::new(target.x - p.x, target.y - p.y);
-                let d_t = to_t.length();
-                if d_t < 1.0 {
-                    best = Some((walked, [p, p]));
-                    break;
-                }
-                let fwd_dir = to_t / d_t;
-                if let Some(beyond) = walk_far(world, p, fwd_dir, d_t.min(CLEAR_AHEAD)) {
-                    // Prefer the shorter way round; tie-break on remaining distance to the target.
-                    let cost = walked + d_t * 0.25;
-                    if best.is_none_or(|(c, _)| cost < c) {
-                        best = Some((cost, [p, beyond]));
+    // Bound speculative forward walks across both sides and all backoff attempts.
+    // Long unbroken cliffs otherwise incur the full nested search for every bot.
+    let mut steps_left = 256;
+    let mut probe_tangents =
+        |from: Vec3, max_follow: f32, clearance: f32| -> Option<(f32, [Vec3; 2])> {
+            let mut best: Option<(f32, [Vec3; 2])> = None;
+            for side in [tangent, -tangent] {
+                let mut p = from;
+                let mut walked = 0.0;
+                while walked < max_follow {
+                    let Some(next) = walk_far(world, p, side, TURN_SPACING) else {
+                        break;
+                    };
+                    p = next;
+                    walked += TURN_SPACING;
+                    let to_t = Vec2::new(target.x - p.x, target.y - p.y);
+                    let d_t = to_t.length();
+                    if d_t < 1.0 {
+                        best = Some((walked, [p, p]));
+                        break;
                     }
-                    break;
+                    let probe_dist = d_t.min(clearance);
+                    let steps = (probe_dist / STEP).ceil() as i32;
+                    if steps > steps_left {
+                        return best;
+                    }
+                    steps_left -= steps;
+                    let fwd_dir = to_t / d_t;
+                    if let Some(beyond) = walk_far(world, p, fwd_dir, probe_dist) {
+                        // Prefer the shorter way round; tie-break on remaining distance to the target.
+                        let cost = walked + d_t * 0.25;
+                        if best.is_none_or(|(c, _)| cost < c) {
+                            best = Some((cost, [p, beyond]));
+                        }
+                        break;
+                    }
                 }
             }
-        }
-        best
-    };
+            best
+        };
 
-    if let Some((_, [p, beyond])) = probe_tangents(start, MAX_FOLLOW) {
+    if let Some((_, [p, beyond])) = probe_tangents(start, MAX_FOLLOW, clear_dist) {
         return Some(vec![p, beyond]);
     }
 
@@ -203,24 +238,66 @@ pub(super) fn find_wall_detour(
     let mut b = start;
     let mut backed = 0.0;
     while backed < MAX_BACKOFF {
-        let Some(next_b) = walk(world, b, back_dir, STEP) else {
+        let Some(next_b) = walk_far(world, b, back_dir, TURN_SPACING) else {
             break;
         };
         b = next_b;
-        backed += STEP;
+        backed += TURN_SPACING;
         let to_t = Vec2::new(target.x - b.x, target.y - b.y);
         let d_t = to_t.length();
         if d_t >= 1.0 {
             let fwd_dir = to_t / d_t;
-            if let Some(beyond) = walk_far(world, b, fwd_dir, d_t.min(CLEAR_AHEAD)) {
+            if let Some(beyond) = walk_far(world, b, fwd_dir, d_t.min(clear_dist + backed)) {
                 return Some(vec![b, beyond]);
             }
         }
-        if let Some((_, [p, beyond])) = probe_tangents(b, MAX_BACKOFF_FOLLOW) {
+        if let Some((_, [p, beyond])) = probe_tangents(b, MAX_BACKOFF_FOLLOW, clear_dist + backed) {
             return Some(vec![b, p, beyond]);
         }
     }
 
+    None
+}
+
+/// A grounded wall-follow probe sinks to the riverbed. When pinned at the waterline,
+/// look for a nearby walkable landing with chest clearance along the swim instead.
+fn find_bank_exit(world: &dyn CollisionWorld, origin: Vec3, target: Vec3) -> Option<Vec3> {
+    let forward = (target - origin).truncate().try_normalize()?;
+    for angle in [0.0_f32, 35.0, -35.0, 65.0, -65.0, 90.0, -90.0] {
+        let dir = Vec2::from_angle(angle.to_radians()).rotate(forward);
+        for distance in [64.0, 128.0, 192.0, 256.0] {
+            let end = origin + dir.extend(0.0) * distance;
+            let down = world.box_trace(
+                end + Vec3::Z * 48.0,
+                end - Vec3::Z * 16.0,
+                Vec3::new(-17.0, -17.0, -24.0),
+                PROBE_MAXS,
+                0,
+                MASK_PLAYERSOLID,
+            );
+            if down.start_solid || down.all_solid {
+                break;
+            }
+            if down.fraction >= 1.0
+                || down.plane_normal.z < etgold_nav::DEFAULT_MIN_WALK_NORMAL
+                || world.point_contents(down.end_pos + Vec3::Z * 4.0, 0) & MASK_WATER != 0
+            {
+                continue;
+            }
+            let swim = world.box_trace(
+                origin,
+                down.end_pos,
+                Vec3::new(-17.0, -17.0, 4.0),
+                PROBE_MAXS,
+                0,
+                MASK_PLAYERSOLID,
+            );
+            if !swim.start_solid && !swim.all_solid && swim.fraction >= 1.0 {
+                return Some(down.end_pos);
+            }
+            break;
+        }
+    }
     None
 }
 
@@ -562,7 +639,7 @@ impl BotRuntime {
         ctx: &BotWorldContext<'_>,
         ignore_vehicle: Option<i32>,
     ) -> bool {
-        if self.try_vehicle_detour(slot, obs, ctx, false, ignore_vehicle) {
+        if obs.water_level < 2 && self.try_vehicle_detour(slot, obs, ctx, false, ignore_vehicle) {
             return true;
         }
         let Some(brain) = self.brains.get_mut(&slot) else {
@@ -584,7 +661,14 @@ impl BotRuntime {
         if self.segment_blocked_by_classic_breakable(obs.origin, wp.pos) {
             return false;
         }
-        let Some(points) = find_wall_detour(ctx.world, obs.origin, wp.pos) else {
+        let points = match obs.water_level {
+            2 if wp.area_flags & (NAV_AREA_WATER | NAV_AREA_LADDER) == 0 => {
+                find_bank_exit(ctx.world, obs.origin, wp.pos).map(|exit| vec![exit])
+            }
+            2.. => None,
+            _ => find_wall_detour(ctx.world, obs.origin, wp.pos),
+        };
+        let Some(points) = points else {
             return false;
         };
         tracing::debug!(bot = slot, origin = ?obs.origin, ?points, "bot wall detour");
@@ -711,6 +795,79 @@ impl BotRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn solid_box(mins: Vec3, maxs: Vec3) -> etgold_bsp::EgwCollisionBrush {
+        let planes = [Vec3::X, Vec3::Y, Vec3::Z]
+            .into_iter()
+            .flat_map(|axis| [(axis, maxs), (-axis, mins)])
+            .map(|(normal, corner)| etgold_bsp::EgwBrushPlane {
+                normal: normal.to_array(),
+                dist: normal.dot(corner),
+                surface_flags: 0,
+            })
+            .collect();
+        etgold_bsp::EgwCollisionBrush {
+            mins: mins.to_array(),
+            maxs: maxs.to_array(),
+            contents: etgold_physics::CONTENTS_SOLID,
+            planes,
+        }
+    }
+
+    fn test_map() -> etgold_bsp::EgwManifest {
+        etgold_bsp::EgwManifest::parse(
+            r#"version = 1
+            name = "detour"
+            world_mins = [-512.0, -512.0, -128.0]
+            world_maxs = [512.0, 512.0, 256.0]"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn swimmer_finds_a_low_landing_beside_a_high_bank() {
+        let mut map = test_map();
+        let mut water = solid_box(
+            Vec3::new(-512.0, -512.0, -120.0),
+            Vec3::new(512.0, 512.0, 12.0),
+        );
+        water.contents = etgold_physics::CONTENTS_WATER;
+        map.collision_brushes = vec![
+            water,
+            solid_box(Vec3::new(48.0, -80.0, -64.0), Vec3::new(256.0, 80.0, 112.0)),
+            solid_box(Vec3::new(-40.0, 96.0, -64.0), Vec3::new(40.0, 256.0, 16.0)),
+        ];
+        let world = etgold_physics::EgwCollisionWorld::from_manifest(&map, vec![]);
+        let exit = find_bank_exit(&world, Vec3::ZERO, Vec3::X * 400.0).expect("low bank");
+        assert!(exit.y > 80.0 && exit.z > 12.0);
+    }
+
+    #[test]
+    fn grounded_probes_climb_a_step_and_detour_around_a_rock() {
+        let mut map = test_map();
+        map.collision_brushes = vec![
+            solid_box(
+                Vec3::new(-512.0, -512.0, -64.0),
+                Vec3::new(512.0, 512.0, 0.0),
+            ),
+            solid_box(Vec3::new(64.0, -512.0, 0.0), Vec3::new(512.0, 512.0, 12.0)),
+        ];
+        let origin = Vec3::new(0.0, 0.0, 24.0);
+        let goal = Vec3::new(300.0, 0.0, 36.0);
+        let world = etgold_physics::EgwCollisionWorld::from_manifest(&map, vec![]);
+        assert!(direct_walk_clear(&world, origin, goal));
+        assert!(!direct_walk_clear(&world, origin, goal + Vec3::Z * 180.0));
+
+        map.collision_brushes.push(solid_box(
+            Vec3::new(90.0, -40.0, 12.0),
+            Vec3::new(130.0, 40.0, 108.0),
+        ));
+        let world = etgold_physics::EgwCollisionWorld::from_manifest(&map, vec![]);
+        assert!(!direct_walk_clear(&world, origin, goal));
+        let points = find_wall_detour(&world, origin, goal).expect("route around rock");
+        assert!(points[0].y.abs() > 40.0);
+        assert!(points.last().unwrap().x > 130.0);
+    }
 
     /// Tank-sized hull at the origin facing +X: inflated footprint spans x ±183, y ±107.
     fn tank() -> HullFootprint {

@@ -244,6 +244,18 @@ mod tests {
         };
 
         cache.insert_for_filter(&infantry_filter, start, goal, path);
+        for shift in [Vec3::Y * 400.0, Vec3::Z * 128.0] {
+            assert!(
+                cache
+                    .lookup_for_filter(&infantry_filter, start + shift, goal, 0)
+                    .is_none()
+            );
+            assert!(
+                cache
+                    .lookup_for_filter(&infantry_filter, start, goal + shift, 0)
+                    .is_none()
+            );
+        }
         assert!(
             cache
                 .lookup_for_filter(&infantry_filter, start, goal, 0)

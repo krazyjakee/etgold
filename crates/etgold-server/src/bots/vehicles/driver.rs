@@ -145,6 +145,8 @@ pub struct VehicleDriverState {
     stalled_ms: u32,
     reverse_remaining_ms: u32,
     reverse_steer_sign: i8,
+    obstacle_turn: i8,
+    obstacle_hold_ms: u32,
     stall_anchor: Option<Vec3>,
     consecutive_stalls: u8,
     water_escape_ms: u32,
@@ -189,6 +191,8 @@ impl VehicleDriverState {
             stalled_ms: 0,
             reverse_remaining_ms: 0,
             reverse_steer_sign: 1,
+            obstacle_turn: 0,
+            obstacle_hold_ms: 0,
             stall_anchor: None,
             consecutive_stalls: 0,
             water_escape_ms: 0,
@@ -213,6 +217,8 @@ impl VehicleDriverState {
 
     /// Resets transient stall and pause timers (e.g. when entering a new vehicle).
     pub fn reset(&mut self) {
+        self.obstacle_turn = 0;
+        self.obstacle_hold_ms = 0;
         self.last_progress_pos = None;
         self.stalled_ms = 0;
         self.reverse_remaining_ms = 0;
@@ -317,6 +323,9 @@ pub struct VehicleDriveContext {
     /// Optional forward speed cap (Quake units/sec) imposed by an obstacle directly ahead
     /// (`Some(0.0)` = immediate frontal blockage).
     pub obstacle_speed_cap: Option<f32>,
+    /// Forward-frame escape direction for a static obstacle across the hull's path.
+    /// Zero for a clear lane or when yielding to infantry.
+    pub obstacle_turn: i8,
     /// Preferred reverse steering sign (`-1` or `+1`, `0` = alternate automatically) turning the
     /// nose toward the clearer side during unstuck backing.
     pub clear_reverse_steer: i8,
@@ -544,6 +553,16 @@ pub fn step_vehicle_driver_with_context(
             -1.0
         };
 
+        // Keep turning until the hull clears the trunk. Otherwise the very first clear
+        // probe lets pursuit steer straight back into the same obstacle.
+        state.obstacle_hold_ms = state.obstacle_hold_ms.saturating_sub(dt_ms);
+        if ctx.obstacle_turn != 0 {
+            state.obstacle_turn = ctx.obstacle_turn.signum();
+            state.obstacle_hold_ms = 350;
+        } else if state.obstacle_hold_ms == 0 || ctx.water_ahead {
+            state.obstacle_turn = 0;
+        }
+
         // Water hazard escape: trigger a single replan on entry and back away smoothly without
         // wiping the path every tick or steering the nose into the river in reverse.
         if ctx.water_ahead && state.water_escape_ms == 0 {
@@ -589,7 +608,13 @@ pub fn step_vehicle_driver_with_context(
                     if state.consecutive_stalls >= VEHICLE_CONSECUTIVE_STALL_ABANDON {
                         state.abandon = true;
                     }
-                    state.reverse_steer_sign = if ctx.clear_reverse_steer != 0 {
+                    state.reverse_steer_sign = if state.obstacle_turn != 0 {
+                        if spec.tracked {
+                            state.obstacle_turn
+                        } else {
+                            -state.obstacle_turn
+                        }
+                    } else if ctx.clear_reverse_steer != 0 {
                         ctx.clear_reverse_steer.signum()
                     } else if state.reverse_steer_sign >= 0 {
                         -1
@@ -730,7 +755,18 @@ pub fn step_vehicle_driver_with_context(
                     ((fwd_speed.abs() - 80.0) / 160.0).clamp(0.0, 0.75)
                 };
                 let base_steer = steer_heading * (1.0 - pp_weight) + steer_pp * pp_weight;
-                let steer = (base_steer + bias * 1.15).clamp(-1.0, 1.0) * steer_dir;
+                let mut steer = (base_steer + bias * 1.15).clamp(-1.0, 1.0);
+                if state.obstacle_turn != 0 {
+                    let turn = f32::from(state.obstacle_turn);
+                    if ctx.obstacle_turn != 0 {
+                        steer = turn * (steer * turn).max(0.7);
+                    } else if bias * turn >= 0.0 {
+                        // Ease off after clearing the obstacle, without immediately
+                        // countersteering toward a waypoint hidden behind it.
+                        steer = turn * (steer * turn).max(0.25);
+                    }
+                }
+                let steer = steer * steer_dir;
                 right_move = (steer * 127.0).round().clamp(-127.0, 127.0) as i8;
 
                 // Govern target speed from (1) current arc radius + rear-hemisphere cap, (2)

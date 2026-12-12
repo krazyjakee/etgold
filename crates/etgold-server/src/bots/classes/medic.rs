@@ -116,6 +116,17 @@ pub struct MedicBrain {
     active_revive_target: Option<i32>,
     post_revive_heal_target: Option<(i32, u8)>,
     spawn_dispense_packs: u8,
+    pub(crate) patient: Option<MedicAllyInfo>,
+    approach: Option<PatientApproach>,
+    cooldowns: Vec<(i32, i32)>,
+}
+
+#[derive(Debug, Clone)]
+struct PatientApproach {
+    id: i32,
+    downed: bool,
+    best_distance: f32,
+    last_progress_ms: i32,
 }
 
 impl MedicBrain {
@@ -129,6 +140,49 @@ impl MedicBrain {
         self.active_revive_target = None;
         self.post_revive_heal_target = None;
         self.spawn_dispense_packs = 3;
+        self.patient = None;
+        self.approach = None;
+        self.cooldowns.clear();
+    }
+
+    pub(crate) fn can_assist(&self, id: i32, now: i32) -> bool {
+        !self
+            .cooldowns
+            .iter()
+            .any(|&(other, until)| other == id && now < until)
+    }
+
+    /// Track actual progress toward the patient independently of path changes, jumping in
+    /// place and the stationary work grace period. A successful revive starts a new job.
+    pub(crate) fn track_patient(&mut self, origin: Vec3, now: i32) -> bool {
+        self.cooldowns.retain(|&(_, until)| now < until);
+        let Some(patient) = self.patient else {
+            self.approach = None;
+            return true;
+        };
+        let distance = origin.distance(patient.pos);
+        let id = patient.entity_id;
+        if let Some(job) = &self.approach
+            && job.id == id
+            && job.downed == patient.is_downed
+            && distance > job.best_distance - 32.0
+        {
+            if now.saturating_sub(job.last_progress_ms) < 5_000 {
+                return true;
+            }
+            self.cooldowns.push((id, now.saturating_add(15_000)));
+            self.approach = None;
+            self.active_revive_target = None;
+            self.post_revive_heal_target = None;
+            return false;
+        }
+        self.approach = Some(PatientApproach {
+            id,
+            downed: patient.is_downed,
+            best_distance: distance,
+            last_progress_ms: now,
+        });
+        true
     }
 
     /// Evaluate Medic priorities for one tick from base [`MedicTickInput`].
@@ -139,6 +193,7 @@ impl MedicBrain {
 
     /// Evaluate full Omni-Bot parity Medic priorities for one tick.
     pub fn step_full(&mut self, input: &MedicSkillInput<'_>) -> ClassAction {
+        self.patient = None;
         let base = &input.base;
 
         // 1. Adrenaline boost when unlocked during heavy pushes or objective carrier escorts.
@@ -195,6 +250,7 @@ impl MedicBrain {
         };
 
         if let Some(downed) = best_downed {
+            self.patient = Some(downed);
             self.active_revive_target = Some(downed.entity_id);
             let dist = downed.pos.distance(base.origin);
             return ClassAction::MoveAndUse {
@@ -243,6 +299,7 @@ impl MedicBrain {
             if let Some(ally) = find_living_ally(ally_id) {
                 let dist = ally.pos.distance(base.origin);
                 if dist <= 256.0 {
+                    self.patient = Some(ally);
                     if remaining <= 1 {
                         self.post_revive_heal_target = None;
                     } else {
@@ -296,6 +353,7 @@ impl MedicBrain {
                     })
                 });
             if let Some(vip) = pocket_vip {
+                self.patient = Some(vip.base);
                 let dist = vip.base.pos.distance(base.origin);
                 return ClassAction::MoveAndUse {
                     target_pos: medic_standoff_point(
@@ -363,6 +421,7 @@ impl MedicBrain {
                     })
             };
             if let Some(ally) = hurt {
+                self.patient = Some(ally);
                 return ClassAction::MoveAndUse {
                     target_pos: medic_standoff_point(base.origin, ally.pos, MEDIC_HEAL_STANDOFF),
                     weapon_id: WP_MEDKIT as u8,
@@ -411,6 +470,7 @@ impl MedicBrain {
                     .find(|a| !a.is_downed && a.pos.distance(base.origin) <= 256.0)
             };
             if let Some(ally) = near_ally {
+                self.patient = Some(ally);
                 self.spawn_dispense_packs -= 1;
                 return ClassAction::MoveAndUse {
                     target_pos: medic_standoff_point(base.origin, ally.pos, MEDIC_HEAL_STANDOFF),

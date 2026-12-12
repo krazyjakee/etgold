@@ -489,7 +489,10 @@ impl WaterTraversalState {
         let target_dz = input.target_pos.map_or(0.0, |t| t.z - input.origin.z);
 
         // Emergency / low-breath surfacing always wins over diving to a submerged waypoint.
-        if self.surfacing_for_air || (input.water_level >= 3 && target_dz > 12.0) {
+        if self.surfacing_for_air
+            || (input.water_level >= 3
+                && (target_dz > 12.0 || (!input.target_is_water && !input.target_is_ladder)))
+        {
             return WaterStepOutput {
                 mode: WaterNavMode::Surfacing,
                 active: true,
@@ -513,7 +516,7 @@ impl WaterTraversalState {
         }
 
         // Waist-deep waterline exit onto a bank, dock, or ramp (`PM_CheckWaterJump`).
-        if input.water_level == 2 && !input.target_is_water && target_dz > 6.0 {
+        if input.water_level == 2 && !input.target_is_water && input.target_pos.is_some() {
             return WaterStepOutput {
                 mode: WaterNavMode::ExitingToRampOrLedge,
                 active: true,

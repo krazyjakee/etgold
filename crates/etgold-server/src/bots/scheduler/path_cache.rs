@@ -192,6 +192,18 @@ impl SectorPathCache {
             return None;
         }
         if let Some(cached) = self.entries.get(&key) {
+            // A 1024u sector can contain both banks, a bridge deck and the riverbed.
+            // Replacing a distant endpoint after funnel smoothing cuts straight through
+            // terrain. Only share the route for nearby squadmates on the same level.
+            let nearby = |a: Vec3, b: Vec3| {
+                (a.z - b.z).abs() <= 48.0
+                    && a.truncate().distance_squared(b.truncate()) <= 96.0 * 96.0
+            };
+            if !nearby(cached.waypoints.first()?.pos, start)
+                || !nearby(cached.waypoints.last()?.pos, goal)
+            {
+                return None;
+            }
             self.hits += 1;
             let mut adapted = cached.clone();
             if let Some(first) = adapted.waypoints.first_mut() {

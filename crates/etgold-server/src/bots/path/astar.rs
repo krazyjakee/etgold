@@ -2,7 +2,8 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap};
 
 use etgold_bsp::{
-    EgwNavMesh, NAV_AREA_WALKABLE, NavPoly, NavPolyRef, NavTile, aabb_distance_squared,
+    EgwNavMesh, NAV_AREA_LADDER, NAV_AREA_STAIR, NAV_AREA_WALKABLE, NAV_AREA_WATER, NavPoly,
+    NavPolyRef, NavTile, aabb_distance_squared,
 };
 use glam::Vec3;
 
@@ -62,6 +63,34 @@ impl OffMeshAdjacencyIndex {
     fn edges_from(&self, poly: NavPolyRef) -> Option<&[OffMeshEdge]> {
         self.adj.get(&poly).map(Vec::as_slice)
     }
+}
+
+/// Coarse terrain cells can hide a cliff between two individually walkable surfaces.
+/// Use the baked centres, since snapped endpoints can be arbitrarily close to a portal.
+/// Leave authored traversal links, stairs and changes of medium to their own rules.
+fn terrain_cost(from: &NavPoly, to: &NavPoly, step: f32) -> Option<f32> {
+    if (from.area_flags | to.area_flags) & (NAV_AREA_WATER | NAV_AREA_LADDER | NAV_AREA_STAIR) != 0
+    {
+        return Some(1.0);
+    }
+    let delta = to.center - from.center;
+    let rise = (delta.z.abs() - step - 0.5).max(0.0);
+    let run = delta.truncate().length();
+    // The bake uses a minimum vertical normal of 0.7 (a rise/run of about 1.02).
+    if rise > run * 1.02
+        || (to.normal.length_squared() > 0.01 && to.normal.z < etgold_nav::DEFAULT_MIN_WALK_NORMAL)
+    {
+        return None;
+    }
+    // Prefer a longer contour route to sustained climbs above about 25 degrees. Also
+    // account for cross-slopes where the centre-to-centre height change can be small.
+    let grade = rise / run.max(1.0);
+    let slope = if to.normal.z > 0.0 {
+        (0.91 - to.normal.z).max(0.0) * 3.0
+    } else {
+        0.0
+    };
+    Some(1.0 + (grade - 0.45).max(slope) * 5.0)
 }
 
 /// Find a complete, funnel-smoothed path from `start` to `goal` over `nav`.
@@ -559,8 +588,11 @@ fn find_path_with_options(
             } else {
                 next_poly.center
             };
+            let Some(terrain) = terrain_cost(cur_poly, next_poly, nav.max_step_height) else {
+                continue;
+            };
             let step_dist = cur_pos.distance(next_pos);
-            let step_cost = step_dist * filter.costs.multiplier(next_poly.area_flags);
+            let step_cost = step_dist * filter.costs.multiplier(next_poly.area_flags) * terrain;
             let tentative_g = cur_g + step_cost;
 
             if g_scores
@@ -920,6 +952,22 @@ mod routed_tests {
             }],
             offmesh_links: Vec::new(),
         }
+    }
+
+    #[test]
+    fn infantry_prefers_a_longer_flat_route_to_a_steep_hillside() {
+        let mut nav = build_two_lane_navmesh();
+        nav.tiles[0].polys[1].normal = Vec3::new(-0.6, 0.0, 0.8);
+        let path = find_path(
+            &nav,
+            Vec3::new(96.0, 32.0, 0.0),
+            Vec3::new(224.0, 160.0, 0.0),
+            &PathFilter::infantry(BotTeam::Allies, false),
+            &DynamicNavState::new(),
+        )
+        .expect("flat detour");
+        assert!(path.corridor.contains(&NavPolyRef::new(0, 2)));
+        assert!(!path.corridor.contains(&NavPolyRef::new(0, 1)));
     }
 
     #[test]

@@ -107,6 +107,54 @@ fn make_navmesh(
 }
 
 #[test]
+fn infantry_cannot_climb_a_cliff_through_an_ordinary_portal() {
+    let mut tile = empty_tile(0, 0);
+    let _base = push_quad_poly(
+        &mut tile,
+        0,
+        0.0,
+        0.0,
+        64.0,
+        64.0,
+        0.0,
+        NAV_AREA_WALKABLE,
+        32.0,
+    );
+    let top = push_quad_poly(
+        &mut tile,
+        0,
+        64.0,
+        0.0,
+        128.0,
+        64.0,
+        160.0,
+        NAV_AREA_WALKABLE,
+        32.0,
+    );
+    install_tile_links(
+        &mut tile,
+        &[(
+            0,
+            NavLink {
+                target: top,
+                edge: 1,
+                portal_left: Vec3::new(64.0, 64.0, 80.0),
+                portal_right: Vec3::new(64.0, 0.0, 80.0),
+            },
+        )],
+    );
+    let nav = make_navmesh(vec![tile], [1, 1], Vec::new());
+    let path = find_path(
+        &nav,
+        Vec3::new(32.0, 32.0, 0.0),
+        Vec3::new(96.0, 32.0, 160.0),
+        &PathFilter::infantry(BotTeam::Axis, false),
+        &DynamicNavState::new(),
+    );
+    assert!(path.is_none());
+}
+
+#[test]
 fn multi_tile_astar_and_funnel_string_pulling_hugs_corners() {
     // Two tiles forming an L-shaped corridor around inner corner (128, 128):
     // Tile 0 (tx=0, ty=0):
@@ -610,6 +658,46 @@ fn wounded_limbo_reinforce_state_machine_and_post_revive_grace() {
     });
     assert_eq!(d6.state, BotVitalState::Alive);
     assert!(!d6.suppress_stuck_detection);
+}
+
+#[test]
+fn river_crossing_follows_surface_and_advances_past_submerged_portal() {
+    let mut loco = BotLocomotionState::new();
+    let waypoint = |pos, area_flags| NavWaypoint {
+        pos,
+        area_flags,
+        poly: None,
+        offmesh_link: None,
+        is_offmesh_exit: false,
+    };
+    let bank = Vec3::new(250.0, 0.0, 72.0);
+    loco.set_path(NavPath {
+        waypoints: vec![
+            waypoint(Vec3::ZERO, NAV_AREA_WALKABLE),
+            waypoint(Vec3::new(120.0, 0.0, -120.0), NAV_AREA_WATER),
+            waypoint(bank, NAV_AREA_WALKABLE),
+        ],
+        corridor: Vec::new(),
+        total_cost: 250.0,
+        partial: false,
+        expansions: 1,
+        nav_generation: 0,
+    });
+    let mut obs = BotLocomotionObservation {
+        origin: Vec3::ZERO,
+        water_level: 3,
+        air_left_ms: 11_000,
+        dt_ms: 50,
+        ..Default::default()
+    };
+    let swim = loco.step(&obs, BotDifficulty::Hard, &[], false);
+    assert_eq!(swim.cmd.up_move, 127);
+    obs.origin = Vec3::new(120.0, 0.0, 64.0);
+    obs.water_level = 2;
+    let exit = loco.step(&obs, BotDifficulty::Hard, &[], false);
+    assert_eq!(loco.current_waypoint().unwrap().pos, bank);
+    assert_eq!(exit.cmd.forward_move, 127);
+    assert_eq!(exit.cmd.up_move, 127);
 }
 
 #[test]

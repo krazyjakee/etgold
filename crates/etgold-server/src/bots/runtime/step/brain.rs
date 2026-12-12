@@ -91,10 +91,13 @@ impl BotRuntime {
         let enemy_nearby = best_target.is_some_and(|t| t.currently_visible && t.distance <= 800.0);
         match class {
             BotClass::Medic => {
+                let brain = self.brains.entry(slot).or_default();
+                let medic = &mut brain.medic;
                 let allies: Vec<MedicAllyInfo> = ctx
                     .players
                     .iter()
                     .filter(|p| p.slot_idx != slot && p.team == team && (p.alive || p.wounded))
+                    .filter(|p| medic.can_assist(p.slot_idx as i32, ctx.level_time_ms))
                     .map(|p| MedicAllyInfo {
                         entity_id: p.slot_idx as i32,
                         pos: p.origin,
@@ -129,7 +132,38 @@ impl BotRuntime {
                     enemy_nearby,
                     allies: &allies,
                 };
-                self.brains.entry(slot).or_default().medic.step(&input)
+                let mut action = medic.step(&input);
+                if !medic.track_patient(obs.origin, ctx.level_time_ms) {
+                    brain.foot_goal_ms = i32::MIN / 2;
+                    if let Some(agent) = self.manager.agent_mut(slot) {
+                        agent.goal = None;
+                        agent.locomotion.clear_path();
+                    }
+                    return ClassAction::None;
+                }
+                if let Some(patient) = medic.patient
+                    && let ClassAction::MoveAndUse {
+                        attack,
+                        crouch,
+                        target_pos,
+                        aim_override: Some(aim),
+                        ..
+                    } = &mut action
+                    && *attack
+                {
+                    // Range alone can put the medic into a permanent stationary hold behind
+                    // a rock. Route around it to the patient instead of stopping on our side.
+                    let eye = obs.origin + Vec3::Z * obs.posture.eye_height();
+                    let tr = ctx
+                        .world
+                        .box_trace(eye, *aim, Vec3::ZERO, Vec3::ZERO, 0, MASK_SHOT);
+                    if tr.start_solid || tr.all_solid || tr.fraction < 1.0 {
+                        *attack = false;
+                        *crouch = false;
+                        *target_pos = patient.pos;
+                    }
+                }
+                action
             }
             BotClass::FieldOps => {
                 let allies: Vec<AmmoAllyInfo> = ctx

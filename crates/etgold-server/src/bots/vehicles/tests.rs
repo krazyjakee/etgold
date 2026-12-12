@@ -1154,6 +1154,45 @@ fn driver_brakes_for_upcoming_corner_and_reverses_for_rear_waypoint() {
 }
 
 #[test]
+fn driver_commits_to_passing_a_trunk_before_returning_to_the_route() {
+    let truck = mk_vehicle(
+        513,
+        VehicleType::TransportTruck,
+        EntityTeam::Allies,
+        Vec3::ZERO,
+        0.0,
+        300,
+    );
+    let mut driver = VehicleDriverState::new();
+    let mut steer = |time, obstacle_turn| {
+        step_vehicle_driver_with_context(
+            &mut driver,
+            &truck,
+            time,
+            50,
+            Vec3::new(400.0, 120.0, 0.0),
+            Vec3::new(3_000.0, 120.0, 0.0),
+            false,
+            &[],
+            Vec3::ZERO,
+            false,
+            VehicleDriveContext {
+                obstacle_turn,
+                ..VehicleDriveContext::default()
+            },
+        )
+        .cmd
+        .right_move
+    };
+    assert!(steer(1_000, 1) > 0);
+    assert!(steer(1_050, 0) > 0);
+    for i in 2..7 {
+        assert!(steer(1_000 + 50 * i, 0) > 0);
+    }
+    assert!(steer(1_350, 0) < 0);
+}
+
+#[test]
 fn driver_escapes_water_with_inverted_reverse_steer_and_single_replan() {
     let mut truck = mk_vehicle(
         513,

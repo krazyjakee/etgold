@@ -482,16 +482,24 @@ fn probe_vehicle_surroundings(
     let half_w = ((spec.hull_maxs.y - spec.hull_mins.y) * 0.5).max(24.0);
     let probe_z = origin.z + spec.ground_clearance.max(12.0) + 28.0;
     let probe_start = Vec3::new(origin.x, origin.y, probe_z);
-    let probe_half = Vec3::new(half_w * 0.35, half_w * 0.35, 14.0);
-
-    let look_dist = (half_len + 96.0 + fwd_speed.max(0.0) * 0.45).min(half_len + 360.0);
+    // Two overlapping sweeps cover both front corners. A single narrow centre sweep
+    // misses trunks between it and the angled probes, especially at cruising speed.
+    let lane = half_w * 0.5;
+    let probe_half = Vec3::new(lane + 4.0, lane + 4.0, 14.0);
+    let speed = fwd_speed.max(0.0);
+    let braking = speed * speed / (2.0 * (spec.brake_decel * 0.7).max(120.0));
+    let look_dist = half_len + (140.0 + speed * 0.2 + braking).min(720.0);
     let side_dist = look_dist * 0.85;
 
-    let trace_dir = |yaw_offset_deg: f32, dist: f32| -> f32 {
+    let trace_dir = |yaw_offset_deg: f32, dist: f32, offset: f32| -> f32 {
         let (s, c) = (hull_yaw + yaw_offset_deg).to_radians().sin_cos();
-        let end = probe_start + Vec3::new(c * dist, s * dist, 0.0);
+        let start = probe_start + (left2 * offset).extend(0.0);
+        let dir = Vec2::new(c, s);
+        let normal = vehicle.move_state.ground_normal;
+        let grade = (-normal.truncate().dot(dir) / normal.z.max(0.5)).clamp(-0.35, 0.35);
+        let end = start + dir.extend(grade) * dist;
         let tr = ctx.world.trace_world_and_entities(
-            probe_start,
+            start,
             end,
             -probe_half,
             probe_half,
@@ -509,11 +517,14 @@ fn probe_vehicle_surroundings(
         }
     };
 
-    let center_clear = trace_dir(0.0, look_dist);
-    let left_clear = trace_dir(24.0, side_dist);
-    let right_clear = trace_dir(-24.0, side_dist);
+    let front_left = trace_dir(0.0, look_dist, lane);
+    let front_right = trace_dir(0.0, look_dist, -lane);
+    let center_clear = front_left.min(front_right);
+    let left_clear = trace_dir(24.0, side_dist, lane);
+    let right_clear = trace_dir(-24.0, side_dist, -lane);
     let rear_dist = half_len + 84.0;
-    let rear_clear = trace_dir(180.0, rear_dist);
+    let rear_clear = trace_dir(180.0, rear_dist, lane).min(trace_dir(180.0, rear_dist, -lane));
+    let mut obstacle_turn = 0;
 
     let mut steer_bias = 0.0_f32;
     let mut speed_cap: Option<f32> = None;
@@ -533,13 +544,15 @@ fn probe_vehicle_surroundings(
             (gap * 1.45).max(70.0)
         };
         speed_cap = Some(speed_cap.map_or(cap, |prev| prev.min(cap)));
-        // Nudge toward whichever side whisker has more clearance.
-        let dodge_sign = if left_clear > right_clear + 0.05 {
-            -1.0
+        // Prefer the clearer escape, breaking ties away from the obstructed corner.
+        obstacle_turn = if left_clear > right_clear + 0.05
+            || ((left_clear - right_clear).abs() <= 0.05 && front_right < front_left)
+        {
+            -1
         } else {
-            1.0
+            1
         };
-        steer_bias += dodge_sign * (1.0 - center_clear) * 1.1;
+        steer_bias += f32::from(obstacle_turn) * (1.0 - center_clear) * 1.1;
     }
 
     // Dynamic vehicle-to-vehicle avoidance (prevents HQ spawn pileups and head-on road locks).
@@ -628,6 +641,7 @@ fn probe_vehicle_surroundings(
         upcoming_corner: None,
         obstacle_steer_bias: steer_bias.clamp(-1.0, 1.0),
         obstacle_speed_cap: speed_cap,
+        obstacle_turn,
         clear_reverse_steer,
         rear_blocked,
         awaiting_path: false,

@@ -936,11 +936,22 @@ impl BotLocomotionState {
             self.angles_initialized = true;
         }
 
+        let is_water_portal = |wp: NavWaypoint| {
+            wp.area_flags & NAV_AREA_WATER != 0
+                && wp.area_flags & NAV_AREA_LADDER == 0
+                && wp.offmesh_link.is_none()
+                && !wp.is_offmesh_exit
+        };
         // Advance past waypoints already reached.
         let mut reached_goal = false;
         while let Some(wp) = self.current_waypoint() {
             let delta = wp.pos - obs.origin;
-            let reached = if wp.offmesh_link.is_some()
+            // Water portals are sampled on the riverbed. A surface swimmer need only
+            // pass the crossing in XY. Keep 3D precision for explicit dives and links.
+            let crossing = is_water_portal(wp) && self.next_waypoint().is_some();
+            let reached = if crossing {
+                delta.truncate().length_squared() <= WAYPOINT_REACH_RADIUS * WAYPOINT_REACH_RADIUS
+            } else if wp.offmesh_link.is_some()
                 || (wp.area_flags & (NAV_AREA_LADDER | NAV_AREA_WATER)) != 0
             {
                 delta.length_squared() <= OFFMESH_REACH_RADIUS * OFFMESH_REACH_RADIUS
@@ -1088,12 +1099,21 @@ impl BotLocomotionState {
             self.waypoint_index += 1;
         }
 
+        // Keep intermediate river crossings at the surface, even if the next portal
+        // is far below us. The final underwater destination can still require a dive.
+        let water_target = target_wp.map(|wp| {
+            let mut pos = wp.pos;
+            if is_water_portal(wp) && next_wp.is_some() {
+                pos.z = obs.origin.z + if obs.water_level >= 3 { 32.0 } else { 0.0 };
+            }
+            pos
+        });
         let water_out = self.traversal.water.step(&WaterStepInput {
             origin: obs.origin,
             water_level: obs.water_level,
             air_left_ms: obs.air_left_ms,
             weapon: obs.weapon,
-            target_pos: target_wp.map(|wp| wp.pos),
+            target_pos: water_target,
             target_is_water,
             target_is_ladder,
         });

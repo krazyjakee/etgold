@@ -72,7 +72,8 @@ impl BotRuntime {
             .brains
             .get(&slot)
             .and_then(|b| b.perception.best_target());
-        let class_action = if obs.alive {
+        // Reach the bank before starting a job that can halt movement or force a crouch.
+        let class_action = if obs.alive && obs.water_level < 2 {
             self.evaluate_class_brain(
                 slot,
                 obs,
@@ -259,7 +260,13 @@ impl BotRuntime {
                     overrides.prone = prone;
                     overrides.attack = attack;
                     overrides.activate = activate;
-                    overrides.aim_override = aim_override;
+                    // Movement axes were computed relative to the path-facing yaw. Looking
+                    // straight at a patient while moving would steer through every detour.
+                    if agent_class == BotClass::Medic && !attack {
+                        overrides.hold_fire_stealth = true;
+                    } else {
+                        overrides.aim_override = aim_override;
+                    }
                     overrides.disable_rifle_nade = disable_rifle_nade;
                     urgent = true;
                 }
@@ -451,6 +458,7 @@ impl BotRuntime {
         // up (skip the hull we intend to board/repair).
         if !stationary_work
             && obs.alive
+            && obs.water_level < 2
             && !self.try_vehicle_detour(slot, obs, ctx, true, ignore_vehicle)
         {
             self.try_proactive_wall_detour(slot, obs, ctx);
@@ -572,7 +580,10 @@ impl BotRuntime {
             _ => {}
         }
 
+        // Preserve swimming heading and vertical controls through the final command.
         if !obs.alive
+            || obs.water_level >= 3
+            || (obs.water_level == 2 && tick_out.cmd.up_move != 0)
             || matches!(
                 tick_out.vital_state,
                 BotVitalState::Wounded { .. } | BotVitalState::Limbo

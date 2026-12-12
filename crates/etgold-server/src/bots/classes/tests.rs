@@ -165,6 +165,44 @@ fn medic_preempts_for_closer_downed_ally_and_heals_after_revive() {
 /// #176: a medic paths to a standoff point beside the patient (one player width plus a margin,
 /// on its own side), never onto the patient's origin, and still aims at the patient.
 #[test]
+fn medic_abandons_an_unreachable_patient_even_while_in_treatment_range() {
+    let mut medic = MedicBrain::new();
+    let mut input = MedicTickInput {
+        origin: Vec3::ZERO,
+        health: 100,
+        max_health: 100,
+        has_adrenaline_unlock: false,
+        adrenaline_active: false,
+        pack_charge_ready: true,
+        under_heavy_fire_or_push: false,
+        enemy_nearby: false,
+        allies: &[MedicAllyInfo {
+            entity_id: 7,
+            pos: Vec3::X * 150.0,
+            health: 20,
+            max_health: 100,
+            is_downed: false,
+        }],
+    };
+    assert!(matches!(
+        medic.step(&input),
+        ClassAction::MoveAndUse { attack: true, .. }
+    ));
+    assert!(medic.track_patient(input.origin, 0));
+    input.origin = Vec3::X * 50.0;
+    medic.step(&input);
+    assert!(medic.track_patient(input.origin, 4_000));
+    // Hopping and strafing around the same rock do not buy another five seconds.
+    input.origin += Vec3::new(0.0, 20.0, 20.0);
+    medic.step(&input);
+    assert!(medic.track_patient(input.origin, 8_900));
+    assert!(!medic.track_patient(input.origin, 9_000));
+    assert!(!medic.can_assist(7, 9_001));
+    assert!(medic.can_assist(8, 9_001));
+    assert!(medic.can_assist(7, 24_000));
+}
+
+#[test]
 fn medic_approaches_a_standoff_point_beside_the_patient() {
     // Player boxes are 30 units wide: closer centres than this overlap.
     const PLAYER_WIDTH: f32 = 30.0;
